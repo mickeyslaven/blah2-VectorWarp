@@ -33,6 +33,17 @@ struct RecordingBlockMetadata {
   std::string gainProvenance = "requested-settings-only";
 };
 
+// In-memory ingress evidence owned by Capture/Source, never recording/file
+// authentication. The session is unique only within this process: histories
+// cannot survive a producer restart. Reset generation changes on ingress
+// discontinuities; metadata is accepted only around a stable source position.
+struct LiveAcquisitionIdentity {
+  uint64_t sessionId = 0, resetGeneration = 0, captureEpoch = 0;
+  uint64_t firstSample = 0, endSample = 0, tuningHz = 0;
+  uint32_t sampleRateHz = 0;
+  std::shared_ptr<const RecordingBlockMetadata> metadata;
+};
+
 struct RecordingFrameLineage {
   uint64_t ingressSequence = 0, sourceFirst = 0, sourceCount = 0;
   uint64_t sliceOffset = 0, count = 0;

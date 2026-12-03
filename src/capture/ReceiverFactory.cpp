@@ -72,7 +72,8 @@ Source* create(const Blah2ReceiverConfig* config, char* error, std::size_t capac
     if (!c.address || !c.subdev || !c.antenna[0] || !c.antenna[1])
       throw std::invalid_argument("Both USRP antenna settings, address and subdevice are required");
     return new Usrp(BLAH2_MODULE_NAME, c.frequency, c.sampleRate, c.recordingPath,
-      c.saveIq, c.address, c.subdev, {c.antenna[0], c.antenna[1]}, {c.gain[0], c.gain[1]});
+      c.saveIq, c.address, c.subdev, {c.antenna[0], c.antenna[1]}, {c.gain[0], c.gain[1]},
+      c.timingSource && c.timingSource[0] ? c.timingSource : "internal");
 #elif defined(BLAH2_MODULE_HACKRF)
     if (!c.serial[0] || !c.serial[1])
       throw std::invalid_argument("Two distinct HackRF serials are required");

@@ -17,15 +17,21 @@ Interpolate::~Interpolate()
 {
 }
 
-std::unique_ptr<Detection> Interpolate::process(Detection *x, Map<std::complex<double>> *y)
+std::unique_ptr<Detection> Interpolate::process(Detection *x, Map<std::complex<double>> *y,
+  std::vector<size_t>* sourceIndices)
 { 
   // store detections temporarily
   std::vector<double> delay, doppler, snr;
   delay = x->get_delay();
   doppler = x->get_doppler();
   snr = x->get_snr();
+  if (sourceIndices) sourceIndices->clear();
+  const auto unchanged = [&]() {
+    if (sourceIndices) for (size_t index = 0; index < delay.size(); ++index) sourceIndices->push_back(index);
+    return std::make_unique<Detection>(*x);
+  };
 
-  if (!y) return std::make_unique<Detection>(*x);
+  if (!y) return unchanged();
   // interpolate data
   double intDelay, intDoppler, intSnrDelay, intSnrDoppler, intSnr[3];
   std::vector<double> delay2, doppler2, snr2;
@@ -35,7 +41,7 @@ std::unique_ptr<Detection> Interpolate::process(Detection *x, Map<std::complex<d
   std::deque<double> indexDoppler = y->doppler;
 
   if (indexDelay.empty() || indexDoppler.empty() || y->data.empty())
-    return std::make_unique<Detection>(*x);
+    return unchanged();
   const auto snrAt = [&](size_t row, size_t column, double& value) {
     if (row >= y->data.size() || column >= y->data[row].size()) return false;
     const double magnitude = std::abs(y->data[row][column]);
@@ -107,6 +113,7 @@ std::unique_ptr<Detection> Interpolate::process(Detection *x, Map<std::complex<d
     delay2.push_back(intDelay);
     doppler2.push_back(intDoppler);
     snr2.push_back(std::max(std::max(intSnrDelay, intSnrDoppler), snr[i]));
+    if (sourceIndices) sourceIndices->push_back(i);
     if (!x->get_evidence().empty()) evidence.push_back(x->get_evidence()[i]);
     if (!x->get_spatial().empty()) spatial.push_back(x->get_spatial()[i]);
   }

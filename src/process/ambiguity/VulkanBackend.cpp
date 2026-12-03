@@ -9,6 +9,10 @@
 #include "GpuClutterRefinement.h"
 #include "GpuClutterSolver.h"
 #include "GpuClutterProfile.h"
+#include "process/integration/CoherentReductionBackend.h"
+#include "process/integration/CoherentReductionWire.h"
+#include "process/integration/CoherentReductionShader.h"
+#include "process/integration/ProjectionNormalDomain.h"
 #include <vulkan/vulkan.h>
 #include <glslang/Include/glslang_c_interface.h>
 #if __has_include(<glslang/Public/resource_limits_c.h>)
@@ -235,7 +239,9 @@ struct Context {
   VkFence fence = VK_NULL_HANDLE;
   bool compiler = false;
   bool portability = false;
-  Context(std::shared_ptr<Instance> owner, Candidate selected)
+  bool projectionFloat64 = false;
+  bool normalProjectionFloat64 = false;
+  Context(std::shared_ptr<Instance> owner, Candidate selected, bool requireFloat64 = false, uint64_t aggregateCeiling = 0)
     : instance(std::move(owner)), candidate(std::move(selected)) {
     try {
       const float priority = 1;
@@ -244,6 +250,8 @@ struct Context {
       queueInfo.queueCount = 1; queueInfo.pQueuePriorities = &priority;
       VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
       info.queueCreateInfoCount = 1; info.pQueueCreateInfos = &queueInfo;
+      // Unified FP32 + float-float coherent shaders require zero shaderFloat64.
+      (void)requireFloat64;
       uint32_t extensionCount = 0;
       check(vkEnumerateDeviceExtensionProperties(candidate.physical, nullptr,
         &extensionCount, nullptr), "device extension discovery");
@@ -253,20 +261,28 @@ struct Context {
       // The extension name is stable even in SDKs that gate the beta feature
       // structs. We use no optional subset features and need no beta headers.
       const char* portabilityExtension = "VK_KHR_portability_subset";
+      std::vector<const char*> enabledExtensions;
       if (std::any_of(extensions.begin(), extensions.end(), [&](const auto& value) {
         return std::strcmp(value.extensionName, portabilityExtension) == 0;
       })) {
         portability = true;
-        info.enabledExtensionCount = 1;
-        info.ppEnabledExtensionNames = &portabilityExtension;
+        enabledExtensions.push_back(portabilityExtension);
       }
+      // Preparation requires explicit rounding/denormal/signed-zero modes,
+      // not merely shaderFloat64. Unsupported devices retain CPU preparation.
+      // Unified FP32 + float-float coherent projection needs no hardware FP64 controls.
+      normalProjectionFloat64 = true;
+      projectionFloat64 = true;
+      info.enabledExtensionCount = uint32_t(enabledExtensions.size());
+      info.ppEnabledExtensionNames = enabledExtensions.data();
       startupTrace(candidate.info.name.c_str());
       startupTrace("vkCreateDevice begin");
       check(vkCreateDevice(candidate.physical, &info, nullptr, &device), "device initialization");
       {
         const auto properties = memoryProperties(candidate.physical, instance->handle, extensions);
-        const auto policy = gpu_memory::allocationPolicy(properties,
+        auto policy = gpu_memory::allocationPolicy(properties,
           std::getenv("BLAH2_GPU_ALLOCATION_LIMIT_BYTES"));
+        if (aggregateCeiling && policy.aggregateIncludesHostHeaps) policy.bytes = std::min(policy.bytes, aggregateCeiling);
         std::lock_guard<std::mutex> lock(allocationsMutex);
         deviceAllocations.try_emplace(device, policy,
           properties);
@@ -305,6 +321,7 @@ struct Context {
 };
 constexpr const char* memoryFailureAction = "using CPU";
 #include "VulkanResources.private.h"
+#include "process/integration/CoherentReductionVulkan.private.h"
 class ClutterPipeline {
   Context& context_;
   uint32_t samples_, bins_, channels_, length_;
@@ -1038,6 +1055,19 @@ extern "C" std::vector<blah2::GpuDevice> blah2_gpu_devices() {
   std::vector<blah2::GpuDevice> result;
   for (const auto& item : blah2::enumerate(instance)) result.push_back(item.info);
   return result;
+}
+extern "C" blah2::integration::CoherentReduction::Backend* blah2_gpu_create_coherent(unsigned abi, const char* requested) {
+  if (abi != blah2::integration::coherent_gpu::moduleAbi)
+    throw std::invalid_argument("Coherent GPU module version mismatch");
+  auto instance = std::make_shared<blah2::Instance>();
+  const std::string selection = requested ? requested : "auto";
+  std::string reason = "No Vulkan compute GPU is available; using CPU coherent reduction";
+  for (const auto& candidate : blah2::enumerate(*instance)) {
+    if (selection != "auto" && selection != candidate.info.id) continue;
+    try { return new blah2::VulkanCoherentReduction(instance, candidate); }
+    catch (const std::exception& error) { reason = error.what(); }
+  }
+  throw std::runtime_error(reason);
 }
 extern "C" std::string blah2_gpu_driver_status(unsigned version) {
   if (version != 1) throw std::runtime_error("Unsupported GPU diagnostic version");

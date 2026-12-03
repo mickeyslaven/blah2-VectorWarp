@@ -8,6 +8,8 @@ struct ReferenceSpectrumConfig {
  double covarianceSmoothing=.8,diagonalLoading=.001;
  double bandwidthHz=2000,centreHz=0;
  uint64_t epoch=0;
+ uint32_t pilotAnchor=UINT32_MAX;
+ bool atscPilotAided=false;
 };
 struct ReferenceCheckpoint {
  ReferenceSpectrumConfig config;
@@ -34,7 +36,11 @@ struct ReferenceOutputs {
  size_t referenceCount=0;
 };
 namespace gpu_reference {
-constexpr uint32_t metaWords=464,pending=64,committed=128,stateWords=52,covariance=192;
+struct AnchorEvidence {
+ bool computed=false; uint32_t anchorChannel=UINT32_MAX;
+ std::optional<std::complex<double>> pilot,gauge;
+};
+constexpr uint32_t metaWords=465,pending=64,committed=128,stateWords=52,covariance=192;
 constexpr uint32_t error=0,analyzed=1,observations=2,pairs=3,iterations=4,
  referenceSamples=5,scaledSamples=6,chunks=7,foldTerms=8,bins=9,commits=10;
 constexpr uint32_t cfgN=16,cfgChannels=17,cfgRefs=18,cfgMode=19,cfgAnalysis=20,
@@ -42,57 +48,44 @@ constexpr uint32_t cfgN=16,cfgChannels=17,cfgRefs=18,cfgMode=19,cfgAnalysis=20,
  cfgTransform=26,cfgStride=27,cfgObservations=28,cfgChunks=29,cfgSelection=32,
  cfgSmoothing=448,cfgLoading=450;
 // Exact same strings are exposed for the existing CPU-only compiler preflight.
-const char* common=R"glsl(#version 450
-#extension GL_ARB_gpu_shader_fp64 : require
+#include "GpuPositiveLogShader.h"
+const std::string common=std::string("#version 450\n")+float_float::glsl+R"glsl(
 layout(local_size_x=128) in;
 layout(binding=0) buffer Metadata { uint m[]; };
-layout(binding=1) readonly buffer Canonical { dvec2 raw[]; };
-layout(binding=2) buffer Reference { dvec2 ref[]; };
-layout(binding=3) buffer Scratch { dvec2 scratch[]; };
-layout(binding=4) readonly buffer Phases { dvec2 phases[]; };
-layout(binding=5) buffer OutputValues { double result[]; };
+layout(binding=1) readonly buffer Canonical { uvec4 raw[]; };
+layout(binding=2) buffer Reference { uvec4 ref[]; };
+layout(binding=3) buffer Scratch { uvec2 scratch[]; };
+layout(binding=4) readonly buffer Phases { uvec4 phases[]; };
+layout(binding=5) buffer OutputValues { uvec2 result[]; };
 layout(push_constant) uniform P { uint count; uint a; uint b; uint c; int d; } p;
-uint indexOf(){return gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;}
-double readD(uint at){return packDouble2x32(uvec2(m[at],m[at+1]));}
-void writeD(uint at,double v){uvec2 bits=unpackDouble2x32(v);m[at]=bits.x;m[at+1]=bits.y;}
-dvec2 readZ(uint at){return dvec2(readD(at),readD(at+2));}
-void writeZ(uint at,dvec2 v){writeD(at,v.x);writeD(at+2,v.y);}
-bool finiteD(double x){return !isnan(x)&&!isinf(x);}
-bool finiteZ(dvec2 x){return all(not(isnan(x)))&&all(not(isinf(x)));}
+uint indexOf(){return gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;}
+vec2 readD(uint at){return ff_from_f64_bits(uvec2(m[at],m[at+1u]));}
+void writeD(uint at,vec2 v){uvec2 bits=f64_bits_from_ff(v);m[at]=bits.x;m[at+1u]=bits.y;}
+vec4 readZ(uint at){return vec4(readD(at),readD(at+2u));}
+void writeZ(uint at,vec4 v){writeD(at,v.xy);writeD(at+2u,v.zw);}
+vec4 readRaw(uint idx){uvec4 b=raw[idx];return vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));}
+vec4 readRef(uint idx){uvec4 b=ref[idx];return vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));}
+void writeRef(uint idx,vec4 v){ref[idx]=uvec4(f64_bits_from_ff(v.xy),f64_bits_from_ff(v.zw));}
+vec4 readScratch(uint idx){return vec4(ff_from_f64_bits(scratch[2u*idx]),ff_from_f64_bits(scratch[2u*idx+1u]));}
+void writeScratch(uint idx,vec4 v){scratch[2u*idx]=f64_bits_from_ff(v.xy);scratch[2u*idx+1u]=f64_bits_from_ff(v.zw);}
+vec4 readPhase(uint idx){uvec4 b=phases[idx];return vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));}
+bool finiteD(vec2 x){return ff_finite(x);}
+bool finiteZ(vec4 x){return cff_finite(x);}
 void reject(uint code){atomicCompSwap(m[0],0u,code);}
-dvec2 conjZ(dvec2 x){return dvec2(x.x,-x.y);}
-dvec2 multiplyZ(dvec2 a,dvec2 b){precise dvec2 v=dvec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);return v;}
-double normZ(dvec2 x){precise double v=x.x*x.x+x.y*x.y;return v;}
-double magnitudeZ(dvec2 x){
- double hi=max(abs(x.x),abs(x.y)),lo=min(abs(x.x),abs(x.y));
- if(hi==0.0LF)return 0.0LF;
- double upper=packDouble2x32(uvec2(0u,0x5ff00000u)),lower=packDouble2x32(uvec2(0u,0x1ff00000u));
- precise double ratioHi=hi,ratioLo=lo;
- if(hi>upper){ratioHi=hi*lower;ratioLo=lo*lower;}
- else if(hi<lower){ratioHi=hi*upper;ratioLo=lo*upper;}
- precise double r=ratioLo/ratioHi;precise double value=hi*sqrt(1.0LF+r*r);return value;
+vec4 conjZ(vec4 x){return cff_conj(x);}
+vec4 multiplyZ(vec4 a,vec4 b){return cff_mul(a,b);}
+vec2 normZ(vec4 x){return cff_norm2(x);}
+vec2 magnitudeZ(vec4 x){return cff_mag(x);}
+)glsl"+finitePositiveLogShader+R"glsl(
+vec2 positiveLog10(vec2 x){
+ if(!finiteD(x)||!(x.x>0.0)){reject(101u);return vec2(0.0);}
+ return finitePositiveLog10(x);
 }
-// All finite positive doubles, including subnormals. No FP32 conversion/log.
-double positiveLog10(double x){
- if(!finiteD(x)||!(x>0.0LF)){reject(101u);return 0.0LF;}
- uvec2 bits=unpackDouble2x32(x);int adjust=0;
- if((bits.y&0x7ff00000u)==0u){x=x*4503599627370496.0LF;bits=unpackDouble2x32(x);adjust=-52;}
- int exponent=int((bits.y>>20)&2047u)-1023+adjust;
- double mantissa=packDouble2x32(uvec2(bits.x,(bits.y&0xfffffu)|0x3ff00000u));
- precise double t=(mantissa-1.0LF)/(mantissa+1.0LF);
- precise double square=t*t,term=t,sum=0.0LF;
- for(uint k=0u;k<16u;++k){sum=sum+term/double(2u*k+1u);term=term*square;}
- precise double high=double(exponent)*0.69314718055994528622676398299518LF;
- precise double low=double(exponent)*2.319046813846299558417771099e-17LF;
- precise double value=((high+2.0LF*sum)+low)*0.43429448190325182765112891891661LF;
- return value;
-}
-void increment64(uint at){uint lo=m[at]+1u;m[at]=lo;if(lo==0u)m[at+1]=m[at+1]+1u;}
+void increment64(uint at){uint lo=m[at]+1u;m[at]=lo;if(lo==0u)m[at+1u]=m[at+1u]+1u;}
 uint modulo64(uint at,uint divisor){
- // Shift a remainder without uint overflow, preserving unsigned64 modulo.
  uint remainder=0u;
  for(int bit=63;bit>=0;--bit){
-  uint nextBit=bit>=32?((m[at+1]>>uint(bit-32))&1u):((m[at]>>uint(bit))&1u);
+  uint nextBit=bit>=32?((m[at+1u]>>uint(bit-32))&1u):((m[at]>>uint(bit))&1u);
   uint gap=divisor-remainder;
   remainder=remainder>=gap?remainder-gap:remainder+remainder;
   if(nextBit!=0u)remainder=remainder==divisor-1u?0u:remainder+1u;
@@ -112,162 +105,185 @@ void main(){
 const char* covarianceBody=R"glsl(
 void main(){
  uint i=indexOf(),count=m[18];if(m[1]==0u||i>=p.count)return;
- // Phase0 writes contiguous observation-tile partials; phase1 reduces tiles
- // in ascending order. The original FP64 complex product is unchanged.
  if(p.a==0u){
   uint pair=i/p.c,tile=i%p.c,left=pair/count,right=pair%count;
   uint first=tile*p.b,limit=first+min(p.b,m[28]-first),observed=0u;
-  precise dvec2 value=dvec2(0.0LF);
+  vec4 value=cff_zero();
   for(uint k=first;k<limit;++k){uint n=k*m[27];
-   dvec2 a=raw[m[32+left]*m[16]+n],b=raw[m[32+right]*m[16]+n];
+   vec4 a=readRaw(m[32u+left]*m[16]+n),b=readRaw(m[32u+right]*m[16]+n);
    if(!finiteZ(a)||!finiteZ(b))reject(102u);
-   value=value+multiplyZ(a,conjZ(b));++observed;
+   value=cff_add(value,multiplyZ(a,conjZ(b)));++observed;
   }
-  if(!finiteZ(value))reject(103u);scratch[i]=value;
+  if(!finiteZ(value))reject(103u);writeScratch(i,value);
   atomicAdd(m[11],1u);if(pair==0u)atomicAdd(m[2],observed);return;
  }
- precise dvec2 value=dvec2(0.0LF);
- for(uint tile=0u;tile<p.c;++tile)value=value+scratch[i*p.c+tile];
- value=value/double(m[28]);if(!finiteZ(value))reject(103u);
- writeZ(192u+4u*i,value);atomicAdd(m[3],1u);atomicAdd(m[12],1u);
+ vec4 value=cff_zero();
+ for(uint tile=0u;tile<p.c;++tile)value=cff_add(value,readScratch(i*p.c+tile));
+ value=cff_div_real(value,ff_from_u32(m[28]));if(!finiteZ(value))reject(103u);
+ if(i==0u)m[464]=1u;writeZ(192u+4u*i,value);atomicAdd(m[3],1u);atomicAdd(m[12],1u);
 }
 )glsl";
 const char* weightsBody=R"glsl(
-void normalizeWeights(inout dvec2 w[8],uint count){
- // Same scale-safe direction normalization as ArrayReferenceSynthesizer.
- double scale=0.0LF;for(uint c=0u;c<count;++c){
-  if(!finiteZ(w[c])){reject(112u);return;}scale=max(scale,max(abs(w[c].x),abs(w[c].y)));}
- if(scale==0.0LF)return;
- precise double power=0.0LF;for(uint c=0u;c<count;++c){w[c]=w[c]/scale;power=power+normZ(w[c]);}
- double lengthValue=sqrt(power);
- if(!finiteD(lengthValue)||!(lengthValue>0.0LF)){reject(112u);return;}
- for(uint c=0u;c<count;++c)w[c]=w[c]/lengthValue;
+void normalizeWeights(inout vec4 w[8],uint count){
+ vec2 scale=vec2(0.0);for(uint c=0u;c<count;++c){
+  if(!finiteZ(w[c])){reject(112u);return;}scale=ff_max(scale,ff_max(ff_abs(w[c].xy),ff_abs(w[c].zw)));}
+ if(scale.x==0.0)return;
+ vec2 power=vec2(0.0);for(uint c=0u;c<count;++c){w[c]=cff_div_real(w[c],scale);power=ff_add(power,normZ(w[c]));}
+ vec2 lengthValue=ff_sqrt(power);
+ if(!finiteD(lengthValue)||!(lengthValue.x>0.0)){reject(112u);return;}
+ for(uint c=0u;c<count;++c)w[c]=cff_div_real(w[c],lengthValue);
 }
-double beamPower(dvec2 w[8],uint count,double loading){
- precise dvec2 value=dvec2(0.0LF);
- for(uint left=0u;left<count;++left){precise dvec2 projected=dvec2(0.0LF);
-  for(uint right=0u;right<count;++right)projected=projected+multiplyZ(readZ(192u+4u*(left*count+right)),w[right]);
-  value=value+multiplyZ(conjZ(w[left]),projected);
+vec2 beamPower(vec4 w[8],uint count,vec2 loading){
+ vec4 value=cff_zero();
+ for(uint left=0u;left<count;++left){vec4 projected=cff_zero();
+  for(uint right=0u;right<count;++right)projected=cff_add(projected,multiplyZ(readZ(192u+4u*(left*count+right)),w[right]));
+  value=cff_add(value,multiplyZ(conjZ(w[left]),projected));
  }
- return max(0.0LF,value.x-loading);
+ return ff_max(vec2(0.0),ff_sub(value.xy,loading));
 }
 void main(){
  if(indexOf()!=0u||m[1]==0u)return;uint count=m[18];bool retained=m[68]==count;
- precise double trace=0.0LF;for(uint c=0u;c<count;++c)trace=trace+readZ(192u+4u*(c*count+c)).x;
- precise double loading=readD(450u)*trace/double(count);
- if(!finiteD(trace)||trace<0.0LF||!finiteD(loading)||loading<0.0LF){reject(113u);return;}
- for(uint c=0u;c<count;++c){uint at=192u+4u*(c*count+c);dvec2 value=readZ(at);value.x=value.x+loading;writeZ(at,value);}
- precise dvec2 w[8],old[8],next[8],candidate[8];
+ vec2 trace=vec2(0.0);for(uint c=0u;c<count;++c)trace=ff_add(trace,readZ(192u+4u*(c*count+c)).xy);
+ vec2 loading=ff_div(ff_mul(readD(450u),trace),ff_from_u32(count));
+ if(!finiteD(trace)||trace.x<0.0||!finiteD(loading)||loading.x<0.0){reject(113u);return;}
+ for(uint c=0u;c<count;++c){uint at=192u+4u*(c*count+c);vec4 value=readZ(at);value.xy=ff_add(value.xy,loading);writeZ(at,value);}
+ vec4 w[8],old[8],next[8],candidate[8];
  for(uint c=0u;c<count;++c)old[c]=readZ(72u+4u*c);
- // Every basis seed participates, including modes outside the largest
- // diagonal's covariance block. Count every iteration in coverage evidence.
- uint completed=0u;double bestPower=-1.0LF;
+ uint completed=0u;vec2 bestPower=vec2(-1.0,0.0);
+ vec2 epsScale=ff_add_f32(vec2(1.0,0.0),1e-12);
  for(uint seed=0u;seed<count;++seed){
-  for(uint c=0u;c<count;++c)candidate[c]=dvec2(c==seed?1.0LF:0.0LF,0.0LF);
+  for(uint c=0u;c<count;++c)candidate[c]=vec4(c==seed?1.0:0.0,0.0,0.0,0.0);
   for(uint iteration=0u;iteration<m[22];++iteration){
-   for(uint left=0u;left<count;++left){precise dvec2 value=dvec2(0.0LF);
-    for(uint right=0u;right<count;++right)value=value+multiplyZ(readZ(192u+4u*(left*count+right)),candidate[right]);next[left]=value;}
+   for(uint left=0u;left<count;++left){vec4 value=cff_zero();
+    for(uint right=0u;right<count;++right)value=cff_add(value,multiplyZ(readZ(192u+4u*(left*count+right)),candidate[right]));next[left]=value;}
    normalizeWeights(next,count);for(uint c=0u;c<count;++c)candidate[c]=next[c];++completed;
   }
-  double power=beamPower(candidate,count,loading);
-  if(bestPower<0.0LF||power>bestPower*(1.0LF+1e-12LF)){
+  vec2 power=beamPower(candidate,count,loading);
+  if(bestPower.x<0.0||ff_gt(power,ff_mul(bestPower,epsScale))){
    bestPower=power;for(uint c=0u;c<count;++c)w[c]=candidate[c];
   }
  }
- precise dvec2 alignment=dvec2(0.0LF);
- if(retained)for(uint c=0u;c<count;++c)alignment=alignment+multiplyZ(conjZ(old[c]),w[c]);
- if(magnitudeZ(alignment)<=1e-12LF)
-  for(uint c=0u;c<count;++c)if(magnitudeZ(w[c])>1e-12LF){alignment=w[c];break;}
-  double amplitude=magnitudeZ(alignment);
-  if(!finiteZ(alignment)||!finiteD(amplitude)){reject(114u);return;}
-  if(amplitude>0.0LF){dvec2 phase=conjZ(alignment)/amplitude;for(uint c=0u;c<count;++c)w[c]=multiplyZ(w[c],phase);}
+ vec4 alignment=cff_zero();
+ if(retained)for(uint c=0u;c<count;++c)alignment=cff_add(alignment,multiplyZ(conjZ(old[c]),w[c]));
+ if(ff_le(magnitudeZ(alignment),vec2(1e-12,0.0)))
+  for(uint c=0u;c<count;++c)if(ff_gt(magnitudeZ(w[c]),vec2(1e-12,0.0))){alignment=w[c];break;}
+ vec2 amplitude=magnitudeZ(alignment);
+ if(!finiteZ(alignment)||!finiteD(amplitude)){reject(114u);return;}
+ if(amplitude.x>0.0){vec4 phase=cff_div_real(conjZ(alignment),amplitude);for(uint c=0u;c<count;++c)w[c]=multiplyZ(w[c],phase);}
  if(retained){
-  double smoothing=readD(448u);
-  for(uint c=0u;c<count;++c)next[c]=smoothing*old[c]+(1.0LF-smoothing)*w[c];normalizeWeights(next,count);
-  if(beamPower(next,count,loading)>=0.5LF*beamPower(w,count,loading))
+  vec2 smoothing=readD(448u),oneMinus=ff_sub(vec2(1.0,0.0),smoothing);
+  for(uint c=0u;c<count;++c)next[c]=cff_add(cff_mul_real(old[c],smoothing),cff_mul_real(w[c],oneMinus));normalizeWeights(next,count);
+  if(ff_ge(beamPower(next,count,loading),ff_mul_f32(beamPower(w,count,loading),0.5)))
    for(uint c=0u;c<count;++c)w[c]=next[c];
  }
- precise dvec2 projected[8];
- for(uint left=0u;left<count;++left){precise dvec2 value=dvec2(0.0LF);for(uint right=0u;right<count;++right)value=value+multiplyZ(readZ(192u+4u*(left*count+right)),w[right]);projected[left]=value;}
- precise dvec2 eigenvalue=dvec2(0.0LF);for(uint c=0u;c<count;++c)eigenvalue=eigenvalue+multiplyZ(conjZ(w[c]),projected[c]);
+ vec4 projected[8];
+ for(uint left=0u;left<count;++left){vec4 value=cff_zero();for(uint right=0u;right<count;++right)value=cff_add(value,multiplyZ(readZ(192u+4u*(left*count+right)),w[right]));projected[left]=value;}
+ vec4 eigenvalue=cff_zero();for(uint c=0u;c<count;++c)eigenvalue=cff_add(eigenvalue,multiplyZ(conjZ(w[c]),projected[c]));
  if(!finiteZ(eigenvalue)){reject(114u);return;}
- double principal=max(0.0LF,eigenvalue.x-loading);double fraction=principal/max(trace,1e-30LF);
- double ratio=principal/max(trace/double(count),1e-30LF);double gain=ratio<=1e-12LF?-120.0LF:10.0LF*positiveLog10(ratio);
+ vec2 principal=ff_max(vec2(0.0),ff_sub(eigenvalue.xy,loading));
+ vec2 fraction=ff_div(principal,ff_max(trace,vec2(1e-30,0.0)));
+ vec2 ratio=ff_div(principal,ff_max(ff_div(trace,ff_from_u32(count)),vec2(1e-30,0.0)));
+ vec2 gain=ff_le(ratio,vec2(1e-12,0.0))?vec2(-120.0,0.0):ff_mul_f32(positiveLog10(ratio),10.0);
  if(!finiteD(fraction)||!finiteD(gain))reject(104u);
  for(uint c=0u;c<count;++c){if(!finiteZ(w[c]))reject(105u);writeZ(72u+4u*c,w[c]);}
  writeD(104u,fraction);writeD(106u,gain);m[68]=count;increment64(66u);m[4]=completed;
 }
 )glsl";
 const char* combineBody=R"glsl(
-// Neighboring lanes compute neighboring samples. Four independent 32-sample
-// chunks share a workgroup; each chunk leader retains every original FP64 add.
-shared double sampleInputPower[128*8];
-shared double sampleOutputPower[128];
+shared vec2 sampleInputPower[128*8];
+shared vec2 sampleOutputPower[128];
 void main(){
  uint n=indexOf(),lane=gl_LocalInvocationID.x,count=m[18];
  if(n<m[16]){
-  precise dvec2 value=dvec2(0.0LF);
-  if(m[19]==2u){value=raw[m[32]*m[16]+n];}
-  else for(uint c=0u;c<count;++c){dvec2 x=raw[m[32+c]*m[16]+n];if(!finiteZ(x))reject(106u);
-   value=value+multiplyZ(conjZ(readZ(72u+4u*c)),x);
-   precise double contribution=normZ(x)/double(count);sampleInputPower[c*128u+lane]=contribution;}
-  if(!finiteZ(value))reject(107u);ref[n]=value;sampleOutputPower[lane]=normZ(value);
+  vec4 value=cff_zero();
+  if(m[19]==2u){value=readRaw(m[32]*m[16]+n);}
+  else {
+   vec2 countFF=ff_from_u32(count);
+   for(uint c=0u;c<count;++c){vec4 x=readRaw(m[32u+c]*m[16]+n);if(!finiteZ(x))reject(106u);
+    value=cff_add(value,multiplyZ(conjZ(readZ(72u+4u*c)),x));
+    sampleInputPower[c*128u+lane]=ff_div(normZ(x),countFF);}
+  }
+  if(!finiteZ(value))reject(107u);writeRef(n,value);sampleOutputPower[lane]=normZ(value);
  }
- // Every invocation, including inactive tail lanes, reaches this barrier.
  barrier();
  if((lane&31u)!=0u||n>=m[16])return;
  uint amount=min(32u,m[16]-n),chunk=n/32u;
- precise double inputPower=0.0LF,outputPower=0.0LF;
+ vec2 inputPower=vec2(0.0),outputPower=vec2(0.0);
  for(uint j=0u;j<amount;++j){
-  if(m[19]==1u)for(uint c=0u;c<count;++c)inputPower=inputPower+sampleInputPower[c*128u+lane+j];
-  outputPower=outputPower+sampleOutputPower[lane+j];
+  if(m[19]==1u)for(uint c=0u;c<count;++c)inputPower=ff_add(inputPower,sampleInputPower[c*128u+lane+j]);
+  outputPower=ff_add(outputPower,sampleOutputPower[lane+j]);
  }
- if(m[19]==1u){scratch[chunk]=dvec2(inputPower,outputPower);atomicAdd(m[7],1u);}
+ if(m[19]==1u){writeScratch(chunk,vec4(inputPower,outputPower));atomicAdd(m[7],1u);}
  atomicAdd(m[5],amount);
 }
 )glsl";
 const char* scaleBody=R"glsl(
-shared dvec2 scaleTile[128];
+shared vec2 scaleIn[128];
+shared vec2 scaleOut[128];
 void main(){
- // One workgroup prefetches; lane zero preserves ascending chunk additions.
  if(gl_WorkGroupID.x!=0u||gl_WorkGroupID.y!=0u||gl_WorkGroupID.z!=0u||m[19]!=1u)return;
- uint lane=gl_LocalInvocationID.x;precise double inputPower=0.0LF,outputPower=0.0LF;
- for(uint first=0u;first<m[29];first+=128u){
-  uint count=min(128u,m[29]-first);
-  scaleTile[lane]=lane<count?scratch[first+lane]:dvec2(0.0LF);
-  barrier();
-  if(lane==0u){for(uint j=0u;j<count;++j){dvec2 value=scaleTile[j];inputPower=inputPower+value.x;outputPower=outputPower+value.y;}}
+ uint lane=gl_LocalInvocationID.x;
+ vec2 localIn=vec2(0.0),localOut=vec2(0.0);
+ for(uint idx=lane;idx<m[29];idx+=128u){
+  vec4 v=readScratch(idx);
+  localIn=ff_add(localIn,v.xy);
+  localOut=ff_add(localOut,v.zw);
+ }
+ scaleIn[lane]=localIn;scaleOut[lane]=localOut;barrier();
+ for(uint w=64u;w>0u;w>>=1u){
+  if(lane<w){scaleIn[lane]=ff_add(scaleIn[lane],scaleIn[lane+w]);scaleOut[lane]=ff_add(scaleOut[lane],scaleOut[lane+w]);}
   barrier();
  }
  if(lane!=0u)return;
- if(!finiteD(inputPower)||inputPower<0.0LF||!finiteD(outputPower)||outputPower<0.0LF){reject(108u);return;}
- // Keep coherent array gain; this stage is an energy gate, not per-CPI AGC.
+ vec2 inputPower=scaleIn[0],outputPower=scaleOut[0];
+ if(!finiteD(inputPower)||inputPower.x<0.0||!finiteD(outputPower)||outputPower.x<0.0){reject(108u);return;}
  m[114]=0u;
- if(inputPower>0.0LF&&outputPower<0.25LF*inputPower){
-  uint strongest=0u;double strongestPower=-1.0LF;
-  for(uint c=0u;c<m[18];++c){precise double power=0.0LF;
-   for(uint n=0u;n<m[16];++n)power=power+normZ(raw[m[32+c]*m[16]+n]);
+ if(inputPower.x>0.0&&ff_lt(outputPower,ff_mul_f32(inputPower,0.25))){
+  uint strongest=0u;vec2 strongestPower=vec2(-1.0,0.0);
+  for(uint c=0u;c<m[18];++c){vec2 power=vec2(0.0);
+   for(uint n=0u;n<m[16];++n)power=ff_add(power,normZ(readRaw(m[32u+c]*m[16]+n)));
    if(!finiteD(power)){reject(108u);return;}
-   if(power>strongestPower){strongest=c;strongestPower=power;}
+   if(ff_gt(power,strongestPower)){strongest=c;strongestPower=power;}
   }
-  for(uint c=0u;c<m[18];++c)writeZ(72u+4u*c,dvec2(c==strongest?1.0LF:0.0LF,0.0LF));
-  m[114]=strongest+1u;writeD(104u,0.0LF);writeD(106u,0.0LF);m[64]=0u;m[65]=0u;
- }else if(inputPower==0.0LF){writeD(104u,0.0LF);writeD(106u,0.0LF);m[64]=0u;m[65]=0u;}
- writeD(108u,1.0LF);writeD(110u,inputPower);writeD(112u,outputPower);
+  for(uint c=0u;c<m[18];++c)writeZ(72u+4u*c,vec4(c==strongest?1.0:0.0,0.0,0.0,0.0));
+  m[114]=strongest+1u;writeD(104u,vec2(0.0));writeD(106u,vec2(0.0));m[64]=0u;m[65]=0u;
+ }else if(inputPower.x==0.0){writeD(104u,vec2(0.0));writeD(106u,vec2(0.0));m[64]=0u;m[65]=0u;}
+ writeD(108u,vec2(1.0,0.0));writeD(110u,inputPower);writeD(112u,outputPower);
 }
 )glsl";
 const char* normalizeBody=R"glsl(
 void main(){uint i=indexOf();if(i>=m[16]||m[19]!=1u)return;
- precise dvec2 value=m[114]!=0u?raw[m[32u+m[114]-1u]*m[16]+i]:ref[i];
- if(!finiteZ(value))reject(109u);ref[i]=value;
+ vec4 value=m[114]!=0u?readRaw(m[32u+m[114]-1u]*m[16]+i):readRef(i);
+ if(!finiteZ(value))reject(109u);writeRef(i,value);
  if((i&127u)==0u)atomicAdd(m[6],min(128u,m[16]-i));}
 )glsl";
 const char* spectrumBody=R"glsl(
-void main(){uint i=indexOf();if(i>=m[26])return;
- precise dvec2 value=dvec2(0.0LF);
- if(m[25]!=0u){for(uint block=0u;block<m[24];++block)value=value+multiplyZ(ref[block*m[23]+i],phases[block]);value=multiplyZ(value,phases[m[24]+i]);}
- else value=ref[i];
- if(!finiteZ(value))reject(110u);scratch[i]=value;
+shared vec4 spectrumTile[128];
+void main(){
+ if(m[25]!=0u&&m[23]==1u){
+  uint lane=gl_LocalInvocationID.x,group=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+  uint groups=1u+(p.count-1u)/128u;if(group>=groups)return;
+  uint at=group*128u+lane;vec4 value=cff_zero();
+  if(at<p.count)value=p.a==0u?multiplyZ(readRef(at),readPhase(at)):readScratch(p.b+at);
+  spectrumTile[lane]=value;barrier();
+  for(uint width=64u;width!=0u;width/=2u){
+   if(lane<width){spectrumTile[lane]=cff_add(spectrumTile[lane],spectrumTile[lane+width]);}
+   barrier();
+  }
+  if(lane==0u){
+   value=spectrumTile[0];if(groups==1u)value=multiplyZ(value,readPhase(m[24]));
+   if(!finiteZ(value))reject(110u);writeScratch(p.c+group,value);
+   if(p.a==0u)atomicAdd(m[8],min(128u,p.count-group*128u));
+  }
+  return;
+ }
+ uint i=indexOf();if(i>=m[26])return;
+ vec4 value=cff_zero();
+ if(m[25]!=0u){for(uint block=0u;block<m[24];++block)value=cff_add(value,multiplyZ(readRef(block*m[23]+i),readPhase(block)));value=multiplyZ(value,readPhase(m[24]+i));}
+ else value=readRef(i);
+ if(!finiteZ(value))reject(110u);
+ if(m[26]>1u)scratch[i]=uvec2(floatBitsToUint(value.x),floatBitsToUint(value.z));
+ else writeScratch(i,value);
  if((i&127u)==0u)atomicAdd(m[8],min(128u,m[26]-i)*(m[25]!=0u?m[24]:1u));
 }
 )glsl";
@@ -275,14 +291,91 @@ const char* readoutBody=R"glsl(
 void main(){uint i=indexOf();if(i>=m[23])return;
  uint shift=(m[16]+1u)/2u;
  uint at=m[25]!=0u?(shift/m[24]+i)%m[23]:(i*m[24]+shift)%m[16];
- dvec2 value=scratch[at]/double(m[16]);double amplitude=magnitudeZ(value);
- double level=amplitude<=1e-15LF?-300.0LF:20.0LF*positiveLog10(amplitude);
+ vec4 rawVal=m[26]>1u?cff_from_vec2(vec2(uintBitsToFloat(scratch[at].x),uintBitsToFloat(scratch[at].y))):readScratch(at);
+ vec4 value=cff_div_real(rawVal,ff_from_u32(m[16]));vec2 amplitude=magnitudeZ(value);
+ vec2 level=ff_le(amplitude,vec2(1e-15,0.0))?vec2(-300.0,0.0):ff_mul_f32(positiveLog10(amplitude),20.0);
  if(!finiteZ(value)||!finiteD(amplitude)||!finiteD(level))reject(111u);
- result[2u*i]=value.x;result[2u*i+1u]=value.y;result[2u*m[23]+i]=level;
+ result[2u*i]=f64_bits_from_ff(value.xy);result[2u*i+1u]=f64_bits_from_ff(value.zw);
+ result[2u*m[23]+i]=f64_bits_from_ff(level);
  if((i&127u)==0u)atomicAdd(m[9],min(128u,m[23]-i));}
 )glsl";
 const char* commitBody=R"glsl(
-void main(){uint i=indexOf();if(i<52u)m[128u+i]=m[64u+i];if(i==0u)m[10]=1u;}
+void main(){uint i=indexOf();if(m[0]!=0u)return;if(i<52u)m[128u+i]=m[64u+i];if(i==0u)m[10]=1u;}
+)glsl";
+// Parallel float-float anchor pilot reduction:
+// p.b==0: single-WG parallel tree reduction (direct test compatibility).
+// p.b==1: multi-WG pass 0 across p.c workgroups -> partials in scratch[4*wg+0..3].
+// p.b==2: single-WG pass 1 reducing p.c partials -> m[452..463].
+const char* anchorPilotBody=R"glsl(
+shared vec2 ap0[128], ap1[128], ap2[128], ap3[128];
+shared uint invalid;
+void finalizeAnchorPilot(vec2 a0, vec2 a1, vec2 a2, vec2 a3, uint bad) {
+ m[452]=0x504c5431u; m[453]=0u; m[454]=p.a; m[455]=m[16];
+ writeZ(456u,cff_zero()); writeZ(460u,cff_zero());
+ vec2 n=ff_mul(ff_sqrt(a2),ff_sqrt(a3));
+ if(bad==0u && ff_gt(n,vec2(1e-30,0.0)) && finiteD(n)) {
+   vec4 pilot=cff_div_real(vec4(a0,a1),n);
+   vec2 power=normZ(pilot);
+   if(finiteZ(pilot) && power.x>0.0 && ff_le(power,ff_add_f32(vec2(1.0,0.0),1e-9))) {m[453]|=1u;writeZ(456u,pilot);}
+ }
+ if(m[68]!=0u) {
+   vec4 anchor=readZ(72u); vec2 magnitude=magnitudeZ(anchor);
+   if(finiteZ(anchor)&&finiteD(magnitude)&&ff_gt(magnitude,vec2(1e-12,0.0))) {
+     m[453]|=2u; writeZ(460u,cff_div_real(anchor,magnitude));
+   }
+ }
+}
+void main(){
+ uint lane=gl_LocalInvocationID.x;
+ if(lane==0u) invalid=0u;
+ barrier();
+ vec2 s0=vec2(0.0),s1=vec2(0.0),s2=vec2(0.0),s3=vec2(0.0);
+ if(p.b==2u){
+   for(uint g=lane;g<p.c;g+=128u){
+     s0=ff_add(s0,ff_from_f64_bits(scratch[4u*g+0u]));
+     s1=ff_add(s1,ff_from_f64_bits(scratch[4u*g+1u]));
+     s2=ff_add(s2,ff_from_f64_bits(scratch[4u*g+2u]));
+     s3=ff_add(s3,ff_from_f64_bits(scratch[4u*g+3u]));
+   }
+ }else{
+   uint wg=p.b==1u?(gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x):0u;
+   uint groups=p.b==1u?p.c:1u;
+   if(wg>=groups)return;
+   uint stride=groups*128u;
+   uint localBad=0u;
+   for(uint at=wg*128u+lane;at<m[16];at+=stride){
+     vec4 r=readRef(at), a=readRaw(p.a*m[16]+at);
+     if(!finiteZ(r)||!finiteZ(a)) localBad=1u;
+     vec4 corr=multiplyZ(a,conjZ(r));
+     s0=ff_add(s0,corr.xy); s1=ff_add(s1,corr.zw);
+     s2=ff_add(s2,normZ(r)); s3=ff_add(s3,normZ(a));
+   }
+   if(localBad!=0u) atomicOr(invalid,1u);
+ }
+ ap0[lane]=s0; ap1[lane]=s1; ap2[lane]=s2; ap3[lane]=s3;
+ barrier();
+ for(uint w=64u;w>0u;w>>=1u){
+   if(lane<w){
+     ap0[lane]=ff_add(ap0[lane],ap0[lane+w]);
+     ap1[lane]=ff_add(ap1[lane],ap1[lane+w]);
+     ap2[lane]=ff_add(ap2[lane],ap2[lane+w]);
+     ap3[lane]=ff_add(ap3[lane],ap3[lane+w]);
+   }
+   barrier();
+ }
+ if(lane!=0u)return;
+ if(p.b==1u){
+   uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+   scratch[4u*wg+0u]=f64_bits_from_ff(ap0[0]);
+   scratch[4u*wg+1u]=f64_bits_from_ff(ap1[0]);
+   scratch[4u*wg+2u]=f64_bits_from_ff(ap2[0]);
+   scratch[4u*wg+3u]=f64_bits_from_ff(ap3[0]);
+   if(invalid!=0u) atomicOr(m[453],4u);
+   return;
+ }
+ uint bad=p.b==2u?((m[453]&4u)!=0u?1u:0u):invalid;
+ finalizeAnchorPilot(ap0[0],ap1[0],ap2[0],ap3[0],bad);
+}
 )glsl";
 inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  const std::pair<const char*,const char*> bodies[]={{"schedule",schedule},{"covariance",covarianceBody},{"weights",weightsBody},{"combine",combineBody},{"scale",scaleBody},{"normalize",normalizeBody},{"spectrum",spectrumBody},{"readout",readoutBody},{"commit",commitBody}};
@@ -291,12 +384,32 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  return result;
 }
 inline bool sameConfig(const ReferenceSpectrumConfig& a,const ReferenceSpectrumConfig& b){
- return a.mode==b.mode&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
+ return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
  a.analysisInterval==b.analysisInterval&&a.powerIterations==b.powerIterations&&a.covarianceSmoothing==b.covarianceSmoothing&&
  a.diagonalLoading==b.diagonalLoading&&a.bandwidthHz==b.bandwidthHz&&a.centreHz==b.centreHz&&a.epoch==b.epoch;
 }
 struct Shape {uint32_t decimation,bins,transform,stride,observations,chunks;
 bool folded;};
+struct SpectrumReductionLayout {uint32_t partials,passes,split,firstOffset,values;};
+inline SpectrumReductionLayout spectrumReductionLayout(uint32_t samples,uint64_t workspaceBytes){
+ if(!samples||samples>UINT32_MAX-127u)throw std::invalid_argument("Invalid spectrum reduction geometry");
+ const uint32_t partials=1+(samples-1)/128,second=partials>1?1+(partials-1)/128:0;
+ uint32_t passes=1;for(uint32_t n=partials;n>1;n=1+(n-1)/128)++passes;
+ const uint32_t split=passes%2?partials:second,values=partials+second;
+ if(uint64_t(values)*16>workspaceBytes)throw std::invalid_argument("Spectrum reduction borrowed workspace unavailable");
+ return {partials,passes,split,passes%2?0u:split,values};
+}
+// Shared by production and physical qualification: the final pass always
+// lands at scratch[0], the unchanged FFT/readout contract. Allocation-free.
+inline void appendSpectrum(VkCommandBuffer command,Kernel& kernel,const Shape& shape,uint64_t workspaceBytes){
+ if(!shape.folded||shape.bins!=1){kernel.append(command,{shape.transform,0,0,0,0});barrier(command);return;}
+ const auto layout=spectrumReductionLayout(shape.decimation,workspaceBytes);
+ uint32_t count=shape.decimation,source=0,destination=layout.firstOffset;
+ for(uint32_t pass=0;pass<layout.passes;++pass){
+  kernel.append(command,{count,pass==0?0u:1u,source,destination,0});barrier(command);
+  count=1+(count-1)/128;source=destination;destination=destination==0?layout.split:0;
+ }
+}
 // Counts only: no host covariance arithmetic. No buffer allocation grows.
 struct CovarianceLayout {uint32_t tileObservations,tiles,partials;
 uint64_t bytes;};
@@ -311,7 +424,7 @@ inline CovarianceLayout covarianceLayout(uint32_t observations,uint32_t refs,uin
  return {uint32_t(tileObservations),uint32_t(tiles),uint32_t(partials),partials*16};
 }
 
-inline Shape validate(const ReferenceSpectrumConfig& c,uint32_t n,uint32_t channels,double sampleRate){
+inline Shape validate(const ReferenceSpectrumConfig& c,uint32_t n,uint32_t channels,double sampleRate,uint64_t workBytes=uint64_t(gpu_native::tileBlocks)*gpu_native::fft*16){
  if(c.mode!=ReferenceMode::capturedArray&&c.mode!=ReferenceMode::capturedDedicated)throw std::invalid_argument("Unsupported captured reference mode");
  const size_t count=c.referenceChannels.size();
  if((c.mode==ReferenceMode::capturedArray&&(count<2||count>8))||(c.mode==ReferenceMode::capturedDedicated&&count!=1)||
@@ -331,16 +444,25 @@ inline Shape validate(const ReferenceSpectrumConfig& c,uint32_t n,uint32_t chann
  s.stride=std::max(1u,n/c.analysisSamples);
  s.observations=1+(n-1)/s.stride;
  s.chunks=1+(n-1)/32;
- if(uint64_t(s.chunks)*16>uint64_t(gpu_native::tileBlocks)*gpu_native::fft*16||s.transform>gpu_native::tileBlocks*gpu_native::fft)
+ if(uint64_t(s.chunks)*16>workBytes||uint64_t(s.transform)*16>workBytes)
   throw std::invalid_argument("GPU reference/spectrum borrowed workspace capacity unsupported");
  return s;
 }
-inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase){
+template<class Completed> inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase,Completed&& completed){
  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
  submit.commandBufferCount=1;submit.pCommandBuffers=&command;
  check(gpu_host::call(context.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context.queue,1,&submit,context.fence);}),phase);
  check(gpu_host::call(context.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_MAX);}),phase);
+ // Stage leases retire only while this completed submission fence is signaled.
+ // Always return the fence to the ordinary reusable state, including when a
+ // completion invariant rejects the transaction.
+ std::exception_ptr completionError;
+ try{completed();}catch(...){completionError=std::current_exception();}
  check(gpu_host::call(context.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context.device,1,&context.fence);}),phase);
+ if(completionError)std::rethrow_exception(completionError);
+}
+inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase){
+ submitAndWait(context,command,phase,[]{});
 }
 struct CommandOwner {
  Context& context;
@@ -353,6 +475,7 @@ struct CommandOwner {
  a.commandBufferCount=1;
  check(vkAllocateCommandBuffers(context.device,&a,&command),"reference auxiliary command");}
 };
+#include "GpuAtscPilot.private.h"
 class Stage {
  std::array<uint32_t,16> evidenceStatus_{};
  Context& context_;
@@ -360,12 +483,15 @@ class Stage {
  const uint32_t samples_,channels_;
  const double sampleRate_;
  const Shape shape_;
+ const bool productsOnly_;
  Buffer& reference_;
  Buffer& work_;
  const CovarianceLayout covariance_;
  std::unique_ptr<Buffer> metadata_,phases_,output_;
  std::unique_ptr<NativePlan> spectrumPlan_;
  std::vector<std::unique_ptr<Kernel>> kernels_;
+ std::unique_ptr<AtscPilotStage> atsc_;
+ std::unique_ptr<Kernel> anchorPilot_;
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  CommandOwner commitCommand_; // Freed before kernels/borrowed storage.
  std::vector<double> frequencies_;
@@ -398,19 +524,22 @@ class Stage {
 public:
  const auto& evidenceStatus()const{return evidenceStatus_;}
  const gpu_native::Timestamps& evidenceTimes()const{return *timestamps_;}
- Stage(Context& context,const ReferenceSpectrumConfig& c,uint32_t n,uint32_t channels,double sampleRate,Buffer& reference,Buffer& work)
-  :context_(context),config_(c),samples_(n),channels_(channels),sampleRate_(sampleRate),shape_(validate(c,n,channels,sampleRate)),reference_(reference),work_(work),covariance_(covarianceLayout(shape_.observations,uint32_t(c.referenceChannels.size()),work.bytes)),commitCommand_(context){
+ Stage(Context& context,const ReferenceSpectrumConfig& c,uint32_t n,uint32_t channels,double sampleRate,Buffer& reference,Buffer& work,bool productsOnly=false)
+  :context_(context),config_(c),samples_(n),channels_(channels),sampleRate_(sampleRate),shape_(validate(c,n,channels,sampleRate,work.bytes)),productsOnly_(productsOnly),reference_(reference),work_(work),covariance_(covarianceLayout(shape_.observations,uint32_t(c.referenceChannels.size()),work.bytes)),commitCommand_(context){
   if(reference.bytes<uint64_t(n)*16||work.bytes<std::max(uint64_t(shape_.chunks)*16,uint64_t(shape_.transform)*16)||
    context.candidate.properties.limits.maxPerStageDescriptorStorageBuffers<6||context.candidate.properties.limits.maxDescriptorSetStorageBuffers<6)
    throw std::runtime_error("Reference/spectrum storage unsupported");
+  if(!productsOnly&&shape_.folded&&shape_.bins==1)spectrumReductionLayout(shape_.decimation,work.bytes);
   constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-  metadata_=std::make_unique<Buffer>(context,metaWords*4,host,preferred);
-  const uint64_t phaseCount=shape_.folded?uint64_t(shape_.decimation)+shape_.bins:1;
-  if(phaseCount*16>context.candidate.properties.limits.maxStorageBufferRange)throw std::runtime_error("Spectrum phase storage unsupported");
-  phases_=std::make_unique<Buffer>(context,phaseCount*16,host,preferred);
-  output_=std::make_unique<Buffer>(context,std::max(uint64_t(shape_.bins)*24,uint64_t(512)),host,preferred);
-  spectrumPlan_=std::make_unique<NativePlan>(context,work_,shape_.transform,1,true,true);
+  metadata_=std::make_unique<Buffer>(context,metaWords*4,productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|host):host,preferred);
+  if(!productsOnly){
+   const uint64_t phaseCount=shape_.folded?uint64_t(shape_.decimation)+shape_.bins:1;
+   if(phaseCount*16>context.candidate.properties.limits.maxStorageBufferRange)throw std::runtime_error("Spectrum phase storage unsupported");
+   phases_=std::make_unique<Buffer>(context,phaseCount*16,host,preferred);
+   output_=std::make_unique<Buffer>(context,std::max(uint64_t(shape_.bins)*24,uint64_t(512)),host,preferred);
+   if(shape_.transform>1)spectrumPlan_=std::make_unique<NativePlan>(context,work_,shape_.transform,1,false,false);
+  }
   std::array<uint32_t,metaWords> words{};
   words[cfgN]=n;
   words[cfgChannels]=channels;
@@ -431,34 +560,54 @@ public:
   putD(words.data(),cfgLoading,c.diagonalLoading);
   std::memcpy(metadata_->mapped,words.data(),sizeof(words));
   metadata_->flush(0,metadata_->bytes);
-  auto* phases=static_cast<std::complex<double>*>(phases_->mapped);
-  if(shape_.folded){const uint32_t remainder=((n+1)/2)%shape_.decimation;
-  const double phase=-2.0*std::acos(-1.0)*remainder;
-   for(uint32_t block=0;block<shape_.decimation;++block)phases[block]=std::polar(1.0,phase*block/shape_.decimation);
-   for(uint32_t bin=0;bin<shape_.bins;++bin)phases[shape_.decimation+bin]=std::polar(1.0,phase*bin/n);
-  }else phases[0]={1,0};
-  phases_->flush(0,phases_->bytes);
-  frequencies_.reserve(shape_.bins);
-  for(uint32_t i=0;i<n;i+=shape_.decimation)frequencies_.push_back(((double(i)-n/2)*(sampleRate/n)+c.centreHz)/1000);
+  if(!productsOnly){
+   auto* phases=static_cast<std::complex<double>*>(phases_->mapped);
+   if(shape_.folded){const uint32_t remainder=((n+1)/2)%shape_.decimation;
+   const double phase=-2.0*std::acos(-1.0)*remainder;
+    for(uint32_t block=0;block<shape_.decimation;++block)phases[block]=std::polar(1.0,phase*block/shape_.decimation);
+    for(uint32_t bin=0;bin<shape_.bins;++bin)phases[shape_.decimation+bin]=std::polar(1.0,phase*bin/n);
+   }else phases[0]={1,0};
+   phases_->flush(0,phases_->bytes);
+   frequencies_.reserve(shape_.bins);
+   for(uint32_t i=0;i<n;i+=shape_.decimation)frequencies_.push_back(((double(i)-n/2)*(sampleRate/n)+c.centreHz)/1000);
+  }
   timestamps_=std::make_unique<gpu_native::Timestamps>(context);
  }
- void bind(Buffer& canonical){
+ void bind(Buffer& canonical,std::shared_ptr<Buffer> sharedAtscResult={}){
   if(!kernels_.empty())throw std::logic_error("Reference stage already bound");
-  for(const auto& entry:shaderSources())kernels_.push_back(std::make_unique<Kernel>(context_,entry.second.c_str(),std::vector<Buffer*>{metadata_.get(),&canonical,&reference_,&work_,phases_.get(),output_.get()}));
+  // The common six-binding shader declaration is also used for the ordinary
+  // spectrum kernels. The final-product route never dispatches those kernels.
+  std::vector<Buffer*> bindings{metadata_.get(),&canonical,&reference_,&work_,
+    phases_?phases_.get():metadata_.get(),output_?output_.get():metadata_.get()};
+  if(productsOnly_)for(const auto* binding:bindings)binding->requireDeviceLocal("canonical source reference");
+  for(const auto& entry:shaderSources())kernels_.push_back(std::make_unique<Kernel>(context_,entry.second.c_str(),bindings));
+  if(config_.atscPilotAided){
+   if(!productsOnly_||config_.mode!=ReferenceMode::capturedDedicated||
+      config_.pilotAnchor!=config_.referenceChannels.front()||sampleRate_!=std::floor(sampleRate_)||
+      sampleRate_>UINT32_MAX)throw std::invalid_argument("ATSC pilot projection requires a bound dedicated source");
+   atsc_=std::make_unique<AtscPilotStage>(context_,reference_,*metadata_,samples_,uint32_t(sampleRate_),std::move(sharedAtscResult));
+  }
+  if(config_.pilotAnchor!=UINT32_MAX) {
+   if(config_.pilotAnchor>=channels_)throw std::invalid_argument("GPU source pilot physical anchor unavailable");
+   const auto shader=std::string(common)+anchorPilotBody;
+   bindings[2]=&ambiguityReferenceBuffer();
+   anchorPilot_=std::make_unique<Kernel>(context_,shader.c_str(),bindings);
+  }
   commitCommand_.allocate();
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   check(vkBeginCommandBuffer(commitCommand_.command,&begin),"reference commit recording");
   barrier(commitCommand_.command);
   kernels_[8]->append(commitCommand_.command,{stateWords,0,0,0,0});
   barrier(commitCommand_.command);
-  VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  if(!productsOnly_){VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
   read.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
   read.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-  vkCmdPipelineBarrier(commitCommand_.command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&read,0,nullptr,0,nullptr);
+  vkCmdPipelineBarrier(commitCommand_.command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&read,0,nullptr,0,nullptr);}
   check(vkEndCommandBuffer(commitCommand_.command),"reference commit recording");
  }
  void append(VkCommandBuffer command){
   vkCmdFillBuffer(command,metadata_->handle,0,16*4,0);
+  if(anchorPilot_)vkCmdFillBuffer(command,metadata_->handle,452*4,12*4,0);
   barrier(command);
   VkBufferCopy copy{committed*4,pending*4,stateWords*4};
   vkCmdCopyBuffer(command,metadata_->handle,metadata_->handle,1,&copy);
@@ -481,12 +630,18 @@ public:
   barrier(command);
   kernels_[5]->append(command,{samples_,0,0,0,0});
   barrier(command);
+  if(atsc_)atsc_->append(command);
+  if(anchorPilot_) {
+   const uint32_t groups=samples_<=4096?1u:std::min<uint32_t>(256u,std::max<uint32_t>(1u,uint32_t(work_.bytes/32u)));
+   if(groups==1u){anchorPilot_->append(command,{128,config_.pilotAnchor,0,0,0});barrier(command);}
+   else{anchorPilot_->append(command,{groups*128u,config_.pilotAnchor,1,groups,0});barrier(command);
+        anchorPilot_->append(command,{128,config_.pilotAnchor,2,groups,0});barrier(command);}
+  }
   timestamps_->end(command,1);
+  if(productsOnly_)return;
   timestamps_->begin(command,2);
-  kernels_[6]->append(command,{shape_.transform,0,0,0,0});
-  barrier(command);
-  spectrumPlan_->append(command,-1);
-  barrier(command);
+  appendSpectrum(command,*kernels_[6],shape_,work_.bytes);
+  if(spectrumPlan_){spectrumPlan_->append(command,-1);barrier(command);}
   kernels_[7]->append(command,{shape_.bins,0,0,0,0});
   barrier(command);
   timestamps_->end(command,2);
@@ -506,6 +661,8 @@ public:
    throw std::runtime_error("GPU reference/spectrum coverage mismatch");
   return s;
  }
+ uint32_t covariancePartials() const{return covariance_.partials;}
+ void commitDevice(){submitAndWait(context_,commitCommand_.command,"reference device commit");}
  ReferenceCheckpoint commit(){const auto status=checkStatus();
   if(status[analyzed]){
    metadata_->invalidate(0,metadata_->bytes);
@@ -538,7 +695,13 @@ public:
   putD(words.data(),44,cp.scale);
   std::memcpy(static_cast<uint32_t*>(metadata_->mapped)+committed,words.data(),sizeof(words));
   metadata_->flush(committed*4,sizeof(words));
+  if(anchorPilot_) {
+   std::memset(static_cast<uint32_t*>(metadata_->mapped)+452,0,12*4);
+   metadata_->flush(452*4,12*4);
+  }
+  static_cast<uint32_t*>(metadata_->mapped)[464]=0;metadata_->flush(464*4,4);
   covarianceValid_=false;
+  if(atsc_){atsc_->reset();static_cast<uint32_t*>(metadata_->mapped)[30]=0;metadata_->flush(30*4,4);}
  }
  void reset(){ReferenceCheckpoint cp;
  cp.config=config_;
@@ -548,8 +711,26 @@ public:
  restore(cp);}
  const std::vector<double>& frequencies()const{return frequencies_;}
  uint32_t spectrumCount()const{return shape_.bins;}
+ AnchorEvidence anchorEvidence() const {
+  AnchorEvidence result; if(!anchorPilot_)return result;
+  metadata_->invalidate(452*4,12*4);
+  const auto* w=static_cast<const uint32_t*>(metadata_->mapped);
+  if(w[455]!=samples_ || w[452]!=UINT32_C(0x504c5431) || w[453]>3 || w[454]!=config_.pilotAnchor)
+    throw std::runtime_error("Resident source pilot receipt invalid");
+  result.computed=true; result.anchorChannel=w[454];
+  const auto value=[&](uint32_t index){std::array<double,2> z;std::memcpy(z.data(),w+index,sizeof(z));
+    return std::complex<double>{z[0],z[1]};};
+  if(w[453]&1u)result.pilot=value(456);
+  if(w[453]&2u)result.gauge=value(460);
+  return result;
+ }
+ Buffer& metadataBuffer(){return *metadata_;}
  Buffer& referenceBuffer(){return reference_;}
- void copySpectrum(ReferenceOutputs out){output_->invalidate(0,output_->bytes);
+ Buffer* atscState(){return atsc_?&atsc_->stateBuffer():nullptr;}
+ Buffer& ambiguityReferenceBuffer(){return atsc_?atsc_->resultBuffer():reference_;}
+ void copySpectrum(ReferenceOutputs out){
+  if(productsOnly_)throw std::logic_error("Spectrum output requires the diagnostic reference route");
+  output_->invalidate(0,output_->bytes);
  const auto* data=static_cast<const double*>(output_->mapped);
   std::memcpy(static_cast<void*>(out.spectrum),data,size_t(shape_.bins)*16);
   std::memcpy(out.spectrumDb,data+2*shape_.bins,size_t(shape_.bins)*8);}

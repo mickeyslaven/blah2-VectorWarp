@@ -1,12 +1,14 @@
 #include "process/utility/FixedExecutor.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include <chrono>
 #include <thread>
+#include <iostream>
 
 TEST_CASE("fixed executor validates its bounded worker set")
 {
@@ -111,4 +113,51 @@ TEST_CASE("borrowed executor contention expires without enqueuing stale work")
   REQUIRE(borrowed.load() == 0);
   REQUIRE_NOTHROW(executor.borrow(1, [&](std::size_t) { ++borrowed; }, [] {}));
   REQUIRE(borrowed.load() == 1);
+}
+
+TEST_CASE("back-to-back borrowed batches retire their own workers before completion", "[executor-width]")
+{
+  blah2::utility::FixedExecutor executor(4);
+  std::size_t minimum = executor.size(), reduced = 0;
+  std::atomic<std::size_t> visits{0};
+  for (unsigned batch = 0; batch < 1024; ++batch) {
+    if (batch % 2) executor.parallel_for(17,
+      [&](std::size_t) { visits.fetch_add(1, std::memory_order_relaxed); });
+    std::size_t admitted = 0;
+    executor.borrow(17, [&](std::size_t) { visits.fetch_add(1, std::memory_order_relaxed); }, [] {}, &admitted);
+    minimum = std::min(minimum, admitted);
+    reduced += admitted != executor.size();
+  }
+  std::cout << "executor_back_to_back capacity=" << executor.size() << " minimum_admitted=" << minimum <<
+    " reduced_batches=" << reduced << " total_batches=1024 preceding_parallel_batches=512\n";
+  REQUIRE(visits.load() == (1024 + 512) * 17);
+  REQUIRE(minimum == executor.size());
+}
+
+TEST_CASE("borrow retirement does not wait for unrelated blocked jobs", "[executor-width]")
+{
+  blah2::utility::FixedExecutor executor(2);
+  std::promise<void> release, entered;
+  auto gate = release.get_future().share();
+  auto began = entered.get_future();
+  auto background = executor.submit([&] { entered.set_value(); gate.wait(); });
+  const bool backgroundStarted = began.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  std::future<void> queued;
+  std::size_t admitted = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  auto borrowed = std::async(std::launch::async, [&] {
+    executor.borrow(1, [&](std::size_t) {
+      queued = executor.submit([&] { gate.wait(); });
+    }, [&] {
+      if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("retirement timed out");
+    }, &admitted);
+  });
+  const bool completedWithUnrelatedJobsBlocked =
+    borrowed.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  // Release every job before assertions/future propagation, even on failure.
+  release.set_value(); background.get(); borrowed.get();
+  if (queued.valid()) queued.get();
+  REQUIRE(backgroundStarted);
+  REQUIRE(completedWithUnrelatedJobsBlocked);
+  REQUIRE(admitted == 1);
 }

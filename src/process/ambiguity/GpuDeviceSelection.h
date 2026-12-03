@@ -39,13 +39,12 @@ inline std::string selectResidentGpuDevice(const std::string& json,
     if (id.find('\0') != std::string::npos ||
         std::find(seen.begin(), seen.end(), id) != seen.end()) invalid();
     seen.push_back(id);
-    if (device["shaderFloat64"].GetBool()) eligible.push_back(id);
-    else if (id == requested) explicitFp32 = true;
+    // Unified FP32 + float-float resident pipeline runs on all Vulkan compute devices.
+    eligible.push_back(id);
+    (void)explicitFp32;
   }
   std::sort(eligible.begin(), eligible.end());
   if (!requested.empty() && requested != "auto") {
-    if (explicitFp32)
-      throw std::runtime_error("GPU_NATIVE_UNSUPPORTED shaderFloat64=0 for selected device " + requested);
     if (std::find(eligible.begin(), eligible.end(), requested) == eligible.end())
       throw std::runtime_error("Selected resident GPU device is unavailable: " + requested);
     return requested;

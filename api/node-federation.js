@@ -22,6 +22,7 @@ const HTTPS_AGENT = new https.Agent({keepAlive: true, maxSockets: 16, maxFreeSoc
 const READS = new Set(['/api/federation/capabilities', '/api/system/status', '/api/upstream/status', '/api/illuminators/live',
   '/api/map', '/api/radar/frame', '/api/detection', '/api/tracker', '/api/tracker/fused', '/api/tracker/native',
   '/api/statistics', '/api/live-scorecard', '/api/live-scorecard/provisional',
+  '/api/evidence/coherent-fates',
   '/api/live-scorecard/association-basis', '/api/association/passes',
   '/api/recordings', '/api/bearing', '/api/bearing/diagnostic', '/api/array-calibration/status',
   '/api/locations', '/api/timestamp', '/api/timing',

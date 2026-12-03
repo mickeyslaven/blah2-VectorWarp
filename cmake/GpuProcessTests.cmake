@@ -1,6 +1,10 @@
 option(BLAH2_TEST_SOFTWARE_VULKAN "Run explicit CPU-only Vulkan parity tests in CTest (not physical GPU qualification)" OFF)
 add_executable(testGpuWorkerDouble ${PROJECT_ROOT}/test/gpu/WorkerDouble.cpp)
 target_link_libraries(testGpuWorkerDouble PRIVATE blah2GpuProcess)
+add_executable(testCoherentReductionProcess ${PROJECT_ROOT}/test/gpu/TestCoherentReductionProcess.cpp)
+target_link_libraries(testCoherentReductionProcess PRIVATE blah2CoherentReductionProcess)
+add_test(NAME coherentReductionProcessBoundary COMMAND testCoherentReductionProcess)
+set_tests_properties(coherentReductionProcessBoundary PROPERTIES TIMEOUT 30)
 include(${PROJECT_ROOT}/cmake/RapidJson.cmake)
 add_executable(testGpuDeviceSelection ${PROJECT_ROOT}/test/gpu/TestGpuDeviceSelection.cpp)
 target_compile_features(testGpuDeviceSelection PRIVATE cxx_std_17)
@@ -18,6 +22,26 @@ target_include_directories(testClutterReplayCheckpoint PRIVATE ${PROJECT_ROOT}/s
 add_test(NAME clutterReplayCheckpointCpuContract COMMAND testClutterReplayCheckpoint)
 set_tests_properties(clutterReplayCheckpointCpuContract PROPERTIES TIMEOUT 10)
 if(TARGET blah2GpuVulkan)
+  add_executable(testCoherentReductionVulkan ${PROJECT_ROOT}/test/gpu/TestCoherentReductionVulkan.cpp)
+  target_compile_features(testCoherentReductionVulkan PRIVATE cxx_std_17)
+  target_compile_definitions(testCoherentReductionVulkan PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testCoherentReductionVulkan PRIVATE ${PROJECT_ROOT}/src)
+  target_include_directories(testCoherentReductionVulkan SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testCoherentReductionVulkan PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads blah2RapidJson
+    blah2RadarData blah2FixedExecutor blah2Detection blah2Fusion)
+  target_compile_options(testCoherentReductionVulkan PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testCoherentReductionVulkan PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testCoherentReductionVulkan)
+  if(BLAH2_TEST_SOFTWARE_VULKAN)
+    add_test(NAME coherentReductionSoftwareVulkanParity COMMAND testCoherentReductionVulkan --software)
+    set_tests_properties(coherentReductionSoftwareVulkanParity PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
+      LABELS "software-vulkan;coherent-reduction")
+  endif()
   add_executable(testClutterReplaySoftware ${PROJECT_ROOT}/test/gpu/TestClutterReplaySoftware.cpp)
   target_compile_features(testClutterReplaySoftware PRIVATE cxx_std_17)
   target_compile_definitions(testClutterReplaySoftware PRIVATE VKFFT_BACKEND=0)
@@ -199,7 +223,7 @@ if(APPLE)
 endif()
 add_executable(testGpuDriverWorker ${BLAH2_GPU_DRIVER_WORKER_SOURCES})
 target_link_libraries(testGpuDriverWorker PRIVATE blah2GpuProcess
-  blah2GpuWidebandProcess blah2GpuResidentProcess ${CMAKE_DL_LIBS})
+  blah2GpuWidebandProcess blah2GpuResidentProcess blah2CoherentReductionProcess ${CMAKE_DL_LIBS})
 if(APPLE)
   target_link_libraries(testGpuDriverWorker PRIVATE ${BLAH2_METAL_FRAMEWORK} ${BLAH2_FOUNDATION_FRAMEWORK})
 endif()
@@ -225,6 +249,7 @@ set_tests_properties(residentWireCpuBoundary PROPERTIES TIMEOUT 10)
 add_executable(testGpuResidentProcess ${PROJECT_ROOT}/test/gpu/TestGpuResidentProcess.cpp
   ${PROJECT_ROOT}/src/process/analysis/ResidentReplaySnapshot.cpp
   ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentProcess.cpp
+  ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp
   ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentWire.cpp
   ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentProof.cpp)
 target_compile_features(testGpuResidentProcess PRIVATE cxx_std_17)
@@ -232,7 +257,8 @@ target_include_directories(testGpuResidentProcess PRIVATE
   ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
 target_link_libraries(testGpuResidentProcess PRIVATE Threads::Threads blah2RapidJson)
 add_test(NAME residentProcessCpuBoundary COMMAND testGpuResidentProcess)
-set_tests_properties(residentProcessCpuBoundary PROPERTIES TIMEOUT 10 RUN_SERIAL TRUE)
+add_test(NAME residentSharedSourceCpuBoundary COMMAND testGpuResidentProcess --shared-source-only)
+set_tests_properties(residentProcessCpuBoundary residentSharedSourceCpuBoundary PROPERTIES TIMEOUT 10 RUN_SERIAL TRUE)
 
 add_executable(testResidentReplaySnapshot ${PROJECT_ROOT}/test/gpu/TestResidentReplaySnapshot.cpp)
 target_compile_features(testResidentReplaySnapshot PRIVATE cxx_std_17)
@@ -259,8 +285,13 @@ if(TARGET blah2GpuResidentVulkan)
   add_test(NAME residentReplayShaderCpuCompile COMMAND testResidentReplayShaders)
   set_tests_properties(residentReplayShaderCpuCompile PROPERTIES TIMEOUT 30)
   # CPU-Vulkan execution is opt-in and refuses physical devices.
-  blah2_add_resident_vulkan_test(GpuTrackerCorrectness blah2Tracking)
-  blah2_add_resident_vulkan_test(GpuTbdFractional blah2Detection blah2Fusion)
+  blah2_add_resident_vulkan_test(GpuTrackerCorrectness blah2Tracking ${BLAH2_FFTW3_LIBRARY})
+  target_sources(testGpuTrackerCorrectness PRIVATE ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp)
+  # CoherentPathEvidence owns FFTW phase-transform plans directly. Keep the
+  # test's dependency explicit instead of relying on platform-specific
+  # transitive linker behavior through unrelated processing libraries.
+  blah2_add_resident_vulkan_test(GpuTbdFractional blah2Detection blah2Fusion
+    ${BLAH2_FFTW3_LIBRARY} ${BLAH2_FFTW3_THREADS_LIBRARY})
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     foreach(target IN ITEMS testGpuTrackerCorrectness testGpuTbdFractional)
       target_compile_options(${target} PRIVATE -Wno-return-type-c-linkage -Wno-unused-private-field)
@@ -272,8 +303,9 @@ if(BLAH2_TEST_SOFTWARE_VULKAN)
     message(FATAL_ERROR "BLAH2_TEST_SOFTWARE_VULKAN requires the resident Vulkan test targets")
   endif()
   add_test(NAME residentTemporalSoftwareVulkanParity COMMAND testGpuTbdFractional --software)
+  add_test(NAME residentSelectedComplexSoftwareVulkanParity COMMAND testGpuTbdFractional --software --selected-complex-only)
   add_test(NAME residentTrackerSoftwareVulkanParity COMMAND testGpuTrackerCorrectness --software)
-  set_tests_properties(residentTemporalSoftwareVulkanParity residentTrackerSoftwareVulkanParity
+  set_tests_properties(residentTemporalSoftwareVulkanParity residentSelectedComplexSoftwareVulkanParity residentTrackerSoftwareVulkanParity
     PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS "software-vulkan;resident-parity")
 endif()
 

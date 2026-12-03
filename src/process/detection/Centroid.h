@@ -35,10 +35,17 @@ public:
   /// @return Void.
   ~Centroid();
 
+  // Canonical open suppression rectangle. Exact boundary points do not
+  // overlap; consumers protecting an existing candidate use this same rule.
+  bool inSuppressionNeighborhood(double delay, double doppler,
+    double otherDelay, double otherDoppler) const;
+
   /// @brief Implement the 1D CFAR detector.
   /// @param x Detections from the 1D CFAR detector.
   /// @return Centroided detections.
-  std::unique_ptr<Detection> process(Detection *x, double currentCpiPreferenceSnr = 0);
+  // Optional exact source-index diagnostic; SIZE_MAX means not suppressed.
+  std::unique_ptr<Detection> process(Detection *x, double currentCpiPreferenceSnr = 0,
+    std::vector<size_t>* suppressedBy = nullptr);
 };
 
 #endif

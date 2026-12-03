@@ -2,9 +2,139 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <limits>
+#include <random>
+
+namespace {
+template<class Reference, class Anchor>
+std::optional<std::complex<double>> orderedAnchorPilot(Reference reference, Anchor anchor)
+{
+  if (reference.size() == 0 || reference.size() != anchor.size()) return std::nullopt;
+  std::complex<double> correlation{};
+  double referenceEnergy = 0, anchorEnergy = 0;
+  for (size_t i = 0; i < reference.size(); ++i) {
+    const std::complex<double> r = reference[i], a = anchor[i];
+    if (!std::isfinite(r.real()) || !std::isfinite(r.imag()) ||
+        !std::isfinite(a.real()) || !std::isfinite(a.imag())) return std::nullopt;
+    correlation += a * std::conj(r);
+    referenceEnergy += std::norm(r); anchorEnergy += std::norm(a);
+  }
+  const double normalization = std::sqrt(referenceEnergy * anchorEnergy);
+  if (!(normalization > 1e-30) || !std::isfinite(normalization)) return std::nullopt;
+  const auto result = correlation / normalization;
+  if (!std::isfinite(result.real()) || !std::isfinite(result.imag()) ||
+      !(std::norm(result) > 0) || std::norm(result) > 1 + 1e-9) return std::nullopt;
+  return result;
+}
+
+void requireExactPilot(const std::optional<std::complex<double>>& actual,
+    const std::optional<std::complex<double>>& expected)
+{
+  REQUIRE(bool(actual) == bool(expected));
+  if (!actual) return;
+  const std::array<double, 2> a{actual->real(), actual->imag()},
+    b{expected->real(), expected->imag()};
+  REQUIRE(std::memcmp(a.data(), b.data(), sizeof(a)) == 0);
+}
+}
+
+TEST_CASE("same-storage phase anchor preserves exact ordered correlation and refusal",
+    "[pilot-anchor]")
+{
+  std::mt19937 random(71839);
+  std::uniform_real_distribution<double> component(-1, 1);
+  std::vector<std::complex<double>> varied(65537);
+  for (size_t i = 0; i < varied.size(); ++i)
+    varied[i] = {std::ldexp(component(random), int(i % 161) - 80),
+      std::ldexp(component(random), int((i * 31) % 161) - 80)};
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double floor = 1e-15;
+  for (const auto& values : std::vector<std::vector<std::complex<double>>>{
+      {}, {{0, 0}}, {{-0.0, 0}, {0, -0.0}, {-0.0, -0.0}},
+      {{1, 2}, {-3, 4}, {.125, -.375}}, varied,
+      {{std::nextafter(floor, 0.0), 0}}, {{floor, 0}},
+      {{std::nextafter(floor, inf), 0}}, {{1e-200, -1e-200}},
+      {{1e80, -1e80}}, {{1e200, -1e200}},
+      {{1, 0}, {nan, 0}}, {{1, 0}, {0, nan}},
+      {{1, 0}, {inf, 0}}, {{1, 0}, {0, -inf}}}) {
+    const IqSampleView view{values.data(), values.size()};
+    const auto expected = orderedAnchorPilot(view, view);
+    requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(view, view), expected);
+    const auto copy = values;
+    const IqSampleView separate{copy.data(), copy.size()};
+    requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(view, separate), expected);
+    const std::deque<std::complex<double>> fifo(values.begin(), values.end());
+    requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(
+      IqSampleView{fifo}, IqSampleView{fifo}), expected);
+
+    std::vector<std::complex<float>> narrow;
+    const auto toFloat = [](double value) {
+      return std::abs(value) > std::numeric_limits<float>::max() ?
+        std::copysign(std::numeric_limits<float>::infinity(), float(std::signbit(value) ? -1 : 1)) :
+        float(value);
+    };
+    for (const auto value : values) narrow.emplace_back(toFloat(value.real()), toFloat(value.imag()));
+    const blah2::iq::SampleView native{narrow.data(), narrow.size()};
+    const auto nativeExpected = orderedAnchorPilot(native, native);
+    requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(native, native), nativeExpected);
+    const auto narrowCopy = narrow;
+    requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(native,
+      blah2::iq::SampleView{narrowCopy.data(), narrowCopy.size()}), nativeExpected);
+    requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(view, native),
+      orderedAnchorPilot(view, native));
+  }
+  // Neither null contiguous pointers (FIFO) nor overlapping storage establishes
+  // identical samples. Both must retain cross-correlation phase and rejection.
+  const std::deque<std::complex<double>> reference{{1, 2}, {3, 4}},
+    anchor{{-2, 1}, {-4, 3}};
+  requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(
+    IqSampleView{reference}, IqSampleView{anchor}),
+    orderedAnchorPilot(reference, anchor));
+  const std::vector<std::complex<double>> overlap{{1, 2}, {-2, 1}, {3, -4}};
+  const IqSampleView left{overlap.data(), 2}, right{overlap.data() + 1, 2};
+  requireExactPilot(ArrayReferenceSynthesizer::direct_path_anchor_pilot(left, right),
+    orderedAnchorPilot(left, right));
+  REQUIRE_FALSE(ArrayReferenceSynthesizer::direct_path_anchor_pilot(left,
+    IqSampleView{overlap.data(), 3}));
+}
+
+TEST_CASE("same-storage phase anchor avoids full correlation cost at CPI scale",
+    "[.performance][pilot-anchor-performance]")
+{
+  constexpr size_t count = 1u << 20;
+  std::vector<std::complex<float>> samples(count);
+  for (size_t i = 0; i < count; ++i)
+    samples[i] = {float(int(i % 127) - 63) / 64, float(int(i % 97) - 48) / 64};
+  const auto copy = samples;
+  const blah2::iq::SampleView source{samples.data(), count}, other{copy.data(), count};
+  double aliasMs = std::numeric_limits<double>::infinity(),
+    separateMs = std::numeric_limits<double>::infinity();
+  const auto measure = [&](bool alias) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = ArrayReferenceSynthesizer::direct_path_anchor_pilot(
+      source, alias ? source : other);
+    const double elapsed = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count();
+    REQUIRE(result);
+    REQUIRE(result->real() == 1);
+    return elapsed;
+  };
+  for (size_t round = 0; round < 8; ++round) {
+    const bool aliasFirst = round % 2 == 0;
+    const double first = measure(aliasFirst), second = measure(!aliasFirst);
+    if (!round) continue; // Both storage representations are warm before timing acceptance.
+    aliasMs = std::min(aliasMs, aliasFirst ? first : second);
+    separateMs = std::min(separateMs, aliasFirst ? second : first);
+  }
+  INFO("same-storage ms=" << aliasMs << ", distinct-storage ms=" << separateMs);
+  REQUIRE(aliasMs < .85 * separateMs);
+}
 
 TEST_CASE("direct-path diagnostic pilot preserves normalized weighted channel phase")
 {

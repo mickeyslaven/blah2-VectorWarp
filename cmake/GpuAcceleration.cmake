@@ -24,6 +24,18 @@ endfunction()
 add_library(blah2GpuProcess STATIC ${PROJECT_ROOT}/src/process/ambiguity/GpuProcess.cpp)
 target_compile_features(blah2GpuProcess PUBLIC cxx_std_17)
 target_include_directories(blah2GpuProcess PUBLIC ${PROJECT_ROOT}/src)
+add_library(blah2CoherentReductionProcess STATIC
+  ${PROJECT_ROOT}/src/process/integration/CoherentReductionProcess.cpp)
+target_compile_features(blah2CoherentReductionProcess PUBLIC cxx_std_17)
+target_include_directories(blah2CoherentReductionProcess PUBLIC ${PROJECT_ROOT}/src)
+target_link_libraries(blah2CoherentReductionProcess PUBLIC blah2GpuProcess blah2RapidJson Threads::Threads)
+if(TARGET blah2MultiIlluminatorRadar)
+  target_link_libraries(blah2MultiIlluminatorRadar PUBLIC blah2CoherentReductionProcess)
+endif()
+if(TARGET directPathCoherentReplayInspect)
+  target_link_libraries(directPathCoherentReplayInspect PRIVATE blah2CoherentReductionProcess)
+  target_compile_definitions(directPathCoherentReplayInspect PRIVATE VECTORWARP_COHERENT_REDUCTION_BACKEND=1)
+endif()
 add_library(blah2GpuWidebandProcess STATIC
   ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp
   ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandProcess.cpp)
@@ -42,7 +54,7 @@ add_library(blah2GpuResidentProcess STATIC
   ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentProcess.cpp)
 target_compile_features(blah2GpuResidentProcess PUBLIC cxx_std_17)
 target_include_directories(blah2GpuResidentProcess PRIVATE ${PROJECT_ROOT}/src)
-target_link_libraries(blah2GpuResidentProcess PUBLIC blah2GpuProcess blah2RapidJson Threads::Threads)
+target_link_libraries(blah2GpuResidentProcess PUBLIC blah2GpuProcess blah2GpuWidebandProcess blah2RapidJson Threads::Threads)
 if(TARGET blah2)
   target_link_libraries(blah2 PRIVATE blah2GpuResidentProcess)
 endif()
@@ -115,7 +127,7 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
     endif()
     add_executable(blah2GpuWorker ${BLAH2_GPU_WORKER_SOURCES})
     target_link_libraries(blah2GpuWorker PRIVATE blah2GpuProcess
-      blah2GpuWidebandProcess blah2GpuResidentProcess ${CMAKE_DL_LIBS})
+      blah2GpuWidebandProcess blah2GpuResidentProcess blah2CoherentReductionProcess ${CMAKE_DL_LIBS})
     if(APPLE)
       # Metal enumeration is isolated to the worker; never link it to blah2.
       target_link_libraries(blah2GpuWorker PRIVATE ${BLAH2_METAL_FRAMEWORK} ${BLAH2_FOUNDATION_FRAMEWORK})
@@ -189,7 +201,12 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
       if(TARGET blah2MultiIlluminatorRadar)
         target_compile_definitions(blah2MultiIlluminatorRadar PRIVATE VECTORWARP_RESIDENT_GPU=1)
       endif()
+      include(${PROJECT_ROOT}/cmake/RadarProducts.cmake)
+      # The module reuses the same calibrated FP64 fusion coefficients as the
+      # canonical source. Its static dependencies must be relocatable on Linux.
+      set_target_properties(blah2Fusion blah2Detection blah2RadarData blah2FixedExecutor PROPERTIES POSITION_INDEPENDENT_CODE ON)
       add_library(blah2GpuResidentVulkan MODULE
+        ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp
         ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentModule.cpp
         ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentWire.cpp
         ${PROJECT_ROOT}/src/process/analysis/ResidentReplaySnapshot.cpp)
@@ -199,7 +216,7 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
         ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/src)
       target_include_directories(blah2GpuResidentVulkan SYSTEM PRIVATE
         ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
-      target_link_libraries(blah2GpuResidentVulkan PRIVATE Vulkan::Vulkan
+      target_link_libraries(blah2GpuResidentVulkan PRIVATE ${BLAH2_FFTW3_LIBRARY} blah2Fusion blah2Detection Vulkan::Vulkan
         glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits
         blah2RapidJson Threads::Threads ${CMAKE_DL_LIBS})
       target_compile_options(blah2GpuResidentVulkan PRIVATE -Wno-missing-field-initializers)

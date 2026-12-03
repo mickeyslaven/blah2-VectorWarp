@@ -6,6 +6,7 @@ const {JSDOM} = require('./jsdom');
 const {configurationForReceiver} = require('../../api/config-store');
 const {getDeviceProfiles, FIELD_RULES, validateConfig} = require('../../api/config-manager');
 const {experimentalSettingCapability} = require('../../html/js/config_ui');
+const causalPolicy = 'coherent_causal_measured_prior_hybrid_research_v2';
 
 async function check(receiver, platform) {
   const config = configurationForReceiver(receiver);
@@ -35,6 +36,55 @@ async function check(receiver, platform) {
     }
     assert.equal(config.save.complex_cutout.state, false);
     assert.equal(config.process.tracker.initiate.doppler_ridge_clutter.enable, false);
+    for (const key of ['phase_coherent', 'phase_coherent_policy']) {
+      const path = `process.detection.track_before_detect.${key}`;
+      const field = w.document.querySelector(`[data-path="${path}"]`);
+      assert.ok(field, `${platform}/${receiver}: coherent research control present`);
+      assert.equal(field.querySelector('input, select').disabled, true, 'Live/default research control disabled');
+      const draft = structuredClone(config);
+      draft.process.detection.track_before_detect.enable = true;
+      assert.equal(experimentalSettingCapability(path, draft, FIELD_RULES).available,
+        key === 'phase_coherent_policy', 'Live policy can be selected before enabling coherent integration');
+      draft.capture.replay.state = true;
+      assert.equal(experimentalSettingCapability(path, draft, FIELD_RULES).available, true);
+      draft.capture.replay.state = false;
+      draft.process.detection.track_before_detect.phase_coherent_policy = causalPolicy;
+      assert.equal(experimentalSettingCapability(path, draft, FIELD_RULES).available, true);
+      draft.process.tracker.enable = false;
+      assert.equal(experimentalSettingCapability(path, draft, FIELD_RULES).available,
+        key === 'phase_coherent_policy', 'Live continuation requires enabled tracking');
+      draft.process.tracker.enable = true;
+      draft.process.detection.track_before_detect.phase_coherent_policy =
+        config.process.detection.track_before_detect.phase_coherent_policy;
+      if (key === 'phase_coherent') {
+        draft.capture.replay.state = false;
+        draft.process.detection.track_before_detect.phase_coherent = true;
+        assert.equal(experimentalSettingCapability(path, draft, FIELD_RULES).available, true,
+          'Invalid imported live configuration remains switch-off recoverable');
+        draft.process.detection.track_before_detect.phase_coherent = false;
+        assert.equal(experimentalSettingCapability(path, draft, FIELD_RULES).available, false);
+      }
+      assert.match(FIELD_RULES[path].presentation.join(' '), /research|replay/i);
+    }
+    const dyadicPath = 'process.detection.track_before_detect.dyadic_expiry_observation';
+    const dyadicField = w.document.querySelector(`[data-path="${dyadicPath}"]`);
+    assert.ok(dyadicField?.closest('.experimental-settings'),
+      `${platform}/${receiver}: dyadic observer visible in Experimental`);
+    const dyadicDraft = structuredClone(config);
+    Object.assign(dyadicDraft.process.detection.track_before_detect, {enable: true, max_cpis: 8,
+      phase_coherent: true, phase_coherent_policy: causalPolicy});
+    assert.equal(experimentalSettingCapability(dyadicPath, dyadicDraft, FIELD_RULES).available, true);
+    for (const invalidate of [
+      () => { dyadicDraft.process.detection.track_before_detect.max_cpis = 4; },
+      () => { dyadicDraft.process.detection.track_before_detect.phase_coherent = false; },
+      () => { dyadicDraft.process.tracker.enable = false; }]) {
+      invalidate();
+      assert.equal(experimentalSettingCapability(dyadicPath, dyadicDraft, FIELD_RULES).available, false);
+      Object.assign(dyadicDraft.process.detection.track_before_detect, {max_cpis: 8,
+        phase_coherent: true});
+      dyadicDraft.process.tracker.enable = true;
+    }
+    assert.equal(config.process.detection.track_before_detect.phase_coherent, false);
     for (const acceleration of ['cpu', 'gpu', 'auto', 'gpu-resident']) {
       const draft = structuredClone(config);
       draft.capture.replay.state = true;
@@ -50,6 +100,28 @@ async function check(receiver, platform) {
         key === 'doppler_window' ? 'hann' : 'automatic';
       assert.equal(validateConfig(draft).valid, false);
     }
+    // Imported invalid live research remains recoverable with a real DOM click.
+    config.process.detection.track_before_detect.enable = true;
+    config.process.detection.track_before_detect.phase_coherent = true;
+    await w.renderConfiguration();
+    const recovery = w.document.querySelector(
+      '[data-path="process.detection.track_before_detect.phase_coherent"] input');
+    assert.equal(recovery.disabled, false);
+    assert.equal(recovery.checked, true);
+    recovery.click();
+    assert.equal(recovery.checked, false);
+    assert.equal(recovery.disabled, true, 'Replay-only policy cannot be re-enabled live after recovery');
+    const policyControl = w.document.querySelector(
+      '[data-path="process.detection.track_before_detect.phase_coherent_policy"] select');
+    assert.equal(policyControl.disabled, false, 'Recovery can explicitly select the live continuation policy');
+    for (const option of policyControl.options)
+      assert.equal(option.disabled, option.value !== causalPolicy, 'Only causal continuation is selectable live');
+    policyControl.value = causalPolicy;
+    policyControl.dispatchEvent(new w.Event('change', {bubbles: true}));
+    assert.equal(recovery.disabled, false, 'Selecting the live policy enables its toggle');
+    recovery.click();
+    assert.equal(recovery.checked, true);
+    assert.equal(policyControl.value, causalPolicy, 'Enabling preserves the explicit policy');
   } finally { w.close(); }
 }
 (async () => {

@@ -38,7 +38,8 @@ public:
   /// @brief Implement the 1D CFAR detector.
   /// @param x Detections from the 1D CFAR detector.
   /// @return Interpolated detections.
-  std::unique_ptr<Detection> process(Detection *x, Map<std::complex<double>> *y);
+  std::unique_ptr<Detection> process(Detection *x, Map<std::complex<double>> *y,
+    std::vector<size_t>* sourceIndices = nullptr);
 };
 
 #endif

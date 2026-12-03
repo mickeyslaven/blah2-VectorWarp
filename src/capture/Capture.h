@@ -50,6 +50,7 @@ private:
   bool automaticClips = false;
   double clipPreSeconds = 0, clipMaximumSeconds = 0;
   blah2::RecordingContext recordingContext;
+  uint64_t liveSessionId = 0;
 
 public:
   struct SamplePosition
@@ -168,6 +169,9 @@ public:
   void set_paired_cpi_queue(PairedCpiQueue* queue) { pairedCpiQueue = queue; }
   SamplePosition live_sample_position() const;
   std::vector<double> input_gain_db() const;
+  std::shared_ptr<const blah2::LiveAcquisitionIdentity> live_acquisition_identity(
+    uint64_t expectedGeneration, uint64_t captureEpoch,
+    uint64_t firstSample, uint64_t endSample) const;
   uint64_t input_generation() const;
   bool requires_kraken_time_provenance() const {
     // Replay retains the configured receiver identity, but the recording

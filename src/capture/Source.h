@@ -131,6 +131,12 @@ public:
   virtual std::string recording_gain_provenance() const { return "sample-aligned-readback"; }
   virtual void set_recording_context(blah2::RecordingContext context);
   static std::string recording_code_sha256();
+  // Same actual backend readbacks as the recording producer, without making a
+  // file or claiming file authentication. Capture brackets this snapshot with
+  // source position/reset checks before publishing optional live evidence.
+  std::shared_ptr<const blah2::RecordingBlockMetadata> live_acquisition_metadata() {
+    return recording_block_metadata(processing_epoch());
+  }
 
   // File replay is receiver-independent and is owned by Capture/ReplayPlayer.
 

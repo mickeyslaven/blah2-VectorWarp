@@ -1,4 +1,5 @@
 #include "GpuResidentWire.h"
+#include "GpuResidentSharedSource.h"
 #include "GpuResidentBackend.h"
 #include "GpuResidentQualification.h"
 #include "CpuEvidenceDouble.h"
@@ -421,7 +422,93 @@ void failure(const std::string&exe,const char*mode){
  check(std::chrono::steady_clock::now()-start<std::chrono::seconds(3),"Injected failure exceeded bound");
 }
 }
+namespace {
+class SharedDouble final:public SharedSourceBackend {
+ std::string mode;uint32_t joined=0;bool active=false;
+public:
+ explicit SharedDouble(std::string device):mode(std::move(device)){}
+ std::unique_ptr<Backend> createLane(size_t lane,const Config& c,const Mapping& m)override{
+  check(lane==joined++&&c.coherent.deviceSource&&!(c.presence&bit(Section::canonical)),"Group materialized canonical lane IQ");
+  return std::make_unique<Double>(c,m);
+ }
+ void pushRaw(const blah2::wideband_gpu::Backend::InputView& input,uint64_t,uint64_t epoch)override{
+  if(mode=="disconnect")_exit(7);
+  if(mode=="timeout")std::this_thread::sleep_for(std::chrono::seconds(4));
+  check(joined==2&&epoch!=UINT64_MAX&&input.samples==128&&input.channels.size()==2,"Raw capture witness metadata differs");
+  for(unsigned ch=0;ch<2;++ch)for(size_t i=0;i<input.samples;++i)
+   check(input.channels[ch][i]==std::complex<float>(float(ch+1),float(i)),"Raw capture shared input differs");
+  active=true;
+ }
+ void reset()override{active=false;}
+ void shutdown()override{check(joined==2&&active,"Group released without processing both attached lanes");}
+};
+Config groupedConfig(const blah2::wideband_gpu::Config& source,size_t lane){
+ auto c=configuration();c.geometry.channels=1;c.surveillanceChannels={1};
+ c.reference.mode=ReferenceMode::capturedDedicated;c.reference.channels={0};
+ c.reference.centreHz=source.lanes.at(lane).frequencyHz;c.detector.integrationCpis=8;c.tracker.n=9;c.tracker.nDelete=7;
+ auto& f=c.coherent;f.enabled=f.deviceSource=true;f.sourceEpoch=0;f.sourcePlan=100+lane;
+ f.sourceLane=uint32_t(lane);f.sourceSamplesPerCpi=128;f.captureSampleRateHz=256000;f.delaySampleRateHz=128000;
+ f.nominalPfa=c.detector.pfa;f.ordinaryPfaFraction=1;f.upstreamSpatialTrials=1;f.familyPfaFraction=.5;
+ f.detectionCapacity=12;f.familyCapacity=12288;f.selectedCandidateLimit=4096;f.ridge={true,12,3,.25};
+ f.minimumPilotCoherence=.25;f.maximumNis=11;f.cpiHopSeconds=.00025;c.presence=wire::mandatoryPresence(c);return c;
+}
+void sharedChecks(const std::string& exe){
+ blah2::wideband_gpu::Config capture{256000,2,128,{{500000,2,0,{.25,.5,.25}},{520000,2,20000,{.25,.5,.25}}}};
+ blah2::GpuProcessOptions o;o.executable=exe;o.startupMs=2000;o.frameMs=500;o.offlineFixedPublication=true;
+ std::vector<std::complex<float>> a(128),b(128);for(size_t i=0;i<a.size();++i){a[i]={1,float(i)};b[i]={2,float(i)};}
+ blah2::wideband_gpu::Backend::InputView raw{{a.data(),b.data()},128};
+ auto c0=groupedConfig(capture,0),c1=groupedConfig(capture,1);
+ {
+  auto liveOpt=o;liveOpt.offlineFixedPublication=false;
+  auto lc0=c0,lc1=c1;lc0.coherent.sourceEpoch=UINT64_MAX;lc1.coherent.sourceEpoch=UINT64_MAX;
+  auto live=createSharedSource(capture,"cpu-test-double",liveOpt);
+  auto ll=live->createLane(lc0,liveOpt);auto lr=live->createLane(lc1,liveOpt);
+  live->pushRaw(raw,0,1);
+  reject([&]{live->pushRaw(raw,128,2);},"Live unreset epoch jump admitted");
+  ll->resetInput();lr->resetInput();live->reset();
+  live->pushRaw(raw,0,2);
+  ll.reset();lr.reset();live->shutdown();
+ }
+ reject([&]{createSharedSource(capture,"fp64-unavailable",o);},"Unavailable device accepted");
+ auto wrongRate=c0;wrongRate.coherent.captureSampleRateHz/=2;
+ {auto bad=createSharedSource(capture,"cpu-test-double",o);
+  reject([&]{bad->createLane(wrongRate,o);},"Mismatched raw rate admitted");}
+ auto normal=createSharedSource(capture,"cpu-test-double",o);
+ reject([&]{normal->pushRaw(raw,1,0);},"Group accepted raw input before attachment");
+ reject([&]{normal->createLane(c1,o);},"Out-of-order lane attached");
+ auto loud=c0;loud.presence|=bit(Section::maps);
+ reject([&]{normal->createLane(loud,o);},"Dense maps accepted in shared frontend");
+ auto l=normal->createLane(c0,o);auto r=normal->createLane(c1,o);
+ reject([&]{l->input();},"Grouped session returned a per-lane host payload");
+ reject([&]{normal->createLane(c0,o);},"Duplicate group member accepted");
+ auto d=normal->pushRaw(raw,1,0);check(d.lanes.size()==2&&d.lanes[0].firstRemainder==1&&d.lanes[1].outputSamples==64,"Decimated range lost source phase");
+ reject([&]{normal->pushRaw(raw,132,0);},"Unreset source gap admitted");
+ reject([&]{normal->pushRaw(raw,129,1);},"Unreset capture epoch admitted");
+ normal->pushRaw(raw,129,0);
+ l->resetInput();r->resetInput();normal->reset();normal->pushRaw(raw,901,0);
+ l.reset();r.reset();normal->shutdown();normal.reset();reaped();
+ setenv("VECTORWARP_TEST_RESIDENT_MODE","reference-error",1);
+ auto failed=createSharedSource(capture,"cpu-test-double",o);l=failed->createLane(c0,o);r=failed->createLane(c1,o);
+ failed->pushRaw(raw,0,0);
+ l->begin({1,1,0,{0,c0.coherent.sourcePlan,0,128,0}});
+ reject([&]{l->receivePrepared();},"Sibling source failure was published");
+ reject([&]{failed->pushRaw(raw,128,0);},"Failed group accepted later source");
+ l.reset();r.reset();failed.reset();
+ unsetenv("VECTORWARP_TEST_RESIDENT_MODE");
+ for(const char* fault:{"disconnect","timeout"}){
+  auto bounded=o;bounded.frameMs=150;auto interrupted=createSharedSource(capture,fault,bounded);
+  auto a=interrupted->createLane(c0,o),b=interrupted->createLane(c1,o);
+  const auto start=std::chrono::steady_clock::now();
+  reject([&]{interrupted->pushRaw(raw,0,0);},"Disconnected/late worker accepted raw source");
+  reject([&]{interrupted->pushRaw(raw,128,0);},"Poisoned raw source resumed");
+  check(std::chrono::steady_clock::now()-start<std::chrono::seconds(2),"Shared worker fault exceeded bound");
+ }
+ std::cout<<"COMPLETE grouped raw transport, two lane attachments, epoch zero, reset, source refusal and sticky lane failure; gpu_execution=0\n";
+}
+}
 int main(int argc,char**argv)try{
+ if(argc==2&&std::strcmp(argv[1],"--resident-source-v1")==0)return runSharedSourceWorker([](const auto&,const auto& device){if(device=="fp64-unavailable")throw std::runtime_error("FP64 unavailable");return std::make_unique<SharedDouble>(device);});
+ if(argc==2&&std::strcmp(argv[1],"--shared-source-only")==0){sharedChecks(argv[0]);return 0;}
  if(argc==2&&std::strcmp(argv[1],"--temporal-v1")==0){
   class TemporalDouble final:public blah2::temporal_gpu::Backend {
    uint32_t count_,depth_,available_=0;

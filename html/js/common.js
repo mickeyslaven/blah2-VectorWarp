@@ -1262,6 +1262,9 @@ function renderReplayTransport(processor) {
 // Acknowledgement is browser-local; the API retains the migration evidence.
 const acknowledgedConfigMigrations = new Set();
 function showConfigMigrations(receipts, history = false, evidence = {}) {
+  // Read-only wall displays cannot review or apply migrations. A modal here
+  // obscures live radar and leaks operator-only command details onto kiosks.
+  if (!history && document.body.classList?.contains('distance-view')) return;
   if (!Array.isArray(receipts)) receipts = [];
   const prefix = `vectorwarp:config-migration:v1:${new URL(liveApiUrl('/api/config'), window.location.href).href}:`;
   const unseen = receipt => {

@@ -490,10 +490,10 @@ class MultiIlluminatorEvidence {
       const statistics = timing === 'provisional' ? lane.operational : lane.exact;
       return typeof statistics.associationPasses === 'function' ? statistics.associationPasses() : [];
     });
-    const directionalPassSets = lanes.map(lane => {
+    const directionalPassSets = lanes.map((lane, index) => {
       const statistics = timing === 'provisional' ? lane.operational : lane.exact;
-      return typeof statistics.associationPasses === 'function' ?
-        statistics.associationPasses({durationMs: 24 * 60 * 60 * 1000}) : [];
+      const cutoff = (statistics.now?.() ?? Date.now()) - 24 * 60 * 60 * 1000;
+      return passSets[index].filter(pass => pass.finalized_at >= cutoff);
     });
     return {schema: `vectorwarp-${kind}-aggregate-v1`, scope: 'all-illuminators-non-merged',
       aggregate: true, selected_channel: null, timing_policy: timing,

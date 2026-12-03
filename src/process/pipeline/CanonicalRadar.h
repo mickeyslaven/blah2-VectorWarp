@@ -15,6 +15,7 @@
 #include "process/fusion/Noncoherent.h"
 #include "process/fusion/CoherentBeamBank.h"
 #include "process/ambiguity/GpuResidentCoordinator.h"
+#include "process/ambiguity/GpuResidentEvidenceLayout.h"
 #include "process/analysis/ReplayCoherentObserver.h"
 #include "process/ambiguity/BearingManifold.h"
 #include "process/tracker/Tracker.h"
@@ -34,6 +35,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace blah2 { struct LiveAcquisitionIdentity; }
+namespace blah2::resident { class SharedSource; }
 namespace blah2::pipeline
 {
 using multi_illuminator::LaneHealthStatus;
@@ -71,6 +74,7 @@ struct AdvancedFeatureConfig
   uint32_t detectorIntegrationCpis = 1;
   uint32_t detectorIntegrationMotionBins = 0;
   bool trackBeforeDetect = false;
+  detection::CoherentIntegrationConfig coherentIntegration;
   bool trackerBeamToleranceConfigured = false;
   bool trackerGpuCapacityConfigured = false;
   // Resolved normalized tracking policy; independent of ingress arrangement.
@@ -89,6 +93,26 @@ inline bool requiresResidentProducts(const AdvancedFeatureConfig& config)
 {
   return config.surveillanceFusionMode == "noise_whitened_beam_bank" ||
     config.bearing || config.trackerBeamToleranceConfigured || config.residentDiagnostics;
+}
+
+// The causal policy has one detector/tracker owner even with phase disabled:
+// its power control must exercise the same products as its continuation arm.
+inline bool usesCanonicalProductOwner(const AdvancedFeatureConfig& config)
+{
+  return config.coherentIntegration.enabled || config.coherentIntegration.policy ==
+    detection::CoherentResearchPolicy::causalContinuationV2;
+}
+
+inline void configureResidentProductOwner(resident::Config& frontend,
+    const AdvancedFeatureConfig& config)
+{
+  if (frontend.coherent.enabled || !usesCanonicalProductOwner(config)) return;
+  // Bearing publication currently requires the resident private tracker.
+  // Never silently discard it when choosing the canonical host tracker.
+  if (config.bearing || frontend.bearing.enabled)
+    throw std::invalid_argument("Canonical coherent products do not yet support resident tracker bearing publication");
+  frontend.detector = {};
+  frontend.tracker = {};
 }
 
 // AUTO chooses an implementation without changing configured radar features.
@@ -131,11 +155,23 @@ inline bool shouldOfferPortableGpuClutter(const std::string& accelerationMode,
 
 inline bool shouldAttemptTemporalProducts(const std::string& mode,
   bool fp64Selectable, bool coherent, bool detection, uint32_t depth,
-  bool portableClutterRequired = false)
+  bool portableClutterRequired = false, const blah2::detection::CoherentIntegrationConfig& phaseCoherent = {})
 {
   return (mode == "auto" || mode == "gpu" || mode == "gpu-resident") &&
-    fp64Selectable && !coherent && detection && !portableClutterRequired &&
+    fp64Selectable && !coherent && pipeline::temporalPowerBackendCompatible(phaseCoherent) &&
+    detection && !portableClutterRequired &&
     (depth == 2 || depth == 4 || depth == 8);
+}
+
+// Sparse causal projections execute on their bounded host pool; the dense
+// coherent worker cannot consume that contract. Frontend acceleration remains
+// independently selected above, including resident reference/clutter/CAF.
+inline bool shouldAttemptCoherentReduction(const std::string& mode,
+    const detection::CoherentIntegrationConfig& config)
+{
+  return config.enabled &&
+    config.policy != detection::CoherentResearchPolicy::causalContinuationV2 &&
+    (mode != "cpu" || config.requireGpuReduction);
 }
 
 struct RadarConfig
@@ -179,6 +215,8 @@ struct RadarConfig
   // the identical CPU algorithm when the OS or device cannot support it.
   std::string accelerationMode = "cpu";
   std::string accelerationDevice = "auto";
+  // Qualified execution capability, never a detector policy or plan override.
+  std::shared_ptr<integration::CoherentReduction::Backend> coherentReductionBackend;
   // Aggregate resident frontend ceilings, shared across configured lanes.
   uint32_t residentMaximumSessions = 8;
   // Shared lane ceiling; each worker still clamps allocations to the selected
@@ -192,6 +230,17 @@ struct RadarConfig
   // from a waveform label; explicit admission is identical live and replay.
   bool experimentalFmReferenceQualityFilter = false;
   bool offlineReplay = false;
+  bool replayPrimaryParity = false;
+  // Offline coherent-evidence adapter only.  It permits a resident selected
+  // beam observer to retain the canonical winner/phaser/power products
+  // without copying every per-channel CAF back through host product stages.
+  // Construction and observer admission fail unless detector/tracker and
+  // every other map consumer are disabled; this never changes a live radar
+  // product route.
+  bool nativeCafSelectedProjectionOnly = false;
+  std::shared_ptr<resident::SharedSource> sharedCaptureSource;
+  std::optional<uint64_t> fixedPublicationSourceEpoch; // Explicit capture.replay publication plan.
+  bool liveCanonicalResidentEligible = true;
   bool arrayReference = false;
   uint32_t referenceChannel = 0;
   std::vector<uint32_t> referenceChannels;
@@ -208,11 +257,35 @@ struct RadarConfig
   AdvancedFeatureConfig advanced;
 };
 
+// Live gpu-resident uses the exact same zero-spill full-GPU canonical
+// pipeline as offline fixed-publication replay whenever the configured
+// stages match the resident canonical contract.
+inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
+{
+  if (config.fixedPublicationSourceEpoch) return true;
+  const auto& phase = config.advanced.coherentIntegration;
+  const bool residentRoute = config.accelerationMode == "gpu-resident" ||
+    (config.accelerationMode == "auto" && requiresResidentProducts(config.advanced));
+  return !config.offlineReplay && config.liveCanonicalResidentEligible &&
+    residentRoute && config.residentProductTemplate.has_value() &&
+    config.stages.clutter && config.stages.detection && config.stages.tracking &&
+    config.advanced.detectorIntegrationCpis == 8 && phase.enabled &&
+    (phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
+     phase.policy == detection::CoherentResearchPolicy::causalContinuationV2) &&
+    !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
+    !config.nativeCafSelectedProjectionOnly &&
+    !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;
+}
+
 // Public for deterministic native contract tests and replay tooling. Throws
 // if a projection cannot be represented by the processor's bounded types.
 RadarConfig scaleRadarConfigForLane(RadarConfig config,
   uint32_t laneSampleRateHz);
 RadarConfig applyLaneTopology(RadarConfig config, const iq::SignalDefinition& definition);
+// One exact regular-polygon representation adapter for runtime and retained-IQ
+// replay. Rejects arrays/order that the resident ABI cannot represent.
+resident::FusionConfig resolveResidentFusion(const CoherentBeamBank::Config& geometry,
+  resident::FusionMode mode);
 
 // Resolve physical units once, after canonical ambiguity geometry is known.
 // CPU, portable GPU, resident GPU and startup oracles consume this same plan.
@@ -220,18 +293,115 @@ RadarConfig applyLaneTopology(RadarConfig config, const iq::SignalDefinition& de
 // association gate is refused, never removed from the configured policy.
 RadarPlan resolveRadarPlan(const RadarConfig& config, const Ambiguity& ambiguity,
   uint32_t sampleRateHz, uint64_t frequencyHz, uint32_t samples,
-  bool spatialEvidence = false);
+  bool spatialEvidence = false, uint32_t observationExecutorCapacity = 2);
+
+// Owned facts from the canonical pre-temporal CAF. Storage/backend facts stay
+// separate from the two immutable plans; an absent measurement stays absent.
+struct NativeCafIdentity {
+  std::string illuminatorId, resolvedProductPlan, resolvedFrontendPlan;
+  std::string referenceConditioningIdentity, referenceGaugeIdentity;
+  std::string processingBackendIdentity;
+  uint64_t publicationSequence = 0;
+  uint64_t frequencyHz = 0;
+  uint32_t sampleRateHz = 0, occupiedBandwidthHz = 0, samples = 0, correlationSamples = 0;
+  // Canonical uncentred-local-DFT phase convention:
+  // 2*c_D*sampleRateHz = (dopplerRows-1)*correlationSamples.
+  uint64_t localDftPhaseOriginTwiceSamples = 0;
+  uint64_t firstInputSample = 0, endInputSample = 0;
+  uint32_t inputSamplesPerOutput = 1;
+  std::vector<uint32_t> channelIds, referenceChannelIds;
+  bool arrayReference = false, samplePositionAvailable = false;
+  uint64_t captureEpoch = 0, captureFirstSample = 0, captureEndSample = 0;
+  uint32_t captureSampleRateHz = 0;
+  double referenceConditioningBandwidthHz = 0;
+  uint32_t integrationMotionBins = 0, integrationBeamTolerance = UINT32_MAX, beamCount = 0;
+  std::optional<std::complex<double>> directPathPilot;
+  std::optional<uint32_t> pilotAnchorChannel;
+  std::shared_ptr<const LiveAcquisitionIdentity> liveAcquisition;
+};
 
 struct RadarFrame
 {
   using DetectorIntegrationMetrics = detection::IntegrationMetrics;
   struct InputProcessingMetrics {
+    // Diagnostic wall intervals and acknowledged device timestamps, never
+    // radar-plan identity or inference input. Worker intervals are inclusive
+    // (nested labels must not be summed with their parents).
+    struct ResidentTiming {
+      bool available = false;
+      double referenceReadyMs = 0, pilotMs = 0, preparedWaitMs = 0, mapImportMs = 0, commitMs = 0;
+      double workerEnvelopeMs = 0, workerUnaccountedMs = 0;
+      std::array<double, 26> workerHostMs{};
+      std::array<double, 4> referenceGpuMs{};
+      std::array<double, 3> clutterReferenceGpuMs{};
+      std::array<double, 9> clutterBatchGpuMs{};
+      std::array<double, 14> productGpuMs{};
+      double packGpuMs = 0, subtractPackGpuMs = 0;
+      uint32_t batchCount = 0, batchCapacity = 0;
+      uint64_t mapImportBytes = 0;
+    } resident;
     std::string path = "loaded_double";
     uint64_t widenedSamples = 0, copiedSamples = 0;
     uint64_t contiguousSamples = 0, contiguousAllocations = 0;
     uint64_t dequeMaterializations = 0, materializedSamples = 0;
     double materializationMs = 0;
-    double ingestionMs = 0, pilotQualityMs = 0, pilotProjectionMs = 0;
+    double ingestionMs = 0, pilotQualityMs = 0, pilotProjectionMs = 0, pilotAnchorMs = 0;
+    RawIqStages::ReferenceClutterTiming referenceClutter;
+    double nativeObserverMs = 0, nativeStagingMs = 0;
+    uint64_t nativeMetricRefreshCells = 0;
+    // Queue and join intervals overlap the task and next CPI's frontend.
+    // productTaskMs includes all ordered product work and local destruction;
+    // integration/coherent timers are nested subsets, not the complete cost.
+    double productQueueMs = 0, productTaskMs = 0, productStagesMs = 0, productJoinMs = 0;
+    // One bounded diagnostic schema for live products and offline receipts.
+    // Inclusive worker intervals and GPU timestamps must not be added together.
+    template<class Writer> void writeJson(Writer& w) const {
+      w.StartObject();
+      const auto scalar = [&](const char* key, double ms) { w.Key(key); w.Double(ms); };
+      const auto count = [&](const char* key, uint64_t value) { w.Key(key); w.Uint64(value); };
+      w.Key("path"); w.String(path.c_str());
+      count("staging_widened_samples", widenedSamples); count("staging_copied_samples", copiedSamples);
+      count("contiguous_fp64_samples", contiguousSamples);
+      count("contiguous_fp64_bytes_written", contiguousSamples * sizeof(std::complex<double>));
+      count("contiguous_allocations", contiguousAllocations);
+      count("deque_materializations", dequeMaterializations);
+      count("deque_materialized_bytes", materializedSamples * sizeof(std::complex<double>));
+      scalar("deque_materialization_ms", materializationMs); scalar("ingestion_ms", ingestionMs);
+      scalar("pilot_quality_ms", pilotQualityMs); scalar("pilot_projection_ms", pilotProjectionMs);
+      scalar("pilot_anchor_ms", pilotAnchorMs);
+      scalar("cpu_clutter_ms", referenceClutter.clutterMs);
+      scalar("reference_preparation_ms", referenceClutter.referenceMs);
+      scalar("reference_clutter_join_wait_ms", referenceClutter.waitMs);
+      scalar("reference_clutter_overlap_ms", referenceClutter.overlapMs);
+      w.Key("reference_clutter_available"); w.Bool(referenceClutter.available);
+      w.Key("reference_clutter_concurrent"); w.Bool(referenceClutter.concurrent);
+      scalar("native_staging_ms", nativeStagingMs); scalar("native_observer_ms", nativeObserverMs);
+      count("native_metric_refresh_cells", nativeMetricRefreshCells);
+      scalar("product_queue_ms", productQueueMs); scalar("product_task_ms", productTaskMs);
+      scalar("product_stages_ms", productStagesMs);
+      scalar("product_join_ms", productJoinMs);
+      w.Key("resident_available"); w.Bool(resident.available);
+      scalar("reference_ready_ms", resident.referenceReadyMs); scalar("pilot_ms", resident.pilotMs);
+      scalar("prepared_wait_ms", resident.preparedWaitMs); scalar("map_import_ms", resident.mapImportMs);
+      scalar("commit_ms", resident.commitMs); scalar("worker_envelope_ms", resident.workerEnvelopeMs);
+      scalar("worker_unaccounted_ms", resident.workerUnaccountedMs);
+      count("map_import_bytes", resident.mapImportBytes);
+      count("batch_count", resident.batchCount); count("batch_capacity", resident.batchCapacity);
+      const auto stages = [&](const char* key, const auto& names, const auto& times, size_t first = 0) {
+        w.Key(key); w.StartObject();
+        for (size_t i = first; i < times.size(); ++i) scalar(names[i], times[i]);
+        w.EndObject();
+      };
+      stages("worker_inclusive_host_ms", blah2::resident::evidence::labels, resident.workerHostMs, 1);
+      stages("reference_gpu_ms", std::array<const char*, 4>{"analysis", "combine_scale", "spectrum", "pack"}, resident.referenceGpuMs);
+      stages("clutter_reference_gpu_ms", std::array<const char*, 3>{"reference", "correlation", "factor"}, resident.clutterReferenceGpuMs);
+      stages("clutter_batch_gpu_ms", std::array<const char*, 9>{"initial_correlation", "initial_solve", "baseline", "residual",
+        "residual_correlation", "correction_solve", "correction_fir", "merge", "readback"}, resident.clutterBatchGpuMs);
+      stages("product_gpu_ms", std::array<const char*, 14>{"ambiguity", "fusion_readback", "map", "cfar", "centroid", "interpolation",
+        "compact", "display", "tracker_phase0", "tracker_phase1", "tracker_phase2", "tracker_phase3", "tracker_phase4", "tracker_phase5"}, resident.productGpuMs);
+      scalar("pack_gpu_ms", resident.packGpuMs); scalar("subtract_pack_gpu_ms", resident.subtractPackGpuMs);
+      w.EndObject();
+    }
   };
   std::string illuminatorId, resolvedProductPlan, resolvedFrontendPlan;
   uint64_t frequencyHz = 0;
@@ -250,6 +420,7 @@ struct RadarFrame
   std::optional<conditioning::AtscPilotProjector::Metrics> atscPilotProjection;
   std::optional<DetectorIntegrationMetrics> detectorIntegration;
   InputProcessingMetrics inputProcessing;
+  std::string primaryParityJson;
   std::shared_ptr<Map<std::complex<double>>> map;
   bool detectionEnabled = true, trackingEnabled = true;
   std::unique_ptr<Detection> detections;
@@ -265,6 +436,7 @@ struct RadarFrame
     std::vector<uint32_t> causalTrace;
     std::array<uint8_t, 32> moduleHash{};
     std::vector<uint8_t> snapshot;
+    std::optional<NativeCafIdentity> retainedCaf;
     ResidentDiagnostics(std::shared_ptr<const resident::Config> configuration,
         uint64_t logicalId, uint64_t consumedSequence, const resident::OutputViews& prepared)
       : config(std::move(configuration)), logical(logicalId), consumed(consumedSequence) {
@@ -277,6 +449,7 @@ struct RadarFrame
   // These values own their bytes. No prepared/shared GPU view escapes staging;
   // releasing the device means transfer to this frame, not transport success.
   std::optional<ResidentDiagnostics> residentDiagnostics;
+  bool residentFusionExecuted = false;
   bool residentTemporalExecuted = false;
   std::string temporalDevice;
   TrackerFrameDiagnostics trackerDiagnostics;
@@ -290,19 +463,33 @@ struct RadarFrame
   bool ambiguityCpuExecuted = true;
 };
 
+// Resident publication can own private detector/tracker bytes without host
+// objects. Preserve its acknowledged temporal state independently of that
+// optional handoff; empty host placeholders are never exact parity evidence.
+inline Products takeResidentHostProducts(RadarFrame& frame)
+{
+  Products result;
+  result.integration = std::move(frame.detectorIntegration);
+  result.detections = std::move(frame.detections);
+  return result;
+}
+
 // Synchronous read-only native CAF view; pointers are valid only during the
-// observer call, before fusion discards channel phase. Never a startup oracle.
-struct NativeCafView {
-  std::string illuminatorId, resolvedFrontendPlan;
-  uint64_t frequencyHz = 0;
-  uint32_t sampleRateHz = 0;
-  uint64_t firstInputSample = 0, endInputSample = 0;
-  uint32_t inputSamplesPerOutput = 1;
-  std::vector<uint32_t> channelIds, referenceChannelIds;
+// observer call, before temporal processing; channel phase remains intact.
+// The fused amplitude is the canonical fallback, never a reconstructed sum.
+struct NativeCafView : NativeCafIdentity {
   std::vector<const Map<std::complex<double>>*> maps;
+  const Map<std::complex<double>>* fused = nullptr;
+  // Available only when the canonical fusion implementation retained its
+  // winning phasor in the same selection loop. Never reconstruct from power.
+  const Map<std::complex<double>>* selectedComplex = nullptr;
+  std::vector<uint32_t> beamIds; // Actual canonical selected beams, 1-based; empty for noncoherent fusion.
   std::vector<std::complex<double>> referenceWeights;
-  std::optional<std::complex<double>> directPathPilot;
-  std::optional<uint32_t> pilotAnchorChannel;
+  // Set only by the offline resident selected-beam adapter.  In this one
+  // route maps is intentionally empty: selectedComplex, beamIds and fused
+  // are the exact winner/fallback inputs and the reader must not recover or
+  // substitute per-channel CAFs.
+  bool selectedProjectionOnly = false;
 };
 using NativeCafObserver = std::function<void(const NativeCafView&)>;
 
@@ -318,6 +505,7 @@ struct LiveTemporalIdentity {
   // Authenticated raw capture CPI, not the decimated output-sample grid.
   // Kept optional for standalone canonical-signal consumers without capture.
   std::optional<std::array<uint64_t, 2>> captureSamples;
+  std::shared_ptr<const LiveAcquisitionIdentity> liveAcquisition;
 };
 
 // One adaptive context per canonical signal. Ingress adapters assemble exact
@@ -341,8 +529,8 @@ public:
   std::vector<RadarFrame> process(
     std::vector<iq::SignalBlock> input,
     std::optional<LiveTemporalIdentity> liveIdentity = std::nullopt);
-  // One owned product CPI may remain per lane. The next call stages its
-  // frontend before joining the preceding products. drain() completes EOF.
+  // One owned product CPI may remain per lane. The next frontend overlaps it;
+  // temporal/detector/tracker products remain ordered per lane. drain() completes EOF.
   std::vector<RadarFrame> processPipelined(
     std::vector<iq::SignalBlock> input,
     std::optional<LiveTemporalIdentity> liveIdentity = std::nullopt);

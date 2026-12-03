@@ -1,4 +1,5 @@
 #include "Track.h"
+#include "capture/Sha256.h"
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -17,6 +18,26 @@ const std::string Track::STATE_ACTIVE = "ACTIVE";
 const std::string Track::STATE_TENTATIVE = "TENTATIVE";
 const std::string Track::STATE_COASTING = "COASTING";
 const std::string Track::STATE_ASSOCIATED = "ASSOCIATED";
+
+std::string Track::primary_sha256() const {
+  blah2::Sha256 hash;
+  const auto scalar = [&](const auto& value) { hash.update(&value, sizeof(value)); };
+  const auto text = [&](const std::string& value) {
+    scalar(uint64_t(value.size())); hash.update(value.data(), value.size());
+  };
+  scalar(iNext); scalar(uint64_t(id.size()));
+  for (size_t i = 0; i < id.size(); ++i) {
+    text(id[i]); text(current[i].primary_sha256()); scalar(currentSource[i]);
+    scalar(acceleration[i]); scalar(bool(accelerationEstimated[i]));
+    scalar(nAssociated[i]); scalar(nInactive[i]); scalar(missedSeconds[i]); scalar(totalUpdates[i]);
+    scalar(uint64_t(state[i].size())); for (const auto& value : state[i]) text(value);
+    scalar(uint64_t(associated[i].size()));
+    for (const auto& value : associated[i]) text(value.primary_sha256());
+    scalar(uint64_t(associatedState[i].size())); for (const auto& value : associatedState[i]) text(value);
+    scalar(uint64_t(associatedUpdates[i].size())); for (const auto value : associatedUpdates[i]) scalar(value);
+  }
+  return hash.finish();
+}
 
 // constructor
 Track::Track()
@@ -281,7 +302,7 @@ std::string Track::to_json(uint64_t timestamp)
       if (currentSource.at(i)==uint8_t(Source::detector)) {
         const auto& evidence=current.at(i).get_evidence();
         object1.AddMember("measurement_evidence", evidence.size()==1 ?
-          Detection::evidence_json(evidence.front(),allocator,true) : rapidjson::Value(),allocator);
+          Detection::evidence_json(evidence.front(),allocator,evidence.front().bank < 5) : rapidjson::Value(),allocator);
       }
       rapidjson::Value associatedDelay(rapidjson::kArrayType);
       rapidjson::Value associatedDoppler(rapidjson::kArrayType);

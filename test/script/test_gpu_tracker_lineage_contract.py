@@ -93,15 +93,205 @@ int main()try{
 
 
 class TrackerLineageContract(unittest.TestCase):
+    def test_temporal_reset_retains_tokens_until_canonical_disposition(self):
+        detector = (ROOT / "src/process/detection/DetectorIntegration.h").read_text()
+        reset = detector.split("  void reset(bool retainPendingDispositions = false)", 1)[1].split(
+            "  void preflightCoherent", 1)[0]
+        self.assertIn("evidence_.reset(); clock_.reset();", reset)
+        self.assertIn("if (!retainPendingDispositions) causalCandidates_.clear();", reset)
+        self.assertIn("coherent_->reset()", reset)
+        pipeline = (ROOT / "src/process/pipeline/RadarPipeline.h").read_text()
+        temporal = pipeline.split("  Products temporalProducts(", 1)[1].split("  Tracker makeTracker()", 1)[0]
+        self.assertEqual(pipeline.count("integration->reset(/*retainPendingDispositions=*/true)"), 1)
+        self.assertLess(temporal.index("integration->reset(/*retainPendingDispositions=*/true)"),
+                        temporal.index("qualifyCoherent(metrics, coherentInput"))
+        self.assertIn("if (integration) integration->reset();", pipeline)
+
+    def test_causal_due_dispositions_cover_early_dispatch_and_qualification_refusals(self):
+        source = (ROOT / "src/process/detection/DetectorIntegration.h").read_text()
+        evaluate = source.split("  void evaluateContinuations(", 1)[1].split("\npublic:", 1)[0]
+        qualify = source.split("  void qualifyCoherent(", 1)[1].split("  bool evaluateDyadic", 1)[0]
+        self.assertLess(evaluate.index("std::vector<const CausalCandidate*> due"),
+                        evaluate.index("if(plan.refusal)"))
+        self.assertIn("result.causalDue+=due.size();", evaluate)
+        self.assertIn("for(const auto* candidate:due)result.excludeDue(exclusion(*candidate,reason,false));", evaluate)
+        self.assertIn("refuseDue(plan.refusal)", evaluate)
+        self.assertIn('refuseDue("causal_work_capacity_exceeded")', evaluate)
+        self.assertIn("refuseDue(chargeRefusal)", evaluate)
+        self.assertIn("result.causalEvaluated += due.size();", evaluate)
+        self.assertIn("if(!outcome.observed)result.excludeDue", evaluate)
+        for reason in ("causal_token_cohort_or_geometry_invalid", "causal_projected_support_depth_mismatch",
+                       "causal_projected_support_unavailable", "causal_projected_delay_excluded",
+                       "causal_projected_doppler_excluded", "causal_training_unavailable",
+                       "causal_training_nonpositive_or_nonfinite", "causal_cut_power_nonfinite",
+                       "causal_audit_threshold_invalid", "causal_frozen_threshold_invalid",
+                       "causal_evaluation_invalid_argument", "causal_evaluation_disposition_missing"):
+            self.assertIn(reason, evaluate)
+        self.assertNotIn(".refused = true", evaluate)
+        self.assertNotIn("causalCandidates_.clear()", qualify)
+        self.assertGreaterEqual(qualify.count("cancelContinuations(*result"), 3)
+        cancel = source.split("  void cancelContinuations(", 1)[1].split("  void evaluateContinuations(", 1)[0]
+        self.assertIn("token.epoch==epoch&&token.dueSequence==sequence", cancel)
+        self.assertIn("result.excludeDue", cancel)
+        self.assertIn("result.cancelToken", cancel)
+        self.assertLess(cancel.index("result.cancelToken"), cancel.index("causalCandidates_.clear()"))
+        self.assertIn("causalDue==causalObservations.size()+causalDueExclusions.size()", source)
+        self.assertIn("causalEvaluated==causalObservations.size()+attempted", source)
+        self.assertIn("causalCancellationCapacity = 32 * causalEndpointModels * (2+4+8)", source)
+        for field in ("disposition_schema", "due_frozen_candidates", "tested_frozen_candidates",
+                      "evaluated_frozen_candidates_semantics", "due_disposition_complete",
+                      "due_exclusion_capacity", "due_exclusions_omitted", "cancelled_token_capacity",
+                      "cancelled_frozen_candidates", "cancelled_tokens_omitted", "attempted"):
+            self.assertIn(f'writer.Key("{field}")', source)
+        self.assertIn('terminalTokens("due_exclusions"', source)
+        self.assertIn('terminalTokens("cancelled_tokens"', source)
+
+    def test_causal_due_charge_survives_qualification_and_empty_evaluation(self):
+        source = (ROOT / "src/process/detection/DetectorIntegration.h").read_text()
+        charge = source.split("  static const char* chargeDueContinuations(", 1)[1].split(
+            "  void cancelContinuations(", 1)[0]
+        cancel = source.split("  void cancelContinuations(", 1)[1].split("  void evaluateContinuations(", 1)[0]
+        evaluate = source.split("  void evaluateContinuations(", 1)[1].split("\npublic:", 1)[0]
+        self.assertIn("CausalCohort::admitEndpoint(", charge)
+        self.assertIn("CausalCohort::endpointCharge(", charge)
+        self.assertIn('return "causal_endpoint_family_budget_exceeded"', charge)
+        self.assertIn("if(!due.empty()) {", charge)
+        self.assertIn("result.causalEndpointPlannedPfa=charge;result.causalEndpointPlannedTrials=trials;", charge)
+        self.assertNotIn("+=", charge)
+        self.assertIn("candidate.frozen.epoch()==epoch&&candidate.frozen.dueSequence()==sequence", cancel)
+        self.assertLess(cancel.index("chargeDueContinuations(result,due,epoch,sequence)"),
+                        cancel.index("causalCandidates_.clear()"))
+        self.assertLess(evaluate.index("chargeDueContinuations(result,due,epoch,sequence)"),
+                        evaluate.index("if(plan.refusal)"))
+        self.assertLess(evaluate.index('refuseDue("causal_work_capacity_exceeded")'),
+                        evaluate.index("if(chargeRefusal)"))
+        self.assertNotIn("CausalCohort::endpointCharge(", evaluate)
+
+    def test_joint_endpoint_allocation_uses_complete_immutable_cohorts(self):
+        driver = r'''
+#include "process/integration/CausalContinuationCohort.h"
+#include <iostream>
+#include <stdexcept>
+using C=blah2::integration::CausalContinuationCohort;
+void check(bool value){if(!value)throw std::runtime_error("joint endpoint allocation differs");}
+int main(){unsigned cases=0;
+ check(C::ordinaryFraction+C::continuationFraction==1);
+ for(unsigned n:{1u,2u,32u})for(unsigned hop:{5u,10u,20u})for(unsigned span:{5u,10u,20u}){
+  std::array<C,3> owned;std::array<const C*,3> due{};
+  for(unsigned d=0;d<3;++d){auto& c=owned[d];c.epoch=7;c.spanSamples=span;c.hopSamples=hop;
+   c.frozenSequence=100-(span/hop+bool(span%hop))-C::depths[d]+1;c.familyPfa=.01*C::continuationFraction;
+   for(unsigned id=0;id<(d==1?1:n);++id)c.plannedTrackIds.push_back(std::to_string(id));
+   c.reserve();check(c.valid());check(c.dueSequences[d]==100);due[d]=&c;}
+  for(unsigned reset=0;reset<2;++reset){std::array<const C*,3> admitted{};std::array<uint64_t,3> masks{};
+   for(unsigned d=0;d<3;++d)for(const auto& id:owned[d].plannedTrackIds)for(unsigned model=0;model<2;++model){
+    check(!C::admitEndpoint(admitted,masks,&owned[d],C::depths[d],id,model));
+    check(C::admitEndpoint(admitted,masks,&owned[d],C::depths[d],id,model));++cases;}
+   auto duplicate=owned[0];check(C::admitEndpoint(admitted,masks,&duplicate,2,"0",0));
+   check(C::admitEndpoint(admitted,masks,&owned[0],2,"missing",0));
+   check(C::admitEndpoint(admitted,masks,&owned[0],3,"0",0));
+   check(C::admitEndpoint(admitted,masks,&owned[0],2,"0",2));
+  }
+  for(unsigned mask=0;mask<8;++mask){auto selected=due;unsigned depths=0;uint64_t expected=0;
+   for(unsigned d=0;d<3;++d)if(mask&(1u<<d)){++depths;expected+=2*owned[d].plannedTrackIds.size();}
+    else selected[d]=nullptr;
+   double charge=0;uint64_t trials=0;
+   check(C::endpointCharge(selected,7,100,.0025,charge,trials));
+   check(trials==expected);check(charge==.0025*(double(depths)/3));check(charge<=.0025);++cases;
+  }
+  for(unsigned fault=0;fault<8;++fault){auto invalid=owned;auto selected=due;
+   for(unsigned d=0;d<3;++d)selected[d]=&invalid[d];
+   if(fault==0)++invalid[0].epoch;
+   if(fault==1)++invalid[0].dueSequences[0];
+   if(fault==2)invalid[0].testPfa*=2;
+   if(fault==3){invalid[0].familyPfa*=2;invalid[0].reserve();}
+   if(fault==4)selected[1]=selected[0];
+   if(fault==5){invalid[0].plannedTrackIds.clear();invalid[0].reserve();}
+   if(fault==6){invalid[0].spanSamples=invalid[0].hopSamples=0;invalid[0].reserve();}
+   if(fault==7){invalid[0].plannedTrackIds.push_back("0");invalid[0].reserve();}
+   double charge=0;uint64_t trials=0;check(!C::endpointCharge(selected,7,100,.0025,charge,trials));++cases;
+  }
+ }
+ std::cout<<"PASS canonical joint allocation cases="<<cases<<" mixed_membership=1 omissions_no_refund=1 malformed_refused=1\n";
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="tracker-joint-allocation-") as temporary:
+            source, binary = Path(temporary) / "allocation.cpp", Path(temporary) / "allocation"
+            source.write_text(driver)
+            subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
+                            "-Werror", "-I", str(ROOT / "src"), str(source), "-o", str(binary)],
+                           check=True, timeout=30)
+            completed = subprocess.run([str(binary)], check=True, capture_output=True, text=True, timeout=10)
+            print(completed.stdout, end="")
+
+    def test_contiguous_raw_support_clock_and_backend_admission(self):
+        # Compile the exact production clock. Sequence disjointness is a valid
+        # raw-support contract only behind this contiguous-CPI admission gate.
+        source = (ROOT / "src/process/detection/DetectorIntegration.h").read_text()
+        clock = re.search(r"class DetectorEvidenceClock \{.*?\n\};", source, re.S)
+        self.assertIsNotNone(clock)
+        driver = r'''
+#include <array>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <iostream>
+struct Detection {struct Evidence {uint64_t epoch=0,newestSequence=0;uint8_t depth=0;
+ std::array<uint64_t,8> sequences{};};};
+// CLOCK
+void check(bool condition){if(!condition)throw std::runtime_error("raw support clock admission differs");}
+int main(){unsigned cases=0;
+ for(uint64_t span:{1u,100u,1000u})for(uint64_t hop:{1u,50u,100u,1000u,1001u}){
+  DetectorEvidenceClock clock;bool changed=false;uint64_t epoch=0;
+  for(uint64_t frame=0;frame<20;++frame){
+   check(clock.observe(7,frame*hop,frame*hop+span,true,changed));
+   check(changed==(frame!=0&&hop!=span));
+   check(clock.current().newestSequence==(hop==span?frame+1:1));
+   check(std::string(clock.resetReason())==(frame==0||hop==span?"none":
+    hop<span?"raw_cpi_overlap":"raw_cpi_gap"));
+   if(frame)check(clock.current().epoch==epoch+uint64_t(changed));
+   epoch=clock.current().epoch;++cases;
+  }
+ }
+ DetectorEvidenceClock clock;bool changed=false;
+ check(clock.observe(1,0,100,true,changed));
+ check(clock.observe(1,0,100,true,changed,true)&&!changed&&clock.current().newestSequence==1);
+ check(clock.observe(2,100,200,true,changed)&&changed&&std::string(clock.resetReason())=="capture_epoch_changed");
+ check(!clock.observe(2,200,200,true,changed)&&changed&&std::string(clock.resetReason())=="raw_interval_invalid");
+ check(!clock.observe(2,200,300,false,changed)&&changed&&std::string(clock.resetReason())=="raw_position_unavailable");
+ check(clock.current().depth==0);clock.reset();check(clock.current().newestSequence==0);
+ std::cout<<"PASS exact raw clock cases="<<cases<<" overlap_gap_reset=1 duplicate=1 epoch=1 unavailable=1\n";
+}
+'''.replace("// CLOCK", clock[0])
+        with tempfile.TemporaryDirectory(prefix="tracker-raw-admission-") as temporary:
+            source_file, binary = Path(temporary) / "clock.cpp", Path(temporary) / "clock"
+            source_file.write_text(driver)
+            subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
+                            "-Werror", str(source_file), "-o", str(binary)], check=True, timeout=30)
+            completed = subprocess.run([str(binary)], check=True, capture_output=True, text=True, timeout=10)
+            print(completed.stdout, end="")
+
+        pipeline = (ROOT / "src/process/pipeline/RadarPipeline.h").read_text()
+        temporal = pipeline[pipeline.index("Products temporalProducts("):pipeline.index("temporal_->process(")]
+        self.assertIn("temporalClock_.observe(position.epoch, position.first, position.end,", temporal)
+        self.assertIn("if (metrics.historyReset)", temporal)
+        self.assertIn("temporal_->reset(); temporalAvailable_ = 0;", temporal)
+        self.assertIn("resetTracker();", temporal)
+        canonical = (ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text()
+        self.assertIn("if (input.firstInputSample != expected)", canonical)
+        self.assertIn('clear("input_discontinuity", true);', canonical)
+        self.assertIn("residentFrontend->resetInput();", canonical)
+        self.assertEqual(canonical.count("pendingFirstInputSample += uint64_t(samples) * decimation;"), 4)
+        self.assertIn("Resident temporal input sample lineage unavailable", canonical)
+
     def test_restore_alias_guard_owns_only_tracker_buffers(self):
         source = (ROOT / "core/GpuTracker.private.h").read_text()
         restore = re.search(r"void restore\(const TrackerConfig& envelope.*?\n }", source, re.S)
         self.assertIsNotNone(restore)
-        guard = re.search(r"for\(const Buffer\* buffer:\{([^}]*)\}\)if\(buffer->mapped\)",
+        guard = re.search(r"for\(const Buffer\* buffer:\{([^}]*)\}\)if\(buffer&&buffer->mapped\)",
                           restore.group(0))
         self.assertIsNotNone(guard)
         self.assertEqual(guard.group(1),
-                         "banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_")
+                         "banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_,canonicalProducts_,canonicalState_.get()")
 
     def test_native_cli_confirmation_admission(self):
         # Compile the exact native CLI admission stanza, without SDK/device or

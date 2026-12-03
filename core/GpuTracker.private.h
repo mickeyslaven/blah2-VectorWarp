@@ -26,12 +26,18 @@ struct TrackerOutputs {uint32_t* checkpoint=nullptr;
 size_t wordCapacity=0;
 TrackerResult* result=nullptr;};
 namespace gpu_tracker {
+#include "GpuCanonicalTrackerInput.private.h"
+struct CanonicalPolicy {
+ DopplerRidgeConfig ridge{};
+ double maximumNis=9.210340371976184;
+ BirthExclusivityConfig birthExclusivity{};
+};
 constexpr uint32_t headerWords=32,displayHistory=100,statusWords=66,workWords=12,
  clutterHeaderWords=persistenceHeaderWords;
 // Keep the public evidence/wire header fixed. Private configuration precedes
 // per-frame exclusive rejection counters; neither is tracker checkpoint state.
 enum RejectionReason : uint32_t {minimumSnr,dopplerComb,rangeComb,persistentOccupancy,
- boundary,capacity,lineageOverlap,stationaryCapacity,rejectionWords};
+ boundary,capacity,lineageOverlap,stationaryCapacity,historicalRidge,rejectionWords};
 constexpr uint32_t minInitiationSnrWord=statusWords,rejectionBase=statusWords+2,
  acceptedFrameWord=rejectionBase+rejectionWords,stationaryOrdinalWord=acceptedFrameWord+1,
  diagnosticsBase=stationaryOrdinalWord+2,
@@ -73,8 +79,7 @@ inline Admission validate(const TrackerConfig& c,uint32_t cells,uint32_t maximum
 inline bool sameToken(const TrackerToken& a,const TrackerToken& b){return a.epoch==b.epoch&&a.transaction==b.transaction&&a.generation==b.generation&&a.consumedSequence==b.consumedSequence;}
 inline bool sameDouble(double a,double b){return std::memcmp(&a,&b,sizeof(a))==0;}
 inline bool sameConfig(const TrackerConfig& a,const TrackerConfig& b){return a.maximumStationaryCells==b.maximumStationaryCells&&a.enabled==b.enabled&&a.capacity==b.capacity&&a.m==b.m&&a.n==b.n&&a.nDelete==b.nDelete&&a.adaptiveGate==b.adaptiveGate&&a.stationaryClutter==b.stationaryClutter&&a.stationaryPersistenceCpis==b.stationaryPersistenceCpis&&a.normalizedInnovationGate==b.normalizedInnovationGate&&a.epoch==b.epoch&&sameDouble(a.cpi,b.cpi)&&sameDouble(a.maxAccInit,b.maxAccInit)&&sameDouble(a.rangeRes,b.rangeRes)&&sameDouble(a.lambda,b.lambda)&&sameDouble(a.minInitiationSnrDb,b.minInitiationSnrDb)&&sameDouble(a.stationaryMaxDopplerHz,b.stationaryMaxDopplerHz);}
-const char* common=R"glsl(#version 450
-#extension GL_ARB_gpu_shader_fp64 : require
+const std::string common=std::string("#version 450\n")+float_float::glsl+R"glsl(
 layout(local_size_x=128) in;
 layout(binding=0) buffer Metadata {uint m[];};
 layout(binding=1) buffer BankA {uint a[];};
@@ -89,25 +94,24 @@ uint src(uint at){return m[1]==0u?a[at]:b[at];}
 uint dst(uint at){return m[1]==0u?b[at]:a[at];}
 void put(uint at,uint value){if(m[1]==0u)b[at]=value;else a[at]=value;}
 uint checkedWord(uint at){return m[2]==1u?src(at):dst(at);}
-bool finiteD(double x){return !isnan(x)&&!isinf(x);}
+bool finiteD(vec2 x){return ff_finite(x);}
 void reject(uint code){atomicCompSwap(m[0],0u,code);}
-uvec2 pairM(uint at){return uvec2(m[at],m[at+1]);}
-uvec2 pairS(uint at){return uvec2(src(at),src(at+1));}
+uvec2 pairM(uint at){return uvec2(m[at],m[at+1u]);}
+uvec2 pairS(uint at){return uvec2(src(at),src(at+1u));}
 uvec2 plusOne(uvec2 value){uint low=value.x+1u;return uvec2(low,value.y+uint(low==0u));}
 bool greater64(uvec2 left,uvec2 right){return left.y>right.y||(left.y==right.y&&left.x>right.x);}
 uvec2 subtract64(uvec2 left,uvec2 right){return uvec2(left.x-right.x,left.y-right.y-uint(left.x<right.x));}
-double double64(uvec2 value){precise double high=double(value.y)*4294967296.0LF;precise double sum=high+double(value.x);return sum;}
-double md(uint at){return packDouble2x32(uvec2(m[at],m[at+1]));}
-double sd(uint at){return packDouble2x32(uvec2(s[at],s[at+1]));}
-double sourceD(uint at){return packDouble2x32(uvec2(src(at),src(at+1)));}
-double checkedD(uint at){return packDouble2x32(uvec2(checkedWord(at),checkedWord(at+1)));}
-void writeM(uint at,double value){uvec2 q=unpackDouble2x32(value);m[at]=q.x;m[at+1]=q.y;}
+vec2 double64(uvec2 value){return ff_from_u64(value);}
+vec2 md(uint at){return ff_from_f64_bits(uvec2(m[at],m[at+1u]));}
+vec2 sd(uint at){return ff_from_f64_bits(uvec2(s[at],s[at+1u]));}
+vec2 sourceD(uint at){return ff_from_f64_bits(uvec2(src(at),src(at+1u)));}
+vec2 checkedD(uint at){return ff_from_f64_bits(uvec2(checkedWord(at),checkedWord(at+1u)));}
+void writeM(uint at,vec2 value){uvec2 q=f64_bits_from_ff(value);m[at]=q.x;m[at+1u]=q.y;}
 uint historyCapacity(){return max(m[40],100u);}
 uint recordWords(){return 20u+8u*historyCapacity();}
 uint timingOffset(){return 16u+8u*historyCapacity();}
 uint record(uint i){return 32u+recordWords()*i;}
 uint work(uint i){return TRACKER_METADATA_HEADER_WORDS+12u*i;}
-// Carry preserves exact 64-bit counters without requiring 64-bit atomics.
 void diagnosticAdd(uint at,uint value){uint previous=atomicAdd(m[at],value);
  if(previous>0xffffffffu-value)atomicAdd(m[at+1u],1u);}
 void diagnosticSet(uint at,uint value){m[at]=value;m[at+1u]=0u;}
@@ -142,15 +146,30 @@ bool lineageWordValid(uint word,bool experimental){
 bool experimentalLineage(){return (m[38]&0x40000000u)!=0u;}
 bool normalizedInnovationGate(){return (m[38]&0x10000000u)!=0u;}
 uint checkpointSchema(){return 5u;}
-uint detectionSpatial(uint i){uint cell=s[post[41]+i],direction=s[post[86]+cell];
+// CANONICAL_INPUT_FUNCTIONS
+vec2 associationNis(){
+#ifdef CANONICAL_TRACKER_INPUT
+ return ff_from_f64_bits(uvec2(cs[6],cs[7]));
+#else
+ return vec2(9.21034049987793,-1.279017460346222e-07);
+#endif
+}
+uint detectionSpatial(uint i){
+#ifdef CANONICAL_TRACKER_INPUT
+ return inputWords[ca(i)+7u];
+#endif
+ uint cell=s[post[41]+i],direction=s[post[86]+cell];
  if((direction&0x80000000u)!=0u)return direction;
  uint flags=s[post[39]+cell],coarse=(flags>>8u)&511u,fine=(flags>>17u)&2047u,quality=(flags>>28u)&15u;
- // ABI16 temporal high bits carry selected-path motion, not a fine beam.
  if(post[74]>1u){fine=0u;quality=0u;}
  return coarse|(fine<<9u)|(quality<<20u);}
 uint supportDepth(uint qualified){
  return (qualified&16u)!=0u?1u:((qualified&8u)!=0u?8u:((qualified&4u)!=0u?4u:((qualified&3u)!=0u||post[74]==2u?2u:1u)));}
-uint detectorSupportDepth(uint i){uint cell=s[post[41]+i];if(cell>=m[4])return 1u;
+uint detectorSupportDepth(uint i){
+#ifdef CANONICAL_TRACKER_INPUT
+ return inputDepth(i);
+#endif
+ uint cell=s[post[41]+i];if(cell>=m[4])return 1u;
  uint qualified=(s[post[39]+cell]>>3u)&31u;
  if(experimentalLineage()&&post[78]!=0u&&qualified==0u){reject(321u);return 0u;}
  uint depth=supportDepth(qualified);
@@ -167,12 +186,14 @@ bool traceEnabled(){return (m[38]&0x20000000u)!=0u;}
 uint traceBase(){return TRACKER_METADATA_HEADER_WORDS+12u*m[3]
  ;}
 uint traceRecord(uint i){return traceBase()+16u+32u*i;}
-uint traceSupportDepth(uint i){uint cell=s[post[41]+i];if(cell>=m[4])return 0u;
+uint traceSupportDepth(uint i){
+#ifdef CANONICAL_TRACKER_INPUT
+ return inputDepth(i);
+#endif
+ uint cell=s[post[41]+i];if(cell>=m[4])return 0u;
  return supportDepth((s[post[39]+cell]>>3u)&31u);}
 void traceCandidate(uint i,uint reason){if(!traceEnabled()||i>=32u)return;
  uint t=traceRecord(i),at=m[5]+8u*i;m[t]=i;m[t+1u]=reason;m[t+4u]=i;
- // Read-only provenance extraction must not invoke a rejecting inference helper
- // for a candidate that the ordinary admission path would never consume.
  m[t+5u]=1u|(traceSupportDepth(i)<<8u);
  for(uint k=0u;k<6u;++k)m[t+6u+k]=s[at+k];}
 void traceTrack(uint i,uint reason,uint state,uint match,bool credit,uint depth){
@@ -196,33 +217,32 @@ uint clutterRidgeStreak(uint cell){
   best=max(best,clutterStreak(r*delayBins+d));
  return best;
 }
-uint nearestDopplerRow(double value){uint count=post[32],low=0u,high=count;
+uint nearestDopplerRow(vec2 value){uint count=post[32],low=0u,high=count;
  while(low<high){uint middle=low+(high-low)/2u;
-  if(packDouble2x32(uvec2(post[post[44]+2u*middle],post[post[44]+2u*middle+1u]))<value)low=middle+1u;else high=middle;}
+  if(ff_lt(ff_from_f64_bits(uvec2(post[post[44]+2u*middle],post[post[44]+2u*middle+1u])),value))low=middle+1u;else high=middle;}
  if(low==0u)return 0u;if(low>=count)return count-1u;
- double right=packDouble2x32(uvec2(post[post[44]+2u*low],post[post[44]+2u*low+1u]));
- double left=packDouble2x32(uvec2(post[post[44]+2u*(low-1u)],post[post[44]+2u*(low-1u)+1u]));
+ vec2 right=ff_from_f64_bits(uvec2(post[post[44]+2u*low],post[post[44]+2u*low+1u]));
+ vec2 left=ff_from_f64_bits(uvec2(post[post[44]+2u*(low-1u)],post[post[44]+2u*(low-1u)+1u]));
  return nearestAxisLeft(value,left,right)?low-1u:low;}
 uint policyCount(){return m[19];}
 uint policyTracks(){return m[18];}
-double policyDelay(uint i){return sd(m[5]+8u*i);}
-double policyRow(uint i){return double(nearestDopplerRow(sd(m[5]+8u*i+2u)));}
-double policySnr(uint i){return sd(m[5]+8u*i+4u);}
+vec2 policyDelay(uint i){return sd(m[5]+8u*i);}
+vec2 policyRow(uint i){return ff_from_u32(nearestDopplerRow(sd(m[5]+8u*i+2u)));}
+vec2 policySnr(uint i){return sd(m[5]+8u*i+4u);}
 bool policyUnmatched(uint i){return s[m[6]+i]==0u;}
 bool policyAlive(uint i){return m[work(i)+7u]!=0u;}
-double policyTrackDelay(uint i){return md(work(i));}
-double policyTrackRow(uint i){return double(nearestDopplerRow(md(work(i)+2u)));}
+vec2 policyTrackDelay(uint i){return md(work(i));}
+vec2 policyTrackRow(uint i){return ff_from_u32(nearestDopplerRow(md(work(i)+2u)));}
 // SHARED_ADMISSION_CONTRACT
 uint policyCell(uint i){
- double first=double(int(post[post[45]]));
- uint column=uint(nativeDelayCoordinate(policyDelay(i),first,post[33]));
- return uint(policyRow(i))*post[33]+column;
+ vec2 first=ff_from_i32(int(post[post[45]]));
+ uint column=uint(nativeDelayCoordinate(policyDelay(i),first,post[33]).x);
+ return uint(policyRow(i).x)*post[33]+column;
 }
 bool stationaryEligible(uint i){return stationaryDopplerEligible(sd(m[5]+8u*i+2u),
- packDouble2x32(uvec2(clutterPersistence[2],clutterPersistence[3])));}
+ ff_from_f64_bits(uvec2(clutterPersistence[2],clutterPersistence[3])));}
 uint priorConfirmationHits(uint r){uint packed=src(r+13u),head=packed&255u,length=(packed>>8u)&255u;
  uint count=0u,window=min(length,m[40]-1u),h=historyCapacity();
- // Schema5 header27 selects ordinary measured hits or disjoint temporal credit.
  for(uint j=length-window;j<length;++j)count+=lineageVote(src(r+16u+8u*((head+j)%h)+6u),experimentalLineage());
  return count;
 }
@@ -231,11 +251,12 @@ bool independentSupport(uint r,uint depth){uint packed=src(r+13u),head=packed&25
   if(lineageVote(src(r+16u+8u*((head+length-age)%h)+6u),true)!=0u)mask|=1u<<(age-1u);
  return lineageDisjoint(depth,mask);
 }
-// 0 eligible, 1 already associated, 2..6 exclusive rejection reasons in the
-// original predicate order. This function is pure: count/scatter both call it.
 uint initiationDisposition(uint i){uint claimed=s[m[6]+i];if(claimed!=0u)return claimed==2u?6u:1u;
- uint at=m[5]+8u*i;if(sd(at+4u)<md(TRACKER_MIN_INITIATION_SNR_WORD)||
+ uint at=m[5]+8u*i;if(ff_lt(sd(at+4u),md(TRACKER_MIN_INITIATION_SNR_WORD))||
    !weakBirthSupportEligible(sd(at+4u),post[74],detectorSupportDepth(i)))return 2u;
+#ifdef CANONICAL_TRACKER_INPUT
+ if(cs[1]!=0u&&learnedRidge(i))return 10u;
+#endif
  if(!dopplerRidgeHasBirthCapacity(i)||!combBirthEligible(i,false))return 3u;
  if(!combBirthEligible(i,true))return 4u;
  if(!clutterAware()||!stationaryEligible(i))return 0u;uint cell=policyCell(i);
@@ -251,20 +272,18 @@ bool quarantinePersistentTrack(uint r,uint match){
  uint detectionAt=m[5]+8u*match,cell=policyCell(match);
  if(cell>=m[4]||post[33]==0u)return false;
  if(clutterRidgeStreak(cell)<clutterPersistence[1])return false;
- double newestDelay=sd(detectionAt),newestDoppler=sd(detectionAt+2u);
- double minimumDelay=newestDelay,maximumDelay=newestDelay;
- double minimumDoppler=newestDoppler,maximumDoppler=newestDoppler;uint associated=1u;
+ vec2 newestDelay=sd(detectionAt),newestDoppler=sd(detectionAt+2u);
+ vec2 minimumDelay=newestDelay,maximumDelay=newestDelay;
+ vec2 minimumDoppler=newestDoppler,maximumDoppler=newestDoppler;uint associated=1u;
  uint first=length-(samples-1u);
  for(uint j=first;j<length;++j){uint at=r+16u+8u*((head+j)%h);
-  double delay=sourceD(at),doppler=sourceD(at+2u);
+  vec2 delay=sourceD(at),doppler=sourceD(at+2u);
   if(!finiteD(delay)||!finiteD(doppler))return false;
-  minimumDelay=min(minimumDelay,delay);maximumDelay=max(maximumDelay,delay);
-  minimumDoppler=min(minimumDoppler,doppler);maximumDoppler=max(maximumDoppler,doppler);
-  // Quarantined measurements remain actual associations. Counting publication
-  // state here would reopen a hot cell merely because it was hidden last CPI.
+  minimumDelay=ff_min(minimumDelay,delay);maximumDelay=ff_max(maximumDelay,delay);
+  minimumDoppler=ff_min(minimumDoppler,doppler);maximumDoppler=ff_max(maximumDoppler,doppler);
   if((src(at+6u)&4u)!=0u)associated++;}
- return quarantineHistory(samples,h,length+1u,associated,maximumDelay-minimumDelay,
-  maximumDoppler-minimumDoppler,md(42u));
+ return quarantineHistory(samples,h,length+1u,associated,ff_sub(maximumDelay,minimumDelay),
+  ff_sub(maximumDoppler,minimumDoppler),md(42u));
 }
 void header(uint count,uint nextID){
  for(uint k=0u;k<32u;++k)put(k,0u);
@@ -287,6 +306,11 @@ void main(){if(indexOf()!=0u)return;
 const char* admitBody=R"glsl(
 void main(){if(indexOf()!=0u)return;m[52]=m[10];m[53]=m[11];
  uint count=src(4u),detections=post[11];
+#ifdef CANONICAL_TRACKER_INPUT
+ if(inputWords[1]!=0u){reject(inputWords[1]);return;}
+ if(!validCanonicalFrame()){reject(324u);return;}
+ detections=inputWords[2];
+#endif
  if(post[0]!=0u||src(5u)!=0u||count>m[3]||detections>m[4]||src(8u)>=65535u){reject(301u);return;}
  m[18]=count;m[19]=detections;m[24]=32u+recordWords()*count;
  diagnosticSet(DIAG_stationaryCells,clutterAware()?clutterPersistence[12u+m[1]*(1u+3u*m[4])]:0u);
@@ -295,59 +319,62 @@ void main(){if(indexOf()!=0u)return;m[52]=m[10];m[53]=m[11];
  if(accepted&&experimentalLineage()){
   bool adjacent=lineageCounterNext(src(12u),src(13u),m[10u],m[11u])&&
    lineageCounterNext(src(14u),src(15u),m[12u],m[13u])&&greater64(pairM(16u),pairS(6u))&&
+#ifdef CANONICAL_TRACKER_INPUT
+   boundCanonicalFrame();
+#else
    (post[78]==0u||lineageTemporalNext(src(26u),post[79]));
+#endif
   if(!adjacent){reject(322u);return;}
  }
- m[2]=2u;precise double elapsed=count>0u?double64(subtract64(pairM(16u),pairS(6u)))/1000.0LF:0.0LF;
- if(!finiteD(elapsed)||(count>0u&&!(elapsed>0.0LF))){reject(302u);return;}writeM(50u,elapsed);
+ m[2]=2u;vec2 elapsed=count>0u?ff_div_f32(double64(subtract64(pairM(16u),pairS(6u))),1000.0):vec2(0.0);
+ if(!finiteD(elapsed)||(count>0u&&!(elapsed.x>0.0))){reject(302u);return;}writeM(50u,elapsed);
 }
 )glsl";
 const char* predictBody=R"glsl(
 void main(){uint i=indexOf();if(m[0]!=0u||m[2]!=2u)return;
  if(i<m[19]){s[m[6]+i]=0u;uint at=m[5]+8u*i;
+#ifdef CANONICAL_TRACKER_INPUT
+  if(!validCanonicalRecord(i)){reject(325u);return;}
+  uint recordAt=ca(i);
+  for(uint k=0u;k<6u;++k)s[at+k]=inputWords[recordAt+k];
+  s[post[41]+i]=inputWords[recordAt+6u];
+#else
   uint cell=s[post[41]+i],beam=cell<m[4]?((s[post[39]+cell]>>8u)&511u):0xffffffffu;
   if(!finiteD(sd(at))||!finiteD(sd(at+2u))||!finiteD(sd(at+4u))||cell>=m[4]||beam>post[75])reject(303u);
+#endif
   atomicAdd(m[57],1u);}
- if(i>=m[18])return;uint r=record(i),w=work(i);double delay=sourceD(r),doppler=sourceD(r+2u),acc=sourceD(r+6u),time=md(50u);
- precise double delayPredict=predictionDelay(delay,doppler,acc,time,md(46u),md(44u));
- precise double dopplerPredict=predictionDoppler(doppler,acc,time);
+ if(i>=m[18])return;uint r=record(i),w=work(i);vec2 delay=sourceD(r),doppler=sourceD(r+2u),acc=sourceD(r+6u),time=md(50u);
+ vec2 delayPredict=predictionDelay(delay,doppler,acc,time,md(46u),md(44u));
+ vec2 dopplerPredict=predictionDoppler(doppler,acc,time);
  if(!finiteD(delayPredict)||!finiteD(dopplerPredict)){reject(304u);return;}
  writeM(w,delayPredict);writeM(w+2u,dopplerPredict);atomicAdd(m[26],1u);
 }
 )glsl";
 const char* associateBody=R"glsl(
-shared double distances[128];shared uint identities[128];
+shared vec2 distances[128];shared uint identities[128];
 void main(){uint lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u)return;
- for(uint i=0u;i<m[18];++i){uint r=record(i),w=work(i),previousSpatial=latestSpatial(r),state=src(r+14u);double dp=md(w),vp=md(w+2u),cpi=md(42u);
-  // A never-confirmed hypothesis gets at most N frames including its seed.
-  // Retire it before claiming a detection on frame N+1. Confirmed/coasting
-  // tracks retain the existing deletion convention. Word12 bit30 remembers
-  // confirmation independently of current nuisance-quarantine state.
+ for(uint i=0u;i<m[18];++i){uint r=record(i),w=work(i),previousSpatial=latestSpatial(r),state=src(r+14u);vec2 dp=md(w),vp=md(w+2u),cpi=md(42u);
   bool expiredTentative=(src(r+12u)&0x40000000u)==0u&&
     !greater64(uvec2(m[40],0u),pairS(r+8u));
   if(expiredTentative){if(lane==0u){m[w+4u]=0xffffffffu;m[w+5u]=0xffffffffu;
     m[w+6u]=state;m[w+7u]=0u;m[w+10u]=0u;m[w+11u]=0u;m[28]++;m[29]++;m[55]++;
     diagnosticAdd(DIAG_tentativeExpired,1u);traceTrack(i,10u,state,0xffffffffu,false,0u);}
    memoryBarrierBuffer();barrier();continue;}
-  // Record word 12 uses its low 16 bits for the public ID and its high bit
-  // latches the first real association. A confirmed coasting track reopens
-  // only the bounded acceleration envelope while it has missed time; this
-  // recovers maneuvering targets without widening ordinary active-track gates.
   bool adaptiveAssociation=adaptiveAssociationGate(adaptiveGate(),
     (src(r+12u)&0x80000000u)!=0u,state==3u,sourceD(r+timingOffset()));
-  precise double delayMargin=normalizedInnovationGate()&&!adaptiveAssociation?3.034854258770293LF:1.0LF;
-  precise double dopplerMargin=(normalizedInnovationGate()&&!adaptiveAssociation?3.034854258770293LF:1.0LF)/cpi;
-  precise double span=0.0LF,time=md(50u),gateTime=time,q=0.0LF;
-  if(adaptiveAssociation){gateTime=associationElapsed(time,sourceD(r+timingOffset()));span=md(48u)*double(m[37]);
-   q=md(46u)*0.5LF*gateTime*gateTime/md(44u);delayMargin+=q*span;dopplerMargin+=span*gateTime;}
-  precise double lowDelay=dp-delayMargin,highDelay=dp+delayMargin,lowDoppler=vp-dopplerMargin,highDoppler=vp+dopplerMargin;
+  vec2 delayMargin=normalizedInnovationGate()?ff_sqrt(associationNis()):vec2(1.0,0.0);
+  vec2 dopplerMargin=ff_div(delayMargin,cpi);
+  vec2 span=vec2(0.0),time=md(50u),gateTime=time,q=vec2(0.0);
+  if(adaptiveAssociation){gateTime=associationElapsed(time,sourceD(r+timingOffset()));span=ff_mul(md(48u),ff_from_u32(m[37]));
+   q=ff_div(ff_mul(ff_mul_f32(md(46u),0.5),ff_mul(gateTime,gateTime)),md(44u));delayMargin=ff_add(delayMargin,ff_mul(q,span));dopplerMargin=ff_add(dopplerMargin,ff_mul(span,gateTime));}
+  vec2 lowDelay=ff_sub(dp,delayMargin),highDelay=ff_add(dp,delayMargin),lowDoppler=ff_sub(vp,dopplerMargin),highDoppler=ff_add(vp,dopplerMargin);
   bool validGate=finiteD(lowDelay)&&finiteD(highDelay)&&finiteD(lowDoppler)&&finiteD(highDoppler)&&
-   (!adaptiveAssociation||(gateTime>0.0LF&&q>0.0LF&&finiteD(span)));if(m[19]>0u&&!validGate)reject(305u);
-  double best=packDouble2x32(uvec2(0u,0x7ff00000u));uint match=0xffffffffu;
-  for(uint j=lane;j<m[19];j+=128u){uint at=m[5]+8u*j;double delay=sd(at),doppler=sd(at+2u);
+   (!adaptiveAssociation||(gateTime.x>0.0&&q.x>0.0&&finiteD(span)));if(m[19]>0u&&!validGate)reject(305u);
+  vec2 best=ff_pos_inf();uint match=0xffffffffu;
+  for(uint j=lane;j<m[19];j+=128u){uint at=m[5]+8u*j;vec2 delay=sd(at),doppler=sd(at+2u);
    diagnosticAdd(DIAG_pairs,1u);
    AssociationDecision decision=associationDecision(delay,doppler,dp,vp,cpi,adaptiveAssociation,
-    gateTime,span,q,normalizedInnovationGate(),9.210340371976184LF);
+    gateTime,span,q,normalizedInnovationGate(),associationNis());
    if(!decision.valid)reject(305u);
    if(s[m[6]+j]!=0u)diagnosticAdd(DIAG_pairClaimed,1u);
    else if(!decision.accepted)diagnosticAdd(decision.rejection==2u?DIAG_pairDelayRejected:
@@ -355,56 +382,42 @@ void main(){uint lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u)return;
    else if(!bearingCompatible(previousSpatial,detectionSpatial(j)))diagnosticAdd(DIAG_pairSpatialRejected,1u);
    else diagnosticAdd(DIAG_pairInGate,1u);
    if(decision.accepted&&s[m[6]+j]==0u&&bearingCompatible(previousSpatial,detectionSpatial(j))){
-    // Frame identity has advanced. Overlap only withholds independent credit
-    // below; a motion-consistent measurement still updates this track.
-    precise double distance=decision.distance;
-    if(!finiteD(distance))reject(305u);else if(distance<best){best=distance;match=j;}
+    vec2 distance=decision.distance;
+    if(!finiteD(distance))reject(305u);else if(ff_lt(distance,best)){best=distance;match=j;}
    }}
   distances[lane]=best;identities[lane]=match;memoryBarrierBuffer();barrier();
   if(m[0]!=0u)return;
   for(uint width=64u;width>0u;width>>=1u){if(lane<width){uint other=lane+width;
-    if(distances[other]<distances[lane]||(distances[other]==distances[lane]&&identities[other]<identities[lane])){
+    if(ff_lt(distances[other],distances[lane])||(ff_eq(distances[other],distances[lane])&&identities[other]<identities[lane])){
      distances[lane]=distances[other];identities[lane]=identities[other];}}
    barrier();}
-  if(lane==0u){match=identities[0];double acc=sourceD(r+6u);bool alive=true;
-   // A diagnostic-only nearest candidate within a fixed prefix explains misses
-   // without a second inference path. A real match is always used if present.
-   // The validity/coverage flags prevent an empty prefix being read as absence.
+  if(lane==0u){match=identities[0];vec2 acc=sourceD(r+6u);bool alive=true;
    if(traceEnabled()&&i<32u){uint t=traceRecord(32u+i),near=match;
-    double nearest=packDouble2x32(uvec2(0u,0x7ff00000u));
+    vec2 nearest=ff_pos_inf();
     if(near==0xffffffffu)for(uint j=0u;j<min(m[19],32u);++j){uint at=m[5]+8u*j;
-     double dd=sd(at)-dp,dv=(sd(at+2u)-vp)*cpi,distance=dd*dd+dv*dv;
-     if(finiteD(distance)&&distance<nearest){nearest=distance;near=j;}}
+     vec2 dd=ff_sub(sd(at),dp),dv=ff_mul(ff_sub(sd(at+2u),vp),cpi),distance=ff_add(ff_mul(dd,dd),ff_mul(dv,dv));
+     if(finiteD(distance)&&ff_lt(distance,nearest)){nearest=distance;near=j;}}
     m[t+5u]=validGate?4u:0u;writeM(t+12u,dp);writeM(t+14u,vp);
     writeM(t+20u,delayMargin);writeM(t+22u,dopplerMargin);m[t+25u]=near;
     if(near!=0xffffffffu){m[t+5u]|=8u;uint at=m[5]+8u*near;
-     double dd=sd(at)-dp,dv=sd(at+2u)-vp;writeM(t+16u,dd);writeM(t+18u,dv);
-     uint rejected=validGate?0u:1u;
-     if(!(sd(at)>lowDelay&&sd(at)<highDelay))rejected|=2u;
-     if(!(sd(at+2u)>lowDoppler&&sd(at+2u)<highDoppler))rejected|=4u;
-     if(normalizedInnovationGate()&&!adaptiveAssociation&&
-       dd*dd+(dv*cpi)*(dv*cpi)>9.210340371976184LF)rejected|=8u;
-     if(adaptiveAssociation&&validGate&&span>0.0LF){double low=max(-span,max((dv-1.0LF/cpi)/gateTime,(-1.0LF-dd)/q));
-      double high=min(span,min((dv+1.0LF/cpi)/gateTime,(1.0LF-dd)/q));
-      if(!(finiteD(low)&&finiteD(high)&&low<high))rejected|=8u;}
+     vec2 dd=ff_sub(sd(at),dp),dv=ff_sub(sd(at+2u),vp);writeM(t+16u,dd);writeM(t+18u,dv);
+     AssociationDecision traceDecision=associationDecision(sd(at),sd(at+2u),dp,vp,cpi,
+      adaptiveAssociation,gateTime,span,q,normalizedInnovationGate(),associationNis());
+     uint rejected=traceDecision.accepted?0u:traceDecision.rejection;
      if(s[m[6]+near]!=0u)rejected|=16u;
      if(!bearingCompatible(previousSpatial,detectionSpatial(near)))rejected|=32u;
      m[t+24u]=rejected;}}
-   if(match!=0xffffffffu){precise double updated=adaptiveAssociation&&sourceD(r+timingOffset())>0.0LF?
-     sourceD(r+6u)+(sd(m[5]+8u*match+2u)-md(w+2u))/gateTime:
-     (sd(m[5]+8u*match+2u)-sourceD(r+2u))/md(50u);
+   if(match!=0xffffffffu){vec2 updated=adaptiveAssociation&&sourceD(r+timingOffset()).x>0.0?
+     ff_add(sourceD(r+6u),ff_div(ff_sub(sd(m[5]+8u*match+2u),md(w+2u)),gateTime)):
+     ff_div(ff_sub(sd(m[5]+8u*match+2u),sourceD(r+2u)),md(50u));
     if(!finiteD(updated))reject(306u);acc=updated;s[m[6]+match]=1u;state=(state==2u||state==3u)?2u:1u;m[27]++;
-    // Retain the filter and its history, but keep a stable learned cell out of
-    // operational publication. If it starts moving, fresh associations leave
-    // the nuisance cell and the ordinary M-of-N confirmation path restores it.
     bool quarantined=quarantinePersistentTrack(r,match);
     state=quarantineAssociationState(quarantined,src(r+14u));if(quarantined)m[64]++;}
    else{state=state==2u?3u:(state==1u?0u:state);alive=!greater64(plusOne(pairS(r+10u)),uvec2(m[41],0u));m[28]++;if(!alive)m[29]++;}
-   // Last chance to confirm is frame N itself. Keep its real detection claim
-   // (as the CPU does), but retire an unconfirmed hypothesis immediately.
    uint support=match!=0xffffffffu?detectorSupportDepth(match):0u;
    bool credit=support!=0u&&(!experimentalLineage()||independentSupport(r,support));
    if(credit){diagnosticAdd(DIAG_independentCredits,1u);diagnosticAdd(DIAG_creditedCpis,support);}
+   else if(support!=0u)diagnosticAdd(DIAG_confirmationOverlapRejected,1u);
    bool confirms=credit&&state!=0u&&
      priorConfirmationHits(r)+1u>=m[39]&&!rangeCombAmbiguous(match);
    if(alive&&(src(r+12u)&0x40000000u)==0u&&
@@ -416,7 +429,6 @@ void main(){uint lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u)return;
    traceTrack(i,!alive?(((src(r+12u)&0x40000000u)==0u)?10u:11u):
      (match!=0xffffffffu?1u:9u),state,match,credit,support);
   }
-  // Each claim is visible before any lane examines the next ordered track.
   memoryBarrierBuffer();barrier();if(m[0]!=0u)return;
  }
 }
@@ -427,9 +439,9 @@ void main(){uint i=indexOf(),lane=gl_LocalInvocationID.x,tile=i/128u,tiles=(m[19
  if(m[0]!=0u||m[2]!=2u||tile>=tiles)return;
  uint disposition=i<m[19]?initiationDisposition(i):1u;
  if(i<m[19])traceCandidate(i,disposition==0u?8u:disposition);
- // Exactly this dispatch counts candidate rejection. Repeated predicate calls
- // during stable scatter cannot inflate any reason.
  if(disposition>=2u)atomicAdd(m[TRACKER_REJECTION_BASE+disposition-2u],1u);
+ if(disposition==2u)diagnosticAdd(ff_lt(sd(m[5]+8u*i+4u),md(TRACKER_MIN_INITIATION_SNR_WORD))?
+  DIAG_birthMinimumSnrRejected:DIAG_birthShallowSupportRejected,1u);
  values[lane]=disposition==0u?1u:0u;barrier();
  for(uint width=64u;width>0u;width>>=1u){if(lane<width)values[lane]+=values[lane+width];barrier();}
  if(lane==0u){s[m[7]+m[4]+tile]=values[0];atomicAdd(m[56],1u);}
@@ -438,9 +450,10 @@ void main(){uint i=indexOf(),lane=gl_LocalInvocationID.x,tile=i/128u,tiles=(m[19
 const char* unmatchedPrefixBody=R"glsl(
 void main(){if(indexOf()!=0u||m[0]!=0u||m[2]!=2u)return;uint count=0u;
  for(uint tile=0u;tile<(m[19]+127u)/128u;++tile){uint at=m[7]+m[4]+tile,amount=s[at];s[at]=count;count+=amount;}
- // Preserve existing tracks and admit only complete initiation sets.
- // A detection burst must not invalidate the radar frame when capacity is full.
  uint hypotheses=hypothesisCount(),admitted=min(count,(m[3]-m[20])/hypotheses);
+#ifdef CANONICAL_TRACKER_INPUT
+ if(admitted<count||src(8u)+admitted*hypotheses>=65535u){reject(327u);return;}
+#endif
  m[TRACKER_REJECTION_BASE+5u]=count-admitted;
  m[21]=count;uint low=admitted*hypotheses;
  uint required=low+m[20];
@@ -456,8 +469,6 @@ void main(){uint i=indexOf(),lane=gl_LocalInvocationID.x,tile=i/128u,tiles=(m[19
   if(traceEnabled()&&i<32u)m[traceRecord(i)+1u]=rank<m[22]/hypothesisCount()?8u:7u;}
 }
 )glsl";
-// Prune completes before association. A single painting writer preserves
-// detector and row-major neighborhood order at capacity without per-cell locks.
 const char* persistencePruneBody=R"glsl(
 void main(){uint cell=indexOf();if(m[0]!=0u||m[2]!=2u||!clutterAware()||cell>=m[4])return;
  uint at=clutterCell(cell);if(clutterPersistence[at]!=0u&&clutterStreak(cell)==0u){
@@ -489,11 +500,12 @@ void main(){uint i=groupOf(),lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u||
  if(lane!=0u)return;uint ringBits=src(source+13u),head=ringBits&255u,length=(ringBits>>8u)&255u,slot,h=historyCapacity();
  if(length<h){slot=(head+length)%h;length++;}else{slot=head;head=(head+1u)%h;}
  uint at=target+16u+8u*slot,match=m[w+4u],state=m[w+6u];bool associated=match!=0xffffffffu||m[w+10u]!=0u;
+#ifdef CANONICAL_TRACKER_INPUT
+ retainMeasurement(m[w+5u],match);
+#endif
  uint previousNewest=source+16u+8u*((head+length-2u)%h);
  uint beam=match==0xffffffffu?src(previousNewest+7u):detectionSpatial(match);
  for(uint k=0u;k<6u;++k){uint value=match==0xffffffffu?(k<4u?m[w+k]:0u):s[m[5]+8u*match+k];put(target+k,value);put(at+k,value);}
- // Schema3 retains the ordinary measured-hit contract. Schema4 additionally
- // stores an independent-credit bit4 and moves support depth to bits5..8.
  uint measured=match!=0xffffffffu?4u:0u;
  uint support=match!=0xffffffffu?detectorSupportDepth(match):0u;
  uint evidence=lineageWord(0u,measured,support,m[w+11u]!=0u,experimentalLineage());
@@ -501,15 +513,12 @@ void main(){uint i=groupOf(),lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u||
  if(match!=0xffffffffu)put(target+12u,src(source+12u)|0x80000000u);
  uvec2 age=plusOne(pairS(source+8u)),inactive=associated?uvec2(0u):plusOne(pairS(source+10u));
  put(target+8u,age.x);put(target+9u,age.y);put(target+10u,inactive.x);put(target+11u,inactive.y);
- uvec2 timing=unpackDouble2x32(associationMissed(md(50u),sourceD(source+timingOffset()),match!=0xffffffffu));
+ uvec2 timing=f64_bits_from_ff(associationMissed(md(50u),sourceD(source+timingOffset()),match!=0xffffffffu));
  put(target+timingOffset(),timing.x);put(target+timingOffset()+1u,timing.y);
  uvec2 measuredCount=pairS(source+timingOffset()+2u);
  if(match!=0xffffffffu)measuredCount=plusOne(measuredCount);
  put(target+timingOffset()+2u,measuredCount.x);put(target+timingOffset()+3u,measuredCount.y);
  uint display=min(length,100u),start=(head+length-display)%h;put(target+13u,head|(length<<8u)|(start<<16u)|(display<<24u));
- // Association can deliberately quarantine a learned nuisance cell by
- // resetting its publication state to tentative. Do not let the M-of-N pass
- // immediately undo that decision from the same retained history.
  if(m[w+11u]!=0u&&state!=0u&&state!=3u){uint count=0u,window=min(length,m[40]);for(uint j=length-window;j<length;++j){uint value=dst(target+16u+8u*((head+j)%h)+6u);count+=lineageVote(value,experimentalLineage());}
   bool ambiguous=match!=0xffffffffu&&rangeCombAmbiguous(match);
   if(count>=m[39]&&!ambiguous){state=2u;put(at+6u,state|evidence);}}
@@ -524,9 +533,12 @@ const char* initiateBody=R"glsl(
 void main(){uint i=groupOf(),lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u||i>=m[22])return;uint target=record(m[20]+i);
  for(uint k=lane;k<recordWords();k+=128u)put(target+k,0u);memoryBarrierBuffer();barrier();if(lane!=0u)return;
  uint hypotheses=hypothesisCount(),detection=s[m[7]+i/hypotheses],hypothesis=i%hypotheses;
- precise double acc=adaptiveGate()?0.0LF:md(48u)*double(int(hypothesis)-int(m[37]));
+#ifdef CANONICAL_TRACKER_INPUT
+ retainMeasurement(m[20]+i,detection);
+#endif
+ vec2 acc=adaptiveGate()?vec2(0.0):ff_mul(md(48u),ff_from_i32(int(hypothesis)-int(m[37])));
  if(!finiteD(acc)){reject(308u);return;}for(uint k=0u;k<6u;++k){uint value=s[m[5]+8u*detection+k];put(target+k,value);put(target+16u+k,value);}
- uvec2 bits=unpackDouble2x32(acc);put(target+6u,bits.x);put(target+7u,bits.y);put(target+8u,1u);put(target+12u,(src(8u)+i)%65535u);
+ uvec2 bits=f64_bits_from_ff(acc);put(target+6u,bits.x);put(target+7u,bits.y);put(target+8u,1u);put(target+12u,(src(8u)+i)%65535u);
  uint state=m[39]==1u&&!rangeCombAmbiguous(detection)?2u:0u;
  if(state==2u)diagnosticAdd(DIAG_promotions,1u);
  diagnosticAdd(DIAG_independentCredits,1u);diagnosticAdd(DIAG_creditedCpis,detectorSupportDepth(detection));
@@ -540,6 +552,10 @@ void main(){uint i=groupOf(),lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u||
 )glsl";
 const char* finalizeBody=R"glsl(
 void main(){if(indexOf()!=0u||m[0]!=0u||m[2]!=2u)return;header(m[23],m[25]);uint published=0u;
+#ifdef CANONICAL_TRACKER_INPUT
+ uint endpoint=endpointBank(1u-m[1]);
+ for(uint j=0u;j<32u;++j)cs[endpoint+j]=inputWords[j];
+#endif
  for(uint i=0u;i<m[23];++i){uint r=record(i),state=dst(r+14u);if(state>3u){reject(309u);return;}m[33u+state]++;
   put(r+15u,state==0u?0xffffffffu:published);if(state!=0u)published++;}
  m[32]=published;for(uint state=0u;state<4u;++state)put(16u+2u*state,m[33u+state]);put(24u,published);
@@ -562,14 +578,14 @@ void main(){uint i=indexOf();if(m[0]!=0u)return;uint count=checkedWord(4u);
  uvec2 inactive=uvec2(checkedWord(r+10u),checkedWord(r+11u));
  if(greater64(inactive,uvec2(m[41],0u))||((state==1u||state==2u)&&any(notEqual(inactive,uvec2(0u))))){reject(313u);return;}
  for(uint k=0u;k<8u;k+=2u)if(!finiteD(checkedD(r+k)))reject(314u);
- double missed=checkedD(r+timingOffset());if(!finiteD(missed)||missed<0.0LF)reject(314u);
+ vec2 missed=checkedD(r+timingOffset());if(!finiteD(missed)||missed.x<0.0)reject(314u);
  uvec2 measurements=uvec2(checkedWord(r+timingOffset()+2u),checkedWord(r+timingOffset()+3u));
  if(all(equal(measurements,uvec2(0u)))||greater64(measurements,uvec2(checkedWord(r+8u),checkedWord(r+9u))))reject(314u);
  uint newest=r+16u+8u*((head+length-1u)%h);
  if(state==3u&&all(equal(inactive,uvec2(0u)))&&(checkedWord(newest+6u)&8u)==0u)reject(313u);
  for(uint k=0u;k<6u;++k)if(checkedWord(r+k)!=checkedWord(newest+k))reject(315u);
  if((checkedWord(newest+6u)&3u)!=state)reject(315u);
- if((checkedWord(newest+6u)&4u)!=0u&&missed!=0.0LF)reject(315u);
+ if((checkedWord(newest+6u)&4u)!=0u&&(missed.x!=0.0||missed.y!=0.0))reject(315u);
  if((state==2u||state==3u)&&(identity&0x40000000u)==0u)reject(315u);
  for(uint j=0u;j<h;++j){uint at=r+16u+8u*j;
   if(length<h&&j>=length){for(uint k=0u;k<8u;++k)if(checkedWord(at+k)!=0u)reject(3161u);}
@@ -602,7 +618,7 @@ void main(){if(indexOf()!=0u||m[0]!=0u)return;if(m[2]<1u||m[2]>3u){reject(319u);
  if(m[2]!=1u)m[1]=1u-m[1];m[58]=1u;
 }
 )glsl";
-inline std::vector<std::pair<std::string,std::string>> shaderSources(){
+inline std::vector<std::pair<std::string,std::string>> shaderSources(bool canonical=false,bool ridge=false){
  const std::pair<const char*,const char*> bodies[]={{"initialize",initializeBody},{"admit",admitBody},{"predict",predictBody},{"associate",associateBody},
   {"unmatched_count",unmatchedCountBody},{"unmatched_prefix",unmatchedPrefixBody},{"unmatched_scatter",unmatchedScatterBody},{"history",historyBody},
   {"initiate",initiateBody},{"finalize",finalizeBody},{"validate",validateBody},{"validate_totals",validateTotalsBody},{"commit",commitBody},{"persistence",persistenceBody},{"persistence_prune",persistencePruneBody}};
@@ -612,9 +628,12 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
   "#define TRACKER_ACCEPTED_FRAME_WORD "+std::to_string(acceptedFrameWord)+"u\n"+
   "#define TRACKER_STATIONARY_ORDINAL_WORD "+std::to_string(stationaryOrdinalWord)+"u\n"+
   "#define TRACKER_REJECTION_BASE "+std::to_string(rejectionBase)+"u\n";
+ if(canonical)definition+="#define CANONICAL_TRACKER_INPUT 1\n";
  for(size_t i=0;i<trackerDiagnosticCount;++i)definition+="#define DIAG_"+
   std::string(trackerDiagnosticFields[i].memberName)+" "+std::to_string(diagnosticsBase+2*i)+"u\n";
  std::string header=std::string(common);
+ const std::string inputMarker="// CANONICAL_INPUT_FUNCTIONS";
+ header.replace(header.find(inputMarker),inputMarker.size(),canonicalInputGlsl);
  const std::string contractMarker="// SHARED_CONFIRMATION_CONTRACT";
  header.replace(header.find(contractMarker),contractMarker.size(),tracker_confirmation::shaderSource);
  const std::string associationMarker="// SHARED_ASSOCIATION_CONTRACT";
@@ -632,6 +651,8 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
   const auto marker=source.find("FINE_SPATIAL_INVALID");
   if(marker!=std::string::npos)source.replace(marker,20,fineSpatialInvalidGlsl);
   result.emplace_back(body.first,prefix+source);}
+ if(ridge){result.emplace_back("ridge_broad",prefix+ridgeBroadBody);
+  result.emplace_back("ridge_update",prefix+ridgeUpdateBody);}
  return result;
 }
 class Stage {
@@ -641,12 +662,17 @@ class Stage {
  Context& context_;
  const TrackerConfig config_;
  const uint32_t maximumDepth_;
- bool disjointLineage()const{return maximumDepth_>1;}
+ bool disjointLineage()const{return maximumDepth_>1||canonicalProducts_;}
  const Admission admission_;
  const uint32_t cells_;
  const gpu_postprocess::Layout layout_;
  Buffer& post_;
  Buffer& scratch_;
+ Buffer* canonicalProducts_;
+ std::unique_ptr<Buffer> canonicalState_;
+ uint32_t ridgeCapacity_=0;
+ uint64_t endpointWords()const{return 32u*(1u+uint64_t(config_.capacity));}
+ uint64_t ridgeWords()const{return 1u+5u*uint64_t(ridgeCapacity_);}
  std::unique_ptr<Buffer> banks_[2],metadata_,clutterPersistence_;
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  std::vector<std::unique_ptr<Kernel>> kernels_;
@@ -732,6 +758,11 @@ class Stage {
  void append(VkCommandBuffer command,uint32_t kernel,uint32_t count){kernels_[kernel]->append(command,{count,0,0,0,0});
  barrier(command);}
  void stagePersistence(VkCommandBuffer command){
+  if(ridgeCapacity_){
+   const auto words=ridgeWords(),base=8u+2u*endpointWords();
+   const VkBufferCopy copy{4*(base+active_*words),4*(base+(1-active_)*words),4*words};
+   vkCmdCopyBuffer(command,canonicalState_->handle,canonicalState_->handle,1,&copy);barrier(command);
+  }
   if(!config_.stationaryClutter)return;
   const VkDeviceSize bytes=persistenceStateWords(cells_)*4;
   const VkBufferCopy copy{clutterHeaderWords*4+active_*bytes,
@@ -769,7 +800,7 @@ class Stage {
   const auto a=range(out.checkpoint,out.wordCapacity*4),z=range(out.result,sizeof(TrackerResult));
   const auto overlaps=[](auto x,auto y){return x.first<y.second&&y.first<x.second;};
   if(overlaps(a,z))throw std::invalid_argument("GPU tracker outputs overlap");
-  for(const Buffer* b:{banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_})if(b->mapped){const auto x=range(b->mapped,size_t(b->bytes));
+  for(const Buffer* b:{banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_,canonicalProducts_,canonicalState_.get()})if(b&&b->mapped){const auto x=range(b->mapped,size_t(b->bytes));
   if(overlaps(a,x)||overlaps(z,x))throw std::invalid_argument("GPU tracker output aliases device storage");}
  }
  void copyBank(uint32_t bank,uint32_t words,TrackerOutputs out,const TrackerToken& token,bool noOp,
@@ -790,6 +821,7 @@ class Stage {
   d.associations=ready_[27];d.misses=ready_[28];d.initiated=ready_[30];
   d.birthCandidates=d.detections-d.associations;d.stationaryQuarantined=ready_[64];
   d.birthSnrRejected=rejections_[minimumSnr];d.birthDopplerCombRejected=rejections_[dopplerComb];
+  d.birthRidgeRejected=rejections_[historicalRidge];
   d.birthRangeCombRejected=rejections_[rangeComb];d.stationaryBirthRejected=rejections_[persistentOccupancy];
   d.birthCapacityRejected=rejections_[capacity];d.birthLineageRejected=rejections_[lineageOverlap];
   d.stationaryBirthCapacityRejected=rejections_[stationaryCapacity];
@@ -823,8 +855,10 @@ public:
  const gpu_native::Timestamps& evidenceTimes()const{return *timestamps_;}
  double evidenceHostCommitMs()const{return evidenceHostCommitMs_;}
  uint32_t activeBank()const{return active_;}
- Stage(Context& context,const TrackerConfig& config,uint32_t cells,Buffer& post,Buffer& scratch,const gpu_postprocess::Layout& layout,uint32_t maximumDepth=1)
-  :context_(context),config_(config),maximumDepth_(maximumDepth),admission_(validate(config,cells,maximumDepth)),cells_(cells),layout_(layout),post_(post),scratch_(scratch){
+ Stage(Context& context,const TrackerConfig& config,uint32_t cells,Buffer& post,Buffer& scratch,const gpu_postprocess::Layout& layout,uint32_t maximumDepth=1,
+       Buffer* canonicalProducts=nullptr,CanonicalPolicy canonicalPolicy={})
+  :context_(context),config_(config),maximumDepth_(maximumDepth),admission_(validate(config,cells,maximumDepth)),cells_(cells),layout_(layout),post_(post),scratch_(scratch),
+   canonicalProducts_(canonicalProducts){
   const auto& limit=context_.candidate.properties.limits;
   const auto*postWords=static_cast<const uint32_t*>(post.mapped);
   if(layout.cells!=cells||post.bytes<34u*4||!post.mapped||
@@ -834,7 +868,30 @@ public:
      post.handle==scratch.handle||
      std::max({uint64_t(admission_.bankWords)*4,admission_.stageBytes,persistenceBytes(config.stationaryClutter,cells)})>limit.maxStorageBufferRange||limit.maxComputeSharedMemorySize<2048||limit.maxPerStageDescriptorStorageBuffers<6u||limit.maxDescriptorSetStorageBuffers<6u)
    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED buffers or device limits");
-  constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+  if(canonicalProducts_){
+   const auto& ridge=canonicalPolicy.ridge;
+   const uint64_t postWordCount=post.bytes/4;
+   if(config.capacity>65535u||postWordCount<87u||postWords[41]!=layout.indices||postWords[74]!=maximumDepth||
+      uint64_t(postWords[44])+2u*postWords[32]>postWordCount||
+      uint64_t(postWords[45])+postWords[33]>postWordCount||
+      &post.context!=&context||&scratch.context!=&context||&canonicalProducts_->context!=&context||canonicalProducts_->handle==post.handle||
+      canonicalProducts_->handle==scratch.handle||canonicalProducts_->bytes<canonical_gpu_detections::bytes(1)||
+      canonicalProducts_->bytes%128u||canonicalProducts_->bytes>limit.maxStorageBufferRange||
+      (canonicalProducts_->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)==0u||
+      (scratch.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)==0u||
+      !std::isfinite(canonicalPolicy.maximumNis)||canonicalPolicy.maximumNis<=0||
+      limit.maxPerStageDescriptorStorageBuffers<8u||limit.maxDescriptorSetStorageBuffers<8u||
+      canonicalPolicy.birthExclusivity.enabled||
+      (ridge.enabled&&(ridge.persistenceCpis<2||!std::isfinite(ridge.toleranceHz)||ridge.toleranceHz<=0||
+       !std::isfinite(ridge.minimumDelaySeparationKm)||ridge.minimumDelaySeparationKm<=0||
+       !std::isfinite(ridge.minimumDelaySeparationKm*1000.0/config.rangeRes))))
+    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED canonical buffer, device, or birth policy");
+   ridgeCapacity_=canonical_gpu_detections::ridgeCapacity(cells,ridge.enabled);
+  }else if(canonicalPolicy.ridge.enabled||canonicalPolicy.birthExclusivity.enabled||
+           canonicalPolicy.maximumNis!=9.210340371976184)
+   throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED policy requires canonical input");
+  const VkMemoryPropertyFlags host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|
+    (canonicalProducts_?VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT):0u);
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
   banks_[0]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
   banks_[1]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
@@ -858,10 +915,24 @@ public:
   metadata_->flush(0,metadata_->bytes);
   timestamps_=std::make_unique<gpu_native::Timestamps>(context);
   std::vector<Buffer*> bindings{metadata_.get(),banks_[0].get(),banks_[1].get(),&scratch_,&post_,clutterPersistence_.get()};
-  for(const auto& source:shaderSources())kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
+  if(canonicalProducts_){
+   const uint64_t stateWords=canonical_gpu_detections::trackerStateBytes(config.capacity,cells,ridgeCapacity_!=0u)/4u;
+   if(stateWords>UINT32_MAX||4u*stateWords>limit.maxStorageBufferRange)
+    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED canonical publication/ridge state");
+   canonicalState_=std::make_unique<Buffer>(context,4u*stateWords,host,preferred);
+   std::memset(canonicalState_->mapped,0,size_t(canonicalState_->bytes));
+   auto* state=static_cast<uint32_t*>(canonicalState_->mapped);
+   state[0]=ridgeCapacity_;state[1]=ridgeCapacity_?canonicalPolicy.ridge.persistenceCpis:0u;
+   putDouble(state,2,canonicalPolicy.ridge.toleranceHz);
+   putDouble(state,4,canonicalPolicy.ridge.minimumDelaySeparationKm*1000.0/config.rangeRes);
+   putDouble(state,6,canonicalPolicy.maximumNis);
+   canonicalState_->flush(0,canonicalState_->bytes);
+   bindings.push_back(canonicalProducts_);bindings.push_back(canonicalState_.get());
+  }
+  for(const auto& source:shaderSources(canonicalProducts_!=nullptr,ridgeCapacity_!=0u))kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
   setup({},0);
   commands([&](VkCommandBuffer command){timestamps_->begin(command,6);append(command,0,1);timestamps_->end(command,6);});
- std::cerr<<"GPU_TRACKER_READY capacity="<<config.capacity<<" history="<<admission_.historyCount<<" record_bytes="<<admission_.recordWords*4<<" bank_bytes="<<uint64_t(admission_.bankWords)*4<<" stage_bytes="<<admission_.stageBytes<<" requested_bytes="<<admission_.totalBytes<<" normalized_innovation_gate="<<config.normalizedInnovationGate<<" gpu_initialize_ms="<<timestamps_->milliseconds(6)<<" selected_live_capacity=0\n";
+ if(!canonicalProducts_)std::cerr<<"GPU_TRACKER_READY capacity="<<config.capacity<<" history="<<admission_.historyCount<<" record_bytes="<<admission_.recordWords*4<<" bank_bytes="<<uint64_t(admission_.bankWords)*4<<" stage_bytes="<<admission_.stageBytes<<" requested_bytes="<<admission_.totalBytes<<" normalized_innovation_gate="<<config.normalizedInnovationGate<<" gpu_initialize_ms="<<timestamps_->milliseconds(6)<<" selected_live_capacity=0\n";
  }
  bool pending()const{return pending_;}
  void resetInput(){healthy();
@@ -872,6 +943,7 @@ public:
     for(auto& bank:banks_)vkCmdFillBuffer(command,bank->handle,0,bank->bytes,0);
     const VkDeviceSize workOffset=uint64_t(metadataHeaderWords)*4;
     vkCmdFillBuffer(command,metadata_->handle,workOffset,uint64_t(workWords)*config_.capacity*4,0);
+    if(canonicalState_)vkCmdFillBuffer(command,canonicalState_->handle,32,canonicalState_->bytes-32,0);
     if(config_.stationaryClutter){vkCmdFillBuffer(command,clutterPersistence_->handle,
      clutterHeaderWords*4,clutterPersistence_->bytes-clutterHeaderWords*4,0);}
     barrier(command);append(command,0,1);timestamps_->end(command,6);
@@ -909,13 +981,16 @@ public:
     stagePersistence(command);
     timestamps_->begin(command,0);append(command,1,1);append(command,2,std::max(cells_,config_.capacity));timestamps_->end(command,0);
     timestamps_->begin(command,1);append(command,14,cells_);append(command,3,1);timestamps_->end(command,1);
-    timestamps_->begin(command,2);append(command,13,1);append(command,4,cells_);append(command,5,1);append(command,6,cells_);timestamps_->end(command,2);
+    timestamps_->begin(command,2);append(command,13,1);
+    if(ridgeCapacity_){append(command,15,cells_);append(command,16,1);}
+    append(command,4,cells_);append(command,5,1);append(command,6,cells_);timestamps_->end(command,2);
     timestamps_->begin(command,3);append(command,7,128*config_.capacity);append(command,8,128*config_.capacity);append(command,9,1);timestamps_->end(command,3);
     timestamps_->begin(command,4);append(command,10,config_.capacity);timestamps_->end(command,4);
     timestamps_->begin(command,5);append(command,11,1);timestamps_->end(command,5);});
+   if(canonicalProducts_)context_.strictSignalInterval=false; // All tracking and final guard dispatches are fenced.
    ready_=status();
    checkTokenEcho(ready_,pendingToken_);
-   if(ready_[0]){context_.diagnostics.stream()<<"GPU_TRACKER_REJECT transaction="<<pendingToken_.transaction<<" generation="<<frame.generation<<" code="<<ready_[0]<<" committed_unchanged=1\n";
+   if(ready_[0]){std::cerr<<"GPU_TRACKER_REJECT transaction="<<pendingToken_.transaction<<" generation="<<frame.generation<<" code="<<ready_[0]<<" accepted="<<acceptedFrames_<<" tracks="<<ready_[18]<<" det="<<ready_[19]<<"\n";std::cerr.flush();context_.diagnostics.stream()<<"GPU_TRACKER_REJECT transaction="<<pendingToken_.transaction<<" generation="<<frame.generation<<" code="<<ready_[0]<<" committed_unchanged=1\n";
    return false;}
    checkCoverage(ready_);
    noOp_=ready_[2]==1;
@@ -926,6 +1001,18 @@ public:
   }catch(...){poisoned_=true;
   pending_=false;
   throw;}
+ }
+ // Returns the source-bound final record for each output track. A coast has
+ // a zero primary word. Header and records are from the same bank, including
+ // for a duplicate endpoint; the caller may release the original input lease.
+ std::vector<uint32_t> copyPreparedMeasurementRecords(){
+  healthy();
+  if(!pending_||!canonicalState_)throw std::logic_error("GPU tracker has no canonical publication");
+  const uint64_t at=8u+endpointWords()*(noOp_?active_:1u-active_);
+  const uint64_t count=32u+32u*uint64_t(ready_[54]);
+  canonicalState_->invalidate(4u*at,4u*count);
+  const auto* source=static_cast<const uint32_t*>(canonicalState_->mapped)+at;
+  return {source,source+count};
  }
  void copyPrepared(TrackerOutputs out){healthy();
  if(!pending_)throw std::logic_error("GPU tracker has no prepared transaction");
@@ -979,7 +1066,7 @@ public:
   // Stage owns only the tracker banks, metadata, persistence and the
   // postprocess/scratch inputs.  Integration/current-power buffers belong to
   // the canonical frontend, not this tracker checkpoint.
-  for(const Buffer* buffer:{banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_})if(buffer->mapped){
+  for(const Buffer* buffer:{banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_,canonicalProducts_,canonicalState_.get()})if(buffer&&buffer->mapped){
    const uintptr_t at=reinterpret_cast<uintptr_t>(buffer->mapped);
    if(buffer->bytes>UINTPTR_MAX-at||(first<at+buffer->bytes&&at<first+bytes))
     throw std::invalid_argument("GPU tracker checkpoint aliases device storage");}
@@ -998,6 +1085,7 @@ public:
       std::memcmp(current,checkpoint,words*4)!=0)
     throw std::invalid_argument("GPU tracker restore requires identical current warm lifecycle; reset input instead");
   }
+  if(canonicalState_)return; // Identical current warm kinematics, endpoint and ridge bank stay bound.
   if(serial_==UINT64_MAX)throw std::overflow_error("GPU tracker transaction exhausted");
   try{setup({},0,3);
   static_cast<uint32_t*>(metadata_->mapped)[24]=uint32_t(words);

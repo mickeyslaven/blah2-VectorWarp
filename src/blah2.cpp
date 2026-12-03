@@ -22,6 +22,7 @@
 #include "process/ambiguity/GpuDeviceSelection.h"
 #include "process/integration/DirectPathCoherentReplay.h"
 #include "process/ambiguity/GpuWidebandProcess.h"
+#include "process/ambiguity/GpuResidentSharedSource.h"
 #include "process/ambiguity/GpuWidebandFallback.h"
 #include "process/ambiguity/BearingManifold.h"
 #include "process/ambiguity/ManifoldEvidence.h"
@@ -196,10 +197,15 @@ void write_replay_snapshot(const std::filesystem::path& directory,
 blah2::integration::coherent_replay::Sidecar replay_lineage_sidecar(
   const std::vector<uint8_t>& snapshot, const blah2::resident::Config& config,
   bool samplePositionAvailable, uint64_t captureEpoch, uint64_t firstSample,
-  uint64_t endSample, uint64_t tuningHz, uint64_t gainCalibrationEpoch)
+  uint64_t endSample, uint64_t tuningHz, const blah2::RecordingProvenance& recording,
+  const blah2::pipeline::NativeCafIdentity& canonical)
 {
   if (!samplePositionAvailable)
     throw std::runtime_error("Resident replay lineage sidecar requires exact capture sample position");
+  // The existing .vwrps ABI stores raw input and CAF on one clock. Decimated
+  // lanes use the canonical in-memory retained adapter, never this file path.
+  if (canonical.inputSamplesPerOutput != 1 || canonical.captureSampleRateHz != canonical.sampleRateHz)
+    throw std::runtime_error("Resident replay snapshot cannot encode distinct raw and canonical clocks");
   if (snapshot.size() < blah2::resident_replay::headerBytes)
     throw std::runtime_error("Resident replay snapshot header unavailable for lineage binding");
   blah2::integration::coherent_replay::Sidecar result;
@@ -216,8 +222,10 @@ blah2::integration::coherent_replay::Sidecar replay_lineage_sidecar(
   std::memcpy(result.identity.deviceHash.data(), snapshot.data() + 480, 32);
   result.sourceHash = config.replay.sourceHash; result.rfHash = config.replay.rfHash;
   result.captureEpoch = captureEpoch; result.firstSample = firstSample; result.endSample = endSample;
-  result.tuningHz = tuningHz; result.gainCalibrationEpoch = gainCalibrationEpoch;
+  result.tuningHz = tuningHz; result.gainCalibrationEpoch = recording.epoch;
   result.sampleRateHz = uint32_t(config.sampleRate); result.actualGainDb = config.replay.actualGainDb;
+  result.retainedLineage = blah2::integration::coherent_replay::canonicalRetainedLineage(
+    canonical, recording, blah2::integration::coherent_replay::RetainedLineage::Representation::complexFloat32);
   return result;
 }
 
@@ -237,6 +245,8 @@ std::string resident_product_timestamp(std::string json, uint64_t timestamp)
 std::string multi_map_json(const blah2::multi_illuminator::RadarFrame& frame,
     uint64_t timestamp, bool full = true, bool presentation = true)
 {
+  if(frame.residentProducts&&frame.residentProducts->fixedPublication)
+    return "{\"timestamp\":"+std::to_string(timestamp)+",\"available\":false,\"reason\":\"final_products_only\"}";
   return frame.residentProducts && !frame.residentProducts->map.empty() ?
     resident_product_timestamp(frame.residentProducts->map, timestamp) :
     presentation ? frame.map->to_json_presentation_km(timestamp, frame.sampleRateHz, full) :
@@ -282,6 +292,7 @@ blah2::analysis::NativeProductIdentity native_product_identity(
 {
   auto result = native_product_identity<blah2::multi_illuminator::RadarFrame>(frame, publication);
   result.resolvedProductPlan = frame.resolvedProductPlan;
+  result.primaryParityJson = frame.primaryParityJson;
   result.productBackend = frame.residentProducts ? "vulkan-resident" :
     !frame.temporalDevice.empty() ? "vulkan-temporal" : "cpu";
   if (frame.residentProducts) result.productDevice = frame.acceleration.device;
@@ -293,7 +304,15 @@ blah2::analysis::NativeProductIdentity native_product_identity(
   result.trackerExecuted = frame.trackingEnabled && bool(frame.tracks);
   result.trackerOnHost = !frame.temporalDevice.empty() || (frame.residentProducts && frame.residentProducts->trackerOnHost);
   result.fusionOnHost = !frame.temporalDevice.empty();
+  if (frame.residentFusionExecuted) {
+    result.fusionBackend = "vulkan-resident";
+    result.fusionDevice = frame.acceleration.device;
+  }
   result.bearingExecuted = frame.residentProducts && !frame.residentProducts->bearing.empty();
+  rapidjson::StringBuffer inputBuffer;
+  rapidjson::Writer<rapidjson::StringBuffer> inputWriter(inputBuffer);
+  frame.inputProcessing.writeJson(inputWriter);
+  result.inputProcessingJson.assign(inputBuffer.GetString(), inputBuffer.GetSize());
   return result;
 }
 
@@ -350,20 +369,7 @@ std::string multi_illuminator_frame_json(
     writer.Double(frame.atscPilotProjection->removedPowerFraction);
   }
   writer.EndObject();
-  writer.Key("input_processing"); writer.StartObject();
-  writer.Key("path"); writer.String(frame.inputProcessing.path.c_str());
-  writer.Key("staging_widened_samples"); writer.Uint64(frame.inputProcessing.widenedSamples);
-  writer.Key("staging_copied_samples"); writer.Uint64(frame.inputProcessing.copiedSamples);
-  writer.Key("contiguous_fp64_samples"); writer.Uint64(frame.inputProcessing.contiguousSamples);
-  writer.Key("contiguous_fp64_bytes_written"); writer.Uint64(frame.inputProcessing.contiguousSamples * sizeof(std::complex<double>));
-  writer.Key("contiguous_allocations"); writer.Uint64(frame.inputProcessing.contiguousAllocations);
-  writer.Key("deque_materializations"); writer.Uint64(frame.inputProcessing.dequeMaterializations);
-  writer.Key("deque_materialized_bytes"); writer.Uint64(frame.inputProcessing.materializedSamples * sizeof(std::complex<double>));
-  writer.Key("deque_materialization_ms"); writer.Double(frame.inputProcessing.materializationMs);
-  writer.Key("ingestion_ms"); writer.Double(frame.inputProcessing.ingestionMs);
-  writer.Key("pilot_quality_ms"); writer.Double(frame.inputProcessing.pilotQualityMs);
-  writer.Key("pilot_projection_ms"); writer.Double(frame.inputProcessing.pilotProjectionMs);
-  writer.EndObject();
+  writer.Key("input_processing"); frame.inputProcessing.writeJson(writer);
   const auto writeAcceleration = [&](const char* key,
       const blah2::AccelerationStatus& status, bool gpu, bool cpu) {
     writer.Key(key); writer.StartObject();
@@ -420,9 +426,17 @@ std::string multi_illuminator_frame_json(
   return buffer.GetString();
 }
 
+#if defined(VECTORWARP_BIND_CAF_SOURCE_EVP) && defined(__linux__)
+#include "process/integration/CafRingLocalWire.h"
+#endif
 int main(int argc, char **argv)
 try
 {
+#if defined(VECTORWARP_BIND_CAF_SOURCE_EVP) && defined(__linux__)
+  // The callback is in the executable and survives every registered child.
+  if (blah2::integration::caf_ring_trial::requestSourceEvp())
+    blah2::integration::caf_ring_trial::local::bindParentSourceHash(&::blah2::caf_source_hash::compute);
+#endif
   // This read-only command checks adapter/runtime ABI without creating a
   // receiver, opening hardware, reading a configuration or starting a service.
   if (argc == 2 && std::string(argv[1]) == "--receiver-status") {
@@ -488,6 +502,28 @@ try
   tree["capture"]["device"]["type"] >> type;
   tree["save"]["path"] >> path;
   tree["capture"]["replay"]["state"] >> state;
+  // Validate research selection before constructing any live acquisition.
+  blah2::detection::CoherentIntegrationConfig coherentResearch;
+  if (tree["process"]["detection"].has_child("track_before_detect")) {
+    const auto temporal = tree["process"]["detection"]["track_before_detect"];
+    if (temporal.has_child("phase_coherent")) temporal["phase_coherent"] >> coherentResearch.enabled;
+    if (temporal.has_child("dyadic_expiry_observation"))
+      temporal["dyadic_expiry_observation"] >> coherentResearch.dyadicExpiryObservation;
+    if (temporal.has_child("phase_coherent_policy")) {
+      std::string policy; temporal["phase_coherent_policy"] >> policy;
+      coherentResearch.policy = blah2::detection::parseCoherentResearchPolicy(policy);
+    }
+    bool temporalEnabled = false;
+    if (temporal.has_child("enable")) temporal["enable"] >> temporalEnabled;
+    if (coherentResearch.enabled && (!temporalEnabled || !temporal.has_child("phase_coherent_policy")))
+      throw std::invalid_argument("phase_coherent requires enabled track-before-detect and an explicit phase_coherent_policy");
+  }
+  std::string earlyAccelerationMode = "auto";
+  if (tree["process"].has_child("performance") &&
+      tree["process"]["performance"].has_child("acceleration"))
+    tree["process"]["performance"]["acceleration"] >> earlyAccelerationMode;
+  blah2::detection::validateCoherentResearchAdmission(coherentResearch, state,
+    earlyAccelerationMode == "gpu-resident");
   tree["capture"]["replay"]["loop"] >> loop;
   tree["capture"]["replay"]["file"] >> replayFile;
   if (tree["capture"]["replay"].has_child("format"))
@@ -504,6 +540,30 @@ try
     artifacts["enabled"] >> config.enabled;artifacts["confirmation"] >> config.confirmation;
     artifacts["descriptor"] >> config.descriptor;artifacts["nonce"] >> config.nonce;
     blah2::gpu_artifact_binding::configure(config,state,replayFormat);
+  }
+  const bool fixedPublicationRequested=tree["capture"]["replay"].has_child("resident_fixed_publication");
+  if(fixedPublicationRequested&&tree["capture"]["replay"].has_child("coherent_observer"))
+    throw std::invalid_argument("Fixed publication cannot attach a portable coherent observer");
+  if (tree["capture"]["replay"].has_child("coherent_observer")) {
+    const auto observer = tree["capture"]["replay"]["coherent_observer"];
+    std::string backend;
+    observer["backend"] >> backend;
+    observer["device"] >> coherentResearch.gpuDevice;
+    observer["processor_sha256"] >> coherentResearch.gpuProcessorSha256;
+    observer["worker_sha256"] >> coherentResearch.gpuWorkerSha256;
+    observer["module_sha256"] >> coherentResearch.gpuModuleSha256;
+    observer["driver_sha256"] >> coherentResearch.gpuDriverSha256;
+    observer["search_policy"] >> coherentResearch.gpuSearchPolicy;
+    observer["deadline_ms"] >> coherentResearch.gpuDeadlineMs;
+    coherentResearch.requireGpuReduction = true;
+    blah2::detection::validateCoherentResearchAdmission(coherentResearch, state);
+    if (backend != "vulkan-fp64-v1" || !blah2::gpu_artifact_binding::active() ||
+        blah2::gpu_artifact_binding::env("PROCESSOR_SHA256") != coherentResearch.gpuProcessorSha256 ||
+        blah2::gpu_artifact_binding::env("WORKER_SHA256") != coherentResearch.gpuWorkerSha256 ||
+        blah2::gpu_artifact_binding::env("PORTABLE_SHA256") != coherentResearch.gpuModuleSha256)
+      throw std::invalid_argument("Coherent GPU replay artifact identity differs from immutable plan");
+    blah2::gpu_artifact_binding::verify(blah2::gpu_artifact_binding::inspect(
+      blah2::gpu_artifact_binding::executable()), "PROCESSOR");
   }
   if (tree["capture"]["replay"].has_child("qualification")) {
     auto qualification=tree["capture"]["replay"]["qualification"];
@@ -737,6 +797,7 @@ try
       if (tbd.has_child("fractional_delay")) tbd["fractional_delay"] >> fractional;
       multiAdvanced.detectorIntegrationMotionBins =
         track_before_detect::encodeMotionBins(delay, doppler, fractional);
+      multiAdvanced.coherentIntegration = coherentResearch;
     }
     const auto trackerNode = process["tracker"];
     multiAdvanced.trackerBeamToleranceConfigured =
@@ -1353,6 +1414,15 @@ try
   if (tree["process"]["tracker"].has_child("beam_tolerance"))
     tree["process"]["tracker"]["beam_tolerance"] >> requestedBeamTolerance;
   requiredResidentFeatures.trackerBeamToleranceConfigured = requestedBeamTolerance != UINT32_MAX;
+  std::optional<uint64_t> fixedSourceEpoch;
+  if(fixedPublicationRequested){
+    const auto& request=tree["capture"]["replay"]["resident_fixed_publication"];
+    if(!state||!request.has_child("source_epoch"))
+      throw std::invalid_argument("Resident fixed publication requires file replay with an explicit source_epoch");
+    uint64_t captureEpoch=0;request["source_epoch"] >> captureEpoch;fixedSourceEpoch=captureEpoch;
+    if(accelerationMode!="gpu-resident")
+      throw std::invalid_argument("Resident fixed publication requires gpu-resident mode");
+  }
   const bool residentMode = blah2::pipeline::selectRequiredResidentRoute(accelerationMode,
     blah2::pipeline::requiresResidentProducts(requiredResidentFeatures) ||
     causalEnabled || residentSnapshotEnabled);
@@ -1636,8 +1706,25 @@ try
     integrationBeamTolerance);
   // Power-motion evidence does not require an antenna array or FP64 GPU.
   // Coherent bearing/refinement retains its own geometry/backend prerequisites.
-  const bool residentHostProducts = residentMode && !coherentFusion;
-  blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts,
+  bool saveMapRequested = false;
+  if (tree.rootref().has_child("save") && tree["save"].has_child("map"))
+    tree["save"]["map"] >> saveMapRequested;
+  bool complexCutoutRequested = false;
+  if (tree.rootref().has_child("save") && tree["save"].has_child("complex_cutout") &&
+      tree["save"]["complex_cutout"].has_child("state"))
+    tree["save"]["complex_cutout"]["state"] >> complexCutoutRequested;
+  const bool liveCanonicalResident = !state && residentMode &&
+    isClutter && isDetection && isTracker &&
+    (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
+    coherentResearch.enabled &&
+    (coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
+     coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2) &&
+    !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
+    !saveMapRequested && !complexCutoutRequested;
+  const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
+  const bool residentHostProducts = residentMode && !coherentFusion &&
+    (state || accelerationMode != "gpu-resident") && !fixedSourceEpoch;
+  blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,
     dopplerRidge.enabled);
   if (dopplerRidge.enabled && (!isDetection || !isTracker))
     throw std::invalid_argument("Doppler ridge birth filtering requires enabled detection and tracking");
@@ -1656,7 +1743,7 @@ try
   if(bearingReferenceAnchor!="live_eigenbeam"&&bearingReferenceAnchor!="fixed_site"&&bearingReferenceAnchor!="fixed_site_projected")
     throw std::invalid_argument("Bearing reference_anchor must be live_eigenbeam, fixed_site or fixed_site_projected");
   if(!bearingScanBeams)bearingScanBeams=coherentBeamCount*4u;
-  if(residentMode&&!residentHostProducts)
+  if(residentMode&&coherentFusion&&!residentHostProducts)
     track_before_detect::validateRefinementGrid(trackBeforeDetect?trackBeforeDetectCpis:integrationCpis,
       coherentBeamCount,bearingEnabled?bearingScanBeams:0);
   if(bearingCandidatePeaks!=3||bearingGuardRadius>3||bearingTrainingRadius<=bearingGuardRadius||
@@ -1693,6 +1780,7 @@ try
   const double detectorPfa = blah2::pipeline::RadarPlan::detectorPfa(pfa,
     coherentFusion ? effectiveBeamTrials : 1.0,
     trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis, integrationMotionBins);
+  coherentResearch.upstreamSpatialTrials = coherentFusion ? effectiveBeamTrials : 1.0;
   if (coherentFusion)
     std::cout << "[SurveillanceFusion] configured_pfa=" << pfa
       << " effective_pfa=" << detectorPfa << " effective_beam_trials="
@@ -1825,6 +1913,7 @@ try
     track_before_detect::encodeMotionBins(trackBeforeDetectDelayMotionBins,
       trackBeforeDetectDopplerMotionBins, trackBeforeDetectFractionalDelay) : integrationMotionBins;
   radarIntent.advanced.trackBeforeDetect = trackBeforeDetect;
+  radarIntent.advanced.coherentIntegration = coherentResearch;
   radarIntent.advanced.bearing = bearingEnabled;
   radarIntent.advanced.trackerBeamToleranceConfigured = integrationBeamTolerance != UINT32_MAX;
   radarIntent.advanced.trackerAccelerationModel = trackerAccelerationModel;
@@ -1846,6 +1935,13 @@ try
     bearingDiagonalLoading, std::move(evidenceMapping), {}};
   radarIntent.experimentalFmReferenceQualityFilter = experimentalFmReferenceQualityFilter;
   radarIntent.offlineReplay = state;
+  radarIntent.fixedPublicationSourceEpoch=fixedSourceEpoch;
+  radarIntent.liveCanonicalResidentEligible=!saveMapRequested&&!complexCutoutRequested;
+  if (tree["capture"]["replay"].has_child("primary_parity"))
+    tree["capture"]["replay"]["primary_parity"] >> radarIntent.replayPrimaryParity;
+  if (radarIntent.replayPrimaryParity && (!state ||
+      (accelerationMode != "cpu" && accelerationMode != "gpu" && accelerationMode != "gpu-resident")))
+    throw std::invalid_argument("Exact primary parity requires an explicit CPU or GPU replay backend");
   if (coherentFusion) {
     radarIntent.coherentFusion = CoherentBeamBank::Config{double(fc), coherentBeamCount,
       coherentPositions, directPathAzimuthRad, directPathNullDb, {}, {}};
@@ -1864,7 +1960,8 @@ try
   if (multiIlluminatorEnabled) directIntent.delayReferenceRateHz.reset();
   const auto radarPlan = blah2::pipeline::resolveRadarPlan(
     blah2::pipeline::scaleRadarConfigForLane(std::move(directIntent), fs),
-    *ambiguity.front(), fs, fc, nSamples, residentMode && !residentHostProducts);
+    *ambiguity.front(), fs, fc, nSamples, residentMode && !residentHostProducts,
+    uint32_t(blah2::cap_fft_threads_for_lanes(8, multiIlluminatorWorkers, threadPlan.availableCpus)));
 
   // Resident mode consumes canonical capture order. Array inputs retain the
   // reviewed identity route; paired receivers keep explicit, disjoint
@@ -1910,39 +2007,12 @@ try
       if(geometry.has_child("shape"))geometry["shape"]>>shape;
       if(shape!="regular_polygon"||coherentPositions.size()<3)
         throw std::invalid_argument("Resident coherent fusion requires regular-polygon geometry");
-      double centreX=0,centreY=0,centreZ=0;
-      for(const auto& position:coherentPositions){centreX+=position[0];centreY+=position[1];centreZ+=position[2];}
-      centreX/=coherentPositions.size();centreY/=coherentPositions.size();centreZ/=coherentPositions.size();
-      std::vector<double> angles,radii;
-      for(const auto& position:coherentPositions){const double x=position[0]-centreX,y=position[1]-centreY;
-        angles.push_back(std::atan2(y,x));radii.push_back(std::hypot(x,y));}
-      const double radius=std::accumulate(radii.begin(),radii.end(),0.0)/radii.size();
-      const double step=std::remainder(angles[1]-angles[0],2*std::acos(-1.0));
-      // The resident ABI represents an exact regular polygon. Do not silently
-      // replace a merely-near-regular configured array with its mean radius and
-      // uniform angles: the CPU path uses the exact coordinates and would then
-      // be steering a different physical array.
-      const double tolerance=std::max(1e-6,radius*1e-5);
-      const double angularTolerance=1e-5;
-      if(std::abs(step)<=angularTolerance||
-         std::abs(std::remainder(coherentPositions.size()*step,2*std::acos(-1.0)))>
-           angularTolerance)
-        throw std::invalid_argument("Resident coherent fusion channel order does not form one complete regular-polygon cycle");
-      for(size_t channel=0;channel<radii.size();++channel)
-        if(std::abs(radii[channel]-radius)>tolerance||
-           std::abs(coherentPositions[channel][2]-centreZ)>tolerance||
-           std::abs(std::remainder(angles[channel]-angles[0]-channel*step,2*std::acos(-1.0)))>angularTolerance||
-           std::any_of(angles.begin(),angles.begin()+channel,[&](double prior){
-             return std::abs(std::remainder(angles[channel]-prior,2*std::acos(-1.0)))<=angularTolerance;
-           }))
-          throw std::invalid_argument("Resident coherent fusion geometry/order is not a uniformly stepped regular polygon");
       const auto fusionMode=surveillanceFusionMode == "noise_whitened_beam_bank"
         ? blah2::resident::FusionMode::noiseWhitenedRegularPolygon
         : blah2::resident::FusionMode::coherentRegularPolygon;
-      residentConfig.fusion={fusionMode,
-        coherentBeamCount,double(fc),radius,angles[0],step,directPathAzimuthRad,
-        directPathNullDb,surveillanceManifoldResponses,
-        surveillanceManifoldDirectResponse};
+      residentConfig.fusion=blah2::pipeline::resolveResidentFusion(*radarIntent.coherentFusion,fusionMode);
+      residentConfig.fusion.manifoldResponses=surveillanceManifoldResponses;
+      residentConfig.fusion.directResponse=surveillanceManifoldDirectResponse;
       if(bearingEnabled){if(bearingChannelMapping.empty())for(uint32_t i=0;i<surveillanceChannels.size();++i)bearingChannelMapping.push_back(i);
        std::vector<std::complex<float>> manifold;
        if(!bearingManifoldFile.empty()&&!multiIlluminatorEnabled){bearingManifoldCalibration=blah2::bearing_manifold::loadBearing(
@@ -1958,7 +2028,7 @@ try
     residentConfig.spectrumBins=1+(nSamples-1)/decimation;
     if (!residentHostProducts)
       residentConfig.detector = radarPlan.residentDetector();
-    if(isTracker && !residentHostProducts){
+    if(isTracker && ((!residentHostProducts && (coherentFusion || !trackBeforeDetect)) || canonicalResident)){
       uint32_t capacity=0;
       if(!tree["process"]["tracker"].has_child("gpu_capacity"))throw std::invalid_argument("Resident tracker requires an explicit gpu_capacity; capacity is never inferred or shrunk");
       tree["process"]["tracker"]["gpu_capacity"] >> capacity;
@@ -1988,10 +2058,17 @@ try
         detectorPfa*std::max(1u,residentConfig.fusion.beams),configuredSourceHash,
         configuredRfHash,residentGains};
     }
+    // Host-product mode runs detector/tracker products after the resident
+    // frontend. Do not allocate resident-only diagnostics for stages which are
+    // intentionally disabled in the resident plan.
+    const bool residentDetectorDiagnostics =
+      manifoldRecorderEnabled && residentConfig.detector.enabled;
+    const bool residentTrackerDiagnostics =
+      causalEnabled && residentConfig.tracker.enabled;
     residentConfig.presence=blah2::resident::wire::mandatoryPresence(residentConfig)|blah2::resident::bit(blah2::resident::Section::filtered)|blah2::resident::bit(blah2::resident::Section::fullReference)|
-      (manifoldRecorderEnabled?blah2::resident::bit(blah2::resident::Section::detectionCells):0)|
-      (causalEnabled?blah2::resident::bit(blah2::resident::Section::causalTrace):0);
-    if(causalEnabled){socket_causal=std::make_unique<blah2::BestEffortSocket>(ip,portCausal);
+      (residentDetectorDiagnostics?blah2::resident::bit(blah2::resident::Section::detectionCells):0)|
+      (residentTrackerDiagnostics?blah2::resident::bit(blah2::resident::Section::causalTrace):0);
+    if(residentTrackerDiagnostics){socket_causal=std::make_unique<blah2::BestEffortSocket>(ip,portCausal);
       const auto fingerprint=blah2::resident::wire::configHash(residentConfig);
       causalConfigHash=blah2::causal_trace::hex(fingerprint.data(),fingerprint.size());}
   }
@@ -2020,6 +2097,8 @@ try
   std::unique_ptr<blah2::wideband_gpu::SelectedOutputQualifier>
     multiGpuQualifier;
   std::optional<blah2::wideband_gpu::Config> multiGpuConfig;
+  std::shared_ptr<blah2::resident::SharedSource> multiSharedSource;
+  bool fixedPublicationFailed=false;
   blah2::GpuProcessOptions multiGpuOptions;
   std::string multiGpuDevice;
   auto multiGpuStagingOwner = std::make_shared<
@@ -2040,7 +2119,7 @@ try
   blah2::multi_illuminator::PipelineState multiPipelineState;
   {
     auto multiConfig = radarIntent;
-    if (coherentFusion && residentMode) multiConfig.residentProductTemplate = residentConfig;
+    if ((coherentFusion||canonicalResident||!residentHostProducts) && residentMode) multiConfig.residentProductTemplate = residentConfig;
     widebandGpuRequested=multiIlluminatorEnabled && (accelerationMode=="gpu"||
       accelerationMode=="gpu-resident"||accelerationMode=="auto");
     if(widebandGpuRequested){
@@ -2056,7 +2135,7 @@ try
             double(int64_t(definition.frequencyHz)-int64_t(fc)),
             std::move(taps)});}
         multiGpuConfig = gpuConfig;
-        multiGpuQualifier = std::make_unique<
+        if(!canonicalResident)multiGpuQualifier = std::make_unique<
           blah2::wideband_gpu::SelectedOutputQualifier>(*multiGpuConfig);
         // CPI timing is diagnostic. A transient scheduling delay must not
         // permanently select the slower CPU channelizer; retain the bounded
@@ -2066,14 +2145,26 @@ try
           tCpi*1000.0,multiGpuOptions.startupMs,state);
         if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(
           tCpi*1000.0,multiGpuOptions.frameMs);
-        multiGpuDevice=gpuDevice?gpuDevice:"auto";
+        multiGpuDevice=(canonicalResident||accelerationMode=="gpu-resident")?residentDevice:(gpuDevice?gpuDevice:"auto");
         multiGpuStagingInput.assign(captureChannelCount,
           std::vector<std::complex<float>>(nSamples));
+        if(canonicalResident){
+          if(!multiConfig.residentMemoryMaximumBytes)
+            throw std::invalid_argument("Shared source requires bounded resident memory");
+          multiGpuOptions.allocationLimitBytes=multiConfig.residentMemoryMaximumBytes;
+          multiGpuOptions.offlineFixedPublication=bool(fixedSourceEpoch);
+          multiSharedSource=blah2::resident::createSharedSource(*multiGpuConfig,multiGpuDevice,multiGpuOptions);
+          multiConfig.sharedCaptureSource=multiSharedSource;
+          std::cout<<"[MultiIlluminator] channelizer=vulkan-shared-source device="
+            <<multiGpuDevice<<"\n";
+        }else{
         multiGpuChannelizer=blah2::wideband_gpu::createLeasedProcess(
           *multiGpuConfig,multiGpuDevice,multiGpuOptions);
         std::cout<<"[MultiIlluminator] channelizer=vulkan-worker device="
           <<multiGpuChannelizer->deviceName()<<"\n";
+        }
       } catch(const std::exception& error) {
+        if(canonicalResident||accelerationMode=="gpu-resident")throw;
         multiGpuRecoveryPending = !state && multiGpuConfig &&
           blah2::wideband_gpu::recoverableWorkerFailure(error.what());
         multiGpuChannelizer.reset();
@@ -2090,7 +2181,7 @@ try
     // Keep the full CPU implementation for exact same-block reset/failover.
     // Startup validation uses a bounded independent direct-FIR oracle instead
     // of advancing this complete CPU bank while live acquisition queues grow.
-    if (multiIlluminatorEnabled)
+    if (multiIlluminatorEnabled && !multiSharedSource)
       multiChannelizer = std::make_unique<
         blah2::channelizer::IlluminatorChannelizerBank>(fc, fs,
           captureChannelCount, illuminatorDefinitions);
@@ -2103,7 +2194,7 @@ try
     multiGpuSubmissionExecutor =
       std::make_unique<blah2::utility::FixedExecutor>(
         std::min(captureChannelCount,
-          std::max<std::size_t>(1, threadPlan.availableCpus - 1)));
+          std::max<std::size_t>(1, threadPlan.availableCpus)));
     std::cout << "[CanonicalRadar] inputs="
       << illuminatorDefinitions.size() << " capture_rate_hz=" << fs << "\n";
   }
@@ -2114,6 +2205,7 @@ try
   // set up output data
   bool saveMap, saveDetection;
   tree["save"]["map"] >> saveMap;
+  if(fixedSourceEpoch&&saveMap)throw std::invalid_argument("Fixed publication supplies detector and tracker records; dense map export was requested");
   tree["save"]["detection"] >> saveDetection;
   std::string savePath, saveMapPath, saveDetectionPath;
   if (saveMap || saveDetection)
@@ -2186,6 +2278,7 @@ try
   }
   std::mutex nativeCutoutMutex;
   const blah2::multi_illuminator::PublicationContext* nativeCutoutPublication = nullptr;
+  if(fixedSourceEpoch&&complexCutout.enabled())throw std::invalid_argument("Fixed publication cannot export native complex CAF cutouts");
   if (multiRadar && complexCutout.enabled())
     multiRadar->setNativeCafObserver([&](const blah2::multi_illuminator::NativeCafView& view) {
       std::lock_guard<std::mutex> lock(nativeCutoutMutex);
@@ -2208,7 +2301,8 @@ try
         blah2::multi_illuminator::LiveTemporalIdentity{publication.timestampMs,
           publication.captureEpoch, publication.samplePositionAvailable,
           publication.inputGainDb, sequence, publication.signalTimestampMs,
-          std::array<uint64_t, 2>{publication.captureFirst, publication.captureEnd}});
+          std::array<uint64_t, 2>{publication.captureFirst, publication.captureEnd},
+          publication.liveAcquisition});
       nativeCutoutPublication = nullptr;
       return frames;
     } catch (...) {
@@ -2238,6 +2332,16 @@ try
     } catch (...) { retirementEvidenceValid = false; }
     if (multiRadar) multiRadar->reset();
     multiProductPublications.reset();
+  };
+  // The map, detections and tracks have the same immutable publication identity
+  // and integration receipts. Serialize those fields once per completed frame.
+  const auto frameAnnotator = [](const auto& frame, const auto& publication) {
+    auto fields = blah2::detection::annotateIntegration(
+      blah2::analysis::annotate_native_product("{}", native_product_identity(frame, publication)),
+      frame.detectorIntegration);
+    return [fields = std::move(fields)](std::string json) {
+      return blah2::analysis::append_native_product_fields(std::move(json), fields);
+    };
   };
   const auto saveMultiProducts = [&](const blah2::multi_illuminator::RadarFrame& frame,
       const blah2::multi_illuminator::PublicationContext& publication) {
@@ -2294,6 +2398,8 @@ try
         socket_causal->dropped() + causalFormatDrops, causalConfigHash, causalModuleHash));
     } catch (...) { ++causalFormatDrops; }
     if (!diagnostic.snapshot.empty()) {
+      if (!diagnostic.retainedCaf)
+        throw std::runtime_error("Resident snapshot lacks canonical retained CAF identity");
       write_replay_snapshot(residentSnapshotOutput, diagnostic.logical, diagnostic.consumed,
         diagnostic.snapshot);
       const auto snapshotPath = residentSnapshotOutput / ("resident-frame-" +
@@ -2302,7 +2408,7 @@ try
         replay_lineage_sidecar(diagnostic.snapshot, *diagnostic.config,
           publication.samplePositionAvailable, publication.captureEpoch,
           publication.captureFirst, publication.captureEnd, frame.frequencyHz,
-          diagnostic.config->epoch));
+          replayIdentityProvenance, *diagnostic.retainedCaf));
     }
   };
 
@@ -2318,7 +2424,7 @@ try
   directResidentFloatCapture = !multiIlluminatorEnabled &&
     multiRadar->prefersNativeFloatCapture();
   nativeFloatGpuCapture = !state && !echoInjector.enabled() &&
-    (bool(multiGpuChannelizer) || directResidentFloatCapture);
+    (bool(multiGpuChannelizer) || bool(multiSharedSource) || directResidentFloatCapture);
   if (nativeFloatGpuCapture) {
     if (multiGpuStagingInput.empty())
       multiGpuStagingInput.assign(captureChannelCount,
@@ -2337,6 +2443,9 @@ try
       << uint64_t(nSamples) * sizeof(std::complex<float>) * captureChannelCount
       << " prepared_blocks_per_channel=" << pool.allocated
       << " warmed_reserve_per_channel=1 receive_sample_allocations=bounded_lazy_fallback\n";
+  }
+  if (state && !nativeFloatGpuCapture) {
+    for (auto* buffer : captureBuffers) buffer->enable_ring_capture();
   }
   std::cout << "[Startup] DSP ready for capture\n";
 
@@ -2468,12 +2577,7 @@ try
           multiSerializationExecutor->parallel_for(frames.size(),
             [&](std::size_t index){const auto& frame=frames[index];
               const auto& framePublication=multiProductPublications.at(frame.publicationSequence);
-              const auto identity = native_product_identity(frame, framePublication);
-              const auto annotate = [&](std::string json) {
-                return blah2::detection::annotateIntegration(
-                  blah2::analysis::annotate_native_product(std::move(json), identity),
-                  frame.detectorIntegration);
-              };
+              const auto annotate = frameAnnotator(frame, framePublication);
               serialized[index].map=annotate(
                 multi_map_json(frame, framePublication.timestampMs,
                   framePublication.publishFullMap, !state));
@@ -2750,9 +2854,14 @@ try
               // Keep replay ownership visible to ReplayPlayer: remove exactly
               // one CPI while processingBusy is held and leave all later CPIs
               // and the terminal sub-CPI tail in the producer FIFOs.
-              for (std::size_t channel = 0; channel < captureChannelCount; channel++)
-                extractedCapture[channel] =
-                  captureBuffers[channel]->drain_front(nSamples);
+              if (multiGpuSubmissionExecutor && captureChannelCount > 1 && nSamples >= 65536) {
+                multiGpuSubmissionExecutor->parallel_for(captureChannelCount, [&](std::size_t channel) {
+                  captureBuffers[channel]->drain_front_into(nSamples, *captureData[channel]);
+                });
+              } else {
+                for (std::size_t channel = 0; channel < captureChannelCount; channel++)
+                  captureBuffers[channel]->drain_front_into(nSamples, *captureData[channel]);
+              }
             } else {
               const bool needsTransfer = nativeFloatGpuCapture ?
                 std::any_of(pendingFloatCapture.begin(),
@@ -2861,7 +2970,7 @@ try
               for (std::size_t channel = 0; channel < captureChannelCount; channel++)
                 prepareCapture(channel);
           }
-          if (ready && !directFloatCapture) {
+          if (ready && !directFloatCapture && chunkLiveCapture) {
             const auto installCapture = [&](std::size_t channel) {
               captureData[channel]->replace(std::move(extractedCapture[channel]));
             };
@@ -2925,7 +3034,11 @@ try
             }
           }
           const bool qualificationGap=blah2::replay_gpu_qualification::takeGapReset();
-          const auto captureGainDb=capture->input_gain_db();
+          const auto liveAcquisition = captureSamplePositionAvailable ?
+            capture->live_acquisition_identity(extractedInputGeneration, captureEpoch,
+              captureFirstEpochSample, captureEndEpochSample) : nullptr;
+          const auto captureGainDb=liveAcquisition ?
+            liveAcquisition->metadata->perChannelGainDb : capture->input_gain_db();
           std::vector<double> surveillanceGainDb;
           if(manifoldRecorderEnabled||surveillanceManifoldCalibration||bearingManifoldCalibration){
             if(captureGainDb.size()!=captureChannelCount)
@@ -2989,8 +3102,12 @@ try
                   captureFirstEpochSample, captureEndEpochSample}, true,
                 socket_causal->dropped() + causalFormatDrops, causalConfigHash, causalModuleHash));
             } catch (...) { ++causalFormatDrops; }
+            if (multiSharedSource) multiSharedSource->reset();
             if (multiChannelizer) multiChannelizer->reset();
-            if (multiGpuChannelizer)
+            if (multiGpuChannelizer) {
+              if (accelerationMode == "gpu-resident") {
+                multiGpuChannelizer->reset();
+              } else
               blah2::wideband_gpu::attemptOptionalWithFallback(
                 [&] { multiGpuChannelizer->reset(); },
                 [&](const std::exception& error) {
@@ -3006,6 +3123,7 @@ try
                   // cover this capture; retain the diagnostic across epochs.
                   multiPipelineState.startup_fallback(reason);
                 });
+            }
             if (multiGpuQualifier) multiGpuQualifier->reset();
             resetMultiRadar();
             multiPendingPublication.reset();
@@ -3047,7 +3165,7 @@ try
               (multiSpectrumFrame++ % multiSpectrumStride) == 0;
             const bool fullMapCadence =
               (multiMapFrame++ % multiFullMapStride) == 0;
-            const bool publishSpectrum = !recoveringBacklog && spectrumCadence;
+            const bool publishSpectrum = !canonicalResident && !recoveringBacklog && spectrumCadence;
             // Direct displays do not yet retain a metadata-only map across
             // frames, so give them a bounded presentation raster every CPI.
             // Channelized views own that cache and can use the slower cadence.
@@ -3112,7 +3230,7 @@ try
                   <<" frames\n";
               }
             }
-            if(multiGpuChannelizer && !directFloatCapture){
+            if((multiGpuChannelizer||multiSharedSource) && !directFloatCapture){
               if(multiGpuStagingInput.size()!=channelizerInput.size())
                 throw std::runtime_error("GPU staging channel count changed");
               multiGpuSubmissionExecutor->parallel_for(channelizerInput.size(),
@@ -3158,18 +3276,18 @@ try
             const double capturePrepareMs = std::chrono::duration<double,
               std::milli>(pipelineStart - residentWholeStart).count();
             const auto channelizerStart = pipelineStart;
-            bool splitBegan=false,splitScheduled=false,splitFinished=false,
+            bool splitScheduled=false,splitFinished=false,
               haveChannelized=false;
-            std::future<void> splitSubmission;
+            std::optional<blah2::multi_illuminator::PendingSubmission> splitSubmission;
             std::optional<blah2::multi_illuminator::PublicationContext>
               publication;
-            const auto widebandDevice = multiGpuChannelizer ?
+            const auto widebandDevice = multiSharedSource ? multiGpuDevice : multiGpuChannelizer ?
               multiGpuChannelizer->deviceName() : std::string{};
             const auto currentPublication = [&](double channelizerMs,
                 bool qualificationFrame = false, bool gpuExecuted = false,
                 bool cpuExecuted = false) {
               auto status=multiPipelineState.acceleration_status(
-                accelerationMode,bool(multiGpuChannelizer),
+                accelerationMode,bool(multiGpuChannelizer||multiSharedSource),
                 widebandGpuRequested,qualificationFrame);
               status.device = widebandDevice;
               status.gpuExecutionBackend = gpuExecuted ? "vulkan-wideband" : "";
@@ -3181,12 +3299,14 @@ try
               publication.inputGainDb = captureGainDb;
               publication.signalTimestampMs = frameSignalTimeMs;
               publication.capturePrepareMs = capturePrepareMs;
+              publication.liveAcquisition = liveAcquisition;
               return publication;
             };
             const auto runtimeFallback = [&](const char* stage,
                 const std::exception& error) {
               const std::string reason = std::string("GPU channelizer ") +
                 stage + " failed: " + error.what();
+              if (accelerationMode == "gpu-resident") throw std::runtime_error(reason);
               std::cerr << "[MultiIlluminator] " << reason <<
                 "; CPU same-block reset/fallback\n";
               multiGpuRecoveryPending = !state && multiGpuConfig &&
@@ -3224,6 +3344,7 @@ try
               // so it can be published without declaring the device qualified.
               if (result.verifiedSilence) return true;
               const std::string reason = result.reason;
+              if (accelerationMode == "gpu-resident") throw std::runtime_error(reason);
               multiGpuRecoveryPending = false;
               multiGpuChannelizer.reset();
               multiGpuQualifier.reset();
@@ -3275,29 +3396,36 @@ try
               std::vector<blah2::iq::SignalBlock> current;
               current.push_back({"primary", fc, std::move(samples), illuminatorDefinitions.front().frontendPlan});
               queueCurrent(std::move(current), currentPublication(0));
+            } else if(multiSharedSource){
+              if(!captureSamplePositionAvailable||captureEpoch==UINT64_MAX||
+                 (fixedSourceEpoch&&captureEpoch!=*fixedSourceEpoch)||
+                 captureEndEpochSample<=firstInputSample||captureEndEpochSample-firstInputSample!=nSamples)
+                throw std::runtime_error("Wideband source identity differs from configured acquisition");
+              blah2::wideband_gpu::Backend::InputView raw;raw.samples=nSamples;
+              for(const auto& channel:multiGpuStagingInput)raw.channels.push_back(channel.data());
+              const auto dispatch=multiSharedSource->pushRaw(raw,firstInputSample,captureEpoch);
+              std::vector<blah2::iq::SignalBlock> current;
+              for(size_t i=0;i<dispatch.lanes.size();++i){
+                const auto& lane=dispatch.lanes[i];const auto& definition=illuminatorDefinitions.at(i);
+                blah2::iq::CoherentSamples samples;samples.firstInputSample=firstInputSample+lane.firstRemainder;
+                samples.hasFirstInputSample=lane.outputSamples>0;samples.inputSamplesPerOutput=lane.decimation;
+                samples.groupDelayInputSamples=multiGroupDelays.at(i);
+                samples.deviceRange=blah2::iq::CoherentSamples::DeviceRange{multiSharedSource,captureEpoch,
+                  firstInputSample,uint32_t(i),uint32_t(raw.channels.size()),lane.outputSamples};
+                current.push_back({definition.id,definition.frequencyHz,std::move(samples),definition.frontendPlan});
+              }
+              const auto elapsed=std::chrono::duration<double,std::milli>(PipelineClock::now()-channelizerStart).count();
+              queueCurrent(std::move(current),currentPublication(elapsed,false,true,false));
             } else if(!state&&multiGpuChannelizer&&multiGpuChannelizer->supportsSplitFrame()){
               multiPipelineDelayed=true;
-              // Capture owns these deques and may recycle them as soon as the
-              // processing thread advances. Stage them into the isolated GPU
-              // shared buffer before doing prior-frame radar work; only the
-              // GPU execution remains in flight. Background staging borrowed
-              // unstable deques and could stall or corrupt a live frame.
-              splitBegan=blah2::wideband_gpu::attemptOptionalWithFallback(
-                [&]{multiGpuChannelizer->begin(
-                  multiGpuStagingInput,firstInputSample);},
-                [&](const std::exception& error){
-                  runtimeFallback("begin",error);
-                });
-              splitScheduled=splitBegan;
-              if(!splitBegan){
-                const auto cpuStart=PipelineClock::now();
-                auto current=multiChannelizer->process(
-                  multiGpuStagingInput,firstInputSample);
-                const double cpuMs=std::chrono::duration<double,std::milli>(
-                  PipelineClock::now()-cpuStart).count();
-                queueCurrent(std::move(current),currentPublication(cpuMs,
-                  false,false,true));
-              }
+              // These owned vectors stay fixed until the next iteration.
+              // Overlap their shared-memory copy with prior-frame radar;
+              // PendingSubmission joins before reuse even on exception.
+              // Recovery stays on the consumer, after older publication.
+              splitSubmission.emplace(multiGpuSubmissionExecutor->submit(
+                [backend=multiGpuChannelizer.get(),&input=multiGpuStagingInput,
+                 firstInputSample]{backend->begin(input,firstInputSample);}));
+              splitScheduled=true;
             }else if(multiGpuChannelizer){
               std::vector<blah2::wideband_gpu::LaneOutput> gpu;
               const bool qualificationFrame=!multiGpuQualified;
@@ -3334,9 +3462,8 @@ try
               std::vector<blah2::channelizer::IlluminatorOutput> next;
               std::vector<blah2::wideband_gpu::LaneOutput> gpu;
               const bool qualificationFrame=!multiGpuQualified;
-              bool began=splitBegan;
-              if(!began)began=blah2::wideband_gpu::attemptOptionalWithFallback(
-                [&]{splitSubmission.get();splitBegan=true;},
+              const bool began=blah2::wideband_gpu::attemptOptionalWithFallback(
+                [&]{splitSubmission->get();},
                 [&](const std::exception& error){runtimeFallback("begin",error);});
               bool success=false;
               // Qualification retains the existing owned oracle contract.
@@ -3401,12 +3528,7 @@ try
               [&](std::size_t index) {
                 const auto& frame = frames[index];
                 const auto& framePublication = multiProductPublications.at(frame.publicationSequence);
-                const auto identity = native_product_identity(frame, framePublication);
-                const auto annotate = [&](std::string json) {
-                  return blah2::detection::annotateIntegration(
-                    blah2::analysis::annotate_native_product(std::move(json), identity),
-                    frame.detectorIntegration);
-                };
+                const auto annotate = frameAnnotator(frame, framePublication);
                 // Live displays stay bounded; offline replay retains every
                 // canonical map cell for numerical and lifecycle comparison.
                 serialized[index].map = annotate(
@@ -3467,10 +3589,12 @@ try
       // product CPIs. Capture/loop boundaries use this same publication drain.
       drainMultiPublications();
     } catch (const std::exception& error) {
+      if(canonicalResident||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
       try { resetMultiRadar(); } catch (...) {}
       capture->processing_failure_or_stop(error.what());
     } catch (...) {
+      if(canonicalResident||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
       try { resetMultiRadar(); } catch (...) {}
       capture->processing_failure_or_stop("Unknown processing failure");
@@ -3500,7 +3624,8 @@ try
     }
   }
 
-  return capture->fatal_live_input_failure() ? 1 : 0;
+  if(multiSharedSource){multiRadar.reset();multiSharedSource->shutdown();}
+  return fixedPublicationFailed||capture->fatal_live_input_failure() ? 1 : 0;
 }
 catch (const StartupInterrupted&) {
   return 0;

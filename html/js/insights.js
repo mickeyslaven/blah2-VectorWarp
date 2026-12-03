@@ -326,7 +326,7 @@
         !rows.some(row => row.node.id === node.id)).map(node => node.label || node.id),
       network_node_count: new Set(channels.map(channel => channel.node_id)).size,
       updated_at: Math.max(0, ...channels.map(channel => Number(channel.updated_at) || 0)),
-      timing_policy: 'provisional', illuminators: channels,
+      timing_policy: rows[0].value?.timing_policy || 'provisional', illuminators: channels,
       overall_association_statistics: {scope: 'all-node-channel-opportunities',
         eligible_adsb_passes: eligible,
         detection: {associated_passes: detected, eligible_adsb_passes: eligible,
@@ -1682,6 +1682,9 @@
   async function renderStatistics() {
     const context = await getLaneContext();
     const parameters = new URL(window.location.href).searchParams;
+    const timing = parameters.get('timing') === 'exact' ? 'exact' : 'provisional';
+    const timingLabel = timing === 'exact' ? 'Exact receiver-event alignment' :
+      'Operational receiver-event alignment';
     const localMultiChannel = context.enabled && context.illuminators.length > 1;
     const fleet = typeof getFederatedChannels === 'function' ?
       await getFederatedChannels({fresh: true}).catch(error => {
@@ -1694,11 +1697,11 @@
     const combinedScope = networkCombinedAvailable &&
       (parameters.get('scope') === 'all' ||
         (!parameters.has('scope') && !parameters.has('illuminator')));
-    let statistics, aggregate, timingLabel, authoritativeFrames = 0;
+    let statistics, aggregate;
     if (combinedScope) {
-      const kiosk = document.body.classList?.contains('distance-view');
+      const kiosk = timing === 'provisional' && document.body.classList?.contains('distance-view');
       const rows = await federatedNodeJson(
-        '/api/live-scorecard/association-basis?timing=provisional' +
+        `/api/live-scorecard/association-basis?timing=${timing}` +
           (kiosk ? '&display=kiosk' : ''), fleet);
       // Read node availability first so an all-node outage keeps the established
       // cache/error semantics instead of being hidden by a secondary aggregate
@@ -1715,19 +1718,11 @@
         return;
       }
       statistics = aggregate;
-      timingLabel = 'Operational receiver-event alignment';
     } else {
-      const [allAuthoritative, allProvisional] = localMultiChannel ? await Promise.all([
-        allChannelJson('/api/live-scorecard'),
-        allChannelJson('/api/live-scorecard/provisional')]) : [null, null];
-      const [authoritative, provisional] = await Promise.all([
-        apiJson('/api/live-scorecard'), apiJson('/api/live-scorecard/provisional')]);
-      authoritativeFrames = authoritative?.data_quality?.exact_timed_cpi_frames || 0;
-      statistics = authoritativeFrames > 0 ? authoritative : provisional;
-      timingLabel = authoritativeFrames > 0 ? 'Exact receiver-event alignment' :
-        'Operational receiver-event alignment';
-      aggregate = localMultiChannel ?
-        (authoritativeFrames > 0 ? allAuthoritative : allProvisional) : statistics;
+      const endpoint = '/api/live-scorecard' + (timing === 'exact' ? '?timing=exact' : '');
+      [statistics, aggregate] = await Promise.all([
+        apiJson(endpoint), localMultiChannel ? allChannelJson(endpoint) : null]);
+      aggregate ||= statistics;
     }
     const multiChannel = combinedScope || localMultiChannel;
     const aggregateAssociation = aggregate?.overall_association_statistics || {};

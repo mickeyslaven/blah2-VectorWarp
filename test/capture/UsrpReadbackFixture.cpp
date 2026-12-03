@@ -36,6 +36,9 @@ struct Receiver {
   int coerceChannel = -1;
   bool mismatchedIdentity = false;
   bool unavailableIdentity = false;
+  bool rejectClockSource = false;
+  void set_clock_source(const std::string& source, size_t board = 0) { assert(board == 0); if (!rejectClockSource) clockSource = source; calls.push_back("clock:" + source); }
+  void set_time_source(const std::string& source, size_t board = 0) { assert(board == 0); if (!rejectClockSource) timeSource = source; calls.push_back("time:" + source); }
   void set_rx_subdev_spec(Spec value, size_t board) { assert(board == 0); spec = value; calls.push_back("subdev"); }
   void set_rx_rate(double value, size_t channel) {
     rate[channel] = value + (coerceChannel == static_cast<int>(channel) ? 1 : 0);
@@ -267,7 +270,24 @@ int main() {
   for (double rate : {2000000.0, 6000000.0, 20000000.0}) {
     Receiver applied;
     apply_usrp_settings(applied, Spec{"A:B A:A"}, 527000000, rate, {11.5, 22.5}, {"RX2", "TX/RX"});
-    assert(applied.calls == std::vector<std::string>({"subdev", "antenna0", "rate0", "freq0", "gain0", "antenna1", "rate1", "freq1", "gain1"}));
+    assert(applied.calls == std::vector<std::string>({"clock:internal", "time:internal", "subdev", "antenna0", "rate0", "freq0", "gain0", "antenna1", "rate1", "freq1", "gain1"}));
+    Receiver gpsdo;
+    apply_usrp_settings(gpsdo, Spec{"A:A A:B"}, 527000000, rate, {11.5, 22.5}, {"RX2", "RX2"}, "gpsdo");
+    assert(gpsdo.clockSource == "gpsdo" && gpsdo.timeSource == "gpsdo");
+    {
+      Receiver refused; refused.rejectClockSource = true;
+      bool rejected = false;
+      try { apply_usrp_settings(refused, Spec{"A:A A:B"}, 527000000, rate, {10, 20}, {"RX2", "RX2"}, "gpsdo"); }
+      catch (const std::exception&) { rejected = true; }
+      assert(rejected);
+    }
+    {
+      Receiver badTiming;
+      bool rejected = false;
+      try { apply_usrp_settings(badTiming, Spec{"A:A A:B"}, 527000000, rate, {10, 20}, {"RX2", "RX2"}, "external"); }
+      catch (const std::exception&) { rejected = true; }
+      assert(rejected);
+    }
     assert(applied.rate[0] == rate && applied.rate[1] == rate);
     assert(applied.frequency[0] == 527000000 && applied.frequency[1] == 527000000);
     assert(applied.gain[0] == 11.5 && applied.gain[1] == 22.5);

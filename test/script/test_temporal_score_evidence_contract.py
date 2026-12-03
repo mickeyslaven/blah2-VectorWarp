@@ -7,6 +7,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class TemporalScoreEvidenceContract(unittest.TestCase):
+    def test_research_selection_is_explicit_and_precedes_live_acquisition(self):
+        native = (ROOT / "src/blah2.cpp").read_text()
+        config = (ROOT / "config/config.yml").read_text()
+        header = (ROOT / "src/process/detection/DetectorIntegration.h").read_text()
+        self.assertIn('phase_coherent: false', config)
+        self.assertNotIn('phaseCoherent = true', native)
+        self.assertNotIn('trackBeforeDetectPhaseCoherent = true', native)
+        self.assertIn('explicit phase_coherent_policy', native)
+        self.assertLess(native.index('validateCoherentResearchAdmission(coherentResearch, state,'),
+                        native.index('legacyReplayBlockSamples, replayProvenanceMode, replayStartSample'))
+        self.assertIn('if (config.enabled && !offlineReplay &&', header)
+        self.assertIn('phase.interpolateDelay = coherent.policy == CoherentResearchPolicy::fractionalObservationV1', header)
+        self.assertNotIn('phase.interpolateDelay = motion_.fractionalDelay', header)
+
     def test_full_precision_candidate_evidence_is_not_a_display_payload(self):
         header = (ROOT / "src/data/Detection.h").read_text()
         source = (ROOT / "src/data/Detection.cpp").read_text()

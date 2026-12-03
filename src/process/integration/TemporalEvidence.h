@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -29,6 +30,10 @@ struct EvidenceLineage
   int8_t delayMotion = 0;
   int8_t dopplerMotion = 0;
   std::array<uint64_t, 8> sequences{};
+  // Exact raw-capture intervals when the producer has them.  Generic
+  // temporal evidence may leave these zero, but a replay adapter must carry
+  // them so confirmation cannot treat overlapping raw IQ as independent CPIs.
+  std::array<uint64_t, 8> firstSamples{}, endSamples{};
 
   std::vector<uint64_t> supportSequences() const
   {
@@ -40,6 +45,34 @@ struct EvidenceMotion
 {
   int8_t delay = 0;
   int8_t doppler = 0;
+};
+
+// Opt-in replay ablation: every temporal tap in the post-migration map, not
+// only the newest output, must lie in this immutable searchable domain. This
+// does not constrain raw-CAF support inside migration. Defaults preserve live math.
+struct EvidenceSourceDomain
+{
+  bool enabled = false;
+  int minimumDelay = 0;
+  double minimumAbsDopplerHz = 0;
+  bool allowsDoppler(double hz) const
+  { return !enabled || std::abs(hz) >= minimumAbsDopplerHz; }
+  bool contains(int delay, double hz) const
+  { return !enabled || (delay >= minimumDelay && allowsDoppler(hz)); }
+  void validate(const std::deque<int>& delay, const std::deque<double>& doppler,
+    uint32_t rows, uint32_t columns) const
+  {
+    if (!enabled) return;
+    if (!std::isfinite(minimumAbsDopplerHz) || minimumAbsDopplerHz < 0 ||
+        delay.size() != columns || doppler.size() != rows ||
+        std::any_of(doppler.begin(), doppler.end(), [](double hz) { return !std::isfinite(hz); }))
+      throw std::invalid_argument("Source domain requires finite explicit axes");
+    for (uint32_t column = 1; column < columns; ++column)
+      if (int64_t(delay[column]) != int64_t(delay[0]) + column)
+        throw std::invalid_argument("Source domain requires contiguous delay bins");
+  }
+  int firstColumn(const std::deque<int>& delay) const
+  { return enabled ? int(std::lower_bound(delay.begin(), delay.end(), minimumDelay) - delay.begin()) : 0; }
 };
 
 // Experimental confirmation may credit only disjoint CPI windows. This is
@@ -90,7 +123,24 @@ public:
           return state.credited.count(sequence) != 0;
         }))
       return false;
+    const bool hasRanges = lineage.firstSamples[0] || lineage.endSamples[0];
+    if (hasRanges)
+    {
+      for (uint32_t index = 0; index < lineage.depth; ++index)
+      {
+        const auto first = lineage.firstSamples[index];
+        const auto end = lineage.endSamples[index];
+        if (end <= first) return false;
+        for (const auto& prior : state.ranges)
+          if (first < prior.end && prior.first < end) return false;
+      }
+    }
     state.credited.insert(support.begin(), support.end());
+    if (hasRanges)
+      for (uint32_t index = 0; index < lineage.depth; ++index)
+        state.ranges.push_back({lineage.sequences[index], lineage.firstSamples[index], lineage.endSamples[index]});
+    state.ranges.erase(std::remove_if(state.ranges.begin(), state.ranges.end(),
+      [&](const State::Range& range) { return range.sequence < floor; }), state.ranges.end());
     state.highWaterSequence = lineage.newestSequence;
     return true;
   }
@@ -105,6 +155,8 @@ private:
     uint64_t highWaterSequence = 0;
     bool initialized = false;
     std::unordered_set<uint64_t> credited;
+    struct Range { uint64_t sequence, first, end; };
+    std::vector<Range> ranges;
   };
   std::size_t maximumTracks_;
   uint64_t historyCpis_;
@@ -114,6 +166,7 @@ private:
 class TemporalEvidence
 {
 public:
+  enum class Input { complexAmplitude, realPower };
   struct Config
   {
     uint32_t maximumCpis = 8;
@@ -121,6 +174,7 @@ public:
     uint32_t dopplerMotionBins = 4;
     double delayDriftPerHz = 0;
     uint32_t beamCount = 0, beamTolerance = UINT32_MAX;
+    EvidenceSourceDomain sourceDomain{};
   };
 
   struct BankResult
@@ -174,6 +228,25 @@ public:
     }
   };
 
+  // Native geometry and exact admitted support, without any reduced power
+  // maps. Sparse causal consumers can share this contract across backends.
+  struct PriorGuide {
+    uint32_t rows = 0, columns = 0, availableCpis = 0;
+    std::deque<int> delay;
+    std::deque<double> doppler;
+    std::array<EvidenceLineage, 3> windows{};
+  };
+
+  PriorGuide priorGuide() const {
+    PriorGuide result{rows_, columns_, uint32_t(frames_.size()), delay_, doppler_, {}};
+    for (uint32_t index = 0; index < result.windows.size(); ++index) {
+      const uint32_t depth = 2u << index;
+      if (depth <= frames_.size() && depth <= config_.maximumCpis)
+        result.windows[index] = lineage(depth, 0, 0);
+    }
+    return result;
+  }
+
   TemporalEvidence() : TemporalEvidence(Config{}) {}
 
   explicit TemporalEvidence(Config config) : config_(config)
@@ -183,7 +256,7 @@ public:
         config_.delayMotionBins > 2 || config_.dopplerMotionBins > 16 ||
         !std::isfinite(config_.delayDriftPerHz) || config_.delayDriftPerHz > 0 ||
         (config_.beamTolerance != UINT32_MAX && (!config_.beamCount ||
-          config_.beamTolerance > config_.beamCount / 2 || config_.maximumCpis == 2)))
+          config_.beamTolerance > config_.beamCount / 2)))
       throw std::invalid_argument("Temporal evidence configuration invalid");
   }
 
@@ -222,6 +295,7 @@ public:
       const int cc = track_before_detect::delayPathColumn(int(column), dc, age,
         baseline ? 0 : config_.delayDriftPerHz, doppler_[row], doppler_[rr]);
       if (cc < 0 || cc >= int(columns_)) return result;
+      if (config_.sourceDomain.enabled && !config_.sourceDomain.contains(delay_[cc], doppler_[rr])) return result;
       const uint64_t source = uint64_t(rr) * columns_ + uint32_t(cc);
       const auto sample = read(age, source);
       if (!std::isfinite(sample.first) || sample.first < 0) return result;
@@ -246,17 +320,47 @@ public:
     });
   }
 
-  Result process(Map<std::complex<double>>& map, uint64_t epoch,
+  // Reuse the canonical power/path oracle when a downstream sampler cannot
+  // support the original winner. This readout never changes the NC bank.
+  template<class Supports>
+  std::optional<EvidenceMotion> supportedMotion(uint64_t cell,
+      const EvidenceLineage& expected, Supports&& supports) const {
+    const uint32_t depth = expected.depth;
+    if ((depth != 2 && depth != 4 && depth != 8) || depth > frames_.size() ||
+        expected.epoch != frames_.back().epoch || expected.newestSequence != frames_.back().sequence)
+      throw std::invalid_argument("Supported motion guide history differs");
+    for (uint32_t age = 0; age < depth; ++age)
+      if (expected.sequences[age] != frames_[frames_.size() - 1 - age].sequence)
+        throw std::invalid_argument("Supported motion guide sequence differs");
+    std::optional<EvidenceMotion> selected;
+    double best = -1;
+    for (int dr = -int(config_.dopplerMotionBins); dr <= int(config_.dopplerMotionBins); ++dr)
+      for (int dc = -int(config_.delayMotionBins); dc <= int(config_.delayMotionBins); ++dc) {
+        const EvidenceMotion motion{int8_t(dc), int8_t(dr)};
+        if (!supports(motion)) continue;
+        const auto path = auditPath(cell, depth, dr, dc, false);
+        if (path.valid && track_before_detect::temporalPathBetter(path.mean, best, false)) {
+          best = path.mean; selected = motion;
+        }
+      }
+    return selected;
+  }
+
+  // Retain exact detector input powers once. This is also the ingestion step
+  // of the dense CPU implementation; no display magnitude is reconstructed.
+  void retain(const Map<std::complex<double>>& map, uint64_t epoch,
     uint64_t sequence, const EvidenceWorkBudget* budget = nullptr,
-    const std::vector<uint32_t>* beams = nullptr)
+    const std::vector<uint32_t>* beams = nullptr,
+    Input input = Input::complexAmplitude)
   {
-    const uint32_t rows = map.get_nRows(), columns = map.get_nCols();
+    const uint32_t rows = map.rows(), columns = map.cols();
     if (!rows || !columns || (!frames_.empty() &&
         (rows != rows_ || columns != columns_ || map.delay != delay_ ||
          map.doppler != doppler_ || epoch != frames_.back().epoch ||
          sequence != frames_.back().sequence + 1)))
       throw std::invalid_argument(
         "Temporal evidence epoch, sequence, or geometry changed");
+    config_.sourceDomain.validate(map.delay, map.doppler, rows, columns);
     rows_ = rows;
     columns_ = columns;
     delay_ = map.delay;
@@ -276,7 +380,12 @@ public:
       for (uint32_t column = 0; column < columns; ++column)
       {
         if (budget && column % 32 == 0) budget->check();
-        const double power = std::norm(map.data[row][column]);
+        // Sealed replay exports already hold FP64 power. Avoid a sqrt/norm
+        // round trip, which can change strict detector decisions by one ULP.
+        const auto value = map.data[row][column];
+        if (input == Input::realPower && value.imag() != 0)
+          throw std::invalid_argument("Temporal power input must be real");
+        const double power = input == Input::realPower ? value.real() : std::norm(value);
         if (!(power >= 0) || !std::isfinite(power))
           throw std::invalid_argument("Temporal evidence input is not finite");
         current.power[uint64_t(row) * columns + column] = power;
@@ -286,6 +395,16 @@ public:
     else for (uint32_t row = 0; row < rows; ++row) copyPower(row);
     frames_.push_back(std::move(current));
     while (frames_.size() > config_.maximumCpis) frames_.pop_front();
+  }
+
+  Result process(Map<std::complex<double>>& map, uint64_t epoch,
+    uint64_t sequence, const EvidenceWorkBudget* budget = nullptr,
+    const std::vector<uint32_t>* beams = nullptr,
+    Input input = Input::complexAmplitude)
+  {
+    retain(map, epoch, sequence, budget, beams, input);
+    const uint32_t rows = rows_, columns = columns_;
+    const bool beamGated = config_.beamTolerance != UINT32_MAX;
 
     Result result;
     result.epoch = epoch;
@@ -320,6 +439,8 @@ public:
       beamByAge[age] = frames_[frames_.size() - 1 - age].beams.data();
     }
     const auto compatible = [&](uint64_t cell, uint32_t age, uint64_t older) {
+      if (config_.sourceDomain.enabled && !config_.sourceDomain.contains(
+          delay_[older % columns], doppler_[older / columns])) return false;
       if (!beamGated) return true;
       const uint32_t left = beamByAge[0][cell], right = beamByAge[age][older];
       if (!left || !right) return true;
@@ -328,7 +449,9 @@ public:
     };
     const uint32_t readyDepth = frames_.size() >= 8 ? 8 : frames_.size() >= 4 ? 4 : 2;
     const bool stationary = !config_.delayMotionBins &&
-      !config_.dopplerMotionBins && config_.delayDriftPerHz == 0 && !beamGated;
+      !config_.dopplerMotionBins && config_.delayDriftPerHz == 0 && !beamGated &&
+      !config_.sourceDomain.enabled;
+    const int firstSourceColumn = config_.sourceDomain.firstColumn(delay_);
     if (stationary && result.banks[0].ready) {
       writeStationary(result, powerByAge, rows, columns, budget);
       return result;
@@ -344,12 +467,14 @@ public:
       for (auto& bank : result.banks)
         if (bank.ready) bank.validCells.resize(uint64_t(rows) * columns, 1);
     const auto compute = [&](uint32_t begin, uint32_t end, double* levels) {
-    // Keep at most one bounded sum row per worker. Each path visits contiguous
-    // columns, but every cell adds ages and considers paths in scalar order.
-    // Beam gates retain the scalar path because their valid sets have holes.
-    const bool pathMajor = !beamGated && result.banks[1].ready &&
-      uint64_t(columns) * sizeof(double) <= temporalTileScratchBytes / 8;
+    // Visit contiguous columns while preserving each cell's age and path
+    // order. Beam compatibility can leave holes: a byte per column retains
+    // rejection for the rest of that path without scalar cell/path traversal.
+    const bool pathMajor = result.banks[1].ready &&
+      uint64_t(columns) * (sizeof(double) + (beamGated ? sizeof(uint8_t) : 0)) <=
+        temporalTileScratchBytes / 8;
     std::vector<double> pathSums(pathMajor ? columns : 0);
+    std::vector<uint8_t> pathValid(pathMajor && beamGated ? columns : 0);
     for (uint32_t row = begin; row < end; ++row)
     {
       // The Q16 displacement depends on row/path/age, not delay column or
@@ -377,26 +502,43 @@ public:
           for (int dc = -int(config_.delayMotionBins);
                dc <= int(config_.delayMotionBins); ++dc) {
             std::fill(pathSums.begin(), pathSums.end(), 0.);
+            std::fill(pathValid.begin(), pathValid.end(), 1);
             int first = 0, last = int(columns);
             for (uint32_t age = 0; age < readyDepth; ++age) {
               if (budget) budget->check();
               const int rr = int(row) - dr * int(age);
               if (rr < 0 || rr >= int(rows)) break;
+              if (!config_.sourceDomain.allowsDoppler(doppler_[rr])) break;
               const int shift = -dc * int(age) +
                 delayOffsets[dr + int(config_.dopplerMotionBins)][age];
-              first = std::max(first, -shift);
+              first = std::max(first, firstSourceColumn - shift);
               last = std::min(last, int(columns) - shift);
               if (first >= last) break;
               const auto* source = powerByAge[age] + uint64_t(rr) * columns;
-              for (int column = first; column < last; ++column)
-                pathSums[column] += source[column + shift];
+              if (beamGated) {
+                const auto* newestBeams = beamByAge[0] + rowCell;
+                const auto* sourceBeams = beamByAge[age] + uint64_t(rr) * columns;
+                for (int column = first; column < last; ++column) {
+                  if (!pathValid[column]) continue;
+                  const uint32_t left = newestBeams[column], right = sourceBeams[column + shift];
+                  const uint32_t delta = left > right ? left - right : right - left;
+                  if (left && right && std::min(delta, config_.beamCount - delta) >
+                      config_.beamTolerance) pathValid[column] = 0;
+                  else pathSums[column] += source[column + shift];
+                }
+              } else for (int column = first; column < last; ++column)
+                  pathSums[column] += source[column + shift];
               const uint32_t depth = age + 1;
               if (depth == 2 || depth == 4 || depth == 8) {
                 auto& output = result.banks[depth == 2 ? 1 : depth == 4 ? 2 : 3];
                 auto* best = output.detectorPower.data() + rowCell;
                 auto* motion = output.motion.data() + rowCell;
+                // These binary reciprocals are exact: preserve division's
+                // rounding, including subnormals, outside the column loop.
+                const double inverseDepth = 1.0 / depth;
                 for (int column = first; column < last; ++column) {
-                  const double mean = pathSums[column] / depth;
+                  if (beamGated && !pathValid[column]) continue;
+                  const double mean = pathSums[column] * inverseDepth;
                   if (track_before_detect::temporalPathBetter(mean, best[column], false)) {
                     best[column] = mean;
                     motion[column] = {int8_t(dc), int8_t(dr)};

@@ -40,6 +40,16 @@ int main() {
       "Kraken one-thread plans remain unchanged");
     check(blah2::cap_fft_threads_for_lanes(8, 2, 2) == 1,
       "Small hosts retain one runnable FFT thread per lane");
+    check(blah2::cap_temporal_threads_for_overlap(5, 3, 6, 16) == 3,
+      "Three overlapping frontends and temporal banks share one host budget");
+    check(blah2::cap_temporal_threads_for_overlap(8, 1, 1, 16) == 8,
+      "A single lane retains its qualified temporal width");
+    check(blah2::cap_temporal_threads_for_overlap(8, 4, 4, 8) == 1,
+      "Small multilane hosts retain one temporal worker per lane");
+    bool invalidOverlap = false;
+    try { (void)blah2::cap_temporal_threads_for_overlap(8, 3, 0, 16); }
+    catch (const std::invalid_argument&) { invalidOverlap = true; }
+    check(invalidOverlap, "An empty frontend budget is rejected");
     for (std::size_t cpus = 1; cpus <= 256; ++cpus) {
       const auto budget = std::max<std::size_t>(1, cpus - 1);
       const auto activeLanes = std::min<std::size_t>(3, budget);
@@ -57,12 +67,16 @@ int main() {
     check(blah2::choose_illuminator_lane_workers(2, 8, 16) == 2,
       "Lane workers cannot exceed active illuminators");
     const auto threeLaneClutter = blah2::distribute_clutter_worker_budget(3, 0, 16);
-    check(threeLaneClutter == std::vector<std::size_t>{3, 3, 2},
-      "Sixteen CPUs and three lanes split the eight-slot clutter budget 3/3/2");
+    check(threeLaneClutter == std::vector<std::size_t>{2, 2, 2},
+      "Automatic clutter scheduling prefers two slots per active lane");
     check(blah2::distribute_clutter_worker_budget(1, 0, 16) ==
       std::vector<std::size_t>{2}, "Single-lane clutter retains two slots");
     check(blah2::distribute_clutter_worker_budget(3, 8, 16) ==
       std::vector<std::size_t>{3, 3, 2}, "Explicit global clutter budget distributes fairly");
+    check(blah2::distribute_clutter_worker_budget(3, 6, 16) ==
+      std::vector<std::size_t>{2, 2, 2}, "Explicit six-slot clutter budget distributes fairly");
+    check(blah2::distribute_clutter_worker_budget(3, 5, 16) ==
+      std::vector<std::size_t>{2, 2, 1}, "Explicit odd clutter budget remains bounded and fair");
     check(blah2::distribute_clutter_worker_budget(3, 8, 4) ==
       std::vector<std::size_t>{1, 1, 1}, "Global clutter budget clamps to the hardware-safe bound");
     check(blah2::distribute_clutter_worker_budget(4, 0, 4) ==

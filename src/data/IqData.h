@@ -40,6 +40,11 @@ private:
   bool floatCapture = false;
   std::unique_ptr<FloatCaptureStorage> floatCaptureData;
 
+  bool ringCapture = false;
+  std::vector<std::complex<double>> ringData;
+  std::size_t ringHead = 0;
+  std::size_t ringCount = 0;
+
   /// @brief Samples retired because this bounded queue overflowed.
   uint64_t droppedSamples = 0;
 
@@ -115,6 +120,16 @@ public:
   /// @brief Legacy read-only FIFO access; contiguous DSP storage materializes
   /// once. Caller must prevent concurrent access and subsequent mutation.
   const std::deque<std::complex<double>>& view_data() const;
+
+  /// @brief Opt an empty producer FIFO into preallocated FP64 ring storage.
+  void enable_ring_capture();
+
+  /// @brief Append a block of FP64 or FP32 samples under caller lock.
+  void push_back_batch(const std::complex<double>* samples, std::size_t count);
+  void push_back_batch(const std::complex<float>* samples, std::size_t count);
+
+  /// @brief Drain count samples from front directly into destination contiguous storage.
+  void drain_front_into(uint32_t count, IqData& destination);
 
   /// @brief Remove and return a block from the front of the queue.
   std::deque<std::complex<double>> drain_front(uint32_t count);

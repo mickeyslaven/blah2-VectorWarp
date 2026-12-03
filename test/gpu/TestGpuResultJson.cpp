@@ -30,6 +30,27 @@ void check(bool yes,const char*why){if(!yes)throw std::runtime_error(why);}
 template<class F>void rejects(F&&f){bool yes=false;try{f();}catch(const std::invalid_argument&){yes=true;}check(yes,"Malformed result view accepted");}
 template<class T> View<T> view(const std::vector<T>&v){return {v.data(),v.size()};}
 void same(const std::string&a,const std::string&b){check(a==b,"Legacy GPU-result JSON bytes differ");rapidjson::Document d;d.Parse(a.c_str());check(!d.HasParseError()&&d.IsObject(),"Malformed GPU-result JSON");}
+void fixedPublicationCases(){
+ namespace fixed=canonical_gpu_detections;
+ std::vector<uint32_t> data(64);data[0]=1;data[2]=1;data[3]=12;data[4]=9;data[6]=18;data[12]=2;
+ data[16]=18;data[18]=17;data[32+6]=3;data[32+8]=fixed::lineage(5,2,1,0);
+ const double delay=2,doppler=-7,snr=11;std::memcpy(&data[32],&delay,8);
+ std::memcpy(&data[34],&doppler,8);std::memcpy(&data[36],&snr,8);
+ auto detections=canonicalDetections(view(data),21);
+ check(detections.get_evidence().size()==1&&detections.get_evidence()[0].bank==5&&
+  detections.get_evidence()[0].sequences[1]==17,"Fixed detector did not preserve coherent lineage");
+ fixed::ProducerReceipt coverage{1,1,6,fixed::ExclusionReason::warmup,1};
+ fixed::Accounting counts{};for(auto i:{0,1,2,3,4,5,10})counts[i]=1;
+ const std::array<uint8_t,256> identity{};
+ const auto json=fixedPublicationReceipt(detections.to_json_km(13,128000),coverage,counts,2,100,164,
+   2,0,1,18,510,{identity.data(),identity.size()},false);
+ rapidjson::Document d;d.Parse(json.c_str());const auto& receipt=d["fixed_publication"];
+ check(d["evidence"][0]["bank"].GetUint()==5&&receipt["ordinary_published"].GetUint()==0&&
+  receipt["banks"][0]["published_families"].GetUint()==1&&receipt["end_sample"].GetUint64()==164,
+  "Fixed receipt conflates primary coherent publication with ordinary detections");
+ counts[48]=1;rejects([&]{fixedPublicationReceipt(detections.to_json_km(13,128000),coverage,counts,2,100,164,
+   2,0,1,18,510,{identity.data(),identity.size()},false);});
+}
 void diagnosticCases(){
  using blah2::resident::QualificationHistory;
  using blah2::integration::TemporalEvidence;
@@ -803,7 +824,7 @@ void trackCases(){
  std::cout<<"PASS serializer-track gpu_selected_slice=100 schema5_only=1 legacy_refused=1 binding_rejects=1 hex_ids=1 uint64_counts=1 tentative_omitted=1\n";
 }
 }
-int main()try{diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();detectionCases();trackCases();
+int main()try{fixedPublicationCases();diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();detectionCases();trackCases();
  namespace trace=blah2::causal_trace;std::array<uint32_t,trace::words> t{};t[0]=1;t[1]=1;
  const uint64_t times[]={UINT64_C(9007199254740993),17,UINT64_C(1794521720793),8};
  std::memcpy(t.data()+4,times,sizeof(times));auto*r=t.data()+trace::headerWords;

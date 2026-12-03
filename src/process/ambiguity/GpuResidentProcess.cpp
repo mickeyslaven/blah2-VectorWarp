@@ -1,7 +1,10 @@
+#include <iostream>
+#include "process/integration/CafRingLocalWire.h"
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include "GpuResidentWire.h"
+#include "GpuResidentSharedSource.h"
 #include "GpuResidentBackend.h"
 #include "GpuResidentProof.h"
 #include "capture/Sha256.h"
@@ -78,7 +81,7 @@ StageRejected(const char* message,Status value):std::domain_error(message),statu
 uint64_t pageSize(){long page=sysconf(_SC_PAGESIZE);
 require(page>0,"Resident page size unavailable");
 return uint64_t(page);}
-void sameIdentity(const Packet& p,const Packet& request){require(p.session==request.session&&p.requestId==request.requestId&&p.epoch==request.epoch&&p.frame.logicalId==request.frame.logicalId&&p.frame.consumedSequence==request.frame.consumedSequence&&p.frame.signalTimestampMs==request.frame.signalTimestampMs&&p.mappedBytes==request.mappedBytes&&p.descriptorCount==request.descriptorCount&&p.presence==request.presence&&p.diagnosticPresence==request.diagnosticPresence,"Resident response identity mismatch");}
+void sameIdentity(const Packet& p,const Packet& request){require(p.session==request.session&&p.requestId==request.requestId&&p.epoch==request.epoch&&p.frame.logicalId==request.frame.logicalId&&p.frame.consumedSequence==request.frame.consumedSequence&&p.frame.signalTimestampMs==request.frame.signalTimestampMs&&p.frame.source==request.frame.source&&p.mappedBytes==request.mappedBytes&&p.descriptorCount==request.descriptorCount&&p.presence==request.presence&&p.diagnosticPresence==request.diagnosticPresence,"Resident response identity mismatch");}
 class Process final:public Session {
  Config config_;
  Layout layout_;
@@ -89,6 +92,7 @@ class Process final:public Session {
  Phase phase_=Phase::idle;
  uint64_t sequence_=0,lastLogical_=0,lastConsumed_=0,controlEvent_=0;
  bool haveFrame_=false;
+ bool cafOwnerAttempted_=false;
  Packet active_{};
  Token token_{};
  Hash rawIqHash_{};
@@ -119,18 +123,30 @@ class Process final:public Session {
  validateMapping(map_,config_,nonce_);
  if(expected!=Op::referenceReady&&expected!=Op::framePrepared)controlEvent_=validateControl(config_,p,result,map_.read(Section::controlEvidence),map_.read(Section::device),controlEvent_);
  return result;}
- OutputViews outputs(const Packet& p){validateEvidence(config_,p,map_.read(Section::readyEvidence),map_.read(Section::preparedEvidence),map_.read(Section::device));
- const auto acknowledged=qualificationIdentity();const auto ready=map_.read(Section::readyEvidence);
- require(std::memcmp(acknowledged.data()+32,ready.data+160,32)==0,
+ OutputViews outputs(const Packet& p){
+ const auto prepared=map_.read(Section::preparedEvidence);
+ const auto ready=config_.coherent.enabled?ConstBytes{}:map_.read(Section::readyEvidence);
+ validateEvidence(config_,p,ready,prepared,map_.read(Section::device));
+ const auto image=config_.coherent.enabled?prepared:ready;
+ const auto acknowledged=qualificationIdentity();
+ require(std::memcmp(acknowledged.data()+32,image.data+160,32)==0,
   "Resident frame module image differs from initialized identity");
  auto v=views(map_,config_,p);
+ if(config_.coherent.enabled){
+  const wire::Reader r{prepared};
+  v.trackerDiagnostics=wire::readTrackerDiagnostics(r,evidence::prepared::trackerDiagnostics);
+  require(v.trackerDiagnostics.detections==v.detectionCount&&v.trackerDiagnostics.tracksAfter==
+    wire::Reader{{reinterpret_cast<const uint8_t*>(v.trackerCheckpoint.data),v.trackerCheckpoint.size*4}}.u64(16),
+    "Final detection and track counts disagree with tracker disposition");
+  v.delayKm={delayKm_.data(),delayKm_.size()};return v;
+ }
  const auto cp=referenceState(v.referenceCheckpoint);
  const bool array=config_.reference.mode==ReferenceMode::capturedArray;
  require(cp.epoch==config_.epoch&&cp.logicalFrame==p.frame.logicalId&&cp.samples==config_.geometry.clutterSamples&&cp.channels==config_.inputChannels&&cp.weightCount==(array?config_.reference.channels.size():0),"Resident acknowledged reference state differs");
  require(array||(!cp.frames&&!cp.updates&&cp.coherentFraction==0&&cp.coherentGainDb==0&&cp.scale==0),"Resident dedicated reference state is not inert");
  for(size_t i=cp.weightCount;i<cp.weights.size();++i)require(cp.weights[i]==std::complex<double>{},"Resident unused reference weight nonzero");
  if(p.phase==Phase::prepared){const auto proof=preparedProof(v.preparedEvidence);
- require(v.cfarCount==proof.postprocessStatus[6]&&v.centroidCount==proof.postprocessStatus[8]&&v.detectionCount==proof.postprocessStatus[11],"Resident metrics/device counts differ");
+ require(v.cfarCount==proof.postprocessStatus[6]&&v.centroidCount==proof.postprocessStatus[8]&&v.detectionCount==(config_.coherent.enabled?proof.trackerStatus[19]:proof.postprocessStatus[11]),"Resident metrics/device counts differ");
  require(proof.postprocessStatus[28]==uint32_t(config_.detector.integrationCpis>1&&v.availableCpis==config_.detector.integrationCpis),
   "Resident acknowledged temporal readiness/device history differ");
  if(v.cfar.data)require(v.cfar.size==proof.postprocessStatus[16],"Resident CFAR diagnostic union/status differ");
@@ -142,17 +158,22 @@ class Process final:public Session {
  throw;}}
  void inactive()const{require(child_&&(phase_==Phase::idle||phase_==Phase::settled),"Resident input/state still owned by frame");}
 public:
- Process(Config config,GpuProcessOptions options):config_(std::move(config)),layout_(makeLayout(config_,pageSize())),options_(std::move(options)){
+ Process(Config config,GpuProcessOptions options,std::function<void(int,int)> attach={}):config_(std::move(config)),layout_(makeLayout(config_,pageSize())),options_(std::move(options)){
   require(options_.argument.empty()||options_.argument=="--resident-v5","Resident worker route must be explicit");
   options_.argument="--resident-v5";
   require(options_.startupMs&&options_.frameMs,"Resident timeout zero");
   if(getentropy(nonce_.data(),sizeof(nonce_))||!(nonce_[0]||nonce_[1]))throw std::runtime_error("Resident session nonce unavailable");
   delayKm_.reserve(config_.delayAxis.size());
   for(auto delay:config_.delayAxis)delayKm_.push_back(1.0*delay*(Constants::c/double(config_.sampleRate))/1000);
-  child_=std::make_unique<gpu_worker_transport::Child>(gpu_worker_transport::resident,layout_.bytes,options_,[&](uint8_t* data,uint64_t size){map_={data,size_t(size),layout_};initializeMapping(map_,config_,nonce_);});
+  require(config_.coherent.deviceSource==bool(attach),"Resident lane source transport mismatch");
+  child_=std::make_unique<gpu_worker_transport::Child>(gpu_worker_transport::resident,layout_.bytes,options_,[&](uint8_t* data,uint64_t size){map_={data,size_t(size),layout_};initializeMapping(map_,config_,nonce_);},std::string{},false,std::move(attach));
   guarded([&]{deadline_=Clock::now()+std::chrono::milliseconds(options_.startupMs);auto init=request(Op::initialize);transport::sendPacket(child_->fd(),init);response(init,Op::initialized,Phase::idle);});
  }
  ~Process()override{
+#if defined(__linux__)
+  if(child_ && cafOwnerAttempted_)integration::caf_ring_trial::local::forget(child_->pid(),nonce_);
+#endif
+
   // Qualification subprocesses decommission accelerator allocations preceding finalization.
   // Exceptions circumvent deallocations.
   if(child_&&(phase_==Phase::idle||phase_==Phase::settled))try{
@@ -177,17 +198,19 @@ public:
   std::copy(d.begin(),d.end(),identity.begin()+64);return identity;
  }
  Span<std::complex<double>> input()override{inactive();
+ require(!config_.coherent.deviceSource,"Device-backed lane cannot stage host IQ");
  auto b=map_.bytes(Section::canonical);
  return {reinterpret_cast<std::complex<double>*>(b.data),b.size/16};}
  void begin(Frame frame,uint64_t diagnosticPresence)override{inactive();
  require(!(diagnosticPresence&~diagnosticMask)&&!(diagnosticPresence&~config_.presence),"Resident requested diagnostic mask invalid");
  require(frame.logicalId&&(!haveFrame_||(frame.logicalId>lastLogical_&&frame.consumedSequence>lastConsumed_)),"Resident frame identity not advancing");
+ validateSource(config_,frame);
  if(config_.replay.maxBytes){const auto input=map_.read(Section::canonical);blah2::Sha256 hash;
   hash.update(input.data,input.size);rawIqHash_=hash.finishBytes();}
  guarded([&]{active_=request(Op::begin);active_.frame=frame;active_.tracker={};active_.diagnosticPresence=diagnosticPresence;deadline_=Clock::now()+std::chrono::milliseconds(options_.frameMs);transport::sendPacket(child_->fd(),active_);phase_=Phase::begun;});}
- OutputViews receiveReferenceReady()override{require(phase_==Phase::begun,"Resident reference acknowledgment out of order");
+ OutputViews receiveReferenceReady()override{require(!config_.coherent.enabled&&phase_==Phase::begun,"Resident reference acknowledgment out of order");
  return guarded([&]{auto reply=response(active_,Op::referenceReady,Phase::referenceReady);require(wire::same(reply.tracker,{}),"ReferenceReady unexpectedly carries tracker token");phase_=Phase::referenceReady;return outputs(reply);});}
- OutputViews receivePrepared()override{require(phase_==Phase::referenceReady,"Resident prepared acknowledgment out of order");
+ OutputViews receivePrepared()override{require(phase_==(config_.coherent.enabled?Phase::begun:Phase::referenceReady),"Resident prepared acknowledgment out of order");
  return guarded([&]{auto reply=response(active_,Op::framePrepared,Phase::prepared);auto v=outputs(reply);token_=reply.tracker;phase_=Phase::prepared;return v;});}
  void commit(Token token)override{require(phase_==Phase::prepared||phase_==Phase::committed,"Resident commit outside pending frame");
  require(wire::same(token,token_),"Resident commit token differs");
@@ -197,7 +220,12 @@ public:
  void abort(Token token)override{require(phase_==Phase::prepared&&wire::same(token,token_),"Resident abort token/state differs");
  guarded([&]{auto p=request(Op::abort);p.tracker=token;deadline_=Clock::now()+std::chrono::milliseconds(options_.frameMs);transport::sendPacket(child_->fd(),p);response(p,Op::aborted,Phase::rejected);phase_=Phase::rejected;});}
  void published()override{require(phase_==Phase::committed,"Resident publication before commit");
- guarded([&]{auto p=request(Op::published);p.tracker=token_;deadline_=Clock::now()+std::chrono::milliseconds(options_.frameMs);transport::sendPacket(child_->fd(),p);response(p,Op::settled,Phase::settled);phase_=Phase::settled;haveFrame_=true;lastLogical_=active_.frame.logicalId;lastConsumed_=active_.frame.consumedSequence;});}
+ guarded([&]{auto p=request(Op::published);p.tracker=token_;deadline_=Clock::now()+std::chrono::milliseconds(options_.frameMs);transport::sendPacket(child_->fd(),p);response(p,Op::settled,Phase::settled);phase_=Phase::settled;haveFrame_=true;lastLogical_=active_.frame.logicalId;lastConsumed_=active_.frame.consumedSequence;
+#if defined(__linux__)
+   if(!config_.coherent.enabled && std::getenv("VECTORWARP_CAF_RING_REQUEST") && config_.geometry.channels==5 &&
+      config_.geometry.doppler==601 && config_.geometry.delays==511){cafOwnerAttempted_=true;integration::caf_ring_trial::local::remember(child_->pid(),nonce_);}
+#endif
+   });}
  std::vector<uint8_t> snapshot()override{inactive();
   require(config_.replay.maxBytes&&phase_==Phase::settled&&haveFrame_&&
    snapshotCount_<config_.replay.maxFrames&&snapshotLogical_!=active_.frame.logicalId,
@@ -228,6 +256,7 @@ public:
   require(!(first<base+map_.size&&base<first+size),"Resident restore source aliases Session mapping; take a checkpoint copy first");};
   independent(reference.data,reference.size,1);
   independent(tracker.data,tracker.size,4);
+  require(!config_.coherent.enabled,"Canonical history cannot be reconstructed from this checkpoint");
   guarded([&]{auto r=map_.bytes(Section::referenceCheckpoint);std::memcpy(r.data,reference.data,256);auto p=request(Op::restore);p.frame={};p.tracker={};p.restoreTrackerSlot=0;p.diagnosticPresence=0;if(config_.tracker.enabled){const size_t recordWords=trackerRecordWords(config_.tracker);auto b=map_.bytes(Section::tracker0);require(tracker.data&&tracker.size>=trackerHeaderWords&&tracker.size<=b.size/4&&(tracker.size-trackerHeaderWords)%recordWords==0,"Resident restore checkpoint shape");wire::Reader bank{{reinterpret_cast<const uint8_t*>(tracker.data),tracker.size*4}};require(bank.u64(16)<=config_.tracker.capacity&&tracker.size==trackerHeaderWords+recordWords*bank.u64(16),"Resident restore checkpoint count differs");std::memset(b.data,0,b.size);std::memcpy(b.data,tracker.data,tracker.size*4);p.tracker.generation=bank.u64(48);}else require(!tracker.data&&!tracker.size,"Disabled tracker restore input");deadline_=Clock::now()+std::chrono::milliseconds(options_.startupMs);transport::sendPacket(child_->fd(),p);response(p,Op::restored,Phase::idle);phase_=Phase::idle;haveFrame_=false;lastLogical_=lastConsumed_=0;token_={};});}
  void resetInput()override{inactive();
   guarded([&]{auto p=request(Op::resetInput);p.frame={};p.tracker={};p.diagnosticPresence=0;
@@ -239,6 +268,9 @@ public:
   });
  }
  void stop()noexcept override{phase_=Phase::poisoned;
+#if defined(__linux__)
+ if(child_ && cafOwnerAttempted_)integration::caf_ring_trial::local::forget(child_->pid(),nonce_);
+#endif
  if(child_)child_->stop();
  child_.reset();
  map_.data=nullptr;
@@ -247,8 +279,7 @@ public:
 }
 std::unique_ptr<Session> createProcess(const Config& c,const GpuProcessOptions& o){return std::make_unique<Process>(c,o);}
 
-int runWorker(Factory create){
- if(!create||!gpu_worker_lifetime::protectWorker())return 2;
+static int runLaneWorker(Factory create,int connection,int memory,std::mutex* submission=nullptr,std::atomic<bool>* groupFailed=nullptr){
  void* address=MAP_FAILED;
  size_t bytes=0;
  Mapping map;
@@ -257,21 +288,21 @@ int runWorker(Factory create){
  bool havePacket=false;
  Phase phase=Phase::idle;
  try{
-  gpu_artifact_binding::workerStart();
+  const auto lockDevice=[&]{return submission?std::unique_lock<std::mutex>(*submission):std::unique_lock<std::mutex>{};};
   replay_gpu_qualification::Worker qualification("resident");
   // No caller-controlled descriptor or count is dereferenced before the sealed
   // size and fixed setup prefix have been checked. The complete table is then
   // compared with the locally derived layout, including all unused bytes.
   struct stat info{};
-  require(fstat(4,&info)==0&&info.st_size>=1280+configBytes&&uint64_t(info.st_size)<=replaySharedLimit,"Resident shared descriptor size invalid");
+  require(fstat(memory,&info)==0&&info.st_size>=1280+configBytes&&uint64_t(info.st_size)<=replaySharedLimit,"Resident shared descriptor size invalid");
 #ifndef __APPLE__
-  const int seals=fcntl(4,F_GET_SEALS);
+  const int seals=fcntl(memory,F_GET_SEALS);
   require(seals>=0&&(seals&(F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL))==(F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL),"Resident memory descriptor is not size sealed");
 #endif
   bytes=size_t(info.st_size);
-  address=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,4,0);
+  address=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,memory,0);
   require(address!=MAP_FAILED,"Resident worker mapping failed");
-  close(4);
+  if(memory>=0){close(memory);memory=-1;}
   auto* data=static_cast<uint8_t*>(address);
   wire::Reader prefix{{data,bytes}},setup{{data+1280,configBytes}};
   const uint64_t delays=setup.u64(64),doppler=setup.u64(56);
@@ -290,33 +321,54 @@ int runWorker(Factory create){
   Token token{};
   uint64_t frameDiagnostics=0;
   const auto forever=[](){return Clock::now()+std::chrono::hours(24);};
-  auto read=[&](){auto p=transport::receive(3,forever());
+  uint64_t ordinaryWorkBeginNs=0;
+  auto read=[&](){auto p=transport::receive(connection,forever());
+  ordinaryWorkBeginNs=integration::caf_ring_trial::queueTraceNs();
   current=p;
   havePacket=true;
    require(p.session==nonce&&p.epoch==config.epoch&&p.mappedBytes==bytes&&p.descriptorCount==map.layout.count&&p.presence==config.presence,"Resident request identity mismatch");
    require(p.requestId>lastRequest&&p.status==Status::success&&!p.errorCode&&!p.reasonLength,"Resident request sequence/status invalid");
    lastRequest=p.requestId;
    require(p.phase==phase,"Resident request phase differs");
+   if(!p.frame.logicalId)require(p.frame.source==SourceInterval{},"Unbound source metadata on idle control request");
    require(config.tracker.enabled||!p.restoreTrackerSlot,"Disabled tracker restore selector");
    validateMapping(map,config,nonce);
    return p;};
-  auto reply=[&](Packet p,Op op,Phase next){p.op=op;
+  auto reply=[&](Packet p,Op op,Phase next){const auto originalOp=p.op;p.op=op;
   p.phase=next;
   p.restoreTrackerSlot=0;
   p.status=Status::success;
   p.errorCode=p.reasonLength=0;
-  transport::sendPacket(3,p);
+  const auto replyBeginNs=integration::caf_ring_trial::queueTraceNs();
+  transport::sendPacket(connection,p);
+  if (ordinaryWorkBeginNs) std::fprintf(stderr,
+      "caf_queue_ordinary pid=%ld seq=%llu request=%llu op=%u reply_op=%u work_begin=%llu reply_begin=%llu\n",
+      long(getpid()),(unsigned long long)p.frame.consumedSequence,(unsigned long long)p.requestId,unsigned(originalOp),
+      unsigned(op),(unsigned long long)ordinaryWorkBeginNs,(unsigned long long)replyBeginNs);
+  // Begin has two replies. Attribute its radar phase from the first acknowledgment.
+  if (ordinaryWorkBeginNs && op==Op::referenceReady)
+    ordinaryWorkBeginNs=integration::caf_ring_trial::queueTraceNs();
   phase=next;};
   auto init=read();
   require(init.op==Op::initialize&&!init.frame.logicalId&&!init.frame.consumedSequence&&!init.frame.signalTimestampMs&&!init.diagnosticPresence&&wire::same(init.tracker,{}),"Resident first request must initialize");
   qualification.device(config.device);
   if(qualification.hit("startup"))throw std::runtime_error("Replay qualification resident startup rejection");
   qualification.hit("allocation"); // Exercise the real allocator with its one-byte ceiling.
+  auto initLock=lockDevice();
   backend=create(config,map);
   require(bool(backend),"Resident module factory returned null");
   backend->initializeEvidence(init);
   reply(init,Op::initialized,Phase::idle);
-  for(;;){auto p=read();
+  if(initLock.owns_lock())initLock.unlock();
+  for(;;){
+   if((phase==Phase::settled || (phase==Phase::prepared && integration::caf_ring_trial::servePreparedHistory())) &&
+      std::getenv("VECTORWARP_CAF_RING_REQUEST")){
+    auto* service=dynamic_cast<integration::caf_ring_trial::CausalService*>(backend.get());
+    if(service)service->serveUntilControlReadable(connection);
+   }
+   auto p=read();
+   auto currentLock=lockDevice();
+   require(!groupFailed||!groupFailed->load()||p.op==Op::quit,"Shared source lane group failed");
    if(p.op==Op::quit){require(phase==Phase::idle||phase==Phase::settled,"Resident Quit while frame owned");
    backend->shutdown(p);
    backend.reset();
@@ -339,14 +391,14 @@ int runWorker(Factory create){
    reply(p,Op::inputReset,Phase::idle);
    continue;}
    if(p.op==Op::begin){require((phase==Phase::idle||phase==Phase::settled)&&p.frame.logicalId&&(!completed||(p.frame.logicalId>lastLogical&&p.frame.consumedSequence>lastConsumed))&&wire::same(p.tracker,{}),"Resident Begin frame/state invalid");
-   frame=p.frame;
+   validateSource(config,p.frame);frame=p.frame;
    frameDiagnostics=p.diagnosticPresence;
    phase=Phase::begun;
     qualification.beforeFrame(frame.logicalId,frame.consumedSequence);
     if(!backend->prepareReference(p))throw StageRejected("Resident GPU reference rejected the frame",backend->rejectionStatus());
     if(qualification.hit("prepare",frame.logicalId,frame.consumedSequence))
      throw std::runtime_error("Replay qualification resident prepare rejection");
-    reply(p,Op::referenceReady,Phase::referenceReady);
+    if(!config.coherent.enabled)reply(p,Op::referenceReady,Phase::referenceReady);
     // Ready bytes are immutable after its acknowledgment. Radar may now write
     // only Prepared/output storage; the canonical parent input stays owned.
     if(!backend->finishRadar(p))throw StageRejected("Resident GPU radar rejected the frame",backend->rejectionStatus());
@@ -359,7 +411,7 @@ int runWorker(Factory create){
     reply(p,Op::framePrepared,Phase::prepared);
     continue;
    }
-   require(p.frame.logicalId==frame.logicalId&&p.frame.consumedSequence==frame.consumedSequence&&p.frame.signalTimestampMs==frame.signalTimestampMs&&p.diagnosticPresence==frameDiagnostics&&wire::same(p.tracker,token),"Resident transaction identity differs");
+   require(p.frame.logicalId==frame.logicalId&&p.frame.consumedSequence==frame.consumedSequence&&p.frame.signalTimestampMs==frame.signalTimestampMs&&p.frame.source==frame.source&&p.diagnosticPresence==frameDiagnostics&&wire::same(p.tracker,token),"Resident transaction identity differs");
    if(p.op==Op::commit){require(phase==Phase::prepared||phase==Phase::committed,"Resident Commit without prepared transaction");
    backend->commit(p);
    if(qualification.hit("commit",frame.logicalId,frame.consumedSequence))
@@ -382,9 +434,11 @@ int runWorker(Factory create){
    else throw std::invalid_argument("Resident operation out of order");
   }
   munmap(address,bytes);
-  close(3);
+  close(connection);
   return 0;
  }catch(const std::exception& error){
+  std::cerr<<"GPU_RESIDENT_WORKER_ERROR: "<<error.what()<<'\n';std::cerr.flush();
+  if(groupFailed)groupFailed->store(true);
   if(havePacket&&map.data)try{auto reason=map.bytes(Section::reason);
   const size_t length=std::min(reason.size,std::strlen(error.what()));
   std::memset(reason.data,0,reason.size);
@@ -396,18 +450,26 @@ int runWorker(Factory create){
   current.errorCode=1;
   current.reasonLength=uint32_t(length);
   current.restoreTrackerSlot=0;
-  transport::sendPacket(3,current);}catch(...){}
-  backend.reset();
+  transport::sendPacket(connection,current);}catch(...){}
+  {std::unique_lock<std::mutex> guard;if(submission)guard=std::unique_lock<std::mutex>(*submission);backend.reset();}
   if(address!=MAP_FAILED)munmap(address,bytes);
-  close(3);
-  close(4);
+  close(connection);
+  if(memory>=0){close(memory);memory=-1;}
   return 1;
- }catch(...){backend.reset();
+ }catch(...){
+ if(groupFailed)groupFailed->store(true);
+ {std::unique_lock<std::mutex> guard;if(submission)guard=std::unique_lock<std::mutex>(*submission);backend.reset();}
  if(address!=MAP_FAILED)munmap(address,bytes);
- close(3);
- close(4);
+ close(connection);
+ if(memory>=0){close(memory);memory=-1;}
  return 1;}
 }
+int runWorker(Factory create){
+ if(!create||!gpu_worker_lifetime::protectWorker())return 2;
+ gpu_artifact_binding::workerStart();
+ return runLaneWorker(std::move(create),3,4);
+}
+#include "GpuResidentSharedSource.private.h"
 } // namespace blah2::resident
 
 // Map-only capability shares the canonical worker lifetime/isolation owner,

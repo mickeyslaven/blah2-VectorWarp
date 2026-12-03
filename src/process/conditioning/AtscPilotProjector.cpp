@@ -147,13 +147,13 @@ bool AtscPilotProjector::acceptCfo(double value, Metrics& metrics) {
     cfoHz_ = .75 * cfoHz_ + .25 * value;
     ++qualifiedCpis_;
   } else {
-    fail();
-    if (!locked_) { cfoHz_ = value; haveCfo_ = true; qualifiedCpis_ = 1; }
+    if (locked_) {
+      metrics.reason = "cfo_step_unqualified";
+      return false;
+    }
+    cfoHz_ = value; qualifiedCpis_ = 1;
   }
-  failedCpis_ = 0;
   if (!locked_ && qualifiedCpis_ >= config_.qualificationCpis) locked_ = true;
-  metrics.cfoHz = cfoHz_; metrics.cfoLocked = locked_;
-  metrics.qualifiedCpis = qualifiedCpis_; metrics.failedCpis = failedCpis_;
   return locked_;
 }
 
@@ -161,17 +161,31 @@ template<class Sample, class Output>
 AtscPilotProjector::Metrics AtscPilotProjector::process_samples(
   std::size_t samples, Sample sample, Output& output, double cfoHz, bool pilotCandidate) {
   Metrics state; state.coarseCfoHz = cfoHz; state.samples = samples;
-  if (!pilotCandidate) { fail(); state.reason = "pilot_unqualified"; return state; }
+  // Report the post-CPI state on every exit. A rejected CPI charges one
+  // failure; only an applied, independently qualified projection clears it.
+  const auto snapshot = [&](Metrics metrics) {
+    metrics.cfoHz = cfoHz_; // Retained estimator state; zero after unlock/reset.
+    metrics.cfoLocked = locked_; metrics.qualifiedCpis = qualifiedCpis_;
+    metrics.failedCpis = failedCpis_;
+    return metrics;
+  };
+  if (!pilotCandidate) {
+    fail(); state.reason = "pilot_unqualified"; return snapshot(state);
+  }
   const auto refined = refineCfo(config_, samples, sample, cfoHz);
-  if (!refined) { fail(); state.reason = "cfo_refinement_unqualified"; return state; }
+  if (!refined) {
+    fail(); state.reason = "cfo_refinement_unqualified"; return snapshot(state);
+  }
   state.residualCfoHz = *refined - cfoHz;
-  if (!acceptCfo(*refined, state)) { state.reason = "cfo_lock_acquiring"; return state; }
+  if (!acceptCfo(*refined, state)) {
+    if (state.reason == "cfo_step_unqualified") fail();
+    else state.reason = "cfo_lock_acquiring";
+    return snapshot(state);
+  }
   auto result = project(config_, samples, sample, output, cfoHz_, true);
   result.coarseCfoHz = cfoHz; result.residualCfoHz = *refined - cfoHz;
-  result.cfoLocked = locked_; result.qualifiedCpis = qualifiedCpis_;
-  result.failedCpis = failedCpis_;
   if (!result.applied) fail(); else failedCpis_ = 0;
-  return result;
+  return snapshot(result);
 }
 
 AtscPilotProjector::Metrics AtscPilotProjector::process(

@@ -1,0 +1,210 @@
+// Included by GpuResidentProcess.cpp inside blah2::resident. Raw samples use one
+// bounded shared input. SCM_RIGHTS attaches private control/mapping descriptors
+// only; Vulkan resources stay in this one process and logical device.
+namespace shared_source {
+constexpr uint32_t magic=0x56575331;
+constexpr size_t header=640;
+enum class Command:uint32_t{ready=1,join=2,push=3,reset=4,quit=5};
+struct Message {
+ uint32_t tag=magic; Command command=Command::ready;
+ uint64_t sequence=0,first=0,epoch=0;
+ uint32_t count=0,lane=0;
+};
+static_assert(sizeof(Message)==40);
+using Fds=std::array<int,2>;
+void send(int fd,const Message& m,const Fds* rights=nullptr){
+ char control[CMSG_SPACE(2*sizeof(int))]{};
+ iovec iov{const_cast<Message*>(&m),sizeof(m)};
+ msghdr msg{};msg.msg_iov=&iov;msg.msg_iovlen=1;
+ if(rights){msg.msg_control=control;msg.msg_controllen=sizeof(control);
+  auto* c=CMSG_FIRSTHDR(&msg);c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;
+  c->cmsg_len=CMSG_LEN(sizeof(Fds));std::memcpy(CMSG_DATA(c),rights->data(),sizeof(Fds));}
+ ssize_t n;do{n=sendmsg(fd,&msg,MSG_NOSIGNAL);}while(n<0&&errno==EINTR);
+ wire::require(n==ssize_t(sizeof(m)),"Shared source control write incomplete");
+}
+Message receive(int fd,Clock::time_point deadline,Fds* rights=nullptr){
+ Message m{};char control[CMSG_SPACE(2*sizeof(int))]{};
+ iovec iov{&m,sizeof(m)};msghdr msg{};msg.msg_iov=&iov;msg.msg_iovlen=1;
+ msg.msg_control=control;msg.msg_controllen=sizeof(control);
+ gpu_receive_deadline::waitReadable(fd,deadline,"Shared source control deadline");
+ ssize_t n;do{n=recvmsg(fd,&msg,0);}while(n<0&&errno==EINTR);
+ wire::require(n>0,"Shared source worker disconnected");
+ Fds received{-1,-1};
+ try{
+  auto* c=CMSG_FIRSTHDR(&msg);
+  if(c){
+   wire::require(c->cmsg_level==SOL_SOCKET&&c->cmsg_type==SCM_RIGHTS&&c->cmsg_len==CMSG_LEN(sizeof(Fds)),"Shared source descriptors invalid");
+   std::memcpy(received.data(),CMSG_DATA(c),sizeof(received));
+   wire::require(rights&&!CMSG_NXTHDR(&msg,c),"Unexpected shared source descriptors");
+  }
+  wire::require(!(msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC)),"Truncated shared source command");
+  while(size_t(n)<sizeof(m)){
+   gpu_receive_deadline::waitReadable(fd,deadline,"Shared source incomplete command");
+   const ssize_t count=recv(fd,reinterpret_cast<char*>(&m)+n,sizeof(m)-size_t(n),0);
+   if(count<0&&errno==EINTR)continue;
+   wire::require(count>0,"Short shared source command");n+=count;
+  }
+  wire::require(m.tag==magic,"Shared source command schema mismatch");
+  if(rights)*rights=received;
+  return m;
+ }catch(...){for(int x:received)if(x>=0)close(x);throw;}
+}
+size_t rawOffset(const wideband_gpu::Config& c){
+ size_t taps=0;for(const auto& l:c.lanes)taps=wire::add(taps,l.taps.size());
+ return size_t(wire::align(wire::add(header,wire::mul(taps,8)),64));
+}
+size_t mappingSize(const wideband_gpu::Config& c){
+ const auto n=wire::add(rawOffset(c),wire::mul(wire::mul(c.channels,c.maxInputSamples),8));
+ wire::require(n<=replaySharedLimit,"Shared raw capture exceeds transport capacity");return size_t(n);
+}
+void initialize(Bytes bytes,const wideband_gpu::Config& c,const std::string& device){
+ wire::require(device.size()<216&&!device.empty()&&c.lanes.size()<=wideband_gpu::maxLanes,"Invalid shared source setup");
+ wire::Writer w{bytes};w.u32(0,magic);w.u32(4,c.inputRateHz);w.u32(8,c.channels);
+ w.u32(12,c.maxInputSamples);w.u32(16,uint32_t(c.lanes.size()));w.u32(20,uint32_t(device.size()));
+ w.copy(24,device.data(),device.size());
+ size_t taps=header;
+ for(size_t i=0;i<c.lanes.size();++i){
+  const auto a=240+24*i;const auto& l=c.lanes[i];w.u64(a,l.frequencyHz);w.u32(a+8,l.decimation);
+  w.u32(a+12,uint32_t(l.taps.size()));w.f64(a+16,l.centerOffsetHz);
+  for(double t:l.taps){w.f64(taps,t);taps+=8;}
+ }
+}
+wideband_gpu::Config decode(ConstBytes b,std::string& device){
+ wire::Reader r{b};wire::require(r.u32(0)==magic,"Shared source setup identity mismatch");
+ wideband_gpu::Config c{r.u32(4),r.u32(8),r.u32(12),{}};
+ const uint32_t lanes=r.u32(16),length=r.u32(20);
+ wire::require(lanes&&lanes<=wideband_gpu::maxLanes&&length&&length<216,"Shared source setup dimensions invalid");
+ r.range(24,length);device.assign(reinterpret_cast<const char*>(b.data+24),length);
+ wire::require(device.find('\0')==std::string::npos,"Shared source device name invalid");
+ r.zeros(24+length,216-length);r.zeros(240+lanes*24,header-(240+lanes*24));
+ size_t at=header;
+ for(unsigned i=0;i<lanes;++i){const size_t a=240+i*24;const uint32_t n=r.u32(a+12);
+  wire::require(n&&n<=wideband_gpu::maxFilterTaps,"Shared source filter extent invalid");
+  wideband_gpu::LaneConfig l{r.u64(a),r.u32(a+8),r.f64(a+16),{}};
+  r.range(at,n*8);l.taps.reserve(n);for(uint32_t k=0;k<n;++k){l.taps.push_back(r.f64(at));at+=8;}
+  c.lanes.push_back(std::move(l));}
+ wire::require(mappingSize(c)==b.size,"Shared source raw mapping size mismatch");
+ r.zeros(at,rawOffset(c)-at);return c;
+}
+class Group final:public SharedSource{
+ wideband_gpu::Plan plan_;GpuProcessOptions options_;
+ std::unique_ptr<gpu_worker_transport::Child> child_;
+ size_t joined_=0;uint64_t sequence_=0;
+ bool started_=false;uint64_t epoch_=0,next_=0;
+ void exchange(Message m,const Fds* fds=nullptr){
+  wire::require(child_&&sequence_<UINT64_MAX,"Shared source session unavailable");
+  try{
+   m.sequence=++sequence_;send(child_->fd(),m,fds);
+   const auto ack=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.frameMs));
+   wire::require(std::memcmp(&m,&ack,sizeof(m))==0,"Shared source response differs");
+  }catch(...){child_->stop();child_.reset();throw;}
+ }
+public:
+ Group(wideband_gpu::Config config,const std::string& device,GpuProcessOptions options)
+  :plan_(std::move(config)),options_(std::move(options)){
+  options_.argument="--resident-source-v1";
+  const auto& c=plan_.config();const auto bytes=mappingSize(c);
+  child_=std::make_unique<gpu_worker_transport::Child>(gpu_worker_transport::resident,bytes,options_,
+   [&](uint8_t* data,uint64_t size){initialize({data,size_t(size)},c,device);},device);
+  const auto hello=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.startupMs));
+  wire::require(hello.command==Command::ready&&!hello.sequence,"Shared source initialization failed");
+ }
+ ~Group()override{if(child_)try{shutdown();}catch(...){}}
+ std::unique_ptr<Session> createLane(const Config& c,const GpuProcessOptions& options)override{
+  wire::require(!started_&&joined_<plan_.config().lanes.size()&&c.coherent.enabled&&c.coherent.deviceSource&&
+   c.coherent.sourceLane==joined_,"Shared source lane configuration/order mismatch");
+  auto session=std::make_unique<Process>(c,options,[&](int socket,int memory){
+   Message m;m.command=Command::join;m.lane=uint32_t(joined_);
+   const Fds fds{socket,memory};exchange(m,&fds);});
+  ++joined_;return session;
+ }
+ wideband_gpu::Dispatch pushRaw(const wideband_gpu::Backend::InputView& input,uint64_t first,uint64_t epoch)override{
+  const auto& c=plan_.config();wire::require(child_&&joined_==c.lanes.size()&&input.channels.size()==c.channels&&
+   input.samples&&input.samples<=c.maxInputSamples&&(!started_||(first==next_&&epoch==epoch_)),"Shared source raw interval invalid");
+  auto output=plan_.prepare(first,uint32_t(input.samples));
+  auto* dst=child_->data()+rawOffset(c);const size_t bytes=input.samples*8;
+  for(const auto* ch:input.channels){wire::require(ch,"Shared source raw channel missing");std::memcpy(dst,ch,bytes);dst+=bytes;}
+  Message m;m.command=Command::push;m.first=first;m.epoch=epoch;m.count=uint32_t(input.samples);exchange(m);
+  started_=true;next_=first+input.samples;epoch_=epoch;return output;
+ }
+ void reset()override{Message m;m.command=Command::reset;exchange(m);plan_.reset();started_=false;}
+ void shutdown()override{if(!child_)return;Message m;m.command=Command::quit;exchange(m);child_->stop(true);child_.reset();}
+};
+}
+std::shared_ptr<SharedSource> createSharedSource(const wideband_gpu::Config& c,const std::string& device,const GpuProcessOptions& o){
+ return std::make_shared<shared_source::Group>(c,device,o);
+}
+int runSharedSourceWorker(const SharedSourceFactory& factory){
+ using namespace shared_source;
+ if(!factory||!gpu_worker_lifetime::protectWorker())return 2;
+ gpu_artifact_binding::workerStart();
+ struct Connection{std::thread thread;int cancellation=-1;};
+ std::vector<Connection> lanes;std::vector<int> result;
+ void* address=MAP_FAILED;size_t bytes=0;std::mutex submission;std::atomic<bool> failed{false};
+ std::unique_ptr<SharedSourceBackend> backend;
+ const auto cleanup=[&](bool cancel){
+  for(auto& l:lanes)if(cancel&&l.cancellation>=0)::shutdown(l.cancellation,SHUT_RDWR);
+  for(auto& l:lanes){if(l.thread.joinable())l.thread.join();if(l.cancellation>=0)close(l.cancellation);}
+  lanes.clear();
+ };
+ try{
+  struct stat s{};wire::require(!fstat(4,&s)&&s.st_size>=ssize_t(header)&&uint64_t(s.st_size)<=replaySharedLimit,"Shared source raw mapping extent invalid");
+#ifndef __APPLE__
+  const auto required=F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL;const int seals=fcntl(4,F_GET_SEALS);
+  wire::require(seals>=0&&(seals&required)==required,"Shared source raw mapping not sealed");
+#endif
+  bytes=size_t(s.st_size);address=mmap(nullptr,bytes,PROT_READ,MAP_SHARED,4,0);close(4);
+  wire::require(address!=MAP_FAILED,"Shared source worker mapping failed");
+  const auto* data=static_cast<const uint8_t*>(address);std::string device;
+  const auto c=decode({data,bytes},device);wideband_gpu::Plan validate(c);
+  backend=factory(c,device);wire::require(bool(backend),"Shared source module rejected configuration");
+  send(3,Message{});uint64_t sequence=0,epoch=0,next=0;bool started=false;
+  result.assign(c.lanes.size(),-1);lanes.reserve(c.lanes.size());
+  for(;;){
+   Fds rights{-1,-1};const auto m=receive(3,Clock::now()+std::chrono::hours(24),&rights);
+   struct Close {Fds& fds;~Close(){for(int fd:fds)if(fd>=0)close(fd);}} guard{rights};
+   wire::require(m.sequence==++sequence,"Shared source command order mismatch");
+   if(m.command==Command::join){
+    const size_t i=lanes.size();
+    wire::require(!started&&i<c.lanes.size()&&m.lane==i&&!m.count&&!m.first&&!m.epoch&&rights[0]>=0&&rights[1]>=0,"Shared source lane attachment invalid");
+    const int cancel=fcntl(rights[0],F_DUPFD_CLOEXEC,10);wire::require(cancel>=0,"Shared lane cancel handle unavailable");
+    lanes.push_back({{},cancel});
+    lanes.back().thread=std::thread([&,i,sock=rights[0],mem=rights[1]]{
+     result[i]=runLaneWorker([&,i](const Config& cfg,const Mapping& mapping){
+      wire::require(cfg.coherent.enabled&&cfg.coherent.deviceSource&&cfg.coherent.sourceLane==i&&
+       cfg.coherent.captureSampleRateHz==c.inputRateHz&&cfg.inputChannels==c.channels&&
+       uint64_t(cfg.sampleRate)*c.lanes[i].decimation==c.inputRateHz&&cfg.reference.centreHz==c.lanes[i].frequencyHz,
+       "Shared source lane identity differs from filter plan");
+      return backend->createLane(i,cfg,mapping);},sock,mem,&submission,&failed);
+    });
+    rights={-1,-1};
+   }else{
+    wire::require(rights[0]<0&&!m.lane,"Unexpected shared source lane attachment");
+    if(m.command==Command::quit){
+     wire::require(!m.first&&!m.epoch&&!m.count,"Malformed shared source shutdown");
+     cleanup(false);for(int code:result)wire::require(code==0,"Shared lane shutdown failed");
+     backend->shutdown();backend.reset();send(3,m);break;
+    }
+    std::lock_guard<std::mutex> lock(submission);
+    wire::require(!failed.load(),"Shared source failed; raw capture is closed");
+    if(m.command==Command::reset){
+     wire::require(!m.first&&!m.epoch&&!m.count,"Malformed shared source reset");
+     backend->reset();started=false;
+    }else{
+     wire::require(m.command==Command::push&&lanes.size()==c.lanes.size()&&
+      m.count&&m.count<=c.maxInputSamples&&m.first<=UINT64_MAX-m.count&&(!started||(m.first==next&&m.epoch==epoch)),
+      "Shared source raw command interval differs");
+     wideband_gpu::Backend::InputView input;input.samples=m.count;
+     const auto* raw=reinterpret_cast<const std::complex<float>*>(data+rawOffset(c));
+     for(uint32_t ch=0;ch<c.channels;++ch)input.channels.push_back(raw+uint64_t(ch)*m.count);
+     backend->pushRaw(input,m.first,m.epoch);started=true;next=m.first+m.count;epoch=m.epoch;
+    }
+   }
+   send(3,m);
+  }
+  munmap(address,bytes);return 0;
+ }catch(const std::exception& e){
+  std::fprintf(stderr,"Shared source worker failed: %s\n",e.what());
+  cleanup(true);if(address!=MAP_FAILED)munmap(address,bytes);return 1;
+ }
+}

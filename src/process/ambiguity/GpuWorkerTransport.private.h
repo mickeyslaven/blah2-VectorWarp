@@ -8,6 +8,7 @@ struct Policy {
  const char* memoryName;
  const char* failureSuffix;
  bool retainReservation;
+ gpu_artifact_binding::WorkerRole artifactRole=gpu_artifact_binding::WorkerRole::standard;
 };
 inline constexpr Policy portable{"portable","blah2-gpu-frame","; using CPU",false};
 inline constexpr Policy resident{"resident","blah2-gpu-resident-frame","",true};
@@ -66,7 +67,8 @@ public:
  Child(const Child&)=delete;
  Child&operator=(const Child&)=delete;
  template<class Prepare>Child(Policy policy,uint64_t bytes,GpuProcessOptions options,Prepare prepare,
-     const std::string& device={},bool profileDrain=false)
+     const std::string& device={},bool profileDrain=false,
+     std::function<void(int,int)> attach={})
      :policy_(policy),profileDrain_(profileDrain),options_(std::move(options)),bytes_(bytes){
     const auto failure=[&](const char* message){
       return std::runtime_error(std::string(message)+policy_.failureSuffix);
@@ -129,6 +131,11 @@ public:
       if (mapping == MAP_FAILED) throw failure("Cannot map GPU shared memory");
       shared_ = static_cast<uint8_t*>(mapping);
       prepare(shared_,bytes_);
+      if(attach){
+        attach(childSocket,memory_);
+        close(childSocket);
+        return;
+      }
       childMemory = fcntl(memory_, F_DUPFD_CLOEXEC, 10);
       if (childMemory < 0 || posix_spawn_file_actions_init(&actions))
         throw failure("Cannot prepare GPU worker");
@@ -192,7 +199,7 @@ public:
         argv, childEnvironmentPointers.data());
       if (error) { process_ = -1;
       throw failure("GPU worker is unavailable"); }
-      gpu_artifact_binding::spawned(process_,executable);
+      gpu_artifact_binding::spawned(process_,executable,policy_.artifactRole);
       if(replay_gpu_qualification::enabled())replay_gpu_qualification::emit("worker-spawned",policy_.role,options_.qualificationLane,
         replay_gpu_qualification::current(),{},device,0,0,process_);
       close(childSocket);

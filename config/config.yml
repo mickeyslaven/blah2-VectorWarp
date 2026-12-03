@@ -1,16 +1,6 @@
 capture:
   fs: 2000000
   fc: 204640000
-  aircraft_clips: {enabled: false, pre_seconds: 2, post_seconds: 3,
-    minimum_slant_range_km: 0, maximum_slant_range_km: 1000,
-    minimum_elevation_deg: 0, maximum_elevation_deg: 90,
-    minimum_interval_seconds: 5,
-    unmatched_motion: {enabled: false, minimum_similarity: 0.95,
-      allow_kinematic_fallback: false, minimum_measured_fraction: 0.5,
-      minimum_delay_motion_km: 0.25, minimum_net_delay_motion_km: 0.05,
-      maximum_delay_fit_rms_km: 0.05, maximum_kinematic_error_mps: 20,
-      minimum_measured_cpis: 8, minimum_duration_seconds: 7,
-      minimum_absolute_doppler_hz: 30, minimum_interval_seconds: 300}}
   device:
     # Fresh installations deliberately have no receiver selected. The Settings
     # page replaces this marker with the chosen receiver profile before saving.
@@ -33,17 +23,6 @@ process:
     surveillance_workers: 0
     fft_threads: 0
     acceleration: auto
-  evidence:
-    # Phase 1/2 API-only, truth-blind synthetic collector. No C++ producer is wired.
-    causal_funnel:
-      enabled: false
-      epoch_id: "causal-funnel-v1"
-      path: "/var/lib/vectorwarp-api/causal-funnel"
-      max_candidates: 32
-      max_queue: 32
-      max_queue_mb: 16
-      max_file_mb: 16
-      max_files: 8
   multi_illuminator:
     enabled: false
     transmitter_site_grouping: automatic
@@ -60,7 +39,6 @@ process:
   clutter:
     enable: true
     # Keep cancellation aligned with the complete inclusive ambiguity map.
-    # Set false to use the legacy half-open delayMin..delayMax filter interval.
     followAmbiguity: true
     delayMin: -10
     delayMax: 400
@@ -72,15 +50,11 @@ process:
     minDelay: 5
     minDoppler: 15
     nCentroid: 6
-    # Canonical backend-independent power-motion processing: 2 CPI here,
-    # or 4/8 CPI via track_before_detect below. 1 preserves legacy behavior.
-    # Explicit beam-history gates and advanced coherent refinements require
-    # a qualified resident backend; ordinary temporal power does not.
     integration_cpis: 1
     integration_motion_bins: 0
     track_before_detect:
       enable: false
-      fractional_delay: false # Opt-in Doppler-derived nearest-cell power alignment.
+      fractional_delay: false
       max_cpis: 8
       motion_bins: 1
   tracker:
@@ -92,8 +66,12 @@ process:
       maxAcc: 10
       min_snr_db: 5
       acceleration_model: adaptive_gate
+      stationary_clutter:
+        enable: true
+        persistence_cpis: 12
+        max_doppler_hz: 0
       doppler_ridge_clutter:
-        enable: false
+        enable: true
         persistence_cpis: 12
         doppler_tolerance_hz: 3
         minimum_delay_separation_km: 0.25
@@ -124,7 +102,6 @@ network:
     bearing: 3004
     manifold: 3005
     illuminator: 3007
-    causal_funnel: 3008
     timestamp: 4000
     timing: 4001
     iqdata: 4002
@@ -162,15 +139,6 @@ location:
     name: "Set transmitter site"
 
 save:
-  complex_cutout:
-    state: false
-    path: ""
-    delay_km: 0
-    doppler_hz: 0
-    delay_radius_bins: 3
-    doppler_radius_bins: 3
-    max_frames: 32
-    max_mb: 64
   map: false
   detection: false
   path: "/var/lib/vectorwarp/recordings/"

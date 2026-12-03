@@ -19,6 +19,8 @@ const std::string Capture::VALID_TYPE[4] = {"RspDuo", "Usrp", "HackRF", "Kraken"
 // constructor
 Capture::Capture(std::string _type, uint32_t _fs, uint32_t _fc, std::string _path)
 {
+  static std::atomic<uint64_t> nextSession{0};
+  liveSessionId = nextSession.fetch_add(1, std::memory_order_relaxed) + 1;
   type = _type;
   fs = _fs;
   fc = _fc;
@@ -84,9 +86,29 @@ std::vector<double> Capture::input_gain_db() const
   if(replay){std::lock_guard<std::mutex> lock(statusMutex);
     return replayProgress.provenance.perChannelGainDb;}
   if (!sourceReady.load(std::memory_order_acquire)) return {};
-  const auto* kraken=dynamic_cast<const Kraken*>(device.get());
-  return kraken?kraken->actual_gain_db():std::vector<double>{};
+  return device ? device->recording_applied_gain_db() : std::vector<double>{};
 }
+
+std::shared_ptr<const blah2::LiveAcquisitionIdentity> Capture::live_acquisition_identity(
+    uint64_t expectedGeneration, uint64_t captureEpoch,
+    uint64_t firstSample, uint64_t endSample) const try
+{
+  if (replay || !sourceReady.load(std::memory_order_acquire) || !device ||
+      !liveSessionId || endSample <= firstSample || !fs ||
+      input_generation() != expectedGeneration) return {};
+  const auto before = live_sample_position();
+  if (!before.available || before.epoch != captureEpoch || before.nextSample < endSample)
+    return {};
+  const auto metadata = device->live_acquisition_metadata();
+  const auto after = live_sample_position();
+  if (input_generation() != expectedGeneration || !after.available ||
+      after.epoch != captureEpoch || after.nextSample < before.nextSample ||
+      (before.sampleRate && before.sampleRate != fs) ||
+      (after.sampleRate && after.sampleRate != fs)) return {};
+  return std::make_shared<const blah2::LiveAcquisitionIdentity>(blah2::LiveAcquisitionIdentity{
+    liveSessionId, expectedGeneration, captureEpoch, firstSample, endSample, fc, fs, metadata});
+}
+catch (...) { return {}; } // Optional evidence cannot stop ordinary radar.
 
 uint64_t Capture::input_generation() const
 {
@@ -481,7 +503,7 @@ blah2::ReceiverSource Capture::factory_source(const std::string& type,
     settings.recordingPath = path.c_str();
     settings.saveIq = &saveIq;
     // Adapter constructors copy these strings during the synchronous call.
-    std::string address, subdev, antenna[2], serial[2], rspduoSerial;
+    std::string address, subdev, timingSource = "internal", antenna[2], serial[2], rspduoSerial;
     if (type == VALID_TYPE[0])
     {
         if (config.has_child("serial")) config["serial"] >> rspduoSerial;
@@ -501,8 +523,10 @@ blah2::ReceiverSource Capture::factory_source(const std::string& type,
     {
         config["address"] >> address;
         config["subdev"] >> subdev;
+        if (config.has_child("timing_source")) config["timing_source"] >> timingSource;
         settings.address = address.c_str();
         settings.subdev = subdev.c_str();
+        settings.timingSource = timingSource.c_str();
         for (unsigned i = 0; i < 2; ++i) {
           config["antenna"][i] >> antenna[i];
           settings.antenna[i] = antenna[i].c_str();

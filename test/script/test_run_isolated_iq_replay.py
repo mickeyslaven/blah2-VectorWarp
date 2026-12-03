@@ -21,13 +21,13 @@ RUN = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUN)
 
 
-def artifact_events(binding, parent=987654, worker=987655, role="portable"):
+def artifact_events(binding, parent=987654, worker=987655, role="portable", worker_role="worker"):
     common = {"schema": 1, "nonce": binding["nonce"], "pid": worker, "parent": parent}
     factory = next(iter(RUN.ARTIFACTS.FACTORIES[role]))
     abi, mode = RUN.ARTIFACTS.FACTORIES[role][factory]
-    return [dict(common, event="worker-spawn", pid=parent, parent=1, workerPid=worker,
-                 executablePath=binding["artifacts"]["worker"]["path"]),
-            dict(common, event="worker-start", worker=binding["artifacts"]["worker"]),
+    return [dict(common, event="worker-spawn", pid=parent, parent=1, workerPid=worker, workerRole=worker_role,
+                 executablePath=binding["artifacts"][worker_role]["path"]),
+            dict(common, event="worker-start", workerRole=worker_role, worker=binding["artifacts"][worker_role]),
             dict(common, event="module-attempt", role=role),
             dict(common, event="module-loaded", role=role, module=binding["artifacts"][role],
                  abi=abi, factory=factory, workerMode=mode, deviceRequest="test-device",
@@ -518,7 +518,8 @@ class GpuArtifactBinding(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.binary = self.root / "blah2"
-        for name in ("blah2", "blah2-gpu-worker", *(item[0] for item in RUN.ARTIFACTS.MODULES.values())):
+        for name in ("blah2", *(item[0] for item in RUN.ARTIFACTS.WORKERS.values()),
+                     *(item[0] for item in RUN.ARTIFACTS.MODULES.values())):
             (self.root / name).write_bytes(name.encode())
         self.binding = RUN.ARTIFACTS.prepare(self.binary, True)
         self.events = artifact_events(self.binding)
@@ -539,7 +540,7 @@ class GpuArtifactBinding(unittest.TestCase):
         temporal[3].update(abi=2, factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         temporal[4].update(factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         result = self.validate(resident + temporal)
-        self.assertEqual([item["abi"] for item in result["loaded"]], [19, 2])
+        self.assertEqual([item["abi"] for item in result["loaded"]], [20, 2])
         self.assertEqual(result["loaded"][0]["module"], result["loaded"][1]["module"])
         for field, value in (("abi", 19), ("factory", "blah2_gpu_create_resident"),
                              ("workerMode", "--resident-v5"), ("factory", None)):
@@ -551,6 +552,22 @@ class GpuArtifactBinding(unittest.TestCase):
         broken[4]["workerMode"] = "--resident-v5"
         with self.assertRaisesRegex(ValueError, "backend factory or worker mode differs"):
             self.validate(broken)
+
+    def test_coherent_interface_uses_the_exact_portable_worker_and_module(self):
+        events = copy.deepcopy(self.events)
+        events[3].update(abi=3, factory="blah2_gpu_create_coherent", workerMode="--coherent-v1")
+        events[4].update(factory="blah2_gpu_create_coherent", workerMode="--coherent-v1")
+        self.assertTrue(self.validate(events)["passed"])
+        for field, value in (("abi", 4), ("workerMode", ""), ("factory", "blah2_gpu_create")):
+            broken = copy.deepcopy(events)
+            broken[3][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "unexpected module"):
+                self.validate(broken)
+
+    def test_default_worker_receipts_remain_compatible_without_role_field(self):
+        for event in self.events:
+            event.pop("workerRole", None)
+        self.assertTrue(self.validate()["passed"])
 
     def test_resident_binding_matches_native_module_abi(self):
         header = (Path(__file__).parents[2] / "src/process/ambiguity/GpuResidentBackend.h").read_text()
@@ -564,6 +581,13 @@ class GpuArtifactBinding(unittest.TestCase):
                 self.assertEqual(RUN.ARTIFACTS.FACTORIES["resident"][factory][0], expected)
                 if namespace == "resident":
                     self.assertEqual(RUN.ARTIFACTS.MODULES["resident"][1], expected)
+
+    def test_coherent_binding_matches_native_module_abi(self):
+        header = (Path(__file__).parents[2] / "src/process/integration/CoherentReduction.h").read_text()
+        match = re.search(r"backendAbi\s*=\s*(\d+)", header)
+        self.assertIsNotNone(match)
+        self.assertEqual(RUN.ARTIFACTS.FACTORIES["portable"]
+                         ["blah2_gpu_create_coherent"][0], int(match.group(1)))
 
     def test_stale_resident_and_temporal_module_abis_are_rejected(self):
         for factory, mode, abi in (("blah2_gpu_create_resident", "--resident-v5", 18),

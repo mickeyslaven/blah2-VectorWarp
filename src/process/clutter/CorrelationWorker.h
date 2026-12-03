@@ -87,6 +87,10 @@ struct FilterJob {
   fftw_plan forward;
   fftw_plan inverse;
   bool overlapSave = true;
+  // Multi-batch jobs own disjoint surveillance ranges. A null output retains
+  // the single-batch transform-only API used by numerical qualification.
+  uint32_t batches = 1;
+  Complex* surveillance = nullptr;
 };
 
 inline void validate_correlation_job(const CorrelationJob& job)
@@ -101,8 +105,13 @@ inline void validate_filter_job(const FilterJob& job)
 {
   if (!job.x || !job.weights || !job.samples || !job.taps ||
       job.taps > job.samples || job.taps > job.length || !job.lanes ||
-      job.base >= job.samples || !job.forward || !job.inverse)
+      job.base >= job.samples || !job.forward || !job.inverse || !job.batches)
     throw std::invalid_argument("Invalid clutter filter job");
+  const uint64_t batch = uint64_t(job.lanes) *
+    (job.overlapSave ? job.length - job.taps + 1 : job.samples);
+  if (job.batches > 1 && (!job.surveillance ||
+      uint64_t(job.batches - 1) > (job.samples - 1 - job.base) / batch))
+    throw std::invalid_argument("Invalid clutter filter batch range");
 }
 
 inline void filter_block(const FilterJob& job, Complex* input, Complex* output)
@@ -151,6 +160,19 @@ inline void subtract_filter_block(const FilterJob& job, const Complex* output,
   }
 }
 
+inline void filter_batches(FilterJob job, Complex* input, Complex* output)
+{
+  validate_filter_job(job);
+  const uint32_t batches = job.batches;
+  job.batches = 1;
+  const uint64_t batch = uint64_t(job.lanes) *
+    (job.overlapSave ? job.length - job.taps + 1 : job.samples);
+  for (uint32_t block = 0; block < batches; ++block, job.base += batch) {
+    filter_block(job, input, output);
+    if (job.surveillance) subtract_filter_block(job, output, job.surveillance);
+  }
+}
+
 // One reusable FFT workspace and thread.  The plan is created with one FFTW
 // thread, so the caller can execute it simultaneously on this aligned buffer.
 class CorrelationWorker {
@@ -193,7 +215,7 @@ class CorrelationWorker {
       std::exception_ptr error;
       try {
         if (isFilterJob)
-          filter_block(filterJob, filterInput_.get(), filterOutput_.get());
+          filter_batches(filterJob, filterInput_.get(), filterOutput_.get());
         else
           correlation_block(job.x, job.y, job.samples, job.taps, job.length,
                             job.begin, job.plan, buffer_.get());

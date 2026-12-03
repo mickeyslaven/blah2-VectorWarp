@@ -57,6 +57,8 @@ public:
   WienerHopf(const WienerHopf&) = delete;
   WienerHopf& operator=(const WienerHopf&) = delete;
   uint32_t filter_fft_length() const;
+  // Includes the caller; reports the actual bounded blocked-transform team.
+  uint32_t worker_slots() const;
   bool process(IqData* reference, IqData* surveillance, bool borrowOutput = false);
   bool process_float(const std::complex<float>* reference,
     const std::complex<float>* surveillance, uint32_t samples);

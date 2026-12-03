@@ -2,10 +2,29 @@
 // Synthetic contract fixture, never a CPU substitute for native GPU parity.
 #include "GpuResidentWire.h"
 #include "capture/Sha256.h"
+#include "process/integration/DirectPathCoherentReplay.h"
 #include "../../core/TrackBeforeDetect.private.h"
 #include <cmath>
 #include <limits>
 namespace blah2::resident_replay::test {
+// Explicit synthetic evidence identities, never inferred from a device label
+// or substituted with the resident execution-configuration hash.
+inline Hash radarPlanHash() { Hash value{}; value.fill(0x71); return value; }
+inline void retainLineage(integration::coherent_replay::Sidecar& sidecar, const resident::Config& c) {
+ using Lineage = integration::coherent_replay::RetainedLineage;
+ Lineage p; p.radarPlanHash = radarPlanHash(); p.frontendPlanHash.fill(0x72);
+ p.conditioningHash.fill(0x73); p.referenceGaugeHash.fill(0x74);
+ p.channelIds = c.surveillanceChannels; p.referenceChannelIds = c.reference.channels;
+ p.referenceGaugeChannelId = c.surveillanceChannels.at(0);
+ p.gainChannelIds = c.surveillanceChannels; p.actualGainDb = c.replay.actualGainDb;
+ p.reference = c.reference.mode == resident::ReferenceMode::capturedDedicated ?
+   Lineage::Reference::dedicated : Lineage::Reference::arraySynthesized;
+ p.representation = Lineage::Representation::complexFloat32;
+ p.occupiedBandwidthHz = sidecar.sampleRateHz; p.canonicalSampleRateHz = sidecar.sampleRateHz;
+ p.canonicalFirstSample = sidecar.firstSample; p.canonicalEndSample = sidecar.endSample;
+ p.synchronizedChannels = p.phaseCalibrated = true; p.spatialCalibrationEpoch = 5;
+ sidecar.retainedLineage = std::move(p);
+}
 inline void enable(resident::Config& c){c.replay.maxBytes=byteLimit;c.replay.maxFrames=3;
  c.replay.frequencyHz=539000000;c.replay.configuredPfa=c.detector.pfa*std::max(1u,c.fusion.beams);
  c.replay.sourceHash.fill(0x33);c.replay.rfHash.fill(0x44);c.replay.actualGainDb.assign(c.geometry.channels,29.7);

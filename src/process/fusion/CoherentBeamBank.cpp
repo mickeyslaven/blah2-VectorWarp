@@ -69,6 +69,30 @@ CoherentBeamBank::CoherentBeamBank(const Config& config)
   }
 }
 
+std::complex<double> CoherentBeamBank::idealRelativeResponse(size_t channel,
+  double targetX,double targetY,double directX,double directY) const {
+  const auto& position=positionsM_[channel];
+  const double phase=waveNumber_*(position[0]*(targetX-directX)+position[1]*(targetY-directY));
+  return std::polar(1.0,-phase);
+}
+
+CoherentBeamBank::CalibrationRecipe CoherentBeamBank::calibrationRecipe() const {
+  CalibrationRecipe recipe;
+  recipe.beams=uint32_t(weights_.size());recipe.channels=uint32_t(positionsM_.size());
+  recipe.nullFraction=1.0-std::pow(10.0,-directPathNullDb_/20.0);
+  recipe.direct=measuredDirectResponse_;
+  if(!measuredResponses_.empty()){recipe.target=measuredResponses_;return recipe;}
+  recipe.target.reserve(size_t(recipe.beams)*recipe.channels);
+  const double directX=std::cos(directPathAzimuthRad_),directY=std::sin(directPathAzimuthRad_);
+  for(uint32_t beam=0;beam<recipe.beams;++beam) {
+    const double angle=TWO_PI*double(beam)/double(recipe.beams);
+    const double x=std::cos(angle),y=std::sin(angle);
+    for(uint32_t channel=0;channel<recipe.channels;++channel)
+      recipe.target.push_back(idealRelativeResponse(channel,x,y,directX,directY));
+  }
+  return recipe;
+}
+
 void CoherentBeamBank::calibrate(
   const std::vector<std::complex<double>>& directPathWeights,
   const double* channelScale)
@@ -97,11 +121,8 @@ void CoherentBeamBank::calibrate(
     {
       for (std::size_t channel = 0; channel < positionsM_.size(); ++channel)
       {
-        const auto& position = positionsM_[channel];
-        const double relativePhase = waveNumber_ *
-          (position[0] * (targetX - directX) +
-           position[1] * (targetY - directY));
-        steering[channel] = directPathWeights[channel] * std::polar(1.0, -relativePhase);
+        steering[channel] = directPathWeights[channel] * idealRelativeResponse(
+          channel,targetX,targetY,directX,directY);
       }
     }
     else
@@ -137,6 +158,17 @@ void CoherentBeamBank::calibrate(
   }
 }
 
+std::optional<std::complex<double>> CoherentBeamBank::selectedReferenceGauge(
+  const std::vector<std::complex<double>>& directPathWeights, uint32_t anchorIndex)
+{
+  if (anchorIndex >= directPathWeights.size()) return std::nullopt;
+  const auto anchor = directPathWeights[anchorIndex];
+  const double magnitude = std::abs(anchor);
+  if (!std::isfinite(anchor.real()) || !std::isfinite(anchor.imag()) ||
+      !std::isfinite(magnitude) || magnitude <= 1e-12) return std::nullopt;
+  return anchor / magnitude;
+}
+
 std::unique_ptr<Map<std::complex<double>>> CoherentBeamBank::process(
   const std::vector<Map<std::complex<double>> *>& maps) const
 {
@@ -151,7 +183,25 @@ std::unique_ptr<Map<std::complex<double>>> CoherentBeamBank::process(
 
 void CoherentBeamBank::process_into(
   const std::vector<Map<std::complex<double>> *>& maps,
+  Map<std::complex<double>>& fused, std::vector<uint32_t>* selectedBeams,
+  Map<std::complex<double>>* selectedComplex) const
+{
+  processSelected(maps, fused, selectedBeams, false, selectedComplex);
+}
+
+void CoherentBeamBank::process_coherent_into(
+  const std::vector<Map<std::complex<double>> *>& maps,
   Map<std::complex<double>>& fused, std::vector<uint32_t>* selectedBeams) const
+{
+  if (!selectedBeams)
+    throw std::invalid_argument("Complex projection requires selected beam identity");
+  processSelected(maps, fused, selectedBeams, true);
+}
+
+void CoherentBeamBank::processSelected(
+  const std::vector<Map<std::complex<double>> *>& maps,
+  Map<std::complex<double>>& fused, std::vector<uint32_t>* selectedBeams,
+  bool preservePhase, Map<std::complex<double>>* selectedComplex) const
 {
   if (maps.empty() || maps.front() == nullptr || maps.size() != weights_.front().size())
     throw std::invalid_argument("Coherent fusion map count does not match antenna geometry");
@@ -159,11 +209,17 @@ void CoherentBeamBank::process_into(
   const uint32_t columns = maps.front()->get_nCols();
   if (fused.get_nRows() != rows || fused.get_nCols() != columns)
     throw std::invalid_argument("Fused ambiguity-map dimensions do not match");
+  if (selectedComplex && (!selectedBeams || selectedComplex == &fused ||
+      selectedComplex->get_nRows() != rows || selectedComplex->get_nCols() != columns))
+    throw std::invalid_argument("Selected complex projection requires separate matching storage and beam identity");
   for (auto *map : maps)
-    if (!map || map->get_nRows() != rows || map->get_nCols() != columns)
+    if (!map || map->get_nRows() != rows || map->get_nCols() != columns ||
+        ((preservePhase || selectedComplex) && (map->delay != maps.front()->delay ||
+          map->doppler != maps.front()->doppler)))
       throw std::invalid_argument("Ambiguity-map dimensions do not match");
   fused.delay = maps.front()->delay;
   fused.doppler = maps.front()->doppler;
+  if (selectedComplex) { selectedComplex->delay = fused.delay; selectedComplex->doppler = fused.doppler; }
   if (selectedBeams) selectedBeams->assign(uint64_t(rows) * columns, 0);
 
   for (uint32_t row = 0; row < rows; ++row)
@@ -171,6 +227,7 @@ void CoherentBeamBank::process_into(
     {
       double bestPower = -1;
       uint32_t bestBeam = 0;
+      std::complex<double> bestValue{};
       for (uint32_t beam = 0; beam < weights_.size(); ++beam)
       {
         const auto& weights = weights_[beam];
@@ -178,11 +235,16 @@ void CoherentBeamBank::process_into(
         for (std::size_t channel = 0; channel < maps.size(); ++channel)
           beamValue += weights[channel] * maps[channel]->data[row][column];
         const double power = std::norm(beamValue);
-        if (power > bestPower) { bestPower = power; bestBeam = beam + 1; }
+        if (!std::isfinite(power))
+          throw std::runtime_error("Coherent fusion produced non-finite beam power");
+        if (power > bestPower)
+        { bestPower = power; bestValue = beamValue; bestBeam = beam + 1; }
       }
-      // Match the existing noncoherent fusion contract: downstream stages
-      // consume a real, nonnegative amplitude rather than a complex sample.
-      fused.data[row][column] = {std::sqrt(bestPower), 0};
+      // The accepted detector projection remains real nonnegative amplitude.
+      // Only the explicit offline projection retains the selected phasor.
+      fused.data[row][column] = preservePhase ? bestValue :
+        std::complex<double>{std::sqrt(bestPower), 0};
+      if (selectedComplex) selectedComplex->data[row][column] = bestValue;
       if (selectedBeams) (*selectedBeams)[uint64_t(row) * columns + column] = bestBeam;
     }
 }
@@ -208,10 +270,20 @@ std::vector<double> CoherentBeamBank::powerBankAt(
 std::vector<double> CoherentBeamBank::powerBank(
   const std::vector<std::complex<double>>& channels) const
 {
+  const auto complex = complexBank(channels);
+  std::vector<double> powers;
+  powers.reserve(complex.size());
+  for (const auto value : complex) powers.push_back(std::norm(value));
+  return powers;
+}
+
+std::vector<std::complex<double>> CoherentBeamBank::complexBank(
+  const std::vector<std::complex<double>>& channels) const
+{
   if (channels.size() != weights_.front().size())
     throw std::invalid_argument("Coherent fusion channel vector does not match antenna geometry");
-  std::vector<double> powers;
-  powers.reserve(weights_.size());
+  std::vector<std::complex<double>> values;
+  values.reserve(weights_.size());
   for (const auto& weights : weights_)
   {
     std::complex<double> beamValue{0, 0};
@@ -220,7 +292,7 @@ std::vector<double> CoherentBeamBank::powerBank(
     const double power = std::norm(beamValue);
     if (!std::isfinite(power))
       throw std::runtime_error("Coherent fusion produced non-finite beam power");
-    powers.push_back(power);
+    values.push_back(beamValue);
   }
-  return powers;
+  return values;
 }

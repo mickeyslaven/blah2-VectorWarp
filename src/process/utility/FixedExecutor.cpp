@@ -23,10 +23,15 @@ struct FixedExecutor::State
     std::size_t remaining = 0;
     std::exception_ptr error;
   };
+  struct Item
+  {
+    std::function<void()> work;
+    Batch* batch = nullptr;
+  };
 
   std::mutex mutex;
   std::condition_variable ready;
-  std::deque<std::function<void()>> queue;
+  std::deque<Item> queue;
   std::vector<std::thread> workers;
   std::size_t idle = 0;
   static thread_local State* current;
@@ -41,19 +46,27 @@ struct FixedExecutor::State
       workers.emplace_back([this] {
         while (true)
         {
-          std::function<void()> work;
+          Item item;
           {
             std::unique_lock lock(mutex);
             ready.wait(lock, [this] { return stopping || !queue.empty(); });
             if (stopping && queue.empty()) return;
-            work = std::move(queue.front());
+            item = std::move(queue.front());
             queue.pop_front();
             --idle;
           }
           current = this;
-          work();
+          item.work();
           current = nullptr;
           { std::lock_guard lock(mutex); ++idle; }
+          // A synchronous batch owns these retirement tokens, not merely the
+          // task bodies. Restore this worker's admission capacity before
+          // waking its caller; the next phase can then borrow the same width.
+          // No unrelated queued or running work belongs to this barrier.
+          if (item.batch) {
+            std::lock_guard lock(item.batch->mutex);
+            if (--item.batch->remaining == 0) item.batch->ready.notify_one();
+          }
           ready.notify_all();
         }
       });
@@ -80,8 +93,9 @@ std::size_t FixedExecutor::size() const { return state_->workers.size(); }
 
 void FixedExecutor::borrow(std::size_t count,
   const std::function<void(std::size_t)>& work,
-  const std::function<void()>& check)
+  const std::function<void()>& check, std::size_t* admittedWorkers)
 {
+  if (admittedWorkers) *admittedWorkers = 0;
   if (!work || !check) throw std::invalid_argument("Fixed executor work is empty");
   if (State::current == state_.get())
     throw std::logic_error("Cannot borrow an executor from its own worker");
@@ -101,7 +115,7 @@ void FixedExecutor::borrow(std::size_t count,
   std::size_t enqueued = 0;
   try {
   for (; enqueued < batch.remaining; ++enqueued)
-    state_->queue.emplace_back([&] {
+    state_->queue.push_back({[&] {
       try {
         while (!cancelled.load(std::memory_order_relaxed)) {
           check();
@@ -114,14 +128,13 @@ void FixedExecutor::borrow(std::size_t count,
         std::lock_guard lock(batch.mutex);
         if (!batch.error) batch.error = std::current_exception();
       }
-      std::lock_guard lock(batch.mutex);
-      if (--batch.remaining == 0) batch.ready.notify_one();
-    });
+    }, &batch});
   } catch (...) {
     // Admission still owns the queue lock: no worker can retain stack refs.
     while (enqueued) { state_->queue.pop_back(); --enqueued; }
     throw;
   }
+  if (admittedWorkers) *admittedWorkers = batch.remaining;
   admission.unlock(); state_->ready.notify_all();
   std::unique_lock completion(batch.mutex);
   batch.ready.wait(completion, [&] { return batch.remaining == 0; });
@@ -137,7 +150,7 @@ std::future<void> FixedExecutor::submit(std::function<void()> work)
   {
     std::lock_guard lock(state_->mutex);
     if (state_->stopping) throw std::runtime_error("Fixed executor is stopping");
-    state_->queue.emplace_back([task] { (*task)(); });
+    state_->queue.push_back({[task] { (*task)(); }, nullptr});
   }
   state_->ready.notify_one();
   return result;
@@ -158,18 +171,24 @@ void FixedExecutor::parallel_for(std::size_t count,
   {
     std::lock_guard lock(state_->mutex);
     if (state_->stopping) throw std::runtime_error("Fixed executor is stopping");
-    for (std::size_t index = 0; index < count; ++index)
-      state_->queue.emplace_back([&batch, &work, index] {
+    std::size_t enqueued = 0;
+    try {
+    for (; enqueued < count; ++enqueued) {
+      const auto index = enqueued;
+      state_->queue.push_back({[&batch, &work, index] {
         try { work(index); }
         catch (...) {
           std::lock_guard lock(batch.mutex);
           if (!batch.error) batch.error = std::current_exception();
         }
-        {
-          std::lock_guard lock(batch.mutex);
-          if (--batch.remaining == 0) batch.ready.notify_one();
-        }
-      });
+      }, &batch});
+    }
+    } catch (...) {
+      // No worker can see these items until the queue lock is released.
+      // Failed allocation must not leave dangling stack-owned Batch tokens.
+      while (enqueued) { state_->queue.pop_back(); --enqueued; }
+      throw;
+    }
   }
   state_->ready.notify_all();
   std::unique_lock lock(batch.mutex);

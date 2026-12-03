@@ -39,6 +39,9 @@ private:
   /// @details See docs.
   std::string subdev;
 
+  /// @brief Clock and time reference source ("internal" or "gpsdo").
+  std::string timingSource = "internal";
+
   /// @brief Antenna string for each channel.
   std::vector<std::string> antenna;
 
@@ -72,7 +75,8 @@ public:
   /// @return The object.
   Usrp(std::string type, uint32_t fc, uint32_t fs, std::string path, 
     bool *saveIq, std::string address, std::string subdev, 
-    std::vector<std::string> antenna, std::vector<double> gain);
+    std::vector<std::string> antenna, std::vector<double> gain,
+    std::string timingSource = "internal");
 
   /// @brief Implement capture function on USRP.
   /// @param buffer1 Pointer to reference buffer.

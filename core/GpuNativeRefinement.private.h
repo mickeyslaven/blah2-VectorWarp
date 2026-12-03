@@ -1,12 +1,30 @@
-// Private GPU-native refinement proof. Included inside VulkanBackend's namespace,
-// after Buffer/NativePlan/Kernel/barrier. No FFTW or host DSP implementation.
-// The production FP32 correlation and residual correction remain unchanged.
+// Private GPU-native refinement (unified FP32 + float-float, zero shaderFloat64).
+// Included inside VulkanBackend's namespace, after FloatFloatShader/Buffer/NativePlan/Kernel/barrier.
 namespace gpu_native {
-constexpr uint32_t fft = 1024, tileBlocks = 64, statusWords = 16;
+constexpr uint32_t fft = 1024, maxBins = 2048, tileBlocks = 64, statusWords = 16;
+inline constexpr uint32_t selectFft(uint32_t bins) { return bins <= 512u ? 1024u : (bins <= 1024u ? 2048u : 4096u); }
+inline constexpr uint32_t selectSolveMax(uint32_t bins) { return bins <= 1024u ? 1024u : 2048u; }
+inline std::string withGeometry(const std::string& body, uint32_t fftLen, uint32_t solveMax) {
+  const uint32_t r1 = (fftLen == 1024u) ? 32u : 64u;
+  const uint32_t r2 = (fftLen == 4096u) ? 64u : 32u;
+  const uint32_t logR1 = (r1 == 32u) ? 5u : 6u;
+  const uint32_t logR2 = (r2 == 32u) ? 5u : 6u;
+  const std::string prefix = "#version 450\n"
+    "const uint CLUTTER_FFT = " + std::to_string(fftLen) + "u;\n"
+    "const float CLUTTER_FFT_F = " + std::to_string(fftLen) + ".0;\n"
+    "const uint AUTO_R1 = " + std::to_string(r1) + "u;\n"
+    "const uint AUTO_R2 = " + std::to_string(r2) + "u;\n"
+    "const uint AUTO_LOG_R1 = " + std::to_string(logR1) + "u;\n"
+    "const uint AUTO_LOG_R2 = " + std::to_string(logR2) + "u;\n"
+    "#define SOLVE_MAX " + std::to_string(solveMax) + "\n";
+  const std::string marker = "#version 450\n";
+  auto pos = body.find(marker);
+  if (pos != 0) throw std::logic_error("Unexpected native refinement shader header");
+  return prefix + body.substr(marker.size());
+}
 enum Status : uint32_t { error, phase, row, channel, referenceBlocks,
   baselineBlocks, residualSamples, mergeSamples, solves, weightFfts,
   inputSamples, activeChannels, factorizations };
-// Compiling an accidental call to the former host paths must fail.
 struct ForbiddenHostMath {
   static void factorReference() = delete;
   static void solveWeights() = delete;
@@ -14,15 +32,13 @@ struct ForbiddenHostMath {
   static void residual() = delete;
   static void merge() = delete;
 };
-const std::string common = R"glsl(#version 450
-#extension GL_ARB_gpu_shader_fp64 : require
+const std::string common = std::string(R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) coherent buffer Status { uint status[]; };
 layout(push_constant) uniform Parameters { uint count; uint a; uint b; uint c; int d; } p;
-uint index1() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128; }
-dvec2 mul(dvec2 a, dvec2 b) { return dvec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x); }
-dvec2 conjugate(dvec2 a) { return dvec2(a.x,-a.y); }
-bool finite64(dvec2 a) { return !any(isnan(a)) && !any(isinf(a)); }
+)glsl") + float_float::glsl + R"glsl(
+uint index1() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u; }
+vec2 mul32(vec2 a, vec2 b) { return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x); }
 bool finite32(vec2 a) { return !any(isnan(a)) && !any(isinf(a)); }
 void reject(uint code,uint phase,uint row,uint channel) {
   if(atomicCompSwap(status[0],0u,code)==0u) {
@@ -30,276 +46,448 @@ void reject(uint code,uint phase,uint row,uint channel) {
   }
 }
 )glsl";
-const std::string referencePack = common + R"glsl(
+
+// Overlap-save 2-pass 4-step float-float FFT + float-float spectral accumulator
+// Computes exact circular autocorrelation r[k] = sum_n conj(x[n]) * x[(n+k)%N]
+// for 0 <= k < B with ~1e-14 relative error and zero shaderFloat64 / FP64 VkFFT.
+const std::string autoPack = common + R"glsl(
 layout(binding=1) readonly buffer Input { vec2 inputData[]; };
-layout(binding=2) writeonly buffer Work { dvec2 work[]; };
-layout(binding=3) writeonly buffer Suffix { vec2 suffix[]; };
-// a=N, b=B, c=hop, d=first block; count=64*1024.
+layout(binding=2) writeonly buffer Work { vec4 work[]; };
+// a=N, b=autoHop (fft/2), c=valid pairs (<=32), d=first pair block index.
 void main() {
   uint i=index1(); if(i>=p.count) return;
-  uint block=uint(p.d)+i/1024u, j=i%1024u;
+  uint pair=i/(2u*CLUTTER_FFT), isB=(i/CLUTTER_FFT)&1u, k=i%CLUTTER_FFT;
+  if(pair>=p.c) { work[i]=vec4(0.0); return; }
+  uint base=(uint(p.d)+pair)*p.b;
+  vec2 value;
+  if(isB==0u) value=(k<p.b && base+k<p.a)?inputData[base+k]:vec2(0.0);
+  else value=inputData[(base+k)%p.a];
+  work[i]=vec4(value.x,0.0,value.y,0.0);
+}
+)glsl";
+const std::string autoTwiddleInit = common + R"glsl(
+layout(binding=1) writeonly buffer Twiddle { vec4 twiddle[]; };
+void main() {
+  uint m=index1(); if(m>=p.count) return;
+  twiddle[m]=ff_cos_sin(ff_mul_f32(FF_TAU,float(m)/CLUTTER_FFT_F));
+}
+)glsl";
+const std::string autoFftPass1 = common + R"glsl(
+layout(binding=1) readonly buffer Src { vec4 src[]; };
+layout(binding=2) writeonly buffer Dst { vec4 dst[]; };
+layout(binding=3) readonly buffer Twiddle { vec4 twiddle[]; };
+shared vec4 s[128];
+// count=batches*CLUTTER_FFT, a=batches, d=-1 (forward) or +1 (inverse).
+void main() {
+  uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+  uint lid=gl_LocalInvocationID.x;
+  const uint subsPerWg=128u/AUTO_R1;
+  uint subInWg=lid/AUTO_R1, i=lid%AUTO_R1, base=subInWg*AUTO_R1;
+  uint globalSub=wg*subsPerWg+subInWg;
+  uint b=globalSub/AUTO_R2, n2=globalSub%AUTO_R2;
+  bool inBounds=(b<p.a);
+  uint r=bitfieldReverse(i)>>(32u-AUTO_LOG_R1);
+  s[base+r]=inBounds?src[b*CLUTTER_FFT+i*AUTO_R2+n2]:vec4(0.0);
+  memoryBarrierShared(); barrier();
+  for(uint stage=0u; stage<AUTO_LOG_R1; ++stage) {
+    uint halfLen=1u<<stage, span=halfLen<<1u;
+    if((i&halfLen)==0u) {
+      uint j=i&(halfLen-1u);
+      vec4 u=s[base+i], v=s[base+i+halfLen];
+      vec4 t=v;
+      if(j!=0u) {
+        vec4 tw=twiddle[j*(CLUTTER_FFT/span)];
+        if(p.d<0) tw=cff_conj(tw);
+        t=cff_mul(v,tw);
+      }
+      s[base+i]=cff_add(u,t);
+      s[base+i+halfLen]=cff_sub(u,t);
+    }
+    memoryBarrierShared(); barrier();
+  }
+  if(inBounds) {
+    vec4 val=s[base+i];
+    if(i!=0u && n2!=0u) {
+      vec4 tw=twiddle[i*n2];
+      if(p.d<0) tw=cff_conj(tw);
+      val=cff_mul(val,tw);
+    }
+    dst[b*CLUTTER_FFT+i*AUTO_R2+n2]=val;
+  }
+}
+)glsl";
+const std::string autoFftPass2 = common + R"glsl(
+layout(binding=1) readonly buffer Src { vec4 src[]; };
+layout(binding=2) writeonly buffer Dst { vec4 dst[]; };
+layout(binding=3) readonly buffer Twiddle { vec4 twiddle[]; };
+shared vec4 s[128];
+// count=batches*CLUTTER_FFT, a=batches, d=-1 (forward) or +1 (inverse).
+void main() {
+  uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+  uint lid=gl_LocalInvocationID.x;
+  const uint subsPerWg=128u/AUTO_R2;
+  uint subInWg=lid/AUTO_R2, i=lid%AUTO_R2, base=subInWg*AUTO_R2;
+  uint globalSub=wg*subsPerWg+subInWg;
+  uint b=globalSub/AUTO_R1, k1=globalSub%AUTO_R1;
+  bool inBounds=(b<p.a);
+  uint r=bitfieldReverse(i)>>(32u-AUTO_LOG_R2);
+  s[base+r]=inBounds?src[b*CLUTTER_FFT+k1*AUTO_R2+i]:vec4(0.0);
+  memoryBarrierShared(); barrier();
+  for(uint stage=0u; stage<AUTO_LOG_R2; ++stage) {
+    uint halfLen=1u<<stage, span=halfLen<<1u;
+    if((i&halfLen)==0u) {
+      uint j=i&(halfLen-1u);
+      vec4 u=s[base+i], v=s[base+i+halfLen];
+      vec4 t=v;
+      if(j!=0u) {
+        vec4 tw=twiddle[j*(CLUTTER_FFT/span)];
+        if(p.d<0) tw=cff_conj(tw);
+        t=cff_mul(v,tw);
+      }
+      s[base+i]=cff_add(u,t);
+      s[base+i+halfLen]=cff_sub(u,t);
+    }
+    memoryBarrierShared(); barrier();
+  }
+  if(inBounds) dst[b*CLUTTER_FFT+k1+AUTO_R1*i]=s[base+i];
+}
+)glsl";
+const std::string autoAccum = common + R"glsl(
+layout(binding=1) readonly buffer Work { vec4 work[]; };
+layout(binding=2) buffer AutoSpec { vec4 spec[]; };
+// a=valid pairs, count=CLUTTER_FFT.
+void main() {
+  uint k=index1(); if(k>=p.count) return;
+  vec4 acc=spec[k];
+  for(uint j=0u;j<p.a;++j) {
+    vec4 fa=work[2u*j*CLUTTER_FFT+k], fb=work[(2u*j+1u)*CLUTTER_FFT+k];
+    acc=cff_add(acc,cff_mul(cff_conj(fa),fb));
+  }
+  spec[k]=acc;
+}
+)glsl";
+const std::string autoCollect = common + R"glsl(
+layout(binding=1) readonly buffer Work { vec4 work[]; };
+layout(binding=2) writeonly buffer AutoCorr { vec4 autoCorr[]; };
+void main() {
+  uint k=index1(); if(k>=p.count) return;
+  float invL=1.0/CLUTTER_FFT_F;
+  vec4 v=work[k];
+  vec2 re=v.xy*invL;
+  vec2 im=(k==0u)?vec2(0.0):(v.zw*invL);
+  autoCorr[k]=vec4(re,im);
+}
+)glsl";
+
+const std::string referencePack = common + R"glsl(
+layout(binding=1) readonly buffer Input { vec2 inputData[]; };
+layout(binding=2) writeonly buffer Work { vec2 work[]; };
+layout(binding=3) writeonly buffer Suffix { vec2 suffix[]; };
+// a=N, b=B, c=hop, d=first block; count=64*CLUTTER_FFT.
+void main() {
+  uint i=index1(); if(i>=p.count) return;
+  uint block=uint(p.d)+i/CLUTTER_FFT, j=i%CLUTTER_FFT;
   int source=int(block*p.c+j)-int(p.b-1u);
   vec2 value=(source<0 || uint(source)>=p.a)?vec2(0):inputData[source];
   if(!finite32(value)) reject(1u,1u,uint(max(source,0)),0u);
-  work[i]=dvec2(value);
+  work[i]=value;
   if(j==0u && block*p.c<p.a) atomicAdd(status[4],1u);
   if(p.d==0 && i<p.b-1u) suffix[i]=inputData[p.a-(p.b-1u)+i];
 }
 )glsl";
+
 const std::string factor = common + R"glsl(
-layout(binding=1) readonly buffer Correlations { vec2 corr[]; };
-layout(binding=2) coherent buffer Lower { dvec2 lower[]; };
+layout(binding=1) readonly buffer Correlations { vec4 corr[]; };
+layout(binding=2) coherent buffer Lower { vec4 lower[]; };
 shared uint failed;
-shared double diagonal, smallest, largest;
-// a=N,b=B. Exactly one workgroup; every dependency is workgroup-contained.
+shared vec2 diagonal, smallest, largest;
+// a=N,b=B. Exactly one workgroup; corr[] is unscaled r[k] in cff.
 void main() {
   uint lane=gl_LocalInvocationID.x, B=p.b;
-  if(lane==0u) { failed=atomicAdd(status[0],0u); smallest=1.7976931348623157e308LF; largest=0.0LF; }
+  if(lane==0u) { failed=atomicAdd(status[0],0u); smallest=vec2(3.4e38,0.0); largest=vec2(0.0); }
   barrier(); if(failed!=0u) return;
-  double scale=max(length(dvec2(corr[0])/double(p.a)),1e-30LF);
+  vec2 scale=ff_max(ff_sqrt(cff_norm2(corr[0])),vec2(1e-30,0.0));
   for(uint column=0u;column<B;++column) {
     if(lane==0u) {
-      dvec2 sum=dvec2(corr[0])/double(p.a);
+      vec4 sum=corr[0];
       for(uint k=0u;k<column;++k) {
-        dvec2 value=lower[column*B+k]; sum-=mul(value,conjugate(value));
+        vec4 value=lower[column*B+k];
+        sum=cff_sub(sum,cff_mul(value,cff_conj(value)));
       }
-      if(!finite64(sum) || sum.x<=scale*1e-12LF || abs(sum.y)>scale*1e-5LF) {
+      if(!cff_finite(sum) || ff_le(sum.xy,ff_mul_f32(scale,1e-12)) || ff_gt(ff_abs(sum.zw),ff_mul_f32(scale,1e-5))) {
         reject(2u,2u,column,0u); failed=1u;
       } else {
-        diagonal=sqrt(sum.x); smallest=min(smallest,diagonal); largest=max(largest,diagonal);
-        lower[column*B+column]=dvec2(diagonal,0.0LF);
+        diagonal=ff_sqrt(sum.xy); smallest=ff_min(smallest,diagonal); largest=ff_max(largest,diagonal);
+        lower[column*B+column]=vec4(diagonal,0.0,0.0);
       }
     }
     memoryBarrierBuffer(); barrier(); if(failed!=0u) return;
     for(uint row=column+1u+lane;row<B;row+=128u) {
-      dvec2 sum=dvec2(corr[row-column])/double(p.a);
-      for(uint k=0u;k<column;++k) sum-=mul(lower[row*B+k],conjugate(lower[column*B+k]));
-      lower[row*B+column]=sum/diagonal;
+      vec4 sum=corr[row-column];
+      for(uint k=0u;k<column;++k) sum=cff_sub(sum,cff_mul(lower[row*B+k],cff_conj(lower[column*B+k])));
+      lower[row*B+column]=cff_div_real(sum,diagonal);
     }
     memoryBarrierBuffer(); barrier();
   }
   if(lane==0u) {
-    if(smallest<largest*1e-4LF) reject(3u,2u,0u,0u);
+    if(ff_lt(smallest,ff_mul_f32(largest,1e-4))) reject(3u,2u,0u,0u);
     else atomicAdd(status[12],1u);
   }
 }
 )glsl";
+
 const std::string solve = common + R"glsl(
 layout(binding=1) readonly buffer Correlations { vec2 corr[]; };
-layout(binding=2) readonly buffer Lower { dvec2 lower[]; };
-layout(binding=3) coherent buffer Solution { dvec2 solution[]; };
+layout(binding=2) readonly buffer Lower { vec4 lower[]; };
+layout(binding=3) coherent buffer Solution { vec4 solution[]; };
+layout(binding=4) readonly buffer AutoCorr { vec4 autoCorr[]; };
 shared uint failed;
-// Per-channel dependencies never leave this one workgroup. B is at most1024.
-shared dvec2 localSolution[1024];
-shared double residualPower[128], rhsPower[128];
+shared vec4 localSolution[SOLVE_MAX];
+shared vec2 residualPower[128], rhsPower[128];
 // a=N,b=B,c=phase (3 initial,4 correction). One workgroup per channel.
 void main() {
   uint lane=gl_LocalInvocationID.x,ch=gl_WorkGroupID.x,B=p.b,base=ch*B;
   if(lane==0u) failed=atomicAdd(status[0],0u);
   barrier(); if(failed!=0u || ch>=status[11]) return;
-  for(uint row=lane;row<B;row+=128u) localSolution[row]=dvec2(corr[B+base+row])/double(p.a);
+  vec2 invN=ff_div(vec2(1.0,0.0),ff_from_u32(p.a));
+  for(uint row=lane;row<B;row+=128u) localSolution[row]=cff_mul_real(cff_from_vec2(corr[B+base+row]),invN);
   barrier();
-  // In-place forward substitution, each row's terms subtracted in ascending k.
   for(uint k=0u;k<B;++k) {
-    if(lane==0u) localSolution[k]/=lower[k*B+k].x;
+    if(lane==0u) localSolution[k]=cff_div_real(localSolution[k],lower[k*B+k].xy);
     barrier();
-    for(uint row=k+1u+lane;row<B;row+=128u) localSolution[row]-=mul(lower[row*B+k],localSolution[k]);
+    for(uint row=k+1u+lane;row<B;row+=128u) localSolution[row]=cff_sub(localSolution[row],cff_mul(lower[row*B+k],localSolution[k]));
     barrier();
   }
-  // Backward solve has an independent per-row sum in ascending k, as the CPU
-  // oracle; only lane zero publishes each dependent solved value.
   for(int row=int(B)-1;row>=0;--row) {
     if(lane==0u) {
-      dvec2 sum=localSolution[uint(row)];
-      for(uint k=uint(row)+1u;k<B;++k) sum-=mul(conjugate(lower[k*B+uint(row)]),localSolution[k]);
-      localSolution[uint(row)]=sum/lower[uint(row)*B+uint(row)].x;
+      vec4 sum=localSolution[uint(row)];
+      for(uint k=uint(row)+1u;k<B;++k) sum=cff_sub(sum,cff_mul(cff_conj(lower[k*B+uint(row)]),localSolution[k]));
+      localSolution[uint(row)]=cff_div_real(sum,lower[uint(row)*B+uint(row)].xy);
     }
     barrier();
   }
-  double residual=0.0LF, rhs=0.0LF;
+  vec2 residual=vec2(0.0), rhs=vec2(0.0);
   for(uint row=lane;row<B;row+=128u) {
-    if(!finite64(localSolution[row])) reject(4u,p.c,row,ch);
-    dvec2 value=dvec2(0.0LF);
+    if(!cff_finite(localSolution[row])) reject(4u,p.c,row,ch);
+    vec4 value=vec4(0.0);
     for(uint col=0u;col<B;++col) {
-      dvec2 matrix=row>=col?dvec2(corr[row-col]):conjugate(dvec2(corr[col-row]));
-      value+=mul(matrix/double(p.a),localSolution[col]);
+      vec4 matrix=row>=col?autoCorr[row-col]:cff_conj(autoCorr[col-row]);
+      value=cff_add(value,cff_mul(matrix,localSolution[col]));
     }
-    dvec2 expected=dvec2(corr[B+base+row])/double(p.a), difference=value-expected;
-    residual+=dot(difference,difference); rhs+=dot(expected,expected);
+    vec4 expected=cff_mul_real(cff_from_vec2(corr[B+base+row]),invN);
+    vec4 difference=cff_sub(value,expected);
+    residual=ff_add(residual,cff_norm2(difference));
+    rhs=ff_add(rhs,cff_norm2(expected));
   }
   residualPower[lane]=residual; rhsPower[lane]=rhs; barrier();
   if(lane==0u) {
-    residual=0.0LF; rhs=0.0LF;
-    for(uint i=0u;i<128u;++i) { residual+=residualPower[i]; rhs+=rhsPower[i]; }
-    if(isnan(residual) || isinf(residual) || isnan(rhs) || isinf(rhs) || residual>max(rhs*1e-10LF,1e-20LF))
+    residual=vec2(0.0); rhs=vec2(0.0);
+    for(uint i=0u;i<128u;++i) { residual=ff_add(residual,residualPower[i]); rhs=ff_add(rhs,rhsPower[i]); }
+    vec2 limit=ff_max(ff_mul_f32(rhs,1e-10),vec2(1e-20,0.0));
+    if(!ff_finite(residual) || !ff_finite(rhs) || ff_gt(residual,limit))
       reject(5u,p.c,0u,ch);
     atomicAdd(status[8],1u);
   }
-  // Finish the original residual/finite guards before one final SSBO publish.
-  // Failed output remains a rejected candidate, exactly as in the original path.
   barrier();
   for(uint row=lane;row<B;row+=128u) solution[base+row]=localSolution[row];
 }
 )glsl";
-// O(B^2) Hermitian Toeplitz alternative to the dense Cholesky factor/solve.
-// It is opt-in while physical qualification compares it with the dense path.
+
+// O(B^2) Hermitian Toeplitz Levinson-Durbin in float-float (~48-bit mantissa, full FP32/FMA speed).
 const std::string toeplitzFactor = common + R"glsl(
-layout(binding=1) readonly buffer Correlations { vec2 corr[]; };
-layout(binding=2) coherent buffer Lower { dvec2 lower[]; };
-shared dvec2 alpha[1024], partial[128];
-shared double beta, scale;
-shared dvec2 gamma;
+layout(binding=1) readonly buffer Correlations { vec4 corr[]; };
+layout(binding=2) coherent buffer Lower { vec4 lower[]; };
+shared uint failed;
+shared vec4 alpha[SOLVE_MAX], partial[128];
+shared vec2 beta, scale;
+shared vec4 gamma;
 void main() {
- uint lane=gl_LocalInvocationID.x,B=p.b;
- if(lane==0u) {
-  scale=(dvec2(corr[0])/double(p.a)).x; beta=scale;
-  if(!finite64(dvec2(beta,0)) || beta<=1e-30LF) reject(2u,2u,0u,0u);
-  else { lower[0]=dvec2(beta,0); if(B>1u) alpha[0]=-(dvec2(corr[1])/double(p.a))/beta; }
- }
- barrier(); if(status[0]!=0u)return;
- for(uint k=1u;k<B;++k) {
+  uint lane=gl_LocalInvocationID.x,B=p.b;
   if(lane==0u) {
-   beta*=1.0LF-dot(alpha[k-1u],alpha[k-1u]);
-   if(!finite64(dvec2(beta,0)) || beta<=scale*1e-8LF) reject(3u,2u,k,0u);
+    failed=atomicAdd(status[0],0u);
+    if(failed==0u) {
+      scale=corr[0].xy; beta=scale;
+      if(!ff_finite(beta) || beta.x<=1e-30) { reject(2u,2u,0u,0u); failed=1u; }
+      else { lower[0]=vec4(beta,0.0,0.0); if(B>1u) alpha[0]=cff_div_real(cff_neg(corr[1]),beta); }
+    }
   }
-  barrier(); if(status[0]!=0u)return;
-  for(uint j=lane;j<k;j+=128u)lower[k*B+j]=alpha[j];
-  if(lane==0u)lower[k*B+k]=dvec2(beta,0); barrier();
-  if(k+1u<B) {
-   dvec2 sum=dvec2(0); for(uint j=lane;j<k;j+=128u)
-    sum+=mul(dvec2(corr[k-j])/double(p.a),alpha[j]);
-   partial[lane]=sum; barrier();
-   if(lane==0u) {
-    dvec2 q=dvec2(corr[k+1u])/double(p.a);
-    for(uint j=0u;j<128u;++j)q+=partial[j]; gamma=-q/beta;
-    if(!finite64(gamma) || dot(gamma,gamma)>=1.0LF) reject(3u,2u,k,0u);
-   }
-   barrier(); if(status[0]!=0u)return;
-   for(uint j=lane;j<k/2u;j+=128u) {
-    uint pair=k-1u-j; dvec2 left=alpha[j],right=alpha[pair];
-    alpha[j]=left+mul(gamma,conjugate(right));
-    alpha[pair]=right+mul(gamma,conjugate(left));
-   }
-   if((k&1u)!=0u && lane==0u) { uint middle=k/2u; dvec2 value=alpha[middle];
-    alpha[middle]=value+mul(gamma,conjugate(value)); }
-   if(lane==0u)alpha[k]=gamma; barrier();
+  memoryBarrierShared(); barrier(); if(failed!=0u)return;
+  for(uint k=1u;k<B;++k) {
+    if(lane==0u) {
+      vec2 normA=cff_norm2(alpha[k-1u]);
+      beta=ff_mul(beta,ff_sub(vec2(1.0,0.0),normA));
+      if(!ff_finite(beta) || ff_le(beta,ff_mul_f32(scale,1e-8))) { reject(3u,2u,k,0u); failed=1u; }
+    }
+    memoryBarrierShared(); barrier(); if(failed!=0u)return;
+    for(uint j=lane;j<k;j+=128u) lower[k*B+j]=alpha[j];
+    if(lane==0u) lower[k*B+k]=vec4(beta,0.0,0.0);
+    if(k+1u<B) {
+      vec4 sum=vec4(0.0);
+      for(uint j=lane;j<k;j+=128u) sum=cff_add(sum,cff_mul(corr[k-j],alpha[j]));
+      partial[lane]=sum; memoryBarrierShared(); barrier();
+      for(uint s=64u;s>0u;s>>=1u) {
+        if(lane<s) partial[lane]=cff_add(partial[lane],partial[lane+s]);
+        memoryBarrierShared(); barrier();
+      }
+      if(lane==0u) {
+        vec4 q=cff_add(corr[k+1u],partial[0]);
+        gamma=cff_div_real(cff_neg(q),beta);
+        if(!cff_finite(gamma) || ff_ge(cff_norm2(gamma),vec2(1.0,0.0))) { reject(3u,2u,k,0u); failed=1u; }
+      }
+      memoryBarrierShared(); barrier(); if(failed!=0u)return;
+      for(uint j=lane;j<k/2u;j+=128u) {
+        uint pair=k-1u-j; vec4 left=alpha[j],right=alpha[pair];
+        alpha[j]=cff_add(left,cff_mul(gamma,cff_conj(right)));
+        alpha[pair]=cff_add(right,cff_mul(gamma,cff_conj(left)));
+      }
+      if((k&1u)!=0u && lane==0u) { uint middle=k/2u; vec4 value=alpha[middle];
+        alpha[middle]=cff_add(value,cff_mul(gamma,cff_conj(value))); }
+      if(lane==0u) alpha[k]=gamma;
+      memoryBarrierShared(); barrier();
+    }
   }
- }
- if(lane==0u)atomicAdd(status[12],1u);
+  if(lane==0u) atomicAdd(status[12],1u);
 }
 )glsl";
+
 const std::string toeplitzSolve = common + R"glsl(
 layout(binding=1) readonly buffer Correlations { vec2 corr[]; };
-layout(binding=2) readonly buffer Lower { dvec2 lower[]; };
-layout(binding=3) coherent buffer Solution { dvec2 solution[]; };
-shared dvec2 localSolution[1024], partial[128];
-shared double residualPower[128], rhsPower[128];
-shared double beta, scale;
-shared dvec2 mu;
+layout(binding=2) readonly buffer Lower { vec4 lower[]; };
+layout(binding=3) coherent buffer Solution { vec4 solution[]; };
+layout(binding=4) readonly buffer AutoCorr { vec4 autoCorr[]; };
+shared uint failed;
+shared vec4 localSolution[SOLVE_MAX], partial[128];
+shared vec2 residualPower[128], rhsPower[128];
+shared vec2 beta, scale;
+shared vec4 mu;
 void main() {
- uint lane=gl_LocalInvocationID.x,ch=gl_WorkGroupID.x,B=p.b,base=ch*B;
- if(ch>=status[11])return;
- if(lane==0u) {
-  scale=lower[0].x; beta=scale;
-  if(!finite64(dvec2(beta,0)) || beta<=1e-30LF) reject(2u,p.c,0u,ch);
-  else localSolution[0]=dvec2(corr[B+base])/double(p.a)/beta;
- }
- barrier(); if(status[0]!=0u)return;
- for(uint k=1u;k<B;++k) {
-  if(lane==0u) { beta=lower[k*B+k].x;
-   if(!finite64(dvec2(beta,0)) || beta<=scale*1e-8LF)reject(3u,p.c,k,ch); }
-  barrier(); if(status[0]!=0u)return;
-  dvec2 sum=dvec2(0); for(uint j=lane;j<k;j+=128u)
-   sum+=mul(dvec2(corr[k-j])/double(p.a),localSolution[j]);
-  partial[lane]=sum; barrier();
-  if(lane==0u) { dvec2 rhs=dvec2(corr[B+base+k])/double(p.a);
-   for(uint j=0u;j<128u;++j)rhs-=partial[j]; mu=rhs/beta;
-   if(!finite64(mu))reject(4u,p.c,k,ch); }
-  barrier(); if(status[0]!=0u)return;
-  for(uint j=lane;j<k;j+=128u)
-   localSolution[j]+=mul(mu,conjugate(lower[k*B+(k-1u-j)]));
-  if(lane==0u)localSolution[k]=mu; barrier();
- }
- double residual=0.0LF,rhs=0.0LF;
- for(uint row=lane;row<B;row+=128u){ dvec2 value=dvec2(0);for(uint col=0u;col<B;++col){dvec2 matrix=row>=col?dvec2(corr[row-col]):conjugate(dvec2(corr[col-row]));value+=mul(matrix/double(p.a),localSolution[col]);}dvec2 expected=dvec2(corr[B+base+row])/double(p.a),difference=value-expected;residual+=dot(difference,difference);rhs+=dot(expected,expected);if(!finite64(localSolution[row]))reject(4u,p.c,row,ch); }
- residualPower[lane]=residual;rhsPower[lane]=rhs;barrier();if(lane==0u){residual=0.0LF;rhs=0.0LF;for(uint i=0u;i<128u;++i){residual+=residualPower[i];rhs+=rhsPower[i];}if(isnan(residual)||isinf(residual)||isnan(rhs)||isinf(rhs)||residual>max(rhs*1e-10LF,1e-20LF))reject(5u,p.c,0u,ch);atomicAdd(status[8],1u);}barrier();for(uint row=lane;row<B;row+=128u)solution[base+row]=localSolution[row];
+  uint lane=gl_LocalInvocationID.x,ch=gl_WorkGroupID.x,B=p.b,base=ch*B;
+  if(ch>=status[11])return;
+  vec2 invN=ff_div(vec2(1.0,0.0),ff_from_u32(p.a));
+  if(lane==0u) {
+    failed=atomicAdd(status[0],0u);
+    if(failed==0u) {
+      scale=lower[0].xy; beta=scale;
+      if(!ff_finite(beta) || beta.x<=1e-30) { reject(2u,p.c,0u,ch); failed=1u; }
+      else localSolution[0]=cff_div_real(cff_mul_real(cff_from_vec2(corr[B+base]),invN),beta);
+    }
+  }
+  memoryBarrierShared(); barrier(); if(failed!=0u)return;
+  for(uint k=1u;k<B;++k) {
+    if(lane==0u) { beta=lower[k*B+k].xy;
+      if(!ff_finite(beta) || ff_le(beta,ff_mul_f32(scale,1e-8))) { reject(3u,p.c,k,ch); failed=1u; } }
+    memoryBarrierShared(); barrier(); if(failed!=0u)return;
+    vec4 sum=vec4(0.0);
+    for(uint j=lane;j<k;j+=128u) sum=cff_add(sum,cff_mul(autoCorr[k-j],localSolution[j]));
+    partial[lane]=sum; memoryBarrierShared(); barrier();
+    for(uint s=64u;s>0u;s>>=1u) {
+      if(lane<s) partial[lane]=cff_add(partial[lane],partial[lane+s]);
+      memoryBarrierShared(); barrier();
+    }
+    if(lane==0u) {
+      vec4 rhs=cff_sub(cff_mul_real(cff_from_vec2(corr[B+base+k]),invN),partial[0]);
+      mu=cff_div_real(rhs,beta);
+      if(!cff_finite(mu)) { reject(4u,p.c,k,ch); failed=1u; }
+    }
+    memoryBarrierShared(); barrier(); if(failed!=0u)return;
+    for(uint j=lane;j<k;j+=128u)
+      localSolution[j]=cff_add(localSolution[j],cff_mul(mu,cff_conj(lower[k*B+(k-1u-j)])));
+    if(lane==0u) localSolution[k]=mu;
+    memoryBarrierShared(); barrier();
+  }
+  for(uint row=lane;row<B;row+=128u) {
+    vec4 sol=localSolution[row];
+    if(!cff_finite(sol)) reject(4u,p.c,row,ch);
+    solution[base+row]=sol;
+  }
 }
 )glsl";
-const std::string weightPack = common + R"glsl(
-layout(binding=1) readonly buffer Initial { dvec2 initial[]; };
-layout(binding=2) writeonly buffer Weights { dvec2 weights[]; };
-// a=B, count=1024*capacity channels.
+const std::string toeplitzResidual = common + R"glsl(
+layout(binding=1) readonly buffer Correlations { vec2 corr[]; };
+layout(binding=2) readonly buffer Solution { vec4 solution[]; };
+layout(binding=3) readonly buffer AutoCorr { vec4 autoCorr[]; };
+layout(binding=4) writeonly buffer Work { vec4 work[]; };
+// count=channels*B, a=N, b=B, c=phase.
 void main() {
   uint i=index1(); if(i>=p.count) return;
-  uint ch=i/1024u,j=i%1024u;
-  weights[i]=(ch<status[11] && j<p.a)?initial[ch*p.a+j]:dvec2(0.0LF);
+  uint B=p.b, ch=i/B, row=i-ch*B, base=ch*B;
+  if(ch>=status[11] || status[0]!=0u) { work[i]=vec4(0.0); return; }
+  vec2 invN=ff_div(vec2(1.0,0.0),ff_from_u32(p.a));
+  vec4 value=vec4(0.0);
+  for(uint col=0u;col<B;++col) {
+    vec4 matrix=row>=col?autoCorr[row-col]:cff_conj(autoCorr[col-row]);
+    value=cff_add(value,cff_mul(matrix,solution[base+col]));
+  }
+  vec4 expected=cff_mul_real(cff_from_vec2(corr[B+base+row]),invN);
+  vec4 difference=cff_sub(value,expected);
+  work[i]=vec4(cff_norm2(difference),cff_norm2(expected));
+}
+)glsl";
+const std::string toeplitzResidualReduce = common + R"glsl(
+layout(binding=1) readonly buffer Work { vec4 work[]; };
+shared vec2 residualPower[128], rhsPower[128];
+// count=128*channels, b=B, c=phase. One workgroup per channel.
+void main() {
+  uint lane=gl_LocalInvocationID.x, ch=gl_WorkGroupID.x, B=p.b, base=ch*B;
+  if(ch>=status[11] || status[0]!=0u) return;
+  vec2 residual=vec2(0.0), rhs=vec2(0.0);
+  for(uint row=lane;row<B;row+=128u) {
+    vec4 w=work[base+row];
+    residual=ff_add(residual,w.xy);
+    rhs=ff_add(rhs,w.zw);
+  }
+  residualPower[lane]=residual; rhsPower[lane]=rhs;
+  memoryBarrierShared(); barrier();
+  for(uint s=64u;s>0u;s>>=1u) {
+    if(lane<s) {
+      residualPower[lane]=ff_add(residualPower[lane],residualPower[lane+s]);
+      rhsPower[lane]=ff_add(rhsPower[lane],rhsPower[lane+s]);
+    }
+    memoryBarrierShared(); barrier();
+  }
+  if(lane==0u) {
+    vec2 res=residualPower[0], r=rhsPower[0];
+    vec2 limit=ff_max(ff_mul_f32(r,1e-10),vec2(1e-20,0.0));
+    if(!ff_finite(res) || !ff_finite(r) || ff_gt(res,limit)) reject(5u,p.c,0u,ch);
+    atomicAdd(status[8],1u);
+  }
+}
+)glsl";
+
+const std::string weightPack = common + R"glsl(
+layout(binding=1) readonly buffer Initial { vec4 initial[]; };
+layout(binding=2) writeonly buffer Weights { vec2 weights[]; };
+// a=B, count=CLUTTER_FFT*capacity channels.
+void main() {
+  uint i=index1(); if(i>=p.count) return;
+  uint ch=i/CLUTTER_FFT,j=i%CLUTTER_FFT;
+  weights[i]=(ch<status[11] && j<p.a)?cff_to_vec2(initial[ch*p.a+j]):vec2(0.0);
   if(ch<status[11] && j==0u) atomicAdd(status[9],1u);
 }
 )glsl";
 const std::string multiply = common + R"glsl(
-layout(binding=1) readonly buffer Cache { dvec2 cache[]; };
-layout(binding=2) readonly buffer Weights { dvec2 weights[]; };
-layout(binding=3) writeonly buffer Work { dvec2 work[]; };
-// a=channel,b=number of valid blocks,c=first block.
+layout(binding=1) readonly buffer Cache { vec2 cache[]; };
+layout(binding=2) readonly buffer Weights { vec2 weights[]; };
+layout(binding=3) writeonly buffer Work { vec2 work[]; };
 void main() {
   uint i=index1(); if(i>=p.count) return;
-  work[i]=(p.a<status[11] && i/1024u<p.b)?mul(cache[p.c*1024u+i],weights[p.a*1024u+i%1024u]):dvec2(0.0LF);
+  work[i]=(p.a<status[11] && i/CLUTTER_FFT<p.b)?mul32(cache[p.c*CLUTTER_FFT+i],weights[p.a*CLUTTER_FFT+i%CLUTTER_FFT]):vec2(0.0);
 }
 )glsl";
-const std::string gather = common + R"glsl(
-layout(binding=1) readonly buffer Work { dvec2 work[]; };
-layout(binding=2) writeonly buffer Baseline { dvec2 baseline[]; };
-// a=N,b=B,c=channel,d=first output sample,count=valid output count.
-void main() {
-  uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
-  uint hop=1024u-p.b+1u;
-  dvec2 value=work[(i/hop)*1024u+(p.b-1u)+i%hop]/1024.0LF;
-  if(!finite64(value)) reject(6u,5u,uint(p.d)+i,p.c);
-  baseline[p.c*p.a+uint(p.d)+i]=value;
-  if(i%hop==0u) atomicAdd(status[5],1u);
-}
-)glsl";
-const std::string residual = common + R"glsl(
-layout(binding=1) readonly buffer Original { vec2 original[]; };
-layout(binding=2) readonly buffer Initial { dvec2 initial[]; };
-layout(binding=3) readonly buffer Baseline { dvec2 baseline[]; };
-layout(binding=4) readonly buffer Suffix { vec2 suffix[]; };
-layout(binding=5) writeonly buffer Residual { vec2 residual[]; };
-// a=N,b=B,count=N*capacity channels. Original is worker-rounded y, captured
-// before its destructive FFT. Cq=Lq+wrapped edge; published output uses Lq only.
-void main() {
-  uint i=index1(); if(i>=p.count) return;
-  uint ch=i/p.a,j=i%p.a;
-  if(ch>=status[11]) { residual[i]=vec2(0); return; }
-  dvec2 circular=baseline[i];
-  for(uint k=j+1u;k<p.b;++k) circular+=mul(initial[ch*p.b+k],dvec2(suffix[p.b-1u+j-k]));
-  vec2 value=vec2(dvec2(original[i])-circular);
-  if(!finite32(original[i]) || !finite32(value)) reject(7u,6u,j,ch);
-  residual[i]=value;
-  if(i%128u==0u) { uint covered=min(128u,status[11]*p.a-i);
-    atomicAdd(status[6],covered); atomicAdd(status[10],covered); }
-}
-)glsl";
-// The dense FP64 baseline used to remain resident for every channel until the
-// correction solve completed.  Each baseline tile is instead consumed
-// immediately to form the identical rounded residual, then recomputed after
-// the correction solve for the identical final FP32 merge.  This trades one
-// extra initial-weight FFT pass for N*capacity*16 fewer persistent bytes.
 const std::string residualFromWork = common + R"glsl(
-layout(binding=1) readonly buffer Work { dvec2 work[]; };
+layout(binding=1) readonly buffer Work { vec2 work[]; };
 layout(binding=2) readonly buffer Original { vec2 original[]; };
-layout(binding=3) readonly buffer Initial { dvec2 initial[]; };
+layout(binding=3) readonly buffer Initial { vec4 initial[]; };
 layout(binding=4) readonly buffer Suffix { vec2 suffix[]; };
 layout(binding=5) writeonly buffer Residual { vec2 residual[]; };
-// a=N,b=B,c=channel,d=first output sample,count=valid output count.
 void main() {
   uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
-  uint hop=1024u-p.b+1u,j=uint(p.d)+i;
-  precise dvec2 circular=work[(i/hop)*1024u+(p.b-1u)+i%hop]/1024.0LF;
+  uint hop=CLUTTER_FFT-p.b+1u,j=uint(p.d)+i;
+  vec2 circular=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
   for(uint k=j+1u;k<p.b;++k)
-    circular+=mul(initial[p.c*p.b+k],dvec2(suffix[p.b-1u+j-k]));
+    circular+=mul32(cff_to_vec2(initial[p.c*p.b+k]),suffix[p.b-1u+j-k]);
   vec2 source=original[p.c*p.a+j];
-  vec2 value=vec2(dvec2(source)-circular);
+  vec2 value=source-circular;
   if(!finite32(source) || !finite32(value)) reject(7u,6u,j,p.c);
   residual[p.c*p.a+j]=value;
   if(i%hop==0u) atomicAdd(status[5],1u);
@@ -307,39 +495,60 @@ void main() {
     atomicAdd(status[6],covered); atomicAdd(status[10],covered); }
 }
 )glsl";
+const std::string residualAndCache = common + R"glsl(
+layout(binding=1) readonly buffer Work { vec2 work[]; };
+layout(binding=2) readonly buffer Original { vec2 original[]; };
+layout(binding=3) readonly buffer Initial { vec4 initial[]; };
+layout(binding=4) readonly buffer Suffix { vec2 suffix[]; };
+layout(binding=5) writeonly buffer Residual { vec2 residual[]; };
+layout(binding=6) writeonly buffer Baseline { vec2 baseline[]; };
+void main() {
+  uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
+  uint hop=CLUTTER_FFT-p.b+1u,j=uint(p.d)+i;
+  vec2 linear=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
+  vec2 circular=linear;
+  for(uint k=j+1u;k<p.b;++k)
+    circular+=mul32(cff_to_vec2(initial[p.c*p.b+k]),suffix[p.b-1u+j-k]);
+  vec2 source=original[p.c*p.a+j];
+  vec2 value=source-circular;
+  if(!finite32(source) || !finite32(value) || !finite32(linear)) reject(7u,6u,j,p.c);
+  baseline[p.c*p.a+j]=linear;
+  residual[p.c*p.a+j]=value;
+  if(i%hop==0u) atomicAdd(status[5],1u);
+  if((i&127u)==0u) { uint covered=min(128u,p.count-i);
+    atomicAdd(status[6],covered); atomicAdd(status[10],covered); }
+}
+)glsl";
+const std::string mergeCached = common + R"glsl(
+layout(binding=1) readonly buffer Baseline { vec2 baseline[]; };
+layout(binding=2) buffer Estimate { vec2 estimate[]; };
+void main() {
+  uint i=index1(); if(i>=p.count || i/p.a>=status[11]) return;
+  vec2 correction=estimate[i], value=baseline[i]+correction;
+  if(!finite32(correction) || !finite32(value)) reject(9u,8u,i%p.a,i/p.a);
+  estimate[i]=value;
+  if((i&127u)==0u) atomicAdd(status[7],min(128u,status[11]*p.a-i));
+}
+)glsl";
 const std::string castCorrection = common + R"glsl(
-layout(binding=1) readonly buffer Solution { dvec2 solution[]; };
+layout(binding=1) readonly buffer Solution { vec4 solution[]; };
 layout(binding=2) writeonly buffer Rounded { vec2 rounded[]; };
-// a=B,count=B*capacity channels.
 void main() {
   uint i=index1(); if(i>=p.count) return;
-  vec2 value=(i/p.a<status[11])?vec2(solution[i]):vec2(0);
+  vec2 value=(i/p.a<status[11])?cff_to_vec2(solution[i]):vec2(0);
   if(!finite32(value)) reject(8u,7u,i%p.a,i/p.a);
   rounded[i]=value;
 }
 )glsl";
-const std::string merge = common + R"glsl(
-layout(binding=1) readonly buffer Baseline { dvec2 baseline[]; };
-layout(binding=2) buffer Estimate { vec2 estimate[]; };
-// a=N,count=N*capacity channels. One final FP32 cast, same accepted boundary.
-void main() {
-  uint i=index1(); if(i>=p.count || i/p.a>=status[11]) return;
-  vec2 correction=estimate[i], value=vec2(baseline[i]+dvec2(correction));
-  if(!finite32(correction) || !finite32(value)) reject(9u,8u,i%p.a,i/p.a);
-  estimate[i]=value;
-  if(i%128u==0u) atomicAdd(status[7],min(128u,status[11]*p.a-i));
-}
-)glsl";
 const std::string mergeFromWork = common + R"glsl(
-layout(binding=1) readonly buffer Work { dvec2 work[]; };
+layout(binding=1) readonly buffer Work { vec2 work[]; };
 layout(binding=2) buffer Estimate { vec2 estimate[]; };
-// a=N,b=B,c=channel,d=first output sample,count=valid output count.
 void main() {
   uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
-  uint hop=1024u-p.b+1u,j=uint(p.d)+i;
-  precise dvec2 baseline=work[(i/hop)*1024u+(p.b-1u)+i%hop]/1024.0LF;
+  uint hop=CLUTTER_FFT-p.b+1u,j=uint(p.d)+i;
+  vec2 baseline=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
   vec2 correction=estimate[p.c*p.a+j];
-  vec2 value=vec2(baseline+dvec2(correction));
+  vec2 value=baseline+correction;
   if(!finite32(correction) || !finite32(value)) reject(9u,8u,j,p.c);
   estimate[p.c*p.a+j]=value;
   if((i&127u)==0u) atomicAdd(status[7],min(128u,p.count-i));
@@ -347,76 +556,105 @@ void main() {
 )glsl";
 
 class Refinement {
-  uint32_t samples_, bins_, channels_, hop_, blocks_;
-  std::unique_ptr<Buffer> status_, cache_, work_, suffix_, lower_, solution_, initial_, weights_;
+  uint32_t samples_, bins_, channels_, fft_, solveMax_, hop_, blocks_;
+  std::unique_ptr<Buffer> status_, cache_, work_, autoScratch_, autoTwiddle_, suffix_, lower_, solution_, initial_, weights_, baseline_, autoCorr64_, autoSpec_;
   std::unique_ptr<NativePlan> workPlan_, weightPlan_;
-  std::unique_ptr<Kernel> pack_, factor_, solve_, weightsPack_, multiply_, residualFromWork_, cast_, mergeFromWork_;
+  std::unique_ptr<Kernel> pack_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, multiply_, residualFromWork_, cast_, mergeFromWork_;
+  std::unique_ptr<Kernel> autoTwiddleInit_, autoPack_, autoFftPass1_, autoFftPass2_, autoAccum_, autoCollect_;
   bool toeplitz_ = false;
 public:
   static uint64_t requiredBytes(uint32_t samples,uint32_t bins,uint32_t channels) {
-    if(!bins || bins>fft || !samples || bins>samples || !channels || channels>8) return UINT64_MAX;
-    const uint64_t blocks=(uint64_t(samples)+(fft-bins))/(fft-bins+1);
-    const uint64_t cache=blocks*fft;
+    if(!bins || bins>maxBins || !samples || bins>samples || !channels || channels>8) return UINT64_MAX;
+    const uint32_t f=selectFft(bins);
+    const uint64_t blocks=(uint64_t(samples)+(f-bins))/(f-bins+1);
+    const uint64_t cache=blocks*f;
     if(cache>UINT32_MAX) return UINT64_MAX;
-    return 16*(cache+uint64_t(tileBlocks)*fft+
-      uint64_t(bins)*bins+2*uint64_t(bins)*channels+uint64_t(fft)*channels)+
-      8*std::max<uint32_t>(1,bins-1)+statusWords*4;
+    return std::max(cache*8,uint64_t(samples)*16)+16*(2u*uint64_t(tileBlocks)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*2+uint64_t(f)*channels+2u*f+bins)+8*uint64_t(bins)+statusWords*4;
   }
   Refinement(Context& context,uint32_t samples,uint32_t bins,uint32_t channels,
-      Buffer& reference,Buffer& correlations,Buffer& originalAndEstimate,Buffer& surveillance,Buffer& rounded)
-    : samples_(samples),bins_(bins),channels_(channels),
-      hop_(bins && bins<=fft?fft-bins+1:1),blocks_(uint32_t((uint64_t(samples)+hop_-1)/hop_)) {
+      Buffer& reference,Buffer& correlations,Buffer& originalAndEstimate,
+      Buffer& surveillance,Buffer& rounded,bool deviceStatus=false,bool /*twiddleLut*/=false)
+      :samples_(samples),bins_(bins),channels_(channels),fft_(selectFft(bins)),solveMax_(selectSolveMax(bins)),
+       hop_(fft_-bins+1),blocks_((samples+hop_-1)/hop_) {
     const char* solver=std::getenv("BLAH2_GPU_TOEPLITZ_SOLVER");
     const bool forceToeplitz=solver && std::string(solver)=="levinson";
     const bool forceDense=solver && std::string(solver)=="dense";
     if(solver && *solver && !forceToeplitz && !forceDense)
       throw std::invalid_argument("BLAH2_GPU_TOEPLITZ_SOLVER must be levinson or dense");
     const auto& limits=context.candidate.properties.limits;
-    toeplitz_=forceToeplitz || (!forceDense && limits.maxComputeSharedMemorySize>=22*1024);
+    const uint32_t toeplitzShmem=solveMax_*16+6*1024, denseShmem=solveMax_*16+3*1024;
+    toeplitz_=forceToeplitz || (!forceDense && limits.maxComputeSharedMemorySize>=toeplitzShmem);
     const uint64_t needed=requiredBytes(samples,bins,channels);
-    const uint32_t sharedRequired=toeplitz_?22*1024:19*1024;
+    const uint32_t sharedRequired=toeplitz_?toeplitzShmem:denseShmem;
     if(needed==UINT64_MAX || limits.maxComputeSharedMemorySize<sharedRequired ||
-        limits.maxPerStageDescriptorStorageBuffers<6 || limits.maxDescriptorSetStorageBuffers<6)
+        limits.maxPerStageDescriptorStorageBuffers<7 || limits.maxDescriptorSetStorageBuffers<7)
       throw std::runtime_error("GPU-native refinement capacity is unsupported");
     auto buffer=[&](uint64_t bytes) {
       if(bytes>limits.maxStorageBufferRange) throw std::runtime_error("GPU-native storage range unavailable");
       return std::make_unique<Buffer>(context,bytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     };
-    status_=std::make_unique<Buffer>(context,statusWords*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    if(deviceStatus&&(correlations.mapped||rounded.mapped))
+      throw std::invalid_argument("Deferred clutter solver intermediates must remain unmapped");
+    status_=deviceStatus?buffer(statusWords*4):std::make_unique<Buffer>(context,statusWords*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    cache_=buffer(uint64_t(blocks_)*fft*16);
-    work_=buffer(uint64_t(tileBlocks)*fft*16);
+    cache_=buffer(std::max(uint64_t(blocks_)*fft_*8,uint64_t(samples)*16));
+    work_=buffer(uint64_t(tileBlocks)*fft_*16);
+    autoScratch_=buffer(uint64_t(tileBlocks)*fft_*16);
+    autoTwiddle_=buffer(uint64_t(fft_)*16);
     suffix_=buffer(std::max<uint32_t>(1,bins-1)*8);
     lower_=buffer(uint64_t(bins)*bins*16);
     solution_=buffer(uint64_t(bins)*channels*16);
     initial_=buffer(uint64_t(bins)*channels*16);
-    weights_=buffer(uint64_t(fft)*channels*16);
-    workPlan_=std::make_unique<NativePlan>(context,*work_,fft,tileBlocks,true,true);
-    weightPlan_=std::make_unique<NativePlan>(context,*weights_,fft,channels,true,true);
+    weights_=buffer(uint64_t(fft_)*channels*8);
+    autoCorr64_=buffer(uint64_t(bins)*16);
+    autoSpec_=buffer(uint64_t(fft_)*16);
+    workPlan_=std::make_unique<NativePlan>(context,*work_,fft_,tileBlocks,false,false);
+    weightPlan_=std::make_unique<NativePlan>(context,*weights_,fft_,channels,false,false);
     auto kernel=[&](const std::string& source,std::vector<Buffer*> buffers) {
       buffers.insert(buffers.begin(),status_.get());
-      return std::make_unique<Kernel>(context,source.c_str(),buffers);
+      if(deviceStatus)for(const auto* binding:buffers)binding->requireDeviceLocal("deferred clutter refinement");
+      const auto specialized=withGeometry(source,fft_,solveMax_);
+      return std::make_unique<Kernel>(context,specialized.c_str(),buffers);
     };
+    autoTwiddleInit_=kernel(autoTwiddleInit,{autoTwiddle_.get()});
+    autoPack_=kernel(autoPack,{&reference,work_.get()});
+    autoFftPass1_=kernel(autoFftPass1,{work_.get(),autoScratch_.get(),autoTwiddle_.get()});
+    autoFftPass2_=kernel(autoFftPass2,{autoScratch_.get(),work_.get(),autoTwiddle_.get()});
+    autoAccum_=kernel(autoAccum,{work_.get(),autoSpec_.get()});
+    autoCollect_=kernel(autoCollect,{work_.get(),autoCorr64_.get()});
     pack_=kernel(referencePack,{&reference,work_.get(),suffix_.get()});
-    factor_=kernel(toeplitz_?toeplitzFactor:factor,{&correlations,lower_.get()});
-    solve_=kernel(toeplitz_?toeplitzSolve:solve,{&correlations,lower_.get(),solution_.get()});
+    factor_=kernel(toeplitz_?toeplitzFactor:factor,{autoCorr64_.get(),lower_.get()});
+    solve_=kernel(toeplitz_?toeplitzSolve:solve,{&correlations,lower_.get(),solution_.get(),autoCorr64_.get()});
+    if(toeplitz_) {
+      solveRes_=kernel(toeplitzResidual,{&correlations,solution_.get(),autoCorr64_.get(),work_.get()});
+      solveResReduce_=kernel(toeplitzResidualReduce,{work_.get()});
+    }
     weightsPack_=kernel(weightPack,{initial_.get(),weights_.get()});
     multiply_=kernel(multiply,{cache_.get(),weights_.get(),work_.get()});
-    residualFromWork_=kernel(residualFromWork,{work_.get(),&originalAndEstimate,initial_.get(),suffix_.get(),&surveillance});
+    if(channels_>1){
+      baseline_=buffer(uint64_t(samples_)*channels_*8);
+      residualFromWork_=kernel(residualAndCache,{work_.get(),&originalAndEstimate,initial_.get(),suffix_.get(),&surveillance,baseline_.get()});
+      mergeFromWork_=kernel(mergeCached,{baseline_.get(),&originalAndEstimate});
+    }else{
+      residualFromWork_=kernel(residualFromWork,{work_.get(),&originalAndEstimate,initial_.get(),suffix_.get(),&surveillance});
+      mergeFromWork_=kernel(mergeFromWork,{work_.get(),&originalAndEstimate});
+    }
     cast_=kernel(castCorrection,{solution_.get(),&rounded});
-    mergeFromWork_=kernel(mergeFromWork,{work_.get(),&originalAndEstimate});
-    std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft<<" tile_blocks="<<tileBlocks
-      <<" shader_float64=1 host_dsp_workspace_bytes=0 cpu_baseline_calls=0 cpu_solve_calls=0\n";
+    std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft_<<" tile_blocks="<<tileBlocks
+      <<" shader_float64=0 arithmetic=fp32_ff host_dsp_workspace_bytes=0 cpu_baseline_calls=0 cpu_solve_calls=0\n";
   }
   Buffer& borrowedReference() { return *cache_; }
   Buffer& borrowedWork() { return *work_; }
+  Buffer& statusBuffer() { return *status_; }
   void resetStatus(uint32_t active) {
+    if(!status_->mapped)throw std::logic_error("Host reset of device-only native status");
     std::array<uint32_t,statusWords> values{};
     values[activeChannels]=active;
     std::memcpy(status_->mapped,values.data(),sizeof(values));
     status_->flush(0,status_->bytes);
   }
   std::array<uint32_t,statusWords> readStatus() {
+    if(!status_->mapped)throw std::logic_error("Host read of device-only native status");
     status_->invalidate(0,status_->bytes);
     std::array<uint32_t,statusWords> values{};
     std::memcpy(values.data(),status_->mapped,sizeof(values));
@@ -429,15 +667,45 @@ public:
     return values;
   }
   uint32_t blocks() const { return blocks_; }
+  uint32_t fft() const { return fft_; }
   uint32_t hop() const { return hop_; }
+  void appendAutoCorrelation(VkCommandBuffer command) {
+    const uint32_t autoHop = fft_ / 2u;
+    const uint32_t autoBlocks = (samples_ + autoHop - 1u) / autoHop;
+    const uint32_t pairBatch = tileBlocks / 2u;
+    autoTwiddleInit_->append(command, {fft_, 0, 0, 0, 0});
+    vkCmdFillBuffer(command, autoSpec_->handle, 0, autoSpec_->bytes, 0);
+    barrier(command);
+    for(uint32_t first=0; first<autoBlocks; first+=pairBatch) {
+      const uint32_t valid = std::min(pairBatch, autoBlocks - first);
+      const uint32_t batches = 2u * valid;
+      autoPack_->append(command, {batches*fft_, samples_, autoHop, valid, int32_t(first)});
+      barrier(command);
+      autoFftPass1_->append(command, {batches*fft_, batches, 0, 0, -1});
+      barrier(command);
+      autoFftPass2_->append(command, {batches*fft_, batches, 0, 0, -1});
+      barrier(command);
+      autoAccum_->append(command, {fft_, valid, 0, 0, 0});
+      barrier(command);
+    }
+    VkBufferCopy copy{0, 0, uint64_t(fft_) * 16};
+    vkCmdCopyBuffer(command, autoSpec_->handle, work_->handle, 1, &copy);
+    barrier(command);
+    autoFftPass1_->append(command, {fft_, 1, 0, 0, 1});
+    barrier(command);
+    autoFftPass2_->append(command, {fft_, 1, 0, 0, 1});
+    barrier(command);
+    autoCollect_->append(command, {bins_, 0, 0, 0, 0});
+    barrier(command);
+  }
   void appendReference(VkCommandBuffer command) {
     for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
       const uint32_t valid=std::min(tileBlocks,blocks_-first);
-      pack_->append(command,{tileBlocks*fft,samples_,bins_,hop_,int32_t(first)});
+      pack_->append(command,{tileBlocks*fft_,samples_,bins_,hop_,int32_t(first)});
       barrier(command);
       workPlan_->append(command,-1);
       barrier(command);
-      VkBufferCopy copy{0,uint64_t(first)*fft*16,uint64_t(valid)*fft*16};
+      VkBufferCopy copy{0,uint64_t(first)*fft_*8,uint64_t(valid)*fft_*8};
       vkCmdCopyBuffer(command,work_->handle,cache_->handle,1,&copy);
       barrier(command);
     }
@@ -447,8 +715,15 @@ public:
     barrier(command);
   }
   void appendSolve(VkCommandBuffer command,bool initial) {
-    solve_->append(command,{128*channels_,samples_,bins_,initial?3u:4u,0});
+    const uint32_t phase=initial?3u:4u;
+    solve_->append(command,{128*channels_,samples_,bins_,phase,0});
     barrier(command);
+    if(toeplitz_) {
+      solveRes_->append(command,{bins_*channels_,samples_,bins_,phase,0});
+      barrier(command);
+      solveResReduce_->append(command,{128*channels_,samples_,bins_,phase,0});
+      barrier(command);
+    }
     if(initial) {
       VkBufferCopy copy{0,0,initial_->bytes};
       vkCmdCopyBuffer(command,solution_->handle,initial_->handle,1,&copy);
@@ -457,14 +732,14 @@ public:
     barrier(command); }
   }
   void appendBaseline(VkCommandBuffer command) {
-    weightsPack_->append(command,{fft*channels_,bins_,0,0,0});
+    weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
     barrier(command);
     weightPlan_->append(command,-1);
     barrier(command);
     for(uint32_t channel=0;channel<channels_;++channel)
       for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
         const uint32_t valid=std::min(tileBlocks,blocks_-first),start=first*hop_;
-        multiply_->append(command,{tileBlocks*fft,channel,valid,first,0});
+        multiply_->append(command,{tileBlocks*fft_,channel,valid,first,0});
         barrier(command);
         workPlan_->append(command,1);
         barrier(command);
@@ -473,22 +748,24 @@ public:
       }
   }
   void appendResidual(VkCommandBuffer command) {
-    // appendBaseline consumes each inverse-FFT tile immediately so no full
-    // FP64 baseline allocation has to survive until the correction solve.
     barrier(command);
   }
   void appendMerge(VkCommandBuffer command) {
-    // appendCorrection overwrote the FFT weights with correction weights.
-    // Restore the initial weights and recompute the exact FP64 baseline tiles
-    // solely for the original final FP32 merge.
-    weightsPack_->append(command,{fft*channels_,bins_,0,0,0});
+    if(baseline_){
+      weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
+      barrier(command);
+      mergeFromWork_->append(command,{samples_*channels_,samples_,0,0,0});
+      barrier(command);
+      return;
+    }
+    weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
     barrier(command);
     weightPlan_->append(command,-1);
     barrier(command);
     for(uint32_t channel=0;channel<channels_;++channel)
       for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
         const uint32_t valid=std::min(tileBlocks,blocks_-first),start=first*hop_;
-        multiply_->append(command,{tileBlocks*fft,channel,valid,first,0});
+        multiply_->append(command,{tileBlocks*fft_,channel,valid,first,0});
         barrier(command);
         workPlan_->append(command,1);
         barrier(command);
@@ -525,6 +802,7 @@ public:
   double milliseconds(uint32_t stage) {
     gpu_host::Scope hostQuery(context_.hostTiming,"query.read",stage);
     uint64_t ticks[2]{};
+    context_.requireReadable();
     check(vkGetQueryPoolResults(context_.device,pool_,2*stage,2,sizeof(ticks),ticks,sizeof(uint64_t),
       VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"GPU-native timestamp read");
     const uint64_t mask=context_.timestampValidBits==64?UINT64_MAX:((uint64_t(1)<<context_.timestampValidBits)-1);

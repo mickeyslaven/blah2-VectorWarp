@@ -202,6 +202,14 @@ def retention_problem(path):
 
 
 class CanonicalProcessingArchitecture(unittest.TestCase):
+    def test_tracker_trace_uses_canonical_association_owner(self):
+        source = (ROOT / "core/GpuTracker.private.h").read_text()
+        trace = source.split("if(traceEnabled()&&i<32u)", 1)[1].split(
+            "if(match!=0xffffffffu)", 1)[0]
+        self.assertIn("AssociationDecision traceDecision=associationDecision", trace)
+        self.assertNotIn("double low=max(-span", trace)
+        self.assertNotIn("dd*dd+(dv*cpi)*(dv*cpi)", trace)
+
     def test_recording_resume_io_belongs_to_capture_control(self):
         source = (ROOT / "src/capture/Source.cpp").read_text()
         for method, end in (("record_block_locked", "record_channel"),
@@ -272,7 +280,7 @@ class CanonicalProcessingArchitecture(unittest.TestCase):
         self.assertFalse((ROOT / "src/process/analysis/RadarAlgorithmContract.h").exists())
         self.assertIn("const ProductConfig products_;", pipeline)
         self.assertIn("const ProductConfig config_;", pipeline)
-        self.assertIn("explicit ProductStages(const RadarPlan& plan)", pipeline)
+        self.assertRegex(pipeline, r"explicit ProductStages\(const RadarPlan& plan(?:,|\))")
         self.assertIn("const ProductConfig& products() const", pipeline)
         for adapter in (main, bank):
             self.assertIn("resolveRadarPlan(", adapter)
@@ -497,8 +505,10 @@ class CanonicalProcessingArchitecture(unittest.TestCase):
 
     def test_observation_cannot_select_product_ownership_or_install_experiments(self):
         main = (ROOT / 'src/blah2.cpp').read_text()
-        self.assertIn('const bool residentHostProducts = residentMode && !coherentFusion;', main)
+        self.assertIn('const bool residentHostProducts = residentMode && !coherentFusion &&', main)
         self.assertIn('residentSnapshotEnabled&&(!state||!residentMode||residentHostProducts||multiIlluminatorEnabled||', main)
+        self.assertIn('canonical.inputSamplesPerOutput != 1 || canonical.captureSampleRateHz != canonical.sampleRateHz', main)
+        self.assertIn('Resident replay snapshot cannot encode distinct raw and canonical clocks', main)
         cmake = (ROOT / 'CMakeLists.txt').read_text()
         runtime = cmake.split('foreach(runtime_target ', 1)[1].split('endforeach()', 1)[0]
         for tool in ('wienerHopfReplayInspect', 'directPathCoherentReplayInspect',

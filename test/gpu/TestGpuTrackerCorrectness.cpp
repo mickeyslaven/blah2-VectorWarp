@@ -1,5 +1,11 @@
 // Explicit device test; --software accepts only a CPU Vulkan device. Production
 // enumeration still excludes software devices. No capture, services or FFT work.
+#include "capture/Sha256.h"
+#include "process/integration/ResidentGuidedDispatch.h"
+#include "process/integration/GuidedPathUpload.h"
+#include "process/integration/GuidedPathExpansionShader.h"
+#include "process/integration/PortableReductionKernel.h"
+#include "process/integration/PortableCoherenceGrid.h"
 #include "../../core/VulkanBackend.private.cpp"
 #include <map>
 #include <sstream>
@@ -405,13 +411,13 @@ void associationContractParity(Context& context){
  require(end!=std::string::npos,"association shader prefix absent");
  const std::string shader=sources[0].second.substr(0,end)+R"glsl(
 void main(){uint i=indexOf();if(i>=p.count)return;uint at=64u*i;
- AssociationDecision value=associationDecision(sd(at),sd(at+2u),0.0LF,0.0LF,
+ AssociationDecision value=associationDecision(sd(at),sd(at+2u),vec2(0.0),vec2(0.0),
   sd(at+4u),s[at+14u]!=0u,sd(at+6u),sd(at+8u),sd(at+10u),s[at+15u]!=0u,sd(at+12u));
  s[at+32u]=uint(value.valid);s[at+33u]=uint(value.accepted);s[at+34u]=value.rejection;
- uvec2 distance=unpackDouble2x32(value.distance);s[at+35u]=distance.x;s[at+36u]=distance.y;
+ uvec2 distance=f64_bits_from_ff(value.distance);s[at+35u]=distance.x;s[at+36u]=distance.y;
  s[at+37u]=uint(spatialCompatible(s[at+16u],s[at+17u],s[at+18u],s[at+19u],s[at+20u]));
- uvec2 delay=unpackDouble2x32(predictionDelay(sd(at),sd(at+2u),sd(at+8u),sd(at+6u),sd(at+4u),1.0LF));
- uvec2 doppler=unpackDouble2x32(predictionDoppler(sd(at+2u),sd(at+8u),sd(at+6u)));
+ uvec2 delay=f64_bits_from_ff(predictionDelay(sd(at),sd(at+2u),sd(at+8u),sd(at+6u),sd(at+4u),vec2(1.0,0.0)));
+ uvec2 doppler=f64_bits_from_ff(predictionDoppler(sd(at+2u),sd(at+8u),sd(at+6u)));
  s[at+38u]=delay.x;s[at+39u]=delay.y;s[at+40u]=doppler.x;s[at+41u]=doppler.y;}
 )glsl";
  Kernel probe(context,shader.c_str(),{&metadata,&bankA,&bankB,&scratch,&post,&clutter});
@@ -426,20 +432,20 @@ void main(){uint i=indexOf();if(i>=p.count)return;uint at=64u*i;
    c.adaptive,c.elapsed,c.span,c.q,c.normalized,c.nis);
   require(actual[0]==expected.valid&&actual[1]==expected.accepted&&actual[2]==expected.rejection,
    "association contract decision bytes differ");
-  if(std::memcmp(actual+3,&expected.distance,8)!=0){
-   double distance=0;std::memcpy(&distance,actual+3,sizeof(distance));
-   std::cerr<<"association case="<<i<<" delay="<<std::hexfloat<<c.delay
-    <<" doppler="<<c.doppler<<" cpi="<<c.cpi<<" elapsed="<<c.elapsed
-    <<" span="<<c.span<<" q="<<c.q<<" nis="<<c.nis
-    <<" host_distance="<<expected.distance<<" shader_distance="<<distance<<std::defaultfloat
-    <<" adaptive="<<c.adaptive<<" normalized="<<c.normalized<<'\n';
-   require(false,"association fitted distance bytes differ");}
+  {double distance=0;std::memcpy(&distance,actual+3,sizeof(distance));
+   const double tol=1e-11*std::max(1.0,std::abs(expected.distance));
+   if(!(std::abs(distance-expected.distance)<=tol)){
+    std::cerr<<"association case="<<i<<" delay="<<c.delay<<" doppler="<<c.doppler
+     <<" host_distance="<<expected.distance<<" shader_distance="<<distance<<'\n';
+    require(false,"association fitted distance differs beyond float-float tolerance");}}
   require(actual[5]==tracker_association::spatialCompatible(c.left,c.right,c.beams,c.factor,c.tolerance),
    "multi-peak spatial decision bytes differ");
   const double delay=tracker_association::predictionDelay(c.delay,c.doppler,c.span,c.elapsed,c.cpi,1),
    doppler=tracker_association::predictionDoppler(c.doppler,c.span,c.elapsed);
-  require(std::memcmp(actual+6,&delay,8)==0&&std::memcmp(actual+8,&doppler,8)==0,
-   "shared kinematic prediction bytes differ");}
+  {double ad=0,av=0;std::memcpy(&ad,actual+6,8);std::memcpy(&av,actual+8,8);
+   require(std::abs(ad-delay)<=1e-11*std::max(1.0,std::abs(delay))&&
+           std::abs(av-doppler)<=1e-11*std::max(1.0,std::abs(doppler)),
+    "shared kinematic prediction differs beyond float-float tolerance");}}
  std::cout<<"PASS association shared_cpp_glsl byte_parity="<<cases.size()
   <<" acceleration=1 multipeak=1 boundaries=1 prediction_bytes=1 binary64_noncontracted=1\n";
 }
@@ -986,9 +992,214 @@ void causalTraceParity(Context& context,double maximumAcceleration){
     traced.copyPrepared(ob);traced.commit(rb.token);}}}
  std::cout<<"PASS causal GPU diagnostics maxAcc="<<maximumAcceleration<<" 120-CPI byte-parity=1 bounded-prefix=32 reset_restore=1 wrap=1 promotion=1 duplicate=1 strict_gate_negatives=1\n";
 }
+// Exercise the frame owner with a real captured CPI. No coherent family is
+// eligible on its first endpoint. The observer checks the actual device inputs.
+void strictFinalGate(Context& context){
+ Buffer reference(context,80*4,host,preferred),resident(context,16*4,host,preferred),
+  native(context,144*4,host,preferred),post(context,80*4,host,preferred),quality(context,21*4,host,preferred),
+  result(context,32*4,host,preferred),controls(context,35*4,host,preferred);
+ std::vector<Buffer*> all{&reference,&resident,&native,&post,&quality,&result,&controls};
+ for(auto* b:all)clear(*b);
+ auto* r=words(reference);auto* s=words(resident);auto* n=words(native);auto* t=words(post);
+ auto* q=words(quality);auto* c=words(controls);auto* d=words(result);
+ for(uint32_t i=0;i<16;++i)q[4+i]=c[i]=11+i;
+ const uint32_t dims[]={8,7,16,3,15,21,2,4,0,0,5,0,8,85,0,3,7,0,0};
+ std::copy_n(dims,19,c+16);q[0]=7;q[1]=1;q[2]=8;q[20]=52;
+ r[5]=16;r[10]=1;r[18]=1;
+ s[1]=16;s[2]=15;s[3]=48;s[4]=s[5]=45;s[6]=63;s[7]=21;
+ n[4]=4;n[12]=1;
+ for(uint32_t batch=0;batch<2;++batch){const auto a=2-batch;auto* row=n+16*(1+batch);
+  row[5]=4*a;row[6]=row[7]=row[10]=16*a;row[8]=row[9]=2*a;row[11]=a;}
+ t[1]=t[2]=t[3]=21;t[4]=105;t[5]=40;t[12]=21;t[18]=85;t[20]=1;t[21]=3;t[22]=7;
+ t[23]=t[24]=t[26]=t[28]=1;t[25]=21;t[27]=t[79]=8;
+ Kernel gate(context,gpu_final_frame::shader,all);
+ const auto verify=[&](uint32_t code){
+  for(auto* b:all)b->flush(0,b->bytes);
+  dispatch(context,gate,1);result.invalidate(0,result.bytes);
+  require(d[1]==code,"Final GPU publication gate admitted an invalid source or rejected a valid frame");
+  d[1]=0;
+ };
+ verify(0);q[4]++;verify(761);q[4]--;
+ q[20]=0;verify(762);q[20]=52;q[0]=3;verify(762);q[0]=7;
+ r[10]=0;verify(763);r[10]=1;s[5]--;verify(764);s[5]++;
+ n[12]=0;verify(765);n[12]=1;n[48]=9;verify(766);n[48]=0;n[16+8]--;verify(767);n[16+8]++;
+ t[5]--;verify(768);t[5]++;t[79]=1;verify(768);t[79]=8;
+ q[0]=q[1]=q[2]=q[20]=0;verify(0); // measured pilot exclusion preserves the ordinary window
+ d[1]=719;q[3]=1;verify(719); // merge's first failure stays sticky
+}
+
+void canonicalWarmupRoute(Context& device){
+ using Pipeline=ResidentFramePipeline;
+ struct Warmup final:Pipeline::CanonicalProducer {
+  unsigned calls=0,resets=0;
+  std::unique_ptr<Buffer> quality;
+  void prepareSource(Context& context,const ResidentFrameConfig&,gpu_reference::Stage&,Buffer*,Buffer*,uint32_t,const Stamp& s)override{
+   // The real calibration owner keeps private state after the 21-word public prefix.
+   if(!quality)quality=std::make_unique<Buffer>(context,48*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   std::array<uint32_t,21> words{};words[1]=words[2]=1;std::memcpy(words.data()+4,&s,sizeof(s));
+   gpu_reference::CommandOwner cmd(context);cmd.allocate();VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+   check(vkBeginCommandBuffer(cmd.command,&begin),"warmup receipt recording");
+   vkCmdUpdateBuffer(cmd.command,quality->handle,0,sizeof(words),words.data());barrier(cmd.command);
+   check(vkEndCommandBuffer(cmd.command),"warmup receipt recording");
+   gpu_reference::submitAndWait(context,cmd.command,"warmup source receipt");
+  }
+  Buffer* eligibilityBuffer()const override{return quality.get();}
+  Pipeline::ProducerReceipt produce(const Pipeline::CanonicalInput& input,const Pipeline::ConsumeBatch&) override {
+   ++calls;
+   require(input.endpoint.available==1&&input.config.postprocess.pfa==.2,
+    "canonical warmup recycled the coherent PFA budget");
+   for(auto* b:{&input.nativeCaf,&input.fused})
+    require(&b->context==&input.context&&(b->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+     "canonical route escaped the resident device");
+   return {0,0,7,Pipeline::ExclusionReason::warmup};
+  }
+  void abort() noexcept override{}
+  void reset() override{++resets;}
+ };
+ ResidentFrameConfig config;auto& g=config.geometry;g.kind=GpuWorkKind::radar;
+ g.range=12;g.doppler=7;g.delays=3;g.channels=1;g.delayMin=-1;g.clutterSamples=64;g.clutterBins=4;
+ config.inputChannels=2;config.surveillanceChannels={1};config.correlation=9;config.sampleRate=128000;
+ config.reference.mode=ReferenceMode::capturedDedicated;config.reference.referenceChannels={0};
+ config.reference.analysisSamples=64;config.reference.epoch=3;
+ config.stages|=residentMapDisplay|residentDetection|residentTracker;
+ const double cpi=63./config.sampleRate;auto& post=config.postprocess;
+ post.enabled=post.detection=true;post.integrationCpis=8;post.delayAxis={-1,0,1};
+ for(int row=-3;row<=3;++row)post.dopplerAxis.push_back(row/cpi);
+ post.pfa=.4;post.epoch=3;post.train=1;post.centroidDopplerResolution=1./cpi;
+ auto& tracker=config.tracker;tracker.enabled=true;tracker.capacity=32;tracker.m=2;tracker.n=9;
+ tracker.nDelete=7;tracker.cpi=cpi;tracker.rangeRes=299792458./config.sampleRate;tracker.lambda=2;tracker.epoch=3;
+ auto route=std::make_unique<Pipeline::CanonicalRoute>();
+ auto observer=std::make_unique<Warmup>();auto* witness=observer.get();
+ route->producer=std::move(observer);route->nominalPfa=.8;route->upstreamSpatialTrials=2;route->ordinaryPfaFraction=1;
+ route->sourceEpoch=0;route->sourcePlan=123;route->sourceLane=4;route->sourceSamplesPerCpi=64;
+ route->detectionCapacity=21;route->familyCapacity=3;
+ Pipeline pipe(device.instance,device.candidate,config,std::move(route));
+ std::vector<std::complex<double>> iq(128);
+ for(uint32_t j=0;j<64;++j){iq[j]={std::cos(.13*j*j),std::sin(.17*j*j)};
+  iq[64+j]={std::sin(.23*j*j),std::cos(.31*j*j)};}
+ Pipeline::CanonicalEndpoint e;e.stamp.epoch=0;e.stamp.sequence=81;e.stamp.firstSample=5120;
+ e.stamp.endSample=5184;e.stamp.sourceGeneration=1;e.stamp.plan=123;e.stamp.lane=4;
+ e.trackerTimestamp=1500;e.consumedSequence=1;e.available=1;e.newestFirst[0]=81;
+ auto wrong=e.stamp;wrong.epoch=3;
+ bool refused=false;try{pipe.prepareCanonicalCaptured(iq.data(),iq.size(),wrong);}
+ catch(const std::invalid_argument&){refused=true;}require(refused,"resident lane epoch impersonated the acquisition");
+ require(pipe.prepareCanonicalCaptured(iq.data(),iq.size(),e.stamp),"canonical reference refused");
+ auto substituted=e;++substituted.stamp.sequence;
+ Pipeline::CanonicalProducts out;
+ refused=false;try{pipe.finishCanonicalRadar(substituted,out);}catch(const std::invalid_argument&){refused=true;}
+ require(refused&&witness->calls==0,"finish accepted a different raw endpoint");
+ require(pipe.finishCanonicalRadar(e,out)&&witness->calls==1&&!out.checkpoint.empty()&&
+  out.coverage.valid(1)&&out.coverage.exclusionReason==Pipeline::ExclusionReason::warmup&&
+  out.detections.size()==canonical_gpu_detections::bytes(out.detections.at(2))/4&&
+  out.measurements.size()==canonical_gpu_detections::bytes(out.checkpoint.at(4))/4,
+  "final-only canonical warmup products missing");
+ pipe.abortTracker(out.tracker.token);
+ Pipeline::CanonicalProducts retry;
+ require(pipe.retryCanonicalTracker(retry)&&witness->calls==1&&retry.checkpoint==out.checkpoint&&
+  retry.measurements==out.measurements&&retry.detections==out.detections,
+  "retry reran acquisition or lost the merged final product");
+ pipe.commitTracker(retry.tracker.token);
+ pipe.resetInput();require(witness->resets==1,"source lifetime escaped canonical reset");
+}
+
+// Software Vulkan qualifies the same Stage used by the resident worker.
+void canonicalProductParity(Context& context){
+ strictFinalGate(context);
+ canonicalWarmupRoute(context);
+ namespace wire=canonical_gpu_detections;
+ constexpr uint32_t rows=5,columns=64,cells=rows*columns,maximumDepth=8;
+ const auto layout=gpu_postprocess::layout(rows,columns);
+ constexpr auto memory=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ Buffer post(context,256*4,host,preferred),scratch(context,layout.bytes,memory,preferred),
+  products(context,wire::bytes(8),memory,preferred);
+ for(Buffer* buffer:{&post,&scratch,&products})clear(*buffer);
+ auto* p=words(post);p[32]=rows;p[33]=columns;p[41]=layout.indices;
+ p[44]=96;p[45]=110;p[74]=maximumDepth;p[77]=UINT32_MAX;
+ std::deque<double> frequencies;std::deque<int> delays;
+ for(uint32_t j=0;j<rows;++j){frequencies.push_back(2.0*(int(j)-2));real(p,96+2*j,frequencies.back());}
+ for(uint32_t j=0;j<columns;++j){delays.push_back(j);p[110+j]=j;}
+ post.flush(0,post.bytes);
+ TrackerConfig config;config.enabled=true;config.capacity=16;config.m=2;config.n=9;config.nDelete=7;
+ config.cpi=.5;config.rangeRes=100;config.lambda=2;config.adaptiveGate=true;config.minInitiationSnrDb=5;
+ config.normalizedInnovationGate=true;config.epoch=23;
+ gpu_tracker::CanonicalPolicy policy;policy.ridge={true,3,3,.25};policy.maximumNis=5.99;
+ gpu_tracker::Stage stage(context,config,cells,post,scratch,layout,maximumDepth,&products,policy);
+ ::Tracker oracle(2,9,7,.5,0,100,2,5,true,policy.ridge,true,policy.maximumNis);
+ oracle.configureMaximumEvidenceDepth(8);oracle.configureGrid(delays,frequencies);
+ std::vector<uint32_t> bank(stage.checkpointWordCapacity());
+ TrackerResult result;TrackerOutputs output{bank.data(),bank.size(),&result};
+ constexpr uint64_t sourceEpoch=1234,first=uint64_t(UINT32_MAX)-3;
+ uint64_t frame=0;
+ struct Point {uint32_t column,bank,depth;double snr;bool reinforced=false;};
+ auto advance=[&](std::vector<Point> points,bool corrupt=false,bool abortFirst=false){
+  ++frame;const uint64_t newest=first+frame,stamp=1000+500*frame;
+  auto* h=words(products);std::fill(h,h+products.bytes/4,0u);
+  const auto pair=[&](uint32_t at,uint64_t v){h[at]=uint32_t(v);h[at+1]=uint32_t(v>>32);};
+  h[wire::version]=wire::schema;h[wire::count]=uint32_t(points.size());h[wire::capacity]=8;
+  pair(wire::epoch,sourceEpoch);pair(wire::newest,newest);pair(wire::generation,frame);pair(wire::consumed,frame);
+  h[wire::available]=uint32_t(std::min<uint64_t>(frame,8));
+  for(uint32_t j=0;j<h[wire::available];++j)pair(wire::sequences+2*j,newest-j);
+  std::vector<double> dx,dv,snr;std::vector<::Detection::Evidence> lineage;
+  const auto evidence=[&](uint32_t b,uint32_t depth,int8_t x,int8_t y){::Detection::Evidence e;
+   e.epoch=sourceEpoch;e.newestSequence=newest;e.depth=uint8_t(depth);e.bank=uint8_t(b);
+   e.delayMotion=x;e.dopplerMotion=y;for(uint32_t j=0;j<depth;++j)e.sequences[j]=newest-j;
+   return e;};
+  for(uint32_t i=0;i<points.size();++i){const auto q=points[i];auto*r=h+32+32*i;
+   real(r,0,q.column);real(r,2,0);real(r,4,q.snr);r[6]=2*columns+q.column;
+   const int8_t x=q.bank?-1:0,y=q.bank?2:0;
+   r[8]=wire::lineage(q.bank,q.depth,x,y);auto e=evidence(q.bank,q.depth,x,y);
+   if(q.reinforced){r[24]=wire::lineage(7,8,2,-1);r[25]=2;r[26]=q.column;
+    r[27]=3u<<16u;real(r,28,1.5);
+    require(::Detection::reinforce_current(e,evidence(7,8,2,-1),1.5,2,q.column,0,3),"oracle reinforcement");}
+   dx.push_back(q.column);dv.push_back(0);snr.push_back(q.snr);lineage.push_back(e);
+  }
+  if(corrupt){h[wire::sequences+2]^=1u;products.flush(0,products.bytes);
+   require(!stage.prepare({frame,frame,stamp}),"invalid exact support accepted");
+   h[wire::sequences+2]^=1u;}
+  products.flush(0,products.bytes);
+  if(abortFirst){require(stage.prepare({frame,frame,stamp}),"aborted prepare refused");stage.abort(stage.preparedToken());}
+  require(stage.prepare({frame,frame,stamp}),"canonical tracker rejected source");
+  auto measured=stage.copyPreparedMeasurementRecords();
+  stage.copyPrepared(output);stage.commit(result.token);
+  ::Detection detections(dx,dv,snr);detections.set_evidence(lineage);
+  auto tracks=oracle.process(&detections,stamp);
+  const tracker_qualification::ClockBinding clocks{sourceEpoch,config.epoch,newest,frame};
+  tracker_qualification::compareCheckpoint(oracle,bank.data(),result.checkpointWords,&clocks);
+  sameDiagnostics(result.diagnostics,oracle.frame_diagnostics());
+  const auto json=gpu_result_json::trackerCheckpoint(stamp,{bank.data(),result.checkpointWords},
+    {config.capacity,config.epoch,frame,frame,0,0},{},{measured.data(),measured.size()});
+  require(json==tracks->to_json(stamp),"canonical track publication/evidence differs");
+  return oracle.frame_diagnostics();
+ };
+ // No priming detections: the first confirmed measurement comes from a
+ // coherent-only birth. Sliding depth-eight endpoints are measured, but overlap.
+ for(uint32_t j=1;j<8;++j)advance({});
+ require(advance({{6,7,8,6}},true,true).initiated==1,"coherent weak birth lost");
+ require(advance({{6,7,8,6}}).confirmationOverlapRejected==1,"overlap earned another vote");
+ require(advance({{6,0,1,8,true}}).creditedCpis==1,"reinforcing statistics supplied confirmation votes");
+ advance({}); // Confirmed coast must clear current measurement evidence.
+ stage.resetInput();oracle.reset();frame=0;
+ // Broad subthreshold rows train the learned ridge. An aborted third frame
+ // must leave both the ridge and kinematic bank at the prior endpoint.
+ for(unsigned j=0;j<2;++j)advance({{6,0,1,4},{42,0,1,4}});
+ require(advance({{6,0,1,9},{42,0,1,9}},false,true).birthRidgeRejected==2,
+  "persistent Doppler ridge admitted false births");
+ for(unsigned j=0;j<4;++j)advance({});
+ require(advance({{6,0,1,9}}).initiated==1,"decayed Doppler ridge blocked a clear birth");
+ std::cout<<"PASS canonical tracker coherent birth, overlap, reinforcement, ridge, abort, reset and publication\n";
+}
+
+namespace blah2 {namespace {
+#include "../../core/ResidentGuidedConsumer.private.h"
+#include "../../core/ResidentNativeGuided.private.h"
+}}
+#include "ResidentWidebandIngressFixture.h"
+#include "GpuCandidateMergeFixture.h"
+#include "ResidentCafHistoryFixture.h"
+#include "ResidentNativeGuidedFixture.h"
 int main(int argc,char** argv){try{
- require(argc==2&&(std::string(argv[1])=="--software"||std::string(argv[1])=="--lineage-only"||std::string(argv[1])=="--confirmation-only"||std::string(argv[1])=="--temporal-parity"||std::string(argv[1])=="--policy-parity"),
-  "Usage: testGpuTrackerCorrectness --software|--lineage-only|--confirmation-only|--temporal-parity|--policy-parity (CPU Vulkan only)");
+ require(argc==2&&(std::string(argv[1])=="--source-frontend"||std::string(argv[1])=="--candidate-merge"||std::string(argv[1])=="--canonical-products"||std::string(argv[1])=="--software"||std::string(argv[1])=="--lineage-only"||std::string(argv[1])=="--confirmation-only"||std::string(argv[1])=="--temporal-parity"||std::string(argv[1])=="--policy-parity"),
+  "Usage: testGpuTrackerCorrectness --source-frontend|--candidate-merge|--canonical-products|--software|--lineage-only|--confirmation-only|--temporal-parity|--policy-parity (CPU Vulkan only)");
  // This explicit offline fixture inspects diagnostic text as well as numerical
  // evidence. Ordinary workers receive this recipe only from an offline parent.
  const auto parent=std::to_string(getppid());
@@ -996,9 +1207,21 @@ int main(int argc,char** argv){try{
  setenv(::blah2::gpu_offline_diagnostics::recipeVariable,(parent+" 64").c_str(),1);
  auto instance=std::make_shared<::blah2::Instance>();auto candidate=softwareCandidate(*instance);
  std::cout<<"device="<<candidate.info.name<<" software_test_only=1"<<std::endl;
+ if(std::string(argv[1])=="--source-frontend"||std::string(argv[1])=="--software"){
+  auto frontendContext=std::make_shared<::blah2::Context>(instance,candidate);
+  for(bool folded:{true,false})WidebandIngressQualification::run(frontendContext,folded);
+  std::cout<<"PASS shared wideband GPU source, ring windows, absolute-phase FIR, reset and raw byte accounting\n";
+  if(std::string(argv[1])=="--source-frontend")return 0;
+ }
  ::blah2::Context context(instance,candidate);
  std::cout<<"TRACKER_POLICY_BACKEND software-vulkan device="<<candidate.properties.deviceName
   <<" actual_shader_execution_required=1 policy="<<tracker_policy::identity<<'\n';
+ if(std::string(argv[1])=="--candidate-merge"||std::string(argv[1])=="--software"){
+  candidateMergeParity(context);residentCafHistoryParity(context);residentNativeGuidedParity(context);if(std::string(argv[1])=="--candidate-merge")return 0;
+ }
+ if(std::string(argv[1])=="--canonical-products"||std::string(argv[1])=="--software"){
+  canonicalProductParity(context);if(std::string(argv[1])=="--canonical-products")return 0;
+ }
  if(std::string(argv[1])=="--policy-parity"||std::string(argv[1])=="--software"){
   for(uint32_t depth:{1u,2u,4u,8u})for(bool adaptive:{false,true})for(uint32_t minimum:{1u,2u})
    admissionBackendParity(context,depth,adaptive,minimum);

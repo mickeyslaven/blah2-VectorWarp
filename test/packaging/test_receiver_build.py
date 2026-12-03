@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -102,6 +103,98 @@ exit 0
             "VECTORWARP_INTERNAL_ADAPTER_FIXTURE": "true",
         })
         return environment
+
+    def native_gate_run(self, *options, gate_exit=0):
+        """Execute the real build orchestration with bounded command fixtures."""
+        log = self.temp / "native-gate.jsonl"
+        log.write_text("")
+        environment = self.build_environment(True)
+        environment.update(NATIVE_GATE_LOG=str(log), NATIVE_GATE_EXIT=str(gate_exit))
+        preamble = f"#!{sys.executable}\n" + """import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+def record(kind):
+    with open(os.environ['NATIVE_GATE_LOG'], 'a') as stream:
+        stream.write(json.dumps({'kind': kind, 'args': args,
+            'jobs': os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL')}) + '\\n')
+"""
+        executable(self.tools / "python3", preamble + f"""
+if args and args[0].endswith('/prebuild_acceptance.py'):
+    record('gate')
+    sys.exit(int(os.environ['NATIVE_GATE_EXIT']))
+os.execv({sys.executable!r}, [{sys.executable!r}, *args])
+""")
+        executable(self.tools / "cmake", preamble + """
+record('all-build' if '--build' in args else 'configure')
+if '--build' in args and Path(args[1]).name == 'cmake':
+    sys.exit(83)  # Stop before artifact assembly; this fixture never compiles.
+""")
+        executable(self.tools / "npm", preamble + "record('npm')\n")
+        executable(self.tools / "ctest", preamble + "record('suite')\n")
+        pin = json.loads((ROOT / 'packaging/artifact-plan.json').read_text())['dependencies']['vcpkg']['commit']
+        executable(self.tools / "git", preamble + f"""
+if args[-2:] == ['rev-parse', 'HEAD']:
+    print({pin!r} if args[1].endswith('/vcpkg') else 'e' * 40)
+""")
+        result = subprocess.run([
+            'bash', str(BUILD_SCRIPT), '--backend', 'all', '--gpu', 'off',
+            '--jobs', '2', '--offline', '--deps-dir', str(self.dependencies),
+            '--build-dir', str(self.temp / 'native-build'), *options,
+        ], cwd=ROOT, env=environment, text=True, capture_output=True, timeout=15)
+        return result, [json.loads(line) for line in log.read_text().splitlines()]
+
+    def test_native_build_always_gates_with_werror_before_all_targets(self):
+        for options in ((), ('--test',)):
+            with self.subTest(options=options):
+                result, events = self.native_gate_run(*options)
+                self.assertEqual(result.returncode, 83, result.stdout + result.stderr)
+                configs = [row for row in events if row['kind'] == 'configure']
+                self.assertEqual(len(configs), 2)
+                for row in configs:
+                    self.assertIn('-DCMAKE_COMPILE_WARNING_AS_ERROR=ON', row['args'])
+                self.assertIn('-DBUILD_TESTING=ON', configs[0]['args'])
+                self.assertIn('-DBUILD_TESTING=OFF', configs[1]['args'])
+                self.assertEqual(events[0]['kind'], 'npm')
+                self.assertIn(str(ROOT / 'api'), events[0]['args'])
+                gates = [index for index, row in enumerate(events) if row['kind'] == 'gate']
+                self.assertEqual(len(gates), 1)
+                gate = events[gates[0]]
+                self.assertEqual(gate['jobs'], '2')
+                self.assertIn('--native-target', gate['args'])
+                self.assertIn('--native-test', gate['args'])
+                for value in ('blah2', 'testTracker', 'testDetectionMath', 'testMultiIlluminatorRadar',
+                              'multiIlluminatorRadar'):
+                    self.assertIn(value, gate['args'])
+                self.assertNotIn('--skip-target-build', gate['args'])
+                builds = [index for index, row in enumerate(events) if row['kind'] == 'all-build']
+                self.assertEqual(len(builds), 2 if options else 1)
+                self.assertTrue(all(gates[0] < index for index in builds))
+                self.assertEqual(sum(row['kind'] == 'suite' for row in events), bool(options))
+
+    def test_native_gate_refusal_prevents_every_all_target_build(self):
+        for options in ((), ('--test',)):
+            with self.subTest(options=options):
+                result, events = self.native_gate_run(*options, gate_exit=71)
+                self.assertEqual(result.returncode, 71, result.stdout + result.stderr)
+                self.assertEqual(events[-1]['kind'], 'gate')
+                self.assertFalse(any(row['kind'] in ('all-build', 'suite') for row in events))
+
+    def test_native_gate_accepts_additional_reviewed_targets_and_tests(self):
+        result, events = self.native_gate_run('--native-target', 'testCoherentReduction',
+                                             '--native-test', 'coherentReductionCpuContract')
+        self.assertEqual(result.returncode, 83, result.stdout + result.stderr)
+        args = next(row['args'] for row in events if row['kind'] == 'gate')
+        self.assertIn('testCoherentReduction', args)
+        self.assertIn('coherentReductionCpuContract', args)
+
+    def test_native_gate_rejects_empty_review_declarations(self):
+        for option in ('--native-target', '--native-test'):
+            for value in ('', ' \t'):
+                with self.subTest(option=option, value=value):
+                    result, events = self.native_gate_run(option, value)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('needs a nonempty name', result.stderr)
+                    self.assertEqual(events, [])
 
     def test_public_build_rejects_receiver_subset_artifacts(self):
         environment = self.build_environment(True)

@@ -1,6 +1,9 @@
 #pragma once
+#include "GpuResidentSharedSource.h"
 #include "TemporalCandidateCell.h"
 #include "data/Detection.h"
+#include "process/conditioning/AtscPilotReceipt.h"
+#include "process/tracker/CanonicalGpuDetections.h"
 // GPU-result views only: validation and legacy JSON formatting; no DSP math.
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -16,6 +19,7 @@
 #include <string>
 #include <array>
 #include <algorithm>
+#include <map>
 #include <vector>
 namespace blah2::gpu_result_json {
 template<class T> struct View {const T* data=nullptr;
@@ -313,7 +317,7 @@ require(v.published.count==v.total-v.tentative,"GPU publication count differs");
  if(t.measurementKnown){w.Key("measured");w.Bool(t.measured);
   w.Key("source");w.String(t.source==1?"detector":"prediction");
   if(t.measured){w.Key("measurement_evidence");rapidjson::Document storage;
-   Detection::evidence_json(t.measurementEvidence,storage.GetAllocator(),true).Accept(w);}}
+   Detection::evidence_json(t.measurementEvidence,storage.GetAllocator(),t.measurementEvidence.bank<5).Accept(w);}}
  w.Key("associated_delay");
  array(w,t.history.delay);
  w.Key("associated_doppler");
@@ -544,6 +548,153 @@ inline double realPair(const uint32_t*w,size_t at){const uint64_t bits=wordPair(
 double value;
 std::memcpy(&value,&bits,sizeof(value));
 return value;}
+// Decode the final device-selected measurement. The candidate producer and
+// tracker transport only one exact frame support vector, newest first.
+inline Detection::Evidence canonicalMeasurement(const uint32_t* header,const uint32_t* record){
+ using namespace canonical_gpu_detections;
+ const auto unpack=[&](uint32_t packed){
+  Detection::Evidence evidence;
+  evidence.epoch=wordPair(header,epoch);evidence.newestSequence=wordPair(header,newest);
+  evidence.bank=uint8_t(packed);evidence.depth=uint8_t(packed>>8);
+  evidence.delayMotion=int8_t((packed>>16)&255u);evidence.dopplerMotion=int8_t(packed>>24);
+  require(evidence.depth<=8&&evidence.depth<=header[available],"GPU measurement window too short");
+  for(uint32_t j=0;j<evidence.depth;++j)evidence.sequences[j]=wordPair(header,sequences+2*j);
+  require(Detection::valid_evidence(evidence),"GPU measurement support invalid");
+  return evidence;
+ };
+ auto result=unpack(record[primary]);
+ for(uint32_t i=0;i<3;++i){const uint32_t at=reinforcement+i*familyWords;
+  if(!record[at])continue;
+  const uint32_t bp=record[at+3];
+  require(Detection::reinforce_current(result,unpack(record[at]),realPair(record,at+4),
+    record[at+1],record[at+2],bp&65535u,bp>>16),"GPU measurement reinforcement invalid");
+ }
+ return result;
+}
+inline Detection canonicalDetections(View<uint32_t> source,uint64_t cells){
+ shape(source);
+ require(source.count>=canonical_gpu_detections::headerWords,"Missing fixed detection header");
+ const auto* h=source.data;const uint32_t n=h[canonical_gpu_detections::count];
+ require(source.count==canonical_gpu_detections::bytes(n)/4&&h[0]==1&&!h[1]&&n<=h[3],
+   "Invalid fixed detection count");
+ std::vector<double> delay,doppler,snr;
+ std::vector<uint32_t> spatial;std::vector<Detection::Evidence> evidence;
+ delay.reserve(n);doppler.reserve(n);snr.reserve(n);spatial.reserve(n);evidence.reserve(n);
+ for(uint32_t i=0;i<n;++i){
+  const auto* row=h+32+32ull*i;const auto d=realPair(row,0),f=realPair(row,2),s=realPair(row,4);
+  finite(d);finite(f);finite(s);require(row[6]<cells,"Fixed detection CUT exceeds source grid");
+  delay.push_back(d);doppler.push_back(f);snr.push_back(s);spatial.push_back(row[7]);
+  evidence.push_back(canonicalMeasurement(h,row));
+ }
+ Detection result(std::move(delay),std::move(doppler),std::move(snr));
+ result.set_evidence_identity(wordPair(h,4),wordPair(h,6));result.set_evidence(std::move(evidence));
+ result.set_spatial(std::move(spatial));return result;
+}
+struct FixedFrameOutput {
+ View<uint32_t> detections,measurements,tracks;
+ uint64_t initiated=0,iqBytes=0;
+ std::optional<resident::SourceFrontendReceipt> source=std::nullopt;
+};
+// The tracker appends admitted births to its final bank. Match their
+// retained measurement words exactly, including spatial and lineage fields.
+inline rapidjson::Value fixedBirths(const FixedFrameOutput& out,rapidjson::Document::AllocatorType& a){
+ rapidjson::Value births(rapidjson::kArrayType);
+ if(!out.initiated)return births;
+ constexpr size_t width=canonical_gpu_detections::recordWords,header=canonical_gpu_detections::headerWords;
+ require(out.tracks.count>=32&&out.measurements.count>=header&&out.detections.count>=header,"Missing fixed birth publication");
+ const auto* tracks=out.tracks.data;const auto total=wordPair(tracks,4);
+ const auto stride=tracks[1]/4;const uint32_t n=out.detections.data[2];
+ require(stride>=32&&out.initiated<=total&&total==(out.tracks.count-32)/stride&&
+  out.measurements.count==header+total*width&&out.detections.count==header+size_t(n)*width,"Invalid birth publication extent");
+ std::map<std::array<uint32_t,width>,uint32_t> candidates;
+ for(uint32_t i=0;i<n;++i){
+  std::array<uint32_t,width> record{};std::copy_n(out.detections.data+header+width*i,width,record.begin());
+  require(candidates.emplace(record,i).second,"Ambiguous fixed detector record");
+ }
+ for(size_t i=total-out.initiated;i<total;++i){
+  const auto* row=tracks+32+stride*i;std::array<uint32_t,width> record{};
+  std::copy_n(out.measurements.data+header+width*i,width,record.begin());
+  const auto hit=candidates.find(record);
+  require(wordPair(row,8)==1&&record[8]&&hit!=candidates.end(),"New track lacks its exact accepted detection");
+  rapidjson::Value entry(rapidjson::kObjectType);entry.AddMember("track_id",row[12]&65535u,a);
+  entry.AddMember("candidate_index",hit->second,a);births.PushBack(entry,a);
+ }
+ return births;
+}
+inline std::string fixedPublicationReceipt(const std::string& detectionJson,
+ const canonical_gpu_detections::ProducerReceipt& coverage,const canonical_gpu_detections::Accounting& counts,
+ uint32_t available,uint64_t firstSample,uint64_t endSample,uint64_t sourcePlan,uint32_t lane,
+ uint64_t generation,uint64_t consumed,uint32_t stageMask,View<uint8_t> deviceEvidence,bool refineDopplerPhase,const FixedFrameOutput* final=nullptr,const conditioning::AtscPilotReceipt* atsc=nullptr){
+ static constexpr const char* fields[]={"selected_families","frozen_phases","tested_phases","threshold_accepted",
+  "interpolated_accepted","accepted_families","no_accepted_phase","ordinary_overlap","key_excluded",
+  "centroid_excluded","published_families","unevaluated_phases","interpolation_excluded"};
+ static constexpr const char* reasons[]={"none","warmup","pilot_quality","conditioning_reset"};
+ rapidjson::Document d;d.Parse(detectionJson.c_str());
+ require(d.IsObject()&&d.HasMember("snr")&&d["snr"].IsArray()&&
+  canonical_gpu_detections::validAccounting(counts,coverage,available,d["snr"].Size(),refineDopplerPhase),
+  "Invalid fixed publication detector and disposition receipt");
+ require(deviceEvidence.data&&deviceEvidence.count>=256&&generation&&consumed,"Fixed worker receipt missing");
+ const auto hex=[&](size_t at,size_t n){static constexpr char digit[]="0123456789abcdef";std::string out;
+  out.reserve(n*2);for(size_t i=0;i<n;++i){unsigned b=deviceEvidence.data[at+i];out.push_back(digit[b>>4]);out.push_back(digit[b&15]);}return out;};
+ auto& allocator=d.GetAllocator();rapidjson::Value receipt(rapidjson::kObjectType),banks(rapidjson::kArrayType);
+ receipt.AddMember("schema","resident-fixed-publication-v1",allocator);
+ if(final){
+  receipt.AddMember("acquisition_input_bytes",final->iqBytes,allocator);
+  if(final->source){
+   const auto& s=*final->source;rapidjson::Value source(rapidjson::kObjectType);
+   source.AddMember("device_resident",true,allocator);
+   source.AddMember("channel_count",s.channelCount,allocator);source.AddMember("sample_rate_hz",s.rateHz,allocator);
+   source.AddMember("epoch",s.epoch,allocator);source.AddMember("first_sample",s.firstSample,allocator);
+   source.AddMember("end_sample",s.endSample,allocator);
+   source.AddMember("completed_lane_mask",s.completedLaneMask,allocator);source.AddMember("decimation_offset",s.decimationOffset,allocator);
+   source.AddMember("raw_input_bytes",(s.endSample-s.firstSample)*s.channelCount*8,allocator);
+   source.AddMember("cumulative_raw_uploaded_bytes",s.rawUploadedBytes,allocator);
+   source.AddMember("cumulative_raw_blocks",s.rawBlockCount,allocator);source.AddMember("source_last_end",s.sourceLastEnd,allocator);
+   source.AddMember("intermediate_d2h_bytes",s.intermediateD2HBytes,allocator);
+   source.AddMember("intermediate_h2d_bytes",s.intermediateH2DBytes,allocator);
+   receipt.AddMember("source_frontend",source,allocator);
+  }
+  receipt.AddMember("intermediate_signal_readback_guarded",true,allocator);
+  receipt.AddMember("final_detection_bytes",uint64_t(final->detections.count)*4,allocator);
+  receipt.AddMember("final_measurement_bytes",uint64_t(final->measurements.count)*4,allocator);
+  receipt.AddMember("final_track_state_bytes",uint64_t(final->tracks.count)*4,allocator);
+  receipt.AddMember("births",fixedBirths(*final,allocator),allocator);
+ }
+ if(atsc){
+  rapidjson::Value value(rapidjson::kObjectType);
+  const auto& q=atsc->quality;const auto& p=atsc->projection;
+  value.AddMember("quality_available",q.available,allocator);value.AddMember("pilot_candidate",q.pilotCandidate,allocator);
+  value.AddMember("coherence",q.coherence,allocator);value.AddMember("coarse_cfo_hz",q.cfoHz,allocator);
+  value.AddMember("cfo_hz",p.cfoHz,allocator);value.AddMember("cfo_locked",p.cfoLocked,allocator);
+  value.AddMember("qualified_cpis",p.qualifiedCpis,allocator);value.AddMember("failed_cpis",p.failedCpis,allocator);
+  value.AddMember("projection_applied",p.applied,allocator);value.AddMember("heldout_suppression_db",p.heldoutSuppressionDb,allocator);
+  value.AddMember("removed_power_fraction",p.removedPowerFraction,allocator);
+  value.AddMember("reason",rapidjson::Value(p.reason.c_str(),allocator),allocator);
+  receipt.AddMember("atsc_reference",value,allocator);
+ }
+ receipt.AddMember("source_plan",sourcePlan,allocator);receipt.AddMember("source_lane",lane,allocator);
+ receipt.AddMember("source_generation",generation,allocator);receipt.AddMember("consumed_sequence",consumed,allocator);
+ receipt.AddMember("resident_stage_mask",stageMask,allocator);
+ const auto config=hex(128,32),module=hex(160,32),device=hex(224,16),driver=hex(240,16);
+ receipt.AddMember("config_sha256",rapidjson::Value(config.c_str(),allocator),allocator);
+ receipt.AddMember("module_sha256",rapidjson::Value(module.c_str(),allocator),allocator);
+ receipt.AddMember("device_uuid",rapidjson::Value(device.c_str(),allocator),allocator);
+ receipt.AddMember("driver_uuid",rapidjson::Value(driver.c_str(),allocator),allocator);
+ receipt.AddMember("first_sample",firstSample,allocator);receipt.AddMember("end_sample",endSample,allocator);
+ receipt.AddMember("available_cpis",available,allocator);receipt.AddMember("eligible_depth_mask",coverage.eligibleMask,allocator);
+ receipt.AddMember("selection_capacity",coverage.selectionCapacity,allocator);
+ receipt.AddMember("refined_phase_trials",refineDopplerPhase,allocator);
+ receipt.AddMember("ranked_depth_mask",coverage.rankedMask,allocator);receipt.AddMember("excluded_depth_mask",coverage.excludedMask,allocator);
+ receipt.AddMember("exclusion_reason",rapidjson::StringRef(reasons[uint32_t(coverage.exclusionReason)]),allocator);
+ receipt.AddMember("ordinary_published",counts[48],allocator);
+ for(uint32_t bank=0;bank<3;++bank){rapidjson::Value row(rapidjson::kObjectType);
+  row.AddMember("depth",2u<<bank,allocator);
+  for(size_t n=0;n<sizeof(fields)/sizeof(*fields);++n)row.AddMember(rapidjson::StringRef(fields[n]),counts[16*bank+n],allocator);
+  banks.PushBack(row,allocator);}
+ receipt.AddMember("banks",banks,allocator);d.AddMember("fixed_publication",receipt,allocator);
+ rapidjson::StringBuffer buffer;rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+ d.Accept(writer);return {buffer.GetString(),buffer.GetSize()};
+}
 // History-word encoding is independent of checkpoint schema5's record layout.
 enum class HistoryEncoding {measurement,disjointCredit};
 inline HistoryEncoding historyEncoding(const uint32_t* checkpoint){
@@ -563,8 +714,8 @@ inline bool validHistoryMetadata(uint32_t word,HistoryEncoding encoding){
 // prefix and its GPU-selected publication slices; no tracker transition/ID,
 // prediction, count, or display-window computation occurs here.
 inline std::string trackerCheckpoint(uint64_t timestamp,View<uint32_t>bank,const CheckpointBinding&binding,
- const MeasurementWindow& measurement={}){
- shape(bank);
+ const MeasurementWindow& measurement={},View<uint32_t> canonicalRecords={}){
+ shape(bank);shape(canonicalRecords);
  shape(measurement.sequences);
  require(!measurement.sequences.count||(measurement.sequences.count<=8&&
   measurement.consumedSequence==binding.consumedSequence),"GPU measurement window binding differs");
@@ -578,6 +729,13 @@ inline std::string trackerCheckpoint(uint64_t timestamp,View<uint32_t>bank,const
  const uint64_t total=wordPair(w,4),published=wordPair(w,24);
  require(total<=binding.capacity&&total<=(SIZE_MAX-32)/recordWords&&bank.count==32+recordWords*size_t(total),"GPU tracker valid prefix differs");
  require(w[8]<65535&&w[9]==0&&wordPair(w,10)==binding.epoch&&wordPair(w,12)==binding.generation&&wordPair(w,14)==binding.consumedSequence,"GPU tracker checkpoint binding differs");
+ if(canonicalRecords.count){
+  const auto* h=canonicalRecords.data;
+  require(canonicalRecords.count==canonical_gpu_detections::headerWords+
+   total*canonical_gpu_detections::recordWords&&h[0]==canonical_gpu_detections::schema&&
+   h[1]==0&&h[12]>0&&h[12]<=8&&wordPair(h,8)==binding.generation&&
+   wordPair(h,10)==binding.consumedSequence,"GPU canonical track evidence binding differs");
+ }
  for(size_t i=28;i<32;++i)require(w[i]==0,"GPU tracker reserved header nonzero");
  require(w[27]||w[26]==0,"GPU tracker lineage policy invalid");
  if(w[27])require(w[26]<UINT32_MAX,"GPU tracker temporal counter invalid");
@@ -636,7 +794,18 @@ inline std::string trackerCheckpoint(uint64_t timestamp,View<uint32_t>bank,const
   rows[ordinal]={identity&65535u,state,realPair(w,base),realPair(w,base+2),realPair(w,base+6),measured,
    {{h.d.data(),h.d.size()},{h.f.data(),h.f.size()},{h.s.data(),h.s.size()},{h.m.data(),h.m.size()}},
    true,(newestPrivate&4u)!=0u,(newestPrivate&4u)!=0u?1u:0u};
-  if((newestPrivate&4u)&&measurement.sequences.count){
+  if(canonicalRecords.count){
+   const uint32_t* record=canonicalRecords.data+canonical_gpu_detections::headerWords+
+    i*canonical_gpu_detections::recordWords;
+   require(bool(newestPrivate&4u)==bool(record[8]),"GPU track measured source differs");
+   if(record[8]){
+    require(std::equal(record,record+6,w+base),"GPU track evidence kinematics differ");
+    auto evidence=canonicalMeasurement(canonicalRecords.data,record);
+    require(evidence.depth==(newestPrivate>>(encoding==HistoryEncoding::disjointCredit?5u:4u)),
+     "GPU track measurement depth differs");
+    rows[ordinal].measurementEvidence=std::move(evidence);
+   }
+  }else if((newestPrivate&4u)&&measurement.sequences.count){
    auto& evidence=rows[ordinal].measurementEvidence;
    evidence.epoch=measurement.epoch;
    evidence.newestSequence=measurement.sequences.data[measurement.sequences.count-1];

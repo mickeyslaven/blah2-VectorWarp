@@ -128,16 +128,18 @@ const capacity = 'process.tracker.gpu_capacity';
     canonical.process.surveillance_fusion.direct_path_null_db = 0;
     delete canonical.process.bearing.manifold_file;
     await fixture(canonical,true,({w})=>assert.equal(w.document.querySelector(
-      '[data-path="process.bearing.reference_anchor"] option[value="fixed_site_projected"]').disabled,false,
-      'Explicit projected geometry is transport-independent'));
+      '[data-path="process.bearing.reference_anchor"] option[value="fixed_site_projected"]').disabled,replay,
+      'Explicit projected geometry requires coherent acquisition'));
     canonical.process.performance.acceleration = 'cpu';
     const support = browserTopology.experimentalSettingSupport(canonical);
-    assert.equal(support.targetProtection,true,'Configured target protection is transport-independent');
+    assert.equal(support.targetProtection,!replay,'Target protection requires acquisition coherence evidence');
     assert.equal(support.complexCutout,replay,'Complex export remains replay-only');
     await fixture(canonical,true,({w,control})=>{
       const target = control('process.reference_synthesis.target_protection_enabled');
-      assert.equal(target.disabled,false);
-      target.checked = true; target.dispatchEvent(new w.Event('change',{bubbles:true}));
+      assert.equal(target.disabled,replay);
+      if (!replay) {
+        target.checked = true; target.dispatchEvent(new w.Event('change',{bubbles:true}));
+      }
       for (const key of ['mapping_confirmed','geometry_confirmed','orientation_confirmed'])
         assert.equal(JSON.parse(w.readFixtureDraft()).capture.device.array_geometry[key],true,
           'A processing-only edit preserves physical confirmations');
@@ -240,6 +242,12 @@ const capacity = 'process.tracker.gpu_capacity';
       assert.ok(control('capture.device.array_geometry.elements.0.position.0'));
       assert.equal(control('capture.device.array_geometry.elements.0.position.0').disabled,false);
       disabled(`${tbd}.enable`,false);disabled(`${tbd}.fractional_delay`,true);
+      disabled('process.bearing.enable',true);
+      disabled(capacity,true);
+      assert.match(control('process.bearing.enable').title,/Authenticated recorded coherence/);
+      const fusion = w.document.querySelector('[data-path="process.surveillance_fusion.mode"] option[value="coherent_beam_bank"]');
+      assert.equal(fusion.disabled,true);
+      assert.match(fusion.title,/Authenticated recorded coherence/);
       assert.equal(option('four').disabled,false);
       const select=option('four').parentElement;select.value='four';select.dispatchEvent(new w.Event('change',{bubbles:true}));
       disabled(`${tbd}.fractional_delay`,false);
@@ -291,12 +299,13 @@ const capacity = 'process.tracker.gpu_capacity';
         const input=get(`transmitter_location.${key}`);input.value=String(value);
         input.dispatchEvent(new w.Event('input',{bubbles:true}));
       }
-      assert.equal(fusion.disabled,false,'Explicit lane sites unlock qualified coherent fusion on CPU and resident');
-      disabled('process.bearing.enable',!selectable);
-      disabled(capacity,!selectable);
+      assert.equal(fusion.disabled,true,'Explicit lane sites do not manufacture replay coherence');
+      assert.match(fusion.title,/Authenticated recorded coherence/);
+      disabled('process.bearing.enable',true);
+      disabled(capacity,true);
       disabled('process.bearing.manifold_recorder.enabled',true);
       const projected=w.document.querySelector('[data-path="process.bearing.reference_anchor"] option[value="fixed_site_projected"]');
-      assert.equal(projected.disabled,!selectable,'Ideal qualified coherent replay lanes admit projected bearing');
+      assert.equal(projected.disabled,true,'Replay projected bearing requires authenticated coherence');
       assert.deepEqual(JSON.parse(w.readFixtureDraft()).process.multi_illuminator.illuminators[0].transmitter_location,
         {latitude:40.5,longitude:-80.5,altitude:320});
       const calibration=get('detection_manifold_file');calibration.value='/recording/lane-one-calibration.json';

@@ -18,6 +18,7 @@ struct Blah2ReceiverConfig {
   bool* saveIq = nullptr;
   const char* address = nullptr;
   const char* subdev = nullptr;
+  const char* timingSource = nullptr;
   const char* antenna[2]{};
   double gain[2]{};
   const char* serial[2]{};

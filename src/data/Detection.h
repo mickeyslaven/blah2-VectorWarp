@@ -10,6 +10,7 @@
 #include <vector>
 #include <complex>
 #include <array>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <rapidjson/document.h>
@@ -17,6 +18,7 @@
 class Detection
 {
 public:
+  struct CoherentReinforcement;
   // Radar-only, exact CPI support. Empty metadata means support unavailable;
   // it must never be expanded into an inferred temporal history.
   struct Evidence {
@@ -24,8 +26,23 @@ public:
     uint8_t depth = 0, bank = 0;
     int8_t delayMotion = 0, dopplerMotion = 0;
     std::array<uint64_t, 8> sequences{};
+    // Supporting statistics share the current measurement's source samples.
+    // They are never separate measurements, birth support, or M-of-N votes.
+    std::shared_ptr<const CoherentReinforcement> coherentReinforcement;
+  };
+  struct CoherentReinforcement {
+    struct Family {
+      Evidence lineage;
+      double cutToThreshold = 0;
+      uint32_t row = 0, column = 0, beam = 0, phaseTrial = 0;
+    };
+    std::array<Family, 3> families{}; // At most one accepted statistic per depth.
   };
   static bool valid_evidence(const Evidence& value);
+  static bool valid_coherent_reinforcement(const Evidence& primary);
+  static bool reinforce_current(Evidence& primary, const Evidence& coherent,
+    double cutToThreshold, uint32_t row, uint32_t column, uint32_t beam,
+    uint32_t phaseTrial);
   static rapidjson::Value evidence_json(const Evidence& value,
     rapidjson::Document::AllocatorType& allocator, bool compact = false);
   static rapidjson::Value identity_json(uint64_t epoch, uint64_t sequence,
@@ -103,6 +120,8 @@ public:
   /// the detector-selected temporal family and exact support lineage.
   /// It is deliberately a separate serializer so display payloads stay compact.
   std::string to_calibration_evidence_json(uint64_t timestamp) const;
+  // Replay parity of exact native primary state; observer annotations excluded.
+  std::string primary_sha256() const;
 
   /// @brief Update JSON to convert delay bins to km.
   /// @param json Input JSON string with delay field.

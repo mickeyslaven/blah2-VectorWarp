@@ -1,6 +1,8 @@
 #include "process/ambiguity/GpuWidebandProcess.h"
 #include "process/ambiguity/GpuWidebandFallback.h"
 #include "process/ambiguity/GpuWorkerLifetime.h"
+#include "process/analysis/MultiIlluminatorPipelineState.h"
+#include "process/utility/FixedExecutor.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <chrono>
@@ -114,7 +116,13 @@ TEST_CASE("wideband shared output leases preserve concurrent frames and bound re
       prior.front().samples.channels).front().data();
     auto lastOwner=prior.front().samples.owner;
     std::weak_ptr<const void> lifetime=lastOwner;
-    process->begin(next,first+31);
+    // The live consumer copies owned next-CPI input in the bounded submission
+    // pool while canonical radar reads the immutable prior output lease.
+    blah2::utility::FixedExecutor submitter(1);
+    blah2::multi_illuminator::PendingSubmission submission(submitter.submit(
+      [backend=process.get(),&next,first] { backend->begin(next,first+31); }));
+    verifyLeased(prior,input,first,config);
+    submission.get();
     REQUIRE(process->frameInFlight());
     REQUIRE_THROWS(process->process(input,first));
     REQUIRE_THROWS(process->reset());

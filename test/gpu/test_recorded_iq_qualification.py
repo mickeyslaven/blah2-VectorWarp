@@ -1,6 +1,7 @@
 """Data-only producer regressions. No fixture is physical qualification."""
 import copy
 import hashlib
+import importlib.util
 import json
 import struct
 from pathlib import Path
@@ -9,6 +10,9 @@ import unittest
 from unittest import mock
 
 import recorded_iq_qualification as measured
+COHORT_SPEC = importlib.util.spec_from_file_location('causal_cohort_fixture', Path(__file__).resolve().parents[1] / 'causal_cohort_fixture.py')
+COHORT = importlib.util.module_from_spec(COHORT_SPEC)
+COHORT_SPEC.loader.exec_module(COHORT)
 
 
 def fixture():
@@ -67,6 +71,11 @@ def fixture():
     adjudication = {"schema": "vectorwarp-recorded-negative-adjudication-v1", "reviewed": True,
         "coverageComplete": True, "wholePassDisjoint": True, "noTargets": True,
         "recordingSha256": "d"*64, "acquisitionSha256": "e"*64, "captureEpoch": 7, **window}
+    adjudication["independentCoverage"] = {key: value for key, value in adjudication.items()
+        if key in ("recordingSha256", "acquisitionSha256", "captureEpoch", "firstSample", "endSample")}
+    adjudication["independentCoverage"].update(basis="independent-target-adjudication",
+        evidenceSha256="f"*64, available=True, scopeComplete=True,
+        intervals=[{"firstSample": 0, "endSample": 2000, "available": True}])
     return plan, run, baseline, window, adjudication
 
 
@@ -99,6 +108,104 @@ def golden_fixture():
             "integrationCpis": 8, "trackerM": 2, "trackerN": 9, "trackerDelete": 7},
         "requiredTrackStates": ["ACTIVE"], "minimumCounts": {"detections": 1, "operationalTrackFrames": 1}}
     return plan, run, baseline, pair
+
+
+def coherent_negative_fixture(gpu=False, causal=False, spatial_trials=1):
+    plan, run, baseline, _ = golden_fixture()
+    _, _, _, window, adjudication = fixture()
+    if gpu:
+        baseline = copy.deepcopy(run)
+    else:
+        run = copy.deepcopy(baseline)
+    policy = measured.SCORE.CAUSAL_TEMPORAL_POLICY if causal else "coherent_fixed_hypothesis_publication_research_v1"
+    method = {"schema": "vectorwarp-coherent-negative-method-v1", "policy": policy}
+    for name, stream, enabled in (("baseline", baseline, False), ("candidate", run, True)):
+        config = stream["config"]
+        config["capture"]["replay"]["file"] = "/fixture/iq"
+        config["capture"]["replay"]["qualification"]["observer"] = {"directory": "/fixture/" + name}
+        config["network"] = {"ports": {"detection": 4000}}
+        config["save"] = {"path": "/fixture/" + name}
+        config["process"]["detection"] = {"enable": True, "track_before_detect": {
+            "enable": True, "max_cpis": 8, "phase_coherent": enabled, "phase_coherent_policy": policy}}
+        config["process"]["tracker"] = {"enable": True}
+        for index, observed in enumerate(stream["observer"]):
+            native = json.loads(observed["resolved_product_plan"])
+            native['pfa'] /= spatial_trials
+            if enabled:
+                native.update({"coherentIntegration.enabled": True, "coherentIntegration.minimumCoherence": 0,
+                    "coherentIntegration.minimumPilotCoherence": .25, "coherentIntegration.refineDopplerPhase": True,
+                    "coherentIntegration.upstreamSpatialTrials": spatial_trials,
+                    "temporal_statistic_policy": policy})
+            observed["resolved_product_plan"] = json.dumps(native)
+            observed["resolved_frontend_plan"] = '{"schema":"fixture-frontend","rate":1000}'
+            observed["input_lineage"] = {"available": True, "sampleInterval": "half-open",
+                "captureEpochExact": str(observed["captureEpoch"]),
+                "firstInputSampleExact": str(observed["captureFirst"]), "endInputSampleExact": str(observed["captureEnd"])}
+        for index, frame in enumerate(stream["products"]["detection"]):
+            lineage = stream["observer"][index * 3]["input_lineage"]
+            frame["input_lineage"] = copy.deepcopy(lineage)
+            frame["detector_integration"] = {"cpis": 8, "available_cpis": 8}
+            if causal:
+                frame['resolved_product_plan'] = stream['observer'][index * 3]['resolved_product_plan']
+                frame.update(evidence_identity={"epoch_exact": "7", "newest_sequence_exact": str(8 + 2 * index)}, primary_parity={
+                    "schema": "native-primary-bytes-v1", "map": "1" * 64,
+                    "detection": "2" * 64, "track": ("3" if enabled else "4") * 64})
+                frame["detector_integration"]["power_detector"] = {
+                    "passes": 4, "evaluated_cells": 100, "accepted_cells": 1, "nonfinite_cells": 0}
+                track = stream["products"]["track"][index]
+                track["trackerDiagnostics"] = {"initiated": 0, "promotions": 0}
+                for value in track["data"]: value["source"] = "detector"
+            if enabled:
+                frame["detector_integration"].update(
+                    pfa_allocation="half_power_half_all_fixed_coherent_hypotheses_no_recycling",
+                    coherent_qualification={"research_policy": policy, "production_qualified": False,
+                        "available": True, "fixed_union": {"complete": True, "evaluated": 28}})
+                if causal:
+                    pfa = 1e-5 / (4 * 192)
+                    observation = dict(track_id='0001', frozen_sequence_exact='8', epoch_exact='7',
+                        newest_sequence_exact='10', depth=2, cell=0, endpoint_model=0,
+                        support_sequences_exact=['10', '9'], support_first_samples_exact=['100', '90'],
+                        support_end_samples_exact=['110', '100'], frozen_end_sample_exact='90', frozen_trial_charge=192,
+                        cut_power=1., training_sum=1., training_count=1, frozen_test_pfa=pfa,
+                        frozen_test_threshold=1 / pfa - 1, cfar_passed=False)
+                    issued = dict(track_id='0001', epoch_exact='7', frozen_sequence_exact='8', due_sequence_exact='10',
+                        depth=2, future_cell=0, endpoint_model=0, frozen_end_sample_exact='90', raw_fresh_latency_cpis=2,
+                        measurement_delay_bins=0., measurement_doppler_hz=100.,
+                        delay_motion=0, doppler_motion=0,
+                        frozen_trial_charge=192, prior_support_sequences_exact=['8', '7'],
+                        prior_support_first_samples_exact=['80', '70'], prior_support_end_samples_exact=['90', '80'])
+                    qualification = frame["detector_integration"]["coherent_qualification"]
+                    qualification.pop("fixed_union")
+                    qualification.update(available=False, causal_continuation={
+                        "evaluated_frozen_candidates": index, "charged_trials": 192 if index else 0,
+                        "accepted_frozen_candidates": 0, "consumed_frozen_candidates": 0,
+                        "accepted_continuations": [], "consumed_continuations": [],
+                        "observations": [observation] if index else [], "issued_hypotheses": [] if index else [issued],
+                        "endpoint_trial_capacity": 192, "maximum_issued_identities_per_depth_per_freeze": 32,
+                        "endpoint_policy": "prior_constant_doppler_and_acceleration_v1",
+                        "maximum_endpoint_models_per_identity_depth": 2, "continuation_family_pfa": 1e-5 / 4,
+                        "depths": [2, 4, 8], "issued_by_depth": [0 if index else 1, 0, 0],
+                        "issued_identities_by_depth": [0 if index else 1, 0, 0], "cancelled_trials_refunded": False,
+                        "deduplicated_trials_refunded": False, "refused_trials_refunded": False,
+                        "error_control_scope": "per_endpoint_only_no_lifetime_fwer_claim",
+                        "births_allowed": False, "confirmation_credit_allowed": False,
+                        "reduced_charge_calibrated": False, "admission_threshold": "frozen_test_threshold",
+                        "charge_reason": "frozen_endpoint_capacity_192_no_cancellation_refund_uncalibrated"})
+            frame["product_stage_execution"] = {stage: {"backend": "cpu", "device": "",
+                "execution": {**lineage, "known": True, "frameBound": True,
+                              "cpuExecuted": True, "gpuExecuted": False}}
+                for stage in ("fusion", "temporal", "detector", "tracker")}
+        stream["configSha256"] = hashlib.sha256(measured.canonical(config)).hexdigest()
+        method[name] = {"configSha256": stream["configSha256"], "resolvedConfigSha256": stream["configSha256"],
+            "harnessBindings": {field: measured.field_at(config, field) for field in measured.HARNESS_FIELDS},
+            "planSha256ByLane": {"single": measured.corpus.resolved_plan_identity(stream, stream["observer"][0])},
+            "frontendPlanSha256ByLane": {"single": hashlib.sha256(
+                stream["observer"][0]["resolved_frontend_plan"].encode()).hexdigest()},
+            "stageBackendsByLane": {"single": {stage: "cpu" for stage in ("fusion", "temporal", "detector", "tracker")}}}
+    if causal:
+        COHORT.apply_cohort_contract(run['products']['detection'])
+    window["coherentMethod"] = method
+    return plan, run, baseline, window, adjudication
 
 
 def checkpoint_fixture(mode="fixed", kind="fp32", doppler=100):
@@ -220,6 +327,169 @@ def policy_fixture(root, minimum=2):
 
 
 class MeasuredQualificationTest(unittest.TestCase):
+    def test_causal_negative_pair_preserves_primary_and_population_contracts(self):
+        plan, run, baseline, window, adjudication = coherent_negative_fixture(causal=True)
+        result = measured.negative_window(run, baseline, window, adjudication, plan)
+        self.assertTrue(result['totalAndMeasuredUnmatchedNonincrease'])
+        self.assertTrue(result['causalPopulations'][0]['primaryParity']['no_new_track_ids'])
+        self.assertFalse(result['coherentMethod']['releaseQualified'])
+
+    def test_causal_negative_restores_spatial_reduced_pfa_and_rejects_budget_tampering(self):
+        values = coherent_negative_fixture(causal=True, spatial_trials=12)
+        plan, run, baseline, window, adjudication = values
+        result = measured.negative_window(run, baseline, window, adjudication, plan)
+        self.assertTrue(result['totalAndMeasuredUnmatchedNonincrease'])
+        ledger = run['products']['detection'][0]['detector_integration']['coherent_qualification']['causal_continuation']
+        ledger['continuation_family_pfa'] /= 12
+        with self.assertRaisesRegex(ValueError, 'family PFA'):
+            measured.negative_window(run, baseline, window, adjudication, plan)
+
+    def test_causal_negative_pair_refuses_changed_or_missing_power_and_population(self):
+        for fault in ('map', 'detection', 'passes', 'missing_counts', 'new_id', 'birth', 'confirmation',
+                      'missing_population', 'measured_increase', 'total_increase', 'charge', 'all_refused', 'raw_overlap',
+                      'unissued_cell', 'unissued_model', 'missing_issuance', 'refunded_capacity'):
+            plan, run, baseline, window, adjudication = coherent_negative_fixture(causal=True)
+            detected, tracked = run['products']['detection'][0], run['products']['track'][0]
+            if fault in ('map', 'detection'): detected['primary_parity'][fault] = '0' * 64
+            elif fault == 'passes': detected['detector_integration']['power_detector']['passes'] += 1
+            elif fault == 'missing_counts': detected['detector_integration'].pop('power_detector')
+            elif fault == 'new_id': tracked['data'][0]['id'] = '0002'
+            elif fault == 'birth': tracked['trackerDiagnostics']['initiated'] += 1
+            elif fault == 'confirmation': tracked['trackerDiagnostics']['promotions'] += 1
+            elif fault == 'missing_population': tracked.pop('trackerDiagnostics')
+            elif fault == 'measured_increase':
+                baseline['products']['track'][0]['data'][0].update(source='prediction', measured=False, state='COASTING')
+            elif fault == 'total_increase':
+                baseline['products']['track'][1].update(n=0, data=[])
+            elif fault == 'charge': detected['detector_integration']['coherent_qualification']['causal_continuation']['charged_trials_authoritative'] = True
+            elif fault == 'all_refused':
+                for frame in run['products']['detection']:
+                    ledger = frame['detector_integration']['coherent_qualification']['causal_continuation']
+                    ledger.update(refused_frozen_candidates=1, observations=[])
+            elif fault == 'missing_issuance':
+                detected['detector_integration']['coherent_qualification']['causal_continuation'].update(
+                    issued_hypotheses=[], issued_by_depth=[0, 0, 0], issued_identities_by_depth=[0, 0, 0])
+            elif fault == 'refunded_capacity':
+                detected['detector_integration']['coherent_qualification']['causal_continuation']['endpoint_trial_capacity'] = 96
+            else:
+                observed = run['products']['detection'][-1]['detector_integration']['coherent_qualification']['causal_continuation']['observations'][0]
+                if fault == 'unissued_cell': observed['cell'] = 1
+                elif fault == 'unissued_model': observed['endpoint_model'] = 1
+                else: observed['support_first_samples_exact'][-1] = '89'
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                measured.negative_window(run, baseline, window, adjudication, plan)
+
+    def test_causal_negative_window_retains_pre_window_issuance_context(self):
+        plan, run, baseline, window, adjudication = coherent_negative_fixture(causal=True)
+        window['firstSample'] = adjudication['firstSample'] = 1000
+        adjudication['independentCoverage']['firstSample'] = 1000
+        adjudication['independentCoverage']['intervals'][0]['firstSample'] = 1000
+        result = measured.negative_window(run, baseline, window, adjudication, plan)
+        audit = result['causalPopulations'][0]['primaryParity']['consumption']
+        self.assertEqual(audit['valid_observed_candidates'], 1)
+        self.assertEqual(audit['issued_hypotheses'], 1)
+        self.assertTrue(audit['exact_issuance_join'])
+
+    def test_all_refused_cohort_retains_reservation_but_is_not_negative_exposure(self):
+        plan, run, baseline, window, adjudication = coherent_negative_fixture(causal=True)
+        frames = run['products']['detection']
+        COHORT.apply_cohort_contract(frames, identities=1)
+        final = frames[-1]['detector_integration']['coherent_qualification']['causal_continuation']
+        final.update(observations=[], refused_frozen_candidates=1)
+        replay = dict(frames=dict(detection=frames, track=run['products']['track']))
+        audit = measured.SCORE.validate_causal_consumption(replay)
+        self.assertEqual(audit['reserved_trials'], 6)
+        self.assertEqual(audit['valid_observed_candidates'], 0)
+        self.assertEqual(audit['issued_hypotheses'], 1)
+        with self.assertRaisesRegex(ValueError, 'no evaluated coherent hypotheses'):
+            measured.negative_window(run, baseline, window, adjudication, plan)
+
+    def test_coherent_negative_methods_bind_exact_cpu_or_physical_frontend_pairs(self):
+        for gpu in (False, True):
+            values = coherent_negative_fixture(gpu)
+            plan, run, baseline, window, adjudication = values
+            result = measured.negative_window(run, baseline, window, adjudication, plan)
+            self.assertEqual(result["falseTracks"], result["baselineFalseTracks"])
+            self.assertFalse(result["coherentMethod"]["releaseQualified"])
+            self.assertEqual(result["coherentMethod"]["methodSha256"],
+                             hashlib.sha256(measured.canonical(window["coherentMethod"])).hexdigest())
+
+    def test_coherent_negative_method_refuses_unpinned_or_mixed_execution(self):
+        for defect in ("config", "plan", "frontend", "stage", "lineage", "policy", "device", "backend", "truth", "temporal", "no-coherent"):
+            plan, run, baseline, window, adjudication = coherent_negative_fixture()
+            if defect == "config": run["config"]["process"]["tracker"]["enable"] = False
+            elif defect == "plan": run["observer"][0]["resolved_product_plan"] += " "
+            elif defect == "frontend": run["observer"][0]["resolved_frontend_plan"] += " "
+            elif defect == "stage": run["products"]["detection"][0]["product_stage_execution"]["temporal"]["execution"]["cpuExecuted"] = False
+            elif defect == "lineage": run["products"]["detection"][0]["product_stage_execution"]["tracker"]["execution"]["endInputSampleExact"] = "999"
+            elif defect == "policy": window["coherentMethod"]["policy"] = "unqualified-future-policy"
+            elif defect == "device": run["device"]["id"] = "other"
+            elif defect == "backend": window["coherentMethod"]["candidate"]["stageBackendsByLane"]["single"]["tracker"] = "vulkan"
+            elif defect == "truth": run["truthUsedForInference"] = True
+            elif defect == "temporal": run["products"]["detection"][0]["detector_integration"]["cpis"] = 1
+            else:
+                for frame in run["products"]["detection"]:
+                    frame["detector_integration"]["coherent_qualification"]["fixed_union"]["evaluated"] = 0
+            with self.subTest(defect=defect), self.assertRaises((ValueError, AssertionError)):
+                measured.negative_window(run, baseline, window, adjudication, plan)
+
+    def test_coherent_negative_method_cannot_discount_undeclared_config_or_native_changes(self):
+        for defect in ("motion", "pfa", "frontend", "hidden-gpu", "injection", "missing-upstream", "invalid-upstream"):
+            plan, run, baseline, window, adjudication = coherent_negative_fixture()
+            declared = window["coherentMethod"]["candidate"]
+            if defect == "motion": run["config"]["process"]["detection"]["track_before_detect"]["motion_bins"] = 1
+            elif defect == "injection": run["config"]["capture"]["replay"]["inject_echo"] = {"state": True}
+            else:
+                for observed in run["observer"]:
+                    native = json.loads(observed["resolved_product_plan"])
+                    if defect == "pfa": native["pfa"] = .5
+                    elif defect == "hidden-gpu": native["coherentIntegration.requireGpuReduction"] = True
+                    elif defect == "missing-upstream": native.pop("coherentIntegration.upstreamSpatialTrials")
+                    elif defect == "invalid-upstream": native["coherentIntegration.upstreamSpatialTrials"] = 0
+                    else: observed["resolved_frontend_plan"] = '{"schema":"fixture-frontend","rate":2000}'
+                    observed["resolved_product_plan"] = json.dumps(native)
+            run["configSha256"] = hashlib.sha256(measured.canonical(run["config"])).hexdigest()
+            declared.update(configSha256=run["configSha256"], resolvedConfigSha256=run["configSha256"])
+            declared["planSha256ByLane"]["single"] = measured.corpus.resolved_plan_identity(run, run["observer"][0])
+            declared["frontendPlanSha256ByLane"]["single"] = hashlib.sha256(run["observer"][0]["resolved_frontend_plan"].encode()).hexdigest()
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                measured.negative_window(run, baseline, window, adjudication, plan)
+
+    def test_coherent_negative_method_preserves_independent_coverage_and_exact_exposure(self):
+        for defect in ("adsb", "coverage", "gap", "acquisition"):
+            plan, run, baseline, window, adjudication = coherent_negative_fixture()
+            if defect == "adsb": adjudication["independentCoverage"]["basis"] = "adsb-absence"
+            elif defect == "coverage": adjudication["independentCoverage"]["intervals"][0]["available"] = False
+            elif defect == "gap": run["products"]["timing"][0]["captureFirstEpochSample"] += 1
+            else: run["acquisition"]["recording_sha256"] = "0" * 64
+            with self.subTest(defect=defect), self.assertRaises((ValueError, AssertionError)):
+                measured.negative_window(run, baseline, window, adjudication, plan)
+
+    def test_coherent_negative_report_is_research_only_and_fails_false_track_increase(self):
+        for increase in (False, True):
+            plan, run, baseline, window, adjudication = coherent_negative_fixture()
+            if increase:
+                frame = run["products"]["track"][0]
+                frame["data"].append({"id": "extra", "state": "ACTIVE"}); frame["n"] += 1
+            policy = measured.gate.POLICY_PATH.read_bytes()
+            plan.update(schema="vectorwarp-recorded-iq-qualification-plan-v1",
+                policySha256=hashlib.sha256(policy).hexdigest(), negativeWindows=[window])
+            window.update(candidate="coherent", baseline="power")
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary); plan["runs"] = {}
+                for name, value in (("power", baseline), ("coherent", run), ("adjudication", adjudication)):
+                    body = measured.canonical(value); (root / (name + ".json")).write_bytes(body)
+                    reference = {"path": name + ".json", "sha256": hashlib.sha256(body).hexdigest()}
+                    if name == "adjudication": window["adjudication"] = reference
+                    else: plan["runs"][name] = reference
+                with self.assertRaisesRegex(ValueError, "research-only"):
+                    measured.produce(plan, root, root / "forbidden", policy)
+                report = measured.produce(plan, root, root / "report", policy, coherent_negative_only=True)
+                self.assertEqual(report["passed"], not increase)
+                self.assertFalse(report["releaseQualified"])
+                self.assertTrue((root / "report/coherent-negative-comparison.json").is_file())
+                self.assertFalse((root / "report/pre-soak-radar-evidence.json").exists())
+
     def test_policy_comparison_measures_exposure_latency_splits_coast_and_deletion(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary);plan, _, _, _, _, _ = policy_fixture(root)
@@ -496,6 +766,8 @@ class MeasuredQualificationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CUT"):
             measured.negative_window(bad, baseline, window, adjudication, plan)
         window["endSample"] += 1;adjudication["endSample"] += 1
+        adjudication["independentCoverage"]["endSample"] += 1
+        adjudication["independentCoverage"]["intervals"][0]["endSample"] += 1
         with self.assertRaisesRegex(ValueError, "incomplete"):
             measured.negative_window(run, baseline, window, adjudication, plan)
 
@@ -510,6 +782,22 @@ class MeasuredQualificationTest(unittest.TestCase):
         run["sourceSha"] = "f"*40
         with self.assertRaisesRegex(ValueError, "another exact candidate"):
             measured.validate_run(run, plan)
+
+    def test_negative_requires_independent_complete_available_nonoverlapping_coverage(self):
+        plan, run, baseline, window, adjudication = fixture()
+        for defect in ("absent", "adsb", "hash", "identity", "scope", "unavailable", "gap", "overlap"):
+            bad = copy.deepcopy(adjudication)
+            coverage = bad["independentCoverage"]
+            if defect == "absent": bad.pop("independentCoverage")
+            elif defect == "adsb": coverage["basis"] = "adsb-absence"
+            elif defect == "hash": coverage["evidenceSha256"] = "bad"
+            elif defect == "identity": coverage["recordingSha256"] = "0"*64
+            elif defect == "scope": coverage["scopeComplete"] = False
+            elif defect == "unavailable": coverage["intervals"][0]["available"] = False
+            elif defect == "gap": coverage["intervals"][0]["firstSample"] = 1
+            else: coverage["intervals"].append(copy.deepcopy(coverage["intervals"][0]))
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "coverage"):
+                measured.negative_window(run, baseline, window, bad, plan)
 
     def test_echo_requires_real_detections_tracks_and_fixed_weight_control(self):
         plan, control, _, pair, _ = fixture()

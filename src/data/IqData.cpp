@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <iostream>
 #include <cstdlib>
+#include <cstring>
 #include <chrono>
 
 #include "rapidjson/document.h"
@@ -33,12 +34,25 @@ void IqData::set_capacity_unlocked(uint32_t capacity)
 {
   if (capacity < get_length())
     throw std::runtime_error("IQ FIFO capacity is shorter than queued data");
+  if (ringCapture && capacity != ringData.size()) {
+    std::vector<std::complex<double>> resized(capacity);
+    if (ringCount) {
+      const std::size_t cap = ringData.size();
+      const std::size_t first = std::min(ringCount, cap - ringHead);
+      std::memcpy(resized.data(), ringData.data() + ringHead, first * sizeof(std::complex<double>));
+      if (ringCount > first)
+        std::memcpy(resized.data() + first, ringData.data(), (ringCount - first) * sizeof(std::complex<double>));
+    }
+    ringData.swap(resized);
+    ringHead = 0;
+  }
   n = capacity;
 }
 
 uint32_t IqData::get_length()
 {
   return floatCapture ? floatCaptureData->size() :
+    ringCapture ? static_cast<uint32_t>(ringCount) :
     contiguousActive ? contiguousCount : data->size();
 }
 
@@ -101,6 +115,17 @@ std::deque<std::complex<double>> IqData::get_data()
 {
   if (floatCapture)
     return floatCaptureData->copy(floatCaptureData->size());
+  if (ringCapture) {
+    std::deque<std::complex<double>> result;
+    if (ringCount) {
+      const std::size_t cap = ringData.size();
+      const std::size_t first = std::min(ringCount, cap - ringHead);
+      result.insert(result.end(), ringData.begin() + ringHead, ringData.begin() + ringHead + first);
+      if (ringCount > first)
+        result.insert(result.end(), ringData.begin(), ringData.begin() + (ringCount - first));
+    }
+    return result;
+  }
   if (contiguousActive) {
     const auto started = std::chrono::steady_clock::now();
     std::deque<std::complex<double>> result(contiguousData.begin(), contiguousData.begin() + contiguousCount);
@@ -121,12 +146,134 @@ const std::deque<std::complex<double>>& IqData::view_data() const
   return *data;
 }
 
+void IqData::enable_ring_capture()
+{
+  if (floatCapture)
+    throw std::logic_error("Ring capture cannot be combined with float capture");
+  if (get_length() != 0)
+    throw std::logic_error("Ring capture storage must be enabled on an empty FIFO");
+  contiguousActive = false;
+  contiguousCount = 0;
+  ringData.assign(n, std::complex<double>{});
+  ringHead = 0;
+  ringCount = 0;
+  ringCapture = true;
+}
+
+void IqData::push_back_batch(const std::complex<double>* samples, std::size_t count)
+{
+  if (!count) return;
+  if (!samples) throw std::invalid_argument("Null IQ sample batch");
+  if (!ringCapture) {
+    for (std::size_t i = 0; i < count; ++i) push_back(samples[i]);
+    return;
+  }
+  const std::size_t cap = ringData.size();
+  if (!cap) { droppedSamples += count; return; }
+  if (count >= cap) {
+    droppedSamples += ringCount + count - cap;
+    std::memcpy(ringData.data(), samples + (count - cap), cap * sizeof(std::complex<double>));
+    ringHead = 0;
+    ringCount = cap;
+    return;
+  }
+  if (ringCount + count > cap) {
+    const std::size_t retired = ringCount + count - cap;
+    ringHead = (ringHead + retired) % cap;
+    ringCount -= retired;
+    droppedSamples += retired;
+  }
+  const std::size_t tail = (ringHead + ringCount) % cap;
+  const std::size_t first = std::min(count, cap - tail);
+  std::memcpy(ringData.data() + tail, samples, first * sizeof(std::complex<double>));
+  if (count > first)
+    std::memcpy(ringData.data(), samples + first, (count - first) * sizeof(std::complex<double>));
+  ringCount += count;
+}
+
+void IqData::push_back_batch(const std::complex<float>* samples, std::size_t count)
+{
+  if (!count) return;
+  if (!samples) throw std::invalid_argument("Null IQ sample batch");
+  if (!ringCapture) {
+    for (std::size_t i = 0; i < count; ++i) push_back(std::complex<double>(samples[i]));
+    return;
+  }
+  const std::size_t cap = ringData.size();
+  if (!cap) { droppedSamples += count; return; }
+  if (count >= cap) {
+    droppedSamples += ringCount + count - cap;
+    const auto* src = samples + (count - cap);
+    for (std::size_t i = 0; i < cap; ++i) ringData[i] = std::complex<double>(src[i]);
+    ringHead = 0;
+    ringCount = cap;
+    return;
+  }
+  if (ringCount + count > cap) {
+    const std::size_t retired = ringCount + count - cap;
+    ringHead = (ringHead + retired) % cap;
+    ringCount -= retired;
+    droppedSamples += retired;
+  }
+  const std::size_t tail = (ringHead + ringCount) % cap;
+  const std::size_t first = std::min(count, cap - tail);
+  for (std::size_t i = 0; i < first; ++i) ringData[tail + i] = std::complex<double>(samples[i]);
+  for (std::size_t i = first; i < count; ++i) ringData[i - first] = std::complex<double>(samples[i]);
+  ringCount += count;
+}
+
+void IqData::drain_front_into(uint32_t count, IqData& destination)
+{
+  auto& dst = destination.resize_contiguous_for_write(count);
+  if (ringCapture) {
+    if (count > ringCount)
+      throw std::runtime_error("Attempting to drain past the end of ring buffer");
+    if (count) {
+      const std::size_t cap = ringData.size();
+      const std::size_t first = std::min<std::size_t>(count, cap - ringHead);
+      std::memcpy(dst.data(), ringData.data() + ringHead, first * sizeof(std::complex<double>));
+      if (count > first)
+        std::memcpy(dst.data() + first, ringData.data(), (count - first) * sizeof(std::complex<double>));
+      ringHead = (ringHead + count) % cap;
+      ringCount -= count;
+    }
+    return;
+  }
+  if (floatCapture) {
+    auto samples = floatCaptureData->copy(count);
+    floatCaptureData->discard(count);
+    std::copy(samples.begin(), samples.end(), dst.begin());
+    return;
+  }
+  materialize_deque();
+  if (count > data->size())
+    throw std::runtime_error("Attempting to drain past the end of a deque");
+  auto end = data->begin() + count;
+  std::copy(data->begin(), end, dst.begin());
+  data->erase(data->begin(), end);
+}
+
 std::deque<std::complex<double>> IqData::drain_front(uint32_t count)
 {
   if (floatCapture)
   {
     auto samples = floatCaptureData->copy(count);
     floatCaptureData->discard(count);
+    return samples;
+  }
+  if (ringCapture) {
+    if (count > ringCount)
+      throw std::runtime_error("Attempting to drain past the end of ring buffer");
+    std::deque<std::complex<double>> samples;
+    if (count) {
+      const std::size_t cap = ringData.size();
+      const std::size_t first = std::min<std::size_t>(count, cap - ringHead);
+      samples.insert(samples.end(), ringData.begin() + ringHead, ringData.begin() + ringHead + first);
+      if (count > first)
+        samples.insert(samples.end(), ringData.begin(), ringData.begin() + (count - first));
+      ringHead = (ringHead + count) % cap;
+      ringCount -= count;
+    }
     return samples;
   }
   materialize_deque();
@@ -164,6 +311,8 @@ std::deque<std::complex<double>> IqData::take_all()
     floatCaptureData->clear();
     return samples;
   }
+  if (ringCapture)
+    return drain_front(static_cast<uint32_t>(ringCount));
   materialize_deque();
   std::deque<std::complex<double>> samples;
   samples.swap(*data);
@@ -221,6 +370,12 @@ void IqData::discard_front(uint32_t count)
   if (floatCapture)
   {
     floatCaptureData->discard(count);
+    return;
+  }
+  if (ringCapture) {
+    if (count > ringCount) throw std::runtime_error("Attempting to discard past the end of ring buffer");
+    ringHead = (ringHead + count) % ringData.size();
+    ringCount -= count;
     return;
   }
   if (contiguousActive) {
@@ -312,6 +467,10 @@ void IqData::push_back(std::complex<double> sample)
   {
     const std::complex<float> value(sample);
     append_unlocked(&value, 1);
+    return;
+  }
+  if (ringCapture) {
+    push_back_batch(&sample, 1);
     return;
   }
   materialize_deque();
@@ -418,6 +577,13 @@ std::complex<double> IqData::pop_front()
     floatCaptureData->discard(1);
     return sample;
   }
+  if (ringCapture) {
+    if (!ringCount) throw std::runtime_error("Attempting to pop from an empty ring buffer");
+    const auto sample = ringData[ringHead];
+    ringHead = (ringHead + 1) % ringData.size();
+    --ringCount;
+    return sample;
+  }
   materialize_deque();
   if (data->empty()) {
     throw std::runtime_error("Attempting to pop from an empty deque");
@@ -442,6 +608,8 @@ void IqData::clear()
 {
   data->clear();
   contiguousCount = 0;
+  ringHead = 0;
+  ringCount = 0;
   if (floatCaptureData) floatCaptureData->clear();
 }
 

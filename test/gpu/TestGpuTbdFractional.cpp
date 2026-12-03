@@ -393,6 +393,92 @@ struct Fixture {
  }
 };
 
+// The production selection shader must preserve the actual winning phasor,
+// including its sign/phase, while leaving amplitude and beam ordering exact.
+void selectedComplexFusionParity(Context& context){
+ constexpr uint32_t nr=7,nc=3,n=nr*nc,channels=3,beams=8;
+ constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+ constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ Buffer maps(context,n*channels*8,host,preferred),weights(context,beams*channels*8,host,preferred),
+  fused(context,n*16,host,preferred),selected(context,n*16,host,preferred),
+  status(context,64,host,preferred),bank(context,n*beams*8,host,preferred);
+ for(bool whiten:{false,true})for(bool tied:{false,true}){
+  CoherentBeamBank::Config config;config.frequencyHz=100e6;config.beams=beams;
+  config.positionsM={{{0,0,0}},{{tied?0:.4,0,0}},{{0,tied?0:.7,0}}};
+  CoherentBeamBank cpu(config);
+  const std::vector<std::complex<double>> direct{{.8,.1},{.4,-.2},{.2,.4}};
+  const double scales[]={.5,1.25,2};cpu.calibrate(direct,whiten?scales:nullptr);
+  auto* packedWeights=static_cast<std::complex<float>*>(weights.mapped);
+  for(uint32_t channel=0;channel<channels;++channel){
+   std::vector<std::complex<double>> unit(channels);unit[channel]={1,0};
+   const auto values=cpu.complexBank(unit);
+   for(uint32_t beam=0;beam<beams;++beam)packedWeights[beam*channels+channel]=std::complex<float>(values[beam]);
+  }
+  weights.flush(0,weights.bytes);
+  for(bool replay:{false,true}){
+   std::vector<Buffer*> bindings{&maps,&fused,&status,&weights};if(replay)bindings.push_back(&bank);
+   Kernel baseline(context,gpu_resident::fusionShader(true,replay).c_str(),bindings);
+   bindings.push_back(&selected);
+   Kernel retained(context,gpu_resident::fusionShader(true,replay,true).c_str(),bindings);
+   for(unsigned frame=0;frame<2;++frame){
+    std::vector<Map<std::complex<double>>> inputs;
+    for(uint32_t channel=0;channel<channels;++channel)inputs.emplace_back(nr,nc);
+    std::vector<Map<std::complex<double>>*> views;
+    auto* packed=static_cast<std::complex<float>*>(maps.mapped);
+    for(uint32_t channel=0;channel<channels;++channel){auto& input=inputs[channel];views.push_back(&input);
+     input.delay={-1,0,1};input.doppler={-3,-2,-1,0,1,2,3};
+     for(uint32_t row=0;row<nr;++row)for(uint32_t col=0;col<nc;++col){
+      const uint32_t cell=row*nc+col;
+      std::complex<float> value{float(int((cell*13+channel*7)%23)-11)/8,
+       float(int((cell*5+channel*11)%19)-9)/8};
+      if(!cell)value={};
+      if(frame)value={-value.imag(),value.real()};
+      input.data[row][col]=std::complex<double>(value);
+      packed[channel*n+col*nr+(row+nr/2+1)%nr]=value;
+     }
+    }
+    maps.flush(0,maps.bytes);
+    const auto execute=[&](Kernel& kernel){
+     std::memset(status.mapped,0,size_t(status.bytes));status.flush(0,status.bytes);
+     gpu_reference::CommandOwner command(context);command.allocate();
+     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     check(vkBeginCommandBuffer(command.command,&begin),"Selected phasor recording");
+     gpu_resident::hostWrite(command.command);kernel.append(command.command,{n,nr,nc,channels,int32_t(beams)});
+     gpu_resident::hostRead(command.command);check(vkEndCommandBuffer(command.command),"Selected phasor recording end");
+     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command.command;
+     check(vkQueueSubmit(context.queue,1,&submit,context.fence),"Selected phasor submit");
+     check(vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_C(30000000000)),"Selected phasor fence");
+     check(vkResetFences(context.device,1,&context.fence),"Selected phasor fence reset");
+     status.invalidate(0,status.bytes);const auto* proof=static_cast<const uint32_t*>(status.mapped);
+     require(!proof[0]&&proof[6]==n*channels&&proof[7]==n,"Selected phasor fusion coverage differs");
+     fused.invalidate(0,fused.bytes);if(replay)bank.invalidate(0,bank.bytes);
+    };
+    execute(baseline);std::array<std::complex<double>,n> before{};std::memcpy(before.data(),fused.mapped,fused.bytes);
+    std::array<double,n*beams> beforeBank{};if(replay)std::memcpy(beforeBank.data(),bank.mapped,bank.bytes);
+    std::fill_n(static_cast<std::complex<double>*>(selected.mapped),n,
+     std::complex<double>{std::numeric_limits<double>::quiet_NaN(),0});selected.flush(0,selected.bytes);
+    execute(retained);selected.invalidate(0,selected.bytes);
+    require(std::memcmp(before.data(),fused.mapped,fused.bytes)==0,"Phasor retention changed detector amplitude/beam");
+    if(replay)require(std::memcmp(beforeBank.data(),bank.mapped,bank.bytes)==0,"Phasor retention changed replay bank");
+    Map<std::complex<double>> expected(nr,nc),complex(nr,nc);std::vector<uint32_t> beamIds;
+    cpu.process_into(views,expected,&beamIds,&complex);
+    const auto* actual=static_cast<const std::complex<double>*>(selected.mapped);
+    bool nonreal=false;
+    for(uint32_t cell=0;cell<n;++cell){const auto value=complex.data[cell/nc][cell%nc];
+     require(before[cell].imag()+1==beamIds[cell],"Selected GPU beam differs from canonical CPU winner");
+     require(std::abs(actual[cell]-value)<=2e-7*std::max(1.0,std::abs(value)),"Selected GPU phasor differs from CPU complex projection");
+     require(std::abs(std::abs(actual[cell])-before[cell].real())<=1e-12*std::max(1.0,before[cell].real()),
+      "Selected phasor is inconsistent with detector amplitude");
+     if(tied||!cell)require(beamIds[cell]==1,"Selected beam no longer uses first-wins ties");
+     nonreal=nonreal||std::abs(actual[cell].imag())>.01;
+    }
+    require(nonreal,"Selected complex fixture did not distinguish phase from real amplitude");
+   }
+  }
+ }
+ std::cout<<"PASS selected-complex fusion CPU/GPU parity whitening=off,on replay=off,on zero=1 ties=1 phase_rotation=1 detector_exact=1\n";
+}
+
 void coherentFusionPathParity(Fixture& fixture){
  auto& context=fixture.context;
  Buffer maps(context,cells*8,Fixture::host,Fixture::preferred),weights(context,4*8,Fixture::host,Fixture::preferred);
@@ -1004,10 +1090,14 @@ void clutterScratchParity(Context& context){
 }
 
 int main(int argc,char** argv)try{
- require(argc==2&&std::string(argv[1])=="--software","Usage: testGpuTbdFractional --software");
+ const bool selectedOnly=argc==3&&std::string(argv[2])=="--selected-complex-only";
+ require((argc==2||selectedOnly)&&std::string(argv[1])=="--software",
+  "Usage: testGpuTbdFractional --software [--selected-complex-only]");
  auto instance=std::make_shared<::blah2::Instance>();auto candidate=softwareCandidate(*instance);
  std::cout<<"device="<<candidate.info.name<<" software_only=1\n";
- ::blah2::Context context(instance,candidate);Fixture fixture(context);
+ ::blah2::Context context(instance,candidate);
+ selectedComplexFusionParity(context);if(selectedOnly)return 0;
+ Fixture fixture(context);
  fixture.geometryParity();
  fixture.mixedFamilyMergeParity();
  clutterScratchParity(context);

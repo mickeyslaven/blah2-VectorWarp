@@ -40,11 +40,45 @@ private:
   uint32_t integrationCpis;
 
 public:
+  struct Training { double sum = 0; uint32_t count = 0; };
+  struct FixedTraining {
+    std::vector<double> power;
+    std::vector<Training> training;
+    uint64_t repairs = 0;
+  };
+  // Bounded offline fixed-hypothesis preparation. Tree prefixes avoid a new
+  // training-window projection at each CUT; uncertain thresholds use the
+  // canonical ordered sum. A repair quota refuses the entire coherent arm.
+  FixedTraining fixedHypothesisTraining(const Map<std::complex<double>>& map,
+    const std::vector<uint8_t>& valid, uint64_t maximumRepairs,
+    const blah2::integration::EvidenceWorkBudget* budget = nullptr) const;
+  double matchedThreshold(const Training& training) const;
+  struct Observation {
+    uint32_t row = 0, column = 0;
+    double power = 0, threshold = 0, ratio = 0;
+  };
   // Optional replay observation at the actual pre-centroid comparison. Counts
   // include each ready temporal-bank CUT once, never the display-grid size.
   struct Trials {
     uint64_t evaluated = 0, accepted = 0, nonfinite = 0;
+    double maximumCutToThreshold = 0;
+    // Optional bounded strongest-ratio diagnostic/routing sample. Admission
+    // still charges every configured trial, not this selected subset.
+    uint32_t maximumObservations = 0;
+    // Routing only: never changes CUT acceptance or training support.
+    const std::vector<uint8_t>* observationCells = nullptr;
+    uint64_t observationEligible = 0; // Finite CFAR CUTs admitted by routing only.
+    std::vector<Observation> strongest;
   };
+  struct MatchedDecision {
+    double power = 0, ratio = 0;
+    std::unique_ptr<Detection> detection;
+  };
+  // One enabled CUT with positive-count, ordered training. Keep the
+  // comparison receipt on every call and only construct a detection on acceptance.
+  MatchedDecision processMatchedCut(const Map<std::complex<double>>& map, uint32_t row,
+    uint32_t column, const Training& training, Trials& trials,
+    const blah2::integration::EvidenceWorkBudget* budget = nullptr) const;
   /// @brief Constructor.
   /// @param pfa Probability of false alarm, numeric in [0,1].
   /// @param nGuard Number of single-sided guard cells.
@@ -58,6 +92,11 @@ public:
   /// @brief Destructor.
   /// @return Void.
   ~CfarDetector1D();
+  uint32_t guardCells() const { return uint32_t(nGuard); }
+  uint32_t trainingCells() const { return uint32_t(nTrain); }
+  double falseAlarmProbability() const { return pfa; }
+  int32_t minimumDelay() const { return minDelay; }
+  double minimumAbsDoppler() const { return minDoppler; }
   std::unique_ptr<CfarDetector1D> forIntegration(uint32_t cpis,
       double trials = 1) const {
     return std::make_unique<CfarDetector1D>(pfa / trials, nGuard, nTrain,
@@ -67,13 +106,22 @@ public:
   /// @param x Ambiguity map data of IQ samples.
   /// @param detectorPower Optional exact row-major power statistic. Temporal
   /// banks must provide this instead of re-squaring their display amplitudes.
+  /// @param trainingPower Optional separate row-major training statistic.
+  /// The caller must supply its null contract and matching aperture/support;
+  /// this is incompatible with cellBackgroundPower subtraction.
+  /// @param matchedTraining Optional per-CUT sum/count of training powers
+  /// formed with that CUT's fixed hypothesis. Its geometric support is
+  /// independent of validCells (the bounded CUT-selection mask). One-look
+  /// exponential CFAR only; no automatic mean-power/Gamma substitution.
   /// @return Detections from the 1D CFAR detector.
   std::unique_ptr<Detection> process(Map<std::complex<double>> *x,
     const std::vector<std::vector<double>>* cellBackgroundPower = nullptr,
     const blah2::integration::EvidenceWorkBudget* budget = nullptr,
     std::size_t maximumDetections = std::numeric_limits<std::size_t>::max(),
     uint64_t* truncatedDetections = nullptr, Trials* trials = nullptr,
-    const std::vector<double>* detectorPower = nullptr);
+    const std::vector<double>* detectorPower = nullptr,
+    const std::vector<double>* trainingPower = nullptr,
+    const std::vector<Training>* matchedTraining = nullptr);
 
   /// @brief Exclude unavailable temporal CUTs and training cells. An empty
   /// mask preserves the original detector contract and arithmetic order.
@@ -83,7 +131,9 @@ public:
     const blah2::integration::EvidenceWorkBudget* budget = nullptr,
     std::size_t maximumDetections = std::numeric_limits<std::size_t>::max(),
     uint64_t* truncatedDetections = nullptr, Trials* trials = nullptr,
-    const std::vector<double>* detectorPower = nullptr);
+    const std::vector<double>* detectorPower = nullptr,
+    const std::vector<double>* trainingPower = nullptr,
+    const std::vector<Training>* matchedTraining = nullptr);
 };
 
 #endif

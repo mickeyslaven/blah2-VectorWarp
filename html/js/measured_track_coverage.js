@@ -119,11 +119,13 @@
         if (!row || !/^[0-9a-f]{6}$/i.test(row.hex || '')) { available = complete = false; continue; }
         const value = aircraft.get(row.hex.toLowerCase()) || {eligible: [], scored: [], measured: []};
         for (const field of Object.keys(value)) {
-          if (!Array.isArray(row[field]) || row[field].some(interval => !valid(interval))) available = complete = false;
-          for (const [start, end] of (Array.isArray(row[field]) ? row[field] : []).filter(valid)) {
-            const clipped = [Math.max(from, start), Math.min(to, end)];
-            if (valid(clipped)) value[field].push(clipped);
-          }
+          if (!Array.isArray(row[field])) { available = complete = false; continue; }
+          row[field].forEach(interval => {
+            if (!valid(interval)) { available = complete = false; return; }
+            const start = Math.max(from, interval[0]), end = Math.min(to, interval[1]);
+            if (Number.isFinite(start) && Number.isFinite(end) && end > start)
+              value[field].push(start === interval[0] && end === interval[1] ? interval : [start, end]);
+          });
         }
         aircraft.set(row.hex.toLowerCase(), value);
       }
@@ -143,9 +145,17 @@
       eligibleMs += milliseconds(eligible); scoredMs += milliseconds(scored); measuredMs += milliseconds(measured);
       // Only fully observed internal gaps count. Eligibility breaks, unscored
       // time, and left/right-censored edges cannot become continuity claims.
+      // Both unions are sorted, and measured is already intersected with
+      // scored. Visit each measured interval once; restarting at its beginning
+      // for every sparse scored interval made retained history quadratic.
+      let measuredIndex = 0;
       for (const interval of scored) {
-        const support = intersect(measured, [interval]);
-        for (let i = 1; i < support.length; ++i) gaps.push((support[i][0] - support[i - 1][1]) / 1000);
+        let previousEnd = null;
+        while (measuredIndex < measured.length && measured[measuredIndex][0] < interval[1]) {
+          const support = measured[measuredIndex++];
+          if (previousEnd !== null) gaps.push((support[0] - previousEnd) / 1000);
+          previousEnd = support[1];
+        }
       }
     }
     gaps.sort((a, b) => a - b);

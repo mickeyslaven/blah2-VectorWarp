@@ -1,6 +1,9 @@
 #include "LegacyCfar.h"
 #include "process/detection/CfarDetector1D.h"
 #include "process/detection/IntegratedCfar.h"
+#include "process/detection/EmpiricalNullCalibrator.h"
+#include "process/integration/EvidenceWorkBudget.h"
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -149,6 +152,68 @@ size_t integratedRegression() {
   require(rejected, "CFAR accepted a malformed validity mask");
   return cases + 1;
 }
+void matchedSingleCutRegression() {
+  Map<std::complex<double>> map(3, 17);
+  fill(map, 772);
+  CfarDetector1D detector(.5, 0, 6, -9, 1);
+  const size_t cells = map.rows() * map.cols();
+  std::vector<uint8_t> cuts(cells), routing(cells);
+  std::vector<double> powers(cells);
+  std::vector<CfarDetector1D::Training> training(cells);
+  size_t cases = 0;
+  for (uint32_t row : {0u, 1u, 2u}) for (uint32_t column : {0u, 1u, 8u, 16u})
+    for (uint32_t count : {1u, 6u}) for (double sum : {0., 1., 6.})
+      for (double value : {0., std::nextafter(1., 0.), 1., std::nextafter(1., 2.), 2.})
+        for (bool routed : {false, true}) {
+          const size_t cut = size_t(row) * map.cols() + column;
+          std::fill(cuts.begin(), cuts.end(), 0);
+          cuts[cut] = 1; routing[cut] = routed;
+          map.data[row][column] = {value, -0.};
+          powers[cut] = std::norm(map.data[row][column]);
+          training[cut] = {sum, count};
+          CfarDetector1D::Trials expected, actual;
+          expected.maximumObservations = 1; expected.observationCells = &routing;
+          expected.evaluated = 7; expected.accepted = 4; expected.maximumCutToThreshold = .5;
+          expected.strongest.push_back({0, 0, 100., 1., 100.});
+          actual = expected;
+          auto reference = detector.process(&map, cuts, nullptr, nullptr, 2, nullptr, &expected,
+            &powers, nullptr, &training);
+          const auto decision = detector.processMatchedCut(map, row, column, training[cut], actual);
+          const double threshold = detector.matchedThreshold(training[cut]);
+          const double expectedRatio = threshold > 0 ? std::min(std::numeric_limits<double>::max(),
+            powers[cut] / threshold) : powers[cut] > 0 ? std::numeric_limits<double>::max() : 0.;
+          require(decision.power == powers[cut] && decision.ratio == expectedRatio &&
+            bool(decision.detection) == (reference->get_nDetections() > 0), "Matched CUT decision changed");
+          if (decision.detection) compare(*decision.detection, *reference);
+          require(actual.evaluated == expected.evaluated && actual.accepted == expected.accepted &&
+            actual.nonfinite == expected.nonfinite && actual.maximumCutToThreshold == expected.maximumCutToThreshold &&
+            actual.observationEligible == expected.observationEligible && actual.strongest.size() == expected.strongest.size(),
+            "Matched CUT counters changed");
+          if (!expected.strongest.empty()) {
+            const auto& a = actual.strongest.front(); const auto& b = expected.strongest.front();
+            require(a.row == b.row && a.column == b.column && a.power == b.power &&
+              a.threshold == b.threshold && a.ratio == b.ratio, "Matched CUT observation changed");
+          }
+          ++cases;
+        }
+  CfarDetector1D::Trials trials;
+  // Geometric validation belongs to the enabled native detector domain.
+  const auto gated = detector.processMatchedCut(map, 1, 0, {1., 99}, trials);
+  require(!trials.evaluated && !gated.detection, "Gated matched CUT was charged");
+  for (const CfarDetector1D::Training malformed : {CfarDetector1D::Training{0., 0},
+      {1., 99}, {-1., 1}, {std::numeric_limits<double>::infinity(), 1}}) {
+    bool refused = false;
+    try { detector.processMatchedCut(map, 0, 8, malformed, trials); }
+    catch (const std::invalid_argument&) { refused = true; }
+    require(refused, "Matched CUT accepted invalid positive-count training");
+  }
+  const blah2::integration::EvidenceWorkBudget expired{std::chrono::steady_clock::time_point::min()};
+  bool expiredRefused = false;
+  try { detector.processMatchedCut(map, 0, 8, {1., 1}, trials, &expired); }
+  catch (const std::runtime_error&) { expiredRefused = true; }
+  require(expiredRefused && !trials.evaluated, "Expired matched CUT was charged");
+  std::cout << "Single matched CUT exact-output cases passed: " << cases << '\n';
+}
 void observationRegression() {
   Map<std::complex<double>> map(3,5);
   map.delay={0,1,2,3,4};map.doppler={-10,0,10};map.noisePower=0;
@@ -179,8 +244,243 @@ void observationRegression() {
     std::numeric_limits<std::size_t>::max(),nullptr,&trials);
   require(trials.nonfinite>0,"Nonfinite trials were silently counted as finite negatives");
 }
+void apertureTrainingRegression() {
+  Map<std::complex<double>> map(1,5);
+  map.delay={0,1,2,3,4}; map.doppler={10}; map.noisePower=0;
+  for (auto& value : map.data[0]) value={2,0};
+  const double threshold=blah2::detection::integrated_cfar::alpha(.01,4,1);
+  map.data[0][2]={std::sqrt(threshold*1.1),0};
+  CfarDetector1D detector(.01,0,2,0,0);
+  require(detector.process(&map)->get_nDetections()==0,
+    "Phase-max fixture no longer rejects under its inflated background");
+  std::vector<double> training(5,1);
+  CfarDetector1D::Trials trials;
+  const auto detected=detector.process(&map,nullptr,nullptr,
+    std::numeric_limits<std::size_t>::max(),nullptr,&trials,nullptr,&training);
+  require(detected->get_nDetections()==1&&detected->get_delay()[0]==2&&
+    std::abs(trials.maximumCutToThreshold-1.1)<1e-12,
+    "CFAR did not use the separate aperture training statistic");
+  for (const auto& malformed : {std::vector<double>{1},
+      std::vector<double>{1,1,-1,1,1},
+      std::vector<double>{1,1,std::numeric_limits<double>::quiet_NaN(),1,1}}) {
+    bool rejected=false;
+    try { detector.process(&map,nullptr,nullptr,std::numeric_limits<std::size_t>::max(),
+      nullptr,nullptr,nullptr,&malformed); }
+    catch (const std::invalid_argument&) { rejected=true; }
+    require(rejected,"CFAR accepted malformed aperture training power");
+  }
+  std::vector<CfarDetector1D::Training> matched(5); matched[2] = {4, 4};
+  const std::vector<uint8_t> selected{0,0,1,0,0};
+  CfarDetector1D::Trials observed; observed.maximumObservations = 2;
+  require(detector.process(&map,selected,nullptr,nullptr,
+    std::numeric_limits<std::size_t>::max(),nullptr,&observed,nullptr,nullptr,&matched)->get_nDetections()==1 &&
+    observed.evaluated==1 && observed.strongest.size()==1 && observed.strongest[0].column==2,
+    "Matched training was conditioned on neighboring CUT-selection masks");
+  for (const auto malformed : {CfarDetector1D::Training{4,5}, {-1,4},
+      {std::numeric_limits<double>::quiet_NaN(),4}, {1,0}}) {
+    matched[2] = malformed; bool rejected = false;
+    try { detector.process(&map,selected,nullptr,nullptr,
+      std::numeric_limits<std::size_t>::max(),nullptr,nullptr,nullptr,nullptr,&matched); }
+    catch (const std::invalid_argument&) { rejected=true; }
+    require(rejected,"CFAR accepted malformed matched-hypothesis training");
+  }
+  CfarDetector1D::Trials ranked; ranked.maximumObservations = 2;
+  detector.process(&map,nullptr,nullptr,1,nullptr,&ranked,nullptr,&training);
+  require(ranked.strongest.size()==2 && ranked.strongest[0].column==2 &&
+    ranked.strongest[0].ratio >= ranked.strongest[1].ratio,
+    "Bounded CFAR candidate ranking lost strongest-ratio order");
+}
+// Independent statistical oracle for the coherent detector's PFA allocation.
+// These alternatives are deliberately test-only: a Gaussian null simulation is
+// not retained-IQ or false-track qualification and cannot select live policy.
+void coherentPolicyRegression() {
+  constexpr unsigned training = 12, cells = training + 1, depths[] = {2, 4, 8};
+  constexpr unsigned calibrationCount = 4096, nullCount = 8192, positiveCount = 1024;
+  constexpr double familyPfa = .05, declaredTrials = 4 + 8 + 16;
+  const auto alpha = [](double p, unsigned depth = 1) {
+    return blah2::detection::integrated_cfar::alpha(p, training, depth);
+  };
+  const double currentAlpha = alpha(familyPfa / 2);
+  const double coherentAlpha = alpha(familyPfa / (2 * declaredTrials));
+  const double hybridCoherentAlpha = alpha(familyPfa / (4 * declaredTrials));
+  std::array<double, 3> depthAlpha{}, hybridPowerAlpha{};
+  double commonAllocation = 0, depthAllocation = 0, hybridAllocation = familyPfa / 2;
+  for (unsigned d = 0; d < 3; ++d) {
+    depthAlpha[d] = alpha(familyPfa / (6 * (2 * depths[d])));
+    hybridPowerAlpha[d] = alpha(familyPfa / 12, depths[d]);
+    commonAllocation += 2 * depths[d] * familyPfa / (2 * declaredTrials);
+    depthAllocation += 2 * depths[d] * familyPfa / (6 * (2 * depths[d]));
+    hybridAllocation += familyPfa / 12 + 2 * depths[d] * familyPfa / (4 * declaredTrials);
+  }
+  require(std::abs(commonAllocation - familyPfa / 2) < 1e-15 &&
+    std::abs(depthAllocation - familyPfa / 2) < 1e-15 &&
+    std::abs(hybridAllocation - familyPfa) < 1e-15,
+    "Coherent depth/phase or hybrid allocation exceeded the declared PFA");
+
+  std::array<std::array<std::array<std::complex<double>, 8>, 16>, 3> rotations{};
+  for (unsigned d = 0; d < 3; ++d)
+    for (unsigned phase = 0; phase < 2 * depths[d]; ++phase)
+      for (unsigned age = 0; age < depths[d]; ++age)
+        rotations[d][phase][age] = std::polar(1.,
+          2 * std::acos(-1.) * phase * age / (2 * depths[d]));
+  struct Scores {
+    double current = 0;
+    std::array<double, 3> coherent{}, power{}, currentTraining{}, apertureTraining{}, matchedTraining{}, phaseUnion{};
+    double maximum() const { return *std::max_element(coherent.begin(), coherent.end()); }
+  };
+  std::mt19937 generator(275698);
+  std::normal_distribution<double> normal(0, std::sqrt(.5));
+  const auto sample = [&](bool positive, bool fallingNoise, bool correlated = false) {
+    std::array<std::array<std::complex<double>, cells>, 8> samples{};
+    for (unsigned age = 0; age < 8; ++age)
+      for (unsigned cell = 0; cell < cells; ++cell) {
+        const double scale = fallingNoise && age ? 10. : 1.;
+        samples[age][cell] = correlated && age ? samples[0][cell] :
+          scale * std::complex<double>{normal(generator), normal(generator)};
+        if (positive && cell == 0 && (!correlated || !age)) samples[age][cell] += 1.25;
+      }
+    double currentNoise = 0;
+    for (unsigned cell = 1; cell < cells; ++cell) currentNoise += std::norm(samples[0][cell]);
+    currentNoise /= training;
+    Scores result;
+    result.current = std::norm(samples[0][0]) / currentNoise;
+    for (unsigned d = 0; d < 3; ++d) {
+      std::array<double, cells> coherent{}, power{};
+      std::array<std::array<double, cells>, 16> phasePower{}; unsigned winner = 0;
+      for (unsigned cell = 0; cell < cells; ++cell) {
+        for (unsigned age = 0; age < depths[d]; ++age)
+          power[cell] += std::norm(samples[age][cell]) / depths[d];
+        for (unsigned phase = 0; phase < 2 * depths[d]; ++phase) {
+          std::complex<double> sum{};
+          for (unsigned age = 0; age < depths[d]; ++age)
+            sum += samples[age][cell] * rotations[d][phase][age];
+          phasePower[phase][cell] = std::norm(sum) / depths[d];
+          if (!cell && phasePower[phase][cell] > coherent[cell]) winner = phase;
+          coherent[cell] = std::max(coherent[cell], phasePower[phase][cell]);
+        }
+      }
+      double coherentNoise = 0, powerNoise = 0;
+      for (unsigned cell = 1; cell < cells; ++cell) {
+        coherentNoise += coherent[cell] / training;
+        powerNoise += power[cell] / training;
+      }
+      result.coherent[d] = coherent[0] / coherentNoise;
+      result.power[d] = power[0] / powerNoise;
+      result.currentTraining[d] = coherent[0] / currentNoise;
+      result.apertureTraining[d] = coherent[0] / powerNoise;
+      for (unsigned phase = 0; phase < 2 * depths[d]; ++phase) {
+        double noise = 0;
+        for (unsigned cell = 1; cell < cells; ++cell) noise += phasePower[phase][cell] / training;
+        const double ratio = noise > 0 ? phasePower[phase][0] / noise : 0;
+        if (phase == winner) result.matchedTraining[d] = ratio;
+        result.phaseUnion[d] = std::max(result.phaseUnion[d], ratio);
+      }
+    }
+    return result;
+  };
+  blah2::detection::EmpiricalNullCalibrator empirical(calibrationCount, calibrationCount);
+  for (unsigned i = 0; i < calibrationCount; ++i)
+    empirical.add("max-2-4-8", sample(false, false).maximum());
+  empirical.freeze();
+  require(empirical.minimumResolvableP("max-2-4-8") > 1e-5 / 2,
+    "A small max-statistic calibration incorrectly claimed operational rare-tail resolution");
+  const auto decisions = [&](const Scores& scores) {
+    const bool current = scores.current > currentAlpha;
+    std::array<bool, 9> result{current, current, current, current, current, current, current, current, current};
+    result[2] |= empirical.upperTailP("max-2-4-8", scores.maximum()) <= familyPfa / 2;
+    for (unsigned d = 0; d < 3; ++d) {
+      result[0] |= scores.coherent[d] > coherentAlpha;
+      result[1] |= scores.coherent[d] > depthAlpha[d];
+      result[3] |= scores.coherent[d] > hybridCoherentAlpha || scores.power[d] > hybridPowerAlpha[d];
+      result[4] |= scores.currentTraining[d] > coherentAlpha;
+      result[5] |= scores.apertureTraining[d] > coherentAlpha;
+      result[6] |= scores.apertureTraining[d] > hybridCoherentAlpha || scores.power[d] > hybridPowerAlpha[d];
+      result[7] |= scores.matchedTraining[d] > hybridCoherentAlpha;
+      result[8] |= scores.phaseUnion[d] > hybridCoherentAlpha;
+    }
+    return result;
+  };
+  std::array<unsigned, 9> nulls{}, positives{}, falling{}, correlated{};
+  for (unsigned i = 0; i < nullCount; ++i) {
+    const auto ordinary = decisions(sample(false, false));
+    const auto adversarial = decisions(sample(false, true));
+    const auto repeated = decisions(sample(false, false, true));
+    for (unsigned policy = 0; policy < nulls.size(); ++policy) {
+      nulls[policy] += ordinary[policy]; falling[policy] += adversarial[policy];
+      correlated[policy] += repeated[policy];
+    }
+  }
+  for (unsigned i = 0; i < positiveCount; ++i) {
+    const auto detected = decisions(sample(true, false));
+    for (unsigned policy = 0; policy < positives.size(); ++policy) positives[policy] += detected[policy];
+  }
+  const double tolerance = 4 * std::sqrt(familyPfa * (1 - familyPfa) / nullCount);
+  for (unsigned policy = 0; policy < nulls.size(); ++policy)
+    require(double(nulls[policy]) / nullCount < familyPfa + tolerance,
+      "Coherent allocation exceeded the stationary null PFA regression bound");
+  require(double(falling[0]) / nullCount < familyPfa + tolerance,
+    "Aperture training failed the falling-noise null regression");
+  require(double(falling[4]) / nullCount > 4 * familyPfa,
+    "Current-only training adversary no longer exposes its unqualified noise-scale assumption");
+  for (unsigned policy : {5u, 6u})
+    require(double(falling[policy]) / nullCount < familyPfa + tolerance,
+      "Power-aperture training failed the changing-noise null bound");
+  require(positives[5] > positives[0] && positives[6] > positives[3],
+    "Power-aperture training did not recover phase-coherent sensitivity");
+  require(double(correlated[5]) / nullCount > 4 * familyPfa,
+    "Identical-across-ages null no longer exposes the power-mean training scale error");
+  for (unsigned policy : {7u, 8u}) {
+    require(double(correlated[policy]) / nullCount < familyPfa + tolerance &&
+      double(falling[policy]) / nullCount < familyPfa + tolerance,
+      "Exact fixed-hypothesis complex training failed correlated/changing-noise null");
+    require(positives[policy] > positives[0], "Exact matched training did not recover coherent sensitivity");
+  }
+  require(positives[8] >= positives[7], "Per-phase normalized union lost the numerator winner");
+  // Second exact method, retained as a bounded research ablation: the best
+  // numerator need not have the best CUT/training ratio. Charge the same
+  // complete phase bank when testing each normalized hypothesis separately.
+  double largestCut = -1, numeratorWinnerRatio = 0, normalizedWinnerRatio = 0;
+  for (unsigned phase = 0; phase < 4; ++phase) {
+    const auto rotation = std::polar(1., 2 * std::acos(-1.) * phase / 4);
+    const double cut = std::norm(3. + rotation) / 2;
+    const double noise = std::norm(10.1 + 9.9 * rotation) / 2;
+    const double ratio = cut / noise;
+    if (cut > largestCut) { largestCut = cut; numeratorWinnerRatio = ratio; }
+    normalizedWinnerRatio = std::max(normalizedWinnerRatio, ratio);
+  }
+  require(numeratorWinnerRatio < hybridCoherentAlpha && normalizedWinnerRatio > hybridCoherentAlpha,
+    "Per-hypothesis normalized-union fixture no longer recovers the non-numerator winner");
+  // Research ablation only: this power-mean Laplace bound additionally needs
+  // temporal independence, disproved by the correlated null above. It is not
+  // an automatic production acceptance route.
+  // Exact Gaussian null tail with independent temporal variance weights. The
+  // ordinary one-look coefficient is conservative; the most concentrated
+  // aperture reaches its bound, so Gamma-L coefficients are not justified.
+  for (const auto& weights : {std::array<double, 8>{1,1,1,1,1,1,1,1},
+      std::array<double, 8>{1,100,100,100,100,100,100,100},
+      std::array<double, 8>{100,1,1,1,1,1,1,1},
+      std::array<double, 8>{1,0,0,0,0,0,0,0}}) {
+    double total = 0, survival = 1;
+    for (double weight : weights) total += weight;
+    for (double weight : weights)
+      survival *= std::pow(1 + hybridCoherentAlpha * weight / (training * total), -double(training));
+    require(survival <= familyPfa / (4 * declaredTrials) * (1 + 1e-12),
+      "Aperture-power Laplace-product bound exceeded the charged trial probability");
+  }
+  const char* names[] = {"declared_trials", "equal_depth", "empirical_max", "budgeted_hybrid", "current_training",
+    "aperture_power_rejected_correlated_null", "aperture_power_union_rejected_correlated_null",
+    "cut_matched_complex", "per_phase_matched_complex_union"};
+  std::cout << "coherent_policy,null/" << nullCount << ",positive/" << positiveCount
+    << ",falling_noise_null/" << nullCount << ",identical_age_null/" << nullCount << '\n';
+  for (unsigned policy = 0; policy < nulls.size(); ++policy)
+    std::cout << names[policy] << ',' << nulls[policy] << ',' << positives[policy] << ',' << falling[policy]
+      << ',' << correlated[policy] << '\n';
+}
 void regression() {
+  matchedSingleCutRegression();
   observationRegression();
+  apertureTrainingRegression();
+  coherentPolicyRegression();
   size_t cases = 0;
   for (const unsigned columns : {1, 2, 3, 7, 32, 256}) {
     Map<std::complex<double>> map(7, columns);

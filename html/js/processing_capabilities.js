@@ -131,18 +131,42 @@ function residentRouteRequested(config) {
   const mode = config.process?.performance?.acceleration ?? 'auto';
   return mode === 'gpu-resident' || (mode === 'auto' && residentRouteRequired(config));
 }
+function liveCanonicalResident(config) {
+  const process = config.process || {};
+  const replay = config.capture?.replay || {};
+  const tbd = process.detection?.track_before_detect || {};
+  const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
+  return replay.state !== true &&
+    residentRouteRequested(config) &&
+    process.clutter?.enable === true &&
+    process.detection?.enable === true &&
+    process.tracker?.enable === true &&
+    depth === 8 &&
+    tbd.enable === true &&
+    tbd.phase_coherent === true &&
+    ['coherent_fixed_hypothesis_publication_research_v1',
+     'coherent_causal_measured_prior_hybrid_research_v2'].includes(tbd.phase_coherent_policy) &&
+    process.evidence?.causal_funnel?.enabled !== true &&
+    replay.resident_snapshot?.enabled !== true &&
+    !['on', true].includes(process.bearing?.manifold_recorder?.enabled) &&
+    process.bearing?.enable !== true &&
+    config.save?.map !== true &&
+    config.save?.complex_cutout?.state !== true;
+}
 function experimentalSettingSupport(config, topology = processingCapabilities(config)) {
   const process = config.process || {}, multi = process.multi_illuminator?.enabled === true;
   const replay = config.capture?.replay?.state === true;
   const hostFrontend = ['cpu', 'gpu'].includes(process.performance?.acceleration);
   const residentProducts = residentRouteRequested(config) &&
     (process.surveillance_fusion?.mode ?? 'noncoherent') !== 'noncoherent';
-  return {residentProducts,
+  const canonicalResident = liveCanonicalResident(config);
+  return {residentProducts, canonicalResident,
     targetProtection: !multi && hostFrontend && topology.coherentSurveillance &&
       topology.confirmedGeometry && topology.referenceGeometry &&
       process.surveillance_fusion?.mode === 'coherent_beam_bank',
     complexCutout: replay && hostFrontend,
-    ridgeBirth: !residentProducts && process.detection?.enable === true && process.tracker?.enable === true};
+    ridgeBirth: (!residentProducts || canonicalResident) &&
+      process.detection?.enable === true && process.tracker?.enable === true};
 }
 
 // Waveform knowledge gates only conditioning/reconstruction. Raw measured IQ

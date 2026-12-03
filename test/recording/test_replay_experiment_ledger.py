@@ -58,19 +58,22 @@ def acquisition_contract(receiver="Kraken", channels=5):
 
 
 def encode_contract(contract):
-    # This fixture deliberately exercises RapidJSON's exponent spelling. It is
-    # not a general canonicalizer; production canonicalization is native.
+    # Match the fixture producer's exponent spelling before pinning its bytes;
+    # admission must not normalize this representation again.
     return json.dumps(contract, separators=(",", ":"), allow_nan=False).replace("1e-07", "1e-7").encode()
 
 
 def write_acquisition_manifest(path, contract):
-    digest = hashlib.sha256(encode_contract(contract)).hexdigest()
+    acquisition = encode_contract(contract)
+    digest = hashlib.sha256(acquisition).hexdigest()
     value = {"schema": "vectorwarp-acquisition-manifest-v1", "complete": True,
              "recordingSha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-             "acquisitionSha256": digest, "acquisition": contract}
-    # Pretty whitespace and Python's exponent spelling differ from the hash's
-    # canonical representation. The actual reader must still accept it.
-    Path(str(path) + ".acquisition.json").write_text(json.dumps(value, indent=2))
+             "acquisitionSha256": digest}
+    # Envelope whitespace is independent; the pinned object bytes must survive
+    # publication exactly, including the original decimal/exponent spellings.
+    envelope = json.dumps(value, indent=2)[:-1].rstrip()
+    Path(str(path) + ".acquisition.json").write_text(
+        envelope + ',\n  "acquisition": ' + acquisition.decode() + '\n}\n')
     return digest
 
 
@@ -211,6 +214,14 @@ class ReplayExperimentLedgerTest(unittest.TestCase):
             self.assertTrue(MODULE.verify_artifact(recording, root, "recording")["exact_acquisition"])
             recording["acquisition"]["sha256"] = "f" * 64
             with self.assertRaisesRegex(ValueError, "trusted replay metadata"):
+                MODULE.verify_artifact(recording, root, "recording")
+
+    def test_adjacent_rejects_reserialized_metadata_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); path, recording = self.recorded(root, adjacent=True)
+            sidecar = Path(str(path) + ".acquisition.json")
+            sidecar.write_text(json.dumps(json.loads(sidecar.read_text()), indent=2))
+            with self.assertRaisesRegex(ValueError, "metadata digest mismatch"):
                 MODULE.verify_artifact(recording, root, "recording")
 
     def test_embedded_tamper_and_untrusted_rehashed_metadata(self):

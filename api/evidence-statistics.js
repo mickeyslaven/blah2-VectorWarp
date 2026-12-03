@@ -321,6 +321,27 @@ function coverageBasis(passes) {
       measured: pass.measuredCoverage.measured}))};
 }
 
+// A response's overlapping windows often contain precisely the same retained
+// passes. Reuse that coverage only within this synchronous read and only when
+// neither cutoff clips any interval. No cache survives ingestion or a request.
+function summarizeMeasuredCoverage(passes, from, to, snapshots) {
+  const prior = snapshots?.find(row => row.to === to &&
+    (row.from === from || row.from <= row.first && from <= row.first) &&
+    row.passes.length === passes.length && row.passes.every((pass, index) => pass === passes[index]));
+  if (prior) return prior.value;
+  const basis = coverageBasis(passes);
+  const value = measuredCoverage.aggregate([basis], {from, to});
+  if (snapshots) {
+    let first = Infinity;
+    for (const row of basis.aircraft) for (const field of ['eligible', 'scored', 'measured'])
+      for (const interval of Array.isArray(row[field]) ? row[field] : [])
+        if (Array.isArray(interval) && interval.length === 2 && interval.every(Number.isFinite) &&
+            interval[1] > interval[0]) first = Math.min(first, interval[0]);
+    snapshots.push({passes, from, to, first, value});
+  }
+  return value;
+}
+
 function boundMeasuredCoverage(passes, maximum = MAX_TOTAL_COVERAGE_INTERVALS) {
   const fields = ['eligible', 'scored', 'measured'];
   const count = pass => fields.reduce((sum, field) => sum + (pass.measuredCoverage?.[field]?.length || 0), 0);
@@ -2121,7 +2142,7 @@ class EvidenceStatistics {
       pass.startedAt >= (this.state.liveScoreContract?.startedAt ?? -Infinity));
   }
 
-  summarize(duration, timestamp, currentContractOnly = false) {
+  summarize(duration, timestamp, currentContractOnly = false, coverageSnapshots) {
     const cutoff = duration === Infinity ? -Infinity : timestamp - duration;
     const included = pass => pass.siteKey === this.key && pass.lastAt >= cutoff &&
       (!pass.evaluationContractHash || pass.evaluationContractHash === this.scoreContractHash) &&
@@ -2183,7 +2204,7 @@ class EvidenceStatistics {
       tracking_yield: ratio(trackedCount, comparableCount),
       denominator_semantics: 'eligible passes have >=3 fresh searchable presence CPIs; yield and misses require >=3 association-eligible CPIs',
       cpi_exposure: exposure,
-      measured_track_coverage: measuredCoverage.aggregate([coverageBasis(observed)], {from: cutoff, to: timestamp}),
+      measured_track_coverage: summarizeMeasuredCoverage(observed, cutoff, timestamp, coverageSnapshots),
       live_to_date: {eligible_passes: liveEligible.length,
         association_eligible_passes: liveComparable.length,
         association_unresolved_passes: liveEligible.length - liveComparable.length,
@@ -2236,6 +2257,7 @@ class EvidenceStatistics {
   status(bearing = {}) {
     this.auditRetainedCaptures();
     const timestamp = this.now();
+    const coverageSnapshots = [];
     const live = this.latest.bearing?.data || [];
     return {schema: this.state.schema, site_key: this.key, updated_at: this.state.updatedAt,
       timing_policy: this.timingPolicy,
@@ -2248,7 +2270,7 @@ class EvidenceStatistics {
         last_rejection: this.lastEventTimeRejection},
       track_population: this.trackPopulation.snapshot(),
       windows: Object.fromEntries(Object.entries(WINDOWS).map(([name, duration]) =>
-        [name, this.summarize(duration, timestamp)])),
+        [name, this.summarize(duration, timestamp, false, coverageSnapshots)])),
       bearing: {...bearing, live: {tracks: live.length,
         publishable: live.filter(item => item.publishable === true).length,
         resolved: live.filter(item => item.resolved === true).length,
@@ -2298,6 +2320,7 @@ class EvidenceStatistics {
 
   liveStatus() {
     const timestamp = this.now();
+    const coverageSnapshots = [];
     const contractStartedAt = this.state.liveScoreContract?.startedAt || timestamp;
     const active = Object.values(this.state.active).filter(pass => this.isLivePass(pass))
       .map(pass => ({pass_id: pass.id, hex: pass.hex, flight: pass.flight,
@@ -2358,8 +2381,8 @@ class EvidenceStatistics {
       limits: {...this.limits, delay_definition: 'excess_bistatic_path_km',
         geometry_model: 'three-dimensional-WGS84-bistatic-slant-path'},
       windows: Object.fromEntries(Object.entries(WINDOWS).map(
-        ([name, duration]) => [name, this.summarize(duration, timestamp, true)])),
-      current_setup_lifetime: this.summarize(Infinity, timestamp),
+        ([name, duration]) => [name, this.summarize(duration, timestamp, true, coverageSnapshots)])),
+      current_setup_lifetime: this.summarize(Infinity, timestamp, false, coverageSnapshots),
       mix_adjusted_previous_hour_comparison: {...mixAdjusted,
         sensitivity_epoch_id: sensitivityEpoch?.id || null,
         excluded_cross_run_or_unknown_passes: finalizedPasses.filter(pass =>

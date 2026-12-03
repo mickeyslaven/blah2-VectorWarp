@@ -41,7 +41,7 @@ const {createAircraftPhotoLookup} = require('./aircraft-photo.js');
 const {createManifoldRecorder, siteFingerprint} = require('./manifold-recorder.js');
 const {createCausalFunnelRecorder} = require('./causal-funnel-recorder.js');
 const {createCausalFunnelProducer} = require('./causal-funnel-producer.js');
-const {ingestTrackerFrame} = require('./tracker-ingestion.js');
+const {ingestTrackerFrame, CoherentFateLedger} = require('./tracker-ingestion.js');
 const {buildArrayCalibrationStatus} = require('./array-calibration-status.js');
 const {diagnoseUpstreamArrayChannels} = require('./array-channel-health.js');
 const {createTrackerForwarder} = require('./tracker-forward.js');
@@ -102,6 +102,7 @@ const radarSession = new RadarSessionStore({config, onProduct: observeRadarProdu
   onReset() {
     multiIlluminatorTrackFuser.reset();
     radarPerformanceHealth.reset();
+    coherentFateLedger.reset();
   }});
 const adsbSource = createAdsbSource(config, {preview: process.env.BLAH2_PREVIEW === 'true'});
 const primaryRadar = primaryRadarContext(config, adsbSource);
@@ -126,6 +127,8 @@ const trackerForwarder = createTrackerForwarder(primaryRadar.config, primaryRada
 const captureTriggerQueue = createCaptureTriggerQueue(captureTriggerOptions(process.env, config));
 const recordingLibrary = new RecordingLibrary(() => config);
 const recordingTimeline = new RecordingTimeline();
+const coherentFateLedger = new CoherentFateLedger({
+  onReceipt: receipt => recordingTimeline.addCoherentFate(receipt)});
 const {recordingReplayTopology} = require('./recording-replay-topology');
 function recordingReplayProfile() {
   const device = config.capture?.device || {};
@@ -878,6 +881,12 @@ app.get('/api/evidence/causal-funnel/status', (req, res) => {
   const status=causalFunnelRecorder.status();
   res.json({...status, producer: {...causalFunnelProducer.identity, wired: status.native_received > 0}});
 });
+app.get('/api/evidence/coherent-fates', (req, res) => {
+  res.json({node_id: federationNodeId, server_session_id: serverId,
+    recording_retention: recordingTimeline.coherentRetention(),
+    ...coherentFateLedger.snapshot({channel: req.query.illuminator,
+      includeFrames: req.query.frames === 'true'})});
+});
 app.get('/api/statistics', async (req, res, next) => {
   try {
   // Operational statistics share the association-history lane on ordinary
@@ -920,26 +929,18 @@ app.get('/api/association/passes', async (req, res, next) => {
         {passes: responsePasses})});
   } catch (error) { next(error); }
 });
-app.get('/api/live-scorecard', async (req, res, next) => {
+app.get(['/api/live-scorecard', '/api/live-scorecard/provisional'], async (req, res, next) => {
   try {
+  const timing = /\/live-scorecard\/?$/i.test(req.path) && req.query.timing === 'exact' ?
+    'exact' : 'provisional';
   if (multiIlluminatorEvidence?.enabled) {
     const value = multiIlluminatorEvidence.response('scorecard', {
-      illuminator: req.query.illuminator, timing: 'exact'});
+      illuminator: req.query.illuminator, timing});
     if (!value) return res.status(404).json({available: false, reason: 'Unknown illuminator.'});
     return await sendDisplayResponse(req, res, value);
   }
-  await sendDisplayResponse(req, res, evidenceStatistics.liveStatus());
-  } catch (error) { next(error); }
-});
-app.get('/api/live-scorecard/provisional', async (req, res, next) => {
-  try {
-  if (multiIlluminatorEvidence?.enabled) {
-    const value = multiIlluminatorEvidence.response('scorecard', {
-      illuminator: req.query.illuminator, timing: 'provisional'});
-    if (!value) return res.status(404).json({available: false, reason: 'Unknown illuminator.'});
-    return await sendDisplayResponse(req, res, value);
-  }
-  await sendDisplayResponse(req, res, provisionalEvidenceStatistics.liveStatus());
+  await sendDisplayResponse(req, res,
+    (timing === 'exact' ? evidenceStatistics : provisionalEvidenceStatistics).liveStatus());
   } catch (error) { next(error); }
 });
 // Small live identity feed for map markers.  The full scorecard is intentionally
@@ -2323,6 +2324,7 @@ function observeRadarProduct(name, frame,
       resetOnTimestampRegression: connection?.firstFrame === true ||
         radarSession.processorStatus?.value?.input === 'replay',
       radarPerformanceHealth: admitHealth ? radarPerformanceHealth : null,
+      coherentFateLedger: admitHealth ? coherentFateLedger : null,
       evidenceConsumers: [evidenceStatistics, provisionalEvidenceStatistics, oprsEventRecorder]});
     break;
   }
@@ -2350,6 +2352,7 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
       diagnostics: value.trackerDiagnostics,
       resetOnTimestampRegression: radarSession.processorStatus?.value?.input === 'replay',
       radarPerformanceHealth, multiIlluminatorEvidence, causalFunnelRecorder,
+      coherentFateLedger,
       causalFrame: value,
       causalMaximum: Number(config.process?.evidence?.causal_funnel?.max_candidates) || 32});
   }

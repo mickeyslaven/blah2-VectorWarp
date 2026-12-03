@@ -7,12 +7,15 @@
 #include <cstdint>
 #include <algorithm>
 #include <deque>
+#include <future>
 #include <optional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+namespace blah2 { struct LiveAcquisitionIdentity; }
 namespace blah2::multi_illuminator
 {
 
@@ -25,6 +28,19 @@ void publish_then_advance(Complete&& complete, Advance&& advance)
   std::forward<Complete>(complete)();
   std::forward<Advance>(advance)();
 }
+
+// Submission borrows this iteration's owned input and backend. Join before
+// either can be recycled, including when prior-frame processing throws. get()
+// delivers submission failures on the consumer before its normal recovery.
+class PendingSubmission
+{
+public:
+  explicit PendingSubmission(std::future<void> task) noexcept : task_(std::move(task)) {}
+  ~PendingSubmission() { if (task_.valid()) task_.wait(); }
+  void get() { task_.get(); }
+private:
+  std::future<void> task_;
+};
 
 // Metadata is delayed with the channelized frame as one value. Keeping these
 // fields inseparable prevents split-frame overlap from publishing prior IQ
@@ -49,6 +65,7 @@ struct PublicationContext
   std::vector<double> inputGainDb;
   std::optional<uint64_t> signalTimestampMs;
   double capturePrepareMs = 0;
+  std::shared_ptr<const LiveAcquisitionIdentity> liveAcquisition;
 };
 
 // Product completion can differ by lane after a rejection or reset. Bind each

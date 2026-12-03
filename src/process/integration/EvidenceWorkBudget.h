@@ -21,13 +21,22 @@ struct EvidenceWorkBudget {
   void check() const {
     if (generation && generation->load(std::memory_order_relaxed) != expectedGeneration)
       throw std::runtime_error("Temporal evidence work generation invalidated");
+    // Production uses an unlimited deadline and checks this point inside the
+    // temporal motion/path loops. Avoid a system clock read for every bounded
+    // work quantum while retaining identical cancellation and finite-deadline
+    // semantics for qualification and diagnostics.
     if ((stop && stop->load(std::memory_order_relaxed)) ||
-        std::chrono::steady_clock::now() >= deadline)
+        (deadline != std::chrono::steady_clock::time_point::max() &&
+         std::chrono::steady_clock::now() >= deadline))
       throw std::runtime_error("Temporal evidence work budget exhausted");
   }
-  void forEach(std::size_t count, const std::function<void(std::size_t)>& work) const {
-    if (executor) executor->borrow(count, work, [&] { check(); });
-    else for (std::size_t index = 0; index < count; ++index) { check(); work(index); }
+  void forEach(std::size_t count, const std::function<void(std::size_t)>& work,
+      std::size_t* admittedWorkers = nullptr) const {
+    if (executor) executor->borrow(count, work, [&] { check(); }, admittedWorkers);
+    else {
+      if (admittedWorkers) *admittedWorkers = count ? 1 : 0;
+      for (std::size_t index = 0; index < count; ++index) { check(); work(index); }
+    }
   }
 };
 

@@ -84,7 +84,8 @@ void snapshotParity(const char* device,const blah2::GpuProcessOptions& options){
    if(exporting){c.replay.maxBytes=rr::byteLimit;c.replay.maxFrames=9;c.replay.frequencyHz=c.fusion.frequencyHz;
     c.replay.configuredPfa=.6;c.replay.sourceHash.fill(0x33);c.replay.rfHash.fill(0x44);
     c.replay.actualGainDb.assign(c.geometry.channels,29.7);}
-   c.presence=wire::mandatoryPresence(c);auto session=createProcess(c,options);
+   c.presence=wire::mandatoryPresence(c)|(exporting?bit(Section::selectedComplex):0);
+   auto session=createProcess(c,options);
    for(uint64_t frame=1;frame<=9;++frame){auto input=session->input();
     for(size_t i=0;i<input.size;++i){const double phase=.017*double(i)+.031*double(frame)+.11*double(i%5);input.data[i]={std::cos(phase),std::sin(phase)};}
     session->begin({frame,frame,1000+frame});session->receiveReferenceReady();const auto o=session->receivePrepared();
@@ -92,17 +93,26 @@ void snapshotParity(const char* device,const blah2::GpuProcessOptions& options){
      copyBytes(o.maps.data,o.maps.size),copyBytes(o.fused.data,o.fused.size),
      copyBytes(o.detections.data,o.detections.size),copyBytes(o.trackerCheckpoint.data,o.trackerCheckpoint.size),o.noise,o.maxPower};
     if(exporting){const auto& prior=baseline.at(size_t(frame-1));
+     if(!o.selectedComplex.data||o.selectedComplex.size!=o.fused.size)
+      throw std::runtime_error("Resident module omitted selected complex product");
+     for(size_t cell=0;cell<o.fused.size;++cell){const auto value=o.selectedComplex.data[cell];
+      if(!std::isfinite(value.real())||!std::isfinite(value.imag())||
+       std::abs(std::abs(value)-o.fused.data[cell].real())>1e-12*std::max(1.0,o.fused.data[cell].real()))
+       throw std::runtime_error("Resident selected complex product differs from winning amplitude");
+     }
      if(current.reference!=prior.reference||current.maps!=prior.maps||current.fused!=prior.fused||
       current.detections!=prior.detections||current.tracker!=prior.tracker||current.noise!=prior.noise||current.maximum!=prior.maximum)
       throw std::runtime_error("Replay opt-in changed exact native output");}
-    else baseline.push_back(std::move(current));
+    else {if(o.selectedComplex.data||o.selectedComplex.size)
+      throw std::runtime_error("Unrequested resident selected complex product exposed");
+     baseline.push_back(std::move(current));}
     session->commit(o.trackerToken);session->published();
     if(exporting){const auto snapshot=session->snapshot();if(snapshot.size()!=rr::requiredBytes(c))throw std::runtime_error("Native snapshot size differs");}
     ++frames;
    }
   }
  }
- std::cout<<"GPU_RESIDENT_REPLAY_PHYSICAL_PASS frames="<<frames<<" cpis=1,2,4,8 whitening=off,on exact=1\n";
+ std::cout<<"GPU_RESIDENT_REPLAY_PHYSICAL_PASS frames="<<frames<<" cpis=1,2,4,8 whitening=off,on selected_complex=1 exact=1\n";
 }
 }
 

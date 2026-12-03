@@ -1,14 +1,20 @@
 #include "process/pipeline/RawIqStages.h"
 #include "process/pipeline/RadarPipeline.h"
 #include "process/utility/FftwThreads.h"
+#include "process/utility/ProcessingThreads.h"
+#include "process/conditioning/AtscPilotProjector.h"
 #include "process/conditioning/FmReferenceQualityFilter.h"
 #include "process/ambiguity/GpuResidentInput.h"
 #include "process/ambiguity/RangeRowWorker.h"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <limits>
 #include <memory>
 #include <random>
+#include <thread>
 
 namespace {
 using Complex = std::complex<double>;
@@ -135,6 +141,260 @@ TEST_CASE("Canonical fusion reuses exclusive matrices and preserves retained fra
       std::invalid_argument);
     first = Map<Complex>(3, 5); second = Map<Complex>(3, 5);
   }
+}
+
+TEST_CASE("immutable float reference preparation overlaps clutter with exact output", "[reference-clutter]") {
+  using blah2::pipeline::RawIqStages;
+  REQUIRE(fftw_init_threads()); blah2::set_fftw_planner_threads(1);
+  std::mt19937 random(4581); std::normal_distribution<float> noise;
+  std::vector<std::complex<float>> reference(Samples), surveillance(Samples);
+  for (size_t i = 0; i < Samples; ++i) {
+    reference[i] = {noise(random), noise(random)};
+    surveillance[i] = reference[i] * std::complex<float>(.7f, .2f) +
+      std::complex<float>(noise(random), noise(random)) * .1f;
+  }
+  const auto originalReference = reference, originalSurveillance = surveillance;
+  for (const size_t paths : {size_t(1), size_t(3)}) {
+    RawIqStages::Config config{-2, 4, Samples, paths, 1, true, {}, false, 1, 1};
+    RawIqStages serial(config); config.temporalWorkers = 2; RawIqStages concurrent(config);
+    const std::vector<const std::complex<float>*> inputs(paths, surveillance.data());
+    std::vector<Complex> expectedReference(Samples), actualReference(Samples);
+    std::optional<Complex> expectedPilot, actualPilot;
+    const auto prepare = [&](std::vector<Complex>& output, std::optional<Complex>& pilot) {
+      for (size_t i = 0; i < Samples; ++i)
+        output[i] = Complex(reference[i]) * Complex(.75, .25);
+      pilot = ArrayReferenceSynthesizer::direct_path_anchor_pilot(
+        IqSampleView{output.data(), output.size()},
+        blah2::iq::SampleView{reference.data(), reference.size()});
+    };
+    RawIqStages::ReferenceClutterTiming expectedTiming, actualTiming;
+    std::thread::id preparationThread;
+    const auto caller = std::this_thread::get_id();
+    REQUIRE(serial.clutter_float(reference.data(), inputs, Samples,
+      [&] { prepare(expectedReference, expectedPilot); }, &expectedTiming));
+    REQUIRE(concurrent.clutter_float(reference.data(), inputs, Samples, [&] {
+      preparationThread = std::this_thread::get_id(); prepare(actualReference, actualPilot);
+    }, &actualTiming));
+    REQUIRE(preparationThread != caller); REQUIRE(actualTiming.concurrent);
+    REQUIRE(actualTiming.available); REQUIRE(expectedTiming.available);
+    REQUIRE_FALSE(expectedTiming.concurrent); REQUIRE(expectedTiming.overlapMs == 0);
+    REQUIRE(actualTiming.referenceMs > 0); REQUIRE(actualTiming.clutterMs > 0);
+    REQUIRE(actualTiming.overlapMs <= std::min(actualTiming.referenceMs, actualTiming.clutterMs));
+    REQUIRE(actualReference == expectedReference); REQUIRE(actualPilot == expectedPilot);
+    const auto expected = serial.borrowed_views(), actual = concurrent.borrowed_views();
+    for (size_t path = 0; path < paths; ++path) {
+      REQUIRE(std::equal(expected[path].rotatedReference, expected[path].rotatedReference + Samples,
+        actual[path].rotatedReference));
+      REQUIRE(std::equal(expected[path].filteredSurveillance, expected[path].filteredSurveillance + Samples,
+        actual[path].filteredSurveillance));
+    }
+    REQUIRE(reference == originalReference); REQUIRE(surveillance == originalSurveillance);
+    REQUIRE(concurrent.clutter_float(reference.data(), inputs, Samples, {}, &actualTiming));
+    REQUIRE_FALSE(actualTiming.concurrent); REQUIRE(actualTiming.referenceMs == 0);
+    REQUIRE(actualTiming.waitMs == 0); REQUIRE(actualTiming.overlapMs == 0);
+  }
+}
+
+TEST_CASE("float clutter joins reference preparation before rejection and exceptions", "[reference-clutter]") {
+  using blah2::pipeline::RawIqStages;
+  REQUIRE(fftw_init_threads()); blah2::set_fftw_planner_threads(1);
+  std::vector<std::complex<float>> zero(Samples);
+  for (const bool failPreparation : {false, true}) {
+    RawIqStages stages({-2, 4, Samples, 1, 1, true, {}, false, 2, 1});
+    std::promise<void> started, release;
+    auto startedFuture = started.get_future(); auto released = release.get_future().share();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto result = std::async(std::launch::async, [&] {
+      return stages.clutter_float(zero.data(), {zero.data()}, Samples, [&] {
+        started.set_value(); released.wait();
+        if (failPreparation) throw std::runtime_error("reference preparation failed");
+      });
+    });
+    const bool entered = startedFuture.wait_until(deadline) == std::future_status::ready;
+    const bool returnedEarly = result.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    // Always release before assertions, so a failure cannot strand a worker.
+    release.set_value();
+    REQUIRE(entered); REQUIRE_FALSE(returnedEarly);
+    REQUIRE(result.wait_until(deadline) == std::future_status::ready);
+    if (failPreparation) {
+      try {
+        (void)result.get();
+        FAIL("reference preparation exception was not propagated");
+      } catch (const std::runtime_error& error) {
+        REQUIRE(std::string(error.what()) == "reference preparation failed");
+      }
+    } else REQUIRE_FALSE(result.get());
+    unsigned calls = 0;
+    REQUIRE_FALSE(stages.clutter_float(zero.data(), {zero.data()}, Samples, [&] { ++calls; }));
+    REQUIRE(calls == 1); // Both failure paths leave the bounded executor usable.
+  }
+}
+
+TEST_CASE("reference preparation overlap hides measured work at CPI scale",
+    "[.performance][reference-clutter-performance]") {
+  using blah2::pipeline::RawIqStages;
+  if (blah2::available_cpu_threads() < 2) SKIP("Reference/clutter overlap requires two available CPUs");
+  REQUIRE(fftw_init_threads()); blah2::set_fftw_planner_threads(1);
+  constexpr uint32_t count = 1u << 18;
+  std::mt19937 random(7421); std::normal_distribution<float> noise;
+  std::vector<std::complex<float>> reference(count), surveillance(count);
+  for (size_t i = 0; i < count; ++i) {
+    reference[i] = {noise(random), noise(random)};
+    surveillance[i] = .75f * reference[i] + std::complex<float>(noise(random), noise(random)) * .1f;
+  }
+  RawIqStages::Config config{-2, 4, count, 1, 1, true, {}, false, 1, 1};
+  RawIqStages serial(config); config.temporalWorkers = 2; RawIqStages concurrent(config);
+  const auto measure = [&](RawIqStages& stages) {
+    blah2::conditioning::AtscPilotProjector projector({6144000});
+    std::vector<Complex> projected;
+    std::optional<Complex> pilot;
+    RawIqStages::ReferenceClutterTiming timing;
+    const auto begin = std::chrono::steady_clock::now();
+    const bool accepted = stages.clutter_float(reference.data(), {surveillance.data()}, count, [&] {
+      const auto projection = projector.process(reference.data(), count, projected, 0, true);
+      const blah2::iq::SampleView raw{reference.data(), count};
+      pilot = projection.applied ? ArrayReferenceSynthesizer::direct_path_anchor_pilot(
+        IqSampleView{projected.data(), projected.size()}, raw) :
+        ArrayReferenceSynthesizer::direct_path_anchor_pilot(raw, raw);
+    }, &timing);
+    const double wall = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - begin).count();
+    REQUIRE(accepted); REQUIRE(pilot);
+    return std::make_pair(wall, timing);
+  };
+  double serialMs = std::numeric_limits<double>::infinity(), concurrentMs = serialMs;
+  double bestOverlapFraction = 0;
+  for (unsigned round = 0; round < 6; ++round) {
+    const bool serialFirst = round % 2 == 0;
+    const auto first = measure(serialFirst ? serial : concurrent);
+    const auto second = measure(serialFirst ? concurrent : serial);
+    if (!round) continue;
+    const auto& expected = serialFirst ? first : second;
+    const auto& actual = serialFirst ? second : first;
+    serialMs = std::min(serialMs, expected.first); concurrentMs = std::min(concurrentMs, actual.first);
+    bestOverlapFraction = std::max(bestOverlapFraction,
+      actual.second.overlapMs / std::min(actual.second.referenceMs, actual.second.clutterMs));
+  }
+  INFO("serial ms=" << serialMs << ", concurrent ms=" << concurrentMs << ", overlap=" << bestOverlapFraction);
+  REQUIRE(bestOverlapFraction > .5);
+  REQUIRE(concurrentMs < serialMs);
+}
+
+TEST_CASE("explicit clutter allocations preserve blocked float output and reset", "[clutter-workers]") {
+  using blah2::pipeline::RawIqStages;
+  REQUIRE(fftw_init_threads()); blah2::set_fftw_planner_threads(1);
+  constexpr uint32_t count = 20003;
+  std::mt19937 random(41328); std::normal_distribution<float> noise;
+  std::vector<std::complex<float>> reference(count), surveillance(count);
+  const auto shares = blah2::distribute_clutter_worker_budget(3, 0, 16);
+  REQUIRE(shares == std::vector<std::size_t>{2, 2, 2});
+  const std::vector<size_t> qualifiedSlots{1, 2, 3};
+  for (int first : {-3, 0, 2}) for (size_t slots : qualifiedSlots) {
+    RawIqStages::Config config{first, first + 8, count, 1, 1, true, {}, false, 1, 1};
+    RawIqStages serial(config); config.clutterWorkerSlots = slots; RawIqStages allocated(config);
+    for (unsigned frame = 0; frame < 3; ++frame) {
+      for (size_t i = 0; i < count; ++i) {
+        reference[i] = {noise(random), noise(random)};
+        surveillance[i] = .75f * reference[i] +
+          std::complex<float>(noise(random), noise(random)) * .1f;
+      }
+      if (frame == 1) { serial.resetReference(); allocated.resetReference(); }
+      REQUIRE(serial.clutter_float(reference.data(), {surveillance.data()}, count));
+      REQUIRE(allocated.clutter_float(reference.data(), {surveillance.data()}, count));
+      const auto expected = serial.borrowed_views().front();
+      const auto actual = allocated.borrowed_views().front();
+      REQUIRE(expected.generation == actual.generation);
+      double error = 0;
+      for (size_t i = 0; i < count; ++i) {
+        REQUIRE(expected.rotatedReference[i] == actual.rotatedReference[i]);
+        error = std::max(error, std::abs(expected.filteredSurveillance[i] -
+          actual.filteredSurveillance[i]));
+      }
+      // Ordered correlation retains its existing cross-compiler FP64 bound;
+      // the FIR-only test separately requires identical output bytes.
+      REQUIRE(error < 2e-12);
+      REQUIRE(blah2::fftw_planner_threads() == 1);
+    }
+  }
+}
+
+TEST_CASE("multi-path clutter shares one aggregate lane allocation", "[clutter-workers]") {
+  using blah2::pipeline::RawIqStages;
+  REQUIRE(fftw_init_threads()); blah2::set_fftw_planner_threads(1);
+  constexpr uint32_t count = 20003;
+  std::mt19937 random(635); std::normal_distribution<float> noise;
+  std::vector<std::complex<float>> reference(count), surveillance(count);
+  for (size_t i = 0; i < count; ++i) {
+    reference[i] = {noise(random), noise(random)};
+    surveillance[i] = .5f * reference[i] +
+      std::complex<float>(noise(random), noise(random)) * .1f;
+  }
+  RawIqStages serial({-3, 5, count, 1, 1, true, {}, false, 1, 1});
+  REQUIRE(serial.clutter_float(reference.data(), {surveillance.data()}, count));
+  const auto expected = serial.borrowed_views().front();
+  for (size_t paths : {1U, 3U, 5U}) for (size_t budget : {1U, 2U, 3U, 8U}) {
+    CAPTURE(paths, budget);
+    RawIqStages allocated({-3, 5, count, paths, paths, true, {}, false, paths, budget});
+    for (unsigned reset = 0; reset < 3; ++reset) {
+      if (reset == 1) allocated.resetReference();
+      if (reset == 2) { allocated.setBorrowed(false); allocated.setBorrowed(true); }
+      const auto slots = allocated.clutter_worker_slots();
+      REQUIRE(slots.size() == paths);
+      size_t helpers = 0;
+      for (size_t path = 0; path < paths; ++path) {
+        REQUIRE(slots[path] >= 1);
+        REQUIRE(slots[path] == std::max<size_t>(1, budget / paths + (path < budget % paths)));
+        helpers += slots[path] - 1;
+      }
+      REQUIRE(allocated.clutter_path_workers() == std::min(paths, budget));
+      REQUIRE(helpers + allocated.clutter_path_workers() <= budget);
+      REQUIRE(allocated.clutter_float(reference.data(),
+        std::vector<const std::complex<float>*>(paths, surveillance.data()), count));
+      for (const auto& actual : allocated.borrowed_views()) {
+        double error = 0;
+        for (size_t i = 0; i < count; ++i)
+          error = std::max(error, std::abs(expected.filteredSurveillance[i] -
+            actual.filteredSurveillance[i]));
+        REQUIRE(error < 2e-12);
+      }
+    }
+  }
+}
+
+TEST_CASE("bounded clutter workers reduce CPI processing time",
+    "[.performance][clutter-workers-performance]") {
+  using blah2::pipeline::RawIqStages;
+  if (blah2::available_cpu_threads() < 3) SKIP("Clutter scaling requires three available CPUs");
+  REQUIRE(fftw_init_threads()); blah2::set_fftw_planner_threads(1);
+  constexpr uint32_t count = 1u << 20;
+  std::mt19937 random(9532); std::normal_distribution<float> noise;
+  std::vector<std::complex<float>> reference(count), surveillance(count);
+  for (size_t i = 0; i < count; ++i) {
+    reference[i] = {noise(random), noise(random)};
+    surveillance[i] = .75f * reference[i] +
+      std::complex<float>(noise(random), noise(random)) * .1f;
+  }
+  RawIqStages::Config config{-2, 30, count, 1, 1, true, {}, false, 1, 1};
+  RawIqStages serial(config); config.clutterWorkerSlots = 3; RawIqStages parallel(config);
+  const auto measure = [&](RawIqStages& stages) {
+    const auto begin = std::chrono::steady_clock::now();
+    const bool accepted = stages.clutter_float(reference.data(), {surveillance.data()}, count);
+    const double ms = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - begin).count();
+    REQUIRE(accepted);
+    return ms;
+  };
+  double serialMs = std::numeric_limits<double>::infinity(), parallelMs = serialMs;
+  for (unsigned round = 0; round < 6; ++round) {
+    const bool serialFirst = round % 2 == 0;
+    const auto first = measure(serialFirst ? serial : parallel);
+    const auto second = measure(serialFirst ? parallel : serial);
+    if (!round) continue;
+    serialMs = std::min(serialMs, serialFirst ? first : second);
+    parallelMs = std::min(parallelMs, serialFirst ? second : first);
+  }
+  INFO("one slot ms=" << serialMs << ", three slots ms=" << parallelMs);
+  REQUIRE(parallelMs < .95 * serialMs);
 }
 
 TEST_CASE("Frontend reference preparation preserves exact maps and disabled clutter") {

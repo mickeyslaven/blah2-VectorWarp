@@ -20,15 +20,18 @@
 Usrp::Usrp(std::string _type, uint32_t _fc, uint32_t _fs, 
   std::string _path, bool *_saveIq, std::string _address, 
   std::string _subdev, std::vector<std::string> _antenna, 
-  std::vector<double> _gain)
+  std::vector<double> _gain, std::string _timingSource)
     : Source(_type, _fc, _fs, _path, _saveIq), deviceTime(_fs)
 {
   address = _address;
   subdev = _subdev;
+  timingSource = _timingSource.empty() ? "internal" : std::move(_timingSource);
   antenna = _antenna;
   gain = _gain;
   if (antenna.size() != 2 || gain.size() != 2)
     throw std::invalid_argument("[USRP] Two antenna ports and two gain values are required.");
+  if (timingSource != "internal" && timingSource != "gpsdo")
+    throw std::invalid_argument("[USRP] timing_source must be internal or gpsdo.");
 }
 
 void Usrp::start()
@@ -245,8 +248,8 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
     uhd::usrp::multi_usrp::sptr usrp = 
       uhd::usrp::multi_usrp::make(address);
 
-    // Set and independently read back both channels before opening the stream.
-    const auto applied = apply_usrp_settings(*usrp, uhd::usrp::subdev_spec_t(subdev), fc, fs, gain, antenna);
+    // Set and independently read back timing source and both channels before opening the stream.
+    const auto applied = apply_usrp_settings(*usrp, uhd::usrp::subdev_spec_t(subdev), fc, fs, gain, antenna, timingSource);
     if (applied.sampleRateHz.size() != 2 ||
         std::abs(applied.sampleRateHz[0] - applied.sampleRateHz[1]) >
           std::max(1e-6, std::max(applied.sampleRateHz[0], applied.sampleRateHz[1]) * 1e-12))

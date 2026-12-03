@@ -62,15 +62,24 @@ struct CoherentSamples
   // initializers. Exactly one representation may be populated.
   std::optional<BorrowedSamples> borrowed;
 
+  struct DeviceRange {
+    std::shared_ptr<const void> owner;
+    uint64_t epoch=0,rawFirst=0;
+    uint32_t lane=0,channelCount=0,count=0;
+  };
+  std::optional<DeviceRange> deviceRange=std::nullopt;
+
   bool isDouble() const noexcept {
     return borrowed && std::holds_alternative<BorrowedSamples::DoubleChannels>(borrowed->channels);
   }
   std::size_t channelCount() const noexcept {
+    if(deviceRange)return deviceRange->channelCount;
     return borrowed ? std::visit([](const auto& views) { return views.size(); },
       borrowed->channels) : channels.size();
   }
   // Precision-specific access refuses the wrong representation; no narrowing.
   SampleView channel(std::size_t index) const {
+    if(deviceRange)throw std::logic_error("Device-resident samples cannot be visited on the host");
     if(borrowed)return std::get<BorrowedSamples::FloatChannels>(borrowed->channels).at(index);
     const auto& owned=channels.at(index);return {owned.data(),owned.size()};
   }
@@ -91,6 +100,10 @@ struct CoherentSamples
     });
   }
   void validateStorage() const {
+    if(deviceRange&&(!deviceRange->owner||!channels.empty()||borrowed||!deviceRange->channelCount||
+        !inputSamplesPerOutput||(deviceRange->count&&(!hasFirstInputSample||
+        firstInputSample<deviceRange->rawFirst||firstInputSample-deviceRange->rawFirst>=inputSamplesPerOutput))))
+      throw std::invalid_argument("Invalid device-resident sample range");
     if(borrowed&&(!channels.empty()||!borrowed->owner))
       throw std::invalid_argument("Canonical sample storage ownership is ambiguous");
     if(borrowed)for(std::size_t channel=0;channel<channelCount();++channel)

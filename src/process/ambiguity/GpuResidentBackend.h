@@ -2,7 +2,9 @@
 #include "GpuBackend.h"
 #include "GpuProcess.h"
 #include "process/tracker/CausalTraceLayout.h"
+#include "process/tracker/CanonicalGpuDetections.h"
 #include "process/tracker/Tracker.h"
+#include "process/conditioning/AtscPilotReceipt.h"
 #include "process/analysis/ResidentReplaySnapshot.h"
 #include "../../../core/TrackBeforeDetect.private.h"
 #include <algorithm>
@@ -24,12 +26,12 @@
 
 // Adjacent, explicitly admitted ABI; never reinterpret an older object/mapping.
 namespace blah2::resident {
-constexpr unsigned moduleAbi=19;
+constexpr unsigned moduleAbi=21;
 inline void validateModuleAbi(unsigned abi){
- if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI19 required: older modules lack current-CPI merge threshold");
+ if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI21 required for stamped capture and final products");
 }
 
-constexpr uint32_t protocol=0x42475213,packetBytes=160,configBytes=32768;
+constexpr uint32_t protocol=0x42475215,packetBytes=200,configBytes=33216;
 static_assert(configBytes>=648+(360+127+1)*8*sizeof(std::complex<float>)+152,
  "Resident config cannot carry maximum fusion and bearing manifolds");
 constexpr uint64_t sharedLimit=512ULL<<20;
@@ -37,7 +39,7 @@ constexpr uint64_t sharedLimit=512ULL<<20;
 // mapping.  Keep the ordinary live ceiling unchanged; only an explicitly
 // configured replay export may use the larger bounded mapping.
 constexpr uint64_t replaySharedLimit=1ULL<<30;
-constexpr uint32_t readyEvidenceBytes=4096,preparedEvidenceBytes=62224,
+constexpr uint32_t readyEvidenceBytes=4096,preparedEvidenceBytes=86800,
  deviceEvidenceBytes=512,controlEvidenceBytes=512;
 template<class T> struct Span {T* data=nullptr;
 size_t size=0;};
@@ -58,7 +60,7 @@ enum class Section:uint32_t {config=1,delayAxis=2,dopplerAxis=3,canonical=4,
  referenceCheckpoint=12,tracker0=13,tracker1=14,detections=15,filtered=16,
  tail=17,fullReference=18,levels=19,unflooredSnr=20,cfar=21,centroid=22,
  flags=23,detectionCells=24,readyEvidence=25,reason=26,device=27,
- preparedEvidence=28,controlEvidence=29,reserved30=30,replaySnapshot=31,causalTrace=32};
+ preparedEvidence=28,controlEvidence=29,selectedComplex=30,replaySnapshot=31,causalTrace=32,canonicalDetections=33,canonicalMeasurements=34};
 constexpr uint64_t bit(Section s){return uint64_t(1)<<uint32_t(s);}
 constexpr uint64_t diagnosticMask=((uint64_t(1)<<25)-1)&~((uint64_t(1)<<16)-1);
 inline uint64_t outputPresence(uint64_t capacity,uint64_t requested){
@@ -71,6 +73,7 @@ struct ReferenceConfig {
  uint32_t analysisSamples=32768,analysisInterval=10,powerIterations=12;
  double covarianceSmoothing=.8,diagonalLoading=.001,bandwidthHz=2000,centreHz=0;
  ReferenceMode mode=ReferenceMode::capturedArray;
+ bool atscPilotAided=false;
 };
 enum class FusionMode:uint32_t {noncoherent=0,coherentRegularPolygon=1,
  noiseWhitenedRegularPolygon=2};
@@ -133,6 +136,21 @@ inline uint32_t trackerHistoryCapacity(const TrackerConfig& t){
 inline uint32_t trackerRecordWords(const TrackerConfig& t){
  return 20+8*trackerHistoryCapacity(t);
 }
+// Explicit offline fixed-hypothesis publication plan. Source sample intervals
+// index the pre-channelization capture. Guard/training and axes use Config.
+struct FixedPublication {
+ bool enabled=false;
+ uint64_t sourceEpoch=0,sourcePlan=0,sourceSamplesPerCpi=0,localDftPhaseOriginTwiceSamples=0;
+ uint32_t sourceLane=0,captureSampleRateHz=0,delaySampleRateHz=0,delayMotionBins=0,
+  dopplerMotionBins=0,beamCount=0,selectedCandidateLimit=0,detectionCapacity=0,familyCapacity=0;
+ int32_t phaseDirection=1,minimumDelay=0;
+ bool refineDopplerPhase=false,interpolateDelay=false,sourceDomainEnabled=false,deviceSource=false;
+ double minimumAbsDopplerHz=0,cpiHopSeconds=0,delayDriftPerHz=0,heterodyneCenterHz=0,
+  minimumPilotCoherence=0,nominalPfa=0,ordinaryPfaFraction=0,upstreamSpatialTrials=0,
+  familyPfaFraction=0,maximumNis=9.210340371976184;
+ DopplerRidgeConfig ridge{};
+ std::vector<std::array<double,3>> positionsM;
+};
 struct Config {
  GpuGeometry geometry{};
  // Canonical capture order; geometry.channels counts surveillance outputs.
@@ -151,6 +169,7 @@ struct Config {
  TrackerConfig tracker;
  resident_replay::ExportConfig replay;
  std::string device;
+ FixedPublication coherent{};
  // Noncoherent fusion has no steering frequency; motion still follows the
  // actual canonical lane's carrier, not the capture center or another lane.
  double temporalCarrierHz()const{return fusion.mode==FusionMode::noncoherent?
@@ -158,7 +177,22 @@ struct Config {
  uint32_t stages()const{return 126u+(detector.enabled?128u:0u)+(tracker.enabled?256u:0u);}
 };
 struct Token {uint64_t epoch=0,transaction=0,generation=0,consumedSequence=0;};
-struct Frame {uint64_t logicalId=0,consumedSequence=0,signalTimestampMs=0;};
+struct SourceInterval {
+ uint64_t epoch=0,plan=0,firstSample=0,endSample=0;
+ uint32_t lane=0;
+ bool operator==(const SourceInterval& b)const{
+  return epoch==b.epoch&&plan==b.plan&&firstSample==b.firstSample&&endSample==b.endSample&&lane==b.lane;
+ }
+};
+struct Frame {uint64_t logicalId=0,consumedSequence=0,signalTimestampMs=0;SourceInterval source{};};
+inline void validateSource(const Config& c,const Frame& f){
+ const auto& s=f.source;const auto& plan=c.coherent;
+ if(!plan.enabled){if(!(s==SourceInterval{}))throw std::invalid_argument("Ordinary frame carries source plan");return;}
+ if(!f.logicalId||!f.consumedSequence||s.epoch==UINT64_MAX||
+    (plan.sourceEpoch!=UINT64_MAX&&s.epoch!=plan.sourceEpoch)||s.plan!=plan.sourcePlan||
+    s.lane!=plan.sourceLane||s.endSample<=s.firstSample||s.endSample-s.firstSample!=plan.sourceSamplesPerCpi)
+  throw std::invalid_argument("Fixed publication capture interval differs from configured source");
+}
 struct Packet {
  Op op=Op::initialize;
  Nonce session{};
@@ -198,9 +232,13 @@ struct OutputViews {
  Span<const double> delayKm,doppler;
  Span<const DetectionRecord> detections,cfar,centroid;
  Span<const uint32_t> flags,detectionCells,trackerCheckpoint;
- // Reserved output padding. Never allocated, exported or populated.
- Span<const uint32_t> reservedOutput;
- Span<const uint32_t> causalTrace;
+ // Optional winning phasor, same shifted cells and winning beam as fused.
+ // fused.real remains detector amplitude; fused.imag is the zero-based beam.
+ Span<const std::complex<double>> selectedComplex;
+ Span<const uint32_t> causalTrace,canonicalDetections,canonicalMeasurements;
+ conditioning::AtscPilotReceipt::Words atscPilot{};
+ canonical_gpu_detections::Accounting fixedAccounting{};
+ canonical_gpu_detections::ProducerReceipt fixedCoverage{};
  double noise=0,maxPower=0;
  uint64_t cfarCount=0,centroidCount=0,detectionCount=0;
  bool detectorObserved=false;

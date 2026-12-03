@@ -76,7 +76,7 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
           // The live IqData queue normally drops its oldest sample when full.
           // File playback must not: consume only the space available on EVERY channel.
           for(size_t ch=0;ch<buffers.size();++ch)
-            for(size_t i=0;i<count;++i) buffers[ch]->push_back(block[ch][offset+i]);
+            buffers[ch]->push_back_batch(&block[ch][offset], count);
           if(count) {
             offset+=count; progress.samples+=count;
             // This callback is intentionally atomic-only. Publish the source

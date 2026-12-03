@@ -15,6 +15,7 @@
 #include "data/Track.h"
 #include "ConfirmationContract.h"
 #include "AssociationContract.h"
+#include "process/integration/CausalContinuationCohort.h"
 
 #include <stdint.h>
 #include <memory>
@@ -25,6 +26,8 @@
 #include <vector>
 #include <deque>
 #include <map>
+#include <functional>
+#include <optional>
 
 struct TrackerRecoveryConfig {
   bool stationaryClutter = false;
@@ -65,6 +68,8 @@ struct TrackerFrameDiagnostics {
     creditedCpis=0, independentCredits=0, birthCapacityRejected=0;
   uint64_t stationaryBirthRejected=0, stationaryQuarantined=0,
     stationaryCells=0, stationaryCapacityRejected=0, stationaryBirthCapacityRejected=0;
+  uint64_t birthMinimumSnrRejected=0, birthShallowSupportRejected=0,
+    confirmationOverlapRejected=0;
 };
 
 // One field order supplies JSON, the resident ABI and device counter storage.
@@ -105,7 +110,10 @@ inline constexpr TrackerDiagnosticField trackerDiagnosticFields[]={
   TRACKER_DIAGNOSTIC(stationaryQuarantined,"stationary_quarantined"),
   TRACKER_DIAGNOSTIC(stationaryCells,"stationary_cells"),
   TRACKER_DIAGNOSTIC(stationaryCapacityRejected,"stationary_cell_capacity_rejected"),
-  TRACKER_DIAGNOSTIC(birthExclusiveRejected,"birth_exclusive_rejected")
+  TRACKER_DIAGNOSTIC(birthExclusiveRejected,"birth_exclusive_rejected"),
+  TRACKER_DIAGNOSTIC(birthMinimumSnrRejected,"birth_minimum_snr_rejected"),
+  TRACKER_DIAGNOSTIC(birthShallowSupportRejected,"birth_shallow_support_rejected"),
+  TRACKER_DIAGNOSTIC(confirmationOverlapRejected,"confirmation_overlap_rejected")
 };
 #undef TRACKER_DIAGNOSTIC
 inline constexpr size_t trackerDiagnosticCount=sizeof(trackerDiagnosticFields)/sizeof(*trackerDiagnosticFields);
@@ -121,6 +129,18 @@ struct TrackerQualificationState {
   bool accelerationEstimated=false,everConfirmed=false,lineageKnown=false;
   std::vector<uint8_t> confirmationVotes;
   Detection::Evidence measurementEvidence{};
+};
+struct TrackerConsumedContinuation {
+  std::string id, previousState;
+  uint64_t frozenSequence = 0, timestampMs = 0;
+  Detection::Evidence evidence;
+  uint64_t cell = 0;
+  uint32_t endpointModel = 0;
+  double delay = 0, doppler = 0;
+  std::shared_ptr<const blah2::integration::CausalContinuationCohort> cohort;
+  double residualDopplerRate = 0, residualFrequencyShift = 0;
+  std::string state;
+  bool independentCredit = false, retained = true;
 };
 
 class Tracker
@@ -191,6 +211,7 @@ private:
   /// @brief Track data.
   Track track;
   TrackerFrameDiagnostics diagnostics;
+  bool replayBirthReceipts = false;
   DopplerRidgeConfig dopplerRidge;
   double dopplerRidgeMinimumDelayBins = 0;
   struct DopplerRidgeState
@@ -205,10 +226,12 @@ private:
   TrackerRecoveryConfig recovery;
   struct EvidenceLedger {
     uint64_t epoch = 0, highWaterSequence = 0;
-    bool initialized = false;
+    uint64_t measurementHighWaterSequence = 0;
+    bool initialized = false, confirmationBlocked = false;
     std::deque<bool> votes;
   };
   std::unordered_map<std::string, EvidenceLedger> evidenceLedgers;
+  std::vector<TrackerConsumedContinuation> consumedContinuations_;
   std::vector<bool> lineageNoBirth;
   uint64_t evidenceEpoch = 0, frameSequence = 0, frameOrdinal = 0;
   bool evidenceEpochInitialized = false;
@@ -232,6 +255,48 @@ private:
   bool blocksDopplerRidgeBirth(double dopplerHz) const;
 
 public:
+  // Canonical continuation seam for existing, credited ordinary-measured
+  // identities after ordinary association misses. Fresh disjoint support may
+  // earn one ordinary M-of-N vote; it can never create a track or bypass gates.
+  struct Continuation {
+    Detection measurement;
+    uint64_t frozenSequence = 0, timestampMs = 0;
+    uint32_t spatial = 0;
+    uint64_t cell = 0;
+    uint32_t endpointModel = 0;
+    std::shared_ptr<const blah2::integration::CausalContinuationCohort> cohort;
+    double residualDopplerRate = 0, residualFrequencyShift = 0;
+  };
+  struct ContinuationSeed {
+    std::string id;
+    double delay = 0, doppler = 0, acceleration = 0;
+    uint32_t spatial = 0;
+    Detection::Evidence evidence;
+  };
+  // A deterministic diagnostic prefix, never another tracker or seed policy.
+  // Counts cover the whole population; samples cover at most 32 identities.
+  struct ContinuationSeedDiagnostics {
+    struct Sample {
+      std::string id, state;
+      const char* exclusion = "eligible";
+      uint64_t updates=0, measurements=0, credits=0, highWaterSequence=0,
+        creditAgeCpis=0, remainingUpdates=0;
+      uint32_t evidenceDepth=0;
+      bool everConfirmed=false, measured=false, lineageKnown=false;
+    };
+    uint64_t tracks=0, eligible=0, stateRejected=0, confirmationRejected=0,
+      sourceRejected=0, evidenceRejected=0, coherentSourceRejected=0, capacityRejected=0;
+    uint32_t minimumCredits=0, maximumUpdates=0, deletionMisses=0;
+    uint64_t tentativeExpired=0, inactivityDeleted=0;
+    bool available=false;
+    std::vector<Sample> samples;
+  };
+  static constexpr size_t maximumContinuationAlternatives = 2;
+  static constexpr size_t maximumContinuationCandidates = 3 * maximumContinuationAlternatives;
+  using Remeasure = std::function<std::vector<Continuation>(const std::string&)>;
+  std::vector<ContinuationSeed> continuationSeeds();
+  std::vector<ContinuationSeed> continuationSeeds(ContinuationSeedDiagnostics* diagnostics);
+  const std::vector<TrackerConsumedContinuation>& consumedContinuations() const { return consumedContinuations_; }
   static uint64_t initiationMultiplicity(double cpi, double maximumAcceleration,
     bool adaptive);
 
@@ -259,6 +324,8 @@ public:
   // Clear temporal state without changing the algorithm's configuration.
   void reset(bool lineageDiscontinuity = false);
 
+  bool replayBirthReceiptsEnabled() const { return replayBirthReceipts; }
+  void setReplayBirthReceipts(bool enabled) { replayBirthReceipts = enabled; }
   const TrackerFrameDiagnostics& frame_diagnostics() const { return diagnostics; }
 
   /// @brief Run through key functions of tracker.
@@ -266,6 +333,7 @@ public:
   /// @param timestamp POSIX timestamp (ms).
   /// @return Pointer to track data.
   std::unique_ptr<Track> process(Detection *detection, uint64_t timestamp);
+  std::unique_ptr<Track> process(Detection *detection, uint64_t timestamp, const Remeasure& remeasure);
   void configureRecovery(TrackerRecoveryConfig config);
   void configureMaximumEvidenceDepth(uint32_t depth);
   void configureGrid(const std::deque<int>& delay,const std::deque<double>& doppler);
@@ -281,6 +349,7 @@ public:
   /// @param timestamp POSIX timestamp (ms).
   /// @return Void.
   void update(Detection *detection, uint64_t timestamp);
+  void update(Detection *detection, uint64_t timestamp, const Remeasure& remeasure);
 
   /// @brief Predict next bistatic position using kinematics equations.
   /// @param current Current position of track.

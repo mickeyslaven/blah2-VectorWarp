@@ -103,12 +103,13 @@ void verifyCohort() {
   a.identity.logicalFrame = a.identity.generation = a.identity.consumedSequence = 1;
   const auto frozen = blah2::integration::cancellation_replay::frameIdentity(a);
   blah2::integration::cancellation_replay::requireFrozen(a, frozen);
-  for (unsigned mutation = 0; mutation < 4; ++mutation) {
+  for (unsigned mutation = 0; mutation < 5; ++mutation) {
     auto replacement = a;
     if (mutation == 0) ++replacement.captureEpoch;
     if (mutation == 1) { ++replacement.firstSample; ++replacement.endSample; }
     if (mutation == 2) ++replacement.gainCalibrationEpoch;
     if (mutation == 3) replacement.actualGainDb.push_back(1.0);
+    if (mutation == 4) replacement.retainedLineage.emplace().frontendPlanHash[0] = 1;
     require(replacement.snapshotHash == a.snapshotHash, "Fixture unexpectedly changed snapshot");
     bool rejected = false;
     try { blah2::integration::cancellation_replay::requireFrozen(replacement, frozen); }
@@ -118,7 +119,7 @@ void verifyCohort() {
   auto b = a; b.firstSample += 64; b.endSample += 64;
   ++b.identity.logicalFrame; ++b.identity.generation; ++b.identity.consumedSequence;
   Cohort accepted; accepted.append(a, 128); accepted.append(b, 128);
-  for (unsigned mutation = 0; mutation < 6; ++mutation) {
+  for (unsigned mutation = 0; mutation < 7; ++mutation) {
     auto bad = b;
     if (mutation == 0) bad = a;
     if (mutation == 1) ++bad.identity.consumedSequence;
@@ -126,6 +127,7 @@ void verifyCohort() {
     if (mutation == 3) ++bad.endSample;
     if (mutation == 4) { bad.firstSample += 128; bad.endSample += 128; }
     if (mutation == 5) ++bad.gainCalibrationEpoch;
+    if (mutation == 6) bad.retainedLineage.emplace().referenceGaugeHash[0] = 1;
     Cohort rejected; rejected.append(a, 128); bool threw = false;
     try { rejected.append(bad, 128); } catch (const std::invalid_argument&) { threw = true; }
     require(threw, "Invalid cancellation cohort accepted");

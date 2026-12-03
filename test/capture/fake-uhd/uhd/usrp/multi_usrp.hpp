@@ -119,6 +119,8 @@ public:
   std::string get_rx_antenna(size_t c) const { return antennas[c]; }
   size_t get_num_mboards() const { return fake.motherboards; }
   std::string get_mboard_name(size_t) const { return fake.motherboard; }
+  void set_clock_source(const std::string& source, size_t = 0) { fake.clockSource = source; }
+  void set_time_source(const std::string& source, size_t = 0) { fake.timeSource = source; }
   std::string get_clock_source(size_t) const { return fake.clockSource; }
   std::string get_time_source(size_t) const { return fake.timeSource; }
   info_dict get_usrp_rx_info(size_t channel) const {
