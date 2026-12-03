@@ -1616,19 +1616,20 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
     if (!point || Math.hypot(...point) > 65) return;
     if (!finite(observedAt) || observedAt > now + 1000 || now - observedAt > presentationAgeSeconds * 1000) return;
     current.add(key);
-    const onGroundItem = String(item.alt_baro ?? item.alt_geom ?? '').toLowerCase() === 'ground';
+    const onGroundItem = String(item.alt_baro ?? '').trim().toLowerCase() === 'ground' ||
+      String(item.alt_geom ?? '').trim().toLowerCase() === 'ground' ||
+      item.on_ground === true || item.ground === true ||
+      /^C[123]$/i.test(String(item.category ?? '').trim());
     if (onGroundItem) { adsb.delete(key); trails.delete(key); return; }
     const prior = adsb.get(key);
-    const mergedItem = !onGroundItem && prior?.item && now - prior.lastSeen <= 15000 &&
+    const mergedItem = prior?.item && now - prior.lastSeen <= 15000 &&
       (!finite(item.gs) || !finite(item.track)) && finite(prior.item.gs) && finite(prior.item.track) ?
       {...item, gs: finite(item.gs) ? item.gs : prior.item.gs,
         track: finite(item.track) ? item.track : prior.item.track} : item;
     const movedOrNewer = !prior || observedAt > prior.observedAt ||
       point[0] !== prior.point[0] || point[1] !== prior.point[1];
-    const stationaryGround = onGroundItem && (!finite(mergedItem.gs) || Number(mergedItem.gs) < 5);
     const hasVelocity = finite(mergedItem.gs) && finite(mergedItem.track);
-    const canCoast = stationaryGround || hasVelocity;
-    const expiryMs = canCoast ? presentationAgeSeconds * 1000 + coastGraceMs :
+    const expiryMs = hasVelocity ? presentationAgeSeconds * 1000 + coastGraceMs :
       Math.min(presentationAgeSeconds, Math.max(baseAgeSeconds, 5)) * 1000;
     if (!prior || observedAt >= prior.observedAt)
       adsb.set(key, {item: mergedItem, point, observedAt,
@@ -1639,9 +1640,7 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
   for (const [key, entry] of adsb) {
     if (now > entry.expiresAt) { adsb.delete(key); trails.delete(key); continue; }
     const ageSeconds = Math.max(0, (now - entry.lastSeen) / 1000), point = [...entry.point];
-    const onGround = String(entry.item.alt_baro ?? entry.item.alt_geom ?? '').toLowerCase() === 'ground';
-    const moving = !onGround || (finite(entry.item.gs) && Number(entry.item.gs) >= 5);
-    if (moving && ageSeconds > 0 && finite(entry.item.gs) && finite(entry.item.track)) {
+    if (ageSeconds > 0 && finite(entry.item.gs) && finite(entry.item.track)) {
       const distance = Number(entry.item.gs) * 1.852 / 3600 * ageSeconds;
       const heading = Number(entry.item.track) * Math.PI / 180;
       point[0] += distance * Math.sin(heading);

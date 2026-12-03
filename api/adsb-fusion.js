@@ -19,17 +19,18 @@ function separationKm(left, right) {
   return earthKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
-function isGroundAltitude(aircraft) {
-  const raw = aircraft?.alt_baro ?? aircraft?.alt_geom;
-  return typeof raw === 'string' && raw.trim().toLowerCase() === 'ground';
+function isGroundAircraft(aircraft) {
+  for (const raw of [aircraft?.alt_baro, aircraft?.alt_geom])
+    if (typeof raw === 'string' && raw.trim().toLowerCase() === 'ground') return true;
+  if (aircraft?.on_ground === true || aircraft?.ground === true) return true;
+  const category = typeof aircraft?.category === 'string' ? aircraft.category.trim().toUpperCase() : '';
+  return /^C[123]$/.test(category);
 }
 
 function projectAircraft(aircraft, seconds) {
   if (!finite(seconds) || Math.abs(seconds) < 1e-6) return {aircraft, projected: false};
   const speed = finite(aircraft?.gs) ? aircraft.gs * .514444 : null;
   const track = finite(aircraft?.track) ? radians(aircraft.track) : null;
-  if (isGroundAltitude(aircraft) && (!finite(aircraft?.gs) || aircraft.gs < 5))
-    return {aircraft, projected: false};
   if (!finite(speed) || (!finite(track) && speed > .5))
     return {aircraft, projected: false};
   const heading = finite(track) ? track : 0;
@@ -181,7 +182,7 @@ function candidates(snapshots, nowSeconds, maxPositionAgeSeconds, maxObservation
     const reliability = sourceReliability(source);
     for (const aircraft of data.aircraft) {
       const hex = normalizeHex(aircraft?.hex);
-      if (!hex || !finite(aircraft.lat) || !finite(aircraft.lon) ||
+      if (!hex || isGroundAircraft(aircraft) || !finite(aircraft.lat) || !finite(aircraft.lon) ||
           Math.abs(aircraft.lat) > 90 || Math.abs(aircraft.lon) > 180 ||
           !finite(aircraft.seen_pos) || aircraft.seen_pos < 0) continue;
       const rawEventTime = data.now - aircraft.seen_pos;
@@ -207,11 +208,11 @@ function candidates(snapshots, nowSeconds, maxPositionAgeSeconds, maxObservation
           -observationOffset > (maxFutureObservationOffsetSeconds ?? maxPositionAgeSeconds)) continue;
       const {schema: _observationSchema, timestamp_s: _observationTime, ...observationFields} = observation || {};
       const baseAircraft = observation ? {...aircraft, ...observationFields} : aircraft;
+      if (isGroundAircraft(baseAircraft)) continue;
       const projection = projectAircraft(baseAircraft, projectionAge);
-      const stationaryGround = isGroundAltitude(baseAircraft) && (!finite(baseAircraft?.gs) || baseAircraft.gs < 5);
       const hasKinematics = finite(baseAircraft?.gs) && (finite(baseAircraft?.track) || baseAircraft.gs * .514444 <= .5);
       const unprojectedOk = allowUnprojected && !projection.projected &&
-        (stationaryGround || Math.abs(projectionAge) <= Math.min(5, maxPositionAgeSeconds));
+        Math.abs(projectionAge) <= Math.min(5, maxPositionAgeSeconds);
       if (!projection.projected && Math.abs(projectionAge) >= 1e-6 && !unprojectedOk) continue;
       const quality = sourceReliability(source) * positionQuality(aircraft) *
         Math.exp(-Math.max(0, age) / Math.max(1, maxPositionAgeSeconds));
@@ -371,4 +372,4 @@ function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds 
     source_contributions: sourceContributions}};
 }
 
-module.exports = {separationKm, projectAircraft, positionSource, providerName, fuseAircraftData};
+module.exports = {separationKm, projectAircraft, positionSource, providerName, fuseAircraftData, isGroundAircraft};

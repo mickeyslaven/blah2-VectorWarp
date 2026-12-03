@@ -189,39 +189,29 @@ assert.equal(retained.aircraft[0].desc, 'Cessna 172 Skyhawk',
 assert.equal(retained.aircraft[0].r, 'N123AB');
 assert.equal(retained.aircraft[0].vectorwarp.source_id, 'local-readsb');
 
-// Surface aircraft missing track/gs remain excluded from strict scoring fusion,
-// but survive presentation fusion (and downstream relays) at observed coordinates.
-const surfaceSnap = [snapshot({id: 'exchange-a', kind: 'exchange', reliability: .7}, nowMs / 1000, [
+// Grounded aircraft (alt_baro='ground' even with numeric runway alt_geom, or
+// surface vehicle categories C1-C3) are excluded from BOTH strict scoring and
+// presentation fusion so radar is never judged against or cluttered by them.
+const groundAndAirSnap = [snapshot({id: 'exchange-a', kind: 'exchange', reliability: .7}, nowMs / 1000, [
   {hex: 'ac685d', flight: 'SKW3857', lat: 40.491, lon: -80.233, alt_baro: 'ground',
-    gs: 28.5, track: null, seen_pos: 1.5},
+    alt_geom: 1175, gs: 28.5, track: 90, seen_pos: 1.5},
   {hex: 'a1b449', flight: 'PARKED1', lat: 40.492, lon: -80.231, alt_baro: 'ground',
-    seen_pos: 6.0}
+    gs: 0, seen_pos: 1.0},
+  {hex: 'a2c550', flight: 'TRUCK1', lat: 40.493, lon: -80.232, alt_baro: 1200,
+    category: 'C2', gs: 12, track: 180, seen_pos: 1.0},
+  {hex: 'ab1234', flight: 'AIR1', lat: 40.52, lon: -80.20, alt_baro: 3500,
+    alt_geom: 3600, gs: 140, track: 90, seen_pos: 1.5},
+  {hex: 'ab5678', flight: 'AIRNOVEL', lat: 40.53, lon: -80.21, alt_baro: 2500,
+    seen_pos: 2.0}
 ])];
-const strictSurface = fuseAircraftData(surfaceSnap, {nowMs, maxPositionAgeSeconds: 15,
+const strictFiltered = fuseAircraftData(groundAndAirSnap, {nowMs, maxPositionAgeSeconds: 15,
   maxObservationOffsetSeconds: 15});
-assert.equal(strictSurface.aircraft.length, 0,
-  'strict fusion continues to drop unprojected aircraft missing track or ground speed');
-const presentationSurface = fuseAircraftData(surfaceSnap, {nowMs, maxPositionAgeSeconds: 15,
+assert.deepEqual(strictFiltered.aircraft.map(item => item.hex), ['ab1234'],
+  'strict scoring excludes all grounded/surface targets and unprojected aircraft');
+const presFiltered = fuseAircraftData(groundAndAirSnap, {nowMs, maxPositionAgeSeconds: 15,
   maxObservationOffsetSeconds: 15, allowUnprojected: true});
-assert.deepEqual(presentationSurface.aircraft.map(item => item.hex), ['a1b449', 'ac685d']);
-const taxiing = presentationSurface.aircraft.find(item => item.hex === 'ac685d');
-assert.equal(taxiing.lat, 40.491);
-assert.equal(taxiing.lon, -80.233);
-assert.ok(Math.abs(taxiing.seen_pos - 1.5) < 1e-6, 'unprojected presentation preserves true seen_pos');
-assert.equal(taxiing.vectorwarp.projected_seconds, 0);
-assert.equal(taxiing.vectorwarp.projection_model, 'unprojected_observation');
-const relayedSurfaceStrict = fuseAircraftData([
-  snapshot({id: 'coordinator-relay', kind: 'http', reliability: .9}, presentationSurface.now,
-    presentationSurface.aircraft, {vectorwarp_fusion: presentationSurface.vectorwarp_fusion})
-], {nowMs: nowMs + 1000, maxPositionAgeSeconds: 15, maxObservationOffsetSeconds: 15});
-assert.equal(relayedSurfaceStrict.aircraft.length, 0,
-  'relayed unprojected ground aircraft never bypass strict follower scoring');
-const relayedSurfacePresentation = fuseAircraftData([
-  snapshot({id: 'coordinator-relay', kind: 'http', reliability: .9}, presentationSurface.now,
-    presentationSurface.aircraft, {vectorwarp_fusion: presentationSurface.vectorwarp_fusion})
-], {nowMs: nowMs + 1000, maxPositionAgeSeconds: 15, maxObservationOffsetSeconds: 15, allowUnprojected: true});
-assert.deepEqual(relayedSurfacePresentation.aircraft.map(item => item.hex), ['a1b449', 'ac685d'],
-  'relayed unprojected ground aircraft survive follower presentation without blinking');
+assert.deepEqual(presFiltered.aircraft.map(item => item.hex), ['ab1234', 'ab5678'],
+  'presentation excludes all grounded/surface targets while keeping fresh airborne aircraft');
 
 // Projected velocity-bearing observation must beat a newer velocity-less frame
 // (e.g. tar1090 CPR-only packet vs adsb.fi full packet), and moving/airborne
@@ -240,10 +230,10 @@ assert.equal(mixedVel.aircraft[0].vectorwarp.projection_model, 'constant_velocit
 const staleAirborneUnproj = fuseAircraftData([
   snapshot({id: 'adsb.fi', kind: 'exchange', reliability: .65}, nowMs / 1000, [
     {hex: 'ab786d', flight: 'N8380C', lat: 40.3, lon: -80.2, alt_baro: 2000, seen_pos: 8.0},
-    {hex: 'a45051', flight: 'DAL1974', lat: 40.49, lon: -80.23, alt_baro: 'ground', gs: 59.5, track: null, seen_pos: 8.0},
-    {hex: 'a1b449', flight: 'PARKED1', lat: 40.49, lon: -80.23, alt_baro: 'ground', gs: 0, seen_pos: 12.0}])
+    {hex: 'a45051', flight: 'DAL1974', lat: 40.49, lon: -80.23, alt_baro: 'ground', gs: 59.5, track: null, seen_pos: 1.0},
+    {hex: 'a1b449', flight: 'PARKED1', lat: 40.49, lon: -80.23, alt_baro: 'ground', gs: 0, seen_pos: 1.0}])
 ], {nowMs, maxPositionAgeSeconds: 18.25, maxObservationOffsetSeconds: 18.25, allowUnprojected: true});
-assert.deepEqual(staleAirborneUnproj.aircraft.map(item => item.hex), ['a1b449'],
-  'airborne and fast-rolling unprojected aircraft expire after 5s instead of freezing for 18s, while parked ground planes stay steady');
+assert.deepEqual(staleAirborneUnproj.aircraft.map(item => item.hex), [],
+  'stale unprojected airborne aircraft (>5s) and all grounded aircraft are excluded');
 
 console.log('PASS ADS-B event-time normalization, freshness, deduplication and consensus fusion');

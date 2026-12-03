@@ -110,3 +110,21 @@ assert.ok(Math.abs(jittered.doppler_position_fit_hz) > 5,
 assert.ok(Math.abs(jittered.doppler_estimator_difference_hz) > 5);
 console.log('ADS-B WGS84 geometry, units, PR #5 timing/duplicates, ordering, eviction and reset tests passed.');
 require('./truth-uncertainty.test');
+
+{
+  const gHist = new DelayDopplerHistory({
+    rx: {latitude: 40.44, longitude: -80.0, altitude: 300},
+    tx: {latitude: 40.49, longitude: -80.02, altitude: 400},
+    frequencyHz: 509e6, maxAge: 10
+  });
+  gHist.processChronological({now: 1000, aircraft: [
+    {hex: 'gnd1', lat: 40.49, lon: -80.23, alt_baro: 'ground', alt_geom: 1175, gs: 25, track: 280, seen_pos: 0},
+    {hex: 'trk1', lat: 40.49, lon: -80.23, alt_baro: 1200, alt_geom: 1175, category: 'C2', gs: 15, track: 90, seen_pos: 0}
+  ]});
+  const res = gHist.processChronological({now: 1002, aircraft: [
+    {hex: 'gnd1', lat: 40.4901, lon: -80.2305, alt_baro: 'ground', alt_geom: 1175, gs: 25, track: 280, seen_pos: 0},
+    {hex: 'trk1', lat: 40.4901, lon: -80.2295, alt_baro: 1200, alt_geom: 1175, category: 'C2', gs: 15, track: 90, seen_pos: 0}
+  ]});
+  assert.deepEqual(Object.keys(res.data), [],
+    'grounded aircraft with numeric alt_geom excluded from delay-Doppler radar scoring');
+}

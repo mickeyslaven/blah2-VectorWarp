@@ -5,6 +5,7 @@
 // tar1090 feed; it never accepts a converter URL or request-supplied geometry.
 const C = 299792458;
 const truthUncertainty = require('./truth-uncertainty');
+const {isGroundAircraft} = require('./adsb-fusion');
 const {observationCoordinates} = require('./observation-coordinates');
 const {geographicContext} = require('./replay-geographic-sites');
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -85,6 +86,7 @@ class DelayDopplerHistory {
     for (const [hex, result] of this.output)
       if (now - result.timestamp > this.maxAge) this.output.delete(hex);
     for (const aircraft of feed.aircraft) {
+      if (isGroundAircraft(aircraft)) continue;
       const altitudeFeet = finite(aircraft?.alt_geom) ? aircraft.alt_geom :
         finite(aircraft?.alt_baro) ? aircraft.alt_baro : null;
       if (typeof aircraft?.hex !== 'string' || !finite(aircraft.lat) || !finite(aircraft.lon) ||
