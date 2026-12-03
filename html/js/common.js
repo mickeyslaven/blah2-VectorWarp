@@ -1616,8 +1616,9 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
     if (!point || Math.hypot(...point) > 65) return;
     if (!finite(observedAt) || observedAt > now + 1000 || now - observedAt > presentationAgeSeconds * 1000) return;
     current.add(key);
-    const prior = adsb.get(key);
     const onGroundItem = String(item.alt_baro ?? item.alt_geom ?? '').toLowerCase() === 'ground';
+    if (onGroundItem) { adsb.delete(key); trails.delete(key); return; }
+    const prior = adsb.get(key);
     const mergedItem = !onGroundItem && prior?.item && now - prior.lastSeen <= 15000 &&
       (!finite(item.gs) || !finite(item.track)) && finite(prior.item.gs) && finite(prior.item.track) ?
       {...item, gs: finite(item.gs) ? item.gs : prior.item.gs,
@@ -1649,7 +1650,7 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
     if (Math.hypot(...point) > 60) continue;
     const association = associations.get(key) || null, coasting = !current.has(key);
     const trail = appendRadarTrail(trails, key, {point: [...point], stamp: now, coasting, association},
-      {gap: 25, slack: .5, speed: .65, count: 60, age: 60000});
+      {gap: 25, slack: .5, speed: .65, count: 180, age: 180000});
     bundle.adsbAircraft.push({key, item: entry.item, point, trail, association, coasting, ageSeconds});
   }
   bundle.fusedTracks = fusedTracks;

@@ -143,9 +143,9 @@ function liveCanonicalResident(config) {
     process.tracker?.enable === true &&
     depth === 8 &&
     tbd.enable === true &&
-    tbd.phase_coherent === true &&
-    ['coherent_fixed_hypothesis_publication_research_v1',
-     'coherent_causal_measured_prior_hybrid_research_v2'].includes(tbd.phase_coherent_policy) &&
+    (tbd.phase_coherent !== true ||
+      ['coherent_fixed_hypothesis_publication_research_v1',
+       'coherent_causal_measured_prior_hybrid_research_v2'].includes(tbd.phase_coherent_policy)) &&
     process.evidence?.causal_funnel?.enabled !== true &&
     replay.resident_snapshot?.enabled !== true &&
     !['on', true].includes(process.bearing?.manifold_recorder?.enabled) &&
