@@ -45,6 +45,8 @@ broker=vectorwarp-receiver.service
 receiver_socket=vectorwarp-receiver.socket
 restart=vectorwarp-restart.service
 build=vectorwarp-sdrplay-build.service
+kraken_build=vectorwarp-kraken-build.service
+heimdall=vectorwarp-heimdall.service
 
 operation='VectorWarp upgrade preflight'
 $manual_stop && operation='VectorWarp shutdown'
@@ -75,9 +77,14 @@ active_state() {
 busy_work() {
   [ "$(active_state "$restart")" = 0 ] || return 1
   [ "$(active_state "$build")" = 0 ] || return 1
+  [ "$(active_state "$kraken_build")" = 0 ] || return 1
   restart_job=$(systemctl show --property=Job --value "$restart") || return 1
   build_job=$(systemctl show --property=Job --value "$build") || return 1
-  case "$restart_job:$build_job" in :|0:|:0|0:0) return 0 ;; *) return 1 ;; esac
+  kraken_build_job=$(systemctl show --property=Job --value "$kraken_build") || return 1
+  case "$restart_job:$build_job:$kraken_build_job" in
+    ::|0::|:0:|::0|0:0:|0::0|:0:0|0:0:0) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # A stale record must never later revive a service which an administrator
@@ -170,6 +177,7 @@ TRUSTED = {
         '61c06299e33f1783fee473d1738175d70c999845209173765dc321cdaf20824c',
         '5f74b7a8e7cf1efe46e099203b46ad272aa8b2b3ede01238b45072c84db97654',
         '7d62dda529e84f41682effc331949c4719eb3bc8e3b75e109e1ef387217ba996',
+        '49ee5b3ddc7ee088fe8fc0c0a49cd2106a6ff20a44cece6c81bb1c65bea5a418',
     },
     '/usr/lib/systemd/system/vectorwarp-receiver.service': {
         '5adbc6060313c6c0ad22318db9f2baa4bb34d673ec4b29449454999cb317a957',
@@ -323,8 +331,8 @@ busy_work || abort 'a restart or local adapter build started while quiescing'
 systemctl stop "$broker" "$receiver_socket" "$processor" || abort 'could not stop own services'
 busy_work || abort 'a restart or local adapter build raced with quiesce'
 if $manual_stop; then
-  systemctl stop "$restart" "$api" || abort 'could not finish stopping VectorWarp'
-  for unit in "$processor" "$restart" "$broker" "$receiver_socket" "$api"; do
+  systemctl stop "$restart" "$heimdall" "$api" || abort 'could not finish stopping VectorWarp'
+  for unit in "$processor" "$heimdall" "$restart" "$broker" "$receiver_socket" "$api"; do
     [ "$(active_state "$unit")" = 0 ] || abort "$unit remains active"
     case "$unit" in
       *.service)

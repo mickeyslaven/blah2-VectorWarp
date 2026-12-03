@@ -94,7 +94,7 @@ uint32_t bits=d.u32(36);
 float period=0;
 std::memcpy(&period,&bits,4);
 require(std::isfinite(period)&&period>0,"Resident device timestamp period invalid");
-require(d.u64(56)&&d.u64(56)<=std::min<uint64_t>(2ULL<<30,d.u64(120)-d.u64(120)/4),"Resident selected device budget differs");
+require(d.u64(56)&&d.u64(56)<=std::min<uint64_t>(gpu_memory::maximumDeviceBytes,d.u64(120)-d.u64(120)/4),"Resident selected device budget differs");
 size_t length=0;
 while(length<96&&device.data[160+length])++length;
 require(length<96&&std::string(reinterpret_cast<const char*>(device.data+160),length)==c.device,"Resident selected device selector differs");

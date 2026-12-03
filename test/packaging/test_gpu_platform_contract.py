@@ -175,10 +175,10 @@ int main() {
         for source in (lane, main):
             self.assertNotIn("gpuCpiStartupDeadlineMs(", source)
             self.assertNotIn("gpuResidentStartupDeadlineMs(", source)
-        self.assertEqual(lane.count("gpuStartupDeadlineMs("), 3)
+        self.assertEqual(lane.count("gpuStartupDeadlineMs("), 4)
         self.assertEqual(main.count("gpuStartupDeadlineMs("), 1)
         self.assertIn("if(!offline)options.frameMs=gpuCpiFrameDeadlineMs(", lane)
-        self.assertEqual(lane.count("if(!config.offlineReplay)options.frameMs=gpuCpiFrameDeadlineMs("), 2)
+        self.assertEqual(lane.count("if(!config.offlineReplay)options.frameMs=gpuCpiFrameDeadlineMs("), 3)
         self.assertIn("if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(", main)
 
     def test_temporary_file_callers_declare_linux_and_darwin_functions_directly(self):
@@ -359,7 +359,7 @@ int main() {
     def test_wideband_generic_fp32_admission_is_not_a_sample_rate_policy(self):
         root = ROOT / "src/process/ambiguity"
         planner = (root / "GpuWidebandChannelizer.cpp").read_text()
-        module = (root / "GpuWidebandModule.cpp").read_text()
+        module = (root / "GpuWidebandModule.cpp").read_text() + "\n" + (ROOT / "core/GpuWidebandStage.private.h").read_text()
         self.assertNotIn("2400000", planner)
         self.assertNotIn("2400000", module)
         self.assertIn("Context::Arithmetic::fp32", module)
@@ -449,7 +449,7 @@ int main() {
 
     def test_runtime_gpu_receipts_use_exact_device_identity(self):
         portable = (ROOT / "src/process/ambiguity/Acceleration.cpp").read_text()
-        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text()
+        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text() + "\n" + (ROOT / "core/GpuWidebandStage.private.h").read_text()
         self.assertIn("status_.device = gpu_->device().id", portable)
         self.assertIn("deviceName()const override{return context_.candidate.info.id;}", wideband)
         self.assertIn('status_.gpuExecutionBackend = "vulkan"', portable)
@@ -533,7 +533,7 @@ int main() {
 
     def test_fp32_wideband_does_not_require_shader_float64(self):
         context = (ROOT / "core/VulkanBackend.private.cpp").read_text()
-        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text()
+        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text() + "\n" + (ROOT / "core/GpuWidebandStage.private.h").read_text()
         self.assertIn("Arithmetic { fp32, fp64 }", context)
         self.assertIn("arithmetic == Arithmetic::fp64 && !supported.shaderFloat64", context)
         self.assertIn("Context::Arithmetic::fp32", wideband)

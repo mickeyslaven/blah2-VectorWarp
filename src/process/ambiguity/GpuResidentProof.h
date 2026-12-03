@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+#include "GpuMemory.h"
 #include "GpuResidentWire.h"
 #include "GpuResidentEvidenceLayout.h"
 #include <array>
@@ -62,7 +63,7 @@ uint64_t sum=0;
 for(uint32_t i=0;i<16;++i){size_t at=64+32*i;
 if(i>=a.heaps){r.zeros(at,32);
 continue;}const auto physical=r.u64(at),limit=r.u64(at+8),used=r.u64(at+16);
-wire::require(limit<=std::min<uint64_t>(2ULL<<30,physical-physical/4)&&used<=limit&&r.u32(at+24)<=1,"Resident heap proof bounds");
+wire::require(limit<=std::min<uint64_t>(gpu_memory::maximumDeviceBytes,physical-physical/4)&&used<=limit&&r.u32(at+24)<=1,"Resident heap proof bounds");
 r.zeros(at+28,4);
 sum=wire::add(sum,used);}wire::require(sum==a.used,"Resident heap proof sum differs");
 for(uint32_t i=0;i<32;++i){if(i>=a.types)r.zeros(576+8*i,8);

@@ -69,6 +69,7 @@ std::string Usrp::startup_receipt_json() const
   rapidjson::Value requested(rapidjson::kObjectType);
   requested.AddMember("address", rapidjson::Value(address.c_str(), allocator), allocator);
   requested.AddMember("subdevices", rapidjson::Value(subdev.c_str(), allocator), allocator);
+  requested.AddMember("timingSource", rapidjson::Value(timingSource.c_str(), allocator), allocator);
   requested.AddMember("frequency", fc, allocator);
   requested.AddMember("sampleRate", fs, allocator);
   rapidjson::Value antennas(rapidjson::kArrayType), gains(rapidjson::kArrayType);
@@ -317,7 +318,8 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
       std::lock_guard<std::mutex> lock(provenanceMutex);
       const auto timing = deviceTime.snapshot();
       return SampleTimePosition{true, timing.epoch, observation.priorSamples,
-        observation.firstTick, fs, coherence.clockSource, coherence.timeSource,
+        timing.available ? timing.epochTick : observation.firstTick, fs,
+        coherence.clockSource, coherence.timeSource,
         coherence.motherboard, coherence.subdevices};
     };
     const auto recover = [&](const std::string& reason, uint64_t rejectedSamples) {

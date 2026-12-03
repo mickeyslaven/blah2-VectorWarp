@@ -136,6 +136,7 @@ struct SignalDefinition
   std::optional<std::array<double, 3>> transmitterLocation;
   std::string detectionManifoldFile, bearingManifoldFile;
   std::shared_ptr<const FrontendPlan> frontendPlan;
+  bool automaticInputRoles = false;
 };
 
 struct SignalBlock

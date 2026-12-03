@@ -13,7 +13,7 @@
 // producer is the RSPduo callback pair; queue overflow retires whole CPIs.
 class PairedCpiQueue {
 public:
-  struct Block { std::vector<int16_t> iq; uint32_t first = 0; uint64_t epoch = 0; };
+  struct Block { std::vector<int16_t> iq; uint64_t first = 0; uint64_t epoch = 0; };
   struct Stats { uint64_t published = 0, taken = 0, droppedCpis = 0,
     discardedSamples = 0, trailingSamples = 0, discontinuities = 0; size_t highWater = 0; };
 private:
@@ -21,7 +21,7 @@ private:
   std::vector<Block> blocks_;
   std::vector<size_t> free_, ready_;
   size_t head_ = 0, count_ = 0, writing_ = 0, filled_ = 0, loan_ = 0;
-  uint32_t expected_ = 0;
+  uint64_t expected_ = 0;
   std::atomic<uint64_t> epoch_{0};
   bool sequence_ = false, borrowed_ = false, closed_ = false;
   std::mutex producerMutex_;
@@ -54,7 +54,7 @@ public:
     std::lock_guard<std::mutex> producer(producerMutex_); std::lock_guard<std::mutex> lock(mutex_);
     discard_ready_locked(); stats_.discardedSamples += filled_; filled_ = 0; partialCount_.store(0, std::memory_order_release); sequence_ = false; ++stats_.discontinuities;
   }
-  void push(const int16_t* iq, uint32_t count, uint32_t first) {
+  void push(const int16_t* iq, uint32_t count, uint64_t first) {
     if (!iq || !count) throw std::invalid_argument("Invalid paired CPI callback");
     std::lock_guard<std::mutex> producer(producerMutex_);
     uint64_t pushEpoch = epoch_.load(std::memory_order_acquire);

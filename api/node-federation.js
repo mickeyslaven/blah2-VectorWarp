@@ -11,6 +11,7 @@ const {FederatedGeographicFusion} = require('./federated-geographic-fusion');
 const {compactAssociationPass, expandFederationAssociationPassTransport} =
   require('./evidence-statistics');
 const measuredCoverage = require('../html/js/measured_track_coverage');
+const {processingCapabilities} = require('../html/js/processing_capabilities');
 const {latestCaptureEvidence} = require('./processing-cycle-ledger');
 
 const HTTP_AGENT = new http.Agent({keepAlive: true, maxSockets: 16, maxFreeSockets: 8,
@@ -20,7 +21,7 @@ const HTTPS_AGENT = new https.Agent({keepAlive: true, maxSockets: 16, maxFreeSoc
 
 // This is deliberately an exact path list: adding a GET endpoint requires review.
 const READS = new Set(['/api/federation/capabilities', '/api/system/status', '/api/upstream/status', '/api/illuminators/live',
-  '/api/map', '/api/radar/frame', '/api/detection', '/api/tracker', '/api/tracker/fused', '/api/tracker/native',
+  '/api/map', '/api/map/imagery', '/api/radar/frame', '/api/detection', '/api/tracker', '/api/tracker/fused', '/api/tracker/native',
   '/api/statistics', '/api/live-scorecard', '/api/live-scorecard/provisional',
   '/api/evidence/coherent-fates',
   '/api/live-scorecard/association-basis', '/api/association/passes',
@@ -78,7 +79,8 @@ function nodeCapabilities(config = {}) {
     federation: {read_only: true, aggregate_identity_merge: false,
       mutations_local_only: true},
     resources, receiver: {type: config.capture?.device?.type || null,
-      channel_count: config.capture?.device?.channel_count ?? null},
+      channel_count: config.capture?.device?.channel_count ??
+        (config.capture?.device?.type ? processingCapabilities(config).channelCount : null)},
     processing: {multi_illuminator: multi?.enabled === true,
       illuminator_standards: standards,
       atsc_reference_modes: ['automatic', 'raw'],
@@ -289,6 +291,7 @@ function safeConfig(config) {
   return {capture: {fs: c.fs, fc: c.fc, replay: {state: c.replay?.state === true}, device: {type: c.device?.type,
     channel_count: c.device?.channel_count, reference_channel: c.device?.reference_channel,
     surveillance_channels: c.device?.surveillance_channels}},
+    ...(config.display ? {display: config.display} : {}),
     location: config.location, process: {data: p.data,
       delay_reference_sample_rate_hz: p.delay_reference_sample_rate_hz,
       ambiguity: p.ambiguity, clutter: p.clutter, detection: p.detection,
@@ -399,8 +402,9 @@ function compactNodeStatistics(entry, status, timing, scorecard, associationPass
   return {id: entry.id, label: entry.label || entry.id, local: entry.local === true,
     role: entry.role === 'coordinator' || status?.node_role === 'coordinator' ? 'coordinator' : 'radar',
     available: radarAvailable, radar: status?.radar || 'unknown', processor_fresh: status?.processorFresh === true,
-    config_match: status?.configRevision && status?.loadedRevision ?
-      status.configRevision === status.loadedRevision : true,
+    config_match: typeof status?.restartRequired === 'boolean' ? !status.restartRequired :
+      (status?.configRevision && status?.loadedRevision ?
+        status.configRevision === status.loadedRevision : true),
     config_revision: status?.configRevision || null,
     loaded_revision: status?.loadedRevision || null,
     statistics_window: associationPasses?.statistics_window || null,
@@ -930,8 +934,9 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
     const node = nodes.find(item => item.id === req.params.id);
     const target = '/' + req.params[0];
     const recording = /^\/api\/recordings\/([A-Za-z0-9_-]{1,256})\/(file|package|replay-profile)$/.exec(target);
+    const aircraftPhoto = /^\/api\/adsb\/aircraft-photo\/[0-9a-fA-F]{6}$/.test(target);
     const streaming = recording && recording[2] !== 'replay-profile';
-    if (!node || (!READS.has(target) && !recording)) return res.status(404).json({error: 'Not available'});
+    if (!node || (!READS.has(target) && !recording && !aircraftPhoto)) return res.status(404).json({error: 'Not available'});
     const range = req.get('Range');
     if (range && (!streaming || !/^bytes=\d{1,15}-\d{1,15}$/.test(range))) return res.status(416).json({error: 'Bounded range required'});
     if (range) { const [start, end] = range.slice(6).split('-').map(Number);

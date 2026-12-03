@@ -220,9 +220,8 @@ struct RadarConfig
   // Aggregate resident frontend ceilings, shared across configured lanes.
   uint32_t residentMaximumSessions = 8;
   // Shared lane ceiling; each worker still clamps allocations to the selected
-  // device and heap policy. Three production lanes retain enough headroom for
-  // the exact FP64-refined clutter path without weakening smaller-GPU guards.
-  uint64_t residentMemoryMaximumBytes = 3ULL << 30;
+  // device and heap policy (retaining the 25% physical VRAM reserve).
+  uint64_t residentMemoryMaximumBytes = 6ULL << 30;
   // Empty selects the production topology policy. Tests may force either
   // mathematically equivalent full-quality Wiener-Hopf workspace.
   std::optional<bool> borrowedClutter;

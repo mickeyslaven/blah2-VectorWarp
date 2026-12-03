@@ -203,6 +203,15 @@
       ula_half_plane: 'both', elements
     }};
   }
+  function clearIncompatibleCoherentFeatures(config) {
+    if (!object(config?.process)) return;
+    const referenceMode = config.process.reference_synthesis?.mode;
+    const shape = config.capture?.device?.array_geometry?.shape;
+    if (referenceMode !== 'array_eigenbeam' || shape !== 'regular_polygon') {
+      if (object(config.process.tracker) && config.process.tracker.beam_tolerance !== undefined)
+        delete config.process.tracker.beam_tolerance;
+    }
+  }
   function applyPreset(config, presetId) {
     const generated = presetRecord(config, presetId);
     if (!generated) return false;
@@ -224,6 +233,7 @@
       config.process.reference_synthesis = {...existingSynthesis,
         mode: 'array_eigenbeam', channels};
     }
+    clearIncompatibleCoherentFeatures(config);
     return true;
   }
   function channelRole(config, channel) {
@@ -275,6 +285,7 @@
       }
     }
     invalidate(geometry);
+    clearIncompatibleCoherentFeatures(config);
     return config;
   }
   function applyReferenceMode(config, mode) {
@@ -299,7 +310,7 @@
       device.surveillance_channels = (device.surveillance_channels || []).filter(channel => channel !== reference);
       geometry.bearing_channels = (geometry.bearing_channels || []).filter(channel => channel !== reference);
     }
-    invalidate(geometry); return config;
+    invalidate(geometry); clearIncompatibleCoherentFeatures(config); return config;
   }
 
   function channelRoleEditor(document, config, changed, canEdit) {

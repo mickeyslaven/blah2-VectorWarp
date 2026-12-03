@@ -774,7 +774,15 @@ struct RadarBank::Context
     }
     if (residentFailClosed && !residentFrontend)
       throw std::invalid_argument("Selected resident products require an available qualified resident backend");
+    const bool hadFullResidentCanonical = fullResidentCanonical;
     if (!residentFrontend) { residentProductRoute = false; fullResidentCanonical = false; }
+    if (hadFullResidentCanonical && !fullResidentCanonical) {
+      products = std::make_unique<pipeline::ProductStages>(plan, config.offlineReplay,
+        config.coherentReductionBackend);
+      products->tracker.setReplayBirthReceipts(replayBirthReceipts);
+      products->preflightCoherent(ambiguity.front()->result()->rows(), ambiguity.front()->result()->cols(),
+        coherentFusion ? uint32_t(channels.size()) : 0);
+    }
     // Temporal admission is capability- and budget-driven for AUTO as well as
     // explicit GPU mode. The aggregate lane budget below reserves both stage
     // mappings before either worker starts, so unsupported or over-budget
@@ -1678,7 +1686,7 @@ struct RadarBank::Context
           residentFrontend->resetInput();
           residentSourceOffset.reset();
           residentPilotGroupDelay.reset();
-          for(auto& channel:ownedChannels)channel->get_data().clear();
+          for(auto& channel:ownedChannels)channel->clear();
         }
         residentStatus=residentFrontend->status();
         residentStatus.requested=config.accelerationMode;
@@ -1695,8 +1703,13 @@ struct RadarBank::Context
         if(residentFailClosed)throw;
         fullResidentCanonical=false;
         residentProductRoute=false;
+        products = std::make_unique<pipeline::ProductStages>(RadarPlan(products->config()),
+          config.offlineReplay, config.coherentReductionBackend);
+        products->tracker.setReplayBirthReceipts(replayBirthReceipts);
+        products->preflightCoherent(ambiguity.front()->result()->rows(), ambiguity.front()->result()->cols(),
+          coherentFusion ? uint32_t(channels.size()) : 0);
         stages->resetReference();
-        for(auto& channel:ownedChannels)channel->get_data().clear();
+        for(auto& channel:ownedChannels)channel->clear();
         initializePortableAcceleration();
       }
       return;

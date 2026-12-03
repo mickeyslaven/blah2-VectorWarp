@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {spawnSync} = require('node:child_process');
 const {configurationForReceiver} = require('./config-store');
-const {effectiveRadarPlan, radarPlanErrors} = require('./config-manager');
+const {effectiveRadarPlan, radarPlanErrors, validateConfig, assessResolvedRadarPlans} = require('./config-manager');
 const clone = value => JSON.parse(JSON.stringify(value));
 function configured(channelized) {
   const config = configurationForReceiver('Usrp');
@@ -73,4 +73,70 @@ if (process.env.VECTORWARP_FRONTEND_PLAN_TEST) test('native serialization and pu
     assert.equal(frame.resolved_frontend_plan, JSON.stringify(effectiveRadarPlan(configs[index]).lanes[0].frontend));
     assert.equal(frame.input_lineage.firstInputSampleExact, '9007199254740993');
   });
+});
+
+test('automatic per-illuminator input_role_mode validates cleanly and admits runtime role selection', () => {
+  const manual = configured(true);
+  manual.process.multi_illuminator.illuminators[0].transmitter = {
+    name: 'TV-1', latitude: 40.4, longitude: -80.0, altitude: 500
+  };
+  const auto = clone(manual);
+  auto.process.multi_illuminator.illuminators[0].input_role_mode = 'automatic';
+  const validation = validateConfig(auto);
+  assert.deepEqual(validation.errors, []);
+
+  // Manual channel overrides combined with automatic are still rejected.
+  const invalidManualMix = clone(auto);
+  invalidManualMix.process.multi_illuminator.illuminators[0].reference_channel = 1;
+  invalidManualMix.process.multi_illuminator.illuminators[0].surveillance_channels = [0];
+  assert.ok(validateConfig(invalidManualMix).errors.some(e => /cannot include manual channel overrides/.test(e)));
+
+  // Automatic mode changes semantic identity vs manual.
+  const manualPlan = effectiveRadarPlan(manual);
+  const autoPlan = effectiveRadarPlan(auto);
+  assert.notEqual(autoPlan.semantic_sha256, manualPlan.semantic_sha256);
+  assert.equal(autoPlan.lanes[0].input_role_mode, 'automatic');
+
+  // assessResolvedRadarPlans admits either physical channel chosen at runtime.
+  const swappedFrontend = clone(autoPlan.lanes[0].frontend);
+  swappedFrontend.reference_channel_ids = [1];
+  swappedFrontend.surveillance_channel_ids = [0];
+  const crypto = require('node:crypto');
+  const nativePlanStr = JSON.stringify({
+    schema: 'vectorwarp-resolved-products-v1',
+    ...autoPlan.lanes[0].configured_products
+  });
+  const nativeHash = crypto.createHash('sha256').update(nativePlanStr).digest('hex');
+  const configuredReport = {
+    ...autoPlan,
+    qualification: 'matched',
+    errors: [],
+    resolved_products: {[autoPlan.lanes[0].configured_sha256]: nativeHash}
+  };
+  const now = Date.now();
+  const makeStage = () => ({
+    backend: 'vulkan-resident',
+    execution: {
+      known: true, frameBound: true, available: true, sampleInterval: 'half-open',
+      provenance: 'processor_stage_receipt', gpuExecuted: true,
+      captureEpochExact: '1', firstInputSampleExact: '0', endInputSampleExact: '1000'
+    }
+  });
+  const frame = {
+    resolved_product_plan: nativePlanStr,
+    resolved_frontend_plan: JSON.stringify(swappedFrontend),
+    input_lineage: {
+      available: true, sampleInterval: 'half-open',
+      captureEpochExact: '1', firstInputSampleExact: '0', endInputSampleExact: '1000'
+    },
+    product_stage_execution: {fusion: makeStage(), detector: makeStage(), tracker: makeStage()}
+  };
+  const assessment = assessResolvedRadarPlans(configuredReport, {
+    schema: 'vectorwarp-runtime-plan-observation-v1',
+    generation: 1, observed_at: now, processor_fresh: true, input: 'live',
+    products: ['map', 'detection', 'tracker'].map(product => ({
+      lane_id: 'tv', product, generation: 1, received_at: now, frame
+    }))
+  }, {now});
+  assert.equal(assessment.qualification, 'matched', JSON.stringify(assessment.errors));
 });

@@ -157,7 +157,7 @@ class Lifecycle:
         host, data_port = heimdall.get('host'), heimdall.get('port')
         control_port = heimdall.get('control_port', 8092)
         if host != '127.0.0.1':
-            raise RuntimeError('local Kraken controller requires capture.device.heimdall.host to be 127.0.0.1')
+            return None
         if (not isinstance(data_port, int) or not isinstance(control_port, int) or
                 not 0 < data_port <= 65535 or not 0 < control_port <= 65535 or
                 data_port == control_port):
@@ -186,14 +186,36 @@ class Lifecycle:
             return [str(self.processor), '--config', str(self.config)]
         raise RuntimeError(f'no fixed argv is available for {name}')
 
+    def discover_heimdall(self):
+        """Locate the local Heimdall companion binary and web UI without assuming Homebrew."""
+        explicit = self.env.get('VECTORWARP_MACOS_HEIMDALL_EXECUTABLE')
+        if explicit:
+            html = self.env.get('VECTORWARP_MACOS_HEIMDALL_HTML', str(Path(explicit).resolve().parents[1] / 'share/heimdall/index.html'))
+            return explicit, html
+        candidates = [
+            self.root / 'bin/heimdall',
+            self.state / 'heimdall/bin/heimdall',
+        ]
+        if self.env.get('VECTORWARP_MACOS_DISTRIBUTION') != 'standalone':
+            candidates.extend([
+                Path('/opt/homebrew/opt/vectorwarp-heimdall/libexec/bin/heimdall'),
+                Path('/usr/local/opt/vectorwarp-heimdall/libexec/bin/heimdall'),
+            ])
+        for binary in candidates:
+            if binary.is_file() and os.access(binary, os.X_OK):
+                html = binary.parent.parent / 'share/heimdall/index.html'
+                return str(binary), self.env.get('VECTORWARP_MACOS_HEIMDALL_HTML', str(html if html.is_file() else self.root / 'share/heimdall/index.html'))
+        return str(self.root / 'bin/heimdall'), self.env.get('VECTORWARP_MACOS_HEIMDALL_HTML', str(self.root / 'share/heimdall/index.html'))
+
     def runtime_env(self):
         """Pass resolved, rather than ambient, instance paths to every child."""
+        heimdall_executable, heimdall_html = self.discover_heimdall()
         return dict(self.env, VECTORWARP_MACOS_LIFECYCLE='1', VECTORWARP_MACOS_LAUNCHER=str(self.launcher),
             VECTORWARP_MACOS_ROOT=str(self.root), VECTORWARP_MACOS_STATE=str(self.state),
             VECTORWARP_MACOS_CONFIG=str(self.config), VECTORWARP_MACOS_PROCESSOR=str(self.processor),
             VECTORWARP_MACOS_NODE=self.node, BLAH2_RECEIVER_STATUS_EXECUTABLE=str(self.processor),
-            VECTORWARP_MACOS_HEIMDALL_EXECUTABLE=self.env.get('VECTORWARP_MACOS_HEIMDALL_EXECUTABLE', str(self.root / 'bin/heimdall')),
-            VECTORWARP_MACOS_HEIMDALL_HTML=self.env.get('VECTORWARP_MACOS_HEIMDALL_HTML', str(self.root / 'share/heimdall/index.html')))
+            VECTORWARP_MACOS_HEIMDALL_EXECUTABLE=heimdall_executable,
+            VECTORWARP_MACOS_HEIMDALL_HTML=heimdall_html)
 
     def release_metadata(self):
         """Read the standalone receipt and, when assembled, its enclosing app version."""
@@ -390,11 +412,11 @@ process.stdout.write(yaml.dump(c));'''
             raise RuntimeError('API port must be an integer from 1 through 65535')
         return f'http://[{host}]:{port}' if ':' in host else f'http://{host}:{port}'
 
-    def setup_required(self):
+    def setup_required(self, config_path=None):
         source = ('const store=require(process.argv[1]);'
                   'process.stdout.write(store.readConfig(process.argv[2]).setupRequired?"1":"0")')
         value = subprocess.check_output([self.node, '-e', source,
-            str(self.root / 'api/config-store.js'), str(self.config)], timeout=5, text=True)
+            str(self.root / 'api/config-store.js'), str(config_path or self.config)], timeout=5, text=True)
         return value == '1'
 
     def receiver_types(self):
@@ -537,6 +559,13 @@ process.stdout.write(yaml.dump(c));'''
         if not self.live('processor'):
             if not os.access(self.processor, os.X_OK):
                 raise RuntimeError(f'native processor is missing or not executable: {self.processor}')
+            start_check = self.root / 'api/receiver-start-check.js'
+            if start_check.is_file():
+                check = subprocess.run([self.node, str(start_check), str(self.config)],
+                    capture_output=True, text=True, timeout=35, env=self.runtime_env())
+                if check.returncode != 0:
+                    detail = (check.stderr or check.stdout or 'receiver startup check failed').strip().splitlines()[-1]
+                    raise RuntimeError(detail)
             # Each surveillance path already runs independently. Keep the
             # small Armadillo/OpenBLAS solves from starting another pool per
             # path; honor an explicit setting from the launch environment.
@@ -570,11 +599,12 @@ process.stdout.write(yaml.dump(c));'''
                 if action != 'restart-processing':
                     self.start_web()
                 requires_setup = self.setup_required()
-                if requires_setup and action in ('start-kraken', 'restart-processing'):
+                kraken_requires_setup = self.setup_required(self.kraken_config()) if action == 'start-kraken' else requires_setup
+                if (kraken_requires_setup if action == 'start-kraken' else requires_setup) and action in ('start-kraken', 'restart-processing'):
                     raise RuntimeError('receiver setup is incomplete; open VectorWarp Settings first')
                 if action == 'start-kraken' and not self.kraken_settings():
                     raise RuntimeError('saved configuration is not a live local Kraken profile')
-                if not requires_setup and action in ('start', 'restart', 'start-kraken'):
+                if not kraken_requires_setup and action in ('start', 'restart', 'start-kraken'):
                     self.start_kraken()
                 if not requires_setup and action in ('start', 'restart', 'restart-processing'):
                     self.start_processor()

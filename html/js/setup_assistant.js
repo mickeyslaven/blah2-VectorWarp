@@ -109,7 +109,9 @@
           `<p class="setup-wizard-readiness good"><strong>${selected ? 'Receiver ready.' : 'Choose a receiver.'}</strong></p>` :
           '<p class="setup-wizard-readiness warning"><strong>Hardware identity required.</strong> Complete the receiver fields below before continuing.</p>';
       const device = config.capture?.device || {};
-      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}`;
+      const hardwareFields = device.type === 'HackRF' ?
+        `<div class="setup-wizard-fields"><label class="setup-wizard-field">Reference HackRF serial<input data-receiver-field="serial.0" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? device.serial[0] : '')}"></label><label class="setup-wizard-field">Surveillance HackRF serial<input data-receiver-field="serial.1" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? device.serial[1] : '')}"></label></div>` : '';
+      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}${hardwareFields}`;
     }
     if (index === 1) {
       const rates = profiles.find(profile => profile.type === config.capture?.device?.type)?.sampleRates || {};
@@ -174,7 +176,8 @@
         const type = dialog.querySelector('[data-wizard-receiver]').value;
         if (type !== config.capture?.device?.type) await api.switchReceiver(type);
         dialog.querySelectorAll('[data-receiver-field]').forEach(input => {
-          const path = input.dataset.receiverField.split('.');
+          const path = input.dataset.receiverField.split('.').map(part =>
+            /^\d+$/.test(part) ? Number(part) : part);
           const numeric = input.type === 'number';
           api.set(['capture', 'device', ...path], numeric ? Number(input.value) : input.value.trim());
         });

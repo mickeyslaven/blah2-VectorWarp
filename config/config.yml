@@ -1,6 +1,28 @@
 capture:
   fs: 2000000
   fc: 204640000
+  aircraft_clips:
+    enabled: false
+    pre_seconds: 2
+    post_seconds: 3
+    minimum_slant_range_km: 0
+    maximum_slant_range_km: 1000
+    minimum_elevation_deg: 0
+    maximum_elevation_deg: 90
+    minimum_interval_seconds: 5
+    unmatched_motion:
+      enabled: false
+      minimum_similarity: 0.95
+      allow_kinematic_fallback: false
+      minimum_measured_fraction: 0.5
+      minimum_delay_motion_km: 0.25
+      minimum_net_delay_motion_km: 0.05
+      maximum_delay_fit_rms_km: 0.05
+      maximum_kinematic_error_mps: 20
+      minimum_measured_cpis: 8
+      minimum_duration_seconds: 7
+      minimum_absolute_doppler_hz: 30
+      minimum_interval_seconds: 300
   device:
     # Fresh installations deliberately have no receiver selected. The Settings
     # page replaces this marker with the chosen receiver profile before saving.
@@ -23,6 +45,16 @@ process:
     surveillance_workers: 0
     fft_threads: 0
     acceleration: auto
+  evidence:
+    causal_funnel:
+      enabled: false
+      epoch_id: "causal-funnel-v1"
+      path: "/var/lib/vectorwarp-api/causal-funnel"
+      max_candidates: 32
+      max_queue: 32
+      max_queue_mb: 16
+      max_file_mb: 16
+      max_files: 8
   multi_illuminator:
     enabled: false
     transmitter_site_grouping: automatic
@@ -57,6 +89,9 @@ process:
       fractional_delay: false
       max_cpis: 8
       motion_bins: 1
+      phase_coherent: false
+      phase_coherent_policy: coherent_observation_only_cut_matched_reinforcement_v4
+      dyadic_expiry_observation: false
   tracker:
     enable: true
     profile: balanced
@@ -67,11 +102,11 @@ process:
       min_snr_db: 5
       acceleration_model: adaptive_gate
       stationary_clutter:
-        enable: true
+        enable: false
         persistence_cpis: 12
         max_doppler_hz: 0
       doppler_ridge_clutter:
-        enable: true
+        enable: false
         persistence_cpis: 12
         doppler_tolerance_hz: 3
         minimum_delay_separation_km: 0.25
@@ -102,6 +137,7 @@ network:
     bearing: 3004
     manifold: 3005
     illuminator: 3007
+    causal_funnel: 3008
     timestamp: 4000
     timing: 4001
     iqdata: 4002
@@ -139,6 +175,15 @@ location:
     name: "Set transmitter site"
 
 save:
+  complex_cutout:
+    state: false
+    path: ""
+    delay_km: 0
+    doppler_hz: 0
+    delay_radius_bins: 3
+    doppler_radius_bins: 3
+    max_frames: 32
+    max_mb: 64
   map: false
   detection: false
   path: "/var/lib/vectorwarp/recordings/"

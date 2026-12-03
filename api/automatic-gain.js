@@ -404,9 +404,12 @@ function createAutomaticGain({synchronizer, measureGain, waitForGainSettled,
           synchronizer.recalibrate(clone(config)), trial), config);
         let measurement = await probe(trial);
         if (measurement.safe) {
-          const clearHeadroom = measurement.channels.every(channel =>
-            channel.peakFraction < LIMITS.increaseBelowPeakFraction &&
-            channel.p999Fraction < LIMITS.increaseBelowP999Fraction);
+          const clearHeadroom = measurement.channels.every((channel, index) => {
+            const raw = measurement.rawAdc?.channels[index];
+            return channel.peakFraction < LIMITS.increaseBelowPeakFraction &&
+              channel.p999Fraction < LIMITS.increaseBelowP999Fraction &&
+              (!raw || raw.p999Fraction < LIMITS.increaseBelowP999Fraction);
+          });
           if (increase && !seekingDown && clearHeadroom && trialGain < LIMITS.gainMaxDb) {
             // Keep room to return to this measured safe setting if the next
             // smallest request is unsafe. Budget exhaustion is not a peak claim.

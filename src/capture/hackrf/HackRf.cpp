@@ -48,11 +48,11 @@ HackRf::HackRf(std::string _type, uint32_t _fc, uint32_t _fs,
   gainVga = _gainVga;
 }
 
-void HackRf::check_status(uint8_t status, std::string message)
+void HackRf::check_status(int status, std::string message)
 {
   if (status != HACKRF_SUCCESS)
   {
-    throw std::runtime_error("[HackRF] " + message);
+    throw std::runtime_error("[HackRF] " + message + " (status=" + std::to_string(status) + ")");
   }
 }
 
@@ -132,6 +132,13 @@ void HackRf::start()
   check_status(status, "Failed to set LNA gain.");
   status = hackrf_set_vga_gain(dev[0], gainVga[0]);
   check_status(status, "Failed to set VGA gain.");
+  // Explicitly clear trigger/clock-output state on the reference radio so
+  // swapping reference and surveillance serials without a power cycle never
+  // deadlocks hardware sync or creates CLKOUT contention.
+  status = hackrf_set_hw_sync_mode(dev[0], 0);
+  check_status(status, "Failed to clear hardware synchronising on reference device.");
+  status = hackrf_set_clkout_enable(dev[0], 0);
+  check_status(status, "Failed to disable CLKOUT on reference device.");
   startupAccepted = true;
   } catch (...) {
     stop();
@@ -141,13 +148,18 @@ void HackRf::start()
 
 void HackRf::stop()
 {
+  {
+    std::lock_guard<std::mutex> lock(pairingMutex);
+    stopRequested = true;
+    pairing.accepting = false;
+    pairing.monitoring = false;
+  }
+  processCv.notify_all();
+  std::lock_guard<std::mutex> deviceLock(deviceMutex);
   for (auto& device : dev) if (device) {
     hackrf_stop_rx(device); hackrf_close(device); device = nullptr;
   }
   if (apiStarted) { hackrf_exit(); apiStarted = false; }
-  std::lock_guard<std::mutex> lock(pairingMutex);
-  pairing.accepting = false;
-  pairing.monitoring = false;
 }
 
 void HackRf::process(IqData *buffer1, IqData *buffer2)
@@ -159,12 +171,25 @@ void HackRf::process(IqData *buffer1, IqData *buffer2)
     channels[0] = {this, buffer1, 0};
     channels[1] = {this, buffer2, 1};
     reset_pairing(buffer1, buffer2);
+    {
+      std::lock_guard<std::mutex> lock(pairingMutex);
+      stopRequested = false;
+      terminalError.clear();
+    }
     status = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
     check_status(status, "Failed to start RX streaming.");
     status = hackrf_start_rx(dev[0], rx_callback, &channels[0]);
     check_status(status, "Failed to start RX streaming.");
-    std::lock_guard<std::mutex> lock(pairingMutex);
-    pairing.monitoring = true;
+    std::string fatal;
+    {
+      std::unique_lock<std::mutex> lock(pairingMutex);
+      pairing.monitoring = !stopRequested && terminalError.empty();
+      processCv.wait(lock, [&] { return stopRequested || !terminalError.empty(); });
+      fatal = terminalError;
+      pairing.accepting = false;
+      pairing.monitoring = false;
+    }
+    if (!fatal.empty()) throw std::runtime_error("[HackRF] " + fatal);
   } catch (...) {
     stop();
     throw;
@@ -473,11 +498,18 @@ int HackRf::rx_callback(hackrf_transfer* transfer)
         }
       }
     }
-    if (!discontinuity.empty()) terminal = !source.invalidate_pair_locked(discontinuity);
+    if (!discontinuity.empty()) {
+      terminal = !source.invalidate_pair_locked(discontinuity);
+      if (terminal && source.terminalError.empty())
+        source.terminalError = pairing.reason;
+    }
   }
   if (!discontinuity.empty()) {
     source.recording_epoch_discontinuity(discontinuity);
-    if (terminal) source.close_file();
+    if (terminal) {
+      source.close_file();
+      source.processCv.notify_all();
+    }
     return terminal ? -1 : 0;
   }
   if (!recorded.empty()) source.record_block(recorded, recordedStart);

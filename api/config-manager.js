@@ -84,7 +84,9 @@ const DEVICE_PROFILES = [
         analysis_interval: 10,
         power_iterations: 12,
         covariance_smoothing: 0.8,
-        diagonal_loading: 0.001
+        diagonal_loading: 0.001,
+        target_protection_enabled: false, target_protection_beams: 12,
+        target_protection_beam_index: 0
       },
       surveillance_fusion: {
         mode: 'noncoherent', beams: 12, effective_beam_trials: 12,
@@ -230,8 +232,10 @@ function effectiveRadarPlan(config) {
       process.clutter.delayMax = process.ambiguity.delayMax + 1;
     }
     delete process.clutter.followAmbiguity;
+    const inputRoleMode = lane.input_role_mode ?? 'manual';
     const signal = {sample_rate_hz: rate, frequency_hz: lane.frequency_hz,
       channel_count: topology.channelCount,
+      ...(inputRoleMode === 'automatic' ? {input_role_mode: 'automatic'} : {}),
       reference_channel: lane.reference_channel ?? topology.referenceChannel,
       surveillance_channels: lane.surveillance_channels ?? topology.surveillanceChannels,
       array_geometry: capture.device?.array_geometry,
@@ -255,7 +259,7 @@ function effectiveRadarPlan(config) {
       if (lane[field] !== undefined) signal[field] = lane[field];
     const frontend = frontendPlan(config, lane, topology.channelCount,
       reference.channels, signal.surveillance_channels);
-    return {id: lane.id, features, semantic: {signal, process}, frontend,
+    return {id: lane.id, input_role_mode: inputRoleMode, features, semantic: {signal, process}, frontend,
       frontend_sha256: planSha256(frontend),
       configured_products: {'stages.clutter': features.clutter, 'stages.detection': features.detection,
         'stages.tracking': features.tracking, integrationCpis: depth,
@@ -342,7 +346,19 @@ function assessResolvedRadarPlans(configured, observation, {now = Date.now(), ma
         if (typeof frame.resolved_frontend_plan !== 'string' || frame.resolved_frontend_plan.length > 8192)
           throw new Error('missing identity');
         const frontend = JSON.parse(frame.resolved_frontend_plan);
-        if (!lane.frontend_sha256 || planSha256(frontend) !== lane.frontend_sha256)
+        if (lane.input_role_mode === 'automatic' && lane.frontend) {
+          const refs = frontend.reference_channel_ids, survs = frontend.surveillance_channel_ids;
+          const all = Array.isArray(lane.frontend.channel_ids) ? lane.frontend.channel_ids : [];
+          const validPartition = Array.isArray(refs) && refs.length === 1 && all.includes(refs[0]) &&
+            Array.isArray(survs) && survs.length === all.length - 1 &&
+            JSON.stringify(survs) === JSON.stringify(all.filter(ch => ch !== refs[0]));
+          if (!validPartition) throw new Error('invalid automatic input roles');
+          const normalized = {...frontend,
+            reference_channel_ids: lane.frontend.reference_channel_ids,
+            surveillance_channel_ids: lane.frontend.surveillance_channel_ids};
+          if (!lane.frontend_sha256 || planSha256(normalized) !== lane.frontend_sha256)
+            throw new Error('different extraction');
+        } else if (!lane.frontend_sha256 || planSha256(frontend) !== lane.frontend_sha256)
           throw new Error('different extraction');
       } catch (_) { reject(`Lane ${lane.id} ${name} frontend differs from its reviewed extraction plan`); }
       for (const [field, expected] of Object.entries(lane.configured_products || {}))
@@ -656,7 +672,8 @@ function validateConfig(config, baseline = null, options = {}) {
     });
     allowed.forEach(key => {
       if (!Object.prototype.hasOwnProperty.call(device, key) &&
-          !(device.type === 'RspDuo' && key === 'serial'))
+          !(device.type === 'RspDuo' && key === 'serial') &&
+          !(device.type === 'Usrp' && key === 'timing_source'))
         errors.push(`capture.device.${key} is required for ${device.type}`);
     });
   }
@@ -856,8 +873,8 @@ function validateConfig(config, baseline = null, options = {}) {
         errors.push('capture.device.serial must identify two different HackRF receivers');
       else if (device.serial.length === 2 && device.serial.every(value =>
           typeof value === 'string' && /^[a-f0-9]{1,32}$/i.test(value)) &&
-          (device.serial[0].endsWith(device.serial[1]) ||
-           device.serial[1].endsWith(device.serial[0])))
+          (device.serial[0].toLowerCase().endsWith(device.serial[1].toLowerCase()) ||
+           device.serial[1].toLowerCase().endsWith(device.serial[0].toLowerCase())))
         errors.push('capture.device.serial values overlap as HackRF serial suffixes; use distinct full serials');
     }
     if (Array.isArray(device.gain_lna))
@@ -878,7 +895,7 @@ function validateConfig(config, baseline = null, options = {}) {
       device.amp_enable.forEach((value, index) =>
         boolean(value, `capture.device.amp_enable[${index}]`));
   } else if (device.type === 'RspDuo') {
-    if (device.serial !== undefined && (typeof device.serial !== 'string' || device.serial.length > 160 || /[\u0000-\u001f\u007f]/.test(device.serial)))
+    if (device.serial !== undefined && (typeof device.serial !== 'string' || device.serial.length > 63 || !/^[\x20-\x7e]*$/.test(device.serial)))
       errors.push('capture.device.serial must be an optional RSPduo serial string');
     number(capture.fc, 'capture.fc', {integer: true, min: 1,
       max: 2000000000});
@@ -977,7 +994,7 @@ function validateConfig(config, baseline = null, options = {}) {
           oneOf(illuminator.atsc_reference_mode, `${field}.atsc_reference_mode`,
             ['automatic', 'raw', 'pilot_aided']);
           const compatibility = waveformReferenceCapability({standard: illuminator.standard,
-            referenceMethod: illuminator.reference_channel === undefined ?
+            referenceMethod: (illuminator.reference_channel === undefined && illuminator.input_role_mode !== 'automatic') ?
               processingCapabilities(root).referenceMode : 'dedicated',
             atscReferenceMode: illuminator.atsc_reference_mode});
           errors.push(...compatibility.errors.map(error => `${field}.atsc_reference_mode ${error}`));
@@ -990,14 +1007,19 @@ function validateConfig(config, baseline = null, options = {}) {
             `${field}.surveillance_channels`);
         const explicitInputRoles = laneReference !== null || laneSurveillance.length > 0;
         // Missing legacy values inherit the receiver topology. Automatic
-        // per-lane qualification is rejected until the native selector exists.
+        // selects the strongest direct-path physical input per illuminator.
         const inputRoleMode = illuminator.input_role_mode ?? 'manual';
         oneOf(inputRoleMode, `${field}.input_role_mode`, ['automatic', 'manual']);
         if (inputRoleMode === 'automatic' && explicitInputRoles)
           errors.push(`${field} automatic input roles cannot include manual channel overrides`);
         if (multiIlluminator.enabled === true && illuminator.enabled === true &&
-            inputRoleMode === 'automatic')
-          errors.push(`${field}.input_role_mode automatic is not available in this processor build`);
+            inputRoleMode === 'automatic') {
+          if (processingCapabilities(root).referenceMode === 'array_eigenbeam' ||
+              ['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(processConfig.surveillance_fusion?.mode))
+            errors.push(`${field}.input_role_mode automatic requires dedicated reference/surveillance topology, not array_eigenbeam or coherent fusion`);
+          if (topologyInputCount < 2)
+            errors.push(`${field}.input_role_mode automatic requires at least two coherent inputs`);
+        }
         if (inputRoleMode === 'manual' && laneReference !== null &&
             laneSurveillance.length === 0)
           errors.push(`${field}.surveillance_channels is required with a per-lane reference channel`);

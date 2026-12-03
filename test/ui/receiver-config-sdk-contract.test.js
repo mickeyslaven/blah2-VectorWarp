@@ -22,7 +22,7 @@ for (const key of ['agcSetPoint', 'bandwidthNumber', 'gainReduction',
   'gain', 'serial', 'gain_lna', 'gain_vga', 'amp_enable'])
   assert.ok(capture.includes(`config["${key}"]`), `Capture factory omits ${key}`);
 for (const call of ['multi_usrp::make(address)',
-  'apply_usrp_settings(*usrp, uhd::usrp::subdev_spec_t(subdev), fc, fs, gain, antenna)'])
+  'apply_usrp_settings(*usrp, uhd::usrp::subdev_spec_t(subdev), fc, fs, gain, antenna, timingSource)'])
   assert.ok(usrp.includes(call), `USRP startup omits ${call}`);
 assert.ok(capture.includes('blah2::load_receiver(type, settings)'));
 for (const value of ['c.address, c.subdev', '{c.antenna[0], c.antenna[1]}', '{c.gain[0], c.gain[1]}'])

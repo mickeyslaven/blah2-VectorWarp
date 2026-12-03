@@ -1264,7 +1264,7 @@ const acknowledgedConfigMigrations = new Set();
 function showConfigMigrations(receipts, history = false, evidence = {}) {
   // Read-only wall displays cannot review or apply migrations. A modal here
   // obscures live radar and leaks operator-only command details onto kiosks.
-  if (!history && document.body.classList?.contains('distance-view')) return;
+  if (!history && document.body?.classList?.contains('distance-view')) return;
   if (!Array.isArray(receipts)) receipts = [];
   const prefix = `vectorwarp:config-migration:v1:${new URL(liveApiUrl('/api/config'), window.location.href).href}:`;
   const unseen = receipt => {
@@ -1630,7 +1630,7 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
       point[0] !== prior.point[0] || point[1] !== prior.point[1];
     const hasVelocity = finite(mergedItem.gs) && finite(mergedItem.track);
     const expiryMs = hasVelocity ? presentationAgeSeconds * 1000 + coastGraceMs :
-      Math.min(presentationAgeSeconds, Math.max(baseAgeSeconds, 5)) * 1000;
+      presentationAgeSeconds * 1000;
     if (!prior || observedAt >= prior.observedAt)
       adsb.set(key, {item: mergedItem, point, observedAt,
         lastSeen: movedOrNewer ? now : prior.lastSeen,

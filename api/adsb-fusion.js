@@ -309,10 +309,12 @@ function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds 
     const sourceClass = positionSource(winner.aircraft);
     const metadata = retainedMetadata(hex, winner, metadataByHex.get(hex) || [],
       metadataCache, nowSeconds);
+    const mergedRecord = {...winner.projectedAircraft, ...metadata.values, hex, seen_pos: emittedSeenPos};
+    if (isGroundAircraft(mergedRecord)) continue;
     const upstream = winner.aircraft?.vectorwarp &&
       typeof winner.aircraft.vectorwarp === 'object' ? winner.aircraft.vectorwarp : null;
     const relayProvider = providerName(winner.source);
-    aircraft.push({...winner.projectedAircraft, ...metadata.values, hex, seen_pos: emittedSeenPos,
+    aircraft.push({...mergedRecord,
       position_source: sourceClass, source_fields: sourceFields,
       vectorwarp: {
         position_source: sourceClass,

@@ -35,12 +35,12 @@ function selectResidentGpuDevice(report, requested = 'auto') {
         typeof device.name !== 'string' || !device.name || device.name.length > 256 ||
         typeof device.shaderFloat64 !== 'boolean') fail('invalid-gpu-device-report');
     seen.add(device.id);
-    if (device.shaderFloat64) eligible.push(device.id);
+    // Unified FP32 + float-float resident pipeline runs on all Vulkan compute devices.
+    eligible.push(device.id);
   }
   eligible.sort();
   if (requested !== '' && requested !== 'auto') {
     if (typeof requested !== 'string' || !seen.has(requested)) fail('selected-gpu-device-unavailable');
-    if (!eligible.includes(requested)) fail('selected-gpu-device-lacks-shaderFloat64');
     return requested;
   }
   if (!eligible.length) fail('no-device-with-required-features');
@@ -267,7 +267,7 @@ function enrichNativeProcessingCapabilities(report, options = {}) {
     resident: stage(report.residentGpu === true,
       worker && modulePresent('blah2-gpu-resident-vulkan.so'),
       components(['vulkan-resident'], ['ambiguity', 'clutter']),
-      devices.filter(device => device.shaderFloat64 === true), false, residentSelectionError),
+      devices, false, residentSelectionError),
   }};
 }
 

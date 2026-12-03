@@ -32,12 +32,12 @@ async function smallFile(file, limit = 1024) {
   }
 }
 
-function runCommand(file, args, {signal, timeoutMs = 1500} = {}) {
+function runCommand(file, args, {signal, timeoutMs = 1500, env} = {}) {
   return new Promise((resolve, reject) => {
     execFile(file, args, {
       signal, timeout: Math.min(timeoutMs, 3000), maxBuffer: 262144,
       encoding: 'utf8', windowsHide: true, cwd: '/',
-      env: {PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C', LC_ALL: 'C'}
+      env: {PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C', LC_ALL: 'C', ...(env || {})}
     }, (error, stdout) => {
       if (error) {
         // Do not relay command output or paths into the browser error message.
@@ -47,6 +47,15 @@ function runCommand(file, args, {signal, timeoutMs = 1500} = {}) {
       } else resolve(stdout);
     });
   });
+}
+
+function darwinReceiverStatusEnv(source = process.env) {
+  const allowed = ['VECTORWARP_MACOS_STATE', 'HOME', 'BLAH2_SDRPLAY_INCLUDE_DIR', 'BLAH2_SDRPLAY_LIBRARY', 'UHD_IMAGES_DIR'];
+  const result = {};
+  for (const key of allowed) {
+    if (typeof source[key] === 'string' && source[key].length) result[key] = source[key];
+  }
+  return result;
 }
 
 function dependenciesFromCache(cache) {
@@ -121,7 +130,12 @@ function createReceiverProbes(config, options = {}) {
   const run = options.run || runCommand;
   const upstream = options.upstream || getUpstreamStatus;
   const receiverStatus = options.receiverStatus || (async context =>
-    receiverStatusFromJson(await command('receiverStatus', ['--receiver-status'], context)));
+    receiverStatusFromJson(await command('receiverStatus', ['--receiver-status'],
+      platform === 'darwin' ? {...context, env: darwinReceiverStatusEnv(options.env || process.env)} : context)));
+  const readable = options.readable || (async file => {
+    try { await fs.access(file, require('fs').constants.R_OK); return true; }
+    catch (_) { return false; }
+  });
   const exists = options.exists || (async file => {
     try { await fs.access(file, require('fs').constants.X_OK); return true; }
     catch (_) { return false; }
@@ -146,9 +160,17 @@ function createReceiverProbes(config, options = {}) {
         if (signal?.aborted) throw new Error('Receiver discovery was cancelled.');
         if (typeof name !== 'string' || !/^[A-Za-z0-9_.+-]+$/.test(name) || name === '.' || name === '..') continue;
         const base = path.join(directory, name);
-        const product = await read(path.join(base, 'product'));
+        let product = await read(path.join(base, 'product'));
+        let manufacturer = product ? await read(path.join(base, 'manufacturer')) : null;
+        if (!product || !/hackrf|rspduo|usrp/i.test(product)) {
+          const vendorId = await read(path.join(base, 'idVendor'));
+          const productId = await read(path.join(base, 'idProduct'));
+          if (vendorId?.toLowerCase() === '2500' && productId?.toLowerCase() === '0020') {
+            manufacturer = manufacturer || 'Ettus Research LLC';
+            product = product ? `${product} (USRP B210 bootloader)` : 'USRP B210 bootloader';
+          }
+        }
         if (!product) continue;
-        const manufacturer = await read(path.join(base, 'manufacturer'));
         const serial = await read(path.join(base, 'serial'));
         devices.push({manufacturer, product, serial});
         if (devices.length > 64) throw new Error('USB inventory exceeds its device limit.');
@@ -157,7 +179,15 @@ function createReceiverProbes(config, options = {}) {
     },
     async dependencyInventory(_request, context) {
       if (mac) return mac.dependencyInventory(_request, context);
-      return dependenciesFromCache(await command('libraries', ['-p'], context));
+      const deps = dependenciesFromCache(await command('libraries', ['-p'], context));
+      // Fedora/RHEL commonly exclude /usr/local/lib from ld.so.conf, where the
+      // official SDRplay installer places libsdrplay_api.so.3.15.
+      if (deps.RspDuo.state !== 'installed' &&
+          await readable('/usr/local/lib/libsdrplay_api.so.3.15') &&
+          await readable('/usr/local/include/sdrplay_api.h')) {
+        deps.RspDuo = {state: 'installed', version: '3.15'};
+      }
+      return deps;
     },
     async nativeReceiverStatus(_request, context) {
       return receiverStatus(context);

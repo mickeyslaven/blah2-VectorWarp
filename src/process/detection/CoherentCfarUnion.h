@@ -777,7 +777,7 @@ private:
           if(next==start) next+=jobs;
           for(uint64_t task=start;task<next;task+=jobs) {
           if (budget) budget->check();
-          const auto [bank, chosen] = tasks[task]; const auto& peak = *chosen;
+          const auto bank = tasks[task].first; const auto* chosen = tasks[task].second; const auto& peak = *chosen;
           const auto& maximum = maxima[bank];
           if (!maximum.ready || !maximum.map)
             throw std::invalid_argument("Offline selected ready depth unavailable");

@@ -343,7 +343,11 @@
   }
 
   function selectedLaneLabel() {
-    return window.vectorwarpIlluminatorContext?.id || 'radar';
+    if (window.vectorwarpIlluminatorContext?.enabled) {
+      return typeof illuminatorDisplayScope === 'function' && illuminatorDisplayScope() !== 'selected' ?
+        'primary' : (window.vectorwarpIlluminatorContext.id || 'primary');
+    }
+    return 'radar';
   }
 
   async function getAdsb() {
@@ -1462,7 +1466,7 @@
       try {
         ({aircraft, aircraftError} = await readRadarDisplayTruth(config, frameTimestamp));
         aircraft = stabilizeAircraftSnapshots(aircraft, {
-          scope: `map:${laneContext.enabled ? laneContext.id : 'single'}`, graceMs: 10000
+          scope: `${currentNode()}:map:${laneContext.enabled ? laneContext.id : 'single'}`, graceMs: 10000
         }).map(item => {
           // A fresh position may legitimately lack geometry. Never inherit a
           // prior channel's delay/Doppler or a prior frame's association.
@@ -2185,7 +2189,7 @@
         ${card(`${integer(aggregateAssociation.detection?.associated_passes)} / ${integer(aggregateAssociation.detection?.eligible_adsb_passes)}`, 'Detection associations / eligible')}
         ${card(`${integer(aggregateAssociation.tracking?.associated_passes)} / ${integer(aggregateAssociation.tracking?.detected_passes)}`, 'Tracking associations / detections')}
         ${card(integer(aggregateAssociation.timing?.audited_aircraft_cpis), 'Audited ADS-B CPIs')}
-      </div>${associationYieldRows.length ? yieldChart(associationYieldRows, 'Overall and per-channel detection and tracking association yield') : ''}${channelAssociationRows.length ? `<details class="statistics-table-details"><summary>Values and timing quality</summary>${table(['Channel', 'Detected / eligible', 'Detection yield', 'Tracked / detected', 'Tracking yield', 'Audited CPIs'], channelAssociationRows)}</details>` : empty('No per-channel evidence yet', '')}</section>` : ''}${adsbWarning ? `<div class="evaluation-note"><strong>ADS-B data note:</strong> ${escapeHtml(adsbWarning)}</div>` : ''}<div class="insight-stats insight-stats-four">
+      </div>${associationYieldRows.length ? yieldChart(associationYieldRows, 'Overall and per-channel detection and tracking association yield') : ''}${channelAssociationRows.length ? `<details class="statistics-table-details"><summary>Values and timing quality</summary>${table(['Channel', 'Detected / eligible', 'Detection yield', 'Tracked / detected', 'Tracking yield', 'Eligible time', 'Detected CPIs', 'Tracked CPIs'], channelAssociationRows)}</details>` : empty('No per-channel evidence yet', '')}</section>` : ''}${adsbWarning ? `<div class="evaluation-note"><strong>ADS-B data note:</strong> ${escapeHtml(adsbWarning)}</div>` : ''}<div class="insight-stats insight-stats-four">
       ${card(integer(lifetime.eligible_passes), 'All-time passes')}
       ${card(percent(lifetime.detection_yield, 1), 'All-time detection yield')}
       ${card(percent(lifetime.tracking_yield, 1), 'All-time tracking yield')}

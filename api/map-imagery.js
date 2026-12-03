@@ -1,7 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULT_ROOT = '/var/lib/vectorwarp-api/map-imagery';
+const DEFAULT_ROOT = process.env.VECTORWARP_MACOS_STATE ?
+  path.join(process.env.VECTORWARP_MACOS_STATE, 'map-imagery') :
+  '/var/lib/vectorwarp-api/map-imagery';
 
 function readManifest(root) {
   try {

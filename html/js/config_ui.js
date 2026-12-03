@@ -27,7 +27,7 @@ const CONFIG_GROUP_META = {
   'process.evidence': ["Evidence collection", "Optional bounded, truth-blind research evidence."],
   'process.evidence.causal_funnel': ["Causal-funnel evidence", "Bounded truth-blind candidate records for offline analysis."],
   'process.multi_illuminator': ["RF channel extraction", "Optional channelization before the shared radar pipeline."],
-  'process.multi_illuminator.illuminators.input_role_mode': ["Input roles", "Use the receiver default or select an explicit reference input."],
+  'process.multi_illuminator.illuminators.input_role_mode': ["Input roles", "Automatically select the strongest direct-path input per RF channel, inherit the receiver default, or select an explicit reference input."],
   'process.data': ["Frame timing", ""],
   'process.ambiguity': ["Delay & Doppler", "Limits of the radar map"],
   'process.clutter': ["Clutter removal", "Reduces stationary reflections and multipath."],
@@ -243,7 +243,8 @@ function renderWeakTargetSettings() {
   fields.append(field(detection.integration_cpis, ['process', 'detection', 'integration_cpis']),
     field(detection.integration_motion_bins, ['process', 'detection', 'integration_motion_bins']));
   if (detection.track_before_detect)
-    fields.appendChild(group('track_before_detect', detection.track_before_detect, ['process', 'detection']));
+    fields.appendChild(group('track_before_detect', detection.track_before_detect, ['process', 'detection'],
+      false, {skipPath: experimentalSettingPath}));
   body.appendChild(custom); return details;
 }
 
@@ -347,6 +348,9 @@ const EXPERIMENTAL_SETTING_PREFIXES = [
   'process.reference_synthesis.target_protection_enabled',
   'process.reference_synthesis.target_protection_beams',
   'process.reference_synthesis.target_protection_beam_index',
+  'process.detection.track_before_detect.phase_coherent',
+  'process.detection.track_before_detect.phase_coherent_policy',
+  'process.detection.track_before_detect.dyadic_expiry_observation',
   'save.complex_cutout',
   'process.tracker.initiate.doppler_ridge_clutter',
 ];
@@ -727,7 +731,8 @@ function processingControlCapabilities(config = activeConfig, backends = capabil
     lane.surveillance_channels === undefined);
   const coherentLanes = laneSites && laneArrayRoles;
   const residentReference = topology.validTopology && processingTopology.residentReferenceCompatible(topology);
-  const resident = stage?.selectable === true && residentReference && process.clutter?.enable === true;
+  const resident = stage?.selectable === true && residentReference &&
+    (!recorded || topology.temporalCoherence.available) && process.clutter?.enable === true;
   const regular = processingTopology.regularSurveillancePolygon(
     config.capture?.device?.array_geometry, topology.surveillanceChannels);
   const coherentGeometry = topology.spatialProcessing.available;
@@ -851,7 +856,7 @@ function updateProcessingControlAvailability(root = document.getElementById('con
     path.startsWith('process.reference_synthesis.') ?
       available.topology.referenceConstruction.reason || 'Array reference tuning requires array reference construction.' : available.reason);
   let unavailable = false, firstReason = null;
-  const disable = (control, denied, reason = available.reason) => {
+  const disable = (control, denied, reason = available.reason, reportInNote = true) => {
     if (control.dataset.capabilityBaseDisabled === undefined) {
       control.dataset.capabilityBaseDisabled = String(control.disabled);
       control.dataset.capabilityBaseTitle = control.title;
@@ -859,10 +864,12 @@ function updateProcessingControlAvailability(root = document.getElementById('con
     control.disabled = denied || control.dataset.capabilityBaseDisabled === 'true';
     if (control.tagName !== 'OPTION') control.dataset.originalDisabled = String(control.disabled);
     if (denied) {
-      unavailable = true;
-      firstReason ||= reason;
+      if (reportInNote) {
+        unavailable = true;
+        firstReason ||= reason;
+      }
       control.title = reason;
-      if (control.tagName !== 'OPTION') {
+      if (control.tagName !== 'OPTION' && reportInNote) {
         const description = (control.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
         if (!description.includes('processing-capability-note')) description.push('processing-capability-note');
         control.setAttribute('aria-describedby', description.join(' '));
@@ -878,8 +885,10 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   root.querySelectorAll('.config-field[data-path]').forEach(item => {
     const permitted = permits(item.dataset.path);
     if (permitted !== null) {
+      const reportInNote = !item.dataset.path.startsWith('capture.device.');
       item.classList.toggle('config-field-unavailable', !permitted);
-      item.querySelectorAll('input,select,button').forEach(control => disable(control, !permitted, reasonFor(item.dataset.path)));
+      item.querySelectorAll('input,select,button').forEach(control =>
+        disable(control, !permitted, reasonFor(item.dataset.path), reportInNote));
     }
   });
   root.querySelectorAll('[data-processing-control="recovery-mode"] option').forEach(option => {
@@ -931,6 +940,15 @@ function switchDevice(type) {
     return;
   }
   applyDeviceProfile(activeConfig, profile);
+  if (activeConfig.capture?.replay?.state !== true) {
+    if (profile.type === 'Kraken' &&
+        capabilities.receiverSynchronization?.measuredGainSupported === false &&
+        activeConfig.capture?.device?.heimdall) {
+      activeConfig.capture.device.heimdall.gain_control = 'fixed';
+      if (typeof activeConfig.capture.device.heimdall.gain !== 'number')
+        activeConfig.capture.device.heimdall.gain = 0;
+    }
+  }
   validationErrors = [];
   showMessage(profile.liveAvailable === false ?
     (profile.type === 'RspDuo' ?
@@ -1329,14 +1347,19 @@ function illuminatorListInput(value, path) {
       const inherited = topology.referenceChannel;
       const roleOptions = [
         {value: 'inherit', label: topology.referenceMode === 'array_eigenbeam' ?
-          'Use array-eigenbeam inputs' : `Use input default (Ch ${inherited})`}];
+          'Use array-eigenbeam inputs' : `Use input default (Ch ${inherited})`},
+        {value: 'automatic', label: 'Automatic (strongest direct path)'}];
       for (let channel = 0; channel < inputCount; channel += 1)
         roleOptions.push({value: String(channel), label: `Ch ${channel}`});
       const role = selectInput(roleOptions,
-        Number.isInteger(item.reference_channel) ? String(item.reference_channel) : 'inherit',
+        item.input_role_mode === 'automatic' ? 'automatic' :
+          Number.isInteger(item.reference_channel) ? String(item.reference_channel) : 'inherit',
         selected => {
           if (role.selectedOptions[0]?.disabled) return;
-          if (selected === 'inherit') {
+          if (selected === 'automatic') {
+            item.input_role_mode = 'automatic';
+            delete item.reference_channel; delete item.surveillance_channels;
+          } else if (selected === 'inherit') {
             item.input_role_mode = 'manual';
             delete item.reference_channel; delete item.surveillance_channels;
           } else {
@@ -1347,7 +1370,7 @@ function illuminatorListInput(value, path) {
           }
           commit(); renderEditor();
         });
-      role.title = 'Use the receiver topology or explicitly choose this illuminator’s reference input.';
+      role.title = 'Automatically select the strongest direct-path input, use the receiver topology, or explicitly choose this illuminator’s reference input.';
       role.dataset.laneField = 'reference_channel';
       const coherent = ['coherent_beam_bank', 'noise_whitened_beam_bank']
         .includes(activeConfig.process.surveillance_fusion?.mode);
@@ -2071,6 +2094,17 @@ function renderExperimentalSettings() {
   add('multi_illuminator', process.multi_illuminator, ['process']);
   add('doppler_ridge_clutter', process.tracker?.initiate?.doppler_ridge_clutter,
     ['process', 'tracker', 'initiate']);
+  if (process.detection?.track_before_detect) {
+    const tbd = process.detection.track_before_detect;
+    section.appendChild(group('track_before_detect', {
+      phase_coherent: tbd.phase_coherent ?? false,
+      phase_coherent_policy: tbd.phase_coherent_policy ?? 'coherent_observation_only_cut_matched_reinforcement_v4',
+      dyadic_expiry_observation: tbd.dyadic_expiry_observation ?? false
+    }, ['process', 'detection'], false, {
+      groupMeta: {'process.detection.track_before_detect': ['Experimental coherent integration',
+        'Optional phase-coherent track-before-detect research controls. Off by default.']}
+    }));
+  }
   add('complex_cutout', activeConfig.save?.complex_cutout, ['save']);
   if (process.reference_synthesis) {
     const protection = {target_protection_enabled: process.reference_synthesis.target_protection_enabled ?? false,
@@ -2534,9 +2568,14 @@ function upstreamRestartError(status) {
 
 function receiverSaveMessage(result, restarted) {
   const sync = result?.receiverSync;
-  if (sync?.automaticGain?.status === 'verified')
-    return `Settings saved. Shared gain ${sync.automaticGain.selectedGainDb} dB passed the headroom check.` +
+  if (sync?.automaticGain?.status === 'verified') {
+    const channelGains = sync.automaticGain.selectedChannelGainsDb;
+    const gainText = Array.isArray(channelGains) && channelGains.length ?
+      `Per-channel gains [${channelGains.join(', ')}] dB` :
+      `Shared gain ${sync.automaticGain.selectedGainDb} dB`;
+    return `Settings saved. ${gainText} passed the headroom check.` +
       (restarted ? ' Radar restarted; new frames received.' : ' Restart is pending.');
+  }
   if (sync?.receiverType === 'Kraken' &&
       ['synchronized', 'already-matched'].includes(sync.status)) {
     const confirmed = 'Settings saved. Suite V2 settings confirmed.';
@@ -3124,6 +3163,7 @@ function renderUsrpStartup(status, target = typeof document === 'undefined' ? nu
   const matches = requested.frequency === activeConfig.capture.fc &&
     requested.sampleRate === activeConfig.capture.fs && requested.address === device.address &&
     requested.subdevices === device.subdev &&
+    (requested.timingSource === undefined || requested.timingSource === (device.timing_source || 'internal')) &&
     JSON.stringify(requested.antennas) === JSON.stringify(device.antenna) &&
     JSON.stringify(requested.gains) === JSON.stringify(device.gain);
   receiverStartupMismatch(target, !matches);
@@ -3306,9 +3346,9 @@ function renderReceiverSetup() {
             const relevantProgress = build.progress && (!build.progress.kit_id ||
               build.progress.kit_id === build.kit_id) ? build.progress : null;
             if (build.buildable && ['missing', 'stale'].includes(build.state)) {
-              if (receiver.dependencies.state === 'installed') button('Install SDRplay support', runBuild);
+              if (receiver.dependencies.state !== 'missing') button('Install SDRplay support', runBuild);
             } else if (build.buildable && build.state === 'current') paragraph('SDRplay support is ready.');
-            else if (!needsSdrplay && !build.buildable) paragraph('This VectorWarp installation is missing its SDRplay adapter kit. Reinstall the current package.');
+            else if (!needsSdrplay && !build.buildable) paragraph(build.reason || 'This VectorWarp installation is missing its SDRplay adapter kit. Reinstall the current package.');
             if (relevantProgress?.state === 'failed')
               paragraph(relevantProgress.reason || 'SDRplay support installation failed.');
             if (relevantProgress && ['queued', 'running'].includes(relevantProgress.state)) refreshBuildStatus();
@@ -3682,7 +3722,7 @@ async function refreshConfigDiagnostics() {
     }
     target.textContent = status.errors?.length ? status.errors.join(' ') :
       status.restart?.state === 'failed' ? status.restart.message :
-      status.configRevision !== status.loadedRevision ?
+      (status.restartRequired ?? (status.configRevision !== status.loadedRevision)) ?
         'Saved settings differ from running settings. Run vectorwarp restart to apply them.' :
         status.radar !== 'receiving' ? status.message || 'Radar data is stale. Check the processing service.' : '';
     showReportAction(target, window.VectorWarpReports?.classify(status));

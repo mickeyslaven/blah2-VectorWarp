@@ -151,9 +151,12 @@ function readConfigMigrations(filename, revision) {
 
 function setupDefaults() {
   const config = JSON.parse(JSON.stringify(canonicalDefaults));
-  if (process.env.VECTORWARP_MACOS_STATE)
+  if (process.env.VECTORWARP_MACOS_STATE) {
+    config.save.path = path.join(process.env.VECTORWARP_MACOS_STATE, 'recordings') + path.sep;
+    config.capture.replay.file = path.join(process.env.VECTORWARP_MACOS_STATE, 'recordings', 'recording.blah2iq');
     config.process.bearing.manifold_recorder.path = path.join(
       process.env.VECTORWARP_MACOS_STATE, 'calibration', 'manifold-samples.jsonl');
+  }
   return config;
 }
 
@@ -261,6 +264,12 @@ function readConfig(filename, {requiredPlanFile} = {}) {
     if (parsed.process.tracker.profile === undefined) delete defaults.process.tracker.profile;
     defaults.process.tracker.initiate.min_snr_db = trackerDefaults.minSnrDb;
     defaults.process.tracker.initiate.acceleration_model = trackerDefaults.accelerationModel;
+    if (parsed.process.tracker.initiate?.stationary_clutter === undefined &&
+        defaults.process.tracker.initiate.stationary_clutter)
+      defaults.process.tracker.initiate.stationary_clutter.enable = false;
+    if (parsed.process.tracker.initiate?.doppler_ridge_clutter === undefined &&
+        defaults.process.tracker.initiate.doppler_ridge_clutter)
+      defaults.process.tracker.initiate.doppler_ridge_clutter.enable = false;
   }
   const profile = getDeviceProfiles().find(item => item.type === parsed?.capture?.device?.type);
   if (profile) {

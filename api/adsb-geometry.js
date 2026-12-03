@@ -86,7 +86,13 @@ class DelayDopplerHistory {
     for (const [hex, result] of this.output)
       if (now - result.timestamp > this.maxAge) this.output.delete(hex);
     for (const aircraft of feed.aircraft) {
-      if (isGroundAircraft(aircraft)) continue;
+      if (isGroundAircraft(aircraft)) {
+        if (typeof aircraft?.hex === 'string') {
+          this.output.delete(aircraft.hex);
+          this.history.delete(aircraft.hex);
+        }
+        continue;
+      }
       const altitudeFeet = finite(aircraft?.alt_geom) ? aircraft.alt_geom :
         finite(aircraft?.alt_baro) ? aircraft.alt_baro : null;
       if (typeof aircraft?.hex !== 'string' || !finite(aircraft.lat) || !finite(aircraft.lon) ||

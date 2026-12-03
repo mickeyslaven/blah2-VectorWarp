@@ -92,7 +92,9 @@ class Process final:public Session {
  Phase phase_=Phase::idle;
  uint64_t sequence_=0,lastLogical_=0,lastConsumed_=0,controlEvent_=0;
  bool haveFrame_=false;
+#if defined(__linux__)
  bool cafOwnerAttempted_=false;
+#endif
  Packet active_{};
  Token token_{};
  Hash rawIqHash_{};

@@ -112,15 +112,25 @@ inline Gate verify(const std::string& executable_directory, const char* kit_id, 
   const char* receiptKit = string("kit_id"); const char* receiptCohort = string("cohort"); const char* receiptCore = string("core_sha256"); const char* receiptModule = string("module_sha256");
   const char* sdkInclude = value.HasMember("sdk") && value["sdk"].IsObject() && value["sdk"].HasMember("include") && value["sdk"]["include"].IsString() ? value["sdk"]["include"].GetString() : nullptr;
   const char* sdkLibrary = value.HasMember("sdk") && value["sdk"].IsObject() && value["sdk"].HasMember("library") && value["sdk"]["library"].IsString() ? value["sdk"]["library"].GetString() : nullptr;
-  const char* include = std::getenv("BLAH2_SDRPLAY_INCLUDE_DIR"); const char* library = std::getenv("BLAH2_SDRPLAY_LIBRARY");
-  if (!value.HasMember("schema") || !value["schema"].IsInt() || value["schema"].GetInt() != 1 || !receiptKit || !receiptCohort || !receiptCore || !receiptModule || !sdkInclude || !sdkLibrary || !include || !library || std::strcmp(receiptKit, kit_id) || std::strcmp(receiptCohort, cohort))
+  const char* includeEnv = std::getenv("BLAH2_SDRPLAY_INCLUDE_DIR");
+  const char* libraryEnv = std::getenv("BLAH2_SDRPLAY_LIBRARY");
+  std::filesystem::path includePath = includeEnv && *includeEnv ? std::filesystem::path(includeEnv) : std::filesystem::path("/usr/local/include");
+  std::filesystem::path libraryPath;
+  if (libraryEnv && *libraryEnv) {
+    libraryPath = libraryEnv;
+  } else {
+    for (const char* candidate : {"/usr/local/lib/libsdrplay_api.so.3.15", "/usr/local/lib/libsdrplay_api.3.15.dylib", "/usr/local/lib/libsdrplay_api.dylib"}) {
+      if (std::filesystem::exists(candidate)) { libraryPath = candidate; break; }
+    }
+  }
+  if (!value.HasMember("schema") || !value["schema"].IsInt() || value["schema"].GetInt() != 1 || !receiptKit || !receiptCohort || !receiptCore || !receiptModule || !sdkInclude || !sdkLibrary || libraryPath.empty() || !std::filesystem::exists(includePath / "sdrplay_api.h") || std::strcmp(receiptKit, kit_id) || std::strcmp(receiptCohort, cohort))
     throw std::runtime_error("Local SDRplay adapter belongs to a different VectorWarp build; rebuild it in Receiver setup");
   // Installed dylib SONAMEs and explicitly selected vendor SDK paths commonly
   // use symlinks. Resolve those once, then hash their bounded regular targets;
   // the local publication module and receipt remain no-follow generation files.
   const auto core = std::filesystem::canonical(std::filesystem::path(executable_directory) / "libblah2-capture-core.dylib");
-  const auto sdkHeader = std::filesystem::canonical(std::filesystem::path(include) / "sdrplay_api.h");
-  const auto sdkRuntime = std::filesystem::canonical(library);
+  const auto sdkHeader = std::filesystem::canonical(includePath / "sdrplay_api.h");
+  const auto sdkRuntime = std::filesystem::canonical(libraryPath);
   if (sha256_user_file(module) != receiptModule || sha256_user_file(core) != receiptCore ||
       sha256_user_file(sdkHeader) != sdkInclude || sha256_user_file(sdkRuntime) != sdkLibrary)
     throw std::runtime_error("Local SDRplay adapter belongs to a different VectorWarp build; rebuild it in Receiver setup");

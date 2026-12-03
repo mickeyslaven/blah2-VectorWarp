@@ -7,9 +7,9 @@ if(BLAH2_LOCAL_BUILD_RSPDUO)
   endif()
   set(BLAH2_RSPDUO_KIT_SOURCES
     src/capture/ReceiverFactory.cpp src/capture/ReceiverModule.h
-    src/capture/Source.h src/capture/Recording.h src/capture/IqClip.h
+    src/capture/Source.h src/capture/Recording.h src/capture/RecordingAcquisition.h src/capture/IqClip.h
     src/capture/PortableClipRecorder.h src/capture/PairedCpiQueue.h src/capture/PairedCpiSource.h
-    src/capture/kraken/HeimdallFrame.h src/data/IqData.h
+    src/capture/kraken/HeimdallFrame.h src/data/FloatCaptureBlocks.h src/data/IqData.h src/data/IqSampleView.h
     src/capture/rspduo/RspDuo.cpp src/capture/rspduo/RspDuo.h
     src/capture/rspduo/SampleSequence.h src/capture/rspduo/SdkSampleClock.h
     src/capture/rspduo/OverloadStatus.h src/capture/rspduo/UsbMode.h LICENSE)

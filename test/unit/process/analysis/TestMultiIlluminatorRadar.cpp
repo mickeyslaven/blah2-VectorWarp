@@ -839,8 +839,8 @@ TEST_CASE("temporal memory reservation follows geometry without increasing aggre
 {
   using namespace blah2;
   const resident::LaneBudget budget(3);
-  REQUIRE(budget.totalBytes==(3ULL<<30));
-  REQUIRE(budget.bytesPerSession==(1ULL<<30));
+  REQUIRE(budget.totalBytes==(6ULL<<30));
+  REQUIRE(budget.bytesPerSession==(2ULL<<30));
   const std::array<uint64_t,3> expectedWorking{121418004,266968756,297283468};
   const std::array<uint64_t,3> previousWorking{121417996,266958388,297273100};
   uint64_t previous=0;size_t index=0;
@@ -5792,9 +5792,9 @@ TEST_CASE("resident lane reservations cap all sessions before worker allocation"
 TEST_CASE("single resident lane respects the universal Vulkan worker ceiling")
 {
   const blah2::resident::LaneBudget budget(1);
-  REQUIRE(budget.bytesPerSession == (3ULL << 30));
+  REQUIRE(budget.bytesPerSession == (6ULL << 30));
   REQUIRE(budget.allocationLimit(0, 16ULL << 20) ==
-    (3ULL << 30) - (16ULL << 20));
+    (6ULL << 30) - (16ULL << 20));
 }
 
 TEST_CASE("portable lane lease holds only device calls and preserves optional interfaces")

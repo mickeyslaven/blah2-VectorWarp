@@ -116,7 +116,9 @@ const recordingIlluminatorAdsbGeometry = createIlluminatorAdsbGeometry();
 const replayPrimaryAdsbGeometry = new DelayDopplerHistory(config);
 const remoteIdSource = createRemoteIdSource(config, {preview: process.env.BLAH2_PREVIEW === 'true'});
 const aircraftPhotoLookup = createAircraftPhotoLookup(config, {cacheFile:
-  process.env.BLAH2_AIRCRAFT_PHOTO_CACHE || '/var/lib/vectorwarp-api/aircraft-photo-metadata.json'});
+  process.env.BLAH2_AIRCRAFT_PHOTO_CACHE ||
+  (process.env.VECTORWARP_MACOS_STATE ? path.join(process.env.VECTORWARP_MACOS_STATE, 'aircraft-photo-metadata.json') :
+    '/var/lib/vectorwarp-api/aircraft-photo-metadata.json')});
 const manifoldRecorder = createManifoldRecorder(config, adsbSource);
 // This phase-1/2 recorder is intentionally constructed without ADS-B or any
 // other truth input. It remains disabled unless explicitly configured.
@@ -1332,7 +1334,10 @@ app.get('/api/system/status', async (req, res) => {
     uptimeSeconds: Math.floor(process.uptime()),
     acceleration: backend.acceleration || null,
     clutterAcceleration: backend.clutterAcceleration || null, gpuSetup,
-    loadedRevision: startupDocument.revision, setupRequired: document.setupRequired,
+    loadedRevision: startupDocument.revision,
+    restartRequired: startupDocument.revision !== document.revision &&
+      !displayOnlyChange(startupDocument.config, document.config),
+    setupRequired: document.setupRequired,
     restart: persistedRestart, sdrplayStartup, receiverSynchronization: receiverSyncState,
     gainMonitor: gainMonitorStatus, adsb, remoteId, featureDiagnostics,
     lastFrameAt: radarSession.lastFrameAt,
@@ -1489,11 +1494,6 @@ async function runLocalKrakenLauncher(action, environment = process.env, timeout
 }
 async function ensureLocalKrakenController(candidate, current) {
   if (process.platform !== 'darwin' || process.env.VECTORWARP_MACOS_LIFECYCLE !== '1') return;
-  const requestedKraken = candidate?.capture?.device?.type === 'Kraken' && candidate.capture?.replay?.state !== true;
-  if (requestedKraken && candidate.capture.device.heimdall?.host !== '127.0.0.1') {
-    const error = new Error('macOS local Kraken capture requires the 127.0.0.1 Heimdall host.');
-    error.code = 'LOCAL_KRAKEN_REMOTE_ENDPOINT'; error.status = 422; throw error;
-  }
   if (!localKrakenProfile(candidate)) return;
   const launcher = process.env.VECTORWARP_MACOS_LAUNCHER;
   if (typeof launcher !== 'string' || !path.isAbsolute(launcher)) {

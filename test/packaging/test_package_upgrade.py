@@ -41,6 +41,8 @@ case "$1" in
         else echo "${BROKER_STATE:-inactive}"; fi ;;
       --property=ActiveState:vectorwarp-restart.service) echo "${RESTART_STATE:-inactive}" ;;
       --property=ActiveState:vectorwarp-sdrplay-build.service) echo "${BUILD_STATE:-inactive}" ;;
+      --property=ActiveState:vectorwarp-kraken-build.service) echo "${KRAKEN_BUILD_STATE:-inactive}" ;;
+      --property=ActiveState:vectorwarp-heimdall.service) echo "${HEIMDALL_STATE:-inactive}" ;;
       --property=Job:*) echo "${JOB_STATE:-}" ;;
       --property=MainPID:*) echo "${MAIN_PID:-0}" ;;
       --property=FragmentPath:vectorwarp-receiver.socket) echo "$SOCKET_UNIT" ;;

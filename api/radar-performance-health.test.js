@@ -98,7 +98,8 @@ const completeDiagnostics = overrides => ({detections: 40, birth_candidates: 40,
   birth_snr_rejected: 2, birth_ridge_rejected: 3, birth_doppler_comb_rejected: 4,
   birth_range_comb_rejected: 5, birth_lineage_rejected: 6, birth_capacity_rejected: 7,
   stationary_birth_rejected: 8, stationary_birth_capacity_rejected: 1,
-  birth_exclusive_rejected: 2, initiated: 2, associations: 0, promotions: 0,
+  birth_exclusive_rejected: 2, birth_minimum_snr_rejected: 0,
+  birth_shallow_support_rejected: 0, initiated: 2, associations: 0, promotions: 0,
   misses: 0, tentative_expired: 0, inactivity_deleted: 0, ...overrides});
 
 test('reports every canonical rejection reason and hypothesis initiation semantics', () => {
@@ -111,7 +112,8 @@ test('reports every canonical rejection reason and hypothesis initiation semanti
     birth_snr_rejected: 2, birth_ridge_rejected: 3, birth_doppler_comb_rejected: 4,
     birth_range_comb_rejected: 5, birth_lineage_rejected: 6, birth_capacity_rejected: 7,
     stationary_birth_rejected: 8, stationary_birth_capacity_rejected: 1,
-    birth_exclusive_rejected: 2
+    birth_exclusive_rejected: 2, birth_minimum_snr_rejected: 0,
+    birth_shallow_support_rejected: 0
   });
   assert.equal(result.channels[0].conversion.initiationHypothesesPerCandidate, .05);
   assert.match(result.reasons[0], /2 track hypotheses from 40 unmatched birth candidates/);

@@ -38,6 +38,7 @@
 #include "process/ambiguity/ResidentTemporalPublication.h"
 #include "process/analysis/MultiIlluminatorPipelineState.h"
 #include "process/conditioning/IlluminatorChannelizerBank.h"
+#include "process/conditioning/AutomaticInputRoles.h"
 #include "process/conditioning/FrontendPlan.h"
 #include "process/detection/DopplerRidgeAdmission.h"
 #include "process/spectrum/SpectrumAnalyser.h"
@@ -704,8 +705,12 @@ try
           throw std::invalid_argument(
             "Per-illuminator input_role_mode must be manual or automatic");
         if (inputRoleMode == "automatic")
-          throw std::invalid_argument(
-            "Automatic per-illuminator input roles are not available in this processor build");
+        {
+          if (item.has_child("reference_channel") || item.has_child("surveillance_channels"))
+            throw std::invalid_argument(
+              "Automatic per-illuminator input roles cannot include manual channel overrides");
+          definition.automaticInputRoles = true;
+        }
         const bool atscStandard = definition.standard == "ATSC" ||
           definition.standard == "ATSC-1.0" || definition.standard == "ATSC-3.0";
         definition.atscReferenceMode = atscStandard ? "automatic" : "raw";
@@ -890,6 +895,15 @@ try
   const bool coherentInput = inputTopology.coherent;
   const bool arrayReference = inputTopology.arrayReference;
   const auto captureChannelCount = std::size_t(inputTopology.channelCount);
+  for (const auto& lane : illuminatorDefinitions) {
+    if (!lane.automaticInputRoles) continue;
+    if (arrayReference)
+      throw std::invalid_argument(
+        "Automatic per-illuminator input roles require dedicated reference/surveillance topology, not array_eigenbeam");
+    if (captureChannelCount < 2)
+      throw std::invalid_argument(
+        "Automatic per-illuminator input roles require at least two coherent input channels");
+  }
   auto capture = std::make_unique<Capture>(type, fs, fc, path);
   if (state) capture->set_replay(loop, replayFile, replayFormat,
     legacyReplayBlockSamples, replayProvenanceMode, replayStartSample);
@@ -1203,6 +1217,10 @@ try
     {
       if (!arrayReference || referenceChannels != surveillanceChannels)
         throw std::invalid_argument("Coherent fusion requires the array reference to use every surveillance channel in the same order");
+      if (std::any_of(illuminatorDefinitions.begin(), illuminatorDefinitions.end(),
+            [](const auto& lane) { return lane.automaticInputRoles; }))
+        throw std::invalid_argument(
+          "Automatic per-illuminator input roles cannot be combined with coherent surveillance fusion");
       auto geometry = tree["capture"]["device"]["array_geometry"];
       if (!geometry.has_child("x_axis_bearing_deg_true") ||
           !geographicRx || (!multiIlluminatorEnabled && !geographicTx))
@@ -1719,23 +1737,33 @@ try
   const bool canonicalPhaseCompatible = !coherentResearch.enabled ||
     coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
     coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2;
+  std::string autoGeometryShape;
+  if (tree["capture"]["device"].has_child("array_geometry") &&
+      tree["capture"]["device"]["array_geometry"].has_child("shape"))
+    tree["capture"]["device"]["array_geometry"]["shape"] >> autoGeometryShape;
+  const bool autoCanonicalTopologyCompatible =
+    (!arrayReference || surveillanceChannels.size() == captureChannelCount) &&
+    (!coherentFusion || (autoGeometryShape == "regular_polygon" && coherentPositions.size() >= 3));
+  const bool hasTrackerGpuCapacity = tree["process"]["tracker"].has_child("gpu_capacity");
   const bool autoCanonicalCandidate = !state && !residentMode && accelerationMode == "auto" &&
+    autoCanonicalTopologyCompatible &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     canonicalPhaseCompatible &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
-    tree["process"]["tracker"].has_child("gpu_capacity");
+    hasTrackerGpuCapacity;
   const bool residentTemplateNeeded = residentMode || autoCanonicalCandidate;
   const bool liveCanonicalResident = !state && residentTemplateNeeded &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     canonicalPhaseCompatible &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
-    !saveMapRequested && !complexCutoutRequested;
+    !saveMapRequested && !complexCutoutRequested &&
+    hasTrackerGpuCapacity;
   const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
   const bool residentHostProducts = residentMode && !coherentFusion &&
-    (state || accelerationMode != "gpu-resident") && !fixedSourceEpoch;
+    (state || accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !fixedSourceEpoch;
   blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,
     dopplerRidge.enabled);
   if (dopplerRidge.enabled && (!isDetection || !isTracker))
@@ -2094,12 +2122,17 @@ try
   }
   // fs/fc/channelCount already reflect admitted capture readback or the replay
   // recording header. Freeze extraction before any CPU/GPU worker is created.
-  for (auto& lane : illuminatorDefinitions) {
-    const auto topology = blah2::pipeline::applyLaneTopology(radarIntent, lane);
-    lane.frontendPlan = std::make_shared<const blah2::iq::FrontendPlan>(
-      fc, fs, captureChannelCount, lane, multiIlluminatorEnabled, topology.arrayReference ?
-        topology.referenceChannels : std::vector<uint32_t>{topology.referenceChannel}, topology.surveillanceChannels);
-  }
+  const auto refreshFrontendPlans = [&] {
+    for (auto& lane : illuminatorDefinitions) {
+      const auto topology = blah2::pipeline::applyLaneTopology(radarIntent, lane);
+      lane.frontendPlan = std::make_shared<const blah2::iq::FrontendPlan>(
+        fc, fs, captureChannelCount, lane, multiIlluminatorEnabled, topology.arrayReference ?
+          topology.referenceChannels : std::vector<uint32_t>{topology.referenceChannel}, topology.surveillanceChannels);
+    }
+  };
+  bool automaticRolesPending = std::any_of(
+    illuminatorDefinitions.begin(), illuminatorDefinitions.end(),
+    [](const auto& lane) { return lane.automaticInputRoles; });
   std::unique_ptr<blah2::channelizer::IlluminatorChannelizerBank>
     multiChannelizer;
   std::unique_ptr<blah2::pipeline::RadarBank> multiRadar;
@@ -2129,7 +2162,15 @@ try
     2 * illuminatorDefinitions.size() + 1);
   bool multiPipelineDelayed = false;
   blah2::multi_illuminator::PipelineState multiPipelineState;
-  {
+  const auto buildMultiPipeline = [&](bool runPrepareStartup) {
+    refreshFrontendPlans();
+    multiRadar.reset();
+    if (multiSharedSource) { multiSharedSource->shutdown(); multiSharedSource.reset(); }
+    multiGpuChannelizer.reset();
+    multiGpuQualifier.reset();
+    multiChannelizer.reset();
+    multiGroupDelays.clear();
+    multiGpuQualified = false;
     auto multiConfig = radarIntent;
     if ((coherentFusion||canonicalResident||!residentHostProducts) && residentTemplateNeeded) multiConfig.residentProductTemplate = residentConfig;
     widebandGpuRequested=multiIlluminatorEnabled && (accelerationMode=="gpu"||
@@ -2147,7 +2188,8 @@ try
             double(int64_t(definition.frequencyHz)-int64_t(fc)),
             std::move(taps)});}
         multiGpuConfig = gpuConfig;
-        if(!canonicalResident)multiGpuQualifier = std::make_unique<
+        const bool strictCanonical = bool(fixedSourceEpoch) || (canonicalResident && accelerationMode == "gpu-resident");
+        if(!strictCanonical)multiGpuQualifier = std::make_unique<
           blah2::wideband_gpu::SelectedOutputQualifier>(*multiGpuConfig);
         // CPI timing is diagnostic. A transient scheduling delay must not
         // permanently select the slower CPU channelizer; retain the bounded
@@ -2157,10 +2199,11 @@ try
           tCpi*1000.0,multiGpuOptions.startupMs,state);
         if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(
           tCpi*1000.0,multiGpuOptions.frameMs);
-        const bool strictCanonical = bool(fixedSourceEpoch) || (canonicalResident && accelerationMode == "gpu-resident");
         multiGpuDevice=(strictCanonical||accelerationMode=="gpu-resident")&&!residentDevice.empty()?residentDevice:(gpuDevice?gpuDevice:"auto");
-        multiGpuStagingInput.assign(captureChannelCount,
-          std::vector<std::complex<float>>(nSamples));
+        if (multiGpuStagingInput.size() != captureChannelCount ||
+            multiGpuStagingInput.front().size() != nSamples)
+          multiGpuStagingInput.assign(captureChannelCount,
+            std::vector<std::complex<float>>(nSamples));
         if(strictCanonical){
           if(!multiConfig.residentMemoryMaximumBytes)
             throw std::invalid_argument("Shared source requires bounded resident memory");
@@ -2198,19 +2241,22 @@ try
       multiChannelizer = std::make_unique<
         blah2::channelizer::IlluminatorChannelizerBank>(fc, fs,
           captureChannelCount, illuminatorDefinitions);
-    multiRadar = std::make_unique<
+    auto reboundBank = std::make_unique<
       blah2::pipeline::RadarBank>(fs,
         captureChannelCount, illuminatorDefinitions, multiConfig);
-    multiSerializationExecutor = std::make_unique<blah2::utility::FixedExecutor>(
-      std::min(illuminatorDefinitions.size(),
-        std::max<std::size_t>(1, threadPlan.availableCpus - 1)));
-    multiGpuSubmissionExecutor =
-      std::make_unique<blah2::utility::FixedExecutor>(
-        std::min(captureChannelCount,
-          std::max<std::size_t>(1, threadPlan.availableCpus)));
-    std::cout << "[CanonicalRadar] inputs="
-      << illuminatorDefinitions.size() << " capture_rate_hz=" << fs << "\n";
-  }
+    if (runPrepareStartup) reboundBank->prepareStartup();
+    multiRadar = std::move(reboundBank);
+  };
+  buildMultiPipeline(false);
+  multiSerializationExecutor = std::make_unique<blah2::utility::FixedExecutor>(
+    std::min(illuminatorDefinitions.size(),
+      std::max<std::size_t>(1, threadPlan.availableCpus - 1)));
+  multiGpuSubmissionExecutor =
+    std::make_unique<blah2::utility::FixedExecutor>(
+      std::min(captureChannelCount,
+        std::max<std::size_t>(1, threadPlan.availableCpus)));
+  std::cout << "[CanonicalRadar] inputs="
+    << illuminatorDefinitions.size() << " capture_rate_hz=" << fs << "\n";
 
   bool directResidentFloatCapture = false;
   bool nativeFloatGpuCapture = false;
@@ -3163,6 +3209,122 @@ try
           echoInjector.apply({captureEpoch, captureFirstEpochSample,
             captureEndEpochSample, captureSamplePositionAvailable}, physicalChannels,
             blah2::replay_gpu_qualification::injectEcho());
+          if (automaticRolesPending) {
+            const auto sampleAt = [&](std::size_t ch, std::size_t idx) -> std::complex<double> {
+              if (directFloatCapture) return std::complex<double>(multiGpuStagingInput[ch][idx]);
+              return captureData[ch]->view_data()[idx];
+            };
+            const auto decisions = blah2::conditioning::selectAutomaticInputRolesWideband(
+              fc, fs, captureChannelCount, nSamples, sampleAt,
+              illuminatorDefinitions, referenceChannel);
+            bool anyRoleChanged = false;
+            std::unordered_map<std::string, const blah2::conditioning::AutomaticInputRoleDecision*> byId;
+            for (const auto& d : decisions) byId.emplace(d.illuminatorId, &d);
+            for (auto& lane : illuminatorDefinitions) {
+              const auto found = byId.find(lane.id);
+              if (found == byId.end()) continue;
+              const auto& d = *found->second;
+              std::ostringstream msg;
+              msg << std::fixed << std::setprecision(2)
+                  << "[AutomaticInputRoles] lane=" << d.illuminatorId
+                  << " freq_hz=" << d.frequencyHz
+                  << " reference=" << d.referenceChannel
+                  << " surveillance=[";
+              for (std::size_t s = 0; s < d.surveillanceChannels.size(); ++s) {
+                if (s) msg << ",";
+                msg << d.surveillanceChannels[s];
+              }
+              msg << "] margin_db=" << d.marginDb
+                  << " changed=" << (d.changedFromDefault ? 1 : 0)
+                  << " powers_dbfs=[";
+              for (std::size_t c = 0; c < d.channelPowersDbfs.size(); ++c) {
+                if (c) msg << ",";
+                msg << d.channelPowersDbfs[c];
+              }
+              msg << "]\n";
+              std::cout << msg.str();
+              const uint32_t currentRef = lane.hasInputRoles ? lane.referenceChannel : referenceChannel;
+              const std::vector<uint32_t>& currentSurv =
+                lane.hasInputRoles ? lane.surveillanceChannels : surveillanceChannels;
+              if (d.referenceChannel != currentRef || d.surveillanceChannels != currentSurv) {
+                lane.hasInputRoles = true;
+                lane.referenceChannel = d.referenceChannel;
+                lane.surveillanceChannels = d.surveillanceChannels;
+                anyRoleChanged = true;
+              }
+            }
+            automaticRolesPending = false;
+            if (anyRoleChanged) {
+              std::cout << "[AutomaticInputRoles] rebinding pipeline for dynamically selected reference channels\n";
+              std::atomic<bool> rebindDone{false};
+              std::thread rebindDrain;
+              const bool drainLiveDuringRebind = !state && !pairedQueueWasActive;
+              if (drainLiveDuringRebind) {
+                rebindDrain = std::thread([&] {
+                  std::vector<std::complex<float>> discardFloat;
+                  while (!rebindDone.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    BufferLocks locks(captureBuffers);
+                    std::size_t minSamples = std::numeric_limits<std::size_t>::max();
+                    for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                      if (nativeFloatGpuCapture) {
+                        auto blocks = captureBuffers[ch]->take_float_blocks();
+                        pendingFloatCapture[ch].push(std::move(blocks));
+                        minSamples = std::min(minSamples, pendingFloatCapture[ch].size());
+                      } else {
+                        auto chunk = captureBuffers[ch]->take_all();
+                        pendingCapture[ch].push(std::move(chunk));
+                        minSamples = std::min(minSamples, pendingCapture[ch].size());
+                      }
+                    }
+                    const std::size_t dropCount = (minSamples / nSamples) * nSamples;
+                    if (dropCount > 0) {
+                      for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                        if (nativeFloatGpuCapture) {
+                          for (std::size_t rem = dropCount; rem >= nSamples; rem -= nSamples)
+                            pendingFloatCapture[ch].take(nSamples, discardFloat);
+                        } else {
+                          (void)pendingCapture[ch].take(dropCount);
+                        }
+                        consumerBoundaryDiscarded[ch] += dropCount;
+                      }
+                    }
+                    for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                      const uint64_t retained = nativeFloatGpuCapture ?
+                        pendingFloatCapture[ch].size() : pendingCapture[ch].size();
+                      captureBuffers[ch]->set_capacity_unlocked(
+                        retained < captureBufferSamples ?
+                          captureBufferSamples - static_cast<uint32_t>(retained) : 0);
+                    }
+                  }
+                });
+              }
+              {
+                struct JoinDrain {
+                  std::atomic<bool>& done;
+                  std::thread& worker;
+                  ~JoinDrain() {
+                    done.store(true, std::memory_order_release);
+                    if (worker.joinable()) worker.join();
+                  }
+                } drainGuard{rebindDone, rebindDrain};
+                buildMultiPipeline(true);
+              }
+              multiPendingPublication.reset();
+              multiPipelineDelayed = !state && multiGpuChannelizer &&
+                multiGpuChannelizer->supportsSplitFrame();
+              if (drainLiveDuringRebind) {
+                retireOwnedCpi();
+                for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                  consumerBoundaryDiscarded[ch] += consumerClaimedSamples[ch];
+                  consumerClaimedSamples[ch] = 0;
+                }
+                timing->set_capture_discard_accounting(
+                  consumerBoundaryDiscarded, consumerStopDiscarded);
+                continue;
+              }
+            }
+          }
           {
             const uint64_t maximumCaptureBacklog = captureBacklogSamples.empty() ? 0 :
               *std::max_element(captureBacklogSamples.begin(),
