@@ -839,15 +839,20 @@ private:
     6.283185307179586476925286766559)+6.283185307179586476925286766559,
     6.283185307179586476925286766559);
    const uint32_t directBeam=uint32_t(std::llround(directAngle*beams/6.283185307179586476925286766559))%beams;
+   const bool multipathGuard=!fixedSite&&!measuredFusion&&!measuredBearing&&
+    blah2::resident_fusion::directPathMultipathCorrupted(checkpoint.weights.data(),channels);
+   const auto globalPhase=multipathGuard?
+    blah2::resident_fusion::dominantReferencePhase(checkpoint.weights.data(),channels):
+    std::complex<double>(1.0,0.0);
    std::array<std::complex<double>,8> referenceAnchor{};double referenceAnchorNorm=0;
    for(uint32_t channel=0;channel<channels;++channel){
-    if(!fixedSite)referenceAnchor[channel]=checkpoint.weights[channel];
+    if(!fixedSite&&!multipathGuard)referenceAnchor[channel]=checkpoint.weights[channel];
     else if(measuredBearing)referenceAnchor[channel]=
      config.postprocess.bearingManifoldResponses[uint64_t(directBeam)*channels+channel];
-    else{const uint32_t physical=blah2::bearing_steering::physicalElement(
-      channel,config.postprocess.bearingChannelMapping);
+    else{const uint32_t physical=bearingRefinement?blah2::bearing_steering::physicalElement(
+      channel,config.postprocess.bearingChannelMapping):channel;
      const double elementAngle=config.fusion.element0Rad+physical*config.fusion.elementStepRad;
-     referenceAnchor[channel]=std::polar(1.0,-waveNumber*config.fusion.radiusM*
+     referenceAnchor[channel]=globalPhase*std::polar(1.0,-waveNumber*config.fusion.radiusM*
       std::cos(elementAngle-config.fusion.directPathAzimuthRad));}
     referenceAnchorNorm+=std::norm(referenceAnchor[channel]);
    }
@@ -877,7 +882,7 @@ private:
         std::cos(elementAngle-config.fusion.directPathAzimuthRad));
       steering[channel]=bearingRefinement?
        std::conj(blah2::bearing_steering::mapCoefficient(referenceAnchor[channel],relativePhase)):
-       checkpoint.weights[channel]*std::polar(1.0,-relativePhase);}
+       referenceAnchor[channel]*std::polar(1.0,-relativePhase);}
     }
     if(projected&&!blah2::bearing_steering::normalizeModel(steering.data(),channels,
       checkpoint.weights.data(),true)){

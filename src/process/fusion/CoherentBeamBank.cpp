@@ -82,8 +82,14 @@ CoherentBeamBank::CalibrationRecipe CoherentBeamBank::calibrationRecipe() const 
   recipe.nullFraction=1.0-std::pow(10.0,-directPathNullDb_/20.0);
   recipe.direct=measuredDirectResponse_;
   if(!measuredResponses_.empty()){recipe.target=measuredResponses_;return recipe;}
+  recipe.idealDirect.reserve(recipe.channels);
   recipe.target.reserve(size_t(recipe.beams)*recipe.channels);
   const double directX=std::cos(directPathAzimuthRad_),directY=std::sin(directPathAzimuthRad_);
+  for(uint32_t channel=0;channel<recipe.channels;++channel){
+    const auto& position=positionsM_[channel];
+    recipe.idealDirect.push_back(std::polar(
+      1.0,-waveNumber_*(position[0]*directX+position[1]*directY)));
+  }
   for(uint32_t beam=0;beam<recipe.beams;++beam) {
     const double angle=TWO_PI*double(beam)/double(recipe.beams);
     const double x=std::cos(angle),y=std::sin(angle);
@@ -111,6 +117,25 @@ void CoherentBeamBank::calibrate(
   const double directX = std::cos(directPathAzimuthRad_);
   const double directY = std::sin(directPathAzimuthRad_);
   const double nullFraction = 1.0 - std::pow(10.0, -directPathNullDb_ / 20.0);
+  const bool multipathGuard = measuredResponses_.empty() &&
+    blah2::resident_fusion::directPathMultipathCorrupted(
+      directPathWeights.data(), uint32_t(positionsM_.size()));
+  const auto globalPhase = multipathGuard
+    ? blah2::resident_fusion::dominantReferencePhase(
+        directPathWeights.data(), uint32_t(positionsM_.size()))
+    : std::complex<double>(1.0, 0.0);
+  std::array<std::complex<double>, 8> directAnchor{};
+  for (std::size_t channel = 0; channel < positionsM_.size(); ++channel)
+  {
+    if (multipathGuard)
+    {
+      const auto& position = positionsM_[channel];
+      directAnchor[channel] = globalPhase * std::polar(
+        1.0, -waveNumber_ * (position[0] * directX + position[1] * directY));
+    }
+    else
+      directAnchor[channel] = directPathWeights[channel];
+  }
   for (std::size_t beam = 0; beam < weights_.size(); ++beam)
   {
     const double azimuth = TWO_PI * double(beam) / double(weights_.size());
@@ -121,7 +146,7 @@ void CoherentBeamBank::calibrate(
     {
       for (std::size_t channel = 0; channel < positionsM_.size(); ++channel)
       {
-        steering[channel] = directPathWeights[channel] * idealRelativeResponse(
+        steering[channel] = directAnchor[channel] * idealRelativeResponse(
           channel,targetX,targetY,directX,directY);
       }
     }
@@ -151,7 +176,7 @@ void CoherentBeamBank::calibrate(
       unity[channel] = 1.0;
     }
     const auto calibrated = blah2::resident_fusion::calibratedWeights(
-      residentSteering, uint32_t(positionsM_.size()), directPathWeights.data(),
+      residentSteering, uint32_t(positionsM_.size()), directAnchor.data(),
       channelScale ? channelScale : unity.data(), nullFraction, channelScale != nullptr);
     for (std::size_t channel = 0; channel < positionsM_.size(); ++channel)
       weights_[beam][channel] = std::conj(calibrated[channel]);

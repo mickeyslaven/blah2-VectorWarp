@@ -1127,7 +1127,10 @@ try
       surveillanceFusionMode != "noise_whitened_beam_bank")
     throw std::invalid_argument("Unknown surveillance-fusion mode");
   const bool coherentFusion = surveillanceFusionMode != "noncoherent";
-  if (!effectiveBeamTrials) effectiveBeamTrials = coherentBeamCount;
+  if (!effectiveBeamTrials)
+    effectiveBeamTrials = coherentFusion && !surveillanceChannels.empty()
+      ? std::min<double>(coherentBeamCount, double(surveillanceChannels.size()))
+      : double(coherentBeamCount);
   if (!std::isfinite(effectiveBeamTrials) || effectiveBeamTrials < 1 ||
       effectiveBeamTrials > coherentBeamCount)
     throw std::invalid_argument("Effective beam trials must be from 1 through the beam count");

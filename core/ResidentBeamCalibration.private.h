@@ -36,7 +36,7 @@ class ResidentBeamCalibration {
     const bool measuredFusion = !refinement && !f.manifoldResponses.empty();
     const bool measuredBearing =
         refinement && !post.bearingManifoldResponses.empty();
-    op.measured = measuredBearing;
+    op.measured = measuredFusion || measuredBearing;
     constexpr double tau = 6.283185307179586476925286766559;
     const double wave = tau * f.frequencyHz / 299792458.0;
     const double directAngle =
@@ -122,12 +122,17 @@ public:
       op = {b, 1, n, b};
       op.measured = !recipe.direct.empty();
       op.anchors = uint32_t(table.size());
-      table.insert(table.end(), recipe.direct.begin(), recipe.direct.end());
-      for (auto z : recipe.direct)
-        table.emplace_back(
-            std::scalbn(1., -std::ilogb(std::max(std::abs(z.real()),
-                                                 std::abs(z.imag())))),
-            0);
+      if (op.measured) {
+        table.insert(table.end(), recipe.direct.begin(), recipe.direct.end());
+        for (auto z : recipe.direct)
+          table.emplace_back(
+              std::scalbn(1., -std::ilogb(std::max(std::abs(z.real()),
+                                                   std::abs(z.imag())))),
+              0);
+      } else {
+        table.insert(table.end(), recipe.idealDirect.begin(),
+                     recipe.idealDirect.end());
+      }
       op.targets = uint32_t(table.size());
       table.insert(table.end(), recipe.target.begin(), recipe.target.end());
       ordinary(config, config.fusion.beams, false, table);

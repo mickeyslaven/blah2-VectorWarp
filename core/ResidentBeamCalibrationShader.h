@@ -73,8 +73,19 @@ void status(){
 void calibrate(uint beam){
  uint n=p.channels;
  vec4 weights[8],direct[8],anchor[8];vec2 modelNorm=vec2(0.0),directNorm=vec2(0.0),steerNorm=vec2(0.0);
+ vec2 minN2=vec2(0.0),maxN2=vec2(0.0);uint peakC=0u;bool allFinite=true;
  for(uint c=0u;c<n;++c){
-   direct[c]=rz(136u+4u*c);anchor[c]=p.fixedSite!=0u?gz(p.anchors+c):direct[c];
+   direct[c]=rz(136u+4u*c);
+   vec2 n2=cff_norm2(direct[c]);
+   if(!ff_finite(n2))allFinite=false;
+   if(c==0u||ff_lt(n2,minN2))minN2=n2;
+   if(c==0u||ff_gt(n2,maxN2)){maxN2=n2;peakC=c;}
+ }
+ bool multipathGuard=p.fixedSite==0u&&p.measured==0u&&n>=2u&&allFinite&&ff_gt(maxN2,ff_mul_f32(minN2,4.0));
+ vec4 globalPhase=vec4(1.0,0.0,0.0,0.0);
+ if(multipathGuard&&maxN2.x>0.0)globalPhase=cff_div_real(direct[peakC],ff_sqrt(maxN2));
+ for(uint c=0u;c<n;++c){
+   anchor[c]=p.fixedSite!=0u?gz(p.anchors+c):(multipathGuard?cff_mul(globalPhase,gz(p.anchors+c)):direct[c]);
    vec4 coeff=gz(p.targets+beam*n+c);
    weights[c]=p.fixedSite!=0u&&p.measured!=0u?coeff:cff_mul(anchor[c],coeff);
    if(p.mode==1u&&p.measured!=0u){

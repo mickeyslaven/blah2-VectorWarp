@@ -19,10 +19,17 @@ function separationKm(left, right) {
   return earthKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
+function isGroundAltitude(aircraft) {
+  const raw = aircraft?.alt_baro ?? aircraft?.alt_geom;
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'ground';
+}
+
 function projectAircraft(aircraft, seconds) {
   if (!finite(seconds) || Math.abs(seconds) < 1e-6) return {aircraft, projected: false};
   const speed = finite(aircraft?.gs) ? aircraft.gs * .514444 : null;
   const track = finite(aircraft?.track) ? radians(aircraft.track) : null;
+  if (isGroundAltitude(aircraft) && (!finite(aircraft?.gs) || aircraft.gs < 5))
+    return {aircraft, projected: false};
   if (!finite(speed) || (!finite(track) && speed > .5))
     return {aircraft, projected: false};
   const heading = finite(track) ? track : 0;
@@ -201,12 +208,16 @@ function candidates(snapshots, nowSeconds, maxPositionAgeSeconds, maxObservation
       const {schema: _observationSchema, timestamp_s: _observationTime, ...observationFields} = observation || {};
       const baseAircraft = observation ? {...aircraft, ...observationFields} : aircraft;
       const projection = projectAircraft(baseAircraft, projectionAge);
-      const unprojectedOk = allowUnprojected && !projection.projected;
+      const stationaryGround = isGroundAltitude(baseAircraft) && (!finite(baseAircraft?.gs) || baseAircraft.gs < 5);
+      const hasKinematics = finite(baseAircraft?.gs) && (finite(baseAircraft?.track) || baseAircraft.gs * .514444 <= .5);
+      const unprojectedOk = allowUnprojected && !projection.projected &&
+        (stationaryGround || Math.abs(projectionAge) <= Math.min(5, maxPositionAgeSeconds));
       if (!projection.projected && Math.abs(projectionAge) >= 1e-6 && !unprojectedOk) continue;
       const quality = sourceReliability(source) * positionQuality(aircraft) *
         Math.exp(-Math.max(0, age) / Math.max(1, maxPositionAgeSeconds));
       output.push({hex, aircraft, projectedAircraft: projection.aircraft,
-        projected: projection.projected || Math.abs(projectionAge) < 1e-6, source,
+        projected: projection.projected || Math.abs(projectionAge) < 1e-6,
+        kinematic: projection.projected || (Math.abs(projectionAge) < 1e-6 && hasKinematics), source,
         sourceId: id, receivedAtMs, eventTime, observationEventTime, age, quality,
         reliability, relay, observation, snapshotTime: data.now});
     }
@@ -274,7 +285,9 @@ function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds 
   for (const [hex, observations] of byHex) {
     const groups = cluster(observations, disagreementKm);
     const winner = [...observations].sort((left, right) =>
-      right.observationEventTime - left.observationEventTime || right.quality - left.quality)[0];
+      Number(right.kinematic) - Number(left.kinematic) ||
+      right.observationEventTime - left.observationEventTime ||
+      right.quality - left.quality)[0];
     const accepted = (groups.find(group => group.includes(winner)) || [winner])
       .sort((left, right) => right.eventTime - left.eventTime || right.quality - left.quality);
     const rejected = observations.filter(item => !accepted.includes(item));

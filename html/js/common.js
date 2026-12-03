@@ -1596,9 +1596,10 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
   const {fused, adsb, trails} = radarDisplayLanes.network.history;
   const receiver = config?.location?.rx, now = Date.now(), current = new Set();
   const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+  const baseAgeSeconds = Math.max(0, Number(config?.truth?.adsb?.max_position_age ?? 5));
   const presentationAgeSeconds = finite(adsbData?.vectorwarp_presentation?.max_position_age_s) ?
     Math.max(0, Number(adsbData.vectorwarp_presentation.max_position_age_s)) :
-    Math.max(0, Number(config?.truth?.adsb?.max_position_age ?? 5));
+    baseAgeSeconds;
   const coastGraceMs = Math.min(8000, Math.max(3000, presentationAgeSeconds * 250));
   const observationAt = item => {
     const explicit = item?.vectorwarp?.observation_position_timestamp_s;
@@ -1616,16 +1617,30 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
     if (!finite(observedAt) || observedAt > now + 1000 || now - observedAt > presentationAgeSeconds * 1000) return;
     current.add(key);
     const prior = adsb.get(key);
+    const onGroundItem = String(item.alt_baro ?? item.alt_geom ?? '').toLowerCase() === 'ground';
+    const mergedItem = !onGroundItem && prior?.item && now - prior.lastSeen <= 15000 &&
+      (!finite(item.gs) || !finite(item.track)) && finite(prior.item.gs) && finite(prior.item.track) ?
+      {...item, gs: finite(item.gs) ? item.gs : prior.item.gs,
+        track: finite(item.track) ? item.track : prior.item.track} : item;
+    const movedOrNewer = !prior || observedAt > prior.observedAt ||
+      point[0] !== prior.point[0] || point[1] !== prior.point[1];
+    const stationaryGround = onGroundItem && (!finite(mergedItem.gs) || Number(mergedItem.gs) < 5);
+    const hasVelocity = finite(mergedItem.gs) && finite(mergedItem.track);
+    const canCoast = stationaryGround || hasVelocity;
+    const expiryMs = canCoast ? presentationAgeSeconds * 1000 + coastGraceMs :
+      Math.min(presentationAgeSeconds, Math.max(baseAgeSeconds, 5)) * 1000;
     if (!prior || observedAt >= prior.observedAt)
-      adsb.set(key, {item, point, observedAt, lastSeen: now,
-        expiresAt: observedAt + presentationAgeSeconds * 1000 + coastGraceMs});
+      adsb.set(key, {item: mergedItem, point, observedAt,
+        lastSeen: movedOrNewer ? now : prior.lastSeen,
+        expiresAt: observedAt + expiryMs});
   });
   bundle.adsbAircraft = [];
   for (const [key, entry] of adsb) {
     if (now > entry.expiresAt) { adsb.delete(key); trails.delete(key); continue; }
     const ageSeconds = Math.max(0, (now - entry.lastSeen) / 1000), point = [...entry.point];
     const onGround = String(entry.item.alt_baro ?? entry.item.alt_geom ?? '').toLowerCase() === 'ground';
-    if (!onGround && ageSeconds > 0 && finite(entry.item.gs) && finite(entry.item.track)) {
+    const moving = !onGround || (finite(entry.item.gs) && Number(entry.item.gs) >= 5);
+    if (moving && ageSeconds > 0 && finite(entry.item.gs) && finite(entry.item.track)) {
       const distance = Number(entry.item.gs) * 1.852 / 3600 * ageSeconds;
       const heading = Number(entry.item.track) * Math.PI / 180;
       point[0] += distance * Math.sin(heading);

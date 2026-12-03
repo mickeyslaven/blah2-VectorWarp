@@ -31,7 +31,7 @@ public:
   struct CalibrationRecipe {
     uint32_t channels=0,beams=0;
     double nullFraction=0;
-    std::vector<std::complex<double>> target,direct;
+    std::vector<std::complex<double>> target,direct,idealDirect;
   };
   CalibrationRecipe calibrationRecipe() const;
   void calibrate(const std::vector<std::complex<double>>& directPathWeights,

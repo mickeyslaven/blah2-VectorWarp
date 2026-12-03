@@ -223,4 +223,27 @@ const relayedSurfacePresentation = fuseAircraftData([
 assert.deepEqual(relayedSurfacePresentation.aircraft.map(item => item.hex), ['a1b449', 'ac685d'],
   'relayed unprojected ground aircraft survive follower presentation without blinking');
 
+// Projected velocity-bearing observation must beat a newer velocity-less frame
+// (e.g. tar1090 CPR-only packet vs adsb.fi full packet), and moving/airborne
+// unprojected observations must not freeze for 18s.
+const mixedVel = fuseAircraftData([
+  snapshot({id: 'tar1090', kind: 'http', reliability: 1}, nowMs / 1000, [
+    {hex: 'a66d27', flight: 'LXJ513', lat: 40.5, lon: -80.1, alt_baro: 42975, seen_pos: .5}]),
+  snapshot({id: 'adsb.fi', kind: 'exchange', reliability: .65}, nowMs / 1000, [
+    {hex: 'a66d27', flight: 'LXJ513', lat: 40.5, lon: -80.1, alt_baro: 42975,
+      gs: 365, track: 90, seen_pos: 3.5}])
+], {nowMs, maxPositionAgeSeconds: 18.25, maxObservationOffsetSeconds: 18.25, allowUnprojected: true});
+assert.equal(mixedVel.aircraft.length, 1);
+assert.equal(mixedVel.aircraft[0].vectorwarp.projection_model, 'constant_velocity_ground_track',
+  'projected source must win over newer velocity-less packet so airborne aircraft never freeze');
+
+const staleAirborneUnproj = fuseAircraftData([
+  snapshot({id: 'adsb.fi', kind: 'exchange', reliability: .65}, nowMs / 1000, [
+    {hex: 'ab786d', flight: 'N8380C', lat: 40.3, lon: -80.2, alt_baro: 2000, seen_pos: 8.0},
+    {hex: 'a45051', flight: 'DAL1974', lat: 40.49, lon: -80.23, alt_baro: 'ground', gs: 59.5, track: null, seen_pos: 8.0},
+    {hex: 'a1b449', flight: 'PARKED1', lat: 40.49, lon: -80.23, alt_baro: 'ground', gs: 0, seen_pos: 12.0}])
+], {nowMs, maxPositionAgeSeconds: 18.25, maxObservationOffsetSeconds: 18.25, allowUnprojected: true});
+assert.deepEqual(staleAirborneUnproj.aircraft.map(item => item.hex), ['a1b449'],
+  'airborne and fast-rolling unprojected aircraft expire after 5s instead of freezing for 18s, while parked ground planes stay steady');
+
 console.log('PASS ADS-B event-time normalization, freshness, deduplication and consensus fusion');
