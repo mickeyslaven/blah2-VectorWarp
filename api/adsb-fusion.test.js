@@ -189,4 +189,38 @@ assert.equal(retained.aircraft[0].desc, 'Cessna 172 Skyhawk',
 assert.equal(retained.aircraft[0].r, 'N123AB');
 assert.equal(retained.aircraft[0].vectorwarp.source_id, 'local-readsb');
 
+// Surface aircraft missing track/gs remain excluded from strict scoring fusion,
+// but survive presentation fusion (and downstream relays) at observed coordinates.
+const surfaceSnap = [snapshot({id: 'exchange-a', kind: 'exchange', reliability: .7}, nowMs / 1000, [
+  {hex: 'ac685d', flight: 'SKW3857', lat: 40.491, lon: -80.233, alt_baro: 'ground',
+    gs: 28.5, track: null, seen_pos: 1.5},
+  {hex: 'a1b449', flight: 'PARKED1', lat: 40.492, lon: -80.231, alt_baro: 'ground',
+    seen_pos: 6.0}
+])];
+const strictSurface = fuseAircraftData(surfaceSnap, {nowMs, maxPositionAgeSeconds: 15,
+  maxObservationOffsetSeconds: 15});
+assert.equal(strictSurface.aircraft.length, 0,
+  'strict fusion continues to drop unprojected aircraft missing track or ground speed');
+const presentationSurface = fuseAircraftData(surfaceSnap, {nowMs, maxPositionAgeSeconds: 15,
+  maxObservationOffsetSeconds: 15, allowUnprojected: true});
+assert.deepEqual(presentationSurface.aircraft.map(item => item.hex), ['a1b449', 'ac685d']);
+const taxiing = presentationSurface.aircraft.find(item => item.hex === 'ac685d');
+assert.equal(taxiing.lat, 40.491);
+assert.equal(taxiing.lon, -80.233);
+assert.ok(Math.abs(taxiing.seen_pos - 1.5) < 1e-6, 'unprojected presentation preserves true seen_pos');
+assert.equal(taxiing.vectorwarp.projected_seconds, 0);
+assert.equal(taxiing.vectorwarp.projection_model, 'unprojected_observation');
+const relayedSurfaceStrict = fuseAircraftData([
+  snapshot({id: 'coordinator-relay', kind: 'http', reliability: .9}, presentationSurface.now,
+    presentationSurface.aircraft, {vectorwarp_fusion: presentationSurface.vectorwarp_fusion})
+], {nowMs: nowMs + 1000, maxPositionAgeSeconds: 15, maxObservationOffsetSeconds: 15});
+assert.equal(relayedSurfaceStrict.aircraft.length, 0,
+  'relayed unprojected ground aircraft never bypass strict follower scoring');
+const relayedSurfacePresentation = fuseAircraftData([
+  snapshot({id: 'coordinator-relay', kind: 'http', reliability: .9}, presentationSurface.now,
+    presentationSurface.aircraft, {vectorwarp_fusion: presentationSurface.vectorwarp_fusion})
+], {nowMs: nowMs + 1000, maxPositionAgeSeconds: 15, maxObservationOffsetSeconds: 15, allowUnprojected: true});
+assert.deepEqual(relayedSurfacePresentation.aircraft.map(item => item.hex), ['a1b449', 'ac685d'],
+  'relayed unprojected ground aircraft survive follower presentation without blinking');
+
 console.log('PASS ADS-B event-time normalization, freshness, deduplication and consensus fusion');

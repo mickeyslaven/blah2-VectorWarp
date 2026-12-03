@@ -163,7 +163,7 @@ function retainedMetadata(hex, winner, observations, cache, nowSeconds) {
 }
 
 function candidates(snapshots, nowSeconds, maxPositionAgeSeconds, maxObservationOffsetSeconds,
-  maxPastObservationOffsetSeconds, maxFutureObservationOffsetSeconds) {
+  maxPastObservationOffsetSeconds, maxFutureObservationOffsetSeconds, allowUnprojected = false) {
   const output = [];
   snapshots.forEach((snapshot, index) => {
     const data = snapshot?.data;
@@ -199,11 +199,14 @@ function candidates(snapshots, nowSeconds, maxPositionAgeSeconds, maxObservation
       if (observationOffset > (maxPastObservationOffsetSeconds ?? maxPositionAgeSeconds) ||
           -observationOffset > (maxFutureObservationOffsetSeconds ?? maxPositionAgeSeconds)) continue;
       const {schema: _observationSchema, timestamp_s: _observationTime, ...observationFields} = observation || {};
-      const projection = projectAircraft(observation ? {...aircraft, ...observationFields} : aircraft, projectionAge);
-      if (!projection.projected && Math.abs(projectionAge) >= 1e-6) continue;
+      const baseAircraft = observation ? {...aircraft, ...observationFields} : aircraft;
+      const projection = projectAircraft(baseAircraft, projectionAge);
+      const unprojectedOk = allowUnprojected && !projection.projected;
+      if (!projection.projected && Math.abs(projectionAge) >= 1e-6 && !unprojectedOk) continue;
       const quality = sourceReliability(source) * positionQuality(aircraft) *
         Math.exp(-Math.max(0, age) / Math.max(1, maxPositionAgeSeconds));
-      output.push({hex, aircraft, projectedAircraft: projection.aircraft, source,
+      output.push({hex, aircraft, projectedAircraft: projection.aircraft,
+        projected: projection.projected || Math.abs(projectionAge) < 1e-6, source,
         sourceId: id, receivedAtMs, eventTime, observationEventTime, age, quality,
         reliability, relay, observation, snapshotTime: data.now});
     }
@@ -236,13 +239,13 @@ function cluster(rows, disagreementKm) {
 function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds = 30,
   maxObservationOffsetSeconds = 1, disagreementKm = .5, metadataCache = null,
   metadataRetentionSeconds = 86400, maxPastObservationOffsetSeconds,
-  maxFutureObservationOffsetSeconds} = {}) {
+  maxFutureObservationOffsetSeconds, allowUnprojected = false} = {}) {
   const nowSeconds = nowMs / 1000;
   pruneMetadataCache(metadataCache, nowSeconds, metadataRetentionSeconds);
   const metadataByHex = metadataObservations(snapshots);
   const rows = candidates(snapshots, nowSeconds, maxPositionAgeSeconds,
     maxObservationOffsetSeconds, maxPastObservationOffsetSeconds,
-    maxFutureObservationOffsetSeconds);
+    maxFutureObservationOffsetSeconds, allowUnprojected);
   const contributions = new Map();
   snapshots.forEach((snapshot, index) => {
     const id = sourceId(snapshot?.source || {}, index);
@@ -282,7 +285,8 @@ function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds 
       contributions.get(id).disagreement_aircraft += 1;
     const observationOffset = nowSeconds - winner.observationEventTime;
     const observationAge = Math.max(0, observationOffset);
-    const effectiveEventTime = nowSeconds;
+    const effectiveEventTime = winner.projected ? nowSeconds : winner.observationEventTime;
+    const emittedSeenPos = winner.projected ? 0 : Math.max(0, nowSeconds - effectiveEventTime);
     const pairwise = [];
     for (let i = 0; i < accepted.length; i++) for (let j = i + 1; j < accepted.length; j++)
       pairwise.push(separationKm(accepted[i].projectedAircraft, accepted[j].projectedAircraft));
@@ -294,7 +298,7 @@ function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds 
     const upstream = winner.aircraft?.vectorwarp &&
       typeof winner.aircraft.vectorwarp === 'object' ? winner.aircraft.vectorwarp : null;
     const relayProvider = providerName(winner.source);
-    aircraft.push({...winner.projectedAircraft, ...metadata.values, hex, seen_pos: 0,
+    aircraft.push({...winner.projectedAircraft, ...metadata.values, hex, seen_pos: emittedSeenPos,
       position_source: sourceClass, source_fields: sourceFields,
       vectorwarp: {
         position_source: sourceClass,
@@ -319,8 +323,9 @@ function fuseAircraftData(snapshots, {nowMs = Date.now(), maxPositionAgeSeconds 
         observation_time_offset_s: observationOffset,
         position_timestamp_s: effectiveEventTime,
         position_age_s: Math.max(0, nowSeconds - effectiveEventTime),
-        projected_seconds: observationOffset,
-        projection_model: Math.abs(observationOffset) < 1e-6 ? 'identity' :
+        projected_seconds: winner.projected ? observationOffset : 0,
+        projection_model: !winner.projected ? 'unprojected_observation' :
+          Math.abs(observationOffset) < 1e-6 ? 'identity' :
           'constant_velocity_ground_track',
         quality_score: winner.quality,
         agreeing_sources: [...new Set(accepted.map(item => item.sourceId))],

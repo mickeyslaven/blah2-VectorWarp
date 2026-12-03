@@ -372,7 +372,30 @@ const {DelayDopplerHistory} = require('./adsb-geometry');
   const retainedRound = await retained.getPresentation('aircraft');
   assert.deepEqual(retainedRound.aircraft.map(item => item.hex), ['abc001', 'abc002'],
     'Presentation retains each validated public source for a complete provider-pool round');
-  assert.equal((await retained.status()).presentation_max_position_age_s, 6.6);
+  assert.equal((await retained.status()).presentation_max_position_age_s, 15.6);
+
+  // Surface aircraft missing track/gs and slow 0.2 Hz surface reports survive
+  // presentation while strict scoring remains unchanged.
+  let surfaceFails = false;
+  const surfaceSource = createAdsbSource({...config, truth: {adsb: {...config.truth.adsb,
+    max_position_age: 5, poll_interval: .25, exchange_poll_interval: 4, source_timeout: 4,
+    sources: ['exchange:https://surface.example/v2/point/1/2/60']}}}, {
+    now: () => clock,
+    fetchJson: async () => {
+      if (surfaceFails) throw new Error('HTTP 503');
+      return {now: clock / 1000, ac: [
+        {hex: 'ac685d', flight: 'SKW3857', lat: 40.491, lon: -80.233, alt_baro: 'ground',
+          gs: 28.5, track: null, seen_pos: 6.5}]};
+    }});
+  const surfPres0 = await surfaceSource.getPresentation('aircraft');
+  assert.deepEqual(surfPres0.aircraft.map(item => item.hex), ['ac685d'],
+    'presentation retains surface aircraft missing track and >5s seen_pos');
+  assert.equal(surfPres0.vectorwarp_presentation.max_position_age_s, 18.25);
+  surfaceFails = true;
+  clock += 9000;
+  const surfPresRetry = await surfaceSource.getPresentation('aircraft');
+  assert.deepEqual(surfPresRetry.aircraft.map(item => item.hex), ['ac685d'],
+    'presentation bridges a single backed-off exchange failure on surface aircraft');
 
   let presentationRelease;
   let presentationReads = 0;
