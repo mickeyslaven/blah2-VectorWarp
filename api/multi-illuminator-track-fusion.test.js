@@ -505,4 +505,35 @@ assert.match(ingestRoute,
 assert.doesNotMatch(ingestRoute, /multiSiteMapSupportTracker/,
   'Retired diagnostic map-support inference cannot return through ingestion');
 
+// Doppler-rate kinematic consistency falsifies mirror or combinatorial branches
+// whose implied 3D velocity exceeds physical aircraft bounds while preserving
+// the true moving target.
+const dopplerVel = [0.22, -0.14, 0.0]; // ~261 m/s horizontal cruise
+const dopplerMirrorFrames = cohort(raisedSites, target, 0, raisedRx);
+const trueLocalRaised = localPoint3d(raisedRx, target);
+dopplerMirrorFrames.forEach((frame, index) => {
+  const txPoint = localPoint3d(raisedRx, raisedSites[index].transmitter);
+  const rxNorm = Math.hypot(...trueLocalRaised);
+  const fromTx = trueLocalRaised.map((v, k) => v - txPoint[k]);
+  const txNorm = Math.hypot(...fromTx);
+  const rangeRate = trueLocalRaised.reduce((s, v, k) => s + (v / rxNorm + fromTx[k] / txNorm) * dopplerVel[k], 0);
+  frame.tracks.data[0].doppler = -rangeRate * raisedSites[index].frequency_hz / C;
+});
+// Construct a 4th site with a conflicting Doppler residual on a false combinatorial crossing
+const dopplerTestResult = fuseTrackCohort(dopplerMirrorFrames, configFor(raisedSites, raisedRx));
+const trueDopplerHyp = dopplerTestResult.hypotheses.find(item => Math.abs(item.altitude - target.altitude) < 1);
+assert.ok(trueDopplerHyp?.doppler_kinematics?.available === true);
+assert.equal(trueDopplerHyp.doppler_kinematics.consistent, true);
+assert.ok(Math.abs(trueDopplerHyp.doppler_kinematics.speed_m_s - Math.hypot(...dopplerVel) * 1000) < 1);
+// High-speed inconsistent Doppler (>450 m/s beyond 3-sigma) is flagged and rejected
+const supersonicFrames = cohort(illuminators, target, 0, receiver);
+supersonicFrames[0].tracks.data[0].doppler = 2500;
+supersonicFrames[1].tracks.data[0].doppler = -2500;
+supersonicFrames[2].tracks.data[0].doppler = 2500;
+const supersonicResult = fuseTrackCohort(supersonicFrames, config);
+assert.ok(supersonicResult.hypotheses.every(item =>
+  item.doppler_kinematics?.consistent === false &&
+  item.diagnostic_reasons.includes('kinematically-inconsistent-doppler')));
+assertDiagnostic(supersonicResult, 'Supersonic Doppler-inconsistent branch cannot resolve');
+
 console.log('Three-dimensional held-out-truth bistatic localization, uncertainty and adversarial tracking passed.');

@@ -79,7 +79,7 @@ const {MultiIlluminatorTrackFuser, validateFusionAgainstAdsb, siteCatalog} =
   require('./multi-illuminator-track-fusion.js');
 const {BistaticHypothesisTracker, locationsFromBearing} = require('./bistatic-geolocation.js');
 const {RadarPerformanceHealth} = require('./radar-performance-health.js');
-const {installNodeFederation, nodeRole} = require('./node-federation');
+const {installNodeFederation, nodeRole, selectFusedTrackerSnapshot} = require('./node-federation');
 const localRadar = nodeRole() === 'radar';
 const gpuSetupStatus = createGpuSetupStatus({preview: process.env.BLAH2_PREVIEW === 'true'});
 
@@ -847,12 +847,11 @@ app.get('/api/tracker/fused', async (req, res) => {
   const ids = (config.process?.multi_illuminator?.illuminators || [])
     .filter(item => item?.enabled === true).map(item => item.id);
   const federated = nodeFederation?.geographicFusionSnapshot?.() || null;
+  const peerFused = nodeFederation?.verifiedPeerFusedSnapshot?.() || null;
   const localEnabled = config.process?.multi_illuminator?.enabled === true && ids.length >= 2;
   const localFused = localEnabled ?
     multiIlluminatorTrackFuser.snapshot() : null;
-  const useFederated = federated?.available === true &&
-    federated?.federation?.external_source_contributing === true;
-  const fused = useFederated ? federated : localFused;
+  const fused = selectFusedTrackerSnapshot({federated, localFused, peerFused});
   if (!fused && !localEnabled)
     return res.json({schema: 'vectorwarp-multi-illuminator-track-fusion-v1',
       available: false, reason: 'Multi-illuminator tracking is not enabled.', hypotheses: []});

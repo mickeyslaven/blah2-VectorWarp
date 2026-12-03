@@ -34,8 +34,27 @@ const READS = new Set(['/api/federation/capabilities', '/api/system/status', '/a
   '/stash/map', '/stash/detection',
   '/stash/iqdata', '/stash/timing']);
 const MAX_BYTES = 16 * 1024 * 1024;
+const FEDERATION_ASSOCIATION_MAX_BYTES = 8 * 1024 * 1024;
+const FEDERATION_PASSES_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_ACTIVE = 8;
 const MAX_LIVE_ASSOCIATIONS = 1024;
+
+function hasVerifiedSingleNodeTracks(value) {
+  return value?.available === true && value?.capture_epoch_verified === true &&
+    (value?.operational_localization === true ||
+      Array.isArray(value?.tracks) && value.tracks.some(item =>
+        ['FUSED_ACTIVE', 'FUSED_COASTING', 'FUSED_CANDIDATE'].includes(item?.state)));
+}
+
+function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFused = null} = {}) {
+  const federatedContributing = federated?.available === true &&
+    federated?.federation?.external_source_contributing === true;
+  if (federatedContributing && federated?.alignment_qualified === true) return federated;
+  if (hasVerifiedSingleNodeTracks(localFused)) return localFused;
+  if (hasVerifiedSingleNodeTracks(peerFused)) return peerFused;
+  if (federatedContributing) return federated;
+  return localFused || peerFused || (federated?.available === true ? federated : null);
+}
 
 function nodeRole(environment = process.env) {
   const role = environment.VECTORWARP_NODE_ROLE || 'radar';
@@ -586,6 +605,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   });
   const geographicFusion = new FederatedGeographicFusion(config, {
     coLocationRadiusM: Number(process.env.VECTORWARP_GEOGRAPHIC_COLOCATION_M) || 5});
+  let verifiedPeerFused = null;
   const cooperativeConfigCache = new Map([[identity, {value: config, updatedAt: Date.now()}]]);
   let cooperativeBusy = false, cooperativeLastPollAt = null, cooperativeLastError = null;
   let networkStatisticsCache = null, networkStatisticsCacheAt = 0;
@@ -604,6 +624,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
     networkStatisticsPromise = liveAssociationPromise = null;
     cooperativeTracker = new CooperativeDetectionTracker(cooperativeTracker.options);
     geographicFusion.reset();
+    verifiedPeerFused = null;
     cooperativeLastPollAt = cooperativeLastError = null;
     cooperativeTotalSourceCount = cooperativeSourceCount = cooperativeAvailableSources = 0;
   }
@@ -654,6 +675,28 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       }))).filter(Boolean);
       if (membership !== nodes) return;
       geographicFusion.update(observationBundles);
+      if (localRole === 'coordinator') {
+        const remotePeers = entries.filter(entry => !entry.local);
+        const peerResults = (await Promise.all(remotePeers.map(async entry => {
+          try {
+            const value = await cooperativeRead(entry, '/api/tracker/fused', 1200);
+            if (value?.available === true && value?.capture_epoch_verified === true)
+              return {node: entry.id, value, receivedAt: Date.now()};
+          } catch (_) {}
+          return null;
+        }))).filter(Boolean);
+        if (membership !== nodes) return;
+        peerResults.sort((left, right) =>
+          Number(right.value.operational_localization === true) -
+            Number(left.value.operational_localization === true) ||
+          (right.value.tracks?.length || 0) - (left.value.tracks?.length || 0) ||
+          (Number(right.value.timestamp) || 0) - (Number(left.value.timestamp) || 0));
+        if (peerResults.length) {
+          const best = peerResults[0];
+          verifiedPeerFused = {receivedAt: best.receivedAt,
+            value: {...best.value, federation_source_node: best.node}};
+        }
+      }
       const configuredSources = configurations.flatMap(({entry, config: value}) => value ?
         cooperativeSources(entry, value).map(source => ({...source, origin: entry.origin,
           expectedIdentity: entry.expectedIdentity, token: entry.token})) : []);
@@ -760,10 +803,10 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
               cooperativeRead(entry, '/api/timing', timeoutMs),
               cooperativeRead(entry,
                 '/api/live-scorecard/association-basis?timing=provisional&compact=true',
-                timeoutMs, 1024 * 1024),
+                timeoutMs, FEDERATION_ASSOCIATION_MAX_BYTES),
               cooperativeRead(entry,
                 '/api/association/passes?timing=provisional&transport=federation-v1', timeoutMs,
-                1024 * 1024)]);
+                FEDERATION_PASSES_MAX_BYTES)]);
             const value = compactNodeStatistics(entry, status, timing, scorecard,
               associationPasses);
             if (value.available && membership === nodes) networkNodeStatisticsCache.set(entry.id,
@@ -966,9 +1009,17 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   cooperativeInterval.unref();
   const cooperativeInitial = setTimeout(cooperativeTick, 1000);
   cooperativeInitial.unref();
-  return {geographicFusionSnapshot: () => geographicFusion.snapshot()};
+  const verifiedPeerFusedSnapshot = (now = Date.now()) => {
+    if (!verifiedPeerFused) return null;
+    const staleAfterMs = Math.max(1500, 4 * (Number(config?.process?.data?.cpi) || .5) * 1000);
+    if (now - verifiedPeerFused.receivedAt > staleAfterMs) return null;
+    return verifiedPeerFused.value;
+  };
+  return {geographicFusionSnapshot: () => geographicFusion.snapshot(),
+    verifiedPeerFusedSnapshot};
 }
 module.exports = {installNodeFederation, registry, safeConfig, nodeCapabilities, nodeRole, READS,
   localNodeOrigin, probeJson, discoverLocalNode, cooperativeSources, compactNodeStatistics,
   combineNodeStatistics, deduplicatePasses, alignNodeStatistics, defaultRegistryPath,
-  configuredApiPort, mergeLiveAircraftAssociations, nodeStatisticsTimeout};
+  configuredApiPort, mergeLiveAircraftAssociations, nodeStatisticsTimeout,
+  selectFusedTrackerSnapshot, FEDERATION_ASSOCIATION_MAX_BYTES, FEDERATION_PASSES_MAX_BYTES};
