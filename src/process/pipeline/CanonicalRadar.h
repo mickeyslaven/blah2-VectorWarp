@@ -265,13 +265,14 @@ inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
   if (config.fixedPublicationSourceEpoch) return true;
   const auto& phase = config.advanced.coherentIntegration;
   const bool residentRoute = config.accelerationMode == "gpu-resident" ||
-    (config.accelerationMode == "auto" && requiresResidentProducts(config.advanced));
+    config.accelerationMode == "auto";
+  const bool phaseCompatible = !phase.enabled ||
+    phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
+    phase.policy == detection::CoherentResearchPolicy::causalContinuationV2;
   return !config.offlineReplay && config.liveCanonicalResidentEligible &&
     residentRoute && config.residentProductTemplate.has_value() &&
     config.stages.clutter && config.stages.detection && config.stages.tracking &&
-    config.advanced.detectorIntegrationCpis == 8 && phase.enabled &&
-    (phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
-     phase.policy == detection::CoherentResearchPolicy::causalContinuationV2) &&
+    config.advanced.detectorIntegrationCpis == 8 && phaseCompatible &&
     !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
     !config.nativeCafSelectedProjectionOnly &&
     !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;

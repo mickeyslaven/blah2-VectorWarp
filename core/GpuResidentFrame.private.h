@@ -551,7 +551,7 @@ private:
  std::unique_ptr<CanonicalRoute> canonical_;
  static ResidentFrameConfig plan(ResidentFrameConfig config,const CanonicalRoute* route){
   if(route){
-   if(!route->producer||!route->detectionCapacity||!route->familyCapacity||
+   if(!route->producer||!route->detectionCapacity||route->familyCapacity>3u*4096u||
       !route->sourcePlan||!route->sourceSamplesPerCpi||
       !config.postprocess.enabled||!config.postprocess.detection||!config.tracker.enabled||
       config.postprocess.integrationCpis!=8||config.replayMaxBytes||
@@ -560,9 +560,10 @@ private:
       route->ordinaryPfaFraction>1||!(route->upstreamSpatialTrials>=1&&route->upstreamSpatialTrials<=360)||
       !gpu_tracker::sameDouble(config.postprocess.pfa*route->upstreamSpatialTrials,route->nominalPfa))
     throw std::invalid_argument("Resident canonical fixed-publication route or PFA binding invalid");
-   // The plan supplies the existing ordinary fraction. Fixed publication
-   // reserves its half even during aperture warmup or on a true negative.
-   config.postprocess.pfa*=route->ordinaryPfaFraction*0.5;
+   // The plan supplies the existing ordinary fraction. When phase-coherent
+   // family search is enabled, it reserves half the PFA budget; power-only
+   // canonical mode retains the full ordinary budget.
+   config.postprocess.pfa*=route->ordinaryPfaFraction*(route->familyCapacity?0.5:1.0);
   }
   return gpu_resident::validate(config);
  }

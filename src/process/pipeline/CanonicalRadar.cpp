@@ -397,7 +397,9 @@ struct RadarBank::Context
   {
     // The explicit resident mode owns coherent execution in this worker. The
     // portable observer's historical replay pins select a different binary.
-    fullResidentCanonical = usesFullResidentCanonicalPipeline(config);
+    fullResidentCanonical = usesFullResidentCanonicalPipeline(config) &&
+      (residentSelectable || config.accelerationMode == "gpu-resident" ||
+       bool(config.fixedPublicationSourceEpoch));
     if(fullResidentCanonical){
       auto& phase=config.advanced.coherentIntegration;
       phase.requireGpuReduction=false;phase.gpuDevice.clear();phase.gpuProcessorSha256.clear();
@@ -411,7 +413,8 @@ struct RadarBank::Context
     residentBudget = std::move(budget);
     portableBackendFactory = backendFactory;
     qualificationLaneIndex = laneIndex;
-    residentRequired = requiresResidentProducts(config.advanced)||fullResidentCanonical||
+    residentRequired = requiresResidentProducts(config.advanced)||
+      (fullResidentCanonical&&(config.accelerationMode=="gpu-resident"||bool(config.fixedPublicationSourceEpoch)))||
       (!config.offlineReplay&&config.accelerationMode=="gpu-resident");
     residentFailClosed = residentRequired||config.accelerationMode=="gpu-resident";
     if(config.fixedPublicationSourceEpoch){
@@ -694,6 +697,7 @@ struct RadarBank::Context
         if(fullResidentCanonical){
           auto& f=frontend.coherent;const auto& policy=plan.products();
           const auto& phase=policy.coherentIntegration;const auto motion=track_before_detect::decodeMotionBins(policy.integrationMotion);
+          const bool phaseCoherent=phase.enabled;
           frontend.detector=plan.residentDetector();
           frontend.detector.pfa=policy.pfa;
           frontend.tracker=plan.residentTracker(config.residentProductTemplate->tracker.capacity);
@@ -705,14 +709,18 @@ struct RadarBank::Context
           f.sourceSamplesPerCpi=uint64_t(samples)*decimation;f.captureSampleRateHz=captureRate;
           f.delaySampleRateHz=policy.delaySampleRateHz;f.delayMotionBins=motion.delay;f.dopplerMotionBins=motion.doppler;
           if(config.coherentFusion)f.positionsM=config.coherentFusion->positionsM;
-          f.beamCount=policy.beamCount;f.selectedCandidateLimit=4096;f.familyCapacity=3*4096;
+          f.beamCount=policy.beamCount;
+          f.selectedCandidateLimit=phaseCoherent?4096:0;
+          f.familyCapacity=phaseCoherent?3*4096:0;
           f.detectionCapacity=uint32_t(frontend.geometry.doppler)*frontend.geometry.delays;
-          f.refineDopplerPhase=phase.refineDopplerPhase;f.interpolateDelay=motion.fractionalDelay;
+          f.refineDopplerPhase=phaseCoherent&&phase.refineDopplerPhase;f.interpolateDelay=motion.fractionalDelay;
           f.sourceDomainEnabled=true;f.minimumDelay=policy.minimumDelay;f.minimumAbsDopplerHz=policy.minimumDoppler;
           f.delayDriftPerHz=motion.fractionalDelay?policy.delayDriftPerHz:0;
           f.localDftPhaseOriginTwiceSamples=policy.localDftPhaseOriginTwiceSamples;f.heterodyneCenterHz=policy.heterodyneCenterHz;
-          f.minimumPilotCoherence=phase.minimumPilotCoherence;f.upstreamSpatialTrials=phase.upstreamSpatialTrials;
-          f.nominalPfa=policy.pfa*phase.upstreamSpatialTrials;f.familyPfaFraction=.5;
+          f.minimumPilotCoherence=phase.minimumPilotCoherence>0?phase.minimumPilotCoherence:0.5;
+          f.upstreamSpatialTrials=coherentFusion?phase.upstreamSpatialTrials:1.0;
+          f.nominalPfa=policy.pfa*f.upstreamSpatialTrials;
+          f.familyPfaFraction=phaseCoherent?.5:0.0;
           f.ordinaryPfaFraction=1.0;f.ridge=policy.ridgeBirth;
         }else if(config.offlineReplay||config.accelerationMode!="gpu-resident"||config.advanced.coherentIntegration.enabled)
           configureResidentProductOwner(frontend, config.advanced);
@@ -761,11 +769,12 @@ struct RadarBank::Context
           << " phase=construct reason=" << gpuDiagnosticString(residentStatus.reason) << '\n';
         if (residentFailClosed) throw;
         residentProductRoute = false;
+        fullResidentCanonical = false;
       }
     }
     if (residentFailClosed && !residentFrontend)
       throw std::invalid_argument("Selected resident products require an available qualified resident backend");
-    if (!residentFrontend) residentProductRoute = false;
+    if (!residentFrontend) { residentProductRoute = false; fullResidentCanonical = false; }
     // Temporal admission is capability- and budget-driven for AUTO as well as
     // explicit GPU mode. The aggregate lane budget below reserves both stage
     // mappings before either worker starts, so unsupported or over-budget
@@ -1644,31 +1653,51 @@ struct RadarBank::Context
     if(fullResidentCanonical){
       if(!residentFrontend||nativeObserver||qualificationObserver)
         throw std::invalid_argument("Compact resident mode requires the resident worker and final-product observers");
-      if(!config.offlineReplay&&!config.sharedCaptureSource){
-        std::vector<IqData*> input;
-        for(auto& channel:ownedChannels)input.push_back(channel.get());
-        const auto& coh=residentFrontend->config().coherent;
-        const uint64_t stepSamples=coh.sourceSamplesPerCpi?coh.sourceSamplesPerCpi:uint64_t(samples);
-        const unsigned warmupFrames=8;
-        std::lock_guard<std::mutex> lease(residentBudget->execution);
-        for(unsigned frame=0;frame<warmupFrames;++frame){
-          const auto t0=CostClock::now();
-          startup::fillIq(input,samples,frame);
-          const uint64_t ts=1000+uint64_t(frame)*samples*1000/definition.outputRateHz;
-          const uint64_t firstSample=uint64_t(frame)*stepSamples;
-          resident::Frame endpoint{++residentLogical,++residentConsumed,ts,
-            {0,coh.sourcePlan,firstSample,firstSample+stepSamples,qualificationLaneIndex}};
-          residentFrontend->begin(ownedChannels,endpoint);
-          (void)residentFrontend->format(ts,config.bearingPublication,false,{},{},true,false);
-          residentFrontend->commit();
-          residentFrontend->published();
-          std::cerr<<"[Startup] resident coherent warmup frame="<<(frame+1)<<"/"<<warmupFrames
-            <<" frame_ms="<<std::llround(elapsedMs(t0))<<" publish=0\n";
+      try{
+        if(!config.offlineReplay&&!config.sharedCaptureSource){
+          std::vector<IqData*> input;
+          for(auto& channel:ownedChannels)input.push_back(channel.get());
+          const auto& coh=residentFrontend->config().coherent;
+          const uint64_t stepSamples=coh.sourceSamplesPerCpi?coh.sourceSamplesPerCpi:uint64_t(samples);
+          const unsigned warmupFrames=8;
+          std::lock_guard<std::mutex> lease(residentBudget->execution);
+          for(unsigned frame=0;frame<warmupFrames;++frame){
+            const auto t0=CostClock::now();
+            startup::fillIq(input,samples,frame);
+            const uint64_t ts=1000+uint64_t(frame)*samples*1000/definition.outputRateHz;
+            const uint64_t firstSample=uint64_t(frame)*stepSamples;
+            resident::Frame endpoint{++residentLogical,++residentConsumed,ts,
+              {0,coh.sourcePlan,firstSample,firstSample+stepSamples,qualificationLaneIndex}};
+            residentFrontend->begin(ownedChannels,endpoint);
+            (void)residentFrontend->format(ts,config.bearingPublication,false,{},{},true,false);
+            residentFrontend->commit();
+            residentFrontend->published();
+            std::cerr<<"[Startup] resident canonical warmup frame="<<(frame+1)<<"/"<<warmupFrames
+              <<" frame_ms="<<std::llround(elapsedMs(t0))<<" publish=0\n";
+          }
+          residentFrontend->resetInput();
+          residentSourceOffset.reset();
+          residentPilotGroupDelay.reset();
+          for(auto& channel:ownedChannels)channel->get_data().clear();
         }
-        residentFrontend->resetInput();
-        residentSourceOffset.reset();
-        residentPilotGroupDelay.reset();
+        residentStatus=residentFrontend->status();
+        residentStatus.requested=config.accelerationMode;
+        residentStatus.reason=residentFrontend->config().coherent.selectedCandidateLimit?
+          "Qualified full-GPU canonical pipeline (reference/clutter/CAF/fusion/coherent-TBD/CFAR/tracker)":
+          "Qualified full-GPU canonical pipeline (reference/clutter/CAF/fusion/power-TBD/CFAR/tracker)";
+      }catch(const std::exception& error){
+        residentFrontend.reset();
+        residentStatus.active="cpu";
+        residentStatus.state="fallback";
+        residentStatus.reason=std::string("Resident canonical qualification failed: ")+error.what();
+        std::cerr<<"GPU resident canonical fallback lane="<<gpuDiagnosticString(definition.id)
+          <<" phase=qualify reason="<<gpuDiagnosticString(residentStatus.reason)<<'\n';
+        if(residentFailClosed)throw;
+        fullResidentCanonical=false;
+        residentProductRoute=false;
+        stages->resetReference();
         for(auto& channel:ownedChannels)channel->get_data().clear();
+        initializePortableAcceleration();
       }
       return;
     }

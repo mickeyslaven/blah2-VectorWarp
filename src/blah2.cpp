@@ -1716,12 +1716,21 @@ try
   if (tree.rootref().has_child("save") && tree["save"].has_child("complex_cutout") &&
       tree["save"]["complex_cutout"].has_child("state"))
     tree["save"]["complex_cutout"]["state"] >> complexCutoutRequested;
-  const bool liveCanonicalResident = !state && residentMode &&
+  const bool canonicalPhaseCompatible = !coherentResearch.enabled ||
+    coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
+    coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2;
+  const bool autoCanonicalCandidate = !state && !residentMode && accelerationMode == "auto" &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
-    coherentResearch.enabled &&
-    (coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
-     coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2) &&
+    canonicalPhaseCompatible &&
+    !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
+    !saveMapRequested && !complexCutoutRequested &&
+    tree["process"]["tracker"].has_child("gpu_capacity");
+  const bool residentTemplateNeeded = residentMode || autoCanonicalCandidate;
+  const bool liveCanonicalResident = !state && residentTemplateNeeded &&
+    isClutter && isDetection && isTracker &&
+    (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
+    canonicalPhaseCompatible &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested;
   const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
@@ -1975,7 +1984,7 @@ try
   if(residentSnapshotEnabled&&(!state||!residentMode||residentHostProducts||multiIlluminatorEnabled||
       !arrayReference))
     throw std::invalid_argument("Resident snapshot export requires single-lane array-reference offline GPU-resident replay");
-  if(residentMode){
+  if(residentTemplateNeeded){
     if(!isClutter)
       throw std::invalid_argument("Resident GPU requires clutter cancellation");
     if(arrayReference&&surveillanceChannels.size()!=captureChannelCount)
@@ -1986,7 +1995,7 @@ try
     residentConfig.sampleRate=fs;
     residentConfig.middle=ambiguity.front()->get_doppler_middle();
     residentConfig.epoch=1;
-    residentConfig.device=residentDevice;
+    residentConfig.device=!residentDevice.empty()?residentDevice:(gpuDevice?gpuDevice:"auto");
     residentConfig.surveillanceChannels=surveillanceChannels;
     residentConfig.delayAxis.assign(ambiguity.front()->result()->delay.begin(),ambiguity.front()->result()->delay.end());
     residentConfig.dopplerAxis.assign(ambiguity.front()->result()->doppler.begin(),ambiguity.front()->result()->doppler.end());
@@ -2122,7 +2131,7 @@ try
   blah2::multi_illuminator::PipelineState multiPipelineState;
   {
     auto multiConfig = radarIntent;
-    if ((coherentFusion||canonicalResident||!residentHostProducts) && residentMode) multiConfig.residentProductTemplate = residentConfig;
+    if ((coherentFusion||canonicalResident||!residentHostProducts) && residentTemplateNeeded) multiConfig.residentProductTemplate = residentConfig;
     widebandGpuRequested=multiIlluminatorEnabled && (accelerationMode=="gpu"||
       accelerationMode=="gpu-resident"||accelerationMode=="auto");
     if(widebandGpuRequested){
@@ -2148,10 +2157,11 @@ try
           tCpi*1000.0,multiGpuOptions.startupMs,state);
         if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(
           tCpi*1000.0,multiGpuOptions.frameMs);
-        multiGpuDevice=(canonicalResident||accelerationMode=="gpu-resident")?residentDevice:(gpuDevice?gpuDevice:"auto");
+        const bool strictCanonical = bool(fixedSourceEpoch) || (canonicalResident && accelerationMode == "gpu-resident");
+        multiGpuDevice=(strictCanonical||accelerationMode=="gpu-resident")&&!residentDevice.empty()?residentDevice:(gpuDevice?gpuDevice:"auto");
         multiGpuStagingInput.assign(captureChannelCount,
           std::vector<std::complex<float>>(nSamples));
-        if(canonicalResident){
+        if(strictCanonical){
           if(!multiConfig.residentMemoryMaximumBytes)
             throw std::invalid_argument("Shared source requires bounded resident memory");
           multiGpuOptions.allocationLimitBytes=multiConfig.residentMemoryMaximumBytes;
@@ -2167,7 +2177,7 @@ try
           <<multiGpuChannelizer->deviceName()<<"\n";
         }
       } catch(const std::exception& error) {
-        if(canonicalResident||accelerationMode=="gpu-resident")throw;
+        if(bool(fixedSourceEpoch)||accelerationMode=="gpu-resident")throw;
         multiGpuRecoveryPending = !state && multiGpuConfig &&
           blah2::wideband_gpu::recoverableWorkerFailure(error.what());
         multiGpuChannelizer.reset();
@@ -3592,12 +3602,12 @@ try
       // product CPIs. Capture/loop boundaries use this same publication drain.
       drainMultiPublications();
     } catch (const std::exception& error) {
-      if(canonicalResident||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
+      if(bool(fixedSourceEpoch)||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
       try { resetMultiRadar(); } catch (...) {}
       capture->processing_failure_or_stop(error.what());
     } catch (...) {
-      if(canonicalResident||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
+      if(bool(fixedSourceEpoch)||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
       try { resetMultiRadar(); } catch (...) {}
       capture->processing_failure_or_stop("Unknown processing failure");

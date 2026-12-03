@@ -45,6 +45,8 @@ class ResidentCoherentProducer final : public ResidentFramePipeline::CanonicalPr
   integration::matched_cfar::RankRequest rankRequest_;
   std::vector<double> alphas_;
   uint32_t maximaMask_=0;
+  const bool phaseCoherent_;
+  std::unique_ptr<Buffer> powerEligibility_;
   bool failed_=false;
   static Engine::Config geometryConfig(const resident::Config& config) {
     const auto& c=config.coherent;Engine::Config out;
@@ -104,6 +106,12 @@ class ResidentCoherentProducer final : public ResidentFramePipeline::CanonicalPr
   }
   void initialize(Context& ctx) {
     if(context_ && context_!=&ctx)throw std::invalid_argument("Resident coherent context changed");
+    if(!phaseCoherent_){
+      if(powerEligibility_)return;
+      context_=&ctx;
+      powerEligibility_=std::make_unique<Buffer>(ctx,21u*4u,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      return;
+    }
     if(history_)return;
     const auto& g=config_.geometry;
     context_=&ctx;
@@ -140,10 +148,11 @@ public:
   explicit ResidentCoherentProducer(const resident::Config& config,std::shared_ptr<SharedCoherentScratch> sharedScratch={})
     :config_(config),geometry_(geometryConfig(config)),
      delay_(config.delayAxis.begin(),config.delayAxis.end()),doppler_(config.dopplerAxis.begin(),config.dopplerAxis.end()),
-     sharedScratch_(std::move(sharedScratch)) {
+     sharedScratch_(std::move(sharedScratch)),phaseCoherent_(config.coherent.selectedCandidateLimit!=0) {
     const auto& c=config.coherent;const auto& g=config.geometry;
-    if(!c.enabled || c.selectedCandidateLimit!=4096 || c.familyPfaFraction!=0.5 ||
-       (!c.beamCount && g.channels!=1) || (c.beamCount && c.beamCount!=config.fusion.beams))
+    const bool validPhase=phaseCoherent_?(c.selectedCandidateLimit==4096&&c.familyPfaFraction==0.5&&(c.beamCount||g.channels==1)):
+      (c.selectedCandidateLimit==0&&c.familyCapacity==0&&c.familyPfaFraction==0.0);
+    if(!c.enabled || !validPhase || (c.beamCount && c.beamCount!=config.fusion.beams))
       throw std::invalid_argument("Resident coherent fixed-publication plan unsupported");
     if(c.beamCount) {
       CoherentBeamBank::Config b;b.frequencyHz=config.fusion.frequencyHz;b.beams=c.beamCount;
@@ -161,6 +170,27 @@ public:
     initialize(ctx);
     try{
       const auto& c=config_.coherent;
+      if(!phaseCoherent_){
+        if(beams_){
+          if(!calibration_){
+            const uint32_t anchor=config_.reference.mode==resident::ReferenceMode::capturedArray?
+              config_.surveillanceChannels.front():config_.reference.channels.front();
+            calibration_=std::make_unique<ResidentBeamCalibration>(ctx,frame,beams_.get(),refinement?refinementCount:0,
+              anchor,c.minimumPilotCoherence,std::array<uint32_t,8>{});
+          }
+          submit("resident device source calibration",[&](VkCommandBuffer cb){
+            calibration_->record(cb,reference.metadataBuffer(),ordinary,refinement,stamp,0);
+          });
+        }
+        std::array<uint32_t,21> elig{};
+        static_assert(sizeof(stamp)==16u*4u);
+        std::memcpy(elig.data()+4,&stamp,sizeof(stamp));
+        submit("resident power canonical eligibility",[&](VkCommandBuffer cb){
+          vkCmdUpdateBuffer(cb,powerEligibility_->handle,0,sizeof(elig),elig.data());
+        });
+        preparedSource_=stamp;
+        return;
+      }
       geometry_.admit(stamp,c.captureSampleRateHz,delay_,doppler_,beams_?config_.geometry.channels:0,
         {},nullptr,beams_!=nullptr);
       if(!calibration_){
@@ -176,14 +206,19 @@ public:
       preparedSource_=stamp;
     }catch(...){failed_=true;throw;}
   }
-  Buffer* eligibilityBuffer()const override{return calibration_?&calibration_->eligibilityBuffer():nullptr;}
+  Buffer* eligibilityBuffer()const override{return phaseCoherent_?(calibration_?&calibration_->eligibilityBuffer():nullptr):powerEligibility_.get();}
   Receipt produce(const ResidentFramePipeline::CanonicalInput& input,
       const ResidentFramePipeline::ConsumeBatch& consume) override {
     const auto& stamp=input.endpoint.stamp;const auto& c=config_.coherent;
-    if(failed_ || !calibration_ || !preparedSource_.valid() || &input.context!=context_ ||
+    if(failed_ || (phaseCoherent_&&!calibration_) || !preparedSource_.valid() || &input.context!=context_ ||
        std::memcmp(&preparedSource_,&stamp,sizeof(stamp)))
       throw std::logic_error("Resident coherent source calibration endpoint differs");
     preparedSource_={};
+    if(!phaseCoherent_){
+      const uint32_t avail=input.endpoint.available;
+      const uint32_t raw=(avail>=2?1u:0u)|(avail>=4?2u:0u)|(avail>=8?4u:0u);
+      return {0,raw,7u,Reason::pilotQuality,0};
+    }
     try {
       submit("resident coherent source retention",[&](VkCommandBuffer cb){
         history_->record(cb,input.nativeCaf,stamp);
@@ -235,7 +270,7 @@ public:
     // Destroy per-context leases only after the frame controller has fenced or
     // discarded all commands. Ordinary temporal state has its own reset owner.
     matched_.reset();maxima_.reset();native_.reset();sourceGeometry_.reset();history_.reset();
-    calibration_.reset();preparedSource_={};rankRequest_={};alphas_.clear();maximaMask_=0;geometry_.reset();failed_=false;
+    calibration_.reset();powerEligibility_.reset();preparedSource_={};rankRequest_={};alphas_.clear();maximaMask_=0;geometry_.reset();failed_=false;
   }
 };
 std::unique_ptr<ResidentFramePipeline::CanonicalRoute> makeResidentCoherentRoute(const resident::Config& config,std::shared_ptr<SharedCoherentScratch> sharedScratch={}) {

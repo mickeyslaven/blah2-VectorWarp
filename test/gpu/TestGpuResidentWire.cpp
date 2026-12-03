@@ -632,6 +632,27 @@ void fixedPublicationCases(){
  reject([&]{views(map,c,p);},"Double-counted family disposition accepted");metrics.u32(128+4*7,0);
  wire::Writer{map.bytes(Section::canonicalMeasurements)}.u64(72,p.frame.consumedSequence-2);
  reject([&]{views(map,c,p);},"Track measurement header admitted unrelated aperture");
+ // Power-only full-GPU canonical mode (noncoherent multi-channel, 8-CPI TBD,
+ // resident tracker + Doppler ridge, zero coherent family budget).
+ auto pc=c;pc.geometry.channels=5;pc.inputChannels=5;
+ pc.surveillanceChannels={0,1,2,3,4};
+ pc.reference.mode=ReferenceMode::capturedArray;pc.reference.channels={0,1,2,3,4};
+ pc.fusion={};pc.fusion.mode=FusionMode::noncoherent;
+ pc.coherent.beamCount=0;pc.coherent.positionsM.clear();
+ pc.coherent.selectedCandidateLimit=0;pc.coherent.familyCapacity=0;
+ pc.coherent.familyPfaFraction=0.0;pc.coherent.refineDopplerPhase=false;
+ pc.coherent.upstreamSpatialTrials=1.0;pc.coherent.nominalPfa=pc.detector.pfa;
+ pc.coherent.ridge={true,12,3.0,0.25};
+ pc.presence=wire::mandatoryPresence(pc);
+ validateConfig(pc);
+ const auto pl=makeLayout(pc,4096);
+ check(pl.at(Section::canonicalDetections).capacityBytes>0&&
+  pl.at(Section::canonicalMeasurements).capacityBytes>0,
+  "Power-only canonical layout missing final product sections");
+ auto badPc=pc;badPc.coherent.familyCapacity=1;
+ reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family capacity");
+ badPc=pc;badPc.coherent.familyPfaFraction=0.5;
+ reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family PFA fraction");
 }
 void outputCases(){
  auto c=config();const auto ordinaryHash=wire::configHash(c);c.presence|=bit(Section::causalTrace);

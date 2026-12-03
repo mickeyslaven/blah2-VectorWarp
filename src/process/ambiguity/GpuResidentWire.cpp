@@ -98,7 +98,7 @@ void validateConfig(const Config& c){
   motion.delay<=2&&motion.doppler<=(d.integrationCpis>2?16u:1u)&&
   (d.integrationCpis!=1||(!motion.delay&&!motion.doppler))&&
   (d.integrationCpis<=2||(d.enabled&&(f.mode!=FusionMode::noncoherent||!c.tracker.enabled||
-    (c.coherent.enabled&&g.channels==1)))),
+    c.coherent.enabled))),
   "Production replay temporal/TBD contract is invalid");
  if(motion.fractionalDelay){
   require(d.enabled&&d.integrationCpis>2,
@@ -176,13 +176,15 @@ void validateConfig(const Config& c){
    fixed.positionsM.size()==(f.beams?g.channels:0u)&&std::all_of(fixed.positionsM.begin(),fixed.positionsM.end(),
      [](const auto& pos){return std::isfinite(pos[0])&&std::isfinite(pos[1])&&std::isfinite(pos[2]);})&&
    fixed.delayMotionBins==cm.delay&&fixed.dopplerMotionBins==cm.doppler&&
-   fixed.selectedCandidateLimit==4096&&fixed.detectionCapacity&&fixed.detectionCapacity<=uint64_t(g.doppler)*g.delays&&
-   fixed.familyCapacity==3u*fixed.selectedCandidateLimit&&(fixed.phaseDirection==1||fixed.phaseDirection==-1)&&
+   ((fixed.selectedCandidateLimit==4096&&fixed.familyCapacity==3u*fixed.selectedCandidateLimit&&fixed.familyPfaFraction==.5)||
+    (fixed.selectedCandidateLimit==0&&fixed.familyCapacity==0&&fixed.familyPfaFraction==0))&&
+   fixed.detectionCapacity&&fixed.detectionCapacity<=uint64_t(g.doppler)*g.delays&&
+   (fixed.phaseDirection==1||fixed.phaseDirection==-1)&&
    fixed.minimumDelay==d.minDelay&&fixed.minimumAbsDopplerHz==d.minDoppler&&
    std::isfinite(fixed.cpiHopSeconds)&&fixed.cpiHopSeconds>=0&&std::isfinite(fixed.delayDriftPerHz)&&
    std::isfinite(fixed.heterodyneCenterHz)&&std::abs(fixed.heterodyneCenterHz)<=.5*fixed.delaySampleRateHz&&
    std::isfinite(fixed.minimumPilotCoherence)&&fixed.minimumPilotCoherence>0&&fixed.minimumPilotCoherence<=1&&
-   fixed.nominalPfa>0&&fixed.nominalPfa<1&&fixed.ordinaryPfaFraction==1&&fixed.familyPfaFraction==.5&&
+   fixed.nominalPfa>0&&fixed.nominalPfa<1&&fixed.ordinaryPfaFraction==1&&
    fixed.upstreamSpatialTrials>=1&&fixed.upstreamSpatialTrials<=std::max(1u,fixed.beamCount)&&
    d.pfa*fixed.upstreamSpatialTrials==fixed.nominalPfa&&std::isfinite(fixed.maximumNis)&&fixed.maximumNis>0&&
    (!fixed.ridge.enabled||(fixed.ridge.persistenceCpis>=2&&std::isfinite(fixed.ridge.toleranceHz)&&
