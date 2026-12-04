@@ -46,14 +46,33 @@ def urls(downloadable)
 end
 
 def materialize(downloadable, destination, formula, version, input_id)
-  downloadable.fetch
-  cached = Pathname(downloadable.cached_download).expand_path
-  abort "Homebrew input was not fetched: #{formula} #{input_id}" unless cached.exist?
   checksum = downloadable.respond_to?(:checksum) && downloadable.checksum ? downloadable.checksum.hexdigest : nil
   revision = immutable_revision(downloadable)
   segment = safe(input_id.gsub(":", "-"))
   directory = destination / "source-cache" / safe(formula) / safe(version) / segment
   directory.mkpath
+  source_urls = urls(downloadable)
+  cached = nil
+  begin
+    downloadable.fetch
+    cached = Pathname(downloadable.cached_download).expand_path
+    abort "Homebrew input was not fetched: #{formula} #{input_id}" unless cached.exist?
+  rescue StandardError
+    raise unless checksum&.match?(/\A[0-9a-f]{64}\z/)
+    ext = downloadable.url.to_s[/\.(?:tar\.(?:gz|bz2|xz|zst)|tgz|tbz2|txz|zip)\z/i] || ""
+    mirror = "https://mirror.spack.io/_source-cache/archive/#{checksum[0, 2]}/#{checksum}#{ext}"
+    name = File.basename(URI.parse(downloadable.url.to_s).path.to_s)
+    target = directory / (name.empty? || name == "/" ? "source#{ext}" : name)
+    URI.open(mirror, "rb", open_timeout: 30, read_timeout: 120) { |source| target.open("wb") { |sink| IO.copy_stream(source, sink) } }
+    abort "Homebrew checksum differs: #{formula} #{input_id}" if file_sha(target) != checksum
+    source_urls = (source_urls + [mirror]).uniq
+    kind = input_id.start_with?("patch:") ? "external-patch" : "archive"
+    return {"id" => input_id, "kind" => kind, "urls" => source_urls,
+            "checksum" => {"algorithm" => "sha256", "value" => checksum},
+            "revision" => revision,
+            "payload" => {"path" => target.relative_path_from(destination).to_s,
+                          "sha256" => file_sha(target), "size" => target.size}}
+  end
   if cached.directory?
     abort "mutable VCS input: #{formula} #{input_id}" unless revision
     actual = `git -C #{cached.to_s.shellescape} rev-parse HEAD`.strip
@@ -71,7 +90,7 @@ def materialize(downloadable, destination, formula, version, input_id)
     abort "mutable unchecked input: #{formula} #{input_id}" unless checksum || revision
     kind = input_id.start_with?("patch:") ? "external-patch" : "archive"
   end
-  {"id" => input_id, "kind" => kind, "urls" => urls(downloadable),
+  {"id" => input_id, "kind" => kind, "urls" => source_urls,
    "checksum" => checksum && {"algorithm" => "sha256", "value" => checksum},
    "revision" => revision,
    "payload" => {"path" => target.relative_path_from(destination).to_s,

@@ -28,8 +28,12 @@ class DistributionTests(unittest.TestCase):
     def test_public_verification_does_not_take_sdk_inputs(self):
         workflow = workflow_document()
         ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
-        qualification = str(ci['jobs']['test'])
-        self.assertIn('-DBLAH2_ENABLE_RSPDUO=OFF', qualification)
+        build_native = str(ci['jobs']['build-native'])
+        qualification = ''.join(
+            str(ci['jobs'][job])
+            for job in ('build-native', 'native-ctest', 'native-replay', 'test')
+        )
+        self.assertIn('-DBLAH2_ENABLE_RSPDUO=OFF', build_native)
         self.assertNotIn('prepare-sdrplay-build-sdk.sh', qualification)
         self.assertNotIn('secrets.', qualification)
         release_verification = str(workflow['jobs']['verify'])

@@ -584,7 +584,7 @@ int main() {
         for feature in ("FP32", "FP64"):
             self.assertIn(f"vars.VECTORWARP_GPU_{feature}_RUNNER_LABELS", qualification)
         self.assertIn("--backend all --gpu on", qualification)
-        self.assertIn("max-parallel: 1", qualification)
+        self.assertIn("max-parallel: 2", qualification)
         self.assertIn("--source-sha", qualification)
         gate = (ROOT / ".github/workflows/gpu-receipt-gate.yml").read_text()
         self.assertIn("script/verify-release-ci.py", gate)

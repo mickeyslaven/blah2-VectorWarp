@@ -368,7 +368,9 @@ public:
       result.canonicalNcComparable = native.valid && result.sourceCells == native.cells;
       // Fractional complex samples remain valid same-trajectory evidence,
       // but cannot be relabeled as the canonical nearest-cell NC statistic.
-      if (!result.canonicalNcComparable || !singletons) return result;
+      if (!result.canonicalNcComparable) return result;
+      result.matchedNoncoherentScore = native.mean;
+      if (!singletons) return result;
       result.score = 0;
       for (uint32_t group = 0; group < result.segmentCount; ++group) {
         auto& segment = result.segments[group];

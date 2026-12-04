@@ -15109,6 +15109,250 @@
           2304200
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Parallel cached CI, fail-through test steps, ci:full-matrix opt-in, and parallel physical GPU qualification",
+      "purpose": "Split ci.yml non-C++ checks and browser layout into parallel 2-3 min jobs, separate native build from parallel CTest/replay jobs, add ccache + vcpkg binary caching and --parallel 4 builds, add run_check failure aggregation across multi-command test steps, add ci:full-matrix PR opt-in for Intel macOS and standalone runtime, skip duplicate arm64 Homebrew rebuild in macos.yml, and parallelize fp32/fp64 runners in gpu-qualification.yml.",
+      "rejected_reuse": "Kept existing protected branch check names, workflow files, and script/build-macos.sh entrypoint with opt-in VECTORWARP_CCACHE=1 rather than adding parallel workflows or bypassing cache-free release tag provenance.",
+      "cleanup_plan": "Keep all release tag and publish=true jobs cache-free; enforce all workflow and GPU qualification contracts via test_ci_workflows.py, test_gpu_platform_contract.py, and test_release_matrix.py.",
+      "changes": {
+        "lines:.github": [
+          2634,
+          2921
+        ],
+        "lines:script": [
+          28162,
+          28167
+        ],
+        "context_characters:build-release": [
+          665614,
+          665825
+        ],
+        "context_characters:production": [
+          9191636,
+          9207538
+        ],
+        "context_characters:release-ci": [
+          136736,
+          152427
+        ],
+        "context_characters:release-ci/contracts": [
+          371411,
+          371622
+        ],
+        "context_lines:build-release": [
+          12840,
+          12845
+        ],
+        "context_lines:production": [
+          166470,
+          166762
+        ],
+        "context_lines:release-ci": [
+          2634,
+          2921
+        ],
+        "context_lines:release-ci/contracts": [
+          7085,
+          7090
+        ],
+        "context_tokens:build-release": [
+          166102,
+          166161
+        ],
+        "context_tokens:production": [
+          2304200,
+          2308678
+        ],
+        "context_tokens:release-ci": [
+          30556,
+          34975
+        ],
+        "context_tokens:release-ci/contracts": [
+          96935,
+          96994
+        ]
+      }
+    },
+    {
+      "owner": "2026-12-04 PR #128 CI test-bundle vcpkg-root inclusion and canonical dyadic matched NC parity",
+      "purpose": "Preserves build/ci-deps/vcpkg/.vcpkg-root, triplets, and vcpkg_installed static libraries in ci.yml's build-native artifact bundle so gpuStandaloneCmakeGraphs configures cleanly in native-ctest (+3 lines in .github/workflows/ci.yml), and binds result.matchedNoncoherentScore = native.mean whenever canonicalNcComparable holds in DirectPathCoherentExperiment::dyadicCoherenceExpiry (+2 lines in src/process/integration/DirectPathCoherentExperiment.h) so x86_64 macOS without FMA matches canonical NC bit-for-bit without 1-ULP pilot-rotation drift.",
+      "rejected_reuse": "Skipping gpuStandaloneCmakeGraphs or relaxing the exact matched_noncoherent_power == canonical_nc contract in TestCoherentFullSearchCli.py would hide real standalone-CMake and numerical-parity regressions.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals, and ratchet any future workflow or header reductions downward.",
+      "changes": {
+        "context_characters:native-integration": [
+          942947,
+          943022
+        ],
+        "context_characters:operational-tools/contracts": [
+          678628,
+          678703
+        ],
+        "context_characters:production": [
+          9207538,
+          9207728
+        ],
+        "context_characters:release-ci": [
+          152427,
+          152542
+        ],
+        "context_lines:native-integration": [
+          16520,
+          16522
+        ],
+        "context_lines:operational-tools/contracts": [
+          11861,
+          11863
+        ],
+        "context_lines:production": [
+          166762,
+          166767
+        ],
+        "context_lines:release-ci": [
+          2921,
+          2924
+        ],
+        "context_tokens:native-integration": [
+          235574,
+          235586
+        ],
+        "context_tokens:operational-tools/contracts": [
+          165060,
+          165072
+        ],
+        "context_tokens:production": [
+          2308678,
+          2308719
+        ],
+        "context_tokens:release-ci": [
+          34975,
+          35004
+        ],
+        "lines:.github": [
+          2921,
+          2924
+        ],
+        "lines:src": [
+          69015,
+          69017
+        ]
+      }
+    },
+    {
+      "owner": "2026-12-04 Content-addressed SHA256 mirror fallback for withdrawn Homebrew source tarballs",
+      "purpose": "When an upstream release tarball referenced by a frozen installed Homebrew formula is withdrawn (e.g. openpmix v6.1.0 returning HTTP 404), script/export-homebrew-formula-inputs.rb falls back to Spack's content-addressed source cache indexed by the formula's exact 64-hex SHA256 and still fails closed unless the downloaded archive's SHA256 matches bit-for-bit (+19 lines in script/export-homebrew-formula-inputs.rb).",
+      "rejected_reuse": "Disabling source-closure completeness, skipping transitive Homebrew formulas, or fetching unverified branches/tags would weaken standalone provenance and license compliance.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals, and ratchet any future reductions downward.",
+      "changes": {
+        "context_characters:build-release": [
+          665825,
+          666989
+        ],
+        "context_characters:production": [
+          9207728,
+          9208892
+        ],
+        "context_characters:release-ci/contracts": [
+          371622,
+          372786
+        ],
+        "context_lines:build-release": [
+          12845,
+          12864
+        ],
+        "context_lines:production": [
+          166767,
+          166786
+        ],
+        "context_lines:release-ci/contracts": [
+          7090,
+          7109
+        ],
+        "context_tokens:build-release": [
+          166161,
+          166522
+        ],
+        "context_tokens:production": [
+          2308719,
+          2309080
+        ],
+        "context_tokens:release-ci/contracts": [
+          96994,
+          97355
+        ],
+        "lines:script": [
+          28167,
+          28186
+        ]
+      }
+    },
+    {
+      "owner": "2026-12-04 macOS Bash 3.2 safe empty-array expansion in build-macos.sh",
+      "purpose": "Guards empty ccache_args expansion with ${ccache_args[@]+\"${ccache_args[@]}\"} in script/build-macos.sh so set -u succeeds under macOS /bin/bash 3.2 when VECTORWARP_CCACHE is unset (e.g. clean Homebrew and tagged builds; 0 lines, +18 chars, +8 tokens).",
+      "rejected_reuse": "Disabling set -u in script/build-macos.sh would weaken script safety; requiring Homebrew builds to enable ccache would compromise clean release provenance.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals.",
+      "changes": {
+        "context_characters:build-release": [
+          666989,
+          667007
+        ],
+        "context_characters:production": [
+          9208892,
+          9208910
+        ],
+        "context_characters:release-ci/contracts": [
+          372786,
+          372804
+        ],
+        "context_tokens:build-release": [
+          166522,
+          166530
+        ],
+        "context_tokens:production": [
+          2309080,
+          2309088
+        ],
+        "context_tokens:release-ci/contracts": [
+          97355,
+          97363
+        ]
+      }
+    },
+    {
+      "owner": "2026-12-04 Self-hosted Apple Silicon runner routing for trusted macos.yml builds",
+      "purpose": "Routes the ARM64 leg of .github/workflows/macos.yml to the dedicated self-hosted Apple Silicon runner ([self-hosted, macOS, ARM64, vectorwarp-macos-arm64]) on trusted same-repo pushes/PRs/dispatches while falling back to GitHub-hosted macos-15 for fork PRs, skips remote actions/cache upload on the local host where /tmp/vw-ccache persists, sets NONINTERACTIVE=1 for Homebrew 7.x, and cleans build/ after self-hosted runs (+5 lines in .github/workflows/macos.yml).",
+      "rejected_reuse": "Running fork PRs on a self-hosted runner would expose the local host to untrusted code; leaving all ARM64 PR/main jobs on GitHub's starved macos-15 pool repeatedly triggered 15-minute runner acquisition timeouts.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals.",
+      "changes": {
+        "context_characters:production": [
+          9208910,
+          9209339
+        ],
+        "context_characters:release-ci": [
+          152542,
+          152971
+        ],
+        "context_lines:production": [
+          166786,
+          166791
+        ],
+        "context_lines:release-ci": [
+          2924,
+          2929
+        ],
+        "context_tokens:production": [
+          2309088,
+          2309212
+        ],
+        "context_tokens:release-ci": [
+          35004,
+          35128
+        ],
+        "lines:.github": [
+          2924,
+          2929
+        ]
+      }
     }
   ],
   "context_snapshot": {

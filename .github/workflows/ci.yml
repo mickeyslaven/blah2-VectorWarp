@@ -23,16 +23,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: CPU unit, API, and replay tests (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    env:
-      VCPKG_FORCE_SYSTEM_BINARIES: 1
+  fast-checks:
+    name: Fast citation, API, DOM, and packaging checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -40,8 +34,196 @@ jobs:
           persist-credentials: false
       - name: Validate CITATION.cff and Zenodo DOI metadata
         run: |
-          python3 script/verify-release-citation.py
-          python3 test/script/test_release_citation.py -v
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check python3 script/verify-release-citation.py
+          run_check python3 test/script/test_release_citation.py -v
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - id: node-pin
+        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up API Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node-pin.outputs.version }}
+          package-manager-cache: false
+      - name: Install prebuild API dependencies
+        run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Install packaging and contract test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            apt-utils build-essential cmake createrepo-c gnupg libarmadillo-dev libasio-dev \
+            libfftw3-dev patch python3-yaml rapidjson-dev rpm
+      - name: Test SDRplay privilege drop (no SDK)
+        run: |
+          sudo python3 test/packaging/sdrplay_child_setup_test.py \
+            --helper script/vectorwarp-build-sdrplay.py \
+            --unit contrib/systemd/vectorwarp-sdrplay-build.service.in \
+            --build-user nobody
+      - name: Test GPU and receiver build contracts
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check python3 test/script/test_canonical_processing_architecture.py -v
+          run_check python3 test/packaging/test_gpu_platform_contract.py -v
+          run_check python3 test/packaging/test_release_matrix.py -v
+          run_check python3 test/gpu/test_product_parity_contract.py -v
+          run_check python3 test/gpu/test_pre_soak_receipt_gate.py -v
+          run_check python3 test/script/test_soak_identity.py -v
+          run_check python3 test/packaging/test_ci_workflows.py -v
+          run_check python3 test/packaging/test_release_ci.py -v
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Run offline replay and qualification contract regressions
+        # Data-only fixtures and fake children: no RF or physical GPU qualification.
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
+          run_check python3 -m unittest discover -s test/script -p test_replay_session.py
+          run_check python3 -m unittest discover -s test/script -p test_run_isolated_iq_replay.py
+          run_check python3 -m unittest discover -s test/script -p test_observer_allocation_contract.py
+          run_check python3 test/script/test_release_regression.py -v
+          run_check python3 test/script/test_operational_acceptance.py -v
+          run_check python3 test/script/test_functional_acceptance.py -v
+          run_check python3 test/script/test_export_cycles.py -v
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Run offline Pi packaging and diagnostics checks
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check python3 test/packaging/test_pi_image_manifest.py -v
+          run_check python3 bench/test_pi_spike_diagnostics.py -v
+          run_check python3 bench/test_live_rspduo_check.py -v
+          run_check python3 bench/test_compare_outputs.py -v
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Run repository generator unit and ephemeral integration tests
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check python3 test/packaging/test_repository.py -v
+          run_check env VECTORWARP_REPOSITORY_INTEGRATION=1 python3 test/packaging/test_repository.py -v
+          run_check python3 test/packaging/test_install_release.py -v
+          run_check python3 test/packaging/test_receiver_updates.py -v
+          run_check sudo python3 test/packaging/test_receiver_workflow.py -v
+          run_check python3 test/packaging/test_rpm_local_kit.py -v
+          run_check sudo python3 test/packaging/test_sdrplay_local_build.py -v
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Run API and UI unit tests
+        env:
+          NODE_PATH: ${{ github.workspace }}/api/node_modules
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check node --test api/heimdall-timing.test.js
+          run_check python3 test/packaging/test_bundled_kraken.py -v
+          run_check env VECTORWARP_LAUNCHER_TEST_API="$PWD/api" VECTORWARP_LAUNCHER_TEST_NODE="$(command -v node)" python3 test/packaging/test_launcher.py -v
+          run_check npm test --prefix api
+          run_check npm run test:receiver-management --prefix api
+          run_check npm run test:dom --prefix api
+          run_check npm test --prefix services/report-relay
+          run_check node test/ui/deployment.test.js
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Exercise real unprivileged broker requests with NoNewPrivileges
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check sudo env "PATH=$PATH" "VECTORWARP_TEST_NODE=$(command -v node)" \
+            "NODE_PATH=$GITHUB_WORKSPACE/api/node_modules" \
+            python3 test/packaging/test_receiver_helper.py -v
+          run_check sudo python3 test/packaging/test_sudoers_migration.py -v
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Run staged native-package acceptance checks
+        run: |
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check node test/ui/packaging.test.js
+          run_check python3 test/packaging/test_sdrplay_distribution.py -v
+          run_check python3 test/packaging/test_install_docs.py -v
+          run_check python3 test/packaging/test_gpu_setup.py -v
+          run_check python3 test/packaging/test_receiver_build.py -v
+          run_check sudo python3 test/packaging/test_package_upgrade.py -v
+          run_check node test/packaging/upgrade_state.test.js
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Generate immutable upstream review artifact
+        run: |
+          mkdir release-review
+          python3 script/upstream-diff.py --baseline docs/UPSTREAM_BASELINE.json \
+            --output release-review/upstream-diff.txt
+          cp docs/UPSTREAM_BASELINE.json release-review/
+      - name: Upload review-only upstream comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: upstream-diff-ubuntu-24.04-${{ github.sha }}
+          path: release-review/
+          if-no-files-found: error
+          retention-days: 14
+
+  browser-layout:
+    name: Browser routes and kiosk-responsive states
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: node-pin
+        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up API Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node-pin.outputs.version }}
+          package-manager-cache: false
+      - name: Install prebuild API dependencies
+        run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Check all browser routes and kiosk-responsive states
+        timeout-minutes: 15
+        env:
+          NODE_PATH: ${{ github.workspace }}/api/node_modules
+          VECTORWARP_LAYOUT_REPORT: build/ci/browser-acceptance/browser-layout.json
+          VECTORWARP_LAYOUT_SCREENSHOTS: build/ci/browser-acceptance/screenshots
+          VECTORWARP_LAYOUT_INTERACTIONS: '1'
+        run: |
+          npm ci --prefix test/browser --ignore-scripts --no-audit --no-fund
+          test/browser/node_modules/.bin/playwright install --with-deps chromium
+          export VECTORWARP_CHROME_EXECUTABLE="$(node -p "require('./test/browser/node_modules/playwright').chromium.executablePath()")"
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check env VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node test/browser/fusion-responsive.cjs
+          run_check node test/browser/statistics.cjs
+          run_check node test/browser/all-routes-layout.cjs
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Preserve browser evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-layout-ubuntu-24.04-${{ github.sha }}
+          path: build/ci/browser-acceptance/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-native:
+    name: Build unified native targets (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      VCPKG_FORCE_SYSTEM_BINARIES: 1
+      VCPKG_DEFAULT_BINARY_CACHE: /tmp/vw-vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,/tmp/vw-vcpkg-cache,readwrite
+      CCACHE_DIR: /tmp/vw-ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: '1'
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: '1'
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up API Node
@@ -55,18 +237,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            build-essential cmake curl git ninja-build patch pkg-config python3-yaml tar unzip xz-utils zip \
-            apt-utils createrepo-c gnupg glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
+            build-essential ccache cmake curl git ninja-build patch pkg-config python3-yaml tar unzip xz-utils zip zstd \
+            glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
             libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
-            libasio-dev rapidjson-dev rpm
-      - name: Test SDRplay privilege drop (no SDK)
-        run: |
-          sudo python3 test/packaging/sdrplay_child_setup_test.py \
-            --helper script/vectorwarp-build-sdrplay.py \
-            --unit contrib/systemd/vectorwarp-sdrplay-build.service.in \
-            --build-user nobody
+            libasio-dev rapidjson-dev
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-vcpkg-cache
+          key: vcpkg-${{ matrix.runner }}-${{ hashFiles('lib/vcpkg.json', 'script/artifact-plan.py') }}
+          restore-keys: |
+            vcpkg-${{ matrix.runner }}-
+      - name: Restore ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache
+          key: ccache-linux-${{ matrix.runner }}-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-${{ matrix.runner }}-
       - name: Bootstrap pinned dependencies
         run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
           python3 script/artifact-plan.py checkout vcpkg build/ci-deps/vcpkg
           build/ci-deps/vcpkg/bootstrap-vcpkg.sh -disableMetrics
           mkdir -p build/ci-manifest
@@ -74,7 +265,8 @@ jobs:
           python3 script/artifact-plan.py checkout VkFFT build/ci-deps/VkFFT
       - name: Configure unified native tests
         run: |
-          cmake -S . -B build/ci \
+          cmake -G Ninja -S . -B build/ci \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DBLAH2_KRAKEN_ONLY=OFF -DBLAH2_ENABLE_USRP=ON \
             -DBLAH2_ENABLE_HACKRF=ON -DBLAH2_ENABLE_RSPDUO=OFF \
@@ -109,34 +301,122 @@ jobs:
           CHECKS
           python3 script/prebuild_acceptance.py "${args[@]}"
       - name: Build all native targets
-        run: cmake --build build/ci --parallel 2
+        run: |
+          cmake --build build/ci --parallel 4
+          ccache -s || true
+      - name: Package built binaries and CTest metadata
+        run: |
+          tar --use-compress-program=zstd -cf build/native-test-bundle.tar.zst \
+            --exclude='build/ci/CMakeFiles' \
+            --exclude='*.o' \
+            --exclude='build/ci/lib*.a' \
+            build/ci build/ci-deps/VkFFT \
+            build/ci-deps/vcpkg/.vcpkg-root \
+            build/ci-deps/vcpkg/scripts/buildsystems \
+            build/ci-deps/vcpkg/triplets
+      - name: Upload built native artifact for downstream test jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-build-${{ matrix.runner }}-${{ github.sha }}
+          path: build/native-test-bundle.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+      - name: Preserve prebuild acceptance receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: prebuild-acceptance-${{ matrix.runner }}-${{ github.sha }}
+          path: build/ci/prebuild-acceptance.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  native-ctest:
+    name: Native and software-Vulkan CTests (${{ matrix.runner }})
+    needs: build-native
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: node-pin
+        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up API Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node-pin.outputs.version }}
+          package-manager-cache: false
+      - name: Install prebuild API dependencies
+        run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Install native CTest runtime and standalone-CMake dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3-yaml zstd \
+            glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
+            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
+            libasio-dev rapidjson-dev
+      - name: Download built native artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-build-${{ matrix.runner }}-${{ github.sha }}
+          path: build
+      - name: Extract built native artifact
+        run: tar --use-compress-program=zstd -xf build/native-test-bundle.tar.zst
       - name: Run native, software Vulkan, and replay tests
         # Software parity refuses physical GPUs; protected hardware receipts remain required.
-        run: ctest --test-dir build/ci --output-on-failure --no-tests=error
-      - name: Test GPU and receiver build contracts
-        if: matrix.runner == 'ubuntu-24.04'
         run: |
-          python3 test/script/test_canonical_processing_architecture.py -v
-          python3 test/packaging/test_gpu_platform_contract.py -v
-          python3 test/packaging/test_release_matrix.py -v
-          python3 test/gpu/test_product_parity_contract.py -v
-          VECTORWARP_TEST_RECORDING_INSPECTOR="$PWD/build/ci/bin/inspectRecordingProvenance" python3 test/gpu/test_unified_corpus_contract.py -v
-          python3 test/gpu/test_pre_soak_receipt_gate.py -v
-          python3 test/script/test_soak_identity.py -v
-          python3 test/packaging/test_ci_workflows.py -v
-          python3 test/packaging/test_release_ci.py -v
-      - name: Run offline replay and qualification contract regressions
-        if: matrix.runner == 'ubuntu-24.04'
-        # Data-only fixtures and fake children: no RF or physical GPU qualification.
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance --parallel 4
+          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -L performance
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Preserve native CTest evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unified-ctest-${{ matrix.runner }}-${{ github.sha }}
+          path: |
+            build/ci/Testing/Temporary/
+            build/ci/prebuild-acceptance.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  native-replay:
+    name: Offline processor replay and corpus checks (${{ matrix.runner }})
+    needs: build-native
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install replay runtime dependencies
         run: |
-          python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
-          python3 -m unittest discover -s test/script -p test_replay_session.py
-          python3 -m unittest discover -s test/script -p test_run_isolated_iq_replay.py
-          python3 -m unittest discover -s test/script -p test_observer_allocation_contract.py
-          python3 test/script/test_release_regression.py -v
-          python3 test/script/test_operational_acceptance.py -v
-          python3 test/script/test_functional_acceptance.py -v
-          python3 test/script/test_export_cycles.py -v
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            zstd libarmadillo-dev libfftw3-dev libhackrf-dev libuhd-dev libusb-1.0-0-dev \
+            libvulkan1 mesa-vulkan-drivers glslang-dev python3-yaml
+      - name: Download built native artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-build-${{ matrix.runner }}-${{ github.sha }}
+          path: build
+      - name: Extract built native artifact
+        run: tar --use-compress-program=zstd -xf build/native-test-bundle.tar.zst
+      - name: Run unified corpus contract check
+        if: matrix.runner == 'ubuntu-24.04'
+        run: VECTORWARP_TEST_RECORDING_INSPECTOR="$PWD/build/ci/bin/inspectRecordingProvenance" python3 test/gpu/test_unified_corpus_contract.py -v
       - name: Run offline processor replay
         run: |
           python3 test/recording/processor_replay_test.py --binary build/ci/bin/blah2 | tee build/ci/processor-replay.json
@@ -148,98 +428,40 @@ jobs:
         with:
           name: unified-ci-${{ matrix.runner }}-${{ github.sha }}
           path: |
-            build/ci/Testing/Temporary/
             build/ci/prebuild-acceptance.json
             build/ci/processor-replay.json
             build/ci/processing-capabilities.json
             build/ci/receiver-capabilities.json
           if-no-files-found: warn
           retention-days: 14
-      - name: Run offline Pi packaging and diagnostics checks
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          python3 test/packaging/test_pi_image_manifest.py -v
-          python3 bench/test_pi_spike_diagnostics.py -v
-          python3 bench/test_live_rspduo_check.py -v
-          python3 bench/test_compare_outputs.py -v
-      - name: Run repository generator unit and ephemeral integration tests
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          python3 test/packaging/test_repository.py -v
-          VECTORWARP_REPOSITORY_INTEGRATION=1 python3 test/packaging/test_repository.py -v
-          python3 test/packaging/test_install_release.py -v
-          python3 test/packaging/test_receiver_updates.py -v
-          sudo python3 test/packaging/test_receiver_workflow.py -v
-          python3 test/packaging/test_rpm_local_kit.py -v
-          sudo python3 test/packaging/test_sdrplay_local_build.py -v
-      - name: Run API and UI unit tests
-        if: matrix.runner == 'ubuntu-24.04'
+
+  test:
+    # Protected branch required check name; aggregates all parallel build/test jobs.
+    name: CPU unit, API, and replay tests (${{ matrix.runner }})
+    needs: [build-native, native-ctest, native-replay, fast-checks, browser-layout]
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all parallel native, API, packaging, and browser checks
         env:
-          NODE_PATH: ${{ github.workspace }}/api/node_modules
+          RUNNER: ${{ matrix.runner }}
+          BUILD_RESULT: ${{ needs.build-native.result }}
+          CTEST_RESULT: ${{ needs.native-ctest.result }}
+          REPLAY_RESULT: ${{ needs.native-replay.result }}
+          FAST_RESULT: ${{ needs.fast-checks.result }}
+          BROWSER_RESULT: ${{ needs.browser-layout.result }}
         run: |
-          node --test api/heimdall-timing.test.js
-          python3 test/packaging/test_bundled_kraken.py -v
-          VECTORWARP_LAUNCHER_TEST_API="$PWD/api" VECTORWARP_LAUNCHER_TEST_NODE="$(command -v node)" python3 test/packaging/test_launcher.py -v
-          npm test --prefix api
-          npm run test:receiver-management --prefix api
-          npm run test:dom --prefix api
-          npm test --prefix services/report-relay
-          node test/ui/deployment.test.js
-      - name: Exercise real unprivileged broker requests with NoNewPrivileges
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          sudo env "PATH=$PATH" "VECTORWARP_TEST_NODE=$(command -v node)" \
-            "NODE_PATH=$GITHUB_WORKSPACE/api/node_modules" \
-            python3 test/packaging/test_receiver_helper.py -v
-          sudo python3 test/packaging/test_sudoers_migration.py -v
-      - name: Run staged native-package acceptance checks
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          node test/ui/packaging.test.js
-          python3 test/packaging/test_sdrplay_distribution.py -v
-          python3 test/packaging/test_install_docs.py -v
-          python3 test/packaging/test_gpu_setup.py -v
-          python3 test/packaging/test_receiver_build.py -v
-          sudo python3 test/packaging/test_package_upgrade.py -v
-          node test/packaging/upgrade_state.test.js
-      - name: Check all browser routes and kiosk-responsive states
-        if: matrix.runner == 'ubuntu-24.04'
-        timeout-minutes: 15
-        env:
-          NODE_PATH: ${{ github.workspace }}/api/node_modules
-          VECTORWARP_LAYOUT_REPORT: build/ci/browser-acceptance/browser-layout.json
-          VECTORWARP_LAYOUT_SCREENSHOTS: build/ci/browser-acceptance/screenshots
-          VECTORWARP_LAYOUT_INTERACTIONS: '1'
-        run: |
-          npm ci --prefix test/browser --ignore-scripts --no-audit --no-fund
-          test/browser/node_modules/.bin/playwright install --with-deps chromium
-          export VECTORWARP_CHROME_EXECUTABLE="$(node -p "require('./test/browser/node_modules/playwright').chromium.executablePath()")"
-          VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node test/browser/fusion-responsive.cjs
-          node test/browser/statistics.cjs
-          node test/browser/all-routes-layout.cjs
-      - name: Preserve browser evidence
-        if: always() && matrix.runner == 'ubuntu-24.04'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: browser-layout-${{ matrix.runner }}-${{ github.sha }}
-          path: build/ci/browser-acceptance/
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Generate immutable upstream review artifact
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          mkdir release-review
-          python3 script/upstream-diff.py --baseline docs/UPSTREAM_BASELINE.json \
-            --output release-review/upstream-diff.txt
-          cp docs/UPSTREAM_BASELINE.json release-review/
-      - name: Upload review-only upstream comparison
-        if: matrix.runner == 'ubuntu-24.04'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: upstream-diff-${{ matrix.runner }}-${{ github.sha }}
-          path: release-review/
-          if-no-files-found: error
-          retention-days: 14
+          printf 'build-native=%s native-ctest=%s native-replay=%s fast-checks=%s browser-layout=%s\n' \
+            "$BUILD_RESULT" "$CTEST_RESULT" "$REPLAY_RESULT" "$FAST_RESULT" "$BROWSER_RESULT"
+          [[ "$BUILD_RESULT" == success && "$CTEST_RESULT" == success && "$REPLAY_RESULT" == success ]] || exit 1
+          if [[ "$RUNNER" == ubuntu-24.04 ]]; then
+            [[ "$FAST_RESULT" == success && "$BROWSER_RESULT" == success ]] || exit 1
+          fi
 
   qualified-linux-gpu:
     # Dispatch protected physical qualification after hosted checks finish.
@@ -259,26 +481,39 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      CCACHE_DIR: /tmp/vw-ccache-kraken
+      CCACHE_MAXSIZE: 512M
+      CCACHE_COMPRESS: '1'
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: '1'
     steps:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Restore Kraken ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache-kraken
+          key: ccache-kraken-${{ matrix.runner }}-${{ github.sha }}
+          restore-keys: |
+            ccache-kraken-${{ matrix.runner }}-
       - name: Install native build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            build-essential cmake make patch pkg-config python3 binutils \
+            build-essential ccache cmake make ninja-build patch pkg-config python3 binutils \
             libfftw3-dev libeigen3-dev libusb-1.0-0-dev zlib1g-dev libssl-dev
       - name: Test fail-closed simulation audit
         run: python3 test/kraken/test_linux_simulator.py -v
       - name: Build pinned driver simulation
-        run: python3 test/kraken/build_linux_simulator.py --output-dir build/kraken-linux-prepared --jobs 2
+        run: PATH="/usr/lib/ccache:$PATH" python3 test/kraken/build_linux_simulator.py --output-dir build/kraken-linux-prepared --jobs 4
       - name: Build companion without hardware
         run: |
-          sudo apt-get install --yes --no-install-recommends ninja-build
-          python3 script/build-kraken.py --output-dir build/kraken-bundled --jobs 2 --test
+          PATH="/usr/lib/ccache:$PATH" python3 script/build-kraken.py --output-dir build/kraken-bundled --jobs 4 --test
           python3 test/packaging/test_bundled_kraken.py -v
+          ccache -s || true
       - name: Test simulated loopback and calibration
         run: |
           python3 test/macos/kraken/native_simulation_test.py \
@@ -298,16 +533,13 @@ jobs:
               if source.is_file(): shutil.copy2(source, target / name)
           evidence = pathlib.Path('build/kraken-linux-evidence')
           if evidence.exists():
-              for source in evidence.rglob('*'):
-                  if source.is_file() and source.suffix in ('.json', '.log', '.jsonl'):
-                      destination = target / 'tests' / source.relative_to(evidence)
+              for item in evidence.rglob('*'):
+                  if item.is_file():
+                      destination = target / 'evidence' / item.relative_to(evidence)
                       destination.parent.mkdir(parents=True, exist_ok=True)
-                      if source.stat().st_size <= 262144:
-                          shutil.copy2(source, destination)
-                      else:
-                          destination.write_bytes(source.read_bytes()[-262144:])
+                      shutil.copy2(item, destination)
           PY
-      - name: Upload evidence (no sources or binaries)
+      - name: Upload Kraken software simulation evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

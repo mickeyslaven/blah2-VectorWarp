@@ -133,18 +133,22 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(release["jobs"]["verify"]["timeout-minutes"], "10")
         self.assertIn("github.event_name != 'pull_request'", release["jobs"]["package"]["if"])
         self.assertEqual(workflow("macos-standalone.yml")["jobs"]["runtime"]["if"],
-                         "github.event_name != 'pull_request'")
+                         "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')")
         self.assertIn("github.event_name != 'pull_request'", workflow("homebrew.yml")["jobs"]["formula"]["if"])
-        linux = workflow("ci.yml")["jobs"]["test"]
+        ci_jobs = workflow("ci.yml")["jobs"]
+        fast_steps = {step["name"] for step in ci_jobs["fast-checks"]["steps"] if "name" in step}
         once = {"Test GPU and receiver build contracts",
                 "Run offline replay and qualification contract regressions",
                 "Run offline Pi packaging and diagnostics checks",
                 "Run repository generator unit and ephemeral integration tests",
                 "Run API and UI unit tests", "Exercise real unprivileged broker requests with NoNewPrivileges",
                 "Run staged native-package acceptance checks", "Generate immutable upstream review artifact",
-                "Upload review-only upstream comparison", "Check all browser routes and kiosk-responsive states"}
-        self.assertEqual({step["name"] for step in linux["steps"] if step.get("if") ==
-                          "matrix.runner == 'ubuntu-24.04'"}, once)
+                "Upload review-only upstream comparison"}
+        self.assertTrue(once.issubset(fast_steps), once - fast_steps)
+        self.assertEqual(ci_jobs["fast-checks"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(ci_jobs["browser-layout"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(set(ci_jobs["test"]["needs"]),
+                         {"build-native", "native-ctest", "native-replay", "fast-checks", "browser-layout"})
         package = workflow("release-packages.yml")["jobs"]["package"]
         self.assertNotIn("environment", package)
         self.assertEqual(package["strategy"]["matrix"], "${{ fromJSON(needs.validate.outputs.matrix) }}")
@@ -185,7 +189,7 @@ class WorkflowContracts(unittest.TestCase):
             self.assertIn(value, helper)
 
     def test_cpu_package_gate_precedes_all_target_build_with_strict_warnings(self):
-        job = workflow("ci.yml")["jobs"]["test"]
+        job = workflow("ci.yml")["jobs"]["build-native"]
         source = "\n".join(step.get("run", "") for step in job["steps"])
         gate = source.index("script/prebuild_acceptance.py")
         self.assertLess(source.index("npm ci --prefix api"), gate)
@@ -252,7 +256,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(sum("npm ci --prefix api" in step.get("run", "") for step in steps), 1)
 
     def test_full_browser_route_matrix_is_required_on_linux_and_both_macs(self):
-        for name, job_name in (("ci.yml", "test"), ("macos.yml", "local-runtime")):
+        for name, job_name in (("ci.yml", "browser-layout"), ("macos.yml", "local-runtime")):
             job = workflow(name)["jobs"][job_name]
             step = next(s for s in job["steps"] if "node " in s.get("run", "") and
                         "all-routes-layout.cjs" in s["run"])
@@ -278,8 +282,9 @@ class WorkflowContracts(unittest.TestCase):
             self.assertLess(step["run"].index("statistics.cjs"),
                             step["run"].index("all-routes-layout.cjs"))
             if name == "ci.yml":
-                self.assertEqual(step["if"], "matrix.runner == 'ubuntu-24.04'")
-                self.assertIn("patch", " ".join(s.get("run", "") for s in job["steps"]
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
+                build_job = workflow("ci.yml")["jobs"]["build-native"]
+                self.assertIn("patch", " ".join(s.get("run", "") for s in build_job["steps"]
                                                 if "apt-get install" in s.get("run", "")))
             else:
                 self.assertEqual(step["if"], "matrix.runner == 'macos-15'")
@@ -309,13 +314,13 @@ class WorkflowContracts(unittest.TestCase):
                     self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
 
     def test_offline_qualification_contracts_run_on_both_hosted_platforms(self):
-        for name, job_name in (("ci.yml", "test"), ("macos.yml", "local-runtime")):
+        for name, job_name in (("ci.yml", "fast-checks"), ("macos.yml", "local-runtime")):
             job = workflow(name)["jobs"][job_name]
             with self.subTest(workflow=name):
                 step = next(step for step in job["steps"] if step.get("name") ==
                             "Run offline replay and qualification contract regressions")
                 if name == "ci.yml":
-                    self.assertEqual(step["if"], "matrix.runner == 'ubuntu-24.04'")
+                    self.assertEqual(job["runs-on"], "ubuntu-24.04")
                 else:
                     self.assertNotIn("if", step)
                 self.assertNotIn("continue-on-error", step)
@@ -330,7 +335,9 @@ class WorkflowContracts(unittest.TestCase):
                     "python3 test/script/test_operational_acceptance.py -v",
                     "python3 test/script/test_functional_acceptance.py -v",
                     "python3 test/script/test_export_cycles.py -v"]
-                self.assertEqual(step["run"].splitlines(), expected)
+                commands = [line.strip().removeprefix("run_check ") for line in step["run"].splitlines()
+                            if line.strip().startswith(("python3 ", "run_check python3 "))]
+                self.assertEqual(commands, expected)
                 source = "\n".join(step.get("run", "") for step in job["steps"])
                 self.assertNotIn("test/gpu/recorded_iq_qualification.py", source)
 
@@ -437,7 +444,7 @@ class WorkflowContracts(unittest.TestCase):
         qualification = workflow("gpu-qualification.yml")
         self.assertEqual(set(qualification["on"]), {"workflow_dispatch"})
         self.assertIn("environment", qualification["jobs"]["qualify"])
-        self.assertEqual(qualification["jobs"]["qualify"]["strategy"]["max-parallel"], "1")
+        self.assertEqual(qualification["jobs"]["qualify"]["strategy"]["max-parallel"], "2")
 
     def test_physical_qualification_does_not_depend_on_unapproved_research_bounds(self):
         jobs = workflow("gpu-qualification.yml")["jobs"]
@@ -481,12 +488,14 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("verify_qualification_receipts.py --receipts build/gpu-receipts", release)
 
     def test_linux_resident_temporal_parity_is_explicit_cpu_only_vulkan(self):
-        job = workflow("ci.yml")["jobs"]["test"]
-        source = "\n".join(step.get("run", "") for step in job["steps"])
-        self.assertIn("mesa-vulkan-drivers", source)
-        self.assertIn("-DCMAKE_BUILD_TYPE=Release", source)
-        self.assertIn("-DBLAH2_TEST_SOFTWARE_VULKAN=ON", source)
-        self.assertIn("ctest --test-dir build/ci --output-on-failure --no-tests=error", source)
+        jobs = workflow("ci.yml")["jobs"]
+        build_source = "\n".join(step.get("run", "") for step in jobs["build-native"]["steps"])
+        ctest_source = "\n".join(step.get("run", "") for step in jobs["native-ctest"]["steps"])
+        self.assertIn("mesa-vulkan-drivers", build_source)
+        self.assertIn("mesa-vulkan-drivers", ctest_source)
+        self.assertIn("-DCMAKE_BUILD_TYPE=Release", build_source)
+        self.assertIn("-DBLAH2_TEST_SOFTWARE_VULKAN=ON", build_source)
+        self.assertIn("ctest --test-dir build/ci --output-on-failure --no-tests=error", ctest_source)
         cmake = (ROOT / "cmake/GpuProcessTests.cmake").read_text()
         self.assertRegex(cmake, r'option\(BLAH2_TEST_SOFTWARE_VULKAN [^\n]+ OFF\)')
         self.assertIn("COMMAND testGpuTbdFractional --software", cmake)
