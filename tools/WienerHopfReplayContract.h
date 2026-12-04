@@ -30,6 +30,10 @@ inline resident_replay::Hash frameIdentity(const coherent_replay::Sidecar& s) {
   for (double gain : s.actualGainDb) {
     uint64_t bits; std::memcpy(&bits, &gain, sizeof(bits)); integer(bits);
   }
+  if (s.retainedLineage) {
+    const auto retained = coherent_replay::retainedLineageHash(*s.retainedLineage);
+    hash.update(retained.data(), retained.size());
+  }
   return hash.finishBytes();
 }
 inline void requireFrozen(const coherent_replay::Sidecar& actual,
@@ -98,7 +102,8 @@ public:
         next.identity.deviceHash == p.identity.deviceHash && next.sourceHash == p.sourceHash &&
         next.rfHash == p.rfHash && next.tuningHz == p.tuningHz &&
         next.gainCalibrationEpoch == p.gainCalibrationEpoch &&
-        next.sampleRateHz == p.sampleRateHz && next.actualGainDb == p.actualGainDb,
+        next.sampleRateHz == p.sampleRateHz && next.actualGainDb == p.actualGainDb &&
+        coherent_replay::sameRetainedLineage(next.retainedLineage, p.retainedLineage),
         "Missing evidence: cancellation cohort provenance changed");
       require(next.identity.logicalFrame == p.identity.logicalFrame + 1 &&
         next.identity.generation == p.identity.generation + 1 &&

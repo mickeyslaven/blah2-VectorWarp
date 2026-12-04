@@ -49,25 +49,48 @@ function installRecordingLibraryRoutes(app, {
         sampleRate: provenance.sampleRateHz, frequency: provenance.frequencyHz,
         receiver: provenance.receiver};
     } catch (_) { /* Header validation remains the final replay authority. */ }
+    if (!metadata.channels) try {
+      const rawAcq = JSON.parse(await fs.promises.readFile(`${filename}.acquisition.json`, 'utf8'));
+      const acq = rawAcq?.acquisition || rawAcq || {};
+      if (acq.channels) metadata = {...metadata, channels: acq.channels,
+        sampleRate: metadata.sampleRate ?? acq.sampleRateHz,
+        frequency: metadata.frequency ?? acq.frequencyHz,
+        receiver: metadata.receiver ?? acq.receiver};
+    } catch (_) { /* Optional acquisition manifest. */ }
+    if (!metadata.channels || !metadata.sampleRate) {
+      const header = await require('./recording-library').readBinaryHeader(filename);
+      if (header) metadata = {...metadata,
+        channels: metadata.channels ?? header.channels,
+        sampleRate: metadata.sampleRate ?? header.sampleRate,
+        frequency: metadata.frequency ?? header.frequency,
+        receiver: metadata.receiver ?? header.receiver};
+    }
     const channels = timeline?.channels ?? metadata.channels ?? null;
     const legacy = timeline?.replay_profile || null;
-    const profile = packaged || legacy;
+    const rawProfile = packaged || legacy;
+    const profile = rawProfile ? require('./config-store').stripLegacyNoOps(JSON.parse(JSON.stringify(rawProfile))) : null;
     const source = profile?.capture || {};
     const referenceMode = profile?.process?.reference_synthesis?.mode ||
       (channels > 2 ? 'array_eigenbeam' : 'dedicated');
-    const all = Number.isInteger(channels) ? Array.from({length: channels}, (_, index) => index) : [];
+    const referenceChannel = Number.isInteger(source.reference_channel) ? source.reference_channel : 0;
+    const all = Number.isInteger(channels) && channels >= 2 ? Array.from({length: channels}, (_, index) => index) : [];
+    const surveillanceChannels = Array.isArray(source.surveillance_channels) && source.surveillance_channels.length ?
+      source.surveillance_channels :
+      (all.length ? (referenceMode === 'array_eigenbeam' ? all : all.filter(index => index !== referenceChannel)) : null);
+    const referenceChannels = Array.isArray(profile?.process?.reference_synthesis?.channels) &&
+      profile.process.reference_synthesis.channels.length ?
+      profile.process.reference_synthesis.channels :
+      (all.length ? (referenceMode === 'array_eigenbeam' ? all : [referenceChannel]) : null);
     res.json({file: filename, profile: profile || null,
       configuration_complete: packaged?.configuration_complete === true,
-      limitations: packaged ? [] : ['This legacy recording does not contain a complete scientific configuration.'],
+      limitations: packaged ? [] : ['This legacy recording does not contain a complete configuration snapshot.'],
       sample_rate_hz: timeline?.sample_rate_hz ?? metadata.sampleRate ?? null,
       frequency_hz: timeline?.frequency_hz ?? metadata.frequency ?? null,
       channel_count: channels,
-      reference_channel: source.reference_channel ?? 0,
-      surveillance_channels: source.surveillance_channels ||
-        (referenceMode === 'array_eigenbeam' ? all : all.filter(index => index !== 0)),
-      reference_mode: referenceMode,
-      reference_channels: profile?.process?.reference_synthesis?.channels ||
-        (referenceMode === 'array_eigenbeam' ? all : [])});
+      reference_channel: all.length ? referenceChannel : null,
+      surveillance_channels: surveillanceChannels,
+      reference_mode: all.length ? referenceMode : null,
+      reference_channels: referenceChannels});
   });
   app.post('/api/recordings/directories', async (req, res, next) => {
     if (!configWriteOriginAllowed(req) || req.get('X-VectorWarp-Intent') !== 'recording-directory-v1')

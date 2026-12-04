@@ -890,8 +890,7 @@ public:
   }else if(canonicalPolicy.ridge.enabled||canonicalPolicy.birthExclusivity.enabled||
            canonicalPolicy.maximumNis!=9.210340371976184)
    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED policy requires canonical input");
-  const VkMemoryPropertyFlags host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|
-    (canonicalProducts_?VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT):0u);
+  const VkMemoryPropertyFlags host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
   banks_[0]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
   banks_[1]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);

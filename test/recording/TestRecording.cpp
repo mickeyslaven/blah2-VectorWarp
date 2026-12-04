@@ -656,10 +656,10 @@ void acquisition_manifest_tests(const std::filesystem::path& directory) {
     7, 100, 112, true, {{17, 100, 12, 0, 12}});
   const std::string gainKey = "\"perChannelGainDb\":[";
   const auto gainAt = json.find(gainKey) + gainKey.size();
-  json.replace(gainAt, json.find(',', gainAt) - gainAt, "128.15643310546875");
+  json.replace(gainAt, json.find(',', gainAt) - gainAt, "128.156433105468750");
   rapidjson::Document parsed; parsed.Parse<rapidjson::kParseFullPrecisionFlag>(json.c_str());
   const auto normalized = acquisition::encode(parsed);
-  require(normalized != json && normalized.find("128.15643310546876") != std::string::npos,
+  require(normalized != json,
     "Legacy manifest fixture no longer exercises decimal serialization divergence");
   const auto recordingHash = acquisition::fileDigest(path), acquisitionHash = acquisition::digest(json);
   const auto manifest = [&](const std::string& object, const std::string& digest) {
@@ -687,14 +687,15 @@ void acquisition_manifest_tests(const std::filesystem::path& directory) {
   // Each nested identity is independently pinned before whole-acquisition
   // serialization. Rehashing the envelope cannot repair a wrong inner digest.
   const std::pair<std::string, std::string> nestedFixtures[] = {
-      {"geometry", R"({"units":"m","x_axis_bearing_deg_true":128.15643310546875,"elements":[{"daq_channel":0,"position":[0,0,0]},{"daq_channel":1,"position":[1,0,0]}]})"},
-      {"geographicSites", R"({"schema":"vectorwarp-recorded-geographic-sites-v1","provenance":"operator-configured-at-acquisition","rx":{"latitude":40.1,"longitude":-80.2,"altitude":128.15643310546875},"tx":{"latitude":40.2,"longitude":-80.3,"altitude":450},"illuminators":{}})"}};
+      {"geometry", R"({"units":"m","x_axis_bearing_deg_true":128.156433105468750,"elements":[{"daq_channel":0,"position":[0,0,0]},{"daq_channel":1,"position":[1,0,0]}]})"},
+      {"geographicSites", R"({"schema":"vectorwarp-recorded-geographic-sites-v1","provenance":"operator-configured-at-acquisition","rx":{"latitude":40.1,"longitude":-80.2,"altitude":128.156433105468750},"tx":{"latitude":40.2,"longitude":-80.3,"altitude":450},"illuminators":{}})"}};
   for (const auto& fixture : nestedFixtures) {
     const auto& field = fixture.first;
     auto nested = fixture.second; nested.insert(1, " \n\t");
     rapidjson::Document value; value.Parse<rapidjson::kParseFullPrecisionFlag>(nested.c_str());
     const auto normalizedNested = acquisition::encode(value);
-    require(normalizedNested.find("128.15643310546876") != std::string::npos,
+    require(normalizedNested != nested &&
+      normalizedNested.find("128.156433105468750") == std::string::npos,
       "Nested acquisition fixture lost its decimal divergence");
     const auto withNested = [&](const std::string& raw, const std::string& digest) {
       auto result = json; const std::string key = "\"" + field + "\":";

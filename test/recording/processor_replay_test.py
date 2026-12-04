@@ -237,19 +237,27 @@ def assert_finite_numbers(value, name="map.data"):
         raise AssertionError(f"{name} is not a finite numeric map value")
 
 
-def canonical_product(value, *, drop_track_ids=False):
+def canonical_product(value, *, drop_track_ids=False, parent_key=None):
     """Remove provenance/runtime timing; retain every radar math/lineage value."""
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            if key == "processing_ms":
+            if key == "processing_ms" or (
+                parent_key == "input_processing" and key.endswith("_ms")
+            ):
+                if isinstance(item, dict):
+                    for timing in item.values():
+                        if not isinstance(timing, (int, float)) or isinstance(timing, bool) or \
+                                not math.isfinite(timing) or timing < 0:
+                            raise AssertionError(f"invalid timing telemetry in {key}")
+                    continue
                 if not isinstance(item, (int, float)) or isinstance(item, bool) or \
                         not math.isfinite(item) or item < 0:
                     raise AssertionError("invalid temporal processing timing")
                 continue
             if key in ("timestamp", "eventTime") or (drop_track_ids and key == "id"):
                 continue
-            result[key] = canonical_product(item, drop_track_ids=drop_track_ids)
+            result[key] = canonical_product(item, drop_track_ids=drop_track_ids, parent_key=key)
         return result
     if isinstance(value, list):
         return [canonical_product(item, drop_track_ids=drop_track_ids) for item in value]

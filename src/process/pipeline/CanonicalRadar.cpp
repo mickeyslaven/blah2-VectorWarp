@@ -6,7 +6,6 @@
 #include "process/ambiguity/ResidentTemporalPublication.h"
 #include "process/ambiguity/Acceleration.h"
 #include "process/ambiguity/GpuResidentCoordinator.h"
-#include "capture/Sha256.h"
 #include "process/ambiguity/ReplayGpuQualification.h"
 #include "process/ambiguity/GpuDeviceSelection.h"
 #include "process/ambiguity/ResidentLaneBudget.h"
@@ -698,8 +697,7 @@ struct RadarBank::Context
           auto& f=frontend.coherent;const auto& policy=plan.products();
           const auto& phase=policy.coherentIntegration;const auto motion=track_before_detect::decodeMotionBins(policy.integrationMotion);
           const bool phaseCoherent=phase.enabled;
-          frontend.detector=plan.residentDetector();
-          frontend.detector.pfa=policy.pfa;
+          frontend.detector=plan.residentDetector(true);
           frontend.tracker=plan.residentTracker(config.residentProductTemplate->tracker.capacity);
           f.deviceSource=bool(config.sharedCaptureSource);f.enabled=true;
           f.sourceEpoch=config.fixedPublicationSourceEpoch?*config.fixedPublicationSourceEpoch:UINT64_MAX;
@@ -1382,33 +1380,17 @@ struct RadarBank::Context
           map->data[row][column] = output.maps.data[channel * cells +
             uint64_t(column) * shape.doppler + (row + shape.doppler / 2 + 1) % shape.doppler];
     }
-#if defined(__linux__)
-    namespace ct=integration::caf_ring_trial;
-    const char* option=std::getenv("VECTORWARP_CAF_IMPORT_DIGEST");
-    if(retainChannelMaps && config.offlineReplay && config.advanced.coherentIntegration.enabled && coherentFusion && option &&
-       !std::strcmp(option,"1") && shape.channels==ct::channels && shape.doppler==ct::rows &&
-       shape.delays==ct::columns && output.maps.size==ct::frameValues && ambiguity.size()==ct::channels) {
-      if(const auto owner=ct::local::exclusiveOwner()) {
-        const auto clock=CostClock::now();ct::imported::Work inspected;
-        try {
-        ct::imported::Maps maps{};
-        for(size_t i=0;i<maps.size();++i)maps[i]=ambiguity[i]->result();
-        ct::imported::Stamp stamp{liveTemporalIdentity?liveTemporalIdentity->captureEpoch:processingEpoch,
-          residentConsumed,first,first+uint64_t(samples)*decimation,owner->pid,owner->nonce};
-        importedCaf=ct::imported::Capture::take(stamp,output.maps.data,output.maps.size,maps,
-          [&](const void* data,size_t bytes) {
-            const auto result=ct::checkedSourceHash(data,bytes,owner->sourceHash);
-            static thread_local ct::SourceDigestCounts count("import");count.add(bytes,result);
-            return result;
-          },&inspected);
-        } catch(const std::bad_alloc&) {importedCaf.reset();}
-        std::fprintf(stderr,"caf_import_digest_capture seq=%llu captured=%u scanned=%llu snapshot_bytes=%llu hashed=%llu retry=%llu us=%.3f\n",
-          (unsigned long long)residentConsumed,unsigned(bool(importedCaf)),(unsigned long long)inspected.wordBytes,
-          (unsigned long long)inspected.snapshotBytes,(unsigned long long)inspected.hashedBytes,
-          (unsigned long long)inspected.retryBytes,elapsedMs(clock)*1000);
-      }
+    if (retainChannelMaps && config.offlineReplay &&
+        config.advanced.coherentIntegration.enabled && coherentFusion) {
+      std::vector<Map<std::complex<double>>*> channelMaps;
+      channelMaps.reserve(ambiguity.size());
+      for (auto* a : ambiguity) channelMaps.push_back(a->result());
+      importedCaf = integration::caf_ring_trial::maybeCaptureImportedDigest(
+        liveTemporalIdentity ? liveTemporalIdentity->captureEpoch : processingEpoch,
+        residentConsumed, first, first + uint64_t(samples) * decimation,
+        shape.channels, shape.doppler, shape.delays,
+        output.maps.data, output.maps.size, channelMaps);
     }
-#endif
     if (residentProductRoute || residentFrontend->config().detector.enabled) {
       if (output.fused.size != cells)
         throw std::runtime_error("Resident fused product geometry differs");
@@ -1507,7 +1489,7 @@ struct RadarBank::Context
         if (!residentConfiguration->coherent.enabled && (nativeObserver || config.advanced.coherentIntegration.enabled || residentConfiguration->replay.maxBytes)) {
           const auto pilotStart = CostClock::now();
           const auto observed=residentFrontend->observedReference();
-          if(observed.size==samples) directPathPilot=preparePilot(IqSampleView{observed.data,observed.size});
+          if(observed.size==samples) directPathPilot = preparePilot(IqSampleView{observed.data,observed.size});
           inputProcessing.resident.pilotMs = elapsedMs(pilotStart);
           inputProcessing.pilotAnchorMs += inputProcessing.resident.pilotMs;
         }
@@ -1674,12 +1656,12 @@ struct RadarBank::Context
             startup::fillIq(input,samples,frame);
             const uint64_t ts=1000+uint64_t(frame)*samples*1000/definition.outputRateHz;
             const uint64_t firstSample=uint64_t(frame)*stepSamples;
-            resident::Frame endpoint{++residentLogical,++residentConsumed,ts,
+            resident::Frame endpoint{uint64_t(frame)+1,uint64_t(frame)+1,ts,
               {0,coh.sourcePlan,firstSample,firstSample+stepSamples,qualificationLaneIndex}};
             residentFrontend->begin(ownedChannels,endpoint);
             (void)residentFrontend->format(ts,config.bearingPublication,false,{},{},true,false);
             residentFrontend->commit();
-            residentFrontend->published();
+            residentFrontend->settleWarmup();
             std::cerr<<"[Startup] resident canonical warmup frame="<<(frame+1)<<"/"<<warmupFrames
               <<" frame_ms="<<std::llround(elapsedMs(t0))<<" publish=0\n";
           }

@@ -89,7 +89,7 @@ int main(){try{
     catch(const std::invalid_argument&){}continue;
    }
    const auto source=blah2::gpu_resident::fusionShader(coherent,replay,selected);
-   if(!replay&&!selected&&source!=(coherent?blah2::gpu_resident::coherentFusionSource:blah2::gpu_resident::fusionSource))
+   if(!replay&&!selected&&source!=(coherent?blah2::gpu_resident::coherentFusionSourceStr:blah2::gpu_resident::fusionSourceStr))
     throw std::runtime_error("Default-off fusion source changed");
    compile("fusion",source);++count;}
  }

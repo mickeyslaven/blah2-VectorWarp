@@ -269,7 +269,7 @@ class CanonicalProcessingArchitecture(unittest.TestCase):
                               r"\*multiGpuConfig,multiGpuDevice,multiGpuOptions\)")
         # Reset, synchronous processing and split submit/finish share the same
         # optional-stage policy. Numeric and subprocess tests cover behavior.
-        self.assertEqual(main.count("wideband_gpu::attemptOptionalWithFallback("), 5)
+        self.assertEqual(main.count("wideband_gpu::attemptOptionalWithFallback("), 4)
         self.assertIn("radarIntent.accelerationMode = accelerationMode;", main)
         self.assertIn("auto multiConfig = radarIntent;", main)
 
@@ -356,7 +356,7 @@ class CanonicalProcessingArchitecture(unittest.TestCase):
         self.assertIn("queueCurrent(std::move(current), currentPublication(0))", direct)
         self.assertNotIn("processPipelined", direct)
         self.assertNotIn("ProductStages", direct)
-        self.assertRegex(main, r"if \(multiIlluminatorEnabled\)\s*multiChannelizer =")
+        self.assertRegex(main, r"if \(multiIlluminatorEnabled(?:\s*&&\s*!multiSharedSource)?\)\s*multiChannelizer =")
         self.assertIn("processMultiFrames(std::move(channelized), *publication)", main)
 
     def test_one_stage_complete_owner_orders_bounded_overlap(self):

@@ -840,7 +840,7 @@ public:
     config.integrationDelayMotionBins,config.integrationDopplerMotionBins,uint32_t(config.train));
   if(uint64_t(words.size())*4>context.candidate.properties.limits.maxStorageBufferRange)
    throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED metadata storage range");
-  metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|(productsOnly?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0u),VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+  metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT|(productsOnly?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0u));
   std::memcpy(metadata_->mapped,words.data(),words.size()*4);
   metadata_->flush(0,metadata_->bytes);
   const bool deviceHistory=productsOnly||config.deviceHistory;
@@ -875,7 +875,7 @@ public:
   std::vector<Buffer*> bindings{metadata_.get(),&fused_,&scratch_,integration_.get(),currentPower_.get(),bankBinding,mapBinding,weightBinding,angleHistory_.get(),integration32_.get()};
   if(replayStatistics_)bindings.push_back(replayStatistics_.get());
   if(productsOnly)for(const Buffer* buffer:bindings)
-   buffer->requireDeviceLocal("ordinary detection and temporal history");
+   if(buffer!=metadata_.get())buffer->requireDeviceLocal("ordinary detection and temporal history");
   for(const auto& source:shaderSources(config.replaySnapshot,tbdLocalSize_))kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
   if(offsetWords||productsOnly){
    gpu_reference::CommandOwner command(context);command.allocate();

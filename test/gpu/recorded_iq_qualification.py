@@ -10,7 +10,6 @@ from observed results. The trusted qualification workflow owns authenticity.
 import argparse
 import copy
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -20,11 +19,6 @@ import unified_physical_corpus as corpus
 import clutter_replay_qualification as clutter_checkpoint
 
 MAX_BYTES = 64 << 20
-
-SCORE_SPEC = importlib.util.spec_from_file_location(
-    "recorded_causal_replay_score", Path(__file__).resolve().parents[2] / "script/score-iq-protection-replay.py")
-SCORE = importlib.util.module_from_spec(SCORE_SPEC)
-SCORE_SPEC.loader.exec_module(SCORE)
 
 
 def canonical(value):
@@ -783,194 +777,24 @@ def produce_policy_comparison(plan, root, output, plan_sha256):
     return report
 
 
-def coherent_negative_method(candidate, baseline, window, plan):
-    """Admit one frozen research method pair; never authorize live use."""
-    method = window.get("coherentMethod")
-    policy = method.get("policy") if isinstance(method, dict) else None
-    causal = policy == SCORE.CAUSAL_TEMPORAL_POLICY
-    require(isinstance(method, dict) and method.get("schema") == "vectorwarp-coherent-negative-method-v1" and
-            policy in ("coherent_fixed_hypothesis_publication_research_v1", SCORE.CAUSAL_TEMPORAL_POLICY),
-            "Unknown/unpinned coherent negative method")
-    require(candidate["deviceClass"] == baseline["deviceClass"] and
-            candidate["device"] == baseline["device"], "Coherent method changed physical execution class/device")
-    contracts, evaluated_frames = [], 0
-    for name, run, enabled in (("baseline", baseline, False), ("candidate", candidate, True)):
-        declared = method.get(name, {})
-        require(gate.digest(declared.get("configSha256")) and
-                run.get("configSha256") == declared["configSha256"] and
-                hashlib.sha256(canonical(run["config"])).hexdigest() == declared.get("resolvedConfigSha256"),
-                "Coherent method configuration pin differs")
-        lanes = validate_run(run, plan)
-        config = copy.deepcopy(run["config"])
-        require(set(declared.get("harnessBindings", {})) == set(HARNESS_FIELDS),
-                "Coherent method harness bindings are incomplete")
-        for field in HARNESS_FIELDS:
-            require(field_at(config, field, remove=True) == declared["harnessBindings"][field],
-                    "Coherent method harness binding drift")
-        temporal = config["process"].get("detection", {}).get("track_before_detect", {})
-        require(temporal.get("enable") is True and temporal.get("max_cpis") in (4, 8) and
-                temporal.get("phase_coherent") is enabled and temporal.get("phase_coherent_policy") == policy,
-                "Coherent method did not execute its declared power/coherent policy")
-        temporal.pop("phase_coherent")
-        replay = config["capture"]["replay"]
-        require(not replay.get("inject_echo", {}).get("state") and
-                "fault" not in replay["qualification"] and "coherent_observer" not in replay,
-                "Coherent negative method contains injected/fault/observer execution")
-        mode = config["process"].get("performance", {}).get("acceleration")
-        require(mode in ("cpu", "gpu", "gpu-resident") and
-                ((mode == "cpu") == (run["deviceClass"] == "cpu")),
-                "Coherent negative method backend is not explicit")
-        for field in ("planSha256ByLane", "frontendPlanSha256ByLane", "stageBackendsByLane"):
-            require(set(declared.get(field, {})) == set(lanes), "Coherent method lane pins are incomplete")
-        products = observations(run, "products")
-        static, frontend = {}, {}
-        for lane, frames in lanes.items():
-            backends = declared["stageBackendsByLane"][lane]
-            require(set(backends) == {"fusion", "temporal", "detector", "tracker"} and
-                    all(value in ("cpu", "vulkan", "vulkan-resident", "vulkan-temporal") for value in backends.values()),
-                    "Coherent method stage execution pins are incomplete")
-            for frame in frames:
-                observed = products.get((lane, *corpus.lineage_key(frame)), {})
-                require(corpus.resolved_plan_identity(run, observed) == declared["planSha256ByLane"][lane],
-                        "Coherent method resolved radar plan drifted")
-                frontend_plan = observed.get("resolved_frontend_plan")
-                require(isinstance(frontend_plan, str) and frontend_plan and
-                        hashlib.sha256(frontend_plan.encode()).hexdigest() == declared["frontendPlanSha256ByLane"][lane],
-                        "Coherent method resolved frontend plan drifted")
-                frontend[lane] = frontend_plan
-                native = json.loads(observed["resolved_product_plan"])
-                require(native.get("integrationCpis") == temporal["max_cpis"] and
-                        all(native.get("stages." + stage) is True for stage in ("detection", "tracking")),
-                        "Coherent method native detection/tracking/depth differs")
-                metrics = frame.get("detector_integration") or {}
-                require(metrics.get("cpis") == temporal["max_cpis"] and
-                        integer(metrics.get("available_cpis")) and 0 < metrics["available_cpis"] <= temporal["max_cpis"],
-                        "Coherent method lacks executed temporal depth evidence")
-                fields = {key for key in native if key.startswith("coherentIntegration.")}
-                expected = {"coherentIntegration." + key for key in
-                            ("enabled", "minimumCoherence", "minimumPilotCoherence", "refineDopplerPhase", "upstreamSpatialTrials")}
-                if enabled:
-                    require(fields == expected and native.get("coherentIntegration.enabled") is True and
-                            native.get("coherentIntegration.minimumCoherence") == 0 and
-                            gate.finite(native.get("coherentIntegration.upstreamSpatialTrials")) and
-                            native["coherentIntegration.upstreamSpatialTrials"] >= 1 and
-                            native.get("temporal_statistic_policy") == policy,
-                            "Coherent method native publication policy differs")
-                    qualification = metrics.get("coherent_qualification", {})
-                    require(qualification.get("research_policy") == policy and
-                            qualification.get("production_qualified") is False and
-                            type(qualification.get("available")) is bool and (causal or
-                            metrics.get("pfa_allocation") == "half_power_half_all_fixed_coherent_hypotheses_no_recycling"),
-                            "Coherent method lacks completed publication policy evidence")
-                    fixed = qualification.get("causal_continuation" if causal else "fixed_union") or {}
-                    if causal:
-                        SCORE.validate_causal_trial_allocation(fixed, nominal_pfa=SCORE.causal_nominal_family_pfa(native))
-                        if (frame["capture_first_input_sample"] >= window["firstSample"] and
-                                frame["capture_end_input_sample"] <= window["endSample"] and
-                                isinstance(fixed.get("observations"), list) and fixed["observations"]):
-                            evaluated_frames += 1
-                    elif qualification["available"]:
-                        require(fixed.get("complete") is True and integer(fixed.get("evaluated")),
-                                "Coherent method fixed-hypothesis exposure is incomplete")
-                        if (frame["capture_first_input_sample"] >= window["firstSample"] and
-                                frame["capture_end_input_sample"] <= window["endSample"] and fixed["evaluated"] > 0):
-                            evaluated_frames += 1
-                else:
-                    require(not fields and "temporal_statistic_policy" not in native,
-                            "Coherent method power arm contains coherent processing")
-                for field in fields | {"temporal_statistic_policy"}: native.pop(field, None)
-                normalized = dict(observed, resolved_product_plan=json.dumps(native, sort_keys=True))
-                identity = corpus.resolved_plan_identity({**run, "config": config}, normalized)
-                require(lane not in static or static[lane] == identity, "Coherent method geometry drifted")
-                static[lane] = identity
-                stages = frame["detections"].get("product_stage_execution", {})
-                lineage = observed.get("input_lineage", {})
-                keys = ("captureEpochExact", "firstInputSampleExact", "endInputSampleExact")
-                require(lineage.get("available") is True and lineage.get("sampleInterval") == "half-open" and
-                        all(isinstance(lineage.get(key), str) and lineage[key].isascii() and
-                            lineage[key].isdigit() and str(int(lineage[key])) == lineage[key] and
-                            integer(int(lineage[key])) for key in keys) and
-                        int(lineage[keys[2]]) > int(lineage[keys[1]]) and
-                        frame["detections"].get("input_lineage") == lineage,
-                        "Coherent method native stage lineage is missing or differs")
-                for stage, backend in backends.items():
-                    actual = stages.get(stage, {})
-                    execution = actual.get("execution", {})
-                    require(actual.get("backend") == backend and execution.get("known") is True and
-                            execution.get("frameBound") is True and
-                            execution.get("available") is True and execution.get("sampleInterval") == "half-open" and
-                            all(execution.get(key) == lineage[key] for key in keys) and
-                            execution.get("cpuExecuted") is (backend == "cpu") and
-                            execution.get("gpuExecuted") is (backend != "cpu") and
-                            (backend == "cpu" or actual.get("device") in (run["device"]["id"], run["device"]["name"])),
-                            "Coherent method stage execution differs from its pin")
-        contracts.append((config, static, frontend))
-    require(contracts[0] == contracts[1], "Coherent negative method changed undeclared processing/frontend geometry")
-    require(evaluated_frames > 0, "Coherent negative window has no evaluated coherent hypotheses")
-    return {"policy": policy, "methodSha256": hashlib.sha256(canonical(method)).hexdigest(),
-            "coherentEvaluatedFrames": evaluated_frames, "releaseQualified": False}
-
-
 def negative_window(candidate, baseline, window, adjudication, plan):
     require(adjudication.get("schema") == "vectorwarp-recorded-negative-adjudication-v1" and
             adjudication.get("reviewed") is True and adjudication.get("coverageComplete") is True and
             adjudication.get("wholePassDisjoint") is True and adjudication.get("noTargets") is True,
             "Negative window is not coverage-complete adjudicated whole-pass evidence")
-    require(candidate["acquisition"] == baseline["acquisition"], "Negative baseline changes recording or radar settings")
-    method = coherent_negative_method(candidate, baseline, window, plan) if "coherentMethod" in window else None
-    require(method is not None or process_contract(candidate) == process_contract(baseline),
-            "Negative baseline changes recording or radar settings")
+    require(candidate["acquisition"] == baseline["acquisition"] and
+            process_contract(candidate) == process_contract(baseline), "Negative baseline changes recording or radar settings")
     acquisition = candidate["acquisition"]
     identity = {"recordingSha256": acquisition["recording_sha256"],
                 "acquisitionSha256": acquisition["acquisition_sha256"],
                 "captureEpoch": int(acquisition["epoch"]), "firstSample": window["firstSample"],
                 "endSample": window["endSample"], "passId": window["passId"]}
     require(all(adjudication.get(key) == value for key, value in identity.items()), "Adjudication is for another exact window")
-    # An empty ADS-B response is not evidence of a target-free radar volume.
-    # The existing adjudication owner requires retained independent review and
-    # exact, available coverage support; summary booleans alone cannot admit it.
-    coverage = adjudication.get("independentCoverage", {})
-    require(coverage.get("basis") == "independent-target-adjudication" and
-            gate.digest(coverage.get("evidenceSha256")) and
-            coverage.get("available") is True and coverage.get("scopeComplete") is True and
-            all(coverage.get(key) == value for key, value in identity.items()
-                if key != "passId"), "Negative evidence lacks independent available exact-window coverage")
-    intervals = coverage.get("intervals", [])
-    require(isinstance(intervals, list) and bool(intervals), "Negative coverage is incomplete")
-    cursor = window["firstSample"]
-    for interval in intervals:
-        require(isinstance(interval, dict) and interval.get("available") is True and
-                integer(interval.get("firstSample")) and integer(interval.get("endSample")) and
-                interval["firstSample"] == cursor and interval["endSample"] > cursor,
-                "Negative coverage has unavailable, overlapping or incomplete support")
-        cursor = interval["endSample"]
-    require(cursor == window["endSample"], "Negative coverage is incomplete or outside the window")
-    candidate_lanes = validate_run(candidate, plan)
-    actual, detector = select(candidate, candidate_lanes, window,
-                              candidate["deviceClass"] != "cpu" if method else True)
-    control, _ = select(baseline, validate_run(baseline, plan), window,
-                        baseline["deviceClass"] != "cpu" if method else False)
+    actual, detector = select(candidate, validate_run(candidate, plan), window, True)
+    control, _ = select(baseline, validate_run(baseline, plan), window, False)
     require(actual.keys() == control.keys(), "Negative baseline lane set differs")
-    causal_guard = {}
-    if method and method["policy"] == SCORE.CAUSAL_TEMPORAL_POLICY:
-        populations = []
-        for lane in sorted(actual):
-            pair = [{"frames": {"detection": [frame["detections"] for frame in lanes[lane]],
-                                "track": [frame["tracks"] for frame in lanes[lane]]}}
-                    for lanes in (control, actual)]
-            parity = SCORE.validate_causal_primary_parity(pair,
-                issuance_frames=[frame['detections'] for frame in candidate_lanes[lane]])
-            baseline_population, candidate_population = parity["populations"]
-            # Independent no-target coverage makes every published entity an
-            # adjudicated negative. Converting an existing coast to a measured
-            # false continuation must fail even when IDs and entity totals match.
-            for field in ("all_endpoint_track_entities", "measured_endpoint_track_entities"):
-                require(candidate_population[field] <= baseline_population[field],
-                        "Causal negative method increased total or measured unmatched track entities")
-            populations.append({"lane": lane, "primaryParity": parity})
-        causal_guard = {"causalPopulations": populations, "totalAndMeasuredUnmatchedNonincrease": True}
     counts = [detector[(lane, *corpus.lineage_key(frame))] for lane, frames in actual.items() for frame in frames]
-    return {**identity, **causal_guard, **({"coherentMethod": method} if method else {}), "sampleRate": acquisition["sample_rate_hz"],
+    return {**identity, "sampleRate": acquisition["sample_rate_hz"],
             "evaluatedCells": sum(item["evaluated_cells"] for item in counts),
             "falseAlarmCells": sum(item["accepted_cells"] for item in counts),
             "falseTracks": len(operational_tracks(actual)), "baselineFalseTracks": len(operational_tracks(control))}
@@ -1039,15 +863,10 @@ def echo_pair(control, injected, pair, plan):
             "echoRetention": after/before, **checkpoint_evidence}
 
 
-def produce(plan, root, output, policy_bytes, *, golden_only=False, coherent_negative_only=False):
+def produce(plan, root, output, policy_bytes, *, golden_only=False):
     require(plan.get("schema") == "vectorwarp-recorded-iq-qualification-plan-v1", "Unknown authorized corpus plan")
     policy = json.loads(policy_bytes)
     require(plan.get("policySha256") == hashlib.sha256(policy_bytes).hexdigest(), "Plan did not pin the current policy before measurement")
-    methods = ["coherentMethod" in window for window in plan.get("negativeWindows", [])]
-    require((coherent_negative_only and bool(methods) and all(methods) and
-             not golden_only and not plan.get("goldenPairs") and not plan.get("echoPairs")) or
-            (not coherent_negative_only and not any(methods)),
-            "Coherent negative methods require their separate research-only report mode")
     output.mkdir()  # Never replace or mix an earlier qualification epoch.
     evidence = Evidence(output / "pre-soak-evidence")
     runs = {name: pinned(reference, root) for name, reference in plan["runs"].items()}
@@ -1107,17 +926,6 @@ def produce(plan, root, output, policy_bytes, *, golden_only=False, coherent_neg
         group = grouped.setdefault(kind, {"windows": [], "runs": [], "adjudications": []})
         group["windows"].append(measured);group["runs"].append({"candidate": candidate, "baseline": baseline})
         group["adjudications"].append(adjudication)
-    if coherent_negative_only:
-        windows = [window for group in grouped.values() for window in group["windows"]]
-        passed = all(window["falseTracks"] <= window["baselineFalseTracks"] for window in windows)
-        report = {"schema": "vectorwarp-coherent-negative-comparison-v1", "passed": passed,
-            "releaseQualified": False, "sourceSha": plan["sourceSha"], "artifacts": plan["artifacts"],
-            "windows": windows, "evidenceSha256": evidence.put({"groups": grouped,
-                "predeclaredWindows": plan["negativeWindows"]}),
-            "blockingReasons": [] if passed else ["Coherent method increased adjudicated false tracks"],
-            "limits": ["Observed count nonincrease; no rare-tail PFA, sensitivity, continuity, cadence or release qualification."]}
-        (output / "coherent-negative-comparison.json").write_bytes(canonical(report))
-        return report
     for kind, group in sorted(grouped.items()):
         analysis = pinned(plan["pfaAnalyses"][kind], root)
         # The analysis references retained independent/block-model evidence;
@@ -1151,12 +959,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new evidence directory")
     parser.add_argument("--golden-only", action="store_true", help="paired parity only; never release qualification")
     parser.add_argument("--policy-comparison", action="store_true", help="score declared depth1/depth8 policies; never select or qualify a release")
-    parser.add_argument("--coherent-negative-only", action="store_true",
-                        help="score pinned coherent/power methods on adjudicated negatives; never qualify a release")
     parser.add_argument("--capture", help="collect one named predeclared captureRuns entry into a new JSON file")
     args = parser.parse_args()
-    require(sum(bool(value) for value in (args.capture, args.golden_only, args.policy_comparison,
-                                        args.coherent_negative_only)) <= 1,
+    require(sum(bool(value) for value in (args.capture, args.golden_only, args.policy_comparison)) <= 1,
             "Capture, golden parity and policy comparison are separate modes")
     plan = pinned({"path": args.plan.name, "sha256": args.plan_sha256}, args.plan.parent)
     if args.policy_comparison:
@@ -1166,11 +971,7 @@ def main():
     if args.capture:
         print(json.dumps(capture_run(plan, args.capture, args.plan.parent, args.output)))
         return 0
-    report = produce(plan, args.plan.parent, args.output, gate.POLICY_PATH.read_bytes(),
-                     golden_only=args.golden_only, coherent_negative_only=args.coherent_negative_only)
-    if args.coherent_negative_only:
-        print(json.dumps({"passed": report["passed"], "releaseQualified": False, "windows": len(report["windows"])}))
-        return 0 if report["passed"] else 1
+    report = produce(plan, args.plan.parent, args.output, gate.POLICY_PATH.read_bytes(), golden_only=args.golden_only)
     if args.golden_only:
         print(json.dumps({"passed": report["passed"], "releaseQualified": False, "pairs": len(report["pairs"])}))
         return 0

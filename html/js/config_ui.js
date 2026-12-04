@@ -1577,13 +1577,14 @@ function adsbSourcesInput(legacyValue, path) {
     });
     wrapper.appendChild(addLocal);
 
+    const localTimingNote = document.createElement('p');
+    localTimingNote.className = 'adsb-source-note warning';
+    localTimingNote.textContent = 'Stock readsb 1 s JSON is too slow for CPI pass scoring. Use --write-json-every 0.25.';
+    wrapper.appendChild(localTimingNote);
+
     const exchangeHeading = document.createElement('strong');
     exchangeHeading.textContent = 'Online sources';
     wrapper.appendChild(exchangeHeading);
-    const exchangeTimingNote = document.createElement('p');
-    exchangeTimingNote.className = 'adsb-source-note warning';
-    exchangeTimingNote.textContent = 'Stock readsb 1 s JSON is too slow for CPI pass scoring. Use --write-json-every 0.25.';
-    wrapper.appendChild(exchangeTimingNote);
     const hasSite = ADSB_PUBLIC_EXCHANGES.every(exchange => adsbPublicSource(exchange.id));
     for (const exchange of ADSB_PUBLIC_EXCHANGES) {
       const row = document.createElement('div');
@@ -1628,7 +1629,8 @@ function adsbSourcesInput(legacyValue, path) {
             cadence?.statistics_suitable === false ? ' — too slow for reliable CPI-level pass statistics' : ''}`;
           diagnostics.appendChild(row);
         }
-        if (!local.length) diagnostics.textContent = 'No local ADS-B receiver is configured.';
+        if (!local.length && !sources.some(source => !adsbExchangeId(source)))
+          diagnostics.textContent = 'No local ADS-B receiver is configured.';
       } catch (_) { if (diagnostics.isConnected) diagnostics.textContent = 'Source cadence is temporarily unavailable.'; }
     });
 
@@ -3568,14 +3570,16 @@ async function renderConfiguration() {
         delete activeConfig.capture.replay.recording_sha256;
         delete activeConfig.capture.replay.acquisition_sha256;
       }
-      activeConfig.capture.replay = {...activeConfig.capture.replay,
-        state: true, file: replayFile, format: 'auto',
-        ...Object.fromEntries(Object.entries({sample_rate_hz: recorded.sample_rate_hz,
-          frequency_hz: recorded.frequency_hz, channel_count: recorded.channel_count,
-          reference_channel: recorded.reference_channel, reference_mode: recorded.reference_mode,
-          surveillance_channels: recorded.surveillance_channels,
-          reference_channels: recorded.reference_channels})
-          .filter(([, value]) => value !== null && value !== undefined))};
+      const nextReplay = {...activeConfig.capture.replay, state: true, file: replayFile, format: 'auto'};
+      for (const key of ['sample_rate_hz', 'frequency_hz', 'channel_count', 'reference_channel',
+          'reference_mode', 'surveillance_channels', 'reference_channels']) delete nextReplay[key];
+      Object.assign(nextReplay, Object.fromEntries(Object.entries({sample_rate_hz: recorded.sample_rate_hz,
+        frequency_hz: recorded.frequency_hz, channel_count: recorded.channel_count,
+        reference_channel: recorded.reference_channel, reference_mode: recorded.reference_mode,
+        surveillance_channels: recorded.surveillance_channels,
+        reference_channels: recorded.reference_channels})
+        .filter(([, value]) => value !== null && value !== undefined && (!Array.isArray(value) || value.length > 0))));
+      activeConfig.capture.replay = nextReplay;
       try { sessionStorage.setItem('blah2-settings-tab', 'capture'); } catch (_) {}
       if (window.history?.replaceState)
         window.history.replaceState(null, '', window.location.pathname);

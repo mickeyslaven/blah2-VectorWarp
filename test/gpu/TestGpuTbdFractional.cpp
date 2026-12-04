@@ -484,7 +484,7 @@ void coherentFusionPathParity(Fixture& fixture){
  Buffer maps(context,cells*8,Fixture::host,Fixture::preferred),weights(context,4*8,Fixture::host,Fixture::preferred);
  auto* weight=static_cast<std::complex<float>*>(weights.mapped);
  std::fill(weight,weight+4,std::complex<float>{1,0});weights.flush(0,weights.bytes);
- Kernel fusion(context,gpu_resident::coherentFusionSource,{&maps,&fixture.fused,&fixture.metadata,&weights});
+ Kernel fusion(context,gpu_resident::coherentFusionSourceStr.c_str(),{&maps,&fixture.fused,&fixture.metadata,&weights});
  CoherentBeamBank::Config config;config.frequencyHz=100e6;config.beams=4;config.positionsM={{{0,0,0}}};
  CoherentBeamBank cpu(config);constexpr uint32_t centre=8*columns+32;
  for(uint32_t depth:{4u,8u}){

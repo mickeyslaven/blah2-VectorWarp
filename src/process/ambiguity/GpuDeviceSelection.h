@@ -27,8 +27,9 @@ inline std::string selectResidentGpuDevice(const std::string& json,
       report["devices"].Size() > 16) invalid();
   if (!report["available"].GetBool())
     throw std::runtime_error("GPU driver unavailable; resident route stopped");
-  std::vector<std::string> eligible, seen;
-  bool explicitFp32 = false;
+  struct Entry { int rank = 3; uint64_t memory = 0; std::string id; };
+  std::vector<Entry> eligible;
+  std::vector<std::string> seen;
   for (const auto& device : report["devices"].GetArray()) {
     if (!device.IsObject() || !device.HasMember("id") || !device["id"].IsString() ||
         device["id"].GetStringLength() == 0 || device["id"].GetStringLength() >= 96 ||
@@ -39,19 +40,29 @@ inline std::string selectResidentGpuDevice(const std::string& json,
     if (id.find('\0') != std::string::npos ||
         std::find(seen.begin(), seen.end(), id) != seen.end()) invalid();
     seen.push_back(id);
+    int rank = 3;
+    if (device.HasMember("deviceType") && device["deviceType"].IsString()) {
+      const std::string kind(device["deviceType"].GetString(), device["deviceType"].GetStringLength());
+      rank = kind == "discrete" ? 0 : kind == "integrated" ? 1 : kind == "virtual" ? 2 : 3;
+    }
+    uint64_t memory = 0;
+    if (device.HasMember("memoryBytes") && device["memoryBytes"].IsUint64())
+      memory = device["memoryBytes"].GetUint64();
     // Unified FP32 + float-float resident pipeline runs on all Vulkan compute devices.
-    eligible.push_back(id);
-    (void)explicitFp32;
+    eligible.push_back({rank, memory, id});
   }
-  std::sort(eligible.begin(), eligible.end());
+  std::sort(eligible.begin(), eligible.end(), [](const Entry& a, const Entry& b) {
+    if (a.rank != b.rank) return a.rank < b.rank;
+    if (a.memory != b.memory) return a.memory > b.memory;
+    return a.id < b.id;
+  });
   if (!requested.empty() && requested != "auto") {
-    if (std::find(eligible.begin(), eligible.end(), requested) == eligible.end())
+    if (std::none_of(eligible.begin(), eligible.end(), [&](const Entry& e) { return e.id == requested; }))
       throw std::runtime_error("Selected resident GPU device is unavailable: " + requested);
     return requested;
   }
   if (eligible.empty())
-    throw std::runtime_error(seen.empty() ? "No GPU devices available; resident route stopped" :
-      "GPU_NATIVE_UNSUPPORTED shaderFloat64=0 on every discovered device");
-  return eligible.front();
+    throw std::runtime_error("No GPU devices available; resident route stopped");
+  return eligible.front().id;
 }
 }

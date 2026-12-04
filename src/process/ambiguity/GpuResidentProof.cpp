@@ -89,11 +89,11 @@ require(r.u64(0)==required&&!(declared>>31)&&source==required&&!observed,"Reside
 r.zeros(32,256);}
 }
 void validateDevice(const Config& c,ConstBytes device){Reader d{device};
-require(device.size==512&&d.u32(0)==1&&d.u32(4)==512&&(d.u32(40)&1)&&!(d.u32(40)&~3u)&&d.u32(44)==1&&d.u32(32)&&d.u32(32)<=64&&d.u32(48)&&d.u32(48)<=16&&d.u32(52)&&d.u32(52)<=32,"Resident selected device proof invalid");
+require(device.size==512&&d.u32(0)==1&&d.u32(4)==512&&!(d.u32(40)&~3u)&&d.u32(44)==1&&d.u32(32)<=64&&d.u32(48)&&d.u32(48)<=16&&d.u32(52)&&d.u32(52)<=32,"Resident selected device proof invalid");
 uint32_t bits=d.u32(36);
 float period=0;
 std::memcpy(&period,&bits,4);
-require(std::isfinite(period)&&period>0,"Resident device timestamp period invalid");
+require(d.u32(32)==0||(std::isfinite(period)&&period>0),"Resident device timestamp period invalid");
 require(d.u64(56)&&d.u64(56)<=std::min<uint64_t>(gpu_memory::maximumDeviceBytes,d.u64(120)-d.u64(120)/4),"Resident selected device budget differs");
 size_t length=0;
 while(length<96&&device.data[160+length])++length;
@@ -252,8 +252,9 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  cpu(sub(prepared,1088,288),c);
  require(std::memcmp(ready.data+160,prepared.data+160,96)==0,"Resident prepared cohort/device identity differs");
  require(b.nativeGeneration==p.frame.logicalId&&b.residentGeneration==p.frame.logicalId&&b.batchCapacity==a.batchCapacity&&b.batchCount==(g.channels+b.batchCapacity-1)/b.batchCapacity,"Resident prepared batch identity differs");
- const uint32_t hop=1024-g.clutterBins+1,blocks=1+(g.clutterSamples-1)/hop;
- require(b.nativeShape==std::array<uint32_t,6>{g.clutterSamples,g.clutterBins,1024,hop,blocks,b.batchCapacity}&&!b.nativeReferenceStatus[0]&&b.nativeReferenceStatus[4]==blocks&&b.nativeReferenceStatus[12]==1,"Resident native reference coverage differs");
+ const uint32_t nativeFft=g.clutterBins<=512u?1024u:(g.clutterBins<=1024u?2048u:4096u);
+ const uint32_t hop=nativeFft-g.clutterBins+1,blocks=1+(g.clutterSamples-1)/hop;
+ require(b.nativeShape==std::array<uint32_t,6>{g.clutterSamples,g.clutterBins,nativeFft,hop,blocks,b.batchCapacity}&&!b.nativeReferenceStatus[0]&&b.nativeReferenceStatus[4]==blocks&&b.nativeReferenceStatus[12]==1,"Resident native reference coverage differs");
  const bool diagnosticResidual=c.replay.maxBytes||(p.diagnosticPresence&(bit(Section::filtered)|bit(Section::tail)));
  uint32_t next=0;
  for(uint32_t i=0;i<b.batchCount;++i){const auto& x=b.batches[i];

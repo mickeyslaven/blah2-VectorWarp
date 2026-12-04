@@ -57,7 +57,10 @@ replay::ValidatedSnapshot frame(uint64_t sequence) {
   sidecar.sourceHash = c.replay.sourceHash; sidecar.rfHash = c.replay.rfHash;
   sidecar.captureEpoch = 3; sidecar.firstSample = 100 + sequence * 32; sidecar.endSample = sidecar.firstSample + 64;
   sidecar.tuningHz = 539000000; sidecar.gainCalibrationEpoch = 2; sidecar.sampleRateHz = 128000;
-  sidecar.actualGainDb = c.replay.actualGainDb; return {sidecar, c, std::move(snapshot)};
+  sidecar.actualGainDb = c.replay.actualGainDb;
+  rr::test::retainLineage(sidecar, c);
+  sidecar.retainedLineage->phaseCalibrated = true;
+  return {sidecar, c, std::move(snapshot)};
 }
 void writeFrame(const fs::path& path, const replay::ValidatedSnapshot& frame) {
   const auto bytes = rr::encode(frame.snapshot, frame.config);

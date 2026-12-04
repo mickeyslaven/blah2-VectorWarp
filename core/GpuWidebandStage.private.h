@@ -64,7 +64,7 @@ class VulkanWideband final:public wideband_gpu::Backend,
  static bool smooth(uint64_t n){for(uint64_t p:{2,3,5,7})while(n%p==0)n/=p;return n==1;}
  static uint32_t commonDecimation(const wideband_gpu::Config& config){if(config.lanes.empty())return 0;const uint32_t value=config.lanes.front().decimation;for(const auto& lane:config.lanes)if(lane.decimation!=value)return 0;return value;}
  static uint32_t sharedSize(const wideband_gpu::Config& config,uint32_t taps,uint64_t bank,uint64_t target,uint32_t required){uint64_t period=std::max(1u,required);for(const auto& lane:config.lanes){const int64_t center=std::llround(lane.centerOffsetHz);if(std::abs(lane.centerOffsetHz-double(center))>1e-9)return 0;const uint64_t magnitude=center<0?uint64_t(-(center+1))+1:uint64_t(center);const uint64_t needed=config.inputRateHz/std::gcd<uint64_t>(config.inputRateHz,magnitude%config.inputRateHz);const uint64_t divisor=std::gcd(period,needed);if(period>UINT32_MAX/(needed/divisor))return 0;period*=needed/divisor;}uint64_t best=0;double bestCost=0;const uint64_t first=(uint64_t(taps)*2+period-1)/period;const uint64_t last=std::min<uint64_t>(UINT32_MAX/period,target/(8*bank)/period);for(uint64_t k=first;k<=last;++k){const uint64_t n=k*period;if(!smooth(n))continue;const double cost=double(n)*std::log2(double(n))/double(n-(taps-1));if(!best||cost<bestCost){best=n;bestCost=cost;}if(best&&n>best*4)break;}return uint32_t(best);}
- void submit(VkCommandBuffer command){VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&command;check(vkQueueSubmit(context_.queue,1,&s,context_.fence),"wideband submit");check(vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,5000000000ULL),"wideband wait");check(vkResetFences(context_.device,1,&context_.fence),"wideband fence reset");}
+ void submit(VkCommandBuffer command){VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&command;check(vkQueueSubmit(context_.queue,1,&s,context_.fence),"wideband submit");const VkResult waited=vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,5000000000ULL);if(waited!=VK_SUCCESS){vkDeviceWaitIdle(context_.device);check(waited,"wideband wait");}check(vkResetFences(context_.device,1,&context_.fence),"wideband fence reset");}
 public:
  VulkanWideband(std::shared_ptr<Instance> instance,Candidate candidate,wideband_gpu::Config config)
   :VulkanWideband(std::make_shared<Context>(std::move(instance),std::move(candidate),Context::Arithmetic::fp32),std::move(config),false){}
@@ -109,7 +109,7 @@ public:
    for(uint32_t index=0;index<fft_;++index)
     turnValues.emplace_back(channelizer::mixerTurn(index,-1,fft_));
   }
-  const auto controls=deviceOutput_?(device|host):host;
+  const auto controls=host;
   rawUpload_=std::make_unique<Buffer>(context_,uint64_t(stride_)*plan_.config().channels*8,host,preferred);raw_=std::make_unique<Buffer>(context_,rawUpload_->bytes,device);if(sharedForward_)forward_=std::make_unique<Buffer>(context_,uint64_t(fft_)*plan_.config().channels*blockBatch_*8,device);work_=std::make_unique<Buffer>(context_,workCount*8,device);spectra_=std::make_unique<Buffer>(context_,uint64_t(fft_)*plan_.config().lanes.size()*8,device);dispatch_=std::make_unique<Buffer>(context_,plan_.config().lanes.size()*sizeof(wideband_gpu::LaneDispatch),controls,preferred);turns_=std::make_unique<Buffer>(context_,turnValues.size()*sizeof(turnValues[0]),controls,preferred);std::memcpy(turns_->mapped,turnValues.data(),turns_->bytes);turns_->flush(0,turns_->bytes);output_=std::make_unique<Buffer>(context_,outputCount*8,deviceOutput_?device:host,deviceOutput_?0:preferred);Buffer spectraUpload(context_,spectra_->bytes,host,preferred);
   VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ai.commandPool=context_.pool;ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ai.commandBufferCount=1;check(vkAllocateCommandBuffers(context_.device,&ai,&command_),"wideband command");
   auto* spectra=static_cast<std::complex<float>*>(spectraUpload.mapped);std::vector<std::complex<double>> in(fft_),out(fft_);auto* a=reinterpret_cast<fftw_complex*>(in.data());auto* b=reinterpret_cast<fftw_complex*>(out.data());fftw_plan fp=fftw_plan_dft_1d(int(fft_),a,b,FFTW_FORWARD,FFTW_ESTIMATE);if(!fp)throw std::runtime_error("Wideband filter FFT plan failed");
@@ -119,7 +119,7 @@ public:
   gather_=std::make_unique<Kernel>(context_,gatherSource.c_str(),std::vector<Buffer*>{work_.get(),dispatch_.get(),output_.get()},sizeof(wideband_gpu::GatherPush));
   if(deviceOutput_){
    if(overlap_)deviceHistory_=std::make_unique<Buffer>(context_,uint64_t(overlap_)*plan_.config().channels*8,device);
-   for(Buffer* buffer:{raw_.get(),forward_.get(),work_.get(),spectra_.get(),dispatch_.get(),turns_.get(),
+   for(Buffer* buffer:{raw_.get(),forward_.get(),work_.get(),spectra_.get(),
                       output_.get(),deviceHistory_.get()})
     if(buffer)buffer->requireDeviceLocal("wideband FFT, gather or phase data");
   }else history_.assign(uint64_t(overlap_)*plan_.config().channels,{});

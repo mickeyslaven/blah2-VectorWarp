@@ -315,7 +315,7 @@ target_include_directories(testGpuResultJson PRIVATE
   ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
 target_include_directories(testGpuResultJson SYSTEM PRIVATE ${ARMADILLO_INCLUDE_DIRS})
 target_link_libraries(testGpuResultJson PRIVATE blah2RadarData blah2IqData blah2FixedExecutor blah2Detection blah2Tracking
-  ${ARMADILLO_LIBRARIES} Threads::Threads)
+  ${BLAH2_FFTW3_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads)
 add_test(NAME gpuResultJsonCpuCompatibility COMMAND testGpuResultJson)
 
 add_executable(testStartupIqCalibration ${PROJECT_ROOT}/test/gpu/TestStartupIqCalibration.cpp)

@@ -845,7 +845,9 @@ try
   sleep(2);
   // Input adapters establish coherence and metadata support; radar features
   // below are gated by those facts and the validated channel topology.
-  const auto inputAdapter = blah2::capture_topology::adapter(type);
+  const auto inputAdapter = (state && type == "Unconfigured") ?
+    blah2::capture_topology::Adapter{true, true, false} :
+    blah2::capture_topology::adapter(type);
   blah2::capture_topology::Request topologyRequest;
   const auto readChannels = [](ryml::NodeRef node) {
     std::vector<uint32_t> result;
@@ -2199,12 +2201,15 @@ try
           tCpi*1000.0,multiGpuOptions.startupMs,state);
         if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(
           tCpi*1000.0,multiGpuOptions.frameMs);
-        multiGpuDevice=(strictCanonical||accelerationMode=="gpu-resident")&&!residentDevice.empty()?residentDevice:(gpuDevice?gpuDevice:"auto");
+        multiGpuDevice=gpuDevice?gpuDevice:"auto";
+        if((strictCanonical||accelerationMode=="gpu-resident")&&!residentDevice.empty())
+          multiGpuDevice=residentDevice;
         if (multiGpuStagingInput.size() != captureChannelCount ||
             multiGpuStagingInput.front().size() != nSamples)
           multiGpuStagingInput.assign(captureChannelCount,
             std::vector<std::complex<float>>(nSamples));
         if(strictCanonical){
+          multiGpuOptions.startupMs=std::max(multiGpuOptions.startupMs,30000u);
           if(!multiConfig.residentMemoryMaximumBytes)
             throw std::invalid_argument("Shared source requires bounded resident memory");
           multiGpuOptions.allocationLimitBytes=multiConfig.residentMemoryMaximumBytes;

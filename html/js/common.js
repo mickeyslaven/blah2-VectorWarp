@@ -34,7 +34,6 @@ function initializeDistanceView() {
   let enabled = requested === '1' || requested === 'true';
   if (requested === null) try { enabled = window.localStorage?.getItem(DISTANCE_VIEW_KEY) === 'true'; }
   catch (_) { enabled = false; }
-  else try { window.localStorage?.setItem(DISTANCE_VIEW_KEY, String(enabled)); } catch (_) {}
   document.body.classList.toggle('distance-view', enabled);
   const control = document.getElementById('distance-view-toggle');
   if (control) {

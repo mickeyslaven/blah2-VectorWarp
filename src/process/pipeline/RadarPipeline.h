@@ -174,13 +174,15 @@ public:
     return p.stages.tracking && p.integrationCpis > 2 ?
       std::max(tracker_weak_birth::strongBirthSnr(), p.minimumSnr) : 0;
   }
-  resident::DetectorConfig residentDetector() const {
+  resident::DetectorConfig residentDetector(bool fullResidentCoherent = false) const {
     const auto& p = products_;
     // A disabled detector executes no temporal bank. Preserve its immutable
     // plan for observers, but do not allocate or admit a dormant resident TBD.
     if (!p.stages.detection) return {};
+    const double effectivePfa = fullResidentCoherent ?
+      p.pfa : p.pfa * detection::ordinaryPfaFraction(p.coherentIntegration);
     return {p.stages.detection, true, true, p.guard, p.train, p.minimumDelay,
-      p.centroidDelay, p.centroidDoppler, p.pfa*detection::ordinaryPfaFraction(p.coherentIntegration), p.minimumDoppler, 1 / p.cpiSeconds,
+      p.centroidDelay, p.centroidDoppler, effectivePfa, p.minimumDoppler, 1 / p.cpiSeconds,
       p.integrationCpis, p.integrationMotion, p.beamTolerance, currentCpiPreferenceSnr(p)};
   }
   resident::TrackerConfig residentTracker(uint32_t capacity) const {

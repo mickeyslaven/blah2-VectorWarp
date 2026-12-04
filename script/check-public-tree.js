@@ -11,10 +11,10 @@ const tracked = execFileSync('git', ['ls-files', '-z'], {cwd: root})
 const privatePrefixes = ['results/', 'docs/research/', 'docs/validation/'];
 const forbidden = [
   ['private home path', new RegExp('/Users/' + 'michaelslaven/', 'i')],
-  ['private live host', new RegExp('\\b(?:fedora' + '3|100\\.126\\.186\\.65|192\\.168\\.1\\.209)\\b', 'i')],
+  ['private live host', new RegExp('\\b(?:fedora' + '3|100\\.126\\.186\\.65|192\\.168\\.1\\.209)\\b|vectorwarp-hp-' + 'replay|/var/tmp/shadow-' + 'rerun-', 'i')],
   ['private site label', new RegExp('\\b(?:Ford ' + 'Street|WP' + 'XI|WP' + 'GH|WT' + 'AE)\\b', 'i')],
   ['private transport', new RegExp('\\bTail' + 'drop\\b|integration[-_]' + 'shadow', 'i')],
-  ['private site coordinates', new RegExp('40\\.442' + '0304|-80\\.056' + '6972', 'i')]
+  ['private site coordinates', new RegExp('40\\.442(?:0304|1967)|-80\\.056(?:6972|5601)', 'i')]
 ];
 const failures = [];
 

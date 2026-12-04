@@ -304,6 +304,8 @@ class NativeGeometry(unittest.TestCase):
             gains = struct.unpack_from("<I", sidecar, 12)[0]
             canonical = struct.pack("<13Q", *values, struct.unpack_from("<I", sidecar, 104)[0], gains)
             canonical += sidecar[112:304] + sidecar[400:432] + sidecar[304:304 + 8*gains]
+            if len(sidecar) >= 992:
+                canonical += hashlib.sha256(sidecar[512:992]).digest()
             self.assertEqual(records[0]["snapshot_and_lineage_sha256"], hashlib.sha256(canonical).hexdigest())
             rejected = subprocess.run([NATIVE[0], paths[1], paths[0]], capture_output=True)
             self.assertNotEqual(rejected.returncode, 0)

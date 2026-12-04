@@ -395,6 +395,7 @@ const c=yaml.load(fs.readFileSync(path.join(root,'config/config.yml'),'utf8'));
 c.network.ip='127.0.0.1'; c.save.path=path.join(state,'recordings')+'/';
 c.capture.replay.file=path.join(state,'recordings','recording.blah2iq');
 c.process.bearing.manifold_recorder.path=path.join(state,'calibration','manifold-samples.jsonl');
+if(c.process&&c.process.evidence&&c.process.evidence.causal_funnel)c.process.evidence.causal_funnel.path=path.join(state,'causal-funnel');
 process.stdout.write(yaml.dump(c));'''
             payload = subprocess.check_output([self.node, '-e', source, str(self.root), str(self.state)], timeout=5)
             atomic_write(self.config, payload)

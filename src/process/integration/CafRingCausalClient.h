@@ -3,6 +3,7 @@
 #include "process/integration/CafRingLocalWire.h"
 #include "process/integration/CafRingTileFixture.h"
 #include "process/integration/CafRingAddress.h"
+#include "process/integration/CafImportedDigest.h"
 #include <optional>
 namespace blah2::integration::caf_ring_trial {
 template<class History>
@@ -100,5 +101,48 @@ std::optional<R::ProjectionResult> causalProjection(const R::ProjectionRequest& 
  (void)r;(void)history;(void)first;(void)end;(void)nr;(void)nc;(void)depth;(void)logicalSamples;
 #endif
  return std::nullopt;
+}
+
+inline std::optional<imported::Capture> maybeCaptureImportedDigest(
+    uint64_t captureEpoch, uint64_t sequence, uint64_t first, uint64_t end,
+    uint32_t shapeChannels, uint32_t shapeDoppler, uint32_t shapeDelays,
+    const std::complex<float>* rawMaps, size_t rawSize,
+    const std::vector<imported::ChannelMap*>& channelMaps) {
+#if defined(__linux__)
+  const char* option = std::getenv("VECTORWARP_CAF_IMPORT_DIGEST");
+  if (!option || std::strcmp(option, "1") != 0 || shapeChannels != channels ||
+      shapeDoppler != rows || shapeDelays != columns || rawSize != frameValues ||
+      channelMaps.size() != channels) return std::nullopt;
+  const auto owner = local::exclusiveOwner();
+  if (!owner) return std::nullopt;
+  const auto clock = std::chrono::steady_clock::now();
+  imported::Work inspected;
+  std::optional<imported::Capture> captured;
+  try {
+    imported::Maps maps{};
+    for (size_t i = 0; i < maps.size(); ++i) maps[i] = channelMaps[i];
+    imported::Stamp stamp{captureEpoch, sequence, first, end, owner->pid, owner->nonce};
+    captured = imported::Capture::take(stamp, rawMaps, rawSize, maps,
+      [&](const void* data, size_t bytes) {
+        const auto result = checkedSourceHash(data, bytes, owner->sourceHash);
+        static thread_local SourceDigestCounts count("import");
+        count.add(bytes, result);
+        return result;
+      }, &inspected);
+  } catch (const std::bad_alloc&) { captured.reset(); }
+  const double us = std::chrono::duration<double, std::micro>(
+    std::chrono::steady_clock::now() - clock).count();
+  std::fprintf(stderr,
+    "caf_import_digest_capture seq=%llu captured=%u scanned=%llu snapshot_bytes=%llu hashed=%llu retry=%llu us=%.3f\n",
+    (unsigned long long)sequence, unsigned(bool(captured)), (unsigned long long)inspected.wordBytes,
+    (unsigned long long)inspected.snapshotBytes, (unsigned long long)inspected.hashedBytes,
+    (unsigned long long)inspected.retryBytes, us);
+  return captured;
+#else
+  (void)captureEpoch; (void)sequence; (void)first; (void)end;
+  (void)shapeChannels; (void)shapeDoppler; (void)shapeDelays;
+  (void)rawMaps; (void)rawSize; (void)channelMaps;
+  return std::nullopt;
+#endif
 }
 }

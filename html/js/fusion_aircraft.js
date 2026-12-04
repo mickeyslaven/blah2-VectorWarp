@@ -145,14 +145,22 @@
     if(enabled && result?.available===true) for(const [index,item] of (result.position_candidates||[]).entries()) {
       if(item.operational_position!==false || item.state==='ENVELOPE_STALE')continue;
       const center=geographicPosition(item,receiver),radius=item.position_envelope?.horizontal_radius_km;
-      if(!center || !finite(radius) || Number(radius)<=0)continue;
-      const scale=Math.cos(center.lat*Math.PI/180);if(Math.abs(scale)<.01)continue;
-      const ring=Array.from({length:65},(_,i)=>{
-        const angle=i*2*Math.PI/64;
-        return [center.lon+Number(radius)*Math.cos(angle)/(111.32*scale),center.lat+Number(radius)*Math.sin(angle)/111.32];
-      });
+      const vertices=Array.isArray(item.position_envelope?.vertices) ?
+        item.position_envelope.vertices.map(v => geographicPosition(v, receiver)).filter(Boolean) : [];
+      let ring=null;
+      if(vertices.length>=3) {
+        ring=vertices.map(p=>[p.lon,p.lat]);
+        if(ring[0][0]!==ring[ring.length-1][0]||ring[0][1]!==ring[ring.length-1][1])ring.push(ring[0]);
+      } else if(center && finite(radius) && Number(radius)>0) {
+        const scale=Math.cos(center.lat*Math.PI/180);if(Math.abs(scale)<.01)continue;
+        ring=Array.from({length:65},(_,i)=>{
+          const angle=i*2*Math.PI/64;
+          return [center.lon+Number(radius)*Math.cos(angle)/(111.32*scale),center.lat+Number(radius)*Math.sin(angle)/111.32];
+        });
+      }
+      if(!ring)continue;
       features.push({type:'Feature',id:item.id || `envelope-${index}`,properties:{state:item.state,
-        diagnostic:true,operational_position:false,radius_km:Number(radius)},geometry:{type:'Polygon',coordinates:[ring]}});
+        diagnostic:true,operational_position:false,radius_km:finite(radius)?Number(radius):null},geometry:{type:'Polygon',coordinates:[ring]}});
     }
     return {type:'FeatureCollection',features};
   }

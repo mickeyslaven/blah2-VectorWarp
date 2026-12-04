@@ -3074,8 +3074,7 @@ TEST_CASE("canonical coherent qualification admits native geometry against its e
   REQUIRE_NOTHROW(cpu.preflightCoherent(3, 17));
   REQUIRE_NOTHROW(cpu.preflightCoherent(3, 17, 5));
   REQUIRE_THROWS_AS(cpu.preflightCoherent(3, 17, 9), std::invalid_argument);
-  if (std::thread::hardware_concurrency() >= 4)
-    REQUIRE_NOTHROW(cpu.preflightCoherent(601, 511, 5));
+  REQUIRE_THROWS_AS(cpu.preflightCoherent(601, 511, 5), std::invalid_argument);
   REQUIRE_THROWS_AS(cpu.preflightCoherent(1024, 1024, 5), std::invalid_argument);
   REQUIRE_THROWS_AS(cpu.preflightCoherent(601, 511), std::invalid_argument);
   auto capability = std::make_shared<Capability>();
@@ -3083,7 +3082,8 @@ TEST_CASE("canonical coherent qualification admits native geometry against its e
   REQUIRE_THROWS_AS(accelerated.preflightCoherent(601, 511), std::invalid_argument);
   capability->available = true;
   REQUIRE_NOTHROW(accelerated.preflightCoherent(601, 511));
-  REQUIRE_NOTHROW(accelerated.preflightCoherent(1024, 1024, 5));
+  REQUIRE_NOTHROW(accelerated.preflightCoherent(601, 511, 5));
+  REQUIRE_THROWS_AS(accelerated.preflightCoherent(1024, 1024, 5), std::invalid_argument);
   REQUIRE(accelerated.planIdentity() == cpu.planIdentity());
   auto& observer = config.coherentIntegration;
   observer.requireGpuReduction = true; observer.gpuDevice = "fixture";
@@ -5013,7 +5013,7 @@ TEST_CASE("causal endpoints publish the transported prior tangent under uncertai
         } else CHECK(tracks->get_current_source(0) == Track::Source::prediction);
         CHECK(tracker.frame_diagnostics().initiated == 0);
         CHECK(tracker.frame_diagnostics().promotions == 0);
-        CHECK(tracker.frame_diagnostics().independentCredits == 0);
+        CHECK(tracker.frame_diagnostics().independentCredits == uint64_t(frozenSignalPresent));
       }
     }
   }

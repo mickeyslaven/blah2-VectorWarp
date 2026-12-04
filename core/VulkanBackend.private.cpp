@@ -183,7 +183,14 @@ struct Instance {
   explicit Instance(bool diagnostic = false) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "blah2";
-    app.apiVersion = VK_API_VERSION_1_1;
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+      vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+    if (enumerateVersion && enumerateVersion(&loaderVersion) == VK_SUCCESS &&
+        loaderVersion >= VK_API_VERSION_1_1)
+      app.apiVersion = VK_API_VERSION_1_1;
+    else
+      app.apiVersion = VK_API_VERSION_1_0;
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
     uint32_t count = 0;
@@ -254,11 +261,15 @@ std::vector<Candidate> enumerate(Instance& instance) {
     std::vector<VkQueueFamilyProperties> families(queues);
     vkGetPhysicalDeviceQueueFamilyProperties(item.physical, &queues, families.data());
     item.queue = UINT32_MAX;
-    for (uint32_t q = 0; q < queues; ++q)
-      if (families[q].queueCount && (families[q].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
-        item.queue = q;
-        if (!(families[q].queueFlags & VK_QUEUE_GRAPHICS_BIT)) break;
-      }
+    int bestQueueRank = -1;
+    for (uint32_t q = 0; q < queues; ++q) {
+      if (!families[q].queueCount || !(families[q].queueFlags & VK_QUEUE_COMPUTE_BIT)) continue;
+      const bool dedicated = !(families[q].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+      const bool timed = families[q].timestampValidBits > 0 && families[q].timestampValidBits <= 64 &&
+        item.properties.limits.timestampPeriod > 0;
+      const int rank = (timed ? 2 : 0) + (dedicated ? 1 : 0);
+      if (rank > bestQueueRank) { bestQueueRank = rank; item.queue = q; }
+    }
     if (item.queue != UINT32_MAX) result.push_back(item);
   }
   std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
@@ -328,7 +339,7 @@ struct Context {
       timestampValidBits = queues[candidate.queue].timestampValidBits;
       if (!timestampValidBits || timestampValidBits > 64 ||
           !(candidate.properties.limits.timestampPeriod > 0))
-        throw std::runtime_error("GPU_NATIVE_UNSUPPORTED compute timestamps unavailable");
+        timestampValidBits = 0;
       uint32_t extensionCount = 0;
       check(vkEnumerateDeviceExtensionProperties(candidate.physical, nullptr,
         &extensionCount, nullptr), "device extension discovery");
@@ -346,12 +357,18 @@ struct Context {
       // Unified FP32 + float-float pipeline runs without shaderFloat64 on every Vulkan compute GPU.
       cafRingFloat64 = true;
       cafRingStrictFloat64 = true;
-      if (qualifyCafRing && std::any_of(extensions.begin(),extensions.end(),[](const auto& ext){
+      auto getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+        vkGetInstanceProcAddr(instance->handle, "vkGetPhysicalDeviceProperties2"));
+      if (!getProps2) getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+        vkGetInstanceProcAddr(instance->handle, "vkGetPhysicalDeviceProperties2KHR"));
+      const bool supportsProps2 = getProps2 &&
+        (candidate.properties.apiVersion >= VK_API_VERSION_1_1 || instance->diagnosticProperties);
+      if (qualifyCafRing && supportsProps2 && std::any_of(extensions.begin(),extensions.end(),[](const auto& ext){
         return std::strcmp(ext.extensionName,VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME)==0;
       })) {
         VkPhysicalDeviceFloatControlsProperties fc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
         VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};props.pNext=&fc;
-        vkGetPhysicalDeviceProperties2(candidate.physical,&props);
+        getProps2(candidate.physical,&props);
         cafRingPortableFloat32=fc.shaderSignedZeroInfNanPreserveFloat32 && fc.shaderRoundingModeRTEFloat32;
         if (cafRingPortableFloat32)
           selectedExtensions[selectedCount++]=VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
@@ -362,9 +379,11 @@ struct Context {
       startupTrace("vkCreateDevice begin");
       check(vkCreateDevice(candidate.physical, &info, nullptr, &device), "device initialization");
       VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
-      VkPhysicalDeviceProperties2 identified{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-      identified.pNext=&ids;
-      vkGetPhysicalDeviceProperties2(candidate.physical,&identified);
+      if (supportsProps2) {
+        VkPhysicalDeviceProperties2 identified{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        identified.pNext=&ids;
+        getProps2(candidate.physical,&identified);
+      }
       identity=ids;
       identity.pNext=nullptr;
       const auto hex=[](const uint8_t* bytes) {
@@ -1020,16 +1039,23 @@ extern "C" std::string blah2_gpu_driver_status(unsigned version) {
       properties.pNext = &driver;
       getProperties(item.physical, &properties);
     }
+    VkPhysicalDeviceFeatures features{};
+    vkGetPhysicalDeviceFeatures(item.physical, &features);
+    const char* deviceType = item.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete" :
+      item.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "virtual";
     if (!first) json << ',';
     first = false;
     json << "{\"id\":" << blah2::gpuDiagnosticString(item.info.id)
       << ",\"name\":" << blah2::gpuDiagnosticString(item.info.name)
+      << ",\"deviceType\":\"" << deviceType << '"'
+      << ",\"memoryBytes\":" << item.info.memoryBytes
       << ",\"vendorId\":" << item.properties.vendorID
       << ",\"deviceId\":" << item.properties.deviceID
       << ",\"driverId\":" << driver.driverID
       << ",\"driverName\":" << blah2::gpuDiagnosticString(driver.driverName)
       << ",\"driverInfo\":" << blah2::gpuDiagnosticString(driver.driverInfo)
       << ",\"driverVersionRaw\":" << item.properties.driverVersion
+      << ",\"shaderFloat64\":" << (features.shaderFloat64 ? "true" : "false")
       << ",\"mesaVersion\":";
     // Packed Mesa versions are meaningful here only for the identified V3DV
     // driver, not NVIDIA's different encoding or an unknown vendor's driver.

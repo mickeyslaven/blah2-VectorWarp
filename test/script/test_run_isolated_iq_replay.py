@@ -540,9 +540,9 @@ class GpuArtifactBinding(unittest.TestCase):
         temporal[3].update(abi=2, factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         temporal[4].update(factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         result = self.validate(resident + temporal)
-        self.assertEqual([item["abi"] for item in result["loaded"]], [20, 2])
+        self.assertEqual([item["abi"] for item in result["loaded"]], [21, 2])
         self.assertEqual(result["loaded"][0]["module"], result["loaded"][1]["module"])
-        for field, value in (("abi", 19), ("factory", "blah2_gpu_create_resident"),
+        for field, value in (("abi", 20), ("factory", "blah2_gpu_create_resident"),
                              ("workerMode", "--resident-v5"), ("factory", None)):
             broken = copy.deepcopy(temporal)
             broken[3][field] = value
@@ -555,10 +555,10 @@ class GpuArtifactBinding(unittest.TestCase):
 
     def test_coherent_interface_uses_the_exact_portable_worker_and_module(self):
         events = copy.deepcopy(self.events)
-        events[3].update(abi=3, factory="blah2_gpu_create_coherent", workerMode="--coherent-v1")
+        events[3].update(abi=7, factory="blah2_gpu_create_coherent", workerMode="--coherent-v1")
         events[4].update(factory="blah2_gpu_create_coherent", workerMode="--coherent-v1")
         self.assertTrue(self.validate(events)["passed"])
-        for field, value in (("abi", 4), ("workerMode", ""), ("factory", "blah2_gpu_create")):
+        for field, value in (("abi", 6), ("workerMode", ""), ("factory", "blah2_gpu_create")):
             broken = copy.deepcopy(events)
             broken[3][field] = value
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "unexpected module"):

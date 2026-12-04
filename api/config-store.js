@@ -156,6 +156,9 @@ function setupDefaults() {
     config.capture.replay.file = path.join(process.env.VECTORWARP_MACOS_STATE, 'recordings', 'recording.blah2iq');
     config.process.bearing.manifold_recorder.path = path.join(
       process.env.VECTORWARP_MACOS_STATE, 'calibration', 'manifold-samples.jsonl');
+    if (config.process?.evidence?.causal_funnel)
+      config.process.evidence.causal_funnel.path = path.join(
+        process.env.VECTORWARP_MACOS_STATE, 'causal-funnel');
   }
   return config;
 }
@@ -319,7 +322,7 @@ function readConfig(filename, {requiredPlanFile} = {}) {
           prefix !== 'process.multi_illuminator' && !prefix.startsWith('process.multi_illuminator.') &&
           prefix !== 'capture.aircraft_clips' && !prefix.startsWith('capture.aircraft_clips.') &&
           prefix !== 'truth.remote_id' && !prefix.startsWith('truth.remote_id.') &&
-          !prefix.startsWith('process.reference_synthesis.target_protection_') &&
+          prefix !== 'process.reference_synthesis' && !prefix.startsWith('process.reference_synthesis.') &&
           prefix !== 'save.complex_cutout' && !prefix.startsWith('save.complex_cutout.') &&
           prefix !== 'network.ports.illuminator' &&
           prefix !== 'save.retention' && !prefix.startsWith('save.retention.'))
@@ -460,18 +463,26 @@ function migrateKnownDefaults(filename, {report = value => console.error(JSON.st
   if (parsed.capture?.replay && parsed.capture.replay.provenance === undefined) {
     parsed.capture.replay.provenance = 'legacy-unqualified'; changed = true;
   }
-  // Released deep-TBD configurations predate disjoint confirmation. Repair only
+  // Released multi-CPI configurations predate disjoint confirmation. Repair only
   // that already-enabled policy, never ordinary saves or a new preset selection.
   const required = temporalConfirmationRequirements(parsed);
   if (parsed.process?.detection?.enable === true &&
-      parsed.process.detection.track_before_detect?.enable === true && required) {
+      (parsed.process.detection.track_before_detect?.enable === true ||
+       (parsed.process.detection.integration_cpis ?? 1) >= 2) && required) {
     const {N, misses, minimumWindow, minimumMisses} = required;
     const nextN = Math.max(N, minimumWindow), nextMisses = Math.max(misses, minimumMisses);
     if (nextN !== N || nextMisses !== misses) {
-      const candidate = readConfig(filename).config;
-      candidate.process.tracker.initiate.N = nextN;
-      candidate.process.tracker.delete = nextMisses;
-      if (validateConfig(candidate).valid) {
+      const candidate = JSON.parse(JSON.stringify(readConfig(filename).config));
+      const overlay = (target, patch) => {
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+        const result = target && typeof target === 'object' && !Array.isArray(target) ? {...target} : {};
+        for (const [key, value] of Object.entries(patch)) result[key] = overlay(result[key], value);
+        return result;
+      };
+      const mergedCandidate = overlay(candidate, parsed);
+      mergedCandidate.process.tracker.initiate.N = nextN;
+      mergedCandidate.process.tracker.delete = nextMisses;
+      if (validateConfig(mergedCandidate).valid) {
         parsed.process.tracker.initiate.N = nextN;
         parsed.process.tracker.delete = nextMisses;
         trackerConfirmationChanges.push(

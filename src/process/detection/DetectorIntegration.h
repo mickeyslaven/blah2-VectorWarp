@@ -1137,6 +1137,7 @@ public:
       const bool spatialRequested = input->spatialBeams || input->spatialChannels ||
         input->spatialWeights;
       const Map<std::complex<double>>* coherentMap = input->complex;
+      std::optional<Map<std::complex<double>>> correctedMap;
       if (spatialRequested) {
         if (!input->channelMaps || !input->spatialWeights || !input->spatialBeams ||
             input->spatialChannels != input->channelMaps->size() ||
@@ -1153,6 +1154,11 @@ public:
         spatial->owners = *input->channelMaps;
         spatial->importedCaf = input->importedCaf;
         for (const auto& map : spatial->owners) spatial->channels.push_back(map.get());
+      } else if (!causalExecutor_) {
+        correctedMap.emplace(*input->complex);
+        for (auto& row : correctedMap->data)
+          for (auto& value : row) value *= *correction;
+        coherentMap = &*correctedMap;
       }
       // The input interval is the newest CPI, not the accumulated window.
       const integration::CoherentPathEvidence::SourcePilot sourcePilot{

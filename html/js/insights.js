@@ -561,7 +561,7 @@
         selectedAircraftId = selectRadarAssociatedAircraft(selectedAircraftId, rows, autoSelectRadarAircraft);
         selectedAircraftSnapshot = rows.find(row => aircraftIdentity(row) === selectedAircraftId) || selectedAircraftSnapshot;
         renderSelectedAircraftCard(rows);
-        layer?._updatePositions?.();
+        layer?._updatePositions?.(true);
       });
     }
     addRecordingControl();
@@ -932,7 +932,7 @@
       if (aircraftDrawer) aircraftDrawer.open = false;
       document.querySelectorAll?.('.location-aircraft-marker.selected').forEach(marker =>
         marker.classList.remove('selected'));
-      document.querySelector?.('.location-aircraft-layer')?._updatePositions?.();
+      document.querySelector?.('.location-aircraft-layer')?._updatePositions?.(true);
       selectedIcon?.focus();
       if (document.activeElement !== selectedIcon) aircraftDrawer?.querySelector('summary')?.focus();
     };
@@ -1077,6 +1077,7 @@
           layer._flightTrail = document.createElementNS('http://www.w3.org/2000/svg', 'g');
           layer._flightTrail.setAttribute('class', 'location-aircraft-flight-trail');
           svg.appendChild(layer._flightTrail);
+          layer._aircraftStems = path('location-aircraft-stems');
           layer._altitudeConnector = path('location-aircraft-altitude-connector');
           layer.appendChild(svg);
         }
@@ -1103,7 +1104,7 @@
         map.on('move', () => layer._schedulePositionUpdate(false));
         map.on('resize', () => layer._schedulePositionUpdate(true));
         const endMapTransform = () => layer._schedulePositionUpdate(true);
-        ['moveend', 'zoomend', 'rotateend', 'pitchend'].forEach(name =>
+        ['moveend', 'zoomend', 'rotateend', 'pitchend', 'idle'].forEach(name =>
           map.on(name, endMapTransform));
       }
       layer._aircraftMarkers ||= new Map();
@@ -1145,13 +1146,13 @@
       for (const item of aircraft) {
         const info = aircraftInfo(item);
         const heading = info.heading;
-        const aircraftId = info.hex || `${info.label}:${item.lat}:${item.lon}`;
+        const aircraftId = aircraftIdentity(item) || `${info.label}:${item.lat}:${item.lon}`;
         seenAircraft.add(aircraftId);
         let record = layer._aircraftMarkers.get(aircraftId);
         if (!record) {
           const marker = document.createElement('div');
           marker.className = 'location-aircraft-marker';
-          Object.assign(marker.style, {position: 'absolute', width: '38px', height: '46px',
+          Object.assign(marker.style, {position: 'absolute', width: '38px', height: '38px',
             transform: 'translate(-50%, -50%)', pointerEvents: 'none'});
           marker.tabIndex = -1;
           marker.innerHTML = '<span class="location-aircraft-icon"></span><span class="location-aircraft-label"></span>';
@@ -1163,7 +1164,7 @@
             if (event.target?.closest?.('a')) return;
             event.stopPropagation?.();
             const currentInfo = aircraftInfo(record.item);
-            const currentId = currentInfo.hex || `${currentInfo.label}:${record.item.lat}:${record.item.lon}`;
+            const currentId = aircraftIdentity(record.item) || `${currentInfo.label}:${record.item.lat}:${record.item.lon}`;
             selectedAircraftId = selectedAircraftId === currentId ? null : currentId;
             if (selectedAircraftId) selectedAircraftSnapshot = record.item;
             layer.querySelectorAll?.('.location-aircraft-marker').forEach(candidate =>
@@ -1173,7 +1174,7 @@
             if (selectedAircraftId && aircraftDrawer) aircraftDrawer.open = true;
             if (selectedAircraftId && controlsDrawer) controlsDrawer.open = false;
             renderSelectedAircraftCard(layer._aircraftSnapshot || []);
-            layer._updatePositions?.();
+            layer._updatePositions?.(true);
           };
           record.icon.addEventListener?.('click', selectAircraft);
           record.icon.addEventListener?.('keydown', event => {
@@ -1239,12 +1240,13 @@
         zoom = finite(map.getZoom?.()) ?? 0) => {
         if (pitch <= 0) return 0;
         const altitudeFeet = Number.isFinite(item.altitude) ? item.altitude : aircraftInfo(item).altitude;
-        const groundMeters = finite(sites[0]?.altitude) ?? 0;
+        const localTerrain = finite(map.queryTerrainElevation?.([Number(item.lon), Number(item.lat)]));
+        const groundMeters = localTerrain !== null ? localTerrain : (finite(sites[0]?.altitude) ?? 0);
         const heightMeters = altitudeFeet === null ? 0 : Math.max(0, altitudeFeet * .3048 - groundMeters);
         const metersPerPixel = Math.cos(Number(item.lat) * Math.PI / 180) * 2 * Math.PI * 6378137 /
           (512 * Math.pow(2, zoom));
-        return Math.min(240, heightMeters / Math.max(.01, metersPerPixel) *
-          Math.sin(pitch * Math.PI / 180));
+        return Math.min(Math.max(360, (container.clientHeight || 600) * .6),
+          heightMeters / Math.max(.01, metersPerPixel) * Math.sin(pitch * Math.PI / 180));
       };
       layer._updatePositions = (settled = false) => {
         const updateNow = window.performance?.now?.() ?? Date.now();
@@ -1258,13 +1260,59 @@
         const mapBearing = finite(map.getBearing?.()) ?? 0;
         const mapPitch = finite(map.getPitch?.()) ?? 0;
         const mapZoom = finite(map.getZoom?.()) ?? 0;
-        const line = points => points.map((point, index) =>
-          `${index ? 'L' : 'M'}${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ');
+        const mapWidth = container.clientWidth || 0;
+        const mapHeight = container.clientHeight || 0;
+        const maxSvgCoord = Math.max(mapWidth, mapHeight, 1000) * 3.5;
+        const validScreenPoint = point => Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
+          Math.abs(point.x) <= maxSvgCoord && Math.abs(point.y) <= maxSvgCoord;
+        const mercatorMatrix = map?._camera?.transform?.mercatorMatrix || map?.transform?.mercatorMatrix;
+        const MercatorCoord = window.maplibregl?.MercatorCoordinate;
+        const clipSpace = (lon, lat, altMeters = 0) => {
+          if (!mercatorMatrix || !MercatorCoord?.fromLngLat || !mapWidth || !mapHeight) return null;
+          const mc = MercatorCoord.fromLngLat([lon, lat], altMeters);
+          const x = mercatorMatrix[0] * mc.x + mercatorMatrix[4] * mc.y + mercatorMatrix[8] * mc.z + mercatorMatrix[12];
+          const y = mercatorMatrix[1] * mc.x + mercatorMatrix[5] * mc.y + mercatorMatrix[9] * mc.z + mercatorMatrix[13];
+          const w = mercatorMatrix[3] * mc.x + mercatorMatrix[7] * mc.y + mercatorMatrix[11] * mc.z + mercatorMatrix[15];
+          if (!Number.isFinite(w)) return null;
+          return {x, y, w};
+        };
+        const project3dPoint = (lon, lat, altitudeFeet, fallbackGround) => {
+          const ground = fallbackGround || map.project([lon, lat]);
+          const csGround = clipSpace(lon, lat, 0);
+          if (csGround && csGround.w <= 1e-4) return {behind: true, ground, flight: ground};
+          if (mapPitch <= 0 || altitudeFeet === null || !Number.isFinite(altitudeFeet))
+            return {behind: false, ground, flight: ground};
+          const localTerrain = finite(map.queryTerrainElevation?.([lon, lat]));
+          const altMeters = Math.max((localTerrain ?? 0) * 1.12, altitudeFeet * .3048);
+          const cs = clipSpace(lon, lat, altMeters);
+          if (cs) {
+            if (cs.w <= 1e-4) return {behind: true, ground, flight: ground};
+            const sx = (cs.x / cs.w + 1) * .5 * mapWidth;
+            const sy = (1 - cs.y / cs.w) * .5 * mapHeight;
+            if (Number.isFinite(sx) && Number.isFinite(sy))
+              return {behind: false, ground, flight: {x: sx, y: sy}};
+          }
+          const lift = altitudeLiftFor({lon, lat, altitude: altitudeFeet}, mapPitch, mapZoom);
+          return {behind: false, ground, flight: {x: ground.x, y: ground.y - lift}};
+        };
+        const clippedPolyline = points => {
+          let d = '', open = false, prev = null;
+          const maxJump = Math.max(mapWidth, mapHeight, 1000) * 1.6;
+          for (const point of points) {
+            if (!validScreenPoint(point)) { open = false; prev = null; continue; }
+            if (prev && Math.hypot(point.x - prev.x, point.y - prev.y) > maxJump) open = false;
+            d += `${open ? 'L' : 'M'}${point.x.toFixed(1)} ${point.y.toFixed(1)} `;
+            open = true; prev = point;
+          }
+          return d.trim();
+        };
         // MapLibre's public project() samples terrain elevation. That is right
         // for aircraft and site markers, but it makes mathematical bistatic
         // ellipses visibly ripple over hills. Project radar cages against the
         // zero-elevation map plane so their geometry stays smooth and exact.
         const projectFlatRadarPoint = (longitude, latitude) => {
+          const cs = clipSpace(longitude, latitude, 0);
+          if (cs && cs.w <= 1e-4) return null;
           const transform = map?._camera?.transform;
           const LngLat = window.maplibregl?.LngLat;
           if (transform?.locationToScreenPoint && LngLat?.convert) {
@@ -1290,9 +1338,8 @@
         layer._coveragePath?.setAttribute('d', layer._coverageUsesMapLayer ? '' : coveragePath);
         for (const {item, path: radarPath, associated} of layer._radarTrackPaths.values()) {
           const points = item.latitude.map((latitude, index) =>
-            projectFlatRadarPoint(item.longitude[index], latitude))
-            .filter(point => Number.isFinite(point?.x) && Number.isFinite(point?.y));
-          const outline = points.length > 2 ? line(points) : '';
+            projectFlatRadarPoint(item.longitude[index], latitude));
+          const outline = clippedPolyline(points);
           radarPath.setAttribute('d', outline);
           const hasAssociation = finite(item.associatedAltitude) !== null;
           associated.setAttribute('d', hasAssociation ? outline : '');
@@ -1301,24 +1348,30 @@
         }
         const modelInstances = [];
         const aircraftLabelCandidates = [];
-        const mapWidth = container.clientWidth || 0;
-        const mapHeight = container.clientHeight || 0;
+        const stemSegments = [];
         [...layer._aircraftMarkers.values(), ...layer._siteMarkers.values()].forEach(
           ({item, marker, icon, heading, flightPathAngle, isAircraft}) => {
-        const point = map.project([Number(item.lon), Number(item.lat)]);
-        const altitudeLift = isAircraft ? altitudeLiftFor(item, mapPitch, mapZoom) : 0;
+        const lon = Number(item.lon), lat = Number(item.lat);
+        const groundPoint = map.project([lon, lat]);
+        const altitudeFeet = isAircraft ? (Number.isFinite(item.altitude) ? item.altitude : aircraftInfo(item).altitude) : null;
+        const projected = isAircraft ? project3dPoint(lon, lat, altitudeFeet, groundPoint) : {behind: false, ground: groundPoint, flight: groundPoint};
+        const point = projected.flight;
         marker.style.left = `${point.x}px`;
-        marker.style.top = `${point.y - altitudeLift}px`;
-        const onScreen = point.x >= -80 && point.x <= mapWidth + 80 &&
-          point.y - altitudeLift >= -80 && point.y - altitudeLift <= mapHeight + 80;
+        marker.style.top = `${point.y}px`;
+        const onScreen = !projected.behind && Number.isFinite(point.x) && Number.isFinite(point.y) &&
+          point.x >= -80 && point.x <= mapWidth + 80 &&
+          point.y >= -80 && point.y <= mapHeight + 80;
         marker.style.visibility = onScreen ? 'visible' : 'hidden';
         if (isAircraft && icon) {
-          const aircraftId = aircraftInfo(item).hex || aircraftInfo(item).label;
+          const aircraftId = aircraftIdentity(item);
           const selected = selectedAircraftId === aircraftId;
           marker.classList?.toggle('selected', selected);
           icon.setAttribute('aria-pressed', String(selected));
+          if (onScreen && mapPitch >= 8 && validScreenPoint(projected.ground) &&
+              Math.hypot(projected.ground.x - point.x, projected.ground.y - point.y) > 4)
+            stemSegments.push(`M${projected.ground.x.toFixed(1)} ${projected.ground.y.toFixed(1)}L${point.x.toFixed(1)} ${point.y.toFixed(1)}`);
           if (onScreen) aircraftLabelCandidates.push({marker, item, x: point.x,
-            y: point.y - altitudeLift, selected,
+            y: point.y, selected,
             radarTracked: Boolean(item.radar_track_id)});
           const rotation = aircraftScreenRotation(heading, mapBearing);
           const yaw = rotation === null ? 0 : rotation;
@@ -1326,14 +1379,15 @@
           icon.dataset.flightPath = pitch > .5 ? 'climbing' : pitch < -.5 ? 'descending' : 'level';
           const modelSize = mapZoom < 6 ? 8 : mapZoom < 7.5 ? 9.5 : 11;
           if (onScreen) modelInstances.push({model: aircraftKind(item), x: point.x,
-            y: point.y - altitudeLift, yaw, pitch, size: modelSize,
+            y: point.y, yaw, pitch, cameraPitch: mapPitch, size: modelSize,
             color: item._radar_position ? radarVisualSemantics.colors.independent : aircraftAltitudeColor(item)});
         } else if (onScreen) {
           modelInstances.push({model: item.kind === 'transmitter' ? 'transmitter' : 'receiver',
-            x: point.x, y: point.y - 23, yaw: -mapBearing, pitch: 0,
+            x: point.x, y: point.y - 6, yaw: -mapBearing, pitch: 0, cameraPitch: mapPitch,
             size: item.kind === 'transmitter' ? 15 : 14, color: item.kind === 'transmitter' ? '#ff8754' : '#8fe7df'});
         }
         });
+        layer._aircraftStems?.setAttribute('d', stemSegments.join(' '));
         // Aircraft labels are HTML overlays rather than native map symbols, so
         // the map cannot perform collision avoidance for them. Apply a stable
         // screen-space declutter pass on every camera update.  Selected and
@@ -1346,7 +1400,7 @@
           const point = map.project([Number(item.lon), Number(item.lat)]);
           occupied.push(item.kind === 'transmitter' ?
             {left: point.x + 18, right: point.x + 164, top: point.y - 54, bottom: point.y - 18} :
-            {left: point.x - 164, right: point.x - 18, top: point.y + 8, bottom: point.y + 38});
+            {left: point.x - 164, right: point.x - 16, top: point.y - 10, bottom: point.y + 20});
         }
         const mobile = mapWidth <= 760;
         const labelLimit = mapZoom < 6 ? (mobile ? 3 : 4) :
@@ -1380,13 +1434,12 @@
         const selectedIsRadar = layer._aircraftSnapshot.some(item => aircraftIdentity(item) === selectedAircraftId && item._radar_position);
         const history = selectedAircraftId ? (selectedIsRadar ? radarAircraftTrackHistories : aircraftTrackHistories).get(selectedAircraftId) || [] : [];
         const points = history.map(point => {
-          const projected = map.project([point.lon, point.lat]);
-          return {x: projected.x, groundY: projected.y,
-            flightY: projected.y - altitudeLiftFor(point, mapPitch, mapZoom), altitude: point.altitude};
+          const proj = project3dPoint(point.lon, point.lat, point.altitude);
+          if (proj.behind || !validScreenPoint(proj.ground) || !validScreenPoint(proj.flight)) return null;
+          return {groundX: proj.ground.x, groundY: proj.ground.y,
+            flightX: proj.flight.x, flightY: proj.flight.y, altitude: point.altitude};
         });
-        const path = (values, y) => values.map((point, index) =>
-          `${index ? 'L' : 'M'}${point.x.toFixed(1)} ${point[y].toFixed(1)}`).join(' ');
-        layer._groundTrail?.setAttribute('d', points.length > 1 ? path(points, 'groundY') : '');
+        layer._groundTrail?.setAttribute('d', clippedPolyline(points.map(p => p ? {x: p.groundX, y: p.groundY} : null)));
         if (layer._flightTrail) {
           // A path cannot vary its stroke color along an arbitrary rise and
           // descent. Reuse one short path per recorded leg instead. Frequent
@@ -1401,20 +1454,25 @@
           }
           while (layer._flightTrail.children.length > legs)
             layer._flightTrail.lastElementChild.remove();
+          const maxLegJump = Math.max(mapWidth, mapHeight, 1000) * 1.6;
           for (let index = 0; index < legs; index++) {
             const from = points[index], to = points[index + 1];
+            const segment = layer._flightTrail.children[index];
+            if (!from || !to || Math.hypot(to.flightX - from.flightX, to.flightY - from.flightY) > maxLegJump) {
+              segment.setAttribute('d', '');
+              continue;
+            }
             const altitudeValues = [from.altitude, to.altitude].filter(Number.isFinite);
             const altitude = altitudeValues.length ?
               altitudeValues.reduce((sum, value) => sum + value, 0) / altitudeValues.length : null;
-            const segment = layer._flightTrail.children[index];
-            segment.setAttribute('d', `M${from.x.toFixed(1)} ${from.flightY.toFixed(1)}L${to.x.toFixed(1)} ${to.flightY.toFixed(1)}`);
+            segment.setAttribute('d', `M${from.flightX.toFixed(1)} ${from.flightY.toFixed(1)}L${to.flightX.toFixed(1)} ${to.flightY.toFixed(1)}`);
             segment.setAttribute('stroke', selectedIsRadar ? radarVisualSemantics.colors.independent : aircraftAltitudeColor({altitude}));
           }
         }
-        const last = points[points.length - 1];
+        const last = [...points].reverse().find(Boolean);
         layer._altitudeConnector?.setAttribute('stroke', selectedIsRadar ? radarVisualSemantics.colors.independent : aircraftAltitudeColor({altitude: last?.altitude}));
-        layer._altitudeConnector?.setAttribute('d', last && Math.abs(last.groundY - last.flightY) > 1 ?
-          `M${last.x.toFixed(1)} ${last.groundY.toFixed(1)}L${last.x.toFixed(1)} ${last.flightY.toFixed(1)}` : '');
+        layer._altitudeConnector?.setAttribute('d', last && Math.hypot(last.groundX - last.flightX, last.groundY - last.flightY) > 1 ?
+          `M${last.groundX.toFixed(1)} ${last.groundY.toFixed(1)}L${last.flightX.toFixed(1)} ${last.flightY.toFixed(1)}` : '');
         }
       };
       layer._schedulePositionUpdate?.(true);
@@ -1595,10 +1653,20 @@
     locationMapLayers.syncBearingOverlayLayers(map, bearingRows);
     locationMapLayers.syncFusionEnvelopeLayers(map, fusionEnvelopes);
     renderSelectedAircraftCard(mapAircraft);
-    renderAircraftOverlays(mapAircraft, [
-      {...receiver, kind: 'receiver', name: receiver.name || 'Receiver'},
-      {...transmitter, kind: 'transmitter', name: transmitter.name || 'Illuminator'}
-    ], radarTrackOverlays, showRadarCoverageOnMap ? coverage : null);
+    const siteList = [{...receiver, kind: 'receiver', name: receiver.name || 'Receiver'}];
+    const seenTx = new Set();
+    const addTxSite = (tx, fallbackName) => {
+      const lat = finite(tx?.latitude), lon = finite(tx?.longitude);
+      if (lat === null || lon === null) return;
+      const key = `${lat.toFixed(4)}:${lon.toFixed(4)}`;
+      if (seenTx.has(key)) return;
+      seenTx.add(key);
+      siteList.push({...tx, latitude: lat, longitude: lon, kind: 'transmitter', name: tx.name || fallbackName || 'Illuminator'});
+    };
+    addTxSite(transmitter, 'Illuminator');
+    for (const lane of array(laneContext?.illuminators))
+      if (lane?.enabled !== false && lane?.transmitter) addTxSite(lane.transmitter, lane.id);
+    renderAircraftOverlays(mapAircraft, siteList, radarTrackOverlays, showRadarCoverageOnMap ? coverage : null);
     const trackStateLabel = tracks.length || independentPositions.length ?
       `${tracks.length} channel tracks · ${independentPositions.length} independent radar positions · ${mapAircraft.length} aircraft shown${showRadarTracksOnMap ? ' · ellipses shown' : ''}` :
       'No current radar tracks';
@@ -2245,9 +2313,9 @@
       <section class="info-card"><h2>Evidence recorder</h2><dl>
         <div><dt>Frequency</dt><dd>${frequencyHz === null ? '—' : `${number(frequencyHz / 1e6, 3)} MHz`}</dd></div>
         <div><dt>State</dt><dd>${escapeHtml(recorderState)}${recorder.automatic ? ' · automatic collection' : ''}</dd></div>
-        <div><dt>Corpus</dt><dd>${recorder.path ? escapeHtml(recorder.path) : 'No corpus configured'}</dd></div>
+        <div><dt>Calibration file</dt><dd>${recorder.path ? escapeHtml(recorder.path) : 'No file configured'}</dd></div>
         <div><dt>Retained cohorts</dt><dd>${integer(cohorts.files)}</dd></div>
-        <div><dt>Last write</dt><dd>${recorder.last_write_at ? escapeHtml(timeLabel(recorder.last_write_at)) : 'No evidence written'}</dd></div>
+        <div><dt>Last write</dt><dd>${recorder.last_write_at ? escapeHtml(timeLabel(recorder.last_write_at)) : 'No samples written'}</dd></div>
         <div><dt>Recorder errors</dt><dd>${recorder.error ? escapeHtml(recorder.error) : 'None'}</dd></div>
       </dl></section>
       <section class="info-card"><h2>Reference stability</h2><dl>

@@ -662,8 +662,10 @@ function validateConfig(config, baseline = null, options = {}) {
   }
   string(device.type, 'capture.device.type');
   const profile = DEVICE_PROFILES.find(item => item.type === device.type);
-  if (!profile) errors.push('capture.device.type is not supported');
-  else {
+  if (!profile) {
+    if (!(replay.state === true && device.type === 'Unconfigured'))
+      errors.push('capture.device.type is not supported');
+  } else {
     const allowed = new Set(Object.keys(profile.device));
     Object.keys(device).forEach(key => {
       // Keep a dormant Kraken record when switching receiver profiles.
@@ -791,7 +793,7 @@ function validateConfig(config, baseline = null, options = {}) {
           errors.push('process.reference_synthesis.channels requires at least two reference channels in array_eigenbeam mode');
       }
     }
-    if (capture.fs !== 2400000)
+    if (replay.state !== true && capture.fs !== 2400000)
       errors.push('KrakenSDR Suite V2 requires capture.fs to be 2400000');
     if (capture.fc < 24000000 || capture.fc > 1766000000)
       advise('capture.fc', 'Outside the standard tuner range. Check upstream tuning.');
@@ -855,9 +857,9 @@ function validateConfig(config, baseline = null, options = {}) {
     if (Array.isArray(device.antenna)) device.antenna.forEach((value, index) =>
       string(value, `capture.device.antenna[${index}]`));
   } else if (device.type === 'HackRF') {
-    if (capture.fs < 2000000 || capture.fs > 20000000)
+    if (replay.state !== true && (capture.fs < 2000000 || capture.fs > 20000000))
       errors.push('capture.fs must be between 2 and 20 MS/s for HackRF');
-    if (capture.fc < 1000000)
+    if (replay.state !== true && capture.fc < 1000000)
       errors.push('capture.fc must be at least 1 MHz for HackRF');
     ['serial', 'gain_lna', 'gain_vga', 'amp_enable'].forEach(key => {
       if (!Array.isArray(device[key]) || device[key].length !== 2)
@@ -897,10 +899,12 @@ function validateConfig(config, baseline = null, options = {}) {
   } else if (device.type === 'RspDuo') {
     if (device.serial !== undefined && (typeof device.serial !== 'string' || device.serial.length > 63 || !/^[\x20-\x7e]*$/.test(device.serial)))
       errors.push('capture.device.serial must be an optional RSPduo serial string');
-    number(capture.fc, 'capture.fc', {integer: true, min: 1,
-      max: 2000000000});
-    oneOf(capture.fs, 'capture.fs',
-      [62500, 125000, 250000, 500000, 1000000, 2000000]);
+    if (replay.state !== true) {
+      number(capture.fc, 'capture.fc', {integer: true, min: 1,
+        max: 2000000000});
+      oneOf(capture.fs, 'capture.fs',
+        [62500, 125000, 250000, 500000, 1000000, 2000000]);
+    }
     number(device.agcSetPoint, 'capture.device.agcSetPoint');
     number(device.bandwidthNumber, 'capture.device.bandwidthNumber',
       {integer: true, min: 0});

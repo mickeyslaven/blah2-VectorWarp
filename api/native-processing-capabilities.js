@@ -28,6 +28,7 @@ function selectResidentGpuDevice(report, requested = 'auto') {
   if (!report || report.version !== 1 || report.available !== true ||
       report.qualification !== 'not-run' || !Array.isArray(report.devices) ||
       report.devices.length > 16) fail('gpu-driver-status-unavailable');
+  const rankOf = kind => kind === 'discrete' ? 0 : kind === 'integrated' ? 1 : kind === 'virtual' ? 2 : 3;
   const seen = new Set(), eligible = [];
   for (const device of report.devices) {
     if (!device || typeof device.id !== 'string' || !device.id || device.id.length >= 96 ||
@@ -36,15 +37,19 @@ function selectResidentGpuDevice(report, requested = 'auto') {
         typeof device.shaderFloat64 !== 'boolean') fail('invalid-gpu-device-report');
     seen.add(device.id);
     // Unified FP32 + float-float resident pipeline runs on all Vulkan compute devices.
-    eligible.push(device.id);
+    eligible.push({
+      id: device.id,
+      rank: typeof device.deviceType === 'string' ? rankOf(device.deviceType) : 3,
+      memory: typeof device.memoryBytes === 'number' && Number.isFinite(device.memoryBytes) ? device.memoryBytes : 0
+    });
   }
-  eligible.sort();
+  eligible.sort((a, b) => (a.rank - b.rank) || (b.memory - a.memory) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   if (requested !== '' && requested !== 'auto') {
     if (typeof requested !== 'string' || !seen.has(requested)) fail('selected-gpu-device-unavailable');
     return requested;
   }
   if (!eligible.length) fail('no-device-with-required-features');
-  return eligible[0];
+  return eligible[0].id;
 }
 
 function parseNativeProcessingCapabilities(text) {
@@ -97,7 +102,7 @@ function readGpuDriverStatus(options = {}) {
     } catch (_) { /* Non-standalone installs use normal system discovery. */ }
   }
   return new Promise(resolve => run(worker, ['--driver-status'], {
-    timeout: 1500, maxBuffer: 32768, encoding: 'utf8', windowsHide: true,
+    timeout: 6000, maxBuffer: 32768, encoding: 'utf8', windowsHide: true,
     cwd: '/', env
   }, (error, stdout) => {
     try {

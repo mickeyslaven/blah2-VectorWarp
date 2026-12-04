@@ -532,7 +532,7 @@ public:
   if(!productsOnly&&shape_.folded&&shape_.bins==1)spectrumReductionLayout(shape_.decimation,work.bytes);
   constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-  metadata_=std::make_unique<Buffer>(context,metaWords*4,productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|host):host,preferred);
+  metadata_=std::make_unique<Buffer>(context,metaWords*4,host,preferred|(productsOnly?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0u));
   if(!productsOnly){
    const uint64_t phaseCount=shape_.folded?uint64_t(shape_.decimation)+shape_.bins:1;
    if(phaseCount*16>context.candidate.properties.limits.maxStorageBufferRange)throw std::runtime_error("Spectrum phase storage unsupported");
@@ -579,7 +579,7 @@ public:
   // spectrum kernels. The final-product route never dispatches those kernels.
   std::vector<Buffer*> bindings{metadata_.get(),&canonical,&reference_,&work_,
     phases_?phases_.get():metadata_.get(),output_?output_.get():metadata_.get()};
-  if(productsOnly_)for(const auto* binding:bindings)binding->requireDeviceLocal("canonical source reference");
+  if(productsOnly_)for(const auto* binding:{&canonical,&reference_,&work_})binding->requireDeviceLocal("canonical source reference");
   for(const auto& entry:shaderSources())kernels_.push_back(std::make_unique<Kernel>(context_,entry.second.c_str(),bindings));
   if(config_.atscPilotAided){
    if(!productsOnly_||config_.mode!=ReferenceMode::capturedDedicated||

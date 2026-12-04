@@ -1096,8 +1096,12 @@ extern "C" std::string blah2_gpu_driver_status(unsigned version) {
     }
     if (!first) json << ',';
     first = false;
+    const char* deviceType = item.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete" :
+      item.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "virtual";
     json << "{\"id\":" << blah2::gpuDiagnosticString(item.info.id)
       << ",\"name\":" << blah2::gpuDiagnosticString(item.info.name)
+      << ",\"deviceType\":\"" << deviceType << '"'
+      << ",\"memoryBytes\":" << item.info.memoryBytes
       << ",\"vendorId\":" << item.properties.vendorID
       << ",\"deviceId\":" << item.properties.deviceID
       << ",\"driverId\":" << driver.driverID

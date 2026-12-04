@@ -140,7 +140,8 @@ function validateDiscoveryInput(input) {
       input.compiledLiveTypes.some(type => !RECEIVER_TYPES.includes(type)) ||
       new Set(input.compiledLiveTypes).size !== input.compiledLiveTypes.length)
     throw inputError('request.compiledLiveTypes must be a unique list of supported receiver types.');
-  const configuredType = input.config.capture?.device?.type;
+  const rawType = input.config.capture?.device?.type;
+  const configuredType = rawType === 'Unconfigured' ? undefined : rawType;
   if (configuredType !== undefined && !RECEIVER_TYPES.includes(configuredType))
     throw inputError('request.config.capture.device.type is not supported.');
   return {config: input.config,

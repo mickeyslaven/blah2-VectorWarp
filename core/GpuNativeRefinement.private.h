@@ -3,7 +3,10 @@
 namespace gpu_native {
 constexpr uint32_t fft = 1024, maxBins = 2048, tileBlocks = 64, statusWords = 16;
 inline constexpr uint32_t selectFft(uint32_t bins) { return bins <= 512u ? 1024u : (bins <= 1024u ? 2048u : 4096u); }
-inline constexpr uint32_t selectSolveMax(uint32_t bins) { return bins <= 1024u ? 1024u : 2048u; }
+inline constexpr uint32_t selectSolveMax(uint32_t bins) {
+  const uint32_t rounded = ((bins + 63u) / 64u) * 64u;
+  return rounded < 256u ? 256u : (rounded > 2048u ? 2048u : rounded);
+}
 inline std::string withGeometry(const std::string& body, uint32_t fftLen, uint32_t solveMax) {
   const uint32_t r1 = (fftLen == 1024u) ? 32u : 64u;
   const uint32_t r2 = (fftLen == 4096u) ? 64u : 32u;
@@ -783,6 +786,7 @@ class Timestamps {
   uint32_t observedMask_=0;
 public:
   explicit Timestamps(Context& context):context_(context) {
+    if (!context.timestampValidBits) return;
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType=VK_QUERY_TYPE_TIMESTAMP;
     info.queryCount=24;
@@ -793,13 +797,19 @@ public:
   uint32_t observedMask()const{return observedMask_;}
   ~Timestamps(){ if(pool_) vkDestroyQueryPool(context_.device,pool_,nullptr); }
   void begin(VkCommandBuffer command,uint32_t stage) {
+    if (!pool_) return;
     vkCmdResetQueryPool(command,pool_,2*stage,2);
     vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,pool_,2*stage);
   }
   void end(VkCommandBuffer command,uint32_t stage) {
+    if (!pool_) return;
     vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,pool_,2*stage+1);
   }
   double milliseconds(uint32_t stage) {
+    if (!pool_) {
+      if(stage>=observed_.size())throw std::logic_error("GPU timestamp evidence index overflow");
+      observed_[stage]=0.0; observedMask_|=1u<<stage; return 0.0;
+    }
     gpu_host::Scope hostQuery(context_.hostTiming,"query.read",stage);
     uint64_t ticks[2]{};
     context_.requireReadable();

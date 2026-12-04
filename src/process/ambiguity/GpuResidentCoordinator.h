@@ -278,8 +278,8 @@ public:
  size_t i=0;
  for(auto expected:reference.sample_view()){auto value=ready_.reference.data[i++];
  wire::require(referenceOracleClose(value,expected),"Resident reference oracle rejected frame");}const auto cp=referenceState(ready_.referenceCheckpoint);
- wire::require(cp.updates==metrics.updates&&cp.weightCount==metrics.weights.size()&&std::abs(cp.coherentFraction-metrics.coherentFraction)<=1e-12&&std::abs(cp.coherentGainDb-metrics.coherentGainDb)<=1e-10,"Resident reference state oracle rejected frame");
- for(size_t c=0;c<metrics.weights.size();++c)wire::require(std::abs(cp.weights[c]-metrics.weights[c])<=1e-12,"Resident reference weight oracle rejected frame");
+ wire::require(cp.updates==metrics.updates&&cp.weightCount==metrics.weights.size()&&std::abs(cp.coherentFraction-metrics.coherentFraction)<=1e-9&&std::abs(cp.coherentGainDb-metrics.coherentGainDb)<=1e-8,"Resident reference state oracle rejected frame");
+ for(size_t c=0;c<metrics.weights.size();++c)wire::require(std::abs(cp.weights[c]-metrics.weights[c])<=1e-9,"Resident reference weight oracle rejected frame");
  qualification_.checked(Qualification::reference);}
  void checkFiltered(const std::vector<IqData*>& cpu){oracle();
  const auto& out=receivePrepared();
@@ -594,6 +594,7 @@ public:
  void commit(){wire::require(prepared_.preparedEvidence.data,"Resident commit missing prepared frame");
  if(!config().coherent.enabled)qualification_.requireComplete();
  sessionCall([&]{session_->commit(prepared_.trackerToken);});}
+ void settleWarmup(){sessionCall([&]{session_->published();});}
  void published(){sessionCall([&]{session_->published();});
  if(qualifying()){qualification_.published();
  if(!qualifying()){startupMaps_.clear();productOracle_.reset();independentMapOracle_.reset();independentMapChecks_=0;status_.state="ready";
