@@ -943,10 +943,10 @@ public:
         refuse(age, "source_delay_domain_excluded");
       else if (!sample.kernel) result.sourceCells[age] = uint64_t(row) * columns_ + uint64_t(source);
     }
-    FixedSamples samples;
-    if (!fixedProjectionSamples(projection, int(cell % columns_), samples)) return result;
+    FixedSamples samples; std::array<double, 8> rawPower{};
+    if (!fixedProjectionSamples(projection, int(cell % columns_), samples, rawPower.data())) return result;
     for (uint32_t age = 0; age < 8; ++age)
-      result.matchedNoncoherentScore += std::norm(samples.values[age]) / 8.;
+      result.matchedNoncoherentScore += rawPower[age] / 8.;
     if (!std::isfinite(result.matchedNoncoherentScore))
       throw std::invalid_argument("Dyadic matched noncoherent score is nonfinite");
     const auto partition = [&](const auto& self, uint32_t first, uint32_t length) -> void {
@@ -966,10 +966,8 @@ public:
       }
       auto& segment = result.segments[result.segmentCount++];
       segment.firstAge = first; segment.length = length; segment.coherence = coherence;
-      // Singletons retain the sampled power exactly: residual phase cannot
-      // alter NC evidence. Every longer segment owns its own numeric scale,
-      // so a strong sibling cannot underflow a coherent weak segment.
-      segment.power = length == 1 ? std::norm(samples.values[first]) :
+      // Singletons keep unrotated power; longer segments own their scale.
+      segment.power = length == 1 ? rawPower[first] :
         std::norm(sum / std::sqrt(double(length)) * scale);
       if (!std::isfinite(segment.power))
         throw std::invalid_argument("Dyadic coherence expiry segment power is nonfinite");
@@ -2902,7 +2900,7 @@ private:
       }
     }
   }
-  bool fixedProjectionSamples(const FixedProjection& projection, int column, FixedSamples& samples) const {
+  bool fixedProjectionSamples(const FixedProjection& projection, int column, FixedSamples& samples, double* rawPower = nullptr) const {
     if (column < projection.first || column >= projection.end) return false;
     const auto& hypothesis = projection.hypothesis;
     for (uint32_t age = 0; age < hypothesis.depth; ++age) {
@@ -2925,6 +2923,7 @@ private:
       else if (frame.mapOwner) value = sampleRange(frame.mapOwner->data[projection.rows[age]],
         0, column, projection.samples[age], frame.sourcePilot ? &frame.sourcePilot->correction : nullptr);
       else value = sampleRange(frame.cells, projection.rows[age], column, projection.samples[age]);
+      if (rawPower) rawPower[age] = std::norm(value);
       samples.values[age] = value * projection.phases[age];
       if (!std::isfinite(samples.values[age].real()) || !std::isfinite(samples.values[age].imag()))
         throw std::invalid_argument("Fixed coherent projection sample is nonfinite");
