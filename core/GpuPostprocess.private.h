@@ -485,8 +485,9 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)re
  if(!(best>0.0)||isnan(best)||isinf(best))return;
  for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power>second){second=power;secondBeam=beam;}}
  for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85])||excluded(beam,secondBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power>third){third=power;thirdBeam=beam;}}
- uint ratio2=second>0.0?uint(clamp(floor(31.0*second/best+0.5),0.0,31.0)):0u;
- uint ratio3=third>0.0?uint(clamp(floor(31.0*third/best+0.5),0.0,31.0)):0u;
+ float scaleB=best>1e20?1e-20:(best<1e-20?1e20:1.0);float nb=best*scaleB;
+ uint ratio2=second>0.0?uint(clamp(floor(31.0*((second*scaleB)/nb)+0.5),0.0,31.0)):0u;
+ uint ratio3=third>0.0?uint(clamp(floor(31.0*((third*scaleB)/nb)+0.5),0.0,31.0)):0u;
  uint secondCode=second>0.0?secondBeam+1u:0u,thirdCode=third>0.0?thirdBeam+1u:0u;
  s[m[86]+i]=0x80000000u|(bestBeam+1u)|(secondCode<<7u)|(thirdCode<<14u)|(ratio2<<21u)|(ratio3<<26u);
 }

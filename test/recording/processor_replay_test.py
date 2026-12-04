@@ -524,7 +524,7 @@ def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, c
                 write_portable_lineage(recording, channels, sample_rate, 204640000,
                     recording_frames * (recording_frame_samples or int(sample_rate * cpi)))
         status = StatusServer()
-        sinks = SinkGroup()
+        sinks = SinkGroup(max_retained_output=(16 << 20) if loop else MAX_RETAINED_OUTPUT)
         process = None
         try:
             if kind != "missing":
