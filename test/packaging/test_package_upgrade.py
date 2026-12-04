@@ -260,8 +260,8 @@ esac
         calls = self.log.read_text().splitlines()
         self.assertIn('stop vectorwarp-api.service', calls)
         self.assertIn('stop vectorwarp-receiver.service vectorwarp-receiver.socket vectorwarp-processor.service', calls)
-        self.assertIn('stop vectorwarp-restart.service vectorwarp-api.service', calls)
-        for unit in ('api', 'receiver', 'processor', 'restart'):
+        self.assertIn('stop vectorwarp-restart.service vectorwarp-heimdall.service vectorwarp-api.service', calls)
+        for unit in ('api', 'receiver', 'processor', 'heimdall', 'restart'):
             self.assertIn(f'show --property=MainPID --value vectorwarp-{unit}.service', calls)
         self.assertIn('VectorWarp stopped: radar, web interface', result.stdout)
         self.assertFalse(self.state.exists())
