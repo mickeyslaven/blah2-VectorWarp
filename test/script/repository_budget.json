@@ -13498,11 +13498,11 @@
         ],
         "context_characters:build-release": [
           653946,
-          665464
+          665614
         ],
         "context_characters:build-release/contracts": [
           387923,
-          419317
+          419380
         ],
         "context_characters:canonical-data": [
           161628,
@@ -13590,7 +13590,7 @@
         ],
         "context_characters:native-ambiguity/contracts": [
           194486,
-          1098195
+          1098377
         ],
         "context_characters:native-analysis": [
           121474,
@@ -13634,7 +13634,7 @@
         ],
         "context_characters:native-integration": [
           72595,
-          942600
+          942782
         ],
         "context_characters:native-integration/contracts": [
           42108,
@@ -13682,7 +13682,7 @@
         ],
         "context_characters:production": [
           7180993,
-          9191076
+          9191471
         ],
         "context_characters:qualified-private-gpu": [
           356690,
@@ -13694,7 +13694,7 @@
         ],
         "context_characters:receiver-control-api": [
           210477,
-          213679
+          213742
         ],
         "context_characters:receiver-control-api/contracts": [
           45375,
@@ -14302,11 +14302,11 @@
         ],
         "context_lines:build-release": [
           12603,
-          12837
+          12840
         ],
         "context_lines:build-release/contracts": [
           7746,
-          8490
+          8491
         ],
         "context_lines:canonical-data": [
           4311,
@@ -14390,7 +14390,7 @@
         ],
         "context_lines:native-ambiguity/contracts": [
           4145,
-          19071
+          19074
         ],
         "context_lines:native-analysis": [
           2335,
@@ -14434,7 +14434,7 @@
         ],
         "context_lines:native-integration": [
           1518,
-          16516
+          16519
         ],
         "context_lines:native-integration/contracts": [
           962,
@@ -14482,7 +14482,7 @@
         ],
         "context_lines:production": [
           132567,
-          166462
+          166469
         ],
         "context_lines:qualified-private-gpu": [
           6093,
@@ -14494,7 +14494,7 @@
         ],
         "context_lines:receiver-control-api": [
           3868,
-          3923
+          3924
         ],
         "context_lines:receiver-control-api/contracts": [
           796,
@@ -14566,11 +14566,11 @@
         ],
         "context_tokens:build-release": [
           163160,
-          166082
+          166102
         ],
         "context_tokens:build-release/contracts": [
           92078,
-          99113
+          99128
         ],
         "context_tokens:canonical-data": [
           39652,
@@ -14658,7 +14658,7 @@
         ],
         "context_tokens:native-ambiguity/contracts": [
           46619,
-          265774
+          265843
         ],
         "context_tokens:native-analysis": [
           33306,
@@ -14702,7 +14702,7 @@
         ],
         "context_tokens:native-integration": [
           17968,
-          235444
+          235513
         ],
         "context_tokens:native-integration/contracts": [
           11217,
@@ -14750,7 +14750,7 @@
         ],
         "context_tokens:production": [
           1798355,
-          2304035
+          2304139
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
@@ -14762,7 +14762,7 @@
         ],
         "context_tokens:receiver-control-api": [
           50747,
-          51610
+          51625
         ],
         "context_tokens:receiver-control-api/contracts": [
           10737,
@@ -14846,7 +14846,7 @@
         ],
         "lines:api": [
           26875,
-          28075
+          28076
         ],
         "lines:cmake": [
           1267,
@@ -14874,11 +14874,11 @@
         ],
         "lines:script": [
           27909,
-          28159
+          28162
         ],
         "lines:src": [
           45834,
-          69011
+          69014
         ],
         "lines:tools": [
           3146,

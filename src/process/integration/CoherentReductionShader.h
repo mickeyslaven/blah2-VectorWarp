@@ -422,8 +422,10 @@ PathResult exactPath(uint cell,uint guide,uint path,uint firstTrial,uint endTria
   if(maxExp==0) return peak;
   int expShift=maxExp-1023;
   vec4 values[8]; vec2 scale=vec2(0.0), power=vec2(0.0);
+  bool underflowed=false;
   for(uint age=0u;age<bankDepth;++age) {
     int er=int((rawRe[age].y>>20u)&0x7ffu), ei=int((rawIm[age].y>>20u)&0x7ffu);
+    if((er!=0&&er-expShift<1023-96)||(ei!=0&&ei-expShift<1023-96)) underflowed=true;
     vec2 reVal=(er!=0&&er-expShift>=1023-96)?ff_from_f64_bits(shiftBits64(rawRe[age],-expShift)):vec2(0.0);
     vec2 imVal=(ei!=0&&ei-expShift>=1023-96)?ff_from_f64_bits(shiftBits64(rawIm[age],-expShift)):vec2(0.0);
     values[age]=vec4(reVal,imVal);
@@ -461,6 +463,7 @@ PathResult exactPath(uint cell,uint guide,uint path,uint firstTrial,uint endTria
       sum=cff_add(sum,rotated);
     }
     vec2 sumPower=cff_norm2(sum);
+    if(underflowed&&sumPower.x<=1e-12) { peak.state=2u; return peak; }
     if(pruneCoherence!=0u&&ff_lt(sumPower,rejectedPower)) continue;
     vec2 coherence=ff_div(sumPower,denominator);
     if(!ff_finite(sumPower)||!ff_finite(coherence)) { peak.state=2u; return peak; }

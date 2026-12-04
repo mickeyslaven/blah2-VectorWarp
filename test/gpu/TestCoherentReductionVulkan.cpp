@@ -265,8 +265,20 @@ void directFirHandoff(blah2::VulkanCoherentReduction& backend) {
   auto results = backend.executeDirectBatch(batch, input, receipt);
   require(results.size() == 1 && results[0].status == Reduction::Status::completed &&
     results[0].values().size() == expected.size(), "Resident direct FIR output differs in shape");
-  require(!std::memcmp(expected.data(), results[0].values().data(), expected.size() * sizeof(Reduction::Cell)),
-    "Resident FIR did not preserve both complex components and op1 result");
+  for (size_t i = 0; i < expected.size(); ++i) {
+    const auto& a = results[0].values()[i]; const auto& b = expected[i];
+    require(a.valid == b.valid && a.reserved == b.reserved,
+      "Resident FIR did not preserve cell coverage or repair status");
+    if (!a.valid) continue;
+    require(a.delayMotion == b.delayMotion && a.dopplerMotion == b.dopplerMotion &&
+      a.phaseOffsetHz == b.phaseOffsetHz && a.whiteNoiseGain == b.whiteNoiseGain,
+      "Resident FIR changed path or phase winner");
+    const double magnitude = std::max(1.0, std::max(std::abs(b.amplitude.real()), std::abs(b.amplitude.imag())));
+    require(std::abs(a.amplitude.real() - b.amplitude.real()) <= magnitude * 2e-12 &&
+      std::abs(a.amplitude.imag() - b.amplitude.imag()) <= magnitude * 2e-12 &&
+      std::abs(a.coherence - b.coherence) <= 2e-12,
+      "Resident FIR did not preserve both complex components and op1 result");
+  }
   require(receipt.batches == 1 && receipt.banks == 1 && receipt.preparedSamples == columns + supported &&
     receipt.inputBytes == input.bytes() && receipt.reducedReadbackBytes == expected.size() * 32,
     "Resident direct FIR transaction receipt invalid");

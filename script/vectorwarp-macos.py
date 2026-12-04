@@ -562,8 +562,11 @@ process.stdout.write(yaml.dump(c));'''
                 raise RuntimeError(f'native processor is missing or not executable: {self.processor}')
             start_check = self.root / 'api/receiver-start-check.js'
             if start_check.is_file():
+                check_env = self.runtime_env()
+                if self.kraken_settings():
+                    check_env['VECTORWARP_MACOS_LOCAL_KRAKEN'] = '1'
                 check = subprocess.run([self.node, str(start_check), str(self.config)],
-                    capture_output=True, text=True, timeout=35, env=self.runtime_env())
+                    capture_output=True, text=True, timeout=45, env=check_env)
                 if check.returncode != 0:
                     detail = (check.stderr or check.stdout or 'receiver startup check failed').strip().splitlines()[-1]
                     raise RuntimeError(detail)
