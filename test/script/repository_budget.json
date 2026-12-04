@@ -15173,6 +15173,70 @@
           96994
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 PR #128 CI test-bundle vcpkg-root inclusion and canonical dyadic matched NC parity",
+      "purpose": "Preserves build/ci-deps/vcpkg/.vcpkg-root, triplets, and vcpkg_installed static libraries in ci.yml's build-native artifact bundle so gpuStandaloneCmakeGraphs configures cleanly in native-ctest (+3 lines in .github/workflows/ci.yml), and binds result.matchedNoncoherentScore = native.mean whenever canonicalNcComparable holds in DirectPathCoherentExperiment::dyadicCoherenceExpiry (+2 lines in src/process/integration/DirectPathCoherentExperiment.h) so x86_64 macOS without FMA matches canonical NC bit-for-bit without 1-ULP pilot-rotation drift.",
+      "rejected_reuse": "Skipping gpuStandaloneCmakeGraphs or relaxing the exact matched_noncoherent_power == canonical_nc contract in TestCoherentFullSearchCli.py would hide real standalone-CMake and numerical-parity regressions.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals, and ratchet any future workflow or header reductions downward.",
+      "changes": {
+        "context_characters:native-integration": [
+          942947,
+          943022
+        ],
+        "context_characters:operational-tools/contracts": [
+          678628,
+          678703
+        ],
+        "context_characters:production": [
+          9207538,
+          9207728
+        ],
+        "context_characters:release-ci": [
+          152427,
+          152542
+        ],
+        "context_lines:native-integration": [
+          16520,
+          16522
+        ],
+        "context_lines:operational-tools/contracts": [
+          11861,
+          11863
+        ],
+        "context_lines:production": [
+          166762,
+          166767
+        ],
+        "context_lines:release-ci": [
+          2921,
+          2924
+        ],
+        "context_tokens:native-integration": [
+          235574,
+          235586
+        ],
+        "context_tokens:operational-tools/contracts": [
+          165060,
+          165072
+        ],
+        "context_tokens:production": [
+          2308678,
+          2308719
+        ],
+        "context_tokens:release-ci": [
+          34975,
+          35004
+        ],
+        "lines:.github": [
+          2921,
+          2924
+        ],
+        "lines:src": [
+          69015,
+          69017
+        ]
+      }
     }
   ],
   "context_snapshot": {

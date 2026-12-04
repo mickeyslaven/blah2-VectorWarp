@@ -309,8 +309,11 @@ jobs:
           tar --use-compress-program=zstd -cf build/native-test-bundle.tar.zst \
             --exclude='build/ci/CMakeFiles' \
             --exclude='*.o' \
-            --exclude='*.a' \
-            build/ci build/ci-deps/VkFFT build/ci-deps/vcpkg/scripts/buildsystems
+            --exclude='build/ci/lib*.a' \
+            build/ci build/ci-deps/VkFFT \
+            build/ci-deps/vcpkg/.vcpkg-root \
+            build/ci-deps/vcpkg/scripts/buildsystems \
+            build/ci-deps/vcpkg/triplets
       - name: Upload built native artifact for downstream test jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
