@@ -113,9 +113,10 @@ assert.match(read('src/capture/ReceiverLoader.cpp'),
   'Only RSPduo may use the exact fixed vendor-library fallback');
 
 // Matrix jobs must not upload immutable artifacts under the same name.
-assert.ok(read('.github/workflows/ci.yml').includes(
-  'name: upstream-diff-${{ matrix.runner }}-${{ github.sha }}'
-));
+const ciWorkflow = read('.github/workflows/ci.yml');
+assert.ok(ciWorkflow.includes('name: upstream-diff-ubuntu-24.04-${{ github.sha }}'));
+assert.ok(ciWorkflow.includes('name: native-build-${{ matrix.runner }}-${{ github.sha }}'));
+assert.ok(ciWorkflow.includes('name: unified-ctest-${{ matrix.runner }}-${{ github.sha }}'));
 
 for (const relative of [
   'script/package-native.sh',
