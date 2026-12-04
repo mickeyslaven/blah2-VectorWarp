@@ -236,21 +236,21 @@ void main(){
   values[c]=maps[c*p.count+col*p.doppler+shifted];
   if(any(isnan(values[c]))||any(isinf(values[c])))atomicCompSwap(s[0],0u,5u);
  }
- float best=-1.0;
+ vec2 best=vec2(-1.0,0.0);
  uint bestBeam=0u;
  for(uint b=0u;b<uint(p.beams);++b){
-  vec2 sum=vec2(0.0);
+  vec2 sumRe=vec2(0.0),sumIm=vec2(0.0);
   for(uint c=0u;c<p.channels;++c){
    vec2 value=values[c],weight=weights[b*p.channels+c];
-   sum+=vec2(weight.x*value.x-weight.y*value.y,
-             weight.x*value.y+weight.y*value.x);
+   sumRe=ff_add(sumRe,ff_sub(ff_two_prod(weight.x,value.x),ff_two_prod(weight.y,value.y)));
+   sumIm=ff_add(sumIm,ff_add(ff_two_prod(weight.x,value.y),ff_two_prod(weight.y,value.x)));
   }
-  float power=dot(sum,sum);
-  if(power>best){best=power;bestBeam=b;}
+  vec2 power=ff_add(ff_mul(sumRe,sumRe),ff_mul(sumIm,sumIm));
+  if(ff_gt(power,best)){best=power;bestBeam=b;}
  }
- float result=sqrt(max(best,0.0));
- if(isnan(result)||isinf(result))atomicCompSwap(s[0],0u,6u);
- fused[i]=uvec4(f64_bits_from_f32(result),f64_bits_from_f32(float(bestBeam)));
+ vec2 result=ff_sqrt(ff_max(best,vec2(0.0)));
+ if(!ff_finite(result))atomicCompSwap(s[0],0u,6u);
+ fused[i]=uvec4(f64_bits_from_ff(result),f64_bits_from_f32(float(bestBeam)));
  if((i&127u)==0u){uint covered=min(128u,p.count-i);atomicAdd(s[6],covered*p.channels);atomicAdd(s[7],covered);}
 })glsl";
 inline std::string fusionShader(bool coherent,bool replay,bool selectedComplex=false){
@@ -263,15 +263,15 @@ inline std::string fusionShader(bool coherent,bool replay,bool selectedComplex=f
  if(selectedComplex){
   replace("void main(){",std::string("layout(binding=")+(replay?"5":"4")+
    ") writeonly buffer SelectedComplex { uvec4 selectedComplex[]; };\nvoid main(){");
-  replace("uint bestBeam=0u;","uint bestBeam=0u;vec2 bestValue=vec2(0.0);");
-  replace("bestBeam=b;","bestBeam=b;bestValue=sum;");
-  replace("fused[i]=uvec4(f64_bits_from_f32(result),f64_bits_from_f32(float(bestBeam)));",
-   "fused[i]=uvec4(f64_bits_from_f32(result),f64_bits_from_f32(float(bestBeam)));selectedComplex[i]=uvec4(f64_bits_from_f32(bestValue.x),f64_bits_from_f32(bestValue.y));");
+  replace("uint bestBeam=0u;","uint bestBeam=0u;vec2 bestRe=vec2(0.0),bestIm=vec2(0.0);");
+  replace("bestBeam=b;","bestBeam=b;bestRe=sumRe;bestIm=sumIm;");
+  replace("fused[i]=uvec4(f64_bits_from_ff(result),f64_bits_from_f32(float(bestBeam)));",
+   "fused[i]=uvec4(f64_bits_from_ff(result),f64_bits_from_f32(float(bestBeam)));selectedComplex[i]=uvec4(f64_bits_from_ff(bestRe),f64_bits_from_ff(bestIm));");
  }
  if(!replay)return source;
  replace("void main(){",std::string("layout(binding=")+(coherent?"4":"3")+
   ") buffer ReplayBank { uvec2 replayBank[]; };\nvoid main(){");
- if(coherent)replace("if(power>best)","replayBank[b*p.count+i]=f64_bits_from_f32(power);if(power>best)");
+ if(coherent)replace("if(ff_gt(power,best))","replayBank[b*p.count+i]=f64_bits_from_ff(power);if(ff_gt(power,best))");
  else replace("vec2 result=ff_sqrt(meanPower);",
   "replayBank[i]=f64_bits_from_ff(meanPower);vec2 result=ff_sqrt(meanPower);");
  return source;
