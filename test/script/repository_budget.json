@@ -13590,7 +13590,7 @@
         ],
         "context_characters:native-ambiguity/contracts": [
           194486,
-          1095537
+          1098195
         ],
         "context_characters:native-analysis": [
           121474,
@@ -13634,7 +13634,7 @@
         ],
         "context_characters:native-integration": [
           72595,
-          939942
+          942600
         ],
         "context_characters:native-integration/contracts": [
           42108,
@@ -13682,7 +13682,7 @@
         ],
         "context_characters:production": [
           7180993,
-          9188418
+          9191076
         ],
         "context_characters:qualified-private-gpu": [
           356690,
@@ -14390,7 +14390,7 @@
         ],
         "context_lines:native-ambiguity/contracts": [
           4145,
-          19008
+          19071
         ],
         "context_lines:native-analysis": [
           2335,
@@ -14434,7 +14434,7 @@
         ],
         "context_lines:native-integration": [
           1518,
-          16453
+          16516
         ],
         "context_lines:native-integration/contracts": [
           962,
@@ -14482,7 +14482,7 @@
         ],
         "context_lines:production": [
           132567,
-          166399
+          166462
         ],
         "context_lines:qualified-private-gpu": [
           6093,
@@ -14658,7 +14658,7 @@
         ],
         "context_tokens:native-ambiguity/contracts": [
           46619,
-          264839
+          265774
         ],
         "context_tokens:native-analysis": [
           33306,
@@ -14702,7 +14702,7 @@
         ],
         "context_tokens:native-integration": [
           17968,
-          234509
+          235444
         ],
         "context_tokens:native-integration/contracts": [
           11217,
@@ -14750,7 +14750,7 @@
         ],
         "context_tokens:production": [
           1798355,
-          2303100
+          2304035
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
@@ -14878,7 +14878,7 @@
         ],
         "lines:src": [
           45834,
-          68948
+          69011
         ],
         "lines:tools": [
           3146,

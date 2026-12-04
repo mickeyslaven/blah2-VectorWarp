@@ -126,10 +126,10 @@ layout(push_constant) uniform Parameters {
   uint metadataBase; uint sampleBase; uint outputBase; uint maximumPaths;
 } p;
 )glsl") + float_float::glsl + R"glsl(
-struct CellResult { vec4 amplitude; vec2 coherence; uint path; uint trialAndRepair; };
+struct CellResult { vec4 amplitude; vec2 coherence; uint path; uint trialAndRepair; int expShift; };
 struct PathResult {
   vec4 sum; vec2 coherence; vec2 scale; vec2 amplitude; vec2 uncertainty;
-  uint trial; uint state;
+  uint trial; uint state; int expShift;
 };
 shared PathResult pathResults[128];
 shared uint stoppedCells[128];
@@ -145,6 +145,37 @@ vec2 readSample32(uint i) {
   return vec2(uintBitsToFloat(sampleWords[2u*i]),uintBitsToFloat(sampleWords[2u*i+1u]));
 }
 void writeFF(uint at, vec2 value) { uvec2 w=f64_bits_from_ff(value); outWords[at]=w.x; outWords[at+1u]=w.y; }
+bool ordinaryBits64(uvec2 b, out int exp64, out bool nonZero) {
+  uint e=(b.y>>20u)&0x7ffu;
+  uint frac=(b.y&0xfffffu)|b.x;
+  if(e==0x7ffu) { exp64=0; nonZero=false; return false; }
+  if(e==0u) { exp64=0; nonZero=false; return frac==0u; }
+  exp64=int(e); nonZero=true; return true;
+}
+uvec2 shiftBits64(uvec2 b, int delta) {
+  uint e=(b.y>>20u)&0x7ffu;
+  if(e==0u) return uvec2(0u,0u);
+  int ne=int(e)+delta;
+  if(ne<=0) return uvec2(0u,0u);
+  if(ne>=2047) return uvec2(0u,(b.y&0x80000000u)|0x7ff00000u);
+  return uvec2(b.x,(b.y&0x800fffffu)|(uint(ne)<<20u));
+}
+bool shiftedFFOrdinary(vec2 v, int delta, out uvec2 bits) {
+  if(!ff_finite(v)) { bits=uvec2(0u,0x7ff80000u); return false; }
+  if(v.x==0.0&&v.y==0.0) { bits=uvec2(0u,0u); return true; }
+  uvec2 raw=f64_bits_from_ff(v);
+  uint e=(raw.y>>20u)&0x7ffu;
+  if(e==0x7ffu||e==0u) { bits=raw; return false; }
+  int ne=int(e)+delta;
+  if(ne<=0||ne>=2047) { bits=uvec2(0u,0x7ff80000u); return false; }
+  bits=uvec2(raw.x,(raw.y&0x800fffffu)|(uint(ne)<<20u));
+  return true;
+}
+void writeFFShifted(uint at, vec2 value, int delta) {
+  uvec2 w;
+  if(!shiftedFFOrdinary(value, delta, w)) w=f64_bits_from_ff(value);
+  outWords[at]=w.x; outWords[at+1u]=w.y;
+}
 bool ordinaryFF(vec2 x) { return ff_finite(x) && (x.x==0.0 || abs(x.x)>=1.1754944e-38); }
 bool closeCoherenceFF(vec2 a, vec2 b) {
   vec2 m1=ff_max(vec2(1.0,0.0),ff_max(ff_abs(a),ff_abs(b)));
@@ -308,7 +339,7 @@ bool selectWinner(uint cell,uint guide,out uint winner,out uint winnerTrial) {
   return true;
 }
 PathResult exactPath(uint cell,uint guide,uint path,uint firstTrial,uint endTrial) {
-  PathResult peak=PathResult(vec4(0.0),vec2(0.0),vec2(0.0),vec2(0.0),vec2(0.0),0u,0u);
+  PathResult peak=PathResult(vec4(0.0),vec2(0.0),vec2(0.0),vec2(0.0),vec2(0.0),0u,0u,0);
   uint column=cell%p.columns;
   uint b=p.pathBase+path*54u;
   if(column<readU(b)||column>=readU(b+1u)) return peak;
@@ -377,9 +408,25 @@ PathResult exactPath(uint cell,uint guide,uint path,uint firstTrial,uint endTria
     return peak;
   }
   vec2 minimum=readFF(0u);
+  uvec2 rawRe[8], rawIm[8];
+  int maxExp=0;
+  for(uint age=0u;age<bankDepth;++age) {
+    uint idx=p.sampleBase+sourceIndex[age];
+    rawRe[age]=uvec2(sampleWords[4u*idx],sampleWords[4u*idx+1u]);
+    rawIm[age]=uvec2(sampleWords[4u*idx+2u],sampleWords[4u*idx+3u]);
+    int er=0, ei=0; bool nr=false, ni=false;
+    if(!ordinaryBits64(rawRe[age],er,nr)||!ordinaryBits64(rawIm[age],ei,ni)) { peak.state=2u; return peak; }
+    if(nr&&er>maxExp) maxExp=er;
+    if(ni&&ei>maxExp) maxExp=ei;
+  }
+  if(maxExp==0) return peak;
+  int expShift=maxExp-1023;
   vec4 values[8]; vec2 scale=vec2(0.0), power=vec2(0.0);
   for(uint age=0u;age<bankDepth;++age) {
-    values[age]=readSampleFF(p.sampleBase+sourceIndex[age]);
+    int er=int((rawRe[age].y>>20u)&0x7ffu), ei=int((rawIm[age].y>>20u)&0x7ffu);
+    vec2 reVal=(er!=0&&er-expShift>=1023-96)?ff_from_f64_bits(shiftBits64(rawRe[age],-expShift)):vec2(0.0);
+    vec2 imVal=(ei!=0&&ei-expShift>=1023-96)?ff_from_f64_bits(shiftBits64(rawIm[age],-expShift)):vec2(0.0);
+    values[age]=vec4(reVal,imVal);
     if(!ordinaryFF(values[age].xy)||!ordinaryFF(values[age].zw)) { peak.state=2u; return peak; }
     scale=ff_max(scale,ff_max(ff_abs(values[age].xy),ff_abs(values[age].zw)));
   }
@@ -432,31 +479,45 @@ PathResult exactPath(uint cell,uint guide,uint path,uint firstTrial,uint endTria
   vec2 uncertainty=ff_mul_f32(ff_add(vec2(1.0,0.0),ff_div(vec2(float(bankDepth),0.0),ff_sqrt(pathBest))),1.1368684e-13);
   peak.sum=pathSum; peak.coherence=pathCoherence; peak.scale=scale;
   peak.amplitude=amplitude; peak.uncertainty=uncertainty;
-  peak.trial=bestTrial; peak.state=1u;
+  peak.trial=bestTrial; peak.state=1u; peak.expShift=expShift;
   return peak;
 }
 bool acceptPath(PathResult peak,uint path,inout vec2 bestAmplitude,inout vec2 bestUncertainty,
-    inout CellResult cellResult) {
+    inout int bestExp,inout CellResult cellResult) {
   if(peak.state==2u) { cellResult.trialAndRepair|=0x80000000u; return false; }
   if(peak.state==0u) return true;
   vec2 amplitude=peak.amplitude, uncertainty=peak.uncertainty;
-  if(fastFp32==0u && bestAmplitude.x>0.0) {
-    vec2 divisor=ff_max(amplitude,bestAmplitude);
-    vec2 a=ff_div(amplitude,divisor), best=ff_div(bestAmplitude,divisor);
-    vec2 bound=ff_add(ff_mul(a,uncertainty),ff_mul(best,bestUncertainty));
-    if(ff_le(ff_abs(ff_sub(a,best)),bound)) { cellResult.trialAndRepair|=0x80000000u; return false; }
+  if(bestAmplitude.x>0.0) {
+    int dExp=peak.expShift-bestExp;
+    if(dExp<-60) return true;
+    if(dExp<=60) {
+      vec2 cmpA=dExp<0?ff_mul_f32(amplitude,ldexp(1.0,dExp)):amplitude;
+      vec2 cmpB=dExp>0?ff_mul_f32(bestAmplitude,ldexp(1.0,-dExp)):bestAmplitude;
+      if(fastFp32==0u) {
+        vec2 divisor=ff_max(cmpA,cmpB);
+        vec2 a=ff_div(cmpA,divisor), best=ff_div(cmpB,divisor);
+        vec2 bound=ff_add(ff_mul(a,uncertainty),ff_mul(best,bestUncertainty));
+        if(ff_le(ff_abs(ff_sub(a,best)),bound)) { cellResult.trialAndRepair|=0x80000000u; return false; }
+      }
+      if(ff_le(cmpA,cmpB)) return true;
+    }
   }
-  if(ff_le(amplitude,bestAmplitude)) return true;
   vec4 result=cff_mul_real(cff_div_real(peak.sum,readFF(2u)),peak.scale);
-  if(!ordinaryFF(result.xy)||!ordinaryFF(result.zw)) { cellResult.trialAndRepair|=0x80000000u; return false; }
-  bestAmplitude=amplitude; bestUncertainty=uncertainty;
+  uvec2 ampBits, reBits, imBits;
+  if(!shiftedFFOrdinary(amplitude,peak.expShift,ampBits)||
+     !shiftedFFOrdinary(result.xy,peak.expShift,reBits)||
+     !shiftedFFOrdinary(result.zw,peak.expShift,imBits)) {
+    cellResult.trialAndRepair|=0x80000000u; return false;
+  }
+  bestAmplitude=amplitude; bestUncertainty=uncertainty; bestExp=peak.expShift;
   cellResult.amplitude=result; cellResult.coherence=ff_min(vec2(1.0,0.0),peak.coherence);
-  cellResult.path=path; cellResult.trialAndRepair=peak.trial;
+  cellResult.path=path; cellResult.trialAndRepair=peak.trial; cellResult.expShift=peak.expShift;
   return true;
 }
 void exactCell(uint cell,uint guide,uint selectedPath,uint selectedTrial,inout CellResult cellResult) {
   uint row=cell/p.columns;
   vec2 bestAmplitude=vec2(0.0), bestUncertainty=vec2(0.0);
+  int bestExp=0;
   uint firstPath=selectedPath==0xffffffffu?readU(556u+row):selectedPath;
   uint endPath=selectedPath==0xffffffffu?readU(557u+row):selectedPath+1u;
   uint firstTrial=selectedPath==0xffffffffu?0u:selectedTrial;
@@ -479,7 +540,7 @@ void exactCell(uint cell,uint guide,uint selectedPath,uint selectedTrial,inout C
   }
   for(uint path=firstPath;path<endPath;++path) {
     PathResult peak=exactPath(cell,guide,path,firstTrial,endTrial);
-    if(!acceptPath(peak,path,bestAmplitude,bestUncertainty,cellResult)) return;
+    if(!acceptPath(peak,path,bestAmplitude,bestUncertainty,bestExp,cellResult)) return;
   }
 }
 void parallelCell(uint cell,uint guide,bool valid,inout CellResult cellResult) {
@@ -488,11 +549,12 @@ void parallelCell(uint cell,uint guide,bool valid,inout CellResult cellResult) {
   uint firstPath=0u,endPath=0u;
   if(valid) { firstPath=readU(556u+cell/p.columns); endPath=readU(557u+cell/p.columns); }
   vec2 bestAmplitude=vec2(0.0), bestUncertainty=vec2(0.0);
+  int bestExp=0;
   if(lane==0u) stoppedCells[localCell]=0u;
   barrier();
   for(uint offset=0u;offset<p.maximumPaths;offset+=pathLanes) {
     uint path=firstPath+offset+lane;
-    PathResult peak=PathResult(vec4(0.0),vec2(0.0),vec2(0.0),vec2(0.0),vec2(0.0),0u,0u);
+    PathResult peak=PathResult(vec4(0.0),vec2(0.0),vec2(0.0),vec2(0.0),vec2(0.0),0u,0u,0);
     if(valid&&stoppedCells[localCell]==0u&&path<endPath)
       peak=exactPath(cell,guide,path,0u,bankTrials);
     pathResults[gl_LocalInvocationIndex]=peak;
@@ -500,7 +562,7 @@ void parallelCell(uint cell,uint guide,bool valid,inout CellResult cellResult) {
     if(lane==0u&&valid&&stoppedCells[localCell]==0u) {
       for(uint next=0u;next<pathLanes&&firstPath+offset+next<endPath;++next) {
         if(!acceptPath(pathResults[gl_LocalInvocationIndex+next*cellsPerGroup],firstPath+offset+next,
-            bestAmplitude,bestUncertainty,cellResult)) { stoppedCells[localCell]=1u; break; }
+            bestAmplitude,bestUncertainty,bestExp,cellResult)) { stoppedCells[localCell]=1u; break; }
       }
     }
     barrier();
@@ -513,7 +575,7 @@ void main() {
   if(pathLanes==1u&&!valid) return;
   uint cell=valid?(readU(551u)!=0u?readU(readU(550u)+outputCell):outputCell):0u;
   uint outputAt=p.outputBase+outputCell*8u;
-  CellResult cellResult=CellResult(vec4(0.0),vec2(0.0),0xffffffffu,0u);
+  CellResult cellResult=CellResult(vec4(0.0),vec2(0.0),0xffffffffu,0u,0);
   uint guide=valid&&readU(553u)!=0u?readU(readU(552u)+cell):0u;
   if(pathLanes>1u) {
     parallelCell(cell,guide,valid&&(guide&0x10000u)==0u,cellResult);
@@ -524,7 +586,8 @@ void main() {
       if(winner!=0xffffffffu) exactCell(cell,guide,winner,winnerTrial,cellResult);
     } else exactCell(cell,guide,0xffffffffu,0u,cellResult);
   }
-  writeFF(outputAt,cellResult.amplitude.xy); writeFF(outputAt+2u,cellResult.amplitude.zw);
+  writeFFShifted(outputAt,cellResult.amplitude.xy,cellResult.expShift);
+  writeFFShifted(outputAt+2u,cellResult.amplitude.zw,cellResult.expShift);
   writeFF(outputAt+4u,cellResult.coherence);
   outWords[outputAt+6u]=cellResult.path; outWords[outputAt+7u]=cellResult.trialAndRepair;
 })glsl";
