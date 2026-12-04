@@ -203,7 +203,7 @@ uint levelsCell(){uint i=indexOf();if(i>=m[34])return 0u;
   for(int dr=-int(m[93]);dr<=int(m[93]);++dr)for(int dc=-int(m[76]);dc<=int(m[76]);++dc){
    int rr=int(row)-dr,cc=int(column)-dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
    uint at=uint(rr)*m[33]+uint(cc);vec2 candidate=ff_from_f64_bits(history[at]);if(!finiteD(candidate))continue;
-   vec2 mean=ff_mul_f32(ff_add(current,candidate),0.5);
+   vec2 mean=ff_from_f64_bits(f64_bits_from_ff(ff_mul_f32(ff_add(current,candidate),0.5)));
    if(temporalPathBetter(mean,bestMean,false)){bestMean=mean;prior=candidate;s[m[39]+i]=(s[m[39]+i]&0x1ffffu)|((uint(dc+2)|(uint(dr+16)<<3u))<<17u);}
   }
  }
@@ -327,26 +327,26 @@ const char* advanceBody=R"glsl(
 void main(){if(indexOf()==0u&&m[78]!=0u&&m[0]==0u)m[79]=min(m[79]+1u,0xfffffffeu);}
 )glsl";
 const char* metricsBody=R"glsl(
-shared float metricSum[128], metricMax[128];shared uint metricValid[128];
+shared vec2 metricSum[128], metricMax[128];shared uint metricValid[128];
 void main(){
  if(m[0]!=0u)return;uint lane=gl_LocalInvocationID.x,first=indexOf()-lane,tile=first/128u;
  uint count=first>=m[34]?0u:min(128u,m[34]-first);
  uvec2 rawBits=lane<count?(p.a==0u?uvec2(s[m[36]+2u*(first+lane)],s[m[36]+2u*(first+lane)+1u]):bankPowerBits(p.a,first+lane)):uvec2(0u);
- float valF=f32_from_f64_bits(rawBits);
- bool valid=lane<count&&(p.a==0u||(f64_bits_finite(rawBits)&&valF>=0.0));
+ vec2 rawVal=lane<count?ff_from_f64_bits(rawBits):vec2(0.0);
+ bool valid=lane<count&&(p.a==0u||(finiteD(rawVal)&&rawVal.x>=0.0));
  metricValid[lane]=valid?1u:0u;
- float vf=0.0;
+ vec2 vf=vec2(0.0);
  if(valid){
-  if(p.a!=0u){float amp=sqrt(valF);vf=amp<=1e-30?-300.0:10.0*0.3010299956639812*log2(amp);}
-  else vf=valF;
+  if(p.a!=0u){vec2 amp=ff_sqrt(rawVal);vf=ff_le(amp,vec2(1e-30,0.0))?vec2(-300.0,0.0):ff_mul_f32(positiveLog10(amp),10.0);}
+  else vf=rawVal;
  }
- metricSum[lane]=vf;metricMax[lane]=valid?vf:-3.4e38;barrier();
+ metricSum[lane]=vf;metricMax[lane]=valid?vf:vec2(-3.4e38,0.0);barrier();
  for(uint stride=64u;stride>0u;stride>>=1u){
-  if(lane<stride){metricSum[lane]+=metricSum[lane+stride];metricMax[lane]=max(metricMax[lane],metricMax[lane+stride]);metricValid[lane]+=metricValid[lane+stride];}
+  if(lane<stride){metricSum[lane]=ff_add(metricSum[lane],metricSum[lane+stride]);metricMax[lane]=ff_max(metricMax[lane],metricMax[lane+stride]);metricValid[lane]+=metricValid[lane+stride];}
   barrier();
  }
  if(lane!=0u||count==0u)return;
- uint at=m[91]+4u*tile;writeS(at,ff_from_f32(metricSum[0]));writeS(at+2u,p.a==0u?ff_from_f32(metricMax[0]):ff_from_u32(metricValid[0]));if(p.a==0u)atomicAdd(m[2],count);
+ uint at=m[91]+4u*tile;writeS(at,metricSum[0]);writeS(at+2u,p.a==0u?metricMax[0]:ff_from_u32(metricValid[0]));if(p.a==0u)atomicAdd(m[2],count);
 }
 )glsl";
 const char* metricsFinishBody=R"glsl(
@@ -401,10 +401,10 @@ void cfarCell(inout uvec4 counts){uint i=indexOf();if(i>=m[34]||m[0]!=0u)return;
  uint row=i/m[33],column=i%m[33];counts.x=1u;
  if(ff_lt(ff_abs(dopplerAt(row)),readD(52u))||ff_lt(delayAt(column),ff_from_i32(int(m[51]))))return;
  uint at=m[46]+m[84]*column,n=m[at+4u];if(n==0u)return;counts.y=n;uvec2 cutBits=detectorPowerBits(i);vec2 cut=ff_from_f64_bits(cutBits);if(!finiteD(cut)||(p.a!=0u&&cut.x<0.0))return;
- float trainF=0.0;for(uint j=m[at];j<m[at+1u];++j){float value=f32_from_f64_bits(detectorPowerBits(row*m[33]+j));if(p.a!=0u&&(isnan(value)||isinf(value)||value<0.0)){--n;continue;}trainF+=value;}
- for(uint j=m[at+2u];j<m[at+3u];++j){float value=f32_from_f64_bits(detectorPowerBits(row*m[33]+j));if(p.a!=0u&&(isnan(value)||isinf(value)||value<0.0)){--n;continue;}trainF+=value;}
+ vec2 trainSum=vec2(0.0);for(uint j=m[at];j<m[at+1u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
+ for(uint j=m[at+2u];j<m[at+3u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
  if(n==0u)return;
- vec2 trainSum=ff_from_f32(trainF);vec2 train=ff_div(trainSum,ff_from_u32(n));uint alphaIndex=p.a==0u?0u:p.a-1u;
+ vec2 train=ff_div(trainSum,ff_from_u32(n));uint alphaIndex=p.a==0u?0u:p.a-1u;
  uint alphaWord=at+6u+2u*alphaIndex;
  if(n!=m[at+4u]){if(m[54]==0u||n>=m[55]){reject(205u);return;}alphaWord=m[54]+2u*(alphaIndex*m[55]+n);}
  uvec2 alphaBits=uvec2(m[alphaWord],m[alphaWord+1u]);vec2 alpha=ff_from_f64_bits(alphaBits);
@@ -624,7 +624,9 @@ void main(){uint i=indexOf();if(i>=(p.a==0u?m[11]:m[14])||m[0]!=0u)return;uint c
  vec2 delay=p.a==0u?readS(source):delayAt(cell%m[33]),doppler=p.a==0u?readS(source+2u):dopplerAt(cell/m[33]),snr=p.a==0u?readS(source+4u):readS(m[38]+2u*cell);
  vec2 km=ff_div_f32(ff_mul(delay,ff_div(ff_from_u32(299792458u),ff_from_u32(m[60]))),1000.0);
  if(!finiteD(km)){reject(207u);return;}
- writeS(target,delay);writeS(target+2u,doppler);writeS(target+4u,snr);writeS(target+6u,km);
+ if(p.a==0u){for(uint k=0u;k<6u;++k)s[target+k]=s[source+k];}
+ else{writeS(target,delay);writeS(target+2u,doppler);writeS(target+4u,snr);}
+ writeS(target+6u,km);
  atomicAdd(m[p.a==0u?13u:(p.a==1u?16u:17u)],1u);
 }
 )glsl";
