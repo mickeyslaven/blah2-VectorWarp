@@ -38,7 +38,7 @@ option(BLAH2_ENABLE_USRP "Build the Ettus USRP live capture backend"
 option(BLAH2_ENABLE_HACKRF "Build the HackRF live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -ffp-contract=off")
 # GCC 15 diagnoses RapidJSON 1.1's intentionally unusable StringRef assignment
 # body while parsing the vendor header, even though that template is never
 # instantiated. Keep all project warnings fatal and isolate only this new

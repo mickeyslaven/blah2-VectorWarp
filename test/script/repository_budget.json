@@ -13490,7 +13490,7 @@
       "changes": {
         "context_characters:build-integration": [
           102426,
-          112765
+          112783
         ],
         "context_characters:build-integration/contracts": [
           1402913,
@@ -13586,7 +13586,7 @@
         ],
         "context_characters:native-ambiguity": [
           704401,
-          757138
+          757262
         ],
         "context_characters:native-ambiguity/contracts": [
           194486,
@@ -13682,7 +13682,7 @@
         ],
         "context_characters:production": [
           7180993,
-          9051535
+          9051677
         ],
         "context_characters:qualified-private-gpu": [
           356690,
@@ -14094,7 +14094,7 @@
         ],
         "context_dynamic:native-ambiguity": [
           388,
-          459
+          460
         ],
         "context_dynamic:native-integration": [
           28,
@@ -14342,7 +14342,7 @@
         ],
         "context_lines:native-ambiguity": [
           12921,
-          14059
+          14060
         ],
         "context_lines:native-ambiguity/contracts": [
           4145,
@@ -14438,7 +14438,7 @@
         ],
         "context_lines:production": [
           132567,
-          164150
+          164151
         ],
         "context_lines:qualified-private-gpu": [
           6093,
@@ -14510,7 +14510,7 @@
         ],
         "context_tokens:build-integration": [
           16509,
-          17876
+          17882
         ],
         "context_tokens:build-integration/contracts": [
           345347,
@@ -14606,7 +14606,7 @@
         ],
         "context_tokens:native-ambiguity": [
           192803,
-          207383
+          207421
         ],
         "context_tokens:native-ambiguity/contracts": [
           46619,
@@ -14702,7 +14702,7 @@
         ],
         "context_tokens:production": [
           1798355,
-          2266357
+          2266401
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
@@ -14814,7 +14814,7 @@
         ],
         "lines:src": [
           45834,
-          68675
+          68676
         ],
         "lines:tools": [
           3146,

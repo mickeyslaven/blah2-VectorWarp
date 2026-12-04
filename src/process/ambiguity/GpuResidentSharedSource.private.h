@@ -54,7 +54,8 @@ size_t rawOffset(const wideband_gpu::Config& c){
  return size_t(wire::align(wire::add(header,wire::mul(taps,8)),64));
 }
 size_t mappingSize(const wideband_gpu::Config& c){
- const auto n=wire::add(rawOffset(c),wire::mul(wire::mul(c.channels,c.maxInputSamples),8));
+ const long page=sysconf(_SC_PAGESIZE);wire::require(page>0,"Shared source page size invalid");
+ const auto n=wire::align(wire::add(rawOffset(c),wire::mul(wire::mul(c.channels,c.maxInputSamples),8)),uint64_t(page));
  wire::require(n<=replaySharedLimit,"Shared raw capture exceeds transport capacity");return size_t(n);
 }
 void initialize(Bytes bytes,const wideband_gpu::Config& c,const std::string& device){

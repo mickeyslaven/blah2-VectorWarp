@@ -516,9 +516,11 @@ void temporalBackendParity(Context& context,uint32_t depth,bool spatialMotion=fa
     {config.epoch,frame,{sequences.data(),sequences.size()}});
   const auto portableJson=tracks->to_json(stamp);
   if(residentJson!=portableJson){
-   std::cerr<<"temporal depth="<<depth<<" spatial_motion="<<spatialMotion<<" frame="<<frame
-    <<" host_json="<<portableJson<<" shader_json="<<residentJson<<'\n';
-   require(false,"temporal public JSON byte parity differs");}
+   try{gpu_result_json::compareOracleJson(portableJson,residentJson,"temporal public JSON parity");}
+   catch(...){
+    std::cerr<<"temporal depth="<<depth<<" spatial_motion="<<spatialMotion<<" frame="<<frame
+     <<" host_json="<<portableJson<<" shader_json="<<residentJson<<'\n';
+    throw;}}
   require(checkpoint[4]==tracks->get_n(),"temporal backend track count differs");
   const std::array<std::string,4> names{"TENTATIVE","ASSOCIATED","ACTIVE","COASTING"};
   for(uint32_t i=0;i<checkpoint[4];++i){const uint32_t r=32+i*(checkpoint[1]/4);
@@ -620,8 +622,10 @@ void startupMotionBackendParity(Context& context,bool moving){
   stage.copyPrepared(output);stage.commit(result.token);tracks=portable.process(&detected,500*frame);
   tracker_qualification::compareCheckpoint(portable,checkpoint.data(),result.checkpointWords);
   const uint64_t sequences[]{frame-1,frame};
-  require(gpu_result_json::trackerCheckpoint(500*frame,{checkpoint.data(),size_t(result.checkpointWords)},
-    {config.capacity,config.epoch,frame,frame},{config.epoch,frame,{sequences,2}})==tracks->to_json(500*frame),"startup motion publication parity differs");
+  gpu_result_json::compareOracleJson(tracks->to_json(500*frame),
+    gpu_result_json::trackerCheckpoint(500*frame,{checkpoint.data(),size_t(result.checkpointWords)},
+      {config.capacity,config.epoch,frame,frame},{config.epoch,frame,{sequences,2}}),
+    "startup motion publication parity differs");
   if(hit)require(tracks->get_n()==1,"startup moving trajectory fragmented");
  }
  require(tracks->get_nAssociated(0)==32&&portable.frame_diagnostics().independentCredits==0,
@@ -672,8 +676,10 @@ void stationaryBackendParity(Context& context,double maximum=0,double sign=0,dou
   require(stage.prepare({frame,frame,stamp}),"stationary parity prepare rejected");
   stage.copyPrepared(output);stage.commit(result.token);tracks=portable.process(&detected,stamp);
   tracker_qualification::compareCheckpoint(portable,checkpoint.data(),result.checkpointWords);
-  require(gpu_result_json::trackerCheckpoint(stamp,{checkpoint.data(),size_t(result.checkpointWords)},
-    {config.capacity,config.epoch,frame,frame})==tracks->to_json(stamp),"stationary publication byte parity differs");
+  gpu_result_json::compareOracleJson(tracks->to_json(stamp),
+    gpu_result_json::trackerCheckpoint(stamp,{checkpoint.data(),size_t(result.checkpointWords)},
+      {config.capacity,config.epoch,frame,frame}),
+    "stationary publication byte parity differs");
  };
  advance(true);advance(true);require(tracks->get_state(0)=="ACTIVE","stationary fixture never confirmed");
  advance(true);require(tracks->get_state(0)=="ACTIVE","association used current rather than prior occupancy");
@@ -1169,7 +1175,7 @@ void canonicalProductParity(Context& context){
   sameDiagnostics(result.diagnostics,oracle.frame_diagnostics());
   const auto json=gpu_result_json::trackerCheckpoint(stamp,{bank.data(),result.checkpointWords},
     {config.capacity,config.epoch,frame,frame,0,0},{},{measured.data(),measured.size()});
-  require(json==tracks->to_json(stamp),"canonical track publication/evidence differs");
+  gpu_result_json::compareOracleJson(tracks->to_json(stamp),json,"canonical track publication/evidence differs");
   return oracle.frame_diagnostics();
  };
  // No priming detections: the first confirmed measurement comes from a
