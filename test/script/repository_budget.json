@@ -15237,6 +15237,54 @@
           69017
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Content-addressed SHA256 mirror fallback for withdrawn Homebrew source tarballs",
+      "purpose": "When an upstream release tarball referenced by a frozen installed Homebrew formula is withdrawn (e.g. openpmix v6.1.0 returning HTTP 404), script/export-homebrew-formula-inputs.rb falls back to Spack's content-addressed source cache indexed by the formula's exact 64-hex SHA256 and still fails closed unless the downloaded archive's SHA256 matches bit-for-bit (+19 lines in script/export-homebrew-formula-inputs.rb).",
+      "rejected_reuse": "Disabling source-closure completeness, skipping transitive Homebrew formulas, or fetching unverified branches/tags would weaken standalone provenance and license compliance.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals, and ratchet any future reductions downward.",
+      "changes": {
+        "context_characters:build-release": [
+          665825,
+          666989
+        ],
+        "context_characters:production": [
+          9207728,
+          9208892
+        ],
+        "context_characters:release-ci/contracts": [
+          371622,
+          372786
+        ],
+        "context_lines:build-release": [
+          12845,
+          12864
+        ],
+        "context_lines:production": [
+          166767,
+          166786
+        ],
+        "context_lines:release-ci/contracts": [
+          7090,
+          7109
+        ],
+        "context_tokens:build-release": [
+          166161,
+          166522
+        ],
+        "context_tokens:production": [
+          2308719,
+          2309080
+        ],
+        "context_tokens:release-ci/contracts": [
+          96994,
+          97355
+        ],
+        "lines:script": [
+          28167,
+          28186
+        ]
+      }
     }
   ],
   "context_snapshot": {
