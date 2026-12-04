@@ -259,4 +259,22 @@ TEST_CASE("automatic per-illuminator input roles select strongest in-band direct
   REQUIRE(fourCh.referenceChannel == 2);
   REQUIRE(fourCh.surveillanceChannels == std::vector<uint32_t>({0, 1, 3}));
   REQUIRE(fourCh.changedFromDefault);
+
+  // Per-channel LNA gain difference (+2 dB on ch0 vs ch1) must not bias
+  // selection when true incident RF power is equal (default ch1 stays ch1).
+  const double gainBiasLinear = std::pow(10.0, 2.0 / 10.0);
+  const auto equalRfDifferentGain = blah2::conditioning::chooseAutomaticInputRole(
+    "equal-rf", 545000000, {0.25 * gainBiasLinear, 0.25}, 1, 0.5, {40.0, 38.0});
+  REQUIRE(equalRfDifferentGain.gainNormalized);
+  REQUIRE(equalRfDifferentGain.referenceChannel == 1);
+  REQUIRE(equalRfDifferentGain.surveillanceChannels == std::vector<uint32_t>{0});
+  REQUIRE_FALSE(equalRfDifferentGain.changedFromDefault);
+  REQUIRE(std::abs(equalRfDifferentGain.marginDb) < 1e-6);
+
+  // True +5 dB incident RF advantage on ch0 still wins even after subtracting +2 dB LNA bias.
+  const auto realAdvantage = blah2::conditioning::chooseAutomaticInputRole(
+    "strong-ch0", 539000000, {0.25 * std::pow(10.0, 7.0 / 10.0), 0.25}, 1, 0.5, {40.0, 38.0});
+  REQUIRE(realAdvantage.referenceChannel == 0);
+  REQUIRE(realAdvantage.changedFromDefault);
+  REQUIRE(std::abs(realAdvantage.marginDb - 5.0) < 1e-6);
 }

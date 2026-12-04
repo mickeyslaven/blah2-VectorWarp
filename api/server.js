@@ -876,6 +876,12 @@ app.get('/api/tracker/fused', async (req, res) => {
   res.json({...fused, validation});
 });
 app.get('/api/tracker/native', (req, res) => {
+  if (req.query.illuminator) {
+    const selected = selectedIlluminator(req);
+    if (selected === undefined) return res.status(404).json({available: false,
+      reason: 'Unknown or not-yet-live illuminator.'});
+    if (selected?.tracks) return res.json(selected.tracks);
+  }
   res.send(radarSession.products.tracker);
 });
 app.get('/api/evidence/causal-funnel/status', (req, res) => {

@@ -3216,7 +3216,7 @@ try
             };
             const auto decisions = blah2::conditioning::selectAutomaticInputRolesWideband(
               fc, fs, captureChannelCount, nSamples, sampleAt,
-              illuminatorDefinitions, referenceChannel);
+              illuminatorDefinitions, referenceChannel, 0.5, captureGainDb);
             bool anyRoleChanged = false;
             std::unordered_map<std::string, const blah2::conditioning::AutomaticInputRoleDecision*> byId;
             for (const auto& d : decisions) byId.emplace(d.illuminatorId, &d);
@@ -3235,11 +3235,17 @@ try
                 msg << d.surveillanceChannels[s];
               }
               msg << "] margin_db=" << d.marginDb
+                  << " gain_normalized=" << (d.gainNormalized ? 1 : 0)
                   << " changed=" << (d.changedFromDefault ? 1 : 0)
                   << " powers_dbfs=[";
               for (std::size_t c = 0; c < d.channelPowersDbfs.size(); ++c) {
                 if (c) msg << ",";
                 msg << d.channelPowersDbfs[c];
+              }
+              msg << "] rf_rel_db=[";
+              for (std::size_t c = 0; c < d.inputReferredPowersDb.size(); ++c) {
+                if (c) msg << ",";
+                msg << d.inputReferredPowersDb[c];
               }
               msg << "]\n";
               std::cout << msg.str();

@@ -30,7 +30,7 @@ struct Receiver {
   size_t boards = 1;
   Spec spec;
   std::string motherboard = "B210", clockSource = "internal", timeSource = "internal";
-  std::array<double, 2> rate{2000000, 2000000}, frequency{100000000, 100000000}, gain{10, 20};
+  std::array<double, 2> rate{2000000, 2000000}, bandwidth{2000000, 2000000}, frequency{100000000, 100000000}, gain{10, 20};
   std::array<std::string, 2> antenna{"RX2", "RX2"};
   std::vector<std::string> calls;
   int coerceChannel = -1;
@@ -44,6 +44,7 @@ struct Receiver {
     rate[channel] = value + (coerceChannel == static_cast<int>(channel) ? 1 : 0);
     calls.push_back("rate" + std::to_string(channel));
   }
+  void set_rx_bandwidth(double value, size_t channel) { bandwidth[channel] = value; calls.push_back("bw" + std::to_string(channel)); }
   void set_rx_freq(double value, size_t channel) { frequency[channel] = value; calls.push_back("freq" + std::to_string(channel)); }
   void set_rx_gain(double value, size_t channel) { gain[channel] = value; calls.push_back("gain" + std::to_string(channel)); }
   void set_rx_antenna(std::string value, size_t channel) { antenna[channel] = value; calls.push_back("antenna" + std::to_string(channel)); }
@@ -270,7 +271,7 @@ int main() {
   for (double rate : {2000000.0, 6000000.0, 20000000.0}) {
     Receiver applied;
     apply_usrp_settings(applied, Spec{"A:B A:A"}, 527000000, rate, {11.5, 22.5}, {"RX2", "TX/RX"});
-    assert(applied.calls == std::vector<std::string>({"clock:internal", "time:internal", "subdev", "antenna0", "rate0", "freq0", "gain0", "antenna1", "rate1", "freq1", "gain1"}));
+    assert(applied.calls == std::vector<std::string>({"clock:internal", "time:internal", "subdev", "antenna0", "rate0", "bw0", "freq0", "gain0", "antenna1", "rate1", "bw1", "freq1", "gain1"}));
     Receiver gpsdo;
     apply_usrp_settings(gpsdo, Spec{"A:A A:B"}, 527000000, rate, {11.5, 22.5}, {"RX2", "RX2"}, "gpsdo");
     assert(gpsdo.clockSource == "gpsdo" && gpsdo.timeSource == "gpsdo");

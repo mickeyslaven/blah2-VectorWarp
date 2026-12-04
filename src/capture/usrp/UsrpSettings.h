@@ -29,6 +29,7 @@ UsrpAppliedSettings apply_usrp_settings(Device& device, const SubdeviceSpec& sub
   for (unsigned channel = 0; channel < 2; ++channel) {
     device.set_rx_antenna(antenna[channel], channel);
     device.set_rx_rate(sampleRate, channel);
+    device.set_rx_bandwidth(sampleRate, channel);
     device.set_rx_freq(frequency, channel);
     device.set_rx_gain(gain[channel], channel);
   }

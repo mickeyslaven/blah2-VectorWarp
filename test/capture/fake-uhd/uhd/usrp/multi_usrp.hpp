@@ -101,7 +101,7 @@ struct subdev_spec_t {
 };
 class multi_usrp {
   subdev_spec_t spec;
-  std::array<double, 2> rates{}, frequencies{}, gains{};
+  std::array<double, 2> rates{}, bandwidths{}, frequencies{}, gains{};
   std::array<std::string, 2> antennas{};
 public:
   using sptr = std::shared_ptr<multi_usrp>;
@@ -111,6 +111,8 @@ public:
   size_t get_rx_num_channels() const { return 2; }
   void set_rx_rate(double v, size_t c) { rates[c] = v; fake.sampleRate = v; }
   double get_rx_rate(size_t c) const { return rates[c]; }
+  void set_rx_bandwidth(double v, size_t c) { bandwidths[c] = v; }
+  double get_rx_bandwidth(size_t c) const { return bandwidths[c]; }
   void set_rx_freq(double v, size_t c) { frequencies[c] = v; }
   double get_rx_freq(size_t c) const { return frequencies[c]; }
   void set_rx_gain(double v, size_t c) { gains[c] = v; }

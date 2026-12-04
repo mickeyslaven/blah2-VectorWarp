@@ -19,6 +19,8 @@ struct AutomaticInputRoleDecision {
   uint32_t referenceChannel = 0;
   std::vector<uint32_t> surveillanceChannels;
   std::vector<double> channelPowersDbfs;
+  std::vector<double> inputReferredPowersDb;
+  bool gainNormalized = false;
   double marginDb = 0.0;
   bool changedFromDefault = false;
 };
@@ -62,7 +64,8 @@ inline double linearPowerToDbfs(double linearPower) {
 inline AutomaticInputRoleDecision chooseAutomaticInputRole(
     const std::string& illuminatorId, uint64_t frequencyHz,
     const std::vector<double>& linearPowers, uint32_t defaultReferenceChannel,
-    double minSwitchMarginDb = 0.5) {
+    double minSwitchMarginDb = 0.5,
+    const std::vector<double>& channelGainDb = {}) {
   if (linearPowers.size() < 2)
     throw std::invalid_argument(
       "Automatic per-illuminator input roles require at least two coherent input channels");
@@ -70,28 +73,42 @@ inline AutomaticInputRoleDecision chooseAutomaticInputRole(
     throw std::invalid_argument(
       "Default reference channel is outside the available coherent input channels");
 
+  const bool useGainNormalization =
+    channelGainDb.size() == linearPowers.size() &&
+    std::all_of(channelGainDb.begin(), channelGainDb.end(),
+      [](double g) { return std::isfinite(g); });
+
   AutomaticInputRoleDecision decision;
   decision.illuminatorId = illuminatorId;
   decision.frequencyHz = frequencyHz;
+  decision.gainNormalized = useGainNormalization;
   decision.channelPowersDbfs.reserve(linearPowers.size());
+  decision.inputReferredPowersDb.reserve(linearPowers.size());
 
+  // Normalize out per-channel LNA gain so antenna role selection reflects true
+  // incident RF power at the antenna connector rather than receiver gain bias.
+  std::vector<double> effectivePowers(linearPowers.size(), 0.0);
   uint32_t bestChannel = defaultReferenceChannel;
   double bestPower = -1.0;
   for (std::size_t ch = 0; ch < linearPowers.size(); ++ch) {
-    const double p = (std::isfinite(linearPowers[ch]) && linearPowers[ch] > 0.0)
+    const double rawP = (std::isfinite(linearPowers[ch]) && linearPowers[ch] > 0.0)
       ? linearPowers[ch] : 0.0;
-    decision.channelPowersDbfs.push_back(detail::linearPowerToDbfs(p));
-    if (p > bestPower) {
-      bestPower = p;
+    const double rawDbfs = detail::linearPowerToDbfs(rawP);
+    decision.channelPowersDbfs.push_back(rawDbfs);
+    const double effP = (useGainNormalization && rawP > 0.0)
+      ? rawP * std::pow(10.0, -channelGainDb[ch] / 10.0) : rawP;
+    effectivePowers[ch] = effP;
+    decision.inputReferredPowersDb.push_back(
+      useGainNormalization ? (rawP > 0.0 ? rawDbfs - channelGainDb[ch] : -300.0) : rawDbfs);
+    if (effP > bestPower) {
+      bestPower = effP;
       bestChannel = uint32_t(ch);
     }
   }
 
   uint32_t chosen = defaultReferenceChannel;
   if (bestPower > 0.0) {
-    const double defaultPower = (std::isfinite(linearPowers[defaultReferenceChannel]) &&
-        linearPowers[defaultReferenceChannel] > 0.0)
-      ? linearPowers[defaultReferenceChannel] : 0.0;
+    const double defaultPower = effectivePowers[defaultReferenceChannel];
     if (bestChannel != defaultReferenceChannel) {
       const double gainOverDefaultDb =
         10.0 * std::log10(bestPower / std::max(defaultPower, 1e-30));
@@ -100,14 +117,11 @@ inline AutomaticInputRoleDecision chooseAutomaticInputRole(
   }
 
   double runnerUpPower = 0.0;
-  for (std::size_t ch = 0; ch < linearPowers.size(); ++ch) {
+  for (std::size_t ch = 0; ch < effectivePowers.size(); ++ch) {
     if (ch == chosen) continue;
-    const double p = (std::isfinite(linearPowers[ch]) && linearPowers[ch] > 0.0)
-      ? linearPowers[ch] : 0.0;
-    if (p > runnerUpPower) runnerUpPower = p;
+    if (effectivePowers[ch] > runnerUpPower) runnerUpPower = effectivePowers[ch];
   }
-  const double chosenPower = (std::isfinite(linearPowers[chosen]) && linearPowers[chosen] > 0.0)
-    ? linearPowers[chosen] : 0.0;
+  const double chosenPower = effectivePowers[chosen];
   if (chosenPower > 0.0) {
     decision.marginDb =
       10.0 * std::log10(chosenPower / std::max(runnerUpPower, 1e-30));
@@ -130,7 +144,8 @@ inline std::vector<AutomaticInputRoleDecision> selectAutomaticInputRolesWideband
     std::size_t channelCount, std::size_t sampleCount,
     SampleAccessor&& sampleAt,
     const std::vector<iq::SignalDefinition>& definitions,
-    uint32_t defaultReferenceChannel, double minSwitchMarginDb = 0.5) {
+    uint32_t defaultReferenceChannel, double minSwitchMarginDb = 0.5,
+    const std::vector<double>& channelGainDb = {}) {
   std::vector<AutomaticInputRoleDecision> decisions;
   const bool anyAutomatic = std::any_of(definitions.begin(), definitions.end(),
     [](const auto& def) { return def.automaticInputRoles; });
@@ -217,14 +232,16 @@ inline std::vector<AutomaticInputRoleDecision> selectAutomaticInputRolesWideband
       lanePowers = widebandPowers;
     }
     decisions.push_back(chooseAutomaticInputRole(
-      def.id, def.frequencyHz, lanePowers, defaultReferenceChannel, minSwitchMarginDb));
+      def.id, def.frequencyHz, lanePowers, defaultReferenceChannel,
+      minSwitchMarginDb, channelGainDb));
   }
   return decisions;
 }
 
 inline AutomaticInputRoleDecision selectAutomaticInputRolesBaseband(
     const iq::SignalDefinition& definition, const iq::CoherentSamples& samples,
-    uint32_t defaultReferenceChannel, double minSwitchMarginDb = 0.5) {
+    uint32_t defaultReferenceChannel, double minSwitchMarginDb = 0.5,
+    const std::vector<double>& channelGainDb = {}) {
   const std::size_t channelCount = samples.channelCount();
   std::vector<double> powers(channelCount, 0.0);
   for (std::size_t ch = 0; ch < channelCount; ++ch) {
@@ -240,7 +257,8 @@ inline AutomaticInputRoleDecision selectAutomaticInputRolesBaseband(
     powers[ch] = count ? sum / double(count) : 0.0;
   }
   return chooseAutomaticInputRole(
-    definition.id, definition.frequencyHz, powers, defaultReferenceChannel, minSwitchMarginDb);
+    definition.id, definition.frequencyHz, powers, defaultReferenceChannel,
+    minSwitchMarginDb, channelGainDb);
 }
 
 } // namespace blah2::conditioning
