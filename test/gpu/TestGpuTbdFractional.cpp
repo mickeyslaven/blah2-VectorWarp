@@ -48,7 +48,7 @@ struct Fixture {
  static constexpr uint32_t alphaBase=offsetBase+rows*33*8;
  Context& context;
  gpu_postprocess::Layout layout=gpu_postprocess::layout(rows,columns,8);
- Buffer metadata,fused,scratch,history,power,banks,maps,weights,angles;
+ Buffer metadata,fused,scratch,history,power,banks,maps,weights,angles,history32;
  std::unique_ptr<Kernel> levels,tbd,legacyTbd,former64Tbd,cfar,legacyCfar;
  std::vector<std::unique_ptr<Kernel>> detectorKernels;
  std::vector<double> observed;
@@ -62,32 +62,30 @@ struct Fixture {
   fused(c,cells*16,host,preferred),scratch(c,layout.bytes,host,preferred),
   history(c,cells*8*8,host,preferred),power(c,cells*8,host,preferred),
   banks(c,cells*4*8,host,preferred),maps(c,8,host,preferred),weights(c,8,host,preferred),
-  angles(c,cells*8*4,host,preferred){
+  angles(c,cells*8*4,host,preferred),history32(c,cells*8*4,host,preferred){
   require(layout.bytes==gpu_postprocess::layout(rows,columns,1).bytes+uint64_t(36)*cells*4&&
     gpu_postprocess::layout(rows,columns,4).bytes==layout.bytes,
     "Current-CPI family allocated an extra per-cell scratch bank");
-  const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles};
+  const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32};
   const auto sources=gpu_postprocess::shaderSources();
   levels=std::make_unique<Kernel>(c,sources[0].second.c_str(),buffers);
   tbd=std::make_unique<Kernel>(c,sources[10].second.c_str(),buffers);
-  // Independent former geometry: restore literal 64-lane storage/indexing,
-  // reduction and dispatch below. Offset and CFAR arithmetic stay identical.
+  // Independent 64-lane workgroup geometry: compare 32-lane vs 64-lane dispatch.
   auto former64=sources[10].second;
   const auto restoreGeometry=[&](const std::string& from,const std::string& to,unsigned expected){
    size_t pos=0;unsigned replaced=0;
    while((pos=former64.find(from,pos))!=std::string::npos){former64.replace(pos,from.size(),to);pos+=to.size();++replaced;}
    require(replaced==expected,"Former 64-lane geometry oracle seam changed");};
   restoreGeometry("layout(local_size_x=32)","layout(local_size_x=64)",1);
-  restoreGeometry("#define TBD_LOCAL_SIZE 32u\n","",1);
-  for(const auto* name:{"pathBest2","pathBest4","pathBest8","pathCode2","pathCode4","pathCode8"})
-   restoreGeometry(std::string(name)+"[TBD_LOCAL_SIZE]",std::string(name)+"[64]",1);
-  restoreGeometry("gl_NumWorkGroups.x*TBD_LOCAL_SIZE","gl_NumWorkGroups.x*64u",2);
-  restoreGeometry("for(uint stride=TBD_LOCAL_SIZE/2u;","for(uint stride=32u;",1);
+  restoreGeometry("#define TBD_LOCAL_SIZE 32u\n","#define TBD_LOCAL_SIZE 64u\n",1);
   former64Tbd=std::make_unique<Kernel>(c,former64.c_str(),buffers);
   auto legacy=sources[10].second;
-  const std::string lookup="int offset=m[35]==0u?0:int(m[m[35]+(row*(2u*m[93]+1u)+path/delayWidth)*m[74]+age]);";
-  const auto at=legacy.find(lookup);require(at!=std::string::npos,"Offset lookup seam missing");
-  legacy.replace(at,lookup.size(),"int offset=fractionalDelayOffset(readD(94u),row,uint(rr),age);");
+  const std::string lookup="int offset=offTable==0u?0:int(m[offBase+age]);";
+  size_t pos=0;unsigned replaced=0;
+  while((pos=legacy.find(lookup,pos))!=std::string::npos){
+   const std::string inlineOffset="int offset=fractionalDelayOffset(readD(94u),row,uint(rr),age);";
+   legacy.replace(pos,lookup.size(),inlineOffset);pos+=inlineOffset.size();++replaced;}
+  require(replaced==2u,"Offset lookup seam missing");
   legacyTbd=std::make_unique<Kernel>(c,legacy.c_str(),buffers);
   cfar=std::make_unique<Kernel>(c,sources[3].second.c_str(),buffers);
   auto scalarCounts=sources[3].second;const auto countsAt=scalarCounts.find("// Integer-only coverage reduction:");
@@ -104,7 +102,7 @@ struct Fixture {
  }
  void run(const History& input,double scale,uint32_t maximum=8,uint32_t available=8,
      bool angleGate=false,bool mismatch=false,uint32_t dopplerBins=4,bool legacy=false,uint32_t cfarPass=0,bool former64=false){
-  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles})
+  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32})
    std::memset(b->mapped,0,size_t(b->bytes));
   auto* m=static_cast<uint32_t*>(metadata.mapped);
   m[32]=rows;m[33]=columns;m[34]=cells;m[36]=layout.levels;m[37]=layout.powers;
@@ -139,25 +137,17 @@ struct Fixture {
    std::fill(beam+slot*cells,beam+(slot+1)*cells,mismatch&&age?5u:1u);}
   auto* f=static_cast<double*>(fused.mapped);
   for(uint32_t i=0;i<cells;++i){f[2*i]=std::sqrt(input[0][i]);f[2*i+1]=0;}
-  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles})b->flush(0,b->bytes);
+  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32})b->flush(0,b->bytes);
   gpu_reference::CommandOwner command(context);command.allocate();
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   check(vkBeginCommandBuffer(command.command,&begin),"fractional test begin");
   if(offsetWords){tbd->append(command.command,{offsetWords,3,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);}
   auto& paths=former64?former64Tbd:(legacy?legacyTbd:tbd);
   levels->append(command.command,{cells,0,0,0,0});barrier(command.command);
-  if(former64){
-   // Former Kernel::append divided these intentionally scaled counts by 128.
-   paths->append(command.command,{2*cells,0,0,0,0});barrier(command.command);
-   for(uint32_t first=0;first<(2*dopplerBins+1)*5;first+=64u){
-    paths->append(command.command,{128*cells,1,first,0,0});barrier(command.command);}
-   paths->append(command.command,{2*cells,2,0,0,0});barrier(command.command);
-  }else{
-   paths->append(command.command,{cells,0,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);
-   for(uint32_t first=0;first<(2*dopplerBins+1)*5;first+=gpu_postprocess::tbdLocalSize){
-    paths->append(command.command,{gpu_postprocess::tbdLocalSize*cells,1,first,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);}
-   paths->append(command.command,{cells,2,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);
-  }
+  const uint32_t localSize=former64?64u:gpu_postprocess::tbdLocalSize;
+  paths->append(command.command,{cells,0,0,0,0},localSize);barrier(command.command);
+  paths->append(command.command,{cells,1,0,0,0},localSize);barrier(command.command);
+  paths->append(command.command,{cells,2,0,0,0},localSize);barrier(command.command);
   // Full production CFAR over the longest mature bank, unchanged trial/PFA.
   if(available>=maximum)(legacy?legacyCfar:cfar)->append(command.command,{cells,cfarPass?cfarPass:m[80]+1,1,0,0});
   barrier(command.command);VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -259,7 +249,7 @@ struct Fixture {
   return ::blah2::detection::integrated_cfar::alpha(track_before_detect::passPfa(1e-6,m[74],2,m[93],bank),count,m[74])*(train/count);
  }
  void mixedFamilyMergeParity(){
-  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles};
+  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32};
    for(const auto& source:gpu_postprocess::shaderSources())detectorKernels.push_back(std::make_unique<Kernel>(context,source.second.c_str(),buffers));}
   struct Case{double current,deep,minimum;bool fresh;};
   for(const auto test:{Case{6,6,7,false},Case{6,8,7,false},Case{8,10,7,true},
@@ -330,7 +320,7 @@ struct Fixture {
   for(uint32_t c=0;c<columns;++c){m[colBounds+2*c]=uint32_t(std::max(0,int(c)-int(radius)+1));m[colBounds+2*c+1]=std::min(columns,c+radius);}
   std::fill_n(static_cast<double*>(power.mapped),cells,1.0);
   for(Buffer* b:{&metadata,&scratch,&banks,&power})b->flush(0,b->bytes);
-  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles};
+  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32};
    for(const auto& source:gpu_postprocess::shaderSources())detectorKernels.push_back(std::make_unique<Kernel>(context,source.second.c_str(),buffers));}
   gpu_reference::CommandOwner command(context);command.allocate();VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   check(vkBeginCommandBuffer(command.command,&begin),"Bank parity recording");
@@ -614,7 +604,7 @@ void adaptiveBearingParity(Context& context){
  const auto shaders=gpu_postprocess::shaderSources();
  const auto shader=std::find_if(shaders.begin(),shaders.end(),[](const auto& value){return value.first=="refine";});
  require(shader!=shaders.end(),"Bearing production shader missing");
- Kernel kernel(context,shader->second.c_str(),{&metadata,&unused,&scratch,&unused,&unused,&unused,&maps,&weights,&unused});
+ Kernel kernel(context,shader->second.c_str(),{&metadata,&unused,&scratch,&unused,&unused,&unused,&maps,&weights,&unused,&unused});
  Oracle::Config config;config.channels=channels;config.beams=beams;config.method=1;
  config.frequencyHz=539e6;config.radiusM=.2;config.referenceAnchor=1;
  config.guardRadius=0;config.trainingRadius=1;config.diagonalLoading=.1f;

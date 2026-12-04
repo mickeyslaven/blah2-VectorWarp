@@ -258,32 +258,61 @@ void main(){
  }
  if(p.a==1u){uint delayWidth=2u*m[76]+1u,dopplerWidth=2u*m[93]+1u,total=dopplerWidth*delayWidth;
   uint ring=m[74],newest=m[79],cells=m[34],cols=m[33],rows=m[32],offTable=m[35];
-  float best2=-1.0,best4=-1.0,best8=-1.0;
-  uint code2=0u,code4=0u,code8=0u;
-  for(uint path=0u;path<total;++path){
-   uint dpIdx=path/delayWidth;
-   int dr=int(dpIdx)-int(m[93]),dc=int(path-dpIdx*delayWidth)-int(m[76]);
-   float sum=0.0;bool compatible=true;
-   uint offBase=offTable+(row*dopplerWidth+dpIdx)*ring;
-   for(uint age=0u;age<limit;++age){int rr=int(row)-dr*int(age);
-    if(rr<0||rr>=int(rows))break;
-    int offset=offTable==0u?0:int(m[offBase+age]);
-    int cc=int(column)-dc*int(age)-offset;
-    if(cc<0||cc>=int(cols))break;
-    uint slot=(newest+ring-(age%ring))%ring,at=slot*cells+uint(rr)*cols+uint(cc);
-    float value=history32[at];compatible=compatible&&(m[77]==0xffffffffu||angleCompatible(currentBeam,angleHistory[at]));
-    if(!compatible||isnan(value)||isinf(value)||value<0.0)break;sum+=value;uint length=age+1u;
-    if(length==2u){float v=sum*0.5;if(v>best2){best2=v;code2=path;}}
-    else if(length==4u&&ring>=4u){float v=sum*0.25;if(v>best4){best4=v;code4=path;}}
-    else if(length==8u&&ring>=8u){float v=sum*0.125;if(v>best8){best8=v;code8=path;}}
+  if((m[78]&2u)!=0u){
+   float best2=-1.0,best4=-1.0,best8=-1.0;
+   uint code2=0u,code4=0u,code8=0u;
+   for(uint path=0u;path<total;++path){
+    uint dpIdx=path/delayWidth;
+    int dr=int(dpIdx)-int(m[93]),dc=int(path-dpIdx*delayWidth)-int(m[76]);
+    float sum=0.0;bool compatible=true;
+    uint offBase=offTable+(row*dopplerWidth+dpIdx)*ring;
+    for(uint age=0u;age<limit;++age){int rr=int(row)-dr*int(age);
+     if(rr<0||rr>=int(rows))break;
+     int offset=offTable==0u?0:int(m[offBase+age]);
+     int cc=int(column)-dc*int(age)-offset;
+     if(cc<0||cc>=int(cols))break;
+     uint slot=(newest+ring-(age%ring))%ring,at=slot*cells+uint(rr)*cols+uint(cc);
+     float value=history32[at];compatible=compatible&&(m[77]==0xffffffffu||angleCompatible(currentBeam,angleHistory[at]));
+     if(!compatible||isnan(value)||isinf(value)||value<0.0)break;sum+=value;uint length=age+1u;
+     if(length==2u){float v=sum*0.5;if(v>best2){best2=v;code2=path;}}
+     else if(length==4u&&ring>=4u){float v=sum*0.25;if(v>best4){best4=v;code4=path;}}
+     else if(length==8u&&ring>=8u){float v=sum*0.125;if(v>best8){best8=v;code8=path;}}
+    }
    }
+   float bVals[3]=float[3](best2,best4,best8);
+   uint bCodes[3]=uint[3](code2,code4,code8);
+   for(uint bank=0u;bank<m[80];++bank){float cand=bVals[bank];
+    if(cand>=0.0){tbdBanks[(bank+1u)*cells+i]=f64_bits_from_f32(cand);
+     if(m[58]!=0u){int dr=int(bCodes[bank]/delayWidth)-int(m[93]),dc=int(bCodes[bank]%delayWidth)-int(m[76]);
+      s[m[58]+(bank+1u)*cells+i]=(uint(dc)&255u)|((uint(dr)&255u)<<8u);}}}
+  }else{
+   vec2 best2=vec2(-1.0,0.0),best4=vec2(-1.0,0.0),best8=vec2(-1.0,0.0);
+   uint code2=0u,code4=0u,code8=0u;
+   for(uint path=0u;path<total;++path){
+    uint dpIdx=path/delayWidth;
+    int dr=int(dpIdx)-int(m[93]),dc=int(path-dpIdx*delayWidth)-int(m[76]);
+    vec2 sum=vec2(0.0,0.0);bool compatible=true;
+    uint offBase=offTable+(row*dopplerWidth+dpIdx)*ring;
+    for(uint age=0u;age<limit;++age){int rr=int(row)-dr*int(age);
+     if(rr<0||rr>=int(rows))break;
+     int offset=offTable==0u?0:int(m[offBase+age]);
+     int cc=int(column)-dc*int(age)-offset;
+     if(cc<0||cc>=int(cols))break;
+     uint slot=(newest+ring-(age%ring))%ring,at=slot*cells+uint(rr)*cols+uint(cc);
+     vec2 value=ff_from_f64_bits(history[at]);compatible=compatible&&(m[77]==0xffffffffu||angleCompatible(currentBeam,angleHistory[at]));
+     if(!compatible||!finiteD(value)||value.x<0.0)break;sum=ff_add(sum,value);uint length=age+1u;
+     if(length==2u){vec2 v=ff_mul_f32(sum,0.5);if(temporalPathBetter(v,best2,false)){best2=v;code2=path;}}
+     else if(length==4u&&ring>=4u){vec2 v=ff_mul_f32(sum,0.25);if(temporalPathBetter(v,best4,false)){best4=v;code4=path;}}
+     else if(length==8u&&ring>=8u){vec2 v=ff_mul_f32(sum,0.125);if(temporalPathBetter(v,best8,false)){best8=v;code8=path;}}
+    }
+   }
+   vec2 bVals[3]=vec2[3](best2,best4,best8);
+   uint bCodes[3]=uint[3](code2,code4,code8);
+   for(uint bank=0u;bank<m[80];++bank){vec2 cand=bVals[bank];
+    if(cand.x>=0.0){tbdBanks[(bank+1u)*cells+i]=f64_bits_from_ff(cand);
+     if(m[58]!=0u){int dr=int(bCodes[bank]/delayWidth)-int(m[93]),dc=int(bCodes[bank]%delayWidth)-int(m[76]);
+      s[m[58]+(bank+1u)*cells+i]=(uint(dc)&255u)|((uint(dr)&255u)<<8u);}}}
   }
-  float bVals[3]=float[3](best2,best4,best8);
-  uint bCodes[3]=uint[3](code2,code4,code8);
-  for(uint bank=0u;bank<m[80];++bank){float cand=bVals[bank];
-   if(cand>=0.0){tbdBanks[(bank+1u)*cells+i]=f64_bits_from_f32(cand);
-    if(m[58]!=0u){int dr=int(bCodes[bank]/delayWidth)-int(m[93]),dc=int(bCodes[bank]%delayWidth)-int(m[76]);
-     s[m[58]+(bank+1u)*cells+i]=(uint(dc)&255u)|((uint(dr)&255u)<<8u);}}}
   return;
  }
  vec2 selected=available<2u?ff_from_f64_bits(currentPower[i]):ff_max(vec2(0.0),ff_from_f64_bits(tbdBanks[i]));
@@ -371,20 +400,23 @@ void cfarCell(inout uvec4 counts){uint i=indexOf();if(i>=m[34]||m[0]!=0u)return;
  if(p.b!=0u){s[bankFlags(pass,i)]=pass==0u?s[m[39]+i]&0xffffff00u:0u;s[bankKeep(pass,i)]=0u;}
  uint row=i/m[33],column=i%m[33];counts.x=1u;
  if(ff_lt(ff_abs(dopplerAt(row)),readD(52u))||ff_lt(delayAt(column),ff_from_i32(int(m[51]))))return;
- uint at=m[46]+m[84]*column,n=m[at+4u];if(n==0u)return;counts.y=n;vec2 cut=detectorPower(i);if(!finiteD(cut)||(p.a!=0u&&cut.x<0.0))return;
+ uint at=m[46]+m[84]*column,n=m[at+4u];if(n==0u)return;counts.y=n;uvec2 cutBits=detectorPowerBits(i);vec2 cut=ff_from_f64_bits(cutBits);if(!finiteD(cut)||(p.a!=0u&&cut.x<0.0))return;
  float trainF=0.0;for(uint j=m[at];j<m[at+1u];++j){float value=f32_from_f64_bits(detectorPowerBits(row*m[33]+j));if(p.a!=0u&&(isnan(value)||isinf(value)||value<0.0)){--n;continue;}trainF+=value;}
  for(uint j=m[at+2u];j<m[at+3u];++j){float value=f32_from_f64_bits(detectorPowerBits(row*m[33]+j));if(p.a!=0u&&(isnan(value)||isinf(value)||value<0.0)){--n;continue;}trainF+=value;}
  if(n==0u)return;
  vec2 trainSum=ff_from_f32(trainF);vec2 train=ff_div(trainSum,ff_from_u32(n));uint alphaIndex=p.a==0u?0u:p.a-1u;
- vec2 alpha=readD(at+6u+2u*alphaIndex);
- if(n!=m[at+4u]){if(m[54]==0u||n>=m[55]){reject(205u);return;}alpha=readD(m[54]+2u*(alphaIndex*m[55]+n));}
+ uint alphaWord=at+6u+2u*alphaIndex;
+ if(n!=m[at+4u]){if(m[54]==0u||n>=m[55]){reject(205u);return;}alphaWord=m[54]+2u*(alphaIndex*m[55]+n);}
+ uvec2 alphaBits=uvec2(m[alphaWord],m[alphaWord+1u]);vec2 alpha=ff_from_f64_bits(alphaBits);
  vec2 threshold=ff_mul(alpha,train);
  if(!finiteD(train)||!finiteD(threshold)){reject(205u);return;}
  if(p.a==0u&&m[74]==2u&&m[28]==0u)return;
  if(m[59]!=0u)counts.z=1u;
- if(ff_gt(cut,threshold)){uint previous=atomicOr(s[bankFlags(pass,i)],1u|(p.a==0u?(m[74]==2u?(m[76]!=0u||m[93]!=0u?16u:8u):0u):bankFlag(p.a)));if((previous&1u)==0u)counts.w=1u;
+ bool cfarPassed=(train.x==1.0&&train.y==0.0&&(cutBits.y&0x80000000u)==0u&&(alphaBits.y&0x80000000u)==0u)?(cutBits.y>alphaBits.y||(cutBits.y==alphaBits.y&&cutBits.x>alphaBits.x)):ff_gt(cut,threshold);
+ if(cfarPassed){uint previous=atomicOr(s[bankFlags(pass,i)],1u|(p.a==0u?(m[74]==2u?(m[76]!=0u||m[93]!=0u?16u:8u):0u):bankFlag(p.a)));if((previous&1u)==0u)counts.w=1u;
   uint record=bankRecord(pass,i);writeS(record,delayAt(column));writeS(record+2u,dopplerAt(row));writeS(record+4u,bankSnr(pass,i));}
 }
+// Integer-only coverage reduction:
 shared uvec4 cfarCounts[128];
 void main(){uvec4 counts=uvec4(0u);cfarCell(counts);uint lane=gl_LocalInvocationID.x;
  cfarCounts[lane]=counts;barrier();
@@ -616,7 +648,7 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(bool replay
    replace("if(p.b!=0u)","uint replayAt=5u*((p.a==0u?0u:p.a-1u)*m[34]+i);uvec2 missing=f64_bits_nan();replayStatistics[replayAt]=missing;replayStatistics[replayAt+1u]=missing;replayStatistics[replayAt+2u]=missing;replayStatistics[replayAt+3u]=missing;replayStatistics[replayAt+4u]=uvec2(0u);if(p.b!=0u)");
    replace("if(p.a==0u&&m[74]==2u&&m[28]==0u)return;",
     "replayStatistics[replayAt]=f64_bits_from_ff(cut);replayStatistics[replayAt+1u]=f64_bits_from_ff(train);replayStatistics[replayAt+2u]=f64_bits_from_ff(trainSum);replayStatistics[replayAt+3u]=f64_bits_from_ff(threshold);replayStatistics[replayAt+4u]=f64_bits_from_f32(1.0);if(p.a==0u&&m[74]==2u&&m[28]==0u){replayStatistics[replayAt+4u]=f64_bits_from_f32(5.0);return;}");
-   replace("if(ff_gt(cut,threshold)){","if(ff_gt(cut,threshold)){replayStatistics[replayAt+4u]=f64_bits_from_f32(3.0);");
+   replace("if(cfarPassed){","if(cfarPassed){replayStatistics[replayAt+4u]=f64_bits_from_f32(3.0);");
   }
   result.emplace_back(b.first,prefix+body);}
  return result;

@@ -13682,11 +13682,11 @@
         ],
         "context_characters:production": [
           7180993,
-          9051881
+          9053967
         ],
         "context_characters:qualified-private-gpu": [
           356690,
-          670736
+          672822
         ],
         "context_characters:qualified-private-gpu/contracts": [
           100804,
@@ -14438,11 +14438,11 @@
         ],
         "context_lines:production": [
           132567,
-          164151
+          164183
         ],
         "context_lines:qualified-private-gpu": [
           6093,
-          11574
+          11606
         ],
         "context_lines:qualified-private-gpu/contracts": [
           1983,
@@ -14702,11 +14702,11 @@
         ],
         "context_tokens:production": [
           1798355,
-          2266472
+          2267290
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
-          194142
+          194960
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           25628,
@@ -14794,7 +14794,7 @@
         ],
         "lines:core": [
           6093,
-          11574
+          11606
         ],
         "lines:html": [
           14238,
