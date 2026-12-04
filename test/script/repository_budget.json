@@ -15285,6 +15285,38 @@
           28186
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 macOS Bash 3.2 safe empty-array expansion in build-macos.sh",
+      "purpose": "Guards empty ccache_args expansion with ${ccache_args[@]+\"${ccache_args[@]}\"} in script/build-macos.sh so set -u succeeds under macOS /bin/bash 3.2 when VECTORWARP_CCACHE is unset (e.g. clean Homebrew and tagged builds; 0 lines, +18 chars, +8 tokens).",
+      "rejected_reuse": "Disabling set -u in script/build-macos.sh would weaken script safety; requiring Homebrew builds to enable ccache would compromise clean release provenance.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals.",
+      "changes": {
+        "context_characters:build-release": [
+          666989,
+          667007
+        ],
+        "context_characters:production": [
+          9208892,
+          9208910
+        ],
+        "context_characters:release-ci/contracts": [
+          372786,
+          372804
+        ],
+        "context_tokens:build-release": [
+          166522,
+          166530
+        ],
+        "context_tokens:production": [
+          2309080,
+          2309088
+        ],
+        "context_tokens:release-ci/contracts": [
+          97355,
+          97363
+        ]
+      }
     }
   ],
   "context_snapshot": {

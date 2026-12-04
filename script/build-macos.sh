@@ -148,7 +148,7 @@ if [[ ${VECTORWARP_CCACHE:-0} == 1 ]] && command -v ccache >/dev/null 2>&1; then
   ccache_args=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
-  "${ccache_args[@]}" \
+  ${ccache_args[@]+"${ccache_args[@]}"} \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING="$RUN_TESTS" \
   -DBLAH2_TEST_PHYSICAL_GPU="$PHYSICAL_GPU_TESTS" \
   -DBLAH2_KRAKEN_ONLY=OFF -DBLAH2_ENABLE_USRP="$ENABLE_USRP" \
