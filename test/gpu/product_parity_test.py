@@ -341,15 +341,13 @@ def main():
                 if identity_baseline is not None:
                     compare(identity_baseline, cpu["products"], f"{receiver}.receiverIdentity", exact=True)
                 identity_baseline = cpu["products"]
-                modes = ["gpu"] + (["gpu-resident"] if args.device_class == "fp64" else [])
+                modes = ["gpu", "gpu-resident"]
                 cases.append(cpu)
                 for mode in modes:
                     gpu = run_case(binary, recording, receiver, mode, temporal, device)
                     assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
                     compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
                     cases.append(gpu)
-                if args.device_class == "fp32":
-                    cases.append(run_case(binary, recording, receiver, "gpu-resident", temporal, device, refuse=True))
     assert artifacts == {path.name: digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during qualification"
     for case in cases:

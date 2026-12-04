@@ -62,9 +62,6 @@ def validate(receipt, source_sha, feature_class):
         key = (case.get("receiver"), case.get("mode"), case.get("temporal", False))
         assert key in expected and key not in observed, ("duplicate/unexpected case", key)
         observed.add(key)
-        if key[1] == "gpu-resident" and feature_class == "fp32":
-            assert case.get("refused") is True and case.get("reason") == "shaderFloat64=0", case
-            continue
         assert not case.get("refused") and sha256(case.get("productsSha256")), case
         assert isinstance(case.get("processorGeneration"), str) and case["processorGeneration"]
         assert case["processorGeneration"] not in generations, "execution reused across process generations"
