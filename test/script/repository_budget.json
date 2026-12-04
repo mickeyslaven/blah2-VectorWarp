@@ -13498,7 +13498,7 @@
         ],
         "context_characters:build-release": [
           653946,
-          658458
+          665464
         ],
         "context_characters:build-release/contracts": [
           387923,
@@ -13682,7 +13682,7 @@
         ],
         "context_characters:production": [
           7180993,
-          9053967
+          9061590
         ],
         "context_characters:qualified-private-gpu": [
           356690,
@@ -13708,9 +13708,13 @@
           10995,
           55054
         ],
+        "context_characters:release-ci": [
+          136119,
+          136736
+        ],
         "context_characters:release-ci/contracts": [
           363029,
-          364405
+          371411
         ],
         "context_characters:replay-evidence-tools/contracts": [
           169311,
@@ -14092,6 +14096,14 @@
           0,
           1
         ],
+        "context_contract:release-ci->script/verify-release-citation.py": [
+          0,
+          1
+        ],
+        "context_dynamic:build-release": [
+          149,
+          170
+        ],
         "context_dynamic:native-ambiguity": [
           388,
           460
@@ -14115,6 +14127,10 @@
         "context_files:build-integration/contracts": [
           86,
           89
+        ],
+        "context_files:build-release": [
+          43,
+          44
         ],
         "context_files:build-release/contracts": [
           33,
@@ -14174,7 +14190,7 @@
         ],
         "context_files:production": [
           585,
-          665
+          666
         ],
         "context_files:qualified-private-gpu": [
           11,
@@ -14187,6 +14203,10 @@
         "context_files:recording-api/contracts": [
           1,
           2
+        ],
+        "context_files:release-ci/contracts": [
+          34,
+          35
         ],
         "context_imports:build-integration": [
           132,
@@ -14244,6 +14264,10 @@
           1,
           2
         ],
+        "context_imports:release-ci": [
+          49,
+          51
+        ],
         "context_imports:runtime-api": [
           48,
           50
@@ -14258,7 +14282,7 @@
         ],
         "context_lines:build-release": [
           12603,
-          12681
+          12837
         ],
         "context_lines:build-release/contracts": [
           7746,
@@ -14438,7 +14462,7 @@
         ],
         "context_lines:production": [
           132567,
-          164183
+          164354
         ],
         "context_lines:qualified-private-gpu": [
           6093,
@@ -14464,9 +14488,13 @@
           176,
           921
         ],
+        "context_lines:release-ci": [
+          2619,
+          2634
+        ],
         "context_lines:release-ci/contracts": [
           6909,
-          6929
+          7085
         ],
         "context_lines:replay-evidence-tools/contracts": [
           3407,
@@ -14518,7 +14546,7 @@
         ],
         "context_tokens:build-release": [
           163160,
-          164243
+          166082
         ],
         "context_tokens:build-release/contracts": [
           92078,
@@ -14702,7 +14730,7 @@
         ],
         "context_tokens:production": [
           1798355,
-          2267290
+          2269252
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
@@ -14728,9 +14756,13 @@
           2566,
           12817
         ],
+        "context_tokens:release-ci": [
+          30433,
+          30556
+        ],
         "context_tokens:release-ci/contracts": [
           94706,
-          95096
+          96935
         ],
         "context_tokens:replay-evidence-tools/contracts": [
           42198,
@@ -14776,9 +14808,17 @@
           11,
           34
         ],
+        "files:script": [
+          112,
+          113
+        ],
         "files:src": [
           215,
           272
+        ],
+        "lines:.github": [
+          2619,
+          2634
         ],
         "lines:api": [
           26875,
@@ -14810,7 +14850,7 @@
         ],
         "lines:script": [
           27909,
-          28003
+          28159
         ],
         "lines:src": [
           45834,

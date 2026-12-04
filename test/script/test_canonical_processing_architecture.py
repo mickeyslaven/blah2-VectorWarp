@@ -28,7 +28,7 @@ PURPOSE_ROOTS = {
     "vm-lab", "examples", "script", "tools", "docs", "schemas",
 }
 PURPOSE_FILES = {
-    ".gitattributes", ".gitignore", "AGENTS.md", "CMakeLists.txt",
+    ".gitattributes", ".gitignore", "AGENTS.md", "CITATION.cff", "CMakeLists.txt",
     "CMakePresets.json", "LICENSE", "README.md",
     "THIRD_PARTY_NOTICES.md",
 }

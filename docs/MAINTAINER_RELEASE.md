@@ -68,6 +68,22 @@ Use the base image matching the package being tested.
 5. Verify the public install page, package matrix, checksums, signing key, and
    clean-host installation.
 
+### Citation metadata and Zenodo DOI
+
+- **Before tagging any release:** update `CITATION.cff` `version` (matching the
+  tag without the leading `v`, e.g. `0.1.39` for `v0.1.39`) and `date-released`
+  (`YYYY-MM-DD`), and keep the `README.md` BibTeX snippet and Zenodo DOI badge
+  in sync. Release validation (`script/verify-release-citation.py`) rejects any
+  `v*` tag whose `CITATION.cff` `version` does not match the tag.
+- **Right after the first Zenodo-linked GitHub Release (`v0.1.39`):** once
+  Zenodo mints the initial archive, record the permanent Zenodo Concept DOI
+  ("Cite all versions", `10.5281/zenodo.<id>`) in `CITATION.cff` (`doi` and
+  `identifiers`) and add the matching Zenodo DOI badge and DOI line to
+  `README.md`.
+- **On every subsequent release:** confirm the Zenodo webhook archived the new
+  GitHub Release cleanly and keep `CITATION.cff` `version`, `date-released`, and
+  any tracked version DOI up to date.
+
 The package matrix covers supported Ubuntu, Debian, Fedora, x86-64, and ARM64
 targets. DragonOS uses its matching Ubuntu repository. Raspberry Pi OS uses the
 matching Debian ARM64 package. The RSPduo package contains the local adapter
