@@ -4527,7 +4527,7 @@ TEST_CASE("causal qualification loss dispositions current due and future cancell
         CHECK(result.causalEvaluated==0);CHECK(result.causalObservations.empty());CHECK(pending.empty());
       }
       for(const auto& token:pending)CHECK(std::get<3>(token)>sequence);
-      Detection ordinary({16.},{0.},{20.});
+      Detection ordinary(std::vector<double>{16.},std::vector<double>{0.},std::vector<double>{20.});
       ordinary.set_evidence({{metrics.window.epoch,sequence,1,0,0,0,{sequence},{}}});
       tracker.process(&ordinary,sequence*100);integration.freezeContinuations(tracker,metrics);
       for(const auto& token:result.causalIssuances) {

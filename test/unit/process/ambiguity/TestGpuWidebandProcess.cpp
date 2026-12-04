@@ -120,7 +120,7 @@ TEST_CASE("wideband shared output leases preserve concurrent frames and bound re
     // pool while canonical radar reads the immutable prior output lease.
     blah2::utility::FixedExecutor submitter(1);
     blah2::multi_illuminator::PendingSubmission submission(submitter.submit(
-      [backend=process.get(),&next,first] { backend->begin(next,first+31); }));
+      [backend=process.get(),&next] { backend->begin(next,first+31); }));
     verifyLeased(prior,input,first,config);
     submission.get();
     REQUIRE(process->frameInFlight());

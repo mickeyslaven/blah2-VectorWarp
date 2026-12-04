@@ -842,6 +842,7 @@ class Stage {
     <<" persistent_occupancy_rejected="<<rejections_[persistentOccupancy]
     <<" stationary_capacity_rejected="<<rejections_[stationaryCapacity]
     <<" lineage_overlap_rejected="<<rejections_[lineageOverlap]
+    <<" historical_ridge_rejected="<<rejections_[historicalRidge]
     // Retain the legacy log key, but only with its literal stationary meaning.
     <<" stationary_clutter_suppressed="<<rejections_[persistentOccupancy]
     <<" admitted_detections="<<admission.admittedDetections<<" dropped_capacity_detections="<<admission.droppedDetections;}

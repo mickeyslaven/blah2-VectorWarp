@@ -158,7 +158,8 @@ void admissionReasons(Context& context){
   while(tokens>>token){const auto at=token.find('=');if(at!=std::string::npos&&at+1<token.size()&&token[at+1]>='0'&&token[at+1]<='9')
    fields[token.substr(0,at)]=uint32_t(std::stoul(token.substr(at+1)));}
   const char* names[]={"min_snr_rejected","doppler_comb_rejected","range_comb_rejected",
-   "persistent_occupancy_rejected","boundary_rejected","dropped_capacity_detections","lineage_overlap_rejected","stationary_capacity_rejected"};
+   "persistent_occupancy_rejected","boundary_rejected","dropped_capacity_detections","lineage_overlap_rejected","stationary_capacity_rejected","historical_ridge_rejected"};
+  static_assert(std::size(names)==gpu_tracker::rejectionWords);
   uint32_t rejected=0;
   for(uint32_t i=0;i<expected.size();++i){require(fields.at(names[i])==expected[i],"logged rejection differs from shader counter");rejected+=expected[i];}
   require(fields.at("admission_reason_version")==1&&fields.at("stationary_clutter_suppressed")==expected[gpu_tracker::persistentOccupancy],
