@@ -2905,7 +2905,7 @@ private:
     const auto& hypothesis = projection.hypothesis;
     for (uint32_t age = 0; age < hypothesis.depth; ++age) {
       const auto& frame = frames_[frames_.size() - 1 - age];
-      std::complex<double> value{};
+      std::complex<double> value{}, raw{}; bool hasRaw = false;
       if (projection.projectedSamples[age] && projection.projectedColumn == column)
         value = *projection.projectedSamples[age];
       else if (projection.dopplerWeights[age]) {
@@ -2920,10 +2920,12 @@ private:
         value += (projection.frozenWeights ? projection.frozenWeights[channel] :
           frame.spatialWeights[uint64_t(hypothesis.beam - 1) * projection.channels + channel]) *
           sampleRange(frame.spatialMaps[channel]->data[projection.rows[age]], 0, column, projection.samples[age]);
-      else if (frame.mapOwner) value = sampleRange(frame.mapOwner->data[projection.rows[age]],
-        0, column, projection.samples[age], frame.sourcePilot ? &frame.sourcePilot->correction : nullptr);
-      else value = sampleRange(frame.cells, projection.rows[age], column, projection.samples[age]);
-      if (rawPower) rawPower[age] = std::norm(value);
+      else if (frame.mapOwner) {
+        const auto& row = frame.mapOwner->data[projection.rows[age]];
+        if (rawPower && !projection.samples[age].kernel) { raw = row[uint32_t(column + projection.samples[age].shift)]; hasRaw = true; }
+        value = sampleRange(row, 0, column, projection.samples[age], frame.sourcePilot ? &frame.sourcePilot->correction : nullptr);
+      } else value = sampleRange(frame.cells, projection.rows[age], column, projection.samples[age]);
+      if (rawPower) rawPower[age] = std::norm(hasRaw ? raw : value);
       samples.values[age] = value * projection.phases[age];
       if (!std::isfinite(samples.values[age].real()) || !std::isfinite(samples.values[age].imag()))
         throw std::invalid_argument("Fixed coherent projection sample is nonfinite");

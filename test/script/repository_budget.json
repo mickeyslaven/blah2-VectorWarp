@@ -15041,6 +15041,74 @@
           2304138
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Intel macOS pre-pilot dyadic NC power parity fix",
+      "purpose": "Capture pre-pilot native CAF sample power before sourcePilot correction in CoherentPathEvidence::fixedProjectionSamples so dyadic matched_noncoherent_power and singleton segment power match canonical NC bit-for-bit on Intel macOS (+2 lines, +215 bytes, +62 tokens).",
+      "rejected_reuse": "Reused the existing rawPower out-parameter of fixedProjectionSamples without enlarging FixedSamples or duplicating projection sampling.",
+      "cleanup_plan": "Minimal bounded delta confined to CoherentPathEvidence::fixedProjectionSamples.",
+      "changes": {
+        "lines:src": [
+          69013,
+          69015
+        ],
+        "oversized_bytes:src/process/integration/CoherentPathEvidence.h": [
+          305235,
+          305450
+        ],
+        "oversized_lines:src/process/integration/CoherentPathEvidence.h": [
+          5083,
+          5085
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1098327,
+          1098542
+        ],
+        "context_characters:native-detection/contracts": [
+          375242,
+          375457
+        ],
+        "context_characters:native-integration": [
+          942732,
+          942947
+        ],
+        "context_characters:production": [
+          9191421,
+          9191636
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          19073,
+          19075
+        ],
+        "context_lines:native-detection/contracts": [
+          6719,
+          6721
+        ],
+        "context_lines:native-integration": [
+          16518,
+          16520
+        ],
+        "context_lines:production": [
+          166468,
+          166470
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          265842,
+          265904
+        ],
+        "context_tokens:native-detection/contracts": [
+          87820,
+          87882
+        ],
+        "context_tokens:native-integration": [
+          235512,
+          235574
+        ],
+        "context_tokens:production": [
+          2304138,
+          2304200
+        ]
+      }
     }
   ],
   "context_snapshot": {
