@@ -42,7 +42,7 @@ add_library(blah2GpuWidebandProcess STATIC
 target_compile_features(blah2GpuWidebandProcess PUBLIC cxx_std_17)
 target_include_directories(blah2GpuWidebandProcess PRIVATE ${PROJECT_ROOT}/src)
 target_link_libraries(blah2GpuWidebandProcess PUBLIC blah2GpuProcess
-  blah2FixedExecutor Threads::Threads)
+  blah2FixedExecutor blah2RapidJson Threads::Threads)
 if(TARGET blah2)
   target_link_libraries(blah2 PRIVATE blah2GpuWidebandProcess)
 endif()
@@ -54,7 +54,7 @@ add_library(blah2GpuResidentProcess STATIC
   ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentProcess.cpp)
 target_compile_features(blah2GpuResidentProcess PUBLIC cxx_std_17)
 target_include_directories(blah2GpuResidentProcess PRIVATE ${PROJECT_ROOT}/src)
-target_link_libraries(blah2GpuResidentProcess PUBLIC blah2GpuProcess blah2GpuWidebandProcess blah2RapidJson Threads::Threads)
+target_link_libraries(blah2GpuResidentProcess PUBLIC blah2GpuProcess blah2GpuWidebandProcess Threads::Threads)
 if(TARGET blah2)
   target_link_libraries(blah2 PRIVATE blah2GpuResidentProcess)
 endif()
