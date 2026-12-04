@@ -397,12 +397,12 @@ void nonwinningBeamAndInterpolation() {
   for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
     auto first = map(), second = map(), fallback = map(); const double age = double(8 - sequence);
     for (uint32_t column = 0; column < 65; ++column) {
-      first.data[0][column] = std::sqrt(1. / 8) + std::polar(std::sqrt(7. / 8), 2 * std::acos(-1.) * age / 8);
-      second.data[0][column] = std::sqrt(.1 / 8) + std::polar(std::sqrt(.7 / 8), 2 * std::acos(-1.) * age / 8);
+      first.data[0][column] = {age == 0 ? std::sqrt(8.) : 0, 0};
+      second.data[0][column] = {age == 0 ? 1. : 0, 0};
     }
     first.data[0][32] = {std::sqrt(.8 * alpha / 8), 0};
     first.data[0][31] = {std::sqrt(1.6 * alpha / 8), 0}; // Wrong-map interpolation would discard CUT 32.
-    second.data[0][32] = {std::sqrt(.105 * alpha / 8), 0};
+    second.data[0][32] = {std::sqrt(.13125 * alpha / 8), 0};
     for (uint32_t column = 0; column < 65; ++column) fallback.data[0][column] = {std::norm(first.data[0][column]), 0};
     auto guide = power.process(fallback, 9, sequence, nullptr, &beams,
       blah2::integration::TemporalEvidence::Input::realPower);

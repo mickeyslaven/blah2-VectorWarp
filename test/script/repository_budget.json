@@ -14973,6 +14973,74 @@
           1975
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Intel macOS coherent unrotated noncoherent power parity fix",
+      "purpose": "Preserve exact unrotated sample power before phase rotation in CoherentPathEvidence::dyadicCoherenceExpiry and tighten its adjacent comment (net -1 line, -50 bytes, -1 token).",
+      "rejected_reuse": "Passed an optional rawPower pointer to existing fixedProjectionSamples rather than duplicating projection sampling or adding fields to FixedSamples.",
+      "cleanup_plan": "Ratchet down sealed CoherentPathEvidence.h and native-integration ceilings with zero headroom reuse.",
+      "changes": {
+        "lines:src": [
+          69014,
+          69013
+        ],
+        "oversized_bytes:src/process/integration/CoherentPathEvidence.h": [
+          305285,
+          305235
+        ],
+        "oversized_lines:src/process/integration/CoherentPathEvidence.h": [
+          5084,
+          5083
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1098377,
+          1098327
+        ],
+        "context_characters:native-detection/contracts": [
+          375292,
+          375242
+        ],
+        "context_characters:native-integration": [
+          942782,
+          942732
+        ],
+        "context_characters:production": [
+          9191471,
+          9191421
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          19074,
+          19073
+        ],
+        "context_lines:native-detection/contracts": [
+          6720,
+          6719
+        ],
+        "context_lines:native-integration": [
+          16519,
+          16518
+        ],
+        "context_lines:production": [
+          166469,
+          166468
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          265843,
+          265842
+        ],
+        "context_tokens:native-detection/contracts": [
+          87821,
+          87820
+        ],
+        "context_tokens:native-integration": [
+          235513,
+          235512
+        ],
+        "context_tokens:production": [
+          2304139,
+          2304138
+        ]
+      }
     }
   ],
   "context_snapshot": {
