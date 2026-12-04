@@ -434,9 +434,10 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
             await exercise(child,type,scope,depth+1);
         }
       }
-      // Site choices are MRU-indexed: selecting one deliberately renumbers it.
-      // Restore the saved canonical site with Discard, not the old numeric index.
-      if(!siteChoice&&await visible(item.selector))await mutate(item,item.type==='checkbox'?item.checked:item.value);
+      // Site choices are MRU-indexed and preserved replay-only choices are disabled live;
+      // restore those saved values with Discard rather than re-selecting an unavailable option.
+      const restorable=item.tag!=='SELECT'||item.options.includes(item.value);
+      if(!siteChoice&&restorable&&await visible(item.selector))await mutate(item,item.type==='checkbox'?item.checked:item.value);
       if(scope==='#config-fields'&&depth===0){
         if(await evaluate(`!${query('#config-reset')}.disabled`))await click('#config-reset');
         await wait('!validationPending');

@@ -1791,7 +1791,7 @@
       }
       statistics = aggregate;
     } else {
-      const endpoint = '/api/live-scorecard' + (timing === 'exact' ? '?timing=exact' : '');
+      const endpoint = timing === 'exact' ? '/api/live-scorecard?timing=exact' : '/api/live-scorecard/provisional';
       [statistics, aggregate] = await Promise.all([
         apiJson(endpoint), localMultiChannel ? allChannelJson(endpoint) : null]);
       aggregate ||= statistics;
