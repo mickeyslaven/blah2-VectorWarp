@@ -25,11 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
     timeout-minutes: 105
     env:
       NODE_PATH: ${{ github.workspace }}/api/node_modules
       HOMEBREW_NO_AUTO_UPDATE: 1
+      NONINTERACTIVE: 1
       CCACHE_DIR: /tmp/vw-ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: '1'
@@ -42,6 +43,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Restore ccache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
@@ -202,3 +204,6 @@ jobs:
           brew uninstall vectorwarp/local/vectorwarp
           brew uninstall vectorwarp/local/vectorwarp-heimdall
           brew untap vectorwarp/local
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build

@@ -15317,6 +15317,42 @@
           97363
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Self-hosted Apple Silicon runner routing for trusted macos.yml builds",
+      "purpose": "Routes the ARM64 leg of .github/workflows/macos.yml to the dedicated self-hosted Apple Silicon runner ([self-hosted, macOS, ARM64, vectorwarp-macos-arm64]) on trusted same-repo pushes/PRs/dispatches while falling back to GitHub-hosted macos-15 for fork PRs, skips remote actions/cache upload on the local host where /tmp/vw-ccache persists, sets NONINTERACTIVE=1 for Homebrew 7.x, and cleans build/ after self-hosted runs (+5 lines in .github/workflows/macos.yml).",
+      "rejected_reuse": "Running fork PRs on a self-hosted runner would expose the local host to untrusted code; leaving all ARM64 PR/main jobs on GitHub's starved macos-15 pool repeatedly triggered 15-minute runner acquisition timeouts.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom; preserve original snapshots and all prior seals.",
+      "changes": {
+        "context_characters:production": [
+          9208910,
+          9209339
+        ],
+        "context_characters:release-ci": [
+          152542,
+          152971
+        ],
+        "context_lines:production": [
+          166786,
+          166791
+        ],
+        "context_lines:release-ci": [
+          2924,
+          2929
+        ],
+        "context_tokens:production": [
+          2309088,
+          2309212
+        ],
+        "context_tokens:release-ci": [
+          35004,
+          35128
+        ],
+        "lines:.github": [
+          2924,
+          2929
+        ]
+      }
     }
   ],
   "context_snapshot": {
