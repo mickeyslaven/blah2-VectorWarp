@@ -15109,6 +15109,70 @@
           2304200
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Parallel cached CI, fail-through test steps, ci:full-matrix opt-in, and parallel physical GPU qualification",
+      "purpose": "Split ci.yml non-C++ checks and browser layout into parallel 2-3 min jobs, separate native build from parallel CTest/replay jobs, add ccache + vcpkg binary caching and --parallel 4 builds, add run_check failure aggregation across multi-command test steps, add ci:full-matrix PR opt-in for Intel macOS and standalone runtime, skip duplicate arm64 Homebrew rebuild in macos.yml, and parallelize fp32/fp64 runners in gpu-qualification.yml.",
+      "rejected_reuse": "Kept existing protected branch check names, workflow files, and script/build-macos.sh entrypoint with opt-in VECTORWARP_CCACHE=1 rather than adding parallel workflows or bypassing cache-free release tag provenance.",
+      "cleanup_plan": "Keep all release tag and publish=true jobs cache-free; enforce all workflow and GPU qualification contracts via test_ci_workflows.py, test_gpu_platform_contract.py, and test_release_matrix.py.",
+      "changes": {
+        "lines:.github": [
+          2634,
+          2921
+        ],
+        "lines:script": [
+          28162,
+          28167
+        ],
+        "context_characters:build-release": [
+          665614,
+          665825
+        ],
+        "context_characters:production": [
+          9191636,
+          9207538
+        ],
+        "context_characters:release-ci": [
+          136736,
+          152427
+        ],
+        "context_characters:release-ci/contracts": [
+          371411,
+          371622
+        ],
+        "context_lines:build-release": [
+          12840,
+          12845
+        ],
+        "context_lines:production": [
+          166470,
+          166762
+        ],
+        "context_lines:release-ci": [
+          2634,
+          2921
+        ],
+        "context_lines:release-ci/contracts": [
+          7085,
+          7090
+        ],
+        "context_tokens:build-release": [
+          166102,
+          166161
+        ],
+        "context_tokens:production": [
+          2304200,
+          2308678
+        ],
+        "context_tokens:release-ci": [
+          30556,
+          34975
+        ],
+        "context_tokens:release-ci/contracts": [
+          96935,
+          96994
+        ]
+      }
     }
   ],
   "context_snapshot": {

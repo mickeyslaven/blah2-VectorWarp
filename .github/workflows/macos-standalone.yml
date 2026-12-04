@@ -2,6 +2,7 @@ name: macOS standalone runtime
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
     tags: ['v*']
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   runtime:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
     name: Standalone runtime (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -38,13 +39,28 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       MACOSX_DEPLOYMENT_TARGET: '15.0'
+      CCACHE_DIR: /tmp/vw-ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: '1'
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: '1'
+      VECTORWARP_CCACHE: ${{ github.ref_type != 'tag' && '1' || '0' }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Restore ccache for non-tag standalone builds
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache
+          key: ccache-macos-standalone-${{ matrix.runner }}-${{ github.sha }}
+          restore-keys: |
+            ccache-macos-standalone-${{ matrix.runner }}-
+            ccache-macos-${{ matrix.runner }}-
       - name: Install build-host dependencies
         run: |
-          brew install cmake ninja pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk
+          brew install cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk
           # Intel runners already link python.org's 3.12 into /usr/local/bin.
           # The formula uses the explicit Homebrew opt path and needs no links.
           brew install --skip-link python@3.12
@@ -76,7 +92,8 @@ jobs:
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           python3 script/artifact-plan.py checkout VkFFT build/VkFFT
-          BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs 3
+          BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs 4
+          if [[ ${VECTORWARP_CCACHE:-0} == 1 ]]; then ccache -s || true; fi
       - name: Stage and audit standalone runtime
         run: |
           node="$VECTORWARP_STANDALONE_NODE"
@@ -84,22 +101,25 @@ jobs:
           python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --output 'build/standalone runtime'
           provenance="$GITHUB_WORKSPACE/build/standalone-provenance"
           python3 script/collect-macos-standalone-provenance.py --runtime "$GITHUB_WORKSPACE/build/standalone runtime" --cellar "$(brew --cellar)" --output "$provenance/inventory.json" --notices-dir "$provenance/notices"
-          node api/macos-receiver-management.test.js
-          node api/macos-platform.test.js
-          node api/macos-rspduo-build.test.js
-          node api/macos-local-apply.test.js
-          python3 test/macos/license_inventory_test.py
-          python3 test/macos/standalone_provenance_test.py
-          python3 test/macos/standalone_launcher_test.py
-          python3 test/macos/standalone_package_test.py
-          python3 test/macos/standalone_signing_test.py
-          python3 test/macos/standalone_transfer_test.py
-          python3 test/macos/standalone_release_trigger_test.py
-          python3 test/macos/release_agent_test.py
-          python3 test/macos/reviewed_release_inputs_test.py
-          python3 test/macos/source_closure_test.py
-          python3 test/macos/standalone_isolation_test.py
-          python3 test/macos/standalone_driver_probe_test.py
+          failed=()
+          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          run_check node api/macos-receiver-management.test.js
+          run_check node api/macos-platform.test.js
+          run_check node api/macos-rspduo-build.test.js
+          run_check node api/macos-local-apply.test.js
+          run_check python3 test/macos/license_inventory_test.py
+          run_check python3 test/macos/standalone_provenance_test.py
+          run_check python3 test/macos/standalone_launcher_test.py
+          run_check python3 test/macos/standalone_package_test.py
+          run_check python3 test/macos/standalone_signing_test.py
+          run_check python3 test/macos/standalone_transfer_test.py
+          run_check python3 test/macos/standalone_release_trigger_test.py
+          run_check python3 test/macos/release_agent_test.py
+          run_check python3 test/macos/reviewed_release_inputs_test.py
+          run_check python3 test/macos/source_closure_test.py
+          run_check python3 test/macos/standalone_isolation_test.py
+          run_check python3 test/macos/standalone_driver_probe_test.py
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Export exact corresponding-source closure
         env:
           GH_TOKEN: ${{ github.token }}
