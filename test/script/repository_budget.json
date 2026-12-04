@@ -13682,7 +13682,7 @@
         ],
         "context_characters:production": [
           7180993,
-          9051857
+          9051881
         ],
         "context_characters:qualified-private-gpu": [
           356690,
@@ -13726,7 +13726,7 @@
         ],
         "context_characters:ui-insights": [
           207000,
-          212326
+          212350
         ],
         "context_characters:ui-insights/contracts": [
           128961,
@@ -13738,7 +13738,7 @@
         ],
         "context_characters:ui-presentation/contracts": [
           675289,
-          695438
+          695462
         ],
         "context_characters:ui-settings": [
           280373,
@@ -14702,7 +14702,7 @@
         ],
         "context_tokens:production": [
           1798355,
-          2266469
+          2266472
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
@@ -14746,7 +14746,7 @@
         ],
         "context_tokens:ui-insights": [
           57734,
-          59249
+          59252
         ],
         "context_tokens:ui-insights/contracts": [
           33564,
@@ -14758,7 +14758,7 @@
         ],
         "context_tokens:ui-presentation/contracts": [
           177774,
-          182758
+          182761
         ],
         "context_tokens:ui-settings": [
           71509,
@@ -14834,7 +14834,7 @@
         ],
         "oversized_bytes:html/js/insights.js": [
           177557,
-          182111
+          182135
         ],
         "oversized_bytes:html/lib/blah2.css": [
           151437,
