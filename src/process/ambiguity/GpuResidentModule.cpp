@@ -575,6 +575,8 @@ public:
   uint32_t finalDetectionCount=0;
   canonical_gpu_detections::Accounting accounting{};
   canonical_gpu_detections::ProducerReceipt coverage{};conditioning::AtscPilotReceipt::Words atscPilot{};
+  ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
+  out.clutterEnergy=&clutterEnergy;
   if(config_.coherent.enabled){
    acceptSource(p.frame);
    ResidentFramePipeline::CanonicalEndpoint endpoint{sourceStamp(p.frame),sourceSequences_,sourceCount_,
@@ -582,6 +584,7 @@ public:
    ResidentFramePipeline::CanonicalProducts products;
    if(!pipeline_->finishCanonicalRadar(endpoint,products))return false;
    atscPilot=products.atscPilot;coverage=products.coverage;accounting=products.accounting;trackerResult_=products.tracker;
+   clutterEnergy=products.clutterEnergy;
    writeWords(preparedSlot_?Section::tracker1:Section::tracker0,products.checkpoint);
    writeWords(Section::canonicalDetections,products.detections);
    writeWords(Section::canonicalMeasurements,products.measurements);
@@ -619,6 +622,13 @@ public:
    w.u32(104,metrics_.availableCpis);
    w.u32(108,metrics_.detectorObserved?1u:0u);
    w.u64(112,metrics_.evaluatedCells);
+   const size_t clutterAt=128+(config_.coherent.enabled?sizeof(accounting)+20+(config_.reference.atscPilotAided?sizeof(atscPilot):0):0);
+   if(clutterEnergy.available){
+    w.u32(clutterAt,1);
+    w.f64(clutterAt+8,clutterEnergy.refMean);
+    w.f64(clutterAt+16,clutterEnergy.preMean);
+    w.f64(clutterAt+24,clutterEnergy.postMean);
+   }
    preparedEvidence(p);
    if(source_){
     const auto& front=*source_->ingress;

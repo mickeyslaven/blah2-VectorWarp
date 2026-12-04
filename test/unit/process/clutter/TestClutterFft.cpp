@@ -540,6 +540,40 @@ int main() {
     require(shortRejected && y.view_data() == original, "Short clutter input accepted or output changed");
     require(!filter.process(&x, &y) && y.view_data() == original,
       "Singular clutter input was accepted or changed");
+    {
+      // Verify CCR (dB) and direct-path isolation (dB) on known signal + noise.
+      const uint32_t count = 1024;
+      IqData ref(count), surv(count), survPrepared(count);
+      std::mt19937 rng(42);
+      std::normal_distribution<double> normal(0.0, 1.0);
+      const double directGain = 0.251188643150958; // -12 dB antenna null vs ref
+      const double noiseGain = 0.00251188643150958; // -40 dB below direct path
+      for (uint32_t i = 0; i < count; ++i) {
+        const std::complex<double> r(normal(rng), normal(rng));
+        const std::complex<double> n(normal(rng), normal(rng));
+        const std::complex<double> s = directGain * r + noiseGain * n;
+        ref.push_back(r);
+        surv.push_back(s);
+        survPrepared.push_back(s);
+      }
+      WienerHopf ccrFilter(0, 8, count);
+      require(ccrFilter.process(&ref, &surv), "CCR test clutter filter failed");
+      const auto m = ccrFilter.last_metrics();
+      require(m.available && std::isfinite(m.ccrDb) && std::isfinite(m.directPathIsolationDb),
+        "CCR metrics unavailable or non-finite");
+      require(m.ccrDb > 35.0 && m.ccrDb < 45.0,
+        "Measured CCR outside expected ~40 dB range");
+      require(m.directPathIsolationDb > 10.5 && m.directPathIsolationDb < 13.5,
+        "Measured direct-path isolation outside expected ~12 dB range");
+      WienerHopf::PreparedReference prep(0, 8, count);
+      WienerHopf prepFilter(0, 8, count, WienerHopf::Workspace::SharedReference);
+      require(prep.prepare(ref) && prepFilter.process(prep, &survPrepared),
+        "Prepared-reference CCR test failed");
+      const auto pm = prepFilter.last_metrics();
+      require(pm.available && std::abs(pm.ccrDb - m.ccrDb) < 0.05 &&
+        std::abs(pm.directPathIsolationDb - m.directPathIsolationDb) < 0.05,
+        "Prepared-reference CCR metrics differed from standard path");
+    }
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

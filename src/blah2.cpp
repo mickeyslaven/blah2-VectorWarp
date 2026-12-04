@@ -398,6 +398,22 @@ std::string multi_illuminator_frame_json(
     frame.ambiguityGpuExecuted, frame.ambiguityCpuExecuted);
   writeAcceleration("clutterAcceleration", frame.clutterAcceleration,
     frame.clutterGpuExecuted, frame.clutterCpuExecuted);
+  if (frame.clutterMetrics.available && std::isfinite(frame.clutterMetrics.ccrDb) &&
+      std::isfinite(frame.clutterMetrics.prePowerDb) &&
+      std::isfinite(frame.clutterMetrics.postPowerDb)) {
+    writer.Key("clutter_metrics"); writer.StartObject();
+    writer.Key("ccr_db"); writer.Double(frame.clutterMetrics.ccrDb);
+    writer.Key("pre_power_db"); writer.Double(frame.clutterMetrics.prePowerDb);
+    writer.Key("post_power_db"); writer.Double(frame.clutterMetrics.postPowerDb);
+    if (frame.clutterMetrics.referenceAvailable &&
+        std::isfinite(frame.clutterMetrics.referencePowerDb) &&
+        std::isfinite(frame.clutterMetrics.directPathIsolationDb)) {
+      writer.Key("reference_power_db"); writer.Double(frame.clutterMetrics.referencePowerDb);
+      writer.Key("direct_path_isolation_db"); writer.Double(frame.clutterMetrics.directPathIsolationDb);
+    }
+    writer.Key("channels"); writer.Uint(frame.clutterMetrics.channelCount);
+    writer.EndObject();
+  }
   writer.Key("trackerDiagnostics");
   writeTrackerFrameDiagnostics(writer, frame.trackerDiagnostics);
   writer.Key("tracker_birth"); writer.StartObject();
@@ -2609,6 +2625,28 @@ try
             aggregate.ambiguityGpuExecuted, aggregate.ambiguityCpuExecuted);
           timing->set_clutter_acceleration(aggregate.clutter,
             aggregate.clutterGpuExecuted, aggregate.clutterCpuExecuted);
+          const auto pubSeq = sequence;
+          const std::string primaryId = illuminatorDefinitions.empty() ?
+            std::string("primary") : illuminatorDefinitions.front().id;
+          auto primaryClutter = std::find_if(frames.begin(), frames.end(),
+            [pubSeq, &primaryId](const auto& item) {
+              return item.publicationSequence == pubSeq &&
+                item.illuminatorId == primaryId && item.clutterMetrics.available;
+            });
+          if (primaryClutter == frames.end()) {
+            primaryClutter = std::find_if(frames.begin(), frames.end(),
+              [pubSeq](const auto& item) {
+                return item.publicationSequence == pubSeq && item.clutterMetrics.available;
+              });
+          }
+          if (primaryClutter != frames.end()) {
+            const auto& cm = primaryClutter->clutterMetrics;
+            timing->set_clutter_metrics(true, cm.ccrDb, cm.prePowerDb, cm.postPowerDb,
+              cm.referencePowerDb, cm.directPathIsolationDb, cm.channelCount,
+              cm.referenceAvailable);
+          } else {
+            timing->set_clutter_metrics(false, 0, 0, 0, 0, 0, 0, false);
+          }
           socket_timing->sendData(blah2::annotate_event_time(
             attachExperimentStatus(timing->to_json()), framePublication.eventTime));
           socket_timestamp->sendData("{\"timestamp\":" +

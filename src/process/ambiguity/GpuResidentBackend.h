@@ -244,6 +244,8 @@ struct OutputViews {
  bool detectorObserved=false;
  uint64_t evaluatedCells=0;
  uint32_t availableCpis=0;
+ bool clutterEnergyAvailable=false;
+ double clutterRefMean=0,clutterPreMean=0,clutterPostMean=0;
  Token trackerToken{};
  bool trackerNoOp=false;
  TrackerFrameDiagnostics trackerDiagnostics{};

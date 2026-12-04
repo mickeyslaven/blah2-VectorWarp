@@ -655,7 +655,12 @@ installMapImageryRoutes(app);
 const federationNodeId = process.env.VECTORWARP_NODE_ID ||
   os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) ||
   'vectorwarp-node';
-const nodeFederation = installNodeFederation(app, undefined, {config});
+const nodeFederation = installNodeFederation(app, undefined, {config,
+  onGeolocation: frame => {
+    multiIlluminatorEvidence?.acceptGeolocation?.(frame);
+    evidenceStatistics?.acceptGeolocation?.(frame);
+    provisionalEvidenceStatistics?.acceptGeolocation?.(frame);
+  }});
 app.options('*', (req, res) => {
   if (['/api/config', '/api/config/validate', '/capture/toggle'].includes(req.path) && !configWriteOriginAllowed(req))
     return res.status(403).json({ok: false,
@@ -1006,6 +1011,12 @@ app.get('/api/live-scorecard/association-basis', async (req, res, next) => {
         measured_track_basis: statistics.measuredTrackBasis(),
         updated_at: status.updated_at,
         association_statistics: associationStatistics(status),
+        false_rates: status.false_rates || null,
+        accuracy: status.accuracy || null,
+        track_fragmentation_latency: status.track_fragmentation_latency || null,
+        rf_health: status.rf_health || null,
+        range_leaderboard: status.range_leaderboard || null,
+        range_pd_curve: status.range_pd_curve || null,
         track_population: {...population,
           aircraft_like_candidates: (population.aircraft_like_candidates || []).slice(0, 10)},
         passes: typeof statistics.associationPasses === 'function' ?
@@ -2308,6 +2319,8 @@ function observeRadarProduct(name, frame,
   if (!localRadar) return;
   switch (name) {
   case 'map': {
+    evidenceStatistics.acceptMap?.(parsed);
+    provisionalEvidenceStatistics.acceptMap?.(parsed);
     const at = frameTimestamp(parsed);
     if (Number.isSafeInteger(at))
       void recordingTimeline.track(at, Promise.all([eventTruthAt(adsbSource, 'aircraft', at),
@@ -2336,6 +2349,7 @@ function observeRadarProduct(name, frame,
   case 'bearing':
     if (connection?.firstFrame) bearingHypotheses.reset();
     evidenceStatistics.acceptBearing(parsed);
+    provisionalEvidenceStatistics.acceptBearing(parsed);
     break;
   case 'timing':
     if (history) {
@@ -2366,7 +2380,13 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
   if (fusionIds.length >= 2) {
     const cohort = illuminatorFrames.latestCohort(fusionIds);
     if (cohort) {
-      multiIlluminatorTrackFuser.update(cohort);
+      const fused = multiIlluminatorTrackFuser.update(cohort);
+      if (fused?.available && Array.isArray(fused.tracks) && fused.tracks.length) {
+        const geoPayload = {timestamp: fused.timestamp || value.timestamp, source: 'multi_illuminator_3d', tracks: fused.tracks};
+        multiIlluminatorEvidence?.acceptGeolocation?.(geoPayload);
+        evidenceStatistics.acceptGeolocation?.(geoPayload);
+        provisionalEvidenceStatistics.acceptGeolocation?.(geoPayload);
+      }
     }
   }
   if (radarSession.publishPrimary(value, duplicate, map))

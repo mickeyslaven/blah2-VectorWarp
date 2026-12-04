@@ -26,6 +26,7 @@ public:
     fftw_plan referencePlan_ = nullptr;
     fftw_plan correlationPlan_ = nullptr;
     fftw_plan paddedPlan_ = nullptr;
+    double energy_ = 0;
     bool valid_ = false;
   public:
     // Replay/CPU-only numerical conditioning. Zero preserves the historical
@@ -48,6 +49,19 @@ public:
     uint64_t generation;
   };
 
+  struct ClutterMetrics {
+    bool available = false;
+    bool referenceAvailable = false;
+    double ccrDb = 0;
+    double prePowerDb = 0;
+    double postPowerDb = 0;
+    double referencePowerDb = 0;
+    double directPathIsolationDb = 0;
+    double preEnergy = 0;
+    double postEnergy = 0;
+    double referenceEnergy = 0;
+  };
+
   enum class Workspace { Pi, SharedReference };
   WienerHopf(int32_t delayMin, int32_t delayMax, uint32_t nSamples,
              Workspace workspace = Workspace::Pi,
@@ -64,4 +78,5 @@ public:
     const std::complex<float>* surveillance, uint32_t samples);
   bool process(const PreparedReference& reference, IqData* surveillance);
   FilteredView filtered_view() const;
+  ClutterMetrics last_metrics() const;
 };

@@ -213,7 +213,7 @@
       if (!group) {
         group = {hex: String(pass.hex).toLowerCase(), start, end, detected: false,
           tracked: false, channels: {}, azimuth_bands: {},
-          azimuth_elevation_bands: {}};
+          azimuth_elevation_bands: {}, receiver_slant_range_bands: {}};
         groups.push(group);
       }
       group.start = Math.min(group.start, start); group.end = Math.max(group.end, end);
@@ -224,6 +224,7 @@
       group.detected ||= pass.detected === true; group.tracked ||= pass.tracked === true;
       mergeBands(group.azimuth_bands, pass.azimuth_bands);
       mergeBands(group.azimuth_elevation_bands, pass.azimuth_elevation_bands);
+      mergeBands(group.receiver_slant_range_bands, pass.receiver_slant_range_bands);
     }
     const labelByKey = Object.fromEntries(channels.map(channel =>
       [channel.channel_key, channel.display_channel]));
@@ -319,7 +320,22 @@
       directional_coverage: {azimuth_strata: {definition: 'receiver_true_azimuth_deg',
         bands: summarizeBands('azimuth_bands')}, azimuth_elevation_strata: {
         definition: 'receiver_true_azimuth_x_geometric_elevation',
-        bands: summarizeBands('azimuth_elevation_bands')}}};
+        bands: summarizeBands('azimuth_elevation_bands')},
+        receiver_slant_range_strata: {definition: 'receiver_to_aircraft_3d_slant_range_km',
+          bands: summarizeBands('receiver_slant_range_bands')}}};
+    const rm = window.VectorWarpRadarMetrics;
+    const slantBandsUnion = unique.directional_coverage.receiver_slant_range_strata.bands;
+    const rangeCurve = rm ? rm.computeRangeCurve(slantBandsUnion) : null;
+    const aggregatedFalseRates = rm && channels.some(c => c.false_rates) ?
+      rm.aggregateFalseRates(channels.map(c => c.false_rates)) : null;
+    const aggregatedAccuracy = rm && channels.some(c => c.accuracy) ?
+      rm.aggregateAccuracy(channels.map(c => c.accuracy)) : null;
+    const aggregatedFrag = rm && channels.some(c => c.track_fragmentation_latency) ?
+      rm.aggregateFragmentationAndLatency(channels.map(c => c.track_fragmentation_latency)) : null;
+    const aggregatedRf = rm && channels.some(c => c.rf_health) ?
+      rm.aggregateRfHealth(channels.map(c => c.rf_health)) : null;
+    const aggregatedLeaderboard = rm && channels.some(c => c.range_leaderboard) ?
+      rm.aggregateRangeLeaderboard(channels.map(c => ({channel: c.display_channel, range_leaderboard: c.range_leaderboard}))) : null;
     return {schema: 'vectorwarp-network-scorecard-v1', aggregate: true,
       stale_nodes: rows.filter(row => row.stale).map(row => row.node.label || row.node.id),
       missing_nodes: array(fleet?.nodes).filter(node => node.role !== 'coordinator' &&
@@ -327,6 +343,13 @@
       network_node_count: new Set(channels.map(channel => channel.node_id)).size,
       updated_at: Math.max(0, ...channels.map(channel => Number(channel.updated_at) || 0)),
       timing_policy: rows[0].value?.timing_policy || 'provisional', illuminators: channels,
+      false_rates: aggregatedFalseRates,
+      accuracy: aggregatedAccuracy,
+      track_fragmentation_latency: aggregatedFrag,
+      rf_health: aggregatedRf,
+      range_leaderboard: aggregatedLeaderboard,
+      range_pd_curve: rangeCurve?.points?.length ? rangeCurve :
+        (channels.find(c => c.range_pd_curve?.points?.length)?.range_pd_curve || rangeCurve),
       overall_association_statistics: {scope: 'all-node-channel-opportunities',
         eligible_adsb_passes: eligible,
         detection: {associated_passes: detected, eligible_adsb_passes: eligible,
@@ -2161,6 +2184,294 @@
           {eligible_passes:value.detection?.eligible_adsb_passes,
             detection_yield:value.detection?.yield,tracking_yield:value.tracking?.yield}];
       })] : [];
+    const formatDistM = value => {
+      const m = finite(value);
+      if (m === null) return '—';
+      return Math.abs(m) >= 1000 ? `${number(m / 1000, 2)} km` : `${integer(m)} m`;
+    };
+    const formatSignedDistM = value => {
+      const m = finite(value);
+      if (m === null) return '—';
+      const sign = m > 0 ? '+' : m < 0 ? '−' : '';
+      const abs = Math.abs(m);
+      return `${sign}${abs >= 1000 ? `${number(abs / 1000, 2)} km` : `${integer(abs)} m`}`;
+    };
+    const formatSignedVal = (value, digits = 1, unit = '') => {
+      const v = finite(value);
+      if (v === null) return '—';
+      const sign = v > 0 ? '+' : v < 0 ? '−' : '';
+      return `${sign}${number(Math.abs(v), digits)}${unit}`;
+    };
+    const formatPfa = value => {
+      const v = finite(value);
+      if (v === null) return '—';
+      if (v === 0) return '0';
+      if (v >= 0.01) return number(v, 4);
+      const exp = Math.floor(Math.log10(Math.abs(v)));
+      const mant = v / (10 ** exp);
+      const sup = String(exp).replace(/-/g, '⁻').replace(/[0-9]/g, d => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(d)]);
+      return `${number(mant, 1)} × 10${sup}`;
+    };
+    const formatThresholdKm = item => {
+      if (!item) return '—';
+      if (finite(item.km)) return `${number(item.km, 1)} km`;
+      if (item.censored && finite(item.lower_bound_km)) return `> ${number(item.lower_bound_km, 0)} km`;
+      if (item.below_threshold) return 'Peak below';
+      return '—';
+    };
+    const falseRatesVisual = (fr, channels = null, combined = false) => {
+      if (!fr) return '';
+      if (fr.available === false) {
+        return `<section class="info-card radar-metrics-card"><header><div><h2>False track &amp; false alarm rates</h2></div><span class="state-pill">Unavailable</span></header>${empty('False rate metrics unavailable', fr.reason || 'Requires ADS-B truth.')}</section>`;
+      }
+      const ftr = combined && finite(fr.fleet_false_tracks_per_hour) ? fr.fleet_false_tracks_per_hour : fr.false_tracks_per_hour;
+      const mtbft = combined && (finite(fr.fleet_mtbft_seconds) || finite(fr.fleet_mtbft_lower_bound_seconds)) ?
+        (finite(fr.fleet_mtbft_seconds) ? presenceTime(fr.fleet_mtbft_seconds) : `> ${presenceTime(fr.fleet_mtbft_lower_bound_seconds)}`) :
+        (finite(fr.mtbft_seconds) ? presenceTime(fr.mtbft_seconds) :
+          finite(fr.mtbft_lower_bound_seconds) ? `> ${presenceTime(fr.mtbft_lower_bound_seconds)}` : '—');
+      const ftrTone = !fr.tracker_enabled ? '' : ftr === null ? '' : ftr <= 2 ? 'good' : ftr <= 10 ? 'warning' : 'bad';
+      const exposureHours = combined ? fr.fleet_wall_seconds : fr.observed_tracker_seconds;
+      const pill = !fr.tracker_enabled ? 'Tracker disabled' :
+        finite(exposureHours) && exposureHours > 0 ? `${presenceTime(exposureHours)} active` : 'Collecting';
+      const chRows = combined ? array(channels).filter(c => c.false_rates?.available).map(c => {
+        const f = c.false_rates;
+        const m = finite(f.mtbft_seconds) ? presenceTime(f.mtbft_seconds) :
+          finite(f.mtbft_lower_bound_seconds) ? `> ${presenceTime(f.mtbft_lower_bound_seconds)}` : '—';
+        return `<tr><td>${escapeHtml(c.display_channel || c.identity?.illuminator || c.selected_channel)}</td><td>${f.false_tracks_per_hour === null ? '—' : `${number(f.false_tracks_per_hour, 1)}/h`}</td><td>${escapeHtml(m)}</td><td>${escapeHtml(formatPfa(f.pfa_per_cell))}</td><td>${number(f.false_detections_per_cpi, 2)}</td></tr>`;
+      }) : [];
+      return `<section class="info-card radar-metrics-card"><header><div><h2>False track &amp; false alarm rates</h2></div><span class="state-pill ${ftrTone === 'good' ? 'active' : ftrTone === 'warning' ? 'coasting' : ''}">${escapeHtml(pill)}</span></header><div class="radar-stat-tiles">
+        <div class="radar-stat-tile ${ftrTone}"><strong>${!fr.tracker_enabled ? 'Off' : ftr === null ? '—' : `${number(ftr, 1)} / hr`}</strong><span>${combined ? 'Fleet false tracks / hr' : 'False tracks / hr'}</span><small>${fr.false_tracks_per_100_cpis === null ? 'No tracker CPIs' : `${number(fr.false_tracks_per_100_cpis, 2)} / 100 CPIs`}</small></div>
+        <div class="radar-stat-tile ${ftrTone}"><strong>${!fr.tracker_enabled ? 'Off' : escapeHtml(mtbft)}</strong><span>Mean time between false tracks</span><small>${integer(fr.unassociated_tracks)} unassociated / ${integer(fr.total_operational_tracks)} tracks</small></div>
+        <div class="radar-stat-tile"><strong>${escapeHtml(formatPfa(fr.pfa_per_cell))}</strong><span>Empirical Pfa (per cell)</span><small>${integer(fr.unassociated_detections)} unmatched / ${integer(fr.total_detections)} dets</small></div>
+        <div class="radar-stat-tile"><strong>${fr.false_detections_per_cpi === null ? '—' : number(fr.false_detections_per_cpi, 2)}</strong><span>False detections / CPI</span><small>${fr.false_detections_per_100_cpis === null ? 'Waiting for CPIs' : `${number(fr.false_detections_per_100_cpis, 1)} / 100 CPIs`}</small></div>
+      </div><dl>
+        ${combined && finite(fr.false_tracks_per_hour) ? `<div><dt>Per-channel-hour FTR</dt><dd>${number(fr.false_tracks_per_hour, 1)} / ch·hr (${integer(fr.channel_count)} channels)</dd></div>` : ''}
+        ${fr.non_aircraft_false_tracks_per_hour !== null && fr.non_aircraft_false_tracks_per_hour !== undefined ? `<div><dt>Clutter/noise FTR (excl. aircraft-like)</dt><dd>${combined && finite(fr.fleet_non_aircraft_false_tracks_per_hour) ? `${number(fr.fleet_non_aircraft_false_tracks_per_hour, 1)} / hr` : `${number(fr.non_aircraft_false_tracks_per_hour, 1)} ${combined ? '/ ch·hr' : '/ hr'}`} (${integer(fr.non_aircraft_false_tracks)} tracks · ${integer(fr.aircraft_like_unassociated_tracks)} aircraft-like excluded)</dd></div>` : ''}
+        <div><dt>Searchable cells evaluated</dt><dd>${fr.evaluated_cells > 0 ? integer(fr.evaluated_cells) : '—'} across ${integer(fr.observed_detection_cpis)} CPIs</dd></div>
+      </dl>${chRows.length ? `<details class="statistics-table-details"><summary>Per-channel false rates</summary>${table(['Channel', 'FTR', 'MTBFT', 'Pfa', 'False dets/CPI'], chRows)}</details>` : ''}</section>`;
+    };
+    const accuracyVisual = (acc, channels = null, combined = false) => {
+      if (!acc) return '';
+      const tr = acc.track?.range_m || {}, td = acc.track?.doppler_hz || {};
+      const dr = acc.detection?.range_m || {}, dd = acc.detection?.doppler_hz || {};
+      const brg = acc.bearing_deg || {};
+      const g2 = acc.geolocation_2d_m || {}, g3 = acc.geolocation_3d_m || {};
+      const hasBearing = acc.bearing_enabled === true || (brg.n || 0) > 0;
+      const hasGeo = (g2.n || 0) > 0 || (g3.n || 0) > 0;
+      const showRange = (tr.n || 0) > 0 ? tr : dr;
+      const showDoppler = (td.n || 0) > 0 ? td : dd;
+      const rangeSource = (tr.n || 0) > 0 ? 'Track' : 'Detection';
+      const badge = hasBearing && hasGeo ? 'Array + Geolocation' : hasBearing ? 'Array bearing' : (g3.n || 0) > 0 ? '3D fusion' :
+        (showRange.n || 0) > 0 ? `${rangeSource} n=${integer(showRange.n)}` : 'Collecting';
+      const notes = array(acc.diagnostics).map(item =>
+        `<p class="radar-calibration-note ${item.severity === 'warning' ? 'warning' : ''}">${escapeHtml(item.message)}</p>`).join('');
+      const chRows = combined ? array(channels).filter(c => c.accuracy).map(c => {
+        const a = c.accuracy;
+        const r = (a.track?.range_m?.n || 0) > 0 ? a.track.range_m : a.detection?.range_m;
+        const d = (a.track?.doppler_hz?.n || 0) > 0 ? a.track.doppler_hz : a.detection?.doppler_hz;
+        return `<tr><td class="channel-cell">${escapeHtml(c.display_channel || c.identity?.illuminator || c.selected_channel)}</td><td>${r?.rmse === null || r?.rmse === undefined ? '—' : `${formatDistM(r.rmse)} (${formatSignedDistM(r.bias)})`}</td><td>${d?.rmse === null || d?.rmse === undefined ? '—' : `${number(d.rmse, 2)} Hz (${formatSignedVal(d.bias, 2, ' Hz')})`}</td>${hasBearing ? `<td>${a.bearing_deg?.rmse_deg === null || a.bearing_deg?.rmse_deg === undefined ? '—' : `${number(a.bearing_deg.rmse_deg, 1)}° (${formatSignedVal(a.bearing_deg.bias_deg, 1, '°')})`}</td>` : ''}</tr>`;
+      }) : [];
+      return `<section class="info-card radar-metrics-card"><header><div><h2>Accuracy vs. ADS-B truth</h2></div><span class="state-pill ${(showRange.n || 0) > 0 ? 'active' : ''}">${escapeHtml(badge)}</span></header><div class="radar-stat-tiles${hasBearing || hasGeo ? '' : ' radar-stat-tiles-two'}">
+        <div class="radar-stat-tile"><strong>${formatDistM(showRange.rmse)}</strong><span>Bistatic range RMSE</span><small>Bias ${formatSignedDistM(showRange.bias)} · n=${integer(showRange.n)}</small></div>
+        <div class="radar-stat-tile"><strong>${showDoppler.rmse === null || showDoppler.rmse === undefined ? '—' : `${number(showDoppler.rmse, 2)} Hz`}</strong><span>Doppler RMSE</span><small>Bias ${formatSignedVal(showDoppler.bias, 2, ' Hz')} · n=${integer(showDoppler.n)}</small></div>
+        ${hasBearing ? `<div class="radar-stat-tile ${(brg.n || 0) >= 15 && Math.abs(brg.bias_deg || 0) >= 3 ? 'warning' : (brg.n || 0) > 0 ? 'good' : ''}"><strong>${brg.rmse_deg === null || brg.rmse_deg === undefined ? '—' : `${number(brg.rmse_deg, 1)}°`}</strong><span>Bearing RMSE (array)</span><small>Bias ${formatSignedVal(brg.bias_deg, 1, '°')} · n=${integer(brg.n)}</small></div>` : ''}
+        ${hasGeo ? `<div class="radar-stat-tile good"><strong>${formatDistM((g3.n || 0) > 0 ? g3.cep50_m : g2.cep50_m)}</strong><span>${(g3.n || 0) > 0 ? '3D' : '2D'} Geolocation CEP50</span><small>CEP90 ${formatDistM((g3.n || 0) > 0 ? g3.cep90_m : g2.cep90_m)} · n=${integer((g3.n || 0) > 0 ? g3.n : g2.n)}</small></div>` : ''}
+      </div>${notes}<dl>
+        ${(dr.n || 0) > 0 && (tr.n || 0) > 0 ? `<div><dt>Raw detection RMSE / bias</dt><dd>${formatDistM(dr.rmse)} (${formatSignedDistM(dr.bias)}) · ${number(dd.rmse, 2)} Hz (${formatSignedVal(dd.bias, 2, ' Hz')})</dd></div>` : ''}
+        ${(g3.n || 0) > 0 && (g2.n || 0) > 0 ? `<div><dt>2D horizontal CEP50 / CEP90</dt><dd>${formatDistM(g2.cep50_m)} / ${formatDistM(g2.cep90_m)} (n=${integer(g2.n)})</dd></div>` : ''}
+        ${!hasBearing ? '<div><dt>Array bearing</dt><dd>Disabled (single-channel / non-array setup)</dd></div>' : ''}
+        ${!hasGeo ? '<div><dt>2D / 3D geolocation CEP</dt><dd>Requires bearing array or ≥3 illuminators/nodes</dd></div>' : ''}
+      </dl>${chRows.length ? `<details class="statistics-table-details"><summary>Per-channel accuracy</summary>${table(['Channel', 'Range RMSE (bias)', 'Doppler RMSE (bias)', ...(hasBearing ? ['Bearing RMSE (bias)'] : [])], chRows)}</details>` : ''}</section>`;
+    };
+    const fragmentationLatencyVisual = (frag, channels = null, combined = false) => {
+      if (!frag) return '';
+      const avgTracks = finite(frag.avg_tracks_per_pass);
+      const fragTone = avgTracks === null ? '' : avgTracks <= 1.25 ? 'good' : avgTracks <= 2.0 ? 'warning' : 'bad';
+      const tti = frag.time_to_initiate_s || {}, ttiCpi = frag.time_to_initiate_cpis || {};
+      const detLat = frag.first_detection_latency_s || {}, d2t = frag.detection_to_track_latency_s || {};
+      const chRows = combined ? array(channels).filter(c => c.track_fragmentation_latency).map(c => {
+        const f = c.track_fragmentation_latency;
+        return `<tr><td>${escapeHtml(c.display_channel || c.identity?.illuminator || c.selected_channel)}</td><td>${f.avg_tracks_per_pass === null ? '—' : number(f.avg_tracks_per_pass, 2)}</td><td>${percent(f.single_track_pass_fraction, 0)}</td><td>${f.time_to_initiate_s?.p50 === null || f.time_to_initiate_s?.p50 === undefined ? '—' : `${number(f.time_to_initiate_s.p50, 1)} s`}</td><td>${integer(f.tracked_passes_measured)}</td></tr>`;
+      }) : [];
+      return `<section class="info-card radar-metrics-card"><header><div><h2>Track fragmentation &amp; latency</h2></div><span class="state-pill ${fragTone === 'good' ? 'active' : fragTone === 'warning' ? 'coasting' : ''}">${frag.tracked_passes_measured > 0 ? `${integer(frag.tracked_passes_measured)} tracked ${combined ? 'ch-passes' : 'passes'}` : 'Collecting'}</span></header><div class="radar-stat-tiles">
+        <div class="radar-stat-tile ${fragTone}"><strong>${avgTracks === null ? '—' : number(avgTracks, 2)}</strong><span>${combined ? 'Tracks / channel-pass' : 'Tracks / aircraft pass'}</span><small>Ideal 1.00 · max ${integer(frag.max_tracks_per_pass)}</small></div>
+        <div class="radar-stat-tile ${fragTone}"><strong>${percent(frag.single_track_pass_fraction, 0)}</strong><span>Unbroken 1-track passes</span><small>${integer(frag.single_track_passes)} / ${integer(frag.tracked_passes_measured)} passes</small></div>
+        <div class="radar-stat-tile"><strong>${tti.p50 === null || tti.p50 === undefined ? '—' : `${number(tti.p50, 1)} s`}</strong><span>Time-to-initiate (p50)</span><small>${ttiCpi.p50 === null || ttiCpi.p50 === undefined ? 'From first eligible CPI' : `${number(ttiCpi.p50, 1)} CPIs · p90 ${number(tti.p90, 1)} s`}</small></div>
+        <div class="radar-stat-tile"><strong>${d2t.p50 === null || d2t.p50 === undefined ? '—' : `${number(d2t.p50, 1)} s`}</strong><span>Detection → track (p50)</span><small>First detection p50: ${detLat.p50 === null || detLat.p50 === undefined ? '—' : `${number(detLat.p50, 1)} s`}</small></div>
+      </div><dl>
+        <div><dt>Initiation latency mean / p90</dt><dd>${tti.mean === null || tti.mean === undefined ? '—' : `${number(tti.mean, 1)} s (${number(ttiCpi.mean, 1)} CPIs)`} / ${tti.p90 === null || tti.p90 === undefined ? '—' : `${number(tti.p90, 1)} s (${number(ttiCpi.p90, 1)} CPIs)`}</dd></div>
+        ${finite(frag.mean_track_reacquisitions) ? `<div><dt>Mean track reacquisitions / pass</dt><dd>${number(frag.mean_track_reacquisitions, 2)}</dd></div>` : ''}
+      </dl>${chRows.length ? `<details class="statistics-table-details"><summary>Per-channel fragmentation</summary>${table(['Channel', 'Tracks / pass', '1-track %', 'TTI p50', 'Passes'], chRows)}</details>` : ''}</section>`;
+    };
+    const formatBackendLabel = value => {
+      const text = String(value || '').trim();
+      if (!text) return 'Active';
+      return text.split(/,\s*/).map(part => {
+        const low = part.toLowerCase();
+        if (low === 'cpu') return 'CPU';
+        if (low === 'gpu') return 'GPU';
+        if (low === 'vulkan-resident' || low === 'gpu-resident') return 'Vulkan GPU (resident)';
+        if (low === 'vulkan') return 'Vulkan GPU';
+        if (low === 'metal') return 'Metal GPU';
+        if (low === 'cuda') return 'CUDA GPU';
+        return humanize(part);
+      }).join(', ');
+    };
+    const rfSparklineSvg = history => {
+      const pts = array(history).filter(p => finite(p?.noise_db) || finite(p?.ccr_db));
+      if (pts.length < 2) return '';
+      const w = 440, h = 84, pad = 8;
+      const plotSeries = (values, color, label) => {
+        const clean = values.map((v, idx) => finite(v) ? [idx, v] : null).filter(Boolean);
+        if (clean.length < 2) return {path: '', range: ''};
+        const ys = clean.map(([, v]) => v);
+        const minY = Math.min(...ys), maxY = Math.max(...ys);
+        const spanY = Math.max(4.0, maxY - minY);
+        const loY = (minY + maxY) / 2 - spanY / 2;
+        const d = clean.map(([idx, v], i) => {
+          const x = pad + (idx / Math.max(1, pts.length - 1)) * (w - pad * 2);
+          const y = h - pad - ((v - loY) / spanY) * (h - pad * 2);
+          return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
+        }).join(' ');
+        return {
+          path: `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><title>${escapeHtml(label)}: ${number(minY, 1)} to ${number(maxY, 1)} dB</title></path>`,
+          range: `${number(minY, 1)}…${number(maxY, 1)} dB`
+        };
+      };
+      const noise = plotSeries(pts.map(p => p.noise_db), '#4dd4b0', 'Noise floor');
+      const ccr = plotSeries(pts.map(p => p.ccr_db), '#ff8754', 'Clutter cancellation');
+      if (!noise.path && !ccr.path) return '';
+      return `<div class="rf-sparkline"><svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Noise floor and clutter cancellation trend">${noise.path}${ccr.path}</svg><div class="rf-sparkline-legend">${noise.path ? `<span class="noise">Noise ${escapeHtml(noise.range)}</span>` : ''}${ccr.path ? `<span class="ccr">CCR ${escapeHtml(ccr.range)}</span>` : ''}<small>${pts.length} pts</small></div></div>`;
+    };
+    const rfHealthVisual = (rf, channels = null, combined = false) => {
+      if (!rf) return '';
+      const ccr = rf.ccr_db || {}, iso = rf.direct_path_isolation_db || {};
+      const nf = rf.noise_floor_db || {}, zr = rf.zero_doppler_residual_db || {};
+      const atsc = rf.atsc_pilot_suppression_db || {}, dr = rf.dynamic_range_db || {};
+      const ccrVal = finite(ccr.median) ?? finite(ccr.latest) ?? finite(ccr.mean);
+      const isoVal = finite(iso.mean) ?? finite(iso.latest);
+      const nfVal = finite(nf.latest) ?? finite(nf.mean);
+      const zrVal = finite(zr.mean) ?? finite(zr.latest);
+      const stab = rf.noise_floor_stability || 'collecting';
+      const stabTone = stab === 'stable' ? 'active' : stab === 'drifting' ? 'coasting' : '';
+      const stabTileTone = stab === 'stable' ? 'good' : stab === 'drifting' ? 'warning' : stab === 'unstable' ? 'bad' : '';
+      const ccrTone = !rf.clutter_enabled ? '' : ccrVal === null ? '' : ccrVal >= 25 ? 'good' : ccrVal >= 12 ? 'warning' : 'bad';
+      const ccrDisplay = !rf.clutter_enabled ? 'Disabled' :
+        ccrVal !== null ? `${number(ccrVal, 1)} dB` :
+        finite(atsc.mean) ? `${number(atsc.mean, 1)} dB` : '—';
+      const ccrSub = !rf.clutter_enabled ? 'Clutter canceller off' :
+        ccrVal !== null ? (finite(ccr.min) && finite(ccr.max) ? `Range ${number(ccr.min, 1)}–${number(ccr.max, 1)} dB` : `n=${integer(ccr.n)} CPIs`) :
+        finite(atsc.mean) ? 'ATSC pilot suppression' : 'Waiting for clutter frames';
+      const isoDisplay = isoVal !== null ? `${formatSignedVal(isoVal, 1, ' dB')}` :
+        finite(rf.configured_direct_path_null_db) && rf.configured_direct_path_null_db > 0 ? `${number(rf.configured_direct_path_null_db, 1)} dB` :
+        finite(rf.direct_path_peak_db?.latest) ? `${number(rf.direct_path_peak_db.latest, 1)} dB` : '—';
+      const isoLabel = isoVal !== null ? 'Direct-path isolation' :
+        finite(rf.configured_direct_path_null_db) && rf.configured_direct_path_null_db > 0 ? 'Array direct-path null' :
+        'Direct-path peak residual';
+      const isoSub = isoVal !== null ? (isoVal >= 6 ? 'Surveillance null helping' : isoVal >= 0 ? 'Modest passive isolation' : 'Surveillance stronger than ref') :
+        finite(rf.direct_path_peak_db?.latest) ? 'Above map noise floor' : 'Ref vs surveillance IQ';
+      const chRows = combined ? array(channels).filter(c => c.rf_health).map(c => {
+        const r = c.rf_health;
+        return `<tr><td>${escapeHtml(c.display_channel || c.identity?.illuminator || c.selected_channel)}</td><td>${r.clutter_enabled === false ? 'Off' : finite(r.ccr_db?.median ?? r.ccr_db?.latest) ? `${number(r.ccr_db.median ?? r.ccr_db.latest, 1)} dB` : '—'}</td><td>${finite(r.direct_path_isolation_db?.mean) ? formatSignedVal(r.direct_path_isolation_db.mean, 1, ' dB') : '—'}</td><td>${finite(r.noise_floor_db?.latest) ? `${number(r.noise_floor_db.latest, 1)} dB` : '—'}</td><td>${finite(r.noise_floor_db?.std) ? `±${number(r.noise_floor_db.std, 2)} dB` : '—'}</td><td>${finite(r.zero_doppler_residual_db?.mean) ? `${formatSignedVal(r.zero_doppler_residual_db.mean, 1, ' dB')}` : '—'}</td></tr>`;
+      }) : [];
+      return `<section class="info-card radar-metrics-card"><header><div><h2>Clutter cancellation &amp; RF health</h2></div><span class="state-pill ${stabTone}">${escapeHtml(!rf.clutter_enabled ? 'Clutter off' : humanize(stab))}</span></header><div class="radar-stat-tiles">
+        <div class="radar-stat-tile ${ccrTone}"><strong>${escapeHtml(ccrDisplay)}</strong><span>Clutter cancellation (CCR)</span><small>${escapeHtml(ccrSub)}</small></div>
+        <div class="radar-stat-tile ${isoVal !== null && isoVal >= 6 ? 'good' : ''}"><strong>${escapeHtml(isoDisplay)}</strong><span>${escapeHtml(isoLabel)}</span><small>${escapeHtml(isoSub)}</small></div>
+        <div class="radar-stat-tile ${stabTileTone}"><strong>${nfVal === null ? '—' : `${number(nfVal, 1)} dB`}</strong><span>Map noise floor</span><small>${finite(nf.std) ? `σ ±${number(nf.std, 2)} dB · span ${number(nf.span, 1)} dB` : 'Collecting stability'}</small></div>
+        <div class="radar-stat-tile ${zrVal !== null && zrVal <= 2 ? 'good' : zrVal !== null && zrVal > 10 ? 'bad' : zrVal !== null && zrVal > 4 ? 'warning' : ''}"><strong>${zrVal === null ? '—' : `${formatSignedVal(zrVal, 1, ' dB')}`}</strong><span>Zero-Doppler residual</span><small>Dynamic range ${finite(dr.mean ?? dr.latest) ? `${number(dr.mean ?? dr.latest, 1)} dB` : '—'}</small></div>
+      </div>${rfSparklineSvg(rf.history)}<dl>
+        <div><dt>Clutter backend</dt><dd>${escapeHtml(formatBackendLabel(rf.clutter_backend || (rf.clutter_enabled ? 'active' : 'disabled')))}</dd></div>
+        ${finite(atsc.mean) ? `<div><dt>ATSC pilot suppression</dt><dd>${number(atsc.mean, 1)} dB (n=${integer(atsc.n)})</dd></div>` : ''}
+      </dl>${chRows.length ? `<details class="statistics-table-details"><summary>Per-channel RF health</summary>${table(['Channel', 'CCR', 'Isolation', 'Noise floor', 'Noise std', 'Zero-Doppler'], chRows)}</details>` : ''}</section>`;
+    };
+    const rangeCurveSvg = curve => {
+      const pts = array(curve?.points);
+      if (pts.length < 2) return empty('Collecting range S-curve', 'Needs at least two slant-range bands with eligible passes.');
+      const w = 520, h = 250, ml = 46, mr = 18, mt = 18, mb = 36;
+      const pw = w - ml - mr, ph = h - mt - mb;
+      const maxR = Math.max(50, ...pts.map(p => finite(p.max_km) ?? p.mid_km));
+      const sx = r => ml + Math.min(1, Math.max(0, r / maxR)) * pw;
+      const sy = y => mt + (1 - Math.min(1, Math.max(0, y))) * ph;
+      const gridY = [0, 0.25, 0.5, 0.75, 0.9, 1].map(v => {
+        const y = sy(v);
+        const ref = v === 0.5 || v === 0.9;
+        return `<line x1="${ml}" y1="${y.toFixed(1)}" x2="${w - mr}" y2="${y.toFixed(1)}" class="${ref ? 'curve-ref-line' : 'curve-grid-line'}"/>` +
+          `<text x="${ml - 6}" y="${(y + 3.5).toFixed(1)}" class="curve-axis-label" text-anchor="end">${Math.round(v * 100)}%</text>`;
+      }).join('');
+      const xStep = maxR <= 60 ? 10 : maxR <= 150 ? 25 : 50;
+      const gridX = [];
+      for (let r = 0; r <= maxR; r += xStep) {
+        const x = sx(r);
+        gridX.push(`<line x1="${x.toFixed(1)}" y1="${mt}" x2="${x.toFixed(1)}" y2="${h - mb}" class="curve-grid-line"/>` +
+          `<text x="${x.toFixed(1)}" y="${h - mb + 15}" class="curve-axis-label" text-anchor="middle">${r}</text>`);
+      }
+      const makePath = field => pts.filter(p => finite(p[field]))
+        .map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.mid_km).toFixed(1)} ${sy(p[field]).toFixed(1)}`).join(' ');
+      const pdPath = makePath('pd_smooth') || makePath('pd');
+      const ptPath = makePath('pt_smooth') || makePath('pt');
+      const errorBars = pts.map(p => {
+        const x = sx(p.mid_km).toFixed(1);
+        const detBar = finite(p.pd_lo) && finite(p.pd_hi) ?
+          `<line x1="${x}" y1="${sy(p.pd_hi).toFixed(1)}" x2="${x}" y2="${sy(p.pd_lo).toFixed(1)}" stroke="rgb(255 135 84 / .42)" stroke-width="1.5"/>` : '';
+        const detDot = finite(p.pd) ? `<circle cx="${x}" cy="${sy(p.pd).toFixed(1)}" r="4" fill="#ff8754" stroke="#181311" stroke-width="1.2"><title>${escapeHtml(p.band)} km · Pd ${percent(p.pd, 1)} (${p.detected}/${p.eligible})</title></circle>` : '';
+        const trkDot = finite(p.pt) ? `<circle cx="${x}" cy="${sy(p.pt).toFixed(1)}" r="3.5" fill="#4dd4b0" stroke="#181311" stroke-width="1.2"><title>${escapeHtml(p.band)} km · Tracked ${percent(p.pt, 1)} (${p.tracked}/${p.eligible})</title></circle>` : '';
+        return detBar + detDot + trkDot;
+      }).join('');
+      const marker = (km, yFrac, label, color) => {
+        if (!finite(km)) return '';
+        const x = sx(km), y = sy(yFrac);
+        const kmText = Math.abs(km - Math.round(km)) < 0.05 ? number(km, 0) : number(km, 1);
+        const alignRight = x > w - mr - 75;
+        const tx = alignRight ? Math.max(ml + 4, x - 6) : Math.min(w - mr - 4, x + 5);
+        return `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${h - mb}" stroke="${color}" stroke-width="1.4" stroke-dasharray="4 3"/>` +
+          `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${color}" stroke="#120e0d" stroke-width="1.5"/>` +
+          `<text x="${tx.toFixed(1)}" y="${Math.max(mt + 11, y - 6).toFixed(1)}" fill="${color}" font-size="10" font-weight="700" text-anchor="${alignRight ? 'end' : 'start'}">${escapeHtml(label)} ${kmText} km</text>`;
+      };
+      return `<div class="range-curve-wrap"><svg class="range-curve-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Empirical detection and tracking probability versus receiver slant range">${gridY}${gridX.join('')}` +
+        `${pdPath ? `<path d="${pdPath}" fill="none" stroke="#ff8754" stroke-width="2.4" stroke-linejoin="round"/>` : ''}` +
+        `${ptPath ? `<path d="${ptPath}" fill="none" stroke="#4dd4b0" stroke-width="2.2" stroke-linejoin="round"/>` : ''}` +
+        `${errorBars}${marker(curve.r90_detection?.km, 0.9, 'R90', '#f7c75f')}${marker(curve.r50_detection?.km, 0.5, 'R50', '#ff8754')}` +
+        `<text x="${(ml + w - mr) / 2}" y="${h - 4}" class="curve-axis-title" text-anchor="middle">Receiver slant range (km)</text></svg>` +
+        `<div class="statistics-yield-legend"><span class="detected">Pd (detection)</span><span class="tracked">Ptrack (confirmed)</span><small>95% Wilson CI · isotonic fit</small></div></div>`;
+    };
+    const rangeCurveAndLeaderboardVisual = (curve, leaderboard, combined = false) => {
+      const resolvedCurve = curve?.points?.length ? curve :
+        (window.VectorWarpRadarMetrics ? window.VectorWarpRadarMetrics.computeRangeCurve(
+          combined ? aggregateAssociation.unique_aircraft_passes?.directional_coverage?.receiver_slant_range_strata?.bands :
+            coverage.receiver_slant_range_strata?.bands) : null);
+      if (!resolvedCurve && !leaderboard) return '';
+      const classes = array(leaderboard?.classes);
+      const maxKm = Math.max(1, ...classes.map(c => finite(c.max_confirmed_track?.slant_range_km) ?? 0));
+      const classRows = classes.map((cls, idx) => {
+        const rec = cls.max_confirmed_track;
+        const km = finite(rec?.slant_range_km);
+        const width = km !== null ? Math.max(4, Math.min(100, km / maxKm * 100)) : 0;
+        const color = colors[idx % colors.length];
+        const callsign = rec ? [rec.flight || rec.hex, rec.icao_type].filter(Boolean).join(' · ') : '';
+        const meta = rec ? [callsign, finite(rec.altitude_ft) ? `${integer(rec.altitude_ft)} ft` : '', rec.channel || ''].filter(Boolean).join(' · ') : 'No confirmed track yet';
+        return `<div class="range-class-row"><div class="range-class-head"><strong>${escapeHtml(cls.label)}</strong><b>${km === null ? '—' : `${number(km, 1)} km`}</b></div><div class="range-class-bar"><i style="width:${width.toFixed(1)}%;background:${color}"></i></div><div class="range-class-meta"><span>${escapeHtml(meta)}</span><small>n=${integer(cls.eligible_passes)} · Pd ${percent(cls.detection_yield, 0)} · Trk ${percent(cls.tracking_yield, 0)}</small></div></div>`;
+      }).join('');
+      const topRows = array(leaderboard?.top_overall).map((rec, index) =>
+        `<tr><td>${index + 1}</td><td>${escapeHtml(rec.flight || rec.hex || '—')}</td><td>${escapeHtml(rec.icao_type || humanize(rec.aircraft_class))}</td><td>${number(rec.slant_range_km, 1)} km</td><td>${number(rec.delay_km, 1)} km</td><td>${finite(rec.altitude_ft) ? `${integer(rec.altitude_ft)} ft` : '—'}</td>${combined ? `<td>${escapeHtml(rec.channel || '—')}</td>` : ''}</tr>`);
+      const farthest = leaderboard?.farthest_confirmed_track;
+      return `<section class="info-card statistics-wide radar-metrics-card"><header><div><h2>Detection range vs. aircraft size &amp; Pd curve</h2></div><div class="range-curve-badges"><span class="state-pill active">R₅₀ ${escapeHtml(formatThresholdKm(resolvedCurve?.r50_detection))}</span><span class="state-pill">R₉₀ ${escapeHtml(formatThresholdKm(resolvedCurve?.r90_detection))}</span><span class="state-pill">Max ${farthest ? `${number(farthest.slant_range_km, 1)} km` : '—'}</span></div></header><div class="range-performance-pair">
+        <div class="range-curve-panel"><h3>Empirical Pd vs. slant range</h3>${rangeCurveSvg(resolvedCurve)}<dl>
+          <div><dt>50% detection / tracking range (R₅₀)</dt><dd>${escapeHtml(formatThresholdKm(resolvedCurve?.r50_detection))} / ${escapeHtml(formatThresholdKm(resolvedCurve?.r50_tracking))}</dd></div>
+          <div><dt>90% detection / tracking range (R₉₀)</dt><dd>${escapeHtml(formatThresholdKm(resolvedCurve?.r90_detection))} / ${escapeHtml(formatThresholdKm(resolvedCurve?.r90_tracking))}</dd></div>
+        </dl></div>
+        <div class="range-leaderboard-panel"><h3>Max confirmed track range by class</h3>${classRows ? `<div class="range-leaderboard-list">${classRows}</div>` : empty('No confirmed range records yet', 'Populates from radar tracks confirmed against ADS-B.')}${topRows.length ? `<details class="statistics-table-details"><summary>Farthest confirmed tracks (Top ${topRows.length})</summary>${table(['#', 'Aircraft', 'Type / class', 'Slant range', 'Excess delay', 'Altitude', ...(combined ? ['Channel'] : [])], topRows)}</details>` : ''}</div>
+      </div></section>`;
+    };
+    const radarMetricsBlocks = (source, channels = null, combined = false) => {
+      const blocks = [
+        falseRatesVisual(source?.false_rates, channels, combined),
+        accuracyVisual(source?.accuracy, channels, combined),
+        fragmentationLatencyVisual(source?.track_fragmentation_latency, channels, combined),
+        rfHealthVisual(source?.rf_health, channels, combined),
+        rangeCurveAndLeaderboardVisual(source?.range_pd_curve, source?.range_leaderboard, combined)
+      ].filter(Boolean);
+      return blocks.length ? `<div class="statistics-grid radar-metrics-grid">${blocks.join('')}</div>` : '';
+    };
     if (combinedScope) {
       const unique = aggregateAssociation.unique_aircraft_passes || {};
       const combinedRows = [
@@ -2204,7 +2515,7 @@
             <div><dt>CPI detection / miss</dt><dd>${percent(aggregateAssociation.cpi_exposure?.detection_fraction, 1)} / ${percent(aggregateAssociation.cpi_exposure?.missed_detection_fraction, 1)}</dd></div>
             <div><dt>CPI operational track / untracked</dt><dd>${percent(aggregateAssociation.cpi_exposure?.operational_track_fraction, 1)} / ${percent(aggregateAssociation.cpi_exposure?.operationally_untracked_fraction, 1)}</dd></div>
           </dl></section>
-        </div>${channelContributionVisual(unique.channel_contribution)}${trackPopulationVisual(aggregateAssociation.track_population, 'All-channel track population')}${directionalCoverage(unique.directional_coverage, 'Finalized 24 h · combined · deduplicated by aircraft pass', 'combined-direction')}${channelAssociationRows.length ? `<details class="statistics-table-details"><summary>Per-channel values</summary>${table(['Channel', 'Detected / eligible', 'Detection yield', 'Tracked / detected', 'Tracking yield', 'Eligible time', 'Detected CPIs', 'Tracked CPIs'], channelAssociationRows)}</details>` : ''}</section></div>`);
+        </div>${radarMetricsBlocks(aggregate, array(aggregate?.illuminators), true)}${channelContributionVisual(unique.channel_contribution)}${trackPopulationVisual(aggregateAssociation.track_population, 'All-channel track population')}${directionalCoverage(unique.directional_coverage, 'Finalized 24 h · combined · deduplicated by aircraft pass', 'combined-direction')}${channelAssociationRows.length ? `<details class="statistics-table-details"><summary>Per-channel values</summary>${table(['Channel', 'Detected / eligible', 'Detection yield', 'Tracked / detected', 'Tracking yield', 'Eligible time', 'Detected CPIs', 'Tracked CPIs'], channelAssociationRows)}</details>` : ''}</section></div>`);
       bindDirectionCells();
       setState(updatedAt ? `All channels · ${timeLabel(updatedAt)} · ${timingLabel.replace(/receiver-event\s*/i, '')}` :
         'All channels combined · Waiting for eligible ADS-B evidence', updatedAt ? 'good' : 'warning');
@@ -2266,7 +2577,7 @@
     <section class="statistics-section"><div class="statistics-grid">
       <details class="statistics-details statistics-wide"><summary>Detailed pass and CPI windows</summary><div class="window-evidence-pair">${periods.map(([label, item = {}]) => associationFlow(label, item.eligible_passes, {associated_passes: item.detected_passes, yield: item.detection_yield}, {associated_passes: item.tracked_passes, yield: item.tracking_yield})).join('')}</div>${table(['Window', 'Eligible time', 'Detected CPIs', 'Missed CPIs', 'Operationally tracked CPIs', 'Operationally untracked CPIs', 'Coverage'], cpiExposureRows)}${table(['Window', 'Eligible passes', 'Detection yield', 'Tracking yield'], scoreRows)}</details>
       ${trackPopulationVisual(statistics.track_population, 'Radar-track population')}
-    </div></section>
+    </div>${radarMetricsBlocks(statistics, null, false)}</section>
     <section class="statistics-section"><header><h2>Past 24 hours</h2></header><div class="statistics-grid">
       <section class="info-card statistics-wide"><h2>Range coverage</h2>${rangeRows.length ? `<div class="range-schematic-pair">${rangeSchematic(coverage.receiver_slant_range_strata?.bands, 'slant', 'Receiver slant range')}${rangeSchematic(coverage.delay_strata?.bands, 'delay', 'Excess-path contours')}</div><details class="statistics-table-details"><summary>Values</summary>${table(['Range measure', 'Band', 'Eligible', 'Detected', 'Tracked', 'Tracking yield'], rangeRows)}</details>` : empty('No range data', '')}</section>
     </div><div class="statistics-grid">${directionalCoverage(coverage, 'Finalized 24 h · selected channel', 'channel-direction')}</div><details class="statistics-details statistics-angle-details"><summary>Directional values</summary><div class="statistics-grid">

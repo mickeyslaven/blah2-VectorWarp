@@ -303,6 +303,38 @@ struct RadarBank::Context
   bool borrowedStages = false;
   bool preferBorrowedStages = false;
   bool clutterGpuExecuted = false, clutterCpuExecuted = true;
+  RadarFrame::ClutterCancellationMetrics clutterMetrics{};
+
+  static RadarFrame::ClutterCancellationMetrics computeClutterMetricsFromMeans(
+      double refMean, double preMean, double postMean,
+      uint32_t channelCount, bool dedicatedReference) {
+    RadarFrame::ClutterCancellationMetrics result{};
+    if (!channelCount || !std::isfinite(preMean) || !std::isfinite(postMean) ||
+        !(preMean > 1e-30)) return result;
+    const double clampedPost = std::max(0.0, postMean);
+    result.prePowerDb = 10.0 * std::log10(preMean);
+    result.postPowerDb = 10.0 * std::log10(std::max(1e-30, clampedPost));
+    result.ccrDb = std::min(120.0, 10.0 * std::log10(preMean / std::max(clampedPost, preMean * 1e-12)));
+    if (dedicatedReference && std::isfinite(refMean) && refMean > 1e-30) {
+      result.referencePowerDb = 10.0 * std::log10(refMean);
+      result.directPathIsolationDb = 10.0 * std::log10(refMean / preMean);
+      result.referenceAvailable = std::isfinite(result.referencePowerDb) &&
+        std::isfinite(result.directPathIsolationDb);
+    }
+    result.channelCount = channelCount;
+    result.available = std::isfinite(result.ccrDb) &&
+      std::isfinite(result.prePowerDb) && std::isfinite(result.postPowerDb);
+    return result;
+  }
+  static RadarFrame::ClutterCancellationMetrics computeClutterMetrics(
+      double refEnergy, double preEnergy, double postEnergy,
+      uint32_t sampleCount, uint32_t channelCount, bool dedicatedReference = true) {
+    if (!sampleCount || !channelCount) return {};
+    const double denom = double(sampleCount) * double(channelCount);
+    return computeClutterMetricsFromMeans(
+      refEnergy / double(sampleCount), preEnergy / denom,
+      std::max(0.0, postEnergy) / denom, channelCount, dedicatedReference);
+  }
   Noncoherent fusion;
   std::unique_ptr<CoherentBeamBank> coherentFusion;
   std::optional<bearing_manifold::Calibration> detectionCalibration, bearingCalibration;
@@ -1290,11 +1322,37 @@ struct RadarBank::Context
       }
       return ambiguityReference;
     };
+    clutterMetrics = {};
+    double preClutterEnergy = 0, refClutterEnergy = 0;
+    if (config.stages.clutter) {
+      const auto refView = selectedReference->sample_view();
+      for (uint32_t i = 0; i < samples; ++i) refClutterEnergy += std::norm(refView.at(i));
+      for (const auto* channel : channels) {
+        const auto view = channel->sample_view();
+        for (uint32_t i = 0; i < samples; ++i) preClutterEnergy += std::norm(view.at(i));
+      }
+    }
     auto profileFiltered=profileActive?CostClock::now():CostClock::time_point{};
     const auto profileStart=profileFiltered;
     const bool accepted = pipeline::processFrontend(*stages, acceleration.get(),
       *selectedReference, channels, ambiguity, config.stages.clutter,
       preserveSurveillance, [&]{
+        if (config.stages.clutter) {
+          double postClutterEnergy = 0;
+          if (borrowedStages) {
+            const auto views = stages->borrowed_views();
+            for (const auto& view : views)
+              for (uint32_t i = 0; i < samples; ++i) postClutterEnergy += std::norm(view.filteredSurveillance[i]);
+          } else {
+            for (const auto* channel : channels) {
+              const auto view = channel->sample_view();
+              for (uint32_t i = 0; i < samples; ++i) postClutterEnergy += std::norm(view.at(i));
+            }
+          }
+          clutterMetrics = computeClutterMetrics(refClutterEnergy, preClutterEnergy,
+            postClutterEnergy, samples, static_cast<uint32_t>(channels.size()),
+            !config.arrayReference);
+        }
         if(qualificationObserver&&qualificationObserver->observesClutter()){
           const bool gpu=config.stages.clutter&&acceleration&&acceleration->clutterTiming().gpuExecuted;
           const bool cpu=config.stages.clutter&&(!acceleration||acceleration->clutterTiming().cpuExecuted);
@@ -1892,6 +1950,17 @@ struct RadarBank::Context
     surveillance.reserve(config.surveillanceChannels.size());
     for (const uint32_t channel : config.surveillanceChannels)
       surveillance.push_back(input.channel(channel).data() + offset);
+    clutterMetrics = {};
+    double refFloatEnergy = 0, preFloatEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) {
+      const std::complex<double> rv(rawReference[i]);
+      refFloatEnergy += std::norm(rv);
+    }
+    for (const auto* channel : surveillance)
+      for (uint32_t i = 0; i < samples; ++i) {
+        const std::complex<double> sv(channel[i]);
+        preFloatEnergy += std::norm(sv);
+      }
     const auto profileClutterStart=profileActive?CostClock::now():CostClock::time_point{};
     if (!stages->clutter_float(
           rawReference,
@@ -1902,6 +1971,15 @@ struct RadarBank::Context
     }
     clutterGpuExecuted = false;
     clutterCpuExecuted = true;
+    {
+      double postFloatEnergy = 0;
+      const auto views = stages->borrowed_views();
+      for (const auto& view : views)
+        for (uint32_t i = 0; i < samples; ++i) postFloatEnergy += std::norm(view.filteredSurveillance[i]);
+      clutterMetrics = computeClutterMetrics(refFloatEnergy, preFloatEnergy,
+        postFloatEnergy, samples, static_cast<uint32_t>(surveillance.size()),
+        !config.arrayReference);
+    }
     if(qualificationObserver&&qualificationObserver->observesClutter()){
       const auto views=stages->borrowed_views();
       qualificationClutter=qualification_observer::snapshotClutter(samples,surveillance.size(),
@@ -2250,6 +2328,18 @@ struct RadarBank::Context
         residentGpuCompleted ? "vulkan-resident" : "";
       result.clutterGpuExecuted = result.ambiguityGpuExecuted = residentGpuCompleted;
       result.clutterCpuExecuted = result.ambiguityCpuExecuted = !residentExecuted;
+      if (residentExecuted) {
+        result.clutterMetrics = (result.residentProducts && result.residentProducts->clutterEnergyAvailable)
+          ? computeClutterMetricsFromMeans(
+              result.residentProducts->clutterRefMean,
+              result.residentProducts->clutterPreMean,
+              result.residentProducts->clutterPostMean,
+              static_cast<uint32_t>(config.surveillanceChannels.size()),
+              !config.arrayReference)
+          : RadarFrame::ClutterCancellationMetrics{};
+      } else {
+        result.clutterMetrics = clutterMetrics;
+      }
     }
     else if (acceleration)
     {
@@ -2268,6 +2358,7 @@ struct RadarBank::Context
       }
       result.clutterGpuExecuted = clutterGpuExecuted;
       result.clutterCpuExecuted = clutterCpuExecuted;
+      result.clutterMetrics = clutterMetrics;
       result.ambiguityGpuExecuted = acceleration->ambiguityGpuExecuted();
       result.ambiguityCpuExecuted = acceleration->ambiguityCpuExecuted();
     }
@@ -2279,6 +2370,7 @@ struct RadarBank::Context
       result.clutterAcceleration = result.acceleration;
       result.clutterGpuExecuted = false;
       result.clutterCpuExecuted = clutterCpuExecuted;
+      result.clutterMetrics = clutterMetrics;
       result.ambiguityGpuExecuted = false;
       result.ambiguityCpuExecuted = true;
     }

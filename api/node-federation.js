@@ -587,7 +587,7 @@ function combineNodeStatistics(nodes, cooperative = null) {
 }
 
 function installNodeFederation(app, filename = defaultRegistryPath(),
-    {config = {}} = {}) {
+    {config = {}, onGeolocation = null} = {}) {
   let nodes = registry(filename);
   const hostnameIdentity = os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '').slice(0, 32);
@@ -678,7 +678,10 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
         catch (_) { return null; }
       }))).filter(Boolean);
       if (membership !== nodes) return;
-      geographicFusion.update(observationBundles);
+      const fedGeo = geographicFusion.update(observationBundles);
+      if (typeof onGeolocation === 'function' && fedGeo?.available && Array.isArray(fedGeo.tracks) && fedGeo.tracks.length) {
+        onGeolocation({timestamp: fedGeo.timestamp || Date.now(), source: 'federated_3d', tracks: fedGeo.tracks});
+      }
       if (localRole === 'coordinator') {
         const remotePeers = entries.filter(entry => !entry.local);
         const peerResults = (await Promise.all(remotePeers.map(async entry => {

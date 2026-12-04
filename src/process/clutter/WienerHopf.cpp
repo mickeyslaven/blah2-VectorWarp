@@ -109,6 +109,35 @@ struct WienerHopf::Impl {
   bool blockedCorrelation, blockedFilter;
   bool viewReady = false;
   uint64_t generation = 0;
+  WienerHopf::ClutterMetrics lastMetrics{};
+
+  static WienerHopf::ClutterMetrics summarizeMetrics(double refEnergy,
+      double preEnergy, double postEnergy, uint32_t count) {
+    WienerHopf::ClutterMetrics metrics{};
+    if (!count || !std::isfinite(preEnergy) || !std::isfinite(postEnergy) ||
+        preEnergy <= 0) return metrics;
+    const double preMean = preEnergy / double(count);
+    const double postMean = std::max(0.0, postEnergy) / double(count);
+    if (!(preMean > 1e-30)) return metrics;
+    metrics.preEnergy = preEnergy;
+    metrics.postEnergy = std::max(0.0, postEnergy);
+    metrics.referenceEnergy = std::isfinite(refEnergy) && refEnergy > 0 ? refEnergy : 0;
+    metrics.prePowerDb = 10.0 * std::log10(preMean);
+    metrics.postPowerDb = 10.0 * std::log10(std::max(1e-30, postMean));
+    metrics.ccrDb = std::min(120.0, 10.0 * std::log10(preMean / std::max(postMean, preMean * 1e-12)));
+    if (std::isfinite(refEnergy) && refEnergy > 0) {
+      const double refMean = refEnergy / double(count);
+      if (refMean > 1e-30) {
+        metrics.referencePowerDb = 10.0 * std::log10(refMean);
+        metrics.directPathIsolationDb = 10.0 * std::log10(refMean / preMean);
+        metrics.referenceAvailable = std::isfinite(metrics.referencePowerDb) &&
+          std::isfinite(metrics.directPathIsolationDb);
+      }
+    }
+    metrics.available = std::isfinite(metrics.ccrDb) &&
+      std::isfinite(metrics.prePowerDb) && std::isfinite(metrics.postPowerDb);
+    return metrics;
+  }
   std::ofstream contiguousLog;
   uint64_t contiguousFrame = 0;
   arma::cx_mat matrix;
@@ -228,10 +257,13 @@ struct WienerHopf::Impl {
   bool process_prepared(const WienerHopf::PreparedReference& reference,
                         IqData* surveillance) {
     viewReady = false;
+    lastMetrics = {};
     if (!preparedWorkspace)
       preparedWorkspace = std::make_unique<PreparedWorkspace>(samples, reference.filterLength_);
     auto& scratch = preparedWorkspace->scratch;
     surveillance->sample_view().copy_to(scratch.get(), samples);
+    double preEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) preEnergy += std::norm(scratch.get()[i]);
     fftw_execute(preparedWorkspace->plans[0].get());
     for (uint32_t i = 0; i < samples; ++i)
       scratch.get()[i] *= std::conj(reference.spectrum_[i]);
@@ -250,6 +282,10 @@ struct WienerHopf::Impl {
       scratch.get()[i] *= reference.paddedSpectrum_[i];
     fftw_execute(preparedWorkspace->plans[3].get());
     surveillance->subtract_clutter(scratch.get(), samples, reference.filterLength_);
+    const auto postView = surveillance->sample_view();
+    double postEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) postEnergy += std::norm(postView[i]);
+    lastMetrics = summarizeMetrics(reference.energy_, preEnergy, postEnergy, samples);
     return true;
   }
 
@@ -258,8 +294,14 @@ struct WienerHopf::Impl {
     if (sharedReferenceWorkspace)
       throw std::logic_error("Shared-reference clutter workspace requires a prepared reference");
     viewReady = false;
+    lastMetrics = {};
     const auto inputStarted = std::chrono::steady_clock::now();
     load(x.get(), y.get());
+    double refEnergy = 0, preEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) {
+      refEnergy += std::norm(x.get()[i]);
+      preEnergy += std::norm(y.get()[i]);
+    }
     const auto inputFinished = std::chrono::steady_clock::now();
     const auto diagnosticCorrelationStarted = inputFinished;
     if (blockedCorrelation) {
@@ -364,6 +406,9 @@ struct WienerHopf::Impl {
     const auto diagnosticFilterFinished = publishStarted;
     if (!borrowOutput) surveillance->assign_complex(y.get(), samples);
     else { ++generation; viewReady = true; }
+    double postEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) postEnergy += std::norm(y.get()[i]);
+    lastMetrics = summarizeMetrics(refEnergy, preEnergy, postEnergy, samples);
     if (contiguousLog) {
       const auto publishFinished = std::chrono::steady_clock::now();
       auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
@@ -467,6 +512,7 @@ WienerHopf::PreparedReference::~PreparedReference()
 bool WienerHopf::PreparedReference::prepare(const IqData& reference)
 {
   valid_ = false;
+  energy_ = 0;
   const auto& data = reference.sample_view();
   if (data.size() < samples_)
     throw std::invalid_argument("Clutter reference is shorter than CPI");
@@ -474,6 +520,7 @@ bool WienerHopf::PreparedReference::prepare(const IqData& reference)
     const int64_t shifted = (int64_t(i) - delayMin_) % int64_t(samples_);
     rotated_[i] = data[shifted < 0 ? shifted + samples_ : shifted];
     paddedSpectrum_[i] = rotated_[i];
+    energy_ += std::norm(rotated_[i]);
   }
   std::fill(paddedSpectrum_.begin() + samples_, paddedSpectrum_.end(), Complex{});
   fftw_execute(paddedPlan_);
@@ -533,3 +580,4 @@ bool WienerHopf::process(const PreparedReference& reference, IqData* surveillanc
   return impl_->process_prepared(reference, surveillance);
 }
 WienerHopf::FilteredView WienerHopf::filtered_view() const { return impl_->filtered_view(); }
+WienerHopf::ClutterMetrics WienerHopf::last_metrics() const { return impl_->lastMetrics; }

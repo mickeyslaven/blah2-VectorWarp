@@ -457,6 +457,17 @@ struct RadarFrame
   bool trackerMinimumSnrOverridden = false;
   AccelerationStatus acceleration;
   AccelerationStatus clutterAcceleration;
+  struct ClutterCancellationMetrics {
+    bool available = false;
+    bool referenceAvailable = false;
+    double ccrDb = 0;
+    double prePowerDb = 0;
+    double postPowerDb = 0;
+    double referencePowerDb = 0;
+    double directPathIsolationDb = 0;
+    uint32_t channelCount = 0;
+  };
+  ClutterCancellationMetrics clutterMetrics;
   bool clutterGpuExecuted = false;
   bool clutterCpuExecuted = true;
   bool ambiguityGpuExecuted = false;

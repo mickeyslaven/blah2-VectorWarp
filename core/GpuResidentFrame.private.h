@@ -62,13 +62,43 @@ struct ResidentFrameOutputs {
   PostprocessOutputs postprocess;
   TrackerOutputs tracker;
   uint64_t trackerTimestamp=0,consumedInputSequence=0;
+  struct ClutterEnergy { bool available=false; double refMean=0,preMean=0,postMean=0; };
+  ClutterEnergy* clutterEnergy=nullptr;
 };
 namespace gpu_resident {
 enum Status : uint32_t {
   error=0, referenceSamples=1, referenceLive=2, surveillanceSamples=3,
   subtractedSamples=4, surveillanceLive=5, shiftedCells=6, fusedCells=7,
+  referenceEnergy=8, preClutterEnergy=9, postClutterEnergy=10,
   words=16
 };
+inline ResidentFrameOutputs::ClutterEnergy decodeClutterEnergy(const std::array<uint32_t,words>& s){
+  ResidentFrameOutputs::ClutterEnergy out{};
+  if(!s[surveillanceSamples]||!s[subtractedSamples])return out;
+  float refE=0,preE=0,postE=0;
+  std::memcpy(&refE,&s[referenceEnergy],sizeof(float));
+  std::memcpy(&preE,&s[preClutterEnergy],sizeof(float));
+  std::memcpy(&postE,&s[postClutterEnergy],sizeof(float));
+  if(!std::isfinite(preE)||!std::isfinite(postE)||!(preE>0.0f)||postE<0.0f)return out;
+  out.preMean=double(preE)/double(s[surveillanceSamples]);
+  out.postMean=double(postE)/double(s[subtractedSamples]);
+  if(s[referenceSamples]&&std::isfinite(refE)&&refE>0.0f)
+    out.refMean=double(refE)/double(s[referenceSamples]);
+  out.available=std::isfinite(out.preMean)&&std::isfinite(out.postMean)&&out.preMean>0.0;
+  return out;
+}
+inline const char* energyReduceGlsl=R"glsl(
+shared float wgEnergy[128];
+void accumulateEnergy(uint slot,float value){
+ uint lane=gl_LocalInvocationID.x;
+ wgEnergy[lane]=value;
+ barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)wgEnergy[lane]+=wgEnergy[lane+stride];barrier();}
+ if(lane==0u){float total=wgEnergy[0];if(total>0.0&&!isnan(total)&&!isinf(total)){
+  uint old=s[slot],assumed;
+  do{assumed=old;old=atomicCompSwap(s[slot],assumed,floatBitsToUint(uintBitsToFloat(assumed)+total));}while(old!=assumed);}}
+}
+)glsl";
 // Status is GPU-written coverage, not a count inferred from host submissions.
 // Each workgroup's lane 0 counts its exact covered interval. This also handles
 // dispatch rows, padding, inactive short-batch slots and nonmultiple tails.
@@ -78,16 +108,20 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Clutter { vec2 ref[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint unused; uint rotation; int ignored; } p;
-)glsl")+float_float::glsl+R"glsl(
+)glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
- if(i>=p.count)return;
- uint at=i>=p.rotation?i-p.rotation:i+(p.samples-p.rotation);
- uvec4 rawBits=raw[at];
- vec2 y=vec2(f32_from_f64_bits(rawBits.xy),f32_from_f64_bits(rawBits.zw));
- if(!f64_bits_finite(rawBits.xy)||!f64_bits_finite(rawBits.zw)||any(isnan(y))||any(isinf(y)))atomicCompSwap(s[0],0u,1u);
- ref[i]=y;
- if((i&127u)==0u)atomicAdd(s[1],min(128u,p.count-i));
+ float e=0.0;
+ if(i<p.count){
+  uint at=i>=p.rotation?i-p.rotation:i+(p.samples-p.rotation);
+  uvec4 rawBits=raw[at];
+  vec2 y=vec2(f32_from_f64_bits(rawBits.xy),f32_from_f64_bits(rawBits.zw));
+  if(!f64_bits_finite(rawBits.xy)||!f64_bits_finite(rawBits.zw)||any(isnan(y))||any(isinf(y)))atomicCompSwap(s[0],0u,1u);
+  else e=dot(y,y);
+  ref[i]=y;
+  if((i&127u)==0u)atomicAdd(s[1],min(128u,p.count-i));
+ }
+ accumulateEnergy(8u,e);
 })glsl";
 const char* referenceSource=referenceSourceStr.c_str();
 inline const std::string referencePackSourceStr=std::string(R"glsl(#version 450
@@ -114,17 +148,23 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint first; uint activeCount; uint mapping; } p;
-)glsl")+float_float::glsl+R"glsl(
+)glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
- if(i>=p.count)return;
- if(i>=p.samples*p.activeCount){surv[i]=vec2(0);return;}
- uint source=(p.mapping>>(4u*(p.first+i/p.samples)))&15u;
- uvec4 rawBits=raw[source*p.samples+i%p.samples];
- vec2 y=vec2(f32_from_f64_bits(rawBits.xy),f32_from_f64_bits(rawBits.zw));
- if(!f64_bits_finite(rawBits.xy)||!f64_bits_finite(rawBits.zw)||any(isnan(y))||any(isinf(y)))atomicCompSwap(s[0],0u,2u);
- surv[i]=y;
- if((i&127u)==0u)atomicAdd(s[3],min(128u,p.samples*p.activeCount-i));
+ float e=0.0;
+ if(i<p.count){
+  if(i>=p.samples*p.activeCount){surv[i]=vec2(0);}
+  else{
+   uint source=(p.mapping>>(4u*(p.first+i/p.samples)))&15u;
+   uvec4 rawBits=raw[source*p.samples+i%p.samples];
+   vec2 y=vec2(f32_from_f64_bits(rawBits.xy),f32_from_f64_bits(rawBits.zw));
+   if(!f64_bits_finite(rawBits.xy)||!f64_bits_finite(rawBits.zw)||any(isnan(y))||any(isinf(y)))atomicCompSwap(s[0],0u,2u);
+   else e=dot(y,y);
+   surv[i]=y;
+   if((i&127u)==0u)atomicAdd(s[3],min(128u,p.samples*p.activeCount-i));
+  }
+ }
+ accumulateEnergy(9u,e);
 })glsl";
 const char* surveillanceSource=surveillanceSourceStr.c_str();
 inline const std::string subtractSourceStr=std::string(R"glsl(#version 450
@@ -133,18 +173,22 @@ layout(binding=0) buffer Canonical { uvec4 raw[]; };
 layout(binding=1) readonly buffer Estimate { vec2 estimate[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint first; uint mapping; int ignored; } p;
-)glsl")+float_float::glsl+R"glsl(
+)glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
- if(i>=p.count)return;
- uint source=(p.mapping>>(4u*(p.first+i/p.samples)))&15u;
- uint at=source*p.samples+i%p.samples;
- uvec4 b=raw[at]; vec2 est=estimate[i];
- vec2 rx=ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(est.x));
- vec2 ry=ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(est.y));
- if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
- raw[at]=uvec4(f64_bits_from_ff(rx),f64_bits_from_ff(ry));
- if((i&127u)==0u)atomicAdd(s[4],min(128u,p.count-i));
+ float e=0.0;
+ if(i<p.count){
+  uint source=(p.mapping>>(4u*(p.first+i/p.samples)))&15u;
+  uint at=source*p.samples+i%p.samples;
+  uvec4 b=raw[at]; vec2 est=estimate[i];
+  vec2 rx=ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(est.x));
+  vec2 ry=ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(est.y));
+  if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
+  else e=rx.x*rx.x+ry.x*ry.x;
+  raw[at]=uvec4(f64_bits_from_ff(rx),f64_bits_from_ff(ry));
+  if((i&127u)==0u)atomicAdd(s[4],min(128u,p.count-i));
+ }
+ accumulateEnergy(10u,e);
 })glsl";
 const char* subtractSource=subtractSourceStr.c_str();
 inline const std::string surveillancePackSourceStr=std::string(R"glsl(#version 450
@@ -173,24 +217,27 @@ layout(binding=1) readonly buffer Estimate { vec2 estimate[]; };
 layout(binding=2) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=3) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int first; } p;
-)glsl")+float_float::glsl+R"glsl(
+)glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
- if(i>=p.count)return;
- uint encoded=uint(p.first),channel=encoded&255u,source=(encoded>>8)&255u,slot=encoded>>16;
- uint r=i%p.range; vec2 packed=vec2(0);
- if(r<p.correlation){
-  uint at=(i/p.range)*p.correlation+r;
-  uvec4 b=raw[source*p.samples+at]; vec2 est=estimate[slot*p.samples+at];
-  vec2 rx=ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(est.x));
-  vec2 ry=ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(est.y));
-  if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
-  packed=vec2(rx.x,ry.x);
+ float e=0.0;
+ if(i<p.count){
+  uint encoded=uint(p.first),channel=encoded&255u,source=(encoded>>8)&255u,slot=encoded>>16;
+  uint r=i%p.range; vec2 packed=vec2(0);
+  if(r<p.correlation){
+   uint at=(i/p.range)*p.correlation+r;
+   uvec4 b=raw[source*p.samples+at]; vec2 est=estimate[slot*p.samples+at];
+   vec2 rx=ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(est.x));
+   vec2 ry=ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(est.y));
+   if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
+   else{packed=vec2(rx.x,ry.x);e=dot(packed,packed);}
+  }
+  surv[channel*p.count+i]=packed;
+  if((i&127u)==0u){uint covered=live(min(i+128u,p.count))-live(i);
+   atomicAdd(s[4],covered);atomicAdd(s[5],covered);}
  }
- surv[channel*p.count+i]=packed;
- if((i&127u)==0u){uint covered=live(min(i+128u,p.count))-live(i);
-  atomicAdd(s[4],covered);atomicAdd(s[5],covered);}
+ accumulateEnergy(10u,e);
 })glsl";
 const char* subtractPackSource=subtractPackSourceStr.c_str();
 inline const std::string fusionSourceStr=std::string(R"glsl(#version 450
@@ -495,6 +542,7 @@ public:
   canonical_gpu_detections::Accounting accounting{};
   ProducerReceipt coverage{};
   conditioning::AtscPilotReceipt::Words atscPilot{};
+  ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
  };
  struct CanonicalInput {
   Context& context;
@@ -1115,7 +1163,7 @@ public:
     }
     candidateMerge_=std::make_unique<gpu_candidate_merge::Stage>(context_,*work_->postprocessStage,
      canonical_->detectionCapacity,canonical_->familyCapacity,std::move(sharedMw),std::move(sharedMo));
-    detectionReadback_=std::make_unique<Buffer>(context_,canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+(config_.reference.atscPilotAided?sizeof(conditioning::AtscPilotReceipt::Words):0),
+    detectionReadback_=std::make_unique<Buffer>(context_,canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+(config_.reference.atscPilotAided?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4,
      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
    }
    if(config_.tracker.enabled)tracker_=std::make_unique<gpu_tracker::Stage>(context_,config_.tracker,uint32_t(m),
@@ -1503,7 +1551,8 @@ private:
   constexpr uint32_t eligibilityBytes=21*4;
   auto* atsc=work_->referenceStage->atscState();
   const uint64_t atscBytes=atsc?sizeof(products.atscPilot):0;
-  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes;
+  constexpr uint64_t statusBytes=gpu_resident::words*4;
+  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes;
   if(publishedBytes>detectionReadback_->bytes)throw ClutterRejected("Canonical detector prefix exceeds publication capacity");
   canonicalCommands("canonical detector publication",[&](VkCommandBuffer cb){
    const VkBufferCopy copy{0,0,bytes};
@@ -1514,6 +1563,8 @@ private:
    vkCmdCopyBuffer(cb,canonical_->producer->eligibilityBuffer()->handle,detectionReadback_->handle,1,&quality);
    if(atsc){const VkBufferCopy transfer{0,bytes+accountingBytes+eligibilityBytes,atscBytes};
     vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
+   const VkBufferCopy statusCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes,statusBytes};
+   vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
   },true);
   detectionReadback_->invalidate(0,publishedBytes);
   const auto* words=static_cast<const uint32_t*>(detectionReadback_->mapped);
@@ -1522,6 +1573,9 @@ private:
   std::memcpy(products.accounting.data(),words+bytes/4,accountingBytes);
   const auto* q=words+(bytes+accountingBytes)/4;
   if(atsc)std::copy_n(q+eligibilityBytes/4,products.atscPilot.size(),products.atscPilot.begin());
+  std::array<uint32_t,gpu_resident::words> residentStatus{};
+  std::memcpy(residentStatus.data(),words+(bytes+accountingBytes+eligibilityBytes+atscBytes)/4,statusBytes);
+  products.clutterEnergy=gpu_resident::decodeClutterEnergy(residentStatus);
   const uint32_t raw=(e.available>=2?1u:0u)|(e.available>=4?2u:0u)|(e.available>=8?4u:0u);
   const auto reason=q[0]==7u?ExclusionReason::none:!q[1]?ExclusionReason::pilotQuality:
     q[0]==raw?ExclusionReason::warmup:ExclusionReason::conditioningReset;
@@ -1636,6 +1690,7 @@ private:
     <<" cpu_bulk_calls=0 cpu_solve_calls=0 cpu_subtract_calls=0 cpu_fusion_calls=0 supplied_reference=0 stages="<<config_.stages<<'\n';
     context_.diagnostics.flush();}
    finalEvidence_=s;
+   if(out.clutterEnergy)*out.clutterEnergy=gpu_resident::decodeClutterEnergy(s);
    evidenceHostResultMs_=wall;
    hostTiming_.finish();
    context_.hostTiming=nullptr;

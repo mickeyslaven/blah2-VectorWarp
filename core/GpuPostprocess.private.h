@@ -429,14 +429,14 @@ const char* refineBody=R"glsl(
 vec2 cmul(vec2 a,vec2 b){return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
 bool finiteF(vec2 value){return !any(isnan(value))&&!any(isinf(value));}
 bool finiteZ(vec4 value){return cff_finite(value);}
-float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,vec4 inverse[64]){
+float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,vec4 inverse[64],float invT){
  float modelPower=0.0;for(uint c=0u;c<channels;++c){vec2 w=refineWeights[beam*channels+c];
   if(!finiteF(w))return -2.0;modelPower+=dot(w,w);}
  if(isnan(modelPower)||isinf(modelPower))return -2.0;if(!(modelPower>1e-20))return -1.0;
- vec2 values[8];vec4 filtered[8];float maxVal=0.0;for(uint c=0u;c<channels;++c){values[c]=channelMaps[c*m[34]+cell%m[33]*m[32]+shifted];if(!finiteF(values[c]))return -2.0;maxVal=max(maxVal,max(abs(values[c].x),abs(values[c].y)));}
- if(maxVal>1e6||(maxVal>0.0&&maxVal<1e-6)){int expV=0;frexp(maxVal,expV);float invV=ldexp(1.0,-expV);for(uint c=0u;c<channels;++c)values[c]*=invV;}
+ vec2 values[8];vec4 filtered[8];for(uint c=0u;c<channels;++c){values[c]=channelMaps[c*m[34]+cell%m[33]*m[32]+shifted];if(!finiteF(values[c]))return -2.0;}
  if(!adaptive){vec2 numerator=vec2(0.0);for(uint c=0u;c<channels;++c)numerator+=cmul(refineWeights[beam*channels+c],values[c]);
   float power=dot(numerator,numerator);return isnan(power)||isinf(power)?-2.0:power;}
+ for(uint c=0u;c<channels;++c)values[c]*=invT;
  for(uint a=0u;a<channels;++a){filtered[a]=cff_zero();for(uint b=0u;b<channels;++b)filtered[a]=cff_add(filtered[a],cff_mul(inverse[a*8u+b],cff_from_vec2(values[b])));if(!finiteZ(filtered[a]))return -2.0;}
  vec4 numerator=cff_zero(),denominator=cff_zero();for(uint c=0u;c<channels;++c)numerator=cff_add(numerator,cff_mul(cff_from_vec2(refineWeights[beam*channels+c]),filtered[c]));
  for(uint a=0u;a<channels;++a){vec4 z=cff_zero();
@@ -454,13 +454,13 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)re
  s[m[86]+i]=0u;
  uint shifted=(row+m[32]/2u+1u)%m[32],bestBeam=0u,secondBeam=0u,thirdBeam=0u;float best=-1.0,second=-1.0,third=-1.0;
  vec4 covariance[64],inverse[64];for(uint k=0u;k<64u;++k){covariance[k]=cff_zero();inverse[k]=cff_zero();}
- bool adaptive=m[87]==1u;uint samples=0u;
+ bool adaptive=m[87]==1u;uint samples=0u;float invT=1.0;
  if(adaptive){int training=int(m[89]),guard=int(m[88]);
   float maxTrain=0.0;
   for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){if(abs(dr)<=guard&&abs(dc)<=guard)continue;
    int rr=int(row)+dr,cc=int(column)+dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
    uint sh=(uint(rr)+m[32]/2u+1u)%m[32];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;maxTrain=max(maxTrain,max(abs(value.x),abs(value.y)));}}
-  int expT=0;float invT=1.0;if(maxTrain>1e6){frexp(maxTrain,expT);invT=ldexp(1.0,-expT);}
+  int expT=0;if(maxTrain>1e6){frexp(maxTrain,expT);invT=ldexp(1.0,-expT);}
   for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){if(abs(dr)<=guard&&abs(dc)<=guard)continue;
    int rr=int(row)+dr,cc=int(column)+dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
    uint sh=(uint(rr)+m[32]/2u+1u)%m[32];vec4 v[8];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;v[c]=cff_from_vec2(value*invT);}
@@ -481,10 +481,10 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)re
    for(uint a=0u;a<channels;++a)for(uint b=0u;b<channels;++b)if(!finiteZ(covariance[a*8u+b])||!finiteZ(inverse[a*8u+b]))return;
   }
  }
- for(uint beam=0u;beam<fine;++beam){float power=beamScore(beam,channels,source,shifted,adaptive,inverse);if(power < -1.0)return;if(power>best){best=power;bestBeam=beam;}}
+ for(uint beam=0u;beam<fine;++beam){float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power < -1.0)return;if(power>best){best=power;bestBeam=beam;}}
  if(!(best>0.0)||isnan(best)||isinf(best))return;
- for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse);if(power>second){second=power;secondBeam=beam;}}
- for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85])||excluded(beam,secondBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse);if(power>third){third=power;thirdBeam=beam;}}
+ for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power>second){second=power;secondBeam=beam;}}
+ for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85])||excluded(beam,secondBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power>third){third=power;thirdBeam=beam;}}
  uint ratio2=second>0.0?uint(clamp(floor(31.0*second/best+0.5),0.0,31.0)):0u;
  uint ratio3=third>0.0?uint(clamp(floor(31.0*third/best+0.5),0.0,31.0)):0u;
  uint secondCode=second>0.0?secondBeam+1u:0u,thirdCode=third>0.0?thirdBeam+1u:0u;

@@ -13483,8 +13483,8 @@
       }
     },
     {
-      "owner": "2026-12-03 v0.1.39 unified GPU resident pipeline, 10-year GPU compatibility, legacy config/replay, and 2D/3D map release review",
-      "purpose": "Account for the unified FP32/FP64 resident GPU canonical pipeline (shared wideband source, coherent/power-TBD unification, automatic per-illuminator input roles, USRP bandwidth binding), 10-year cross-GPU Vulkan compatibility (FP32 resident proof without mandatory shaderFloat64, non-ReBAR host-visible buffers, discrete GPU ranking, 32 KiB SLM clamping, Vulkan 1.0/1.1 fallbacks), legacy v0.1.x config/replay compatibility, public-tree agnosticism, setup wizard fixes, and 2D/3D MapLibre perspective projection, frustum clipping, and fusion envelope unification.",
+      "owner": "2026-12-04 v0.1.39 unified GPU resident pipeline, 10-year GPU compatibility, citation metadata, and radar statistics metrics release review",
+      "purpose": "Include unified resident GPU pipeline, FP32/FP64 parity qualification, academic citation metadata, and radar statistics metrics (false rates, accuracy, fragmentation/latency, clutter CCR across CPU/portable/resident GPU, empirical Pd range curve) for v0.1.39.",
       "rejected_reuse": "Extended existing canonical GPU resident coordinator, Vulkan backend, config migration store, recording library, and MapLibre overlay renderer rather than adding parallel processor pipelines, device-specific branches, or duplicate map/UI layers.",
       "cleanup_plan": "Preserve all earlier sealed ceilings and ratchet down reduced ceilings (including configuration-data). Enforce all 95 CTests, processor_replay_test, repository_budget, canonical architecture, DOM/UI acceptance, browser layout, and physical FP32/FP64 GPU qualification receipts prior to release.",
       "changes": {
@@ -13494,7 +13494,7 @@
         ],
         "context_characters:build-integration/contracts": [
           1402913,
-          1755528
+          1766766
         ],
         "context_characters:build-release": [
           653946,
@@ -13502,11 +13502,11 @@
         ],
         "context_characters:build-release/contracts": [
           387923,
-          418032
+          419210
         ],
         "context_characters:canonical-data": [
           161628,
-          175998
+          177668
         ],
         "context_characters:canonical-data/contracts": [
           1064,
@@ -13534,11 +13534,11 @@
         ],
         "context_characters:evidence-api": [
           314722,
-          316373
+          339534
         ],
         "context_characters:evidence-api/contracts": [
           105056,
-          111332
+          171198
         ],
         "context_characters:geolocation-api": [
           251472,
@@ -13582,11 +13582,11 @@
         ],
         "context_characters:installation/contracts": [
           248920,
-          254010
+          255140
         ],
         "context_characters:native-ambiguity": [
           704401,
-          757262
+          758812
         ],
         "context_characters:native-ambiguity/contracts": [
           194486,
@@ -13598,11 +13598,11 @@
         ],
         "context_characters:native-analysis/contracts": [
           112955,
-          132668
+          133097
         ],
         "context_characters:native-clutter": [
           45733,
-          47166
+          49968
         ],
         "context_characters:native-clutter/contracts": [
           9507,
@@ -13638,23 +13638,23 @@
         ],
         "context_characters:native-integration/contracts": [
           42108,
-          192435
+          192864
         ],
         "context_characters:native-pipeline": [
           155075,
-          235469
+          240338
         ],
         "context_characters:native-pipeline/contracts": [
           306136,
-          502853
+          503621
         ],
         "context_characters:native-runtime": [
           200386,
-          219652
+          221802
         ],
         "context_characters:native-runtime/contracts": [
           286937,
-          326612
+          327593
         ],
         "context_characters:native-spectrum/contracts": [
           12916,
@@ -13678,15 +13678,15 @@
         ],
         "context_characters:operational-tools/contracts": [
           522324,
-          676773
+          678628
         ],
         "context_characters:production": [
           7180993,
-          9062541
+          9188232
         ],
         "context_characters:qualified-private-gpu": [
           356690,
-          673773
+          676206
         ],
         "context_characters:qualified-private-gpu/contracts": [
           100804,
@@ -13718,19 +13718,19 @@
         ],
         "context_characters:replay-evidence-tools/contracts": [
           169311,
-          190091
+          190139
         ],
         "context_characters:runtime-api": [
           488327,
-          513350
+          514814
         ],
         "context_characters:runtime-api/contracts": [
           895325,
-          920231
+          942378
         ],
         "context_characters:ui-insights": [
           207000,
-          212350
+          244444
         ],
         "context_characters:ui-insights/contracts": [
           128961,
@@ -13738,11 +13738,11 @@
         ],
         "context_characters:ui-presentation": [
           296757,
-          299146
+          352644
         ],
         "context_characters:ui-presentation/contracts": [
           675289,
-          695462
+          727556
         ],
         "context_characters:ui-settings": [
           280373,
@@ -13785,6 +13785,14 @@
           1
         ],
         "context_contract:canonical-data->src/capture/Sha256.h": [
+          0,
+          1
+        ],
+        "context_contract:evidence-api->api/bistatic-geolocation.js": [
+          0,
+          1
+        ],
+        "context_contract:evidence-api->html/js/radar_statistics_metrics.js": [
           0,
           1
         ],
@@ -14106,7 +14114,7 @@
         ],
         "context_dynamic:native-ambiguity": [
           388,
-          460
+          462
         ],
         "context_dynamic:native-integration": [
           28,
@@ -14139,6 +14147,10 @@
         "context_files:canonical-data/contracts": [
           2,
           3
+        ],
+        "context_files:evidence-api/contracts": [
+          9,
+          11
         ],
         "context_files:native-ambiguity": [
           54,
@@ -14190,7 +14202,7 @@
         ],
         "context_files:production": [
           585,
-          666
+          667
         ],
         "context_files:qualified-private-gpu": [
           11,
@@ -14208,6 +14220,10 @@
           34,
           35
         ],
+        "context_files:ui-presentation": [
+          37,
+          38
+        ],
         "context_imports:build-integration": [
           132,
           141
@@ -14219,6 +14235,10 @@
         "context_imports:canonical-data": [
           3,
           5
+        ],
+        "context_imports:evidence-api": [
+          12,
+          16
         ],
         "context_imports:native-ambiguity": [
           44,
@@ -14278,7 +14298,7 @@
         ],
         "context_lines:build-integration/contracts": [
           28556,
-          34306
+          34525
         ],
         "context_lines:build-release": [
           12603,
@@ -14286,11 +14306,11 @@
         ],
         "context_lines:build-release/contracts": [
           7746,
-          8468
+          8488
         ],
         "context_lines:canonical-data": [
           4311,
-          4635
+          4669
         ],
         "context_lines:canonical-data/contracts": [
           39,
@@ -14318,11 +14338,11 @@
         ],
         "context_lines:evidence-api": [
           5558,
-          5588
+          5997
         ],
         "context_lines:evidence-api/contracts": [
           1807,
-          1920
+          3007
         ],
         "context_lines:geolocation-api": [
           4226,
@@ -14362,11 +14382,11 @@
         ],
         "context_lines:installation/contracts": [
           4203,
-          4279
+          4299
         ],
         "context_lines:native-ambiguity": [
           12921,
-          14060
+          14092
         ],
         "context_lines:native-ambiguity/contracts": [
           4145,
@@ -14378,11 +14398,11 @@
         ],
         "context_lines:native-analysis/contracts": [
           2533,
-          2871
+          2884
         ],
         "context_lines:native-clutter": [
           1039,
-          1065
+          1128
         ],
         "context_lines:native-clutter/contracts": [
           268,
@@ -14418,23 +14438,23 @@
         ],
         "context_lines:native-integration/contracts": [
           962,
-          3802
+          3815
         ],
         "context_lines:native-pipeline": [
           3103,
-          4323
+          4426
         ],
         "context_lines:native-pipeline/contracts": [
           5858,
-          8947
+          8969
         ],
         "context_lines:native-runtime": [
           3602,
-          3913
+          3951
         ],
         "context_lines:native-runtime/contracts": [
           6026,
-          6849
+          6872
         ],
         "context_lines:native-spectrum/contracts": [
           350,
@@ -14458,15 +14478,15 @@
         ],
         "context_lines:operational-tools/contracts": [
           9086,
-          11815
+          11861
         ],
         "context_lines:production": [
           132567,
-          164363
+          166396
         ],
         "context_lines:qualified-private-gpu": [
           6093,
-          11615
+          11670
         ],
         "context_lines:qualified-private-gpu/contracts": [
           1983,
@@ -14502,15 +14522,15 @@
         ],
         "context_lines:runtime-api": [
           8734,
-          9131
+          9154
         ],
         "context_lines:runtime-api/contracts": [
           15445,
-          15854
+          16246
         ],
         "context_lines:ui-insights": [
           2847,
-          2931
+          3242
         ],
         "context_lines:ui-insights/contracts": [
           2375,
@@ -14518,11 +14538,11 @@
         ],
         "context_lines:ui-presentation": [
           3292,
-          3326
+          4291
         ],
         "context_lines:ui-presentation/contracts": [
           10946,
-          11247
+          11558
         ],
         "context_lines:ui-settings": [
           4757,
@@ -14542,7 +14562,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           345347,
-          430263
+          432848
         ],
         "context_tokens:build-release": [
           163160,
@@ -14550,11 +14570,11 @@
         ],
         "context_tokens:build-release/contracts": [
           92078,
-          98882
+          99099
         ],
         "context_tokens:canonical-data": [
           39652,
-          43365
+          43662
         ],
         "context_tokens:canonical-data/contracts": [
           217,
@@ -14582,11 +14602,11 @@
         ],
         "context_tokens:evidence-api": [
           72854,
-          73308
+          78140
         ],
         "context_tokens:evidence-api/contracts": [
           25995,
-          27331
+          42379
         ],
         "context_tokens:geolocation-api": [
           62607,
@@ -14630,11 +14650,11 @@
         ],
         "context_tokens:installation/contracts": [
           58812,
-          59740
+          59942
         ],
         "context_tokens:native-ambiguity": [
           192803,
-          207421
+          207819
         ],
         "context_tokens:native-ambiguity/contracts": [
           46619,
@@ -14646,11 +14666,11 @@
         ],
         "context_tokens:native-analysis/contracts": [
           28930,
-          33213
+          33279
         ],
         "context_tokens:native-clutter": [
           10676,
-          11030
+          11732
         ],
         "context_tokens:native-clutter/contracts": [
           2201,
@@ -14686,23 +14706,23 @@
         ],
         "context_tokens:native-integration/contracts": [
           11217,
-          47679
+          47745
         ],
         "context_tokens:native-pipeline": [
           31616,
-          47970
+          48980
         ],
         "context_tokens:native-pipeline/contracts": [
           82238,
-          126223
+          126357
         ],
         "context_tokens:native-runtime": [
           40443,
-          43991
+          44457
         ],
         "context_tokens:native-runtime/contracts": [
           72720,
-          82601
+          82757
         ],
         "context_tokens:native-spectrum/contracts": [
           3002,
@@ -14726,15 +14746,15 @@
         ],
         "context_tokens:operational-tools/contracts": [
           131285,
-          164744
+          165060
         ],
         "context_tokens:production": [
           1798355,
-          2269737
+          2303038
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
-          195445
+          196117
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           25628,
@@ -14766,19 +14786,19 @@
         ],
         "context_tokens:replay-evidence-tools/contracts": [
           42198,
-          46812
+          46827
         ],
         "context_tokens:runtime-api": [
           120802,
-          126770
+          127060
         ],
         "context_tokens:runtime-api/contracts": [
           213333,
-          218918
+          223491
         ],
         "context_tokens:ui-insights": [
           57734,
-          59252
+          70121
         ],
         "context_tokens:ui-insights/contracts": [
           33564,
@@ -14786,11 +14806,11 @@
         ],
         "context_tokens:ui-presentation": [
           91017,
-          91632
+          105397
         ],
         "context_tokens:ui-presentation/contracts": [
           177774,
-          182761
+          193630
         ],
         "context_tokens:ui-settings": [
           71509,
@@ -14808,6 +14828,10 @@
           11,
           34
         ],
+        "files:html": [
+          50,
+          51
+        ],
         "files:script": [
           112,
           113
@@ -14822,7 +14846,7 @@
         ],
         "lines:api": [
           26875,
-          27643
+          28075
         ],
         "lines:cmake": [
           1267,
@@ -14834,11 +14858,11 @@
         ],
         "lines:core": [
           6093,
-          11615
+          11670
         ],
         "lines:html": [
           14238,
-          14573
+          15849
         ],
         "lines:packaging": [
           1653,
@@ -14854,7 +14878,7 @@
         ],
         "lines:src": [
           45834,
-          68676
+          68946
         ],
         "lines:tools": [
           3146,
@@ -14862,11 +14886,11 @@
         ],
         "oversized_bytes:api/evidence-statistics.js": [
           146638,
-          147923
+          168422
         ],
         "oversized_bytes:api/server.js": [
           138087,
-          138505
+          139635
         ],
         "oversized_bytes:html/js/config_ui.js": [
           201440,
@@ -14874,15 +14898,15 @@
         ],
         "oversized_bytes:html/js/insights.js": [
           177557,
-          182135
+          214382
         ],
         "oversized_bytes:html/lib/blah2.css": [
           151437,
-          152149
+          156246
         ],
         "oversized_bytes:src/blah2.cpp": [
           200386,
-          219652
+          221802
         ],
         "oversized_bytes:src/process/detection/DetectorIntegration.h": [
           0,
@@ -14894,7 +14918,7 @@
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           0,
-          153129
+          157666
         ],
         "oversized_bytes:tools/DirectPathCoherentReplayInspect.cpp": [
           0,
@@ -14906,15 +14930,15 @@
         ],
         "oversized_lines:api/evidence-statistics.js": [
           2540,
-          2563
+          2924
         ],
         "oversized_lines:api/server.js": [
           2441,
-          2449
+          2469
         ],
         "oversized_lines:core/GpuResidentFrame.private.h": [
           0,
-          1648
+          1703
         ],
         "oversized_lines:html/js/common.js": [
           2375,
@@ -14926,11 +14950,11 @@
         ],
         "oversized_lines:html/js/insights.js": [
           2321,
-          2388
+          2699
         ],
         "oversized_lines:src/blah2.cpp": [
           3602,
-          3913
+          3951
         ],
         "oversized_lines:src/process/detection/DetectorIntegration.h": [
           0,
@@ -14942,7 +14966,7 @@
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           1988,
-          2754
+          2846
         ],
         "oversized_lines:tools/DirectPathCoherentReplayInspect.cpp": [
           0,
