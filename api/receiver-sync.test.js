@@ -475,6 +475,14 @@ async function rejected(promise, code, pattern) {
     'KRAKEN_PROTOCOL_MISMATCH', /missing tuning/);
   } finally { await invalidStatus.close(); }
 
+  const sweepMode = await simulatedSuite({frequency: 204640000, sampleRate: 2400000,
+    channels: 5, maximum: 5, reconfiguring: false, mode: 'sweep'});
+  try {
+    await rejected(createKrakenControlClient({statusTimeoutMs: 100,
+      readbackTimeoutMs: 100}).synchronize(config(sweepMode.port)),
+    'KRAKEN_MODE_MISMATCH', /sweep mode/i);
+  } finally { await sweepMode.close(); }
+
   const closed = await oneShotSuite(socket => socket.end());
   try {
     await rejected(createKrakenControlClient({statusTimeoutMs: 100,

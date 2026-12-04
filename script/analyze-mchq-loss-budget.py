@@ -74,7 +74,7 @@ def timing_contiguous(previous, current):
 
 
 def synchronized(header):
-    return (header["phase"] & 0xff == 4 and not (header["phase"] & 0xe00) and
+    return (header["phase"] & 0xff == 4 and not (header["phase"] & ~0x1ff) and
             header["noise"] == 0 and header["retune"] == 0)
 
 

@@ -13483,8 +13483,8 @@
       }
     },
     {
-      "owner": "2026-12-04 v0.1.39 unified GPU resident pipeline, 10-year GPU compatibility, citation metadata, and radar statistics metrics release review",
-      "purpose": "Include unified resident GPU pipeline, FP32/FP64 parity qualification, academic citation metadata, and radar statistics metrics (false rates, accuracy, fragmentation/latency, clutter CCR across CPU/portable/resident GPU, empirical Pd range curve) for v0.1.39.",
+      "owner": "2026-12-04 v0.1.39 unified GPU resident pipeline, wide GPU support, citation metadata, Kraken Suite V2 compatibility, and radar statistics metrics release review",
+      "purpose": "Include unified resident GPU pipeline, wide GPU support with FP32/FP64 parity qualification, academic citation metadata, upstream KrakenSDR Suite V2 protocol compatibility, and radar statistics metrics for v0.1.39.",
       "rejected_reuse": "Extended existing canonical GPU resident coordinator, Vulkan backend, config migration store, recording library, and MapLibre overlay renderer rather than adding parallel processor pipelines, device-specific branches, or duplicate map/UI layers.",
       "cleanup_plan": "Preserve all earlier sealed ceilings and ratchet down reduced ceilings (including configuration-data). Enforce all 95 CTests, processor_replay_test, repository_budget, canonical architecture, DOM/UI acceptance, browser layout, and physical FP32/FP64 GPU qualification receipts prior to release.",
       "changes": {
@@ -13494,7 +13494,7 @@
         ],
         "context_characters:build-integration/contracts": [
           1402913,
-          1766766
+          1766848
         ],
         "context_characters:build-release": [
           653946,
@@ -13502,7 +13502,7 @@
         ],
         "context_characters:build-release/contracts": [
           387923,
-          419210
+          419317
         ],
         "context_characters:canonical-data": [
           161628,
@@ -13518,7 +13518,7 @@
         ],
         "context_characters:capture-recording/contracts": [
           30812,
-          31884
+          31991
         ],
         "context_characters:configuration-data": [
           20090,
@@ -13554,7 +13554,7 @@
         ],
         "context_characters:ingress-kraken": [
           69282,
-          70078
+          70160
         ],
         "context_characters:ingress-kraken/contracts": [
           51750,
@@ -13674,7 +13674,7 @@
         ],
         "context_characters:operational-tools": [
           673886,
-          807471
+          807472
         ],
         "context_characters:operational-tools/contracts": [
           522324,
@@ -13682,7 +13682,7 @@
         ],
         "context_characters:production": [
           7180993,
-          9188232
+          9188326
         ],
         "context_characters:qualified-private-gpu": [
           356690,
@@ -13694,7 +13694,7 @@
         ],
         "context_characters:receiver-control-api": [
           210477,
-          213668
+          213679
         ],
         "context_characters:receiver-control-api/contracts": [
           45375,
@@ -13726,7 +13726,7 @@
         ],
         "context_characters:runtime-api/contracts": [
           895325,
-          942378
+          942389
         ],
         "context_characters:ui-insights": [
           207000,
@@ -14298,7 +14298,7 @@
         ],
         "context_lines:build-integration/contracts": [
           28556,
-          34525
+          34527
         ],
         "context_lines:build-release": [
           12603,
@@ -14306,7 +14306,7 @@
         ],
         "context_lines:build-release/contracts": [
           7746,
-          8488
+          8490
         ],
         "context_lines:canonical-data": [
           4311,
@@ -14322,7 +14322,7 @@
         ],
         "context_lines:capture-recording/contracts": [
           870,
-          898
+          900
         ],
         "context_lines:configuration-data": [
           336,
@@ -14358,7 +14358,7 @@
         ],
         "context_lines:ingress-kraken": [
           1726,
-          1759
+          1761
         ],
         "context_lines:ingress-kraken/contracts": [
           1184,
@@ -14482,7 +14482,7 @@
         ],
         "context_lines:production": [
           132567,
-          166396
+          166398
         ],
         "context_lines:qualified-private-gpu": [
           6093,
@@ -14562,7 +14562,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           345347,
-          432848
+          432861
         ],
         "context_tokens:build-release": [
           163160,
@@ -14570,7 +14570,7 @@
         ],
         "context_tokens:build-release/contracts": [
           92078,
-          99099
+          99113
         ],
         "context_tokens:canonical-data": [
           39652,
@@ -14586,7 +14586,7 @@
         ],
         "context_tokens:capture-recording/contracts": [
           6981,
-          7220
+          7234
         ],
         "context_tokens:configuration-data": [
           5972,
@@ -14622,7 +14622,7 @@
         ],
         "context_tokens:ingress-kraken": [
           15684,
-          15880
+          15893
         ],
         "context_tokens:ingress-kraken/contracts": [
           12391,
@@ -14742,7 +14742,7 @@
         ],
         "context_tokens:operational-tools": [
           163258,
-          197569
+          197570
         ],
         "context_tokens:operational-tools/contracts": [
           131285,
@@ -14750,7 +14750,7 @@
         ],
         "context_tokens:production": [
           1798355,
-          2303038
+          2303056
         ],
         "context_tokens:qualified-private-gpu": [
           103946,
@@ -14762,7 +14762,7 @@
         ],
         "context_tokens:receiver-control-api": [
           50747,
-          51606
+          51610
         ],
         "context_tokens:receiver-control-api/contracts": [
           10737,
@@ -14794,7 +14794,7 @@
         ],
         "context_tokens:runtime-api/contracts": [
           213333,
-          223491
+          223495
         ],
         "context_tokens:ui-insights": [
           57734,
@@ -14878,7 +14878,7 @@
         ],
         "lines:src": [
           45834,
-          68946
+          68948
         ],
         "lines:tools": [
           3146,

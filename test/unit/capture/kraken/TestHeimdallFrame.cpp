@@ -144,7 +144,8 @@ TEST_CASE("Heimdall V2 rejects calibration and retune frames")
   // wideband (0x400) or independent tuner (0x800).  Neither may reach the
   // passive-radar pipeline merely because their low-byte state is CALIBRATED.
   for (const uint32_t flag : {HeimdallFrame::WIDEBAND_MODE,
-      HeimdallFrame::INDEPENDENT_MODE})
+      HeimdallFrame::INDEPENDENT_MODE, HeimdallFrame::GENERIC_RTLSDR_MODE,
+      HeimdallFrame::SWEEP_MODE, uint32_t{0x4000}})
   {
     write_be_u32(bytes, 12, flag | HeimdallFrame::CALIBRATED);
     REQUIRE_FALSE(HeimdallFrame::is_synchronized_data(

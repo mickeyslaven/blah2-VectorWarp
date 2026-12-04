@@ -23,6 +23,8 @@ public:
   static constexpr uint32_t STALE_CALIBRATION = 0x200;
   static constexpr uint32_t WIDEBAND_MODE = 0x400;
   static constexpr uint32_t INDEPENDENT_MODE = 0x800;
+  static constexpr uint32_t GENERIC_RTLSDR_MODE = 0x1000;
+  static constexpr uint32_t SWEEP_MODE = 0x2000;
 
   struct Header
   {
