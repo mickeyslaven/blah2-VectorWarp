@@ -433,7 +433,8 @@ float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,vec
  float modelPower=0.0;for(uint c=0u;c<channels;++c){vec2 w=refineWeights[beam*channels+c];
   if(!finiteF(w))return -2.0;modelPower+=dot(w,w);}
  if(isnan(modelPower)||isinf(modelPower))return -2.0;if(!(modelPower>1e-20))return -1.0;
- vec2 values[8];vec4 filtered[8];for(uint c=0u;c<channels;++c){values[c]=channelMaps[c*m[34]+cell%m[33]*m[32]+shifted];if(!finiteF(values[c]))return -2.0;}
+ vec2 values[8];vec4 filtered[8];float maxVal=0.0;for(uint c=0u;c<channels;++c){values[c]=channelMaps[c*m[34]+cell%m[33]*m[32]+shifted];if(!finiteF(values[c]))return -2.0;maxVal=max(maxVal,max(abs(values[c].x),abs(values[c].y)));}
+ if(maxVal>1e6||(maxVal>0.0&&maxVal<1e-6)){int expV=0;frexp(maxVal,expV);float invV=ldexp(1.0,-expV);for(uint c=0u;c<channels;++c)values[c]*=invV;}
  if(!adaptive){vec2 numerator=vec2(0.0);for(uint c=0u;c<channels;++c)numerator+=cmul(refineWeights[beam*channels+c],values[c]);
   float power=dot(numerator,numerator);return isnan(power)||isinf(power)?-2.0:power;}
  for(uint a=0u;a<channels;++a){filtered[a]=cff_zero();for(uint b=0u;b<channels;++b)filtered[a]=cff_add(filtered[a],cff_mul(inverse[a*8u+b],cff_from_vec2(values[b])));if(!finiteZ(filtered[a]))return -2.0;}
@@ -455,13 +456,19 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)re
  vec4 covariance[64],inverse[64];for(uint k=0u;k<64u;++k){covariance[k]=cff_zero();inverse[k]=cff_zero();}
  bool adaptive=m[87]==1u;uint samples=0u;
  if(adaptive){int training=int(m[89]),guard=int(m[88]);
+  float maxTrain=0.0;
   for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){if(abs(dr)<=guard&&abs(dc)<=guard)continue;
    int rr=int(row)+dr,cc=int(column)+dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
-   uint sh=(uint(rr)+m[32]/2u+1u)%m[32];vec4 v[8];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;v[c]=cff_from_vec2(value);}
+   uint sh=(uint(rr)+m[32]/2u+1u)%m[32];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;maxTrain=max(maxTrain,max(abs(value.x),abs(value.y)));}}
+  int expT=0;float invT=1.0;if(maxTrain>1e6){frexp(maxTrain,expT);invT=ldexp(1.0,-expT);}
+  for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){if(abs(dr)<=guard&&abs(dc)<=guard)continue;
+   int rr=int(row)+dr,cc=int(column)+dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
+   uint sh=(uint(rr)+m[32]/2u+1u)%m[32];vec4 v[8];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;v[c]=cff_from_vec2(value*invT);}
    for(uint a=0u;a<channels;++a)for(uint b=0u;b<channels;++b)covariance[a*8u+b]=cff_add(covariance[a*8u+b],cff_mul(v[a],cff_conj(v[b])));samples++;}
   vec2 trace=vec2(0.0);for(uint c=0u;c<channels;++c)trace=ff_add(trace,covariance[c*8u+c].xy);
   vec2 denomSC=ff_max(ff_from_u32(samples*channels),vec2(1.0,0.0));
-  vec2 load=ff_max(ff_mul_f32(ff_div(trace,denomSC),uintBitsToFloat(m[90])),vec2(1e-12,0.0));
+  vec2 minLoad=expT>0?vec2(expT>40?0.0:ldexp(1e-12,-2*expT),0.0):vec2(1e-12,0.0);
+  vec2 load=ff_max(ff_mul_f32(ff_div(trace,denomSC),uintBitsToFloat(m[90])),minLoad);
   if(!finiteD(trace)||!finiteD(load))return;
   vec2 denomS=ff_max(ff_from_u32(samples),vec2(1.0,0.0));
   for(uint a=0u;a<channels;++a){for(uint b=0u;b<channels;++b)covariance[a*8u+b]=cff_div_real(covariance[a*8u+b],denomS);covariance[a*8u+a].xy=ff_add(covariance[a*8u+a].xy,load);inverse[a*8u+a]=vec4(1.0,0.0,0.0,0.0);}
