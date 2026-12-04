@@ -5,6 +5,7 @@
 #include <armadillo>
 #include <fftw3.h>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -183,7 +184,7 @@ static void test_correlation_worker() {
 }
 
 static void test_filter_worker() {
-  constexpr uint32_t samples = 47, taps = 8, length = 16, lanes = 4;
+  constexpr uint32_t samples = 227, taps = 8, length = 16, lanes = 4;
   constexpr uint32_t hop = length - taps + 1;
   constexpr uint64_t batch = uint64_t(lanes) * hop;
   std::vector<Complex> x(samples), weights(length), expectedY(samples), actualY(samples);
@@ -238,6 +239,36 @@ static void test_filter_worker() {
     vectorwarp_clutter::subtract_filter_block(tail, workerOutput, actualY.data());
     require_exact(expectedY.data(), actualY.data(), samples,
       "Concurrent FIR changed ordered partial-tail output");
+    // Reset output, then compare old per-batch subtraction with two coarse,
+    // disjoint jobs, including the final partially occupied FFT batch.
+    for (uint32_t i = 0; i < samples; ++i)
+      expectedY[i] = actualY[i] = Complex(double(i % 5), i * .125);
+    for (uint64_t base = 0; base < samples; base += batch) {
+      auto block = first; block.base = base;
+      vectorwarp_clutter::filter_block(block, serialInput.get(), serialOutput.get());
+      vectorwarp_clutter::subtract_filter_block(block, serialOutput.get(), expectedY.data());
+    }
+    auto callerRange = first;
+    callerRange.batches = 3; callerRange.surveillance = actualY.data();
+    auto workerRange = first;
+    workerRange.base = 3 * batch; workerRange.batches = 4;
+    workerRange.surveillance = actualY.data();
+    worker.start(workerRange);
+    vectorwarp_clutter::filter_batches(callerRange, plannedInput.get(), plannedOutput.get());
+    (void)worker.finish();
+    require(std::memcmp(expectedY.data(), actualY.data(), samples * sizeof(Complex)) == 0,
+      "Coarse FIR jobs changed exact output bytes");
+    for (unsigned invalid = 0; invalid < 3; ++invalid) {
+      auto rejectedRange = workerRange;
+      if (!invalid) rejectedRange.batches = 0;
+      else if (invalid == 1) ++rejectedRange.batches;
+      else rejectedRange.surveillance = nullptr;
+      bool rejected = false;
+      try { worker.start(rejectedRange); }
+      catch (const std::invalid_argument&) { rejected = true; }
+      require(rejected, "Invalid FIR range reached a worker");
+    }
+    worker.start(tail); (void)worker.finish();
   } catch (...) {
     fftw_destroy_plan(forward);
     fftw_destroy_plan(inverse);
@@ -453,13 +484,27 @@ int main() {
     run(16384, 3, 34); // Exact blocked-correlation threshold.
     run(20000, -3, 28); // Bounded circular correlation and FIR partial blocks.
     run(20000, -10, 400, 8192); // Realistic ADC units and the Pi's tap count.
-    // Requested slots cap at the caller FFT budget; each run reuses workers
+    // Legacy slots cap at the caller FFT budget; each run reuses workers
     // over three partial-tail CPIs and checks the direct convolution oracle.
     blah2::set_fftw_planner_threads(4);
     { ScopedClutterWorkers one("1"); run(20000, -10, 400, 8192); }
     blah2::set_fftw_planner_threads(1);
     { ScopedClutterWorkers three("3"); run(20000, -10, 400, 8192); }
     require(blah2::fftw_planner_threads() == 1, "Serial clutter changed configured FFT budget");
+    {
+      ScopedClutterWorkers legacy("3");
+      WienerHopf filter(-10, 400, 20000);
+      require(filter.worker_slots() == 1, "Legacy clutter stopped respecting the FFT budget");
+      for (uint32_t slots : {3U, 3U, 2U}) {
+        WienerHopf allocated(-10, 400, 20000, WienerHopf::Workspace::Pi, 0, slots);
+        require(allocated.worker_slots() == slots,
+          "Explicit lane clutter allocation was capped by the global FFT setting");
+      }
+      WienerHopf small(0, 8, 64, WienerHopf::Workspace::Pi, 0, 3);
+      require(small.worker_slots() == 1, "Small non-blocked CPI allocated idle workers");
+      require(blah2::fftw_planner_threads() == 1,
+        "Explicit clutter allocation changed the global FFT team");
+    }
     blah2::set_fftw_planner_threads(2);
     { ScopedClutterWorkers two("2"); run(20000, -10, 400, 8192); }
     { ScopedClutterWorkers four("4"); run(20000, -10, 400, 8192); }
@@ -495,6 +540,40 @@ int main() {
     require(shortRejected && y.view_data() == original, "Short clutter input accepted or output changed");
     require(!filter.process(&x, &y) && y.view_data() == original,
       "Singular clutter input was accepted or changed");
+    {
+      // Verify CCR (dB) and direct-path isolation (dB) on known signal + noise.
+      const uint32_t count = 1024;
+      IqData ref(count), surv(count), survPrepared(count);
+      std::mt19937 rng(42);
+      std::normal_distribution<double> normal(0.0, 1.0);
+      const double directGain = 0.251188643150958; // -12 dB antenna null vs ref
+      const double noiseGain = 0.00251188643150958; // -40 dB below direct path
+      for (uint32_t i = 0; i < count; ++i) {
+        const std::complex<double> r(normal(rng), normal(rng));
+        const std::complex<double> n(normal(rng), normal(rng));
+        const std::complex<double> s = directGain * r + noiseGain * n;
+        ref.push_back(r);
+        surv.push_back(s);
+        survPrepared.push_back(s);
+      }
+      WienerHopf ccrFilter(0, 8, count);
+      require(ccrFilter.process(&ref, &surv), "CCR test clutter filter failed");
+      const auto m = ccrFilter.last_metrics();
+      require(m.available && std::isfinite(m.ccrDb) && std::isfinite(m.directPathIsolationDb),
+        "CCR metrics unavailable or non-finite");
+      require(m.ccrDb > 35.0 && m.ccrDb < 45.0,
+        "Measured CCR outside expected ~40 dB range");
+      require(m.directPathIsolationDb > 10.5 && m.directPathIsolationDb < 13.5,
+        "Measured direct-path isolation outside expected ~12 dB range");
+      WienerHopf::PreparedReference prep(0, 8, count);
+      WienerHopf prepFilter(0, 8, count, WienerHopf::Workspace::SharedReference);
+      require(prep.prepare(ref) && prepFilter.process(prep, &survPrepared),
+        "Prepared-reference CCR test failed");
+      const auto pm = prepFilter.last_metrics();
+      require(pm.available && std::abs(pm.ccrDb - m.ccrDb) < 0.05 &&
+        std::abs(pm.directPathIsolationDb - m.directPathIsolationDb) < 0.05,
+        "Prepared-reference CCR metrics differed from standard path");
+    }
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

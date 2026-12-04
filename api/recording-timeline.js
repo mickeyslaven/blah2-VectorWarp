@@ -1,6 +1,9 @@
 'use strict';
 const fs = require('fs');
 const zlib = require('zlib');
+const frameIdentity = frame => JSON.stringify([frame.timestamp_ms, frame.illuminator ?? '',
+  frame.capture_epoch ?? null, frame.first_input_sample ?? null, frame.end_input_sample ?? null,
+  frame.kind ?? 'products']);
 
 const mapSummary = map => map && typeof map === 'object' ? {
   timestamp: map.timestamp ?? null, nRows: map.nRows ?? null, nCols: map.nCols ?? null,
@@ -27,6 +30,8 @@ class RecordingTimeline {
     this.pending = new Set(); this.reservations = [];
     this.cache = {file: '', mtimeMs: 0, value: null};
     this.manual = null;
+    this.coherentFrames = []; this.coherentBytes = 0; this.coherentEvicted = 0;
+    this.manualIdentityEvictions = 0;
   }
   track(timestamp, promise) {
     const item = {timestamp, promise: null};
@@ -52,8 +57,7 @@ class RecordingTimeline {
     this.reservations = this.reservations.filter(item => !overlapping.includes(item));
     const unique = new Map();
     for (const frame of frames) {
-      const identity = typeof frame.illuminator === 'string' ? frame.illuminator : '';
-      unique.set(`${frame.timestamp_ms}:${identity}`, frame);
+      unique.set(frameIdentity(frame), frame);
     }
     this.reservations.push({startMs: Math.min(startMs,
       ...overlapping.map(item => item.startMs)), endMs: Math.max(endMs,
@@ -72,14 +76,20 @@ class RecordingTimeline {
       this.writeManualFrame(this.manual, frame);
   }
   writeManualFrame(manual, frame) {
-    if (frame.timestamp_ms < manual.lastTimestamp) return;
-    if (frame.timestamp_ms > manual.lastTimestamp) {
-      manual.lastTimestamp = frame.timestamp_ms;
-      manual.identitiesAtTimestamp.clear();
+    // Acquisition completion may arrive out of event-time order. Retain it;
+    // source samples and event time, not write order, identify the CPI.
+    const key = frameIdentity(frame);
+    if (manual.identities.has(key)) return;
+    manual.identities.set(key, frame.timestamp_ms);
+    while (manual.identities.size > 32768) {
+      manual.identities.delete(manual.identities.keys().next().value);
+      ++this.manualIdentityEvictions;
     }
-    const identity = typeof frame.illuminator === 'string' ? frame.illuminator : '';
-    if (manual.identitiesAtTimestamp.has(identity)) return;
-    manual.identitiesAtTimestamp.add(identity);
+    if (frame.timestamp_ms > manual.latestTimestamp) {
+      manual.latestTimestamp = frame.timestamp_ms;
+      for (const [identity, timestamp] of manual.identities)
+        if (timestamp < frame.timestamp_ms - this.maxAgeMs) manual.identities.delete(identity);
+    }
     manual.gzip.write(`${JSON.stringify({type: 'frame', value: frame})}\n`);
   }
   addIlluminator(frame, now = Date.now()) {
@@ -97,6 +107,29 @@ class RecordingTimeline {
       first_input_sample: frame.first_input_sample ?? null,
       end_input_sample: frame.end_input_sample ?? null}, now);
   }
+  addCoherentFate(receipt, now = Date.now()) {
+    this.add({kind: 'coherent-fate', timestamp_ms: receipt.timestamp_ms,
+      illuminator: receipt.channel, capture_epoch: receipt.lineage.capture_epoch_exact,
+      first_input_sample: receipt.lineage.first_input_sample_exact,
+      end_input_sample: receipt.lineage.end_input_sample_exact,
+      products: {coherent_fate: receipt}}, now);
+    const frame = this.frames.at(-1), bytes = Buffer.byteLength(JSON.stringify(frame));
+    this.coherentFrames.push({frame, bytes}); this.coherentBytes += bytes;
+    while (this.coherentFrames.length > 128 || this.coherentBytes > 8 * 1024 * 1024 ||
+        this.coherentFrames[0]?.frame.timestamp_ms < now - this.maxAgeMs) {
+      const expired = this.coherentFrames.shift(); this.coherentBytes -= expired.bytes;
+      const index = this.frames.indexOf(expired.frame);
+      if (index >= 0) this.frames.splice(index, 1);
+      ++this.coherentEvicted;
+    }
+  }
+  coherentRetention() {
+    return {maximum_frames: 128, maximum_json_bytes: 8 * 1024 * 1024,
+      retained_frames: this.coherentFrames.length, retained_json_bytes: this.coherentBytes,
+      evicted_preroll_frames: this.coherentEvicted, maximum_manual_identities: 32768,
+      manual_identity_evictions: this.manualIdentityEvictions,
+      identity_eviction: 'oldest_insertion_allows_duplicate_old_rows_never_suppresses_new_rows'};
+  }
   start(file, startMs, metadata = {}) {
     if (!file || !Number.isFinite(startMs)) return;
     if (this.manual?.file === file) return;
@@ -109,7 +142,7 @@ class RecordingTimeline {
     gzip.write(`${JSON.stringify({type: 'header', value: {
       schema: 'vectorwarp-recording-timeline-v2', start_ms: startMs, ...metadata}})}\n`);
     const manual = {file, output, temporary, destination, gzip, startMs,
-      lastTimestamp: -1, identitiesAtTimestamp: new Set(), metadata, error: null};
+      identities: new Map(), latestTimestamp: -1, metadata, error: null};
     const failed = error => { manual.error ||= error; };
     destination.on('error', failed);
     gzip.on('error', error => { failed(error); destination.destroy(error); });
@@ -121,7 +154,8 @@ class RecordingTimeline {
     const manual = this.manual;
     if (!manual || (file && manual.file !== file)) return null;
     this.manual = null;
-    manual.gzip.write(`${JSON.stringify({type: 'footer', value: {end_ms: endMs}})}\n`);
+    manual.gzip.write(`${JSON.stringify({type: 'footer', value: {end_ms: endMs,
+      coherent_retention: this.coherentRetention()}})}\n`);
     const completed = manual.destination.closed ? Promise.resolve() :
       new Promise(resolve => manual.destination.once('close', resolve));
     manual.gzip.end();
@@ -204,6 +238,7 @@ class RecordingTimeline {
     let selected = null;
     for (const frame of timeline.frames)
       if (frame.timestamp_ms <= timestamp &&
+          ((kind === 'coherent_fate') === (frame.kind === 'coherent-fate')) &&
           (illuminator === undefined || frame.illuminator === illuminator) &&
           (!selected || frame.timestamp_ms > selected.timestamp_ms)) selected = frame;
     if (!selected) return null;

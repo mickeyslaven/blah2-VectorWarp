@@ -59,6 +59,34 @@ inline std::array<double,8> whiteningScales(const std::complex<double>* covarian
  return scale;
 }
 
+inline bool directPathMultipathCorrupted(
+ const std::complex<double>* directWeights,uint32_t channels){
+ if(!directWeights||channels<2||channels>8)return false;
+ double minNorm2=std::norm(directWeights[0]),maxNorm2=minNorm2;
+ if(!std::isfinite(minNorm2))return false;
+ for(uint32_t channel=1;channel<channels;++channel){
+  const double norm2=std::norm(directWeights[channel]);
+  if(!std::isfinite(norm2))return false;
+  minNorm2=std::min(minNorm2,norm2);
+  maxNorm2=std::max(maxNorm2,norm2);
+ }
+ return maxNorm2>4.0*minNorm2;
+}
+
+inline std::complex<double> dominantReferencePhase(
+ const std::complex<double>* directWeights,uint32_t channels){
+ if(!directWeights||!channels||channels>8)return {1.0,0.0};
+ uint32_t peak=0;double maxNorm2=std::norm(directWeights[0]);
+ for(uint32_t channel=1;channel<channels;++channel){
+  const double norm2=std::norm(directWeights[channel]);
+  if(std::isfinite(norm2)&&(!std::isfinite(maxNorm2)||norm2>maxNorm2)){
+   maxNorm2=norm2;peak=channel;
+  }
+ }
+ if(!std::isfinite(maxNorm2)||!(maxNorm2>0))return {1.0,0.0};
+ return directWeights[peak]/std::sqrt(maxNorm2);
+}
+
 inline std::array<std::complex<double>,8> calibratedWeights(
  std::array<std::complex<double>,8> steering,uint32_t channels,
  const std::complex<double>* directWeights,const double* channelScale,

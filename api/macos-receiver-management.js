@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const {execFile} = require('child_process');
 
 const BREW_PATHS = ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'];
@@ -20,10 +21,14 @@ function createMacReceiverManagement({exists = fs.existsSync, run = execFile, ho
   const launcher = () => {
     const candidate = environment.VECTORWARP_MACOS_LAUNCHER;
     if (typeof candidate !== 'string' || !candidate.startsWith('/') || !exists(candidate)) return null;
-    const companion = environment.VECTORWARP_MACOS_HEIMDALL_EXECUTABLE;
+    const companion = environment.VECTORWARP_MACOS_HEIMDALL_EXECUTABLE ||
+      path.join(environment.VECTORWARP_MACOS_STATE || path.join(home, 'Library', 'Application Support', 'VectorWarp'),
+        'heimdall', 'bin', 'heimdall');
     if (standalone && (typeof companion !== 'string' || !companion.startsWith('/') || !exists(companion))) return null;
     return candidate;
   };
+  const formulaInstalled = formula => ['/opt/homebrew/opt', '/usr/local/opt']
+    .some(prefix => exists(path.join(prefix, formula)));
   function discover() {
     const executable = brew();
     const localLauncher = launcher();
@@ -31,8 +36,9 @@ function createMacReceiverManagement({exists = fs.existsSync, run = execFile, ho
       if (action.launcher) return localLauncher ? [{id, ...action, kind: 'start-local-controller',
         available: true, ready: true, message: 'Review starting the saved local Kraken controller.'}] : [];
       if (standalone) return [];
-      return executable ? [{id, ...action, kind: 'install-dependency', available: true, ready: false,
-        message: `Review Homebrew installation of ${action.formula}.`}] : [];
+      const installed = formulaInstalled(action.formula);
+      return executable ? [{id, ...action, kind: 'install-dependency', available: true, ready: installed,
+        message: installed ? `Homebrew formula ${action.formula} is installed.` : `Review Homebrew installation of ${action.formula}.`}] : [];
     });
     if (standalone && !localLauncher) return {ok: true, available: false, actions: [],
       code: 'STANDALONE_COMPANION_REQUIRED',

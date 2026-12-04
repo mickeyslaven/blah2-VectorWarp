@@ -101,7 +101,7 @@ struct subdev_spec_t {
 };
 class multi_usrp {
   subdev_spec_t spec;
-  std::array<double, 2> rates{}, frequencies{}, gains{};
+  std::array<double, 2> rates{}, bandwidths{}, frequencies{}, gains{};
   std::array<std::string, 2> antennas{};
 public:
   using sptr = std::shared_ptr<multi_usrp>;
@@ -111,6 +111,8 @@ public:
   size_t get_rx_num_channels() const { return 2; }
   void set_rx_rate(double v, size_t c) { rates[c] = v; fake.sampleRate = v; }
   double get_rx_rate(size_t c) const { return rates[c]; }
+  void set_rx_bandwidth(double v, size_t c) { bandwidths[c] = v; }
+  double get_rx_bandwidth(size_t c) const { return bandwidths[c]; }
   void set_rx_freq(double v, size_t c) { frequencies[c] = v; }
   double get_rx_freq(size_t c) const { return frequencies[c]; }
   void set_rx_gain(double v, size_t c) { gains[c] = v; }
@@ -119,6 +121,8 @@ public:
   std::string get_rx_antenna(size_t c) const { return antennas[c]; }
   size_t get_num_mboards() const { return fake.motherboards; }
   std::string get_mboard_name(size_t) const { return fake.motherboard; }
+  void set_clock_source(const std::string& source, size_t = 0) { if (!fake.clockSource.empty()) fake.clockSource = source; }
+  void set_time_source(const std::string& source, size_t = 0) { if (!fake.timeSource.empty()) fake.timeSource = source; }
   std::string get_clock_source(size_t) const { return fake.clockSource; }
   std::string get_time_source(size_t) const { return fake.timeSource; }
   info_dict get_usrp_rx_info(size_t channel) const {

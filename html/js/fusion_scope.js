@@ -135,13 +135,13 @@
       ['Supporting channels', supportText(selected)],
       ['Receiver range', `${Math.hypot(...selected.point).toFixed(1)} km`],
       ...(selected.coasting ? [['Position freshness', `ADS-B coasting · ${selected.ageSeconds.toFixed(0)} s`]] : []),
-      ...(selected.match ? [['Identity association', 'Held-out ADS-B proximity match']] : []),
+      ...(selected.match ? [['Identity association', 'ADS-B match']] : []),
       ...(selected.radar?.uncertainty ? [['Position uncertainty', `Horizontal σ ${finite(selected.radar.uncertainty.horizontal_sigma_km) ? Number(selected.radar.uncertainty.horizontal_sigma_km).toFixed(2) + ' km' : 'not reported'} · estimated`]] : [])
     ] : [];
     setHtml(diagnostics, `<h2>${text(title)}</h2><span class="fusion-status ${selected ? selected.source : 'neutral'}">${text(selected ? recordDescription(selected) : fresh ? 'Live · no aircraft positions' : 'Waiting for fresh radar data')}</span>` +
       metrics.map(([label,value]) => `<div class="fusion-metric"><span>${text(label)}</span><strong>${text(value)}</strong></div>`).join('') +
       `<div class="fusion-metric"><span>Configured sites / channels</span><strong>${independentSites(channels)} / ${channels.length}</strong></div>` +
-      `<div class="fusion-metric"><span>Diagnostic hypotheses</span><strong>${diagnosticTracks.length} · ${hypothesesToggle.checked ? 'shown' : 'hidden'}</strong></div>` +
+      `<div class="fusion-metric"><span>Candidate tracks</span><strong>${diagnosticTracks.length} · ${hypothesesToggle.checked ? 'shown' : 'hidden'}</strong></div>` +
       (hypothesesToggle.checked ? diagnosticTracks.map(item => `<div class="fusion-channel"><strong>${text(item.id)}</strong><small>Diagnostic only · ${text(item.state)} · ${Number(item.supporting_cpis || item.supporting_frames || 0)} supporting CPIs</small></div>`).join('') : '') +
       `<details class="fusion-channel-details"><summary>Channels · ${channels.length}</summary><div>` +
       channels.map((item,index) => `<div class="fusion-channel"><strong>${text(item.id)}</strong><small>${finite(item.frequency_hz) ? (Number(item.frequency_hz)/1e6).toFixed(1) : '—'} MHz · ${text(labels[index])}</small></div>`).join('') + '</div></details>');
@@ -163,8 +163,18 @@
       updateNetworkDisplayHistory(bundle, {model, project: local, fusedTracks});
       const {adsbAircraft, trackPoints} = bundle;
       const nowMilliseconds = Date.now();
-      const envelopeContours = hypothesesToggle.checked ? envelopeCandidates.map(item => ({item,
-        points:(item.position_envelope?.vertices || []).map(vertex=>model.radarPoint(vertex,receiver)).filter(Boolean)})) : [];
+      const envelopeContours = hypothesesToggle.checked ? envelopeCandidates.map(item => {
+        let points = (item.position_envelope?.vertices || []).map(vertex=>model.radarPoint(vertex,receiver)).filter(Boolean);
+        const radius = Number(item.position_envelope?.horizontal_radius_km);
+        if (points.length < 2 && Number.isFinite(radius) && radius > 0) {
+          const center = model.radarPoint(item, receiver);
+          if (center) points = Array.from({length: 49}, (_, i) => {
+            const angle = i * 2 * Math.PI / 48;
+            return [center[0] + radius * Math.cos(angle), center[1] + radius * Math.sin(angle)];
+          });
+        }
+        return {item, points};
+      }).filter(entry => entry.points.length >= 2) : [];
       const distanceView = document.body.classList.contains('distance-view');
       displayedAircraft = model.aircraft(adsbAircraft, result, receiver, fusedHistory);
       if (!displayedAircraft.some(value => value.id === selectedTargetId)) selectedTargetId = displayedAircraft[0]?.id || null;
@@ -282,7 +292,7 @@
       option.textContent='VectorWarp Fusion View'; select.prepend(option);
       const params=new URLSearchParams(location.search);
       if(params.get('radar_view')==='fusion')fusionSelected=true;
-      else if(params.get('illuminator'))fusionSelected=false;
+      else if(params.get('radar_view')==='channel'||params.get('illuminator'))fusionSelected=false;
       else try{fusionSelected=localStorage.getItem('vectorwarp-live-radar-view')!=='channel';}catch(_){fusionSelected=true;}
       if(fusionSelected&&!params.has('radar_view')&&!params.has('illuminator')){
         const canonical=new URL(location.href);canonical.searchParams.set('radar_view','fusion');

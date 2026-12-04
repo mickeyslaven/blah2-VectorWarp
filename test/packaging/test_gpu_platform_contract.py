@@ -81,6 +81,51 @@ class GpuPlatformPolicyTest(unittest.TestCase):
 
 
 class GpuBuildContractTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("c++"), "C++ compiler required for fold phase contract")
+    def test_folded_channelizer_uses_exact_bounded_modular_phase(self):
+        source = (ROOT / "core/GpuWidebandStage.private.h").read_text()
+        shader = source.split('constexpr const char* foldedProductSource=R"glsl(', 1)[1].split(')glsl";', 1)[0]
+        function = re.search(r"uint foldPhaseAdvance\([^}]+}", shader).group()
+        self.assertIn("phase=foldPhaseAdvance(phase,step,p.fft)", shader)
+        self.assertIn("foldTurn=turns[p.foldRoots+phase]", shader)
+        self.assertNotRegex(shader, r"\b(?:sin|cos|inversesqrt)\(")
+        self.assertIn("channelizer::mixerTurn(index,-1,fft_)", source)
+        self.assertIn("total*8>context_.candidate.properties.limits.maxStorageBufferRange", source)
+        fixture = r'''
+#include "process/conditioning/SamplePhase.h"
+#include <cassert>
+#include <limits>
+using uint=uint32_t;
+''' + function + r'''
+int main() {
+  for(uint decimation:{2u,3u,7u,10u,96u,200u}) for(uint inverse:{1u,7u,64u}) {
+    const uint fft=decimation*inverse;
+    for(uint offset=1;offset<=decimation;++offset) for(uint k=0;k<inverse;++k) {
+      uint phase=k*offset,step=(offset%decimation)*inverse;
+      for(uint r=0;r<decimation;++r) {
+        const uint expected=uint((uint64_t(k)+uint64_t(r)*inverse)*offset%fft);
+        assert(phase==expected && phase<fft);
+        const auto turn=std::complex<float>(blah2::channelizer::mixerTurn(phase,-1,fft));
+        const auto direct=std::polar(1.,2*std::acos(-1.)*double(expected)/fft);
+        assert(std::abs(std::complex<double>(turn)-direct)<1e-7);
+        if(!phase)assert(turn==std::complex<float>(1,0));
+        phase=foldPhaseAdvance(phase,step,fft);
+      }
+    }
+  }
+  const uint maximum=std::numeric_limits<uint>::max();
+  for(uint fft:{maximum,maximum-1,maximum/2+1})
+    for(uint phase:{0u,1u,fft/2,fft-1}) for(uint step:{0u,1u,fft/2,fft-1})
+      assert(foldPhaseAdvance(phase,step,fft)==(uint64_t(phase)+step)%fft);
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="vectorwarp-fold-phase-") as directory:
+            executable = str(pathlib.Path(directory) / "test")
+            subprocess.run([shutil.which("c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT / "src"), "-x", "c++", "-", "-o", executable],
+                           input=fixture, text=True, check=True, capture_output=True, timeout=30)
+            subprocess.run([executable], check=True, capture_output=True, timeout=5)
+
     @unittest.skipUnless(shutil.which("c++"), "C++ compiler required for startup policy")
     def test_offline_cold_start_retains_only_bounded_transport_allowance(self):
         fixture = r'''
@@ -130,10 +175,10 @@ int main() {
         for source in (lane, main):
             self.assertNotIn("gpuCpiStartupDeadlineMs(", source)
             self.assertNotIn("gpuResidentStartupDeadlineMs(", source)
-        self.assertEqual(lane.count("gpuStartupDeadlineMs("), 3)
+        self.assertEqual(lane.count("gpuStartupDeadlineMs("), 4)
         self.assertEqual(main.count("gpuStartupDeadlineMs("), 1)
         self.assertIn("if(!offline)options.frameMs=gpuCpiFrameDeadlineMs(", lane)
-        self.assertEqual(lane.count("if(!config.offlineReplay)options.frameMs=gpuCpiFrameDeadlineMs("), 2)
+        self.assertEqual(lane.count("if(!config.offlineReplay)options.frameMs=gpuCpiFrameDeadlineMs("), 3)
         self.assertIn("if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(", main)
 
     def test_temporary_file_callers_declare_linux_and_darwin_functions_directly(self):
@@ -314,7 +359,7 @@ int main() {
     def test_wideband_generic_fp32_admission_is_not_a_sample_rate_policy(self):
         root = ROOT / "src/process/ambiguity"
         planner = (root / "GpuWidebandChannelizer.cpp").read_text()
-        module = (root / "GpuWidebandModule.cpp").read_text()
+        module = (root / "GpuWidebandModule.cpp").read_text() + "\n" + (ROOT / "core/GpuWidebandStage.private.h").read_text()
         self.assertNotIn("2400000", planner)
         self.assertNotIn("2400000", module)
         self.assertIn("Context::Arithmetic::fp32", module)
@@ -404,7 +449,7 @@ int main() {
 
     def test_runtime_gpu_receipts_use_exact_device_identity(self):
         portable = (ROOT / "src/process/ambiguity/Acceleration.cpp").read_text()
-        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text()
+        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text() + "\n" + (ROOT / "core/GpuWidebandStage.private.h").read_text()
         self.assertIn("status_.device = gpu_->device().id", portable)
         self.assertIn("deviceName()const override{return context_.candidate.info.id;}", wideband)
         self.assertIn('status_.gpuExecutionBackend = "vulkan"', portable)
@@ -488,7 +533,7 @@ int main() {
 
     def test_fp32_wideband_does_not_require_shader_float64(self):
         context = (ROOT / "core/VulkanBackend.private.cpp").read_text()
-        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text()
+        wideband = (ROOT / "src/process/ambiguity/GpuWidebandModule.cpp").read_text() + "\n" + (ROOT / "core/GpuWidebandStage.private.h").read_text()
         self.assertIn("Arithmetic { fp32, fp64 }", context)
         self.assertIn("arithmetic == Arithmetic::fp64 && !supported.shaderFloat64", context)
         self.assertIn("Context::Arithmetic::fp32", wideband)

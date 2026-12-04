@@ -8,6 +8,9 @@ const {validateTruthWindow} = require('./capture-admission');
 const {TrackPopulationStatistics} = require('./track-population-statistics');
 const truthUncertainty = require('./truth-uncertainty');
 const measuredCoverage = require('../html/js/measured_track_coverage');
+const radarMetrics = require('../html/js/radar_statistics_metrics');
+const {inverse: geoInverse, locate: geoLocate} = require('./bistatic-geolocation');
+const {ecef: geoEcef, distance: geoDistance} = require('./adsb-geometry');
 const {observationCoordinates} = require('./observation-coordinates');
 const {effectiveDelayConfig, associationGates, assignments} =
   require('../html/js/config_profiles');
@@ -112,8 +115,59 @@ function emptyRollup(siteKey) {
   return {siteKey, passes: 0, eligible: 0, associationEligible: 0, detected: 0, tracked: 0,
     missed: 0, outOfConfig: 0, mapEligible: 0, detectorEligible: 0, truthUnusable: 0,
     eligibleNoRadar: 0, detectedNotTracked: 0, trackingFailureClasses: {},
+    trackedPassTrackCountSum: 0, trackedPassTrackCountPasses: 0,
+    singleTrackPasses: 0, maxTracksPerPass: 0,
     ...Object.fromEntries(Object.values(CPI_COUNTERS).map(field => [field, 0])),
     cpiExposureIncompleteArchivedPasses: 0};
+}
+
+function emptySeriesAcc() {
+  return {n: 0, sum: 0, sumSq: 0, min: null, max: null, latest: null};
+}
+
+function observeSeries(acc, recent, value, cap = 240) {
+  if (!finite(value)) return;
+  acc.n = (acc.n || 0) + 1;
+  acc.sum = (acc.sum || 0) + value;
+  acc.sumSq = (acc.sumSq || 0) + value * value;
+  acc.min = finite(acc.min) ? Math.min(acc.min, value) : value;
+  acc.max = finite(acc.max) ? Math.max(acc.max, value) : value;
+  acc.latest = value;
+  recent.push(value);
+  if (recent.length > cap) recent.splice(0, recent.length - cap);
+}
+
+function emptyFalseAlarmLedger(siteKey) {
+  return {siteKey, detectionCpis: 0, totalDetections: 0, unassociatedDetections: 0,
+    evaluatedCells: 0, trackerCpis: 0, observedTrackerSeconds: 0,
+    lastDetectionTs: null, lastTrackerTs: null};
+}
+
+function emptyAccuracyLedger(siteKey) {
+  return {siteKey,
+    detectionRangeM: radarMetrics.createLinearAccumulator(),
+    detectionDopplerHz: radarMetrics.createLinearAccumulator(),
+    trackRangeM: radarMetrics.createLinearAccumulator(),
+    trackDopplerHz: radarMetrics.createLinearAccumulator(),
+    bearingDeg: radarMetrics.createCircularAccumulator(),
+    geo2dSamplesM: [], geo3dSamplesM: [], geoSource: 'none',
+    lastDetectionTs: null, lastTrackerTs: null};
+}
+
+function emptyRfHealthLedger(siteKey) {
+  return {siteKey, clutterBackend: null,
+    ccrDb: emptySeriesAcc(), recentCcrDb: [],
+    directPathIsolationDb: emptySeriesAcc(), recentIsolationDb: [],
+    atscPilotSuppressionDb: emptySeriesAcc(), recentAtscPilotDb: [],
+    noiseFloorDb: emptySeriesAcc(), recentNoiseFloorDb: [],
+    maxPowerDb: emptySeriesAcc(), recentMaxPowerDb: [],
+    zeroDopplerResidualDb: emptySeriesAcc(), recentZeroResidualDb: [],
+    directPathPeakDb: emptySeriesAcc(), recentDpPeakDb: [],
+    history: [], lastHistoryAt: null, lastMapTs: null, lastClutterTs: null};
+}
+
+function emptyRangeLeaderboard(siteKey) {
+  return {siteKey, byClass: {}, topOverall: []};
 }
 
 function cpiExposure({eligibleFrames = 0, detectedFrames = 0, trackedFrames = 0,
@@ -319,6 +373,27 @@ function coverageBasis(passes) {
     aircraft: eligible.filter(pass => pass.measuredCoverage).map(pass => ({hex: pass.hex,
       eligible: pass.measuredCoverage.eligible, scored: pass.measuredCoverage.scored,
       measured: pass.measuredCoverage.measured}))};
+}
+
+// A response's overlapping windows often contain precisely the same retained
+// passes. Reuse that coverage only within this synchronous read and only when
+// neither cutoff clips any interval. No cache survives ingestion or a request.
+function summarizeMeasuredCoverage(passes, from, to, snapshots) {
+  const prior = snapshots?.find(row => row.to === to &&
+    (row.from === from || row.from <= row.first && from <= row.first) &&
+    row.passes.length === passes.length && row.passes.every((pass, index) => pass === passes[index]));
+  if (prior) return prior.value;
+  const basis = coverageBasis(passes);
+  const value = measuredCoverage.aggregate([basis], {from, to});
+  if (snapshots) {
+    let first = Infinity;
+    for (const row of basis.aircraft) for (const field of ['eligible', 'scored', 'measured'])
+      for (const interval of Array.isArray(row[field]) ? row[field] : [])
+        if (Array.isArray(interval) && interval.length === 2 && interval.every(Number.isFinite) &&
+            interval[1] > interval[0]) first = Math.min(first, interval[0]);
+    snapshots.push({passes, from, to, first, value});
+  }
+  return value;
 }
 
 function boundMeasuredCoverage(passes, maximum = MAX_TOTAL_COVERAGE_INTERVALS) {
@@ -648,6 +723,8 @@ function emptyPass(hex, flight, at, key, evaluationContractHash) {
     minBistaticRangeProductKm2: null, maxBistaticRangeProductKm2: null,
     maxAbsDelayRateKmS: null,
     maxAbsDopplerRateHzS: null, azimuthSectors45: Array(8).fill(0),
+    icaoType: '', aircraftClass: 'unclassified',
+    associatedTrackKeys: [], associatedTrackCount: 0,
     truthDopplerDiagnostics: {comparableFrames: 0, maximumAbsDifferenceHz: 0,
       searchableDisagreements: 0},
     firstTruth: null, lastTruth: null, truthHistory: [], cpiAudit: [],
@@ -771,7 +848,7 @@ function compactPassSummary(pass) {
   const summary = {...pass};
   for (const field of ['cpiAudit', 'truthHistory', 'firstTruth', 'lastTruth',
     'detectionAssociations', 'trackerAssociations', 'detectionTimestamps',
-    'trackTimestamps', 'sampledBuckets']) delete summary[field];
+    'trackTimestamps', 'sampledBuckets', 'associatedTrackKeys']) delete summary[field];
   if (pass.qualityCpi?.continuity) summary.qualityCpi = {...pass.qualityCpi,
     continuity: {preexistingObservedCpis: pass.qualityCpi.continuity.preexistingObservedCpis,
       lateCpis: pass.qualityCpi.continuity.lateCpis}};
@@ -941,7 +1018,17 @@ function accumulateRollup(state, key, old) {
   if (eligible) state.rollup.eligible += 1;
   if (comparable) state.rollup.associationEligible = (state.rollup.associationEligible || 0) + 1;
   if (eligible && old.detectedFrames >= 3) state.rollup.detected += 1;
-  if (eligible && old.trackedFrames >= 3) state.rollup.tracked += 1;
+  if (eligible && old.trackedFrames >= 3) {
+    state.rollup.tracked += 1;
+    const tracksOnPass = Number(old.associatedTrackCount ??
+      (Array.isArray(old.associatedTrackKeys) ? old.associatedTrackKeys.length : 0)) || 0;
+    if (tracksOnPass > 0) {
+      state.rollup.trackedPassTrackCountSum = (state.rollup.trackedPassTrackCountSum || 0) + tracksOnPass;
+      state.rollup.trackedPassTrackCountPasses = (state.rollup.trackedPassTrackCountPasses || 0) + 1;
+      if (tracksOnPass === 1) state.rollup.singleTrackPasses = (state.rollup.singleTrackPasses || 0) + 1;
+      state.rollup.maxTracksPerPass = Math.max(state.rollup.maxTracksPerPass || 0, tracksOnPass);
+    }
+  }
   if (comparable && old.trackedFrames < 3) state.rollup.missed += 1;
   if (comparable && old.detectedFrames < 3 && old.trackedFrames < 3)
     state.rollup.eligibleNoRadar += 1;
@@ -1274,11 +1361,16 @@ class EvidenceStatistics {
       updatedAt: null, sites: {[this.key]: siteDescriptor(config)}, passes: [], active: {},
       passHistory: [], passHistoryStartedAt: now(),
       eligibilityEvents: [], rollup: emptyRollup(this.key),
+      falseAlarmLedger: emptyFalseAlarmLedger(this.key),
+      accuracyLedger: emptyAccuracyLedger(this.key),
+      rfHealthLedger: emptyRfHealthLedger(this.key),
+      rangeLeaderboard: emptyRangeLeaderboard(this.key),
       radarCoverage: {schema: 'vectorwarp-radar-coverage-accumulator-v1', buckets: {}},
       captureAdmission: {checked: 0, admitted: 0, quarantined: 0,
         missingAfterAdmission: 0, reasons: {}}, error: null};
-    this.latest = {detection: null, tracker: null, bearing: null};
+    this.latest = {detection: null, tracker: null, bearing: null, map: null, geolocation: null};
     this.detectionHistory = new Map(); this.trackerHistory = new Map();
+    this.bearingHistory = new Map(); this.geolocationHistory = new Map();
     this.lastTimingObservedAt = null;
     this.eventTimeRejections = 0;
     this.lastEventTimeRejection = null;
@@ -1395,6 +1487,14 @@ class EvidenceStatistics {
         this.state.rollup = emptyRollup(this.key);
         this.state.radarCoverage = {...radarCoverage, buckets: {}};
       }
+      if (this.state.falseAlarmLedger?.siteKey !== this.key)
+        this.state.falseAlarmLedger = emptyFalseAlarmLedger(this.key);
+      if (this.state.accuracyLedger?.siteKey !== this.key)
+        this.state.accuracyLedger = emptyAccuracyLedger(this.key);
+      if (this.state.rfHealthLedger?.siteKey !== this.key)
+        this.state.rfHealthLedger = emptyRfHealthLedger(this.key);
+      if (this.state.rangeLeaderboard?.siteKey !== this.key)
+        this.state.rangeLeaderboard = emptyRangeLeaderboard(this.key);
       this.state.rollup.trackingFailureClasses ||= {};
       const hasArchivedCpiExposure = ['eligibleCpis', 'detectedCpis', 'trackedCpis']
         .every(field => finite(this.state.rollup[field]));
@@ -1442,11 +1542,91 @@ class EvidenceStatistics {
     this.latest.tracker = parse(frame); rememberFrame(this.trackerHistory, this.latest.tracker);
     const nativeLimits = limits(this.config, this.latest.tracker);
     if (nativeLimits) this.trackPopulation.accept(this.latest.tracker, nativeLimits.kmPerBin);
+    const ts = this.latest.tracker?.timestamp;
+    if (finite(ts)) {
+      const ledger = this.state.falseAlarmLedger ||= emptyFalseAlarmLedger(this.key);
+      if (ledger.lastTrackerTs !== ts) {
+        ledger.lastTrackerTs = ts;
+        ledger.trackerCpis = (ledger.trackerCpis || 0) + 1;
+        const cpiS = nativeLimits?.cpiSeconds ?? this.limits?.cpiSeconds ?? .5;
+        ledger.observedTrackerSeconds = (ledger.observedTrackerSeconds || 0) + cpiS;
+      }
+    }
   }
-  acceptBearing(frame) { this.latest.bearing = parse(frame); }
+  acceptBearing(frame) {
+    this.latest.bearing = parse(frame);
+    rememberFrame(this.bearingHistory, this.latest.bearing);
+  }
+  acceptGeolocation(frame) {
+    const parsed = parse(frame);
+    if (!parsed || !finite(parsed.timestamp)) return;
+    this.latest.geolocation = parsed;
+    rememberFrame(this.geolocationHistory, parsed);
+  }
+  acceptClutterMetrics(metrics, {backend = null, timestamp = null} = {}) {
+    const ledger = this.state.rfHealthLedger ||= emptyRfHealthLedger(this.key);
+    if (backend && typeof backend === 'string') ledger.clutterBackend = backend;
+    if (!metrics || typeof metrics !== 'object') return;
+    if (finite(timestamp) && ledger.lastClutterTs === timestamp) return;
+    if (finite(timestamp)) ledger.lastClutterTs = timestamp;
+    const ccr = finite(metrics.ccr_db) ? metrics.ccr_db : finite(metrics.ccrDb) ? metrics.ccrDb : null;
+    const iso = finite(metrics.direct_path_isolation_db) ? metrics.direct_path_isolation_db :
+      finite(metrics.directPathIsolationDb) ? metrics.directPathIsolationDb : null;
+    if (ccr !== null) observeSeries(ledger.ccrDb ||= emptySeriesAcc(), ledger.recentCcrDb ||= [], ccr);
+    if (iso !== null) observeSeries(ledger.directPathIsolationDb ||= emptySeriesAcc(), ledger.recentIsolationDb ||= [], iso);
+  }
+  acceptMap(frame, {clutterMetrics = null, atscReference = null, clutterAcceleration = null} = {}) {
+    const parsed = parse(frame);
+    if (!parsed || typeof parsed !== 'object') return;
+    this.latest.map = {timestamp: parsed.timestamp ?? null, nRows: parsed.nRows ?? null,
+      nCols: parsed.nCols ?? null,
+      sourceRows: parsed.sourceRows ?? parsed.presentation?.source_rows ?? null,
+      sourceCols: parsed.sourceCols ?? parsed.presentation?.source_cols ?? null,
+      presentationStride: parsed.presentationStride ?? null,
+      presentation_only: parsed.presentation_only === true,
+      delay: Array.isArray(parsed.delay) ? parsed.delay : null,
+      doppler: Array.isArray(parsed.doppler) ? parsed.doppler : null};
+    const ledger = this.state.rfHealthLedger ||= emptyRfHealthLedger(this.key);
+    const ts = finite(parsed.timestamp) ? parsed.timestamp : this.now();
+    if (clutterAcceleration?.active) ledger.clutterBackend = clutterAcceleration.active;
+    if (clutterMetrics || parsed.clutterMetrics || parsed.clutter_metrics)
+      this.acceptClutterMetrics(clutterMetrics || parsed.clutterMetrics || parsed.clutter_metrics,
+        {backend: clutterAcceleration?.active || null, timestamp: ts});
+    if (finite(atscReference?.heldout_suppression_db))
+      observeSeries(ledger.atscPilotSuppressionDb ||= emptySeriesAcc(),
+        ledger.recentAtscPilotDb ||= [], atscReference.heldout_suppression_db);
+    if (ledger.lastMapTs === ts) return;
+    ledger.lastMapTs = ts;
+    const sample = radarMetrics.extractMapRfSample(parsed, this.limits);
+    if (!sample) return;
+    if (sample.noise_floor_db !== null)
+      observeSeries(ledger.noiseFloorDb ||= emptySeriesAcc(), ledger.recentNoiseFloorDb ||= [], sample.noise_floor_db);
+    if (sample.max_power_db !== null)
+      observeSeries(ledger.maxPowerDb ||= emptySeriesAcc(), ledger.recentMaxPowerDb ||= [], sample.max_power_db);
+    if (sample.zero_doppler_residual_db !== null)
+      observeSeries(ledger.zeroDopplerResidualDb ||= emptySeriesAcc(), ledger.recentZeroResidualDb ||= [], sample.zero_doppler_residual_db);
+    if (sample.direct_path_peak_db !== null)
+      observeSeries(ledger.directPathPeakDb ||= emptySeriesAcc(), ledger.recentDpPeakDb ||= [], sample.direct_path_peak_db);
+    if (finite(ledger.lastHistoryAt) && ts < ledger.lastHistoryAt) {
+      ledger.history = [];
+      ledger.lastHistoryAt = null;
+    }
+    if (!finite(ledger.lastHistoryAt) || ts - ledger.lastHistoryAt >= 5000) {
+      ledger.lastHistoryAt = ts;
+      ledger.history ||= [];
+      ledger.history.push({t: ts, noise_db: sample.noise_floor_db,
+        ccr_db: ledger.ccrDb?.latest ?? null, residual_db: sample.zero_doppler_residual_db});
+      if (ledger.history.length > 120) ledger.history.splice(0, ledger.history.length - 120);
+    }
+  }
 
   acceptTiming(frame) {
     const value = parse(frame);
+    if (value?.clutterAcceleration?.active || value?.clutterMetrics || value?.clutter_metrics) {
+      this.acceptClutterMetrics(value.clutterMetrics || value.clutter_metrics || null,
+        {backend: value.clutterAcceleration?.active || null,
+          timestamp: finite(value.timestamp) ? value.timestamp : null});
+    }
     const exact = exactEventTime(value);
     const provisionalEstimate = value?.eventTime?.exact === false &&
       value.eventTime.estimateAvailable === true && finite(value.timestamp);
@@ -1558,8 +1738,118 @@ class EvidenceStatistics {
         associationGates(span, prediction, timestamp, 'tracker',
           timingUncertaintyS, timingContext(trackerTimestamp)),
       'tracker', trackerTimestamp, trackerDiagnostics);
-      for (const [hex, association] of tracked)
-        this.trackPopulation.associate(association, hex);
+      const matchedTrackKeys = new Map();
+      for (const [hex, association] of tracked) {
+        const key = this.trackPopulation.associate(association, hex);
+        matchedTrackKeys.set(hex, key || String(association?.tracker?.id ?? ''));
+      }
+      const falseLedger = this.state.falseAlarmLedger ||= emptyFalseAlarmLedger(this.key);
+      if (detectionFrame && finite(detectionTimestamp) && falseLedger.lastDetectionTs !== detectionTimestamp) {
+        falseLedger.lastDetectionTs = detectionTimestamp;
+        falseLedger.detectionCpis = (falseLedger.detectionCpis || 0) + 1;
+        falseLedger.totalDetections = (falseLedger.totalDetections || 0) + detectionCells.length;
+        falseLedger.unassociatedDetections = (falseLedger.unassociatedDetections || 0) +
+          Math.max(0, detectionCells.length - detected.size);
+        const cellsInCpi = radarMetrics.searchableCellsPerCpi(span, this.latest.map);
+        if (cellsInCpi) falseLedger.evaluatedCells = (falseLedger.evaluatedCells || 0) + cellsInCpi;
+      }
+      const accLedger = this.state.accuracyLedger ||= emptyAccuracyLedger(this.key);
+      if (detectionFrame && finite(detectionTimestamp) && accLedger.lastDetectionTs !== detectionTimestamp) {
+        accLedger.lastDetectionTs = detectionTimestamp;
+        for (const [, detAssoc] of detected) {
+          if (finite(detAssoc.delay_residual_km))
+            radarMetrics.observeLinear(accLedger.detectionRangeM, detAssoc.delay_residual_km * 1000);
+          if (finite(detAssoc.doppler_residual_hz))
+            radarMetrics.observeLinear(accLedger.detectionDopplerHz, detAssoc.doppler_residual_hz);
+        }
+      }
+      const bearingFrame = frameAt(this.bearingHistory, timestamp);
+      const bearingById = new Map((Array.isArray(bearingFrame?.data) ? bearingFrame.data : [])
+        .filter(item => item && item.id !== null && item.id !== undefined && item.stationary_clutter !== true &&
+          finite(item.bearing_deg_true))
+        .map(item => [String(item.id), item]));
+      const geoFrame = frameAt(this.geolocationHistory, timestamp);
+      const geoTracks = Array.isArray(geoFrame?.tracks) ? geoFrame.tracks :
+        (Array.isArray(geoFrame?.data) ? geoFrame.data : []);
+      const rxSite = geographic.location?.rx, txSite = geographic.location?.tx;
+      const predictionByHex = new Map(valid);
+      if (trackerFrame && finite(trackerTimestamp) && accLedger.lastTrackerTs !== trackerTimestamp) {
+        accLedger.lastTrackerTs = trackerTimestamp;
+        const usedGeoIndices = new Set();
+        for (const [hex, trkAssoc] of tracked) {
+          if (finite(trkAssoc.delay_residual_km))
+            radarMetrics.observeLinear(accLedger.trackRangeM, trkAssoc.delay_residual_km * 1000);
+          if (finite(trkAssoc.doppler_residual_hz))
+            radarMetrics.observeLinear(accLedger.trackDopplerHz, trkAssoc.doppler_residual_hz);
+          const prediction = predictionByHex.get(hex);
+          const truthPos = prediction?.position, truthGeom = prediction?.geometry;
+          const trackIdStr = trkAssoc.tracker?.id !== null && trkAssoc.tracker?.id !== undefined ?
+            String(trkAssoc.tracker.id) : null;
+          const bItem = trackIdStr !== null ? bearingById.get(trackIdStr) : null;
+          if (bItem && finite(truthGeom?.bearing_deg_true)) {
+            const bErr = radarMetrics.wrappedAngleErrorDeg(bItem.bearing_deg_true, truthGeom.bearing_deg_true);
+            if (bErr !== null) radarMetrics.observeCircular(accLedger.bearingDeg, bErr);
+          }
+          let recordedGeo2d = false;
+          if (geoTracks.length && finite(truthPos?.latitude) && finite(truthPos?.longitude)) {
+            let bestGeo = null, bestIdx = -1, bestDist = 25000;
+            if (trackIdStr !== null) {
+              for (let idx = 0; idx < geoTracks.length; ++idx) {
+                if (usedGeoIndices.has(idx)) continue;
+                const gt = geoTracks[idx];
+                const gtId = gt?.id ?? gt?.track_id ?? gt?.trackId;
+                if (gtId === null || gtId === undefined || String(gtId) !== trackIdStr) continue;
+                const loc = gt?.location || gt;
+                if (!finite(loc?.latitude) || !finite(loc?.longitude)) continue;
+                const d2d = geoInverse(loc, truthPos).distanceM;
+                if (finite(d2d) && d2d < 25000) { bestDist = d2d; bestGeo = loc; bestIdx = idx; break; }
+              }
+            }
+            if (!bestGeo) {
+              for (let idx = 0; idx < geoTracks.length; ++idx) {
+                if (usedGeoIndices.has(idx)) continue;
+                const gt = geoTracks[idx];
+                const loc = gt?.location || gt;
+                if (!finite(loc?.latitude) || !finite(loc?.longitude)) continue;
+                const d2d = geoInverse(loc, truthPos).distanceM;
+                if (finite(d2d) && d2d < bestDist) { bestDist = d2d; bestGeo = loc; bestIdx = idx; }
+              }
+            }
+            if (bestGeo && bestIdx >= 0) {
+              usedGeoIndices.add(bestIdx);
+              accLedger.geo2dSamplesM.push(bestDist);
+              if (accLedger.geo2dSamplesM.length > 1024) accLedger.geo2dSamplesM.shift();
+              recordedGeo2d = true;
+              const truthAltFt = finite(truthPos.altitude_geom_ft) ? truthPos.altitude_geom_ft : truthPos.altitude_baro_ft;
+              if (finite(bestGeo.altitude) && finite(truthAltFt)) {
+                const d3d = geoDistance(
+                  geoEcef(bestGeo.latitude, bestGeo.longitude, bestGeo.altitude),
+                  geoEcef(truthPos.latitude, truthPos.longitude, truthAltFt * .3048));
+                if (finite(d3d) && d3d >= 0 && d3d < 250000) {
+                  accLedger.geo3dSamplesM.push(d3d);
+                  if (accLedger.geo3dSamplesM.length > 1024) accLedger.geo3dSamplesM.shift();
+                  accLedger.geoSource = geoFrame?.source || 'fused_3d';
+                }
+              } else if (accLedger.geoSource === 'none') {
+                accLedger.geoSource = geoFrame?.source || 'fused_2d';
+              }
+            }
+          }
+          if (!recordedGeo2d && bItem && finite(truthGeom?.bearing_deg_true) &&
+              rxSite && txSite && finite(trkAssoc.measured_delay_km) && trkAssoc.measured_delay_km > 0 &&
+              finite(truthPos?.latitude) && finite(truthPos?.longitude)) {
+            const est = geoLocate(rxSite, txSite, trkAssoc.measured_delay_km * 1000, bItem.bearing_deg_true);
+            if (est && finite(est.latitude) && finite(est.longitude)) {
+              const errM = geoInverse(est, truthPos).distanceM;
+              if (finite(errM) && errM >= 0 && errM < 250000) {
+                accLedger.geo2dSamplesM.push(errM);
+                if (accLedger.geo2dSamplesM.length > 1024) accLedger.geo2dSamplesM.shift();
+                if (accLedger.geoSource === 'none') accLedger.geoSource = 'bearing_surface';
+              }
+            }
+          }
+        }
+      }
       this.state.associationDiagnostics ||= {detection: {}, tracker: {}};
       for (const [kind, values] of [['detection', detectionDiagnostics],
         ['tracker', trackerDiagnostics]]) for (const [name, value] of Object.entries(values))
@@ -1575,7 +1865,8 @@ class EvidenceStatistics {
           detected.get(hex) || null, association,
           timing, uncertaintyPolicy ? associationGates(span, prediction, timestamp,
             'detection', timingUncertaintyS, timingContext(timestamp)) : null, span,
-          {scored: measuredFrameKnown && interval !== null && (!association || support !== null), support, interval});
+          {scored: measuredFrameKnown && interval !== null && (!association || support !== null), support, interval},
+          matchedTrackKeys.get(hex) || null);
       }
       this.emitUnmatchedMotionCapture(timestamp);
       this.expire(timestamp);
@@ -1655,7 +1946,7 @@ class EvidenceStatistics {
   }
 
   observe(hex, prediction, timestamp, detectedAssociation, trackedAssociation, timing = null,
-    uncertaintyAdmission = null, span = this.limits, coverage = null) {
+    uncertaintyAdmission = null, span = this.limits, coverage = null, trackedKey = null) {
     let pass = this.state.active[hex];
     const coordinates = {sample_rate_hz: span.sampleRate, frequency_hz: span.frequency};
     if (pass && (timestamp - pass.lastAt > PASS_GAP_MS || pass.siteKey !== this.key ||
@@ -1683,6 +1974,9 @@ class EvidenceStatistics {
     const delay = prediction.delay, doppler = prediction.doppler;
     updateExtent(pass, delay, doppler);
     const currentTruth = updateTruth(pass, prediction, timestamp);
+    if (typeof prediction.t === 'string' && prediction.t.trim()) pass.icaoType = prediction.t.trim();
+    const detectedClass = radarMetrics.classifyAircraftClass(currentTruth.category, pass.icaoType);
+    if (detectedClass.id !== 'unclassified' || !pass.aircraftClass) pass.aircraftClass = detectedClass.id;
     const delayBin = delay / span.kmPerBin;
     const delayInMap = delayBin >= span.delayMinBin && delayBin <= span.delayMaxBin;
     const aboveFloor = delayBin >= span.detectionMinDelayBin;
@@ -1788,7 +2082,36 @@ class EvidenceStatistics {
     observeMeasuredCoverage(pass, timestamp, span.cpiSeconds,
       associationValid && coverage?.scored === true, coverage?.support, coverage?.interval);
     if (!associationValid) pass.associationAbstainedFrames = (pass.associationAbstainedFrames || 0) + 1;
-    if (trackedAssociation) rememberRadarCoverage(this.state, pass, currentTruth);
+    if (trackedAssociation) {
+      rememberRadarCoverage(this.state, pass, currentTruth);
+      const trackIdentity = trackedKey || (trackedAssociation.tracker?.id !== null &&
+        trackedAssociation.tracker?.id !== undefined ? String(trackedAssociation.tracker.id) : null);
+      if (trackIdentity) {
+        pass.associatedTrackKeys ||= [];
+        if (!pass.associatedTrackKeys.includes(trackIdentity) && pass.associatedTrackKeys.length < 128)
+          pass.associatedTrackKeys.push(trackIdentity);
+        pass.associatedTrackCount = pass.associatedTrackKeys.length;
+      }
+      if (finite(currentTruth.slant_range_km)) {
+        const altFt = finite(currentTruth.altitude_geom_ft) ? currentTruth.altitude_geom_ft :
+          currentTruth.altitude_baro_ft;
+        const rangeProduct = finite(currentTruth.transmitter_range_km) ?
+          currentTruth.slant_range_km * currentTruth.transmitter_range_km : null;
+        radarMetrics.updateRangeLeaderboard(this.state.rangeLeaderboard ||= emptyRangeLeaderboard(this.key), {
+          aircraft_class: pass.aircraftClass || 'unclassified',
+          slant_range_km: currentTruth.slant_range_km,
+          ground_range_km: currentTruth.ground_range_km,
+          delay_km: currentTruth.delay_km,
+          bistatic_range_product_km2: rangeProduct,
+          altitude_ft: altFt,
+          flight: pass.flight || '',
+          hex: pass.hex || '',
+          icao_type: pass.icaoType || '',
+          category: currentTruth.category || null,
+          timestamp_ms: timestamp
+        });
+      }
+    }
     pass.firstEligibleAt = finite(pass.firstEligibleAt) ?
       Math.min(pass.firstEligibleAt, timestamp) : timestamp;
     pass.lastEligibleAt = finite(pass.lastEligibleAt) ?
@@ -2121,7 +2444,7 @@ class EvidenceStatistics {
       pass.startedAt >= (this.state.liveScoreContract?.startedAt ?? -Infinity));
   }
 
-  summarize(duration, timestamp, currentContractOnly = false) {
+  summarize(duration, timestamp, currentContractOnly = false, coverageSnapshots) {
     const cutoff = duration === Infinity ? -Infinity : timestamp - duration;
     const included = pass => pass.siteKey === this.key && pass.lastAt >= cutoff &&
       (!pass.evaluationContractHash || pass.evaluationContractHash === this.scoreContractHash) &&
@@ -2183,7 +2506,7 @@ class EvidenceStatistics {
       tracking_yield: ratio(trackedCount, comparableCount),
       denominator_semantics: 'eligible passes have >=3 fresh searchable presence CPIs; yield and misses require >=3 association-eligible CPIs',
       cpi_exposure: exposure,
-      measured_track_coverage: measuredCoverage.aggregate([coverageBasis(observed)], {from: cutoff, to: timestamp}),
+      measured_track_coverage: summarizeMeasuredCoverage(observed, cutoff, timestamp, coverageSnapshots),
       live_to_date: {eligible_passes: liveEligible.length,
         association_eligible_passes: liveComparable.length,
         association_unresolved_passes: liveEligible.length - liveComparable.length,
@@ -2233,10 +2556,66 @@ class EvidenceStatistics {
           sum + (pass.outsideClutterFrames || 0), 0)} };
   }
 
+  radarMetricsSnapshot(windows, lifetimeWindow, trackPop) {
+    const cpiSeconds = this.limits?.cpiSeconds || .5;
+    const falseLedger = this.state.falseAlarmLedger || emptyFalseAlarmLedger(this.key);
+    const lifetimeTotals = trackPop?.lifetime_totals || {
+      total: trackPop?.retained_tracks || 0,
+      associated: trackPop?.adsb_associated_tracks || 0,
+      unassociated: trackPop?.unassociated_tracks || 0
+    };
+    const hasSimilarityModel = (trackPop?.empirical_reference_tracks || 0) >= 5 &&
+      (lifetimeTotals.unassociated || 0) === (trackPop?.unassociated_tracks || 0);
+    const falseRates = radarMetrics.summarizeFalseRates({
+      adsbEnabled: this.config.truth?.adsb?.enabled === true,
+      trackerEnabled: this.config.process?.tracker?.enable !== false,
+      trackerCpis: falseLedger.trackerCpis || 0,
+      observedTrackerSeconds: falseLedger.observedTrackerSeconds || 0,
+      unassociatedTracks: lifetimeTotals.unassociated || 0,
+      totalTracks: lifetimeTotals.total || 0,
+      associatedTracks: lifetimeTotals.associated || 0,
+      aircraftLikeUnassociatedTracks: trackPop?.similarity_bands?.['high-similarity'] || 0,
+      hasSimilarityModel,
+      detectionCpis: falseLedger.detectionCpis || 0,
+      totalDetections: falseLedger.totalDetections || 0,
+      unassociatedDetections: falseLedger.unassociatedDetections || 0,
+      evaluatedCells: falseLedger.evaluatedCells || 0
+    });
+    const accuracy = radarMetrics.summarizeAccuracy(this.state.accuracyLedger || {}, {
+      bearingEnabled: this.config.process?.bearing?.enable === true
+    });
+    const observedPasses = this.retainedPasses().concat(Object.values(this.state.active))
+      .filter(pass => pass.siteKey === this.key);
+    const fragmentationLatency = radarMetrics.summarizeFragmentationAndLatency(
+      observedPasses, this.state.rollup, cpiSeconds);
+    const rfHealth = radarMetrics.summarizeRfHealth(this.state.rfHealthLedger || {}, {
+      clutterEnabled: this.config.process?.clutter?.enable !== false,
+      directPathNullDb: this.config.process?.surveillance_fusion?.direct_path_null_db ?? null
+    });
+    const rangeLeaderboard = radarMetrics.summarizeRangeLeaderboard(
+      this.state.rangeLeaderboard || {}, observedPasses);
+    const dayBands = windows?.day?.receiver_slant_range_strata?.bands || {};
+    const lifeBands = (lifetimeWindow || windows?.lifetime)?.receiver_slant_range_strata?.bands || {};
+    const dayCurve = radarMetrics.computeRangeCurve(dayBands);
+    const rangePdCurve = dayCurve.points.length >= 2 ? dayCurve : radarMetrics.computeRangeCurve(lifeBands);
+    return {
+      false_rates: falseRates,
+      accuracy,
+      track_fragmentation_latency: fragmentationLatency,
+      rf_health: rfHealth,
+      range_leaderboard: rangeLeaderboard,
+      range_pd_curve: rangePdCurve
+    };
+  }
+
   status(bearing = {}) {
     this.auditRetainedCaptures();
     const timestamp = this.now();
+    const coverageSnapshots = [];
     const live = this.latest.bearing?.data || [];
+    const trackPop = this.trackPopulation.snapshot();
+    const windows = Object.fromEntries(Object.entries(WINDOWS).map(([name, duration]) =>
+      [name, this.summarize(duration, timestamp, false, coverageSnapshots)]));
     return {schema: this.state.schema, site_key: this.key, updated_at: this.state.updatedAt,
       timing_policy: this.timingPolicy,
       collecting: this.config.truth?.adsb?.enabled === true && Boolean(this.limits) && geographicContext(this.config).available,
@@ -2246,9 +2625,9 @@ class EvidenceStatistics {
       capture_admission: this.state.captureAdmission,
       event_time: {rejections: this.eventTimeRejections,
         last_rejection: this.lastEventTimeRejection},
-      track_population: this.trackPopulation.snapshot(),
-      windows: Object.fromEntries(Object.entries(WINDOWS).map(([name, duration]) =>
-        [name, this.summarize(duration, timestamp)])),
+      track_population: trackPop,
+      ...this.radarMetricsSnapshot(windows, windows.lifetime, trackPop),
+      windows,
       bearing: {...bearing, live: {tracks: live.length,
         publishable: live.filter(item => item.publishable === true).length,
         resolved: live.filter(item => item.resolved === true).length,
@@ -2298,6 +2677,7 @@ class EvidenceStatistics {
 
   liveStatus() {
     const timestamp = this.now();
+    const coverageSnapshots = [];
     const contractStartedAt = this.state.liveScoreContract?.startedAt || timestamp;
     const active = Object.values(this.state.active).filter(pass => this.isLivePass(pass))
       .map(pass => ({pass_id: pass.id, hex: pass.hex, flight: pass.flight,
@@ -2338,6 +2718,10 @@ class EvidenceStatistics {
     const hour = end => this.retainedPasses().filter(pass => this.isLivePass(pass) && sameRun(pass) &&
       pass.lastAt >= end - WINDOWS.hour && pass.lastAt < end && associationCpis(pass) >= 3);
     const mixAdjusted = standardizedComparison(hour(timestamp), hour(timestamp - WINDOWS.hour));
+    const windows = Object.fromEntries(Object.entries(WINDOWS).map(
+      ([name, duration]) => [name, this.summarize(duration, timestamp, true, coverageSnapshots)]));
+    const currentSetupLifetime = this.summarize(Infinity, timestamp, false, coverageSnapshots);
+    const trackPop = this.trackPopulation.snapshot({since: contractStartedAt});
     return {schema: 'vectorwarp-live-aircraft-scorecard-v1', updated_at: this.state.updatedAt,
       timing_policy: this.timingPolicy, decision_grade: decisionGrade, warning,
       adsb_quality: adsbQuality(this.config),
@@ -2357,9 +2741,9 @@ class EvidenceStatistics {
         this.limits?.provisionalTimeUncertaintyS : 0,
       limits: {...this.limits, delay_definition: 'excess_bistatic_path_km',
         geometry_model: 'three-dimensional-WGS84-bistatic-slant-path'},
-      windows: Object.fromEntries(Object.entries(WINDOWS).map(
-        ([name, duration]) => [name, this.summarize(duration, timestamp, true)])),
-      current_setup_lifetime: this.summarize(Infinity, timestamp),
+      windows,
+      current_setup_lifetime: currentSetupLifetime,
+      ...this.radarMetricsSnapshot(windows, currentSetupLifetime, trackPop),
       mix_adjusted_previous_hour_comparison: {...mixAdjusted,
         sensitivity_epoch_id: sensitivityEpoch?.id || null,
         excluded_cross_run_or_unknown_passes: finalizedPasses.filter(pass =>
@@ -2382,7 +2766,7 @@ class EvidenceStatistics {
           ...(this.state.associationDiagnostics || {detection: {}, tracker: {}})},
         recent_cpi_joins: [...joinFrames.values()].sort((left, right) =>
           left.timestamp_ms - right.timestamp_ms).slice(-20)},
-      track_population: this.trackPopulation.snapshot({since: contractStartedAt}),
+      track_population: trackPop,
       active_passes: active, recent_finalized_passes: finalized,
       recent_scored_passes: scoredFinalized};
   }

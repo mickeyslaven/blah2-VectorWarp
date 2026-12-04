@@ -5,6 +5,7 @@
 #include "process/conditioning/ArrayReferenceSynthesizer.h"
 #include "process/utility/FixedExecutor.h"
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -27,7 +28,8 @@ public:
     // Shares the existing pool after frontend work has joined. This capacity
     // is allocated from the canonical signal-bank CPU budget, not path count.
     size_t temporalWorkers = 1;
-    // A RadarBank supplies an immutable global clutter-budget share per lane.
+    // A RadarBank supplies an immutable total share per lane, split across
+    // its surveillance paths. A smaller share also bounds active path callers.
     // Zero retains the single-pipeline environment/default behavior.
     size_t clutterWorkerSlots = 0;
   };
@@ -41,9 +43,16 @@ public:
   // replacing CPU clutter workspaces after hardware qualification/fallback.
   void setBorrowed(bool borrowed);
   bool clutter(IqData& reference, const std::vector<IqData*>& surveillance);
+  struct ReferenceClutterTiming {
+    double clutterMs = 0, referenceMs = 0, waitMs = 0, overlapMs = 0;
+    bool available = false, concurrent = false;
+  };
+  // The optional preparation may read immutable input and write only its own
+  // reference workspace. It is joined before return, including either failure.
   bool clutter_float(const std::complex<float>* reference,
     const std::vector<const std::complex<float>*>& surveillance,
-    uint32_t samples);
+    uint32_t samples, const std::function<void()>& prepareReference = {},
+    ReferenceClutterTiming* timing = nullptr);
   void ambiguity(const IqData& reference,
     const std::vector<IqData*>& surveillance,
     const std::vector<Ambiguity*>& processors, bool preserveSurveillance);
@@ -53,6 +62,10 @@ public:
   void ambiguity_borrowed_reference(const std::complex<double>* reference,
     uint32_t samples, const std::vector<Ambiguity*>& processors);
   std::vector<WienerHopf::FilteredView> borrowed_views() const;
+  // Actual transform slots per path (including each path's caller), and the
+  // maximum number of those callers that clutter dispatch may run together.
+  std::vector<size_t> clutter_worker_slots() const;
+  size_t clutter_path_workers() const;
 
 private:
   Config config_;
@@ -61,5 +74,6 @@ private:
   std::unique_ptr<WienerHopf::PreparedReference> prepared_;
   std::unique_ptr<blah2::utility::FixedExecutor> executor_;
   void initializeShared();
+  uint32_t clutterWorkerSlots(size_t path) const;
 };
 }

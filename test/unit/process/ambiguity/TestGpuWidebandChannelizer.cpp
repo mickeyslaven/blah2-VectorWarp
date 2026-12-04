@@ -510,10 +510,10 @@ TEST_CASE("wideband GPU plan preserves independent lane metadata")
   REQUIRE(dispatch.lanes[1].outputOffset <= dispatch.lanes[2].outputOffset);
 
   const std::string shader = Plan::qualificationShaderSource();
-  REQUIRE(shader.find("GL_ARB_gpu_shader_fp64") != std::string::npos);
+  REQUIRE(shader.find("GL_ARB_gpu_shader_fp64") == std::string::npos);
   REQUIRE(shader.find("binding=0") != std::string::npos);
   REQUIRE(shader.find("lane<p.laneCount") != std::string::npos);
-  REQUIRE(shader.find("double center=packDouble2x32(c.xy)") !=
+  REQUIRE(shader.find("vec2 center=ff_from_f64_bits(c.xy)") !=
     std::string::npos);
 }
 

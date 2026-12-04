@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+#include "GpuMemory.h"
 #include "GpuResidentWire.h"
 #include "GpuResidentEvidenceLayout.h"
 #include <array>
@@ -19,7 +21,13 @@ struct ReferenceState {
  std::array<std::complex<double>,8> weights{};
  double coherentFraction=0,coherentGainDb=0,scale=0;
 };
+struct ReferenceAnchorProof {
+ bool computed=false;
+ uint32_t physicalChannel=UINT32_MAX;
+ std::optional<std::complex<double>> pilot,gauge;
+};
 struct ReadyProof {
+ ReferenceAnchorProof anchor;
  uint64_t frame=0,consumed=0,referenceGeneration=0;
  uint32_t stages=0,batchCapacity=0;
  std::array<uint32_t,16> referenceStatus{},residentStatus{},shape{};
@@ -55,7 +63,7 @@ uint64_t sum=0;
 for(uint32_t i=0;i<16;++i){size_t at=64+32*i;
 if(i>=a.heaps){r.zeros(at,32);
 continue;}const auto physical=r.u64(at),limit=r.u64(at+8),used=r.u64(at+16);
-wire::require(limit<=std::min<uint64_t>(2ULL<<30,physical-physical/4)&&used<=limit&&r.u32(at+24)<=1,"Resident heap proof bounds");
+wire::require(limit<=std::min<uint64_t>(gpu_memory::maximumDeviceBytes,physical-physical/4)&&used<=limit&&r.u32(at+24)<=1,"Resident heap proof bounds");
 r.zeros(at+28,4);
 sum=wire::add(sum,used);}wire::require(sum==a.used,"Resident heap proof sum differs");
 for(uint32_t i=0;i<32;++i){if(i>=a.types)r.zeros(576+8*i,8);
@@ -87,12 +95,31 @@ s.scale=r.f64(208);
 wire::require(std::isfinite(s.coherentFraction)&&std::isfinite(s.coherentGainDb)&&std::isfinite(s.scale)&&s.scale>=0,"Resident checkpoint metrics invalid");
 r.zeros(216,40);
 return s;}
+inline ReferenceAnchorProof referenceAnchorProof(ConstBytes b,uint64_t frame,uint64_t consumed) {
+ wire::Reader r{b}; constexpr size_t i=evidence::ready::anchor; ReferenceAnchorProof out;
+ if(!r.u32(i)){r.zeros(i,evidence::ready::anchorBytes);return out;}
+ const auto flags=r.u32(i+28);
+ wire::require(r.u32(i)==0x504c5431 && r.u32(i+4)==64 && r.u64(i+8)==frame && r.u64(i+16)==consumed &&
+   !(flags&~3u),"Resident source anchor frame or shape differs");
+ out.computed=true; out.physicalChannel=r.u32(i+24);
+ const auto read=[&](size_t at){return std::complex<double>(r.f64(at),r.f64(at+8));};
+ if(flags&1u) {
+   const auto z=read(i+32); const double energy=std::norm(z);
+   wire::require(std::isfinite(energy)&&energy>0&&energy<=1+1e-9,"Resident source pilot invalid");out.pilot=z;
+ }else r.zeros(i+32,16);
+ if(flags&2u) {
+   const auto z=read(i+48);
+   wire::require(std::abs(std::norm(z)-1.)<=1e-12,"Resident reference gauge invalid");out.gauge=z;
+ }else r.zeros(i+48,16);
+ return out;
+}
 inline ReadyProof readyProof(ConstBytes b){proof_detail::common(b,readyEvidenceBytes,Phase::referenceReady);
 wire::Reader r{b};
 ReadyProof p;
 p.frame=r.u64(40);
 p.consumed=r.u64(56);
 p.referenceGeneration=r.u64(80);
+p.anchor=referenceAnchorProof(b,p.frame,p.consumed);
 p.stages=r.u32(92);
 p.batchCapacity=r.u32(116);
 proof_detail::words(r,evidence::ready::referenceStatus,p.referenceStatus);

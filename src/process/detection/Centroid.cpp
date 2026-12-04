@@ -17,7 +17,16 @@ Centroid::~Centroid()
 {
 }
 
-std::unique_ptr<Detection> Centroid::process(Detection *x, double currentCpiPreferenceSnr)
+bool Centroid::inSuppressionNeighborhood(double delay, double doppler,
+  double otherDelay, double otherDoppler) const
+{
+  return otherDelay > delay - nDelay && otherDelay < delay + nDelay &&
+    otherDoppler > doppler - nDoppler * resolutionDoppler &&
+    otherDoppler < doppler + nDoppler * resolutionDoppler;
+}
+
+std::unique_ptr<Detection> Centroid::process(Detection *x, double currentCpiPreferenceSnr,
+  std::vector<size_t>* suppressedBy)
 { 
   const auto delay = x->get_delay(), doppler = x->get_doppler(), snr = x->get_snr();
   const auto finite = [&](size_t i) {
@@ -33,23 +42,19 @@ std::unique_ptr<Detection> Centroid::process(Detection *x, double currentCpiPref
   std::vector<uint32_t> spatial;
 
   const size_t nDetections = std::min({delay.size(), doppler.size(), snr.size()});
+  if (suppressedBy) suppressedBy->assign(nDetections, SIZE_MAX);
   for (size_t i = 0; i < nDetections; i++)
   {
     if (!finite(i)) continue;
-    // Keep bounds signed/double: uint16 underflow previously made a detection
-    // near delay zero immune to nearby stronger detections.
-    const double delayMin = delay[i] - nDelay, delayMax = delay[i] + nDelay;
-    const double dopplerMin = doppler[i] - (nDoppler * resolutionDoppler);
-    const double dopplerMax = doppler[i] + (nDoppler * resolutionDoppler);
     bool isCentroid = true;
     
     for (size_t j = 0; j < nDetections; j++)
     {
       if (j == i || !finite(j)) continue;
-      if (delay[j] > delayMin && delay[j] < delayMax &&
-          doppler[j] > dopplerMin && doppler[j] < dopplerMax &&
+      if (inSuppressionNeighborhood(delay[i], doppler[i], delay[j], doppler[j]) &&
           (rank(i) < rank(j) || (rank(i) == rank(j) && snr[i] < snr[j]))) {
         isCentroid = false;
+        if (suppressedBy) (*suppressedBy)[i] = j;
         break;
       }
     }

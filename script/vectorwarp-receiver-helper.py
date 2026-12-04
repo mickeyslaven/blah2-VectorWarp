@@ -144,6 +144,13 @@ def parse_manifest(path):
     receivers = values.get('compiled_receivers', '').split(',')
     require(receivers and all(item in TYPES for item in receivers) and len(set(receivers)) == len(receivers),
             'INVALID_MANIFEST', 'Installed build manifest must declare the exact live backends.')
+    local_raw = values.get('local_build_receivers', '')
+    local = [item for item in local_raw.split(',') if item]
+    require(all(item in TYPES for item in local) and len(set(local)) == len(local),
+            'INVALID_MANIFEST', 'Installed build manifest contains invalid local_build_receivers.')
+    for item in local:
+        if item not in receivers:
+            receivers.append(item)
     return receivers
 
 

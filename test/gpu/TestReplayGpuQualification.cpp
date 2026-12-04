@@ -32,6 +32,39 @@ int main()try{
  unsetenv("VECTORWARP_GPU_ARTIFACT_TEST_PATH");unsetenv("VECTORWARP_GPU_ARTIFACT_TEST_SHA256");
  unsetenv("VECTORWARP_GPU_ARTIFACT_TEST_STAT");
  a::state().pins.clear();
+ for(const auto fault:{"none","missing","path","sha256","stat"})childCheck([&]{
+   const auto image=a::inspect(a::executable());
+   const std::string nonce="0123456789abcdef0123456789abcdef";
+   setenv("VECTORWARP_GPU_ARTIFACT_NONCE",nonce.c_str(),1);
+   for(const auto* field:{"PATH","SHA256","STAT"})
+    unsetenv((std::string("VECTORWARP_GPU_ARTIFACT_WORKER_")+field).c_str());
+   for(const auto& key:{std::string("PROCESSOR"),std::string(a::workerPin(a::WorkerRole::standard))}){
+    if(key!="PROCESSOR"&&std::string(fault)=="missing")continue;
+    for(const auto& pin:std::map<std::string,std::string>{{"PATH",image.path},{"SHA256",image.sha256},{"STAT",image.stat}}){
+     auto value=pin.second;
+     if(key!="PROCESSOR"){
+      if(pin.first=="PATH"&&std::string(fault)=="path")value=pinned.path;
+      if(pin.first=="SHA256"&&std::string(fault)=="sha256")value=std::string(64,'0');
+      if(pin.first=="STAT"&&std::string(fault)=="stat")value="0:0:0:0:0:0:0";
+     }
+     setenv(("VECTORWARP_GPU_ARTIFACT_"+key+'_'+pin.first).c_str(),value.c_str(),1);
+    }
+   }
+   int pair[2];check(!socketpair(AF_UNIX,SOCK_DGRAM,0,pair),"Worker artifact socketpair failed");
+   const int reader=fcntl(pair[1],F_DUPFD_CLOEXEC,10);
+   check(reader>=0&&dup2(pair[0],a::workerDescriptor)==a::workerDescriptor,"Worker artifact descriptor failed");
+   const auto recipe=std::to_string(getppid())+' '+a::channelIdentity(a::workerDescriptor);
+   setenv("VECTORWARP_GPU_ARTIFACT_CHANNEL",recipe.c_str(),1);
+   const auto start=[&]{a::workerStart();};
+   if(std::string(fault)!="none"){
+    rejects(start);char receipt[4096];
+    check(recv(reader,receipt,sizeof(receipt),MSG_DONTWAIT)<0,"Rejected worker emitted an artifact receipt");
+   }else{
+    start();char receipt[4096];const auto size=recv(reader,receipt,sizeof(receipt),MSG_DONTWAIT);
+    check(size>0,"Worker startup artifact receipt missing");
+   }
+   close(reader);
+  });
  childCheck([&]{
   setenv("VECTORWARP_GPU_ARTIFACT_NONCE","stale-hostile-nonce",1);
   setenv("VECTORWARP_GPU_ARTIFACT_WORKER_PATH","/never/hash/live/worker",1);

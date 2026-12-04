@@ -3,16 +3,15 @@ const assert=require('assert/strict');
 const {intersectionEllipse}=require('./altitude-envelope-fusion');
 const {localPoint3d,excessPath3d,fuseTrackCohort,MultiIlluminatorTrackFuser}=require('./multi-illuminator-track-fusion');
 const C=299792.458;
-// Exact currently configured site coordinates; all input returns below are
-// synthetic radar measurements, never a claim about observed field accuracy.
-const receiver={latitude:40.4421967375442,longitude:-80.05656014497772,altitude:349.65};
-const towerA={latitude:40.495278,longitude:-80.004444,altitude:691.8};
-const towerB={latitude:40.46325,longitude:-80.0043056,altitude:615};
+// Synthetic multi-site geometry; all input returns below are synthetic radar measurements.
+const receiver={latitude:38.0,longitude:-78.0,altitude:350};
+const towerA={latitude:38.053,longitude:-77.948,altitude:690};
+const towerB={latitude:38.021,longitude:-77.948,altitude:615};
 const definitions=[['TX-A',509e6,towerA],['TX-B',515e6,towerA],['TX-C',527e6,towerB]].map(
   ([id,frequency_hz,transmitter])=>({id,frequency_hz,transmitter,enabled:true,output_sample_rate_hz:6.144e6}));
 const config={location:{rx:receiver},process:{data:{cpi:1},multi_illuminator:{enabled:true,illuminators:definitions},
   tracker:{initiate:{M:3,N:5}}}};
-const target={latitude:40.48,longitude:-80.12,altitude:5000};
+const target={latitude:38.038,longitude:-78.064,altitude:5000};
 const base=localPoint3d(receiver,target), velocity=[.08,.03,.005];
 function frames(index=0,configuration=config,point=base,v=velocity) {
   return configuration.process.multi_illuminator.illuminators.map(d=>{
@@ -51,7 +50,7 @@ const truthDistance=Math.min(...allVertices.map(p=>Math.hypot(p.local_east_km-ba
 assert.ok(truthDistance<=Math.max(...result.position_candidates.map(c=>c.position_envelope.sampling_cover_radius_km)),
   'Sampling cover retains the actual target without assuming its altitude');
 const duplicateConfig=structuredClone(config);
-duplicateConfig.process.multi_illuminator.illuminators.push({...definitions[0],id:'HP-primary'});
+duplicateConfig.process.multi_illuminator.illuminators.push({...definitions[0],id:'TX-A-duplicate'});
 const duplicate=fuseTrackCohort(frames(0,duplicateConfig),duplicateConfig);
 assert.equal(duplicate.position_candidates.length,result.position_candidates.length);
 assert.equal(duplicate.position_candidates[0].position_envelope.normal_sigma_km,
@@ -157,7 +156,7 @@ assert.equal(truthRuns[0],truthRuns[1]);assert.equal(truthRuns[1],truthRuns[2]);
 
 // Sampled nominal ranges cover targets on both sides of the site baseline and
 // at different nonzero heights. No zero-altitude layer is silently substituted.
-for(const latitude of [40.40,40.48,40.54]) for(const longitude of [-80.15,-79.99]) for(const altitude of [500,5000,12000]) {
+for(const latitude of [37.96,38.04,38.10]) for(const longitude of [-78.09,-77.93]) for(const altitude of [500,5000,12000]) {
   const point=localPoint3d(receiver,{latitude,longitude,altitude});
   const r=fuseTrackCohort(frames(0,config,point,[0,0,0]),config);
   const close=r.position_candidates.some(c=>c.position_envelope.vertices.some(p=>

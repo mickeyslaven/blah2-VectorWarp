@@ -15,11 +15,11 @@ struct LaneBudget {
   const uint32_t sessions, maximumWorkers;
   const uint64_t totalBytes, bytesPerSession;
   LaneBudget(uint32_t lanes, uint32_t maximumSessions = 8,
-      uint64_t maximumBytes = 3ULL << 30)
+      uint64_t maximumBytes = 6ULL << 30)
     : sessions(std::min(lanes, maximumSessions)), maximumWorkers(maximumSessions), totalBytes(maximumBytes),
       bytesPerSession(sessions ? maximumBytes / sessions : 0) {
     if (!lanes || !maximumSessions || maximumSessions > 8 ||
-        maximumBytes < (64ULL << 20) || maximumBytes > (4ULL << 30))
+        maximumBytes < (64ULL << 20) || maximumBytes > (8ULL << 30))
       throw std::invalid_argument("Resident lane aggregate budget is invalid");
   }
   bool additionalWorkerAvailable(uint32_t lane) const {

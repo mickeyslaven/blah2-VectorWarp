@@ -9,7 +9,7 @@ const http = require('http');
 const express = require('express');
 const {configuredApiPort, defaultRegistryPath, nodeCapabilities, nodeRole, registry,
   installNodeFederation, localNodeOrigin, discoverLocalNode,
-  nodeStatisticsTimeout} = require('./node-federation');
+  nodeStatisticsTimeout, FEDERATION_ASSOCIATION_MAX_BYTES} = require('./node-federation');
 
 test('coordinator role requires an explicit portable declaration', () => {
   assert.equal(nodeRole({}), 'radar');
@@ -156,7 +156,7 @@ test('three-channel HTTP federation keeps exact node-wide coverage below the exi
   assert.deepEqual(summary.measured_track_coverage,
     coverage.aggregate(full.channels.map(channel => channel.measured_track_basis)));
   assert.equal(JSON.stringify(summary).includes('measured_track_basis'), false);
-  remote.state.scorecard = {oversized: 'x'.repeat(1024 * 1024)};
+  remote.state.scorecard = {oversized: 'x'.repeat(FEDERATION_ASSOCIATION_MAX_BYTES)};
   // A fresh coordinator has no cached healthy evidence to hide rejection.
   process.env.VECTORWARP_NODE_ROLE = 'coordinator';
   let fresh;

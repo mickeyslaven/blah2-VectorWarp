@@ -48,7 +48,7 @@ struct Fixture {
  static constexpr uint32_t alphaBase=offsetBase+rows*33*8;
  Context& context;
  gpu_postprocess::Layout layout=gpu_postprocess::layout(rows,columns,8);
- Buffer metadata,fused,scratch,history,power,banks,maps,weights,angles;
+ Buffer metadata,fused,scratch,history,power,banks,maps,weights,angles,history32;
  std::unique_ptr<Kernel> levels,tbd,legacyTbd,former64Tbd,cfar,legacyCfar;
  std::vector<std::unique_ptr<Kernel>> detectorKernels;
  std::vector<double> observed;
@@ -62,32 +62,30 @@ struct Fixture {
   fused(c,cells*16,host,preferred),scratch(c,layout.bytes,host,preferred),
   history(c,cells*8*8,host,preferred),power(c,cells*8,host,preferred),
   banks(c,cells*4*8,host,preferred),maps(c,8,host,preferred),weights(c,8,host,preferred),
-  angles(c,cells*8*4,host,preferred){
+  angles(c,cells*8*4,host,preferred),history32(c,cells*8*4,host,preferred){
   require(layout.bytes==gpu_postprocess::layout(rows,columns,1).bytes+uint64_t(36)*cells*4&&
     gpu_postprocess::layout(rows,columns,4).bytes==layout.bytes,
     "Current-CPI family allocated an extra per-cell scratch bank");
-  const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles};
+  const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32};
   const auto sources=gpu_postprocess::shaderSources();
   levels=std::make_unique<Kernel>(c,sources[0].second.c_str(),buffers);
   tbd=std::make_unique<Kernel>(c,sources[10].second.c_str(),buffers);
-  // Independent former geometry: restore literal 64-lane storage/indexing,
-  // reduction and dispatch below. Offset and CFAR arithmetic stay identical.
+  // Independent 64-lane workgroup geometry: compare 32-lane vs 64-lane dispatch.
   auto former64=sources[10].second;
   const auto restoreGeometry=[&](const std::string& from,const std::string& to,unsigned expected){
    size_t pos=0;unsigned replaced=0;
    while((pos=former64.find(from,pos))!=std::string::npos){former64.replace(pos,from.size(),to);pos+=to.size();++replaced;}
    require(replaced==expected,"Former 64-lane geometry oracle seam changed");};
   restoreGeometry("layout(local_size_x=32)","layout(local_size_x=64)",1);
-  restoreGeometry("#define TBD_LOCAL_SIZE 32u\n","",1);
-  for(const auto* name:{"pathBest2","pathBest4","pathBest8","pathCode2","pathCode4","pathCode8"})
-   restoreGeometry(std::string(name)+"[TBD_LOCAL_SIZE]",std::string(name)+"[64]",1);
-  restoreGeometry("gl_NumWorkGroups.x*TBD_LOCAL_SIZE","gl_NumWorkGroups.x*64u",2);
-  restoreGeometry("for(uint stride=TBD_LOCAL_SIZE/2u;","for(uint stride=32u;",1);
+  restoreGeometry("#define TBD_LOCAL_SIZE 32u\n","#define TBD_LOCAL_SIZE 64u\n",1);
   former64Tbd=std::make_unique<Kernel>(c,former64.c_str(),buffers);
   auto legacy=sources[10].second;
-  const std::string lookup="int offset=m[35]==0u?0:int(m[m[35]+(row*(2u*m[93]+1u)+path/delayWidth)*m[74]+age]);";
-  const auto at=legacy.find(lookup);require(at!=std::string::npos,"Offset lookup seam missing");
-  legacy.replace(at,lookup.size(),"int offset=fractionalDelayOffset(readD(94u),row,uint(rr),age);");
+  const std::string lookup="int offset=offTable==0u?0:int(m[offBase+age]);";
+  size_t pos=0;unsigned replaced=0;
+  while((pos=legacy.find(lookup,pos))!=std::string::npos){
+   const std::string inlineOffset="int offset=fractionalDelayOffset(readD(94u),row,uint(rr),age);";
+   legacy.replace(pos,lookup.size(),inlineOffset);pos+=inlineOffset.size();++replaced;}
+  require(replaced==2u,"Offset lookup seam missing");
   legacyTbd=std::make_unique<Kernel>(c,legacy.c_str(),buffers);
   cfar=std::make_unique<Kernel>(c,sources[3].second.c_str(),buffers);
   auto scalarCounts=sources[3].second;const auto countsAt=scalarCounts.find("// Integer-only coverage reduction:");
@@ -104,7 +102,7 @@ struct Fixture {
  }
  void run(const History& input,double scale,uint32_t maximum=8,uint32_t available=8,
      bool angleGate=false,bool mismatch=false,uint32_t dopplerBins=4,bool legacy=false,uint32_t cfarPass=0,bool former64=false){
-  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles})
+  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32})
    std::memset(b->mapped,0,size_t(b->bytes));
   auto* m=static_cast<uint32_t*>(metadata.mapped);
   m[32]=rows;m[33]=columns;m[34]=cells;m[36]=layout.levels;m[37]=layout.powers;
@@ -139,25 +137,17 @@ struct Fixture {
    std::fill(beam+slot*cells,beam+(slot+1)*cells,mismatch&&age?5u:1u);}
   auto* f=static_cast<double*>(fused.mapped);
   for(uint32_t i=0;i<cells;++i){f[2*i]=std::sqrt(input[0][i]);f[2*i+1]=0;}
-  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles})b->flush(0,b->bytes);
+  for(Buffer* b:{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32})b->flush(0,b->bytes);
   gpu_reference::CommandOwner command(context);command.allocate();
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   check(vkBeginCommandBuffer(command.command,&begin),"fractional test begin");
   if(offsetWords){tbd->append(command.command,{offsetWords,3,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);}
   auto& paths=former64?former64Tbd:(legacy?legacyTbd:tbd);
   levels->append(command.command,{cells,0,0,0,0});barrier(command.command);
-  if(former64){
-   // Former Kernel::append divided these intentionally scaled counts by 128.
-   paths->append(command.command,{2*cells,0,0,0,0});barrier(command.command);
-   for(uint32_t first=0;first<(2*dopplerBins+1)*5;first+=64u){
-    paths->append(command.command,{128*cells,1,first,0,0});barrier(command.command);}
-   paths->append(command.command,{2*cells,2,0,0,0});barrier(command.command);
-  }else{
-   paths->append(command.command,{cells,0,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);
-   for(uint32_t first=0;first<(2*dopplerBins+1)*5;first+=gpu_postprocess::tbdLocalSize){
-    paths->append(command.command,{gpu_postprocess::tbdLocalSize*cells,1,first,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);}
-   paths->append(command.command,{cells,2,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);
-  }
+  const uint32_t localSize=former64?64u:gpu_postprocess::tbdLocalSize;
+  paths->append(command.command,{cells,0,0,0,0},localSize);barrier(command.command);
+  paths->append(command.command,{cells,1,0,0,0},localSize);barrier(command.command);
+  paths->append(command.command,{cells,2,0,0,0},localSize);barrier(command.command);
   // Full production CFAR over the longest mature bank, unchanged trial/PFA.
   if(available>=maximum)(legacy?legacyCfar:cfar)->append(command.command,{cells,cfarPass?cfarPass:m[80]+1,1,0,0});
   barrier(command.command);VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -259,7 +249,7 @@ struct Fixture {
   return ::blah2::detection::integrated_cfar::alpha(track_before_detect::passPfa(1e-6,m[74],2,m[93],bank),count,m[74])*(train/count);
  }
  void mixedFamilyMergeParity(){
-  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles};
+  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32};
    for(const auto& source:gpu_postprocess::shaderSources())detectorKernels.push_back(std::make_unique<Kernel>(context,source.second.c_str(),buffers));}
   struct Case{double current,deep,minimum;bool fresh;};
   for(const auto test:{Case{6,6,7,false},Case{6,8,7,false},Case{8,10,7,true},
@@ -330,7 +320,7 @@ struct Fixture {
   for(uint32_t c=0;c<columns;++c){m[colBounds+2*c]=uint32_t(std::max(0,int(c)-int(radius)+1));m[colBounds+2*c+1]=std::min(columns,c+radius);}
   std::fill_n(static_cast<double*>(power.mapped),cells,1.0);
   for(Buffer* b:{&metadata,&scratch,&banks,&power})b->flush(0,b->bytes);
-  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles};
+  if(detectorKernels.empty()){const std::vector<Buffer*> buffers{&metadata,&fused,&scratch,&history,&power,&banks,&maps,&weights,&angles,&history32};
    for(const auto& source:gpu_postprocess::shaderSources())detectorKernels.push_back(std::make_unique<Kernel>(context,source.second.c_str(),buffers));}
   gpu_reference::CommandOwner command(context);command.allocate();VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   check(vkBeginCommandBuffer(command.command,&begin),"Bank parity recording");
@@ -393,12 +383,98 @@ struct Fixture {
  }
 };
 
+// The production selection shader must preserve the actual winning phasor,
+// including its sign/phase, while leaving amplitude and beam ordering exact.
+void selectedComplexFusionParity(Context& context){
+ constexpr uint32_t nr=7,nc=3,n=nr*nc,channels=3,beams=8;
+ constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+ constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ Buffer maps(context,n*channels*8,host,preferred),weights(context,beams*channels*8,host,preferred),
+  fused(context,n*16,host,preferred),selected(context,n*16,host,preferred),
+  status(context,64,host,preferred),bank(context,n*beams*8,host,preferred);
+ for(bool whiten:{false,true})for(bool tied:{false,true}){
+  CoherentBeamBank::Config config;config.frequencyHz=100e6;config.beams=beams;
+  config.positionsM={{{0,0,0}},{{tied?0:.4,0,0}},{{0,tied?0:.7,0}}};
+  CoherentBeamBank cpu(config);
+  const std::vector<std::complex<double>> direct{{.8,.1},{.4,-.2},{.2,.4}};
+  const double scales[]={.5,1.25,2};cpu.calibrate(direct,whiten?scales:nullptr);
+  auto* packedWeights=static_cast<std::complex<float>*>(weights.mapped);
+  for(uint32_t channel=0;channel<channels;++channel){
+   std::vector<std::complex<double>> unit(channels);unit[channel]={1,0};
+   const auto values=cpu.complexBank(unit);
+   for(uint32_t beam=0;beam<beams;++beam)packedWeights[beam*channels+channel]=std::complex<float>(values[beam]);
+  }
+  weights.flush(0,weights.bytes);
+  for(bool replay:{false,true}){
+   std::vector<Buffer*> bindings{&maps,&fused,&status,&weights};if(replay)bindings.push_back(&bank);
+   Kernel baseline(context,gpu_resident::fusionShader(true,replay).c_str(),bindings);
+   bindings.push_back(&selected);
+   Kernel retained(context,gpu_resident::fusionShader(true,replay,true).c_str(),bindings);
+   for(unsigned frame=0;frame<2;++frame){
+    std::vector<Map<std::complex<double>>> inputs;
+    for(uint32_t channel=0;channel<channels;++channel)inputs.emplace_back(nr,nc);
+    std::vector<Map<std::complex<double>>*> views;
+    auto* packed=static_cast<std::complex<float>*>(maps.mapped);
+    for(uint32_t channel=0;channel<channels;++channel){auto& input=inputs[channel];views.push_back(&input);
+     input.delay={-1,0,1};input.doppler={-3,-2,-1,0,1,2,3};
+     for(uint32_t row=0;row<nr;++row)for(uint32_t col=0;col<nc;++col){
+      const uint32_t cell=row*nc+col;
+      std::complex<float> value{float(int((cell*13+channel*7)%23)-11)/8,
+       float(int((cell*5+channel*11)%19)-9)/8};
+      if(!cell)value={};
+      if(frame)value={-value.imag(),value.real()};
+      input.data[row][col]=std::complex<double>(value);
+      packed[channel*n+col*nr+(row+nr/2+1)%nr]=value;
+     }
+    }
+    maps.flush(0,maps.bytes);
+    const auto execute=[&](Kernel& kernel){
+     std::memset(status.mapped,0,size_t(status.bytes));status.flush(0,status.bytes);
+     gpu_reference::CommandOwner command(context);command.allocate();
+     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     check(vkBeginCommandBuffer(command.command,&begin),"Selected phasor recording");
+     gpu_resident::hostWrite(command.command);kernel.append(command.command,{n,nr,nc,channels,int32_t(beams)});
+     gpu_resident::hostRead(command.command);check(vkEndCommandBuffer(command.command),"Selected phasor recording end");
+     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command.command;
+     check(vkQueueSubmit(context.queue,1,&submit,context.fence),"Selected phasor submit");
+     check(vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_C(30000000000)),"Selected phasor fence");
+     check(vkResetFences(context.device,1,&context.fence),"Selected phasor fence reset");
+     status.invalidate(0,status.bytes);const auto* proof=static_cast<const uint32_t*>(status.mapped);
+     require(!proof[0]&&proof[6]==n*channels&&proof[7]==n,"Selected phasor fusion coverage differs");
+     fused.invalidate(0,fused.bytes);if(replay)bank.invalidate(0,bank.bytes);
+    };
+    execute(baseline);std::array<std::complex<double>,n> before{};std::memcpy(before.data(),fused.mapped,fused.bytes);
+    std::array<double,n*beams> beforeBank{};if(replay)std::memcpy(beforeBank.data(),bank.mapped,bank.bytes);
+    std::fill_n(static_cast<std::complex<double>*>(selected.mapped),n,
+     std::complex<double>{std::numeric_limits<double>::quiet_NaN(),0});selected.flush(0,selected.bytes);
+    execute(retained);selected.invalidate(0,selected.bytes);
+    require(std::memcmp(before.data(),fused.mapped,fused.bytes)==0,"Phasor retention changed detector amplitude/beam");
+    if(replay)require(std::memcmp(beforeBank.data(),bank.mapped,bank.bytes)==0,"Phasor retention changed replay bank");
+    Map<std::complex<double>> expected(nr,nc),complex(nr,nc);std::vector<uint32_t> beamIds;
+    cpu.process_into(views,expected,&beamIds,&complex);
+    const auto* actual=static_cast<const std::complex<double>*>(selected.mapped);
+    bool nonreal=false;
+    for(uint32_t cell=0;cell<n;++cell){const auto value=complex.data[cell/nc][cell%nc];
+     require(before[cell].imag()+1==beamIds[cell],"Selected GPU beam differs from canonical CPU winner");
+     require(std::abs(actual[cell]-value)<=2e-7*std::max(1.0,std::abs(value)),"Selected GPU phasor differs from CPU complex projection");
+     require(std::abs(std::abs(actual[cell])-before[cell].real())<=1e-12*std::max(1.0,before[cell].real()),
+      "Selected phasor is inconsistent with detector amplitude");
+     if(tied||!cell)require(beamIds[cell]==1,"Selected beam no longer uses first-wins ties");
+     nonreal=nonreal||std::abs(actual[cell].imag())>.01;
+    }
+    require(nonreal,"Selected complex fixture did not distinguish phase from real amplitude");
+   }
+  }
+ }
+ std::cout<<"PASS selected-complex fusion CPU/GPU parity whitening=off,on replay=off,on zero=1 ties=1 phase_rotation=1 detector_exact=1\n";
+}
+
 void coherentFusionPathParity(Fixture& fixture){
  auto& context=fixture.context;
  Buffer maps(context,cells*8,Fixture::host,Fixture::preferred),weights(context,4*8,Fixture::host,Fixture::preferred);
  auto* weight=static_cast<std::complex<float>*>(weights.mapped);
  std::fill(weight,weight+4,std::complex<float>{1,0});weights.flush(0,weights.bytes);
- Kernel fusion(context,gpu_resident::coherentFusionSource,{&maps,&fixture.fused,&fixture.metadata,&weights});
+ Kernel fusion(context,gpu_resident::coherentFusionSourceStr.c_str(),{&maps,&fixture.fused,&fixture.metadata,&weights});
  CoherentBeamBank::Config config;config.frequencyHz=100e6;config.beams=4;config.positionsM={{{0,0,0}}};
  CoherentBeamBank cpu(config);constexpr uint32_t centre=8*columns+32;
  for(uint32_t depth:{4u,8u}){
@@ -528,7 +604,7 @@ void adaptiveBearingParity(Context& context){
  const auto shaders=gpu_postprocess::shaderSources();
  const auto shader=std::find_if(shaders.begin(),shaders.end(),[](const auto& value){return value.first=="refine";});
  require(shader!=shaders.end(),"Bearing production shader missing");
- Kernel kernel(context,shader->second.c_str(),{&metadata,&unused,&scratch,&unused,&unused,&unused,&maps,&weights,&unused});
+ Kernel kernel(context,shader->second.c_str(),{&metadata,&unused,&scratch,&unused,&unused,&unused,&maps,&weights,&unused,&unused});
  Oracle::Config config;config.channels=channels;config.beams=beams;config.method=1;
  config.frequencyHz=539e6;config.radiusM=.2;config.referenceAnchor=1;
  config.guardRadius=0;config.trainingRadius=1;config.diagonalLoading=.1f;
@@ -1004,10 +1080,14 @@ void clutterScratchParity(Context& context){
 }
 
 int main(int argc,char** argv)try{
- require(argc==2&&std::string(argv[1])=="--software","Usage: testGpuTbdFractional --software");
+ const bool selectedOnly=argc==3&&std::string(argv[2])=="--selected-complex-only";
+ require((argc==2||selectedOnly)&&std::string(argv[1])=="--software",
+  "Usage: testGpuTbdFractional --software [--selected-complex-only]");
  auto instance=std::make_shared<::blah2::Instance>();auto candidate=softwareCandidate(*instance);
  std::cout<<"device="<<candidate.info.name<<" software_only=1\n";
- ::blah2::Context context(instance,candidate);Fixture fixture(context);
+ ::blah2::Context context(instance,candidate);
+ selectedComplexFusionParity(context);if(selectedOnly)return 0;
+ Fixture fixture(context);
  fixture.geometryParity();
  fixture.mixedFamilyMergeParity();
  clutterScratchParity(context);

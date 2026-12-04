@@ -1,5 +1,6 @@
 #include "Detection.h"
 #include "JsonArrayFile.h"
+#include "capture/Sha256.h"
 #include "data/meta/Constants.h"
 #include <iostream>
 #include <cstdlib>
@@ -11,6 +12,22 @@
 #include "rapidjson/document.h"
 #include "rapidjson/writer.h"
 #include "rapidjson/stringbuffer.h"
+
+std::string Detection::primary_sha256() const {
+  blah2::Sha256 hash;
+  const auto scalar = [&](const auto& value) { hash.update(&value, sizeof(value)); };
+  const auto values = [&](const auto& items) {
+    scalar(uint64_t(items.size()));
+    for (const auto& item : items) scalar(item);
+  };
+  values(delay); values(doppler); values(snr); values(spatial);
+  scalar(evidenceEpoch); scalar(evidenceSequence); scalar(uint64_t(evidence.size()));
+  for (const auto& item : evidence) {
+    scalar(item.epoch); scalar(item.newestSequence); scalar(item.depth); scalar(item.bank);
+    scalar(item.delayMotion); scalar(item.dopplerMotion); values(item.sequences);
+  }
+  return hash.finish();
+}
 
 // constructor
 Detection::Detection(std::vector<double> _delay, std::vector<double> _doppler, std::vector<double> _snr)
@@ -57,6 +74,50 @@ bool Detection::valid_evidence(const Evidence& value)
   return true;
 }
 
+bool Detection::valid_coherent_reinforcement(const Evidence& primary)
+{
+  if (!primary.coherentReinforcement || !valid_evidence(primary) ||
+      primary.depth != 1 || primary.bank != 0) return false;
+  bool any = false;
+  for (size_t index = 0; index < 3; ++index) {
+    const auto& family = primary.coherentReinforcement->families[index];
+    const auto& source = family.lineage;
+    if (!source.depth && !source.epoch && !source.newestSequence && !source.bank &&
+        !source.delayMotion && !source.dopplerMotion && !source.coherentReinforcement &&
+        std::all_of(source.sequences.begin(), source.sequences.end(), [](uint64_t x) { return !x; }) &&
+        !family.cutToThreshold && !family.row && !family.column && !family.beam && !family.phaseTrial) continue;
+    if (!valid_evidence(source) || source.coherentReinforcement ||
+        source.depth != (2u << index) || source.bank != 5 + index ||
+        source.epoch != primary.epoch || source.newestSequence != primary.newestSequence ||
+        family.beam > 511 || family.phaseTrial >= 2u * source.depth ||
+        !std::isfinite(family.cutToThreshold) || family.cutToThreshold <= 1) return false;
+    any = true;
+  }
+  return any;
+}
+
+bool Detection::reinforce_current(Evidence& primary, const Evidence& coherent,
+    double cutToThreshold, uint32_t row, uint32_t column, uint32_t beam,
+    uint32_t phaseTrial)
+{
+  if (!valid_evidence(primary) || primary.depth != 1 || primary.bank != 0 ||
+      !valid_evidence(coherent) || coherent.coherentReinforcement ||
+      coherent.bank < 5 || coherent.bank > 7 || coherent.depth != (2u << (coherent.bank - 5)) ||
+      coherent.epoch != primary.epoch || coherent.newestSequence != primary.newestSequence ||
+      beam > 511 || phaseTrial >= 2u * coherent.depth ||
+      !std::isfinite(cutToThreshold) || cutToThreshold <= 1 ||
+      (primary.coherentReinforcement && !valid_coherent_reinforcement(primary))) return false;
+  const size_t index = coherent.bank - 5;
+  if (primary.coherentReinforcement &&
+      primary.coherentReinforcement->families[index].cutToThreshold >= cutToThreshold) return false;
+  auto support = primary.coherentReinforcement ?
+    std::make_shared<CoherentReinforcement>(*primary.coherentReinforcement) :
+    std::make_shared<CoherentReinforcement>();
+  support->families[index] = {coherent, cutToThreshold, row, column, beam, phaseTrial};
+  primary.coherentReinforcement = std::move(support);
+  return true;
+}
+
 rapidjson::Value Detection::identity_json(uint64_t epoch, uint64_t sequence,
     rapidjson::Document::AllocatorType& allocator)
 {
@@ -71,7 +132,8 @@ rapidjson::Value Detection::evidence_json(const Evidence& item,
 {
   if (!valid_evidence(item)) return rapidjson::Value();
   rapidjson::Value value(rapidjson::kObjectType), sequences(rapidjson::kArrayType);
-  if (!compact) value.AddMember("kind", "temporal_power", allocator);
+  if (!compact) value.AddMember("kind",
+    item.bank >= 5 && item.bank <= 7 ? "phase_coherent" : "temporal_power", allocator);
   value.AddMember("epoch_exact", rapidjson::Value(std::to_string(item.epoch).c_str(), allocator), allocator);
   value.AddMember("newest_sequence_exact", rapidjson::Value(std::to_string(item.newestSequence).c_str(), allocator), allocator);
   value.AddMember("cpis", item.depth, allocator);
@@ -83,6 +145,24 @@ rapidjson::Value Detection::evidence_json(const Evidence& item,
   for (uint8_t age = 0; age < item.depth; ++age)
     sequences.PushBack(rapidjson::Value(std::to_string(item.sequences[age]).c_str(), allocator), allocator);
   value.AddMember("support_sequences_exact", sequences, allocator);
+  if (valid_coherent_reinforcement(item)) {
+    rapidjson::Value support(rapidjson::kArrayType);
+    for (const auto& family : item.coherentReinforcement->families) {
+      if (!family.lineage.depth) continue;
+      auto source = evidence_json(family.lineage, allocator);
+      source.AddMember("cut_to_threshold", family.cutToThreshold, allocator);
+      // Presentation writers round numeric fields to two decimal places.
+      // Preserve strict near-threshold acceptance as a round-trip string too.
+      rapidjson::StringBuffer exact; rapidjson::Writer<rapidjson::StringBuffer> exactWriter(exact);
+      exactWriter.Double(family.cutToThreshold);
+      source.AddMember("cut_to_threshold_exact", rapidjson::Value(exact.GetString(), allocator), allocator);
+      source.AddMember("row", family.row, allocator); source.AddMember("column", family.column, allocator);
+      source.AddMember("beam", family.beam, allocator); source.AddMember("phase_trial", family.phaseTrial, allocator);
+      source.AddMember("independent_confirmation_credit", 0, allocator);
+      support.PushBack(source, allocator);
+    }
+    value.AddMember("coherent_reinforcement", support, allocator);
+  }
   return value;
 }
 

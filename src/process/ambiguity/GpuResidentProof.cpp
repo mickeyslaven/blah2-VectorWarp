@@ -1,4 +1,5 @@
 #include "GpuResidentProof.h"
+#include "GpuResidentSharedSource.h"
 #include <algorithm>
 namespace blah2::resident {
 using wire::require;
@@ -7,7 +8,7 @@ using proof_detail::sub;
 void HostTimingSnapshot::validate()const{Reader r{{data_.data(),data_.size()}};
 const uint64_t begin=r.u64(16),end=r.u64(24),top=r.u64(32);
 const uint32_t n=r.u32(48),ns=r.u32(56),nc=r.u32(64);
-require(r.u32(0)==1&&r.u32(4)==128&&end>=begin&&top<=end-begin&&r.u64(40)==end-begin-top&&n<=2048&&ns<=128&&nc<=1&&r.u32(52)==2048&&r.u32(60)==128&&r.u32(68)==1&&r.u32(72)==5&&r.u32(76)<=2,"Resident host summary invalid");
+require(r.u32(0)==1&&r.u32(4)==128&&end>=begin&&top<=end-begin&&r.u64(40)==end-begin-top&&n<=2048&&ns<=evidence::prepared::submitCapacity&&nc<=1&&r.u32(52)==2048&&r.u32(60)==evidence::prepared::submitCapacity&&r.u32(68)==1&&r.u32(72)==5&&r.u32(76)<=2,"Resident host summary invalid");
 r.zeros(88,40);
 require(std::isfinite(r.f64(80))&&r.f64(80)>=0,"Resident host envelope timing invalid");
 uint64_t sum=0,last=0;
@@ -21,7 +22,7 @@ uint64_t sum=0,last=0;
  last=e;}else{size_t p=evidence::prepared::hostIntervals-start+24*parent;
  require(b>=r.u64(p+8)&&e<=r.u64(p+16),"Resident host child interval outside parent");}}
  require(sum==top,"Resident host coverage differs");
- for(uint32_t i=0;i<128;++i){const size_t a=evidence::prepared::submitThreads-start+64*i;
+ for(uint32_t i=0;i<evidence::prepared::submitCapacity;++i){const size_t a=evidence::prepared::submitThreads-start+64*i;
  if(i>=ns){r.zeros(a,64);
  continue;}const auto p=r.u32(a);
  uint32_t interval=p&65535,supported=(p>>16)&255,valid=p>>24;
@@ -88,12 +89,12 @@ require(r.u64(0)==required&&!(declared>>31)&&source==required&&!observed,"Reside
 r.zeros(32,256);}
 }
 void validateDevice(const Config& c,ConstBytes device){Reader d{device};
-require(device.size==512&&d.u32(0)==1&&d.u32(4)==512&&(d.u32(40)&1)&&!(d.u32(40)&~3u)&&d.u32(44)==1&&d.u32(32)&&d.u32(32)<=64&&d.u32(48)&&d.u32(48)<=16&&d.u32(52)&&d.u32(52)<=32,"Resident selected device proof invalid");
+require(device.size==512&&d.u32(0)==1&&d.u32(4)==512&&!(d.u32(40)&~3u)&&d.u32(44)==1&&d.u32(32)<=64&&d.u32(48)&&d.u32(48)<=16&&d.u32(52)&&d.u32(52)<=32,"Resident selected device proof invalid");
 uint32_t bits=d.u32(36);
 float period=0;
 std::memcpy(&period,&bits,4);
-require(std::isfinite(period)&&period>0,"Resident device timestamp period invalid");
-require(d.u64(56)&&d.u64(56)<=std::min<uint64_t>(2ULL<<30,d.u64(120)-d.u64(120)/4),"Resident selected device budget differs");
+require(d.u32(32)==0||(std::isfinite(period)&&period>0),"Resident device timestamp period invalid");
+require(d.u64(56)&&d.u64(56)<=std::min<uint64_t>(gpu_memory::maximumDeviceBytes,d.u64(120)-d.u64(120)/4),"Resident selected device budget differs");
 size_t length=0;
 while(length<96&&device.data[160+length])++length;
 require(length<96&&std::string(reinterpret_cast<const char*>(device.data+160),length)==c.device,"Resident selected device selector differs");
@@ -113,8 +114,7 @@ uint64_t validateControl(const Config& c,const Packet& request,const Packet& res
  if(inputReset)expectedMask|=64;
  const bool duplicate=request.op==Op::commit&&request.phase==Phase::committed;
  uint32_t capture=duplicate?2:0;
- if(c.tracker.enabled){if(request.op==Op::initialize||inputReset){expectedMask|=2;
- capture=1;}else if(request.op==Op::restore){expectedMask|=13;
+ if(c.tracker.enabled){if(request.op==Op::initialize||inputReset){if(!c.coherent.enabled){expectedMask|=2;capture=1;}}else if(request.op==Op::restore){expectedMask|=13;
  capture=1;}else if(request.op==Op::commit&&!duplicate){expectedMask|=25;
  capture=1;}else if(duplicate)capture=2;}
  require(r.u64(96)==expectedMask&&r.u64(104)>previousEvent&&r.u32(460)==uint32_t(duplicate)&&r.u32(464)<=1&&r.u32(468)<=uint32_t(c.tracker.enabled)&&r.u32(472)==(request.op==Op::commit?c.stages():0)&&r.u32(476)==capture,"Resident control coverage differs");
@@ -134,10 +134,81 @@ uint64_t validateControl(const Config& c,const Packet& request,const Packet& res
  const uint64_t used=r.u64(416),peak=r.u64(424),limit=r.u64(432),live=r.u64(440);
  Reader d{device};
  require(used<=peak&&peak<=limit&&limit==d.u64(56),"Resident control allocation bounds differ");
- if(request.op==Op::quit)require(!used&&!live,"Resident worker cleanup not complete");
+ if(request.op==Op::quit&&!c.coherent.deviceSource)require(!used&&!live,"Resident worker cleanup not complete");
  return r.u64(104);
 }
+static void verifyFinalTracker(const Config& c,const Packet& p,const PreparedProof& b,uint64_t cells,uint32_t ordinaryCount,const Reader& preparedReader){
+ if(c.tracker.enabled){const auto& t=b.trackerStatus;
+ auto pair=[&](size_t i){return uint64_t(t[i])|(uint64_t(t[i+1])<<32);};
+ require(!t[0]&&t[1]<=1&&t[3]==c.tracker.capacity&&t[4]==cells&&pair(8)==p.tracker.transaction&&pair(10)==p.tracker.generation&&pair(12)==p.tracker.consumedSequence&&pair(14)==c.epoch&&pair(16)==p.frame.signalTimestampMs&&pair(52)==p.tracker.generation&&(c.coherent.enabled?t[19]<=c.coherent.detectionCapacity:t[19]==ordinaryCount),"Resident tracker generation proof differs");
+ require(t[54]<=c.tracker.capacity&&t[24]==trackerHeaderWords+trackerRecordWords(c.tracker)*t[54]&&uint64_t(t[33])+t[34]+t[35]+t[36]==t[54]&&t[32]==t[34]+t[35]+t[36]&&!t[58],"Resident tracker prepared snapshot differs");
+ // A tentative track can reach its N-frame deadline on a frame where it also
+ // associates. Removals are therefore bounded by the input population, not
+ // only by the missed subset. The tracker stage enforces the same contract.
+ if(t[2]==1){for(size_t i=26;i<=31;++i)require(!t[i],"Resident no-op tracker performed work");
+ require(!t[55]&&!t[56]&&!t[57]&&t[54]==t[18],"Resident no-op tracker coverage differs");}else require(t[2]==2&&t[26]==t[18]&&t[27]+t[28]==t[18]&&t[29]<=t[18]&&t[20]==t[18]-t[29]&&t[55]==t[18]&&t[57]==t[19]&&t[56]==(t[19]+127)/128&&t[30]==t[22]&&t[31]==t[23]&&t[23]==t[20]+t[22]&&t[54]==t[23],"Resident tracker executed-work coverage differs");
+ const auto& d=b.trackerDiagnostics;
+ require(d.noOp==(t[2]==1)&&d.detections==t[19]&&d.tracksBefore==t[18]&&d.tracksAfter==t[54]&&
+  d.associations==t[27]&&d.misses==t[28]&&d.initiated==t[30]&&
+  wire::add(d.tentativeExpired,d.inactivityDeleted)==t[29]&&d.stationaryQuarantined==t[64],
+  "Resident tracker diagnostics/status differ");
+ uint64_t classified=0;for(auto value:{d.pairClaimed,d.pairDelayRejected,d.pairDopplerRejected,
+  d.pairInnovationRejected,d.pairSpatialRejected,d.pairLineageRejected,d.pairInGate})classified=wire::add(classified,value);
+ require(d.pairs==classified&&d.lineageResets<=1&&(!d.birthRidgeRejected||(c.coherent.enabled&&c.coherent.ridge.enabled))&&!d.birthExclusiveRejected,
+  "Resident tracker diagnostics classification differs");
+ if(d.noOp){for(const auto& field:trackerDiagnosticFields)
+  if(field.member!=&TrackerFrameDiagnostics::detections&&field.member!=&TrackerFrameDiagnostics::tracksBefore&&
+    field.member!=&TrackerFrameDiagnostics::tracksAfter&&field.member!=&TrackerFrameDiagnostics::stationaryCells&&
+    field.member!=&TrackerFrameDiagnostics::lineageResets)
+   require(d.*field.member==0,"Resident no-op tracker diagnostics performed work");}
+ else{require(d.birthCandidates==d.detections-d.associations&&
+  d.pairs<=wire::mul(d.tracksBefore,d.detections),"Resident tracker diagnostic populations differ");
+  const uint32_t hypotheses=t[38]&0x0fffffffu;
+  require(hypotheses&&d.initiated%hypotheses==0,"Resident diagnostic initiation hypotheses invalid");
+  uint64_t births=d.initiated/hypotheses;
+  for(auto value:{d.birthSnrRejected,d.birthRidgeRejected,d.birthDopplerCombRejected,d.birthRangeCombRejected,
+   d.stationaryBirthRejected,d.stationaryBirthCapacityRejected,d.birthCapacityRejected,d.birthLineageRejected})
+   births=wire::add(births,value);
+  require(births==d.birthCandidates&&d.independentCredits<=wire::add(d.associations,d.initiated)&&
+   d.creditedCpis>=d.independentCredits&&d.creditedCpis<=wire::mul(d.independentCredits,c.detector.integrationCpis)&&
+   d.promotions<=wire::add(d.associations,d.initiated),"Resident tracker diagnostic credit/birth coverage differs");}
+ }else{preparedReader.zeros(evidence::prepared::trackerPreparedStatus,264);
+  preparedReader.zeros(evidence::prepared::trackerDiagnostics,evidence::prepared::trackerDiagnosticsCapacity);}
+}
 void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstBytes prepared,ConstBytes device){
+ if(c.coherent.enabled){
+  require(!ready.data&&!ready.size&&p.phase==Phase::prepared,"Fixed publication exposed an intermediate product");
+  proof_detail::common(prepared,preparedEvidenceBytes,Phase::prepared);
+  identity(prepared,c,p,Phase::prepared,c.stages());validateDevice(c,device);
+  Reader r{prepared};
+  require(!p.diagnosticPresence&&r.u64(96)==evidence::prepared::fixedBlocks&&
+    r.u64(72)==p.frame.logicalId&&r.u64(80)==p.frame.logicalId&&
+    !std::memcmp(prepared.data+224,device.data+128,32),"Fixed publication device or transaction identity differs");
+  const uint32_t batch=r.u32(116);
+  require(batch&&batch<=c.geometry.channels&&r.u32(112)==(c.geometry.channels+batch-1)/batch,
+   "Fixed publication batch coverage differs");
+  allocationProof(sub(prepared,256,832));
+  require(r.u64(evidence::prepared::fixedIqBytes)==uint64_t(c.inputChannels)*c.geometry.clutterSamples*16,
+   "Fixed publication captured IQ extent differs");
+  r.zeros(1088,evidence::prepared::fixedIqBytes-1088);
+  constexpr size_t iqEnd=evidence::prepared::fixedIqBytes+8;
+  if(c.coherent.deviceSource){
+   r.zeros(iqEnd,sourceEvidenceOffset-iqEnd);
+   const auto s=readSourceFrontend(prepared);
+   require(s.channelCount==c.inputChannels&&s.rateHz==c.coherent.captureSampleRateHz&&s.epoch==p.frame.source.epoch&&
+    s.firstSample==p.frame.source.firstSample&&s.endSample==p.frame.source.endSample&&s.sourceLastEnd>=s.endSample&&
+    s.rawBlockCount&&s.rawUploadedBytes>=wire::mul(wire::mul(s.endSample-s.firstSample,s.channelCount),8)&&
+    !s.intermediateD2HBytes&&!s.intermediateH2DBytes&&c.coherent.sourceLane<16&&
+    (s.completedLaneMask&(1u<<c.coherent.sourceLane))&&s.decimationOffset<c.coherent.captureSampleRateHz/c.sampleRate,"Shared source receipt differs from canonical capture");
+   r.zeros(sourceEvidenceOffset+sourceEvidenceSize,evidence::prepared::trackerPreparedStatus-sourceEvidenceOffset-sourceEvidenceSize);
+  }else r.zeros(iqEnd,evidence::prepared::trackerPreparedStatus-iqEnd);
+  PreparedProof final{};
+  proof_detail::words(r,evidence::prepared::trackerPreparedStatus,final.trackerStatus);
+  final.trackerDiagnostics=wire::readTrackerDiagnostics(r,evidence::prepared::trackerDiagnostics);
+  verifyFinalTracker(c,p,final,uint64_t(c.geometry.doppler)*c.geometry.delays,0,r);
+  r.zeros(evidence::prepared::times,evidence::prepared::hostSummary-evidence::prepared::times);
+  HostTimingSnapshot host;host.assign(prepared);return;
+ }
  const auto a=readyProof(ready);
  Reader readyReader{ready};
  require(readyReader.u64(96)==127,"Resident Ready block mask differs");
@@ -145,7 +216,11 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  readyReader.zeros(1376,32);
  readyReader.zeros(1544,8);
  readyReader.zeros(1584,16);
- readyReader.zeros(1664,2432);
+ readyReader.zeros(evidence::ready::anchor+evidence::ready::anchorBytes,
+   evidence::ready::bytes-evidence::ready::anchor-evidence::ready::anchorBytes);
+ require(a.anchor.computed==c.coherent.enabled,"Resident source anchor capability differs");
+ if(a.anchor.computed) require(a.anchor.physicalChannel==(c.reference.mode==ReferenceMode::capturedArray?
+   c.surveillanceChannels.front():c.reference.channels.front()),"Resident source anchor physical channel differs");
  identity(ready,c,p,Phase::referenceReady,48);
  cpu(sub(ready,1088,288),c);
  validateDevice(c,device);
@@ -177,8 +252,9 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  cpu(sub(prepared,1088,288),c);
  require(std::memcmp(ready.data+160,prepared.data+160,96)==0,"Resident prepared cohort/device identity differs");
  require(b.nativeGeneration==p.frame.logicalId&&b.residentGeneration==p.frame.logicalId&&b.batchCapacity==a.batchCapacity&&b.batchCount==(g.channels+b.batchCapacity-1)/b.batchCapacity,"Resident prepared batch identity differs");
- const uint32_t hop=1024-g.clutterBins+1,blocks=1+(g.clutterSamples-1)/hop;
- require(b.nativeShape==std::array<uint32_t,6>{g.clutterSamples,g.clutterBins,1024,hop,blocks,b.batchCapacity}&&!b.nativeReferenceStatus[0]&&b.nativeReferenceStatus[4]==blocks&&b.nativeReferenceStatus[12]==1,"Resident native reference coverage differs");
+ const uint32_t nativeFft=g.clutterBins<=512u?1024u:(g.clutterBins<=1024u?2048u:4096u);
+ const uint32_t hop=nativeFft-g.clutterBins+1,blocks=1+(g.clutterSamples-1)/hop;
+ require(b.nativeShape==std::array<uint32_t,6>{g.clutterSamples,g.clutterBins,nativeFft,hop,blocks,b.batchCapacity}&&!b.nativeReferenceStatus[0]&&b.nativeReferenceStatus[4]==blocks&&b.nativeReferenceStatus[12]==1,"Resident native reference coverage differs");
  const bool diagnosticResidual=c.replay.maxBytes||(p.diagnosticPresence&(bit(Section::filtered)|bit(Section::tail)));
  uint32_t next=0;
  for(uint32_t i=0;i<b.batchCount;++i){const auto& x=b.batches[i];
@@ -203,42 +279,7 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  require(post[29]==track_before_detect::motionEcho(motion)&&post[30]==c.detector.integrationBeamTolerance&&
   post[31]==(c.fusion.mode==FusionMode::noncoherent?0:c.fusion.beams),
   "Resident postprocess spatial integration echo differs");
- if(c.tracker.enabled){const auto& t=b.trackerStatus;
- auto pair=[&](size_t i){return uint64_t(t[i])|(uint64_t(t[i+1])<<32);};
- require(!t[0]&&t[1]<=1&&t[3]==c.tracker.capacity&&t[4]==cells&&pair(8)==p.tracker.transaction&&pair(10)==p.tracker.generation&&pair(12)==p.tracker.consumedSequence&&pair(14)==c.epoch&&pair(16)==p.frame.signalTimestampMs&&pair(52)==p.tracker.generation&&t[19]==post[11],"Resident tracker generation proof differs");
- require(t[54]<=c.tracker.capacity&&t[24]==trackerHeaderWords+trackerRecordWords(c.tracker)*t[54]&&uint64_t(t[33])+t[34]+t[35]+t[36]==t[54]&&t[32]==t[34]+t[35]+t[36]&&!t[58],"Resident tracker prepared snapshot differs");
- // A tentative track can reach its N-frame deadline on a frame where it also
- // associates. Removals are therefore bounded by the input population, not
- // only by the missed subset. The tracker stage enforces the same contract.
- if(t[2]==1){for(size_t i=26;i<=31;++i)require(!t[i],"Resident no-op tracker performed work");
- require(!t[55]&&!t[56]&&!t[57]&&t[54]==t[18],"Resident no-op tracker coverage differs");}else require(t[2]==2&&t[26]==t[18]&&t[27]+t[28]==t[18]&&t[29]<=t[18]&&t[20]==t[18]-t[29]&&t[55]==t[18]&&t[57]==t[19]&&t[56]==(t[19]+127)/128&&t[30]==t[22]&&t[31]==t[23]&&t[23]==t[20]+t[22]&&t[54]==t[23],"Resident tracker executed-work coverage differs");
- const auto& d=b.trackerDiagnostics;
- require(d.noOp==(t[2]==1)&&d.detections==t[19]&&d.tracksBefore==t[18]&&d.tracksAfter==t[54]&&
-  d.associations==t[27]&&d.misses==t[28]&&d.initiated==t[30]&&
-  wire::add(d.tentativeExpired,d.inactivityDeleted)==t[29]&&d.stationaryQuarantined==t[64],
-  "Resident tracker diagnostics/status differ");
- uint64_t classified=0;for(auto value:{d.pairClaimed,d.pairDelayRejected,d.pairDopplerRejected,
-  d.pairInnovationRejected,d.pairSpatialRejected,d.pairLineageRejected,d.pairInGate})classified=wire::add(classified,value);
- require(d.pairs==classified&&d.lineageResets<=1&&!d.birthRidgeRejected&&!d.birthExclusiveRejected,
-  "Resident tracker diagnostics classification differs");
- if(d.noOp){for(const auto& field:trackerDiagnosticFields)
-  if(field.member!=&TrackerFrameDiagnostics::detections&&field.member!=&TrackerFrameDiagnostics::tracksBefore&&
-    field.member!=&TrackerFrameDiagnostics::tracksAfter&&field.member!=&TrackerFrameDiagnostics::stationaryCells&&
-    field.member!=&TrackerFrameDiagnostics::lineageResets)
-   require(d.*field.member==0,"Resident no-op tracker diagnostics performed work");}
- else{require(d.birthCandidates==d.detections-d.associations&&
-  d.pairs<=wire::mul(d.tracksBefore,d.detections),"Resident tracker diagnostic populations differ");
-  const uint32_t hypotheses=t[38]&0x0fffffffu;
-  require(hypotheses&&d.initiated%hypotheses==0,"Resident diagnostic initiation hypotheses invalid");
-  uint64_t births=d.initiated/hypotheses;
-  for(auto value:{d.birthSnrRejected,d.birthDopplerCombRejected,d.birthRangeCombRejected,
-   d.stationaryBirthRejected,d.stationaryBirthCapacityRejected,d.birthCapacityRejected,d.birthLineageRejected})
-   births=wire::add(births,value);
-  require(births==d.birthCandidates&&d.independentCredits<=wire::add(d.associations,d.initiated)&&
-   d.creditedCpis>=d.independentCredits&&d.creditedCpis<=wire::mul(d.independentCredits,c.detector.integrationCpis)&&
-   d.promotions<=wire::add(d.associations,d.initiated),"Resident tracker diagnostic credit/birth coverage differs");}
- }else{preparedReader.zeros(evidence::prepared::trackerPreparedStatus,264);
-  preparedReader.zeros(evidence::prepared::trackerDiagnostics,evidence::prepared::trackerDiagnosticsCapacity);}
+ verifyFinalTracker(c,p,b,cells,post[11],preparedReader);
  const uint64_t expectedTimes=135ULL|(c.detector.enabled?(15ULL<<3):0)|(c.tracker.enabled?(63ULL<<8):0);
  require(b.gpuTimeMask==expectedTimes,"Resident stage timing mask differs");
  for(size_t i=0;i<b.gpuMs.size();++i)if(!(expectedTimes&(1ULL<<i)))require(b.gpuMs[i]==0,"Resident disabled stage time is nonzero");

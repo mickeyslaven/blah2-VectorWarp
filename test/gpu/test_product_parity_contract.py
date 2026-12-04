@@ -59,16 +59,13 @@ def receipt(feature_class):
         for temporal, modes in ((False, ("cpu", "gpu", "gpu-resident")), (True, ("cpu", "gpu", "gpu-resident"))):
             for mode in modes:
                 case = {"receiver": receiver, "mode": mode, "temporal": temporal}
-                if mode == "gpu-resident" and feature_class == "fp32":
-                    case.update(refused=True, reason="shaderFloat64=0")
-                else:
-                    case.update(processorGeneration=f"{receiver}-{mode}-{temporal}", processorPid=123,
-                                configSha256="f" * 64, productsSha256="e" * 64, radarPlanSha256="a" * 64)
-                    case["execution"] = [{key: frame[key] for key in
-                        ("nCpi", "captureEpoch", "captureFirstEpochSample", "captureEndEpochSample")} |
-                        {"stages": {key: frame[key] for key in ("acceleration",
-                            "widebandAcceleration" if temporal else "clutterAcceleration")}}
-                        for frame in frames(mode, temporal)]
+                case.update(processorGeneration=f"{receiver}-{mode}-{temporal}", processorPid=123,
+                            configSha256="f" * 64, productsSha256="e" * 64, radarPlanSha256="a" * 64)
+                case["execution"] = [{key: frame[key] for key in
+                    ("nCpi", "captureEpoch", "captureFirstEpochSample", "captureEndEpochSample")} |
+                    {"stages": {key: frame[key] for key in ("acceleration",
+                        "widebandAcceleration" if temporal else "clutterAcceleration")}}
+                    for frame in frames(mode, temporal)]
                 value["cases"].append(case)
     return value
 
@@ -263,7 +260,7 @@ class ProductParityContractTest(unittest.TestCase):
             lambda p: p[1]["artifacts"].update(blah2="f" * 64),
             lambda p: p[0]["device"].update(shaderFloat64=True),
             lambda p: p[0].update(sourceSha="f" * 40),
-            lambda p: p[0]["cases"][2].update(reason="resident-module-not-built"),
+            lambda p: p[0]["cases"][2].update(refused=True, reason="shaderFloat64=0"),
             lambda p: p[1]["cases"][1]["execution"][-1]["stages"]["acceleration"].update(cpuExecuted=True)):
             broken = copy.deepcopy(pair)
             mutation(broken)

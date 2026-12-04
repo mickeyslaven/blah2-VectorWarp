@@ -5,7 +5,7 @@ const fsp = fs.promises;
 const path = require('path');
 
 const RECORDING_EXTENSIONS = new Set(['.blah2iq', '.mchq']);
-const SIDECAR_SUFFIXES = ['.admission.json', '.timeline.json', '.timeline.jsonl.gz',
+const SIDECAR_SUFFIXES = ['.acquisition.json', '.admission.json', '.timeline.json', '.timeline.jsonl.gz',
   '.provenance.json', '.replay.json', '.json'];
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 500;
@@ -19,6 +19,41 @@ const readJson = async filename => {
     if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null;
     return JSON.parse(await fsp.readFile(filename, 'utf8'));
   } catch (_) { return null; }
+};
+const readBinaryHeader = async filename => {
+  let handle;
+  try {
+    handle = await fsp.open(filename, 'r');
+    const head = Buffer.alloc(128);
+    const {bytesRead} = await handle.read(head, 0, head.length, 0);
+    if (bytesRead >= 64 && head.subarray(0, 8).equals(Buffer.from('BLAH2IQ\0'))) {
+      const version = head.readUInt32LE(8), headerSize = head.readUInt32LE(12), sampleFormat = head.readUInt32LE(28);
+      if (sampleFormat === 1 && ((version === 1 && headerSize === 64) || (version === 2 && headerSize === 128))) {
+        const channels = head.readUInt32LE(16);
+        const sampleRate = head.readUInt32LE(20);
+        const frequency = head.readUInt32LE(24);
+        const samples = Number(head.readBigUInt64LE(40));
+        const complete = head.readBigUInt64LE(48) === 1n;
+        if (channels >= 2 && channels <= 8 && sampleRate > 0)
+          return {format: 'blah2', channels, sampleRate, frequency: frequency || null,
+            samplesPerChannel: Number.isSafeInteger(samples) ? samples : null, complete};
+      }
+    }
+    if (bytesRead >= 40) {
+      const magic = head.readUInt32BE(0);
+      if (magic === 0x4d434851 || magic === 0x4d434854) {
+        const channels = head.readUInt32BE(4);
+        const samplesPerChannel = head.readUInt32BE(8);
+        if (channels >= 2 && channels <= 8 && samplesPerChannel > 0 && bytesRead >= 32 + channels * 8) {
+          const frequency = Math.round(head.readFloatLE(32));
+          return {format: 'mchq', receiver: 'Kraken', channels, sampleRate: 2400000,
+            frequency: Number.isFinite(frequency) && frequency > 0 ? frequency : null, complete: true};
+        }
+      }
+    }
+  } catch (_) { /* Unrecognized or unreadable binary falls back to sidecars. */ }
+  finally { if (handle) await handle.close().catch(() => {}); }
+  return null;
 };
 const encodeId = relative => Buffer.from(relative, 'utf8').toString('base64url');
 const decodeId = id => {
@@ -158,18 +193,24 @@ class RecordingLibrary {
   async metadata(item) {
     const key = metadataKey(item);
     if (this.metadataCache.has(key)) return this.metadataCache.get(key);
-    const [metadataValue, provenanceValue, admissionValue] = await Promise.all([
+    const [metadataValue, provenanceValue, acquisitionValue, admissionValue] = await Promise.all([
       readJson(`${item.path}.json`), readJson(`${item.path}.provenance.json`),
-      readJson(`${item.path}.admission.json`)]);
+      readJson(`${item.path}.acquisition.json`), readJson(`${item.path}.admission.json`)]);
     const provenance = provenanceValue || {};
+    const acq = acquisitionValue?.acquisition || acquisitionValue || {};
+    let header = null;
+    const hasSidecarCore = (metadataValue?.channels ?? provenance.channels ?? acq.channels) != null &&
+      (metadataValue?.sampleRate ?? provenance.sampleRateHz ?? acq.sampleRateHz) != null;
+    if (!hasSidecarCore) header = await readBinaryHeader(item.path);
     const metadata = metadataValue || {
-      receiver: provenance.receiver,
-      format: provenance.format,
-      channels: provenance.channels,
-      sampleRate: provenance.sampleRateHz,
-      frequency: provenance.frequencyHz,
-      samplesPerChannel: Number(provenance.recording?.samples),
-      complete: provenance.recording?.complete
+      receiver: provenance.receiver ?? acq.receiver ?? header?.receiver,
+      format: provenance.format ?? header?.format,
+      channels: provenance.channels ?? acq.channels ?? header?.channels,
+      sampleRate: provenance.sampleRateHz ?? acq.sampleRateHz ?? header?.sampleRate,
+      frequency: provenance.frequencyHz ?? acq.frequencyHz ?? header?.frequency,
+      samplesPerChannel: Number.isFinite(Number(provenance.recording?.samples)) ?
+        Number(provenance.recording?.samples) : (header?.samplesPerChannel ?? null),
+      complete: provenance.recording?.complete ?? header?.complete
     };
     const admission = admissionValue || {};
     const samples = metadata.samplesPerChannel ?? metadata.samples ?? null;
@@ -338,7 +379,7 @@ class RecordingLibrary {
       await fsp.rm(candidate, {force: true});
     this.cache = null;
     for (const key of this.metadataCache.keys())
-      if (key.startsWith(`${path.basename(filename)}:`)) this.metadataCache.delete(key);
+      if (key.startsWith(`${path.basename(filename)}\0`)) this.metadataCache.delete(key);
     return {removed: true, filename: path.basename(filename), size_bytes: stat.size};
   }
   canRecord({writeBytesPerSecond = 0, safetySeconds = 0} = {}) {
@@ -411,4 +452,4 @@ class RecordingLibrary {
   }
 }
 
-module.exports = {RecordingLibrary, recordingDirectory, options, encodeId, decodeId};
+module.exports = {RecordingLibrary, recordingDirectory, options, encodeId, decodeId, readBinaryHeader};

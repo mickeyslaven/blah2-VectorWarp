@@ -639,6 +639,161 @@ void acquisition_contract_tests(const std::filesystem::path& directory) {
   rejects([&] { RecordingReader invalid(legacy, options); }, "Legacy playback passed exact-acquisition admission");
 }
 
+void acquisition_manifest_tests(const std::filesystem::path& directory) {
+  const auto path = directory / "manifest-bytes.blah2iq";
+  const IqBlock samples(2, std::vector<std::complex<float>>(12, {0.125f, -0.5f}));
+  { RecordingWriter writer(path, {2,1000,100000000,0,"blah2"});
+    writer.append(samples); writer.close(); }
+  RecordingBlockMetadata metadata;
+  metadata.receiverDetailsJson = R"({"acquisition":[{"text":"} { \"acquisition\": [] \\"}]})";
+  metadata.perChannelGainDb = {128.15643310546875, 20.5};
+  metadata.gainProvenance = "sample-aligned-readback";
+  metadata.context.referenceMode = "dedicated"; metadata.context.coherent = true;
+  metadata.context.referenceChannels = {0}; metadata.context.surveillanceChannels = {1};
+  metadata.context.configurationSha256 = std::string(64, 'a');
+  metadata.context.codeSha256 = std::string(64, 'b');
+  auto json = acquisition::serialize(&metadata, "Usrp", 2, 1000, 100000000,
+    7, 100, 112, true, {{17, 100, 12, 0, 12}});
+  const std::string gainKey = "\"perChannelGainDb\":[";
+  const auto gainAt = json.find(gainKey) + gainKey.size();
+  json.replace(gainAt, json.find(',', gainAt) - gainAt, "128.156433105468750");
+  rapidjson::Document parsed; parsed.Parse<rapidjson::kParseFullPrecisionFlag>(json.c_str());
+  const auto normalized = acquisition::encode(parsed);
+  require(normalized != json,
+    "Legacy manifest fixture no longer exercises decimal serialization divergence");
+  const auto recordingHash = acquisition::fileDigest(path), acquisitionHash = acquisition::digest(json);
+  const auto manifest = [&](const std::string& object, const std::string& digest) {
+    return R"({"schema":"vectorwarp-acquisition-manifest-v1","complete":true,"recordingSha256":")" +
+      recordingHash + R"(","acquisitionSha256":")" + digest +
+      R"(","before":{"acquisition":{},"text":"\"acquisition\": [},] \\"},"acquisition":)" +
+      object + R"(,"after":[{"acquisition":{}}]})";
+  };
+  const auto save = [&](const std::string& value) {
+    std::ofstream file(path.string() + ".acquisition.json", std::ios::binary);
+    file.write(value.data(), value.size()); file.close();
+    require(bool(file), "Cannot write acquisition manifest fixture");
+  };
+  ReplayOptions options{"blah2","Usrp",2,1000,100000000,0};
+  options.requireExactAcquisition = true; options.expectedRecordingSha256 = recordingHash;
+  options.expectedAcquisitionSha256 = acquisitionHash;
+  const auto valid = manifest(json, acquisitionHash);
+  save(valid);
+  RecordingReader reader(path, options); IqBlock recovered;
+  require(reader.provenance().acquisitionJson == json && reader.metadata().acquisitionJson == json &&
+    reader.provenance().acquisitionSha256 == acquisitionHash && reader.provenance().acquisitionHashTrusted &&
+    reader.provenance().perChannelGainDb == metadata.perChannelGainDb &&
+    reader.read(recovered) && recovered == samples,
+    "Legacy acquisition bytes, numeric semantics, trusted hash or IQ changed during admission");
+  // Each nested identity is independently pinned before whole-acquisition
+  // serialization. Rehashing the envelope cannot repair a wrong inner digest.
+  const std::pair<std::string, std::string> nestedFixtures[] = {
+      {"geometry", R"({"units":"m","x_axis_bearing_deg_true":128.156433105468750,"elements":[{"daq_channel":0,"position":[0,0,0]},{"daq_channel":1,"position":[1,0,0]}]})"},
+      {"geographicSites", R"({"schema":"vectorwarp-recorded-geographic-sites-v1","provenance":"operator-configured-at-acquisition","rx":{"latitude":40.1,"longitude":-80.2,"altitude":128.156433105468750},"tx":{"latitude":40.2,"longitude":-80.3,"altitude":450},"illuminators":{}})"}};
+  for (const auto& fixture : nestedFixtures) {
+    const auto& field = fixture.first;
+    auto nested = fixture.second; nested.insert(1, " \n\t");
+    rapidjson::Document value; value.Parse<rapidjson::kParseFullPrecisionFlag>(nested.c_str());
+    const auto normalizedNested = acquisition::encode(value);
+    require(normalizedNested != nested &&
+      normalizedNested.find("128.156433105468750") == std::string::npos,
+      "Nested acquisition fixture lost its decimal divergence");
+    const auto withNested = [&](const std::string& raw, const std::string& digest) {
+      auto result = json; const std::string key = "\"" + field + "\":";
+      const auto at = result.find(key) + key.size();
+      require(result.substr(at, 4) == "null", "Missing null nested fixture");
+      result.replace(at, 4, raw);
+      const std::string hashKey = "\"" + field + "Sha256\":\"";
+      const auto hashAt = result.find(hashKey);
+      require(hashAt != std::string::npos, "Missing nested acquisition hash");
+      result.replace(hashAt + hashKey.size(), 64, digest); return result;
+    };
+    const auto nestedHash = acquisition::digest(nested);
+    const auto object = withNested(nested, nestedHash);
+    auto nestedOptions = options; nestedOptions.expectedAcquisitionSha256 = acquisition::digest(object);
+    save(manifest(object, nestedOptions.expectedAcquisitionSha256));
+    const auto provenance = RecordingReader(path, nestedOptions).provenance();
+    require(provenance.acquisitionJson == object &&
+      (field == "geometry" ? provenance.acquisitionContext.geometryJson :
+        provenance.acquisitionContext.geographicSitesJson) == nested &&
+      (field != "geographicSites" || provenance.geographicSitesAvailable),
+      "Nested acquisition bytes or authenticated site capability did not survive admission");
+    const auto refuseNested = [&](const std::string& altered, const char* reason) {
+      auto alteredOptions = options; alteredOptions.expectedAcquisitionSha256 = acquisition::digest(altered);
+      save(manifest(altered, alteredOptions.expectedAcquisitionSha256));
+      rejects([&] { RecordingReader invalid(path, alteredOptions); }, reason);
+    };
+    refuseNested(withNested(normalizedNested, nestedHash), "Nested numeric/whitespace tamper bypassed its pinned digest");
+    refuseNested(withNested(nested, acquisition::digest(normalizedNested)), "Nested normalized-hash fallback was accepted");
+    auto changed = nested;
+    changed.replace(changed.find("128.15643310546875"), std::string("128.15643310546875").size(), "129.0");
+    refuseNested(withNested(changed, nestedHash), "Rehashed envelope bypassed a tampered nested identity");
+    const auto duplicate = object.substr(0, object.size() - 1) + ",\"" + field + "\":" + nested + "}";
+    refuseNested(duplicate, "Duplicate nested acquisition identity was accepted");
+    const auto duplicateHash = object.substr(0, object.size() - 1) + ",\"" + field + "Sha256\":\"" + nestedHash + "\"}";
+    refuseNested(duplicateHash, "Duplicate nested acquisition digest was accepted");
+    auto semantic = nested;
+    if (field == "geographicSites") {
+      semantic.replace(semantic.find("40.1"), 4, "91.0");
+      refuseNested(withNested(semantic, acquisition::digest(semantic)), "Rehashed invalid geographic semantics were accepted");
+    } else {
+      refuseNested(withNested("[]", acquisition::digest("[]")), "Rehashed invalid geometry type was accepted");
+    }
+  }
+  // Whitespace inside the object is pinned too; escaped top-level key names
+  // still identify the same field, independently of nested/string decoys.
+  auto spaced = json; spaced.insert(1, " \n\t"); spaced.insert(spaced.size() - 1, "\r\n ");
+  auto escaped = manifest(spaced, acquisition::digest(spaced));
+  const auto objectKey = escaped.find("\"acquisition\":" + spaced);
+  require(objectKey != std::string::npos, "Missing acquisition fixture key");
+  escaped.replace(objectKey, std::string("\"acquisition\"").size(), R"("acquis\u0069tion")");
+  save(" \n" + escaped + "\r\n\t ");
+  auto spacedOptions = options; spacedOptions.expectedAcquisitionSha256 = acquisition::digest(spaced);
+  require(RecordingReader(path, spacedOptions).provenance().acquisitionJson == spaced,
+    "Manifest scanner changed whitespace or failed escaped keys and nesting");
+  const auto refuse = [&](const std::string& value, const char* reason) {
+    save(value); rejects([&] { RecordingReader invalid(path, options); }, reason);
+  };
+  refuse(manifest(normalized, acquisitionHash), "Equivalent numeric spelling bypassed pinned acquisition bytes");
+  refuse(manifest(spaced, acquisitionHash), "Whitespace tamper bypassed pinned acquisition bytes");
+  // Even with a matching external normalized hash, the raw object must match
+  // its envelope hash. No normalized-hash fallback is an admission path.
+  save(manifest(json, acquisition::digest(normalized)));
+  auto normalizedOptions = options; normalizedOptions.expectedAcquisitionSha256 = acquisition::digest(normalized);
+  rejects([&] { RecordingReader invalid(path, normalizedOptions); }, "Normalized digest fallback accepted legacy bytes");
+  refuse(manifest(normalized, acquisition::digest(normalized)), "Rehashed acquisition tamper bypassed external identity");
+  for (const auto& field : {R"("acquisition":)" + json, R"("acquis\u0069tion":)" + json,
+      std::string(R"("schema":"vectorwarp-acquisition-manifest-v1")"), std::string(R"("complete":true)"),
+      std::string(R"("compl\u0065te":true)"), R"("recordingSha256":")" + recordingHash + "\"",
+      R"("acquisitionSha256":")" + acquisitionHash + "\""}) {
+    refuse(valid.substr(0, valid.size() - 1) + "," + field + "}",
+      "Duplicate top-level manifest field was accepted");
+  }
+  for (const auto& tail : {std::string("{}"), std::string("junk"), std::string("\0", 1),
+      std::string("\0{}", 3)})
+    refuse(valid + tail, "Trailing manifest data was accepted");
+  for (const auto& object : {std::string("{}"), "[" + json + "]", std::string("null"),
+      json.substr(0, json.size() - 1), json + ",", std::string(R"({"text":"unterminated})"),
+      std::string(R"({"text":"bad\q"})")})
+    refuse(manifest(object, acquisition::digest(object)), "Malformed acquisition object was accepted");
+  refuse(valid.substr(0, valid.size() - 1), "Truncated manifest was accepted");
+  refuse("[" + valid + "]", "Non-object manifest was accepted");
+  refuse(valid + std::string(acquisition::maximumJsonBytes + 2049, ' '), "Oversized manifest was accepted");
+  // A matching object digest cannot substitute for existing semantic checks.
+  auto wrongChannels = json;
+  const auto channelsAt = wrongChannels.find("\"channels\":2");
+  require(channelsAt != std::string::npos, "Missing acquisition channel fixture");
+  wrongChannels[channelsAt + std::string("\"channels\":").size()] = '3';
+  save(manifest(wrongChannels, acquisition::digest(wrongChannels)));
+  auto wrongOptions = options; wrongOptions.expectedAcquisitionSha256 = acquisition::digest(wrongChannels);
+  rejects([&] { RecordingReader invalid(path, wrongOptions); }, "Rehashed invalid acquisition semantics were accepted");
+  auto wrongData = valid; wrongData.replace(wrongData.find(recordingHash), recordingHash.size(), std::string(64, 'f'));
+  refuse(wrongData, "Manifest recording digest mismatch was accepted");
+  save(valid);
+  { std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(-1, std::ios::end); file.put('X'); }
+  rejects([&] { RecordingReader invalid(path, options); }, "Manifest admission weakened full recording integrity");
+}
+
 void sha256_contract_tests() {
   // Independent hashlib SHA-256 vectors cover both padding blocks, binary
   // input, recording-sized writes, empty updates and copy/stream equivalence.
@@ -703,6 +858,7 @@ int main() try {
     recording_cache_tests(directory);
     recording_batch_tests(directory);
     acquisition_contract_tests(directory);
+    acquisition_manifest_tests(directory);
     const uint32_t maxSample=std::numeric_limits<uint32_t>::max();
     require(rspduo_sequence::continues(maxSample,maxSample) &&
       rspduo_sequence::next(maxSample,1)==0 &&

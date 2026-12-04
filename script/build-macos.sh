@@ -135,6 +135,14 @@ case "$GPU" in
 esac
 # Hosted macOS VMs can compile GPU modules without exposing physical hardware.
 # Only the explicit --physical-gpu-test option enables hardware qualification.
+UHD_PREFIX=""
+if [[ $ENABLE_USRP == ON ]]; then
+  if command -v brew >/dev/null 2>&1; then
+    UHD_PREFIX="$(brew --prefix "$UHD_FORMULA")"
+  else
+    UHD_PREFIX="$BREW_PREFIX/opt/$UHD_FORMULA"
+  fi
+fi
 cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING="$RUN_TESTS" \
   -DBLAH2_TEST_PHYSICAL_GPU="$PHYSICAL_GPU_TESTS" \
@@ -144,7 +152,7 @@ cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   -DBLAH2_SDRPLAY_INCLUDE_DIR="${BLAH2_SDRPLAY_INCLUDE_DIR:-/usr/local/include}" \
   -DBLAH2_SDRPLAY_LIBRARY="${BLAH2_SDRPLAY_LIBRARY:-/usr/local/lib/libsdrplay_api.so.3.15}" \
   -DBLAH2_GPU="$GPU_CMAKE" -DVKFFT_ROOT="${VKFFT_ROOT:-}" -DBLAH2_OUTPUT_DIR="$OUTPUT_DIR/bin" \
-  -DCMAKE_PREFIX_PATH="$BREW_PREFIX;$([[ $ENABLE_USRP == ON ]] && brew --prefix "$UHD_FORMULA")"
+  -DCMAKE_PREFIX_PATH="$BREW_PREFIX${UHD_PREFIX:+;$UHD_PREFIX}"
 cmake --build "$CMAKE_DIR" --parallel "$JOBS"
 if $RUN_TESTS; then ctest --test-dir "$CMAKE_DIR" --output-on-failure; fi
 find "$OUTPUT_DIR/bin" -maxdepth 1 -type f -name 'test*' -delete

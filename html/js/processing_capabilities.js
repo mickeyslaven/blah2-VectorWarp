@@ -106,12 +106,73 @@ function processingCapabilities(config) {
     referenceMode === 'array_eigenbeam' && referenceChannels.length === surveillanceChannels.length &&
     referenceChannels.every(channel => surveillanceChannels.includes(channel));
   const heimdall = device.heimdall || {};
+  const appliedGainMetadata = recorded || adapter.appliedGains === true;
+  const appliedGainReason = appliedGainMetadata ? '' :
+    'Selected receiver does not report per-channel applied gain metadata.';
+  const recordedCoherenceAuthenticated = !recorded || replay.provenance === 'decision-grade';
+  const recordedCoherenceReason = recorded && !recordedCoherenceAuthenticated ?
+    'Authenticated recorded coherence is required for coherent array processing.' : '';
+  const referenceConstruction = {
+    available: coherent,
+    reason: coherent ? '' : !validTopology ?
+      'invalid capture channel topology' : recorded ?
+      'recorded input requires declared array_eigenbeam coherence' :
+      'the selected receiver does not provide phase-coherent multi-channel input'
+  };
+  const surveillanceGeometry = completeGeometry(surveillanceChannels);
+  const referenceGeometry = completeGeometry(referenceChannels);
+  const spatialProcessing = {
+    available: coherentSurveillance && recordedCoherenceAuthenticated &&
+      surveillanceGeometry && confirmedGeometry,
+    reason: !coherentSurveillance ?
+      (referenceConstruction.reason ||
+        'requires at least two coherent surveillance channels with a matching array reference') :
+      recordedCoherenceReason ? recordedCoherenceReason :
+      !surveillanceGeometry ? 'requires complete nonzero array geometry and orientation' :
+      !confirmedGeometry ? 'requires confirmed channel mapping, geometry, and orientation' : ''
+  };
+  const temporalCoherence = {
+    available: coherent && recordedCoherenceAuthenticated,
+    reason: !coherent ? (recorded ?
+      'Recorded input does not declare coherent array channels.' :
+      referenceConstruction.reason) : recordedCoherenceReason
+  };
+  const physicalChannelGains = (() => {
+    if (device.type === 'Kraken' || (recorded && device.heimdall)) {
+      if (heimdall.gain_control !== undefined && heimdall.gain_control !== 'fixed')
+        return {available: false, reason: 'requires capture.device.heimdall.gain_control: fixed'};
+      const commonFixed = typeof heimdall.gain === 'number' && Number.isFinite(heimdall.gain) &&
+        heimdall.gain >= 0 && heimdall.gain <= 50;
+      const vectorFixed = Array.isArray(heimdall.channel_gains) &&
+        heimdall.channel_gains.length === channelCount &&
+        heimdall.channel_gains.every(value => typeof value === 'number' &&
+          Number.isFinite(value) && value >= 0 && value <= 50);
+      return commonFixed || vectorFixed ? {available: true, reason: ''} :
+        {available: false, reason: 'set fixed numeric gain or per-channel gains for every input'};
+    }
+    if (device.type === 'Usrp') {
+      const ok = Array.isArray(device.gain) && device.gain.length === 2 &&
+        device.gain.every(value => typeof value === 'number' && Number.isFinite(value) &&
+          value >= 0 && value <= 76);
+      return ok ? {available: true, reason: ''} :
+        {available: false, reason: 'set explicit USRP channel gains (0–76 dB)'};
+    }
+    if (device.type === 'RspDuo') {
+      const manual = Number(device.bandwidthNumber) === 0 &&
+        Array.isArray(device.gainReduction) && device.gainReduction.length === 2 &&
+        device.gainReduction.every(value => typeof value === 'number' && Number.isFinite(value) &&
+          value >= 20 && value <= 59);
+      return manual ? {available: true, reason: ''} :
+        {available: false, reason: 'disable RSPduo AGC (bandwidthNumber: 0) and set manual gainReduction'};
+    }
+    return {available: false, reason: 'receiver does not provide fixed coherent channel gains'};
+  })();
   return {channelCount, referenceChannel, referenceMode, referenceChannels,
     validTopology,
     surveillanceChannels, coherent, coherentSurveillance, confirmedGeometry,
-    surveillanceGeometry: completeGeometry(surveillanceChannels),
-    referenceGeometry: completeGeometry(referenceChannels),
-    appliedGainMetadata: recorded || adapter.appliedGains === true,
+    surveillanceGeometry, referenceGeometry,
+    referenceConstruction, spatialProcessing, physicalChannelGains, temporalCoherence,
+    appliedGainMetadata, appliedGainReason,
     liveMchq: replay.state !== true && adapter.mchq === true &&
       typeof heimdall.host === 'string' && heimdall.host.length > 0 &&
       Number.isInteger(heimdall.port) && heimdall.port > 0 && heimdall.port <= 65535};
@@ -131,18 +192,52 @@ function residentRouteRequested(config) {
   const mode = config.process?.performance?.acceleration ?? 'auto';
   return mode === 'gpu-resident' || (mode === 'auto' && residentRouteRequired(config));
 }
+function liveCanonicalResident(config, topology = processingCapabilities(config)) {
+  const process = config.process || {};
+  const replay = config.capture?.replay || {};
+  const tbd = process.detection?.track_before_detect || {};
+  const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
+  const recorder = process.bearing?.manifold_recorder;
+  const manifoldPort = config.network?.ports?.manifold;
+  const autoManifoldActive = (recorder?.enabled === 'auto' || recorder?.enabled === undefined) &&
+    replay.state !== true && process.multi_illuminator?.enabled !== true &&
+    topology.spatialProcessing.available &&
+    ['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(process.surveillance_fusion?.mode) &&
+    topology.appliedGainMetadata && topology.physicalChannelGains.available &&
+    process.detection?.enable === true && config.truth?.adsb?.enabled === true &&
+    Number.isInteger(manifoldPort) && manifoldPort >= 1 && manifoldPort <= 65535;
+  const manifoldRecorderActive = ['on', true].includes(recorder?.enabled) || autoManifoldActive;
+  return replay.state !== true &&
+    residentRouteRequested(config) &&
+    process.clutter?.enable === true &&
+    process.detection?.enable === true &&
+    process.tracker?.enable === true &&
+    depth === 8 &&
+    tbd.enable === true &&
+    (tbd.phase_coherent !== true ||
+      ['coherent_fixed_hypothesis_publication_research_v1',
+       'coherent_causal_measured_prior_hybrid_research_v2'].includes(tbd.phase_coherent_policy)) &&
+    process.evidence?.causal_funnel?.enabled !== true &&
+    replay.resident_snapshot?.enabled !== true &&
+    !manifoldRecorderActive &&
+    process.bearing?.enable !== true &&
+    config.save?.map !== true &&
+    config.save?.complex_cutout?.state !== true;
+}
 function experimentalSettingSupport(config, topology = processingCapabilities(config)) {
   const process = config.process || {}, multi = process.multi_illuminator?.enabled === true;
   const replay = config.capture?.replay?.state === true;
   const hostFrontend = ['cpu', 'gpu'].includes(process.performance?.acceleration);
   const residentProducts = residentRouteRequested(config) &&
     (process.surveillance_fusion?.mode ?? 'noncoherent') !== 'noncoherent';
-  return {residentProducts,
-    targetProtection: !multi && hostFrontend && topology.coherentSurveillance &&
-      topology.confirmedGeometry && topology.referenceGeometry &&
+  const canonicalResident = liveCanonicalResident(config, topology);
+  return {residentProducts, canonicalResident,
+    targetProtection: !multi && hostFrontend && topology.spatialProcessing.available &&
+      topology.referenceGeometry &&
       process.surveillance_fusion?.mode === 'coherent_beam_bank',
     complexCutout: replay && hostFrontend,
-    ridgeBirth: !residentProducts && process.detection?.enable === true && process.tracker?.enable === true};
+    ridgeBirth: (!residentProducts || canonicalResident) &&
+      process.detection?.enable === true && process.tracker?.enable === true};
 }
 
 // Waveform knowledge gates only conditioning/reconstruction. Raw measured IQ

@@ -13,13 +13,13 @@
 
 using namespace blah2::resident;
 namespace {
-// ABI19 binds current-CPI preference and lossless tracker initiation SNR.
+// ABI20 retains tracker offsets and replaces reserved output with a phasor span.
 static_assert(offsetof(TrackerConfig,reservedPolicy)==80&&
  offsetof(TrackerConfig,normalizedInnovationGate)==83&&
  offsetof(TrackerConfig,reservedLimit)==84&&sizeof(TrackerConfig)==88,
  "Resident tracker configuration padding changed");
-static_assert(offsetof(OutputViews,causalTrace)==offsetof(OutputViews,reservedOutput)+
- sizeof(Span<const uint32_t>),"Resident output padding changed");
+static_assert(offsetof(OutputViews,causalTrace)==offsetof(OutputViews,selectedComplex)+
+ sizeof(Span<const std::complex<double>>),"Resident selected product footprint changed");
 unsigned checked=0, rejected=0;
 void check(bool ok,const char* label){++checked;if(!ok)throw std::runtime_error(label);}
 template<class F>void reject(F f,const char*label,const char*reason=nullptr){bool failed=false;
@@ -44,9 +44,9 @@ Config config(){
  return c;
 }
 void packetCases(){
- static_assert(moduleAbi==19&&protocol==0x42475213,"Current-CPI ABI/protocol changed without test review");
- validateModuleAbi(19);
- for(unsigned abi:{0u,14u,15u,16u,17u,18u,20u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted current-CPI configuration");
+ static_assert(moduleAbi==21&&protocol==0x42475215,"Selected-complex ABI/protocol changed without test review");
+ validateModuleAbi(21);
+ for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,22u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted selected complex configuration");
  for(uint32_t depth:{1u,2u,4u,8u}){
   track_before_detect::validateBeamHistory(depth,UINT32_MAX);
   if(depth==2)reject([&]{track_before_detect::validateBeamHistory(depth,0);},"Two-CPI beam history silently disabled");
@@ -62,7 +62,7 @@ void packetCases(){
  auto withDiagnostic=p;withDiagnostic.op=Op::begin;withDiagnostic.restoreTrackerSlot=0;withDiagnostic.presence|=bit(Section::filtered);withDiagnostic.diagnosticPresence=bit(Section::filtered);
  check(decode(bytes(encode(withDiagnostic))).diagnosticPresence==bit(Section::filtered),"Requested diagnostic mask did not round trip");
  auto bad32=[&](size_t at,uint32_t value){auto b=raw;wire::Writer{{b.data(),b.size()}}.u32(at,value);reject([&]{decode(bytes(b));},"Malformed packet accepted");};
- bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
+ bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
  bad32(80,33);bad32(84,6);bad32(128,8);bad32(132,2);bad32(136,1);bad32(140,513);bad32(144,1);bad32(144,uint32_t(bit(Section::filtered)));bad32(152,1);
  auto b=raw;wire::Writer w{{b.data(),b.size()}};w.u64(16,0);w.u64(24,0);reject([&]{decode(bytes(b));},"Zero nonce accepted");
  b=raw;w.u32(8,uint32_t(Op::begin));reject([&]{decode(bytes(b));},"Non-restore input slot accepted");
@@ -301,7 +301,7 @@ void configCases(){
   encodeConfig(normalizedDecoded)==normalizedBytes,
   "Normalized tracker gate did not preserve its configuration encoding");
  const wire::Reader normalizedWire{bytes(normalizedBytes)};
- check(moduleAbi==19&&protocol==0x42475213&&normalizedWire.u32(604)==0&&
+ check(moduleAbi==21&&protocol==0x42475215&&normalizedWire.u32(604)==0&&
   normalizedWire.u32(608)==0&&normalizedWire.u32(612)==4,
   "Default merge policy or supported tracker policy offset changed");
  for(const auto offset:{604u,608u,612u})for(const auto flag:{1u,2u}){
@@ -319,10 +319,19 @@ void configCases(){
  check(encodeConfig(whitenedDecoded)==whitenedBytes&&
   whitenedDecoded.fusion.mode==FusionMode::noiseWhitenedRegularPolygon,
   "Noise-whitened resident fusion configuration did not round trip");
+ auto selected=whitened;selected.presence|=bit(Section::selectedComplex);
+ const auto selectedBytes=encodeConfig(selected);
+ check(encodeConfig(decodeConfig(bytes(selectedBytes),bytes(d),bytes(f)))==selectedBytes&&
+  wire::configHash(selected)!=wire::configHash(whitened),
+  "Selected complex product was not bound to the resident configuration");
+ const auto selectedLayout=makeLayout(selected,4096);
+ check(selectedLayout.at(Section::selectedComplex).capacityBytes==21*16&&
+  selectedLayout.at(Section::selectedComplex).elementBytes==16,
+  "Selected complex product has wrong wire shape");
  auto mutate=[&](const std::function<void(Config&)>&change){auto v=c;change(v);reject([&]{validateConfig(v);},"Invalid config admitted");};
  mutate([](auto&v){v.tracker.reservedPolicy[0]=1;});
  mutate([](auto&v){v.tracker.reservedLimit=1;});
- mutate([](auto&v){v.presence|=bit(Section::reserved30);});
+ mutate([](auto&v){v.presence|=bit(Section::selectedComplex);});
  mutate([](auto&v){v.surveillanceChannels={1,0};});mutate([](auto&v){v.delayAxis[1]=1;});
  mutate([](auto&v){v.dopplerAxis[1]=v.dopplerAxis[0];});mutate([](auto&v){v.reference.channels={1,0};});
  mutate([](auto&v){v.dopplerAxis.back()+=.5;}); // Still increasing, but not the true-CPI axis.
@@ -377,7 +386,7 @@ void mappingCases(){
  check(trackerHistoryCapacity(longHistory.tracker)==255&&trackerRecordWords(longHistory.tracker)==2060&&
   longLayout.at(Section::tracker0).capacityBytes==128+uint64_t(c.tracker.capacity)*8240,
   "Maximum confirmation window did not retain the full tracker history");
- check(l.at(Section::readyEvidence).capacityBytes==4096&&l.at(Section::preparedEvidence).capacityBytes==62224&&l.at(Section::controlEvidence).capacityBytes==512,"Evidence maximum capacity missing");
+ check(l.at(Section::readyEvidence).capacityBytes==4096&&l.at(Section::preparedEvidence).capacityBytes==86800&&l.at(Section::controlEvidence).capacityBytes==512,"Evidence maximum capacity missing");
  uint64_t end=1280;for(uint32_t i=0;i<l.count;++i){auto d=l.sections[i];check(!d.capacityBytes||d.offset%64==0,"Misaligned section");check(!d.capacityBytes||d.offset>=end,"Overlapping section");if(d.capacityBytes)end=d.offset+d.capacityBytes;}
  std::vector<uint8_t>data(size_t(l.bytes));Mapping map{data.data(),data.size(),l};const Nonce nonce{7,8};initializeMapping(map,c,nonce);validateMapping(map,c,nonce);
  auto corrupt=[&](size_t offset){const auto old=data[offset];data[offset]^=1;reject([&]{validateMapping(map,c,nonce);},"Tampered mapping accepted");data[offset]=old;};
@@ -488,6 +497,163 @@ void topologyCases(){
   "Borrowed coordinator accepted malformed later channel");
  check(output==borrowedBefore,"Malformed borrowed input partially overwrote canonical frame");
 }
+void selectedOutputCases(){
+ auto c=config();c.tracker={};c.detector={};
+ c.fusion={FusionMode::noiseWhitenedRegularPolygon,12,539000000,.2,0,-1.2566370614359172,-.75,6};
+ c.presence=wire::mandatoryPresence(c)|bit(Section::selectedComplex);
+ const auto layout=makeLayout(c,4096);std::vector<uint8_t> storage(layout.bytes);
+ Mapping map{storage.data(),storage.size(),layout};initializeMapping(map,c,{7,8});
+ Packet p;p.epoch=c.epoch;p.mappedBytes=layout.bytes;p.presence=c.presence;
+ p.frame={3,5,1000};p.phase=Phase::referenceReady;
+ check(!views(map,c,p).selectedComplex.data,"Reference phase exposed selected fusion phasors");
+ const auto selected=map.bytes(Section::selectedComplex);wire::Writer values{selected};
+ const auto fused=map.bytes(Section::fused);wire::Writer amplitudes{fused};
+ for(uint32_t cell=0;cell<21;++cell){
+  values.f64(cell*16,-double(cell));values.f64(cell*16+8,double(cell+1));
+  amplitudes.f64(cell*16,std::hypot(double(cell),double(cell+1)));amplitudes.f64(cell*16+8,cell%12);
+ }
+ wire::Writer metrics{map.bytes(Section::metrics)};
+ metrics.u32(0,1);metrics.u32(4,128);metrics.u64(8,p.frame.logicalId);metrics.u64(16,p.frame.consumedSequence);
+ metrics.u32(80,c.stages());metrics.u32(84,c.stages());metrics.u32(104,1);
+ p.phase=Phase::prepared;
+ const auto prepared=views(map,c,p);
+ check(prepared.selectedComplex.size==21&&prepared.fused.size==21&&
+  prepared.selectedComplex.data==reinterpret_cast<const std::complex<double>*>(selected.data),
+  "Selected phasor product did not expose its exact immutable prepared view");
+ for(uint32_t cell=0;cell<21;++cell)
+  check(prepared.selectedComplex.data[cell]==std::complex<double>(-double(cell),double(cell+1))&&
+    prepared.fused.data[cell].imag()==cell%12,"Selected phasor or beam identity lost on the wire");
+ auto stale=p;++stale.frame.logicalId;
+ reject([&]{views(map,c,stale);},"Stale selected phasor product admitted");
+ p.phase=Phase::idle;reject([&]{views(map,c,p);},"Idle phase exposed prior selected phasors");
+}
+void fullSubmissionCoverage(){
+ const auto c=config();const auto layout=makeLayout(c,4096);std::vector<uint8_t> storage(layout.bytes);
+ Mapping map{storage.data(),storage.size(),layout};Packet packet;
+ packet.phase=Phase::prepared;packet.frame={1,2,3000};packet.session={7,8};packet.epoch=c.epoch;
+ CpuEvidenceDouble fixture{c,map};fixture.prepared(packet);wire::Writer w{map.bytes(Section::preparedEvidence)};
+ constexpr size_t h=evidence::prepared::hostSummary;constexpr uint32_t submissions=210;
+ w.u64(h+32,submissions);w.u64(h+40,10000-submissions);w.u32(h+48,submissions);w.u32(h+56,submissions);
+ for(uint32_t i=0;i<submissions;++i){
+  const size_t record=evidence::prepared::hostIntervals+i*24;
+  w.u32(record,0xffff0016u);w.u64(record+8,i);w.u64(record+16,i+1);
+  w.u32(evidence::prepared::submitThreads+i*64,i);
+ }
+ HostTimingSnapshot summary;summary.assign(map.read(Section::preparedEvidence));
+ check(submissions>128,"Mature frame ledger did not cross former bound");
+ w.u32(evidence::prepared::submitThreads+200*64,submissions);
+ reject([&]{summary.assign(map.read(Section::preparedEvidence));},"Corrupt late submission was ignored");
+}
+void fixedPublicationCases(){
+ auto c=config();
+ c.geometry.channels=1;c.surveillanceChannels={1};c.reference.mode=ReferenceMode::capturedDedicated;
+ c.reference.channels={0};c.detector.integrationCpis=8;c.tracker.n=9;c.tracker.nDelete=7;
+ auto& f=c.coherent;f.enabled=true;f.sourceEpoch=UINT64_C(0x100000009);
+ f.sourcePlan=UINT64_C(0x100000001);f.sourceLane=3;f.sourceSamplesPerCpi=128;
+ f.captureSampleRateHz=256000;f.delaySampleRateHz=128000;f.nominalPfa=c.detector.pfa;
+ f.ordinaryPfaFraction=1;f.upstreamSpatialTrials=1;f.familyPfaFraction=.5;
+ f.detectionCapacity=12;f.familyCapacity=12288;f.selectedCandidateLimit=4096;
+ f.ridge={true,12,3,.25};f.minimumPilotCoherence=.25;f.maximumNis=11;f.cpiHopSeconds=.00025;
+ c.presence=wire::mandatoryPresence(c);
+ auto array=c;array.geometry.channels=2;array.reference.mode=ReferenceMode::capturedArray;
+ array.reference.channels=array.surveillanceChannels={0,1};
+ array.fusion={FusionMode::coherentRegularPolygon,12,539000000,.2,0,-1.2566370614359172,-.75,0};
+ array.coherent.beamCount=12;array.coherent.positionsM={{{1.25,0,.01}},{{1.38,.17,.01000000000001}}};
+ const auto setup=encodeConfig(array);const auto layout=makeLayout(c,4096);std::vector<uint8_t> storage(layout.bytes);
+ Mapping map{storage.data(),storage.size(),layout};initializeMapping(map,c,{8,9});
+ const auto decodedArray=decodeConfig(bytes(setup),map.read(Section::delayAxis),map.read(Section::dopplerAxis));
+ check(decodedArray.coherent.positionsM==array.coherent.positionsM,"Fixed aperture positions lost original FP64 ratios");
+ array.coherent.positionsM[1][2]=std::nextafter(array.coherent.positionsM[1][2],1.);
+ check(wire::configHash(array)!=wire::configHash(decodedArray),"Adjacent FP64 array coordinate not bound to config");
+
+ auto roundTrip=decodeConfig(map.read(Section::config),map.read(Section::delayAxis),map.read(Section::dopplerAxis));
+ check(wire::configHash(c)==wire::configHash(roundTrip)&&roundTrip.coherent.ridge.enabled&&
+  roundTrip.coherent.maximumNis==11&&roundTrip.coherent.sourceEpoch==f.sourceEpoch,
+  "Fixed policy not bound to resident config");
+ check(!(c.presence&(bit(Section::maps)|bit(Section::fused)|bit(Section::display)|bit(Section::flags)))&&
+  layout.at(Section::canonicalMeasurements).capacityBytes==canonical_gpu_detections::bytes(c.tracker.capacity),
+  "Fixed publication allocated an intermediate map or omitted measurement records");
+ Packet p;p.phase=Phase::prepared;p.session={8,9};p.requestId=1;p.epoch=c.epoch;p.mappedBytes=layout.bytes;
+ p.presence=c.presence;p.frame={17,UINT64_C(0x100000010),33,{f.sourceEpoch,f.sourcePlan,UINT64_C(0x100000000),
+  UINT64_C(0x100000080),f.sourceLane}};p.tracker={c.epoch,1,p.frame.logicalId,p.frame.consumedSequence};
+ check(decode(bytes(encode(p))).frame.source==p.frame.source,"Packet lost raw capture interval");
+ auto zero=c;zero.coherent.sourceEpoch=0;validateConfig(zero);auto zeroFrame=p.frame;zeroFrame.source.epoch=0;validateSource(zero,zeroFrame);
+ reject([&]{validateSource(c,zeroFrame);},"Zero source epoch substituted into a different acquisition");
+ auto wrong=p.frame;wrong.source.firstSample++;reject([&]{validateSource(c,wrong);},"Wrong CPI span accepted");
+ auto wrongPlan=c;wrongPlan.coherent.nominalPfa*=.5;reject([&]{validateConfig(wrongPlan);},"Miscalibrated fixed PFA accepted");
+ auto small=c;small.coherent.familyCapacity--;
+ reject([&]{validateConfig(small);},"Undersized fixed-family allocation accepted");
+ small=c;small.coherent.minimumPilotCoherence=0;reject([&]{validateConfig(small);},"Zero pilot floor accepted");
+ small=c;small.coherent.upstreamSpatialTrials=2;small.coherent.nominalPfa*=2;
+ reject([&]{validateConfig(small);},"Spatial trial divisor exceeding array accepted");
+ auto ordinary=config();reject([&]{validateSource(ordinary,p.frame);},"Ordinary worker accepted stamped source");
+ const auto words=trackerRecordWords(c.tracker);
+ wire::Writer bank{map.bytes(Section::tracker0)};bank.u32(0,5);bank.u32(4,words*4);
+ bank.u32(8,c.tracker.capacity);bank.u32(12,trackerHistoryCapacity(c.tracker));bank.u32(108,1);
+ bank.u64(40,c.epoch);bank.u64(48,p.frame.logicalId);bank.u64(56,p.frame.consumedSequence);
+ wire::Writer metrics{map.bytes(Section::metrics)};metrics.u32(0,1);metrics.u32(4,128);
+ metrics.u64(8,p.frame.logicalId);metrics.u64(16,p.frame.consumedSequence);
+ metrics.u64(64,trackerHeaderWords);metrics.u32(80,c.stages());metrics.u32(84,c.stages());metrics.u32(104,2);
+ // One accepted coherent hit and zero ordinary detections or tracks proves
+ // the final candidate count is independent of the ordinary CFAR status.
+ metrics.u32(88,1);
+ const auto coverage=128+sizeof(canonical_gpu_detections::Accounting);
+ metrics.u32(coverage,1);metrics.u32(coverage+4,1);metrics.u32(coverage+8,6);
+ metrics.u32(coverage+12,uint32_t(canonical_gpu_detections::ExclusionReason::warmup));metrics.u32(coverage+16,1);
+ for(const uint32_t i:{0u,1u,2u,3u,4u,5u,10u})metrics.u32(128+4*i,1);
+ for(const auto sec:{Section::canonicalDetections,Section::canonicalMeasurements}){
+  wire::Writer h{map.bytes(sec)};h.u32(0,1);h.u32(8,1);h.u32(12,f.detectionCapacity);
+  h.u64(16,f.sourceEpoch);h.u64(24,p.frame.consumedSequence);h.u64(32,p.frame.logicalId);
+  h.u64(40,p.frame.consumedSequence);h.u32(48,2);h.u64(64,p.frame.consumedSequence);h.u64(72,p.frame.consumedSequence-1);
+ }
+ for(auto section:{Section::spectrum,Section::spectrumDb,Section::frequencies,Section::fullReference,
+  Section::referenceCheckpoint,Section::readyEvidence}){
+  reject([&]{layout.at(section);},"Intermediate strict output allocated");
+  auto leak=c;leak.presence|=bit(section);reject([&]{validateConfig(leak);},"Intermediate strict output admitted");
+ }
+ CpuEvidenceDouble proof{c,map};proof.device();proof.prepared(p);
+ auto prepared=map.bytes(Section::preparedEvidence);wire::Writer finalProof{prepared};
+ finalProof.u64(96,evidence::prepared::fixedBlocks);
+ std::memset(prepared.data+1088,0,evidence::prepared::trackerPreparedStatus-1088);
+ std::memset(prepared.data+evidence::prepared::times,0,evidence::prepared::hostSummary-evidence::prepared::times);
+ finalProof.u64(evidence::prepared::fixedIqBytes,uint64_t(c.inputChannels)*c.geometry.clutterSamples*16);
+ finalProof.u64(evidence::prepared::trackerPreparedStatus+32,p.tracker.transaction);
+ const auto verify=[&]{validateEvidence(c,p,{},map.read(Section::preparedEvidence),map.read(Section::device));};
+ verify();finalProof.u64(96,4095);reject(verify,"Legacy stage-readback proof admitted");finalProof.u64(96,evidence::prepared::fixedBlocks);
+ finalProof.u32(evidence::prepared::postprocessStatus,1);reject(verify,"Intermediate fixed status leaked through final evidence");
+ finalProof.u32(evidence::prepared::postprocessStatus,0);
+ finalProof.u32(evidence::prepared::trackerPreparedStatus+19*4,77);reject(verify,"Tracker accepted more final detections than capacity");
+ finalProof.u32(evidence::prepared::trackerPreparedStatus+19*4,0);verify();
+ auto early=p;early.phase=Phase::referenceReady;reject([&]{views(map,c,early);},"Fixed publication released early outputs");
+ auto fixed=views(map,c,p);
+ check(fixed.detectionCount==1&&!fixed.cfarCount&&!fixed.maps.data&&fixed.canonicalDetections.size==64&&
+  fixed.canonicalMeasurements.size==32&&fixed.fixedAccounting[10]==1,"Incorrect fixed publication view");
+ metrics.u32(128+4*7,1);
+ reject([&]{views(map,c,p);},"Double-counted family disposition accepted");metrics.u32(128+4*7,0);
+ wire::Writer{map.bytes(Section::canonicalMeasurements)}.u64(72,p.frame.consumedSequence-2);
+ reject([&]{views(map,c,p);},"Track measurement header admitted unrelated aperture");
+ // Power-only full-GPU canonical mode (noncoherent multi-channel, 8-CPI TBD,
+ // resident tracker + Doppler ridge, zero coherent family budget).
+ auto pc=c;pc.geometry.channels=5;pc.inputChannels=5;
+ pc.surveillanceChannels={0,1,2,3,4};
+ pc.reference.mode=ReferenceMode::capturedArray;pc.reference.channels={0,1,2,3,4};
+ pc.fusion={};pc.fusion.mode=FusionMode::noncoherent;
+ pc.coherent.beamCount=0;pc.coherent.positionsM.clear();
+ pc.coherent.selectedCandidateLimit=0;pc.coherent.familyCapacity=0;
+ pc.coherent.familyPfaFraction=0.0;pc.coherent.refineDopplerPhase=false;
+ pc.coherent.upstreamSpatialTrials=1.0;pc.coherent.nominalPfa=pc.detector.pfa;
+ pc.coherent.ridge={true,12,3.0,0.25};
+ pc.presence=wire::mandatoryPresence(pc);
+ validateConfig(pc);
+ const auto pl=makeLayout(pc,4096);
+ check(pl.at(Section::canonicalDetections).capacityBytes>0&&
+  pl.at(Section::canonicalMeasurements).capacityBytes>0,
+  "Power-only canonical layout missing final product sections");
+ auto badPc=pc;badPc.coherent.familyCapacity=1;
+ reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family capacity");
+ badPc=pc;badPc.coherent.familyPfaFraction=0.5;
+ reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family PFA fraction");
+}
 void outputCases(){
  auto c=config();const auto ordinaryHash=wire::configHash(c);c.presence|=bit(Section::causalTrace);
  check(wire::configHash(c)!=ordinaryHash,"Causal opt-in not bound to config identity");
@@ -504,10 +670,10 @@ void outputCases(){
  wire::Writer bank{map.bytes(Section::tracker1)};bank.zero();bank.u32(0,5);bank.u32(108,1);bank.u32(4,recordWords*4);bank.u32(8,c.tracker.capacity);bank.u32(12,history);bank.u64(16,1);bank.u64(40,c.epoch);bank.u64(48,p.frame.logicalId);bank.u64(56,p.frame.consumedSequence);
  auto prepared=views(map,c,p);check(prepared.detections.size==1&&prepared.detectionCells.size==1&&prepared.cfar.size==3&&prepared.centroid.size==2&&prepared.trackerCheckpoint.size==trackerHeaderWords+recordWords&&prepared.trackerSlot==1,"Prepared prefixes/slot differ");
  check(prepared.causalTrace.data&&prepared.causalTrace.size==2064,"Prepared causal trace fixed view missing");
- check(!prepared.reservedOutput.data&&!prepared.reservedOutput.size,
-  "Retired resident output padding was populated");
+ check(!prepared.selectedComplex.data&&!prepared.selectedComplex.size,
+  "Unrequested selected complex output was populated");
  for(uint32_t i=0;i<l.count;++i)check(l.sections[i].id!=30,
-  "Retired resident section was allocated");
+  "Unrequested selected complex section was allocated");
  auto ordinary=c;ordinary.detector.integrationCpis=1;
  const auto ordinaryViews=[&]{m.u32(104,1);try{auto result=views(map,ordinary,p);m.u32(104,2);return result;}catch(...){m.u32(104,2);throw;}};
  for(uint32_t schema:{1u,2u,3u,4u}){bank.u32(0,schema);
@@ -551,4 +717,4 @@ void outputCases(){
  auto wrong=p;wrong.tracker.generation--;reject([&]{views(map,c,wrong);},"Stale prepared token accepted");wrong=p;wrong.phase=Phase::idle;reject([&]{views(map,c,wrong);},"Idle exposed outputs");wrong=p;wrong.presence^=bit(Section::canonical);reject([&]{views(map,c,wrong);},"Output presence substitution accepted");
 }
 }
-int main()try{packetCases();trackerDiagnosticsCases();temporalProofCases();configCases();mappingCases();topologyCases();outputCases();std::cout<<"COMPLETE resident-wire CPU-only checks="<<checked<<" rejected="<<rejected<<" gpu_execution=0\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL resident-wire: "<<e.what()<<'\n';return 1;}
+int main()try{packetCases();trackerDiagnosticsCases();temporalProofCases();configCases();mappingCases();topologyCases();selectedOutputCases();outputCases();fixedPublicationCases();fullSubmissionCoverage();std::cout<<"COMPLETE resident-wire CPU-only checks="<<checked<<" rejected="<<rejected<<" gpu_execution=0\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL resident-wire: "<<e.what()<<'\n';return 1;}

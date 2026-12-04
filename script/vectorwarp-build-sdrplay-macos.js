@@ -17,11 +17,22 @@ function run(file, args, options = {}) {
   if (result.error || result.status !== 0) fail(`Adapter compilation failed: ${(result.stderr || result.stdout || result.error?.message || '').replace(/[\x00-\x1f\x7f]/g, ' ').slice(-1200)}`);
   return result.stdout.trim();
 }
+function defaultIncludeDir(env) {
+  if (env.BLAH2_SDRPLAY_INCLUDE_DIR) return env.BLAH2_SDRPLAY_INCLUDE_DIR;
+  return fs.existsSync('/usr/local/include/sdrplay_api.h') ? '/usr/local/include' : env.BLAH2_SDRPLAY_INCLUDE_DIR;
+}
+function defaultLibraryPath(env) {
+  if (env.BLAH2_SDRPLAY_LIBRARY) return env.BLAH2_SDRPLAY_LIBRARY;
+  for (const candidate of ['/usr/local/lib/libsdrplay_api.so.3.15', '/usr/local/lib/libsdrplay_api.3.15.dylib', '/usr/local/lib/libsdrplay_api.dylib']) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return env.BLAH2_SDRPLAY_LIBRARY;
+}
 function main(env = process.env) {
   const root = env.VECTORWARP_MACOS_ROOT;
   const state = env.VECTORWARP_MACOS_STATE;
-  const include = env.BLAH2_SDRPLAY_INCLUDE_DIR;
-  const library = env.BLAH2_SDRPLAY_LIBRARY;
+  const include = defaultIncludeDir(env);
+  const library = defaultLibraryPath(env);
   if (![root, state, include, library].every(absolute)) fail('The launcher must provide absolute root, state, and manual SDRplay SDK paths.');
   const home = path.join(os.homedir(), 'Library', 'Application Support', 'VectorWarp');
   if (!under(state, home) && fs.realpathSync(state) !== fs.realpathSync(home)) fail('The local adapter state must remain under VectorWarp Application Support.');
@@ -58,6 +69,21 @@ function main(env = process.env) {
       path.join(kit, 'src/capture/ReceiverFactory.cpp'), path.join(kit, 'src/capture/rspduo/RspDuo.cpp'), core, runtime,
       `-Wl,-rpath,${path.join(root, 'bin')}`, `-Wl,-rpath,${path.dirname(runtime)}`, '-Wl,-undefined,dynamic_lookup', '-o', output];
     run(clang, args);
+    // Standalone bundles set LC_ID_DYLIB=@loader_path/libblah2-capture-core.dylib.
+    // Because this adapter lives under Application Support rather than <root>/bin,
+    // rewrite any @loader_path reference to @rpath so the embedded -Wl,-rpath finds it.
+    const linked = run('/usr/bin/otool', ['-L', output]);
+    const rewriteArgs = [];
+    for (const line of linked.split('\n').slice(1)) {
+      const dep = line.trim().split(/\s+/)[0];
+      if (dep && dep.startsWith('@loader_path/')) {
+        rewriteArgs.push('-change', dep, `@rpath/${path.basename(dep)}`);
+      }
+    }
+    if (rewriteArgs.length) {
+      run('/usr/bin/install_name_tool', [...rewriteArgs, output]);
+      run('/usr/bin/codesign', ['--force', '--sign', '-', output]);
+    }
     if (!regular(output)) fail('Compiler output is not a bounded regular adapter.');
     // Inputs may not change between verification and publication.
     if (hash(core) !== manifest.core_sha256 || sdkBefore.include !== hash(header) || sdkBefore.library !== hash(runtime) || !Object.entries(manifest.sources).every(([name, digest]) => hash(path.join(kit, name)) === digest))

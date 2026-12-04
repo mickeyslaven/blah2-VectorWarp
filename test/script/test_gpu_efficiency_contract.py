@@ -263,7 +263,7 @@ int main() {
 
     def test_caps_remain_unchanged_and_diagnostics_are_lower_bounds(self):
         source = (ROOT / "src/process/ambiguity/GpuMemory.h").read_text()
-        self.assertIn("maximumDeviceBytes = 2ULL << 30", source)
+        self.assertIn("maximumDeviceBytes = 6ULL << 30", source)
         self.assertIn("std::min(maximumDeviceBytes, heapBytes / 4)", source)
         self.assertIn("bytes>UINT64_MAX-used_?UINT64_MAX:used_+bytes", source)
         self.assertIn('reject(type,bytes,"device-budget")', source)

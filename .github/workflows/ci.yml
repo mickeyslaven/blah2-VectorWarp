@@ -38,6 +38,10 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Validate CITATION.cff and Zenodo DOI metadata
+        run: |
+          python3 script/verify-release-citation.py
+          python3 test/script/test_release_citation.py -v
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up API Node

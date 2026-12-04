@@ -88,6 +88,17 @@ jobs:
           [[ $tag =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || {
             echo 'Version must be an immutable stable vMAJOR.MINOR.PATCH tag.' >&2; exit 1; }
           printf 'tag=%s\nversion=%s\ntagged_release=%s\n' "$tag" "${tag#v}" "$tagged_release" >> "$GITHUB_OUTPUT"
+      - name: Validate CITATION.cff and release tag version
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          TAGGED_RELEASE: ${{ steps.version.outputs.tagged_release }}
+        run: |
+          set -euo pipefail
+          if [[ $TAGGED_RELEASE == true ]]; then
+            python3 script/verify-release-citation.py --tag "$TAG"
+          else
+            python3 script/verify-release-citation.py
+          fi
   fedora-pam:
     name: Fedora container authentication (${{ matrix.distro }}, ${{ matrix.runner }})
     needs: validate

@@ -1,11 +1,27 @@
-// Adjacent resident ABI19 module. Older cohorts are rejected at admission.
+// Explicit adjacent resident ABI. Earlier cohorts are rejected at admission.
 #include "GpuResidentWire.h"
 #include "GpuResidentBackend.h"
+#include "GpuResidentSharedSource.h"
 #include "capture/Sha256.h"
 #include "GpuResidentEvidenceLayout.h"
+#include "process/integration/CafRingTileFixture.h"
+#include "process/integration/CafRingShader.h"
+#include "process/integration/CafRingAddress.h"
+#include "process/integration/CafRingLocalWire.h"
+#include "process/integration/CafRingGuidedWire.h"
+#include "process/integration/ResidentGuidedDispatch.h"
+#include "process/integration/GuidedPathUpload.h"
+#include "process/integration/GuidedPathExpansionShader.h"
+#include "process/integration/PortableReductionKernel.h"
+#include "process/integration/PortableCoherenceGrid.h"
+#include "process/integration/CoherentPathEvidence.h"
+#include "process/fusion/CoherentBeamBank.h"
+#include "process/detection/CfarDetector1D.h"
+#include "process/detection/CoherentCfarUnion.h"
 #include <dlfcn.h>
 #include <fstream>
 #include "../../../core/VulkanBackend.private.cpp"
+#include "../../../core/GpuWidebandStage.private.h"
 extern "C" blah2::resident::Backend* blah2_gpu_create_resident(unsigned,const blah2::resident::Config*,const blah2::resident::Mapping*);
 namespace blah2 { namespace {
 namespace rw=resident::wire;
@@ -49,6 +65,8 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.sampleRate=c.sampleRate;
  v.middle=c.middle;
  v.replayMaxBytes=c.replay.maxBytes;
+ v.selectedComplex=(c.presence&resident::bit(Section::selectedComplex))!=0||
+  (c.coherent.enabled&&c.fusion.mode!=resident::FusionMode::noncoherent);
  v.fusion={uint32_t(c.fusion.mode),c.fusion.beams,c.fusion.frequencyHz,
   c.fusion.radiusM,c.fusion.element0Rad,c.fusion.elementStepRad,
   c.fusion.directPathAzimuthRad,c.fusion.directPathNullDb,
@@ -56,6 +74,9 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.stages=c.stages();
  const auto& r=c.reference;
  v.reference={ReferenceMode(uint32_t(r.mode)),r.channels,r.analysisSamples,r.analysisInterval,r.powerIterations,r.covarianceSmoothing,r.diagonalLoading,r.bandwidthHz,r.centreHz,c.epoch};
+ v.reference.atscPilotAided=r.atscPilotAided;
+ if(c.coherent.enabled) v.reference.pilotAnchor=r.mode==resident::ReferenceMode::capturedArray
+   ? c.surveillanceChannels.front():r.channels.front();
  const auto& d=c.detector;
  auto& p=v.postprocess;
  p=detectorConfig(d);
@@ -88,13 +109,125 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
   bool(c.presence&resident::bit(resident::Section::causalTrace))};
  return v;
 }
-class ResidentModule final:public resident::Backend {
+#include "../../../core/ProducerGuidedScatterShader.h"
+#include "../../../core/ProducerGuidedScatter.private.h"
+#include "../../../core/ResidentGuidedConsumer.private.h"
+#include "../../../core/CafRingTileProof.private.h"
+#include "../../../core/CafRingService.private.h"
+#include "../../../core/ResidentNativeGuidedShader.h"
+#include "../../../core/ResidentNativeGuided.private.h"
+#include "../../../core/ResidentCoherentRoute.private.h"
+#include "../../../core/ResidentWidebandIngress.private.h"
+struct SharedInputSession {
+ std::shared_ptr<Context> context;
+ const wideband_gpu::Config acquisition;
+ std::vector<std::optional<resident::Config>> lanes;
+ std::vector<bool> detached;
+ std::unique_ptr<ResidentWidebandIngress> ingress;
+ std::shared_ptr<SharedLanePool> sharedPool;
+ std::shared_ptr<SharedCoherentScratch> sharedCoherent;
+ AllocationExit released{};
+ SharedInputSession(std::shared_ptr<Context> c,wideband_gpu::Config f)
+  :context(std::move(c)),acquisition(std::move(f)),lanes(acquisition.lanes.size()),detached(lanes.size()),
+   sharedPool(std::make_shared<SharedLanePool>()),sharedCoherent(std::make_shared<SharedCoherentScratch>()){
+  context->releaseEvidence=&released;
+ }
+ ~SharedInputSession(){if(context)context->releaseEvidence=nullptr;}
+ ResidentWidebandIngress& initialize(){
+  if(!context)throw std::logic_error("Shared source has closed");
+  if(!ingress){
+   std::vector<resident::Config> radar;radar.reserve(lanes.size());
+   for(size_t i=0;i<lanes.size();++i){
+    if(!lanes[i]||detached[i])throw std::logic_error("Shared source needs every configured radar lane");
+    radar.push_back(*lanes[i]);
+   }
+   ingress=std::make_unique<ResidentWidebandIngress>(context,acquisition,radar);
+  }
+  return *ingress;
+ }
+};
+class ResidentModule final:public resident::Backend,public integration::caf_ring_trial::CausalService {
  const resident::Config config_;
  const resident::Mapping map_;
  const ResidentFrameConfig private_;
  resident::Hash imageHash_{},configHash_{};
  AllocationExit exit_{};
+ std::shared_ptr<SharedInputSession> source_;
  std::unique_ptr<ResidentFramePipeline> pipeline_;
+ // Destroy optional GPU allocations before their owning pipeline/context.
+ std::unique_ptr<CafRingTileProof> cafRing_;
+ bool cafRingRefused_=false;
+ std::array<uint64_t,8> sourceSequences_{};
+ uint32_t sourceCount_=0;
+ resident::Frame lastSource_{};
+ uint64_t sourceHop_=0;
+ static integration::matched_cfar::FrameStamp sourceStamp(const resident::Frame& f){
+  return {f.source.epoch,f.consumedSequence,f.source.firstSample,f.source.endSample,
+    f.logicalId,f.source.plan,f.source.lane,1,0};
+ }
+ void checkSource(const resident::Frame& f)const{
+  resident::validateSource(config_,f);
+  if(!sourceCount_)return;
+  rw::require(f.logicalId>lastSource_.logicalId&&f.consumedSequence>lastSource_.consumedSequence&&
+    f.consumedSequence-lastSource_.consumedSequence==1&&f.source.epoch==lastSource_.source.epoch&&
+    f.source.firstSample>lastSource_.source.firstSample,
+    "Fixed publication capture continuity changed");
+  const auto hop=f.source.firstSample-lastSource_.source.firstSample;
+  rw::require(!sourceHop_||sourceHop_==hop,"Fixed publication capture hop changed");
+  if(!sourceHop_&&config_.coherent.cpiHopSeconds>0){
+   const double expected=config_.coherent.cpiHopSeconds*config_.coherent.captureSampleRateHz;
+   rw::require(expected>=1&&expected<double(INT64_MAX)&&std::abs(expected-std::round(expected))<=1e-9&&
+     uint64_t(std::llround(expected))==hop,"Fixed publication capture hop differs from interval plan");
+  }
+ }
+ void acceptSource(const resident::Frame& f){
+  if(sourceCount_)sourceHop_=f.source.firstSample-lastSource_.source.firstSample;
+  std::move_backward(sourceSequences_.begin(),sourceSequences_.end()-1,sourceSequences_.end());
+  sourceSequences_[0]=f.consumedSequence;sourceCount_=std::min(8u,sourceCount_+1);lastSource_=f;
+ }
+ void writeWords(Section section,const std::vector<uint32_t>& words){
+  auto dest=map_.bytes(section);
+  rw::require(words.size()<=dest.size/sizeof(uint32_t),"Canonical result exceeds allocated prefix");
+  std::memcpy(dest.data,words.data(),words.size()*sizeof(uint32_t));
+ }
+#if defined(__linux__)
+ std::unique_ptr<CafRingService> cafService_;
+ uint64_t cafCommitted_=0;
+ caf_local::Nonce cafOwner_{};
+#endif
+ void serveUntilControlReadable(int fd)override{
+#if defined(__linux__)
+   if(cafRing_ && cafService_)cafService_->service(fd,*cafRing_,config_.epoch,cafCommitted_,cafOwner_,prepared_);
+#else
+   (void)fd;
+#endif
+ }
+ void observeCafRing(const Packet& p){
+#if defined(__linux__)
+   const char* dir=std::getenv("VECTORWARP_CAF_RING_REQUEST");
+   if(!dir || !*dir || cafRingRefused_ || p.frame.consumedSequence<1 || p.frame.consumedSequence>20 ||
+      config_.geometry.channels!=5 || config_.geometry.doppler!=601 || config_.geometry.delays!=511) return;
+   try {
+     if(!cafRing_) {
+       ::blah2::caf_source_hash::Function sourceHash=nullptr;
+#ifdef VECTORWARP_BIND_CAF_SOURCE_EVP
+       if(integration::caf_ring_trial::requestSourceEvp())sourceHash=&::blah2::caf_source_hash::compute;
+#endif
+       cafRing_=std::make_unique<CafRingTileProof>(pipeline_->context_,sourceHash);
+     }
+     const auto ordinary=map_.read(Section::maps);
+     cafRing_->observe(config_.epoch,p.frame.consumedSequence,*pipeline_->doppler_,ordinary.data,ordinary.size);
+     cafCommitted_=p.frame.consumedSequence;cafOwner_=p.session;
+     if(!cafService_)cafService_=std::make_unique<CafRingService>(dir);
+   } catch(const CafRingSubmissionFailure&){throw;}
+   catch(const std::exception& e){
+     cafRingRefused_=true;cafService_.reset();cafRing_.reset();
+     std::fprintf(stderr,"caf_ring_refused seq=%llu reason=%s\n",(unsigned long long)p.frame.consumedSequence,e.what());
+   }
+#else
+   (void)p;
+#endif
+ }
  ReferenceCheckpoint reference_{};
  PostprocessMetrics metrics_{};
  TrackerResult trackerResult_{};
@@ -246,17 +379,36 @@ class ResidentModule final:public resident::Backend {
  w.u64(re::ready::times,15);
  times(w,re::ready::times+16,stage.evidenceTimes(),0,3);
  w.f64(re::ready::times+40,pipeline_->work_->timestamps->observed(0));
- const auto shape=gpu_reference::validate(private_.reference,config_.geometry.clutterSamples,config_.inputChannels,config_.sampleRate);
+ const auto shape=gpu_reference::validate(private_.reference,config_.geometry.clutterSamples,config_.inputChannels,config_.sampleRate,uint64_t(gpu_native::tileBlocks)*gpu_native::selectFft(config_.geometry.clutterBins)*16);
  const uint32_t v[]={config_.geometry.clutterSamples,config_.inputChannels,uint32_t(config_.reference.channels.size()),uint32_t(config_.reference.mode),config_.reference.analysisSamples,config_.reference.analysisInterval,config_.reference.powerIterations,shape.bins,shape.decimation,shape.folded?1u:0u,shape.transform,shape.stride,shape.observations,shape.chunks,config_.correlation,config_.geometry.doppler};
- for(size_t i=0;i<16;++i)w.u32(re::ready::shape+4*i,v[i]);}
+ for(size_t i=0;i<16;++i)w.u32(re::ready::shape+4*i,v[i]);
+ const auto anchor=stage.anchorEvidence();
+ if(anchor.computed) {
+   constexpr auto i=re::ready::anchor;
+   w.u32(i,0x504c5431);w.u32(i+4,64);w.u64(i+8,p.frame.logicalId);w.u64(i+16,p.frame.consumedSequence);
+   w.u32(i+24,anchor.anchorChannel);w.u32(i+28,(anchor.pilot?1u:0u)|(anchor.gauge?2u:0u));
+   if(anchor.pilot){w.f64(i+32,anchor.pilot->real());w.f64(i+40,anchor.pilot->imag());}
+   if(anchor.gauge){w.f64(i+48,anchor.gauge->real());w.f64(i+56,anchor.gauge->imag());}
+ }
+ }
  void hostEvidence(Bytes bytes){rw::Writer w{bytes};
  pipeline_->hostTiming_.exportData([&](uint64_t generation,uint64_t begin,uint64_t end,const auto& entries,uint32_t n,const auto& submissions,uint32_t ns,const auto& contexts,uint32_t nc,bool configured){
-  const size_t at=re::prepared::hostSummary;uint64_t covered=0;for(uint32_t i=0;i<n;++i)if(entries[i].parent==UINT32_MAX)covered=rw::add(covered,entries[i].end-entries[i].begin);rw::require(covered<=end-begin,"Resident host envelope inconsistent");w.u32(at,1);w.u32(at+4,128);w.u64(at+8,generation);w.u64(at+16,begin);w.u64(at+24,end);w.u64(at+32,covered);w.u64(at+40,end-begin-covered);w.u32(at+48,n);w.u32(at+52,2048);w.u32(at+56,ns);w.u32(at+60,128);w.u32(at+64,nc);w.u32(at+68,1);w.u32(at+72,5);w.u32(at+76,configured?(nc&&contexts[0].supported?1:2):0);w.f64(at+80,pipeline_->evidenceHostResultMs_);
+  const size_t at=re::prepared::hostSummary;uint64_t covered=0;for(uint32_t i=0;i<n;++i)if(entries[i].parent==UINT32_MAX)covered=rw::add(covered,entries[i].end-entries[i].begin);rw::require(covered<=end-begin,"Resident host envelope inconsistent");w.u32(at,1);w.u32(at+4,128);w.u64(at+8,generation);w.u64(at+16,begin);w.u64(at+24,end);w.u64(at+32,covered);w.u64(at+40,end-begin-covered);w.u32(at+48,n);w.u32(at+52,2048);w.u32(at+56,ns);w.u32(at+60,re::prepared::submitCapacity);w.u32(at+64,nc);w.u32(at+68,1);w.u32(at+72,5);w.u32(at+76,configured?(nc&&contexts[0].supported?1:2):0);w.f64(at+80,pipeline_->evidenceHostResultMs_);
   for(uint32_t i=0;i<n;++i){const auto& e=entries[i];uint16_t label=0;for(uint16_t j=1;j<26;++j)if(std::strcmp(e.label,re::labels[j])==0){label=j;break;}rw::require((label&&e.parent<2048)||(label&&e.parent==UINT32_MAX),"Resident host evidence dictionary/parent invalid");const size_t a=re::prepared::hostIntervals+24*i;w.u32(a,uint32_t(label)|(uint32_t(e.parent==UINT32_MAX?65535:e.parent)<<16));w.u32(a+4,e.tag);w.u64(a+8,e.begin-begin);w.u64(a+16,e.end-begin);}
   for(uint32_t i=0;i<ns;++i){const auto& x=submissions[i];const auto& d=x.delta;const size_t a=re::prepared::submitThreads+64*i;w.u32(a,x.interval|(uint32_t(gpu_host::ThreadSample::supported())<<16)|(uint32_t(d.valid)<<24));const uint64_t values[]={d.cpu,d.user,d.system,d.minorFaults,d.majorFaults,d.voluntary,d.involuntary};for(size_t j=0;j<7;++j)w.u64(a+8+8*j,values[j]);}
   if(nc){const auto& x=contexts[0];const size_t a=re::prepared::submitContext;w.u32(a,x.interval);w.u32(a+4,x.supported);w.u32(a+8,uint32_t(x.schedulerEnabled));w.u32(a+12,uint32_t(x.schedulerFlagError));auto snapshot=[&](size_t o,const auto& s){w.u64(o,s.beginNs);w.u64(o+8,s.endNs);for(size_t i=0;i<3;++i)w.u64(o+16+8*i,s.scheduler[i]);for(size_t i=0;i<2;++i)w.u64(o+40+8*i,s.process[i]);for(size_t i=0;i<6;++i)w.u64(o+56+8*i,s.cgroup[i]);w.u32(o+104,uint32_t(s.schedulerError));w.u32(o+108,uint32_t(s.processError));w.u32(o+112,uint32_t(s.cgroupError));};snapshot(a+16,x.before);snapshot(a+136,x.after);}
  });}
  void preparedEvidence(const Packet& p){auto bytes=map_.bytes(Section::preparedEvidence);
+ if(config_.coherent.enabled){
+  header(bytes,p,resident::Phase::prepared,config_.stages(),re::prepared::fixedBlocks);
+  allocation(sub(bytes,re::prepared::allocation,832));
+  rw::Writer w{bytes};
+  w.u64(re::prepared::fixedIqBytes,pipeline_->capturedCount_*16);
+  rw::require(!pipeline_->context_.strictSignalInterval,"Strict source receipt escaped before the final tracking fence");
+  words(w,re::prepared::trackerPreparedStatus,pipeline_->tracker_->evidencePrepared());
+  rw::writeTrackerDiagnostics(w,re::prepared::trackerDiagnostics,trackerResult_.diagnostics);
+  hostEvidence(bytes);return;
+ }
  header(bytes,p,resident::Phase::prepared,config_.stages(),((uint64_t(1)<<12)-1)&~(config_.tracker.enabled?0ULL:(1ULL<<6)));
  allocation(sub(bytes,re::prepared::allocation,832));
  cpu(sub(bytes,re::prepared::cpuProof,288));
@@ -264,7 +416,7 @@ class ResidentModule final:public resident::Backend {
  const auto& c=*pipeline_->work_->clutter;
  size_t a=re::prepared::nativeReference;
  w.u64(a,c.generation_);
- const uint32_t shape[]={c.samples_,c.bins_,gpu_native::fft,c.native_->hop(),c.native_->blocks(),c.channels_};
+ const uint32_t shape[]={c.samples_,c.bins_,c.native_->fft(),c.native_->hop(),c.native_->blocks(),c.channels_};
  for(size_t i=0;i<6;++i)w.u32(a+8+4*i,shape[i]);
  words(w,a+32,c.referenceEvidence_);
  times(w,a+96,*c.timestamps_,0,3);
@@ -340,30 +492,45 @@ class ResidentModule final:public resident::Backend {
   if(p.op==resident::Op::resetInput)w.u32(480,3u|(config_.tracker.enabled?4u:0u));
  }
 public:
- ResidentModule(std::shared_ptr<Instance> instance,Candidate device,const resident::Config& c,const resident::Mapping& m):config_(c),map_(m),private_(privateConfig(c)),imageHash_(moduleImageHash()),configHash_(rw::configHash(c)),pipeline_(std::make_unique<ResidentFramePipeline>(std::move(instance),std::move(device),private_)){pipeline_->context_.releaseEvidence=&exit_;
+ ResidentModule(std::shared_ptr<Instance> instance,Candidate device,const resident::Config& c,const resident::Mapping& m,std::shared_ptr<SharedInputSession> source={}):config_(c),map_(m),private_(privateConfig(c)),imageHash_(moduleImageHash()),configHash_(rw::configHash(c)),source_(std::move(source)),pipeline_(std::make_unique<ResidentFramePipeline>(std::move(instance),std::move(device),private_,
+  c.coherent.enabled?makeResidentCoherentRoute(c,source_?source_->sharedCoherent:nullptr):nullptr,source_?source_->context:nullptr,source_?source_->sharedPool:nullptr)){
+ if(config_.coherent.deviceSource!=bool(source_))throw std::invalid_argument("Resident source transport differs from configured capture route");
+ if(!source_)pipeline_->context_.releaseEvidence=&exit_;
  outputPresence_=resident::outputPresence(config_.presence,0);
  if(const char* path=std::getenv("BLAH2_GPU_SUBMIT_CONTEXT_CGROUP")){if(!*path)throw std::invalid_argument("Empty resident context probe path");
  pipeline_->configureSubmitContextProbe(path);}}
  void initializeEvidence(const Packet& p)override{device();
- const auto& f=pipeline_->spectrumFrequencies();
+ if(!config_.coherent.enabled){const auto& f=pipeline_->spectrumFrequencies();
  rw::require(f.size()==config_.spectrumBins,"Resident frequency count changed");
  std::memcpy(pointer<double>(Section::frequencies),f.data(),f.size()*8);
  reference_=pipeline_->exportReferenceCheckpoint();
- referenceCheckpoint(p);
- if(config_.tracker.enabled)pipeline_->copyTrackerCommitted({pointer<uint32_t>(Section::tracker0),count<uint32_t>(Section::tracker0),
+ referenceCheckpoint(p);}
+ if(config_.tracker.enabled&&!config_.coherent.enabled)pipeline_->copyTrackerCommitted({pointer<uint32_t>(Section::tracker0),count<uint32_t>(Section::tracker0),
   &trackerResult_});
- control(p,resident::Phase::idle,config_.tracker.enabled?2:0,config_.tracker.enabled?1:0);}
+ control(p,resident::Phase::idle,config_.tracker.enabled&&!config_.coherent.enabled?2:0,config_.tracker.enabled&&!config_.coherent.enabled?1:0);}
  bool prepareReference(const Packet& p)override{rw::require(!ready_&&!prepared_,"Resident module already owns a frame");
  outputPresence_=resident::outputPresence(config_.presence,p.diagnosticPresence);
- pipeline_->work_->postprocessStage->observeDetector(
+ if(!config_.coherent.enabled)pipeline_->work_->postprocessStage->observeDetector(
   config_.detector.enabled&&bool(p.diagnosticPresence&resident::bit(Section::fullReference)));
  pipeline_->generation_=p.frame.logicalId-1;
  pipeline_->work_->clutter->generation_=p.frame.logicalId-1;
  committed_=false;
  token_={};
  trackerResult_={};
+ if(source_){
+  checkSource(p.frame);
+  ready_=source_->initialize().prepareLane(config_.coherent.sourceLane,*pipeline_,sourceStamp(p.frame));
+  return ready_;
+ }
+ const auto* samples=pointer<std::complex<double>>(Section::canonical);
+ const auto sampleCount=count<std::complex<double>>(Section::canonical);
+ if(config_.coherent.enabled){
+  checkSource(p.frame);
+  ready_=pipeline_->prepareCanonicalCaptured(samples,sampleCount,sourceStamp(p.frame));
+  return ready_;
+ }
  ReferenceOutputs out{&reference_,pointer<std::complex<double>>(Section::spectrum),config_.spectrumBins,pointer<double>(Section::spectrumDb),config_.spectrumBins,pointer<std::complex<double>>(Section::fullReference),count<std::complex<double>>(Section::fullReference)};
- if(!pipeline_->prepareCaptured(pointer<std::complex<double>>(Section::canonical),count<std::complex<double>>(Section::canonical),out))return false;
+ if(!pipeline_->prepareCaptured(samples,sampleCount,out))return false;
  referenceCheckpoint(p);
  readyEvidence(p);
  ready_=true;
@@ -375,6 +542,8 @@ public:
  out.mapCount=count<std::complex<float>>(Section::maps);
  out.fused=pointer<std::complex<double>>(Section::fused);
  out.fusedCount=count<std::complex<double>>(Section::fused);
+ out.selectedComplex=pointer<std::complex<double>>(Section::selectedComplex);
+ out.selectedComplexCount=count<std::complex<double>>(Section::selectedComplex);
  out.filtered=requested(Section::filtered)?pointer<std::complex<double>>(Section::filtered):nullptr;
  out.filteredCount=out.filtered?count<std::complex<double>>(Section::filtered):0;
  out.tail=requested(Section::tail)?pointer<std::complex<double>>(Section::tail):nullptr;
@@ -403,7 +572,25 @@ public:
   &trackerResult_};
   out.trackerTimestamp=p.frame.signalTimestampMs;
   out.consumedInputSequence=p.frame.consumedSequence;}
-  if(!pipeline_->finishResidentRadar(out)){return false;}
+  uint32_t finalDetectionCount=0;
+  canonical_gpu_detections::Accounting accounting{};
+  canonical_gpu_detections::ProducerReceipt coverage{};conditioning::AtscPilotReceipt::Words atscPilot{};
+  ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
+  out.clutterEnergy=&clutterEnergy;
+  if(config_.coherent.enabled){
+   acceptSource(p.frame);
+   ResidentFramePipeline::CanonicalEndpoint endpoint{sourceStamp(p.frame),sourceSequences_,sourceCount_,
+     p.frame.signalTimestampMs,p.frame.consumedSequence};
+   ResidentFramePipeline::CanonicalProducts products;
+   if(!pipeline_->finishCanonicalRadar(endpoint,products))return false;
+   atscPilot=products.atscPilot;coverage=products.coverage;accounting=products.accounting;trackerResult_=products.tracker;
+   clutterEnergy=products.clutterEnergy;
+   writeWords(preparedSlot_?Section::tracker1:Section::tracker0,products.checkpoint);
+   writeWords(Section::canonicalDetections,products.detections);
+   writeWords(Section::canonicalMeasurements,products.measurements);
+   finalDetectionCount=products.detections.at(canonical_gpu_detections::count);
+   metrics_={};metrics_.availableCpis=sourceCount_;
+  }else if(!pipeline_->finishResidentRadar(out)){return false;}
   if(config_.presence&resident::bit(Section::causalTrace)){
    pipeline_->tracker_->copyCausalTrace(pointer<uint32_t>(Section::causalTrace),count<uint32_t>(Section::causalTrace));
   }
@@ -424,12 +611,35 @@ public:
    w.u32(76,trackerResult_.noOp);
    w.u32(80,config_.stages());
    w.u32(84,config_.stages());
+   if(config_.coherent.enabled){w.u32(88,finalDetectionCount);
+    for(size_t i=0;i<accounting.size();++i)w.u32(128+i*4,accounting[i]);
+    const size_t at=128+sizeof(accounting);
+    w.u32(at,coverage.eligibleMask);w.u32(at+4,coverage.rankedMask);w.u32(at+8,coverage.excludedMask);
+    w.u32(at+12,uint32_t(coverage.exclusionReason));w.u32(at+16,coverage.selectionCapacity);
+    if(config_.reference.atscPilotAided)for(size_t i=0;i<atscPilot.size();++i)w.u32(at+20+i*4,atscPilot[i]);}
    w.u32(96,metrics_.cfarDiagnosticCount);
    w.u32(100,metrics_.centroidDiagnosticCount);
    w.u32(104,metrics_.availableCpis);
    w.u32(108,metrics_.detectorObserved?1u:0u);
    w.u64(112,metrics_.evaluatedCells);
+   const size_t clutterAt=128+(config_.coherent.enabled?sizeof(accounting)+20+(config_.reference.atscPilotAided?sizeof(atscPilot):0):0);
+   if(clutterEnergy.available){
+    w.u32(clutterAt,1);
+    w.f64(clutterAt+8,clutterEnergy.refMean);
+    w.f64(clutterAt+16,clutterEnergy.preMean);
+    w.f64(clutterAt+24,clutterEnergy.postMean);
+   }
    preparedEvidence(p);
+   if(source_){
+    const auto& front=*source_->ingress;
+    resident::SourceFrontendReceipt proof{};
+    proof.channelCount=front.config().channels;proof.rateHz=front.config().inputRateHz;
+    proof.epoch=p.frame.source.epoch;proof.firstSample=p.frame.source.firstSample;proof.endSample=p.frame.source.endSample;
+    proof.rawUploadedBytes=front.rawUploadedBytes();proof.rawBlockCount=front.rawBlockCount();
+    proof.sourceLastEnd=front.sourceLastEnd();proof.completedLaneMask=front.completedLaneMask();
+    proof.decimationOffset=front.decimationOffset(config_.coherent.sourceLane,proof.firstSample);
+    resident::writeSourceFrontend(map_.bytes(Section::preparedEvidence),proof);
+   }
    prepared_=true;
    return true;
  }
@@ -447,6 +657,7 @@ public:
  trackerResult_={};rw::Writer{map_.bytes(Section::preparedEvidence)}.zero();
  control(p,resident::Phase::rejected);}
  void settle(const Packet& p)override{rw::require(prepared_&&committed_&&rw::same(p.tracker,token_),"Resident module settlement mismatch");
+ if(!config_.coherent.enabled)observeCafRing(p);
  control(p,resident::Phase::settled);
  prepared_=ready_=false;}
  void snapshot(const Packet& p)override{
@@ -491,19 +702,25 @@ public:
   control(p,resident::Phase::settled);
  }
  void resetInput(const Packet& p)override{rw::require(!ready_&&!prepared_,"Resident module input reset while pending");
-  pipeline_->resetInput();
-  reference_=pipeline_->exportReferenceCheckpoint();
+#if defined(__linux__)
+  cafService_.reset();cafCommitted_=0;
+#endif
+  cafRing_.reset();cafRingRefused_=false;
+  pipeline_->resetInput();sourceSequences_={};sourceCount_=0;lastSource_={};sourceHop_=0;
+  if(!config_.coherent.enabled){reference_=pipeline_->exportReferenceCheckpoint();
   rw::require(!reference_.frames&&!reference_.updates&&!reference_.covarianceValid,
    "Resident reference input reset not acknowledged");
-  referenceCheckpoint(p);metrics_={};trackerResult_={};token_={};committed_=false;
+  referenceCheckpoint(p);}
+  metrics_={};trackerResult_={};token_={};committed_=false;
   committedSlot_=0;preparedSlot_=1;outputPresence_=resident::outputPresence(config_.presence,0);
-  if(config_.tracker.enabled){pipeline_->copyTrackerCommitted({pointer<uint32_t>(Section::tracker0),count<uint32_t>(Section::tracker0),
+  if(config_.tracker.enabled&&!config_.coherent.enabled){pipeline_->copyTrackerCommitted({pointer<uint32_t>(Section::tracker0),count<uint32_t>(Section::tracker0),
   &trackerResult_});
    rw::require(trackerResult_.checkpointWords==resident::trackerHeaderWords&&
     !rw::Reader{map_.read(Section::tracker0)}.u64(16),"Resident tracker input reset not acknowledged");}
-  control(p,resident::Phase::idle,64|(config_.tracker.enabled?2:0),config_.tracker.enabled?1:0);
+  control(p,resident::Phase::idle,64|(config_.tracker.enabled&&!config_.coherent.enabled?2:0),config_.tracker.enabled&&!config_.coherent.enabled?1:0);
  }
  void restore(const Packet& p)override{rw::require(!ready_&&!prepared_,"Resident module restore while pending");
+ rw::require(!config_.coherent.enabled,"Restore lacks canonical CAF and ridge history");
  rw::Reader r{map_.read(Section::referenceCheckpoint)};
  rw::require(r.u32(0)==1&&r.u32(4)==256&&r.u64(8)==config_.epoch&&r.u64(24)==config_.geometry.clutterSamples&&r.u64(32)==config_.inputChannels&&r.u64(56)<=8,"Resident reference checkpoint envelope mismatch");
  r.zeros(216,40);
@@ -528,23 +745,81 @@ public:
   rw::require(tracks<=config_.tracker.capacity&&words<=count<uint32_t>(slot)&&t.u64(48)==p.tracker.generation,"Resident tracker restore packet differs");
   pipeline_->restoreTracker(private_.tracker,pointer<uint32_t>(slot),size_t(words));
   committedSlot_=p.restoreTrackerSlot;}
-  control(p,resident::Phase::idle,config_.tracker.enabled?13:0,config_.tracker.enabled?1:0);
+ #if defined(__linux__)
+ // A parked request and its retained history are from the pre-restore timeline.
+ if(integration::caf_ring_trial::servePreparedHistory()) {
+   cafService_.reset(); cafCommitted_=0; cafRing_.reset(); cafRingRefused_=false;
+ }
+#endif
+ control(p,resident::Phase::idle,config_.tracker.enabled?13:0,config_.tracker.enabled?1:0);
   committed_=false;
   token_={};
  }
  void shutdown(const Packet& p)override{rw::require(!ready_&&!prepared_,"Resident module shutdown while pending");
+#if defined(__linux__)
+ cafService_.reset();
+#endif
+ cafRing_.reset();
  pipeline_.reset();
- rw::require(exit_.valid&&!exit_.used&&!exit_.live,"Resident module cleanup incomplete");
+ if(source_){
+  source_->detached.at(config_.coherent.sourceLane)=true;
+  std::lock_guard<std::mutex> lock(allocationsMutex);
+  const auto& a=deviceAllocations.at(source_->context->device);
+  exit_={true,a.budget.deviceUsed(),a.budget.devicePeak(),a.budget.deviceLimit(),a.allocations.size()};
+ }else rw::require(exit_.valid&&!exit_.used&&!exit_.live,"Resident module cleanup incomplete");
  control(p,resident::Phase::settled);}
 };
+class SharedSourceModule final:public resident::SharedSourceBackend {
+ std::shared_ptr<SharedInputSession> source_;
+public:
+ SharedSourceModule(std::shared_ptr<Context> context,const wideband_gpu::Config& config)
+  :source_(std::make_shared<SharedInputSession>(std::move(context),config)){}
+ std::unique_ptr<resident::Backend> createLane(size_t index,const resident::Config& config,const resident::Mapping& map)override{
+  resident::validateConfig(config);
+  if(!source_->context||source_->ingress||index>=source_->lanes.size()||source_->lanes[index]||
+     !config.coherent.enabled||!config.coherent.deviceSource||config.coherent.sourceLane!=index||
+     config.device!=source_->context->candidate.info.id)
+   throw std::invalid_argument("Shared resident radar configuration differs from source device or lane");
+  auto lane=std::make_unique<ResidentModule>(source_->context->instance,source_->context->candidate,config,map,source_);
+  source_->lanes[index]=config;return lane;
+ }
+ void pushRaw(const wideband_gpu::Backend::InputView& samples,uint64_t first,uint64_t epoch)override{
+  source_->initialize().pushRaw(samples,first,epoch);
+ }
+ void reset()override{source_->initialize().reset();}
+ void shutdown()override{
+  if(!source_->context)throw std::logic_error("Shared source is already closed");
+  for(size_t index=0;index<source_->lanes.size();++index)if(source_->lanes[index]&&!source_->detached[index])
+   throw std::logic_error("Shared source still has an active radar lane");
+  source_->ingress.reset();source_->sharedCoherent.reset();source_->sharedPool.reset();source_->context.reset();
+  const auto& exit=source_->released;
+  rw::require(exit.valid&&!exit.used&&!exit.live,"Shared resident source cleanup incomplete");
+ }
+};
+
 } }
 extern "C" blah2::resident::Backend* blah2_gpu_create_resident(unsigned abi,const blah2::resident::Config* config,const blah2::resident::Mapping* map){
  blah2::resident::validateModuleAbi(abi);
- if(!config||!map){throw std::runtime_error("Resident module ABI19 configuration/mapping absent");}
+ if(!config||!map){throw std::runtime_error("Resident module configuration/mapping absent");}
  blah2::resident::validateConfig(*config);
+ if(config->coherent.deviceSource)throw std::invalid_argument("Device source lane requires the shared ingress factory");
  auto instance=std::make_shared<blah2::Instance>();
  for(auto candidate:blah2::enumerate(*instance))if(candidate.info.id==config->device)return new blah2::ResidentModule(instance,std::move(candidate),*config,*map);
  throw std::runtime_error("Requested resident GPU is unavailable; no CPU fallback");
+}
+
+extern "C" blah2::resident::SharedSourceBackend* blah2_gpu_create_shared_source(uint32_t abi,
+    const blah2::wideband_gpu::Config* config,const char* device){
+ blah2::resident::validateModuleAbi(abi);
+ if(!config||!device||!*device)throw std::invalid_argument("Shared source requires a physical device and wideband plan");
+ blah2::wideband_gpu::Plan validate(*config);
+ if(!validate.runtimeSelectable())throw std::invalid_argument(validate.runtimeBlockReason());
+ auto instance=std::make_shared<blah2::Instance>();
+ for(auto candidate:blah2::enumerate(*instance))if(candidate.info.id==device){
+  auto context=std::make_shared<blah2::Context>(instance,candidate,blah2::Context::Arithmetic::fp32,true);
+  return new blah2::SharedSourceModule(std::move(context),*config);
+ }
+ throw std::runtime_error("Shared resident source device unavailable");
 }
 
 namespace blah2 { namespace {

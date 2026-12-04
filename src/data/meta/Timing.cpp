@@ -1,4 +1,5 @@
 #include "Timing.h"
+#include <cmath>
 #include "data/meta/BackendMembership.h"
 #include "data/meta/StageExecution.h"
 #include <stdexcept>
@@ -239,6 +240,21 @@ std::string Timing::to_json(bool evidenceOnly)
   clutter.AddMember("gpuExecuted", clutterGpuExecuted, allocator);
   clutter.AddMember("cpuExecuted", clutterCpuExecuted, allocator);
   document.AddMember("clutterAcceleration", clutter, allocator);
+  if (clutterMetrics.available && std::isfinite(clutterMetrics.ccrDb) &&
+      std::isfinite(clutterMetrics.prePowerDb) && std::isfinite(clutterMetrics.postPowerDb)) {
+    rapidjson::Value metrics(rapidjson::kObjectType);
+    metrics.AddMember("ccr_db", clutterMetrics.ccrDb, allocator);
+    metrics.AddMember("pre_power_db", clutterMetrics.prePowerDb, allocator);
+    metrics.AddMember("post_power_db", clutterMetrics.postPowerDb, allocator);
+    if (clutterMetrics.referenceAvailable &&
+        std::isfinite(clutterMetrics.referencePowerDb) &&
+        std::isfinite(clutterMetrics.directPathIsolationDb)) {
+      metrics.AddMember("reference_power_db", clutterMetrics.referencePowerDb, allocator);
+      metrics.AddMember("direct_path_isolation_db", clutterMetrics.directPathIsolationDb, allocator);
+    }
+    metrics.AddMember("channels", clutterMetrics.channelCount, allocator);
+    document.AddMember("clutterMetrics", metrics, allocator);
+  }
   rapidjson::Value laneHealth(rapidjson::kArrayType);
   for (const auto& lane : multiLaneHealth) {
     rapidjson::Value item(rapidjson::kObjectType);

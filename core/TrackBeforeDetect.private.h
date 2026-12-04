@@ -18,8 +18,18 @@ inline constexpr uint32_t postprocessAxesWord=98;
 BLAH2_TEMPORAL_PATH_RANKING(inline)
 #define BLAH2_TEMPORAL_RANK_STRINGIFY_IMPL(...) #__VA_ARGS__
 #define BLAH2_TEMPORAL_RANK_STRINGIFY(...) BLAH2_TEMPORAL_RANK_STRINGIFY_IMPL(__VA_ARGS__)
-inline constexpr const char* pathRankingShaderSource =
-  BLAH2_TEMPORAL_RANK_STRINGIFY(BLAH2_TEMPORAL_PATH_RANKING() BLAH2_CANDIDATE_RANKING());
+inline constexpr const char* pathRankingShaderSource = R"glsl(
+bool temporalPathBetter(vec2 candidateMean, vec2 bestMean, bool candidateEarlier) {
+  return ff_gt(candidateMean, bestMean) || (ff_eq(candidateMean, bestMean) && candidateEarlier);
+}
+int temporalCandidateRank(bool current, vec2 snr, vec2 minimum) {
+  return !current || (minimum.x == 0.0 && minimum.y == 0.0) ? 1 : (ff_ge(snr, minimum) ? 2 : 0);
+}
+bool temporalCandidateBetter(bool current, vec2 snr, bool priorCurrent, vec2 priorSnr, vec2 minimum, bool earlier) {
+  int rank = temporalCandidateRank(current, snr, minimum), priorRank = temporalCandidateRank(priorCurrent, priorSnr, minimum);
+  return rank > priorRank || (rank == priorRank && (ff_gt(snr, priorSnr) || (ff_eq(snr, priorSnr) && earlier)));
+}
+)glsl";
 #undef BLAH2_TEMPORAL_RANK_STRINGIFY
 #undef BLAH2_TEMPORAL_RANK_STRINGIFY_IMPL
 #undef BLAH2_TEMPORAL_PATH_RANKING

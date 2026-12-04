@@ -177,7 +177,7 @@ cp -- "$deb" "$root_mount/tmp/vectorwarp.deb"
 # Apt uses only the signed repositories and keyrings already in the official
 # target image. No repository, key, or source list is added by this builder.
 chroot "$root_mount" /usr/bin/apt-get update
-chroot "$root_mount" /usr/bin/apt-get --yes --no-install-recommends install /tmp/vectorwarp.deb libopenblas0-pthread mesa-vulkan-drivers vulkan-tools
+chroot "$root_mount" /usr/bin/apt-get --yes --no-install-recommends install /tmp/vectorwarp.deb libopenblas0-pthread mesa-vulkan-drivers vulkan-tools uhd-host
 chroot "$root_mount" /usr/bin/apt-get clean
 rm -rf "$root_mount/var/lib/apt/lists"/* "$root_mount/tmp/vectorwarp.deb" "$root_mount/usr/sbin/policy-rc.d"
 rm -f "$root_mount/etc/resolv.conf"
@@ -256,6 +256,7 @@ chroot "$root_mount" /bin/bash -eu -c '
   test "$(dpkg-query -W -f="\${db:Status-Status}" libopenblas0-pthread)" = installed
   test "$(dpkg-query -W -f="\${db:Status-Status}" mesa-vulkan-drivers)" = installed
   test "$(dpkg-query -W -f="\${db:Status-Status}" vulkan-tools)" = installed
+  test "$(dpkg-query -W -f="\${db:Status-Status}" uhd-host)" = installed
   id -nG vectorwarp | tr " " "\n" | grep -qx render
   id -nG vectorwarp | tr " " "\n" | grep -qx video
   id -nG vectorwarp | tr " " "\n" | grep -qx plugdev
@@ -274,11 +275,11 @@ chroot "$root_mount" /bin/bash -eu -c '
   grep -qx "    latitude: 0" /etc/vectorwarp/config.yml
   grep -qx "    longitude: 0" /etc/vectorwarp/config.yml
   grep -qx "    name: \"Set receiver site\"" /etc/vectorwarp/config.yml
-  grep -qx "  fc: 100000000" /etc/vectorwarp/config.yml
-  grep -qx "    type: \"RspDuo\"" /etc/vectorwarp/config.yml
+  grep -qx "  fc: 204640000" /etc/vectorwarp/config.yml
+  grep -qx "    type: \"Unconfigured\"" /etc/vectorwarp/config.yml
   grep -qx "    cpi: 0.5" /etc/vectorwarp/config.yml
-  grep -qx "    surveillance_workers: 1" /etc/vectorwarp/config.yml
-  grep -qx "    fft_threads: 4" /etc/vectorwarp/config.yml
+  grep -qx "    surveillance_workers: 0" /etc/vectorwarp/config.yml
+  grep -qx "    fft_threads: 0" /etc/vectorwarp/config.yml
   test "$(grep -c "^Environment=" /etc/systemd/system/vectorwarp-processor.service.d/pi4-rspduo-performance.conf)" = 7
   grep -Fxq "Environment=VECTORWARP_RSPDUO_COUNTER_SCALE=auto" /etc/systemd/system/vectorwarp-processor.service.d/pi4-rspduo-performance.conf
   grep -Fxq "Environment=VECTORWARP_LINUX_SERVICE=1" /usr/lib/systemd/system/vectorwarp-api.service

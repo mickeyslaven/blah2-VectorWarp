@@ -78,8 +78,8 @@ sdrplay_api_DeviceParamsT *deviceParams = NULL;
 sdrplay_api_ErrT err;
 sdrplay_api_CallbackFnsT cbFns;
 
-short max_a_nr = 0;
-short max_b_nr = 0;
+std::atomic<short> max_a_nr{0};
+std::atomic<short> max_b_nr{0};
 std::atomic<bool> run_fg{true};
 bool stats_fg = true;
 
@@ -242,8 +242,8 @@ void RspDuo::process(IqData *_buffer1, IqData *_buffer2)
       const auto ackStart = ackStartNs.load(std::memory_order_acquire);
       const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-      std::cerr << "[RspDuo] max_a_nr: " << max_a_nr <<
-        " max_b_nr: " << max_b_nr <<
+      std::cerr << "[RspDuo] max_a_nr: " << max_a_nr.exchange(0, std::memory_order_relaxed) <<
+        " max_b_nr: " << max_b_nr.exchange(0, std::memory_order_relaxed) <<
         " gainA=" << gainEventsA.exchange(0) <<
         " gainB=" << gainEventsB.exchange(0) <<
         " overloadA=" << overloadEventsA.exchange(0) <<
@@ -254,8 +254,6 @@ void RspDuo::process(IqData *_buffer1, IqData *_buffer2)
         " ack_pending_ms=" << (ackStart ? (nowNs - ackStart) / 1000000 : 0) <<
         " ack_tuner=" << ackTuner.load() <<
         " ack_last_status=" << ackLastStatus.load() << std::endl;
-      max_a_nr = 0;
-      max_b_nr = 0;
     }
     sleep(1);
   }
@@ -342,9 +340,9 @@ void RspDuo::gain_change(sdrplay_api_TunerSelectT tuner,
   if (pairedCpiQueue) pairedCpiQueue->discontinuity();
   if (sampleEpoch.load(std::memory_order_relaxed) == UINT64_MAX)
     throw std::overflow_error("RSPduo sample epoch exhausted");
-  sampleEpoch.fetch_add(1, std::memory_order_release);
-  samplePositionAvailable.store(false, std::memory_order_release);
   nextEpochSample.store(0, std::memory_order_release);
+  samplePositionAvailable.store(false, std::memory_order_release);
+  sampleEpoch.fetch_add(1, std::memory_order_release);
   pairedPublishedSamples = 0;
   if (outputBuffer1 && outputBuffer2) {
     std::unique_lock<IqData> outputLock1(*outputBuffer1);
@@ -554,16 +552,6 @@ void RspDuo::set_device_parameters()
       chosenDevice->rspDuoSampleFreq < 0 ||
       chosenDevice->rspDuoSampleFreq > 100000000)
     throw std::runtime_error("[RspDuo] API returned invalid sample-clock descriptors.");
-  {
-    std::lock_guard<std::mutex> lock(receiptMutex);
-    startupStages.getDeviceParams = true;
-    // These are SDK-reported configuration descriptors, not an independent
-    // measurement of the physical sample clock. Preserve both rather than
-    // silently assuming the selected dual-tuner mode is always 6 MHz.
-    startupStages.adcSampleRateHz = deviceParams->devParams->fsFreq.fsHz;
-    startupStages.descriptorSampleRateHz = chosenDevice->rspDuoSampleFreq;
-  }
-
   const bool ratio3Supported = SdkSampleClock::supportsRatio3({
     deviceParams->devParams->fsFreq.fsHz, fs, static_cast<unsigned>(nDecimation),
     ifType == sdrplay_api_IF_1_620,
@@ -573,6 +561,15 @@ void RspDuo::set_device_parameters()
     sampleClock.configure(scaledSampleCounter ? 3 : 1);
   } else if (scaledSampleCounter && !ratio3Supported) {
     throw std::runtime_error("[RspDuo] Scaled SDK counter is validated only for dual-tuner 6MHz ADC / 2MSps output.");
+  }
+  {
+    std::lock_guard<std::mutex> lock(receiptMutex);
+    startupStages.getDeviceParams = true;
+    // These are SDK-reported configuration descriptors, not an independent
+    // measurement of the physical sample clock. Preserve both rather than
+    // silently assuming the selected dual-tuner mode is always 6 MHz.
+    startupStages.adcSampleRateHz = deviceParams->devParams->fsFreq.fsHz;
+    startupStages.descriptorSampleRateHz = chosenDevice->rspDuoSampleFreq;
   }
 
   // set USB mode
@@ -682,13 +679,12 @@ unsigned int reset, void *cbContext)
   // find max for stats
   if (stats_fg)
   {
+    short localMax = max_a_nr.load(std::memory_order_relaxed);
     for (i = 0; i < numSamples; i++)
     {
-      if (xi[i] > max_a_nr)
-      {
-        max_a_nr = xi[i];
-      }
+      if (xi[i] > localMax) localMax = xi[i];
     }
+    max_a_nr.store(localMax, std::memory_order_relaxed);
   }
 
   return;
@@ -769,6 +765,7 @@ unsigned int reset, void *cbContext)
         numSamples > secondCapacity - secondLength) {
       outputBuffer1->clear();
       outputBuffer2->clear();
+      nextEpochSample.store(0, std::memory_order_release);
       samplePositionAvailable.store(false, std::memory_order_release);
       // Latch the epoch fault while callbackBProcessingMutex and both FIFO
       // locks still form the publication boundary. A queued B callback must
@@ -809,13 +806,12 @@ unsigned int reset, void *cbContext)
   // find max for stats
   if (stats_fg)
   {
+    short localMax = max_b_nr.load(std::memory_order_relaxed);
     for (i = 0; i < numSamples; i++)
     {
-      if (xi[i] > max_b_nr)
-      {
-        max_b_nr = xi[i];
-      }
+      if (xi[i] > localMax) localMax = xi[i];
     }
+    max_b_nr.store(localMax, std::memory_order_relaxed);
   }
   {
     std::lock_guard<std::mutex> lock(callbackMutex);
@@ -961,11 +957,15 @@ std::string RspDuo::health_json() const
     else out << "null";
     out << '}';
   }
+  const bool positionAvailable = samplePositionAvailable.load(std::memory_order_acquire);
+  const uint64_t currentSampleEpoch = sampleEpoch.load(std::memory_order_acquire);
+  const uint64_t currentNextSample = positionAvailable
+    ? nextEpochSample.load(std::memory_order_acquire) : 0;
   out << "}},\"sampleTime\":{\"source\":\"sdrplay-delivered-relative-sample-epoch\""
       << ",\"exact\":false,\"uncertaintyBounded\":false,\"sampleAligned\":false"
-      << ",\"available\":" << samplePositionAvailable.load(std::memory_order_acquire)
-      << ",\"epoch\":\"" << sampleEpoch.load(std::memory_order_acquire)
-      << "\",\"nextSample\":\"" << nextEpochSample.load(std::memory_order_acquire)
+      << ",\"available\":" << positionAvailable
+      << ",\"epoch\":\"" << currentSampleEpoch
+      << "\",\"nextSample\":\"" << currentNextSample
       << "\"}}";
   return out.str();
 }

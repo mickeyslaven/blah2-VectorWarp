@@ -2,7 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const {compactNodeStatistics, combineNodeStatistics, probeJson} = require(
+const {compactNodeStatistics, combineNodeStatistics, probeJson,
+  selectFusedTrackerSnapshot, FEDERATION_ASSOCIATION_MAX_BYTES,
+  FEDERATION_PASSES_MAX_BYTES} = require(
   process.env.VECTORWARP_NODE_FEDERATION_MODULE || './node-federation');
 const {federationAssociationPassTransport} = require('./evidence-statistics');
 const coverage = require('../html/js/measured_track_coverage');
@@ -29,12 +31,37 @@ test('network summary uses the bounded association basis contract', () => {
   const source = require('node:fs').readFileSync(
     require.resolve(process.env.VECTORWARP_NODE_FEDERATION_MODULE || './node-federation'),
     'utf8');
+  assert.ok(FEDERATION_ASSOCIATION_MAX_BYTES >= 4 * 1024 * 1024 &&
+    FEDERATION_ASSOCIATION_MAX_BYTES <= 8 * 1024 * 1024,
+    'multi-illuminator compact association basis allows bounded 24h multi-lane payloads');
+  assert.ok(FEDERATION_PASSES_MAX_BYTES >= 1024 * 1024 &&
+    FEDERATION_PASSES_MAX_BYTES <= 8 * 1024 * 1024);
   assert.match(source,
-    /association-basis\?timing=provisional&compact=true'[\s\S]*?timeoutMs, 1024 \* 1024/,
+    /association-basis\?timing=provisional&compact=true'[\s\S]*?timeoutMs, FEDERATION_ASSOCIATION_MAX_BYTES/,
     'network polling must not transfer the full measured-track evidence ledger');
   assert.match(source,
-    /association\/passes\?timing=provisional&transport=federation-v1'[\s\S]*?timeoutMs,\s*1024 \* 1024/,
+    /association\/passes\?timing=provisional&transport=federation-v1'[\s\S]*?timeoutMs,\s*FEDERATION_PASSES_MAX_BYTES/,
     'network polling must request the bounded columnar recent-pass transport');
+});
+
+test('diagnostic-only federated fusion cannot erase verified local or coordinator peer radar positions', () => {
+  const localVerified = {available: true, capture_epoch_verified: true,
+    operational_localization: true, tracks: [{id: 'F0001', state: 'FUSED_ACTIVE'}]};
+  const diagnosticFederated = {available: true, alignment_qualified: false,
+    operational_localization: false, tracks: [],
+    federation: {external_source_contributing: true}};
+  const qualifiedFederated = {available: true, alignment_qualified: true,
+    operational_localization: true, tracks: [{id: 'F0002', state: 'FUSED_ACTIVE'}],
+    federation: {external_source_contributing: true}};
+  assert.equal(selectFusedTrackerSnapshot({federated: diagnosticFederated, localFused: localVerified}),
+    localVerified, 'Unqualified 4-channel diagnostic federation preserves verified local 3-channel tracks');
+  assert.equal(selectFusedTrackerSnapshot({federated: qualifiedFederated, localFused: localVerified}),
+    qualifiedFederated, 'Alignment-qualified 4-channel federation upgrades verified local tracks');
+  assert.equal(selectFusedTrackerSnapshot({federated: diagnosticFederated, localFused: null, peerFused: localVerified}),
+    localVerified, 'Coordinator surfaces verified peer single-node tracks when cross-node alignment is diagnostic');
+  assert.equal(selectFusedTrackerSnapshot({federated: diagnosticFederated,
+    localFused: {available: true, capture_epoch_verified: true, operational_localization: false, tracks: []}}),
+    diagnosticFederated, 'Diagnostic federation remains visible when local fusion has no active tracks');
 });
 
 function node(id, eligible, detected, tracked, pass) {

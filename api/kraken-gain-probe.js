@@ -120,9 +120,9 @@ function decodeHeader(buffer, descriptor, firstHeader) {
     throw probeError('MISMATCH', 'MCHQ channel count differs from the requested settings.');
   const phase = buffer.readUInt32BE(12);
   const phaseState = phase & 255, noise = buffer.readUInt32BE(16), retuning = buffer.readUInt32BE(28);
-  if ((phase & ~0xfff) || phaseState > 6 || noise > 1 || retuning > 1)
+  if ((phase & ~0x3fff) || phaseState > 6 || noise > 1 || retuning > 1)
     throw probeError('PROTOCOL', 'MCHQ frame has malformed calibration flags.');
-  if (phase & 0xe00)
+  if (phase & 0x3e00)
     throw probeError('MODE', 'MCHQ frame is stale or in a noncoherent receiver mode.');
   if (retuning !== 0)
     throw probeError('RETUNING', 'MCHQ receiver is retuning.');

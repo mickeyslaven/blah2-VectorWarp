@@ -38,7 +38,46 @@ const scorecard = {
   active_passes: [{flight: 'TEST1', status: 'eligible', eligible_cpis: 5, detected_cpis: 4,
     tracked_cpis: 3, last_truth: {delay_km: 12.3, doppler_hz: 45}}],
   recent_finalized_passes: [{flight: 'TEST2', outcome: 'tracked', eligible_cpis: 8,
-    detected_cpis: 7, tracked_cpis: 6, finalized_at: 1700000000000}]
+    detected_cpis: 7, tracked_cpis: 6, finalized_at: 1700000000000}],
+  false_rates: {
+    available: true, adsb_enabled: true, tracker_enabled: true,
+    observed_tracker_cpis: 7200, observed_tracker_seconds: 3600, observed_tracker_hours: 1.0,
+    total_operational_tracks: 42, associated_tracks: 40, unassociated_tracks: 2,
+    false_tracks_per_hour: 2.0, false_tracks_per_100_cpis: 0.03, mtbft_seconds: 1800,
+    observed_detection_cpis: 7200, total_detections: 1200, unassociated_detections: 240,
+    evaluated_cells: 2e7, pfa_per_cell: 1.2e-5, false_detections_per_cpi: 0.03, false_detections_per_100_cpis: 3.3
+  },
+  accuracy: {
+    bearing_enabled: true, geo_source: 'bearing_surface',
+    detection: {range_m: {n: 50, bias: 90, rmse: 180}, doppler_hz: {n: 50, bias: -0.3, rmse: 2.1}},
+    track: {range_m: {n: 40, bias: 85, rmse: 140}, doppler_hz: {n: 40, bias: -0.2, rmse: 1.3}},
+    bearing_deg: {n: 30, bias_deg: 4.1, rmse_deg: 4.9},
+    geolocation_2d_m: {n: 30, cep50_m: 1250, cep90_m: 3400},
+    geolocation_3d_m: {n: 0, cep50_m: null, cep90_m: null},
+    diagnostics: [{kind: 'bearing_bias', severity: 'warning',
+      message: 'Systematic +4.1° bearing bias — check physical array north alignment.'}]
+  },
+  track_fragmentation_latency: {
+    cpi_seconds: 0.5, tracked_passes_measured: 24, track_count_sum: 30, single_track_passes: 19,
+    avg_tracks_per_pass: 1.25, single_track_pass_fraction: 19 / 24, max_tracks_per_pass: 3,
+    time_to_initiate_s: {n: 24, p50: 2.5, mean: 3.0, p90: 6.0},
+    time_to_initiate_cpis: {p50: 5.0, mean: 6.0, p90: 12.0},
+    first_detection_latency_s: {n: 24, p50: 1.0}, detection_to_track_latency_s: {n: 24, p50: 1.5}
+  },
+  rf_health: {
+    clutter_enabled: true, clutter_backend: 'cpu',
+    ccr_db: {n: 7200, latest: 38.0, median: 38.0, min: 34.0, max: 41.0},
+    direct_path_isolation_db: {n: 7200, latest: 11.0, mean: 11.0},
+    noise_floor_db: {n: 7200, latest: -48.0, mean: -48.0, std: 0.2, span: 0.8},
+    noise_floor_stability: 'stable', dynamic_range_db: {mean: 24.0},
+    zero_doppler_residual_db: {mean: 0.8}
+  },
+  range_leaderboard: {
+    farthest_confirmed_track: {aircraft_class: 'heavy', slant_range_km: 98.5, delay_km: 62.0, altitude_ft: 36000, flight: 'UAL1', icao_type: 'B77W'},
+    classes: [{id: 'heavy', label: 'Heavy / Widebody', eligible_passes: 10, detected_passes: 9, tracked_passes: 8, detection_yield: 0.9, tracking_yield: 0.8,
+      max_confirmed_track: {aircraft_class: 'heavy', slant_range_km: 98.5, delay_km: 62.0, altitude_ft: 36000, flight: 'UAL1', icao_type: 'B77W'}}],
+    top_overall: [{aircraft_class: 'heavy', slant_range_km: 98.5, delay_km: 62.0, altitude_ft: 36000, flight: 'UAL1', icao_type: 'B77W'}]
+  }
 };
 const fixtures = {
   '/api/live-scorecard': {data_quality: {exact_timed_cpi_frames: 0, event_time_rejections: 100}},
@@ -87,6 +126,12 @@ const server = http.createServer((request, response) => {
       items.map(item => item.hasAttribute('open'))), [false, false, false]);
     assert.equal(await page.locator('.statistics-details.statistics-wide > summary').innerText(),
       'Detailed pass and CPI windows');
+    assert.equal(await page.locator('.radar-metrics-card').count(), 5);
+    assert.match(await page.locator('.radar-metrics-grid').innerText(), /2\.0 \/ hr/);
+    assert.match(await page.locator('.radar-metrics-grid').innerText(), /38\.0 dB/);
+    assert.match(await page.locator('.radar-metrics-grid').innerText(), /4\.1° bearing bias/);
+    assert.match(await page.locator('.radar-metrics-grid').innerText(), /98\.5 km/);
+    assert.equal(await page.evaluate(() => /\bNaN\b|\bundefined\b|\bInfinity\b/.test(document.body.innerText)), false);
     await page.getByText('Directional values', {exact: true}).click();
     assert.match(await page.getByRole('heading', {name: 'Angle bands'}).locator('..').innerText(),
       /Elevation deg/);

@@ -160,6 +160,19 @@ For source builds and additional installation options, see the
 - [Bearing and bistatic geolocation](docs/BEARING_GEOLOCATION.md)
 - [3lips multi-node setup](docs/3LIPS_SETUP.md)
 
+## Citing VectorWarp
+
+If you use VectorWarp in research or publications, use GitHub's **Cite this repository** button (backed by [`CITATION.cff`](CITATION.cff)) or the BibTeX entry below:
+
+```bibtex
+@software{slaven_vectorwarp,
+  author  = {Slaven, Michael},
+  title   = {{VectorWarp}: GPU-Accelerated Multi-Illuminator Passive Radar Platform},
+  url     = {https://github.com/mickeyslaven/blah2-VectorWarp},
+  license = {MIT}
+}
+```
+
 ## Credits and license
 
 VectorWarp builds on the original [blah2](https://github.com/30hours/blah2)

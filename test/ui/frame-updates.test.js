@@ -315,7 +315,7 @@ function clockedPage(cpi = .5) {
     historyPage.context.updateNetworkDisplayHistory(historyBundle, adapters);
   }
   assert.equal(historyBundle.fusedHistory.get('F1').length, 20);
-  assert.equal(historyBundle.adsbAircraft[0].trail.length, 60);
+  assert.equal(historyBundle.adsbAircraft[0].trail.length, 71);
 
   const stalePage = clockedPage(), staleBundle = {config: {}, result: {available: true, tracks: []},
     adsbData: {now: 0, vectorwarp_presentation: {max_position_age_s: 5},

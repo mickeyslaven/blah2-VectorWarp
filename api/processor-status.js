@@ -289,6 +289,9 @@ function usrpStartup(payload, outer, errors) {
   }
   const address = text(requested.address, `${name}.requested.address`, errors);
   const subdevices = text(requested.subdevices, `${name}.requested.subdevices`, errors);
+  const timingSource = requested.timingSource === undefined ? undefined :
+    (['internal', 'gpsdo'].includes(requested.timingSource) ? requested.timingSource :
+      (errors.push(`${name}.requested.timingSource must be internal or gpsdo`), 'internal'));
   const frequency = positive32(requested.frequency, `${name}.requested.frequency`, errors);
   const sampleRate = positive32(requested.sampleRate, `${name}.requested.sampleRate`, errors);
   const strings = (source, field) => {
@@ -416,7 +419,7 @@ function usrpStartup(payload, outer, errors) {
     hardwareVerified: payload.hardwareVerified,
     readbackAvailable: payload.readbackAvailable,
     physicalRfVerified: false,
-    requested: {address, subdevices, frequency, sampleRate, antennas, gains},
+    requested: {address, subdevices, ...(timingSource === undefined ? {} : {timingSource}), frequency, sampleRate, antennas, gains},
     appliedReadback, coherence};
 }
 function usrpHealth(payload, outer, errors) {

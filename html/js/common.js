@@ -34,7 +34,6 @@ function initializeDistanceView() {
   let enabled = requested === '1' || requested === 'true';
   if (requested === null) try { enabled = window.localStorage?.getItem(DISTANCE_VIEW_KEY) === 'true'; }
   catch (_) { enabled = false; }
-  else try { window.localStorage?.setItem(DISTANCE_VIEW_KEY, String(enabled)); } catch (_) {}
   document.body.classList.toggle('distance-view', enabled);
   const control = document.getElementById('distance-view-toggle');
   if (control) {
@@ -1262,6 +1261,9 @@ function renderReplayTransport(processor) {
 // Acknowledgement is browser-local; the API retains the migration evidence.
 const acknowledgedConfigMigrations = new Set();
 function showConfigMigrations(receipts, history = false, evidence = {}) {
+  // Read-only wall displays cannot review or apply migrations. A modal here
+  // obscures live radar and leaks operator-only command details onto kiosks.
+  if (!history && document.body?.classList?.contains('distance-view')) return;
   if (!Array.isArray(receipts)) receipts = [];
   const prefix = `vectorwarp:config-migration:v1:${new URL(liveApiUrl('/api/config'), window.location.href).href}:`;
   const unseen = receipt => {
@@ -1593,9 +1595,11 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
   const {fused, adsb, trails} = radarDisplayLanes.network.history;
   const receiver = config?.location?.rx, now = Date.now(), current = new Set();
   const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+  const baseAgeSeconds = Math.max(0, Number(config?.truth?.adsb?.max_position_age ?? 5));
   const presentationAgeSeconds = finite(adsbData?.vectorwarp_presentation?.max_position_age_s) ?
     Math.max(0, Number(adsbData.vectorwarp_presentation.max_position_age_s)) :
-    Math.max(0, Number(config?.truth?.adsb?.max_position_age ?? 5));
+    baseAgeSeconds;
+  const coastGraceMs = Math.min(8000, Math.max(3000, presentationAgeSeconds * 250));
   const observationAt = item => {
     const explicit = item?.vectorwarp?.observation_position_timestamp_s;
     if (finite(explicit)) return Number(explicit) * 1000;
@@ -1611,10 +1615,25 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
     if (!point || Math.hypot(...point) > 65) return;
     if (!finite(observedAt) || observedAt > now + 1000 || now - observedAt > presentationAgeSeconds * 1000) return;
     current.add(key);
+    const onGroundItem = String(item.alt_baro ?? '').trim().toLowerCase() === 'ground' ||
+      String(item.alt_geom ?? '').trim().toLowerCase() === 'ground' ||
+      item.on_ground === true || item.ground === true ||
+      /^C[123]$/i.test(String(item.category ?? '').trim());
+    if (onGroundItem) { adsb.delete(key); trails.delete(key); return; }
     const prior = adsb.get(key);
+    const mergedItem = prior?.item && now - prior.lastSeen <= 15000 &&
+      (!finite(item.gs) || !finite(item.track)) && finite(prior.item.gs) && finite(prior.item.track) ?
+      {...item, gs: finite(item.gs) ? item.gs : prior.item.gs,
+        track: finite(item.track) ? item.track : prior.item.track} : item;
+    const movedOrNewer = !prior || observedAt > prior.observedAt ||
+      point[0] !== prior.point[0] || point[1] !== prior.point[1];
+    const hasVelocity = finite(mergedItem.gs) && finite(mergedItem.track);
+    const expiryMs = hasVelocity ? presentationAgeSeconds * 1000 + coastGraceMs :
+      presentationAgeSeconds * 1000;
     if (!prior || observedAt >= prior.observedAt)
-      adsb.set(key, {item, point, observedAt, lastSeen: now,
-        expiresAt: observedAt + presentationAgeSeconds * 1000});
+      adsb.set(key, {item: mergedItem, point, observedAt,
+        lastSeen: movedOrNewer ? now : prior.lastSeen,
+        expiresAt: observedAt + expiryMs});
   });
   bundle.adsbAircraft = [];
   for (const [key, entry] of adsb) {
@@ -1629,7 +1648,7 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
     if (Math.hypot(...point) > 60) continue;
     const association = associations.get(key) || null, coasting = !current.has(key);
     const trail = appendRadarTrail(trails, key, {point: [...point], stamp: now, coasting, association},
-      {gap: 25, slack: .5, speed: .65, count: 60, age: 60000});
+      {gap: 25, slack: .5, speed: .65, count: 180, age: 180000});
     bundle.adsbAircraft.push({key, item: entry.item, point, trail, association, coasting, ageSeconds});
   }
   bundle.fusedTracks = fusedTracks;

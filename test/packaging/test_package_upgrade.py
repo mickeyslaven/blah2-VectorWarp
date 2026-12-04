@@ -41,6 +41,8 @@ case "$1" in
         else echo "${BROKER_STATE:-inactive}"; fi ;;
       --property=ActiveState:vectorwarp-restart.service) echo "${RESTART_STATE:-inactive}" ;;
       --property=ActiveState:vectorwarp-sdrplay-build.service) echo "${BUILD_STATE:-inactive}" ;;
+      --property=ActiveState:vectorwarp-kraken-build.service) echo "${KRAKEN_BUILD_STATE:-inactive}" ;;
+      --property=ActiveState:vectorwarp-heimdall.service) echo "${HEIMDALL_STATE:-inactive}" ;;
       --property=Job:*) echo "${JOB_STATE:-}" ;;
       --property=MainPID:*) echo "${MAIN_PID:-0}" ;;
       --property=FragmentPath:vectorwarp-receiver.socket) echo "$SOCKET_UNIT" ;;
@@ -258,8 +260,8 @@ esac
         calls = self.log.read_text().splitlines()
         self.assertIn('stop vectorwarp-api.service', calls)
         self.assertIn('stop vectorwarp-receiver.service vectorwarp-receiver.socket vectorwarp-processor.service', calls)
-        self.assertIn('stop vectorwarp-restart.service vectorwarp-api.service', calls)
-        for unit in ('api', 'receiver', 'processor', 'restart'):
+        self.assertIn('stop vectorwarp-restart.service vectorwarp-heimdall.service vectorwarp-api.service', calls)
+        for unit in ('api', 'receiver', 'processor', 'heimdall', 'restart'):
             self.assertIn(f'show --property=MainPID --value vectorwarp-{unit}.service', calls)
         self.assertIn('VectorWarp stopped: radar, web interface', result.stdout)
         self.assertFalse(self.state.exists())

@@ -159,16 +159,15 @@ for (const filename of ['src/blah2.cpp', 'src/process/pipeline/CanonicalRadar.h'
     filename + ': release entrypoints must not compile, start or expose experiment lanes');
 }
 for (const filename of ['src/blah2.cpp', 'src/process/pipeline/CanonicalRadar.h',
-  'src/process/pipeline/CanonicalRadar.cpp', 'src/process/pipeline/RadarPipeline.h',
-  'src/process/integration/DirectPathCoherentReplay.h',
-  'src/process/integration/DirectPathCoherentReplay.cpp']) {
+  'src/process/pipeline/CanonicalRadar.cpp', 'src/process/pipeline/RadarPipeline.h']) {
   const content = fs.readFileSync(path.join(root, filename), 'utf8');
-  assert.equal(/DirectPathCoherentExperiment|DirectPathCoherentReplayReader|PostClutterBootstrap|CoherentPathEvidence/.test(content), false,
+  assert.equal(/DirectPathCoherentExperiment|DirectPathCoherentReplayReader|CoherentFamilySelector|PostClutterBootstrap/.test(content), false,
     filename + ': offline numerical experiments cannot enter the live processor');
 }
 const offlineNumericalOwners = new Set([
   'src/process/integration/DirectPathCoherentExperiment.h',
-  'src/process/integration/CoherentPathEvidence.h',
+  'src/process/integration/DirectPathCoherentReplay.cpp',
+  'src/process/integration/CoherentFamilySelector.h',
   'src/process/detection/PostClutterBootstrap.h']);
 function guardNativeTree(directory) {
   for (const entry of fs.readdirSync(path.join(root, directory), {withFileTypes: true})) {
@@ -176,7 +175,7 @@ function guardNativeTree(directory) {
     if (entry.isDirectory()) guardNativeTree(filename);
     else if (/\.(?:cpp|h)$/.test(filename) && !offlineNumericalOwners.has(filename)) {
       const source = fs.readFileSync(path.join(root, filename), 'utf8');
-      assert.equal(/DirectPathCoherentExperiment|PostClutterBootstrap|CoherentPathEvidence/.test(source), false,
+      assert.equal(/DirectPathCoherentExperiment|CoherentFamilySelector|PostClutterBootstrap/.test(source), false,
         filename + ': offline numerical owners cannot enter any native runtime include graph');
     }
   }
@@ -187,7 +186,7 @@ assert.doesNotMatch(offlineBuild, /install\s*\(/i, 'experimental tools are not i
 const build = fs.readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
 assert.match(build, /if\(BUILD_TESTING OR BLAH2_BUILD_OFFLINE_TOOLS\)[\s\S]*?include\(cmake\/DirectPathCoherentReplay.cmake\)/);
 const liveTarget = build.split('add_executable(blah2')[1].split('\n)')[0];
-assert.doesNotMatch(liveTarget, /Experiment|ReplayReader|PostClutterBootstrap|CoherentPathEvidence/);
+assert.doesNotMatch(liveTarget, /Experiment|ReplayReader|CoherentFamilySelector|PostClutterBootstrap/);
 const server = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
 assert.doesNotMatch(server, /\/api\/(?:tracker\/guided-shadow|bearing\/(?:diagnostic|frequency-resolved-shadow))/);
 console.log('Release retirement: canonical 2/4/8, no experiment entrypoints, atomic migration/backup and idempotence passed.');

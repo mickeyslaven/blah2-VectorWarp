@@ -71,7 +71,7 @@ diff --git a/heimdall_v2/src/sdr/sdr_init.cpp b/heimdall_v2/src/sdr/sdr_init.cpp
 index f79624a..c63e1ef 100644
 --- a/heimdall_v2/src/sdr/sdr_init.cpp
 +++ b/heimdall_v2/src/sdr/sdr_init.cpp
-@@ -1042,6 +1042,95 @@ bool update_sdr_settings(uint64_t frequency, int gain, const std::vector<std::un
+@@ -1042,6 +1042,97 @@ bool update_sdr_settings(uint64_t frequency, int gain, const std::vector<std::un
      return done(true);
  }
  
@@ -151,11 +151,13 @@ index f79624a..c63e1ef 100644
 +        if (!restore_failed.empty()) {
 +            std::cerr << "SDR: coherent channel gain rollback failed on channel(s) " << restore_failed << std::endl;
 +            signal_coherence_lost("per-channel gain rollback failed");
++            hardware_settings_failed.store(true, std::memory_order_release);
++            coherence_lost.store(true, std::memory_order_release);
++            complete_acquisition_transition();
++            throw std::runtime_error("partial per-channel gain update; restart required");
 +        }
-+        hardware_settings_failed.store(true, std::memory_order_release);
-+        coherence_lost.store(true, std::memory_order_release);
 +        complete_acquisition_transition();
-+        throw std::runtime_error("partial per-channel gain update; restart required");
++        throw std::runtime_error("per-channel gain update rejected; previous gains restored");
 +    }
 +
 +    for (int i = 0; i < active; ++i)

@@ -135,6 +135,20 @@ std::size_t cap_fft_threads_for_lanes(std::size_t configuredMaximum,
     std::max<std::size_t>(1, budget / activeLanes));
 }
 
+std::size_t cap_temporal_threads_for_overlap(std::size_t configuredMaximum,
+    std::size_t activeLanes, std::size_t frontendWorkers,
+    std::size_t availableCpus) {
+  if (!configuredMaximum || !activeLanes || !frontendWorkers)
+    throw std::invalid_argument(
+      "Overlapped temporal budgeting needs positive limits");
+  const std::size_t budget = std::max<std::size_t>(1,
+    std::max<std::size_t>(1, availableCpus) - 1);
+  const std::size_t remaining = budget > frontendWorkers ?
+    budget - frontendWorkers : 1;
+  return std::min(configuredMaximum,
+    std::max<std::size_t>(1, remaining / activeLanes));
+}
+
 std::size_t choose_illuminator_lane_workers(std::size_t activeLanes,
     std::size_t configuredWorkers, std::size_t availableCpus) {
   if (!activeLanes || configuredWorkers > 256)
@@ -175,15 +189,17 @@ std::vector<std::size_t> distribute_clutter_worker_budget(std::size_t lanes,
   if (!lanes || configuredWorkers > 8)
     throw std::invalid_argument("Clutter lanes need 1-8 configured workers");
   const std::size_t available = std::max<std::size_t>(1, availableCpus);
-  // Retain the single-lane default. For a bank, reserve one CPU when possible
-  // and bound cache/memory-heavy blocked-transform slots at eight, while
-  // retaining one caller slot for every configured lane.
-  const std::size_t automatic = lanes == 1 ? std::min<std::size_t>(2, available) :
+  // Retain the single-lane default. Extra blocked-transform slots contend for
+  // the same cache and memory bandwidth while Cholesky/solve remain lane-local,
+  // so automatic scheduling prefers at most two slots per active lane. Keep a
+  // separate aggregate ceiling for explicit qualification controls.
+  const std::size_t ceiling = lanes == 1 ? std::min<std::size_t>(2, available) :
     std::max(lanes, std::min<std::size_t>(8, std::max<std::size_t>(1, available - 1)));
+  const std::size_t automatic = std::min(ceiling, lanes * 2);
   if (configuredWorkers && configuredWorkers < lanes)
     throw std::invalid_argument("VECTORWARP_CLUTTER_TOTAL_WORKERS is smaller than the active lane count");
   const std::size_t total = configuredWorkers ?
-    std::min(configuredWorkers, automatic) : automatic;
+    std::min(configuredWorkers, ceiling) : automatic;
   std::vector<std::size_t> result(lanes, total / lanes);
   for (std::size_t lane = 0; lane < total % lanes; ++lane) ++result[lane];
   return result;

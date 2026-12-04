@@ -3,6 +3,7 @@
 /// @author 30hours
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_message.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "data/Detection.h"
@@ -20,6 +21,9 @@
 #include <random>
 #include <iostream>
 #include <set>
+#include <cmath>
+#include <limits>
+#include <chrono>
 
 TEST_CASE("CPU tracker diagnostics JSON reports exclusive radar-only frame counters", "[tracker][json]")
 {
@@ -44,6 +48,8 @@ TEST_CASE("CPU tracker diagnostics JSON reports exclusive radar-only frame count
   CHECK(json["pair_in_gate"].GetUint64() == 2);
   CHECK(json["associations"].GetUint64() == 1);
   CHECK(json["birth_snr_rejected"].GetUint64() == 3);
+  CHECK(json["birth_minimum_snr_rejected"].GetUint64() == 3);
+  CHECK(json["birth_shallow_support_rejected"].GetUint64() == 0);
   CHECK(json["birth_exclusive_rejected"].GetUint64()==0);
   CHECK(json["promotions"].GetUint64() == 0); // unresolved same-delay Doppler pair
   CHECK(json["candidate_track_pairs"].GetUint64() ==
@@ -216,7 +222,7 @@ TEST_CASE("First adaptive reassociation uses actual elapsed missed time", "[trac
   rejected.process(&first, 1000);
   Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
   rejected.process(&empty, 1500);
-  Detection outside(100-lambda*106.5/rangeRes, 113, 10);
+  Detection outside(100-lambda*107.5/rangeRes, 115, 10);
   auto tracks = rejected.process(&outside, 2000);
   REQUIRE(tracks->get_n() == 2);
   CHECK(tracks->get_nInactive(0) == 2);
@@ -266,6 +272,27 @@ TEST_CASE("Adaptive gate retains a target through its first acceleration update"
   auto associated = adaptive.process(&accelerated, 1500);
   REQUIRE(associated->get_n() == 1);
   CHECK(associated->get_state(0) == "ASSOCIATED");
+}
+
+TEST_CASE("Adaptive association retains normalized centroid uncertainty",
+  "[tracker][adaptive][association][continuity]")
+{
+  constexpr double cpi = .5;
+  constexpr double rangeRes = 299792458.0 / 6144000.0;
+  constexpr double lambda = 299792458.0 / 551000000.0;
+  Tracker tracker(2, 4, 3, cpi, 10, rangeRes, lambda, 5, true,
+    {}, true);
+  Detection first(20, 0, 8);
+  REQUIRE(tracker.process(&first, 1000)->get_n() == 1);
+
+  // Centroid noise is inside the configured normalized innovation ellipse,
+  // even while the first acceleration estimate is being fitted.
+  Detection jittered(22, 0, 8);
+  const auto tracks = tracker.process(&jittered, 1500);
+  REQUIRE(tracks->get_n() == 1);
+  CHECK(tracks->get_nAssociated(0) == 2);
+  CHECK(tracker.frame_diagnostics().associations == 1);
+  CHECK(tracker.frame_diagnostics().initiated == 0);
 }
 
 TEST_CASE("Adaptive gate reacquires a confirmed maneuvering track after one miss",
@@ -515,6 +542,15 @@ TEST_CASE("Deep temporal products require accumulated support for weak births", 
   CHECK(tracks->get_n()==0);
   CHECK(tracker.frame_diagnostics().birthSnrRejected==1);
 
+  CHECK(tracker.frame_diagnostics().birthMinimumSnrRejected==0);
+  CHECK(tracker.frame_diagnostics().birthShallowSupportRejected==1);
+  tracker.reset();
+  auto belowMinimum=detected(4,4,4);
+  CHECK(tracker.process(&belowMinimum,1500)->get_n()==0);
+  CHECK(tracker.frame_diagnostics().birthSnrRejected==1);
+  CHECK(tracker.frame_diagnostics().birthMinimumSnrRejected==1);
+  CHECK(tracker.frame_diagnostics().birthShallowSupportRejected==0);
+
   tracker.reset();
   auto accumulated=detected(6,4,4);
   tracks=tracker.process(&accumulated,2000);
@@ -538,6 +574,50 @@ TEST_CASE("Deep temporal products require accumulated support for weak births", 
   tracks=tracker.process(&update,4000);
   REQUIRE(tracks->get_n()==1);
   CHECK(tracks->get_nAssociated(0)==2);
+}
+
+TEST_CASE("Continuation seeds require credited ordinary priors and diagnostics stay bounded", "[tracker][lineage][seed-funnel]")
+{
+  Tracker tracker(4,25,7,1,0,100,2,5);
+  Tracker::ContinuationSeedDiagnostics audit;
+  for(uint64_t sequence=1;sequence<=4;++sequence) {
+    auto measured=temporalDetection(1,sequence,1);
+    tracker.process(&measured,sequence*1000);
+    const auto seeds=tracker.continuationSeeds(&audit);
+    REQUIRE(audit.available); REQUIRE(audit.tracks==1); REQUIRE(audit.samples.size()==1);
+    CHECK(seeds.size()==tracker.continuationSeeds().size());
+    CHECK(audit.eligible==1);
+    CHECK(audit.stateRejected==0);
+    CHECK(audit.samples[0].everConfirmed==(sequence==4));
+    CHECK(audit.samples[0].credits==sequence);
+    CHECK(audit.samples[0].highWaterSequence==sequence);
+    CHECK(audit.samples[0].creditAgeCpis==0);
+    CHECK(audit.samples[0].updates==sequence);
+    CHECK(audit.samples[0].remainingUpdates==25-sequence);
+  }
+  auto overlap=temporalDetection(1,5,2);tracker.process(&overlap,5000);
+  REQUIRE(tracker.continuationSeeds(&audit).size()==1);
+  CHECK(audit.samples[0].credits==4); CHECK(audit.samples[0].highWaterSequence==4);
+  CHECK(audit.samples[0].creditAgeCpis==1);
+  CHECK(tracker.frame_diagnostics().confirmationOverlapRejected==1);
+  tracker.reset();tracker.continuationSeeds(&audit);
+  CHECK(audit.tracks==0);CHECK(audit.samples.empty());CHECK(audit.tentativeExpired==0);
+
+  Tracker crowded(1,1,1,1,0,100,2,5,true);
+  std::vector<double> delay,doppler,snr;
+  for(unsigned i=0;i<40;++i){delay.push_back(10+20*i);doppler.push_back(10+20*i);snr.push_back(10);}
+  Detection many(delay,doppler,snr);
+  many.set_evidence(std::vector<Detection::Evidence>(40,sourceEvidence(1,1,1)));
+  REQUIRE(crowded.process(&many,1000)->get_nState("ACTIVE")==40);
+  const auto seeds=crowded.continuationSeeds(&audit), plain=crowded.continuationSeeds();
+  REQUIRE(seeds.size()==32); REQUIRE(plain.size()==32); REQUIRE(audit.samples.size()==32);
+  CHECK(audit.tracks==40);CHECK(audit.eligible==32);CHECK(audit.capacityRejected==8);
+  for(size_t i=0;i<32;++i)CHECK(seeds[i].id==plain[i].id);
+  const auto started=std::chrono::steady_clock::now();
+  for(unsigned repeat=0;repeat<1000;++repeat)crowded.continuationSeeds(&audit);
+  const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+  std::cout<<"seed_funnel_audit tracks=40 samples=32 repeats=1000 milliseconds="<<elapsed<<'\n';
+  CHECK(elapsed<2000); // Bounded regression guard, not a CPI deadline qualification.
 }
 
 TEST_CASE("Current measurement publishes exact deduplicable CPI support", "[tracker][lineage][json]")
@@ -601,6 +681,366 @@ TEST_CASE("Missing and malformed measurement lineage is explicitly unavailable",
   CHECK(tracks.get_current(0).get_evidence().empty());
 }
 
+TEST_CASE("coherent reinforcement preserves track decisions and gives no extra confirmation", "[tracker][lineage][reinforcement]")
+{
+  Tracker baseline(4, 25, 20, 1, 0, 100, 2), reinforced(4, 25, 20, 1, 0, 100, 2);
+  baseline.configureMaximumEvidenceDepth(8); reinforced.configureMaximumEvidenceDepth(8);
+  for (uint64_t frame = 0; frame < 5; ++frame) {
+    auto primary = sourceEvidence(17, 8 + frame, 1); primary.bank = 0;
+    Detection ordinary(10, 0, 10), supporting(10, 0, 10);
+    ordinary.set_evidence({primary});
+    for (uint8_t index = 0; index < 3; ++index) {
+      auto source = sourceEvidence(17, 8 + frame, 2u << index); source.bank = 5 + index;
+      REQUIRE(Detection::reinforce_current(primary, source, 2 + index, 3, 10, 1, 0));
+      REQUIRE_FALSE(Detection::reinforce_current(primary, source, 2 + index, 3, 10, 1, 0));
+    }
+    supporting.set_evidence({primary});
+    auto expected = baseline.process(&ordinary, 1000 * (frame + 1));
+    auto actual = reinforced.process(&supporting, 1000 * (frame + 1));
+    REQUIRE(actual->get_n() == expected->get_n()); REQUIRE(actual->get_n() == 1);
+    REQUIRE(actual->get_state(0) == expected->get_state(0));
+    REQUIRE(actual->get_nAssociated(0) == expected->get_nAssociated(0));
+    REQUIRE(actual->get_current(0).get_delay() == expected->get_current(0).get_delay());
+    REQUIRE(actual->get_current(0).get_snr() == expected->get_current(0).get_snr());
+    REQUIRE(reinforced.frame_diagnostics().creditedCpis == 1);
+    REQUIRE(reinforced.frame_diagnostics().independentCredits == 1);
+    REQUIRE(reinforced.qualificationState().front().confirmationVotes ==
+      baseline.qualificationState().front().confirmationVotes);
+    REQUIRE(Detection::valid_coherent_reinforcement(actual->get_current(0).get_evidence().front()));
+    rapidjson::Document json; json.Parse(actual->to_json(1000 * (frame + 1)).c_str());
+    if (frame) {
+      const auto& support = json["data"][0]["measurement_evidence"]["coherent_reinforcement"];
+      REQUIRE(support.Size() == 3);
+      for (const auto& family : support.GetArray()) REQUIRE(family["independent_confirmation_credit"].GetUint() == 0);
+    }
+    reinforced.process(&supporting, 1000 * (frame + 1));
+    REQUIRE(reinforced.frame_diagnostics().noOp);
+  }
+  Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
+  const auto coast = reinforced.process(&empty, 6000);
+  REQUIRE(coast->get_current_source(0) == Track::Source::prediction);
+  REQUIRE(coast->get_current(0).get_evidence().empty());
+}
+
+TEST_CASE("causal continuation credits disjoint measured priors without creating births", "[tracker][causal-continuation]")
+{
+  const auto ordinary = [](uint64_t sequence) {
+    auto value = temporalDetection(9, sequence, 1);
+    auto evidence = value.get_evidence(); evidence[0].bank = 0; value.set_evidence(evidence); return value;
+  };
+  const auto fresh = [](const std::string& id, uint64_t timestamp = 10000) {
+    auto measured = temporalDetection(9, 10, 2);
+    auto evidence = measured.get_evidence(); evidence[0].bank = 5; measured.set_evidence(evidence);
+    auto cohort = std::make_shared<blah2::integration::CausalContinuationCohort>();
+    cohort->epoch = 9; cohort->frozenSequence = 8; cohort->plannedTrackIds = {id};
+    cohort->spanSamples = cohort->hopSamples = 10; cohort->familyPfa = .01 / 4.; cohort->reserve();
+    return Tracker::Continuation{measured, 8, timestamp, 0, 0, 0, cohort};
+  };
+  Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
+  Tracker tracker(1, 17, 16, 1, 0, 100, 2);
+  auto seed = ordinary(8); REQUIRE(tracker.process(&seed, 8000)->get_nState("ACTIVE") == 1);
+  REQUIRE(tracker.continuationSeeds().size() == 1);
+  uint32_t calls = 0;
+  const auto recovered = tracker.process(&empty, 10000, [&](const std::string& id) {
+    ++calls; return std::vector<Tracker::Continuation>{fresh(id)};
+  });
+  REQUIRE(calls == 1); REQUIRE(recovered->get_n() == 1);
+  CHECK(recovered->get_state(0) == "ACTIVE");
+  CHECK(recovered->get_current_source(0) == Track::Source::detector);
+  CHECK(recovered->get_nAssociated(0) == 2);
+  CHECK(recovered->get_current(0).get_evidence()[0].bank == 5);
+  REQUIRE(tracker.consumedContinuations().size() == 1);
+  CHECK(tracker.consumedContinuations()[0].id == recovered->get_id(0));
+  CHECK(tracker.consumedContinuations()[0].previousState == "ACTIVE");
+  CHECK(tracker.consumedContinuations()[0].timestampMs == 10000);
+  CHECK(tracker.consumedContinuations()[0].frozenSequence == 8);
+  CHECK(tracker.consumedContinuations()[0].state=="ACTIVE");
+  CHECK(tracker.consumedContinuations()[0].independentCredit);
+  CHECK(tracker.consumedContinuations()[0].retained);
+  CHECK(tracker.consumedContinuations()[0].evidence.sequences == recovered->get_current(0).get_evidence()[0].sequences);
+  CHECK(tracker.frame_diagnostics().associations == 1);
+  CHECK(tracker.frame_diagnostics().initiated == 0);
+  CHECK(tracker.frame_diagnostics().promotions == 0);
+  CHECK(tracker.frame_diagnostics().independentCredits == 1);
+  CHECK(tracker.frame_diagnostics().creditedCpis == 2);
+  CHECK(tracker.qualificationState()[0].confirmationVotes.back());
+  CHECK(tracker.continuationSeeds().empty()); // A continuation cannot seed another aperture.
+  CHECK(tracker.process(&empty, 11000, [&](const std::string& id) {
+    return std::vector<Tracker::Continuation>{fresh(id, 11000)};
+  })->get_current_source(0) == Track::Source::prediction);
+  CHECK(tracker.consumedContinuations().empty());
+
+  SECTION("A credited ordinary tentative prior may confirm but an absent identity cannot") {
+    for (bool seeded : {false, true}) {
+      Tracker tentative(2, 17, 16, 1, 0, 100, 2);
+      if (seeded) tentative.process(&seed, 8000);
+      calls = 0;
+      auto result = tentative.process(&empty, 10000, [&](const std::string& id) {
+        ++calls; return std::vector<Tracker::Continuation>{fresh(id)};
+      });
+      CHECK(calls == uint32_t(seeded)); CHECK(result->get_n() == uint64_t(seeded));
+      CHECK(result->get_nState("ACTIVE") == uint64_t(seeded));
+      CHECK(tentative.frame_diagnostics().initiated == 0);
+      CHECK(tentative.frame_diagnostics().promotions == uint64_t(seeded));
+      CHECK(tentative.frame_diagnostics().independentCredits == uint64_t(seeded));
+    }
+  }
+  SECTION("Ordinary association wins without consulting continuation") {
+    Tracker control(1, 17, 16, 1, 0, 100, 2); control.process(&seed, 8000);
+    auto power = ordinary(10); calls = 0;
+    auto result = control.process(&power, 10000, [&](const std::string& id) {
+      ++calls; return std::vector<Tracker::Continuation>{fresh(id)};
+    });
+    CHECK(calls == 0); CHECK(result->get_current(0).get_evidence()[0].bank == 0);
+    CHECK(control.frame_diagnostics().independentCredits == 1);
+    CHECK(control.consumedContinuations().empty());
+  }
+  SECTION("A disjoint future measurement fills the fourth legitimate credit") {
+    Tracker hybrid(4,17,16,1,0,100,2), power(4,17,16,1,0,100,2);
+    for(uint64_t sequence=6;sequence<=8;++sequence) {
+      auto measured=ordinary(sequence);
+      hybrid.process(&measured,sequence*1000);power.process(&measured,sequence*1000);
+    }
+    const auto id=hybrid.qualificationState().front().id;
+    REQUIRE(hybrid.continuationSeeds().size()==1);
+    hybrid.process(&empty,9000);power.process(&empty,9000);
+    const auto actual=hybrid.process(&empty,10000,[&](const std::string& identity) {
+      return std::vector<Tracker::Continuation>{fresh(identity)};
+    });
+    const auto control=power.process(&empty,10000);
+    REQUIRE(actual->get_n()==1);CHECK(actual->get_id(0)==id);
+    CHECK(actual->get_state(0)=="ACTIVE");CHECK(control->get_nState("ACTIVE")==0);
+    CHECK(hybrid.frame_diagnostics().promotions==1);
+    CHECK(hybrid.frame_diagnostics().independentCredits==1);
+    CHECK(hybrid.frame_diagnostics().initiated==0);
+  }
+  SECTION("An overlapping measurement cannot force tentative promotion") {
+    Tracker hybrid(3,17,16,1,0,100,2);hybrid.process(&seed,8000);
+    auto intervening=ordinary(9);hybrid.process(&intervening,9000);
+    const auto actual=hybrid.process(&empty,10000,[&](const std::string& id) {
+      return std::vector<Tracker::Continuation>{fresh(id)};
+    });
+    REQUIRE(actual->get_n()==1);CHECK(actual->get_state(0)=="ASSOCIATED");
+    CHECK(actual->get_current_source(0)==Track::Source::detector);
+    CHECK(hybrid.frame_diagnostics().promotions==0);
+    CHECK(hybrid.frame_diagnostics().independentCredits==0);
+    CHECK(hybrid.frame_diagnostics().confirmationOverlapRejected==1);
+    CHECK_FALSE(hybrid.consumedContinuations()[0].independentCredit);
+    CHECK(hybrid.consumedContinuations()[0].state=="ASSOCIATED");
+    CHECK_FALSE(hybrid.qualificationState()[0].confirmationVotes.back());
+  }
+  SECTION("A measured tentative still expires at the unchanged birth-inclusive N") {
+    Tracker hybrid(3,3,3,1,0,100,2);hybrid.process(&seed,8000);hybrid.process(&empty,9000);
+    const auto actual=hybrid.process(&empty,10000,[&](const std::string& id) {
+      return std::vector<Tracker::Continuation>{fresh(id)};
+    });
+    CHECK(actual->get_n()==0);CHECK(hybrid.frame_diagnostics().tentativeExpired==1);
+    CHECK(hybrid.frame_diagnostics().independentCredits==1);
+    CHECK(hybrid.frame_diagnostics().promotions==0);
+    REQUIRE(hybrid.consumedContinuations().size()==1);
+    CHECK_FALSE(hybrid.consumedContinuations()[0].retained);
+  }
+  SECTION("Confirmed coasting recovery retains the existing identity") {
+    Tracker hybrid(1,17,16,1,0,100,2);const auto original=hybrid.process(&seed,8000)->get_id(0);
+    CHECK(hybrid.process(&empty,9000)->get_state(0)=="COASTING");
+    const auto actual=hybrid.process(&empty,10000,[&](const std::string& id) {
+      return std::vector<Tracker::Continuation>{fresh(id)};
+    });
+    CHECK(actual->get_id(0)==original);CHECK(actual->get_state(0)=="ACTIVE");
+    CHECK(hybrid.frame_diagnostics().independentCredits==1);
+    CHECK(hybrid.frame_diagnostics().promotions==0);
+  }
+  SECTION("Ordinary range-comb promotion exclusions also exclude hybrid seeds") {
+    Tracker hybrid(2,17,16,1,0,100,2);
+    Detection ambiguous({10,10},{0,10},{10,10});
+    ambiguous.set_evidence({sourceEvidence(9,8,1),sourceEvidence(9,8,1)});
+    hybrid.process(&ambiguous,8000);
+    REQUIRE_FALSE(hybrid.qualificationState().empty());
+    CHECK(hybrid.continuationSeeds().empty());calls=0;
+    hybrid.process(&empty,10000,[&](const std::string& id) {
+      ++calls;return std::vector<Tracker::Continuation>{fresh(id)};
+    });
+    CHECK(calls==0);CHECK(hybrid.frame_diagnostics().promotions==0);
+  }
+  SECTION("An ineligible stronger endpoint cannot hide a valid alternative") {
+    Tracker control(1, 17, 16, 1, 0, 100, 2); control.process(&seed, 8000);
+    const auto id = control.qualificationState().front().id;
+    auto outside = fresh(id), inside = fresh(id);
+    outside.measurement = Detection(100, 0, 100);
+    outside.measurement.set_evidence(inside.measurement.get_evidence());
+    outside.cell = 100; outside.endpointModel = 0;
+    inside.cell = 10; inside.endpointModel = 1;
+    const auto result = control.process(&empty, 10000, [&](const std::string&) {
+      return std::vector<Tracker::Continuation>{outside, inside};
+    });
+    REQUIRE(control.consumedContinuations().size() == 1);
+    const auto& consumed = control.consumedContinuations().front();
+    CHECK(consumed.endpointModel == 1); CHECK(consumed.cell == 10);
+    CHECK(consumed.delay == result->get_current(0).get_delay().front());
+    CHECK(consumed.doppler == result->get_current(0).get_doppler().front());
+    CHECK(control.frame_diagnostics().initiated == 0);
+    CHECK(control.frame_diagnostics().promotions == 0);
+    CHECK(control.frame_diagnostics().independentCredits == 1);
+  }
+  SECTION("Eligible endpoints use canonical distance then declared order without extra votes") {
+    for (bool equalDistance : {false, true}) {
+      Tracker control(1, 17, 16, 1, 0, 100, 2); control.process(&seed, 8000);
+      const auto id = control.qualificationState().front().id;
+      auto first = fresh(id), second = fresh(id);
+      const auto evidence = first.measurement.get_evidence();
+      first.measurement = Detection(9.75, 0, 100); first.measurement.set_evidence(evidence);
+      second.measurement = Detection(equalDistance ? 10.25 : 10.125, 0, 10);
+      second.measurement.set_evidence(evidence);
+      first.cell = 9; first.endpointModel = 0; second.cell = 10; second.endpointModel = 1;
+      control.process(&empty, 10000, [&](const std::string&) {
+        return std::vector<Tracker::Continuation>{first, second};
+      });
+      REQUIRE(control.consumedContinuations().size() == 1);
+      CHECK(control.consumedContinuations().front().endpointModel == (equalDistance ? 0 : 1));
+      CHECK(control.frame_diagnostics().associations == 1);
+      CHECK(control.frame_diagnostics().independentCredits == 1);
+      CHECK(control.qualificationState()[0].confirmationVotes.back());
+    }
+  }
+  SECTION("An oversized continuation list refuses all alternatives") {
+    Tracker control(1, 17, 16, 1, 0, 100, 2); control.process(&seed, 8000);
+    const auto result = control.process(&empty, 10000, [&](const std::string& id) {
+      return std::vector<Tracker::Continuation>(Tracker::maximumContinuationCandidates + 1, fresh(id));
+    });
+    CHECK(control.consumedContinuations().empty());
+    CHECK(result->get_current_source(0) == Track::Source::prediction);
+    CHECK(control.frame_diagnostics().independentCredits == 0);
+  }
+  SECTION("Stale evidence missing ledger and absent or malformed cohorts all refuse") {
+    for (uint32_t fault = 0; fault < 13; ++fault) {
+      CAPTURE(fault);
+      Tracker control(1, 17, 16, 1, 0, 100, 2);
+      auto initial = seed;
+      if (fault == 5) initial.set_evidence({});
+      control.process(&initial, 8000);
+      auto candidate = fresh(control.qualificationState().front().id);
+      auto evidence = candidate.measurement.get_evidence();
+      if (fault == 0) candidate.timestampMs = 9000;
+      if (fault == 1) evidence[0].epoch = 10;
+      if (fault == 2) { evidence[0] = sourceEvidence(9, 9, 2); evidence[0].bank = 5; }
+      if (fault == 3) evidence[0].depth = 0;
+      if (fault == 4) { auto duplicate = ordinary(10); control.process(&duplicate, 9000); }
+      if (fault >= 6) {
+        auto cohort = std::make_shared<blah2::integration::CausalContinuationCohort>(*candidate.cohort);
+        if (fault == 7) cohort->plannedTrackIds = {"unplanned-track"};
+        if (fault == 8) cohort->testPfa *= 2;
+        if (fault == 9) { cohort->frozenSequence = 7; cohort->reserve(); }
+        if (fault == 10) ++cohort->dueSequences[0];
+        if (fault == 11) { cohort->spanSamples = 20; cohort->reserve(); }
+        if (fault == 12) { cohort->plannedTrackIds.push_back(cohort->plannedTrackIds.front()); cohort->reserve(); }
+        candidate.cohort = fault == 6 ? nullptr : cohort;
+      }
+      candidate.measurement.set_evidence(evidence);
+      const auto result = control.process(&empty, 10000, [&](const std::string&) {
+        return std::vector<Tracker::Continuation>{candidate};
+      });
+      REQUIRE(result->get_n() == 1);
+      CHECK(result->get_current_source(0) == Track::Source::prediction);
+      CHECK(control.frame_diagnostics().associations == 0);
+      CHECK(control.frame_diagnostics().independentCredits == 0);
+      CHECK(control.consumedContinuations().empty());
+    }
+  }
+}
+
+TEST_CASE("rolling causal continuations select one of six alternatives after an ordinary refresh", "[tracker][causal-continuation]")
+{
+  using Cohort = blah2::integration::CausalContinuationCohort;
+  Tracker tracker(1, 17, 16, 1, 0, 100, 2);
+  auto initial = temporalDetection(9, 8, 1);
+  auto support = initial.get_evidence(); support[0].bank = 0; initial.set_evidence(support);
+  auto tracks = tracker.process(&initial, 8000);
+  const auto id = tracks->get_id(0);
+  auto refreshed = temporalDetection(9, 15, 1);
+  support = refreshed.get_evidence(); support[0].bank = 0; refreshed.set_evidence(support);
+  tracker.process(&refreshed, 15000);
+  std::vector<Tracker::Continuation> choices;
+  for (uint8_t depth : {uint8_t(2), uint8_t(4), uint8_t(8)}) for (uint32_t model : {0u, 1u}) {
+    auto evidence = sourceEvidence(9, 16, depth); evidence.bank = depth == 2 ? 5 : depth == 4 ? 6 : 7;
+    Detection measured(depth == 8 && model == 1 ? 10. : 10.25, 0, 20);
+    measured.set_evidence({evidence});
+    auto cohort = std::make_shared<Cohort>(); cohort->epoch = 9; cohort->frozenSequence = 16 - depth;
+    cohort->plannedTrackIds = {id}; cohort->spanSamples = cohort->hopSamples = 10;
+    cohort->familyPfa = .01 / 4; cohort->reserve();
+    choices.push_back({measured, cohort->frozenSequence, 16000, 0, uint64_t(depth * 2 + model), model, cohort});
+  }
+  REQUIRE(choices.size() == 6);
+  Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
+  tracks = tracker.process(&empty, 16000, [&](const std::string&) { return choices; });
+  REQUIRE(tracker.consumedContinuations().size() == 1);
+  const auto consumed = tracker.consumedContinuations().front();
+  CHECK(consumed.evidence.depth == 8); CHECK(consumed.endpointModel == 1);
+  CHECK(consumed.frozenSequence == 8); CHECK(consumed.evidence.newestSequence == 16);
+  CHECK(consumed.evidence.sequences[7] == 9); // Ordinary15 overlap is an update, never a vote.
+  CHECK(consumed.cohort->reservedTrials == 6);
+  CHECK(tracks->get_current_source(0) == Track::Source::detector);
+  CHECK(tracker.frame_diagnostics().associations == 1);
+  CHECK(tracker.frame_diagnostics().initiated == 0); CHECK(tracker.frame_diagnostics().promotions == 0);
+  CHECK(tracker.frame_diagnostics().independentCredits == 0); CHECK(tracker.frame_diagnostics().creditedCpis == 0);
+  CHECK_FALSE(tracker.qualificationState()[0].confirmationVotes.back());
+  for (auto& candidate : choices) candidate.timestampMs = 17000;
+  tracker.process(&empty, 17000, [&](const std::string&) { return choices; });
+  CHECK(tracker.consumedContinuations().empty()); // Same coherent endpoint cannot be consumed twice.
+
+  // Raw overlap: H=2 requires first support at freeze+2, not freeze+1.
+  Tracker overlap(1, 17, 16, 1, 0, 100, 2); overlap.process(&initial, 8000);
+  auto malformed = choices.back(); malformed.timestampMs = 16000;
+  auto cohort = std::make_shared<Cohort>(*malformed.cohort);
+  cohort->plannedTrackIds = {overlap.qualificationState()[0].id};
+  cohort->spanSamples = 20; cohort->reserve(); malformed.cohort = cohort;
+  overlap.process(&empty, 16000, [&](const std::string&) { return std::vector<Tracker::Continuation>{malformed}; });
+  CHECK(overlap.consumedContinuations().empty());
+}
+
+TEST_CASE("coherent reinforcement refuses stale malformed and nonaccepted support", "[tracker][lineage][reinforcement]")
+{
+  auto primary = sourceEvidence(17, 8, 1); primary.bank = 0;
+  auto source = sourceEvidence(17, 8, 8); source.bank = 7;
+  for (const double ratio : {0., 1., std::numeric_limits<double>::infinity(), std::nan("")})
+    REQUIRE_FALSE(Detection::reinforce_current(primary, source, ratio, 0, 10, 1, 0));
+  auto wrong = source; wrong.epoch++;
+  REQUIRE_FALSE(Detection::reinforce_current(primary, wrong, 2, 0, 10, 1, 0));
+  wrong = source; wrong.newestSequence++;
+  REQUIRE_FALSE(Detection::reinforce_current(primary, wrong, 2, 0, 10, 1, 0));
+  wrong = source; wrong.sequences[3] = wrong.sequences[2];
+  REQUIRE_FALSE(Detection::reinforce_current(primary, wrong, 2, 0, 10, 1, 0));
+  wrong = source; wrong.bank = 6;
+  REQUIRE_FALSE(Detection::reinforce_current(primary, wrong, 2, 0, 10, 1, 0));
+  REQUIRE_FALSE(Detection::reinforce_current(primary, source, 2, 0, 10, 512, 0));
+  REQUIRE_FALSE(Detection::reinforce_current(primary, source, 2, 0, 10, 1, 16));
+  auto temporal = sourceEvidence(17, 8, 2);
+  REQUIRE_FALSE(Detection::reinforce_current(temporal, source, 2, 0, 10, 1, 0));
+  REQUIRE_FALSE(primary.coherentReinforcement);
+  auto boundary = primary;
+  const double justAccepted = std::nextafter(1., 2.);
+  REQUIRE(Detection::reinforce_current(boundary, source, justAccepted, 0, 10, 1, 0));
+  Detection edge(10, 0, 10); edge.set_evidence({boundary});
+  rapidjson::Document boundaryJson; boundaryJson.Parse(edge.to_json(1000).c_str());
+  REQUIRE(std::stod(boundaryJson["evidence"][0]["coherent_reinforcement"][0]
+    ["cut_to_threshold_exact"].GetString()) == justAccepted);
+  REQUIRE(Detection::reinforce_current(primary, source, 2, 0, 10, 1, 0));
+  const auto original = primary.coherentReinforcement;
+  REQUIRE_FALSE(Detection::reinforce_current(primary, source, 1.5, 0, 11, 1, 0));
+  REQUIRE(primary.coherentReinforcement == original);
+  REQUIRE(Detection::reinforce_current(primary, source, 3, 0, 11, 1, 0));
+  REQUIRE(original->families[2].column == 10); // Copy-on-write immutable track history.
+  REQUIRE(primary.coherentReinforcement->families[2].column == 11);
+  auto corrupt = std::make_shared<Detection::CoherentReinforcement>(*primary.coherentReinforcement);
+  corrupt->families[2].lineage.epoch++;
+  primary.coherentReinforcement = corrupt;
+  REQUIRE(Detection::valid_evidence(primary)); // Bad support cannot weaken primary fallback.
+  REQUIRE_FALSE(Detection::valid_coherent_reinforcement(primary));
+  REQUIRE_FALSE(Detection::reinforce_current(primary, source, 4, 0, 10, 1, 0));
+  Detection measured(10, 0, 10); measured.set_evidence({primary});
+  rapidjson::Document json; json.Parse(measured.to_json(1000).c_str());
+  REQUIRE_FALSE(json["evidence"][0].HasMember("coherent_reinforcement"));
+}
+
 TEST_CASE("Temporal detector windows receive one disjoint confirmation vote", "[tracker][lineage]")
 {
   for(const uint8_t depth:{uint8_t(2),uint8_t(4),uint8_t(8)}) {
@@ -617,6 +1057,7 @@ TEST_CASE("Temporal detector windows receive one disjoint confirmation vote", "[
       CHECK(tracks->get_nAssociated(0)==sequence-depth+1);
       CHECK(tracker.frame_diagnostics().pairLineageRejected==0);
       CHECK(tracker.frame_diagnostics().independentCredits==0);
+      CHECK(tracker.frame_diagnostics().confirmationOverlapRejected==1);
     }
     auto independent=temporalDetection(0,2*depth,depth);
     tracks=tracker.process(&independent,2*depth*1000);
@@ -624,6 +1065,7 @@ TEST_CASE("Temporal detector windows receive one disjoint confirmation vote", "[
     CHECK(tracks->get_state(0)=="ACTIVE");
     CHECK(tracks->get_nAssociated(0)==depth+1u);
     CHECK(tracker.frame_diagnostics().creditedCpis==depth);
+    CHECK(tracker.frame_diagnostics().confirmationOverlapRejected==0);
     tracker.process(&independent,(2*depth+1)*1000);
     CHECK(tracker.frame_diagnostics().noOp);
     auto changedEpoch=temporalDetection(1,depth,depth);
@@ -997,12 +1439,18 @@ TEST_CASE("Shared adaptive association fits one physical acceleration and strict
   };
   CHECK(gate(-1,4).accepted);
   CHECK(gate(-1,4).distance==0);
-  CHECK_FALSE(gate(1.5,4).accepted); // Inside the box, no common acceleration.
-  CHECK_FALSE(gate(-2,0).accepted); // Open outer boundary.
-  CHECK_FALSE(gate(0,6).accepted);
+  // The normalized measurement ellipse remains active while acceleration is
+  // fitted. Previously this path silently collapsed to a one-cell rectangle,
+  // fragmenting noisy temporal detections into new tentative tracks.
+  CHECK(gate(1.5,4).accepted);
+  CHECK_FALSE(gate(4,0).accepted);
+  CHECK_FALSE(gate(0,12).accepted);
   CHECK(gate(0,0,0).accepted); // Zero span is a singleton, not an empty interval.
-  CHECK_FALSE(gate(1,0,0).accepted);
-  CHECK_FALSE(gate(0,2,0).accepted);
+  CHECK(gate(1,0,0).accepted);
+  CHECK(gate(0,2,0).accepted);
+  CHECK_FALSE(gate(4,0,0).accepted);
+  CHECK_FALSE(associationDecision(1.5,4,0,0,.5,true,.5,8,.125,false,
+    9.210340371976184).accepted);
   CHECK(associationDecision(2,0,0,0,1,false,1,0,0,true,4).accepted);
   CHECK_FALSE(associationDecision(std::nextafter(2.,3.),0,0,0,1,false,1,0,0,true,4).accepted);
   CHECK_FALSE(gate(std::numeric_limits<double>::infinity(),0).valid);

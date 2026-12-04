@@ -14,10 +14,13 @@
 #include <fstream>
 #include <deque>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <rapidjson/document.h>
+#include <rapidjson/memorystream.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <sys/stat.h>
@@ -348,6 +351,50 @@ void read_portable_sidecar(const std::string& path,
   result.sourceSampleAvailable=true;
 }
 
+// Acquisition hashes pin the original value bytes, not a JSON reserialization:
+// even full-precision parsing/writing can change a stored decimal spelling.
+// SAX offsets follow actual JSON tokens, including escaped keys and strings.
+struct JsonObjectBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonObjectBytes> {
+  static constexpr unsigned flags = rapidjson::kParseFullPrecisionFlag | rapidjson::kParseIterativeFlag;
+  const std::string& json;
+  rapidjson::MemoryStream input;
+  using Span = std::pair<size_t, size_t>;
+  std::map<std::string, Span> fields;
+  Span* current = nullptr;
+  size_t depth = 0;
+  explicit JsonObjectBytes(const std::string& value) : json(value), input(value.data(), value.size()) {
+    rapidjson::Reader reader;
+    if (!reader.Parse<flags>(input, *this) || input.Tell() != json.size())
+      fail("Invalid acquisition JSON or duplicate field");
+  }
+  bool Key(const char* value, rapidjson::SizeType length, bool) {
+    if (depth != 1) return true;
+    const auto inserted = fields.emplace(std::string(value, length), Span{std::string::npos, std::string::npos});
+    current = &inserted.first->second; return inserted.second;
+  }
+  bool StartObject() {
+    // The iterative reader invokes container callbacks before consuming braces.
+    if (depth == 1 && current) current->first = input.Tell();
+    ++depth; return true;
+  }
+  bool EndObject(rapidjson::SizeType) {
+    if (depth == 2 && current) current->second = input.Tell() + 1;
+    --depth; return true;
+  }
+  bool StartArray() { return StartObject(); }
+  bool EndArray(rapidjson::SizeType count) { return EndObject(count); }
+  bool Null() {
+    if (depth == 1 && current) *current = {input.Tell() - 4, input.Tell()};
+    return true;
+  }
+  std::string member(const char* name) const {
+    const auto found = fields.find(name);
+    if (found == fields.end() || found->second.first == std::string::npos || found->second.second == std::string::npos)
+      fail(std::string("Acquisition JSON value span missing: ") + name);
+    return json.substr(found->second.first, found->second.second - found->second.first);
+  }
+};
+
 std::string read_acquisition_manifest(const std::string& path, RecordingProvenance& result,
     std::string& expectedDataHash) {
   const auto name = path + ".acquisition.json";
@@ -357,7 +404,8 @@ std::string read_acquisition_manifest(const std::string& path, RecordingProvenan
     fail("Acquisition manifest exceeds bounded size");
   std::string json(size, '\0'); manifest.read(json.data(), json.size());
   if (manifest.size() != size) fail("Acquisition manifest changed during read");
-  rapidjson::Document doc; doc.Parse<rapidjson::kParseFullPrecisionFlag>(json.c_str());
+  const JsonObjectBytes bytes(json);
+  rapidjson::Document doc; doc.Parse<JsonObjectBytes::flags>(json.data(), json.size());
   if (doc.HasParseError() || !doc.IsObject() ||
       json_string(doc, "schema") != "vectorwarp-acquisition-manifest-v1" ||
       !doc.HasMember("complete") || !doc["complete"].IsBool())
@@ -367,8 +415,11 @@ std::string read_acquisition_manifest(const std::string& path, RecordingProvenan
   if (!doc["complete"].GetBool()) {
     result.acquisitionReason = json_string(doc, "reason"); return {};
   }
-  if (!doc.HasMember("acquisition") || !doc["acquisition"].IsObject()) fail("Acquisition manifest metadata missing");
-  const auto acquisitionJson = acquisition::encode(doc["acquisition"]);
+  if (!doc.HasMember("acquisition") || !doc["acquisition"].IsObject())
+    fail("Acquisition manifest metadata missing");
+  const auto acquisitionJson = bytes.member("acquisition");
+  if (acquisitionJson.size() > acquisition::maximumJsonBytes)
+    fail("Acquisition manifest metadata exceeds bounded size");
   result.acquisitionSha256 = json_string(doc, "acquisitionSha256");
   if (result.acquisitionSha256 != acquisition::digest(acquisitionJson))
     fail("Acquisition manifest metadata digest mismatch");
@@ -377,8 +428,9 @@ std::string read_acquisition_manifest(const std::string& path, RecordingProvenan
 
 bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& result) {
   if (metadata.acquisitionJson.empty()) return false;
+  const JsonObjectBytes bytes(metadata.acquisitionJson);
   rapidjson::Document doc;
-  doc.Parse<rapidjson::kParseFullPrecisionFlag>(metadata.acquisitionJson.c_str());
+  doc.Parse<JsonObjectBytes::flags>(metadata.acquisitionJson.data(), metadata.acquisitionJson.size());
   if (doc.HasParseError() || !doc.IsObject())
     fail("Recording acquisition schema is invalid");
   const auto schema = json_string(doc, "schema");
@@ -457,7 +509,7 @@ bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& re
     if (!doc.HasMember("geographicSites") ||
         (!doc["geographicSites"].IsNull() && !acquisition::validGeographicSites(doc["geographicSites"])))
       fail("Recording geographic sites contract is invalid");
-    result.acquisitionContext.geographicSitesJson = acquisition::encode(doc["geographicSites"]);
+    result.acquisitionContext.geographicSitesJson = bytes.member("geographicSites");
     if (result.acquisitionContext.geographicSitesJson.size() > 16384 ||
         json_string(doc, "geographicSitesSha256") != acquisition::digest(result.acquisitionContext.geographicSitesJson))
       fail("Recording geographic sites digest is invalid");
@@ -531,7 +583,7 @@ bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& re
   else topologyComplete = false;
   if (!doc.HasMember("geometry") || (!doc["geometry"].IsObject() && !doc["geometry"].IsNull()))
     fail("Recording acquisition geometry identity is missing");
-  context.geometryJson = acquisition::encode(doc["geometry"]);
+  context.geometryJson = bytes.member("geometry");
   if (json_string(doc, "geometrySha256") != acquisition::digest(context.geometryJson))
     fail("Recording acquisition geometry digest is invalid");
   context.geometryConfirmed = boolean(doc, "geometryConfirmed");

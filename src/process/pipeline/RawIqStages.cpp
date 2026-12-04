@@ -1,6 +1,8 @@
 #include "RawIqStages.h"
 
 #include <algorithm>
+#include <chrono>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -9,16 +11,18 @@ namespace {
 // Keep the live ordering, including visiting all paths after a rejection.
 template <typename Work>
 bool processPaths(size_t pathCount, blah2::utility::FixedExecutor& executor,
-  Work work) {
-  if (executor.size() == 1 || pathCount == 1) {
+  Work work, size_t maximumWorkers = std::numeric_limits<size_t>::max()) {
+  const size_t jobs = std::min(pathCount, maximumWorkers);
+  if (executor.size() == 1 || jobs == 1) {
     bool success = true;
     for (size_t path = 0; path < pathCount; ++path)
       success = work(path) && success;
     return success;
   }
   std::vector<uint8_t> accepted(pathCount);
-  executor.parallel_for(pathCount, [&](size_t path) {
-    accepted[path] = work(path) ? 1 : 0;
+  executor.parallel_for(jobs, [&](size_t job) {
+    for (size_t path = job; path < pathCount; path += jobs)
+      accepted[path] = work(path) ? 1 : 0;
   });
   const bool success = std::all_of(accepted.begin(), accepted.end(),
     [](uint8_t value) { return value != 0; });
@@ -44,12 +48,31 @@ RawIqStages::RawIqStages(Config config)
   // Borrowed workspaces plan before capture starts. Other CPU execution,
   // including GPU qualification, lazily plans the shared reference workspace.
   if (config_.borrowed)
-    for (auto& filter : filters_)
-      filter = std::make_unique<WienerHopf>(config_.clutterDelayMin,
+    for (size_t path = 0; path < filters_.size(); ++path)
+      filters_[path] = std::make_unique<WienerHopf>(config_.clutterDelayMin,
         config_.clutterDelayMax, config_.samples, WienerHopf::Workspace::Pi,
-        0, uint32_t(config_.clutterWorkerSlots));
+        0, clutterWorkerSlots(path));
   else if (config_.eagerPlanning)
     initializeShared();
+}
+
+uint32_t RawIqStages::clutterWorkerSlots(size_t path) const {
+  if (!config_.clutterWorkerSlots) return 0;
+  // Inactive paths retain a caller slot but no helper threads when paths
+  // exceed the lane budget; processPaths then bounds simultaneous callers.
+  return uint32_t(std::max<size_t>(1, config_.clutterWorkerSlots / config_.paths +
+    (path < config_.clutterWorkerSlots % config_.paths)));
+}
+
+size_t RawIqStages::clutter_path_workers() const {
+  return std::min({config_.paths, executor_->size(),
+    config_.clutterWorkerSlots ? config_.clutterWorkerSlots : config_.paths});
+}
+
+std::vector<size_t> RawIqStages::clutter_worker_slots() const {
+  std::vector<size_t> result;
+  for (const auto& filter : filters_) result.push_back(filter ? filter->worker_slots() : 1);
+  return result;
 }
 
 void RawIqStages::initializeShared() {
@@ -70,10 +93,10 @@ void RawIqStages::resetReference() {
   prepared_.reset();
   for (auto& filter : filters_) filter.reset();
   if (config_.borrowed)
-    for (auto& filter : filters_)
-      filter = std::make_unique<WienerHopf>(config_.clutterDelayMin,
+    for (size_t path = 0; path < filters_.size(); ++path)
+      filters_[path] = std::make_unique<WienerHopf>(config_.clutterDelayMin,
         config_.clutterDelayMax, config_.samples, WienerHopf::Workspace::Pi,
-        0, uint32_t(config_.clutterWorkerSlots));
+        0, clutterWorkerSlots(path));
   else if (config_.eagerPlanning)
     initializeShared();
 }
@@ -83,10 +106,10 @@ void RawIqStages::setBorrowed(bool borrowed) {
   std::unique_ptr<WienerHopf::PreparedReference> prepared;
   std::vector<std::unique_ptr<WienerHopf>> filters(config_.paths);
   if (borrowed) {
-    for (auto& filter : filters)
-      filter = std::make_unique<WienerHopf>(config_.clutterDelayMin,
+    for (size_t path = 0; path < filters.size(); ++path)
+      filters[path] = std::make_unique<WienerHopf>(config_.clutterDelayMin,
         config_.clutterDelayMax, config_.samples, WienerHopf::Workspace::Pi,
-        0, uint32_t(config_.clutterWorkerSlots));
+        0, clutterWorkerSlots(path));
   } else if (config_.eagerPlanning) {
     prepared = std::make_unique<WienerHopf::PreparedReference>(
       config_.clutterDelayMin, config_.clutterDelayMax, config_.samples);
@@ -108,7 +131,7 @@ bool RawIqStages::clutter(IqData& reference,
   if (config_.borrowed)
     return processPaths(surveillance.size(), *executor_, [&](size_t path) {
       return filters_[path]->process(&reference, surveillance[path], true);
-    });
+    }, config_.clutterWorkerSlots ? config_.clutterWorkerSlots : surveillance.size());
   if (!prepared_) {
     // Publish only a complete set: failed qualification must be retryable.
     initializeShared();
@@ -116,21 +139,63 @@ bool RawIqStages::clutter(IqData& reference,
   if (!prepared_->prepare(reference)) return false;
   return processPaths(surveillance.size(), *executor_, [&](size_t path) {
     return filters_[path]->process(*prepared_, surveillance[path]);
-  });
+  }, config_.clutterWorkerSlots ? config_.clutterWorkerSlots : surveillance.size());
 }
 
 bool RawIqStages::clutter_float(const std::complex<float>* reference,
   const std::vector<const std::complex<float>*>& surveillance,
-  uint32_t samples) {
+  uint32_t samples, const std::function<void()>& prepareReference,
+  ReferenceClutterTiming* timing) {
+  if (timing) *timing = {};
   if (!config_.borrowed || !reference || samples < config_.samples ||
       surveillance.size() != config_.paths ||
       std::any_of(surveillance.begin(), surveillance.end(),
         [](const auto* path) { return path == nullptr; }))
     throw std::invalid_argument("Direct float clutter input differs");
-  return processPaths(surveillance.size(), *executor_, [&](size_t path) {
-    return filters_[path]->process_float(reference, surveillance[path],
-      samples);
-  });
+  using Clock = std::chrono::steady_clock;
+  const auto ms = [](auto begin, auto end) {
+    return std::chrono::duration<double, std::milli>(end - begin).count();
+  };
+  Clock::time_point referenceStart{}, referenceEnd{};
+  const auto prepare = [&] {
+    referenceStart = Clock::now();
+    try { prepareReference(); }
+    catch (...) { referenceEnd = Clock::now(); throw; }
+    referenceEnd = Clock::now();
+  };
+  std::future<void> pendingReference;
+  if (prepareReference) {
+    if (executor_->size() > 1) pendingReference = executor_->submit(prepare);
+    else prepare();
+  }
+  const auto clutterStart = Clock::now();
+  bool accepted = false;
+  std::exception_ptr clutterFailure, referenceFailure;
+  try {
+    accepted = processPaths(surveillance.size(), *executor_, [&](size_t path) {
+      return filters_[path]->process_float(reference, surveillance[path], samples);
+    }, config_.clutterWorkerSlots ? config_.clutterWorkerSlots : surveillance.size());
+  } catch (...) { clutterFailure = std::current_exception(); }
+  const auto clutterEnd = Clock::now();
+  const bool concurrent = pendingReference.valid();
+  if (concurrent) {
+    try { pendingReference.get(); }
+    catch (...) { referenceFailure = std::current_exception(); }
+  }
+  if (timing) {
+    timing->available = true;
+    timing->clutterMs = ms(clutterStart, clutterEnd);
+    timing->referenceMs = prepareReference ? ms(referenceStart, referenceEnd) : 0;
+    timing->waitMs = concurrent ? ms(clutterEnd, Clock::now()) : 0;
+    timing->overlapMs = concurrent ? std::max(0., ms(std::max(referenceStart, clutterStart),
+      std::min(referenceEnd, clutterEnd))) : 0;
+    timing->concurrent = concurrent;
+  }
+  // Preserve serial preparation-first failure precedence, while always joining
+  // both owners before a caller can reset state or release capture storage.
+  if (referenceFailure) std::rethrow_exception(referenceFailure);
+  if (clutterFailure) std::rethrow_exception(clutterFailure);
+  return accepted;
 }
 
 void RawIqStages::ambiguity(const IqData& reference,

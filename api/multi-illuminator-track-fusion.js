@@ -335,6 +335,51 @@ function eigenvalues3(matrix) {
   return [copy[0][0], copy[1][1], copy[2][2]].sort((a, b) => a - b);
 }
 
+function solveDopplerKinematics(point, selected, cpiSeconds = 0.5, maximumSpeedMps = DEFAULT_GEOMETRY.maximumSpeedMps) {
+  const independent = independentMeasurements(selected);
+  if (independent.length < 3) return {available: false, consistent: true};
+  const dopplerSigmaHz = Math.hypot(Math.max(2.0, 1.0 / Math.max(0.1, cpiSeconds)), 1.5);
+  const matrix = Array.from({length: 3}, () => [0, 0, 0]), rhs = [0, 0, 0];
+  const rows = [];
+  for (const {measurement} of independent) {
+    if (!finite(measurement.rangeRateKmS) || !finite(measurement.carrierHz) || !(measurement.carrierHz > 0))
+      return {available: false, consistent: true};
+    const fromTx = sub(point, measurement.transmitter), rxRange = norm(point), txRange = norm(fromTx);
+    if (!(rxRange > 1e-6) || !(txRange > 1e-6)) return {available: false, consistent: true};
+    const derivative = point.map((value, index) => value / rxRange + fromTx[index] / txRange);
+    const sigmaKmS = (C_KM_S / measurement.carrierHz) * dopplerSigmaHz;
+    const weight = 1 / (sigmaKmS * sigmaKmS);
+    rows.push({derivative, rangeRateKmS: measurement.rangeRateKmS, sigmaKmS});
+    for (let r = 0; r < 3; r += 1) {
+      rhs[r] += derivative[r] * measurement.rangeRateKmS * weight;
+      for (let c = 0; c < 3; c += 1) matrix[r][c] += derivative[r] * derivative[c] * weight;
+    }
+  }
+  const inverse = inverse3(matrix);
+  if (!inverse) return {available: false, consistent: true};
+  const velocity = inverse.matrix.map(row => dot(row, rhs));
+  if (!velocity.every(finite)) return {available: false, consistent: true};
+  const speedKmS = norm(velocity);
+  const speedVariance = speedKmS > 1e-9 ?
+    dot(velocity.map(v => v / speedKmS), inverse.matrix.map(row => dot(row, velocity.map(v => v / speedKmS)))) :
+    inverse.matrix[0][0] + inverse.matrix[1][1] + inverse.matrix[2][2];
+  const speedSigmaKmS = Math.sqrt(Math.max(0, speedVariance));
+  const minimumPlausibleSpeedMps = Math.max(0, (speedKmS - 3 * speedSigmaKmS) * 1000);
+  let chi2 = 0;
+  for (const row of rows) {
+    const residual = dot(row.derivative, velocity) - row.rangeRateKmS;
+    chi2 += (residual / row.sigmaKmS) ** 2;
+  }
+  const dof = Math.max(0, rows.length - 3);
+  const speedConsistent = minimumPlausibleSpeedMps <= maximumSpeedMps;
+  const residualConsistent = dof === 0 || (chi2 / dof) <= 25.0;
+  return {available: true, velocity_enu_km_s: velocity,
+    speed_m_s: speedKmS * 1000, speed_sigma_m_s: speedSigmaKmS * 1000,
+    minimum_plausible_speed_m_s: minimumPlausibleSpeedMps,
+    residual_chi2: chi2, residual_dof: dof,
+    consistent: speedConsistent && residualConsistent};
+}
+
 function refinePoint(seed, lanes, acquisitionGateSigma = 3) {
   let point = seed;
   for (let iteration = 0; iteration < 16; iteration += 1) {
@@ -450,16 +495,21 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
             const rangeMarginKm = uncertainty ? 3 * Math.hypot(uncertainty.horizontal_sigma_km, uncertainty.vertical_sigma_km) : Infinity;
             const mayBeAdmissible = geographic.altitude + altitudeMarginM >= geometry.minimumAltitudeM &&
               geographic.altitude - altitudeMarginM <= geometry.maximumAltitudeM && norm(point) - rangeMarginKm <= geometry.maximumReceiverRangeKm;
+            const cpiSeconds = Math.max(0.05, Number(config?.process?.data?.cpi) || 0.5);
+            const dopplerKinematics = solveDopplerKinematics(point, selected, cpiSeconds, geometry.maximumSpeedMps);
             const reasons = [];
             if (!admissible) reasons.push('outside-aircraft-envelope');
             if (!bounded) reasons.push('ill-conditioned-or-unbounded-uncertainty');
+            if (dopplerKinematics.available && !dopplerKinematics.consistent)
+              reasons.push('kinematically-inconsistent-doppler');
             if (!cohort.capture_epoch_verified &&
                 !(cohort.evidence_lineage_verified && cohort.alignment_qualified))
               reasons.push('unverified-evidence-lineage');
             const candidate = {...geographic, local_east_km: point[0], local_north_km: point[1], local_up_km: point[2],
               contributors, support, geometric_support: support, lane_support: contributors.length,
               normalized_range_score: info?.score ?? null, altitude_model: 'three-dimensional-wgs84-ellipsoid',
-              signature, uncertainty, physically_admissible: admissible, uncertainty_overlaps_aircraft_envelope: mayBeAdmissible,
+              signature, uncertainty, doppler_kinematics: dopplerKinematics,
+              physically_admissible: admissible, uncertainty_overlaps_aircraft_envelope: mayBeAdmissible,
               diagnostic_reasons: reasons, resolved: false};
             const duplicate = hypotheses.find(existing => existing.signature === signature &&
               norm(sub([existing.local_east_km, existing.local_north_km, existing.local_up_km], point)) < 1e-4);
@@ -473,6 +523,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
   for (const item of hypotheses) {
     const contributorKeys = new Set(item.contributors.map(value => `${value.illuminator}:${value.track_id}`));
     const competing = hypotheses.filter(other => other !== item && other.uncertainty_overlaps_aircraft_envelope &&
+      other.doppler_kinematics?.consistent !== false &&
       other.contributors.some(value => contributorKeys.has(`${value.illuminator}:${value.track_id}`)));
     item.branch_count = 1 + competing.length;
     if (competing.length) item.diagnostic_reasons.push('mutually-exclusive-contributor-branches');

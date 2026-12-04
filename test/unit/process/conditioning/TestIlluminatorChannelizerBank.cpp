@@ -1,4 +1,5 @@
 #include "process/conditioning/IlluminatorChannelizerBank.h"
+#include "process/conditioning/AutomaticInputRoles.h"
 #include "process/conditioning/FrontendPlan.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -185,4 +186,95 @@ TEST_CASE("heterogeneous illuminators retain independent channelizer fallback")
     {{"wide", 90500000, 200000, 300000, 24},
      {"narrow", 91300000, 100000, 200000, 24}});
   REQUIRE_FALSE(bank.uses_shared_forward());
+}
+
+TEST_CASE("automatic per-illuminator input roles select strongest in-band direct path")
+{
+  const uint64_t fc = 551000000;
+  const uint32_t fs = 30720000;
+  const std::size_t samples = 16384;
+  const double twoPi = 2.0 * std::acos(-1.0);
+  // Lane A (-12 MHz, 539 MHz): strong on ch 0 (amp 0.8), weak on ch 1 (amp 0.1)
+  // Lane B (+6 MHz, 557 MHz): weak on ch 0 (amp 0.1), strong on ch 1 (amp 0.9)
+  // Lane C (0 MHz, 551 MHz): nearly equal on both (~0.2 dB diff) -> stays on default ch 0
+  std::vector<std::vector<std::complex<float>>> iq(2, std::vector<std::complex<float>>(samples));
+  for (std::size_t n = 0; n < samples; ++n) {
+    const double t = double(n) / double(fs);
+    const auto a = std::polar(1.0, twoPi * (-12000000.0) * t);
+    const auto b = std::polar(1.0, twoPi * (6000000.0) * t);
+    const auto c = std::polar(1.0, twoPi * (0.0) * t);
+    iq[0][n] = std::complex<float>(0.8 * a + 0.1 * b + 0.50 * c);
+    iq[1][n] = std::complex<float>(0.1 * a + 0.9 * b + 0.51 * c);
+  }
+  std::vector<blah2::iq::SignalDefinition> defs;
+  {
+    blah2::iq::SignalDefinition d;
+    d.id = "lane-a"; d.frequencyHz = 539000000; d.occupiedBandwidthHz = 5380000;
+    d.outputRateHz = 6144000; d.automaticInputRoles = true;
+    defs.push_back(d);
+  }
+  {
+    blah2::iq::SignalDefinition d;
+    d.id = "lane-b"; d.frequencyHz = 557000000; d.occupiedBandwidthHz = 5380000;
+    d.outputRateHz = 6144000; d.automaticInputRoles = true;
+    defs.push_back(d);
+  }
+  {
+    blah2::iq::SignalDefinition d;
+    d.id = "lane-c"; d.frequencyHz = 551000000; d.occupiedBandwidthHz = 5380000;
+    d.outputRateHz = 6144000; d.automaticInputRoles = true;
+    defs.push_back(d);
+  }
+  {
+    blah2::iq::SignalDefinition d;
+    d.id = "manual-lane"; d.frequencyHz = 545000000; d.occupiedBandwidthHz = 5380000;
+    d.outputRateHz = 6144000; d.automaticInputRoles = false;
+    defs.push_back(d);
+  }
+  const auto decisions = blah2::conditioning::selectAutomaticInputRolesWideband(
+    fc, fs, 2, samples,
+    [&](std::size_t ch, std::size_t idx) { return std::complex<double>(iq[ch][idx]); },
+    defs, 0);
+  REQUIRE(decisions.size() == 3);
+  REQUIRE(decisions[0].illuminatorId == "lane-a");
+  REQUIRE(decisions[0].referenceChannel == 0);
+  REQUIRE(decisions[0].surveillanceChannels == std::vector<uint32_t>{1});
+  REQUIRE_FALSE(decisions[0].changedFromDefault);
+  REQUIRE(decisions[0].marginDb > 15.0);
+
+  REQUIRE(decisions[1].illuminatorId == "lane-b");
+  REQUIRE(decisions[1].referenceChannel == 1);
+  REQUIRE(decisions[1].surveillanceChannels == std::vector<uint32_t>{0});
+  REQUIRE(decisions[1].changedFromDefault);
+  REQUIRE(decisions[1].marginDb > 15.0);
+
+  REQUIRE(decisions[2].illuminatorId == "lane-c");
+  REQUIRE(decisions[2].referenceChannel == 0);
+  REQUIRE(decisions[2].surveillanceChannels == std::vector<uint32_t>{1});
+  REQUIRE_FALSE(decisions[2].changedFromDefault);
+
+  // 4-channel array picks strongest channel and keeps remaining channels sorted.
+  const auto fourCh = blah2::conditioning::chooseAutomaticInputRole(
+    "four", 551000000, {0.01, 0.02, 0.50, 0.03}, 0);
+  REQUIRE(fourCh.referenceChannel == 2);
+  REQUIRE(fourCh.surveillanceChannels == std::vector<uint32_t>({0, 1, 3}));
+  REQUIRE(fourCh.changedFromDefault);
+
+  // Per-channel LNA gain difference (+2 dB on ch0 vs ch1) must not bias
+  // selection when true incident RF power is equal (default ch1 stays ch1).
+  const double gainBiasLinear = std::pow(10.0, 2.0 / 10.0);
+  const auto equalRfDifferentGain = blah2::conditioning::chooseAutomaticInputRole(
+    "equal-rf", 545000000, {0.25 * gainBiasLinear, 0.25}, 1, 0.5, {40.0, 38.0});
+  REQUIRE(equalRfDifferentGain.gainNormalized);
+  REQUIRE(equalRfDifferentGain.referenceChannel == 1);
+  REQUIRE(equalRfDifferentGain.surveillanceChannels == std::vector<uint32_t>{0});
+  REQUIRE_FALSE(equalRfDifferentGain.changedFromDefault);
+  REQUIRE(std::abs(equalRfDifferentGain.marginDb) < 1e-6);
+
+  // True +5 dB incident RF advantage on ch0 still wins even after subtracting +2 dB LNA bias.
+  const auto realAdvantage = blah2::conditioning::chooseAutomaticInputRole(
+    "strong-ch0", 539000000, {0.25 * std::pow(10.0, 7.0 / 10.0), 0.25}, 1, 0.5, {40.0, 38.0});
+  REQUIRE(realAdvantage.referenceChannel == 0);
+  REQUIRE(realAdvantage.changedFromDefault);
+  REQUIRE(std::abs(realAdvantage.marginDb - 5.0) < 1e-6);
 }

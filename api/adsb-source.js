@@ -179,8 +179,11 @@ function createAdsbSource(config, {preview = false, fetchJson = readJson, now = 
   // providers made strict evaluation lose every source between round-robin
   // turns whenever N * interval exceeded max_position_age. Presentation gets
   // a small I/O margin, while scoring retains the configured strict age.
+  // Surface ADS-B updates at 0.2 Hz (seen_pos 5-8 s) and a transient exchange
+  // failure doubles the poll interval once; presentation spans both cleanly
+  // while strict scoring retains geometry.maxAge untouched.
   const presentationAgeSeconds = Math.min(30, Math.max(geometry.maxAge,
-    (exchangePollMs + sourceTimeoutMs) / 1000 + pollMs / 1000 + 1));
+    (2 * exchangePollMs + sourceTimeoutMs) / 1000 + pollMs / 1000 + 6));
   function sourceRetryInterval(slot) {
     const interval = slot.state.kind === 'exchange' ? exchangePollMs : pollMs;
     // Back off only after a validated snapshot can bridge transport failures.
@@ -391,7 +394,8 @@ function createAdsbSource(config, {preview = false, fetchJson = readJson, now = 
     // Presentation projects newest-known positions within its own age budget.
     const data = await rawAircraft(undefined, {
       maxPositionAgeSeconds: presentationAgeSeconds,
-      maxObservationOffsetSeconds: presentationAgeSeconds},
+      maxObservationOffsetSeconds: presentationAgeSeconds,
+      allowUnprojected: true},
       presentationSnapshots);
     if (kind === 'aircraft') return {...data, vectorwarp_presentation: {
       schema: 'vectorwarp-adsb-presentation-v1', max_position_age_s: presentationAgeSeconds}};
@@ -404,7 +408,8 @@ function createAdsbSource(config, {preview = false, fetchJson = readJson, now = 
     if (config.capture?.replay?.state) throw new Error('Replay: no live ADS-B connection');
     const data = await rawAircraft(targetAtMs, {
       maxPositionAgeSeconds: presentationAgeSeconds,
-      maxObservationOffsetSeconds: presentationAgeSeconds}, presentationSnapshots);
+      maxObservationOffsetSeconds: presentationAgeSeconds,
+      allowUnprojected: true}, presentationSnapshots);
     if (kind === 'aircraft') return {...data, vectorwarp_presentation: {
       schema: 'vectorwarp-adsb-presentation-v1', max_position_age_s: presentationAgeSeconds}};
     return presentationGeometry.update(data).data;

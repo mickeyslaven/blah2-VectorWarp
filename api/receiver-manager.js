@@ -140,7 +140,8 @@ function validateDiscoveryInput(input) {
       input.compiledLiveTypes.some(type => !RECEIVER_TYPES.includes(type)) ||
       new Set(input.compiledLiveTypes).size !== input.compiledLiveTypes.length)
     throw inputError('request.compiledLiveTypes must be a unique list of supported receiver types.');
-  const configuredType = input.config.capture?.device?.type;
+  const rawType = input.config.capture?.device?.type;
+  const configuredType = rawType === 'Unconfigured' ? undefined : rawType;
   if (configuredType !== undefined && !RECEIVER_TYPES.includes(configuredType))
     throw inputError('request.config.capture.device.type is not supported.');
   return {config: input.config,
@@ -246,13 +247,21 @@ function configuredUsbMatches(type, config, matches) {
   if (config.capture?.device?.type !== type) return {matches, identityMatched: null};
   const device = config.capture.device;
   if (type === 'HackRF') {
-    const normalize = value => typeof value === 'string' && /^[a-f0-9]{1,32}$/i.test(value) ?
+    const normalizeSuffix = value => typeof value === 'string' && /^[a-f0-9]{1,32}$/i.test(value) ?
+      value.toLowerCase() : null;
+    const normalizeFull = value => typeof value === 'string' && /^[a-f0-9]{1,32}$/i.test(value) ?
       value.toLowerCase().padStart(32, '0') : null;
-    const wanted = Array.isArray(device.serial) ? device.serial.map(normalize) : [];
-    const identities = matches.map(item => normalize(item.serial));
-    const exact = wanted.length === 2 && wanted.every(Boolean) && new Set(wanted).size === 2 &&
-      wanted.every(serial => identities.filter(value => value === serial).length === 1);
-    return {matches: exact ? matches.filter(item => wanted.includes(normalize(item.serial))) : [],
+    const wanted = Array.isArray(device.serial) ? device.serial.map(normalizeSuffix) : [];
+    const identities = matches.map(item => normalizeFull(item.serial));
+    const matchesWanted = (full, suffix) => Boolean(full && suffix) &&
+      (full === suffix.padStart(32, '0') || full.endsWith(suffix));
+    const selectedIndices = wanted.map(suffix => identities
+      .map((full, index) => matchesWanted(full, suffix) ? index : -1)
+      .filter(index => index >= 0));
+    const exact = wanted.length === 2 && wanted.every(Boolean) &&
+      selectedIndices.every(indices => indices.length === 1) &&
+      selectedIndices[0][0] !== selectedIndices[1][0];
+    return {matches: exact ? [matches[selectedIndices[0][0]], matches[selectedIndices[1][0]]] : [],
       identityMatched: exact};
   }
   if (type === 'Usrp') {

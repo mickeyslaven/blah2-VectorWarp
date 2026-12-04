@@ -38,7 +38,7 @@ option(BLAH2_ENABLE_USRP "Build the Ettus USRP live capture backend"
 option(BLAH2_ENABLE_HACKRF "Build the HackRF live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -ffp-contract=off")
 # GCC 15 diagnoses RapidJSON 1.1's intentionally unusable StringRef assignment
 # body while parsing the vendor header, even though that template is never
 # instantiated. Keep all project warnings fatal and isolate only this new
@@ -225,6 +225,12 @@ if(BUILD_TESTING)
   add_test(NAME productionRawIqParity COMMAND testProductionRawIq)
   set_tests_properties(productionRawIqParity PROPERTIES TIMEOUT 60
     ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+  add_test(NAME referenceClutterPerformance COMMAND testProductionRawIq "[reference-clutter-performance]")
+  set_tests_properties(referenceClutterPerformance PROPERTIES TIMEOUT 30 LABELS "performance"
+    ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+  add_test(NAME clutterWorkersPerformance COMMAND testProductionRawIq "[clutter-workers-performance]")
+  set_tests_properties(clutterWorkersPerformance PROPERTIES TIMEOUT 30 LABELS "performance"
+    ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
   add_executable(testSubbandChannelizer
     test/unit/process/conditioning/TestSubbandChannelizer.cpp
     test/unit/process/conditioning/TestIlluminatorChannelizerBank.cpp)
@@ -268,11 +274,18 @@ if(BUILD_TESTING)
     test/unit/process/analysis/TestDirectPathCoherentExperiment.cpp
     src/data/meta/Timing.cpp)
   target_link_libraries(testMultiIlluminatorRadar PRIVATE
-    blah2MultiIlluminatorRadar blah2Channelizer Catch2::Catch2WithMain)
+    blah2MultiIlluminatorRadar blah2Channelizer blah2DirectPathCoherentReplay Catch2::Catch2WithMain)
   set_target_properties(testMultiIlluminatorRadar PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
   add_test(NAME multiIlluminatorRadar COMMAND testMultiIlluminatorRadar)
   set_tests_properties(multiIlluminatorRadar PROPERTIES TIMEOUT 60
+    ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+  add_test(NAME canonicalInputTimingPerformance COMMAND testMultiIlluminatorRadar "[input-timing-performance]")
+  set_tests_properties(canonicalInputTimingPerformance PROPERTIES TIMEOUT 10 LABELS "performance")
+  add_test(NAME temporalCfarPassPerformance COMMAND testMultiIlluminatorRadar "[temporal-cfar-performance]")
+  set_tests_properties(temporalCfarPassPerformance PROPERTIES TIMEOUT 60 LABELS "performance")
+  add_test(NAME canonicalDyadicObservation COMMAND testMultiIlluminatorRadar "[dyadic-live]")
+  set_tests_properties(canonicalDyadicObservation PROPERTIES TIMEOUT 20
     ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
   # This regression deliberately uses JavaScript's canonical numeric JSON
   # serialization; substituting Python formatting would weaken its contract.
@@ -292,6 +305,25 @@ if(BLAH2_KRAKEN_ONLY AND NOT BLAH2_ENABLE_RSPDUO AND
 endif()
 
 include(cmake/GpuAcceleration.cmake)
+
+option(BLAH2_QUALIFY_CAF_SOURCE_EVP "Enable an optional EVP backend for retained CAF source verification" OFF)
+if(BLAH2_QUALIFY_CAF_SOURCE_EVP)
+  find_package(OpenSSL QUIET COMPONENTS Crypto)
+  if(TARGET OpenSSL::Crypto)
+    add_library(blah2CafSourceEvp STATIC src/process/integration/CafSourceHash.cpp)
+    set_target_properties(blah2CafSourceEvp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_features(blah2CafSourceEvp PRIVATE cxx_std_17)
+    target_include_directories(blah2CafSourceEvp PRIVATE "${PROJECT_ROOT}/src")
+    target_compile_definitions(blah2CafSourceEvp PRIVATE VECTORWARP_CAF_SOURCE_OPENSSL=1)
+    target_link_libraries(blah2CafSourceEvp PRIVATE OpenSSL::Crypto)
+    foreach(consumer blah2 blah2GpuResidentVulkan)
+      if(TARGET ${consumer})
+        target_link_libraries(${consumer} PRIVATE blah2CafSourceEvp)
+        target_compile_definitions(${consumer} PRIVATE VECTORWARP_BIND_CAF_SOURCE_EVP=1)
+      endif()
+    endforeach()
+  endif()
+endif()
 
 # Native artifacts are one private ABI cohort. A runtime stage must include
 # the capture-core SONAME and symlinks as well as every built adapter/module.
@@ -327,7 +359,7 @@ add_test(NAME clutterFftPadding COMMAND testClutterFft)
 set_tests_properties(clutterFftPadding PROPERTIES TIMEOUT 120)
 add_executable(testWienerHopfLoading
   test/unit/process/clutter/TestWienerHopfLoading.cpp)
-target_link_libraries(testWienerHopfLoading PRIVATE blah2RadarDsp)
+target_link_libraries(testWienerHopfLoading PRIVATE blah2RadarDsp blah2DirectPathCoherentReplay)
 add_test(NAME wienerHopfRelativeDiagonalLoading COMMAND testWienerHopfLoading)
 set_tests_properties(wienerHopfRelativeDiagonalLoading PROPERTIES TIMEOUT 10)
 
@@ -466,4 +498,6 @@ set_target_properties(testInterpolationSnr PROPERTIES
 add_test(NAME testInterpolationSnr COMMAND testInterpolationSnr)
 add_test(NAME testHammingNumber COMMAND testHammingNumber)
 add_test(NAME testKrakenMultiChannel COMMAND testKrakenMultiChannel)
+add_test(NAME pilotAnchorPerformance COMMAND testKrakenMultiChannel "[pilot-anchor-performance]")
+set_tests_properties(pilotAnchorPerformance PROPERTIES TIMEOUT 30 LABELS "performance")
 endif()

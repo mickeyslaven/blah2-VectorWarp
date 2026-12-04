@@ -2,6 +2,7 @@
 #include "NormalizedInnovationGate.h"
 #include "ConfirmationContract.h"
 #include <algorithm>
+#include <cstdio>
 #include <iostream>
 #include <cmath>
 #include <limits>
@@ -15,9 +16,11 @@ void Tracker::reset(bool lineageDiscontinuity)
   const auto beams=spatialBeams,fineFactor=spatialFineFactor,tolerance=spatialTolerance;
   const auto delay=nativeDelay;const auto doppler=nativeDoppler;
   const auto evidenceDepth=maximumEvidenceDepth;
+  const bool observeBirths = replayBirthReceipts;
   *this = Tracker(m, n, nDelete, cpi, maxAccInit, rangeRes, lambda,
     minInitiationSnr, adaptiveGate, dopplerRidge, normalizedInnovationGate,
     associationMaximumNis, birthExclusivity, recovery);
+  replayBirthReceipts = observeBirths;
   configureMaximumEvidenceDepth(evidenceDepth);
   configureSpatialAssociation(beams,fineFactor,tolerance);
   configureGrid(delay,doppler);
@@ -76,6 +79,68 @@ std::vector<TrackerQualificationState> Tracker::qualificationState()
       for(bool vote:ledger.votes)value.confirmationVotes.push_back(vote);
     }
     result.push_back(std::move(value));
+  }
+  return result;
+}
+
+std::vector<Tracker::ContinuationSeed> Tracker::continuationSeeds()
+{
+  return continuationSeeds(nullptr);
+}
+
+std::vector<Tracker::ContinuationSeed> Tracker::continuationSeeds(ContinuationSeedDiagnostics* audit)
+{
+  std::vector<ContinuationSeed> result;
+  if (audit) {
+    *audit = {}; audit->available=true; audit->tracks=track.get_n(); audit->samples.reserve(32);
+    audit->minimumCredits=m; audit->maximumUpdates=n; audit->deletionMisses=nDelete;
+    audit->tentativeExpired=diagnostics.tentativeExpired; audit->inactivityDeleted=diagnostics.inactivityDeleted;
+  }
+  for (uint64_t i = 0; i < track.get_n() && (audit || result.size() < 32); ++i) {
+    const auto id = track.get_id(i), state = track.get_state(i);
+    const bool confirmed = previouslyConfirmed.count(id) != 0;
+    const bool measured = track.get_current_source(i) == Track::Source::detector;
+    const auto ledger=evidenceLedgers.find(id);
+    const bool credited=ledger!=evidenceLedgers.end()&&ledger->second.initialized&&
+      (confirmed||(!ledger->second.confirmationBlocked&&
+        std::count(ledger->second.votes.begin(),ledger->second.votes.end(),true)>0));
+    const bool eligibleState=state=="ACTIVE"||(!confirmed&&(state=="TENTATIVE"||state=="ASSOCIATED"));
+    const bool inspect = (eligibleState && credited && measured) ||
+      (audit && audit->samples.size()<32);
+    auto current = inspect ? track.get_current(i) :
+      Detection(std::vector<double>{},std::vector<double>{},std::vector<double>{});
+    const auto& evidence = current.get_evidence();
+    const char* exclusion = "eligible";
+    uint64_t ContinuationSeedDiagnostics::* counter = &ContinuationSeedDiagnostics::eligible;
+    if (!eligibleState) { exclusion="state_not_seed_eligible"; counter=&ContinuationSeedDiagnostics::stateRejected; }
+    else if (!credited) { exclusion="credited_ordinary_prior_unavailable"; counter=&ContinuationSeedDiagnostics::confirmationRejected; }
+    else if (!measured) { exclusion="current_not_measured"; counter=&ContinuationSeedDiagnostics::sourceRejected; }
+    else if (evidence.size()!=1 || !validEvidence(evidence.front())) {
+      exclusion="evidence_invalid_or_unavailable"; counter=&ContinuationSeedDiagnostics::evidenceRejected;
+    } else if (evidence.front().bank>=5) { exclusion="not_ordinary_power"; counter=&ContinuationSeedDiagnostics::coherentSourceRejected; }
+    else if (result.size()==32) { exclusion="seed_capacity"; counter=&ContinuationSeedDiagnostics::capacityRejected; }
+    if (audit) {
+      ++(audit->*counter);
+      if (audit->samples.size()<32) {
+        ContinuationSeedDiagnostics::Sample sample;
+        sample.id=id; sample.state=state; sample.exclusion=exclusion;
+        sample.updates=track.get_nUpdates(i); sample.measurements=track.get_nAssociated(i);
+        sample.remainingUpdates=sample.updates<n?n-sample.updates:0;
+        sample.everConfirmed=confirmed; sample.measured=measured;
+        sample.evidenceDepth=evidence.size()==1?evidence.front().depth:0;
+        const auto found=evidenceLedgers.find(id);
+        if(found!=evidenceLedgers.end()) {
+          const auto& ledger=found->second; sample.lineageKnown=ledger.initialized;
+          sample.highWaterSequence=ledger.highWaterSequence;
+          sample.credits=std::count(ledger.votes.begin(),ledger.votes.end(),true);
+          sample.creditAgeCpis=frameSequence>=ledger.highWaterSequence?frameSequence-ledger.highWaterSequence:0;
+        }
+        audit->samples.push_back(std::move(sample));
+      }
+    }
+    if (counter==&ContinuationSeedDiagnostics::eligible)
+      result.push_back({id, current.get_delay().front(), current.get_doppler().front(),
+        track.get_acceleration(i), spatialForTrack(id), evidence.front()});
   }
   return result;
 }
@@ -197,7 +262,14 @@ bool Tracker::freshEvidence(const std::string& id, const Detection::Evidence& va
 bool Tracker::creditEvidence(const std::string& id, const Detection::Evidence* value)
 {
   if (!value) return !evidenceEpochInitialized; // Original single-CPI contract only before lineage is established.
-  if (!freshEvidence(id, *value)) return false;
+  if (validEvidence(*value)) {
+    auto& ledger = evidenceLedgers[id];
+    ledger.measurementHighWaterSequence = std::max(ledger.measurementHighWaterSequence, value->newestSequence);
+  }
+  if (!freshEvidence(id, *value)) {
+    if (validEvidence(*value)) ++diagnostics.confirmationOverlapRejected;
+    return false;
+  }
   auto& ledger = evidenceLedgers[id];
   if (!ledger.initialized || ledger.epoch != value->epoch) {
     ledger.votes.clear(); ledger.epoch = value->epoch; ledger.initialized=true;
@@ -405,6 +477,11 @@ bool Tracker::blocksDopplerRidgeBirth(double dopplerHz) const
 
 std::unique_ptr<Track> Tracker::process(Detection *detection, uint64_t currentTime)
 {
+  return process(detection, currentTime, {});
+}
+
+std::unique_ptr<Track> Tracker::process(Detection *detection, uint64_t currentTime, const Remeasure& remeasure)
+{
   const auto& evidence=detection->get_evidence();
   const auto& spatial=detection->get_spatial();
   if(spatialBeams && spatial.size()!=detection->get_nDetections())
@@ -434,6 +511,7 @@ std::unique_ptr<Track> Tracker::process(Detection *detection, uint64_t currentTi
   // Duplicate or reversed timestamps cannot define a velocity update. Do not
   // age tracks or create duplicates from a repeated frame.
   diagnostics = {};
+  consumedContinuations_.clear();
   diagnostics.detections = detection->get_nDetections();
   diagnostics.tracksBefore = track.get_n();
   diagnostics.lineageResets=pendingLineageReset;
@@ -461,7 +539,7 @@ std::unique_ptr<Track> Tracker::process(Detection *detection, uint64_t currentTi
 
   if (track.get_n() > 0)
   {
-    update(detection, currentTime);
+    update(detection, currentTime, remeasure);
   }
   else
   {
@@ -487,6 +565,12 @@ std::unique_ptr<Track> Tracker::process(Detection *detection, uint64_t currentTi
 
 void Tracker::update(Detection *detection, uint64_t current)
 {
+  update(detection, current, {});
+}
+
+void Tracker::update(Detection *detection, uint64_t current, const Remeasure& remeasure)
+{
+  consumedContinuations_.clear();
   std::vector<double> delay = detection->get_delay();
   std::vector<double> doppler = detection->get_doppler();
   std::vector<double> snr = detection->get_snr();
@@ -576,8 +660,11 @@ void Tracker::update(Detection *detection, uint64_t current)
       const uint32_t oldState=previousState=="ACTIVE"?2u:previousState=="COASTING"?3u:previousState=="ASSOCIATED"?1u:0u;
       const auto nextState=tracker_quarantine::quarantineAssociationState(quarantined,oldState);
       track.set_state(i,nextState==0?"TENTATIVE":nextState==2?"ACTIVE":"ASSOCIATED");
-      if(quarantined||tracker_policy::View{policyCandidates,policyPredictions}.rangeCombAmbiguous(uint32_t(match)))
-        appendVote(i,credit);else promote(i, credit);
+      const bool confirmationBlocked=quarantined||
+        tracker_policy::View{policyCandidates,policyPredictions}.rangeCombAmbiguous(uint32_t(match));
+      if(auto found=evidenceLedgers.find(track.get_id(i));found!=evidenceLedgers.end())
+        found->second.confirmationBlocked=confirmationBlocked;
+      if(confirmationBlocked)appendVote(i,credit);else promote(i, credit);
       // Record the measured sample after promotion so its display history is
       // paired with the state actually assigned to that measurement.
       Detection measured(delay[match], doppler[match], snr[match]);
@@ -595,6 +682,81 @@ void Tracker::update(Detection *detection, uint64_t current)
       policyPredictions.push_back({delayPredict,dopplerRow(dopplerPredict),0,true});
       ++i;
       continue;
+    }
+
+    const bool confirmed=previouslyConfirmed.count(track.get_id(i))!=0;
+    const auto priorLedger=evidenceLedgers.find(track.get_id(i));
+    const bool previouslyCredited=priorLedger!=evidenceLedgers.end()&&priorLedger->second.initialized&&
+      (confirmed||(!priorLedger->second.confirmationBlocked&&
+        std::count(priorLedger->second.votes.begin(),priorLedger->second.votes.end(),true)>0));
+    if (remeasure && previouslyCredited &&
+        ((confirmed&&(trackState=="ACTIVE"||trackState=="COASTING"))||
+         (!confirmed&&(trackState=="TENTATIVE"||trackState=="ASSOCIATED")))) {
+      auto alternatives = remeasure(track.get_id(i));
+      Continuation* continuation = nullptr;
+      double continuationDistance = std::numeric_limits<double>::infinity();
+      const auto ledger = evidenceLedgers.find(track.get_id(i));
+      const uint64_t highWater = ledger == evidenceLedgers.end() ? UINT64_MAX :
+        ledger->second.measurementHighWaterSequence;
+      // Apply the existing tracker gates before choosing a measurement. A
+      // stronger CFAR endpoint outside the gate cannot hide a valid alternate.
+      // Strict distance comparison retains declared endpoint order on ties.
+      if (alternatives.size() <= maximumContinuationCandidates)
+        for (auto& alternative : alternatives) {
+        auto& measured = alternative.measurement;
+        if (measured.get_nDetections() != 1 || measured.get_evidence().size() != 1 ||
+            alternative.endpointModel >= maximumContinuationAlternatives) continue;
+        const auto& support = measured.get_evidence().front();
+        const double measuredDelay = measured.get_delay().front(), measuredDoppler = measured.get_doppler().front();
+        const auto gate = tracker_association::associationDecision(measuredDelay, measuredDoppler,
+          delayPredict, dopplerPredict, cpi, adaptiveAssociation, accelerationTime,
+          span, q, normalizedInnovationGate, associationMaximumNis);
+        if (ledger != evidenceLedgers.end() && alternative.timestampMs == current &&
+            validEvidence(support) && support.bank >= 5 && support.bank <= 7 &&
+            support.newestSequence > highWater && alternative.frozenSequence &&
+            support.sequences[support.depth - 1] > alternative.frozenSequence &&
+            alternative.cohort && alternative.cohort->permitsToken(track.get_id(i), support.epoch,
+              alternative.frozenSequence, support.newestSequence, support.depth,
+              alternative.endpointModel, alternative.cohort->familyPfa) && gate.accepted &&
+            std::isfinite(measured.get_snr().front()) &&
+            tracker_association::spatialCompatible(spatialForTrack(track.get_id(i)),
+              alternative.spatial, spatialBeams, spatialFineFactor, spatialTolerance) &&
+            !quarantine(i, measuredDelay, measuredDoppler) && gate.distance < continuationDistance) {
+          continuation = &alternative; continuationDistance = gate.distance;
+        }
+      }
+      if (continuation) {
+          auto& measured = continuation->measurement;
+          const auto& support = measured.get_evidence().front();
+          const double measuredDelay = measured.get_delay().front(), measuredDoppler = measured.get_doppler().front();
+          track.set_acceleration(i, adaptiveAssociation && track.get_missed_seconds(i) > 0 ?
+            acc + (measuredDoppler - dopplerPredict) / accelerationTime :
+            (measuredDoppler - detectionCurrent.get_doppler().front()) / accelerationTime);
+          track.set_acceleration_estimated(i, true); track.set_nInactive(i, 0);
+          track.set_missed_seconds(i, 0); track.set_state(i, confirmed?"ACTIVE":"ASSOCIATED");
+          // The newly measured endpoint must advance the shared high-water.
+          // Ordinary hits inside this frozen aperture do not cancel it, but
+          // overlapping support never grants another confirmation vote.
+          auto& consumed = evidenceLedgers.at(track.get_id(i));
+          const bool credit=creditEvidence(track.get_id(i),&support);
+          consumed.highWaterSequence = std::max(consumed.highWaterSequence, support.newestSequence);
+          promote(i,credit);
+          const bool expired=!confirmed&&track.get_state(i)!="ACTIVE"&&track.get_nUpdates(i)>=n;
+          consumedContinuations_.push_back({track.get_id(i), trackState,
+            continuation->frozenSequence, current, support, continuation->cell,
+            continuation->endpointModel, measuredDelay, measuredDoppler, continuation->cohort,
+            continuation->residualDopplerRate, continuation->residualFrequencyShift,
+            track.get_state(i),credit,!expired});
+          track.set_current(i, std::move(measured));
+          if(!confirmed&&track.get_state(i)=="ACTIVE")++diagnostics.promotions;
+          if (spatialBeams) trackSpatial[track.get_id(i)] = continuation->spatial;
+          ++diagnostics.associations;
+          if(expired) {
+            ++diagnostics.tentativeExpired;track.remove(i);continue;
+          }
+          policyPredictions.push_back({delayPredict, dopplerRow(dopplerPredict), 0, true});
+          ++i; continue;
+      }
     }
 
     // update state if no detections associated
@@ -686,11 +848,13 @@ void Tracker::initiate(Detection *detection)
     }
     const uint32_t supportDepth = evidence.empty() ? 1u :
       (validEvidence(evidence[i]) ? evidence[i].depth : 0u);
-    if (snr[i] < minInitiationSnr ||
-        !tracker_weak_birth::weakBirthSupportEligible(
+    const bool belowMinimum = snr[i] < minInitiationSnr;
+    if (belowMinimum || !tracker_weak_birth::weakBirthSupportEligible(
           snr[i], maximumEvidenceDepth, supportDepth))
     {
       ++diagnostics.birthSnrRejected;
+      if (belowMinimum) ++diagnostics.birthMinimumSnrRejected;
+      else ++diagnostics.birthShallowSupportRejected;
       continue;
     }
     if (blocksDopplerRidgeBirth(doppler[i]))
@@ -735,8 +899,19 @@ void Tracker::initiate(Detection *detection)
       track.set_acceleration(index, accInit[j]);
       if(spatialBeams)trackSpatial[track.get_id(index)]=detection->get_spatial()[i];
       const bool credit=creditEvidence(track.get_id(index),evidence.empty()?nullptr:&evidence[i]);
-      if(policy.rangeCombAmbiguous(uint32_t(i)))appendVote(index,credit);else promote(index,credit);
+      const bool confirmationBlocked=policy.rangeCombAmbiguous(uint32_t(i));
+      if(auto found=evidenceLedgers.find(track.get_id(index));found!=evidenceLedgers.end())
+        found->second.confirmationBlocked=confirmationBlocked;
+      if(confirmationBlocked)appendVote(index,credit);else promote(index,credit);
       ++diagnostics.initiated;
+      if (replayBirthReceipts) {
+        const auto* item = evidence.empty() ? nullptr : &evidence[i];
+        std::fprintf(stderr, "VW_REPLAY_BIRTH owner=%p id=%s index=%zu epoch=%llu seq=%llu bank=%d depth=%u\n",
+          static_cast<void*>(this), track.get_id(index).c_str(), i,
+          static_cast<unsigned long long>(item ? item->epoch : 0),
+          static_cast<unsigned long long>(item ? item->newestSequence : 0),
+          item ? int(item->bank) : -1, item ? unsigned(item->depth) : 0u);
+      }
       if (track.get_state(index) == "ACTIVE") ++diagnostics.promotions;
     }
     if (birthExclusivity.enabled)

@@ -290,4 +290,26 @@ for (const badCase of ['empty', 'too-few', 'invalid-uncertainty', 'stale', 'out-
   assert.ok(recovered.tracks.some(item => item.state === 'FUSED_ACTIVE'), badCase);
 }
 
+const usrpBoundedFrame = {...primaryFrame,
+  eventTime: {source: 'usrp_uhd_device_time', exact: false, uncertaintyBounded: false,
+    deviceTimeAvailable: true, epoch: '1', firstSample: '100', endSample: '200'}};
+const usrpBoundedObs = primaryBundle(primaryConfig, usrpBoundedFrame).channels[0];
+assert.equal(usrpBoundedObs.measurement_time.basis, 'producer-bounded-event-time');
+assert.equal(usrpBoundedObs.measurement_time.uncertainty_ms, 250);
+assert.equal(usrpBoundedObs.measurement_time.source, 'usrp_uhd_device_time_host_receipt_bound');
+assert.equal(usrpBoundedObs.lineage.event_time.exact, false, 'Exact UTC provenance remains false');
+
+const krakenConvergedFrame = {...primaryFrame,
+  eventTime: {source: 'kraken_heimdall_host_arrival_estimate', exact: false, uncertaintyBounded: false,
+    estimateAvailable: true, hostReceipt: {anchors: 20, maximumResidualNs: '200000'}}};
+const krakenConvergedObs = primaryBundle(primaryConfig, krakenConvergedFrame).channels[0];
+assert.equal(krakenConvergedObs.measurement_time.basis, 'producer-bounded-event-time');
+assert.ok(Math.abs(krakenConvergedObs.measurement_time.uncertainty_ms - 250.2) < 1e-6);
+
+const krakenUnconvergedFrame = {...primaryFrame,
+  eventTime: {source: 'kraken_heimdall_host_arrival_estimate', exact: false, uncertaintyBounded: false,
+    estimateAvailable: true, hostReceipt: {anchors: 2, maximumResidualNs: '200000'}}};
+assert.equal(primaryBundle(primaryConfig, krakenUnconvergedFrame).channels[0].measurement_time.basis,
+  'producer-unbounded-event-time', 'Unconverged host-receipt fits fail closed');
+
 console.log('Federated fusion alignment, lineage, freshness and geometry contracts passed.');

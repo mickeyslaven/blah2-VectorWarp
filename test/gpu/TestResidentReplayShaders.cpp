@@ -32,6 +32,38 @@ int main(){try{
   }
  }
  if(!glslang_initialize_process())throw std::runtime_error("Shader compiler unavailable");
+ // The exact one-bin display contract uses three bounded parallel passes.
+ blah2::ReferenceSpectrumConfig spectrum; spectrum.referenceChannels={0,1}; spectrum.bandwidthHz=2400000;
+ const auto shape=blah2::gpu_reference::validate(spectrum,1200000,2,2400000);
+ const auto reduction=blah2::gpu_reference::spectrumReductionLayout(shape.decimation,uint64_t(shape.chunks)*16);
+ if(!shape.folded||shape.bins!=1||shape.transform!=1||shape.decimation!=1200000||
+    reduction.partials!=9375||reduction.passes!=3||reduction.values!=9449)
+  throw std::runtime_error("Full-bandwidth spectrum geometry/performance bound changed");
+ for(uint32_t n:{1u,8u,127u,128u,129u,16383u,16384u,16385u,1200000u,2097152u}){
+  const auto layout=blah2::gpu_reference::spectrumReductionLayout(n,uint64_t(1+(n-1)/32)*16);
+  uint32_t terms=n,source=0,destination=layout.firstOffset;
+  for(uint32_t pass=0;pass<layout.passes;++pass){
+   const uint32_t outputs=1+(terms-1)/128;
+   if(destination+outputs>layout.values||
+      (pass&&!(destination+outputs<=source||source+terms<=destination)))
+    throw std::runtime_error("Spectrum reduction aliases unread terms or exceeds scratch");
+   if(pass+1==layout.passes&&(outputs!=1||destination!=0))
+    throw std::runtime_error("Spectrum reduction final bin geometry differs");
+   source=destination;destination=destination==0?layout.split:0;terms=outputs;
+  }
+  try{blah2::gpu_reference::spectrumReductionLayout(n,uint64_t(layout.values)*16-1);
+   throw std::runtime_error("Insufficient spectrum scratch accepted");}catch(const std::invalid_argument&){}
+ }
+ for(uint32_t invalid:{0u,UINT32_MAX}){
+  try{blah2::gpu_reference::spectrumReductionLayout(invalid,UINT64_MAX);
+   throw std::runtime_error("Invalid spectrum reduction geometry accepted");}catch(const std::invalid_argument&){}
+ }
+ // Existing narrow-band and non-divisor frequency selection is unchanged.
+ spectrum.bandwidthHz=2000;
+ const auto narrow=blah2::gpu_reference::validate(spectrum,1200000,2,2400000);
+ const auto uneven=blah2::gpu_reference::validate(spectrum,65535,2,2400000);
+ if(!narrow.folded||narrow.bins!=1200||narrow.decimation!=1000||uneven.folded||uneven.transform!=65535)
+  throw std::runtime_error("Spectrum frequency/bin semantics changed");
  unsigned count=0;
  for(const auto& shader:std::array<std::pair<const char*,const char*>,4>{{
   {"surveillance-cast",blah2::gpu_resident::surveillanceSource},
@@ -50,8 +82,14 @@ int main(){try{
   for(const auto& shader:blah2::gpu_postprocess::shaderSources(replay)){compile(shader.first,shader.second);++count;}
   for(const auto& shader:blah2::gpu_postprocess::shaderSources(replay,64))if(shader.first=="tbd"){
    compile("tbd-64",shader.second);++count;}
-  for(bool coherent:{false,true}){const auto source=blah2::gpu_resident::fusionShader(coherent,replay);
-   if(!replay&&source!=(coherent?blah2::gpu_resident::coherentFusionSource:blah2::gpu_resident::fusionSource))
+  for(bool coherent:{false,true})for(bool selected:{false,true}){
+   if(selected&&!coherent){
+    try{blah2::gpu_resident::fusionShader(coherent,replay,selected);
+     throw std::runtime_error("Noncoherent selected phasor accepted");}
+    catch(const std::invalid_argument&){}continue;
+   }
+   const auto source=blah2::gpu_resident::fusionShader(coherent,replay,selected);
+   if(!replay&&!selected&&source!=(coherent?blah2::gpu_resident::coherentFusionSourceStr:blah2::gpu_resident::fusionSourceStr))
     throw std::runtime_error("Default-off fusion source changed");
    compile("fusion",source);++count;}
  }

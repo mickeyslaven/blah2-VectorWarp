@@ -219,8 +219,10 @@ function overlayVisibility() {
 function updateOverlayControl() {
   const control = typeof document === 'undefined' ? null : document.getElementById('radar-overlay-mode');
   if (control) control.value = radarOverlayMode;
+  const visibility = overlayVisibility();
   if (typeof document !== 'undefined') document.querySelectorAll('[data-overlay-kind]').forEach(item => {
-    item.hidden = !overlayVisibility()[item.dataset.overlayKind];
+    const kind = item.dataset.overlayKind;
+    if (Object.prototype.hasOwnProperty.call(visibility, kind)) item.hidden = !visibility[kind];
   });
 }
 if (typeof document !== 'undefined') {
@@ -378,6 +380,19 @@ async function renderRadarMap(data) {
     remoteId.customdata.push(aircraftPlotData(drone));
     remoteId.ids.push(`remote-id:${aircraftIdentity(drone)}`);
     remoteId.hover.push(aircraftHoverText(drone, {delay: drone.delay, doppler: drone.doppler}));
+  }
+
+  if (data?.available === false || !Array.isArray(data?.delay) || !data.delay.length ||
+      !Array.isArray(data?.doppler) || !data.doppler.length) {
+    const note = data?.reason === 'final_products_only' ?
+      'Full-GPU canonical mode publishes tracks and detections directly without raw delay–Doppler heatmaps.' :
+      'Delay–Doppler heatmap is currently unavailable.';
+    gridSignature = '';
+    await Plotly.react('data', [], {...layout, annotations: [{
+      text: note, showarrow: false, xref: 'paper', yref: 'paper', x: .5, y: .5,
+      xanchor: 'center', font: {color: '#f7c75f', size: 14}
+    }]}, config);
+    return;
   }
 
   // case draw new plot

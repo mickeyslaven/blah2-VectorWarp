@@ -33,8 +33,15 @@ gpu_memory::Properties memoryProperties(VkPhysicalDevice physical, VkInstance in
 #endif
   return result;
 }
+#include <atomic>
+#include "CafScratchClock.private.h"
+inline uint64_t nextGpuBufferId() noexcept {
+  static std::atomic<uint64_t> sequence{1};
+  return sequence.fetch_add(1, std::memory_order_relaxed);
+}
 struct Buffer {
   Context& context;
+  uint64_t id = nextGpuBufferId();
   VkBuffer handle = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   void* mapped = nullptr;
@@ -43,6 +50,7 @@ struct Buffer {
   uint32_t heap = UINT32_MAX;
   Buffer(Context& ctx, uint64_t size, VkMemoryPropertyFlags required,
       VkMemoryPropertyFlags preferred = 0) : context(ctx), bytes(size) {
+    caf_scratch_clock::Event timing(true,allocationBytes);
     try {
       VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
       info.size = size;
@@ -81,11 +89,22 @@ struct Buffer {
       flush ? "host-memory flush" : "host-memory invalidate");
   }
   void flush(uint64_t offset, uint64_t size) { synchronize(offset, size, true); }
-  void invalidate(uint64_t offset, uint64_t size) { synchronize(offset, size, false); }
+  void invalidate(uint64_t offset, uint64_t size) {
+#ifdef VECTORWARP_RESIDENT_READBACK_GUARD
+    context.requireReadable();
+#endif
+    synchronize(offset,size,false);
+  }
   void release() {
+    caf_scratch_clock::Event timing(false,allocationBytes);
     if (mapped) vkUnmapMemory(context.device, memory);
     if (handle) vkDestroyBuffer(context.device, handle, nullptr);
     if (memory) budgetFreeMemory(context.device, memory, nullptr);
+  }
+  // Check the selected Vulkan memory type for every hot strict-path binding.
+  void requireDeviceLocal(const char* role) const {
+    if (!(properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+      throw std::runtime_error(std::string("Resident buffer selected a nondevice heap: ")+role);
   }
   ~Buffer() { release(); }
 };
@@ -100,9 +119,10 @@ struct Kernel {
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkShaderModule shader = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
-  uint32_t pushBytes=sizeof(Push);
+  uint32_t pushBytes=sizeof(Push), bindingCount=0;
   Kernel(Context& ctx, const char* source, const std::vector<Buffer*>& buffers,
-      uint32_t requestedPushBytes=sizeof(Push)) : context(ctx),pushBytes(requestedPushBytes) {
+      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr)
+      : context(ctx),pushBytes(requestedPushBytes),bindingCount(uint32_t(buffers.size())) {
     if(!pushBytes||pushBytes>128||pushBytes%4)throw std::invalid_argument("GPU push constant shape invalid");
     try {
       glslang_input_t input{};
@@ -167,6 +187,7 @@ struct Kernel {
       pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
       pipelineInfo.stage.module = shader;
       pipelineInfo.stage.pName = "main";
+      pipelineInfo.stage.pSpecializationInfo = specialization;
       check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
       VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size())};
       VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -179,18 +200,24 @@ struct Kernel {
       allocation.descriptorSetCount = 1;
       allocation.pSetLayouts = &setLayout;
       check(vkAllocateDescriptorSets(ctx.device, &allocation, &set), "descriptor allocation");
-      for (uint32_t i = 0; i < buffers.size(); ++i) {
-        VkDescriptorBufferInfo bufferInfo{buffers[i]->handle, 0, buffers[i]->bytes};
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = set;
-        write.dstBinding = i;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = &bufferInfo;
-        vkUpdateDescriptorSets(ctx.device, 1, &write, 0, nullptr);
-      }
+      bindBuffers(buffers);
     } catch (...) { release();
     throw; }
+  }
+  // Rebind only after prior submissions have completed. The pipeline and shader
+  // remain cached when a stateless capability changes its buffer geometry.
+  void bindBuffers(const std::vector<Buffer*>& buffers) {
+    if (buffers.size() != bindingCount) throw std::invalid_argument("GPU descriptor count differs");
+    for (uint32_t i = 0; i < buffers.size(); ++i) {
+      VkDescriptorBufferInfo bufferInfo{buffers[i]->handle, 0, buffers[i]->bytes};
+      VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+      write.dstSet = set;
+      write.dstBinding = i;
+      write.descriptorCount = 1;
+      write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      write.pBufferInfo = &bufferInfo;
+      vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
+    }
   }
   void release() {
     if (pipeline) vkDestroyPipeline(context.device, pipeline, nullptr);
@@ -254,6 +281,7 @@ void barrier(VkCommandBuffer command) {
   vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
 }
+#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 #ifdef __APPLE__
 constexpr const char* chirpPrepareSource = R"glsl(#version 450
 layout(local_size_x=128) in;
@@ -301,22 +329,19 @@ void main() {
 struct NativePlan {
   VkFFTApplication app{};
   Buffer& buffer_;
+  uint64_t bufferSize_ = 0;
   NativePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches,
-      bool twiddleLut = false, bool fp64 = false) : buffer_(buffer) {
+      bool twiddleLut = false, bool fp64 = false)
+    : buffer_(buffer), bufferSize_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)) {
+    if (bufferSize_ > buffer.bytes) bufferSize_ = buffer.bytes;
     VkFFTConfiguration config{};
     config.FFTdim = 1; config.size[0] = length; config.numberBatches = batches;
     config.doublePrecision = fp64 ? 1 : 0;
-    // VkFFT's FP32 defaults calculate twiddles on NVIDIA/AMD but use a LUT on
-    // Intel. Clutter prefers the bounded LUT candidate; a capacity-selected
-    // native candidate must pass the same cancellation/FP64 qualification.
-    // Ambiguity retains the library's native tuning.
     if (twiddleLut) config.useLUT = 1;
     config.device = &context.device; config.queue = &context.queue;
     config.fence = &context.fence; config.commandPool = &context.pool;
     config.physicalDevice = &context.candidate.physical;
-    // Bind at append time, after VkFFT has allocated prime-length FFT tables.
-    // Binding during initialization can leave descriptors pointing at null LUTs.
-    config.bufferSize = &buffer.bytes;
+    config.bufferSize = &bufferSize_;
     config.isCompilerInitialized = 1;
     startupTrace(("VkFFT plan begin length=" + std::to_string(length) + " batches=" + std::to_string(batches)).c_str());
     const auto result = initializeVkFFT(&app, config);
@@ -324,11 +349,13 @@ struct NativePlan {
     if (result != VKFFT_SUCCESS) { deleteVkFFT(&app); checkFft(result); }
   }
   ~NativePlan() { deleteVkFFT(&app); }
-  void append(VkCommandBuffer command, int direction) {
+  void append(VkCommandBuffer command, Buffer& target, int direction) {
+    if (target.bytes < bufferSize_) throw std::invalid_argument("VkFFT target buffer smaller than plan");
     VkFFTLaunchParams params{}; params.commandBuffer = &command;
-    params.buffer = &buffer_.handle;
+    params.buffer = &target.handle;
     checkFft(VkFFTAppend(&app, direction, &params));
   }
+  void append(VkCommandBuffer command, int direction) { append(command, buffer_, direction); }
 };
 #ifdef __APPLE__
 // Native VkFFT prime plans were intermittently incorrect through MoltenVK.
@@ -415,6 +442,12 @@ struct Plan {
 #endif
     native_=std::make_unique<NativePlan>(context,buffer,length,batches,twiddleLut);
   }
+  void append(VkCommandBuffer command,Buffer& target,int direction) {
+#ifdef __APPLE__
+    if (portable_) { portable_->append(command,direction); return; }
+#endif
+    native_->append(command,target,direction);
+  }
   void append(VkCommandBuffer command,int direction) {
 #ifdef __APPLE__
     if (portable_) { portable_->append(command,direction); return; }
@@ -457,3 +490,4 @@ void main() {
   uint channel = i / p.samples, sampleIndex = i % p.samples;
   estimate[i] = filtered[channel * p.fftLength + sampleIndex] / float(p.fftLength);
 })glsl";
+#endif

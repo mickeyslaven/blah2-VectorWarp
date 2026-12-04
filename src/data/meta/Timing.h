@@ -49,6 +49,17 @@ private:
   bool clutterExecutionSet = false;
   bool clutterGpuExecuted = false;
   bool clutterCpuExecuted = false;
+  struct ClutterMetrics {
+    bool available = false;
+    bool referenceAvailable = false;
+    double ccrDb = 0;
+    double prePowerDb = 0;
+    double postPowerDb = 0;
+    double referencePowerDb = 0;
+    double directPathIsolationDb = 0;
+    uint32_t channelCount = 0;
+  };
+  ClutterMetrics clutterMetrics{};
   std::vector<uint64_t> captureBacklogSamples;
   std::vector<uint64_t> captureDroppedSamples;
   std::vector<uint64_t> capturePeakBacklogSamples;
@@ -170,6 +181,12 @@ public:
     clutterGpuExecuted = gpuExecuted;
     clutterCpuExecuted = cpuExecuted;
   }
+  void set_clutter_metrics(bool available, double ccrDb, double prePowerDb,
+    double postPowerDb, double referencePowerDb, double directPathIsolationDb,
+    uint32_t channelCount, bool referenceAvailable = false) {
+    clutterMetrics = {available, referenceAvailable, ccrDb, prePowerDb, postPowerDb,
+      referencePowerDb, directPathIsolationDb, channelCount};
+  }
   void set_capture_queues(std::vector<uint64_t> backlog,
     std::vector<uint64_t> dropped) {
     captureBacklogSamples = std::move(backlog);
@@ -209,6 +226,7 @@ public:
     ambiguityGpuExecuted = ambiguityCpuExecuted = false;
     widebandGpuExecuted = widebandCpuExecuted = false;
     clutterGpuExecuted = clutterCpuExecuted = false;
+    clutterMetrics = {};
   }
   void set_capture_terminal(bool value) {
     captureTerminal = value;

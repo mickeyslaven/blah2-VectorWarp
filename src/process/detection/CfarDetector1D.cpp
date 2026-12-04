@@ -9,6 +9,40 @@
 #include <stdexcept>
 #include <algorithm>
 #include <limits>
+#include <utility>
+
+namespace {
+bool strongerObservation(const CfarDetector1D::Observation& a, const CfarDetector1D::Observation& b) {
+  if (a.ratio != b.ratio) return a.ratio > b.ratio;
+  return std::make_pair(a.row, a.column) < std::make_pair(b.row, b.column);
+}
+double cutRatio(double power, double threshold) {
+  return threshold > 0 ? std::min(std::numeric_limits<double>::max(), power / threshold) :
+    power > 0 ? std::numeric_limits<double>::max() : 0.;
+}
+void observe(CfarDetector1D::Trials& trials, double power, double threshold, double ratio,
+    uint32_t row, uint32_t column, uint32_t columns) {
+  ++trials.evaluated;
+  if (!std::isfinite(power) || !std::isfinite(threshold)) ++trials.nonfinite;
+  if (power > threshold) ++trials.accepted;
+  if (!std::isfinite(power) || !std::isfinite(threshold) || threshold < 0) return;
+  trials.maximumCutToThreshold = std::max(trials.maximumCutToThreshold, ratio);
+  if (!trials.maximumObservations || (trials.observationCells &&
+      !(*trials.observationCells)[uint64_t(row) * columns + column])) return;
+  ++trials.observationEligible;
+  const CfarDetector1D::Observation observed{row, column, power, threshold, ratio};
+  auto& top = trials.strongest;
+  if (top.size() < trials.maximumObservations) {
+    top.push_back(observed); std::push_heap(top.begin(), top.end(), strongerObservation);
+  } else if (strongerObservation(observed, top.front())) {
+    std::pop_heap(top.begin(), top.end(), strongerObservation); top.back() = observed;
+    std::push_heap(top.begin(), top.end(), strongerObservation);
+  }
+}
+double detectedSnr(const std::complex<double>& amplitude, double noisePower) {
+  return (double)10 * std::log10(std::abs(amplitude)) - noisePower;
+}
+}
 
 // constructor
 CfarDetector1D::CfarDetector1D(double _pfa, int8_t _nGuard, int8_t _nTrain,
@@ -32,14 +66,125 @@ CfarDetector1D::~CfarDetector1D()
 {
 }
 
+double CfarDetector1D::matchedThreshold(const Training& training) const {
+  if (integrationCpis != 1 || !training.count || !std::isfinite(training.sum) || training.sum < 0)
+    throw std::invalid_argument("Fixed-hypothesis CFAR requires finite exponential training");
+  const double threshold = training.count * (std::pow(pfa, -1.0 / training.count) - 1) *
+    (training.sum / training.count);
+  if (!std::isfinite(threshold))
+    throw std::invalid_argument("Fixed-hypothesis CFAR threshold overflow");
+  return threshold;
+}
+
+CfarDetector1D::MatchedDecision CfarDetector1D::processMatchedCut(const Map<std::complex<double>>& map,
+    uint32_t row, uint32_t column, const Training& training, Trials& trials,
+    const blah2::integration::EvidenceWorkBudget* budget) const {
+  if (budget) budget->check();
+  if (row >= map.rows() || column >= map.cols() || map.delay.size() != map.cols() ||
+      map.doppler.size() != map.rows() || map.data.size() != map.rows() || map.data[row].size() != map.cols())
+    throw std::invalid_argument("CFAR matched CUT dimensions differ");
+  if (trials.maximumObservations > 256 ||
+      (trials.observationCells && trials.observationCells->size() != uint64_t(map.rows()) * map.cols()))
+    throw std::invalid_argument("CFAR matched CUT observation dimensions differ");
+  if (trials.maximumObservations) trials.strongest.clear();
+  MatchedDecision result;
+  result.power = std::norm(map.data[row][column]);
+  if (!std::isfinite(result.power)) throw std::invalid_argument("CFAR temporal power is not finite and nonnegative");
+  const double threshold = matchedThreshold(training);
+  result.ratio = cutRatio(result.power, threshold);
+  if (map.delay[column] < minDelay || std::abs(map.doppler[row]) < minDoppler) return result;
+  const auto trainingOnSide = [&](uint32_t available) {
+    return available > uint32_t(nGuard) ? std::min(uint32_t(nTrain), available - uint32_t(nGuard)) : 0u;
+  };
+  if (training.count > trainingOnSide(column) + trainingOnSide(map.cols() - column - 1))
+    throw std::invalid_argument("CFAR matched training is not a valid geometric power sum");
+  observe(trials, result.power, threshold, result.ratio, row, column, map.cols());
+  if (result.power > threshold) {
+    result.detection = std::make_unique<Detection>(
+      double(int(column) + map.delay[0]), map.doppler[row], detectedSnr(map.data[row][column], map.noisePower));
+  }
+  return result;
+}
+
+CfarDetector1D::FixedTraining CfarDetector1D::fixedHypothesisTraining(
+    const Map<std::complex<double>>& map, const std::vector<uint8_t>& valid,
+    uint64_t maximumRepairs, const blah2::integration::EvidenceWorkBudget* budget) const {
+  const uint32_t rows = map.rows(), columns = map.cols();
+  const uint64_t cells = uint64_t(rows) * columns;
+  if (integrationCpis != 1 || !rows || !columns || cells > 65536 || columns > 4096 ||
+      valid.size() != cells || map.data.size() != rows || maximumRepairs > 4096)
+    throw std::invalid_argument("Fixed-hypothesis CFAR exceeds offline capacity");
+  FixedTraining result; result.power.resize(cells); result.training.resize(cells);
+  uint32_t padded = 1; while (padded < columns) padded *= 2;
+  std::vector<double> prefix(padded);
+  std::vector<uint32_t> counts(columns + 1);
+  for (uint32_t row = 0; row < rows; ++row) {
+    if (budget) budget->check();
+    if (map.data[row].size() != columns) throw std::invalid_argument("Fixed-hypothesis CFAR row differs");
+    std::fill(prefix.begin(), prefix.end(), 0); counts[0] = 0;
+    for (uint32_t column = 0; column < columns; ++column) {
+      const auto cell = uint64_t(row) * columns + column;
+      const double power = std::norm(map.data[row][column]);
+      if (valid[cell] > 1 || (valid[cell] && !std::isfinite(power)))
+        throw std::invalid_argument("Fixed-hypothesis CFAR power/support invalid");
+      result.power[cell] = valid[cell] ? power : 0;
+      prefix[column] = result.power[cell]; counts[column + 1] = counts[column] + valid[cell];
+    }
+    // Blelloch tree: independent additions at each level, fixed FP64 order.
+    // Rows/hypotheses run in the caller's bounded pool; no O(training) loop
+    // occurs per CUT except explicitly charged near-threshold repair.
+    for (uint32_t stride = 1; stride < padded; stride *= 2)
+      for (uint32_t end = 2 * stride - 1; end < padded; end += 2 * stride)
+        prefix[end] += prefix[end - stride];
+    const double total = prefix.back();
+    if (!std::isfinite(total)) throw std::invalid_argument("Fixed-hypothesis CFAR training overflow");
+    prefix.back() = 0;
+    for (uint32_t stride = padded / 2; stride; stride /= 2)
+      for (uint32_t end = 2 * stride - 1; end < padded; end += 2 * stride) {
+        const double left = prefix[end - stride]; prefix[end - stride] = prefix[end]; prefix[end] += left;
+      }
+    const auto sumTo = [&](uint32_t column) { return column == columns ? total : prefix[column]; };
+    // Conservative absolute envelope covers both trees, subtractions, the
+    // reference ordered <=254-term sum, threshold arithmetic and underflow.
+    const double error = std::numeric_limits<double>::epsilon() *
+      double(4 * padded + 4 * nTrain + 64) * total + std::numeric_limits<double>::min();
+    for (uint32_t column = 0; column < columns; ++column) {
+      const auto cell = uint64_t(row) * columns + column;
+      if (!valid[cell]) continue;
+      const uint32_t lb = uint32_t(std::max(0, int(column) - nGuard - nTrain));
+      const uint32_t le = uint32_t(std::max(0, int(column) - nGuard));
+      const uint32_t rb = std::min(columns, column + uint32_t(nGuard) + 1);
+      const uint32_t re = std::min(columns, column + uint32_t(nGuard) + uint32_t(nTrain) + 1);
+      auto& training = result.training[cell];
+      training.count = counts[le] - counts[lb] + counts[re] - counts[rb];
+      if (!training.count) continue;
+      training.sum = std::max(0., (sumTo(le) - sumTo(lb)) + (sumTo(re) - sumTo(rb)));
+      const double threshold = matchedThreshold(training), power = result.power[cell];
+      const double thresholdError = matchedThreshold({error, training.count}) +
+        8 * std::numeric_limits<double>::epsilon() * std::max(power, threshold);
+      if (power > 0 && std::abs(power - threshold) <= thresholdError) {
+        if (++result.repairs > maximumRepairs)
+          throw std::invalid_argument("Fixed-hypothesis CFAR ordered-repair capacity exceeded");
+        training.sum = 0;
+        for (uint32_t neighbor = lb; neighbor < le; ++neighbor)
+          training.sum += result.power[uint64_t(row) * columns + neighbor];
+        for (uint32_t neighbor = rb; neighbor < re; ++neighbor)
+          training.sum += result.power[uint64_t(row) * columns + neighbor];
+      }
+    }
+  }
+  return result;
+}
+
 std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
   const std::vector<std::vector<double>>* cellBackgroundPower,
   const blah2::integration::EvidenceWorkBudget* budget,
   std::size_t maximumDetections, uint64_t* truncatedDetections, Trials* trials,
-  const std::vector<double>* detectorPower)
+  const std::vector<double>* detectorPower, const std::vector<double>* trainingPower,
+  const std::vector<Training>* matchedTraining)
 {
   return process(x, std::vector<uint8_t>{}, cellBackgroundPower, budget,
-    maximumDetections, truncatedDetections, trials, detectorPower);
+    maximumDetections, truncatedDetections, trials, detectorPower, trainingPower, matchedTraining);
 }
 
 std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
@@ -47,7 +192,8 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
   const std::vector<std::vector<double>>* cellBackgroundPower,
   const blah2::integration::EvidenceWorkBudget* budget,
   std::size_t maximumDetections, uint64_t* truncatedDetections, Trials* trials,
-  const std::vector<double>* detectorPower)
+  const std::vector<double>* detectorPower, const std::vector<double>* trainingPower,
+  const std::vector<Training>* matchedTraining)
 {
   if (!maximumDetections)
     throw std::invalid_argument("CFAR maximum detections must be positive");
@@ -58,6 +204,23 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
     throw std::invalid_argument("CFAR validity dimensions differ");
   if (detectorPower && detectorPower->size() != uint64_t(nDopplerBins) * nDelayBins)
     throw std::invalid_argument("CFAR power dimensions differ");
+  if (trainingPower && (trainingPower->size() != uint64_t(nDopplerBins) * nDelayBins ||
+      cellBackgroundPower))
+    throw std::invalid_argument("CFAR training power dimensions or background contract differ");
+  if (matchedTraining && (matchedTraining->size() != uint64_t(nDopplerBins) * nDelayBins ||
+      cellBackgroundPower || trainingPower || integrationCpis != 1))
+    throw std::invalid_argument("CFAR matched training dimensions or exponential contract differ");
+  if (trials && trials->maximumObservations > 256) {
+    // A masked single row may retain its complete horizontal-peak prefix.
+    // Other observers retain their existing bound. Ranking never changes CFAR.
+    const uint64_t horizontalPeakBound = (uint64_t(nDelayBins) + 1) / 2;
+    if (nDopplerBins != 1 || !trials->observationCells ||
+        trials->maximumObservations > std::min<uint64_t>(4096, horizontalPeakBound))
+      throw std::invalid_argument("CFAR observation count exceeds bounded candidate contract");
+  }
+  if (trials && trials->observationCells && trials->observationCells->size() != uint64_t(nDopplerBins) * nDelayBins)
+    throw std::invalid_argument("CFAR observation mask dimensions differ");
+  if (trials && trials->maximumObservations) trials->strongest.clear();
   if (cellBackgroundPower && cellBackgroundPower->size() !=
       static_cast<std::size_t>(nDopplerBins))
     throw std::invalid_argument("CFAR background has the wrong row count");
@@ -133,11 +296,17 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
     for (int j = 0; j < nDelayBins; j++)
     {
       if (budget && (j & 31) == 0) budget->check();
+      if (trainingPower) {
+        const double power = (*trainingPower)[uint64_t(i) * nDelayBins + j];
+        if (valid(j) && (!std::isfinite(power) || power < 0))
+          throw std::invalid_argument("CFAR training power is not finite and nonnegative");
+        mapRowRawPower[j] = power;
+      }
       if (detectorPower) {
         const double rawPower = (*detectorPower)[uint64_t(i) * nDelayBins + j];
         if (valid(j) && (!std::isfinite(rawPower) || rawPower < 0))
           throw std::invalid_argument("CFAR temporal power is not finite and nonnegative");
-        mapRowRawPower[j] = rawPower;
+        if (!trainingPower) mapRowRawPower[j] = rawPower;
         mapRowSquare[j] = cellBackgroundPower ?
           std::max(0.0, rawPower - (*cellBackgroundPower)[i][j]) : rawPower;
         continue;
@@ -165,9 +334,9 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
       const double background = (*cellBackgroundPower)[i][j];
       mapRowSquare[j] = std::max(0.0, rawPower - background);
     }
-    if (!validRow)
+    if (!validRow && !matchedTraining)
       blah2::detection::integrated_cfar::orderedTrainingSums(
-        cellBackgroundPower ? mapRowRawPower : mapRowSquare,
+        cellBackgroundPower || trainingPower ? mapRowRawPower : mapRowSquare,
         nGuard, nTrain, trainingSums, budget);
     for (int j = 0; j < nDelayBins; j++)
     {
@@ -181,15 +350,21 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
       const auto& window = windows[j];
       int nCells = window.count;
       if (nCells == 0) continue;
-      double trainNoise = validRow ? 0 : trainingSums[j];
-      if (validRow) {
+      double trainNoise = validRow || matchedTraining ? 0 : trainingSums[j];
+      if (matchedTraining) {
+        const auto& matched = (*matchedTraining)[uint64_t(i) * nDelayBins + j];
+        if (matched.count > uint32_t(window.count) || !std::isfinite(matched.sum) || matched.sum < 0 ||
+            (!matched.count && matched.sum != 0))
+          throw std::invalid_argument("CFAR matched training is not a valid geometric power sum");
+        nCells = int(matched.count); trainNoise = matched.sum;
+      } else if (validRow) {
         for (int k = window.leftBegin; k < window.leftEnd; ++k) {
           if (!valid(k)) { --nCells; continue; }
-          trainNoise += cellBackgroundPower ? mapRowRawPower[k] : mapRowSquare[k];
+          trainNoise += cellBackgroundPower || trainingPower ? mapRowRawPower[k] : mapRowSquare[k];
         }
         for (int k = window.rightBegin; k < window.rightEnd; ++k) {
           if (!valid(k)) { --nCells; continue; }
-          trainNoise += cellBackgroundPower ? mapRowRawPower[k] : mapRowSquare[k];
+          trainNoise += cellBackgroundPower || trainingPower ? mapRowRawPower[k] : mapRowSquare[k];
         }
       }
       if (nCells == 0) continue;
@@ -209,17 +384,16 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
       double threshold = alpha * trainNoise;
 
       if (trials) {
-        ++trials->evaluated;
-        if (!std::isfinite(mapRowSquare[j]) || !std::isfinite(threshold))
-          ++trials->nonfinite;
-        if (mapRowSquare[j] > threshold) ++trials->accepted;
+        const double ratio = std::isfinite(mapRowSquare[j]) && std::isfinite(threshold) && threshold >= 0 ?
+          cutRatio(mapRowSquare[j], threshold) : 0.;
+        observe(*trials, mapRowSquare[j], threshold, ratio, uint32_t(i), uint32_t(j), uint32_t(nDelayBins));
       }
 
       // detection if over threshold
       if (mapRowSquare[j] > threshold)
       {
         const Peak peak{double(j + x->delay[0]), x->doppler[i],
-          (double)10 * std::log10(std::abs(mapRow[j])) - x->noisePower};
+          detectedSnr(mapRow[j], x->noisePower)};
         ++totalDetections;
         if (!boundedOutput) {
           delay.push_back(peak.delay); doppler.push_back(peak.doppler);
@@ -235,6 +409,9 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
       }
     }
   }
+
+  if (trials && trials->maximumObservations)
+    std::sort(trials->strongest.begin(), trials->strongest.end(), strongerObservation);
 
   if (boundedOutput) {
     std::sort(bounded.begin(), bounded.end(), [](const Peak& left,

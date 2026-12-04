@@ -21,6 +21,14 @@ namespace blah2::gpu_artifact_binding {
 inline constexpr const char* confirmation="offline-gpu-artifact-binding-v1";
 inline constexpr int workerDescriptor=6; // protocol 3/4; qualification control 5
 inline constexpr size_t maximumReceipt=4096,maximumReceipts=512;
+enum class WorkerRole {standard};
+inline const char* workerPin(WorkerRole role){
+ if(role==WorkerRole::standard)return "WORKER";
+ throw std::invalid_argument("Unknown GPU artifact worker role");
+}
+inline std::string workerFields(WorkerRole){
+ return "";
+}
 struct Config {bool enabled=false;std::string confirmation,nonce;int descriptor=-1;};
 struct State {
  int descriptor=-1;std::map<std::string,std::string> pins;std::atomic<size_t> emitted{0};
@@ -158,7 +166,7 @@ inline void emit(const char* event,const std::string& fields={}){
     send(state().descriptor,line.data(),line.size(),flags)!=ssize_t(line.size()))
   throw std::runtime_error("GPU artifact evidence write failed");
 }
-inline void workerStart(){
+inline void workerStart(WorkerRole role=WorkerRole::standard){
  const auto recipe=inheritedValue("CHANNEL");if(recipe.empty())return;
  if(active())throw std::logic_error("GPU artifact worker initialized twice");
  uint64_t parent=0;std::string identity,extra;std::istringstream input(recipe);
@@ -167,13 +175,13 @@ inline void workerStart(){
  auto pins=readPins(inheritedValue("NONCE"));
  if(fcntl(workerDescriptor,F_SETFD,FD_CLOEXEC))throw std::runtime_error("Cannot isolate GPU artifact worker channel");
  state().pins=std::move(pins);state().descriptor=workerDescriptor;
- const auto image=inspect(executable());verify(image,"WORKER");
- emit("worker-start",",\"worker\":"+json(image));
+ const auto image=inspect(executable());verify(image,workerPin(role));
+ emit("worker-start",workerFields(role)+",\"worker\":"+json(image));
 }
-inline void spawned(pid_t pid,const std::string& path){if(active()){
+inline void spawned(pid_t pid,const std::string& path,WorkerRole role=WorkerRole::standard){if(active()){
  const auto actual=resolve(path);
- if(actual!=env("WORKER_PATH"))throw std::runtime_error("Spawned GPU worker path differs from pin");
- emit("worker-spawn",",\"workerPid\":"+std::to_string(pid)+",\"executablePath\":"+
+ if(actual!=env(std::string(workerPin(role))+"_PATH"))throw std::runtime_error("Spawned GPU worker path differs from pin");
+ emit("worker-spawn",workerFields(role)+",\"workerPid\":"+std::to_string(pid)+",\"executablePath\":"+
   replay_gpu_qualification::quoted(actual));
 }}
 class Module {

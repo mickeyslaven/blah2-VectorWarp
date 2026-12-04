@@ -195,7 +195,7 @@ def service_action(command):
         # The helper has its own bounded drain and cleanup. A launcher timeout
         # could kill its parent shell while a freezer child still owns the lock.
         subprocess.run([str(QUIESCE), 'manual-stop'], check=True)
-        for unit in (API, PROCESSOR, RESTART, BROKER, SOCKET):
+        for unit in (API, PROCESSOR, 'vectorwarp-heimdall.service', RESTART, BROKER, SOCKET):
             state, pid = unit_properties(unit)
             if state not in ('inactive', 'failed') or pid != 0:
                 raise RuntimeError('VectorWarp service is still running: ' + unit)

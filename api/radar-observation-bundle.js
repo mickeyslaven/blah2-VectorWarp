@@ -44,13 +44,37 @@ function lineage(frame, timestamp) {
     event_time: clone(event)};
 }
 
-function measurementTime(frame) {
+function measurementTime(frame, cpiSeconds = null) {
   const event = frame?.tracks?.eventTime || frame?.eventTime || null;
   const uncertaintyNs = event?.uncertaintyNs;
   if (event?.estimateAvailable === true && event?.uncertaintyBounded === true &&
       finite(uncertaintyNs) && Number(uncertaintyNs) >= 0)
     return {basis: 'producer-bounded-event-time', uncertainty_ms: Number(uncertaintyNs) / 1e6,
       source: String(event.source || 'producer-event-time')};
+  // Cross-node federated alignment uses coordinator receipt-relative source age
+  // (generated_at - channel.timestamp on the same host clock), which cancels
+  // cross-host clock offset. Continuous hardware sample clocks (USRP UHD device
+  // time) and converged multi-anchor host-receipt fits (Heimdall) bound CPI
+  // midpoint alignment on that host clock within a conservative half-CPI margin
+  // (plus measured fit residual), which FederatedGeographicFusion folds into
+  // range propagation uncertainty. Exact absolute UTC provenance remains false
+  // in lineage.event_time.
+  const cpiMs = finite(cpiSeconds) && Number(cpiSeconds) > 0 ? Number(cpiSeconds) * 1000 : null;
+  if (cpiMs !== null && event?.source === 'usrp_uhd_device_time' &&
+      event?.deviceTimeAvailable === true)
+    return {basis: 'producer-bounded-event-time', uncertainty_ms: cpiMs * 0.5,
+      source: 'usrp_uhd_device_time_host_receipt_bound'};
+  if (cpiMs !== null && event?.source === 'kraken_heimdall_host_arrival_estimate' &&
+      event?.estimateAvailable === true &&
+      finite(event?.hostReceipt?.anchors) && Number(event.hostReceipt.anchors) >= 5 &&
+      finite(event?.hostReceipt?.maximumResidualNs) &&
+      Number(event.hostReceipt.maximumResidualNs) >= 0 &&
+      Number(event.hostReceipt.maximumResidualNs) <= cpiMs * 0.5 * 1e6) {
+    const residualMs = Number(event.hostReceipt.maximumResidualNs) / 1e6;
+    return {basis: 'producer-bounded-event-time',
+      uncertainty_ms: Math.min(cpiMs, cpiMs * 0.5 + residualMs),
+      source: 'kraken_heimdall_host_receipt_fit_bound'};
+  }
   return {basis: 'producer-unbounded-event-time', uncertainty_ms: null,
     source: String(event?.source || 'unavailable')};
 }
@@ -83,7 +107,7 @@ function channelObservation({nodeId, serverSessionId, configRevision, id, receiv
     altitude_datum: 'WGS84-ellipsoid',
     frequency_hz: Number(frequencyHz), delay_reference_sample_rate_hz: Number(sampleRateHz),
     cpi_seconds: Number(cpiSeconds),
-    measurement_time: measurementTime(frame),
+    measurement_time: measurementTime(frame, cpiSeconds),
     timestamp, delay_units: 'bins-at-delay-reference-sample-rate',
     doppler_units: 'hz-positive-closing', lineage: lineage(frame, timestamp),
     tracks: {timestamp, data: (Array.isArray(tracks?.data) ? tracks.data : [])

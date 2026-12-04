@@ -73,6 +73,12 @@
       b.ellipsoid(0,.05,.18,.12,.88,.12,1.0,7,3); wing(1.05,.27,.12,1.05); tail(.45);
       b.box(0,-.76,.35,.05,.25,.34,.82); b.box(0,-.98,.2,.42,.04,.04,.7); return b;
     }
+    if (kind === 'ground') {
+      b.box(0,0,.14,.48,.92,.26,.92);
+      b.box(0,.12,.34,.4,.42,.2,1.08);
+      b.cylinder(0,.12,.45,.07,.08,1.2,6);
+      return b;
+    }
     const heavy = kind === 'heavy';
     const light = kind === 'light';
     b.ellipsoid(0,.02,.2, light ? .18 : .2, light ? .88 : 1.05, light ? .17 : .2, 1.03, 8, 4);
@@ -151,7 +157,10 @@
         // Retain real mesh depth while biasing the presentation toward a
         // readable planform. At the old 34° view, headings perpendicular to
         // the screen made small phone-size aircraft collapse edge-on.
-        const view = (global.innerWidth <= 760 ? 20 : 25) * Math.PI / 180;
+        const baseView = global.innerWidth <= 760 ? 20 : 25;
+        const viewDeg = Number.isFinite(instance.cameraPitch) ?
+          clamp(baseView + instance.cameraPitch * .55, 18, 65) : baseView;
+        const view = viewDeg * Math.PI / 180;
         const cosineYaw = Math.cos(yaw), sineYaw = Math.sin(yaw);
         const cosinePitch = Math.cos(pitch), sinePitch = Math.sin(pitch);
         const cosineView = Math.cos(view), sineView = Math.sin(view);

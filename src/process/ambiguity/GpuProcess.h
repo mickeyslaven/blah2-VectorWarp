@@ -23,6 +23,8 @@ struct GpuProcessOptions {
   uint64_t allocationLimitBytes = 0;
   // Capture lane identity for explicit offline qualification; inert otherwise.
   uint32_t qualificationLane = 0;
+  // Explicit offline research path for compact fixed-family products.
+  bool offlineFixedPublication = false;
 };
 
 // Optional GPU startup allows twenty CPIs with a five-second driver/cache floor,

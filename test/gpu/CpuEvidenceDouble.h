@@ -60,7 +60,7 @@ struct CpuEvidenceDouble {
   w.u32(a+88+20,63*channels);for(size_t i=0;i<9;++i)w.f64(a+152+8*i,1);
   w.f64(a+224,1);w.f64(a+232,1);w.f64(a+240,1);
   const size_t h=evidence::prepared::hostSummary;w.u32(h,1);w.u32(h+4,128);w.u64(h+8,p.frame.logicalId);w.u64(h+24,10000);w.u64(h+40,10000);
-  w.u32(h+52,2048);w.u32(h+60,128);w.u32(h+68,1);w.u32(h+72,5);w.f64(h+80,.01);
+  w.u32(h+52,2048);w.u32(h+60,512);w.u32(h+68,1);w.u32(h+72,5);w.f64(h+80,.01);
  }
  void control(const Packet&p,Phase phase){Writer w{m.bytes(Section::controlEvidence)};w.zero();w.u32(0,1);w.u32(4,512);w.u32(8,uint32_t(phase));
   std::fill_n(m.bytes(Section::controlEvidence).data+112,16,0x11);
@@ -68,7 +68,7 @@ struct CpuEvidenceDouble {
   w.u64(16,p.session[0]);w.u64(24,p.session[1]);const uint64_t fields[]={p.requestId,p.frame.logicalId,p.epoch,p.frame.consumedSequence,p.tracker.transaction,p.tracker.generation,p.tracker.consumedSequence,p.tracker.epoch};
   for(size_t i=0;i<8;++i){w.u64(32+8*i,fields[i]);}
   uint64_t mask=32;uint32_t capture=0;const bool duplicate=p.op==Op::commit&&p.phase==Phase::committed;
-  if(c.tracker.enabled){if(p.op==Op::initialize||p.op==Op::resetInput){mask|=2;capture=1;}else if(p.op==Op::restore){mask|=13;capture=1;}else if(p.op==Op::commit&&!duplicate){mask|=25;capture=1;}else if(duplicate)capture=2;}
+  if(c.tracker.enabled){if(p.op==Op::initialize||p.op==Op::resetInput){if(!c.coherent.enabled){mask|=2;capture=1;}}else if(p.op==Op::restore){mask|=13;capture=1;}else if(p.op==Op::commit&&!duplicate){mask|=25;capture=1;}else if(duplicate)capture=2;}
   if(p.op==Op::resetInput){mask|=64;w.u32(480,3u|(c.tracker.enabled?4u:0u));}
   w.u64(96,mask);w.u64(104,++event);if(mask&1){w.u32(128+12,c.tracker.capacity);w.u32(128+232,1);if(p.op==Op::commit){w.u64(128+32,p.tracker.transaction);w.u64(128+40,p.tracker.generation);w.u64(128+48,p.tracker.consumedSequence);w.u64(128+56,p.tracker.epoch);}}
   w.u64(416,p.op==Op::quit?0:4096);w.u64(424,4096);w.u64(432,1<<20);w.u64(440,p.op==Op::quit?0:1);w.u32(456,2);w.u32(460,duplicate);w.u32(468,p.op==Op::commit?1:0);w.u32(472,p.op==Op::commit?c.stages():0);w.u32(476,capture);

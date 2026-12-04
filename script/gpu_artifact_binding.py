@@ -14,14 +14,17 @@ ENV = "VECTORWARP_GPU_ARTIFACT_"
 CONFIRMATION = "offline-gpu-artifact-binding-v1"
 MAX_RECEIPT = 4096
 MAX_RECEIPTS = 1024
+WORKERS = {"worker": ("blah2-gpu-worker",)}
 MODULES = {"portable": ("blah2-gpu-vulkan.so", 4),
            "wideband": ("blah2-gpu-wideband-vulkan.so", 1),
-           "resident": ("blah2-gpu-resident-vulkan.so", 19)}
+           "resident": ("blah2-gpu-resident-vulkan.so", 21)}
 FACTORIES = {
     "portable": {"blah2_gpu_create": (4, ""),
-                 "blah2_gpu_driver_status": (4, "--driver-status")},
+                 "blah2_gpu_driver_status": (4, "--driver-status"),
+                 "blah2_gpu_create_coherent": (7, "--coherent-v1")},
     "wideband": {"blah2_gpu_create_wideband": (1, "--wideband-v1")},
-    "resident": {"blah2_gpu_create_resident": (19, "--resident-v5"),
+    "resident": {"blah2_gpu_create_resident": (21, "--resident-v5"),
+                 "blah2_gpu_create_shared_source": (21, "--resident-source-v1"),
                  "blah2_gpu_create_temporal": (2, "--temporal-v1")},
 }
 
@@ -185,15 +188,19 @@ def validate(binding, output, processor_pid, require_worker=True):
         pid, event = item.get("pid"), item.get("event")
         if event == "worker-spawn":
             child = item.get("workerPid")
+            worker_role = item.get("workerRole", "worker")
             if pid != processor_pid or type(child) is not int or child <= 0 or child in spawned or \
-                    item.get("executablePath") != binding["artifacts"].get("worker", {}).get("path"):
+                    worker_role not in WORKERS or \
+                    item.get("executablePath") != binding["artifacts"].get(worker_role, {}).get("path"):
                 raise ValueError("unexpected spawned GPU worker")
             spawned.add(child)
             continue  # Cross-process scheduling can put worker-start first.
         if type(pid) is not int or pid <= 0 or item.get("parent") != processor_pid:
             raise ValueError("GPU artifact receipt has unexpected process identity")
         if event == "worker-start":
-            if pid in workers or item.get("worker") != binding["artifacts"].get("worker"):
+            worker_role = item.get("workerRole", "worker")
+            if pid in workers or worker_role not in WORKERS or \
+                    item.get("worker") != binding["artifacts"].get(worker_role):
                 raise ValueError("unexpected worker path/hash or duplicate worker receipt")
             workers[pid] = {"phase": "start", "role": None}
             continue

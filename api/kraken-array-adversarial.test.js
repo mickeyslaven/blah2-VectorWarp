@@ -233,11 +233,11 @@ check('current detector and tracker schemas have no bearing or ADS-B input', () 
   const pipeline = fs.readFileSync(path.join(__dirname,
     '../src/process/pipeline/RadarPipeline.h'), 'utf8');
   assert.match(pipeline,
-    /trackProducts\(\*output\.detections, tracker,\s*position\.timestampMs, output\.integration\);/);
+    /trackProducts\(\*output\.detections, tracker,\s*position\.timestampMs, output\.integration(?:,\s*remeasure)?\);/);
   const integration = fs.readFileSync(path.join(__dirname,
     '../src/process/detection/DetectorIntegration.h'), 'utf8');
   assert.match(integration,
-    /return tracker\.process\(&detections, signalTimeMs\);/);
+    /return tracker\.process\(&detections, signalTimeMs(?:,\s*remeasure)?\);/);
 });
 
 let failures = 0;

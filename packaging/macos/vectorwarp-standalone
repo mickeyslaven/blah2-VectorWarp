@@ -14,8 +14,18 @@ if [ -f "$runtime/share/vulkan/icd.d/MoltenVK_icd.json" ]; then
   export VK_DRIVER_FILES="$runtime/share/vulkan/icd.d/MoltenVK_icd.json"
   export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
 fi
-# UHD images remain an explicit user-managed prerequisite, never an installer
-# download or a fallback to the build host's Homebrew tree.
-export UHD_IMAGES_DIR="${UHD_IMAGES_DIR:-${VECTORWARP_MACOS_STATE:-$HOME/Library/Application Support/VectorWarp}/uhd-images}"
+# Discover existing UHD B210 images in priority order: explicit UHD_IMAGES_DIR,
+# images bundled with this app, user Application Support images, or standard
+# system locations before falling back to the default user state path.
+if [ -z "${UHD_IMAGES_DIR:-}" ]; then
+  state_uhd="${VECTORWARP_MACOS_STATE:-$HOME/Library/Application Support/VectorWarp}/uhd-images"
+  for candidate in "$runtime/share/uhd/images" "$state_uhd" /opt/homebrew/share/uhd/images /usr/local/share/uhd/images; do
+    if [ -f "$candidate/usrp_b200_fw.hex" ] && [ -f "$candidate/usrp_b210_fpga.bin" ]; then
+      UHD_IMAGES_DIR="$candidate"
+      break
+    fi
+  done
+  export UHD_IMAGES_DIR="${UHD_IMAGES_DIR:-$state_uhd}"
+fi
 "$runtime/bin/node" "$directory/check-node-version.js"
 exec "$runtime/python/bin/python3" -B -s -P "$directory/vectorwarp-macos.py" "$@"

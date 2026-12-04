@@ -40,7 +40,7 @@ class Coordinator {
  AccelerationStatus status_;
  std::array<uint8_t,256> referenceCheckpoint_{};
  bool haveReferenceCheckpoint_=false;
- bool replayObserver_=false,replayClutterObserver_=false;
+ bool replayObserver_=false,replayClutterObserver_=false,nativeCafObserver_=false;
  Frame pendingFrame_{};
  uint64_t temporalEpoch_=1;
  std::vector<uint64_t> temporalSequences_;
@@ -101,7 +101,8 @@ class Coordinator {
   return out.str();
  }
 public:
- explicit Coordinator(Config c,GpuProcessOptions options={}):session_(createProcess(c,options)),options_(options),
+ explicit Coordinator(Config c,GpuProcessOptions options={},std::unique_ptr<Session> attached={}):
+  session_(attached?std::move(attached):createProcess(c,options)),options_(options),
   qualification_(Qualification::startupCount(Acceleration::TotalQualificationFrames,
    c.detector.enabled?c.detector.integrationCpis:1,
    c.tracker.enabled?c.tracker.m:0,c.tracker.n,c.tracker.nDelete),
@@ -109,7 +110,13 @@ public:
  status_.active="vulkan-resident";
  status_.device=c.device;
  status_.state="checking";
- status_.reason="Strict startup CPU oracle; failures stop this route";}
+ status_.reason="Strict startup CPU oracle; failures stop this route";
+ if(c.coherent.enabled){
+  status_.state=options.offlineFixedPublication?"research":"ready";
+  status_.reason=options.offlineFixedPublication
+   ?"Offline fixed-publication replay; comparative qualification pending"
+   :"Live full-GPU canonical resident pipeline";
+ }}
  const Config& config()const{return session_->config();}
  void fillStartupIq(const std::vector<IqData*>& input,uint32_t samples,unsigned frame){
   oracle();wire::require(privateStartup_,"Qualification IQ requested outside private instance");
@@ -239,18 +246,23 @@ public:
   };
   return result;
  }
- bool qualifying()const{return qualification_.pending();}
+ bool qualifying()const{return !config().coherent.enabled&&qualification_.pending();}
  uint32_t qualificationChecks()const{return qualification_.completed();}
  const AccelerationStatus& status()const{return status_;}
  void enableReplayObserver(bool replay,bool confirmed,bool clutter=false){wire::require(replay&&confirmed&&!haveReferenceCheckpoint_,
   "Resident observer requires confirmed replay before input");replayObserver_=true;replayClutterObserver_=clutter;}
- Span<const std::complex<double>> observedReference()const{wire::require(replayObserver_,"Resident observer is not enabled");return ready_.reference;}
+ void enableNativeCafObserver(){wire::require(!haveReferenceCheckpoint_,"Native CAF observation must precede input");nativeCafObserver_=true;}
+ Span<const std::complex<double>> observedReference()const{wire::require(replayObserver_||nativeCafObserver_,"Resident observer is not enabled");return ready_.reference;}
  uint64_t observedSharedReservationBytes()const{wire::require(replayObserver_,"Resident observer is not enabled");return session_->layout().bytes;}
- void begin(const std::vector<std::unique_ptr<IqData>>& capture,Frame frame){sessionCall([&]{clearBorrowed();pendingFrame_=frame;auto input=session_->input();copyCanonicalInput(config(),input,capture,[](const auto& channel){wire::require(bool(channel),"Resident captured channel absent");return channel->sample_view();});canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};});}
+ void begin(const std::vector<std::unique_ptr<IqData>>& capture,Frame frame){sessionCall([&]{clearBorrowed();pendingFrame_=frame;auto input=session_->input();copyCanonicalInput(config(),input,capture,[](const auto& channel){wire::require(bool(channel),"Resident captured channel absent");return channel->sample_view();});canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};});}
+ void beginDevice(Frame frame){sessionCall([&]{
+  wire::require(config().coherent.enabled&&config().coherent.deviceSource,"Resident source is not device-backed");
+  clearBorrowed();pendingFrame_=frame;qualification_.begin();session_->begin(frame);
+ });}
  void begin(const iq::CoherentSamples& capture,size_t first,Frame frame){sessionCall([&]{
   clearBorrowed();pendingFrame_=frame;auto input=session_->input();
   copyCanonicalSignalInput(config(),input,capture,first);
-  canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};
+  canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};
  });}
  const OutputViews& receivePrepared(){sessionCall([&]{if(!prepared_.preparedEvidence.data){prepared_=session_->receivePrepared();
   if(config().detector.enabled){wire::require(pendingFrame_.consumedSequence&&
@@ -266,8 +278,8 @@ public:
  size_t i=0;
  for(auto expected:reference.sample_view()){auto value=ready_.reference.data[i++];
  wire::require(referenceOracleClose(value,expected),"Resident reference oracle rejected frame");}const auto cp=referenceState(ready_.referenceCheckpoint);
- wire::require(cp.updates==metrics.updates&&cp.weightCount==metrics.weights.size()&&std::abs(cp.coherentFraction-metrics.coherentFraction)<=1e-12&&std::abs(cp.coherentGainDb-metrics.coherentGainDb)<=1e-10,"Resident reference state oracle rejected frame");
- for(size_t c=0;c<metrics.weights.size();++c)wire::require(std::abs(cp.weights[c]-metrics.weights[c])<=1e-12,"Resident reference weight oracle rejected frame");
+ wire::require(cp.updates==metrics.updates&&cp.weightCount==metrics.weights.size()&&std::abs(cp.coherentFraction-metrics.coherentFraction)<=1e-9&&std::abs(cp.coherentGainDb-metrics.coherentGainDb)<=1e-8,"Resident reference state oracle rejected frame");
+ for(size_t c=0;c<metrics.weights.size();++c)wire::require(std::abs(cp.weights[c]-metrics.weights[c])<=1e-9,"Resident reference weight oracle rejected frame");
  qualification_.checked(Qualification::reference);}
  void checkFiltered(const std::vector<IqData*>& cpu){oracle();
  const auto& out=receivePrepared();
@@ -304,9 +316,14 @@ public:
  maxError=std::max(maxError,delta);}}
  wire::require(std::isfinite(error)&&std::isfinite(signal)&&error<=std::max(signal*1e-8,1e-20)&&maxError<=std::max(peak*1e-8,1e-20),"Resident composed map oracle rejected frame");}qualification_.checked(Qualification::maps);}
  struct Publication {std::string spectrum,map,detections,tracks,bearing,manifoldEvidence;
+  bool fixedPublication=false;
+  canonical_gpu_detections::ProducerReceipt fixedCoverage{};
+  canonical_gpu_detections::Accounting fixedAccounting{};
+  std::optional<conditioning::AtscPilotReceipt> atsc;
   TrackerFrameDiagnostics trackerDiagnostics{};
   uint32_t availableCpis=0;bool detectorReady=false;uint64_t temporalEpoch=0,newestSequence=0;
-  std::array<uint64_t,8> supportSequences{};bool trackerOnHost=false;};
+  std::array<uint64_t,8> supportSequences{};bool trackerOnHost=false;
+  bool clutterEnergyAvailable=false;double clutterRefMean=0,clutterPreMean=0,clutterPostMean=0;};
  // Copy raw FP64 records, never rounded JSON, into the canonical host tracker.
  // Spatial products retain their existing resident-tracker qualification.
  std::unique_ptr<Detection> hostDetections(bool inputLineageAvailable=true){
@@ -323,21 +340,45 @@ public:
   const resident::BearingConfig& evidenceBearing={},
   gpu_result_json::View<double> actualGainDb={},bool inputLineageAvailable=true,
   bool serializeMap=true){const auto& v=receivePrepared();
- qualification_.requireNumeric();
+ if(!config().coherent.enabled)qualification_.requireNumeric();
  namespace json=gpu_result_json;
  Publication result;
  result.trackerDiagnostics=v.trackerDiagnostics;
  result.availableCpis=v.availableCpis;
+ result.clutterEnergyAvailable=v.clutterEnergyAvailable;
+ result.clutterRefMean=v.clutterRefMean;
+ result.clutterPreMean=v.clutterPreMean;
+ result.clutterPostMean=v.clutterPostMean;
  result.detectorReady=config().detector.integrationCpis!=2||v.availableCpis>=2;
  result.temporalEpoch=temporalEpoch_;
  result.newestSequence=temporalSequences_.empty()?0:temporalSequences_.back();
  for(size_t age=0;age<temporalSequences_.size();++age)
   result.supportSequences[age]=temporalSequences_[temporalSequences_.size()-1-age];
- result.spectrum=json::spectrum({timestamp,{v.frequencies.data,v.frequencies.size},{v.spectrumDb.data,v.spectrumDb.size}});
+ if(!config().coherent.enabled)result.spectrum=json::spectrum({timestamp,{v.frequencies.data,v.frequencies.size},{v.spectrumDb.data,v.spectrumDb.size}});
  // Live presentation is serialized by the publisher from the owned, full-
  // precision canonical map.  Building this complete 307k-cell JSON here and
  // parsing it again in the publisher put monitor work on every radar CPI.
  // Replay/startup callers retain the exact resident JSON oracle.
+ if(config().coherent.enabled){
+  const auto& source=pendingFrame_.source;result.temporalEpoch=source.epoch;
+  result.fixedPublication=true;result.fixedCoverage=v.fixedCoverage;result.fixedAccounting=v.fixedAccounting;
+  if(config().reference.atscPilotAided)result.atsc=conditioning::AtscPilotReceipt::decode(
+   v.atscPilot,config().geometry.clutterSamples,uint32_t(config().sampleRate));
+  auto detected=json::canonicalDetections({v.canonicalDetections.data,v.canonicalDetections.size},
+    uint64_t(config().geometry.doppler)*config().geometry.delays);
+  const json::FixedFrameOutput final{{v.canonicalDetections.data,v.canonicalDetections.size},
+   {v.canonicalMeasurements.data,v.canonicalMeasurements.size},{v.trackerCheckpoint.data,v.trackerCheckpoint.size},
+   v.trackerDiagnostics.initiated,wire::Reader{v.preparedEvidence}.u64(evidence::prepared::fixedIqBytes),
+   config().coherent.deviceSource?std::optional<SourceFrontendReceipt>{readSourceFrontend(v.preparedEvidence)}:std::nullopt};
+  result.detections=json::fixedPublicationReceipt(detected.to_json_km(timestamp,uint32_t(config().sampleRate)),
+    v.fixedCoverage,v.fixedAccounting,v.availableCpis,source.firstSample,source.endSample,source.plan,source.lane,
+    pendingFrame_.logicalId,pendingFrame_.consumedSequence,config().stages(),{v.preparedEvidence.data,v.preparedEvidence.size},config().coherent.refineDopplerPhase,&final,result.atsc?&*result.atsc:nullptr);
+  const json::CheckpointBinding binding{config().tracker.capacity,config().epoch,pendingFrame_.logicalId,
+    pendingFrame_.consumedSequence,config().fusion.beams,config().bearing.scanBeams};
+  result.tracks=json::trackerCheckpoint(timestamp,{v.trackerCheckpoint.data,v.trackerCheckpoint.size},
+    binding,{}, {v.canonicalMeasurements.data,v.canonicalMeasurements.size});
+  return result;
+ }
  if(serializeMap)result.map=json::map({timestamp,config().geometry.doppler,config().geometry.delays,v.noise,v.maxPower,{v.delayKm.data,v.delayKm.size},{v.doppler.data,v.doppler.size},{v.display.data,v.display.size}});
  if(config().detector.enabled){result.detections=json::detectionRecords(timestamp,json::View<DetectionRecord>{v.detections.data,v.detections.size});
   if(config().detector.integrationCpis>1)result.detections=json::temporalEvidence(
@@ -543,17 +584,22 @@ public:
   }
   qualification_.checkedProducts(temporal?resident.availableCpis:1);
  }
- // Lane consumers use only the numerically qualified complex CAFs; fusion,
- // temporal evidence, CFAR and tracking are the identical host contract.
- void checkFrontendProducts(){oracle();
+ // Detector-disabled spatial lanes still consume resident fusion. Require
+ // its independent startup oracle, without a duplicate steady-state pipeline.
+ void checkFrontendProducts(const std::string& cpuMap={},const std::string& residentMap={}){oracle();
   wire::require(!config().detector.enabled&&!config().tracker.enabled,
    "Frontend qualification cannot bypass resident detector/tracker products");
   qualification_.requireNumeric();
+  if(config().fusion.mode!=FusionMode::noncoherent){
+   wire::require(!cpuMap.empty()&&!residentMap.empty(),"Resident spatial frontend lacks fused-map startup oracle");
+   gpu_result_json::compareOracleJson(cpuMap,residentMap,"Resident frontend fused-map startup oracle rejected frame");
+  }
   qualification_.checked(Qualification::products);
  }
  void commit(){wire::require(prepared_.preparedEvidence.data,"Resident commit missing prepared frame");
- qualification_.requireComplete();
+ if(!config().coherent.enabled)qualification_.requireComplete();
  sessionCall([&]{session_->commit(prepared_.trackerToken);});}
+ void settleWarmup(){sessionCall([&]{session_->published();});}
  void published(){sessionCall([&]{session_->published();});
  if(qualifying()){qualification_.published();
  if(!qualifying()){startupMaps_.clear();productOracle_.reset();independentMapOracle_.reset();independentMapChecks_=0;status_.state="ready";

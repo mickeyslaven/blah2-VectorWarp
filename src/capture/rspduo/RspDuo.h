@@ -103,7 +103,7 @@ private:
   IqData* outputBuffer1 = nullptr;
   IqData* outputBuffer2 = nullptr;
   PairedCpiQueue* pairedCpiQueue = nullptr;
-  uint32_t pairedPublishedSamples = 0;
+  uint64_t pairedPublishedSamples = 0;
   std::atomic<bool> samplePositionAvailable{false};
   std::atomic<uint64_t> sampleEpoch{1}, nextEpochSample{0};
   void clear_pending_locked() noexcept;

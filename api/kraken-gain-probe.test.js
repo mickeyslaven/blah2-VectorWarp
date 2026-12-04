@@ -173,9 +173,9 @@ test('rejects uncalibrated, stale/wideband/independent, noise and retuning frame
   const c = config();
   const cases = [
     ...[0, 1, 2, 3, 5, 6].map(phase => [{phase}, 'UNCALIBRATED']),
-    ...[0x200, 0x400, 0x800].map(flag => [{phase: 4 | flag}, 'MODE']),
+    ...[0x200, 0x400, 0x800, 0x1000, 0x2000].map(flag => [{phase: 4 | flag}, 'MODE']),
     [{noise: 1}, 'UNCALIBRATED'], [{retune: 1}, 'RETUNING'],
-    [{phase: 7}, 'PROTOCOL'], [{phase: 4 | 0x1000}, 'PROTOCOL'],
+    [{phase: 7}, 'PROTOCOL'], [{phase: 4 | 0x4000}, 'PROTOCOL'],
     [{noise: 2}, 'PROTOCOL'], [{retune: 2}, 'PROTOCOL']
   ];
   for (const [change, code] of cases) {
@@ -375,4 +375,20 @@ test('settle cancellation interrupts retry pauses and bounded options reject bef
     await assert.rejects(waitForGainSettled(config(), options, {
       measure: async () => assert.fail('Invalid options started a probe')
     }), {code: 'KRAKEN_GAIN_PROBE_CONFIG'});
+});
+
+test('generic RTL-SDR (0x1000) and sweep (0x2000) phase flags fail as MODE rather than PROTOCOL', async () => {
+  const c = config();
+  for (const phase of [0x1004, 0x2004, 0x1804, 0x2804]) {
+    const {socket, promise} = injected(c);
+    const rejection = assert.rejects(promise, {code: 'KRAKEN_GAIN_PROBE_MODE'});
+    socket.emit('data', frame(c, {phase}));
+    await rejection;
+    assert.equal(socket.destroyed, true);
+  }
+  const {socket, promise} = injected(c);
+  const badFlags = assert.rejects(promise, {code: 'KRAKEN_GAIN_PROBE_PROTOCOL'});
+  socket.emit('data', frame(c, {phase: 0x4004}));
+  await badFlags;
+  assert.equal(socket.destroyed, true);
 });

@@ -372,7 +372,34 @@ const {DelayDopplerHistory} = require('./adsb-geometry');
   const retainedRound = await retained.getPresentation('aircraft');
   assert.deepEqual(retainedRound.aircraft.map(item => item.hex), ['abc001', 'abc002'],
     'Presentation retains each validated public source for a complete provider-pool round');
-  assert.equal((await retained.status()).presentation_max_position_age_s, 6.6);
+  assert.equal((await retained.status()).presentation_max_position_age_s, 15.6);
+
+  // Grounded aircraft are excluded from both presentation and strict scoring,
+  // while airborne aircraft bridge a single backed-off exchange failure.
+  let surfaceFails = false;
+  const surfaceSource = createAdsbSource({...config, truth: {adsb: {...config.truth.adsb,
+    max_position_age: 5, poll_interval: .25, exchange_poll_interval: 4, source_timeout: 4,
+    sources: ['exchange:https://surface.example/v2/point/1/2/60']}}}, {
+    now: () => clock,
+    fetchJson: async () => {
+      if (surfaceFails) throw new Error('HTTP 503');
+      return {now: clock / 1000, ac: [
+        {hex: 'ac685d', flight: 'SKW3857', lat: 40.491, lon: -80.233, alt_baro: 'ground',
+          alt_geom: 1175, gs: 0, track: null, seen_pos: 1.0},
+        {hex: 'a87654', flight: 'DAL1974', lat: 40.492, lon: -80.231, alt_baro: 'ground',
+          alt_geom: 1180, gs: 59.5, track: 280, seen_pos: 1.0},
+        {hex: 'ab9999', flight: 'AIR99', lat: 40.51, lon: -80.22, alt_baro: 3500,
+          alt_geom: 3600, gs: 150, track: 90, seen_pos: 2.0}]};
+    }});
+  const surfPres0 = await surfaceSource.getPresentation('aircraft');
+  assert.deepEqual(surfPres0.aircraft.map(item => item.hex), ['ab9999'],
+    'presentation excludes grounded aircraft (even with numeric alt_geom) and keeps airborne traffic');
+  assert.equal(surfPres0.vectorwarp_presentation.max_position_age_s, 18.25);
+  surfaceFails = true;
+  clock += 9000;
+  const surfPresRetry = await surfaceSource.getPresentation('aircraft');
+  assert.deepEqual(surfPresRetry.aircraft.map(item => item.hex), ['ab9999'],
+    'presentation bridges a single backed-off exchange failure on airborne aircraft');
 
   let presentationRelease;
   let presentationReads = 0;

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <deque>
 #include <stdexcept>
+#include <type_traits>
 
 namespace
 {
@@ -88,6 +89,22 @@ static std::optional<std::complex<double>> anchor_pilot(
     return std::nullopt;
   std::complex<double> correlation{};
   double referenceEnergy = 0, anchorEnergy = 0;
+  bool sameSamples = false;
+  if constexpr (std::is_same_v<Reference, Anchor>)
+    sameSamples = referenceSamples.data() && referenceSamples.data() == anchorSamples.data();
+  // A dedicated, unconditioned reference is its own physical phase anchor.
+  // Keep the original sample order and normalization, including finite-energy
+  // refusal; only the duplicate energy sums and self-correlation disappear.
+  // Null data() is a deque view, not proof that two inputs share storage.
+  if (sameSamples) {
+    for (std::size_t sample = 0; sample < referenceSamples.size(); ++sample) {
+      const std::complex<double> value = referenceSamples[sample];
+      if (!std::isfinite(value.real()) || !std::isfinite(value.imag())) return std::nullopt;
+      referenceEnergy += std::norm(value);
+    }
+    anchorEnergy = referenceEnergy;
+    correlation = {referenceEnergy, 0};
+  } else
   for (std::size_t sample = 0; sample < referenceSamples.size(); ++sample)
   {
     const std::complex<double> r = referenceSamples[sample];
@@ -117,6 +134,13 @@ ArrayReferenceSynthesizer::direct_path_anchor_pilot(
 std::optional<std::complex<double>>
 ArrayReferenceSynthesizer::direct_path_anchor_pilot(
   blah2::iq::SampleView referenceSamples,blah2::iq::SampleView anchorSamples)
+{
+  return anchor_pilot(referenceSamples,anchorSamples);
+}
+
+std::optional<std::complex<double>>
+ArrayReferenceSynthesizer::direct_path_anchor_pilot(
+  IqSampleView referenceSamples,blah2::iq::SampleView anchorSamples)
 {
   return anchor_pilot(referenceSamples,anchorSamples);
 }

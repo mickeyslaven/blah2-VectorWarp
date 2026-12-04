@@ -7,6 +7,7 @@ const {DelayDopplerHistory} = require('./adsb-geometry');
 const {forGeographicLane} = require('./replay-geographic-sites');
 const {effectiveDelayConfig} = require('../html/js/config_profiles');
 const measuredCoverage = require('../html/js/measured_track_coverage');
+const radarMetrics = require('../html/js/radar_statistics_metrics');
 const {SuspiciousTrackLedger} = require('./suspicious-track-ledger');
 
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -251,6 +252,15 @@ function aggregateAssociationStatistics(channels, passSets = [], directionalPass
     timing: {exact_timed_aircraft_cpis: exactTimed, audited_aircraft_cpis: audited,
       exact_fraction: audited ? exactTimed / audited : null},
     track_population: aggregateTrackPopulations(channels),
+    false_rates: radarMetrics.aggregateFalseRates(channels.map(channel => channel.false_rates)),
+    accuracy: radarMetrics.aggregateAccuracy(channels.map(channel => channel.accuracy)),
+    track_fragmentation_latency: radarMetrics.aggregateFragmentationAndLatency(
+      channels.map(channel => channel.track_fragmentation_latency)),
+    rf_health: radarMetrics.aggregateRfHealth(channels.map(channel => channel.rf_health)),
+    range_leaderboard: radarMetrics.aggregateRangeLeaderboard(channels.map(channel => ({
+      channel: channel.identity?.illuminator || channel.selected_channel,
+      range_leaderboard: channel.range_leaderboard
+    }))),
     measured_track_coverage: measuredCoverage.aggregate(channels.map(channel => channel.measured_track_basis)),
     unique_aircraft_passes: deduplicatedAssociationStatistics(passSets, directionalPassSets,
       channels.map(channel => channel.identity?.illuminator || channel.selected_channel))};
@@ -414,8 +424,16 @@ class MultiIlluminatorEvidence {
     if (!lane) return false;
     this.suspiciousLedger.accept(frame);
     for (const statistics of [lane.exact, lane.operational]) {
+      if (frame.map || frame.clutter_metrics || frame.atsc_reference) {
+        statistics.acceptMap?.(frame.map || {timestamp: frame.timestamp}, {
+          clutterMetrics: frame.clutter_metrics || null,
+          atscReference: frame.atsc_reference || null,
+          clutterAcceleration: frame.clutterAcceleration || null
+        });
+      }
       statistics.acceptDetection(frame.detections);
       statistics.acceptTracker(frame.tracks);
+      if (frame.bearing) statistics.acceptBearing?.(frame.bearing);
     }
     const eventTime = frame.detections?.eventTime || frame.tracks?.eventTime || null;
     const laneRate = Number(lane.illuminator.output_sample_rate_hz);
@@ -439,6 +457,13 @@ class MultiIlluminatorEvidence {
     lane.operational.acceptTiming(provisionalTimingFrame(observed,
       'multi_illuminator_host_arrival_estimate'));
     return true;
+  }
+
+  acceptGeolocation(frame) {
+    for (const lane of this.lanes.values()) {
+      lane.exact.acceptGeolocation?.(frame);
+      lane.operational.acceptGeolocation?.(frame);
+    }
   }
 
   suspiciousTracks(options = {}) { return this.suspiciousLedger.snapshot(options); }
@@ -490,10 +515,10 @@ class MultiIlluminatorEvidence {
       const statistics = timing === 'provisional' ? lane.operational : lane.exact;
       return typeof statistics.associationPasses === 'function' ? statistics.associationPasses() : [];
     });
-    const directionalPassSets = lanes.map(lane => {
+    const directionalPassSets = lanes.map((lane, index) => {
       const statistics = timing === 'provisional' ? lane.operational : lane.exact;
-      return typeof statistics.associationPasses === 'function' ?
-        statistics.associationPasses({durationMs: 24 * 60 * 60 * 1000}) : [];
+      const cutoff = (statistics.now?.() ?? Date.now()) - 24 * 60 * 60 * 1000;
+      return passSets[index].filter(pass => pass.finalized_at >= cutoff);
     });
     return {schema: `vectorwarp-${kind}-aggregate-v1`, scope: 'all-illuminators-non-merged',
       aggregate: true, selected_channel: null, timing_policy: timing,
@@ -525,6 +550,12 @@ class MultiIlluminatorEvidence {
         measured_track_basis: statistics.measuredTrackBasis(),
         selected_channel: lane.illuminator.id, updated_at: status.updated_at,
         association_statistics: associationStatistics(status),
+        false_rates: status.false_rates || null,
+        accuracy: status.accuracy || null,
+        track_fragmentation_latency: status.track_fragmentation_latency || null,
+        rf_health: status.rf_health || null,
+        range_leaderboard: status.range_leaderboard || null,
+        range_pd_curve: status.range_pd_curve || null,
         track_population: {...population,
           aircraft_like_candidates: (population.aircraft_like_candidates || []).slice(0, 10)},
         passes: typeof statistics.associationPasses === 'function' ?

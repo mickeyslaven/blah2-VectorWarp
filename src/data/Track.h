@@ -193,6 +193,8 @@ public:
   /// @param timestamp Current time (POSIX ms).
   /// @return JSON string.
   std::string to_json(uint64_t timestamp);
+  // Exact state and retained history for replay parity, excluding observers.
+  std::string primary_sha256() const;
 
 };
 

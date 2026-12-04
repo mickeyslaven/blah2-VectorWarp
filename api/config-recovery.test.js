@@ -240,6 +240,57 @@ function availablePort(usedPorts) {
     assert.equal(readConfig(file).validation.valid, true);
     assert.equal(migrateKnownDefaults(file), false,
       'the migration must be one-shot and leave current selectors untouched');
+    // Combined legacy migration: bare UHD address + deep 8-CPI TBD must succeed in one pass.
+    const combinedLegacy = configurationForReceiver('Usrp');
+    combinedLegacy.capture.device.address = 'localhost';
+    combinedLegacy.process.detection.enable = true;
+    combinedLegacy.process.detection.track_before_detect.enable = true;
+    combinedLegacy.process.tracker.initiate.M = 3;
+    combinedLegacy.process.tracker.initiate.N = 6;
+    combinedLegacy.process.tracker.delete = 5;
+    fs.writeFileSync(file, yaml.dump(combinedLegacy));
+    assert.equal(migrateKnownDefaults(file), true);
+    const afterCombined = readConfig(file);
+    assert.equal(afterCombined.validation.valid, true, afterCombined.validation.errors.join('; '));
+    assert.equal(afterCombined.config.capture.device.address, 'type=b200');
+    assert.ok(afterCombined.config.process.tracker.initiate.N >= 17);
+    assert.ok(afterCombined.config.process.tracker.delete >= 7);
+    // Legacy 2-CPI integration with M=3, N=4 must also repair disjoint confirmation.
+    const twoCpiLegacy = configurationForReceiver('Usrp');
+    twoCpiLegacy.process.detection.enable = true;
+    twoCpiLegacy.process.detection.integration_cpis = 2;
+    twoCpiLegacy.process.tracker.initiate.M = 3;
+    twoCpiLegacy.process.tracker.initiate.N = 4;
+    twoCpiLegacy.process.tracker.delete = 0;
+    fs.writeFileSync(file, yaml.dump(twoCpiLegacy));
+    assert.equal(migrateKnownDefaults(file), true);
+    assert.equal(readConfig(file).validation.valid, true);
+    // Pre-array-eigenbeam Kraken config omitting process.reference_synthesis stays configured.
+    const legacyKraken = configurationForReceiver('Kraken');
+    delete legacyKraken.process.reference_synthesis;
+    legacyKraken.capture.device.surveillance_channels = [1, 2, 3, 4];
+    fs.writeFileSync(file, yaml.dump(legacyKraken));
+    assert.equal(readConfig(file).setupRequired, false);
+    // Fresh unconfigured install must still validate when replay is enabled.
+    const replayOnly = require('./config-store').setupDefaults();
+    replayOnly.capture.replay.state = true;
+    replayOnly.capture.replay.channel_count = 2;
+    replayOnly.capture.replay.reference_channel = 0;
+    replayOnly.capture.replay.reference_mode = 'dedicated';
+    replayOnly.capture.replay.reference_channels = [0];
+    replayOnly.capture.replay.surveillance_channels = [1];
+    const replayCheck = require('./config-manager').validateConfig(replayOnly);
+    assert.equal(replayCheck.valid, true, replayCheck.errors.join('; '));
+    // macOS state rewrite must cover causal_funnel.path as well.
+    const savedMacState = process.env.VECTORWARP_MACOS_STATE;
+    try {
+      process.env.VECTORWARP_MACOS_STATE = '/tmp/vw-macos-state-test';
+      const macDefaults = require('./config-store').setupDefaults();
+      assert.ok(macDefaults.process.evidence.causal_funnel.path.startsWith('/tmp/vw-macos-state-test'));
+    } finally {
+      if (savedMacState === undefined) delete process.env.VECTORWARP_MACOS_STATE;
+      else process.env.VECTORWARP_MACOS_STATE = savedMacState;
+    }
     for (const gainControl of ['measured', 'measured_per_channel']) {
       for (const selection of ['recorder', 'bearing', 'detection']) {
         const configured = configurationForReceiver('Kraken');

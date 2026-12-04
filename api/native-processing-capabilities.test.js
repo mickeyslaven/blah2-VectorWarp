@@ -44,20 +44,22 @@ for (const report of ['', '{}', '{"schema":2,"portableGpu":true,"residentGpu":tr
     {id: '9:2:0', name: 'second FP64', shaderFloat64: true},
     {id: '1:2:1', name: 'first FP64', shaderFloat64: true},
     {id: '0:2:2', name: 'FP32', shaderFloat64: false}]};
-  assert.equal(selectResidentGpuDevice(mixedDriver), '1:2:1');
-  assert.equal(selectResidentGpuDevice({...mixedDriver, devices: [...mixedDriver.devices].reverse()}, ''), '1:2:1');
+  assert.equal(selectResidentGpuDevice(mixedDriver), '0:2:2');
+  assert.equal(selectResidentGpuDevice({...mixedDriver, devices: [...mixedDriver.devices].reverse()}, ''), '0:2:2');
   assert.equal(selectResidentGpuDevice(mixedDriver, '9:2:0'), '9:2:0');
+  assert.equal(selectResidentGpuDevice(mixedDriver, '0:2:2'), '0:2:2');
   assert.throws(() => selectResidentGpuDevice(mixedDriver, 'missing'), /selected-gpu-device-unavailable/);
-  assert.throws(() => selectResidentGpuDevice(mixedDriver, '0:2:2'), /lacks-shaderFloat64/);
   assert.throws(() => selectResidentGpuDevice({...driverStatus, devices: []}), /no-device-with-required-features/);
-  assert.throws(() => selectResidentGpuDevice({...mixedDriver, devices: [mixedDriver.devices[2]]}), /no-device-with-required-features/);
+  assert.equal(selectResidentGpuDevice({...mixedDriver, devices: [mixedDriver.devices[2]]}), '0:2:2');
   assert.throws(() => selectResidentGpuDevice({...mixedDriver, devices: [mixedDriver.devices[0], mixedDriver.devices[0]]}), /invalid-gpu-device-report/);
-  for (const deviceSelector of ['missing', '0:2:2']) {
-    const denied = enrichNativeProcessingCapabilities(available, {executable,
-      driverStatus: mixedDriver, deviceSelector});
-    assert.equal(denied.stages.resident.selectable, false);
-    assert.equal(denied.stages.portable.selectable, true);
-  }
+  const deniedMissing = enrichNativeProcessingCapabilities(available, {executable,
+    driverStatus: mixedDriver, deviceSelector: 'missing'});
+  assert.equal(deniedMissing.stages.resident.selectable, false);
+  assert.equal(deniedMissing.stages.portable.selectable, true);
+  assert.equal(enrichNativeProcessingCapabilities(available, {executable,
+    driverStatus: mixedDriver, deviceSelector: '0:2:2'}).stages.resident.selectable, true);
+  assert.equal(enrichNativeProcessingCapabilities(available, {executable,
+    driverStatus: {...mixedDriver, devices: [mixedDriver.devices[2]]}, deviceSelector: 'auto'}).stages.resident.selectable, true);
   assert.equal(enrichNativeProcessingCapabilities(available, {executable,
     driverStatus: mixedDriver, deviceSelector: 'auto'}).stages.resident.selectable, true);
   const queriedDriver = await readGpuDriverStatus({executable,
@@ -260,8 +262,12 @@ for (const report of ['', '{}', '{"schema":2,"portableGpu":true,"residentGpu":tr
   assert.equal(portable.stages.portable.executed, true);
   assert.equal(portable.stages.resident.selected, false);
   assert.equal(portable.stages.resident.executed, false);
-  assert.equal(portable.stages.resident.selectable, false);
-  assert.equal(portable.stages.resident.reason, 'no-device-with-required-features');
+  assert.equal(portable.stages.resident.selectable, true);
+  assert.equal(portable.stages.resident.reason, '');
+  const noDevices = enrichNativeProcessingCapabilities(available, {executable,
+    driverStatus: {...driverStatus, devices: []}});
+  assert.equal(noDevices.stages.resident.selectable, false);
+  assert.equal(noDevices.stages.resident.reason, 'no-device-with-required-features');
   const idle = enrichNativeProcessingCapabilities(available, {executable, driverStatus});
   assert.equal(idle.stages.portable.loadable, true); // driver-status loads this module only
   assert.equal(idle.stages.resident.loadable, null);

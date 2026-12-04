@@ -28,7 +28,10 @@ private:
   std::string heimdallHost;
   uint16_t heimdallPort;
   std::atomic<bool> running{false};
+  mutable std::mutex socketMutex;
   int socketFd{-1};
+  void close_socket(bool doShutdown) noexcept;
+  int current_socket_fd() const noexcept;
   std::unique_ptr<blah2::KrakenClipRecorder> clipRecorder;
   std::atomic<bool> samplePositionAvailable{false};
   std::atomic<uint64_t> sampleEpoch{0};
@@ -65,6 +68,7 @@ public:
   Kraken(std::string type, uint32_t fc, uint32_t fs, std::string path,
     bool *saveIq, std::size_t channelCount, std::string heimdallHost,
     uint16_t heimdallPort);
+  ~Kraken() override;
   void process(IqData *buffer1, IqData *buffer2) override;
   void process(const std::vector<IqData *>& buffers) override;
   void start() override;

@@ -95,6 +95,18 @@ class NativeOutputPathwayContract(unittest.TestCase):
         self.assertIn("frame.publicationSequence == entry.first", snapshot)
         self.assertIn("result.push_back(entry)", snapshot)
 
+    def test_split_submission_borrows_owned_input_and_joins_before_backend_recovery(self):
+        main = (ROOT / "src/blah2.cpp").read_text()
+        submit = main.split("splitSubmission.emplace(", 1)[1].split("}else if(multiGpuChannelizer)", 1)[0]
+        self.assertIn("multiGpuSubmissionExecutor->submit(", submit)
+        self.assertIn("backend=multiGpuChannelizer.get(),&input=multiGpuStagingInput", submit)
+        self.assertIn("firstInputSample]{backend->begin(input,firstInputSample);}", submit)
+        self.assertNotIn("runtimeFallback", submit)
+        finish = main.split("const auto finishCurrent=[&]", 1)[1].split("if(!haveChannelized)", 1)[0]
+        self.assertLess(finish.index("splitSubmission->get()"), finish.index('runtimeFallback("begin"'))
+        self.assertLess(finish.index("splitSubmission->get()"), finish.index("finishLeasedFrame()"))
+        self.assertIn("std::optional<blah2::multi_illuminator::PendingSubmission> splitSubmission;", main)
+
     def test_replay_is_not_gated_on_a_live_device(self):
         capture = (ROOT / "src/capture/Capture.cpp").read_text()
         self.assertIn("if ((replay || device) && !inputStopped.load())", capture)
@@ -226,7 +238,7 @@ class NativeOutputPathwayContract(unittest.TestCase):
         self.assertTrue("if(residentMode)throw" in resident_guard)
         # Only coherent resident products need this template. Noncoherent
         # resident frontends feed the canonical shared FP64 host products.
-        self.assertIn("if (coherentFusion && residentMode) multiConfig.residentProductTemplate = residentConfig", main)
+        self.assertIn("if ((coherentFusion||canonicalResident||!residentHostProducts) && residentMode) multiConfig.residentProductTemplate = residentConfig", main)
         radar = (ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text()
         self.assertIn("if (residentRequired && !residentProductRoute)", radar)
         self.assertIn("requires a qualified resident backend", radar)

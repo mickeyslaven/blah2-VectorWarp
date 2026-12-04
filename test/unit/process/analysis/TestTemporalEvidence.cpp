@@ -7,15 +7,20 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include "rapidjson/document.h"
 
+#include <algorithm>
 #include <complex>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace
@@ -34,6 +39,579 @@ Map<std::complex<double>> map(uint32_t rows, uint32_t columns)
       result.data[row][column] = {};
   }
   return result;
+}
+
+void constantMatchedTraining(blah2::detection::CoherentIntegrationMetrics& metrics,
+    size_t index, int guard, int train, double power = 1) {
+  const auto& bank = metrics.banks[index];
+  const int columns = int(bank.map->cols());
+  metrics.matchedTraining[index].resize(bank.valid.size()); metrics.matchedValid[index] = bank.valid;
+  for (size_t cell = 0; cell < bank.valid.size(); ++cell) {
+    const int column = int(cell % columns);
+    const uint32_t count = uint32_t(std::max(0, column - guard) - std::max(0, column - guard - train) +
+      std::min(columns, column + guard + train + 1) - std::min(columns, column + guard + 1));
+    metrics.matchedTraining[index][cell] = {power * count, count};
+  }
+}
+
+TEST_CASE("retained sparse power priors preserve dense motion and exact support", "[temporal][causal-gpu-prior]")
+{
+  using Engine = blah2::integration::TemporalEvidence;
+  for (bool gated : {false, true}) for (double drift : {0., -.2}) {
+    Engine::Config config{8, 1, 2, drift, gated ? 4u : 0u, gated ? 0u : UINT32_MAX};
+    config.sourceDomain = {true, 2, 1.};
+    Engine dense(config), sparse(config);
+    auto input = map(9, 25);
+    std::vector<uint32_t> beams(225);
+    std::array<uint64_t, 3> nonzeroMotion{}, driftedPaths{}, unsupported{};
+    // Keep a stable physical-beam region alongside incompatible histories so
+    // fractional depth8 has both supported and refused paths under the gate.
+    const auto beamAt = [](uint64_t sequence, uint64_t row, uint64_t column) {
+      return column >= 12 ? 1u : 1u + uint32_t((sequence + row + column) % 4);
+    };
+    for (uint64_t sequence = 1; sequence <= 10; ++sequence) {
+      for (uint32_t row = 0; row < 9; ++row) for (uint32_t column = 0; column < 25; ++column) {
+        input.data[row][column] = {double((sequence * 13 + row * 7 + column * 3) % 17), .25};
+        beams[row * 25 + column] = beamAt(sequence, row, column);
+      }
+      const auto full = dense.process(input, 7, sequence, nullptr, gated ? &beams : nullptr);
+      sparse.retain(input, 7, sequence, nullptr, gated ? &beams : nullptr);
+      const auto prior = sparse.priorGuide();
+      REQUIRE(prior.rows == 9); REQUIRE(prior.columns == 25);
+      REQUIRE(prior.availableCpis == full.availableCpis);
+      REQUIRE(prior.delay == input.delay); REQUIRE(prior.doppler == input.doppler);
+      for (size_t index = 0; index < prior.windows.size(); ++index) {
+        const auto& bank = full.banks[index + 1];
+        REQUIRE(bool(prior.windows[index].depth) == bank.ready);
+        if (!bank.ready) continue;
+        REQUIRE(prior.windows[index].sequences == bank.window.sequences);
+        for (uint64_t cell = 0; cell < 225; ++cell) {
+          const auto selected = sparse.supportedMotion(cell, prior.windows[index], [](const auto&) { return true; });
+          REQUIRE(bool(selected) == bool(bank.lineageAt(cell).depth));
+          if (selected) {
+            REQUIRE(selected->delay == bank.motion[cell].delay);
+            REQUIRE(selected->doppler == bank.motion[cell].doppler);
+            nonzeroMotion[index] += selected->delay != 0 || selected->doppler != 0;
+            const auto path = sparse.auditPath(cell, bank.depth, selected->doppler, selected->delay, false);
+            REQUIRE(path.valid);
+            for (uint32_t age = 0; age < bank.depth; ++age) {
+              const auto source = path.cells[age];
+              REQUIRE(config.sourceDomain.contains(input.delay[source % 25], input.doppler[source / 25]));
+              if (gated) REQUIRE(beams[cell] == beamAt(sequence - age, source / 25, source % 25));
+              driftedPaths[index] += int(source % 25) != int(cell % 25) - selected->delay * int(age);
+            }
+          } else ++unsupported[index];
+        }
+      }
+    }
+    for (size_t index = 0; index < nonzeroMotion.size(); ++index) {
+      CAPTURE(gated, drift, index);
+      REQUIRE(nonzeroMotion[index] > 0);
+      REQUIRE(unsupported[index] > 0);
+      if (drift != 0) REQUIRE(driftedPaths[index] > 0);
+    }
+    auto stale = sparse.priorGuide().windows[2];
+    ++stale.sequences[7];
+    REQUIRE_THROWS_AS(sparse.supportedMotion(100, stale, [](const auto&) { return true; }), std::invalid_argument);
+    sparse.reset(); REQUIRE(sparse.priorGuide().availableCpis == 0);
+    sparse.retain(input, 8, 1, nullptr, gated ? &beams : nullptr);
+    REQUIRE(sparse.priorGuide().windows[0].depth == 0);
+    REQUIRE_THROWS_AS(sparse.retain(input, 8, 3, nullptr, gated ? &beams : nullptr), std::invalid_argument);
+  }
+}
+
+TEST_CASE("unavailable coherent execution preserves the complete power family", "[temporal][coherent][fallback]")
+{
+  blah2::detection::CoherentIntegrationMetrics coherent;
+  coherent.banks[0].ready = true;
+  coherent.banks[0].map = std::make_unique<Map<std::complex<double>>>(1, 1);
+  coherent.banks[0].valid = {0};
+  REQUIRE_FALSE(blah2::detection::coherentFamilyAvailable(&coherent));
+  coherent.banks[0].valid[0] = 1;
+  REQUIRE_FALSE(blah2::detection::coherentFamilyAvailable(&coherent));
+  coherent.matchedValid[0] = {1}; coherent.matchedTraining[0] = {{1, 1}};
+  REQUIRE(blah2::detection::coherentFamilyAvailable(&coherent));
+}
+
+TEST_CASE("offline fixed coherent publication recovers phase support with a reserved PFA",
+    "[temporal][coherent][publication]")
+{
+  using namespace blah2::detection;
+  CoherentIntegrationConfig config; config.enabled = true;
+  config.policy = CoherentResearchPolicy::fixedHypothesisPublicationV1;
+  DetectorIntegration candidate(8, 0, 0, 0, UINT32_MAX, config), baseline(8, 0);
+  config.enabled = false;
+  DetectorIntegration disabled(8, 0, 0, 0, UINT32_MAX, config);
+  CfarDetector1D detector(.001, 1, 6, 0, 0, 8);
+  Centroid centroid(1, 1, 1); Interpolate interpolate(true, true);
+  IntegrationMetrics metrics;
+  std::unique_ptr<Map<std::complex<double>>> frame;
+  std::unique_ptr<Detection> detected;
+  for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+    auto complex = map(1, 65); complex.doppler = {0};
+    for (auto& value : complex.data[0])
+      value = .2 + std::polar(1., 2 * std::acos(-1.) * double(sequence) / 8);
+    complex.data[0][32] = {1.2, 0}; complex.set_metrics();
+    frame = std::make_unique<Map<std::complex<double>>>(complex);
+    auto power = std::make_unique<Map<std::complex<double>>>(complex);
+    auto dormant = std::make_unique<Map<std::complex<double>>>(complex);
+    const auto expected = baseline.process(power, 29, (sequence - 1) * 100, sequence * 100, true);
+    auto inactive = disabled.process(dormant, 29, (sequence - 1) * 100, sequence * 100, true);
+    metrics = candidate.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+    CoherentIntegrationInput input;
+    input.complex = &complex; input.pilot = std::complex<double>{1, 0}; input.captureSampleRateHz = 100;
+    candidate.qualifyCoherent(metrics, &input, (sequence - 1) * 100, *frame, &detector);
+    disabled.qualifyCoherent(inactive, &input,
+      (sequence - 1) * 100, *dormant, &detector);
+    REQUIRE_FALSE(inactive.coherent);
+    const auto reference = detectProducts(*power, detector, centroid, interpolate, expected);
+    const auto unchanged = detectProducts(*dormant, detector, centroid, interpolate, inactive);
+    REQUIRE(unchanged->primary_sha256() == reference->primary_sha256());
+    detected = detectProducts(*frame, detector, centroid, interpolate, metrics);
+    REQUIRE(metrics.coherent->publication);
+    const auto& fixed = *metrics.coherent->publication;
+    REQUIRE(fixed.declaredTrials == 28);
+    REQUIRE(fixed.familyPfa == .0005);
+    REQUIRE(fixed.hypothesisPfa == .0005 / 28);
+    if (sequence == 8) {
+      REQUIRE(reference->get_nDetections() == 0);
+      REQUIRE(fixed.available);
+      REQUIRE(detected->get_nDetections() == 1);
+      const auto& lineage = detected->get_evidence().front();
+      REQUIRE(lineage.bank >= 5); REQUIRE(lineage.bank <= 7);
+      REQUIRE(Detection::valid_evidence(lineage));
+      REQUIRE(lineage.newestSequence == 8);
+      REQUIRE(metrics.coherent->publishedDetections[lineage.bank - 5] == 1);
+    }
+  }
+  rapidjson::Document receipt; receipt.Parse(annotateIntegration("{}", metrics).c_str());
+  REQUIRE_FALSE(receipt.HasParseError());
+  const auto& qualification = receipt["detector_integration"]["coherent_qualification"];
+  REQUIRE_FALSE(qualification["production_qualified"].GetBool());
+  REQUIRE(qualification["power_family_pfa"].GetDouble() + qualification["coherent_family_pfa"].GetDouble() == .001);
+  REQUIRE(qualification["fixed_union"]["declared_hypotheses"].GetUint64() == 28);
+  // Refusal clears only phase history; power keeps the same reserved PFA.
+  candidate.qualifyCoherent(metrics, nullptr, 700, *frame, &detector);
+  REQUIRE_FALSE(coherentFamilyAvailable(metrics.coherent.get()));
+  auto reserved = detector.forIntegration(8, 2);
+  auto powerOnly = metrics; powerOnly.coherent.reset();
+  const double currentTrials = track_before_detect::passTrials(8, 0, 0,
+    track_before_detect::detectorPassCount(8) - 1);
+  auto fullCurrent = detector.forIntegration(1, currentTrials);
+  auto halfCurrent = detector.forIntegration(1, 2 * currentTrials);
+  const CfarDetector1D::Training noise{12 * 1.44, 12};
+  const double splitPower = (fullCurrent->matchedThreshold(noise) + halfCurrent->matchedThreshold(noise)) / 2;
+  for (double amplitude : {std::sqrt(splitPower), 100.}) {
+    metrics.evidence->currentMap->data[0][48] = {amplitude, 0};
+    metrics.evidence->currentMap->set_metrics();
+    const auto fallback = detectProducts(*frame, detector, centroid, interpolate, metrics);
+    const auto expected = detectProducts(*frame, *reserved, centroid, interpolate, powerOnly);
+    const auto unsplit = detectProducts(*frame, detector, centroid, interpolate, powerOnly);
+    REQUIRE(fallback->primary_sha256() == expected->primary_sha256());
+    REQUIRE(unsplit->get_nDetections() == 1);
+    REQUIRE(fallback->get_nDetections() == uint64_t(amplitude == 100.));
+  }
+}
+
+TEST_CASE("fixed coherent publication preserves canonical fractional range walk",
+    "[temporal][coherent][fractional-publication]")
+{
+  using namespace blah2::detection;
+  using Engine = blah2::integration::CoherentPathEvidence;
+  using Complex = std::complex<double>;
+  constexpr uint32_t columns = 65, rate = 1000, hop = 100, cut = 32;
+  constexpr double drift = -.0125, frequency = 20, center = 137;
+  const double tau = 2 * std::acos(-1.);
+  for (bool fractional : {false, true}) for (bool spatial : {false, true})
+      for (uint32_t captureRatio : {1u, 2u}) {
+    CoherentIntegrationConfig config; config.enabled = true;
+    config.policy = CoherentResearchPolicy::fixedHypothesisPublicationV1;
+    const auto motion = track_before_detect::encodeMotionBins(0, 0, fractional);
+    DetectorIntegration publication(8, motion, drift, spatial ? 1 : 0,
+      UINT32_MAX, config, {}, {}, center, rate);
+    Engine::Config canonical; canonical.minimumCoherence = 0;
+    canonical.delayMotionBins = canonical.dopplerMotionBins = 0;
+    canonical.refineDopplerPhase = true; canonical.interpolateDelay = fractional;
+    canonical.delayDriftPerHz = fractional ? drift : 0;
+    canonical.heterodyneCenterHz = center; canonical.delaySampleRateHz = rate;
+    canonical.beamCount = spatial ? 1 : 0;
+    Engine reference(canonical);
+    auto roundedConfig = canonical; roundedConfig.interpolateDelay = false;
+    Engine rounded(roundedConfig);
+    std::vector<uint32_t> beams(columns, 1);
+    std::vector<Complex> weights{{1, 0}};
+    for (uint64_t cpi = 0; cpi < 8; ++cpi) {
+      auto source = std::make_shared<Map<Complex>>(map(1, columns));
+      source->doppler = {frequency};
+      for (uint32_t column = 0; column < columns; ++column)
+        source->data[0][column] = std::polar(1., tau *
+          (.125 * (column - drift * frequency * cpi) + center * column / rate + frequency * .1 * cpi));
+      source->set_metrics();
+      auto power = std::make_unique<Map<Complex>>(*source);
+      const uint64_t first = cpi * hop * captureRatio, end = first + hop * captureRatio;
+      auto metrics = publication.process(power, 41, first, end, true);
+      CoherentIntegrationInput input;
+      input.complex = source.get(); input.pilot = Complex{1, 0};
+      input.captureSampleRateHz = rate * captureRatio;
+      std::vector<std::shared_ptr<Map<Complex>>> channels{source};
+      Engine::SpatialInput projection{{source.get()}, channels, weights, 1};
+      if (spatial) {
+        input.beams = &beams; input.channelMaps = &channels; input.spatialWeights = &weights;
+        input.spatialBeams = input.spatialChannels = 1;
+      }
+      publication.qualifyCoherent(metrics, &input, first, *power);
+      const auto expected = reference.process(*source, metrics.window.epoch,
+        metrics.window.newestSequence, first, input.captureSampleRateHz,
+        input.beams, end, nullptr, nullptr, spatial ? &projection : nullptr, metrics.evidence.get());
+      const auto integer = rounded.process(*source, metrics.window.epoch,
+        metrics.window.newestSequence, first, input.captureSampleRateHz,
+        input.beams, end, nullptr, nullptr, spatial ? &projection : nullptr, metrics.evidence.get());
+      REQUIRE(metrics.coherent);
+      for (uint32_t index = 0; index < expected.size(); ++index) {
+        const auto& actual = metrics.coherent->banks[index];
+        REQUIRE(actual.ready == expected[index].ready);
+        if (!actual.ready) continue;
+        REQUIRE(actual.valid == expected[index].valid);
+        REQUIRE(actual.map->data == expected[index].map->data);
+        REQUIRE(actual.phaseTrial == expected[index].phaseTrial);
+        REQUIRE(actual.whiteRangeNoiseGain == expected[index].whiteRangeNoiseGain);
+        REQUIRE(actual.firstSamples == expected[index].firstSamples);
+        if (fractional && cpi == 7) {
+          REQUIRE(actual.coherence[cut] > .9999);
+          REQUIRE(std::abs(actual.map->data[0][cut] -
+            std::sqrt(double(actual.depth)) * source->data[0][cut]) < .005);
+          REQUIRE(actual.map->data[0][cut] != integer[index].map->data[0][cut]);
+          REQUIRE_FALSE(actual.valid[0]);
+          REQUIRE_FALSE(actual.valid[columns - 1]);
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("offline fixed coherent candidates use canonical publication and tracker lineage",
+    "[temporal][coherent][publication][lineage]")
+{
+  using namespace blah2::detection;
+  DetectorIntegration integration(8, 0);
+  CfarDetector1D detector(.001, 1, 6, 0, 0, 8);
+  Centroid centroid(1, 1, 1); Interpolate interpolate(true, true);
+  std::unique_ptr<Map<std::complex<double>>> frame;
+  IntegrationMetrics metrics;
+  for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+    frame = std::make_unique<Map<std::complex<double>>>(map(1, 65));
+    for (auto& value : frame->data[0]) value = {1, 0};
+    frame->set_metrics();
+    metrics = integration.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+  }
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->policy = CoherentResearchPolicy::fixedHypothesisPublicationV1;
+  metrics.coherent->publication.emplace();
+  auto& fixed = *metrics.coherent->publication; fixed.available = true;
+  fixed.windows[2] = metrics.evidence->banks[3].window;
+  metrics.coherent->banks[2].map = std::make_unique<Map<std::complex<double>>>(*frame);
+  CoherentCfarUnion::Candidate accepted;
+  accepted.delay = 31; accepted.doppler = -.5; accepted.snr = 20; accepted.ratio = 3;
+  accepted.fixed.depth = 8; accepted.fixed.beam = 2; accepted.fixed.motion = {1, -1};
+  fixed.candidates.push_back(accepted);
+  auto detected = detectProducts(*frame, detector, centroid, interpolate, metrics,
+    nullptr, [](uint32_t, uint32_t) { return 1u; });
+  REQUIRE(detected->get_nDetections() == 1);
+  REQUIRE(detected->get_spatial().front() == 2);
+  const auto& source = detected->get_evidence().front();
+  REQUIRE(source.bank == 7); REQUIRE(source.depth == 8);
+  REQUIRE(source.delayMotion == 1); REQUIRE(source.dopplerMotion == -1);
+  REQUIRE(source.sequences == fixed.windows[2].sequences);
+  Tracker tracker(4, 25, 20, 1, 0, 100, 2, -100);
+  tracker.configureSpatialAssociation(4, 1, 4);
+  tracker.configureMaximumEvidenceDepth(8);
+  REQUIRE(trackProducts(*detected, tracker, 8000, metrics)->get_n() == 1);
+  REQUIRE(tracker.frame_diagnostics().independentCredits == 1);
+  metrics.historyReset = false;
+  trackProducts(*detected, tracker, 8001, metrics);
+  REQUIRE(tracker.frame_diagnostics().independentCredits == 0);
+}
+
+TEST_CASE("bounded coherent candidate receipts retain exact per-cell diagnostics", "[temporal][coherent][receipt]")
+{
+  using namespace blah2::detection;
+  IntegrationMetrics metrics; metrics.cpis = 8;
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->policy = CoherentResearchPolicy::fractionalObservationV1;
+  metrics.coherent->declaredCoherentTrials = 28;
+  auto& bank = metrics.coherent->banks[2]; bank.ready = true; bank.depth = 8;
+  bank.map = std::make_unique<Map<std::complex<double>>>(map(1, 2));
+  for (auto& value : bank.map->data[0]) value = {1, 0};
+  bank.map->set_metrics(); bank.valid = {1, 1}; bank.motion.resize(2);
+  bank.coherence = {.25, .9}; bank.whiteRangeNoiseGain = {1.125};
+  bank.sampleRateHz = 24576000;
+  bank.window.epoch = 9007199254741001ULL; bank.window.newestSequence = 9007199254741010ULL;
+  bank.window.depth = 8;
+  for (uint32_t age = 0; age < 8; ++age) {
+    bank.window.sequences[age] = bank.window.newestSequence - age;
+    bank.window.firstSamples[age] = 9007199254741100ULL - age * 10;
+    bank.window.endSamples[age] = bank.window.firstSamples[age] + 10;
+  }
+  CoherentIntegrationMetrics::CandidateFate candidate;
+  candidate.column = 0; metrics.coherent->candidateFates[2].push_back(candidate);
+  candidate.column = 1; metrics.coherent->candidateFates[2].push_back(candidate);
+  rapidjson::Document receipt; receipt.Parse(annotateIntegration("{}", metrics).c_str());
+  REQUIRE_FALSE(receipt.HasParseError());
+  const auto& qualification = receipt["detector_integration"]["coherent_qualification"];
+  REQUIRE(std::string(qualification["research_policy"].GetString()) == coherentResearchPolicyName(metrics.coherent->policy));
+  REQUIRE_FALSE(qualification["production_qualified"].GetBool());
+  const auto& candidates = qualification["banks"][2]["candidate_fates"];
+  REQUIRE(candidates.Size() == 2); REQUIRE(candidates[0]["coherence"].GetDouble() == .25);
+  REQUIRE(candidates[1]["coherence"].GetDouble() == .9);
+  REQUIRE(candidates[0]["white_range_noise_gain"].GetDouble() == 1.125);
+  REQUIRE(candidates[1]["white_range_noise_gain"].IsNull());
+  const auto& lineage = candidates[0]["lineage"];
+  REQUIRE(std::string(lineage["history_epoch_exact"].GetString()) == "9007199254741001");
+  REQUIRE(std::string(lineage["newest_sequence_exact"].GetString()) == "9007199254741010");
+  REQUIRE(lineage["sample_rate_hz"].GetUint() == bank.sampleRateHz);
+  for (uint32_t age = 0; age < 8; ++age) {
+    REQUIRE(std::string(lineage["support_sequences_exact"][age].GetString()) == std::to_string(bank.window.sequences[age]));
+    REQUIRE(std::string(lineage["support_first_samples_exact"][age].GetString()) == std::to_string(bank.window.firstSamples[age]));
+    REQUIRE(std::string(lineage["support_end_samples_exact"][age].GetString()) == std::to_string(bank.window.endSamples[age]));
+  }
+  REQUIRE(metrics.coherent->candidateFates[2].size() == 2);
+  REQUIRE(metrics.coherent->declaredCoherentTrials == 28);
+}
+
+TEST_CASE("qualified coherent observations cannot replace or publish primary evidence",
+    "[temporal][coherent][fallback][lineage]")
+{
+  using namespace blah2::detection;
+  constexpr uint32_t rows = 3, columns = 33;
+  constexpr int32_t minimumDelay = 0;
+  constexpr double minimumAbsDoppler = 0;
+  DetectorIntegration integration(8, 0);
+  CfarDetector1D detector(1e-6, 1, 4, minimumDelay, minimumAbsDoppler, 8);
+  Centroid centroid(1, 1, 10); Interpolate interpolate(true, true);
+  std::unique_ptr<Map<std::complex<double>>> frame;
+  IntegrationMetrics metrics;
+  for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+    frame = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+    for (auto& row : frame->data) for (auto& value : row) value = {1, 0};
+    // Only the accumulated power history contains this target on CPI eight.
+    if (sequence < 8) frame->data[1][16] = {1000, 0};
+    frame->set_metrics();
+    metrics = integration.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+  }
+  CfarDetector1D::Trials powerTrials;
+  const auto fallback = detectProducts(*frame, detector, centroid, interpolate,
+    metrics, nullptr, {}, &powerTrials);
+  REQUIRE(fallback->get_nDetections() == 1);
+  REQUIRE(fallback->get_evidence().front().depth > 1);
+  REQUIRE(fallback->get_evidence().front().bank < 5);
+
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->declaredCoherentTrials = 28;
+  metrics.coherent->reason = "observation_only_scores";
+  auto& bank = metrics.coherent->banks[2];
+  bank.ready = true; bank.depth = 8;
+  bank.map = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+  for (auto& row : bank.map->data) for (auto& value : row) value = {1, 0};
+  bank.valid.assign(rows * columns, 1); bank.motion.resize(rows * columns);
+  bank.window = metrics.evidence->banks[3].window;
+  constantMatchedTraining(*metrics.coherent, 2, 1, 4);
+  CfarDetector1D::Trials coherentTrials;
+  auto selected = detectProducts(*frame, detector, centroid, interpolate,
+    metrics, nullptr, {}, &coherentTrials);
+  REQUIRE(selected->get_nDetections() == 1);
+  REQUIRE(selected->get_evidence().front().bank < 5);
+  REQUIRE(metrics.coherent->acceptedCells[2] == 0);
+  // The fixture includes delay -1, outside this detector's admitted domain.
+  const uint64_t admittedCells = uint64_t(std::count_if(frame->delay.begin(), frame->delay.end(),
+    [](double delay) { return delay >= minimumDelay; })) *
+    uint64_t(std::count_if(frame->doppler.begin(), frame->doppler.end(),
+      [](double doppler) { return std::abs(doppler) >= minimumAbsDoppler; }));
+  REQUIRE(admittedCells > 0);
+  REQUIRE(admittedCells < rows * columns);
+  REQUIRE(metrics.coherent->evaluatedCells[2] == admittedCells);
+  REQUIRE(coherentTrials.evaluated == powerTrials.evaluated);
+  REQUIRE(coherentTrials.accepted == powerTrials.accepted);
+
+  bank.map->data[1][16] = {1000, 0}; bank.map->set_metrics();
+  selected = detectProducts(*frame, detector, centroid, interpolate, metrics);
+  REQUIRE(selected->get_nDetections() == 1);
+  REQUIRE(selected->to_json(800) == fallback->to_json(800));
+  REQUIRE(metrics.coherent->acceptedCells[2] == 1);
+  REQUIRE(metrics.coherent->publishedDetections[2] == 0);
+  REQUIRE(metrics.coherent->reinforcedCurrentDetections[2] == 0);
+  REQUIRE(annotateIntegration("{}", metrics).find("\"temporal_statistic\":\"temporal_power\"") != std::string::npos);
+  const auto fate = std::find_if(metrics.coherent->candidateFates[2].begin(),
+    metrics.coherent->candidateFates[2].end(), [](const auto& value) { return value.row == 1 && value.column == 16; });
+  REQUIRE(fate != metrics.coherent->candidateFates[2].end());
+  REQUIRE(std::string(fate->fate) == "observation_no_current_primary");
+  REQUIRE(fate->overlap); REQUIRE(fate->competingBank < 5);
+
+  // Changing the winning statistic for the same aperture is not new evidence.
+  Tracker tracker(4, 25, 20, 1, 0, 100, 2, -100);
+  tracker.configureMaximumEvidenceDepth(8);
+  const auto tracks = tracker.process(fallback.get(), 8000);
+  REQUIRE(tracks->get_n() == 1);
+  tracker.process(selected.get(), 8001);
+  REQUIRE(tracker.frame_diagnostics().creditedCpis == 0);
+
+  // A coherent-only location cannot become a standalone detection or birth.
+  bank.map->data[1][16] = {1, 0}; bank.map->data[1][25] = {1000, 0}; bank.map->set_metrics();
+  selected = detectProducts(*frame, detector, centroid, interpolate, metrics);
+  REQUIRE(metrics.coherent->acceptedCells[2] == 1);
+  REQUIRE(selected->to_json(800) == fallback->to_json(800));
+  REQUIRE(metrics.coherent->publishedDetections[2] == 0);
+  const auto standalone = std::find_if(metrics.coherent->candidateFates[2].begin(),
+    metrics.coherent->candidateFates[2].end(), [](const auto& value) { return value.row == 1 && value.column == 25; });
+  REQUIRE(standalone != metrics.coherent->candidateFates[2].end());
+  REQUIRE_FALSE(standalone->overlap);
+  REQUIRE(std::string(standalone->fate) == "observation_no_current_primary");
+
+  const auto epoch = bank.window.epoch;
+  ++bank.window.epoch;
+  selected = detectProducts(*frame, detector, centroid, interpolate, metrics);
+  REQUIRE(selected->to_json(800) == fallback->to_json(800));
+  REQUIRE(metrics.coherent->acceptedCells[2] == 0);
+  bank.window.epoch = epoch;
+
+  bank.valid.assign(rows * columns, 0); // Backend refusal leaves the complete power fallback.
+  coherentTrials = {};
+  selected = detectProducts(*frame, detector, centroid, interpolate,
+    metrics, nullptr, {}, &coherentTrials);
+  REQUIRE(selected->to_json(800) == fallback->to_json(800));
+  REQUIRE(coherentTrials.evaluated == powerTrials.evaluated);
+  REQUIRE(annotateIntegration("{}", metrics).find("\"temporal_statistic\":\"temporal_power\"") != std::string::npos);
+}
+
+TEST_CASE("coherent observation retains support only at the surviving current-CPI key", "[temporal][coherent][reinforcement]")
+{
+  using namespace blah2::detection;
+  constexpr uint32_t rows = 3, columns = 33;
+  for (const uint32_t separation : {0u, 1u, 5u}) for (const bool sameBeam : {false, true}) {
+    CAPTURE(separation, sameBeam);
+    DetectorIntegration integration(8, 0);
+    CfarDetector1D detector(1e-6, 1, 4, 0, 0, 8);
+    Centroid centroid(2, 1, 10); Interpolate interpolate(true, true);
+    IntegrationMetrics metrics; std::unique_ptr<Map<std::complex<double>>> frame;
+    for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+      frame = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+      for (auto& row : frame->data) for (auto& value : row) value = {1, 0};
+      frame->data[1][16] = {1000, 0}; frame->set_metrics();
+      metrics = integration.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+    }
+    const auto spatial = [&](uint32_t, uint32_t column) { return sameBeam || column == 16 ? 1u : 2u; };
+    CfarDetector1D::Trials baselineTrials;
+    const auto baseline = detectProducts(*frame, detector, centroid, interpolate, metrics,
+      nullptr, spatial, &baselineTrials, 7);
+    metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+    metrics.coherent->declaredCoherentTrials = 28;
+    for (size_t index = 0; index < 3; ++index) {
+      auto& bank = metrics.coherent->banks[index]; bank.ready = true; bank.depth = 2u << index;
+      bank.map = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+      for (auto& row : bank.map->data) for (auto& value : row) value = {1, 0};
+      bank.map->data[1][16 + separation] = {1000, 0}; bank.map->set_metrics();
+      bank.valid.assign(rows * columns, 1); bank.motion.resize(rows * columns);
+      bank.phaseTrials = 1; bank.phaseTrial.assign(rows * columns, 0);
+      bank.window = metrics.evidence->banks[index + 1].window;
+      constantMatchedTraining(*metrics.coherent, index, 1, 4);
+    }
+    CfarDetector1D::Trials observedTrials;
+    auto selected = detectProducts(*frame, detector, centroid, interpolate, metrics, nullptr, spatial, &observedTrials, 7);
+    REQUIRE(selected->get_delay() == baseline->get_delay());
+    REQUIRE(selected->get_doppler() == baseline->get_doppler());
+    REQUIRE(selected->get_snr() == baseline->get_snr());
+    REQUIRE(selected->get_spatial() == baseline->get_spatial());
+    auto primaryOnly = *selected; auto sources = primaryOnly.get_evidence();
+    for (auto& source : sources) source.coherentReinforcement.reset();
+    primaryOnly.set_evidence(std::move(sources));
+    REQUIRE(primaryOnly.to_json(800) == baseline->to_json(800));
+    REQUIRE(observedTrials.evaluated == baselineTrials.evaluated);
+    REQUIRE(observedTrials.accepted == baselineTrials.accepted);
+    REQUIRE(observedTrials.maximumCutToThreshold == baselineTrials.maximumCutToThreshold);
+    const auto current = std::find_if(selected->get_evidence().begin(), selected->get_evidence().end(),
+      [](const auto& value) { return value.bank == 0; });
+    REQUIRE(current != selected->get_evidence().end()); REQUIRE(current->depth == 1);
+    const bool expected = separation == 0;
+    REQUIRE(Detection::valid_coherent_reinforcement(*current) == expected);
+    for (size_t index = 0; index < 3; ++index) {
+      REQUIRE(metrics.coherent->reinforcedCurrentDetections[index] == uint64_t(expected));
+      REQUIRE(metrics.coherent->publishedDetections[index] == 0);
+      REQUIRE(metrics.coherent->acceptedCells[index] == 1);
+      if (expected) {
+        const auto& support = current->coherentReinforcement->families[index];
+        REQUIRE(support.lineage.bank == 5 + index); REQUIRE(support.lineage.depth == (2u << index));
+        REQUIRE(support.lineage.sequences == metrics.coherent->banks[index].window.sequences);
+        REQUIRE(support.cutToThreshold > 1); REQUIRE(support.column == 16 + separation);
+      }
+    }
+    // Missing phase identity cannot manufacture support; primary publication
+    // and its confidence/coordinates remain unchanged.
+    const auto delay = selected->get_delay(), doppler = selected->get_doppler(), snr = selected->get_snr();
+    for (auto& bank : metrics.coherent->banks) bank.phaseTrial.clear();
+    const auto unannotated = detectProducts(*frame, detector, centroid, interpolate, metrics, nullptr, spatial, nullptr, 7);
+    REQUIRE(unannotated->get_delay() == delay); REQUIRE(unannotated->get_doppler() == doppler);
+    REQUIRE(unannotated->get_snr() == snr);
+    for (const auto& source : unannotated->get_evidence()) REQUIRE_FALSE(source.coherentReinforcement);
+  }
+}
+
+TEST_CASE("observation-only coherence preserves a depth-two hit lost by threshold splitting",
+  "[temporal][coherent][reinforcement][threshold-split]")
+{
+  using namespace blah2::detection;
+  constexpr uint32_t rows = 3, columns = 33;
+  constexpr double pfa = 1e-6;
+  DetectorIntegration integration(8, 0); CfarDetector1D detector(pfa, 1, 4, 0, 0, 8);
+  Centroid centroid(1, 1, 10); Interpolate interpolate(true, true);
+  IntegrationMetrics metrics; std::unique_ptr<Map<std::complex<double>>> frame;
+  for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+    frame = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+    for (auto& row : frame->data) for (auto& value : row) value = {1, 0};
+    frame->set_metrics();
+    metrics = integration.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+  }
+  auto& aperture = metrics.evidence->banks[0];
+  const double original = integrated_cfar::alpha(pfa / 4, 8, 2);
+  const double split = integrated_cfar::alpha(pfa / 8, 8, 2);
+  REQUIRE(split > original);
+  const double cut = (original + split) / 2;
+  aperture.detectorPower.assign(rows * columns, 1);
+  aperture.validCells.assign(rows * columns, 1);
+  aperture.detectorPower[columns + 16] = cut;
+  for (auto& row : aperture.map->data) for (auto& value : row) value = {1, 0};
+  aperture.map->data[1][16] = {std::sqrt(cut), 0}; aperture.map->set_metrics();
+  const auto oldOriginal = detector.forIntegration(2, 4)->process(aperture.map.get(),
+    aperture.validCells, nullptr, nullptr, SIZE_MAX, nullptr, nullptr, &aperture.detectorPower);
+  const auto oldSplit = detector.forIntegration(2, 8)->process(aperture.map.get(),
+    aperture.validCells, nullptr, nullptr, SIZE_MAX, nullptr, nullptr, &aperture.detectorPower);
+  REQUIRE(oldOriginal->get_nDetections() == 1); REQUIRE(oldSplit->get_nDetections() == 0);
+  CfarDetector1D::Trials baselineTrials, observedTrials;
+  const auto baseline = detectProducts(*frame, detector, centroid, interpolate, metrics, nullptr, {}, &baselineTrials);
+  REQUIRE(baseline->get_nDetections() == 1); REQUIRE(baseline->get_evidence().front().depth == 2);
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->declaredCoherentTrials = 28;
+  auto& coherent = metrics.coherent->banks[0]; coherent.ready = true; coherent.depth = 2;
+  coherent.map = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+  for (auto& row : coherent.map->data) for (auto& value : row) value = {1, 0};
+  coherent.map->set_metrics(); coherent.valid.assign(rows * columns, 1);
+  coherent.motion.resize(rows * columns); coherent.window = metrics.evidence->banks[1].window;
+  constantMatchedTraining(*metrics.coherent, 0, 1, 4);
+  REQUIRE(coherentFamilyAvailable(metrics.coherent.get()));
+  const auto observed = detectProducts(*frame, detector, centroid, interpolate, metrics, nullptr, {}, &observedTrials);
+  REQUIRE(metrics.coherent->acceptedCells[0] == 0);
+  REQUIRE(observed->to_json(800) == baseline->to_json(800));
+  REQUIRE(observed->get_delay() == baseline->get_delay()); REQUIRE(observed->get_snr() == baseline->get_snr());
+  REQUIRE(observedTrials.evaluated == baselineTrials.evaluated);
+  REQUIRE(observedTrials.accepted == baselineTrials.accepted);
+  REQUIRE(observedTrials.maximumCutToThreshold == baselineTrials.maximumCutToThreshold);
+  Tracker baseTracker(4, 25, 20, 1, 0, 100, 2, -100), observedTracker(4, 25, 20, 1, 0, 100, 2, -100);
+  baseTracker.configureMaximumEvidenceDepth(8); observedTracker.configureMaximumEvidenceDepth(8);
+  for (const uint64_t timestamp : {8000u, 9000u}) {
+    const auto baseTracks = baseTracker.process(baseline.get(), timestamp);
+    const auto observedTracks = observedTracker.process(observed.get(), timestamp);
+    REQUIRE(baseTracks->to_json(timestamp) == observedTracks->to_json(timestamp));
+    REQUIRE(baseTracker.frame_diagnostics().creditedCpis == observedTracker.frame_diagnostics().creditedCpis);
+    REQUIRE(baseTracker.frame_diagnostics().independentCredits == observedTracker.frame_diagnostics().independentCredits);
+  }
 }
 
 TEST_CASE("deep integration preserves per-CPI detection and independent confirmation",
@@ -100,6 +678,125 @@ TEST_CASE("deep integration preserves per-CPI detection and independent confirma
       }
     }
   }
+}
+
+TEST_CASE("coherent observation keeps the full declared trial allocation at every depth",
+    "[temporal][coherent][pfa]")
+{
+  using namespace blah2::detection;
+  constexpr uint32_t rows = 3, columns = 33;
+  constexpr double familyPfa = .01;
+  DetectorIntegration integration(8, 0);
+  CfarDetector1D detector(familyPfa, 0, 2, 0, 0, 8);
+  Centroid centroid(1, 1, 10); Interpolate interpolate(true, true);
+  std::unique_ptr<Map<std::complex<double>>> frame;
+  IntegrationMetrics metrics;
+  for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+    frame = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+    for (auto& row : frame->data) for (auto& value : row) value = {1, 0};
+    frame->set_metrics();
+    metrics = integration.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+  }
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->declaredCoherentTrials = 4 + 8 + 16;
+  const double threshold = integrated_cfar::alpha(
+    familyPfa / (4 * metrics.coherent->declaredCoherentTrials), 4, 1);
+  for (uint8_t index = 0; index < 3; ++index) {
+    auto& bank = metrics.coherent->banks[index];
+    bank.depth = 2u << index;
+    bank.map = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+    bank.valid.assign(rows * columns, 1); bank.motion.resize(rows * columns);
+    bank.window = metrics.evidence->banks[index + 1].window;
+    constantMatchedTraining(*metrics.coherent, index, 0, 2);
+  }
+  // Readiness or missing cells must not recycle the budget of declared but
+  // unavailable trials. Each observed coherent depth uses the same cutoff,
+  // independently of the unchanged primary detector publication.
+  for (uint8_t active = 0; active < 3; ++active) for (bool allReady : {false, true}) {
+    for (uint8_t index = 0; index < 3; ++index) {
+      auto& bank = metrics.coherent->banks[index];
+      bank.ready = allReady || index == active;
+      for (auto& row : bank.map->data) for (auto& value : row) value = {1, 0};
+    }
+    auto& bank = metrics.coherent->banks[active];
+    for (double factor : {.99, 1.01}) {
+      bank.map->data[1][16] = {std::sqrt(threshold * factor), 0};
+      bank.map->set_metrics();
+      const auto detected = detectProducts(*frame, detector, centroid, interpolate, metrics);
+      CAPTURE(active, allReady, factor);
+      REQUIRE(detected->get_nDetections() == 0);
+      REQUIRE(metrics.coherent->acceptedCells[active] == (factor > 1 ? 1 : 0));
+      REQUIRE(metrics.coherent->publishedDetections[active] == 0);
+      REQUIRE(metrics.coherent->maximumCutToThreshold[active] == Catch::Approx(factor));
+    }
+  }
+}
+
+TEST_CASE("coherent observation requires exact fixed-hypothesis training", "[temporal][coherent][pfa]")
+{
+  using namespace blah2::detection;
+  DetectorIntegration integration(8, 0);
+  CfarDetector1D detector(.01, 0, 2, 0, 0, 8);
+  Centroid centroid(1, 1, 10); Interpolate interpolate(true, true);
+  std::unique_ptr<Map<std::complex<double>>> frame;
+  IntegrationMetrics metrics;
+  for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+    frame = std::make_unique<Map<std::complex<double>>>(map(3, 33));
+    for (auto& row : frame->data) for (auto& value : row) value = {1, 0};
+    frame->set_metrics();
+    metrics = integration.process(frame, 29, (sequence - 1) * 100, sequence * 100, true);
+  }
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->declaredCoherentTrials = 28;
+  auto& bank = metrics.coherent->banks[2];
+  bank.depth = 8; bank.ready = true;
+  bank.map = std::make_unique<Map<std::complex<double>>>(map(3, 33));
+  bank.valid.assign(99, 1); bank.motion.resize(99);
+  bank.window = metrics.evidence->banks[3].window;
+  constantMatchedTraining(*metrics.coherent, 2, 0, 2);
+  for (auto& row : bank.map->data) for (auto& value : row) value = {2, 0};
+  const double threshold = integrated_cfar::alpha(.01 / (4 * 28), 4, 1);
+  bank.map->data[1][16] = {std::sqrt(threshold * 1.1), 0};
+  bank.map->set_metrics();
+  // A phase-max background would reject this CUT. Fixed-hypothesis training recovers it
+  // with the same exponential coefficient and the full declared trial charge.
+  const auto oldPass = detector.forIntegration(1, 4 * 28);
+  REQUIRE(oldPass->process(bank.map.get(), bank.valid)->get_nDetections() == 0);
+  const auto selected = detectProducts(*frame, detector, centroid, interpolate, metrics);
+  REQUIRE(selected->get_nDetections() == 0);
+  REQUIRE(metrics.coherent->acceptedCells[2] == 1);
+  REQUIRE(metrics.coherent->publishedDetections[2] == 0);
+  REQUIRE(bank.lineageAt(49).sequences == bank.window.sequences);
+  REQUIRE(metrics.coherent->maximumCutToThreshold[2] == Catch::Approx(1.1));
+  metrics.coherent->matchedTraining[2].clear(); metrics.coherent->matchedValid[2].clear();
+  REQUIRE(detectProducts(*frame, detector, centroid, interpolate, metrics)->get_nDetections() == 0);
+
+  // A quiet current CPI cannot replace the actual fixed-hypothesis noise scale.
+  constantMatchedTraining(*metrics.coherent, 2, 0, 2, 100);
+  REQUIRE(detectProducts(*frame, detector, centroid, interpolate, metrics)->get_nDetections() == 0);
+  REQUIRE(metrics.coherent->acceptedCells[2] == 0);
+}
+
+TEST_CASE("coherent SNR excludes unavailable path storage", "[temporal][coherent][lineage]")
+{
+  using Engine = blah2::integration::CoherentPathEvidence;
+  Engine::Config config;
+  config.maximumCpis = 2; config.delayMotionBins = config.dopplerMotionBins = 0;
+  config.minimumCoherence = 0; config.beamCount = 2;
+  Engine engine(config);
+  auto input = map(3, 5);
+  for (auto& hz : input.doppler) hz = 0;
+  for (auto& row : input.data) for (auto& value : row) value = {1, 0};
+  std::vector<uint32_t> beams(15, 1);
+  engine.process(input, 1, 1, 0, 100, &beams);
+  beams[7] = 2;
+  const auto result = engine.process(input, 1, 2, 10, 100, &beams);
+  const auto& bank = result[0];
+  REQUIRE(bank.ready);
+  REQUIRE(bank.valid[7] == 0);
+  REQUIRE(std::count(bank.valid.begin(), bank.valid.end(), uint8_t(1)) == 14);
+  REQUIRE(bank.map->noisePower == Catch::Approx(10 * std::log10(std::sqrt(2.0))));
+  REQUIRE(bank.map->maxPower == Catch::Approx(0).margin(1e-12));
 }
 
 TEST_CASE("mixed temporal suppression preserves strong fresh evidence and weak deep births",
@@ -198,15 +895,10 @@ TEST_CASE("borrowed temporal rows preserve exact banks metrics masks and lineage
       const double drift = depth == 2 ? 0 : -.566;
       const blah2::integration::TemporalEvidence::Config config{
         depth, 1, 2, drift, gated ? 8u : 0u, gated ? 0u : UINT32_MAX};
-      auto oracleConfig = config;
-      // All-unknown beam labels leave every path compatible but force the
-      // scalar kernel, independently checking the contiguous non-beam path.
-      if (!gated && depth >= 4) { oracleConfig.beamCount = 8; oracleConfig.beamTolerance = 0; }
-      blah2::integration::TemporalEvidence serial(oracleConfig), parallel(config);
+      blah2::integration::TemporalEvidence serial(config), parallel(config);
       // Cross multiple bounded tiles and create invalid fractional/beam paths.
       auto frame = map(73, 257);
       std::vector<uint32_t> beams(73 * 257);
-      const std::vector<uint32_t> unknownBeams(73 * 257, 0);
       for (uint64_t sequence = 1; sequence <= depth + 2; ++sequence) {
         for (uint32_t row = 0; row < 73; ++row)
           for (uint32_t column = 0; column < 257; ++column) {
@@ -217,7 +909,7 @@ TEST_CASE("borrowed temporal rows preserve exact banks metrics masks and lineage
             beams[cell] = (cell + sequence) % 9;
           }
         const auto expected = serial.process(frame, 19, sequence, nullptr,
-          gated ? &beams : depth >= 4 ? &unknownBeams : nullptr);
+          gated ? &beams : nullptr);
         const auto actual = parallel.process(frame, 19, sequence, &budget, gated ? &beams : nullptr);
         REQUIRE(actual.availableCpis == expected.availableCpis);
         REQUIRE(actual.map->data == expected.map->data);
@@ -263,6 +955,145 @@ TEST_CASE("borrowed temporal rows preserve exact banks metrics masks and lineage
   }
 }
 
+TEST_CASE("contiguous beam-gated temporal paths match the independent scalar audit",
+  "[temporal-parallel][temporal-beam]")
+{
+  using Engine = blah2::integration::TemporalEvidence;
+  constexpr uint32_t rows = 17, columns = 43;
+  blah2::utility::FixedExecutor executor(3);
+  const blah2::integration::EvidenceWorkBudget budget{
+    std::chrono::steady_clock::time_point::max(), nullptr, &executor};
+  for (const uint32_t tolerance : {0u, 1u, 4u})
+    for (const bool domain : {false, true}) {
+      const Engine::Config config{8, 2, 2, -.566, 8, tolerance, {domain, 3, 2}};
+      Engine engine(config);
+      auto frame = map(rows, columns);
+      std::vector<uint32_t> beams(rows * columns);
+      for (uint64_t sequence = 1; sequence <= 10; ++sequence) {
+        for (uint32_t row = 0; row < rows; ++row)
+          for (uint32_t column = 0; column < columns; ++column) {
+            const auto cell = row * columns + column;
+            frame.data[row][column] = {sequence <= 2 ? 1. : std::ldexp(
+              1 + double((cell * 7 + sequence * 13) % 23) / 23, int(cell % 11) - 5), 0};
+            // Unknown labels, wraparound neighbors, and holes that disappear
+            // at later ages must obey the same whole-path beam contract.
+            beams[cell] = (cell + sequence * 7) % 9;
+          }
+        const auto result = engine.process(frame, 29, sequence, &budget, &beams,
+          Engine::Input::realPower);
+        for (std::size_t bankIndex = 0; bankIndex < result.banks.size(); ++bankIndex) {
+          const auto& bank = result.banks[bankIndex];
+          if (!bank.ready) continue;
+          Map<std::complex<double>>::MetricAccumulator metrics;
+          for (uint64_t cell = 0; cell < rows * columns; ++cell) {
+            double best = -1;
+            int delay = 0, doppler = 0;
+            const bool baseline = bankIndex == 0;
+            for (int dr = baseline ? 0 : -2; dr <= (baseline ? 0 : 2); ++dr)
+              for (int dc = baseline ? 0 : -2; dc <= (baseline ? 0 : 2); ++dc) {
+                const auto path = engine.auditPath(cell, bank.depth, dr, dc, baseline);
+                if (path.valid && path.mean > best) {
+                  best = path.mean; delay = dc; doppler = dr;
+                }
+              }
+            REQUIRE(bank.detectorPower[cell] == std::max(0., best));
+            REQUIRE((bank.validCells.empty() || bank.validCells[cell]) == (best >= 0));
+            const auto lineage = bank.lineageAt(cell);
+            REQUIRE(lineage.depth == (best >= 0 ? bank.depth : 0));
+            if (best < 0) continue;
+            REQUIRE(lineage.delayMotion == delay);
+            REQUIRE(lineage.dopplerMotion == doppler);
+            REQUIRE(lineage.supportSequences() == bank.window.supportSequences());
+            const auto value = bank.map->data[cell / columns][cell % columns];
+            REQUIRE(value == std::complex<double>{std::sqrt(best), 0});
+            metrics.add(value);
+          }
+          auto expected = map(rows, columns);
+          metrics.apply(expected);
+          REQUIRE(bank.map->noisePower == expected.noisePower);
+          REQUIRE(bank.map->maxPower == expected.maxPower);
+        }
+      }
+    }
+}
+
+TEST_CASE("temporal binary-depth means retain scalar division at floating-point boundaries",
+  "[temporal-parallel][temporal-reciprocal]")
+{
+  using Engine = blah2::integration::TemporalEvidence;
+  constexpr uint32_t rows = 5, columns = 19;
+  const double tiny = std::numeric_limits<double>::denorm_min();
+  const double normal = std::numeric_limits<double>::min();
+  const double large = std::ldexp(1., 1018);
+  const std::array<std::array<double, 7>, 4> powers{{
+    {0., -0., tiny, 2 * tiny, 3 * tiny, 5 * tiny, 7 * tiny},
+    {0., normal - tiny, normal, normal + tiny, normal + 2 * tiny,
+      normal - 2 * tiny, normal / 2},
+    {0., std::nextafter(1., 0.), 1., std::nextafter(1., 2.),
+      std::nextafter(2., 1.), 2., std::nextafter(2., 3.)},
+    {0., std::nextafter(large, 0.), large, std::nextafter(large, 2 * large),
+      large / 2, large / 4, large / 8}
+  }};
+  blah2::utility::FixedExecutor executor(3);
+  const blah2::integration::EvidenceWorkBudget budget{
+    std::chrono::steady_clock::time_point::max(), nullptr, &executor};
+  for (const auto& samples : powers)
+    for (const bool gated : {false, true})
+      for (const bool parallel : {false, true}) {
+        Engine engine({8, 2, 2, -.566, gated ? 8u : 0u, gated ? 1u : UINT32_MAX});
+        auto frame = map(rows, columns);
+        std::vector<uint32_t> beams(rows * columns);
+        for (uint64_t sequence = 1; sequence <= 8; ++sequence) {
+          for (uint32_t cell = 0; cell < rows * columns; ++cell) {
+            frame.data[cell / columns][cell % columns] = {
+              samples[(cell * 3 + sequence * 5) % samples.size()], 0};
+            beams[cell] = (cell + sequence) % 9;
+          }
+          const auto result = engine.process(frame, 31, sequence,
+            parallel ? &budget : nullptr, gated ? &beams : nullptr, Engine::Input::realPower);
+          for (uint64_t cell = 0; cell < rows * columns; ++cell) {
+            double selected = frame.data[cell / columns][cell % columns].real();
+            uint8_t selectedBank = 0;
+            for (std::size_t index = 0; index < result.banks.size(); ++index) {
+              const auto& bank = result.banks[index];
+              if (!bank.ready) continue;
+              const bool baseline = index == 0;
+              double best = -1;
+              int delay = 0, doppler = 0;
+              for (int dr = baseline ? 0 : -2; dr <= (baseline ? 0 : 2); ++dr)
+                for (int dc = baseline ? 0 : -2; dc <= (baseline ? 0 : 2); ++dc) {
+                  // auditPath retains newest-first addition followed by scalar
+                  // division; it does not use the optimized row winner loop.
+                  const auto path = engine.auditPath(cell, bank.depth, dr, dc, baseline);
+                  if (path.valid && path.mean > best) {
+                    best = path.mean; delay = dc; doppler = dr;
+                  }
+                }
+              const double power = std::max(0., best);
+              REQUIRE(bank.detectorPower[cell] == power);
+              REQUIRE(std::signbit(bank.detectorPower[cell]) == std::signbit(power));
+              REQUIRE(bank.map->data[cell / columns][cell % columns] ==
+                std::complex<double>{std::sqrt(power), 0});
+              REQUIRE((bank.validCells.empty() || bank.validCells[cell]) == (best >= 0));
+              const auto lineage = bank.lineageAt(cell);
+              REQUIRE(lineage.depth == (best >= 0 ? bank.depth : 0));
+              if (best >= 0) {
+                REQUIRE(lineage.delayMotion == delay);
+                REQUIRE(lineage.dopplerMotion == doppler);
+                REQUIRE(lineage.supportSequences() == bank.window.supportSequences());
+              }
+              if (baseline || power > selected) {
+                selected = power; selectedBank = uint8_t(index + 1);
+              }
+            }
+            REQUIRE(result.selectedBank[cell] == selectedBank);
+            REQUIRE(result.map->data[cell / columns][cell % columns] ==
+              std::complex<double>{std::sqrt(std::max(0., selected)), 0});
+          }
+        }
+      }
+}
+
 TEST_CASE("production detector integration borrows its bounded executor",
   "[temporal-parallel]")
 {
@@ -283,6 +1114,174 @@ TEST_CASE("production detector integration borrows its bounded executor",
     REQUIRE(actual->noisePower == expected->noisePower);
     REQUIRE(a.evidence->selectedBank == e.evidence->selectedBank);
   }
+}
+
+void requireSameTrials(const CfarDetector1D::Trials& actual, const CfarDetector1D::Trials& expected)
+{
+  REQUIRE(actual.evaluated == expected.evaluated);
+  REQUIRE(actual.accepted == expected.accepted);
+  REQUIRE(actual.nonfinite == expected.nonfinite);
+  REQUIRE(std::memcmp(&actual.maximumCutToThreshold, &expected.maximumCutToThreshold, sizeof(double)) == 0);
+  REQUIRE(actual.maximumObservations == expected.maximumObservations);
+  REQUIRE(actual.observationCells == expected.observationCells);
+  REQUIRE(actual.strongest.size() == expected.strongest.size());
+  for (size_t index = 0; index < actual.strongest.size(); ++index) {
+    const auto& a = actual.strongest[index]; const auto& e = expected.strongest[index];
+    REQUIRE(a.row == e.row); REQUIRE(a.column == e.column);
+    const std::array<double, 3> av{a.power, a.threshold, a.ratio}, ev{e.power, e.threshold, e.ratio};
+    REQUIRE(std::memcmp(av.data(), ev.data(), sizeof(av)) == 0);
+  }
+}
+
+TEST_CASE("borrowed temporal CFAR passes preserve serial bytes trials callbacks and tie order",
+  "[temporal-parallel][temporal-cfar-parallel]")
+{
+  using namespace blah2::detection;
+  constexpr uint32_t rows = 13, columns = 65;
+  blah2::utility::FixedExecutor executor(3), singleWorker(1);
+  std::vector<uint8_t> observationCells(rows * columns);
+  for (size_t cell = 0; cell < observationCells.size(); ++cell) observationCells[cell] = cell % 3 != 0;
+  std::vector<std::vector<double>> background(rows, std::vector<double>(columns, .125));
+  for (uint32_t maximum : {4u, 8u}) {
+    DetectorIntegration integration(maximum, 0);
+    CfarDetector1D detector(.001, 1, 4, 0, .5, maximum);
+    for (uint64_t sequence = 1; sequence <= maximum; ++sequence) {
+      auto frame = std::make_unique<Map<std::complex<double>>>(map(rows, columns));
+      for (auto& row : frame->data) for (auto& value : row) value = {1, 0};
+      frame->data[3][16] = frame->data[9][48] = {32, 0};
+      frame->set_metrics();
+      auto metrics = integration.process(frame, 19, (sequence - 1) * 100, sequence * 100, true);
+      // Exercise incomplete banks, sparse masks, nonfinite trials, reserved PFA,
+      // both interpolation settings, current preference and exact cross-bank ties.
+      if (sequence % 2 == 0) for (auto& bank : metrics.evidence->banks) if (bank.ready) {
+        bank.validCells.assign(rows * columns, 1);
+        for (size_t cell = 0; cell < bank.validCells.size(); cell += 17) bank.validCells[cell] = 0;
+      }
+      if (sequence == 3) {
+        auto& bank = metrics.evidence->banks[0];
+        bank.validCells.assign(rows * columns, 1); bank.validCells[columns + 8] = 0;
+        bank.detectorPower[columns + 8] = std::numeric_limits<double>::infinity();
+        metrics.evidence->currentMap->data[1][32] = {std::numeric_limits<double>::quiet_NaN(), 0};
+      }
+      if (sequence % 3 != 0) {
+        metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+        metrics.coherent->policy = sequence % 3 == 1 ? CoherentResearchPolicy::causalContinuationV2 :
+          CoherentResearchPolicy::fixedHypothesisPublicationV1;
+      }
+      const auto* subtract = sequence % 4 == 0 ? &background : nullptr;
+      const double preference = sequence % 2 ? 0 : 7;
+      Centroid centroid(2, 2, 1); Interpolate interpolate(sequence % 2 != 0, sequence % 2 != 0);
+      CfarDetector1D::Trials initial;
+      initial.evaluated = 11; initial.accepted = 13; initial.nonfinite = 17;
+      initial.maximumCutToThreshold = 1.25;
+      initial.maximumObservations = sequence % 2 ? 7 : 0;
+      initial.observationCells = &observationCells;
+      initial.strongest = {{99, 98, 97, 96, 95}};
+      auto oracle = initial;
+      const auto count = track_before_detect::detectorPassCount(maximum);
+      uint64_t expectedPasses = 0;
+      const std::vector<uint8_t> validCurrent;
+      for (uint32_t index = 0; index < count; ++index) {
+        const bool current = index + 1 == count;
+        const auto* bank = current ? nullptr : &metrics.evidence->banks[index];
+        if (bank && !bank->ready) continue;
+        ++expectedPasses;
+        auto pass = detector.forIntegration(track_before_detect::passDepth(maximum, index),
+          track_before_detect::passTrials(maximum, 0, 0, index) *
+            (metrics.coherent && metrics.coherent->policy == CoherentResearchPolicy::fixedHypothesisPublicationV1 ? 2 : 1));
+        pass->process(current ? metrics.evidence->currentMap.get() : bank->map.get(),
+          current ? validCurrent : bank->validCells, subtract, nullptr, SIZE_MAX, nullptr, &oracle,
+          current ? nullptr : &bank->detectorPower);
+      }
+      const auto caller = std::this_thread::get_id();
+      std::vector<std::pair<uint32_t, uint32_t>> callbacks;
+      const auto spatial = [&](uint32_t row, uint32_t column) {
+        REQUIRE(std::this_thread::get_id() == caller);
+        callbacks.emplace_back(row, column); return 1u + (row + column) % 8;
+      };
+      auto serialTrials = initial; uint64_t serialPasses = 99;
+      const auto expected = detectProducts(*frame, detector, centroid, interpolate, metrics,
+        subtract, spatial, &serialTrials, preference, &serialPasses);
+      requireSameTrials(serialTrials, oracle);
+      REQUIRE(serialPasses == expectedPasses);
+      REQUIRE(expected->get_nDetections() > 0);
+      if (sequence == 5) for (const auto& lineage : expected->get_evidence()) REQUIRE(lineage.bank == 1);
+      const auto serialCallbacks = callbacks;
+      for (auto* workers : {&executor, &singleWorker}) {
+        callbacks.clear(); auto actualTrials = initial; uint64_t actualPasses = 99;
+        const auto actual = detectProducts(*frame, detector, centroid, interpolate, metrics,
+          subtract, spatial, &actualTrials, preference, &actualPasses, workers);
+        REQUIRE(actual->primary_sha256() == expected->primary_sha256());
+        REQUIRE(actual->to_calibration_evidence_json(800) == expected->to_calibration_evidence_json(800));
+        REQUIRE(callbacks == serialCallbacks);
+        REQUIRE(actualPasses == serialPasses);
+        requireSameTrials(actualTrials, serialTrials);
+      }
+      // A failed batch joins all workers and preserves first-pass refusal order.
+      if (sequence == maximum) {
+        metrics.evidence->banks[0].validCells = {1};
+        REQUIRE_THROWS_AS(detectProducts(*frame, detector, centroid, interpolate, metrics,
+          nullptr, {}, nullptr, 0, nullptr, &executor), std::logic_error);
+        metrics.evidence->banks[0].validCells.clear();
+        REQUIRE(detectProducts(*frame, detector, centroid, interpolate, metrics,
+          nullptr, {}, nullptr, 0, nullptr, &executor)->get_nDetections() > 0);
+      }
+    }
+  }
+}
+
+TEST_CASE("bounded temporal CFAR passes outperform the serial native grid",
+  "[.performance][temporal-cfar-performance]")
+{
+  using namespace blah2::detection;
+  // Five passes over about 3.55M cells, without temporal-history construction
+  // or allocation in the timed interval. Sparse peaks keep centroid work fixed.
+  constexpr uint32_t rows = 1024, columns = 3469;
+  IntegrationMetrics metrics; metrics.cpis = 8; metrics.ready = true;
+  metrics.evidence = std::make_shared<blah2::integration::TemporalEvidence::Result>();
+  auto& evidence = *metrics.evidence; evidence.epoch = 19; evidence.sequence = 8;
+  evidence.currentMap = std::make_shared<Map<std::complex<double>>>(map(rows, columns));
+  for (auto& row : evidence.currentMap->data) for (auto& value : row) value = {1, 0};
+  evidence.currentMap->data[rows / 3][columns / 2] = {32, 0};
+  evidence.currentMap->set_metrics();
+  for (uint32_t index = 0; index < evidence.banks.size(); ++index) {
+    auto& bank = evidence.banks[index]; bank.ready = true;
+    bank.depth = track_before_detect::passDepth(8, index);
+    bank.map = std::make_unique<Map<std::complex<double>>>(*evidence.currentMap);
+    bank.detectorPower.assign(uint64_t(rows) * columns, 1);
+    bank.detectorPower[uint64_t(rows / 3) * columns + columns / 2] = 1024;
+    bank.motion.resize(uint64_t(rows) * columns);
+    bank.window = {19, 8, uint8_t(bank.depth)};
+    for (uint32_t age = 0; age < bank.depth; ++age) bank.window.sequences[age] = 8 - age;
+  }
+  blah2::utility::FixedExecutor executor(3);
+  CfarDetector1D detector(.001, 2, 16, 0, 0, 8);
+  Centroid centroid(2, 2, 1); Interpolate interpolate(true, true);
+  std::string reference;
+  const auto run = [&](blah2::utility::FixedExecutor* workers) {
+    CfarDetector1D::Trials trials; uint64_t passes = 0;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = detectProducts(*evidence.currentMap, detector, centroid, interpolate,
+      metrics, nullptr, {}, &trials, 0, &passes, workers);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    REQUIRE(passes == 5);
+    REQUIRE(trials.evaluated == uint64_t(rows) * (columns - 1) * 5);
+    REQUIRE(result->get_nDetections() == 1);
+    const auto hash = result->primary_sha256();
+    if (reference.empty()) reference = hash;
+    REQUIRE(hash == reference);
+    return ms;
+  };
+  run(nullptr); run(&executor);
+  std::array<double, 5> serial{}, parallel{};
+  for (size_t iteration = 0; iteration < serial.size(); ++iteration) {
+    if (iteration % 2) { parallel[iteration] = run(&executor); serial[iteration] = run(nullptr); }
+    else { serial[iteration] = run(nullptr); parallel[iteration] = run(&executor); }
+  }
+  std::sort(serial.begin(), serial.end()); std::sort(parallel.begin(), parallel.end());
+  std::cout << "temporal CFAR serial_ms=" << serial[2] << " parallel_ms=" << parallel[2] << '\n';
+  // A no-op/serial executor substitution must fail this performance regression.
+  REQUIRE(parallel[2] < serial[2] * .95);
 }
 
 TEST_CASE("two-CPI detector uses the integrated null at the decision threshold")
@@ -323,6 +1322,28 @@ TEST_CASE("temporal evidence follows weak motion paths")
     std::vector<uint64_t>{17, 16, 15, 14, 13, 12, 11, 10});
   REQUIRE(lineage.delayMotion == 1);
   REQUIRE(lineage.dopplerMotion == 1);
+}
+
+TEST_CASE("coherent temporal evidence retains accumulated phase")
+{
+  blah2::integration::CoherentPathEvidence::Config config;
+  config.maximumCpis = 4;
+  config.delayMotionBins = config.dopplerMotionBins = 0;
+  config.cpiHopSeconds = .5;
+  config.minimumCoherence = .99;
+  blah2::integration::CoherentPathEvidence engine(config);
+  std::array<blah2::integration::CoherentPathEvidence::Bank, 3> result;
+  for (uint64_t sequence = 1; sequence <= 4; ++sequence) {
+    auto frame = map(1, 1);
+    frame.doppler = {0};
+    frame.data[0][0] = std::polar(2.0, .61);
+    result = engine.process(frame, 3, sequence);
+  }
+  REQUIRE(result[1].ready);
+  REQUIRE(result[1].valid[0]);
+  REQUIRE(std::norm(result[1].map->data[0][0]) == Catch::Approx(16).epsilon(1e-12));
+  REQUIRE(std::arg(result[1].map->data[0][0]) == Catch::Approx(.61).margin(1e-12));
+  REQUIRE(result[1].coherence[0] == Catch::Approx(1).margin(1e-12));
 }
 
 TEST_CASE("overlapping windows cannot repeatedly confirm one impulse")
@@ -369,6 +1390,24 @@ TEST_CASE("confirmation ledger rejects replayed and malformed lineage")
   malformed.sequences[0] = 20;
   malformed.sequences[1] = 17;
   REQUIRE_FALSE(ledger.credit("other", malformed));
+}
+
+TEST_CASE("confirmation ledger rejects overlapping raw sample lineage")
+{
+  blah2::integration::ConfirmationLedger ledger;
+  blah2::integration::EvidenceLineage first;
+  first.epoch = 1; first.newestSequence = 2; first.depth = 2;
+  first.sequences[0] = 2; first.sequences[1] = 1;
+  first.firstSamples[0] = 80; first.endSamples[0] = 160;
+  first.firstSamples[1] = 0; first.endSamples[1] = 80;
+  REQUIRE(ledger.credit("track", first));
+  auto overlapping = first;
+  overlapping.newestSequence = 4; overlapping.sequences[0] = 4; overlapping.sequences[1] = 3;
+  overlapping.firstSamples[0] = 200; overlapping.endSamples[0] = 280;
+  overlapping.firstSamples[1] = 140; overlapping.endSamples[1] = 220;
+  REQUIRE_FALSE(ledger.credit("track", overlapping));
+  overlapping.firstSamples[1] = 160; overlapping.endSamples[1] = 200;
+  REQUIRE(ledger.credit("track", overlapping));
 }
 
 TEST_CASE("temporal evidence matches mature GPU bank selection")
@@ -841,6 +1880,69 @@ TEST_CASE("coherent temporal evidence recovers phase-stable energy only")
   }
   REQUIRE(result[1].valid[0] == 0);
   REQUIRE(std::norm(result[1].map->data[0][0]) == 0);
+}
+
+TEST_CASE("coherent selected-beam paths require one known spatial identity")
+{
+  blah2::integration::CoherentPathEvidence::Config config;
+  config.maximumCpis = 2; config.delayMotionBins = config.dopplerMotionBins = 0;
+  config.beamCount = 4;
+  blah2::integration::CoherentPathEvidence engine(config);
+  auto frame = map(1, 1); frame.doppler = {0}; frame.data[0][0] = {1, 0};
+  REQUIRE_THROWS_AS(engine.process(frame, 7, 1, 0, 80), std::invalid_argument);
+  std::vector<uint32_t> beams{5};
+  REQUIRE_THROWS_AS(engine.process(frame, 7, 1, 0, 80, &beams), std::invalid_argument);
+  beams[0] = 1; engine.process(frame, 7, 1, 0, 80, &beams);
+  beams[0] = 2;
+  auto changed = engine.process(frame, 7, 2, 8, 80, &beams);
+  REQUIRE(changed[0].ready); REQUIRE_FALSE(changed[0].valid[0]);
+  auto stable = engine.process(frame, 7, 3, 16, 80, &beams);
+  REQUIRE(stable[0].valid[0]);
+  REQUIRE(std::norm(stable[0].map->data[0][0]) == Catch::Approx(2));
+  beams[0] = 0;
+  REQUIRE_FALSE(engine.process(frame, 7, 4, 24, 80, &beams)[0].valid[0]);
+}
+
+TEST_CASE("coherent phase preservation avoids intermediate overflow and rejects malformed inputs")
+{
+  blah2::integration::CoherentPathEvidence::Config config;
+  config.maximumCpis = 2; config.delayMotionBins = config.dopplerMotionBins = 0;
+  blah2::integration::CoherentPathEvidence engine(config);
+  auto frame = map(1, 1); frame.doppler = {0}; frame.data[0][0] = {1e308, 0};
+  engine.process(frame, 1, 1, 0, 80);
+  const auto result = engine.process(frame, 1, 2, 8, 80);
+  REQUIRE(result[0].valid[0]);
+  REQUIRE(result[0].map->data[0][0].real() == Catch::Approx(std::sqrt(2.0) * 1e308));
+  REQUIRE(result[0].map->data[0][0].imag() == 0);
+  REQUIRE_THROWS_AS(engine.process(frame, 1, 2, 8, 80), std::invalid_argument);
+  engine.reset();
+  frame.data[0].clear();
+  REQUIRE_THROWS_AS(engine.process(frame, 1, 1, 0, 80), std::invalid_argument);
+  frame.data[0] = {{1, 0}};
+  frame.doppler[0] = std::numeric_limits<double>::infinity();
+  REQUIRE_THROWS_AS(engine.process(frame, 1, 1, 0, 80), std::invalid_argument);
+}
+
+TEST_CASE("temporal replay power admission avoids an amplitude round trip")
+{
+  using Engine = blah2::integration::TemporalEvidence;
+  auto frame = map(1, 1); frame.doppler = {0};
+  Engine engine({2, 0, 0});
+  const double exact = std::nextafter(1.0, 2.0);
+  REQUIRE(std::norm(std::complex<double>{std::sqrt(exact), 0}) != exact);
+  frame.data[0][0] = {exact, 0};
+  engine.process(frame, 0, 1, nullptr, nullptr, Engine::Input::realPower);
+  const auto result = engine.process(frame, 0, 2, nullptr, nullptr, Engine::Input::realPower);
+  REQUIRE(result.banks[0].detectorPower[0] == exact);
+  REQUIRE(result.banks[1].detectorPower[0] == exact);
+  for (const auto bad : {std::complex<double>{-1, 0}, {1, 1},
+      {std::numeric_limits<double>::infinity(), 0}}) {
+    frame.data[0][0] = bad;
+    REQUIRE_THROWS_AS(engine.process(frame, 0, 3, nullptr, nullptr, Engine::Input::realPower),
+      std::invalid_argument);
+  }
+  frame.data[0][0] = 2;
+  REQUIRE_NOTHROW(engine.process(frame, 0, 3, nullptr, nullptr, Engine::Input::realPower));
 }
 
 TEST_CASE("coherent temporal evidence locks its hop to capture lineage")

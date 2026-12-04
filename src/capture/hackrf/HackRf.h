@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <complex>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -40,7 +41,7 @@ private:
   /// @brief Check status of HackRF API returns.
   /// @param status Return code of API call.
   /// @param message Message if API call error.
-  void check_status(uint8_t status, std::string message);
+  void check_status(int status, std::string message);
 
 protected:
   /// @brief Array of pointers to HackRF devices.
@@ -68,6 +69,10 @@ protected:
   static constexpr uint64_t REQUALIFICATION_PAIRS = 2;
   static constexpr uint64_t MAX_CONSECUTIVE_DISCONTINUITIES = 8;
   mutable std::mutex pairingMutex;
+  std::mutex deviceMutex;
+  std::condition_variable processCv;
+  bool stopRequested = false;
+  std::string terminalError;
   std::atomic<bool> qualified{false};
   std::atomic<uint64_t> epoch{0}, nextSample{0};
   std::atomic<bool> startupAccepted{false};

@@ -103,13 +103,23 @@
     if (index === 0) {
       const selected = profiles.find(profile => profile.type === config.capture?.device?.type);
       const hardwareReady = receiverHardwareReady(config.capture?.device);
-      const readiness = selected?.liveAvailable === false ?
+      const readiness = !selected ?
+        '<p class="setup-wizard-readiness"><strong>Select a receiver above to begin.</strong></p>' :
+        selected.liveAvailable === false ?
         '<p class="setup-wizard-readiness warning"><strong>Receiver software required.</strong> Install or build the selected receiver adapter before VectorWarp can start live capture.</p><button type="button" class="button-secondary" data-wizard-receiver-software>Open receiver software setup</button>' :
         hardwareReady ?
-          `<p class="setup-wizard-readiness good"><strong>${selected ? 'Receiver ready.' : 'Choose a receiver.'}</strong></p>` :
+          '<p class="setup-wizard-readiness good"><strong>Receiver configured.</strong></p>' :
           '<p class="setup-wizard-readiness warning"><strong>Hardware identity required.</strong> Complete the receiver fields below before continuing.</p>';
       const device = config.capture?.device || {};
-      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}`;
+      const cleanSerial = value => /^(?:REFERENCE|SURVEILLANCE)_DEVICE_SERIAL_NUMBER$/i.test(String(value || '').trim()) ? '' : value;
+      const hardwareFields = device.type === 'HackRF' ?
+        `<div class="setup-wizard-fields"><label class="setup-wizard-field">Reference HackRF serial<input data-receiver-field="serial.0" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? cleanSerial(device.serial[0]) : '')}"></label><label class="setup-wizard-field">Surveillance HackRF serial<input data-receiver-field="serial.1" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? cleanSerial(device.serial[1]) : '')}"></label></div>` :
+        !hardwareReady && device.type === 'Usrp' ?
+          `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(device.address || 'type=b200')}"></label></div>` :
+        !hardwareReady && device.type === 'Kraken' ?
+          `<div class="setup-wizard-fields"><label class="setup-wizard-field">Heimdall host<input data-receiver-field="heimdall.host" placeholder="127.0.0.1" value="${valueAttr(device.heimdall?.host || '127.0.0.1')}"></label><label class="setup-wizard-field">IQ stream port<input data-receiver-field="heimdall.port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.port || 5000)}"></label></div>` : '';
+      const placeholderOption = !selected ? '<option value="" selected disabled>Choose a receiver…</option>' : '';
+      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${placeholderOption}${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}${hardwareFields}`;
     }
     if (index === 1) {
       const rates = profiles.find(profile => profile.type === config.capture?.device?.type)?.sampleRates || {};
@@ -127,8 +137,9 @@
     if (index === 4) return `<h2>Review storage</h2><div class="setup-wizard-summary"><strong>Storage estimate</strong><span>${estimate.clipLabel}</span><span>Manual IQ: ${formatBytes(estimate.manualHour)} per hour</span><span>Aircraft clip: about ${formatBytes(estimate.clip)} each</span></div>`;
     const checks = wizardChecks(config, profiles).slice(0, 5);
     const automatic = wizardAutomatic || recommendedAutomatic();
+    const receiverLabel = profiles.find(profile => profile.type === config.capture?.device?.type)?.label || config.capture?.device?.type || 'Unconfigured';
     const option = (key, label) => `<label><input data-wizard-automatic="${key}" type="checkbox"${checked(automatic[key])}><span>${label}</span><strong class="setup-recommended">RECOMMENDED</strong></label>`;
-    return `<h2>Review setup</h2><p>Finish applies these settings and starts the radar.</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : 'Needs attention'}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(config.capture?.device?.type || 'Unconfigured')}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
+    return `<h2>Review setup</h2><p>Finish applies these settings and starts the radar.</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : 'Needs attention'}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
   }
 
   function mountWizard(target, api) {
@@ -174,7 +185,8 @@
         const type = dialog.querySelector('[data-wizard-receiver]').value;
         if (type !== config.capture?.device?.type) await api.switchReceiver(type);
         dialog.querySelectorAll('[data-receiver-field]').forEach(input => {
-          const path = input.dataset.receiverField.split('.');
+          const path = input.dataset.receiverField.split('.').map(part =>
+            /^\d+$/.test(part) ? Number(part) : part);
           const numeric = input.type === 'number';
           api.set(['capture', 'device', ...path], numeric ? Number(input.value) : input.value.trim());
         });

@@ -479,6 +479,23 @@ try {
   }
   const missingIqPin = clone(replayPins); delete missingIqPin.capture.replay.recording_sha256;
   assert.equal(validateConfig(missingIqPin).valid, false);
+  const phaseBase = clone(krakenBase);
+  phaseBase.capture.replay.state = true;
+  phaseBase.process.performance.acceleration = 'cpu';
+  phaseBase.process.detection.track_before_detect = {
+    ...phaseBase.process.detection.track_before_detect, enable: true, max_cpis: 8
+  };
+  phaseBase.process.tracker.initiate.N = 17;
+  phaseBase.process.tracker.delete = 7;
+  const phaseEdited = clone(phaseBase);
+  phaseEdited.process.detection.track_before_detect.phase_coherent = true;
+  phaseEdited.process.detection.track_before_detect.phase_coherent_policy = 'coherent_causal_measured_prior_hybrid_research_v2';
+  phaseEdited.process.detection.track_before_detect.dyadic_expiry_observation = true;
+  persistGroup('experimental-phase-coherent-tbd', phaseBase, phaseEdited, [
+    'process.detection.track_before_detect.phase_coherent',
+    'process.detection.track_before_detect.phase_coherent_policy',
+    'process.detection.track_before_detect.dyadic_expiry_observation'
+  ]);
   const remaining = Object.keys(FIELD_RULES).filter(key => !FIELD_RULES[key].readOnly && !edited.has(key));
   assert.deepEqual(remaining, [], `editable fields lack a persisted valid non-default case: ${remaining.join(', ')}`);
   console.log(`Configuration inventory covered ${covered.size}/${Object.keys(FIELD_RULES).length}; validated ${rejected} invalid values; persisted non-default edits for all ${edited.size} editable fields (${changed} scalar plus grouped cases).`);

@@ -81,6 +81,8 @@ public:
   static std::optional<std::complex<double>> direct_path_anchor_pilot(
     blah2::iq::SampleView reference, blah2::iq::SampleView anchor);
   static std::optional<std::complex<double>> direct_path_anchor_pilot(
+    IqSampleView reference, blah2::iq::SampleView anchor);
+  static std::optional<std::complex<double>> direct_path_anchor_pilot(
     const IqData& reference,
     const std::vector<std::unique_ptr<IqData>>& surveillance,
     const std::vector<uint32_t>& surveillanceChannels,

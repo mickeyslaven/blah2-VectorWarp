@@ -184,7 +184,9 @@ async function recover(configFile, baselineFrame) {
   if (before.config.capture?.device?.type !== 'Kraken')
     return startProcessor(configFile, baselineFrame, before.revision);
   const wanted = requested(before.config);
-  systemctl('restart', HEIMDALL);
+  if (before.config.capture?.device?.heimdall?.host === '127.0.0.1') {
+    systemctl('restart', HEIMDALL);
+  }
   // systemctl reports the native process as started before its control socket
   // is listening. Retry only transport readiness; receiver/protocol failures
   // still fail closed immediately.

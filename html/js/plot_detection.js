@@ -40,13 +40,7 @@ var layout = VectorWarpPlotTheme.cartesianLayout('vectorwarp-detections', xTitle
 var config = VectorWarpPlotTheme.config(true);
 
 // setup plotly data
-var data = [
-  {
-    z: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
-    colorscale: 'Jet',
-    type: 'heatmap'
-  }
-];
+var data = [];
 
 Plotly.react('data', data, layout, config);
 

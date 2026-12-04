@@ -27,9 +27,8 @@ const CONFIG_GROUP_META = {
   'process.evidence': ["Evidence collection", "Optional bounded, truth-blind research evidence."],
   'process.evidence.causal_funnel': ["Causal-funnel evidence", "Bounded truth-blind candidate records for offline analysis."],
   'process.multi_illuminator': ["RF channel extraction", "Optional channelization before the shared radar pipeline."],
-  'process.multi_illuminator.illuminators.input_role_mode': ["Input roles", "Use the receiver default or select an explicit reference input."],
+  'process.multi_illuminator.illuminators.input_role_mode': ["Input roles", "Automatically select the strongest direct-path input per RF channel, inherit the receiver default, or select an explicit reference input."],
   'process.data': ["Frame timing", ""],
-  'process.data.overlap': ["Frame overlap", "Not used by this processor. Frames do not overlap."],
   'process.ambiguity': ["Delay & Doppler", "Limits of the radar map"],
   'process.clutter': ["Clutter removal", "Reduces stationary reflections and multipath."],
   'process.reference_synthesis': ["Reference input", "Choose a dedicated transmitter antenna or let VectorWarp combine array inputs."],
@@ -46,10 +45,6 @@ const CONFIG_GROUP_META = {
   'network.ports': ["Service ports", "TCP ports used by the API and radar data streams"],
   'truth.adsb': ["ADS-B", "Aircraft overlay and radar comparison"],
   'truth.remote_id': ["Drone Remote ID", "Experimental cooperative-drone receiver."],
-  'truth.ais': ["AIS (not implemented)", "Reserved maritime-feed settings; preserved but not editable."],
-  'truth.ais.enabled': ["AIS evaluation", "Not implemented in this processor."],
-  'truth.ais.ip': ["Reserved AIS address", "Not used by this processor."],
-  'truth.ais.port': ["Reserved AIS port", "Not used by this processor."],
   'location.rx': ["Receiver site", "Antenna position used for range geometry."],
   'location.tx': ["Illuminator site", "Broadcast transmitter position used for range geometry."]
 };
@@ -248,7 +243,8 @@ function renderWeakTargetSettings() {
   fields.append(field(detection.integration_cpis, ['process', 'detection', 'integration_cpis']),
     field(detection.integration_motion_bins, ['process', 'detection', 'integration_motion_bins']));
   if (detection.track_before_detect)
-    fields.appendChild(group('track_before_detect', detection.track_before_detect, ['process', 'detection']));
+    fields.appendChild(group('track_before_detect', detection.track_before_detect, ['process', 'detection'],
+      false, {skipPath: experimentalSettingPath}));
   body.appendChild(custom); return details;
 }
 
@@ -335,8 +331,9 @@ let activateSettingsTab = () => {};
 const PRIMARY_SETTING_PATHS = new Set([
   'display.max_hold_decay_db_per_second',
   'capture.fc', 'capture.fs', 'capture.device.type', 'capture.device.channel_count',
-  'capture.device.heimdall.gain_control', 'capture.device.bandwidthNumber',
-  'capture.device.agcSetPoint', 'capture.device.gain', 'capture.device.gain_lna',
+  'capture.device.heimdall.gain_control', 'capture.device.timing_source',
+  'capture.device.bandwidthNumber', 'capture.device.agcSetPoint',
+  'capture.device.gain', 'capture.device.gain_lna',
   'capture.device.gain_vga', 'process.data.cpi',
   'process.clutter.enable', 'process.detection.enable', 'process.detection.pfa',
   'process.detection.minDelay', 'process.detection.minDoppler',
@@ -351,6 +348,9 @@ const EXPERIMENTAL_SETTING_PREFIXES = [
   'process.reference_synthesis.target_protection_enabled',
   'process.reference_synthesis.target_protection_beams',
   'process.reference_synthesis.target_protection_beam_index',
+  'process.detection.track_before_detect.phase_coherent',
+  'process.detection.track_before_detect.phase_coherent_policy',
+  'process.detection.track_before_detect.dyadic_expiry_observation',
   'save.complex_cutout',
   'process.tracker.initiate.doppler_ridge_clutter',
 ];
@@ -624,6 +624,8 @@ function metadata(path, receiverType = activeConfig?.capture?.device?.type, fiel
   }
   if (key === 'capture.device.serial' && receiverType === 'RspDuo')
     return ['RSPduo serial', 'Optional exact selection; blank only with one matching receiver.'];
+  if (key === 'capture.device.serial' && receiverType === 'HackRF')
+    return ['HackRF serial numbers', 'Reference and surveillance device hexadecimal serial numbers.'];
   const presentation = fieldRules?.[key]?.presentation || CONFIG_GROUP_META[key];
   if (presentation) return presentation;
   const raw = path[path.length - 1];
@@ -729,10 +731,11 @@ function processingControlCapabilities(config = activeConfig, backends = capabil
     lane.surveillance_channels === undefined);
   const coherentLanes = laneSites && laneArrayRoles;
   const residentReference = topology.validTopology && processingTopology.residentReferenceCompatible(topology);
-  const resident = stage?.selectable === true && residentReference && process.clutter?.enable === true;
+  const resident = stage?.selectable === true && residentReference &&
+    (!recorded || topology.temporalCoherence.available) && process.clutter?.enable === true;
   const regular = processingTopology.regularSurveillancePolygon(
     config.capture?.device?.array_geometry, topology.surveillanceChannels);
-  const coherentGeometry = topology.coherentSurveillance && topology.surveillanceGeometry && topology.confirmedGeometry;
+  const coherentGeometry = topology.spatialProcessing.available;
   const coherentFusion = ['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(process.surveillance_fusion?.mode);
   const residentArray = resident && coherentGeometry && regular && coherentLanes;
   const detection = process.detection?.enable === true;
@@ -755,11 +758,12 @@ function processingControlCapabilities(config = activeConfig, backends = capabil
     'Coherent lanes must inherit matching array-eigenbeam reference and surveillance inputs; dedicated per-lane overrides are incompatible.';
   const reason = !coherentLanes ? laneReason :
     stage?.selectable !== true ? `GPU-resident processing unavailable${stage?.reason ? `: ${stage.reason}` : ' on the current backend'}.` :
+    recorded && topology.temporalCoherence.reason ? topology.temporalCoherence.reason :
     !resident ? 'Resident controls require enabled clutter and valid input roles.' :
-    !residentArray || !coherentFusion ? 'Coherent resident features require confirmed regular-polygon geometry and coherent array fusion.' :
+    topology.spatialProcessing.reason || (!residentArray || !coherentFusion ? 'Coherent resident features require confirmed regular-polygon geometry and coherent array fusion.' :
     !detection || tracker.enable !== true ? 'Enable detection and tracking to use resident recovery.' :
     !process.detection?.track_before_detect?.enable ? 'Enable track-before-detect before fractional alignment.' :
-    'The configured temporal processing is available.';
+    'The configured temporal processing is available.');
   return {topology, recorded, laneIntegration, coherentLanes, laneReason, resident, residentArray, tbd,
     manifold,
     manifoldRecorder: manifold && Number.isInteger(config.network?.ports?.manifold) &&
@@ -770,7 +774,8 @@ function processingControlCapabilities(config = activeConfig, backends = capabil
       lanes.every(lane => lane.detection_manifold_file === undefined && lane.bearing_manifold_file === undefined) &&
       process.surveillance_fusion?.mode === 'coherent_beam_bank' &&
       (process.surveillance_fusion?.direct_path_null_db ?? 0) === 0,
-    arrayEditor: topology.liveMchq || topology.coherentSurveillance,
+    arrayEditor: topology.liveMchq || topology.coherentSurveillance ||
+      recorded && config.capture?.device?.array_geometry !== undefined,
     integration: topology.validTopology && detection &&
       (tracker.beam_tolerance === undefined || residentArray && coherentFusion),
     stationary: topology.validTopology && detection && tracker.enable === true,
@@ -783,8 +788,28 @@ function processingControlCapabilities(config = activeConfig, backends = capabil
     reason, powerReason};
 }
 
-function experimentalSettingCapability(path, config = activeConfig) {
+function experimentalSettingCapability(path, config = activeConfig, fieldRules = capabilities.fieldRules) {
   const available = processingTopology.experimentalSettingSupport(config);
+  if (path === 'process.detection.track_before_detect.phase_coherent' ||
+      path === 'process.detection.track_before_detect.phase_coherent_policy') {
+    const process = config?.process, tbd = process?.detection?.track_before_detect;
+    const replay = config?.capture?.replay?.state === true;
+    const policy = path.endsWith('.phase_coherent_policy');
+    const livePolicy = fieldRules?.['process.detection.track_before_detect.phase_coherent_policy']
+      ?.liveChoices?.includes(tbd?.phase_coherent_policy) === true;
+    return {available: (tbd?.enable === true && (policy || replay ||
+      livePolicy && process.detection.enable === true && process.tracker?.enable === true)) ||
+      (!policy && tbd?.phase_coherent === true),
+      reason: 'Enable track before detect, detection and tracking, then select causal measured-prior hybrid for experimental live use. Other policies require replay. An imported enabled setting can be switched off.'};
+  }
+  if (path === 'process.detection.track_before_detect.dyadic_expiry_observation') {
+    const process = config?.process, tbd = process?.detection?.track_before_detect;
+    return {available: tbd?.enable === true && tbd?.max_cpis === 8 &&
+      tbd?.phase_coherent === true &&
+      tbd?.phase_coherent_policy === 'coherent_causal_measured_prior_hybrid_research_v2' &&
+      process?.detection?.enable === true && process?.tracker?.enable === true,
+      reason: 'Enable eight-CPI track before detect, causal coherent continuation, detection and tracking first.'};
+  }
   if (path.startsWith('process.reference_synthesis.target_protection_'))
     return {available: available.targetProtection,
     reason: 'Target protection requires single-lane coherent-beam-bank replay, confirmed geometry, and explicit CPU or portable GPU; AUTO/resident reference does not implement this statistic.'};
@@ -801,16 +826,22 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   const available = processingControlCapabilities();
   const permits = path => experimentalSettingCapability(path)?.available ?? (
     path.startsWith('process.bearing.manifold_recorder.') ? available.manifoldRecorder :
-    path.startsWith('process.reference_synthesis.') ? available.topology.coherentSurveillance :
+    path.startsWith('process.reference_synthesis.') ? available.topology.referenceConstruction.available &&
+      available.topology.referenceMode === 'array_eigenbeam' :
     path.startsWith('process.detection.track_before_detect.') ?
     (path.endsWith('.fractional_delay') ? available.fractional : available.tbd) :
     path.startsWith('process.tracker.initiate.stationary_clutter.') ? available.stationary :
     path === 'process.tracker.gpu_capacity' ? available.capacity :
     path === 'process.tracker.beam_tolerance' ? available.beamTolerance :
     path.startsWith('process.bearing.') ? available.bearing :
-    ['process.detection.integration_cpis', 'process.detection.integration_motion_bins'].includes(path) ? available.integration : null);
+    ['process.detection.integration_cpis', 'process.detection.integration_motion_bins'].includes(path) ? available.integration :
+    path === 'capture.device.agcSetPoint' && activeConfig.capture?.device?.type === 'RspDuo' ?
+      Number(activeConfig.capture.device.bandwidthNumber) > 0 :
+    path === 'capture.device.gainReduction' && activeConfig.capture?.device?.type === 'RspDuo' ?
+      Number(activeConfig.capture.device.bandwidthNumber) === 0 : null);
   const reasonFor = path => experimentalSettingCapability(path)?.reason || (path.startsWith('process.bearing.manifold_recorder.') ?
       (available.laneIntegration ? 'Live calibration capture is single-lane; use RF/rate/site-matched calibration files for each illuminator.' :
+        available.topology.appliedGainReason || available.topology.spatialProcessing.reason ||
         'Array calibration requires coherent detection, applied gain metadata, ADS-B truth, and a configured manifold port for recording.') :
     (['process.detection.integration_cpis', 'process.detection.integration_motion_bins'].includes(path) ||
       path.startsWith('process.detection.track_before_detect.')) &&
@@ -818,10 +849,14 @@ function updateProcessingControlAvailability(root = document.getElementById('con
       'Beam-conditioned integration requires selectable GPU-resident coherent array processing.' :
     path.startsWith('process.detection.track_before_detect.') ||
       path.startsWith('process.tracker.initiate.stationary_clutter.') ? available.powerReason :
+    path === 'capture.device.agcSetPoint' && activeConfig.capture?.device?.type === 'RspDuo' ?
+      'AGC target applies only when RSPduo AGC speed is 5, 50, or 100 Hz.' :
+    path === 'capture.device.gainReduction' && activeConfig.capture?.device?.type === 'RspDuo' ?
+      'Manual gain reduction is overridden while RSPduo AGC is active; set AGC speed to 0 (Off) for manual control.' :
     path.startsWith('process.reference_synthesis.') ?
-      'Array reference tuning requires matching coherent reference and surveillance inputs.' : available.reason);
+      available.topology.referenceConstruction.reason || 'Array reference tuning requires array reference construction.' : available.reason);
   let unavailable = false, firstReason = null;
-  const disable = (control, denied, reason = available.reason) => {
+  const disable = (control, denied, reason = available.reason, reportInNote = true) => {
     if (control.dataset.capabilityBaseDisabled === undefined) {
       control.dataset.capabilityBaseDisabled = String(control.disabled);
       control.dataset.capabilityBaseTitle = control.title;
@@ -829,10 +864,12 @@ function updateProcessingControlAvailability(root = document.getElementById('con
     control.disabled = denied || control.dataset.capabilityBaseDisabled === 'true';
     if (control.tagName !== 'OPTION') control.dataset.originalDisabled = String(control.disabled);
     if (denied) {
-      unavailable = true;
-      firstReason ||= reason;
+      if (reportInNote) {
+        unavailable = true;
+        firstReason ||= reason;
+      }
       control.title = reason;
-      if (control.tagName !== 'OPTION') {
+      if (control.tagName !== 'OPTION' && reportInNote) {
         const description = (control.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
         if (!description.includes('processing-capability-note')) description.push('processing-capability-note');
         control.setAttribute('aria-describedby', description.join(' '));
@@ -848,8 +885,10 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   root.querySelectorAll('.config-field[data-path]').forEach(item => {
     const permitted = permits(item.dataset.path);
     if (permitted !== null) {
+      const reportInNote = !item.dataset.path.startsWith('capture.device.');
       item.classList.toggle('config-field-unavailable', !permitted);
-      item.querySelectorAll('input,select,button').forEach(control => disable(control, !permitted, reasonFor(item.dataset.path)));
+      item.querySelectorAll('input,select,button').forEach(control =>
+        disable(control, !permitted, reasonFor(item.dataset.path), reportInNote));
     }
   });
   root.querySelectorAll('[data-processing-control="recovery-mode"] option').forEach(option => {
@@ -860,7 +899,13 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   root.querySelectorAll('[data-path="process.surveillance_fusion.mode"] option').forEach(option => {
     disable(option, option.value === 'noise_whitened_beam_bank' ? !available.residentArray :
       option.value === 'coherent_beam_bank' ? !available.coherentFusion : false,
-      !available.coherentLanes ? available.laneReason : available.reason);
+      !available.coherentLanes ? available.laneReason : available.topology.spatialProcessing.reason || available.reason);
+  });
+  root.querySelectorAll('[data-path="process.detection.track_before_detect.phase_coherent_policy"] option').forEach(option => {
+    const live = capabilities.fieldRules?.['process.detection.track_before_detect.phase_coherent_policy']
+      ?.liveChoices?.includes(option.value) === true;
+    disable(option, activeConfig.capture?.replay?.state !== true && !live,
+      'This policy requires replay. Select causal measured-prior hybrid for experimental live use.');
   });
   root.querySelectorAll('[data-path="process.bearing.reference_anchor"] option[value="fixed_site_projected"]').forEach(option =>
     disable(option, !available.projectedBearing,
@@ -895,6 +940,15 @@ function switchDevice(type) {
     return;
   }
   applyDeviceProfile(activeConfig, profile);
+  if (activeConfig.capture?.replay?.state !== true) {
+    if (profile.type === 'Kraken' &&
+        capabilities.receiverSynchronization?.measuredGainSupported === false &&
+        activeConfig.capture?.device?.heimdall) {
+      activeConfig.capture.device.heimdall.gain_control = 'fixed';
+      if (typeof activeConfig.capture.device.heimdall.gain !== 'number')
+        activeConfig.capture.device.heimdall.gain = 0;
+    }
+  }
   validationErrors = [];
   showMessage(profile.liveAvailable === false ?
     (profile.type === 'RspDuo' ?
@@ -1293,14 +1347,19 @@ function illuminatorListInput(value, path) {
       const inherited = topology.referenceChannel;
       const roleOptions = [
         {value: 'inherit', label: topology.referenceMode === 'array_eigenbeam' ?
-          'Use array-eigenbeam inputs' : `Use input default (Ch ${inherited})`}];
+          'Use array-eigenbeam inputs' : `Use input default (Ch ${inherited})`},
+        {value: 'automatic', label: 'Automatic (strongest direct path)'}];
       for (let channel = 0; channel < inputCount; channel += 1)
         roleOptions.push({value: String(channel), label: `Ch ${channel}`});
       const role = selectInput(roleOptions,
-        Number.isInteger(item.reference_channel) ? String(item.reference_channel) : 'inherit',
+        item.input_role_mode === 'automatic' ? 'automatic' :
+          Number.isInteger(item.reference_channel) ? String(item.reference_channel) : 'inherit',
         selected => {
           if (role.selectedOptions[0]?.disabled) return;
-          if (selected === 'inherit') {
+          if (selected === 'automatic') {
+            item.input_role_mode = 'automatic';
+            delete item.reference_channel; delete item.surveillance_channels;
+          } else if (selected === 'inherit') {
             item.input_role_mode = 'manual';
             delete item.reference_channel; delete item.surveillance_channels;
           } else {
@@ -1311,7 +1370,7 @@ function illuminatorListInput(value, path) {
           }
           commit(); renderEditor();
         });
-      role.title = 'Use the receiver topology or explicitly choose this illuminator’s reference input.';
+      role.title = 'Automatically select the strongest direct-path input, use the receiver topology, or explicitly choose this illuminator’s reference input.';
       role.dataset.laneField = 'reference_channel';
       const coherent = ['coherent_beam_bank', 'noise_whitened_beam_bank']
         .includes(activeConfig.process.surveillance_fusion?.mode);
@@ -1518,13 +1577,14 @@ function adsbSourcesInput(legacyValue, path) {
     });
     wrapper.appendChild(addLocal);
 
+    const localTimingNote = document.createElement('p');
+    localTimingNote.className = 'adsb-source-note warning';
+    localTimingNote.textContent = 'Stock readsb 1 s JSON is too slow for CPI pass scoring. Use --write-json-every 0.25.';
+    wrapper.appendChild(localTimingNote);
+
     const exchangeHeading = document.createElement('strong');
     exchangeHeading.textContent = 'Online sources';
     wrapper.appendChild(exchangeHeading);
-    const exchangeTimingNote = document.createElement('p');
-    exchangeTimingNote.className = 'adsb-source-note warning';
-    exchangeTimingNote.textContent = 'Stock readsb 1 s JSON is too slow for CPI pass scoring. Use --write-json-every 0.25.';
-    wrapper.appendChild(exchangeTimingNote);
     const hasSite = ADSB_PUBLIC_EXCHANGES.every(exchange => adsbPublicSource(exchange.id));
     for (const exchange of ADSB_PUBLIC_EXCHANGES) {
       const row = document.createElement('div');
@@ -1569,7 +1629,8 @@ function adsbSourcesInput(legacyValue, path) {
             cadence?.statistics_suitable === false ? ' — too slow for reliable CPI-level pass statistics' : ''}`;
           diagnostics.appendChild(row);
         }
-        if (!local.length) diagnostics.textContent = 'No local ADS-B receiver is configured.';
+        if (!local.length && !sources.some(source => !adsbExchangeId(source)))
+          diagnostics.textContent = 'No local ADS-B receiver is configured.';
       } catch (_) { if (diagnostics.isConnected) diagnostics.textContent = 'Source cadence is temporarily unavailable.'; }
     });
 
@@ -1734,7 +1795,7 @@ function typedInput(value, path) {
   }
   const input = document.createElement('input');
   if (typeof value === 'number' || rule.type === 'number') {
-    const presentation = rule.control || (key === 'process.data.overlap' ? {scale: 1, unit: 's'} : null);
+    const presentation = rule.control || null;
     const scale = presentation?.scale || 1;
     input.type = 'number';
     input.step = rule.integer ? 1 / scale : 'any';
@@ -2035,6 +2096,17 @@ function renderExperimentalSettings() {
   add('multi_illuminator', process.multi_illuminator, ['process']);
   add('doppler_ridge_clutter', process.tracker?.initiate?.doppler_ridge_clutter,
     ['process', 'tracker', 'initiate']);
+  if (process.detection?.track_before_detect) {
+    const tbd = process.detection.track_before_detect;
+    section.appendChild(group('track_before_detect', {
+      phase_coherent: tbd.phase_coherent ?? false,
+      phase_coherent_policy: tbd.phase_coherent_policy ?? 'coherent_observation_only_cut_matched_reinforcement_v4',
+      dyadic_expiry_observation: tbd.dyadic_expiry_observation ?? false
+    }, ['process', 'detection'], false, {
+      groupMeta: {'process.detection.track_before_detect': ['Experimental coherent integration',
+        'Optional phase-coherent track-before-detect research controls. Off by default.']}
+    }));
+  }
   add('complex_cutout', activeConfig.save?.complex_cutout, ['save']);
   if (process.reference_synthesis) {
     const protection = {target_protection_enabled: process.reference_synthesis.target_protection_enabled ?? false,
@@ -2498,9 +2570,14 @@ function upstreamRestartError(status) {
 
 function receiverSaveMessage(result, restarted) {
   const sync = result?.receiverSync;
-  if (sync?.automaticGain?.status === 'verified')
-    return `Settings saved. Shared gain ${sync.automaticGain.selectedGainDb} dB passed the headroom check.` +
+  if (sync?.automaticGain?.status === 'verified') {
+    const channelGains = sync.automaticGain.selectedChannelGainsDb;
+    const gainText = Array.isArray(channelGains) && channelGains.length ?
+      `Per-channel gains [${channelGains.join(', ')}] dB` :
+      `Shared gain ${sync.automaticGain.selectedGainDb} dB`;
+    return `Settings saved. ${gainText} passed the headroom check.` +
       (restarted ? ' Radar restarted; new frames received.' : ' Restart is pending.');
+  }
   if (sync?.receiverType === 'Kraken' &&
       ['synchronized', 'already-matched'].includes(sync.status)) {
     const confirmed = 'Settings saved. Suite V2 settings confirmed.';
@@ -3088,6 +3165,7 @@ function renderUsrpStartup(status, target = typeof document === 'undefined' ? nu
   const matches = requested.frequency === activeConfig.capture.fc &&
     requested.sampleRate === activeConfig.capture.fs && requested.address === device.address &&
     requested.subdevices === device.subdev &&
+    (requested.timingSource === undefined || requested.timingSource === (device.timing_source || 'internal')) &&
     JSON.stringify(requested.antennas) === JSON.stringify(device.antenna) &&
     JSON.stringify(requested.gains) === JSON.stringify(device.gain);
   receiverStartupMismatch(target, !matches);
@@ -3270,9 +3348,9 @@ function renderReceiverSetup() {
             const relevantProgress = build.progress && (!build.progress.kit_id ||
               build.progress.kit_id === build.kit_id) ? build.progress : null;
             if (build.buildable && ['missing', 'stale'].includes(build.state)) {
-              if (receiver.dependencies.state === 'installed') button('Install SDRplay support', runBuild);
+              if (receiver.dependencies.state !== 'missing') button('Install SDRplay support', runBuild);
             } else if (build.buildable && build.state === 'current') paragraph('SDRplay support is ready.');
-            else if (!needsSdrplay && !build.buildable) paragraph('This VectorWarp installation is missing its SDRplay adapter kit. Reinstall the current package.');
+            else if (!needsSdrplay && !build.buildable) paragraph(build.reason || 'This VectorWarp installation is missing its SDRplay adapter kit. Reinstall the current package.');
             if (relevantProgress?.state === 'failed')
               paragraph(relevantProgress.reason || 'SDRplay support installation failed.');
             if (relevantProgress && ['queued', 'running'].includes(relevantProgress.state)) refreshBuildStatus();
@@ -3492,14 +3570,16 @@ async function renderConfiguration() {
         delete activeConfig.capture.replay.recording_sha256;
         delete activeConfig.capture.replay.acquisition_sha256;
       }
-      activeConfig.capture.replay = {...activeConfig.capture.replay,
-        state: true, file: replayFile, format: 'auto',
-        ...Object.fromEntries(Object.entries({sample_rate_hz: recorded.sample_rate_hz,
-          frequency_hz: recorded.frequency_hz, channel_count: recorded.channel_count,
-          reference_channel: recorded.reference_channel, reference_mode: recorded.reference_mode,
-          surveillance_channels: recorded.surveillance_channels,
-          reference_channels: recorded.reference_channels})
-          .filter(([, value]) => value !== null && value !== undefined))};
+      const nextReplay = {...activeConfig.capture.replay, state: true, file: replayFile, format: 'auto'};
+      for (const key of ['sample_rate_hz', 'frequency_hz', 'channel_count', 'reference_channel',
+          'reference_mode', 'surveillance_channels', 'reference_channels']) delete nextReplay[key];
+      Object.assign(nextReplay, Object.fromEntries(Object.entries({sample_rate_hz: recorded.sample_rate_hz,
+        frequency_hz: recorded.frequency_hz, channel_count: recorded.channel_count,
+        reference_channel: recorded.reference_channel, reference_mode: recorded.reference_mode,
+        surveillance_channels: recorded.surveillance_channels,
+        reference_channels: recorded.reference_channels})
+        .filter(([, value]) => value !== null && value !== undefined && (!Array.isArray(value) || value.length > 0))));
+      activeConfig.capture.replay = nextReplay;
       try { sessionStorage.setItem('blah2-settings-tab', 'capture'); } catch (_) {}
       if (window.history?.replaceState)
         window.history.replaceState(null, '', window.location.pathname);
@@ -3646,7 +3726,7 @@ async function refreshConfigDiagnostics() {
     }
     target.textContent = status.errors?.length ? status.errors.join(' ') :
       status.restart?.state === 'failed' ? status.restart.message :
-      status.configRevision !== status.loadedRevision ?
+      (status.restartRequired ?? (status.configRevision !== status.loadedRevision)) ?
         'Saved settings differ from running settings. Run vectorwarp restart to apply them.' :
         status.radar !== 'receiving' ? status.message || 'Radar data is stale. Check the processing service.' : '';
     showReportAction(target, window.VectorWarpReports?.classify(status));

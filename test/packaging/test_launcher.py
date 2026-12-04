@@ -133,8 +133,8 @@ class LauncherTests(unittest.TestCase):
             guard.assert_not_called()
             process.assert_called_once_with([str(launcher.QUIESCE), 'manual-stop'], check=True)
             self.assertEqual([call.args[0][-1] for call in run.call_args_list],
-                             [launcher.API, launcher.PROCESSOR, launcher.RESTART,
-                              launcher.BROKER, launcher.SOCKET])
+                             [launcher.API, launcher.PROCESSOR, 'vectorwarp-heimdall.service',
+                              launcher.RESTART, launcher.BROKER, launcher.SOCKET])
             self.assertIn('web interface', self.output.getvalue())
 
     def test_stop_does_not_claim_success_if_a_service_remains_running(self):
@@ -174,6 +174,7 @@ class LauncherTests(unittest.TestCase):
             if args[:2] == [launcher.SYSTEMCTL, 'show']:
                 unit = args[-1]
                 if events[0][0] == 'quiesce' and unit in (launcher.API, launcher.PROCESSOR,
+                                                         'vectorwarp-heimdall.service',
                                                          launcher.RESTART, launcher.BROKER,
                                                          launcher.SOCKET):
                     # All stop verification observations occur before guard.
@@ -188,7 +189,7 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, 'wait_web'):
             launcher.main(['restart'])
         self.assertEqual(events[0][0], 'quiesce')
-        self.assertEqual(events[6], 'guard-enter')
+        self.assertEqual(events[7], 'guard-enter')
         self.assertEqual(events[-1], 'guard-exit')
 
     def test_restart_intervening_upgrade_leaves_stack_stopped(self):
@@ -200,7 +201,7 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, 'upgrade_guard', side_effect=RuntimeError('package update')):
             with self.assertRaisesRegex(RuntimeError, 'package update'):
                 launcher.main(['restart'])
-            self.assertEqual(run.call_count, 5)
+            self.assertEqual(run.call_count, 6)
 
     def test_nonroot_start_uses_standard_administrator_authentication(self):
         with patch.object(launcher.os, 'geteuid', return_value=1000), \

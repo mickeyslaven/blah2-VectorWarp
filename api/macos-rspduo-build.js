@@ -27,10 +27,17 @@ function boundedRegularRead(file, limit) {
 function createMacRspduoBuild({exists = fs.existsSync, readFile = fs.readFileSync, run = execFile, env = process.env} = {}) {
   let running = false;
   const read = (file, limit) => readFile === fs.readFileSync ? boundedRegularRead(file, limit) : readFile(file);
+  const resolveSdk = () => {
+    const include = env.BLAH2_SDRPLAY_INCLUDE_DIR ||
+      (absoluteFile('/usr/local/include/sdrplay_api.h', exists) ? '/usr/local/include' : undefined);
+    const library = env.BLAH2_SDRPLAY_LIBRARY ||
+      ['/usr/local/lib/libsdrplay_api.so.3.15', '/usr/local/lib/libsdrplay_api.3.15.dylib', '/usr/local/lib/libsdrplay_api.dylib']
+        .find(candidate => absoluteFile(candidate, exists));
+    return {include, library};
+  };
   function status() {
     const builder = env.VECTORWARP_MACOS_RSPDUO_BUILD;
-    const include = env.BLAH2_SDRPLAY_INCLUDE_DIR;
-    const library = env.BLAH2_SDRPLAY_LIBRARY;
+    const {include, library} = resolveSdk();
     if (!absoluteFile(builder, exists)) return {ok: false, state: 'unavailable', reason: 'This installation has no staged macOS RSPduo builder.'};
     if (!absoluteFile(include && path.join(include, 'sdrplay_api.h'), exists) || !absoluteFile(library, exists))
       return {ok: false, state: 'unavailable', reason: 'Install the SDRplay API manually and set its documented include and library paths before building.'};
@@ -53,9 +60,10 @@ function createMacRspduoBuild({exists = fs.existsSync, readFile = fs.readFileSyn
     if (running) { const error = new Error('A local RSPduo adapter build is already running.'); error.code = 'BUILD_BUSY'; throw error; }
     running = true;
     try {
+      const {include, library} = resolveSdk();
       await new Promise((resolve, reject) => run(env.VECTORWARP_MACOS_RSPDUO_BUILD, [], {cwd: '/', timeout: 180000, maxBuffer: 65536,
         env: {PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', LANG: 'C', LC_ALL: 'C',
-          BLAH2_SDRPLAY_INCLUDE_DIR: env.BLAH2_SDRPLAY_INCLUDE_DIR, BLAH2_SDRPLAY_LIBRARY: env.BLAH2_SDRPLAY_LIBRARY,
+          BLAH2_SDRPLAY_INCLUDE_DIR: include, BLAH2_SDRPLAY_LIBRARY: library,
           VECTORWARP_MACOS_ROOT: env.VECTORWARP_MACOS_ROOT, VECTORWARP_MACOS_STATE: env.VECTORWARP_MACOS_STATE,
           VECTORWARP_MACOS_NODE: env.VECTORWARP_MACOS_NODE, HOME: os.homedir()}}, error => error ? reject(error) : resolve()));
       return {ok: true, state: 'current', message: 'Local RSPduo adapter build completed. Recheck receiver software; radar processing was not started.'};

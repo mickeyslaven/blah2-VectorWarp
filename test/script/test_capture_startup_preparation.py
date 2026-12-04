@@ -177,6 +177,35 @@ class StartupPreparation(unittest.TestCase):
         self.assertIn("stages->resetReference();", warm)
         self.assertIn("channel->clear();", warm)
 
+    def test_coherent_recording_replay_qualifies_before_evidence_ingress(self):
+        source = (ROOT / "tools/DirectPathCoherentReplayInspect.cpp").read_text()
+        replay = source.split("SearchRun recordingWindow(", 1)[1].split(
+            "int calibrateSearch(", 1)[0]
+        # Both describe and benchmark routes must use the canonical startup
+        # owner before any recorded samples, with the observer already bound.
+        prepared = replay.index("bank.prepareStartup();")
+        self.assertEqual(replay.count("bank.prepareStartup();"), 1)
+        self.assertLess(replay.index("bank.setNativeCafObserver("), prepared)
+        self.assertLess(prepared, replay.index("require(observed == 0,"))
+        self.assertLess(prepared, replay.index("recording.seek(offset)"))
+        self.assertLess(prepared, replay.index("recording.read(pending)"))
+        self.assertLess(prepared, replay.index("bank.process("))
+
+    def test_resident_pilot_overlaps_worker_before_mandatory_prepared_receipt(self):
+        source = (ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text()
+        frame = source.split("  void process_cpi(", 1)[1].split("  void prepareStartup()", 1)[0]
+        begin = frame.index("beginResident(")
+        pilot = frame.index("directPathPilot = preparePilot(")
+        prepared = frame.index("receiveResidentFrame(")
+        commit = frame.index("residentFrontend->commit();")
+        self.assertLess(begin, pilot)
+        self.assertLess(pilot, prepared)
+        self.assertLess(prepared, commit)
+        self.assertLess(commit, frame.index("residentFrontend->published();"))
+        # Shared scheduling: no offline/live branch around the overlap.
+        self.assertNotIn("offlineReplay", frame[begin:prepared])
+        self.assertIn("inputProcessing.resident.pilotMs", frame[pilot:prepared])
+
     def test_terminal_evidence_follows_producer_join_and_counts_fifo_tail(self):
         source = (ROOT / "src/blah2.cpp").read_text()
         consumer_end = source.split('capture->processing_failure_or_stop("Unknown processing failure");', 1)[1]
@@ -306,8 +335,8 @@ class StartupPreparation(unittest.TestCase):
         self.assertNotIn('ridge_.process', pipeline)
         self.assertIn('config.trackerDopplerRidge', radar)
         self.assertIn('config.offlineReplay, config.arrayReference)', radar)
-        self.assertIn('validateDopplerRidgeAdmission(residentMode && !residentHostProducts,', source)
-        self.assertIn('validateDopplerRidgeAdmission(residentProductRoute,', radar)
+        self.assertIn('validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,', source)
+        self.assertIn('validateDopplerRidgeAdmission(residentProductRoute&&!fullResidentCanonical,', radar)
 
     def test_preparation_does_not_set_ready_or_skip_the_numerical_oracle(self):
         source = (ROOT / "src/process/ambiguity/Acceleration.cpp").read_text()
@@ -437,7 +466,13 @@ class StartupPreparation(unittest.TestCase):
         self.assertIn("products->track", host)
         self.assertNotIn("cpuProducts", direct)
         self.assertNotIn("pipeline::ProductStages", direct)
-        self.assertIn("pipeline::ProductStages startupProducts{RadarPlan(products->config())}", lanes)
+        self.assertIn("pipeline::ProductStages startupProducts{RadarPlan(products->config()), config.offlineReplay}", lanes)
+        frontend = coordinator.split("void checkFrontendProducts(", 1)[1].split("void commit()", 1)[0]
+        self.assertIn("!config().detector.enabled&&!config().tracker.enabled", frontend)
+        self.assertIn("config().fusion.mode!=FusionMode::noncoherent", frontend)
+        self.assertIn("!cpuMap.empty()&&!residentMap.empty()", frontend)
+        self.assertIn("compareOracleJson(cpuMap,residentMap", frontend)
+        self.assertIn("residentFrontend->checkFrontendProducts(oracleMap->to_json_km", lanes)
         self.assertNotIn("oracleConfig.", lanes)
         self.assertIn('products->reset("startup_qualification_complete")', lanes)
         self.assertIn("cpuIntegration->availableCpis==resident.availableCpis", coordinator)

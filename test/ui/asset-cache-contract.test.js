@@ -4,16 +4,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../../html');
 const version = 'ui-consistency-32';
-const assetVersions = {'error_reporting.js': 'reporting-4', 'transmitter_catalog.js': 'ui-consistency-37', 'insights.js': 'stats-policy-35', 'common.js': 'ui-consistency-37', 'blah2.css': 'ui-consistency-37',
+const assetVersions = {'error_reporting.js': 'reporting-4', 'transmitter_catalog.js': 'ui-consistency-37', 'insights.js': 'stats-policy-36', 'common.js': 'ui-consistency-37', 'blah2.css': 'ui-consistency-38',
   'plot_timing.js': 'ui-consistency-35', 'plot_spectrum.js': 'ui-consistency-35', 'consolidated_views.js': 'ui-consistency-37',
   'plot_map.js': 'ui-consistency-36', 'config_ui.js': 'ui-consistency-38', 'config_profiles.js': 'ui-consistency-37',
   'processing_capabilities.js': 'ui-consistency-37', 'setup_assistant.js': 'ui-consistency-37',
-  'measured_track_coverage.js': 'ui-consistency-37',
+  'measured_track_coverage.js': 'ui-consistency-37', 'radar_statistics_metrics.js': 'stats-metrics-1',
   'fusion_aircraft.js': 'ui-consistency-33', 'fusion_scope.js': 'ui-consistency-33'};
 // Changing a dynamic dependency also changes the loader URL at every entry point.
 const assets = ['error_reporting.js', 'transmitter_catalog.js', 'common.js', 'insights.js', 'plot_map.js', 'blah2.css', 'consolidated_views.js',
   'plot_detection.js', 'plot_timing.js', 'plot_spectrum.js', 'recordings.js', 'config_ui.js', 'setup_assistant.js',
-  'kraken_geometry.js', 'local_nodes.js', 'config_profiles.js', 'processing_capabilities.js', 'fusion_aircraft.js', 'fusion_scope.js', 'locations-map-layers.js', 'measured_track_coverage.js'];
+  'kraken_geometry.js', 'local_nodes.js', 'config_profiles.js', 'processing_capabilities.js', 'fusion_aircraft.js', 'fusion_scope.js', 'locations-map-layers.js', 'measured_track_coverage.js', 'radar_statistics_metrics.js'];
 const files = fs.readdirSync(root, {recursive:true})
   .filter(file => file.endsWith('.html') || file === 'js/consolidated_views.js');
 const counts = Object.fromEntries(assets.map(asset => [asset, 0]));

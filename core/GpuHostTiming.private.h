@@ -42,7 +42,7 @@ ThreadSample delta{};};
 class Frame {
  static uint64_t now(){return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
  std::array<Entry,2048> entries_{};
- std::array<SubmitThread,128> submissions_{};
+ std::array<SubmitThread,512> submissions_{};
  uint32_t submissionCount_=0;
  std::unique_ptr<SubmitContextProbe> contextProbe_;
  std::array<SubmitContextRecord,1> contextRecords_{};

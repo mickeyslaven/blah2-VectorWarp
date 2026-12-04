@@ -194,6 +194,6 @@ std::vector<std::vector<std::complex<float>>> HeimdallFrame::decode_payload(
 bool HeimdallFrame::is_synchronized_data(const Header& header)
 {
   return (header.phaseState & 0xffU) == CALIBRATED &&
-    (header.phaseState & (STALE_CALIBRATION | WIDEBAND_MODE | INDEPENDENT_MODE)) == 0 &&
+    (header.phaseState & ~(0xffU | MANUAL_CALIBRATION)) == 0 &&
     header.noiseSource == 0 && header.retuningInProgress == 0;
 }

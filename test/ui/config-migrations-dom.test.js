@@ -83,6 +83,15 @@ function page(storage = new Map(), url = 'https://radar.invalid/display/location
   assert.match(remote.dialog().querySelector('a').href, /\/api\/federation\/nodes\/peer\/api\/config\/migrations$/);
   remote.dom.window.close();
 
+  const kiosk = page();
+  kiosk.window.document.body.classList.add('distance-view');
+  kiosk.window.showConfigMigrations(receipts, false, {radarPlanReview: {
+    required: true, id: 'operator-only', message: 'Review required',
+    acceptCommand: ['do-not-expose-this-command']}});
+  assert.equal(kiosk.dialog(), null,
+    'read-only kiosk never obscures radar or exposes operator migration commands');
+  kiosk.dom.window.close();
+
   const blocked = page();
   blocked.window.localStorage.getItem = () => { throw new Error('Storage disabled'); };
   blocked.window.localStorage.setItem = () => { throw new Error('Storage disabled'); };

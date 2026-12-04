@@ -248,7 +248,7 @@ class ReplaySessionContract(unittest.TestCase):
     def test_descriptor_limits_fail_before_spawn(self):
         for options in ({"timeout": float("nan")}, {"timeout": 1801}, {"error_stall_seconds": 0},
                         {"required": ()}, {"required": ("iqdata",)}, {"retained": {}},
-                        {"retained": {"timing": True}}, {"retained": {"timing": 129 << 20}}):
+                        {"retained": {"timing": True}}, {"retained": {"timing": 513 << 20}}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 SESSION.Experiment(self.binary, options.pop("timeout", 1), **options)
 

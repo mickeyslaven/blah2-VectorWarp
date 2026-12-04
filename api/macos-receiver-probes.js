@@ -21,8 +21,15 @@ function usbFromSystemProfiler(text) {
         !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
       // Bus/controller records have no product ID and are not receiver devices.
       if (item.product_id && textField(item._name)) {
-        devices.push({product: textField(item._name), manufacturer: textField(item.manufacturer),
-          serial: textField(item.serial_num)});
+        let product = textField(item._name);
+        let manufacturer = textField(item.manufacturer);
+        const vendorId = typeof item.vendor_id === 'string' ? item.vendor_id.trim().toLowerCase() : '';
+        const productId = typeof item.product_id === 'string' ? item.product_id.trim().toLowerCase() : '';
+        if (vendorId.startsWith('0x2500') && productId.startsWith('0x0020') && !/\busrp\b/i.test(product)) {
+          manufacturer = manufacturer || 'Ettus Research LLC';
+          product = `${product} (USRP B210 bootloader)`;
+        }
+        devices.push({product, manufacturer, serial: textField(item.serial_num)});
         if (devices.length > 64) throw new Error('USB inventory exceeds its device limit.');
       }
       if (item._items !== undefined) walk(item._items, depth + 1);

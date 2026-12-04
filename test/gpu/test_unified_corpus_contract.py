@@ -341,8 +341,8 @@ class UnifiedCorpusContractTest(unittest.TestCase):
             for name, cases in plan["scenarios"].items():
                 self.assertTrue(cases, name)
                 self.assertEqual({case["target"] for case in cases}, {True, False})
-                if feature == "fp32":
-                    self.assertFalse(any(case["mode"] == "gpu-resident" for case in cases))
+                if name.startswith("power-tbd-"):
+                    self.assertTrue(any(case["mode"] == "gpu-resident" for case in cases), (feature, name))
 
     def test_resident_fault_statistics_are_reachable_variants(self):
         contract = corpus.verify.required_scenarios("fp64")["failure-injection-resident"]

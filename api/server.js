@@ -41,7 +41,7 @@ const {createAircraftPhotoLookup} = require('./aircraft-photo.js');
 const {createManifoldRecorder, siteFingerprint} = require('./manifold-recorder.js');
 const {createCausalFunnelRecorder} = require('./causal-funnel-recorder.js');
 const {createCausalFunnelProducer} = require('./causal-funnel-producer.js');
-const {ingestTrackerFrame} = require('./tracker-ingestion.js');
+const {ingestTrackerFrame, CoherentFateLedger} = require('./tracker-ingestion.js');
 const {buildArrayCalibrationStatus} = require('./array-calibration-status.js');
 const {diagnoseUpstreamArrayChannels} = require('./array-channel-health.js');
 const {createTrackerForwarder} = require('./tracker-forward.js');
@@ -79,7 +79,7 @@ const {MultiIlluminatorTrackFuser, validateFusionAgainstAdsb, siteCatalog} =
   require('./multi-illuminator-track-fusion.js');
 const {BistaticHypothesisTracker, locationsFromBearing} = require('./bistatic-geolocation.js');
 const {RadarPerformanceHealth} = require('./radar-performance-health.js');
-const {installNodeFederation, nodeRole} = require('./node-federation');
+const {installNodeFederation, nodeRole, selectFusedTrackerSnapshot} = require('./node-federation');
 const localRadar = nodeRole() === 'radar';
 const gpuSetupStatus = createGpuSetupStatus({preview: process.env.BLAH2_PREVIEW === 'true'});
 
@@ -102,6 +102,7 @@ const radarSession = new RadarSessionStore({config, onProduct: observeRadarProdu
   onReset() {
     multiIlluminatorTrackFuser.reset();
     radarPerformanceHealth.reset();
+    coherentFateLedger.reset();
   }});
 const adsbSource = createAdsbSource(config, {preview: process.env.BLAH2_PREVIEW === 'true'});
 const primaryRadar = primaryRadarContext(config, adsbSource);
@@ -115,7 +116,9 @@ const recordingIlluminatorAdsbGeometry = createIlluminatorAdsbGeometry();
 const replayPrimaryAdsbGeometry = new DelayDopplerHistory(config);
 const remoteIdSource = createRemoteIdSource(config, {preview: process.env.BLAH2_PREVIEW === 'true'});
 const aircraftPhotoLookup = createAircraftPhotoLookup(config, {cacheFile:
-  process.env.BLAH2_AIRCRAFT_PHOTO_CACHE || '/var/lib/vectorwarp-api/aircraft-photo-metadata.json'});
+  process.env.BLAH2_AIRCRAFT_PHOTO_CACHE ||
+  (process.env.VECTORWARP_MACOS_STATE ? path.join(process.env.VECTORWARP_MACOS_STATE, 'aircraft-photo-metadata.json') :
+    '/var/lib/vectorwarp-api/aircraft-photo-metadata.json')});
 const manifoldRecorder = createManifoldRecorder(config, adsbSource);
 // This phase-1/2 recorder is intentionally constructed without ADS-B or any
 // other truth input. It remains disabled unless explicitly configured.
@@ -126,6 +129,8 @@ const trackerForwarder = createTrackerForwarder(primaryRadar.config, primaryRada
 const captureTriggerQueue = createCaptureTriggerQueue(captureTriggerOptions(process.env, config));
 const recordingLibrary = new RecordingLibrary(() => config);
 const recordingTimeline = new RecordingTimeline();
+const coherentFateLedger = new CoherentFateLedger({
+  onReceipt: receipt => recordingTimeline.addCoherentFate(receipt)});
 const {recordingReplayTopology} = require('./recording-replay-topology');
 function recordingReplayProfile() {
   const device = config.capture?.device || {};
@@ -650,7 +655,12 @@ installMapImageryRoutes(app);
 const federationNodeId = process.env.VECTORWARP_NODE_ID ||
   os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) ||
   'vectorwarp-node';
-const nodeFederation = installNodeFederation(app, undefined, {config});
+const nodeFederation = installNodeFederation(app, undefined, {config,
+  onGeolocation: frame => {
+    multiIlluminatorEvidence?.acceptGeolocation?.(frame);
+    evidenceStatistics?.acceptGeolocation?.(frame);
+    provisionalEvidenceStatistics?.acceptGeolocation?.(frame);
+  }});
 app.options('*', (req, res) => {
   if (['/api/config', '/api/config/validate', '/capture/toggle'].includes(req.path) && !configWriteOriginAllowed(req))
     return res.status(403).json({ok: false,
@@ -844,12 +854,11 @@ app.get('/api/tracker/fused', async (req, res) => {
   const ids = (config.process?.multi_illuminator?.illuminators || [])
     .filter(item => item?.enabled === true).map(item => item.id);
   const federated = nodeFederation?.geographicFusionSnapshot?.() || null;
+  const peerFused = nodeFederation?.verifiedPeerFusedSnapshot?.() || null;
   const localEnabled = config.process?.multi_illuminator?.enabled === true && ids.length >= 2;
   const localFused = localEnabled ?
     multiIlluminatorTrackFuser.snapshot() : null;
-  const useFederated = federated?.available === true &&
-    federated?.federation?.external_source_contributing === true;
-  const fused = useFederated ? federated : localFused;
+  const fused = selectFusedTrackerSnapshot({federated, localFused, peerFused});
   if (!fused && !localEnabled)
     return res.json({schema: 'vectorwarp-multi-illuminator-track-fusion-v1',
       available: false, reason: 'Multi-illuminator tracking is not enabled.', hypotheses: []});
@@ -872,11 +881,23 @@ app.get('/api/tracker/fused', async (req, res) => {
   res.json({...fused, validation});
 });
 app.get('/api/tracker/native', (req, res) => {
+  if (req.query.illuminator) {
+    const selected = selectedIlluminator(req);
+    if (selected === undefined) return res.status(404).json({available: false,
+      reason: 'Unknown or not-yet-live illuminator.'});
+    if (selected?.tracks) return res.json(selected.tracks);
+  }
   res.send(radarSession.products.tracker);
 });
 app.get('/api/evidence/causal-funnel/status', (req, res) => {
   const status=causalFunnelRecorder.status();
   res.json({...status, producer: {...causalFunnelProducer.identity, wired: status.native_received > 0}});
+});
+app.get('/api/evidence/coherent-fates', (req, res) => {
+  res.json({node_id: federationNodeId, server_session_id: serverId,
+    recording_retention: recordingTimeline.coherentRetention(),
+    ...coherentFateLedger.snapshot({channel: req.query.illuminator,
+      includeFrames: req.query.frames === 'true'})});
 });
 app.get('/api/statistics', async (req, res, next) => {
   try {
@@ -920,26 +941,18 @@ app.get('/api/association/passes', async (req, res, next) => {
         {passes: responsePasses})});
   } catch (error) { next(error); }
 });
-app.get('/api/live-scorecard', async (req, res, next) => {
+app.get(['/api/live-scorecard', '/api/live-scorecard/provisional'], async (req, res, next) => {
   try {
+  const timing = /\/live-scorecard\/?$/i.test(req.path) && req.query.timing === 'exact' ?
+    'exact' : 'provisional';
   if (multiIlluminatorEvidence?.enabled) {
     const value = multiIlluminatorEvidence.response('scorecard', {
-      illuminator: req.query.illuminator, timing: 'exact'});
+      illuminator: req.query.illuminator, timing});
     if (!value) return res.status(404).json({available: false, reason: 'Unknown illuminator.'});
     return await sendDisplayResponse(req, res, value);
   }
-  await sendDisplayResponse(req, res, evidenceStatistics.liveStatus());
-  } catch (error) { next(error); }
-});
-app.get('/api/live-scorecard/provisional', async (req, res, next) => {
-  try {
-  if (multiIlluminatorEvidence?.enabled) {
-    const value = multiIlluminatorEvidence.response('scorecard', {
-      illuminator: req.query.illuminator, timing: 'provisional'});
-    if (!value) return res.status(404).json({available: false, reason: 'Unknown illuminator.'});
-    return await sendDisplayResponse(req, res, value);
-  }
-  await sendDisplayResponse(req, res, provisionalEvidenceStatistics.liveStatus());
+  await sendDisplayResponse(req, res,
+    (timing === 'exact' ? evidenceStatistics : provisionalEvidenceStatistics).liveStatus());
   } catch (error) { next(error); }
 });
 // Small live identity feed for map markers.  The full scorecard is intentionally
@@ -998,6 +1011,12 @@ app.get('/api/live-scorecard/association-basis', async (req, res, next) => {
         measured_track_basis: statistics.measuredTrackBasis(),
         updated_at: status.updated_at,
         association_statistics: associationStatistics(status),
+        false_rates: status.false_rates || null,
+        accuracy: status.accuracy || null,
+        track_fragmentation_latency: status.track_fragmentation_latency || null,
+        rf_health: status.rf_health || null,
+        range_leaderboard: status.range_leaderboard || null,
+        range_pd_curve: status.range_pd_curve || null,
         track_population: {...population,
           aircraft_like_candidates: (population.aircraft_like_candidates || []).slice(0, 10)},
         passes: typeof statistics.associationPasses === 'function' ?
@@ -1332,7 +1351,10 @@ app.get('/api/system/status', async (req, res) => {
     uptimeSeconds: Math.floor(process.uptime()),
     acceleration: backend.acceleration || null,
     clutterAcceleration: backend.clutterAcceleration || null, gpuSetup,
-    loadedRevision: startupDocument.revision, setupRequired: document.setupRequired,
+    loadedRevision: startupDocument.revision,
+    restartRequired: startupDocument.revision !== document.revision &&
+      !displayOnlyChange(startupDocument.config, document.config),
+    setupRequired: document.setupRequired,
     restart: persistedRestart, sdrplayStartup, receiverSynchronization: receiverSyncState,
     gainMonitor: gainMonitorStatus, adsb, remoteId, featureDiagnostics,
     lastFrameAt: radarSession.lastFrameAt,
@@ -1489,11 +1511,6 @@ async function runLocalKrakenLauncher(action, environment = process.env, timeout
 }
 async function ensureLocalKrakenController(candidate, current) {
   if (process.platform !== 'darwin' || process.env.VECTORWARP_MACOS_LIFECYCLE !== '1') return;
-  const requestedKraken = candidate?.capture?.device?.type === 'Kraken' && candidate.capture?.replay?.state !== true;
-  if (requestedKraken && candidate.capture.device.heimdall?.host !== '127.0.0.1') {
-    const error = new Error('macOS local Kraken capture requires the 127.0.0.1 Heimdall host.');
-    error.code = 'LOCAL_KRAKEN_REMOTE_ENDPOINT'; error.status = 422; throw error;
-  }
   if (!localKrakenProfile(candidate)) return;
   const launcher = process.env.VECTORWARP_MACOS_LAUNCHER;
   if (typeof launcher !== 'string' || !path.isAbsolute(launcher)) {
@@ -2302,6 +2319,8 @@ function observeRadarProduct(name, frame,
   if (!localRadar) return;
   switch (name) {
   case 'map': {
+    evidenceStatistics.acceptMap?.(parsed);
+    provisionalEvidenceStatistics.acceptMap?.(parsed);
     const at = frameTimestamp(parsed);
     if (Number.isSafeInteger(at))
       void recordingTimeline.track(at, Promise.all([eventTruthAt(adsbSource, 'aircraft', at),
@@ -2323,12 +2342,14 @@ function observeRadarProduct(name, frame,
       resetOnTimestampRegression: connection?.firstFrame === true ||
         radarSession.processorStatus?.value?.input === 'replay',
       radarPerformanceHealth: admitHealth ? radarPerformanceHealth : null,
+      coherentFateLedger: admitHealth ? coherentFateLedger : null,
       evidenceConsumers: [evidenceStatistics, provisionalEvidenceStatistics, oprsEventRecorder]});
     break;
   }
   case 'bearing':
     if (connection?.firstFrame) bearingHypotheses.reset();
     evidenceStatistics.acceptBearing(parsed);
+    provisionalEvidenceStatistics.acceptBearing(parsed);
     break;
   case 'timing':
     if (history) {
@@ -2350,6 +2371,7 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
       diagnostics: value.trackerDiagnostics,
       resetOnTimestampRegression: radarSession.processorStatus?.value?.input === 'replay',
       radarPerformanceHealth, multiIlluminatorEvidence, causalFunnelRecorder,
+      coherentFateLedger,
       causalFrame: value,
       causalMaximum: Number(config.process?.evidence?.causal_funnel?.max_candidates) || 32});
   }
@@ -2358,7 +2380,13 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
   if (fusionIds.length >= 2) {
     const cohort = illuminatorFrames.latestCohort(fusionIds);
     if (cohort) {
-      multiIlluminatorTrackFuser.update(cohort);
+      const fused = multiIlluminatorTrackFuser.update(cohort);
+      if (fused?.available && Array.isArray(fused.tracks) && fused.tracks.length) {
+        const geoPayload = {timestamp: fused.timestamp || value.timestamp, source: 'multi_illuminator_3d', tracks: fused.tracks};
+        multiIlluminatorEvidence?.acceptGeolocation?.(geoPayload);
+        evidenceStatistics.acceptGeolocation?.(geoPayload);
+        provisionalEvidenceStatistics.acceptGeolocation?.(geoPayload);
+      }
     }
   }
   if (radarSession.publishPrimary(value, duplicate, map))

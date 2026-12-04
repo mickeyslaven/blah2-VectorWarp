@@ -146,6 +146,8 @@ class TrackPopulationStatistics {
     this.state.active ||= {};
     this.state.finalized = Array.isArray(this.state.finalized) ? this.state.finalized : [];
     this.state.reference = Array.isArray(this.state.reference) ? this.state.reference : [];
+    this.state.archived = this.state.archived && typeof this.state.archived === 'object' ?
+      this.state.archived : {total: 0, associated: 0, unassociated: 0};
     // v1 mixed historical ADS-B examples into the bounded live population,
     // so nuisance tracks eventually evicted the very reference used to score
     // them. Migrate those examples into an independent reservoir.
@@ -223,12 +225,12 @@ class TrackPopulationStatistics {
 
   associate(association, aircraft) {
     const id = association?.tracker?.id;
-    if (id === null || id === undefined || !aircraft) return false;
+    if (id === null || id === undefined || !aircraft) return null;
     const track = this.state.active[String(id)];
-    if (!track) return false;
+    if (!track) return null;
     const value = String(aircraft).toLowerCase();
     if (!track.associated_aircraft.includes(value)) track.associated_aircraft.push(value);
-    return true;
+    return track.key;
   }
 
   seedAssociated(passId, associations, aircraft) {
@@ -336,6 +338,12 @@ class TrackPopulationStatistics {
     if (this.state.finalized.length > MAX_FINALIZED_TRACKS) {
       const removed = this.state.finalized.splice(0, this.state.finalized.length - MAX_FINALIZED_TRACKS);
       this.evictedThrough = Math.max(this.evictedThrough || 0, ...removed.map(row => row.last_at));
+      this.state.archived ||= {total: 0, associated: 0, unassociated: 0};
+      for (const row of removed) {
+        this.state.archived.total = (this.state.archived.total || 0) + 1;
+        if (row.associated_aircraft?.length) this.state.archived.associated = (this.state.archived.associated || 0) + 1;
+        else this.state.archived.unassociated = (this.state.archived.unassociated || 0) + 1;
+      }
     }
   }
 
@@ -382,10 +390,19 @@ class TrackPopulationStatistics {
     const bands = {'high-similarity': 0, 'moderate-similarity': 0,
       'low-similarity': 0, 'insufficient-reference': 0, 'insufficient-evidence': 0};
     for (const track of scored) bands[track.similarity.band] += 1;
+    const includeArchived = since === -Infinity;
+    const archived = includeArchived ?
+      (this.state.archived || {total: 0, associated: 0, unassociated: 0}) :
+      {total: 0, associated: 0, unassociated: 0};
     const result = {schema: 'vectorwarp-track-population-summary-v2',
       definition: 'Operational radar-track cohorts retained by this channel.',
       retained_tracks: tracks.length, adsb_associated_tracks: associated.length,
       unassociated_tracks: unassociated.length,
+      lifetime_totals: {
+        total: tracks.length + (archived.total || 0),
+        associated: associated.length + (archived.associated || 0),
+        unassociated: unassociated.length + (archived.unassociated || 0)
+      },
       empirical_reference_tracks: referenceTracks.length,
       similarity_bands: bands, feature_comparison: comparison,
       aircraft_like_candidates: scored.filter(track =>

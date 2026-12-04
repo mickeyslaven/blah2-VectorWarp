@@ -46,14 +46,51 @@ EOF
 chmod 755 "$TEMP/worker"; cp "$TEMP/worker" "$TEMP/root/bin/blah2"; chmod 755 "$TEMP/root/bin/blah2"
 cat >"$TEMP/root/script/vectorwarp-kraken-macos.py" <<'EOF'
 #!/usr/bin/env python3
-import json, os, signal, subprocess, sys, time
+import json, os, signal, socket, subprocess, sys, threading, time
 args = sys.argv[1:]
 def value(flag): return args[args.index(flag) + 1]
-ready, token, state = value('--ready-file'), value('--instance-token'), value('--state-dir')
+ready, token, state, cfg = value('--ready-file'), value('--instance-token'), value('--state-dir'), value('--config')
+control_port = int(value('--control-port'))
 os.makedirs(state, exist_ok=True)
 child = subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, lambda *_: exit()); time.sleep(120)'])
 open(os.path.join(os.path.dirname(ready), 'kraken-child'), 'w').write(str(child.pid))
+server = None
+if not os.environ.get('KRAKEN_FIXTURE_ERROR'):
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg_json = json.loads(subprocess.check_output(
+        [os.environ.get('VECTORWARP_MACOS_NODE', 'node'), '-e', 'const s=require("./config-store"); console.log(JSON.stringify(s.readConfig(process.argv[1]).config))', cfg],
+        cwd=os.path.join(root_dir, 'api'), text=True))
+    cap = cfg_json['capture']
+    dev = cap['device']
+    raw_gain = dev['heimdall'].get('gain', 0)
+    status = {
+        'settings': {'center_freq': cap['fc'], 'sample_rate': cap['fs'], 'gain': raw_gain if isinstance(raw_gain, (int, float)) else 0},
+        'num_channels': dev['channel_count'], 'max_elements': dev['channel_count'],
+        'operating_mode': 'coherent', 'reconfiguring': False, 'recovering': False, 'cooldown_active': False,
+        'noise_source': False, 'phase_state': 4, 'calibration_state': 'CONVERGED'
+    }
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((value('--bind-host'), control_port))
+    server.listen(8)
+    def serve():
+        line = (json.dumps(status) + '\n').encode()
+        while True:
+            try: conn, _ = server.accept()
+            except OSError: break
+            def handle(c):
+                with c:
+                    c.settimeout(5)
+                    try:
+                        c.sendall(line)
+                        while c.recv(4096): c.sendall(line)
+                    except OSError: pass
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
 def stop(*_):
+    if server:
+        try: server.close()
+        except OSError: pass
     child.terminate()
     try: child.wait(3)
     except subprocess.TimeoutExpired: child.kill()
@@ -61,8 +98,8 @@ def stop(*_):
 signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
 payload = {'schema': 1, 'instanceToken': token, 'pid': os.getpid(),
  'status': 'error' if os.environ.get('KRAKEN_FIXTURE_ERROR') else 'ready',
- 'dataPort': int(value('--iq-port')), 'controlPort': int(value('--control-port')),
- 'bindHost': value('--bind-host'), 'calibration': 'PENDING'}
+ 'dataPort': int(value('--iq-port')), 'controlPort': control_port,
+ 'bindHost': value('--bind-host'), 'calibration': 'CONVERGED'}
 if payload['status'] == 'error': payload['error'] = 'synthetic readiness failure'
 temporary = ready + '.tmp'; open(temporary, 'w').write(json.dumps(payload)); os.chmod(temporary, 0o600); os.replace(temporary, ready)
 while True: time.sleep(1)

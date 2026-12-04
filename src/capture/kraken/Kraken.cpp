@@ -45,6 +45,32 @@ Kraken::Kraken(std::string type, uint32_t fc, uint32_t fs,
     static_cast<uint32_t>(channelCount), fs, fc);
 }
 
+Kraken::~Kraken()
+{
+  stop();
+}
+
+int Kraken::current_socket_fd() const noexcept
+{
+  std::lock_guard<std::mutex> lock(socketMutex);
+  return socketFd;
+}
+
+void Kraken::close_socket(bool doShutdown) noexcept
+{
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(socketMutex);
+    fd = socketFd;
+    socketFd = -1;
+  }
+  if (fd >= 0)
+  {
+    if (doShutdown) shutdown(fd, SHUT_RDWR);
+    close(fd);
+  }
+}
+
 void Kraken::request_clip(const blah2::IqClipRequest& request)
 {
   clipRecorder->request(request);
@@ -155,12 +181,7 @@ void Kraken::start()
 void Kraken::stop()
 {
   running = false;
-  if (socketFd >= 0)
-  {
-    shutdown(socketFd, SHUT_RDWR);
-    close(socketFd);
-    socketFd = -1;
-  }
+  close_socket(true);
 }
 
 void Kraken::process(IqData *buffer1, IqData *buffer2)
@@ -186,11 +207,7 @@ void Kraken::process_heimdall(const std::vector<IqData *>& buffers)
     }
     catch (const ConnectionError& error)
     {
-      if (socketFd >= 0)
-      {
-        close(socketFd);
-        socketFd = -1;
-      }
+      close_socket(false);
       if (!running) return;
       recording_epoch_discontinuity("Kraken input connection was interrupted", false);
       clipRecorder->discontinuity("Kraken input connection was interrupted");
@@ -364,17 +381,27 @@ void Kraken::connect_heimdall()
   std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> guard(addresses, freeaddrinfo);
   for (auto *address = addresses; address; address = address->ai_next)
   {
-    socketFd = socket(address->ai_family, address->ai_socktype,
+    if (!running) throw ConnectionError("Kraken capture stopped");
+    const int fd = socket(address->ai_family, address->ai_socktype,
       address->ai_protocol);
-    if (socketFd >= 0 &&
-        connect(socketFd, address->ai_addr, address->ai_addrlen) == 0)
+    if (fd >= 0 &&
+        connect(fd, address->ai_addr, address->ai_addrlen) == 0)
     {
+      {
+        std::lock_guard<std::mutex> lock(socketMutex);
+        if (!running)
+        {
+          close(fd);
+          throw ConnectionError("Kraken capture stopped");
+        }
+        if (socketFd >= 0) close(socketFd);
+        socketFd = fd;
+      }
       std::cout << "[Kraken] Connected to KrakenSDR Suite V2 Heimdall at "
         << heimdallHost << ":" << heimdallPort << std::endl;
       return;
     }
-    if (socketFd >= 0) close(socketFd);
-    socketFd = -1;
+    if (fd >= 0) close(fd);
   }
   throw ConnectionError("Unable to connect to Heimdall V2");
 }
@@ -385,7 +412,9 @@ void Kraken::receive_exact(void *data, std::size_t length)
   std::size_t received = 0;
   while (received < length)
   {
-    const ssize_t count = recv(socketFd, bytes + received, length - received, 0);
+    const int fd = current_socket_fd();
+    if (fd < 0) throw ConnectionError("Heimdall V2 socket closed");
+    const ssize_t count = recv(fd, bytes + received, length - received, 0);
     if (count == 0) throw ConnectionError("Heimdall V2 closed connection");
     if (count < 0)
     {

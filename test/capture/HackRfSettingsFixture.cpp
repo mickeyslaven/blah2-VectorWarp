@@ -3,14 +3,18 @@
 #include "data/meta/EventTime.h"
 #include <array>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <rapidjson/document.h>
 #include <rapidjson/istreamwrapper.h>
 #include <stdexcept>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -32,18 +36,51 @@ std::vector<std::string> listedSerials;
 std::vector<char*> serialPointers;
 std::string failAt;
 unsigned opened = 0, closed = 0, initialized = 0, exited = 0, listed = 0, freed = 0;
+std::mutex startMutex;
+std::condition_variable startCv;
+unsigned startedRxCount = 0;
 int result(const std::string& operation) { return operation == failAt ? HACKRF_ERROR_OTHER : HACKRF_SUCCESS; }
 int channelResult(const char* operation, hackrf_device* device) { return result(std::string(operation) + std::to_string(device->channel)); }
 void reset(std::vector<std::string> found = {"000000000000000000000000000000a1", "000000000000000000000000000000b2"}) {
   applied = {}; failAt.clear();
   openCounts = {};
   opened = closed = initialized = exited = listed = freed = 0;
+  {
+    std::lock_guard<std::mutex> lock(startMutex);
+    startedRxCount = 0;
+  }
   listedSerials = std::move(found);
   serialPointers.clear();
   for (auto& value : listedSerials) serialPointers.push_back(value.empty() ? nullptr : value.data());
   deviceList = {}; deviceList.devicecount = static_cast<int>(listedSerials.size());
   deviceList.serial_numbers = serialPointers.data();
 }
+struct ProcessRunner {
+  HackRf& receiver;
+  std::thread worker;
+  std::string error;
+  bool finished = false;
+  ProcessRunner(HackRf& rx, IqData* first, IqData* second) : receiver(rx) {
+    worker = std::thread([this, first, second] {
+      try { receiver.process(first, second); }
+      catch (const std::exception& e) { error = e.what(); }
+      finished = true;
+    });
+    std::unique_lock<std::mutex> lock(startMutex);
+    const bool started = startCv.wait_for(lock, std::chrono::seconds(2),
+      [] { return startedRxCount >= 2; });
+    assert(started);
+  }
+  void join() {
+    if (worker.joinable()) worker.join();
+  }
+  ~ProcessRunner() {
+    if (worker.joinable()) {
+      receiver.stop();
+      worker.join();
+    }
+  }
+};
 }
 int hackrf_init() { const int r = result("init"); if (!r) ++initialized; return r; }
 int hackrf_exit() { ++exited; return HACKRF_SUCCESS; }
@@ -89,7 +126,13 @@ int hackrf_set_hw_sync_mode(hackrf_device* device, uint8_t value) { applied[devi
 int hackrf_set_clkout_enable(hackrf_device* device, uint8_t value) { applied[device->channel].clock = value; return channelResult("clock", device); }
 int hackrf_start_rx(hackrf_device* device, hackrf_sample_block_cb_fn callback, void* context) {
   applied[device->channel].callback = callback; applied[device->channel].context = context;
-  return channelResult("stream", device);
+  const int r = channelResult("stream", device);
+  if (!r) {
+    std::lock_guard<std::mutex> lock(startMutex);
+    ++startedRxCount;
+    startCv.notify_all();
+  }
+  return r;
 }
 
 int main() {
@@ -132,13 +175,14 @@ int main() {
     assert(std::string(startup["deviceIdentity"]["resolvedSerials"][1].GetString()) ==
       "000000000000000000000000000000b2");
     IqData first(16), second(16);
-    receiver.process(&first, &second);
+    ProcessRunner runner(receiver, &first, &second);
     assert(applied[0].lna == 16 && applied[1].lna == 32);
     assert(applied[0].vga == 20 && applied[1].vga == 40);
     assert(applied[0].amp == 0 && applied[1].amp == 1);
     // Existing fixed synchronization roles: surveillance starts first and
-    // provides CLKOUT; reference starts second. Physical wiring is required.
+    // provides CLKOUT; reference starts second and clears sync/CLKOUT.
     assert(applied[1].sync == 1 && applied[1].clock == 1);
+    assert(applied[0].sync == 0 && applied[0].clock == 0);
     for (unsigned channel = 0; channel < 2; ++channel) {
       assert(applied[channel].frequency == 527000000 && applied[channel].rate == rate);
       assert(applied[channel].context && applied[channel].callback);
@@ -161,7 +205,7 @@ int main() {
     assert(health["pairing"]["state"] == "qualified");
     assert(health["pairing"]["qualificationObservedPairs"].GetUint64() == 2);
     assert(std::string(health["pairing"]["pairedSamples"].GetString()) == "4");
-    receiver.stop(); receiver.stop();
+    receiver.stop(); runner.join(); assert(runner.error.empty()); receiver.stop();
     assert(opened == closed && initialized == exited && listed == freed);
   }
   // A short callback invalidates only the ambiguous epoch. One callback from
@@ -171,7 +215,7 @@ int main() {
     HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
       {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
     receiver.start();
-    IqData first(16), second(16); receiver.process(&first, &second);
+    IqData first(16), second(16); ProcessRunner runner(receiver, &first, &second);
     uint8_t bytes[4]{1, 2, 3, 4};
     assert(callback(0, bytes, 2, 4) == 0);
     assert(!first.get_length() && !second.get_length());
@@ -193,7 +237,7 @@ int main() {
     assert(health["pairing"]["state"] == "qualified");
     assert(std::string(health["pairing"]["requalifications"].GetString()) == "1");
     assert(std::string(health["pairing"]["consecutiveDiscontinuities"].GetString()) == "0");
-    receiver.stop();
+    receiver.stop(); runner.join(); assert(runner.error.empty());
   }
   // A second callback from one device before its mate is a progression gap.
   {
@@ -201,7 +245,7 @@ int main() {
     HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
       {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
     receiver.start();
-    IqData first(16), second(16); receiver.process(&first, &second);
+    IqData first(16), second(16); ProcessRunner runner(receiver, &first, &second);
     uint8_t bytes[4]{1, 2, 3, 4};
     assert(callback(0, bytes, 4, 4) == 0);
     assert(callback(0, bytes, 4, 4) == 0);
@@ -214,7 +258,7 @@ int main() {
     }
     assert(first.get_length() == 4 && second.get_length() == 4);
     assert(receiver.sample_time_position().available);
-    receiver.stop();
+    receiver.stop(); runner.join(); assert(runner.error.empty());
   }
   // A one-sided software FIFO overflow/drop counter change invalidates both.
   {
@@ -222,7 +266,7 @@ int main() {
     HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
       {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
     receiver.start();
-    IqData first(8), second(8); receiver.process(&first, &second);
+    IqData first(8), second(8); ProcessRunner runner(receiver, &first, &second);
     for (unsigned sample = 0; sample < 9; ++sample) first.push_back({1, 1});
     uint8_t bytes[4]{1, 2, 3, 4};
     assert(callback(0, bytes, 4, 4) == 0);
@@ -241,7 +285,7 @@ int main() {
     }
     assert(first.get_length() == 4 && second.get_length() == 4);
     assert(receiver.sample_time_position().available);
-    receiver.stop();
+    receiver.stop(); runner.join(); assert(runner.error.empty());
   }
   // Repeated demonstrable faults eventually exhaust the declared retry budget.
   {
@@ -249,11 +293,13 @@ int main() {
     HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
       {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
     receiver.start();
-    IqData first(16), second(16); receiver.process(&first, &second);
+    IqData first(16), second(16); ProcessRunner runner(receiver, &first, &second);
     uint8_t bytes[4]{1, 2, 3, 4};
     for (unsigned fault = 0; fault < 8; ++fault)
       assert(callback(0, bytes, 2, 4) == 0);
     assert(callback(0, bytes, 2, 4) != 0);
+    runner.join();
+    assert(!runner.error.empty() && runner.error.find("retry budget exhausted") != std::string::npos);
     rapidjson::Document health; health.Parse(receiver.health_json().c_str());
     assert(!health["monitoring"].GetBool());
     assert(health["pairing"]["state"] == "unavailable");
@@ -271,7 +317,7 @@ int main() {
     HackRf receiver("HackRF", 527000000, 6000000, directory, &record,
       {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
     receiver.start();
-    IqData first(16), second(16); receiver.process(&first, &second);
+    IqData first(16), second(16); ProcessRunner runner(receiver, &first, &second);
     const auto path = receiver.open_file();
     uint8_t reference[4]{1, 2, 3, 4}, surveillance[4]{5, 6, 7, 8};
     for (unsigned pair = 0; pair < 2; ++pair) {
@@ -349,7 +395,7 @@ int main() {
       replayed[1].size() == 2);
     assert(!recoveredReader.read(replayed));
     assert(std::filesystem::exists(recoveredPath + ".acquisition.json"));
-    receiver.stop();
+    receiver.stop(); runner.join(); assert(runner.error.empty());
     std::filesystem::remove(path);
     std::filesystem::remove(path + ".provenance.json");
     std::filesystem::remove(path + ".acquisition.json");
@@ -359,7 +405,7 @@ int main() {
     std::filesystem::remove(directory);
   }
   unsigned failureCases = 0;
-  for (const auto& stage : {"init", "list", "open1", "frequency1", "rate1", "amp1", "lna1", "vga1", "sync1", "clock1", "open0", "frequency0", "rate0", "amp0", "lna0", "vga0", "stream1", "stream0"}) {
+  for (const auto& stage : {"init", "list", "open1", "frequency1", "rate1", "amp1", "lna1", "vga1", "sync1", "clock1", "open0", "frequency0", "rate0", "amp0", "lna0", "vga0", "sync0", "clock0", "stream1", "stream0"}) {
     reset(); failAt = stage;
     HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
       {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});

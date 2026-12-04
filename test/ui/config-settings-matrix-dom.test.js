@@ -74,7 +74,9 @@ function renderedValue(key, expected) {
     total + Number(input.value) * [1000000, 1000, 1][index], 0);
   if (['capture.device.surveillance_channels', 'process.reference_synthesis.channels'].includes(key))
     return [...box.querySelectorAll('input:checked')].map(input => Number(input.value));
-  const inputs = [...box.querySelectorAll('input, select')].filter(input => !input.disabled);
+  const allInputs = [...box.querySelectorAll('input, select')];
+  const enabledInputs = allInputs.filter(input => !input.disabled);
+  const inputs = enabledInputs.length ? enabledInputs : allInputs;
   const normalize = (input, expectedValue) => input.type === 'checkbox' ? input.checked :
     (typeof expectedValue === 'boolean' ? input.value ===
       (FIELD_RULES[key]?.type === 'autoBoolean' ? 'on' : 'true') :

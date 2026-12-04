@@ -1,5 +1,6 @@
 #include "process/ambiguity/GpuWidebandChannelizer.h"
 #include "process/conditioning/SamplePhase.h"
+#include "../../../core/FloatFloatShader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -197,19 +198,17 @@ const char* Plan::runtimeBlockReason() const noexcept
 
 const char* Plan::qualificationShaderSource()
 {
-  return R"glsl(#version 450
-#extension GL_ARB_gpu_shader_fp64 : require
+  static const std::string source = std::string("#version 450\n") + float_float::glsl + R"glsl(
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Input { vec2 raw[]; };
-layout(binding=1) readonly buffer Taps { double taps[]; };
+layout(binding=1) readonly buffer Taps { uvec2 taps[]; };
 layout(binding=2) readonly buffer Lanes { uvec4 laneWords[]; };
 layout(binding=3) writeonly buffer Output { vec2 outputData[]; };
 layout(push_constant) uniform Parameters {
   uint total; uint channels; uint laneCount; uint inputStride;
   uint currentOffset; uint inputSamples; uint firstLow; uint firstHigh;
-  double inputRate;
+  uvec2 inputRateBits;
 } p;
-const double tau=6.283185307179586476925286766559;
 void main(){
  uint work=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  if(work>=p.total)return;
@@ -222,24 +221,23 @@ void main(){
  uvec4 a=laneWords[lane*4u],b=laneWords[lane*4u+1u],c=laneWords[lane*4u+2u],d=laneWords[lane*4u+3u];
  uint channel=local/a.y,outIndex=local-channel*a.y;
  uint current=a.z+outIndex*a.w;
- double center=packDouble2x32(c.xy);
- vec2 base=vec2(uintBitsToFloat(d.x),uintBitsToFloat(d.y));
- dvec2 sum=dvec2(0.0);
+ vec2 center=ff_from_f64_bits(c.xy);
+ vec2 inputRate=ff_from_f64_bits(p.inputRateBits);
+ vec4 base=cff_from_vec2(vec2(uintBitsToFloat(d.x),uintBitsToFloat(d.y)));
+ vec4 sum=cff_zero();
  for(uint tap=0u;tap<b.y;++tap){
   int source=int(p.currentOffset+current)-int(tap);
   if(source<0)continue;
-  vec2 x=raw[channel*p.inputStride+uint(source)];
-  double relative=-tau*center*double(int(current)-int(tap))/p.inputRate;
-  float phase=float(mod(relative+3.14159265358979323846,tau)-3.14159265358979323846);
-  vec2 turn=vec2(cos(phase),sin(phase));
-  dvec2 oscillator=dvec2(base.x*turn.x-base.y*turn.y,
-                          base.x*turn.y+base.y*turn.x);
-  dvec2 mixed=dvec2(x.x*oscillator.x-x.y*oscillator.y,
-                    x.x*oscillator.y+x.y*oscillator.x);
-  sum+=mixed*taps[b.x+tap];
+  vec4 x=cff_from_vec2(raw[channel*p.inputStride+uint(source)]);
+  vec2 relative=ff_div(ff_mul(ff_mul(ff_neg(FF_TAU),center),ff_from_i32(int(current)-int(tap))),inputRate);
+  vec4 turn=ff_cos_sin(relative);
+  vec4 oscillator=cff_mul(base,turn);
+  vec4 mixed=cff_mul(x,oscillator);
+  sum=cff_add(sum,cff_mul_real(mixed,ff_from_f64_bits(taps[b.x+tap])));
  }
- outputData[a.x+channel*a.y+outIndex]=vec2(sum);
+ outputData[a.x+channel*a.y+outIndex]=cff_to_vec2(sum);
 })glsl";
+  return source.c_str();
 }
 
 } // namespace blah2::wideband_gpu

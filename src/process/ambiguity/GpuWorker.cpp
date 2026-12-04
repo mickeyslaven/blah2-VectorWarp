@@ -1,15 +1,29 @@
 #include "GpuProcess.h"
 #include "GpuResidentBackend.h"
+#include "GpuResidentSharedSource.h"
 #include "GpuWidebandProcess.h"
 #include "GpuBackend.h"
 #include "MacGpuCompatibility.h"
 #include "GpuArtifactBinding.h"
 #include "GpuWorkerLifetime.h"
+#include "process/integration/CoherentReductionBackend.h"
 #include <dlfcn.h>
 #include <iostream>
 #include <stdexcept>
 
 int workerMain(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "--coherent-v1") {
+    blah2::applyMacGpuCompatibilityPolicy();
+    std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
+    return blah2::integration::coherent_gpu::runWorker([&](const std::string& device) {
+      module = std::make_unique<blah2::gpu_artifact_binding::Module>(
+        "blah2-gpu-vulkan.so", "portable", "--coherent-v1");
+      const auto create = module->factory<blah2::integration::coherent_gpu::Create>(
+        "blah2_gpu_create_coherent", blah2::integration::coherent_gpu::moduleAbi, device);
+      return std::unique_ptr<blah2::integration::CoherentReduction::Backend>(
+        create(blah2::integration::coherent_gpu::moduleAbi, device.c_str()));
+    });
+  }
   if(argc==2&&std::string(argv[1])=="--temporal-v1"){
 #ifdef VECTORWARP_RESIDENT_GPU
     std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
@@ -35,6 +49,18 @@ int workerMain(int argc, char** argv) {
     if(!blah2::gpu_worker_lifetime::protectWorker())return 2;
     blah2::gpu_artifact_binding::workerStart();
     std::cerr<<"Wideband GPU module was not built for this platform cohort; use CPU channelization\n";return 2;
+#endif
+  }
+  if(argc==2&&std::string(argv[1])=="--resident-source-v1"){
+#ifdef VECTORWARP_RESIDENT_GPU
+    std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
+    return blah2::resident::runSharedSourceWorker([&](const auto& config,const std::string& device){
+      module=std::make_unique<blah2::gpu_artifact_binding::Module>("blah2-gpu-resident-vulkan.so","resident","--resident-source-v1");
+      const auto create=module->factory<blah2::resident::CreateSharedSource>("blah2_gpu_create_shared_source",blah2::resident::moduleAbi,device);
+      return std::unique_ptr<blah2::resident::SharedSourceBackend>(create(blah2::resident::moduleAbi,&config,device.c_str()));
+    });
+#else
+    return 2;
 #endif
   }
   if(argc==2&&std::string(argv[1])=="--resident-v5"){
@@ -79,7 +105,7 @@ int workerMain(int argc, char** argv) {
     std::cout << response << '\n';
     return code;
   }
-  if (argc != 1) { std::cerr << "Usage: blah2-gpu-worker [--driver-status | --resident-v5 | --temporal-v1 | --wideband-v1]\n";
+  if (argc != 1) { std::cerr << "Usage: blah2-gpu-worker [--driver-status | --resident-v5 | --temporal-v1 | --wideband-v1 | --coherent-v1]\n";
   return 2; }
   std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
   const int result = blah2::runGpuWorker([&](const blah2::GpuGeometry& geometry,

@@ -109,6 +109,35 @@ struct WienerHopf::Impl {
   bool blockedCorrelation, blockedFilter;
   bool viewReady = false;
   uint64_t generation = 0;
+  WienerHopf::ClutterMetrics lastMetrics{};
+
+  static WienerHopf::ClutterMetrics summarizeMetrics(double refEnergy,
+      double preEnergy, double postEnergy, uint32_t count) {
+    WienerHopf::ClutterMetrics metrics{};
+    if (!count || !std::isfinite(preEnergy) || !std::isfinite(postEnergy) ||
+        preEnergy <= 0) return metrics;
+    const double preMean = preEnergy / double(count);
+    const double postMean = std::max(0.0, postEnergy) / double(count);
+    if (!(preMean > 1e-30)) return metrics;
+    metrics.preEnergy = preEnergy;
+    metrics.postEnergy = std::max(0.0, postEnergy);
+    metrics.referenceEnergy = std::isfinite(refEnergy) && refEnergy > 0 ? refEnergy : 0;
+    metrics.prePowerDb = 10.0 * std::log10(preMean);
+    metrics.postPowerDb = 10.0 * std::log10(std::max(1e-30, postMean));
+    metrics.ccrDb = std::min(120.0, 10.0 * std::log10(preMean / std::max(postMean, preMean * 1e-12)));
+    if (std::isfinite(refEnergy) && refEnergy > 0) {
+      const double refMean = refEnergy / double(count);
+      if (refMean > 1e-30) {
+        metrics.referencePowerDb = 10.0 * std::log10(refMean);
+        metrics.directPathIsolationDb = 10.0 * std::log10(refMean / preMean);
+        metrics.referenceAvailable = std::isfinite(metrics.referencePowerDb) &&
+          std::isfinite(metrics.directPathIsolationDb);
+      }
+    }
+    metrics.available = std::isfinite(metrics.ccrDb) &&
+      std::isfinite(metrics.prePowerDb) && std::isfinite(metrics.postPowerDb);
+    return metrics;
+  }
   std::ofstream contiguousLog;
   uint64_t contiguousFrame = 0;
   arma::cx_mat matrix;
@@ -119,7 +148,7 @@ struct WienerHopf::Impl {
   std::array<Plan, 4> fullPlans;
   std::array<Plan, 3> correlationPlans, filterPlans;
   std::unique_ptr<PreparedWorkspace> preparedWorkspace;
-  // At most three persistent workers supplement the caller's FFT slot.
+  // The immutable clutter allocation includes the caller and at most seven workers.
   std::vector<std::unique_ptr<vectorwarp_clutter::CorrelationWorker>> correlationWorkers;
 
   Impl(int32_t first, int32_t last, uint32_t count, bool sharedReference,
@@ -194,8 +223,12 @@ struct WienerHopf::Impl {
       filterPlans[1] = checked(fftw_plan_dft_1d(length, fftData(filterW), fftData(filterW), FFTW_FORWARD, planFlags));
       filterPlans[2] = checked(fftw_plan_many_dft(1, &length, lanes,
         fftData(filterOut), nullptr, 1, length, fftData(filterOut), nullptr, 1, length, FFTW_BACKWARD, planFlags));
-      const uint32_t slots = std::min(requestedWorkers,
-        static_cast<uint32_t>(std::max(restore.previous, 1)));
+      // A bank already bounded its explicit allocation across all lanes. Its
+      // single-thread blocked plans need that many independent workspaces,
+      // regardless of the global FFT team's size. Preserve the legacy cap for
+      // standalone/environment-selected allocations.
+      const uint32_t slots = workerSlots ? requestedWorkers :
+        std::min(requestedWorkers, static_cast<uint32_t>(std::max(restore.previous, 1)));
       if (blockedCorrelation)
         for (uint32_t worker = 1; worker < slots; ++worker)
           correlationWorkers.push_back(
@@ -224,10 +257,13 @@ struct WienerHopf::Impl {
   bool process_prepared(const WienerHopf::PreparedReference& reference,
                         IqData* surveillance) {
     viewReady = false;
+    lastMetrics = {};
     if (!preparedWorkspace)
       preparedWorkspace = std::make_unique<PreparedWorkspace>(samples, reference.filterLength_);
     auto& scratch = preparedWorkspace->scratch;
     surveillance->sample_view().copy_to(scratch.get(), samples);
+    double preEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) preEnergy += std::norm(scratch.get()[i]);
     fftw_execute(preparedWorkspace->plans[0].get());
     for (uint32_t i = 0; i < samples; ++i)
       scratch.get()[i] *= std::conj(reference.spectrum_[i]);
@@ -246,6 +282,10 @@ struct WienerHopf::Impl {
       scratch.get()[i] *= reference.paddedSpectrum_[i];
     fftw_execute(preparedWorkspace->plans[3].get());
     surveillance->subtract_clutter(scratch.get(), samples, reference.filterLength_);
+    const auto postView = surveillance->sample_view();
+    double postEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) postEnergy += std::norm(postView[i]);
+    lastMetrics = summarizeMetrics(reference.energy_, preEnergy, postEnergy, samples);
     return true;
   }
 
@@ -254,8 +294,14 @@ struct WienerHopf::Impl {
     if (sharedReferenceWorkspace)
       throw std::logic_error("Shared-reference clutter workspace requires a prepared reference");
     viewReady = false;
+    lastMetrics = {};
     const auto inputStarted = std::chrono::steady_clock::now();
     load(x.get(), y.get());
+    double refEnergy = 0, preEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) {
+      refEnergy += std::norm(x.get()[i]);
+      preEnergy += std::norm(y.get()[i]);
+    }
     const auto inputFinished = std::chrono::steady_clock::now();
     const auto diagnosticCorrelationStarted = inputFinished;
     if (blockedCorrelation) {
@@ -317,53 +363,52 @@ struct WienerHopf::Impl {
     }
     const uint32_t hop = blockedFilter ? filterLength - taps + 1 : samples;
     const uint64_t batch = uint64_t(lanes) * hop;
-    auto filterJob = [&](uint64_t base) {
+    auto filterJob = [&](uint64_t base, uint32_t batches = 1) {
       return vectorwarp_clutter::FilterJob{x.get(), filterW.get(), samples,
         taps, filterLength, lanes, base, filterPlans[0].get(),
-        filterPlans[2].get(), blockedFilter};
+        filterPlans[2].get(), blockedFilter, batches, y.get()};
     };
     if (!correlationWorkers.empty() && blockedFilter && samples > batch) {
-      // Both batches read x and weights only; subtract their disjoint outputs
-      // in base order after each transform completes.
-      const uint64_t stride = batch * (correlationWorkers.size() + 1);
-      for (uint64_t base = gpuSamples; base < samples; base += stride) {
-        size_t submitted = 0;
-        try {
-          for (; submitted < correlationWorkers.size(); ++submitted) {
-            const uint64_t next = base + uint64_t(submitted + 1) * batch;
-            if (next >= samples) break;
-            correlationWorkers[submitted]->start(filterJob(next));
-          }
-          const auto current = filterJob(base);
-          vectorwarp_clutter::filter_block(current, filterX.get(), filterOut.get());
-          vectorwarp_clutter::subtract_filter_block(current, filterOut.get(), y.get());
-        } catch (...) {
-          vectorwarp_clutter::drain_workers(correlationWorkers, submitted);
+      // Each slot transforms and subtracts a contiguous, disjoint range.
+      // The arithmetic per sample is unchanged; one dispatch per CPI replaces
+      // a wake/join and caller-only subtraction for every small FFT batch.
+      const uint64_t batches = (samples - gpuSamples + batch - 1) / batch;
+      const uint64_t slots = std::min<uint64_t>(batches, correlationWorkers.size() + 1);
+      const auto range = [&](uint64_t slot) {
+        const uint64_t begin = batches * slot / slots;
+        return filterJob(gpuSamples + begin * batch,
+          uint32_t(batches * (slot + 1) / slots - begin));
+      };
+      size_t submitted = 0;
+      try {
+        for (; submitted + 1 < slots; ++submitted)
+          correlationWorkers[submitted]->start(range(submitted + 1));
+        vectorwarp_clutter::filter_batches(range(0), filterX.get(), filterOut.get());
+      } catch (...) {
+        vectorwarp_clutter::drain_workers(correlationWorkers, submitted);
+        throw;
+      }
+      for (size_t worker = 0; worker < submitted; ++worker) {
+        try { (void)correlationWorkers[worker]->finish(); }
+        catch (...) {
+          for (size_t remaining = worker + 1; remaining < submitted; ++remaining)
+            try { (void)correlationWorkers[remaining]->finish(); } catch (...) {}
           throw;
-        }
-        for (size_t worker = 0; worker < submitted; ++worker) {
-          const uint64_t next = base + uint64_t(worker + 1) * batch;
-          try {
-            vectorwarp_clutter::subtract_filter_block(filterJob(next),
-              correlationWorkers[worker]->finish(), y.get());
-          } catch (...) {
-            for (size_t remaining = worker + 1; remaining < submitted; ++remaining)
-              try { (void)correlationWorkers[remaining]->finish(); } catch (...) {}
-            throw;
-          }
         }
       }
     } else {
       for (uint64_t base = gpuSamples; base < samples; base += batch) {
         const auto current = filterJob(base);
-        vectorwarp_clutter::filter_block(current, filterX.get(), filterOut.get());
-        vectorwarp_clutter::subtract_filter_block(current, filterOut.get(), y.get());
+        vectorwarp_clutter::filter_batches(current, filterX.get(), filterOut.get());
       }
     }
     const auto publishStarted = std::chrono::steady_clock::now();
     const auto diagnosticFilterFinished = publishStarted;
     if (!borrowOutput) surveillance->assign_complex(y.get(), samples);
     else { ++generation; viewReady = true; }
+    double postEnergy = 0;
+    for (uint32_t i = 0; i < samples; ++i) postEnergy += std::norm(y.get()[i]);
+    lastMetrics = summarizeMetrics(refEnergy, preEnergy, postEnergy, samples);
     if (contiguousLog) {
       const auto publishFinished = std::chrono::steady_clock::now();
       auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
@@ -380,6 +425,7 @@ struct WienerHopf::Impl {
       };
       std::lock_guard<std::mutex> lock(diagnosticMutex);
       std::cerr << "[ClutterTiming] samples=" << samples << " taps=" << taps
+        << " worker_slots=" << correlationWorkers.size() + 1
         << " input_ms=" << millis(inputStarted, inputFinished)
         << " correlation_ms=" << millis(diagnosticCorrelationStarted,
              diagnosticCorrelationFinished)
@@ -466,6 +512,7 @@ WienerHopf::PreparedReference::~PreparedReference()
 bool WienerHopf::PreparedReference::prepare(const IqData& reference)
 {
   valid_ = false;
+  energy_ = 0;
   const auto& data = reference.sample_view();
   if (data.size() < samples_)
     throw std::invalid_argument("Clutter reference is shorter than CPI");
@@ -473,6 +520,7 @@ bool WienerHopf::PreparedReference::prepare(const IqData& reference)
     const int64_t shifted = (int64_t(i) - delayMin_) % int64_t(samples_);
     rotated_[i] = data[shifted < 0 ? shifted + samples_ : shifted];
     paddedSpectrum_[i] = rotated_[i];
+    energy_ += std::norm(rotated_[i]);
   }
   std::fill(paddedSpectrum_.begin() + samples_, paddedSpectrum_.end(), Complex{});
   fftw_execute(paddedPlan_);
@@ -516,6 +564,7 @@ double WienerHopf::PreparedReference::cholesky_diagonal_ratio() const {
 }
 WienerHopf::~WienerHopf() = default;
 uint32_t WienerHopf::filter_fft_length() const { return impl_->filterLength; }
+uint32_t WienerHopf::worker_slots() const { return uint32_t(impl_->correlationWorkers.size() + 1); }
 bool WienerHopf::process(IqData* x, IqData* y, bool borrowOutput) { return impl_->process(x,y,borrowOutput); }
 bool WienerHopf::process_float(const std::complex<float>* reference,
   const std::complex<float>* surveillance, uint32_t samples)
@@ -531,3 +580,4 @@ bool WienerHopf::process(const PreparedReference& reference, IqData* surveillanc
   return impl_->process_prepared(reference, surveillance);
 }
 WienerHopf::FilteredView WienerHopf::filtered_view() const { return impl_->filtered_view(); }
+WienerHopf::ClutterMetrics WienerHopf::last_metrics() const { return impl_->lastMetrics; }

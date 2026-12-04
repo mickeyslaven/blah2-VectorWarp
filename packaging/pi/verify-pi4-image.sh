@@ -76,8 +76,8 @@ test_root() {
   test -x "$r/opt/vectorwarp/runtime/node/bin/node"; test -f "$r/opt/vectorwarp/current/receiver-source/rspduo/kit.json"
   grep -Fxq 'Environment=VECTORWARP_LINUX_SERVICE=1' "$r/usr/lib/systemd/system/vectorwarp-api.service"
   grep -Fxq 'Environment=VECTORWARP_LINUX_SERVICE=1' "$r/usr/lib/systemd/system/vectorwarp-processor.service"
-  test -f "$r/etc/vectorwarp/config.yml"; grep -qx '  fc: 100000000' "$r/etc/vectorwarp/config.yml"
-  grep -qx '    type: "RspDuo"' "$r/etc/vectorwarp/config.yml"
+  test -f "$r/etc/vectorwarp/config.yml"; grep -qx '  fc: 204640000' "$r/etc/vectorwarp/config.yml"
+  grep -qx '    type: "Unconfigured"' "$r/etc/vectorwarp/config.yml"
   test "$(grep -c '^Environment=' "$r/etc/systemd/system/vectorwarp-processor.service.d/pi4-rspduo-performance.conf")" = 7
   for setting in OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECTORWARP_FFTW_PLAN=measure \
     VECTORWARP_CLUTTER_WORKERS=2 VECTORWARP_RSPDUO_CPI_QUEUE=1 \
@@ -120,7 +120,7 @@ chroot --userspec=vectorwarp-api:vectorwarp-api --groups=vectorwarp-config "$r" 
   test -r /etc/vectorwarp/config.yml; test -w /var/lib/vectorwarp-api
   BLAH2_SETUP_PORT=39081 /opt/vectorwarp/runtime/node/bin/node /opt/vectorwarp/current/api/server.js /etc/vectorwarp/config.yml >/tmp/vectorwarp-api-smoke.log 2>&1 &
   api=$!; trap "kill \$api 2>/dev/null || true; wait \$api 2>/dev/null || true" EXIT INT TERM
-  /opt/vectorwarp/runtime/node/bin/node -e "const http=require(\"http\"), paths=[\"/\",\"/api/config\",\"/api/system/status\"], deadline=Date.now()+10000; function one(path){return new Promise((ok,bad)=>{let q=http.get({host:\"127.0.0.1\",port:39081,path,timeout:2000},r=>{let s=\"\";r.on(\"data\",x=>s+=x);r.on(\"end\",()=>{try { r.statusCode===200&&(path===\"/\"?/<html/i.test(s):JSON.parse(s))?ok():bad(new Error(path+\": \"+r.statusCode)) } catch(e) { bad(e) }}).on(\"error\",bad)});q.on(\"timeout\",()=>q.destroy(new Error(\"HTTP timeout\")));q.on(\"error\",bad)})}; (function check(){Promise.all(paths.map(one)).then(()=>process.exit(0),e=>Date.now()<deadline?setTimeout(check,100):(()=>{console.error(e);process.exit(1)})())})()"
+  /opt/vectorwarp/runtime/node/bin/node -e "const http=require(\"http\"), paths=[\"/\",\"/display/configuration\",\"/api/config\",\"/api/system/status\"], deadline=Date.now()+10000; function one(path){return new Promise((ok,bad)=>{let q=http.get({host:\"127.0.0.1\",port:39081,path,timeout:2000},r=>{let s=\"\";r.on(\"data\",x=>s+=x);r.on(\"end\",()=>{try { if(path===\"/\"){r.statusCode===302&&/\/display\/configuration\?setup=1/.test(r.headers.location||\"\")?ok():bad(new Error(path+\": \"+r.statusCode+\" \"+(r.headers.location||\"\")))} else if(path===\"/display/configuration\"){r.statusCode===200&&/<html/i.test(s)?ok():bad(new Error(path+\": \"+r.statusCode))} else {r.statusCode===200&&JSON.parse(s)?ok():bad(new Error(path+\": \"+r.statusCode))} } catch(e) { bad(e) }}).on(\"error\",bad)});q.on(\"timeout\",()=>q.destroy(new Error(\"HTTP timeout\")));q.on(\"error\",bad)})}; (function check(){Promise.all(paths.map(one)).then(()=>process.exit(0),e=>Date.now()<deadline?setTimeout(check,100):(()=>{console.error(e);process.exit(1)})())})()"
 '
 NS
 printf 'verified Pi image root and isolated API smoke test\n'

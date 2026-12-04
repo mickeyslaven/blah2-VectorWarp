@@ -5,22 +5,28 @@ const {normalizeAdcHeadroom} = require('./kraken-adc-headroom');
 const finite = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 function compareKrakenStatus(config, live) {
+  const expectedChannelGains = Array.isArray(config.capture.device.heimdall?.channel_gains) ?
+    config.capture.device.heimdall.channel_gains : null;
   const expected = {
     centerFrequency: config.capture.fc,
     sampleRate: config.capture.fs,
     channels: config.capture.device.channel_count,
     ...(config.capture.device.heimdall?.gain === undefined || config.capture.device.heimdall?.gain === 'keep' ? {} : {gain: config.capture.device.heimdall.gain}),
+    ...(expectedChannelGains ? {channelGains: [...expectedChannelGains]} : {}),
     mode: 'coherent'
   };
   let adcHeadroom = null;
   try { adcHeadroom = normalizeAdcHeadroom(live.adc_headroom, live.num_channels); }
   catch (_) { adcHeadroom = {malformed: true}; }
+  const actualChannelGains = Array.isArray(live.channel_gains) && live.channel_gains.every(value => finite(value) !== null) ?
+    live.channel_gains : null;
   const actual = {
     centerFrequency: finite(live.settings?.center_freq),
     sampleRate: finite(live.settings?.sample_rate),
     channels: finite(live.num_channels),
     maximumChannels: finite(live.max_elements),
     gain: finite(live.settings?.gain),
+    ...(actualChannelGains ? {channelGains: actualChannelGains} : {}),
     mode: live.operating_mode,
     reconfiguring: live.reconfiguring === true,
     recovering: live.recovering === true,
@@ -49,6 +55,11 @@ function compareKrakenStatus(config, live) {
     actual.channels);
   if (expected.gain !== undefined)
     mismatch('capture.device.heimdall.gain', 'Suite gain', expected.gain, actual.gain);
+  if (expected.channelGains && actualChannelGains &&
+      (actualChannelGains.length !== expected.channelGains.length ||
+       expected.channelGains.some((value, index) => Math.abs(actualChannelGains[index] - value) > 0.05)))
+    issues.push({field: 'capture.device.heimdall.channel_gains', label: 'Per-channel gains',
+      expected: expected.channelGains, actual: actualChannelGains, severity: 'error'});
   if (actual.mode !== expected.mode)
     issues.push({field: 'capture.device.heimdall', label: 'Operating mode',
       expected: expected.mode, actual: actual.mode || 'not reported',

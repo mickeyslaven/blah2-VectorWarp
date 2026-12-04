@@ -77,7 +77,8 @@ async function checkReceiverStartWithLocalReadiness(filename, options = {}) {
     try {
       return await (options.check || checkReceiverStart)(filename, options.checkOptions);
     } catch (error) {
-      const transient = process.env.VECTORWARP_LINUX_SERVICE === '1' &&
+      const transient = (process.env.VECTORWARP_LINUX_SERVICE === '1' ||
+        process.env.VECTORWARP_MACOS_LOCAL_KRAKEN === '1') &&
         TRANSIENT_LOCAL_KRAKEN_START_CODES.has(error?.code);
       if (!transient || attempt >= attempts) throw error;
       await wait(1000);

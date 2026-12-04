@@ -19,6 +19,12 @@ ProcessingThreads choose_processing_threads(std::size_t paths,
   std::size_t availableCpus);
 std::size_t cap_fft_threads_for_lanes(std::size_t configuredMaximum,
   std::size_t activeLanes, std::size_t availableCpus);
+// When frontend and temporal cohorts overlap, reserve their combined bounded
+// width from one CPUs-minus-one budget.  This is a hardware-capability policy,
+// independent of receiver, waveform and operating system.
+std::size_t cap_temporal_threads_for_overlap(std::size_t configuredMaximum,
+  std::size_t activeLanes, std::size_t frontendWorkers,
+  std::size_t availableCpus);
 std::size_t choose_illuminator_lane_workers(std::size_t activeLanes,
   std::size_t configuredWorkers, std::size_t availableCpus);
 // The legacy selector remains per Wiener-Hopf instance. The explicitly named

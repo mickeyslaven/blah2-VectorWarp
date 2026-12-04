@@ -135,7 +135,7 @@ const DEVICE_PROFILES = [
     device: {
       type: 'HackRF',
       serial: ['REFERENCE_DEVICE_SERIAL_NUMBER',
-        'SURVILLANCE_DEVICE_SERIAL_NUMBER'],
+        'SURVEILLANCE_DEVICE_SERIAL_NUMBER'],
       gain_lna: [32, 32], gain_vga: [30, 30],
       amp_enable: [false, false]
     }
@@ -198,19 +198,44 @@ function effectiveRadarPlan(config) {
       tracking: detection.enable === true && process.tracker.enable === true,
       bearing: process.bearing?.enable === true,
       temporal_cpis: detection.enable === true ? depth : 0,
+      phase_coherent: tbd.enable === true && tbd.phase_coherent === true,
       delay_motion_bins: tbd.enable === true ? (tbd.delay_motion_bins ?? motion) : motion,
       doppler_motion_bins: tbd.enable === true ? (tbd.doppler_motion_bins ?? motion) : motion,
       fractional_delay: tbd.enable === true && tbd.fractional_delay === true};
     for (const key of ['track_before_detect', 'integration_cpis', 'integration_motion_bins']) delete detection[key];
     detection.temporal = {cpis: depth, delay_motion_bins: features.delay_motion_bins,
-      doppler_motion_bins: features.doppler_motion_bins, fractional_delay: features.fractional_delay};
+      doppler_motion_bins: features.doppler_motion_bins, fractional_delay: features.fractional_delay,
+      phase_coherent: features.phase_coherent};
+    const dyadicObservation = tbd.dyadic_expiry_observation === true;
+    if (dyadicObservation &&
+        (!features.phase_coherent ||
+         tbd.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2' ||
+         depth !== 8 || !features.tracking))
+      throw new Error('dyadic_expiry_observation requires eight-CPI causal coherent detection and tracking');
+    if (tbd.phase_coherent === true) {
+      const policyRule = FIELD_RULES['process.detection.track_before_detect.phase_coherent_policy'];
+      if (tbd.enable !== true || !policyRule.choices.includes(tbd.phase_coherent_policy))
+        throw new Error('phase_coherent requires enabled track-before-detect and an explicit supported phase_coherent_policy');
+      if (capture.replay?.state !== true) {
+        if (!policyRule.liveChoices.includes(tbd.phase_coherent_policy))
+          throw new Error('phase_coherent selected policy requires replay; live capture is forbidden');
+        if (!features.tracking)
+          throw new Error('Live phase_coherent continuation requires enabled detection and tracking');
+      }
+      detection.temporal.phase_coherent_policy = tbd.phase_coherent_policy;
+    }
+    if (dyadicObservation) {
+      detection.temporal.dyadic_expiry_observation = true;
+    }
     if (process.clutter.followAmbiguity === true) {
       process.clutter.delayMin = process.ambiguity.delayMin;
       process.clutter.delayMax = process.ambiguity.delayMax + 1;
     }
     delete process.clutter.followAmbiguity;
+    const inputRoleMode = lane.input_role_mode ?? 'manual';
     const signal = {sample_rate_hz: rate, frequency_hz: lane.frequency_hz,
       channel_count: topology.channelCount,
+      ...(inputRoleMode === 'automatic' ? {input_role_mode: 'automatic'} : {}),
       reference_channel: lane.reference_channel ?? topology.referenceChannel,
       surveillance_channels: lane.surveillance_channels ?? topology.surveillanceChannels,
       array_geometry: capture.device?.array_geometry,
@@ -234,7 +259,7 @@ function effectiveRadarPlan(config) {
       if (lane[field] !== undefined) signal[field] = lane[field];
     const frontend = frontendPlan(config, lane, topology.channelCount,
       reference.channels, signal.surveillance_channels);
-    return {id: lane.id, features, semantic: {signal, process}, frontend,
+    return {id: lane.id, input_role_mode: inputRoleMode, features, semantic: {signal, process}, frontend,
       frontend_sha256: planSha256(frontend),
       configured_products: {'stages.clutter': features.clutter, 'stages.detection': features.detection,
         'stages.tracking': features.tracking, integrationCpis: depth,
@@ -321,7 +346,19 @@ function assessResolvedRadarPlans(configured, observation, {now = Date.now(), ma
         if (typeof frame.resolved_frontend_plan !== 'string' || frame.resolved_frontend_plan.length > 8192)
           throw new Error('missing identity');
         const frontend = JSON.parse(frame.resolved_frontend_plan);
-        if (!lane.frontend_sha256 || planSha256(frontend) !== lane.frontend_sha256)
+        if (lane.input_role_mode === 'automatic' && lane.frontend) {
+          const refs = frontend.reference_channel_ids, survs = frontend.surveillance_channel_ids;
+          const all = Array.isArray(lane.frontend.channel_ids) ? lane.frontend.channel_ids : [];
+          const validPartition = Array.isArray(refs) && refs.length === 1 && all.includes(refs[0]) &&
+            Array.isArray(survs) && survs.length === all.length - 1 &&
+            JSON.stringify(survs) === JSON.stringify(all.filter(ch => ch !== refs[0]));
+          if (!validPartition) throw new Error('invalid automatic input roles');
+          const normalized = {...frontend,
+            reference_channel_ids: lane.frontend.reference_channel_ids,
+            surveillance_channel_ids: lane.frontend.surveillance_channel_ids};
+          if (!lane.frontend_sha256 || planSha256(normalized) !== lane.frontend_sha256)
+            throw new Error('different extraction');
+        } else if (!lane.frontend_sha256 || planSha256(frontend) !== lane.frontend_sha256)
           throw new Error('different extraction');
       } catch (_) { reject(`Lane ${lane.id} ${name} frontend differs from its reviewed extraction plan`); }
       for (const [field, expected] of Object.entries(lane.configured_products || {}))
@@ -625,8 +662,10 @@ function validateConfig(config, baseline = null, options = {}) {
   }
   string(device.type, 'capture.device.type');
   const profile = DEVICE_PROFILES.find(item => item.type === device.type);
-  if (!profile) errors.push('capture.device.type is not supported');
-  else {
+  if (!profile) {
+    if (!(replay.state === true && device.type === 'Unconfigured'))
+      errors.push('capture.device.type is not supported');
+  } else {
     const allowed = new Set(Object.keys(profile.device));
     Object.keys(device).forEach(key => {
       // Keep a dormant Kraken record when switching receiver profiles.
@@ -635,7 +674,8 @@ function validateConfig(config, baseline = null, options = {}) {
     });
     allowed.forEach(key => {
       if (!Object.prototype.hasOwnProperty.call(device, key) &&
-          !(device.type === 'RspDuo' && key === 'serial'))
+          !(device.type === 'RspDuo' && key === 'serial') &&
+          !(device.type === 'Usrp' && key === 'timing_source'))
         errors.push(`capture.device.${key} is required for ${device.type}`);
     });
   }
@@ -753,7 +793,7 @@ function validateConfig(config, baseline = null, options = {}) {
           errors.push('process.reference_synthesis.channels requires at least two reference channels in array_eigenbeam mode');
       }
     }
-    if (capture.fs !== 2400000)
+    if (replay.state !== true && capture.fs !== 2400000)
       errors.push('KrakenSDR Suite V2 requires capture.fs to be 2400000');
     if (capture.fc < 24000000 || capture.fc > 1766000000)
       advise('capture.fc', 'Outside the standard tuner range. Check upstream tuning.');
@@ -813,13 +853,13 @@ function validateConfig(config, baseline = null, options = {}) {
     if (!Array.isArray(device.gain) || device.gain.length !== 2)
       errors.push('capture.device.gain must contain exactly two values');
     else device.gain.forEach((value, index) =>
-      number(value, `capture.device.gain[${index}]`));
+      number(value, `capture.device.gain[${index}]`, {min: 0, max: 76}));
     if (Array.isArray(device.antenna)) device.antenna.forEach((value, index) =>
       string(value, `capture.device.antenna[${index}]`));
   } else if (device.type === 'HackRF') {
-    if (capture.fs < 2000000 || capture.fs > 20000000)
+    if (replay.state !== true && (capture.fs < 2000000 || capture.fs > 20000000))
       errors.push('capture.fs must be between 2 and 20 MS/s for HackRF');
-    if (capture.fc < 1000000)
+    if (replay.state !== true && capture.fc < 1000000)
       errors.push('capture.fc must be at least 1 MHz for HackRF');
     ['serial', 'gain_lna', 'gain_vga', 'amp_enable'].forEach(key => {
       if (!Array.isArray(device[key]) || device[key].length !== 2)
@@ -835,8 +875,8 @@ function validateConfig(config, baseline = null, options = {}) {
         errors.push('capture.device.serial must identify two different HackRF receivers');
       else if (device.serial.length === 2 && device.serial.every(value =>
           typeof value === 'string' && /^[a-f0-9]{1,32}$/i.test(value)) &&
-          (device.serial[0].endsWith(device.serial[1]) ||
-           device.serial[1].endsWith(device.serial[0])))
+          (device.serial[0].toLowerCase().endsWith(device.serial[1].toLowerCase()) ||
+           device.serial[1].toLowerCase().endsWith(device.serial[0].toLowerCase())))
         errors.push('capture.device.serial values overlap as HackRF serial suffixes; use distinct full serials');
     }
     if (Array.isArray(device.gain_lna))
@@ -857,12 +897,14 @@ function validateConfig(config, baseline = null, options = {}) {
       device.amp_enable.forEach((value, index) =>
         boolean(value, `capture.device.amp_enable[${index}]`));
   } else if (device.type === 'RspDuo') {
-    if (device.serial !== undefined && (typeof device.serial !== 'string' || device.serial.length > 160 || /[\u0000-\u001f\u007f]/.test(device.serial)))
+    if (device.serial !== undefined && (typeof device.serial !== 'string' || device.serial.length > 63 || !/^[\x20-\x7e]*$/.test(device.serial)))
       errors.push('capture.device.serial must be an optional RSPduo serial string');
-    number(capture.fc, 'capture.fc', {integer: true, min: 1,
-      max: 2000000000});
-    oneOf(capture.fs, 'capture.fs',
-      [62500, 125000, 250000, 500000, 1000000, 2000000]);
+    if (replay.state !== true) {
+      number(capture.fc, 'capture.fc', {integer: true, min: 1,
+        max: 2000000000});
+      oneOf(capture.fs, 'capture.fs',
+        [62500, 125000, 250000, 500000, 1000000, 2000000]);
+    }
     number(device.agcSetPoint, 'capture.device.agcSetPoint');
     number(device.bandwidthNumber, 'capture.device.bandwidthNumber',
       {integer: true, min: 0});
@@ -956,7 +998,7 @@ function validateConfig(config, baseline = null, options = {}) {
           oneOf(illuminator.atsc_reference_mode, `${field}.atsc_reference_mode`,
             ['automatic', 'raw', 'pilot_aided']);
           const compatibility = waveformReferenceCapability({standard: illuminator.standard,
-            referenceMethod: illuminator.reference_channel === undefined ?
+            referenceMethod: (illuminator.reference_channel === undefined && illuminator.input_role_mode !== 'automatic') ?
               processingCapabilities(root).referenceMode : 'dedicated',
             atscReferenceMode: illuminator.atsc_reference_mode});
           errors.push(...compatibility.errors.map(error => `${field}.atsc_reference_mode ${error}`));
@@ -969,14 +1011,19 @@ function validateConfig(config, baseline = null, options = {}) {
             `${field}.surveillance_channels`);
         const explicitInputRoles = laneReference !== null || laneSurveillance.length > 0;
         // Missing legacy values inherit the receiver topology. Automatic
-        // per-lane qualification is rejected until the native selector exists.
+        // selects the strongest direct-path physical input per illuminator.
         const inputRoleMode = illuminator.input_role_mode ?? 'manual';
         oneOf(inputRoleMode, `${field}.input_role_mode`, ['automatic', 'manual']);
         if (inputRoleMode === 'automatic' && explicitInputRoles)
           errors.push(`${field} automatic input roles cannot include manual channel overrides`);
         if (multiIlluminator.enabled === true && illuminator.enabled === true &&
-            inputRoleMode === 'automatic')
-          errors.push(`${field}.input_role_mode automatic is not available in this processor build`);
+            inputRoleMode === 'automatic') {
+          if (processingCapabilities(root).referenceMode === 'array_eigenbeam' ||
+              ['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(processConfig.surveillance_fusion?.mode))
+            errors.push(`${field}.input_role_mode automatic requires dedicated reference/surveillance topology, not array_eigenbeam or coherent fusion`);
+          if (topologyInputCount < 2)
+            errors.push(`${field}.input_role_mode automatic requires at least two coherent inputs`);
+        }
         if (inputRoleMode === 'manual' && laneReference !== null &&
             laneSurveillance.length === 0)
           errors.push(`${field}.surveillance_channels is required with a per-lane reference channel`);
@@ -1139,7 +1186,15 @@ function validateConfig(config, baseline = null, options = {}) {
   const paths = capabilities.surveillanceChannels.length;
   if (capabilities.referenceMode === 'array_eigenbeam' &&
       !capabilities.coherent)
-    errors.push('array_eigenbeam reference synthesis requires a coherent multi-channel capture or qualified replay');
+    errors.push(`array_eigenbeam reference synthesis unavailable: ${capabilities.referenceConstruction.reason}`);
+  for (const [stage, settings] of [['surveillance', processConfig.surveillance_fusion],
+    ['bearing', processConfig.bearing]]) {
+    if (settings?.manifold_file === undefined) continue;
+    if (!capabilities.physicalChannelGains.available)
+      errors.push(`measured ${stage} manifold requires an explicit fixed requested gain vector in physical-channel order: ${capabilities.physicalChannelGains.reason}`);
+    if (!capabilities.confirmedGeometry)
+      errors.push(`measured ${stage} manifold requires confirmed channel mapping, geometry, and orientation`);
+  }
   // Lower-bound estimate only: FFT plans, allocator overhead and other services
   // need additional memory. Deployment-specific budgets may be set by the host.
   const estimatedBytes = 16 * (channels * cpiSamples * buffer +
@@ -1166,11 +1221,39 @@ function validateConfig(config, baseline = null, options = {}) {
         'process.detection.track_before_detect.fractional_delay');
     if (trackBeforeDetect.fractional_delay === true && trackBeforeDetect.enable !== true)
       errors.push('process.detection.track_before_detect.fractional_delay requires enabled track-before-detect');
+    if (trackBeforeDetect.phase_coherent !== undefined)
+      boolean(trackBeforeDetect.phase_coherent,
+        'process.detection.track_before_detect.phase_coherent');
+    if (trackBeforeDetect.phase_coherent === true) {
+      const policyRule = FIELD_RULES['process.detection.track_before_detect.phase_coherent_policy'];
+      if (replay.state !== true) {
+        if (!policyRule.liveChoices.includes(trackBeforeDetect.phase_coherent_policy))
+          errors.push('process.detection.track_before_detect.phase_coherent selected policy requires replay; live capture is forbidden. Select causal measured-prior hybrid or disable coherent integration');
+        if (detection.enable !== true || tracker.enable !== true)
+          errors.push('Live phase_coherent continuation requires enabled detection and tracking');
+      }
+      if (trackBeforeDetect.enable !== true)
+        errors.push('process.detection.track_before_detect.phase_coherent requires enabled track-before-detect');
+      if (!policyRule.choices.includes(trackBeforeDetect.phase_coherent_policy))
+        errors.push('process.detection.track_before_detect.phase_coherent requires an explicit supported phase_coherent_policy');
+    }
+    if (trackBeforeDetect.dyadic_expiry_observation !== undefined)
+      boolean(trackBeforeDetect.dyadic_expiry_observation,
+        'process.detection.track_before_detect.dyadic_expiry_observation');
+    if (trackBeforeDetect.dyadic_expiry_observation === true &&
+        (trackBeforeDetect.enable !== true || trackBeforeDetect.phase_coherent !== true ||
+         trackBeforeDetect.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2' ||
+         trackBeforeDetect.max_cpis !== 8 || detection.enable !== true || tracker.enable !== true))
+      errors.push('process.detection.track_before_detect.dyadic_expiry_observation requires eight-CPI causal coherent detection and tracking');
     number(trackBeforeDetect.max_cpis, 'process.detection.track_before_detect.max_cpis');
     if (Number.isInteger(trackBeforeDetect.max_cpis) &&
         ![4, 8].includes(trackBeforeDetect.max_cpis))
       errors.push('process.detection.track_before_detect.max_cpis must be 4 or 8');
     number(trackBeforeDetect.motion_bins, 'process.detection.track_before_detect.motion_bins');
+    if (trackBeforeDetect.delay_motion_bins !== undefined)
+      number(trackBeforeDetect.delay_motion_bins, 'process.detection.track_before_detect.delay_motion_bins');
+    if (trackBeforeDetect.doppler_motion_bins !== undefined)
+      number(trackBeforeDetect.doppler_motion_bins, 'process.detection.track_before_detect.doppler_motion_bins');
   }
   if (delayBins !== null && Number.isInteger(detection.nGuard) &&
       Number.isInteger(detection.nTrain) &&
@@ -1223,9 +1306,9 @@ function validateConfig(config, baseline = null, options = {}) {
     // exemption from validation of resident-only tracker features.
     const performance = processConfig.performance === undefined ? {} :
       requireObject(processConfig.performance, 'process.performance');
-    const {residentProducts} = experimental;
+    const {residentProducts, canonicalResident} = experimental;
     if (initiate.doppler_ridge_clutter?.enable === true) {
-      if (residentProducts)
+      if (residentProducts && !canonicalResident)
         errors.push('Doppler ridge birth filter is unavailable in resident products');
       if (detection.enable !== true || tracker.enable !== true)
         errors.push('Doppler ridge birth filtering requires enabled detection and tracking');
@@ -1290,24 +1373,10 @@ function validateConfig(config, baseline = null, options = {}) {
     if (fusion.manifold_file !== undefined &&
         !['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(fusion.mode))
       errors.push('process.surveillance_fusion.manifold_file requires coherent surveillance fusion');
-    if (fusion.manifold_file !== undefined) {
-      const heimdall=processingDevice.heimdall||{},geometry=processingDevice.array_geometry||{};
-      const commonFixed=typeof heimdall.gain==='number'&&Number.isFinite(heimdall.gain)&&heimdall.gain>=0;
-      const vectorFixed=Array.isArray(heimdall.channel_gains)&&
-        heimdall.channel_gains.length===processingDevice.channel_count&&
-        heimdall.channel_gains.every(value=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=50);
-      if(heimdall.gain_control!==undefined&&heimdall.gain_control!=='fixed')
-        errors.push('measured surveillance manifold requires capture.device.heimdall.gain_control: fixed');
-      if(!commonFixed&&!vectorFixed)
-        errors.push('measured surveillance manifold requires an explicit fixed requested gain vector');
-      if(geometry.mapping_confirmed!==true||geometry.geometry_confirmed!==true||
-         geometry.orientation_confirmed!==true)
-        errors.push('measured surveillance manifold requires confirmed channel mapping, geometry, and orientation');
-    }
     if (fusion.mode === 'coherent_beam_bank' || fusion.mode === 'noise_whitened_beam_bank') {
       const label = fusion.mode;
       if (!capabilities.coherentSurveillance)
-        errors.push(`${label} surveillance fusion requires at least two coherent surveillance channels with a matching array reference`);
+        errors.push(`${label} surveillance fusion unavailable: ${capabilities.spatialProcessing.reason}`);
       if (!capabilities.surveillanceGeometry)
         errors.push(`${label} surveillance fusion requires complete nonzero array geometry and orientation`);
       if (!capabilities.confirmedGeometry)
@@ -1402,17 +1471,6 @@ function validateConfig(config, baseline = null, options = {}) {
     if (bearing.manifold_file !== undefined &&
         (typeof bearing.manifold_file !== 'string' || !bearing.manifold_file.trim()))
       errors.push('process.bearing.manifold_file must be a non-empty path');
-    if (bearing.manifold_file !== undefined) {
-      const heimdall=processingDevice.heimdall||{},geometry=processingDevice.array_geometry||{};
-      const fixed=typeof heimdall.gain==='number'&&Number.isFinite(heimdall.gain)&&heimdall.gain>=0;
-      const vector=Array.isArray(heimdall.channel_gains)&&
-        heimdall.channel_gains.length===processingDevice.channel_count&&
-        heimdall.channel_gains.every(value=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=50);
-      if((heimdall.gain_control!==undefined&&heimdall.gain_control!=='fixed')||(!fixed&&!vector))
-        errors.push('measured bearing manifold requires an explicit fixed requested gain vector');
-      if(geometry.mapping_confirmed!==true||geometry.geometry_confirmed!==true||geometry.orientation_confirmed!==true)
-        errors.push('measured bearing manifold requires confirmed channel mapping, geometry, and orientation');
-    }
     if (bearing.channel_mapping !== undefined && (!Array.isArray(bearing.channel_mapping) ||
         bearing.channel_mapping.some(value => !Number.isInteger(value) || value < 0 || value > 7) ||
         new Set(bearing.channel_mapping).size !== bearing.channel_mapping.length))
@@ -1441,7 +1499,7 @@ function validateConfig(config, baseline = null, options = {}) {
               processConfig.surveillance_fusion?.mode) || !detection.enable)
           errors.push('manifold recording requires multi-channel coherent detection');
         if (!capabilities.appliedGainMetadata)
-          errors.push('manifold recording requires per-channel applied gain metadata');
+          errors.push(`manifold recording requires per-channel applied gain metadata: ${capabilities.appliedGainReason}`);
         if (!root.truth?.adsb?.enabled)
           errors.push('manifold recording requires ADS-B truth');
         if (!Number.isInteger(ports.manifold) || ports.manifold < 1 || ports.manifold > 65535)
@@ -1703,6 +1761,8 @@ function writeConfigAtomically(filename, config) {
   const temporary = path.join(directory,
     `.${path.basename(filename)}.${process.pid}.${Date.now()}.tmp`);
   const backup = `${filename}.bak`;
+  const backupTemporary = path.join(directory,
+    `.${path.basename(backup)}.${process.pid}.${Date.now()}.tmp`);
   const output = yaml.dump(config, {noRefs: true, lineWidth: 100,
     quotingType: '"', forceQuotes: false});
   try {
@@ -1725,13 +1785,21 @@ function writeConfigAtomically(filename, config) {
     const descriptor = fs.openSync(temporary, 'r');
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
-    if (fs.existsSync(filename)) fs.copyFileSync(filename, backup);
+    if (fs.existsSync(filename)) {
+      // Replace the safety backup through a fresh inode. An older backup may
+      // intentionally be read-only; truncating it in place would reject an
+      // otherwise valid settings save even though the config directory is
+      // writable by the service account.
+      fs.copyFileSync(filename, backupTemporary, fs.constants.COPYFILE_EXCL);
+      fs.renameSync(backupTemporary, backup);
+    }
     fs.renameSync(temporary, filename);
     const directoryDescriptor = fs.openSync(directory, 'r');
     fs.fsyncSync(directoryDescriptor);
     fs.closeSync(directoryDescriptor);
   } finally {
     if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+    if (fs.existsSync(backupTemporary)) fs.unlinkSync(backupTemporary);
   }
 }
 

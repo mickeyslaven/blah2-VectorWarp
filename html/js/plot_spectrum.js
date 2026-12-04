@@ -99,7 +99,7 @@ async function renderSpectrum(data) {
 }
 
 function showSpectrumUnavailable() {
-  const message = 'Global wideband spectrum is unavailable: this multi-illuminator processor is not publishing wideband IQ spectrum frames.';
+  const message = 'Wideband spectrum is unavailable: this processor is not publishing raw spectrum frames in the active mode.';
   Plotly.react('data', [], {...layout, annotations: [{text: message, showarrow: false,
     font: {color: '#f7c75f', size: 16}}]}, config);
   const target = typeof document === 'undefined' ? null : document.getElementById('data');

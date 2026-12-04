@@ -87,8 +87,9 @@ public:
    throw std::logic_error("Resident numerical product history invalid");
   verified_|=uint32_t(products);matureProducts_=available==depth_;
  }
- void requireNumeric()const{
-  if(pending()&&(verified_&7u)!=7u)throw std::logic_error("Resident startup oracle not completed");
+  void requireNumeric()const{
+  if(pending()&&(verified_&7u)!=7u)throw std::logic_error(
+    "Resident startup oracle not completed; completed mask=" + std::to_string(verified_ & 7u));
  }
  void requireComplete()const{
   if(pending()&&verified_!=15u)throw std::logic_error("Resident startup oracle missing before commit");

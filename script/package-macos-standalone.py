@@ -299,6 +299,15 @@ def stage(args):
             'api_version': '1.2.0', 'is_portability_driver': True}}, indent=2) + '\n')
     if (root / 'bin/blah2-gpu-worker').exists() and not args.moltenvk:
         raise ValueError('GPU artifact requires explicit --moltenvk implementation')
+    if args.uhd_images_dir:
+        images_src = args.uhd_images_dir.resolve(strict=True)
+        images_dst = root / 'share/uhd/images'
+        images_dst.mkdir(parents=True, exist_ok=True)
+        for image_name in ('usrp_b200_fw.hex', 'usrp_b210_fpga.bin'):
+            source_file = images_src / image_name
+            if not source_file.is_file():
+                raise ValueError(f'missing required B210 UHD image: {source_file}')
+            shutil.copy2(source_file, images_dst / image_name)
     relocator.relocate()
     # Local adapter ABI receipt must bind to the relocated, final signed core.
     kit = root / 'receiver-source/rspduo/kit.json'
@@ -464,6 +473,8 @@ def main():
     stage_parser.add_argument('--source-id', required=True)
     stage_parser.add_argument('--minimum-os', default='15.0')
     stage_parser.add_argument('--moltenvk', type=Path)
+    stage_parser.add_argument('--uhd-images-dir', type=Path,
+                              help='optional directory containing usrp_b200_fw.hex and usrp_b210_fpga.bin to bundle for plug-and-play B210')
     stage_parser.add_argument('--allow-dirty', action='store_true',
                               help='record a working-source digest for local development only')
     audit_parser = sub.add_parser('audit')

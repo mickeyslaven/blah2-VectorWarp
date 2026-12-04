@@ -1,0 +1,38 @@
+cff-version: 1.2.0
+type: software
+title: "VectorWarp"
+version: "0.1.39"
+date-released: "2026-12-03"
+message: "If you use VectorWarp in academic work, research, or publications, please cite it using the metadata from this file."
+abstract: "VectorWarp is a GPU-accelerated, multi-illuminator passive bistatic radar platform with real-time clutter cancellation, range-Doppler ambiguity processing, track-before-detect integration, bearing estimation, and multi-node track fusion across SDR hardware."
+authors:
+  - family-names: "Slaven"
+    given-names: "Michael"
+repository-code: "https://github.com/mickeyslaven/blah2-VectorWarp"
+url: "https://github.com/mickeyslaven/blah2-VectorWarp"
+license: MIT
+keywords:
+  - passive-radar
+  - bistatic-radar
+  - software-defined-radar
+  - vulkan
+  - gpu-acceleration
+  - multi-illuminator
+  - track-before-detect
+  - direction-finding
+# After linking this repository to Zenodo and cutting the first Zenodo-archived release
+# (v0.1.39), record the permanent Zenodo Concept DOI ("Cite all versions") here and in
+# README.md:
+# doi: "10.5281/zenodo.XXXXXXX"
+# identifiers:
+#   - type: doi
+#     value: "10.5281/zenodo.XXXXXXX"
+#     description: "Zenodo Concept DOI (Cite all versions)"
+references:
+  - type: software
+    title: "blah2"
+    authors:
+      - name: "30hours"
+    repository-code: "https://github.com/30hours/blah2"
+    license: MIT
+    notes: "Upstream passive radar engine lineage on which VectorWarp builds."

@@ -1,23 +1,38 @@
+#include "FloatFloatShader.h"
 // Private Vulkan primitives and resident arithmetic shared by the qualified
 // resident and FP32 wideband modules. The portable radar module has its own
 // canonical factory in src/process/ambiguity/VulkanBackend.cpp.
 #include "GpuBackend.h"
+#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 #include "GpuClutterBatch.h"
-#include "GpuMemory.h"
 #include "process/tracker/ConfirmationContract.h"
 #include "process/tracker/AssociationContract.h"
 #include "process/tracker/Tracker.h"
+#include "process/tracker/CanonicalGpuDetections.h"
+#include "process/integration/MatchedFamilyCfar.h"
+#include "process/integration/MatchedFamilyCfarShader.h"
+#include "process/integration/MatchedPeakRank.h"
+#include "process/integration/MatchedDescriptorPlan.h"
+#include "process/integration/MatchedPeakRankShader.h"
+#include "process/integration/MatchedDescriptorShader.h"
+
+#include "process/integration/CafWideHistory.h"
 #include "process/detection/IntegratedCfar.h"
-#include "process/ambiguity/ReplayGpuQualification.h"
+#include "process/conditioning/AtscPilotReceipt.h"
 #include "process/ambiguity/GpuClutterRefinement.h"
-#include "GpuFrameDiagnostics.private.h"
 #include "process/analysis/ResidentReplaySnapshot.h"
+#endif
+#include "GpuMemory.h"
+#include "process/ambiguity/ReplayGpuQualification.h"
+#include "GpuFrameDiagnostics.private.h"
 // The FP64 resident proof is Linux-only. The wideband module uses an
 // explicitly separate FP32 contract and is allowed on supported Vulkan hosts.
-#if !defined(__linux__) && !defined(VECTORWARP_GPU_FP32_MODULE)
+#if !defined(__linux__) && !defined(VECTORWARP_GPU_FP32_MODULE) && !defined(VECTORWARP_VULKAN_CONTEXT_ONLY_V1)
 #error "GPU-native arithmetic proof is Linux-only; production platform policy is unchanged"
 #endif
 #include <array>
+#include <optional>
+#include <exception>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -62,7 +77,9 @@ static VkResult budgetAllocateMemory(VkDevice, const VkMemoryAllocateInfo*,
 static void budgetFreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 #define vkAllocateMemory budgetAllocateMemory
 #define vkFreeMemory budgetFreeMemory
+#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 #include <vkFFT.h>
+#endif
 #undef vkFreeMemory
 #undef vkAllocateMemory
 
@@ -88,7 +105,7 @@ static VkResult budgetAllocateMemory(VkDevice device, const VkMemoryAllocateInfo
   auto& state = found->second;
   *memory = VK_NULL_HANDLE;
   if (!state.budget.reserve(info->memoryTypeIndex, info->allocationSize)) {
-#ifndef VECTORWARP_GPU_FP32_MODULE
+#if !defined(VECTORWARP_GPU_FP32_MODULE) && !defined(VECTORWARP_VULKAN_CONTEXT_ONLY_V1)
     if(std::getenv("BLAH2_REPLAY_GPU_QUALIFICATION"))
       blah2::replay_gpu_qualification::Worker("resident").allocationRejected(info->allocationSize,state.budget.limit());
 #endif
@@ -154,17 +171,26 @@ void check(VkResult result, const char* operation) {
     throw std::runtime_error(std::string("GPU ") + operation + " failed (" +
       std::to_string(result) + "); resident route stopped");
 }
+#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 void checkFft(VkFFTResult result) {
   if (result != VKFFT_SUCCESS)
     throw std::runtime_error("GPU FFT failed (" + std::to_string(result) + "); resident route stopped");
 }
+#endif
 struct Instance {
   VkInstance handle = VK_NULL_HANDLE;
   bool diagnosticProperties = false;
   explicit Instance(bool diagnostic = false) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "blah2";
-    app.apiVersion = VK_API_VERSION_1_1;
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+      vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+    if (enumerateVersion && enumerateVersion(&loaderVersion) == VK_SUCCESS &&
+        loaderVersion >= VK_API_VERSION_1_1)
+      app.apiVersion = VK_API_VERSION_1_1;
+    else
+      app.apiVersion = VK_API_VERSION_1_0;
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
     uint32_t count = 0;
@@ -235,11 +261,15 @@ std::vector<Candidate> enumerate(Instance& instance) {
     std::vector<VkQueueFamilyProperties> families(queues);
     vkGetPhysicalDeviceQueueFamilyProperties(item.physical, &queues, families.data());
     item.queue = UINT32_MAX;
-    for (uint32_t q = 0; q < queues; ++q)
-      if (families[q].queueCount && (families[q].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
-        item.queue = q;
-        if (!(families[q].queueFlags & VK_QUEUE_GRAPHICS_BIT)) break;
-      }
+    int bestQueueRank = -1;
+    for (uint32_t q = 0; q < queues; ++q) {
+      if (!families[q].queueCount || !(families[q].queueFlags & VK_QUEUE_COMPUTE_BIT)) continue;
+      const bool dedicated = !(families[q].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+      const bool timed = families[q].timestampValidBits > 0 && families[q].timestampValidBits <= 64 &&
+        item.properties.limits.timestampPeriod > 0;
+      const int rank = (timed ? 2 : 0) + (dedicated ? 1 : 0);
+      if (rank > bestQueueRank) { bestQueueRank = rank; item.queue = q; }
+    }
     if (item.queue != UINT32_MAX) result.push_back(item);
   }
   std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
@@ -261,6 +291,10 @@ struct Context {
   enum class Arithmetic { fp32, fp64 };
   AllocationExit* releaseEvidence=nullptr;
   gpu_host::Frame* hostTiming = nullptr;
+  bool strictSignalInterval=false;
+  void requireReadable()const{
+    if(strictSignalInterval)throw std::logic_error("Intermediate resident readback before tracker completion");
+  }
   gpu_diagnostics::FrameLog diagnostics;
   std::shared_ptr<Instance> instance;
   Candidate candidate;
@@ -268,13 +302,16 @@ struct Context {
   VkQueue queue = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
+  bool residentReductionFloat64Enabled = false;
   bool compiler = false;
   bool portability = false;
+  bool cafRingStrictFloat64=false,cafRingFloat64 = false;
+  bool cafRingPortableFloat32 = false;
   uint32_t timestampValidBits = 0;
   VkPhysicalDeviceFeatures supportedFeatures{};
   VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
   Context(std::shared_ptr<Instance> owner, Candidate selected,
-      Arithmetic arithmetic = Arithmetic::fp64)
+      Arithmetic arithmetic = Arithmetic::fp32, bool qualifyCafRing = false)
     : instance(std::move(owner)), candidate(std::move(selected)) {
     try {
       const float priority = 1;
@@ -292,6 +329,7 @@ struct Context {
         throw std::runtime_error("GPU_NATIVE_UNSUPPORTED shaderFloat64=0");
       VkPhysicalDeviceFeatures enabled{};
       enabled.shaderFloat64 = arithmetic == Arithmetic::fp64 ? VK_TRUE : VK_FALSE;
+      residentReductionFloat64Enabled = true;
       info.pEnabledFeatures = &enabled;
       uint32_t families = 0;
       vkGetPhysicalDeviceQueueFamilyProperties(candidate.physical, &families, nullptr);
@@ -301,7 +339,7 @@ struct Context {
       timestampValidBits = queues[candidate.queue].timestampValidBits;
       if (!timestampValidBits || timestampValidBits > 64 ||
           !(candidate.properties.limits.timestampPeriod > 0))
-        throw std::runtime_error("GPU_NATIVE_UNSUPPORTED compute timestamps unavailable");
+        timestampValidBits = 0;
       uint32_t extensionCount = 0;
       check(vkEnumerateDeviceExtensionProperties(candidate.physical, nullptr,
         &extensionCount, nullptr), "device extension discovery");
@@ -311,20 +349,41 @@ struct Context {
       // The extension name is stable even in SDKs that gate the beta feature
       // structs. We use no optional subset features and need no beta headers.
       const char* portabilityExtension = "VK_KHR_portability_subset";
-      if (std::any_of(extensions.begin(), extensions.end(), [&](const auto& value) {
-        return std::strcmp(value.extensionName, portabilityExtension) == 0;
+      std::array<const char*,2> selectedExtensions{};
+      uint32_t selectedCount=0;
+      if (std::any_of(extensions.begin(),extensions.end(),[&](const auto& ext){
+        return std::strcmp(ext.extensionName,portabilityExtension)==0;
+      })) {portability=true;selectedExtensions[selectedCount++]=portabilityExtension;}
+      // Unified FP32 + float-float pipeline runs without shaderFloat64 on every Vulkan compute GPU.
+      cafRingFloat64 = true;
+      cafRingStrictFloat64 = true;
+      auto getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+        vkGetInstanceProcAddr(instance->handle, "vkGetPhysicalDeviceProperties2"));
+      if (!getProps2) getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+        vkGetInstanceProcAddr(instance->handle, "vkGetPhysicalDeviceProperties2KHR"));
+      const bool supportsProps2 = getProps2 &&
+        (candidate.properties.apiVersion >= VK_API_VERSION_1_1 || instance->diagnosticProperties);
+      if (qualifyCafRing && supportsProps2 && std::any_of(extensions.begin(),extensions.end(),[](const auto& ext){
+        return std::strcmp(ext.extensionName,VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME)==0;
       })) {
-        portability = true;
-        info.enabledExtensionCount = 1;
-        info.ppEnabledExtensionNames = &portabilityExtension;
+        VkPhysicalDeviceFloatControlsProperties fc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+        VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};props.pNext=&fc;
+        getProps2(candidate.physical,&props);
+        cafRingPortableFloat32=fc.shaderSignedZeroInfNanPreserveFloat32 && fc.shaderRoundingModeRTEFloat32;
+        if (cafRingPortableFloat32)
+          selectedExtensions[selectedCount++]=VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
       }
+      info.enabledExtensionCount=selectedCount;
+      info.ppEnabledExtensionNames=selectedCount?selectedExtensions.data():nullptr;
       startupTrace(candidate.info.name.c_str());
       startupTrace("vkCreateDevice begin");
       check(vkCreateDevice(candidate.physical, &info, nullptr, &device), "device initialization");
       VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
-      VkPhysicalDeviceProperties2 identified{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-      identified.pNext=&ids;
-      vkGetPhysicalDeviceProperties2(candidate.physical,&identified);
+      if (supportsProps2) {
+        VkPhysicalDeviceProperties2 identified{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        identified.pNext=&ids;
+        getProps2(candidate.physical,&identified);
+      }
       identity=ids;
       identity.pNext=nullptr;
       const auto hex=[](const uint8_t* bytes) {
@@ -388,7 +447,10 @@ struct Context {
   ~Context() { release(); }
 };
 constexpr const char* memoryFailureAction = "resident route stopped";
+#define VECTORWARP_RESIDENT_READBACK_GUARD
 #include "process/ambiguity/VulkanResources.private.h"
+#undef VECTORWARP_RESIDENT_READBACK_GUARD
+#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 constexpr const char* refinementAutoSource = R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Reference { vec2 ref[]; };
@@ -408,10 +470,11 @@ class ClutterPipeline {
   std::shared_ptr<Buffer> surveillance_, weights_;
   std::unique_ptr<Buffer> filterReference_, filtered_;
   std::unique_ptr<Buffer> input_, correlations_, weightUpload_, output_;
-  std::unique_ptr<Plan> referencePlan_, surveillancePlan_, autoPlan_, crossPlan_;
-  std::unique_ptr<Plan> filterReferencePlan_, weightPlan_, filteredPlan_;
+  std::unique_ptr<Plan> referencePlan_, surveillancePlan_;
+  std::unique_ptr<Plan> filterReferencePlan_, weightPlan_;
   std::unique_ptr<Kernel> products_, multiply_, normalize_, autoProducts_;
   std::unique_ptr<gpu_native::Refinement> native_;
+  std::unique_ptr<Buffer> deferredStatus_;
   std::unique_ptr<gpu_native::Timestamps> timestamps_;
   bool frameReady_ = false, frameFailed_ = false, direct_ = false, resident_ = false;
   uint64_t generation_ = 0;
@@ -438,20 +501,62 @@ class ClutterPipeline {
   VkCommandBuffer prepare_ = VK_NULL_HANDLE, batch_ = VK_NULL_HANDLE;
   void factorReference() = delete;
   void solveWeights() = delete;
-  void submit(VkCommandBuffer command, const char* phase) {
+  void submitCommands(const VkCommandBuffer* commands,uint32_t count,const char* phase) {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &command;
+    submit.commandBufferCount = count;
+    submit.pCommandBuffers = commands;
     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue, 1, &submit, context_.fence);}), phase);
     check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX);}), phase);
     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device, 1, &context_.fence);}), "clutter fence reset");
   }
-  void appendCorrelations(VkCommandBuffer command) {
-    surveillancePlan_->append(command, -1);
+  void submit(VkCommandBuffer command,const char* phase) { submitCommands(&command,1,phase); }
+  // A per-stage reset and a device-to-device snapshot surround the original
+  // recorded DSP commands. Earlier failures survive later reuse of status.
+  void submitDeferred(VkCommandBuffer body,uint32_t slot,uint32_t active) {
+    if(!resident_||!deferredStatus_||slot>8)throw std::logic_error("Deferred clutter receipt unavailable");
+    CommandBuffers around(context_);
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool=context_.pool;allocation.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;allocation.commandBufferCount=2;
+    check(vkAllocateCommandBuffers(context_.device,&allocation,around.handles),"native deferred command allocation");
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    const auto before=around.handles[0],after=around.handles[1];
+    auto& status=native_->statusBuffer();
+    std::array<uint32_t,gpu_native::statusWords> initial{};
+    initial[gpu_native::activeChannels]=active;
+    check(vkBeginCommandBuffer(before,&begin),"native deferred begin");
+    barrier(before);
+    if(!slot)vkCmdFillBuffer(before,deferredStatus_->handle,0,deferredStatus_->bytes,0);
+    vkCmdUpdateBuffer(before,status.handle,0,sizeof(initial),initial.data());barrier(before);
+    check(vkEndCommandBuffer(before),"native deferred reset");
+    check(vkBeginCommandBuffer(after,&begin),"native deferred capture begin");
+    barrier(after);
+    const VkBufferCopy copy{0,uint64_t(slot)*sizeof(initial),sizeof(initial)};
+    vkCmdCopyBuffer(after,status.handle,deferredStatus_->handle,1,&copy);barrier(after);
+    check(vkEndCommandBuffer(after),"native deferred capture");
+    const VkCommandBuffer commands[]={before,body,after};
+    submitCommands(commands,3,"native deferred compute");
+  }
+  void runFft(VkCommandBuffer command, Plan& plan, Buffer& target, uint64_t bytes, int direction) {
+    if (&target != filtered_.get()) {
+      VkBufferCopy c{0, 0, bytes};
+      vkCmdCopyBuffer(command, target.handle, filtered_->handle, 1, &c);
+      barrier(command);
+    }
+    plan.append(command, direction);
     barrier(command);
+    if (&target != filtered_.get()) {
+      VkBufferCopy c{0, 0, bytes};
+      vkCmdCopyBuffer(command, filtered_->handle, target.handle, 1, &c);
+      barrier(command);
+    }
+  }
+  void appendCorrelations(VkCommandBuffer command) {
+    auto& plan = surveillancePlan_ ? *surveillancePlan_ : *referencePlan_;
+    runFft(command, plan, *surveillance_, uint64_t(samples_)*channels_*8, -1);
     products_->append(command, {samples_*channels_, samples_, channels_, 0, 0});
     barrier(command);
-    crossPlan_->append(command, 1);
+    runFft(command, plan, *filtered_, uint64_t(samples_)*channels_*8, 1);
     barrier(command);
     for (uint32_t channel = 0; channel < channels_; ++channel) {
       VkBufferCopy copy{uint64_t(channel)*samples_*8,
@@ -469,11 +574,11 @@ class ClutterPipeline {
       vkCmdCopyBuffer(command, weightUpload_->handle, weights_->handle, 1, &copy);
     }
     barrier(command);
-    weightPlan_->append(command,-1);
-    barrier(command);
+    auto& plan = weightPlan_ ? *weightPlan_ : *filterReferencePlan_;
+    runFft(command, plan, *weights_, uint64_t(length_)*channels_*8, -1);
     multiply_->append(command,{length_*channels_,length_,channels_,0,0});
     barrier(command);
-    filteredPlan_->append(command,1);
+    runFft(command, plan, *filtered_, uint64_t(length_)*channels_*8, 1);
     barrier(command);
     normalize_->append(command,{samples_*channels_,samples_,length_,0,0});
     barrier(command);
@@ -486,9 +591,9 @@ class ClutterPipeline {
       0,1,&memory,0,nullptr,0,nullptr);
   }
 public:
-  static bool twiddleLut() {
+  static bool twiddleLut(uint32_t vendorId = 0x8086u) {
     const char* setting = std::getenv("BLAH2_GPU_CLUTTER_TWIDDLES");
-    const std::string mode = setting ? setting : "lut";
+    const std::string mode = setting ? setting : (vendorId == 0x8086u ? "lut" : "native");
     if (mode != "lut" && mode != "native")
       throw std::invalid_argument("BLAH2_GPU_CLUTTER_TWIDDLES must be lut or native");
     return mode == "lut";
@@ -517,19 +622,19 @@ public:
     // Preflight allowance for the seven plan tables. Batched transforms share
     // their LUTs. Actual tables, scratch and upload allocations are additionally
     // enforced by budgetAllocateMemory; this estimate is not the final guard.
-    if (twiddleLut()) elements += 4*n + 3*l;
+    if (twiddleLut(0)) elements += (c == 1 ? n + l : 2*n + 2*l);
     const auto native = gpu_native::Refinement::requiredBytes(g.clutterSamples,g.clutterBins,g.channels);
     if(native == UINT64_MAX || native > UINT64_MAX-elements*8) return UINT64_MAX;
     return elements * sizeof(std::complex<float>) + native;
   }
   ClutterPipeline(Context& context, const GpuGeometry& g,
-      bool allowDirect, bool forceDirect, bool resident = false)
+      bool allowDirect, bool forceDirect, bool resident = false,bool deferred=false)
     : context_(context), samples_(g.clutterSamples), bins_(g.clutterBins),
       channels_(g.channels), length_(filterLength(g)), resident_(resident), commands_(context) {
     const uint64_t n = samples_, nc = uint64_t(samples_) * channels_;
     const uint64_t l = length_, lc = uint64_t(length_) * channels_;
     const auto& limit = context.candidate.properties.limits;
-    if (!samples_ || bins_ > gpu_native::fft || !bins_ || bins_ > samples_ || !channels_ || channels_ > 8 ||
+    if (!samples_ || bins_ > gpu_native::maxBins || !bins_ || bins_ > samples_ || !channels_ || channels_ > 8 ||
         !length_ || length_ < uint64_t(samples_) + bins_ - 1 ||
         nc > UINT32_MAX || lc > UINT32_MAX ||
         nc > SIZE_MAX / sizeof(std::complex<double>) ||
@@ -576,21 +681,18 @@ public:
     if(resident_)weights_=surveillance_;
     else weights_=std::make_unique<Buffer>(context, lc*8, device);
     filtered_ = std::make_unique<Buffer>(context, lc*8, device);
-    correlations_ = std::make_unique<Buffer>(context, bins_*(1+channels_)*8, host,
-      coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    // The deferred transaction sends GPU correlations straight into the native
+    // solve and uses its rounded weights in the filter. Both are working data.
+    const auto solverStorage = deferred ? device : host;
+    correlations_ = std::make_unique<Buffer>(context, bins_*(1+channels_)*8, solverStorage,
+      deferred ? 0u : VkMemoryPropertyFlags(coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
     weightUpload_ = std::make_unique<Buffer>(context, uint64_t(bins_)*channels_*8,
-      host, coherent);
-    const bool lut = twiddleLut();
-    referencePlan_ = std::make_unique<Plan>(context, *reference_, samples_, 1, lut);
-    surveillancePlan_ = std::make_unique<Plan>(context, *surveillance_, samples_, channels_, lut);
-    autoPlan_ = std::make_unique<Plan>(context, *estimate_, samples_, 1, lut);
-    // Correlation output is consumed before either correction pass starts.
-    // filtered_ is larger and is only written afterwards, so the two FFT
-    // plans safely share one device allocation.
-    crossPlan_ = std::make_unique<Plan>(context, *filtered_, samples_, channels_, lut);
-    filterReferencePlan_ = std::make_unique<Plan>(context, *filterReference_, length_, 1, lut);
-    weightPlan_ = std::make_unique<Plan>(context, *weights_, length_, channels_, lut);
-    filteredPlan_ = std::make_unique<Plan>(context, *filtered_, length_, channels_, lut);
+      solverStorage, deferred ? 0u : VkMemoryPropertyFlags(coherent));
+    const bool lut = twiddleLut(context.candidate.properties.vendorID);
+    referencePlan_ = std::make_unique<Plan>(context, *filtered_, samples_, 1, lut);
+    if (channels_ > 1) surveillancePlan_ = std::make_unique<Plan>(context, *filtered_, samples_, channels_, lut);
+    filterReferencePlan_ = std::make_unique<Plan>(context, *filtered_, length_, 1, lut);
+    if (channels_ > 1) weightPlan_ = std::make_unique<Plan>(context, *filtered_, length_, channels_, lut);
     autoProducts_ = std::make_unique<Kernel>(context, refinementAutoSource,
       std::vector<Buffer*>{reference_.get(), estimate_.get()});
     products_ = std::make_unique<Kernel>(context, clutterProductsSource,
@@ -599,8 +701,12 @@ public:
       std::vector<Buffer*>{filterReference_.get(), weights_.get(), filtered_.get()});
     normalize_ = std::make_unique<Kernel>(context, clutterNormalizeSource,
       std::vector<Buffer*>{filtered_.get(), estimate_.get()});
+    if(deferred) {
+      if(!resident_)throw std::invalid_argument("Deferred native status requires resident clutter");
+      deferredStatus_=std::make_unique<Buffer>(context,9*gpu_native::statusWords*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     native_=std::make_unique<gpu_native::Refinement>(context,samples_,bins_,channels_,
-      *reference_,*correlations_,*estimate_,*surveillance_,*weightUpload_);
+      *reference_,*correlations_,*estimate_,*surveillance_,*weightUpload_,deferred,lut);
     timestamps_=std::make_unique<gpu_native::Timestamps>(context);
     VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocation.commandPool=context.pool;
@@ -621,8 +727,9 @@ public:
       vkCmdCopyBuffer(prepare_,input_->handle,reference_->handle,1,&copy);
     }
     barrier(prepare_);
-    // The rounded reference and its suffix are consumed before any in-place FFT.
+    // Compute FP64 reference autocorrelation in cache_ before appendReference overwrites cache_.
     timestamps_->begin(prepare_,0);
+    native_->appendAutoCorrelation(prepare_);
     native_->appendReference(prepare_);
     timestamps_->end(prepare_,0);
     timestamps_->begin(prepare_,1);
@@ -631,22 +738,14 @@ public:
     VkBufferCopy refCopy{0,0,n*8};
     vkCmdCopyBuffer(prepare_,reference_->handle,filterReference_->handle,1,&refCopy);
     barrier(prepare_);
-    referencePlan_->append(prepare_,-1);
-    barrier(prepare_);
-    filterReferencePlan_->append(prepare_,-1);
-    barrier(prepare_);
-    autoProducts_->append(prepare_,{samples_,0,0,0,0});
-    barrier(prepare_);
-    autoPlan_->append(prepare_,1);
-    barrier(prepare_);
-    VkBufferCopy autoCopy{0,0,uint64_t(bins_)*8};
-    vkCmdCopyBuffer(prepare_,estimate_->handle,correlations_->handle,1,&autoCopy);
+    runFft(prepare_, *referencePlan_, *reference_, n*8, -1);
+    runFft(prepare_, *filterReferencePlan_, *filterReference_, l*8, -1);
     barrier(prepare_);
     timestamps_->end(prepare_,1);
     timestamps_->begin(prepare_,2);
     native_->appendFactor(prepare_);
     timestamps_->end(prepare_,2);
-    hostReadBarrier(prepare_);
+    if(!deferred)hostReadBarrier(prepare_);
     check(vkEndCommandBuffer(prepare_),"clutter native reference recording");
 
     check(vkBeginCommandBuffer(batch_,&begin),"clutter native batch recording");
@@ -692,12 +791,13 @@ public:
       VkBufferCopy copy{0,0,nc*8};
       vkCmdCopyBuffer(batch_,estimate_->handle,output_->handle,1,&copy);
     }
-    hostReadBarrier(batch_);
+    if(!deferred)hostReadBarrier(batch_);
     timestamps_->end(batch_,11);
     check(vkEndCommandBuffer(batch_),"clutter native batch recording");
   }
+  void setGeneration(uint64_t generation) { generation_ = generation; }
   void endFrame() {
-    if(frameReady_ || frameFailed_) {
+    if(!deferredStatus_ && (frameReady_ || frameFailed_)) {
       context_.diagnostics.stream()<<"GPU_NATIVE_FRAME_END frame="<<generation_
         <<" completed_batches="<<completedBatches_<<" completed_channels="<<completedChannels_
         <<" valid="<<(frameReady_&&!frameFailed_?1:0)<<'\n';
@@ -734,6 +834,22 @@ public:
   }
   void requireResident() const {
     if (!resident_) throw std::logic_error("GPU clutter is not a resident pipeline");
+  }
+  Buffer& residentStatusReceipt() {
+    if(!deferredStatus_)throw std::logic_error("Deferred native receipt unavailable");
+    return *deferredStatus_;
+  }
+  uint32_t residentBlockCount() const { return native_->blocks(); }
+  void beginResidentDeferred() {
+    requireResident();
+    endFrame();++generation_;completedBatches_=0;completedChannels_=0;
+    submitDeferred(prepare_,0,0);frameReady_=true;
+  }
+  void processResidentDeferred(uint32_t firstChannel,uint32_t active) {
+    if(!frameReady_||!active||active>channels_||firstChannel!=completedChannels_||completedBatches_>=8)
+      throw std::logic_error("Deferred resident clutter batch invalid");
+    submitDeferred(batch_,completedBatches_+1,active);
+    ++completedBatches_;completedChannels_+=active;
   }
   bool beginFrameResident() {
     requireResident();
@@ -884,7 +1000,13 @@ private:
   }
 };
 
+#include "ResidentCafHistory.private.h"
 #include "GpuResidentFrame.private.h"
+#include "../src/process/integration/MatchedFamilyCfarVulkan.private.h"
+#include "../src/process/integration/MatchedPeakRankVulkan.private.h"
+#include "../src/process/integration/MatchedDescriptorVulkan.private.h"
+#include "ResidentMatchedConsumer.private.h"
+#endif
 
 }
 }
@@ -917,16 +1039,23 @@ extern "C" std::string blah2_gpu_driver_status(unsigned version) {
       properties.pNext = &driver;
       getProperties(item.physical, &properties);
     }
+    VkPhysicalDeviceFeatures features{};
+    vkGetPhysicalDeviceFeatures(item.physical, &features);
+    const char* deviceType = item.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete" :
+      item.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "virtual";
     if (!first) json << ',';
     first = false;
     json << "{\"id\":" << blah2::gpuDiagnosticString(item.info.id)
       << ",\"name\":" << blah2::gpuDiagnosticString(item.info.name)
+      << ",\"deviceType\":\"" << deviceType << '"'
+      << ",\"memoryBytes\":" << item.info.memoryBytes
       << ",\"vendorId\":" << item.properties.vendorID
       << ",\"deviceId\":" << item.properties.deviceID
       << ",\"driverId\":" << driver.driverID
       << ",\"driverName\":" << blah2::gpuDiagnosticString(driver.driverName)
       << ",\"driverInfo\":" << blah2::gpuDiagnosticString(driver.driverInfo)
       << ",\"driverVersionRaw\":" << item.properties.driverVersion
+      << ",\"shaderFloat64\":" << (features.shaderFloat64 ? "true" : "false")
       << ",\"mesaVersion\":";
     // Packed Mesa versions are meaningful here only for the identified V3DV
     // driver, not NVIDIA's different encoding or an unknown vendor's driver.
