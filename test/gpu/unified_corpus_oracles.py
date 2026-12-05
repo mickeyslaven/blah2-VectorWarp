@@ -6,14 +6,25 @@ Coherent fusion is also recomputed directly from the observed complex CAF and
 the declared array manifold; no expected value is inferred from fused output.
 """
 import cmath
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import copy
 import hashlib
 import math
+import os
 import re
 from pathlib import Path
+import threading
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 import unified_corpus_fixtures as fixtures
 import unified_physical_corpus as corpus
+
+_SCENE_LOCKS_GUARD = threading.Lock()
+_SCENE_LOCKS = {}
 
 
 def record(checks, name, value):
@@ -456,6 +467,16 @@ def temporal_checks(run, lanes, checks, proof):
 
 
 def covariance(channels, analysis_samples, loading):
+    if np is not None:
+        arr = np.asarray(channels, dtype=np.float64)
+        z = arr[:, :, 0] + 1j * arr[:, :, 1]
+        count, samples = z.shape
+        stride = max(1, samples // analysis_samples)
+        sel = z[:, ::stride]
+        mat = (sel @ sel.conj().T) / sel.shape[1]
+        load = loading * float(np.trace(mat).real) / count
+        mat[np.diag_indices(count)] += load
+        return [[complex(mat[left, right]) for right in range(count)] for left in range(count)]
     values = [[complex(*sample) for sample in channel] for channel in channels]
     count, samples = len(values), len(values[0])
     stride = max(1, samples // analysis_samples)
@@ -545,39 +566,73 @@ def coherent_checks(run, lanes, checks, proof):
             matrix = covariance(source["channelized_iq"], config["analysis_samples"], config["diagonal_loading"])
             scales = whitening_scales(matrix, weights, config["diagonal_loading"])
             scale_ranges.append([min(scales), max(scales)])
-        maps = [[complex(*value) for value in channel] for channel in item["caf"]]
         geometry = item["geometry"]
         positions = geometry["positions_m"]
         beams = geometry["beam_count"]
         direct = geometry["direct_path_azimuth_rad"]
         assert geometry["direct_path_null_db"] == 0, "corpus oracle requires explicit zero null"
-        expected = [0.] * (item["rows"] * item["columns"])
-        expected_beams = [0] * len(expected)
-        beam_amplitudes = []
-        for beam in range(beams):
-            angle = 2 * math.pi * beam / beams
-            steering = [weights[c] * scales[c] * cmath.exp(-2j * math.pi * item["frequencyHz"] / fixtures.C *
-                (position[0] * (math.cos(angle) - math.cos(direct)) +
-                 position[1] * (math.sin(angle) - math.sin(direct)))) for c, position in enumerate(positions)]
-            norm = math.sqrt(sum(abs(value) ** 2 for value in steering))
-            assert norm > 0
-            amplitudes = []
-            for cell in range(len(expected)):
-                amplitude = abs(sum(steering[c].conjugate() * maps[c][cell] for c in range(count))) / norm
-                amplitudes.append(amplitude)
-                if amplitude > expected[cell]:
-                    expected[cell], expected_beams[cell] = amplitude, beam
-            beam_amplitudes.append(amplitudes)
-        actual = item["fused_amplitude"]
-        assert len(actual) == len(expected)
-        error = max(abs(a - b) for a, b in zip(expected, actual)) / max(max(expected), 1e-30)
-        assert error <= 5e-5, ("independent coherent statistic oracle", error)
-        if item["fused_beam_id"] is not None:
-            assert len(item["fused_beam_id"]) == len(expected)
-            for cell, beam in enumerate(item["fused_beam_id"]):
-                assert int(beam) == beam and 0 <= beam < beams
-                assert abs(beam_amplitudes[int(beam)][cell] - expected[cell]) <= max(max(expected) * 5e-5, 1e-30), \
+        cells = item["rows"] * item["columns"]
+        if np is not None:
+            caf_arr = np.asarray(item["caf"], dtype=np.float64)
+            maps_arr = caf_arr[:, :, 0] + 1j * caf_arr[:, :, 1]
+            assert maps_arr.shape == (count, cells)
+            angles = (2.0 * math.pi / beams) * np.arange(beams, dtype=np.float64)
+            pos = np.asarray(positions, dtype=np.float64)
+            dx = np.cos(angles)[:, None] - math.cos(direct)
+            dy = np.sin(angles)[:, None] - math.sin(direct)
+            phase = (-2.0 * math.pi * item["frequencyHz"] / fixtures.C) * (
+                dx * pos[None, :, 0] + dy * pos[None, :, 1])
+            ws = np.asarray([weights[c] * scales[c] for c in range(count)], dtype=np.complex128)
+            steering = ws[None, :] * np.exp(1j * phase)
+            norms = np.sqrt(np.sum(steering.real ** 2 + steering.imag ** 2, axis=1))
+            assert np.all(norms > 0)
+            beam_amps = np.abs(steering.conj() @ maps_arr) / norms[:, None]
+            expected_arr = np.max(beam_amps, axis=0)
+            actual = item["fused_amplitude"]
+            assert len(actual) == cells
+            actual_arr = np.asarray(actual, dtype=np.float64)
+            assert np.all(np.isfinite(actual_arr))
+            peak_expected = float(np.max(expected_arr)) if cells else 0.0
+            error = float(np.max(np.abs(expected_arr - actual_arr))) / max(peak_expected, 1e-30) if cells else 0.0
+            assert math.isfinite(error) and error <= 5e-5, ("independent coherent statistic oracle", error)
+            if item["fused_beam_id"] is not None:
+                beam_ids = item["fused_beam_id"]
+                assert len(beam_ids) == cells
+                for beam in beam_ids:
+                    assert type(beam) is not bool and int(beam) == beam and 0 <= beam < beams
+                beam_idx = np.asarray(beam_ids, dtype=np.intp)
+                chosen = beam_amps[beam_idx, np.arange(cells)]
+                assert np.all(np.abs(chosen - expected_arr) <= max(peak_expected * 5e-5, 1e-30)), \
                     "published beam is not an independently measured maximum"
+        else:
+            maps = [[complex(*value) for value in channel] for channel in item["caf"]]
+            expected = [0.] * cells
+            expected_beams = [0] * len(expected)
+            beam_amplitudes = []
+            for beam in range(beams):
+                angle = 2 * math.pi * beam / beams
+                steering = [weights[c] * scales[c] * cmath.exp(-2j * math.pi * item["frequencyHz"] / fixtures.C *
+                    (position[0] * (math.cos(angle) - math.cos(direct)) +
+                     position[1] * (math.sin(angle) - math.sin(direct)))) for c, position in enumerate(positions)]
+                norm = math.sqrt(sum(abs(value) ** 2 for value in steering))
+                assert norm > 0
+                amplitudes = []
+                for cell in range(len(expected)):
+                    amplitude = abs(sum(steering[c].conjugate() * maps[c][cell] for c in range(count))) / norm
+                    amplitudes.append(amplitude)
+                    if amplitude > expected[cell]:
+                        expected[cell], expected_beams[cell] = amplitude, beam
+                beam_amplitudes.append(amplitudes)
+            actual = item["fused_amplitude"]
+            assert len(actual) == len(expected)
+            error = max(abs(a - b) for a, b in zip(expected, actual)) / max(max(expected), 1e-30)
+            assert error <= 5e-5, ("independent coherent statistic oracle", error)
+            if item["fused_beam_id"] is not None:
+                assert len(item["fused_beam_id"]) == len(expected)
+                for cell, beam in enumerate(item["fused_beam_id"]):
+                    assert int(beam) == beam and 0 <= beam < beams
+                    assert abs(beam_amplitudes[int(beam)][cell] - expected[cell]) <= max(max(expected) * 5e-5, 1e-30), \
+                        "published beam is not an independently measured maximum"
         errors.append(error)
         assert item.get("actual_gain_db") == [20.] * count, "manifold actual gain identity unavailable"
         assert item["channel_ids"] == list(range(count))
@@ -646,15 +701,19 @@ def fault_checks(run, checks, proof, cpu):
         assert len({tuple(corpus.lineage_key(frame) for frame in values)
                     for values in public_lanes.values()}) == 1, "fault published only some lanes"
     if run["exited"]:
-        assert event["route"] == "resident" and (run["case"]["variant"]["lanes"] == 1 or
-            run["case"]["variant"]["statistic"] == "resident-only-coherent"), "recoverable route terminated instead of producing CPU recovery"
+        assert event["route"] == "resident" and (
+            run["case"]["mode"] == "gpu-resident" or
+            run["case"]["variant"]["lanes"] == 1 or
+            run["case"]["variant"]["statistic"] == "resident-only-coherent"), \
+            "recoverable route terminated instead of producing CPU recovery"
         assert not any(item["frame"] >= event["frame"] for item in published), "failed resident frame was published"
         if event["route"] == "resident" and run["case"]["variant"]["statistic"] == "resident-only-coherent":
             record(checks, "resident-only-fail-closed", {"proof": proof, "failure": event})
     else:
-        assert not (event["route"] == "resident" and
-                    run["case"]["variant"]["statistic"] == "resident-only-coherent"), \
-            "resident-only coherent statistic silently fell back"
+        assert not (event["route"] == "resident" and (
+                    run["case"]["mode"] == "gpu-resident" or
+                    run["case"]["variant"]["statistic"] == "resident-only-coherent")), \
+            "fail-closed resident route silently fell back"
         frames = [frame for values in public_lanes.values() for frame in values]
         auto_resident_fallback = (event["route"] == "resident" and
                                   run["case"]["mode"] == "auto")
@@ -747,77 +806,291 @@ def fault_checks(run, checks, proof, cpu):
     # separately by base_checks, and resident reset events are bound above.
 
 
+def _ensure_scene(cache, key, recording, recipe):
+    with _SCENE_LOCKS_GUARD:
+        if key in cache:
+            return cache[key]
+        lock = _SCENE_LOCKS.setdefault((str(recording), key), threading.Lock())
+    with lock:
+        with _SCENE_LOCKS_GUARD:
+            if key in cache:
+                return cache[key]
+        scene = fixtures.write_scene(recording, recipe)
+        with _SCENE_LOCKS_GUARD:
+            cache[key] = scene
+        return scene
+
+
+def _worker_counts(contract, device_class):
+    cpu_workers = min(4, max(2, os.cpu_count() or 2)) if device_class == "fp64" else 2
+    if device_class != "fp64" or contract["id"] == "resident-multilane-8":
+        gpu_workers = 1
+    else:
+        gpu_workers = 2
+    return cpu_workers, gpu_workers
+
+
 def qualify_scenario(contract, device_class, binary, device, root, cache, evidence):
     checks = corpus.Checks(contract, evidence)
     summaries, oracles, observed_frames = [], [], 0
     generation = None
+    variant_list = list(corpus.variants(contract, device_class))
     cases = list(corpus.planned_cases(contract, device_class))
-    cpu_cache = {}
-    for variant in corpus.variants(contract, device_class):
-        # Scope each CPU control and its GPU comparisons to this variant so
-        # completed high-volume observer arrays are released promptly.
+    units = []
+    unit_by_cpu = {}
+    unique_scenes = {}
+    for variant in variant_list:
         for target in (True, False):
             recipe = fixtures.scene_recipe(variant, target)
             key = fixtures.fingerprint(recipe)
             recording = root / f"{key}.blah2iq"
-            if key not in cache: cache[key] = fixtures.write_scene(recording, recipe)
-            scene = cache[key]
+            unique_scenes.setdefault(key, (recording, recipe))
             cpu_variant = copy.deepcopy(variant)
-            if cpu_variant["fusion"] == "noise-whitened": cpu_variant["fusion"] = "coherent"
+            if cpu_variant["fusion"] == "noise-whitened":
+                cpu_variant["fusion"] = "coherent"
             cpu_key = (fixtures.fingerprint(cpu_variant), target, key)
-            if cpu_key in cpu_cache:
-                cpu, cpu_proof, cpu_lanes, cpu_false = cpu_cache.pop(cpu_key)
-            else:
-                cpu = corpus.run_case(binary, device, {"variant": cpu_variant, "mode": "cpu", "target": target}, recording, scene)
-                cpu_proof = retained(cpu, evidence)
-                cpu_lanes = base_checks(cpu, checks, cpu_proof)
-                cpu_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
-                oracles.append(cpu_proof)
-                if variant["fusion"] == "coherent":
-                    cpu_cache[cpu_key] = (cpu, cpu_proof, cpu_lanes, cpu_false)
-            fault_controls = {}
-            for mode in variant["modes"]:
-                if mode == "cpu":
-                    run, proof, lanes = cpu, cpu_proof, cpu_lanes
-                else:
-                    run = corpus.run_case(binary, device, {"variant": variant, "mode": mode, "target": target}, recording, scene)
-                    proof = retained(run, evidence)
-                    lanes = base_checks(run, checks, proof)
-                    paired_checks(cpu, run, checks, cpu_proof, proof)
+            unit = unit_by_cpu.get(cpu_key)
+            if unit is None:
+                unit = {
+                    "cpu_key": cpu_key,
+                    "cpu_variant": cpu_variant,
+                    "target": target,
+                    "scene_key": key,
+                    "recording": recording,
+                    "variants": [],
+                }
+                unit_by_cpu[cpu_key] = unit
+                units.append(unit)
+            mode_faults = {
+                mode: [
+                    case for case in cases
+                    if case["variant"] == variant and case["mode"] == mode
+                    and case["target"] == target and case.get("fault")
+                ]
+                for mode in variant["modes"]
+            }
+            refusals = [
+                case for case in cases
+                if target and case["variant"] == variant and case.get("refusal")
+            ]
+            unit["variants"].append({
+                "variant": variant,
+                "mode_faults": mode_faults,
+                "refusals": refusals,
+            })
+
+    cpu_workers, gpu_workers = _worker_counts(contract, device_class)
+    cpu_pool = ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="corpus-cpu")
+    gpu_pool = ThreadPoolExecutor(max_workers=gpu_workers, thread_name_prefix="corpus-gpu")
+    check_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="corpus-check")
+    active_futures = set()
+    futures_lock = threading.Lock()
+
+    def track(fut):
+        with futures_lock:
+            active_futures.add(fut)
+        return fut
+
+    def untrack(fut):
+        with futures_lock:
+            active_futures.discard(fut)
+
+    try:
+        # Step A: Pre-synthesize all unique scenes for this scenario in parallel.
+        scene_futures = [
+            track(cpu_pool.submit(_ensure_scene, cache, key, recording, recipe))
+            for key, (recording, recipe) in unique_scenes.items()
+            if key not in cache
+        ]
+        for fut in scene_futures:
+            try:
+                fut.result()
+            finally:
+                untrack(fut)
+        del scene_futures
+
+        def run_cpu_baseline(unit):
+            scene = cache[unit["scene_key"]]
+            cpu = corpus.run_case(
+                binary, device,
+                {"variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"]},
+                unit["recording"], scene)
+            cpu_proof = retained(cpu, evidence)
+            cpu_lanes = base_checks(cpu, checks, cpu_proof)
+            cpu_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
+            return cpu, cpu_proof, cpu_lanes, cpu_false
+
+        def run_fault_control(unit, reset_control):
+            scene = cache[unit["scene_key"]]
+            control_case = {
+                "variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"],
+                "noGap": True, **({"fault": "cpu-oracle-reset"} if reset_control else {})
+            }
+            control = corpus.run_case(binary, device, control_case, unit["recording"], scene)
+            corpus.complete_publications(control)
+            control_proof = retained(control, evidence)
+            return control, control_proof
+
+        # Rolling prefetch of at most one upcoming unit's CPU control hides CPU
+        # latency behind GPU execution while keeping memory strictly bounded.
+        next_cpu_future = track(cpu_pool.submit(run_cpu_baseline, units[0])) if units else None
+
+        for unit_index, unit in enumerate(units):
+            scene = cache[unit["scene_key"]]
+            cpu_future = next_cpu_future
+            next_cpu_future = None
+            if unit_index + 1 < len(units):
+                next_cpu_future = track(cpu_pool.submit(run_cpu_baseline, units[unit_index + 1]))
+
+            fault_control_lock = threading.Lock()
+            fault_control_futures = {}
+            for entry in unit["variants"]:
+                variant = entry["variant"]
+                for mode, fault_cases in entry["mode_faults"].items():
+                    for fcase in fault_cases:
+                        if mode == "gpu":
+                            eager_reset = False
+                        elif variant["lanes"] >= 2 and variant["statistic"] == "power":
+                            eager_reset = fcase["fault"] not in ("startup", "allocation")
+                        else:
+                            continue
+                        if eager_reset not in fault_control_futures:
+                            fault_control_futures[eager_reset] = track(
+                                cpu_pool.submit(run_fault_control, unit, eager_reset))
+
+            def get_fault_control(reset_control):
+                with fault_control_lock:
+                    fut = fault_control_futures.get(reset_control)
+                    if fut is None:
+                        fut = track(cpu_pool.submit(run_fault_control, unit, reset_control))
+                        fault_control_futures[reset_control] = fut
+                return fut.result()[0]
+
+            # Submit all GPU work for this unit immediately so CPU and GPU overlap.
+            gpu_jobs = {}
+            for v_idx, entry in enumerate(unit["variants"]):
+                variant = entry["variant"]
+                for m_idx, mode in enumerate(variant["modes"]):
+                    if mode != "cpu":
+                        case = {"variant": variant, "mode": mode, "target": unit["target"]}
+                        fut = track(gpu_pool.submit(
+                            corpus.run_case, binary, device, case, unit["recording"], scene))
+                        gpu_jobs[fut] = ("mode", (v_idx, m_idx, -1), (variant, mode))
+                    for f_idx, fcase in enumerate(entry["mode_faults"][mode]):
+                        fut = track(gpu_pool.submit(
+                            corpus.run_case, binary, device, fcase, unit["recording"], scene))
+                        gpu_jobs[fut] = ("fault", (v_idx, m_idx, f_idx), fcase)
+                for r_idx, rcase in enumerate(entry["refusals"]):
+                    fut = track(gpu_pool.submit(
+                        corpus.run_case, binary, device, rcase, unit["recording"], scene))
+                    gpu_jobs[fut] = ("refusal", (v_idx, len(variant["modes"]), r_idx), rcase)
+
+            try:
+                cpu, cpu_proof, cpu_lanes, cpu_false = cpu_future.result()
+            finally:
+                untrack(cpu_future)
+                del cpu_future
+            oracles.append(cpu_proof)
+
+            slot_results = {}
+            for v_idx, entry in enumerate(unit["variants"]):
+                variant = entry["variant"]
+                for m_idx, mode in enumerate(variant["modes"]):
+                    if mode == "cpu":
+                        actual_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
+                        if not unit["target"]:
+                            assert actual_false <= cpu_false, ("synthetic false tracks increased", actual_false, cpu_false)
+                            record(checks, "no-false-track-increase", {"oracle": cpu_proof, "actual": cpu_proof,
+                                "cpuFalseTrackFrames": cpu_false, "actualFalseTrackFrames": actual_false})
+                        temporal_checks(cpu, cpu_lanes, checks, cpu_proof)
+                        slot_results[(v_idx, m_idx, -1)] = (
+                            cpu_proof, cpu["processorGeneration"], sum(map(len, cpu_lanes.values())))
+
+            def verify_mode(run):
+                proof = retained(run, evidence)
+                lanes = base_checks(run, checks, proof)
+                paired_checks(cpu, run, checks, cpu_proof, proof)
                 actual_false = target_checks(run, lanes, checks, proof)
-                if not target:
+                if not unit["target"]:
                     assert actual_false <= cpu_false, ("synthetic false tracks increased", actual_false, cpu_false)
                     record(checks, "no-false-track-increase", {"oracle": cpu_proof, "actual": proof,
                         "cpuFalseTrackFrames": cpu_false, "actualFalseTrackFrames": actual_false})
                 temporal_checks(run, lanes, checks, proof)
-                if mode != "cpu": coherent_checks(run, lanes, checks, proof)
+                coherent_checks(run, lanes, checks, proof)
+                return proof, run["processorGeneration"], sum(map(len, lanes.values()))
+
+            def verify_fault(failed, fcase):
+                failed_proof = retained(failed, evidence)
+                route = failed["config"]["capture"]["replay"]["qualification"]["fault"]["route"]
+                reset_control = route == "resident" and fcase["fault"] not in ("startup", "allocation")
+                control = get_fault_control(reset_control) if not failed["exited"] else cpu
+                fault_checks(failed, checks, failed_proof, control)
+                return failed_proof, None, 0
+
+            def verify_refusal(refused):
+                proof = retained(refused, evidence)
+                refusal_checks(refused, checks, proof)
+                return proof, None, 0
+
+            # Validate and retain each GPU run as soon as it finishes, dropping the
+            # raw run dict immediately to bound memory.
+            check_futures = {}
+            for gfut in as_completed(list(gpu_jobs)):
+                kind, slot_key, payload = gpu_jobs.pop(gfut)
+                try:
+                    run = gfut.result()
+                finally:
+                    untrack(gfut)
+                if kind == "mode":
+                    cfut = track(check_pool.submit(verify_mode, run))
+                elif kind == "fault":
+                    cfut = track(check_pool.submit(verify_fault, run, payload))
+                else:
+                    cfut = track(check_pool.submit(verify_refusal, run))
+                check_futures[cfut] = slot_key
+                del run
+                for done_cfut in [f for f in check_futures if f.done()]:
+                    done_slot = check_futures.pop(done_cfut)
+                    try:
+                        slot_results[done_slot] = done_cfut.result()
+                    finally:
+                        untrack(done_cfut)
+
+            for cfut in as_completed(list(check_futures)):
+                slot_key = check_futures.pop(cfut)
+                try:
+                    slot_results[slot_key] = cfut.result()
+                finally:
+                    untrack(cfut)
+
+            for reset_flag in (False, True):
+                fut = fault_control_futures.pop(reset_flag, None)
+                if fut is not None:
+                    try:
+                        _, control_proof = fut.result()
+                    finally:
+                        untrack(fut)
+                    oracles.append(control_proof)
+
+            for slot_key in sorted(slot_results):
+                proof, run_gen, frames_count = slot_results[slot_key]
                 summaries.append(proof)
-                generation = generation or run["processorGeneration"]
-                observed_frames += sum(map(len, lanes.values()))
-                for case in cases:
-                    if case["variant"] != variant or case["mode"] != mode or case["target"] != target or not case.get("fault"):
-                        continue
-                    failed = corpus.run_case(binary, device, case, recording, scene)
-                    failed_proof = retained(failed, evidence)
-                    route = failed["config"]["capture"]["replay"]["qualification"]["fault"]["route"]
-                    reset_control = route == "resident" and case["fault"] not in ("startup", "allocation")
-                    if not failed["exited"] and reset_control not in fault_controls:
-                        control_case = {"variant": cpu_variant, "mode": "cpu", "target": target,
-                                        "noGap": True, **({"fault": "cpu-oracle-reset"} if reset_control else {})}
-                        control = corpus.run_case(binary, device, control_case, recording, scene)
-                        corpus.complete_publications(control)
-                        control_proof = retained(control, evidence)
-                        fault_controls[reset_control] = control
-                        oracles.append(control_proof)
-                    fault_checks(failed, checks, failed_proof, fault_controls.get(reset_control, cpu))
-                    summaries.append(failed_proof)
-            if target:
-                for case in cases:
-                    if case["variant"] == variant and case.get("refusal"):
-                        refused = corpus.run_case(binary, device, case, recording, scene)
-                        proof = retained(refused, evidence)
-                        refusal_checks(refused, checks, proof)
-                        summaries.append(proof)
+                if run_gen is not None:
+                    generation = generation or run_gen
+                observed_frames += frames_count
+
+            del cpu, cpu_lanes, fault_control_futures, gpu_jobs, check_futures, slot_results
+    except BaseException:
+        with futures_lock:
+            pending = list(active_futures)
+        for fut in pending:
+            fut.cancel()
+        raise
+    finally:
+        check_pool.shutdown(wait=True, cancel_futures=True)
+        gpu_pool.shutdown(wait=True, cancel_futures=True)
+        cpu_pool.shutdown(wait=True, cancel_futures=True)
+
     record(checks, "artifact-unchanged", {"binarySha256": corpus.parity.digest(binary)})
     # Every check above has a numerical, execution or rejection predicate. A
     # missing interface/oracle is a failure here, never an inferred pass.

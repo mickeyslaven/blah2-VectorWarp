@@ -3820,12 +3820,12 @@ try
       // product CPIs. Capture/loop boundaries use this same publication drain.
       drainMultiPublications();
     } catch (const std::exception& error) {
-      if(bool(fixedSourceEpoch)||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
+      if(bool(fixedSourceEpoch)||residentMode)fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
       try { resetMultiRadar(); } catch (...) {}
       capture->processing_failure_or_stop(error.what());
     } catch (...) {
-      if(bool(fixedSourceEpoch)||accelerationMode=="gpu-resident")fixedPublicationFailed=true;
+      if(bool(fixedSourceEpoch)||residentMode)fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
       try { resetMultiRadar(); } catch (...) {}
       capture->processing_failure_or_stop("Unknown processing failure");

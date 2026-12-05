@@ -41,6 +41,25 @@ CASE_TIMEOUT = 300
 MAX_EVIDENCE_BYTES = 32 << 30
 DEADLINE = None
 VULKAN_CACHE_ENV = {}
+FAIL_FAST_SCENARIO_ORDER = (
+    "failure-injection-resident",
+    "failure-injection-portable",
+    "coherent-tbd-4-8",
+    "coherent-array-manifold-bearing",
+    "resident-multilane-8",
+    "resident-multilane-2",
+    "power-tbd-8-multilane",
+    "power-tbd-4-multilane",
+    "power-tbd-8-single",
+    "power-tbd-4-single",
+)
+
+
+def scenario_execution_order(contracts):
+    ordered = [name for name in FAIL_FAST_SCENARIO_ORDER if name in contracts]
+    seen = set(ordered)
+    ordered.extend(name for name in contracts if name not in seen)
+    return ordered
 
 
 def variants(contract, device_class):
@@ -95,12 +114,15 @@ class Evidence:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.bytes = 0
         self.known = set()
+        self._lock = threading.Lock()
 
     def put(self, value):
+        with self._lock:
+            known = set(self.known)
         references = set()
         def collect(item):
             if isinstance(item, str):
-                if item in self.known:
+                if item in known:
                     references.add(item)
             elif isinstance(item, dict):
                 for child in item.values():
@@ -117,21 +139,22 @@ class Evidence:
             "references": sorted(references), "payload": value}) + b"\n"
         digest = hashlib.sha256(body).hexdigest()
         path = self.directory / f"{digest}.json"
-        if path.exists():
-            assert path.read_bytes() == body, "evidence hash collision"
+        with self._lock:
+            if path.exists():
+                assert path.read_bytes() == body, "evidence hash collision"
+                self.known.add(digest)
+                return digest
+            assert self.bytes + len(body) <= MAX_EVIDENCE_BYTES, "physical evidence byte budget exceeded"
+            with path.open("xb") as output:
+                output.write(body)
+                if len(body) >= 262144 and hasattr(os, "posix_fadvise"):
+                    output.flush()
+                    try:
+                        os.posix_fadvise(output.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    except OSError:
+                        pass
+            self.bytes += len(body)
             self.known.add(digest)
-            return digest
-        assert self.bytes + len(body) <= MAX_EVIDENCE_BYTES, "physical evidence byte budget exceeded"
-        with path.open("xb") as output:
-            output.write(body)
-            if len(body) >= 262144 and hasattr(os, "posix_fadvise"):
-                output.flush()
-                try:
-                    os.posix_fadvise(output.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-                except OSError:
-                    pass
-        self.bytes += len(body)
-        self.known.add(digest)
         return digest
 
 
@@ -140,17 +163,21 @@ class Checks:
         self.expected = set(verify.REQUIREMENTS["commonChecks"]) | set(contract["checks"])
         self.observations = {}
         self.evidence = evidence
+        self._lock = threading.Lock()
 
     def record(self, name, observation):
         assert name in self.expected, ("unregistered physical check", name)
         assert observation, ("empty physical observation", name)
-        self.observations.setdefault(name, []).append(observation)
+        with self._lock:
+            self.observations.setdefault(name, []).append(observation)
 
     def finish(self):
-        missing = self.expected - self.observations.keys()
-        assert not missing, ("no measured oracle for required checks", sorted(missing))
+        with self._lock:
+            missing = self.expected - self.observations.keys()
+            assert not missing, ("no measured oracle for required checks", sorted(missing))
+            items = sorted((name, list(observations)) for name, observations in self.observations.items())
         return {name: {"passed": True, "evidenceSha256": self.evidence.put(observations)}
-                for name, observations in sorted(self.observations.items())}
+                for name, observations in items}
 
 
 class MapEvidenceStream:
@@ -506,8 +533,15 @@ def main():
     parser.add_argument("--source-sha")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--plan", action="store_true")
+    parser.add_argument("--scenario", action="append", default=[],
+                        help="Developer preflight filter: run only selected scenario IDs (never writes an acceptance receipt)")
     args = parser.parse_args()
     contracts = verify.required_scenarios(args.device_class)
+    if args.scenario:
+        unknown = [name for name in args.scenario if name not in contracts]
+        if unknown:
+            parser.error(f"unknown scenario(s) for {args.device_class}: {unknown}")
+        contracts = {name: contracts[name] for name in args.scenario}
     if args.plan:
         print(json.dumps({"schema": "vectorwarp-unified-corpus-plan-v1",
             "deviceClass": args.device_class, "featureContractSha256": verify.CONTRACT_SHA256,
@@ -549,16 +583,22 @@ def main():
         }
         try:
             cache = {}
-            for name, contract in contracts.items():
+            scenario_results = {}
+            for name in scenario_execution_order(contracts):
+                contract = contracts[name]
                 assert time.monotonic() - started < 10800, "three-hour physical corpus deadline exceeded"
-                result["scenarios"].append(qualify_scenario(
-                    contract, args.device_class, binary, device, Path(temporary), cache, evidence))
+                scenario_results[name] = qualify_scenario(
+                    contract, args.device_class, binary, device, Path(temporary), cache, evidence)
                 gc.collect()
                 print(json.dumps({"scenario": name, "passed": True}), flush=True)
+            result["scenarios"] = [scenario_results[name] for name in contracts]
         finally:
             VULKAN_CACHE_ENV = previous_cache_env
     assert artifacts == {path.name: parity.digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during supplemental qualification"
+    if args.scenario:
+        print(json.dumps({"passed": True, "preflightOnly": True, "scenarios": [s["id"] for s in result["scenarios"]]}))
+        return
     result["passed"] = True
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     with args.receipt.open("x") as output:
