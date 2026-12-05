@@ -75,6 +75,7 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  const auto& r=c.reference;
  v.reference={ReferenceMode(uint32_t(r.mode)),r.channels,r.analysisSamples,r.analysisInterval,r.powerIterations,r.covarianceSmoothing,r.diagonalLoading,r.bandwidthHz,r.centreHz,c.epoch};
  v.reference.atscPilotAided=r.atscPilotAided;
+ v.reference.atscRemodulation=r.atscRemodulation;
  if(c.coherent.enabled) v.reference.pilotAnchor=r.mode==resident::ReferenceMode::capturedArray
    ? c.surveillanceChannels.front():r.channels.front();
  const auto& d=c.detector;
@@ -620,13 +621,13 @@ public:
     const size_t at=128+sizeof(accounting);
     w.u32(at,coverage.eligibleMask);w.u32(at+4,coverage.rankedMask);w.u32(at+8,coverage.excludedMask);
     w.u32(at+12,uint32_t(coverage.exclusionReason));w.u32(at+16,coverage.selectionCapacity);
-    if(config_.reference.atscPilotAided)for(size_t i=0;i<atscPilot.size();++i)w.u32(at+20+i*4,atscPilot[i]);}
+    if(config_.reference.hasAtscConditioning())for(size_t i=0;i<atscPilot.size();++i)w.u32(at+20+i*4,atscPilot[i]);}
    w.u32(96,metrics_.cfarDiagnosticCount);
    w.u32(100,metrics_.centroidDiagnosticCount);
    w.u32(104,metrics_.availableCpis);
    w.u32(108,metrics_.detectorObserved?1u:0u);
    w.u64(112,metrics_.evaluatedCells);
-   const size_t clutterAt=128+(config_.coherent.enabled?sizeof(accounting)+20+(config_.reference.atscPilotAided?sizeof(atscPilot):0):0);
+   const size_t clutterAt=128+(config_.coherent.enabled?sizeof(accounting)+20+(config_.reference.hasAtscConditioning()?sizeof(atscPilot):0):0);
    if(clutterEnergy.available){
     w.u32(clutterAt,1);
     w.f64(clutterAt+8,clutterEnergy.refMean);

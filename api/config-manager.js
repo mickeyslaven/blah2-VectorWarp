@@ -249,7 +249,9 @@ function effectiveRadarPlan(config) {
     // Match canonical ATSC conditioning.
     const atsc1 = ['ATSC', 'ATSC-1.0'].includes(lane.standard);
     const referenceMode = lane.atsc_reference_mode ?? (atsc1 || lane.standard === 'ATSC-3.0' ? 'automatic' : 'raw');
-    if (referenceMode === 'pilot_aided' || (referenceMode === 'automatic' && atsc1 &&
+    if (referenceMode === 'atsc_remodulation' || referenceMode === 'atsc_remod')
+      reference.atsc_reference_mode = 'atsc_remodulation';
+    else if (referenceMode === 'pilot_aided' || (referenceMode === 'automatic' && atsc1 &&
         reference.mode !== 'array_eigenbeam'))
       reference.atsc_reference_mode = 'pilot_aided';
     if (lane.standard === 'FM' && p.multi_illuminator?.experimental_fm_reference_quality_filter === true)
@@ -996,11 +998,12 @@ function validateConfig(config, baseline = null, options = {}) {
         oneOf(illuminator.standard, `${field}.standard`, channelizerStandards);
         if (illuminator.atsc_reference_mode !== undefined) {
           oneOf(illuminator.atsc_reference_mode, `${field}.atsc_reference_mode`,
-            ['automatic', 'raw', 'pilot_aided']);
+            ['automatic', 'raw', 'pilot_aided', 'atsc_remodulation', 'atsc_remod']);
           const compatibility = waveformReferenceCapability({standard: illuminator.standard,
             referenceMethod: (illuminator.reference_channel === undefined && illuminator.input_role_mode !== 'automatic') ?
               processingCapabilities(root).referenceMode : 'dedicated',
-            atscReferenceMode: illuminator.atsc_reference_mode});
+            atscReferenceMode: illuminator.atsc_reference_mode,
+            sampleRateHz: illuminator.output_sample_rate_hz});
           errors.push(...compatibility.errors.map(error => `${field}.atsc_reference_mode ${error}`));
         }
         const laneReference = illuminator.reference_channel === undefined ? null :

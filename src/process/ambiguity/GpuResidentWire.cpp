@@ -57,6 +57,11 @@ void validateConfig(const Config& c){
  require(!r.atscPilotAided||(c.coherent.enabled&&r.mode==ReferenceMode::capturedDedicated&&
   c.sampleRate>4.5e6*684.0/286.0/2.0&&c.sampleRate==std::floor(c.sampleRate)),
   "Resident ATSC projector requires a dedicated coherent reference");
+ require(!r.atscRemodulation||(c.coherent.enabled&&r.mode==ReferenceMode::capturedDedicated&&
+  c.sampleRate>=6000000.0&&c.sampleRate==std::floor(c.sampleRate)),
+  "Resident ATSC full remodulation requires a dedicated coherent reference at >= 6.0 MHz");
+ require(!(r.atscPilotAided&&r.atscRemodulation),
+  "Resident ATSC pilot projection and full remodulation are mutually exclusive");
  require((r.mode==ReferenceMode::capturedArray&&r.channels.size()>=2)||
   (r.mode==ReferenceMode::capturedDedicated&&r.channels.size()==1),"Resident reference mode/count invalid");
  require(r.channels.size()<=c.inputChannels&&r.analysisSamples>=64&&r.analysisInterval&&r.powerIterations,"Resident reference configuration invalid");
@@ -225,7 +230,7 @@ const uint64_t m=mul(g.doppler,g.delays),n=g.clutterSamples,k=c.spectrumBins,s=g
  put(Section::maps,4,8,mul(mul(m,s),8),2);
  put(Section::fused,6,16,mul(m,16),2);
  put(Section::display,5,8,mul(m,8),2);
- put(Section::metrics,1,1,128+(c.coherent.enabled?sizeof(canonical_gpu_detections::Accounting)+20+(c.reference.atscPilotAided?sizeof(conditioning::AtscPilotReceipt::Words):0):0)+32,2);
+ put(Section::metrics,1,1,128+(c.coherent.enabled?sizeof(canonical_gpu_detections::Accounting)+20+(c.reference.hasAtscConditioning()?sizeof(conditioning::AtscPilotReceipt::Words):0):0)+32,2);
  put(Section::spectrum,6,16,mul(k,16),2);
  put(Section::spectrumDb,5,8,mul(k,8),2);
  put(Section::frequencies,5,8,mul(k,8),3);
@@ -409,7 +414,9 @@ const auto&t=c.tracker;
  for(const auto value:c.bearing.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.fusion.directResponse){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  if(c.coherent.enabled){
-  const auto& f=c.coherent;size_t x=configBytes-600;w.u32(x,1);w.u32(x+4,r.atscPilotAided);x+=8;
+  const auto& f=c.coherent;size_t x=configBytes-600;
+  const uint32_t atscFlags=(r.atscPilotAided?1u:0u)|(r.atscRemodulation?2u:0u);
+  w.u32(x,1);w.u32(x+4,atscFlags);x+=8;
   w.u64(x,f.sourceEpoch);x+=8;
   w.u64(x,f.sourcePlan);x+=8;
   w.u64(x,f.sourceSamplesPerCpi);x+=8;
@@ -500,8 +507,10 @@ for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r
  require(at<=fixedOffset,"Manifold overlaps fixed publication plan");
  r.zeros(at,fixedOffset-at);at=fixedOffset;
  if(r.u32(at)){require(r.u32(at)==1,"Unknown fixed publication plan");
-  auto& f=c.coherent;f.enabled=true;require(r.u32(at+4)<=1,"Resident ATSC projection flag invalid");
-  c.reference.atscPilotAided=r.u32(at+4)!=0;size_t x=at+8;
+  auto& f=c.coherent;f.enabled=true;const uint32_t atscFlags=r.u32(at+4);
+  require(atscFlags<=3u,"Resident ATSC projection flag invalid");
+  c.reference.atscPilotAided=(atscFlags&1u)!=0u;
+  c.reference.atscRemodulation=(atscFlags&2u)!=0u;size_t x=at+8;
   f.sourceEpoch=r.u64(x);x+=8;
   f.sourcePlan=r.u64(x);x+=8;
   f.sourceSamplesPerCpi=r.u64(x);x+=8;
@@ -797,13 +806,13 @@ v.reference=sectionView<std::complex<double>>(map,visible,Section::fullReference
   v.fixedCoverage={r.u32(at),r.u32(at+4),r.u32(at+8),canonical_gpu_detections::ExclusionReason(r.u32(at+12)),r.u32(at+16)};
   require(canonical_gpu_detections::validAccounting(v.fixedAccounting,v.fixedCoverage,v.availableCpis,finalCount,c.coherent.refineDopplerPhase),
     "Fixed publication disposition counts differ from published records");
-  if(c.reference.atscPilotAided){
+  if(c.reference.hasAtscConditioning()){
    for(size_t i=0;i<v.atscPilot.size();++i)v.atscPilot[i]=r.u32(at+20+i*4);
    conditioning::AtscPilotReceipt::decode(v.atscPilot,c.geometry.clutterSamples,uint32_t(c.sampleRate));
   }
   v.detectionCount=finalCount;
  }
- const size_t clutterAt=128+(c.coherent.enabled?sizeof(v.fixedAccounting)+20+(c.reference.atscPilotAided?sizeof(v.atscPilot):0):0);
+ const size_t clutterAt=128+(c.coherent.enabled?sizeof(v.fixedAccounting)+20+(c.reference.hasAtscConditioning()?sizeof(v.atscPilot):0):0);
  const uint32_t clutterValid=r.u32(clutterAt);
  require(clutterValid<=1,"Resident clutter energy flag invalid");
  r.zeros(clutterAt+4,4);

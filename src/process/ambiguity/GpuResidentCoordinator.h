@@ -368,7 +368,7 @@ public:
  if(config().coherent.enabled){
   const auto& source=pendingFrame_.source;result.temporalEpoch=source.epoch;
   result.fixedPublication=true;result.fixedCoverage=v.fixedCoverage;result.fixedAccounting=v.fixedAccounting;
-  if(config().reference.atscPilotAided)result.atsc=conditioning::AtscPilotReceipt::decode(
+  if(config().reference.hasAtscConditioning())result.atsc=conditioning::AtscPilotReceipt::decode(
    v.atscPilot,config().geometry.clutterSamples,uint32_t(config().sampleRate));
   auto detected=json::canonicalDetections({v.canonicalDetections.data,v.canonicalDetections.size},
     uint64_t(config().geometry.doppler)*config().geometry.delays);

@@ -974,7 +974,7 @@ private:
     replayBank=std::make_unique<Buffer>(context,uint64_t(g.doppler)*g.delays*std::max(1u,config.fusion.beams)*8,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    }
    std::shared_ptr<Buffer> sharedAtsc;
-   if(owner.sharedPool_&&config.reference.atscPilotAided)
+   if(owner.sharedPool_&&(config.reference.atscPilotAided||config.reference.atscRemodulation))
     sharedAtsc=owner.sharedPool_->getBuffer(owner.sharedPool_->atscResults,context,uint64_t(g.clutterSamples)*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    referenceStage->bind(radarInput(),std::move(sharedAtsc));
    Buffer* referenceInput=&referenceStage->referenceBuffer();
@@ -1491,7 +1491,7 @@ public:
     }
     candidateMerge_=std::make_unique<gpu_candidate_merge::Stage>(context_,*work_->postprocessStage,
      canonical_->detectionCapacity,canonical_->familyCapacity,std::move(sharedMw),std::move(sharedMo));
-    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+(config_.reference.atscPilotAided?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4;
+    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4;
     detectionReadback_=sharedPool_?sharedPool_->getBuffer(sharedPool_->detectionReadbacks,context_,readbackBytes,
      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):
      std::make_shared<Buffer>(context_,readbackBytes,
@@ -1710,6 +1710,15 @@ private:
     deferredReferencePrepare_=true;
     prepared_=true;return true;
    }
+   if(work_->referenceStage->hasAtscRemod()){
+    if(work_->deviceCanonical){
+     canonicalCommands("atsc remod canonical upload",[&](VkCommandBuffer cb){
+      VkBufferCopy up{0,0,work_->canonical->bytes};
+      vkCmdCopyBuffer(cb,work_->canonical->handle,work_->deviceCanonical->handle,1,&up);
+     });
+    }
+    work_->referenceStage->executeAtscRemod();
+   }
    {gpu_host::Scope timer(context_.hostTiming,"captured.submit");
    submit(work_->commands.handles[0],"captured reference");}
    if(stamp){
@@ -1766,10 +1775,19 @@ public:
    throw std::invalid_argument("Resident canonical endpoint binding invalid");
   canonicalEndpoint_=endpoint;out={};
   try{
-   if(deferredReferencePrepare_){
-    if(deferredPromote_){auto fn=std::move(deferredPromote_);fn();}
-    deferredReferencePrepare_=false;
-    {gpu_host::Scope timer(context_.hostTiming,"captured.submit");
+    if(deferredReferencePrepare_){
+     if(deferredPromote_){auto fn=std::move(deferredPromote_);fn();}
+     deferredReferencePrepare_=false;
+     if(work_->referenceStage->hasAtscRemod()){
+      if(work_->deviceCanonical){
+       canonicalCommands("atsc remod canonical upload",[&](VkCommandBuffer cb){
+        VkBufferCopy up{0,0,work_->canonical->bytes};
+        vkCmdCopyBuffer(cb,work_->canonical->handle,work_->deviceCanonical->handle,1,&up);
+       });
+      }
+      work_->referenceStage->executeAtscRemod();
+     }
+     {gpu_host::Scope timer(context_.hostTiming,"captured.submit");
      const VkCommandBuffer refBatch[]={work_->commands.handles[0],work_->referenceStage->commitCommandBuffer()};
      VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=2;si.pCommandBuffers=refBatch;
      check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"captured reference and commit");
