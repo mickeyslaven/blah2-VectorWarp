@@ -159,7 +159,10 @@ cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   -DBLAH2_GPU="$GPU_CMAKE" -DVKFFT_ROOT="${VKFFT_ROOT:-}" -DBLAH2_OUTPUT_DIR="$OUTPUT_DIR/bin" \
   -DCMAKE_PREFIX_PATH="$BREW_PREFIX${UHD_PREFIX:+;$UHD_PREFIX}"
 cmake --build "$CMAKE_DIR" --parallel "$JOBS"
-if $RUN_TESTS; then ctest --test-dir "$CMAKE_DIR" --output-on-failure; fi
+if $RUN_TESTS; then
+  ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -LE performance --parallel "$JOBS"
+  ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -L performance
+fi
 find "$OUTPUT_DIR/bin" -maxdepth 1 -type f -name 'test*' -delete
 rm -rf "$OUTPUT_DIR/bin/test"
 python3 "$ARTIFACT_PLAN" stage --source "$SOURCE_DIR" --output "$OUTPUT_DIR" --platform macos

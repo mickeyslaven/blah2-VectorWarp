@@ -924,7 +924,7 @@ try
   }
   auto capture = std::make_unique<Capture>(type, fs, fc, path);
   if (state) capture->set_replay(loop, replayFile, replayFormat,
-    legacyReplayBlockSamples, replayProvenanceMode, replayStartSample);
+    legacyReplayBlockSamples, replayProvenanceMode, replayStartSample, blah2::replay_gpu_qualification::enabled());
   blah2::RecordingProvenance replayIdentityProvenance;
   std::optional<std::array<double,3>> geographicRx, geographicTx;
   const auto coordinates = [](const rapidjson::Value& site) {

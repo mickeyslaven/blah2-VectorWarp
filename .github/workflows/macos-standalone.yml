@@ -59,18 +59,36 @@ jobs:
             ccache-macos-standalone-${{ matrix.runner }}-
             ccache-macos-${{ matrix.runner }}-
       - name: Install build-host dependencies
+        id: brew-deps
         run: |
-          brew install cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk
+          brew install cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk
           # Intel runners already link python.org's 3.12 into /usr/local/bin.
           # The formula uses the explicit Homebrew opt path and needs no links.
           brew install --skip-link python@3.12
-          brew tap-new vectorwarp/release-build
-          tap_root="$(brew --repository vectorwarp/release-build)"
-          cp "$GITHUB_WORKSPACE/packaging/homebrew/vectorwarp-uhd.rb" "$tap_root/Formula/vectorwarp-uhd.rb"
-          brew install --formula vectorwarp/release-build/vectorwarp-uhd
           mkdir -p build/standalone-provenance
           brew list --versions asio cpp-httplib eigen rapidjson vulkan-headers > build/standalone-provenance/header-input-versions.txt
           cp "$(brew --prefix cpp-httplib)/.brew/cpp-httplib.rb" build/standalone-provenance/cpp-httplib-formula.rb
+          printf 'cellar=%s\n' "$(brew --cellar)" >> "$GITHUB_OUTPUT"
+          uhd_deps_key="$(brew list --versions boost libusb | tr ' \n' '--' | sed 's/-*$//')"
+          printf 'uhd_deps_key=%s\n' "$uhd_deps_key" >> "$GITHUB_OUTPUT"
+      - name: Restore cached vectorwarp-uhd Cellar for non-tag builds
+        id: uhd-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.brew-deps.outputs.cellar }}/vectorwarp-uhd
+          key: vectorwarp-uhd-${{ matrix.runner }}-${{ hashFiles('packaging/homebrew/vectorwarp-uhd.rb') }}-${{ steps.brew-deps.outputs.uhd_deps_key }}
+      - name: Install pinned vectorwarp-uhd formula
+        run: |
+          brew tap-new vectorwarp/release-build
+          tap_root="$(brew --repository vectorwarp/release-build)"
+          cp "$GITHUB_WORKSPACE/packaging/homebrew/vectorwarp-uhd.rb" "$tap_root/Formula/vectorwarp-uhd.rb"
+          if [[ "${{ steps.uhd-cache.outputs.cache-hit }}" == "true" ]]; then
+            brew link --overwrite vectorwarp/release-build/vectorwarp-uhd
+            brew test vectorwarp/release-build/vectorwarp-uhd
+          else
+            brew install --formula vectorwarp/release-build/vectorwarp-uhd
+          fi
       - name: Verify and select patched Node 24
         run: |
           set -euo pipefail
@@ -101,8 +119,27 @@ jobs:
           python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --output 'build/standalone runtime'
           provenance="$GITHUB_WORKSPACE/build/standalone-provenance"
           python3 script/collect-macos-standalone-provenance.py --runtime "$GITHUB_WORKSPACE/build/standalone runtime" --cellar "$(brew --cellar)" --output "$provenance/inventory.json" --notices-dir "$provenance/notices"
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          flush_checks() {
+            ((${#pids[@]})) || return 0
+            local i
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"
+              echo "::endgroup::"
+            done
+            pids=(); cmds=(); logs=()
+          }
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"
+            cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 &
+            pids+=("$!")
+            if ((${#pids[@]} >= 4)); then flush_checks; fi
+          }
           run_check node api/macos-receiver-management.test.js
           run_check node api/macos-platform.test.js
           run_check node api/macos-rspduo-build.test.js
@@ -119,6 +156,7 @@ jobs:
           run_check python3 test/macos/source_closure_test.py
           run_check python3 test/macos/standalone_isolation_test.py
           run_check python3 test/macos/standalone_driver_probe_test.py
+          flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Export exact corresponding-source closure
         env:
@@ -221,12 +259,21 @@ jobs:
           for line in raw.read_text().splitlines():
               formula, version, usage = line.split("\t")
               values.setdefault((formula, version), set()).add(usage)
-          lines = []; metadata = {}
-          for (formula, version), usages in sorted(values.items()):
+          sorted_items = sorted(values.items())
+          identifiers = []
+          for (formula, _), _ in sorted_items:
               identifier = "vectorwarp/release-build/vectorwarp-uhd" if formula == "vectorwarp-uhd" else formula
-              info = json.loads(subprocess.check_output(
-                  ["brew", "info", "--json=v2", identifier], text=True
-              ))["formulae"][0]
+              identifiers.append(identifier)
+          batch = json.loads(subprocess.check_output(
+              ["brew", "info", "--json=v2", *dict.fromkeys(identifiers)], text=True
+          ))["formulae"]
+          by_name = {item["name"]: item for item in batch}
+          lines = []; metadata = {}
+          for (formula, version), usages in sorted_items:
+              info = by_name.get(formula)
+              if info is None:
+                  raise SystemExit("missing Homebrew formula metadata: " + formula)
+              info = dict(info)
               source = cellar / formula / version / ".brew" / (formula + ".rb")
               if not source.is_file(): raise SystemExit("missing installed recipe: " + str(source))
               if formula != "vectorwarp-uhd": info = bind_local_patches(formula, version, source, info)

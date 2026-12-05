@@ -8,6 +8,7 @@ All cases request CPU processing. Receiver-tag parity here does not qualify
 live ingress or resident GPU execution of the selected operational workload.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -33,6 +34,17 @@ MAX_RETAINED_OUTPUT = SESSION.MAX_RETAINED_OUTPUT
 free_listener, SinkGroup, StatusServer = SESSION.free_listener, SESSION.SinkGroup, SESSION.StatusServer
 json_values, assert_finite = SESSION.json_values, SESSION.assert_finite
 RSP_TYPES = ("RspDuo", "Usrp", "HackRF")
+
+
+def replay_env(base=None):
+    """Bound per-subprocess BLAS/OpenMP threads and FFTW planning for parallel replays."""
+    env = dict(os.environ if base is None else base)
+    env.update({
+        "VECTORWARP_FFTW_PLAN": "estimate",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+    })
+    return env
 
 
 def write_blah2iq(path, channels, sample_rate, frequency, frames=3, frame_samples=None):
@@ -552,7 +564,8 @@ def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, c
             config_path = root / "config.json"
             config_path.write_text(json.dumps(payload))
             process = subprocess.Popen([str(binary), "-c", str(config_path)], cwd=root,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                env=replay_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, start_new_session=True)
             if kind in ("missing", "mismatch"):
                 # Recording identity is checked before DSP or product sockets,
                 # but the canonical processor contract must still expose the
@@ -684,7 +697,8 @@ def invalid_startup_case(binary, field):
         config_path = root / "config.json"
         config_path.write_text(json.dumps(payload))
         result = subprocess.run([str(binary), "-c", str(config_path)], cwd=root,
-                                capture_output=True, text=True, timeout=5, check=False)
+                                env=replay_env(), capture_output=True, text=True,
+                                timeout=5, check=False)
         output = result.stdout + result.stderr
         if result.returncode != 1 or "sample rate, centre frequency and API port must be positive" not in output:
             raise AssertionError(f"Invalid {field} must fail clearly before setup: {output[-4000:]}")
@@ -711,7 +725,8 @@ def invalid_tracker_dependency_case(binary, receiver, channelized):
             config_path = root / "config.json"
             config_path.write_text(json.dumps(payload))
             result = subprocess.run([str(binary), "-c", str(config_path)], cwd=root,
-                                    capture_output=True, text=True, timeout=15, check=False)
+                                    env=replay_env(), capture_output=True, text=True,
+                                    timeout=15, check=False)
             output = result.stdout + result.stderr
             if result.returncode != 1 or "Tracking requires detection" not in output:
                 raise AssertionError(f"{receiver}: tracking without detection was not refused: {output[-4000:]}")
@@ -731,12 +746,62 @@ def main():
     binary = args.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("--binary must be an executable processor path")
-    results = [invalid_startup_case(binary, field) for field in ("fs", "fc", "api-port")]
-    results.extend(invalid_tracker_dependency_case(binary, receiver, channelized)
-                   for receiver in (*RSP_TYPES, "Kraken") for channelized in (False, True))
-    parity = [run_case(binary, receiver, 2, sample_rate=2000000,
-                       recording_frames=6, minimum_cpis=6, target_fixture=True)
-              for receiver in (*RSP_TYPES, "Kraken")]
+    def run_parallel(tasks):
+        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            futures = [pool.submit(fn, *fargs, **fkwargs) for fn, fargs, fkwargs in tasks]
+            try:
+                return [future.result() for future in futures]
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+
+    receivers = (*RSP_TYPES, "Kraken")
+    tasks = []
+    startup_slice = slice(len(tasks), len(tasks) + 3)
+    tasks.extend((invalid_startup_case, (binary, field), {})
+                 for field in ("fs", "fc", "api-port"))
+    tracker_dep_slice = slice(len(tasks), len(tasks) + len(receivers) * 2)
+    tasks.extend((invalid_tracker_dependency_case, (binary, receiver, channelized), {})
+                 for receiver in receivers for channelized in (False, True))
+    parity_slice = slice(len(tasks), len(tasks) + len(receivers))
+    tasks.extend((run_case, (binary, receiver, 2),
+                  {"sample_rate": 2000000, "recording_frames": 6,
+                   "minimum_cpis": 6, "target_fixture": True})
+                 for receiver in receivers)
+    temporal_slice = slice(len(tasks), len(tasks) + len(receivers))
+    tasks.extend((run_case, (binary, receiver, 2),
+                  {"sample_rate": 2000000, "recording_frames": 6,
+                   "minimum_cpis": 6, "target_fixture": True,
+                   "temporal_lane": True, "clutter": True})
+                 for receiver in receivers)
+    temporal_loops_slice = slice(len(tasks), len(tasks) + len(receivers))
+    tasks.extend((run_case, (binary, receiver, 2, "loop"),
+                  {"sample_rate": 2000000, "recording_frames": 6,
+                   "minimum_cpis": 6, "target_fixture": True,
+                   "temporal_lane": True, "clutter": True})
+                 for receiver in receivers)
+    tail_start = len(tasks)
+    tasks.extend((run_case, (binary, "Kraken", channels), {})
+                 for channels in range(3, 9))
+    tasks.extend([
+        (run_case, (binary, "RspDuo", 2, "loop"), {}),
+        (run_case, (binary, "RspDuo", 2, "missing"), {}),
+        (run_case, (binary, "Kraken", 3, "mismatch"), {}),
+        # Exercise the real processor (including clutter and map generation) with
+        # valid 6-MS/s headers and matching samples, without opening any SDR.
+        (run_case, (binary, "Usrp", 2), {"sample_rate": 6000000, "cpi": .2, "clutter": True}),
+        (run_case, (binary, "HackRF", 2), {"sample_rate": 6000000, "clutter": True}),
+        # A finite replay ending halfway through its third CPI must process both
+        # complete CPIs before ReplayPlayer reports completion and discards only
+        # the final sub-CPI tail.
+        (run_case, (binary, "Usrp", 2),
+         {"recording_frames": 5, "recording_frame_samples": 20000, "minimum_cpis": 2}),
+    ])
+    collected = run_parallel(tasks)
+    results = list(collected[startup_slice])
+    results.extend(collected[tracker_dep_slice])
+    parity = collected[parity_slice]
     for product in ("map", "detection", "track"):
         fingerprints = {item["product_fingerprints"][product] for item in parity}
         frame_counts = {item["product_frames"][product] for item in parity}
@@ -747,20 +812,14 @@ def main():
             raise AssertionError(
                 f"receiver parity emitted {product} frames {frame_counts}; expected exactly six")
     results.extend(parity)
-    temporal = [run_case(binary, receiver, 2, sample_rate=2000000,
-                         recording_frames=6, minimum_cpis=6,
-                         target_fixture=True, temporal_lane=True, clutter=True)
-                for receiver in (*RSP_TYPES, "Kraken")]
+    temporal = collected[temporal_slice]
     temporal_fingerprints = {hashlib.sha256(json.dumps(
         item["temporal_trace"], sort_keys=True, separators=(",", ":"),
         allow_nan=False).encode()).hexdigest() for item in temporal}
     if len(temporal_fingerprints) != 1:
         raise AssertionError(f"receiver identities changed temporal lineage/math: {temporal}")
     results.extend(temporal)
-    temporal_loops = [run_case(binary, receiver, 2, "loop", sample_rate=2000000,
-                               recording_frames=6, minimum_cpis=6,
-                               target_fixture=True, temporal_lane=True, clutter=True)
-                      for receiver in (*RSP_TYPES, "Kraken")]
+    temporal_loops = collected[temporal_loops_slice]
     for item in temporal_loops:
         item["temporal_trace"] = temporal_loop_prefix(item["temporal_trace"], 6)
     loop_fingerprints = {hashlib.sha256(json.dumps(
@@ -770,20 +829,7 @@ def main():
         raise AssertionError(
             f"receiver identities changed temporal reset/track identity: {temporal_loops}")
     results.extend(temporal_loops)
-    for channels in range(3, 9):
-        results.append(run_case(binary, "Kraken", channels))
-    results.append(run_case(binary, "RspDuo", 2, "loop"))
-    results.append(run_case(binary, "RspDuo", 2, "missing"))
-    results.append(run_case(binary, "Kraken", 3, "mismatch"))
-    # Exercise the real processor (including clutter and map generation) with
-    # valid 6-MS/s headers and matching samples, without opening any SDR.
-    results.append(run_case(binary, "Usrp", 2, sample_rate=6000000, cpi=.2, clutter=True))
-    results.append(run_case(binary, "HackRF", 2, sample_rate=6000000, clutter=True))
-    # A finite replay ending halfway through its third CPI must process both
-    # complete CPIs before ReplayPlayer reports completion and discards only
-    # the final sub-CPI tail.
-    results.append(run_case(binary, "Usrp", 2, recording_frames=5,
-                            recording_frame_samples=20000, minimum_cpis=2))
+    results.extend(collected[tail_start:])
     print(json.dumps({"acceptance": "offline processor replay", "cases": results,
                       "count": len(results)}, separators=(",", ":")))
 

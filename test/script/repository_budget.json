@@ -16413,6 +16413,234 @@
           161254
         ]
       }
+    },
+    {
+      "owner": "Sub-30m parallel CI, qualification replay unpacing, and opt-in Vulkan pipeline cache, 2026-12-05",
+      "purpose": "Combine the full sub-30-minute CI speedup stack: parallel non-performance/serial performance CTest split in build-macos.sh and build-native.sh plus opt-in VECTORWARP_CCACHE=1 in build-native.sh and build-kraken-macos.py (defaulting OFF for cache-free tagged releases), VECTORWARP_FFTW_PLAN=estimate in SubbandChannelizer.cpp (defaulting to FFTW_MEASURE), parallel homebrew-intel job + protected macos-check aggregator and parallel offline/API/Kraken test steps in macos.yml, batched brew info --json=v2 + strictly non-tag (github.ref_type != 'tag') vectorwarp-uhd Cellar cache + parallel staging tests in macos-standalone.yml, 4-thread source-closure fetches in export-homebrew-formula-inputs.rb, boost-first license check in export-macos-source-closure.py, Ninja builds in vectorwarp-uhd.rb, ccache/vcpkg caching in gpu-qualification.yml, qualification-only lossless ReplayOptions::unpaced without cross-owner capture->ambiguity includes, and shared opt-in fail-open VECTORWARP_VULKAN_CACHE_DIR VkPipelineCache persistence in VulkanResources.private.h.",
+      "rejected_reuse": "Reused existing ci.yml aggregator and vcpkg/ccache caching patterns, IlluminatorChannelizerBank FFTW estimate contract, ReplayOptions/Capture::set_replay plumbing, and VulkanResources.private.h shared Vulkan resource header instead of creating parallel workflows, cross-owner includes, or weakened release paths.",
+      "cleanup_plan": "Seal all 55 exact measured ceilings (including 4 downward ratchets on qualified-private-gpu and native-ambiguity/contracts) with zero spare headroom and verify full budget, canonical architecture, workflow, packaging, macOS standalone, and GPU qualification contract suites.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1900938,
+          1901462
+        ],
+        "context_characters:build-release": [
+          667007,
+          670658
+        ],
+        "context_characters:build-release/contracts": [
+          420431,
+          420614
+        ],
+        "context_characters:capture-recording": [
+          248150,
+          248466
+        ],
+        "context_characters:installation": [
+          188571,
+          188617
+        ],
+        "context_characters:native-ambiguity": [
+          770740,
+          773622
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1187571,
+          1187530
+        ],
+        "context_characters:native-conditioning": [
+          247838,
+          248025
+        ],
+        "context_characters:native-integration/contracts": [
+          194265,
+          194448
+        ],
+        "context_characters:native-runtime": [
+          222462,
+          222506
+        ],
+        "context_characters:native-runtime/contracts": [
+          330634,
+          330656
+        ],
+        "context_characters:operational-tools/contracts": [
+          679941,
+          680424
+        ],
+        "context_characters:production": [
+          9779582,
+          9793081
+        ],
+        "context_characters:qualified-private-gpu": [
+          968657,
+          968616
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          307512,
+          310417
+        ],
+        "context_characters:release-ci": [
+          152971,
+          159385
+        ],
+        "context_characters:release-ci/contracts": [
+          372804,
+          376501
+        ],
+        "context_lines:build-integration/contracts": [
+          37660,
+          37676
+        ],
+        "context_lines:build-release": [
+          12864,
+          12956
+        ],
+        "context_lines:build-release/contracts": [
+          8503,
+          8506
+        ],
+        "context_lines:capture-recording": [
+          5132,
+          5138
+        ],
+        "context_lines:installation": [
+          3638,
+          3639
+        ],
+        "context_lines:native-ambiguity": [
+          14341,
+          14413
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          20794,
+          20799
+        ],
+        "context_lines:native-conditioning": [
+          5905,
+          5909
+        ],
+        "context_lines:native-integration/contracts": [
+          3855,
+          3858
+        ],
+        "context_lines:operational-tools/contracts": [
+          11876,
+          11883
+        ],
+        "context_lines:production": [
+          179601,
+          179943
+        ],
+        "context_lines:qualified-private-gpu": [
+          18165,
+          18170
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          6362,
+          6428
+        ],
+        "context_lines:release-ci": [
+          2929,
+          3091
+        ],
+        "context_lines:release-ci/contracts": [
+          7109,
+          7202
+        ],
+        "context_tokens:build-integration/contracts": [
+          469667,
+          469790
+        ],
+        "context_tokens:build-release": [
+          166530,
+          167386
+        ],
+        "context_tokens:build-release/contracts": [
+          99347,
+          99381
+        ],
+        "context_tokens:capture-recording": [
+          61215,
+          61276
+        ],
+        "context_tokens:installation": [
+          49370,
+          49387
+        ],
+        "context_tokens:native-ambiguity": [
+          210988,
+          211757
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          292791,
+          292790
+        ],
+        "context_tokens:native-conditioning": [
+          63895,
+          63943
+        ],
+        "context_tokens:native-integration/contracts": [
+          47924,
+          47958
+        ],
+        "context_tokens:native-runtime": [
+          44578,
+          44588
+        ],
+        "context_tokens:native-runtime/contracts": [
+          83537,
+          83542
+        ],
+        "context_tokens:operational-tools/contracts": [
+          165332,
+          165450
+        ],
+        "context_tokens:production": [
+          2476247,
+          2479710
+        ],
+        "context_tokens:qualified-private-gpu": [
+          284425,
+          284424
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          86330,
+          87095
+        ],
+        "context_tokens:release-ci": [
+          35128,
+          36831
+        ],
+        "context_tokens:release-ci/contracts": [
+          97363,
+          98236
+        ],
+        "lines:.github": [
+          2929,
+          3091
+        ],
+        "lines:core": [
+          18165,
+          18170
+        ],
+        "lines:packaging": [
+          1674,
+          1675
+        ],
+        "lines:script": [
+          28186,
+          28278
+        ],
+        "lines:src": [
+          75102,
+          75184
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          222462,
+          222506
+        ]
+      }
     }
   ],
   "context_snapshot": {

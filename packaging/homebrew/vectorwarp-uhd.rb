@@ -7,6 +7,7 @@ class VectorwarpUhd < Formula
   version "4.11.0.0"
 
   depends_on "cmake" => :build
+  depends_on "ninja" => :build
   depends_on "pkgconf" => :build
   depends_on "boost"
   depends_on "libusb"
@@ -52,7 +53,7 @@ class VectorwarpUhd < Formula
       -DENABLE_UTILS=OFF
       -DUHD_VERSION=#{version}
     ]
-    system "cmake", "-S", "host", "-B", "build", *args, *std_cmake_args
+    system "cmake", "-G", "Ninja", "-S", "host", "-B", "build", *args, *std_cmake_args
     system "cmake", "--build", "build", "--parallel", ENV.make_jobs
     system "cmake", "--install", "build"
   end

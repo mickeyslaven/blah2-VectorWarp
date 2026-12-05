@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fftw3.h>
 #include <limits>
@@ -39,10 +40,13 @@ struct SubbandChannelizer::FftState
     if (!work) throw std::bad_alloc();
     std::memset(work, 0, sizeof(fftw_complex) * size * channels);
     const int length = int(size);
+    const char* planMode = std::getenv("VECTORWARP_FFTW_PLAN");
+    const unsigned flags = (planMode && std::strcmp(planMode, "estimate") == 0)
+      ? FFTW_ESTIMATE : FFTW_MEASURE;
     forward = fftw_plan_many_dft(1, &length, int(channels), work, nullptr,
-      1, length, work, nullptr, 1, length, FFTW_FORWARD, FFTW_MEASURE);
+      1, length, work, nullptr, 1, length, FFTW_FORWARD, flags);
     inverse = fftw_plan_many_dft(1, &length, int(channels), work, nullptr,
-      1, length, work, nullptr, 1, length, FFTW_BACKWARD, FFTW_MEASURE);
+      1, length, work, nullptr, 1, length, FFTW_BACKWARD, flags);
     if (!forward || !inverse)
       throw std::runtime_error("Subband channelizer FFT plan failed");
     for (std::size_t channel = 0; channel < channels; ++channel)

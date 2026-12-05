@@ -40,6 +40,7 @@ FRAMES = 12
 # allowance that could hide a displaced target or changed track association.
 ABS_TOLERANCE = .020001
 REL_TOLERANCE = 1e-7
+VULKAN_CACHE_ENV = {}
 
 
 def digest(path):
@@ -216,7 +217,7 @@ def run_case(binary, recording, receiver, mode, temporal, device, *, refuse=Fals
             cfg = root / "config.json"
             binding = artifacts.prepare(binary, mode != "cpu")
             artifact_channel = artifacts.ReceiptChannel(binding, config,
-                {**os.environ, "BLAH2_GPU_DEVICE": device["id"],
+                {**os.environ, **VULKAN_CACHE_ENV, "BLAH2_GPU_DEVICE": device["id"],
                  "VECTORWARP_FFTW_PLAN": "estimate",
                  "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
             cfg.write_text(json.dumps(config))
@@ -304,6 +305,7 @@ def run_case(binary, recording, receiver, mode, temporal, device, *, refuse=Fals
 
 
 def main():
+    global VULKAN_CACHE_ENV
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--device-class", choices=("fp32", "fp64"), required=True)
@@ -345,25 +347,37 @@ def main():
                "blah2-receiver-hackrf" + receiver_suffix)), artifacts.keys()
     cases, fixture_hashes = [], {}
     with tempfile.TemporaryDirectory(prefix="vectorwarp-canonical-fixtures-") as temporary:
-        for temporal in (False, True):
-            recording = Path(temporary) / f"target-{temporal}.blah2iq"
-            replay.write_target_blah2iq(recording, 2000000, 204640000,
-                delay_samples=80 if temporal else 8, stationary_clutter=.25)
-            replay.write_portable_lineage(recording, 2, 2000000, 204640000, 240000)
-            fixture_hashes[str(temporal)] = {"iq": digest(recording), "lineage": digest(str(recording) + ".json")}
-            identity_baseline = None
-            for receiver in RECEIVERS:
-                cpu = run_case(binary, recording, receiver, "cpu", temporal, device)
-                if identity_baseline is not None:
-                    compare(identity_baseline, cpu["products"], f"{receiver}.receiverIdentity", exact=True)
-                identity_baseline = cpu["products"]
-                modes = ["gpu", "gpu-resident"]
-                cases.append(cpu)
-                for mode in modes:
-                    gpu = run_case(binary, recording, receiver, mode, temporal, device)
-                    assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
-                    compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
-                    cases.append(gpu)
+        vk_cache = Path(temporary) / "vulkan-pipeline-cache"
+        mesa_cache = Path(temporary) / "mesa-shader-cache"
+        vk_cache.mkdir(mode=0o700)
+        mesa_cache.mkdir(mode=0o700)
+        previous_cache_env = VULKAN_CACHE_ENV
+        VULKAN_CACHE_ENV = {
+            "VECTORWARP_VULKAN_CACHE_DIR": str(vk_cache),
+            "MESA_SHADER_CACHE_DIR": str(mesa_cache),
+        }
+        try:
+            for temporal in (False, True):
+                recording = Path(temporary) / f"target-{temporal}.blah2iq"
+                replay.write_target_blah2iq(recording, 2000000, 204640000,
+                    delay_samples=80 if temporal else 8, stationary_clutter=.25)
+                replay.write_portable_lineage(recording, 2, 2000000, 204640000, 240000)
+                fixture_hashes[str(temporal)] = {"iq": digest(recording), "lineage": digest(str(recording) + ".json")}
+                identity_baseline = None
+                for receiver in RECEIVERS:
+                    cpu = run_case(binary, recording, receiver, "cpu", temporal, device)
+                    if identity_baseline is not None:
+                        compare(identity_baseline, cpu["products"], f"{receiver}.receiverIdentity", exact=True)
+                    identity_baseline = cpu["products"]
+                    modes = ["gpu", "gpu-resident"]
+                    cases.append(cpu)
+                    for mode in modes:
+                        gpu = run_case(binary, recording, receiver, mode, temporal, device)
+                        assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
+                        compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
+                        cases.append(gpu)
+        finally:
+            VULKAN_CACHE_ENV = previous_cache_env
     assert artifacts == {path.name: digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during qualification"
     for case in cases:

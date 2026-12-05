@@ -163,7 +163,7 @@ public:
   void set_replay(bool loop, std::string file, std::string format = "auto",
     uint32_t legacyBlockSamples = 0,
     std::string provenanceMode = "legacy-unqualified",
-    uint64_t startSample = 0);
+    uint64_t startSample = 0, bool unpaced = false);
   // Optional receiver extension, installed before start when the loaded
   // module supports it. Older modules retain the normal FIFO contract.
   void set_paired_cpi_queue(PairedCpiQueue* queue) { pairedCpiQueue = queue; }

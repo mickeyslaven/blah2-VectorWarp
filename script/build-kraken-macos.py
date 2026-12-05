@@ -5,6 +5,7 @@ This explicit source build never installs a global RTL driver, runs Heimdall,
 opens USB, or downloads SDRplay. Upstream components retain their own terms.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -153,19 +154,39 @@ def main():
     shutil.copy2(ROOT / 'script/patches/kraken-librtlsdr-macos.patch', driver_patch)
     apply_source_patch(driver_source, driver_patch)
     if args.test:
-        for test in ('test/macos/kraken_driver/test_biastee_error_propagation.py',
-                     'test/macos/kraken/gain_oracle_test.py'):
-            run([sys.executable, ROOT / test, '--source', driver_source])
-        run([sys.executable, ROOT / 'test/macos/kraken/convergence_oracle_test.py', '--source', native])
-        run([sys.executable, ROOT / 'test/macos/kraken/watchdog_oracle_test.py', '--source', native])
-        run([sys.executable, ROOT / 'test/macos/kraken/tcp_data_send_test.py', '--source', native])
-        run([sys.executable, ROOT / 'test/macos/kraken/tcp_data_backpressure_test.py', '--source', native])
-        run([sys.executable, ROOT / 'test/macos/kraken/socket_lifecycle_test.py', '--source', native])
-        run([sys.executable, ROOT / 'test/macos/kraken/control_reader_test.py'])
-        run([sys.executable, ROOT / 'test/macos/kraken/driver_events_test.py'])
-        run([sys.executable, ROOT / 'test/macos/kraken/shutdown_process_test.py'])
+        test_commands = [
+            [sys.executable, ROOT / 'test/macos/kraken_driver/test_biastee_error_propagation.py', '--source', driver_source],
+            [sys.executable, ROOT / 'test/macos/kraken/gain_oracle_test.py', '--source', driver_source],
+            [sys.executable, ROOT / 'test/macos/kraken/convergence_oracle_test.py', '--source', native],
+            [sys.executable, ROOT / 'test/macos/kraken/watchdog_oracle_test.py', '--source', native],
+            [sys.executable, ROOT / 'test/macos/kraken/tcp_data_send_test.py', '--source', native],
+            [sys.executable, ROOT / 'test/macos/kraken/tcp_data_backpressure_test.py', '--source', native],
+            [sys.executable, ROOT / 'test/macos/kraken/socket_lifecycle_test.py', '--source', native],
+            [sys.executable, ROOT / 'test/macos/kraken/control_reader_test.py'],
+            [sys.executable, ROOT / 'test/macos/kraken/driver_events_test.py'],
+            [sys.executable, ROOT / 'test/macos/kraken/shutdown_process_test.py'],
+        ]
+        def run_test(command):
+            return command, subprocess.run([str(item) for item in command], capture_output=True, text=True)
+        with ThreadPoolExecutor(max_workers=min(args.jobs, 4, len(test_commands))) as pool:
+            outcomes = list(pool.map(run_test, test_commands))
+        failures = []
+        for command, result in outcomes:
+            if result.stdout:
+                sys.stdout.write(result.stdout)
+            if result.stderr:
+                sys.stderr.write(result.stderr)
+            if result.returncode != 0:
+                failures.append((command, result.returncode))
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if failures:
+            summary = ', '.join(f'{Path(cmd[1]).name} (exit {code})' for cmd, code in failures)
+            raise ValueError(f'Kraken companion tests failed: {summary}')
     prefix = work / 'driver'
     common = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', f'-DCMAKE_PREFIX_PATH={brew}']
+    if os.environ.get('VECTORWARP_CCACHE') == '1' and shutil.which('ccache'):
+        common.extend(['-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'])
     driver_build = work / 'driver-build' if macos else driver_source / 'build'
     run(['cmake', '-S', driver_source, '-B', driver_build, *common,
          f'-DCMAKE_INSTALL_PREFIX={prefix}', '-DINSTALL_UDEV_RULES=OFF',

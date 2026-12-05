@@ -39,6 +39,72 @@ inline uint64_t nextGpuBufferId() noexcept {
   static std::atomic<uint64_t> sequence{1};
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
+inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties) {
+  const char* dir = std::getenv("VECTORWARP_VULKAN_CACHE_DIR");
+  if (!dir || !*dir) return {};
+  const char digits[] = "0123456789abcdef";
+  std::ostringstream path;
+  path << dir << "/vk-pipeline-" << std::hex << properties.vendorID << '-'
+       << properties.deviceID << '-' << properties.driverVersion << '-';
+  for (uint32_t i = 0; i < VK_UUID_SIZE; ++i)
+    path << digits[properties.pipelineCacheUUID[i] >> 4]
+         << digits[properties.pipelineCacheUUID[i] & 15];
+  path << ".bin";
+  return path.str();
+}
+inline void Context::initPipelineCache() {
+  constexpr std::size_t maxCacheBytes = 64u << 20;
+  std::vector<char> initial;
+  const auto path = pipelineCachePath(candidate.properties);
+  if (!path.empty()) {
+    try {
+      std::ifstream input(path, std::ios::binary | std::ios::ate);
+      const auto size = input ? input.tellg() : std::streampos(-1);
+      if (size > 0 && std::size_t(size) <= maxCacheBytes) {
+        initial.resize(std::size_t(size));
+        input.seekg(0, std::ios::beg);
+        if (!input.read(initial.data(), std::streamsize(initial.size())))
+          initial.clear();
+      }
+    } catch (...) { initial.clear(); }
+  }
+  if (!initial.empty()) {
+    VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    cacheInfo.initialDataSize = initial.size();
+    cacheInfo.pInitialData = initial.data();
+    if (vkCreatePipelineCache(device, &cacheInfo, nullptr, &pipelineCache) == VK_SUCCESS)
+      return;
+    pipelineCache = VK_NULL_HANDLE;
+  }
+  VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  check(vkCreatePipelineCache(device, &cacheInfo, nullptr, &pipelineCache), "pipeline cache allocation");
+}
+inline void Context::savePipelineCache() const noexcept {
+  constexpr std::size_t maxCacheBytes = 64u << 20;
+  if (!device || !pipelineCache) return;
+  try {
+    const auto path = pipelineCachePath(candidate.properties);
+    if (path.empty()) return;
+    std::size_t size = 0;
+    if (vkGetPipelineCacheData(device, pipelineCache, &size, nullptr) != VK_SUCCESS ||
+        !size || size > maxCacheBytes)
+      return;
+    std::vector<char> data(size);
+    if (vkGetPipelineCacheData(device, pipelineCache, &size, data.data()) != VK_SUCCESS || !size)
+      return;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::string temporary = path + ".tmp." + std::to_string(stamp) + "." + std::to_string(nextGpuBufferId());
+    {
+      std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+      if (!output.write(data.data(), std::streamsize(size)) || !output.flush()) {
+        std::remove(temporary.c_str());
+        return;
+      }
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) != 0)
+      std::remove(temporary.c_str());
+  } catch (...) {}
+}
 struct Buffer {
   Context& context;
   uint64_t id = nextGpuBufferId();

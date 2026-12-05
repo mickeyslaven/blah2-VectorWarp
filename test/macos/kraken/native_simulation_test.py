@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import hashlib
 import importlib.util
@@ -46,15 +47,19 @@ def load_commands(binary):
             for line in checked(["otool", "-L", str(binary)]).splitlines()[1:]]
 
 
+_LINUX_VERIFY_LOCK = threading.Lock()
+
+
 def verify_linux(args, binary):
     manifest = getattr(args, "manifest", None)
     if manifest is None:
         raise ValueError("Linux requires --manifest from build_linux_simulator.py")
     filename = Path(__file__).resolve().parents[2] / "kraken/build_linux_simulator.py"
-    spec = importlib.util.spec_from_file_location("linux_kraken_simulator", filename)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper.verify_prepared(binary, manifest)
+    with _LINUX_VERIFY_LOCK:
+        spec = importlib.util.spec_from_file_location("linux_kraken_simulator", filename)
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        return helper.verify_prepared(binary, manifest)
 
 
 def prepare(args, work):
@@ -135,6 +140,19 @@ def prepare(args, work):
             assert source.is_file(), source
             (work / relative).symlink_to(source.resolve())
     return binary
+
+
+def allocate_ports(count=4):
+    sockets = []
+    try:
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sockets.append(sock)
+        return tuple(sock.getsockname()[1] for sock in sockets)
+    finally:
+        for sock in sockets:
+            sock.close()
 
 
 def reserve_ports(ports):
@@ -499,10 +517,14 @@ def verify_shutdown(events):
         assert closes[-1]["value"] == 0, f"Noise source left on at close: {channel}"
 
 
-def run_case(args, binary, work, name, fail=None, count=5):
+def run_case(args, binary, work, name, fail=None, count=5, ports=None):
     if sys.platform.startswith("linux"):
         # Verify again immediately before each process, including recovery runs.
         verify_linux(args, binary)
+    data_port, control_port, web_port, rtl_port = (
+        ports if ports is not None else
+        (args.data_port, args.control_port, args.web_port, args.rtl_port)
+    )
     case = work / name
     case.mkdir(mode=0o700)
     (case / "command").write_text("fail_noise_off" if name == "noise_failure" else "")
@@ -512,8 +534,8 @@ def run_case(args, binary, work, name, fail=None, count=5):
         ("DYLD_", "LD_", "VECTORWARP_KRAKEN_SIM_", "HEIMDALL_")) and k != "LIBRTLSDR_OPT"}
     env.update(VECTORWARP_KRAKEN_SIM_ROOT=str(case), VECTORWARP_KRAKEN_SIM_COUNT=str(count),
                HEIMDALL_VERBOSE_LOG="1", HEIMDALL_TIMING_V1="1", HOME=str(case), HEIMDALL_BIND_HOST="127.0.0.1",
-               HEIMDALL_DATA_PORT=str(args.data_port), HEIMDALL_CONTROL_PORT=str(args.control_port),
-               HEIMDALL_WEB_PORT=str(args.web_port), HEIMDALL_RTL_PORT=str(args.rtl_port))
+               HEIMDALL_DATA_PORT=str(data_port), HEIMDALL_CONTROL_PORT=str(control_port),
+               HEIMDALL_WEB_PORT=str(web_port), HEIMDALL_RTL_PORT=str(rtl_port))
     if fail:
         env["VECTORWARP_KRAKEN_SIM_FAIL"] = fail
     if name == "restart_retry":
@@ -536,8 +558,8 @@ def run_case(args, binary, work, name, fail=None, count=5):
                 "Partial startup left simulated calibration noise enabled"
             report["startupRejected"] = True
         elif name in ("noise_failure", "settings_failure", "short_callback"):
-            frames = Frames(connect(args.data_port, process))
-            control = connect(args.control_port, process)
+            frames = Frames(connect(data_port, process))
+            control = connect(control_port, process)
             control_reader = Control(control)
             injection = "injected_noise_failure"
             if name in ("settings_failure", "short_callback"):
@@ -582,8 +604,8 @@ def run_case(args, binary, work, name, fail=None, count=5):
             report["failureRemainedInvalid"] = True
             report["orderedShutdown"] = True
         elif name == "restart_retry":
-            frames = Frames(connect(args.data_port, process))
-            control = connect(args.control_port, process)
+            frames = Frames(connect(data_port, process))
+            control = connect(control_port, process)
             control_reader = Control(control)
             frames.wait(lambda f: f["valid"] and f["frequency"] == 101000000 and
                         math.isclose(f["gain"], 49.6, abs_tol=1e-5),
@@ -596,8 +618,8 @@ def run_case(args, binary, work, name, fail=None, count=5):
             report["explicitRestartRecovered"] = True
             report["orderedShutdown"] = True
         elif name == "reconfigure_shutdown":
-            frames = Frames(connect(args.data_port, process))
-            control = connect(args.control_port, process)
+            frames = Frames(connect(data_port, process))
+            control = connect(control_port, process)
             control_reader = Control(control)
             frames.wait(lambda f: f["valid"], timeout=args.calibration_timeout)
             before = len(driver_events(case))
@@ -618,10 +640,10 @@ def run_case(args, binary, work, name, fail=None, count=5):
             report["inFlightReconfigureShutdown"] = True
             report["orderedShutdown"] = True
         else:
-            frames = Frames(connect(args.data_port, process))
-            control = connect(args.control_port, process)
+            frames = Frames(connect(data_port, process))
+            control = connect(control_port, process)
             control_reader = Control(control)
-            verify_websocket_origins(args.web_port, process)
+            verify_websocket_origins(web_port, process)
             report["websocketOriginsChecked"] = True
             frames.wait(lambda f: not f["valid"], timeout=10)
             first = frames.wait(lambda f: f["valid"], timeout=args.calibration_timeout)
@@ -789,7 +811,10 @@ def run_case(args, binary, work, name, fail=None, count=5):
                 control_reader.close()
                 stop(process)
                 verify_shutdown(driver_events(case))
-                report["restartRetry"] = run_case(args, binary, case, "restart_retry")
+                report["restartRetry"] = run_case(
+                    args, binary, case, "restart_retry",
+                    ports=allocate_ports(4) if ports is not None else None,
+                )
                 break
             assert not frames.error, frames.error
             assert not control_reader.error, control_reader.error
@@ -833,10 +858,10 @@ def main():
     parser.add_argument("--include", type=Path, help="Kraken fork rtl-sdr.h directory (required on macOS)")
     parser.add_argument("--manifest", type=Path, help="Audited prepared Linux simulator manifest")
     parser.add_argument("--output", type=Path, required=True, help="New directory for retained test evidence")
-    parser.add_argument("--data-port", type=int, default=29191)
-    parser.add_argument("--control-port", type=int, default=29192)
-    parser.add_argument("--web-port", type=int, default=29193)
-    parser.add_argument("--rtl-port", type=int, default=29194)
+    parser.add_argument("--data-port", type=int, default=0)
+    parser.add_argument("--control-port", type=int, default=0)
+    parser.add_argument("--web-port", type=int, default=0)
+    parser.add_argument("--rtl-port", type=int, default=0)
     parser.add_argument("--calibration-timeout", type=float, default=90)
     parser.add_argument("--recovery-timeout", type=float, default=135)
     parser.add_argument("--prepare-only", action="store_true")
@@ -852,16 +877,42 @@ def main():
     if args.prepare_only:
         print(json.dumps({"prepared": str(binary), "simulatedOnly": True}))
         return
-    reserve_ports([args.data_port, args.control_port, args.web_port, args.rtl_port])
-    reports = []
-    for name, fail, count in [("no_devices", None, 0), ("setup_failure", "sample_rate", 5),
-                              ("noise_failure", None, 5), ("settings_failure", None, 5),
-                              ("short_callback", None, 5),
-                              ("reconfigure_shutdown", None, 5),
-                              ("coherence", None, 5)]:
-        report = run_case(args, binary, args.output, name, fail, count)
-        reports.append(report)
-        (args.output / "result.json").write_text(json.dumps(reports, indent=2) + "\n")
+    cases = [("no_devices", None, 0), ("setup_failure", "sample_rate", 5),
+             ("noise_failure", None, 5), ("settings_failure", None, 5),
+             ("short_callback", None, 5),
+             ("reconfigure_shutdown", None, 5),
+             ("coherence", None, 5)]
+    explicit_ports = (args.data_port, args.control_port, args.web_port, args.rtl_port)
+    if any(explicit_ports):
+        if not all(explicit_ports):
+            parser.error("Provide all four --*-port flags together or omit them for ephemeral ports")
+        reserve_ports(explicit_ports)
+        reports = []
+        for name, fail, count in cases:
+            report = run_case(args, binary, args.output, name, fail, count, ports=explicit_ports)
+            reports.append(report)
+            (args.output / "result.json").write_text(json.dumps(reports, indent=2) + "\n")
+            print(json.dumps(report), flush=True)
+        return
+    all_ports = allocate_ports(len(cases) * 4)
+    case_ports = {cases[i][0]: all_ports[i * 4:(i + 1) * 4] for i in range(len(cases))}
+    # Submit the longest case (coherence) first so the 6 short fault/reconfig
+    # cases pipeline concurrently alongside it on separate ephemeral ports.
+    launch_order = [cases[-1], *cases[:-1]]
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        futures = {
+            name: pool.submit(run_case, args, binary, args.output, name, fail, count,
+                              ports=case_ports[name])
+            for name, fail, count in launch_order
+        }
+        try:
+            reports = [futures[name].result() for name, _, _ in cases]
+        except BaseException:
+            for future in futures.values():
+                future.cancel()
+            raise
+    (args.output / "result.json").write_text(json.dumps(reports, indent=2) + "\n")
+    for report in reports:
         print(json.dumps(report), flush=True)
 
 
