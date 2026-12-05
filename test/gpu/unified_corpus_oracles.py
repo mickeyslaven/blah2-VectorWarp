@@ -701,15 +701,19 @@ def fault_checks(run, checks, proof, cpu):
         assert len({tuple(corpus.lineage_key(frame) for frame in values)
                     for values in public_lanes.values()}) == 1, "fault published only some lanes"
     if run["exited"]:
-        assert event["route"] == "resident" and (run["case"]["variant"]["lanes"] == 1 or
-            run["case"]["variant"]["statistic"] == "resident-only-coherent"), "recoverable route terminated instead of producing CPU recovery"
+        assert event["route"] == "resident" and (
+            run["case"]["mode"] == "gpu-resident" or
+            run["case"]["variant"]["lanes"] == 1 or
+            run["case"]["variant"]["statistic"] == "resident-only-coherent"), \
+            "recoverable route terminated instead of producing CPU recovery"
         assert not any(item["frame"] >= event["frame"] for item in published), "failed resident frame was published"
         if event["route"] == "resident" and run["case"]["variant"]["statistic"] == "resident-only-coherent":
             record(checks, "resident-only-fail-closed", {"proof": proof, "failure": event})
     else:
-        assert not (event["route"] == "resident" and
-                    run["case"]["variant"]["statistic"] == "resident-only-coherent"), \
-            "resident-only coherent statistic silently fell back"
+        assert not (event["route"] == "resident" and (
+                    run["case"]["mode"] == "gpu-resident" or
+                    run["case"]["variant"]["statistic"] == "resident-only-coherent")), \
+            "fail-closed resident route silently fell back"
         frames = [frame for values in public_lanes.values() for frame in values]
         auto_resident_fallback = (event["route"] == "resident" and
                                   run["case"]["mode"] == "auto")
