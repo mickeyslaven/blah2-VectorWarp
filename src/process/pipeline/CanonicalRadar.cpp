@@ -281,7 +281,7 @@ struct RadarBank::Context
   uint64_t residentRequalifications = 0;
   std::optional<uint64_t> residentSourceOffset;
   std::optional<double> residentPilotGroupDelay;
-  uint64_t residentLogical = 0, residentConsumed = 0, residentAllocationLimit = 0;
+  uint64_t residentLogical = 0, residentConsumed = 0, residentEvidenceConsumed = 0, residentAllocationLimit = 0;
   uint32_t qualificationLaneIndex = 0;
   bool residentExecuted = false;
   std::optional<integration::caf_ring_trial::imported::Capture> importedCaf;
@@ -985,7 +985,9 @@ struct RadarBank::Context
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
     atscPilotProjectionMetrics.reset();
-    products->reset(reason);
+    const bool advanceEvidence = residentConsumed > residentEvidenceConsumed;
+    if (advanceEvidence) residentEvidenceConsumed = residentConsumed;
+    products->reset(reason, advanceEvidence);
     if (++processingEpoch == 0) processingEpoch = 1;
     inputProcessing = {};
     collectStorageMetrics();

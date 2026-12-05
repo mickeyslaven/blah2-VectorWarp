@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {ingestTrackerFrame} = require('./tracker-ingestion');
+const {ingestTrackerFrame, CoherentFateLedger} = require('./tracker-ingestion');
 
 const legacy = {timestamp: 1000, n: 2, nTentative: 1, nAssociated: 0,
   nActive: 1, nConfirmed: 0, nCoasting: 0, data: []};
@@ -75,3 +75,57 @@ for (let index = 1; index <= 25; ++index) {
 const nativeChannels = nativeHealth.snapshot().channels;
 assert.deepEqual(nativeChannels.map(channel => channel.samples), [25, 25]);
 assert.deepEqual(nativeChannels[0].observationWindow, nativeChannels[1].observationWindow);
+
+// Full-GPU fixed_publication detections feed CoherentFateLedger cleanly across
+// both single-lane and multi-lane paths while preserving host-side causal_continuation.
+const fixedBank = (depth, tested, accepted, published) => ({
+  depth, selected_families: published ? 2 : 0, frozen_phases: tested, tested_phases: tested,
+  threshold_accepted: accepted, interpolated_accepted: 0, accepted_families: published,
+  no_accepted_phase: published ? 1 : 0, ordinary_overlap: 0, key_excluded: 0,
+  centroid_excluded: 0, published_families: published, unevaluated_phases: 0, interpolation_excluded: 0
+});
+const makeFixedDetection = (seq, availableCpis, mask, reason, published) => ({
+  timestamp: 5000 + seq * 500, delay: [10], doppler: [25], snr: [12],
+  fixed_publication: {
+    schema: 'resident-fixed-publication-v1', source_plan: 7, source_lane: 0,
+    source_generation: 3, consumed_sequence: seq, resident_stage_mask: 510,
+    first_sample: seq * 1000, end_sample: (seq + 1) * 1000,
+    available_cpis: availableCpis, eligible_depth_mask: mask, ranked_depth_mask: mask,
+    excluded_depth_mask: 7 ^ mask, selection_capacity: 64, refined_phase_trials: true,
+    exclusion_reason: reason, ordinary_published: 1, births: [{track_id: 4, candidate_index: 0}],
+    source_frontend: {epoch: 2},
+    banks: [fixedBank(2, 12, 3, published), fixedBank(4, 24, 5, published), fixedBank(8, 0, 0, 0)]
+  }
+});
+const ledgerReceipts = [];
+const ledger = new CoherentFateLedger({onReceipt: r => ledgerReceipts.push(r)});
+assert.equal(ledger.acceptDetection({timestamp: 1000, delay: [], doppler: [], snr: []}), false);
+assert.equal(ledger.snapshot().rejected_frames, 0, 'Ordinary detections without fixed_publication are ignored');
+const fp1 = makeFixedDetection(1, 2, 1, 'warmup', 1);
+assert.equal(ledger.acceptDetection(fp1, {channel: 'primary'}), true);
+assert.equal(ledger.acceptDetection(fp1, {channel: 'primary'}), false, 'Identical sequence is idempotent');
+assert.equal(ledger.acceptDetection(makeFixedDetection(2, 4, 3, 'none', 2), {channel: 'primary'}), true);
+const laneEnvelope = {...envelope, id: 'fm-90.5', detections: makeFixedDetection(3, 8, 7, 'none', 1)};
+ingestTrackerFrame({tracker: laneEnvelope.tracks, detections: laneEnvelope.detections,
+  channel: laneEnvelope.id, coherentFateLedger: ledger, causalFrame: laneEnvelope});
+const snap = ledger.snapshot({includeFrames: true});
+assert.equal(snap.retention.retained_frames, 3);
+assert.equal(snap.rejected_frames, 0);
+assert.equal(ledgerReceipts.length, 3);
+assert.equal(snap.channels.length, 2);
+const primaryEpoch = snap.channels.find(c => c.channel === 'primary').epochs[0];
+assert.equal(primaryEpoch.kind, 'phase_coherent');
+assert.equal(primaryEpoch.frames, 2);
+assert.equal(primaryEpoch.available, true);
+assert.equal(primaryEpoch.available_cpis, 4);
+assert.equal(primaryEpoch.eligible_depth_mask, 3);
+assert.equal(primaryEpoch.selection_capacity, 64);
+assert.equal(primaryEpoch.refined_phase_trials, true);
+assert.equal(primaryEpoch.exclusion_reason, 'none');
+assert.equal(primaryEpoch.births, 2);
+assert.equal(primaryEpoch.depths[0].trials, 24);
+assert.equal(primaryEpoch.depths[0].threshold_accepted, 6);
+assert.equal(primaryEpoch.depths[0].published_families, 3);
+assert.equal(snap.channels.find(c => c.channel === 'fm-90.5').epochs[0].frames, 1);
+assert.equal(ledger.acceptDetection({timestamp: 9000, fixed_publication: {schema: 'bad'}}), false);
+assert.equal(ledger.snapshot().rejected_frames, 1);

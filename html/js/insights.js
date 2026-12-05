@@ -633,7 +633,7 @@
     const strongest = [...detections].sort((left, right) => (right.snr ?? -Infinity) - (left.snr ?? -Infinity))[0];
     const hop = finite(config?.process?.data?.cpi) === null ? null : config.process.data.cpi * 1000;
     const load = hop && finite(timing?.cpi) !== null ? timing.cpi / hop * 100 : null;
-    const health = healthSnapshot(config, timing, tracker, adsb);
+    const health = healthSnapshot(config, timing, tracker, adsb, detection);
     const nodeCards = statusRows.map(({node, status}) => {
       const nodeChannels = channels.filter(channel => channel.nodeId === node.id).length;
       const processor = status?.processor?.state || status?.processor?.input || 'unknown';
@@ -664,7 +664,7 @@
     return `<article class="health-row"><span class="health-indicator ${tone}"></span><div><strong>${escapeHtml(name)}</strong>${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</div><b>${escapeHtml(value)}</b></article>`;
   }
 
-  function healthSnapshot(config, timing, tracker, adsb) {
+  function healthSnapshot(config, timing, tracker, adsb, detection = null) {
     const configuredCpi = finite(config?.process?.data?.cpi);
     const hop = configuredCpi === null ? null : configuredCpi * 1000;
     const processMs = finite(timing?.cpi);
@@ -695,18 +695,34 @@
       presentationDelay > 0 ? `${number(presentationDelay / 1000, 1)} s aligned hold` : '']
       .filter(Boolean).join(' · ');
     const backlogDetail = backlog === null || !(hop > 0) ? '' : `${number(backlog / hop, 2)} CPI queued`;
+    const tbd = config?.process?.detection?.track_before_detect || {};
+    const fp = detection?.fixed_publication;
+    let plan = null;
+    try { plan = JSON.parse(tracker?.resolved_product_plan || detection?.resolved_product_plan || 'null'); } catch (_) {}
+    const coherentActive = Boolean(fp) || plan?.['coherentIntegration.enabled'] === true ||
+      tracker?.detector_integration?.coherent_qualification?.available === true ||
+      (tbd.enable === true && tbd.phase_coherent === true);
+    const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (config?.process?.detection?.integration_cpis ?? 1);
+    const accumulationValue = coherentActive ? 'Phase-coherent' :
+      tbd.enable === true ? `${depth}-CPI power TBD` : depth > 1 ? `${depth}-CPI power` : 'Single CPI';
+    const accumulationDetail = coherentActive ? (fp ?
+      `${depth}-CPI TBD · ${fp.available_cpis ?? 0} CPIs ready · ${fp.exclusion_reason === 'none' ? 'active' : fp.exclusion_reason}` :
+      `${depth}-CPI track-before-detect`) : '';
     const rows = healthRow('Radar frames', ageMs === null ? 'Unavailable' : ageMs < 1000 ? 'Live' : `${number(ageMs / 1000, 1)} s late`, frameDetail, freshnessTone) +
       healthRow('Processing load', load === null ? 'Unavailable' : `${number(load, 0)}%`, processMs === null ? '' : `${number(processMs, 1)} / ${number(hop, 1)} ms`, loadTone) +
       healthRow('Capture backlog', backlog === null ? 'Unavailable' : `${number(backlog, 1)} ms`, backlogDetail, backlogTone) +
       healthRow('Tracking', trackerEnabled ? 'Enabled' : 'Disabled', trackerEnabled ? `${integer(tracker?.n ?? 0)} track candidates` : 'Optional processing is off', trackerTone) +
+      healthRow('Accumulation', accumulationValue, accumulationDetail, coherentActive ? 'good' : 'neutral') +
       healthRow('ADS-B', adsb.disabledForReplay ? 'Not replayed' : !adsb.enabled ? 'Disabled' : adsb.online ? 'Online' : 'Offline', adsb.enabled ? 'Comparison only' : '', adsbTone);
     return {hop, processMs, load, backlog, overall, overallTone, rows};
   }
 
   async function renderHealth() {
-    const [config, timing, tracker] = await Promise.all([getConfig(), apiJson('/api/timing'), apiJson('/api/tracker')]);
+    const [config, timing, tracker, detection] = await Promise.all([
+      getConfig(), apiJson('/api/timing'), apiJson('/api/tracker'),
+      apiJson('/api/detection').catch(() => null)]);
     const adsb = await adsbHealth(config);
-    const health = healthSnapshot(config, timing, tracker, adsb);
+    const health = healthSnapshot(config, timing, tracker, adsb, detection);
     const stages = Object.entries(timing || {}).filter(([key, value]) => typeof value === 'number' && finite(value) !== null && !['timestamp', 'nCpi', 'uptime_s', 'uptime_days', 'cpi_data_ms', 'cpi_hop_ms', 'cpi_overlap_fraction', 'capture_backlog_ms', 'cpi'].includes(key)).sort((left, right) => Number(right[1]) - Number(left[1]));
     renderHtml(root, `<div class="insight-stats" aria-label="All-channel pipeline health" title="Health, timing, backlog, and load cover all channels.">${card(health.overall, 'Overall state', health.overallTone)}${card(health.load === null ? '—' : `${number(health.load, 0)}%`, 'Load', health.load > 120 ? 'bad' : health.load > 100 ? 'warning' : 'good')}${card(`${channelCount(config) ?? '—'}`, 'Channels')}${card(timing?.uptime_s === undefined ? '—' : `${number(timing.uptime_s / 3600, 1)} h`, 'Uptime')}</div><div class="health-grid"><section class="health-list">${health.rows}${healthRow('Detection', config?.process?.detection?.enable === false ? 'Disabled' : 'Enabled', '', config?.process?.detection?.enable === false ? 'neutral' : 'good')}</section><section class="info-card"><h2>Stage times</h2>${table(['Stage', 'Latest time (ms)'], stages.map(([name, value]) => `<tr><td>${escapeHtml(humanize(name))}</td><td>${number(value, 2)}</td></tr>`))}</section></div>`);
     setState(`Updated ${timeLabel(timing?.timestamp)}`, health.overallTone);

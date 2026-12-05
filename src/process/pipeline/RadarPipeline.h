@@ -436,9 +436,9 @@ public:
     tracker = makeTracker();
     tracker.setReplayBirthReceipts(observeBirths);
   }
-  void reset(const char* = "explicit_reset") {
+  void reset(const char* = "explicit_reset", bool advanceEvidence = false) {
     if (integration) integration->reset();
-    if (singleCpiEvidence_.current().depth) singleCpiEvidence_.reset();
+    if (singleCpiEvidence_.current().depth || advanceEvidence) singleCpiEvidence_.reset();
     temporalClock_.reset(); temporalAvailable_ = 0;
     if (temporal_) try { temporal_->reset(); }
     catch (const std::exception& error) {

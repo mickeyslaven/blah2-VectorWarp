@@ -238,6 +238,16 @@ for (const profile of getDeviceProfiles()) {
   assert.deepEqual(config.process, protectedIntent.process,
     `${profile.type}: physical receiver facts cannot rewrite radar math`);
 }
+{
+  const krakenProfile = getDeviceProfiles().find(profile => profile.type === 'Kraken');
+  const coherent = clone(protectedIntent);
+  coherent.process.surveillance_fusion = {mode: 'noise_whitened_beam_bank'};
+  profiles.applyReceiverProfile(coherent, krakenProfile, true);
+  assert.equal(coherent.process.surveillance_fusion.mode, 'noise_whitened_beam_bank',
+    'Re-applying Kraken profile preserves existing coherent beam-bank fusion mode');
+  assert.equal(coherent.process.surveillance_fusion.beams, 12,
+    'Missing Kraken fusion defaults are still populated');
+}
 for (const preset of ['pentagon5', 'square4']) {
   const config = clone(protectedIntent);
   geometry.applyPreset(config, preset);

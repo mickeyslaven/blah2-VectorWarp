@@ -66,6 +66,7 @@ struct PublicationContext
   std::optional<uint64_t> signalTimestampMs;
   double capturePrepareMs = 0;
   std::shared_ptr<const LiveAcquisitionIdentity> liveAcquisition;
+  uint64_t qualificationFrame = 0;
 };
 
 // Product completion can differ by lane after a rejection or reset. Bind each

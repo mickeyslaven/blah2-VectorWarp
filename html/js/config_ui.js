@@ -220,13 +220,17 @@ function renderInterferenceRejectionSettings() {
 function renderWeakTargetSettings() {
   const detection = activeConfig.process.detection;
   const available = processingControlCapabilities();
+  const tbd = detection.track_before_detect || {};
+  const phaseCoherent = tbd.enable === true && tbd.phase_coherent === true;
   const {details, body} = compositeGroup('Multi-CPI integration and track-before-detect',
-    'Accumulate target power across processing intervals before conventional tracking. Longer banks add latency, trajectory hypotheses, and processing work.');
+    phaseCoherent ?
+      'Phase-coherent track-before-detect is active (configured in Experimental); coherent complex accumulation runs across processing intervals before conventional tracking.' :
+      'Accumulate target power across processing intervals before conventional tracking. Longer banks add latency, trajectory hypotheses, and processing work.');
   const choices = [{value: 'off', label: 'Off (single frame)'},
     {value: 'two', label: 'Two-frame integration'},
     {value: 'two_motion', label: 'Two-frame integration + motion search'},
-    {value: 'four', label: 'Four-frame track-before-detect'},
-    {value: 'eight', label: 'Eight-frame track-before-detect'},
+    {value: 'four', label: phaseCoherent ? 'Four-frame track-before-detect (phase-coherent active)' : 'Four-frame track-before-detect'},
+    {value: 'eight', label: phaseCoherent ? 'Eight-frame track-before-detect (phase-coherent active)' : 'Eight-frame track-before-detect'},
     {value: 'custom', label: 'Custom'}];
   const select = selectInput(choices, configProfiles.weakTargetMode(activeConfig), value => {
     if (select.selectedOptions[0]?.disabled) return;
@@ -236,9 +240,17 @@ function renderWeakTargetSettings() {
     }
   });
   select.dataset.processingControl = 'recovery-mode';
-  body.appendChild(compositeField('Integration / accumulation mode', available.integration ?
-    `Two-, four-, and eight-frame modes integrate power${available.laneIntegration ? ' independently in each illuminator lane' : ''} on CPU or qualified GPU paths. Overlapping source CPIs do not count as fresh confirmation.` :
+  body.appendChild(compositeField('Integration / accumulation mode', available.integration ? (phaseCoherent ?
+    `Phase-coherent accumulation is active${available.laneIntegration ? ' independently in each illuminator lane' : ''} (${tbd.phase_coherent_policy || 'Experimental'}). Overlapping source CPIs do not count as fresh confirmation.` :
+    `Two-, four-, and eight-frame modes integrate power${available.laneIntegration ? ' independently in each illuminator lane' : ''} on CPU or qualified GPU paths (enable phase-coherent mode in Experimental for coherent complex accumulation). Overlapping source CPIs do not count as fresh confirmation.`) :
     'Multi-frame recovery is unavailable in this build for the selected input topology.', select));
+  if (phaseCoherent) {
+    const note = document.createElement('p');
+    note.className = 'config-capability-note';
+    note.dataset.coherentAccumulationStatus = 'active';
+    note.textContent = 'Phase-coherent accumulation active (configure policy in Experimental → Experimental coherent integration).';
+    body.appendChild(note);
+  }
   const {details: custom, fields} = compositeTuning('Recovery tuning');
   fields.append(field(detection.integration_cpis, ['process', 'detection', 'integration_cpis']),
     field(detection.integration_motion_bins, ['process', 'detection', 'integration_motion_bins']));

@@ -147,9 +147,10 @@ int main()try{
  auto reset=c;reset.kind="cpu-oracle-reset";reset.route="host";
  q::validate(reset,true,"blah2");q::validateRoute(reset,true,2,"cpu");
  rejects([&]{q::validate(reset,false,"blah2");});rejects([&]{q::validate(reset,true,"raw");});
- rejects([&]{q::validateRoute(reset,false,2,"cpu");});
+ auto singleReset=reset;singleReset.lane=0;q::validateRoute(singleReset,false,1,"cpu");
  for(const auto* mode:{"auto","gpu","gpu-resident"})rejects([&]{q::validateRoute(reset,true,2,mode);});
  rejects([&]{q::validateRoute(reset,true,1,"cpu");});
+ auto singleAuto=c;singleAuto.lane=0;q::validateRoute(singleAuto,false,1,"auto");
  auto badReset=reset;badReset.route="resident";rejects([&]{q::validate(badReset,true,"blah2");});
  q::validateRoute(c,true,2,"auto");rejects([&]{q::validateRoute(c,true,2,"cpu");});
  auto bad=c;bad.enabled=false;rejects([&]{q::validate(bad,true,"blah2");});

@@ -1853,6 +1853,7 @@ try
       << " delay_motion_bins=" << trackBeforeDetectDelayMotionBins
       << " doppler_motion_bins=" << trackBeforeDetectDopplerMotionBins
       << " fractional_delay=" << trackBeforeDetectFractionalDelay
+      << " phase_coherent=" << coherentResearch.enabled
       << " coherent_refinement_factor="
       << (bearingEnabled ? bearingScanBeams / coherentBeamCount : 0u)
       << " bearing_method=" << (bearingEnabled ? bearingMethod : "disabled") << "\n";
@@ -2651,6 +2652,11 @@ try
             attachExperimentStatus(timing->to_json()), framePublication.eventTime));
           socket_timestamp->sendData("{\"timestamp\":" +
             std::to_string(framePublication.timestampMs) + "}");
+          if (blah2::replay_gpu_qualification::enabled() && framePublication.qualificationFrame)
+            blah2::replay_gpu_qualification::emit("publication-complete", "capture", 0,
+              {framePublication.qualificationFrame, framePublication.captureEpoch,
+               framePublication.captureFirst, framePublication.captureEnd},
+              blah2::replay_gpu_qualification::state().config.kind);
         }
       };
       const auto drainMultiPublications = [&] {
@@ -3524,6 +3530,8 @@ try
               publication.signalTimestampMs = frameSignalTimeMs;
               publication.capturePrepareMs = capturePrepareMs;
               publication.liveAcquisition = liveAcquisition;
+              if (blah2::replay_gpu_qualification::enabled())
+                publication.qualificationFrame = blah2::replay_gpu_qualification::current().frame;
               return publication;
             };
             const auto runtimeFallback = [&](const char* stage,
@@ -3788,7 +3796,6 @@ try
             }, finishCurrent);
             const auto pipelineEnd=PipelineClock::now();
             if(profileCycle)profileRecord.time[12]=pipelineEnd;
-            blah2::replay_gpu_qualification::event("publication-complete");
             time.clear();
             std::fill(consumerClaimedSamples.begin(),
               consumerClaimedSamples.end(), 0);

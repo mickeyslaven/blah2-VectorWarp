@@ -2330,6 +2330,7 @@ function observeRadarProduct(name, frame,
     break;
   }
   case 'detection':
+    if (admitHealth) coherentFateLedger.acceptDetection(parsed, {channel: 'primary'});
     trackerForwarder.accept(parsed);
     evidenceStatistics.acceptDetection(parsed);
     provisionalEvidenceStatistics.acceptDetection(parsed);
@@ -2367,7 +2368,7 @@ for (const [port, name] of [['map', 'map'], ['detection', 'detection'], ['track'
 function acceptIlluminatorFrame(frame, connection = {}, parsed) {
   const {value, map, duplicate} = radarSession.acceptIlluminator(frame, connection, parsed);
   if (!duplicate) {
-    ingestTrackerFrame({tracker: value.tracks, channel: value.id,
+    ingestTrackerFrame({tracker: value.tracks, detections: value.detections, channel: value.id,
       diagnostics: value.trackerDiagnostics,
       resetOnTimestampRegression: radarSession.processorStatus?.value?.input === 'replay',
       radarPerformanceHealth, multiIlluminatorEvidence, causalFunnelRecorder,

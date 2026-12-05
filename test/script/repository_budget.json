@@ -15565,6 +15565,338 @@
           2851
         ]
       }
+    },
+    {
+      "owner": "GPU physical qualification & phase-coherent observability fixes, 2026-12-05",
+      "purpose": "Fix replay loop capture_epoch monotonicity, drain publication-complete binding, non-array resident post[15] proof parity, resident-to-host singleCpiEvidence epoch synchronization, single-lane auto/cpu-oracle-reset route validation, per-worker allocation-budget-rejected dedup, unified corpus harness parity, and full-GPU fixed_publication phase-coherent UI/API/config/log observability.",
+      "rejected_reuse": "Kept existing canonical owners (Capture, RadarPipeline, GpuResidentProof, CoherentFateLedger, config_ui, insights, config-store) with minimal targeted edits instead of adding new files or duplicate pipelines.",
+      "cleanup_plan": "Enforce exact ceilings and pass full CI, macOS, physical FP32/FP64 GPU qualification, and live fleet verification soak for v0.1.39.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1768259,
+          1769171
+        ],
+        "context_characters:build-release/contracts": [
+          419459,
+          420431
+        ],
+        "context_characters:capture-recording": [
+          247831,
+          247909
+        ],
+        "context_characters:configuration-policy": [
+          238111,
+          238966
+        ],
+        "context_characters:installation/contracts": [
+          255140,
+          255257
+        ],
+        "context_characters:native-ambiguity": [
+          768498,
+          768662
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1175505,
+          1175554
+        ],
+        "context_characters:native-analysis": [
+          125215,
+          125250
+        ],
+        "context_characters:native-pipeline": [
+          240704,
+          240948
+        ],
+        "context_characters:native-pipeline/contracts": [
+          504975,
+          505054
+        ],
+        "context_characters:native-runtime": [
+          221802,
+          222356
+        ],
+        "context_characters:native-runtime/contracts": [
+          328947,
+          329061
+        ],
+        "context_characters:operational-tools/contracts": [
+          678703,
+          679809
+        ],
+        "context_characters:production": [
+          9442637,
+          9455060
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          293477,
+          293556
+        ],
+        "context_characters:receiver-control-api/contracts": [
+          47635,
+          48490
+        ],
+        "context_characters:recording-api/contracts": [
+          55054,
+          55909
+        ],
+        "context_characters:runtime-api": [
+          514814,
+          522793
+        ],
+        "context_characters:runtime-api/contracts": [
+          942389,
+          943244
+        ],
+        "context_characters:ui-insights": [
+          244444,
+          245679
+        ],
+        "context_characters:ui-insights/contracts": [
+          130250,
+          130384
+        ],
+        "context_characters:ui-presentation/contracts": [
+          727556,
+          730070
+        ],
+        "context_characters:ui-settings": [
+          288428,
+          289573
+        ],
+        "context_characters:ui-shared": [
+          134819,
+          134953
+        ],
+        "context_lines:build-integration/contracts": [
+          34543,
+          34553
+        ],
+        "context_lines:build-release/contracts": [
+          8492,
+          8503
+        ],
+        "context_lines:configuration-policy": [
+          3503,
+          3513
+        ],
+        "context_lines:installation/contracts": [
+          4299,
+          4300
+        ],
+        "context_lines:native-ambiguity": [
+          14304,
+          14309
+        ],
+        "context_lines:native-analysis": [
+          2416,
+          2417
+        ],
+        "context_lines:native-pipeline": [
+          4431,
+          4433
+        ],
+        "context_lines:native-pipeline/contracts": [
+          8994,
+          8998
+        ],
+        "context_lines:native-runtime": [
+          3951,
+          3958
+        ],
+        "context_lines:native-runtime/contracts": [
+          6897,
+          6902
+        ],
+        "context_lines:operational-tools/contracts": [
+          11863,
+          11874
+        ],
+        "context_lines:production": [
+          171990,
+          172169
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          6037,
+          6041
+        ],
+        "context_lines:receiver-control-api/contracts": [
+          827,
+          837
+        ],
+        "context_lines:recording-api/contracts": [
+          921,
+          931
+        ],
+        "context_lines:runtime-api": [
+          9154,
+          9280
+        ],
+        "context_lines:runtime-api/contracts": [
+          16246,
+          16256
+        ],
+        "context_lines:ui-insights": [
+          3242,
+          3258
+        ],
+        "context_lines:ui-presentation/contracts": [
+          11558,
+          11586
+        ],
+        "context_lines:ui-settings": [
+          4860,
+          4872
+        ],
+        "context_tokens:build-integration/contracts": [
+          433187,
+          433344
+        ],
+        "context_tokens:build-release/contracts": [
+          99148,
+          99347
+        ],
+        "context_tokens:capture-recording": [
+          61145,
+          61160
+        ],
+        "context_tokens:configuration-policy": [
+          57363,
+          57537
+        ],
+        "context_tokens:installation/contracts": [
+          59942,
+          59967
+        ],
+        "context_tokens:native-ambiguity": [
+          210368,
+          210413
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          288788,
+          288796
+        ],
+        "context_tokens:native-analysis": [
+          34256,
+          34261
+        ],
+        "context_tokens:native-pipeline": [
+          49064,
+          49094
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          126662,
+          126681
+        ],
+        "context_tokens:native-runtime": [
+          44457,
+          44551
+        ],
+        "context_tokens:native-runtime/contracts": [
+          83062,
+          83086
+        ],
+        "context_tokens:operational-tools/contracts": [
+          165072,
+          165306
+        ],
+        "context_tokens:production": [
+          2383402,
+          2386133
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          83379,
+          83398
+        ],
+        "context_tokens:receiver-control-api/contracts": [
+          11277,
+          11451
+        ],
+        "context_tokens:recording-api/contracts": [
+          12817,
+          12991
+        ],
+        "context_tokens:runtime-api": [
+          127060,
+          128828
+        ],
+        "context_tokens:runtime-api/contracts": [
+          223495,
+          223669
+        ],
+        "context_tokens:ui-insights": [
+          70121,
+          70448
+        ],
+        "context_tokens:ui-insights/contracts": [
+          33931,
+          33966
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          193630,
+          194230
+        ],
+        "context_tokens:ui-settings": [
+          73426,
+          73664
+        ],
+        "context_tokens:ui-shared": [
+          35144,
+          35179
+        ],
+        "lines:api": [
+          28076,
+          28212
+        ],
+        "lines:html": [
+          15849,
+          15877
+        ],
+        "lines:src": [
+          71624,
+          71639
+        ],
+        "oversized_bytes:api/server.js": [
+          139635,
+          139752
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          206992,
+          208139
+        ],
+        "oversized_bytes:html/js/insights.js": [
+          214382,
+          215619
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          221802,
+          222356
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          158032,
+          158227
+        ],
+        "oversized_lines:api/server.js": [
+          2469,
+          2470
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          3758,
+          3770
+        ],
+        "oversized_lines:html/js/insights.js": [
+          2699,
+          2715
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          3951,
+          3958
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          2851,
+          2853
+        ]
+      }
     }
   ],
   "context_snapshot": {

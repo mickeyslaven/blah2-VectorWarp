@@ -122,6 +122,11 @@ async function check(receiver, platform) {
     recovery.click();
     assert.equal(recovery.checked, true);
     assert.equal(policyControl.value, causalPolicy, 'Enabling preserves the explicit policy');
+    const recoverySelect = w.document.querySelector('[data-processing-control="recovery-mode"]');
+    assert.match(recoverySelect.selectedOptions[0].textContent, /phase-coherent active/i,
+      'Radar tab clearly shows phase-coherent accumulation is active');
+    assert.ok(w.document.querySelector('[data-coherent-accumulation-status="active"]'),
+      'Radar tab shows active phase-coherent accumulation indicator');
   } finally { w.close(); }
 }
 (async () => {

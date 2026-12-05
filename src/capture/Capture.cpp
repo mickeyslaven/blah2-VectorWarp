@@ -54,8 +54,8 @@ Capture::SamplePosition Capture::live_sample_position() const
     if (!value.contractValid && !value.sourceSampleAvailable) return {};
     const uint64_t base=value.sourceSampleAvailable ? value.sourceFirstSample : 0;
     const uint64_t queuedSamples = replayQueuedSamples.load(std::memory_order_acquire);
-    if (queuedSamples>UINT64_MAX-base) return {};
-    return {true,value.epoch,base+queuedSamples,0,0,0,0,0,
+    if (queuedSamples>UINT64_MAX-base || replayProgress.generation>UINT64_MAX-value.epoch) return {};
+    return {true,value.epoch+replayProgress.generation,base+queuedSamples,0,0,0,0,0,
       value.deviceTimeEpochTick,replayProgress.sampleRate,value.clockSource,
       value.deviceTimeSource,value.motherboard,value.subdevices};
   }

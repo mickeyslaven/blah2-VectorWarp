@@ -435,7 +435,7 @@
     if (initializeProcessing) {
       const process = ensure(config, 'process');
       for (const [key, value] of Object.entries(profile.process || {}))
-        process[key] = {...process[key], ...JSON.parse(JSON.stringify(value))};
+        process[key] = {...JSON.parse(JSON.stringify(value)), ...process[key]};
     }
     return config;
   }

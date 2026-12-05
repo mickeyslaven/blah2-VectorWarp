@@ -4,6 +4,7 @@
 // workers receive only its read-only descriptor and an explicit per-spawn recipe.
 #include "ClutterReplayCheckpoint.private.h"
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -51,16 +52,17 @@ inline void validate(const Config& c,bool replay,const std::string& format){
   throw std::invalid_argument("Invalid GPU qualification fault boundary");
 }
 inline void validateRoute(const Config& c,bool multi,uint32_t lanes,const std::string& mode){
+ (void)multi;
  if(c.kind.empty()||c.kind=="input-gap")return;
  if(c.lane>=lanes)throw std::invalid_argument("GPU qualification fault has no requested lane/backend route");
  if(c.kind=="cpu-oracle-reset"){
-  if(!multi||mode!="cpu"||c.route!="host")
-   throw std::invalid_argument("Qualification CPU oracle reset requires explicit CPU multi-lane replay");
+  if(mode!="cpu"||c.route!="host")
+   throw std::invalid_argument("Qualification CPU oracle reset requires explicit CPU replay");
   return;
  }
  const bool resident=mode=="gpu-resident";
  if(mode=="cpu"||(c.route=="portable"&&resident)||
-    (c.route=="resident"&&!resident&&(!multi||mode!="auto")))
+    (c.route=="resident"&&!resident&&mode!="auto"))
   throw std::invalid_argument("GPU qualification fault has no requested lane/backend route");
 }
 inline void configure(const Config& c,bool replay,const std::string& format){
@@ -212,7 +214,9 @@ public:
  void complete(const char* boundary,uint64_t logical=0,uint64_t consumed=0){if(enabled_&&binding().frame)
   emit(boundary,route_.c_str(),lane_,binding(),{},device_,logical,consumed,getpid());}
  void allocationRejected(uint64_t bytes,uint64_t limit){
-  if(enabled_&&route_==targetRoute_&&lane_==targetLane_&&kind_=="allocation"&&binding().frame==0)
+  static std::atomic<bool> reported{false};
+  if(enabled_&&route_==targetRoute_&&lane_==targetLane_&&kind_=="allocation"&&binding().frame==0&&
+     !reported.exchange(true))
    emit("allocation-budget-rejected",route_.c_str(),lane_,binding(),kind_,device_,0,0,getpid(),bytes,limit);
  }
 };
