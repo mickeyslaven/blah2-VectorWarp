@@ -1,8 +1,33 @@
 #pragma once
+#include <string>
 // Shared GLSL 450 float-float (vec2 hi/lo, ~48-bit mantissa) and IEEE-754
 // binary64 bit-interchange library. Requires ZERO GL_ARB_gpu_shader_fp64 so one
 // unified resident shader pipeline runs across AMD, NVIDIA, Intel, and FP32-only GPUs.
 namespace float_float {
+
+// --- Minimal binary64 bit-decode helper for pure FP32 cast/pack shaders ---
+inline constexpr char bitsGlsl[] = R"glsl(
+float f32_from_f64_bits(uvec2 b) {
+  uint sign = b.y & 0x80000000u;
+  int exp64 = int((b.y >> 20u) & 0x7ffu);
+  uint mh = b.y & 0x000fffffu, ml = b.x;
+  if (exp64 == 0x7ff) return uintBitsToFloat(sign | 0x7f800000u | ((mh | ml) != 0u ? 0x00400000u : 0u));
+  if (exp64 == 0) return uintBitsToFloat(sign);
+  int e = exp64 - 1023;
+  if (e > 127) return uintBitsToFloat(sign | 0x7f800000u);
+  if (e < -149) return uintBitsToFloat(sign);
+  uint top23 = (mh << 3u) | (ml >> 29u);
+  if (e >= -126) {
+    uint rem29 = ml & 0x1fffffffu;
+    bool up = (rem29 > 0x10000000u) || (rem29 == 0x10000000u && (top23 & 1u) != 0u);
+    uint packed = ((uint(e + 127) << 23u) | top23) + (up ? 1u : 0u);
+    return uintBitsToFloat(sign | packed);
+  }
+  float mag = ldexp(1.0 + float(top23) * exp2(-23.0), e);
+  return sign != 0u ? -mag : mag;
+}
+bool f64_bits_finite(uvec2 b) { return ((b.y >> 20u) & 0x7ffu) != 0x7ffu; }
+)glsl";
 
 inline constexpr char glsl[] = R"glsl(
 // --- Exact error-free transformations (Knuth TwoSum, FMA TwoProd) ---
@@ -21,6 +46,14 @@ vec2 ff_two_sum(float a, float b) {
   precise float e = da + db;
   return vec2(s, e);
 }
+#ifdef FF_USE_FMA
+// Verified single-rounding hardware FMA TwoProd (enabled only after runtime GPU probe).
+vec2 ff_two_prod(float a, float b) {
+  precise float p = a * b;
+  precise float e = fma(a, b, -p);
+  return vec2(p, e);
+}
+#else
 // Exact Veltkamp-Dekker split & TwoProd: uses ONLY NoContraction fmul/fadd/fsub
 // (never Fma, which glslang does not mark NoContraction and GCN4 can lower to non-fused MAD).
 vec2 ff_split(float a) {
@@ -44,6 +77,7 @@ vec2 ff_two_prod(float a, float b) {
   precise float e = e3 + p4;
   return vec2(p, e);
 }
+#endif
 vec2 ff_from_f32(float a) { return vec2(a, 0.0); }
 vec2 ff_from_u32(uint u) {
   uint hi16 = u >> 16u, lo16 = u & 0xffffu;
@@ -293,13 +327,16 @@ bool f64_bits_llround(uvec2 b, out int outVal) {
   return true;
 }
 
-// --- High-precision float-float log, log10, exp, sin/cos ---
-const vec2 FF_LN2     = vec2(0.693147182464599609375, -1.904654299957768e-09);
-const vec2 FF_INV_LN10 = vec2(0.434294492006301879883, -1.010305011872603e-08);
-const vec2 FF_PI      = vec2(3.1415927410125732421875, -8.742278012618954e-08);
-const vec2 FF_TAU     = vec2(6.283185482025146484375,  -1.748455602523791e-07);
-const vec2 FF_HALF_PI = vec2(1.5707963705062866210938, -4.371139006309477e-08);
+)glsl";
 
+inline std::string glslFor(bool useFma) {
+  return useFma ? (std::string("#define FF_USE_FMA 1\n") + glsl) : std::string(glsl);
+}
+
+// --- High-precision float-float log/log10 (precomputed reciprocal constants) ---
+inline constexpr char logGlsl[] = R"glsl(
+const vec2 FF_LN2      = vec2(0.693147182464599609375, -1.904654299957768e-09);
+const vec2 FF_INV_LN10 = vec2(0.434294492006301879883, -1.010305011872603e-08);
 vec2 ff_ln(vec2 a) {
   if (a.x <= 0.0) return vec2(uintBitsToFloat(0x7fc00000u), 0.0);
   int e = 0;
@@ -310,48 +347,50 @@ vec2 ff_ln(vec2 a) {
   // u = (m - 1) / (m + 1), |u| <= 0.1716; ln(m) = 2*u*(1 + u^2/3 + ... + u^18/19)
   vec2 u = ff_div(ff_sub(m, vec2(1.0, 0.0)), ff_add(m, vec2(1.0, 0.0)));
   vec2 u2 = ff_mul(u, u);
-  vec2 p = ff_div(vec2(1.0, 0.0), vec2(19.0, 0.0));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(17.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(15.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(13.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(11.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(9.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(7.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(5.0, 0.0)));
-  p = ff_add(ff_mul(p, u2), ff_div(vec2(1.0, 0.0), vec2(3.0, 0.0)));
+  vec2 p = vec2(0.0526315793, -3.92135824e-10);
+  p = ff_add(ff_mul(p, u2), vec2(0.0588235296, -2.19134724e-10));
+  p = ff_add(ff_mul(p, u2), vec2(0.0666666701, -3.47693763e-09));
+  p = ff_add(ff_mul(p, u2), vec2(0.0769230798, -2.86560797e-09));
+  p = ff_add(ff_mul(p, u2), vec2(0.0909090936, -2.70930212e-09));
+  p = ff_add(ff_mul(p, u2), vec2(0.111111112,  -8.27842295e-10));
+  p = ff_add(ff_mul(p, u2), vec2(0.142857149,  -6.386212e-09));
+  p = ff_add(ff_mul(p, u2), vec2(0.200000003,  -2.98023228e-09));
+  p = ff_add(ff_mul(p, u2), vec2(0.333333343,  -9.93410776e-09));
   p = ff_add(ff_mul(p, u2), vec2(1.0, 0.0));
   vec2 lnm = ff_mul(ff_mul_f32(u, 2.0), p);
   return ff_add(lnm, ff_mul(ff_from_i32(e), FF_LN2));
 }
 vec2 ff_log10(vec2 a) { return ff_mul(ff_ln(a), FF_INV_LN10); }
+)glsl";
 
-// Range-reduced sin/cos in float-float: returns vec4(cos.x, cos.y, sin.x, sin.y)
+// --- High-precision float-float sin/cos and atan2 (precomputed factorial reciprocals) ---
+inline constexpr char trigGlsl[] = R"glsl(
+const vec2 FF_PI      = vec2(3.1415927410125732421875, -8.742278012618954e-08);
+const vec2 FF_TAU     = vec2(6.283185482025146484375,  -1.748455602523791e-07);
+const vec2 FF_HALF_PI = vec2(1.5707963705062866210938, -4.371139006309477e-08);
 vec4 ff_cos_sin(vec2 x) {
   vec2 qf = ff_div(x, FF_HALF_PI);
   float kf = roundEven(qf.x);
   int q = int(kf);
-  // Exact 3-part pi/2 reduction (hi + mid + lo) for large angles
   const float P1 = 1.57079637050628662109375;
   const float P2 = -4.3711388286737928865477442741394e-08;
   const float P3 = -1.7763568394002505e-15;
   vec2 r = ff_sub(x, ff_mul_f32(vec2(P1, P2), kf));
   r = ff_sub(r, ff_two_prod(P3, kf));
   vec2 r2 = ff_mul(r, r);
-  // cos(r) = 1 - r^2/2! + r^4/4! - r^6/6! + r^8/8! - r^10/10! + r^12/12!
-  vec2 c = vec2(1.0 / 479001600.0, 0.0);
-  c = ff_sub(vec2(1.0 / 3628800.0, 0.0), ff_mul(c, r2));
-  c = ff_sub(vec2(1.0 / 40320.0, 0.0), ff_mul(c, r2));
-  c = ff_sub(ff_div(vec2(1.0, 0.0), vec2(720.0, 0.0)), ff_mul(c, r2));
-  c = ff_sub(ff_div(vec2(1.0, 0.0), vec2(24.0, 0.0)), ff_mul(c, r2));
+  vec2 c = vec2(2.08767559e-09, 1.10828391e-16);
+  c = ff_sub(vec2(2.755732e-07, -7.57511221e-15), ff_mul(c, r2));
+  c = ff_sub(vec2(2.48015876e-05, -3.40699609e-13), ff_mul(c, r2));
+  c = ff_sub(vec2(0.00138888892, -3.36310944e-11), ff_mul(c, r2));
+  c = ff_sub(vec2(0.0416666679, -1.24176347e-09), ff_mul(c, r2));
   c = ff_sub(vec2(0.5, 0.0), ff_mul(c, r2));
   c = ff_sub(vec2(1.0, 0.0), ff_mul(c, r2));
-  // sin(r) = r * (1 - r^2/3! + r^4/5! - r^6/7! + r^8/9! - r^10/11! + r^12/13!)
-  vec2 s = vec2(1.0 / 6227020800.0, 0.0);
-  s = ff_sub(vec2(1.0 / 39916800.0, 0.0), ff_mul(s, r2));
-  s = ff_sub(vec2(1.0 / 362880.0, 0.0), ff_mul(s, r2));
-  s = ff_sub(ff_div(vec2(1.0, 0.0), vec2(5040.0, 0.0)), ff_mul(s, r2));
-  s = ff_sub(ff_div(vec2(1.0, 0.0), vec2(120.0, 0.0)), ff_mul(s, r2));
-  s = ff_sub(ff_div(vec2(1.0, 0.0), vec2(6.0, 0.0)), ff_mul(s, r2));
+  vec2 s = vec2(1.60590444e-10, -5.35252651e-18);
+  s = ff_sub(vec2(2.50521079e-08, 4.41762304e-16), ff_mul(s, r2));
+  s = ff_sub(vec2(2.75573188e-06, 3.79357122e-14), ff_mul(s, r2));
+  s = ff_sub(vec2(0.000198412701, -2.72559687e-12), ff_mul(s, r2));
+  s = ff_sub(vec2(0.00833333377, -4.34617203e-10), ff_mul(s, r2));
+  s = ff_sub(vec2(0.166666672, -4.96705388e-09), ff_mul(s, r2));
   s = ff_mul(r, ff_sub(vec2(1.0, 0.0), ff_mul(s, r2)));
   int oct = q & 3;
   if (oct == 0) return vec4(c, s);
@@ -359,8 +398,6 @@ vec4 ff_cos_sin(vec2 x) {
   if (oct == 2) return vec4(ff_neg(c), ff_neg(s));
   return vec4(s, ff_neg(c));
 }
-
-// High-precision atan2(y, x) in float-float (~46 bits)
 vec2 ff_atan2(vec2 zy, vec2 zx) {
   vec2 ax = ff_abs(zx), ay = ff_abs(zy);
   if (ax.x + ay.x == 0.0) return vec2(0.0);

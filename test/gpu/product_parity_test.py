@@ -196,6 +196,7 @@ def run_case(binary, recording, receiver, mode, temporal, device, *, refuse=Fals
             # Resident and portable must run the same algorithm, not differing
             # defaults. Resident requires clutter and an explicit tracker bound.
             config["process"]["clutter"].update(enable=True, delayMin=-1, delayMax=3)
+            config["process"]["detection"]["pfa"] = 1e-5
             config["process"]["tracker"]["gpu_capacity"] = 4096
             config["process"]["tracker"]["initiate"].update(
                 stationary_clutter={"enable": False}, acceleration_model="hypothesis_bank")

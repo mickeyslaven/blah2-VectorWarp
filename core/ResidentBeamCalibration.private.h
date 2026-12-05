@@ -195,6 +195,10 @@ public:
     last_ = stamp;
     sources_[slot] = stamp;
   }
+  void reset() {
+    sources_ = {};
+    last_ = {};
+  }
   Buffer &eligibilityBuffer() const { return *receipt_; }
   template <class Ages>
   MatchedDescriptorVulkan::NativeWeights lease(const Ages &ages, uint32_t depth,

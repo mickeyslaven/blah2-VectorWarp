@@ -87,6 +87,45 @@ void reduceFamily(uint i){
  if(key==missing){fail(404u);return;}
  w[target+9u]=key;w[target+10u]=hyp;w[target+11u]=hi;w[target+12u]=1u;
 }
+void reduceCompactFamily(uint i){
+ uint target=familyAt(p.first+i);
+ w[target+9u]=missing;w[target+12u]=0u;w[target+13u]=missing;
+ for(uint k=0u;k<14u;++k)if(stamp[k]!=ctrl[44u+k]){fail(407u);return;}
+ if(stamp[14]!=uint(p.unused)||stamp[15]!=0u){fail(407u);return;}
+ uint families=batchState[0],phases=batchState[2];
+ if(batchState[1]!=0u||batchState[3]!=0u||families>p.count||phases>p.phases||
+    phases<families||phases>16u*families){fail(408u);return;}
+ if(i>=families)return;
+ uint fAt=32u*i,depth=f[fAt],n=f[fAt+1u],first=f[fAt+9u];
+ uint cell=f[fAt+24u],bank=f[fAt+27u],lineage=f[fAt+28u];
+ if(cell>=m[34]||bank>=3u||depth!=(2u<<bank)||depth>outWords[12]||
+    (n!=1u&&n!=2u*depth)||first>phases||n>phases-first||
+    (lineage&65535u)!=((depth<<8u)|(5u+bank))){fail(401u);return;}
+ if((i==0u&&first!=0u)||(i!=0u&&first!=f[fAt-32u+9u]+f[fAt-32u+1u])||
+    (i+1u==families&&first+n!=phases)){fail(410u);return;}
+ if((atomicOr(w[ctrl[35]+cell],1u<<bank)&(1u<<bank))!=0u){fail(402u);return;}
+ uint cAt=16u*i;
+ uint ev=ph[cAt],acc=ph[cAt+1u],ret=ph[cAt+2u],best=ph[cAt+3u];
+ uint err=ph[cAt+4u],res=ph[cAt+5u];
+ if(err!=0u||res!=0u||ev>n||acc>ev||ret>acc||(ret==0u?best!=missing:best>=n)){fail(403u);return;}
+ uint stats=60u+16u*bank;
+ atomicAdd(ctrl[stats],1u);atomicAdd(ctrl[stats+1u],n);
+ atomicAdd(ctrl[stats+2u],ev);atomicAdd(ctrl[stats+3u],acc);
+ atomicAdd(ctrl[stats+4u],ret);atomicAdd(ctrl[stats+11u],n-ev);
+ atomicAdd(ctrl[stats+12u],acc-ret);
+ w[target+6u]=cell;w[target+7u]=f[fAt+29u];w[target+8u]=lineage;
+ if(best==missing){atomicAdd(ctrl[stats+6u],1u);return;}
+ vec2 v=phaseD(cAt+6u);
+ if(!finiteD(v)||ff_lt(v,vec2(1.0,0.0))||!finiteD(phaseD(cAt+8u))||
+    !finiteD(phaseD(cAt+10u))||!finiteD(phaseD(cAt+12u))){fail(403u);return;}
+ atomicAdd(ctrl[stats+5u],1u);
+ uint hyp=f[fAt+25u]+best;
+ uint hi=f[fAt+26u]+uint(hyp<f[fAt+25u]);if(hi<f[fAt+26u]){fail(401u);return;}
+ for(uint j=0u;j<6u;++j)w[target+j]=ph[cAt+8u+j];
+ uint key=candidateKeyAtBits(uvec2(ph[cAt+8u],ph[cAt+9u]),phaseD(cAt+10u));
+ if(key==missing){fail(404u);return;}
+ w[target+9u]=key;w[target+10u]=hyp;w[target+11u]=hi;w[target+12u]=1u;
+}
 
 void chooseKey(uint i){
  uint at=familyAt(i),key=w[at+9u];if(key==missing)return;
@@ -167,6 +206,7 @@ void main(){
  if(p.op==0u){if(i==0u&&(m[0]!=0u||m[78]==0u||m[34]!=ctrl[34]||
     min(m[74],m[79])!=outWords[12]))fail(400u);return;}
  if(p.op==1u)reduceFamily(i);
+ else if(p.op==6u)reduceCompactFamily(i);
  else if(p.op==2u)chooseKey(i);
  else if(p.op==3u)finalCentroid(i);
  else if(p.op==4u)finishFate(i);
@@ -271,17 +311,23 @@ public:
  // The matched producer owns batch descriptors through completion. A new
  // allocation may be rebound only after the previous submission is fenced.
  void appendBatch(VkCommandBuffer cb,Buffer& descriptors,Buffer& phases,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
-  if(!cb||!open_||!count||count>64||count>familyCapacity_-familyCount_||phaseCount<count||phaseCount>16u*count)
+  const bool compact=(phaseCount&integration::matched_cfar::compactSummaryFlag)!=0u;
+  const uint32_t actualPhases=phaseCount&~integration::matched_cfar::compactSummaryFlag;
+  if(!cb||!open_||!count||count>integration::matched_cfar::residentMaximumFamilies||count>familyCapacity_-familyCount_||actualPhases<count||actualPhases>16u*count)
    throw std::invalid_argument("Candidate merge family batch extent invalid");
-  requireLocal(descriptors,uint64_t(count)*128);requireLocal(phases,uint64_t(phaseCount)*160);
+  requireLocal(descriptors,uint64_t(count)*128);
+  requireLocal(phases,compact?uint64_t(count)*sizeof(integration::matched_cfar::CompactFamily):uint64_t(actualPhases)*160);
   requireLocal(stamp,64);requireLocal(status,16);
   if(descriptors.id!=boundFamiliesId_||phases.id!=boundPhasesId_||stamp.id!=boundStampId_||status.id!=boundStatusId_){
    reduce_->bindBuffers(bindings(descriptors,phases,stamp,status));
    boundFamiliesId_=descriptors.id;boundPhasesId_=phases.id;boundStampId_=stamp.id;boundStatusId_=status.id;
   }
   barrier(cb);
-  reduce_->append(cb,{count,1,familyCount_,phaseCount,int32_t(++batchCount_)});
+  reduce_->append(cb,{count,compact?6u:1u,familyCount_,actualPhases,int32_t(++batchCount_)});
   barrier(cb);familyCount_+=count;
+ }
+ void appendCompactBatch(VkCommandBuffer cb,Buffer& descriptors,Buffer& compactSummaries,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
+  appendBatch(cb,descriptors,compactSummaries,stamp,status,count,phaseCount|integration::matched_cfar::compactSummaryFlag);
  }
  void finish(VkCommandBuffer cb){
   if(!cb||!open_)throw std::logic_error("Candidate merge frame missing");

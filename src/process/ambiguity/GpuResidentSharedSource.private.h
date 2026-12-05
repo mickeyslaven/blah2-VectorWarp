@@ -87,9 +87,83 @@ wideband_gpu::Config decode(ConstBytes b,std::string& device){
  wire::require(mappingSize(c)==b.size,"Shared source raw mapping size mismatch");
  r.zeros(at,rawOffset(c)-at);return c;
 }
+class CopyPool {
+public:
+ struct Slice { uint8_t* dst; const uint8_t* src; size_t len; };
+ CopyPool(){
+  pthread_mutex_init(&mutex_,nullptr);
+  pthread_cond_init(&workCv_,nullptr);
+  pthread_cond_init(&doneCv_,nullptr);
+ }
+ CopyPool(const CopyPool&)=delete;
+ CopyPool& operator=(const CopyPool&)=delete;
+ ~CopyPool(){
+  pthread_mutex_lock(&mutex_);
+  stop_=true;
+  pthread_cond_broadcast(&workCv_);
+  pthread_mutex_unlock(&mutex_);
+  for(auto& t:threads_)if(t.joinable())t.join();
+  pthread_cond_destroy(&doneCv_);
+  pthread_cond_destroy(&workCv_);
+  pthread_mutex_destroy(&mutex_);
+ }
+ void run(const Slice* slices,size_t count){
+  if(!count)return;
+  if(count==1){std::memcpy(slices[0].dst,slices[0].src,slices[0].len);return;}
+  const size_t hw=std::max<size_t>(1u,std::thread::hardware_concurrency());
+  const size_t want=std::min(count-1,std::min<size_t>(hw>1?hw-1:1,7u));
+  if(threads_.size()<want){
+   threads_.reserve(want);
+   while(threads_.size()<want)threads_.emplace_back(&CopyPool::workerLoop,this,epoch_);
+  }
+  pthread_mutex_lock(&mutex_);
+  slices_=slices;count_=count;
+  next_.store(1,std::memory_order_relaxed);
+  remaining_=threads_.size();
+  ++epoch_;
+  pthread_cond_broadcast(&workCv_);
+  pthread_mutex_unlock(&mutex_);
+  std::memcpy(slices[0].dst,slices[0].src,slices[0].len);
+  for(;;){
+   const size_t idx=next_.fetch_add(1,std::memory_order_relaxed);
+   if(idx>=count)break;
+   std::memcpy(slices[idx].dst,slices[idx].src,slices[idx].len);
+  }
+  pthread_mutex_lock(&mutex_);
+  while(remaining_!=0)pthread_cond_wait(&doneCv_,&mutex_);
+  pthread_mutex_unlock(&mutex_);
+ }
+private:
+ pthread_mutex_t mutex_{};
+ pthread_cond_t workCv_{},doneCv_{};
+ std::vector<std::thread> threads_;
+ const Slice* slices_=nullptr;
+ size_t count_=0,remaining_=0;
+ std::atomic<size_t> next_{0};
+ uint64_t epoch_=0;
+ bool stop_=false;
+ void workerLoop(uint64_t seen){
+  for(;;){
+   pthread_mutex_lock(&mutex_);
+   while(!stop_&&epoch_==seen)pthread_cond_wait(&workCv_,&mutex_);
+   if(stop_){pthread_mutex_unlock(&mutex_);return;}
+   seen=epoch_;const Slice* slices=slices_;const size_t count=count_;
+   pthread_mutex_unlock(&mutex_);
+   for(;;){
+    const size_t idx=next_.fetch_add(1,std::memory_order_relaxed);
+    if(idx>=count)break;
+    std::memcpy(slices[idx].dst,slices[idx].src,slices[idx].len);
+   }
+   pthread_mutex_lock(&mutex_);
+   if(--remaining_==0)pthread_cond_signal(&doneCv_);
+   pthread_mutex_unlock(&mutex_);
+  }
+ }
+};
 class Group final:public SharedSource{
  wideband_gpu::Plan plan_;GpuProcessOptions options_;
  std::unique_ptr<gpu_worker_transport::Child> child_;
+ CopyPool copyPool_;
  size_t joined_=0;uint64_t sequence_=0;
  bool started_=false;uint64_t epoch_=0,next_=0;
  void exchange(Message m,const Fds* fds=nullptr){
@@ -124,7 +198,21 @@ public:
    input.samples&&input.samples<=c.maxInputSamples&&(!started_||(first==next_&&epoch==epoch_)),"Shared source raw interval invalid");
   auto output=plan_.prepare(first,uint32_t(input.samples));
   auto* dst=child_->data()+rawOffset(c);const size_t bytes=input.samples*8;
-  for(const auto* ch:input.channels){wire::require(ch,"Shared source raw channel missing");std::memcpy(dst,ch,bytes);dst+=bytes;}
+  for(const auto* ch:input.channels)wire::require(ch,"Shared source raw channel missing");
+  if(bytes*input.channels.size()>=(2u<<20)){
+   const size_t totalCh=input.channels.size();
+   const size_t slicesPerCh=totalCh==1?4u:(totalCh<=2?2u:1u);
+   const size_t tasks=totalCh*slicesPerCh;
+   std::array<CopyPool::Slice,32> slices{};
+   for(size_t t=0;t<tasks;++t){
+    const size_t ch=t/slicesPerCh,sl=t%slicesPerCh;
+    const size_t off=sl*(bytes/slicesPerCh),len=(sl+1==slicesPerCh)?(bytes-off):(bytes/slicesPerCh);
+    slices[t]={dst+ch*bytes+off,reinterpret_cast<const uint8_t*>(input.channels[ch])+off,len};
+   }
+   copyPool_.run(slices.data(),tasks);
+  }else{
+   for(const auto* ch:input.channels){std::memcpy(dst,ch,bytes);dst+=bytes;}
+  }
   Message m;m.command=Command::push;m.first=first;m.epoch=epoch;m.count=uint32_t(input.samples);exchange(m);
   started_=true;next_=first+input.samples;epoch_=epoch;return output;
  }

@@ -30,9 +30,18 @@ inline Products residentProducts(const resident::Config& config,const resident::
  uint64_t sharedReservationBytes,const resident::LaneBudget* laneBudget=nullptr) {
   Products p;p.rows=config.geometry.doppler;p.columns=config.geometry.delays;p.channels=config.geometry.channels;
   const uint64_t cells=uint64_t(p.rows)*p.columns;
-  if(out.maps.size!=cells*p.channels||out.fused.size!=cells||out.doppler.size!=p.rows||out.delayKm.size!=p.columns)
+  if(out.maps.size!=cells*p.channels||out.fused.size!=cells||out.doppler.size!=p.rows||out.delayKm.size!=p.columns||
+     (!config.delayAxis.empty()&&config.delayAxis.size()!=p.columns))
     throw std::runtime_error("Observer resident map geometry differs");
-  for(size_t i=0;i<out.delayKm.size;++i)p.delayBins.push_back(out.delayKm.data[i]*1000*config.sampleRate/299792458.0);
+  for(size_t i=0;i<out.delayKm.size;++i){
+    const double recovered=out.delayKm.data[i]*1000*config.sampleRate/299792458.0;
+    if(!config.delayAxis.empty()){
+      const double expected=double(config.delayAxis[i]);
+      if(!std::isfinite(recovered)||std::abs(recovered-expected)>1e-9)
+        throw std::runtime_error("Observer resident delay axis differs");
+      p.delayBins.push_back(expected);
+    }else p.delayBins.push_back(recovered);
+  }
   p.dopplerHz.assign(out.doppler.data,out.doppler.data+out.doppler.size);
   p.caf=[&out,cells,rows=p.rows,columns=p.columns](size_t c,size_t i){
     return std::complex<double>(out.maps.data[c*cells+(i%columns)*rows+(i/columns+rows/2+1)%rows]);};

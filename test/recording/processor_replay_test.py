@@ -242,9 +242,20 @@ def canonical_product(value, *, drop_track_ids=False, parent_key=None):
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            if key == "processing_ms" or (
-                parent_key == "input_processing" and key.endswith("_ms")
-            ):
+            if key == "input_processing":
+                if isinstance(item, dict):
+                    for subkey, timing in item.items():
+                        if subkey.endswith("_ms"):
+                            if isinstance(timing, dict):
+                                for nested in timing.values():
+                                    if not isinstance(nested, (int, float)) or isinstance(nested, bool) or \
+                                            not math.isfinite(nested) or nested < 0:
+                                        raise AssertionError(f"invalid timing telemetry in {subkey}")
+                            elif not isinstance(timing, (int, float)) or isinstance(timing, bool) or \
+                                    not math.isfinite(timing) or timing < 0:
+                                raise AssertionError(f"invalid timing telemetry in {subkey}")
+                continue
+            if key == "processing_ms":
                 if isinstance(item, dict):
                     for timing in item.values():
                         if not isinstance(timing, (int, float)) or isinstance(timing, bool) or \
@@ -255,7 +266,9 @@ def canonical_product(value, *, drop_track_ids=False, parent_key=None):
                         not math.isfinite(item) or item < 0:
                     raise AssertionError("invalid temporal processing timing")
                 continue
-            if key in ("timestamp", "eventTime") or (drop_track_ids and key == "id"):
+            if key in ("timestamp", "eventTime", "product_stage_execution") or \
+                    (parent_key == "detector_integration" and key in ("backend", "device")) or \
+                    (drop_track_ids and key == "id"):
                 continue
             result[key] = canonical_product(item, drop_track_ids=drop_track_ids, parent_key=key)
         return result
@@ -313,10 +326,11 @@ def canonical_temporal_trace(payload):
         if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) or \
                 not math.isfinite(elapsed) or elapsed < 0:
             raise AssertionError("lane frame has invalid temporal processing timing")
-        # Runtime diagnostics vary with scheduling; every numerical product,
-        # configured policy, readiness flag and source lineage remains exact.
+        # Runtime diagnostics and executing backend provenance vary across
+        # CPU/GPU parity cohorts; every numerical product, configured policy,
+        # readiness flag and source lineage remains exact.
         integration = {key: value for key, value in integration.items()
-                       if key != "processing_ms"}
+                       if key not in ("processing_ms", "backend", "device")}
         result.append({
             "first_input_sample": frame.get("first_input_sample"),
             "end_input_sample": frame.get("end_input_sample"),

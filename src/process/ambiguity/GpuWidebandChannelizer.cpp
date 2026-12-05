@@ -198,7 +198,7 @@ const char* Plan::runtimeBlockReason() const noexcept
 
 const char* Plan::qualificationShaderSource()
 {
-  static const std::string source = std::string("#version 450\n") + float_float::glsl + R"glsl(
+  static const std::string source = std::string("#version 450\n") + float_float::glsl + float_float::trigGlsl + R"glsl(
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Input { vec2 raw[]; };
 layout(binding=1) readonly buffer Taps { uvec2 taps[]; };

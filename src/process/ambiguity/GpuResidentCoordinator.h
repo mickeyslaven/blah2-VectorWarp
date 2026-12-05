@@ -42,7 +42,7 @@ class Coordinator {
  bool haveReferenceCheckpoint_=false;
  bool replayObserver_=false,replayClutterObserver_=false,nativeCafObserver_=false;
  Frame pendingFrame_{};
- uint64_t temporalEpoch_=1;
+ uint64_t temporalEpoch_=1,temporalSequence_=0,lastConsumedSequence_=0,warmupOffset_=0;
  std::vector<uint64_t> temporalSequences_;
  QualificationHistory<std::complex<double>> startupMaps_;
  std::unique_ptr<pipeline::ProductStages> productOracle_;
@@ -254,20 +254,26 @@ public:
  void enableNativeCafObserver(){wire::require(!haveReferenceCheckpoint_,"Native CAF observation must precede input");nativeCafObserver_=true;}
  Span<const std::complex<double>> observedReference()const{wire::require(replayObserver_||nativeCafObserver_,"Resident observer is not enabled");return ready_.reference;}
  uint64_t observedSharedReservationBytes()const{wire::require(replayObserver_,"Resident observer is not enabled");return session_->layout().bytes;}
- void begin(const std::vector<std::unique_ptr<IqData>>& capture,Frame frame){sessionCall([&]{clearBorrowed();pendingFrame_=frame;auto input=session_->input();copyCanonicalInput(config(),input,capture,[](const auto& channel){wire::require(bool(channel),"Resident captured channel absent");return channel->sample_view();});canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};});}
+ Frame applyWarmupOffset(Frame frame)const{
+  if(warmupOffset_){frame.logicalId+=warmupOffset_;frame.consumedSequence+=warmupOffset_;}
+  return frame;
+ }
+ void begin(const std::vector<std::unique_ptr<IqData>>& capture,Frame frame){sessionCall([&]{clearBorrowed();frame=applyWarmupOffset(frame);pendingFrame_=frame;auto input=session_->input();copyCanonicalInput(config(),input,capture,[](const auto& channel){wire::require(bool(channel),"Resident captured channel absent");return channel->sample_view();});canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};});}
  void beginDevice(Frame frame){sessionCall([&]{
   wire::require(config().coherent.enabled&&config().coherent.deviceSource,"Resident source is not device-backed");
-  clearBorrowed();pendingFrame_=frame;qualification_.begin();session_->begin(frame);
+  clearBorrowed();frame=applyWarmupOffset(frame);pendingFrame_=frame;qualification_.begin();session_->begin(frame);
  });}
  void begin(const iq::CoherentSamples& capture,size_t first,Frame frame){sessionCall([&]{
-  clearBorrowed();pendingFrame_=frame;auto input=session_->input();
+  clearBorrowed();frame=applyWarmupOffset(frame);pendingFrame_=frame;auto input=session_->input();
   copyCanonicalSignalInput(config(),input,capture,first);
   canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};
  });}
  const OutputViews& receivePrepared(){sessionCall([&]{if(!prepared_.preparedEvidence.data){prepared_=session_->receivePrepared();
   if(config().detector.enabled){wire::require(pendingFrame_.consumedSequence&&
-   (temporalSequences_.empty()||pendingFrame_.consumedSequence>temporalSequences_.back()),"Resident temporal input sequence did not advance");
-   temporalSequences_.push_back(pendingFrame_.consumedSequence);
+   (!lastConsumedSequence_||pendingFrame_.consumedSequence>lastConsumedSequence_),"Resident temporal input sequence did not advance");
+   lastConsumedSequence_=pendingFrame_.consumedSequence;
+   if(++temporalSequence_==0)throw std::overflow_error("Resident temporal sequence exhausted");
+   temporalSequences_.push_back(temporalSequence_);
    if(temporalSequences_.size()>config().detector.integrationCpis)temporalSequences_.erase(temporalSequences_.begin());
    wire::require(config().detector.integrationCpis==1||prepared_.availableCpis==temporalSequences_.size(),"Resident acknowledged temporal history differs from input lineage");
    if(config().detector.integrationCpis>1)startupMaps_.retain(privateStartup_,qualifying(),config().detector.integrationCpis,
@@ -385,7 +391,7 @@ public:
    std::move(result.detections),{v.flags.data,v.flags.size},{v.detectionCells.data,v.detectionCells.size},
    temporalEpoch_,{temporalSequences_.data(),temporalSequences_.size()},config().detector.integrationCpis);
   else if(inputLineageAvailable)result.detections=json::singleCpiEvidence(
-   std::move(result.detections),temporalEpoch_,pendingFrame_.consumedSequence);
+   std::move(result.detections),temporalEpoch_,temporalSequence_);
   if(publishManifoldEvidence){const auto reference=referenceState(v.referenceCheckpoint);
    const auto sourceCells=json::temporalSourceCells({v.flags.data,v.flags.size},
     {v.detectionCells.data,v.detectionCells.size},config().geometry.doppler,
@@ -481,7 +487,7 @@ public:
     const auto submitted=std::to_string(temporalSequences_[temporalSequences_.size()-1-age]);
     support[age].SetString(submitted.c_str(),allocator);
    }
-   const auto epoch=std::to_string(temporalEpoch_),sequence=std::to_string(pendingFrame_.consumedSequence);
+   const auto epoch=std::to_string(temporalEpoch_),sequence=std::to_string(temporalSequence_);
    candidate["epoch_exact"].SetString(epoch.c_str(),allocator);
    candidate["newest_sequence_exact"].SetString(sequence.c_str(),allocator);
   };
@@ -489,7 +495,7 @@ public:
    wire::require(cpuIntegration&&cpuIntegration->cpis==config().detector.integrationCpis&&
     cpuIntegration->availableCpis==resident.availableCpis&&
     cpuIntegration->ready==resident.detectorReady&&
-    resident.newestSequence==pendingFrame_.consumedSequence&&
+    resident.newestSequence==temporalSequence_&&
     resident.temporalEpoch==temporalEpoch_,"Resident temporal startup readiness/lineage differs");
    for(size_t age=0;age<temporalSequences_.size();++age)
     wire::require(resident.supportSequences[age]==temporalSequences_[temporalSequences_.size()-1-age],
@@ -503,7 +509,7 @@ public:
      identity.HasMember("newest_sequence_exact")&&identity["newest_sequence_exact"].IsString()&&
      std::to_string(cpuEpoch)==identity["epoch_exact"].GetString()&&
      std::to_string(cpuSequence)==identity["newest_sequence_exact"].GetString(),"CPU frame evidence identity differs");
-    expected["evidence_identity"]=Detection::identity_json(temporalEpoch_,pendingFrame_.consumedSequence,expected.GetAllocator());
+    expected["evidence_identity"]=Detection::identity_json(temporalEpoch_,temporalSequence_,expected.GetAllocator());
    }
    if(expected.HasMember("evidence")){
     wire::require(expected["evidence"].IsArray(),"CPU temporal evidence invalid");
@@ -631,7 +637,7 @@ public:
    session_=createProcess(productionConfig,options_);
    wire::require(session_->qualificationIdentity()==identity,
     "Resident production instance differs from privately qualified config/module/device");
-   temporalEpoch_=1;temporalSequences_.clear();pendingFrame_={};
+   temporalEpoch_=1;temporalSequence_=0;lastConsumedSequence_=0;warmupOffset_=0;temporalSequences_.clear();pendingFrame_={};
    startupMaps_.clear();productOracle_.reset();independentMapOracle_.reset();independentMapChecks_=0;privateStartup_=false;startupTarget_.reset();
    status_.state="ready";
    status_.reason="GPU-resident stages qualified before capture; synthetic state reset";
@@ -642,9 +648,14 @@ public:
   }
  }
  std::vector<uint8_t> snapshot(){return sessionCall([&]{return session_->snapshot();});}
+ void completeWarmup(){
+  warmupOffset_=std::max(lastConsumedSequence_,pendingFrame_.consumedSequence);
+  resetInput();
+  temporalEpoch_=1;
+ }
  void resetInput(){startupCalibration_.clear();startupTarget_.reset();startupGate_=0;startupUnitEchoPower_=0;startupMaps_.clear();productOracle_.reset();independentMapOracle_.reset();independentMapChecks_=0;sessionCall([&]{session_->resetInput();});
   clearBorrowed();qualification_.resetInput();
-  temporalSequences_.clear();if(++temporalEpoch_==0)throw std::overflow_error("Resident temporal epoch exhausted");
+  temporalSequences_.clear();temporalSequence_=0;if(++temporalEpoch_==0)throw std::overflow_error("Resident temporal epoch exhausted");
   referenceCheckpoint_={};haveReferenceCheckpoint_=false;
  }
  const OutputViews& prepared()const{return prepared_;}

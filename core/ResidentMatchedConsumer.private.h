@@ -35,39 +35,47 @@ public:
   // this acquisition endpoint and starts at zero once per frame.
   template<class Consume> void run(const Plan& plan,const Request& request,
       const MatchedDescriptorVulkan::Maximum& maximum,Buffer& raw,Buffer& rawStamp,
-      uint64_t& batch,Consume&& consume,const MatchedDescriptorVulkan::NativeWeights* weights=nullptr) {
+      uint64_t& batch,Consume&& consume,const MatchedDescriptorVulkan::NativeWeights* weights=nullptr,
+      MatchedDescriptorVulkan* overrideDescriptor=nullptr) {
+    MatchedDescriptorVulkan& desc=overrideDescriptor?*overrideDescriptor:*descriptor_;
+    const bool useExternal=overrideDescriptor!=nullptr||externalDescriptor_;
     const auto& shape=request.shape;
     const uint32_t selected=shape.selected?shape.selected:shape.keep;
+    const uint32_t chunkCap=plan.float32?integration::matched_cfar::residentMaximumFamilies:integration::matched_cfar::maximumFamilies;
     if(poisoned_ || !plan.valid() || !request.validAxes() ||
        shape.rows!=plan.shape.rows || shape.columns!=plan.shape.columns ||
        shape.words!=maximum.cellWords || shape.base!=maximum.baseWords ||
        std::memcmp(&request.frame,&plan.frame,sizeof(Stamp)) ||
        shape.guard!=plan.shape.guard || shape.training!=plan.shape.training ||
        !selected || selected>4096 ||
-       batch>UINT64_MAX-(selected+integration::matched_cfar::maximumFamilies-1)/
-          integration::matched_cfar::maximumFamilies)
+       batch>UINT64_MAX-(selected+chunkCap-1)/chunkCap)
       throw std::invalid_argument("Resident matched bank plan differs from source or nomination");
     try {
-      const uint32_t maxChunk=std::min(integration::matched_cfar::maximumFamilies,selected);
+      const uint32_t maxChunk=std::min(chunkCap,selected);
       auto initialStamp=plan.frame;initialStamp.batch=batch+1;
-      if(!rank_.prepare(request,&maximum.values,&maximum.stamp,weights?weights->eligibility:nullptr) ||
-         !(externalDescriptor_?descriptor_->matchesPlan(plan):descriptor_->beginBank(plan,weights)) ||
-         !descriptor_->prepareChunk(rank_,maximum,initialStamp,0,maxChunk,selected) ||
-         !cfar_.prepareGenerated(*descriptor_,raw,rawStamp))
+      if(useExternal && !desc.selectBank(plan.shape.bank))
+        throw std::invalid_argument("Resident matched bank selection refused");
+      const bool compactFused=plan.float32 && cfar_.compactFusedSupported();
+      if(!rank_.prepare(request,&maximum.values,&maximum.stamp,weights?weights->eligibility:nullptr,plan.float32) ||
+         !(useExternal?desc.matchesPlan(plan):desc.beginBank(plan,weights)) ||
+         !desc.prepareChunk(rank_,maximum,initialStamp,0,maxChunk,selected) ||
+         !cfar_.prepareGenerated(desc,raw,rawStamp,compactFused))
         throw std::invalid_argument("Resident matched bank capacity or source refused");
       submit("resident coherent bank",[&](VkCommandBuffer cb){
         rank_.record(cb);
-        for(uint32_t first=0;first<selected;first+=integration::matched_cfar::maximumFamilies) {
-          const uint32_t slots=std::min(integration::matched_cfar::maximumFamilies,selected-first);
+        for(uint32_t first=0;first<selected;first+=chunkCap) {
+          const uint32_t slots=std::min(chunkCap,selected-first);
           auto stamp=plan.frame;stamp.batch=++batch;
-          descriptor_->recordBatchedChunk(cb,first,slots,stamp);
+          desc.recordBatchedChunk(cb,first,slots,stamp);
           cfar_.recordBatchedChunk(cb,slots,true);
+          const uint32_t phaseArg=(slots*plan.shape.phases)|
+            (compactFused?integration::matched_cfar::compactSummaryFlag:0u);
           consume(cb,cfar_.familyDescriptorBuffer(),cfar_.outputBuffer(),cfar_.identityBuffer(),
-            cfar_.batchStatusBuffer(),slots,slots*plan.shape.phases);
+            cfar_.batchStatusBuffer(),slots,phaseArg);
         }
       },[&]{
         const bool ranked=rank_.retireAfterFence();
-        const bool descriptors=descriptor_->retireAfterFence();
+        const bool descriptors=desc.retireAfterFence();
         const bool cfar=cfar_.retireAfterFence();
         if(!ranked || !descriptors || !cfar)throw std::logic_error("Resident coherent bank fence not retired");
       });

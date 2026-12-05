@@ -1095,6 +1095,32 @@ void nativeSelectedGeometry(uint32_t workers = 2) {
   std::cout << "native_wide_selected workers=" << workers << " selected=" << wide.selectedCells << " evaluated=" << wide.evaluated
     << " milliseconds=" << wide.milliseconds << " work_bound=" << wide.workBound << " byte_bound=" << wide.byteBound
     << " first256_exact_parity=1\n";
+  {
+    // Wide-map (columns=1261 > 511) budget-capped admission must deduct
+    // wideRankWork before computing candidateCapacity rather than overflowing
+    // maximumWork and rejecting valid apertures (e.g., HomePortal 601x1261).
+    Union::Config homePortal;
+    homePortal.guard = 10; homePortal.training = 25; homePortal.workers = 4;
+    homePortal.selectedCandidateLimit = 4096; homePortal.maximumWork = uint64_t(1) << 31;
+    homePortal.spatialTrials = 1;
+    Union hpUnion(homePortal);
+    Union::Engine::FixedPlan hpPlan{};
+    hpPlan.rows = 601; hpPlan.columns = 1261; hpPlan.beams = 1;
+    hpPlan.delayMotionBins = 1; hpPlan.dopplerMotionBins = 1;
+    hpPlan.readyTrials = 9ULL * (3 + 7 + 15);
+    hpPlan.declaredTrials = hpPlan.readyTrials;
+    hpPlan.projectionPointWork = 9ULL * (8 * 16);
+    hpPlan.projectionRowWork = hpPlan.projectionPointWork * 1261;
+    Union::Result hpRes{};
+    hpRes.declaredTrials = hpPlan.declaredTrials;
+    hpRes.declaredSearchTrials = hpPlan.declaredTrials * uint64_t(hpPlan.rows) * hpPlan.columns;
+    check(hpUnion.requiresSelected(hpPlan, hpRes), "Wide 601x1261 geometry must require selected admission");
+    const std::string hpMsg = "Wide 601x1261 budget-capped admission failed: " + hpRes.reason;
+    check(hpUnion.admitSelected(hpPlan, 3, hpRes), hpMsg.c_str());
+    check(hpRes.candidateCapacity > 0 && hpRes.candidateCapacity < 4096 &&
+      hpRes.workBound <= homePortal.maximumWork && hpRes.byteBound <= homePortal.maximumBytes,
+      "Wide 601x1261 budget-capped admission violated work or memory bounds");
+  }
   options.maximumWork = 1; Union unavailable(options); const auto refused = unavailable.process(engine, maxima);
   check(!refused.available && refused.candidates.empty() && refused.hypothesisPfa == result.hypothesisPfa && input->data == before,
     "Native resource refusal changed fallback input or recycled PFA");

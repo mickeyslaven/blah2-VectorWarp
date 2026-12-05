@@ -237,6 +237,7 @@ struct Context {
   VkQueue queue = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
+  VkPipelineCache pipelineCache = VK_NULL_HANDLE;
   bool compiler = false;
   bool portability = false;
   bool projectionFloat64 = false;
@@ -294,6 +295,8 @@ struct Context {
       check(vkCreateCommandPool(device, &poolInfo, nullptr, &pool), "command allocation");
       VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
       check(vkCreateFence(device, &fenceInfo, nullptr, &fence), "fence allocation");
+      VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+      check(vkCreatePipelineCache(device, &cacheInfo, nullptr, &pipelineCache), "pipeline cache allocation");
       startupTrace("glslang initialization begin");
       compiler = glslang_initialize_process();
       startupTrace("glslang initialization complete");
@@ -302,6 +305,7 @@ struct Context {
   }
   void release() {
     if (compiler) glslang_finalize_process();
+    if (pipelineCache) vkDestroyPipelineCache(device, pipelineCache, nullptr);
     if (fence) vkDestroyFence(device, fence, nullptr);
     if (pool) vkDestroyCommandPool(device, pool, nullptr);
     if (device) {

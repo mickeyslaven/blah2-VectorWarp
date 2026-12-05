@@ -105,10 +105,11 @@ public:
   FloatCaptureBlockPool(std::size_t blockSamples, std::size_t capacity,
                         std::size_t warmBlocks = 0)
     : blockSamples_(blockSamples),
-      // One partial block may straddle the configured sample budget. The
-      // processing vector already exists outside that queued-sample budget.
+      // Producer capture ring and consumer pending queue share one bounded
+      // sample budget, and each queue may independently straddle block
+      // boundaries after overflow/partial transfer (at most ceil(C/B)+3 blocks).
       limit_(blockSamples ? capacity / blockSamples +
-        (capacity % blockSamples != 0) + 1 : 0)
+        (capacity % blockSamples != 0) + 3 : 0)
   {
     if (!blockSamples)
       throw std::invalid_argument("Native float capture block must be nonempty");

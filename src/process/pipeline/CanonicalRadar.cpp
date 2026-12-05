@@ -1601,6 +1601,8 @@ struct RadarBank::Context
         residentStatus.active = "cpu";
         residentStatus.state = "fallback";
         residentStatus.reason = std::string("Resident lane failed; state reset: ") + error.what();
+        std::cerr << "GPU resident fallback lane=" << gpuDiagnosticString(definition.id)
+          << " phase=live reason=" << gpuDiagnosticString(residentStatus.reason) << '\n';
         if (residentFailClosed) throw;
         residentProductRoute = false;
         residentProducts.reset();
@@ -1723,7 +1725,7 @@ struct RadarBank::Context
             std::cerr<<"[Startup] resident canonical warmup frame="<<(frame+1)<<"/"<<warmupFrames
               <<" frame_ms="<<std::llround(elapsedMs(t0))<<" publish=0\n";
           }
-          residentFrontend->resetInput();
+          residentFrontend->completeWarmup();
           residentSourceOffset.reset();
           residentPilotGroupDelay.reset();
           for(auto& channel:ownedChannels)channel->clear();
@@ -1878,6 +1880,9 @@ struct RadarBank::Context
     // while capture is still dormant, and accepted device qualification stays.
     stages->resetReference();
     products->reset("startup_qualification_complete");
+    if (residentFrontend && residentFrontend->config().detector.enabled &&
+        residentFrontend->config().detector.integrationCpis > 1)
+      residentFrontend->resetInput();
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
     atscPilotProjectionMetrics.reset();
@@ -2254,7 +2259,7 @@ struct RadarBank::Context
     if (residentProducts&&!residentProducts->fixedPublication) {
       result.detectorIntegration = resident::temporalPublication(residentFrontend->config(),
         *residentProducts,staged.position.epoch,
-        first,first+uint64_t(samples)*decimation);
+        first,first+uint64_t(samples)*decimation,true);
     }
     if (qualificationObserver) {
       staged.qualification = qualificationFrame(first);

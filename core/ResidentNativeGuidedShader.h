@@ -22,8 +22,8 @@ layout(binding=11) buffer Samples {uint sampleWords[];};
 layout(binding=12) buffer Beams {uint beams[];};
 layout(binding=13) buffer Status {uint problem;uint eligible;};
 layout(binding=14) readonly buffer Constants32 {vec2 pool32[];};
-layout(push_constant) uniform P{uint count,stage,first,ny,nx,allRows,bank,depth,dx,df,beamCount,fp32,paths,guide,powerFp32;}op;
-)glsl") + float_float::glsl + integration::matched_cfar::profileShader + track_before_detect::pathRankingShaderSource + R"glsl(
+layout(push_constant) uniform P{uint count,stage,first,ny,nx,allRows,bank,depth,dx,df,beamCount,fp32,paths,guide,powerFp32,ageBegin,ageEnd,slotsPerRow,flags;}op;
+)glsl") + float_float::glsl + float_float::logGlsl + integration::matched_cfar::profileShader + track_before_detect::pathRankingShaderSource + R"glsl(
 const uint omitted=65536u,reselect=131072u;
 uint nMotion(){return (2u*op.dx+1u)*(2u*op.df+1u);}
 uint indexOf(){return gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;}
@@ -156,10 +156,146 @@ void pathMetadata(uint i){
    meta[z]=rot.x;meta[z+1u]=rot.y;meta[z+2u]=rot.z;meta[z+3u]=rot.w;
   }}
 }
+shared vec2 shTaps[16];
+shared float shTapsR[16];
+shared vec2 shStrip[144];
+void projectDedup(uint i){
+ uint activeMask=((op.flags>>1u)&7u)!=0u?((op.flags>>1u)&7u):(1u<<op.bank);
+ if((eligible&activeMask)==0u)return;
+ bool hoistPhase=(op.flags&1u)!=0u;
+ uint nDx=2u*op.dx+1u, nDf=2u*op.df+1u;
+ if(op.ageBegin==0u&&op.ageEnd==1u){
+  uint c=i%op.nx, localRow=i/op.nx, row=op.first+localRow;
+  uint dst=(localRow*op.slotsPerRow)*op.nx+c;
+  uint motions=nDx*nDf;
+  uvec4 g=uvec4(0u);
+  for(uint path=0u;path<motions;++path){
+   uvec4 cand=geometry[path*op.allRows+row];
+   if(cand.x<cand.y){g=cand;break;}
+  }
+  if(g.x>=g.y){storeSample32(dst,vec2(0.0));return;}
+  Reference t=profiles[g.z];Profile pr=t.p;
+  if(t.reserved.x!=0u){int sb=0;if(f64_bits_llround(pool[t.reserved.x-1u].xy,sb))pr.span.x+=uint(sb);}
+  if(pr.spatial.x!=0xffffffffu||pr.spatial.w!=1u){atomicOr(problem,1u);return;}
+  if(pr.span.z>0u&&c+pr.span.z>op.nx){storeSample32(dst,vec2(0.0));return;}
+  vec2 v32;
+  if(pr.span.z==0u){
+   v32=nativeSample32(pr.span.x+c);
+   if(pr.spatial.z!=0xffffffffu)v32=prod32(v32,pool32[pr.spatial.z]);
+  }else if(t.reserved.y!=0u){
+   v32=vec2(0.0);
+   for(uint k=0u;k<pr.span.z;++k)v32+=nativeSample32(pr.span.x+c+k)*pool32[pr.span.w+k].x;
+   if(pr.spatial.z!=0xffffffffu)v32=prod32(v32,pool32[pr.spatial.z]);
+  }else{
+   v32=matchedRangeSpatial32(pr,c);
+  }
+  if(hoistPhase)v32=prod32(v32,pool32[pr.spatial.y]);
+  if(any(isnan(v32))||any(isinf(v32)))atomicOr(problem,1u);
+  storeSample32(dst,v32);return;
+ }
+ uint colBlocks=(op.nx+127u)>>7u;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint colBlock=wg%colBlocks, rem=wg/colBlocks;
+ uint ageSpan=op.ageEnd-op.ageBegin;
+ uint age=op.ageBegin+(rem%ageSpan); rem/=ageSpan;
+ uint dfIdx=rem%nDf, localRow=rem/nDf;
+ if(localRow>=op.ny)return;
+ uint row=op.first+localRow;
+ uint lane=gl_LocalInvocationID.x, baseCol=colBlock*128u, c=baseCol+lane;
+ uint slot=1u+(age-1u)*nDf+dfIdx;
+ uint dst=(localRow*op.slotsPerRow+slot)*op.nx+c;
+ uvec4 g=uvec4(0u);
+ for(uint dxIdx=0u;dxIdx<nDx;++dxIdx){
+  uvec4 cand=geometry[(dfIdx*nDx+dxIdx)*op.allRows+row];
+  if(cand.x<cand.y){g=cand;break;}
+ }
+ if(g.x>=g.y){if(c<op.nx)storeSample32(dst,vec2(0.0));return;}
+ Reference t=profiles[g.z+age];Profile pr=t.p;
+ if(t.reserved.x!=0u){int sb=0;if(f64_bits_llround(pool[t.reserved.x-1u].xy,sb))pr.span.x+=uint(sb);}
+ if(pr.spatial.x!=0xffffffffu||pr.spatial.w!=1u){if(lane==0u)atomicOr(problem,1u);return;}
+ vec2 postRot=vec2(1.0,0.0);
+ bool hasPostRot=false;
+ if(pr.spatial.z!=0xffffffffu){postRot=pool32[pr.spatial.z];hasPostRot=true;}
+ if(hoistPhase){vec2 ph=pool32[pr.spatial.y];postRot=hasPostRot?prod32(postRot,ph):ph;hasPostRot=true;}
+ uint tapsN=pr.span.z;
+ if(tapsN==0u){
+  if(c>=op.nx)return;
+  vec2 v32=nativeSample32(pr.span.x+c);
+  if(hasPostRot)v32=prod32(v32,postRot);
+  if(any(isnan(v32))||any(isinf(v32)))atomicOr(problem,1u);
+  storeSample32(dst,v32);return;
+ }
+ bool realOnly=t.reserved.y!=0u;
+ if(lane<tapsN){
+  if(realOnly)shTapsR[lane]=pool32[pr.span.w+lane].x;
+  else shTaps[lane]=pool32[pr.span.w+lane];
+ }
+ uint load0=baseCol+lane;
+ shStrip[lane]=load0<op.nx?nativeSample32(pr.span.x+load0):vec2(0.0);
+ if(lane<tapsN-1u){
+  uint load1=baseCol+128u+lane;
+  shStrip[128u+lane]=load1<op.nx?nativeSample32(pr.span.x+load1):vec2(0.0);
+ }
+ barrier();
+ if(c>=op.nx)return;
+ if(c+tapsN>op.nx){storeSample32(dst,vec2(0.0));return;}
+ vec2 v32=vec2(0.0);
+ if(realOnly){
+  for(uint k=0u;k<tapsN;++k)v32+=shStrip[lane+k]*shTapsR[k];
+ }else{
+  for(uint k=0u;k<tapsN;++k)v32+=prod32(shStrip[lane+k],shTaps[k]);
+ }
+ if(hasPostRot)v32=prod32(v32,postRot);
+ if(any(isnan(v32))||any(isinf(v32)))atomicOr(problem,1u);
+ storeSample32(dst,v32);
+}
+void pathMetadataDedup(uint i){
+ uint nDx=2u*op.dx+1u, nDf=2u*op.df+1u, motions=nDx*nDf;
+ uint row=i/motions, path=i%motions, dfIdx=path/nDx, b=op.paths+i*54u;
+ uvec4 g=geometry[path*op.allRows+op.first+row];uint word=motionWord(path);
+ if((eligible&(1u<<op.bank))==0u)g.xy=uvec2(0u);
+ if(path==0u){meta[556u+row]=i;if(row+1u==op.ny)meta[557u+row]=i+motions;}
+ meta[b]=g.x;meta[b+1u]=g.y;meta[b+2u]=uint(signedLow(word));meta[b+3u]=uint(signedLow(word>>8u));
+ uvec2 gain=g.x<g.y?pool[g.w].xy:uvec2(0u);
+ meta[b+4u]=gain.x;meta[b+5u]=gain.y;
+ for(uint age=0u;age<op.depth;++age){
+  uint slot=age==0u?0u:(1u+(age-1u)*nDf+dfIdx);
+  meta[b+14u+age]=(row*op.slotsPerRow+slot)*op.nx;
+  meta[b+6u+age]=g.x<g.y?uint(profiles[g.z+age].shift):0u;
+  uint z=b+22u+4u*age;
+  vec2 rot=(g.x<g.y&&(op.flags&1u)==0u)?pool32[profiles[g.z+age].p.spatial.y]:vec2(1.0,0.0);
+  meta[z]=floatBitsToUint(rot.x);meta[z+1u]=floatBitsToUint(rot.y);meta[z+2u]=0u;meta[z+3u]=0u;
+ }
+}
+void fusedPathMeta(uint i){
+ uint nDx=2u*op.dx+1u, nDf=2u*op.df+1u, motions=nDx*nDf;
+ uint row=i/motions, path=i%motions;
+ uint pb=128u+i*36u;
+ uvec4 g=geometry[path*op.allRows+op.first+row];
+ meta[pb+2u*op.bank]=g.x;meta[pb+2u*op.bank+1u]=g.y;
+ uvec2 gain=g.x<g.y?pool[g.w].xy:uvec2(0u);
+ meta[pb+14u+2u*op.bank]=gain.x;meta[pb+15u+2u*op.bank]=gain.y;
+ if((op.flags&16u)!=0u){
+  uint mask=(op.flags>>1u)&7u;
+  for(uint b=0u;b<3u;++b)if((mask&(1u<<b))==0u){
+   meta[pb+2u*b]=0u;meta[pb+2u*b+1u]=0u;
+   meta[pb+14u+2u*b]=0u;meta[pb+15u+2u*b]=0u;
+  }
+ }
+ for(uint age=op.ageBegin;age<op.ageEnd;++age){
+  meta[pb+6u+age]=g.x<g.y?uint(profiles[g.z+age].shift):0u;
+  if((op.flags&1u)==0u){
+   vec2 rot=g.x<g.y?pool32[profiles[g.z+age].p.spatial.y]:vec2(1.0,0.0);
+   meta[pb+20u+2u*age]=floatBitsToUint(rot.x);meta[pb+21u+2u*age]=floatBitsToUint(rot.y);
+  }
+ }
+}
 void main(){
  if(op.stage==1u){uint i=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;if(i<op.ny*op.nx)fallback(i);return;}
+ if(op.stage==4u&&op.ageBegin>=1u){projectDedup(0u);return;}
  uint i=indexOf();if(i>=op.count)return;
- if(op.stage==0u)selectPrimary(i);else if(op.stage==2u)project(i);else pathMetadata(i);
+ if(op.stage==0u)selectPrimary(i);else if(op.stage==2u)project(i);else if(op.stage==3u)pathMetadata(i);
+ else if(op.stage==4u)projectDedup(i);else if(op.stage==5u)pathMetadataDedup(i);else if(op.stage==6u)fusedPathMeta(i);
 }
 )glsl";
 }

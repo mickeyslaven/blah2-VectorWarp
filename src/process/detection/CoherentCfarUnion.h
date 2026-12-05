@@ -512,13 +512,12 @@ public:
     result.byteBound = config_.workers * (plan.columns * 96 + config_.selectedCandidateLimit * 128 +
       3 * width * 96 + (128u << 10)) +
       3 * config_.selectedCandidateLimit * (1024 + sizeof(SelectedCut)) + (128u << 10);
-    result.candidateCapacity = config_.maximumWork > selectionWork && patchWork ?
-      std::min(uint64_t(config_.selectedCandidateLimit), (config_.maximumWork - selectionWork) / patchWork) : 0;
-    // The same original resource-selected top-K is required. Refuse if the
-    // additional comparison and allocation allowance cannot fit that K.
     const uint64_t wideRankWork = widePrefix ? readyBanks * cells * 24 : 0;
+    const uint64_t fixedWork = selectionWork + wideRankWork;
+    result.candidateCapacity = config_.maximumWork > fixedWork && patchWork ?
+      std::min(uint64_t(config_.selectedCandidateLimit), (config_.maximumWork - fixedWork) / patchWork) : 0;
     if (widePrefix) result.byteBound += config_.workers * horizontalPeakBound * sizeof(CfarDetector1D::Observation);
-    result.workBound = selectionWork + result.candidateCapacity * patchWork + wideRankWork;
+    result.workBound = fixedWork + result.candidateCapacity * patchWork;
     result.omittedCells = readyBanks * cells; result.omittedSearchTrials = result.declaredSearchTrials;
     if (!result.candidateCapacity || result.workBound > config_.maximumWork || result.byteBound > config_.maximumBytes) {
       result.reason = "fixed_selected_work_or_memory_capacity_exceeded"; return false;

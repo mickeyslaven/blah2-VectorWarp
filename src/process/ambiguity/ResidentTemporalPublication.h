@@ -8,7 +8,7 @@ namespace blah2::resident {
 template<class Publication>
 std::optional<detection::IntegrationMetrics> temporalPublication(
  const Config& config,const Publication& publication,uint64_t captureEpoch,
- uint64_t first,uint64_t end){
+ uint64_t first,uint64_t end,bool explicitResetApplied=false){
  if(config.detector.integrationCpis==1)return std::nullopt;
  const bool baselineReady=publication.availableCpis>=2;
  if(!publication.availableCpis||publication.availableCpis>config.detector.integrationCpis||
@@ -21,8 +21,13 @@ std::optional<detection::IntegrationMetrics> temporalPublication(
  result.delayMotionBins=motion.delay;result.dopplerMotionBins=motion.doppler;
  result.delayDriftPerHz=motion.fractionalDelay?track_before_detect::delayDriftPerHz(
   config.geometry.clutterSamples,config.temporalCarrierHz()):0;
+ if(config.geometry.doppler&&config.geometry.delays){
+  const auto budget=detection::temporalIntegrationBudget(
+   config.geometry.doppler,config.geometry.delays,result.cpis,result.motionBins);
+  result.workingBytesBound=budget.workingBytes;result.pathSamplesBound=budget.pathSamples;
+ }
  result.availableCpis=publication.availableCpis;result.ready=publication.detectorReady;
- result.historyReset=publication.availableCpis==1;result.captureEpoch=captureEpoch;
+ result.historyReset=!explicitResetApplied&&publication.availableCpis==1;result.captureEpoch=captureEpoch;
  const uint64_t span=end-first,older=publication.availableCpis-1;
  if(older&&span>first/older)throw std::invalid_argument("Resident temporal sample history precedes capture origin");
  result.firstInputSample=first-older*span;result.endInputSample=end;
