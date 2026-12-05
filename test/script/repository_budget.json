@@ -15378,7 +15378,7 @@
         ],
         "context_characters:native-ambiguity/contracts": [
           1098542,
-          1175199
+          1175505
         ],
         "context_characters:native-analysis": [
           124814,
@@ -15410,11 +15410,11 @@
         ],
         "context_characters:production": [
           9209339,
-          9442275
+          9442637
         ],
         "context_characters:qualified-private-gpu": [
           676298,
-          795838
+          796200
         ],
         "context_characters:qualified-private-gpu/contracts": [
           217480,
@@ -15438,7 +15438,7 @@
         ],
         "context_lines:native-ambiguity/contracts": [
           19075,
-          20591
+          20600
         ],
         "context_lines:native-analysis": [
           2407,
@@ -15470,11 +15470,11 @@
         ],
         "context_lines:production": [
           166791,
-          171977
+          171990
         ],
         "context_lines:qualified-private-gpu": [
           11671,
-          14250
+          14263
         ],
         "context_lines:qualified-private-gpu/contracts": [
           4201,
@@ -15498,7 +15498,7 @@
         ],
         "context_tokens:native-ambiguity/contracts": [
           265904,
-          288720
+          288788
         ],
         "context_tokens:native-analysis": [
           34144,
@@ -15530,11 +15530,11 @@
         ],
         "context_tokens:production": [
           2309212,
-          2383318
+          2383402
         ],
         "context_tokens:qualified-private-gpu": [
           196161,
-          234763
+          234847
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           58868,
@@ -15542,7 +15542,7 @@
         ],
         "lines:core": [
           11671,
-          14250
+          14263
         ],
         "lines:src": [
           69017,

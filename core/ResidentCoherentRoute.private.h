@@ -303,10 +303,19 @@ public:
   }
   void abort() noexcept override {failed_=true;if(history_)history_->abort();if(maxima_)maxima_->abort();if(sharedScratch_){maxima_.reset();maximaMask_=0;}}
   void reset() override {
-    // Destroy per-context leases only after the frame controller has fenced or
-    // discarded all commands. Ordinary temporal state has its own reset owner.
-    matched_.reset();maxima_.reset();native_.reset();sourceGeometry_.reset();history_.reset();
-    calibration_.reset();powerEligibility_.reset();preparedSource_={};rankRequest_={};alphas_.clear();maximaMask_=0;geometry_.reset();failed_=false;
+    // Preserve compiled Vulkan shaders and immutable buffers across ordinary
+    // input resets (startup warmup completion and capture gaps) so live CPIs
+    // never recompile coherent pipelines; only tear down on prior failure.
+    if (failed_) {
+      matched_.reset();maxima_.reset();native_.reset();sourceGeometry_.reset();history_.reset();
+      calibration_.reset();powerEligibility_.reset();rankRequest_={};alphas_.clear();maximaMask_=0;
+    } else {
+      if (history_) history_->reset();
+      if (calibration_) calibration_->reset();
+      if (maxima_) maxima_->abort();
+      if (sharedScratch_) { maxima_.reset(); maximaMask_ = 0; }
+    }
+    preparedSource_={};geometry_.reset();failed_=false;
   }
 };
 std::unique_ptr<ResidentFramePipeline::CanonicalRoute> makeResidentCoherentRoute(const resident::Config& config,std::shared_ptr<SharedCoherentScratch> sharedScratch={}) {
