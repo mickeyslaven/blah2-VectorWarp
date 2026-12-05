@@ -101,16 +101,32 @@ def write_scene(path, recipe):
             for lane, frequency in enumerate(lane_frequencies)}}
     # Synthetic RF carries independently pinned declared sites and exact sample
     # lineage, not a fabricated hardware gain-readback/acquisition receipt.
+    # Coherent array fixtures declare synthetic requested/applied gains and array
+    # geometry while keeping configuration/code digests empty (exactAcquisition=False).
     acquisition = {"schema": "vectorwarp-recording-acquisition-v1",
         "receiver": "Kraken" if channels > 2 else "Usrp", "channels": channels,
         "sampleRateHz": rate, "frequencyHz": CENTER, "epoch": "7",
         "firstSample": "1000", "endSample": str(1000 + samples),
         "sourcePositionAvailable": True, "frameSequenceSource": "recorder-ingress",
-        "metadataAvailable": False, "fixtureProvenance": "synthetic-generator-not-hardware",
+        "metadataAvailable": channels > 2, "fixtureProvenance": "synthetic-generator-not-hardware",
         "frames": [{"sequence": str(frame + 1), "sourceFirst": str(1000 + frame * count * decimation),
             "sourceCount": str(count * decimation), "sliceOffset": "0", "count": str(count * decimation)}
             for frame in range(frames)],
         "geographicSites": sites, "geographicSitesSha256": fingerprint(sites)}
+    if channels > 2:
+        array_geom = {"units": "m", "x_axis_bearing_deg_true": 90.0,
+            "elements": [{"daq_channel": c, "position": p} for c, p in enumerate(positions)]}
+        acquisition.update(
+            gainProvenance="sample-aligned-receiver-header",
+            perChannelGainDb=[20.0] * channels,
+            requestedChannelGainDb=[20.0] * channels,
+            receiverDetails={"driver": "synthetic-fixture"},
+            topology={"referenceMode": "array_eigenbeam", "coherent": True,
+                "referenceChannels": list(range(channels)),
+                "surveillanceChannels": list(range(channels))},
+            geometry=array_geom, geometrySha256=fingerprint(array_geom),
+            geometryConfirmed=True, manifoldSha256={},
+            configurationSha256="", codeSha256="")
     encoded = canonical(acquisition)
     header = bytearray(128)
     header[:8] = b"BLAH2IQ\0"

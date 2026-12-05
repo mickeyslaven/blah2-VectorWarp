@@ -15904,17 +15904,17 @@
     },
     {
       "owner": "ATSC-1.0 full 8-VSB reference remodulation (CPU & Vulkan GPU), 2026-12-05",
-      "purpose": "Add full ATSC-1.0 8-VSB physical-layer demodulation, IB-DFE multipath equalization, 12-way trellis Viterbi + RS(207,187) FEC decoding, and clean reference remodulation on CPU (Atsc8VsbCodec, AtscFullRemodulator) and Vulkan GPU (GpuAtscRemod, GpuAtscRemodShader), wired through CanonicalRadar, GpuResidentFrame/Module/Wire, API/UI controls, and parity/replay tests for v0.1.39.",
+      "purpose": "Add full ATSC-1.0 8-VSB physical-layer demodulation, IB-DFE multipath equalization, 12-way trellis Viterbi + RS(207,187) FEC decoding, and clean reference remodulation on CPU (Atsc8VsbCodec, AtscFullRemodulator) and Vulkan GPU (GpuAtscRemod, GpuAtscRemodShader), plus 48-bit float-float power-of-2 Stockham FFT wideband channelization in GpuWidebandStage (eliminating multi-lane stopband rounding leakage into post-clutter maps on all wide GPUs), fail-closed resident replay stop handling in blah2.cpp, and blah2Atsc8VsbCodec test target linkage for v0.1.39.",
       "rejected_reuse": "Reused canonical Atsc8VsbCodec via blah2Atsc8VsbCodec across both CPU blah2RadarDsp and Vulkan blah2GpuResidentVulkan without duplicating source files, and extended existing AtscPilotQuality, CanonicalRadar, GpuResidentFrame, and config_ui owners instead of creating parallel pipelines.",
       "cleanup_plan": "Enforce exact measured ceilings with no spare headroom and verify full C++ ctest, Vulkan parity, API/DOM, canonical architecture, and repository budget test suites before merging PR #131.",
       "changes": {
         "context_characters:build-integration": [
           112783,
-          115660
+          115679
         ],
         "context_characters:build-integration/contracts": [
           1769162,
-          1899432
+          1899538
         ],
         "context_characters:configuration-policy": [
           238966,
@@ -15934,7 +15934,7 @@
         ],
         "context_characters:native-ambiguity/contracts": [
           1175618,
-          1176095
+          1187298
         ],
         "context_characters:native-analysis/contracts": [
           133097,
@@ -15956,6 +15956,10 @@
           505054,
           509937
         ],
+        "context_characters:native-runtime": [
+          222356,
+          222462
+        ],
         "context_characters:native-runtime/contracts": [
           329061,
           329068
@@ -15966,11 +15970,11 @@
         ],
         "context_characters:production": [
           9455115,
-          9764118
+          9775446
         ],
         "context_characters:qualified-private-gpu": [
           796200,
-          956297
+          967500
         ],
         "context_characters:qualified-private-gpu/contracts": [
           293556,
@@ -16062,7 +16066,7 @@
         ],
         "context_lines:build-integration/contracts": [
           34555,
-          37629
+          37632
         ],
         "context_lines:configuration-policy": [
           3513,
@@ -16082,7 +16086,7 @@
         ],
         "context_lines:native-ambiguity/contracts": [
           20603,
-          20617
+          20790
         ],
         "context_lines:native-analysis/contracts": [
           2884,
@@ -16104,17 +16108,21 @@
           8998,
           9111
         ],
+        "context_lines:native-runtime": [
+          3958,
+          3961
+        ],
         "context_lines:operational-tools/contracts": [
           11874,
           11876
         ],
         "context_lines:production": [
           172174,
-          179352
+          179528
         ],
         "context_lines:qualified-private-gpu": [
           14263,
-          17970
+          18143
         ],
         "context_lines:qualified-private-gpu/contracts": [
           6041,
@@ -16142,11 +16150,11 @@
         ],
         "context_tokens:build-integration": [
           17882,
-          18271
+          18272
         ],
         "context_tokens:build-integration/contracts": [
           433345,
-          469118
+          469145
         ],
         "context_tokens:configuration-policy": [
           57537,
@@ -16166,7 +16174,7 @@
         ],
         "context_tokens:native-ambiguity/contracts": [
           288811,
-          288906
+          292712
         ],
         "context_tokens:native-analysis/contracts": [
           33279,
@@ -16188,6 +16196,10 @@
           126681,
           127702
         ],
+        "context_tokens:native-runtime": [
+          44551,
+          44578
+        ],
         "context_tokens:native-runtime/contracts": [
           83086,
           83088
@@ -16198,11 +16210,11 @@
         ],
         "context_tokens:production": [
           2386149,
-          2470974
+          2474808
         ],
         "context_tokens:qualified-private-gpu": [
           234847,
-          280171
+          283977
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           83398,
@@ -16246,7 +16258,7 @@
         ],
         "lines:core": [
           14263,
-          17970
+          18143
         ],
         "lines:html": [
           15877,
@@ -16258,11 +16270,15 @@
         ],
         "lines:src": [
           71644,
-          75047
+          75050
         ],
         "oversized_bytes:html/js/config_ui.js": [
           208139,
           208779
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          222356,
+          222462
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           158218,
@@ -16283,6 +16299,10 @@
         "oversized_lines:html/js/config_ui.js": [
           3770,
           3779
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          3958,
+          3961
         ],
         "oversized_lines:src/process/conditioning/AtscFullRemodulator.cpp": [
           0,

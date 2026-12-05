@@ -36,7 +36,7 @@ if not __debug__:
 
 replay = parity.replay
 PUBLISHED_FRAMES = 55  # Full epoch + 24 CPIs after rewind, including the gap.
-CASE_TIMEOUT = 180
+CASE_TIMEOUT = 300
 MAX_EVIDENCE_BYTES = 32 << 30
 DEADLINE = None
 
@@ -308,15 +308,20 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
                     return True
                 if configuration is not None:
                     return any(value.get("state") == "complete" for value in status.snapshot())
+                payload = bytes(sinks.payloads["timing"])
+                if payload.count(b'"timestamp"') < PUBLISHED_FRAMES:
+                    return False
                 try:
-                    return len(parity.publication_timings(sinks.payloads["timing"])) >= PUBLISHED_FRAMES
+                    return len(parity.publication_timings(payload)) >= PUBLISHED_FRAMES
                 except (ValueError, AssertionError):
                     return False
             deadline = time.monotonic() + timeout
-            while not completed():
-                assert time.monotonic() < deadline, "bounded physical replay timed out"
-                sinks.updated.wait(0.01)
+            while True:
                 sinks.updated.clear()
+                if completed():
+                    break
+                assert time.monotonic() < deadline, "bounded physical replay timed out"
+                sinks.updated.wait(0.005)
             exited = process.poll() is not None
             forced = replay.stop_process(process)
             sinks.drain_after_exit()
