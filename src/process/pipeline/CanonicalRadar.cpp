@@ -1716,7 +1716,7 @@ struct RadarBank::Context
             startup::fillIq(input,samples,frame);
             const uint64_t ts=1000+uint64_t(frame)*samples*1000/definition.outputRateHz;
             const uint64_t firstSample=uint64_t(frame)*stepSamples;
-            resident::Frame endpoint{++residentLogical,++residentConsumed,ts,
+            resident::Frame endpoint{uint64_t(frame)+1,uint64_t(frame)+1,ts,
               {0,coh.sourcePlan,firstSample,firstSample+stepSamples,qualificationLaneIndex}};
             residentFrontend->begin(ownedChannels,endpoint);
             (void)residentFrontend->format(ts,config.bearingPublication,false,{},{},true,false);
@@ -1725,7 +1725,7 @@ struct RadarBank::Context
             std::cerr<<"[Startup] resident canonical warmup frame="<<(frame+1)<<"/"<<warmupFrames
               <<" frame_ms="<<std::llround(elapsedMs(t0))<<" publish=0\n";
           }
-          residentFrontend->resetInput();
+          residentFrontend->completeWarmup();
           residentSourceOffset.reset();
           residentPilotGroupDelay.reset();
           for(auto& channel:ownedChannels)channel->clear();
@@ -1880,6 +1880,9 @@ struct RadarBank::Context
     // while capture is still dormant, and accepted device qualification stays.
     stages->resetReference();
     products->reset("startup_qualification_complete");
+    if (residentFrontend && residentFrontend->config().detector.enabled &&
+        residentFrontend->config().detector.integrationCpis > 1)
+      residentFrontend->resetInput();
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
     atscPilotProjectionMetrics.reset();

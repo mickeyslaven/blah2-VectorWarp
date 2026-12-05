@@ -42,7 +42,7 @@ class Coordinator {
  bool haveReferenceCheckpoint_=false;
  bool replayObserver_=false,replayClutterObserver_=false,nativeCafObserver_=false;
  Frame pendingFrame_{};
- uint64_t temporalEpoch_=1,temporalSequence_=0,lastConsumedSequence_=0;
+ uint64_t temporalEpoch_=1,temporalSequence_=0,lastConsumedSequence_=0,warmupOffset_=0;
  std::vector<uint64_t> temporalSequences_;
  QualificationHistory<std::complex<double>> startupMaps_;
  std::unique_ptr<pipeline::ProductStages> productOracle_;
@@ -254,13 +254,17 @@ public:
  void enableNativeCafObserver(){wire::require(!haveReferenceCheckpoint_,"Native CAF observation must precede input");nativeCafObserver_=true;}
  Span<const std::complex<double>> observedReference()const{wire::require(replayObserver_||nativeCafObserver_,"Resident observer is not enabled");return ready_.reference;}
  uint64_t observedSharedReservationBytes()const{wire::require(replayObserver_,"Resident observer is not enabled");return session_->layout().bytes;}
- void begin(const std::vector<std::unique_ptr<IqData>>& capture,Frame frame){sessionCall([&]{clearBorrowed();pendingFrame_=frame;auto input=session_->input();copyCanonicalInput(config(),input,capture,[](const auto& channel){wire::require(bool(channel),"Resident captured channel absent");return channel->sample_view();});canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};});}
+ Frame applyWarmupOffset(Frame frame)const{
+  if(warmupOffset_){frame.logicalId+=warmupOffset_;frame.consumedSequence+=warmupOffset_;}
+  return frame;
+ }
+ void begin(const std::vector<std::unique_ptr<IqData>>& capture,Frame frame){sessionCall([&]{clearBorrowed();frame=applyWarmupOffset(frame);pendingFrame_=frame;auto input=session_->input();copyCanonicalInput(config(),input,capture,[](const auto& channel){wire::require(bool(channel),"Resident captured channel absent");return channel->sample_view();});canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};});}
  void beginDevice(Frame frame){sessionCall([&]{
   wire::require(config().coherent.enabled&&config().coherent.deviceSource,"Resident source is not device-backed");
-  clearBorrowed();pendingFrame_=frame;qualification_.begin();session_->begin(frame);
+  clearBorrowed();frame=applyWarmupOffset(frame);pendingFrame_=frame;qualification_.begin();session_->begin(frame);
  });}
  void begin(const iq::CoherentSamples& capture,size_t first,Frame frame){sessionCall([&]{
-  clearBorrowed();pendingFrame_=frame;auto input=session_->input();
+  clearBorrowed();frame=applyWarmupOffset(frame);pendingFrame_=frame;auto input=session_->input();
   copyCanonicalSignalInput(config(),input,capture,first);
   canonical_=input.data;qualification_.begin();uint64_t diagnostics=qualifying()?(bit(Section::fullReference)|bit(Section::filtered)):0;if(replayObserver_||nativeCafObserver_)diagnostics|=bit(Section::fullReference);if(replayClutterObserver_)diagnostics|=bit(Section::filtered);if(config().presence&bit(Section::detectionCells))diagnostics|=bit(Section::detectionCells);session_->begin(frame,diagnostics);if(config().coherent.enabled)return;ready_=session_->receiveReferenceReady();wire::require(ready_.referenceCheckpoint.size==referenceCheckpoint_.size(),"Resident acknowledged reference checkpoint shape");std::memcpy(referenceCheckpoint_.data(),ready_.referenceCheckpoint.data,referenceCheckpoint_.size());haveReferenceCheckpoint_=true;ready_.referenceCheckpoint={referenceCheckpoint_.data(),referenceCheckpoint_.size()};
  });}
@@ -633,7 +637,7 @@ public:
    session_=createProcess(productionConfig,options_);
    wire::require(session_->qualificationIdentity()==identity,
     "Resident production instance differs from privately qualified config/module/device");
-   temporalEpoch_=1;temporalSequence_=0;lastConsumedSequence_=0;temporalSequences_.clear();pendingFrame_={};
+   temporalEpoch_=1;temporalSequence_=0;lastConsumedSequence_=0;warmupOffset_=0;temporalSequences_.clear();pendingFrame_={};
    startupMaps_.clear();productOracle_.reset();independentMapOracle_.reset();independentMapChecks_=0;privateStartup_=false;startupTarget_.reset();
    status_.state="ready";
    status_.reason="GPU-resident stages qualified before capture; synthetic state reset";
@@ -644,6 +648,11 @@ public:
   }
  }
  std::vector<uint8_t> snapshot(){return sessionCall([&]{return session_->snapshot();});}
+ void completeWarmup(){
+  warmupOffset_=std::max(lastConsumedSequence_,pendingFrame_.consumedSequence);
+  resetInput();
+  temporalEpoch_=1;
+ }
  void resetInput(){startupCalibration_.clear();startupTarget_.reset();startupGate_=0;startupUnitEchoPower_=0;startupMaps_.clear();productOracle_.reset();independentMapOracle_.reset();independentMapChecks_=0;sessionCall([&]{session_->resetInput();});
   clearBorrowed();qualification_.resetInput();
   temporalSequences_.clear();temporalSequence_=0;if(++temporalEpoch_==0)throw std::overflow_error("Resident temporal epoch exhausted");

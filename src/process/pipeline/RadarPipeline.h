@@ -437,10 +437,9 @@ public:
     tracker.setReplayBirthReceipts(observeBirths);
   }
   void reset(const char* = "explicit_reset") {
-    if (integration && integration->observed()) integration->reset();
+    if (integration) integration->reset();
     if (singleCpiEvidence_.current().depth) singleCpiEvidence_.reset();
-    if (temporalClock_.current().depth) temporalClock_.reset();
-    temporalAvailable_ = 0;
+    temporalClock_.reset(); temporalAvailable_ = 0;
     if (temporal_) try { temporal_->reset(); }
     catch (const std::exception& error) {
       std::cerr << "GPU temporal fallback phase=reset reason=" << gpuDiagnosticString(error.what()) << '\n';

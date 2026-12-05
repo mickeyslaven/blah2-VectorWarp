@@ -235,7 +235,7 @@ void contiguous_float_contracts() {
 
   // Receiver acquisition and consumer retirement share only the bounded pool.
   // Exercise cross-thread reuse independently of their separately locked FIFOs.
-  auto concurrent = std::make_shared<FloatCaptureBlockPool>(64, 192, 4);
+  auto concurrent = std::make_shared<FloatCaptureBlockPool>(64, 64, 4);
   std::atomic<bool> start{false};
   std::vector<std::future<void>> workers;
   for (unsigned worker = 0; worker < 4; ++worker)
@@ -265,13 +265,13 @@ void contiguous_float_contracts() {
     "Pool exhaustion changed ownership or the allocation bound");
 
   // Warm only two blocks, irrespective of a much larger sample budget. The
-  // fixed high-water allocation bound is ceil(budget / CPI) plus one block
-  // for head/tail fragmentation; active staging remains separately owned.
+  // fixed high-water allocation bound is ceil(budget / CPI) plus three blocks
+  // for dual-queue head/tail fragmentation across producer + pending queues.
   for (unsigned capacity : {20u, 23u, 80u}) {
     IqData warm(capacity); warm.enable_float_capture(10, 2);
     const auto before = warm.float_capture_pool_stats();
     require(before.allocated == 2 && before.allocations == 2 &&
-      before.limit == (capacity + 9) / 10 + 1,
+      before.limit == (capacity + 9) / 10 + 3,
       "Native warmup allocated the backlog budget or lost its partial bound");
     std::vector<Sample> boundedInput(capacity, {3, -4});
     warm.append_unlocked(boundedInput);
@@ -287,6 +287,25 @@ void contiguous_float_contracts() {
       !warm.get_dropped_samples() &&
       warm.float_capture_pool_stats().allocated <= before.limit,
       "Native partial-block refill exceeded its queue/allocation budget");
+  }
+  // Dual-queue overflow regression: unaligned packets overflow capture ring,
+  // consumer transfers complete blocks leaving a fragmented pending tail and a
+  // partial producer tail, then producer overflows again within reduced budget.
+  {
+    constexpr std::size_t cpi = 100, budget = 200, pkt = 37;
+    IqData dual(budget); dual.enable_float_capture(cpi, 2);
+    dual.prepare_float_capture_reserve();
+    FloatCaptureChunkQueue pending;
+    std::vector<Sample> chunk(pkt, {1.f, -1.f}), stage(cpi);
+    for (int i = 0; i < 8; ++i) dual.append_unlocked(chunk);
+    require(dual.get_dropped_samples() > 0, "Expected initial overflow");
+    pending.push(dual.take_float_blocks(cpi));
+    pending.take(cpi, stage);
+    dual.set_capacity_unlocked(budget - pending.size());
+    for (int i = 0; i < 16; ++i) dual.append_unlocked(chunk);
+    require(dual.get_length() + pending.size() == budget &&
+      dual.float_capture_pool_stats().allocated <= dual.float_capture_pool_stats().limit,
+      "Dual-queue overflow exhausted float capture block pool");
   }
 
   // Two prepared blocks are a startup reservation, never an allocation cap.
@@ -464,7 +483,7 @@ void deterministic_reserve_contracts() {
   // limit=4, warm=2+1: the helper owns the last slot and acquire must wait
   // rather than exhaust or allocate a fifth block.
   {
-    ReserveGate gate;Pool pool(8,24,2);
+    ReserveGate gate;Pool pool(8,8,2);
     FloatCaptureBlockPoolTestAccess::allocator(pool,ReserveGate::allocate,&gate);
     pool.prepare_reserve();std::vector<Pool::Buffer> held;
     for(unsigned i=0;i<3;++i)held.push_back(pool.acquire());
@@ -486,7 +505,7 @@ void deterministic_reserve_contracts() {
   // concurrently. Retiring that full block must not hold the pool mutex, but it
   // remains charged until destruction so physical storage cannot exceed limit.
   {
-    ReserveGate allocation;RetireGate retirement;Pool pool(8,24,2);
+    ReserveGate allocation;RetireGate retirement;Pool pool(8,8,2);
     FloatCaptureBlockPoolTestAccess::allocator(pool,ReserveGate::allocate,&allocation);
     FloatCaptureBlockPoolTestAccess::retirer(pool,RetireGate::retire,&retirement);
     pool.prepare_reserve();std::vector<Pool::Buffer> held;
@@ -521,7 +540,7 @@ void deterministic_reserve_contracts() {
   // reacquiring the pool mutex around destruction or invalidating callers.
   {
     ReserveGate allocation;RetireGate retirement;
-    auto pool=std::make_unique<Pool>(8,24,2);
+    auto pool=std::make_unique<Pool>(8,8,2);
     FloatCaptureBlockPoolTestAccess::allocator(*pool,ReserveGate::allocate,&allocation);
     FloatCaptureBlockPoolTestAccess::retirer(*pool,RetireGate::retire,&retirement);
     pool->prepare_reserve();std::vector<Pool::Buffer> held;
@@ -561,7 +580,7 @@ void deterministic_reserve_contracts() {
   }
   // Shutdown joins an in-flight allocation without holding the pool mutex.
   {
-    ReserveGate gate;auto pool=std::make_unique<Pool>(8,24,2);
+    ReserveGate gate;auto pool=std::make_unique<Pool>(8,8,2);
     FloatCaptureBlockPoolTestAccess::allocator(*pool,ReserveGate::allocate,&gate);
     pool->prepare_reserve();std::vector<Pool::Buffer> held;
     for(unsigned i=0;i<3;++i)

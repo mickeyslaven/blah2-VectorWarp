@@ -506,7 +506,6 @@ public:
         causalExecutor_ = std::make_unique<utility::FixedExecutor>(CoherentIntegrationMetrics::causalWorkers);
     }
   }
-  bool observed() const noexcept { return clock_.current().depth != 0; }
   void reset(bool retainPendingDispositions = false) {
     evidence_.reset(); clock_.reset();
     firstSamples_.clear();
