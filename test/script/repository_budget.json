@@ -16341,6 +16341,42 @@
           2921
         ]
       }
+    },
+    {
+      "owner": "Gate physical-GPU ATSC remodulation CTest on BLAH2_TEST_PHYSICAL_GPU (downward ratchet), 2026-12-05",
+      "purpose": "Replace unconditional elseif(APPLE) physical-GPU CTest registration in cmake/GpuProcessTests.cmake with elseif(BLAH2_TEST_PHYSICAL_GPU) matching all other physical-GPU tests so headless macos-15-intel CI runners with BLAH2_TEST_PHYSICAL_GPU=OFF do not abort trying to initialize Metal/Vulkan, and seal the resulting exact 1-line/19-char/4-token downward ratchet.",
+      "rejected_reuse": "Reused the existing BLAH2_TEST_PHYSICAL_GPU option and physical-gpu label pattern already enforced by script/build-macos.sh and test_ci_workflows.py instead of adding platform-specific skip hacks.",
+      "cleanup_plan": "Seal all seven exact downward reductions with zero spare headroom; testGpuAtscRemodVulkan continues to compile on all platforms and runs under BLAH2_TEST_SOFTWARE_VULKAN or BLAH2_TEST_PHYSICAL_GPU.",
+      "changes": {
+        "context_characters:build-integration": [
+          115679,
+          115660
+        ],
+        "context_characters:production": [
+          9779540,
+          9779521
+        ],
+        "context_lines:build-integration": [
+          2079,
+          2078
+        ],
+        "context_lines:production": [
+          179602,
+          179601
+        ],
+        "context_tokens:build-integration": [
+          18272,
+          18268
+        ],
+        "context_tokens:production": [
+          2476235,
+          2476231
+        ],
+        "lines:cmake": [
+          1394,
+          1393
+        ]
+      }
     }
   ],
   "context_snapshot": {

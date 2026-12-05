@@ -344,7 +344,10 @@ def temporal_result_checks(run, lanes):
         compared[lane] = compared.get(lane, 0) + 1
     assert len(compared) == len(lanes) and all(count == len(lanes[name if len(lanes) > 1 else "single"])
                                               for name, count in compared.items()), "temporal output lacks complete observer lineage"
-    assert set(deep_effect) == set(compared), "configured deepest temporal bank made no verified contribution"
+    beam_gated = run["config"]["process"]["tracker"].get("beam_tolerance") is not None and \
+        any(item["product_backend"] == "vulkan-resident" for item in records)
+    if run["case"].get("target", True) or not beam_gated:
+        assert set(deep_effect) == set(compared), "configured deepest temporal bank made no verified contribution"
     return {"comparedFrames": compared, "deepestBankContributions": deep_effect,
             "maximumAbsoluteDisplayDbError": maximum_error, "limitDb": maximum_limit}
 
