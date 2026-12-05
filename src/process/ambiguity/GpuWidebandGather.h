@@ -64,11 +64,55 @@ void main(){
 )glsl";
   if (folded)
     source += R"glsl( uint phaseOffset=a.z==0u?p.decimation:a.z;
- uint small=(p.overlap+currentIndex%p.hop-phaseOffset)/p.decimation;
+ uint small=(p.overlap+(currentIndex-block*p.hop)-phaseOffset)/p.decimation;
  outputData[outputIndex]=work[batch*p.inverse+small];
 })glsl";
   else
-    source += R"glsl( uint j=p.overlap+currentIndex%p.hop;
+    source += R"glsl( uint j=p.overlap+(currentIndex-block*p.hop);
+ outputData[outputIndex]=work[batch*p.fft+j];
+})glsl";
+  return source;
+}
+
+struct GatherRingPush
+{
+  uint32_t count, channels, fft, hop, overlap, blocks, firstBlock, activeBlocks;
+  uint32_t decimation, inverse, lane, firstOutput, ringCapacity, ringHead;
+};
+static_assert(sizeof(GatherRingPush) == 56, "Internal gather ring push layout changed");
+
+inline std::string gatherRingShaderSource(bool folded)
+{
+  std::string source = R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer Work{vec2 work[];};
+layout(binding=1) readonly buffer Lanes{uvec4 words[];};
+layout(binding=2) writeonly buffer Output{vec2 outputData[];};
+layout(push_constant) uniform P{
+ uint count;uint channels;uint fft;uint hop;uint overlap;uint blocks;
+ uint firstBlock;uint activeBlocks;uint decimation;uint inverse;
+ uint lane;uint firstOutput;uint ringCapacity;uint ringHead;
+}p;
+void main(){
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
+ if(i>=p.count)return;
+ uvec4 a=words[p.lane*4u];
+ uint samples=p.count/p.channels,channel=i/samples;
+ uint outIndex=p.firstOutput+i-channel*samples;
+ uint currentIndex=a.z+outIndex*a.w,block=currentIndex/p.hop;
+ if(block<p.firstBlock||block>=p.firstBlock+p.activeBlocks)return;
+ uint slot=block-p.firstBlock,batch=(p.lane*p.channels+channel)*p.blocks+slot;
+ uint ringSlot=p.ringHead+outIndex;
+ if(ringSlot>=p.ringCapacity){ringSlot-=p.ringCapacity;if(ringSlot>=p.ringCapacity)ringSlot%=p.ringCapacity;}
+ uint outputIndex=channel*p.ringCapacity+ringSlot;
+)glsl";
+  if (folded)
+    source += R"glsl( uint phaseOffset=a.z==0u?p.decimation:a.z;
+ uint small=(p.overlap+(currentIndex-block*p.hop)-phaseOffset)/p.decimation;
+ outputData[outputIndex]=work[batch*p.inverse+small];
+})glsl";
+  else
+    source += R"glsl( uint j=p.overlap+(currentIndex-block*p.hop);
  outputData[outputIndex]=work[batch*p.fft+j];
 })glsl";
   return source;

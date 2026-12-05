@@ -144,7 +144,7 @@ inline Layout validate(const PostprocessConfig& c,uint32_t rows,uint32_t columns
   throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED counter capacity");
  return l;
 }
-const std::string common=std::string("#version 450\n")+float_float::glsl+R"glsl(
+const std::string common=std::string("#version 450\n")+float_float::glsl+float_float::logGlsl+R"glsl(
 layout(local_size_x=128) in;
 layout(binding=0) buffer Metadata { uint m[]; };
 layout(binding=1) readonly buffer Fused { uvec4 fused[]; };
@@ -173,13 +173,15 @@ uint bankKeep(uint pass,uint cell){return pass==0u||currentPass(pass)?m[40]+cell
 uint bankRecord(uint pass,uint cell){return currentPass(pass)?m[43]+8u*cell:(pass==0u?m[42]+6u*cell:m[57]+(8u*(pass-1u)+2u)*m[34]+6u*cell);}
 uvec2 bankPowerBits(uint pass,uint cell){return currentPass(pass)?currentPower[cell]:tbdBanks[(pass-1u)*m[34]+cell];}
 vec2 bankPower(uint pass,uint cell){return ff_from_f64_bits(bankPowerBits(pass,cell));}
+uint bankPower32Offset(uint pass){return currentPass(pass)?4u*m[34]:(pass-1u)*m[34];}
+float bankPower32(uint pass,uint cell){return uintBitsToFloat(s[bankPower32Offset(pass)+cell]);}
 uint bankFlag(uint pass){return currentPass(pass)?128u:1u<<(pass+2u);}
 vec2 positiveLog10(vec2 x){
  if(!finiteD(x)||!(x.x>0.0)){reject(101u);return vec2(0.0);}
  return ff_log10(x);
 }
 vec2 bankSnr(uint pass,uint cell){if(pass==0u)return readS(m[38]+2u*cell);
- vec2 power=bankPower(pass,cell);
+ vec2 power=(m[78]&2u)!=0u?ff_from_f32(bankPower32(pass,cell)):bankPower(pass,cell);
  if(!finiteD(power)||power.x<0.0)return ff_nan();
  vec2 amplitude=ff_sqrt(power),level=ff_le(amplitude,vec2(1e-30,0.0))?vec2(-300.0,0.0):ff_mul_f32(positiveLog10(amplitude),10.0);
  return ff_sub(level,readD(m[56]+2u*(pass-1u)));}
@@ -192,7 +194,10 @@ uint levelsCell(){uint i=indexOf();if(i>=m[34])return 0u;
   (fy.x>=0.0&&ff_lt(fy,ff_from_u32(m[75]))&&ff_eq(ff_from_u32(beam),fy));
  if(i==0u){m[18]=m[72];m[19]=m[73];m[20]=m[49];m[21]=m[32];m[22]=m[33];m[27]=m[74];m[28]=m[78]!=0u?(m[79]+1u>=m[74]?1u:0u):(m[74]==2u&&f64_bits_finite(history[i])?1u:0u);m[29]=m[76]|(m[93]<<16u)|(!f64_bits_is_zero(uvec2(m[94],m[95]))?0x40000000u:0u);m[30]=m[77];m[31]=m[75];}
  if(fx.x<0.0||!validBeam){reject(201u);return 0u;}
- vec2 current=ff_mul(fx,fx);currentPower[i]=f64_bits_from_ff(current);s[m[39]+i]=(m[75]==0u?0u:(beam+1u)<<8u)|(m[74]==2u?130u<<17u:0u);
+ vec2 current=ff_mul(fx,fx);
+ if((m[78]&2u)!=0u)s[4u*m[34]+i]=floatBitsToUint(current.x);
+ else currentPower[i]=f64_bits_from_ff(current);
+ s[m[39]+i]=(m[75]==0u?0u:(beam+1u)<<8u)|(m[74]==2u?130u<<17u:0u);
  if(m[86]!=0u)s[m[86]+i]=0u;
  if(m[78]!=0u){uint historyAt=(m[79]%m[74])*m[34]+i;if((m[78]&2u)==0u)history[historyAt]=f64_bits_from_ff(current);history32[historyAt]=current.x;
   if(m[77]!=0xffffffffu)angleHistory[historyAt]=m[75]==0u?0u:beam+1u;}
@@ -217,7 +222,7 @@ uint levelsCell(){uint i=indexOf();if(i>=m[34])return 0u;
 shared uint levelsOk[128];
 void main(){uint lane=gl_LocalInvocationID.x;levelsOk[lane]=levelsCell();barrier();
  for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)levelsOk[lane]+=levelsOk[lane+stride];barrier();}
- if(lane==0u&&levelsOk[0]!=0u)atomicAdd(m[1],levelsOk[0]);
+ if(lane==0u&&levelsOk[0]!=0u){atomicAdd(m[1],levelsOk[0]);if(p.a!=0u)atomicAdd(m[3],levelsOk[0]);}
 }
 )glsl";
 const char* tbdBody=R"glsl(
@@ -331,6 +336,26 @@ shared vec2 metricSum[128], metricMax[128];shared uint metricValid[128];
 void main(){
  if(m[0]!=0u)return;uint lane=gl_LocalInvocationID.x,first=indexOf()-lane,tile=first/128u;
  uint count=first>=m[34]?0u:min(128u,m[34]-first);
+ if((m[78]&2u)!=0u){
+  float valF=0.0;
+  if(lane<count)valF=p.a==0u?f32_from_f64_bits(uvec2(s[m[36]+2u*(first+lane)],s[m[36]+2u*(first+lane)+1u])):bankPower32(p.a,first+lane);
+  bool valid=lane<count&&(p.a==0u||(!isnan(valF)&&!isinf(valF)&&valF>=0.0));
+  metricValid[lane]=valid?1u:0u;
+  float vf=0.0;
+  if(valid){
+   if(p.a!=0u){float amp=sqrt(valF);vf=amp<=1e-30?-300.0:10.0*0.3010299956639812*log2(amp);}
+   else vf=valF;
+  }
+  metricSum[lane]=vec2(vf,0.0);metricMax[lane]=vec2(valid?vf:-3.4e38,0.0);barrier();
+  for(uint stride=64u;stride>0u;stride>>=1u){
+   if(lane<stride){metricSum[lane].x+=metricSum[lane+stride].x;metricMax[lane].x=max(metricMax[lane].x,metricMax[lane+stride].x);metricValid[lane]+=metricValid[lane+stride];}
+   barrier();
+  }
+  if(lane!=0u||count==0u)return;
+  uint at=m[91]+4u*tile;writeS(at,ff_from_f32(metricSum[0].x));writeS(at+2u,p.a==0u?ff_from_f32(metricMax[0].x):ff_from_u32(metricValid[0]));
+  if(p.a==0u||p.b!=0u)atomicAdd(m[2],count);
+  return;
+ }
  uvec2 rawBits=lane<count?(p.a==0u?uvec2(s[m[36]+2u*(first+lane)],s[m[36]+2u*(first+lane)+1u]):bankPowerBits(p.a,first+lane)):uvec2(0u);
  vec2 rawVal=lane<count?ff_from_f64_bits(rawBits):vec2(0.0);
  bool valid=lane<count&&(p.a==0u||(finiteD(rawVal)&&rawVal.x>=0.0));
@@ -346,7 +371,7 @@ void main(){
   barrier();
  }
  if(lane!=0u||count==0u)return;
- uint at=m[91]+4u*tile;writeS(at,metricSum[0]);writeS(at+2u,p.a==0u?metricMax[0]:ff_from_u32(metricValid[0]));if(p.a==0u)atomicAdd(m[2],count);
+ uint at=m[91]+4u*tile;writeS(at,metricSum[0]);writeS(at+2u,p.a==0u?metricMax[0]:ff_from_u32(metricValid[0]));if(p.a==0u||p.b!=0u)atomicAdd(m[2],count);
 }
 )glsl";
 const char* metricsFinishBody=R"glsl(
@@ -401,9 +426,17 @@ void cfarCell(inout uvec4 counts){uint i=indexOf();if(i>=m[34]||m[0]!=0u)return;
  uint row=i/m[33],column=i%m[33];counts.x=1u;
  if(ff_lt(ff_abs(dopplerAt(row)),readD(52u))||ff_lt(delayAt(column),ff_from_i32(int(m[51]))))return;
  uint at=m[46]+m[84]*column,n=m[at+4u];if(n==0u)return;counts.y=n;uvec2 cutBits=detectorPowerBits(i);vec2 cut=ff_from_f64_bits(cutBits);if(!finiteD(cut)||(p.a!=0u&&cut.x<0.0))return;
- vec2 trainSum=vec2(0.0);for(uint j=m[at];j<m[at+1u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
- for(uint j=m[at+2u];j<m[at+3u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
- if(n==0u)return;
+ vec2 trainSum=vec2(0.0);
+ if((m[78]&2u)!=0u){
+  float trainF=0.0;for(uint j=m[at];j<m[at+1u];++j){float value=f32_from_f64_bits(detectorPowerBits(row*m[33]+j));if(p.a!=0u&&(isnan(value)||isinf(value)||value<0.0)){--n;continue;}trainF+=value;}
+  for(uint j=m[at+2u];j<m[at+3u];++j){float value=f32_from_f64_bits(detectorPowerBits(row*m[33]+j));if(p.a!=0u&&(isnan(value)||isinf(value)||value<0.0)){--n;continue;}trainF+=value;}
+  if(n==0u)return;
+  trainSum=ff_from_f32(trainF);
+ }else{
+  for(uint j=m[at];j<m[at+1u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
+  for(uint j=m[at+2u];j<m[at+3u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
+  if(n==0u)return;
+ }
  vec2 train=ff_div(trainSum,ff_from_u32(n));uint alphaIndex=p.a==0u?0u:p.a-1u;
  uint alphaWord=at+6u+2u*alphaIndex;
  if(n!=m[at+4u]){if(m[54]==0u||n>=m[55]){reject(205u);return;}alphaWord=m[54]+2u*(alphaIndex*m[55]+n);}
@@ -426,10 +459,11 @@ void main(){uvec4 counts=uvec4(0u);cfarCell(counts);uint lane=gl_LocalInvocation
 }
 )glsl";
 const char* refineBody=R"glsl(
+vec4 g_inverse[64];
 vec2 cmul(vec2 a,vec2 b){return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
 bool finiteF(vec2 value){return !any(isnan(value))&&!any(isinf(value));}
 bool finiteZ(vec4 value){return cff_finite(value);}
-float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,vec4 inverse[64],float invT){
+float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,float invT){
  float modelPower=0.0;for(uint c=0u;c<channels;++c){vec2 w=refineWeights[beam*channels+c];
   if(!finiteF(w))return -2.0;modelPower+=dot(w,w);}
  if(isnan(modelPower)||isinf(modelPower))return -2.0;if(!(modelPower>1e-20))return -1.0;
@@ -437,23 +471,27 @@ float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,vec
  if(!adaptive){vec2 numerator=vec2(0.0);for(uint c=0u;c<channels;++c)numerator+=cmul(refineWeights[beam*channels+c],values[c]);
   float power=dot(numerator,numerator);return isnan(power)||isinf(power)?-2.0:power;}
  for(uint c=0u;c<channels;++c)values[c]*=invT;
- for(uint a=0u;a<channels;++a){filtered[a]=cff_zero();for(uint b=0u;b<channels;++b)filtered[a]=cff_add(filtered[a],cff_mul(inverse[a*8u+b],cff_from_vec2(values[b])));if(!finiteZ(filtered[a]))return -2.0;}
+ for(uint a=0u;a<channels;++a){filtered[a]=cff_zero();for(uint b=0u;b<channels;++b)filtered[a]=cff_add(filtered[a],cff_mul(g_inverse[a*8u+b],cff_from_vec2(values[b])));if(!finiteZ(filtered[a]))return -2.0;}
  vec4 numerator=cff_zero(),denominator=cff_zero();for(uint c=0u;c<channels;++c)numerator=cff_add(numerator,cff_mul(cff_from_vec2(refineWeights[beam*channels+c]),filtered[c]));
  for(uint a=0u;a<channels;++a){vec4 z=cff_zero();
-  for(uint b=0u;b<channels;++b){vec4 steering=cff_conj(cff_from_vec2(refineWeights[beam*channels+b]));z=cff_add(z,cff_mul(inverse[a*8u+b],steering));}
+  for(uint b=0u;b<channels;++b){vec4 steering=cff_conj(cff_from_vec2(refineWeights[beam*channels+b]));z=cff_add(z,cff_mul(g_inverse[a*8u+b],steering));}
   denominator=cff_add(denominator,cff_mul(cff_from_vec2(refineWeights[beam*channels+a]),z));}
  if(!finiteZ(numerator)||!finiteZ(denominator)||!(denominator.x>0.0))return -2.0;
  vec2 square=cff_norm2(numerator);float power=ff_div(square,denominator.xy).x;
  return isnan(power)||isinf(power)?-2.0:power;
 }
 bool excluded(uint beam,uint selected,uint fine,uint radius){uint d=beam>selected?beam-selected:selected-beam;return min(d,fine-d)<=radius;}
-void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)return;
+void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u)return;
+ if(p.d!=0){uint cap=uint(p.d),survBase=5u*m[34];
+  if((s[survBase+9u]&2u)==0u&&s[survBase+8u]<=cap){
+   uint mk=s[survBase+8u];if(i>=mk)return;i=s[survBase+16u+5u*cap+i];}}
+ if(s[m[40]+i]==0u)return;
  atomicAdd(m[15],1u);
  uint source=(s[m[41]+i]-1u)%m[34];
  uint row=source/m[33],column=source%m[33],factor=m[81],channels=m[82],fine=m[83];
  s[m[86]+i]=0u;
  uint shifted=(row+m[32]/2u+1u)%m[32],bestBeam=0u,secondBeam=0u,thirdBeam=0u;float best=-1.0,second=-1.0,third=-1.0;
- vec4 covariance[64],inverse[64];for(uint k=0u;k<64u;++k){covariance[k]=cff_zero();inverse[k]=cff_zero();}
+ vec4 covariance[64];for(uint k=0u;k<64u;++k){covariance[k]=cff_zero();g_inverse[k]=cff_zero();}
  bool adaptive=m[87]==1u;uint samples=0u;float invT=1.0;
  if(adaptive){int training=int(m[89]),guard=int(m[88]);
   float maxTrain=0.0;
@@ -471,20 +509,28 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)re
   vec2 load=ff_max(ff_mul_f32(ff_div(trace,denomSC),uintBitsToFloat(m[90])),minLoad);
   if(!finiteD(trace)||!finiteD(load))return;
   vec2 denomS=ff_max(ff_from_u32(samples),vec2(1.0,0.0));
-  for(uint a=0u;a<channels;++a){for(uint b=0u;b<channels;++b)covariance[a*8u+b]=cff_div_real(covariance[a*8u+b],denomS);covariance[a*8u+a].xy=ff_add(covariance[a*8u+a].xy,load);inverse[a*8u+a]=vec4(1.0,0.0,0.0,0.0);}
+  for(uint a=0u;a<channels;++a){for(uint b=0u;b<channels;++b)covariance[a*8u+b]=cff_div_real(covariance[a*8u+b],denomS);covariance[a*8u+a].xy=ff_add(covariance[a*8u+a].xy,load);g_inverse[a*8u+a]=vec4(1.0,0.0,0.0,0.0);}
   for(uint pivot=0u;pivot<channels;++pivot){uint choice=pivot;vec2 magnitude=cff_norm2(covariance[pivot*8u+pivot]);if(!finiteD(magnitude))return;
    for(uint r=pivot+1u;r<channels;++r){vec2 candidate=cff_norm2(covariance[r*8u+pivot]);if(!finiteD(candidate))return;if(ff_gt(candidate,magnitude)){magnitude=candidate;choice=r;}}
    if(!ff_gt(magnitude,vec2(1e-20,0.0))){adaptive=false;break;}
-   if(choice!=pivot)for(uint c=0u;c<channels;++c){vec4 q=covariance[pivot*8u+c];covariance[pivot*8u+c]=covariance[choice*8u+c];covariance[choice*8u+c]=q;q=inverse[pivot*8u+c];inverse[pivot*8u+c]=inverse[choice*8u+c];inverse[choice*8u+c]=q;}
-   vec4 divisor=covariance[pivot*8u+pivot];for(uint c=0u;c<channels;++c){covariance[pivot*8u+c]=cff_div(covariance[pivot*8u+c],divisor);inverse[pivot*8u+c]=cff_div(inverse[pivot*8u+c],divisor);}
-   for(uint r=0u;r<channels;++r)if(r!=pivot){vec4 multiplier=covariance[r*8u+pivot];for(uint c=0u;c<channels;++c){covariance[r*8u+c]=cff_sub(covariance[r*8u+c],cff_mul(multiplier,covariance[pivot*8u+c]));inverse[r*8u+c]=cff_sub(inverse[r*8u+c],cff_mul(multiplier,inverse[pivot*8u+c]));}}
-   for(uint a=0u;a<channels;++a)for(uint b=0u;b<channels;++b)if(!finiteZ(covariance[a*8u+b])||!finiteZ(inverse[a*8u+b]))return;
+   if(choice!=pivot)for(uint c=0u;c<channels;++c){vec4 q=covariance[pivot*8u+c];covariance[pivot*8u+c]=covariance[choice*8u+c];covariance[choice*8u+c]=q;q=g_inverse[pivot*8u+c];g_inverse[pivot*8u+c]=g_inverse[choice*8u+c];g_inverse[choice*8u+c]=q;}
+   vec4 divisor=covariance[pivot*8u+pivot];for(uint c=0u;c<channels;++c){covariance[pivot*8u+c]=cff_div(covariance[pivot*8u+c],divisor);g_inverse[pivot*8u+c]=cff_div(g_inverse[pivot*8u+c],divisor);}
+   for(uint r=0u;r<channels;++r)if(r!=pivot){vec4 multiplier=covariance[r*8u+pivot];for(uint c=0u;c<channels;++c){covariance[r*8u+c]=cff_sub(covariance[r*8u+c],cff_mul(multiplier,covariance[pivot*8u+c]));g_inverse[r*8u+c]=cff_sub(g_inverse[r*8u+c],cff_mul(multiplier,g_inverse[pivot*8u+c]));}}
+   for(uint a=0u;a<channels;++a)for(uint b=0u;b<channels;++b)if(!finiteZ(covariance[a*8u+b])||!finiteZ(g_inverse[a*8u+b]))return;
   }
  }
- for(uint beam=0u;beam<fine;++beam){float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power < -1.0)return;if(power>best){best=power;bestBeam=beam;}}
- if(!(best>0.0)||isnan(best)||isinf(best))return;
- for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power>second){second=power;secondBeam=beam;}}
- for(uint beam=0u;beam<fine;++beam){if(excluded(beam,bestBeam,fine,m[85])||excluded(beam,secondBeam,fine,m[85]))continue;float power=beamScore(beam,channels,source,shifted,adaptive,inverse,invT);if(power>third){third=power;thirdBeam=beam;}}
+ uint passLimit=min(3u,fine+3u);
+ for(uint pass=0u;pass<passLimit;++pass){
+  for(uint beam=0u;beam<fine;++beam){
+   if(pass>0u&&excluded(beam,bestBeam,fine,m[85]))continue;
+   if(pass>1u&&excluded(beam,secondBeam,fine,m[85]))continue;
+   float power=beamScore(beam,channels,source,shifted,adaptive,invT);
+   if(pass==0u){if(power<-1.0)return;if(power>best){best=power;bestBeam=beam;}}
+   else if(pass==1u){if(power>second){second=power;secondBeam=beam;}}
+   else{if(power>third){third=power;thirdBeam=beam;}}
+  }
+  if(pass==0u&&(!(best>0.0)||isnan(best)||isinf(best)))return;
+ }
  float scaleB=best>1e20?1e-20:(best<1e-20?1e20:1.0);float nb=best*scaleB;
  uint ratio2=second>0.0?uint(clamp(floor(31.0*((second*scaleB)/nb)+0.5),0.0,31.0)):0u;
  uint ratio3=third>0.0?uint(clamp(floor(31.0*((third*scaleB)/nb)+0.5),0.0,31.0)):0u;
@@ -495,6 +541,8 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u||s[m[40]+i]==0u)re
 const char* centroidBody=R"glsl(
 bool finiteRecord(uint at){return finiteD(readS(at))&&finiteD(readS(at+2u))&&finiteD(readS(at+4u));}
 void main(){uint i=indexOf();if(i>=p.count||m[0]!=0u)return;
+ if(p.a==0u&&p.d!=0){uint cap=uint(p.d),survBase=5u*m[34],n=s[survBase+(p.b-1u)];
+  if(n<=cap){if(i>=n)return;i=s[survBase+16u+(p.b-1u)*cap+i];}}
  if(p.a==0u&&(s[bankFlags(p.b,i)]&1u)==0u)return;s[bankKeep(p.b,i)]=0u;uint record=bankRecord(p.b,i);
  if(!finiteRecord(record))return;atomicAdd(m[7],1u);vec2 centreSnr=readS(record+4u);bool retain=true;
  if(p.a==0u){uint row=i/m[33],column=i%m[33],rb=m[47]+2u*row,cb=m[48]+2u*column;
@@ -508,10 +556,19 @@ void main(){uint i=indexOf();if(i>=p.count||m[0]!=0u)return;
 }
 )glsl";
 const char* interpolationBody=R"glsl(
-bool usable(uint i){
- if(p.b==0u){uvec4 fb=fused[i];vec2 fx=ff_from_f64_bits(fb.xy),fy=ff_from_f64_bits(fb.zw);
-  return (m[74]==2u?readS(m[37]+2u*i).x>0.0:fx.x>0.0)&&finiteD(fx)&&finiteD(fy)&&finiteD(bankSnr(0u,i));}
- return bankPower(p.b,i).x>0.0&&finiteD(bankSnr(p.b,i));
+bool cellUsableAndSnr(uint idx,out vec2 snrOut){
+ if(p.b==0u){
+  uvec4 fb=fused[idx];vec2 fx=ff_from_f64_bits(fb.xy),fy=ff_from_f64_bits(fb.zw);
+  if(!((m[74]==2u?readS(m[37]+2u*idx).x>0.0:fx.x>0.0)&&finiteD(fx)&&finiteD(fy)))return false;
+  snrOut=readS(m[38]+2u*idx);
+  return finiteD(snrOut);
+ }
+ vec2 power=(m[78]&2u)!=0u?ff_from_f32(bankPower32(p.b,idx)):bankPower(p.b,idx);
+ if(!finiteD(power)||!(power.x>0.0))return false;
+ vec2 amplitude=ff_sqrt(power);
+ vec2 level=ff_le(amplitude,vec2(1e-30,0.0))?vec2(-300.0,0.0):ff_mul_f32(positiveLog10(amplitude),10.0);
+ snrOut=ff_sub(level,readD(m[56]+2u*(p.b-1u)));
+ return finiteD(snrOut);
 }
 bool fit(vec2 left,vec2 centre,vec2 right,out vec2 offset,out vec2 peak){
  vec2 denominator=ff_mul_f32(ff_add(ff_sub(left,ff_mul_f32(centre,2.0)),right),2.0);
@@ -519,7 +576,10 @@ bool fit(vec2 left,vec2 centre,vec2 right,out vec2 offset,out vec2 peak){
  vec2 fittedOffset=ff_div(ff_sub(left,right),denominator);offset=fittedOffset;if(!finiteD(offset)||ff_gt(ff_abs(offset),vec2(1.0,0.0)))return false;
  vec2 fittedPeak=ff_sub(centre,ff_mul_f32(ff_mul(ff_sub(left,right),offset),0.25));peak=fittedPeak;return finiteD(peak);
 }
-void main(){uint i=indexOf();if(i>=p.count||m[0]!=0u||s[bankKeep(p.b,i)]==0u)return;
+void main(){uint i=indexOf();if(i>=p.count||m[0]!=0u)return;
+ if(p.a==0u&&p.d!=0){uint cap=uint(p.d),survBase=5u*m[34],n=s[survBase+(p.b-1u)];
+  if(n<=cap){if(i>=n)return;i=s[survBase+16u+(p.b-1u)*cap+i];}}
+ if(s[bankKeep(p.b,i)]==0u)return;
  uint record=bankRecord(p.b,i);vec2 delay=readS(record),doppler=readS(record+2u),snr=readS(record+4u);
  if(!finiteD(delay)||!finiteD(doppler)||!finiteD(snr)){s[bankKeep(p.b,i)]=0u;return;}
  atomicAdd(m[9],1u);s[bankFlags(p.b,i)]|=2u;
@@ -528,12 +588,25 @@ void main(){uint i=indexOf();if(i>=p.count||m[0]!=0u||s[bankKeep(p.b,i)]==0u)ret
   for(uint c=0u;c<m[33];++c)if(ff_eq(delay,delayAt(c))){column=c;break;}known=row<m[32]&&column<m[33];}
  uint cell=known?row*m[33]+column:0u;
  vec2 fittedDelay=delay,fittedDoppler=doppler,delayPeak=snr,dopplerPeak=snr;bool nonPeak=false;
- if(known&&(m[50]&1u)!=0u&&column>0u&&column+1u<m[33]&&usable(cell-1u)&&usable(cell)&&usable(cell+1u)){
-  vec2 left=bankSnr(p.b,cell-1u),centre=bankSnr(p.b,cell),right=bankSnr(p.b,cell+1u),offset,peak;
-  if(ff_lt(centre,left)||ff_lt(centre,right))nonPeak=true;else if(fit(left,centre,right,offset,peak)){fittedDelay=ff_add(delay,offset);delayPeak=peak;}}
- if(!nonPeak&&known&&(m[50]&2u)!=0u&&row>0u&&row+1u<m[32]&&usable(cell-m[33])&&usable(cell)&&usable(cell+m[33])){
-  vec2 left=bankSnr(p.b,cell-m[33]),centre=bankSnr(p.b,cell),right=bankSnr(p.b,cell+m[33]),offset,peak;
-  if(ff_lt(centre,left)||ff_lt(centre,right))nonPeak=true;else if(fit(left,centre,right,offset,peak)){fittedDoppler=ff_add(doppler,ff_mul(ff_sub(dopplerAt(row+1u),doppler),offset));dopplerPeak=peak;}}
+ uint axisLimit=min(2u,m[32]+2u);
+ for(uint axis=0u;axis<axisLimit;++axis){
+  if(nonPeak||!known)break;
+  bool doAxis=axis==0u?((m[50]&1u)!=0u&&column>0u&&column+1u<m[33]):((m[50]&2u)!=0u&&row>0u&&row+1u<m[32]);
+  if(!doAxis)continue;
+  uint stride=axis==0u?1u:m[33];
+  uint idxs[3]=uint[3](cell-stride,cell,cell+stride);
+  vec2 vals[3];
+  bool ok=true;
+  uint kLimit=min(3u,m[32]+m[33]+3u);
+  for(uint k=0u;k<kLimit;++k){if(!cellUsableAndSnr(idxs[k],vals[k])){ok=false;break;}}
+  if(!ok)continue;
+  vec2 left=vals[0],centre=vals[1],right=vals[2],offset,peak;
+  if(ff_lt(centre,left)||ff_lt(centre,right))nonPeak=true;
+  else if(fit(left,centre,right,offset,peak)){
+   if(axis==0u){fittedDelay=ff_add(delay,offset);delayPeak=peak;}
+   else{fittedDoppler=ff_add(doppler,ff_mul(ff_sub(dopplerAt(row+1u),doppler),offset));dopplerPeak=peak;}
+  }
+ }
  if(nonPeak){s[bankKeep(p.b,i)]=0u;atomicAdd(m[10],1u);return;}
  vec2 finalSnr=ff_max(ff_max(delayPeak,dopplerPeak),snr);
  if(!finiteD(fittedDelay)||!finiteD(fittedDoppler)||!finiteD(finalSnr)){reject(206u);return;}
@@ -570,15 +643,65 @@ const char* temporalMergeBody=R"glsl(
 uint candidateKey(uint record){return candidateKeyAtBits(uvec2(s[record],s[record+1u]),readS(record+2u));}
 uint encodedRecord(uint code){uint at=code-1u;return bankRecord(at/m[34]+1u,at%m[34]);}
 void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u)return;
- if(p.a==0u){uint flags=0u;for(uint pass=1u;pass<=m[80]+2u;++pass)flags|=s[bankFlags(pass,i)]&3u;
+ if(p.a==0u){
+  if(p.d!=0){uint cap=uint(p.d),survBase=5u*m[34];
+   if((s[survBase+9u]&1u)==0u){
+    uint currIdx=m[80]+1u,nCurr=s[survBase+currIdx];
+    if(i>=nCurr)return;
+    uint cell=s[survBase+16u+currIdx*cap+i];
+    uint flags=s[m[39]+cell]&3u;
+    s[m[39]+cell]=flags;
+    if((flags&1u)!=0u)atomicAdd(m[61],1u);
+    if((flags&2u)!=0u)atomicAdd(m[62],1u);
+    return;
+   }}
+  uint flags=0u;for(uint pass=1u;pass<=m[80]+2u;++pass)flags|=s[bankFlags(pass,i)]&3u;
   s[m[39]+i]=(s[m[39]+i]&0xff00u)|flags;s[m[41]+i]=0u;
   if((flags&1u)!=0u)atomicAdd(m[61],1u);if((flags&2u)!=0u)atomicAdd(m[62],1u);return;}
- if(p.a==1u){if(s[bankKeep(p.b,i)]==0u)return;uint record=bankRecord(p.b,i),key=candidateKey(record);
+ if(p.a==5u){
+  if(p.d==0)return;
+  uint cap=uint(p.d),survBase=5u*m[34];
+  if((s[survBase+9u]&1u)!=0u)return;
+  uint passes=m[80]+1u,offset=0u;
+  for(uint pass=1u;pass<=passes;++pass){
+   uint n=s[survBase+(pass-1u)];
+   if(i<offset+n){
+    uint cell=s[survBase+16u+(pass-1u)*cap+(i-offset)];
+    uint bits=s[bankFlags(pass,cell)]&3u;
+    if(bits!=0u){
+     uint old=atomicOr(s[m[39]+cell],bits);
+     if((old&1u)==0u&&(bits&1u)!=0u)atomicAdd(m[61],1u);
+     if((old&2u)==0u&&(bits&2u)!=0u)atomicAdd(m[62],1u);
+    }
+    return;
+   }
+   offset+=n;
+  }
+  return;}
+ if(p.a==1u){
+  uint cap=uint(p.d),survBase=5u*m[34];
+  if(p.d!=0){uint n=s[survBase+(p.b-1u)];
+   if(n<=cap){if(i>=n)return;i=s[survBase+16u+(p.b-1u)*cap+i];}}
+  uint keepVal=s[bankKeep(p.b,i)];
+  if(p.d!=0&&currentPass(p.b))s[m[40]+i]=0u;
+  if(keepVal==0u)return;
+  uint record=bankRecord(p.b,i),key=candidateKey(record);
   if(key==0xffffffffu){reject(211u);return;}uint code=(p.b-1u)*m[34]+i+1u,prior=atomicAdd(s[m[41]+key],0u);
   for(;;){if(prior!=0u){vec2 other=readS(encodedRecord(prior)+4u),value=readS(record+4u);
     if(!temporalCandidateBetter(currentPass(p.b),value,currentPass((prior-1u)/m[34]+1u),
       other,readD(96u),code<prior))return;}
-   uint observed=atomicCompSwap(s[m[41]+key],prior,code);if(observed==prior)return;prior=observed;}}
+   uint observed=atomicCompSwap(s[m[41]+key],prior,code);
+   if(observed==prior){
+    if(p.d!=0&&prior==0u){
+     uint slot=atomicAdd(s[survBase+8u],1u);
+     if(slot<cap)s[survBase+16u+5u*cap+slot]=key;
+     else atomicOr(s[survBase+9u],2u);
+    }
+    return;}
+   prior=observed;}}
+ if(p.d!=0){uint cap=uint(p.d),survBase=5u*m[34];
+  if((s[survBase+9u]&2u)==0u&&s[survBase+8u]<=cap){
+   uint mk=s[survBase+8u];if(i>=mk)return;i=s[survBase+16u+5u*cap+i];}}
  if(p.a==2u){s[m[40]+i]=0u;uint code=s[m[41]+i];if(code==0u)return;uint pass=(code-1u)/m[34]+1u,source=(code-1u)%m[34],record=bankRecord(pass,source);
   for(uint k=0u;k<6u;++k)s[m[42]+6u*i+k]=s[record+k];
   uint motion=currentPass(pass)?0u:s[m[58]+(pass-1u)*m[34]+source];int dc=int(motion<<24u)>>24,dr=int(motion<<16u)>>24;
@@ -609,10 +732,17 @@ void main(){uint i=indexOf(),lane=gl_LocalInvocationID.x,tile=i/128u,tiles=(m[34
 }
 )glsl";
 const char* compactPrefixBody=R"glsl(
-void main(){if(indexOf()!=0u||m[0]!=0u)return;uint count=0u,tiles=(m[34]+127u)/128u;
- for(uint tile=0u;tile<tiles;++tile){uint amount=s[m[43]+tile];s[m[43]+tile]=count;count+=amount;}
- if(p.a==0u){m[11]=count;m[12]=m[34];}else m[14]=count;
- atomicAdd(m[24],tiles);atomicOr(m[26],1u<<p.a);
+shared uint chunkSum[128];
+void main(){if(gl_WorkGroupID.x!=0u||m[0]!=0u)return;
+ uint lane=gl_LocalInvocationID.x,tiles=(m[34]+127u)/128u,perLane=(tiles+127u)/128u;
+ uint start=lane*perLane,end=min(tiles,start+perLane),localSum=0u;
+ for(uint t=start;t<end;++t)localSum+=s[m[43]+t];
+ chunkSum[lane]=localSum;barrier();
+ for(uint d=1u;d<128u;d<<=1u){uint add=lane>=d?chunkSum[lane-d]:0u;barrier();chunkSum[lane]+=add;barrier();}
+ uint base=lane>0u?chunkSum[lane-1u]:0u;
+ for(uint t=start;t<end;++t){uint amt=s[m[43]+t];s[m[43]+t]=base;base+=amt;}
+ if(lane==0u){uint total=chunkSum[127];if(p.a==0u){m[11]=total;m[12]=m[34];}else m[14]=total;
+  atomicAdd(m[24],tiles);atomicOr(m[26],1u<<p.a);}
 }
 )glsl";
 const char* compactScatterBody=R"glsl(
@@ -638,9 +768,215 @@ void main(){uint i=indexOf();if(i>=(p.a==0u?m[11]:m[14])||m[0]!=0u)return;uint c
  atomicAdd(m[p.a==0u?13u:(p.a==1u?16u:17u)],1u);
 }
 )glsl";
+const char* cfarTiledBody=R"glsl(
+shared float tilePower[640];
+shared uvec4 cfarTiledCounts[128];
+void main(){
+ if(m[0]!=0u)return;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint tilesPerRow=p.b;
+ uint row=wg/tilesPerRow,tileCol=wg%tilesPerRow;
+ if(row>=m[32])return;
+ uint lane=gl_LocalInvocationID.x;
+ uint cols=m[33],colBase=tileCol*128u,col=colBase+lane;
+ uint pass=p.a,cells=m[34],rowBase=row*cols,i=rowBase+col;
+ bool inRow=col<cols;
+ uvec4 counts=uvec4(0u);
+ if(inRow){
+  s[bankFlags(pass,i)]=0u;
+  s[bankKeep(pass,i)]=0u;
+  counts.x=1u;
+ }
+ bool rowActive=!ff_lt(ff_abs(dopplerAt(row)),readD(52u));
+ uint lastCol=min(colBase+127u,cols-1u);
+ bool tileActive=rowActive&&!ff_lt(delayAt(lastCol),ff_from_i32(int(m[51])));
+ if(tileActive){
+  int radius=int(p.c);
+  int tileStart=max(0,int(colBase)-radius);
+  int tileEnd=min(int(cols),int(colBase)+128+radius);
+  uint tileLen=uint(tileEnd-tileStart);
+  uint powerBase=bankPower32Offset(pass)+rowBase+uint(tileStart);
+  for(uint k=lane;k<tileLen;k+=128u){
+   float v=uintBitsToFloat(s[powerBase+k]);
+   tilePower[k]=(!isnan(v)&&!isinf(v)&&v>=0.0)?v:-1.0;
+  }
+  barrier();
+  if(inRow&&!ff_lt(delayAt(col),ff_from_i32(int(m[51])))){
+   uint at=m[46]+m[84]*col,n=m[at+4u];
+   if(n!=0u){
+    counts.y=n;
+    float cutF=tilePower[int(col)-tileStart];
+    if(cutF>=0.0){
+     uint lb=uint(int(m[at])-tileStart),le=uint(int(m[at+1u])-tileStart);
+     uint rb=uint(int(m[at+2u])-tileStart),re=uint(int(m[at+3u])-tileStart);
+     float trainF=0.0;
+     for(uint j=lb;j<le;++j){float v=tilePower[j];if(v<0.0){--n;continue;}trainF+=v;}
+     for(uint j=rb;j<re;++j){float v=tilePower[j];if(v<0.0){--n;continue;}trainF+=v;}
+     if(n!=0u){
+      float train=trainF/float(n);
+      uint alphaIndex=pass-1u;
+      uint alphaWord=at+6u+2u*alphaIndex;
+      bool badAlpha=false;
+      if(n!=m[at+4u]){if(m[54]==0u||n>=m[55]){reject(205u);badAlpha=true;}else alphaWord=m[54]+2u*(alphaIndex*m[55]+n);}
+      if(!badAlpha){
+       uvec2 alphaBits=uvec2(m[alphaWord],m[alphaWord+1u]);
+       float alphaF=f32_from_f64_bits(alphaBits);
+       float threshold=alphaF*train;
+       if(isnan(train)||isinf(train)||isnan(threshold)||isinf(threshold)){reject(205u);}
+       else{
+        if(m[59]!=0u)counts.z=1u;
+        if(cutF>threshold){
+         s[bankFlags(pass,i)]=1u|bankFlag(pass);
+         counts.w=1u;
+         uint record=bankRecord(pass,i);
+         writeS(record,delayAt(col));writeS(record+2u,dopplerAt(row));writeS(record+4u,bankSnr(pass,i));
+         uint cap=uint(p.d);
+         if(cap!=0u){
+          uint survBase=5u*cells;
+          uint slot=atomicAdd(s[survBase+(pass-1u)],1u);
+          if(slot<cap)s[survBase+16u+(pass-1u)*cap+slot]=i;
+          else atomicOr(s[survBase+9u],1u);
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+ cfarTiledCounts[lane]=counts;
+ barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)cfarTiledCounts[lane]+=cfarTiledCounts[lane+stride];barrier();}
+ if(lane==0u){uvec4 ids=uvec4(4u,5u,63u,6u);
+  for(uint field=0u;field<4u;++field)if(cfarTiledCounts[0][field]!=0u)atomicAdd(m[ids[field]],cfarTiledCounts[0][field]);}
+}
+)glsl";
+const char* tbdFused32Body=R"glsl(
+bool angleCompatible(uint left,uint right){if(m[77]==0xffffffffu||m[75]==0u||left==0u||right==0u)return true;
+ uint a=left-1u,b=right-1u,delta=a>b?a-b:b-a;return min(delta,m[75]-delta)<=m[77];}
+shared float tbdShPower[160];
+shared uint tbdShAngle[160];
+void main(){
+ if(m[0]!=0u||m[78]==0u)return;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint tilesPerRow=p.b;
+ uint row=wg/tilesPerRow,tileCol=wg%tilesPerRow;
+ if(row>=m[32])return;
+ uint lane=gl_LocalInvocationID.x;
+ uint cols=m[33],rows=m[32],cells=m[34];
+ uint colBase=tileCol*128u,col=colBase+lane;
+ bool inRow=col<cols;
+ uint i=row*cols+col;
+ uint ring=m[74],newest=m[79],available=newest+1u,limit=min(available,ring);
+ uint banks=m[80],maxDc=m[76],maxDr=m[93];
+ uint delayWidth=2u*maxDc+1u,dopplerWidth=2u*maxDr+1u,offTable=m[35];
+ bool useAngle=m[77]!=0xffffffffu&&m[75]!=0u;
+ uint slot0=newest%ring;
+ float curVal=0.0;
+ uint currentBeam=0u;
+ bool curValid=false;
+ if(inRow){
+  curVal=history32[slot0*cells+i];
+  curValid=!isnan(curVal)&&!isinf(curVal)&&curVal>=0.0;
+  if(useAngle)currentBeam=angleHistory[slot0*cells+i];
+  if(m[58]!=0u)s[m[58]+i]=0u;
+  if(available>=2u){
+   uint priorSlot=(newest+ring-1u)%ring;
+   uint priorAt=priorSlot*cells+i;
+   float priorVal=history32[priorAt];
+   bool baseOk=!useAngle||angleCompatible(currentBeam,angleHistory[priorAt]);
+   float base=baseOk?0.5*(curVal+priorVal):-1.0;
+   if(base>=0.0&&isinf(base))reject(208u);
+   s[i]=floatBitsToUint(base);
+  }else{
+   s[i]=0x7fc00000u;
+  }
+ }
+ if(available<2u){
+  if(inRow){
+   for(uint bank=0u;bank<banks;++bank){
+    s[(bank+1u)*cells+i]=0x7fc00000u;
+    if(m[75]!=0u)tbdBanks[(bank+1u)*cells+i]=f64_bits_nan();
+    if(m[58]!=0u)s[m[58]+(bank+1u)*cells+i]=0u;
+   }
+  }
+  return;
+ }
+ float best2=-1.0,best4=-1.0,best8=-1.0;
+ uint code2=0u,code4=0u,code8=0u;
+ for(uint dpIdx=0u;dpIdx<dopplerWidth;++dpIdx){
+  int dr=int(dpIdx)-int(maxDr);
+  int rr1=int(row)-dr;
+  if(rr1<0||rr1>=int(rows))continue;
+  float sums[5];
+  bool alive[5];
+  for(uint k=0u;k<5u;++k){sums[k]=curVal;alive[k]=inRow&&curValid;}
+  uint offBase=offTable+(row*dopplerWidth+dpIdx)*ring;
+  for(uint age=1u;age<limit;++age){
+   int rr=int(row)-dr*int(age);
+   if(rr<0||rr>=int(rows))break;
+   int offset=offTable==0u?0:int(m[offBase+age]);
+   int maxReach=int(maxDc*age);
+   int spanStart=max(0,int(colBase)-offset-maxReach);
+   int spanEnd=min(int(cols),int(colBase)+128-offset+maxReach);
+   uint spanLen=spanEnd>spanStart?uint(spanEnd-spanStart):0u;
+   uint slot=(newest+ring-(age%ring))%ring;
+   uint rowOff=slot*cells+uint(rr)*cols+uint(spanStart);
+   for(uint k=lane;k<spanLen;k+=128u){
+    tbdShPower[k]=history32[rowOff+k];
+    if(useAngle)tbdShAngle[k]=angleHistory[rowOff+k];
+   }
+   barrier();
+   if(inRow){
+    for(uint k=0u;k<delayWidth;++k){
+     if(!alive[k])continue;
+     int dc=int(k)-int(maxDc);
+     int cc=int(col)-dc*int(age)-offset;
+     if(cc<0||cc>=int(cols)){alive[k]=false;continue;}
+     uint idx=uint(cc-spanStart);
+     float val=tbdShPower[idx];
+     bool ok=!isnan(val)&&!isinf(val)&&val>=0.0;
+     if(ok&&useAngle)ok=angleCompatible(currentBeam,tbdShAngle[idx]);
+     if(!ok){alive[k]=false;continue;}
+     sums[k]+=val;
+     uint length=age+1u;
+     uint path=dpIdx*delayWidth+k;
+     if(length==2u){float v=sums[k]*0.5;if(v>best2){best2=v;code2=path;}}
+     else if(length==4u&&ring>=4u){float v=sums[k]*0.25;if(v>best4){best4=v;code4=path;}}
+     else if(length==8u&&ring>=8u){float v=sums[k]*0.125;if(v>best8){best8=v;code8=path;}}
+    }
+   }
+   barrier();
+  }
+ }
+ if(inRow){
+  float bVals[3]=float[3](best2,best4,best8);
+  uint bCodes[3]=uint[3](code2,code4,code8);
+  for(uint bank=0u;bank<banks;++bank){
+   uint length=2u<<bank;
+   if(available>=length){
+    float cand=bVals[bank];
+    s[(bank+1u)*cells+i]=floatBitsToUint(cand);
+    if(m[75]!=0u)tbdBanks[(bank+1u)*cells+i]=f64_bits_from_f32(cand);
+    if(m[58]!=0u){
+     if(cand>=0.0){
+      int dr=int(bCodes[bank]/delayWidth)-int(maxDr),dc=int(bCodes[bank]%delayWidth)-int(maxDc);
+      s[m[58]+(bank+1u)*cells+i]=(uint(dc)&255u)|((uint(dr)&255u)<<8u);
+     }else s[m[58]+(bank+1u)*cells+i]=0u;
+    }
+   }else{
+    s[(bank+1u)*cells+i]=0x7fc00000u;
+    if(m[75]!=0u)tbdBanks[(bank+1u)*cells+i]=f64_bits_nan();
+    if(m[58]!=0u)s[m[58]+(bank+1u)*cells+i]=0u;
+   }
+  }
+ }
+}
+)glsl";
 inline std::vector<std::pair<std::string,std::string>> shaderSources(bool replaySnapshot=false,uint32_t localSize=tbdLocalSize){
  if(localSize!=32u&&localSize!=64u)throw std::invalid_argument("TBD workgroup size unsupported");
- const std::pair<const char*,const char*> bodies[]={{"levels",levelsBody},{"metrics",metricsBody},{"display",displayBody},{"cfar",cfarBody},{"centroid",centroidBody},{"interpolation",interpolationBody},{"compact",compactBody},{"records",recordsBody},{"compact_prefix",compactPrefixBody},{"compact_scatter",compactScatterBody},{"tbd",tbdBody},{"advance",advanceBody},{"refine",refineBody},{"metrics_finish",metricsFinishBody},{"temporal_merge",temporalMergeBody}};
+ const std::pair<const char*,const char*> bodies[]={{"levels",levelsBody},{"metrics",metricsBody},{"display",displayBody},{"cfar",cfarBody},{"centroid",centroidBody},{"interpolation",interpolationBody},{"compact",compactBody},{"records",recordsBody},{"compact_prefix",compactPrefixBody},{"compact_scatter",compactScatterBody},{"tbd",tbdBody},{"advance",advanceBody},{"refine",refineBody},{"metrics_finish",metricsFinishBody},{"temporal_merge",temporalMergeBody},{"cfar_tiled",cfarTiledBody},{"tbd_fused32",tbdFused32Body}};
  std::vector<std::pair<std::string,std::string>> result;
  for(const auto& b:bodies){std::string prefix=common;
   prefix+=track_before_detect::pathRankingShaderSource;
@@ -695,8 +1031,10 @@ class Stage {
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  std::vector<std::unique_ptr<Kernel>> kernels_;
  uint32_t expectedTrainingAdds_=0;
+ uint32_t survivorCap_=0;
  bool productsOnly_=false;
  bool powerHistory32_=false;
+ bool useTiled32_=false;
  static void putD(uint32_t* words,uint32_t at,double value){std::memcpy(words+at,&value,8);}
  static double getD(const uint32_t* words,uint32_t at){double value;
  std::memcpy(&value,words+at,8);
@@ -882,7 +1220,8 @@ public:
     config.integrationDelayMotionBins,config.integrationDopplerMotionBins,uint32_t(config.train));
   if(uint64_t(words.size())*4>context.candidate.properties.limits.maxStorageBufferRange)
    throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED metadata storage range");
-  metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT|(productsOnly?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0u));
+  metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
   std::memcpy(metadata_->mapped,words.data(),words.size()*4);
   metadata_->flush(0,metadata_->bytes);
   const bool deviceHistory=productsOnly||config.deviceHistory;
@@ -918,7 +1257,20 @@ public:
   if(replayStatistics_)bindings.push_back(replayStatistics_.get());
   if(productsOnly)for(const Buffer* buffer:bindings)
    if(buffer!=metadata_.get())buffer->requireDeviceLocal("ordinary detection and temporal history");
-  for(const auto& source:shaderSources(config.replaySnapshot,tbdLocalSize_))kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
+  const auto sources=shaderSources(config.replaySnapshot,tbdLocalSize_);
+  const uint32_t tilesPerRow=(columns+127u)/128u;
+  useTiled32_=powerHistory32_&&config.detection&&(config.guard+config.train<=254)&&
+   (uint64_t(rows)*tilesPerRow*128ull<=UINT32_MAX);
+  survivorCap_=useTiled32_&&layout_.cells>64u?std::min<uint32_t>(65536u,(layout_.cells-64u)/6u):0u;
+  kernels_.reserve(sources.size());
+  for(size_t idx=0;idx<sources.size();++idx){
+   const bool need=useTiled32_
+    ?(idx==0u||idx==1u||idx==13u||(idx>=4u&&idx<=9u)||idx==11u||idx==14u||idx==15u||idx==16u||
+      (idx==10u&&offsetWords!=0)||(idx==12u&&config.beamCount))
+    :((idx<=2u||idx==13u)||(config.detection&&idx>=3u&&idx<=9u)||
+      (tbd&&(idx==10u||idx==11u||idx==14u))||(tbd&&config.beamCount&&idx==12u));
+   kernels_.push_back(need?std::make_unique<Kernel>(context,sources[idx].second.c_str(),bindings):nullptr);
+  }
   if(offsetWords||productsOnly){
    gpu_reference::CommandOwner command(context);command.allocate();
    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -951,6 +1303,7 @@ public:
  Buffer& integrationBuffer(){return *integration_;} // Rolling power history; remains device resident.
  Buffer& integration32Buffer(){return *integration32_;}
  bool powerHistoryFloat32()const{return powerHistory32_;}
+ bool fastProductsOnly()const{return useTiled32_;}
  Buffer& currentPowerBuffer(){return *currentPower_;} // Current CPI power map; remains device resident.
  Buffer& angleHistoryBuffer(){return *angleHistory_;}
  Buffer* temporalBanksBuffer(){return tbdBanks_.get();}
@@ -976,9 +1329,7 @@ public:
   if(words[0]||words[79])throw std::runtime_error("Resident temporal history reset not acknowledged");
   evidenceStatus_={};
  }
- void append(VkCommandBuffer command){
-  const bool tbd=config_.integrationCpis>2;
-  const uint32_t banks=tbd?track_before_detect::bankCount(config_.integrationCpis):0;
+ void appendPrepare(VkCommandBuffer command){
   VkMemoryBarrier observation{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
   observation.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;observation.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
   vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -986,8 +1337,57 @@ public:
   vkCmdFillBuffer(command,metadata_->handle,0,statusWords*4,0);
   vkCmdFillBuffer(command,metadata_->handle,61*4,2*4,0);
   vkCmdFillBuffer(command,metadata_->handle,63*4,4,0);
-  barrier(command);
+  if(useTiled32_){
+   vkCmdFillBuffer(command,scratch_.handle,uint64_t(layout_.indices)*4,uint64_t(layout_.cells)*4,0);
+   vkCmdFillBuffer(command,scratch_.handle,uint64_t(5u*layout_.cells)*4,16u*4,0);
+  }
+ }
+ void append(VkCommandBuffer command,bool levelsFused=false){
+  const bool tbd=config_.integrationCpis>2;
+  const uint32_t banks=tbd?track_before_detect::bankCount(config_.integrationCpis):0;
+  if(!levelsFused){
+   appendPrepare(command);
+   barrier(command);
+  }
   timestamps_->begin(command,0);
+  if(useTiled32_){
+   if(!levelsFused){
+    kernels_[0]->append(command,{layout_.cells,1,0,0,0});
+    barrier(command);
+   }
+   const uint32_t tilesPerRow=(columns_+127u)/128u;
+   const uint32_t tiledCells=rows_*tilesPerRow*128u;
+   kernels_[16]->append(command,{tiledCells,0,tilesPerRow,0,0});
+   barrier(command);
+   timestamps_->end(command,0);
+   timestamps_->begin(command,1);
+   for(uint32_t pass=1;pass<=banks+2u;++pass){
+    const uint32_t reportMetrics=(pass==banks+2u)?1u:0u;
+    kernels_[1]->append(command,{layout_.cells,pass,reportMetrics,0,0});barrier(command);
+    kernels_[13]->append(command,{1,pass,0,0,0});barrier(command);
+    kernels_[15]->append(command,{tiledCells,pass,tilesPerRow,uint32_t(config_.guard+config_.train),int32_t(survivorCap_)});barrier(command);
+   }
+   timestamps_->end(command,1);
+   for(uint32_t stage=2;stage<=3;++stage){timestamps_->begin(command,stage);
+    for(uint32_t pass=1;pass<=banks+2u;++pass){kernels_[stage+2]->append(command,{layout_.cells,0,pass,0,int32_t(survivorCap_)});barrier(command);}
+    timestamps_->end(command,stage);}
+   timestamps_->begin(command,4);
+   kernels_[14]->append(command,{layout_.cells,0,0,0,int32_t(survivorCap_)});barrier(command);
+   if(survivorCap_!=0u){kernels_[14]->append(command,{layout_.cells,5,0,0,int32_t(survivorCap_)});barrier(command);}
+   for(uint32_t pass=1;pass<=banks+2u;++pass){kernels_[14]->append(command,{layout_.cells,1,pass,0,int32_t(survivorCap_)});barrier(command);}
+   kernels_[14]->append(command,{layout_.cells,2,0,0,int32_t(survivorCap_)});barrier(command);
+   kernels_[14]->append(command,{layout_.cells,3,0,0,int32_t(survivorCap_)});barrier(command);
+   kernels_[14]->append(command,{layout_.cells,4,0,0,int32_t(survivorCap_)});barrier(command);
+   if(config_.beamCount){kernels_[12]->append(command,{layout_.cells,0,0,0,int32_t(survivorCap_)});barrier(command);}
+   appendStableCompaction(command,kernels_,layout_.cells,0);
+   kernels_[7]->append(command,{layout_.cells,0,0,0,0});
+   barrier(command);
+   timestamps_->end(command,4);
+   timestamps_->begin(command,5);
+   timestamps_->end(command,5);
+   kernels_[11]->append(command,{1,0,0,0,0});barrier(command);
+   return;
+  }
   kernels_[0]->append(command,{layout_.cells,0,0,0,0});
   barrier(command);
   if(tbd){

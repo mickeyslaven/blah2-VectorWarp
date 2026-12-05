@@ -11,8 +11,8 @@ layout(binding=3) buffer Partial { vec4 work[]; };
 layout(binding=4) readonly buffer Config { uvec4 config[]; };
 layout(binding=5) buffer SourceMetadata { uint metadata[]; };
 layout(push_constant) uniform Params { uint count,mode,n,block,qualityBlock; } p;
-const uint tile=256u;
-)glsl")+float_float::glsl+R"glsl(
+const uint tile=2048u;
+)glsl")+float_float::glsl+float_float::logGlsl+float_float::trigGlsl+R"glsl(
 vec2 rd(uint at){return ff_from_f64_bits(uvec2(s[at],s[at+1u]));}
 void wr(uint at,vec2 x){uvec2 bits=f64_bits_from_ff(x);s[at]=bits.x;s[at+1u]=bits.y;}
 vec4 rz(uint at){return vec4(rd(at),rd(at+2u));}
@@ -31,12 +31,6 @@ vec4 powerZ(vec4 z,uint n){
  while(n!=0u){if((n&1u)!=0u)acc=cff_mul(acc,z);n>>=1u;if(n!=0u)z=cff_mul(z,z);}
  return acc;
 }
-vec4 phaseAt(vec4 step,uint first){
- uint segment=first/4096u;
- vec4 origin=segment==0u?vec4(1.0,0.0,0.0,0.0):
-   unitZ(powerZ(unitZ(powerZ(step,4096u)),segment));
- return cff_mul(origin,powerZ(step,first%4096u));
-}
 uint ceilDiv(uint v,uint by){return v/by+uint(v%by!=0u);}
 uint tilesPerBlock(){return ceilDiv(p.block,tile);}
 uint blocks(){return ceilDiv(p.n,p.block);}
@@ -44,11 +38,46 @@ uint refineTiles(){return tilesPerBlock()*blocks();}
 void failCpi(){
  if(++s[3]>=uint(cfgY(20u).x)){for(uint j=0u;j<4u;++j)s[j]=0u;wr(12u,vec2(0.0));}
 }
+shared vec4 shA[128], shB[128];
+shared vec2 shE[128];
+shared uint shOk[128];
+shared vec4 shBaseOsc, shStep128, shPow[7];
+void initTileOsc(vec4 step,uint first,uint lane){
+ if(lane==0u){
+  vec4 pw=step;
+  shPow[0]=pw; pw=cff_mul(pw,pw);
+  shPow[1]=pw; pw=cff_mul(pw,pw);
+  shPow[2]=pw; pw=cff_mul(pw,pw);
+  shPow[3]=pw; pw=cff_mul(pw,pw);
+  shPow[4]=pw; pw=cff_mul(pw,pw);
+  shPow[5]=pw; pw=cff_mul(pw,pw);
+  shPow[6]=pw; pw=cff_mul(pw,pw);
+  shStep128=unitZ(pw);
+  vec4 p4096=pw;
+  for(uint k=0u;k<5u;++k)p4096=cff_mul(p4096,p4096);
+  uint segment=first/4096u;
+  vec4 origin=segment==0u?vec4(1.0,0.0,0.0,0.0):
+    unitZ(powerZ(unitZ(p4096),segment));
+  shBaseOsc=cff_mul(origin,powerZ(step,first%4096u));
+ }
+ barrier();
+}
+vec4 laneOsc(uint lane){
+ vec4 osc=shBaseOsc;
+ if((lane&1u)!=0u)osc=cff_mul(osc,shPow[0]);
+ if((lane&2u)!=0u)osc=cff_mul(osc,shPow[1]);
+ if((lane&4u)!=0u)osc=cff_mul(osc,shPow[2]);
+ if((lane&8u)!=0u)osc=cff_mul(osc,shPow[3]);
+ if((lane&16u)!=0u)osc=cff_mul(osc,shPow[4]);
+ if((lane&32u)!=0u)osc=cff_mul(osc,shPow[5]);
+ if((lane&64u)!=0u)osc=cff_mul(osc,shPow[6]);
+ return osc;
+}
 void qualityPartial(uint i){
- uint first=i*p.qualityBlock;
+ uint first=i*p.qualityBlock,end=min(first+p.qualityBlock,p.n);
  vec4 osc=cfgZ(i),step=cfgZ(16u);
  vec4 sum=vec4(0.0);bool valid=true;
- for(uint j=first;j<first+p.qualityBlock&&j<p.n;++j){
+ for(uint j=first;j<end;++j){
   uvec4 b=raw[j];
   vec4 value=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
   if(!cff_finite(value))valid=false;else sum=cff_add(sum,cff_mul(value,osc));
@@ -83,27 +112,42 @@ void qualityFinal(){
  }
  failCpi();
 }
-void refineTile(uint i){
+void refineTile(uint tileIdx){
  if(s[4]==0u)return;
- uint blockId=i/tilesPerBlock(),start=blockId*p.block,first=start+(i%tilesPerBlock())*tile;
+ uint lane=gl_LocalInvocationID.x;
+ uint tpb=tilesPerBlock();
+ uint blockId=tileIdx/tpb,start=blockId*p.block,first=start+(tileIdx-blockId*tpb)*tile;
  uint end=min(min(start+p.block,p.n),first+tile);
- vec4 step=rz(22u),osc=phaseAt(step,first);
- vec4 sum=vec4(0.0);bool valid=true;
- for(uint j=first;j<end;++j){
-  uvec4 b=raw[j];
-  vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
-  if(!cff_finite(x))valid=false;
-  sum=cff_add(sum,cff_mul(x,cff_conj(osc)));
-  osc=cff_mul(osc,step);if((j&4095u)==4095u)osc=unitZ(osc);
+ if(first>=end){
+  if(lane==0u){work[2u*tileIdx]=vec4(0.0);work[2u*tileIdx+1u]=vec4(1.0,0.0,0.0,0.0);}
+  return;
  }
- work[2u*i]=sum;
- work[2u*i+1u]=vec4(valid?1.0:0.0,0.0,0.0,0.0);
+ vec4 step=rz(22u);
+ initTileOsc(step,first,lane);
+ vec4 osc=laneOsc(lane),step128=shStep128;
+ vec4 sum=vec4(0.0);uint valid=1u;
+ for(uint j=first+lane;j<end;j+=128u){
+  uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
+  if(!cff_finite(x))valid=0u;
+  sum=cff_add(sum,cff_mul(x,cff_conj(osc)));
+  osc=cff_mul(osc,step128);
+ }
+ shA[lane]=sum; shOk[lane]=valid; barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){
+  if(lane<stride){shA[lane]=cff_add(shA[lane],shA[lane+stride]);shOk[lane]&=shOk[lane+stride];}
+  barrier();
+ }
+ if(lane==0u){
+  work[2u*tileIdx]=shA[0];
+  work[2u*tileIdx+1u]=vec4(shOk[0]!=0u?1.0:0.0,0.0,0.0,0.0);
+ }
 }
 void refineBlock(uint i){
  if(s[4]==0u)return;
  vec4 sum=vec4(0.0);bool valid=true;
- for(uint j=0u;j<tilesPerBlock();++j){
-  uint idx=i*tilesPerBlock()+j;
+ uint tpb=tilesPerBlock();
+ for(uint j=0u;j<tpb;++j){
+  uint idx=i*tpb+j;
   sum=cff_add(sum,work[2u*idx]);valid=valid&&work[2u*idx+1u].x>0.0;
  }
  uint dst=refineTiles()+i;
@@ -111,15 +155,27 @@ void refineBlock(uint i){
 }
 void refineFinal(){
  if(s[4]==0u)return;
- vec4 correlation=vec4(0.0),prior=vec4(0.0);bool valid=p.n/p.block>=8u;
- for(uint j=0u;j<blocks();++j){
-  uint idx=refineTiles()+j;
-  vec4 v=work[2u*idx];valid=valid&&work[2u*idx+1u].x>0.0;
-  if(j>0u&&j<p.n/p.block)correlation=cff_add(correlation,cff_mul(v,cff_conj(prior)));
-  prior=v;
+ uint lane=gl_LocalInvocationID.x;
+ uint nBlocks=blocks(),fullBlocks=p.n/p.block,base=refineTiles();
+ vec4 corr=vec4(0.0);uint valid=fullBlocks>=8u?1u:0u;
+ for(uint j=lane;j<nBlocks;j+=128u){
+  uint idx=base+j;
+  vec4 v=work[2u*idx];
+  if(!(work[2u*idx+1u].x>0.0))valid=0u;
+  if(j>0u&&j<fullBlocks){
+   vec4 prior=work[2u*(idx-1u)];
+   corr=cff_add(corr,cff_mul(v,cff_conj(prior)));
+  }
  }
+ shA[lane]=corr; shOk[lane]=valid; barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){
+  if(lane<stride){shA[lane]=cff_add(shA[lane],shA[lane+stride]);shOk[lane]&=shOk[lane+stride];}
+  barrier();
+ }
+ if(lane!=0u)return;
+ vec4 correlation=shA[0];
  vec2 residual=ff_div(ff_mul(angle(correlation),cfgX(17u)),ff_mul(FF_TAU,ff_from_u32(p.block)));
- if(!valid||!(cff_norm2(correlation).x>0.0)||!ff_finite(residual)||ff_ge(ff_abs(residual),cfgX(20u))){failCpi();return;}
+ if(shOk[0]==0u||!(cff_norm2(correlation).x>0.0)||!ff_finite(residual)||ff_ge(ff_abs(residual),cfgX(20u))){failCpi();return;}
  wr(10u,residual);vec2 value=ff_add(rd(8u),residual),estimate=rd(12u);
  if(s[0]==0u){estimate=value;s[0]=1u;s[2]=1u;}
  else if(ff_le(ff_abs(ff_sub(value,estimate)),cfgX(21u))){estimate=ff_add(ff_mul_f32(estimate,0.75),ff_mul_f32(value,0.25));++s[2];}
@@ -131,29 +187,107 @@ void refineFinal(){
  if(ff_gt(ff_abs(estimate),cfgY(18u))){s[5]=6u;failCpi();return;}
  s[5]=7u;wz(22u,stepAt(estimate));
 }
-void projectTile(uint i){
+void projectTile(uint tileIdx){
  if(s[5]!=7u)return;
- uint first=i*tile,split=p.n/2u;vec4 step=rz(22u),osc=phaseAt(step,first);
- vec4 training=vec4(0.0),heldout=vec4(0.0);vec2 energy=vec2(0.0);bool valid=true;
- for(uint j=first;j<min(first+tile,p.n);++j){
-  uvec4 b=raw[j];
-  vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
-  if(!cff_finite(x))valid=false;
+ uint lane=gl_LocalInvocationID.x;
+ uint first=tileIdx*tile,end=min(first+tile,p.n),split=p.n/2u;
+ vec4 step=rz(22u);
+ initTileOsc(step,first,lane);
+ vec4 osc=laneOsc(lane),step128=shStep128;
+ vec2 energy=vec2(0.0);uint valid=1u;
+ if(end<=split){
+  vec4 training=vec4(0.0);
+  for(uint j=first+lane;j<end;j+=128u){
+   uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
+   if(!cff_finite(x))valid=0u;
+   training=cff_add(training,cff_mul(x,cff_conj(osc)));
+   energy=ff_add(energy,cff_norm2(x));
+   osc=cff_mul(osc,step128);
+  }
+  shA[lane]=training; shE[lane]=energy; shOk[lane]=valid; barrier();
+  for(uint stride=64u;stride>0u;stride>>=1u){
+   if(lane<stride){
+    shA[lane]=cff_add(shA[lane],shA[lane+stride]);
+    shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+    shOk[lane]&=shOk[lane+stride];
+   }
+   barrier();
+  }
+  if(lane==0u){
+   work[4u*tileIdx]=shA[0];work[4u*tileIdx+1u]=vec4(0.0);
+   work[4u*tileIdx+2u]=vec4(shE[0],shOk[0]!=0u?1.0:0.0,0.0);
+  }
+  return;
+ }
+ if(first>=split){
+  vec4 heldout=vec4(0.0);
+  for(uint j=first+lane;j<end;j+=128u){
+   uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
+   if(!cff_finite(x))valid=0u;
+   heldout=cff_add(heldout,cff_mul(x,cff_conj(osc)));
+   energy=ff_add(energy,cff_norm2(x));
+   osc=cff_mul(osc,step128);
+  }
+  shB[lane]=heldout; shE[lane]=energy; shOk[lane]=valid; barrier();
+  for(uint stride=64u;stride>0u;stride>>=1u){
+   if(lane<stride){
+    shB[lane]=cff_add(shB[lane],shB[lane+stride]);
+    shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+    shOk[lane]&=shOk[lane+stride];
+   }
+   barrier();
+  }
+  if(lane==0u){
+   work[4u*tileIdx]=vec4(0.0);work[4u*tileIdx+1u]=shB[0];
+   work[4u*tileIdx+2u]=vec4(shE[0],shOk[0]!=0u?1.0:0.0,0.0);
+  }
+  return;
+ }
+ vec4 training=vec4(0.0),heldout=vec4(0.0);
+ for(uint j=first+lane;j<end;j+=128u){
+  uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
+  if(!cff_finite(x))valid=0u;
   vec4 pr=cff_mul(x,cff_conj(osc));
   if(j<split)training=cff_add(training,pr);else heldout=cff_add(heldout,pr);
   energy=ff_add(energy,cff_norm2(x));
-  osc=cff_mul(osc,step);if((j&4095u)==4095u)osc=unitZ(osc);
+  osc=cff_mul(osc,step128);
  }
- work[4u*i]=training;work[4u*i+1u]=heldout;work[4u*i+2u]=vec4(energy,valid?1.0:0.0,0.0);
+ shA[lane]=training; shB[lane]=heldout; shE[lane]=energy; shOk[lane]=valid; barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){
+  if(lane<stride){
+   shA[lane]=cff_add(shA[lane],shA[lane+stride]);
+   shB[lane]=cff_add(shB[lane],shB[lane+stride]);
+   shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+   shOk[lane]&=shOk[lane+stride];
+  }
+  barrier();
+ }
+ if(lane==0u){
+  work[4u*tileIdx]=shA[0];work[4u*tileIdx+1u]=shB[0];
+  work[4u*tileIdx+2u]=vec4(shE[0],shOk[0]!=0u?1.0:0.0,0.0);
+ }
 }
 void projectFinal(){
  if(s[5]!=7u)return;
- vec4 a=vec4(0.0),b=vec4(0.0);vec2 energy=vec2(0.0);bool valid=true;
- for(uint i=0u;i<ceilDiv(p.n,tile);++i){
+ uint lane=gl_LocalInvocationID.x,totalTiles=ceilDiv(p.n,tile);
+ vec4 a=vec4(0.0),b=vec4(0.0);vec2 energy=vec2(0.0);uint valid=1u;
+ for(uint i=lane;i<totalTiles;i+=128u){
   a=cff_add(a,work[4u*i]);b=cff_add(b,work[4u*i+1u]);
-  vec4 w=work[4u*i+2u];energy=ff_add(energy,w.xy);valid=valid&&w.z>0.0;
+  vec4 w=work[4u*i+2u];energy=ff_add(energy,w.xy);if(!(w.z>0.0))valid=0u;
  }
- if(!valid){failCpi();return;}
+ shA[lane]=a; shB[lane]=b; shE[lane]=energy; shOk[lane]=valid; barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){
+  if(lane<stride){
+   shA[lane]=cff_add(shA[lane],shA[lane+stride]);
+   shB[lane]=cff_add(shB[lane],shB[lane+stride]);
+   shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+   shOk[lane]&=shOk[lane+stride];
+  }
+  barrier();
+ }
+ if(lane!=0u)return;
+ if(shOk[0]==0u){failCpi();return;}
+ a=shA[0]; b=shB[0]; energy=shE[0];
  uint split=p.n/2u;a=cff_div_real(a,ff_from_u32(split));b=cff_div_real(b,ff_from_u32(p.n-split));
  vec2 ratio=ff_div(ff_max(cff_norm2(b),vec2(1e-30,0.0)),ff_max(cff_norm2(cff_sub(b,a)),vec2(1e-30,0.0)));
  vec2 fraction=ff_div(cff_norm2(a),ff_max(ff_div(energy,ff_from_u32(p.n)),vec2(1e-30,0.0)));
@@ -163,26 +297,38 @@ void projectFinal(){
  if(ff_le(fraction,vec2(2.220446e-16,0.0))||ff_gt(fraction,cfgY(19u))){s[5]=9u;failCpi();return;}
  s[5]=10u;s[6]=1u;s[3]=0u;wz(26u,a);
 }
-void emitTile(uint i){
- uint first=i*tile;bool applied=s[6]!=0u;
- vec4 step=rz(22u),osc=applied?phaseAt(step,first):vec4(0.0);
- vec4 amp=applied?rz(26u):vec4(0.0);
- for(uint j=first;j<min(first+tile,p.n);++j){
-  if(!applied){result[j]=raw[j];continue;}
-  uvec4 b=raw[j];
-  vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
-  vec4 sub=cff_sub(x,cff_mul(amp,osc));
-  result[j]=uvec4(f64_bits_from_ff(sub.xy),f64_bits_from_ff(sub.zw));
-  osc=cff_mul(osc,step);if((j&4095u)==4095u)osc=unitZ(osc);
+void emitTile(uint tileIdx){
+ uint lane=gl_LocalInvocationID.x;
+ uint first=tileIdx*tile,end=min(first+tile,p.n);bool applied=s[6]!=0u;
+ if(!applied){
+  for(uint j=first+lane;j<end;j+=128u)result[j]=raw[j];
+  if(tileIdx==0u&&lane==0u)metadata[30]=1u;
+  return;
  }
- if(i==0u)metadata[30]=1u+s[6];
+ vec4 step=rz(22u),amp=rz(26u);
+ initTileOsc(step,first,lane);
+ vec4 term=cff_mul(amp,laneOsc(lane)),step128=shStep128;
+ for(uint j=first+lane;j<end;j+=128u){
+  uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
+  vec4 sub=cff_sub(x,term);
+  result[j]=uvec4(f64_bits_from_ff(sub.xy),f64_bits_from_ff(sub.zw));
+  term=cff_mul(term,step128);
+ }
+ if(tileIdx==0u&&lane==0u)metadata[30]=2u;
 }
 void main(){
+ if(p.mode==2u||p.mode==5u||p.mode==7u){
+  uint tileIdx=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+  if(tileIdx>=p.count/128u)return;
+  if(p.mode==2u)refineTile(tileIdx);
+  else if(p.mode==5u)projectTile(tileIdx);
+  else emitTile(tileIdx);
+  return;
+ }
+ if(p.mode==4u){refineFinal();return;}
+ if(p.mode==6u){projectFinal();return;}
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  if(i>=p.count)return;
- if(p.mode==0u)qualityPartial(i);else if(p.mode==1u)qualityFinal();
- else if(p.mode==2u)refineTile(i);else if(p.mode==3u)refineBlock(i);
- else if(p.mode==4u)refineFinal();else if(p.mode==5u)projectTile(i);
- else if(p.mode==6u)projectFinal();else emitTile(i);
+ if(p.mode==0u)qualityPartial(i);else if(p.mode==1u)qualityFinal();else refineBlock(i);
 }
 )glsl";

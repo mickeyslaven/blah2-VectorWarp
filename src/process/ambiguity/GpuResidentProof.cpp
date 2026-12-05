@@ -238,7 +238,9 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  const uint32_t decimation=uint32_t(std::min<double>(g.clutterSamples,std::max(1.0,std::ceil(c.reference.bandwidthHz/(c.sampleRate/g.clutterSamples)))));
  const bool folded=decimation>=8&&g.clutterSamples%decimation==0;
  require(a.shape==std::array<uint32_t,16>{g.clutterSamples,c.inputChannels,refs,uint32_t(c.reference.mode),c.reference.analysisSamples,c.reference.analysisInterval,c.reference.powerIterations,c.spectrumBins,decimation,uint32_t(folded),folded?c.spectrumBins:g.clutterSamples,stride,obs,1+(g.clutterSamples-1)/32,c.correlation,g.doppler},"Resident reference shape proof differs");
- for(size_t i=3;i<16;++i)require(!a.residentStatus[i],"Resident Ready status includes later work");
+ float refEnergy=0;std::memcpy(&refEnergy,&a.residentStatus[8],sizeof(float));
+ require(!std::isnan(refEnergy)&&refEnergy>=0.0f,"Resident Ready reference energy invalid");
+ for(size_t i=3;i<16;++i)if(i!=8)require(!a.residentStatus[i],"Resident Ready status includes later work");
  if(p.phase==Phase::referenceReady)return;
  const auto b=preparedProof(prepared);
  Reader preparedReader{prepared};

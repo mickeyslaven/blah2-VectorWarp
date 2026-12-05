@@ -17,24 +17,42 @@ class ResidentGuidedConsumer {
     if(!std::strcmp(v,"native32"))return true;
     throw std::invalid_argument("unknown guided reduction precision");
   }
-  std::array<std::unique_ptr<Kernel>,24> kernels_;
+  std::array<std::unique_ptr<Kernel>,36> kernels_;
+  std::array<std::unique_ptr<Kernel>,8> fusedKernels_;
   std::unique_ptr<Kernel> expandKernel_;
   std::mutex transaction_;
 
   Kernel& pipeline(const integration::coherent_gpu::ReductionPush& push,
-                   Buffer& metadata,Buffer& samples,Buffer& output,uint32_t lanes=1,bool fastFp32=false) {
+                   Buffer& metadata,Buffer& samples,Buffer& output,uint32_t lanes=1,bool fastFp32=false,bool phaseHoisted=false) {
     const unsigned b=push.depth==2?0u:push.depth==4?1u:2u;
-    auto& kernel=kernels_[(fastFp32&&!portable_?12u:0u)+(lanes==1?0u:6u)+2*b+(push.trials>1)];
+    const bool fast=fastFp32&&!portable_;
+    const bool hoisted=fast&&phaseHoisted;
+    const unsigned slot=(hoisted?24u:fast?12u:0u)+(lanes==1?0u:6u)+2*b+(push.trials>1);
+    auto& kernel=kernels_[slot];
     const std::vector<Buffer*> bindings{&metadata,&samples,&output};
     if(kernel) {
       kernel->bindBuffers(bindings);
     } else {
-      const std::array<VkSpecializationMapEntry,6> entries{{{0,0,4},{1,4,4},{2,8,4},{3,12,4},{4,16,4},{5,20,4}}};
-      const std::array<uint32_t,6> values{push.depth,push.trials,0,1,lanes,uint32_t(fastFp32&&!portable_)};
-      const uint32_t specCount=portable_?5u:6u;
+      const std::array<VkSpecializationMapEntry,7> entries{{{0,0,4},{1,4,4},{2,8,4},{3,12,4},{4,16,4},{5,20,4},{6,24,4}}};
+      const std::array<uint32_t,7> values{push.depth,push.trials,0,1,lanes,uint32_t(fast),uint32_t(hoisted)};
+      const uint32_t specCount=portable_?5u:7u;
       const VkSpecializationInfo spec{specCount,entries.data(),specCount*sizeof(uint32_t),values.data()};
       kernel=std::make_unique<Kernel>(ctx_,portable_?integration::coherent_gpu::portableReductionShader:integration::coherent_gpu::reductionShader,
           bindings,portable_?sizeof(SinglePush):sizeof(push),&spec);
+    }
+    return *kernel;
+  }
+  Kernel& fusedPipeline(bool refinePhase,bool phaseHoisted,bool compactOut,const std::vector<Buffer*>& bindings) {
+    const unsigned slot=(refinePhase?4u:0u)+(phaseHoisted?2u:0u)+(compactOut?1u:0u);
+    auto& kernel=fusedKernels_[slot];
+    if(kernel) {
+      kernel->bindBuffers(bindings);
+    } else {
+      const std::array<VkSpecializationMapEntry,3> entries{{{0,0,4},{1,4,4},{2,8,4}}};
+      const std::array<uint32_t,3> values{uint32_t(refinePhase),uint32_t(phaseHoisted),uint32_t(compactOut)};
+      const VkSpecializationInfo spec{3u,entries.data(),sizeof(values),values.data()};
+      kernel=std::make_unique<Kernel>(ctx_,integration::coherent_gpu::fusedReductionShader,
+          bindings,sizeof(integration::coherent_gpu::FusedReductionPush),&spec);
     }
     return *kernel;
   }
@@ -57,15 +75,42 @@ public:
     if(portable_)std::fprintf(stderr,"caf_portable_reduction accepted_banks=%llu accepted_cells=%llu numeric_refused_transactions=%llu\n",
       (unsigned long long)completedBanks_,(unsigned long long)completedCells_,(unsigned long long)refusedTransactions_);
   }
+  bool portable()const{return portable_;}
   // A resident bank owner keeps the bindings fixed while it records all
   // row tiles in order and retires that bank before rebinding any workspace.
-  Kernel& prepareNativeBank(const ReductionPush& push,Buffer& meta,Buffer& samples,Buffer& output,uint32_t lanes){
+  Kernel& prepareNativeBank(const ReductionPush& push,Buffer& meta,Buffer& samples,Buffer& output,uint32_t lanes,bool phaseHoisted=false){
     if(lanes!=1u&&(lanes!=integration::coherent_gpu::parallelPathLanes||
        ctx_.candidate.properties.limits.maxComputeSharedMemorySize<integration::coherent_gpu::parallelPathSharedBytes))
       throw std::invalid_argument("Resident reduction path lanes unavailable");
     if(portable_?!ctx_.cafRingPortableFloat32:!ctx_.residentReductionFloat64Enabled)
       throw std::invalid_argument("Resident guided reduction precision unavailable");
-    return pipeline(push,meta,samples,output,lanes,true);
+    return pipeline(push,meta,samples,output,lanes,true,phaseHoisted);
+  }
+  Kernel& prepareFusedNativeBanks(bool refinePhase,bool phaseHoisted,bool compactOut,const std::vector<Buffer*>& bindings){
+    if(portable_||!ctx_.residentReductionFloat64Enabled)
+      throw std::invalid_argument("Resident fused reduction unavailable");
+    if(bindings.size()!=9u||ctx_.candidate.properties.limits.maxPerStageDescriptorStorageBuffers<9||
+       ctx_.candidate.properties.limits.maxDescriptorSetStorageBuffers<9)
+      throw std::invalid_argument("Resident fused reduction bindings invalid");
+    return fusedPipeline(refinePhase,phaseHoisted,compactOut,bindings);
+  }
+  void recordFusedNativeBanks(VkCommandBuffer cb,Kernel& kernel,const integration::coherent_gpu::FusedReductionPush& push){
+    kernel.appendWide(cb,push,push.count);
+  }
+  void prewarmNativeBanks(bool refineDopplerPhase){
+    if(portable_?!ctx_.cafRingPortableFloat32:!ctx_.residentReductionFloat64Enabled)return;
+    Buffer dummy(ctx_,16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    for(uint32_t depth:{2u,4u,8u}){
+      ReductionPush p{};p.depth=depth;p.trials=refineDopplerPhase?2u*depth:1u;
+      pipeline(p,dummy,dummy,dummy,1u,true,false);
+      if(!portable_)pipeline(p,dummy,dummy,dummy,1u,true,true);
+    }
+    if(!portable_&&ctx_.candidate.properties.limits.maxPerStageDescriptorStorageBuffers>=9&&
+       ctx_.candidate.properties.limits.maxDescriptorSetStorageBuffers>=9){
+      std::vector<Buffer*> fusedBindings(9,&dummy);
+      fusedPipeline(refineDopplerPhase,true,false,fusedBindings);
+      fusedPipeline(refineDopplerPhase,true,true,fusedBindings);
+    }
   }
   void recordNativeBank(VkCommandBuffer cb,Kernel& kernel,const ReductionPush& push,double minimumCoherence,uint32_t lanes){
     if(portable_)kernel.appendWide(cb,SinglePush{push,::radar_reduction_numeric::guardGrid(minimumCoherence,push.depth)},push.count*lanes);

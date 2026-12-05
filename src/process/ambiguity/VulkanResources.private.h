@@ -188,7 +188,7 @@ struct Kernel {
       pipelineInfo.stage.module = shader;
       pipelineInfo.stage.pName = "main";
       pipelineInfo.stage.pSpecializationInfo = specialization;
-      check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
+      check(vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
       VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size())};
       VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
       poolInfo.maxSets = 1;
@@ -274,12 +274,55 @@ void main() {
   uint bin = uint(lag < 0 ? int(p.range) + lag : lag);
   result[i] = surv[(channel * p.doppler + d) * p.range + bin];
 })glsl";
+// 16x16 shared-memory tiled transpose for coalesced range-bin reads and coalesced doppler writes.
+constexpr const char* gatherTiledSource = R"glsl(#version 450
+layout(local_size_x=16, local_size_y=16) in;
+layout(binding=0) readonly buffer Surveillance { vec2 surv[]; };
+layout(binding=1) writeonly buffer Doppler { vec2 result[]; };
+layout(push_constant) uniform Parameters { uint count; uint range; uint doppler; uint delays; int delayMin; } p;
+shared vec2 tile[16][17];
+void main() {
+  uint lx = gl_LocalInvocationID.x, ly = gl_LocalInvocationID.y;
+  uint channel = gl_WorkGroupID.z;
+  uint delayBase = gl_WorkGroupID.x * 16u;
+  uint dopplerBase = gl_WorkGroupID.y * 16u;
+  uint delay = delayBase + lx;
+  uint d = dopplerBase + ly;
+  if (delay < p.delays && d < p.doppler) {
+    int lag = int(delay) + p.delayMin;
+    uint bin = uint(lag < 0 ? int(p.range) + lag : lag);
+    tile[ly][lx] = surv[(channel * p.doppler + d) * p.range + bin];
+  }
+  memoryBarrierShared();
+  barrier();
+  uint outD = dopplerBase + lx;
+  uint outDelay = delayBase + ly;
+  if (outDelay < p.delays && outD < p.doppler) {
+    result[(channel * p.delays + outDelay) * p.doppler + outD] = tile[lx][ly];
+  }
+})glsl";
+[[maybe_unused]] inline void appendGatherTiled(VkCommandBuffer cmd, Kernel& k, uint32_t channels,
+    uint32_t range, uint32_t doppler, uint32_t delays, int32_t delayMin) {
+  if (!channels || !doppler || !delays) return;
+  Push push{channels * delays * doppler, range, doppler, delays, delayMin};
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.layout, 0, 1, &k.set, 0, nullptr);
+  vkCmdPushConstants(cmd, k.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+  vkCmdDispatch(cmd, (delays + 15u) / 16u, (doppler + 15u) / 16u, channels);
+}
 void barrier(VkCommandBuffer command) {
   VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
   memory.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
   memory.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
   vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
+}
+[[maybe_unused]] void computeBarrier(VkCommandBuffer command) {
+  VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  memory.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+  memory.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+  vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
 }
 #ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 #ifdef __APPLE__
@@ -416,10 +459,10 @@ struct PortablePrimePlan {
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&hostWrite,0,nullptr,0,nullptr);
     Push push{padded_*batches_,length_,padded_,batches_,direction};
-    prepare_->append(command,push); barrier(command);
-    fft_->append(command,-1); barrier(command);
-    product_->append(command,push); barrier(command);
-    fft_->append(command,1); barrier(command);
+    prepare_->append(command,push); computeBarrier(command);
+    fft_->append(command,-1); computeBarrier(command);
+    product_->append(command,push); computeBarrier(command);
+    fft_->append(command,1); computeBarrier(command);
     push.count=length_*batches_;
     finish_->append(command,push); barrier(command);
   }
@@ -466,6 +509,17 @@ void main() {
   if (i >= p.count) return;
   vec2 x = ref[i % p.samples], y = surv[i];
   crosscorr[i] = vec2(y.x*x.x+y.y*x.y, y.y*x.x-y.x*x.y);
+})glsl";
+constexpr const char* clutterProductsInPlaceSource = R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer Reference { vec2 ref[]; };
+layout(binding=1) buffer Surveillance { vec2 surv[]; };
+layout(push_constant) uniform Parameters { uint count; uint samples; uint channels; uint unused; int unused2; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
+  if (i >= p.count) return;
+  vec2 x = ref[i % p.samples], y = surv[i];
+  surv[i] = vec2(y.x*x.x+y.y*x.y, y.y*x.x-y.x*x.y);
 })glsl";
 constexpr const char* clutterMultiplySource = R"glsl(#version 450
 layout(local_size_x=128) in;

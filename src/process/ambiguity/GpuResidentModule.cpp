@@ -131,6 +131,9 @@ struct SharedInputSession {
   :context(std::move(c)),acquisition(std::move(f)),lanes(acquisition.lanes.size()),detached(lanes.size()),
    sharedPool(std::make_shared<SharedLanePool>()),sharedCoherent(std::make_shared<SharedCoherentScratch>()){
   context->releaseEvidence=&released;
+  uint32_t taps=0;for(const auto& lane:acquisition.lanes)taps=std::max(taps,uint32_t(lane.taps.size()));
+  const uint64_t stride=uint64_t(taps?taps-1:0)+acquisition.maxInputSamples;
+  sharedPool->minTransientScratchBytes=stride*acquisition.channels*8;
  }
  ~SharedInputSession(){if(context)context->releaseEvidence=nullptr;}
  ResidentWidebandIngress& initialize(){
@@ -141,7 +144,8 @@ struct SharedInputSession {
     if(!lanes[i]||detached[i])throw std::logic_error("Shared source needs every configured radar lane");
     radar.push_back(*lanes[i]);
    }
-   ingress=std::make_unique<ResidentWidebandIngress>(context,acquisition,radar);
+   auto sharedRaw=sharedPool->minTransientScratchBytes?sharedPool->getTransientScratch(*context,sharedPool->minTransientScratchBytes):std::shared_ptr<Buffer>{};
+   ingress=std::make_unique<ResidentWidebandIngress>(context,acquisition,radar,std::move(sharedRaw));
   }
   return *ingress;
  }

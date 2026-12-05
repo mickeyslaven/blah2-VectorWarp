@@ -118,6 +118,24 @@ void temporalProofCases(){
    wire::Writer writer{map.bytes(Section::preparedEvidence)};
    writer.u32(evidence::prepared::postprocessStatus+28*4,available==maximum);
    validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));
+   wire::Writer readyWriter{map.bytes(Section::readyEvidence)};
+   const auto setRefEnergy=[&](float v){uint32_t bits=0;std::memcpy(&bits,&v,sizeof(bits));
+    readyWriter.u32(evidence::ready::residentStatus+8*4,bits);};
+   setRefEnergy(1234.5f);
+   validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));
+   setRefEnergy(std::numeric_limits<float>::infinity());
+   validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));
+   setRefEnergy(-1.0f);
+   reject([&]{validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));},
+    "Resident Ready proof accepted negative reference energy");
+   setRefEnergy(std::numeric_limits<float>::quiet_NaN());
+   reject([&]{validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));},
+    "Resident Ready proof accepted NaN reference energy");
+   setRefEnergy(0.0f);
+   readyWriter.u32(evidence::ready::residentStatus+9*4,1u);
+   reject([&]{validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));},
+    "Resident Ready proof accepted later pre-clutter energy");
+   readyWriter.u32(evidence::ready::residentStatus+9*4,0u);
    writer.u32(evidence::prepared::postprocessStatus+4*4,21*(track_before_detect::detectorPassCount(maximum)-1));
    reject([&]{validateEvidence(c,packet,map.read(Section::readyEvidence),map.read(Section::preparedEvidence),map.read(Section::device));},
     "Resident proof accepted omitted current-CPI detector work");

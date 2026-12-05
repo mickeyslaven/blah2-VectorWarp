@@ -15353,6 +15353,198 @@
           2929
         ]
       }
+    },
+    {
+      "owner": "2026-12-04 Full-pipeline Vulkan HPC optimization, wide GPU float-float parity, and qualification lineage fixes",
+      "purpose": "Implements full-pipeline GPU HPC optimizations across wideband ingress, ATSC pilot projection, clutter refinement (coalesced radix-4/8 48-bit float-float FFT, 48-bit direct FIR for small spans, 48-bit corr64 and separate baseline subtraction, verified hardware-FMA with automatic Veltkamp-Dekker fallback), ambiguity/fusion (16x16 tiled transposes, Intel twiddle LUTs, fused fusion+levels), postprocess/TBD/CFAR (row-tiled FP32 CA-CFAR, fused dx-shared TBD, productsOnly dead-pass gating), and phase-coherent guided/peak-rank/matched-CFAR (fused 3-bank 16B compact cells, 30x deduplicated real-tap descriptors, histogram radix Top-K, fused single-dispatch MatchedFamilyCfar, scoped compute pipeline barriers), plus per-epoch resident evidence sequence parity and exact observer delay_bins.",
+      "rejected_reuse": "Leaving uncoalesced 24-bit clutter FFTs, 56B/cell 3-pass coherent banks, 30x duplicated descriptor pools (204 MB VRAM), serial 1-WG descriptor/CFAR launches, and global ALL_COMMANDS_BIT barriers exceeded the 500 ms live CPI budget on 6 GiB GPUs and broke Intel Iris Plus G4 FP32 qualification parity.",
+      "cleanup_plan": "Exact measured ceilings with zero spare headroom and downward ratchets for native-detection; preserve original snapshots and all prior seals.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1766848,
+          1767999
+        ],
+        "context_characters:native-ambiguity": [
+          758812,
+          768076
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1098542,
+          1175339
+        ],
+        "context_characters:native-analysis": [
+          124814,
+          125093
+        ],
+        "context_characters:native-detection": [
+          307980,
+          307938
+        ],
+        "context_characters:native-integration": [
+          943022,
+          1046001
+        ],
+        "context_characters:native-integration/contracts": [
+          192864,
+          194028
+        ],
+        "context_characters:native-pipeline": [
+          240338,
+          240590
+        ],
+        "context_characters:native-pipeline/contracts": [
+          503621,
+          504504
+        ],
+        "context_characters:native-runtime/contracts": [
+          327593,
+          328403
+        ],
+        "context_characters:production": [
+          9209339,
+          9441611
+        ],
+        "context_characters:qualified-private-gpu": [
+          676298,
+          795838
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          217480,
+          293477
+        ],
+        "context_lines:build-integration/contracts": [
+          34527,
+          34539
+        ],
+        "context_lines:native-ambiguity": [
+          14092,
+          14295
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          19075,
+          20593
+        ],
+        "context_lines:native-analysis": [
+          2407,
+          2413
+        ],
+        "context_lines:native-integration": [
+          16522,
+          18903
+        ],
+        "context_lines:native-integration/contracts": [
+          3815,
+          3851
+        ],
+        "context_lines:native-pipeline": [
+          4426,
+          4429
+        ],
+        "context_lines:native-pipeline/contracts": [
+          8969,
+          8983
+        ],
+        "context_lines:native-runtime/contracts": [
+          6872,
+          6885
+        ],
+        "context_lines:production": [
+          166791,
+          171963
+        ],
+        "context_lines:qualified-private-gpu": [
+          11671,
+          14250
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          4201,
+          6037
+        ],
+        "context_tokens:build-integration/contracts": [
+          432861,
+          433124
+        ],
+        "context_tokens:native-ambiguity": [
+          207819,
+          210279
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          265904,
+          288758
+        ],
+        "context_tokens:native-analysis": [
+          34144,
+          34221
+        ],
+        "context_tokens:native-detection": [
+          70036,
+          70033
+        ],
+        "context_tokens:native-integration": [
+          235586,
+          268348
+        ],
+        "context_tokens:native-integration/contracts": [
+          47745,
+          47880
+        ],
+        "context_tokens:native-pipeline": [
+          48980,
+          49039
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          126357,
+          126558
+        ],
+        "context_tokens:native-runtime/contracts": [
+          82757,
+          82938
+        ],
+        "context_tokens:production": [
+          2309212,
+          2383169
+        ],
+        "context_tokens:qualified-private-gpu": [
+          196161,
+          234763
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          58868,
+          83379
+        ],
+        "lines:core": [
+          11671,
+          14250
+        ],
+        "lines:src": [
+          69017,
+          71610
+        ],
+        "oversized_bytes:src/process/detection/DetectorIntegration.h": [
+          173932,
+          174005
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          157666,
+          157851
+        ],
+        "oversized_lines:core/GpuPostprocess.private.h": [
+          0,
+          1633
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          1703,
+          2054
+        ],
+        "oversized_lines:src/process/detection/DetectorIntegration.h": [
+          2721,
+          2722
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          2846,
+          2848
+        ]
+      }
     }
   ],
   "context_snapshot": {

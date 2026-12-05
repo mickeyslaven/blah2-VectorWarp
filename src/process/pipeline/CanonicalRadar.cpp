@@ -1601,6 +1601,8 @@ struct RadarBank::Context
         residentStatus.active = "cpu";
         residentStatus.state = "fallback";
         residentStatus.reason = std::string("Resident lane failed; state reset: ") + error.what();
+        std::cerr << "GPU resident fallback lane=" << gpuDiagnosticString(definition.id)
+          << " phase=live reason=" << gpuDiagnosticString(residentStatus.reason) << '\n';
         if (residentFailClosed) throw;
         residentProductRoute = false;
         residentProducts.reset();
@@ -1714,7 +1716,7 @@ struct RadarBank::Context
             startup::fillIq(input,samples,frame);
             const uint64_t ts=1000+uint64_t(frame)*samples*1000/definition.outputRateHz;
             const uint64_t firstSample=uint64_t(frame)*stepSamples;
-            resident::Frame endpoint{uint64_t(frame)+1,uint64_t(frame)+1,ts,
+            resident::Frame endpoint{++residentLogical,++residentConsumed,ts,
               {0,coh.sourcePlan,firstSample,firstSample+stepSamples,qualificationLaneIndex}};
             residentFrontend->begin(ownedChannels,endpoint);
             (void)residentFrontend->format(ts,config.bearingPublication,false,{},{},true,false);
@@ -2254,7 +2256,7 @@ struct RadarBank::Context
     if (residentProducts&&!residentProducts->fixedPublication) {
       result.detectorIntegration = resident::temporalPublication(residentFrontend->config(),
         *residentProducts,staged.position.epoch,
-        first,first+uint64_t(samples)*decimation);
+        first,first+uint64_t(samples)*decimation,true);
     }
     if (qualificationObserver) {
       staged.qualification = qualificationFrame(first);

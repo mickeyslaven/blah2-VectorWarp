@@ -9,7 +9,7 @@ namespace blah2::integration::matched_cfar {
 // follows the canonical hypothesis order regardless of GPU scheduling.
 constexpr uint32_t operation = 7;
 constexpr uint64_t capability = UINT64_C(1) << 33;
-constexpr uint32_t maximumFamilies = 64, maximumBytes = 8u << 20;
+constexpr uint32_t maximumFamilies = 64, residentMaximumFamilies = 512, maximumBytes = 8u << 20;
 struct FrameStamp {
   uint64_t epoch=0, sequence=0, firstSample=0, endSample=0, sourceGeneration=0, plan=0;
   uint32_t lane=0, version=1;
@@ -40,6 +40,18 @@ struct Phase {
 static_assert(sizeof(Family) == 128 && sizeof(Profile) == 32 && sizeof(Phase) == 160 &&
   offsetof(Phase, power) == 80 && offsetof(Phase, count) == 112 &&
   std::is_trivially_copyable<Phase>::value);
+// Compact pre-reduced per-family summary emitted by the fused fast-FP32 matched
+// CFAR shader when full 160-byte Phase diagnostic readback is not requested.
+constexpr uint32_t compactSummaryFlag = 0x80000000u;
+struct CompactFamily {
+  uint32_t evaluated = 0, accepted = 0, retained = 0, bestPhase = UINT32_MAX;
+  uint32_t error = 0, reserved = 0;
+  double ratio = 0, delay = 0, doppler = 0, snr = 0;
+  uint32_t pad0 = 0, pad1 = 0;
+};
+static_assert(sizeof(CompactFamily) == 64 && offsetof(CompactFamily, ratio) == 24 &&
+  offsetof(CompactFamily, delay) == 32 && offsetof(CompactFamily, doppler) == 40 &&
+  offsetof(CompactFamily, snr) == 48 && std::is_trivially_copyable<CompactFamily>::value);
 struct Counts {
   uint32_t families = 0, profiles = 0, pool = 0, scratch = 0, outputs = 0, sourceSamples = 0;
   uint64_t inputBytes() const {

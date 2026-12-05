@@ -14,24 +14,169 @@ public:
     Buffer* noisePower=nullptr; uint32_t noiseIndex=0;
   };
 private:
-  Context& ctx_; std::unique_ptr<Kernel> kernel_, poolTo32_;
+  Context& ctx_; std::unique_ptr<Kernel> kernel_;
+  std::string poolTo32Source_;
   struct BankStorage {
     std::shared_ptr<const Plan::Geometry> geometry;
-    std::unique_ptr<Buffer> rows,refs,pool,pool32;
-    bool staticPending=true;
+    std::vector<const Plan::Geometry*> equivalentGeometries;
+    std::unique_ptr<Buffer> rows,refs,pool,pool32,rowUpload,refUpload,poolUpload;
+    std::unique_ptr<Kernel> poolTo32;
+    bool staticPending=true, upload=false, prepared=false, fp32=false;
+    bool phaseHoistable=false, realOnlyTaps=false, zeroAge0Shift=false;
+    NativeWeights weights{};
+    uint32_t firstWeight=0, weightCount=0, extra=0, wp=0, dedupConstantsCount=0;
+    VkDeviceSize rowBytes=0, refBytes=0, poolBytes=0, hostPrefixBytes=0;
+    Shape shape{}; Stamp frame{};
+    double minimumCoherence=0; std::array<double,16> offsetsHz{};
     std::vector<std::complex<double>> controls;
   };
+  static uint64_t hashBytes64(const void* data,size_t bytes) noexcept {
+    const auto* p=static_cast<const uint8_t*>(data);
+    uint64_t h=14695981039346656037ULL;
+    for(size_t i=0;i<bytes;++i){h^=p[i];h*=1099511628211ULL;}
+    return h;
+  }
+  static void deduplicateGeometry(const Plan& plan,
+      const std::vector<integration::matched_cfar::PlanRow>& srcRows,
+      const std::vector<integration::matched_cfar::PlanProfile>& srcRefs,
+      std::vector<integration::matched_cfar::PlanRow>& outRows,
+      std::vector<integration::matched_cfar::PlanProfile>& outRefs,
+      std::vector<std::complex<double>>& dedupConstants,
+      bool& realOnlyTaps,bool& phaseHoistable,bool& zeroAge0Shift) {
+    outRows=srcRows; outRefs=srcRefs; dedupConstants.clear();
+    const uint32_t prefix=uint32_t(plan.pool.size());
+    const auto* origConst=plan.geometry()?&plan.geometry()->constants():nullptr;
+    const auto readOrig=[&](uint32_t idx)->std::complex<double>{
+      return idx<prefix?plan.pool[idx]:(*origConst)[idx-prefix];
+    };
+    const bool hasStaticTail=origConst && !origConst->empty();
+    struct Table {
+      std::vector<uint32_t> slots;
+      size_t used=0;
+      explicit Table(size_t cap):slots(cap,0u){}
+    };
+    Table scalarTab(hasStaticTail?1024u:16u), kernelTab(hasStaticTail?1024u:16u);
+    const auto grow=[&](Table& tab,auto&& hashAt){
+      std::vector<uint32_t> next(tab.slots.size()*2u,0u);
+      const size_t mask=next.size()-1u;
+      for(uint32_t e:tab.slots)if(e){
+        size_t pos=size_t(hashAt(e-1u))&mask;
+        while(next[pos])pos=(pos+1u)&mask;
+        next[pos]=e;
+      }
+      tab.slots.swap(next);
+    };
+    const auto internScalar=[&](std::complex<double> z)->uint32_t{
+      if(scalarTab.used*2u>=scalarTab.slots.size())
+        grow(scalarTab,[&](uint32_t off){return hashBytes64(&dedupConstants[off],16u);});
+      const size_t mask=scalarTab.slots.size()-1u;
+      size_t pos=size_t(hashBytes64(&z,16u))&mask;
+      while(uint32_t e=scalarTab.slots[pos]){
+        if(std::memcmp(&dedupConstants[e-1u],&z,16u)==0)return prefix+(e-1u);
+        pos=(pos+1u)&mask;
+      }
+      const uint32_t off=uint32_t(dedupConstants.size());
+      dedupConstants.push_back(z);
+      scalarTab.slots[pos]=off+1u; ++scalarTab.used;
+      return prefix+off;
+    };
+    const auto internKernel=[&](const std::complex<double>* w,uint32_t taps)->uint32_t{
+      const size_t bytes=size_t(taps)*16u;
+      if(kernelTab.used*2u>=kernelTab.slots.size())
+        grow(kernelTab,[&](uint32_t off){return hashBytes64(&dedupConstants[off],bytes);});
+      const size_t mask=kernelTab.slots.size()-1u;
+      size_t pos=size_t(hashBytes64(w,bytes))&mask;
+      while(uint32_t e=kernelTab.slots[pos]){
+        const uint32_t off=e-1u;
+        if(off+taps<=dedupConstants.size() && std::memcmp(&dedupConstants[off],w,bytes)==0)return prefix+off;
+        pos=(pos+1u)&mask;
+      }
+      const uint32_t off=uint32_t(dedupConstants.size());
+      dedupConstants.insert(dedupConstants.end(),w,w+taps);
+      kernelTab.slots[pos]=off+1u; ++kernelTab.used;
+      return prefix+off;
+    };
+    bool allReal=true;
+    if(hasStaticTail){
+      for(auto& r:outRows)
+        if(r.first<r.end && r.noiseGain>=prefix) r.noiseGain=internScalar(readOrig(r.noiseGain));
+    }
+    for(auto& t:outRefs){
+      auto& p=t.base;
+      if(hasStaticTail){
+        if(p.rotation>=prefix) p.rotation=internScalar(readOrig(p.rotation));
+        if(p.correction!=UINT32_MAX && p.correction>=prefix) p.correction=internScalar(readOrig(p.correction));
+      }
+      if(p.taps>0u){
+        bool kReal=true;
+        for(uint32_t k=0u;k<p.taps;++k){
+          if(readOrig(p.coefficients+k).imag()!=0.0){kReal=false;break;}
+        }
+        t.reserved=kReal?1u:0u;
+        allReal&=kReal;
+        if(hasStaticTail && p.coefficients>=prefix)
+          p.coefficients=internKernel(origConst->data()+(p.coefficients-prefix),p.taps);
+      }else{
+        t.reserved=0u;
+      }
+    }
+    realOnlyTaps=allReal;
+    phaseHoistable=true;
+    zeroAge0Shift=true;
+    const auto& s=plan.shape;
+    const uint32_t nDx=2u*s.dx+1u, nDf=2u*s.df+1u;
+    if(srcRows.size()!=uint64_t(s.rows)*nDx*nDf){
+      phaseHoistable=false; zeroAge0Shift=false; return;
+    }
+    const auto readNew=[&](uint32_t idx)->std::complex<double>{
+      return idx<prefix?plan.pool[idx]:dedupConstants[idx-prefix];
+    };
+    for(uint32_t row=0u;row<s.rows;++row){
+      bool hasA0=false; std::complex<double> a0Rot{};
+      for(uint32_t dfIdx=0u;dfIdx<nDf;++dfIdx){
+        for(uint32_t dxIdx=0u;dxIdx<nDx;++dxIdx){
+          const auto& r=outRows[(dfIdx*nDx+dxIdx)*s.rows+row];
+          if(r.first>=r.end)continue;
+          const auto& t0=outRefs[r.profiles];
+          if(t0.shift!=0)zeroAge0Shift=false;
+          const auto z0=readNew(t0.base.rotation);
+          if(!hasA0){a0Rot=z0;hasA0=true;}
+          else if(std::memcmp(&a0Rot,&z0,16u)!=0)phaseHoistable=false;
+        }
+        for(uint32_t age=1u;age<s.depth;++age){
+          bool hasAge=false; std::complex<double> ageRot{};
+          for(uint32_t dxIdx=0u;dxIdx<nDx;++dxIdx){
+            const auto& r=outRows[(dfIdx*nDx+dxIdx)*s.rows+row];
+            if(r.first>=r.end)continue;
+            const auto za=readNew(outRefs[r.profiles+age].base.rotation);
+            if(!hasAge){ageRot=za;hasAge=true;}
+            else if(std::memcmp(&ageRot,&za,16u)!=0)phaseHoistable=false;
+          }
+        }
+      }
+    }
+  }
+  static bool geometryMatches(const BankStorage& bank,const std::shared_ptr<const Plan::Geometry>& candidate) {
+    if(!candidate || !bank.geometry) return false;
+    if(candidate==bank.geometry) return true;
+    const auto* ptr=candidate.get();
+    if(std::find(bank.equivalentGeometries.begin(),bank.equivalentGeometries.end(),ptr)!=bank.equivalentGeometries.end())
+      return true;
+    const auto& a=*bank.geometry; const auto& b=*candidate;
+    if(a.rows().size()!=b.rows().size() || a.profiles().size()!=b.profiles().size() || a.constants().size()!=b.constants().size())
+      return false;
+    if(!a.rows().empty() && std::memcmp(a.rows().data(),b.rows().data(),a.rows().size()*sizeof(a.rows()[0]))!=0) return false;
+    if(!a.profiles().empty() && std::memcmp(a.profiles().data(),b.profiles().data(),a.profiles().size()*sizeof(a.profiles()[0]))!=0) return false;
+    if(!a.constants().empty() && std::memcmp(a.constants().data(),b.constants().data(),a.constants().size()*sizeof(a.constants()[0]))!=0) return false;
+    return true;
+  }
   std::array<BankStorage,3> banks_;
   BankStorage* bank_=nullptr;
-  std::unique_ptr<Buffer> rowUpload_,refUpload_,poolUpload_,families_,profiles_,status_,stamp_;
-  NativeWeights weights_{};
-  uint32_t firstWeight_=0,weightCount_=0;
-  VkDeviceSize rowBytes_=0,refBytes_=0,poolBytes_=0,hostPrefixBytes_=0;
+  std::unique_ptr<Buffer> families_,profiles_,status_,stamp_;
 
   MatchedPeakRankVulkan* rank_=nullptr; uint64_t rankVersion_=0;
-  Shape shape_{}; Stamp frame_{},chunk_{};
-  double minimumCoherence_=0; std::array<double,16> offsetsHz_{};
-  uint32_t wp_=0,extra_=0,slots_=0; bool upload_=false,fp32_=false,prepared_=false,inFlight_=false;
+  Stamp chunk_{};
+  uint32_t slots_=0; bool inFlight_=false;
   struct Push {Shape shape; uint32_t start,slots,keep,base,words,pathBase,pathCount,beamBase,extra,noiseIndex;};
   Push push_{};
   void reserve(std::unique_ptr<Buffer>& b,uint64_t n,bool host) {
@@ -49,38 +194,56 @@ public:
       throw std::invalid_argument("Matched GPU descriptor geometry unsupported");
     Buffer initial(ctx,16,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     kernel_=std::make_unique<Kernel>(ctx,integration::matched_cfar::descriptorShader,std::vector<Buffer*>(14,&initial),sizeof(Push));
-    const std::string to32 = std::string(R"glsl(#version 450
+    poolTo32Source_ = std::string(R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(std430,binding=0) readonly buffer InPool { uvec4 src[]; };
 layout(std430,binding=1) writeonly buffer OutPool { vec2 dst[]; };
 layout(push_constant) uniform P { uint count; } p;
-)glsl") + float_float::glsl + R"glsl(
+)glsl") + float_float::bitsGlsl + R"glsl(
 void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src[i]; dst[i] = vec2(f32_from_f64_bits(b.xy), f32_from_f64_bits(b.zw)); } }
 )glsl";
-    poolTo32_=std::make_unique<Kernel>(ctx,to32.c_str(),std::vector<Buffer*>(2,&initial),sizeof(uint32_t));
+    for(auto& b:banks_) b.poolTo32=std::make_unique<Kernel>(ctx,poolTo32Source_.c_str(),std::vector<Buffer*>(2,&initial),sizeof(uint32_t));
   }
   bool beginBank(const Plan& plan,const NativeWeights* weights=nullptr) {
     if(inFlight_ || !plan.valid()) return false;
-    firstWeight_=plan.nativeWeights;weightCount_=plan.weightsPerAge;
-    if(weightCount_){
+    auto& bk=banks_[plan.shape.bank];
+    bk.firstWeight=plan.nativeWeights;bk.weightCount=plan.weightsPerAge;
+    if(bk.weightCount){
       if(!weights||!weights->buffer || &weights->buffer->context!=&ctx_ || !weights->buffer->handle ||
          !(weights->buffer->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-         uint64_t(firstWeight_)+uint64_t(weightCount_)*plan.shape.depth!=plan.pool.size())return false;
+         uint64_t(bk.firstWeight)+uint64_t(bk.weightCount)*plan.shape.depth!=plan.pool.size())return false;
       for(uint32_t age=0;age<plan.shape.depth;++age)
         if(!plan.sourceAges[age].valid() || std::memcmp(&plan.sourceAges[age],&weights->stamps[age],sizeof(Stamp)) ||
-           (uint64_t(weights->offsets[age])+weightCount_)*16>weights->buffer->bytes)return false;
-      weights_=*weights;
+           (uint64_t(weights->offsets[age])+bk.weightCount)*16>weights->buffer->bytes)return false;
+      bk.weights=*weights;
     }
-    prepared_=false; slots_=0; minimumCoherence_=plan.minimumCoherence; offsetsHz_=plan.offsetsHz; frame_=plan.frame; shape_=plan.shape; wp_=plan.width(); fp32_=plan.float32;
-    bank_=&banks_[plan.shape.bank];
-    const bool reload=!plan.geometry() || plan.geometry()!=bank_->geometry || bank_->staticPending;
-    bank_->staticPending=reload;
-    bank_->geometry=plan.geometry();
+    bank_=&bk;
+    bk.prepared=false; slots_=0; bk.minimumCoherence=plan.minimumCoherence; bk.offsetsHz=plan.offsetsHz;
+    bk.frame=plan.frame; bk.shape=plan.shape; bk.wp=plan.width(); bk.fp32=plan.float32;
+    const bool sameGeom=geometryMatches(bk,plan.geometry());
+    const bool reload=!sameGeom || bk.staticPending;
+    bk.staticPending=reload;
+    if(reload){
+      bk.geometry=plan.geometry();
+      bk.equivalentGeometries.clear();
+    }else if(plan.geometry() && plan.geometry()!=bk.geometry){
+      const auto* ptr=plan.geometry().get();
+      if(std::find(bk.equivalentGeometries.begin(),bk.equivalentGeometries.end(),ptr)==bk.equivalentGeometries.end())
+        bk.equivalentGeometries.push_back(ptr);
+    }
     const auto& rows=plan.geometry()?plan.geometry()->rows():plan.rows;
     const auto& refs=plan.geometry()?plan.geometry()->profiles():plan.profiles;
-    extra_=uint32_t(plan.poolSize());
-    reserve(bank_->pool,uint64_t(extra_+2*integration::matched_cfar::maximumFamilies)*16,false);
-    reserve(bank_->pool32,uint64_t(extra_+2*integration::matched_cfar::maximumFamilies)*8,false);
+    std::vector<integration::matched_cfar::PlanRow> dedupRows;
+    std::vector<integration::matched_cfar::PlanProfile> dedupRefs;
+    std::vector<std::complex<double>> dedupConstants;
+    if(reload) {
+      deduplicateGeometry(plan,rows,refs,dedupRows,dedupRefs,dedupConstants,
+        bk.realOnlyTaps,bk.phaseHoistable,bk.zeroAge0Shift);
+      bk.dedupConstantsCount=uint32_t(dedupConstants.size());
+    }
+    bk.extra=uint32_t(plan.pool.size())+(plan.geometry()?bk.dedupConstantsCount:0u);
+    reserve(bk.pool,uint64_t(bk.extra+2*integration::matched_cfar::residentMaximumFamilies)*16,false);
+    reserve(bk.pool32,uint64_t(bk.extra+2*integration::matched_cfar::residentMaximumFamilies)*8,false);
     if(reload) {
       const auto stage=[&](auto& host,auto& device,const auto& v) {
         const size_t n=v.size()*sizeof(v[0]);
@@ -88,66 +251,86 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
         if(n){std::memcpy(host->mapped,v.data(),n);host->flush(0,n);}
         return VkDeviceSize(n);
       };
-      rowBytes_=stage(rowUpload_,bank_->rows,rows);
-      refBytes_=stage(refUpload_,bank_->refs,refs);
+      bk.rowBytes=stage(bk.rowUpload,bk.rows,dedupRows);
+      bk.refBytes=stage(bk.refUpload,bk.refs,dedupRefs);
     }
-    const uint32_t prefix=weightCount_?firstWeight_:uint32_t(plan.pool.size());
+    const uint32_t prefix=bk.weightCount?bk.firstWeight:uint32_t(plan.pool.size());
     uint32_t hostCount=prefix;
     if(weights && plan.geometry()) {
-      const auto first=plan.pool.begin()+shape_.depth,last=plan.pool.begin()+prefix;
-      if(!reload && bank_->controls.size()==size_t(last-first) &&
-          std::equal(first,last,bank_->controls.begin()))hostCount=shape_.depth;
-      else bank_->controls.assign(first,last);
+      const auto first=plan.pool.begin()+bk.shape.depth,last=plan.pool.begin()+prefix;
+      if(!reload && bk.controls.size()==size_t(last-first) &&
+          std::equal(first,last,bk.controls.begin()))hostCount=bk.shape.depth;
+      else bk.controls.assign(first,last);
     }
-    hostPrefixBytes_=uint64_t(hostCount)*16;
-    poolBytes_=reload?uint64_t(extra_)*16:hostPrefixBytes_;
-    reserve(poolUpload_,poolBytes_,true);
-    std::memcpy(poolUpload_->mapped,plan.pool.data(),hostPrefixBytes_);
-    if(reload && plan.geometry() && !plan.geometry()->constants().empty())
-      std::memcpy(static_cast<unsigned char*>(poolUpload_->mapped)+plan.pool.size()*16,
-        plan.geometry()->constants().data(),plan.geometry()->constants().size()*16);
-    poolUpload_->flush(0,poolBytes_);upload_=true;
-    prepared_=true; return true;
+    bk.hostPrefixBytes=uint64_t(hostCount)*16;
+    bk.poolBytes=reload?uint64_t(bk.extra)*16:bk.hostPrefixBytes;
+    reserve(bk.poolUpload,bk.poolBytes,true);
+    std::memcpy(bk.poolUpload->mapped,plan.pool.data(),bk.hostPrefixBytes);
+    if(reload && plan.geometry() && !dedupConstants.empty())
+      std::memcpy(static_cast<unsigned char*>(bk.poolUpload->mapped)+plan.pool.size()*16,
+        dedupConstants.data(),dedupConstants.size()*16);
+    bk.poolUpload->flush(0,bk.poolBytes);bk.upload=true;
+    bk.prepared=true; return true;
+  }
+  bool selectBank(uint32_t b) {
+    if(inFlight_ || b>=3 || !banks_[b].prepared) return false;
+    bank_=&banks_[b]; slots_=0; return true;
   }
   bool prepareChunk(MatchedPeakRankVulkan& rank,const Maximum& maximum,const Stamp& expected,
       uint32_t first,uint32_t slots,uint32_t primaryLimit) {
     using namespace integration::matched_cfar;
-    if(inFlight_ || !prepared_) return false;
+    if(inFlight_ || !bank_ || !bank_->prepared) return false;
     slots_=0;
-    if(!slots || slots>maximumFamilies || primaryLimit>4096 || !primaryLimit || first>=primaryLimit ||
+    const uint32_t maxSlots=bank_->fp32?residentMaximumFamilies:maximumFamilies;
+    if(!slots || slots>maxSlots || primaryLimit>4096 || !primaryLimit || first>=primaryLimit ||
         slots>primaryLimit-first || !expected.valid() || !expected.batch ||
-        std::memcmp(&frame_,&expected,offsetof(Stamp,batch)) ||
-        !rank.admitsDescriptor(frame_,shape_.rows,shape_.columns,primaryLimit,maximum.values,maximum.baseWords,maximum.cellWords) ||
-        (maximum.cellWords!=8 && maximum.cellWords!=14)) return false;
+        std::memcmp(&bank_->frame,&expected,offsetof(Stamp,batch)) ||
+        !rank.admitsDescriptor(bank_->frame,bank_->shape.rows,bank_->shape.columns,primaryLimit,maximum.values,maximum.baseWords,maximum.cellWords) ||
+        (maximum.cellWords!=4 && maximum.cellWords!=8 && maximum.cellWords!=14)) return false;
     const auto fits=[&](const Buffer& b,uint64_t bytes) {return &b.context==&ctx_ && b.handle && b.bytes>=bytes &&
       b.bytes<=ctx_.candidate.properties.limits.maxStorageBufferRange && (b.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);};
-    const uint64_t cells=uint64_t(shape_.rows)*shape_.columns;
+    const uint64_t cells=uint64_t(bank_->shape.rows)*bank_->shape.columns;
     if(!maximum.noisePower || !fits(*maximum.noisePower,(uint64_t(maximum.noiseIndex)+1)*8) ||
         !fits(maximum.values,(maximum.baseWords+cells*maximum.cellWords)*4) ||
         !fits(maximum.stamp,sizeof(Stamp)) ||
-        !fits(maximum.metadata,shape_.beams?(uint64_t(maximum.beamBaseWords)+cells)*4:4) ||
+        !fits(maximum.metadata,bank_->shape.beams?(uint64_t(maximum.beamBaseWords)+cells)*4:4) ||
         (maximum.cellWords==8 && (!maximum.pathCount ||
           !fits(maximum.metadata,(uint64_t(maximum.pathBaseWords)+54ULL*maximum.pathCount)*4)))) return false;
-    reserve(families_,slots*sizeof(Family),false); reserve(profiles_,uint64_t(slots)*3*shape_.depth*sizeof(Profile),false);
+    reserve(families_,slots*sizeof(Family),false); reserve(profiles_,uint64_t(slots)*3*bank_->shape.depth*sizeof(Profile),false);
     reserve(status_,16,false); reserve(stamp_,sizeof(Stamp),false);
     rank_=&rank; rankVersion_=rank.version();
-    push_={shape_,first,slots,primaryLimit,maximum.baseWords,maximum.cellWords,maximum.pathBaseWords,
-      maximum.pathCount,maximum.beamBaseWords,extra_,maximum.noiseIndex}; chunk_=expected; slots_=slots;
+    push_={bank_->shape,first,slots,primaryLimit,maximum.baseWords,maximum.cellWords,maximum.pathBaseWords,
+      maximum.pathCount,maximum.beamBaseWords,bank_->extra,maximum.noiseIndex}; chunk_=expected; slots_=slots;
     kernel_->bindBuffers({&rank.selectedByCellBuffer(),&rank.statusBuffer(),&maximum.values,&maximum.metadata,bank_->rows.get(),
       bank_->refs.get(),bank_->pool.get(),families_.get(),profiles_.get(),status_.get(),&rank.identityBuffer(),stamp_.get(),&maximum.stamp,maximum.noisePower});
     return true;
   }
+  bool matchesBankPlan(uint32_t b,const Plan& p)const {
+    if(b>=3) return false;
+    const auto& bk=banks_[b];
+    const bool geomOk=(!bk.geometry && !p.geometry()) || geometryMatches(bk,p.geometry());
+    return bk.prepared && geomOk && !std::memcmp(&p.shape,&bk.shape,sizeof(bk.shape)) &&
+      !std::memcmp(&p.frame,&bk.frame,sizeof(bk.frame)) && bk.fp32==p.float32 &&
+      bk.minimumCoherence==p.minimumCoherence && bk.offsetsHz==p.offsetsHz;
+  }
   bool matchesPlan(const Plan& p)const {
-    // Native recorders read only uploaded geometry/profile/constant buffers.
-    // Bind their remaining host-side launch and publication controls here.
-    return prepared_ && bank_->geometry==p.geometry() && !std::memcmp(&p.shape,&shape_,sizeof(shape_)) && !std::memcmp(&p.frame,&frame_,sizeof(frame_)) &&
-      fp32_==p.float32 && minimumCoherence_==p.minimumCoherence && offsetsHz_==p.offsetsHz;
+    return bank_ && matchesBankPlan(p.shape.bank,p) && bank_==&banks_[p.shape.bank];
   }
   Buffer& geometryRowBuffer()const{return *bank_->rows;}
   Buffer& geometryProfileBuffer()const{return *bank_->refs;}
-  void recordPlanUpload(VkCommandBuffer cb) {
-    if(!prepared_) throw std::logic_error("Matched bank plan unavailable");
-    if(!upload_) return;
+  Buffer& bankRowBuffer(uint32_t b)const{return *banks_.at(b).rows;}
+  Buffer& bankProfileBuffer(uint32_t b)const{return *banks_.at(b).refs;}
+  Buffer& bankPoolBuffer(uint32_t b)const{return *banks_.at(b).pool;}
+  Buffer& bankPool32Buffer(uint32_t b)const{return *banks_.at(b).pool32;}
+  bool bankPhaseHoistable(uint32_t b)const{return banks_.at(b).phaseHoistable;}
+  bool bankRealOnlyTaps(uint32_t b)const{return banks_.at(b).realOnlyTaps;}
+  bool bankZeroAge0Shift(uint32_t b)const{return banks_.at(b).zeroAge0Shift;}
+  uint32_t bankPoolEntries(uint32_t b)const{return banks_.at(b).extra;}
+  void recordBankUpload(VkCommandBuffer cb,uint32_t bankIndex) {
+    auto& bk=banks_.at(bankIndex);
+    if(!bk.prepared) throw std::logic_error("Matched bank plan unavailable");
+    if(!bk.upload) return;
+    const bool wasStatic=bk.staticPending;
     VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     before.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT; before.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -155,38 +338,44 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
     const auto copy=[&](const Buffer& src,const Buffer& dst,VkDeviceSize bytes) {
       if(bytes) {const VkBufferCopy region{0,0,bytes};vkCmdCopyBuffer(cb,src.handle,dst.handle,1,&region);}
     };
-    if(bank_->staticPending) {
-      copy(*rowUpload_,*bank_->rows,rowBytes_);
-      copy(*refUpload_,*bank_->refs,refBytes_);
-      bank_->staticPending=false;
+    if(bk.staticPending) {
+      copy(*bk.rowUpload,*bk.rows,bk.rowBytes);
+      copy(*bk.refUpload,*bk.refs,bk.refBytes);
+      bk.staticPending=false;
     }
-    if(!weightCount_)copy(*poolUpload_,*bank_->pool,poolBytes_);
+    if(!bk.weightCount)copy(*bk.poolUpload,*bk.pool,bk.poolBytes);
     else {
-      copy(*poolUpload_,*bank_->pool,hostPrefixBytes_);
-      const VkDeviceSize tail=(uint64_t(firstWeight_)+uint64_t(weightCount_)*shape_.depth)*16;
-      if(tail<poolBytes_){
-        const VkBufferCopy staticData{tail,tail,poolBytes_-tail};
-        vkCmdCopyBuffer(cb,poolUpload_->handle,bank_->pool->handle,1,&staticData);
+      copy(*bk.poolUpload,*bk.pool,bk.hostPrefixBytes);
+      const VkDeviceSize tail=(uint64_t(bk.firstWeight)+uint64_t(bk.weightCount)*bk.shape.depth)*16;
+      if(tail<bk.poolBytes){
+        const VkBufferCopy staticData{tail,tail,bk.poolBytes-tail};
+        vkCmdCopyBuffer(cb,bk.poolUpload->handle,bk.pool->handle,1,&staticData);
       }
       std::array<VkBufferCopy,8> ranges{};
-      for(uint32_t age=0;age<shape_.depth;++age)ranges[age]={uint64_t(weights_.offsets[age])*16,
-        (uint64_t(firstWeight_)+uint64_t(age)*weightCount_)*16,uint64_t(weightCount_)*16};
-      vkCmdCopyBuffer(cb,weights_.buffer->handle,bank_->pool->handle,shape_.depth,ranges.data());
+      for(uint32_t age=0;age<bk.shape.depth;++age)ranges[age]={uint64_t(bk.weights.offsets[age])*16,
+        (uint64_t(bk.firstWeight)+uint64_t(age)*bk.weightCount)*16,uint64_t(bk.weightCount)*16};
+      vkCmdCopyBuffer(cb,bk.weights.buffer->handle,bk.pool->handle,bk.shape.depth,ranges.data());
     }
     VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; after.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     after.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&after,0,nullptr,0,nullptr);
-    if(extra_){
-      poolTo32_->bindBuffers({bank_->pool.get(),bank_->pool32.get()});
-      vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,poolTo32_->pipeline);
-      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,poolTo32_->layout,0,1,&poolTo32_->set,0,nullptr);
-      vkCmdPushConstants(cb,poolTo32_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(uint32_t),&extra_);
-      vkCmdDispatch(cb,(extra_+127u)/128u,1,1);
+    const uint32_t dynamicEnd=bk.weightCount?(bk.firstWeight+bk.weightCount*bk.shape.depth):uint32_t(bk.hostPrefixBytes/16);
+    const uint32_t convertCount=wasStatic?bk.extra:dynamicEnd;
+    if(convertCount){
+      bk.poolTo32->bindBuffers({bk.pool.get(),bk.pool32.get()});
+      vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,bk.poolTo32->pipeline);
+      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,bk.poolTo32->layout,0,1,&bk.poolTo32->set,0,nullptr);
+      vkCmdPushConstants(cb,bk.poolTo32->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(uint32_t),&convertCount);
+      vkCmdDispatch(cb,(convertCount+127u)/128u,1,1);
       VkMemoryBarrier conv{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; conv.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
       conv.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
       vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&conv,0,nullptr,0,nullptr);
     }
-    upload_=false;
+    bk.upload=false;
+  }
+  void recordPlanUpload(VkCommandBuffer cb) {
+    if(!bank_) throw std::logic_error("Matched bank plan unavailable");
+    recordBankUpload(cb,bank_->shape.bank);
   }
   void recordBatchedChunk(VkCommandBuffer cb,uint32_t first,uint32_t slots,const Stamp& expected) {
     if(!slots_ || !rank_ || !rank_->issued(rankVersion_) || slots>slots_) throw std::logic_error("Matched descriptor batched chunk invalid");
@@ -238,8 +427,8 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
   Buffer& batchStatusBuffer()const{return *status_;}
   const Stamp& frame()const{return chunk_;}
   uint32_t slots()const{return slots_;}
-  uint32_t phases()const{return shape_.phases;}
-  uint32_t width()const{return wp_;}
-  uint32_t sources()const{return shape_.sourceSamples;}
-  bool float32()const{return fp32_;}
+  uint32_t phases()const{return bank_->shape.phases;}
+  uint32_t width()const{return bank_->wp;}
+  uint32_t sources()const{return bank_->shape.sourceSamples;}
+  bool float32()const{return bank_->fp32;}
 };

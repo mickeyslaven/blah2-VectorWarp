@@ -12,7 +12,7 @@ struct RankShape {
   uint32_t cells() const {return rows*columns;}
   uint64_t recordBytes() const { return uint64_t(rows)*padded()*sizeof(Peak); }
   bool valid() const { return rows && columns && columns<=8192 && uint64_t(rows)*columns<=CoherentReduction::maximumCells &&
-    (words==5 || words==8 || words==14) && guard<=127 && training && training<=127 && rowLimit && rowLimit<=4096 &&
+    (words==4 || words==5 || words==8 || words==14) && guard<=127 && training && training<=127 && rowLimit && rowLimit<=4096 &&
     keep && keep<=4096 && selected<=keep && std::isfinite(minDoppler) && minDoppler>=0; }
 };
 static_assert(sizeof(Peak)==16 && sizeof(RankShape)==48);

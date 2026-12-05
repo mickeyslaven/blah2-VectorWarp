@@ -92,9 +92,9 @@ shared float wgEnergy[128];
 void accumulateEnergy(uint slot,float value){
  uint lane=gl_LocalInvocationID.x;
  wgEnergy[lane]=value;
- barrier();
- for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)wgEnergy[lane]+=wgEnergy[lane+stride];barrier();}
- if(lane==0u){float total=wgEnergy[0];if(total>0.0&&!isnan(total)&&!isinf(total)){
+ memoryBarrierShared();barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)wgEnergy[lane]+=wgEnergy[lane+stride];memoryBarrierShared();barrier();}
+ if(lane==0u){float total=wgEnergy[0];if(total>0.0&&!isnan(total)){
   uint old=s[slot],assumed;
   do{assumed=old;old=atomicCompSwap(s[slot],assumed,floatBitsToUint(uintBitsToFloat(assumed)+total));}while(old!=assumed);}}
 }
@@ -108,7 +108,7 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Clutter { vec2 ref[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint unused; uint rotation; int ignored; } p;
-)glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
+)glsl")+float_float::bitsGlsl+energyReduceGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
  float e=0.0;
@@ -130,7 +130,7 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Reference { vec2 ref[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint unused; int ignored; } p;
-)glsl")+float_float::glsl+R"glsl(
+)glsl")+float_float::bitsGlsl+R"glsl(
 uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
@@ -148,7 +148,7 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint first; uint activeCount; uint mapping; } p;
-)glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
+)glsl")+float_float::bitsGlsl+energyReduceGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
  float e=0.0;
@@ -172,6 +172,7 @@ layout(local_size_x=128) in;
 layout(binding=0) buffer Canonical { uvec4 raw[]; };
 layout(binding=1) readonly buffer Estimate { vec2 estimate[]; };
 layout(binding=2) buffer Status { uint s[]; };
+layout(binding=3) readonly buffer Baseline { vec2 baseline[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint first; uint mapping; int ignored; } p;
 )glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 void main(){
@@ -180,9 +181,9 @@ void main(){
  if(i<p.count){
   uint source=(p.mapping>>(4u*(p.first+i/p.samples)))&15u;
   uint at=source*p.samples+i%p.samples;
-  uvec4 b=raw[at]; vec2 est=estimate[i];
-  vec2 rx=ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(est.x));
-  vec2 ry=ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(est.y));
+  uvec4 b=raw[at]; vec2 base=baseline[i], est=estimate[i];
+  vec2 rx=ff_sub(ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(base.x)),ff_from_f32(est.x));
+  vec2 ry=ff_sub(ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(base.y)),ff_from_f32(est.y));
   if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
   else e=rx.x*rx.x+ry.x*ry.x;
   raw[at]=uvec4(f64_bits_from_ff(rx),f64_bits_from_ff(ry));
@@ -197,7 +198,7 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int first; } p;
-)glsl")+float_float::glsl+R"glsl(
+)glsl")+float_float::bitsGlsl+R"glsl(
 uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
@@ -216,6 +217,7 @@ layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) readonly buffer Estimate { vec2 estimate[]; };
 layout(binding=2) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=3) buffer Status { uint s[]; };
+layout(binding=4) readonly buffer Baseline { vec2 baseline[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int first; } p;
 )glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
@@ -227,9 +229,10 @@ void main(){
   uint r=i%p.range; vec2 packed=vec2(0);
   if(r<p.correlation){
    uint at=(i/p.range)*p.correlation+r;
-   uvec4 b=raw[source*p.samples+at]; vec2 est=estimate[slot*p.samples+at];
-   vec2 rx=ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(est.x));
-   vec2 ry=ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(est.y));
+   uvec4 b=raw[source*p.samples+at];
+   vec2 base=baseline[slot*p.samples+at], est=estimate[slot*p.samples+at];
+   vec2 rx=ff_sub(ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(base.x)),ff_from_f32(est.x));
+   vec2 ry=ff_sub(ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(base.y)),ff_from_f32(est.y));
    if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
    else{packed=vec2(rx.x,ry.x);e=dot(packed,packed);}
   }
@@ -322,6 +325,284 @@ inline std::string fusionShader(bool coherent,bool replay,bool selectedComplex=f
  else replace("vec2 result=ff_sqrt(meanPower);",
   "replayBank[i]=f64_bits_from_ff(meanPower);vec2 result=ff_sqrt(meanPower);");
  return source;
+}
+inline const std::string fusionTiledSourceStr=std::string(R"glsl(#version 450
+layout(local_size_x=16,local_size_y=16) in;
+layout(binding=0) readonly buffer Doppler { vec2 maps[]; };
+layout(binding=1) writeonly buffer Fused { uvec4 fused[]; };
+layout(binding=2) buffer Status { uint s[]; };
+layout(push_constant) uniform P { uint count; uint doppler; uint delays; uint channels; int ignored; } p;
+)glsl")+float_float::glsl+R"glsl(
+shared vec2 tile[16][17];
+void main(){
+ uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y;
+ uint colBase=gl_WorkGroupID.x*16u,rowBase=gl_WorkGroupID.y*16u;
+ uint outCol=colBase+lx,outRow=rowBase+ly;
+ bool inOut=outRow<p.doppler&&outCol<p.delays;
+ uint i=outRow*p.delays+outCol;
+ vec2 power=vec2(0.0);
+ for(uint c=0u;c<p.channels;++c){
+  uint inCol=colBase+ly,inRow=rowBase+lx;
+  if(inRow<p.doppler&&inCol<p.delays){
+   uint shifted=(inRow+p.doppler/2u+1u)%p.doppler;
+   tile[lx][ly]=maps[c*p.count+inCol*p.doppler+shifted];
+  }else tile[lx][ly]=vec2(0.0);
+  memoryBarrierShared();barrier();
+  if(inOut){
+   vec2 value=tile[ly][lx];
+   if(any(isnan(value))||any(isinf(value)))atomicCompSwap(s[0],0u,5u);
+   vec2 sq=ff_add(ff_two_prod(value.x,value.x),ff_two_prod(value.y,value.y));
+   power=ff_add(power,sq);
+  }
+  memoryBarrierShared();barrier();
+ }
+ if(inOut){
+  vec2 meanPower=ff_div_f32(power,float(p.channels));
+  vec2 result=ff_sqrt(meanPower);
+  if(!ff_finite(result))atomicCompSwap(s[0],0u,6u);
+  fused[i]=uvec4(f64_bits_from_ff(result),uvec2(0u));
+ }
+ if(lx==0u&&ly==0u){
+  uint vr=rowBase<p.doppler?min(16u,p.doppler-rowBase):0u;
+  uint vc=colBase<p.delays?min(16u,p.delays-colBase):0u;
+  uint covered=vr*vc;
+  if(covered!=0u){atomicAdd(s[6],covered*p.channels);atomicAdd(s[7],covered);}
+ }
+})glsl";
+inline const std::string coherentFusionTiledSourceStr=std::string(R"glsl(#version 450
+layout(local_size_x=16,local_size_y=16) in;
+layout(binding=0) readonly buffer Doppler { vec2 maps[]; };
+layout(binding=1) writeonly buffer Fused { uvec4 fused[]; };
+layout(binding=2) buffer Status { uint s[]; };
+layout(binding=3) readonly buffer Weights { vec2 weights[]; };
+layout(push_constant) uniform P { uint count; uint doppler; uint delays; uint channels; int beams; } p;
+)glsl")+float_float::glsl+R"glsl(
+shared vec2 tile[16][17];
+void main(){
+ uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y;
+ uint colBase=gl_WorkGroupID.x*16u,rowBase=gl_WorkGroupID.y*16u;
+ uint outCol=colBase+lx,outRow=rowBase+ly;
+ bool inOut=outRow<p.doppler&&outCol<p.delays;
+ uint i=outRow*p.delays+outCol;
+ vec2 values[8];
+ for(uint c=0u;c<p.channels;++c){
+  uint inCol=colBase+ly,inRow=rowBase+lx;
+  if(inRow<p.doppler&&inCol<p.delays){
+   uint shifted=(inRow+p.doppler/2u+1u)%p.doppler;
+   tile[lx][ly]=maps[c*p.count+inCol*p.doppler+shifted];
+  }else tile[lx][ly]=vec2(0.0);
+  memoryBarrierShared();barrier();
+  if(inOut){
+   vec2 value=tile[ly][lx];
+   if(any(isnan(value))||any(isinf(value)))atomicCompSwap(s[0],0u,5u);
+   values[c]=value;
+  }
+  memoryBarrierShared();barrier();
+ }
+ if(inOut){
+  vec2 best=vec2(-1.0,0.0);
+  uint bestBeam=0u;
+  for(uint b=0u;b<uint(p.beams);++b){
+   vec2 sumRe=vec2(0.0),sumIm=vec2(0.0);
+   for(uint c=0u;c<p.channels;++c){
+    vec2 value=values[c],weight=weights[b*p.channels+c];
+    sumRe=ff_add(sumRe,ff_sub(ff_two_prod(weight.x,value.x),ff_two_prod(weight.y,value.y)));
+    sumIm=ff_add(sumIm,ff_add(ff_two_prod(weight.x,value.y),ff_two_prod(weight.y,value.x)));
+   }
+   vec2 power=ff_add(ff_mul(sumRe,sumRe),ff_mul(sumIm,sumIm));
+   if(ff_gt(power,best)){best=power;bestBeam=b;}
+  }
+  vec2 result=ff_sqrt(ff_max(best,vec2(0.0)));
+  if(!ff_finite(result))atomicCompSwap(s[0],0u,6u);
+  fused[i]=uvec4(f64_bits_from_ff(result),f64_bits_from_f32(float(bestBeam)));
+ }
+ if(lx==0u&&ly==0u){
+  uint vr=rowBase<p.doppler?min(16u,p.doppler-rowBase):0u;
+  uint vc=colBase<p.delays?min(16u,p.delays-colBase):0u;
+  uint covered=vr*vc;
+  if(covered!=0u){atomicAdd(s[6],covered*p.channels);atomicAdd(s[7],covered);}
+ }
+})glsl";
+inline std::string fusionTiledShader(bool coherent,bool replay,bool selectedComplex=false){
+ if(selectedComplex&&!coherent)
+  throw std::invalid_argument("Resident selected complex output requires coherent fusion");
+ std::string source=coherent?coherentFusionTiledSourceStr:fusionTiledSourceStr;
+ const auto replace=[&](const std::string& before,const std::string& after){const auto at=source.find(before);
+  if(at==std::string::npos)throw std::logic_error("Tiled fusion observer seam changed");
+  source.replace(at,before.size(),after);};
+ if(selectedComplex){
+  replace("shared vec2 tile[16][17];",std::string("layout(binding=")+(replay?"5":"4")+
+   ") writeonly buffer SelectedComplex { uvec4 selectedComplex[]; };\nshared vec2 tile[16][17];");
+  replace("uint bestBeam=0u;","uint bestBeam=0u;vec2 bestRe=vec2(0.0),bestIm=vec2(0.0);");
+  replace("bestBeam=b;","bestBeam=b;bestRe=sumRe;bestIm=sumIm;");
+  replace("fused[i]=uvec4(f64_bits_from_ff(result),f64_bits_from_f32(float(bestBeam)));",
+   "fused[i]=uvec4(f64_bits_from_ff(result),f64_bits_from_f32(float(bestBeam)));selectedComplex[i]=uvec4(f64_bits_from_ff(bestRe),f64_bits_from_ff(bestIm));");
+ }
+ if(!replay)return source;
+ replace("shared vec2 tile[16][17];",std::string("layout(binding=")+(coherent?"4":"3")+
+  ") buffer ReplayBank { uvec2 replayBank[]; };\nshared vec2 tile[16][17];");
+ if(coherent)replace("if(ff_gt(power,best))","replayBank[b*p.count+i]=f64_bits_from_ff(power);if(ff_gt(power,best))");
+ else replace("vec2 result=ff_sqrt(meanPower);",
+  "replayBank[i]=f64_bits_from_ff(meanPower);vec2 result=ff_sqrt(meanPower);");
+ return source;
+}
+inline std::string fusionLevelsTiledShader(bool coherent){
+ std::string header=std::string(R"glsl(#version 450
+layout(local_size_x=16,local_size_y=16) in;
+layout(binding=0) readonly buffer Doppler { vec2 maps[]; };
+layout(binding=1) writeonly buffer Fused { uvec4 fused[]; };
+layout(binding=2) buffer Status { uint resStatus[]; };
+layout(binding=3) buffer PostMetadata { uint m[]; };
+layout(binding=4) buffer PostScratch { uint ps[]; };
+layout(binding=5) writeonly buffer Integration32 { float history32[]; };
+layout(binding=6) writeonly buffer AngleHistory { uint angleHistory[]; };
+)glsl");
+ if(coherent)header+="layout(binding=7) readonly buffer Weights { vec2 weights[]; };\n";
+ header+="layout(push_constant) uniform P { uint count; uint doppler; uint delays; uint channels; int beams; } p;\n";
+ header+=float_float::glsl;
+ if(!coherent){
+  return header+R"glsl(
+shared vec2 tile[16][17];
+shared uint tileBad;
+void main(){
+ uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y;
+ uint colBase=gl_WorkGroupID.x*16u,rowBase=gl_WorkGroupID.y*16u;
+ uint outCol=colBase+lx,outRow=rowBase+ly;
+ bool inOut=outRow<p.doppler&&outCol<p.delays;
+ uint outIdx=outRow*p.delays+outCol;
+ if(lx==0u&&ly==0u)tileBad=0u;
+ float power=0.0;
+ bool finiteIn=true;
+ for(uint c=0u;c<p.channels;++c){
+  uint inCol=colBase+ly,inRow=rowBase+lx;
+  if(inRow<p.doppler&&inCol<p.delays){
+   uint shifted=(inRow+p.doppler/2u+1u)%p.doppler;
+   tile[lx][ly]=maps[c*p.count+inCol*p.doppler+shifted];
+  }else tile[lx][ly]=vec2(0.0);
+  memoryBarrierShared();barrier();
+  if(inOut){
+   vec2 v=tile[ly][lx];
+   if(any(isnan(v))||any(isinf(v))){atomicCompSwap(resStatus[0],0u,5u);finiteIn=false;}
+   power+=v.x*v.x+v.y*v.y;
+  }
+  memoryBarrierShared();barrier();
+ }
+ if(inOut){
+  if(outIdx==0u){
+   m[18]=m[72];m[19]=m[73];m[20]=m[49];m[21]=m[32];m[22]=m[33];
+   m[27]=m[74];m[28]=m[79]+1u>=m[74]?1u:0u;
+   m[29]=m[76]|(m[93]<<16u)|(!f64_bits_is_zero(uvec2(m[94],m[95]))?0x40000000u:0u);
+   m[30]=m[77];m[31]=m[75];
+  }
+  power/=float(p.channels);
+  bool ok=finiteIn&&!isnan(power)&&!isinf(power)&&power>=0.0;
+  if(!ok){
+   if(finiteIn)atomicCompSwap(resStatus[0],0u,6u);
+   atomicCompSwap(m[0],0u,202u);
+   atomicAdd(tileBad,1u);
+  }else{
+   uint cells=m[34];
+   ps[4u*cells+outIdx]=floatBitsToUint(power);
+   uint historyAt=(m[79]%m[74])*cells+outIdx;
+   history32[historyAt]=power;
+   if(m[77]!=0xffffffffu)angleHistory[historyAt]=0u;
+   if(m[86]!=0u)ps[m[86]+outIdx]=0u;
+  }
+ }
+ barrier();
+ if(lx==0u&&ly==0u){
+  uint vr=rowBase<p.doppler?min(16u,p.doppler-rowBase):0u;
+  uint vc=colBase<p.delays?min(16u,p.delays-colBase):0u;
+  uint covered=vr*vc;
+  if(covered!=0u){
+   atomicAdd(resStatus[6],covered*p.channels);
+   atomicAdd(resStatus[7],covered);
+   uint okCount=covered>tileBad?covered-tileBad:0u;
+   if(okCount!=0u){atomicAdd(m[1],okCount);atomicAdd(m[3],okCount);}
+  }
+ }
+})glsl";
+ }
+ return header+R"glsl(
+shared vec2 tile[16][17];
+shared uint tileBad;
+void main(){
+ uint lx=gl_LocalInvocationID.x,ly=gl_LocalInvocationID.y;
+ uint colBase=gl_WorkGroupID.x*16u,rowBase=gl_WorkGroupID.y*16u;
+ uint outCol=colBase+lx,outRow=rowBase+ly;
+ bool inOut=outRow<p.doppler&&outCol<p.delays;
+ uint outIdx=outRow*p.delays+outCol;
+ if(lx==0u&&ly==0u)tileBad=0u;
+ vec2 values[8];
+ bool finiteIn=true;
+ for(uint c=0u;c<p.channels;++c){
+  uint inCol=colBase+ly,inRow=rowBase+lx;
+  if(inRow<p.doppler&&inCol<p.delays){
+   uint shifted=(inRow+p.doppler/2u+1u)%p.doppler;
+   tile[lx][ly]=maps[c*p.count+inCol*p.doppler+shifted];
+  }else tile[lx][ly]=vec2(0.0);
+  memoryBarrierShared();barrier();
+  if(inOut){
+   vec2 v=tile[ly][lx];
+   if(any(isnan(v))||any(isinf(v))){atomicCompSwap(resStatus[0],0u,5u);finiteIn=false;}
+   values[c]=v;
+  }
+  memoryBarrierShared();barrier();
+ }
+ if(inOut){
+  if(outIdx==0u){
+   m[18]=m[72];m[19]=m[73];m[20]=m[49];m[21]=m[32];m[22]=m[33];
+   m[27]=m[74];m[28]=m[79]+1u>=m[74]?1u:0u;
+   m[29]=m[76]|(m[93]<<16u)|(!f64_bits_is_zero(uvec2(m[94],m[95]))?0x40000000u:0u);
+   m[30]=m[77];m[31]=m[75];
+  }
+  float best=-1.0;
+  uint bestBeam=0u;
+  for(uint b=0u;b<uint(p.beams);++b){
+   vec2 acc=vec2(0.0);
+   for(uint c=0u;c<p.channels;++c){
+    vec2 v=values[c],w=weights[b*p.channels+c];
+    acc.x+=w.x*v.x-w.y*v.y;
+    acc.y+=w.x*v.y+w.y*v.x;
+   }
+   float pwr=acc.x*acc.x+acc.y*acc.y;
+   if(pwr>best){best=pwr;bestBeam=b;}
+  }
+  float power=max(best,0.0);
+  bool ok=finiteIn&&!isnan(power)&&!isinf(power)&&power>=0.0;
+  if(!ok){
+   if(finiteIn)atomicCompSwap(resStatus[0],0u,6u);
+   atomicCompSwap(m[0],0u,202u);
+   atomicAdd(tileBad,1u);
+  }else{
+   uint cells=m[34];
+   ps[4u*cells+outIdx]=floatBitsToUint(power);
+   uint historyAt=(m[79]%m[74])*cells+outIdx;
+   history32[historyAt]=power;
+   if(m[77]!=0xffffffffu)angleHistory[historyAt]=m[75]==0u?0u:bestBeam+1u;
+   if(m[75]!=0u)fused[outIdx]=uvec4(0u,0u,f64_bits_from_f32(float(bestBeam)));
+   if(m[86]!=0u)ps[m[86]+outIdx]=0u;
+  }
+ }
+ barrier();
+ if(lx==0u&&ly==0u){
+  uint vr=rowBase<p.doppler?min(16u,p.doppler-rowBase):0u;
+  uint vc=colBase<p.delays?min(16u,p.delays-colBase):0u;
+  uint covered=vr*vc;
+  if(covered!=0u){
+   atomicAdd(resStatus[6],covered*p.channels);
+   atomicAdd(resStatus[7],covered);
+   uint okCount=covered>tileBad?covered-tileBad:0u;
+   if(okCount!=0u){atomicAdd(m[1],okCount);atomicAdd(m[3],okCount);}
+  }
+ }
+})glsl";
+}
+inline void appendTiled16(VkCommandBuffer command,Kernel& kernel,Push push,uint32_t delays,uint32_t doppler){
+ vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,kernel.pipeline);
+ vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,kernel.layout,0,1,&kernel.set,0,nullptr);
+ vkCmdPushConstants(command,kernel.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
+ vkCmdDispatch(command,(delays+15u)/16u,(doppler+15u)/16u,1u);
 }
 struct Commands {
  Context& context;
@@ -470,6 +751,7 @@ struct SharedLanePool {
   std::shared_ptr<Buffer> reference,surveillance,doppler,output;
   std::shared_ptr<Plan> referencePlan,rangePlan,dopplerPlan;
   std::shared_ptr<Kernel> multiply,gather;
+  bool gatherTiled=false;
  };
  struct ClutterKey {
   uint32_t samples=0,bins=0,channels=0; bool canonical=false;
@@ -491,6 +773,9 @@ struct SharedLanePool {
  std::vector<std::shared_ptr<Buffer>> tbdBanks;
  std::vector<std::shared_ptr<Buffer>> mergeWorks;
  std::vector<std::shared_ptr<Buffer>> mergeOutputs;
+ std::vector<std::shared_ptr<Buffer>> detectionReadbacks;
+ uint64_t minTransientScratchBytes=0;
+ std::shared_ptr<Buffer> transientScratch;
  SharedAmbiguity& getAmbiguity(Context& ctx,const GpuGeometry& g){
   const AmbiguityKey key{g.range,g.doppler,g.delays,g.channels,g.delayMin};
   for(auto& item:ambiguities)if(item.key==key)return item;
@@ -502,18 +787,21 @@ struct SharedLanePool {
   item.surveillance=std::make_shared<Buffer>(ctx,r*g.channels*8,device);
   item.doppler=std::make_shared<Buffer>(ctx,m*g.channels*8,device);
   item.output=std::make_shared<Buffer>(ctx,m*g.channels*8,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-  item.referencePlan=std::make_shared<Plan>(ctx,*item.reference,g.range,g.doppler);
-  item.rangePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels);
-  item.dopplerPlan=std::make_shared<Plan>(ctx,*item.doppler,g.doppler,g.delays*g.channels);
+  const bool ambLut=ClutterPipeline::twiddleLut(ctx.candidate.properties.vendorID);
+  item.referencePlan=std::make_shared<Plan>(ctx,*item.reference,g.range,g.doppler,ambLut);
+  item.rangePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels,ambLut);
+  item.dopplerPlan=std::make_shared<Plan>(ctx,*item.doppler,g.doppler,g.delays*g.channels,ambLut);
+  const auto& lim=ctx.candidate.properties.limits;
+  item.gatherTiled=lim.maxComputeWorkGroupInvocations>=256u&&lim.maxComputeWorkGroupSize[0]>=16u&&lim.maxComputeWorkGroupSize[1]>=16u&&lim.maxComputeSharedMemorySize>=4096u;
   item.multiply=std::make_shared<Kernel>(ctx,multiplySource,std::vector<Buffer*>{item.reference.get(),item.surveillance.get()});
-  item.gather=std::make_shared<Kernel>(ctx,gatherSource,std::vector<Buffer*>{item.surveillance.get(),item.doppler.get()});
+  item.gather=std::make_shared<Kernel>(ctx,item.gatherTiled?gatherTiledSource:gatherSource,std::vector<Buffer*>{item.surveillance.get(),item.doppler.get()});
   ambiguities.push_back(std::move(item));
   return ambiguities.back();
  }
  std::shared_ptr<ClutterPipeline> getClutter(Context& ctx,const GpuGeometry& g,bool canonical){
   const ClutterKey key{g.clutterSamples,g.clutterBins,g.channels,canonical};
   for(auto& item:clutters)if(item.key==key)return item.clutter;
-  auto c=std::make_shared<ClutterPipeline>(ctx,g,false,false,true,canonical);
+  auto c=std::make_shared<ClutterPipeline>(ctx,g,false,false,true,canonical,true);
   clutters.push_back({key,c});
   return c;
  }
@@ -522,6 +810,13 @@ struct SharedLanePool {
   auto b=std::make_shared<Buffer>(ctx,bytes,req,pref);
   list.push_back(b);
   return b;
+ }
+ std::shared_ptr<Buffer> getTransientScratch(Context& ctx,uint64_t required){
+  const uint64_t target=std::max(required,minTransientScratchBytes);
+  constexpr auto device=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  if(!transientScratch||transientScratch->bytes<target)
+   transientScratch=std::make_shared<Buffer>(ctx,target,device);
+  return transientScratch;
  }
 };
 class ResidentFramePipeline {
@@ -560,6 +855,7 @@ public:
  public:
   virtual ~CanonicalProducer()=default;
   using Stamp=integration::matched_cfar::FrameStamp;
+  virtual void warmup(Context&){}
   virtual void prepareSource(Context&,const ResidentFrameConfig&,gpu_reference::Stage&,
       Buffer*,Buffer*,uint32_t,const Stamp&)=0;
   virtual Buffer* eligibilityBuffer() const=0;
@@ -621,6 +917,7 @@ private:
  std::shared_ptr<Buffer> reference_,surveillance_,doppler_,output_;
  std::shared_ptr<Plan> referencePlan_,rangePlan_,dopplerPlan_;
  std::shared_ptr<Kernel> multiply_,gather_;
+ bool gatherTiled_=false;
  struct Workspace {
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
@@ -637,6 +934,7 @@ private:
   // only when the actual postprocess layout requires it.
   std::shared_ptr<Buffer> dedicatedPostprocessScratch;
   std::unique_ptr<Kernel> referenceCast,referencePack,surveillanceCast,subtract,surveillancePack,subtractPack,fusion;
+  bool fusionTiled=false,fusionLevelsFused=false;
   std::unique_ptr<gpu_native::Timestamps> timestamps;
   gpu_resident::Commands commands; // Destroy commands before anything they reference.
   const uint32_t capacity;
@@ -650,7 +948,7 @@ private:
    const auto& config=owner.config_;
    auto g=config.geometry;
    g.channels=channels;
-   clutter=owner.sharedPool_?owner.sharedPool_->getClutter(context,g,bool(owner.canonical_)):std::make_shared<ClutterPipeline>(context,g,false,false,true,bool(owner.canonical_));
+   clutter=owner.sharedPool_?owner.sharedPool_->getClutter(context,g,bool(owner.canonical_)):std::make_shared<ClutterPipeline>(context,g,false,false,true,bool(owner.canonical_),true);
    referenceStage=std::make_unique<gpu_reference::Stage>(context,config.reference,g.clutterSamples,config.inputChannels,config.sampleRate,clutter->borrowedReference(),clutter->borrowedWork(),bool(owner.canonical_));
    constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
    constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
@@ -663,10 +961,11 @@ private:
    if((owner.canonical_||cacheInput)&&!(canonical->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
     deviceCanonical=std::make_unique<Buffer>(context,canonical->bytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    const VkMemoryPropertyFlags mapMemory=owner.canonical_?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:host;
-   fused=owner.sharedPool_?owner.sharedPool_->getBuffer(owner.sharedPool_->fuseds,context,uint64_t(g.doppler)*g.delays*16,mapMemory,preferred):std::make_shared<Buffer>(context,uint64_t(g.doppler)*g.delays*16,mapMemory,preferred);
+   const VkMemoryPropertyFlags mapPreferred=owner.canonical_?0u:preferred;
+   fused=owner.sharedPool_?owner.sharedPool_->getBuffer(owner.sharedPool_->fuseds,context,uint64_t(g.doppler)*g.delays*16,mapMemory,mapPreferred):std::make_shared<Buffer>(context,uint64_t(g.doppler)*g.delays*16,mapMemory,mapPreferred);
    if(config.selectedComplex)
-    selectedComplex=std::make_unique<Buffer>(context,fused->bytes,mapMemory,preferred);
-   status=std::make_unique<Buffer>(context,gpu_resident::words*4,mapMemory,preferred);
+    selectedComplex=std::make_unique<Buffer>(context,fused->bytes,mapMemory,mapPreferred);
+   status=std::make_unique<Buffer>(context,gpu_resident::words*4,mapMemory,mapPreferred);
    if(config.replayMaxBytes){
     if(config.replayMaxBytes>resident_replay::byteLimit||!config.postprocess.replaySnapshot||!config.postprocess.detection||!referenceStage)
      throw std::invalid_argument("Resident replay requires bounded captured detector state");
@@ -686,14 +985,14 @@ private:
    surveillanceCast=std::make_unique<Kernel>(context,gpu_resident::surveillanceSource,
      std::vector<Buffer*>{&radarInput(),&clutter->residentSurveillance(),status.get()});
    subtract=std::make_unique<Kernel>(context,gpu_resident::subtractSource,
-     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),status.get()});
+     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),status.get(),&clutter->residentBaseline()});
    surveillancePack=std::make_unique<Kernel>(context,gpu_resident::surveillancePackSource,
      std::vector<Buffer*>{&radarInput(),owner.surveillance_.get(),status.get()});
    subtractPack=std::make_unique<Kernel>(context,gpu_resident::subtractPackSource,
-     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),owner.surveillance_.get(),status.get()});
+     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),owner.surveillance_.get(),status.get(),&clutter->residentBaseline()});
    if(config.fusion.mode!=0){
     const uint64_t weightCount=uint64_t(config.fusion.beams)*config.geometry.channels;
-    fusionWeights=std::make_unique<Buffer>(context,weightCount*sizeof(std::complex<float>),mapMemory,preferred);
+    fusionWeights=std::make_unique<Buffer>(context,weightCount*sizeof(std::complex<float>),mapMemory,mapPreferred);
     const double waveNumber=6.283185307179586476925286766559*config.fusion.frequencyHz/299792458.0;
     const double normalization=1.0/std::sqrt(double(config.geometry.channels));
     const auto initializeWeights=[&](Buffer& buffer,uint32_t beams){auto* target=static_cast<std::complex<float>*>(buffer.mapped);
@@ -708,7 +1007,7 @@ private:
     }buffer.flush(0,buffer.bytes);};
     if(!owner.canonical_)initializeWeights(*fusionWeights,config.fusion.beams);
     if(config.postprocess.integrationCpis>2){
-     refinementWeights=std::make_unique<Buffer>(context,uint64_t(refinementBeamCount)*config.geometry.channels*sizeof(std::complex<float>),mapMemory,preferred);
+     refinementWeights=std::make_unique<Buffer>(context,uint64_t(refinementBeamCount)*config.geometry.channels*sizeof(std::complex<float>),mapMemory,mapPreferred);
      if(!owner.canonical_){auto* target=static_cast<std::complex<float>*>(refinementWeights->mapped);
      for(uint32_t beam=0;beam<refinementBeamCount;++beam){const double beamAngle=6.283185307179586476925286766559*double(beam)/refinementBeamCount;
       for(uint32_t channel=0;channel<config.geometry.channels;++channel){const uint32_t physical=config.postprocess.bearingChannelMapping.empty()?channel:config.postprocess.bearingChannelMapping[channel];
@@ -717,19 +1016,13 @@ private:
        target[uint64_t(beam)*config.geometry.channels+channel]=std::complex<float>(normalization*std::cos(phase),normalization*std::sin(phase));}}
      refinementWeights->flush(0,refinementWeights->bytes);}
     }
-    std::vector<Buffer*> bindings{owner.doppler_.get(),fused.get(),status.get(),fusionWeights.get()};
-    if(replayBank)bindings.push_back(replayBank.get());
-    if(selectedComplex)bindings.push_back(selectedComplex.get());
-    fusion=std::make_unique<Kernel>(context,gpu_resident::fusionShader(true,bool(replayBank),bool(selectedComplex)).c_str(),bindings);
-   }else {std::vector<Buffer*> bindings{owner.doppler_.get(),fused.get(),status.get()};
-    if(replayBank)bindings.push_back(replayBank.get());
-    fusion=std::make_unique<Kernel>(context,gpu_resident::fusionShader(false,bool(replayBank)).c_str(),bindings);}
+   }
    if(config.postprocess.enabled){
     Buffer* scratch=&clutter->borrowedReference();
     const auto required=gpu_postprocess::layout(config.geometry.doppler,config.geometry.delays,config.postprocess.integrationCpis).bytes;
     if(scratch->bytes<required){
      constexpr auto device=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-     dedicatedPostprocessScratch=owner.sharedPool_?owner.sharedPool_->getBuffer(owner.sharedPool_->postprocessScratches,context,required,device):std::make_shared<Buffer>(context,required,device);
+     dedicatedPostprocessScratch=owner.sharedPool_?owner.sharedPool_->getTransientScratch(context,required):std::make_shared<Buffer>(context,required,device);
      scratch=dedicatedPostprocessScratch.get();
     }
     std::shared_ptr<Buffer> sharedCp,sharedTb;
@@ -746,6 +1039,34 @@ private:
      refinementWeights?owner.doppler_.get():nullptr,
      refinementWeights.get(),config.geometry.channels,refinementWeights?refinementBeamCount:0u,bool(owner.canonical_),
      std::move(sharedCp),std::move(sharedTb));
+   }
+   {
+    const auto& lim=context.candidate.properties.limits;
+    const bool canTile16=lim.maxComputeWorkGroupInvocations>=256u&&
+     lim.maxComputeWorkGroupSize[0]>=16u&&lim.maxComputeWorkGroupSize[1]>=16u;
+    const bool coherent=config.fusion.mode!=0;
+    if(canTile16&&owner.canonical_&&postprocessStage&&postprocessStage->fastProductsOnly()&&!replayBank&&!selectedComplex){
+     fusionTiled=true;fusionLevelsFused=true;
+     std::vector<Buffer*> bindings{owner.doppler_.get(),fused.get(),status.get(),
+      &postprocessStage->metadataBuffer(),&postprocessScratch(),
+      &postprocessStage->integration32Buffer(),&postprocessStage->angleHistoryBuffer()};
+     if(coherent)bindings.push_back(fusionWeights.get());
+     fusion=std::make_unique<Kernel>(context,gpu_resident::fusionLevelsTiledShader(coherent).c_str(),bindings);
+    }else if(canTile16){
+     fusionTiled=true;fusionLevelsFused=false;
+     std::vector<Buffer*> bindings{owner.doppler_.get(),fused.get(),status.get()};
+     if(coherent)bindings.push_back(fusionWeights.get());
+     if(replayBank)bindings.push_back(replayBank.get());
+     if(selectedComplex)bindings.push_back(selectedComplex.get());
+     fusion=std::make_unique<Kernel>(context,gpu_resident::fusionTiledShader(coherent,bool(replayBank),bool(selectedComplex)).c_str(),bindings);
+    }else{
+     fusionTiled=false;fusionLevelsFused=false;
+     std::vector<Buffer*> bindings{owner.doppler_.get(),fused.get(),status.get()};
+     if(coherent)bindings.push_back(fusionWeights.get());
+     if(replayBank)bindings.push_back(replayBank.get());
+     if(selectedComplex)bindings.push_back(selectedComplex.get());
+     fusion=std::make_unique<Kernel>(context,gpu_resident::fusionShader(coherent,bool(replayBank),bool(selectedComplex)).c_str(),bindings);
+    }
    }
    timestamps=std::make_unique<gpu_native::Timestamps>(context);
    const uint32_t batches=(config.geometry.channels+channels-1)/channels;
@@ -833,16 +1154,20 @@ private:
    barrier(command);
    owner.rangePlan_->append(command,1);
    barrier(command);
-   push.count=full.doppler*full.delays*full.channels;
-   owner.gather_->append(command,push);
+   if(owner.gatherTiled_)appendGatherTiled(command,*owner.gather_,full.channels,full.range,full.doppler,full.delays,full.delayMin);
+   else{push.count=full.doppler*full.delays*full.channels;owner.gather_->append(command,push);}
    barrier(command);
+   if(fusionLevelsFused)postprocessStage->appendPrepare(command);
    owner.dopplerPlan_->append(command,-1);
    barrier(command);
    timestamps->end(command,3);
    timestamps->begin(command,4);
-   fusion->append(command,{full.doppler*full.delays,full.doppler,full.delays,full.channels,
-    int32_t(config.fusion.mode!=0?config.fusion.beams:0)});
-   barrier(command);
+   const Push fusionPush{full.doppler*full.delays,full.doppler,full.delays,full.channels,
+    int32_t(config.fusion.mode!=0?config.fusion.beams:0)};
+   if(fusionTiled)gpu_resident::appendTiled16(command,*fusion,fusionPush,full.delays,full.doppler);
+   else fusion->append(command,fusionPush);
+   if(owner.canonical_)computeBarrier(command);
+   else barrier(command);
    if(!owner.canonical_){
     VkBufferCopy mapCopy{0,0,owner.doppler_->bytes};
     vkCmdCopyBuffer(command,owner.doppler_->handle,owner.output_->handle,1,&mapCopy);
@@ -851,7 +1176,7 @@ private:
    timestamps->end(command,4);
    // All native baseline/reference consumers are finished. The postprocess
    // scratch borrows that storage; existing map staging stays intact until copy.
-   if(postprocessStage)postprocessStage->append(command);
+   if(postprocessStage)postprocessStage->append(command,fusionLevelsFused);
    if(!owner.canonical_)gpu_resident::hostRead(command);
    check(vkEndCommandBuffer(command),"resident ambiguity recording");
   }
@@ -953,7 +1278,8 @@ private:
  };
  std::unique_ptr<Workspace> work_; // Released before full ambiguity/context.
  std::unique_ptr<gpu_candidate_merge::Stage> candidateMerge_;
- std::unique_ptr<Buffer> detectionReadback_,finalControls_;
+ std::shared_ptr<Buffer> detectionReadback_;
+ std::unique_ptr<Buffer> finalControls_;
  std::unique_ptr<Kernel> finalGuard_;
  VkBuffer guardedEligibility_=VK_NULL_HANDLE;
  CanonicalEndpoint canonicalEndpoint_{};
@@ -1123,17 +1449,19 @@ public:
    auto& amb=sharedPool_->getAmbiguity(context_,g);
    reference_=amb.reference;surveillance_=amb.surveillance;doppler_=amb.doppler;output_=amb.output;
    referencePlan_=amb.referencePlan;rangePlan_=amb.rangePlan;dopplerPlan_=amb.dopplerPlan;
-   multiply_=amb.multiply;gather_=amb.gather;
+   multiply_=amb.multiply;gather_=amb.gather;gatherTiled_=amb.gatherTiled;
   }else{
    reference_=std::make_shared<Buffer>(context_,r*8,device);
    surveillance_=std::make_shared<Buffer>(context_,r*g.channels*8,device);
    doppler_=std::make_shared<Buffer>(context_,m*g.channels*8,device);
    output_=std::make_shared<Buffer>(context_,m*g.channels*8,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-   referencePlan_=std::make_shared<Plan>(context_,*reference_,g.range,g.doppler);
-   rangePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels);
-   dopplerPlan_=std::make_shared<Plan>(context_,*doppler_,g.doppler,g.delays*g.channels);
+   const bool ambLut=ClutterPipeline::twiddleLut(context_.candidate.properties.vendorID);
+   referencePlan_=std::make_shared<Plan>(context_,*reference_,g.range,g.doppler,ambLut);
+   rangePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels,ambLut);
+   dopplerPlan_=std::make_shared<Plan>(context_,*doppler_,g.doppler,g.delays*g.channels,ambLut);
+   gatherTiled_=limit.maxComputeWorkGroupInvocations>=256u&&limit.maxComputeWorkGroupSize[0]>=16u&&limit.maxComputeWorkGroupSize[1]>=16u&&limit.maxComputeSharedMemorySize>=4096u;
    multiply_=std::make_shared<Kernel>(context_,multiplySource,std::vector<Buffer*>{reference_.get(),surveillance_.get()});
-   gather_=std::make_shared<Kernel>(context_,gatherSource,std::vector<Buffer*>{surveillance_.get(),doppler_.get()});
+   gather_=std::make_shared<Kernel>(context_,gatherTiled_?gatherTiledSource:gatherSource,std::vector<Buffer*>{surveillance_.get(),doppler_.get()});
   }
   std::string reason="preflight";
   const uint32_t ceiling=config_.clutterBatchLimit?config_.clutterBatchLimit:g.channels;
@@ -1163,8 +1491,11 @@ public:
     }
     candidateMerge_=std::make_unique<gpu_candidate_merge::Stage>(context_,*work_->postprocessStage,
      canonical_->detectionCapacity,canonical_->familyCapacity,std::move(sharedMw),std::move(sharedMo));
-    detectionReadback_=std::make_unique<Buffer>(context_,canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+(config_.reference.atscPilotAided?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4,
-     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+(config_.reference.atscPilotAided?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4;
+    detectionReadback_=sharedPool_?sharedPool_->getBuffer(sharedPool_->detectionReadbacks,context_,readbackBytes,
+     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):
+     std::make_shared<Buffer>(context_,readbackBytes,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
    }
    if(config_.tracker.enabled)tracker_=std::make_unique<gpu_tracker::Stage>(context_,config_.tracker,uint32_t(m),
     work_->postprocessStage->metadataBuffer(),work_->postprocessScratch(),work_->postprocessStage->scratchLayout(),
@@ -1183,6 +1514,7 @@ public:
      <<" used_after_cleanup="<<b.used()<<" limit="<<b.limit()<<" reason="<<reason<<'\n';}
   }if(work_)break;}
   if(!work_)throw std::runtime_error("GPU_RESIDENT_UNAVAILABLE "+reason);
+  if(canonical_)canonical_->producer->warmup(context_);
   {std::lock_guard<std::mutex> lock(allocationsMutex);
   const auto& b=deviceAllocations.at(context_.device).budget;
    std::cerr<<"GPU_RESIDENT_READY channels="<<g.channels<<" samples="<<g.clutterSamples<<" capacity="<<work_->capacity
@@ -1438,26 +1770,40 @@ public:
     if(deferredPromote_){auto fn=std::move(deferredPromote_);fn();}
     deferredReferencePrepare_=false;
     {gpu_host::Scope timer(context_.hostTiming,"captured.submit");
-     submit(work_->commands.handles[0],"captured reference");}
+     const VkCommandBuffer refBatch[]={work_->commands.handles[0],work_->referenceStage->commitCommandBuffer()};
+     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=2;si.pCommandBuffers=refBatch;
+     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"captured reference and commit");
+     check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"captured reference and commit");
+     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"captured reference fence reset");}
     {gpu_host::Scope timer(context_.hostTiming,"captured.commit");
-     work_->referenceStage->commitDevice();
      canonical_->producer->prepareSource(context_,config_,*work_->referenceStage,work_->fusionWeights.get(),
        work_->refinementWeights.get(),work_->refinementBeamCount,canonicalEndpoint_.stamp);}
    }
    work_->clutter->setGeneration(generation_-1);
    const uint32_t channels=config_.geometry.channels;
-   {gpu_host::Scope timer(context_.hostTiming,"radar.native_reference");work_->clutter->beginResidentDeferred();}
-   for(uint32_t first=0,batch=0;first<channels;first+=work_->capacity,++batch){
-    const uint32_t active=std::min(work_->capacity,channels-first);
-    {gpu_host::Scope timer(context_.hostTiming,"radar.pack",first);
-     submit(work_->commands.handles[2+3*batch],"resident surveillance packing");}
-    {gpu_host::Scope timer(context_.hostTiming,"radar.native_batch",first);
-     work_->clutter->processResidentDeferred(first,active);}
-    {gpu_host::Scope timer(context_.hostTiming,"radar.subtract_pack",first);
-     submit(work_->commands.handles[4+3*batch],"resident fused subtraction and ambiguity packing");}
-   }
    {gpu_host::Scope timer(context_.hostTiming,"radar.ambiguity_postprocess_submit");
-    submit(work_->commands.handles[1],"resident ambiguity and fusion");}
+    std::vector<VkCommandBuffer> radarQueue;
+    std::vector<VkCommandBuffer> radarOwned;
+    radarQueue.reserve(16);radarOwned.reserve(8);
+    auto freeOwned=[&]{if(!radarOwned.empty())vkFreeCommandBuffers(context_.device,context_.pool,uint32_t(radarOwned.size()),radarOwned.data());};
+    try{
+     work_->clutter->enqueueResidentDeferredReference(radarQueue,radarOwned);
+     for(uint32_t first=0,batch=0;first<channels;first+=work_->capacity,++batch){
+      const uint32_t active=std::min(work_->capacity,channels-first);
+      radarQueue.push_back(work_->commands.handles[2+3*batch]);
+      work_->clutter->enqueueResidentDeferredBatch(radarQueue,radarOwned,first,active);
+      radarQueue.push_back(work_->commands.handles[4+3*batch]);
+     }
+     radarQueue.push_back(work_->commands.handles[1]);
+     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+     si.commandBufferCount=uint32_t(radarQueue.size());
+     si.pCommandBuffers=radarQueue.data();
+     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"resident fused radar pipeline");
+     check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"resident fused radar pipeline");
+     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"resident fused radar fence reset");
+    }catch(...){freeOwned();throw;}
+    freeOwned();
+   }
    produceCanonical();
    auto products=prepareCanonicalTracker();
    prepared_=false;work_->clutter->endFrame();
@@ -1484,13 +1830,17 @@ private:
  }
  void produceCanonical(){
   const auto& e=canonicalEndpoint_;
-  canonicalCommands("canonical merge begin",[&](VkCommandBuffer cb){
-   candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
-  });
+  const bool powerOnly=canonical_->familyCapacity==0;
+  if(!powerOnly){
+   canonicalCommands("canonical merge begin",[&](VkCommandBuffer cb){
+    candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
+   });
+  }
   const CanonicalInput input{context_,config_,e,*doppler_,*work_->fused,work_->selectedComplex.get(),
     work_->fusionWeights.get(),*work_->postprocessStage};
   const auto coverage=canonical_->producer->produce(input,
    [&](VkCommandBuffer cb,Buffer& families,Buffer& phases,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
+    if(powerOnly)throw std::logic_error("Power-only canonical producer emitted family batch");
     candidateMerge_->appendBatch(cb,families,phases,stamp,status,count,phaseCount);
    });
   // The producer reports only the statically scheduled banks. Eligibility
@@ -1518,6 +1868,7 @@ private:
    guardedEligibility_=eligibility->handle;
   }
   canonicalCommands("canonical merge and frame validation",[&](VkCommandBuffer cb){
+   if(powerOnly)candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
    candidateMerge_->finish(cb);vkCmdUpdateBuffer(cb,finalControls_->handle,0,sizeof(control),control.data());
    barrier(cb);finalGuard_->append(cb,{1,0,0,0,0});
   });

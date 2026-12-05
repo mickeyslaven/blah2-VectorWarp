@@ -4,18 +4,30 @@
 class ResidentWidebandIngress {
  using Device=wideband_stage::VulkanWideband;
  using Stamp=integration::matched_cfar::FrameStamp;
- static std::string promoteSource(){return std::string(R"glsl(#version 450
+ static std::string promoteSource(){return R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Ring { uvec2 samples[]; };
 layout(binding=1) writeonly buffer Cpi { uvec4 outputIq[]; };
 layout(push_constant) uniform P { uint count,window,capacity,head; } p;
-)glsl")+float_float::glsl+R"glsl(
+uvec2 f64_bits_from_f32_bits(uint u){
+ uint sign=u&0x80000000u,ex=(u>>23u)&0xffu,mx=u&0x007fffffu;
+ if(ex==0u){
+  if(mx==0u)return uvec2(0u,sign);
+  int msb=findMSB(mx);
+  uint exp64=uint(874+msb),norm=(mx<<uint(23-msb))&0x007fffffu;
+  return uvec2(norm<<29u,sign|(exp64<<20u)|(norm>>3u));
+ }
+ if(ex==0xffu)return uvec2(mx<<29u,sign|0x7ff00000u|(mx>>3u));
+ return uvec2(mx<<29u,sign|((ex+896u)<<20u)|(mx>>3u));
+}
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  if(i>=p.count)return;
- uint laneSample=i%p.window;
- uint at=(p.head+laneSample)%p.capacity;
- uvec2 bits=samples[(i/p.window)*p.capacity+at];
+ uint ch=i/p.window;
+ uint laneSample=i-ch*p.window;
+ uint at=p.head+laneSample;
+ if(at>=p.capacity)at-=p.capacity;
+ uvec2 bits=samples[ch*p.capacity+at];
  outputIq[i]=uvec4(f64_bits_from_f32_bits(bits.x),f64_bits_from_f32_bits(bits.y));
 })glsl";}
  struct Lane {
@@ -27,8 +39,8 @@ void main(){
   Buffer* destination=nullptr;
  };
  std::shared_ptr<Context> context_;
- Device frontend_;
  std::vector<Lane> lanes_;
+ std::unique_ptr<Device> frontend_;
  gpu_reference::CommandOwner command_;
  uint64_t epoch_=0,first_=0,end_=0,blockCount_=0,uploadedBytes_=0;
  uint32_t completedLaneMask_=0;
@@ -47,35 +59,38 @@ void main(){
 public:
  struct Coverage {uint64_t firstSample,endSample;};
  ResidentWidebandIngress(std::shared_ptr<Context> context,wideband_gpu::Config config,
-     const std::vector<resident::Config>& radar)
-  :context_(std::move(context)),frontend_(context_,std::move(config),true),command_(*context_){
-  const auto& front=frontend_.config();
-  if(radar.size()!=front.lanes.size())throw std::invalid_argument("Wideband radar lane count differs");
+     const std::vector<resident::Config>& radar,std::shared_ptr<Buffer> sharedRaw={})
+  :context_(std::move(context)),command_(*context_){
+  if(radar.size()!=config.lanes.size())throw std::invalid_argument("Wideband radar lane count differs");
   lanes_.reserve(radar.size());
+  std::vector<std::pair<Buffer*,uint32_t>> directRings;
+  directRings.reserve(radar.size());
   for(size_t index=0;index<radar.size();++index){
-   const auto& r=radar[index];const auto& source=front.lanes[index];
-   if(!r.coherent.enabled||!r.coherent.deviceSource||r.inputChannels!=front.channels||
-      !r.coherent.sourcePlan||r.coherent.sourceLane!=index||
-      r.geometry.clutterSamples==0||r.coherent.captureSampleRateHz!=front.inputRateHz||
-      r.sampleRate!=front.inputRateHz/source.decimation||r.reference.centreHz!=double(source.frequencyHz)||
+   const auto& r=radar[index];const auto& source=config.lanes[index];
+   if(!r.coherent.enabled||!r.coherent.deviceSource||r.inputChannels!=config.channels||
+      !source.decimation||!r.coherent.sourcePlan||r.coherent.sourceLane!=index||
+      r.geometry.clutterSamples==0||r.coherent.captureSampleRateHz!=config.inputRateHz||
+      r.sampleRate!=config.inputRateHz/source.decimation||r.reference.centreHz!=double(source.frequencyHz)||
       r.coherent.sourceSamplesPerCpi!=uint64_t(r.geometry.clutterSamples)*source.decimation)
     throw std::invalid_argument("Wideband acquisition plan differs from canonical radar lane");
    Lane lane;
    lane.decimation=source.decimation;lane.window=r.geometry.clutterSamples;
    lane.epoch=r.coherent.sourceEpoch;lane.plan=r.coherent.sourcePlan;
-   const uint64_t block=(uint64_t(front.maxInputSamples)+lane.decimation-1)/lane.decimation;
+   const uint64_t block=(uint64_t(config.maxInputSamples)+lane.decimation-1)/lane.decimation;
    const uint64_t cap=uint64_t(lane.window)+block;
-   const uint64_t elements=cap*front.channels;
+   const uint64_t elements=cap*config.channels;
    if(elements>UINT32_MAX||elements*8>context_->candidate.properties.limits.maxStorageBufferRange)
     throw std::invalid_argument("Wideband resident lane ring exceeds device limits");
    lane.capacity=uint32_t(cap);
    lane.ring=std::make_unique<Buffer>(*context_,elements*8,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    lane.ring->requireDeviceLocal("channelized lane ring");
+   directRings.emplace_back(lane.ring.get(),lane.capacity);
    lanes_.push_back(std::move(lane));
   }
+  frontend_=std::make_unique<Device>(context_,std::move(config),true,std::move(directRings),std::move(sharedRaw));
   command_.allocate();
  }
- const wideband_gpu::Config& config()const{return frontend_.config();}
+ const wideband_gpu::Config& config()const{return frontend_->config();}
  uint64_t rawUploadedBytes()const{return uploadedBytes_;}
  uint64_t rawBlockCount()const{return blockCount_;}
  uint64_t sourceLastEnd()const{return end_;}
@@ -91,7 +106,7 @@ public:
  }
  void reset(){
   if(poisoned_)throw std::logic_error("Discard failed wideband device session");
-  frontend_.reset();started_=false;epoch_=first_=end_=blockCount_=uploadedBytes_=0;completedLaneMask_=0;
+  frontend_->reset();started_=false;epoch_=first_=end_=blockCount_=uploadedBytes_=0;completedLaneMask_=0;
   for(auto& lane:lanes_)lane.oldest=lane.end=0;
  }
  void pushRaw(const wideband_gpu::Backend::InputView& samples,uint64_t first,uint64_t epoch){
@@ -106,9 +121,7 @@ public:
   if(rawBytes>UINT64_MAX-uploadedBytes_||blockCount_==UINT64_MAX)
    throw std::overflow_error("Wideband acquisition accounting overflow");
   try{
-   const auto block=frontend_.processDevice(samples,first,epoch);
-   auto& output=frontend_.deviceBuffer(block);
-   begin();
+   const auto block=frontend_->processDevice(samples,first,epoch);
    uint32_t copiedLanes=0;
    for(uint32_t index=0;index<lanes_.size();++index){
     auto& lane=lanes_[index];const auto& produced=block.dispatch.lanes[index];
@@ -118,19 +131,12 @@ public:
     // coverage() must represent the exclusive raw end exactly.
     if(head>UINT64_MAX/lane.decimation-n||(lane.end!=lane.oldest&&head!=lane.end))
      throw std::invalid_argument("Wideband device lane sample interval changed");
-    const uint32_t offset=uint32_t(head%lane.capacity),tail=std::min(n,lane.capacity-offset);
-    for(uint32_t channel=0;channel<config().channels;++channel){
-     const uint64_t src=uint64_t(produced.outputOffset)+uint64_t(channel)*n;
-     const uint64_t dst=uint64_t(channel)*lane.capacity;
-     VkBufferCopy regions[2]={{src*8,(dst+offset)*8,uint64_t(tail)*8},
-        {(src+tail)*8,dst*8,uint64_t(n-tail)*8}};
-     vkCmdCopyBuffer(command_.command,output.handle,lane.ring->handle,n==tail?1:2,regions);
-    }
     const uint64_t next=head+n;
     lane.oldest=std::max(lane.end==lane.oldest?head:lane.oldest,next>lane.capacity?next-lane.capacity:0);
     lane.end=next;copiedLanes|=1u<<index;
    }
-   submit();if(!started_)first_=first;started_=true;epoch_=epoch;end_=first+samples.samples;
+   if(!started_)first_=first;
+   started_=true;epoch_=epoch;end_=first+samples.samples;
    completedLaneMask_=copiedLanes;
    ++blockCount_;uploadedBytes_+=rawBytes;
   }catch(...){poisoned_=true;throw;}

@@ -302,11 +302,13 @@ struct Context {
   VkQueue queue = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
+  VkPipelineCache pipelineCache = VK_NULL_HANDLE;
   bool residentReductionFloat64Enabled = false;
   bool compiler = false;
   bool portability = false;
   bool cafRingStrictFloat64=false,cafRingFloat64 = false;
   bool cafRingPortableFloat32 = false;
+  bool verifiedFma = false, verifiedFmaProbed = false;
   uint32_t timestampValidBits = 0;
   VkPhysicalDeviceFeatures supportedFeatures{};
   VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -417,6 +419,8 @@ struct Context {
       check(vkCreateCommandPool(device, &poolInfo, nullptr, &pool), "command allocation");
       VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
       check(vkCreateFence(device, &fenceInfo, nullptr, &fence), "fence allocation");
+      VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+      check(vkCreatePipelineCache(device, &cacheInfo, nullptr, &pipelineCache), "pipeline cache allocation");
       startupTrace("glslang initialization begin");
       compiler = glslang_initialize_process();
       startupTrace("glslang initialization complete");
@@ -426,6 +430,7 @@ struct Context {
   }
   void release() {
     if (compiler) glslang_finalize_process();
+    if (pipelineCache) vkDestroyPipelineCache(device, pipelineCache, nullptr);
     if (fence) vkDestroyFence(device, fence, nullptr);
     if (pool) vkDestroyCommandPool(device, pool, nullptr);
     if (device) {
@@ -450,29 +455,121 @@ constexpr const char* memoryFailureAction = "resident route stopped";
 #define VECTORWARP_RESIDENT_READBACK_GUARD
 #include "process/ambiguity/VulkanResources.private.h"
 #undef VECTORWARP_RESIDENT_READBACK_GUARD
-#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
-constexpr const char* refinementAutoSource = R"glsl(#version 450
-layout(local_size_x=128) in;
-layout(binding=0) readonly buffer Reference { vec2 ref[]; };
-layout(binding=1) writeonly buffer Auto { vec2 autocorr[]; };
+[[maybe_unused]] inline bool ensureVerifiedFma(Context& context) {
+  if (context.verifiedFmaProbed) return context.verifiedFma;
+  context.verifiedFmaProbed = true;
+  if (context.strictSignalInterval) return false;
+  const char* overrideEnv = std::getenv("BLAH2_GPU_FF_FMA");
+  if (overrideEnv && std::strcmp(overrideEnv, "0") == 0) return false;
+  static constexpr const char* fmaProbeSource = R"glsl(#version 450
+layout(local_size_x=16) in;
+layout(binding=0) readonly buffer In { vec2 pairs[]; };
+layout(binding=1) writeonly buffer Out { vec2 results[]; };
 layout(push_constant) uniform Parameters { uint count; uint a; uint b; uint c; int d; } p;
 void main() {
-  uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
-  if (i < p.count) autocorr[i] = vec2(dot(ref[i], ref[i]), 0.0);
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= p.count) return;
+  float a = pairs[i].x, b = pairs[i].y;
+  precise float prod = a * b;
+  precise float err = fma(a, b, -prod);
+  results[i] = vec2(prod, err);
 })glsl";
+  auto bitsToF32 = [](uint32_t u) { float v = 0.0f; std::memcpy(&v, &u, 4); return v; };
+  auto f32ToBits = [](float v) { uint32_t u = 0; std::memcpy(&u, &v, 4); return u; };
+  const std::array<std::pair<float, float>, 16> pairs{{
+    {1.0f + std::ldexp(1.0f, -23), 1.0f + std::ldexp(1.0f, -22)},
+    {1.0f + std::ldexp(1.0f, -23), 1.0f - std::ldexp(1.0f, -23)},
+    {1.33333337f, 1.66666663f},
+    {-1.33333337f, 1.66666663f},
+    {-1.33333337f, -1.66666663f},
+    {3.14159274f, 2.71828175f},
+    {bitsToF32(0x3fffffffu), bitsToF32(0x3fffffffu)},
+    {bitsToF32(0x3f800001u), bitsToF32(0x3f800001u)},
+    {std::ldexp(1.0f + std::ldexp(1.0f, -23), 50), std::ldexp(1.0f + std::ldexp(1.0f, -23), -50)},
+    {std::ldexp(1.0f + std::ldexp(1.0f, -23), 60), std::ldexp(1.0f + std::ldexp(1.0f, -23), 60)},
+    {std::ldexp(1.0f + std::ldexp(1.0f, -23), -40), std::ldexp(1.0f + std::ldexp(1.0f, -23), -40)},
+    {1.5f + std::ldexp(1.0f, -23), 1.5f + std::ldexp(1.0f, -22)},
+    {bitsToF32(0x41c90fdbu), bitsToF32(0xbf3504f3u)},
+    {bitsToF32(0x3eaaaaabu), bitsToF32(0x3f2aaaabu)},
+    {std::ldexp(1.75f + std::ldexp(1.0f, -22), 30), std::ldexp(-1.25f - std::ldexp(1.0f, -23), 25)},
+    {bitsToF32(0x461c3ffeu), bitsToF32(0xc59c3fffu)}
+  }};
+  try {
+    constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    constexpr auto preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    Buffer inBuf(context, pairs.size() * 8, host, preferred);
+    Buffer outBuf(context, pairs.size() * 8, host, preferred);
+    auto* inPtr = static_cast<float*>(inBuf.mapped);
+    for (size_t i = 0; i < pairs.size(); ++i) {
+      inPtr[2 * i] = pairs[i].first;
+      inPtr[2 * i + 1] = pairs[i].second;
+    }
+    inBuf.flush(0, inBuf.bytes);
+    Kernel probe(context, fmaProbeSource, {&inBuf, &outBuf});
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    alloc.commandPool = context.pool;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 1;
+    check(vkAllocateCommandBuffers(context.device, &alloc, &cmd), "FMA probe command allocation");
+    try {
+      VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      check(vkBeginCommandBuffer(cmd, &bi), "FMA probe recording");
+      VkMemoryBarrier hostWrite{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      hostWrite.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+      hostWrite.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 1, &hostWrite, 0, nullptr, 0, nullptr);
+      probe.append(cmd, {uint32_t(pairs.size()), 0, 0, 0, 0}, 16u);
+      VkMemoryBarrier hostRead{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      hostRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        0, 1, &hostRead, 0, nullptr, 0, nullptr);
+      check(vkEndCommandBuffer(cmd), "FMA probe recording");
+      VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      si.commandBufferCount = 1;
+      si.pCommandBuffers = &cmd;
+      check(vkQueueSubmit(context.queue, 1, &si, context.fence), "FMA probe submit");
+      check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "FMA probe wait");
+      check(vkResetFences(context.device, 1, &context.fence), "FMA probe fence reset");
+    } catch (...) {
+      vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
+      throw;
+    }
+    vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
+    outBuf.invalidate(0, outBuf.bytes);
+    const auto* outPtr = static_cast<const float*>(outBuf.mapped);
+    bool allExact = true;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+      const float a = pairs[i].first, b = pairs[i].second;
+      const volatile float prodVol = a * b;
+      const float expectedProd = prodVol;
+      const float expectedErr = static_cast<float>(double(a) * double(b) - double(expectedProd));
+      if (f32ToBits(outPtr[2 * i]) != f32ToBits(expectedProd) ||
+          f32ToBits(outPtr[2 * i + 1]) != f32ToBits(expectedErr)) {
+        allExact = false;
+        break;
+      }
+    }
+    context.verifiedFma = allExact;
+    startupTrace(allExact ? "hardware FMA probe verified=1" : "hardware FMA probe verified=0 (Dekker fallback)");
+  } catch (...) {
+    context.verifiedFma = false;
+  }
+  return context.verifiedFma;
+}
+#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 #include "GpuNativeRefinement.private.h"
 class ResidentModule;
 class ClutterPipeline {
   friend class ResidentModule;
   Context& context_;
-  uint32_t samples_, bins_, channels_, length_;
+  uint32_t samples_, bins_, channels_;
   std::unique_ptr<Buffer> reference_, estimate_;
-  std::shared_ptr<Buffer> surveillance_, weights_;
-  std::unique_ptr<Buffer> filterReference_, filtered_;
+  std::shared_ptr<Buffer> surveillance_;
   std::unique_ptr<Buffer> input_, correlations_, weightUpload_, output_;
-  std::unique_ptr<Plan> referencePlan_, surveillancePlan_;
-  std::unique_ptr<Plan> filterReferencePlan_, weightPlan_;
-  std::unique_ptr<Kernel> products_, multiply_, normalize_, autoProducts_;
   std::unique_ptr<gpu_native::Refinement> native_;
   std::unique_ptr<Buffer> deferredStatus_;
   std::unique_ptr<gpu_native::Timestamps> timestamps_;
@@ -537,51 +634,34 @@ class ClutterPipeline {
     const VkCommandBuffer commands[]={before,body,after};
     submitCommands(commands,3,"native deferred compute");
   }
-  void runFft(VkCommandBuffer command, Plan& plan, Buffer& target, uint64_t bytes, int direction) {
-    if (&target != filtered_.get()) {
-      VkBufferCopy c{0, 0, bytes};
-      vkCmdCopyBuffer(command, target.handle, filtered_->handle, 1, &c);
-      barrier(command);
-    }
-    plan.append(command, direction);
-    barrier(command);
-    if (&target != filtered_.get()) {
-      VkBufferCopy c{0, 0, bytes};
-      vkCmdCopyBuffer(command, filtered_->handle, target.handle, 1, &c);
-      barrier(command);
-    }
+  void enqueueDeferred(std::vector<VkCommandBuffer>& queue,std::vector<VkCommandBuffer>& owned,
+      VkCommandBuffer body,uint32_t slot,uint32_t active) {
+    if(!resident_||!deferredStatus_||slot>8)throw std::logic_error("Deferred clutter receipt unavailable");
+    VkCommandBuffer handles[2]{VK_NULL_HANDLE,VK_NULL_HANDLE};
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool=context_.pool;allocation.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;allocation.commandBufferCount=2;
+    check(vkAllocateCommandBuffers(context_.device,&allocation,handles),"native deferred command allocation");
+    owned.push_back(handles[0]);owned.push_back(handles[1]);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    const auto before=handles[0],after=handles[1];
+    auto& status=native_->statusBuffer();
+    std::array<uint32_t,gpu_native::statusWords> initial{};
+    initial[gpu_native::activeChannels]=active;
+    check(vkBeginCommandBuffer(before,&begin),"native deferred begin");
+    barrier(before);
+    if(!slot)vkCmdFillBuffer(before,deferredStatus_->handle,0,deferredStatus_->bytes,0);
+    vkCmdUpdateBuffer(before,status.handle,0,sizeof(initial),initial.data());barrier(before);
+    check(vkEndCommandBuffer(before),"native deferred reset");
+    check(vkBeginCommandBuffer(after,&begin),"native deferred capture begin");
+    barrier(after);
+    const VkBufferCopy copy{0,uint64_t(slot)*sizeof(initial),sizeof(initial)};
+    vkCmdCopyBuffer(after,status.handle,deferredStatus_->handle,1,&copy);barrier(after);
+    check(vkEndCommandBuffer(after),"native deferred capture");
+    queue.push_back(before);queue.push_back(body);queue.push_back(after);
   }
   void appendCorrelations(VkCommandBuffer command) {
-    auto& plan = surveillancePlan_ ? *surveillancePlan_ : *referencePlan_;
-    runFft(command, plan, *surveillance_, uint64_t(samples_)*channels_*8, -1);
-    products_->append(command, {samples_*channels_, samples_, channels_, 0, 0});
-    barrier(command);
-    runFft(command, plan, *filtered_, uint64_t(samples_)*channels_*8, 1);
-    barrier(command);
-    for (uint32_t channel = 0; channel < channels_; ++channel) {
-      VkBufferCopy copy{uint64_t(channel)*samples_*8,
-        uint64_t(bins_)*(1+channel)*8, uint64_t(bins_)*8};
-      vkCmdCopyBuffer(command, filtered_->handle, correlations_->handle, 1, &copy);
-    }
-    barrier(command);
-  }
-  void appendCorrection(VkCommandBuffer command) {
-    vkCmdFillBuffer(command, weights_->handle, 0, weights_->bytes, 0);
-    barrier(command);
-    for (uint32_t channel = 0; channel < channels_; ++channel) {
-      VkBufferCopy copy{uint64_t(channel)*bins_*8,
-        uint64_t(channel)*length_*8, uint64_t(bins_)*8};
-      vkCmdCopyBuffer(command, weightUpload_->handle, weights_->handle, 1, &copy);
-    }
-    barrier(command);
-    auto& plan = weightPlan_ ? *weightPlan_ : *filterReferencePlan_;
-    runFft(command, plan, *weights_, uint64_t(length_)*channels_*8, -1);
-    multiply_->append(command,{length_*channels_,length_,channels_,0,0});
-    barrier(command);
-    runFft(command, plan, *filtered_, uint64_t(length_)*channels_*8, 1);
-    barrier(command);
-    normalize_->append(command,{samples_*channels_,samples_,length_,0,0});
-    barrier(command);
+    native_->appendCrossCorrelations(command);
   }
   void hostReadBarrier(VkCommandBuffer command) {
     VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -614,28 +694,21 @@ public:
     const uint64_t n = g.clutterSamples, c = g.channels;
     const uint64_t b = g.clutterBins, l = filterLength(g);
     if (!l) return std::numeric_limits<uint64_t>::max();
-    // The estimate buffer is idle while the reference autocorrelation is
-    // prepared, then overwritten by the saved surveillance input. Reusing it
-    // avoids one full-CPI device allocation without changing either phase.
-    uint64_t elements = 3*n + 4*n*c + l + 2*l*c + b*c + b*(1+c);
-    if (resident) elements -= n + 3*n*c; // No legacy staging; FFT scratch aliases below.
-    // Preflight allowance for the seven plan tables. Batched transforms share
-    // their LUTs. Actual tables, scratch and upload allocations are additionally
-    // enforced by budgetAllocateMemory; this estimate is not the final guard.
-    if (twiddleLut(0)) elements += (c == 1 ? n + l : 2*n + 2*l);
+    uint64_t elements = n + 2*n*c + b*c + b*(1+c);
+    if (!resident) elements += n + 2*n*c;
     const auto native = gpu_native::Refinement::requiredBytes(g.clutterSamples,g.clutterBins,g.channels);
     if(native == UINT64_MAX || native > UINT64_MAX-elements*8) return UINT64_MAX;
     return elements * sizeof(std::complex<float>) + native;
   }
   ClutterPipeline(Context& context, const GpuGeometry& g,
-      bool allowDirect, bool forceDirect, bool resident = false,bool deferred=false)
+      bool allowDirect, bool forceDirect, bool resident = false,bool deferred=false,bool separateBaseline=false)
     : context_(context), samples_(g.clutterSamples), bins_(g.clutterBins),
-      channels_(g.channels), length_(filterLength(g)), resident_(resident), commands_(context) {
+      channels_(g.channels), resident_(resident), commands_(context) {
     const uint64_t n = samples_, nc = uint64_t(samples_) * channels_;
-    const uint64_t l = length_, lc = uint64_t(length_) * channels_;
+    const uint64_t l = filterLength(g), lc = l * channels_;
     const auto& limit = context.candidate.properties.limits;
     if (!samples_ || bins_ > gpu_native::maxBins || !bins_ || bins_ > samples_ || !channels_ || channels_ > 8 ||
-        !length_ || length_ < uint64_t(samples_) + bins_ - 1 ||
+        !l || l < uint64_t(samples_) + bins_ - 1 ||
         nc > UINT32_MAX || lc > UINT32_MAX ||
         nc > SIZE_MAX / sizeof(std::complex<double>) ||
         std::max({n, nc, l, lc}) * sizeof(std::complex<float>) > limit.maxStorageBufferRange)
@@ -666,7 +739,7 @@ public:
     }
     if (!direct_) {
       reference_ = std::make_unique<Buffer>(context, n*8, device);
-      surveillance_ = std::make_unique<Buffer>(context, (resident_?lc:nc)*8, device);
+      surveillance_ = std::make_unique<Buffer>(context, nc*8, device);
       estimate_ = std::make_unique<Buffer>(context, nc*8, device);
       if (!resident_) {
         input_ = std::make_unique<Buffer>(context, (n+nc)*8, host, coherent);
@@ -676,11 +749,6 @@ public:
     }
     startupTrace(resident_ ? "clutter resident GPU buffers selected" : direct_ ? "clutter direct mapped device memory selected" :
       "clutter persistent staging selected");
-    filterReference_ = std::make_unique<Buffer>(context, l*8, device);
-    // Only resident processing reuses surveillance storage for filter weights.
-    if(resident_)weights_=surveillance_;
-    else weights_=std::make_unique<Buffer>(context, lc*8, device);
-    filtered_ = std::make_unique<Buffer>(context, lc*8, device);
     // The deferred transaction sends GPU correlations straight into the native
     // solve and uses its rounded weights in the filter. Both are working data.
     const auto solverStorage = deferred ? device : host;
@@ -689,18 +757,6 @@ public:
     weightUpload_ = std::make_unique<Buffer>(context, uint64_t(bins_)*channels_*8,
       solverStorage, deferred ? 0u : VkMemoryPropertyFlags(coherent));
     const bool lut = twiddleLut(context.candidate.properties.vendorID);
-    referencePlan_ = std::make_unique<Plan>(context, *filtered_, samples_, 1, lut);
-    if (channels_ > 1) surveillancePlan_ = std::make_unique<Plan>(context, *filtered_, samples_, channels_, lut);
-    filterReferencePlan_ = std::make_unique<Plan>(context, *filtered_, length_, 1, lut);
-    if (channels_ > 1) weightPlan_ = std::make_unique<Plan>(context, *filtered_, length_, channels_, lut);
-    autoProducts_ = std::make_unique<Kernel>(context, refinementAutoSource,
-      std::vector<Buffer*>{reference_.get(), estimate_.get()});
-    products_ = std::make_unique<Kernel>(context, clutterProductsSource,
-      std::vector<Buffer*>{reference_.get(), surveillance_.get(), filtered_.get()});
-    multiply_ = std::make_unique<Kernel>(context, clutterMultiplySource,
-      std::vector<Buffer*>{filterReference_.get(), weights_.get(), filtered_.get()});
-    normalize_ = std::make_unique<Kernel>(context, clutterNormalizeSource,
-      std::vector<Buffer*>{filtered_.get(), estimate_.get()});
     if(deferred) {
       if(!resident_)throw std::invalid_argument("Deferred native status requires resident clutter");
       deferredStatus_=std::make_unique<Buffer>(context,9*gpu_native::statusWords*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -727,20 +783,13 @@ public:
       vkCmdCopyBuffer(prepare_,input_->handle,reference_->handle,1,&copy);
     }
     barrier(prepare_);
-    // Compute FP64 reference autocorrelation in cache_ before appendReference overwrites cache_.
+    // Compute float-float reference autocorrelation and block FFT cache_.
     timestamps_->begin(prepare_,0);
     native_->appendAutoCorrelation(prepare_);
     native_->appendReference(prepare_);
     timestamps_->end(prepare_,0);
     timestamps_->begin(prepare_,1);
-    vkCmdFillBuffer(prepare_,filterReference_->handle,0,l*8,0);
-    barrier(prepare_);
-    VkBufferCopy refCopy{0,0,n*8};
-    vkCmdCopyBuffer(prepare_,reference_->handle,filterReference_->handle,1,&refCopy);
-    barrier(prepare_);
-    runFft(prepare_, *referencePlan_, *reference_, n*8, -1);
-    runFft(prepare_, *filterReferencePlan_, *filterReference_, l*8, -1);
-    barrier(prepare_);
+    native_->appendReferenceCirc(prepare_);
     timestamps_->end(prepare_,1);
     timestamps_->begin(prepare_,2);
     native_->appendFactor(prepare_);
@@ -756,11 +805,7 @@ public:
       vkCmdCopyBuffer(batch_,input_->handle,surveillance_->handle,1,&copy);
     }
     barrier(batch_);
-    // estimate_ temporarily preserves rounded y; its later correction output
-    // overwrites it only after the GPU circular residual has consumed all y.
-    VkBufferCopy savedY{0,0,nc*8};
-    vkCmdCopyBuffer(batch_,surveillance_->handle,estimate_->handle,1,&savedY);
-    barrier(batch_);
+    // Block overlap-save correlation reads surveillance_ read-only, so no savedY copy is needed.
     timestamps_->begin(batch_,3);
     appendCorrelations(batch_);
     timestamps_->end(batch_,3);
@@ -781,13 +826,13 @@ public:
     native_->appendSolve(batch_,false);
     timestamps_->end(batch_,8);
     timestamps_->begin(batch_,9);
-    appendCorrection(batch_);
+    native_->appendCorrectionAndMerge(batch_,separateBaseline);
     timestamps_->end(batch_,9);
     timestamps_->begin(batch_,10);
-    native_->appendMerge(batch_);
     timestamps_->end(batch_,10);
     timestamps_->begin(batch_,11);
     if(!direct_ && !resident_) {
+      barrier(batch_);
       VkBufferCopy copy{0,0,nc*8};
       vkCmdCopyBuffer(batch_,estimate_->handle,output_->handle,1,&copy);
     }
@@ -829,8 +874,10 @@ public:
   return *surveillance_; }
   Buffer& residentEstimate() { requireResident();
   return *estimate_; }
+  Buffer& residentBaseline() { requireResident();
+  return native_->baselineBuffer(); }
   uint64_t residentScratchReusedBytes() const {
-    return resident_&&surveillance_.get()==weights_.get()?uint64_t(samples_)*channels_*8:0;
+    return resident_ ? uint64_t(samples_)*channels_*8 : 0;
   }
   void requireResident() const {
     if (!resident_) throw std::logic_error("GPU clutter is not a resident pipeline");
@@ -840,6 +887,18 @@ public:
     return *deferredStatus_;
   }
   uint32_t residentBlockCount() const { return native_->blocks(); }
+  void enqueueResidentDeferredReference(std::vector<VkCommandBuffer>& queue,std::vector<VkCommandBuffer>& owned) {
+    requireResident();
+    endFrame();++generation_;completedBatches_=0;completedChannels_=0;
+    enqueueDeferred(queue,owned,prepare_,0,0);frameReady_=true;
+  }
+  void enqueueResidentDeferredBatch(std::vector<VkCommandBuffer>& queue,std::vector<VkCommandBuffer>& owned,
+      uint32_t firstChannel,uint32_t active) {
+    if(!frameReady_||!active||active>channels_||firstChannel!=completedChannels_||completedBatches_>=8)
+      throw std::logic_error("Deferred resident clutter batch invalid");
+    enqueueDeferred(queue,owned,batch_,completedBatches_+1,active);
+    ++completedBatches_;completedChannels_+=active;
+  }
   void beginResidentDeferred() {
     requireResident();
     endFrame();++generation_;completedBatches_=0;completedChannels_=0;
