@@ -15574,7 +15574,7 @@
       "changes": {
         "context_characters:build-integration/contracts": [
           1768259,
-          1769171
+          1769162
         ],
         "context_characters:build-release/contracts": [
           419459,
@@ -15598,7 +15598,7 @@
         ],
         "context_characters:native-ambiguity/contracts": [
           1175505,
-          1175554
+          1175618
         ],
         "context_characters:native-analysis": [
           125215,
@@ -15606,7 +15606,7 @@
         ],
         "context_characters:native-pipeline": [
           240704,
-          240948
+          241003
         ],
         "context_characters:native-pipeline/contracts": [
           504975,
@@ -15626,7 +15626,7 @@
         ],
         "context_characters:production": [
           9442637,
-          9455060
+          9455115
         ],
         "context_characters:qualified-private-gpu/contracts": [
           293477,
@@ -15670,7 +15670,7 @@
         ],
         "context_lines:build-integration/contracts": [
           34543,
-          34553
+          34555
         ],
         "context_lines:build-release/contracts": [
           8492,
@@ -15688,13 +15688,17 @@
           14304,
           14309
         ],
+        "context_lines:native-ambiguity/contracts": [
+          20600,
+          20603
+        ],
         "context_lines:native-analysis": [
           2416,
           2417
         ],
         "context_lines:native-pipeline": [
           4431,
-          4433
+          4438
         ],
         "context_lines:native-pipeline/contracts": [
           8994,
@@ -15714,7 +15718,7 @@
         ],
         "context_lines:production": [
           171990,
-          172169
+          172174
         ],
         "context_lines:qualified-private-gpu/contracts": [
           6037,
@@ -15750,7 +15754,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           433187,
-          433344
+          433345
         ],
         "context_tokens:build-release/contracts": [
           99148,
@@ -15774,7 +15778,7 @@
         ],
         "context_tokens:native-ambiguity/contracts": [
           288788,
-          288796
+          288811
         ],
         "context_tokens:native-analysis": [
           34256,
@@ -15782,7 +15786,7 @@
         ],
         "context_tokens:native-pipeline": [
           49064,
-          49094
+          49110
         ],
         "context_tokens:native-pipeline/contracts": [
           126662,
@@ -15802,7 +15806,7 @@
         ],
         "context_tokens:production": [
           2383402,
-          2386133
+          2386149
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           83379,
@@ -15854,7 +15858,7 @@
         ],
         "lines:src": [
           71624,
-          71639
+          71644
         ],
         "oversized_bytes:api/server.js": [
           139635,
@@ -15874,7 +15878,7 @@
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           158032,
-          158227
+          158218
         ],
         "oversized_lines:api/server.js": [
           2469,
@@ -15894,7 +15898,7 @@
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           2851,
-          2853
+          2855
         ]
       }
     }

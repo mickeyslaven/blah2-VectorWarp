@@ -985,9 +985,11 @@ struct RadarBank::Context
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
     atscPilotProjectionMetrics.reset();
-    const bool advanceEvidence = residentConsumed > residentEvidenceConsumed;
-    if (advanceEvidence) residentEvidenceConsumed = residentConsumed;
-    products->reset(reason, advanceEvidence);
+    if (residentConsumed > residentEvidenceConsumed) {
+      residentEvidenceConsumed = residentConsumed;
+      products->advanceSingleCpiEvidence();
+    }
+    products->reset(reason);
     if (++processingEpoch == 0) processingEpoch = 1;
     inputProcessing = {};
     collectStorageMetrics();
