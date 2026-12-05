@@ -997,7 +997,24 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       const double corr = (p0 > 0.0 && p1 > 0.0) ? (std::abs(dot) / std::sqrt(p0 * p1)) : 0.0;
       minPairCorr = std::min(minPairCorr, corr);
     }
-    if (minPairCorr > 0.992) {
+    double halfCorr = 0.0;
+    if (fieldCirs.size() >= 4) {
+      const std::size_t half = fieldCirs.size() / 2;
+      std::vector<std::complex<double>> hA(L, {0.0, 0.0}), hB(L, {0.0, 0.0});
+      for (std::size_t i = 0; i < half; ++i)
+        for (std::size_t l = 0; l < L; ++l) hA[l] += fieldCirs[i][l];
+      for (std::size_t i = half; i < fieldCirs.size(); ++i)
+        for (std::size_t l = 0; l < L; ++l) hB[l] += fieldCirs[i][l];
+      std::complex<double> dot{0.0, 0.0};
+      double pA = 0.0, pB = 0.0;
+      for (std::size_t l = 0; l < L; ++l) {
+        dot += hB[l] * std::conj(hA[l]);
+        pA += std::norm(hA[l]);
+        pB += std::norm(hB[l]);
+      }
+      halfCorr = (pA > 0.0 && pB > 0.0) ? (std::abs(dot) / std::sqrt(pA * pB)) : 0.0;
+    }
+    if (minPairCorr > 0.992 || (fieldCirs.size() >= 4 && minPairCorr > 0.95 && halfCorr > 0.995)) {
       channelStaticAcrossCpi = true;
       // Strictly static channel across CPI: coherent average gives +10*log10(M) dB CIR SNR!
       std::vector<std::complex<double>> avg(L, {0.0, 0.0});
@@ -1008,8 +1025,13 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       for (auto& v : avg) v *= invM;
       for (auto& c : fieldCirs) c = avg;
     } else if (minPairCorr > 0.94 && fieldCirs.size() >= 3) {
-      // Slowly varying channel: 3-point triangular smoothing [0.25, 0.5, 0.25].
+      // Slowly varying channel: 3-point triangular smoothing [0.25, 0.5, 0.25] + endpoint smoothing.
       auto orig = fieldCirs;
+      const std::size_t last = fieldCirs.size() - 1;
+      for (std::size_t l = 0; l < L; ++l) {
+        fieldCirs[0][l] = 0.75 * orig[0][l] + 0.25 * orig[1][l];
+        fieldCirs[last][l] = 0.75 * orig[last][l] + 0.25 * orig[last - 1][l];
+      }
       for (std::size_t i = 1; i + 1 < fieldCirs.size(); ++i) {
         for (std::size_t l = 0; l < L; ++l) {
           fieldCirs[i][l] = 0.25 * orig[i - 1][l] + 0.5 * orig[i][l] + 0.25 * orig[i + 1][l];

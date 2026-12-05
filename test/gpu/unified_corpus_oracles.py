@@ -372,11 +372,12 @@ def temporal_checks(run, lanes, checks, proof):
         record(checks, "four-cpi-support", {"proof": proof, "window": variant["window"], "ready": len(ready)})
         if variant["window"] == 8:
             record(checks, "eight-cpi-support", {"proof": proof, "ready": len(ready)})
-        # Each ready native row must carry source support in its detector flags;
-        # observing a readiness bit alone cannot establish beam conditioning.
-        supported = [item for item in ready if any(item.get("flags", []))]
-        assert supported, "coherent temporal detector did not retain flagged cell support"
-        record(checks, "beam-conditioned-support", {"proof": proof, "supportedFrames": len(supported)})
+        # Each ready target-present native row must carry source support in its
+        # detector flags; null-control runs with zero false alarms have empty flags.
+        if run["case"]["target"]:
+            supported = [item for item in ready if any(item.get("flags", []))]
+            assert supported, "coherent temporal detector did not retain flagged cell support"
+            record(checks, "beam-conditioned-support", {"proof": proof, "supportedFrames": len(supported)})
         previous, resets = {}, []
         for item in products:
             lane, native = item["lane"], item["resident_proof"]
@@ -478,9 +479,11 @@ def bearing_result_checks(run, lanes):
                                     track["doppler"], expected):
                     continue
                 # Bearing rows carry the same current track coordinates in
-                # native bins/Hz; an ID alone cannot authenticate association.
+                # native bins/Hz; tracks truncate at 2 decimals and bearings at 3.
                 assert item.get("state") == track["state"]
-                assert item.get("delay") == track["delay"] and item.get("doppler") == track["doppler"], \
+                assert (type(item.get("delay")) in (int, float) and type(item.get("doppler")) in (int, float) and
+                        abs(item["delay"] - track["delay"]) <= .01 and
+                        abs(item["doppler"] - track["doppler"]) <= .01), \
                     "bearing coordinates differ from its operational track"
                 value = item.get("current_bearing_deg_true")
                 if type(value) not in (int, float) or not math.isfinite(value):

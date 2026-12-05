@@ -235,7 +235,7 @@ class CorpusSinks(replay.SinkGroup):
                             self.truncated.add(name)
                         if remaining > 0:
                             self.payloads[name].extend(block[:remaining])
-                        if name == "timing":
+                        if name in ("timing", "timestamp"):
                             self.updated.set()
             self.eof.add(name)
 
@@ -308,13 +308,10 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
                     return True
                 if configuration is not None:
                     return any(value.get("state") == "complete" for value in status.snapshot())
+                if bytes(sinks.payloads["timestamp"]).count(b'"timestamp"') < PUBLISHED_FRAMES:
+                    return False
                 payload = bytes(sinks.payloads["timing"])
-                if payload.count(b'"timestamp"') < PUBLISHED_FRAMES:
-                    return False
-                try:
-                    return len(parity.publication_timings(payload)) >= PUBLISHED_FRAMES
-                except (ValueError, AssertionError):
-                    return False
+                return payload.count(b'"nCpi"') - payload.count(b'"cycleEvidenceOnly":true') >= PUBLISHED_FRAMES
             deadline = time.monotonic() + timeout
             while True:
                 sinks.updated.clear()

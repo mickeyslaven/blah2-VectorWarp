@@ -47,8 +47,10 @@ def trajectory(lane, frame, motion, frequency):
     # would require -5 kHz, outside the declared +/-800 Hz ambiguity window.
     # Six-bin lane spacing also keeps target acceptance gates disjoint.
     delay = 10 + 6 * lane - LANE_RATE * CPI * doppler * frame / frequency
+    # Place array targets well outside the 3-element direct-path mainlobe
+    # (0 deg local) so zero-lag clutter projection preserves calibrated bearing.
     return {"delayBins": delay, "dopplerHz": doppler,
-            "bearingLocalDeg": 60.0 + 30.0 * (lane % 2)}
+            "bearingLocalDeg": 120.0 + 120.0 * (lane % 2)}
 
 
 def random_complex(count, seed):

@@ -1569,7 +1569,24 @@ public:
         const double corr = (p0 > 0.0 && p1 > 0.0) ? (std::abs(dot) / std::sqrt(p0 * p1)) : 0.0;
         minPairCorr = std::min(minPairCorr, corr);
       }
-      if (minPairCorr > 0.992) {
+      double halfCorr = 0.0;
+      if (fieldCirs.size() >= 4) {
+        const std::size_t half = fieldCirs.size() / 2;
+        std::vector<std::complex<double>> hA(cirLen_, {0.0, 0.0}), hB(cirLen_, {0.0, 0.0});
+        for (std::size_t i = 0; i < half; ++i)
+          for (std::size_t l = 0; l < cirLen_; ++l) hA[l] += fieldCirs[i][l];
+        for (std::size_t i = half; i < fieldCirs.size(); ++i)
+          for (std::size_t l = 0; l < cirLen_; ++l) hB[l] += fieldCirs[i][l];
+        std::complex<double> dot{0.0, 0.0};
+        double pA = 0.0, pB = 0.0;
+        for (std::size_t l = 0; l < cirLen_; ++l) {
+          dot += hB[l] * std::conj(hA[l]);
+          pA += std::norm(hA[l]);
+          pB += std::norm(hB[l]);
+        }
+        halfCorr = (pA > 0.0 && pB > 0.0) ? (std::abs(dot) / std::sqrt(pA * pB)) : 0.0;
+      }
+      if (minPairCorr > 0.992 || (fieldCirs.size() >= 4 && minPairCorr > 0.95 && halfCorr > 0.995)) {
         channelStaticAcrossCpi = true;
         std::vector<std::complex<double>> avg(cirLen_, {0.0, 0.0});
         for (const auto& c : fieldCirs) {
@@ -1580,6 +1597,11 @@ public:
         for (auto& c : fieldCirs) c = avg;
       } else if (minPairCorr > 0.94 && fieldCirs.size() >= 3) {
         auto orig = fieldCirs;
+        const std::size_t last = fieldCirs.size() - 1;
+        for (std::size_t l = 0; l < cirLen_; ++l) {
+          fieldCirs[0][l] = 0.75 * orig[0][l] + 0.25 * orig[1][l];
+          fieldCirs[last][l] = 0.75 * orig[last][l] + 0.25 * orig[last - 1][l];
+        }
         for (std::size_t i = 1; i + 1 < fieldCirs.size(); ++i) {
           for (std::size_t l = 0; l < cirLen_; ++l) {
             fieldCirs[i][l] = 0.25 * orig[i - 1][l] + 0.5 * orig[i][l] + 0.25 * orig[i + 1][l];

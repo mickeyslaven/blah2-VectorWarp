@@ -15914,7 +15914,11 @@
         ],
         "context_characters:build-integration/contracts": [
           1769162,
-          1899538
+          1900877
+        ],
+        "context_characters:capture-recording": [
+          247909,
+          248150
         ],
         "context_characters:configuration-policy": [
           238966,
@@ -15930,11 +15934,15 @@
         ],
         "context_characters:native-ambiguity": [
           768662,
-          769415
+          770740
         ],
         "context_characters:native-ambiguity/contracts": [
           1175618,
-          1187298
+          1187571
+        ],
+        "context_characters:native-analysis": [
+          125250,
+          125523
         ],
         "context_characters:native-analysis/contracts": [
           133097,
@@ -15942,7 +15950,7 @@
         ],
         "context_characters:native-conditioning": [
           105884,
-          246740
+          247838
         ],
         "context_characters:native-integration/contracts": [
           194028,
@@ -15954,7 +15962,7 @@
         ],
         "context_characters:native-pipeline/contracts": [
           505054,
-          509937
+          511535
         ],
         "context_characters:native-runtime": [
           222356,
@@ -15962,7 +15970,7 @@
         ],
         "context_characters:native-runtime/contracts": [
           329061,
-          329068
+          330634
         ],
         "context_characters:operational-tools/contracts": [
           679809,
@@ -15970,11 +15978,11 @@
         ],
         "context_characters:production": [
           9455115,
-          9775446
+          9779540
         ],
         "context_characters:qualified-private-gpu": [
           796200,
-          967500
+          968657
         ],
         "context_characters:qualified-private-gpu/contracts": [
           293556,
@@ -16066,7 +16074,11 @@
         ],
         "context_lines:build-integration/contracts": [
           34555,
-          37632
+          37660
+        ],
+        "context_lines:capture-recording": [
+          5126,
+          5132
         ],
         "context_lines:configuration-policy": [
           3513,
@@ -16082,11 +16094,15 @@
         ],
         "context_lines:native-ambiguity": [
           14309,
-          14321
+          14341
         ],
         "context_lines:native-ambiguity/contracts": [
           20603,
-          20790
+          20794
+        ],
+        "context_lines:native-analysis": [
+          2417,
+          2421
         ],
         "context_lines:native-analysis/contracts": [
           2884,
@@ -16094,7 +16110,7 @@
         ],
         "context_lines:native-conditioning": [
           2560,
-          5883
+          5905
         ],
         "context_lines:native-integration/contracts": [
           3851,
@@ -16106,11 +16122,15 @@
         ],
         "context_lines:native-pipeline/contracts": [
           8998,
-          9111
+          9135
         ],
         "context_lines:native-runtime": [
           3958,
           3961
+        ],
+        "context_lines:native-runtime/contracts": [
+          6902,
+          6928
         ],
         "context_lines:operational-tools/contracts": [
           11874,
@@ -16118,11 +16138,11 @@
         ],
         "context_lines:production": [
           172174,
-          179528
+          179602
         ],
         "context_lines:qualified-private-gpu": [
           14263,
-          18143
+          18165
         ],
         "context_lines:qualified-private-gpu/contracts": [
           6041,
@@ -16154,7 +16174,11 @@
         ],
         "context_tokens:build-integration/contracts": [
           433345,
-          469145
+          469651
+        ],
+        "context_tokens:capture-recording": [
+          61160,
+          61215
         ],
         "context_tokens:configuration-policy": [
           57537,
@@ -16170,11 +16194,15 @@
         ],
         "context_tokens:native-ambiguity": [
           210413,
-          210594
+          210988
         ],
         "context_tokens:native-ambiguity/contracts": [
           288811,
-          292712
+          292791
+        ],
+        "context_tokens:native-analysis": [
+          34261,
+          34340
         ],
         "context_tokens:native-analysis/contracts": [
           33279,
@@ -16182,7 +16210,7 @@
         ],
         "context_tokens:native-conditioning": [
           25275,
-          63444
+          63895
         ],
         "context_tokens:native-integration/contracts": [
           47880,
@@ -16194,7 +16222,7 @@
         ],
         "context_tokens:native-pipeline/contracts": [
           126681,
-          127702
+          128175
         ],
         "context_tokens:native-runtime": [
           44551,
@@ -16202,7 +16230,7 @@
         ],
         "context_tokens:native-runtime/contracts": [
           83086,
-          83088
+          83537
         ],
         "context_tokens:operational-tools/contracts": [
           165306,
@@ -16210,11 +16238,11 @@
         ],
         "context_tokens:production": [
           2386149,
-          2474808
+          2476235
         ],
         "context_tokens:qualified-private-gpu": [
           234847,
-          283977
+          284425
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           83398,
@@ -16258,7 +16286,7 @@
         ],
         "lines:core": [
           14263,
-          18143
+          18165
         ],
         "lines:html": [
           15877,
@@ -16270,7 +16298,7 @@
         ],
         "lines:src": [
           71644,
-          75050
+          75102
         ],
         "oversized_bytes:html/js/config_ui.js": [
           208139,
@@ -16290,7 +16318,7 @@
         ],
         "oversized_lines:core/GpuAtscRemod.private.h": [
           0,
-          2260
+          2282
         ],
         "oversized_lines:core/GpuResidentFrame.private.h": [
           2054,
@@ -16306,7 +16334,7 @@
         ],
         "oversized_lines:src/process/conditioning/AtscFullRemodulator.cpp": [
           0,
-          1654
+          1676
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           2855,

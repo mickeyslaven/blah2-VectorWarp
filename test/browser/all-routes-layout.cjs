@@ -132,7 +132,9 @@ async function connect(endpoint) {
   try {
     browser=spawn(process.env.VECTORWARP_CHROME_EXECUTABLE||'/usr/bin/chromium-browser',
       ['--headless','--no-sandbox','--disable-gpu','--enable-unsafe-swiftshader','--disable-dev-shm-usage',
-        '--disable-background-networking','--disable-extensions','--no-first-run','--remote-debugging-port=0',
+        '--disable-background-networking','--disable-background-timer-throttling',
+        '--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding',
+        '--disable-extensions','--no-first-run','--remote-debugging-port=0',
         `--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','ignore','pipe']});
     const endpoint=await new Promise((resolve,reject)=>{
       let stderr='';const timeout=setTimeout(()=>reject(new Error(`Chromium startup: ${stderr.slice(-1000)}`)),30000);

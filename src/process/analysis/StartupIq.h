@@ -171,7 +171,8 @@ public:
   const double power=fusionPower(unit);positive(power);return power;
  }
  void observeNegative(const Target& target,const Map<std::complex<double>>& map,
-   int guard,int train,double unitPower,unsigned depth){
+   int guard,int train,double unitPower,unsigned depth,
+   const std::vector<uint8_t>* validCells=nullptr){
   if(updates_>=8||guard<0||train<1||!depth||depth>8||(updates_&&depth_!=depth))
    throw std::invalid_argument("Private target calibration exceeds bounded geometry");
   const auto column=std::find(map.delay.begin(),map.delay.end(),int(target.delay));
@@ -179,10 +180,13 @@ public:
   if(column==map.delay.end()||row==map.doppler.end())
    throw std::invalid_argument("Private target calibration cell absent");
   const int center=int(column-map.delay.begin()),columns=int(map.delay.size());
+  const size_t rowIndex=size_t(row-map.doppler.begin());
+  const bool checkValid=validCells&&validCells->size()==size_t(map.doppler.size())*size_t(columns);
   double noise=0;unsigned cells=0;
   for(int at=std::max(0,center-guard-train);at<=std::min(columns-1,center+guard+train);++at){
    if(std::abs(at-center)<=guard)continue; // Never CUT or guard cells.
-   const double power=std::norm(map.data[row-map.doppler.begin()][at]);
+   if(checkValid&&!(*validCells)[rowIndex*size_t(columns)+size_t(at)])continue;
+   const double power=std::norm(map.data[rowIndex][at]);
    if(!std::isfinite(power)||power<0)
     throw std::invalid_argument("Private target calibration noise is nonfinite");
    noise+=power;++cells;
