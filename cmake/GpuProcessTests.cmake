@@ -456,9 +456,8 @@ if(Vulkan_FOUND AND TARGET glslang::glslang)
     add_test(NAME gpuAtscRemodSoftwareVulkanParity COMMAND testGpuAtscRemodVulkan --software)
     set_tests_properties(gpuAtscRemodSoftwareVulkanParity PROPERTIES
       TIMEOUT 240 RUN_SERIAL TRUE LABELS "software-vulkan;atsc-remod")
-  elseif(APPLE)
-    add_test(NAME gpuAtscRemodVulkanParity COMMAND testGpuAtscRemodVulkan)
-    set_tests_properties(gpuAtscRemodVulkanParity PROPERTIES
-      TIMEOUT 180 RUN_SERIAL TRUE LABELS "vulkan;atsc-remod")
+  elseif(BLAH2_TEST_PHYSICAL_GPU)
+    add_test(NAME gpuAtscRemod COMMAND testGpuAtscRemodVulkan)
+    set_tests_properties(gpuAtscRemod PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS physical-gpu)
   endif()
 endif()

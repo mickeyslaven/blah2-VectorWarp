@@ -6,6 +6,7 @@ receipt is written only after every required check has measured evidence.
 """
 import argparse
 import copy
+import gc
 import hashlib
 import itertools
 import json
@@ -115,6 +116,13 @@ class Evidence:
         assert self.bytes + len(body) <= MAX_EVIDENCE_BYTES, "physical evidence byte budget exceeded"
         with path.open("xb") as output:
             output.write(body)
+            if len(body) >= 65536 and hasattr(os, "posix_fadvise"):
+                output.flush()
+                try:
+                    os.fdatasync(output.fileno())
+                    os.posix_fadvise(output.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                except OSError:
+                    pass
         self.bytes += len(body)
         self.known.add(digest)
         return digest
@@ -516,6 +524,7 @@ def main():
             assert time.monotonic() - started < 10800, "three-hour physical corpus deadline exceeded"
             result["scenarios"].append(qualify_scenario(
                 contract, args.device_class, binary, device, Path(temporary), cache, evidence))
+            gc.collect()
             print(json.dumps({"scenario": name, "passed": True}), flush=True)
     assert artifacts == {path.name: parity.digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during supplemental qualification"
