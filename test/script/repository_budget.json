@@ -16641,6 +16641,42 @@
           222506
         ]
       }
+    },
+    {
+      "owner": "Stop looping replay producer on fail-closed residentMode exceptions (downward ratchet), 2026-12-05",
+      "purpose": "Replace accelerationMode==\"gpu-resident\" with residentMode in src/blah2.cpp lines 3823 and 3828 so fail-closed resident exceptions in mode=auto with requiresResidentProducts() stop ReplayPlayer (t1) and exit cleanly instead of deadlocking at t1.join(). Also adds a developer-only --scenario preflight filter to test/gpu/unified_physical_corpus.py that refuses to write an acceptance receipt. Seals all 7 exact downward reductions (-40 bytes, -14 tokens).",
+      "rejected_reuse": "Reused the existing residentMode boolean computed on line 1465 rather than duplicating requiresResidentProducts() checks at the outer catch handlers.",
+      "cleanup_plan": "Seal all 7 downward reductions with zero spare headroom; CI invokes unified_physical_corpus.py without --scenario and runs every required scenario.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1901462,
+          1901422
+        ],
+        "context_characters:native-runtime": [
+          222506,
+          222466
+        ],
+        "context_characters:production": [
+          9793081,
+          9793041
+        ],
+        "context_tokens:build-integration/contracts": [
+          469790,
+          469776
+        ],
+        "context_tokens:native-runtime": [
+          44588,
+          44574
+        ],
+        "context_tokens:production": [
+          2479710,
+          2479696
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          222506,
+          222466
+        ]
+      }
     }
   ],
   "context_snapshot": {

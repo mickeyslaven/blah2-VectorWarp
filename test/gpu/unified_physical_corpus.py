@@ -506,8 +506,15 @@ def main():
     parser.add_argument("--source-sha")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--plan", action="store_true")
+    parser.add_argument("--scenario", action="append", default=[],
+                        help="Developer preflight filter: run only selected scenario IDs (never writes an acceptance receipt)")
     args = parser.parse_args()
     contracts = verify.required_scenarios(args.device_class)
+    if args.scenario:
+        unknown = [name for name in args.scenario if name not in contracts]
+        if unknown:
+            parser.error(f"unknown scenario(s) for {args.device_class}: {unknown}")
+        contracts = {name: contracts[name] for name in args.scenario}
     if args.plan:
         print(json.dumps({"schema": "vectorwarp-unified-corpus-plan-v1",
             "deviceClass": args.device_class, "featureContractSha256": verify.CONTRACT_SHA256,
@@ -559,6 +566,9 @@ def main():
             VULKAN_CACHE_ENV = previous_cache_env
     assert artifacts == {path.name: parity.digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during supplemental qualification"
+    if args.scenario:
+        print(json.dumps({"passed": True, "preflightOnly": True, "scenarios": [s["id"] for s in result["scenarios"]]}))
+        return
     result["passed"] = True
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     with args.receipt.open("x") as output:
