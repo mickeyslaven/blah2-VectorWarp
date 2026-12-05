@@ -436,6 +436,9 @@ public:
     tracker = makeTracker();
     tracker.setReplayBirthReceipts(observeBirths);
   }
+  void advanceSingleCpiEvidence() {
+    if (!singleCpiEvidence_.current().depth) singleCpiEvidence_.reset();
+  }
   void reset(const char* = "explicit_reset") {
     if (integration) integration->reset();
     if (singleCpiEvidence_.current().depth) singleCpiEvidence_.reset();

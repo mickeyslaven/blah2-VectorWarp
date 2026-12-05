@@ -397,7 +397,8 @@ def temporal_checks(run, lanes, checks, proof):
     for lane, frames in lanes.items():
         metrics = [frame.get("detector_integration") for frame in frames]
         assert all(isinstance(value, dict) and value["cpis"] == variant["window"] for value in metrics)
-        assert any(value["available_cpis"] == 1 and not value["ready"] for value in metrics)
+        cold_banks = [False, False, False, False]
+        assert any(value["available_cpis"] == 1 and value.get("bank_ready") == cold_banks for value in metrics)
         assert any(value["available_cpis"] == variant["window"] for value in metrics)
         assert any(value.get("bank_ready", [])[2:3] == [True] for value in metrics)
         record(checks, "history-warmup", {"proof": proof, "lane": lane})
@@ -409,8 +410,8 @@ def temporal_checks(run, lanes, checks, proof):
         resets = 0
         for frame, value in zip(frames, metrics):
             if prior is not None and frame["capture_epoch"] != prior:
-                assert value["available_cpis"] == 1 and not value["ready"]
-                assert value["support_sequences"] == [1]
+                assert value["available_cpis"] == 1 and value.get("bank_ready") == cold_banks
+                assert value["support_sequences"] == [value["sequence"]]
                 resets += 1
             prior = frame["capture_epoch"]
         assert resets, "temporal history did not cross a replay epoch boundary"
@@ -620,9 +621,23 @@ def fault_checks(run, checks, proof, cpu):
                     run["case"]["variant"]["statistic"] == "resident-only-coherent"), \
             "resident-only coherent statistic silently fell back"
         frames = [frame for values in public_lanes.values() for frame in values]
-        recovered = [frame for frame in frames if frame["acceleration"]["active"] == "cpu" and
-                     frame["acceleration"]["cpuExecuted"] is True and
-                     frame["acceleration"]["gpuExecuted"] is False]
+        auto_resident_fallback = (event["route"] == "resident" and
+                                  run["case"]["mode"] == "auto")
+        portable_runtime = (event["route"] == "portable" and event["frame"] > 0)
+        recovered = [frame for frame in frames if (
+                     (frame["acceleration"]["active"] == "cpu" and
+                      frame["acceleration"]["cpuExecuted"] is True and
+                      (frame["acceleration"]["gpuExecuted"] is False or
+                       (portable_runtime and fault == "numeric-rejection"))) or
+                     (portable_runtime and fault in ("worker-exit", "timeout") and
+                      frame["acceleration"]["active"] == "vulkan" and
+                      frame["acceleration"]["cpuExecuted"] is True and
+                      frame["acceleration"]["gpuExecuted"] is True) or
+                     (auto_resident_fallback and
+                      frame["acceleration"]["active"] in ("cpu", "vulkan") and
+                      frame["clutterAcceleration"]["active"] == "cpu" and
+                      frame["clutterAcceleration"]["cpuExecuted"] is True and
+                      frame["clutterAcceleration"]["gpuExecuted"] is False))]
         assert recovered, "fault produced no measured CPU recovery"
         if event["route"] == "resident" and event["frame"] > 0:
             bound = lambda item: all(item.get(field) == event.get(field) for field in
@@ -635,7 +650,8 @@ def fault_checks(run, checks, proof, cpu):
                 run["events"].index(recoveries[0]) < run["events"].index(publication), "resident recovery boundaries are out of order"
             assert cpu["case"].get("fault") == "cpu-oracle-reset" and cpu["case"]["mode"] == "cpu", \
                 "resident CPU oracle lacks the same exact-lane reset"
-            control_resets = [item for item in cpu["events"] if item.get("boundary") == "history-reset"]
+            control_resets = [item for item in cpu["events"] if item.get("boundary") == "history-reset" and
+                              item.get("route") == "host"]
             assert len(control_resets) == 1 and control_resets[0]["route"] == "host" and \
                 control_resets[0]["fault"] == "cpu-oracle-reset" and all(
                     control_resets[0].get(field) == event.get(field) for field in

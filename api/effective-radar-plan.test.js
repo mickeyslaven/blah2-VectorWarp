@@ -462,3 +462,24 @@ test('runtime CLI rechecks raw receipts against independent pins and exact loade
   runtime.observation = fixture.observation; runtime.loadedRevision = 'wrong';
   result = accept(); assert.equal(result.status, 78); assert.match(result.stderr, /exact loaded configuration/);
 }));
+
+test('pin-preview preserves existing matching resolved_products and drops stale ones on lane change', () => fixture(({filename, contract}) => {
+  const fx = runtimeFixture({now: Date.now()});
+  fs.writeFileSync(filename, JSON.stringify(fx.config));
+  fs.writeFileSync(contract, JSON.stringify(fx.requirement));
+  const cli = (...args) => spawnSync(process.execPath, [path.join(__dirname, 'config-store.js'), ...args],
+    {encoding: 'utf8', timeout: 10000});
+  const preserved = cli('pin-preview', filename, 'temporal_cpis=4', 'tracking=true');
+  assert.equal(preserved.status, 0, preserved.stderr);
+  assert.deepEqual(JSON.parse(preserved.stdout).resolved_products, fx.requirement.resolved_products,
+    'Matching lane resolved_products pins are preserved across pin-preview');
+  const changed = clone(fx.config);
+  changed.process.detection.track_before_detect.max_cpis = 8;
+  changed.process.tracker.initiate.N = 17;
+  changed.process.tracker.delete = 10;
+  fs.writeFileSync(filename, JSON.stringify(changed));
+  const stale = cli('pin-preview', filename, 'temporal_cpis=8', 'tracking=true');
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.equal(JSON.parse(stale.stdout).resolved_products, undefined,
+    'Changed lane configured_sha256 never inherits stale native resolved_products');
+}));

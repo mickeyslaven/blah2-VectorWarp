@@ -241,7 +241,8 @@ def configure(replay, variant, mode, recording, scene, root, api_port, ports, *,
     process["tracker"].update(gpu_capacity=256, delete=max(3, depth - 1))
     process["tracker"]["initiate"].update(M=2, N=max(3, 1 + depth), maxAcc=10000,
         stationary_clutter={"enable": False}, acceleration_model="hypothesis_bank")
-    process["detection"].update(pfa=.001, integration_cpis=1, integration_motion_bins=0)
+    process["detection"].update(pfa=.001 if channels > 2 else 1e-5,
+        integration_cpis=1, integration_motion_bins=0)
     if variant["window"] > 2:
         process["detection"]["track_before_detect"] = {"enable": True,
             "max_cpis": variant["window"], "delay_motion_bins": 1, "doppler_motion_bins": 1,

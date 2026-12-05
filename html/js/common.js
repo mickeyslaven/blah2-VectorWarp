@@ -2053,7 +2053,7 @@ async function renderRuntimeSummary() {
       'runtime-summary': globalCapture,
       'display-overview-meta': laneContext.enabled ? laneDescriptor : `${receiver} · ${frequency}`,
       'display-detections-meta': detection.enable === false ? 'Detector disabled' :
-        `${lanePrefix}Detector enabled${Number.isFinite(Number(detection.pfa)) ? ` · PFA ${detection.pfa}` : ''}`,
+        `${lanePrefix}Detector enabled${Number.isFinite(Number(detection.pfa)) ? ` · PFA ${detection.pfa}` : ''}${detection.track_before_detect?.enable === true && detection.track_before_detect?.phase_coherent === true ? ' · Phase-coherent' : ''}`,
       'display-tracks-meta': tracker.enable === true ?
         `${lanePrefix}Enabled · ${tracker.initiate?.M ?? '—'} of ${tracker.initiate?.N ?? '—'} frames to initiate` : 'Disabled in settings',
       'display-health-meta': cpi ? `${Number(cpi)} s per frame · ${channels} channels${lanes ? ` · ${lanes} lanes` : ''}` : `${hardware} · ${channels} channels`,

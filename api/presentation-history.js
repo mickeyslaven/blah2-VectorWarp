@@ -319,7 +319,8 @@ class RadarSessionStore extends IlluminatorFrameHistory {
     if (value.map?.data_omitted !== true)
       this.acceptProduct('map', value.map_json || JSON.stringify(value.map),
         {parsed: map?.data ? map : undefined});
-    this.acceptProduct('detection', JSON.stringify(value.detections), {duplicate, parsed: value.detections});
+    this.acceptProduct('detection', JSON.stringify(value.detections),
+      {admitHealth: false, duplicate, parsed: value.detections});
     this.acceptProduct('tracker', JSON.stringify(value.tracks),
       {admitHealth: false, duplicate, parsed: value.tracks});
     return true;

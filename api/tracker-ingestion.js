@@ -4,6 +4,10 @@ const {createMultiIlluminatorCausalFrame} = require('./causal-funnel-producer.js
 const {encodeUint64} = require('./causal-funnel-contract.js');
 
 const DEPTHS = [2, 4, 8];
+const FIXED_BANK_FIELDS = ['selected_families', 'frozen_phases', 'tested_phases',
+  'threshold_accepted', 'interpolated_accepted', 'accepted_families', 'no_accepted_phase',
+  'ordinary_overlap', 'key_excluded', 'centroid_excluded', 'published_families',
+  'unevaluated_phases', 'interpolation_excluded'];
 const FATES = {consumed: 'consumed_frozen_candidates',
   ordinary_preferred: 'ordinary_measurement_preferred_candidates',
   alternate_not_selected: 'alternate_endpoint_not_selected_candidates',
@@ -34,6 +38,9 @@ function depthCounters(depth) {
     refused: 0, evaluation_unavailable: 0, left_censored: 0, right_censored: 0,
     prior_refusals: {}, frozen_test_ratio: ratioSummary(), full_audit_ratio: ratioSummary(),
     local_peak_center_threshold_ratio: ratioSummary()};
+}
+function fixedDepthCounters(depth) {
+  return {depth, trials: 0, ...Object.fromEntries(FIXED_BANK_FIELDS.map(key => [key, 0]))};
 }
 
 // Diagnostic owner for both ingress routes. It counts native facts only; it
@@ -137,6 +144,59 @@ class CoherentFateLedger {
     const text = JSON.stringify(receipt), bytes = Buffer.byteLength(text);
     check(bytes <= this.limits.maxFrameBytes, 'Coherent receipt byte capacity');
     // Detach from publication objects and bound retained data before admission.
+    return {value: JSON.parse(text), text, bytes};
+  }
+  detectionReceipt(detection, channel, fallbackTimestamp) {
+    if (typeof detection === 'string') detection = JSON.parse(detection);
+    const fp = detection?.fixed_publication;
+    if (!fp || typeof fp !== 'object' || Array.isArray(fp)) return null;
+    const timestamp = detection.timestamp ?? fallbackTimestamp;
+    check(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(channel) && count(timestamp),
+      'Invalid coherent frame identity');
+    check(fp.schema === 'resident-fixed-publication-v1', 'Invalid fixed publication schema');
+    const lineage = {
+      capture_epoch_exact: encodeUint64(fp.source_frontend?.epoch ??
+        detection.input_lineage?.captureEpochExact ?? fp.source_plan ?? 0),
+      history_epoch_exact: encodeUint64(fp.source_generation),
+      sequence_exact: encodeUint64(fp.consumed_sequence),
+      first_input_sample_exact: encodeUint64(fp.first_sample),
+      end_input_sample_exact: encodeUint64(fp.end_sample)
+    };
+    check(BigInt(lineage.end_input_sample_exact) > BigInt(lineage.first_input_sample_exact),
+      'Invalid coherent sample interval');
+    for (const key of ['available_cpis', 'eligible_depth_mask', 'ranked_depth_mask',
+      'excluded_depth_mask', 'selection_capacity', 'ordinary_published'])
+      check(count(fp[key]), `Invalid fixed publication ${key}`);
+    check(typeof fp.refined_phase_trials === 'boolean' &&
+      typeof fp.exclusion_reason === 'string' && /^[a-z0-9_]{1,96}$/.test(fp.exclusion_reason) &&
+      !Object.hasOwn(Object.prototype, fp.exclusion_reason),
+    'Invalid fixed publication status');
+    check(Array.isArray(fp.banks) && fp.banks.length === DEPTHS.length, 'Invalid fixed publication banks');
+    const seenDepths = new Set();
+    const banks = fp.banks.map(bank => {
+      check(bank && typeof bank === 'object' && DEPTHS.includes(bank.depth) && !seenDepths.has(bank.depth),
+        'Invalid fixed publication depth');
+      seenDepths.add(bank.depth);
+      const row = {depth: bank.depth};
+      for (const field of FIXED_BANK_FIELDS) {
+        check(count(bank[field]), `Invalid fixed publication ${field}`);
+        row[field] = bank[field];
+      }
+      row.trials = bank.tested_phases;
+      return row;
+    });
+    const births = Array.isArray(fp.births) ? fp.births.length : 0;
+    const receipt = {schema: 'vectorwarp-coherent-fate-frame-v1', kind: 'phase_coherent', channel,
+      timestamp_ms: timestamp, lineage, execution_scope: 'vulkan_resident_fixed_publication',
+      available: fp.eligible_depth_mask > 0, reason: fp.exclusion_reason,
+      production_qualified: false,
+      fixed_publication: {schema: fp.schema, available_cpis: fp.available_cpis,
+        eligible_depth_mask: fp.eligible_depth_mask, ranked_depth_mask: fp.ranked_depth_mask,
+        excluded_depth_mask: fp.excluded_depth_mask, selection_capacity: fp.selection_capacity,
+        refined_phase_trials: fp.refined_phase_trials, exclusion_reason: fp.exclusion_reason,
+        ordinary_published: fp.ordinary_published, births, banks}};
+    const text = JSON.stringify(receipt), bytes = Buffer.byteLength(text);
+    check(bytes <= this.limits.maxFrameBytes, 'Coherent receipt byte capacity');
     return {value: JSON.parse(text), text, bytes};
   }
   close(epoch, reason) {
@@ -255,6 +315,67 @@ class CoherentFateLedger {
       return true;
     } catch (error) { ++this.rejected; this.lastError = error.message; return false; }
   }
+  acceptDetection(detection, {channel = 'primary', timestamp} = {}) {
+    try {
+      const frame = this.detectionReceipt(detection, channel, timestamp);
+      if (!frame) return false;
+      const {lineage, fixed_publication: fp} = frame.value;
+      let lane = this.channels.get(channel);
+      check(lane || this.channels.size < this.limits.maxChannels, 'Coherent channel capacity');
+      if (!lane) { lane = {epochs: []}; this.channels.set(channel, lane); }
+      let epoch = lane.epochs.at(-1);
+      const identity = `fixed:${lineage.capture_epoch_exact}:${lineage.history_epoch_exact}`;
+      const sequence = BigInt(lineage.sequence_exact);
+      if (epoch && !epoch.closed_reason && epoch.identity === identity &&
+          sequence === BigInt(epoch.last_sequence_exact)) {
+        check(epoch.lastText === frame.text, 'Changed duplicate coherent frame');
+        return false;
+      }
+      if (epoch && !epoch.closed_reason && (epoch.identity !== identity ||
+          sequence < BigInt(epoch.last_sequence_exact) || epoch.frames === this.limits.maxEpochFrames))
+        this.close(epoch, epoch.identity !== identity ? 'native_epoch_reset' :
+          sequence < BigInt(epoch.last_sequence_exact) ? 'sequence_regression' : 'counter_retention_boundary');
+      if (!epoch || epoch.closed_reason) {
+        epoch = {ledger_epoch: ++this.serial, kind: 'phase_coherent',
+          execution_scope: 'vulkan_resident_fixed_publication', identity,
+          first_sequence_exact: lineage.sequence_exact, last_sequence_exact: lineage.sequence_exact,
+          frames: 0, missing_frames_exact: '0', closed_reason: null,
+          available: false, available_cpis: 0, eligible_depth_mask: 0, ranked_depth_mask: 0,
+          excluded_depth_mask: 0, selection_capacity: 0, refined_phase_trials: false,
+          exclusion_reason: 'none', ordinary_published: 0, births: 0, native_evaluated: 0,
+          native_unavailable_frames: 0, availability_unreported_frames: 0, reason_counts: {},
+          depths: DEPTHS.map(fixedDepthCounters), pending: new Map()};
+        lane.epochs.push(epoch);
+        while (lane.epochs.length > this.limits.maxEpochs) { lane.epochs.shift(); ++this.evictedEpochs; }
+      }
+      if (epoch.frames && sequence > BigInt(epoch.last_sequence_exact) + 1n)
+        epoch.missing_frames_exact = String(BigInt(epoch.missing_frames_exact) +
+          sequence - BigInt(epoch.last_sequence_exact) - 1n);
+      for (const bank of fp.banks) {
+        const counters = epoch.depths[DEPTHS.indexOf(bank.depth)];
+        counters.trials += bank.tested_phases;
+        for (const field of FIXED_BANK_FIELDS) counters[field] += bank[field];
+        epoch.native_evaluated += bank.tested_phases;
+      }
+      Object.assign(epoch, {available: frame.value.available, available_cpis: fp.available_cpis,
+        eligible_depth_mask: fp.eligible_depth_mask, ranked_depth_mask: fp.ranked_depth_mask,
+        excluded_depth_mask: fp.excluded_depth_mask, selection_capacity: fp.selection_capacity,
+        refined_phase_trials: fp.refined_phase_trials, exclusion_reason: fp.exclusion_reason});
+      epoch.ordinary_published += fp.ordinary_published;
+      epoch.births += fp.births;
+      epoch.native_unavailable_frames += frame.value.available === false;
+      const reason = fp.exclusion_reason;
+      epoch.reason_counts[reason] = (epoch.reason_counts[reason] || 0) + 1;
+      ++epoch.frames; epoch.last_sequence_exact = lineage.sequence_exact; epoch.lastText = frame.text;
+      this.frames.push(frame); this.bytes += frame.bytes;
+      while (this.frames.length > this.limits.maxFrames || this.bytes > this.limits.maxBytes) {
+        this.bytes -= this.frames.shift().bytes; ++this.evictedFrames;
+      }
+      try { this.onReceipt(frame.value); }
+      catch (error) { this.lastError = `Recording receipt: ${error.message}`; }
+      return true;
+    } catch (error) { ++this.rejected; this.lastError = error.message; return false; }
+  }
   snapshot({channel, includeFrames = false} = {}) {
     const epochs = [...this.channels.values()].flatMap(lane => lane.epochs);
     return {schema: 'vectorwarp-coherent-fate-ledger-v1', scope: 'api-observed-native-frames',
@@ -270,9 +391,11 @@ class CoherentFateLedger {
       channels: [...this.channels].filter(([id]) => channel === undefined || channel === id)
         .map(([id, lane]) => ({channel: id, epochs: lane.epochs.map(epoch => {
           const {pending, lastText, ...summary} = epoch;
-          return {...summary, depths: epoch.depths.map(row => ({...row,
-            pending: [...pending.values()].filter(item => item.depth === row.depth).length,
-            right_censored: row.right_censored + [...pending.values()].filter(item => item.depth === row.depth).length}))};
+          return {...summary, depths: epoch.kind === 'phase_coherent' ?
+            epoch.depths.map(row => ({...row})) :
+            epoch.depths.map(row => ({...row,
+              pending: [...pending.values()].filter(item => item.depth === row.depth).length,
+              right_censored: row.right_censored + [...pending.values()].filter(item => item.depth === row.depth).length}))};
         })})),
       ...(includeFrames ? {frames: this.frames.filter(frame => channel === undefined ||
         frame.value.channel === channel).map(frame => frame.value)} : {})};
@@ -283,12 +406,13 @@ class CoherentFateLedger {
 // illuminator envelope.  Keep the common operational consumers here so their
 // admission semantics cannot drift.  The envelope is optional: legacy tracker
 // JSON deliberately has no invented lane/capture/diagnostic metadata.
-function ingestTrackerFrame({tracker, healthTracker = tracker, channel = 'primary', diagnostics = null,
+function ingestTrackerFrame({tracker, healthTracker = tracker, detections = null, channel = 'primary', diagnostics = null,
   resetOnTimestampRegression = false, radarPerformanceHealth,
   evidenceConsumers = [], multiIlluminatorEvidence = null,
   causalFunnelRecorder = null, causalFrame = null, causalMaximum = 32,
   coherentFateLedger = null} = {}) {
   coherentFateLedger?.accept(healthTracker, {channel});
+  if (detections) coherentFateLedger?.acceptDetection?.(detections, {channel, timestamp: causalFrame?.timestamp});
   let causalAccepted = false;
   if (causalFrame && causalFunnelRecorder?.status?.().api_ingest_enabled) {
     try {

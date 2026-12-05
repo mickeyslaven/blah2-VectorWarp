@@ -630,8 +630,18 @@ if (require.main === module) {
         required_features[argument.slice(0, equals)] = JSON.parse(argument.slice(equals + 1));
       }
       const report = effectiveRadarPlan(document.config);
+      const existingResolved = document.radarPlan?.resolved_products;
+      const hasExistingResolved = existingResolved && typeof existingResolved === 'object' &&
+        !Array.isArray(existingResolved) && Object.keys(existingResolved).length > 0;
+      const matchingResolved = hasExistingResolved &&
+        report.lanes.every(lane => /^[a-f0-9]{64}$/.test(existingResolved[lane.configured_sha256] || '')) ?
+        Object.fromEntries(report.lanes.map(lane => [lane.configured_sha256, existingResolved[lane.configured_sha256]])) :
+        null;
+      if (hasExistingResolved && !matchingResolved)
+        console.error('Note: existing resolved_products did not match updated lane configured_sha256; re-pin native resolved_products independently before runtime acceptance.');
       const requirement = {schema: 'vectorwarp-radar-plan-requirements-v1',
-        semantic_sha256: report.semantic_sha256, frontend_sha256: report.frontend_sha256, required_features};
+        semantic_sha256: report.semantic_sha256, frontend_sha256: report.frontend_sha256, required_features,
+        ...(matchingResolved ? {resolved_products: matchingResolved} : {})};
       const errors = radarPlanErrors(report, requirement);
       if (errors.length) throw new Error(errors.join('; '));
       console.log(JSON.stringify(requirement, null, 2));

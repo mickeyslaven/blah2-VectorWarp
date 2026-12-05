@@ -43,5 +43,17 @@ vm.runInContext(fs.readFileSync(require.resolve('../../html/js/insights.js'), 'u
   assert.match(text, /HealthyOverall state/, 'Normal sub-cadence processing remains healthy');
   assert.doesNotMatch(text, /MonitorOverall state/,
     'Normal 420–455 ms processing within a 500 ms cadence is not an alarm');
+  config.process.detection.track_before_detect = {enable: true, max_cpis: 8, phase_coherent: true};
+  context.fetchStatusResource = async url => ({ok: true, status: 200, text: async () =>
+    JSON.stringify(url.startsWith('/api/timing') ? timing :
+      url.startsWith('/api/tracker') ? tracker :
+      url.startsWith('/api/detection') ? {timestamp: 1000, fixed_publication: {
+        schema: 'resident-fixed-publication-v1', available_cpis: 8, exclusion_reason: 'none'}} : config)});
+  const realNow = Date.now;
+  context.Date = {now: () => realNow() + 5000};
+  await refresh();
+  assert.match(dom.window.document.getElementById('view-root').textContent,
+    /Accumulation8-CPI TBD · 8 CPIs ready · activePhase-coherent/,
+    'Health view reports active phase-coherent accumulation from live fixed_publication telemetry');
   console.log('Health timing distinguishes aligned presentation age and capture backlog.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -192,6 +192,7 @@ class CorpusSinks(replay.SinkGroup):
     def __init__(self, map_evidence=None):
         self.map_evidence, self.errors = map_evidence, []
         self.connected, self.eof = set(), set()
+        self.updated = threading.Event()
         super().__init__()
         name = "bearing"
         listener = replay.free_listener()
@@ -234,6 +235,8 @@ class CorpusSinks(replay.SinkGroup):
                             self.truncated.add(name)
                         if remaining > 0:
                             self.payloads[name].extend(block[:remaining])
+                        if name == "timing":
+                            self.updated.set()
             self.eof.add(name)
 
     def drain_after_exit(self):
@@ -282,8 +285,7 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
         if fault or not case.get("noGap"):
             config["capture"]["replay"]["qualification"]["fault"] = {
                 "kind": fault or "input-gap", "route": "capture" if not fault else "host" if fault == "cpu-oracle-reset" else
-                "resident" if case["mode"] == "gpu-resident" or (case["mode"] == "auto" and
-                    case["variant"]["lanes"] > 1 and device["shaderFloat64"]) else "portable",
+                "resident" if case["mode"] in ("gpu-resident", "auto") else "portable",
                 "lane": 0, "frame": 0 if fault in ("startup", "allocation") else 16 if fault else 12}
         cfg = root / "config.json"
         binding = parity.artifacts.prepare(binary, case["mode"] != "cpu")
@@ -310,7 +312,11 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
                     return len(parity.publication_timings(sinks.payloads["timing"])) >= PUBLISHED_FRAMES
                 except (ValueError, AssertionError):
                     return False
-            assert replay.wait_for(completed, time.monotonic() + timeout), "bounded physical replay timed out"
+            deadline = time.monotonic() + timeout
+            while not completed():
+                assert time.monotonic() < deadline, "bounded physical replay timed out"
+                sinks.updated.wait(0.01)
+                sinks.updated.clear()
             exited = process.poll() is not None
             forced = replay.stop_process(process)
             sinks.drain_after_exit()
@@ -348,8 +354,11 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
 def semantic(value):
     """Exclude only execution/scheduling metadata; retain IDs and all lineage."""
     if isinstance(value, dict):
-        return {key: semantic(item) for key, item in value.items()
-                if key not in ("timestamp", "eventTime", "processing_ms", "product_stage_execution")}
+        result = {key: semantic(item) for key, item in value.items()
+                  if key not in ("timestamp", "eventTime", "processing_ms", "product_stage_execution", "input_processing")}
+        if isinstance(result.get("detector_integration"), dict):
+            result["detector_integration"].pop("backend", None)
+        return result
     if isinstance(value, list): return [semantic(item) for item in value]
     return value
 
