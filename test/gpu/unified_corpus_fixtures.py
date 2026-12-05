@@ -147,6 +147,16 @@ def write_scene(path, recipe):
             amplitude = .8
             active = recipe["target"] and frame < recipe["targetFrames"]
             block = [bytearray() for _ in range(channels)]
+            array_resp = None
+            if channels > 2:
+                array_resp = []
+                for lane, frequency in enumerate(lane_frequencies):
+                    angle = math.radians(observed[lane]["bearingLocalDeg"])
+                    wave = -2 * math.pi * frequency / C
+                    ca, sa = math.cos(angle), math.sin(angle)
+                    array_resp.append([
+                        (cmath.exp(1j * wave * x), cmath.exp(1j * wave * (x * ca + y * sa)))
+                        for x, y, _ in positions])
             for sample in range(count * decimation):
                 at = frame * count + sample / decimation
                 time = at / lane_rate
@@ -166,12 +176,7 @@ def write_scene(path, recipe):
                         values[0] += mixer * direct
                         values[1] += mixer * (.25 * direct + echo)
                     else:
-                        angle = math.radians(expected["bearingLocalDeg"])
-                        wave = -2 * math.pi * frequency / C
-                        for channel, (x, y, _) in enumerate(positions):
-                            direct_response = cmath.exp(1j * wave * x)
-                            target_response = cmath.exp(1j * wave *
-                                (x * math.cos(angle) + y * math.sin(angle)))
+                        for channel, (direct_response, target_response) in enumerate(array_resp[lane]):
                             values[channel] += mixer * (direct * direct_response + echo * target_response)
                 for channel, value in zip(block, values):
                     channel.extend(struct.pack("<ff", value.real, value.imag))
@@ -233,7 +238,7 @@ def write_manifold(path, channels, frequency, rate, beams=48, bad_order=False):
     return value
 
 
-def configure(replay, variant, mode, recording, scene, root, api_port, ports, *, refusal=None):
+def configure(replay, variant, mode, recording, scene, root, api_port, ports, *, refusal=None, summary_only=False):
     config = replay.config("Usrp", variant["channels"], recording, api_port, ports, loop=True)
     channels, lanes = variant["channels"], variant["lanes"]
     capture = config["capture"]
@@ -243,9 +248,12 @@ def configure(replay, variant, mode, recording, scene, root, api_port, ports, *,
         reference_mode="array_eigenbeam" if channels > 2 else "dedicated",
         reference_channels=list(range(channels)) if channels > 2 else [0],
         surveillance_channels=list(range(channels)) if channels > 2 else [1])
+    observer = {"directory": str(root / "observer"), "max_frames": 64,
+                "max_samples_per_channel": 4096, "max_map_cells": 8192, "max_bytes": 268435456}
+    if summary_only:
+        observer["summary_only"] = True
     capture["replay"]["qualification"] = {"enabled": True, "confirmation": CONFIRMATION,
-        "observer": {"directory": str(root / "observer"), "max_frames": 64,
-                     "max_samples_per_channel": 4096, "max_map_cells": 8192, "max_bytes": 268435456}}
+        "observer": observer}
     process = config["process"]
     process["performance"].update(acceleration=mode, illuminator_lane_workers=1)
     process["data"]["cpi"] = CPI

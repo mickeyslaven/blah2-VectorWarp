@@ -68,8 +68,21 @@ def compare(expected, actual, label="products", *, exact=False, absolute=ABS_TOL
                     exact=exact or key == "integration" or "sample" in key or key == "capture_epoch", absolute=absolute)
     elif isinstance(expected, list):
         assert isinstance(actual, list) and len(expected) == len(actual), label
-        for index, (left, right) in enumerate(zip(expected, actual)):
-            compare(left, right, f"{label}[{index}]", exact=exact, absolute=absolute)
+        if expected and type(expected[0]) in (int, float):
+            for index, (left, right) in enumerate(zip(expected, actual)):
+                tl, tr = type(left), type(right)
+                if tl in (int, float) and tr in (int, float):
+                    if not (math.isfinite(left) and math.isfinite(right)):
+                        raise AssertionError(f"{label}[{index}]")
+                    tolerance = 0 if exact or (tl is int and tr is int) else \
+                        absolute + REL_TOLERANCE * max(abs(left), abs(right))
+                    if abs(left - right) > tolerance:
+                        raise AssertionError(f"{label}[{index}]: {left} != {right}")
+                else:
+                    compare(left, right, f"{label}[{index}]", exact=exact, absolute=absolute)
+        else:
+            for index, (left, right) in enumerate(zip(expected, actual)):
+                compare(left, right, f"{label}[{index}]", exact=exact, absolute=absolute)
     elif type(expected) in (int, float):
         assert type(actual) in (int, float), label
         assert math.isfinite(expected) and math.isfinite(actual), label
@@ -203,7 +216,9 @@ def run_case(binary, recording, receiver, mode, temporal, device, *, refuse=Fals
             cfg = root / "config.json"
             binding = artifacts.prepare(binary, mode != "cpu")
             artifact_channel = artifacts.ReceiptChannel(binding, config,
-                {**os.environ, "BLAH2_GPU_DEVICE": device["id"]})
+                {**os.environ, "BLAH2_GPU_DEVICE": device["id"],
+                 "VECTORWARP_FFTW_PLAN": "estimate",
+                 "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
             cfg.write_text(json.dumps(config))
             artifacts.verify_files(binding)
             process = subprocess.Popen([str(binary), "-c", str(cfg)], cwd=root,
