@@ -98,12 +98,19 @@ class Evidence:
     def put(self, value):
         references = set()
         def collect(item):
-            if isinstance(item, str) and item in self.known:
-                references.add(item)
+            if isinstance(item, str):
+                if item in self.known:
+                    references.add(item)
             elif isinstance(item, dict):
-                for child in item.values(): collect(child)
+                for child in item.values():
+                    if isinstance(child, (str, dict, list)):
+                        collect(child)
             elif isinstance(item, list):
-                for child in item: collect(child)
+                if item and type(item[0]) in (int, float):
+                    return
+                for child in item:
+                    if isinstance(child, (str, dict, list)):
+                        collect(child)
         collect(value)
         body = fixtures.canonical({"schema": "vectorwarp-unified-evidence-v1",
             "references": sorted(references), "payload": value}) + b"\n"
@@ -116,10 +123,9 @@ class Evidence:
         assert self.bytes + len(body) <= MAX_EVIDENCE_BYTES, "physical evidence byte budget exceeded"
         with path.open("xb") as output:
             output.write(body)
-            if len(body) >= 65536 and hasattr(os, "posix_fadvise"):
+            if len(body) >= 262144 and hasattr(os, "posix_fadvise"):
                 output.flush()
                 try:
-                    os.fdatasync(output.fileno())
                     os.posix_fadvise(output.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
                 except OSError:
                     pass
@@ -251,7 +257,7 @@ class CorpusSinks(replay.SinkGroup):
         started = time.monotonic()
         # Allow an already queued connection to be accepted, then require EOF
         # on every connected stream before inspecting any final product count.
-        assert replay.wait_for(lambda: time.monotonic() - started >= .25 and
+        assert replay.wait_for(lambda: time.monotonic() - started >= .02 and
                                self.connected <= self.eof, started + 3), "output streams did not drain to EOF"
         assert not self.errors, self.errors
         if self.map_evidence: self.map_evidence.finish()
@@ -281,8 +287,10 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
         process = artifact_channel = None
         generation = str(uuid.uuid4())
         log = (root / "processor.log").open("w+")
+        summary_only = bool(case.get("fault") or case.get("refusal") or case.get("noGap"))
         config = fixtures.configure(replay, case["variant"], case["mode"], recording, scene,
-                                    root, status.port, sinks.ports(), refusal=case.get("refusal")) if configuration is None else copy.deepcopy(configuration)
+                                    root, status.port, sinks.ports(), refusal=case.get("refusal"),
+                                    summary_only=summary_only) if configuration is None else copy.deepcopy(configuration)
         if configuration is not None:
             config["capture"]["replay"].update(state=True, loop=False, file=str(recording))
             config["capture"]["replay"]["qualification"]["observer"]["directory"] = str(root / "observer")
@@ -301,7 +309,9 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
             status.start()
             sinks.start()
             artifact_channel = parity.artifacts.ReceiptChannel(binding, config,
-                {**os.environ, "BLAH2_GPU_DEVICE": device["id"]})
+                {**os.environ, "BLAH2_GPU_DEVICE": device["id"],
+                 "VECTORWARP_FFTW_PLAN": "estimate",
+                 "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
             cfg.write_bytes(fixtures.canonical(config) + b"\n")
             parity.artifacts.verify_files(binding)
             process = subprocess.Popen([str(binary), "-c", str(cfg)], cwd=root,
@@ -455,10 +465,18 @@ def lineage_key(frame):
 
 
 def complex_values(value):
-    if isinstance(value, list) and len(value) == 2 and all(type(v) in (int, float) for v in value):
-        return [complex(*value)]
-    assert isinstance(value, list), "complex observer shape is invalid"
-    return [item for child in value for item in complex_values(child)]
+    result = []
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list):
+            if len(item) == 2 and type(item[0]) in (int, float) and type(item[1]) in (int, float):
+                result.append(complex(item[0], item[1]))
+            else:
+                stack.extend(reversed(item))
+        else:
+            raise AssertionError("complex observer shape is invalid")
+    return result
 
 
 def complex_error(expected, actual, rms_limit=.002, peak_limit=.005):

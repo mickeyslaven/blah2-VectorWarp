@@ -21,6 +21,34 @@ def record(checks, name, value):
         checks.record(name, value)
 
 
+_RAW_OBSERVER_FIELDS = ("channelized_iq", "reference_iq", "caf", "fused_amplitude", "unfloored_snr")
+
+
+def _compact_observer_record(row):
+    """Retain full metadata/lineage/proofs plus SHA-256 digests of raw numeric arrays.
+
+    In-memory numerical oracles always evaluate the full raw arrays in run['observer'];
+    this non-mutating summary keeps retained evidence structured, verifiable, and
+    compact for receipt validation and artifact upload.
+    """
+    if not isinstance(row, dict):
+        return row
+    compact = {}
+    for key, value in row.items():
+        if key in _RAW_OBSERVER_FIELDS and isinstance(value, list):
+            encoded = fixtures.canonical(value)
+            shape = []
+            cursor = value
+            while isinstance(cursor, list):
+                shape.append(len(cursor))
+                cursor = cursor[0] if cursor else None
+            compact[key] = {"arraySummary": True, "shape": shape, "bytes": len(encoded),
+                            "sha256": hashlib.sha256(encoded).hexdigest()}
+        else:
+            compact[key] = value
+    return compact
+
+
 def retained(run, evidence):
     return {"generation": run["processorGeneration"], "case": run["case"],
         "resolvedPlans": evidence.put({lane: sorted({corpus.resolved_plan_identity(run, row)
@@ -28,7 +56,8 @@ def retained(run, evidence):
             for lane in {row["lane"] for row in run["observer"]}}),
         "config": evidence.put(run["config"]), "fixtures": evidence.put(run["scene"]),
         "products": evidence.put(run["products"]), "execution": evidence.put({
-            "observer": run["observer"], "events": run["events"], "statuses": run["statuses"],
+            "observer": [_compact_observer_record(row) for row in run["observer"]],
+            "events": run["events"], "statuses": run["statuses"],
             "processorPid": run["processorPid"], "generation": run["processorGeneration"]}),
         "log": evidence.put({"text": run["log"], "returncode": run["returncode"]}),
         "calibrations": evidence.put(run["calibrations"] or {"applicable": False})}
@@ -723,6 +752,7 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
     summaries, oracles, observed_frames = [], [], 0
     generation = None
     cases = list(corpus.planned_cases(contract, device_class))
+    cpu_cache = {}
     for variant in corpus.variants(contract, device_class):
         # Scope each CPU control and its GPU comparisons to this variant so
         # completed high-volume observer arrays are released promptly.
@@ -734,11 +764,17 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             scene = cache[key]
             cpu_variant = copy.deepcopy(variant)
             if cpu_variant["fusion"] == "noise-whitened": cpu_variant["fusion"] = "coherent"
-            cpu = corpus.run_case(binary, device, {"variant": cpu_variant, "mode": "cpu", "target": target}, recording, scene)
-            cpu_proof = retained(cpu, evidence)
-            cpu_lanes = base_checks(cpu, checks, cpu_proof)
-            cpu_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
-            oracles.append(cpu_proof)
+            cpu_key = (fixtures.fingerprint(cpu_variant), target, key)
+            if cpu_key in cpu_cache:
+                cpu, cpu_proof, cpu_lanes, cpu_false = cpu_cache.pop(cpu_key)
+            else:
+                cpu = corpus.run_case(binary, device, {"variant": cpu_variant, "mode": "cpu", "target": target}, recording, scene)
+                cpu_proof = retained(cpu, evidence)
+                cpu_lanes = base_checks(cpu, checks, cpu_proof)
+                cpu_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
+                oracles.append(cpu_proof)
+                if variant["fusion"] == "coherent":
+                    cpu_cache[cpu_key] = (cpu, cpu_proof, cpu_lanes, cpu_false)
             fault_controls = {}
             for mode in variant["modes"]:
                 if mode == "cpu":

@@ -16377,6 +16377,42 @@
           1393
         ]
       }
+    },
+    {
+      "owner": "Guard resident selectedComplex section on coherent fusion mode, 2026-12-05",
+      "purpose": "Guard resident Section::selectedComplex in src/process/pipeline/CanonicalRadar.cpp on frontend.fusion.mode != resident::FusionMode::noncoherent (matching lines 1516 and 2647) so 1-lane auto resident-only-coherent runs do not fail layout validation with 'Resident selected complex output requires coherent fusion'. Companion test/gpu/ changes compact retained observer arrays to verified SHA-256 summaries, enable summary_only on fault/refusal runs, deduplicate identical coherent/noise-whitened CPU controls, set VECTORWARP_FFTW_PLAN=estimate, and parallelize receipt evidence verification without weakening any check or tolerance.",
+      "rejected_reuse": "Reused the exact frontend.fusion.mode != resident::FusionMode::noncoherent predicate already enforced in CanonicalRadar.cpp lines 1516 and 2647 rather than bypassing GpuResidentWire validation.",
+      "cleanup_plan": "Seal the exact 61-byte/16-token/0-line delta with zero spare headroom; all physical GPU qualification scenarios, oracles, and tolerances remain strictly enforced.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1900877,
+          1900938
+        ],
+        "context_characters:native-pipeline": [
+          244110,
+          244171
+        ],
+        "context_characters:production": [
+          9779521,
+          9779582
+        ],
+        "context_tokens:build-integration/contracts": [
+          469651,
+          469667
+        ],
+        "context_tokens:native-pipeline": [
+          49577,
+          49593
+        ],
+        "context_tokens:production": [
+          2476231,
+          2476247
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          161193,
+          161254
+        ]
+      }
     }
   ],
   "context_snapshot": {

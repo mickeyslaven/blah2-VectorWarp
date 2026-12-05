@@ -777,7 +777,7 @@ struct RadarBank::Context
         frontend.presence = resident::wire::mandatoryPresence(frontend) |
           resident::bit(resident::Section::filtered) |
           resident::bit(resident::Section::fullReference);
-        if (coherentFusion)
+        if (coherentFusion && frontend.fusion.mode != resident::FusionMode::noncoherent)
           frontend.presence |= resident::bit(resident::Section::selectedComplex);
         if (config.advanced.bearingManifoldRecorder && frontend.detector.enabled)
           frontend.presence |= resident::bit(resident::Section::detectionCells);

@@ -5,8 +5,10 @@ This validates evidence, not its authenticity: the caller MUST bind downloads
 to a successful workflow_dispatch run of gpu-qualification.yml at sourceSha.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
@@ -173,14 +175,11 @@ def validate_evidence_files(receipt, receipt_path):
         digests.update(scenario[field] for field in
                        ("executionSha256", "productsSha256", "oracleSha256"))
         digests.update(check["evidenceSha256"] for check in scenario["checks"].values())
-    verified = set()
-    while digests:
-        expected = digests.pop()
-        if expected in verified:
-            continue
-        assert len(verified) < 100000, "feature evidence reference bound exceeded"
+    evidence_dir = receipt_path.parent / "gpu-feature-evidence"
+
+    def verify_one(expected):
         assert sha256(expected), "invalid evidence digest"
-        path = receipt_path.parent / "gpu-feature-evidence" / f"{expected}.json"
+        path = evidence_dir / f"{expected}.json"
         assert path.is_file() and not path.is_symlink(), f"missing retained feature evidence: {path}"
         with path.open("rb") as source:
             assert hashlib.file_digest(source, "sha256").hexdigest() == expected, \
@@ -189,12 +188,27 @@ def validate_evidence_files(receipt, receipt_path):
         # are not an acceptable substitute for measured observation records.
         evidence = json.loads(path.read_text())
         assert isinstance(evidence, (dict, list)) and evidence, f"empty feature evidence: {path}"
-        verified.add(expected)
         if isinstance(evidence, dict) and evidence.get("schema") == "vectorwarp-unified-evidence-v1":
             references = evidence.get("references")
             assert isinstance(references, list) and all(sha256(value) for value in references)
             assert evidence.get("payload"), f"empty measured feature payload: {path}"
-            digests.update(references)
+            return references
+        return ()
+
+    verified = set()
+    workers = min(4, max(1, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while digests:
+            batch = [d for d in digests if d not in verified]
+            digests.clear()
+            if not batch:
+                break
+            assert len(verified) + len(batch) <= 100000, "feature evidence reference bound exceeded"
+            for expected, refs in zip(batch, pool.map(verify_one, batch)):
+                verified.add(expected)
+                for ref in refs:
+                    if ref not in verified:
+                        digests.add(ref)
 
 
 def main():
