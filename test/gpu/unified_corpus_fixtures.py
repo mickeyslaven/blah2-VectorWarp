@@ -11,6 +11,11 @@ import math
 from pathlib import Path
 import struct
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 C = 299792458.0
 CPI = .02
 LANE_RATE = 100000
@@ -70,6 +75,42 @@ def interpolate(values, position):
         return 0j
     fraction = position - index
     return values[index] * (1 - fraction) + values[index + 1] * fraction
+
+
+def _interpolate_numpy(arr, pos):
+    idx = np.floor(pos).astype(np.int64)
+    valid = (idx >= 0) & (idx + 1 < len(arr))
+    safe = np.where(valid, idx, 0)
+    frac = pos - idx
+    out = arr[safe] * (1.0 - frac) + arr[safe + 1] * frac
+    return np.where(valid, out, 0j)
+
+
+def _write_frame_numpy(output, frame, count, decimation, lane_rate, channels,
+                       lane_frequencies, observed, active, amplitude,
+                       signals_np, noise_np, array_resp, sample_idx):
+    at = frame * count + sample_idx / decimation
+    t = at / lane_rate
+    values = np.empty((channels, count * decimation), dtype=np.complex128)
+    for channel in range(channels):
+        values[channel] = (.01 * (channel + 1)) * _interpolate_numpy(noise_np[channel], at)
+    for lane, frequency in enumerate(lane_frequencies):
+        direct = _interpolate_numpy(signals_np[lane], at)
+        expected = observed[lane]
+        delay = expected["delayBins"] - expected["dopplerHz"] * sample_idx / (decimation * frequency)
+        echo = (amplitude * _interpolate_numpy(signals_np[lane], at - delay) *
+                np.exp((2j * math.pi * expected["dopplerHz"]) * t)) if active else 0j
+        mixer = np.exp((2j * math.pi * (frequency - CENTER)) * t)
+        if channels == 2:
+            values[0] += mixer * direct
+            values[1] += mixer * (.25 * direct + echo)
+        else:
+            for channel, (direct_response, target_response) in enumerate(array_resp[lane]):
+                values[channel] += mixer * (direct * direct_response + echo * target_response)
+    output.write(struct.pack("<IIQ", count * decimation, 0, frame * count * decimation))
+    encoded = values.astype("<c8")
+    for channel in range(channels):
+        output.write(encoded[channel].tobytes())
 
 
 def scene_recipe(variant, target=True):
@@ -137,6 +178,11 @@ def write_scene(path, recipe):
     header[64:128] = hashlib.sha256(encoded).hexdigest().encode()
     struct.pack_into("<QQ", header, 40, samples, 1)
     truth = []
+    use_numpy = np is not None
+    if use_numpy:
+        signals_np = [np.asarray(stream, dtype=np.complex128) for stream in signals]
+        noise_np = [np.asarray(stream, dtype=np.complex128) for stream in noise]
+        sample_idx = np.arange(count * decimation, dtype=np.float64)
     with path.open("wb") as output:
         output.write(header)
         output.write(encoded)
@@ -146,7 +192,6 @@ def write_scene(path, recipe):
             truth.append(observed)
             amplitude = .8
             active = recipe["target"] and frame < recipe["targetFrames"]
-            block = [bytearray() for _ in range(channels)]
             array_resp = None
             if channels > 2:
                 array_resp = []
@@ -157,6 +202,12 @@ def write_scene(path, recipe):
                     array_resp.append([
                         (cmath.exp(1j * wave * x), cmath.exp(1j * wave * (x * ca + y * sa)))
                         for x, y, _ in positions])
+            if use_numpy:
+                _write_frame_numpy(output, frame, count, decimation, lane_rate, channels,
+                                   lane_frequencies, observed, active, amplitude,
+                                   signals_np, noise_np, array_resp, sample_idx)
+                continue
+            block = [bytearray() for _ in range(channels)]
             for sample in range(count * decimation):
                 at = frame * count + sample / decimation
                 time = at / lane_rate

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lightweight corpus-source contracts. These NEVER produce physical receipts."""
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -505,6 +506,177 @@ class UnifiedCorpusContractTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("assertions disabled", result.stderr)
+
+    def test_fail_fast_scenario_order_and_worker_bounds(self):
+        fp64 = corpus.verify.required_scenarios("fp64")
+        ordered = corpus.scenario_execution_order(fp64)
+        self.assertEqual(ordered[0], "failure-injection-resident")
+        self.assertEqual(ordered[1], "failure-injection-portable")
+        self.assertEqual(set(ordered), set(fp64))
+        extended = {**fp64, "custom-extra-a": {}, "custom-extra-b": {}}
+        self.assertEqual(corpus.scenario_execution_order(extended)[-2:], ["custom-extra-a", "custom-extra-b"])
+        self.assertEqual(oracles._worker_counts(fp64["resident-multilane-8"], "fp64")[1], 1)
+        self.assertEqual(oracles._worker_counts(fp64["failure-injection-resident"], "fp64")[1], 2)
+        self.assertEqual(oracles._worker_counts(fp64["coherent-tbd-4-8"], "fp64")[1], 2)
+        fp32 = corpus.verify.required_scenarios("fp32")
+        for contract in fp32.values():
+            cpu_w, gpu_w = oracles._worker_counts(contract, "fp32")
+            self.assertEqual(cpu_w, 2)
+            self.assertEqual(gpu_w, 1)
+
+    def test_evidence_and_checks_are_thread_safe(self):
+        contract = corpus.verify.required_scenarios("fp32")["power-tbd-4-single"]
+        expected_checks = sorted(set(corpus.verify.REQUIREMENTS["commonChecks"]) | set(contract["checks"]))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            evidence = corpus.Evidence(root / "gpu-feature-evidence")
+            checks = corpus.Checks(contract, evidence)
+
+            def worker(idx):
+                dup = evidence.put({"shared": True})
+                unique = evidence.put({"worker": idx, "sharedRef": dup})
+                for name in expected_checks:
+                    checks.record(name, {"check": name, "worker": idx, "ref": unique})
+                return unique
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                digests = list(pool.map(worker, range(16)))
+            manifest = evidence.put({"digests": digests})
+            finished = checks.finish()
+            for name in expected_checks:
+                self.assertEqual(len(checks.observations[name]), 16)
+            receipt = {"scenarios": [{"executionSha256": manifest, "productsSha256": manifest,
+                "oracleSha256": manifest, "checks": finished}]}
+            corpus.verify.validate_evidence_files(receipt, root / "unit.json")
+            self.assertEqual(len(evidence.known), len(set(digests)) + 2 + len(expected_checks))
+
+    def test_numpy_and_stdlib_paths_match_bit_exact_and_numerically(self):
+        if fixtures.np is None or oracles.np is None:
+            self.skipTest("NumPy not installed in this environment")
+        fp64 = corpus.verify.required_scenarios("fp64")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for scenario_id in ("resident-multilane-2", "coherent-array-manifold-bearing"):
+                variant = next(corpus.variants(fp64[scenario_id], "fp64"))
+                recipe = fixtures.scene_recipe(variant, target=True)
+                recipe.update(epochFrames=2, targetFrames=1, laneRate=1000)
+                p_np, p_std = root / f"{scenario_id}-np.blah2iq", root / f"{scenario_id}-std.blah2iq"
+                s_np = fixtures.write_scene(p_np, recipe)
+                saved_np = fixtures.np
+                try:
+                    fixtures.np = None
+                    s_std = fixtures.write_scene(p_std, recipe)
+                finally:
+                    fixtures.np = saved_np
+                self.assertEqual(p_np.read_bytes(), p_std.read_bytes())
+                self.assertEqual(s_np["dataSha256"], s_std["dataSha256"])
+
+        channels = [[[math.cos(0.1 * i + c), math.sin(0.2 * i - c)] for i in range(40)] for c in range(5)]
+        cov_np = oracles.covariance(channels, 20, 0.001)
+        saved_oracle_np = oracles.np
+        try:
+            oracles.np = None
+            cov_std = oracles.covariance(channels, 20, 0.001)
+        finally:
+            oracles.np = saved_oracle_np
+        for r in range(5):
+            for c in range(5):
+                self.assertAlmostEqual(cov_np[r][c].real, cov_std[r][c].real, places=12)
+                self.assertAlmostEqual(cov_np[r][c].imag, cov_std[r][c].imag, places=12)
+
+    def test_qualify_scenario_parallel_orchestration_and_fail_fast(self):
+        # Exercise qualify_scenario's thread pools, shared CPU control deduplication,
+        # deterministic summary ordering, and fail-fast cancellation without a GPU.
+        contract = {
+            "id": "unit-parallel-coherent",
+            "settings": {"lanes": 1, "channels": 3, "fusion": ["coherent", "noise-whitened"],
+                         "modes": ["gpu-resident"]},
+            "checks": ["bad-manifold-refusal"],
+        }
+        import threading as _threading
+        seen_cases = []
+        seen_lock = _threading.Lock()
+        active_gpu = 0
+        max_gpu = 0
+
+        def fake_run_case(binary, device, case, recording, scene, **kwargs):
+            nonlocal active_gpu, max_gpu
+            is_gpu = case["mode"] != "cpu"
+            with seen_lock:
+                seen_cases.append((case["mode"], case["variant"]["fusion"], case["target"],
+                                   case.get("refusal"), case.get("fault")))
+                if is_gpu:
+                    active_gpu += 1
+                    max_gpu = max(max_gpu, active_gpu)
+            try:
+                return {
+                    "case": case, "processorGeneration": f"gen-{len(seen_cases)}",
+                    "processorPid": 42, "config": {"unit": True}, "scene": scene,
+                    "products": {}, "observer": [], "events": [],
+                    "exited": bool(case.get("refusal")), "returncode": 0,
+                    "log": "", "statuses": [], "calibrations": {},
+                }
+            finally:
+                if is_gpu:
+                    with seen_lock:
+                        active_gpu -= 1
+
+        orig_run = corpus.run_case
+        orig_base = oracles.base_checks
+        orig_paired = oracles.paired_checks
+        orig_target = oracles.target_checks
+        orig_temporal = oracles.temporal_checks
+        orig_coherent = oracles.coherent_checks
+        orig_refusal = oracles.refusal_checks
+        orig_write = fixtures.write_scene
+        orig_digest = corpus.parity.digest
+        try:
+            corpus.run_case = fake_run_case
+            fixtures.write_scene = lambda path, recipe: {"recipe": recipe, "unit": True}
+            corpus.parity.digest = lambda path: "a" * 64
+            def fake_base(run, checks, proof):
+                for name in checks.expected:
+                    checks.record(name, {"proof": proof})
+                return {"single": [{}]}
+            oracles.base_checks = fake_base
+            oracles.paired_checks = lambda *a, **kw: None
+            oracles.target_checks = lambda *a, **kw: 0
+            oracles.temporal_checks = lambda *a, **kw: None
+            oracles.coherent_checks = lambda *a, **kw: None
+            oracles.refusal_checks = lambda *a, **kw: None
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                evidence = corpus.Evidence(root / "gpu-feature-evidence")
+                res = oracles.qualify_scenario(
+                    contract, "fp64", root / "blah2", {"id": "0"}, root, {}, evidence)
+                self.assertTrue(res["passed"])
+                # 2 targets * 1 shared CPU control = 2 CPU runs (NOT 4!)
+                cpu_runs = [c for c in seen_cases if c[0] == "cpu"]
+                self.assertEqual(len(cpu_runs), 2)
+                # 2 targets * 2 fusions = 4 mode GPU runs + 2 fusions * 2 refusals = 4 refusals
+                gpu_runs = [c for c in seen_cases if c[0] != "cpu"]
+                self.assertEqual(len(gpu_runs), 8)
+                self.assertEqual(res["observedFrames"], 4)
+
+                # Fail-fast propagation check: an error in GPU case cancels & re-raises.
+                def failing_run(binary, device, case, recording, scene, **kwargs):
+                    if case["mode"] != "cpu":
+                        raise RuntimeError("injected-gpu-boom")
+                    return fake_run_case(binary, device, case, recording, scene, **kwargs)
+                corpus.run_case = failing_run
+                with self.assertRaisesRegex(RuntimeError, "injected-gpu-boom"):
+                    oracles.qualify_scenario(
+                        contract, "fp64", root / "blah2", {"id": "0"}, root, {}, evidence)
+        finally:
+            corpus.run_case = orig_run
+            oracles.base_checks = orig_base
+            oracles.paired_checks = orig_paired
+            oracles.target_checks = orig_target
+            oracles.temporal_checks = orig_temporal
+            oracles.coherent_checks = orig_coherent
+            oracles.refusal_checks = orig_refusal
+            fixtures.write_scene = orig_write
+            corpus.parity.digest = orig_digest
 
 
 if __name__ == "__main__":

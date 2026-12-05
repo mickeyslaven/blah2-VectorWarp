@@ -7,6 +7,7 @@ passing qualification. A missing requested feature class is a hard failure.
 Full unified acceptance also requires the supplemental feature corpus receipts.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import importlib.util
@@ -356,27 +357,58 @@ def main():
             "VECTORWARP_VULKAN_CACHE_DIR": str(vk_cache),
             "MESA_SHADER_CACHE_DIR": str(mesa_cache),
         }
+        gpu_workers = 2 if args.device_class == "fp64" else 1
+        cpu_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="parity-cpu")
+        gpu_pool = ThreadPoolExecutor(max_workers=gpu_workers, thread_name_prefix="parity-gpu")
+        active_futures = []
         try:
-            for temporal in (False, True):
+            def prepare_recording(temporal):
                 recording = Path(temporary) / f"target-{temporal}.blah2iq"
                 replay.write_target_blah2iq(recording, 2000000, 204640000,
                     delay_samples=80 if temporal else 8, stationary_clutter=.25)
                 replay.write_portable_lineage(recording, 2, 2000000, 204640000, 240000)
-                fixture_hashes[str(temporal)] = {"iq": digest(recording), "lineage": digest(str(recording) + ".json")}
+                return recording, {"iq": digest(recording), "lineage": digest(str(recording) + ".json")}
+
+            prep_futures = {temporal: cpu_pool.submit(prepare_recording, temporal) for temporal in (False, True)}
+            active_futures.extend(prep_futures.values())
+            recordings = {}
+            for temporal in (False, True):
+                recording, hashes = prep_futures[temporal].result()
+                recordings[temporal] = recording
+                fixture_hashes[str(temporal)] = hashes
+
+            modes = ("gpu", "gpu-resident")
+            for temporal in (False, True):
+                recording = recordings[temporal]
+                cpu_futures = {
+                    receiver: cpu_pool.submit(run_case, binary, recording, receiver, "cpu", temporal, device)
+                    for receiver in RECEIVERS
+                }
+                gpu_futures = {
+                    (receiver, mode): gpu_pool.submit(run_case, binary, recording, receiver, mode, temporal, device)
+                    for receiver in RECEIVERS for mode in modes
+                }
+                active_futures.extend(cpu_futures.values())
+                active_futures.extend(gpu_futures.values())
                 identity_baseline = None
                 for receiver in RECEIVERS:
-                    cpu = run_case(binary, recording, receiver, "cpu", temporal, device)
+                    cpu = cpu_futures[receiver].result()
                     if identity_baseline is not None:
                         compare(identity_baseline, cpu["products"], f"{receiver}.receiverIdentity", exact=True)
                     identity_baseline = cpu["products"]
-                    modes = ["gpu", "gpu-resident"]
                     cases.append(cpu)
                     for mode in modes:
-                        gpu = run_case(binary, recording, receiver, mode, temporal, device)
+                        gpu = gpu_futures[(receiver, mode)].result()
                         assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
                         compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
                         cases.append(gpu)
+        except BaseException:
+            for future in active_futures:
+                future.cancel()
+            raise
         finally:
+            gpu_pool.shutdown(wait=True, cancel_futures=True)
+            cpu_pool.shutdown(wait=True, cancel_futures=True)
             VULKAN_CACHE_ENV = previous_cache_env
     assert artifacts == {path.name: digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during qualification"
