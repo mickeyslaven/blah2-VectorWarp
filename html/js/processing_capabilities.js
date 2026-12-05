@@ -243,26 +243,29 @@ function experimentalSettingSupport(config, topology = processingCapabilities(co
 // Waveform knowledge gates only conditioning/reconstruction. Raw measured IQ
 // remains usable by the common channelizer for any explicitly described band.
 function waveformReferenceCapability({standard, referenceMethod = 'dedicated',
-  atscReferenceMode = 'raw'} = {}) {
+  atscReferenceMode = 'raw', sampleRateHz = null} = {}) {
   const errors = [];
   const atsc1 = ['ATSC', 'ATSC-1.0'].includes(standard);
   const atsc = atsc1 || standard === 'ATSC-3.0';
+  const normalizedMode = atscReferenceMode === 'atsc_remod' ? 'atsc_remodulation' : atscReferenceMode;
   if (!['dedicated', 'array_eigenbeam'].includes(referenceMethod))
     errors.push('Synthesized waveform reference is unavailable; select a dedicated physical reference or a qualified array reference with raw IQ.');
-  if (!['automatic', 'raw', 'pilot_aided'].includes(atscReferenceMode))
-    errors.push('Reference conditioning must be automatic, raw, or pilot_aided.');
-  else if (!atsc && atscReferenceMode !== 'raw')
+  if (!['automatic', 'raw', 'pilot_aided', 'atsc_remodulation'].includes(normalizedMode))
+    errors.push('Reference conditioning must be automatic, raw, pilot_aided, or atsc_remodulation.');
+  else if (!atsc && normalizedMode !== 'raw')
     errors.push('Reference conditioning requires an ATSC standard unless it is raw.');
-  else if (atscReferenceMode === 'pilot_aided') {
+  else if (normalizedMode === 'pilot_aided' || normalizedMode === 'atsc_remodulation') {
     if (!atsc1)
-      errors.push('pilot_aided requires standard ATSC 1.0; use raw physical reference for ATSC 3.0 (payload demodulation/synthesis is unavailable).');
+      errors.push(`${normalizedMode} requires standard ATSC 1.0; use raw physical reference for ATSC 3.0 (payload demodulation/synthesis is unavailable).`);
     if (referenceMethod === 'array_eigenbeam')
-      errors.push('pilot_aided does not support array reference; select raw or a dedicated physical reference.');
+      errors.push(`${normalizedMode} does not support array reference; select raw or a dedicated physical reference.`);
+    if (normalizedMode === 'atsc_remodulation' && Number.isFinite(sampleRateHz) && sampleRateHz < 6000000)
+      errors.push('atsc_remodulation requires full 6.0 MHz ATSC 1.0 lane bandwidth (output_sample_rate_hz >= 6000000).');
   }
   return {supported: errors.length === 0, errors,
     raw_channelization: ['dedicated', 'array_eigenbeam'].includes(referenceMethod),
-    effective_conditioning: atscReferenceMode === 'automatic' ?
-      (atsc1 && referenceMethod === 'dedicated' ? 'pilot_aided' : 'raw') : atscReferenceMode};
+    effective_conditioning: normalizedMode === 'automatic' ?
+      (atsc1 && referenceMethod === 'dedicated' ? 'pilot_aided' : 'raw') : normalizedMode};
 }
 
 return {processingCapabilities, residentReferenceCompatible, regularSurveillancePolygon,

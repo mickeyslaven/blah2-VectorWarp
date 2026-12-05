@@ -276,7 +276,7 @@ if(TARGET blah2GpuResidentVulkan)
       ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
     target_include_directories(test${name} SYSTEM PRIVATE
       ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
-    target_link_libraries(test${name} PRIVATE ${ARGN} blah2RapidJson Vulkan::Vulkan
+    target_link_libraries(test${name} PRIVATE ${ARGN} blah2Atsc8VsbCodec blah2RapidJson Vulkan::Vulkan
       glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits Threads::Threads)
   endfunction()
   # Explicitly invoked only: this small numerical test requires a physical GPU.
@@ -435,4 +435,30 @@ if(BLAH2_TEST_PHYSICAL_GPU)
   endif()
   set_tests_properties(${physicalGpuTests} PROPERTIES
     TIMEOUT 240 RUN_SERIAL TRUE LABELS physical-gpu)
+endif()
+if(Vulkan_FOUND AND TARGET glslang::glslang)
+  add_executable(testGpuAtscRemodVulkan ${PROJECT_ROOT}/test/gpu/TestGpuAtscRemodVulkan.cpp)
+  target_compile_features(testGpuAtscRemodVulkan PRIVATE cxx_std_17)
+  target_include_directories(testGpuAtscRemodVulkan PRIVATE
+    ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
+  target_include_directories(testGpuAtscRemodVulkan SYSTEM PRIVATE ${Vulkan_INCLUDE_DIRS})
+  target_link_libraries(testGpuAtscRemodVulkan PRIVATE
+    blah2RadarDsp blah2RapidJson
+    Vulkan::Vulkan glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits
+    ${BLAH2_FFTW3_LIBRARY} ${BLAH2_FFTW3_THREADS_LIBRARY} Threads::Threads)
+  target_compile_options(testGpuAtscRemodVulkan PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testGpuAtscRemodVulkan PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  set_target_properties(testGpuAtscRemodVulkan PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_DIR}")
+  if(BLAH2_TEST_SOFTWARE_VULKAN)
+    add_test(NAME gpuAtscRemodSoftwareVulkanParity COMMAND testGpuAtscRemodVulkan --software)
+    set_tests_properties(gpuAtscRemodSoftwareVulkanParity PROPERTIES
+      TIMEOUT 240 RUN_SERIAL TRUE LABELS "software-vulkan;atsc-remod")
+  elseif(APPLE)
+    add_test(NAME gpuAtscRemodVulkanParity COMMAND testGpuAtscRemodVulkan)
+    set_tests_properties(gpuAtscRemodVulkanParity PROPERTIES
+      TIMEOUT 180 RUN_SERIAL TRUE LABELS "vulkan;atsc-remod")
+  endif()
 endif()

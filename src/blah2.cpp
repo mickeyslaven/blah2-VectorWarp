@@ -3836,6 +3836,9 @@ try
     if (!state && t1.joinable()) {
       capture->request_stop();
       t1.join();
+    } else if (fixedPublicationFailed && t1.joinable()) {
+      capture->request_stop();
+      t1.join();
     }
     publishTerminalCaptureAccounting();
     });

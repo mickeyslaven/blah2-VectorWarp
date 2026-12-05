@@ -202,9 +202,10 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
         target_compile_definitions(blah2MultiIlluminatorRadar PRIVATE VECTORWARP_RESIDENT_GPU=1)
       endif()
       include(${PROJECT_ROOT}/cmake/RadarProducts.cmake)
-      # The module reuses the same calibrated FP64 fusion coefficients as the
-      # canonical source. Its static dependencies must be relocatable on Linux.
-      set_target_properties(blah2Fusion blah2Detection blah2RadarData blah2FixedExecutor PROPERTIES POSITION_INDEPENDENT_CODE ON)
+      # The module reuses the same calibrated FP64 fusion coefficients and ATSC
+      # 8-VSB codec as the canonical source. Its static dependencies must be
+      # relocatable on Linux.
+      set_target_properties(blah2Fusion blah2Detection blah2RadarData blah2FixedExecutor blah2Atsc8VsbCodec PROPERTIES POSITION_INDEPENDENT_CODE ON)
       add_library(blah2GpuResidentVulkan MODULE
         ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp
         ${PROJECT_ROOT}/src/process/ambiguity/GpuResidentModule.cpp
@@ -216,7 +217,7 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
         ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/src)
       target_include_directories(blah2GpuResidentVulkan SYSTEM PRIVATE
         ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
-      target_link_libraries(blah2GpuResidentVulkan PRIVATE ${BLAH2_FFTW3_LIBRARY} blah2Fusion blah2Detection Vulkan::Vulkan
+      target_link_libraries(blah2GpuResidentVulkan PRIVATE ${BLAH2_FFTW3_LIBRARY} blah2Atsc8VsbCodec blah2Fusion blah2Detection Vulkan::Vulkan
         glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits
         blah2RapidJson Threads::Threads ${CMAKE_DL_LIBS})
       target_compile_options(blah2GpuResidentVulkan PRIVATE -Wno-missing-field-initializers)

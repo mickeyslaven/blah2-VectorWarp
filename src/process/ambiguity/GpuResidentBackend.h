@@ -74,6 +74,8 @@ struct ReferenceConfig {
  double covarianceSmoothing=.8,diagonalLoading=.001,bandwidthHz=2000,centreHz=0;
  ReferenceMode mode=ReferenceMode::capturedArray;
  bool atscPilotAided=false;
+ bool atscRemodulation=false;
+ bool hasAtscConditioning()const{return atscPilotAided||atscRemodulation;}
 };
 enum class FusionMode:uint32_t {noncoherent=0,coherentRegularPolygon=1,
  noiseWhitenedRegularPolygon=2};

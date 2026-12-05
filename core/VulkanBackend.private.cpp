@@ -19,8 +19,18 @@
 #include "process/integration/CafWideHistory.h"
 #include "process/detection/IntegratedCfar.h"
 #include "process/conditioning/AtscPilotReceipt.h"
+#include "process/conditioning/Atsc8VsbCodec.h"
+#include "process/conditioning/AtscFullRemodulator.h"
+#include "GpuAtscRemodShader.h"
 #include "process/ambiguity/GpuClutterRefinement.h"
 #include "process/analysis/ResidentReplaySnapshot.h"
+#else
+#ifdef VECTORWARP_INCLUDE_ATSC_REMOD_STAGE
+#include "process/conditioning/AtscPilotReceipt.h"
+#include "process/conditioning/Atsc8VsbCodec.h"
+#include "process/conditioning/AtscFullRemodulator.h"
+#include "GpuAtscRemodShader.h"
+#endif
 #endif
 #include "GpuMemory.h"
 #include "process/ambiguity/ReplayGpuQualification.h"
@@ -64,6 +74,7 @@ extern "C" const glslang_resource_t* glslang_default_resource(void);
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #ifdef __APPLE__
 #include <fftw3.h>
@@ -1065,6 +1076,9 @@ private:
 #include "../src/process/integration/MatchedPeakRankVulkan.private.h"
 #include "../src/process/integration/MatchedDescriptorVulkan.private.h"
 #include "ResidentMatchedConsumer.private.h"
+#endif
+#ifdef VECTORWARP_INCLUDE_ATSC_REMOD_STAGE
+#include "GpuAtscRemod.private.h"
 #endif
 
 }

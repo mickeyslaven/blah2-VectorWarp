@@ -414,6 +414,24 @@ target_link_libraries(testAmbiguity PRIVATE Catch2::Catch2WithMain blah2RadarDsp
 set_target_properties(testAmbiguity PROPERTIES 
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
 
+add_executable(testAtscFullRemodulation
+  test/unit/process/conditioning/TestAtscFullRemodulation.cpp
+)
+target_link_libraries(testAtscFullRemodulation PRIVATE Catch2::Catch2WithMain blah2RadarDsp)
+set_target_properties(testAtscFullRemodulation PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME atscFullRemodulation COMMAND testAtscFullRemodulation)
+set_tests_properties(atscFullRemodulation PROPERTIES TIMEOUT 120)
+
+add_executable(testAtscRemodReplay
+  test/unit/process/conditioning/TestAtscRemodReplay.cpp
+)
+target_link_libraries(testAtscRemodReplay PRIVATE Catch2::Catch2WithMain blah2MultiIlluminatorRadar blah2CaptureCore)
+set_target_properties(testAtscRemodReplay PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME atscRemodReplay COMMAND testAtscRemodReplay)
+set_tests_properties(atscRemodReplay PROPERTIES TIMEOUT 120)
+
 add_executable(testTracker
   test/unit/process/tracker/TestTracker.cpp
 )

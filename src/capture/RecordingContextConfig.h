@@ -131,7 +131,13 @@ inline RecordingContext contextFromConfig(c4::yml::NodeRef root,
     const auto keyName = ryml::to_csubstr(key);
     if (!node.has_child(keyName)) return;
     std::string path; node[keyName] >> path;
-    if (!path.empty()) result.manifoldSha256.emplace(name, fileDigest(path));
+    if (!path.empty()) {
+      try { result.manifoldSha256.emplace(name, fileDigest(path)); }
+      catch (const std::exception&) {
+        throw std::invalid_argument(name.find("detection") != std::string::npos ?
+          "Cannot open surveillance manifold_file" : "Cannot open bearing manifold_file");
+      }
+    }
   };
   const auto process = root["process"];
   bool bearingEnabled = false, multiEnabled = false;

@@ -15901,6 +15901,446 @@
           2855
         ]
       }
+    },
+    {
+      "owner": "ATSC-1.0 full 8-VSB reference remodulation (CPU & Vulkan GPU), 2026-12-05",
+      "purpose": "Add full ATSC-1.0 8-VSB physical-layer demodulation, IB-DFE multipath equalization, 12-way trellis Viterbi + RS(207,187) FEC decoding, and clean reference remodulation on CPU (Atsc8VsbCodec, AtscFullRemodulator) and Vulkan GPU (GpuAtscRemod, GpuAtscRemodShader), plus 48-bit float-float power-of-2 Stockham FFT wideband channelization in GpuWidebandStage (eliminating multi-lane stopband rounding leakage into post-clutter maps on all wide GPUs), fail-closed resident replay stop handling in blah2.cpp, and blah2Atsc8VsbCodec test target linkage for v0.1.39.",
+      "rejected_reuse": "Reused canonical Atsc8VsbCodec via blah2Atsc8VsbCodec across both CPU blah2RadarDsp and Vulkan blah2GpuResidentVulkan without duplicating source files, and extended existing AtscPilotQuality, CanonicalRadar, GpuResidentFrame, and config_ui owners instead of creating parallel pipelines.",
+      "cleanup_plan": "Enforce exact measured ceilings with no spare headroom and verify full C++ ctest, Vulkan parity, API/DOM, canonical architecture, and repository budget test suites before merging PR #131.",
+      "changes": {
+        "context_characters:build-integration": [
+          112783,
+          115679
+        ],
+        "context_characters:build-integration/contracts": [
+          1769162,
+          1900877
+        ],
+        "context_characters:capture-recording": [
+          247909,
+          248150
+        ],
+        "context_characters:configuration-policy": [
+          238966,
+          239639
+        ],
+        "context_characters:evidence-api/contracts": [
+          171198,
+          171630
+        ],
+        "context_characters:installation/contracts": [
+          255257,
+          255498
+        ],
+        "context_characters:native-ambiguity": [
+          768662,
+          770740
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1175618,
+          1187571
+        ],
+        "context_characters:native-analysis": [
+          125250,
+          125523
+        ],
+        "context_characters:native-analysis/contracts": [
+          133097,
+          133334
+        ],
+        "context_characters:native-conditioning": [
+          105884,
+          247838
+        ],
+        "context_characters:native-integration/contracts": [
+          194028,
+          194265
+        ],
+        "context_characters:native-pipeline": [
+          241003,
+          244110
+        ],
+        "context_characters:native-pipeline/contracts": [
+          505054,
+          511535
+        ],
+        "context_characters:native-runtime": [
+          222356,
+          222462
+        ],
+        "context_characters:native-runtime/contracts": [
+          329061,
+          330634
+        ],
+        "context_characters:operational-tools/contracts": [
+          679809,
+          679941
+        ],
+        "context_characters:production": [
+          9455115,
+          9779540
+        ],
+        "context_characters:qualified-private-gpu": [
+          796200,
+          968657
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          293556,
+          307512
+        ],
+        "context_characters:recording-api/contracts": [
+          55909,
+          56341
+        ],
+        "context_characters:runtime-api/contracts": [
+          943244,
+          943917
+        ],
+        "context_characters:ui-presentation/contracts": [
+          730070,
+          731142
+        ],
+        "context_characters:ui-settings": [
+          289573,
+          290213
+        ],
+        "context_characters:ui-settings/contracts": [
+          55004,
+          55436
+        ],
+        "context_contract:build-integration->src/process/conditioning/Atsc8VsbCodec.cpp": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->src/process/conditioning/AtscFullRemodulator.cpp": [
+          0,
+          1
+        ],
+        "context_contract:native-pipeline->src/process/conditioning/AtscFullRemodulator.h": [
+          0,
+          1
+        ],
+        "context_contract:qualified-private-gpu->src/process/conditioning/Atsc8VsbCodec.h": [
+          0,
+          1
+        ],
+        "context_contract:qualified-private-gpu->src/process/conditioning/AtscFullRemodulator.h": [
+          0,
+          1
+        ],
+        "context_files:build-integration/contracts": [
+          89,
+          91
+        ],
+        "context_files:native-conditioning": [
+          16,
+          20
+        ],
+        "context_files:native-pipeline/contracts": [
+          41,
+          42
+        ],
+        "context_files:production": [
+          667,
+          673
+        ],
+        "context_files:qualified-private-gpu": [
+          34,
+          36
+        ],
+        "context_files:qualified-private-gpu/contracts": [
+          26,
+          28
+        ],
+        "context_imports:build-integration": [
+          141,
+          143
+        ],
+        "context_imports:native-conditioning": [
+          12,
+          13
+        ],
+        "context_imports:native-pipeline": [
+          49,
+          50
+        ],
+        "context_imports:qualified-private-gpu": [
+          30,
+          32
+        ],
+        "context_lines:build-integration": [
+          2026,
+          2079
+        ],
+        "context_lines:build-integration/contracts": [
+          34555,
+          37660
+        ],
+        "context_lines:capture-recording": [
+          5126,
+          5132
+        ],
+        "context_lines:configuration-policy": [
+          3513,
+          3519
+        ],
+        "context_lines:evidence-api/contracts": [
+          3007,
+          3010
+        ],
+        "context_lines:installation/contracts": [
+          4300,
+          4303
+        ],
+        "context_lines:native-ambiguity": [
+          14309,
+          14341
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          20603,
+          20794
+        ],
+        "context_lines:native-analysis": [
+          2417,
+          2421
+        ],
+        "context_lines:native-analysis/contracts": [
+          2884,
+          2888
+        ],
+        "context_lines:native-conditioning": [
+          2560,
+          5905
+        ],
+        "context_lines:native-integration/contracts": [
+          3851,
+          3855
+        ],
+        "context_lines:native-pipeline": [
+          4438,
+          4506
+        ],
+        "context_lines:native-pipeline/contracts": [
+          8998,
+          9135
+        ],
+        "context_lines:native-runtime": [
+          3958,
+          3961
+        ],
+        "context_lines:native-runtime/contracts": [
+          6902,
+          6928
+        ],
+        "context_lines:operational-tools/contracts": [
+          11874,
+          11876
+        ],
+        "context_lines:production": [
+          172174,
+          179602
+        ],
+        "context_lines:qualified-private-gpu": [
+          14263,
+          18165
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          6041,
+          6362
+        ],
+        "context_lines:recording-api/contracts": [
+          931,
+          934
+        ],
+        "context_lines:runtime-api/contracts": [
+          16256,
+          16262
+        ],
+        "context_lines:ui-presentation/contracts": [
+          11586,
+          11598
+        ],
+        "context_lines:ui-settings": [
+          4872,
+          4881
+        ],
+        "context_lines:ui-settings/contracts": [
+          927,
+          930
+        ],
+        "context_tokens:build-integration": [
+          17882,
+          18272
+        ],
+        "context_tokens:build-integration/contracts": [
+          433345,
+          469651
+        ],
+        "context_tokens:capture-recording": [
+          61160,
+          61215
+        ],
+        "context_tokens:configuration-policy": [
+          57537,
+          57672
+        ],
+        "context_tokens:evidence-api/contracts": [
+          42379,
+          42472
+        ],
+        "context_tokens:installation/contracts": [
+          59967,
+          60009
+        ],
+        "context_tokens:native-ambiguity": [
+          210413,
+          210988
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          288811,
+          292791
+        ],
+        "context_tokens:native-analysis": [
+          34261,
+          34340
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33279,
+          33323
+        ],
+        "context_tokens:native-conditioning": [
+          25275,
+          63895
+        ],
+        "context_tokens:native-integration/contracts": [
+          47880,
+          47924
+        ],
+        "context_tokens:native-pipeline": [
+          49110,
+          49577
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          126681,
+          128175
+        ],
+        "context_tokens:native-runtime": [
+          44551,
+          44578
+        ],
+        "context_tokens:native-runtime/contracts": [
+          83086,
+          83537
+        ],
+        "context_tokens:operational-tools/contracts": [
+          165306,
+          165332
+        ],
+        "context_tokens:production": [
+          2386149,
+          2476235
+        ],
+        "context_tokens:qualified-private-gpu": [
+          234847,
+          284425
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          83398,
+          86330
+        ],
+        "context_tokens:recording-api/contracts": [
+          12991,
+          13084
+        ],
+        "context_tokens:runtime-api/contracts": [
+          223669,
+          223804
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          194230,
+          194483
+        ],
+        "context_tokens:ui-settings": [
+          73664,
+          73824
+        ],
+        "context_tokens:ui-settings/contracts": [
+          13223,
+          13316
+        ],
+        "files:core": [
+          34,
+          36
+        ],
+        "files:src": [
+          272,
+          276
+        ],
+        "lines:api": [
+          28212,
+          28215
+        ],
+        "lines:cmake": [
+          1359,
+          1394
+        ],
+        "lines:core": [
+          14263,
+          18165
+        ],
+        "lines:html": [
+          15877,
+          15889
+        ],
+        "lines:root": [
+          648,
+          666
+        ],
+        "lines:src": [
+          71644,
+          75102
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          208139,
+          208779
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          222356,
+          222462
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          158218,
+          161193
+        ],
+        "oversized_lines:api/config-manager.js": [
+          1808,
+          1811
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          0,
+          2282
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2054,
+          2072
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          3770,
+          3779
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          3958,
+          3961
+        ],
+        "oversized_lines:src/process/conditioning/AtscFullRemodulator.cpp": [
+          0,
+          1676
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          2855,
+          2921
+        ]
+      }
     }
   ],
   "context_snapshot": {

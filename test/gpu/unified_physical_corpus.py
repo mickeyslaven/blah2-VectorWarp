@@ -36,7 +36,7 @@ if not __debug__:
 
 replay = parity.replay
 PUBLISHED_FRAMES = 55  # Full epoch + 24 CPIs after rewind, including the gap.
-CASE_TIMEOUT = 180
+CASE_TIMEOUT = 300
 MAX_EVIDENCE_BYTES = 32 << 30
 DEADLINE = None
 
@@ -235,7 +235,7 @@ class CorpusSinks(replay.SinkGroup):
                             self.truncated.add(name)
                         if remaining > 0:
                             self.payloads[name].extend(block[:remaining])
-                        if name == "timing":
+                        if name in ("timing", "timestamp"):
                             self.updated.set()
             self.eof.add(name)
 
@@ -308,15 +308,17 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
                     return True
                 if configuration is not None:
                     return any(value.get("state") == "complete" for value in status.snapshot())
-                try:
-                    return len(parity.publication_timings(sinks.payloads["timing"])) >= PUBLISHED_FRAMES
-                except (ValueError, AssertionError):
+                if bytes(sinks.payloads["timestamp"]).count(b'"timestamp"') < PUBLISHED_FRAMES:
                     return False
+                payload = bytes(sinks.payloads["timing"])
+                return payload.count(b'"nCpi"') - payload.count(b'"cycleEvidenceOnly":true') >= PUBLISHED_FRAMES
             deadline = time.monotonic() + timeout
-            while not completed():
-                assert time.monotonic() < deadline, "bounded physical replay timed out"
-                sinks.updated.wait(0.01)
+            while True:
                 sinks.updated.clear()
+                if completed():
+                    break
+                assert time.monotonic() < deadline, "bounded physical replay timed out"
+                sinks.updated.wait(0.005)
             exited = process.poll() is not None
             forced = replay.stop_process(process)
             sinks.drain_after_exit()

@@ -140,7 +140,11 @@ public:
    // Baseline2 remains separately thresholded in every TBD family. Calibration
    // uses its independent negative map, not target-contaminated motion paths.
    const uint32_t controlDepth=std::min(2u,d.integrationCpis);
-   const double alpha=detection::integrated_cfar::alpha(d.pfa/(d.integrationCpis>2?4:controlDepth==2?2:1),training,controlDepth);
+   const bool beamGated=controlDepth>1&&d.integrationBeamTolerance!=UINT32_MAX&&c.fusion.beams&&
+    2u*d.integrationBeamTolerance+1u<c.fusion.beams;
+   const uint32_t controlTraining=beamGated?
+    std::max(2u,std::min(training,(training*(2u*d.integrationBeamTolerance+1u))/(2u*c.fusion.beams))):training;
+   const double alpha=detection::integrated_cfar::alpha(d.pfa/(d.integrationCpis>2?4:controlDepth==2?2:1),controlTraining,controlDepth);
    // Published legacy SNR uses 10*log10(amplitude), hence /5 for power.
    const double snr=c.tracker.enabled?std::pow(10.0,c.tracker.minInitiationSnrDb/5.0):0;
    startupGate_=std::max({1.0,alpha,snr});target.amplitude=1;
@@ -368,7 +372,7 @@ public:
  if(config().coherent.enabled){
   const auto& source=pendingFrame_.source;result.temporalEpoch=source.epoch;
   result.fixedPublication=true;result.fixedCoverage=v.fixedCoverage;result.fixedAccounting=v.fixedAccounting;
-  if(config().reference.atscPilotAided)result.atsc=conditioning::AtscPilotReceipt::decode(
+  if(config().reference.hasAtscConditioning())result.atsc=conditioning::AtscPilotReceipt::decode(
    v.atscPilot,config().geometry.clutterSamples,uint32_t(config().sampleRate));
   auto detected=json::canonicalDetections({v.canonicalDetections.data,v.canonicalDetections.size},
     uint64_t(config().geometry.doppler)*config().geometry.delays);
@@ -426,6 +430,7 @@ public:
   const bool temporal=p.stages.detection&&p.integrationCpis>1;
   if(!temporal||independentMapChecks_<2*p.integrationCpis){
    std::unique_ptr<Map<std::complex<double>>> negativeBank;
+   std::vector<uint8_t> negativeValid;
    if(temporal){
     if(!independentMapOracle_)independentMapOracle_=std::make_unique<detection::DetectorIntegration>(
      p.integrationCpis,p.integrationMotion,p.delayDriftPerHz,p.beamCount,p.beamTolerance);
@@ -439,13 +444,28 @@ public:
      wire::require(integration.evidence&&integration.evidence->banks[bank].ready,
       "Private target calibration requires the mature negative detector bank");
      negativeBank=std::move(integration.evidence->banks[bank].map);
+     negativeValid=std::move(integration.evidence->banks[bank].validCells);
     }
    }
    gpu_result_json::compareOracleJson(independentMap->to_json_km(timestamp,config().sampleRate),resident.map,
     "Resident end-to-end integrated fused-map startup oracle rejected frame");
-   if(privateStartup_&&!privatePositive_&&privateMature_&&startupTarget_)
-    startupCalibration_.observeNegative(*startupTarget_,negativeBank?*negativeBank:*independentMap,
-     p.guard,p.train,startupUnitEchoPower_,p.integrationCpis);
+   if(privateStartup_&&!privatePositive_&&privateMature_&&startupTarget_){
+    bool useNegativeBank=bool(negativeBank);
+    if(useNegativeBank&&!negativeValid.empty()){
+     const auto col=std::find(negativeBank->delay.begin(),negativeBank->delay.end(),int(startupTarget_->delay));
+     const auto row=std::find(negativeBank->doppler.begin(),negativeBank->doppler.end(),startupTarget_->dopplerHz);
+     if(col!=negativeBank->delay.end()&&row!=negativeBank->doppler.end()){
+      const int center=int(col-negativeBank->delay.begin()),cols=int(negativeBank->delay.size());
+      const size_t rIdx=size_t(row-negativeBank->doppler.begin());
+      unsigned validCount=0;
+      for(int at=std::max(0,center-p.guard-p.train);at<=std::min(cols-1,center+p.guard+p.train);++at)
+       if(std::abs(at-center)>p.guard&&negativeValid[rIdx*size_t(cols)+size_t(at)])++validCount;
+      if(!validCount)useNegativeBank=false;
+     }
+    }
+    startupCalibration_.observeNegative(*startupTarget_,useNegativeBank?*negativeBank:*independentMap,
+     p.guard,p.train,startupUnitEchoPower_,p.integrationCpis,useNegativeBank?&negativeValid:nullptr);
+   }
    ++independentMapChecks_;
    if(temporal&&independentMapChecks_==2*p.integrationCpis)independentMapOracle_.reset();
   }

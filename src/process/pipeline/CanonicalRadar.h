@@ -6,6 +6,7 @@
 #include "process/analysis/MultiIlluminatorHealth.h"
 #include "process/ambiguity/Acceleration.h"
 #include "data/CanonicalSignal.h"
+#include "process/conditioning/AtscFullRemodulator.h"
 #include "process/conditioning/AtscPilotQuality.h"
 #include "process/conditioning/AtscPilotProjector.h"
 #include "process/detection/Centroid.h"
@@ -418,6 +419,7 @@ struct RadarFrame
   std::string atscReferenceReason = "raw_configured";
   std::optional<conditioning::AtscPilotQuality::Metrics> atscPilot;
   std::optional<conditioning::AtscPilotProjector::Metrics> atscPilotProjection;
+  std::optional<conditioning::AtscFullRemodulator::Metrics> atscRemodulation;
   std::optional<DetectorIntegrationMetrics> detectorIntegration;
   InputProcessingMetrics inputProcessing;
   std::string primaryParityJson;

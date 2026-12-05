@@ -107,18 +107,19 @@ private:
 inline void validateAtscReferenceMode(const std::string& standard,
   const std::string& mode)
 {
-  if (mode != "raw" && mode != "pilot_aided" && mode != "decision_directed")
+  if (mode != "raw" && mode != "pilot_aided" && mode != "atsc_remodulation" &&
+      mode != "atsc_remod" && mode != "decision_directed")
     throw std::invalid_argument("Unknown ATSC reference mode: " + mode);
   if (mode == "decision_directed")
     throw std::invalid_argument("ATSC decision_directed reference is not implemented");
   if (mode != "raw" && standard != "ATSC" && standard != "ATSC-1.0")
-    throw std::invalid_argument("ATSC pilot_aided requires an ATSC 1.0 lane");
+    throw std::invalid_argument("ATSC " + mode + " requires an ATSC 1.0 lane");
 }
 
-// Pilot projection operates causally on the current and prior CPIs, so ATSC
-// 1.0 lanes use the same qualified reference path for live and replay input.
-// Array references retain raw IQ because their synthesized topology is not a
-// qualified input to the single-reference pilot projector.
+// Pilot projection and full 8-VSB remodulation operate causally on the current
+// and prior CPIs, so ATSC 1.0 lanes use the same qualified reference path for
+// live and replay input. Array references retain raw IQ because their
+// synthesized topology is not a qualified input to single-reference conditioning.
 inline std::string resolveAtscReferenceMode(const std::string& standard,
   const std::string& requested, bool /*offlineReplay*/, bool arrayReference = false)
 {
@@ -129,9 +130,12 @@ inline std::string resolveAtscReferenceMode(const std::string& standard,
     return atsc1 && !arrayReference ? "pilot_aided" : "raw";
   }
   validateAtscReferenceMode(standard, requested);
-  if (requested == "pilot_aided" && arrayReference)
-    throw std::invalid_argument("ATSC pilot_aided does not support array reference");
-  return requested;
+  const std::string canonical = (requested == "atsc_remod")
+      ? std::string("atsc_remodulation")
+      : requested;
+  if ((canonical == "pilot_aided" || canonical == "atsc_remodulation") && arrayReference)
+    throw std::invalid_argument("ATSC " + canonical + " does not support array reference");
+  return canonical;
 }
 } // namespace blah2::conditioning
 #endif

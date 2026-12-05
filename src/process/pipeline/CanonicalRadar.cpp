@@ -351,6 +351,9 @@ struct RadarBank::Context
   std::unique_ptr<conditioning::AtscPilotProjector> atscPilotProjector;
   std::optional<conditioning::AtscPilotProjector::Metrics>
     atscPilotProjectionMetrics;
+  std::unique_ptr<conditioning::AtscFullRemodulator> atscFullRemodulator;
+  std::optional<conditioning::AtscFullRemodulator::Metrics>
+    atscRemodulationMetrics;
   std::optional<LiveTemporalIdentity> liveTemporalIdentity;
   uint64_t processingEpoch = 1;
   std::optional<temporal_gpu::Config> temporalCandidate;
@@ -529,14 +532,26 @@ struct RadarBank::Context
     const auto effectiveReferenceMode = conditioning::resolveAtscReferenceMode(
       definition.standard, definition.atscReferenceMode,
       config.offlineReplay, config.arrayReference);
-    if (effectiveReferenceMode == "pilot_aided")
+    if (effectiveReferenceMode == "pilot_aided" ||
+        effectiveReferenceMode == "atsc_remodulation")
     {
-      atscPilot = std::make_unique<conditioning::AtscPilotQuality>(
-        definition.outputRateHz);
-      atscPilotProjector =
-        std::make_unique<conditioning::AtscPilotProjector>(
-          conditioning::AtscPilotProjector::Config{
-            definition.outputRateHz});
+      if (effectiveReferenceMode == "atsc_remodulation")
+      {
+        conditioning::AtscFullRemodulator::Config remodConfig;
+        remodConfig.sampleRateHz = definition.outputRateHz;
+        atscFullRemodulator =
+          std::make_unique<conditioning::AtscFullRemodulator>(remodConfig);
+      }
+      if (definition.outputRateHz >
+          uint32_t(std::ceil(2.0 * std::abs(conditioning::kAtscPilotOffsetHz))))
+      {
+        atscPilot = std::make_unique<conditioning::AtscPilotQuality>(
+          definition.outputRateHz);
+        atscPilotProjector =
+          std::make_unique<conditioning::AtscPilotProjector>(
+            conditioning::AtscPilotProjector::Config{
+              definition.outputRateHz});
+      }
     }
     health.illuminatorId = definition.id;
     health.frequencyHz = definition.frequencyHz;
@@ -628,9 +643,13 @@ struct RadarBank::Context
       coherentFusion ? uint32_t(channels.size()) : 0);
     // Host-conditioned reference needs the portable GPU frontend. Skipping
     // incompatible residency must preserve that independent fallback.
-    const bool residentAtsc = atscPilotProjector && fullResidentCanonical && !config.arrayReference;
+    const bool residentAtscRemod = atscFullRemodulator && fullResidentCanonical && !config.arrayReference &&
+      definition.outputRateHz >= conditioning::kAtscMinimumSampleRateHz;
+    const bool residentAtsc = !residentAtscRemod && atscPilotProjector && fullResidentCanonical && !config.arrayReference;
     const bool residentReferenceCompatible =
-      !fmReferenceFilter && (!atscPilotProjector || residentAtsc) &&
+      !fmReferenceFilter &&
+      (!atscFullRemodulator || residentAtscRemod) &&
+      (!atscPilotProjector || residentAtsc || residentAtscRemod) &&
       config.reference.protectionRelativeSteering.empty() &&
       config.reference.commonModeDecorrelation == 0;
     if (config.stages.clutter && residentRequired &&
@@ -679,6 +698,7 @@ struct RadarBank::Context
         frontend.delayAxis.assign(shape.result()->delay.begin(), shape.result()->delay.end());
         frontend.dopplerAxis.assign(shape.result()->doppler.begin(), shape.result()->doppler.end());
         frontend.reference.atscPilotAided=residentAtsc;
+        frontend.reference.atscRemodulation=residentAtscRemod;
         frontend.reference.channels = config.arrayReference ? config.referenceChannels :
           std::vector<uint32_t>{config.referenceChannel};
         frontend.reference.mode = config.arrayReference ?
@@ -863,7 +883,7 @@ struct RadarBank::Context
         config.workers, borrowed, config.reference, config.stages.clutter,
         config.stages.detection && config.advanced.detectorIntegrationCpis > 1 ? temporalWorkers : 1,
         clutterWorkerSlots});
-    directFloatBorrowed = borrowed && !fmReferenceFilter &&
+    directFloatBorrowed = borrowed && !fmReferenceFilter && !atscFullRemodulator &&
       !config.arrayReference && config.surveillanceChannels.size() == 1;
     if (config.referenceSpectrumBandwidthHz)
       referenceSpectrumAnalyser = std::make_unique<SpectrumAnalyser>(samples,
@@ -958,7 +978,7 @@ struct RadarBank::Context
     if (borrowed == borrowedStages) return;
     stages->setBorrowed(borrowed);
     borrowedStages = borrowed;
-    directFloatBorrowed = borrowed && !fmReferenceFilter &&
+    directFloatBorrowed = borrowed && !fmReferenceFilter && !atscFullRemodulator &&
       !config.arrayReference && config.surveillanceChannels.size() == 1;
   }
 
@@ -984,7 +1004,9 @@ struct RadarBank::Context
     stages->resetReference();
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
+    if (atscFullRemodulator) atscFullRemodulator->reset();
     atscPilotProjectionMetrics.reset();
+    atscRemodulationMetrics.reset();
     if (residentConsumed > residentEvidenceConsumed) {
       residentEvidenceConsumed = residentConsumed;
       products->advanceSingleCpiEvidence();
@@ -1077,7 +1099,7 @@ struct RadarBank::Context
       selectCpuStages();
       const std::size_t observed = std::min<std::size_t>(
         samples - pendingCount, count - offset);
-      if(residentConfiguration && residentConfiguration->reference.atscPilotAided){
+      if(residentConfiguration && residentConfiguration->reference.hasAtscConditioning()){
         if(!std::isfinite(input.groupDelayInputSamples)||input.groupDelayInputSamples<0||
            (pendingCount&&residentPilotGroupDelay!=input.groupDelayInputSamples))
           throw std::invalid_argument("ATSC pilot group delay changed within a CPI");
@@ -1099,7 +1121,7 @@ struct RadarBank::Context
         }
         continue;
       }
-      if (atscPilot && !(residentFrontend && residentConfiguration && residentConfiguration->reference.atscPilotAided))
+      if (atscPilot && !(residentFrontend && residentConfiguration && residentConfiguration->reference.hasAtscConditioning()))
       {
         const auto qualityStart = CostClock::now();
         input.visitChannel(config.referenceChannel, [&](const auto& channel) {
@@ -1260,7 +1282,9 @@ struct RadarBank::Context
     std::ostringstream conditioning;
     conditioning.imbue(std::locale::classic()); conditioning << std::setprecision(17);
     conditioning << "canonical-reference-v1:" << config.arrayReference << ':' << definition.standard.size() << ':' << definition.standard
-      << ':' << definition.atscReferenceMode.size() << ':' << definition.atscReferenceMode << ':' << bool(atscPilotProjectionMetrics && atscPilotProjectionMetrics->applied)
+      << ':' << definition.atscReferenceMode.size() << ':' << definition.atscReferenceMode << ':'
+      << bool((atscRemodulationMetrics && atscRemodulationMetrics->applied) ||
+              (atscPilotProjectionMetrics && atscPilotProjectionMetrics->applied))
       << ':' << bool(fmReferenceFilter) << ':' << result.referenceConditioningBandwidthHz;
     if (config.arrayReference) conditioning << ':' << config.reference.analysisSamples << ':' << config.reference.analysisInterval
       << ':' << config.reference.powerIterations << ':' << config.reference.covarianceSmoothing << ':' << config.reference.diagonalLoading;
@@ -1290,9 +1314,24 @@ struct RadarBank::Context
       fmReferenceFilter->process(*selectedReference, conditionedReference);
       selectedReference = &conditionedReference;
     }
-    IqData* ambiguityReference = selectedReference;
+    bool remodApplied = false;
+    if (atscFullRemodulator)
+    {
+      const auto remodStart = CostClock::now();
+      atscRemodulationMetrics = atscFullRemodulator->process(
+        selectedReference->sample_view(),
+        conditionedReference.resize_contiguous_for_write(samples),
+        projectedReference.resize_contiguous_for_write(samples));
+      inputProcessing.pilotProjectionMs += elapsedMs(remodStart);
+      if (atscRemodulationMetrics->applied)
+      {
+        selectedReference = &conditionedReference;
+        remodApplied = true;
+      }
+    }
+    IqData* ambiguityReference = remodApplied ? &projectedReference : selectedReference;
     const auto prepareAmbiguityReference = [&]() -> IqData* {
-      if (atscPilot && atscPilotProjector)
+      if (!remodApplied && atscPilot && atscPilotProjector)
       {
         const auto projectionStart = CostClock::now();
         const auto& pilot = atscPilot->metrics();
@@ -1889,7 +1928,9 @@ struct RadarBank::Context
       residentFrontend->resetInput();
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
+    if (atscFullRemodulator) atscFullRemodulator->reset();
     atscPilotProjectionMetrics.reset();
+    atscRemodulationMetrics.reset();
     reference.clear();
     referenceSpectrum.clear();
     directPathPilot.reset();
@@ -2301,7 +2342,32 @@ struct RadarBank::Context
       result.atscReferenceReason = definition.standard == "ATSC-3.0" ?
         "atsc3_reconstruction_not_qualified" :
         "pilot_projection_requires_dedicated_reference";
-    if (atscPilot)
+    if (atscFullRemodulator)
+    {
+      result.atscRemodulation = atscRemodulationMetrics;
+      if (atscRemodulationMetrics && atscRemodulationMetrics->applied)
+      {
+        result.atscReferenceEffective = "atsc_remodulation";
+        result.atscReferenceReason = atscRemodulationMetrics->reason;
+      }
+      else if (atscPilot)
+      {
+        result.atscPilot = atscPilot->metrics();
+        result.atscPilotProjection = atscPilotProjectionMetrics;
+        result.atscReferenceEffective = atscPilotProjectionMetrics &&
+          atscPilotProjectionMetrics->applied ? "pilot_aided" : "raw";
+        result.atscReferenceReason = atscRemodulationMetrics ?
+          atscRemodulationMetrics->reason : "remodulation_not_observed";
+      }
+      else
+      {
+        result.atscReferenceEffective = "raw";
+        result.atscReferenceReason = atscRemodulationMetrics ?
+          atscRemodulationMetrics->reason : "remodulation_not_observed";
+      }
+      atscRemodulationMetrics.reset();
+    }
+    else if (atscPilot)
     {
       if(residentProducts && residentProducts->atsc){
         if(!residentPilotGroupDelay)throw std::logic_error("ATSC acquisition group delay absent");

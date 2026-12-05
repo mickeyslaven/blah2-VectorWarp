@@ -23,18 +23,26 @@ else()
   target_link_libraries(blah2IqData PUBLIC blah2RapidJson Threads::Threads)
 endif()
 
+add_library(blah2Atsc8VsbCodec STATIC EXCLUDE_FROM_ALL
+  ${PROJECT_ROOT}/src/process/conditioning/Atsc8VsbCodec.cpp)
+target_include_directories(blah2Atsc8VsbCodec SYSTEM PUBLIC
+  ${BLAH2_FFTW3_INCLUDE_DIR})
+target_link_libraries(blah2Atsc8VsbCodec PUBLIC
+  ${BLAH2_FFTW3_LIBRARY})
+
 # All CPU and accelerator callers use these exact numerical objects and their
 # usage requirements. Accelerator capability flags stay on the backend/pipeline.
 add_library(blah2RadarDsp STATIC EXCLUDE_FROM_ALL
   ${PROJECT_ROOT}/src/process/ambiguity/Ambiguity.cpp
   ${PROJECT_ROOT}/src/process/clutter/WienerHopf.cpp
   ${PROJECT_ROOT}/src/process/conditioning/ArrayReferenceSynthesizer.cpp
+  ${PROJECT_ROOT}/src/process/conditioning/AtscFullRemodulator.cpp
   ${PROJECT_ROOT}/src/process/conditioning/AtscPilotProjector.cpp
   ${PROJECT_ROOT}/src/process/meta/HammingNumber.cpp
   ${PROJECT_ROOT}/src/process/spectrum/SpectrumAnalyser.cpp)
 target_include_directories(blah2RadarDsp SYSTEM PUBLIC
   ${ARMADILLO_INCLUDE_DIRS} ${BLAH2_FFTW3_INCLUDE_DIR})
-target_link_libraries(blah2RadarDsp PUBLIC blah2RadarData blah2IqData
+target_link_libraries(blah2RadarDsp PUBLIC blah2Atsc8VsbCodec blah2RadarData blah2IqData
   ${ARMADILLO_LIBRARIES} ${BLAH2_FFTW3_THREADS_LIBRARY}
   ${BLAH2_FFTW3_LIBRARY} Threads::Threads)
 add_library(blah2Acceleration STATIC EXCLUDE_FROM_ALL ${PROJECT_ROOT}/src/process/ambiguity/Acceleration.cpp)
@@ -58,7 +66,7 @@ add_library(blah2MultiIlluminatorRadar STATIC EXCLUDE_FROM_ALL
 target_link_libraries(blah2MultiIlluminatorRadar PUBLIC
   blah2ProductionRawIq blah2Detection blah2Tracking blah2GpuResidentProcess blah2FrontendPlan)
 
-foreach(target IN ITEMS blah2FixedExecutor blah2RadarDsp blah2Acceleration blah2ProductionRawIq
+foreach(target IN ITEMS blah2FixedExecutor blah2Atsc8VsbCodec blah2RadarDsp blah2Acceleration blah2ProductionRawIq
     blah2Channelizer blah2MultiIlluminatorRadar)
   target_compile_features(${target} PUBLIC cxx_std_17)
   target_include_directories(${target} PUBLIC ${PROJECT_ROOT}/src)

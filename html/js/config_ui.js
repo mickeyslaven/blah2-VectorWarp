@@ -1158,7 +1158,9 @@ function stationImportControl(item, apply) {
   const width = field('Reviewed occupied bandwidth (kHz)'), altitude = field('Verified altitude AMSL (m)');
   const reason = field('Reason for overriding source bandwidth/altitude', 'text'); reason.maxLength = 512;
   const reference = selectInput([{value: 'raw', label: 'Raw physical reference'},
-    {value: 'automatic', label: 'Automatic ATSC conditioning'}, {value: 'pilot_aided', label: 'ATSC 1.0 pilot suppression'}],
+    {value: 'automatic', label: 'Automatic ATSC conditioning'},
+    {value: 'pilot_aided', label: 'ATSC 1.0 pilot suppression'},
+    {value: 'atsc_remodulation', label: 'ATSC 1.0 full demod/remod (multipath cancellation)'}],
     item.atsc_reference_mode || 'raw', () => review());
   reference.setAttribute('aria-label', 'Imported station reference conditioning'); controls.appendChild(reference);
   const confirm = document.createElement('button'); confirm.type = 'button'; confirm.className = 'button-secondary';
@@ -1329,10 +1331,11 @@ function illuminatorListInput(value, path) {
         card.appendChild(preset);
       }
       const atscReferenceLabel = document.createElement('label');
-      atscReferenceLabel.textContent = 'Physical-reference conditioning (not payload demodulation)';
+      atscReferenceLabel.textContent = 'ATSC reference conditioning';
       const atscReferenceMode = selectInput([{value: 'automatic', label: 'Automatic ATSC conditioning'},
         {value: 'raw', label: 'Raw physical reference'},
-        {value: 'pilot_aided', label: 'ATSC 1.0 pilot suppression'}],
+        {value: 'pilot_aided', label: 'ATSC 1.0 pilot suppression'},
+        {value: 'atsc_remodulation', label: 'ATSC 1.0 full demod/remod (multipath cancellation)'}],
         item.atsc_reference_mode ||
           (['ATSC', 'ATSC-1.0', 'ATSC-3.0'].includes(item.standard) ?
             'automatic' : 'raw'), selected => {
@@ -1340,14 +1343,20 @@ function illuminatorListInput(value, path) {
         });
       const atsc1 = item.standard === 'ATSC' || item.standard === 'ATSC-1.0';
       const atsc3 = item.standard === 'ATSC-3.0';
+      const laneRateHz = Number(item.output_sample_rate_hz ?? activeConfig?.capture?.fs ?? 0);
+      const remodBandwidthOk = Number.isFinite(laneRateHz) && laneRateHz >= 6000000;
       atscReferenceMode.dataset.laneField = 'atsc_reference_mode';
       const arrayReference = processingControlCapabilities().topology.referenceMode === 'array_eigenbeam' &&
         !Number.isInteger(item.reference_channel);
-      atscReferenceMode.title = atsc1 ? 'Pilot suppression uses a physical reference and fails closed to raw; it does not synthesize a demodulated waveform.' :
-        'Raw I/Q extraction is supported. Payload demodulation/synthesized references are unavailable; ATSC 3.0 automatic uses raw reference.';
+      atscReferenceMode.title = atsc1 ?
+        (remodBandwidthOk ?
+          'Pilot suppression removes the ATSC 1.0 pilot tone. Full demod/remod equalizes multipath/ghosts, decodes 8-VSB + RS(207,187), and reconstructs a clean reference (fails closed to pilot/raw).' :
+          'Pilot suppression removes the ATSC 1.0 pilot tone. Full demod/remod requires >= 6.0 MHz lane output sample rate.') :
+        'Raw I/Q extraction is supported. ATSC 3.0 automatic uses raw reference.';
       for (const option of atscReferenceMode.options) {
         if (option.value === 'automatic') option.disabled = !(atsc1 || atsc3);
         if (option.value === 'pilot_aided') option.disabled = !atsc1 || arrayReference;
+        if (option.value === 'atsc_remodulation') option.disabled = !atsc1 || arrayReference || !remodBandwidthOk;
       }
       atscReferenceLabel.appendChild(atscReferenceMode); card.appendChild(atscReferenceLabel);
       const referenceHelp = document.createElement('p'); referenceHelp.className = 'config-field-help';

@@ -10,6 +10,7 @@ struct ReferenceSpectrumConfig {
  uint64_t epoch=0;
  uint32_t pilotAnchor=UINT32_MAX;
  bool atscPilotAided=false;
+ bool atscRemodulation=false;
 };
 struct ReferenceCheckpoint {
  ReferenceSpectrumConfig config;
@@ -411,7 +412,7 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  return result;
 }
 inline bool sameConfig(const ReferenceSpectrumConfig& a,const ReferenceSpectrumConfig& b){
- return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
+ return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
  a.analysisInterval==b.analysisInterval&&a.powerIterations==b.powerIterations&&a.covarianceSmoothing==b.covarianceSmoothing&&
  a.diagonalLoading==b.diagonalLoading&&a.bandwidthHz==b.bandwidthHz&&a.centreHz==b.centreHz&&a.epoch==b.epoch;
 }
@@ -503,6 +504,7 @@ struct CommandOwner {
  check(vkAllocateCommandBuffers(context.device,&a,&command),"reference auxiliary command");}
 };
 #include "GpuAtscPilot.private.h"
+#include "GpuAtscRemod.private.h"
 class Stage {
  std::array<uint32_t,16> evidenceStatus_{};
  Context& context_;
@@ -520,6 +522,7 @@ class Stage {
  std::unique_ptr<NativePlan> spectrumPlan_;
  std::vector<std::unique_ptr<Kernel>> kernels_;
  std::unique_ptr<AtscPilotStage> atsc_;
+ std::unique_ptr<AtscRemodStage> atscRemod_;
  std::unique_ptr<Kernel> anchorPilot_;
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  CommandOwner commitCommand_; // Freed before kernels/borrowed storage.
@@ -620,7 +623,22 @@ public:
    const bool need=((idx==3u&&!dedicatedZeroCopy_)||idx==8u)||(arrayMode&&(idx<=2u||idx==4u||idx==5u))||(!productsOnly_&&(idx==6u||idx==7u));
    kernels_.push_back(need?std::make_unique<Kernel>(context_,sources[idx].second.c_str(),bindings):nullptr);
   }
-  if(config_.atscPilotAided){
+  if(config_.atscRemodulation){
+   if(!productsOnly_||config_.mode!=ReferenceMode::capturedDedicated||
+      config_.pilotAnchor!=config_.referenceChannels.front()||sampleRate_!=std::floor(sampleRate_)||
+      sampleRate_<6000000.0||sampleRate_>UINT32_MAX)
+    throw std::invalid_argument("ATSC full remodulation requires a bound dedicated source at >= 6.0 MHz");
+   ::blah2::conditioning::AtscFullRemodulator::Config remodCfg{};
+   remodCfg.sampleRateHz=uint32_t(sampleRate_);
+   const uint32_t refChanOff=config_.referenceChannels.front()*samples_;
+   if(dedicatedZeroCopy_){
+    // Read raw channel 0 straight from canonical; write pilot-free ambiguity output into borrowed reference_,
+    // and clean pilot-bearing clutter output into atscRemod_'s owned device-local buffer!
+    atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,0u,std::shared_ptr<Buffer>{},nullptr,&reference_);
+   }else{
+    atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,refChanOff,std::move(sharedAtscResult),&reference_,nullptr);
+   }
+  }else if(config_.atscPilotAided){
    if(!productsOnly_||config_.mode!=ReferenceMode::capturedDedicated||
       config_.pilotAnchor!=config_.referenceChannels.front()||sampleRate_!=std::floor(sampleRate_)||
       sampleRate_>UINT32_MAX)throw std::invalid_argument("ATSC pilot projection requires a bound dedicated source");
@@ -671,7 +689,7 @@ public:
   }
   timestamps_->end(command,0);
   timestamps_->begin(command,1);
-  if(dedicatedZeroCopy_){
+  if(dedicatedZeroCopy_||atscRemod_){
    vkCmdUpdateBuffer(command,metadata_->handle,referenceSamples*4,4,&samples_);
    barrier(command);
   }else{
@@ -758,6 +776,7 @@ public:
   static_cast<uint32_t*>(metadata_->mapped)[464]=0;metadata_->flush(464*4,4);
   covarianceValid_=false;
   if(atsc_){atsc_->reset();static_cast<uint32_t*>(metadata_->mapped)[30]=0;metadata_->flush(30*4,4);}
+  if(atscRemod_){atscRemod_->reset();static_cast<uint32_t*>(metadata_->mapped)[30]=0;metadata_->flush(30*4,4);}
  }
  void reset(){ReferenceCheckpoint cp;
  cp.config=config_;
@@ -781,9 +800,11 @@ public:
   return result;
  }
  Buffer& metadataBuffer(){return *metadata_;}
- Buffer& referenceBuffer(){return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
- Buffer* atscState(){return atsc_?&atsc_->stateBuffer():nullptr;}
- Buffer& ambiguityReferenceBuffer(){return atsc_?atsc_->resultBuffer():referenceBuffer();}
+ bool hasAtscRemod()const{return bool(atscRemod_);}
+ void executeAtscRemod(){if(atscRemod_)atscRemod_->execute(true);}
+ Buffer& referenceBuffer(){if(atscRemod_)return atscRemod_->clutterOutputBuffer();return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
+ Buffer* atscState(){if(atscRemod_)return &atscRemod_->stateBuffer();return atsc_?&atsc_->stateBuffer():nullptr;}
+ Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
  void copySpectrum(ReferenceOutputs out){
   if(productsOnly_)throw std::logic_error("Spectrum output requires the diagnostic reference route");
   output_->invalidate(0,output_->bytes);
