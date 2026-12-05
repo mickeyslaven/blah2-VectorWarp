@@ -63,13 +63,15 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
             std::chrono::duration<double>(double(progress.samples)/progress.sampleRate));
           continue;
         } else if(progress.state=="paused") { progress.state="playing";publish(progress); }
-        const double elapsed=std::chrono::duration<double>(Clock::now()-start).count();
-        const uint64_t permitted=uint64_t(elapsed*progress.sampleRate)+1;
-        if(progress.samples>=permitted) { rest(); continue; }
-        // Do not turn a large on-disk block into an instantaneous burst.  A
-        // small quantum also gives cancellation and the consumer timely turns.
-        size_t count=std::min<uint64_t>(block.front().size()-offset,
-          std::min<uint64_t>(4096, permitted-progress.samples));
+        size_t count=std::min<size_t>(block.front().size()-offset, 4096);
+        if(!options.unpaced) {
+          const double elapsed=std::chrono::duration<double>(Clock::now()-start).count();
+          const uint64_t permitted=uint64_t(elapsed*progress.sampleRate)+1;
+          if(progress.samples>=permitted) { rest(); continue; }
+          // Do not turn a large on-disk block into an instantaneous burst.  A
+          // small quantum also gives cancellation and the consumer timely turns.
+          count=std::min<uint64_t>(count, permitted-progress.samples);
+        }
         {
           Locks locks(buffers);
           for(auto* buffer:buffers) count=std::min<size_t>(count,buffer->get_n()-buffer->get_length());

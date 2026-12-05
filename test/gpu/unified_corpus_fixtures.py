@@ -285,9 +285,11 @@ def configure(replay, variant, mode, recording, scene, root, api_port, ports, *,
                                            "analysis_samples": 2000, "analysis_interval": 1}
         process["surveillance_fusion"] = {"mode": "noise_whitened_beam_bank"
             if variant["fusion"] == "noise-whitened" else "coherent_beam_bank", "beams": 12}
-        process["bearing"] = {"enable": mode == "gpu-resident", "method": "coherent_beam_bank",
+        resident_only = mode == "gpu-resident" or (
+            mode != "cpu" and variant["statistic"] == "resident-only-coherent")
+        process["bearing"] = {"enable": resident_only, "method": "coherent_beam_bank",
             "reference_anchor": "fixed_site", "scan_beams": 48, "min_consistent": 2}
-        if mode == "gpu-resident":
+        if resident_only:
             process["tracker"]["beam_tolerance"] = 1
     if lanes > 1:
         definitions = []

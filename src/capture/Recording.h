@@ -58,6 +58,9 @@ struct ReplayOptions {
   std::string expectedAcquisitionSha256 = {};
   bool validateAcquisitionContext = false;
   RecordingContext expectedAcquisitionContext = {};
+  // Qualification-only lossless unpacing. Default false keeps wall-clock pacing
+  // for ordinary replay; IqData capacity backpressure still holds when true.
+  bool unpaced = false;
 };
 
 // Portable, self-describing float32 complex samples, preserving all input

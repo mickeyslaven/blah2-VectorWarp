@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local SDK enumeration with nonexistent serials, no capture, and replay recovery."""
 import argparse, importlib.util, json, os, re, signal, subprocess, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,7 +25,7 @@ def no_device(binary, receiver, env=None):
             else:
                 payload['capture']['device']['serial'] = ['0000000000000000', 'ffffffffffffffff']
             config = root / 'no-device.json'; config.write_text(json.dumps(payload))
-            process = subprocess.Popen([str(binary), '-c', str(config)], env=env,
+            process = subprocess.Popen([str(binary), '-c', str(config)], env=replay.replay_env(env),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
             try:
                 # A live capture startup failure must publish the error and
@@ -126,9 +127,26 @@ def main():
             if service_process.poll() is not None:
                 raise AssertionError('The explicitly supplied SDRplay foreground service exited during startup')
         receivers = ('Usrp', 'HackRF') + (('RspDuo',) if args.include_rspduo else ())
-        for receiver in receivers:
-            results[receiver] = {'noDevice': no_device(binary, receiver, env)[-240:]}
-            results[receiver]['replay'] = replay.run_case(binary, receiver, 2)
+        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            tasks = {
+                receiver: (
+                    pool.submit(no_device, binary, receiver, env),
+                    pool.submit(replay.run_case, binary, receiver, 2),
+                )
+                for receiver in receivers
+            }
+            try:
+                for receiver in receivers:
+                    no_device_future, replay_future = tasks[receiver]
+                    results[receiver] = {
+                        'noDevice': no_device_future.result()[-240:],
+                        'replay': replay_future.result(),
+                    }
+            except BaseException:
+                for no_device_future, replay_future in tasks.values():
+                    no_device_future.cancel()
+                    replay_future.cancel()
+                raise
     finally:
         if service_process:
             if service_process.poll() is None:

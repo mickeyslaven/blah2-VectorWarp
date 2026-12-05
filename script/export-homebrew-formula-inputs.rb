@@ -116,6 +116,7 @@ def materialize_local_patch(patch, metadata, destination, formula, version, inpu
 end
 
 require "shellwords"
+require "thread"
 rows = Pathname(options[:specs]).read.lines.filter_map do |line|
   next if line.strip.empty?
   formula, version, usages, recipe = line.chomp.split("\t", 4)
@@ -125,7 +126,7 @@ end
 abort "empty frozen formula specification" if rows.empty?
 
 seen = {}
-formulas = rows.sort_by { |row| row[0, 2] }.map do |formula, version, usages, recipe|
+prepared = rows.sort_by { |row| row[0, 2] }.map do |formula, version, usages, recipe|
   identity = "#{formula}|#{version}"
   abort "duplicate frozen formula identity" if seen[identity]
   seen[identity] = true
@@ -143,27 +144,81 @@ formulas = rows.sort_by { |row| row[0, 2] }.map do |formula, version, usages, re
   recipe_copy = root / "recipes" / formula / version / "formula.rb"
   recipe_copy.dirname.mkpath
   FileUtils.copy_file(recipe, recipe_copy)
-  inputs = [materialize(loaded.stable, root, formula, version, "primary")]
+  jobs = [[:download, loaded.stable, "primary"]]
   loaded.resources.sort_by(&:name).each do |resource|
-    inputs << materialize(resource, root, formula, version, "resource:#{safe(resource.name)}")
+    jobs << [:download, resource, "resource:#{safe(resource.name)}"]
   end
   loaded.patchlist.each_with_index do |patch, index|
     if patch.class.name == "DATAPatch"
       value = patch.contents.to_s
-      inputs << {"id" => "patch:#{index}", "kind" => "embedded-patch",
-                 "strip" => patch.strip.to_s, "embedded_sha256" => Digest::SHA256.hexdigest(value)}
+      jobs << [:embedded_patch, {"id" => "patch:#{index}", "kind" => "embedded-patch",
+                                 "strip" => patch.strip.to_s, "embedded_sha256" => Digest::SHA256.hexdigest(value)}]
     elsif patch.class.name == "LocalPatch"
-      inputs << materialize_local_patch(patch, metadata, root, formula, version, "patch:#{index}")
+      jobs << [:local_patch, patch, metadata, "patch:#{index}"]
     elsif patch.respond_to?(:fetch)
-      inputs << materialize(patch, root, formula, version, "patch:#{index}")
+      jobs << [:download, patch, "patch:#{index}"]
     else
       abort "unsupported patch type: #{patch.class}"
     end
   end
-  abort "frozen recipe changed during export" unless file_sha(recipe) == before && file_sha(recipe_copy) == before
-  {"id" => identity, "formula" => formula, "version" => version, "usage" => usages,
-   "recipe" => {"path" => recipe_copy.relative_path_from(root).to_s, "sha256" => before, "size" => recipe_copy.size},
-   "dependencies" => loaded.deps.map(&:name).sort.uniq, "inputs" => inputs}
+  {identity: identity, formula: formula, version: version, usages: usages,
+   recipe: recipe, recipe_copy: recipe_copy, before: before,
+   dependencies: loaded.deps.map(&:name).sort.uniq,
+   jobs: jobs, inputs: Array.new(jobs.length)}
+end
+
+work = Queue.new
+prepared.each_with_index do |entry, formula_index|
+  entry[:jobs].each_with_index do |job, input_index|
+    if job[0] == :embedded_patch
+      entry[:inputs][input_index] = job[1]
+    else
+      work << [formula_index, input_index, job]
+    end
+  end
+end
+
+cache_locks_guard = Mutex.new
+cache_locks = {}
+error_guard = Mutex.new
+first_error = nil
+worker_count = [4, work.length].min
+workers = Array.new(worker_count) do
+  Thread.new do
+    loop do
+      item = begin
+        work.pop(true)
+      rescue ThreadError
+        break
+      end
+      break if error_guard.synchronize { !first_error.nil? }
+      formula_index, input_index, job = item
+      entry = prepared[formula_index]
+      begin
+        result = if job[0] == :local_patch
+          materialize_local_patch(job[1], job[2], root, entry[:formula], entry[:version], job[3])
+        else
+          downloadable = job[1]
+          lock_key = downloadable.respond_to?(:cached_download) ? downloadable.cached_download.to_s : "#{formula_index}:#{input_index}"
+          lock = cache_locks_guard.synchronize { cache_locks[lock_key] ||= Mutex.new }
+          lock.synchronize { materialize(downloadable, root, entry[:formula], entry[:version], job[2]) }
+        end
+        entry[:inputs][input_index] = result
+      rescue Exception => error
+        error_guard.synchronize { first_error ||= error }
+        break
+      end
+    end
+  end
+end
+workers.each(&:join)
+raise first_error if first_error
+
+formulas = prepared.map do |entry|
+  abort "frozen recipe changed during export" unless file_sha(entry[:recipe]) == entry[:before] && file_sha(entry[:recipe_copy]) == entry[:before]
+  {"id" => entry[:identity], "formula" => entry[:formula], "version" => entry[:version], "usage" => entry[:usages],
+   "recipe" => {"path" => entry[:recipe_copy].relative_path_from(root).to_s, "sha256" => entry[:before], "size" => entry[:recipe_copy].size},
+   "dependencies" => entry[:dependencies], "inputs" => entry[:inputs]}
 end
 
 manifest = {"schema" => 2, "arch" => options[:arch], "source_id" => options[:source_id],

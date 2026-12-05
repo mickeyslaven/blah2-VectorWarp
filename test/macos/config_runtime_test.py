@@ -5,9 +5,11 @@ All sockets bind loopback. No SDK capture or remote Kraken is used. API/DOM
 matrices cover persistence/validation; this matrix checks observable outputs.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -89,7 +91,8 @@ def run_case(binary, name, changes, receiver='Usrp', channels=2, gpu_capable=Fal
             # File output avoids pipe backpressure hiding a processing failure.
             with (work / 'processor.log').open('w+') as log:
                 process = subprocess.Popen([str(binary), '--config', str(config_path)], cwd=work,
-                                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                           env=replay.replay_env(), stdout=log, stderr=subprocess.STDOUT,
+                                           start_new_session=True)
                 completed = replay.wait_for(lambda: process.poll() is not None or
                     any(item.get('state') in ('complete', 'error') for item in status.snapshot()), time.monotonic()+30)
                 if not completed or not any(item.get('state') == 'complete' for item in status.snapshot()):
@@ -186,16 +189,16 @@ def main():
     if args.gpu_capable:
         cases[3] = ('auto-backend-selection', cases[3][1])
         cases[4] = ('requested-gpu-telemetry', cases[4][1])
-    results = [run_case(binary, name, changes, gpu_capable=args.gpu_capable) for name, changes in cases]
+    scheduled = [(name, changes, {'gpu_capable': args.gpu_capable}) for name, changes in cases]
     for fmt in ('blah2', 's16-interleaved', 's8-interleaved', 'usrp-blocks', 'mchq'):
         changes = {'capture.replay.format': fmt}
         if fmt == 'usrp-blocks':
             changes.update({'capture.replay.legacy_block_samples': 1024, 'process.data.cpi': .0256})
         if fmt == 'mchq':
             changes['capture.fs'] = 2400000
-        results.append(run_case(binary, 'replay-'+fmt, changes, gpu_capable=args.gpu_capable))
+        scheduled.append(('replay-'+fmt, changes, {'gpu_capable': args.gpu_capable}))
     # Local recording exercises built-in array code without any Kraken connection.
-    results.append(run_case(binary, 'array-reference-workers', {
+    scheduled.append(('array-reference-workers', {
         'capture.device.surveillance_channels': [0, 1, 2],
         'process.performance.surveillance_workers': 2,
         'process.reference_synthesis.mode': 'array_eigenbeam',
@@ -204,7 +207,17 @@ def main():
         'process.reference_synthesis.analysis_interval': 2,
         'process.reference_synthesis.power_iterations': 4,
         'process.reference_synthesis.covariance_smoothing': .4,
-        'process.reference_synthesis.diagonal_loading': .01}, receiver='Kraken', channels=3, gpu_capable=args.gpu_capable))
+        'process.reference_synthesis.diagonal_loading': .01},
+        {'receiver': 'Kraken', 'channels': 3, 'gpu_capable': args.gpu_capable}))
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        futures = [pool.submit(run_case, binary, name, changes, **kwargs)
+                   for name, changes, kwargs in scheduled]
+        try:
+            results = [future.result() for future in futures]
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
     print(json.dumps({'acceptance': 'synthetic configuration runtime', 'count': len(results), 'cases': results}))
 
 

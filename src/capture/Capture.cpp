@@ -550,7 +550,7 @@ blah2::ReceiverSource Capture::factory_source(const std::string& type,
 
 void Capture::set_replay(bool _loop, std::string _file, std::string format,
     uint32_t legacyBlockSamples, std::string provenanceMode,
-    uint64_t startSample)
+    uint64_t startSample, bool unpaced)
 {
   replay = true;
   loop = _loop;
@@ -558,6 +558,7 @@ void Capture::set_replay(bool _loop, std::string _file, std::string format,
   replayOptions.format = std::move(format);
   replayOptions.legacyBlockSamples = legacyBlockSamples;
   replayOptions.provenanceMode = std::move(provenanceMode);
+  replayOptions.unpaced = unpaced;
   // Seed the mailbox before playback starts. The player observes revision 1
   // before exposing any samples, so a bounded replay can begin on an exact
   // historical CPI boundary without a startup/control-thread race.

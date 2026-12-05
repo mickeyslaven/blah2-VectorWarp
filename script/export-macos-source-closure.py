@@ -43,9 +43,18 @@ def add_bytes(archive, name, value):
 
 def contains_boost_license(root):
     marker = b"Boost Software License - Version 1.0"
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
+    boost_dir = root / "boost"
+    candidates = []
+    seen = set()
+    if boost_dir.is_dir():
+        for path in sorted(boost_dir.rglob("*")):
+            if path.is_file():
+                candidates.append(path)
+                seen.add(path)
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path not in seen:
+            candidates.append(path)
+    for path in candidates:
         try:
             with tarfile.open(path, "r:*") as source:
                 for member in source:

@@ -40,6 +40,7 @@ PUBLISHED_FRAMES = 55  # Full epoch + 24 CPIs after rewind, including the gap.
 CASE_TIMEOUT = 300
 MAX_EVIDENCE_BYTES = 32 << 30
 DEADLINE = None
+VULKAN_CACHE_ENV = {}
 
 
 def variants(contract, device_class):
@@ -309,7 +310,7 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
             status.start()
             sinks.start()
             artifact_channel = parity.artifacts.ReceiptChannel(binding, config,
-                {**os.environ, "BLAH2_GPU_DEVICE": device["id"],
+                {**os.environ, **VULKAN_CACHE_ENV, "BLAH2_GPU_DEVICE": device["id"],
                  "VECTORWARP_FFTW_PLAN": "estimate",
                  "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
             cfg.write_bytes(fixtures.canonical(config) + b"\n")
@@ -497,7 +498,7 @@ def event_count(run, boundary):
 
 
 def main():
-    global DEADLINE
+    global DEADLINE, VULKAN_CACHE_ENV
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--baseline-receipt", type=Path)
@@ -537,13 +538,25 @@ def main():
     started = time.monotonic()
     DEADLINE = started + 10800
     with tempfile.TemporaryDirectory(prefix="vectorwarp-unified-fixtures-") as temporary:
-        cache = {}
-        for name, contract in contracts.items():
-            assert time.monotonic() - started < 10800, "three-hour physical corpus deadline exceeded"
-            result["scenarios"].append(qualify_scenario(
-                contract, args.device_class, binary, device, Path(temporary), cache, evidence))
-            gc.collect()
-            print(json.dumps({"scenario": name, "passed": True}), flush=True)
+        vk_cache = Path(temporary) / "vulkan-pipeline-cache"
+        mesa_cache = Path(temporary) / "mesa-shader-cache"
+        vk_cache.mkdir(mode=0o700)
+        mesa_cache.mkdir(mode=0o700)
+        previous_cache_env = VULKAN_CACHE_ENV
+        VULKAN_CACHE_ENV = {
+            "VECTORWARP_VULKAN_CACHE_DIR": str(vk_cache),
+            "MESA_SHADER_CACHE_DIR": str(mesa_cache),
+        }
+        try:
+            cache = {}
+            for name, contract in contracts.items():
+                assert time.monotonic() - started < 10800, "three-hour physical corpus deadline exceeded"
+                result["scenarios"].append(qualify_scenario(
+                    contract, args.device_class, binary, device, Path(temporary), cache, evidence))
+                gc.collect()
+                print(json.dumps({"scenario": name, "passed": True}), flush=True)
+        finally:
+            VULKAN_CACHE_ENV = previous_cache_env
     assert artifacts == {path.name: parity.digest(path) for path in sorted(binary.parent.iterdir()) if path.is_file()}, \
         "native artifact changed during supplemental qualification"
     result["passed"] = True

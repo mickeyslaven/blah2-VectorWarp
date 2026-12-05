@@ -149,6 +149,13 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(ci_jobs["browser-layout"]["runs-on"], "ubuntu-24.04")
         self.assertEqual(set(ci_jobs["test"]["needs"]),
                          {"build-native", "native-ctest", "native-replay", "fast-checks", "browser-layout"})
+        macos_jobs = workflow("macos.yml")["jobs"]
+        self.assertEqual(macos_jobs["homebrew-intel"]["runs-on"], "macos-15-intel")
+        self.assertEqual(macos_jobs["homebrew-intel"]["if"],
+                         "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')")
+        self.assertEqual(set(macos_jobs["macos-check"]["needs"]), {"local-runtime", "homebrew-intel"})
+        self.assertEqual(macos_jobs["macos-check"]["name"],
+                         "CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})")
         package = workflow("release-packages.yml")["jobs"]["package"]
         self.assertNotIn("environment", package)
         self.assertEqual(package["strategy"]["matrix"], "${{ fromJSON(needs.validate.outputs.matrix) }}")

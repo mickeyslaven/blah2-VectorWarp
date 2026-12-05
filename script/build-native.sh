@@ -221,13 +221,17 @@ if [[ $ENABLE_RSPDUO == ON ]]; then
     "-DBLAH2_SDRPLAY_LIBRARY=$SDRPLAY_LIBRARY")
 fi
 if [[ $GPU != OFF ]]; then cmake_args+=("-DVKFFT_ROOT=$DEPS_DIR/VkFFT"); fi
+if [[ ${VECTORWARP_CCACHE:-0} == 1 ]] && command -v ccache >/dev/null 2>&1; then
+  cmake_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+fi
 if $RUN_TESTS; then
   # Test executables retain build-tree RUNPATHs, so keep them outside the
   # immutable release artifact. The production configure is always test-free.
   run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$TEST_CMAKE_DIR" \
     "${cmake_args[@]}" -DBUILD_TESTING=ON -DBLAH2_OUTPUT_DIR="$TEST_OUTPUT_DIR"
   run cmake --build "$TEST_CMAKE_DIR" --parallel "$JOBS"
-  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error
+  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -LE performance --parallel "$JOBS"
+  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -L performance
 fi
 run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   "${cmake_args[@]}" -DBUILD_TESTING=OFF -DBLAH2_OUTPUT_DIR="$ARTIFACT_TMP/bin"

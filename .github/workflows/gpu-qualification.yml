@@ -57,6 +57,15 @@ jobs:
     needs: authorize
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: /tmp/vw-vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,/tmp/vw-vcpkg-cache,readwrite
+      CCACHE_DIR: /tmp/vw-ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: '1'
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: '1'
+      VECTORWARP_CCACHE: '1'
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -68,16 +77,33 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-vcpkg-cache
+          key: vcpkg-ubuntu-24.04-${{ hashFiles('lib/vcpkg.json', 'script/artifact-plan.py') }}
+          restore-keys: |
+            vcpkg-ubuntu-24.04-
+      - name: Restore ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache
+          key: ccache-linux-gpu-qual-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-gpu-qual-
+            ccache-linux-ubuntu-24.04-
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends build-essential cmake curl git \
+          sudo apt-get install --yes --no-install-recommends build-essential ccache cmake curl git \
             ninja-build pkg-config tar unzip zip xz-utils libarmadillo-dev libfftw3-dev \
             libvulkan-dev glslang-dev glslang-tools libuhd-dev uhd-host libhackrf-dev libusb-1.0-0-dev \
             libboost-dev libeigen3-dev libssl-dev zlib1g-dev patch
       - name: Build the shared all-receiver artifact
         run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
           script/build-native.sh --backend all --gpu on --test --jobs 4 --build-dir build/gpu-qualification
+          ccache -s || true
           python3 test/recording/processor_replay_test.py --binary build/gpu-qualification/artifact/bin/blah2
           tar -C build/gpu-qualification -czf build/unified-gpu-artifact.tar.gz artifact
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

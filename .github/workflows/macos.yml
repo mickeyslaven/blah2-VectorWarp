@@ -19,14 +19,13 @@ concurrency:
 
 jobs:
   local-runtime:
-    # Protected check label.
-    name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})
+    name: Local runtime and open receiver adapters (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 105
+    timeout-minutes: 90
     env:
       NODE_PATH: ${{ github.workspace }}/api/node_modules
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -75,8 +74,27 @@ jobs:
       - name: Run offline replay and qualification contract regressions
         # Data-only fixtures and fake children: no RF or physical GPU qualification.
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          flush_checks() {
+            ((${#pids[@]})) || return 0
+            local i
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"
+              echo "::endgroup::"
+            done
+            pids=(); cmds=(); logs=()
+          }
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"
+            cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 &
+            pids+=("$!")
+            if ((${#pids[@]} >= 4)); then flush_checks; fi
+          }
           run_check python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
           run_check python3 -m unittest discover -s test/script -p test_replay_session.py
           run_check python3 -m unittest discover -s test/script -p test_run_isolated_iq_replay.py
@@ -85,6 +103,7 @@ jobs:
           run_check python3 test/script/test_operational_acceptance.py -v
           run_check python3 test/script/test_functional_acceptance.py -v
           run_check python3 test/script/test_export_cycles.py -v
+          flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Verify npm 11 installs the API in an absolute artifact directory
         run: python3 test/macos/build_macos_npm_install_test.py
@@ -124,22 +143,55 @@ jobs:
       - name: Build local Kraken controller and simulate its native USB pipeline
         run: |
           python3 script/build-kraken-macos.py --jobs 4 --test --output-dir build/macos/artifact
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"
+            cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 &
+            pids+=("$!")
+          }
           run_check python3 test/macos/kraken_adapter_test.py
           run_check python3 test/macos/kraken/native_simulation_test.py --heimdall build/macos/artifact/bin/heimdall --include build/macos/artifact/share/heimdall/include --output build/kraken-ci-simulation
           run_check python3 test/macos/kraken_pipeline_test.py --binary build/macos/artifact/bin/blah2 --heimdall build/macos/artifact/bin/heimdall --include build/macos/artifact/share/heimdall/include --output build/kraken-ci-pipeline
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"
+            echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run API and browser regressions
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          flush_checks() {
+            ((${#pids[@]})) || return 0
+            local i
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"
+              echo "::endgroup::"
+            done
+            pids=(); cmds=(); logs=()
+          }
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"
+            cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 &
+            pids+=("$!")
+            if ((${#pids[@]} >= 4)); then flush_checks; fi
+          }
           run_check npm test --prefix api
           run_check npm run test:dom --prefix api
           run_check node api/macos-platform.test.js
           run_check node api/macos-lifecycle-server.test.js
           run_check node api/receiver-management.test.js
           run_check node test/ui/deployment.test.js
+          flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Check real browser map, all routes and kiosk-responsive states
         if: matrix.runner == 'macos-15'
@@ -176,12 +228,27 @@ jobs:
           run_check script/vectorwarp-macos.test.sh
           run_check python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds 360
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build
+
+  homebrew-intel:
+    # Apple Silicon Homebrew is verified by homebrew.yml; run Intel clean-install verification in parallel from t=0.
+    name: Installed Homebrew package (macos-15-intel)
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      NONINTERACTIVE: 1
+      HOMEBREW_MAKE_JOBS: 4
+      HOMEBREW_NO_AUTOREMOVE: 1
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: Verify the installed Homebrew package
-        # Apple Silicon Homebrew is verified by homebrew.yml; keep Intel clean-install verification here.
-        if: matrix.runner == 'macos-15-intel'
-        env:
-          HOMEBREW_MAKE_JOBS: 4
-          HOMEBREW_NO_AUTOREMOVE: 1
         run: |
           script/package-homebrew-local.sh build/homebrew-ci --install-tap
           brew trust vectorwarp/local
@@ -204,6 +271,28 @@ jobs:
           brew uninstall vectorwarp/local/vectorwarp
           brew uninstall vectorwarp/local/vectorwarp-heimdall
           brew untap vectorwarp/local
-      - name: Clean self-hosted build workspace
-        if: always() && startsWith(runner.name, 'vectorwarp-')
-        run: rm -rf build
+
+  macos-check:
+    # Protected check label; aggregates local runtime and parallel Intel Homebrew verification.
+    name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})
+    needs: [local-runtime, homebrew-intel]
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require local runtime and Intel Homebrew verification
+        env:
+          RUNNER: ${{ matrix.runner }}
+          LOCAL_RESULT: ${{ needs.local-runtime.result }}
+          HOMEBREW_INTEL_RESULT: ${{ needs.homebrew-intel.result }}
+        run: |
+          printf 'runner=%s local-runtime=%s homebrew-intel=%s\n' \
+            "$RUNNER" "$LOCAL_RESULT" "$HOMEBREW_INTEL_RESULT"
+          [[ "$LOCAL_RESULT" == success ]] || exit 1
+          if [[ "$RUNNER" == macos-15-intel ]]; then
+            [[ "$HOMEBREW_INTEL_RESULT" == success ]] || exit 1
+          fi
