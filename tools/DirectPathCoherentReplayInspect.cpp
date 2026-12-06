@@ -1198,8 +1198,8 @@ int calibrateSearch(const char* manifestPath, const char* expectedHash, const ch
         candidateOnly += candidateHit && !ncHit; ncOnly += ncHit && !candidateHit;
       }
       w.Key("candidate_target_recovered"); w.Bool(candidateHit); w.Key("nc_target_recovered"); w.Bool(ncHit);
-      for (const auto& named : {std::make_pair("candidate", &decision.candidate), std::make_pair("nc", &decision.noncoherent)}) {
-        const auto& f = named.second->family; w.Key(named.first); w.StartObject();
+      const auto emit = [&](const char* key, const auto& winner) {
+        const auto& f = winner.family; w.Key(key); w.StartObject();
         w.Key("coherent"); w.Bool(f.raw.coherent); w.Key("depth"); w.Uint(f.raw.lineage.depth);
         w.Key("rate_index"); w.Uint(f.rateIndex); w.Key("row"); w.Uint(f.row); w.Key("column"); w.Uint(f.column);
         w.Key("delay_samples"); w.Int(f.delay); w.Key("doppler_hz"); w.Double(f.dopplerHz);
@@ -1213,7 +1213,7 @@ int calibrateSearch(const char* manifestPath, const char* expectedHash, const ch
         w.EndArray(); w.Key("support_end_samples"); w.StartArray();
         for (uint32_t age = 0; age < f.raw.lineage.depth; ++age) w.Uint64(f.raw.lineage.endSamples[age]);
         w.EndArray(); w.EndObject();
-      }
+      }; emit("candidate", decision.candidate); emit("nc", decision.noncoherent);
     }
     w.EndObject();
   }

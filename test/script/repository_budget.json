@@ -16677,6 +16677,62 @@
           222466
         ]
       }
+    },
+    {
+      "owner": "Fix GCC 12/14/16 -Werror packaging warnings and container replay pids limit (downward ratchet), 2026-12-06",
+      "purpose": "Remove unreachable null-pointer std::copy in src/process/ambiguity/GpuResidentInput.h (GCC 12 -Werror=nonnull), replace temporary std::pair range-for in tools/DirectPathCoherentReplayInspect.cpp with a direct helper lambda (GCC 13/14 -Werror=range-loop-construct and -Werror=dangling-reference), pass non-null dummy buffers in TestArrayReferencePhysical.cpp strict-workspace check (GCC 16 -Werror=nonnull), and cap processor_replay_test.py worker count to 1 inside pids-limited package test containers. Seals all 12 exact downward reductions.",
+      "rejected_reuse": "Removed dead null-pointer copy branch and unnecessary reference binding directly in existing helpers rather than suppressing warnings or adding wrappers.",
+      "cleanup_plan": "Seal all 12 downward reductions with zero spare headroom; no warning suppressions added.",
+      "changes": {
+        "lines:src": [
+          75184,
+          75183
+        ],
+        "context_characters:build-integration/contracts": [
+          1901422,
+          1901418
+        ],
+        "context_characters:native-ambiguity": [
+          773622,
+          773571
+        ],
+        "context_characters:operational-tools": [
+          807472,
+          807468
+        ],
+        "context_characters:production": [
+          9793041,
+          9792986
+        ],
+        "context_lines:native-ambiguity": [
+          14413,
+          14412
+        ],
+        "context_lines:production": [
+          179943,
+          179942
+        ],
+        "context_tokens:build-integration/contracts": [
+          469776,
+          469773
+        ],
+        "context_tokens:native-ambiguity": [
+          211757,
+          211736
+        ],
+        "context_tokens:operational-tools": [
+          197570,
+          197567
+        ],
+        "context_tokens:production": [
+          2479696,
+          2479672
+        ],
+        "oversized_bytes:tools/DirectPathCoherentReplayInspect.cpp": [
+          135909,
+          135905
+        ]
+      }
     }
   ],
   "context_snapshot": {
