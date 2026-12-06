@@ -258,12 +258,6 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
-      - name: Restore isolated browser-test cache (non-tag, not packaged)
-        if: github.ref_type != 'tag'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vectorwarp-test-browsers
-          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/browser/package-lock.json') }}
       - name: Install isolated browser-test dependencies (not packaged)
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/vectorwarp-test-browsers

@@ -16950,11 +16950,11 @@
         ],
         "context_characters:production": [
           9815768,
-          9838946
+          9838564
         ],
         "context_characters:release-ci": [
           163707,
-          180315
+          179933
         ],
         "context_characters:release-ci/contracts": [
           377009,
@@ -16978,11 +16978,11 @@
         ],
         "context_lines:production": [
           180308,
-          180747
+          180741
         ],
         "context_lines:release-ci": [
           3161,
-          3473
+          3467
         ],
         "context_lines:release-ci/contracts": [
           7206,
@@ -16998,11 +16998,11 @@
         ],
         "context_tokens:production": [
           2485240,
-          2491573
+          2491472
         ],
         "context_tokens:release-ci": [
           38017,
-          42622
+          42521
         ],
         "context_tokens:release-ci/contracts": [
           98350,
@@ -17018,7 +17018,7 @@
         ],
         "lines:.github": [
           3161,
-          3473
+          3467
         ],
         "lines:script": [
           28384,
