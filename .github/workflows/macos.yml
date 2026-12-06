@@ -182,7 +182,7 @@ jobs:
           package-manager-cache: false
       - name: Install runtime and Kraken build dependencies
         if: "!startsWith(runner.name, 'vectorwarp-')"
-        run: brew install cmake ninja ccache pkgconf armadillo fftw eigen uhd hackrf libusb vulkan-loader molten-vk glslang
+        run: brew install cmake ninja ccache pkgconf rapidyaml cpp-httplib armadillo fftw eigen uhd hackrf libusb vulkan-loader molten-vk glslang
       - name: Download built macOS artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -294,6 +294,7 @@ jobs:
         timeout-minutes: 25
         env:
           VECTORWARP_LAYOUT_INTERACTIONS: '1'
+          VECTORWARP_LAYOUT_WORKERS: '3'
           VECTORWARP_LAYOUT_REPORT: ../../build/macos/browser-acceptance/browser-layout.json
           VECTORWARP_LAYOUT_SCREENSHOTS: ../../build/macos/browser-acceptance/screenshots
         run: |
@@ -358,7 +359,7 @@ jobs:
           package-manager-cache: false
       - name: Install runtime dependencies
         if: "!startsWith(runner.name, 'vectorwarp-')"
-        run: brew install armadillo fftw uhd hackrf libusb vulkan-loader molten-vk glslang
+        run: brew install rapidyaml cpp-httplib armadillo fftw uhd hackrf libusb vulkan-loader molten-vk glslang
       - name: Download built macOS artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

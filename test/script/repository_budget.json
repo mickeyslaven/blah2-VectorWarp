@@ -17029,6 +17029,42 @@
       "purpose": "Parallelize CI fast-checks, browser-layout (Playwright cache + concurrent route/interaction suites), and ARM64 native-ctest sharding + Mesa/Vulkan shader cache in ci.yml; split monolithic macos.yml local-runtime into macos-build plus parallel shardable macos-replay-kraken, macos-lifecycle, and hosted t=0 macos-browser jobs while preserving the protected macos-check label; parallelize api/package.json test scripts via test/script/run-node-suite.cjs; parallelize prebuild_acceptance.py checks and use full CPU cores in artifact-plan.py native_package; parallelize fresh-install and upgrade verification in release-packages.yml (with non-tag test-only Playwright cache) and source closure + isolation verification in macos-standalone.yml; add parallel selective shards to script/local-preflight.sh.",
       "rejected_reuse": "Keeping monolithic serial macos.yml, single-core api/package.json scripts, hardcoded --jobs 2 package builds, and serial browser/container acceptance steps forces 18-33 minute wall times and full rebuild retries on isolated flakes. No DSP/CFAR/clutter/GPU numerical oracle, test coverage, release verification gate, or cache-free tagged release guarantee is weakened.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new production files, dependencies, or cross-owner contract edges added."
+    },
+    {
+      "changes": {
+        "context_characters:production": [
+          9838697,
+          9838782
+        ],
+        "context_characters:release-ci": [
+          180066,
+          180151
+        ],
+        "context_lines:production": [
+          180746,
+          180747
+        ],
+        "context_lines:release-ci": [
+          3472,
+          3473
+        ],
+        "context_tokens:production": [
+          2491493,
+          2491506
+        ],
+        "context_tokens:release-ci": [
+          42542,
+          42555
+        ],
+        "lines:.github": [
+          3472,
+          3473
+        ]
+      },
+      "owner": "VectorWarp release engineering, 2026-12-06",
+      "purpose": "Install rapidyaml and cpp-httplib runtime dependencies in sharded macOS downstream jobs and bound Chromium layout workers to 3 cores on hosted macos-15; align v0.1.42 release transition metadata.",
+      "rejected_reuse": "Leaving Intel macOS downstream shards missing libryml.0.16.dylib or oversubscribing 7 Chromium workers on 3-core hosted macos-15 causes deterministic failures.",
+      "cleanup_plan": "Exact sealed ceiling for the macOS runtime dependency and browser worker bound fix."
     }
   ],
   "context_snapshot": {
