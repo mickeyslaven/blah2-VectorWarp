@@ -6,12 +6,14 @@ Coherent fusion is also recomputed directly from the observed complex CAF and
 the declared array manifold; no expected value is inferred from fused output.
 """
 import cmath
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import copy
 import hashlib
 import math
+import multiprocessing
 import os
 import re
+import sys
 from pathlib import Path
 import threading
 
@@ -25,6 +27,11 @@ import unified_physical_corpus as corpus
 
 _SCENE_LOCKS_GUARD = threading.Lock()
 _SCENE_LOCKS = {}
+_REAL_RUN_CASE = corpus.run_case
+
+
+def _run_case_worker(binary, device, case, recording, scene):
+    return corpus.run_case(binary, device, case, recording, scene)
 
 
 def record(checks, name, value):
@@ -885,8 +892,29 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             })
 
     cpu_workers, gpu_workers = _worker_counts(contract, device_class)
-    cpu_pool = ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="corpus-cpu")
-    gpu_pool = ThreadPoolExecutor(max_workers=gpu_workers, thread_name_prefix="corpus-gpu")
+    overlap_subprocesses = (device_class == "fp64")
+
+    # Step A: Pre-synthesize all unique scenes for this scenario before forking
+    # any process pools (never fork while ThreadPoolExecutor threads are live).
+    if unique_scenes:
+        with ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="corpus-scene") as scene_pool:
+            scene_futures = [
+                scene_pool.submit(_ensure_scene, cache, key, recording, recipe)
+                for key, (recording, recipe) in unique_scenes.items()
+                if key not in cache
+            ]
+            for fut in scene_futures:
+                fut.result()
+
+    use_process_pool = (overlap_subprocesses and sys.platform == "linux"
+                        and corpus.run_case is _REAL_RUN_CASE)
+    if use_process_pool:
+        mp_ctx = multiprocessing.get_context("fork")
+        cpu_pool = ProcessPoolExecutor(max_workers=cpu_workers, mp_context=mp_ctx)
+        gpu_pool = ProcessPoolExecutor(max_workers=gpu_workers, mp_context=mp_ctx)
+    else:
+        cpu_pool = ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="corpus-cpu")
+        gpu_pool = ThreadPoolExecutor(max_workers=gpu_workers, thread_name_prefix="corpus-gpu")
     check_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="corpus-check")
     active_futures = set()
     futures_lock = threading.Lock()
@@ -901,38 +929,9 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             active_futures.discard(fut)
 
     try:
-        # Step A: Pre-synthesize all unique scenes for this scenario in parallel.
-        scene_futures = [
-            track(cpu_pool.submit(_ensure_scene, cache, key, recording, recipe))
-            for key, (recording, recipe) in unique_scenes.items()
-            if key not in cache
-        ]
-        for fut in scene_futures:
-            try:
-                fut.result()
-            finally:
-                untrack(fut)
-        del scene_futures
-
-        overlap_subprocesses = (device_class == "fp64")
-
-        def run_cpu_raw(unit):
-            scene = cache[unit["scene_key"]]
-            return corpus.run_case(
-                binary, device,
-                {"variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"]},
-                unit["recording"], scene)
-
-        def run_fault_control_raw(unit, reset_control):
-            scene = cache[unit["scene_key"]]
-            control_case = {
-                "variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"],
-                "noGap": True, **({"fault": "cpu-oracle-reset"} if reset_control else {})
-            }
-            return corpus.run_case(binary, device, control_case, unit["recording"], scene)
-
         for unit in units:
             scene = cache[unit["scene_key"]]
+            cpu_case = {"variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"]}
             gpu_specs = []
             needed_fault_resets = set()
             for v_idx, entry in enumerate(unit["variants"]):
@@ -953,28 +952,39 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             fault_controls = {}
             fault_control_lock = threading.Lock()
 
+            def fault_control_case(reset_control):
+                return {
+                    "variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"],
+                    "noGap": True, **({"fault": "cpu-oracle-reset"} if reset_control else {})
+                }
+
             def get_fault_control(reset_control):
                 with fault_control_lock:
                     if reset_control not in fault_controls:
-                        control = run_fault_control_raw(unit, reset_control)
+                        control = corpus.run_case(
+                            binary, device, fault_control_case(reset_control),
+                            unit["recording"], scene)
                         corpus.complete_publications(control)
                         control_proof = retained(control, evidence)
                         fault_controls[reset_control] = (control, control_proof)
                     return fault_controls[reset_control][0]
 
             if overlap_subprocesses:
-                # Phase 1 (fp64): Fan out all C++ blah2 subprocesses for this unit
-                # concurrently while keeping Python GIL contention near zero so
-                # fast GPUs receive SIGINT immediately at PUBLISHED_FRAMES.
-                cpu_future = track(cpu_pool.submit(run_cpu_raw, unit))
+                # Phase 1 (fp64): Run each C++ blah2 replay in an isolated worker
+                # process on Linux (own GIL) so CorpusSinks stops immediately at
+                # PUBLISHED_FRAMES without frame-budget overshoots.
+                cpu_future = track(cpu_pool.submit(
+                    _run_case_worker, binary, device, cpu_case, unit["recording"], scene))
                 fault_control_futures = {
-                    reset_flag: track(cpu_pool.submit(run_fault_control_raw, unit, reset_flag))
+                    reset_flag: track(cpu_pool.submit(
+                        _run_case_worker, binary, device, fault_control_case(reset_flag),
+                        unit["recording"], scene))
                     for reset_flag in sorted(needed_fault_resets)
                 }
                 gpu_jobs = {}
                 for kind, slot_key, payload in gpu_specs:
                     fut = track(gpu_pool.submit(
-                        corpus.run_case, binary, device, payload, unit["recording"], scene))
+                        _run_case_worker, binary, device, payload, unit["recording"], scene))
                     gpu_jobs[fut] = (kind, slot_key, payload)
 
                 completed_gpu = []
@@ -1002,7 +1012,7 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             else:
                 # Sequential low-memory path (fp32): never run >1 blah2 process at
                 # a time so host MemAvailable stays above the iGPU safety reserve.
-                cpu = run_cpu_raw(unit)
+                cpu = corpus.run_case(binary, device, cpu_case, unit["recording"], scene)
                 completed_gpu = None
 
             # Phase 2 (or sequential inline): Verify CPU baseline and all GPU runs
