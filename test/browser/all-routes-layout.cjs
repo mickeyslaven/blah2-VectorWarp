@@ -111,19 +111,77 @@ const server = http.createServer(async(request,response)=>{
 });
 async function connect(endpoint) {
   const socket=new WebSocket(endpoint); await once(socket,'open');
-  let id=0; const pending=new Map(),events=new Map();
+  let id=0; const pending=new Map(),events=new Map(),listeners=new Map();
   socket.addEventListener('message',event=>{
-    const value=JSON.parse(event.data); if(value.method){events.get(value.method)?.(value.params);return;}
+    const value=JSON.parse(event.data);
+    if(value.method){
+      events.get(value.method)?.(value.params);
+      const set=listeners.get(value.method);
+      if(set)for(const fn of [...set])fn(value.params);
+      return;
+    }
     const item=pending.get(value.id); if (!item) return;
     pending.delete(value.id);clearTimeout(item.timeout);
     value.error?item.reject(new Error(JSON.stringify(value.error))):item.resolve(value.result);
   });
-  return {socket,on(method,callback){events.set(method,callback);},send(method,params={}) {return new Promise((resolve,reject)=>{
+  return {socket,on(method,callback){events.set(method,callback);},addListener(method,callback){
+    let set=listeners.get(method);
+    if(!set){set=new Set();listeners.set(method,set);}
+    set.add(callback);
+    return ()=>set.delete(callback);
+  },send(method,params={}) {return new Promise((resolve,reject)=>{
     const next=++id,timeout=setTimeout(()=>{pending.delete(next);reject(new Error(`${method} timed out`));},30000);
     pending.set(next,{resolve,reject,timeout});socket.send(JSON.stringify({id:next,method,params}));
   });}};
 }
+async function runParallelOrchestrator() {
+  const requested=Number.parseInt(process.env.VECTORWARP_LAYOUT_WORKERS||'',10);
+  const controlShards=Number.isFinite(requested)&&requested>=2?Math.max(1,requested-3):4;
+  const roles=['routes','flows','census',...Array.from({length:controlShards},(_,i)=>`controls:${i}/${controlShards}`)];
+  const tmpDir=fs.mkdtempSync(path.join(os.tmpdir(),'vectorwarp-layout-workers-'));
+  const report={pages:pages.length,aliases,checks:[],issues:[],exceptions:[],missingAssets:[]};
+  if(process.env.VECTORWARP_LAYOUT_REPORT)fs.mkdirSync(path.dirname(process.env.VECTORWARP_LAYOUT_REPORT),{recursive:true});
+  if(process.env.VECTORWARP_LAYOUT_SCREENSHOTS)fs.mkdirSync(process.env.VECTORWARP_LAYOUT_SCREENSHOTS,{recursive:true});
+  try {
+    const settled=await Promise.allSettled(roles.map((role,index)=>new Promise((resolve,reject)=>{
+      const outPath=path.join(tmpDir,`worker-${index}.json`);
+      const started=Date.now();
+      const child=spawn(process.execPath,[__filename],{
+        env:{...process.env,VECTORWARP_LAYOUT_WORKER_ROLE:role,VECTORWARP_LAYOUT_WORKER_OUT:outPath,VECTORWARP_LAYOUT_REPORT:''},
+        stdio:['ignore','pipe','pipe']
+      });
+      let stderr='';
+      child.stdout.on('data',chunk=>{process.stdout.write(`[${role}] ${chunk}`);});
+      child.stderr.on('data',chunk=>{stderr+=chunk;process.stderr.write(`[${role}] ${chunk}`);});
+      child.on('error',reject);
+      child.on('close',(code,signal)=>{
+        const secs=((Date.now()-started)/1000).toFixed(1);
+        const partial=fs.existsSync(outPath)?JSON.parse(fs.readFileSync(outPath,'utf8')):null;
+        if(code===0&&!signal&&partial){console.log(`[worker ${role}] finished in ${secs}s`);resolve(partial);}
+        else reject(new Error(`Browser worker ${role} failed (${signal||`exit ${code}`}): ${partial?.failure?.message||stderr.slice(-800)}`));
+      });
+    })));
+    const firstRejection=settled.find(item=>item.status==='rejected');
+    if(firstRejection)throw firstRejection.reason;
+    const partials=settled.map(item=>item.value);
+    require('./setup-upgrade-fixture.cjs').finalizeMergedInteractions(report,partials);
+    if(process.env.VECTORWARP_LAYOUT_REPORT)fs.writeFileSync(process.env.VECTORWARP_LAYOUT_REPORT,JSON.stringify(report,null,2));
+    assert.equal(report.issues.length,0,JSON.stringify(report.issues.map(({route,state,width,reason,overflow,escaped})=>
+      ({route,state,width,reason,overflow,escaped})),null,2));
+    assert.deepEqual(report.exceptions,[],'Every reachable view must render without uncaught JavaScript exceptions');
+    assert.deepEqual(report.missingAssets,[],'Every reachable view must load its scripts, styles, images and fonts');
+    console.log(`${selectedRoutes.length} canonical/query views and ${report.checks.length} viewport/state checks passed.`);
+  } finally {
+    fs.rmSync(tmpDir,{recursive:true,force:true});
+  }
+}
 (async()=>{
+  const workerRole=process.env.VECTORWARP_LAYOUT_WORKER_ROLE||'';
+  if(!workerRole&&interactionFixture&&!process.env.VECTORWARP_LAYOUT_ROUTES&&
+     !process.env.VECTORWARP_LAYOUT_FIXTURE&&process.env.VECTORWARP_LAYOUT_WORKERS!=='1'){
+    await runParallelOrchestrator();
+    return;
+  }
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'vectorwarp-all-routes-'));
   let browser,client,currentRoute; const report={pages:pages.length,aliases,checks:[],issues:[],exceptions:[],missingAssets:[]};
   if(process.env.VECTORWARP_LAYOUT_REPORT)fs.mkdirSync(path.dirname(process.env.VECTORWARP_LAYOUT_REPORT),{recursive:true});
@@ -173,11 +231,47 @@ async function connect(endpoint) {
       {expression,returnByValue:true,awaitPromise:true});
       if(value.exceptionDetails)throw new Error(JSON.stringify(value.exceptionDetails));return value.result.value;};
     const base=`http://127.0.0.1:${server.address().port}`;
-    const navigate=async(route,requireView=true)=>{
+    const normalizeRoute=value=>value.replace(/\/(?=\?|$)/,'');
+    const navigate=async(route,requireView=true,expectedRedirect=null)=>{
       currentRoute=route;
-      const loaded=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error(`Load timed out: ${route}`)),30000);
-        client.on('Page.loadEventFired',()=>{clearTimeout(timeout);resolve();});});
-      await Promise.all([client.send('Page.navigate',{url:base+route}),loaded]);
+      let settled=false;
+      let timeout,pollTimer,unsubLoad=()=>{},unsubStopped=()=>{};
+      const loaded=new Promise((resolve,reject)=>{
+        const finish=()=>{
+          if(settled)return;
+          settled=true;
+          clearTimeout(timeout);
+          clearInterval(pollTimer);
+          unsubLoad();
+          unsubStopped();
+          resolve();
+        };
+        timeout=setTimeout(()=>{
+          if(settled)return;
+          settled=true;
+          clearInterval(pollTimer);
+          unsubLoad();
+          unsubStopped();
+          reject(new Error(`Load timed out: ${route}`));
+        },30000);
+        unsubLoad=client.addListener('Page.loadEventFired',()=>{if(!expectedRedirect)finish();});
+        unsubStopped=client.addListener('Page.frameStoppedLoading',()=>{
+          if(!expectedRedirect)evaluate('document.readyState==="complete"').then(ok=>{if(ok)finish();}).catch(()=>{});
+        });
+        pollTimer=setInterval(()=>{
+          if(expectedRedirect){
+            evaluate('({ready:document.readyState==="complete",loc:location.pathname+location.search})').then(state=>{
+              if(state?.ready&&normalizeRoute(state.loc)===normalizeRoute(expectedRedirect))finish();
+            }).catch(()=>{});
+          }else{
+            evaluate('document.readyState==="complete"&&!!document.querySelector(".app-nav")').then(ok=>{if(ok)finish();}).catch(()=>{});
+          }
+        },150);
+      });
+      const navResult=await client.send('Page.navigate',{url:base+route});
+      if(navResult?.errorText&&navResult.errorText!=='net::ERR_ABORTED')
+        throw new Error(`Navigation error for ${route}: ${navResult.errorText}`);
+      await loaded;
       await evaluate(`new Promise((resolve,reject)=>{const start=Date.now();const check=()=>{
         const root=document.querySelector('#view-root'),config=document.querySelector('#configuration');
         if(document.readyState==='complete'&&document.querySelector('.app-nav')&&
@@ -297,6 +391,7 @@ async function connect(endpoint) {
       const shot=await client.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
       fs.writeFileSync(path.join(process.env.VECTORWARP_LAYOUT_SCREENSHOTS,`${name}.png`),Buffer.from(shot.data,'base64'));
     };
+    if(!workerRole||workerRole==='routes'){
     for(const route of selectedRoutes){
       await navigate(route);
       for(const [width,height] of [[320,844],[390,844],[720,1280],[768,1024],[1440,900],[1080,1920]]){
@@ -363,18 +458,32 @@ async function connect(endpoint) {
     }
     // Compatibility URLs must reach the same tested canonical surfaces.
     for(const alias of process.env.VECTORWARP_LAYOUT_ROUTES?[]:aliases){
-      await navigate(alias.route,false);
+      await navigate(alias.route,false,alias.destination);
       const actual=await evaluate('location.pathname+location.search');
       assert.equal(actual.replace(/\/(?=\?|$)/,''),alias.destination.replace(/\/(?=\?|$)/,''),alias.route);
     }
-    if(interactionFixture)await require('./setup-upgrade-fixture.cjs').runInteractions({
-      fixture:interactionFixture,client,evaluate,navigate,record,screenshot,report,profile});
-    if(process.env.VECTORWARP_LAYOUT_REPORT)fs.writeFileSync(process.env.VECTORWARP_LAYOUT_REPORT,JSON.stringify(report,null,2));
-    assert.equal(report.issues.length,0,JSON.stringify(report.issues.map(({route,state,width,reason,overflow,escaped})=>
-      ({route,state,width,reason,overflow,escaped})),null,2));
-    assert.deepEqual(report.exceptions,[],'Every reachable view must render without uncaught JavaScript exceptions');
-    assert.deepEqual(report.missingAssets,[],'Every reachable view must load its scripts, styles, images and fonts');
-    console.log(`${selectedRoutes.length} canonical/query views and ${report.checks.length} viewport/state checks passed.`);
+    }
+    if(interactionFixture&&workerRole!=='routes'){
+      let phase='all',controlShard=null;
+      if(workerRole==='flows'||workerRole==='census')phase=workerRole;
+      else if(workerRole.startsWith('controls:')){
+        phase='controls';
+        const [index,total]=workerRole.slice('controls:'.length).split('/').map(Number);
+        controlShard={index,total};
+      }
+      await require('./setup-upgrade-fixture.cjs').runInteractions({
+        fixture:interactionFixture,client,evaluate,navigate,record,screenshot,report,profile,phase,controlShard});
+    }
+    if(process.env.VECTORWARP_LAYOUT_WORKER_OUT){
+      fs.writeFileSync(process.env.VECTORWARP_LAYOUT_WORKER_OUT,JSON.stringify(report));
+    }else{
+      if(process.env.VECTORWARP_LAYOUT_REPORT)fs.writeFileSync(process.env.VECTORWARP_LAYOUT_REPORT,JSON.stringify(report,null,2));
+      assert.equal(report.issues.length,0,JSON.stringify(report.issues.map(({route,state,width,reason,overflow,escaped})=>
+        ({route,state,width,reason,overflow,escaped})),null,2));
+      assert.deepEqual(report.exceptions,[],'Every reachable view must render without uncaught JavaScript exceptions');
+      assert.deepEqual(report.missingAssets,[],'Every reachable view must load its scripts, styles, images and fonts');
+      console.log(`${selectedRoutes.length} canonical/query views and ${report.checks.length} viewport/state checks passed.`);
+    }
   }catch(error){
     report.failure={route:currentRoute,message:error.message};
     console.error(`Browser acceptance failed: ${error.message}`);
@@ -384,7 +493,8 @@ async function connect(endpoint) {
     }
     throw error;
   }finally{
-    if(process.env.VECTORWARP_LAYOUT_REPORT)fs.writeFileSync(process.env.VECTORWARP_LAYOUT_REPORT,JSON.stringify(report,null,2));
+    if(process.env.VECTORWARP_LAYOUT_WORKER_OUT)fs.writeFileSync(process.env.VECTORWARP_LAYOUT_WORKER_OUT,JSON.stringify(report));
+    else if(process.env.VECTORWARP_LAYOUT_REPORT)fs.writeFileSync(process.env.VECTORWARP_LAYOUT_REPORT,JSON.stringify(report,null,2));
     await client?.send('Browser.close').catch(()=>browser?.kill('SIGTERM'));
     client?.socket.close();
     if(browser&&browser.exitCode===null)await Promise.race([once(browser,'exit'),new Promise(resolve=>setTimeout(resolve,3000))]);

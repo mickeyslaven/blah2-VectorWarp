@@ -99,9 +99,11 @@ function createFixture() {
   }};
 }
 
-async function runInteractions({fixture,client,evaluate,navigate,record,screenshot,report,profile}) {
+async function runInteractions({fixture,client,evaluate,navigate,record,screenshot,report,profile,phase='all',controlShard=null}) {
   const route='/display/configuration/';
   const observedActions=new Map(),visitedActions=new Map(),withheldActions=new Map();
+  const keyHash=str=>{let h=2166136261;for(let i=0;i<str.length;i++)h=Math.imul(h^str.charCodeAt(i),16777619);return h>>>0;};
+  const ownControl=key=>!controlShard||(keyHash(key)%controlShard.total===controlShard.index);
   // Semantic action identity survives editor replacement; repeated channel rows
   // share handlers, while each visible layout choice has its own title.
   const actionDescriptor=`e=>{const label=(e.getAttribute('aria-label')||e.textContent).replace(/\\s+/g,' ').trim();
@@ -301,6 +303,7 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
         if(action.label==='Use this layout')await check('geometry-layout-choice');
         await discard();return;
       }
+      if(phase==='census')return;
       throw new Error(`Unclassified visible action: ${action.key}`);
     };
     for(const [type,platform,width,options] of [['Usrp','linux',390,{}],['Kraken','linux',390,{}],['Kraken','linux',1440,{resident:true}],
@@ -339,8 +342,21 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
     report.actionInventory.visited=[...visitedActions].map(([action,result])=>({action,result}));
     report.actionInventory.notExecuted=[...withheldActions].filter(([key])=>!visitedActions.has(key)).map(([action,reason])=>({action,reason}));
     report.actionInventory.unexplained=[...observedActions.keys()].filter(key=>!visitedActions.has(key)&&!withheldActions.has(key));
-    assert.deepEqual(report.actionInventory.unexplained,[],'Every visible setup/settings action must be clicked or explicitly guarded');
-    console.log(`${report.actionInventory.visited.length} actions clicked; ${report.actionInventory.notExecuted.length} deliberately not executed; zero unexplained actions.`);
+    if(phase==='all'){
+      assert.deepEqual(report.actionInventory.unexplained,[],'Every visible setup/settings action must be clicked or explicitly guarded');
+      console.log(`${report.actionInventory.visited.length} actions clicked; ${report.actionInventory.notExecuted.length} deliberately not executed; zero unexplained actions.`);
+    }
+  };
+  const exportMergeState=()=>{
+    report._merge={
+      observedActions:[...observedActions.entries()],
+      visitedActions:[...visitedActions.entries()],
+      withheldActions:[...withheldActions.entries()],
+      observedControls:report._observedControls||[],
+      visitedControls:report._visitedControls||[],
+      unavailableControls:report._unavailableControls||[],
+      fileInputChecked:!!report._fileInputChecked
+    };
   };
   // Inventory uses the actual rendered controls, so adding an editable field
   // expands the gate automatically. Receiver/backend combinations remain the
@@ -404,7 +420,8 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
       observed.set(key,item.label);
       if(item.type==='file'){
         assert.equal(item.label,'Import station JSON file');
-        assert.ok(report.interactions.includes('catalog-preview-390'),'File picker exercised by real file import flow');
+        if(phase==='all')assert.ok(report.interactions.includes('catalog-preview-390'),'File picker exercised by real file import flow');
+        else report._fileInputChecked=true;
         visited.set(key,'File import interaction');return;
       }
       const next=alternate(item);
@@ -449,6 +466,9 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
     extraControls=async(scope,type='additional')=>{
       const items=await controls(scope);assert.ok(items.length,`Additional form must contain controls: ${scope}`);
       for(const item of items)await exercise(item,type,scope);
+      report._observedControls=[...observed.entries()];
+      report._visitedControls=[...visited.entries()];
+      report._unavailableControls=[...unavailable.entries()];
       report.controlInventory.visited=[...visited].map(([control,result])=>({control,result}));
       report.controlInventory.unavailable=[...unavailable].filter(([key])=>!visited.has(key)).map(([control,reason])=>({control,reason}));
       report.controlInventory.unvisited=[...observed.keys()].filter(key=>!visited.has(key)&&
@@ -457,49 +477,68 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
     };
     report.controlInventory={visited:[],unavailable:[],unvisited:[]};
     if(initializeOnly)return;
-    for(const [type,platform,width,options] of [['Usrp','linux',1440,{}],['Kraken','linux',390,{}],
-      ['RspDuo','darwin',1440,{}],['HackRF','darwin',390,{}],['Kraken','linux',1440,{resident:true}],
-      ['Usrp','linux',390,{channelized:true}]]){
-      await start(type,platform,width,options);
-      const baseline=await controls('#config-fields');
-      assert.ok(baseline.length>30,`${type}: settings inventory must not silently become empty`);
-      console.log(`Inventory ${type}/${platform}/${options.resident?'resident':options.channelized?'channelized':'direct'}: ${baseline.length} rendered controls`);
-      for(const item of baseline)if(item.available&&!item.disabled&&!item.readOnly)observed.set(identity(item,type),item.label);
-      for(const item of baseline)await exercise(item,type,'#config-fields');
-      // Dependent array edits can expose a remaining bearing group after its
-      // other fields move to the canonical technical controls.
-      const bearingDisclosure='.kraken-geometry [data-config-group="process.bearing"] > summary';
-      if(await evaluate(`!!${query(bearingDisclosure)}`)){
-        const previous=await evaluate('document.querySelector(".config-tabs [aria-selected=true]").dataset.tab');
-        await reveal(bearingDisclosure);const open=await evaluate(`${query(bearingDisclosure)}.parentElement.open`);
-        await click(bearingDisclosure);assert.equal(await evaluate(`${query(bearingDisclosure)}.parentElement.open`),!open);
-        await click(bearingDisclosure);assert.equal(await evaluate(`${query(bearingDisclosure)}.parentElement.open`),open);
-        await tab(previous);
+    const runConfigFields=phase==='all'||phase==='controls';
+    const runAuxControls=phase==='all'||phase==='flows';
+    if(runConfigFields){
+      for(const [type,platform,width,options] of [['Usrp','linux',1440,{}],['Kraken','linux',390,{}],
+        ['RspDuo','darwin',1440,{}],['HackRF','darwin',390,{}],['Kraken','linux',1440,{resident:true}],
+        ['Usrp','linux',390,{channelized:true}]]){
+        await start(type,platform,width,options);
+        const baseline=await controls('#config-fields');
+        assert.ok(baseline.length>30,`${type}: settings inventory must not silently become empty`);
+        if(!controlShard||controlShard.index===0)
+          console.log(`Inventory ${type}/${platform}/${options.resident?'resident':options.channelized?'channelized':'direct'}: ${baseline.length} rendered controls`);
+        for(const item of baseline)if(item.available&&!item.disabled&&!item.readOnly)observed.set(identity(item,type),item.label);
+        for(const item of baseline){
+          const key=identity(item,type);
+          if(item.disabled||item.readOnly){unavailable.set(key,item.reason||item.label||'Read-only capability');continue;}
+          if(!ownControl(key))continue;
+          await exercise(item,type,'#config-fields');
+        }
+        if(!controlShard||controlShard.index===0){
+          // Dependent array edits can expose a remaining bearing group after its
+          // other fields move to the canonical technical controls.
+          const bearingDisclosure='.kraken-geometry [data-config-group="process.bearing"] > summary';
+          if(await evaluate(`!!${query(bearingDisclosure)}`)){
+            const previous=await evaluate('document.querySelector(".config-tabs [aria-selected=true]").dataset.tab');
+            await reveal(bearingDisclosure);const open=await evaluate(`${query(bearingDisclosure)}.parentElement.open`);
+            await click(bearingDisclosure);assert.equal(await evaluate(`${query(bearingDisclosure)}.parentElement.open`),!open);
+            await click(bearingDisclosure);assert.equal(await evaluate(`${query(bearingDisclosure)}.parentElement.open`),open);
+            await tab(previous);
+          }
+          await check(`controls-${type}-${options.resident?'resident':options.channelized?'channelized':platform}-${width}`);
+        }
+        assert.equal(fixture.state.writes.length,0,'Control inventory never writes operational configuration');
       }
-      assert.equal(fixture.state.writes.length,0,'Control inventory never writes operational configuration');
-      await check(`controls-${type}-${options.resident?'resident':options.channelized?'channelized':platform}-${width}`);
     }
-    // Wizard fields use their ordinary native constraints and are restored before
-    // a step can save; saved/reloaded step behavior is covered by the flow above.
-    for(const step of [0,1,2,3,4,5]){
-      await start('Usrp','linux',390);await click('[data-start-setup]');await click(`[data-wizard-step="${step}"]`);
-      if(step===5)await click('.setup-wizard-automatic > summary');
-      for(const item of await controls('.setup-wizard'))await exercise(item,'wizard','.setup-wizard');
-      await check(`wizard-controls-${step}`);await click('[data-wizard-close]');
+    if(runAuxControls){
+      // Wizard fields use their ordinary native constraints and are restored before
+      // a step can save; saved/reloaded step behavior is covered by the flow above.
+      for(const step of [0,1,2,3,4,5]){
+        await start('Usrp','linux',390);await click('[data-start-setup]');await click(`[data-wizard-step="${step}"]`);
+        if(step===5)await click('.setup-wizard-automatic > summary');
+        for(const item of await controls('.setup-wizard'))await exercise(item,'wizard','.setup-wizard');
+        await check(`wizard-controls-${step}`);await click('[data-wizard-close]');
+      }
+      await start('Usrp','linux',390);await tab('capture');
+      await click('[data-site-action="edit"][data-site-role="rx"]');
+      for(const item of await controls('#site-dialog'))await exercise(item,'site','#site-dialog');
+      await check('site-dialog-controls');await button('#site-dialog','Cancel');
+      for(const item of await controls('#local-radar-nodes'))await exercise(item,'nodes','#local-radar-nodes');
+      await check('node-form-controls');
     }
-    await start('Usrp','linux',390);await tab('capture');
-    await click('[data-site-action="edit"][data-site-role="rx"]');
-    for(const item of await controls('#site-dialog'))await exercise(item,'site','#site-dialog');
-    await check('site-dialog-controls');await button('#site-dialog','Cancel');
-    for(const item of await controls('#local-radar-nodes'))await exercise(item,'nodes','#local-radar-nodes');
-    await check('node-form-controls');
+    report._observedControls=[...observed.entries()];
+    report._visitedControls=[...visited.entries()];
+    report._unavailableControls=[...unavailable.entries()];
     report.controlInventory.visited=[...visited].map(([control,result])=>({control,result}));
     report.controlInventory.unavailable=[...unavailable].filter(([key])=>!visited.has(key)).map(([control,reason])=>({control,reason}));
     report.controlInventory.unvisited=[...observed.keys()].filter(key=>!visited.has(key)&&
       unavailable.get(key)!=='Only one enabled choice; no alternative value exists');
-    assert.ok(visited.size>80,'Control inventory must cover the full shared and receiver-specific editor');
-    assert.deepEqual(report.controlInventory.unvisited,[],'Every visible editable control must be visited or have an explicit unavailable reason');
-    console.log(`${visited.size} editable controls exercised; ${report.controlInventory.unavailable.length} unavailable controls recorded.`);
+    if(phase==='all'){
+      assert.ok(visited.size>80,'Control inventory must cover the full shared and receiver-specific editor');
+      assert.deepEqual(report.controlInventory.unvisited,[],'Every visible editable control must be visited or have an explicit unavailable reason');
+      console.log(`${visited.size} editable controls exercised; ${report.controlInventory.unavailable.length} unavailable controls recorded.`);
+    }
   };
   report.interactions=[];
   report.reviewControls=[];
@@ -528,6 +567,8 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
   }
   await check('receiver-switches');
   };
+  await controlInventory(true);
+  if(phase==='all'||phase==='flows'){
   for(const width of [390,1440]){
     await start('Usrp','linux',width,{channelized:true});
     if(width===1440)await navigate(route+'?tab=capture');
@@ -611,8 +652,7 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
     await wait(`${query('#config-message')}.textContent.includes('Settings saved')`);
     assert.equal(fixture.state.config.process.multi_illuminator.enabled,false,'Direct mode can be restored');
   }
-  await controlInventory(true);
-  await receiverMatrix();
+  if(phase==='all')await receiverMatrix();
   for(const width of [390,1440]){
   // Site edits and hardware-rate refusals have a visible safe recovery path.
   await start('Usrp','linux',width);await tab('capture');await reveal(field('capture.fs'));
@@ -705,16 +745,72 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
     await start('Usrp','linux',width);
     const links=await evaluate('[...document.querySelectorAll(".app-nav a")].map(e=>e.getAttribute("href"))');
     for(const href of links){
-      const loaded=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error(`Navigation timed out: ${href}`)),20000);
-        client.on('Page.loadEventFired',()=>{clearTimeout(timeout);resolve();});});
+      let unsubNav=()=>{};
+      const loaded=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{unsubNav();reject(new Error(`Navigation timed out: ${href}`));},20000);
+        unsubNav=client.addListener('Page.loadEventFired',()=>{clearTimeout(timeout);unsubNav();resolve();});});
       await Promise.all([click(`.app-nav a[href="${href}"]`),loaded]);
       await wait(`location.pathname===${JSON.stringify(new URL(href,'http://fixture').pathname)}&&document.readyState==='complete'&&document.querySelector('.app-nav [aria-current="page"]')`,20000);
       await check(`navigation-${href.replace(/[^a-z0-9]/gi,'_')}-${width}`);
     }
   }
-  await actionCensus();
-  await controlInventory();
-  finalizeActions();
+  }
+  if(phase==='census'){
+    await receiverMatrix();
+    await actionCensus();
+  }else if(phase==='all'){
+    await actionCensus();
+  }
+  if(phase==='all'||phase==='controls'||phase==='flows'){
+    await controlInventory();
+  }
+  if(phase==='all'||phase==='census'){
+    finalizeActions();
+  }
+  exportMergeState();
+  if(phase==='all')console.log(`${report.interactions.length} setup/save/catalog/migration/node interaction checks passed.`);
+}
+function finalizeMergedInteractions(report,partials) {
+  const observedActions=new Map(),visitedActions=new Map(),withheldActions=new Map();
+  const observedControls=new Map(),visitedControls=new Map(),unavailableControls=new Map();
+  report.interactions=[];
+  report.reviewControls=[];
+  let fileInputChecked=false;
+  for(const partial of partials){
+    report.checks.push(...(partial.checks||[]));
+    report.issues.push(...(partial.issues||[]));
+    report.exceptions.push(...(partial.exceptions||[]));
+    report.missingAssets.push(...(partial.missingAssets||[]));
+    report.interactions.push(...(partial.interactions||[]));
+    for(const item of partial.reviewControls||[])if(!report.reviewControls.includes(item))report.reviewControls.push(item);
+    const merge=partial._merge;
+    if(!merge)continue;
+    if(merge.fileInputChecked)fileInputChecked=true;
+    for(const [k,v] of merge.observedActions||[])observedActions.set(k,v);
+    for(const [k,v] of merge.visitedActions||[])visitedActions.set(k,v);
+    for(const [k,v] of merge.withheldActions||[])if(!visitedActions.has(k))withheldActions.set(k,v);
+    for(const [k,v] of merge.observedControls||[])observedControls.set(k,v);
+    for(const [k,v] of merge.visitedControls||[])visitedControls.set(k,v);
+    for(const [k,v] of merge.unavailableControls||[])if(!visitedControls.has(k))unavailableControls.set(k,v);
+  }
+  for(const control of report.reviewControls)
+    if(!visitedControls.has(control))visitedControls.set(control,'Catalog preview control focused, changed and restored before confirmation');
+  if(fileInputChecked)assert.ok(report.interactions.includes('catalog-preview-390'),'File picker exercised by real file import flow');
+  report.actionInventory={
+    visited:[...visitedActions].map(([action,result])=>({action,result})),
+    notExecuted:[...withheldActions].filter(([key])=>!visitedActions.has(key)).map(([action,reason])=>({action,reason})),
+    unexplained:[...observedActions.keys()].filter(key=>!visitedActions.has(key)&&!withheldActions.has(key))
+  };
+  assert.deepEqual(report.actionInventory.unexplained,[],'Every visible setup/settings action must be clicked or explicitly guarded');
+  report.controlInventory={
+    visited:[...visitedControls].map(([control,result])=>({control,result})),
+    unavailable:[...unavailableControls].filter(([key])=>!visitedControls.has(key)).map(([control,reason])=>({control,reason})),
+    unvisited:[...observedControls.keys()].filter(key=>!visitedControls.has(key)&&
+      unavailableControls.get(key)!=='Only one enabled choice; no alternative value exists')
+  };
+  assert.ok(visitedControls.size>80,'Control inventory must cover the full shared and receiver-specific editor');
+  assert.deepEqual(report.controlInventory.unvisited,[],'Every visible editable control must be visited or have an explicit unavailable reason');
+  console.log(`${visitedControls.size} editable controls exercised; ${report.controlInventory.unavailable.length} unavailable controls recorded.`);
+  console.log(`${report.actionInventory.visited.length} actions clicked; ${report.actionInventory.notExecuted.length} deliberately not executed; zero unexplained actions.`);
   console.log(`${report.interactions.length} setup/save/catalog/migration/node interaction checks passed.`);
 }
-module.exports={createFixture,runInteractions};
+module.exports={createFixture,runInteractions,finalizeMergedInteractions};

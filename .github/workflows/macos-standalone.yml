@@ -111,7 +111,7 @@ jobs:
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           python3 script/artifact-plan.py checkout VkFFT build/VkFFT
-          BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs 4
+          BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
           if [[ ${VECTORWARP_CCACHE:-0} == 1 ]]; then ccache -s || true; fi
       - name: Stage and audit standalone runtime
         run: |
@@ -123,23 +123,12 @@ jobs:
           log_dir=$(mktemp -d)
           trap 'rm -rf "$log_dir"' EXIT
           pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          flush_checks() {
-            ((${#pids[@]})) || return 0
-            local i
-            for i in "${!pids[@]}"; do
-              echo "::group::${cmds[$i]}"
-              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-              cat "${logs[$i]}"
-              echo "::endgroup::"
-            done
-            pids=(); cmds=(); logs=()
-          }
           run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
             local log="$log_dir/$((log_seq++)).log"
             cmds+=("$*"); logs+=("$log")
             "$@" >"$log" 2>&1 &
             pids+=("$!")
-            if ((${#pids[@]} >= 4)); then flush_checks; fi
           }
           run_check node api/macos-receiver-management.test.js
           run_check node api/macos-platform.test.js
@@ -157,7 +146,12 @@ jobs:
           run_check python3 test/macos/source_closure_test.py
           run_check python3 test/macos/standalone_isolation_test.py
           run_check python3 test/macos/standalone_driver_probe_test.py
-          flush_checks
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"
+            echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Export exact corresponding-source closure
         env:
@@ -283,16 +277,23 @@ jobs:
           output.write_text("\n".join(lines) + "\n")
           api_output.write_text(json.dumps(metadata, sort_keys=True) + "\n")
           PY
+          source packaging/node-runtime.env
+          (
+            curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 "$NODE_BASE_URL/node-v${NODE_VERSION}.tar.gz" --output "$RUNNER_TEMP/node-source.tar.gz"
+            printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$RUNNER_TEMP/node-source.tar.gz" | shasum -a 256 --check
+          ) & node_src_pid=$!
+          (
+            git -C build/VkFFT archive --format=tar.gz --output "$RUNNER_TEMP/vkfft-source.tar.gz" "$(python3 script/artifact-plan.py pin VkFFT)"
+          ) & vkfft_src_pid=$!
+          (
+            curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 https://www.sqlite.org/copyright.html --output "$RUNNER_TEMP/sqlite-public-domain.html"
+            printf '%s  %s\n' '44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70' "$RUNNER_TEMP/sqlite-public-domain.html" | shasum -a 256 --check
+          ) & sqlite_src_pid=$!
           HOMEBREW_CACHE="$source_cache" brew ruby script/export-homebrew-formula-inputs.rb -- \
             --specs "$specs" --api-metadata "$api_metadata" \
             --output "$closure_inputs" --manifest "$closure_inputs/formula-inputs.json" \
             --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}"
-          source packaging/node-runtime.env
-          curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 "$NODE_BASE_URL/node-v${NODE_VERSION}.tar.gz" --output "$RUNNER_TEMP/node-source.tar.gz"
-          printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$RUNNER_TEMP/node-source.tar.gz" | shasum -a 256 --check
-          git -C build/VkFFT archive --format=tar.gz --output "$RUNNER_TEMP/vkfft-source.tar.gz" $(python3 script/artifact-plan.py pin VkFFT)
-          curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 https://www.sqlite.org/copyright.html --output "$RUNNER_TEMP/sqlite-public-domain.html"
-          printf '%s  %s\n' '44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70' "$RUNNER_TEMP/sqlite-public-domain.html" | shasum -a 256 --check
+          wait "$node_src_pid" "$vkfft_src_pid" "$sqlite_src_pid"
           python3 script/export-macos-source-closure.py \
             --inventory "$provenance/inventory.json" \
             --runtime-manifest "$GITHUB_WORKSPACE/build/standalone runtime/standalone.json" \
@@ -346,10 +347,22 @@ jobs:
           export VK_DRIVER_FILES="$runtime/share/vulkan/icd.d/MoltenVK_icd.json"
           export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
           unset PYTHONPATH NODE_PATH NODE_OPTIONS DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
-          "$runtime/python/bin/python3" -s -P test/recording/processor_replay_test.py --binary "$runtime/bin/blah2" 2>&1 | tee build/standalone-replay.log
-          "$runtime/python/bin/python3" -s -P test/macos/config_runtime_test.py --gpu-capable --binary "$runtime/bin/blah2" 2>&1 | tee build/standalone-config.log
-          "$runtime/python/bin/python3" -s -P test/macos/receiver_sdk_test.py --binary "$runtime/bin/blah2" 2>&1 | tee build/standalone-sdk-closure.log
-          "$runtime/python/bin/python3" -s -P test/macos/processor_lifecycle_test.py --standalone --app-root "$runtime" --binary "$runtime/bin/blah2" 2>&1 | tee build/standalone-lifecycle.log
+          iso_pids=(); iso_logs=(); iso_names=(); iso_failed=()
+          run_iso() {
+            local name="$1" log="$2"; shift 2
+            iso_names+=("$name"); iso_logs+=("$log")
+            "$@" >"$log" 2>&1 & iso_pids+=("$!")
+          }
+          run_iso "standalone-replay" build/standalone-replay.log "$runtime/python/bin/python3" -s -P test/recording/processor_replay_test.py --binary "$runtime/bin/blah2"
+          run_iso "standalone-config" build/standalone-config.log "$runtime/python/bin/python3" -s -P test/macos/config_runtime_test.py --gpu-capable --binary "$runtime/bin/blah2"
+          run_iso "standalone-sdk-closure" build/standalone-sdk-closure.log "$runtime/python/bin/python3" -s -P test/macos/receiver_sdk_test.py --binary "$runtime/bin/blah2"
+          run_iso "standalone-lifecycle" build/standalone-lifecycle.log "$runtime/python/bin/python3" -s -P test/macos/processor_lifecycle_test.py --standalone --app-root "$runtime" --binary "$runtime/bin/blah2"
+          for i in "${!iso_pids[@]}"; do
+            echo "::group::${iso_names[$i]}"
+            if ! wait "${iso_pids[$i]}"; then iso_failed+=("${iso_names[$i]}"); fi
+            cat "${iso_logs[$i]}"; echo "::endgroup::"
+          done
+          if ((${#iso_failed[@]})); then printf 'FAILED (%d):\n' "${#iso_failed[@]}" >&2; printf '  - %s\n' "${iso_failed[@]}" >&2; exit 1; fi
           if [ "${{ matrix.arch }}" = x86_64 ]; then
             # A/B observation of the exact Metal encoder path seen in the crash.
             # The default driver gate below is unchanged; this is not a waiver.

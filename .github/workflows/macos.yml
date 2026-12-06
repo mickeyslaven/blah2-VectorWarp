@@ -18,14 +18,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  local-runtime:
-    name: Local runtime and open receiver adapters (${{ matrix.runner }})
+  macos-build:
+    name: Build unified GPU processing and contracts (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
       NODE_PATH: ${{ github.workspace }}/api/node_modules
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -72,38 +72,33 @@ jobs:
         run: |
           python3 script/artifact-plan.py checkout VkFFT "$RUNNER_TEMP/VkFFT"
           echo "VKFFT_ROOT=$RUNNER_TEMP/VkFFT" >> "$GITHUB_ENV"
-      - name: Verify vendor header isolation from project warnings
-        run: python3 test/macos/rapidjson_system_include_test.py
-      - name: Verify GPU platform and receiver build contracts
+      - name: Verify GPU platform, vendor header isolation, and npm install contracts
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          run_check python3 test/macos/rapidjson_system_include_test.py
           run_check python3 test/packaging/test_gpu_platform_contract.py -v
           run_check python3 test/packaging/test_receiver_build.py ReceiverBuildContractTest.test_macos_default_shell_preserves_optional_receiver_arguments -v
+          run_check python3 test/macos/build_macos_npm_install_test.py
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"; echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run offline replay and qualification contract regressions
         # Data-only fixtures and fake children: no RF or physical GPU qualification.
         run: |
-          log_dir=$(mktemp -d)
-          trap 'rm -rf "$log_dir"' EXIT
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
           pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          flush_checks() {
-            ((${#pids[@]})) || return 0
-            local i
-            for i in "${!pids[@]}"; do
-              echo "::group::${cmds[$i]}"
-              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-              cat "${logs[$i]}"
-              echo "::endgroup::"
-            done
-            pids=(); cmds=(); logs=()
-          }
           run_check() {
-            local log="$log_dir/$((log_seq++)).log"
-            cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 &
-            pids+=("$!")
-            if ((${#pids[@]} >= 4)); then flush_checks; fi
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
           }
           run_check python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
           run_check python3 -m unittest discover -s test/script -p test_replay_session.py
@@ -113,30 +108,146 @@ jobs:
           run_check python3 test/script/test_operational_acceptance.py -v
           run_check python3 test/script/test_functional_acceptance.py -v
           run_check python3 test/script/test_export_cycles.py -v
-          flush_checks
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"; echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
-      - name: Verify npm 11 installs the API in an absolute artifact directory
-        run: python3 test/macos/build_macos_npm_install_test.py
       - name: Build unified GPU processing and open receiver adapters
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
           ccache -s || true
-      - name: Run synthetic processor replay
+      - name: Package built macOS artifact for downstream shards
+        run: tar -czf build/macos-artifact.tar.gz build/macos/artifact
+      - name: Upload built macOS artifact for downstream shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-build-${{ matrix.runner }}-${{ github.sha }}
+          path: build/macos-artifact.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+      - name: Preserve CTest diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-ctest-${{ matrix.runner }}-${{ github.sha }}
+          path: build/macos/cmake/Testing/Temporary/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build
+
+  macos-replay-kraken:
+    name: Replay, GPU probe, Kraken simulation, and API regressions (${{ matrix.runner }})
+    needs: macos-build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
+    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
+    timeout-minutes: 35
+    env:
+      NODE_PATH: ${{ github.workspace }}/api/node_modules
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      NONINTERACTIVE: 1
+      CCACHE_DIR: /tmp/vw-ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: '1'
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: '1'
+      VECTORWARP_CCACHE: '1'
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Restore ccache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache
+          key: ccache-macos-kraken-${{ matrix.runner }}-${{ github.sha }}
+          restore-keys: |
+            ccache-macos-kraken-${{ matrix.runner }}-
+            ccache-macos-${{ matrix.runner }}-
+      - id: node-pin
+        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up Node 24
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node-pin.outputs.version }}
+          package-manager-cache: false
+      - name: Install runtime and Kraken build dependencies
+        if: "!startsWith(runner.name, 'vectorwarp-')"
+        run: brew install cmake ninja ccache pkgconf armadillo fftw eigen uhd hackrf libusb vulkan-loader molten-vk glslang
+      - name: Download built macOS artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-build-${{ matrix.runner }}-${{ github.sha }}
+          path: build
+      - name: Extract built macOS artifact
+        run: tar -xzf build/macos-artifact.tar.gz
+      - name: Run replay, GPU probe, Kraken simulation, and API/DOM regressions in parallel
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
-          run_check bash -o pipefail -c 'python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json'
-          run_check bash -c 'build/macos/artifact/bin/blah2 --processing-capabilities > build/macos/processing-capabilities.json'
-          run_check bash -c 'build/macos/artifact/bin/blah2 --receiver-status > build/macos/receiver-capabilities.json'
-          run_check python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
-          run_check python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
+          npm ci --prefix api --ignore-scripts --no-audit --no-fund
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_track() {
+            local label="$1"; shift
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$label"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          run_replay_and_probe() {
+            set -euo pipefail
+            python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json
+            build/macos/artifact/bin/blah2 --processing-capabilities > build/macos/processing-capabilities.json
+            build/macos/artifact/bin/blah2 --receiver-status > build/macos/receiver-capabilities.json
+            python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
+            python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
+            python3 test/macos/standalone_driver_probe.py \
+              --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
+              --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+          }
+          run_kraken_pipeline() {
+            set -euo pipefail
+            python3 script/build-kraken-macos.py --jobs "$(sysctl -n hw.ncpu)" --test --output-dir build/macos/artifact
+            local klog kseq=0 kpids=() kcmds=() klogs=() kfail=()
+            klog=$(mktemp -d); trap 'rm -rf "$klog"' RETURN
+            krun() {
+              local l="$klog/$((kseq++)).log"; kcmds+=("$*"); klogs+=("$l")
+              "$@" >"$l" 2>&1 & kpids+=("$!")
+            }
+            krun python3 test/macos/kraken_adapter_test.py
+            krun python3 test/macos/kraken/native_simulation_test.py --heimdall build/macos/artifact/bin/heimdall --include build/macos/artifact/share/heimdall/include --output build/kraken-ci-simulation
+            krun python3 test/macos/kraken_pipeline_test.py --binary build/macos/artifact/bin/blah2 --heimdall build/macos/artifact/bin/heimdall --include build/macos/artifact/share/heimdall/include --output build/kraken-ci-pipeline
+            for i in "${!kpids[@]}"; do
+              echo "--- ${kcmds[$i]} ---"
+              if ! wait "${kpids[$i]}"; then kfail+=("${kcmds[$i]}"); fi
+              cat "${klogs[$i]}"
+            done
+            ((${#kfail[@]} == 0))
+          }
+          run_api_regressions() {
+            set -euo pipefail
+            local suite_jobs=2
+            (( $(sysctl -n hw.ncpu) >= 8 )) && suite_jobs=4
+            VECTORWARP_TEST_JOBS="$suite_jobs" npm test --prefix api
+            VECTORWARP_TEST_JOBS="$suite_jobs" npm run test:dom --prefix api
+            VECTORWARP_TEST_JOBS="$suite_jobs" node test/script/run-node-suite.cjs \
+              'node api/macos-platform.test.js && node api/macos-lifecycle-server.test.js && node api/receiver-management.test.js && node test/ui/deployment.test.js'
+          }
+          run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
+          run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
+          run_track "API and DOM regressions" run_api_regressions
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"; echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
-      - name: Probe the hosted GPU loader without claiming physical qualification
-        run: |
-          python3 test/macos/standalone_driver_probe.py \
-            --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
-            --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
       - name: Preserve hosted GPU loader diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -147,64 +258,39 @@ jobs:
             build/macos/processor-replay.json
             build/macos/processing-capabilities.json
             build/macos/receiver-capabilities.json
-            build/macos/cmake/Testing/Temporary/
           if-no-files-found: warn
           retention-days: 30
-      - name: Build local Kraken controller and simulate its native USB pipeline
-        run: |
-          python3 script/build-kraken-macos.py --jobs "$(sysctl -n hw.ncpu)" --test --output-dir build/macos/artifact
-          log_dir=$(mktemp -d)
-          trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            local log="$log_dir/$((log_seq++)).log"
-            cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 &
-            pids+=("$!")
-          }
-          run_check python3 test/macos/kraken_adapter_test.py
-          run_check python3 test/macos/kraken/native_simulation_test.py --heimdall build/macos/artifact/bin/heimdall --include build/macos/artifact/share/heimdall/include --output build/kraken-ci-simulation
-          run_check python3 test/macos/kraken_pipeline_test.py --binary build/macos/artifact/bin/blah2 --heimdall build/macos/artifact/bin/heimdall --include build/macos/artifact/share/heimdall/include --output build/kraken-ci-pipeline
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"
-            echo "::endgroup::"
-          done
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
-      - name: Run API and browser regressions
-        run: |
-          log_dir=$(mktemp -d)
-          trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          flush_checks() {
-            ((${#pids[@]})) || return 0
-            local i
-            for i in "${!pids[@]}"; do
-              echo "::group::${cmds[$i]}"
-              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-              cat "${logs[$i]}"
-              echo "::endgroup::"
-            done
-            pids=(); cmds=(); logs=()
-          }
-          run_check() {
-            local log="$log_dir/$((log_seq++)).log"
-            cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 &
-            pids+=("$!")
-            if ((${#pids[@]} >= 4)); then flush_checks; fi
-          }
-          run_check npm test --prefix api
-          run_check npm run test:dom --prefix api
-          run_check node api/macos-platform.test.js
-          run_check node api/macos-lifecycle-server.test.js
-          run_check node api/receiver-management.test.js
-          run_check node test/ui/deployment.test.js
-          flush_checks
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build
+
+  macos-browser:
+    # Pure Node + HTML + Chromium acceptance; runs from t=0 on hosted Apple Silicon without blocking the self-hosted Mac build runner.
+    name: Browser map, all routes and kiosk-responsive states (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      NODE_PATH: ${{ github.workspace }}/api/node_modules
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: node-pin
+        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up Node 24
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node-pin.outputs.version }}
+          package-manager-cache: false
+      - name: Install prebuild API dependencies
+        run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Restore Playwright Chromium cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/browser/package-lock.json') }}
       - name: Check real browser map, all routes and kiosk-responsive states
-        if: matrix.runner == 'macos-15'
         timeout-minutes: 25
         env:
           VECTORWARP_LAYOUT_INTERACTIONS: '1'
@@ -215,28 +301,83 @@ jobs:
           cd test/browser
           npx playwright install chromium
           export VECTORWARP_CHROME_EXECUTABLE="$(node -p "require('playwright').chromium.executablePath()")"
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
           run_check node locations.cjs
           run_check env VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node fusion-responsive.cjs
           run_check node statistics.cjs
           run_check node all-routes-layout.cjs
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"; echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve browser-route evidence
-        if: always() && matrix.runner == 'macos-15'
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: browser-layout-${{ matrix.runner }}-${{ github.sha }}
+          name: browser-layout-macos-15-${{ github.sha }}
           path: build/macos/browser-acceptance/
           if-no-files-found: warn
           retention-days: 14
+
+  macos-lifecycle:
+    name: Local lifecycle and endurance replay (${{ matrix.runner }})
+    needs: macos-build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
+    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
+    timeout-minutes: 20
+    env:
+      NODE_PATH: ${{ github.workspace }}/api/node_modules
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      NONINTERACTIVE: 1
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: node-pin
+        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up Node 24
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node-pin.outputs.version }}
+          package-manager-cache: false
+      - name: Install runtime dependencies
+        if: "!startsWith(runner.name, 'vectorwarp-')"
+        run: brew install armadillo fftw uhd hackrf libusb vulkan-loader molten-vk glslang
+      - name: Download built macOS artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-build-${{ matrix.runner }}-${{ github.sha }}
+          path: build
+      - name: Extract built macOS artifact
+        run: tar -xzf build/macos-artifact.tar.gz
       - name: Run local lifecycle and actual API/CPU replay integration
         timeout-minutes: 15
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          npm ci --prefix api --ignore-scripts --no-audit --no-fund
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
           run_check script/vectorwarp-macos.test.sh
           run_check python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds 360
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"; echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Clean self-hosted build workspace
         if: always() && startsWith(runner.name, 'vectorwarp-')
@@ -283,9 +424,9 @@ jobs:
           brew untap vectorwarp/local
 
   macos-check:
-    # Protected check label; aggregates local runtime and parallel Intel Homebrew verification.
+    # Protected check label; aggregates sharded build, replay/Kraken, lifecycle, browser, and Intel Homebrew verification.
     name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})
-    needs: [local-runtime, homebrew-intel]
+    needs: [macos-build, macos-replay-kraken, macos-lifecycle, macos-browser, homebrew-intel]
     if: always()
     strategy:
       fail-fast: false
@@ -294,15 +435,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require local runtime and Intel Homebrew verification
+      - name: Require all sharded macOS runtime, browser, and Intel Homebrew checks
         env:
           RUNNER: ${{ matrix.runner }}
-          LOCAL_RESULT: ${{ needs.local-runtime.result }}
+          BUILD_RESULT: ${{ needs.macos-build.result }}
+          REPLAY_KRAKEN_RESULT: ${{ needs.macos-replay-kraken.result }}
+          LIFECYCLE_RESULT: ${{ needs.macos-lifecycle.result }}
+          BROWSER_RESULT: ${{ needs.macos-browser.result }}
           HOMEBREW_INTEL_RESULT: ${{ needs.homebrew-intel.result }}
         run: |
-          printf 'runner=%s local-runtime=%s homebrew-intel=%s\n' \
-            "$RUNNER" "$LOCAL_RESULT" "$HOMEBREW_INTEL_RESULT"
-          [[ "$LOCAL_RESULT" == success ]] || exit 1
+          printf 'runner=%s macos-build=%s macos-replay-kraken=%s macos-lifecycle=%s macos-browser=%s homebrew-intel=%s\n' \
+            "$RUNNER" "$BUILD_RESULT" "$REPLAY_KRAKEN_RESULT" "$LIFECYCLE_RESULT" "$BROWSER_RESULT" "$HOMEBREW_INTEL_RESULT"
+          [[ "$BUILD_RESULT" == success && "$REPLAY_KRAKEN_RESULT" == success && "$LIFECYCLE_RESULT" == success ]] || exit 1
+          if [[ "$RUNNER" == macos-15 ]]; then
+            [[ "$BROWSER_RESULT" == success ]] || exit 1
+          fi
           if [[ "$RUNNER" == macos-15-intel ]]; then
             [[ "$HOMEBREW_INTEL_RESULT" == success ]] || exit 1
           fi

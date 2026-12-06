@@ -5,8 +5,10 @@ This is a source/contract gate.  Its receipt deliberately does not claim RF,
 physical-device, or radar-behaviour qualification.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -99,8 +101,10 @@ def main(argv=None, root=ROOT, command=invoke, changes=changed_paths):
         receipt["changed_paths"] = changed
         if any(native_path(path) for path in changed) and (not targets or not tests):
             raise ValueError("native changes require non-empty --native-target and --native-test declarations")
-        checks = [("diff_check_cached", ("git", "diff", "--check", "--cached")),
-                  ("diff_check", ("git", "diff", "--check")), *FAST_CHECKS]
+        fast_checks = [("diff_check_cached", ("git", "diff", "--check", "--cached")),
+                       ("diff_check", ("git", "diff", "--check")), *FAST_CHECKS]
+        native_targets = []
+        native_tests = []
         if not args.skip_target_build:
             # Cross-language admission is required in every native cohort.
             # Keep the bounded header-only probe even when callers omit it.
@@ -111,18 +115,40 @@ def main(argv=None, root=ROOT, command=invoke, changes=changed_paths):
                 r"^CMAKE_COMPILE_WARNING_AS_ERROR(?::[^=]+)?=ON$", cache.read_text(), re.M)
             if not enabled:
                 raise ValueError("configured build must set CMAKE_COMPILE_WARNING_AS_ERROR=ON")
-            checks.extend((f"native_target:{target}",
-                           ("cmake", "--build", str(args.build_dir), "--target", target))
-                          for target in targets)
-            checks.extend((f"native_test:{test}",
-                           ("ctest", "--test-dir", str(args.build_dir), "-R", f"^{re.escape(test)}$",
-                            "--output-on-failure", "--no-tests=error")) for test in tests)
-        for name, line in checks:
-            result = command(line, root)
-            result["name"] = name
-            receipt["commands"].append(result)
-            if result["returncode"]:
-                raise RuntimeError(f"{name} failed")
+            jobs = str(min(8, max(2, os.cpu_count() or 2)))
+            native_targets = [(f"native_target:{target}",
+                               ("cmake", "--build", str(args.build_dir), "--parallel", jobs, "--target", target))
+                              for target in targets]
+            native_tests = [(f"native_test:{test}",
+                             ("ctest", "--test-dir", str(args.build_dir), "-R", f"^{re.escape(test)}$",
+                              "--output-on-failure", "--no-tests=error")) for test in tests]
+        def run_batch(items, parallel=False):
+            if not parallel or len(items) <= 1 or command is not invoke:
+                for name, line in items:
+                    result = command(line, root)
+                    result["name"] = name
+                    receipt["commands"].append(result)
+                    if result["returncode"]:
+                        raise RuntimeError(f"{name} failed")
+                return
+            workers = min(len(items), max(2, min(8, os.cpu_count() or 2)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [(name, pool.submit(command, line, root)) for name, line in items]
+                failed = None
+                for name, future in futures:
+                    result = future.result()
+                    result["name"] = name
+                    receipt["commands"].append(result)
+                    if result["returncode"] and failed is None:
+                        failed = name
+                if failed is not None:
+                    raise RuntimeError(f"{failed} failed")
+        run_batch(fast_checks[:2], parallel=False)
+        run_batch(fast_checks[2:], parallel=True)
+        run_batch(native_targets, parallel=False)
+        serial_native = {"multiIlluminatorRadar", "residentTrackerSoftwareVulkanParity", "residentTemporalSoftwareVulkanParity"}
+        run_batch([item for item in native_tests if item[0].split(":", 1)[1] not in serial_native], parallel=True)
+        run_batch([item for item in native_tests if item[0].split(":", 1)[1] in serial_native], parallel=False)
         receipt["outcome"] = "passed"
         return 0
     except (OSError, RuntimeError, ValueError) as error:

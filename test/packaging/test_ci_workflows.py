@@ -153,9 +153,13 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(macos_jobs["homebrew-intel"]["runs-on"], "macos-15-intel")
         self.assertEqual(macos_jobs["homebrew-intel"]["if"],
                          "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')")
-        self.assertEqual(set(macos_jobs["macos-check"]["needs"]), {"local-runtime", "homebrew-intel"})
+        self.assertEqual(set(macos_jobs["macos-check"]["needs"]),
+                         {"macos-build", "macos-replay-kraken", "macos-lifecycle", "macos-browser", "homebrew-intel"})
         self.assertEqual(macos_jobs["macos-check"]["name"],
                          "CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})")
+        self.assertEqual(macos_jobs["macos-replay-kraken"]["needs"], "macos-build")
+        self.assertEqual(macos_jobs["macos-lifecycle"]["needs"], "macos-build")
+        self.assertNotIn("needs", macos_jobs["macos-browser"])
         package = workflow("release-packages.yml")["jobs"]["package"]
         self.assertNotIn("environment", package)
         self.assertEqual(package["strategy"]["matrix"], "${{ fromJSON(needs.validate.outputs.matrix) }}")
@@ -249,7 +253,7 @@ class WorkflowContracts(unittest.TestCase):
                       "Every package build must depend on exact-source API/native parity")
 
     def test_macos_installs_api_dependencies_before_native_ctest(self):
-        job = workflow("macos.yml")["jobs"]["local-runtime"]
+        job = workflow("macos.yml")["jobs"]["macos-build"]
         steps = job["steps"]
         install = next(index for index, step in enumerate(steps)
                        if "npm ci --prefix api" in step.get("run", ""))
@@ -263,7 +267,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(sum("npm ci --prefix api" in step.get("run", "") for step in steps), 1)
 
     def test_full_browser_route_matrix_is_required_on_linux_and_both_macs(self):
-        for name, job_name in (("ci.yml", "browser-layout"), ("macos.yml", "local-runtime")):
+        for name, job_name in (("ci.yml", "browser-layout"), ("macos.yml", "macos-browser")):
             job = workflow(name)["jobs"][job_name]
             step = next(s for s in job["steps"] if "node " in s.get("run", "") and
                         "all-routes-layout.cjs" in s["run"])
@@ -294,10 +298,10 @@ class WorkflowContracts(unittest.TestCase):
                 self.assertIn("patch", " ".join(s.get("run", "") for s in build_job["steps"]
                                                 if "apt-get install" in s.get("run", "")))
             else:
-                self.assertEqual(step["if"], "matrix.runner == 'macos-15'")
-                runners = job["strategy"]["matrix"]["runner"]
-                self.assertIn("github.event_name == 'pull_request'", runners)
-                self.assertIn('["macos-15","macos-15-intel"]', runners)
+                self.assertEqual(job["runs-on"], "macos-15")
+                build_runners = workflow("macos.yml")["jobs"]["macos-build"]["strategy"]["matrix"]["runner"]
+                self.assertIn("github.event_name == 'pull_request'", build_runners)
+                self.assertIn('["macos-15","macos-15-intel"]', build_runners)
             evidence = next(s for s in job["steps"] if s.get("with", {}).get("path", "").endswith("browser-acceptance/"))
             self.assertIn("always()", evidence["if"])
             self.assertEqual(int(evidence["with"]["retention-days"]), 14)
@@ -321,7 +325,7 @@ class WorkflowContracts(unittest.TestCase):
                     self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
 
     def test_offline_qualification_contracts_run_on_both_hosted_platforms(self):
-        for name, job_name in (("ci.yml", "fast-checks"), ("macos.yml", "local-runtime")):
+        for name, job_name in (("ci.yml", "fast-checks"), ("macos.yml", "macos-build")):
             job = workflow(name)["jobs"][job_name]
             with self.subTest(workflow=name):
                 step = next(step for step in job["steps"] if step.get("name") ==
