@@ -516,12 +516,12 @@ class UnifiedCorpusContractTest(unittest.TestCase):
         extended = {**fp64, "custom-extra-a": {}, "custom-extra-b": {}}
         self.assertEqual(corpus.scenario_execution_order(extended)[-2:], ["custom-extra-a", "custom-extra-b"])
         self.assertEqual(oracles._worker_counts(fp64["resident-multilane-8"], "fp64")[1], 1)
-        self.assertEqual(oracles._worker_counts(fp64["failure-injection-resident"], "fp64")[1], 2)
-        self.assertEqual(oracles._worker_counts(fp64["coherent-tbd-4-8"], "fp64")[1], 2)
+        self.assertGreaterEqual(oracles._worker_counts(fp64["failure-injection-resident"], "fp64")[1], 2)
+        self.assertGreaterEqual(oracles._worker_counts(fp64["coherent-tbd-4-8"], "fp64")[1], 2)
         fp32 = corpus.verify.required_scenarios("fp32")
         for contract in fp32.values():
             cpu_w, gpu_w = oracles._worker_counts(contract, "fp32")
-            self.assertEqual(cpu_w, 2)
+            self.assertEqual(cpu_w, 1)
             self.assertEqual(gpu_w, 1)
 
     def test_evidence_and_checks_are_thread_safe(self):

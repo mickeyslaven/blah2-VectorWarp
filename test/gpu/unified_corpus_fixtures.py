@@ -299,7 +299,7 @@ def configure(replay, variant, mode, recording, scene, root, api_port, ports, *,
         reference_mode="array_eigenbeam" if channels > 2 else "dedicated",
         reference_channels=list(range(channels)) if channels > 2 else [0],
         surveillance_channels=list(range(channels)) if channels > 2 else [1])
-    observer = {"directory": str(root / "observer"), "max_frames": 64,
+    observer = {"directory": str(root / "observer"), "max_frames": 256 if summary_only else 64,
                 "max_samples_per_channel": 4096, "max_map_cells": 8192, "max_bytes": 268435456}
     if summary_only:
         observer["summary_only"] = True
