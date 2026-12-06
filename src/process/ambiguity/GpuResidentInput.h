@@ -10,18 +10,13 @@ namespace blah2::resident {
 // before copying; preserve canonical capture order, including the reference.
 namespace detail {
 template<class V>
-auto copyCanonicalSamplesImpl(const V& values,std::complex<double>* dst,size_t n,int)
- -> decltype(values.data(),void()){
- if(n&&values.data())std::memcpy(dst,values.data(),n*sizeof(std::complex<double>));
+auto copySamples(const V& v,std::complex<double>* dst,size_t n,int)->decltype(v.data(),void()){
+ if(!n)return;
+ if(v.data())std::memcpy(dst,v.data(),n*sizeof(std::complex<double>));
+ else for(const auto& s:v)*dst++=s;
 }
 template<class V>
-void copyCanonicalSamplesImpl(const V& values,std::complex<double>* dst,size_t n,long){
- std::copy(values.begin(),values.end(),dst);
-}
-template<class V>
-void copyCanonicalSamples(const V& values,std::complex<double>* dst,size_t n){
- copyCanonicalSamplesImpl(values,dst,n,0);
-}
+void copySamples(const V& v,std::complex<double>* dst,size_t n,long){std::copy(v.begin(),v.end(),dst);}
 }
 template<class Capture,class Samples>
 void copyCanonicalInput(const Config& config,Span<std::complex<double>> output,
@@ -35,7 +30,7 @@ void copyCanonicalInput(const Config& config,Span<std::complex<double>> output,
  const auto copyOne=[&](size_t ch){
   const auto& values=samples(capture[ch]);
   auto* dst=output.data+ch*n;
-  detail::copyCanonicalSamples(values,dst,n);
+  detail::copySamples(values,dst,n,0);
  };
  if(capture.size()>1 && n>=65536){
   std::vector<std::thread> workers;

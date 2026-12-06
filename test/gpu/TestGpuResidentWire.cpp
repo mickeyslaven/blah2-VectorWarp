@@ -482,6 +482,11 @@ void topologyCases(){
  check(output[0]==capture[0][0]&&output[64]==capture[1][0],"Coordinator input copy silently remapped capture");
  copyCanonicalInput(reversed,{output.data(),output.size()},capture,samples);
  check(output[0]==capture[0][0]&&output[64]==capture[1][0],"Coordinator input copy followed surveillance order");
+ std::vector<std::deque<std::complex<double>>> dequeCapture(2);
+ dequeCapture[0].assign(64,{5,13});dequeCapture[1].assign(64,{17,19});
+ std::fill(output.begin(),output.end(),std::complex<double>{0,0});
+ copyCanonicalInput(c,{output.data(),output.size()},dequeCapture,[](const auto& d){return IqSampleView(d);});
+ check(output[0]==dequeCapture[0][0]&&output[64]==dequeCapture[1][0],"Deque-backed IqSampleView copy dropped samples");
  const auto before=output;capture[1].pop_back();
  reject([&]{copyCanonicalInput(c,{output.data(),output.size()},capture,samples);},"Coordinator accepted malformed channel length");
  check(output==before,"Malformed input partially overwrote canonical frame");
