@@ -115,7 +115,9 @@ jobs:
       - name: Build the shared all-receiver artifact
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
-          script/build-native.sh --backend all --gpu on --test --jobs "$(nproc)" --build-dir build/gpu-qualification
+          jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
+          ((jobs > 8)) && jobs=8
+          script/build-native.sh --backend all --gpu on --test --jobs "$jobs" --build-dir build/gpu-qualification
           ccache -s || true
           python3 test/recording/processor_replay_test.py --binary build/gpu-qualification/artifact/bin/blah2
           tar -C build/gpu-qualification -czf build/unified-gpu-artifact.tar.gz artifact

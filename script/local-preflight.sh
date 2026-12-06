@@ -93,7 +93,7 @@ podman run --rm --cpus=8 --memory=8g --memory-swap=12g --pids-limit=2048 \
     export CCACHE_DIR=/cache/ccache
     export VECTORWARP_CCACHE=1
     mkdir -p /cache/vcpkg /cache/ccache
-    script/build-native.sh --backend all --gpu on --test --jobs "$(nproc)" --build-dir /work/build-strix
+    script/build-native.sh --backend all --gpu on --test --jobs 6 --build-dir /work/build-strix
     python3 test/recording/processor_replay_test.py --binary /work/build-strix/artifact/bin/blah2
   '
 EOF

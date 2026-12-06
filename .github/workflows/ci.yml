@@ -314,7 +314,9 @@ jobs:
           python3 script/prebuild_acceptance.py "${args[@]}"
       - name: Build all native targets
         run: |
-          cmake --build build/ci --parallel "$(nproc)"
+          jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
+          ((jobs > 8)) && jobs=8
+          cmake --build build/ci --parallel "$jobs"
           ccache -s || true
       - name: Package built binaries and CTest metadata
         run: |
@@ -390,7 +392,9 @@ jobs:
           failed=()
           run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
           serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture)$'
-          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$(nproc)"
+          jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
+          ((jobs > 8)) && jobs=8
+          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$jobs"
           run_check ctest --test-dir build/ci --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
           run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -L performance
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
@@ -542,10 +546,10 @@ jobs:
       - name: Test fail-closed simulation audit
         run: python3 test/kraken/test_linux_simulator.py -v
       - name: Build pinned driver simulation
-        run: PATH="/usr/lib/ccache:$PATH" python3 test/kraken/build_linux_simulator.py --output-dir build/kraken-linux-prepared --jobs "$(nproc)"
+        run: PATH="/usr/lib/ccache:$PATH" python3 test/kraken/build_linux_simulator.py --output-dir build/kraken-linux-prepared --jobs 4
       - name: Build companion without hardware
         run: |
-          PATH="/usr/lib/ccache:$PATH" python3 script/build-kraken.py --output-dir build/kraken-bundled --jobs "$(nproc)" --test
+          PATH="/usr/lib/ccache:$PATH" python3 script/build-kraken.py --output-dir build/kraken-bundled --jobs 4 --test
           python3 test/packaging/test_bundled_kraken.py -v
           ccache -s || true
       - name: Test simulated loopback and calibration
