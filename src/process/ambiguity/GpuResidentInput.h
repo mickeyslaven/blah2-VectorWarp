@@ -12,8 +12,7 @@ namespace detail {
 template<class V>
 auto copyCanonicalSamplesImpl(const V& values,std::complex<double>* dst,size_t n,int)
  -> decltype(values.data(),void()){
- if(values.data()){std::memcpy(dst,values.data(),n*sizeof(std::complex<double>));return;}
- std::copy(values.begin(),values.end(),dst);
+ if(n&&values.data())std::memcpy(dst,values.data(),n*sizeof(std::complex<double>));
 }
 template<class V>
 void copyCanonicalSamplesImpl(const V& values,std::complex<double>* dst,size_t n,long){

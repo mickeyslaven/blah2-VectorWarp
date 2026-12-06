@@ -746,8 +746,19 @@ def main():
     binary = args.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("--binary must be an executable processor path")
+    def replay_worker_limit():
+        if Path("/run/.containerenv").exists() or Path("/.dockerenv").exists():
+            return 1
+        try:
+            pids_max = Path("/sys/fs/cgroup/pids.max").read_text().strip()
+            if pids_max.isdigit() and int(pids_max) < 2048:
+                return 1
+        except OSError:
+            pass
+        return min(4, os.cpu_count() or 1)
+
     def run_parallel(tasks):
-        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        with ThreadPoolExecutor(max_workers=replay_worker_limit()) as pool:
             futures = [pool.submit(fn, *fargs, **fkwargs) for fn, fargs, fkwargs in tasks]
             try:
                 return [future.result() for future in futures]

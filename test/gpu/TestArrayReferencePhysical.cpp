@@ -25,7 +25,12 @@ void checkStrictWorkspace(blah2::Context& context) {
   reference.bind(input);
   require(reference.frequencies().empty(),"Strict reference built an unused host spectrum frequency array");
   bool rejected=false;
-  try{reference.copySpectrum({});}catch(const std::logic_error&){rejected=true;}
+  std::vector<std::complex<double>> spectrum(1);
+  std::vector<double> db(1);
+  ReferenceOutputs out{};
+  out.spectrum=spectrum.data();
+  out.spectrumDb=db.data();
+  try{reference.copySpectrum(out);}catch(const std::logic_error&){rejected=true;}
   require(rejected,"Strict reference unexpectedly admitted spectrum readback");
 }
 void checkScaleAwareOracle() {
