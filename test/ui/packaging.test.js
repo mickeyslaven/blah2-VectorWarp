@@ -116,7 +116,7 @@ assert.match(read('src/capture/ReceiverLoader.cpp'),
 const ciWorkflow = read('.github/workflows/ci.yml');
 assert.ok(ciWorkflow.includes('name: upstream-diff-ubuntu-24.04-${{ github.sha }}'));
 assert.ok(ciWorkflow.includes('name: native-build-${{ matrix.runner }}-${{ github.sha }}'));
-assert.ok(ciWorkflow.includes('name: unified-ctest-${{ matrix.runner }}-${{ github.sha }}'));
+assert.ok(ciWorkflow.includes('name: unified-ctest-${{ matrix.runner }}-${{ matrix.shard }}-${{ github.sha }}'));
 
 for (const relative of [
   'script/package-native.sh',
