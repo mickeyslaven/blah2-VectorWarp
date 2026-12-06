@@ -84,6 +84,7 @@ jobs:
           tap_root="$(brew --repository vectorwarp/release-build)"
           cp "$GITHUB_WORKSPACE/packaging/homebrew/vectorwarp-uhd.rb" "$tap_root/Formula/vectorwarp-uhd.rb"
           if [[ "${{ steps.uhd-cache.outputs.cache-hit }}" == "true" ]]; then
+            brew trust --tap vectorwarp/release-build
             brew link --overwrite vectorwarp/release-build/vectorwarp-uhd
             brew test vectorwarp/release-build/vectorwarp-uhd
           else
