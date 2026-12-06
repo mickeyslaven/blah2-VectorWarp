@@ -347,22 +347,27 @@ jobs:
           export VK_DRIVER_FILES="$runtime/share/vulkan/icd.d/MoltenVK_icd.json"
           export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
           unset PYTHONPATH NODE_PATH NODE_OPTIONS DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
-          iso_pids=(); iso_logs=(); iso_names=(); iso_failed=()
+          # Run replay first so an early runtime failure preserves exact exit status and fails fast before secondary checks.
+          "$runtime/python/bin/python3" -s -P test/recording/processor_replay_test.py --binary "$runtime/bin/blah2" 2>&1 | tee build/standalone-replay.log
+          iso_pids=(); iso_logs=(); iso_names=(); iso_failed=(); iso_status=0
           run_iso() {
             local name="$1" log="$2"; shift 2
             iso_names+=("$name"); iso_logs+=("$log")
             "$@" >"$log" 2>&1 & iso_pids+=("$!")
           }
-          run_iso "standalone-replay" build/standalone-replay.log "$runtime/python/bin/python3" -s -P test/recording/processor_replay_test.py --binary "$runtime/bin/blah2"
           run_iso "standalone-config" build/standalone-config.log "$runtime/python/bin/python3" -s -P test/macos/config_runtime_test.py --gpu-capable --binary "$runtime/bin/blah2"
           run_iso "standalone-sdk-closure" build/standalone-sdk-closure.log "$runtime/python/bin/python3" -s -P test/macos/receiver_sdk_test.py --binary "$runtime/bin/blah2"
           run_iso "standalone-lifecycle" build/standalone-lifecycle.log "$runtime/python/bin/python3" -s -P test/macos/processor_lifecycle_test.py --standalone --app-root "$runtime" --binary "$runtime/bin/blah2"
           for i in "${!iso_pids[@]}"; do
             echo "::group::${iso_names[$i]}"
-            if ! wait "${iso_pids[$i]}"; then iso_failed+=("${iso_names[$i]}"); fi
+            if wait "${iso_pids[$i]}"; then rc=0; else rc=$?; fi
+            if ((rc != 0)); then
+              iso_failed+=("${iso_names[$i]}")
+              ((iso_status == 0)) && iso_status=$rc
+            fi
             cat "${iso_logs[$i]}"; echo "::endgroup::"
           done
-          if ((${#iso_failed[@]})); then printf 'FAILED (%d):\n' "${#iso_failed[@]}" >&2; printf '  - %s\n' "${iso_failed[@]}" >&2; exit 1; fi
+          if ((${#iso_failed[@]})); then printf 'FAILED (%d):\n' "${#iso_failed[@]}" >&2; printf '  - %s\n' "${iso_failed[@]}" >&2; exit "$iso_status"; fi
           if [ "${{ matrix.arch }}" = x86_64 ]; then
             # A/B observation of the exact Metal encoder path seen in the crash.
             # The default driver gate below is unchanged; this is not a waiver.
