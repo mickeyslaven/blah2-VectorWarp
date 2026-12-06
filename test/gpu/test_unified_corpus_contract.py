@@ -678,6 +678,39 @@ class UnifiedCorpusContractTest(unittest.TestCase):
             fixtures.write_scene = orig_write
             corpus.parity.digest = orig_digest
 
+    def test_retained_frame0_fail_closed_evidence_nonempty(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            evidence_dir = root / "gpu-feature-evidence"
+            evidence = corpus.Evidence(evidence_dir)
+            proof = oracles.retained({
+                "processorGeneration": "gen-0",
+                "case": {"fault": "allocation", "mode": "gpu-resident"},
+                "observer": [],
+                "config": {"capture": {"replay": True}},
+                "scene": {"recipe": {"lanes": 1}},
+                "products": {"timing": []},
+                "events": [{"boundary": "allocation", "frame": 0}],
+                "statuses": [],
+                "processorPid": 1234,
+                "log": "allocation failed",
+                "returncode": 1,
+                "calibrations": {},
+            }, evidence)
+            receipt = {
+                "evidenceDirectory": "gpu-feature-evidence",
+                "scenarios": [{
+                    "configSha256": proof["config"],
+                    "fixtureSha256": proof["fixtures"],
+                    "lineageSha256": proof["resolvedPlans"],
+                    "executionSha256": proof["execution"],
+                    "productsSha256": proof["products"],
+                    "oracleSha256": proof["log"],
+                    "checks": {"calibrations": {"evidenceSha256": proof["calibrations"]}},
+                }],
+            }
+            corpus.verify.validate_evidence_files(receipt, root / "features.json")
+
 
 if __name__ == "__main__":
     unittest.main()

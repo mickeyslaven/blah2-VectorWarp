@@ -68,10 +68,11 @@ def _compact_observer_record(row):
 
 
 def retained(run, evidence):
+    resolved_plans = {lane: sorted({corpus.resolved_plan_identity(run, row)
+        for row in run["observer"] if row["stage"] == "products" and row["lane"] == lane})
+        for lane in {row["lane"] for row in run["observer"]}}
     return {"generation": run["processorGeneration"], "case": run["case"],
-        "resolvedPlans": evidence.put({lane: sorted({corpus.resolved_plan_identity(run, row)
-            for row in run["observer"] if row["stage"] == "products" and row["lane"] == lane})
-            for lane in {row["lane"] for row in run["observer"]}}),
+        "resolvedPlans": evidence.put(resolved_plans or {"applicable": False}),
         "config": evidence.put(run["config"]), "fixtures": evidence.put(run["scene"]),
         "products": evidence.put(run["products"]), "execution": evidence.put({
             "observer": [_compact_observer_record(row) for row in run["observer"]],
