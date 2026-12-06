@@ -189,6 +189,23 @@ class ExactCandidatePromotion(unittest.TestCase):
         for version in (None, "1.2.4", "v1.2.3"):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "version mismatch"):
                 gate.receipt(envelope, run, SOURCE, version)
+
+    def test_steady_state_authorization_pins_exact_version_and_excludes_startup_only(self):
+        envelope, run, binding = fixture()
+        binding.update(evaluationMode=gate.monitor.STEADY_STATE_MODE, releaseVersion="1.2.3",
+                       candidateRunId=123, steadyStateAuthorizationSha256="1" * 64)
+        raw = json.dumps(binding)
+        envelope["bindingJson"] = raw
+        bound = envelope["summary"]["releaseBinding"]
+        bound.update(expected=binding, sha256=hashlib.sha256(raw.encode()).hexdigest())
+        regression = envelope["summary"]["latest"]["regressionEvidence"]
+        regression.update(evaluationMode=gate.monitor.STEADY_STATE_MODE,
+            bindingSha256=bound["sha256"], steadyStateAuthorizationSha256="1" * 64,
+            passYieldNonRegression="not-evaluated", startupSpikesExcluded=True, windowSeconds=600)
+        self.assertEqual(gate.receipt(envelope, run, SOURCE, "1.2.3"), binding)
+        for version in (None, "1.2.4", "v1.2.3"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "version mismatch"):
+                gate.receipt(envelope, run, SOURCE, version)
     def test_rebuild_or_deployment_mutation_cannot_replace_soaked_package(self):
         _, _, binding = fixture()
         name = binding["nodes"]["hp"]["packageFilename"]

@@ -76,8 +76,8 @@ def receipt(envelope, run, source, version=None):
         path.write_bytes(raw.encode())
         binding = monitor.load_binding(str(path))
     require(binding["sourceCommit"] == source, "soak source mismatch")
-    if monitor.acceptance_mode(binding) == monitor.FUNCTIONAL_MODE:
-        require(binding["releaseVersion"] == version, "functional authorization release version mismatch")
+    if monitor.acceptance_mode(binding) in (monitor.FUNCTIONAL_MODE, monitor.STEADY_STATE_MODE):
+        require(binding["releaseVersion"] == version, "scoped authorization release version mismatch")
     require(str(binding.get("candidateRunId")) == run["id"]
             and binding.get("candidateRunAttempt") == run["attempt"], "soak candidate run mismatch")
     summary = envelope.get("summary", {})

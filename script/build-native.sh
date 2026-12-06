@@ -230,7 +230,9 @@ if $RUN_TESTS; then
   run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$TEST_CMAKE_DIR" \
     "${cmake_args[@]}" -DBUILD_TESTING=ON -DBLAH2_OUTPUT_DIR="$TEST_OUTPUT_DIR"
   run cmake --build "$TEST_CMAKE_DIR" --parallel "$JOBS"
-  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -LE performance --parallel "$JOBS"
+  serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture)$'
+  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$JOBS"
+  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
   run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -L performance
 fi
 run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \

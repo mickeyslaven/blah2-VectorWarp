@@ -57,7 +57,17 @@ jobs:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
       - name: Install open-source build dependencies
-        run: brew install cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang
+        run: |
+          formulae=(cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            missing=()
+            for f in "${formulae[@]}"; do
+              brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f")
+            done
+            ((${#missing[@]} == 0)) || brew install "${missing[@]}"
+          else
+            brew install "${formulae[@]}"
+          fi
       - name: Pin VkFFT for the common Vulkan stages
         run: |
           python3 script/artifact-plan.py checkout VkFFT "$RUNNER_TEMP/VkFFT"
@@ -110,7 +120,7 @@ jobs:
       - name: Build unified GPU processing and open receiver adapters
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
-          script/build-macos.sh --backend all --gpu on --test --jobs 4
+          script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
           ccache -s || true
       - name: Run synthetic processor replay
         run: |
@@ -142,7 +152,7 @@ jobs:
           retention-days: 30
       - name: Build local Kraken controller and simulate its native USB pipeline
         run: |
-          python3 script/build-kraken-macos.py --jobs 4 --test --output-dir build/macos/artifact
+          python3 script/build-kraken-macos.py --jobs "$(sysctl -n hw.ncpu)" --test --output-dir build/macos/artifact
           log_dir=$(mktemp -d)
           trap 'rm -rf "$log_dir"' EXIT
           pids=(); cmds=(); logs=(); failed=(); log_seq=0

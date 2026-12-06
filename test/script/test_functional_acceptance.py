@@ -229,5 +229,90 @@ class FunctionalAcceptance(unittest.TestCase):
         fixtures.OperationalAcceptance.test_real_retained_cli_receipt_passes_monitor_and_revokes_success_on_failure(self)
 
 
+class SteadyStateAcceptance(unittest.TestCase):
+    sample = fixtures.OperationalAcceptance.sample
+    evaluate = fixtures.OperationalAcceptance.evaluate
+    checks = fixtures.OperationalAcceptance.checks
+
+    def setUp(self):
+        fixtures.OperationalAcceptance.setUp(self)
+        self.binding.update(evaluationMode=O.STEADY_STATE_MODE, releaseVersion="1.2.3",
+                            candidateRunId=123, candidateRunAttempt=1)
+        self.binding["nodes"]["peer"] = copy.deepcopy(self.binding["nodes"]["site"])
+        for sample in self.samples:
+            sample["nodes"]["peer"] = copy.deepcopy(sample["nodes"]["site"])
+            peer = copy.deepcopy(sample["statistics"]["nodes"][0])
+            peer["id"] = "peer"
+            sample["statistics"]["nodes"].append(peer)
+            for node in sample["statistics"]["nodes"]:
+                # Preexisting cold-startup spike/drop frozen before steady-state window.
+                node["timing"].update(cpi_ms=320.0, cadence_ms=500.0, backlog_ms=5.0,
+                    maximum_completed_cycle_ms=680.0, maximum_completion_interval_ms=865.0,
+                    drops=[168960000, 168960000], retired_cpis=1, retired_samples=30720000)
+        for index, sample in enumerate(self.samples):
+            frame = {"timestamp": sample["epoch"] * 1000, "illuminator_id": "primary",
+                "input_lineage": {"available": True, "sampleInterval": "half-open",
+                    "captureEpochExact": "0", "firstInputSampleExact": str(index * 1000),
+                    "endInputSampleExact": str((index + 1) * 1000)},
+                "trackerDiagnostics": {"schema": "vectorwarp-tracker-frame-diagnostics-v2",
+                    "truth_blind": True, "no_op": False, "lineage_resets": 0, "detections": 4},
+                "data": [{"id": "026A", "state": "COASTING", "measured": False, "source": "prediction",
+                    "associated_measured": [True, True, True]}]}
+            sample["nativeFrames"] = {name: copy.deepcopy(frame) for name in self.binding["nodes"]}
+        self.policy = {"schema": O.STEADY_STATE_POLICY_SCHEMA, "status": "reviewed-before-install",
+            "reviewedAtEpoch": 1700, "reviewEvidenceSha256": self.policy["reviewEvidenceSha256"],
+            "minimumFreeBytes": 1000, "maximumBacklogMs": 1000, "maximumSampleGapSeconds": 60}
+        self.inputs["schema"] = O.STEADY_STATE_INPUT_SCHEMA
+        self.authorization = {"schema": "vectorwarp-steady-state-release-authorization-v1",
+            "evaluationMode": O.STEADY_STATE_MODE, "sourceCommit": self.identity["sourceCommit"],
+            "releaseVersion": "1.2.3", "candidateRunId": 123, "candidateRunAttempt": 1,
+            "nodes": {name: self.identity for name in self.binding["nodes"]},
+            "windowSeconds": 600, "passYieldNonRegression": "not-evaluated",
+            "startupSpikesExcluded": True, "authorizedAtEpoch": 1699,
+            "reason": "Fixture-only explicit steady-state release authorization"}
+        self.authorize()
+
+    def authorize(self):
+        digest = self.archive.result(self.authorization)
+        self.policy["steadyStateAuthorizationSha256"] = digest
+        self.binding["steadyStateAuthorizationSha256"] = digest
+
+    def test_steady_state_accepts_frozen_startup_spikes_with_zero_new_loss(self):
+        receipt = self.evaluate()
+        self.assertEqual(set(self.checks().values()), {"accepted"})
+        self.assertEqual(receipt["evaluationMode"], O.STEADY_STATE_MODE)
+        self.assertTrue(receipt["startupSpikesExcluded"])
+        self.assertEqual(receipt["nodes"]["site"]["retiredCpis"], 0)
+        self.assertEqual(receipt["nodes"]["site"]["retiredSamples"], 0)
+        receipt["evidenceSha256"] = "9" * 64
+        self.assertEqual(monitor.verify_regression(receipt,
+            {"sha256": "2" * 64, "expected": self.binding}, 2600, 2000), [])
+
+    def test_steady_state_rejects_any_new_drop_retirement_or_deadline_breach(self):
+        self.samples[2]["statistics"]["nodes"][0]["timing"]["drops"] = [168960001, 168960000]
+        self.assertEqual(self.checks()["capture-health"], "rejected")
+        self.setUp()
+        self.samples[2]["statistics"]["nodes"][0]["timing"]["retired_cpis"] = 2
+        receipt = self.evaluate()
+        self.assertEqual(receipt["nodes"]["site"]["retiredCpis"], 1)
+        self.assertEqual(receipt["nodes"]["site"]["checks"]["capture-health"]["status"], "rejected")
+        self.setUp()
+        self.samples[2]["statistics"]["nodes"][0]["timing"]["cpi_ms"] = 501.0
+        self.assertEqual(self.checks()["cpi-deadlines"], "rejected")
+
+    def test_steady_state_requires_exact_authorization_and_rejects_substitution(self):
+        receipt = self.evaluate()
+        receipt["evidenceSha256"] = "9" * 64
+        binding = {"sha256": "2" * 64, "expected": self.binding}
+        for key, value in (("evaluationMode", O.MODE), ("steadyStateAuthorizationSha256", "0" * 64),
+                           ("startupSpikesExcluded", False), ("windowSeconds", 599)):
+            with self.subTest(key=key):
+                self.assertEqual(monitor.verify_regression({**receipt, key: value}, binding, 2600, 2000),
+                                 ["soak:regression-evidence-invalid"])
+        del self.binding["steadyStateAuthorizationSha256"]
+        with self.assertRaises(ValueError):
+            self.evaluate()
+
+
 if __name__ == "__main__":
     unittest.main()
