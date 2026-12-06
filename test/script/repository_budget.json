@@ -16733,6 +16733,42 @@
           135905
         ]
       }
+    },
+    {
+      "owner": "Restore deque-backed IqSampleView copy in GpuResidentInput.h without GCC 12 nonnull warning (downward ratchet), 2026-12-06",
+      "purpose": "Restore non-contiguous fallback loop in src/process/ambiguity/GpuResidentInput.h so deque-backed IqSampleView channels (where data() == nullptr) are copied into canonical resident input without triggering GCC 12 -Werror=nonnull via std::copy memmove lowering, and add a deque-backed IqSampleView regression check in test/gpu/TestGpuResidentWire.cpp. Seals all 7 exact downward reductions.",
+      "rejected_reuse": "Simplified the C++17 tag-dispatched copySamples helper directly in GpuResidentInput.h instead of suppressing compiler warnings or adding wrappers.",
+      "cleanup_plan": "Seal all 7 downward reductions with zero spare headroom; deque-backed IqSampleView regression test retained in TestGpuResidentWire.cpp.",
+      "changes": {
+        "lines:src": [
+          75183,
+          75178
+        ],
+        "context_characters:native-ambiguity": [
+          773571,
+          773403
+        ],
+        "context_characters:production": [
+          9792986,
+          9792818
+        ],
+        "context_lines:native-ambiguity": [
+          14412,
+          14407
+        ],
+        "context_lines:production": [
+          179942,
+          179937
+        ],
+        "context_tokens:native-ambiguity": [
+          211736,
+          211720
+        ],
+        "context_tokens:production": [
+          2479672,
+          2479656
+        ]
+      }
     }
   ],
   "context_snapshot": {
