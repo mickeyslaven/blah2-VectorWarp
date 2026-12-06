@@ -32,23 +32,34 @@ REGRESSION_CHECKS = ("detections", "measurement-backed-track-continuity",
 REGRESSION_RECEIPT_SCHEMA = 3
 WHOLE_PASS_MODE = "frozen-baseline-prospective-operational-v1"
 FUNCTIONAL_MODE = "bounded-functional-v1"
+STEADY_STATE_MODE = "operator-steady-state-v1"
 
 
 def acceptance_mode(binding):
-    """Default claims never silently acquire a functional-only exception."""
+    """Default claims never silently acquire a functional-only or steady-state exception."""
     mode = binding.get("evaluationMode", WHOLE_PASS_MODE)
-    if mode not in (WHOLE_PASS_MODE, FUNCTIONAL_MODE):
+    if mode not in (WHOLE_PASS_MODE, FUNCTIONAL_MODE, STEADY_STATE_MODE):
         raise ValueError("unknown release acceptance mode")
     if mode == FUNCTIONAL_MODE:
-        if (not isinstance(binding.get("functionalAuthorizationSha256"), str) or
+        if ("steadyStateAuthorizationSha256" in binding or
+                not isinstance(binding.get("functionalAuthorizationSha256"), str) or
                 not SHA256.fullmatch(binding["functionalAuthorizationSha256"]) or
                 not isinstance(binding.get("releaseVersion"), str) or
                 not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", binding["releaseVersion"]) or
                 any(not counter(binding.get(key)) or binding[key] == 0
                     for key in ("candidateRunId", "candidateRunAttempt"))):
             raise ValueError("functional acceptance requires exact one-release authorization")
-    elif "functionalAuthorizationSha256" in binding:
-        raise ValueError("functional authorization cannot substitute for whole-pass acceptance")
+    elif mode == STEADY_STATE_MODE:
+        if ("functionalAuthorizationSha256" in binding or
+                not isinstance(binding.get("steadyStateAuthorizationSha256"), str) or
+                not SHA256.fullmatch(binding["steadyStateAuthorizationSha256"]) or
+                not isinstance(binding.get("releaseVersion"), str) or
+                not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", binding["releaseVersion"]) or
+                any(not counter(binding.get(key)) or binding[key] == 0
+                    for key in ("candidateRunId", "candidateRunAttempt"))):
+            raise ValueError("steady-state acceptance requires exact one-release authorization")
+    elif "functionalAuthorizationSha256" in binding or "steadyStateAuthorizationSha256" in binding:
+        raise ValueError("scoped authorization cannot substitute for whole-pass acceptance")
     return mode
 
 
@@ -188,14 +199,29 @@ def verify_regression(receipt: dict, binding_receipt: dict, now: float,
         mode = acceptance_mode(binding_receipt["expected"])
     except ValueError:
         return ["soak:regression-evidence-invalid"]
-    functional_claim = (isinstance(receipt, dict) and not any(key in receipt for key in
-        ("functionalAuthorizationSha256", "passYieldNonRegression", "windowSeconds"))) if mode != FUNCTIONAL_MODE else (isinstance(receipt, dict) and
-        receipt.get("functionalAuthorizationSha256") == binding_receipt["expected"]["functionalAuthorizationSha256"] and
-        receipt.get("passYieldNonRegression") == "not-evaluated" and
-        receipt.get("windowSeconds") == 600 and
-        finite_number(receipt.get("evaluationStartEpoch")) and finite_number(receipt.get("evaluatedThroughEpoch")) and
-        receipt["evaluatedThroughEpoch"] - receipt["evaluationStartEpoch"] >= 600)
-    valid = (functional_claim and isinstance(receipt, dict) and receipt.get("schema") == REGRESSION_RECEIPT_SCHEMA and
+    if mode == FUNCTIONAL_MODE:
+        mode_claim = (isinstance(receipt, dict) and
+            "steadyStateAuthorizationSha256" not in receipt and
+            "startupSpikesExcluded" not in receipt and
+            receipt.get("functionalAuthorizationSha256") == binding_receipt["expected"]["functionalAuthorizationSha256"] and
+            receipt.get("passYieldNonRegression") == "not-evaluated" and
+            receipt.get("windowSeconds") == 600 and
+            finite_number(receipt.get("evaluationStartEpoch")) and finite_number(receipt.get("evaluatedThroughEpoch")) and
+            receipt["evaluatedThroughEpoch"] - receipt["evaluationStartEpoch"] >= 600)
+    elif mode == STEADY_STATE_MODE:
+        mode_claim = (isinstance(receipt, dict) and
+            "functionalAuthorizationSha256" not in receipt and
+            receipt.get("steadyStateAuthorizationSha256") == binding_receipt["expected"]["steadyStateAuthorizationSha256"] and
+            receipt.get("passYieldNonRegression") == "not-evaluated" and
+            receipt.get("startupSpikesExcluded") is True and
+            receipt.get("windowSeconds") == 600 and
+            finite_number(receipt.get("evaluationStartEpoch")) and finite_number(receipt.get("evaluatedThroughEpoch")) and
+            receipt["evaluatedThroughEpoch"] - receipt["evaluationStartEpoch"] >= 600)
+    else:
+        mode_claim = (isinstance(receipt, dict) and not any(key in receipt for key in
+            ("functionalAuthorizationSha256", "steadyStateAuthorizationSha256",
+             "startupSpikesExcluded", "passYieldNonRegression", "windowSeconds")))
+    valid = (mode_claim and isinstance(receipt, dict) and receipt.get("schema") == REGRESSION_RECEIPT_SCHEMA and
              receipt.get("evaluationMode") == mode and
              receipt.get("bindingSha256") == binding_receipt["sha256"] and
              receipt.get("policySha256") == binding_receipt["expected"]["regressionPolicySha256"] and
@@ -405,7 +431,8 @@ def node_identity(status: dict, process: dict) -> dict:
 
 def evaluate(name: str, status: dict, timing: dict, process: dict,
              previous: dict | None, acceleration: str,
-             clutter: str | None = None, maximum_cadence_ms: float = 600) -> tuple[list[str], dict]:
+             clutter: str | None = None, maximum_cadence_ms: float = 600,
+             ignore_preexisting_capture_loss: bool = False) -> tuple[list[str], dict]:
     failures = []
     now_ms = time.time() * 1000
     frame = status.get("lastFrameAt")
@@ -519,7 +546,7 @@ def evaluate(name: str, status: dict, timing: dict, process: dict,
                     failures.append(f"{name}:capture-{kind}")
     receiver_loss = continuity and any(int(value) for values in
         continuity["counters"].values() for value in values)
-    if (not previous or restarted) and (receiver_loss or
+    if ((not previous and not ignore_preexisting_capture_loss) or restarted) and (receiver_loss or
             any(any(values or []) for values in counters.values())):
         failures.append(f"{name}:preexisting-capture-loss")
 
@@ -667,7 +694,9 @@ def run_sample(state: Path) -> int:
             status, timing = (fetch(base + "/api/system/status"), fetch(base + "/api/timing"))
             node_failures, observation = evaluate(
                 name, status, timing, process, started["previous"].get(name),
-                node["acceleration"], node["clutterAcceleration"], node["maximumCadenceMs"])
+                node["acceleration"], node["clutterAcceleration"], node["maximumCadenceMs"],
+                ignore_preexisting_capture_loss=(binding is not None and
+                                                 acceptance_mode(binding) == STEADY_STATE_MODE))
             failures.extend(node_failures)
             if binding:
                 failures.extend(verify_binding(name, status, process, binding))

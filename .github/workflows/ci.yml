@@ -208,7 +208,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","vectorwarp-strix-ci"]') || matrix.runner }}
     timeout-minutes: 45
     env:
       VCPKG_FORCE_SYSTEM_BINARIES: 1
@@ -224,6 +224,15 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Configure persistent self-hosted build cache
+        if: startsWith(runner.name, 'vectorwarp-')
+        run: |
+          if [[ -d /cache ]]; then
+            mkdir -p /cache/vcpkg /cache/ccache
+            echo "VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg" >> "$GITHUB_ENV"
+            echo "VCPKG_BINARY_SOURCES=clear;files,/cache/vcpkg,readwrite" >> "$GITHUB_ENV"
+            echo "CCACHE_DIR=/cache/ccache" >> "$GITHUB_ENV"
+          fi
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up API Node
@@ -234,6 +243,7 @@ jobs:
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install SDR and GPU build dependencies
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -242,6 +252,7 @@ jobs:
             libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
             libasio-dev rapidjson-dev
       - name: Restore vcpkg binary cache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-vcpkg-cache
@@ -249,6 +260,7 @@ jobs:
           restore-keys: |
             vcpkg-${{ matrix.runner }}-
       - name: Restore ccache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
@@ -302,7 +314,9 @@ jobs:
           python3 script/prebuild_acceptance.py "${args[@]}"
       - name: Build all native targets
         run: |
-          cmake --build build/ci --parallel 4
+          jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
+          ((jobs > 8)) && jobs=8
+          cmake --build build/ci --parallel "$jobs"
           ccache -s || true
       - name: Package built binaries and CTest metadata
         run: |
@@ -329,6 +343,9 @@ jobs:
           path: build/ci/prebuild-acceptance.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build
 
   native-ctest:
     name: Native and software-Vulkan CTests (${{ matrix.runner }})
@@ -337,7 +354,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","vectorwarp-strix-ci"]') || matrix.runner }}
     timeout-minutes: 30
     steps:
       - name: Check out exact revision
@@ -354,6 +371,7 @@ jobs:
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install native CTest runtime and standalone-CMake dependencies
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -373,7 +391,11 @@ jobs:
         run: |
           failed=()
           run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
-          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance --parallel 4
+          serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture)$'
+          jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
+          ((jobs > 8)) && jobs=8
+          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$jobs"
+          run_check ctest --test-dir build/ci --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
           run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -L performance
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve native CTest evidence
@@ -386,6 +408,9 @@ jobs:
             build/ci/prebuild-acceptance.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build
 
   native-replay:
     name: Offline processor replay and corpus checks (${{ matrix.runner }})
@@ -394,7 +419,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","vectorwarp-strix-ci"]') || matrix.runner }}
     timeout-minutes: 25
     steps:
       - name: Check out exact revision
@@ -402,6 +427,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install replay runtime dependencies
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -434,6 +460,9 @@ jobs:
             build/ci/receiver-capabilities.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build
 
   test:
     # Protected branch required check name; aggregates all parallel build/test jobs.
@@ -479,7 +508,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","vectorwarp-strix-ci"]') || matrix.runner }}
     timeout-minutes: 30
     env:
       CCACHE_DIR: /tmp/vw-ccache-kraken
@@ -492,7 +521,15 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Configure persistent self-hosted ccache
+        if: startsWith(runner.name, 'vectorwarp-')
+        run: |
+          if [[ -d /cache ]]; then
+            mkdir -p /cache/ccache-kraken
+            echo "CCACHE_DIR=/cache/ccache-kraken" >> "$GITHUB_ENV"
+          fi
       - name: Restore Kraken ccache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache-kraken
@@ -500,6 +537,7 @@ jobs:
           restore-keys: |
             ccache-kraken-${{ matrix.runner }}-
       - name: Install native build dependencies
+        if: "!startsWith(runner.name, 'vectorwarp-')"
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -547,3 +585,6 @@ jobs:
           path: build/kraken-linux-review/
           if-no-files-found: warn
           retention-days: 14
+      - name: Clean self-hosted build workspace
+        if: always() && startsWith(runner.name, 'vectorwarp-')
+        run: rm -rf build

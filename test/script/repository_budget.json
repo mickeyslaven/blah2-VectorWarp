@@ -16805,6 +16805,138 @@
           36847
         ]
       }
+    },
+    {
+      "changes": {
+        "context_characters:build-release": [
+          670658,
+          671166
+        ],
+        "context_characters:build-release/contracts": [
+          420614,
+          422653
+        ],
+        "context_characters:operational-tools": [
+          807468,
+          825588
+        ],
+        "context_characters:operational-tools/contracts": [
+          680424,
+          690889
+        ],
+        "context_characters:production": [
+          9792884,
+          9815768
+        ],
+        "context_characters:release-ci": [
+          159451,
+          163707
+        ],
+        "context_characters:release-ci/contracts": [
+          376501,
+          377009
+        ],
+        "context_contract:operational-tools->script/build-macos.sh": [
+          0,
+          1
+        ],
+        "context_dynamic:operational-tools": [
+          614,
+          631
+        ],
+        "context_files:operational-tools": [
+          59,
+          60
+        ],
+        "context_files:operational-tools/contracts": [
+          32,
+          33
+        ],
+        "context_files:production": [
+          673,
+          674
+        ],
+        "context_imports:operational-tools": [
+          39,
+          42
+        ],
+        "context_lines:build-release": [
+          12956,
+          12960
+        ],
+        "context_lines:build-release/contracts": [
+          8506,
+          8535
+        ],
+        "context_lines:operational-tools": [
+          14342,
+          14639
+        ],
+        "context_lines:operational-tools/contracts": [
+          11883,
+          12093
+        ],
+        "context_lines:production": [
+          179938,
+          180308
+        ],
+        "context_lines:release-ci": [
+          3092,
+          3161
+        ],
+        "context_lines:release-ci/contracts": [
+          7202,
+          7206
+        ],
+        "context_tokens:build-release": [
+          167386,
+          167500
+        ],
+        "context_tokens:build-release/contracts": [
+          99381,
+          99736
+        ],
+        "context_tokens:operational-tools": [
+          197567,
+          201851
+        ],
+        "context_tokens:operational-tools/contracts": [
+          165450,
+          168242
+        ],
+        "context_tokens:production": [
+          2479672,
+          2485240
+        ],
+        "context_tokens:release-ci": [
+          36847,
+          38017
+        ],
+        "context_tokens:release-ci/contracts": [
+          98236,
+          98350
+        ],
+        "files:script": [
+          113,
+          114
+        ],
+        "lines:.github": [
+          3092,
+          3161
+        ],
+        "lines:script": [
+          28278,
+          28384
+        ],
+        "lines:tools": [
+          5050,
+          5245
+        ]
+      },
+      "owner": "VectorWarp release engineering, 2026-12-06",
+      "purpose": "Add explicit one-release operator-steady-state-v1 soak mode (excluding preexisting cold-startup spikes while keeping zero new drops/retirements, steady-state deadlines, exact package/binary binding, and vulkan-resident truth-blind native verification), route Linux x86_64 CI and GPU qualification builds to the self-hosted Strix runner with full-core local Mac parallelism and serial flaky CTests, and add one-command script/local-preflight.sh.",
+      "rejected_reuse": "Relaxing existing frozen-baseline-prospective-operational-v1 or bounded-functional-v1 checks in place was rejected so historical release semantics remain untouched; running serial-sensitive socket/timing CTests in parallel or repeating apt/brew installs on self-hosted runners was rejected due to CI latency and flakiness.",
+      "cleanup_plan": "Exact sealed ceiling for the steady-state soak contract, self-hosted CI workflow routing, and local preflight script; future edits must consolidate or append a separately reviewed chained adjustment."
     }
   ],
   "context_snapshot": {
