@@ -181,8 +181,9 @@ def native_package(args, root=None, package_script=None, output_dir=None):
         subprocess.run(["tar", "-C", temporary, "-xf", str(archive)], check=True)
         node = directory / name
         environment = {**os.environ, "PATH": str(node / "bin") + os.pathsep + os.environ["PATH"]}
+        jobs = str(max(2, min(os.cpu_count() or 2, 8)))
         subprocess.run(["bash", str(root / "script/build-native.sh"), "--backend", "all", "--gpu", "auto",
-                        "--build-dir", "build/package", "--jobs", "2", "--test"], cwd=root, env=environment, check=True)
+                        "--build-dir", "build/package", "--jobs", jobs, "--test"], cwd=root, env=environment, check=True)
         subprocess.run(["bash", str(package_script or root / "script/package-native.sh"), "--format", args.format,
                         "--artifact", "build/package/artifact", "--node-runtime", str(node),
                         "--version", args.version, "--distro", args.distro,

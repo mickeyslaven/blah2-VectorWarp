@@ -16937,6 +16937,98 @@
       "purpose": "Add explicit one-release operator-steady-state-v1 soak mode (excluding preexisting cold-startup spikes while keeping zero new drops/retirements, steady-state deadlines, exact package/binary binding, and vulkan-resident truth-blind native verification), route Linux x86_64 CI and GPU qualification builds to the self-hosted Strix runner with full-core local Mac parallelism and serial flaky CTests, and add one-command script/local-preflight.sh.",
       "rejected_reuse": "Relaxing existing frozen-baseline-prospective-operational-v1 or bounded-functional-v1 checks in place was rejected so historical release semantics remain untouched; running serial-sensitive socket/timing CTests in parallel or repeating apt/brew installs on self-hosted runners was rejected due to CI latency and flakiness.",
       "cleanup_plan": "Exact sealed ceiling for the steady-state soak contract, self-hosted CI workflow routing, and local preflight script; future edits must consolidate or append a separately reviewed chained adjustment."
+    },
+    {
+      "changes": {
+        "context_characters:build-release/contracts": [
+          422653,
+          423120
+        ],
+        "context_characters:operational-tools": [
+          825588,
+          831748
+        ],
+        "context_characters:production": [
+          9815768,
+          9838697
+        ],
+        "context_characters:release-ci": [
+          163707,
+          180066
+        ],
+        "context_characters:release-ci/contracts": [
+          377009,
+          378635
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          190139,
+          190549
+        ],
+        "context_characters:runtime-api": [
+          522793,
+          523203
+        ],
+        "context_lines:build-release/contracts": [
+          8535,
+          8536
+        ],
+        "context_lines:operational-tools": [
+          14639,
+          14766
+        ],
+        "context_lines:production": [
+          180308,
+          180746
+        ],
+        "context_lines:release-ci": [
+          3161,
+          3472
+        ],
+        "context_lines:release-ci/contracts": [
+          7206,
+          7233
+        ],
+        "context_tokens:build-release/contracts": [
+          99736,
+          99926
+        ],
+        "context_tokens:operational-tools": [
+          201851,
+          203409
+        ],
+        "context_tokens:production": [
+          2485240,
+          2491493
+        ],
+        "context_tokens:release-ci": [
+          38017,
+          42542
+        ],
+        "context_tokens:release-ci/contracts": [
+          98350,
+          98685
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          46827,
+          46997
+        ],
+        "context_tokens:runtime-api": [
+          128828,
+          128998
+        ],
+        "lines:.github": [
+          3161,
+          3472
+        ],
+        "lines:script": [
+          28384,
+          28511
+        ]
+      },
+      "owner": "2026-12-06 CI turbo parallelization and shardable retries",
+      "purpose": "Parallelize CI fast-checks, browser-layout (Playwright cache + concurrent route/interaction suites), and ARM64 native-ctest sharding + Mesa/Vulkan shader cache in ci.yml; split monolithic macos.yml local-runtime into macos-build plus parallel shardable macos-replay-kraken, macos-lifecycle, and hosted t=0 macos-browser jobs while preserving the protected macos-check label; parallelize api/package.json test scripts via test/script/run-node-suite.cjs; parallelize prebuild_acceptance.py checks and use full CPU cores in artifact-plan.py native_package; parallelize fresh-install and upgrade verification in release-packages.yml (with non-tag test-only Playwright cache) and source closure + isolation verification in macos-standalone.yml; add parallel selective shards to script/local-preflight.sh.",
+      "rejected_reuse": "Keeping monolithic serial macos.yml, single-core api/package.json scripts, hardcoded --jobs 2 package builds, and serial browser/container acceptance steps forces 18-33 minute wall times and full rebuild retries on isolated flakes. No DSP/CFAR/clutter/GPU numerical oracle, test coverage, release verification gate, or cache-free tagged release guarantee is weakened.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new production files, dependencies, or cross-owner contract edges added."
     }
   ],
   "context_snapshot": {

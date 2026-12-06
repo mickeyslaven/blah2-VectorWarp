@@ -62,8 +62,20 @@ jobs:
             --build-user nobody
       - name: Test GPU and receiver build contracts
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          finish_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+          }
           run_check python3 test/script/test_canonical_processing_architecture.py -v
           run_check python3 test/packaging/test_gpu_platform_contract.py -v
           run_check python3 test/packaging/test_release_matrix.py -v
@@ -72,12 +84,25 @@ jobs:
           run_check python3 test/script/test_soak_identity.py -v
           run_check python3 test/packaging/test_ci_workflows.py -v
           run_check python3 test/packaging/test_release_ci.py -v
+          finish_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run offline replay and qualification contract regressions
         # Data-only fixtures and fake children: no RF or physical GPU qualification.
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          finish_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+          }
           run_check python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
           run_check python3 -m unittest discover -s test/script -p test_replay_session.py
           run_check python3 -m unittest discover -s test/script -p test_run_isolated_iq_replay.py
@@ -86,42 +111,85 @@ jobs:
           run_check python3 test/script/test_operational_acceptance.py -v
           run_check python3 test/script/test_functional_acceptance.py -v
           run_check python3 test/script/test_export_cycles.py -v
+          finish_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run offline Pi packaging and diagnostics checks
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          finish_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+          }
           run_check python3 test/packaging/test_pi_image_manifest.py -v
           run_check python3 bench/test_pi_spike_diagnostics.py -v
           run_check python3 bench/test_live_rspduo_check.py -v
           run_check python3 bench/test_compare_outputs.py -v
+          finish_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run repository generator unit and ephemeral integration tests
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          run_serial() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          finish_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+          }
           run_check python3 test/packaging/test_repository.py -v
           run_check env VECTORWARP_REPOSITORY_INTEGRATION=1 python3 test/packaging/test_repository.py -v
           run_check python3 test/packaging/test_install_release.py -v
           run_check python3 test/packaging/test_receiver_updates.py -v
-          run_check sudo python3 test/packaging/test_receiver_workflow.py -v
           run_check python3 test/packaging/test_rpm_local_kit.py -v
-          run_check sudo python3 test/packaging/test_sdrplay_local_build.py -v
+          finish_checks
+          run_serial sudo python3 test/packaging/test_receiver_workflow.py -v
+          run_serial sudo python3 test/packaging/test_sdrplay_local_build.py -v
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run API and UI unit tests
         env:
           NODE_PATH: ${{ github.workspace }}/api/node_modules
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          run_suite() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          finish_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+          }
           run_check node --test api/heimdall-timing.test.js
           run_check python3 test/packaging/test_bundled_kraken.py -v
           run_check env VECTORWARP_LAUNCHER_TEST_API="$PWD/api" VECTORWARP_LAUNCHER_TEST_NODE="$(command -v node)" python3 test/packaging/test_launcher.py -v
-          run_check npm test --prefix api
-          run_check npm run test:receiver-management --prefix api
-          run_check npm run test:dom --prefix api
           run_check npm test --prefix services/report-relay
           run_check node test/ui/deployment.test.js
+          finish_checks
+          # Each npm suite parallelizes internally via run-node-suite.cjs; run suites sequentially to avoid CPU oversubscription.
+          run_suite npm test --prefix api
+          run_suite npm run test:receiver-management --prefix api
+          run_suite npm run test:dom --prefix api
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Exercise real unprivileged broker requests with NoNewPrivileges
         run: |
@@ -134,15 +202,29 @@ jobs:
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run staged native-package acceptance checks
         run: |
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
+          run_serial() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          finish_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+          }
           run_check node test/ui/packaging.test.js
           run_check python3 test/packaging/test_sdrplay_distribution.py -v
           run_check python3 test/packaging/test_install_docs.py -v
           run_check python3 test/packaging/test_gpu_setup.py -v
           run_check python3 test/packaging/test_receiver_build.py -v
-          run_check sudo python3 test/packaging/test_package_upgrade.py -v
           run_check node test/packaging/upgrade_state.test.js
+          finish_checks
+          run_serial sudo python3 test/packaging/test_package_upgrade.py -v
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Generate immutable upstream review artifact
         run: |
@@ -176,6 +258,11 @@ jobs:
           package-manager-cache: false
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Restore Playwright Chromium cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/browser/package-lock.json') }}
       - name: Check all browser routes and kiosk-responsive states
         timeout-minutes: 15
         env:
@@ -187,11 +274,20 @@ jobs:
           npm ci --prefix test/browser --ignore-scripts --no-audit --no-fund
           test/browser/node_modules/.bin/playwright install --with-deps chromium
           export VECTORWARP_CHROME_EXECUTABLE="$(node -p "require('./test/browser/node_modules/playwright').chromium.executablePath()")"
-          failed=()
-          run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          pids=(); cmds=(); logs=(); failed=(); log_seq=0
+          run_check() {
+            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
+            "$@" >"$log" 2>&1 & pids+=("$!")
+          }
           run_check env VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node test/browser/fusion-responsive.cjs
           run_check node test/browser/statistics.cjs
           run_check node test/browser/all-routes-layout.cjs
+          for i in "${!pids[@]}"; do
+            echo "::group::${cmds[$i]}"
+            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+            cat "${logs[$i]}"; echo "::endgroup::"
+          done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve browser evidence
         if: always()
@@ -219,6 +315,8 @@ jobs:
       CCACHE_COMPRESS: '1'
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: '1'
+      MESA_SHADER_CACHE_DIR: /tmp/vw-mesa-cache
+      VECTORWARP_VULKAN_CACHE_DIR: /tmp/vw-vulkan-cache
     steps:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -228,10 +326,12 @@ jobs:
         if: startsWith(runner.name, 'vectorwarp-')
         run: |
           if [[ -d /cache ]]; then
-            mkdir -p /cache/vcpkg /cache/ccache
+            mkdir -p /cache/vcpkg /cache/ccache /cache/mesa /cache/vulkan
             echo "VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg" >> "$GITHUB_ENV"
             echo "VCPKG_BINARY_SOURCES=clear;files,/cache/vcpkg,readwrite" >> "$GITHUB_ENV"
             echo "CCACHE_DIR=/cache/ccache" >> "$GITHUB_ENV"
+            echo "MESA_SHADER_CACHE_DIR=/cache/mesa" >> "$GITHUB_ENV"
+            echo "VECTORWARP_VULKAN_CACHE_DIR=/cache/vulkan" >> "$GITHUB_ENV"
           fi
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -267,9 +367,19 @@ jobs:
           key: ccache-linux-${{ matrix.runner }}-${{ github.sha }}
           restore-keys: |
             ccache-linux-${{ matrix.runner }}-
+      - name: Restore software-Vulkan shader cache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/vw-mesa-cache
+            /tmp/vw-vulkan-cache
+          key: swvulkan-${{ matrix.runner }}-${{ hashFiles('core/**', 'src/process/ambiguity/**', 'src/process/clutter/gpu/**') }}
+          restore-keys: |
+            swvulkan-${{ matrix.runner }}-
       - name: Bootstrap pinned dependencies
         run: |
-          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR" "$MESA_SHADER_CACHE_DIR" "$VECTORWARP_VULKAN_CACHE_DIR"
           python3 script/artifact-plan.py checkout vcpkg build/ci-deps/vcpkg
           build/ci-deps/vcpkg/bootstrap-vcpkg.sh -disableMetrics
           mkdir -p build/ci-manifest
@@ -348,19 +458,43 @@ jobs:
         run: rm -rf build
 
   native-ctest:
-    name: Native and software-Vulkan CTests (${{ matrix.runner }})
+    name: Native and software-Vulkan CTests (${{ matrix.runner }}${{ matrix.shard != 'all' && format(', {0}', matrix.shard) || '' }})
     needs: build-native
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - {runner: ubuntu-24.04, shard: all}
+          - {runner: ubuntu-24.04-arm, shard: resident}
+          - {runner: ubuntu-24.04-arm, shard: rest}
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","vectorwarp-strix-ci"]') || matrix.runner }}
     timeout-minutes: 30
+    env:
+      MESA_SHADER_CACHE_DIR: /tmp/vw-mesa-cache
+      VECTORWARP_VULKAN_CACHE_DIR: /tmp/vw-vulkan-cache
     steps:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Configure persistent self-hosted shader cache
+        if: startsWith(runner.name, 'vectorwarp-')
+        run: |
+          if [[ -d /cache ]]; then
+            mkdir -p /cache/mesa /cache/vulkan
+            echo "MESA_SHADER_CACHE_DIR=/cache/mesa" >> "$GITHUB_ENV"
+            echo "VECTORWARP_VULKAN_CACHE_DIR=/cache/vulkan" >> "$GITHUB_ENV"
+          fi
+      - name: Restore software-Vulkan shader cache
+        if: "!startsWith(runner.name, 'vectorwarp-')"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/vw-mesa-cache
+            /tmp/vw-vulkan-cache
+          key: swvulkan-${{ matrix.runner }}-${{ hashFiles('core/**', 'src/process/ambiguity/**', 'src/process/clutter/gpu/**') }}
+          restore-keys: |
+            swvulkan-${{ matrix.runner }}-
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up API Node
@@ -388,21 +522,33 @@ jobs:
         run: tar --use-compress-program=zstd -xf build/native-test-bundle.tar.zst
       - name: Run native, software Vulkan, and replay tests
         # Software parity refuses physical GPUs; protected hardware receipts remain required.
+        env:
+          CTEST_SHARD: ${{ matrix.shard }}
         run: |
+          mkdir -p "$MESA_SHADER_CACHE_DIR" "$VECTORWARP_VULKAN_CACHE_DIR"
           failed=()
           run_check() { echo "::group::$*"; "$@" || failed+=("$*"); echo "::endgroup::"; }
           serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture)$'
+          resident_test='^residentTrackerSoftwareVulkanParity$'
           jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
           ((jobs > 8)) && jobs=8
-          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$jobs"
-          run_check ctest --test-dir build/ci --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
-          run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -L performance
+          if [[ "$CTEST_SHARD" == resident ]]; then
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -R "$resident_test"
+          elif [[ "$CTEST_SHARD" == rest ]]; then
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance -E "^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture|residentTrackerSoftwareVulkanParity)$" --parallel "$jobs"
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -L performance
+          else
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$jobs"
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
+            run_check ctest --test-dir build/ci --output-on-failure --no-tests=error -L performance
+          fi
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve native CTest evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: unified-ctest-${{ matrix.runner }}-${{ github.sha }}
+          name: unified-ctest-${{ matrix.runner }}-${{ matrix.shard }}-${{ github.sha }}
           path: |
             build/ci/Testing/Temporary/
             build/ci/prebuild-acceptance.json

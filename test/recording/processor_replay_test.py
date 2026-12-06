@@ -747,14 +747,19 @@ def main():
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("--binary must be an executable processor path")
     def replay_worker_limit():
-        if Path("/run/.containerenv").exists() or Path("/.dockerenv").exists():
-            return 1
+        override = os.environ.get("VECTORWARP_REPLAY_WORKERS", "").strip()
+        if override.isdigit() and int(override) >= 1:
+            return int(override)
+        pids_limited = False
         try:
             pids_max = Path("/sys/fs/cgroup/pids.max").read_text().strip()
             if pids_max.isdigit() and int(pids_max) < 2048:
                 return 1
+            pids_limited = pids_max.isdigit() or pids_max == "max"
         except OSError:
             pass
+        if not pids_limited and (Path("/run/.containerenv").exists() or Path("/.dockerenv").exists()):
+            return 1
         return min(4, os.cpu_count() or 1)
 
     def run_parallel(tasks):

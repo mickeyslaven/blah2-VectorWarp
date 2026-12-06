@@ -265,10 +265,13 @@ jobs:
           npm ci --prefix test/browser --ignore-scripts --no-audit --no-fund
           test/browser/node_modules/.bin/playwright install --with-deps chromium --only-shell
           node test/browser/locations.cjs
-      - name: Prove a fresh package starts its installed services and works in Chromium
+      - name: Prove fresh install, Chromium UI, and published-package upgrade in parallel
         env:
           DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
           PINNED_IMAGE: ${{ matrix.image }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/vectorwarp-test-browsers
         run: |
           set -euo pipefail
@@ -277,61 +280,58 @@ jobs:
             *) image=$PINNED_IMAGE ;;
           esac
           package=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
-          test_command=(bash script/test-installed-package.sh --package "$package" --image "$image"
-            --evidence service-evidence --browser-modules test/browser/node_modules)
-          if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
-            test_command=(python3 test/packaging/fedora_apparmor_ci.py -- "${test_command[@]}")
-          fi
-          sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" \
-            "${test_command[@]}"
-      - name: Download the previous published package for this exact target
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          set -euo pipefail
-          candidate_tag=
-          if [[ $GITHUB_REF_TYPE == tag ]]; then candidate_tag=$GITHUB_REF_NAME; fi
-          mkdir -p previous-package
-          script/download-previous-package.sh --distro '${{ matrix.distro }}' \
-            --arch '${{ matrix.arch }}' --candidate-tag "$candidate_tag" --candidate-version "$VERSION" \
-            --output previous-package | tee previous-package/resolution.txt
-      - name: Build the pinned preceding release only for a newly introduced target
-        if: matrix.distro == 'fedora43'
-        run: |
-          set -euo pipefail
-          if [[ -f previous-package/bootstrap-request.json ]]; then
-            podman run --rm --userns=keep-id --user root --security-opt label=disable \
-              -v "$GITHUB_WORKSPACE:/src:Z" -w /src '${{ matrix.image }}' \
-              bash -euo pipefail -c '
-                dnf --assumeyes install ca-certificates cpio file gcc-c++ cmake curl git ninja-build pkgconf-pkg-config python3 sudo tar unzip util-linux xz zip \
-                  fftw-devel armadillo-devel vulkan-loader-devel glslang-devel rpm-build uhd-devel boost-devel hackrf-devel libusb1-devel eigen3-devel openssl-devel zlib-devel patch
-                python3 test/packaging/new_target_upgrade.py build \
-                  --request previous-package/bootstrap-request.json --output previous-package
-              '
-          fi
-      - name: Upgrade the published package to the candidate without replacing the SDR ecosystem
-        env:
-          DISTRO: ${{ matrix.distro }}
-          ARCH: ${{ matrix.arch }}
-          PINNED_IMAGE: ${{ matrix.image }}
-        run: |
-          set -euo pipefail
-          case "$DISTRO" in
-            ubuntu24.04) image=docker.io/library/ubuntu:24.04 ;;
-            *) image=$PINNED_IMAGE ;;
-          esac
-          previous=$(find previous-package -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
-          candidate=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
-          command=(bash script/test-package-upgrade.sh --previous "$previous" \
-            --candidate "$candidate" --image "$image" --evidence upgrade-evidence)
-          if [[ $DISTRO == ubuntu22.04 && $ARCH == amd64 ]]; then
-            command+=(--dragonos-uhd-fixture)
-          fi
-          if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
-            command=(python3 test/packaging/fedora_apparmor_ci.py -- "${command[@]}")
-          fi
-          sudo env "PATH=$PATH" "${command[@]}"
+          run_fresh_install() {
+            set -euo pipefail
+            local test_command=(bash script/test-installed-package.sh --package "$package" --image "$image"
+              --evidence service-evidence --browser-modules test/browser/node_modules)
+            if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
+              test_command=(python3 test/packaging/fedora_apparmor_ci.py -- "${test_command[@]}")
+            fi
+            sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" \
+              "${test_command[@]}"
+          }
+          run_upgrade_path() {
+            set -euo pipefail
+            local candidate_tag=
+            if [[ $GITHUB_REF_TYPE == tag ]]; then candidate_tag=$GITHUB_REF_NAME; fi
+            mkdir -p previous-package
+            script/download-previous-package.sh --distro "$DISTRO" \
+              --arch "$ARCH" --candidate-tag "$candidate_tag" --candidate-version "$VERSION" \
+              --output previous-package | tee previous-package/resolution.txt
+            if [[ $DISTRO == fedora43 && -f previous-package/bootstrap-request.json ]]; then
+              podman run --rm --userns=keep-id --user root --security-opt label=disable \
+                -v "$GITHUB_WORKSPACE:/src:Z" -w /src "$PINNED_IMAGE" \
+                bash -euo pipefail -c '
+                  dnf --assumeyes install ca-certificates cpio file gcc-c++ cmake curl git ninja-build pkgconf-pkg-config python3 sudo tar unzip util-linux xz zip \
+                    fftw-devel armadillo-devel vulkan-loader-devel glslang-devel rpm-build uhd-devel boost-devel hackrf-devel libusb1-devel eigen3-devel openssl-devel zlib-devel patch
+                  python3 test/packaging/new_target_upgrade.py build \
+                    --request previous-package/bootstrap-request.json --output previous-package
+                '
+            fi
+            local previous candidate command
+            previous=$(find previous-package -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
+            candidate=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
+            command=(bash script/test-package-upgrade.sh --previous "$previous" \
+              --candidate "$candidate" --image "$image" --evidence upgrade-evidence)
+            if [[ $DISTRO == ubuntu22.04 && $ARCH == amd64 ]]; then
+              command+=(--dragonos-uhd-fixture)
+            fi
+            if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
+              command=(python3 test/packaging/fedora_apparmor_ci.py -- "${command[@]}")
+            fi
+            sudo env "PATH=$PATH" "${command[@]}"
+          }
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          run_fresh_install >"$log_dir/fresh.log" 2>&1 & fresh_pid=$!
+          run_upgrade_path >"$log_dir/upgrade.log" 2>&1 & upgrade_pid=$!
+          failed=()
+          echo "::group::Prove a fresh package starts its installed services and works in Chromium"
+          if ! wait "$fresh_pid"; then failed+=("fresh-install"); fi
+          cat "$log_dir/fresh.log"; echo "::endgroup::"
+          echo "::group::Upgrade the published package to the candidate without replacing the SDR ecosystem"
+          if ! wait "$upgrade_pid"; then failed+=("upgrade"); fi
+          cat "$log_dir/upgrade.log"; echo "::endgroup::"
+          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve installed-service logs and browser evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

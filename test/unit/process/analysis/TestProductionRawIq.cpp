@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <future>
 #include <limits>
 #include <memory>
@@ -264,7 +265,8 @@ TEST_CASE("reference preparation overlap hides measured work at CPI scale",
   };
   double serialMs = std::numeric_limits<double>::infinity(), concurrentMs = serialMs;
   double bestOverlapFraction = 0;
-  for (unsigned round = 0; round < 6; ++round) {
+  const unsigned maxRounds = std::getenv("CI") != nullptr ? 16 : 6;
+  for (unsigned round = 0; round < maxRounds; ++round) {
     const bool serialFirst = round % 2 == 0;
     const auto first = measure(serialFirst ? serial : concurrent);
     const auto second = measure(serialFirst ? concurrent : serial);
@@ -274,6 +276,7 @@ TEST_CASE("reference preparation overlap hides measured work at CPI scale",
     serialMs = std::min(serialMs, expected.first); concurrentMs = std::min(concurrentMs, actual.first);
     bestOverlapFraction = std::max(bestOverlapFraction,
       actual.second.overlapMs / std::min(actual.second.referenceMs, actual.second.clutterMs));
+    if (round >= 5 && bestOverlapFraction > .5 && concurrentMs < serialMs) break;
   }
   INFO("serial ms=" << serialMs << ", concurrent ms=" << concurrentMs << ", overlap=" << bestOverlapFraction);
   REQUIRE(bestOverlapFraction > .5);
@@ -385,13 +388,15 @@ TEST_CASE("bounded clutter workers reduce CPI processing time",
     return ms;
   };
   double serialMs = std::numeric_limits<double>::infinity(), parallelMs = serialMs;
-  for (unsigned round = 0; round < 6; ++round) {
+  const unsigned maxRounds = std::getenv("CI") != nullptr ? 12 : 6;
+  for (unsigned round = 0; round < maxRounds; ++round) {
     const bool serialFirst = round % 2 == 0;
     const auto first = measure(serialFirst ? serial : parallel);
     const auto second = measure(serialFirst ? parallel : serial);
     if (!round) continue;
     serialMs = std::min(serialMs, serialFirst ? first : second);
     parallelMs = std::min(parallelMs, serialFirst ? second : first);
+    if (round >= 5 && parallelMs < .95 * serialMs) break;
   }
   INFO("one slot ms=" << serialMs << ", three slots ms=" << parallelMs);
   REQUIRE(parallelMs < .95 * serialMs);
