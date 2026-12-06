@@ -822,11 +822,16 @@ def _ensure_scene(cache, key, recording, recipe):
 
 
 def _worker_counts(contract, device_class):
-    cpu_workers = min(4, max(2, os.cpu_count() or 2)) if device_class == "fp64" else 2
-    if device_class != "fp64" or contract["id"] == "resident-multilane-8":
+    if device_class != "fp64":
+        # Shared-memory iGPU hosts (fp32) must never overlap multiple blah2
+        # processes or host MemAvailable can dip below the GPU safety reserve.
+        return 1, 1
+    cpus = os.cpu_count() or 2
+    cpu_workers = min(8, max(2, cpus))
+    if contract["id"] == "resident-multilane-8":
         gpu_workers = 1
     else:
-        gpu_workers = 2
+        gpu_workers = min(4, max(2, cpus // 4))
     return cpu_workers, gpu_workers
 
 
@@ -909,87 +914,102 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                 untrack(fut)
         del scene_futures
 
-        def run_cpu_baseline(unit):
+        overlap_subprocesses = (device_class == "fp64")
+
+        def run_cpu_raw(unit):
             scene = cache[unit["scene_key"]]
-            cpu = corpus.run_case(
+            return corpus.run_case(
                 binary, device,
                 {"variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"]},
                 unit["recording"], scene)
-            cpu_proof = retained(cpu, evidence)
-            cpu_lanes = base_checks(cpu, checks, cpu_proof)
-            cpu_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
-            return cpu, cpu_proof, cpu_lanes, cpu_false
 
-        def run_fault_control(unit, reset_control):
+        def run_fault_control_raw(unit, reset_control):
             scene = cache[unit["scene_key"]]
             control_case = {
                 "variant": unit["cpu_variant"], "mode": "cpu", "target": unit["target"],
                 "noGap": True, **({"fault": "cpu-oracle-reset"} if reset_control else {})
             }
-            control = corpus.run_case(binary, device, control_case, unit["recording"], scene)
-            corpus.complete_publications(control)
-            control_proof = retained(control, evidence)
-            return control, control_proof
+            return corpus.run_case(binary, device, control_case, unit["recording"], scene)
 
-        # Rolling prefetch of at most one upcoming unit's CPU control hides CPU
-        # latency behind GPU execution while keeping memory strictly bounded.
-        next_cpu_future = track(cpu_pool.submit(run_cpu_baseline, units[0])) if units else None
-
-        for unit_index, unit in enumerate(units):
+        for unit in units:
             scene = cache[unit["scene_key"]]
-            cpu_future = next_cpu_future
-            next_cpu_future = None
-            if unit_index + 1 < len(units):
-                next_cpu_future = track(cpu_pool.submit(run_cpu_baseline, units[unit_index + 1]))
-
-            fault_control_lock = threading.Lock()
-            fault_control_futures = {}
-            for entry in unit["variants"]:
-                variant = entry["variant"]
-                for mode, fault_cases in entry["mode_faults"].items():
-                    for fcase in fault_cases:
-                        if mode == "gpu":
-                            eager_reset = False
-                        elif variant["lanes"] >= 2 and variant["statistic"] == "power":
-                            eager_reset = fcase["fault"] not in ("startup", "allocation")
-                        else:
-                            continue
-                        if eager_reset not in fault_control_futures:
-                            fault_control_futures[eager_reset] = track(
-                                cpu_pool.submit(run_fault_control, unit, eager_reset))
-
-            def get_fault_control(reset_control):
-                with fault_control_lock:
-                    fut = fault_control_futures.get(reset_control)
-                    if fut is None:
-                        fut = track(cpu_pool.submit(run_fault_control, unit, reset_control))
-                        fault_control_futures[reset_control] = fut
-                return fut.result()[0]
-
-            # Submit all GPU work for this unit immediately so CPU and GPU overlap.
-            gpu_jobs = {}
+            gpu_specs = []
+            needed_fault_resets = set()
             for v_idx, entry in enumerate(unit["variants"]):
                 variant = entry["variant"]
                 for m_idx, mode in enumerate(variant["modes"]):
                     if mode != "cpu":
                         case = {"variant": variant, "mode": mode, "target": unit["target"]}
-                        fut = track(gpu_pool.submit(
-                            corpus.run_case, binary, device, case, unit["recording"], scene))
-                        gpu_jobs[fut] = ("mode", (v_idx, m_idx, -1), (variant, mode))
+                        gpu_specs.append(("mode", (v_idx, m_idx, -1), case))
                     for f_idx, fcase in enumerate(entry["mode_faults"][mode]):
-                        fut = track(gpu_pool.submit(
-                            corpus.run_case, binary, device, fcase, unit["recording"], scene))
-                        gpu_jobs[fut] = ("fault", (v_idx, m_idx, f_idx), fcase)
+                        gpu_specs.append(("fault", (v_idx, m_idx, f_idx), fcase))
+                        if mode == "gpu":
+                            needed_fault_resets.add(False)
+                        elif mode == "auto" and variant["lanes"] >= 2 and variant["statistic"] == "power":
+                            needed_fault_resets.add(fcase["fault"] not in ("startup", "allocation"))
                 for r_idx, rcase in enumerate(entry["refusals"]):
-                    fut = track(gpu_pool.submit(
-                        corpus.run_case, binary, device, rcase, unit["recording"], scene))
-                    gpu_jobs[fut] = ("refusal", (v_idx, len(variant["modes"]), r_idx), rcase)
+                    gpu_specs.append(("refusal", (v_idx, len(variant["modes"]), r_idx), rcase))
 
-            try:
-                cpu, cpu_proof, cpu_lanes, cpu_false = cpu_future.result()
-            finally:
-                untrack(cpu_future)
-                del cpu_future
+            fault_controls = {}
+            fault_control_lock = threading.Lock()
+
+            def get_fault_control(reset_control):
+                with fault_control_lock:
+                    if reset_control not in fault_controls:
+                        control = run_fault_control_raw(unit, reset_control)
+                        corpus.complete_publications(control)
+                        control_proof = retained(control, evidence)
+                        fault_controls[reset_control] = (control, control_proof)
+                    return fault_controls[reset_control][0]
+
+            if overlap_subprocesses:
+                # Phase 1 (fp64): Fan out all C++ blah2 subprocesses for this unit
+                # concurrently while keeping Python GIL contention near zero so
+                # fast GPUs receive SIGINT immediately at PUBLISHED_FRAMES.
+                cpu_future = track(cpu_pool.submit(run_cpu_raw, unit))
+                fault_control_futures = {
+                    reset_flag: track(cpu_pool.submit(run_fault_control_raw, unit, reset_flag))
+                    for reset_flag in sorted(needed_fault_resets)
+                }
+                gpu_jobs = {}
+                for kind, slot_key, payload in gpu_specs:
+                    fut = track(gpu_pool.submit(
+                        corpus.run_case, binary, device, payload, unit["recording"], scene))
+                    gpu_jobs[fut] = (kind, slot_key, payload)
+
+                completed_gpu = []
+                for gfut in as_completed(list(gpu_jobs)):
+                    kind, slot_key, payload = gpu_jobs.pop(gfut)
+                    try:
+                        run = gfut.result()
+                    finally:
+                        untrack(gfut)
+                    completed_gpu.append((kind, slot_key, payload, run))
+
+                try:
+                    cpu = cpu_future.result()
+                finally:
+                    untrack(cpu_future)
+                for reset_flag in sorted(fault_control_futures):
+                    fut = fault_control_futures.pop(reset_flag)
+                    try:
+                        control = fut.result()
+                    finally:
+                        untrack(fut)
+                    corpus.complete_publications(control)
+                    control_proof = retained(control, evidence)
+                    fault_controls[reset_flag] = (control, control_proof)
+            else:
+                # Sequential low-memory path (fp32): never run >1 blah2 process at
+                # a time so host MemAvailable stays above the iGPU safety reserve.
+                cpu = run_cpu_raw(unit)
+                completed_gpu = None
+
+            # Phase 2 (or sequential inline): Verify CPU baseline and all GPU runs
+            # with zero live blah2 processes contending for the GIL.
+            cpu_proof = retained(cpu, evidence)
+            cpu_lanes = base_checks(cpu, checks, cpu_proof)
+            cpu_false = target_checks(cpu, cpu_lanes, checks, cpu_proof)
             oracles.append(cpu_proof)
 
             slot_results = {}
@@ -1032,45 +1052,38 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                 refusal_checks(refused, checks, proof)
                 return proof, None, 0
 
-            # Validate and retain each GPU run as soon as it finishes, dropping the
-            # raw run dict immediately to bound memory.
-            check_futures = {}
-            for gfut in as_completed(list(gpu_jobs)):
-                kind, slot_key, payload = gpu_jobs.pop(gfut)
-                try:
-                    run = gfut.result()
-                finally:
-                    untrack(gfut)
-                if kind == "mode":
-                    cfut = track(check_pool.submit(verify_mode, run))
-                elif kind == "fault":
-                    cfut = track(check_pool.submit(verify_fault, run, payload))
-                else:
-                    cfut = track(check_pool.submit(verify_refusal, run))
-                check_futures[cfut] = slot_key
-                del run
-                for done_cfut in [f for f in check_futures if f.done()]:
-                    done_slot = check_futures.pop(done_cfut)
+            if completed_gpu is not None:
+                check_futures = {}
+                while completed_gpu:
+                    kind, slot_key, payload, run = completed_gpu.pop(0)
+                    if kind == "mode":
+                        cfut = track(check_pool.submit(verify_mode, run))
+                    elif kind == "fault":
+                        cfut = track(check_pool.submit(verify_fault, run, payload))
+                    else:
+                        cfut = track(check_pool.submit(verify_refusal, run))
+                    check_futures[cfut] = slot_key
+                    del run
+                for cfut in as_completed(list(check_futures)):
+                    slot_key = check_futures.pop(cfut)
                     try:
-                        slot_results[done_slot] = done_cfut.result()
+                        slot_results[slot_key] = cfut.result()
                     finally:
-                        untrack(done_cfut)
-
-            for cfut in as_completed(list(check_futures)):
-                slot_key = check_futures.pop(cfut)
-                try:
-                    slot_results[slot_key] = cfut.result()
-                finally:
-                    untrack(cfut)
+                        untrack(cfut)
+            else:
+                for kind, slot_key, payload in gpu_specs:
+                    run = corpus.run_case(binary, device, payload, unit["recording"], scene)
+                    if kind == "mode":
+                        slot_results[slot_key] = verify_mode(run)
+                    elif kind == "fault":
+                        slot_results[slot_key] = verify_fault(run, payload)
+                    else:
+                        slot_results[slot_key] = verify_refusal(run)
+                    del run
 
             for reset_flag in (False, True):
-                fut = fault_control_futures.pop(reset_flag, None)
-                if fut is not None:
-                    try:
-                        _, control_proof = fut.result()
-                    finally:
-                        untrack(fut)
-                    oracles.append(control_proof)
+                if reset_flag in fault_controls:
+                    oracles.append(fault_controls[reset_flag][1])
 
             for slot_key in sorted(slot_results):
                 proof, run_gen, frames_count = slot_results[slot_key]
@@ -1079,7 +1092,7 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                     generation = generation or run_gen
                 observed_frames += frames_count
 
-            del cpu, cpu_lanes, fault_control_futures, gpu_jobs, check_futures, slot_results
+            del cpu, cpu_lanes, fault_controls, completed_gpu, slot_results
     except BaseException:
         with futures_lock:
             pending = list(active_futures)
