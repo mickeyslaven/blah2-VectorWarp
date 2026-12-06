@@ -16769,6 +16769,42 @@
           2479656
         ]
       }
+    },
+    {
+      "owner": "Forward CI env into release-packages build containers and trust cached UHD tap on macOS, 2026-12-06",
+      "purpose": "Pass -e CI into podman package-build containers in .github/workflows/release-packages.yml so hosted-VM timing detection matches host-built ubuntu24.04 packages (fixes Ubuntu 22.04 amd64 40ms bare-metal deadline mismatch inside shared GitHub VMs), and run brew trust --tap vectorwarp/release-build before brew test on warm cache hits in .github/workflows/macos-standalone.yml.",
+      "rejected_reuse": "Reused the existing hostedCiVm detection in TestDirectPathCoherentReplay.cpp and existing Homebrew tap caching flow rather than altering performance bounds or disabling caches.",
+      "cleanup_plan": "Exact +1 line / +66 character adjustment with zero headroom; retained permanently for container CI parity and warm UHD cache reliability.",
+      "changes": {
+        "lines:.github": [
+          3091,
+          3092
+        ],
+        "context_characters:production": [
+          9792818,
+          9792884
+        ],
+        "context_characters:release-ci": [
+          159385,
+          159451
+        ],
+        "context_lines:production": [
+          179937,
+          179938
+        ],
+        "context_lines:release-ci": [
+          3091,
+          3092
+        ],
+        "context_tokens:production": [
+          2479656,
+          2479672
+        ],
+        "context_tokens:release-ci": [
+          36831,
+          36847
+        ]
+      }
     }
   ],
   "context_snapshot": {
