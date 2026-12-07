@@ -241,9 +241,11 @@ class WorkflowContracts(unittest.TestCase):
         evidence = next(s for s in job["steps"] if
                         "build/ci/prebuild-acceptance.json" in s.get("with", {}).get("path", ""))
         self.assertEqual(evidence["if"], "always()")
-        release = workflow("release-packages.yml")["jobs"]["verify"]
-        receipt = next(step for step in release["steps"] if
-                       step.get("name") == "Require successful exact-source hosted qualification")
+        verify_steps = workflow("release-packages.yml")["jobs"]["verify"]["steps"]
+        self.assertFalse(any("script/verify-release-ci.py" in step.get("run", "") for step in verify_steps))
+        sign = workflow("release-packages.yml")["jobs"]["sign-and-draft-release"]
+        receipt = next(step for step in sign["steps"] if
+                       step.get("name") == "Require successful hosted checks for the exact merged source")
         self.assertIn("script/verify-release-ci.py", receipt["run"])
 
     def test_native_packages_do_not_require_unshipped_api_dependencies(self):
