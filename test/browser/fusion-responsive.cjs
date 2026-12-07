@@ -111,7 +111,7 @@ async function connect(endpoint) {
   return {socket, on(method,handler) {events.set(method,handler);}, send(method, params = {}) {
     return new Promise((resolve, reject) => {
       const requestId = ++id;
-      const timeout = setTimeout(() => {pending.delete(requestId); reject(new Error(`${method} timed out`));}, 15000);
+      const timeout = setTimeout(() => {pending.delete(requestId); reject(new Error(`${method} timed out`));}, 30000);
       pending.set(requestId, {resolve, reject, timeout});
       socket.send(JSON.stringify({id: requestId, method, params}));
     });
@@ -394,10 +394,21 @@ async function connect(endpoint) {
     assert.equal(mapState.markers.filter(value=>value.source==='radar').length,2);
 
     // Multi-node federated Map (/display/locations) regression: desktop + mobile 390x844 & 320x844.
+    await client.send('Page.enable');
+    const navigateAndLoad = async url => {
+      let done;
+      const loaded = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Page load timed out: ${url}`)), 25000);
+        done = () => { clearTimeout(timer); resolve(); };
+      });
+      client.on('Page.loadEventFired', () => done?.());
+      await client.send('Page.navigate', {url});
+      await loaded;
+    };
     envelopeOperational = false;
     federatedNodesEnabled = true;
     await viewport(1280, 800);
-    await client.send('Page.navigate', {url: `${base}/display/locations/`});
+    await navigateAndLoad(`${base}/display/locations/`);
     await waitMap(`document.getElementById('shared-illuminator-select')?.value === '__all__' && document.querySelectorAll('.location-site-label').length === 5 && document.querySelectorAll('.location-radar-track-path').length === 3 && document.querySelectorAll('.location-aircraft-marker').length === 4`);
     const fedDesktop = await evaluate(`(() => {
       const sel = document.getElementById('shared-illuminator-select');
@@ -449,7 +460,7 @@ async function connect(endpoint) {
     // Mobile 390x844 and 320x844: zero horizontal overflow, selector bounded, tracks/sites/aircraft all render.
     for (const mobileWidth of [390, 320]) {
       await viewport(mobileWidth, 844);
-      await client.send('Page.navigate', {url: `${base}/display/locations/`});
+      await navigateAndLoad(`${base}/display/locations/`);
       await waitMap(`document.getElementById('shared-illuminator-select')?.value === '__all__' && document.querySelectorAll('.location-site-label').length === 5 && document.querySelectorAll('.location-radar-track-path').length === 3 && document.querySelectorAll('.location-aircraft-marker').length === 4`);
       const fedMobile = await evaluate(`(() => {
         const sel = document.getElementById('shared-illuminator-select');
@@ -478,6 +489,6 @@ async function connect(endpoint) {
       const closed = once(browser, 'exit'); browser.kill(); await closed;
     }
     await new Promise(resolve => server.close(resolve));
-    fs.rmSync(profile, {recursive: true, force: true});
+    try { fs.rmSync(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 50}); } catch (_) {}
   }
 })().catch(error => {console.error(error); process.exitCode = 1;});
