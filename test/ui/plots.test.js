@@ -21,6 +21,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
     const truthAircraft = {abc123: {hex: 'abc123', flight: 'TEST1', alt_geom: 5000,
       delay: 1.3, doppler: 40}, def456: {hex: 'def456', flight: 'TEST2', alt_geom: 30000,
       delay: 2.5, doppler: -20}};
+    const remoteIdAircraft = {drone1: {hex: 'drone1', flight: 'DRONE1', delay: 4.5, doppler: 12}};
     let tracked = {timestamp: 1000, data: [
       {id: 9, state: 'ACTIVE', delay: 8, doppler: 2},
       {id: 10, state: 'COASTING', delay: 10, doppler: -3}
@@ -58,7 +59,8 @@ const clone = value => JSON.parse(JSON.stringify(value));
         fetchUrls.push(url);
         return url.startsWith('/api/detection') ? detected :
           url.startsWith('/api/tracker') ? tracked :
-          url.startsWith('/api/adsb/delay-doppler') ? truthAircraft : new Promise(() => {});
+          url.startsWith('/api/adsb/delay-doppler') ? truthAircraft :
+          url.startsWith('/api/remote-id/delay-doppler') ? remoteIdAircraft : new Promise(() => {});
       },
       window: {innerWidth: 1200, location: new URL('http://vectorwarp.test/display/map/'), addEventListener(name, callback) { windowEvents[name] = callback; }, clearTimeout() {},
         setTimeout(callback) { scheduled = callback; return 1; }},
@@ -190,6 +192,14 @@ const clone = value => JSON.parse(JSON.stringify(value));
     assert.equal(calls.filter(call => call.method === 'react').length, 2, `${kind}: initial real frame must create correct traces without tearing down its plot root`);
     if (kind === 'map') {
       const initialTraces = calls.filter(call => call.method === 'react').at(-1).args[1];
+      assert.equal(initialTraces.length, 6, 'Delay-Doppler plot mounts all 6 canonical traces');
+      assert.equal(initialTraces[0].type, 'heatmap', 'Live presentation renders trace 0 as a heatmap');
+      assert.ok(initialTraces[0].z.length > 0 && initialTraces[0].x.length > 0 && initialTraces[0].y.length > 0,
+        'Live presentation heatmap must carry non-empty z, x, and y arrays');
+      assert.equal(initialTraces[1].x.length, 1, 'Live presentation renders raw detections');
+      assert.equal(initialTraces[2].x.length, 2, 'Live presentation renders ADS-B overlays');
+      assert.equal(initialTraces[3].x.length, 1, 'Live presentation renders updated tracks');
+      assert.equal(initialTraces[4].x.length, 1, 'Live presentation renders coasting tracks');
       assert.equal(initialTraces[2].marker.symbol, 'circle',
         'ADS-B truth stays a circular overlay in delay–Doppler coordinates');
       assert.deepEqual(initialTraces[2].marker.color,
@@ -333,6 +343,80 @@ const clone = value => JSON.parse(JSON.stringify(value));
       await update(atomic(3002, [-40, -40]));
       assert.ok(Math.abs(context.maxHoldState.grid[0][0] - 12.8) < 1e-10,
         'A newly saved display rate applies to the next frame without restarting the view');
+      // Regression: unavailable / final-products-only map payloads must keep all
+      // 6 traces alive with detections, ADS-B, updated/coasting tracks, and Remote ID.
+      context.window.vectorwarpMapMode = undefined;
+      context.radarOverlayMode = 'all';
+      running.process.ambiguity = {delayMin: 0, delayMax: 100, dopplerMin: -200, dopplerMax: 200};
+      running.truth.remote_id = {enabled: true};
+      detected = {timestamp: 4000, delay: [2.5, 6.1], doppler: [14, -18]};
+      context.configureMapChannel({enabled: true, id: 'primary',
+        item: {id: 'primary', api_illuminator: false, output_sample_rate_hz: 300000}});
+      const beforeScatterOnly = calls.length;
+      assert.equal(await update({timestamp: 4000, available: false, reason: 'final_products_only'}), true);
+      const scatterReact = calls.slice(beforeScatterOnly).filter(call => call.method === 'react').at(-1).args;
+      const scatterTraces = scatterReact[1];
+      const scatterLayout = scatterReact[2];
+      assert.equal(scatterTraces.length, 6, 'Scatter-only fallback keeps all 6 canonical trace slots');
+      assert.equal(scatterTraces[0].type, 'scatter');
+      assert.deepEqual(scatterTraces[0].x, []);
+      assert.deepEqual(scatterTraces[1].x, [2.5, 6.1], 'Detections remain visible without a heatmap');
+      assert.equal(scatterTraces[2].x.length, 2, 'ADS-B markers remain visible without a heatmap');
+      assert.equal(scatterTraces[3].x.length, 1, 'Updated tracks remain visible without a heatmap');
+      assert.equal(scatterTraces[4].x.length, 1, 'Coasting tracks remain visible without a heatmap');
+      assert.equal(scatterTraces[5].x.length, 1, 'Remote ID markers remain visible without a heatmap');
+      assert.equal(scatterLayout.annotations[0].y, .99);
+      assert.equal(scatterLayout.annotations[0].yanchor, 'top');
+      assert.ok(Math.abs(scatterLayout.xaxis.range[1] - 100 * 299792.458 / 300000) < 1e-6);
+      assert.deepEqual(scatterLayout.yaxis.range, [-200, 200]);
+      plot.data = scatterTraces;
+      const beforeResizeScatter = calls.length;
+      windowEvents.resize(); resized();
+      assert.ok(!calls.slice(beforeResizeScatter).some(call => call.method === 'restyle'),
+        'Resize must not restyle heatmap colorbar/showscale onto a scatter placeholder');
+      events.plotly_click({points: [{curveNumber: 3, pointNumber: 0}]});
+      assert.equal(context.selectedDelayDopplerTarget, 'track:9', 'Tracks remain selectable in scatter-only mode');
+      events.plotly_click({points: [{curveNumber: 5, pointNumber: 0}]});
+      assert.equal(context.selectedDelayDopplerTarget, 'remote-id:DRONE1', 'Remote ID remains selectable in scatter-only mode');
+      const beforeScatterUpdate = calls.length;
+      assert.equal(await update({timestamp: 4001, available: false, reason: 'final_products_only'}), true);
+      const scatterUpdateCalls = calls.slice(beforeScatterUpdate);
+      assert.ok(!scatterUpdateCalls.some(call => call.method === 'react'),
+        'Subsequent scatter-only CPIs use Plotly.update instead of redrawing');
+      const scatterUpdate = scatterUpdateCalls.find(call => call.method === 'update').args[1];
+      assert.equal(scatterUpdate.z, undefined, 'Scatter-only update omits heatmap z');
+      assert.equal(scatterUpdate.zmax, undefined, 'Scatter-only update omits heatmap zmax');
+      assert.deepEqual(scatterUpdate.x[1], [2.5, 6.1]);
+      assert.equal(scatterUpdate.x[3].length, 1);
+      assert.equal(scatterUpdate.x[4].length, 1);
+      assert.equal(scatterUpdate.x[5].length, 1);
+      // Atomic /api/radar/frame bundle (both object map and defensive stringified map).
+      for (const [ts, mapPayload] of [
+        [4002, {timestamp: 4002, available: false, reason: 'final_products_only'}],
+        [4003, JSON.stringify({timestamp: 4003, available: false, reason: 'final_products_only'})]
+      ]) {
+        const beforeAtomic = calls.length;
+        assert.equal(await update({
+          schema: 'vectorwarp-radar-display-frame-v1', timestamp: ts,
+          map: mapPayload,
+          detections: {timestamp: ts, delay: [3.2], doppler: [18]},
+          tracks: {timestamp: ts, data: [
+            {id: 21, state: 'ACTIVE', delay: 12, doppler: 25},
+            {id: 22, state: 'COASTING', delay: 14, doppler: -10}
+          ]}
+        }), true);
+        await new Promise(resolve => setImmediate(resolve));
+        const atomicCalls = calls.slice(beforeAtomic);
+        const atomicUpdate = atomicCalls.find(call => call.method === 'update').args[1];
+        assert.deepEqual(atomicUpdate.x[1], [3.2], 'Atomic bundle renders detections without heatmap');
+        assert.equal(atomicUpdate.x[3].length, 1, 'Atomic bundle renders updated tracks without heatmap');
+        assert.equal(atomicUpdate.x[4].length, 1, 'Atomic bundle renders coasting tracks without heatmap');
+        assert.equal(atomicUpdate.x[5].length, 1, 'Atomic bundle renders Remote ID without heatmap');
+        assert.ok(atomicCalls.some(call => call.method === 'restyle' && call.args[2]?.[0] === 2 &&
+          call.args[1].x?.[0]?.length === 2), 'Atomic bundle still restyles async ADS-B trace 2');
+        assert.ok(fetchUrls.some(url => url.includes('/api/adsb/delay-doppler') &&
+          url.includes(`frame_timestamp=${ts}`)), 'Atomic fallback passes frame_timestamp to ADS-B');
+      }
     }
   }
   const unavailableCalls = [];

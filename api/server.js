@@ -824,7 +824,12 @@ app.get('/api/radar/frame', async (req, res, next) => {
   const query = presentationQuery(req);
   query.max_rows ||= '384'; query.max_cols ||= '512';
   const display = selected.presentation_frame || selected;
-  const mapFrame = presentMap(display.map_json || selected.map_json || selected.map, query);
+  const presentedMap = presentMap(display.map_json || selected.map_json || selected.map, query);
+  let mapFrame = presentedMap;
+  if (typeof mapFrame === 'string') {
+    try { mapFrame = JSON.parse(mapFrame); }
+    catch (_) { mapFrame = display.map || selected.map || null; }
+  }
   try {
     await sendDisplayResponse(req, res, {schema: 'vectorwarp-radar-display-frame-v1',
       timestamp: display.timestamp, first_input_sample: display.first_input_sample,
