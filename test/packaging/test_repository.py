@@ -723,6 +723,23 @@ class ManifestTests(unittest.TestCase):
                  "sha256": repository.sha256(package)}
         self.assertEqual(self.load([entry]), [entry])
 
+    def test_fedora_43_and_44_targets_require_matching_fc_release(self):
+        for version, arch in (("43", "x86_64"), ("44", "x86_64"), ("44", "aarch64")):
+            release = f"1.fc{version}"
+            package = self.root / f"vectorwarp-1.2.3-{release}.{arch}.rpm"
+            package.write_bytes(f"fedora {version} {arch} manifest fixture".encode())
+            entry = {k: v for k, v in self.entry.items() if k != "codename"}
+            entry.update(format="rpm", distro="fedora", distro_version=version, arch=arch,
+                         release=release, filename=package.name,
+                         size=package.stat().st_size, sha256=repository.sha256(package))
+            self.assertEqual(self.load([entry]), [entry])
+            wrong = "1.fc44" if version == "43" else "1.fc43"
+            bad_pkg = self.root / f"vectorwarp-1.2.3-{wrong}.{arch}.rpm"
+            bad_pkg.write_bytes(b"wrong fc release fixture")
+            with self.assertRaisesRegex(ValueError, "Unexpected package release"):
+                self.load([{**entry, "release": wrong, "filename": bad_pkg.name,
+                            "size": bad_pkg.stat().st_size, "sha256": repository.sha256(bad_pkg)}])
+
     def test_bad_document_shapes(self):
         for document in ([], None, 1, "text", {"schema": 2, "packages": []},
                          {"schema": 1, "packages": []}, {"schema": 1, "packages": [None]}):
@@ -934,7 +951,7 @@ class SignedRepositoryTests(unittest.TestCase):
 
     @staticmethod
     def entry(file, format, distro, version, arch, codename=None):
-        result = dict(name="vectorwarp", version="1.2.3", release="1.fc44" if format == "rpm" else "1",
+        result = dict(name="vectorwarp", version="1.2.3", release=f"1.fc{version}" if format == "rpm" else "1",
                       format=format, distro=distro, distro_version=version, arch=arch,
                       filename=file.name, sha256=repository.sha256(file), size=file.stat().st_size,
                       backend="all", gpu="auto", node_version="24.22.1",

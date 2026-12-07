@@ -18244,6 +18244,78 @@
       "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
       "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
       "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 671197,
+      "to": 671153,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9887991,
+      "to": 9887906,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_characters:release-ci/contracts",
+      "from": 378665,
+      "to": 378621,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_characters:runtime-api",
+      "from": 525485,
+      "to": 525444,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 167502,
+      "to": 167492,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2504576,
+      "to": 2504559,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_tokens:release-ci/contracts",
+      "from": 98687,
+      "to": 98677,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_tokens:runtime-api",
+      "from": 129574,
+      "to": 129567,
+      "owner": "v0.1.43 Fedora 43 RPM release validation and nested map JSON slicing fix, 2026-12-07",
+      "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
+      "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
     }
   ],
   "context_snapshot": {

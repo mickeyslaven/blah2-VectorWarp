@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert/strict');
-const {IlluminatorFrameHistory} = require('./presentation-history');
+const {IlluminatorFrameHistory, RadarSessionStore} = require('./presentation-history');
 const frame = (id, timestamp, first = timestamp * 10) => ({id, timestamp,
   first_input_sample: first, end_input_sample: first + 9});
 const history = new IlluminatorFrameHistory({maxFramesPerIlluminator: 2, maxBytes: 100});
@@ -50,4 +50,28 @@ assert.equal(boundedDisplay.latest('a'), null,
 cohorts.clear();
 assert.equal(cohorts.latest('a'), null, 'a new producer session discards prior cohorts');
 assert.equal(cohorts.bytes, 0);
+const session = new RadarSessionStore({config: {process: {multi_illuminator: {enabled: true,
+  illuminators: [{id: 'lane-1', enabled: true, frequency_hz: 551000000,
+    output_sample_rate_hz: 6000000}]}}}});
+const fullPayload = JSON.stringify({schema: 'vectorwarp-multi-illuminator-frame-v1',
+  id: 'lane-1', timestamp: 100,
+  frequency_hz: 551000000, sample_rate_hz: 6000000,
+  first_input_sample: 0, end_input_sample: 10,
+  map: {timestamp: 100, nRows: 1, nCols: 1, data: [[4.5]],
+    input_processing: {product_gpu_ms: {ambiguity: 0, map: 0, cfar: 0}}},
+  detections: {timestamp: 100, delay: []}, tracks: {timestamp: 100, data: []}});
+session.acceptIlluminator(fullPayload);
+const compactPayload = JSON.stringify({schema: 'vectorwarp-multi-illuminator-frame-v1',
+  id: 'lane-1', timestamp: 200,
+  frequency_hz: 551000000, sample_rate_hz: 6000000,
+  first_input_sample: 10, end_input_sample: 20,
+  map: {timestamp: 200, data_omitted: true,
+    input_processing: {product_gpu_ms: {ambiguity: 0, map: 0, cfar: 0}}},
+  detections: {timestamp: 200, delay: []}, tracks: {timestamp: 200, data: []}});
+session.acceptIlluminator(compactPayload);
+const retained = session.latest('lane-1');
+assert.equal(retained.map.data_omitted, true);
+assert.ok(retained.presentation_frame && typeof retained.presentation_frame.map_json === 'string');
+assert.deepEqual(JSON.parse(retained.presentation_frame.map_json).data, [[4.5]],
+  'nested numeric product_gpu_ms.map must not corrupt top-level map_json slicing or presentation_frame caching');
 console.log('Bounded illuminator frame history tests passed.');
