@@ -17101,6 +17101,74 @@
       "purpose": "Preserve fail-fast and exact child exit status in .github/workflows/macos-standalone.yml isolation checks, bound parallel Kraken build/API worker contention in .github/workflows/macos.yml, and raise kraken_pipeline_test.py GET timeout from 3s to 15s for capability probes under parallel CI load.",
       "rejected_reuse": "Launching replay concurrently with secondary checks broke standalone_isolation_test.py, and oversubscribing 8 Kraken build jobs plus 4 API test workers starved the 3s /api/config/capabilities probe in kraken_pipeline_test.py.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new files or dependencies."
+    },
+    {
+      "changes": {
+        "context_characters:build-release": [
+          671166,
+          671196
+        ],
+        "context_characters:operational-tools/contracts": [
+          690889,
+          690919
+        ],
+        "context_characters:production": [
+          9838964,
+          9839167
+        ],
+        "context_characters:receiver-control-api": [
+          213742,
+          213743
+        ],
+        "context_characters:release-ci": [
+          180333,
+          180505
+        ],
+        "context_characters:release-ci/contracts": [
+          378635,
+          378665
+        ],
+        "context_characters:runtime-api/contracts": [
+          943917,
+          943918
+        ],
+        "context_lines:production": [
+          180751,
+          180756
+        ],
+        "context_lines:release-ci": [
+          3477,
+          3482
+        ],
+        "context_tokens:build-release": [
+          167500,
+          167502
+        ],
+        "context_tokens:operational-tools/contracts": [
+          168242,
+          168244
+        ],
+        "context_tokens:production": [
+          2491536,
+          2491579
+        ],
+        "context_tokens:release-ci": [
+          42585,
+          42626
+        ],
+        "context_tokens:release-ci/contracts": [
+          98685,
+          98687
+        ],
+        "lines:.github": [
+          3477,
+          3482
+        ]
+      },
+      "owner": "2026-12-06 macOS Intel replay/API contention and helperStatus timeout fix",
+      "purpose": "Flush C++ replay and Kraken tracks before running API/DOM regressions in .github/workflows/macos.yml, cap Kraken build jobs to 2 on <8-core Intel runners, raise api/sdrplay-build.js helperStatus timeout from 3s to 10s, and run coherentFullSearchCliContract in the serial CTest pass in script/build-macos.sh.",
+      "rejected_reuse": "Running C++ replay, 4-way Kraken builds, and API suites concurrently on 3-core hosted macos-15-intel starved helperStatus past its 3s SIGKILL timeout and timed out coherentFullSearchCliContract under parallel CTest.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new files or dependencies."
     }
   ],
   "context_snapshot": {

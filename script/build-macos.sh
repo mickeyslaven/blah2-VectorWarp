@@ -160,7 +160,7 @@ cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   -DCMAKE_PREFIX_PATH="$BREW_PREFIX${UHD_PREFIX:+;$UHD_PREFIX}"
 cmake --build "$CMAKE_DIR" --parallel "$JOBS"
 if $RUN_TESTS; then
-  serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture)$'
+  serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture|coherentFullSearchCliContract)$'
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$JOBS"
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -L performance
