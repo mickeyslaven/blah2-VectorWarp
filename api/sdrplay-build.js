@@ -46,7 +46,7 @@ function helperStatus(helper, spawnFn = spawn) {
     const fail = reason => finish({ok: false, state: 'unavailable', reason});
     try { child = spawnFn('/usr/bin/python3', ['-I', helper, 'status'], {stdio: ['ignore', 'pipe', 'ignore'], cwd: '/', env: {PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C'}}); }
     catch (_) { fail('Local adapter status is unavailable.'); return; }
-    const timer = setTimeout(() => { child.kill('SIGKILL'); fail('Local adapter status timed out.'); }, 3000);
+    const timer = setTimeout(() => { child.kill('SIGKILL'); fail('Local adapter status timed out.'); }, 10000);
     child.stdout.on('data', part => {
       if (output.length + part.length > 16384) { child.kill('SIGKILL'); fail('Local adapter status is invalid.'); }
       else output += part;

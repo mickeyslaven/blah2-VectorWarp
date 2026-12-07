@@ -213,7 +213,7 @@ jobs:
           }
           run_kraken_pipeline() {
             set -euo pipefail
-            python3 script/build-kraken-macos.py --jobs 4 --test --output-dir build/macos/artifact
+            python3 script/build-kraken-macos.py --jobs $(( $(sysctl -n hw.ncpu) >= 8 ? 4 : 2 )) --test --output-dir build/macos/artifact
             local klog kseq=0 kpids=() kcmds=() klogs=() kfail=()
             klog=$(mktemp -d); trap 'rm -rf "$klog"' RETURN
             krun() {
@@ -238,14 +238,19 @@ jobs:
             VECTORWARP_TEST_JOBS="$suite_jobs" node test/script/run-node-suite.cjs \
               'node api/macos-platform.test.js && node api/macos-lifecycle-server.test.js && node api/receiver-management.test.js && node test/ui/deployment.test.js'
           }
+          flush_tracks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+            pids=(); cmds=(); logs=()
+          }
           run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
           run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
+          flush_tracks
           run_track "API and DOM regressions" run_api_regressions
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"; echo "::endgroup::"
-          done
+          flush_tracks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve hosted GPU loader diagnostics
         if: always()
