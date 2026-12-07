@@ -9,7 +9,9 @@ reference for that CPI.
 
 `automatic` is the default ATSC policy. It is a selector, not a promise that a
 reconstructed candidate will be used: each RF channel is compared only with
-its own raw control. ATSC 1.0 may select the qualified pilot projection. ATSC
+its own raw control. Dedicated ATSC 1.0 lanes support live `pilot_aided`
+(default under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+`output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU. ATSC
 3.0 currently selects raw because every completed target-normalized candidate
 test lost to raw. The live frame publishes the requested mode, effective mode,
 and rejection reason so fallback is visible rather than silent.
@@ -26,7 +28,7 @@ same illuminator.
 |---|---|---:|---:|
 | Any / custom | Raw coherent IQ | Stable | Yes |
 | FM | Demodulation-derived quality filtering; full modulation-aware regeneration next | Experimental | No |
-| ATSC 1.0 8-VSB | Held-out-qualified offline pilot projection; full field-sync/exact-grid reconstruction remains a second experimental rung | Experimental offline | No |
+| ATSC 1.0 8-VSB | Live `pilot_aided` (default under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on CPU and Vulkan GPU; offline two-reference bank qualifier remains a separate study | Live supported | Yes |
 | ATSC 3.0 OFDM | Bootstrap/L1 and bounded 9/15 PLP decoding; whole-PLP fail-closed because real PLP1 recovery is incomplete and slower than its frame cadence | Experimental rejected | No |
 | DAB | OFDM null-symbol/PRS timing and decision-directed regeneration | Experimental, not implemented | No |
 | DRM | OFDM reference-cell reconstruction | Experimental, not implemented | No |
@@ -92,11 +94,8 @@ repeatable acquisition; the equalizer score itself is not an independent test
 because it also selects tap count and decision delay.
 
 The cache does **not** freeze payload symbols. ATSC payload decisions change
-every CPI. A live implementation still needs a streaming rational resampler
-and current-CPI slicer with an absolute, provenance-bound symbol epoch,
-continuous residual-carrier phase, pulse-shaping history/lookahead, immediate
-raw fallback, and persistent workspaces. The first per-CPI prototype was
-removed after review found boundary-phase and hot-path planning defects.
-Therefore the table above remains **Experimental offline / No** until that
-stage plus full ambiguity-map, target-preservation, cadence and CPU/GPU
-acceptance passes.
+every CPI. While live dedicated ATSC 1.0 lanes support `pilot_aided` and full
+8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on
+CPU and Vulkan GPU, the separate two-reference `Atsc1ReferenceBankProducer`
+equal-coefficient study above remains offline-only and is not enabled by live
+configuration.

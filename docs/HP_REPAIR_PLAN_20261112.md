@@ -1,5 +1,7 @@
 # HP evidence repair plan — frozen before further scoring, 2026-11-12
 
+> **Historical snapshot (2026-11-12):** Retained for historical provenance only; superseded by [GPU_REPLAY_QUALIFICATION_HOOKS.md](GPU_REPLAY_QUALIFICATION_HOOKS.md) and [OPERATIONAL_RELEASE_ACCEPTANCE.md](OPERATIONAL_RELEASE_ACCEPTANCE.md).
+
 No production deployment/restart, threshold/birth-SNR/PFA change, speculative
 gate widening, guided promotion, commit or release. Source work is in the
 candidate tree; bounded tests/replays run on Display2 only.

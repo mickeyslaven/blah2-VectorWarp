@@ -1,5 +1,7 @@
 # Unified radar pipeline migration — 2026-11-16
 
+> **Historical snapshot (2026-11-16):** Retained for historical provenance only; superseded by [GPU_ACCELERATION.md](GPU_ACCELERATION.md), [LIVE_REPLAY_PARITY.md](LIVE_REPLAY_PARITY.md), and [AGENTS.md](../AGENTS.md).
+
 ## Target architecture
 
 ```text

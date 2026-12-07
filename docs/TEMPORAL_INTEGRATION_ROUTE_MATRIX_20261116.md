@@ -1,5 +1,7 @@
 # Temporal integration route matrix — 2026-11-16
 
+> **Historical snapshot (2026-11-16):** Retained for historical provenance only; superseded by [GPU_ACCELERATION.md](GPU_ACCELERATION.md) and [LIVE_REPLAY_PARITY.md](LIVE_REPLAY_PARITY.md).
+
 This is a source-level contract audit. ADS-B remains evaluation-only and is not
 an inference input.
 

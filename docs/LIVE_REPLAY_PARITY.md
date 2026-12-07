@@ -13,7 +13,7 @@ wall-clock cadence are bit-identical. Static tests are not physical qualificatio
 | Kraken/Heimdall, USRP, RSPduo, HackRF | `src/capture/` adapters → canonical IQ | Receiver identity controls I/O, channel pairing, acquisition identity and decoding, not detector/tracker mathematics. Recorded roles override a dormant live receiver profile. |
 | Native/legacy recorded IQ | `Replay`, recording/source adapters → the same main consumer | Recorded sample rate, carrier and channel roles describe the input; they cannot select alternative post-ingress stages. Unauthenticated legacy input is not calibrated geographic evidence. |
 | Direct CPU/portable GPU | `RawIqStages`, `RadarPipeline`, `ProductStages` | Same configured reference → clutter → ambiguity → fusion → temporal integration → detection → tracking order and immutable `RadarPlan`. Disabled stages stay disabled. |
-| Direct resident GPU | Qualified private resident ABI, canonical plan/product contracts | Same requested policy and ownership; retain native precision, geometry/capacity/refusal and calibration requirements. Unsupported explicit routes refuse. |
+| Direct resident GPU | Qualified private resident ABI, canonical plan/product contracts | Same requested policy and ownership across both coherent (`phase_coherent: true`) and noncoherent (`phase_coherent: false`) canonical 8-CPI pipelines on FP32-only and FP64 Vulkan GPUs (zero `shaderFloat64` requirement; FP32 + 48-bit float-float emulated precision). Live canonical runs also publish bounded GPU-downsampled presentation delay–Doppler maps (`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, ABI21); offline `fixedPublicationSourceEpoch` replay remains `final_products_only`. Unsupported explicit routes refuse. |
 | Channelized CPU/portable/resident | Conditioning/channelizer → `CanonicalSignal` → `CanonicalRadar`/`RadarBank` | Channelization is ingress, not another radar. Lane rate/carrier normalization and stage owners are shared. Float/borrowed storage does not create an alternative inference policy. |
 | Python production replay runners and UI replay selection | Shared `script/replay_session.py`, same production executable | Deep-copy the complete recorded process configuration. No implicit CPU selection, performance replacement, legacy stripping, stage disabling, diagnostic fusion/axis/clutter/TBD/fractional/stationary retuning. Explicit backend edits preserve all other performance fields. |
 | Qualification observer, complex cutouts, resident snapshots | Authenticated observations of canonical intermediate/products | No alternate detector, tracker or publisher. Explicit observation requests are allowed; absence must not change processing. Geometry, chronology and artifact identity remain bound. |
@@ -87,9 +87,10 @@ physical/backend restrictions are unchanged:
   no longer gates this configured model.
 
 ATSC reference resolution already ignores live/replay state: dedicated ATSC 1.0
-automatic mode uses the canonical pilot-aided reference, arrays remain raw, and
-unsupported decision-directed/array-pilot combinations refuse. No ATSC math was
-changed. Measured manifold admission still uses live applied-gain identity or
+lanes support live `pilot_aided` (default under `automatic`) and full 8-VSB
+`atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on both
+CPU and Vulkan GPU, arrays remain raw, and unsupported array-pilot combinations
+refuse. Measured manifold admission still uses live applied-gain identity or
 authenticated recorded acquisition identity as appropriate; calibration math is
 unchanged. Physical confirmations survive solver-only edits but invalidate for
 receiver identity, channel-role or measured-geometry changes.
@@ -107,9 +108,12 @@ recorded process loading, and positive/negative physical-confirmation persistenc
 `test_canonical_processing_architecture.py` rejects hidden replay process writes,
 alternate owners and public/live fixed-clutter selection. Native test execution
 and exact-package hardware/recorded-IQ acceptance remain separate requirements.
-Resident snapshot enablement cannot select resident versus host products;
-noncoherent host-product snapshot export explicitly refuses instead of switching
-the normal processing route. API capability tests also compare observer on/off.
+Resident snapshot enablement cannot select resident versus host products; both
+coherent and noncoherent canonical pipelines execute fully GPU-resident when
+eligible (explicit CPU, diagnostic, complex-cutout, or legacy bearing modes use
+host stages), and unsupported host-product snapshot export explicitly refuses
+instead of switching the normal processing route. API capability tests also
+compare observer on/off.
 
 Standalone snapshot tools (`WienerHopfReplayInspect`,
 `DirectPathCoherentReplayInspect`, `TemporalEndpointReplay`,

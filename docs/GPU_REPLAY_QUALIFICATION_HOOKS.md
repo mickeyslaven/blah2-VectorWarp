@@ -118,9 +118,11 @@ an equivalent CPU control because that also resets the channelizer.
 Single-lane resident failures stop the route. Multi-lane resident power can
 recover on the exact unchanged canonical host CPI after resetting host adaptive
 state; resident-only semantics stop. Portable fallback retains its existing
-stage-specific policy. Multi-lane `auto` may select resident on an FP64 device,
-so a portable fault must not be claimed on that route. Qualification does not
-override backend selection to manufacture coverage.
+stage-specific policy. Single-lane and multi-lane canonical `auto` may select
+resident on both FP32-only and FP64 Vulkan devices (where resident packaging is
+present, using FP32 + 48-bit float-float emulated precision with zero
+`shaderFloat64` requirement), so a portable fault must not be claimed on that
+route. Qualification does not override backend selection to manufacture coverage.
 
 Complex/reference/bearing diagnostics are separately bounded under
 `qualification.observer`; see the supplemental runner and its observer schema.
@@ -265,7 +267,12 @@ For operational CPI sizes, the same observer accepts `summary_only: true`.
 It omits IQ/CAF arrays but retains native plan, axes and detector-population
 observations. This mode permits at most 256 frames, 16,777,216 samples/channel,
 4,194,304 map cells and 256 MiB of observer output. It cannot request clutter
-sample snapshots. Public maps can be pooled/quantized presentation rasters or
+sample snapshots. Live full-GPU canonical coherent and noncoherent runs publish
+bounded GPU-downsampled presentation delay–Doppler maps
+(`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, exact
+`Map::to_json_presentation_km` schema; ABI21), whereas offline
+`fixedPublicationSourceEpoch` replay remains strictly `final_products_only`.
+Public maps can therefore be pooled/quantized presentation rasters or
 metadata-only updates; they are not native numerical-map evidence. The runner
 retains those public products, detections, track/history, candidate scores,
 bearing and exact publication intervals. Full native CAF parity still requires

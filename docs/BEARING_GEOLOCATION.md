@@ -43,7 +43,8 @@ contains `stationary_clutter` and `publishable`. A history must stay within 1.5
 delay and Doppler bins for the configured persistence interval before it is
 classified as stationary. The raw `/api/bearing` and `/api/locations` records
 remain available for diagnosis, but stationary records are never marked
-resolved and `/display/locations` hides them by default. Add
+resolved and `/display/locations` (which defaults to **`Fusion / All`** across
+all federated nodes and channels) hides them by default. Add
 `?showStationary=1` to inspect them.
 
 The nominal fine scan spacing is not physical accuracy. Aperture size,
@@ -90,7 +91,9 @@ weaker margins remain useful candidate bearings but are not labelled resolved.
 
 Bearing is disabled by default. Enabling it requires GPU-resident coherent
 tracking, a separate port, and operator-confirmed cable mapping, element
-geometry, and true-north orientation:
+geometry, and true-north orientation (`/display/locations` itself remains usable
+without bearing and defaults to **`Fusion / All`** across all federated nodes
+and channels):
 
 ```yaml
 process:
@@ -371,7 +374,10 @@ delay/Doppler motion trajectory. This is joint delay-Doppler-angle TBD; omitting
 - `/api/bearing` exposes radar-only temporal bearing evidence.
 - `/api/array-calibration/status` reports bounded recorder/reference status and static model paths.
 - `/api/locations` adds bistatic candidate points and uncertainty corridors.
-- `/display/locations` overlays gold bearing evidence on orange delay ellipses.
+- `/display/locations` defaults to **`Fusion / All`** across all federated
+  nodes and channels (sites, bistatic track ellipses, detections, federated
+  live aircraft associations, merged coverage, and independent fused positions)
+  and overlays gold bearing evidence on orange delay ellipses.
 - Disabled or unsupported configurations continue running ordinary passive
   radar without a bearing stream.
 

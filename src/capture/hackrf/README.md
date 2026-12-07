@@ -4,9 +4,9 @@ This requires 2 HackRF units with a shared clock signal and a shared hardware tr
 
 Install [VectorWarp](https://mickeyslaven.github.io/blah2-VectorWarp/#install), then follow
 [Dual HackRF setup](../../../docs/SETUP.md#dual-hackrf).
-Source builders can use `--backend hackrf`. The `--backend all` option includes
-a locally buildable RSPduo source kit; it does not require SDRplay's SDK when
-building VectorWarp.
+Source builders use `--backend all`, which builds HackRF alongside the other
+open adapters and includes a locally buildable RSPduo source kit; it does not
+require SDRplay's SDK when building VectorWarp.
 
 ## Wiring
 

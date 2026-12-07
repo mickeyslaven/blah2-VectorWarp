@@ -132,8 +132,8 @@ Use the radar computer's hostname or IP address in place of
 | Fedora | 44 | x86-64 or ARM64 | DNF |
 | Fedora | 43 | x86-64 | DNF |
 | DragonOS | Matching supported Ubuntu base | x86-64 or ARM64 | APT |
-| Raspberry Pi OS | Debian 12 or 13 base | ARM64 | APT |
-| macOS | Current supported release | Apple Silicon | Homebrew |
+| Raspberry Pi OS | Debian 12 or 13 base | ARM64 | Unsupported (archived / legacy) |
+| macOS | Current supported release | Apple Silicon or Intel | Homebrew |
 
 The [package page](https://mickeyslaven.github.io/blah2-VectorWarp/#install)
 selects the matching download for each supported Linux system.
@@ -252,4 +252,4 @@ brew uninstall vectorwarp
 ## Other installation guides
 
 - [SDRplay RSPduo](SDRPLAY_SETUP.md)
-- [Raspberry Pi 4](PI4_GUIDE.md)
+- [Raspberry Pi 4](PI4_GUIDE.md) (archived — no longer supported)

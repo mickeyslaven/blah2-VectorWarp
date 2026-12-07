@@ -1,14 +1,18 @@
-# ATSC reference pilot diagnostic
+# ATSC reference conditioning and pilot diagnostic
 
-The pilot-aided ATSC 1.0 path is an offline diagnostic and is not accepted by
-the live native processor. The diagnostic always keeps the original physical reference for
-direct-signal/clutter cancellation. It projects only the coherently measured
+Dedicated ATSC 1.0 lanes support live `pilot_aided` conditioning (default under
+`automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+`output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU. In the
+`pilot_aided` path, the processor keeps the original physical reference for
+direct-signal/clutter cancellation and projects only the coherently measured
 carrier pilot from the matched-filter reference after a disjoint held-out
 suppression test. Any unavailable metric, incoherent pilot, excessive
 frequency offset, unstable held-out amplitude, non-finite sample, or excessive
-removed-power fraction selects raw IQ for that CPI. It is not full waveform
-reconstruction. A requested
-`decision_directed` mode, an unknown mode, a pilot mode on a non-ATSC lane,
+removed-power fraction selects raw IQ for that CPI. For full 8-VSB reference
+remodulation on dedicated ATSC 1.0 lanes (`>= 6 MHz`), select
+`atsc_remodulation` (`atsc_remod`). A requested
+`decision_directed` mode, an unknown mode, a pilot/remodulation mode on a
+non-ATSC lane,
 an array reference, or a lane whose sample rate excludes the nominal pilot is
 rejected. The estimator consumes the existing channelized output from either
 CPU or Vulkan. Pilot measurement examines at most 16 consecutive approximately
@@ -40,10 +44,13 @@ mandatory. A pilot alone does not measure symbol timing, so timing is
 explicitly unavailable. Projection subtracts the qualified deterministic pilot
 component; it does not rotate either input or change surveillance timing.
 
-No live configuration option enables this path. Reproduction requires the same lane mode, rate, frequency, channelizer and
-sample stream. This feature does not alter recorded IQ. Before a live trial,
-validate pilot frequency and false-candidate behavior on labeled captures,
-sample provenance across gaps and replay, and CPU/Vulkan agreement.
+Live configuration enables `pilot_aided` (default under `automatic`) or full
+8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on
+dedicated ATSC 1.0 lanes across CPU and Vulkan GPU. Reproduction requires the
+same lane mode, rate, frequency, channelizer and
+sample stream. Conditioning does not alter recorded IQ. Validate pilot frequency
+and false-candidate behavior on labeled captures, sample provenance across gaps
+and replay, and CPU/Vulkan agreement when qualifying a site.
 
 The CPU microbenchmark can be run without hardware:
 

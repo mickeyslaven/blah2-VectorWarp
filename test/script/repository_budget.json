@@ -17477,6 +17477,42 @@
       "purpose": "Restore bounded GPU-downsampled presentation delay-Doppler maps in live full-GPU canonical mode (<=100k cells, shared <=400 KB VRAM, piggybacked readback, zero extra submits), preserve detections/tracks/ADS-B/Remote ID in plot_map.js when heatmaps are absent and normalize /api/radar/frame map objects, default /display/locations to Fusion/All across all federated nodes/channels with unified common.js selectors and mobile CSS bounds, bump asset cache versions, and align v0.1.43 release pins.",
       "rejected_reuse": "Returning final_products_only on live canonical nodes and calling Plotly.react('data', [], ...) blanked the entire delay-Doppler screen, and forcing single-channel selection on /display/locations omitted cross-node tracks/associations/coverage.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new source files or dependencies."
+    },
+    {
+      "changes": {
+        "context_characters:production": [
+          9870657,
+          9870739
+        ],
+        "context_characters:release-ci": [
+          180505,
+          180587
+        ],
+        "context_lines:production": [
+          181275,
+          181276
+        ],
+        "context_lines:release-ci": [
+          3482,
+          3483
+        ],
+        "context_tokens:production": [
+          2500308,
+          2500320
+        ],
+        "context_tokens:release-ci": [
+          42626,
+          42638
+        ],
+        "lines:.github": [
+          3482,
+          3483
+        ]
+      },
+      "owner": "2026-12-07 documentation accuracy refresh and CI contract gate",
+      "purpose": "Wire stdlib-only test/script/test_doc_accuracy_contract.py into .github/workflows/ci.yml fast-checks (+1 CI line) so stale FP64-only resident claims, 10-year phrasing, Raspberry Pi active-support claims, offline-only ATSC 1.0 claims, and unmarked historical snapshots fail fast in CI.",
+      "rejected_reuse": "Leaving documentation accuracy unchecked allowed retired shaderFloat64, Pi-support, and offline-ATSC prose to drift from production capabilities; extending an existing CI step adds one line without new workflow jobs or dependencies.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new production files or dependencies."
     }
   ],
   "context_snapshot": {

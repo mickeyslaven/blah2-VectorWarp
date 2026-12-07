@@ -1,6 +1,11 @@
 # Raspberry Pi 4 guide
 
-The supported Pi profile is a **Raspberry Pi 4B with 8 GB RAM** running
+> **Archived — no longer supported:** Raspberry Pi is no longer a supported
+> VectorWarp platform. This guide is retained for historical reference only;
+> see [Install VectorWarp](INSTALL.md) for currently supported Linux
+> (x86-64 / ARM64) and macOS (Apple Silicon / Intel) systems.
+
+The historical Pi profile was a **Raspberry Pi 4B with 8 GB RAM** running
 **Raspberry Pi OS Lite 64-bit Bookworm**. Use a 32 GB microSD card initially.
 The Bookworm Lite preview is available through its
 [Imager manifest](https://github.com/mickeyslaven/blah2-VectorWarp/releases/download/v0.1.10-pi4-preview/vectorwarp-pi4-0.1.10.rpi-imager-manifest)
@@ -189,10 +194,12 @@ timing after changing receiver, CPI, range, Doppler settings or software.
 
 ## Unified AUTO processing
 
-Pi uses the common `Acceleration` stage selection and the shared downstream
-detector, temporal integration and tracker contract. Portable FP32 Vulkan stages
-may qualify on devices without `shaderFloat64`; FP64 resident processing must
-refuse devices lacking that feature. Correctness-qualified stages may remain
+Pi used the common `Acceleration` stage selection and the shared downstream
+detector, temporal integration and tracker contract. Portable, wideband, and
+unified GPU-resident Vulkan stages all run with zero `shaderFloat64`
+requirement (the resident backend uses FP32 + 48-bit float-float emulated
+precision `ff_*`), though Raspberry Pi itself is archived and no longer a
+supported platform. Correctness-qualified stages may remain
 selected even when slower than the CPU baseline, subject to runtime-health guards.
 
 The earlier Pi-specific `vulkan+cpu` worker used frozen DSP code. It is no longer

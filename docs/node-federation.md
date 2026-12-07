@@ -70,8 +70,12 @@ deadline; oversized, unavailable or incomplete evidence never becomes known zero
 
 The browser talks only to the coordinator API. The proxy accepts GET requests
 for a fixed list of read endpoints, does not follow redirects, and limits
-response size, duration and concurrency. Node and channel choice is per browser
-tab; illuminator choices and caches are node-scoped. System reports the fleet
+response size, duration and concurrency. `/display/locations` defaults to
+**`Fusion / All`** across all federated nodes and channels (sites, bistatic
+track ellipses, detections, federated live aircraft associations, merged
+coverage, and independent fused positions), while per-tab node and channel
+selection remains available for single-channel views; illuminator choices and
+caches are node-scoped. System reports the fleet
 aggregate while retaining node provenance. Missing nodes and layers remain
 visible as unavailable. Remote settings, capture, replay, sharing, import and
 deletion are unavailable. Recording detail and package/file reads retain the

@@ -71,11 +71,12 @@ Use the base image matching the package being tested.
 ### Citation metadata and Zenodo DOI
 
 - **Before tagging any release:** update `CITATION.cff` `version` (matching the
-  tag without the leading `v`, e.g. `0.1.39` for `v0.1.39`) and `date-released`
+  tag without the leading `v`, e.g. `MAJOR.MINOR.PATCH` for
+  `vMAJOR.MINOR.PATCH`) and `date-released`
   (`YYYY-MM-DD`), and keep the `README.md` BibTeX snippet and Zenodo DOI badge
   in sync. Release validation (`script/verify-release-citation.py`) rejects any
   `v*` tag whose `CITATION.cff` `version` does not match the tag.
-- **Right after the first Zenodo-linked GitHub Release (`v0.1.39`):** once
+- **Right after the first Zenodo-linked GitHub Release:** once
   Zenodo mints the initial archive, record the permanent Zenodo Concept DOI
   ("Cite all versions", `10.5281/zenodo.<id>`) in `CITATION.cff` (`doi` and
   `identifiers`) and add the matching Zenodo DOI badge and DOI line to
@@ -85,9 +86,10 @@ Use the base image matching the package being tested.
   any tracked version DOI up to date.
 
 The package matrix covers supported Ubuntu, Debian, Fedora, x86-64, and ARM64
-targets. DragonOS uses its matching Ubuntu repository. Raspberry Pi OS uses the
-matching Debian ARM64 package. The RSPduo package contains the local adapter
-source kit; users install SDRplay's API separately and build support in Settings.
+targets. DragonOS uses its matching Ubuntu repository. Raspberry Pi OS is
+archived and no longer a supported platform. The RSPduo package contains the
+local adapter source kit; users install SDRplay's API separately and build
+support in Settings.
 
 ## Publish Homebrew
 
@@ -176,11 +178,16 @@ The signed `release-soak-provenance.json` records this unsigned-to-signed chain.
 The same source must pass the native package install/upgrade/remove matrix,
 macOS source/standalone checks, and physical GPU qualification in
 [GPU_ACCELERATION.md](GPU_ACCELERATION.md). Linux FP32-only and FP64 parity
-receipts must cover the same unified artifact. A two-node soak does not qualify
+receipts must cover the same unified artifact (both device classes execute and
+qualify `gpu` and `gpu-resident` with zero `shaderFloat64` requirement via
+FP32 + 48-bit float-float emulated precision). A two-node soak does not qualify
 every receiver or OS. Physical SDR checks and any separately rebuilt package
-still need their own evidence. macOS FP64 residency is unsupported; Pi preview
-fresh-card boot/Wi-Fi acceptance remains pending as documented in
-[PI4_GUIDE.md](PI4_GUIDE.md). Do not promote those limitations into tested claims.
+still need their own evidence. On macOS (both Apple Silicon and Intel),
+portable and wideband Vulkan/MoltenVK GPU acceleration is packaged while
+`blah2-gpu-resident-vulkan.so` packaging is currently Linux-only in
+`cmake/GpuPlatformPolicy.cmake`; Raspberry Pi is archived and no longer a
+supported platform ([PI4_GUIDE.md](PI4_GUIDE.md)). Do not promote those
+limitations into tested claims.
 Signing/notarization credentials, trusted GPU runners and final publication
 authorization are external release prerequisites.
 

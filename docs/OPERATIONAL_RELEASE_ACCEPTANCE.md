@@ -83,7 +83,7 @@ fresh and config-matched; captures must have zero drops and retired CPI/samples.
 The existing monitor additionally checks receiver discontinuities, restarts,
 discard counters and immutable process identity. Native cumulative maximum
 completed-cycle duration must stay <=500 ms, and maximum completion interval
-must meet the binding's reviewed cadence bound (at most600 ms). These maxima
+must meet the binding's reviewed cadence bound (at most 600 ms). These maxima
 retain failures between polls. Backlog must remain bounded.
 Retired CPI/sample counts come from the canonical native cycle evidence's latest
 `captureAfter`, using exact available counters and a fault-free evidence schema.
@@ -106,8 +106,8 @@ the candidate window and unmixed across scoring epochs. A bounded 100-row
 transport qualifies only if complete or its oldest row precedes the window.
 Every node/channel's retained-since and ended-at bounds must cover the evaluated
 interval, and the network common aligned start must not exclude its beginning.
-The API's `complete` flag describes its default24-hour request; an explicitly
-incomplete24-hour history may still prove the full600-second interval from
+The API's `complete` flag describes its default 24-hour request; an explicitly
+incomplete 24-hour history may still prove the full 600-second interval from
 consistent retained bounds. Pass-list slicing completeness alone proves no
 duration. Pending alignment is inconclusive.
 The common retained end must be at least 600 seconds after the candidate start;
@@ -177,7 +177,7 @@ missing fields or derive radar evidence from ADS-B association.
 Each node needs at least three fresh native frames with truth-blind detector
 diagnostics reporting detections, and at least three ACTIVE detector-measured
 observations of the same native track spanning at least one second. All credited
-observations must lie in the trailing fixed600-second prospective window.
+observations must lie in the trailing fixed 600-second prospective window.
 Native capture intervals and frame sequences must advance without reset; the
 separate detector `history_epoch` must remain unchanged and exactly representable.
 Measured tracks bind their evidence epoch to that history generation, not the
@@ -189,10 +189,10 @@ not a claim that every intervening frame or an entire aircraft pass was tracked.
 
 Both nodes must also pass the unchanged source/payload/config checks, cumulative
 capture-loss/discontinuity/retirement checks, CPI/cadence/backlog limits and
-complete600-second unmatched/independent-track nonincrease proxy. No false-alarm
-rate is inferred. The monitor's separate600-consecutive-accepted-second clock
+complete 600-second unmatched/independent-track nonincrease proxy. No false-alarm
+rate is inferred. The monitor's separate 600-consecutive-accepted-second clock
 is unchanged: initial evidence collection plus monitor acceptance normally takes
-about20minutes. Inconclusive samples reset that clock; actual faults remain
+about 20 minutes. Inconclusive samples reset that clock; actual faults remain
 sticky. Exact-source hosted CI, physical FP32/FP64 product/unified-corpus parity,
 package installation/upgrade and all signatures remain mandatory. Release notes
 must disclose the selected mode and unevaluated whole-pass yield claim.

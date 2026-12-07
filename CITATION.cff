@@ -20,8 +20,8 @@ keywords:
   - multi-illuminator
   - track-before-detect
   - direction-finding
-# After linking this repository to Zenodo and cutting the first Zenodo-archived release
-# (v0.1.39), record the permanent Zenodo Concept DOI ("Cite all versions") here and in
+# After linking this repository to Zenodo and cutting the first Zenodo-archived release,
+# record the permanent Zenodo Concept DOI ("Cite all versions") here and in
 # README.md:
 # doi: "10.5281/zenodo.XXXXXXX"
 # identifiers:
