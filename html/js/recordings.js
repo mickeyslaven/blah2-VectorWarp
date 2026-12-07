@@ -29,19 +29,65 @@
   function card(item) {
     const expanded = typeof window === 'undefined' || window.innerWidth > 760 ? ' open' : '';
     const quick = [duration(item.duration_seconds), bytes(item.size_bytes), frequency(item.frequency_hz)].filter(value => value !== '—').join(' · ');
-    const remote = typeof selectedNode === 'function' && selectedNode() !== 'local';
+    const remote = item._local !== undefined ? !item._local :
+      (typeof selectedNode === 'function' && selectedNode() !== 'local');
     const replay = `/display/configuration?replayFile=${encodeURIComponent(item.replay_file || '')}&replayId=${encodeURIComponent(item.id || '')}`;
-    const download = remote && !item.active && /^[A-Za-z0-9_-]{1,256}$/.test(item.id || '') ?
-      `<a class="button-link" href="${escape(liveApiUrl(`/api/recordings/${item.id}/package`))}">Download package (up to 64 MiB)</a>` : '';
+    const packageUrl = remote && !item.active && /^[A-Za-z0-9_-]{1,256}$/.test(item.id || '') ?
+      (typeof nodeApiUrl === 'function' && item._nodeId ?
+        nodeApiUrl(item._nodeId, `/api/recordings/${item.id}/package`) :
+        liveApiUrl(`/api/recordings/${item.id}/package`)) : '';
+    const download = packageUrl ?
+      `<a class="button-link" href="${escape(packageUrl)}">Download package (up to 64 MiB)</a>` : '';
     const localActions = remote ? '' : `<a class="button-link recording-replay" href="${escape(replay)}">Replay recording</a><button class="button-secondary recording-share" type="button" data-id="${escape(item.id)}" data-name="${escape(item.filename)}" ${item.active ? 'disabled title="Finish recording before sharing"' : ''}>Share recording</button><button class="button-secondary recording-delete" type="button" data-id="${escape(item.id)}" data-name="${escape(item.filename)}" ${item.active ? 'disabled' : ''}>Delete</button>`;
-    return `<details class="recording-card" data-recording-id="${escape(item.id)}"${expanded}><summary><span><strong>${escape(item.title)}</strong><small>${escape(quick)}</small></span><span class="recording-kind ${escape(item.kind)}">${item.kind === 'automatic' ? 'Aircraft clip' : 'Manual'}</span></summary><div class="recording-card-body"><p class="recording-filename">${escape(item.filename)}</p><div class="recording-aircraft-list">${aircraft(item)}</div><dl><div><dt>Recorded</dt><dd>${escape(new Date(item.created_at).toLocaleString())}</dd></div><div><dt>Length</dt><dd>${escape(duration(item.duration_seconds))}</dd></div><div><dt>Size</dt><dd>${escape(bytes(item.size_bytes))}</dd></div><div><dt>Frequency</dt><dd>${escape(frequency(item.frequency_hz))}</dd></div><div><dt>Receiver</dt><dd>${escape(item.receiver || '—')}</dd></div><div><dt>Channels</dt><dd>${escape(item.channels ?? '—')}</dd></div></dl><footer>${download}${localActions}${integrity(item)}${item.active ? '<strong class="recording-active">Recording now</strong>' : ''}</footer></div></details>`;
+    const nodeBadge = item._nodeLabel ? `<span class="recording-node-tag">${escape(item._nodeLabel)}</span>` : '';
+    return `<details class="recording-card" data-recording-id="${escape(item.id)}"${expanded}><summary><span><strong>${escape(item.title)}</strong>${nodeBadge}<small>${escape(quick)}</small></span><span class="recording-kind ${escape(item.kind)}">${item.kind === 'automatic' ? 'Aircraft clip' : 'Manual'}</span></summary><div class="recording-card-body"><p class="recording-filename">${escape(item.filename)}</p><div class="recording-aircraft-list">${aircraft(item)}</div><dl><div><dt>Recorded</dt><dd>${escape(new Date(item.created_at).toLocaleString())}</dd></div><div><dt>Length</dt><dd>${escape(duration(item.duration_seconds))}</dd></div><div><dt>Size</dt><dd>${escape(bytes(item.size_bytes))}</dd></div><div><dt>Frequency</dt><dd>${escape(frequency(item.frequency_hz))}</dd></div><div><dt>Receiver</dt><dd>${escape(item.receiver || '—')}</dd></div><div><dt>Channels</dt><dd>${escape(item.channels ?? '—')}</dd></div></dl><footer>${download}${localActions}${integrity(item)}${item.active ? '<strong class="recording-active">Recording now</strong>' : ''}</footer></div></details>`;
   }
-  function query() {
-    const params = new URLSearchParams({offset: state.offset, limit: pageSize(),
+  function query(overrides = {}) {
+    const params = new URLSearchParams({offset: overrides.offset ?? state.offset,
+      limit: overrides.limit ?? pageSize(),
       search: document.getElementById('recording-search')?.value || '',
       kind: document.getElementById('recording-kind')?.value || '',
       sort: document.getElementById('recording-sort')?.value || 'newest'});
     return params;
+  }
+  async function loadAllNodes(nodes, signal) {
+    const limit = Math.min(200, state.offset + pageSize());
+    const params = query({offset: 0, limit});
+    const settled = await Promise.allSettled(nodes.map(async node => {
+      const result = await fetchNodeJson(node, `/api/recordings?${params}`,
+        {freshMs: 1000, staleMs: 3600000, storage: 'session', timeoutMs: 15000, awaitFresh: true});
+      return {node, result};
+    }));
+    const fulfilled = settled.filter(item => item.status === 'fulfilled').map(item => item.value);
+    if (!fulfilled.length) throw (settled[0]?.reason || new Error('Recording library unavailable'));
+    const merged = fulfilled.flatMap(({node, result}) =>
+      (Array.isArray(result?.recordings) ? result.recordings : []).map(item => ({
+        ...item, _nodeId: node.id, _nodeLabel: node.label || node.id, _local: node.local === true
+      }))
+    );
+    const sort = document.getElementById('recording-sort')?.value || 'newest';
+    merged.sort((left, right) => {
+      if (sort === 'oldest') return (Number(left.created_at) || 0) - (Number(right.created_at) || 0);
+      if (sort === 'largest') return (Number(right.size_bytes) || 0) - (Number(left.size_bytes) || 0);
+      if (sort === 'smallest') return (Number(left.size_bytes) || 0) - (Number(right.size_bytes) || 0);
+      return (Number(right.created_at) || 0) - (Number(left.created_at) || 0);
+    });
+    const total = fulfilled.reduce((sum, entry) => sum + (Number(entry.result?.total) || 0), 0);
+    const recordingBytes = fulfilled.reduce((sum, entry) => sum + (Number(entry.result?.storage?.recording_bytes) || 0), 0);
+    const freeBytes = fulfilled.reduce((sum, entry) => sum + (Number(entry.result?.storage?.free_bytes) || 0), 0);
+    const localRetention = fulfilled.find(entry => entry.node.local)?.result?.retention ||
+      fulfilled[0]?.result?.retention || {};
+    return {
+      total,
+      offset: state.offset,
+      limit: pageSize(),
+      indexing: fulfilled.some(entry => entry.result?.indexing),
+      metadata_indexing: fulfilled.some(entry => entry.result?.metadata_indexing),
+      search_incomplete: fulfilled.some(entry => entry.result?.search_incomplete),
+      storage: {recording_bytes: recordingBytes, free_bytes: freeBytes},
+      retention: localRetention,
+      recordings: merged.slice(state.offset, state.offset + pageSize())
+    };
   }
   function pageControls(result) {
     const start = result.total ? result.offset + 1 : 0;
@@ -73,17 +119,29 @@
     const pageStatus = document.getElementById('recording-page-status');
     if (pageStatus) pageStatus.textContent = 'Loading recordings…';
     try {
-      const recordingsUrl = liveApiUrl(`/api/recordings?${query()}`);
       let result;
-      if (typeof fetchCachedJsonResource === 'function') {
-        result = await fetchCachedJsonResource(recordingsUrl, {signal: controller.signal},
-          {freshMs: 1000, staleMs: 3600000, storage: 'session', timeoutMs: 15000,
-            awaitFresh: true});
+      const scope = typeof getSharedScope === 'function' ? getSharedScope() : null;
+      const fleet = scope?.fleet || (typeof getFederatedChannels === 'function' ?
+        await getFederatedChannels().catch(() => null) : null);
+      const radarNodes = (fleet?.nodes || []).filter(node => node.role !== 'coordinator');
+      const allNodes = radarNodes.length > 1 && (
+        scope?.mode === 'node-all' && scope?.value ? scope.isAllNodes === true :
+          typeof resolveNodeAllScope === 'function' ? resolveNodeAllScope(fleet, 'node-all') : false
+      );
+      if (allNodes && typeof fetchNodeJson === 'function') {
+        result = await loadAllNodes(radarNodes, controller.signal);
       } else {
-        const response = await fetchStatusResource(recordingsUrl,
-          {cache: 'no-store', signal: controller.signal}, 15000);
-        if (!response.ok) throw new Error('Recording library unavailable');
-        result = await response.json();
+        const recordingsUrl = liveApiUrl(`/api/recordings?${query()}`);
+        if (typeof fetchCachedJsonResource === 'function') {
+          result = await fetchCachedJsonResource(recordingsUrl, {signal: controller.signal},
+            {freshMs: 1000, staleMs: 3600000, storage: 'session', timeoutMs: 15000,
+              awaitFresh: true});
+        } else {
+          const response = await fetchStatusResource(recordingsUrl,
+            {cache: 'no-store', signal: controller.signal}, 15000);
+          if (!response.ok) throw new Error('Recording library unavailable');
+          result = await response.json();
+        }
       }
       if (requestId !== state.requestId) return;
       state.total = result.total;
@@ -247,6 +305,7 @@
     if (!remote)
       document.getElementById('recording-import')?.addEventListener('change', event => importRecording(event.target));
     document.getElementById('recording-import-cancel')?.addEventListener('click', () => state.importRequest?.abort());
+    window.addEventListener?.('vectorwarp:scope-change', () => load({reset: true}));
     load();
   }
   root.renderRecordings = renderRecordings;

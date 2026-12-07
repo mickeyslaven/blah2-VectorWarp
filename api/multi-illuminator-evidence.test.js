@@ -57,7 +57,19 @@ function fakeStatistics(lane, timing) {
       detected_cpis: 2, tracked_cpis: 1, last_at: 2000}]; },
     liveStatus() { return {schema: 'score', accepted: this.accepted.length, ...policyIdentity}; },
     measuredTrackBasis() { return {version: 1, complete: true, aircraft: []}; },
-    radarCoverage() { return {schema: 'coverage', points: []}; },
+    radarCoverage() {
+      const isA = lane.capture.fc === 90100000;
+      return {schema: 'vectorwarp-radar-confirmed-coverage-v1', hours: 24, bins: 72,
+        altitude_band: 'all', associated_samples: isA ? 10 : 15,
+        supporting_passes: isA ? 3 : 4, supporting_aircraft: isA ? 2 : 3,
+        points: isA ? [
+          {bin: 0, ground_range_km: 30, latitude: 40.2, longitude: -80},
+          {bin: 10, ground_range_km: 20, latitude: 40.1, longitude: -79.8}
+        ] : [
+          {bin: 0, ground_range_km: 45, latitude: 40.35, longitude: -80},
+          {bin: 20, ground_range_km: 50, latitude: 39.9, longitude: -79.5}
+        ]};
+    },
     status() { return {schema: 'statistics'}; }, close() { this.closed = true; }};
 }
 const evidence = new MultiIlluminatorEvidence(config, {get() {}}, {
@@ -99,7 +111,16 @@ assert.equal(lane.identity.transmitter.longitude, -79.9);
 const aggregate = evidence.response('coverage');
 assert.equal(aggregate.scope, 'all-illuminators-non-merged');
 assert.equal(aggregate.illuminators.length, 2);
-assert.equal(aggregate.points, undefined, 'aggregate must not merge unlike lane coverage');
+assert.equal(aggregate.supported_bins, 3, 'aggregate coverage exposes top-level unioned bearing bins across lanes');
+assert.equal(aggregate.supporting_passes, 7);
+assert.equal(aggregate.associated_samples, 25);
+assert.deepEqual(aggregate.points.map(point => [point.bin, point.ground_range_km, point.illuminator]), [
+  [0, 45, 'fm-b'],
+  [10, 20, 'fm-a'],
+  [20, 50, 'fm-b']
+], 'aggregate coverage unions each bin by farthest confirmed ground range while keeping per-lane rows intact');
+assert.equal(aggregate.illuminators[0].points.length, 2);
+assert.equal(aggregate.illuminators[1].points.length, 2);
 assert.equal(evidence.response('scorecard', {illuminator: 'missing'}), null);
 assert.ok(evidence.associationBasis().channels.every(channel =>
   Object.entries(policyIdentity).every(([field, value]) => channel.association_statistics[field] === value)),

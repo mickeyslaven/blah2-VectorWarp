@@ -2,6 +2,11 @@ var plotted = false;
 var range_x = [];
 var range_y = [];
 var detectionHistory = [];
+var detectionHistoryByChannel = new Map();
+var multiChannelPalette = ['#ff8754', '#4dd4b0', '#70a7ff', '#f7c75f', '#d995ff', '#ff8298', '#6ee7b7', '#93c5fd'];
+var multiChannelController = null;
+var singleChannelController = null;
+var activeDetectionMode = 'single';
 
 function detectionSearchWindow(config) {
   const ambiguity = config?.process?.ambiguity || {};
@@ -77,6 +82,114 @@ async function renderDetection(data) {
   }
 }
 
+async function readMultiChannelDetections(fleet) {
+  const channels = Array.isArray(fleet?.channels) ? fleet.channels : [];
+  const byNode = new Map();
+  for (const channel of channels) {
+    const key = channel.nodeId || 'local';
+    if (!byNode.has(key)) byNode.set(key, []);
+    byNode.get(key).push(channel);
+  }
+  const perNode = await Promise.all([...byNode.values()].map(async nodeChannels => {
+    const results = new Array(nodeChannels.length);
+    let cursor = 0;
+    const workers = Math.min(3, nodeChannels.length);
+    await Promise.all(Array.from({length: workers}, async () => {
+      while (cursor < nodeChannels.length) {
+        const index = cursor++;
+        const channel = nodeChannels[index];
+        try {
+          const url = federatedChannelUrl(radarPresentationUrl('/api/detection'), channel);
+          const value = await fetchCachedJsonResource(url, {direct: true}, {freshMs: 0, awaitFresh: true});
+          results[index] = {channel, value};
+        } catch (_) {
+          results[index] = {channel, value: null};
+        }
+      }
+    }));
+    return results;
+  }));
+  return perNode.flat();
+}
+
+async function renderMultiChannelDetections(fleet) {
+  const results = await readMultiChannelDetections(fleet);
+  const multipleNodes = (fleet?.nodes || []).filter(node => node.role !== 'coordinator').length > 1;
+  const keepHistory = typeof window !== 'undefined' && window.vectorwarpDetectionHistory === true;
+  const traces = results.map(({channel, value}, index) => {
+    const key = `${channel.nodeId}::${channel.item?.id || 'primary'}`;
+    const id = channel.item?.id === 'primary' ? 'Primary' : (channel.item?.id || 'Primary');
+    const name = multipleNodes && channel.nodeLabel ? `${channel.nodeLabel} · ${id}` : id;
+    const stamp = Array.isArray(value?.timestamp) ? value.timestamp.at(-1) : value?.timestamp;
+    const delays = Array.isArray(value?.delay) ? value.delay : [];
+    const dopplers = Array.isArray(value?.doppler) ? value.doppler : [];
+    let series;
+    if (keepHistory) {
+      const prior = detectionHistoryByChannel.get(key) || [];
+      const lastStamp = prior.at(-1)?.timestamp;
+      if (stamp !== undefined && stamp !== null && stamp !== lastStamp) {
+        delays.forEach((delay, idx) => prior.push({timestamp: stamp, delay, doppler: dopplers[idx]}));
+      }
+      const trimmed = prior.slice(-600);
+      detectionHistoryByChannel.set(key, trimmed);
+      series = {
+        timestamp: trimmed.map(item => new Date(item.timestamp)),
+        delay: trimmed.map(item => item.delay),
+        doppler: trimmed.map(item => item.doppler)
+      };
+    } else {
+      series = {
+        timestamp: delays.map(() => stamp ? new Date(stamp) : null),
+        delay: delays,
+        doppler: dopplers
+      };
+    }
+    return {
+      name,
+      x: series[xVariable],
+      y: series[yVariable],
+      mode: 'markers',
+      type: 'scatter',
+      marker: {size: 8, color: multiChannelPalette[index % multiChannelPalette.length], opacity: .78, symbol: 'circle'}
+    };
+  });
+  const multiLayout = {
+    ...layout,
+    showlegend: true,
+    legend: {orientation: 'h', bgcolor: 'rgba(41,32,28,0.85)', bordercolor: '#47362e', borderwidth: 1},
+    xaxis: {...layout.xaxis, autorange: true},
+    yaxis: {...layout.yaxis, autorange: true}
+  };
+  await Plotly.react('data', traces, multiLayout, config);
+}
+
+function syncDetectionScope() {
+  if (typeof getSharedScope !== 'function' || typeof startRadarUpdates !== 'function' ||
+      typeof federatedChannelUrl !== 'function') return;
+  const scope = getSharedScope();
+  const fleet = scope?.fleet;
+  const multiWanted = scope?.mode === 'channel-all' && scope?.isAll === true &&
+    ((fleet?.channels?.length || 0) > 1 || (fleet?.nodes?.length || 0) > 1);
+  if (multiWanted) {
+    if (activeDetectionMode === 'all') { multiChannelController?.refresh?.(); return; }
+    activeDetectionMode = 'all';
+    singleChannelController?.stop?.();
+    detectionHistory = [];
+    detectionHistoryByChannel.clear();
+    plotted = false;
+    multiChannelController?.stop?.();
+    multiChannelController = startRadarUpdates(() => renderMultiChannelDetections(fleet), 1000);
+  } else if (activeDetectionMode === 'all') {
+    activeDetectionMode = 'single';
+    multiChannelController?.stop?.();
+    multiChannelController = null;
+    detectionHistoryByChannel.clear();
+    detectionHistory = [];
+    plotted = false;
+    singleChannelController?.start?.();
+  }
+}
+
 async function configureDetectionChannel(context) {
   detectionHistory = [];
   plotted = false;
@@ -104,4 +217,12 @@ async function configureDetectionChannel(context) {
   }
 }
 var vectorwarpDetectionReady = startRadarDisplay('detection', renderDetection,
-  {url: () => urlDetection, configure: configureDetectionChannel});
+  {url: () => urlDetection, configure: configureDetectionChannel}).then(controller => {
+  singleChannelController = controller;
+  syncDetectionScope();
+  return controller;
+});
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('vectorwarp:scope-change', syncDetectionScope);
+  window.addEventListener('vectorwarp:illuminator-catalog-ready', syncDetectionScope);
+}

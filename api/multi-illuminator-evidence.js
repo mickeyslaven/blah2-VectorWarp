@@ -266,6 +266,45 @@ function aggregateAssociationStatistics(channels, passSets = [], directionalPass
       channels.map(channel => channel.identity?.illuminator || channel.selected_channel))};
 }
 
+function unionCoverageChannels(channels, options = {}) {
+  const byBin = new Map();
+  let hours = Math.max(1, Math.min(168, Number(options.hours) || 24));
+  let bins = Number.isFinite(Number(options.bins)) && Number(options.bins) > 0 ? Number(options.bins) : 72;
+  let altitudeBand = typeof options.altitudeBand === 'string' && options.altitudeBand ? options.altitudeBand : 'all';
+  let associatedSamples = 0;
+  let supportingPasses = 0;
+  let supportingAircraft = 0;
+  for (const channel of channels) {
+    if (Number.isFinite(Number(channel.hours))) hours = Number(channel.hours);
+    if (Number.isFinite(Number(channel.bins)) && Number(channel.bins) > 0) bins = Number(channel.bins);
+    if (typeof channel.altitude_band === 'string' && channel.altitude_band) altitudeBand = channel.altitude_band;
+    associatedSamples += Number(channel.associated_samples) || 0;
+    supportingPasses += Number(channel.supporting_passes) || 0;
+    supportingAircraft = Math.max(supportingAircraft, Number(channel.supporting_aircraft) || 0);
+    for (const point of Array.isArray(channel.points) ? channel.points : []) {
+      const bin = Number(point?.bin);
+      if (!Number.isInteger(bin)) continue;
+      const range = Number(point.ground_range_km);
+      const prior = byBin.get(bin);
+      const priorRange = Number(prior?.ground_range_km);
+      if (!prior || (Number.isFinite(range) && (!Number.isFinite(priorRange) || range > priorRange))) {
+        byBin.set(bin, {...point, bin, illuminator: channel.identity?.illuminator || channel.selected_channel || null});
+      }
+    }
+  }
+  const points = [...byBin.values()].sort((left, right) => left.bin - right.bin);
+  return {
+    hours,
+    bins,
+    altitude_band: altitudeBand,
+    supported_bins: points.length,
+    associated_samples: associatedSamples,
+    supporting_passes: supportingPasses,
+    supporting_aircraft: supportingAircraft,
+    points
+  };
+}
+
 function laneAdsbSource(config, source) {
   const geometry = new DelayDopplerHistory(config);
   const aircraft = async (method, timestamp) => {
@@ -523,6 +562,7 @@ class MultiIlluminatorEvidence {
     return {schema: `vectorwarp-${kind}-aggregate-v1`, scope: 'all-illuminators-non-merged',
       aggregate: true, selected_channel: null, timing_policy: timing,
       definition: 'Channel results remain independent. The explicit overall association rollup sums channel opportunities and does not deduplicate an aircraft observed by multiple channels.',
+      ...(kind === 'coverage' ? unionCoverageChannels(channels, options) : {}),
       overall_association_statistics: aggregateAssociationStatistics(channels, passSets,
         directionalPassSets),
       illuminators: channels.map(present)};
@@ -588,5 +628,5 @@ module.exports = {enabledIlluminators, laneConfig, laneAdsbSource, primaryRadarC
   suspiciousLedgerFilename,
   captureDependencies, associationStatistics, aggregateAssociationStatistics,
   deduplicatedAssociationStatistics,
-  aggregateTrackPopulations,
+  aggregateTrackPopulations, unionCoverageChannels,
   MultiIlluminatorEvidence};

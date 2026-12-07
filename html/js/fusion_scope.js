@@ -283,37 +283,26 @@
     }
   }
   const fusionPlot=document.getElementById('fusion-scope');
-  function installSelector(value) {
-    context=value;
-    const select=document.getElementById('shared-illuminator-select');
-    if(select&&independentSites(context.illuminators)>1&&!select.querySelector('option[value="__fusion__"]')){
-      const label=select.closest('label')?.querySelector('span'); if(label) label.textContent='View / channel';
-      const option=document.createElement('option'); option.value='__fusion__';
-      option.textContent='VectorWarp Fusion View'; select.prepend(option);
-      const params=new URLSearchParams(location.search);
-      if(params.get('radar_view')==='fusion')fusionSelected=true;
-      else if(params.get('radar_view')==='channel'||params.get('illuminator'))fusionSelected=false;
-      else try{fusionSelected=localStorage.getItem('vectorwarp-live-radar-view')!=='channel';}catch(_){fusionSelected=true;}
-      if(fusionSelected&&!params.has('radar_view')&&!params.has('illuminator')){
-        const canonical=new URL(location.href);canonical.searchParams.set('radar_view','fusion');
-        history.replaceState({vectorwarpView:'fusion'},'',canonical.href);
-      }
-      if(fusionSelected) select.value='__fusion__';
-      select.addEventListener('change',()=>{
-        fusionSelected=select.value==='__fusion__';
-        const url=new URL(location.href);
-        if(fusionSelected){url.searchParams.delete('illuminator');url.searchParams.set('radar_view','fusion');}
-        else url.searchParams.delete('radar_view');
-        history.replaceState(null,'',url.href);
-        try{localStorage.setItem('vectorwarp-live-radar-view',fusionSelected?'fusion':'channel');}catch(_){}
-        switchView();
-      });
-    } else if(!select||independentSites(context.illuminators)<=1) fusionSelected=false;
+  function syncViewFromScope(value) {
+    if (value) context = value;
+    const shared = typeof getSharedScope === 'function' ? getSharedScope() : null;
+    if (independentSites(context?.illuminators) <= 1) {
+      fusionSelected = false;
+    } else if (shared && shared.mode === 'live-radar' && shared.value) {
+      fusionSelected = shared.isFusion === true;
+    } else if (typeof resolveChannelAllScope === 'function') {
+      fusionSelected = resolveChannelAllScope({nodes: context?.nodes || [],
+        channels: context?.illuminators || []}, 'live-radar');
+    } else {
+      const params = new URLSearchParams(location.search);
+      fusionSelected = params.get('radar_view') === 'fusion' ||
+        (!params.has('radar_view') && !params.has('illuminator'));
+    }
     switchView();
   }
   async function getFusionContext() {
     const localContext = await getIlluminatorContext();
-    const fleet = await getFederatedChannels({fresh: true}).catch(() => null);
+    const fleet = await getFederatedChannels({fresh: false}).catch(() => null);
     if (!fleet?.channels?.length) return localContext;
     return {...localContext, enabled: true, nodes: fleet.nodes,
       illuminators: fleet.channels.map(channel => ({...channel.item,
@@ -321,16 +310,26 @@
   }
   startRadarDisplay('network', update, {paused: true}).then(controller => {
     display = controller;
-    return getFusionContext().then(installSelector);
+    return getFusionContext().then(syncViewFromScope);
   });
-  window.addEventListener('popstate',()=>getIlluminatorContext().then(value=>{
-    context=value;const select=document.getElementById('shared-illuminator-select');
-    const params=new URLSearchParams(location.search);fusionSelected=params.get('radar_view')==='fusion'||
-      (!params.has('radar_view')&&!params.has('illuminator'));
-    if(select)select.value=fusionSelected?'__fusion__':`${selectedNode()}::${context.id}`;switchView();
-  }));
-  window.addEventListener('vectorwarp:illuminator-change',event=>{context=event.detail;
-    if(!document.querySelector('#shared-illuminator-select option[value="__fusion__"]'))installSelector(context);
-    if(!fusionRoot.hidden) display.refresh();});
-  window.addEventListener('vectorwarp:illuminator-catalog-ready',()=>getFusionContext().then(installSelector));
+  window.addEventListener('vectorwarp:scope-change', event => {
+    if (event.detail?.mode !== 'live-radar') return;
+    if (event.detail?.fleet?.channels?.length) {
+      context = {...(context || {}), enabled: true, nodes: event.detail.fleet.nodes,
+        illuminators: event.detail.fleet.channels.map(channel => ({...channel.item,
+          nodeId: channel.nodeId, nodeLabel: channel.nodeLabel}))};
+    }
+    fusionSelected = event.detail.isFusion === true && independentSites(context?.illuminators) > 1;
+    switchView();
+  });
+  window.addEventListener('vectorwarp:illuminator-change', () => {
+    // Retain the full federated channel list rather than replacing context with
+    // a single-node catalog update.
+    getFusionContext().then(value => {
+      context = value;
+      if (!fusionRoot.hidden) display?.refresh();
+    });
+  });
+  window.addEventListener('vectorwarp:illuminator-catalog-ready', () =>
+    getFusionContext().then(syncViewFromScope));
 })();

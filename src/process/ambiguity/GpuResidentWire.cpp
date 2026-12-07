@@ -25,6 +25,7 @@ if(c.coherent.enabled){
    bit(Section::flags)|bit(Section::detectionCells)|bit(Section::spectrum)|bit(Section::spectrumDb)|
    bit(Section::frequencies)|bit(Section::referenceCheckpoint)|bit(Section::readyEvidence));
  m|=bit(Section::canonicalDetections)|bit(Section::canonicalMeasurements);
+ if(c.coherent.presentationMap)m|=bit(Section::presentationMap);
 }
 return m;}
 void validateConfig(const Config& c){
@@ -170,9 +171,10 @@ void validateConfig(const Config& c){
  else require(!t.capacity&&!t.m&&!t.n&&!t.nDelete&&t.initiationMode==TrackerInitiationMode::hypothesisBank&&t.cpi==0&&t.maxAccInit==0&&t.rangeRes==0&&t.lambda==0&&t.minInitiationSnrDb==-100&&!t.stationaryClutter&&!t.stationaryPersistenceCpis&&t.stationaryMaxDopplerHz==0&&!t.normalizedInnovationGate,"Disabled resident tracker has configuration");
  require(!c.device.empty()&&c.device.size()<96&&c.device.find('\0')==std::string::npos,"Resident device selector invalid");
  resident_replay::validateExportConfig(c);
- const uint64_t mandatory=wire::mandatoryPresence(c),known=(uint64_t(1)<<35)-2;
+ const uint64_t mandatory=wire::mandatoryPresence(c),known=(uint64_t(1)<<36)-2;
  const auto& fixed=c.coherent;
  require(!fixed.deviceSource||fixed.enabled,"Device source requires fixed publication");
+ require(!fixed.presentationMap||fixed.enabled,"Presentation map requires fixed publication");
  if(fixed.enabled){
   const auto cm=track_before_detect::decodeMotionBins(d.integrationMotionBins);
   require(c.presence==mandatory&&t.enabled&&d.enabled&&d.integrationCpis==8&&!c.replay.maxBytes&&
@@ -195,7 +197,7 @@ void validateConfig(const Config& c){
    (!fixed.ridge.enabled||(fixed.ridge.persistenceCpis>=2&&std::isfinite(fixed.ridge.toleranceHz)&&
      fixed.ridge.toleranceHz>0&&std::isfinite(fixed.ridge.minimumDelaySeparationKm)&&fixed.ridge.minimumDelaySeparationKm>=0)),
    "Invalid fixed-publication policy, effective PFA, allocation or capture binding");
- }else require(!(c.presence&(bit(Section::canonicalDetections)|bit(Section::canonicalMeasurements))),
+ }else require(!(c.presence&(bit(Section::canonicalDetections)|bit(Section::canonicalMeasurements)|bit(Section::presentationMap))),
    "Ordinary resident plan allocated canonical publication");
  require((c.presence&mandatory)==mandatory&&!(c.presence&~known),"Resident required/presence bits invalid");
  require(f.mode!=FusionMode::noncoherent||!(c.presence&bit(Section::selectedComplex)),
@@ -257,6 +259,7 @@ const uint64_t m=mul(g.doppler,g.delays),n=g.clutterSamples,k=c.spectrumBins,s=g
  put(Section::causalTrace,2,4,causal_trace::bytes,2);
  put(Section::canonicalDetections,2,4,canonical_gpu_detections::bytes(c.coherent.detectionCapacity),2);
  put(Section::canonicalMeasurements,2,4,canonical_gpu_detections::bytes(c.tracker.capacity),2);
+ put(Section::presentationMap,1,4,c.coherent.presentationMap?presentationMapGeometry(g.doppler,g.delays).bytes():0,2);
  l.bytes=align(at,pageBytes);
  const uint64_t mappingLimit=c.replay.maxBytes?replaySharedLimit:sharedLimit;
  require(l.bytes<=mappingLimit&&l.bytes<=SIZE_MAX&&l.bytes<=INT64_MAX,"Resident shared-memory budget exceeded");
@@ -449,7 +452,7 @@ const auto&t=c.tracker;
   w.f64(x,f.maximumNis);x+=8;
   w.f64(x,f.ridge.toleranceHz);x+=8;
   w.f64(x,f.ridge.minimumDelaySeparationKm);x+=8;
-  w.u32(x,uint32_t(f.positionsM.size()));w.u32(x+4,f.deviceSource);x+=8;
+  w.u32(x,uint32_t(f.positionsM.size()));w.u32(x+4,(f.deviceSource?1u:0u)|(f.presentationMap?2u:0u));x+=8;
   for(const auto& pos:f.positionsM)for(double axis:pos){w.f64(x,axis);x+=8;}
  }
  if(c.replay.maxBytes){
@@ -543,7 +546,7 @@ for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r
   f.maximumNis=r.f64(x);x+=8;
   f.ridge.toleranceHz=r.f64(x);x+=8;
   f.ridge.minimumDelaySeparationKm=r.f64(x);x+=8;
-  const uint32_t count=r.u32(x);require(r.u32(x+4)<=1,"Invalid resident device source");f.deviceSource=r.u32(x+4);x+=8;
+  const uint32_t count=r.u32(x);const uint32_t fixedFlags=r.u32(x+4);require(fixedFlags<=3u,"Invalid resident device source");f.deviceSource=(fixedFlags&1u)!=0u;f.presentationMap=(fixedFlags&2u)!=0u;x+=8;
   require(count<=8,"Fixed source array exceeds channel count");
   for(uint32_t i=0;i<count;++i){std::array<double,3> pos{};
    for(auto& axis:pos){axis=r.f64(x);x+=8;}f.positionsM.push_back(pos);}
@@ -811,6 +814,16 @@ v.reference=sectionView<std::complex<double>>(map,visible,Section::fullReference
    conditioning::AtscPilotReceipt::decode(v.atscPilot,c.geometry.clutterSamples,uint32_t(c.sampleRate));
   }
   v.detectionCount=finalCount;
+  if(c.coherent.presentationMap){
+   v.presentationMap=map.read(Section::presentationMap);
+   const auto geom=presentationMapGeometry(c.geometry.doppler,c.geometry.delays);
+   require(v.presentationMap.size==geom.bytes(),"Presentation map wire size mismatch");
+   Reader pr{v.presentationMap};
+   require(pr.u32(0)==1u&&pr.u32(4)==geom.rows&&pr.u32(8)==geom.cols&&
+     pr.u32(12)==c.geometry.doppler&&pr.u32(16)==c.geometry.delays&&
+     pr.u32(20)==geom.stride&&!pr.u32(24)&&!pr.u32(28),
+     "Presentation map header mismatch");
+  }
  }
  const size_t clutterAt=128+(c.coherent.enabled?sizeof(v.fixedAccounting)+20+(c.reference.hasAtscConditioning()?sizeof(v.atscPilot):0):0);
  const uint32_t clutterValid=r.u32(clutterAt);

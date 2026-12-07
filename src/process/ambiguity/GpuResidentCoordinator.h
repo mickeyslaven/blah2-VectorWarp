@@ -387,6 +387,18 @@ public:
     pendingFrame_.consumedSequence,config().fusion.beams,config().bearing.scanBeams};
   result.tracks=json::trackerCheckpoint(timestamp,{v.trackerCheckpoint.data,v.trackerCheckpoint.size},
     binding,{}, {v.canonicalMeasurements.data,v.canonicalMeasurements.size});
+  if(config().coherent.presentationMap&&v.presentationMap.data&&v.presentationMap.size>=32){
+   wire::Reader pr{v.presentationMap};
+   const uint32_t rows=pr.u32(4),cols=pr.u32(8),srcRows=pr.u32(12),srcCols=pr.u32(16),stride=pr.u32(20);
+   const size_t cells=size_t(rows)*cols;
+   wire::require(v.presentationMap.size==32+cells*4,"Resident presentation map payload size differs");
+   std::vector<float> db(cells);
+   std::memcpy(db.data(),v.presentationMap.data+32,cells*4);
+   result.map=json::presentationMap({timestamp,rows,cols,srcRows,srcCols,stride,config().sampleRate,
+     {config().delayAxis.data(),config().delayAxis.size()},
+     {config().dopplerAxis.data(),config().dopplerAxis.size()},
+     {db.data(),db.size()}});
+  }
   return result;
  }
  if(serializeMap)result.map=json::map({timestamp,config().geometry.doppler,config().geometry.delays,v.noise,v.maxPower,{v.delayKm.data,v.delayKm.size},{v.doppler.data,v.doppler.size},{v.display.data,v.display.size}});

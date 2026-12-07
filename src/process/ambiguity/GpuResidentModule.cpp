@@ -67,6 +67,7 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.replayMaxBytes=c.replay.maxBytes;
  v.selectedComplex=(c.presence&resident::bit(Section::selectedComplex))!=0||
   (c.coherent.enabled&&c.fusion.mode!=resident::FusionMode::noncoherent);
+ v.presentationMap=c.coherent.enabled&&c.coherent.presentationMap;
  v.fusion={uint32_t(c.fusion.mode),c.fusion.beams,c.fusion.frequencyHz,
   c.fusion.radiusM,c.fusion.element0Rad,c.fusion.elementStepRad,
   c.fusion.directPathAzimuthRad,c.fusion.directPathNullDb,
@@ -593,6 +594,19 @@ public:
    writeWords(preparedSlot_?Section::tracker1:Section::tracker0,products.checkpoint);
    writeWords(Section::canonicalDetections,products.detections);
    writeWords(Section::canonicalMeasurements,products.measurements);
+   if(config_.coherent.presentationMap){
+    const auto geom=resident::presentationMapGeometry(config_.geometry.doppler,config_.geometry.delays);
+    rw::require(products.presentationRows==geom.rows&&products.presentationCols==geom.cols&&
+      products.presentationStride==geom.stride&&products.presentationMap.size()==geom.cells(),
+      "Canonical presentation map geometry mismatch");
+    auto dest=map_.bytes(Section::presentationMap);
+    rw::require(dest.size==geom.bytes(),"Canonical presentation map section size mismatch");
+    rw::Writer pw{dest};
+    pw.u32(0,1u);pw.u32(4,geom.rows);pw.u32(8,geom.cols);
+    pw.u32(12,config_.geometry.doppler);pw.u32(16,config_.geometry.delays);
+    pw.u32(20,geom.stride);pw.u32(24,0u);pw.u32(28,0u);
+    std::memcpy(dest.data+32,products.presentationMap.data(),size_t(geom.cells()*4ull));
+   }
    finalDetectionCount=products.detections.at(canonical_gpu_detections::count);
    metrics_={};metrics_.availableCpis=sourceCount_;
   }else if(!pipeline_->finishResidentRadar(out)){return false;}

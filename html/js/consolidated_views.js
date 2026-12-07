@@ -45,7 +45,7 @@
     } else {
       document.body.dataset.insightView = view;
       content.innerHTML = '<div id="view-root"></div>';
-      load('../../js/insights.js?v=stats-policy-36');
+      load('../../js/insights.js?v=stats-policy-37');
     }
   } else if (kind === 'signal') {
     if (view === 'maxhold') {
@@ -54,7 +54,7 @@
       // lane's live map instead.
       window.urlMap = '/api/map';
       window.vectorwarpMapMode = 'maxhold';
-      load('../../js/plot_map.js?v=ui-consistency-36');
+      load('../../js/plot_map.js?v=ui-consistency-37');
     } else load('../../js/plot_spectrum.js?v=ui-consistency-35');
   } else if (kind === 'detection') {
     const variables = {
@@ -64,6 +64,6 @@
     }[view];
     [window.xTitle, window.yTitle, window.xVariable, window.yVariable] = variables;
     window.vectorwarpDetectionHistory = view !== 'range-doppler';
-    load('../../js/plot_detection.js?v=ui-consistency-32');
+    load('../../js/plot_detection.js?v=ui-consistency-33');
   }
 }());

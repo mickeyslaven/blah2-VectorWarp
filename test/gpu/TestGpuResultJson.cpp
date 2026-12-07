@@ -380,6 +380,66 @@ void mapCases(){
  rejects([&]{map({0,0,0,0,0,{},{},{}});});
  std::cout<<"PASS serializer-map zero_map_finite=1 legacy_km=1 scientific_roundtrip=1 rectangular_order=1\n";
 }
+void presentationMapCases(){
+ constexpr uint32_t fs=2000000;
+ const std::vector<int32_t> delayAxis{-2,-1,0,1,2,3,4};
+ const std::vector<double> dopplerAxis{-20,-10,0,10,20};
+ // 5x7 with stride 2 -> 3x4 = 12 cells.
+ const std::vector<float> db{
+  -10.0f,-9.75f,-9.5f,-9.25f,
+  -10.25f,-10.5f,-10.75f,-11.0f,
+  -10.0f,0.0f,2.37f,-12.63f
+ };
+ const auto encoded=presentationMap({UINT64_C(4294967297),3,4,5,7,2,double(fs),
+   view(delayAxis),view(dopplerAxis),view(db)});
+ rapidjson::Document d;d.Parse(encoded.c_str());
+ check(!d.HasParseError()&&d.IsObject(),"Presentation map JSON malformed");
+ check(d["timestamp"].GetUint64()==UINT64_C(4294967297)&&
+  d["nRows"].GetUint()==3&&d["nCols"].GetUint()==4&&
+  d["sourceRows"].GetUint()==5&&d["sourceCols"].GetUint()==7&&
+  d["presentationStride"].GetUint()==2&&
+  d["presentation_only"].GetBool()&&
+  std::string(d["presentation_pooling"].GetString())=="max_power"&&
+  std::abs(d["presentation_precision_db"].GetDouble()-0.25)<1e-9,
+  "Presentation map metadata differs");
+ check(d["delay"].Size()==4&&d["doppler"].Size()==3&&d["data"].Size()==3,
+  "Presentation map axis/data dimensions differ");
+ const double kmPerBin=(Constants::c/double(fs))/1000.0;
+ check(std::abs(d["delay"][0].GetDouble()-(-1.5*kmPerBin))<=0.01&&
+  std::abs(d["delay"][3].GetDouble()-(4.0*kmPerBin))<=0.01&&
+  std::abs(d["doppler"][0].GetDouble()-(-15.0))<=0.01&&
+  std::abs(d["doppler"][2].GetDouble()-(20.0))<=0.01,
+  "Presentation map block-centre axes differ");
+ double sum=0.0,peak=-1e30;
+ for(float v:db){sum+=double(v);peak=std::max(peak,double(v));}
+ const double expectedNoise=sum/double(db.size()),expectedMax=peak-expectedNoise;
+ check(std::abs(d["noisePower"].GetDouble()-expectedNoise)<=0.01&&
+  std::abs(d["maxPower"].GetDouble()-expectedMax)<=0.01,
+  "Presentation map noisePower/maxPower differ");
+ for(uint32_t r=0;r<3;++r){
+  check(d["data"][r].Size()==4,"Presentation map row width differs");
+  for(uint32_t c=0;c<4;++c){
+   const double want=std::round((double(db[r*4+c])-expectedNoise)*4.0)/4.0;
+   check(std::abs(d["data"][r][c].GetDouble()-want)<1e-9,"Presentation map quarter-dB value differs");
+  }
+ }
+ // Negative tests: nonfinite, mismatched stride, zero sample rate.
+ auto badDb=db;badDb[3]=std::numeric_limits<float>::quiet_NaN();
+ rejects([&]{presentationMap({1,3,4,5,7,2,double(fs),view(delayAxis),view(dopplerAxis),view(badDb)});});
+ rejects([&]{presentationMap({1,3,4,5,7,3,double(fs),view(delayAxis),view(dopplerAxis),view(db)});});
+ rejects([&]{presentationMap({1,3,4,5,7,2,0.0,view(delayAxis),view(dopplerAxis),view(db)});});
+ // Benchmark 201x171 (stride 3 from 601x511).
+ std::vector<int32_t> fullDelay(511);for(size_t i=0;i<511;++i)fullDelay[i]=int32_t(i)-10;
+ std::vector<double> fullDoppler(601);for(size_t i=0;i<601;++i)fullDoppler[i]=double(int(i)-300)*1.5;
+ std::vector<float> fullDb(201*171,-85.0f);fullDb[100*171+85]=-52.5f;
+ const auto t0=std::chrono::steady_clock::now();
+ const auto bigJson=presentationMap({123456,201,171,601,511,3,double(fs),view(fullDelay),view(fullDoppler),view(fullDb)});
+ const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+ rapidjson::Document bigDoc;bigDoc.Parse(bigJson.c_str());
+ check(!bigDoc.HasParseError()&&bigDoc["nRows"].GetUint()==201&&bigDoc["nCols"].GetUint()==171&&
+  bigDoc["data"].Size()==201&&bigDoc["data"][100].Size()==171,"Large presentation map JSON invalid");
+ std::cout<<"PASS serializer-presentation-map stride_axes=1 quarter_db=1 reject_malformed=1 full_201x171_bytes="<<bigJson.size()<<" serialize_ms="<<ms<<"\n";
+}
 void detectionCases(){
  constexpr uint32_t fs=2000000;
  for(const std::vector<double>&d:std::vector<std::vector<double>>{{},{-1,0,.5,2}}){std::vector<double>f(d.size()),s(d.size()),km;for(size_t i=0;i<d.size();++i){f[i]=double(i)*-.125;s[i]=3.14159+i;km.push_back(1.0*d[i]*(Constants::c/double(fs))/1000);}Detection cpu(d,f,s);same(detections({0,view(km),view(f),view(s)}),cpu.to_json_km(0,fs));}
@@ -824,7 +884,7 @@ void trackCases(){
  std::cout<<"PASS serializer-track gpu_selected_slice=100 schema5_only=1 legacy_refused=1 binding_rejects=1 hex_ids=1 uint64_counts=1 tentative_omitted=1\n";
 }
 }
-int main()try{fixedPublicationCases();diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();detectionCases();trackCases();
+int main()try{fixedPublicationCases();diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();presentationMapCases();detectionCases();trackCases();
  namespace trace=blah2::causal_trace;std::array<uint32_t,trace::words> t{};t[0]=1;t[1]=1;
  const uint64_t times[]={UINT64_C(9007199254740993),17,UINT64_C(1794521720793),8};
  std::memcpy(t.data()+4,times,sizeof(times));auto*r=t.data()+trace::headerWords;

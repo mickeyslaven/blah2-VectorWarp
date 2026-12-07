@@ -676,6 +676,56 @@ void fixedPublicationCases(){
  reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family capacity");
  badPc=pc;badPc.coherent.familyPfaFraction=0.5;
  reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family PFA fraction");
+ // Post-tracker display-only presentation heatmap opt-in.
+ const auto g601=presentationMapGeometry(601,511);
+ check(g601.rows==201&&g601.cols==171&&g601.stride==3&&g601.bytes()==32ull+201ull*171ull*4ull,
+  "Presentation map geometry 601x511 mismatch");
+ const auto g301=presentationMapGeometry(301,411);
+ check(g301.rows==151&&g301.cols==206&&g301.stride==2,"Presentation map geometry 301x411 mismatch");
+ reject([&]{layout.at(Section::presentationMap);},"Offline fixed publication allocated presentation map");
+ auto pm=c;pm.coherent.presentationMap=true;pm.presence=wire::mandatoryPresence(pm);
+ check(wire::configHash(pm)!=wire::configHash(c),"Presentation map opt-in not bound to config hash");
+ check(!(pm.presence&(bit(Section::maps)|bit(Section::fused)|bit(Section::display)|bit(Section::flags))),
+  "Presentation map leaked intermediate signal sections");
+ const auto pmLayout=makeLayout(pm,4096);
+ const auto pmGeom=presentationMapGeometry(pm.geometry.doppler,pm.geometry.delays);
+ check(pmLayout.at(Section::presentationMap).capacityBytes==pmGeom.bytes(),
+  "Presentation map section size mismatch");
+ std::vector<uint8_t> pmStorage(size_t(pmLayout.bytes));
+ Mapping pmMap{pmStorage.data(),pmStorage.size(),pmLayout};initializeMapping(pmMap,pm,{8,9});
+ const auto pmDecoded=decodeConfig(pmMap.read(Section::config),pmMap.read(Section::delayAxis),pmMap.read(Section::dopplerAxis));
+ check(pmDecoded.coherent.presentationMap&&wire::configHash(pmDecoded)==wire::configHash(pm),
+  "Presentation map flag did not round-trip through config wire");
+ auto badOrd=config();badOrd.coherent.presentationMap=true;
+ reject([&]{validateConfig(badOrd);},"Ordinary resident plan admitted presentation map");
+ auto badPres=config();badPres.presence|=bit(Section::presentationMap);
+ reject([&]{validateConfig(badPres);},"Ordinary resident plan admitted presentation map section");
+ Packet pmP=p;pmP.mappedBytes=pmLayout.bytes;pmP.presence=pm.presence;
+ wire::Writer pmBank{pmMap.bytes(Section::tracker0)};pmBank.u32(0,5);pmBank.u32(4,words*4);
+ pmBank.u32(8,pm.tracker.capacity);pmBank.u32(12,trackerHistoryCapacity(pm.tracker));pmBank.u32(108,1);
+ pmBank.u64(40,pm.epoch);pmBank.u64(48,pmP.frame.logicalId);pmBank.u64(56,pmP.frame.consumedSequence);
+ wire::Writer pmMetrics{pmMap.bytes(Section::metrics)};pmMetrics.u32(0,1);pmMetrics.u32(4,128);
+ pmMetrics.u64(8,pmP.frame.logicalId);pmMetrics.u64(16,pmP.frame.consumedSequence);
+ pmMetrics.u64(64,trackerHeaderWords);pmMetrics.u32(80,pm.stages());pmMetrics.u32(84,pm.stages());pmMetrics.u32(104,2);
+ pmMetrics.u32(88,1);
+ pmMetrics.u32(coverage,1);pmMetrics.u32(coverage+4,1);pmMetrics.u32(coverage+8,6);
+ pmMetrics.u32(coverage+12,uint32_t(canonical_gpu_detections::ExclusionReason::warmup));pmMetrics.u32(coverage+16,1);
+ for(const uint32_t i:{0u,1u,2u,3u,4u,5u,10u})pmMetrics.u32(128+4*i,1);
+ for(const auto sec:{Section::canonicalDetections,Section::canonicalMeasurements}){
+  wire::Writer h{pmMap.bytes(sec)};h.u32(0,1);h.u32(8,1);h.u32(12,f.detectionCapacity);
+  h.u64(16,f.sourceEpoch);h.u64(24,pmP.frame.consumedSequence);h.u64(32,pmP.frame.logicalId);
+  h.u64(40,pmP.frame.consumedSequence);h.u32(48,2);h.u64(64,pmP.frame.consumedSequence);h.u64(72,pmP.frame.consumedSequence-1);
+ }
+ reject([&]{views(pmMap,pm,pmP);},"Unpopulated presentation map header accepted");
+ wire::Writer pmW{pmMap.bytes(Section::presentationMap)};
+ pmW.u32(0,1);pmW.u32(4,pmGeom.rows);pmW.u32(8,pmGeom.cols);
+ pmW.u32(12,pm.geometry.doppler);pmW.u32(16,pm.geometry.delays);pmW.u32(20,pmGeom.stride);
+ pmW.u32(24,0);pmW.u32(28,0);
+ const auto pmViews=views(pmMap,pm,pmP);
+ check(pmViews.presentationMap.data&&pmViews.presentationMap.size==pmGeom.bytes(),
+  "Valid presentation map view not exposed");
+ pmW.u32(24,1);
+ reject([&]{views(pmMap,pm,pmP);},"Nonzero reserved presentation header word accepted");
 }
 void outputCases(){
  auto c=config();const auto ordinaryHash=wire::configHash(c);c.presence|=bit(Section::causalTrace);

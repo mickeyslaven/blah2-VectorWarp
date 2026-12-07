@@ -17169,6 +17169,318 @@
       "purpose": "Flush C++ replay and Kraken tracks before running API/DOM regressions in .github/workflows/macos.yml, cap Kraken build jobs to 2 on <8-core Intel runners, raise api/sdrplay-build.js helperStatus timeout from 3s to 10s, and run coherentFullSearchCliContract in the serial CTest pass in script/build-macos.sh.",
       "rejected_reuse": "Running C++ replay, 4-way Kraken builds, and API suites concurrently on 3-core hosted macos-15-intel starved helperStatus past its 3s SIGKILL timeout and timed out coherentFullSearchCliContract under parallel CTest.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new files or dependencies."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1901418,
+          1904091
+        ],
+        "context_characters:build-release/contracts": [
+          423120,
+          422853
+        ],
+        "context_characters:evidence-api": [
+          339534,
+          341543
+        ],
+        "context_characters:installation/contracts": [
+          255498,
+          255231
+        ],
+        "context_characters:native-ambiguity": [
+          773403,
+          780349
+        ],
+        "context_characters:native-analysis/contracts": [
+          133334,
+          133990
+        ],
+        "context_characters:native-integration/contracts": [
+          194448,
+          195104
+        ],
+        "context_characters:native-pipeline": [
+          244171,
+          244259
+        ],
+        "context_characters:native-pipeline/contracts": [
+          511535,
+          516607
+        ],
+        "context_characters:native-runtime": [
+          222466,
+          223177
+        ],
+        "context_characters:native-runtime/contracts": [
+          330656,
+          331390
+        ],
+        "context_characters:operational-tools/contracts": [
+          690919,
+          705347
+        ],
+        "context_characters:production": [
+          9839167,
+          9917292
+        ],
+        "context_characters:qualified-private-gpu": [
+          968616,
+          974149
+        ],
+        "context_characters:runtime-api/contracts": [
+          943918,
+          945927
+        ],
+        "context_characters:ui-insights": [
+          245679,
+          281958
+        ],
+        "context_characters:ui-insights/contracts": [
+          130384,
+          144812
+        ],
+        "context_characters:ui-presentation": [
+          352644,
+          361150
+        ],
+        "context_characters:ui-presentation/contracts": [
+          731142,
+          785474
+        ],
+        "context_characters:ui-recordings": [
+          18614,
+          22239
+        ],
+        "context_characters:ui-shared": [
+          134953,
+          149381
+        ],
+        "context_dynamic:native-ambiguity": [
+          462,
+          474
+        ],
+        "context_lines:build-integration/contracts": [
+          37676,
+          37719
+        ],
+        "context_lines:evidence-api": [
+          5997,
+          6037
+        ],
+        "context_lines:native-ambiguity": [
+          14407,
+          14545
+        ],
+        "context_lines:native-analysis/contracts": [
+          2888,
+          2900
+        ],
+        "context_lines:native-integration/contracts": [
+          3858,
+          3870
+        ],
+        "context_lines:native-pipeline": [
+          4506,
+          4507
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9135,
+          9246
+        ],
+        "context_lines:native-runtime": [
+          3961,
+          3976
+        ],
+        "context_lines:native-runtime/contracts": [
+          6928,
+          6940
+        ],
+        "context_lines:operational-tools/contracts": [
+          12093,
+          12388
+        ],
+        "context_lines:production": [
+          180756,
+          182195
+        ],
+        "context_lines:qualified-private-gpu": [
+          18170,
+          18291
+        ],
+        "context_lines:runtime-api/contracts": [
+          16262,
+          16302
+        ],
+        "context_lines:ui-insights": [
+          3258,
+          3809
+        ],
+        "context_lines:ui-insights/contracts": [
+          2394,
+          2689
+        ],
+        "context_lines:ui-presentation": [
+          4291,
+          4510
+        ],
+        "context_lines:ui-presentation/contracts": [
+          11598,
+          12503
+        ],
+        "context_lines:ui-recordings": [
+          255,
+          314
+        ],
+        "context_lines:ui-shared": [
+          2481,
+          2776
+        ],
+        "context_tokens:build-integration/contracts": [
+          469773,
+          470603
+        ],
+        "context_tokens:build-release/contracts": [
+          99926,
+          99839
+        ],
+        "context_tokens:evidence-api": [
+          78140,
+          78628
+        ],
+        "context_tokens:installation/contracts": [
+          60009,
+          59922
+        ],
+        "context_tokens:native-ambiguity": [
+          211720,
+          214090
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33323,
+          33502
+        ],
+        "context_tokens:native-integration/contracts": [
+          47958,
+          48137
+        ],
+        "context_tokens:native-pipeline": [
+          49593,
+          49608
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          128175,
+          129970
+        ],
+        "context_tokens:native-runtime": [
+          44574,
+          44814
+        ],
+        "context_tokens:native-runtime/contracts": [
+          83542,
+          83792
+        ],
+        "context_tokens:operational-tools/contracts": [
+          168244,
+          171917
+        ],
+        "context_tokens:production": [
+          2491579,
+          2512668
+        ],
+        "context_tokens:qualified-private-gpu": [
+          284424,
+          286016
+        ],
+        "context_tokens:runtime-api/contracts": [
+          223804,
+          224292
+        ],
+        "context_tokens:ui-insights": [
+          70448,
+          80042
+        ],
+        "context_tokens:ui-insights/contracts": [
+          33966,
+          37639
+        ],
+        "context_tokens:ui-presentation": [
+          105397,
+          107520
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          194483,
+          208744
+        ],
+        "context_tokens:ui-recordings": [
+          5275,
+          6269
+        ],
+        "context_tokens:ui-shared": [
+          35179,
+          38852
+        ],
+        "lines:api": [
+          28215,
+          28255
+        ],
+        "lines:core": [
+          18170,
+          18291
+        ],
+        "lines:html": [
+          15889,
+          17013
+        ],
+        "lines:src": [
+          75178,
+          75332
+        ],
+        "oversized_bytes:html/js/common.js": [
+          0,
+          144948
+        ],
+        "oversized_bytes:html/js/insights.js": [
+          215619,
+          251538
+        ],
+        "oversized_bytes:html/lib/blah2.css": [
+          156246,
+          157361
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          222466,
+          223177
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          161254,
+          161342
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2072,
+          2193
+        ],
+        "oversized_lines:html/js/common.js": [
+          2394,
+          2689
+        ],
+        "oversized_lines:html/js/insights.js": [
+          2715,
+          3258
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          3961,
+          3976
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          2921,
+          2922
+        ]
+      },
+      "owner": "2026-12-06 live GPU presentation delay-Doppler heatmap and unified Fusion/All multi-node UI selector",
+      "purpose": "Restore post-tracker GPU presentation delay-Doppler heatmap readback (<=48k cells, zero extra Vulkan submits) for full-GPU canonical live mode, fix plot_map.js overlay preservation and mobile wrapping, unify Fusion/All + federated multi-node channel/node selectors across Map and all UI pages, fix common.js node persistence and readFederatedRadar local routing, and add top-level unioned coverage points.",
+      "rejected_reuse": "Re-enabling raw 307k-cell FP64 Section::display readback would violate intermediate_signal_readback_guarded and add multi-MB JSON overhead; single-channel Map/UI selectors dropped peer nodes like HP KrakenSDR and silently wiped node selection.",
+      "cleanup_plan": "Exact chained ceilings enforced by script/check_repository_budget.py; zero new production files or dependencies."
     }
   ],
   "context_snapshot": {

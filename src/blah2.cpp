@@ -232,6 +232,21 @@ blah2::integration::coherent_replay::Sidecar replay_lineage_sidecar(
 
 std::string resident_product_timestamp(std::string json, uint64_t timestamp)
 {
+  constexpr const char prefix[] = "{\"timestamp\":";
+  constexpr size_t prefixLen = sizeof(prefix) - 1;
+  if (json.size() > prefixLen + 1 && std::memcmp(json.data(), prefix, prefixLen) == 0) {
+    size_t pos = prefixLen;
+    while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') ++pos;
+    if (pos > prefixLen && pos < json.size() && (json[pos] == ',' || json[pos] == '}')) {
+      const std::string ts = std::to_string(timestamp);
+      std::string out;
+      out.reserve(json.size() - (pos - prefixLen) + ts.size());
+      out.append(prefix, prefixLen);
+      out.append(ts);
+      out.append(json.data() + pos, json.size() - pos);
+      return out;
+    }
+  }
   rapidjson::Document document;
   document.Parse<rapidjson::kParseFullPrecisionFlag>(json.c_str());
   if (document.HasParseError() || !document.IsObject() || !document.HasMember("timestamp"))
@@ -246,7 +261,7 @@ std::string resident_product_timestamp(std::string json, uint64_t timestamp)
 std::string multi_map_json(const blah2::multi_illuminator::RadarFrame& frame,
     uint64_t timestamp, bool full = true, bool presentation = true)
 {
-  if(frame.residentProducts&&frame.residentProducts->fixedPublication)
+  if(frame.residentProducts&&frame.residentProducts->fixedPublication&&frame.residentProducts->map.empty())
     return "{\"timestamp\":"+std::to_string(timestamp)+",\"available\":false,\"reason\":\"final_products_only\"}";
   return frame.residentProducts && !frame.residentProducts->map.empty() ?
     resident_product_timestamp(frame.residentProducts->map, timestamp) :

@@ -333,6 +333,92 @@ const clone = value => JSON.parse(JSON.stringify(value));
       await update(atomic(3002, [-40, -40]));
       assert.ok(Math.abs(context.maxHoldState.grid[0][0] - 12.8) < 1e-10,
         'A newly saved display rate applies to the next frame without restarting the view');
+
+      // Full-GPU canonical mode (final_products_only) & presentation_only frames:
+      // never pass [] to Plotly.react or drop detections/tracks/ADS-B, never emit
+      // clipped SVG annotations, guard resize colorbar restyling, and recover cleanly.
+      context.window.vectorwarpMapMode = undefined;
+      context.radarOverlayMode = 'all';
+      running.process.ambiguity = {delayMin: -10, delayMax: 150, dopplerMin: -300, dopplerMax: 300};
+      const notices = [];
+      let noticeEl = null;
+      const plotParent = {
+        insertBefore(node, ref) {
+          assert.strictEqual(ref, plot);
+          noticeEl = node;
+          notices.push(node);
+        }
+      };
+      plot.parentNode = plotParent;
+      context.document = {
+        getElementById: id => id === 'data' ? plot : id === 'radar-heatmap-notice' ? noticeEl : null,
+        querySelectorAll: () => [],
+        createElement: tag => ({tagName: tag.toUpperCase(), id: '', className: '', textContent: '', hidden: false, setAttribute() {}})
+      };
+      const callsBeforeUnavailable = calls.length;
+      const finalProductsAtomic = {
+        schema: 'vectorwarp-radar-display-frame-v1',
+        timestamp: 4000,
+        map: {timestamp: 4000, available: false, reason: 'final_products_only'},
+        detections: {timestamp: 4000, delay: [5.5], doppler: [42]},
+        tracks: {timestamp: 4000, data: [
+          {id: 11, state: 'ACTIVE', delay: 12, doppler: 40},
+          {id: 12, state: 'COASTING', delay: 15, doppler: -15}
+        ]}
+      };
+      assert.equal(await update(clone(finalProductsAtomic)), true);
+      await new Promise(resolve => setImmediate(resolve));
+      const unavailableReact = calls.slice(callsBeforeUnavailable).find(call => call.method === 'react');
+      assert.ok(unavailableReact, 'Switching to overlays-only reconciles traces once via Plotly.react');
+      const unavailableTraces = unavailableReact.args[1];
+      const unavailableLayout = unavailableReact.args[2];
+      assert.equal(unavailableTraces.length, 6, 'Trace indices 0..5 remain intact when heatmap is unavailable');
+      assert.equal(unavailableTraces[0].type, 'scatter', 'Trace 0 is an empty scatter placeholder');
+      assert.deepEqual(unavailableTraces[0].x, []);
+      assert.deepEqual(unavailableTraces[1].x, [5.5], 'Detections remain rendered on trace 1');
+      assert.equal(unavailableTraces[3].x[0], 12 * 299792458 / 300000 / 1000, 'Active radar tracks remain on trace 3');
+      assert.equal(unavailableTraces[4].x[0], 15 * 299792458 / 300000 / 1000, 'Coasting tracks remain on trace 4');
+      assert.deepEqual(unavailableLayout.annotations, [], 'No clipped Plotly SVG annotation is emitted');
+      assert.equal(unavailableLayout.xaxis.range[0], 0, 'X axis min clamps negative delayMin to >= 0');
+      assert.ok(Math.abs(unavailableLayout.xaxis.range[1] - 150 * 299792.458 / 300000) < 1e-9,
+        'X axis max comes from ambiguity.delayMax * c / fs');
+      assert.deepEqual(unavailableLayout.yaxis.range, [-300, 300],
+        'Y axis bounds come from ambiguity.dopplerMin/dopplerMax');
+      assert.ok(noticeEl && noticeEl.hidden === false && /Full-GPU canonical mode/.test(noticeEl.textContent),
+        'Responsive HTML status notice is rendered outside SVG');
+      const asyncAdsbRestyle = calls.slice(callsBeforeUnavailable).find(call =>
+        call.method === 'restyle' && Array.isArray(call.args[2]) && call.args[2][0] === 2);
+      assert.ok(asyncAdsbRestyle && asyncAdsbRestyle.args[1].x[0].length === 2,
+        'Async ADS-B restyle on trace [2] continues working in overlays-only mode');
+      const callsBeforeResize = calls.length;
+      windowEvents.resize(); resized();
+      assert.ok(!calls.slice(callsBeforeResize).some(call =>
+        call.method === 'restyle' && Array.isArray(call.args[2]) && call.args[2][0] === 0),
+      'Resize handler never restyles colorbar on trace [0] when trace 0 is a placeholder scatter');
+      const callsBeforeSecondOverlay = calls.length;
+      await update({...clone(finalProductsAtomic), timestamp: 4001,
+        map: {timestamp: 4001, available: false, reason: 'final_products_only'}});
+      assert.ok(calls.slice(callsBeforeSecondOverlay).some(call => call.method === 'update'),
+        'Subsequent overlays-only frames update in place without rebuilding traces');
+      // Recovery to a presentation_only live heatmap frame
+      const callsBeforePresentation = calls.length;
+      await update({
+        schema: 'vectorwarp-radar-display-frame-v1',
+        timestamp: 4002,
+        map: {timestamp: 4002, available: true, presentation_only: true,
+          delay: [0, 10, 20], doppler: [-50, 0, 50], data: [[1, 2, 3], [4, 15, 6], [7, 8, 9]], maxPower: 15},
+        detections: {timestamp: 4002, delay: [10], doppler: [0]},
+        tracks: {timestamp: 4002, data: [{id: 11, state: 'ACTIVE', delay: 12, doppler: 40}]}
+      });
+      const presentationReact = calls.slice(callsBeforePresentation).find(call => call.method === 'react');
+      assert.ok(presentationReact && presentationReact.args[1][0].type === 'heatmap',
+        'presentation_only: true live heatmap frames render full delay-Doppler heatmaps smoothly');
+      assert.equal(noticeEl.hidden, true, 'HTML notice hides once a live heatmap arrives');
+      const callsBeforeHeatmapResize = calls.length;
+      windowEvents.resize(); resized();
+      assert.ok(calls.slice(callsBeforeHeatmapResize).some(call =>
+        call.method === 'restyle' && Array.isArray(call.args[2]) && call.args[2][0] === 0),
+      'Resize handler resumes colorbar restyling when trace 0 is a heatmap');
     }
   }
   const unavailableCalls = [];

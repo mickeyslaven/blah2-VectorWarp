@@ -44,6 +44,7 @@ struct ResidentFrameConfig {
   TrackerConfig tracker;
   uint64_t replayMaxBytes=0;
   bool selectedComplex=false;
+  bool presentationMap=false;
 };
 struct ResidentFrameOutputs {
   // Original unshifted layout: channel, delay, Doppler (FP32 diagnostic maps).
@@ -604,6 +605,89 @@ inline void appendTiled16(VkCommandBuffer command,Kernel& kernel,Push push,uint3
  vkCmdPushConstants(command,kernel.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
  vkCmdDispatch(command,(delays+15u)/16u,(doppler+15u)/16u,1u);
 }
+struct PresentationGeometry {
+ uint32_t rows=0,cols=0,stride=1;
+ uint64_t cells()const{return uint64_t(rows)*cols;}
+};
+inline PresentationGeometry presentationGeometry(uint32_t rows,uint32_t cols,uint32_t maxCells=48000){
+ const auto extent=[](uint32_t n,uint32_t s){return 1u+(n-1u)/s;};
+ uint32_t stride=1;
+ while(uint64_t(extent(rows,stride))*extent(cols,stride)>maxCells)++stride;
+ return {extent(rows,stride),extent(cols,stride),stride};
+}
+inline const std::string presentationMapSourceStr=std::string(R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer Scratch { uint s[]; };
+layout(binding=1) readonly buffer CurrentPower { uvec2 currentPower[]; };
+layout(binding=2) readonly buffer TbdBanks { uvec2 tbdBanks[]; };
+layout(binding=3) writeonly buffer Presentation { float outDb[]; };
+layout(push_constant) uniform P { uint count; uint dims; uint outGeom; uint flags; int ignored; } p;
+)glsl")+float_float::bitsGlsl+R"glsl(
+float readBankPower(uint idx,uint cells,uint avail,uint banks,uint mode){
+ float best=-1.0;
+ if(mode!=0u){
+  if(avail>=2u&&banks>0u){
+   float b0=uintBitsToFloat(s[idx]);
+   if(!isnan(b0)&&!isinf(b0)&&b0>=0.0)best=max(best,b0);
+   for(uint bank=0u;bank<banks;++bank){
+    if(avail>=(2u<<bank)){
+     float bv=uintBitsToFloat(s[(bank+1u)*cells+idx]);
+     if(!isnan(bv)&&!isinf(bv)&&bv>=0.0)best=max(best,bv);
+    }
+   }
+  }
+  if(best<0.0){
+   float cur=uintBitsToFloat(s[4u*cells+idx]);
+   if(!isnan(cur)&&!isinf(cur)&&cur>=0.0)best=cur;
+  }
+ }else{
+  if(avail>=2u&&banks>0u){
+   uvec2 b0Bits=tbdBanks[idx];
+   if(f64_bits_finite(b0Bits)){
+    float b0=f32_from_f64_bits(b0Bits);
+    if(!isnan(b0)&&!isinf(b0)&&b0>=0.0)best=max(best,b0);
+   }
+   for(uint bank=0u;bank<banks;++bank){
+    if(avail>=(2u<<bank)){
+     uvec2 bvBits=tbdBanks[(bank+1u)*cells+idx];
+     if(f64_bits_finite(bvBits)){
+      float bv=f32_from_f64_bits(bvBits);
+      if(!isnan(bv)&&!isinf(bv)&&bv>=0.0)best=max(best,bv);
+     }
+    }
+   }
+  }
+  if(best<0.0){
+   uvec2 curBits=currentPower[idx];
+   if(f64_bits_finite(curBits)){
+    float cur=f32_from_f64_bits(curBits);
+    if(!isnan(cur)&&!isinf(cur)&&cur>=0.0)best=cur;
+   }
+  }
+ }
+ return max(best,0.0);
+}
+void main(){
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
+ if(i>=p.count)return;
+ uint srcRows=p.dims&0xffffu,srcCols=p.dims>>16u;
+ uint outCols=p.outGeom&0xffffu,stride=p.outGeom>>16u;
+ uint avail=p.flags&0xffu,banks=(p.flags>>8u)&0xffu,mode=(p.flags>>16u)&0xffu;
+ uint cells=srcRows*srcCols;
+ uint outRow=i/outCols,outCol=i%outCols;
+ uint r0=outRow*stride,c0=outCol*stride;
+ uint r1=min(r0+stride,srcRows),c1=min(c0+stride,srcCols);
+ float maxP=0.0;
+ for(uint r=r0;r<r1;++r){
+  uint rowBase=r*srcCols;
+  for(uint c=c0;c<c1;++c)maxP=max(maxP,readBankPower(rowBase+c,cells,avail,banks,mode));
+ }
+ float amp=sqrt(max(maxP,0.0));
+ float db=amp<=1e-30?-300.0:10.0*0.3010299956639812*log2(amp);
+ if(isnan(db)||isinf(db))db=-300.0;
+ outDb[i]=db;
+})glsl";
+const char* presentationMapSource=presentationMapSourceStr.c_str();
 struct Commands {
  Context& context;
  std::vector<VkCommandBuffer> handles;
@@ -838,6 +922,8 @@ public:
   ProducerReceipt coverage{};
   conditioning::AtscPilotReceipt::Words atscPilot{};
   ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
+  std::vector<float> presentationMap;
+  uint32_t presentationRows=0,presentationCols=0,presentationStride=0;
  };
  struct CanonicalInput {
   Context& context;
@@ -908,6 +994,8 @@ private:
    // family search is enabled, it reserves half the PFA budget; power-only
    // canonical mode retains the full ordinary budget.
    config.postprocess.pfa*=route->ordinaryPfaFraction*(route->familyCapacity?0.5:1.0);
+  }else if(config.presentationMap){
+   throw std::invalid_argument("Presentation map requires canonical fixed-publication route");
   }
   return gpu_resident::validate(config);
  }
@@ -1279,8 +1367,8 @@ private:
  std::unique_ptr<Workspace> work_; // Released before full ambiguity/context.
  std::unique_ptr<gpu_candidate_merge::Stage> candidateMerge_;
  std::shared_ptr<Buffer> detectionReadback_;
- std::unique_ptr<Buffer> finalControls_;
- std::unique_ptr<Kernel> finalGuard_;
+ std::unique_ptr<Buffer> finalControls_,presentationBuffer_;
+ std::unique_ptr<Kernel> finalGuard_,presentationKernel_;
  VkBuffer guardedEligibility_=VK_NULL_HANDLE;
  CanonicalEndpoint canonicalEndpoint_{};
 
@@ -1491,7 +1579,16 @@ public:
     }
     candidateMerge_=std::make_unique<gpu_candidate_merge::Stage>(context_,*work_->postprocessStage,
      canonical_->detectionCapacity,canonical_->familyCapacity,std::move(sharedMw),std::move(sharedMo));
-    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4;
+    const auto presGeom=config_.presentationMap?gpu_resident::presentationGeometry(g.doppler,g.delays):gpu_resident::PresentationGeometry{};
+    const uint64_t presBytes=presGeom.cells()*4ull;
+    if(config_.presentationMap){
+     presentationBuffer_=std::make_unique<Buffer>(context_,presBytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+     Buffer* tbdBuf=work_->postprocessStage->temporalBanksBuffer();
+     presentationKernel_=std::make_unique<Kernel>(context_,gpu_resident::presentationMapSource,
+      std::vector<Buffer*>{&work_->postprocessScratch(),&work_->postprocessStage->currentPowerBuffer(),
+       tbdBuf?tbdBuf:&work_->postprocessStage->currentPowerBuffer(),presentationBuffer_.get()});
+    }
+    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4+presBytes;
     detectionReadback_=sharedPool_?sharedPool_->getBuffer(sharedPool_->detectionReadbacks,context_,readbackBytes,
      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):
      std::make_shared<Buffer>(context_,readbackBytes,
@@ -1503,7 +1600,7 @@ public:
     canonical_?canonical_->trackerPolicy:gpu_tracker::CanonicalPolicy{});
    break;}
    catch(const std::exception& error){reason=error.what();
-    tracker_.reset();candidateMerge_.reset();detectionReadback_.reset();work_.reset();
+    tracker_.reset();presentationKernel_.reset();presentationBuffer_.reset();candidateMerge_.reset();detectionReadback_.reset();work_.reset();
     std::lock_guard<std::mutex> lock(allocationsMutex);
     const auto& b=deviceAllocations.at(context_.device).budget;const auto& rejected=b.lastRejection();
     std::cerr<<"GPU_RESIDENT_BATCH_REJECTED batch="<<c<<" estimated_clutter_bytes="<<required
@@ -1921,9 +2018,22 @@ private:
   auto* atsc=work_->referenceStage->atscState();
   const uint64_t atscBytes=atsc?sizeof(products.atscPilot):0;
   constexpr uint64_t statusBytes=gpu_resident::words*4;
-  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes;
+  const auto presGeom=config_.presentationMap?gpu_resident::presentationGeometry(config_.geometry.doppler,config_.geometry.delays):gpu_resident::PresentationGeometry{};
+  const uint64_t presBytes=presGeom.cells()*4ull;
+  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+presBytes;
   if(publishedBytes>detectionReadback_->bytes)throw ClutterRejected("Canonical detector prefix exceeds publication capacity");
   canonicalCommands("canonical detector publication",[&](VkCommandBuffer cb){
+   if(config_.presentationMap&&presentationKernel_&&presentationBuffer_){
+    const uint32_t banks=work_->postprocessStage->temporalBanksBuffer()?
+      track_before_detect::bankCount(config_.postprocess.integrationCpis):0u;
+    const uint32_t mode=work_->postprocessStage->fastProductsOnly()?1u:0u;
+    const Push p{uint32_t(presGeom.cells()),
+      config_.geometry.doppler|(config_.geometry.delays<<16u),
+      presGeom.cols|(presGeom.stride<<16u),
+      (e.available&0xffu)|((banks&0xffu)<<8u)|((mode&0xffu)<<16u),0};
+    presentationKernel_->append(cb,p);
+    barrier(cb);
+   }
    const VkBufferCopy copy{0,0,bytes};
    vkCmdCopyBuffer(cb,candidateMerge_->outputBuffer().handle,detectionReadback_->handle,1,&copy);
    const VkBufferCopy receipt{gpu_candidate_merge::Stage::accountingByteOffset,bytes,accountingBytes};
@@ -1934,6 +2044,8 @@ private:
     vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
    const VkBufferCopy statusCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes,statusBytes};
    vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
+   if(presBytes){const VkBufferCopy presCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes,presBytes};
+    vkCmdCopyBuffer(cb,presentationBuffer_->handle,detectionReadback_->handle,1,&presCopy);}
   },true);
   detectionReadback_->invalidate(0,publishedBytes);
   const auto* words=static_cast<const uint32_t*>(detectionReadback_->mapped);
@@ -1945,6 +2057,15 @@ private:
   std::array<uint32_t,gpu_resident::words> residentStatus{};
   std::memcpy(residentStatus.data(),words+(bytes+accountingBytes+eligibilityBytes+atscBytes)/4,statusBytes);
   products.clutterEnergy=gpu_resident::decodeClutterEnergy(residentStatus);
+  if(presBytes){
+   products.presentationRows=presGeom.rows;
+   products.presentationCols=presGeom.cols;
+   products.presentationStride=presGeom.stride;
+   products.presentationMap.resize(size_t(presGeom.cells()));
+   std::memcpy(products.presentationMap.data(),
+     static_cast<const uint8_t*>(detectionReadback_->mapped)+(publishedBytes-presBytes),
+     size_t(presBytes));
+  }
   const uint32_t raw=(e.available>=2?1u:0u)|(e.available>=4?2u:0u)|(e.available>=8?4u:0u);
   const auto reason=q[0]==7u?ExclusionReason::none:!q[1]?ExclusionReason::pilotQuality:
     q[0]==raw?ExclusionReason::warmup:ExclusionReason::conditioningReset;

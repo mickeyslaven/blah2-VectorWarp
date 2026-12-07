@@ -380,5 +380,57 @@ function page(origin, apiOrigin = origin) {
   assert.equal(visual.layout.width, 1000);
   finishResize(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(mapTest.context.window.blah2PlotResizeError, undefined);
+
+  // Federation persistence & readFederatedRadar local+remote direct routing:
+  // 1) Settings (/display/configuration) stays local WITHOUT wiping sessionStorage['vectorwarp-node'].
+  // 2) System (/controller) preserves the selected node.
+  // 3) readFederatedRadar() addresses local directly even when selectedNode() === 'hp'.
+  // 4) liveApiUrl('/api/tracker/fused') never proxies coordinator fused tracks to a remote node.
+  const configPage = page('http://homeportal.local:3000/display/configuration');
+  configPage.context.window.sessionStorage.setItem('vectorwarp-node', 'hp');
+  assert.equal(configPage.context.selectedNode(), 'local',
+    'Settings mutations remain local-only');
+  assert.equal(configPage.context.window.sessionStorage.getItem('vectorwarp-node'), 'hp',
+    'Visiting Settings must never wipe the user’s persisted remote node selection');
+
+  const controllerPage = page('http://homeportal.local:3000/controller');
+  controllerPage.context.window.sessionStorage.setItem('vectorwarp-node', 'hp');
+  assert.equal(controllerPage.context.selectedNode(), 'hp',
+    'System page preserves selected federated node without wiping sessionStorage');
+  assert.equal(controllerPage.context.liveApiUrl('/api/tracker/fused'), '/api/tracker/fused',
+    'Coordinator /api/tracker/fused is never proxied to a remote node');
+  assert.equal(controllerPage.context.liveApiUrl('/api/tracker'), '/api/federation/nodes/hp/api/tracker',
+    'Per-node radar endpoints still proxy to the selected remote node');
+
+  const fedPage = page('http://homeportal.local:3000/display/statistics');
+  fedPage.context.window.sessionStorage.setItem('vectorwarp-node', 'hp');
+  assert.equal(fedPage.context.selectedNode(), 'hp');
+  const fedUrls = [];
+  fedPage.context.fetch = async url => {
+    const target = new URL(url, 'http://homeportal.local:3000');
+    fedUrls.push(target.pathname + target.search);
+    if (target.pathname.endsWith('/api/system/status'))
+      return {ok: true, status: 200, text: async () => JSON.stringify({
+        serverId: target.pathname.includes('/hp/') ? 'hp' : 'homeportal',
+        radar: 'receiving', processorFresh: true, processor: {state: 'live'}
+      })};
+    return {ok: true, status: 200, text: async () => JSON.stringify({
+      source: target.pathname.includes('/hp/') ? 'hp' : 'homeportal'
+    })};
+  };
+  const fedRows = await fedPage.context.readFederatedRadar('/api/live-scorecard', {
+    nodes: [
+      {id: 'local', label: 'HomePortal', local: true},
+      {id: 'hp', label: 'HP', local: false}
+    ]
+  });
+  assert.equal(fedRows.length, 2, 'Both local HomePortal and remote HP are queried when selectedNode() is hp');
+  assert.deepEqual(fedRows.map(row => [row.node.id, row.value.source]), [
+    ['local', 'homeportal'],
+    ['hp', 'hp']
+  ], 'readFederatedRadar never rewrites local node requests onto the remote selectedNode');
+  assert.ok(fedUrls.includes('/api/live-scorecard'), 'Local node read uses direct local path');
+  assert.ok(fedUrls.includes('/api/federation/nodes/hp/api/live-scorecard'), 'Remote node read uses federation prefix');
+
   console.log('API discovery, proxy/hostname/IPv6 routing, body timeout and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -98,21 +98,29 @@
     }
 
     function radarCoverageGeoJson(coverage, receiver) {
-      const runs = contiguousCoverageRuns(coverage,
-        point => [Number(point.longitude), Number(point.latitude)],
-        point => point.every(Number.isFinite));
-      const origin = [Number(receiver?.longitude), Number(receiver?.latitude)];
-      if (!origin.every(Number.isFinite)) return {type: 'FeatureCollection', features: []};
-      return {type: 'FeatureCollection', features: runs.map((run, index) => {
-        const points = run.map(row => row.point);
-        return points.length > 1 ? {
-          type: 'Feature', id: `sector-${index}`, properties: {},
-          geometry: {type: 'Polygon', coordinates: [[origin, ...points, origin]]}
-        } : {
-          type: 'Feature', id: `radial-${index}`, properties: {},
-          geometry: {type: 'LineString', coordinates: [origin, ...points]}
-        };
-      })};
+      const nodeEntries = Array.isArray(coverage?.nodeCoverages) && coverage.nodeCoverages.length ?
+        coverage.nodeCoverages : [{coverage, receiver}];
+      const features = [];
+      let featureIndex = 0;
+      for (const entry of nodeEntries) {
+        const runs = contiguousCoverageRuns(entry.coverage,
+          point => [Number(point.longitude), Number(point.latitude)],
+          point => point.every(Number.isFinite));
+        const origin = [Number(entry.receiver?.longitude), Number(entry.receiver?.latitude)];
+        if (!origin.every(Number.isFinite)) continue;
+        for (const run of runs) {
+          const points = run.map(row => row.point);
+          const id = featureIndex++;
+          features.push(points.length > 1 ? {
+            type: 'Feature', id: `sector-${id}`, properties: entry.nodeId ? {node: entry.nodeId} : {},
+            geometry: {type: 'Polygon', coordinates: [[origin, ...points, origin]]}
+          } : {
+            type: 'Feature', id: `radial-${id}`, properties: entry.nodeId ? {node: entry.nodeId} : {},
+            geometry: {type: 'LineString', coordinates: [origin, ...points]}
+          });
+        }
+      }
+      return {type: 'FeatureCollection', features};
     }
 
     function syncRadarCoverageLayer(map, coverage, receiver) {

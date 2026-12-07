@@ -30,6 +30,12 @@ struct MapView {uint64_t timestamp=0;
 uint32_t rows=0,columns=0;
 double noisePower=0,maxPower=0;
 View<double> delayKm,doppler,display;};
+struct PresentationMapView {uint64_t timestamp=0;
+uint32_t rows=0,columns=0,sourceRows=0,sourceColumns=0,stride=1;
+double sampleRate=0;
+View<int32_t> delayAxis;
+View<double> dopplerAxis;
+View<float> db;};
 struct DetectionView {uint64_t timestamp=0;
 View<double> delayKm,doppler,snr;};
 struct HistoryView {View<double> delay,doppler;
@@ -241,6 +247,87 @@ w.EndObject();
 if(onePass)return {b.GetString(),b.GetSize()};
 const std::string first(b.GetString(),b.GetSize());
 return replaceDelay(first,v.delayKm);}
+inline std::string presentationMap(const PresentationMapView& v){
+ require(v.rows&&v.columns&&v.sourceRows&&v.sourceColumns&&v.stride&&
+  std::isfinite(v.sampleRate)&&v.sampleRate>0,"Invalid GPU presentation map geometry");
+ require(size_t(v.rows)<=SIZE_MAX/v.columns,"GPU presentation map overflow");
+ const size_t n=size_t(v.rows)*v.columns;
+ shape(v.delayAxis);shape(v.dopplerAxis);shape(v.db);
+ require(v.delayAxis.count==v.sourceColumns&&v.dopplerAxis.count==v.sourceRows&&v.db.count==n,
+  "GPU presentation map shape differs");
+ const auto extent=[](uint32_t count,uint32_t step){return 1u+(count-1u)/step;};
+ require(v.rows==extent(v.sourceRows,v.stride)&&v.columns==extent(v.sourceColumns,v.stride),
+  "GPU presentation map stride mismatch");
+ values(v.dopplerAxis);
+ double sum=0.0,peak=-std::numeric_limits<double>::infinity();
+ for(size_t i=0;i<n;++i){const double val=double(v.db.data[i]);finite(val);sum+=val;if(val>peak)peak=val;}
+ const double noisePower=sum/double(n),maxPower=peak-noisePower;
+ finite(noisePower);finite(maxPower);
+ rapidjson::StringBuffer b;
+ Writer w(b);
+ w.SetMaxDecimalPlaces(2);
+ w.StartObject();
+ w.Key("timestamp");w.Uint64(v.timestamp);
+ w.Key("nRows");w.Uint(v.rows);
+ w.Key("nCols");w.Uint(v.columns);
+ w.Key("sourceRows");w.Uint(v.sourceRows);
+ w.Key("sourceCols");w.Uint(v.sourceColumns);
+ w.Key("presentationStride");w.Uint(v.stride);
+ w.Key("presentation_only");w.Bool(true);
+ w.Key("presentation_pooling");w.String("max_power");
+ w.Key("presentation_precision_db");w.Double(0.25);
+ w.Key("noisePower");w.Double(noisePower);
+ w.Key("maxPower");w.Double(maxPower);
+ w.Key("delay");w.StartArray();
+ const double kmPerBin=(299792458.0/v.sampleRate)/1000.0;
+ for(uint32_t col=0;col<v.sourceColumns;col+=v.stride){
+  const uint32_t end=std::min<uint32_t>(col+v.stride,v.sourceColumns);
+  const double centre=(double(v.delayAxis.data[col])+double(v.delayAxis.data[end-1]))/2.0;
+  w.Double(centre*kmPerBin);
+ }
+ w.EndArray();
+ w.Key("doppler");w.StartArray();
+ for(uint32_t row=0;row<v.sourceRows;row+=v.stride){
+  const uint32_t end=std::min<uint32_t>(row+v.stride,v.sourceRows);
+  w.Double((v.dopplerAxis.data[row]+v.dopplerAxis.data[end-1])/2.0);
+ }
+ w.EndArray();
+ w.EndObject();
+ require(b.GetSize()>=2&&b.GetString()[b.GetSize()-1]=='}',"Internal GPU presentation JSON header failed");
+ require(n<=(SIZE_MAX-b.GetSize()-32)/8,"GPU presentation JSON reserve overflow");
+ std::string out;
+ out.reserve(b.GetSize()+n*8+32);
+ out.append(b.GetString(),b.GetSize()-1);
+ out.append(",\"data\":[",9);
+ for(uint32_t r=0;r<v.rows;++r){
+  if(r)out.push_back(',');
+  out.push_back('[');
+  const size_t base=size_t(r)*v.columns;
+  for(uint32_t c=0;c<v.columns;++c){
+   if(c)out.push_back(',');
+   const double delta=double(v.db.data[base+c])-noisePower;
+   require(std::isfinite(delta)&&std::abs(delta)<=1e9,"GPU presentation map cell out of range");
+   const int64_t q=std::llround(delta*4.0);
+   if(q==0){out.push_back('0');}
+   else{
+    if(q<0)out.push_back('-');
+    const uint64_t mag=q<0?uint64_t(-(q+1))+1u:uint64_t(q);
+    uint64_t whole=mag>>2u;
+    const uint32_t frac=uint32_t(mag&3u);
+    char digits[24];
+    size_t len=0;
+    do{digits[len++]=char('0'+(whole%10u));whole/=10u;}while(whole!=0u);
+    while(len--)out.push_back(digits[len]);
+    if(frac==1u)out.append(".25",3);
+    else if(frac==2u)out.append(".5",2);
+    else if(frac==3u)out.append(".75",3);
+   }
+  }
+  out.push_back(']');
+ }
+ out.append("]}",2);
+ return out;
+}
 inline std::string detections(const DetectionView&v){values(v.delayKm);
 values(v.doppler);
 values(v.snr);

@@ -89,36 +89,139 @@ function renderAppHeader(active) {
 }
 
 const ILLUMINATOR_SELECTION_KEY = 'vectorwarp-selected-illuminator-v1';
+const SCOPE_SELECTION_KEY = 'vectorwarp-selected-scope-v1';
+const NODE_SCOPE_SELECTION_KEY = 'vectorwarp-selected-node-scope-v1';
 let illuminatorContextPromise = null;
 let illuminatorContext = {enabled: false, id: null, item: null, illuminators: []};
 let illuminatorContextRetryTimer = null;
+let sharedScopeState = {mode: 'none', value: '', isAll: false, isFusion: false,
+  isAllNodes: false, nodeId: 'local', channelId: null, fleet: null};
+
+function pageSelectorMode() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return 'none';
+  const body = document.body;
+  const radarView = body?.dataset?.radarView;
+  const insight = body?.dataset?.insightView;
+  const consolidated = body?.dataset?.consolidatedView;
+  const viewParam = new URLSearchParams(window.location.search).get('view');
+  if (radarView === 'live') return 'live-radar';
+  if (consolidated === 'signal') return viewParam === 'maxhold' ? 'channel' : 'node';
+  if (consolidated === 'detection') return 'channel-all';
+  if (consolidated === 'diagnostics') {
+    const diagView = ['activity', 'timing', 'health'].includes(viewParam) ? viewParam : 'activity';
+    return diagView === 'activity' ? 'channel-all' : diagView === 'health' ? 'node-all' : 'node';
+  }
+  if (['locations', 'statistics', 'detections', 'tracks', 'activity'].includes(insight)) return 'channel-all';
+  if (insight === 'evaluation') return 'channel';
+  if (['overview', 'recordings', 'calibration', 'health'].includes(insight)) return 'node-all';
+  if (radarView) return 'channel';
+  return 'none';
+}
 
 function illuminatorDisplayScope() {
   if (typeof document === 'undefined' || typeof window === 'undefined') return 'selected';
   const body = document.body;
   const insight = body?.dataset?.insightView;
-  // System-level status, calibration and diagnostics describe one acquisition
-  // pipeline. They default to its aggregate view and never require an RF
-  // channel choice. Pages displaying channel-specific radar products retain
-  // the shared channel selector.
-  if (['overview', 'health', 'calibration', 'activity'].includes(insight)) return 'aggregate';
-  if (['detections', 'locations', 'evaluation', 'tracks', 'recordings',
+  // System-level status, recordings, calibration and health describe one
+  // acquisition pipeline per node and never require an RF channel choice.
+  if (['overview', 'health', 'calibration', 'recordings'].includes(insight)) return 'aggregate';
+  if (['detections', 'locations', 'evaluation', 'tracks', 'activity',
     'statistics'].includes(insight) || body?.dataset?.radarView) return 'selected';
   const consolidated = body?.dataset?.consolidatedView;
   const requested = new URLSearchParams(window.location.search).get('view');
-  if (consolidated === 'diagnostics') return 'aggregate';
+  if (consolidated === 'diagnostics') return !requested || requested === 'activity' ? 'selected' : 'aggregate';
   if (consolidated === 'signal') return requested === 'maxhold' ? 'selected' : 'wideband';
   if (consolidated === 'detection') return 'selected';
   return 'none';
 }
 
-function selectedIlluminatorFromStorage() {
-  try { return window.localStorage?.getItem(ILLUMINATOR_SELECTION_KEY + ':' + selectedNode()) || ''; }
+function storedChannelScope() {
+  try { return window.localStorage?.getItem(SCOPE_SELECTION_KEY) || ''; }
   catch (_) { return ''; }
 }
 
-function storeSelectedIlluminator(id) {
-  try { window.localStorage?.setItem(ILLUMINATOR_SELECTION_KEY + ':' + selectedNode(), id); }
+function storeChannelScope(value) {
+  try {
+    window.localStorage?.setItem(SCOPE_SELECTION_KEY, value);
+    window.localStorage?.setItem('vectorwarp-live-radar-view', value === 'all' ? 'fusion' : 'channel');
+  } catch (_) { /* Persistence is optional. */ }
+}
+
+function storedNodeScope() {
+  try { return window.localStorage?.getItem(NODE_SCOPE_SELECTION_KEY) || ''; }
+  catch (_) { return ''; }
+}
+
+function storeNodeScope(value) {
+  try { window.localStorage?.setItem(NODE_SCOPE_SELECTION_KEY, value); }
+  catch (_) { /* Persistence is optional. */ }
+}
+
+function resolveChannelAllScope(fleet, mode = pageSelectorMode()) {
+  const channels = Array.isArray(fleet?.channels) ? fleet.channels : [];
+  const nodes = (Array.isArray(fleet?.nodes) ? fleet.nodes : []).filter(node => node.role !== 'coordinator');
+  const params = typeof window === 'undefined' ? new URLSearchParams() :
+    new URLSearchParams(window.location.search);
+  if (mode === 'live-radar') {
+    const eligible = independentTransmitterSiteCount(channels.map(channel => channel.item || channel)) > 1;
+    if (!eligible) return false;
+    if (params.get('radar_view') === 'fusion' || params.get('scope') === 'all') return true;
+    if (params.get('radar_view') === 'channel' || params.has('illuminator') ||
+        params.get('scope') === 'local' || params.get('scope') === 'channel') return false;
+    const saved = storedChannelScope();
+    if (saved === 'all') return true;
+    if (saved === 'channel') return false;
+    try { return window.localStorage?.getItem('vectorwarp-live-radar-view') !== 'channel'; }
+    catch (_) { return true; }
+  }
+  if (mode === 'channel-all') {
+    const eligible = channels.length > 1 || nodes.length > 1;
+    if (!eligible) return false;
+    if (params.get('scope') === 'all') return true;
+    if (params.get('scope') === 'local' || params.get('scope') === 'channel' ||
+        params.has('illuminator')) return false;
+    if (params.has('federationNode') && !params.has('scope')) return false;
+    const saved = storedChannelScope();
+    if (saved === 'channel') return false;
+    return true;
+  }
+  return false;
+}
+
+function resolveNodeAllScope(fleet, mode = pageSelectorMode()) {
+  if (mode !== 'node-all') return false;
+  const nodes = (Array.isArray(fleet?.nodes) ? fleet.nodes : []).filter(node => node.role !== 'coordinator');
+  if (nodes.length <= 1) return false;
+  const params = typeof window === 'undefined' ? new URLSearchParams() :
+    new URLSearchParams(window.location.search);
+  if (params.get('nodeScope') === 'all') return true;
+  if (params.has('federationNode')) return false;
+  const saved = storedNodeScope();
+  if (saved === 'single') return false;
+  return true;
+}
+
+function getSharedScope() {
+  return sharedScopeState;
+}
+
+function setSharedScope(next, dispatch = false) {
+  sharedScopeState = {...sharedScopeState, ...next};
+  if (typeof window !== 'undefined') {
+    window.vectorwarpSharedScope = sharedScopeState;
+    if (dispatch && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function')
+      window.dispatchEvent(new CustomEvent('vectorwarp:scope-change', {detail: sharedScopeState}));
+  }
+  return sharedScopeState;
+}
+
+function selectedIlluminatorFromStorage(nodeId = selectedNode()) {
+  try { return window.localStorage?.getItem(ILLUMINATOR_SELECTION_KEY + ':' + nodeId) || ''; }
+  catch (_) { return ''; }
+}
+
+function storeSelectedIlluminator(id, nodeId = selectedNode()) {
+  try { window.localStorage?.setItem(ILLUMINATOR_SELECTION_KEY + ':' + nodeId, id); }
   catch (_) { /* Persistence is optional. */ }
 }
 
@@ -191,9 +294,11 @@ async function getFederatedChannels({fresh = false} = {}) {
           ({...item, api_illuminator: item.api_illuminator !== false})) : [];
         if (!items.length) {
           const config = await read(node, '/api/runtime/config');
+          const tx = config?.location?.tx || null;
           items = [{id: 'primary', standard: 'Single channel', api_illuminator: false,
             frequency_hz: Number(config?.capture?.fc),
-            output_sample_rate_hz: Number(config?.capture?.fs), available: true}];
+            output_sample_rate_hz: Number(config?.capture?.fs),
+            transmitter: tx, transmitter_site: tx?.name || null, available: true}];
         }
         return items.map(item => ({nodeId: node.id, nodeLabel: node.label,
           local: node.local === true, item}));
@@ -280,11 +385,69 @@ function illuminatorControlTarget() {
     document.querySelector?.('.controller-intro > div');
 }
 
+function populateChannelSelect(select, federated, {allValue = null, allLabel = 'Fusion / All'} = {}) {
+  const nodes = (Array.isArray(federated?.nodes) ? federated.nodes : []).filter(node => node.role !== 'coordinator');
+  const channels = Array.isArray(federated?.channels) ? federated.channels : [];
+  const multipleNodes = nodes.length > 1;
+  const elements = [];
+  if (allValue) {
+    const all = document.createElement('option');
+    all.value = allValue;
+    all.textContent = allLabel;
+    elements.push(all);
+  }
+  const channelOption = channel => {
+    const option = document.createElement('option');
+    option.value = `${channel.nodeId}::${channel.item.id}`;
+    const frequency = Number(channel.item.frequency_hz);
+    const base = `${channel.item.id === 'primary' ? 'Primary' : channel.item.id}${Number.isFinite(frequency) ?
+      ` · ${(frequency / 1e6).toFixed(1)} MHz` : ''}`;
+    option.textContent = multipleNodes ? base : `${base}${channel.nodeLabel ? ` (${channel.nodeLabel})` : ''}`;
+    return option;
+  };
+  if (multipleNodes && typeof document.createElement === 'function') {
+    const groupedIds = new Set();
+    for (const node of nodes) {
+      const nodeChannels = channels.filter(channel => channel.nodeId === node.id);
+      if (!nodeChannels.length) continue;
+      groupedIds.add(node.id);
+      const group = document.createElement('optgroup');
+      group.label = node.label || node.id;
+      nodeChannels.forEach(channel => group.appendChild(channelOption(channel)));
+      elements.push(group);
+    }
+    for (const channel of channels)
+      if (!groupedIds.has(channel.nodeId)) elements.push(channelOption(channel));
+  } else {
+    channels.forEach(channel => elements.push(channelOption(channel)));
+  }
+  select.replaceChildren(...elements);
+}
+
+function populateNodeSelect(select, nodes, {includeAll = false} = {}) {
+  const elements = [];
+  if (includeAll) {
+    const all = document.createElement('option');
+    all.value = '__all_nodes__';
+    all.textContent = 'All nodes';
+    elements.push(all);
+  }
+  for (const node of nodes) {
+    const option = document.createElement('option');
+    option.value = `node::${node.id}`;
+    option.textContent = `${node.label || node.id}${node.local ? ' (local)' : ''}`;
+    elements.push(option);
+  }
+  select.replaceChildren(...elements);
+}
+
 async function initializeIlluminatorDisplay() {
+  const mode = pageSelectorMode();
   const scope = illuminatorDisplayScope();
-  if (scope === 'none' || typeof document === 'undefined') return illuminatorContext;
+  if (mode === 'none' || typeof document === 'undefined') return illuminatorContext;
+  const isNodeMode = mode === 'node-all' || mode === 'node';
   const context = await getIlluminatorContext();
-  if (scope === 'selected' && (!context.enabled || context.catalogUnavailable) &&
+  if (!isNodeMode && (!context.enabled || context.catalogUnavailable) &&
       selectedNode() !== 'local') {
     try {
       const fleet = await getFederatedChannels({fresh: true});
@@ -305,20 +468,106 @@ async function initializeIlluminatorDisplay() {
   // Refresh their copy once scope is known so a global raw-IQ recording is
   // never presented as if it contained only the selected display lane.
   renderRecordingState();
+  let federated = {nodes: [{id: selectedNode(), label: 'Local', local: selectedNode() === 'local'}],
+    channels: context.illuminators.map(item => ({nodeId: selectedNode(),
+      nodeLabel: 'Local', local: selectedNode() === 'local', item}))};
+  try { federated = await getFederatedChannels({fresh: true}); } catch (_) { /* Current node remains usable. */ }
+  const radarNodes = (federated.nodes || []).filter(node => node.role !== 'coordinator');
+
   const target = illuminatorControlTarget();
-  if (!target || document.getElementById?.('shared-illuminator-control')) return context;
+  const insertControl = element => {
+    if (!target) return;
+    const state = target.matches?.('.insight-topbar') ?
+      target.querySelector?.('.view-state') : null;
+    if (state) target.insertBefore(element, state);
+    else target.appendChild(element);
+  };
+
+  // Node-scoped pages: System, Recordings, Calibration, Health, Timing, Spectrum.
+  if (isNodeMode) {
+    const allNodesActive = resolveNodeAllScope(federated, mode);
+    setSharedScope({mode, value: allNodesActive ? '__all_nodes__' : `node::${selectedNode()}`,
+      isAll: allNodesActive, isFusion: false, isAllNodes: allNodesActive,
+      nodeId: allNodesActive ? null : selectedNode(), channelId: null, fleet: federated});
+    if (!target || document.getElementById?.('shared-illuminator-control')) return context;
+    if (radarNodes.length <= 1) {
+      // On single-node Recordings, omit redundant scope badges; keep compact scope
+      // indicator on wideband spectrum / pipeline views.
+      if (document.body?.dataset?.insightView !== 'recordings') {
+        const control = document.createElement('label');
+        control.id = 'shared-illuminator-control';
+        control.className = 'radar-overlay-control illuminator-scope-control';
+        control.innerHTML = `<span>Scope</span><strong>${scope === 'wideband' ?
+          'Global wideband' : 'All-lane pipeline'}</strong>`;
+        insertControl(control);
+      }
+      window.dispatchEvent?.(new CustomEvent('vectorwarp:illuminator-catalog-ready', {detail: context}));
+      return context;
+    }
+    const control = document.createElement('label');
+    control.id = 'shared-illuminator-control';
+    control.className = 'radar-overlay-control illuminator-scope-control';
+    const label = document.createElement('span');
+    label.textContent = mode === 'node-all' ? 'Node scope' : 'Node';
+    const select = document.createElement('select');
+    select.id = 'shared-illuminator-select';
+    select.setAttribute('aria-label', label.textContent);
+    populateNodeSelect(select, radarNodes, {includeAll: mode === 'node-all'});
+    select.value = allNodesActive ? '__all_nodes__' : `node::${selectedNode()}`;
+    select.addEventListener('change', () => {
+      const location = new URL(window.location.href);
+      if (mode === 'node-all' && select.value === '__all_nodes__') {
+        storeNodeScope('all');
+        const wasRemote = selectedNode() !== 'local';
+        try { window.sessionStorage?.setItem('vectorwarp-node', 'local'); } catch (_) {}
+        location.searchParams.delete('federationNode');
+        location.searchParams.set('nodeScope', 'all');
+        if (wasRemote) { window.location.assign(location.href); return; }
+        window.history.pushState(null, '', location.href);
+        setSharedScope({mode, value: '__all_nodes__', isAll: true, isFusion: false,
+          isAllNodes: true, nodeId: null, channelId: null, fleet: federated}, true);
+        return;
+      }
+      const nodeId = select.value.replace(/^node::/, '');
+      storeNodeScope('single');
+      try { window.sessionStorage?.setItem('vectorwarp-node', nodeId); } catch (_) {}
+      location.searchParams.delete('nodeScope');
+      if (nodeId === 'local') location.searchParams.delete('federationNode');
+      else location.searchParams.set('federationNode', nodeId);
+      if (nodeId !== selectedNode()) { window.location.assign(location.href); return; }
+      window.history.pushState(null, '', location.href);
+      setSharedScope({mode, value: `node::${nodeId}`, isAll: false, isFusion: false,
+        isAllNodes: false, nodeId, channelId: null, fleet: federated}, true);
+    });
+    window.addEventListener('popstate', () => {
+      const nextAll = resolveNodeAllScope(federated, mode);
+      select.value = nextAll ? '__all_nodes__' : `node::${selectedNode()}`;
+      setSharedScope({mode, value: select.value, isAll: nextAll, isFusion: false,
+        isAllNodes: nextAll, nodeId: nextAll ? null : selectedNode(), channelId: null, fleet: federated}, true);
+    });
+    control.append(label, select);
+    insertControl(control);
+    window.dispatchEvent?.(new CustomEvent('vectorwarp:illuminator-catalog-ready', {detail: context}));
+    return context;
+  }
+
+  // Channel-scoped & Fusion/All-capable pages.
+  if (!target || document.getElementById?.('shared-illuminator-control')) {
+    const initialAll = resolveChannelAllScope(federated, mode);
+    const allValue = mode === 'live-radar' ? '__fusion__' : '__all__';
+    setSharedScope({mode, value: initialAll ? allValue : `${selectedNode()}::${context.id}`,
+      isAll: initialAll, isFusion: mode === 'live-radar' && initialAll, isAllNodes: false,
+      nodeId: initialAll ? null : selectedNode(), channelId: initialAll ? null : context.id, fleet: federated});
+    return context;
+  }
   const control = document.createElement('label');
   control.id = 'shared-illuminator-control';
   control.className = 'radar-overlay-control illuminator-scope-control';
-  if (scope !== 'selected' || !context.enabled) {
-    control.innerHTML = `<span>Scope</span><strong>${scope === 'wideband' ?
-      'Global wideband' : scope === 'aggregate' ? 'All-lane pipeline' :
-      context.catalogUnavailable ? 'Lane catalog delayed' : 'Single radar stream'}</strong>`;
-    const state = target.matches?.('.insight-topbar') ?
-      target.querySelector?.('.view-state') : null;
-    if (state) target.insertBefore(control, state);
-    else target.appendChild(control);
-    if (scope === 'selected' && context.catalogUnavailable && !illuminatorContextRetryTimer) {
+  if (!context.enabled && !federated.channels.length) {
+    control.innerHTML = `<span>Scope</span><strong>${context.catalogUnavailable ?
+      'Lane catalog delayed' : 'Single radar stream'}</strong>`;
+    insertControl(control);
+    if (context.catalogUnavailable && !illuminatorContextRetryTimer) {
       illuminatorContextRetryTimer = window.setTimeout(() => {
         illuminatorContextRetryTimer = null;
         control.remove?.();
@@ -327,41 +576,40 @@ async function initializeIlluminatorDisplay() {
     }
     return context;
   }
+  const allChannels = federated.channels.length ? federated.channels :
+    context.illuminators.map(item => ({nodeId: selectedNode(), nodeLabel: 'Local',
+      local: selectedNode() === 'local', item}));
+  const fusionEligible = mode === 'live-radar' &&
+    independentTransmitterSiteCount(allChannels.map(channel => channel.item || channel)) > 1;
+  const channelAllEligible = mode === 'channel-all' &&
+    (allChannels.length > 1 || radarNodes.length > 1);
+  const allValue = fusionEligible ? '__fusion__' : channelAllEligible ? '__all__' : null;
+  const allLabel = 'Fusion / All';
   const label = document.createElement('span');
-  let statisticsAggregate = document.body?.dataset?.insightView === 'statistics' &&
-    context.illuminators.length > 1;
-  label.textContent = statisticsAggregate ? 'Statistics scope' : 'Selected channel';
+  const isStatistics = document.body?.dataset?.insightView === 'statistics';
+  label.textContent = isStatistics && channelAllEligible ? 'Statistics scope' :
+    fusionEligible ? 'View / channel' : channelAllEligible ? 'Scope / channel' : 'Selected channel';
   const select = document.createElement('select');
   select.id = 'shared-illuminator-select';
-  select.setAttribute('aria-label', statisticsAggregate ? 'Statistics scope' : 'Selected channel');
-  let federated = {nodes: [{id: selectedNode(), label: 'Local', local: true}],
-    channels: context.illuminators.map(item => ({nodeId: selectedNode(),
-      nodeLabel: 'Local', local: selectedNode() === 'local', item}))};
-  try { federated = await getFederatedChannels({fresh: true}); } catch (_) { /* Current node remains usable. */ }
-  statisticsAggregate ||= document.body?.dataset?.insightView === 'statistics' &&
-    (federated.channels.length > 1 || federated.nodes.length > 1);
-  label.textContent = statisticsAggregate ? 'Statistics scope' : 'Selected channel';
-  select.setAttribute('aria-label', statisticsAggregate ? 'Statistics scope' : 'Selected channel');
-  const channelOptions = federated.channels.map(channel => {
-    const option = document.createElement('option');
-    option.value = `${channel.nodeId}::${channel.item.id}`;
-    const frequency = Number(channel.item.frequency_hz);
-    option.textContent = `${channel.item.id === 'primary' ? 'Primary' : channel.item.id}${Number.isFinite(frequency) ?
-      ` · ${(frequency / 1e6).toFixed(1)} MHz` : ''} (${channel.nodeLabel})`;
-    return option;
-  });
-  if (statisticsAggregate) {
-    const all = document.createElement('option');
-    all.value = '__all__';
-    all.textContent = 'All channels combined';
-    channelOptions.unshift(all);
+  select.setAttribute('aria-label', label.textContent);
+  populateChannelSelect(select, {nodes: radarNodes, channels: allChannels}, {allValue, allLabel});
+
+  const initialAll = Boolean(allValue) && resolveChannelAllScope({nodes: radarNodes, channels: allChannels}, mode);
+  if (mode === 'live-radar' && initialAll) {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('radar_view') && !params.has('illuminator')) {
+      const canonical = new URL(window.location.href);
+      canonical.searchParams.set('radar_view', 'fusion');
+      window.history.replaceState({vectorwarpView: 'fusion'}, '', canonical.href);
+    }
   }
-  select.replaceChildren(...channelOptions);
-  const initialParameters = new URL(window.location.href).searchParams;
-  const aggregateSelected = statisticsAggregate &&
-    (initialParameters.get('scope') === 'all' ||
-      (!initialParameters.has('scope') && !initialParameters.has('illuminator')));
-  select.value = aggregateSelected ? '__all__' : `${selectedNode()}::${context.id}`;
+  const initialValue = initialAll ? allValue : `${selectedNode()}::${context.id}`;
+  select.value = initialValue;
+  setSharedScope({mode, value: initialValue, isAll: initialAll,
+    isFusion: mode === 'live-radar' && initialAll, isAllNodes: false,
+    nodeId: initialAll ? null : selectedNode(), channelId: initialAll ? null : context.id,
+    fleet: {nodes: radarNodes, channels: allChannels}});
+
   const referenceStatus = document.createElement('small');
   referenceStatus.className = 'atsc-reference-status';
   const renderReferenceStatus = item => {
@@ -385,35 +633,53 @@ async function initializeIlluminatorDisplay() {
         `ATSC pilot unavailable${metric.fallback_reason || metric.reason ?
           ` (${metric.fallback_reason || metric.reason})` : ''} · raw reference`;
   };
-  if (aggregateSelected) referenceStatus.hidden = true;
+  if (initialAll) referenceStatus.hidden = true;
   else renderReferenceStatus(context.item);
   const applySelection = id => {
-    const item = illuminatorContext.illuminators.find(candidate => candidate.id === id);
-    if (!item || item.id === illuminatorContext.id) return;
+    const item = illuminatorContext.illuminators.find(candidate => candidate.id === id) || illuminatorContext.item;
+    if (!item) return;
+    const changed = item.id !== illuminatorContext.id;
     illuminatorContext = {...illuminatorContext, id: item.id, item};
     illuminatorContextPromise = Promise.resolve(illuminatorContext);
     window.vectorwarpIlluminatorContext = illuminatorContext;
     select.value = `${selectedNode()}::${item.id}`;
     renderReferenceStatus(item);
     storeSelectedIlluminator(item.id);
-    window.dispatchEvent(new CustomEvent('vectorwarp:illuminator-change', {detail: illuminatorContext}));
+    setSharedScope({mode, value: select.value, isAll: false, isFusion: false, isAllNodes: false,
+      nodeId: selectedNode(), channelId: item.id, fleet: {nodes: radarNodes, channels: allChannels}}, true);
+    if (changed) window.dispatchEvent(new CustomEvent('vectorwarp:illuminator-change', {detail: illuminatorContext}));
+    else window.dispatchEvent(new CustomEvent('vectorwarp:statistics-scope-change'));
   };
   select.addEventListener('change', () => {
     const location = new URL(window.location.href);
-    if (statisticsAggregate && select.value === '__all__') {
+    if (allValue && select.value === allValue) {
+      storeChannelScope('all');
       location.searchParams.delete('illuminator');
-      location.searchParams.set('scope', 'all');
+      location.searchParams.delete('federationNode');
+      if (mode === 'live-radar') {
+        location.searchParams.delete('scope');
+        location.searchParams.set('radar_view', 'fusion');
+      } else {
+        location.searchParams.set('scope', 'all');
+      }
+      try { window.sessionStorage?.setItem('vectorwarp-node', 'local'); } catch (_) {}
       window.history.pushState(null, '', location.href);
       referenceStatus.hidden = true;
+      setSharedScope({mode, value: allValue, isAll: true, isFusion: mode === 'live-radar',
+        isAllNodes: false, nodeId: null, channelId: null,
+        fleet: {nodes: radarNodes, channels: allChannels}}, true);
       window.dispatchEvent(new CustomEvent('vectorwarp:statistics-scope-change'));
       return;
     }
     const [nodeId, channelId] = select.value.split('::');
-    const selected = federated.channels.find(channel => channel.nodeId === nodeId &&
+    const selected = allChannels.find(channel => channel.nodeId === nodeId &&
       channel.item.id === channelId);
+    storeChannelScope('channel');
+    storeSelectedIlluminator(channelId, nodeId);
     if (selected && nodeId !== selectedNode()) {
       try { window.sessionStorage.setItem('vectorwarp-node', nodeId); } catch (_) { /* optional */ }
       location.searchParams.delete('scope');
+      location.searchParams.delete('radar_view');
       if (nodeId === 'local') location.searchParams.delete('federationNode');
       else location.searchParams.set('federationNode', nodeId);
       if (selected.item.api_illuminator === false) location.searchParams.delete('illuminator');
@@ -422,28 +688,31 @@ async function initializeIlluminatorDisplay() {
       return;
     }
     location.searchParams.delete('scope');
-    if (context.item?.api_illuminator === false) location.searchParams.delete('illuminator');
+    location.searchParams.delete('radar_view');
+    const targetItem = selected?.item ||
+      illuminatorContext.illuminators.find(candidate => candidate.id === channelId);
+    if (targetItem?.api_illuminator === false) location.searchParams.delete('illuminator');
     else location.searchParams.set('illuminator', channelId);
     window.history.pushState(null, '', location.href);
     applySelection(channelId);
   });
   window.addEventListener('popstate', () => {
-    const parameters = new URL(window.location.href).searchParams;
-    if (statisticsAggregate && (parameters.get('scope') === 'all' ||
-        (!parameters.has('scope') && !parameters.has('illuminator')))) {
-      select.value = '__all__';
+    const nextAll = Boolean(allValue) && resolveChannelAllScope({nodes: radarNodes, channels: allChannels}, mode);
+    if (nextAll) {
+      select.value = allValue;
       referenceStatus.hidden = true;
+      setSharedScope({mode, value: allValue, isAll: true, isFusion: mode === 'live-radar',
+        isAllNodes: false, nodeId: null, channelId: null,
+        fleet: {nodes: radarNodes, channels: allChannels}}, true);
       window.dispatchEvent(new CustomEvent('vectorwarp:statistics-scope-change'));
       return;
     }
-    const id = parameters.get('illuminator') || context.id;
+    const parameters = new URL(window.location.href).searchParams;
+    const id = parameters.get('illuminator') || illuminatorContext.id;
     applySelection(id);
   });
   control.append(label, select, referenceStatus);
-  const state = target.matches?.('.insight-topbar') ?
-    target.querySelector?.('.view-state') : null;
-  if (state) target.insertBefore(control, state);
-  else target.appendChild(control);
+  insertControl(control);
   // The catalog can resolve after fullscreen was entered.
   const fullscreenPanel = document.fullscreenElement || document.webkitFullscreenElement ||
     document.querySelector?.('.fullscreen-target.fullscreen-fallback');
@@ -842,10 +1111,22 @@ function rememberApiPort(config) {
 let apiEndpoint = null;
 let apiDiscovery = null;
 
+function localApiUrl(path) {
+  return apiEndpoint ? `${apiEndpoint}${path}` : path;
+}
+
+function nodeApiUrl(node, path) {
+  const id = typeof node === 'string' ? node : node?.id;
+  const isLocal = !node || node === 'local' || node?.local === true || id === 'local';
+  const prefix = isLocal ? '' : `/api/federation/nodes/${encodeURIComponent(id)}`;
+  return localApiUrl(`${prefix}${path}`);
+}
+
 function liveApiUrl(path) {
   const node = selectedNode();
   const mapped = node !== 'local' && /^\/(api|stash|capture)(\/|$)/.test(path) &&
-    !path.startsWith('/api/federation/') ? `/api/federation/nodes/${encodeURIComponent(node)}${path}` : path;
+    !path.startsWith('/api/federation/') &&
+    !path.startsWith('/api/tracker/fused') ? `/api/federation/nodes/${encodeURIComponent(node)}${path}` : path;
   return apiEndpoint ? `${apiEndpoint}${mapped}` : mapped;
 }
 
@@ -853,10 +1134,9 @@ function selectedNode() {
   try {
     const normalized = (window.location.pathname || '/').replace(/\/index\.html$/, '')
       .replace(/\/+$/, '') || '/';
-    if (['/controller', '/display/configuration'].includes(normalized)) {
-      window.sessionStorage?.setItem('vectorwarp-node', 'local');
-      return 'local';
-    }
+    // Settings mutations always target the local installation, without erasing
+    // the persisted node selection for other pages.
+    if (normalized === '/display/configuration') return 'local';
     const id = new URLSearchParams(window.location.search).get('federationNode') || window.sessionStorage.getItem('vectorwarp-node');
     return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id || '') ? id : 'local'; }
   catch (_) { return 'local'; }
@@ -920,16 +1200,19 @@ async function discoverApiEndpoint() {
 }
 
 async function fetchStatusResource(url, options = {}, timeoutMs = 5000) {
-  if (selectedNode() !== 'local' && !['GET', 'HEAD'].includes((options.method || 'GET').toUpperCase()))
+  const {direct, ...fetchOptions} = options || {};
+  if (!direct && selectedNode() !== 'local' && !['GET', 'HEAD'].includes((fetchOptions.method || 'GET').toUpperCase()))
     throw new Error('Remote nodes are read-only');
   const parsed = new URL(url, pageOrigin());
   const internal = /^\/(api|stash|capture)(\/|$)/.test(parsed.pathname) &&
     parsed.hostname === new URL(pageOrigin()).hostname;
-  if (!internal) return readResponse(url, options, timeoutMs);
+  if (!internal) return readResponse(url, fetchOptions, timeoutMs);
   await discoverApiEndpoint();
   try {
     // URLs created before discovery/restart must also follow the selected API.
-    return await readResponse(liveApiUrl(parsed.pathname + parsed.search), options, timeoutMs);
+    const target = direct ? localApiUrl(parsed.pathname + parsed.search) :
+      liveApiUrl(parsed.pathname + parsed.search);
+    return await readResponse(target, fetchOptions, timeoutMs);
   } catch (error) {
     // A slow response does not invalidate a successfully discovered endpoint.
     // Clearing it here caused every timeout to start another discovery request,
@@ -986,9 +1269,10 @@ function clientJsonStorage(kind) {
   catch (_) { return null; }
 }
 
-function clientJsonKey(url) {
+function clientJsonKey(url, options = {}) {
   const parsed = new URL(url, pageOrigin());
-  return `${selectedNode()}:${parsed.pathname}${parsed.search}`;
+  const scope = options?.direct ? 'direct' : selectedNode();
+  return `${scope}:${parsed.pathname}${parsed.search}`;
 }
 
 function readClientJsonCache(key, policy) {
@@ -1029,7 +1313,7 @@ async function fetchCachedJsonResource(url, options = {}, overrides = {}) {
     return text.trim() ? JSON.parse(text) : null;
   }
   const policy = {...clientJsonCachePolicy(url), ...overrides};
-  const key = clientJsonKey(url);
+  const key = clientJsonKey(url, options);
   const cached = readClientJsonCache(key, policy);
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && age <= policy.freshMs) return cached.value;
@@ -1771,6 +2055,14 @@ function ensureRadarDisplayMap(name, graph, viewport, style, ready) {
 // confusing a cached historical summary with fresh processor evidence.
 const federatedStatisticsSnapshots = new Map();
 const FEDERATED_STATISTICS_STALE_MS = 90000;
+function fetchLocalJson(path, overrides = {}) {
+  return fetchCachedJsonResource(localApiUrl(path), {direct: true}, overrides);
+}
+
+function fetchNodeJson(node, path, overrides = {}) {
+  return fetchCachedJsonResource(nodeApiUrl(node, path), {direct: true}, overrides);
+}
+
 async function readFederatedRadar(path, fleet) {
   const nodes = (Array.isArray(fleet?.nodes) ? fleet.nodes :
     [{id: 'local', label: 'Local', local: true}]).filter(node => node.role !== 'coordinator');
@@ -1778,12 +2070,13 @@ async function readFederatedRadar(path, fleet) {
   for (const [key, cached] of federatedStatisticsSnapshots)
     if (now - cached.at > FEDERATED_STATISTICS_STALE_MS) federatedStatisticsSnapshots.delete(key);
   const settled = await Promise.allSettled(nodes.map(async node => {
-    const prefix = node.local ? '' : `/api/federation/nodes/${encodeURIComponent(node.id)}`;
-    const key = clientJsonKey(`${prefix}${path}`);
-    const read = resource => fetchCachedJsonResource(radarDisplayUrl('network', resource), {},
+    const key = `${node.local === true ? 'local' : node.id}:${path}`;
+    // Always address local nodes directly and remote nodes via their explicit
+    // federation prefix so a remote selectedNode() never rewrites local reads.
+    const read = resource => fetchCachedJsonResource(nodeApiUrl(node, resource), {direct: true},
       {freshMs: 0, staleMs: 0, awaitFresh: true, storage: null});
     const [statusResult, valueResult] = await Promise.allSettled([
-      read(`${prefix}/api/system/status?summary=1`), read(`${prefix}${path}`)]);
+      read('/api/system/status?summary=1'), read(path)]);
     // A reachable API can retain old scorecards after observation stops.
     // A node can legitimately report degraded tracking/RF performance while
     // its processor is still publishing fresh radar products.  Degraded is a
@@ -2375,7 +2668,8 @@ function siteSvgMarkup(kind = 'receiver') {
 }
 
 if (typeof module !== 'undefined')
-  module.exports = {configuredApiPort, liveApiUrl,
+  module.exports = {configuredApiPort, liveApiUrl, localApiUrl, nodeApiUrl,
+    fetchLocalJson, fetchNodeJson,
     recordingDuration, rememberApiPort, radarFrameIntervalMs, startRadarUpdates,
     startRadarPlot, getRadarRuntimeConfig, radarPresentationUrl, radarFrameUrl,
     radarDisplayLanes, radarDisplayUrl, readRadarDisplay, readFederatedRadar, startRadarDisplay,
@@ -2386,8 +2680,9 @@ if (typeof module !== 'undefined')
     aircraftLabel, aircraftInfo, aircraftIdentity, aircraftScreenRotation, aircraftFlightPathAngle,
     aircraftPlotData, aircraftHoverText, aircraftHoverTemplate, aircraftSvgMarkup, aircraftAltitudeColor,
     radarVisualSemantics,
-    siteSvgMarkup, illuminatorDisplayScope, getIlluminatorContext,
-    selectedIlluminatorUrl, selectedIlluminatorConfig, initializeIlluminatorDisplay,
+    siteSvgMarkup, pageSelectorMode, illuminatorDisplayScope, getSharedScope, setSharedScope,
+    resolveChannelAllScope, resolveNodeAllScope, getIlluminatorContext, getFederatedChannels,
+    federatedChannelUrl, selectedIlluminatorUrl, selectedIlluminatorConfig, initializeIlluminatorDisplay,
     independentTransmitterSiteCount, liveRadarCardPresentation,
     receiverChannelCount,
     stabilizeAircraftSnapshots, updateAircraftTrackHistories, selectRadarAssociatedAircraft,
