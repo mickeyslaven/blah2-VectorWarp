@@ -106,7 +106,7 @@ def main():
             data=json.dumps(body).encode() if body is not None else None,
             method='PUT' if body is not None else 'GET')
         try:
-            with http.open(req, timeout=75 if body else 3) as response:
+            with http.open(req, timeout=75 if body else 15) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             raise AssertionError(error.read().decode()) from error

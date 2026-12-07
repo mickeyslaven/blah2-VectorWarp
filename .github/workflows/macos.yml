@@ -213,7 +213,7 @@ jobs:
           }
           run_kraken_pipeline() {
             set -euo pipefail
-            python3 script/build-kraken-macos.py --jobs "$(sysctl -n hw.ncpu)" --test --output-dir build/macos/artifact
+            python3 script/build-kraken-macos.py --jobs 4 --test --output-dir build/macos/artifact
             local klog kseq=0 kpids=() kcmds=() klogs=() kfail=()
             klog=$(mktemp -d); trap 'rm -rf "$klog"' RETURN
             krun() {
@@ -233,7 +233,6 @@ jobs:
           run_api_regressions() {
             set -euo pipefail
             local suite_jobs=2
-            (( $(sysctl -n hw.ncpu) >= 8 )) && suite_jobs=4
             VECTORWARP_TEST_JOBS="$suite_jobs" npm test --prefix api
             VECTORWARP_TEST_JOBS="$suite_jobs" npm run test:dom --prefix api
             VECTORWARP_TEST_JOBS="$suite_jobs" node test/script/run-node-suite.cjs \

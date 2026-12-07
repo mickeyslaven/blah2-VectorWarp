@@ -17065,6 +17065,42 @@
       "purpose": "Install rapidyaml and cpp-httplib runtime dependencies in sharded macOS downstream jobs and bound Chromium layout workers to 3 cores on hosted macos-15; align v0.1.42 release transition metadata.",
       "rejected_reuse": "Leaving Intel macOS downstream shards missing libryml.0.16.dylib or oversubscribing 7 Chromium workers on 3-core hosted macos-15 causes deterministic failures.",
       "cleanup_plan": "Exact sealed ceiling for the macOS runtime dependency and browser worker bound fix."
+    },
+    {
+      "changes": {
+        "context_characters:production": [
+          9838782,
+          9838964
+        ],
+        "context_characters:release-ci": [
+          180151,
+          180333
+        ],
+        "context_lines:production": [
+          180747,
+          180751
+        ],
+        "context_lines:release-ci": [
+          3473,
+          3477
+        ],
+        "context_tokens:production": [
+          2491506,
+          2491536
+        ],
+        "context_tokens:release-ci": [
+          42555,
+          42585
+        ],
+        "lines:.github": [
+          3473,
+          3477
+        ]
+      },
+      "owner": "2026-12-06 macos-standalone isolation fail-fast and macos-replay-kraken stability",
+      "purpose": "Preserve fail-fast and exact child exit status in .github/workflows/macos-standalone.yml isolation checks, bound parallel Kraken build/API worker contention in .github/workflows/macos.yml, and raise kraken_pipeline_test.py GET timeout from 3s to 15s for capability probes under parallel CI load.",
+      "rejected_reuse": "Launching replay concurrently with secondary checks broke standalone_isolation_test.py, and oversubscribing 8 Kraken build jobs plus 4 API test workers starved the 3s /api/config/capabilities probe in kraken_pipeline_test.py.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new files or dependencies."
     }
   ],
   "context_snapshot": {
