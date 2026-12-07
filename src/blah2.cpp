@@ -1766,7 +1766,7 @@ try
     (!arrayReference || surveillanceChannels.size() == captureChannelCount) &&
     (!coherentFusion || (autoGeometryShape == "regular_polygon" && coherentPositions.size() >= 3));
   const bool hasTrackerGpuCapacity = tree["process"]["tracker"].has_child("gpu_capacity");
-  const bool replayQualificationActive = blah2::replay_gpu_qualification::active();
+  const bool replayQualificationActive = blah2::replay_gpu_qualification::enabled();
   const bool autoCanonicalCandidate = !residentMode && accelerationMode == "auto" &&
     autoCanonicalTopologyCompatible &&
     isClutter && isDetection && isTracker &&
