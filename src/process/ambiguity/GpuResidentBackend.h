@@ -60,7 +60,21 @@ enum class Section:uint32_t {config=1,delayAxis=2,dopplerAxis=3,canonical=4,
  referenceCheckpoint=12,tracker0=13,tracker1=14,detections=15,filtered=16,
  tail=17,fullReference=18,levels=19,unflooredSnr=20,cfar=21,centroid=22,
  flags=23,detectionCells=24,readyEvidence=25,reason=26,device=27,
- preparedEvidence=28,controlEvidence=29,selectedComplex=30,replaySnapshot=31,causalTrace=32,canonicalDetections=33,canonicalMeasurements=34};
+ preparedEvidence=28,controlEvidence=29,selectedComplex=30,replaySnapshot=31,causalTrace=32,canonicalDetections=33,canonicalMeasurements=34,presentationMap=35};
+constexpr uint32_t presentationMapMagic=0x504d4150u,presentationHeaderWords=8u,presentationDefaultMaxCells=100000u;
+struct PresentationGeometry {
+ uint32_t stride=1,outRows=0,outCols=0,totalWords=0;
+};
+inline PresentationGeometry presentationGeometry(uint32_t rows,uint32_t cols,uint32_t maxCells=presentationDefaultMaxCells){
+ if(!rows||!cols||!maxCells)throw std::invalid_argument("Presentation map geometry invalid");
+ const auto extent=[](uint32_t n,uint32_t step){return 1u+(n-1u)/step;};
+ uint32_t stride=1;
+ while(uint64_t(extent(rows,stride))*extent(cols,stride)>maxCells)++stride;
+ const uint32_t outRows=extent(rows,stride),outCols=extent(cols,stride);
+ const uint64_t cells=uint64_t(outRows)*outCols;
+ if(cells>UINT32_MAX-presentationHeaderWords)throw std::invalid_argument("Presentation map size overflow");
+ return {stride,outRows,outCols,uint32_t(presentationHeaderWords+cells)};
+}
 constexpr uint64_t bit(Section s){return uint64_t(1)<<uint32_t(s);}
 constexpr uint64_t diagnosticMask=((uint64_t(1)<<25)-1)&~((uint64_t(1)<<16)-1);
 inline uint64_t outputPresence(uint64_t capacity,uint64_t requested){
@@ -146,7 +160,7 @@ struct FixedPublication {
  uint32_t sourceLane=0,captureSampleRateHz=0,delaySampleRateHz=0,delayMotionBins=0,
   dopplerMotionBins=0,beamCount=0,selectedCandidateLimit=0,detectionCapacity=0,familyCapacity=0;
  int32_t phaseDirection=1,minimumDelay=0;
- bool refineDopplerPhase=false,interpolateDelay=false,sourceDomainEnabled=false,deviceSource=false;
+ bool refineDopplerPhase=false,interpolateDelay=false,sourceDomainEnabled=false,deviceSource=false,publishPresentationMap=false;
  double minimumAbsDopplerHz=0,cpiHopSeconds=0,delayDriftPerHz=0,heterodyneCenterHz=0,
   minimumPilotCoherence=0,nominalPfa=0,ordinaryPfaFraction=0,upstreamSpatialTrials=0,
   familyPfaFraction=0,maximumNis=9.210340371976184;
@@ -237,7 +251,7 @@ struct OutputViews {
  // Optional winning phasor, same shifted cells and winning beam as fused.
  // fused.real remains detector amplitude; fused.imag is the zero-based beam.
  Span<const std::complex<double>> selectedComplex;
- Span<const uint32_t> causalTrace,canonicalDetections,canonicalMeasurements;
+ Span<const uint32_t> causalTrace,canonicalDetections,canonicalMeasurements,presentationMap;
  conditioning::AtscPilotReceipt::Words atscPilot{};
  canonical_gpu_detections::Accounting fixedAccounting{};
  canonical_gpu_detections::ProducerReceipt fixedCoverage{};

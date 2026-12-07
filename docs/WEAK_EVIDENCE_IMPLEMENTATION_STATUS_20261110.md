@@ -1,5 +1,7 @@
 # Weak-evidence implementation status — 2026-11-10
 
+> **Historical snapshot (2026-11-10):** Retained for historical provenance only; superseded by [GPU_ACCELERATION.md](GPU_ACCELERATION.md) and [RESIDENT_WEAK_EVIDENCE_SCORER.md](RESIDENT_WEAK_EVIDENCE_SCORER.md).
+
 ## Implemented
 
 - The existing GPU-resident 2/4/8-CPI motion-path detector remains unchanged.

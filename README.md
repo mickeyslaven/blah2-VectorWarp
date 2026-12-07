@@ -25,8 +25,15 @@ recording, replay, receiver setup, and a 3D airspace map.
 ### Radar processing
 
 - Live bistatic range–Doppler processing with configurable search bounds.
-- GPU-accelerated clutter removal, detection, weak-target recovery, and
-  tracking, with automatic CPU fallback.
+- Wide GPU support across both FP32-only and FP64 Vulkan GPUs (zero
+  `shaderFloat64` requirement): the unified GPU-resident backend uses FP32 +
+  48-bit float-float emulated precision (`ff_*`) for full-GPU coherent and
+  noncoherent 8-CPI pipelines (reference/ATSC remodulation, clutter
+  cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded GPU-downsampled
+  presentation delay–Doppler maps under ABI21), with automatic CPU fallback.
+- Dedicated ATSC 1.0 station lanes supporting live `pilot_aided` (default under
+  `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+  `output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU.
 - Persistent multi-CPI tracking with candidate, active, and coasting states.
 - Automatic clutter suppression plus a learned stationary-clutter map.
 - Coherent bearing estimation, calibrated beam banks, measured array
@@ -52,6 +59,11 @@ recording, replay, receiver setup, and a 3D airspace map.
 - Remote ID integration for nearby drones.
 - Interactive 3D aircraft, transmitter, and receiver models with true heading,
   climb, descent, altitude, and terrain.
+- The `/display/locations` map defaults to **`Fusion / All`** across all
+  federated nodes and channels (sites, bistatic track ellipses, detections,
+  federated live aircraft associations, merged coverage, and independent fused
+  positions), and the delay–Doppler view preserves detections, tracks, coasting
+  tracks, ADS-B, and Remote ID even if a heatmap is unavailable.
 - Altitude-colored flight trails, aircraft imagery, compass, coverage history,
   and selectable radar-track overlays.
 - Map controls for all aircraft, radar-associated aircraft, or a clean radar-only
@@ -81,28 +93,44 @@ recording, replay, receiver setup, and a 3D airspace map.
 - Sanitized issue reports with free-form comments, configuration, service
   status, and logs.
 
-## Next release (unreleased)
+## Current development highlights
 
-Since v0.1.38, the next release adds:
+Current development builds (`v0.1.43` series) include:
 
-- One unified all-receiver build for KrakenSDR, USRP/UHD, dual HackRF, and the
-  local SDRplay adapter kit; choose the connected receiver in Settings.
-- Every receiver normalizes its samples at ingress, then uses the same clutter,
-  ambiguity, fusion, temporal, detection, and tracking pipeline. Channelization
-  creates signal lanes; it does not select a second radar implementation.
-- Wideband captures can be channelized into independent, phase-preserving FM
-  and HDTV (ATSC) station lanes for parallel radar processing.
-- GPU acceleration now covers both narrow FM and wide HDTV channelization,
-  with shared FFT/filter work and an automatic qualified CPU fallback.
-- Each station lane retains its own tuning, filter, transmitter geometry,
-  recording metadata, detections, and tracks.
-- Per-node capability reporting identifies receiver type, channel count,
-  broadcast standards, and available radar resources so the portal selects
-  each node's supported views.
-- More resilient receiver timing, calibration telemetry, browser reconnects,
-  and preservation of bearing evidence across acquisition changes.
-- Package upgrades that preserve the existing VectorWarp configuration, plus
-  more tolerant Debian repository setup on slow or temporarily skewed mirrors.
+- **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
+  the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
+  precision (`ff_*`), so both FP64 and FP32-only Vulkan GPUs execute and pass
+  `gpu-resident` physical qualification parity. Both Linux and macOS (Apple
+  Silicon and Intel via MoltenVK) build and package all three Vulkan GPU
+  modules: portable (`blah2-gpu-vulkan.so`), wideband
+  (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
+  (`blah2-gpu-resident-vulkan.so`).
+- **Full-GPU canonical coherent and noncoherent pipelines with live bounded
+  presentation delay–Doppler maps (ABI21):** both coherent
+  (`phase_coherent: true`) and noncoherent (`phase_coherent: false`) canonical
+  8-CPI pipelines (`gpu-resident` or live `auto`) run fully GPU-resident
+  through reference/ATSC remodulation, clutter cancellation, CAF, fusion, TBD,
+  CFAR, tracker, and bounded GPU-downsampled presentation delay–Doppler maps
+  (`<= 100,000` cells, `<= 400 KB`). Offline `fixedPublicationSourceEpoch`
+  replay remains strictly `final_products_only`.
+- **ATSC 1.0 live conditioning and full 8-VSB remodulation:** dedicated
+  ATSC 1.0 station lanes support live `pilot_aided` (default under `automatic`)
+  and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+  `output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU.
+- **Unified Map `Fusion / All` default and overlay-preserving delay–Doppler
+  fallback:** `/display/locations` defaults to **`Fusion / All`** across all
+  federated nodes and channels, and the delay–Doppler plot preserves
+  detections, tracks, coasting tracks, ADS-B, and Remote ID even if a heatmap
+  is unavailable.
+- **One unified all-receiver build** for KrakenSDR, USRP/UHD, dual HackRF, and
+  the local SDRplay adapter kit; every receiver normalizes its samples at
+  ingress and runs the same clutter, ambiguity, fusion, temporal, detection,
+  and tracking pipeline, with optional wideband FM/ATSC channelization into
+  independent phase-preserving station lanes.
+- **Per-node capability reporting, resilient telemetry, and config-preserving
+  upgrades** across Linux (Ubuntu, Debian, Fedora, DragonOS) and macOS (Apple
+  Silicon and Intel). Raspberry Pi is archived and no longer a supported
+  platform.
 
 This is a development summary, not a release announcement. Physical hardware
 qualification, final artifact acceptance and soak evidence, and explicit

@@ -272,6 +272,10 @@ if(TARGET blah2GpuResidentVulkan)
     target_compile_features(test${name} PRIVATE cxx_std_17)
     target_compile_definitions(test${name} PRIVATE VKFFT_BACKEND=0)
     target_compile_options(test${name} PRIVATE -Wno-missing-field-initializers)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(test${name} PRIVATE -Wno-return-type-c-linkage)
+    endif()
+    blah2_isolate_vkfft_vendor_warnings(test${name})
     target_include_directories(test${name} PRIVATE
       ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
     target_include_directories(test${name} SYSTEM PRIVATE
@@ -285,7 +289,8 @@ if(TARGET blah2GpuResidentVulkan)
   add_test(NAME residentReplayShaderCpuCompile COMMAND testResidentReplayShaders)
   set_tests_properties(residentReplayShaderCpuCompile PROPERTIES TIMEOUT 30)
   # CPU-Vulkan execution is opt-in and refuses physical devices.
-  blah2_add_resident_vulkan_test(GpuTrackerCorrectness blah2Tracking ${BLAH2_FFTW3_LIBRARY})
+  blah2_add_resident_vulkan_test(GpuTrackerCorrectness blah2Tracking
+    ${BLAH2_FFTW3_LIBRARY} ${BLAH2_FFTW3_THREADS_LIBRARY})
   target_sources(testGpuTrackerCorrectness PRIVATE ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp)
   # CoherentPathEvidence owns FFTW phase-transform plans directly. Keep the
   # test's dependency explicit instead of relying on platform-specific

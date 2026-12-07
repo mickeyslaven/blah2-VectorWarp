@@ -44,6 +44,7 @@ struct ResidentFrameConfig {
   TrackerConfig tracker;
   uint64_t replayMaxBytes=0;
   bool selectedComplex=false;
+  bool publishPresentationMap=false;
 };
 struct ResidentFrameOutputs {
   // Original unshifted layout: channel, delay, Doppler (FP32 diagnostic maps).
@@ -604,6 +605,74 @@ inline void appendTiled16(VkCommandBuffer command,Kernel& kernel,Push push,uint3
  vkCmdPushConstants(command,kernel.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
  vkCmdDispatch(command,(delays+15u)/16u,(doppler+15u)/16u,1u);
 }
+constexpr uint32_t presentationMagic=0x504d4150u,presentationHeader=8u,presentationMaxCells=100000u;
+struct PresentationGeometry { uint32_t stride=1,outRows=0,outCols=0,totalWords=0; };
+inline PresentationGeometry presentationGeometry(uint32_t rows,uint32_t cols){
+ const auto extent=[](uint32_t n,uint32_t step){return 1u+(n-1u)/step;};
+ uint32_t stride=1;
+ while(uint64_t(extent(rows,stride))*extent(cols,stride)>presentationMaxCells)++stride;
+ const uint32_t outRows=extent(rows,stride),outCols=extent(cols,stride);
+ return {stride,outRows,outCols,presentationHeader+outRows*outCols};
+}
+inline constexpr char presentationDownsampleSource[]=R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer History32 { float history32[]; };
+layout(binding=1) readonly buffer PostMetadata { uint m[]; };
+layout(binding=2) buffer Presentation { uint outWords[]; };
+layout(push_constant) uniform P { uint outCells; uint rows; uint cols; uint stride; int outCols; } p;
+shared float wgMax[128];
+void main(){
+ uint idx=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
+ uint lane=gl_LocalInvocationID.x;
+ float localMax=0.0;
+ if(m[0]==0u&&idx<p.outCells){
+  uint oc=uint(p.outCols);
+  uint outRow=idx/oc,outCol=idx%oc;
+  uint r0=outRow*p.stride,r1=min(r0+p.stride,p.rows);
+  uint c0=outCol*p.stride,c1=min(c0+p.stride,p.cols);
+  uint ring=max(m[74],1u);
+  uint slot=((m[79]>0u?m[79]-1u:0u)%ring)*(p.rows*p.cols);
+  uint count=0u;
+  for(uint sr=r0;sr<r1;++sr){
+   uint rowOff=slot+sr*p.cols;
+   for(uint sc=c0;sc<c1;++sc){
+    float v=history32[rowOff+sc];
+    if(!isnan(v)&&!isinf(v)&&v>localMax)localMax=v;
+    ++count;
+   }
+  }
+  float rawDb=-300.0;
+  if(localMax>0.0&&count>0u){
+   float sum=0.0;
+   for(uint sr=r0;sr<r1;++sr){
+    uint rowOff=slot+sr*p.cols;
+    for(uint sc=c0;sc<c1;++sc){
+     float v=history32[rowOff+sc];
+     if(!isnan(v)&&!isinf(v)&&v>0.0)sum+=v/localMax;
+    }
+   }
+   float meanAmp=sqrt(localMax)*sqrt(sum/float(count));
+   if(meanAmp>1e-30)rawDb=10.0*0.3010299956639812*log2(meanAmp);
+  }
+  outWords[8u+idx]=floatBitsToUint(rawDb);
+  if(idx==0u){
+   uint noiseAt=m[56]+2u*(m[80]+1u);
+   outWords[0u]=0x504d4150u;
+   outWords[1u]=1u+(p.rows-1u)/p.stride;
+   outWords[2u]=oc;
+   outWords[3u]=p.stride;
+   outWords[4u]=m[noiseAt];
+   outWords[5u]=m[noiseAt+1u];
+  }
+ }
+ wgMax[lane]=localMax;
+ memoryBarrierShared();barrier();
+ for(uint s=64u;s>0u;s>>=1u){
+  if(lane<s)wgMax[lane]=max(wgMax[lane],wgMax[lane+s]);
+  memoryBarrierShared();barrier();
+ }
+ if(lane==0u&&m[0]==0u&&wgMax[0]>0.0)atomicMax(outWords[6u],floatBitsToUint(wgMax[0]));
+})glsl";
 struct Commands {
  Context& context;
  std::vector<VkCommandBuffer> handles;
@@ -774,6 +843,7 @@ struct SharedLanePool {
  std::vector<std::shared_ptr<Buffer>> mergeWorks;
  std::vector<std::shared_ptr<Buffer>> mergeOutputs;
  std::vector<std::shared_ptr<Buffer>> detectionReadbacks;
+ std::vector<std::shared_ptr<Buffer>> presentationMaps;
  uint64_t minTransientScratchBytes=0;
  std::shared_ptr<Buffer> transientScratch;
  SharedAmbiguity& getAmbiguity(Context& ctx,const GpuGeometry& g){
@@ -832,7 +902,7 @@ public:
  struct CanonicalProducts {
   // Only valid on successful finish. Detector records and current track
   // measurements include exact lineage; kinematics use checkpoint schema 5.
-  std::vector<uint32_t> detections,measurements,checkpoint;
+  std::vector<uint32_t> detections,measurements,checkpoint,presentationMap;
   TrackerResult tracker{};
   canonical_gpu_detections::Accounting accounting{};
   ProducerReceipt coverage{};
@@ -908,7 +978,8 @@ private:
    // family search is enabled, it reserves half the PFA budget; power-only
    // canonical mode retains the full ordinary budget.
    config.postprocess.pfa*=route->ordinaryPfaFraction*(route->familyCapacity?0.5:1.0);
-  }
+  }else if(config.publishPresentationMap)
+   throw std::invalid_argument("Resident presentation map requires canonical fixed-publication route");
   return gpu_resident::validate(config);
  }
  std::shared_ptr<SharedLanePool> sharedPool_;
@@ -921,7 +992,7 @@ private:
  struct Workspace {
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
-  std::shared_ptr<Buffer> canonical,fused;
+  std::shared_ptr<Buffer> canonical,fused,presentationBuffer;
   std::unique_ptr<Buffer> deviceCanonical,selectedComplex,status,fusionWeights,refinementWeights;
   std::unique_ptr<Buffer> replayRaw,replayReference,replayBank;
   // Stage descriptors/plans die before the canonical and borrowed native storage.
@@ -933,7 +1004,7 @@ private:
   // Keep the zero-allocation fast path and allocate dedicated device storage
   // only when the actual postprocess layout requires it.
   std::shared_ptr<Buffer> dedicatedPostprocessScratch;
-  std::unique_ptr<Kernel> referenceCast,referencePack,surveillanceCast,subtract,surveillancePack,subtractPack,fusion;
+  std::unique_ptr<Kernel> referenceCast,referencePack,surveillanceCast,subtract,surveillancePack,subtractPack,fusion,presentationDownsample;
   bool fusionTiled=false,fusionLevelsFused=false;
   std::unique_ptr<gpu_native::Timestamps> timestamps;
   gpu_resident::Commands commands; // Destroy commands before anything they reference.
@@ -1039,6 +1110,15 @@ private:
      refinementWeights?owner.doppler_.get():nullptr,
      refinementWeights.get(),config.geometry.channels,refinementWeights?refinementBeamCount:0u,bool(owner.canonical_),
      std::move(sharedCp),std::move(sharedTb));
+    if(owner.canonical_&&config.publishPresentationMap){
+     const auto geom=gpu_resident::presentationGeometry(config.geometry.doppler,config.geometry.delays);
+     const uint64_t presBytes=uint64_t(geom.totalWords)*4;
+     presentationBuffer=owner.sharedPool_
+      ?owner.sharedPool_->getBuffer(owner.sharedPool_->presentationMaps,context,presBytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+      :std::make_shared<Buffer>(context,presBytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+     presentationDownsample=std::make_unique<Kernel>(context,gpu_resident::presentationDownsampleSource,
+      std::vector<Buffer*>{&postprocessStage->integration32Buffer(),&postprocessStage->metadataBuffer(),presentationBuffer.get()});
+    }
    }
    {
     const auto& lim=context.candidate.properties.limits;
@@ -1177,6 +1257,13 @@ private:
    // All native baseline/reference consumers are finished. The postprocess
    // scratch borrows that storage; existing map staging stays intact until copy.
    if(postprocessStage)postprocessStage->append(command,fusionLevelsFused);
+   if(presentationDownsample){
+    const auto geom=gpu_resident::presentationGeometry(full.doppler,full.delays);
+    vkCmdFillBuffer(command,presentationBuffer->handle,0,gpu_resident::presentationHeader*4,0);
+    barrier(command);
+    presentationDownsample->append(command,{geom.outRows*geom.outCols,full.doppler,full.delays,geom.stride,int32_t(geom.outCols)});
+    barrier(command);
+   }
    if(!owner.canonical_)gpu_resident::hostRead(command);
    check(vkEndCommandBuffer(command),"resident ambiguity recording");
   }
@@ -1491,7 +1578,8 @@ public:
     }
     candidateMerge_=std::make_unique<gpu_candidate_merge::Stage>(context_,*work_->postprocessStage,
      canonical_->detectionCapacity,canonical_->familyCapacity,std::move(sharedMw),std::move(sharedMo));
-    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4;
+    const uint64_t presReadbackBytes=config_.publishPresentationMap?uint64_t(gpu_resident::presentationGeometry(g.doppler,g.delays).totalWords)*4:0;
+    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4+presReadbackBytes;
     detectionReadback_=sharedPool_?sharedPool_->getBuffer(sharedPool_->detectionReadbacks,context_,readbackBytes,
      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):
      std::make_shared<Buffer>(context_,readbackBytes,
@@ -1921,7 +2009,8 @@ private:
   auto* atsc=work_->referenceStage->atscState();
   const uint64_t atscBytes=atsc?sizeof(products.atscPilot):0;
   constexpr uint64_t statusBytes=gpu_resident::words*4;
-  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes;
+  const uint64_t presBytes=work_->presentationBuffer?work_->presentationBuffer->bytes:0;
+  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+presBytes;
   if(publishedBytes>detectionReadback_->bytes)throw ClutterRejected("Canonical detector prefix exceeds publication capacity");
   canonicalCommands("canonical detector publication",[&](VkCommandBuffer cb){
    const VkBufferCopy copy{0,0,bytes};
@@ -1934,6 +2023,10 @@ private:
     vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
    const VkBufferCopy statusCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes,statusBytes};
    vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
+   if(work_->presentationBuffer){
+    const VkBufferCopy presCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes,presBytes};
+    vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
+   }
   },true);
   detectionReadback_->invalidate(0,publishedBytes);
   const auto* words=static_cast<const uint32_t*>(detectionReadback_->mapped);
@@ -1945,6 +2038,26 @@ private:
   std::array<uint32_t,gpu_resident::words> residentStatus{};
   std::memcpy(residentStatus.data(),words+(bytes+accountingBytes+eligibilityBytes+atscBytes)/4,statusBytes);
   products.clutterEnergy=gpu_resident::decodeClutterEnergy(residentStatus);
+  if(work_->presentationBuffer){
+   const auto geom=gpu_resident::presentationGeometry(config_.geometry.doppler,config_.geometry.delays);
+   const auto* pw=words+(bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes)/4;
+   if(pw[0]!=gpu_resident::presentationMagic||pw[1]!=geom.outRows||pw[2]!=geom.outCols||pw[3]!=geom.stride)
+    throw ClutterRejected("Canonical presentation map header invalid");
+   double noisePower=0;std::memcpy(&noisePower,pw+4,8);
+   float peakLinear=0;std::memcpy(&peakLinear,pw+6,4);
+   const double peakAmp=std::sqrt(std::max(0.0,double(peakLinear)));
+   const double maxPower=10.0*std::log10(std::max(1e-30,peakAmp))-noisePower;
+   if(!std::isfinite(noisePower)||!std::isfinite(maxPower))
+    throw ClutterRejected("Canonical presentation map metrics nonfinite");
+   products.presentationMap.assign(pw,pw+geom.totalWords);
+   std::memcpy(products.presentationMap.data()+6,&maxPower,8);
+   for(uint32_t i=gpu_resident::presentationHeader;i<geom.totalWords;++i){
+    float rawDb=0;std::memcpy(&rawDb,pw+i,4);
+    const float cellDb=float(std::round((double(rawDb)-noisePower)*4.0)*0.25);
+    if(!std::isfinite(cellDb))throw ClutterRejected("Canonical presentation map cell nonfinite");
+    std::memcpy(products.presentationMap.data()+i,&cellDb,4);
+   }
+  }
   const uint32_t raw=(e.available>=2?1u:0u)|(e.available>=4?2u:0u)|(e.available>=8?4u:0u);
   const auto reason=q[0]==7u?ExclusionReason::none:!q[1]?ExclusionReason::pilotQuality:
     q[0]==raw?ExclusionReason::warmup:ExclusionReason::conditioningReset;

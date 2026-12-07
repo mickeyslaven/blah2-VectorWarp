@@ -421,7 +421,7 @@ process.stdout.write(yaml.dump(c));'''
         return value == '1'
 
     def receiver_types(self):
-        timeout = 20 if self.env.get('VECTORWARP_MACOS_DISTRIBUTION') == 'standalone' else 5
+        timeout = 20 if self.env.get('VECTORWARP_MACOS_DISTRIBUTION') == 'standalone' else 15
         started = time.monotonic()
         try:
             report = json.loads(subprocess.check_output([str(self.processor), '--receiver-status'], timeout=timeout,

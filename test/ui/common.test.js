@@ -380,5 +380,151 @@ function page(origin, apiOrigin = origin) {
   assert.equal(visual.layout.width, 1000);
   finishResize(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(mapTest.context.window.blah2PlotResizeError, undefined);
-  console.log('API discovery, proxy/hostname/IPv6 routing, body timeout and service freshness tests passed.');
+
+  // Unified scope/selector, /api/tracker/fused routing, __fusion__ safety, and stale node protection.
+  const {JSDOM} = require('./jsdom');
+  const commonExports = require('../../html/js/common.js');
+  assert.equal(typeof commonExports.getFederatedChannels, 'function');
+  assert.equal(typeof commonExports.federatedChannelUrl, 'function');
+
+  async function selectorFixture(url, {insightView = 'locations', radarView = '', initialNode = 'local'} = {}) {
+    const dom = new JSDOM(`<!doctype html><body ${insightView ? `data-insight-view="${insightView}"` : ''} ${radarView ? `data-radar-view="${radarView}"` : ''}><div class="${radarView ? 'radar-toolbar' : 'insight-topbar'}"><span class="view-state"></span></div></body>`, {url});
+    const session = new Map(initialNode ? [['vectorwarp-node', initialNode]] : []);
+    const localStore = new Map();
+    const assigned = [];
+    let reloaded = 0;
+    const events = [];
+    const loc = new URL(url);
+    const locationProxy = {
+      get href() { return loc.href; },
+      set href(v) { loc.href = v; },
+      get pathname() { return loc.pathname; },
+      get search() { return loc.search; },
+      get origin() { return loc.origin; },
+      get protocol() { return loc.protocol; },
+      get hostname() { return loc.hostname; },
+      get port() { return loc.port; },
+      assign(v) { assigned.push(v); },
+      replace(v) { assigned.push(v); },
+      reload() { reloaded++; }
+    };
+    const fakeWindow = {
+      location: locationProxy, innerWidth: 1280, setTimeout, clearTimeout,
+      history: {
+        pushState(_s, _t, next) { loc.href = new URL(next, loc.href).href; },
+        replaceState(_s, _t, next) { loc.href = new URL(next, loc.href).href; }
+      },
+      localStorage: {getItem: k => localStore.get(k) ?? null, setItem: (k, v) => localStore.set(k, String(v))},
+      sessionStorage: {getItem: k => session.get(k) ?? null, setItem: (k, v) => session.set(k, String(v))},
+      addEventListener: (type, fn) => dom.window.addEventListener(type, fn),
+      dispatchEvent: event => { events.push(event.type); return dom.window.dispatchEvent(event); }
+    };
+    const ctx = vm.createContext({
+      URL, URLSearchParams, AbortController, CustomEvent: dom.window.CustomEvent, Event: dom.window.Event,
+      document: dom.window.document, window: fakeWindow,
+      fetch: async target => {
+        const parsed = new URL(target, loc.origin);
+        const respond = payload => ({ok: true, status: 200, text: async () => JSON.stringify(payload)});
+        if (parsed.pathname === '/api/system/status') return respond({serverId: 'test', radar: 'receiving'});
+        if (parsed.pathname === '/api/federation/nodes') return respond({nodes: [
+          {id: 'local', label: 'Local', local: true},
+          {id: 'peer-b', label: 'Peer B', local: false}
+        ]});
+        if (parsed.pathname === '/api/illuminators/live') return respond({enabled: true, primary: 'ch0', illuminators: [
+          {id: 'ch0', frequency_hz: 509e6, output_sample_rate_hz: 2400000},
+          {id: 'ch1', frequency_hz: 515e6, output_sample_rate_hz: 2400000}
+        ]});
+        if (parsed.pathname === '/api/federation/nodes/peer-b/api/illuminators/live') return respond({enabled: false, illuminators: []});
+        if (parsed.pathname.endsWith('/api/runtime/config')) return respond({capture: {fc: 527e6, fs: 2400000}});
+        return respond({});
+      }
+    });
+    vm.runInContext(fs.readFileSync(require.resolve('../../html/js/common.js'), 'utf8'), ctx);
+    await ctx.initializeIlluminatorDisplay();
+    return {ctx, dom, loc, session, assigned, events, getReloads: () => reloaded};
+  }
+
+  // 1. Stale remote sessionStorage never hijacks scope=all or radar_view=fusion; ?federationNode syncs.
+  const staleMap = await selectorFixture('http://radar.local/display/locations?scope=all', {initialNode: 'peer-b'});
+  assert.equal(staleMap.ctx.selectedNode(), 'local', 'scope=all forces local coordinator over stale remote sessionStorage');
+  assert.equal(staleMap.session.get('vectorwarp-node'), 'local');
+  const staleFusion = await selectorFixture('http://radar.local/?radar_view=fusion', {insightView: '', radarView: 'live', initialNode: 'peer-b'});
+  assert.equal(staleFusion.ctx.selectedNode(), 'local', 'radar_view=fusion forces local coordinator');
+  assert.equal(staleFusion.session.get('vectorwarp-node'), 'local');
+  const explicitRemote = await selectorFixture('http://radar.local/display/locations?federationNode=peer-b', {initialNode: 'local'});
+  assert.equal(explicitRemote.ctx.selectedNode(), 'peer-b', '?federationNode syncs selectedNode');
+  assert.equal(explicitRemote.session.get('vectorwarp-node'), 'peer-b');
+
+  // 2. /api/tracker/fused is NEVER tagged with ?illuminator= and NEVER proxied to a remote node.
+  const fusedUrl = explicitRemote.ctx.radarDisplayUrl('geographic', '/api/tracker/fused',
+    {enabled: true, id: 'ch0', item: {id: 'ch0', api_illuminator: true}});
+  assert.equal(fusedUrl, '/api/tracker/fused', '/api/tracker/fused stays on coordinator without ?illuminator=');
+  const trackerUrl = explicitRemote.ctx.radarDisplayUrl('geographic', '/api/tracker',
+    {enabled: true, id: 'ch0', item: {id: 'ch0', api_illuminator: true}});
+  assert.match(trackerUrl, /^\/api\/federation\/nodes\/peer-b\/api\/tracker\?.*illuminator=ch0/,
+    'channel /api/tracker retains node proxy and illuminator tag');
+
+  // 3. /display/locations defaults to Fusion / All (__all__), switches to cached default ch0 without stalling, and resets remote node on return.
+  const mapSel = await selectorFixture('http://radar.local/display/locations', {initialNode: 'local'});
+  const select = mapSel.dom.window.document.getElementById('shared-illuminator-select');
+  assert.equal(select.getAttribute('aria-label'), 'Map scope');
+  assert.equal(select.options[0].value, '__all__');
+  assert.equal(select.options[0].textContent, 'Fusion / All');
+  assert.equal(select.value, '__all__', 'Map defaults to Fusion / All on multi-node/multi-channel fleet');
+  mapSel.events.length = 0;
+  select.value = 'local::ch0';
+  select.dispatchEvent(new mapSel.dom.window.Event('change'));
+  assert.equal(mapSel.loc.searchParams.get('illuminator'), 'ch0');
+  assert.equal(mapSel.loc.searchParams.has('scope'), false);
+  assert.ok(mapSel.events.includes('vectorwarp:illuminator-change'),
+    'transitioning from Fusion / All to initially cached default channel MUST dispatch illuminator-change');
+  assert.ok(mapSel.events.includes('vectorwarp:map-scope-change'),
+    'transitioning from Fusion / All to channel dispatches map-scope-change');
+  mapSel.events.length = 0;
+  select.value = '__all__';
+  select.dispatchEvent(new mapSel.dom.window.Event('change'));
+  assert.equal(mapSel.loc.searchParams.get('scope'), 'all');
+  assert.equal(mapSel.loc.searchParams.has('illuminator'), false);
+  assert.ok(mapSel.events.includes('vectorwarp:map-scope-change'));
+  // popstate back to single channel ch0 still dispatches illuminator-change
+  mapSel.events.length = 0;
+  mapSel.loc.href = 'http://radar.local/display/locations?illuminator=ch0';
+  mapSel.dom.window.dispatchEvent(new mapSel.dom.window.Event('popstate'));
+  assert.ok(mapSel.events.includes('vectorwarp:illuminator-change'));
+  // Returning to __all__ while on a remote node resets sessionStorage to local and navigates cleanly.
+  const remoteSelect = explicitRemote.dom.window.document.getElementById('shared-illuminator-select');
+  remoteSelect.value = '__all__';
+  remoteSelect.dispatchEvent(new explicitRemote.dom.window.Event('change'));
+  assert.equal(explicitRemote.session.get('vectorwarp-node'), 'local');
+  assert.equal(explicitRemote.assigned.length, 1);
+  assert.equal(explicitRemote.assigned[0], 'http://radar.local/display/locations?scope=all');
+
+  // 4. Selecting __fusion__ on live radar never splits into illuminator=undefined and resets remote node cleanly.
+  const liveSel = await selectorFixture('http://radar.local/?federationNode=peer-b',
+    {insightView: '', radarView: 'live', initialNode: 'peer-b'});
+  const liveSelect = liveSel.dom.window.document.getElementById('shared-illuminator-select');
+  const fusionOpt = liveSel.dom.window.document.createElement('option');
+  fusionOpt.value = '__fusion__'; fusionOpt.textContent = 'VectorWarp Fusion View';
+  liveSelect.prepend(fusionOpt);
+  liveSelect.value = '__fusion__';
+  liveSelect.dispatchEvent(new liveSel.dom.window.Event('change'));
+  assert.equal(liveSel.session.get('vectorwarp-node'), 'local');
+  assert.equal(liveSel.assigned[0], 'http://radar.local/?radar_view=fusion');
+  const localLive = await selectorFixture('http://radar.local/?illuminator=ch0',
+    {insightView: '', radarView: 'live', initialNode: 'local'});
+  const localLiveSelect = localLive.dom.window.document.getElementById('shared-illuminator-select');
+  const fusionOpt2 = localLive.dom.window.document.createElement('option');
+  fusionOpt2.value = '__fusion__'; fusionOpt2.textContent = 'VectorWarp Fusion View';
+  localLiveSelect.prepend(fusionOpt2);
+  localLiveSelect.value = '__fusion__';
+  localLiveSelect.dispatchEvent(new localLive.dom.window.Event('change'));
+  assert.equal(localLive.loc.searchParams.get('radar_view'), 'fusion');
+  assert.equal(localLive.loc.searchParams.has('illuminator'), false, '__fusion__ must never set illuminator=undefined');
+  localLive.events.length = 0;
+  localLiveSelect.value = 'local::ch0';
+  localLiveSelect.dispatchEvent(new localLive.dom.window.Event('change'));
+  assert.ok(localLive.events.includes('vectorwarp:illuminator-change'),
+    'switching from __fusion__ to cached default channel must dispatch illuminator-change');
+
+  console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

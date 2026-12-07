@@ -120,6 +120,20 @@ function finiteGridMaximum(grid, fallback = 0) {
   return Number.isFinite(maximum) ? maximum : fallback;
 }
 
+function scatterOnlyAxisRanges(runningConfig) {
+  const ambiguity = runningConfig?.process?.ambiguity || {};
+  const sampleRate = Number(runningConfig?.capture?.fs);
+  const kmPerBin = Number.isFinite(sampleRate) && sampleRate > 0 ? 299792.458 / sampleRate : null;
+  const delayMin = Number(ambiguity.delayMin), delayMax = Number(ambiguity.delayMax);
+  const dopplerMin = Number(ambiguity.dopplerMin), dopplerMax = Number(ambiguity.dopplerMax);
+  return {
+    xRange: kmPerBin && Number.isFinite(delayMin) && Number.isFinite(delayMax) && delayMax > delayMin ?
+      [Math.max(0, delayMin * kmPerBin), delayMax * kmPerBin] : null,
+    yRange: Number.isFinite(dopplerMin) && Number.isFinite(dopplerMax) && dopplerMax > dopplerMin ?
+      [dopplerMin, dopplerMax] : null
+  };
+}
+
 function delayDopplerColorMaximum(grid, floor = 13) {
   const values = (Array.isArray(grid) ? grid : []).flatMap(row => Array.isArray(row) ? row : [])
     .map(Number).filter(Number.isFinite).sort((left, right) => left - right);
@@ -312,8 +326,10 @@ if (typeof window !== 'undefined' && window.addEventListener) {
         parts.reduce((target, part) => target[part], layout)[leaf] = value;
       }
       Plotly.relayout('data', changes);
-      Plotly.restyle('data', {colorbar: plotPresentation.colorbar}, [0]);
-      Plotly.restyle('data', {showscale: plotPresentation.showScale}, [0]);
+      if (typeof document !== 'undefined' && document.getElementById('data')?.data?.[0]?.type === 'heatmap') {
+        Plotly.restyle('data', {colorbar: plotPresentation.colorbar}, [0]);
+        Plotly.restyle('data', {showscale: plotPresentation.showScale}, [0]);
+      }
     }, 100);
   });
 }
@@ -323,6 +339,10 @@ async function renderRadarMap(data) {
   const frameChannel = selectedIlluminator;
   const atomicFrame = data?.schema === 'vectorwarp-radar-display-frame-v1' ? data : null;
   if (atomicFrame) data = atomicFrame.map;
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch (_) { data = null; }
+  }
+  const frameTimestamp = data?.timestamp ?? atomicFrame?.timestamp;
   const runningConfig = selectedIlluminatorConfig(await getRadarRuntimeConfig());
   const detectionEnabled = runningConfig.process?.detection?.enable !== false;
   const visible = overlayVisibility();
@@ -338,14 +358,14 @@ async function renderRadarMap(data) {
     marker.hidden = !remoteIdEnabled;
   });
   const adsbRequest = adsbEnabled ?
-    fetchRadarJson(radarFrameUrl(urlAdsbData, data.timestamp)).catch(() => null) :
+    fetchRadarJson(radarFrameUrl(urlAdsbData, frameTimestamp)).catch(() => null) :
     Promise.resolve(null);
   const [detected, trackerFrame, data_remote_id] = await Promise.all([
     atomicFrame ? Promise.resolve(atomicFrame.detections) :
-      detectionEnabled && visible.detections ? fetchRadarJson(radarFrameUrl(urlDetection, data.timestamp)).catch(() => null) : null,
+      detectionEnabled && visible.detections ? fetchRadarJson(radarFrameUrl(urlDetection, frameTimestamp)).catch(() => null) : null,
     atomicFrame ? Promise.resolve(atomicFrame.tracks) :
-      fetchRadarJson(radarFrameUrl(urlTracker, data.timestamp)).catch(() => null),
-    remoteIdEnabled ? fetchRadarJson(radarFrameUrl(urlRemoteIdData, data.timestamp)).catch(() => null) : null
+      fetchRadarJson(radarFrameUrl(urlTracker, frameTimestamp)).catch(() => null),
+    remoteIdEnabled ? fetchRadarJson(radarFrameUrl(urlRemoteIdData, frameTimestamp)).catch(() => null) : null
   ]);
   if (frameChannel !== selectedIlluminator) return false;
   // Never advance the heatmap while replacing a failed exact-frame radar
@@ -382,31 +402,31 @@ async function renderRadarMap(data) {
     remoteId.hover.push(aircraftHoverText(drone, {delay: drone.delay, doppler: drone.doppler}));
   }
 
-  if (data?.available === false || !Array.isArray(data?.delay) || !data.delay.length ||
-      !Array.isArray(data?.doppler) || !data.doppler.length) {
-    const note = data?.reason === 'final_products_only' ?
-      'Full-GPU canonical mode publishes tracks and detections directly without raw delay–Doppler heatmaps.' :
-      'Delay–Doppler heatmap is currently unavailable.';
-    gridSignature = '';
-    await Plotly.react('data', [], {...layout, annotations: [{
-      text: note, showarrow: false, xref: 'paper', yref: 'paper', x: .5, y: .5,
-      xanchor: 'center', font: {color: '#f7c75f', size: 14}
-    }]}, config);
-    return;
-  }
+  const hasHeatmap = data?.available !== false &&
+    Array.isArray(data?.delay) && data.delay.length > 0 &&
+    Array.isArray(data?.doppler) && data.doppler.length > 0 &&
+    Array.isArray(data?.data) && data.data.length > 0;
+  const note = hasHeatmap ? '' : (data?.reason === 'final_products_only' ?
+    'Final-products mode · overlays only' :
+    'Heatmap unavailable · overlays only');
+  const scatterRanges = hasHeatmap ? null : scatterOnlyAxisRanges(runningConfig);
 
   // case draw new plot
-  const gridKey = JSON.stringify([data.delay, data.doppler]);
+  const gridKey = hasHeatmap ? JSON.stringify([data.delay, data.doppler]) :
+    `scatter-only:${JSON.stringify([scatterRanges.xRange, scatterRanges.yRange, note])}`;
   if (gridKey !== gridSignature) {
 
     // lock range before other trace
-    var layout_update = {
+    var layout_update = hasHeatmap ? {
       'xaxis.range': [data.delay[0], data.delay.slice(-1)[0]],
       'yaxis.range': [data.doppler[0], data.doppler.slice(-1)[0]]
+    } : {
+      ...(scatterRanges.xRange ? {'xaxis.range': scatterRanges.xRange} : {'xaxis.autorange': true}),
+      ...(scatterRanges.yRange ? {'yaxis.range': scatterRanges.yRange} : {'yaxis.autorange': true})
     };
     await Plotly.relayout('data', layout_update);
 
-    var trace1 = {
+    var trace1 = hasHeatmap ? {
         z: data.data,
         x: data.delay,
         y: data.doppler,
@@ -417,6 +437,9 @@ async function renderRadarMap(data) {
         showscale: plotPresentation.showScale,
         colorbar: plotPresentation.colorbar,
         type: 'heatmap'
+    } : {
+        x: [], y: [], mode: 'markers', type: 'scatter',
+        hoverinfo: 'skip', showlegend: false
     };
     var trace2 = {
         name: radarSemantics.labels.detection,
@@ -501,19 +524,32 @@ async function renderRadarMap(data) {
     };
 
     var data_trace = [trace1, trace2, trace3, trace4, trace5, trace6];
-    await Plotly.react('data', data_trace, {...layout, annotations: []}, config);
+    const nextLayout = hasHeatmap ? {...layout, annotations: []} : {
+      ...layout,
+      xaxis: {...layout.xaxis, ...(scatterRanges.xRange ? {range: scatterRanges.xRange, autorange: false} : {autorange: true})},
+      yaxis: {...layout.yaxis, ...(scatterRanges.yRange ? {range: scatterRanges.yRange, autorange: false} : {autorange: true})},
+      annotations: [{
+        text: note, showarrow: false, xref: 'paper', yref: 'paper',
+        x: .5, y: .99, xanchor: 'center', yanchor: 'top',
+        bgcolor: 'rgba(18, 16, 15, 0.72)', borderpad: 4,
+        font: {color: '#f7c75f', size: Math.min(plotPresentation.fontSize, 12)}
+      }]
+    };
+    await Plotly.react('data', data_trace, nextLayout, config);
     gridSignature = gridKey;
   }
   // case update plot
   else {
     var trace_update = {
-      x: [data.delay, detection.delay, adsb.delay, tracked.updated.delay, tracked.coasting.delay, remoteId.delay],
-      y: [data.doppler, detection.doppler, adsb.doppler, tracked.updated.doppler, tracked.coasting.doppler, remoteId.doppler],
-      z: [data.data, [], [], [], [], []],
-      zmax: [delayDopplerColorMaximum(data.data), [], [], [], [], []],
+      x: [hasHeatmap ? data.delay : [], detection.delay, adsb.delay, tracked.updated.delay, tracked.coasting.delay, remoteId.delay],
+      y: [hasHeatmap ? data.doppler : [], detection.doppler, adsb.doppler, tracked.updated.doppler, tracked.coasting.doppler, remoteId.doppler],
       text: [[], [], adsb.hover, tracked.updated.hover, tracked.coasting.hover, remoteId.hover],
       customdata: [[], [], adsb.customdata, [], [], remoteId.customdata]
     };
+    if (hasHeatmap) {
+      trace_update.z = [data.data, [], [], [], [], []];
+      trace_update.zmax = [delayDopplerColorMaximum(data.data), [], [], [], [], []];
+    }
     await Plotly.update('data', trace_update);
     await Plotly.restyle('data', {'marker.color': [adsb.colors]}, [2]);
   }

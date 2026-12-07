@@ -26,6 +26,7 @@ int workerMain(int argc, char** argv) {
   }
   if(argc==2&&std::string(argv[1])=="--temporal-v1"){
 #ifdef VECTORWARP_RESIDENT_GPU
+    blah2::applyMacGpuCompatibilityPolicy();
     std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
     return blah2::temporal_gpu::runWorker([&](const blah2::temporal_gpu::Config& config){
       module=std::make_unique<blah2::gpu_artifact_binding::Module>("blah2-gpu-resident-vulkan.so","resident","--temporal-v1");
@@ -53,6 +54,7 @@ int workerMain(int argc, char** argv) {
   }
   if(argc==2&&std::string(argv[1])=="--resident-source-v1"){
 #ifdef VECTORWARP_RESIDENT_GPU
+    blah2::applyMacGpuCompatibilityPolicy();
     std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
     return blah2::resident::runSharedSourceWorker([&](const auto& config,const std::string& device){
       module=std::make_unique<blah2::gpu_artifact_binding::Module>("blah2-gpu-resident-vulkan.so","resident","--resident-source-v1");
@@ -65,6 +67,7 @@ int workerMain(int argc, char** argv) {
   }
   if(argc==2&&std::string(argv[1])=="--resident-v5"){
 #ifdef VECTORWARP_RESIDENT_GPU
+    blah2::applyMacGpuCompatibilityPolicy();
     std::unique_ptr<blah2::gpu_artifact_binding::Module> module;
     const int result=blah2::resident::runWorker([&](const blah2::resident::Config& config,const blah2::resident::Mapping& mapping){
       if(module)throw std::runtime_error("Resident module already loaded");

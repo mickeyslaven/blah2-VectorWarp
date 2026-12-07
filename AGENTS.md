@@ -33,7 +33,7 @@ while an obsolete path or temporary compatibility copy remains.
   - Before tagging any release: update `CITATION.cff` `version` (matching the
     tag without the leading `v`) and `date-released`, and keep the `README.md`
     BibTeX snippet and Zenodo DOI badge in sync.
-  - Right after the first Zenodo-linked GitHub Release (`v0.1.39`) mints the
+  - Right after the first Zenodo-linked GitHub Release mints the
     Zenodo DOI: record the permanent Zenodo Concept DOI ("Cite all versions") in
     `CITATION.cff` (`doi` / `identifiers`) and add the Zenodo DOI badge and DOI
     line to `README.md`.

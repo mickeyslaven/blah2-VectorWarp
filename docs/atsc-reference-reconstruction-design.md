@@ -83,15 +83,18 @@ Primary references: [ATSC A/53 Part 2](https://www.atsc.org/wp-content/uploads/2
 
 `atsc_reference_mode` remains per illuminator:
 
-- `automatic`: default for ATSC 1.0 and ATSC 3.0; use a candidate only after
-  its per-channel held-out and target-preservation gates pass, otherwise
-  publish raw plus the rejection reason.
+- `automatic`: default for ATSC 1.0 (selects live `pilot_aided` on dedicated
+  ATSC 1.0 lanes when its held-out and target-preservation gates pass,
+  otherwise publishes raw plus the rejection reason) and ATSC 3.0.
 - `raw`: unchanged reference.
-- `pilot_aided`: experimental offline ATSC 1.0 pilot projection; live
-  configuration rejects it until the native path meets the acceptance gates.
-- `decision_directed`: available only in builds with the reviewed reconstruction
-  backend and only after runtime lock. Until then configuration validation must
-  reject it rather than silently behaving like `raw`.
+- `pilot_aided`: live-supported ATSC 1.0 pilot projection on dedicated ATSC 1.0
+  lanes across both CPU and Vulkan GPU (default under `automatic`).
+- `atsc_remodulation` (`atsc_remod`): live-supported full 8-VSB ATSC 1.0
+  remodulation on dedicated ATSC 1.0 lanes (`output_sample_rate_hz >= 6 MHz`)
+  on both CPU and Vulkan GPU, falling back cleanly to raw when lock/quality
+  gates fail.
+- `decision_directed`: reserved/unpromoted selector; configuration validation
+  rejects it rather than silently behaving like `raw`.
 
 Node federation advertises supported reference modes independently of receiver
 type. Recordings retain full-passband IQ, all lane definitions, stage metrics,
@@ -114,9 +117,12 @@ reproduce the decision.
    budget at the maximum admitted number of illuminators. Failure at any stage
    is a visible raw fallback, never a degraded radar mode.
 
-## Implemented experimental stages
+## Implemented stages
 
-The repository now contains standards-exact segment/PN511/PN63 field
+Dedicated ATSC 1.0 lanes now support live `pilot_aided` conditioning (default
+under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+`output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU. In addition, the
+repository contains standards-exact segment/PN511/PN63 field
 synchronization, held-out training validation, a continuity-aware symbol
 reconstructor, and a bounded completed-recording acquisition tool. The selector
 requires consecutive locks, checks independently held-out EVM, preserves sample
@@ -124,11 +130,9 @@ provenance, and returns the unchanged raw symbols after a gap, corrupt training,
 or failed quality gate. The offline tool isolates a single 6 MHz lane before
 carrier/timing recovery so adjacent illuminators cannot create false confidence.
 
-These stages remain **experimental offline**. Exact-grid pulse shaping and
-remodulation, held-out CAF/clutter improvement, and maximum-lane cadence are
-still required by the acceptance list above. Configuration therefore continues
-to reject `decision_directed`; passing field lock is not silently treated as
-permission to alter the live radar reference.
+Configuration continues to reject the reserved `decision_directed` name; select
+`automatic`, `pilot_aided`, `atsc_remodulation` (`atsc_remod`), or `raw` for
+live ATSC 1.0 lanes.
 
 ### ATSC 3.0 soft reconstruction
 

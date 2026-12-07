@@ -22,9 +22,11 @@ const {getDeviceProfiles, FIELD_RULES, validateConfig} = require('../../api/conf
 const config = configurationForReceiver('Kraken');
 config.capture.fc = 509e6;
 config.process.performance.acceleration = 'cpu';
+config.truth.adsb.enabled = true;
 config.location = {rx:{name:'Layout fixture receiver',latitude:40,longitude:-80,altitude:250},
   tx:{name:'Layout fixture transmitter',latitude:40.2,longitude:-80.1,altitude:400}};
 config.save.path = '/tmp/layout-fixture/';
+const radarFixtureMode = {finalProductsOnly:false, multiIlluminator:false};
 const period = {passes:10,eligible_passes:8,detected_passes:6,tracked_passes:4,
   detection_yield:.75,tracking_yield:.5,out_of_config_passes:2,
   eligible_no_radar_return:2,detected_not_tracked:2,
@@ -45,26 +47,41 @@ function fixture(url) {
     if (result !== undefined) return result;
   }
   const timestamp = Number(url.searchParams.get('frame_timestamp')) || Date.now();
+  const activeConfig = radarFixtureMode.multiIlluminator ? {...config,
+    process:{...config.process,multi_illuminator:{enabled:true,illuminators:[{id:'fm-90.5',
+      enabled:true,standard:'FM',frequency_hz:90500000,output_sample_rate_hz:300000}]}}} : config;
+  const mapPayload = radarFixtureMode.finalProductsOnly ?
+    {timestamp,available:false,reason:'final_products_only'} :
+    {timestamp, delay:Array.from({length:32},(_,i)=>i),
+      doppler:Array.from({length:24},(_,i)=>i*10-120), maxPower:30,
+      data:Array.from({length:24},(_,r)=>Array.from({length:32},(_,c)=>
+        3+27*Math.exp(-((r-15)**2+(c-14)**2)/3)))};
+  const detectionsPayload = {timestamp,delay:[1,2,3],doppler:[10,20,30],snr:[12,13,14]};
+  const tracksPayload = {timestamp,n:3,nActive:1,nAssociated:1,nCoasting:1,nTentative:0,
+    data:['ACTIVE','ASSOCIATED','COASTING'].map((state,index)=>({id:`T${index}`,state,
+      delay:index+1,doppler:10,n:3,associated_delay:[1,2,3],associated_doppler:[8,9,10],
+      associated_state:['TENTATIVE','ASSOCIATED',state]}))};
   return {
-    '/api/config':config, '/api/runtime/config':config,
+    '/api/config':activeConfig, '/api/runtime/config':activeConfig,
     '/api/config/capabilities':{editable:true,restartAvailable:false,
       configRevision:'layout-fixture',deviceProfiles:getDeviceProfiles(),fieldRules:FIELD_RULES},
     '/api/system/status':{serverId:'layout-fixture',radar:'receiving',adsb:'receiving',adsbEnabled:true},
-    '/api/map':{timestamp, delay:Array.from({length:32},(_,i)=>i),
-      doppler:Array.from({length:24},(_,i)=>i*10-120), maxPower:30,
-      data:Array.from({length:24},(_,r)=>Array.from({length:32},(_,c)=>
-        3+27*Math.exp(-((r-15)**2+(c-14)**2)/3)))},
+    '/api/illuminators/live':radarFixtureMode.multiIlluminator ? {enabled:true,primary:'fm-90.5',
+      illuminators:[{id:'fm-90.5',standard:'FM',api_illuminator:true,frequency_hz:90500000,
+        output_sample_rate_hz:300000,available:true,timestamp}]} :
+      {enabled:false,primary:null,illuminators:[]},
+    '/api/map':mapPayload,
+    '/api/radar/frame':{schema:'vectorwarp-radar-display-frame-v1',timestamp,
+      map_timestamp:timestamp,map:mapPayload,detections:detectionsPayload,tracks:tracksPayload},
     '/capture/status':{supported:false,available:false,recording:false},
     '/api/federation/nodes':{nodes:[{id:'local',label:'Layout fixture',local:true}]},
     '/api/timing':{timestamp,nCpi:10,uptime_s:50,cpi_data_ms:500,cpi_hop_ms:500,
       capture_backlog_ms:0,ambiguity_processing:20,detector:1,tracker:1,cpi:35},
-    '/api/detection':{timestamp,delay:[1,2,3],doppler:[10,20,30],snr:[12,13,14]},
-    '/api/tracker':{timestamp,n:3,nActive:1,nAssociated:1,nCoasting:1,nTentative:0,
-      data:['ACTIVE','ASSOCIATED','COASTING'].map((state,index)=>({id:`T${index}`,state,
-        delay:index+1,doppler:10,n:3,associated_delay:[1,2,3],associated_doppler:[8,9,10],
-        associated_state:['TENTATIVE','ASSOCIATED',state]}))},
+    '/api/detection':detectionsPayload,
+    '/api/tracker':tracksPayload,
     '/api/adsb':{now:timestamp/1000,aircraft:[{hex:'abc123',flight:'LAYOUT123',lat:40.1,
       lon:-80.05,alt_geom:5000,seen_pos:0,track:45}]},
+    '/api/adsb/delay-doppler':{abc123:{hex:'abc123',flight:'LAYOUT123',alt_geom:5000,delay:12,doppler:45}},
     '/api/live-scorecard':{...scorecard,updated_at:timestamp},
     '/api/live-scorecard/provisional':{...scorecard,updated_at:timestamp},
     '/api/array-calibration/status':{frequency_hz:509e6,corpus:{enabled:true},reference:{samples:10},
@@ -402,6 +419,14 @@ async function runParallelOrchestrator() {
             resolve(true);
           else if(Date.now()-start>10000)reject(new Error('Responsive viewport/plot resize did not settle'));
           else setTimeout(check,40);};check();})`);
+        if(!interactionFixture&&(route==='/'||route==='/display/signal/?view=maxhold')&&[390,1440].includes(width)){
+          await evaluate(`new Promise((resolve,reject)=>{const start=Date.now();const check=()=>{
+            const d=document.querySelector('#data')?.data||[];
+            if(d.length===6&&d[0]?.type==='heatmap'&&d[0].z?.length>0&&d[1]?.x?.length>0&&d[2]?.x?.length>0&&d[3]?.x?.length>0&&d[4]?.x?.length>0)
+              resolve(true);
+            else if(Date.now()-start>10000)reject(new Error('Delay-Doppler plot failed to display heatmap, detections, ADS-B, and tracks on ${route} at ${width}px: '+JSON.stringify(d.map(t=>({type:t.type,z:t.z?.length,x:t.x?.length})))));
+            else setTimeout(check,100);};check();})`);
+        }
         if(route==='/display/signal/?view=maxhold'&&width<=600) {
           await evaluate(`new Promise((resolve,reject)=>{const start=Date.now();const check=()=>{
             const plot=document.querySelector('#data'),size=plot?._fullLayout?._size;
@@ -454,6 +479,37 @@ async function runParallelOrchestrator() {
       if(process.env.VECTORWARP_LAYOUT_SCREENSHOT && new URL(route,'http://fixture').searchParams.get('distance_view')==='1') {
         const screenshot=await client.send('Page.captureScreenshot',{format:'png'});
         fs.writeFileSync(process.env.VECTORWARP_LAYOUT_SCREENSHOT,Buffer.from(screenshot.data,'base64'));
+      }
+    }
+    // Regression: when /api/map or /api/radar/frame reports available:false
+    // (final_products_only), real Chromium must still display detections, ADS-B,
+    // and tracks on desktop and mobile rather than wiping the plot to empty.
+    if(!interactionFixture&&!process.env.VECTORWARP_LAYOUT_FIXTURE&&
+       selectedRoutes.some(r=>r==='/'||r==='/display/signal/?view=maxhold')){
+      try{
+        radarFixtureMode.finalProductsOnly=true;
+        for(const [route,multi,state] of [
+          ['/',false,'final-products-map'],
+          ['/display/signal/?view=maxhold',false,'final-products-maxhold'],
+          ['/?radar_view=channel',true,'final-products-atomic-frame']
+        ]){
+          radarFixtureMode.multiIlluminator=multi;
+          await navigate(route);
+          for(const [width,height] of [[390,844],[1440,900]]){
+            await client.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:Number(process.env.VECTORWARP_LAYOUT_DPR)||1,mobile:false});
+            await evaluate(`new Promise((resolve,reject)=>{const start=Date.now();const check=()=>{
+              const plot=document.querySelector('#data'),d=plot?.data||[];
+              if(innerWidth===${width}&&innerHeight===${height}&&d.length===6&&d[0]?.type==='scatter'&&d[1]?.x?.length>0&&d[2]?.x?.length>0&&d[3]?.x?.length>0&&d[4]?.x?.length>0&&plot?._fullLayout?.annotations?.length>0&&Math.abs(plot._fullLayout.width-plot.clientWidth)<=3)
+                resolve(true);
+              else if(Date.now()-start>10000)reject(new Error('Scatter-only fallback failed on ${route} (${state}) at ${width}px: '+JSON.stringify(d.map(t=>({type:t.type,x:t.x?.length})))));
+              else setTimeout(check,100);};check();})`);
+            await record(route,state);
+          }
+        }
+        console.log('Checked final_products_only overlay-preservation regression on desktop and mobile');
+      }finally{
+        radarFixtureMode.finalProductsOnly=false;
+        radarFixtureMode.multiIlluminator=false;
       }
     }
     // Compatibility URLs must reach the same tested canonical surfaces.

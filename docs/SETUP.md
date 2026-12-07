@@ -64,9 +64,11 @@ the frontend identity published on each fresh native product.
 Changing a standard never changes existing widths, rates or filters. The
 optional 6 MHz ATSC presets are explicit actions for the stated waveform
 profile, not regional defaults; other channel widths remain editable.
-ATSC 1.0 supports pilot suppression of a measured physical reference. ATSC 3.0,
-DVB-T/T2 and other waveforms support raw-IQ extraction; this is not payload
-demodulation or a synthesized broadcast reference. See
+Dedicated ATSC 1.0 lanes support live `pilot_aided` pilot suppression (default
+under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+`output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU. ATSC 3.0,
+DVB-T/T2 and other waveforms support raw-IQ extraction; they do not perform
+payload demodulation or synthesize a broadcast reference. See
 [offline station import](transmitter-catalog.md) for source-aware previews and
 explicit confirmation without automatic retuning.
 

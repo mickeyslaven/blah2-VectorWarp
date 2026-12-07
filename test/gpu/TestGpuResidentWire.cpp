@@ -650,7 +650,8 @@ void fixedPublicationCases(){
  auto early=p;early.phase=Phase::referenceReady;reject([&]{views(map,c,early);},"Fixed publication released early outputs");
  auto fixed=views(map,c,p);
  check(fixed.detectionCount==1&&!fixed.cfarCount&&!fixed.maps.data&&fixed.canonicalDetections.size==64&&
-  fixed.canonicalMeasurements.size==32&&fixed.fixedAccounting[10]==1,"Incorrect fixed publication view");
+  fixed.canonicalMeasurements.size==32&&fixed.fixedAccounting[10]==1&&!fixed.presentationMap.data&&
+  !fixed.presentationMap.size,"Incorrect fixed publication view");
  metrics.u32(128+4*7,1);
  reject([&]{views(map,c,p);},"Double-counted family disposition accepted");metrics.u32(128+4*7,0);
  wire::Writer{map.bytes(Section::canonicalMeasurements)}.u64(72,p.frame.consumedSequence-2);
@@ -676,6 +677,60 @@ void fixedPublicationCases(){
  reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family capacity");
  badPc=pc;badPc.coherent.familyPfaFraction=0.5;
  reject([&]{validateConfig(badPc);},"Power-only canonical admitted non-zero family PFA fraction");
+ // Bounded live presentation map wire contract.
+ const auto gSmall=presentationGeometry(7,3),gKraken=presentationGeometry(601,511),gAtsc=presentationGeometry(601,1261);
+ check(gSmall.stride==1&&gSmall.outRows==7&&gSmall.outCols==3&&gSmall.totalWords==29&&
+  gKraken.stride==2&&gKraken.outRows==301&&gKraken.outCols==256&&gKraken.outRows*gKraken.outCols==77056&&
+  gAtsc.stride==3&&gAtsc.outRows==201&&gAtsc.outCols==421&&gAtsc.outRows*gAtsc.outCols==84621,
+  "Presentation map stride geometry differs from Map::to_json_presentation_km");
+ auto live=c;live.coherent.publishPresentationMap=true;live.presence=wire::mandatoryPresence(live);
+ check((live.presence&bit(Section::presentationMap))!=0&&!(c.presence&bit(Section::presentationMap)),
+  "Presentation map presence flag did not follow publishPresentationMap");
+ const auto liveEncoded=encodeConfig(live);
+ check((wire::Reader{bytes(liveEncoded)}.u32(configBytes-600+4)&4u)==4u,
+  "Presentation map flag not encoded in bit 2 of atscFlags");
+ const auto liveDecoded=decodeConfig(bytes(liveEncoded),map.read(Section::delayAxis),map.read(Section::dopplerAxis));
+ check(liveDecoded.coherent.publishPresentationMap&&encodeConfig(liveDecoded)==liveEncoded&&
+  wire::configHash(live)!=wire::configHash(c),"Presentation map config did not round trip or bind identity");
+ auto badFlag=liveEncoded;wire::Writer{{badFlag.data(),badFlag.size()}}.u32(configBytes-600+4,8u);
+ reject([&]{decodeConfig(bytes(badFlag),map.read(Section::delayAxis),map.read(Section::dopplerAxis));},
+  "Unused upper bit of atscFlags accepted");
+ auto ordPres=config();ordPres.coherent.publishPresentationMap=true;
+ reject([&]{validateConfig(ordPres);},"Ordinary config admitted publishPresentationMap");
+ auto leakPres=c;leakPres.presence|=bit(Section::presentationMap);
+ reject([&]{validateConfig(leakPres);},"Offline fixed publication admitted presentationMap section");
+ const auto liveLayout=makeLayout(live,4096);
+ check(liveLayout.at(Section::presentationMap).capacityBytes==uint64_t(gSmall.totalWords)*4,
+  "Presentation map section capacity differs");
+ std::vector<uint8_t> liveStorage(liveLayout.bytes);Mapping liveMap{liveStorage.data(),liveStorage.size(),liveLayout};
+ initializeMapping(liveMap,live,{8,9});
+ Packet lp=p;lp.mappedBytes=liveLayout.bytes;lp.presence=live.presence;
+ wire::Writer lbank{liveMap.bytes(Section::tracker0)};lbank.u32(0,5);lbank.u32(4,words*4);
+ lbank.u32(8,live.tracker.capacity);lbank.u32(12,trackerHistoryCapacity(live.tracker));lbank.u32(108,1);
+ lbank.u64(40,live.epoch);lbank.u64(48,lp.frame.logicalId);lbank.u64(56,lp.frame.consumedSequence);
+ wire::Writer lmetrics{liveMap.bytes(Section::metrics)};lmetrics.u32(0,1);lmetrics.u32(4,128);
+ lmetrics.u64(8,lp.frame.logicalId);lmetrics.u64(16,lp.frame.consumedSequence);
+ lmetrics.u64(64,trackerHeaderWords);lmetrics.u32(80,live.stages());lmetrics.u32(84,live.stages());
+ lmetrics.u32(104,2);lmetrics.u32(88,1);
+ lmetrics.u32(coverage,1);lmetrics.u32(coverage+4,1);lmetrics.u32(coverage+8,6);
+ lmetrics.u32(coverage+12,uint32_t(canonical_gpu_detections::ExclusionReason::warmup));lmetrics.u32(coverage+16,1);
+ for(const uint32_t i:{0u,1u,2u,3u,4u,5u,10u})lmetrics.u32(128+4*i,1);
+ for(const auto sec:{Section::canonicalDetections,Section::canonicalMeasurements}){
+  wire::Writer h{liveMap.bytes(sec)};h.u32(0,1);h.u32(8,1);h.u32(12,live.coherent.detectionCapacity);
+  h.u64(16,live.coherent.sourceEpoch);h.u64(24,lp.frame.consumedSequence);h.u64(32,lp.frame.logicalId);
+  h.u64(40,lp.frame.consumedSequence);h.u32(48,2);h.u64(64,lp.frame.consumedSequence);h.u64(72,lp.frame.consumedSequence-1);
+ }
+ wire::Writer pm{liveMap.bytes(Section::presentationMap)};
+ pm.u32(0,presentationMapMagic);pm.u32(4,gSmall.outRows);pm.u32(8,gSmall.outCols);pm.u32(12,gSmall.stride);
+ pm.f64(16,-42.5);pm.f64(24,18.25);
+ for(uint32_t i=0;i<gSmall.outRows*gSmall.outCols;++i)pm.f32(32+4*i,float(i)*0.25f);
+ const auto liveViews=views(liveMap,live,lp);
+ check(liveViews.presentationMap.data&&liveViews.presentationMap.size==gSmall.totalWords&&
+  liveViews.detectionCount==1,"Live fixed publication presentation view missing");
+ pm.u32(0,0xdeadbeefu);reject([&]{views(liveMap,live,lp);},"Bad presentation magic accepted");pm.u32(0,presentationMapMagic);
+ pm.u32(4,gSmall.outRows+1);reject([&]{views(liveMap,live,lp);},"Bad presentation row count accepted");pm.u32(4,gSmall.outRows);
+ pm.f64(16,std::numeric_limits<double>::quiet_NaN());reject([&]{views(liveMap,live,lp);},"NaN presentation noisePower accepted");pm.f64(16,-42.5);
+ pm.f32(32,std::numeric_limits<float>::infinity());reject([&]{views(liveMap,live,lp);},"Inf presentation cell accepted");pm.f32(32,0.0f);
 }
 void outputCases(){
  auto c=config();const auto ordinaryHash=wire::configHash(c);c.presence|=bit(Section::causalTrace);

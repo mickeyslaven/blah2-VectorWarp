@@ -486,6 +486,29 @@ async function send(port, chunks) {
     'a regressed process-local sample counter starts a clean producer session');
     assert.equal((await request(apiPort,
       '/api/tracker?illuminator=unknown')).status, 404);
+    const finalProductsFrame = {...illuminatorFrame, timestamp: 13,
+      first_input_sample: 1200000, end_input_sample: 2399999,
+      map: {timestamp: 13, available: false, reason: 'final_products_only'},
+      detections: {timestamp: 13, delay: [4.2, 9.5], doppler: [15, -22], snr: [12, 14]},
+      tracks: {timestamp: 13, data: [{id: 'gpu-track-1', state: 'ACTIVE', delay: 6, doppler: 18}]}};
+    await send(config.network.ports.illuminator,
+      [Buffer.from(JSON.stringify(finalProductsFrame))]);
+    await waitFor(apiPort, '/api/map?illuminator=fm-90.5', value => {
+      try { return JSON.parse(value.body).reason === 'final_products_only'; }
+      catch (_) { return false; }
+    });
+    const finalBundleResponse = await request(apiPort, bundleRoute);
+    assert.equal(finalBundleResponse.status, 200);
+    const finalBundle = JSON.parse(finalBundleResponse.body);
+    assert.equal(typeof finalBundle.map, 'object',
+      '/api/radar/frame must normalize non-heatmap map payloads to a JS object, never a JSON string');
+    assert.notEqual(finalBundle.map, null);
+    assert.equal(finalBundle.map.available, false);
+    assert.equal(finalBundle.map.reason, 'final_products_only');
+    assert.equal(finalBundle.map.timestamp, 13);
+    assert.equal(finalBundle.map_timestamp, 13);
+    assert.deepEqual(finalBundle.detections, finalProductsFrame.detections);
+    assert.deepEqual(finalBundle.tracks, finalProductsFrame.tracks);
 
     // A partial frame belongs only to its original socket and cannot contaminate
     // the next processor connection.

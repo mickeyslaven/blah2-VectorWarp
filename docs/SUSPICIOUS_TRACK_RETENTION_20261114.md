@@ -1,5 +1,7 @@
 # Suspicious track retention — 2026-11-14
 
+> **Historical snapshot (2026-11-14):** Retained for historical provenance only; superseded by current API/UI documentation in [README.md](../README.md) and [LIVE_REPLAY_PARITY.md](LIVE_REPLAY_PARITY.md).
+
 ## Implemented
 
 - `api/suspicious-track-ledger.js` consumes raw multi-illuminator tracker frames before the existing 64-sample statistics history is pruned.

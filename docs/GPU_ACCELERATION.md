@@ -1,12 +1,16 @@
 # GPU acceleration
 
 For macOS, see [macOS installation and GPU setup](MACOS.md). The driver-install
-instructions below describe Linux. Portable FP32 and wideband GPU stages are
-buildable on Linux and macOS/MoltenVK; execution depends on the installed module,
-device capabilities and numerical qualification, never the receiver name.
-The current build policy packages the FP64 resident module on Linux only;
-Darwin reports it unavailable because its resident arithmetic proof is not
-implemented. This is not a claim of qualified execution on every Linux GPU.
+instructions below describe Linux. All three Vulkan/MoltenVK GPU modules —
+portable (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`), and
+full-GPU resident (`blah2-gpu-resident-vulkan.so`) — are built and packaged on
+both Linux and macOS (Apple Silicon and Intel via MoltenVK); execution depends
+on the installed module, device capabilities and numerical qualification, never
+the receiver name. For wide GPU support, the unified GPU-resident backend uses
+FP32 plus 48-bit float-float emulated precision (`ff_*`) with zero
+`shaderFloat64` requirement, so both FP64 and FP32-only Vulkan/MoltenVK GPUs
+execute and pass `gpu-resident` physical qualification parity. This is not a
+claim of qualified execution on every Linux or macOS GPU.
 
 ## Unified-artifact acceptance
 
@@ -43,9 +47,10 @@ replay epoch. Every receipt binds the source SHA, native artifact hashes,
 fixture hashes, device `shaderFloat64`, and each observed execution frame's
 process generation, CPI, capture epoch and sample window. Enumeration alone is
 not qualification. The final two frames must execute GPU stages without the
-startup CPU oracle. FP32-only devices must execute portable/wideband stages and
-refuse both resident routes; Linux FP64 devices must also pass resident parity
-for both the direct and channelized temporal fixture. This is a 24-case,
+startup CPU oracle. Both FP32-only and FP64 Vulkan device classes execute `gpu`
+(portable/wideband) and `gpu-resident` routes with zero `shaderFloat64`
+requirement, and both classes must pass resident parity for the direct and
+channelized temporal fixtures. This is a 24-case,
 two-channel baseline per device class, not full unified-pipeline acceptance.
 
 Full acceptance additionally requires `gpu-unified-features-fp32.json` and
@@ -83,8 +88,10 @@ all named checks are required; a boolean feature claim cannot replace them.
 The verifier requires each check's evidence hash and the retained structured
 execution/product/oracle/check evidence in
 `gpu-feature-evidence/<sha256>.json` alongside its supplemental receipt.
-FP32 receipts cover supported portable features; FP64 receipts additionally
-cover resident-only statistics. Receiver identities reuse the common baseline;
+Both `fp32` and `fp64` receipts cover portable, wideband, and `gpu-resident`
+pipelines across FP32-only and FP64 Vulkan device classes (the resident backend
+uses FP32 + 48-bit float-float emulated precision with zero `shaderFloat64`
+requirement). Receiver identities reuse the common baseline;
 this contract does not introduce receiver- or OS-specific processing pipelines.
 
 `unified_physical_corpus.py` is the trusted supplemental producer. Inspect its
@@ -108,9 +115,11 @@ The replay-only `capture.replay.qualification` interface requires explicit
 `enabled: true`, `confirmation: offline-physical-gpu-qualification-v1`, and
 completed `blah2` input. Its bounded observer retains actual production input,
 reference, CAF, fusion and acknowledged resident proof; fault hooks act at real
-worker/capture boundaries. Single-lane AUTO uses portable processing, so
-resident prepare/commit faults apply only to forced resident and eligible
-multilane AUTO routes. The runner never changes modules to influence selection.
+worker/capture boundaries. Both single-lane and multi-lane canonical `auto`
+routes can select the qualified resident pipeline on FP32-only and FP64 Vulkan
+GPUs (where resident packaging is present), so resident prepare/commit faults
+apply to forced `gpu-resident` and eligible resident-selected `auto` routes. The
+runner never changes modules to influence selection.
 Per-case deadlines, 64-frame observation bounds and a 32-GiB evidence ceiling
 are hard limits. Partial evidence uploads on failure, but a success receipt is
 created only after every required measured predicate passes. Native opt-in
@@ -216,8 +225,9 @@ successful exact-candidate physical receipts.
 
 The runtime capability API separately reports `compiled` (`built` alias),
 `packaged`, `loadable`, `discovered`, `selectable`, `qualified`, `selected` and
-`executed`. A null load/discovery value means unknown; FP64 feature enumeration
-permits selection but does not establish residency. Qualification and execution
+`executed`. A null load/discovery value means unknown; Vulkan device/feature
+enumeration permits selection on both FP32-only and FP64 GPUs (zero
+`shaderFloat64` requirement) but does not establish residency. Qualification and execution
 require a fresh frame bound to processor generation and capture sample lineage;
 a saved configuration awaiting restart never relabels the observed backend.
 Device fields carry exact driver IDs, not display names. Completed GPU work
@@ -226,29 +236,32 @@ CPU: `selected` is false, `executed` is true, and qualification is `fallback`.
 Per-lane `executedBackend` identifies that work independently of the selected
 backend; cleared or stale frame receipts never establish execution.
 
-The delay–Doppler processor can use a Vulkan GPU. The implementation targets AMD,
-Intel and NVIDIA Vulkan drivers; it does not require CUDA or ROCm.
+The delay–Doppler processor can use a Vulkan GPU with wide GPU support across
+AMD, Intel, and NVIDIA Vulkan drivers (and MoltenVK on Apple Silicon and Intel
+macOS for portable/wideband stages); it does not require CUDA, ROCm, or
+`shaderFloat64`.
 In the portable `auto`/`gpu` routes, capture, reference synthesis, the FP64 clutter
 coefficient solves and linear baseline, detection and tracking remain on the CPU.
-The resident frontend moves reference, clutter and ambiguity work to an eligible
-FP64 GPU. Noncoherent products use the shared host fusion/temporal/detector/tracker
-contract. Coherent resident products also execute those stages on the GPU;
-capture, startup validation and result formatting remain host work. Multi-lane
-AUTO may select a qualified resident frontend, with independent lane receipts.
+In the unified GPU-resident backend (`gpu-resident` or live canonical `auto`),
+both coherent (`phase_coherent: true`) and noncoherent (`phase_coherent: false`)
+canonical 8-CPI pipelines run fully GPU-resident on both FP32-only and FP64
+Vulkan GPUs using FP32 + 48-bit float-float emulated precision (`ff_*`):
+reference/ATSC remodulation, clutter cancellation, CAF, fusion, TBD, CFAR,
+tracker, and bounded GPU-downsampled presentation delay–Doppler maps
+(`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, exact
+`Map::to_json_presentation_km` schema; ABI21). Offline
+`fixedPublicationSourceEpoch` replay remains strictly `final_products_only`.
+Explicit CPU, diagnostic, complex-cutout, or legacy bearing modes use host
+stages; capture, startup validation, and result formatting remain host work.
+Multi-lane AUTO may select the qualified resident pipeline with independent lane
+receipts.
 
-Raspberry Pi uses this same capability-selected Vulkan/CPU processing pipeline.
-The former Pi-specific `vulkan+cpu` worker and its frozen DSP implementations are
-removed from the source and build graph; historical worker artifacts are rejected
-by packaging and installation. Platform and receiver identity never choose
-a separate detector, temporal integrator or tracker. See the
-[Pi 4 guide](PI4_GUIDE.md) for hardware setup and historical evidence limits.
-
-In an earlier Fedora 44 Pi 4 test, installed Mesa 26.0.3-4 timed out during production-size
-pipeline creation and fell back to CPU. A later diagnostic loaded Mesa 26.1.8-1
-without installing it and ran both GPU stages, reducing processing from
-797.228 ms/CPI on CPU to 578.138 ms in Automatic mode. That replay still missed
-its 200 ms deadline. These earlier measurements do not qualify the current
-unified artifact. See the [Pi 4 guide](PI4_GUIDE.md).
+Raspberry Pi is archived and no longer a supported platform. The former
+Pi-specific `vulkan+cpu` worker and its frozen DSP implementations remain
+removed from the source and build graph, and historical worker artifacts are
+rejected by packaging and installation. Platform and receiver identity never
+choose a separate detector, temporal integrator or tracker. See the archived
+[Pi 4 guide](PI4_GUIDE.md) for historical notes only.
 
 ## Selection
 
@@ -268,7 +281,8 @@ Settings → Processing → Acceleration provides:
 The file setting is `process.performance.acceleration`: `auto`, `cpu`, `gpu`, or
 `gpu-resident`. The first three modes retain the behavior described above.
 
-For multi-lane AUTO, resident FP64 probing never pins the portable GPU selector.
+For live canonical and multi-lane AUTO, resident GPU probing (across both
+FP32-only and FP64 Vulkan GPUs) never pins the portable GPU selector.
 An absent/disabled resident module, failed initialization or failed resident
 qualification permits the portable FP32-capable worker to qualify under the same
 lane/session/memory reservation. Runtime resident failure resets adaptive state
@@ -321,12 +335,18 @@ The optional physical fixture can exercise high-rate non-folded processing with
 VW_CHANNELS=2 VW_LANES=2 VW_FRAMES=3 VW_SAMPLES=4096 VW_RASTER_HZ=100000
 testGpuWidebandPhysical`; it compares both lane rates with independent CPU output.
 
-`gpu-resident` requests the packaged resident pipeline for array-reference synthesis,
-spectrum, clutter cancellation and ambiguity, plus coherent products when configured. It
-requires native `shaderFloat64`, clutter cancellation, and a valid array or
-dedicated-reference input topology. Unset or `auto` `BLAH2_GPU_DEVICE` selects
+`gpu-resident` requests the packaged resident pipeline (currently packaged for
+Linux) for full-GPU coherent (`phase_coherent: true`) and noncoherent
+(`phase_coherent: false`) canonical processing: reference/ATSC remodulation,
+spectrum, clutter cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded
+GPU-downsampled presentation delay–Doppler maps in live canonical mode. It uses
+FP32 + 48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
+requirement, so both FP32-only and FP64 Vulkan GPUs execute and qualify when
+clutter cancellation and a valid array or dedicated-reference input topology
+are configured. Unset or `auto` `BLAH2_GPU_DEVICE` selects
 the first sorted eligible exact device ID in a bounded worker query and pins
-it for the session. An explicit missing or FP32-only ID fails closed; it is
+it for the session. An explicit missing or ineligible `BLAH2_GPU_DEVICE` ID
+fails closed; it is
 never silently replaced. Array reference retains all capture channels in
 their original surveillance order. It performs eight labeled CPU
 correctness checks at startup; accepted frontend frames use GPU computations.
@@ -360,7 +380,7 @@ GPU-resident tracking also supports two acceleration initiation models:
 GPU-resident checkpoints also size each track's circular history to
 `max(100, N)` instead of always reserving 255 entries. Schema5 uses
 `20 + 8*max(100,N)` words: 3,280 bytes at N<=100 versus 8,240 at N=255.
-Public trails contain measured points from the last100 updates; lifetime
+Public trails contain measured points from the last 100 updates; lifetime
 measurement counts remain exact. Guided/coasted points are unmeasured.
 
 The portable and resident trackers share `ConfirmationContract.h`: the seed
@@ -374,8 +394,14 @@ N>=4/7/13/25 and nDelete>=0/1/3/7. Existing single-CPI 4-of-6 remains valid;
 temporal 4-of-6 is refused, never silently widened. API/browser and native
 admission report the required values; weak-target presets preserve M/N/deletion.
 
-ABI17/schema5 adds accumulated actual missed time and lifetime measured count
-after the history ring; header27 selects ordinary/disjoint history encoding.
+ABI21 extends the resident wire/module contract (building on ABI17/schema5
+tracker history, which adds accumulated actual missed time and lifetime
+measured count after the history ring, with header27 selecting
+ordinary/disjoint history encoding) to publish bounded GPU-downsampled
+presentation delay–Doppler maps (`Section::presentationMap`, `<= 100,000`
+cells, `<= 400 KB`, exact `Map::to_json_presentation_km` schema) for live
+canonical coherent and noncoherent runs while keeping offline
+`fixedPublicationSourceEpoch` replay strictly `final_products_only`.
 Legacy schema1/3/4 is refused by JSON, live wire, snapshots and restore because
 irregular elapsed time and lifetime measurement counts cannot be reconstructed.
 Use a cold input reset; temporal tracker-only restore requires the identical
@@ -480,9 +506,15 @@ against the five current complex per-channel maps with a four-times-finer
 coherent beam bank, so full-resolution spatial refinement does not multiply the
 whole-map workload.
 
-The delay-Doppler display remains a clean current-CPI ambiguity map.  Motion-
-integrated TBD hypotheses stay internal to detection and tracking; they are not
-painted onto the public map as diagonal path energy.
+The delay-Doppler display remains a clean current-CPI ambiguity map: live
+canonical full-GPU coherent and noncoherent runs publish the bounded
+GPU-downsampled `Section::presentationMap` (`<= 100,000` cells, `<= 400 KB`,
+matching `Map::to_json_presentation_km`), whereas offline
+`fixedPublicationSourceEpoch` replay stays strictly `final_products_only`.
+Motion-integrated TBD hypotheses stay internal to detection and tracking; they
+are not painted onto the public map as diagonal path energy. Even if a heatmap
+is unavailable, `plot_map.js` preserves detections, tracks, coasting tracks,
+ADS-B, and Remote ID overlays.
 
 Temporal accumulation is noncoherent power integration; the candidate refinement
 is coherent across antennas. This makes the feature tolerant of unknown echo
@@ -518,8 +550,10 @@ clutter estimate in FP64 on the CPU. It then uses GPU correlation and filtering
 for one residual correction, with coefficient solves still on the CPU. This
 reduces rounding error when cancelling strong clutter. Existing accuracy checks
 and CPU fallback remain in force in those portable modes; GPU double-precision
-shaders are not required for them. The explicit resident route instead performs
-its FP64 baseline and coefficient solves on the GPU. Failure follows the strict
+shaders are not required for them. The resident route performs its
+high-precision clutter baseline and coefficient solves on the GPU using FP32 +
+48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
+requirement. Failure follows the strict
 single-lane or explicitly reported CPU-equivalent multi-lane policy above.
 
 The reference transform and matrix factorization are reused across channel
@@ -538,10 +572,12 @@ GPU work without a comparative-speed veto.
 ## Drivers and older hardware
 
 Use a working Vulkan driver for the processing host. The application requests
-Vulkan 1.0. Portable modes use single-precision GPU compute and do not require
-ray tracing, tensor cores, double-precision shaders or a modern RDNA-only
-instruction set. The currently Linux-packaged resident route requires native
-double-precision shader support. Build/package presence and feature enumeration
+Vulkan 1.0 and provides wide GPU support without requiring ray tracing, tensor
+cores, native double-precision (`shaderFloat64`) shaders, or a modern RDNA-only
+instruction set. Portable, wideband, and the currently Linux-packaged resident
+route all execute on both FP32-only and FP64 Vulkan GPUs (the resident route
+uses FP32 + 48-bit float-float emulated precision `ff_*`). Build/package
+presence and feature enumeration
 do not establish arithmetic qualification. Device limits and allocation failures
 are checked before admitting work; CPU-equivalent fallback remains explicit.
 
@@ -568,7 +604,8 @@ sudo /opt/vectorwarp/libexec/vectorwarp-gpu-setup --enable-service-access
 ```
 
 The command checks the actual device ownership, asks for confirmation, and
-preserves existing groups. It works on desktop GPUs as well as Raspberry Pi.
+preserves existing groups. It works on supported Linux desktop and workstation
+GPUs.
 Unexpected ownership or restrictive permissions require local review; it does
 not change ACLs or SELinux policy. Then use **Apply & Restart** in Settings.
 Group access alone does not establish a working driver or numerical
@@ -580,7 +617,9 @@ automatic selection enabled on older machines unless measuring a particular GPU.
 
 ## Build and verify
 
-Keep both `blah2-gpu-vulkan.so` and `blah2-gpu-worker` beside the `blah2` executable.
+Keep `blah2-gpu-vulkan.so`, `blah2-gpu-wideband-vulkan.so`,
+`blah2-gpu-resident-vulkan.so`, and `blah2-gpu-worker`
+beside the `blah2` executable on both Linux and macOS.
 `BLAH2_GPU=ON` requires Vulkan/glslang development packages and `VKFFT_ROOT`
 pointing to VkFFT 1.3.4 (commit `066a17c17068c0f11c9298d848c2976c71fad1c1`).
 `BLAH2_GPU=AUTO` builds without it if dependencies are missing;

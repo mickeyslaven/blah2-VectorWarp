@@ -33,18 +33,21 @@ class GpuPlatformPolicyTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("resident=TRUE", result.stdout)
                 self.assertIn("wideband=TRUE", result.stdout)
-                self.assertIn("runtime-qualified shaderFloat64", result.stdout)
-                self.assertIn("runtime-qualified FP32", result.stdout)
+                self.assertIn("runtime-qualified FP32/FP64 compute device", result.stdout)
+                self.assertIn("runtime-qualified FP32 compute device", result.stdout)
+                self.assertNotIn("shaderFloat64", result.stdout)
+                self.assertNotIn("Linux-only", result.stdout)
 
-    def test_macos_builds_fp32_wideband_without_claiming_residency(self):
-        for gpu in ("AUTO", "ON"):
-            with self.subTest(gpu=gpu):
-                result = self.policy("Darwin", gpu)
+    def test_macos_builds_resident_and_wideband_fp32_modules(self):
+        for gpu, advanced in (("AUTO", "AUTO"), ("ON", "AUTO"), ("AUTO", "ON")):
+            with self.subTest(gpu=gpu, advanced=advanced):
+                result = self.policy("Darwin", gpu, advanced)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("resident=FALSE", result.stdout)
-                self.assertIn("resident FP64 arithmetic proof is Linux-only", result.stdout)
+                self.assertIn("resident=TRUE", result.stdout)
                 self.assertIn("wideband=TRUE", result.stdout)
-                self.assertIn("runtime-qualified FP32", result.stdout)
+                self.assertIn("requires Vulkan/MoltenVK, glslang, VkFFT and a runtime-qualified FP32 compute device", result.stdout)
+                self.assertNotIn("shaderFloat64", result.stdout)
+                self.assertNotIn("Linux-only", result.stdout)
 
     def test_required_native_module_rejects_unsupported_platforms(self):
         for system in ("Windows", "FreeBSD"):
@@ -558,7 +561,7 @@ int main() {
         self.assertIn("#ifdef VECTORWARP_WIDEBAND_GPU", worker)
         self.assertNotIn("#ifdef __linux__", worker)
         native = (ROOT / "core/VulkanBackend.private.cpp").read_text()
-        self.assertIn('#if !defined(__linux__) && !defined(VECTORWARP_GPU_FP32_MODULE)', native)
+        self.assertIn('#if !defined(__linux__) && !defined(__APPLE__) && !defined(VECTORWARP_GPU_FP32_MODULE)', native)
 
     def test_policy_runs_on_linux_and_both_macos_release_architectures(self):
         command = "python3 test/packaging/test_gpu_platform_contract.py -v"

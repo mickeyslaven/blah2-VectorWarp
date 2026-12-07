@@ -2,8 +2,13 @@
 
 Install the signed package or Homebrew formula using the
 [installation guide](INSTALL.md#macos). The package includes CPU processing,
-the web application, receiver adapters, recording and replay. Apple Silicon can
-also use MoltenVK GPU processing and a locally attached KrakenSDR.
+the web application, receiver adapters, recording and replay. Both Apple
+Silicon and Intel macOS build, package, and run all three Vulkan/MoltenVK GPU
+modules — portable (`blah2-gpu-vulkan.so`), wideband
+(`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
+(`blah2-gpu-resident-vulkan.so`) — using FP32 plus 48-bit float-float emulated
+precision (`ff_*`) with zero `shaderFloat64` requirement and automatic CPU
+fallback, and can use a locally attached KrakenSDR.
 
 ## Prerequisites
 

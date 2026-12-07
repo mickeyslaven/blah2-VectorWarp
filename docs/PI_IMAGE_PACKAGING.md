@@ -1,6 +1,11 @@
 # Pi 4 Bookworm image maintainer guide
 
-This guide is for maintainers building and qualifying the VectorWarp Raspberry Pi 4 image. Users should follow the shorter [Pi 4 guide](PI4_GUIDE.md).
+> **Archived — no longer supported:** Raspberry Pi is no longer a supported
+> VectorWarp platform. This maintainer image guide is retained for historical
+> reference only; see [Maintainer release guide](MAINTAINER_RELEASE.md) and
+> [Install VectorWarp](INSTALL.md) for currently supported platforms.
+
+This guide is for historical reference on the retired VectorWarp Raspberry Pi 4 image. See also the archived [Pi 4 guide](PI4_GUIDE.md).
 
 > **Status:** the Pi 4 Bookworm preview is available in
 > [release `v0.1.10-pi4-preview`](https://github.com/mickeyslaven/blah2-VectorWarp/releases/tag/v0.1.10-pi4-preview).

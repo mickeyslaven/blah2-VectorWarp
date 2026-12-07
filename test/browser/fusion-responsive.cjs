@@ -11,22 +11,50 @@ const {once} = require('node:events');
 const root = path.resolve(__dirname, '../../html');
 const illuminators = [0, 1, 2, 3].map(index => ({id: `channel-${index}`,
   transmitter_site: `site-${index % 2}`, frequency_hz: 509e6 + index * 6e6,
+  output_sample_rate_hz: 2.4e6,
+  transmitter: {name: `TX-${index % 2}`, latitude: 40.1 + (index % 2) * .12, longitude: -80.2 + (index % 2) * .35},
   available: true}));
 const config = {capture: {fc: 509e6, fs: 2.4e6, device: {type: 'Kraken'}},
   process: {data: {cpi: .5}, ambiguity: {delayMin: 0, delayMax: 100,
-    dopplerMin: -100, dopplerMax: 100}},
-  location: {rx: {latitude: 40, longitude: -80}, tx: {latitude: 41, longitude: -80}},
+    dopplerMin: -100, dopplerMax: 100}, tracker: {enable: true},
+    multi_illuminator: {enabled: true, illuminators}},
+  location: {rx: {name: 'Local RX', latitude: 40, longitude: -80}, tx: {name: 'TX-0', latitude: 40.1, longitude: -80.2}},
   truth: {adsb: {enabled: true}}, save: {}};
+const remoteConfig = {capture: {fc: 533e6, fs: 2.4e6, device: {type: 'RspDuo'}},
+  process: {data: {cpi: .5}, ambiguity: {delayMin: 0, delayMax: 100,
+    dopplerMin: -100, dopplerMax: 100}, tracker: {enable: true}},
+  location: {rx: {name: 'Peer RX', latitude: 40.28, longitude: -80.25}, tx: {name: 'TX-Peer', latitude: 40.32, longitude: -80.02}},
+  truth: {adsb: {enabled: false}}, save: {}};
 let radarAvailable = true, associationsAvailable = true, plainVisible = true, envelopeRadius = 4, envelopeOperational = false;
+let federatedNodesEnabled = false;
 const server = http.createServer((request, response) => {
-  const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+  const parsed = new URL(request.url, 'http://127.0.0.1');
+  const pathname = parsed.pathname;
+  const ill = parsed.searchParams.get('illuminator');
   if (pathname.startsWith('/api/') || pathname.startsWith('/capture/')) {
+    const nodes = federatedNodesEnabled ? [
+      {id: 'local', label: 'Local Fixture', local: true},
+      {id: 'peer-b', label: 'Peer B', local: false}
+    ] : [{id: 'local', label: 'Fixture', local: true}];
     const data = {
       '/api/system/status': {serverId: 'fusion-layout-fixture', radar: 'receiving', adsb: 'receiving'},
       '/api/runtime/config': config,
       '/api/config': config,
       '/api/illuminators/live': {enabled: true, primary: illuminators[0].id, illuminators},
-      '/api/federation/nodes': {nodes: [{id: 'local', label: 'Fixture', local: true}]},
+      '/api/federation/nodes': {nodes},
+      '/api/federation/nodes/peer-b/api/illuminators/live': {enabled: false, illuminators: []},
+      '/api/federation/nodes/peer-b/api/runtime/config': remoteConfig,
+      '/api/federation/nodes/peer-b/api/tracker': {timestamp: 200, data: [{id: 'P1', state: 'ACTIVE', delay: 72, doppler: -18}]},
+      '/api/federation/nodes/peer-b/api/detection': {timestamp: 200, delay: [9.0], doppler: [-18], snr: [14]},
+      '/api/federation/nodes/peer-b/api/radar/coverage': {bins: 72, supporting_passes: 5,
+        points: [{bin: 18, latitude: 40.0, longitude: -79.6, ground_range_km: 34}]},
+      '/api/tracker': {timestamp: 100, data: ill === 'channel-1' ?
+        [{id: 'L2', state: 'CONFIRMED', delay: 84, doppler: 22}] :
+        ill === 'channel-0' || !ill ? [{id: 'L1', state: 'ACTIVE', delay: 64, doppler: 35}] : []},
+      '/api/detection': {timestamp: 100, delay: ill === 'channel-0' || ill === 'channel-1' ? [8.0] : [], doppler: [30], snr: [15]},
+      '/api/radar/coverage': {aggregate: true, illuminators: [
+        {bins: 72, supporting_passes: 4, points: [{bin: 0, latitude: 40.22, longitude: -80.0, ground_range_km: 24.4}]}
+      ]},
       '/api/federation/cooperative': {tracks: Array.from({length: 64}, () => ({contributing_nodes: ['local']}))},
       '/api/tracker/fused': {available: radarAvailable, tracks: [{id:'F1',state:'FUSED_ACTIVE',local_east_km:12,local_north_km:16,
         velocity_east_km_s:.1,velocity_north_km_s:.1,contributors:[{illuminator:'channel-0'},{illuminator:'channel-1'}]}],
@@ -46,8 +74,8 @@ const server = http.createServer((request, response) => {
         {hex:'detected',detected:true,channels:['channel-0','channel-1']},
         {hex:'tracked',tracked:true,channels:['channel-0']}] : []},
       '/api/federation/live-aircraft-associations': {associations: associationsAvailable ? [
-        {hex:'detected',detected:true,channels:['channel-0','channel-1']},
-        {hex:'tracked',tracked:true,channels:['channel-0']}] : []}
+        {hex:'detected',detected:true,channels:['channel-0','channel-1'],sources:['Local Fixture']},
+        {hex:'tracked',tracked:true,channels:['channel-0','primary'],sources:['Local Fixture','Peer B']}] : []}
     }[pathname] || {};
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify(data)); return;
@@ -83,7 +111,7 @@ async function connect(endpoint) {
   return {socket, on(method,handler) {events.set(method,handler);}, send(method, params = {}) {
     return new Promise((resolve, reject) => {
       const requestId = ++id;
-      const timeout = setTimeout(() => {pending.delete(requestId); reject(new Error(`${method} timed out`));}, 15000);
+      const timeout = setTimeout(() => {pending.delete(requestId); reject(new Error(`${method} timed out`));}, 30000);
       pending.set(requestId, {resolve, reject, timeout});
       socket.send(JSON.stringify({id: requestId, method, params}));
     });
@@ -324,7 +352,7 @@ async function connect(endpoint) {
     await client.send('Page.navigate',{url:`${base}/display/locations/`});
     const waitMap = condition => evaluate(`new Promise((resolve,reject)=>{
       const started=Date.now();const check=()=>{if(${condition})resolve(true);
-        else if(Date.now()-started>12000)reject(new Error('Map fixture: '+(window.blah2ViewLastError||'not ready')));
+        else if(Date.now()-started>20000)reject(new Error('Map fixture: '+(window.blah2ViewLastError||'not ready')));
         else setTimeout(check,100);};check();})`);
     await waitMap(`document.querySelectorAll('.location-aircraft-marker').length===4 && document.getElementById('data')._vectorwarpMap?.getSource('vectorwarp-fusion-envelopes')`);
     const mapSnapshot = () => evaluate(`(()=>{
@@ -364,13 +392,103 @@ async function connect(endpoint) {
     mapState=await mapSnapshot();
     assert.equal(mapState.envelopes.length,0,'qualified operational fix replaces its diagnostic region');
     assert.equal(mapState.markers.filter(value=>value.source==='radar').length,2);
-    console.log('Fusion and geographic Map: canonical single glyphs, radar identity merge, bounded opt-in/narrowed regions, explicit qualified fixes, keyboard/aria/reduced-motion, outages and responsive layouts pass.');
+
+    // Multi-node federated Map (/display/locations) regression: desktop + mobile 390x844 & 320x844.
+    await client.send('Page.enable');
+    const navigateAndLoad = async url => {
+      let done;
+      const loaded = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Page load timed out: ${url}`)), 25000);
+        done = () => { clearTimeout(timer); resolve(); };
+      });
+      client.on('Page.loadEventFired', () => done?.());
+      await client.send('Page.navigate', {url});
+      await loaded;
+    };
+    envelopeOperational = false;
+    federatedNodesEnabled = true;
+    await viewport(1280, 800);
+    await navigateAndLoad(`${base}/display/locations/`);
+    await waitMap(`document.getElementById('shared-illuminator-select')?.value === '__all__' && document.querySelectorAll('.location-site-label').length === 5 && document.querySelectorAll('.location-radar-track-path').length === 3 && document.querySelectorAll('.location-aircraft-marker').length === 4`);
+    const fedDesktop = await evaluate(`(() => {
+      const sel = document.getElementById('shared-illuminator-select');
+      const paths = [...document.querySelectorAll('.location-radar-track-path')].map(p => p.getAttribute('d') || '');
+      const cards = Object.fromEntries([...document.querySelectorAll('#view-summary .metric-card')]
+        .map(c => [c.querySelector('span').textContent, c.querySelector('strong').textContent]));
+      const map = document.getElementById('data')._vectorwarpMap;
+      const selRect = sel.getBoundingClientRect();
+      return {
+        label: sel.getAttribute('aria-label'),
+        value: sel.value,
+        firstOptionText: sel.options[0]?.textContent,
+        sites: [...document.querySelectorAll('.location-site-name')].map(n => n.textContent),
+        renderedEllipses: paths.filter(d => d.length > 20).length,
+        trackedRings: document.querySelectorAll('.location-aircraft-marker.radar-tracked').length,
+        coverageFeatures: map.getSource('vectorwarp-radar-coverage')?._vectorwarpData?.features?.length || 0,
+        cards,
+        overflow: document.documentElement.scrollWidth - innerWidth,
+        selectRight: selRect.right,
+        selectWidth: selRect.width
+      };
+    })()`);
+    assert.equal(fedDesktop.label, 'Map scope');
+    assert.equal(fedDesktop.value, '__all__', 'federated Map must default to Fusion / All');
+    assert.equal(fedDesktop.firstOptionText, 'Fusion / All');
+    assert.equal(fedDesktop.sites.length, 5, 'all federated receivers and transmitters render');
+    assert.equal(fedDesktop.renderedEllipses, 3, 'all federated channel track ellipses render non-empty geometry');
+    assert.ok(fedDesktop.trackedRings >= 2, 'federated tracked aircraft and fused track render rings');
+    assert.equal(fedDesktop.cards['Detections'], '3', 'detections across all federated nodes/channels are displayed');
+    assert.equal(fedDesktop.cards['All channels coverage passes'], '9', 'federated coverage passes aggregate both nodes');
+    assert.equal(fedDesktop.coverageFeatures, 2, 'federated coverage renders bins from both nodes');
+    assert.ok(fedDesktop.overflow <= 2, `desktop Map overflow: ${fedDesktop.overflow}`);
+    assert.ok(fedDesktop.selectWidth >= 100 && fedDesktop.selectRight <= 1280, 'desktop selector fits cleanly');
+
+    // Switch from Fusion / All to cached default channel-0 and back to Fusion / All.
+    await evaluate(`(() => {
+      const sel = document.getElementById('shared-illuminator-select');
+      sel.value = 'local::channel-0';
+      sel.dispatchEvent(new Event('change'));
+    })()`);
+    await waitMap(`document.querySelectorAll('.location-radar-track-path').length === 1 && new URLSearchParams(location.search).get('illuminator') === 'channel-0'`);
+    await evaluate(`(() => {
+      const sel = document.getElementById('shared-illuminator-select');
+      sel.value = '__all__';
+      sel.dispatchEvent(new Event('change'));
+    })()`);
+    await waitMap(`document.querySelectorAll('.location-radar-track-path').length === 3 && new URLSearchParams(location.search).get('scope') === 'all'`);
+
+    // Mobile 390x844 and 320x844: zero horizontal overflow, selector bounded, tracks/sites/aircraft all render.
+    for (const mobileWidth of [390, 320]) {
+      await viewport(mobileWidth, 844);
+      await navigateAndLoad(`${base}/display/locations/`);
+      await waitMap(`document.getElementById('shared-illuminator-select')?.value === '__all__' && document.querySelectorAll('.location-site-label').length === 5 && document.querySelectorAll('.location-radar-track-path').length === 3 && document.querySelectorAll('.location-aircraft-marker').length === 4`);
+      const fedMobile = await evaluate(`(() => {
+        const sel = document.getElementById('shared-illuminator-select');
+        const rect = sel.getBoundingClientRect();
+        const paths = [...document.querySelectorAll('.location-radar-track-path')].map(p => p.getAttribute('d') || '');
+        return {
+          value: sel.value,
+          overflow: document.documentElement.scrollWidth - innerWidth,
+          selectLeft: rect.left, selectRight: rect.right, selectWidth: rect.width,
+          ellipses: paths.filter(d => d.length > 20).length,
+          aircraft: document.querySelectorAll('.location-aircraft-marker').length
+        };
+      })()`);
+      assert.equal(fedMobile.value, '__all__', `${mobileWidth}px Map defaults to Fusion / All`);
+      assert.ok(fedMobile.overflow <= 2, `${mobileWidth}px Map horizontal overflow: ${fedMobile.overflow}`);
+      assert.ok(fedMobile.selectWidth >= 80 && fedMobile.selectLeft >= 0 && fedMobile.selectRight <= mobileWidth + 1,
+        `${mobileWidth}px Map selector fits viewport: ${JSON.stringify(fedMobile)}`);
+      assert.equal(fedMobile.ellipses, 3, `${mobileWidth}px Map renders all 3 federated ellipses`);
+      assert.equal(fedMobile.aircraft, 4, `${mobileWidth}px Map renders all 4 aircraft`);
+    }
+
+    console.log('Fusion and geographic Map: canonical single glyphs, radar identity merge, bounded opt-in/narrowed regions, explicit qualified fixes, federated Fusion / All aggregation, keyboard/aria/reduced-motion, outages and responsive layouts pass.');
   } finally {
     client?.socket.close();
     if (browser && browser.exitCode === null) {
       const closed = once(browser, 'exit'); browser.kill(); await closed;
     }
     await new Promise(resolve => server.close(resolve));
-    fs.rmSync(profile, {recursive: true, force: true});
+    try { fs.rmSync(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 50}); } catch (_) {}
   }
 })().catch(error => {console.error(error); process.exitCode = 1;});

@@ -485,7 +485,7 @@ def assert_processor_outputs(sinks, receiver, minimum_cpis=1):
             f"replay completed after {completed_cpis} processed CPIs; expected at least {minimum_cpis}")
     for key in ("acceleration", "clutterAcceleration"):
         backend = timing_json.get(key)
-        if not isinstance(backend, dict) or backend.get("active") not in ("cpu", "vulkan"):
+        if not isinstance(backend, dict) or backend.get("active") not in ("cpu", "vulkan", "vulkan-resident"):
             raise AssertionError(f"timing output has no valid {key} backend")
         if not all(isinstance(backend.get(field), str) for field in ("requested", "state", "reason", "device")):
             raise AssertionError(f"timing output has incomplete {key} state")

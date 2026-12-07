@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 type: software
 title: "VectorWarp"
-version: "0.1.42"
+version: "0.1.43"
 date-released: "2026-12-06"
 message: "If you use VectorWarp in academic work, research, or publications, please cite it using the metadata from this file."
 abstract: "VectorWarp is a GPU-accelerated, multi-illuminator passive bistatic radar platform with real-time clutter cancellation, range-Doppler ambiguity processing, track-before-detect integration, bearing estimation, and multi-node track fusion across SDR hardware."
@@ -20,8 +20,8 @@ keywords:
   - multi-illuminator
   - track-before-detect
   - direction-finding
-# After linking this repository to Zenodo and cutting the first Zenodo-archived release
-# (v0.1.39), record the permanent Zenodo Concept DOI ("Cite all versions") here and in
+# After linking this repository to Zenodo and cutting the first Zenodo-archived release,
+# record the permanent Zenodo Concept DOI ("Cite all versions") here and in
 # README.md:
 # doi: "10.5281/zenodo.XXXXXXX"
 # identifiers:

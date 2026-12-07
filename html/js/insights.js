@@ -902,7 +902,12 @@
       <div><dt>Position sources</dt><dd>${info.corroboratedProviders.length ? info.corroboratedProviders.map(escapeHtml).join(', ') : 'Single source'}</dd></div>
     </dl></details><details class="aircraft-detail-section"><summary>Radar geometry</summary><dl>
       <div><dt>Coordinates</dt><dd>${number(item.lat, 4)}, ${number(item.lon, 4)}</dd></div><div><dt>Bistatic range / Doppler</dt><dd>${info.delay === null ? '—' : `${number(info.delay, 2)} km`} · ${info.doppler === null ? '—' : `${number(info.doppler, 1)} Hz`}</dd></div>
-      <div><dt>Radar association</dt><dd>${item.radar_track_id ? `Radar tracked · ${escapeHtml(item.radar_track_id)} · ${escapeHtml(humanize(item.radar_track_state))}` : remoteId ? 'Remote ID only' : 'ADS-B only'}</dd></div>
+      <div><dt>Radar association</dt><dd>${(() => {
+        const support = [array(item._radar_sources).join(', '), array(item._radar_channels).join(', ')].filter(Boolean).join(' · ');
+        return item.radar_track_id ? `Radar tracked · ${escapeHtml(support || item.radar_track_id)} · ${escapeHtml(humanize(item.radar_track_state))}` :
+          item._radar_detected ? `Radar detected${support ? ` · ${escapeHtml(support)}` : ''}` :
+          remoteId ? 'Remote ID only' : 'ADS-B only';
+      })()}</dd></div>
     </dl></details></section>`;
   }
 
@@ -1518,130 +1523,299 @@
     });
   }
 
+  function mergeFederatedCoverage(values, origin) {
+    const items = array(values).flatMap(value => value?.aggregate === true && Array.isArray(value.illuminators) ?
+      value.illuminators : [value]).filter(value => value && typeof value === 'object');
+    if (!items.length) return null;
+    const bins = finite(items.find(item => finite(item.bins) !== null)?.bins) ?? 72;
+    let passes = 0;
+    const byBin = new Map();
+    const hasOrigin = finite(origin?.latitude) !== null && finite(origin?.longitude) !== null;
+    for (const item of items) {
+      passes += finite(item.supporting_passes) ?? 0;
+      for (const point of array(item.points)) {
+        const bin = Number(point?.bin), lat = finite(point?.latitude), lon = finite(point?.longitude);
+        if (!Number.isInteger(bin) || lat === null || lon === null) continue;
+        const off = hasOrigin ? siteOffset(origin, {latitude: lat, longitude: lon}) : null;
+        const reach = finite(point.ground_range_km) ?? (off ? Math.hypot(off.x, off.y) : 0);
+        const prior = byBin.get(bin);
+        if (!prior || reach > prior.reach)
+          byBin.set(bin, {point: {...point, bin, latitude: lat, longitude: lon, ground_range_km: reach}, reach});
+      }
+    }
+    return {bins, supporting_passes: passes, points: [...byBin.values()].map(entry => entry.point).sort((a, b) => a.bin - b.bin)};
+  }
+
   async function renderLocations() {
     setupLocationMapScaffold();
-    const {config, tracker, coverage, laneContext, fused, frameTimestamp, detection} =
-      await readRadarDisplayBundle('geographic', {
-        coverage: showRadarCoverageOnMap, altitude: radarCoverageAltitudeBand
-      });
-    const receiver = config?.location?.rx || {};
-    const transmitter = config?.location?.tx || {};
-    if ([receiver.latitude, receiver.longitude, transmitter.latitude, transmitter.longitude]
-      .some(value => finite(value) === null)) {
+    const parameters = new URL(window.location.href).searchParams;
+    const explicitChannel = parameters.has('illuminator') || parameters.has('federationNode') ||
+      parameters.get('scope') === 'channel';
+    const fleet = typeof getFederatedChannels === 'function' ?
+      await getFederatedChannels({fresh: true}).catch(() => null) : null;
+    const fleetMulti = (fleet?.channels?.length || 0) > 1 || (fleet?.nodes?.length || 0) > 1 ||
+      fleet?.localIsCoordinator === true;
+    const locationsCombinedScope = !explicitChannel && Boolean(fleet?.channels?.length) &&
+      (fleetMulti || parameters.get('scope') === 'all');
+    const currentTrackStates = new Set(['ACTIVE', 'CONFIRMED']);
+    const showStationary = parameters.get('showStationary') === '1';
+    const siteList = [], seenRx = new Set(), seenTx = new Set();
+    const addSite = (site, kind, fallbackName) => {
+      const lat = finite(site?.latitude), lon = finite(site?.longitude);
+      if (lat === null || lon === null) return;
+      const key = `${lat.toFixed(4)}:${lon.toFixed(4)}`;
+      const seen = kind === 'receiver' ? seenRx : seenTx;
+      if (seen.has(key)) return;
+      seen.add(key);
+      siteList.push({...site, latitude: lat, longitude: lon, kind, name: site.name || fallbackName});
+    };
+    const commitAircraftSelection = rows => {
+      updateAircraftTrackHistories(aircraftTrackHistories, rows);
+      if (Date.now() - aircraftTrailPersistAt > 5000) {
+        aircraftTrailPersistAt = Date.now();
+        try { localStorage.setItem(aircraftTrailStorageKey, JSON.stringify(Object.fromEntries([...aircraftTrackHistories].slice(-200)))); }
+        catch (_) { /* A full/private browser cache must not affect the map. */ }
+      }
+      prefetchAircraftPhotos(rows.filter(item => !item.remote_id));
+      selectedAircraftId = selectRadarAssociatedAircraft(selectedAircraftId, rows, autoSelectRadarAircraft);
+      selectedAircraftSnapshot = rows.find(item => aircraftIdentity(item) === selectedAircraftId) || selectedAircraftSnapshot;
+    };
+    const renderMissingSites = () => {
       renderHtml(document.getElementById('view-summary'), card('Unavailable', 'Site coordinates'));
       renderDetail(empty('Map is unavailable', 'Configure receiver and illuminator coordinates in Settings.'));
-      renderHtml(document.getElementById('data'), empty('Map is unavailable',
-        'Receiver and illuminator coordinates are required.'));
+      renderHtml(document.getElementById('data'), empty('Map is unavailable', 'Receiver and illuminator coordinates are required.'));
       setState('Configuration incomplete', 'warning');
-      return;
+    };
+    let config, receiver, transmitter, rawDetections, tracks, bearingRows, stationaryIds,
+      coverage, fused, aircraft = [], aircraftError = null, adsbEnabled = false,
+      remoteIdEnabled = false, coverageLabel = 'Coverage passes';
+
+    if (locationsCombinedScope) {
+      if (currentNode() !== 'local') try { window.sessionStorage?.setItem('vectorwarp-node', 'local'); } catch (_) {}
+      const nodes = array(fleet.nodes).length ? fleet.nodes : [{id: 'local', label: 'Local', local: true}];
+      const channels = array(fleet.channels);
+      const nodeApiUrl = (node, path) => node?.local ? path : `/api/federation/nodes/${encodeURIComponent(node.id)}${path}`;
+      const channelApiUrl = (path, channel, timestamp) => {
+        const framed = radarFrameUrl(radarPresentationUrl(path), timestamp);
+        return typeof federatedChannelUrl === 'function' ? federatedChannelUrl(framed, channel) :
+          liveApiUrl(laneUrl(framed, {enabled: true, id: channel.item?.id, item: channel.item}));
+      };
+      const readAssociations = () => fetchJson('/api/federation/live-aircraft-associations', {}, {freshMs: 0, awaitFresh: true})
+        .then(value => Array.isArray(value?.associations) ? value : Promise.reject())
+        .catch(() => fetchJson('/api/live-aircraft-associations', {}, {freshMs: 0, awaitFresh: true}).catch(() => null));
+      const [fusedResult, assocResult, nodeConfigSettled, localConfigResult, channelFramesSettled, coverageSettled] =
+        await Promise.all([
+          fetchJson('/api/tracker/fused', {}, {freshMs: 0, awaitFresh: true}).catch(() => null),
+          readAssociations(),
+          Promise.allSettled(nodes.map(async node => ({
+            node, config: await fetchJson(nodeApiUrl(node, '/api/runtime/config'), {}, {freshMs: 2000})
+          }))),
+          fleet.localIsCoordinator ? fetchJson('/api/runtime/config', {}, {freshMs: 2000}).catch(() => null) : Promise.resolve(null),
+          Promise.allSettled(channels.map(async channel => {
+            const tracker = await fetchJson(channelApiUrl('/api/tracker', channel), {}, {freshMs: 0, awaitFresh: true}).catch(() => null);
+            const ts = Number.isSafeInteger(Number(tracker?.timestamp)) ? Number(tracker.timestamp) : null;
+            const detection = await fetchJson(channelApiUrl('/api/detection', channel, ts), {}, {freshMs: 0, awaitFresh: true}).catch(() => null);
+            return {channel, tracker, detection};
+          })),
+          showRadarCoverageOnMap ? Promise.allSettled(nodes.map(node =>
+            fetchJson(nodeApiUrl(node, `/api/radar/coverage?hours=24&bins=72&altitude=${encodeURIComponent(radarCoverageAltitudeBand)}`)).catch(() => null)
+          )) : Promise.resolve([])
+        ]);
+      fused = fusedResult;
+      const nodeConfigs = new Map(nodeConfigSettled.filter(e => e.status === 'fulfilled' && e.value?.config)
+        .map(e => [e.value.node.id, e.value.config]));
+      const localNode = nodes.find(node => node.local) || nodes[0];
+      config = nodeConfigs.get(localNode?.id) || localConfigResult || [...nodeConfigs.values()][0] || {};
+      for (const node of nodes) addSite(nodeConfigs.get(node.id)?.location?.rx, 'receiver', node.label || 'Receiver');
+      for (const channel of channels) {
+        if (channel.item?.enabled === false) continue;
+        const nodeConfig = nodeConfigs.get(channel.nodeId);
+        const chConfig = nodeConfig ? selectedIlluminatorConfig(nodeConfig, {enabled: true, id: channel.item.id, item: channel.item}) : null;
+        const chTx = finite(chConfig?.location?.tx?.latitude) !== null ? chConfig.location.tx :
+          (channel.item?.transmitter || nodeConfig?.location?.tx);
+        addSite(chTx, 'transmitter', channel.item?.id === 'primary' ? (channel.nodeLabel || 'Illuminator') : channel.item?.id || 'Illuminator');
+      }
+      for (const node of nodes) {
+        const nodeConfig = nodeConfigs.get(node.id);
+        addSite(nodeConfig?.location?.tx, 'transmitter', 'Illuminator');
+        for (const lane of array(nodeConfig?.process?.multi_illuminator?.illuminators))
+          if (lane?.enabled !== false && lane?.transmitter) addSite(lane.transmitter, 'transmitter', lane.id);
+      }
+      receiver = siteList.find(site => site.kind === 'receiver') || config?.location?.rx || {};
+      transmitter = siteList.find(site => site.kind === 'transmitter') || config?.location?.tx || {};
+      if ([receiver.latitude, receiver.longitude, transmitter.latitude, transmitter.longitude].some(v => finite(v) === null))
+        return renderMissingSites();
+      coverage = showRadarCoverageOnMap ? mergeFederatedCoverage(
+        coverageSettled.filter(e => e.status === 'fulfilled').map(e => e.value), receiver) : null;
+      coverageLabel = 'All channels coverage passes';
+      const bearingNodes = nodes.filter(node => nodeConfigs.get(node.id)?.process?.bearing?.enable === true);
+      const hasTruth = cfg => cfg?.truth?.adsb?.enabled === true || cfg?.truth?.remote_id?.enabled === true;
+      const truthCandidate = hasTruth(localConfigResult) ? {node: {id: 'local', local: true}, config: localConfigResult} :
+        nodes.map(node => ({node, config: nodeConfigs.get(node.id)})).find(e => hasTruth(e.config)) || null;
+      adsbEnabled = truthCandidate?.config?.truth?.adsb?.enabled === true;
+      remoteIdEnabled = truthCandidate?.config?.truth?.remote_id?.enabled === true;
+      const [bearingSettled, truthResult] = await Promise.all([
+        Promise.allSettled(bearingNodes.map(async node => ({
+          node, data: await fetchJson(nodeApiUrl(node, radarPresentationUrl('/api/locations')), {}, {freshMs: 0, awaitFresh: true})
+        }))),
+        truthCandidate ? (async () => {
+          const sources = ['adsb', 'remote-id'].filter(s => truthCandidate.config?.truth?.[s.replace('-', '_')]?.enabled === true);
+          const results = await Promise.allSettled(sources.map(async source => {
+            const feed = await fetchJson(nodeApiUrl(truthCandidate.node, radarPresentationUrl(`/api/${source}`)), {}, {freshMs: 0, awaitFresh: true});
+            return (feed?.disabledForReplay || !Array.isArray(feed?.aircraft) ? [] : feed.aircraft)
+              .filter(item => finite(item.lat) !== null && finite(item.lon) !== null && (finite(item.seen_pos) ?? 0) < 120);
+          }));
+          const rows = results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+          const failed = results.filter(r => r.status === 'rejected');
+          if (!rows.length && failed.length) throw failed[0].reason;
+          return {aircraft: rows, aircraftError: failed.length ? 'Some aircraft sources are temporarily unavailable' : null};
+        })().catch(() => ({error: true})) : Promise.resolve(null)
+      ]);
+      rawDetections = [];
+      tracks = [];
+      for (const entry of channelFramesSettled) {
+        if (entry.status !== 'fulfilled') continue;
+        const {channel, tracker, detection} = entry.value;
+        const nodeConfig = nodeConfigs.get(channel.nodeId) || config;
+        const chConfig = selectedIlluminatorConfig(nodeConfig, {enabled: true, id: channel.item.id, item: channel.item});
+        const chRx = finite(chConfig?.location?.rx?.latitude) !== null ? chConfig.location.rx : nodeConfig?.location?.rx;
+        const chTx = finite(chConfig?.location?.tx?.latitude) !== null ? chConfig.location.tx :
+          (channel.item?.transmitter || nodeConfig?.location?.tx);
+        rawDetections.push(...detectionRows(detection).filter(item => item.delay !== null && item.delay > 0));
+        for (const track of array(tracker?.data)) {
+          const delay = trackRangeKm(track.delay, chConfig);
+          if (delay !== null && delay > 0 && currentTrackStates.has(String(track.state || '').toUpperCase()))
+            tracks.push({id: `${channel.nodeId}:${channel.item.id}:${track.id}`, rawId: track.id,
+              nodeId: channel.nodeId, channelId: channel.item.id, state: track.state, delay,
+              doppler: finite(track.doppler), rx: chRx, tx: chTx});
+        }
+      }
+      stationaryIds = new Set();
+      const allBearingRows = [];
+      for (const entry of bearingSettled) {
+        if (entry.status !== 'fulfilled') continue;
+        for (const item of array(entry.value.data?.data)) {
+          if (item?.stationary_clutter) { stationaryIds.add(`${entry.value.node.id}:${item.id}`); stationaryIds.add(item.id); }
+          if (item && (item.location || item.estimate || array(item.candidates).length)) allBearingRows.push(item);
+        }
+      }
+      bearingRows = showStationary ? allBearingRows : allBearingRows.filter(item => item.publishable !== false);
+      if (adsbEnabled || remoteIdEnabled) {
+        if (truthResult?.error) {
+          aircraft = stabilizeAircraftSnapshots([], {scope: 'federated:map:all', graceMs: 10000});
+          aircraftError = 'Aircraft positions temporarily unavailable';
+        } else {
+          aircraftError = truthResult?.aircraftError || null;
+          const assocByHex = new Map(array(assocResult?.associations).filter(item => item?.hex)
+            .map(item => [String(item.hex).trim().toLowerCase(), item]));
+          aircraft = stabilizeAircraftSnapshots(truthResult?.aircraft || [], {scope: 'federated:map:all', graceMs: 10000}).map(item => {
+            const hexKey = String(item.hex || '').trim().toLowerCase();
+            const assoc = hexKey && item._snapshot_stale !== true ? assocByHex.get(hexKey) : null;
+            const channelsList = [...new Set(array(assoc?.channels).filter(Boolean))];
+            const sourcesList = [...new Set(array(assoc?.sources).filter(Boolean))];
+            return {...item,
+              radar_track_id: assoc?.tracked === true ? (assoc.track_id || channelsList.join(', ') || 'tracked') : undefined,
+              radar_track_state: assoc?.tracked === true ? 'ACTIVE' : undefined,
+              _radar_detected: assoc?.detected === true, _radar_channels: channelsList, _radar_sources: sourcesList};
+          });
+          commitAircraftSelection(aircraft);
+        }
+      }
+    } else {
+      let tracker, laneContext, frameTimestamp, detection;
+      ({config, tracker, coverage, laneContext, fused, frameTimestamp, detection} =
+        await readRadarDisplayBundle('geographic', {
+          coverage: showRadarCoverageOnMap, altitude: radarCoverageAltitudeBand
+        }));
+      receiver = config?.location?.rx || {};
+      transmitter = config?.location?.tx || {};
+      if ([receiver.latitude, receiver.longitude, transmitter.latitude, transmitter.longitude].some(v => finite(v) === null))
+        return renderMissingSites();
+      const resolution = rangeResolutionKm(config) ?? .1;
+      rawDetections = detectionRows(detection).filter(item => item.delay !== null && item.delay > 0);
+      // Operational map overlays must not present pre-confirmation ASSOCIATED
+      // candidates as aircraft tracks. They remain visible on Tracks.
+      tracks = array(tracker?.data).map(track => ({
+        id: track.id, state: track.state, delay: trackRangeKm(track.delay, config), doppler: finite(track.doppler)
+      })).filter(track => track.delay !== null && track.delay > 0 &&
+        currentTrackStates.has(String(track.state || '').toUpperCase()));
+      let bearingLocations = null;
+      if (config?.process?.bearing?.enable === true) {
+        try { bearingLocations = await apiJson('/api/locations'); }
+        catch (_) { bearingLocations = {enabled: true, available: false, data: []}; }
+      }
+      adsbEnabled = config?.truth?.adsb?.enabled === true;
+      remoteIdEnabled = config?.truth?.remote_id?.enabled === true;
+      if (adsbEnabled || remoteIdEnabled) {
+        try {
+          ({aircraft, aircraftError} = await readRadarDisplayTruth(config, frameTimestamp));
+          aircraft = stabilizeAircraftSnapshots(aircraft, {
+            scope: `${currentNode()}:map:${laneContext.enabled ? laneContext.id : 'single'}`, graceMs: 10000
+          }).map(item => {
+            const currentGeometry = item._lane_geometry_current === true && item._snapshot_stale !== true;
+            const clean = {...item, radar_track_id: undefined, radar_track_state: undefined};
+            if (!currentGeometry) { clean.delay = null; clean.doppler = null; }
+            return clean;
+          });
+          const cpiSeconds = finite(config?.process?.data?.cpi) ?? .5;
+          const span = {kmPerBin: resolution, cpiSeconds, dopplerResolutionHz: 1 / cpiSeconds,
+            matchDelayKm: finite(config?.process?.bearing?.manifold_recorder?.max_delay_error_km) ?? .25,
+            matchDopplerHz: finite(config?.process?.bearing?.manifold_recorder?.max_doppler_error_hz) ?? 5,
+            maxTruthAgeS: finite(config?.process?.bearing?.manifold_recorder?.max_truth_age_s) ?? 3};
+          const truthRows = aircraft.map((item, idx) => [idx, item])
+            .filter(([, item]) => item._lane_geometry_current === true && item._snapshot_stale !== true &&
+              finite(item.delay) !== null && finite(item.doppler) !== null);
+          const associationTracks = tracks;
+          const trackPoints = associationTracks.map((track, index) => ({index, rawDelay: track.delay,
+            delay: track.delay, doppler: track.doppler, tracker: {id: track.id, state: track.state}}));
+          const matched = associationGates && assignRadarPoints ? assignRadarPoints(
+            trackPoints, truthRows, item => associationGates(span, item, frameTimestamp ?? Date.now(), 'tracker',
+              finite(config?.truth?.adsb?.provisional_event_time_uncertainty_s) ?? 0),
+            'tracker', tracker?.timestamp) : new Map();
+          for (const [aircraftIndex, match] of matched) aircraft[aircraftIndex] = {
+            ...aircraft[aircraftIndex], radar_track_id: match.tracker?.id, radar_track_state: match.tracker?.state
+          };
+          commitAircraftSelection(aircraft);
+        } catch (_) {
+          aircraft = stabilizeAircraftSnapshots([], {
+            scope: `${currentNode()}:map:${laneContext.enabled ? laneContext.id : 'single'}`, graceMs: 10000
+          });
+          aircraftError = 'Aircraft positions temporarily unavailable';
+        }
+      }
+      stationaryIds = new Set(array(bearingLocations?.data).filter(item => item?.stationary_clutter).map(item => item.id));
+      const allBearingRows = array(bearingLocations?.data).filter(item => item &&
+        (item.location || item.estimate || array(item.candidates).length));
+      bearingRows = showStationary ? allBearingRows : allBearingRows.filter(item => item.publishable !== false);
+      coverageLabel = laneContext.enabled ? `${laneContext.id} coverage passes` : 'Coverage passes';
+      addSite(receiver, 'receiver', 'Receiver');
+      addSite(transmitter, 'transmitter', 'Illuminator');
+      for (const lane of array(laneContext?.illuminators))
+        if (lane?.enabled !== false && lane?.transmitter) addSite(lane.transmitter, 'transmitter', lane.id);
     }
 
     const resolution = rangeResolutionKm(config) ?? .1;
-    const rawDetections = detectionRows(detection).filter(item => item.delay !== null && item.delay > 0);
-    // Operational map overlays must not present pre-confirmation ASSOCIATED
-    // candidates as aircraft tracks. They remain visible on Tracks.
-    const currentTrackStates = new Set(['ACTIVE', 'CONFIRMED']);
-    const trackerRows = array(tracker?.data);
-    const tracks = trackerRows.map(track => ({
-      id: track.id,
-      state: track.state,
-      delay: trackRangeKm(track.delay, config),
-      doppler: finite(track.doppler)
-    })).filter(track => track.delay !== null && track.delay > 0 &&
-      currentTrackStates.has(String(track.state || '').toUpperCase()));
-    let bearingLocations = null;
-    if (config?.process?.bearing?.enable === true) {
-      try { bearingLocations = await apiJson('/api/locations'); }
-      catch (_) { bearingLocations = {enabled: true, available: false, data: []}; }
-    }
-
-    let aircraft = [];
-    let aircraftError = null;
-    const adsbEnabled = config?.truth?.adsb?.enabled === true;
-    const remoteIdEnabled = config?.truth?.remote_id?.enabled === true;
-    if (adsbEnabled || remoteIdEnabled) {
-      try {
-        ({aircraft, aircraftError} = await readRadarDisplayTruth(config, frameTimestamp));
-        aircraft = stabilizeAircraftSnapshots(aircraft, {
-          scope: `${currentNode()}:map:${laneContext.enabled ? laneContext.id : 'single'}`, graceMs: 10000
-        }).map(item => {
-          // A fresh position may legitimately lack geometry. Never inherit a
-          // prior channel's delay/Doppler or a prior frame's association.
-          const currentGeometry = item._lane_geometry_current === true &&
-            item._snapshot_stale !== true;
-          const clean = {...item, radar_track_id: undefined, radar_track_state: undefined};
-          if (!currentGeometry) { clean.delay = null; clean.doppler = null; }
-          return clean;
-        });
-        // Association is radar evidence, not a presentation preference. Use
-        // the same motion/uncertainty-expanded gates and ambiguity rejection
-        // as the server scorecard instead of a second, tighter UI-only rule.
-        const cpiSeconds = finite(config?.process?.data?.cpi) ?? .5;
-        const span = {kmPerBin: resolution, cpiSeconds,
-          dopplerResolutionHz: 1 / cpiSeconds,
-          matchDelayKm: finite(config?.process?.bearing?.manifold_recorder?.max_delay_error_km) ?? .25,
-          matchDopplerHz: finite(config?.process?.bearing?.manifold_recorder?.max_doppler_error_hz) ?? 5,
-          maxTruthAgeS: finite(config?.process?.bearing?.manifold_recorder?.max_truth_age_s) ?? 3};
-        const truthRows = aircraft.map((item, aircraftIndex) => [aircraftIndex, item])
-          .filter(([, item]) => {
-            if (item._lane_geometry_current !== true) return false;
-            return item._snapshot_stale !== true && finite(item.delay) !== null &&
-              finite(item.doppler) !== null;
-          });
-        // Association evidence must remain independent of whether the operator
-        // has hidden the track cages on the geographic map.
-        const associationTracks = tracks;
-        const trackPoints = associationTracks.map((track, index) => ({index, rawDelay: track.delay,
-          delay: track.delay, doppler: track.doppler,
-          tracker: {id: track.id, state: track.state}}));
-        const matched = associationGates && assignRadarPoints ? assignRadarPoints(
-          trackPoints, truthRows, item => associationGates(span, item,
-            frameTimestamp ?? Date.now(), 'tracker',
-            finite(config?.truth?.adsb?.provisional_event_time_uncertainty_s) ?? 0),
-          'tracker', tracker?.timestamp) : new Map();
-        for (const [aircraftIndex, match] of matched) aircraft[aircraftIndex] = {
-          ...aircraft[aircraftIndex], radar_track_id: match.tracker?.id,
-          radar_track_state: match.tracker?.state
-        };
-        updateAircraftTrackHistories(aircraftTrackHistories, aircraft);
-        if (Date.now() - aircraftTrailPersistAt > 5000) {
-          aircraftTrailPersistAt = Date.now();
-          try {
-            localStorage.setItem(aircraftTrailStorageKey, JSON.stringify(
-              Object.fromEntries([...aircraftTrackHistories].slice(-200))));
-          } catch (_) { /* A full/private browser cache must not affect the map. */ }
-        }
-        prefetchAircraftPhotos(aircraft.filter(item => !item.remote_id));
-        selectedAircraftId = selectRadarAssociatedAircraft(selectedAircraftId, aircraft,
-          autoSelectRadarAircraft);
-        selectedAircraftSnapshot = aircraft.find(item => aircraftIdentity(item) === selectedAircraftId) ||
-          selectedAircraftSnapshot;
-      } catch (_) {
-        aircraft = stabilizeAircraftSnapshots([], {
-          scope: `${currentNode()}:map:${laneContext.enabled ? laneContext.id : 'single'}`,
-          graceMs: 10000
-        });
-        aircraftError = 'Aircraft positions temporarily unavailable';
-      }
-    }
-
     const tx = siteOffset(receiver, transmitter);
     const baseline = Math.hypot(tx.x, tx.y);
-    const heading = Math.atan2(tx.y, tx.x);
     const radarTrackOverlay = item => {
-      const path = ellipse(tx.x / 2, tx.y / 2, baseline, item.delay, heading);
-      const geographic = localPathToCoordinates(receiver, path);
+      const rxSite = item.rx || receiver, txSite = item.tx || transmitter;
+      if ([rxSite?.latitude, rxSite?.longitude, txSite?.latitude, txSite?.longitude].some(value => finite(value) === null)) return null;
+      const offset = siteOffset(rxSite, txSite);
+      const chBaseline = Math.hypot(offset.x, offset.y);
+      const chHeading = Math.atan2(offset.y, offset.x);
+      const path = ellipse(offset.x / 2, offset.y / 2, chBaseline, item.delay, chHeading);
+      const geographic = localPathToCoordinates(rxSite, path);
       const associatedAircraft = aircraft.find(candidate =>
-        String(candidate.radar_track_id ?? '') === String(item.id));
+        String(candidate.radar_track_id ?? '') === String(item.id) ||
+        (item.rawId !== undefined && String(candidate.radar_track_id ?? '') === String(item.rawId)));
       const associatedAltitude = associatedAircraft ? aircraftInfo(associatedAircraft).altitude : null;
       return {id: item.id, state: item.state, delay: item.delay,
         latitude: geographic.latitude, longitude: geographic.longitude,
         associatedAltitude, associatedColor: associatedAircraft ?
           aircraftAltitudeColor(associatedAircraft) : null};
     };
-    const showStationary = new URLSearchParams(window.location.search).get('showStationary') === '1';
-    const stationaryIds = new Set(array(bearingLocations?.data).filter(item => item?.stationary_clutter).map(item => item.id));
-    const eligibleMapTracks = showStationary ? tracks : tracks.filter(item => !stationaryIds.has(item.id));
+    const eligibleMapTracks = showStationary ? tracks : tracks.filter(item =>
+      !stationaryIds.has(item.id) && (item.nodeId === undefined || !stationaryIds.has(`${item.nodeId}:${item.rawId}`)));
     const visibleTracks = showRadarTracksOnMap ? eligibleMapTracks : [];
     const geographicAircraft = window.vectorwarpFusionAircraft?.mapAircraft(aircraft, fused, receiver) || aircraft;
     const mapAircraft = geographicAircraft.filter(item => item._radar_position || filterMapAircraft([item], coverage).length);
@@ -1650,14 +1824,7 @@
       selectedAircraftId = null;
       selectedAircraftSnapshot = null;
     }
-    const radarTrackOverlays = visibleTracks.map(item => radarTrackOverlay(item));
-    // The map is also a bearing diagnostic: show every tracker state and every
-    // finite estimate. Resolution remains a separate strict signal used by
-    // downstream consumers. MapLibre receives these as one stable GeoJSON
-    // source below rather than rebuilding a Plotly scene every CPI.
-    const allBearingRows = array(bearingLocations?.data).filter(item => item &&
-      (item.location || item.estimate || array(item.candidates).length));
-    const bearingRows = showStationary ? allBearingRows : allBearingRows.filter(item => item.publishable !== false);
+    const radarTrackOverlays = visibleTracks.map(item => radarTrackOverlay(item)).filter(Boolean);
     const independentPositions = mapAircraft.filter(item => item._radar_position);
     const fusionEnvelopes = window.vectorwarpFusionAircraft?.envelopeGeoJson(fused, receiver, showFusionEnvelopes) || {type:'FeatureCollection',features:[]};
     const configuredDelayBins = Math.max(0, finite(config?.process?.ambiguity?.delayMax) ?? 0);
@@ -1686,25 +1853,12 @@
       };
     }
     const remoteIdCount = mapAircraft.filter(item => item.remote_id).length;
-    renderHtml(document.getElementById('view-summary'), `${card(showRadarTracksOnMap ? visibleTracks.length : 'Off', 'Radar ellipses')}${card(independentPositions.length, 'Independent radar positions')}${showFusionEnvelopes ? card(fusionEnvelopes.features.length, 'Diagnostic envelopes') : ''}${card(mapAircraft.length, 'Aircraft shown')}${remoteIdEnabled ? card(remoteIdCount, 'Remote ID drones') : ''}${card(rawDetections.length, 'Detections')}${showRadarCoverageOnMap ? card(coverage?.supporting_passes ?? 0, laneContext.enabled ? `${laneContext.id} coverage passes` : 'Coverage passes') : card(bearingRows.length, 'Bearing estimates')}`);
+    renderHtml(document.getElementById('view-summary'), `${card(showRadarTracksOnMap ? visibleTracks.length : 'Off', 'Radar ellipses')}${card(independentPositions.length, 'Independent radar positions')}${showFusionEnvelopes ? card(fusionEnvelopes.features.length, 'Diagnostic envelopes') : ''}${card(mapAircraft.length, 'Aircraft shown')}${remoteIdEnabled ? card(remoteIdCount, 'Remote ID drones') : ''}${card(rawDetections.length, 'Detections')}${showRadarCoverageOnMap ? card(coverage?.supporting_passes ?? 0, coverageLabel) : card(bearingRows.length, 'Bearing estimates')}`);
     renderDetail('');
     const map = await ensureLocationMap(locationMapViewport);
     locationMapLayers.syncBearingOverlayLayers(map, bearingRows);
     locationMapLayers.syncFusionEnvelopeLayers(map, fusionEnvelopes);
     renderSelectedAircraftCard(mapAircraft);
-    const siteList = [{...receiver, kind: 'receiver', name: receiver.name || 'Receiver'}];
-    const seenTx = new Set();
-    const addTxSite = (tx, fallbackName) => {
-      const lat = finite(tx?.latitude), lon = finite(tx?.longitude);
-      if (lat === null || lon === null) return;
-      const key = `${lat.toFixed(4)}:${lon.toFixed(4)}`;
-      if (seenTx.has(key)) return;
-      seenTx.add(key);
-      siteList.push({...tx, latitude: lat, longitude: lon, kind: 'transmitter', name: tx.name || fallbackName || 'Illuminator'});
-    };
-    addTxSite(transmitter, 'Illuminator');
-    for (const lane of array(laneContext?.illuminators))
-      if (lane?.enabled !== false && lane?.transmitter) addTxSite(lane.transmitter, lane.id);
     renderAircraftOverlays(mapAircraft, siteList, radarTrackOverlays, showRadarCoverageOnMap ? coverage : null);
     const trackStateLabel = tracks.length || independentPositions.length ?
       `${tracks.length} channel tracks · ${independentPositions.length} independent radar positions · ${mapAircraft.length} aircraft shown${showRadarTracksOnMap ? ' · ellipses shown' : ''}` :
@@ -2663,6 +2817,7 @@
 
   const renderers = {overview: renderOverview, detections: renderDetections, health: renderHealth, activity: renderActivity, locations: renderLocations, evaluation: renderEvaluation, tracks: renderTracks, statistics: renderStatistics, calibration: renderCalibration};
 
+  let refreshQueued = false;
   async function refresh() {
     const now = Date.now();
     if (refreshing || now < nextRefreshAt || !renderers[view]) return;
@@ -2699,17 +2854,21 @@
       root.dataset.loading = 'false';
       root.setAttribute?.('aria-busy', 'false');
       refreshing = false;
+      if (refreshQueued) {
+        refreshQueued = false;
+        nextRefreshAt = 0;
+        void refresh();
+      }
     }
   }
 
-  window.addEventListener?.('vectorwarp:illuminator-change', () => {
+  const triggerScopeRefresh = () => {
     nextRefreshAt = 0;
-    // A running refresh will complete first; the normal scheduler retries.
-    if (!refreshing) void refresh();
-  });
-  window.addEventListener?.('vectorwarp:statistics-scope-change', () => {
-    nextRefreshAt = 0;
-    if (!refreshing) void refresh();
-  });
+    if (refreshing) refreshQueued = true;
+    else void refresh();
+  };
+  window.addEventListener?.('vectorwarp:illuminator-change', triggerScopeRefresh);
+  window.addEventListener?.('vectorwarp:map-scope-change', triggerScopeRefresh);
+  window.addEventListener?.('vectorwarp:statistics-scope-change', triggerScopeRefresh);
   startRadarUpdates(refresh);
 }());

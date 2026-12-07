@@ -183,6 +183,7 @@ async function getFederatedChannels({fresh = false} = {}) {
       if (!result.ok) throw new Error(`${node.label} unavailable`);
       return result.json();
     };
+    const localIsCoordinator = registry.nodes.some(node => node.local === true && node.role === 'coordinator');
     const radarNodes = registry.nodes.filter(node => node.role !== 'coordinator');
     const rows = await Promise.all(radarNodes.map(async node => {
       try {
@@ -199,7 +200,7 @@ async function getFederatedChannels({fresh = false} = {}) {
           local: node.local === true, item}));
       } catch (_) { return []; }
     }));
-    return {nodes: radarNodes, channels: rows.flat()};
+    return {nodes: radarNodes, channels: rows.flat(), localIsCoordinator};
   })().catch(error => { federatedChannelsPromise = null; throw error; });
   return federatedChannelsPromise;
 }
@@ -327,21 +328,26 @@ async function initializeIlluminatorDisplay() {
     }
     return context;
   }
+  const insightView = document.body?.dataset?.insightView || '';
+  const isStatistics = insightView === 'statistics';
+  const isLocations = insightView === 'locations';
   const label = document.createElement('span');
-  let statisticsAggregate = document.body?.dataset?.insightView === 'statistics' &&
-    context.illuminators.length > 1;
-  label.textContent = statisticsAggregate ? 'Statistics scope' : 'Selected channel';
   const select = document.createElement('select');
   select.id = 'shared-illuminator-select';
-  select.setAttribute('aria-label', statisticsAggregate ? 'Statistics scope' : 'Selected channel');
   let federated = {nodes: [{id: selectedNode(), label: 'Local', local: true}],
     channels: context.illuminators.map(item => ({nodeId: selectedNode(),
-      nodeLabel: 'Local', local: selectedNode() === 'local', item}))};
+      nodeLabel: 'Local', local: selectedNode() === 'local', item})),
+    localIsCoordinator: false};
   try { federated = await getFederatedChannels({fresh: true}); } catch (_) { /* Current node remains usable. */ }
-  statisticsAggregate ||= document.body?.dataset?.insightView === 'statistics' &&
-    (federated.channels.length > 1 || federated.nodes.length > 1);
-  label.textContent = statisticsAggregate ? 'Statistics scope' : 'Selected channel';
-  select.setAttribute('aria-label', statisticsAggregate ? 'Statistics scope' : 'Selected channel');
+  const multiFleet = federated.channels.length > 1 || federated.nodes.length > 1 ||
+    context.illuminators.length > 1;
+  const statisticsAggregate = isStatistics && multiFleet;
+  const locationsAggregate = isLocations && (multiFleet || federated.localIsCoordinator === true);
+  const combinedAggregate = statisticsAggregate || locationsAggregate;
+  const scopeLabel = statisticsAggregate ? 'Statistics scope' :
+    locationsAggregate ? 'Map scope' : 'Selected channel';
+  label.textContent = scopeLabel;
+  select.setAttribute('aria-label', scopeLabel);
   const channelOptions = federated.channels.map(channel => {
     const option = document.createElement('option');
     option.value = `${channel.nodeId}::${channel.item.id}`;
@@ -350,17 +356,28 @@ async function initializeIlluminatorDisplay() {
       ` · ${(frequency / 1e6).toFixed(1)} MHz` : ''} (${channel.nodeLabel})`;
     return option;
   });
-  if (statisticsAggregate) {
+  if (combinedAggregate) {
     const all = document.createElement('option');
     all.value = '__all__';
-    all.textContent = 'All channels combined';
+    all.textContent = locationsAggregate ? 'Fusion / All' : 'All channels combined';
     channelOptions.unshift(all);
   }
   select.replaceChildren(...channelOptions);
+  const isCombinedParams = parameters => {
+    if (statisticsAggregate)
+      return parameters.get('scope') === 'all' ||
+        (!parameters.has('scope') && !parameters.has('illuminator') && !parameters.has('federationNode'));
+    if (locationsAggregate)
+      return parameters.get('scope') === 'all' ||
+        (!parameters.has('illuminator') && !parameters.has('federationNode') &&
+          parameters.get('scope') !== 'channel');
+    return false;
+  };
   const initialParameters = new URL(window.location.href).searchParams;
-  const aggregateSelected = statisticsAggregate &&
-    (initialParameters.get('scope') === 'all' ||
-      (!initialParameters.has('scope') && !initialParameters.has('illuminator')));
+  const aggregateSelected = isCombinedParams(initialParameters);
+  if (aggregateSelected && selectedNode() !== 'local') {
+    try { window.sessionStorage?.setItem('vectorwarp-node', 'local'); } catch (_) {}
+  }
   select.value = aggregateSelected ? '__all__' : `${selectedNode()}::${context.id}`;
   const referenceStatus = document.createElement('small');
   referenceStatus.className = 'atsc-reference-status';
@@ -387,33 +404,60 @@ async function initializeIlluminatorDisplay() {
   };
   if (aggregateSelected) referenceStatus.hidden = true;
   else renderReferenceStatus(context.item);
-  const applySelection = id => {
-    const item = illuminatorContext.illuminators.find(candidate => candidate.id === id);
-    if (!item || item.id === illuminatorContext.id) return;
+  const dispatchScopeChange = () => {
+    if (locationsAggregate) window.dispatchEvent(new CustomEvent('vectorwarp:map-scope-change'));
+    if (statisticsAggregate) window.dispatchEvent(new CustomEvent('vectorwarp:statistics-scope-change'));
+  };
+  let previousSelection = select.value;
+  const applySelection = (id, {force = false} = {}) => {
+    const item = illuminatorContext.illuminators.find(candidate => candidate.id === id) ||
+      federated.channels.find(channel => channel.nodeId === selectedNode() && channel.item.id === id)?.item;
+    if (!item || (!force && item.id === illuminatorContext.id)) return;
     illuminatorContext = {...illuminatorContext, id: item.id, item};
     illuminatorContextPromise = Promise.resolve(illuminatorContext);
     window.vectorwarpIlluminatorContext = illuminatorContext;
     select.value = `${selectedNode()}::${item.id}`;
+    previousSelection = select.value;
     renderReferenceStatus(item);
     storeSelectedIlluminator(item.id);
     window.dispatchEvent(new CustomEvent('vectorwarp:illuminator-change', {detail: illuminatorContext}));
+    if (force) dispatchScopeChange();
   };
   select.addEventListener('change', () => {
     const location = new URL(window.location.href);
-    if (statisticsAggregate && select.value === '__all__') {
+    const wasAggregate = previousSelection === '__all__' || previousSelection === '__fusion__' ||
+      location.searchParams.get('scope') === 'all' || location.searchParams.get('radar_view') === 'fusion' ||
+      isCombinedParams(location.searchParams);
+    previousSelection = select.value;
+    if ((combinedAggregate && select.value === '__all__') || select.value === '__fusion__') {
+      const isFusionOption = select.value === '__fusion__';
+      const wasRemote = selectedNode() !== 'local';
+      try { window.sessionStorage?.setItem('vectorwarp-node', 'local'); } catch (_) { /* optional */ }
+      location.searchParams.delete('federationNode');
       location.searchParams.delete('illuminator');
-      location.searchParams.set('scope', 'all');
+      if (isFusionOption) {
+        location.searchParams.delete('scope');
+        location.searchParams.set('radar_view', 'fusion');
+      } else {
+        location.searchParams.set('scope', 'all');
+      }
+      if (wasRemote) {
+        window.location.assign(location.href);
+        return;
+      }
       window.history.pushState(null, '', location.href);
       referenceStatus.hidden = true;
-      window.dispatchEvent(new CustomEvent('vectorwarp:statistics-scope-change'));
+      if (!isFusionOption) dispatchScopeChange();
       return;
     }
     const [nodeId, channelId] = select.value.split('::');
+    if (!channelId) return;
     const selected = federated.channels.find(channel => channel.nodeId === nodeId &&
       channel.item.id === channelId);
     if (selected && nodeId !== selectedNode()) {
-      try { window.sessionStorage.setItem('vectorwarp-node', nodeId); } catch (_) { /* optional */ }
+      try { window.sessionStorage?.setItem('vectorwarp-node', nodeId); } catch (_) { /* optional */ }
       location.searchParams.delete('scope');
+      location.searchParams.delete('radar_view');
       if (nodeId === 'local') location.searchParams.delete('federationNode');
       else location.searchParams.set('federationNode', nodeId);
       if (selected.item.api_illuminator === false) location.searchParams.delete('illuminator');
@@ -421,23 +465,45 @@ async function initializeIlluminatorDisplay() {
       window.location.assign(location.href);
       return;
     }
-    location.searchParams.delete('scope');
-    if (context.item?.api_illuminator === false) location.searchParams.delete('illuminator');
+    if (combinedAggregate && selected?.item?.api_illuminator === false)
+      location.searchParams.set('scope', 'channel');
+    else location.searchParams.delete('scope');
+    location.searchParams.delete('radar_view');
+    if (selected?.item?.api_illuminator === false) location.searchParams.delete('illuminator');
     else location.searchParams.set('illuminator', channelId);
     window.history.pushState(null, '', location.href);
-    applySelection(channelId);
+    applySelection(channelId, {force: wasAggregate});
   });
   window.addEventListener('popstate', () => {
     const parameters = new URL(window.location.href).searchParams;
-    if (statisticsAggregate && (parameters.get('scope') === 'all' ||
-        (!parameters.has('scope') && !parameters.has('illuminator')))) {
-      select.value = '__all__';
-      referenceStatus.hidden = true;
-      window.dispatchEvent(new CustomEvent('vectorwarp:statistics-scope-change'));
+    const requestedNode = parameters.get('federationNode');
+    if (requestedNode && requestedNode !== selectedNode()) {
+      window.location.reload();
       return;
     }
+    if (select.querySelector?.('option[value="__fusion__"]') &&
+        (parameters.get('radar_view') === 'fusion' ||
+          (!parameters.has('radar_view') && !parameters.has('illuminator') && !requestedNode))) {
+      previousSelection = '__fusion__';
+      select.value = '__fusion__';
+      referenceStatus.hidden = true;
+      return;
+    }
+    if (combinedAggregate && isCombinedParams(parameters)) {
+      if (selectedNode() !== 'local') {
+        try { window.sessionStorage?.setItem('vectorwarp-node', 'local'); } catch (_) {}
+        window.location.reload();
+        return;
+      }
+      previousSelection = '__all__';
+      select.value = '__all__';
+      referenceStatus.hidden = true;
+      dispatchScopeChange();
+      return;
+    }
+    const wasAggregate = previousSelection === '__all__' || previousSelection === '__fusion__';
     const id = parameters.get('illuminator') || context.id;
-    applySelection(id);
+    applySelection(id, {force: wasAggregate});
   });
   control.append(label, select, referenceStatus);
   const state = target.matches?.('.insight-topbar') ?
@@ -845,7 +911,9 @@ let apiDiscovery = null;
 function liveApiUrl(path) {
   const node = selectedNode();
   const mapped = node !== 'local' && /^\/(api|stash|capture)(\/|$)/.test(path) &&
-    !path.startsWith('/api/federation/') ? `/api/federation/nodes/${encodeURIComponent(node)}${path}` : path;
+    !path.startsWith('/api/federation/') &&
+    !/^\/api\/tracker\/fused(?:[/?]|$)/.test(path) ?
+    `/api/federation/nodes/${encodeURIComponent(node)}${path}` : path;
   return apiEndpoint ? `${apiEndpoint}${mapped}` : mapped;
 }
 
@@ -853,11 +921,20 @@ function selectedNode() {
   try {
     const normalized = (window.location.pathname || '/').replace(/\/index\.html$/, '')
       .replace(/\/+$/, '') || '/';
-    if (['/controller', '/display/configuration'].includes(normalized)) {
+    const params = new URLSearchParams(window.location.search);
+    const param = params.get('federationNode');
+    if (['/controller', '/display/configuration'].includes(normalized) ||
+        (!param && (params.get('scope') === 'all' || params.get('radar_view') === 'fusion' ||
+          (['/display/locations', '/display/statistics'].includes(normalized) &&
+            !params.has('illuminator') && params.get('scope') !== 'channel')))) {
       window.sessionStorage?.setItem('vectorwarp-node', 'local');
       return 'local';
     }
-    const id = new URLSearchParams(window.location.search).get('federationNode') || window.sessionStorage.getItem('vectorwarp-node');
+    if (param && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(param)) {
+      window.sessionStorage?.setItem('vectorwarp-node', param);
+      return param;
+    }
+    const id = window.sessionStorage?.getItem('vectorwarp-node');
     return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id || '') ? id : 'local'; }
   catch (_) { return 'local'; }
 }
@@ -1529,15 +1606,17 @@ const radarDisplayLanes = Object.freeze({
 function selectedDisplayProduct(lane, path) {
   return lane.scope === 'selected' || lane.scope === 'view' &&
     illuminatorDisplayScope() === 'selected' &&
+    !/^\/api\/tracker\/fused(?:[/?]|$)/.test(path) &&
     /^\/api\/(?:detection|tracker|bearing|locations|adsb\/delay-doppler|live-scorecard(?:\/provisional)?|statistics|radar\/coverage)(?:[/?]|$)/.test(path);
 }
 
 function radarDisplayUrl(name, path = radarDisplayLanes[name].path,
     context = illuminatorContext, timestamp = undefined) {
   const lane = radarDisplayLanes[name];
+  const isFused = /^\/api\/tracker\/fused(?:[/?]|$)/.test(path);
   let url = selectedDisplayProduct(lane, path) ? selectedIlluminatorUrl(path, context) : path;
-  if (lane.aligned === true || lane.aligned === 'products' &&
-      /^\/api\/(?:adsb(?:\/delay-doppler)?|detection|tracker|bearing|locations|timing|iqdata)(?:[/?]|$)/.test(url))
+  if (!isFused && (lane.aligned === true || lane.aligned === 'products' &&
+      /^\/api\/(?:adsb(?:\/delay-doppler)?|detection|tracker|bearing|locations|timing|iqdata)(?:[/?]|$)/.test(url)))
     url = radarPresentationUrl(url);
   return liveApiUrl(radarFrameUrl(url, timestamp));
 }
@@ -2386,8 +2465,8 @@ if (typeof module !== 'undefined')
     aircraftLabel, aircraftInfo, aircraftIdentity, aircraftScreenRotation, aircraftFlightPathAngle,
     aircraftPlotData, aircraftHoverText, aircraftHoverTemplate, aircraftSvgMarkup, aircraftAltitudeColor,
     radarVisualSemantics,
-    siteSvgMarkup, illuminatorDisplayScope, getIlluminatorContext,
-    selectedIlluminatorUrl, selectedIlluminatorConfig, initializeIlluminatorDisplay,
+    siteSvgMarkup, illuminatorDisplayScope, getIlluminatorContext, getFederatedChannels,
+    federatedChannelUrl, selectedIlluminatorUrl, selectedIlluminatorConfig, initializeIlluminatorDisplay,
     independentTransmitterSiteCount, liveRadarCardPresentation,
     receiverChannelCount,
     stabilizeAircraftSnapshots, updateAircraftTrackHistories, selectRadarAssociatedAircraft,
