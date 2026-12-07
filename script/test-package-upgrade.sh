@@ -94,7 +94,7 @@ if [[ $format == deb ]]; then
   # shell; otherwise dash treats ${binary:Package} as shell substitution.
   ecosystem_cmd="dpkg-query -W -f='\${binary:Package}\\t\${Version}\\n' 2>/dev/null | grep -Ei '^(gnuradio|uhd-host|libuhd|sdrplay)' | sort || true"
 else
-  install_cmd=(dnf --assumeyes --setopt=install_weak_deps=False install)
+  install_cmd=(dnf --assumeyes --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install)
   query_cmd=(rpm -q --qf '%{VERSION}-%{RELEASE}')
   ecosystem_cmd='rpm -qa --qf "%{NAME}\t%{EVR}\n" | grep -Ei "^(gnuradio|uhd|sdrplay)" | sort || true'
 fi

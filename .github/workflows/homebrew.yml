@@ -44,13 +44,14 @@ jobs:
       github.repository == 'mickeyslaven/blah2-VectorWarp' &&
       github.event_name != 'pull_request' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || 'macos-15' }}
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_AUTOREMOVE: 1
+      NONINTERACTIVE: '1'
       HOMEBREW_MAKE_JOBS: 3
-      HOMEBREW_VERSION: 0.1.45
+      HOMEBREW_VERSION: 0.1.46
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -75,7 +76,9 @@ jobs:
         run: |
           set -euo pipefail
           tap="$(brew --repository)/Library/Taps/mickeyslaven/homebrew-vectorwarp"
-          test ! -e "$tap"
+          brew uninstall --force mickeyslaven/vectorwarp/vectorwarp mickeyslaven/vectorwarp/vectorwarp-heimdall >/dev/null 2>&1 || true
+          brew untap mickeyslaven/vectorwarp >/dev/null 2>&1 || true
+          rm -rf "$tap"
           brew tap mickeyslaven/vectorwarp
           brew trust mickeyslaven/vectorwarp
           brew install --build-from-source mickeyslaven/vectorwarp/vectorwarp
@@ -150,7 +153,7 @@ jobs:
           path: ${{ runner.temp }}/reviewed-tap
       - name: Independently regenerate and verify the tested formulas
         env:
-          HOMEBREW_VERSION: 0.1.45
+          HOMEBREW_VERSION: 0.1.46
         run: |
           set -euo pipefail
           revision=$(git rev-list --count HEAD)

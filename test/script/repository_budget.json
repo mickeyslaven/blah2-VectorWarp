@@ -18334,6 +18334,141 @@
       "purpose": "Anchor parseIlluminatorFrame() to the first top-level detections object instead of lastIndexOf so nested tracks diagnostics detections keys never corrupt sliced map_json.",
       "rejected_reuse": "Downward ratchet locking in net simplification.",
       "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "lines:.github",
+      "from": 3488,
+      "to": 3498,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 671153,
+      "to": 671237,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:operational-tools",
+      "from": 831748,
+      "to": 831930,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:operational-tools/contracts",
+      "from": 699366,
+      "to": 699450,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9887898,
+      "to": 9890003,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:release-ci",
+      "from": 180735,
+      "to": 182574,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:release-ci/contracts",
+      "from": 378621,
+      "to": 378887,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181593,
+      "to": 181603,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:release-ci",
+      "from": 3488,
+      "to": 3498,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 167492,
+      "to": 167506,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:operational-tools",
+      "from": 203409,
+      "to": 203465,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:operational-tools/contracts",
+      "from": 170391,
+      "to": 170405,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2504559,
+      "to": 2505157,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:release-ci",
+      "from": 42663,
+      "to": 43191,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:release-ci/contracts",
+      "from": 98677,
+      "to": 98747,
+      "owner": "v0.1.46 self-hosted macOS ARM64 routing, Intel CTest serialization, Fedora dnf mirror resilience, and pre-tag repository check, 2026-12-07",
+      "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
+      "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
+      "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
     }
   ],
   "context_snapshot": {

@@ -23,7 +23,7 @@ jobs:
   runtime:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
     name: Standalone runtime (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -38,6 +38,7 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
+      NONINTERACTIVE: '1'
       MACOSX_DEPLOYMENT_TARGET: '15.0'
       CCACHE_DIR: /tmp/vw-ccache
       CCACHE_MAXSIZE: 2G
@@ -50,7 +51,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Restore ccache for non-tag standalone builds
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
@@ -73,20 +74,21 @@ jobs:
           printf 'uhd_deps_key=%s\n' "$uhd_deps_key" >> "$GITHUB_OUTPUT"
       - name: Restore cached vectorwarp-uhd Cellar for non-tag builds
         id: uhd-cache
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.brew-deps.outputs.cellar }}/vectorwarp-uhd
           key: vectorwarp-uhd-${{ matrix.runner }}-${{ hashFiles('packaging/homebrew/vectorwarp-uhd.rb') }}-${{ steps.brew-deps.outputs.uhd_deps_key }}
       - name: Install pinned vectorwarp-uhd formula
         run: |
-          brew tap-new vectorwarp/release-build
+          brew tap | grep -qx vectorwarp/release-build || brew tap-new vectorwarp/release-build
           tap_root="$(brew --repository vectorwarp/release-build)"
+          mkdir -p "$tap_root/Formula"
           cp "$GITHUB_WORKSPACE/packaging/homebrew/vectorwarp-uhd.rb" "$tap_root/Formula/vectorwarp-uhd.rb"
-          if [[ "${{ steps.uhd-cache.outputs.cache-hit }}" == "true" ]]; then
-            brew trust --tap vectorwarp/release-build
+          brew trust --tap vectorwarp/release-build
+          if [[ "${{ steps.uhd-cache.outputs.cache-hit }}" == "true" ]] || brew list --formula vectorwarp/release-build/vectorwarp-uhd >/dev/null 2>&1; then
             brew link --overwrite vectorwarp/release-build/vectorwarp-uhd
-            brew test vectorwarp/release-build/vectorwarp-uhd
+            brew test vectorwarp/release-build/vectorwarp-uhd || brew reinstall --formula vectorwarp/release-build/vectorwarp-uhd
           else
             brew install --formula vectorwarp/release-build/vectorwarp-uhd
           fi
@@ -444,6 +446,9 @@ jobs:
             build/standalone-audit.log
           if-no-files-found: warn
           retention-days: 14
+      - name: Clean build tree on self-hosted runner
+        if: always() && matrix.runner == 'macos-15' && runner.environment == 'self-hosted'
+        run: rm -rf build
 
 # Intentionally no runtime/app artifact upload: corresponding source, notices,
 # and redistribution review must be complete before any binary distribution job.
