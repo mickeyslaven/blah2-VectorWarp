@@ -8,7 +8,7 @@ import re
 import subprocess
 
 REPOSITORY = "mickeyslaven/blah2-VectorWarp"
-WORKFLOWS = ("ci.yml", "macos.yml", "macos-standalone.yml", "homebrew.yml", "kraken-bundled.yml")
+WORKFLOWS = ("ci.yml", "macos.yml", "homebrew.yml", "kraken-bundled.yml")
 
 
 def require(condition, message):
@@ -18,12 +18,12 @@ def require(condition, message):
 
 def select_run(runs, workflow, source, exclude_run_id="", branch="main"):
     require(re.fullmatch(r"[0-9a-f]{40}", source), "invalid source commit")
-    require(workflow in (*WORKFLOWS, "gpu-qualification.yml", "release-packages.yml"), "unexpected release workflow")
+    require(workflow in (*WORKFLOWS, "macos-standalone.yml", "gpu-qualification.yml", "release-packages.yml"), "unexpected release workflow")
     require(branch == "main" or workflow in ("release-packages.yml", "macos-standalone.yml") and
             re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", branch), "invalid workflow branch")
     candidates = [run for run in runs
                   if run.get("head_sha") == source and run.get("head_branch") == branch
-                  and run.get("event") in (("workflow_dispatch",) if workflow not in WORKFLOWS
+                  and run.get("event") in (("workflow_dispatch",) if workflow not in (*WORKFLOWS, "macos-standalone.yml")
                                           else ("push", "workflow_dispatch"))
                   and str(run.get("id")) != str(exclude_run_id)]
     require(candidates, f"{workflow}: no {branch} run for exact source {source}")

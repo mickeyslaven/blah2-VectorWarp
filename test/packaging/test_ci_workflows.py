@@ -120,11 +120,15 @@ class WorkflowContracts(unittest.TestCase):
                                              f"{path.name}/{name}/{step.get('name')}: {result.stderr}")
 
     def test_ordinary_checks_have_main_and_pr_coverage_without_signing_environments(self):
-        for name in ("ci.yml", "macos.yml", "macos-standalone.yml", "homebrew.yml",
+        for name in ("ci.yml", "macos.yml", "homebrew.yml",
                      "kraken-bundled.yml"):
             document = workflow(name)
             self.assertIn("pull_request", document["on"], name)
             self.assertIn("main", document["on"]["push"]["branches"], name)
+        standalone = workflow("macos-standalone.yml")
+        self.assertIn("pull_request", standalone["on"])
+        self.assertIn("v*", standalone["on"]["push"]["tags"])
+        self.assertNotIn("branches", standalone["on"]["push"])
         release = workflow("release-packages.yml")
         self.assertIn("pull_request", release["on"])
         self.assertNotIn("push", release["on"])

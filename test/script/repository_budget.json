@@ -18471,40 +18471,103 @@
       "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
     },
     {
+      "metric": "lines:.github",
+      "from": 3498,
+      "to": 3485,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 671237,
+      "to": 671264,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
       "metric": "context_characters:production",
       "from": 9890003,
-      "to": 9890021,
-      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
-      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
-      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
-      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+      "to": 9889548,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
     },
     {
       "metric": "context_characters:release-ci",
       "from": 182574,
-      "to": 182592,
-      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
-      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
-      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
-      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+      "to": 182092,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "context_characters:release-ci/contracts",
+      "from": 378887,
+      "to": 378914,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181603,
+      "to": 181590,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "context_lines:release-ci",
+      "from": 3498,
+      "to": 3485,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 167506,
+      "to": 167517,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
     },
     {
       "metric": "context_tokens:production",
       "from": 2505157,
-      "to": 2505165,
-      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
-      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
-      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
-      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+      "to": 2505073,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
     },
     {
       "metric": "context_tokens:release-ci",
       "from": 43191,
-      "to": 43199,
-      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
-      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
-      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
-      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+      "to": 43096,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "context_tokens:release-ci/contracts",
+      "from": 98747,
+      "to": 98758,
+      "owner": "v0.1.46 macOS 26.0 standalone min-OS, parallel Linux candidate builds, and single-run tagged macOS standalone, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
+      "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
+      "cleanup_plan": "Exact post-simplification ceiling."
     }
   ],
   "context_snapshot": {

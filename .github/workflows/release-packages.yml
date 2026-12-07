@@ -154,21 +154,9 @@ jobs:
           python3 test/packaging/test_release_soak.py -v
           python3 test/packaging/test_release_ci.py -v
           python3 test/script/test_repository_budget.py -v
-      - name: Require successful exact-source hosted qualification
+      - name: Verify repository manifest and release matrix contracts
         if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 test/packaging/test_repository.py ManifestTests HomepageTests
-          python3 script/verify-release-ci.py --source-sha "$GITHUB_SHA" --output release-ci-provenance.json
-      - name: Preserve exact-source qualification receipt
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-ci-provenance-${{ github.sha }}
-          path: release-ci-provenance.json
-          if-no-files-found: error
-          retention-days: 14
+        run: python3 test/packaging/test_repository.py ManifestTests HomepageTests
   package:
     name: ${{ matrix.distro }} ${{ matrix.arch }} package
     # Every event exercises the same local-kit all-receiver build and upgrade.
@@ -402,7 +390,7 @@ jobs:
       - name: Require successful hosted checks for the exact merged source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 script/verify-release-ci.py
+        run: python3 script/verify-release-ci.py --source-sha "$GITHUB_SHA" --output release-ci-provenance.json
       - name: Authenticate successful immutable candidate run
         env:
           GH_TOKEN: ${{ github.token }}
