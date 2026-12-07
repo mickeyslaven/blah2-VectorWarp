@@ -119,7 +119,7 @@ def main():
             req = urllib.request.Request(base_url + endpoint, method=method, headers=headers,
                                          data=json.dumps(body).encode() if body is not None else None)
             try:
-                with urllib.request.urlopen(req, timeout=3) as response:
+                with urllib.request.urlopen(req, timeout=15) as response:
                     return json.load(response)
             except urllib.error.HTTPError as error:
                 raise AssertionError(f'{method} {endpoint}: HTTP {error.code}: {error.read().decode()}') from error

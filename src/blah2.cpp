@@ -2542,6 +2542,7 @@ try
 
   // run process.  Keep capture dormant until all later configuration/DSP setup
   // has succeeded, otherwise a startup exception would strand a joinable thread.
+  std::exception_ptr consumerShutdownError;
   std::thread t1;
   std::thread t2([&]{
     blah2::stream_profile::Consumer streamProfile;
@@ -3844,6 +3845,19 @@ try
       t1.join();
     }
     publishTerminalCaptureAccounting();
+    // Shut down resident/wideband workers before the consumer thread exits:
+    // AutomaticInputRoles rebinding creates replacement workers on this thread,
+    // and Linux PR_SET_PDEATHSIG kills them as soon as the spawning thread exits.
+    try {
+      multiRadar.reset();
+      multiGpuChannelizer.reset();
+      if (multiSharedSource) {
+        multiSharedSource->shutdown();
+        multiSharedSource.reset();
+      }
+    } catch (...) {
+      consumerShutdownError = std::current_exception();
+    }
     });
   t2.join();
   if (t1.joinable()) t1.join();
@@ -3861,7 +3875,8 @@ try
     }
   }
 
-  if(multiSharedSource){multiRadar.reset();multiSharedSource->shutdown();}
+  if (consumerShutdownError) std::rethrow_exception(consumerShutdownError);
+  if (multiSharedSource) { multiRadar.reset(); multiSharedSource->shutdown(); multiSharedSource.reset(); }
   return fixedPublicationFailed||capture->fatal_live_input_failure() ? 1 : 0;
 }
 catch (const StartupInterrupted&) {

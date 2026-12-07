@@ -87,6 +87,7 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
     add_library(blah2GpuVulkan MODULE ${PROJECT_ROOT}/src/process/ambiguity/VulkanBackend.cpp)
     target_compile_features(blah2GpuVulkan PRIVATE cxx_std_17)
     target_compile_definitions(blah2GpuVulkan PRIVATE VKFFT_BACKEND=0)
+    target_include_directories(blah2GpuVulkan PRIVATE ${PROJECT_ROOT}/src)
     target_include_directories(blah2GpuVulkan SYSTEM PRIVATE
       ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS})
     # VkFFT includes glslang_c_interface.h without its parent path.

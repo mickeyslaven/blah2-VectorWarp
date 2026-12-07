@@ -574,6 +574,23 @@ void sharedChecks(const std::string& exe){
  normal->pushRaw(raw,129,0);
  l->resetInput();r->resetInput();normal->reset();normal->pushRaw(raw,901,0);
  l.reset();r.reset();normal->shutdown();normal.reset();reaped();
+ {
+  // Regression: a shared-source worker spawned on a consumer thread (such as
+  // during AutomaticInputRoles rebinding) must shut down cleanly before its
+  // spawning thread exits, while Linux PR_SET_PDEATHSIG remains active.
+  std::exception_ptr workerError;
+  std::thread consumer([&]{
+   try{
+    auto rebound=createSharedSource(capture,"cpu-test-double",o);
+    auto rl=rebound->createLane(c0,o);auto rr=rebound->createLane(c1,o);
+    rebound->pushRaw(raw,0,0);
+    rl.reset();rr.reset();rebound->shutdown();rebound.reset();
+   }catch(...){workerError=std::current_exception();}
+  });
+  consumer.join();
+  if(workerError)std::rethrow_exception(workerError);
+  reaped();
+ }
  setenv("VECTORWARP_TEST_RESIDENT_MODE","reference-error",1);
  auto failed=createSharedSource(capture,"cpu-test-double",o);l=failed->createLane(c0,o);r=failed->createLane(c1,o);
  failed->pushRaw(raw,0,0);

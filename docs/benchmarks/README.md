@@ -12,8 +12,9 @@ the former efficiency-directory copy was redundant.
 
 | Campaign | Retained comparisons | Fork source commit | Source archive SHA-256 |
 | --- | --- | --- | --- |
-| Equal range | [JSON](20260911-equal-range/comparison.json), [CSV](20260911-equal-range/comparison.csv) | `8fa12290c203d85d9b48f57a5a5c0a01a66f7551` | `2239b08347ef1b2466e7f9a10a269ed397939cc3bcea2aa5acc29d68b32fc9bc` |
-| Efficiency | [JSON](20260911-efficiency/comparison.json), [CSV](20260911-efficiency/comparison.csv) | `8ba6e1330fad9fcdbe8a5a54134a712d0959775e` | `ccbd2ec1c379310b0df1be1857570d93dd5306a6b435c63c8e785b7c8084dab6` |
+| December 2026 follow-up (`v0.1.43` series) | [Report](20261207-v0143-followup/REPORT.md), [Reproducibility](20261207-v0143-followup/REPRODUCIBILITY.md), [Kraken CSV](20261207-v0143-followup/kraken-comparison.csv), [Timing boundaries CSV](20261207-v0143-followup/kraken-timing-boundaries.csv), [B210 coherent counts CSV](20261207-v0143-followup/b210-live-coherent-counts.csv), [Chart](20261207-v0143-followup/vectorwarp-benchmark.png) | `c406ea84b46271f7db5cbdf1c513e3144cf8c898` (plus live `v0.1.42` HomePortal observations) | External Strix archives (manifest digests in [REPRODUCIBILITY.md](20261207-v0143-followup/REPRODUCIBILITY.md)) |
+| Equal range (Sept 2026) | [JSON](20260911-equal-range/comparison.json), [CSV](20260911-equal-range/comparison.csv) | `8fa12290c203d85d9b48f57a5a5c0a01a66f7551` | `2239b08347ef1b2466e7f9a10a269ed397939cc3bcea2aa5acc29d68b32fc9bc` |
+| Efficiency (Sept 2026) | [JSON](20260911-efficiency/comparison.json), [CSV](20260911-efficiency/comparison.csv) | `8ba6e1330fad9fcdbe8a5a54134a712d0959775e` | `ccbd2ec1c379310b0df1be1857570d93dd5306a6b435c63c8e785b7c8084dab6` |
 
 Both campaigns use the same input SHA-256
 `1e8d50a5fe62410ead9094d95a57af1d03414e87ac00b8861b75444c7aab12aa`,

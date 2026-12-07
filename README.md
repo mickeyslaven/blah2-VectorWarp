@@ -131,6 +131,15 @@ Current development builds (`v0.1.43` series) include:
   upgrades** across Linux (Ubuntu, Debian, Fedora, DragonOS) and macOS (Apple
   Silicon and Intel). Raspberry Pi is archived and no longer a supported
   platform.
+- **Recorded-IQ and five-lane B210 benchmark evidence:** see the
+  [December 2026 benchmark follow-up report](docs/benchmarks/20261207-v0143-followup/REPORT.md)
+  ([reproducibility & CSVs](docs/benchmarks/20261207-v0143-followup/REPRODUCIBILITY.md),
+  [benchmark index](docs/benchmarks/README.md)) comparing `c406ea84` against
+  pinned upstream `30hours/blah2` (`c821bee`) and older VectorWarp releases on
+  recorded KrakenSDR IQ (`2.40×` / `2.12×` faster with read, `2.79×` / `2.28×`
+  after read) alongside live (`v0.1.42`, `340 ms` median / `407 ms` p95, `0/140`
+  over 500 ms, `11.93M` phase evaluations) and Strix offline replay five-lane
+  30.72 MS/s USRP B210 measurements.
 
 This is a development summary, not a release announcement. Physical hardware
 qualification, final artifact acceptance and soak evidence, and explicit
