@@ -25,6 +25,10 @@ assert.match(source, /if \(onScreen\) modelInstances\.push/,
   '3D renderer culls offscreen aircraft during map interaction');
 assert.match(display, /NavigationControl[\s\S]*showCompass: true, showZoom: false, visualizePitch: true/,
   'map exposes a lightweight bearing and pitch compass');
+assert.match(display, /vectorwarp-map-3d-toggle/,
+  'map exposes an explicit 2D/3D view toggle button');
+assert.match(source, /Math\.abs\(lat\) > 1e-8 \|\| Math\.abs\(lon\) > 1e-8/,
+  'map rejects placeholder (0, 0) coordinates instead of centering over the ocean');
 
 const dom = new JSDOM(`<!doctype html><body data-insight-view="locations">
   <span id="view-state"></span><div id="view-root"></div></body>`,

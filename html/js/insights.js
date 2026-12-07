@@ -636,8 +636,9 @@
     const health = healthSnapshot(config, timing, tracker, adsb, detection);
     const nodeCards = statusRows.map(({node, status}) => {
       const nodeChannels = channels.filter(channel => channel.nodeId === node.id).length;
-      const processor = status?.processor?.state || status?.processor?.input || 'unknown';
-      return `<article class="health-row"><span class="health-indicator ${status?.radar === 'receiving' ? 'good' : status ? 'warning' : 'bad'}"></span><div><strong>${escapeHtml(node.label)}</strong><small>${nodeChannels} channel${nodeChannels === 1 ? '' : 's'} · ${escapeHtml(processor)}</small></div><b>${escapeHtml(status?.radar || 'Unavailable')}</b></article>`;
+      const processor = humanize(status?.processor?.state || status?.processor?.input || 'unknown');
+      const radarState = status?.radar ? humanize(status.radar) : 'Unavailable';
+      return `<article class="health-row"><span class="health-indicator ${status?.radar === 'receiving' ? 'good' : status ? 'warning' : 'bad'}"></span><div><strong>${escapeHtml(node.label)}</strong><small>${nodeChannels} channel${nodeChannels === 1 ? '' : 's'} · ${escapeHtml(processor)}</small></div><b>${escapeHtml(radarState)}</b></article>`;
     }).join('');
     renderHtml(root, `<div class="insight-stats insight-stats-four">
       ${card(detections.length, aggregate ? `Detections across ${channels.length} channels` : `${selectedLaneLabel()} detections in latest CPI`)}
@@ -706,7 +707,7 @@
     const accumulationValue = coherentActive ? 'Phase-coherent' :
       tbd.enable === true ? `${depth}-CPI power TBD` : depth > 1 ? `${depth}-CPI power` : 'Single CPI';
     const accumulationDetail = coherentActive ? (fp ?
-      `${depth}-CPI TBD · ${fp.available_cpis ?? 0} CPIs ready · ${fp.exclusion_reason === 'none' ? 'active' : fp.exclusion_reason}` :
+      `${depth}-CPI TBD · ${fp.available_cpis ?? 0} CPIs ready · ${fp.exclusion_reason === 'none' ? 'active' : humanize(fp.exclusion_reason)}` :
       `${depth}-CPI track-before-detect`) : '';
     const rows = healthRow('Radar frames', ageMs === null ? 'Unavailable' : ageMs < 1000 ? 'Live' : `${number(ageMs / 1000, 1)} s late`, frameDetail, freshnessTone) +
       healthRow('Processing load', load === null ? 'Unavailable' : `${number(load, 0)}%`, processMs === null ? '' : `${number(processMs, 1)} / ${number(hop, 1)} ms`, loadTone) +
@@ -753,7 +754,7 @@
         JSON.stringify(activityHistory)); } catch (_) { /* Storage is optional. */ }
     }
     const latest = activityHistory[activityHistory.length - 1] || {};
-    renderHtml(document.getElementById('view-summary'), `${card(latest.detections ?? 0, 'Latest detections')}${card(latest.tracks ?? 0, 'Radar tracks')}${card(Number.isFinite(latest.snr) ? `${number(latest.snr, 1)} dB` : 'None', 'Strongest return')}${card(activityHistory.length, 'Samples this browser session')}`);
+    renderHtml(document.getElementById('view-summary'), `${card(latest.detections ?? 0, 'Latest detections')}${card(latest.tracks ?? 0, latest.tracks === 1 ? 'Radar track' : 'Radar tracks')}${card(Number.isFinite(latest.snr) ? `${number(latest.snr, 1)} dB` : 'None', 'Strongest return')}${card(activityHistory.length, activityHistory.length === 1 ? 'Sample this browser session' : 'Samples this browser session')}`);
     renderDetail(`<div class="view-note" title="Detection and track history is collected in this browser tab. Processing load covers all channels.">Channel · ${escapeHtml(selectedLaneLabel())}</div>`);
     const x = activityHistory.map(item => new Date(item.time));
     const traces = [
@@ -1068,7 +1069,17 @@
       map._vectorwarpBackgroundSyncPending = false;
       const imageryLayers = (map.getStyle?.()?.layers || []).map(layer => layer.id)
         .filter(id => id.startsWith('vectorwarp-local-imagery-'));
-      const aerial = mapBackgroundMode === 'aerial' && imageryLayers.length > 0;
+      const hasLocalImagery = imageryLayers.length > 0;
+      const backgroundSelect = document.getElementById('map-background-mode');
+      const aerialOption = backgroundSelect?.querySelector?.('option[value="aerial"]');
+      if (aerialOption) {
+        aerialOption.textContent = hasLocalImagery ?
+          'Aerial imagery + roads' : 'Aerial imagery (no offline pack)';
+        aerialOption.disabled = !hasLocalImagery;
+      }
+      if (backgroundSelect && !hasLocalImagery && backgroundSelect.value === 'aerial')
+        backgroundSelect.value = 'street';
+      const aerial = mapBackgroundMode === 'aerial' && hasLocalImagery;
       if (map.getLayer('vectorwarp-basemap'))
         map.setPaintProperty('vectorwarp-basemap', 'raster-opacity', aerial ? 0 : 1);
       for (const id of imageryLayers)
@@ -1440,17 +1451,22 @@
         if (refreshLabels) {
         layer._lastLabelUpdate = updateNow;
         const occupied = [];
-        for (const {item} of layer._siteMarkers.values()) {
+        const overlaps = box => occupied.some(other => !(box.right + 4 <= other.left ||
+          box.left >= other.right + 4 || box.bottom + 3 <= other.top || box.top >= other.bottom + 3));
+        const siteEntries = [...layer._siteMarkers.values()].sort((left, right) =>
+          Number(left.item.kind === 'transmitter') - Number(right.item.kind === 'transmitter'));
+        for (const {item, marker} of siteEntries) {
           const point = map.project([Number(item.lon), Number(item.lat)]);
-          occupied.push(item.kind === 'transmitter' ?
+          const box = item.kind === 'transmitter' ?
             {left: point.x + 18, right: point.x + 164, top: point.y - 54, bottom: point.y - 18} :
-            {left: point.x - 164, right: point.x - 16, top: point.y - 10, bottom: point.y + 20});
+            {left: point.x - 164, right: point.x - 16, top: point.y - 10, bottom: point.y + 20};
+          const collide = item.kind === 'transmitter' && overlaps(box);
+          marker.classList?.toggle('label-hidden', collide);
+          if (!collide) occupied.push(box);
         }
         const mobile = mapWidth <= 760;
         const labelLimit = mapZoom < 6 ? (mobile ? 3 : 4) :
           mapZoom < 7.5 ? (mobile ? 4 : 6) : (mobile ? 5 : 8);
-        const overlaps = box => occupied.some(other => !(box.right + 4 <= other.left ||
-          box.left >= other.right + 4 || box.bottom + 3 <= other.top || box.top >= other.bottom + 3));
         aircraftLabelCandidates.sort((left, right) =>
           Number(right.selected) - Number(left.selected) ||
           Number(right.radarTracked) - Number(left.radarTracked) ||
@@ -1560,9 +1576,13 @@
     const currentTrackStates = new Set(['ACTIVE', 'CONFIRMED']);
     const showStationary = parameters.get('showStationary') === '1';
     const siteList = [], seenRx = new Set(), seenTx = new Set();
-    const addSite = (site, kind, fallbackName) => {
+    const validSiteCoords = site => {
       const lat = finite(site?.latitude), lon = finite(site?.longitude);
-      if (lat === null || lon === null) return;
+      return lat !== null && lon !== null && (Math.abs(lat) > 1e-8 || Math.abs(lon) > 1e-8);
+    };
+    const addSite = (site, kind, fallbackName) => {
+      if (!validSiteCoords(site)) return;
+      const lat = finite(site.latitude), lon = finite(site.longitude);
       const key = `${lat.toFixed(4)}:${lon.toFixed(4)}`;
       const seen = kind === 'receiver' ? seenRx : seenTx;
       if (seen.has(key)) return;
@@ -1638,12 +1658,14 @@
       for (const node of nodes) {
         const nodeConfig = nodeConfigs.get(node.id);
         addSite(nodeConfig?.location?.tx, 'transmitter', 'Illuminator');
-        for (const lane of array(nodeConfig?.process?.multi_illuminator?.illuminators))
-          if (lane?.enabled !== false && lane?.transmitter) addSite(lane.transmitter, 'transmitter', lane.id);
+        for (const lane of array(nodeConfig?.process?.multi_illuminator?.illuminators)) {
+          const laneTx = lane?.transmitter || lane?.transmitter_location;
+          if (lane?.enabled !== false && laneTx) addSite(laneTx, 'transmitter', lane.id);
+        }
       }
       receiver = siteList.find(site => site.kind === 'receiver') || config?.location?.rx || {};
       transmitter = siteList.find(site => site.kind === 'transmitter') || config?.location?.tx || {};
-      if ([receiver.latitude, receiver.longitude, transmitter.latitude, transmitter.longitude].some(v => finite(v) === null))
+      if (!validSiteCoords(receiver) || !validSiteCoords(transmitter))
         return renderMissingSites();
       coverage = showRadarCoverageOnMap ? mergeFederatedCoverage(
         coverageSettled.filter(e => e.status === 'fulfilled').map(e => e.value), receiver) : null;
@@ -1729,7 +1751,13 @@
         }));
       receiver = config?.location?.rx || {};
       transmitter = config?.location?.tx || {};
-      if ([receiver.latitude, receiver.longitude, transmitter.latitude, transmitter.longitude].some(v => finite(v) === null))
+      if (!validSiteCoords(transmitter)) {
+        const fallbackLaneTx = array(laneContext?.illuminators)
+          .map(lane => lane?.transmitter || lane?.transmitter_location)
+          .find(validSiteCoords);
+        if (fallbackLaneTx) transmitter = fallbackLaneTx;
+      }
+      if (!validSiteCoords(receiver) || !validSiteCoords(transmitter))
         return renderMissingSites();
       const resolution = rangeResolutionKm(config) ?? .1;
       rawDetections = detectionRows(detection).filter(item => item.delay !== null && item.delay > 0);
@@ -1861,7 +1889,7 @@
     renderSelectedAircraftCard(mapAircraft);
     renderAircraftOverlays(mapAircraft, siteList, radarTrackOverlays, showRadarCoverageOnMap ? coverage : null);
     const trackStateLabel = tracks.length || independentPositions.length ?
-      `${tracks.length} channel tracks · ${independentPositions.length} independent radar positions · ${mapAircraft.length} aircraft shown${showRadarTracksOnMap ? ' · ellipses shown' : ''}` :
+      `${tracks.length} channel ${tracks.length === 1 ? 'track' : 'tracks'} · ${independentPositions.length} independent radar ${independentPositions.length === 1 ? 'position' : 'positions'} · ${mapAircraft.length} aircraft shown${showRadarTracksOnMap ? ' · ellipses shown' : ''}` :
       'No current radar tracks';
     setState(aircraftError || trackStateLabel,
       aircraftError ? 'warning' : independentPositions.length || tracks.length && showRadarTracksOnMap ? 'good' : 'warning');
@@ -1965,15 +1993,16 @@
     let statistics, aggregate;
     if (combinedScope) {
       const kiosk = timing === 'provisional' && document.body.classList?.contains('distance-view');
+      const displayMode = kiosk ? 'kiosk' : 'dashboard';
       const rows = await federatedNodeJson(
-        `/api/live-scorecard/association-basis?timing=${timing}` +
-          (kiosk ? '&display=kiosk' : ''), fleet);
+        `/api/live-scorecard/association-basis?timing=${timing}&display=${displayMode}`, fleet);
       // Read node availability first so an all-node outage keeps the established
       // cache/error semantics instead of being hidden by a secondary aggregate
       // request failure. The coordinator summary is already cached server-side.
-      const networkSummary = kiosk ?
-        await allChannelJson('/api/federation/statistics-summary').catch(() => {
-          throw new Error('No radar node statistics could be refreshed');
+      const networkSummary = timing === 'provisional' ?
+        await allChannelJson('/api/federation/statistics-summary').catch(error => {
+          if (kiosk) throw new Error('No radar node statistics could be refreshed');
+          return null;
         }) : null;
       aggregate = networkAssociationAggregate(rows, fleet, networkSummary);
       if (aggregate.unavailable_reason) {

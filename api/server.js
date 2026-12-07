@@ -651,7 +651,6 @@ app.use(function(req, res, next) {
   res.header('Pragma', 'no-cache');
   next();
 });
-installMapImageryRoutes(app);
 const federationNodeId = process.env.VECTORWARP_NODE_ID ||
   os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) ||
   'vectorwarp-node';
@@ -661,6 +660,9 @@ const nodeFederation = installNodeFederation(app, undefined, {config,
     evidenceStatistics?.acceptGeolocation?.(frame);
     provisionalEvidenceStatistics?.acceptGeolocation?.(frame);
   }});
+// Register map imagery after federation middleware so proxied /api/map/imagery
+// requests carry X-VectorWarp-Node-Id and pass peer identity verification.
+installMapImageryRoutes(app);
 app.options('*', (req, res) => {
   if (['/api/config', '/api/config/validate', '/capture/toggle'].includes(req.path) && !configWriteOriginAllowed(req))
     return res.status(403).json({ok: false,
@@ -997,9 +999,10 @@ app.get('/api/live-scorecard/association-basis', async (req, res, next) => {
     const timing = req.query.timing === 'exact' ? 'exact' : 'provisional';
     const compact = String(req.query.compact) === 'true';
     const kiosk = req.query.display === 'kiosk';
+    const dashboard = req.query.display === 'dashboard';
     if (multiIlluminatorEvidence?.enabled)
       return await sendDisplayResponse(req, res,
-        multiIlluminatorEvidence.associationBasis({timing, compact, kiosk}));
+        multiIlluminatorEvidence.associationBasis({timing, compact, kiosk, dashboard}));
     const statistics = timing === 'exact' ? evidenceStatistics :
       provisionalEvidenceStatistics;
     const status = compact || kiosk ? statistics.associationStatus() : statistics.liveStatus();
@@ -1012,8 +1015,26 @@ app.get('/api/live-scorecard/association-basis', async (req, res, next) => {
         cpi_exposure: status.current_setup_lifetime?.cpi_exposure}),
         ...(compact ? {operational_track_window: status.operational_track_window} : {})}]});
     const population = status.track_population || {};
+    const rawPasses = typeof statistics.associationPasses === 'function' ?
+      statistics.associationPasses() : [];
+    const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+    const dashboardPasses = rawPasses.map(pass => ({
+      hex: pass.hex, started_at: pass.started_at, finalized_at: pass.finalized_at,
+      detected: pass.detected === true, tracked: pass.tracked === true,
+      ...((Number(pass.finalized_at) || Number(pass.started_at) || 0) >= cutoff24h ? {
+        azimuth_bands: pass.azimuth_bands,
+        azimuth_elevation_bands: pass.azimuth_elevation_bands,
+        receiver_slant_range_bands: pass.receiver_slant_range_bands
+      } : {})
+    }));
     const channel = {selected_channel: 'primary',
-        measured_track_basis: statistics.measuredTrackBasis(),
+        ...(dashboard && timing === 'provisional' ? {} : {
+          measured_track_basis: dashboard ?
+            compactBasis(unionBasis([statistics.measuredTrackBasis()])) :
+            statistics.measuredTrackBasis()}),
+        ...(dashboard ? {
+          measured_track_coverage: status.current_setup_lifetime?.measured_track_coverage,
+          cpi_exposure: status.current_setup_lifetime?.cpi_exposure} : {}),
         updated_at: status.updated_at,
         association_statistics: associationStatistics(status),
         false_rates: status.false_rates || null,
@@ -1024,8 +1045,7 @@ app.get('/api/live-scorecard/association-basis', async (req, res, next) => {
         range_pd_curve: status.range_pd_curve || null,
         track_population: {...population,
           aircraft_like_candidates: (population.aircraft_like_candidates || []).slice(0, 10)},
-        passes: typeof statistics.associationPasses === 'function' ?
-          statistics.associationPasses() : []};
+        passes: dashboard ? dashboardPasses : rawPasses};
     await sendDisplayResponse(req, res, {schema: 'vectorwarp-association-basis-v1',
       timing_policy: timing, channels: [channel]});
   } catch (error) { next(error); }
@@ -2214,6 +2234,24 @@ app.use((error, req, res, next) => {
       .json({ok: false, errors: ['The configuration request is not valid JSON.']});
   next(error);
 });
+// Convenience redirects for short top-level routes and the bare /display/ index.
+const SHORT_PAGE_REDIRECTS = {
+  '/display': '/controller',
+  '/display/': '/controller',
+  '/map': '/display/locations',
+  '/map/': '/display/locations',
+  '/settings': '/display/configuration',
+  '/settings/': '/display/configuration',
+  '/diagnostics': '/display/diagnostics',
+  '/diagnostics/': '/display/diagnostics'
+};
+app.use((req, res, next) => {
+  if (req.method !== 'GET') return next();
+  const destination = SHORT_PAGE_REDIRECTS[req.path];
+  if (!destination) return next();
+  const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+  return res.redirect(302, `${destination}${query}`);
+});
 // When serving the UI directly, advertise this actual API port. A static web
 // server can keep using ?apiPort=PORT or a same-origin reverse proxy.
 app.use((req, res, next) => {
@@ -2293,6 +2331,10 @@ function listenData(server, name) {
 function jsonStreamServer(name, onFrame) {
   return net.createServer(socket => {
     const connection = radarSession.open(name);
+    const priorError = serviceErrors.get(name);
+    if (typeof priorError === 'string' &&
+        /^.+ connection: (?:ECONNRESET|EPIPE|ETIMEDOUT)$/.test(priorError))
+      serviceErrors.delete(name);
     const telemetry = name === 'timestamp' || name === 'timing';
     const feed = jsonFrames((frame, parsed) => {
       if ((gainPublicationBlocked || retiredPublicationError) && !telemetry) return;

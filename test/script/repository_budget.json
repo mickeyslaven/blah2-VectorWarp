@@ -17749,6 +17749,501 @@
       "purpose": "Shut down role-rebound resident/wideband workers on the consumer thread before exit under Linux PR_SET_PDEATHSIG, enable full-GPU canonical mode and bounded presentation heatmaps on normal interactive UI file replay (keeping strict fixedPublicationSourceEpoch research runs on final_products_only and qualification runs excluded), fix standalone bench/ blah2GpuVulkan include path, and publish sanitized December 2026 follow-up benchmark evidence.",
       "rejected_reuse": "Weakening PR_SET_PDEATHSIG or keeping offlineReplay unconditionally disabled in usesFullResidentCanonicalPipeline left interactive UI file replays without delay-Doppler heatmaps and caused capture-era ATSC configs to fail replay startup.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero private IQ, configs, site labels, or raw outputs committed."
+    },
+    {
+      "metric": "lines:api",
+      "from": 28220,
+      "to": 28280,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "lines:html",
+      "from": 16182,
+      "to": 16395,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_bytes:api/server.js",
+      "from": 139940,
+      "to": 142034,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_bytes:html/js/common.js",
+      "from": 134313,
+      "to": 136510,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_bytes:html/js/config_ui.js",
+      "from": 208779,
+      "to": 209201,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_bytes:html/js/insights.js",
+      "from": 227898,
+      "to": 229600,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_bytes:html/lib/blah2.css",
+      "from": 157505,
+      "to": 158485,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_bytes:src/blah2.cpp",
+      "from": 223544,
+      "to": 223563,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_lines:api/server.js",
+      "from": 2475,
+      "to": 2517,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_lines:html/js/common.js",
+      "from": 2473,
+      "to": 2518,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_lines:html/js/config_ui.js",
+      "from": 3779,
+      "to": 3791,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "oversized_lines:html/js/insights.js",
+      "from": 2874,
+      "to": 2903,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:build-integration/contracts",
+      "from": 1904037,
+      "to": 1904056,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:build-release/contracts",
+      "from": 423308,
+      "to": 425402,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:evidence-api",
+      "from": 339534,
+      "to": 340671,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:installation/contracts",
+      "from": 255686,
+      "to": 257780,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:native-runtime",
+      "from": 223544,
+      "to": 223563,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:operational-tools/contracts",
+      "from": 695075,
+      "to": 699366,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9872776,
+      "to": 9887991,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:runtime-api",
+      "from": 523391,
+      "to": 525485,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:runtime-api/contracts",
+      "from": 943918,
+      "to": 945055,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:ui-insights",
+      "from": 257956,
+      "to": 259658,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:ui-insights/contracts",
+      "from": 134177,
+      "to": 136374,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:ui-presentation",
+      "from": 356106,
+      "to": 360158,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:ui-presentation/contracts",
+      "from": 747212,
+      "to": 755125,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:ui-settings",
+      "from": 290213,
+      "to": 294227,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:ui-shared",
+      "from": 138746,
+      "to": 140943,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:build-release/contracts",
+      "from": 8541,
+      "to": 8583,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:evidence-api",
+      "from": 5997,
+      "to": 6015,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:installation/contracts",
+      "from": 4308,
+      "to": 4350,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:operational-tools/contracts",
+      "from": 12180,
+      "to": 12267,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181320,
+      "to": 181593,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:runtime-api",
+      "from": 9285,
+      "to": 9327,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:runtime-api/contracts",
+      "from": 16262,
+      "to": 16280,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:ui-insights",
+      "from": 3417,
+      "to": 3446,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:ui-insights/contracts",
+      "from": 2473,
+      "to": 2518,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:ui-presentation",
+      "from": 4346,
+      "to": 4419,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:ui-presentation/contracts",
+      "from": 11836,
+      "to": 11976,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:ui-settings",
+      "from": 4881,
+      "to": 4947,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_lines:ui-shared",
+      "from": 2560,
+      "to": 2605,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:build-integration/contracts",
+      "from": 470356,
+      "to": 470359,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:build-release/contracts",
+      "from": 99976,
+      "to": 100502,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:evidence-api",
+      "from": 78140,
+      "to": 78372,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:installation/contracts",
+      "from": 60059,
+      "to": 60585,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:native-runtime",
+      "from": 44752,
+      "to": 44755,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:operational-tools/contracts",
+      "from": 169309,
+      "to": 170391,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2500672,
+      "to": 2504576,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:runtime-api",
+      "from": 129048,
+      "to": 129574,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:runtime-api/contracts",
+      "from": 223804,
+      "to": 224036,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:ui-insights",
+      "from": 73805,
+      "to": 74188,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:ui-insights/contracts",
+      "from": 34952,
+      "to": 35508,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:ui-presentation",
+      "from": 106364,
+      "to": 107587,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:ui-presentation/contracts",
+      "from": 198826,
+      "to": 200746,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:ui-settings",
+      "from": 73824,
+      "to": 74805,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
+    },
+    {
+      "metric": "context_tokens:ui-shared",
+      "from": 36165,
+      "to": 36721,
+      "owner": "v0.1.43 live UI acceptance fixes, 2026-12-07",
+      "purpose": "Fix live spectrum publishing in canonical resident mode, clear stale socket reset errors on reconnect, attach federation node identity to /api/map/imagery, add bounded display=dashboard statistics transport, add Map 2D/3D toggle and (0,0) guard, restore Setup Assistant draft on Cancel with receiver conflict adaptation, add Delay-Doppler scrollZoom reset, and add short route redirects.",
+      "rejected_reuse": "Omitting server-side dashboard slimming or client guards left 48 MB statistics hangs, 502 imagery proxy errors, false RADAR ERROR banners, ocean map centering, and destructive Setup Assistant Cancel behavior.",
+      "cleanup_plan": "Exact post-fix ceiling; future UI refactors should keep presentation helpers modular and ratchet down when consolidated."
     }
   ],
   "context_snapshot": {

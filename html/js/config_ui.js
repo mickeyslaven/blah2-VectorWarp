@@ -408,7 +408,18 @@ function refreshSetupAssistant() {
     },
     saveStep: () => saveConfiguration('pending'),
     saveError: () => document.getElementById('config-message')?.firstChild?.nodeValue || '',
-    save: () => saveConfiguration()
+    save: () => saveConfiguration(),
+    restoreDraft: snapshot => {
+      if (validationTimer) window.clearTimeout(validationTimer);
+      validationSequence += 1;
+      validationErrors = [];
+      validatedSnapshot = null;
+      activeConfig = JSON.parse(JSON.stringify(snapshot));
+      displayFieldErrors([]);
+      showMessage('');
+      renderEditor();
+      scheduleValidation();
+    }
   });
 }
 
@@ -1261,7 +1272,7 @@ function illuminatorListInput(value, path) {
     });
     siteSummary.className = 'config-field-help transmitter-site-summary';
     siteSummary.textContent = [...enabledSites].map(([site, lanes]) =>
-      `${site.replace(/^site:/, '')}: ${lanes.join(', ')}`).join(' · ') || 'No enabled channels';
+      `${site.startsWith('site:') ? site.slice(5) : 'Unassigned site'}: ${lanes.join(', ')}`).join(' · ') || 'No enabled channels';
     wrapper.appendChild(siteSummary);
     items.forEach((item, index) => {
       const card = document.createElement('fieldset');
@@ -3667,6 +3678,7 @@ async function renderConfiguration() {
         activeConfig = JSON.parse(originalConfig);
         showMessage('Changes discarded.');
       }
+      displayFieldErrors([]);
       renderEditor();
       scheduleValidation();
     });

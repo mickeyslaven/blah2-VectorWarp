@@ -3403,7 +3403,7 @@ try
               (multiSpectrumFrame++ % multiSpectrumStride) == 0;
             const bool fullMapCadence =
               (multiMapFrame++ % multiFullMapStride) == 0;
-            const bool publishSpectrum = !canonicalResident && !recoveringBacklog && spectrumCadence;
+            const bool publishSpectrum = spectrumAnalyser && !fixedSourceEpoch && !recoveringBacklog && spectrumCadence;
             // Direct displays do not yet retain a metadata-only map across
             // frames, so give them a bounded presentation raster every CPI.
             // Channelized views own that cache and can use the slower cadence.

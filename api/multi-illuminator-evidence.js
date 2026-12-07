@@ -528,11 +528,13 @@ class MultiIlluminatorEvidence {
       illuminators: channels.map(present)};
   }
 
-  associationBasis({timing = 'exact', compact = false, kiosk = false} = {}) {
+  associationBasis({timing = 'exact', compact = false, kiosk = false, dashboard = false} = {}) {
     this.kioskAssociationBasisCache ||= new Map();
-    const cached = kiosk ? this.kioskAssociationBasisCache.get(timing) : null;
+    const cacheKey = kiosk ? `kiosk:${timing}` : dashboard ? `dashboard:${timing}` : null;
+    const cached = cacheKey ? this.kioskAssociationBasisCache.get(cacheKey) : null;
     if (cached && Date.now() - cached.timestamp < 10000) return cached.value;
     const bases = [];
+    const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
     const channels = [...this.lanes.values()].map(lane => {
       const statistics = timing === 'provisional' ? lane.operational : lane.exact;
       const status = (compact || kiosk) && typeof statistics.associationStatus === 'function' ?
@@ -546,8 +548,25 @@ class MultiIlluminatorEvidence {
         cpi_exposure: status.current_setup_lifetime?.cpi_exposure}),
         ...(compact ? {operational_track_window: status.operational_track_window} : {})};
       const population = status.track_population || {};
+      const rawPasses = typeof statistics.associationPasses === 'function' ?
+        statistics.associationPasses() : [];
+      const dashboardPasses = dashboard ? rawPasses.map(pass => ({
+        hex: pass.hex, started_at: pass.started_at, finalized_at: pass.finalized_at,
+        detected: pass.detected === true, tracked: pass.tracked === true,
+        ...((Number(pass.finalized_at) || Number(pass.started_at) || 0) >= cutoff24h ? {
+          azimuth_bands: pass.azimuth_bands,
+          azimuth_elevation_bands: pass.azimuth_elevation_bands,
+          receiver_slant_range_bands: pass.receiver_slant_range_bands
+        } : {})
+      })) : rawPasses;
       const channel = {identity: identity(lane.illuminator, statistics),
-        measured_track_basis: statistics.measuredTrackBasis(),
+        ...(dashboard && timing === 'provisional' ? {} : {
+          measured_track_basis: dashboard ?
+            measuredCoverage.compactBasis(measuredCoverage.unionBasis([statistics.measuredTrackBasis()])) :
+            statistics.measuredTrackBasis()}),
+        ...(dashboard ? {
+          measured_track_coverage: status.current_setup_lifetime?.measured_track_coverage,
+          cpi_exposure: status.current_setup_lifetime?.cpi_exposure} : {}),
         selected_channel: lane.illuminator.id, updated_at: status.updated_at,
         association_statistics: associationStatistics(status),
         false_rates: status.false_rates || null,
@@ -558,13 +577,12 @@ class MultiIlluminatorEvidence {
         range_pd_curve: status.range_pd_curve || null,
         track_population: {...population,
           aircraft_like_candidates: (population.aircraft_like_candidates || []).slice(0, 10)},
-        passes: typeof statistics.associationPasses === 'function' ?
-          statistics.associationPasses() : []};
+        passes: dashboardPasses};
       return channel;
     });
     const value = {schema: 'vectorwarp-association-basis-v1', timing_policy: timing, channels,
       ...(compact ? {measured_track_basis: measuredCoverage.compactBasis(measuredCoverage.unionBasis(bases))} : {})};
-    if (kiosk) this.kioskAssociationBasisCache.set(timing, {timestamp: Date.now(), value});
+    if (cacheKey) this.kioskAssociationBasisCache.set(cacheKey, {timestamp: Date.now(), value});
     return value;
   }
 

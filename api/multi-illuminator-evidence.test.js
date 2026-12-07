@@ -137,6 +137,11 @@ assert.ok(kioskBasis.channels.every(channel => channel.measured_track_basis === 
   channel.passes === undefined), 'Kiosk polling does not rescan retained evidence');
 assert.strictEqual(evidence.associationBasis({timing: 'exact', kiosk: true}), kioskBasis,
   'Kiosk polling reuses the bounded display aggregate');
+const dashboardBasis = evidence.associationBasis({timing: 'provisional', dashboard: true});
+assert.ok(dashboardBasis.channels.every(channel => channel.measured_track_basis === undefined &&
+  Array.isArray(channel.passes)), 'Provisional dashboard basis omits raw interval arrays while preserving slim passes');
+assert.strictEqual(evidence.associationBasis({timing: 'provisional', dashboard: true}), dashboardBasis,
+  'Dashboard polling reuses the cached bounded aggregate');
 evidence.close();
 assert.ok(created.every(value => value.exact.closed && value.operational.closed));
 assert.equal(fakeSuspiciousLedger.closed, true);
