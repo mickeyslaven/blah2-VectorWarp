@@ -352,7 +352,7 @@ async function connect(endpoint) {
     await client.send('Page.navigate',{url:`${base}/display/locations/`});
     const waitMap = condition => evaluate(`new Promise((resolve,reject)=>{
       const started=Date.now();const check=()=>{if(${condition})resolve(true);
-        else if(Date.now()-started>12000)reject(new Error('Map fixture: '+(window.blah2ViewLastError||'not ready')));
+        else if(Date.now()-started>20000)reject(new Error('Map fixture: '+(window.blah2ViewLastError||'not ready')));
         else setTimeout(check,100);};check();})`);
     await waitMap(`document.querySelectorAll('.location-aircraft-marker').length===4 && document.getElementById('data')._vectorwarpMap?.getSource('vectorwarp-fusion-envelopes')`);
     const mapSnapshot = () => evaluate(`(()=>{

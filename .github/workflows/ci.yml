@@ -281,14 +281,19 @@ jobs:
             local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
             "$@" >"$log" 2>&1 & pids+=("$!")
           }
+          flush_checks() {
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"; echo "::endgroup::"
+            done
+            pids=(); cmds=(); logs=()
+          }
           run_check env VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node test/browser/fusion-responsive.cjs
           run_check node test/browser/statistics.cjs
+          flush_checks
           run_check node test/browser/all-routes-layout.cjs
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"; echo "::endgroup::"
-          done
+          flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve browser evidence
         if: always()

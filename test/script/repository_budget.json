@@ -17538,11 +17538,15 @@
         ],
         "context_characters:production": [
           9870754,
-          9871469
+          9871602
         ],
         "context_characters:qualified-private-gpu": [
           974432,
           974447
+        ],
+        "context_characters:release-ci": [
+          180602,
+          180735
         ],
         "context_lines:build-integration": [
           2078,
@@ -17562,7 +17566,11 @@
         ],
         "context_lines:production": [
           181276,
-          181292
+          181297
+        ],
+        "context_lines:release-ci": [
+          3483,
+          3488
         ],
         "context_tokens:build-integration": [
           18268,
@@ -17586,11 +17594,19 @@
         ],
         "context_tokens:production": [
           2500324,
-          2500466
+          2500487
         ],
         "context_tokens:qualified-private-gpu": [
           286081,
           286086
+        ],
+        "context_tokens:release-ci": [
+          42642,
+          42663
+        ],
+        "lines:.github": [
+          3483,
+          3488
         ],
         "lines:Formula": [
           170,
