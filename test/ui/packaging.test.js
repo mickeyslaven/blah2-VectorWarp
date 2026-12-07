@@ -199,7 +199,7 @@ const releaseWorkflow = read('.github/workflows/release-packages.yml');
 const standaloneWorkflow = read('.github/workflows/macos-standalone.yml');
 const releaseCommands = releaseWorkflow.replace(/\\\n\s*/g, ' ').split('\n');
 const debHackrfInstalls = releaseCommands.filter(line => /apt-get install|apt-install-with-retry\.sh/.test(line) && /\blibhackrf-dev\b/.test(line));
-const rpmHackrfInstalls = releaseCommands.filter(line => /dnf --assumeyes install/.test(line) && /\bhackrf-devel\b/.test(line));
+const rpmHackrfInstalls = releaseCommands.filter(line => /dnf --assumeyes(?:\s+--setopt=\S+)* install/.test(line) && /\bhackrf-devel\b/.test(line));
 assert.doesNotMatch(releaseWorkflow, /\blibhackrf-devel\b/, 'Fedora calls its SDK package hackrf-devel');
 assert.equal(debHackrfInstalls.length, 2,
   'The native and isolated Debian-family builders each need the complete SDK once');
