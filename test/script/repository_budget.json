@@ -18469,6 +18469,42 @@
       "purpose": "Route trusted same-repo ARM64 jobs in macos-standalone.yml, macos.yml (macos-browser), and homebrew.yml onto self-hosted vectorwarp-macos-arm64 (with hosted macos-15 fallback for fork PRs), serialize timing-sensitive CTests on 3-core macos-15-intel with 1 performance retry, add dnf fastestmirror/minrate/timeout resilience for Fedora packaging, run pre-tag ManifestTests/HomepageTests in release-packages.yml, and align v0.1.46 pins.",
       "rejected_reuse": "Leaving ARM64 standalone/browser/homebrew jobs on GitHub's starved macos-15 pool repeatedly stalled releases for hours; parallelizing timing-sensitive CTests on 3-core Intel VMs caused repeated transient aborts.",
       "cleanup_plan": "Exact ceiling for the reviewed workflow/packaging fixes; ratchet down when consolidated."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9890003,
+      "to": 9890021,
+      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
+      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
+      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+    },
+    {
+      "metric": "context_characters:release-ci",
+      "from": 182574,
+      "to": 182592,
+      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
+      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
+      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2505157,
+      "to": 2505165,
+      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
+      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
+      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
+    },
+    {
+      "metric": "context_tokens:release-ci",
+      "from": 43191,
+      "to": 43199,
+      "owner": "v0.1.46 macOS 26.0 Tahoe standalone minimum OS for self-hosted ARM64 runner, 2026-12-07",
+      "purpose": "Pass --minimum-os 26.0 to package-macos-standalone.py stage so standalone builds on the local macOS 26.6.1 Tahoe ARM64 runner (arm64_tahoe Homebrew bottles) pass deployment-target auditing and match x86_64 universal assembly, and update the website macOS download label truthfully to macOS 26+.",
+      "rejected_reuse": "Leaving minimum_os at 15.0 rejected every arm64_tahoe Homebrew bottle (minos 26.0) on the local self-hosted ARM64 runner.",
+      "cleanup_plan": "Exact +18-char ceiling for --minimum-os 26.0."
     }
   ],
   "context_snapshot": {
