@@ -19,7 +19,7 @@ class ReleaseCitationTests(unittest.TestCase):
 
     def test_rejects_tag_version_mismatch(self):
         with self.assertRaisesRegex(ValueError, "does not match release tag"):
-            MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.43")
+            MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.44")
 
     def test_validates_zenodo_doi_and_readme_sync(self):
         base = (ROOT / "CITATION.cff").read_text(encoding="utf-8")

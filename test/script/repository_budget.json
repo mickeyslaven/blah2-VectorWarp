@@ -17176,6 +17176,10 @@
           1901418,
           1902978
         ],
+        "context_characters:build-release": [
+          671196,
+          671197
+        ],
         "context_characters:build-release/contracts": [
           423120,
           423308
@@ -17218,7 +17222,7 @@
         ],
         "context_characters:production": [
           9839167,
-          9870656
+          9870657
         ],
         "context_characters:qualified-private-gpu": [
           968616,
