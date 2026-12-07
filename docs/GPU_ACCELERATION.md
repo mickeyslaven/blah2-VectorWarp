@@ -339,7 +339,8 @@ testGpuWidebandPhysical`; it compares both lane rates with independent CPU outpu
 Linux) for full-GPU coherent (`phase_coherent: true`) and noncoherent
 (`phase_coherent: false`) canonical processing: reference/ATSC remodulation,
 spectrum, clutter cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded
-GPU-downsampled presentation delay–Doppler maps in live canonical mode. It uses
+GPU-downsampled presentation delay–Doppler maps in live and interactive
+file-replay canonical mode. It uses
 FP32 + 48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
 requirement, so both FP32-only and FP64 Vulkan GPUs execute and qualify when
 clutter cancellation and a valid array or dedicated-reference input topology
@@ -564,17 +565,26 @@ acceptance.
 
 ## Measured performance
 
-On a matched RTX 4050 Laptop replay, VectorWarp processed the tested workload in
-63.638 ms/CPI on GPU and 180.855 ms/CPI on CPU. Automatic mode reports timings
-for the installed hardware and workload while selecting correctness-qualified
-GPU work without a comparative-speed veto.
+For current cross-version recorded-IQ benchmarks (upstream `30hours/blah2`
+`c821bee`, VectorWarp `v0.1.0`, `v0.1.14`, `v0.1.38`, and `c406ea84` on a
+physical 2.4 MS/s KrakenSDR recording) alongside five-lane 30.72 MS/s USRP B210
+live (`v0.1.42`, 339.64 ms median / 406.90 ms p95, 0/140 above 500 ms) and
+offline replay timing boundaries, see the
+[December 2026 benchmark follow-up report](benchmarks/20261207-v0143-followup/REPORT.md)
+and [benchmark evidence index](benchmarks/README.md).
+
+On the earlier September 2026 matched RTX 4050 Laptop portable-GPU replay,
+VectorWarp processed the tested workload in 63.638 ms/CPI on GPU and
+180.855 ms/CPI on CPU. Automatic mode reports timings for the installed
+hardware and workload while selecting correctness-qualified GPU work without a
+comparative-speed veto.
 
 ## Drivers and older hardware
 
 Use a working Vulkan driver for the processing host. The application requests
 Vulkan 1.0 and provides wide GPU support without requiring ray tracing, tensor
 cores, native double-precision (`shaderFloat64`) shaders, or a modern RDNA-only
-instruction set. Portable, wideband, and the currently Linux-packaged resident
+instruction set. Portable, wideband, and the Linux- and macOS-packaged resident
 route all execute on both FP32-only and FP64 Vulkan GPUs (the resident route
 uses FP32 + 48-bit float-float emulated precision `ff_*`). Build/package
 presence and feature enumeration

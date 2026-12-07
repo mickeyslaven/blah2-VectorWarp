@@ -17625,6 +17625,130 @@
       "purpose": "Enable blah2-gpu-resident-vulkan.so on macOS (Apple Silicon and Intel via MoltenVK) alongside Linux using the unified FP32 + 48-bit float-float pipeline with portable APPLE linker flags, macOS worker compatibility policy calls, resident test Clang/FFTW linkage, and Homebrew formula verification.",
       "rejected_reuse": "Keeping blah2-gpu-resident-vulkan.so gated to Linux after the zero-shaderFloat64 FP32 + float-float migration prevented macOS Apple Silicon and Intel hosts from running full-GPU resident radar processing.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new source files or dependencies."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration": [
+          116081,
+          116156
+        ],
+        "context_characters:build-integration/contracts": [
+          1903113,
+          1904037
+        ],
+        "context_characters:native-analysis/contracts": [
+          134294,
+          134469
+        ],
+        "context_characters:native-integration/contracts": [
+          195408,
+          195583
+        ],
+        "context_characters:native-pipeline": [
+          244266,
+          244418
+        ],
+        "context_characters:native-runtime": [
+          222597,
+          223544
+        ],
+        "context_characters:operational-tools/contracts": [
+          694900,
+          695075
+        ],
+        "context_characters:production": [
+          9871602,
+          9872776
+        ],
+        "context_lines:build-integration": [
+          2089,
+          2090
+        ],
+        "context_lines:build-integration/contracts": [
+          37701,
+          37720
+        ],
+        "context_lines:native-analysis/contracts": [
+          2902,
+          2905
+        ],
+        "context_lines:native-integration/contracts": [
+          3872,
+          3875
+        ],
+        "context_lines:native-pipeline": [
+          4507,
+          4510
+        ],
+        "context_lines:native-runtime": [
+          3964,
+          3983
+        ],
+        "context_lines:operational-tools/contracts": [
+          12177,
+          12180
+        ],
+        "context_lines:production": [
+          181297,
+          181320
+        ],
+        "context_tokens:build-integration": [
+          18344,
+          18355
+        ],
+        "context_tokens:build-integration/contracts": [
+          470211,
+          470356
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33539,
+          33568
+        ],
+        "context_tokens:native-integration/contracts": [
+          48174,
+          48203
+        ],
+        "context_tokens:native-pipeline": [
+          49608,
+          49631
+        ],
+        "context_tokens:native-runtime": [
+          44601,
+          44752
+        ],
+        "context_tokens:operational-tools/contracts": [
+          169280,
+          169309
+        ],
+        "context_tokens:production": [
+          2500487,
+          2500672
+        ],
+        "lines:cmake": [
+          1404,
+          1405
+        ],
+        "lines:src": [
+          75289,
+          75311
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          222597,
+          223544
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          161349,
+          161326
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          3964,
+          3983
+        ]
+      },
+      "owner": "2026-12-07 fix shared-source EOF shutdown race, enable interactive UI replay heatmaps, fix standalone bench GPU include, and add benchmark docs",
+      "purpose": "Shut down role-rebound resident/wideband workers on the consumer thread before exit under Linux PR_SET_PDEATHSIG, enable full-GPU canonical mode and bounded presentation heatmaps on normal interactive UI file replay (keeping strict fixedPublicationSourceEpoch research runs on final_products_only and qualification runs excluded), fix standalone bench/ blah2GpuVulkan include path, and publish sanitized December 2026 follow-up benchmark evidence.",
+      "rejected_reuse": "Weakening PR_SET_PDEATHSIG or keeping offlineReplay unconditionally disabled in usesFullResidentCanonicalPipeline left interactive UI file replays without delay-Doppler heatmaps and caused capture-era ATSC configs to fail replay startup.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero private IQ, configs, site labels, or raw outputs committed."
     }
   ],
   "context_snapshot": {

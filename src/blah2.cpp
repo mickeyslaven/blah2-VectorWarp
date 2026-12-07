@@ -1766,25 +1766,28 @@ try
     (!arrayReference || surveillanceChannels.size() == captureChannelCount) &&
     (!coherentFusion || (autoGeometryShape == "regular_polygon" && coherentPositions.size() >= 3));
   const bool hasTrackerGpuCapacity = tree["process"]["tracker"].has_child("gpu_capacity");
-  const bool autoCanonicalCandidate = !state && !residentMode && accelerationMode == "auto" &&
+  const bool replayQualificationActive = blah2::replay_gpu_qualification::enabled();
+  const bool autoCanonicalCandidate = !residentMode && accelerationMode == "auto" &&
     autoCanonicalTopologyCompatible &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
-    canonicalPhaseCompatible &&
+    canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
+    !replayQualificationActive &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
   const bool residentTemplateNeeded = residentMode || autoCanonicalCandidate;
-  const bool liveCanonicalResident = !state && residentTemplateNeeded &&
+  const bool liveCanonicalResident = residentTemplateNeeded &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
-    canonicalPhaseCompatible &&
+    canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
+    !replayQualificationActive &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
   const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
   const bool residentHostProducts = residentMode && !coherentFusion &&
-    (state || accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !fixedSourceEpoch;
+    (state || accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !canonicalResident;
   blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,
     dopplerRidge.enabled);
   if (dopplerRidge.enabled && (!isDetection || !isTracker))
@@ -1998,7 +2001,8 @@ try
   radarIntent.experimentalFmReferenceQualityFilter = experimentalFmReferenceQualityFilter;
   radarIntent.offlineReplay = state;
   radarIntent.fixedPublicationSourceEpoch=fixedSourceEpoch;
-  radarIntent.liveCanonicalResidentEligible=!saveMapRequested&&!complexCutoutRequested;
+  radarIntent.liveCanonicalResidentEligible=!saveMapRequested&&!complexCutoutRequested&&
+    !replayQualificationActive&&!coherentResearch.requireGpuReduction;
   if (tree["capture"]["replay"].has_child("primary_parity"))
     tree["capture"]["replay"]["primary_parity"] >> radarIntent.replayPrimaryParity;
   if (radarIntent.replayPrimaryParity && (!state ||
@@ -2542,6 +2546,7 @@ try
 
   // run process.  Keep capture dormant until all later configuration/DSP setup
   // has succeeded, otherwise a startup exception would strand a joinable thread.
+  std::exception_ptr consumerShutdownError;
   std::thread t1;
   std::thread t2([&]{
     blah2::stream_profile::Consumer streamProfile;
@@ -3844,6 +3849,19 @@ try
       t1.join();
     }
     publishTerminalCaptureAccounting();
+    // Shut down resident/wideband workers before the consumer thread exits:
+    // AutomaticInputRoles rebinding creates replacement workers on this thread,
+    // and Linux PR_SET_PDEATHSIG kills them as soon as the spawning thread exits.
+    try {
+      multiRadar.reset();
+      multiGpuChannelizer.reset();
+      if (multiSharedSource) {
+        multiSharedSource->shutdown();
+        multiSharedSource.reset();
+      }
+    } catch (...) {
+      consumerShutdownError = std::current_exception();
+    }
     });
   t2.join();
   if (t1.joinable()) t1.join();
@@ -3861,7 +3879,8 @@ try
     }
   }
 
-  if(multiSharedSource){multiRadar.reset();multiSharedSource->shutdown();}
+  if (consumerShutdownError) std::rethrow_exception(consumerShutdownError);
+  if (multiSharedSource) { multiRadar.reset(); multiSharedSource->shutdown(); multiSharedSource.reset(); }
   return fixedPublicationFailed||capture->fatal_live_input_failure() ? 1 : 0;
 }
 catch (const StartupInterrupted&) {
