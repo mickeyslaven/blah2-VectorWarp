@@ -346,11 +346,11 @@ function fresh(entry, now = Date.now(), maxAgeMs = 5000, inclusive = true) {
 function parseIlluminatorFrame(frame, parsed = JSON.parse(frame)) {
   // Retain large matrices as JSON; evidence/fusion consume compact metadata.
   const mapKey = '"map":', detectionsKey = ',"detections":';
-  // Production map follows any nested experimental maps, immediately before detections.
-  const productionMapStart = frame.lastIndexOf(`,${mapKey}`);
+  // Top-level map object before detections.
+  const detectionsStart = frame.lastIndexOf(detectionsKey);
+  const productionMapStart = detectionsStart < 0 ? -1 :
+    frame.lastIndexOf(`,${mapKey}{`, detectionsStart);
   const mapStart = productionMapStart < 0 ? -1 : productionMapStart + 1;
-  const detectionsStart = mapStart < 0 ? -1 :
-    frame.indexOf(detectionsKey, mapStart + mapKey.length);
   const map = parsed.map;
   if (mapStart < 0 || detectionsStart < 0) return {value: parsed, map};
   const mapJson = frame.slice(mapStart + mapKey.length, detectionsStart);

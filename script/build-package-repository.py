@@ -445,13 +445,13 @@ def load_manifest(file, packages):
             raise ValueError("Repository publication requires a stable numeric version")
         if version != manifest["version"]:
             raise ValueError("Package version disagrees with aggregate manifest")
-        if release != ("1.fc44" if entry["format"] == "rpm" else "1"):
+        if release != (f"1.fc{entry['distro_version']}" if entry["format"] == "rpm" else "1"):
             raise ValueError(f"Unexpected package release: {filename}")
         if entry.get("name") != "vectorwarp" or not filename.endswith("." + entry["format"]):
             raise ValueError(f"Wrong package name or extension: {filename}")
         if entry["format"] == "deb":
-            distro_label = "debian" + entry["distro_version"] if entry["distro"] == "debian" else "ubuntu" + entry["distro_version"]
-            expected_filename = (f"vectorwarp_{version}-{release}_{distro_label}_{entry['arch']}.deb")
+            expected_filename = (f"vectorwarp_{version}-{release}_{entry['distro']}"
+                                 f"{entry['distro_version']}_{entry['arch']}.deb")
         else:
             expected_filename = f"vectorwarp-{version}-{release}.{entry['arch']}.rpm"
         if filename != expected_filename:
