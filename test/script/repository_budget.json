@@ -17070,36 +17070,36 @@
       "changes": {
         "context_characters:production": [
           9838782,
-          9839045
+          9838964
         ],
         "context_characters:release-ci": [
           180151,
-          180414
+          180333
         ],
         "context_lines:production": [
           180747,
-          180752
+          180751
         ],
         "context_lines:release-ci": [
           3473,
-          3478
+          3477
         ],
         "context_tokens:production": [
           2491506,
-          2491567
+          2491536
         ],
         "context_tokens:release-ci": [
           42555,
-          42616
+          42585
         ],
         "lines:.github": [
           3473,
-          3478
+          3477
         ]
       },
-      "owner": "2026-12-06 macos-standalone isolation fail-fast and exit-code preservation",
-      "purpose": "Run processor_replay_test.py first inside the Homebrew-hidden isolation block of .github/workflows/macos-standalone.yml so an early runtime failure fails fast with exact exit status before launching secondary checks, and propagate the first non-zero child exit code from the parallel secondary checks (config_runtime, receiver_sdk, processor_lifecycle).",
-      "rejected_reuse": "Launching replay concurrently with secondary checks and exiting with hardcoded 1 broke test/macos/standalone_isolation_test.py fail-fast and exact exit-status preservation contracts.",
+      "owner": "2026-12-06 macos-standalone isolation fail-fast and macos-replay-kraken stability",
+      "purpose": "Preserve fail-fast and exact child exit status in .github/workflows/macos-standalone.yml isolation checks, bound parallel Kraken build/API worker contention in .github/workflows/macos.yml, and raise kraken_pipeline_test.py GET timeout from 3s to 15s for capability probes under parallel CI load.",
+      "rejected_reuse": "Launching replay concurrently with secondary checks broke standalone_isolation_test.py, and oversubscribing 8 Kraken build jobs plus 4 API test workers starved the 3s /api/config/capabilities probe in kraken_pipeline_test.py.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new files or dependencies."
     }
   ],
