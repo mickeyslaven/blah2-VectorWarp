@@ -762,17 +762,17 @@ class ManifestTests(unittest.TestCase):
         for format, distro, version, arch in repository.release_targets_for_version("1.2.3"):
             entries.append({"format": format, "distro": distro, "distro_version": version,
                             "arch": arch})
-        repository.verify_release_matrix(entries, "0.1.44")
+        repository.verify_release_matrix(entries, "0.1.45")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(entries[:-1], "0.1.44")
+            repository.verify_release_matrix(entries[:-1], "0.1.45")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(entries + [entries[0]], "0.1.44")
+            repository.verify_release_matrix(entries + [entries[0]], "0.1.45")
         previous = [entry for entry in entries if entry["distro_version"] != "43"]
         self.assertEqual(len(previous), 11)
         for version in ("0.1.10", "0.1.38"):
             repository.verify_release_matrix(previous, version)
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(previous, "0.1.44")
+            repository.verify_release_matrix(previous, "0.1.45")
         legacy = [entry for entry in previous if entry["distro_version"] != "12"]
         repository.verify_release_matrix(legacy, "0.1.9")
         with self.assertRaisesRegex(ValueError, "matrix"):

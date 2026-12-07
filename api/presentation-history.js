@@ -345,9 +345,9 @@ function fresh(entry, now = Date.now(), maxAgeMs = 5000, inclusive = true) {
 
 function parseIlluminatorFrame(frame, parsed = JSON.parse(frame)) {
   // Retain large matrices as JSON; evidence/fusion consume compact metadata.
-  const mapKey = '"map":', detectionsKey = ',"detections":';
-  // Top-level map object before detections.
-  const detectionsStart = frame.lastIndexOf(detectionsKey);
+  const mapKey = '"map":', detectionsKey = ',"detections":{';
+  // Map precedes top-level detections.
+  const detectionsStart = frame.indexOf(detectionsKey);
   const productionMapStart = detectionsStart < 0 ? -1 :
     frame.lastIndexOf(`,${mapKey}{`, detectionsStart);
   const mapStart = productionMapStart < 0 ? -1 : productionMapStart + 1;

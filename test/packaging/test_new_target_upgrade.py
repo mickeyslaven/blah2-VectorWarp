@@ -30,12 +30,12 @@ def manifest(version='0.1.38'):
 
 class IntroductionBaselineTests(unittest.TestCase):
     def test_only_the_reviewed_introduction_transition_can_bootstrap(self):
-        good = dict(distro='fedora43', arch='x86_64', candidate='0.1.44',
+        good = dict(distro='fedora43', arch='x86_64', candidate='0.1.45',
                     tag='v0.1.38', manifest=manifest())
         self.assertEqual(baseline.request(**good)['sourceCommit'], baseline.BASELINE)
         self.assertEqual(baseline.request(**{**good, 'candidate': '9999.0.0'})['candidate'], '9999.0.0')
-        for changes in ({'distro': 'fedora44'}, {'arch': 'aarch64'}, {'candidate': '0.1.45'},
-                        {'tag': 'v0.1.37'}, {'manifest': manifest('0.1.44')},
+        for changes in ({'distro': 'fedora44'}, {'arch': 'aarch64'}, {'candidate': '0.1.46'},
+                        {'tag': 'v0.1.37'}, {'manifest': manifest('0.1.45')},
                         {'manifest': {**manifest(), 'source_commit': 'a' * 40}},
                         {'manifest': {**manifest(), 'packages': []}}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
@@ -62,7 +62,7 @@ class IntroductionBaselineTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'no longer matches'):
             baseline.adapted_packager(changed, Path('/tmp/source'))
 
-    def resolve(self, previous, distro='fedora43', candidate='0.1.44'):
+    def resolve(self, previous, distro='fedora43', candidate='0.1.45'):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -97,16 +97,16 @@ class IntroductionBaselineTests(unittest.TestCase):
         self.assertFalse(list(output.glob('*.rpm')))
 
     def test_later_release_uses_published_target_and_never_bootstraps(self):
-        result, output = self.resolve(manifest('0.1.44'), candidate='0.1.45')
+        result, output = self.resolve(manifest('0.1.45'), candidate='0.1.46')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((output / 'vectorwarp-0.1.44-1.fc43.x86_64.rpm').read_text(), 'published package')
+        self.assertEqual((output / 'vectorwarp-0.1.45-1.fc43.x86_64.rpm').read_text(), 'published package')
         self.assertFalse((output / 'bootstrap-request.json').exists())
 
     def test_missing_old_target_or_later_missing_target_remains_a_failure(self):
         old = copy.deepcopy(manifest())
         old['packages'] = [entry for entry in old['packages'] if entry['distro_version'] != '44']
-        for previous, distro, candidate in ((old, 'fedora44', '0.1.44'),
-                                             (manifest(), 'fedora43', '0.1.45')):
+        for previous, distro, candidate in ((old, 'fedora44', '0.1.45'),
+                                             (manifest(), 'fedora43', '0.1.46')):
             result, output = self.resolve(previous, distro, candidate)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((output / 'bootstrap-request.json').exists())

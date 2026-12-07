@@ -18316,6 +18316,24 @@
       "purpose": "Accept 1.fc<distro_version> RPM release tags for Fedora 43/44 in repository publication and slice top-level map JSON before detections without matching nested numeric product_gpu_ms.map.",
       "rejected_reuse": "Downward ratchet locking in net simplification from the bug fixes.",
       "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9887906,
+      "to": 9887898,
+      "owner": "v0.1.45 top-level detections anchor for map JSON slicing, 2026-12-07",
+      "purpose": "Anchor parseIlluminatorFrame() to the first top-level detections object instead of lastIndexOf so nested tracks diagnostics detections keys never corrupt sliced map_json.",
+      "rejected_reuse": "Downward ratchet locking in net simplification.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
+    },
+    {
+      "metric": "context_characters:runtime-api",
+      "from": 525444,
+      "to": 525436,
+      "owner": "v0.1.45 top-level detections anchor for map JSON slicing, 2026-12-07",
+      "purpose": "Anchor parseIlluminatorFrame() to the first top-level detections object instead of lastIndexOf so nested tracks diagnostics detections keys never corrupt sliced map_json.",
+      "rejected_reuse": "Downward ratchet locking in net simplification.",
+      "cleanup_plan": "Downward ratchet; no cleanup required."
     }
   ],
   "context_snapshot": {
