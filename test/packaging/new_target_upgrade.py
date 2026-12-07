@@ -31,7 +31,7 @@ def require(condition, message):
 def request(distro, arch, candidate, tag, manifest):
     require(distro == 'fedora43' and arch == 'x86_64', 'no bootstrap for this target')
     introduced = PLAN['PLAN']['linux_distros'][distro]['introduced']
-    require(introduced == '0.1.42' and candidate in (introduced, '9999.0.0'),
+    require(introduced == '0.1.43' and candidate in (introduced, '9999.0.0'),
             'bootstrap is limited to the Fedora 43 introduction candidate')
     require(tag == 'v0.1.38' and manifest.get('version') == '0.1.38'
             and manifest.get('source_commit') == BASELINE,
