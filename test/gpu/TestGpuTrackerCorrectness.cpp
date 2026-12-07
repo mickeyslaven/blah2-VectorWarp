@@ -1040,13 +1040,18 @@ void canonicalWarmupRoute(Context& device){
  struct Warmup final:Pipeline::CanonicalProducer {
   unsigned calls=0,resets=0;
   std::unique_ptr<Buffer> quality;
-  void prepareSource(Context& context,const ResidentFrameConfig&,gpu_reference::Stage&,Buffer*,Buffer*,uint32_t,const Stamp& s)override{
+  void prepareSource(Context& context,const ResidentFrameConfig&,gpu_reference::Stage&,Buffer* fw,Buffer* rw,uint32_t,const Stamp& s)override{
    // The real calibration owner keeps private state after the 21-word public prefix.
    if(!quality)quality=std::make_unique<Buffer>(context,48*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    std::array<uint32_t,21> words{};words[1]=words[2]=1;std::memcpy(words.data()+4,&s,sizeof(s));
    gpu_reference::CommandOwner cmd(context);cmd.allocate();VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
    check(vkBeginCommandBuffer(cmd.command,&begin),"warmup receipt recording");
-   vkCmdUpdateBuffer(cmd.command,quality->handle,0,sizeof(words),words.data());barrier(cmd.command);
+   vkCmdUpdateBuffer(cmd.command,quality->handle,0,sizeof(words),words.data());
+   if(fw){std::vector<std::complex<float>> unit(fw->bytes/sizeof(std::complex<float>),{1.0f,0.0f});
+    vkCmdUpdateBuffer(cmd.command,fw->handle,0,fw->bytes,unit.data());}
+   if(rw){std::vector<std::complex<float>> unit(rw->bytes/sizeof(std::complex<float>),{1.0f,0.0f});
+    vkCmdUpdateBuffer(cmd.command,rw->handle,0,rw->bytes,unit.data());}
+   barrier(cmd.command);
    check(vkEndCommandBuffer(cmd.command),"warmup receipt recording");
    gpu_reference::submitAndWait(context,cmd.command,"warmup source receipt");
   }
@@ -1098,15 +1103,56 @@ void canonicalWarmupRoute(Context& device){
  require(pipe.finishCanonicalRadar(e,out)&&witness->calls==1&&!out.checkpoint.empty()&&
   out.coverage.valid(1)&&out.coverage.exclusionReason==Pipeline::ExclusionReason::warmup&&
   out.detections.size()==canonical_gpu_detections::bytes(out.detections.at(2))/4&&
-  out.measurements.size()==canonical_gpu_detections::bytes(out.checkpoint.at(4))/4,
-  "final-only canonical warmup products missing");
+  out.measurements.size()==canonical_gpu_detections::bytes(out.checkpoint.at(4))/4&&
+  out.presentationMap.empty(),
+  "final-only canonical warmup products missing or leaked presentation map");
  pipe.abortTracker(out.tracker.token);
  Pipeline::CanonicalProducts retry;
  require(pipe.retryCanonicalTracker(retry)&&witness->calls==1&&retry.checkpoint==out.checkpoint&&
-  retry.measurements==out.measurements&&retry.detections==out.detections,
+  retry.measurements==out.measurements&&retry.detections==out.detections&&retry.presentationMap.empty(),
   "retry reran acquisition or lost the merged final product");
  pipe.commitTracker(retry.tracker.token);
  pipe.resetInput();require(witness->resets==1,"source lifetime escaped canonical reset");
+ // Live canonical presentation map on both fusionLevelsFused=true (dedicated)
+ // and fusionLevelsFused=false (coherent beam-bank with selectedComplex).
+ for(bool coherentBank:{false,true}){
+  auto liveCfg=config;liveCfg.publishPresentationMap=true;
+  if(coherentBank){
+   liveCfg.geometry.channels=2;liveCfg.inputChannels=2;liveCfg.surveillanceChannels={0,1};
+   liveCfg.reference.mode=ReferenceMode::capturedArray;liveCfg.reference.referenceChannels={0,1};
+   liveCfg.selectedComplex=true;
+   liveCfg.fusion={2u,12u,539000000.0,0.2,0.0,-1.2566370614359172,-0.75,6.0,{},{}};
+   liveCfg.postprocess.beamCount=12;
+  }
+  auto liveRoute=std::make_unique<Pipeline::CanonicalRoute>();
+  liveRoute->producer=std::make_unique<Warmup>();liveRoute->nominalPfa=.8;liveRoute->upstreamSpatialTrials=2;
+  liveRoute->ordinaryPfaFraction=1;liveRoute->sourceEpoch=0;liveRoute->sourcePlan=123;liveRoute->sourceLane=4;
+  liveRoute->sourceSamplesPerCpi=64;liveRoute->detectionCapacity=21;liveRoute->familyCapacity=3;
+  Pipeline livePipe(device.instance,device.candidate,liveCfg,std::move(liveRoute));
+  require(livePipe.prepareCanonicalCaptured(iq.data(),iq.size(),e.stamp),"live canonical reference refused");
+  Pipeline::CanonicalProducts liveOut;
+  require(livePipe.finishCanonicalRadar(e,liveOut)&&!liveOut.checkpoint.empty()&&
+   !liveOut.detections.empty(),"live canonical radar failed");
+  const auto geom=gpu_resident::presentationGeometry(liveCfg.geometry.doppler,liveCfg.geometry.delays);
+  require(liveOut.presentationMap.size()==geom.totalWords&&geom.outRows*geom.outCols<=gpu_resident::presentationMaxCells&&
+   liveOut.presentationMap[0]==gpu_resident::presentationMagic&&liveOut.presentationMap[1]==geom.outRows&&
+   liveOut.presentationMap[2]==geom.outCols&&liveOut.presentationMap[3]==geom.stride,
+   "live canonical presentation map header or dimensions invalid");
+  double noise=0,maxP=0;
+  std::memcpy(&noise,liveOut.presentationMap.data()+4,8);
+  std::memcpy(&maxP,liveOut.presentationMap.data()+6,8);
+  require(std::isfinite(noise)&&std::isfinite(maxP),"live canonical presentation metrics nonfinite");
+  for(uint32_t i=gpu_resident::presentationHeader;i<geom.totalWords;++i){
+   float cell=0;std::memcpy(&cell,liveOut.presentationMap.data()+i,4);
+   require(std::isfinite(cell)&&std::abs(cell*4.0f-std::round(cell*4.0f))<1e-5f,
+    "live canonical presentation cell nonfinite or unquantized");
+  }
+  livePipe.abortTracker(liveOut.tracker.token);
+  Pipeline::CanonicalProducts liveRetry;
+  require(livePipe.retryCanonicalTracker(liveRetry)&&liveRetry.presentationMap==liveOut.presentationMap,
+   "live canonical retry lost presentation map");
+  livePipe.commitTracker(liveRetry.tracker.token);
+ }
 }
 
 // Software Vulkan qualifies the same Stage used by the resident worker.

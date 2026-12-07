@@ -73,6 +73,7 @@ public:
    while(sent<raw.size()){const auto n=send(3,raw.data()+sent,raw.size()-sent,MSG_NOSIGNAL);if(n<=0)_exit(9);sent+=size_t(n);}
    std::this_thread::sleep_for(std::chrono::seconds(5));
   }
+  if(c_.coherent.enabled)return true;
   proof_.ready(p);return true;
  }
  bool finishRadar(const Packet&p)override{
@@ -81,7 +82,50 @@ public:
   token_={c_.epoch,17,p.frame.logicalId,p.frame.consumedSequence};auto bytes=m_.bytes(Section::metrics);wire::Writer w{bytes};w.zero();
   w.u32(0,1);w.u32(4,128);w.u64(8,p.frame.logicalId);w.u64(16,p.frame.consumedSequence);w.u64(64,32);w.u32(72,1);w.u32(80,c_.stages());w.u32(84,c_.stages());
   w.u32(104,1);
-  auto bank=m_.bytes(Section::tracker1);wire::Writer t{bank};t.zero();t.u32(0,5);t.u32(108,uint32_t(c_.detector.integrationCpis>1));t.u32(4,trackerRecordWords(c_.tracker)*4);t.u32(8,c_.tracker.capacity);t.u32(12,trackerHistoryCapacity(c_.tracker));t.u64(40,c_.epoch);t.u64(48,p.frame.logicalId);t.u64(56,p.frame.consumedSequence);proof_.prepared(p);
+  auto bank=m_.bytes(Section::tracker1);wire::Writer t{bank};t.zero();t.u32(0,5);t.u32(108,uint32_t(c_.detector.integrationCpis>1));t.u32(4,trackerRecordWords(c_.tracker)*4);t.u32(8,c_.tracker.capacity);t.u32(12,trackerHistoryCapacity(c_.tracker));t.u64(40,c_.epoch);t.u64(48,p.frame.logicalId);t.u64(56,p.frame.consumedSequence);
+  if(c_.coherent.enabled){
+   const uint32_t detCount=1,tracksAfter=1;
+   const uint32_t recWords=trackerRecordWords(c_.tracker);
+   w.u64(64,trackerHeaderWords+recWords);w.u32(88,detCount);
+   t.u64(16,tracksAfter);
+   const size_t cov=128+sizeof(canonical_gpu_detections::Accounting);
+   w.u32(cov,0);w.u32(cov+4,0);w.u32(cov+8,7);
+   w.u32(cov+12,uint32_t(canonical_gpu_detections::ExclusionReason::warmup));w.u32(cov+16,0);
+   w.u32(128+4*48,detCount);
+   for(const auto sec:{Section::canonicalDetections,Section::canonicalMeasurements}){
+    wire::Writer h{m_.bytes(sec)};h.zero();h.u32(0,1);h.u32(8,detCount);h.u32(12,c_.coherent.detectionCapacity);
+    h.u64(16,p.frame.source.epoch);h.u64(24,p.frame.consumedSequence);h.u64(32,p.frame.logicalId);
+    h.u64(40,p.frame.consumedSequence);h.u32(48,1);h.u64(64,p.frame.consumedSequence);
+   }
+   if(c_.coherent.publishPresentationMap){
+    const auto geom=presentationGeometry(c_.geometry.doppler,c_.geometry.delays);
+    wire::Writer pm{m_.bytes(Section::presentationMap)};pm.zero();
+    pm.u32(0,presentationMapMagic);pm.u32(4,geom.outRows);pm.u32(8,geom.outCols);pm.u32(12,geom.stride);
+    pm.f64(16,-35.25);pm.f64(24,14.5);
+    for(uint32_t i=0;i<geom.outRows*geom.outCols;++i)pm.f32(32+4*i,float(int(i%9)-4)*0.25f);
+   }
+   proof_.prepared(p);
+   auto prep=m_.bytes(Section::preparedEvidence);wire::Writer pw{prep};
+   pw.u64(96,evidence::prepared::fixedBlocks);
+   std::memset(prep.data+1088,0,evidence::prepared::trackerPreparedStatus-1088);
+   std::memset(prep.data+evidence::prepared::times,0,evidence::prepared::hostSummary-evidence::prepared::times);
+   pw.u64(evidence::prepared::fixedIqBytes,uint64_t(c_.inputChannels)*c_.geometry.clutterSamples*16);
+   pw.u32(evidence::prepared::trackerPreparedStatus+19*4,detCount);
+   pw.u32(evidence::prepared::trackerPreparedStatus+22*4,tracksAfter);
+   pw.u32(evidence::prepared::trackerPreparedStatus+23*4,tracksAfter);
+   pw.u32(evidence::prepared::trackerPreparedStatus+24*4,trackerHeaderWords+recWords);
+   pw.u32(evidence::prepared::trackerPreparedStatus+30*4,tracksAfter);
+   pw.u32(evidence::prepared::trackerPreparedStatus+31*4,tracksAfter);
+   pw.u32(evidence::prepared::trackerPreparedStatus+33*4,tracksAfter);
+   pw.u32(evidence::prepared::trackerPreparedStatus+54*4,tracksAfter);
+   pw.u32(evidence::prepared::trackerPreparedStatus+56*4,1);
+   pw.u32(evidence::prepared::trackerPreparedStatus+57*4,detCount);
+   TrackerFrameDiagnostics td{};td.detections=detCount;td.tracksAfter=tracksAfter;
+   td.birthCandidates=detCount;td.initiated=tracksAfter;td.independentCredits=tracksAfter;td.creditedCpis=tracksAfter;
+   wire::writeTrackerDiagnostics(pw,evidence::prepared::trackerDiagnostics,td);
+   return true;
+  }
+  proof_.prepared(p);
   // An unused numerical output identifies the exact worker without a new API.
   wire::Writer{m_.bytes(Section::spectrum)}.f64(0,double(getpid()));return true;
  }
@@ -415,6 +459,49 @@ void startupQualification(const std::string&exe){
   check(gate.completed()==3&&settled==3&&!resets,"Rejected startup transaction received credit");
  }
 }
+void canonicalPresentationCases(const std::string& exe){
+ setenv("VECTORWARP_TEST_RESIDENT_MODE","normal",1);
+ blah2::GpuProcessOptions options;options.executable=exe;options.startupMs=2000;options.frameMs=2000;
+ for(bool beamBank:{false,true})for(bool publishMap:{false,true}){
+  ++cases;
+  auto c=configuration();c.detector.integrationCpis=8;c.tracker.n=9;c.tracker.nDelete=7;
+  auto& f=c.coherent;f.enabled=true;f.publishPresentationMap=publishMap;f.sourceEpoch=UINT64_MAX;
+  f.sourcePlan=901;f.sourceLane=0;f.sourceSamplesPerCpi=64;f.captureSampleRateHz=128000;
+  f.delaySampleRateHz=128000;f.nominalPfa=c.detector.pfa;f.ordinaryPfaFraction=1;
+  f.upstreamSpatialTrials=1;f.familyPfaFraction=0.5;f.detectionCapacity=21;
+  f.familyCapacity=12288;f.selectedCandidateLimit=4096;f.minimumPilotCoherence=0.5;f.maximumNis=11;
+  if(beamBank){
+   c.fusion={FusionMode::noiseWhitenedRegularPolygon,12,539000000,.2,0,-1.2566370614359172,-.75,6};
+   f.beamCount=12;f.positionsM={{{0,0,0}},{{.2,0,0}}};
+  }else{
+   c.geometry.channels=1;c.surveillanceChannels={1};
+   c.reference.mode=ReferenceMode::capturedDedicated;c.reference.channels={0};
+  }
+  c.presence=wire::mandatoryPresence(c);
+  auto s=createProcess(c,options);
+  auto in=s->input();std::fill_n(in.data,in.size,std::complex<double>{1.0,-0.5});
+  s->begin({1,1,1000,{7,f.sourcePlan,0,f.sourceSamplesPerCpi,f.sourceLane}});
+  const auto v=s->receivePrepared();
+  check(v.detectionCount==1&&v.canonicalDetections.size==64&&v.canonicalMeasurements.size==64&&
+   v.trackerCheckpoint.size>trackerHeaderWords,"Canonical IPC lost detections or tracks");
+  if(publishMap){
+   const auto geom=presentationGeometry(c.geometry.doppler,c.geometry.delays);
+   check(v.presentationMap.data&&v.presentationMap.size==geom.totalWords&&
+    geom.outRows*geom.outCols<=presentationDefaultMaxCells,"Live canonical IPC omitted bounded presentation map");
+   wire::Reader ph{{reinterpret_cast<const uint8_t*>(v.presentationMap.data),v.presentationMap.size*4}};
+   check(ph.u32(0)==presentationMapMagic&&ph.u32(4)==geom.outRows&&ph.u32(8)==geom.outCols&&
+    ph.u32(12)==geom.stride&&std::isfinite(ph.f64(16))&&std::isfinite(ph.f64(24)),
+    "Live canonical presentation map header/metrics invalid");
+   for(uint32_t i=presentationHeaderWords;i<geom.totalWords;++i){
+    float cell=0;std::memcpy(&cell,v.presentationMap.data+i,4);
+    check(std::isfinite(cell),"Live canonical presentation map cell nonfinite");
+   }
+  }else{
+   check(!v.presentationMap.data&&!v.presentationMap.size,"Offline canonical IPC leaked presentation map");
+  }
+  s->commit(v.trackerToken);s->published();s.reset();reaped();
+ }
+}
 void failure(const std::string&exe,const char*mode){
  ++cases;const auto start=std::chrono::steady_clock::now();bool failed=false;std::unique_ptr<Session>s;
  try{s=session(exe,mode);auto v=prepared(*s,1);s->commit(v.trackerToken);s->published();}catch(const std::exception&){failed=true;}
@@ -550,7 +637,7 @@ int main(int argc,char**argv)try{
   options.startupMs=2000;options.frameMs=150;
   auto worker=createProcess(configuration(),options);
  });
- normal(exe);deadlineCases(exe);dedicated(exe);snapshots(exe);inputResets(exe);startupQualification(exe);
+ normal(exe);deadlineCases(exe);dedicated(exe);snapshots(exe);inputResets(exe);startupQualification(exe);canonicalPresentationCases(exe);
  for(const char*mode:{"init-error","init-timeout","reference-error","radar-exit","frame-timeout","commit-exit","commit-timeout","published-timeout","mask-substitution"})failure(exe,mode);
  unsetenv("VECTORWARP_TEST_RESIDENT_MODE");std::cout<<"COMPLETE resident-process CPU-only cases="<<cases<<" checks="<<checks<<" gpu_execution=0\n";return 0;
 }catch(const std::exception&e){std::cerr<<"FAIL resident-process: "<<e.what()<<'\n';return 1;}

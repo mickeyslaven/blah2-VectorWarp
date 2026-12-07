@@ -246,8 +246,11 @@ std::string resident_product_timestamp(std::string json, uint64_t timestamp)
 std::string multi_map_json(const blah2::multi_illuminator::RadarFrame& frame,
     uint64_t timestamp, bool full = true, bool presentation = true)
 {
-  if(frame.residentProducts&&frame.residentProducts->fixedPublication)
+  if(frame.residentProducts&&frame.residentProducts->fixedPublication){
+    if(frame.residentProducts->presentationMap)
+      return frame.residentProducts->presentationMap->toJson(timestamp,full);
     return "{\"timestamp\":"+std::to_string(timestamp)+",\"available\":false,\"reason\":\"final_products_only\"}";
+  }
   return frame.residentProducts && !frame.residentProducts->map.empty() ?
     resident_product_timestamp(frame.residentProducts->map, timestamp) :
     presentation ? frame.map->to_json_presentation_km(timestamp, frame.sampleRateHz, full) :

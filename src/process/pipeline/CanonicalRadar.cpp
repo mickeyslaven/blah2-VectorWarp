@@ -752,6 +752,7 @@ struct RadarBank::Context
           frontend.detector=plan.residentDetector(true);
           frontend.tracker=plan.residentTracker(config.residentProductTemplate->tracker.capacity);
           f.deviceSource=bool(config.sharedCaptureSource);f.enabled=true;
+          f.publishPresentationMap=!config.offlineReplay&&!config.fixedPublicationSourceEpoch;
           f.sourceEpoch=config.fixedPublicationSourceEpoch?*config.fixedPublicationSourceEpoch:UINT64_MAX;
           f.sourceLane=laneIndex;
           Sha256 digest;const auto& identity=plan.identity();digest.update(identity.data(),identity.size());
