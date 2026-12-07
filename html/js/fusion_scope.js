@@ -292,9 +292,9 @@
       option.textContent='VectorWarp Fusion View'; select.prepend(option);
       const params=new URLSearchParams(location.search);
       if(params.get('radar_view')==='fusion')fusionSelected=true;
-      else if(params.get('radar_view')==='channel'||params.get('illuminator'))fusionSelected=false;
+      else if(params.get('radar_view')==='channel'||params.get('illuminator')||params.get('federationNode'))fusionSelected=false;
       else try{fusionSelected=localStorage.getItem('vectorwarp-live-radar-view')!=='channel';}catch(_){fusionSelected=true;}
-      if(fusionSelected&&!params.has('radar_view')&&!params.has('illuminator')){
+      if(fusionSelected&&!params.has('radar_view')&&!params.has('illuminator')&&!params.has('federationNode')){
         const canonical=new URL(location.href);canonical.searchParams.set('radar_view','fusion');
         history.replaceState({vectorwarpView:'fusion'},'',canonical.href);
       }
@@ -302,7 +302,7 @@
       select.addEventListener('change',()=>{
         fusionSelected=select.value==='__fusion__';
         const url=new URL(location.href);
-        if(fusionSelected){url.searchParams.delete('illuminator');url.searchParams.set('radar_view','fusion');}
+        if(fusionSelected){url.searchParams.delete('federationNode');url.searchParams.delete('illuminator');url.searchParams.set('radar_view','fusion');}
         else url.searchParams.delete('radar_view');
         history.replaceState(null,'',url.href);
         try{localStorage.setItem('vectorwarp-live-radar-view',fusionSelected?'fusion':'channel');}catch(_){}
@@ -323,10 +323,10 @@
     display = controller;
     return getFusionContext().then(installSelector);
   });
-  window.addEventListener('popstate',()=>getIlluminatorContext().then(value=>{
+  window.addEventListener('popstate',()=>getFusionContext().then(value=>{
     context=value;const select=document.getElementById('shared-illuminator-select');
     const params=new URLSearchParams(location.search);fusionSelected=params.get('radar_view')==='fusion'||
-      (!params.has('radar_view')&&!params.has('illuminator'));
+      (!params.has('radar_view')&&!params.has('illuminator')&&!params.has('federationNode'));
     if(select)select.value=fusionSelected?'__fusion__':`${selectedNode()}::${context.id}`;switchView();
   }));
   window.addEventListener('vectorwarp:illuminator-change',event=>{context=event.detail;

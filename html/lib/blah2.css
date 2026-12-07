@@ -26,7 +26,7 @@ body.fusion-scope-active .radar-overlay-key,body.fusion-scope-active label:has(#
 body.fusion-scope-active .fusion-view-control,body.fusion-scope-active .radar-view-control,body.fusion-scope-active .plot-state{display:none!important}
 body.fusion-scope-active #shared-illuminator-control{display:flex!important}
 body.fusion-scope-active .radar-panel:fullscreen #shared-illuminator-control,body.fusion-scope-active .radar-panel:-webkit-full-screen #shared-illuminator-control,body.fusion-scope-active .radar-panel.fullscreen-fallback #shared-illuminator-control{display:flex!important}
-body.fusion-scope-active #shared-illuminator-select{min-width:210px}
+body.fusion-scope-active #shared-illuminator-select{min-width:0;width:min(100%,260px);max-width:100%}
 body.fusion-scope-active .radar-panel:fullscreen #fusion-radar-view,body.fusion-scope-active .radar-panel:-webkit-full-screen #fusion-radar-view,body.fusion-scope-active .radar-panel.fullscreen-fallback #fusion-radar-view{display:flex!important;flex:1 1 auto;height:auto;min-height:0}
 body.fusion-scope-active .radar-panel:fullscreen .fusion-scope-layout,body.fusion-scope-active .radar-panel:-webkit-full-screen .fusion-scope-layout,body.fusion-scope-active .radar-panel.fullscreen-fallback .fusion-scope-layout{width:100%;height:100%;min-height:0;grid-template-columns:minmax(0,1fr) minmax(230px,32%)}
 body.fusion-scope-active .radar-panel:fullscreen #fusion-radar-view.diagnostics-collapsed .fusion-scope-layout,body.fusion-scope-active .radar-panel:-webkit-full-screen #fusion-radar-view.diagnostics-collapsed .fusion-scope-layout,body.fusion-scope-active .radar-panel.fullscreen-fallback #fusion-radar-view.diagnostics-collapsed .fusion-scope-layout{grid-template-columns:minmax(0,1fr)}
@@ -101,8 +101,8 @@ body.fusion-scope-active .radar-panel:fullscreen .fusion-scope-layout .visualiza
 .insight-topbar > .illuminator-scope-control { margin-left:auto; }
 /* Live status sentences and long channel names can wrap at kiosk/tablet widths. */
 .insight-topbar { flex-wrap:wrap; }
-.insight-topbar > .illuminator-scope-control { min-width:0; max-width:100%; }
-.insight-topbar > .illuminator-scope-control select { min-width:0; max-width:100%; }
+.insight-topbar > .illuminator-scope-control { flex:0 1 auto; min-width:0; max-width:100%; }
+.insight-topbar > .illuminator-scope-control select { flex:1 1 auto; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
 .insight-topbar .view-state { flex:0 1 auto; min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .insight-topbar h1 { margin:0; font-size:23px; line-height:1.15; letter-spacing:-.025em; }
 .insight-topbar p { margin:4px 0 0; color:var(--muted); font-size:13px; line-height:1.35; }
@@ -388,6 +388,7 @@ body.distance-view .radar-metrics-grid { display:none; }
   .insight-topbar { flex-wrap:wrap; }
   .insight-topbar > div { min-width:0; }
   .insight-topbar > .illuminator-scope-control { order:3; flex:1 0 100%; width:100%; margin-left:0; }
+  .insight-topbar > .illuminator-scope-control select { flex:1 1 0%; min-width:0; max-width:100%; }
   .insight-topbar .view-state { max-width:100%; white-space:normal; overflow-wrap:anywhere; text-align:right; }
   .display-list { grid-template-columns:1fr; }
   .controller-shell .display-list small { display:block; }
@@ -430,6 +431,7 @@ body.distance-view .radar-metrics-grid { display:none; }
 @media (max-width:760px) {
   .insight-topbar { flex-wrap:wrap; }
   .insight-topbar > .illuminator-scope-control { order:3; flex:1 0 100%; width:100%; margin-left:0; }
+  .insight-topbar > .illuminator-scope-control select { flex:1 1 0%; min-width:0; max-width:100%; }
 }
 @media (max-width:420px) { .config-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:520px) { .illuminator-card { grid-template-columns:1fr; }.illuminator-card .illuminator-enabled { grid-column:1; } }
@@ -619,8 +621,8 @@ body.distance-view .radar-metrics-grid { display:none; }
   .radar-toolbar > .radar-view-control > summary { height:34px; }
   .radar-toolbar > .fullscreen-button { grid-column:3; grid-row:1; width:34px; margin:0; }
   .radar-overlay-control { grid-column:1 / -1; grid-row:auto; width:100%; max-width:none; }
-  .radar-overlay-control > span { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-  .radar-overlay-control select { width:100%; min-height:30px; max-width:none; }
+  .radar-overlay-control:has(select) > span { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .radar-overlay-control select, body.fusion-scope-active #shared-illuminator-select { width:100%; min-width:0; min-height:30px; max-width:100%; }
   .radar-toolbar > .fullscreen-button { flex-basis:34px; height:34px; border-radius:9px; font-size:23px; }
   .recording-pause[hidden] { display:none; }
 }
@@ -747,7 +749,19 @@ body.distance-view .radar-metrics-grid { display:none; }
 
 /* Keep the channel picker reachable in plot fullscreen, including the mobile fallback. */
 .fullscreen-target > .illuminator-scope-control { position:absolute; z-index:15; top:8px; left:50%; transform:translateX(-50%); max-width:calc(100% - 120px); padding:5px 8px; border:1px solid var(--line); border-radius:7px; background:var(--surface-raised); }
-.fullscreen-target > .illuminator-scope-control select { max-width:100%; }
+.fullscreen-target > .illuminator-scope-control select { min-width:0; max-width:100%; }
+.location-map-panel:fullscreen > .illuminator-scope-control,
+.location-map-panel:-webkit-full-screen > .illuminator-scope-control,
+.location-map-panel.fullscreen-fallback > .illuminator-scope-control {
+  top:12px; left:66px; right:auto; transform:none; max-width:min(320px,calc(100% - 420px));
+}
+@media (max-width:760px) {
+  .location-map-panel:fullscreen > .illuminator-scope-control,
+  .location-map-panel:-webkit-full-screen > .illuminator-scope-control,
+  .location-map-panel.fullscreen-fallback > .illuminator-scope-control {
+    top:8px; left:58px; right:8px; max-width:calc(100% - 66px);
+  }
+}
 
 /* Fullscreen reparents the one shared View/channel picker to the radar panel.
  * Keep it inside narrow landscape and portrait viewports and above Plotly. */
@@ -760,6 +774,11 @@ body.distance-view .radar-metrics-grid { display:none; }
   width:min(310px,calc(100vw - 120px))!important;
   max-width:calc(100vw - 120px)!important; box-sizing:border-box;
   pointer-events:auto!important; background:rgb(36 29 26 / .96);
+}
+.radar-panel:fullscreen > #shared-illuminator-control select,
+.radar-panel:-webkit-full-screen > #shared-illuminator-control select,
+.radar-panel.fullscreen-fallback > #shared-illuminator-control select {
+  flex:1 1 0%; width:100%; min-width:0; max-width:100%;
 }
 @media(max-width:600px){
   body.fusion-scope-active .radar-panel:fullscreen .fusion-scope-layout,
