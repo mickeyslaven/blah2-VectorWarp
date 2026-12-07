@@ -177,7 +177,7 @@ calls = []
 module.subprocess.check_output = lambda *args, **kwargs: (calls.append(kwargs) or json.dumps({'schema': 1, 'hardwareProbed': False, 'receivers': [{'receiver': 'Usrp', 'compiled': True}]}).encode())
 standalone = module.Lifecycle({'VECTORWARP_MACOS_ROOT': str(new), 'VECTORWARP_MACOS_NODE': '/usr/local/bin/node', 'VECTORWARP_MACOS_DISTRIBUTION': 'standalone'})
 assert standalone.receiver_types() == 'Usrp' and calls[-1]['timeout'] == 20
-assert default_state.receiver_types() == 'Usrp' and calls[-1]['timeout'] == 5
+assert default_state.receiver_types() == 'Usrp' and calls[-1]['timeout'] == 15
 standalone_root = temp/'VectorWarp.app/Contents/Resources/runtime/arm64'
 (standalone_root/'api').mkdir(parents=True); (standalone_root/'api/server.js').write_text('')
 (standalone_root/'standalone.json').write_text(json.dumps({'source_revision': 'a' * 40}))
