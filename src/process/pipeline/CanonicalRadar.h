@@ -257,9 +257,11 @@ struct RadarConfig
   AdvancedFeatureConfig advanced;
 };
 
-// Live gpu-resident uses the exact same zero-spill full-GPU canonical
-// pipeline as offline fixed-publication replay whenever the configured
-// stages match the resident canonical contract.
+// Live and interactive UI file-replay gpu-resident/auto runs use the exact same
+// zero-spill full-GPU canonical pipeline as offline fixed-publication replay
+// whenever the configured stages match the resident canonical contract (strict
+// qualification/parity/observer runs keep liveCanonicalResidentEligible=false
+// or set fixedPublicationSourceEpoch).
 inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
 {
   if (config.fixedPublicationSourceEpoch) return true;
@@ -269,10 +271,11 @@ inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
   const bool phaseCompatible = !phase.enabled ||
     phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
     phase.policy == detection::CoherentResearchPolicy::causalContinuationV2;
-  return !config.offlineReplay && config.liveCanonicalResidentEligible &&
+  return config.liveCanonicalResidentEligible &&
     residentRoute && config.residentProductTemplate.has_value() &&
     config.stages.clutter && config.stages.detection && config.stages.tracking &&
     config.advanced.detectorIntegrationCpis == 8 && phaseCompatible &&
+    !phase.requireGpuReduction &&
     !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
     !config.nativeCafSelectedProjectionOnly &&
     !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;

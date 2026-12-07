@@ -12,8 +12,9 @@
 Every Strix timing measurement in this report was produced by exact commit `c406ea84b46271f7db5cbdf1c513e3144cf8c898` (and live HomePortal cadence was observed on deployed `vectorwarp-0.1.42-1.fc43.x86_64`). The `v0.1.43` release candidate adds a targeted follow-up commit on top of `c406ea84` containing:
 
 1. The isolated shared-source EOF shutdown fix in `src/blah2.cpp` (shutting down `multiRadar`, `multiGpuChannelizer`, and `multiSharedSource` on the consumer thread before that thread exits so Linux `PR_SET_PDEATHSIG` does not prematurely kill role-rebound workers while preserving strict shutdown checks) plus a focused regression test in `test/gpu/TestGpuResidentProcess.cpp`.
-2. Auxiliary build/test fixes (`cmake/GpuAcceleration.cmake` standalone `bench/` include path and `test/macos/processor_lifecycle_test.py` local HTTP timeout).
-3. This benchmark documentation package (`docs/benchmarks/20261207-v0143-followup/`) and documentation index updates.
+2. Enabling full-GPU canonical execution and bounded GPU presentation heatmaps (`publishPresentationMap = !config.fixedPublicationSourceEpoch`) for normal interactive UI file replays (`src/process/pipeline/CanonicalRadar.h`, `src/process/pipeline/CanonicalRadar.cpp`, `src/blah2.cpp`), which also resolves the capture-era HomePortal ATSC `pilot_aided` / `causalContinuationV2` replay startup refusal while keeping strict offline `fixedPublicationSourceEpoch` research runs on `final_products_only` and strict qualification runs unchanged.
+3. Auxiliary build/test fixes (`cmake/GpuAcceleration.cmake` standalone `bench/` include path and `test/macos/processor_lifecycle_test.py` local HTTP timeout).
+4. This benchmark documentation package (`docs/benchmarks/20261207-v0143-followup/`) and documentation index updates.
 
 Because no DSP kernels, channelizer math, or resident pipeline hot paths were altered after `c406ea84`, all measurements remain strictly attributed to the exact builds that produced them (`c406ea84` and `v0.1.42`).
 

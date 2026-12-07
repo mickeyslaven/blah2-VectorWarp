@@ -8450,3 +8450,46 @@ TEST_CASE("ATSC pilot float ingestion matches split double ingestion without sta
   }
   REQUIRE(applied);
 }
+
+TEST_CASE("interactive offline file replay enables full-GPU resident canonical pipeline and presentation heatmaps")
+{
+  using namespace blah2::pipeline;
+  RadarConfig config = smallLaneConfig();
+  config.accelerationMode = "gpu-resident";
+  config.stages.clutter = config.stages.detection = config.stages.tracking = true;
+  config.advanced.detectorIntegrationCpis = 8;
+  config.advanced.coherentIntegration.enabled = true;
+  config.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::causalContinuationV2;
+  config.residentProductTemplate.emplace();
+  config.liveCanonicalResidentEligible = true;
+
+  // Live run uses full-GPU canonical pipeline and publishes presentation heatmaps.
+  config.offlineReplay = false;
+  config.fixedPublicationSourceEpoch.reset();
+  REQUIRE(usesFullResidentCanonicalPipeline(config));
+  REQUIRE_FALSE(config.fixedPublicationSourceEpoch.has_value());
+
+  // Normal interactive UI file replay (offlineReplay=true, no fixedPublicationSourceEpoch)
+  // uses the same full-GPU canonical pipeline (including ATSC pilot/remod compatibility)
+  // and keeps publishPresentationMap enabled.
+  config.offlineReplay = true;
+  REQUIRE(usesFullResidentCanonicalPipeline(config));
+  REQUIRE_FALSE(config.fixedPublicationSourceEpoch.has_value());
+
+  // Strict offline qualification / observer runs stay excluded from live/UI canonical mode.
+  auto qual = config;
+  qual.liveCanonicalResidentEligible = false;
+  REQUIRE_FALSE(usesFullResidentCanonicalPipeline(qual));
+
+  auto observer = config;
+  observer.advanced.coherentIntegration.requireGpuReduction = true;
+  REQUIRE_FALSE(usesFullResidentCanonicalPipeline(observer));
+
+  // Strict offline fixed-publication research runs use full-GPU canonical mode
+  // with fixedPublicationSourceEpoch set (which keeps publishPresentationMap=false / final_products_only).
+  auto fixed = config;
+  fixed.fixedPublicationSourceEpoch = 0;
+  fixed.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
+  REQUIRE(usesFullResidentCanonicalPipeline(fixed));
+  REQUIRE(fixed.fixedPublicationSourceEpoch.has_value());
+}

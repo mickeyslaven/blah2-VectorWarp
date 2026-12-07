@@ -339,7 +339,8 @@ testGpuWidebandPhysical`; it compares both lane rates with independent CPU outpu
 Linux) for full-GPU coherent (`phase_coherent: true`) and noncoherent
 (`phase_coherent: false`) canonical processing: reference/ATSC remodulation,
 spectrum, clutter cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded
-GPU-downsampled presentation delay–Doppler maps in live canonical mode. It uses
+GPU-downsampled presentation delay–Doppler maps in live and interactive
+file-replay canonical mode. It uses
 FP32 + 48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
 requirement, so both FP32-only and FP64 Vulkan GPUs execute and qualify when
 clutter cancellation and a valid array or dedicated-reference input topology

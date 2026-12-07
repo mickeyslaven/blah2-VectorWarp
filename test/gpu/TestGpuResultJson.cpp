@@ -859,6 +859,10 @@ void presentationMapJsonCases(){
   }
   for(bool includeData:{true,false})
    same(pm.toJson(123456789ULL,includeData),cpu.to_json_presentation_km(123456789ULL,fs,includeData,maxCells));
+  rapidjson::Document parsed;parsed.Parse(pm.toJson(123456789ULL,true).c_str());
+  check(!parsed.HasParseError()&&parsed.IsObject()&&(!parsed.HasMember("available")||parsed["available"].GetBool())&&
+   parsed["data"].IsArray()&&!parsed["data"].Empty()&&parsed["delay"].IsArray()&&!parsed["delay"].Empty()&&
+   parsed["doppler"].IsArray()&&!parsed["doppler"].Empty(),"Presentation map JSON missing populated heatmap fields");
  }
 }
 int main()try{fixedPublicationCases();presentationMapJsonCases();diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();detectionCases();trackCases();

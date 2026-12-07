@@ -17634,15 +17634,31 @@
         ],
         "context_characters:build-integration/contracts": [
           1903113,
-          1903772
+          1904036
+        ],
+        "context_characters:native-analysis/contracts": [
+          134294,
+          134469
+        ],
+        "context_characters:native-integration/contracts": [
+          195408,
+          195583
+        ],
+        "context_characters:native-pipeline": [
+          244266,
+          244418
         ],
         "context_characters:native-runtime": [
           222597,
-          223256
+          223543
+        ],
+        "context_characters:operational-tools/contracts": [
+          694900,
+          695075
         ],
         "context_characters:production": [
           9871602,
-          9872336
+          9872775
         ],
         "context_lines:build-integration": [
           2089,
@@ -17650,15 +17666,31 @@
         ],
         "context_lines:build-integration/contracts": [
           37701,
-          37716
+          37720
+        ],
+        "context_lines:native-analysis/contracts": [
+          2902,
+          2905
+        ],
+        "context_lines:native-integration/contracts": [
+          3872,
+          3875
+        ],
+        "context_lines:native-pipeline": [
+          4507,
+          4510
         ],
         "context_lines:native-runtime": [
           3964,
-          3979
+          3983
+        ],
+        "context_lines:operational-tools/contracts": [
+          12177,
+          12180
         ],
         "context_lines:production": [
           181297,
-          181313
+          181320
         ],
         "context_tokens:build-integration": [
           18344,
@@ -17666,15 +17698,31 @@
         ],
         "context_tokens:build-integration/contracts": [
           470211,
-          470326
+          470356
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33539,
+          33568
+        ],
+        "context_tokens:native-integration/contracts": [
+          48174,
+          48203
+        ],
+        "context_tokens:native-pipeline": [
+          49608,
+          49631
         ],
         "context_tokens:native-runtime": [
           44601,
-          44716
+          44752
+        ],
+        "context_tokens:operational-tools/contracts": [
+          169280,
+          169309
         ],
         "context_tokens:production": [
           2500487,
-          2500613
+          2500672
         ],
         "lines:cmake": [
           1404,
@@ -17682,21 +17730,25 @@
         ],
         "lines:src": [
           75289,
-          75304
+          75311
         ],
         "oversized_bytes:src/blah2.cpp": [
           222597,
-          223256
+          223543
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          161349,
+          161326
         ],
         "oversized_lines:src/blah2.cpp": [
           3964,
-          3979
+          3983
         ]
       },
-      "owner": "2026-12-07 fix shared-source EOF shutdown race, standalone bench GPU include, macOS lifecycle timeout, and add benchmark follow-up docs",
-      "purpose": "Shut down role-rebound resident/wideband workers on the consumer thread before exit so Linux PR_SET_PDEATHSIG does not prematurely kill them before Command::quit, add a focused worker-thread regression test, fix standalone bench/ blah2GpuVulkan include path, and publish the December 2026 follow-up benchmark evidence.",
-      "rejected_reuse": "Weakening PR_SET_PDEATHSIG or ignoring EOF shutdown failures would mask real orphan-worker and cleanup faults; shutting down workers on the consumer thread before exit preserves every strict check.",
-      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero private IQ, configs, or raw outputs committed."
+      "owner": "2026-12-07 fix shared-source EOF shutdown race, enable interactive UI replay heatmaps, fix standalone bench GPU include, and add benchmark docs",
+      "purpose": "Shut down role-rebound resident/wideband workers on the consumer thread before exit under Linux PR_SET_PDEATHSIG, enable full-GPU canonical mode and bounded presentation heatmaps on normal interactive UI file replay (keeping strict fixedPublicationSourceEpoch research runs on final_products_only and qualification runs excluded), fix standalone bench/ blah2GpuVulkan include path, and publish sanitized December 2026 follow-up benchmark evidence.",
+      "rejected_reuse": "Weakening PR_SET_PDEATHSIG or keeping offlineReplay unconditionally disabled in usesFullResidentCanonicalPipeline left interactive UI file replays without delay-Doppler heatmaps and caused capture-era ATSC configs to fail replay startup.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero private IQ, configs, site labels, or raw outputs committed."
     }
   ],
   "context_snapshot": {

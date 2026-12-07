@@ -105,14 +105,15 @@ Current development builds (`v0.1.43` series) include:
   modules: portable (`blah2-gpu-vulkan.so`), wideband
   (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
   (`blah2-gpu-resident-vulkan.so`).
-- **Full-GPU canonical coherent and noncoherent pipelines with live bounded
+- **Full-GPU canonical coherent and noncoherent pipelines with bounded
   presentation delay–Doppler maps (ABI21):** both coherent
   (`phase_coherent: true`) and noncoherent (`phase_coherent: false`) canonical
-  8-CPI pipelines (`gpu-resident` or live `auto`) run fully GPU-resident
-  through reference/ATSC remodulation, clutter cancellation, CAF, fusion, TBD,
-  CFAR, tracker, and bounded GPU-downsampled presentation delay–Doppler maps
-  (`<= 100,000` cells, `<= 400 KB`). Offline `fixedPublicationSourceEpoch`
-  replay remains strictly `final_products_only`.
+  8-CPI pipelines (`gpu-resident` or `auto`) run fully GPU-resident in both live
+  operation and normal interactive UI file replay through reference/ATSC
+  remodulation, clutter cancellation, CAF, fusion, TBD, CFAR, tracker, and
+  bounded GPU-downsampled presentation delay–Doppler maps (`<= 100,000` cells,
+  `<= 400 KB`). Strict offline `fixedPublicationSourceEpoch` research replay
+  remains strictly `final_products_only`.
 - **ATSC 1.0 live conditioning and full 8-VSB remodulation:** dedicated
   ATSC 1.0 station lanes support live `pilot_aided` (default under `automatic`)
   and full 8-VSB `atsc_remodulation` (`atsc_remod`,

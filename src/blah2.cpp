@@ -1766,25 +1766,28 @@ try
     (!arrayReference || surveillanceChannels.size() == captureChannelCount) &&
     (!coherentFusion || (autoGeometryShape == "regular_polygon" && coherentPositions.size() >= 3));
   const bool hasTrackerGpuCapacity = tree["process"]["tracker"].has_child("gpu_capacity");
-  const bool autoCanonicalCandidate = !state && !residentMode && accelerationMode == "auto" &&
+  const bool replayQualificationActive = blah2::replay_gpu_qualification::active();
+  const bool autoCanonicalCandidate = !residentMode && accelerationMode == "auto" &&
     autoCanonicalTopologyCompatible &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
-    canonicalPhaseCompatible &&
+    canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
+    !replayQualificationActive &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
   const bool residentTemplateNeeded = residentMode || autoCanonicalCandidate;
-  const bool liveCanonicalResident = !state && residentTemplateNeeded &&
+  const bool liveCanonicalResident = residentTemplateNeeded &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
-    canonicalPhaseCompatible &&
+    canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
+    !replayQualificationActive &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
   const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
   const bool residentHostProducts = residentMode && !coherentFusion &&
-    (state || accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !fixedSourceEpoch;
+    (state || accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !canonicalResident;
   blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,
     dopplerRidge.enabled);
   if (dopplerRidge.enabled && (!isDetection || !isTracker))
@@ -1998,7 +2001,8 @@ try
   radarIntent.experimentalFmReferenceQualityFilter = experimentalFmReferenceQualityFilter;
   radarIntent.offlineReplay = state;
   radarIntent.fixedPublicationSourceEpoch=fixedSourceEpoch;
-  radarIntent.liveCanonicalResidentEligible=!saveMapRequested&&!complexCutoutRequested;
+  radarIntent.liveCanonicalResidentEligible=!saveMapRequested&&!complexCutoutRequested&&
+    !replayQualificationActive&&!coherentResearch.requireGpuReduction;
   if (tree["capture"]["replay"].has_child("primary_parity"))
     tree["capture"]["replay"]["primary_parity"] >> radarIntent.replayPrimaryParity;
   if (radarIntent.replayPrimaryParity && (!state ||
