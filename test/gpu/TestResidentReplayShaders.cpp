@@ -65,11 +65,12 @@ int main(){try{
  if(!narrow.folded||narrow.bins!=1200||narrow.decimation!=1000||uneven.folded||uneven.transform!=65535)
   throw std::runtime_error("Spectrum frequency/bin semantics changed");
  unsigned count=0;
- for(const auto& shader:std::array<std::pair<const char*,const char*>,4>{{
+ for(const auto& shader:std::array<std::pair<const char*,const char*>,5>{{
   {"surveillance-cast",blah2::gpu_resident::surveillanceSource},
   {"surveillance-subtract",blah2::gpu_resident::subtractSource},
   {"surveillance-pack",blah2::gpu_resident::surveillancePackSource},
-  {"surveillance-subtract-pack",blah2::gpu_resident::subtractPackSource}}}){
+  {"surveillance-subtract-pack",blah2::gpu_resident::subtractPackSource},
+  {"presentation-downsample",blah2::gpu_resident::presentationDownsampleSource}}}){
   compile(shader.first,shader.second);++count;
  }
  for(const auto& shader:blah2::gpu_reference::shaderSources()){

@@ -67,6 +67,7 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.replayMaxBytes=c.replay.maxBytes;
  v.selectedComplex=(c.presence&resident::bit(Section::selectedComplex))!=0||
   (c.coherent.enabled&&c.fusion.mode!=resident::FusionMode::noncoherent);
+ v.publishPresentationMap=c.coherent.enabled&&c.coherent.publishPresentationMap;
  v.fusion={uint32_t(c.fusion.mode),c.fusion.beams,c.fusion.frequencyHz,
   c.fusion.radiusM,c.fusion.element0Rad,c.fusion.elementStepRad,
   c.fusion.directPathAzimuthRad,c.fusion.directPathNullDb,
@@ -593,6 +594,8 @@ public:
    writeWords(preparedSlot_?Section::tracker1:Section::tracker0,products.checkpoint);
    writeWords(Section::canonicalDetections,products.detections);
    writeWords(Section::canonicalMeasurements,products.measurements);
+   if(config_.coherent.publishPresentationMap)
+    writeWords(Section::presentationMap,products.presentationMap);
    finalDetectionCount=products.detections.at(canonical_gpu_detections::count);
    metrics_={};metrics_.availableCpis=sourceCount_;
   }else if(!pipeline_->finishResidentRadar(out)){return false;}

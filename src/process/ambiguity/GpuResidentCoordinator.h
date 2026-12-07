@@ -29,6 +29,53 @@ inline std::string controlDiagnostic(Tracker* tracker,Span<const DetectionRecord
  if(nearest<detections.size){const auto& d=detections.data[nearest];uint64_t comb=0;for(size_t i=0;i<detections.size;++i)if(i!=nearest&&std::abs(detections.data[i].delay-d.delay)<=.5&&std::abs(detections.data[i].doppler-d.doppler)>=4*binHz)++comb;out<<" nearest_detection="<<nearest<<" delay="<<d.delay<<" doppler="<<d.doppler<<" snr="<<d.snr<<" range_comb_peers="<<comb;}
  if(tracker){const auto state=tracker->qualificationState();uint64_t votes=0,updates=0,confirmed=0;size_t best=state.size();distance=std::numeric_limits<double>::infinity();for(size_t i=0;i<state.size();++i){const auto& s=state[i];votes=std::max(votes,uint64_t(std::count(s.confirmationVotes.begin(),s.confirmationVotes.end(),1)));updates=std::max(updates,s.updates);confirmed+=s.state==2||s.state==3;const double current=std::abs(s.delay-targetDelay)+std::abs(s.doppler-targetDoppler)/binHz;if(current<distance){distance=current;best=i;}}out<<" hidden_tracks="<<state.size()<<" hidden_confirmed="<<confirmed<<" maximum_votes="<<votes<<" maximum_updates="<<updates;if(best<state.size()){const auto& s=state[best];out<<" nearest_track_state="<<s.state<<" track_delay="<<s.delay<<" track_doppler="<<s.doppler<<" track_updates="<<s.updates<<" track_inactive="<<s.inactive<<" track_high_water="<<s.highWaterSequence<<" track_votes="<<std::count(s.confirmationVotes.begin(),s.confirmationVotes.end(),1);}rapidjson::StringBuffer buffer;rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);writeTrackerFrameDiagnostics(writer,tracker->frame_diagnostics());out<<" diagnostics="<<buffer.GetString();}out<<'}';return out.str().substr(0,4096);
 }
+struct PresentationMap {
+ uint32_t sourceRows=0,sourceCols=0,rows=0,cols=0,stride=1;
+ double noisePower=0,maxPower=0;
+ std::vector<double> delayKm,doppler;
+ std::vector<float> data;
+ std::string toJson(uint64_t timestamp,bool includeData)const{
+  if(!rows||!cols||!stride||delayKm.size()!=cols||doppler.size()!=rows||data.size()!=size_t(rows)*cols||
+     !std::isfinite(noisePower)||!std::isfinite(maxPower))
+   throw std::invalid_argument("Invalid resident presentation map");
+  const size_t capacity=includeData&&rows<=((std::numeric_limits<size_t>::max()-1024)/8)/cols?
+   size_t(rows)*cols*8+1024:1024;
+  rapidjson::StringBuffer buffer(nullptr,capacity);
+  rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+  writer.SetMaxDecimalPlaces(2);
+  writer.StartObject();
+  writer.Key("timestamp");writer.Uint64(timestamp);
+  writer.Key("nRows");writer.Uint(rows);
+  writer.Key("nCols");writer.Uint(cols);
+  writer.Key("sourceRows");writer.Uint(sourceRows);
+  writer.Key("sourceCols");writer.Uint(sourceCols);
+  writer.Key("presentationStride");writer.Uint(stride);
+  writer.Key("presentation_only");writer.Bool(true);
+  writer.Key("presentation_pooling");writer.String("energy_mean");
+  writer.Key("presentation_precision_db");writer.Double(0.25);
+  writer.Key("noisePower");writer.Double(noisePower);
+  writer.Key("maxPower");writer.Double(maxPower);
+  if(!includeData){writer.Key("data_omitted");writer.Bool(true);}
+  writer.Key("delay");writer.StartArray();
+  for(double v:delayKm)writer.Double(v);
+  writer.EndArray();
+  writer.Key("doppler");writer.StartArray();
+  for(double v:doppler)writer.Double(v);
+  writer.EndArray();
+  if(includeData){
+   writer.Key("data");writer.StartArray();
+   for(uint32_t r=0;r<rows;++r){
+    writer.StartArray();
+    const size_t base=size_t(r)*cols;
+    for(uint32_t c=0;c<cols;++c)writer.Double(double(data[base+c]));
+    writer.EndArray();
+   }
+   writer.EndArray();
+  }
+  writer.EndObject();
+  return std::string(buffer.GetString(),buffer.GetSize());
+ }
+};
 // Parent control/byte-copy/serializer route. CPU numeric loops below are guarded
 // startup oracles only; no accepted steady frame can invoke them.
 class Coordinator {
@@ -330,6 +377,7 @@ public:
   canonical_gpu_detections::ProducerReceipt fixedCoverage{};
   canonical_gpu_detections::Accounting fixedAccounting{};
   std::optional<conditioning::AtscPilotReceipt> atsc;
+  std::optional<PresentationMap> presentationMap;
   TrackerFrameDiagnostics trackerDiagnostics{};
   uint32_t availableCpis=0;bool detectorReady=false;uint64_t temporalEpoch=0,newestSequence=0;
   std::array<uint64_t,8> supportSequences{};bool trackerOnHost=false;
@@ -387,6 +435,30 @@ public:
     pendingFrame_.consumedSequence,config().fusion.beams,config().bearing.scanBeams};
   result.tracks=json::trackerCheckpoint(timestamp,{v.trackerCheckpoint.data,v.trackerCheckpoint.size},
     binding,{}, {v.canonicalMeasurements.data,v.canonicalMeasurements.size});
+  if(config().coherent.publishPresentationMap&&v.presentationMap.data){
+   const auto& g=config().geometry;
+   const auto geom=presentationGeometry(g.doppler,g.delays);
+   wire::require(v.presentationMap.size==geom.totalWords,"Presentation map size mismatch");
+   PresentationMap pm;
+   pm.sourceRows=g.doppler;pm.sourceCols=g.delays;pm.rows=geom.outRows;pm.cols=geom.outCols;pm.stride=geom.stride;
+   wire::Reader ph{{reinterpret_cast<const uint8_t*>(v.presentationMap.data),v.presentationMap.size*4}};
+   pm.noisePower=ph.f64(16);pm.maxPower=ph.f64(24);
+   pm.delayKm.reserve(geom.outCols);
+   const double kmPerBin=(299792458.0/double(config().sampleRate))/1000.0;
+   for(uint32_t col=0;col<g.delays;col+=geom.stride){
+    const uint32_t end=std::min<uint32_t>(col+geom.stride,g.delays);
+    pm.delayKm.push_back(((double(config().delayAxis[col])+config().delayAxis[end-1])/2.0)*kmPerBin);
+   }
+   pm.doppler.reserve(geom.outRows);
+   for(uint32_t row=0;row<g.doppler;row+=geom.stride){
+    const uint32_t end=std::min<uint32_t>(row+geom.stride,g.doppler);
+    pm.doppler.push_back((config().dopplerAxis[row]+config().dopplerAxis[end-1])/2.0);
+   }
+   const size_t cells=size_t(geom.outRows)*geom.outCols;
+   pm.data.resize(cells);
+   std::memcpy(pm.data.data(),v.presentationMap.data+presentationHeaderWords,cells*sizeof(float));
+   result.presentationMap=std::move(pm);
+  }
   return result;
  }
  if(serializeMap)result.map=json::map({timestamp,config().geometry.doppler,config().geometry.delays,v.noise,v.maxPower,{v.delayKm.data,v.delayKm.size},{v.doppler.data,v.doppler.size},{v.display.data,v.display.size}});

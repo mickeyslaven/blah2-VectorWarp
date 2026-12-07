@@ -824,7 +824,44 @@ void trackCases(){
  std::cout<<"PASS serializer-track gpu_selected_slice=100 schema5_only=1 legacy_refused=1 binding_rejects=1 hex_ids=1 uint64_counts=1 tentative_omitted=1\n";
 }
 }
-int main()try{fixedPublicationCases();diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();detectionCases();trackCases();
+void presentationMapJsonCases(){
+ const uint32_t fs=2000000;
+ for(uint32_t maxCells:{100000u,30u}){
+  Map<std::complex<double>> cpu(11,9);
+  for(int c=0;c<9;++c)cpu.delay.push_back(c-2);
+  for(int r=0;r<11;++r)cpu.doppler.push_back((r-5)*2.5);
+  for(uint32_t r=0;r<11;++r)for(uint32_t c=0;c<9;++c)
+   cpu.data[r][c]={0.25+double(r*9+c)*0.125,0.0};
+  cpu.set_metrics();
+  const auto geom=blah2::resident::presentationGeometry(11,9,maxCells);
+  blah2::resident::PresentationMap pm;
+  pm.sourceRows=11;pm.sourceCols=9;pm.rows=geom.outRows;pm.cols=geom.outCols;pm.stride=geom.stride;
+  pm.noisePower=cpu.noisePower;pm.maxPower=cpu.maxPower;
+  const double kmPerBin=(Constants::c/double(fs))/1000.0;
+  for(uint32_t col=0;col<9;col+=geom.stride){
+   const uint32_t end=std::min<uint32_t>(col+geom.stride,9);
+   pm.delayKm.push_back(((double(cpu.delay[col])+cpu.delay[end-1])/2.0)*kmPerBin);
+  }
+  for(uint32_t row=0;row<11;row+=geom.stride){
+   const uint32_t end=std::min<uint32_t>(row+geom.stride,11);
+   pm.doppler.push_back((cpu.doppler[row]+cpu.doppler[end-1])/2.0);
+  }
+  pm.data.resize(size_t(geom.outRows)*geom.outCols);
+  for(uint32_t r=0;r<geom.outRows;++r)for(uint32_t c=0;c<geom.outCols;++c){
+   const uint32_t r0=r*geom.stride,r1=std::min<uint32_t>(r0+geom.stride,11);
+   const uint32_t c0=c*geom.stride,c1=std::min<uint32_t>(c0+geom.stride,9);
+   double sum=0;uint32_t n=0;
+   for(uint32_t sr=r0;sr<r1;++sr)for(uint32_t sc=c0;sc<c1;++sc){
+    const double a=std::abs(cpu.data[sr][sc]);sum+=a*a;++n;
+   }
+   const double rawDb=10.0*std::log10(std::max(1e-30,std::sqrt(sum/n)));
+   pm.data[size_t(r)*geom.outCols+c]=float(std::round((rawDb-cpu.noisePower)*4.0)*0.25);
+  }
+  for(bool includeData:{true,false})
+   same(pm.toJson(123456789ULL,includeData),cpu.to_json_presentation_km(123456789ULL,fs,includeData,maxCells));
+ }
+}
+int main()try{fixedPublicationCases();presentationMapJsonCases();diagnosticCases();composedOracleCases();hostTrackerHandoffCases();privateConfirmationCases();oracleCases();spectrumCases();mapCases();detectionCases();trackCases();
  namespace trace=blah2::causal_trace;std::array<uint32_t,trace::words> t{};t[0]=1;t[1]=1;
  const uint64_t times[]={UINT64_C(9007199254740993),17,UINT64_C(1794521720793),8};
  std::memcpy(t.data()+4,times,sizeof(times));auto*r=t.data()+trace::headerWords;
