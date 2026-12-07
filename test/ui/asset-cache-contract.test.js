@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../../html');
 const version = 'ui-consistency-32';
-const assetVersions = {'error_reporting.js': 'reporting-4', 'transmitter_catalog.js': 'ui-consistency-37', 'insights.js': 'stats-policy-37', 'common.js': 'ui-consistency-38', 'blah2.css': 'ui-consistency-39',
-  'plot_timing.js': 'ui-consistency-35', 'plot_spectrum.js': 'ui-consistency-35', 'consolidated_views.js': 'ui-consistency-37',
-  'plot_map.js': 'ui-consistency-37', 'config_ui.js': 'ui-consistency-38', 'config_profiles.js': 'ui-consistency-37',
-  'processing_capabilities.js': 'ui-consistency-37', 'setup_assistant.js': 'ui-consistency-37',
+const assetVersions = {'error_reporting.js': 'reporting-4', 'transmitter_catalog.js': 'ui-consistency-37', 'insights.js': 'stats-policy-38', 'common.js': 'ui-consistency-39', 'blah2.css': 'ui-consistency-40',
+  'plot_timing.js': 'ui-consistency-35', 'plot_spectrum.js': 'ui-consistency-35', 'consolidated_views.js': 'ui-consistency-38',
+  'plot_map.js': 'ui-consistency-38', 'config_ui.js': 'ui-consistency-39', 'config_profiles.js': 'ui-consistency-37',
+  'processing_capabilities.js': 'ui-consistency-37', 'setup_assistant.js': 'ui-consistency-38',
   'measured_track_coverage.js': 'ui-consistency-37', 'radar_statistics_metrics.js': 'stats-metrics-1',
-  'fusion_aircraft.js': 'ui-consistency-33', 'fusion_scope.js': 'ui-consistency-34'};
+  'fusion_aircraft.js': 'ui-consistency-33', 'fusion_scope.js': 'ui-consistency-35'};
 // Changing a dynamic dependency also changes the loader URL at every entry point.
 const assets = ['error_reporting.js', 'transmitter_catalog.js', 'common.js', 'insights.js', 'plot_map.js', 'blah2.css', 'consolidated_views.js',
   'plot_detection.js', 'plot_timing.js', 'plot_spectrum.js', 'recordings.js', 'config_ui.js', 'setup_assistant.js',

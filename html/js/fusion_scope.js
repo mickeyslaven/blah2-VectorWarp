@@ -23,6 +23,8 @@
   const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
   const text = value => String(value ?? '').replace(/[&<>"']/g, character =>
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;', "'":'&#39;'}[character]));
+  const humanizeState = value => String(value || '').toLowerCase().replace(/[_-]+/g, ' ')
+    .replace(/^\w/, character => character.toUpperCase());
   function setDiagnosticsOpen(open, persist = true) {
     const visible = Boolean(open);
     fusionRoot.classList.toggle('diagnostics-collapsed', !visible);
@@ -142,7 +144,7 @@
       metrics.map(([label,value]) => `<div class="fusion-metric"><span>${text(label)}</span><strong>${text(value)}</strong></div>`).join('') +
       `<div class="fusion-metric"><span>Configured sites / channels</span><strong>${independentSites(channels)} / ${channels.length}</strong></div>` +
       `<div class="fusion-metric"><span>Candidate tracks</span><strong>${diagnosticTracks.length} · ${hypothesesToggle.checked ? 'shown' : 'hidden'}</strong></div>` +
-      (hypothesesToggle.checked ? diagnosticTracks.map(item => `<div class="fusion-channel"><strong>${text(item.id)}</strong><small>Diagnostic only · ${text(item.state)} · ${Number(item.supporting_cpis || item.supporting_frames || 0)} supporting CPIs</small></div>`).join('') : '') +
+      (hypothesesToggle.checked ? diagnosticTracks.map(item => `<div class="fusion-channel"><strong>${text(item.id)}</strong><small>Diagnostic only · ${text(humanizeState(item.state))} · ${Number(item.supporting_cpis || item.supporting_frames || 0)} supporting CPIs</small></div>`).join('') : '') +
       `<details class="fusion-channel-details"><summary>Channels · ${channels.length}</summary><div>` +
       channels.map((item,index) => `<div class="fusion-channel"><strong>${text(item.id)}</strong><small>${finite(item.frequency_hz) ? (Number(item.frequency_hz)/1e6).toFixed(1) : '—'} MHz · ${text(labels[index])}</small></div>`).join('') + '</div></details>');
     const message = selected ? `${selected.name}. ${recordDescription(selected)}. ${supportText(selected)}.` : 'No aircraft positions available.';
@@ -248,9 +250,11 @@
       const innerHeight=Math.max(1,fusionPlot.clientHeight-plotMargins.t-plotMargins.b);
       const xDomainWidth=Math.min(1,innerHeight/innerWidth);
       const xDomain=[(1-xDomainWidth)/2,(1+xDomainWidth)/2];
+      const axisRange = [-maximum * 1.04, maximum * 1.04];
+      const tickVals = [-40, -20, 0, 20, 40];
       const layout={title:{text:distanceView?'':'VectorWarp Fusion View',x:.03,font:{size:17}},
-          xaxis:{title:distanceView?'':'East / west of receiver (km)',range:[-maximum,maximum],domain:xDomain,scaleanchor:'y',gridcolor:'rgba(0,0,0,0)',zeroline:false,showticklabels:!distanceView,...axisFont},
-          yaxis:{title:distanceView?'':'North / south of receiver (km)',range:[-maximum,maximum],gridcolor:'rgba(0,0,0,0)',zeroline:false,showticklabels:!distanceView,...axisFont},shapes,images};
+          xaxis:{title:distanceView?'':'East / west of receiver (km)',range:axisRange,tickvals:tickVals,domain:xDomain,scaleanchor:'y',gridcolor:'rgba(0,0,0,0)',zeroline:false,showticklabels:!distanceView,...axisFont},
+          yaxis:{title:distanceView?'':'North / south of receiver (km)',range:axisRange,tickvals:tickVals,gridcolor:'rgba(0,0,0,0)',zeroline:false,showticklabels:!distanceView,...axisFont},shapes,images};
       const orientationAnnotations=[
         {x:0,y:maximum*.96,text:'N',xanchor:'center',yanchor:'top'},
         {x:maximum*.96,y:0,text:'E',xanchor:'right',yanchor:'middle'},

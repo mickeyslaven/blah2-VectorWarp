@@ -212,8 +212,62 @@ var layout = {
 };
 var config = {
   responsive: true,
-  displayModeBar: false
-  //scrollZoom: true
+  displayModeBar: false,
+  scrollZoom: true
+}
+var fullPlotRanges = null;
+
+function ensureResetZoomButton() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+  const toolbar = document.querySelector('.radar-toolbar');
+  if (!toolbar) return null;
+  let button = toolbar.querySelector('.radar-reset-zoom');
+  if (!button) {
+    button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button-secondary radar-reset-zoom';
+    button.textContent = 'Reset zoom';
+    button.hidden = true;
+    button.addEventListener('click', () => {
+      if (!fullPlotRanges) return;
+      const update = {};
+      if (fullPlotRanges.x) update['xaxis.range'] = fullPlotRanges.x;
+      else update['xaxis.autorange'] = true;
+      if (fullPlotRanges.y) update['yaxis.range'] = fullPlotRanges.y;
+      else update['yaxis.autorange'] = true;
+      Plotly.relayout('data', update);
+      button.hidden = true;
+    });
+    const viewControl = toolbar.querySelector('.radar-view-control') || toolbar.querySelector('.fullscreen-button');
+    if (viewControl) toolbar.insertBefore(button, viewControl);
+    else toolbar.appendChild(button);
+  }
+  return button;
+}
+
+function bindDelayDopplerZoomReset() {
+  const plot = typeof document === 'undefined' ? null : document.getElementById('data');
+  if (!plot?.on || plot._vectorwarpZoomResetBound) return;
+  plot._vectorwarpZoomResetBound = true;
+  plot.on('plotly_relayout', event => {
+    const button = ensureResetZoomButton();
+    if (!button) return;
+    if (event?.['xaxis.autorange'] && event?.['yaxis.autorange']) {
+      button.hidden = true;
+      return;
+    }
+    const zoomed = event && ('xaxis.range[0]' in event || 'yaxis.range[0]' in event ||
+      'xaxis.range' in event || 'yaxis.range' in event);
+    if (!zoomed) return;
+    const x0 = event['xaxis.range[0]'] ?? event['xaxis.range']?.[0];
+    const x1 = event['xaxis.range[1]'] ?? event['xaxis.range']?.[1];
+    const y0 = event['yaxis.range[0]'] ?? event['yaxis.range']?.[0];
+    const y1 = event['yaxis.range[1]'] ?? event['yaxis.range']?.[1];
+    const matchesFull = fullPlotRanges &&
+      (!fullPlotRanges.x || (Math.abs(x0 - fullPlotRanges.x[0]) < 1e-3 && Math.abs(x1 - fullPlotRanges.x[1]) < 1e-3)) &&
+      (!fullPlotRanges.y || (Math.abs(y0 - fullPlotRanges.y[0]) < 1e-3 && Math.abs(y1 - fullPlotRanges.y[1]) < 1e-3));
+    button.hidden = Boolean(matchesFull);
+  });
 }
 
 // setup plotly data
@@ -424,6 +478,12 @@ async function renderRadarMap(data) {
       ...(scatterRanges.xRange ? {'xaxis.range': scatterRanges.xRange} : {'xaxis.autorange': true}),
       ...(scatterRanges.yRange ? {'yaxis.range': scatterRanges.yRange} : {'yaxis.autorange': true})
     };
+    fullPlotRanges = hasHeatmap ? {
+      x: [data.delay[0], data.delay.slice(-1)[0]],
+      y: [data.doppler[0], data.doppler.slice(-1)[0]]
+    } : {x: scatterRanges.xRange, y: scatterRanges.yRange};
+    const resetButton = ensureResetZoomButton();
+    if (resetButton) resetButton.hidden = true;
     await Plotly.relayout('data', layout_update);
 
     var trace1 = hasHeatmap ? {
@@ -560,6 +620,7 @@ async function renderRadarMap(data) {
     {index: 5, ids: remoteId.ids, size: 14, outline: '#0d3535', width: 1.3}
   ];
   bindDelayDopplerSelection();
+  bindDelayDopplerZoomReset();
   if (selectedDelayDopplerTarget) await refreshDelayDopplerSelection();
   if (atomicFrame && adsbEnabled) void adsbRequest.then(dataAdsb => {
     if (frameChannel !== selectedIlluminator || dataAdsb === null) return;

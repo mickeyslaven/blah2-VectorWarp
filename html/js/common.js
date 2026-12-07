@@ -391,6 +391,8 @@ async function initializeIlluminatorDisplay() {
     const metric = item.atsc_reference;
     const metricsAvailable = metric?.metrics_available ?? metric?.available;
     const pilotCandidate = metric?.pilot_candidate ?? metric?.candidate;
+    const humanizeToken = value => String(value || '').replace(/[_-]+/g, ' ')
+      .replace(/^\w/, character => character.toUpperCase());
     referenceStatus.hidden = false;
     referenceStatus.textContent = !metric ? 'ATSC reference qualification pending · raw reference' :
       metric.effective_mode === 'pilot_projected' ?
@@ -400,7 +402,7 @@ async function initializeIlluminatorDisplay() {
       metricsAvailable === true ?
         `ATSC pilot ${pilotCandidate === true ? 'candidate rejected' : 'not qualified'} · raw reference` :
         `ATSC pilot unavailable${metric.fallback_reason || metric.reason ?
-          ` (${metric.fallback_reason || metric.reason})` : ''} · raw reference`;
+          ` (${humanizeToken(metric.fallback_reason || metric.reason)})` : ''} · raw reference`;
   };
   if (aggregateSelected) referenceStatus.hidden = true;
   else renderReferenceStatus(context.item);
@@ -547,6 +549,15 @@ function addRadarViewControl(panel, target) {
   }));
   control.append(summary, menu);
   target.appendChild(control);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && control.open) {
+      control.open = false;
+      summary.focus();
+    }
+  });
+  document.addEventListener('click', event => {
+    if (control.open && !control.contains(event.target)) control.open = false;
+  });
 }
 
 // Discovery is read-only. A newly connected receiver is offered to the user,
@@ -1789,7 +1800,8 @@ function ensureRadarDisplayMap(name, graph, viewport, style, ready) {
     try {
       const candidate = JSON.parse(localStorage.getItem('vectorwarp-map-camera-v1') || 'null');
       if (candidate?.key === viewport.key && Array.isArray(candidate.center) &&
-          candidate.center.length === 2 && candidate.center.every(Number.isFinite)) savedCamera = candidate;
+          candidate.center.length === 2 && candidate.center.every(Number.isFinite) &&
+          (Math.abs(candidate.center[0]) > 1e-6 || Math.abs(candidate.center[1]) > 1e-6)) savedCamera = candidate;
     } catch (_) { /* Camera persistence is optional. */ }
     const map = new maplibre.Map({
       container: graph,
@@ -1828,6 +1840,38 @@ function ensureRadarDisplayMap(name, graph, viewport, style, ready) {
       });
       map.addControl(compass, 'top-left');
       graph.dataset.mapCompass = 'bearing-and-pitch';
+      if (typeof document !== 'undefined' && document.createElement) {
+        map.addControl({
+          onAdd(instance) {
+            const group = document.createElement('div');
+            group.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'vectorwarp-map-3d-toggle';
+            const syncToggle = () => {
+              const pitched = (Number(instance.getPitch?.()) || 0) >= 15;
+              toggle.textContent = pitched ? '2D' : '3D';
+              toggle.setAttribute('aria-pressed', String(pitched));
+              toggle.setAttribute('aria-label', pitched ? 'Switch to 2D top-down view' : 'Switch to 3D terrain view');
+              toggle.title = pitched ? 'Switch to 2D top-down view' : 'Switch to 3D terrain view';
+            };
+            syncToggle();
+            toggle.addEventListener('click', () => {
+              const pitched = (Number(instance.getPitch?.()) || 0) >= 15;
+              if (typeof instance.easeTo === 'function')
+                instance.easeTo({pitch: pitched ? 0 : 58, duration: 450});
+              else if (typeof instance.setPitch === 'function')
+                instance.setPitch(pitched ? 0 : 58);
+              syncToggle();
+            });
+            instance.on?.('pitchend', syncToggle);
+            instance.on?.('moveend', syncToggle);
+            group.appendChild(toggle);
+            return group;
+          },
+          onRemove() {}
+        }, 'top-left');
+      }
     }
     await new Promise((resolve, reject) => {
       const timeout = window.setTimeout(() => reject(new Error('Map renderer timed out')), 15000);
@@ -1860,7 +1904,8 @@ async function readFederatedRadar(path, fleet) {
     const prefix = node.local ? '' : `/api/federation/nodes/${encodeURIComponent(node.id)}`;
     const key = clientJsonKey(`${prefix}${path}`);
     const read = resource => fetchCachedJsonResource(radarDisplayUrl('network', resource), {},
-      {freshMs: 0, staleMs: 0, awaitFresh: true, storage: null});
+      {freshMs: 0, staleMs: 0, awaitFresh: true, storage: null,
+        timeoutMs: resource.includes('/api/live-scorecard/association-basis') ? 15000 : 5000});
     const [statusResult, valueResult] = await Promise.allSettled([
       read(`${prefix}/api/system/status?summary=1`), read(`${prefix}${path}`)]);
     // A reachable API can retain old scorecards after observation stops.

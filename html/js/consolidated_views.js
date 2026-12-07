@@ -8,7 +8,8 @@
     detection: ['range', 'doppler', 'range-doppler']
   };
   const defaults = {diagnostics: 'activity', signal: 'spectrum', detection: 'range-doppler'};
-  const requested = new URLSearchParams(window.location.search).get('view');
+  const params = new URLSearchParams(window.location.search);
+  const requested = params.get('view') || params.get('tab');
   const view = choices[kind]?.includes(requested) ? requested : defaults[kind];
   const titles = {
     diagnostics: {activity: 'Activity', timing: 'Timing', health: 'Health'},
@@ -45,7 +46,7 @@
     } else {
       document.body.dataset.insightView = view;
       content.innerHTML = '<div id="view-root"></div>';
-      load('../../js/insights.js?v=stats-policy-37');
+      load('../../js/insights.js?v=stats-policy-38');
     }
   } else if (kind === 'signal') {
     if (view === 'maxhold') {
@@ -54,7 +55,7 @@
       // lane's live map instead.
       window.urlMap = '/api/map';
       window.vectorwarpMapMode = 'maxhold';
-      load('../../js/plot_map.js?v=ui-consistency-37');
+      load('../../js/plot_map.js?v=ui-consistency-38');
     } else load('../../js/plot_spectrum.js?v=ui-consistency-35');
   } else if (kind === 'detection') {
     const variables = {

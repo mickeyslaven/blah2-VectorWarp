@@ -228,3 +228,55 @@ test('assistant uses one compact summary without a second settings mode', () => 
   assert.equal(target.querySelectorAll('[data-mode]').length, 0);
   assert.ok(target.querySelector('.setup-assistant-summary'));
 });
+
+test('Cancel restores pre-wizard draft and receiver conflicts offer one-click adaptation', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  let config = configurationForReceiver('Usrp');
+  config.capture.fs = 30_720_000;
+  config.capture.fc = 550_000_000;
+  config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  config.process.multi_illuminator = {enabled: true, illuminators: [{
+    id: 'lane-1', enabled: true, frequency_hz: 551_000_000,
+    occupied_bandwidth_hz: 5_380_000, output_sample_rate_hz: 6_144_000, filter_taps_per_phase: 64
+  }]};
+  const profiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+  let restored = null;
+  const api = {
+    getConfig: () => config,
+    receiverProfiles: () => profiles,
+    set: (path, value) => {
+      let cur = config;
+      for (const key of path.slice(0, -1)) cur = cur[key];
+      cur[path.at(-1)] = value;
+    },
+    switchReceiver: type => {
+      const p = profiles.find(item => item.type === type);
+      config.capture.device = JSON.parse(JSON.stringify(p.device));
+      config.capture.fs = p.sampleRate;
+      render(target, api);
+    },
+    restoreDraft: snapshot => { restored = snapshot; config = JSON.parse(JSON.stringify(snapshot)); render(target, api); },
+    discoverReceivers: async () => [],
+    saveStep: async () => true, save: async () => true,
+    refresh: () => render(target, api)
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  target.querySelector('[data-wizard-step="0"]').click();
+  const select = target.querySelector('[data-wizard-receiver]');
+  select.value = 'Kraken';
+  select.dispatchEvent(new dom.window.Event('change'));
+  assert.ok(target.querySelector('[data-wizard-adapt-receiver]'),
+    'Incompatible wideband lanes after switching to Kraken offer one-click adaptation');
+  target.querySelector('[data-wizard-adapt-receiver]').click();
+  assert.equal(config.process.multi_illuminator.enabled, false,
+    'Adapting receiver settings disables incompatible wideband lanes cleanly');
+  target.querySelector('[data-wizard-close]').click();
+  assert.ok(restored, 'Cancel invokes restoreDraft');
+  assert.equal(config.capture.device.type, 'Usrp', 'Cancel restores original receiver');
+  assert.equal(config.process.multi_illuminator.enabled, true, 'Cancel restores original multi-illuminator state');
+  dom.window.close();
+});

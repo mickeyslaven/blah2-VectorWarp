@@ -53,7 +53,28 @@
   let wizardError = '';
   let wizardNotice = '';
   let wizardAutomatic = null;
+  let wizardSnapshot = null;
   let setupQueryHandled = false;
+
+  function receiverTransitionConflicts(config) {
+    const conflicts = [];
+    const multi = config.process?.multi_illuminator;
+    if (multi?.enabled === true) {
+      const badLane = (multi.illuminators || []).some(lane => lane?.enabled === true &&
+        configProfiles.channelizerPreview(config, lane).errors.length > 0);
+      if (badLane) conflicts.push('multi-illuminator channels exceed this receiver sample rate or passband');
+    }
+    const count = channels(config);
+    if (count > 0 && count < 3) {
+      const p = config.process || {};
+      if (p.bearing?.enable === true ||
+          ['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(p.surveillance_fusion?.mode) ||
+          p.reference_synthesis?.mode === 'array_eigenbeam' ||
+          p.tracker?.beam_tolerance !== undefined)
+        conflicts.push('multi-antenna array processing requires at least 3 channels');
+    }
+    return conflicts;
+  }
 
   const recommendedAutomatic = () => ({
     detection: true,
@@ -118,8 +139,11 @@
           `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(device.address || 'type=b200')}"></label></div>` :
         !hardwareReady && device.type === 'Kraken' ?
           `<div class="setup-wizard-fields"><label class="setup-wizard-field">Heimdall host<input data-receiver-field="heimdall.host" placeholder="127.0.0.1" value="${valueAttr(device.heimdall?.host || '127.0.0.1')}"></label><label class="setup-wizard-field">IQ stream port<input data-receiver-field="heimdall.port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.port || 5000)}"></label></div>` : '';
+      const conflicts = receiverTransitionConflicts(config);
+      const conflictPrompt = conflicts.length ?
+        `<div class="setup-wizard-readiness warning"><strong>Previous receiver settings need adjustment.</strong> ${escape(conflicts.join('; '))}.<div style="margin-top:8px"><button type="button" class="button-secondary" data-wizard-adapt-receiver>Adapt incompatible settings for ${escape(selected?.label || device.type || 'this receiver')}</button></div></div>` : '';
       const placeholderOption = !selected ? '<option value="" selected disabled>Choose a receiver…</option>' : '';
-      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${placeholderOption}${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}${hardwareFields}`;
+      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${placeholderOption}${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}${conflictPrompt}${hardwareFields}`;
     }
     if (index === 1) {
       const rates = profiles.find(profile => profile.type === config.capture?.device?.type)?.sampleRates || {};
@@ -131,7 +155,12 @@
     }
     if (index === 2) {
       const site = (role, title) => { const item = config.location?.[role] || {}; return `<fieldset class="setup-wizard-site"><legend>${title}</legend><label>Name<input data-site="${role}.name" value="${valueAttr(item.name)}"></label><label>Latitude<input data-site="${role}.latitude" type="number" min="-90" max="90" step="any" value="${valueAttr(item.latitude)}"></label><label>Longitude<input data-site="${role}.longitude" type="number" min="-180" max="180" step="any" value="${valueAttr(item.longitude)}"></label><label>Altitude (m)<input data-site="${role}.altitude" type="number" step="any" value="${valueAttr(item.altitude)}"></label></fieldset>`; };
-      return `<h2>Locate the receiver and illuminator</h2><div class="setup-wizard-sites">${site('rx','Receiver site')}${site('tx','Illuminator site')}</div>`;
+      const perLaneTx = config.process?.multi_illuminator?.enabled === true &&
+        !configuredSite(config.location?.tx) && configuredTransmitters(config);
+      const txPanel = perLaneTx ?
+        `<fieldset class="setup-wizard-site"><legend>Illuminator sites</legend><p class="setup-wizard-hint">Configured per RF channel (${(config.process.multi_illuminator.illuminators || []).filter(lane => lane?.enabled === true).length} active channels). Edit individual transmitters in Settings → Receiver → Multi-illuminator.</p></fieldset>` :
+        site('tx', 'Illuminator site');
+      return `<h2>Locate the receiver and illuminator</h2><div class="setup-wizard-sites">${site('rx', 'Receiver site')}${txPanel}</div>`;
     }
     if (index === 3) return `<h2 title="Range and speed set the delay and Doppler limits.">Choose the radar search</h2><div class="setup-wizard-fields"><label class="setup-wizard-field">CPI (seconds)<input data-wizard-cpi type="number" min="0.01" step="0.01" value="${valueAttr(config.process?.data?.cpi)}"></label><label class="setup-wizard-field">Maximum range (km)<input data-wizard-range type="number" min="1" max="1000" value="50"></label><label class="setup-wizard-field">Maximum speed (m/s)<input data-wizard-speed type="number" min="10" max="3000" value="300"></label></div>`;
     if (index === 4) return `<h2>Review storage</h2><div class="setup-wizard-summary"><strong>Storage estimate</strong><span>${estimate.clipLabel}</span><span>Manual IQ: ${formatBytes(estimate.manualHour)} per hour</span><span>Aircraft clip: about ${formatBytes(estimate.clip)} each</span></div>`;
@@ -154,18 +183,41 @@
     dialog.setAttribute('aria-labelledby', 'setup-wizard-title');
     dialog.innerHTML = `<div class="setup-wizard-shell"><aside><div><strong id="setup-wizard-title">VectorWarp setup</strong><small>Step ${wizardStep + 1} of ${checks.length}</small></div><nav aria-label="Setup steps">${checks.map((item, index) => `<button type="button" data-wizard-step="${index}" class="${index === wizardStep ? 'active' : ''} ${item.complete ? 'complete' : ''}"${index === wizardStep ? ' aria-current="step"' : ''}${locked(index) ? ' disabled' : ''}><span>${item.complete ? '✓' : index + 1}</span>${escape(item.title)}</button>`).join('')}</nav></aside><section class="setup-wizard-content">${wizardPanel(config, wizardStep, profiles)}<p class="setup-wizard-notice" role="status"${wizardNotice ? '' : ' hidden'}>${escape(wizardNotice)}</p><p class="setup-wizard-error" role="alert"${wizardError ? '' : ' hidden'}>${escape(wizardError)}</p><footer><button type="button" class="button-secondary" data-wizard-close>Cancel</button><span></span>${wizardStep ? '<button type="button" class="button-secondary" data-wizard-back>Back</button>' : ''}<button type="button" class="button-primary" data-wizard-next>${wizardStep === checks.length - 1 ? 'Finish & Start radar' : 'Save step & Continue'}</button></footer></section></div>`;
     target.appendChild(dialog);
-    const close = () => { wizardOpen = false; wizardAutomatic = null;
+    const close = (revert = false) => {
+      const snapshot = wizardSnapshot;
+      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardError = '';
       if (typeof dialog.close === 'function') dialog.close(); dialog.remove();
-      target.querySelector('[data-start-setup]')?.focus(); };
-    dialog.querySelector('[data-wizard-close]').addEventListener('click', close);
+      if (revert && snapshot && typeof api.restoreDraft === 'function') api.restoreDraft(snapshot);
+      target.querySelector('[data-start-setup]')?.focus();
+    };
+    dialog.querySelector('[data-wizard-close]').addEventListener('click', () => close(true));
     dialog.querySelector('[data-wizard-receiver]')?.addEventListener('change', event => {
       wizardError = '';
       api.switchReceiver(event.currentTarget.value);
     });
-    dialog.querySelector('[data-wizard-receiver-software]')?.addEventListener('click', () => {
-      close(); api.openTab('capture');
+    dialog.querySelector('[data-wizard-adapt-receiver]')?.addEventListener('click', () => {
+      wizardError = '';
+      if (config.process?.multi_illuminator?.enabled === true) {
+        const badLane = (config.process.multi_illuminator.illuminators || []).some(lane => lane?.enabled === true &&
+          configProfiles.channelizerPreview(config, lane).errors.length > 0);
+        if (badLane) api.set(['process', 'multi_illuminator', 'enabled'], false);
+      }
+      if (channels(config) < 3) {
+        if (config.process?.bearing?.enable === true) api.set(['process', 'bearing', 'enable'], false);
+        if (['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(config.process?.surveillance_fusion?.mode))
+          api.set(['process', 'surveillance_fusion', 'mode'], 'noncoherent');
+        if (config.process?.reference_synthesis?.mode === 'array_eigenbeam')
+          api.set(['process', 'reference_synthesis', 'mode'], 'dedicated');
+        if (config.process?.tracker?.beam_tolerance !== undefined)
+          delete config.process.tracker.beam_tolerance;
+      }
+      wizardNotice = 'Incompatible settings from the previous receiver were adjusted for this draft.';
+      api.refresh();
     });
-    dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    dialog.querySelector('[data-wizard-receiver-software]')?.addEventListener('click', () => {
+      close(false); api.openTab('capture');
+    });
+    dialog.addEventListener('cancel', event => { event.preventDefault(); close(true); });
     dialog.querySelectorAll('[data-wizard-step]').forEach(button => button.addEventListener('click', () => {
       wizardStep = Number(button.dataset.wizardStep); render(target, api);
     }));
@@ -223,12 +275,13 @@
         const saved = await api.save();
         if (saved === false) throw new Error(api.saveError?.() ||
           'VectorWarp could not apply the completed setup. Cancel to review Settings, then try again.');
-        close(); advance = false;
+        close(false); advance = false;
       }
       if (advance) {
         const saved = await api.saveStep();
         if (saved === false) throw new Error(api.saveError?.() ||
           'This step could not be saved. Correct the highlighted setting and try again.');
+        wizardSnapshot = JSON.parse(JSON.stringify(api.getConfig()));
         wizardStep += 1;
         api.refresh();
       }
@@ -266,6 +319,7 @@
     const startButton = target.querySelector('[data-start-setup]');
     startButton.addEventListener('click', async event => {
       const button = event.currentTarget;
+      wizardSnapshot = JSON.parse(JSON.stringify(api.getConfig()));
       if (complete) {
         wizardOpen = true;
         wizardAutomatic = recommendedAutomatic();
