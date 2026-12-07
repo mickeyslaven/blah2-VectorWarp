@@ -100,11 +100,11 @@ Current development builds (`v0.1.43` series) include:
 - **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
   precision (`ff_*`), so both FP64 and FP32-only Vulkan GPUs execute and pass
-  `gpu-resident` physical qualification parity. The resident Vulkan module
-  (`blah2-gpu-resident-vulkan.so`) is currently packaged for Linux, while
-  portable (`blah2-gpu-vulkan.so`) and wideband
-  (`blah2-gpu-wideband-vulkan.so`) Vulkan/MoltenVK GPU acceleration are
-  packaged for both Linux and macOS (Apple Silicon and Intel).
+  `gpu-resident` physical qualification parity. Both Linux and macOS (Apple
+  Silicon and Intel via MoltenVK) build and package all three Vulkan GPU
+  modules: portable (`blah2-gpu-vulkan.so`), wideband
+  (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
+  (`blah2-gpu-resident-vulkan.so`).
 - **Full-GPU canonical coherent and noncoherent pipelines with live bounded
   presentation delay–Doppler maps (ABI21):** both coherent
   (`phase_coherent: true`) and noncoherent (`phase_coherent: false`) canonical

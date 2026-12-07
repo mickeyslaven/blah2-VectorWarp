@@ -202,9 +202,9 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
         target_compile_definitions(blah2MultiIlluminatorRadar PRIVATE VECTORWARP_RESIDENT_GPU=1)
       endif()
       include(${PROJECT_ROOT}/cmake/RadarProducts.cmake)
-      # The module reuses the same calibrated FP64 fusion coefficients and ATSC
+      # The module reuses the same calibrated fusion coefficients and ATSC
       # 8-VSB codec as the canonical source. Its static dependencies must be
-      # relocatable on Linux.
+      # relocatable on Linux and macOS.
       set_target_properties(blah2Fusion blah2Detection blah2RadarData blah2FixedExecutor blah2Atsc8VsbCodec PROPERTIES POSITION_INDEPENDENT_CODE ON)
       add_library(blah2GpuResidentVulkan MODULE
         ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp
@@ -217,14 +217,19 @@ if(NOT BLAH2_GPU STREQUAL "OFF")
         ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/src)
       target_include_directories(blah2GpuResidentVulkan SYSTEM PRIVATE
         ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
-      target_link_libraries(blah2GpuResidentVulkan PRIVATE ${BLAH2_FFTW3_LIBRARY} blah2Atsc8VsbCodec blah2Fusion blah2Detection Vulkan::Vulkan
+      target_link_libraries(blah2GpuResidentVulkan PRIVATE ${BLAH2_FFTW3_LIBRARY} ${BLAH2_FFTW3_THREADS_LIBRARY}
+        blah2Atsc8VsbCodec blah2Fusion blah2Detection Vulkan::Vulkan
         glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits
         blah2RapidJson Threads::Threads ${CMAKE_DL_LIBS})
       target_compile_options(blah2GpuResidentVulkan PRIVATE -Wno-missing-field-initializers)
-      blah2_isolate_vkfft_vendor_warnings(blah2GpuResidentVulkan)
-      set_property(TARGET blah2GpuResidentVulkan APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-z,defs")
       if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(blah2GpuResidentVulkan PRIVATE -Wno-return-type-c-linkage)
+      endif()
+      blah2_isolate_vkfft_vendor_warnings(blah2GpuResidentVulkan)
+      if(APPLE)
+        target_link_options(blah2GpuResidentVulkan PRIVATE "LINKER:-undefined,error")
+      else()
+        target_link_options(blah2GpuResidentVulkan PRIVATE "LINKER:-z,defs")
       endif()
       set_target_properties(blah2GpuResidentVulkan PROPERTIES PREFIX ""
         OUTPUT_NAME "blah2-gpu-resident-vulkan" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")

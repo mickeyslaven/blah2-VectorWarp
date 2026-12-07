@@ -71,7 +71,10 @@ class DocAccuracyContractTest(unittest.TestCase):
             (r"\bFP64-only\b[^.\n]{0,80}\bresident\b", "resident backend runs on both FP32-only and FP64 GPUs"),
             (r"\bresident\s+FP64\b", "resident backend uses FP32 + 48-bit float-float precision, not FP64-only"),
             (r"\bFP64\s+resident\s+processing\b", "resident processing runs on both FP32-only and FP64 GPUs"),
-            (r"\bmacOS\s+FP64\s+residency\b", "resident backend is not FP64-only; describe Linux-only resident packaging accurately"),
+            (r"\bmacOS\s+FP64\s+residency\b", "resident backend runs on both Linux and macOS/MoltenVK with zero shaderFloat64 requirement"),
+            (r"\bblah2-gpu-resident-vulkan\.so`?\s*\(packaged\s+on\s+Linux\)", "blah2-gpu-resident-vulkan.so is packaged on both Linux and macOS"),
+            (r"\bblah2-gpu-resident-vulkan\.so`?[^.\n]{0,120}\b(?:Linux-only|currently\s+packaged\s+for\s+Linux|currently\s+enabled\s+on\s+Linux|unsupported\s+on\s+macOS|not\s+packaged\s+on\s+macOS)\b", "blah2-gpu-resident-vulkan.so is built and packaged on both Linux and macOS"),
+            (r"\bresident\s+Vulkan\s+module\s*\(`?blah2-gpu-resident-vulkan\.so`?\)\s+is\s+currently\s+(?:packaged\s+for|enabled\s+on)\s+Linux\b", "blah2-gpu-resident-vulkan.so is built and packaged on both Linux and macOS"),
             (r"\bexplicit\s+missing\s+or\s+FP32-only\s+ID\s+fails\s+closed\b", "FP32-only device IDs are valid for resident execution"),
             (r"\bFP64\s+baseline\s+and\s+coefficient\s+solves\s+on\s+the\s+GPU\b", "resident GPU clutter uses FP32 + 48-bit float-float emulated precision"),
         )
@@ -205,6 +208,16 @@ class DocAccuracyContractTest(unittest.TestCase):
         ):
             with self.subTest(doc="docs/GPU_ACCELERATION.md", required=required):
                 self.assertIn(required, gpu)
+
+        macos = _normalize((ROOT / "docs/MACOS.md").read_text(encoding="utf-8"))
+        for required in (
+            "blah2-gpu-vulkan.so",
+            "blah2-gpu-wideband-vulkan.so",
+            "blah2-gpu-resident-vulkan.so",
+            "zero `shaderFloat64` requirement",
+        ):
+            with self.subTest(doc="docs/MACOS.md", required=required):
+                self.assertIn(required, macos)
 
     def test_no_stale_release_or_packaging_contradictions(self):
         for rel in ("README.md", "AGENTS.md", "CITATION.cff", "docs/MAINTAINER_RELEASE.md"):

@@ -182,12 +182,12 @@ receipts must cover the same unified artifact (both device classes execute and
 qualify `gpu` and `gpu-resident` with zero `shaderFloat64` requirement via
 FP32 + 48-bit float-float emulated precision). A two-node soak does not qualify
 every receiver or OS. Physical SDR checks and any separately rebuilt package
-still need their own evidence. On macOS (both Apple Silicon and Intel),
-portable and wideband Vulkan/MoltenVK GPU acceleration is packaged while
-`blah2-gpu-resident-vulkan.so` packaging is currently Linux-only in
-`cmake/GpuPlatformPolicy.cmake`; Raspberry Pi is archived and no longer a
-supported platform ([PI4_GUIDE.md](PI4_GUIDE.md)). Do not promote those
-limitations into tested claims.
+still need their own evidence. Both Linux and macOS (Apple Silicon and Intel via
+MoltenVK) build and package all three Vulkan GPU modules (`blah2-gpu-vulkan.so`,
+`blah2-gpu-wideband-vulkan.so`, and `blah2-gpu-resident-vulkan.so`) with zero
+`shaderFloat64` requirement; Raspberry Pi is archived and no longer a
+supported platform ([PI4_GUIDE.md](PI4_GUIDE.md)). Do not promote untested
+hardware or driver combinations into tested claims.
 Signing/notarization credentials, trusted GPU runners and final publication
 authorization are external release prerequisites.
 

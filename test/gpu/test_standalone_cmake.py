@@ -123,7 +123,7 @@ class StandaloneCmakeTest(unittest.TestCase):
                     self.assertIn("blah2MultiIlluminatorRadar",
                                   dependencies("testGpuWidebandEndToEnd"))
                     self.assertIn("blah2Channelizer", dependencies("testGpuWidebandEndToEnd"))
-                    if os.uname().sysname == "Linux":
+                    if os.uname().sysname in ("Linux", "Darwin"):
                         self.assertIn("blah2GpuResidentVulkan", targets)
                 else:
                     self.assertNotIn("blah2GpuWidebandVulkan", targets)

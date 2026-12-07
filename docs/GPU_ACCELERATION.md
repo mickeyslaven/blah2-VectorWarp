@@ -1,18 +1,16 @@
 # GPU acceleration
 
 For macOS, see [macOS installation and GPU setup](MACOS.md). The driver-install
-instructions below describe Linux. Portable (`blah2-gpu-vulkan.so`) and wideband
-(`blah2-gpu-wideband-vulkan.so`) Vulkan/MoltenVK GPU stages are built and
-packaged on Linux and macOS (both Apple Silicon and Intel); execution depends on
-the installed module, device capabilities and numerical qualification, never the
-receiver name. For wide GPU support, the unified GPU-resident backend uses FP32
-plus 48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
-requirement, so both FP64 and FP32-only Vulkan GPUs execute and pass
-`gpu-resident` physical qualification parity. Packaging of the resident Vulkan
-module (`blah2-gpu-resident-vulkan.so`) is currently enabled on Linux in
-`cmake/GpuPlatformPolicy.cmake`, while macOS compiles and runs resident IPC/wire
-tests alongside its packaged portable and wideband MoltenVK modules. This is not
-a claim of qualified execution on every Linux or macOS GPU.
+instructions below describe Linux. All three Vulkan/MoltenVK GPU modules —
+portable (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`), and
+full-GPU resident (`blah2-gpu-resident-vulkan.so`) — are built and packaged on
+both Linux and macOS (Apple Silicon and Intel via MoltenVK); execution depends
+on the installed module, device capabilities and numerical qualification, never
+the receiver name. For wide GPU support, the unified GPU-resident backend uses
+FP32 plus 48-bit float-float emulated precision (`ff_*`) with zero
+`shaderFloat64` requirement, so both FP64 and FP32-only Vulkan/MoltenVK GPUs
+execute and pass `gpu-resident` physical qualification parity. This is not a
+claim of qualified execution on every Linux or macOS GPU.
 
 ## Unified-artifact acceptance
 
@@ -620,8 +618,8 @@ automatic selection enabled on older machines unless measuring a particular GPU.
 ## Build and verify
 
 Keep `blah2-gpu-vulkan.so`, `blah2-gpu-wideband-vulkan.so`,
-`blah2-gpu-resident-vulkan.so` (packaged on Linux), and `blah2-gpu-worker`
-beside the `blah2` executable.
+`blah2-gpu-resident-vulkan.so`, and `blah2-gpu-worker`
+beside the `blah2` executable on both Linux and macOS.
 `BLAH2_GPU=ON` requires Vulkan/glslang development packages and `VKFFT_ROOT`
 pointing to VkFFT 1.3.4 (commit `066a17c17068c0f11c9298d848c2976c71fad1c1`).
 `BLAH2_GPU=AUTO` builds without it if dependencies are missing;

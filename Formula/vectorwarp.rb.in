@@ -99,6 +99,8 @@ class Vectorwarp < Formula
     end
     assert_predicate libexec/"bin/blah2-gpu-worker", :executable?
     assert_predicate libexec/"bin/blah2-gpu-vulkan.so", :file?
+    assert_predicate libexec/"bin/blah2-gpu-wideband-vulkan.so", :file?
+    assert_predicate libexec/"bin/blah2-gpu-resident-vulkan.so", :file?
     assert_predicate libexec/"receiver-source/rspduo/kit.json", :file?
     assert_predicate libexec/"bin/heimdall", :executable?
     kraken = Formula["vectorwarp/local/vectorwarp-heimdall"].opt_libexec

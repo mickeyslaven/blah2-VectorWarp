@@ -35,10 +35,10 @@
 #include "GpuMemory.h"
 #include "process/ambiguity/ReplayGpuQualification.h"
 #include "GpuFrameDiagnostics.private.h"
-// The FP64 resident proof is Linux-only. The wideband module uses an
-// explicitly separate FP32 contract and is allowed on supported Vulkan hosts.
-#if !defined(__linux__) && !defined(VECTORWARP_GPU_FP32_MODULE) && !defined(VECTORWARP_VULKAN_CONTEXT_ONLY_V1)
-#error "GPU-native arithmetic proof is Linux-only; production platform policy is unchanged"
+// Unified FP32 + float-float resident and wideband modules are qualified on
+// Linux and macOS (MoltenVK). Reject unqualified platforms explicitly.
+#if !defined(__linux__) && !defined(__APPLE__) && !defined(VECTORWARP_GPU_FP32_MODULE) && !defined(VECTORWARP_VULKAN_CONTEXT_ONLY_V1)
+#error "GPU-native resident/wideband modules are only qualified on Linux and macOS"
 #endif
 #include <array>
 #include <optional>

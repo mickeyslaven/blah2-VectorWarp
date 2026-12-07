@@ -1,6 +1,6 @@
-# Keep build availability separate from runtime device qualification. Resident
-# processing requires the Linux FP64 proof. The independent wideband/channelizer
-# stage is FP32 and supports Linux and macOS/MoltenVK.
+# Keep build availability separate from runtime device qualification. Both
+# unified FP32 + float-float resident processing and the independent FP32
+# wideband/channelizer stage support Linux and macOS/MoltenVK.
 function(blah2_gpu_platform_policy system gpu advanced resident resident_reason wideband wideband_reason)
   if(NOT gpu MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "BLAH2_GPU must be AUTO, ON or OFF")
@@ -19,14 +19,15 @@ function(blah2_gpu_platform_policy system gpu advanced resident resident_reason 
   elseif(system STREQUAL "Linux")
     set(resident_available TRUE)
     set(wideband_available TRUE)
-    set(resident_detail "requires Vulkan/glslang/VkFFT and a runtime-qualified shaderFloat64 device")
+    set(resident_detail "requires Vulkan/glslang/VkFFT and a runtime-qualified FP32/FP64 compute device")
     set(wideband_detail "requires Vulkan/glslang/VkFFT and a runtime-qualified FP32 compute device")
   elseif(system STREQUAL "Darwin")
-    set(resident_detail "unsupported on Darwin: resident FP64 arithmetic proof is Linux-only")
+    set(resident_available TRUE)
     set(wideband_available TRUE)
+    set(resident_detail "requires Vulkan/MoltenVK, glslang, VkFFT and a runtime-qualified FP32 compute device")
     set(wideband_detail "requires Vulkan/MoltenVK, glslang, VkFFT and a runtime-qualified FP32 compute device")
   else()
-    set(resident_detail "unsupported on ${system}: resident FP64 arithmetic proof is Linux-only")
+    set(resident_detail "unsupported on ${system}: native resident backend is not qualified")
     set(wideband_detail "unsupported on ${system}: native FP32 wideband backend is not qualified")
   endif()
   if(advanced STREQUAL "ON" AND NOT resident_available AND NOT wideband_available)

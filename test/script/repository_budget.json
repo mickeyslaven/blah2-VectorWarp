@@ -17513,6 +17513,102 @@
       "purpose": "Wire stdlib-only test/script/test_doc_accuracy_contract.py into .github/workflows/ci.yml fast-checks (+1 CI line) so stale FP64-only resident claims, 10-year phrasing, Raspberry Pi active-support claims, offline-only ATSC 1.0 claims, and unmarked historical snapshots fail fast in CI.",
       "rejected_reuse": "Leaving documentation accuracy unchecked allowed retired shaderFloat64, Pi-support, and offline-ATSC prose to drift from production capabilities; extending an existing CI step adds one line without new workflow jobs or dependencies.",
       "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new production files or dependencies."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration": [
+          115660,
+          116081
+        ],
+        "context_characters:build-integration/contracts": [
+          1902978,
+          1903113
+        ],
+        "context_characters:installation": [
+          188617,
+          188761
+        ],
+        "context_characters:native-ambiguity": [
+          779130,
+          779265
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1187530,
+          1187545
+        ],
+        "context_characters:production": [
+          9870754,
+          9871469
+        ],
+        "context_characters:qualified-private-gpu": [
+          974432,
+          974447
+        ],
+        "context_lines:build-integration": [
+          2078,
+          2089
+        ],
+        "context_lines:build-integration/contracts": [
+          37698,
+          37701
+        ],
+        "context_lines:installation": [
+          3639,
+          3641
+        ],
+        "context_lines:native-ambiguity": [
+          14511,
+          14514
+        ],
+        "context_lines:production": [
+          181276,
+          181292
+        ],
+        "context_tokens:build-integration": [
+          18268,
+          18344
+        ],
+        "context_tokens:build-integration/contracts": [
+          470190,
+          470211
+        ],
+        "context_tokens:installation": [
+          49387,
+          49427
+        ],
+        "context_tokens:native-ambiguity": [
+          213390,
+          213411
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          292790,
+          292795
+        ],
+        "context_tokens:production": [
+          2500324,
+          2500466
+        ],
+        "context_tokens:qualified-private-gpu": [
+          286081,
+          286086
+        ],
+        "lines:Formula": [
+          170,
+          172
+        ],
+        "lines:cmake": [
+          1393,
+          1404
+        ],
+        "lines:src": [
+          75286,
+          75289
+        ]
+      },
+      "owner": "2026-12-07 enable full-GPU resident Vulkan module (blah2-gpu-resident-vulkan.so) on macOS/MoltenVK",
+      "purpose": "Enable blah2-gpu-resident-vulkan.so on macOS (Apple Silicon and Intel via MoltenVK) alongside Linux using the unified FP32 + 48-bit float-float pipeline with portable APPLE linker flags, macOS worker compatibility policy calls, resident test Clang/FFTW linkage, and Homebrew formula verification.",
+      "rejected_reuse": "Keeping blah2-gpu-resident-vulkan.so gated to Linux after the zero-shaderFloat64 FP32 + float-float migration prevented macOS Apple Silicon and Intel hosts from running full-GPU resident radar processing.",
+      "cleanup_plan": "Exact sealed ceilings enforced by script/check_repository_budget.py; zero new source files or dependencies."
     }
   ],
   "context_snapshot": {
