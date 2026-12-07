@@ -25,7 +25,8 @@ class StandaloneReleaseTriggerTest(unittest.TestCase):
             'archive="node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"',
             source,
         )
-        self.assertNotRegex(source, r"(?i)runs-on:.*self.hosted")
+        self.assertIn('vectorwarp-macos-arm64', source)
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', source)
 
     def test_release_transfer_remains_encrypted_and_conditional(self):
         source = WORKFLOW.read_text()

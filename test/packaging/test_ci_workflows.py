@@ -298,7 +298,8 @@ class WorkflowContracts(unittest.TestCase):
                 self.assertIn("patch", " ".join(s.get("run", "") for s in build_job["steps"]
                                                 if "apt-get install" in s.get("run", "")))
             else:
-                self.assertEqual(job["runs-on"], "macos-15")
+                self.assertIn("vectorwarp-macos-arm64", str(job["runs-on"]))
+                self.assertIn("'macos-15'", str(job["runs-on"]))
                 build_runners = workflow("macos.yml")["jobs"]["macos-build"]["strategy"]["matrix"]["runner"]
                 self.assertIn("github.event_name == 'pull_request'", build_runners)
                 self.assertIn('["macos-15","macos-15-intel"]', build_runners)

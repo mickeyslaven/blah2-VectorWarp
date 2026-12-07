@@ -158,7 +158,9 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 script/verify-release-ci.py --source-sha "$GITHUB_SHA" --output release-ci-provenance.json
+        run: |
+          python3 test/packaging/test_repository.py ManifestTests HomepageTests
+          python3 script/verify-release-ci.py --source-sha "$GITHUB_SHA" --output release-ci-provenance.json
       - name: Preserve exact-source qualification receipt
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -245,7 +247,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/src:Z" -w /src \
             ${{ matrix.image }} \
             bash -euo pipefail -c '
-              dnf --assumeyes install ca-certificates cpio file gcc-c++ cmake curl git ninja-build pkgconf-pkg-config python3 sudo tar unzip util-linux xz zip \
+              dnf --assumeyes --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install ca-certificates cpio file gcc-c++ cmake curl git ninja-build pkgconf-pkg-config python3 sudo tar unzip util-linux xz zip \
                 fftw-devel armadillo-devel vulkan-loader-devel glslang-devel rpm-build uhd-devel boost-devel hackrf-devel libusb1-devel eigen3-devel openssl-devel zlib-devel patch
               git config --global --add safe.directory /src
               python3 script/artifact-plan.py native-package --format rpm \
@@ -302,7 +304,7 @@ jobs:
               podman run --rm --userns=keep-id --user root --security-opt label=disable \
                 -v "$GITHUB_WORKSPACE:/src:Z" -w /src "$PINNED_IMAGE" \
                 bash -euo pipefail -c '
-                  dnf --assumeyes install ca-certificates cpio file gcc-c++ cmake curl git ninja-build pkgconf-pkg-config python3 sudo tar unzip util-linux xz zip \
+                  dnf --assumeyes --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install ca-certificates cpio file gcc-c++ cmake curl git ninja-build pkgconf-pkg-config python3 sudo tar unzip util-linux xz zip \
                     fftw-devel armadillo-devel vulkan-loader-devel glslang-devel rpm-build uhd-devel boost-devel hackrf-devel libusb1-devel eigen3-devel openssl-devel zlib-devel patch
                   python3 test/packaging/new_target_upgrade.py build \
                     --request previous-package/bootstrap-request.json --output previous-package

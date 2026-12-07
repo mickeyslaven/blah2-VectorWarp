@@ -269,9 +269,9 @@ jobs:
         run: rm -rf build
 
   macos-browser:
-    # Pure Node + HTML + Chromium acceptance; runs from t=0 on hosted Apple Silicon without blocking the self-hosted Mac build runner.
+    # Pure Node + HTML + Chromium acceptance; routes trusted ARM64 runs onto the dedicated self-hosted Mac runner with hosted macos-15 fallback for fork PRs.
     name: Browser map, all routes and kiosk-responsive states (macos-15)
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || 'macos-15' }}
     timeout-minutes: 25
     env:
       NODE_PATH: ${{ github.workspace }}/api/node_modules
