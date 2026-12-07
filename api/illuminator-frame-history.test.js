@@ -59,15 +59,19 @@ const fullPayload = JSON.stringify({schema: 'vectorwarp-multi-illuminator-frame-
   first_input_sample: 0, end_input_sample: 10,
   map: {timestamp: 100, nRows: 1, nCols: 1, data: [[4.5]],
     input_processing: {product_gpu_ms: {ambiguity: 0, map: 0, cfar: 0}}},
-  detections: {timestamp: 100, delay: []}, tracks: {timestamp: 100, data: []}});
+  detections: {timestamp: 100, delay: []},
+  tracks: {timestamp: 100, data: [], diagnostics: {detections: {count: 0}}}});
 session.acceptIlluminator(fullPayload);
+assert.deepEqual(JSON.parse(session.latest('lane-1').map_json).data, [[4.5]],
+  'nested tracks.diagnostics.detections must not corrupt top-level map_json slicing');
 const compactPayload = JSON.stringify({schema: 'vectorwarp-multi-illuminator-frame-v1',
   id: 'lane-1', timestamp: 200,
   frequency_hz: 551000000, sample_rate_hz: 6000000,
   first_input_sample: 10, end_input_sample: 20,
   map: {timestamp: 200, data_omitted: true,
     input_processing: {product_gpu_ms: {ambiguity: 0, map: 0, cfar: 0}}},
-  detections: {timestamp: 200, delay: []}, tracks: {timestamp: 200, data: []}});
+  detections: {timestamp: 200, delay: []},
+  tracks: {timestamp: 200, data: [], diagnostics: {detections: {count: 0}}}});
 session.acceptIlluminator(compactPayload);
 const retained = session.latest('lane-1');
 assert.equal(retained.map.data_omitted, true);
