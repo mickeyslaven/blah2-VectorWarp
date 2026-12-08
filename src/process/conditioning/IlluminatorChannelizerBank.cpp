@@ -1,5 +1,6 @@
 #include "process/conditioning/IlluminatorChannelizerBank.h"
 #include "process/conditioning/FrontendPlan.h"
+#include "process/utility/ComplexMath.h"
 #include "process/utility/FftwThreads.h"
 #include "process/utility/ProcessingThreads.h"
 
@@ -328,18 +329,25 @@ struct IlluminatorChannelizerBank::SharedRasterState
             const std::size_t binBase = fold * foldedLength;
             std::size_t source = binBase + shifted;
             if (source >= transform) source -= transform;
-            for (std::size_t shortBin = 0; shortBin < foldedLength;
-                 ++shortBin)
+            const auto* laneKernel = weightedKernels.data() + lane * transform + binBase;
+            const auto* fwd = forwardWork + inputBase;
+            auto* dst = foldedWork + foldedBase;
+            const std::size_t firstLen = std::min(foldedLength, transform - source);
+            for (std::size_t shortBin = 0; shortBin < firstLen; ++shortBin)
             {
-              const std::size_t bin = binBase + shortBin;
-              const auto& kernel = weightedKernels[lane * transform + bin];
-              const double real = forwardWork[inputBase + source][0];
-              const double imaginary = forwardWork[inputBase + source][1];
-              foldedWork[foldedBase + shortBin][0] +=
-                real * kernel.real() - imaginary * kernel.imag();
-              foldedWork[foldedBase + shortBin][1] +=
-                real * kernel.imag() + imaginary * kernel.real();
-              if (++source == transform) source = 0;
+              const auto& kernel = laneKernel[shortBin];
+              const double real = fwd[source + shortBin][0];
+              const double imaginary = fwd[source + shortBin][1];
+              dst[shortBin][0] += real * kernel.real() - imaginary * kernel.imag();
+              dst[shortBin][1] += real * kernel.imag() + imaginary * kernel.real();
+            }
+            for (std::size_t shortBin = firstLen; shortBin < foldedLength; ++shortBin)
+            {
+              const auto& kernel = laneKernel[shortBin];
+              const double real = fwd[shortBin - firstLen][0];
+              const double imaginary = fwd[shortBin - firstLen][1];
+              dst[shortBin][0] += real * kernel.real() - imaginary * kernel.imag();
+              dst[shortBin][1] += real * kernel.imag() + imaginary * kernel.real();
             }
           }
         });
@@ -362,19 +370,30 @@ struct IlluminatorChannelizerBank::SharedRasterState
         const int64_t inputStart = int64_t(blockFirst) - int64_t(overlap);
         const auto basePhase = std::polar(1.0, -2 * pi * offsets[lane] *
           double(inputStart) / inputRate);
+        const bool pow2Transform = (transform & (transform - 1)) == 0;
+        const double invTransform = 1.0 / double(transform);
+        const std::complex<double> scaledPhase = pow2Transform
+          ? blah2::math::cscale(basePhase, invTransform) : basePhase;
+        const std::size_t startShortIndex = firstOutput < count
+          ? (((overlap + firstOutput) - spectrumPhase) / decimation) % foldedLength
+          : 0;
         for (std::size_t channel = 0; channel < channels; ++channel)
         {
           const std::size_t foldedBase =
             (lane * channels + channel) * foldedLength;
+          std::size_t shortIndex = startShortIndex;
+          auto& outChannel = output.channels[channel];
           for (std::size_t index = firstOutput; index < count;
                index += decimation)
           {
-            const std::size_t fullIndex = overlap + index;
-            const std::size_t shortIndex =
-              ((fullIndex - spectrumPhase) / decimation) % foldedLength;
-            output.channels[channel].emplace_back(basePhase *
-              std::complex<double>(foldedWork[foldedBase + shortIndex][0],
-                foldedWork[foldedBase + shortIndex][1]) / double(transform));
+            const std::complex<double> val(
+              foldedWork[foldedBase + shortIndex][0],
+              foldedWork[foldedBase + shortIndex][1]);
+            if (pow2Transform)
+              outChannel.emplace_back(blah2::math::cmul(scaledPhase, val));
+            else
+              outChannel.emplace_back(blah2::math::cmul(basePhase, val) / double(transform));
+            if (++shortIndex == foldedLength) shortIndex = 0;
           }
         }
       }

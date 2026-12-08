@@ -51,6 +51,7 @@ CoherentBeamBank::CoherentBeamBank(const Config& config)
 
   const double normalization = 1.0 / std::sqrt(double(config.positionsM.size()));
   weights_.resize(config.beams);
+  flatWeights_.resize(std::size_t(config.beams) * config.positionsM.size());
   for (uint32_t beam = 0; beam < config.beams; ++beam)
   {
     const double azimuth = TWO_PI * double(beam) / double(config.beams);
@@ -58,13 +59,16 @@ CoherentBeamBank::CoherentBeamBank(const Config& config)
     const double uy = std::sin(azimuth);
     auto& weights = weights_[beam];
     weights.reserve(config.positionsM.size());
-    for (const auto& position : config.positionsM)
+    for (std::size_t channel = 0; channel < config.positionsM.size(); ++channel)
     {
+      const auto& position = config.positionsM[channel];
       for (double coordinate : position)
         if (!std::isfinite(coordinate))
           throw std::invalid_argument("Coherent fusion antenna positions must be finite");
       const double phase = waveNumber_ * (position[0] * ux + position[1] * uy);
-      weights.push_back(normalization * std::polar(1.0, phase));
+      const auto w = normalization * std::polar(1.0, phase);
+      weights.push_back(w);
+      flatWeights_[std::size_t(beam) * config.positionsM.size() + channel] = w;
     }
   }
 }
@@ -179,7 +183,11 @@ void CoherentBeamBank::calibrate(
       residentSteering, uint32_t(positionsM_.size()), directAnchor.data(),
       channelScale ? channelScale : unity.data(), nullFraction, channelScale != nullptr);
     for (std::size_t channel = 0; channel < positionsM_.size(); ++channel)
-      weights_[beam][channel] = std::conj(calibrated[channel]);
+    {
+      const auto w = std::conj(calibrated[channel]);
+      weights_[beam][channel] = w;
+      flatWeights_[std::size_t(beam) * positionsM_.size() + channel] = w;
+    }
   }
 }
 
@@ -247,31 +255,54 @@ void CoherentBeamBank::processSelected(
   if (selectedComplex) { selectedComplex->delay = fused.delay; selectedComplex->doppler = fused.doppler; }
   if (selectedBeams) selectedBeams->assign(uint64_t(rows) * columns, 0);
 
+  const std::size_t nCh = maps.size();
+  const uint32_t nBeams = uint32_t(weights_.size());
+  const auto* flatWeights = flatWeights_.data();
+  const std::complex<double>* rowPtrs[8];
+  double vr[8], vi[8];
   for (uint32_t row = 0; row < rows; ++row)
+  {
+    for (std::size_t channel = 0; channel < nCh; ++channel)
+      rowPtrs[channel] = maps[channel]->data[row].data();
+    auto* fusedRow = fused.data[row].data();
+    auto* selectedRow = selectedComplex ? selectedComplex->data[row].data() : nullptr;
+    uint32_t* beamRow = selectedBeams ? (selectedBeams->data() + uint64_t(row) * columns) : nullptr;
     for (uint32_t column = 0; column < columns; ++column)
     {
+      for (std::size_t channel = 0; channel < nCh; ++channel)
+      {
+        vr[channel] = rowPtrs[channel][column].real();
+        vi[channel] = rowPtrs[channel][column].imag();
+      }
       double bestPower = -1;
       uint32_t bestBeam = 0;
       std::complex<double> bestValue{};
-      for (uint32_t beam = 0; beam < weights_.size(); ++beam)
+      for (uint32_t beam = 0; beam < nBeams; ++beam)
       {
-        const auto& weights = weights_[beam];
-        std::complex<double> beamValue{0, 0};
-        for (std::size_t channel = 0; channel < maps.size(); ++channel)
-          beamValue += weights[channel] * maps[channel]->data[row][column];
-        const double power = std::norm(beamValue);
+        const auto* weights = flatWeights + std::size_t(beam) * nCh;
+        double accR = 0.0;
+        double accI = 0.0;
+        for (std::size_t channel = 0; channel < nCh; ++channel)
+        {
+          const double wr = weights[channel].real();
+          const double wi = weights[channel].imag();
+          accR += wr * vr[channel] - wi * vi[channel];
+          accI += wr * vi[channel] + wi * vr[channel];
+        }
+        const double power = accR * accR + accI * accI;
         if (!std::isfinite(power))
           throw std::runtime_error("Coherent fusion produced non-finite beam power");
         if (power > bestPower)
-        { bestPower = power; bestValue = beamValue; bestBeam = beam + 1; }
+        { bestPower = power; bestValue = {accR, accI}; bestBeam = beam + 1; }
       }
       // The accepted detector projection remains real nonnegative amplitude.
       // Only the explicit offline projection retains the selected phasor.
-      fused.data[row][column] = preservePhase ? bestValue :
+      fusedRow[column] = preservePhase ? bestValue :
         std::complex<double>{std::sqrt(bestPower), 0};
-      if (selectedComplex) selectedComplex->data[row][column] = bestValue;
-      if (selectedBeams) (*selectedBeams)[uint64_t(row) * columns + column] = bestBeam;
+      if (selectedRow) selectedRow[column] = bestValue;
+      if (beamRow) beamRow[column] = bestBeam;
     }
+  }
 }
 
 std::vector<double> CoherentBeamBank::powerBankAt(
