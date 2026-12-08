@@ -66,7 +66,7 @@ jobs:
           # The formula uses the explicit Homebrew opt path and needs no links.
           brew install --skip-link python@3.12
           mkdir -p build/standalone-provenance
-          brew list --versions asio cpp-httplib eigen rapidjson vulkan-headers > build/standalone-provenance/header-input-versions.txt
+          brew list --versions asio cpp-httplib eigen rapidjson vulkan-headers | awk '{print $1, $2}' > build/standalone-provenance/header-input-versions.txt
           cp "$(brew --prefix cpp-httplib)/.brew/cpp-httplib.rb" build/standalone-provenance/cpp-httplib-formula.rb
           printf 'cellar=%s\n' "$(brew --cellar)" >> "$GITHUB_OUTPUT"
           uhd_deps_key="$(brew list --versions boost libusb | tr ' \n' '--' | sed 's/-*$//')"
