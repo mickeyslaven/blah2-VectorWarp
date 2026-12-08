@@ -19234,6 +19234,51 @@
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
       "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "lines:script",
+      "from": 31262,
+      "to": 31263,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Run 5s-timeout macOS worker IPC CTests serially and cap parallel ctest jobs at 4 in build-macos.sh",
+      "rejected_reuse": "Leaving 5s worker-spawn tests under 8-way parallel ctest caused host-load starvation timeouts on self-hosted M2.",
+      "cleanup_plan": "Keep serial isolation and 4-way ctest cap for timing-sensitive macOS worker tests."
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 715684,
+      "to": 715716,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Run 5s-timeout macOS worker IPC CTests serially and cap parallel ctest jobs at 4 in build-macos.sh",
+      "rejected_reuse": "Leaving 5s worker-spawn tests under 8-way parallel ctest caused host-load starvation timeouts on self-hosted M2.",
+      "cleanup_plan": "Keep serial isolation and 4-way ctest cap for timing-sensitive macOS worker tests."
+    },
+    {
+      "metric": "context_characters:operational-tools/contracts",
+      "from": 958133,
+      "to": 958165,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Run 5s-timeout macOS worker IPC CTests serially and cap parallel ctest jobs at 4 in build-macos.sh",
+      "rejected_reuse": "Leaving 5s worker-spawn tests under 8-way parallel ctest caused host-load starvation timeouts on self-hosted M2.",
+      "cleanup_plan": "Keep serial isolation and 4-way ctest cap for timing-sensitive macOS worker tests."
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 178130,
+      "to": 178139,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Run 5s-timeout macOS worker IPC CTests serially and cap parallel ctest jobs at 4 in build-macos.sh",
+      "rejected_reuse": "Leaving 5s worker-spawn tests under 8-way parallel ctest caused host-load starvation timeouts on self-hosted M2.",
+      "cleanup_plan": "Keep serial isolation and 4-way ctest cap for timing-sensitive macOS worker tests."
+    },
+    {
+      "metric": "context_tokens:operational-tools/contracts",
+      "from": 234231,
+      "to": 234240,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Run 5s-timeout macOS worker IPC CTests serially and cap parallel ctest jobs at 4 in build-macos.sh",
+      "rejected_reuse": "Leaving 5s worker-spawn tests under 8-way parallel ctest caused host-load starvation timeouts on self-hosted M2.",
+      "cleanup_plan": "Keep serial isolation and 4-way ctest cap for timing-sensitive macOS worker tests."
     }
   ],
   "context_snapshot": {
