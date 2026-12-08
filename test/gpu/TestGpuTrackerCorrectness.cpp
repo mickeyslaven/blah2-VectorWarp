@@ -23,9 +23,22 @@ struct QualificationSnapshot {
   std::vector<uint32_t> state{uint32_t(stage.acceptedFrames_),uint32_t(stage.acceptedFrames_>>32)};
   if(stage.config_.stationaryClutter){const auto count=persistenceStateWords(stage.cells_);
    const auto offset=persistenceHeaderWords+stage.active_*count;
-   stage.clutterPersistence_->invalidate(offset*4,count*4);
-   const auto* words=static_cast<const uint32_t*>(stage.clutterPersistence_->mapped)+offset;
-   state.insert(state.end(),words,words+count);
+   if(stage.clutterPersistence_->mapped){
+    stage.clutterPersistence_->invalidate(offset*4,count*4);
+    const auto* words=static_cast<const uint32_t*>(stage.clutterPersistence_->mapped)+offset;
+    state.insert(state.end(),words,words+count);
+   }else{
+    constexpr auto hostVis=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    constexpr auto hostPref=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    Buffer staging(stage.context_,uint64_t(count)*4,hostVis,hostPref);
+    stage.commands([&](VkCommandBuffer command){
+     const VkBufferCopy copy{uint64_t(offset)*4,0,uint64_t(count)*4};
+     vkCmdCopyBuffer(command,stage.clutterPersistence_->handle,staging.handle,1,&copy);
+    });
+    staging.invalidate(0,uint64_t(count)*4);
+    const auto* words=static_cast<const uint32_t*>(staging.mapped);
+    state.insert(state.end(),words,words+count);
+   }
   }
   return state;
  }
