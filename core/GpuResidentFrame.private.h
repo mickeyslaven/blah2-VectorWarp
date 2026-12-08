@@ -183,8 +183,8 @@ void main(){
   uint source=(p.mapping>>(4u*(p.first+i/p.samples)))&15u;
   uint at=source*p.samples+i%p.samples;
   uvec4 b=raw[at]; vec2 base=baseline[i], est=estimate[i];
-  vec2 rx=ff_sub(ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(base.x)),ff_from_f32(est.x));
-  vec2 ry=ff_sub(ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(base.y)),ff_from_f32(est.y));
+  vec2 rx=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.xy),-base.x),-est.x);
+  vec2 ry=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.zw),-base.y),-est.y);
   if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
   else e=rx.x*rx.x+ry.x*ry.x;
   raw[at]=uvec4(f64_bits_from_ff(rx),f64_bits_from_ff(ry));
@@ -232,8 +232,8 @@ void main(){
    uint at=(i/p.range)*p.correlation+r;
    uvec4 b=raw[source*p.samples+at];
    vec2 base=baseline[slot*p.samples+at], est=estimate[slot*p.samples+at];
-   vec2 rx=ff_sub(ff_sub(ff_from_f64_bits(b.xy),ff_from_f32(base.x)),ff_from_f32(est.x));
-   vec2 ry=ff_sub(ff_sub(ff_from_f64_bits(b.zw),ff_from_f32(base.y)),ff_from_f32(est.y));
+   vec2 rx=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.xy),-base.x),-est.x);
+   vec2 ry=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.zw),-base.y),-est.y);
    if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
    else{packed=vec2(rx.x,ry.x);e=dot(packed,packed);}
   }
@@ -260,8 +260,7 @@ void main(){
  for(uint c=0u;c<p.channels;++c){
   vec2 value=maps[c*p.count+col*p.doppler+shifted];
   if(any(isnan(value))||any(isinf(value)))atomicCompSwap(s[0],0u,5u);
-  vec2 sq=ff_add(ff_two_prod(value.x,value.x),ff_two_prod(value.y,value.y));
-  power=ff_add(power,sq);
+  power=ff_add_sloppy(power,ff_norm2_f32(value));
  }
  vec2 meanPower=ff_div_f32(power,float(p.channels));
  vec2 result=ff_sqrt(meanPower);
@@ -290,13 +289,14 @@ void main(){
  vec2 best=vec2(-1.0,0.0);
  uint bestBeam=0u;
  for(uint b=0u;b<uint(p.beams);++b){
-  vec2 sumRe=vec2(0.0),sumIm=vec2(0.0);
+  vec4 sum=vec4(0.0);
   for(uint c=0u;c<p.channels;++c){
    vec2 value=values[c],weight=weights[b*p.channels+c];
-   sumRe=ff_add(sumRe,ff_sub(ff_two_prod(weight.x,value.x),ff_two_prod(weight.y,value.y)));
-   sumIm=ff_add(sumIm,ff_add(ff_two_prod(weight.x,value.y),ff_two_prod(weight.y,value.x)));
+   sum=cff_madd_f32_f32_def(sum,weight,value);
   }
-  vec2 power=ff_add(ff_mul(sumRe,sumRe),ff_mul(sumIm,sumIm));
+  sum=cff_renorm(sum);
+  vec2 sumRe=sum.xy,sumIm=sum.zw;
+  vec2 power=cff_norm2(sum);
   if(ff_gt(power,best)){best=power;bestBeam=b;}
  }
  vec2 result=ff_sqrt(ff_max(best,vec2(0.0)));
@@ -352,8 +352,7 @@ void main(){
   if(inOut){
    vec2 value=tile[ly][lx];
    if(any(isnan(value))||any(isinf(value)))atomicCompSwap(s[0],0u,5u);
-   vec2 sq=ff_add(ff_two_prod(value.x,value.x),ff_two_prod(value.y,value.y));
-   power=ff_add(power,sq);
+   power=ff_add_sloppy(power,ff_norm2_f32(value));
   }
   memoryBarrierShared();barrier();
  }
@@ -404,13 +403,14 @@ void main(){
   vec2 best=vec2(-1.0,0.0);
   uint bestBeam=0u;
   for(uint b=0u;b<uint(p.beams);++b){
-   vec2 sumRe=vec2(0.0),sumIm=vec2(0.0);
+   vec4 sum=vec4(0.0);
    for(uint c=0u;c<p.channels;++c){
     vec2 value=values[c],weight=weights[b*p.channels+c];
-    sumRe=ff_add(sumRe,ff_sub(ff_two_prod(weight.x,value.x),ff_two_prod(weight.y,value.y)));
-    sumIm=ff_add(sumIm,ff_add(ff_two_prod(weight.x,value.y),ff_two_prod(weight.y,value.x)));
+    sum=cff_madd_f32_f32_def(sum,weight,value);
    }
-   vec2 power=ff_add(ff_mul(sumRe,sumRe),ff_mul(sumIm,sumIm));
+   sum=cff_renorm(sum);
+   vec2 sumRe=sum.xy,sumIm=sum.zw;
+   vec2 power=cff_norm2(sum);
    if(ff_gt(power,best)){best=power;bestBeam=b;}
   }
   vec2 result=ff_sqrt(ff_max(best,vec2(0.0)));

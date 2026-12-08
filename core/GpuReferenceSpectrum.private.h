@@ -114,7 +114,7 @@ void main(){
   for(uint k=first;k<limit;++k){uint n=k*stride;
    vec4 a=readRaw(leftBase+n),b=readRaw(rightBase+n);
    if(!finiteZ(a)||!finiteZ(b))reject(102u);
-   value=cff_add(value,multiplyZ(a,conjZ(b)));
+   value=cff_madd(value,a,conjZ(b));
   }
   if(!finiteZ(value))reject(103u);writeScratch(i,value);
   atomicAdd(m[11],1u);if(pair==0u)atomicAdd(m[2],observed);return;
@@ -221,11 +221,11 @@ void main(){
  barrier();
  if(n<samples){
   vec4 value=cff_zero();
-  vec2 countFF=ff_from_u32(count);
+  vec2 invCount=ff_rcp(ff_from_u32(count));
   for(uint c=0u;c<count;++c){
    vec4 x=readRaw(shChannelBase[c]+n);if(!finiteZ(x))reject(106u);
-   value=cff_add(value,multiplyZ(shWeightConj[c],x));
-   sampleInputPower[c*128u+lane]=ff_div(normZ(x),countFF);
+   value=cff_madd(value,shWeightConj[c],x);
+   sampleInputPower[c*128u+lane]=ff_mul(normZ(x),invCount);
   }
   if(!finiteZ(value))reject(107u);writeRef(n,value);sampleOutputPower[lane]=normZ(value);
  }
@@ -234,8 +234,8 @@ void main(){
  uint amount=min(32u,samples-n),chunk=n/32u;
  vec2 inputPower=vec2(0.0),outputPower=vec2(0.0);
  for(uint j=0u;j<amount;++j){
-  for(uint c=0u;c<count;++c)inputPower=ff_add(inputPower,sampleInputPower[c*128u+lane+j]);
-  outputPower=ff_add(outputPower,sampleOutputPower[lane+j]);
+  for(uint c=0u;c<count;++c)inputPower=ff_add_sloppy(inputPower,sampleInputPower[c*128u+lane+j]);
+  outputPower=ff_add_sloppy(outputPower,sampleOutputPower[lane+j]);
  }
  writeScratch(chunk,vec4(inputPower,outputPower));atomicAdd(m[7],1u);
  atomicAdd(m[5],amount);
@@ -371,23 +371,24 @@ void main(){
    uint stride=groups*128u;
    uint limit=m[16], baseA=p.a*limit;
    uint localBad=0u;
+   vec4 sc=vec4(0.0);
    for(uint at=wg*128u+lane;at<limit;at+=stride){
      vec4 r=readRef(at), a=readRaw(baseA+at);
      if(!finiteZ(r)||!finiteZ(a)) localBad=1u;
-     vec4 corr=multiplyZ(a,conjZ(r));
-     s0=ff_add(s0,corr.xy); s1=ff_add(s1,corr.zw);
-     s2=ff_add(s2,normZ(r)); s3=ff_add(s3,normZ(a));
+     sc=cff_madd(sc,a,conjZ(r));
+     s2=ff_add_sloppy(s2,normZ(r)); s3=ff_add_sloppy(s3,normZ(a));
    }
+   s0=sc.xy; s1=sc.zw;
    if(localBad!=0u) atomicOr(invalid,1u);
  }
  ap0[lane]=s0; ap1[lane]=s1; ap2[lane]=s2; ap3[lane]=s3;
  barrier();
  for(uint w=64u;w>0u;w>>=1u){
    if(lane<w){
-     ap0[lane]=ff_add(ap0[lane],ap0[lane+w]);
-     ap1[lane]=ff_add(ap1[lane],ap1[lane+w]);
-     ap2[lane]=ff_add(ap2[lane],ap2[lane+w]);
-     ap3[lane]=ff_add(ap3[lane],ap3[lane+w]);
+     ap0[lane]=ff_add_sloppy(ap0[lane],ap0[lane+w]);
+     ap1[lane]=ff_add_sloppy(ap1[lane],ap1[lane+w]);
+     ap2[lane]=ff_add_sloppy(ap2[lane],ap2[lane+w]);
+     ap3[lane]=ff_add_sloppy(ap3[lane],ap3[lane+w]);
    }
    barrier();
  }

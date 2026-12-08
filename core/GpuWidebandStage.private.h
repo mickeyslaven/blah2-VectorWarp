@@ -90,11 +90,24 @@ void main(){
  uint j=t&(p.m-1u),k=t/p.m;
  uint base=b*p.n;
  vec4 u=src[base+k*p.m+j],v=src[base+(k+p.q)*p.m+j];
- vec4 w=tw[j*p.q*p.twStride];
- if(p.dir>0)w=cff_conj(w);
- vec4 tv=cff_mul(v,w);
- dst[base+(2u*k)*p.m+j]=cff_add(u,tv);
- dst[base+(2u*k+1u)*p.m+j]=cff_sub(u,tv);
+ if(p.m==1u){
+  if(p.dir<0){
+   dst[base+2u*k]=vec4(ff_two_sum(u.x,v.x),ff_two_sum(u.z,v.z));
+   dst[base+2u*k+1u]=vec4(ff_two_sum(u.x,-v.x),ff_two_sum(u.z,-v.z));
+  }else{
+   dst[base+2u*k]=cff_add_sloppy(u,v);
+   dst[base+2u*k+1u]=cff_sub_sloppy(u,v);
+  }
+  return;
+ }
+ vec4 tv=v;
+ if(j!=0u){
+  vec4 w=tw[j*p.q*p.twStride];
+  if(p.dir>0)w=cff_conj(w);
+  tv=cff_mul_sloppy(v,w);
+ }
+ dst[base+(2u*k)*p.m+j]=cff_add_sloppy(u,tv);
+ dst[base+(2u*k+1u)*p.m+j]=cff_sub_sloppy(u,tv);
 })glsl";
 }
 inline std::string ffFoldedProductGlsl(){
@@ -120,14 +133,14 @@ void main(){
  if(step==0u){
   for(uint r=0u;r<p.decimation;++r){
    uint j=k+r*p.inverse,source=j+c.z;if(source>=p.fft)source-=p.fft;
-   sum=cff_add(sum,cff_mul(forwardData[fwdBase+source],spectra[specBase+j]));
+   sum=cff_madd(sum,forwardData[fwdBase+source],spectra[specBase+j]);
   }
-  sum=cff_mul(sum,turns[p.foldRoots+phase]);
+  sum=cff_mul_sloppy(sum,turns[p.foldRoots+phase]);
  }else{
   for(uint r=0u;r<p.decimation;++r){
    uint j=k+r*p.inverse,source=j+c.z;if(source>=p.fft)source-=p.fft;
-   vec4 prod=cff_mul(forwardData[fwdBase+source],spectra[specBase+j]);
-   sum=cff_add(sum,cff_mul(prod,turns[p.foldRoots+phase]));
+   vec4 prod=cff_mul_sloppy(forwardData[fwdBase+source],spectra[specBase+j]);
+   sum=cff_madd(sum,prod,turns[p.foldRoots+phase]);
    phase=foldPhaseAdvance(phase,step,p.fft);
   }
  }
@@ -135,7 +148,7 @@ void main(){
  vec4 turn,base;
  if(d.w!=0u){turn=turns[d.z+uint(reducePhaseIndex(relativeSample,d.w))];base=bases[lane];}
  else{uint phaseIndex=block*p.hop;turn=turns[d.z+(phaseIndex&4095u)];base=turns[c.w+(phaseIndex>>12u)];}
- vec4 outVal=cff_mul(sum,cff_mul(base,turn));
+ vec4 outVal=cff_mul_sloppy(sum,cff_mul_sloppy(base,turn));
  work[i]=outVal*(1.0/float(p.fft));
 })glsl";
 }

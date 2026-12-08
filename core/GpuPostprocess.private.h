@@ -492,10 +492,13 @@ float beamScoreShared(uint beam,uint channels,bool adaptive){
   float power=dot(numerator,numerator);return isnan(power)||isinf(power)?-2.0:power;}
  if(sh_filteredOk==0u)return -2.0;
  vec4 numerator=cff_zero(),denominator=cff_zero();
- for(uint c=0u;c<channels;++c)numerator=cff_add(numerator,cff_mul(cff_from_vec2(refineWeights[beam*channels+c]),sh_filtered[c]));
+ for(uint c=0u;c<channels;++c)numerator=cff_madd_f32_def(numerator,sh_filtered[c],refineWeights[beam*channels+c]);
+ numerator=cff_renorm(numerator);
  for(uint a=0u;a<channels;++a){vec4 z=cff_zero();
-  for(uint b=0u;b<channels;++b){vec4 steering=cff_conj(cff_from_vec2(refineWeights[beam*channels+b]));z=cff_add(z,cff_mul(sh_inv[a*8u+b],steering));}
-  denominator=cff_add(denominator,cff_mul(cff_from_vec2(refineWeights[beam*channels+a]),z));}
+  for(uint b=0u;b<channels;++b){vec2 w=refineWeights[beam*channels+b];z=cff_madd_f32_def(z,sh_inv[a*8u+b],vec2(w.x,-w.y));}
+  z=cff_renorm(z);
+  denominator=cff_madd_f32_def(denominator,z,refineWeights[beam*channels+a]);}
+ denominator=cff_renorm(denominator);
  if(!finiteZ(numerator)||!finiteZ(denominator)||!(denominator.x>0.0))return -2.0;
  vec2 square=cff_norm2(numerator);float power=ff_div(square,denominator.xy).x;
  return isnan(power)||isinf(power)?-2.0:power;
@@ -561,9 +564,9 @@ void refineCell(uint i,uint lane){
      if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
      uint sh=(uint(rr)+m[32]/2u+1u)%m[32];
      uint cellIdx=uint(cc)*m[32]+sh;
-     vec4 va=cff_from_vec2(channelMaps[a*m[34]+cellIdx]*invT);
-     vec4 vb=cff_from_vec2(channelMaps[b*m[34]+cellIdx]*invT);
-     acc=cff_add(acc,cff_mul(va,cff_conj(vb)));
+     vec2 va=channelMaps[a*m[34]+cellIdx]*invT;
+     vec2 vb=channelMaps[b*m[34]+cellIdx]*invT;
+     acc=cff_madd_conj_f32_f32(acc,va,vb);
      samp++;
     }
     sh_cov[lane]=acc;

@@ -20,7 +20,7 @@ void wz(uint at,vec4 v){wr(at,v.xy);wr(at+2u,v.zw);}
 vec2 cfgX(uint idx){return ff_from_f64_bits(config[idx].xy);}
 vec2 cfgY(uint idx){return ff_from_f64_bits(config[idx].zw);}
 vec4 cfgZ(uint idx){return vec4(cfgX(idx),cfgY(idx));}
-vec4 unitZ(vec4 a){return cff_div_real(a,ff_sqrt(cff_norm2(a)));}
+vec4 unitZ(vec4 a){return cff_mul_real(a,ff_rsqrt(cff_norm2(a)));}
 vec2 angle(vec4 z){return ff_atan2(z.zw,z.xy);}
 vec4 stepAt(vec2 cfo){
  vec2 theta=ff_div(ff_mul(FF_TAU,ff_add(cfgY(17u),cfo)),cfgX(17u));
@@ -129,12 +129,12 @@ void refineTile(uint tileIdx){
  for(uint j=first+lane;j<end;j+=128u){
   uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
   if(!cff_finite(x))valid=0u;
-  sum=cff_add(sum,cff_mul(x,cff_conj(osc)));
-  osc=cff_mul(osc,step128);
+  sum=cff_madd(sum,x,cff_conj(osc));
+  osc=cff_mul_sloppy(osc,step128);
  }
  shA[lane]=sum; shOk[lane]=valid; barrier();
  for(uint stride=64u;stride>0u;stride>>=1u){
-  if(lane<stride){shA[lane]=cff_add(shA[lane],shA[lane+stride]);shOk[lane]&=shOk[lane+stride];}
+  if(lane<stride){shA[lane]=cff_add_sloppy(shA[lane],shA[lane+stride]);shOk[lane]&=shOk[lane+stride];}
   barrier();
  }
  if(lane==0u){
@@ -200,15 +200,15 @@ void projectTile(uint tileIdx){
   for(uint j=first+lane;j<end;j+=128u){
    uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
    if(!cff_finite(x))valid=0u;
-   training=cff_add(training,cff_mul(x,cff_conj(osc)));
-   energy=ff_add(energy,cff_norm2(x));
-   osc=cff_mul(osc,step128);
+   training=cff_madd(training,x,cff_conj(osc));
+   energy=ff_add_sloppy(energy,cff_norm2(x));
+   osc=cff_mul_sloppy(osc,step128);
   }
   shA[lane]=training; shE[lane]=energy; shOk[lane]=valid; barrier();
   for(uint stride=64u;stride>0u;stride>>=1u){
    if(lane<stride){
-    shA[lane]=cff_add(shA[lane],shA[lane+stride]);
-    shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+    shA[lane]=cff_add_sloppy(shA[lane],shA[lane+stride]);
+    shE[lane]=ff_add_sloppy(shE[lane],shE[lane+stride]);
     shOk[lane]&=shOk[lane+stride];
    }
    barrier();
@@ -224,15 +224,15 @@ void projectTile(uint tileIdx){
   for(uint j=first+lane;j<end;j+=128u){
    uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
    if(!cff_finite(x))valid=0u;
-   heldout=cff_add(heldout,cff_mul(x,cff_conj(osc)));
-   energy=ff_add(energy,cff_norm2(x));
-   osc=cff_mul(osc,step128);
+   heldout=cff_madd(heldout,x,cff_conj(osc));
+   energy=ff_add_sloppy(energy,cff_norm2(x));
+   osc=cff_mul_sloppy(osc,step128);
   }
   shB[lane]=heldout; shE[lane]=energy; shOk[lane]=valid; barrier();
   for(uint stride=64u;stride>0u;stride>>=1u){
    if(lane<stride){
-    shB[lane]=cff_add(shB[lane],shB[lane+stride]);
-    shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+    shB[lane]=cff_add_sloppy(shB[lane],shB[lane+stride]);
+    shE[lane]=ff_add_sloppy(shE[lane],shE[lane+stride]);
     shOk[lane]&=shOk[lane+stride];
    }
    barrier();
@@ -247,17 +247,16 @@ void projectTile(uint tileIdx){
  for(uint j=first+lane;j<end;j+=128u){
   uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
   if(!cff_finite(x))valid=0u;
-  vec4 pr=cff_mul(x,cff_conj(osc));
-  if(j<split)training=cff_add(training,pr);else heldout=cff_add(heldout,pr);
-  energy=ff_add(energy,cff_norm2(x));
-  osc=cff_mul(osc,step128);
+  if(j<split)training=cff_madd(training,x,cff_conj(osc));else heldout=cff_madd(heldout,x,cff_conj(osc));
+  energy=ff_add_sloppy(energy,cff_norm2(x));
+  osc=cff_mul_sloppy(osc,step128);
  }
  shA[lane]=training; shB[lane]=heldout; shE[lane]=energy; shOk[lane]=valid; barrier();
  for(uint stride=64u;stride>0u;stride>>=1u){
   if(lane<stride){
-   shA[lane]=cff_add(shA[lane],shA[lane+stride]);
-   shB[lane]=cff_add(shB[lane],shB[lane+stride]);
-   shE[lane]=ff_add(shE[lane],shE[lane+stride]);
+   shA[lane]=cff_add_sloppy(shA[lane],shA[lane+stride]);
+   shB[lane]=cff_add_sloppy(shB[lane],shB[lane+stride]);
+   shE[lane]=ff_add_sloppy(shE[lane],shE[lane+stride]);
    shOk[lane]&=shOk[lane+stride];
   }
   barrier();
@@ -310,9 +309,9 @@ void emitTile(uint tileIdx){
  vec4 term=cff_mul(amp,laneOsc(lane)),step128=shStep128;
  for(uint j=first+lane;j<end;j+=128u){
   uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
-  vec4 sub=cff_sub(x,term);
+  vec4 sub=cff_sub_sloppy(x,term);
   result[j]=uvec4(f64_bits_from_ff(sub.xy),f64_bits_from_ff(sub.zw));
-  term=cff_mul(term,step128);
+  term=cff_mul_sloppy(term,step128);
  }
  if(tileIdx==0u&&lane==0u)metadata[30]=2u;
 }
