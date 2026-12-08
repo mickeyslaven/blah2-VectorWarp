@@ -18,17 +18,23 @@ SPEC.loader.exec_module(plan)
 
 
 class ArtifactPlanTests(unittest.TestCase):
-    def test_fedora43_preserves_historical_release_inventory(self):
-        previous = plan.release_filenames('0.1.38')
-        current = plan.release_filenames('0.1.46')
-        self.assertEqual(len(previous), 11)
-        self.assertEqual(len(current), 12)
-        self.assertEqual(current - {name.replace('0.1.38', '0.1.46') for name in previous},
+    def test_retired_legacy_targets_preserve_historical_release_inventory(self):
+        v0138 = plan.release_filenames('0.1.38')
+        v0146 = plan.release_filenames('0.1.46')
+        v0147 = plan.release_filenames('0.1.47')
+        self.assertEqual(len(v0138), 11)
+        self.assertEqual(len(v0146), 12)
+        self.assertEqual(len(v0147), 10)
+        self.assertEqual(v0146 - {name.replace('0.1.38', '0.1.46') for name in v0138},
                          {'vectorwarp-0.1.46-1.fc43.x86_64.rpm'})
-        rows = [row for row in plan.matrix()['include'] if row['distro'] == 'fedora43']
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]['arch'], rows[0]['node_arch']), ('x86_64', 'x64'))
-        self.assertRegex(rows[0]['image'], r'^registry.fedoraproject.org/fedora@sha256:[a-f0-9]{64}$')
+        self.assertEqual(
+            {name.replace('0.1.46', '0.1.47') for name in v0146} - v0147,
+            {'vectorwarp_0.1.47-1_debian12_arm64.deb', 'vectorwarp-0.1.47-1.fc43.x86_64.rpm'},
+        )
+        active_distros = {row['distro'] for row in plan.matrix()['include']}
+        self.assertEqual(len(plan.matrix()['include']), 10)
+        self.assertNotIn('debian12', active_distros)
+        self.assertNotIn('fedora43', active_distros)
         for arch, version, accepted in (('x64', '43', True), ('arm64', '43', False), ('x64', '44', False)):
             result = subprocess.run(['python3', str(ROOT / 'script/artifact-plan.py'), 'target', 'fedora43',
                 '--format', 'rpm', '--node-arch', arch, '--os-id', 'fedora', '--os-version', version],

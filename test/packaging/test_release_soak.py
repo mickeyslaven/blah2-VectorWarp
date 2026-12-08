@@ -266,7 +266,7 @@ class ExactCandidatePromotion(unittest.TestCase):
                                 "size": (root / name).stat().st_size})
             manifest = {"source_commit": SOURCE, "version": "1.2.3", "packages": entries}
             with patch.object(gate, "payload", return_value={"artifactSha256": HASH}):
-                self.assertEqual(len(gate.inventory(root, manifest, SOURCE, "1.2.3")), 12)
+                self.assertEqual(len(gate.inventory(root, manifest, SOURCE, "1.2.3")), 10)
                 with self.assertRaisesRegex(ValueError, "complete exact"):
                     gate.inventory(root, {**manifest, "packages": entries[:-1]}, SOURCE, "1.2.3")
                 unexpected = root / "vectorwarp_1.2.3_unreviewed.deb"

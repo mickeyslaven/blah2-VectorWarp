@@ -92,11 +92,12 @@ def builder_matrix(
     root: Path = ROOT,
     ref: str | None = None,
 ) -> dict:
-    """Emit the complete 12-target native Linux builder matrix (x64 + arm64)."""
+    """Emit the complete active 10-target native Linux builder matrix (x64 + arm64)."""
     plan = load_plan(root)
     include = [
         builder_image_info(distro, node_arch, owner=owner, registry=registry, root=root, ref=ref)
         for distro, spec in plan["linux_distros"].items()
+        if "retired" not in spec
         for node_arch in spec["arches"]
     ]
     return {"include": include}

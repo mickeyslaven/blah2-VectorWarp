@@ -17,11 +17,11 @@ reference only. Current supported Linux packages are published on the
 [installation page](https://mickeyslaven.github.io/blah2-VectorWarp/#install).
 
 Packages are published through the signed APT/DNF repositories and direct
-release assets. This directory describes the release build for
-Ubuntu 22.04/24.04/26.04, Debian 12 Bookworm ARM64, Debian 13, Fedora 43 x86-64,
-and Fedora 44.
-Ubuntu, Debian 13, and Fedora 44 cover x86-64 (amd64 / x86_64) and
-ARM64 (arm64 / aarch64); Debian 12 is ARM64 only. Ubuntu/Debian produce DEBs; Fedora
+release assets. This directory describes the active 10-target release build for
+Ubuntu 22.04/24.04/26.04, Debian 13, and Fedora 44 (each on both x86-64
+`amd64`/`x86_64` and ARM64 `arm64`/`aarch64`). Legacy Debian 12 Bookworm ARM64
+and Fedora 43 x86-64 targets are retired starting in v0.1.47 (preserved in
+historical release manifests only). Ubuntu/Debian produce DEBs; Fedora
 produces RPMs. DragonOS selects a matching Ubuntu repository only when its OS
 metadata matches. (Raspberry Pi OS is archived and unsupported.)
 

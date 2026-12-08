@@ -40,20 +40,31 @@ def profile(name, with_rspduo=False):
     return compiled, local
 
 
+def active_linux_distros():
+    return {name: spec for name, spec in PLAN["linux_distros"].items() if "retired" not in spec}
+
+
 def matrix():
     return {"include": [
         {"runner": PLAN["linux_arches"][arch]["runner"], "distro": name, "format": spec["format"],
          "arch": PLAN["linux_arches"][arch][spec["format"]], "node_arch": arch, "distro_env": name,
          **({"image": spec["image"]} if "image" in spec else {})}
-        for name, spec in PLAN["linux_distros"].items() for arch in spec["arches"]]}
+        for name, spec in active_linux_distros().items() for arch in spec["arches"]]}
+
+
+def _semver(version):
+    return tuple(map(int, version.split(".")))
 
 
 def release_targets(version=None):
-    """The introduction date preserves immutable historical package receipts."""
+    """Introduction and retirement versions preserve immutable historical package receipts."""
     return {(spec["format"], spec["id"], spec["version"]):
             (spec["codename"] or None, {PLAN["linux_arches"][arch][spec["format"]] for arch in spec["arches"]})
             for spec in PLAN["linux_distros"].values()
-            if version is None or tuple(map(int, version.split("."))) >= tuple(map(int, spec.get("introduced", "0.0.0").split(".")))}
+            if version is None or (
+                _semver(version) >= _semver(spec.get("introduced", "0.0.0"))
+                and ("retired" not in spec or _semver(version) < _semver(spec["retired"]))
+            )}
 
 
 def release_filenames(version):

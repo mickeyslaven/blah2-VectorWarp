@@ -19,9 +19,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             ('ubuntu22.04', 'amd64'), ('ubuntu22.04', 'arm64'),
             ('ubuntu24.04', 'amd64'), ('ubuntu24.04', 'arm64'),
             ('ubuntu26.04', 'amd64'), ('ubuntu26.04', 'arm64'),
-            ('debian12', 'arm64'),
             ('debian13', 'amd64'), ('debian13', 'arm64'),
-            ('fedora43', 'x86_64'),
             ('fedora44', 'x86_64'), ('fedora44', 'aarch64'),
         }
         matrix = json.loads(subprocess.check_output(["python3", str(ROOT / "script/artifact-plan.py"), "matrix"], text=True))
@@ -107,8 +105,7 @@ exit 0
             'ubuntu22.04/amd64', 'ubuntu22.04/arm64',
             'ubuntu24.04/amd64', 'ubuntu24.04/arm64',
             'ubuntu26.04/amd64', 'ubuntu26.04/arm64',
-            'debian12/arm64', 'debian13/amd64', 'debian13/arm64',
-            'fedora43/x86_64',
+            'debian13/amd64', 'debian13/arm64',
             'fedora44/x86_64', 'fedora44/aarch64',
         }.issubset(targets))
         names = {row[0] for row in rows}
@@ -138,9 +135,10 @@ exit 0
     def test_release_build_isolated_from_test_outputs(self):
         build = (ROOT / 'script/build-native.sh').read_text()
         package = (ROOT / 'script/package-native.sh').read_text()
-        self.assertIn('TEST_CMAKE_DIR="$BUILD_DIR/cmake-tests"', build)
-        self.assertIn('-DBUILD_TESTING=ON -DBLAH2_OUTPUT_DIR="$TEST_OUTPUT_DIR"', build)
+        self.assertIn('STAGE_BIN_DIR="$BUILD_DIR/stage-bin"', build)
+        self.assertIn('-DBUILD_TESTING=ON -DBLAH2_OUTPUT_DIR="$STAGE_BIN_DIR"', build)
         self.assertIn('-DBUILD_TESTING=OFF -DBLAH2_OUTPUT_DIR="$ARTIFACT_TMP/bin"', build)
+        self.assertIn("test or mock executables must never enter the staged production artifact", build)
         self.assertIn('--level build --backend "$BACKEND"', build)
         self.assertIn('--level package', package)
 

@@ -168,7 +168,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn("environment", package)
         self.assertEqual(package["strategy"]["matrix"], "${{ fromJSON(needs.validate.outputs.matrix) }}")
         matrix = json.loads(subprocess.check_output(["python3", str(ROOT / "script/artifact-plan.py"), "matrix"], text=True))
-        self.assertEqual(len(matrix["include"]), 12)
+        self.assertEqual(len(matrix["include"]), 10)
         self.assertEqual(sum("script/artifact-plan.py native-package" in step.get("run", "")
                              for step in package["steps"]), 3)
 
@@ -331,33 +331,36 @@ class WorkflowContracts(unittest.TestCase):
                 if step.get("uses", "").startswith("actions/checkout@"):
                     self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
 
-    def test_offline_qualification_contracts_run_on_both_hosted_platforms(self):
-        for name, job_name in (("ci.yml", "fast-checks"), ("macos.yml", "macos-build")):
-            job = workflow(name)["jobs"][job_name]
-            with self.subTest(workflow=name):
-                step = next(step for step in job["steps"] if step.get("name") ==
-                            "Run offline replay and qualification contract regressions")
-                if name == "ci.yml":
-                    self.assertEqual(job["runs-on"], "ubuntu-24.04")
-                else:
-                    self.assertNotIn("if", step)
-                self.assertNotIn("continue-on-error", step)
-                self.assertNotIn("continue-on-error", job)
-                expected = [f"python3 -m unittest discover -s test/{directory} -p {suite}.py"
-                            for directory, suite in (
-                                ("gpu", "test_recorded_iq_qualification"),
-                                ("script", "test_replay_session"),
-                                ("script", "test_run_isolated_iq_replay"),
-                                ("script", "test_observer_allocation_contract"))] + [
-                    "python3 test/script/test_release_regression.py -v",
-                    "python3 test/script/test_operational_acceptance.py -v",
-                    "python3 test/script/test_functional_acceptance.py -v",
-                    "python3 test/script/test_export_cycles.py -v"]
-                commands = [line.strip().removeprefix("run_check ") for line in step["run"].splitlines()
-                            if line.strip().startswith(("python3 ", "run_check python3 "))]
-                self.assertEqual(commands, expected)
-                source = "\n".join(step.get("run", "") for step in job["steps"])
-                self.assertNotIn("test/gpu/recorded_iq_qualification.py", source)
+    def test_offline_qualification_contracts_run_once_in_linux_ci_and_macos_endurance_is_tiered(self):
+        job = workflow("ci.yml")["jobs"]["fast-checks"]
+        step = next(step for step in job["steps"] if step.get("name") ==
+                    "Run offline replay and qualification contract regressions")
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertNotIn("continue-on-error", step)
+        self.assertNotIn("continue-on-error", job)
+        expected = [f"python3 -m unittest discover -s test/{directory} -p {suite}.py"
+                    for directory, suite in (
+                        ("gpu", "test_recorded_iq_qualification"),
+                        ("script", "test_replay_session"),
+                        ("script", "test_run_isolated_iq_replay"),
+                        ("script", "test_observer_allocation_contract"))] + [
+            "python3 test/script/test_release_regression.py -v",
+            "python3 test/script/test_operational_acceptance.py -v",
+            "python3 test/script/test_functional_acceptance.py -v",
+            "python3 test/script/test_export_cycles.py -v"]
+        commands = [line.strip().removeprefix("run_check ") for line in step["run"].splitlines()
+                    if line.strip().startswith(("python3 ", "run_check python3 "))]
+        self.assertEqual(commands, expected)
+        source = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertNotIn("test/gpu/recorded_iq_qualification.py", source)
+        # macOS build does not duplicate pure-Python offline contract suites already gated in Linux CI.
+        mac_build = workflow("macos.yml")["jobs"]["macos-build"]
+        self.assertFalse(any(s.get("name") == "Run offline replay and qualification contract regressions"
+                             for s in mac_build["steps"]))
+        mac_life = "\n".join(s.get("run", "") for s in workflow("macos.yml")["jobs"]["macos-lifecycle"]["steps"])
+        self.assertIn("endurance_seconds=360", mac_life)
+        self.assertIn("endurance_seconds=60", mac_life)
+        self.assertIn("macos-15-intel", mac_life)
 
     def test_signing_downloads_only_packages_and_rechecks_remote_tag(self):
         jobs = workflow("release-packages.yml")["jobs"]

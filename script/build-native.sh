@@ -148,13 +148,12 @@ if [[ $GPU != OFF ]]; then
 fi
 
 CMAKE_DIR="$BUILD_DIR/cmake"
-TEST_CMAKE_DIR="$BUILD_DIR/cmake-tests"
-TEST_OUTPUT_DIR="$BUILD_DIR/test-bin"
+STAGE_BIN_DIR="$BUILD_DIR/stage-bin"
 MANIFEST_DIR="$BUILD_DIR/vcpkg-manifest"
 ARTIFACT_TMP="$BUILD_DIR/artifact.next.$$"
 ARTIFACT="$BUILD_DIR/artifact"
 run mkdir -p "$BUILD_DIR"
-run rm -rf "$CMAKE_DIR" "$TEST_CMAKE_DIR" "$TEST_OUTPUT_DIR" "$MANIFEST_DIR" "$ARTIFACT_TMP"
+run rm -rf "$CMAKE_DIR" "$STAGE_BIN_DIR" "$MANIFEST_DIR" "$ARTIFACT_TMP"
 run mkdir -p "$MANIFEST_DIR" "$ARTIFACT_TMP/bin"
 run cp "$SOURCE_DIR/lib/vcpkg.json" "$MANIFEST_DIR/vcpkg.json"
 KRAKEN_ONLY=OFF
@@ -225,19 +224,46 @@ if [[ ${VECTORWARP_CCACHE:-0} == 1 ]] && command -v ccache >/dev/null 2>&1; then
   cmake_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 if $RUN_TESTS; then
-  # Test executables retain build-tree RUNPATHs, so keep them outside the
-  # immutable release artifact. The production configure is always test-free.
-  run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$TEST_CMAKE_DIR" \
-    "${cmake_args[@]}" -DBUILD_TESTING=ON -DBLAH2_OUTPUT_DIR="$TEST_OUTPUT_DIR"
-  run cmake --build "$TEST_CMAKE_DIR" --parallel "$JOBS"
+  # Single-pass CMake + Ninja build: compile production targets (which already
+  # use $ORIGIN INSTALL_RPATH via BUILD_WITH_INSTALL_RPATH=TRUE) alongside CTest
+  # binaries in STAGE_BIN_DIR, run CTest, then stage strictly production-only
+  # binaries/libraries into ARTIFACT_TMP/bin so zero test executables leak.
+  run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
+    "${cmake_args[@]}" -DBUILD_TESTING=ON -DBLAH2_OUTPUT_DIR="$STAGE_BIN_DIR"
+  run cmake --build "$CMAKE_DIR" --parallel "$JOBS"
   serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture)$'
-  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$JOBS"
-  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
-  run ctest --test-dir "$TEST_CMAKE_DIR" --output-on-failure --no-tests=error -L performance
+  run ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$JOBS"
+  run ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
+  run ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -L performance
+  if $DRY_RUN; then
+    say "would stage production binaries from $STAGE_BIN_DIR into $ARTIFACT_TMP/bin"
+  else
+    production_bins=(blah2)
+    for lib in "$STAGE_BIN_DIR"/libblah2-capture-core.so*; do
+      [[ -e $lib || -L $lib ]] && production_bins+=("$(basename "$lib")")
+    done
+    for mod in "$STAGE_BIN_DIR"/blah2-receiver-*.so; do
+      [[ -f $mod ]] && production_bins+=("$(basename "$mod")")
+    done
+    if [[ $GPU != OFF ]]; then
+      for gpu_item in blah2-gpu-worker blah2-gpu-vulkan.so blah2-gpu-wideband-vulkan.so blah2-gpu-resident-vulkan.so; do
+        [[ -f "$STAGE_BIN_DIR/$gpu_item" ]] && production_bins+=("$gpu_item")
+      done
+    fi
+    for item in "${production_bins[@]}"; do
+      [[ -e "$STAGE_BIN_DIR/$item" || -L "$STAGE_BIN_DIR/$item" ]] ||
+        die "missing expected production binary in single-pass output: $item"
+      cp -a "$STAGE_BIN_DIR/$item" "$ARTIFACT_TMP/bin/$item"
+    done
+    if find "$ARTIFACT_TMP/bin" -maxdepth 1 \( -name 'test*' -o -name 'mock*' \) | grep -q .; then
+      die 'test or mock executables must never enter the staged production artifact'
+    fi
+  fi
+else
+  run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
+    "${cmake_args[@]}" -DBUILD_TESTING=OFF -DBLAH2_OUTPUT_DIR="$ARTIFACT_TMP/bin"
+  run cmake --build "$CMAKE_DIR" --parallel "$JOBS"
 fi
-run "${vcpkg_cmake_prefix[@]}" cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
-  "${cmake_args[@]}" -DBUILD_TESTING=OFF -DBLAH2_OUTPUT_DIR="$ARTIFACT_TMP/bin"
-run cmake --build "$CMAKE_DIR" --parallel "$JOBS"
 run python3 "$SOURCE_DIR/script/build-kraken.py" \
   --build-dir "$BUILD_DIR/kraken-native" \
   --jobs "$((JOBS > 32 ? 32 : JOBS))" --output-dir "$ARTIFACT_TMP"

@@ -24,7 +24,6 @@ class WorkflowContractTests(unittest.TestCase):
         probe = workflow['jobs']['fedora-pam']
         self.assertEqual(probe['needs'], 'validate')
         self.assertEqual(probe['strategy']['matrix']['include'], [
-            {'distro': 'fedora43', 'runner': 'ubuntu-24.04'},
             {'distro': 'fedora44', 'runner': 'ubuntu-24.04'},
             {'distro': 'fedora44', 'runner': 'ubuntu-24.04-arm'},
         ])
@@ -61,8 +60,9 @@ class WorkflowContractTests(unittest.TestCase):
         steps = [step for step in job['steps']
                  if 'bash script/test-installed-package.sh' in step.get('run', '')]
         self.assertEqual(len(steps), 1)
-        # No PR, platform or release-only exemption, and failure must fail the job.
-        self.assertNotIn('if', steps[0])
+        # No PR, platform or release-only exemption; only exact verified same-commit cache reuse may skip rebuilding.
+        self.assertNotIn('pull_request', steps[0].get('if', ''))
+        self.assertNotIn('matrix.', steps[0].get('if', ''))
         self.assertNotIn('continue-on-error', steps[0])
         self.assertNotIn('continue-on-error', job)
         self.assertIn('--package "$package"', steps[0]['run'])
@@ -87,7 +87,7 @@ class WorkflowContractTests(unittest.TestCase):
         # Local source-overlay diagnostics must never become a CI bypass.
         self.assertNotIn('--overlay', wrapper)
         self.assertIn('test/packaging/fedora_apparmor_ci.py --', steps[0]['run'])
-        self.assertIn('if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]', steps[0]['run'])
+        self.assertIn('if [[ $DISTRO == fedora44 ]]', steps[0]['run'])
         self.assertIn('--security-opt="apparmor=$apparmor_profile"', wrapper)
         self.assertIn('--label="vectorwarp-ci-apparmor=$apparmor_profile"', wrapper)
         self.assertIn('cat /proc/self/attr/apparmor/current', wrapper)

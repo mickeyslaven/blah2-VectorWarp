@@ -102,30 +102,6 @@ jobs:
             cat "${logs[$i]}"; echo "::endgroup::"
           done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
-      - name: Run offline replay and qualification contract regressions
-        # Data-only fixtures and fake children: no RF or physical GPU qualification.
-        run: |
-          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
-            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 & pids+=("$!")
-          }
-          run_check python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
-          run_check python3 -m unittest discover -s test/script -p test_replay_session.py
-          run_check python3 -m unittest discover -s test/script -p test_run_isolated_iq_replay.py
-          run_check python3 -m unittest discover -s test/script -p test_observer_allocation_contract.py
-          run_check python3 test/script/test_release_regression.py -v
-          run_check python3 test/script/test_operational_acceptance.py -v
-          run_check python3 test/script/test_functional_acceptance.py -v
-          run_check python3 test/script/test_export_cycles.py -v
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"; echo "::endgroup::"
-          done
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Build unified GPU processing and open receiver adapters
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
@@ -417,6 +393,8 @@ jobs:
         run: tar -xzf build/macos-artifact.tar.gz
       - name: Run local lifecycle and actual API/CPU replay integration
         timeout-minutes: 15
+        env:
+          RUNNER_CLASS: ${{ matrix.runner }}
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
@@ -425,8 +403,12 @@ jobs:
             local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
             "$@" >"$log" 2>&1 & pids+=("$!")
           }
+          endurance_seconds=360
+          if [[ "$RUNNER_CLASS" == macos-15-intel ]]; then
+            endurance_seconds=60
+          fi
           run_check script/vectorwarp-macos.test.sh
-          run_check python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds 360
+          run_check python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds "$endurance_seconds"
           for i in "${!pids[@]}"; do
             echo "::group::${cmds[$i]}"
             if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi

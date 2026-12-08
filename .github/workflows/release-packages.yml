@@ -120,7 +120,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {distro: fedora43, runner: ubuntu-24.04}
           - {distro: fedora44, runner: ubuntu-24.04}
           - {distro: fedora44, runner: ubuntu-24.04-arm}
     steps:
@@ -312,8 +311,8 @@ jobs:
           python3 script/artifact-plan.py native-package --format deb \
             --version "$VERSION" --distro "${{ matrix.distro }}" --node-arch "$NODE_ARCH"
           ccache -s || true
-      - name: Build native Ubuntu 22.04/26.04 or Debian 12/13 package in pinned isolated userspace
-        if: steps.pkg-reuse.outputs.reused != 'true' && (matrix.distro == 'ubuntu22.04' || matrix.distro == 'ubuntu26.04' || matrix.distro == 'debian12' || matrix.distro == 'debian13')
+      - name: Build native Ubuntu 22.04/26.04 or Debian 13 package in pinned isolated userspace
+        if: steps.pkg-reuse.outputs.reused != 'true' && (matrix.distro == 'ubuntu22.04' || matrix.distro == 'ubuntu26.04' || matrix.distro == 'debian13')
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           NODE_ARCH: ${{ matrix.node_arch }}
@@ -453,7 +452,7 @@ jobs:
             set -euo pipefail
             local test_command=(bash script/test-installed-package.sh --package "$package" --image "$image"
               --evidence service-evidence --browser-modules test/browser/node_modules)
-            if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
+            if [[ $DISTRO == fedora44 ]]; then
               test_command=(python3 test/packaging/fedora_apparmor_ci.py -- "${test_command[@]}")
             fi
             sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" \
@@ -467,17 +466,6 @@ jobs:
             script/download-previous-package.sh --distro "$DISTRO" \
               --arch "$ARCH" --candidate-tag "$candidate_tag" --candidate-version "$VERSION" \
               --output previous-package | tee previous-package/resolution.txt
-            if [[ $DISTRO == fedora43 && -f previous-package/bootstrap-request.json ]]; then
-              podman run --rm --userns=keep-id --user root --security-opt label=disable \
-                -v "$GITHUB_WORKSPACE:/src:Z" -w /src "$PINNED_IMAGE" \
-                bash -euo pipefail -c '
-                  pkgs=$(grep -vE "^[[:space:]]*(#|$)" packaging/linux-builders/deps-rpm.txt | tr "\n" " ")
-                  # shellcheck disable=SC2086
-                  dnf --assumeyes --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install $pkgs
-                  python3 test/packaging/new_target_upgrade.py build \
-                    --request previous-package/bootstrap-request.json --output previous-package
-                '
-            fi
             local previous candidate command
             previous=$(find previous-package -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
             candidate=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
@@ -486,7 +474,7 @@ jobs:
             if [[ $DISTRO == ubuntu22.04 && $ARCH == amd64 ]]; then
               command+=(--dragonos-uhd-fixture)
             fi
-            if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
+            if [[ $DISTRO == fedora44 ]]; then
               command=(python3 test/packaging/fedora_apparmor_ci.py -- "${command[@]}")
             fi
             sudo env "PATH=$PATH" "${command[@]}"
@@ -610,8 +598,6 @@ jobs:
           python3 - <<'PY'
           import datetime, json, os, pathlib, re, runpy
           manifests = sorted(pathlib.Path('packages').glob('*.manifest.json'))
-          if len(manifests) != 12:
-              raise SystemExit(f'expected twelve package manifests, found {len(manifests)}')
           entries = [json.loads(path.read_text()) for path in manifests]
           required = {'name', 'version', 'release', 'format', 'distro', 'distro_version',
                       'arch', 'filename', 'sha256', 'size', 'backend', 'compiled_receivers',
@@ -626,6 +612,8 @@ jobs:
               raise SystemExit('every package must match the immutable tag version')
           targets = runpy.run_path('script/artifact-plan.py')['release_targets'](version)
           expected = {(*target, arch) for target, (_, arches) in targets.items() for arch in arches}
+          if len(manifests) != len(expected):
+              raise SystemExit(f'expected {len(expected)} package manifests, found {len(manifests)}')
           actual = {(entry['format'], entry['distro'], entry['distro_version'], entry['arch'])
                     for entry in entries}
           if actual != expected:
@@ -700,7 +688,7 @@ jobs:
             --output release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
           gpgv --keyring repository/keys/vectorwarp.gpg \
             release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
-          test $(find release-assets -type f \( -name '*.deb' -o -name '*.rpm' \) | wc -l) -eq 12
+          test $(find release-assets -type f \( -name '*.deb' -o -name '*.rpm' \) | wc -l) -eq 10
       - name: Create draft release for maintainer review
         env:
           GH_TOKEN: ${{ github.token }}

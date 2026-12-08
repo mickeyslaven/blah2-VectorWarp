@@ -18573,35 +18573,27 @@
       "changes": {
         "context_characters:build-release": [
           671264,
-          689291
+          690535
         ],
         "context_characters:build-release/contracts": [
           425402,
-          456754
+          457090
         ],
         "context_characters:installation": [
           188761,
-          190529
+          190567
         ],
         "context_characters:operational-tools": [
           831930,
-          857311
+          857609
         ],
         "context_characters:operational-tools/contracts": [
           699450,
-          919882
+          921414
         ],
-        "context_characters:production": [
-          9889548,
-          9964415
-        ],
-        "context_characters:release-ci": [
-          182092,
-          211783
-        ],
-        "context_characters:release-ci/contracts": [
-          378914,
-          416908
+        "context_characters:repository-governance": [
+          18436,
+          18686
         ],
         "context_contract:build-release->packaging/artifact-plan.json": [
           0,
@@ -18691,26 +18683,6 @@
           0,
           1
         ],
-        "context_contract:release-ci->packaging/artifact-plan.json": [
-          0,
-          1
-        ],
-        "context_contract:release-ci->packaging/linux-builders/deps-deb.txt": [
-          0,
-          1
-        ],
-        "context_contract:release-ci->packaging/linux-builders/deps-rpm.txt": [
-          0,
-          1
-        ],
-        "context_contract:release-ci->script/build-linux-builder-images.py": [
-          0,
-          1
-        ],
-        "context_contract:release-ci->script/compute_ci_input_hashes.py": [
-          0,
-          1
-        ],
         "context_files:build-release": [
           44,
           46
@@ -18731,18 +18703,6 @@
           33,
           53
         ],
-        "context_files:production": [
-          674,
-          682
-        ],
-        "context_files:release-ci": [
-          11,
-          12
-        ],
-        "context_files:release-ci/contracts": [
-          35,
-          40
-        ],
         "context_imports:build-release": [
           67,
           70
@@ -18751,17 +18711,13 @@
           42,
           68
         ],
-        "context_imports:release-ci": [
-          51,
-          61
-        ],
         "context_lines:build-release": [
           12960,
-          13426
+          13453
         ],
         "context_lines:build-release/contracts": [
           8583,
-          9310
+          9321
         ],
         "context_lines:installation": [
           3641,
@@ -18769,59 +18725,39 @@
         ],
         "context_lines:operational-tools": [
           14766,
-          15423
+          15434
         ],
         "context_lines:operational-tools/contracts": [
           12267,
-          16701
+          16733
         ],
-        "context_lines:production": [
-          181590,
-          183414
-        ],
-        "context_lines:release-ci": [
-          3485,
-          4105
-        ],
-        "context_lines:release-ci/contracts": [
-          7233,
-          8183
+        "context_lines:repository-governance": [
+          347,
+          352
         ],
         "context_tokens:build-release": [
           167517,
-          171794
+          172135
         ],
         "context_tokens:build-release/contracts": [
           100502,
-          108755
+          108835
         ],
         "context_tokens:installation": [
           49427,
-          49933
+          49957
         ],
         "context_tokens:operational-tools": [
           203465,
-          209583
+          209639
         ],
         "context_tokens:operational-tools/contracts": [
           170405,
-          224213
+          224610
         ],
-        "context_tokens:production": [
-          2505073,
-          2523096
-        ],
-        "context_tokens:release-ci": [
-          43096,
-          50218
-        ],
-        "context_tokens:release-ci/contracts": [
-          98758,
-          108631
-        ],
-        "files:.github": [
-          11,
-          12
+        "context_tokens:repository-governance": [
+          4814,
+          4846
         ],
         "files:packaging": [
           19,
@@ -18831,23 +18767,19 @@
           114,
           117
         ],
-        "lines:.github": [
-          3485,
-          4105
-        ],
         "lines:packaging": [
           1675,
           1756
         ],
         "lines:script": [
           28511,
-          29634
+          29677
         ]
       },
-      "owner": "ci/release-pipeline-speedup: input-hashed reuse, Tag-Last release gate, and GHCR Linux builders, 2026-12-08",
-      "purpose": "Add deterministic git-tree CI input hashing and fail-closed GPU reuse (script/compute_ci_input_hashes.py), Tag-Last release readiness preflight (script/verify-release-readiness.py), pre-baked GHCR Linux builder images (packaging/linux-builders/*, script/build-linux-builder-images.py, .github/workflows/build-linux-builder-images.yml), and cross-workflow caching/parallelism speedups with zero test degradation.",
-      "rejected_reuse": "Reused existing verify-release-ci.py, verify-release-citation.py, verify-release-soak.py, verify_qualification_receipts.py, and artifact-plan.py contracts; only new orthogonal capabilities (input hashing, GHCR builder image resolution/workflow, and pre-tag readiness checks) were added.",
-      "cleanup_plan": "Exact post-implementation ceilings; consolidate further if legacy Debian 12 / Fedora 43 targets or duplicate CI checks are retired in a follow-up."
+      "owner": "ci/release-pipeline-speedup: input-hashed reuse, Tag-Last gate, GHCR builders, and 5 CI trims, 2026-12-08",
+      "purpose": "Add deterministic git-tree CI input hashing and fail-closed GPU reuse (script/compute_ci_input_hashes.py), Tag-Last release readiness preflight (script/verify-release-readiness.py), pre-baked GHCR Linux builder images (packaging/linux-builders/*, script/build-linux-builder-images.py), single-pass build-native.sh --test, 10-target Linux matrix retirement, and upper-bound budget guard excluding .github/workflows/*.",
+      "rejected_reuse": "Reused existing verify-release-ci.py, verify-release-citation.py, verify-release-soak.py, verify_qualification_receipts.py, and artifact-plan.py contracts; only new orthogonal capabilities were added.",
+      "cleanup_plan": "Upper-bound bloat guard ceilings; .github/workflows/* excluded from source budget churn."
     }
   ],
   "context_snapshot": {
