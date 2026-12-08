@@ -20508,6 +20508,70 @@
           2334
         ]
       }
+    },
+    {
+      "owner": "perf/gpu-pr2-atsc-remod-wideband-scratch",
+      "purpose": "AtscRemodStage transient scratch sharing in SharedLanePool (~1 GB unified RAM saved on 5-lane 8 GB M2 Air), hoisted-barrier 4-step FFT, coalesced incremental Viterbi, static-CIR F=1 + 1-WG RMS/MER, and Wideband 1-pass/2-pass shared-memory float-float FFT + UMA zero-copy raw buffer",
+      "rejected_reuse": "Per-lane duplicate ATSC remod scratch buffers exhausted 8 GB unified memory, while global-memory Stockham FF FFT and non-coalesced Viterbi stalled 2x 30.72 MS/s wideband + 5-lane full-remod CPI execution",
+      "cleanup_plan": "Maintain shared pool scratch lifecycle and canonical GPU wideband/remod pipelines within exact budget ceilings",
+      "changes": {
+        "context_characters:native-ambiguity/contracts": [
+          1210822,
+          1220411
+        ],
+        "context_characters:production": [
+          9940228,
+          9956416
+        ],
+        "context_characters:qualified-private-gpu": [
+          1009930,
+          1026118
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21352,
+          21579
+        ],
+        "context_lines:production": [
+          183575,
+          183961
+        ],
+        "context_lines:qualified-private-gpu": [
+          19118,
+          19504
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          300396,
+          303600
+        ],
+        "context_tokens:production": [
+          2522054,
+          2526774
+        ],
+        "context_tokens:qualified-private-gpu": [
+          295252,
+          299972
+        ],
+        "lines:core": [
+          19118,
+          19504
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          134463,
+          135158
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          2282,
+          2313
+        ],
+        "oversized_lines:core/GpuAtscRemodShader.h": [
+          0,
+          1510
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2334,
+          2345
+        ]
+      }
     }
   ],
   "context_snapshot": {

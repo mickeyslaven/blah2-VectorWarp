@@ -858,6 +858,7 @@ struct SharedLanePool {
  std::vector<std::shared_ptr<Buffer>> mergeOutputs;
  std::vector<std::shared_ptr<Buffer>> detectionReadbacks;
  std::vector<std::shared_ptr<Buffer>> presentationMaps;
+ std::shared_ptr<gpu_reference::AtscRemodStage::SharedScratch> atscRemodScratch;
  uint64_t minTransientScratchBytes=0;
  std::shared_ptr<Buffer> transientScratch;
  SharedAmbiguity& getAmbiguity(Context& ctx,const GpuGeometry& g,uint32_t correlation,bool canonical){
@@ -1067,9 +1068,19 @@ private:
     replayBank=std::make_unique<Buffer>(context,uint64_t(g.doppler)*g.delays*std::max(1u,config.fusion.beams)*8,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    }
    std::shared_ptr<Buffer> sharedAtsc;
-   if(owner.sharedPool_&&(config.reference.atscPilotAided||config.reference.atscRemodulation))
-    sharedAtsc=owner.sharedPool_->getBuffer(owner.sharedPool_->atscResults,context,uint64_t(g.clutterSamples)*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-   referenceStage->bind(radarInput(),std::move(sharedAtsc));
+   std::shared_ptr<gpu_reference::AtscRemodStage::SharedScratch> sharedRemodScratch;
+   if(owner.sharedPool_&&(config.reference.atscPilotAided||config.reference.atscRemodulation)){
+    const bool zeroCopyDed=bool(owner.canonical_)&&config.reference.mode==ReferenceMode::capturedDedicated&&
+     !config.reference.referenceChannels.empty()&&config.reference.referenceChannels.front()==0u;
+    if(!zeroCopyDed)
+     sharedAtsc=owner.sharedPool_->getBuffer(owner.sharedPool_->atscResults,context,uint64_t(g.clutterSamples)*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if(config.reference.atscRemodulation){
+     if(!owner.sharedPool_->atscRemodScratch)
+      owner.sharedPool_->atscRemodScratch=std::make_shared<gpu_reference::AtscRemodStage::SharedScratch>();
+     sharedRemodScratch=owner.sharedPool_->atscRemodScratch;
+    }
+   }
+   referenceStage->bind(radarInput(),std::move(sharedAtsc),std::move(sharedRemodScratch));
    Buffer* referenceInput=&referenceStage->referenceBuffer();
    referenceCast=std::make_unique<Kernel>(context,gpu_resident::referenceSource,
      std::vector<Buffer*>{referenceInput,&clutter->residentReference(),status.get()});

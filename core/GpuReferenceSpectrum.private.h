@@ -607,7 +607,8 @@ public:
   }
   timestamps_=std::make_unique<gpu_native::Timestamps>(context);
  }
- void bind(Buffer& canonical,std::shared_ptr<Buffer> sharedAtscResult={}){
+ void bind(Buffer& canonical,std::shared_ptr<Buffer> sharedAtscResult={},
+           std::shared_ptr<AtscRemodStage::SharedScratch> sharedRemodScratch={}){
   if(!kernels_.empty())throw std::logic_error("Reference stage already bound");
   canonical_=&canonical;
   dedicatedZeroCopy_=productsOnly_&&config_.mode==ReferenceMode::capturedDedicated&&
@@ -635,10 +636,10 @@ public:
    const uint32_t refChanOff=config_.referenceChannels.front()*samples_;
    if(dedicatedZeroCopy_){
     // Read raw channel 0 straight from canonical; write pilot-free ambiguity output into borrowed reference_,
-    // and clean pilot-bearing clutter output into atscRemod_'s owned device-local buffer!
-    atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,0u,std::shared_ptr<Buffer>{},nullptr,&reference_);
+    // and clean pilot-bearing clutter output into atscRemod_'s shared/owned device-local buffer!
+    atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,0u,std::shared_ptr<Buffer>{},nullptr,&reference_,std::move(sharedRemodScratch));
    }else{
-    atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,refChanOff,std::move(sharedAtscResult),&reference_,nullptr);
+    atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,refChanOff,std::move(sharedAtscResult),&reference_,nullptr,std::move(sharedRemodScratch));
    }
   }else if(config_.atscPilotAided){
    if(config_.mode!=ReferenceMode::capturedDedicated||

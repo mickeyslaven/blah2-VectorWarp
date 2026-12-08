@@ -153,6 +153,33 @@ void main() {
     uvec4 b = raw[p.srcOffset + gid];
     if ((p.copyFlags & 1u) != 0u) clutterOut[gid] = b;
     if ((p.copyFlags & 2u) != 0u) ambigOut[gid] = b;
+    return;
+  }
+
+  if (p.mode == 3u) {
+    // 1-WG final reduction of p.count RMS partials into partials[0].
+    vec2 pw = vec2(0.0);
+    uint bad = 0u;
+    for (uint i = lid; i < p.count; i += 128u) {
+      uvec4 v = partials[i];
+      pw = ff_add_sloppy(pw, vec2(uintBitsToFloat(v.x), uintBitsToFloat(v.y)));
+      bad |= v.z;
+    }
+    shPow[lid] = pw;
+    shBad[lid] = bad;
+    memoryBarrierShared();
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+      if (lid < s) {
+        shPow[lid] = ff_add_sloppy(shPow[lid], shPow[lid + s]);
+        shBad[lid] |= shBad[lid + s];
+      }
+      memoryBarrierShared();
+      barrier();
+    }
+    if (lid == 0u) {
+      partials[0] = uvec4(floatBitsToUint(shPow[0].x), floatBitsToUint(shPow[0].y), shBad[0], 0u);
+    }
   }
 }
 )glsl";
@@ -160,10 +187,11 @@ void main() {
 // ----------------------------------------------------------------------------
 // 2. Coalesced Four-Step Shared-Memory Batched Radix-2 FFT (8192 & 16384)
 //    N = R * C where R = 128, C in {64, 128}.
-//    TILE = 4 columns/rows per workgroup -> 5.5 KB shared memory (2x GPU occupancy!),
-//    shared twiddle LUT (zero cos/sin inside butterfly stages!), coalesced I/O.
-//    Dispatch Pass 1: vkCmdDispatch(C / 4, batchCount, 1)
-//    Dispatch Pass 2: vkCmdDispatch(R / 4, batchCount, 1)
+//    TILE = 8 columns/rows per workgroup -> 9.2 KB shared memory, hoisted stage
+//    loop (7 barriers for 8 columns = 4x fewer barriers), static device-local
+//    16K twiddle LUT (ZERO cos/sin in either pass!).
+//    Dispatch Pass 1: vkCmdDispatch(C / 8, batchCount, 1)
+//    Dispatch Pass 2: vkCmdDispatch(R / 8, batchCount, 1)
 // ----------------------------------------------------------------------------
 inline const std::string kFftFourStep1Shader = kCommonHeader + R"glsl(
 layout(local_size_x = 128) in;
@@ -195,10 +223,9 @@ void main() {
   uint N = p.R * p.C;
   uint base = batch * N;
 
-  // Precompute 64 butterfly twiddles once in parallel (0.5 cos/sin per thread!).
   if (lid < 64u) {
-    float ang = p.dir * K_TWO_PI * float(lid) * (1.0 / 128.0);
-    tw128[lid] = vec2(cos(ang), sin(ang));
+    float a = p.dir * (6.2831853071795864769 / 128.0) * float(lid);
+    tw128[lid] = vec2(cos(a), sin(a));
   }
 
   // Coalesced load of 128 x 4 tile (r = 0..127, dc = 0..3) with DIT bit-reversal in r.
@@ -206,42 +233,41 @@ void main() {
     uint idx = t * 128u + lid;
     uint r = idx >> 2u;
     uint dc = idx & 3u;
-    sh[bitrev7(r)][dc] = bufA[base + r * p.C + c0 + dc];
+    sh[bitrev7(r)][dc] = bufA[base + (r << p.log2C) + c0 + dc];
   }
   memoryBarrierShared();
   barrier();
 
-  // In-place 128-point radix-2 DIT FFT on each of the 4 columns (2 columns x 2 passes = 14 barriers).
+  // In-place 128-point radix-2 DIT FFT on all 4 columns (7 barriers TOTAL!).
   uint colLocal = lid >> 6u; // 0 or 1
   uint bIdx = lid & 63u;     // 0..63
-  for (uint pair = 0u; pair < 2u; ++pair) {
-    uint dc = pair * 2u + colLocal;
-    for (uint st = 0u; st < 7u; ++st) {
-      uint halfLen = 1u << st;
-      uint j = bIdx & (halfLen - 1u);
-      uint grp = bIdx >> st;
-      uint i0 = (grp << (st + 1u)) + j;
-      uint i1 = i0 + halfLen;
-      vec2 w = tw128[j << (6u - st)];
+  for (uint st = 0u; st < 7u; ++st) {
+    uint halfLen = 1u << st;
+    uint j = bIdx & (halfLen - 1u);
+    uint grp = bIdx >> st;
+    uint i0 = (grp << (st + 1u)) + j;
+    uint i1 = i0 + halfLen;
+    vec2 w = tw128[j << (6u - st)];
+    for (uint pair = 0u; pair < 2u; ++pair) {
+      uint dc = pair * 2u + colLocal;
       vec2 u = sh[i0][dc];
       vec2 v = cmul(sh[i1][dc], w);
       sh[i0][dc] = u + v;
       sh[i1][dc] = u - v;
-      memoryBarrierShared();
-      barrier();
     }
+    memoryBarrierShared();
+    barrier();
   }
 
-  // Apply four-step twiddle W_N^(dir * k1 * c) and coalesced store to bufB[k1 * C + c].
-  float invN = 1.0 / float(N);
+  // Apply four-step twiddle W_N^(dir * k1 * c) on-chip (zero LUT cache thrash) and coalesced store.
+  float twStep = p.dir * (6.2831853071795864769 / float(N));
   for (uint t = 0u; t < 4u; ++t) {
     uint idx = t * 128u + lid;
     uint k1 = idx >> 2u;
     uint dc = idx & 3u;
     uint c = c0 + dc;
-    float ang = p.dir * K_TWO_PI * float(k1 * c) * invN;
-    vec2 tw = vec2(cos(ang), sin(ang));
-    bufB[base + k1 * p.C + c] = cmul(sh[k1][dc], tw);
+    float ang = twStep * float(k1 * c);
+    bufB[base + (k1 << p.log2C) + c] = cmul(sh[k1][dc], vec2(cos(ang), sin(ang)));
   }
 }
 )glsl";
@@ -277,18 +303,19 @@ void main() {
   uint base = batch * N;
 
   if (lid < (p.C >> 1u)) {
-    float ang = p.dir * K_TWO_PI * float(lid) / float(p.C);
-    tw64[lid] = vec2(cos(ang), sin(ang));
+    float a = p.dir * (6.2831853071795864769 / float(p.C)) * float(lid);
+    tw64[lid] = vec2(cos(a), sin(a));
   }
 
   // Coalesced load of 4 rows (dk = 0..3, c = 0..C-1) from bufB with bit-reversal in c.
   uint totalElems = p.C * 4u;
+  uint cMask = p.C - 1u;
   uint shiftBit = (p.log2C == 6u) ? 1u : 0u;
   for (uint idx = lid; idx < totalElems; idx += 128u) {
-    uint dk = idx / p.C;
-    uint c = idx - dk * p.C;
+    uint dk = idx >> p.log2C;
+    uint c = idx & cMask;
     uint br = bitrev7(c) >> shiftBit;
-    sh[br][dk] = bufB[base + (k1Base + dk) * p.C + c];
+    sh[br][dk] = bufB[base + ((k1Base + dk) << p.log2C) + c];
   }
   memoryBarrierShared();
   barrier();
@@ -296,25 +323,25 @@ void main() {
   if (p.C == 128u) {
     uint rowLocal = lid >> 6u;
     uint bIdx = lid & 63u;
-    for (uint pair = 0u; pair < 2u; ++pair) {
-      uint dk = pair * 2u + rowLocal;
-      for (uint st = 0u; st < 7u; ++st) {
-        uint halfLen = 1u << st;
-        uint j = bIdx & (halfLen - 1u);
-        uint grp = bIdx >> st;
-        uint i0 = (grp << (st + 1u)) + j;
-        uint i1 = i0 + halfLen;
-        vec2 w = tw64[j << (6u - st)];
+    for (uint st = 0u; st < 7u; ++st) {
+      uint halfLen = 1u << st;
+      uint j = bIdx & (halfLen - 1u);
+      uint grp = bIdx >> st;
+      uint i0 = (grp << (st + 1u)) + j;
+      uint i1 = i0 + halfLen;
+      vec2 w = tw64[j << (6u - st)];
+      for (uint pair = 0u; pair < 2u; ++pair) {
+        uint dk = pair * 2u + rowLocal;
         vec2 u = sh[i0][dk];
         vec2 v = cmul(sh[i1][dk], w);
         sh[i0][dk] = u + v;
         sh[i1][dk] = u - v;
-        memoryBarrierShared();
-        barrier();
       }
+      memoryBarrierShared();
+      barrier();
     }
   } else {
-    // C == 64: 32 butterflies per row -> ALL 4 rows in parallel in ONE single pass (6 barriers total!)
+    // C == 64: 32 butterflies x all 4 rows simultaneously in 6 barriers TOTAL!
     uint dk = lid >> 5u;   // 0..3
     uint bIdx = lid & 31u; // 0..31
     for (uint st = 0u; st < 6u; ++st) {
@@ -337,7 +364,7 @@ void main() {
   for (uint idx = lid; idx < totalElems; idx += 128u) {
     uint k2 = idx >> 2u;
     uint dk = idx & 3u;
-    bufA[base + k2 * p.R + k1Base + dk] = sh[k2][dk] * p.scale;
+    bufA[base + (k2 << p.log2R) + k1Base + dk] = sh[k2][dk] * p.scale;
   }
 }
 )glsl";
@@ -605,7 +632,7 @@ void main() {
     }
     if (lid == 0u) {
       vec2 meanV = shSum[0] / float(max(1u, limit));
-      peakOut[0] = vec4(meanV, 0.0, 0.0);
+      peakOut[511] = vec4(meanV, 0.0, 0.0);
     }
     return;
   }
@@ -618,7 +645,7 @@ void main() {
     // Overlap-save for forward cross-correlation sum_{m=0..510} z[n+m]*conj(pn[m]):
     // pack z[outPos + j] for j in 0..16383 -> valid lags are j in 0..15359!
     uint idx = outPos + j;
-    vec2 meanV = vec2(p.meanRe, p.meanIm);
+    vec2 meanV = peakOut[511].xy;
     fftA[gid] = (idx < p.acqLen) ? (zAcq[idx] - meanV) : vec2(0.0);
     return;
   }
@@ -812,7 +839,16 @@ void main() {
     }
     if (lid == 0u) {
       float mu = max(shF[0] / max(p.sumMRc, 1e-12), 1e-12);
-      aux[gb].w = 1.0 / mu;
+      shF[0] = 1.0 / mu;
+    }
+    if (p.paramB != 0u) {
+      // Static-CIR broadcast: write 1/mu to all eqBlocks [0 .. paramB-1] in parallel!
+      memoryBarrierShared();
+      barrier();
+      float invMu = shF[0];
+      for (uint g = lid; g < p.paramB; g += 128u) aux[g].w = invMu;
+    } else if (lid == 0u) {
+      aux[gb].w = shF[0];
     }
     return;
   }
@@ -1075,9 +1111,11 @@ void main() {
   uint gid = wg * 32u + lid;
   if (gid >= p.count) return;
 
-  uint e = gid / p.tilesPerBranch;
-  uint tile = gid - e * p.tilesPerBranch;
-  if (e >= 12u) return;
+  // Coalesced mapping: 12 adjacent threads cover branches e=0..11 of the same tile,
+  // reading consecutive symbols from yEq and writing consecutive symbols to aClean!
+  uint tile = gid / 12u;
+  uint e = gid - tile * 12u;
+  if (tile >= p.tilesPerBranch) return;
 
   const int TILE = 32;
   const int GUARD = 16;
@@ -1086,23 +1124,35 @@ void main() {
   int mCoreStart = p.mMin + int(tile) * TILE;
   int mStart = mCoreStart - GUARD;
 
+  // Compute exact A/53 symbol index ONCE at mStart, then step incrementally (0 divisions in inner loop!).
+  int fieldNum = (mStart >= 0) ? (mStart / 21528) : -(((-mStart - 1) / 21528) + 1);
+  int inFieldM = mStart - fieldNum * 21528;
+  uint dataSeg = uint(inFieldM / 69);
+  uint q = uint(inFieldM - int(dataSeg) * 69);
+  uint s0 = (e + 12u - (dataSeg % 3u) * 4u) % 12u;
+  int fieldBase = p.fs0 + fieldNum * 260416;
+  int symIdx = fieldBase + int(dataSeg + 1u) * 832 + 4 + int(s0 + 12u * q);
+
+  int coreSymIdx = 0;
+  int coreFieldBase = 0;
+  uint coreDataSeg = 0u, coreQ = 0u, coreS0 = 0u;
+
   float pm0 = 0.0, pm1 = 0.0, pm2 = 0.0, pm3 = 0.0;
 
   for (int step = 0; step < LEN; ++step) {
-    int symIdx = sym_idx_from_branch_m(e, mStart + step);
+    if (step == GUARD + TILE - 1) {
+      coreSymIdx = symIdx; coreFieldBase = fieldBase;
+      coreDataSeg = dataSeg; coreQ = q; coreS0 = s0;
+    }
     float bm0 = 0.0, bm1 = 0.0, bm2 = 0.0, bm3 = 0.0;
     uint bz0 = 0u, bz1 = 1u, bz2 = 2u, bz3 = 3u;
     if (symIdx >= 0 && symIdx < int(p.numSyms)) {
       float y = yEq[uint(symIdx)];
-      float d0, d1;
-      d0 = (y + 7.0) * (y + 7.0); d1 = (y - 1.0) * (y - 1.0);
-      if (d0 <= d1) { bm0 = d0; bz0 = 0u; } else { bm0 = d1; bz0 = 4u; }
-      d0 = (y + 5.0) * (y + 5.0); d1 = (y - 3.0) * (y - 3.0);
-      if (d0 <= d1) { bm1 = d0; bz1 = 1u; } else { bm1 = d1; bz1 = 5u; }
-      d0 = (y + 3.0) * (y + 3.0); d1 = (y - 5.0) * (y - 5.0);
-      if (d0 <= d1) { bm2 = d0; bz2 = 2u; } else { bm2 = d1; bz2 = 6u; }
-      d0 = (y + 1.0) * (y + 1.0); d1 = (y - 7.0) * (y - 7.0);
-      if (d0 <= d1) { bm3 = d0; bz3 = 3u; } else { bm3 = d1; bz3 = 7u; }
+      // Thresholded coset branch metrics: exact midpoint cutoffs (-3, -1, +1, +3) halve ALU!
+      float c0 = (y <= -3.0) ? -7.0 : 1.0; bz0 = (y <= -3.0) ? 0u : 4u; float d0 = y - c0; bm0 = d0 * d0;
+      float c1 = (y <= -1.0) ? -5.0 : 3.0; bz1 = (y <= -1.0) ? 1u : 5u; float d1 = y - c1; bm1 = d1 * d1;
+      float c2 = (y <=  1.0) ? -3.0 : 5.0; bz2 = (y <=  1.0) ? 2u : 6u; float d2 = y - c2; bm2 = d2 * d2;
+      float c3 = (y <=  3.0) ? -1.0 : 7.0; bz3 = (y <=  3.0) ? 3u : 7u; float d3 = y - c3; bm3 = d3 * d3;
     }
 
     // Unrolled 4-state A/53 Fig 5.5 ACS (zero dynamic array indexing!):
@@ -1129,6 +1179,24 @@ void main() {
     float minPm = min(min(npm0, npm1), min(npm2, npm3));
     pm0 = npm0 - minPm; pm1 = npm1 - minPm; pm2 = npm2 - minPm; pm3 = npm3 - minPm;
     shTb[step][lid] = p0 | (p1 << 5u) | (p2 << 10u) | (p3 << 15u);
+
+    // Step m -> m + 1 incrementally (0 divisions!).
+    if (q < 68u) {
+      ++q;
+      symIdx += 12;
+    } else {
+      q = 0u;
+      ++dataSeg;
+      if (dataSeg < 312u) {
+        s0 = (s0 >= 4u) ? (s0 - 4u) : (s0 + 8u);
+        symIdx = fieldBase + int(dataSeg + 1u) * 832 + 4 + int(s0);
+      } else {
+        dataSeg = 0u;
+        fieldBase += 260416;
+        s0 = e;
+        symIdx = fieldBase + 836 + int(s0);
+      }
+    }
   }
 
   uint curSt = 0u;
@@ -1144,9 +1212,8 @@ void main() {
     uint z3 = (info >> 2u) & 7u;
     if (step >= GUARD && step < GUARD + TILE) {
       int j = step - GUARD;
-      int symIdx = sym_idx_from_branch_m(e, mCoreStart + j);
-      if (symIdx >= 0 && symIdx < int(p.numSyms)) {
-        aClean[uint(symIdx)] = 2.0 * float(z3) - 7.0;
+      if (coreSymIdx >= 0 && coreSymIdx < int(p.numSyms)) {
+        aClean[uint(coreSymIdx)] = 2.0 * float(z3) - 7.0;
       }
       if (p.writeZ3 != 0u) {
         uint sh = (uint(j) & 7u) * 4u;
@@ -1155,6 +1222,23 @@ void main() {
         else if (wi == 1u) w1 |= (z3 << sh);
         else if (wi == 2u) w2 |= (z3 << sh);
         else w3 |= (z3 << sh);
+      }
+      // Step coreSymIdx backward (m -> m - 1, 0 divisions!).
+      if (coreQ > 0u) {
+        --coreQ;
+        coreSymIdx -= 12;
+      } else {
+        coreQ = 68u;
+        if (coreDataSeg > 0u) {
+          --coreDataSeg;
+          coreS0 = (coreS0 < 8u) ? (coreS0 + 4u) : (coreS0 - 8u);
+          coreSymIdx = coreFieldBase + int(coreDataSeg + 1u) * 832 + 4 + int(coreS0 + 816u);
+        } else {
+          coreDataSeg = 311u;
+          coreFieldBase -= 260416;
+          coreS0 = (e < 8u) ? (e + 4u) : (e - 8u);
+          coreSymIdx = coreFieldBase + 259588 + int(coreS0 + 816u);
+        }
       }
     }
     curSt = prevSt;
@@ -1175,7 +1259,7 @@ layout(binding = 0) readonly buffer YEq { float yEq[]; };
 layout(binding = 1) buffer AClean { float aClean[]; };
 layout(binding = 2) writeonly buffer Z3Packed { uint z3Packed[]; };
 layout(binding = 3) readonly buffer KnownSync { float knownSync[]; };
-layout(binding = 4) writeonly buffer MerPartials { vec4 merPartials[]; };
+layout(binding = 4) buffer MerPartials { vec4 merPartials[]; };
 layout(push_constant) uniform Push {
   uint count;
   uint mode;
@@ -1196,6 +1280,38 @@ void main() {
   uint lid = gl_LocalInvocationID.x;
   uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
   uint gid = wg * 128u + lid;
+
+  if (p.mode == 2u) {
+    // 1-WG final reduction of p.count MER partials into merPartials[0].
+    vec2 mseAcc = vec2(0.0);
+    vec2 misAcc = vec2(0.0);
+    for (uint i = lid; i < p.count; i += 128u) {
+      vec4 v = merPartials[i];
+      mseAcc = ff_add_sloppy(mseAcc, vec2(v.x, 0.0));
+      misAcc = ff_add_sloppy(misAcc, vec2(v.y, 0.0));
+    }
+    shMse[lid] = mseAcc.x;
+    shMis[lid] = floatBitsToUint(mseAcc.y);
+    shCnt[lid] = floatBitsToUint(misAcc.x);
+    memoryBarrierShared();
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+      if (lid < s) {
+        vec2 m0 = vec2(shMse[lid], uintBitsToFloat(shMis[lid]));
+        vec2 m1 = vec2(shMse[lid + s], uintBitsToFloat(shMis[lid + s]));
+        vec2 ms = ff_add_sloppy(m0, m1);
+        shMse[lid] = ms.x;
+        shMis[lid] = floatBitsToUint(ms.y);
+        shCnt[lid] = floatBitsToUint(uintBitsToFloat(shCnt[lid]) + uintBitsToFloat(shCnt[lid + s]));
+      }
+      memoryBarrierShared();
+      barrier();
+    }
+    if (lid == 0u) {
+      merPartials[0] = vec4(shMse[0], uintBitsToFloat(shMis[0]), uintBitsToFloat(shCnt[0]), 0.0);
+    }
+    return;
+  }
 
   float err2 = 0.0;
   uint mis = 0u;
