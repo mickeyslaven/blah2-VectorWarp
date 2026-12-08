@@ -765,30 +765,30 @@ class ManifestTests(unittest.TestCase):
         current = [{"format": fmt, "distro": distro, "distro_version": version, "arch": arch}
                    for fmt, distro, version, arch in repository.release_targets_for_version("1.2.3")]
         self.assertEqual(len(current), 10)
-        for version in ("0.1.47", "1.2.3"):
+        for version in ("0.1.49", "1.2.3"):
             repository.verify_release_matrix(current, version)
         with self.assertRaisesRegex(ValueError, "matrix"):
             repository.verify_release_matrix(current[:-1], "1.2.3")
         with self.assertRaisesRegex(ValueError, "matrix"):
             repository.verify_release_matrix(current + [current[0]], "1.2.3")
-        v0146 = [{"format": fmt, "distro": distro, "distro_version": version, "arch": arch}
-                 for fmt, distro, version, arch in repository.release_targets_for_version("0.1.46")]
-        self.assertEqual(len(v0146), 12)
-        repository.verify_release_matrix(v0146, "0.1.46")
+        v0148 = [{"format": fmt, "distro": distro, "distro_version": version, "arch": arch}
+                 for fmt, distro, version, arch in repository.release_targets_for_version("0.1.48")]
+        self.assertEqual(len(v0148), 12)
+        repository.verify_release_matrix(v0148, "0.1.48")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(v0146[:-1], "0.1.46")
+            repository.verify_release_matrix(v0148[:-1], "0.1.48")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(v0146, "0.1.47")
-        previous = [entry for entry in v0146 if entry["distro_version"] != "43"]
+            repository.verify_release_matrix(v0148, "0.1.49")
+        previous = [entry for entry in v0148 if entry["distro_version"] != "43"]
         self.assertEqual(len(previous), 11)
         for version in ("0.1.10", "0.1.38"):
             repository.verify_release_matrix(previous, version)
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(previous, "0.1.46")
+            repository.verify_release_matrix(previous, "0.1.48")
         legacy = [entry for entry in previous if entry["distro_version"] != "12"]
         repository.verify_release_matrix(legacy, "0.1.9")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(v0146, "0.1.9")
+            repository.verify_release_matrix(v0148, "0.1.9")
 
     def test_pi_image_receipt_is_validated_and_never_invented(self):
         with tempfile.TemporaryDirectory() as directory:

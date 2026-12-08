@@ -18570,240 +18570,670 @@
       "cleanup_plan": "Exact post-simplification ceiling."
     },
     {
-      "changes": {
-        "context_characters:build-release": [
-          671264,
-          715643
-        ],
-        "context_characters:build-release/contracts": [
-          425402,
-          469208
-        ],
-        "context_characters:installation": [
-          188761,
-          190567
-        ],
-        "context_characters:operational-tools": [
-          831930,
-          895403
-        ],
-        "context_characters:operational-tools/contracts": [
-          699450,
-          958092
-        ],
-        "context_characters:repository-governance": [
-          18436,
-          18686
-        ],
-        "context_contract:build-release->packaging/artifact-plan.json": [
-          0,
-          1
-        ],
-        "context_contract:build-release->script/compute_ci_input_hashes.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->packaging/node-runtime.env": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/build-kraken-macos.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/build-linux-builder-images.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/collect-macos-standalone-provenance.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/download-previous-package.sh": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/export-homebrew-formula-inputs.rb": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/export-macos-source-closure.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/install-release.sh": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/macos-license-inventory.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/package-homebrew-local.sh": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/package-homebrew-release.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/package-macos-standalone.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/publish-homebrew-tap.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/repair-macos-homebrew-python-links.sh": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/replay_session.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/stage-kraken-kit.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/stage-rspduo-kit.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/transfer-macos-runtime.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/vectorwarp-build-sdrplay-macos.js": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/vectorwarp-build-sdrplay-macos.sh": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/vectorwarp-kraken-macos.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/vectorwarp-macos.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/vectorwarp-prepare-sdrplay.js": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/vectorwarp-sdrplay-service.py": [
-          0,
-          1
-        ],
-        "context_contract:operational-tools->script/verify-release-citation.py": [
-          0,
-          1
-        ],
-        "context_files:build-release": [
-          44,
-          47
-        ],
-        "context_files:build-release/contracts": [
-          37,
-          39
-        ],
-        "context_files:installation": [
-          53,
-          57
-        ],
-        "context_files:operational-tools": [
-          60,
-          66
-        ],
-        "context_files:operational-tools/contracts": [
-          33,
-          58
-        ],
-        "context_files:production": [
-          674,
-          676
-        ],
-        "context_imports:build-release": [
-          67,
-          70
-        ],
-        "context_imports:operational-tools": [
-          42,
-          75
-        ],
-        "context_lines:build-release": [
-          12960,
-          13998
-        ],
-        "context_lines:build-release/contracts": [
-          8583,
-          9645
-        ],
-        "context_lines:installation": [
-          3641,
-          3722
-        ],
-        "context_lines:operational-tools": [
-          14766,
-          16425
-        ],
-        "context_lines:operational-tools/contracts": [
-          12267,
-          17505
-        ],
-        "context_lines:repository-governance": [
-          347,
-          352
-        ],
-        "context_tokens:build-release": [
-          167517,
-          178114
-        ],
-        "context_tokens:build-release/contracts": [
-          100502,
-          111857
-        ],
-        "context_tokens:installation": [
-          49427,
-          49957
-        ],
-        "context_tokens:operational-tools": [
-          203465,
-          219768
-        ],
-        "context_tokens:operational-tools/contracts": [
-          170405,
-          234215
-        ],
-        "context_tokens:repository-governance": [
-          4814,
-          4846
-        ],
-        "files:packaging": [
-          19,
-          23
-        ],
-        "files:script": [
-          114,
-          123
-        ],
-        "lines:packaging": [
-          1675,
-          1756
-        ],
-        "lines:script": [
-          28511,
-          31213
-        ]
-      },
-      "owner": "ci/release-pipeline-speedup: CI/release speedup, Mac host hardening, GPU cache & cloud source-closure tooling, 2026-12-08",
-      "purpose": "Add deterministic git-tree CI input hashing and fail-closed GPU/CI/Kraken/macOS/Homebrew reuse (script/compute_ci_input_hashes.py), Tag-Last release readiness preflight (script/verify-release-readiness.py), GHCR Linux builder + systemd service image resolver (packaging/linux-builders/*, script/build-linux-builder-images.py), active Homebrew version resolver (script/resolve-brew-active-version.py), cross-process Mac CI lock (script/with-mac-ci-lock.sh), rate-limit-safe release watcher (script/watch-release-runs.py), local CI preflight (script/preflight-ci-local.py), and cloud Homebrew source-closure materializer + SHA-256 deduplication (script/materialize-homebrew-source-closure.py, script/prepare-macos-release-inputs.py).",
-      "rejected_reuse": "Reused existing verify-release-ci.py, verify-release-citation.py, verify-release-soak.py, verify_qualification_receipts.py, and artifact-plan.py contracts; only new orthogonal capabilities were added.",
-      "cleanup_plan": "Upper-bound bloat guard ceilings; .github/workflows/* excluded from source budget churn."
+      "metric": "lines:.github",
+      "from": 3485,
+      "to": 3487,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9889548,
+      "to": 9889737,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_characters:release-ci",
+      "from": 182092,
+      "to": 182281,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181590,
+      "to": 181592,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_lines:release-ci",
+      "from": 3485,
+      "to": 3487,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2505073,
+      "to": 2505136,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_tokens:release-ci",
+      "from": 43096,
+      "to": 43159,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 671264,
+      "to": 671305,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:operational-tools/contracts",
+      "from": 699450,
+      "to": 699491,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9889737,
+      "to": 9889801,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:release-ci",
+      "from": 182281,
+      "to": 182304,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:release-ci/contracts",
+      "from": 378914,
+      "to": 378955,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 167517,
+      "to": 167533,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:operational-tools/contracts",
+      "from": 170405,
+      "to": 170421,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2505136,
+      "to": 2505164,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:release-ci",
+      "from": 43159,
+      "to": 43171,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:release-ci/contracts",
+      "from": 98758,
+      "to": 98774,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "files:packaging",
+      "from": 19,
+      "to": 23,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "files:script",
+      "from": 114,
+      "to": 123,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "lines:packaging",
+      "from": 1675,
+      "to": 1756,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "lines:script",
+      "from": 28511,
+      "to": 31213,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 671305,
+      "to": 715684,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_characters:build-release/contracts",
+      "from": 425402,
+      "to": 469208,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_characters:installation",
+      "from": 188761,
+      "to": 190567,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_characters:operational-tools",
+      "from": 831930,
+      "to": 895403,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_characters:operational-tools/contracts",
+      "from": 699491,
+      "to": 958133,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_characters:repository-governance",
+      "from": 18436,
+      "to": 18686,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:build-release->packaging/artifact-plan.json",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:build-release->script/compute_ci_input_hashes.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->packaging/node-runtime.env",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/build-kraken-macos.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/build-linux-builder-images.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/collect-macos-standalone-provenance.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/download-previous-package.sh",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/export-homebrew-formula-inputs.rb",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/export-macos-source-closure.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/install-release.sh",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/macos-license-inventory.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/package-homebrew-local.sh",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/package-homebrew-release.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/package-macos-standalone.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/publish-homebrew-tap.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/repair-macos-homebrew-python-links.sh",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/replay_session.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/stage-kraken-kit.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/stage-rspduo-kit.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/transfer-macos-runtime.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/vectorwarp-build-sdrplay-macos.js",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/vectorwarp-build-sdrplay-macos.sh",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/vectorwarp-kraken-macos.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/vectorwarp-macos.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/vectorwarp-prepare-sdrplay.js",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/vectorwarp-sdrplay-service.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_contract:operational-tools->script/verify-release-citation.py",
+      "from": 0,
+      "to": 1,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_files:build-release",
+      "from": 44,
+      "to": 47,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_files:build-release/contracts",
+      "from": 37,
+      "to": 39,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_files:installation",
+      "from": 53,
+      "to": 57,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_files:operational-tools",
+      "from": 60,
+      "to": 66,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_files:operational-tools/contracts",
+      "from": 33,
+      "to": 58,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_files:production",
+      "from": 674,
+      "to": 676,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_imports:build-release",
+      "from": 67,
+      "to": 70,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_imports:operational-tools",
+      "from": 42,
+      "to": 75,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_lines:build-release",
+      "from": 12960,
+      "to": 13998,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_lines:build-release/contracts",
+      "from": 8583,
+      "to": 9645,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_lines:installation",
+      "from": 3641,
+      "to": 3722,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_lines:operational-tools",
+      "from": 14766,
+      "to": 16425,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_lines:operational-tools/contracts",
+      "from": 12267,
+      "to": 17505,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_lines:repository-governance",
+      "from": 347,
+      "to": 352,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 167533,
+      "to": 178130,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_tokens:build-release/contracts",
+      "from": 100502,
+      "to": 111857,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_tokens:installation",
+      "from": 49427,
+      "to": 49957,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_tokens:operational-tools",
+      "from": 203465,
+      "to": 219768,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_tokens:operational-tools/contracts",
+      "from": 170421,
+      "to": 234231,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
+    },
+    {
+      "metric": "context_tokens:repository-governance",
+      "from": 4814,
+      "to": 4846,
+      "owner": "ci/release-pipeline-speedup",
+      "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
+      "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
+      "cleanup_plan": "Retire fallback host-install branches once GHCR builder/service images are published and Tart macOS 15 runner is active"
     }
   ],
   "context_snapshot": {

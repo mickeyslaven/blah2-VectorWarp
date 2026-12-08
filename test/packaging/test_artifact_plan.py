@@ -20,16 +20,16 @@ SPEC.loader.exec_module(plan)
 class ArtifactPlanTests(unittest.TestCase):
     def test_retired_legacy_targets_preserve_historical_release_inventory(self):
         v0138 = plan.release_filenames('0.1.38')
-        v0146 = plan.release_filenames('0.1.46')
-        v0147 = plan.release_filenames('0.1.47')
+        v0148 = plan.release_filenames('0.1.48')
+        v0149 = plan.release_filenames('0.1.49')
         self.assertEqual(len(v0138), 11)
-        self.assertEqual(len(v0146), 12)
-        self.assertEqual(len(v0147), 10)
-        self.assertEqual(v0146 - {name.replace('0.1.38', '0.1.46') for name in v0138},
-                         {'vectorwarp-0.1.46-1.fc43.x86_64.rpm'})
+        self.assertEqual(len(v0148), 12)
+        self.assertEqual(len(v0149), 10)
+        self.assertEqual(v0148 - {name.replace('0.1.38', '0.1.48') for name in v0138},
+                         {'vectorwarp-0.1.48-1.fc43.x86_64.rpm'})
         self.assertEqual(
-            {name.replace('0.1.46', '0.1.47') for name in v0146} - v0147,
-            {'vectorwarp_0.1.47-1_debian12_arm64.deb', 'vectorwarp-0.1.47-1.fc43.x86_64.rpm'},
+            {name.replace('0.1.48', '0.1.49') for name in v0148} - v0149,
+            {'vectorwarp_0.1.49-1_debian12_arm64.deb', 'vectorwarp-0.1.49-1.fc43.x86_64.rpm'},
         )
         active_distros = {row['distro'] for row in plan.matrix()['include']}
         self.assertEqual(len(plan.matrix()['include']), 10)

@@ -296,9 +296,9 @@ jobs:
           done
           version=$(jq -er '.version | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' repository/repository-manifest.json)
           expected_packages=10
-          if [[ $(printf '%s\n' "$version" 0.1.47 | sort -V | head -n 1) != 0.1.47 ]]; then
+          if [[ $(printf '%s\n' "$version" 0.1.49 | sort -V | head -n 1) != 0.1.49 ]]; then
             expected_packages=12
-            if [[ $(printf '%s\n' "$version" 0.1.46 | sort -V | head -n 1) != 0.1.46 ]]; then expected_packages=11; fi
+            if [[ $(printf '%s\n' "$version" 0.1.48 | sort -V | head -n 1) != 0.1.48 ]]; then expected_packages=11; fi
             if [[ $(printf '%s\n' "$version" 0.1.10 | sort -V | head -n 1) != 0.1.10 ]]; then expected_packages=10; fi
           fi
           filenames=$(jq -er --argjson expected_packages "$expected_packages" '.packages | select(type == "array" and length == $expected_packages) |

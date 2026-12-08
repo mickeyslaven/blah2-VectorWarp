@@ -502,20 +502,21 @@ jobs:
           hidden="$prefix/.vectorwarp-ci-hidden"
           test -d "$prefix" && test ! -e "$hidden"
           shopt -s dotglob nullglob
+          brew_fs() { if [ '${{ runner.environment }}' = self-hosted ] && [ -w "$prefix" ]; then "$@"; else sudo "$@"; fi; }
           restore_homebrew() {
             test -d "$hidden" || return 0
             for entry in "$hidden"/*; do
               test ! -e "$prefix/${entry##*/}" && test ! -L "$prefix/${entry##*/}" || return 1
-              sudo mv "$entry" "$prefix/" || return 1
+              brew_fs mv "$entry" "$prefix/" || return 1
             done
-            sudo rmdir "$hidden"
+            brew_fs rmdir "$hidden"
           }
-          sudo mkdir "$hidden"
+          brew_fs mkdir "$hidden"
           trap restore_homebrew EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
           for entry in "$prefix"/*; do
-            if [ "$entry" != "$hidden" ]; then sudo mv "$entry" "$hidden/"; fi
+            if [ "$entry" != "$hidden" ]; then brew_fs mv "$entry" "$hidden/"; fi
           done
           export PATH="$runtime/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           export PYTHONHOME="$runtime/python" PYTHONDONTWRITEBYTECODE=1
