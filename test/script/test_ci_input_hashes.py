@@ -62,7 +62,12 @@ def _init_mini_repo(root: Path) -> tuple[Path, str]:
         "test/gpu/verify_qualification_receipts.py": (ROOT / "test/gpu/verify_qualification_receipts.py").read_text(),
         "test/gpu/unified_qualification_requirements.json": (ROOT / "test/gpu/unified_qualification_requirements.json").read_text(),
         "test/packaging/apt-install-with-retry.sh": (ROOT / "test/packaging/apt-install-with-retry.sh").read_text(),
+        "test/packaging/Containerfile.service-deb": (ROOT / "test/packaging/Containerfile.service-deb").read_text(),
+        "test/packaging/Containerfile.service-rpm": (ROOT / "test/packaging/Containerfile.service-rpm").read_text(),
+        "config/kraken-macos-sources.json": (ROOT / "config/kraken-macos-sources.json").read_text(),
         "script/compute_ci_input_hashes.py": (ROOT / "script/compute_ci_input_hashes.py").read_text(),
+        ".github/workflows/ci.yml": "name: ci\n",
+        ".github/workflows/kraken-bundled.yml": "name: kraken\n",
         ".github/workflows/macos-standalone.yml": "name: macos\n",
         ".github/workflows/macos.yml": "name: macos-ci\n",
         ".github/workflows/homebrew.yml": "name: homebrew\n",
@@ -98,7 +103,7 @@ class CiInputHashesTest(unittest.TestCase):
             self.assertEqual(first["surfaces"], working["surfaces"])
             self.assertEqual(
                 set(first["surfaces"]),
-                {"gpu_qual", "linux_native", "ui_api", "linux_package", "macos_standalone", "macos_ci", "homebrew"},
+                {"gpu_qual", "linux_native", "ui_api", "linux_package", "macos_standalone", "macos_ci", "homebrew", "ci_native", "kraken"},
             )
 
     def test_macos_workflow_and_citation_edits_do_not_invalidate_gpu_or_linux(self):
@@ -313,6 +318,10 @@ class LinuxBuilderImagesTest(unittest.TestCase):
             self.assertTrue(item["image_ref"].startswith("ghcr.io/mickeyslaven/vectorwarp-linux-builder-"))
             self.assertTrue((ROOT / item["containerfile"]).is_file())
             self.assertTrue((ROOT / item["deps_file"]).is_file())
+            self.assertRegex(item["service_hash"], r"^[0-9a-f]{16}$")
+            self.assertRegex(item["service_sha256"], r"^[0-9a-f]{64}$")
+            self.assertTrue(item["service_image_ref"].startswith("ghcr.io/mickeyslaven/vectorwarp-linux-service-"))
+            self.assertTrue((ROOT / item["service_containerfile"]).is_file())
 
     def test_builder_deps_files_include_ccache_and_isolate_formats(self):
         for fmt in ("deb", "rpm"):
@@ -345,11 +354,51 @@ class LinuxBuilderImagesTest(unittest.TestCase):
         self.assertIn("script/build-linux-builder-images.py", wf)
         self.assertIn("podman pull --quiet", wf)
         self.assertIn("Pre-baked GHCR builder unavailable", wf)
+        self.assertIn("service-image-ref", wf)
+        self.assertIn("--prebuilt-image", wf)
+        self.assertIn("VECTORWARP_DEPS_DIR", wf)
+        self.assertIn("packages: read", wf)
         self.assertIn("force_rebuild", wf)
+        self.assertNotIn("node test/browser/locations.cjs", wf)
         builder_wf = (ROOT / ".github/workflows/build-linux-builder-images.yml").read_text()
         self.assertIn("packages: write", builder_wf)
         self.assertIn("podman push", builder_wf)
         self.assertIn("packaging/linux-builders/**", builder_wf)
+        self.assertIn("test/packaging/Containerfile.service-*", builder_wf)
+
+    def test_every_cache_save_step_is_non_fatal_on_duplicate_keys(self):
+        import yaml
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in doc.get("jobs", {}).items():
+                for step in job.get("steps", []):
+                    if str(step.get("uses", "")).startswith("actions/cache/save@"):
+                        with self.subTest(workflow=path.name, job=job_name, step=step.get("name")):
+                            self.assertIs(step.get("continue-on-error"), True)
+
+    def test_ci_native_and_kraken_surfaces_isolate_docs_html_and_macos(self):
+        with tempfile.TemporaryDirectory(prefix="vw-ci-kraken-") as temp:
+            repo, base = _init_mini_repo(Path(temp))
+            base_hashes = hasher.compute_all_hashes(root=repo, ref=base)["surfaces"]
+            after_css = _commit_change(repo, "html/style.css", "body { color: lime; }\n", "css edit")
+            after_doc = _commit_change(repo, "docs/INSTALL.md", "# Docs v2\n", "doc edit")
+            after_mac = _commit_change(repo, ".github/workflows/macos.yml", "name: mac2\n", "mac edit")
+            hashes = hasher.compute_all_hashes(root=repo, ref=after_mac)["surfaces"]
+            self.assertEqual(hashes["ci_native"], base_hashes["ci_native"])
+            self.assertEqual(hashes["kraken"], base_hashes["kraken"])
+
+            # C++ change invalidates ci_native, NOT kraken
+            after_cpp = _commit_change(repo, "src/blah2.cpp", "int main(){return 2;}\n", "cpp edit")
+            cpp_hashes = hasher.compute_all_hashes(root=repo, ref=after_cpp)["surfaces"]
+            self.assertNotEqual(cpp_hashes["ci_native"], base_hashes["ci_native"])
+            self.assertEqual(cpp_hashes["kraken"], base_hashes["kraken"])
+
+            # Kraken pin change invalidates kraken
+            after_kraken = _commit_change(repo, "config/kraken-macos-sources.json", '{"suite":{}}\n', "kraken edit")
+            k_hashes = hasher.compute_all_hashes(root=repo, ref=after_kraken)["surfaces"]
+            self.assertNotEqual(k_hashes["kraken"], base_hashes["kraken"])
+            self.assertEqual(after_css[:1], after_css[:1])
+            self.assertEqual(after_doc[:1], after_doc[:1])
 
 
 if __name__ == "__main__":

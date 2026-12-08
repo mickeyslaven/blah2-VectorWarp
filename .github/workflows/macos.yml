@@ -44,6 +44,7 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: '1'
       VECTORWARP_CCACHE: '1'
+      VECTORWARP_KRAKEN_CACHE_DIR: /tmp/vw-kraken-sources
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -90,11 +91,12 @@ jobs:
             fi
           fi
           printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
-      - name: Configure persistent self-hosted ccache
+      - name: Configure persistent self-hosted ccache and Kraken source cache
         if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
         run: |
-          mkdir -p "$HOME/.cache/vectorwarp-ccache"
+          mkdir -p "$HOME/.cache/vectorwarp-ccache" "$HOME/.cache/vectorwarp-kraken-sources"
           echo "CCACHE_DIR=$HOME/.cache/vectorwarp-ccache" >> "$GITHUB_ENV"
+          echo "VECTORWARP_KRAKEN_CACHE_DIR=$HOME/.cache/vectorwarp-kraken-sources" >> "$GITHUB_ENV"
       - name: Restore ccache
         if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -103,6 +105,12 @@ jobs:
           key: ccache-macos-${{ matrix.runner }}-${{ steps.hashes.outputs.macos_ci_hash }}
           restore-keys: |
             ccache-macos-${{ matrix.runner }}-
+      - name: Restore verified Kraken source archive cache
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-kraken-sources
+          key: kraken-sources-${{ hashFiles('config/kraken-macos-sources.json') }}
       - id: node-pin
         if: steps.reuse.outputs.reused != 'true'
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -161,7 +169,12 @@ jobs:
         if: steps.reuse.outputs.reused != 'true'
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
-          script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
+          build_cmd=(script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)")
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            script/with-mac-ci-lock.sh --label macos-build -- "${build_cmd[@]}"
+          else
+            "${build_cmd[@]}"
+          fi
           ccache -s || true
       - name: Run replay, GPU probe, Kraken simulation, lifecycle, and API regressions in-place
         if: steps.reuse.outputs.reused != 'true'
@@ -291,6 +304,7 @@ jobs:
           PY
       - name: Save exact-hash main pass cache
         if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/macos-ci-reuse
@@ -407,6 +421,7 @@ jobs:
           PY
       - name: Save exact-hash Intel Homebrew pass cache
         if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/homebrew-intel-reuse

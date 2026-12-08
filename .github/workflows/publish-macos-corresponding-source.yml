@@ -1,0 +1,163 @@
+name: Assemble and attach macOS corresponding source in cloud
+
+# Eliminates uploading ~860 MB-1.73 GB over a residential home uplink by
+# assembling the deduplicated corresponding-source archive directly inside
+# GitHub's 1+ Gbps cloud datacenter from the verified macos-standalone.yml run
+# and attaching it to the draft GitHub Release after strict SHA-256 binding.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Immutable draft release tag (for example v0.1.47)'
+        required: true
+        type: string
+      mac_run_id:
+        description: 'Verified macos-standalone.yml run ID holding both architecture diagnostics/closures'
+        required: true
+        type: string
+      expected_source_sha256:
+        description: 'Optional expected SHA-256 of the deduplicated corresponding-source archive to enforce fail-closed'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  attach-source:
+    name: Assemble deduplicated macOS corresponding source and attach to draft release
+    if: github.repository == 'mickeyslaven/blah2-VectorWarp' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out exact tagged revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag, draft release, and verified macos-standalone run
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MAC_RUN_ID: ${{ inputs.mac_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "Invalid release tag: $TAG" >&2; exit 1; }
+          [[ "$MAC_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid mac_run_id: $MAC_RUN_ID" >&2; exit 1; }
+          version="${TAG#v}"
+          commit=$(git rev-parse "refs/tags/${TAG}^{commit}")
+          draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+          [[ "$draft" == true ]] || { echo "Refusing to attach source to non-draft release $TAG" >&2; exit 1; }
+          run_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${MAC_RUN_ID}")
+          python3 - "$commit" "$run_json" <<'PY'
+          import json, sys
+          commit, report = sys.argv[1], json.loads(sys.argv[2])
+          if report.get("status") != "completed" or report.get("conclusion") != "success":
+              raise SystemExit("mac_run_id did not succeed")
+          if report.get("path") != ".github/workflows/macos-standalone.yml":
+              raise SystemExit("mac_run_id is not macos-standalone.yml")
+          if report.get("head_sha") != commit:
+              raise SystemExit("mac_run_id head_sha does not match release tag commit")
+          PY
+          printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
+      - name: Download ARM64 and x86_64 verified source closures inside GitHub cloud
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          run-id: ${{ inputs.mac_run_id }}
+          github-token: ${{ github.token }}
+          pattern: standalone-runtime-diagnostics-*
+          path: build/diagnostics
+      - name: Deduplicate closures across architectures and upload to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          MAC_RUN_ID: ${{ inputs.mac_run_id }}
+          EXPECTED_SHA: ${{ inputs.expected_source_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import gzip, hashlib, importlib.util, io, json, os, pathlib, subprocess, tarfile
+
+          spec = importlib.util.spec_from_file_location("prep", "script/prepare-macos-release-inputs.py")
+          prep = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(prep)
+
+          version = os.environ["VERSION"]
+          commit = os.environ["COMMIT"]
+          mac_run_id = os.environ["MAC_RUN_ID"]
+          expected_sha = os.environ.get("EXPECTED_SHA", "").strip().lower()
+          out_dir = pathlib.Path("build/cloud-corresponding-source")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          first_party = out_dir / "VectorWarp-current-source.tar.gz"
+          with first_party.open("xb") as stream:
+              subprocess.run(
+                  ["git", "archive", "--format=tar.gz", "--prefix=VectorWarp-current-source/", commit],
+                  check=True, stdout=stream,
+              )
+
+          items = {
+              "VectorWarp-current-source.tar.gz": first_party,
+              "api-package-lock.json": pathlib.Path("api/package-lock.json"),
+              "node-runtime.env": pathlib.Path("packaging/node-runtime.env"),
+          }
+          for arch in ("arm64", "x86_64"):
+              root = pathlib.Path(f"build/diagnostics/standalone-runtime-diagnostics-{arch}")
+              closure = root / f"macos-source-closure-{arch}.tar.gz"
+              inventory = root / "standalone-provenance/inventory.json"
+              runtime_manifest = root / "standalone runtime/standalone.json"
+              prep.verify_source_closure(closure, inventory, runtime_manifest, commit, arch, mac_run_id)
+              items[f"runtime-{arch}-standalone.json"] = runtime_manifest
+              items[f"{arch}-inventory.json"] = inventory
+              items[f"{arch}-source-closure.tar.gz"] = closure
+              items[f"{arch}-header-versions.txt"] = root / "standalone-provenance/header-input-versions.txt"
+              items[f"{arch}-cpp-formula.rb"] = root / "standalone-provenance/cpp-httplib-formula.rb"
+
+          dedup_dir, closure_bindings, dedup_entries = prep._deduplicate_source_closures(items, out_dir)
+          items = {k: v for k, v in items.items() if k not in ("arm64-source-closure.tar.gz", "x86_64-source-closure.tar.gz")}
+          items.update(dedup_entries)
+          manifest = {
+              "schema": 2,
+              "source_id": commit,
+              "version": version,
+              "mac_run_id": mac_run_id,
+              "deduplicated_closures": True,
+              "source_closures": closure_bindings,
+              "files": {name: prep.file_record(path) for name, path in items.items()},
+          }
+          readme = (
+              "Current first-party source and both verified architecture source closures "
+              "(deduplicated by SHA-256 across architectures), assembled in GitHub Actions "
+              "from the authenticated macos-standalone.yml run and bound by MANIFEST.json.\n"
+          ).encode()
+          metadata = {
+              "README.txt": readme,
+              "MANIFEST.json": (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode(),
+          }
+          archive_path = out_dir / f"vectorwarp-{version}-macos-corresponding-source.tar.gz"
+          with archive_path.open("xb") as raw, gzip.GzipFile(
+              fileobj=raw, mode="wb", filename="", compresslevel=1, mtime=0
+          ) as compressed:
+              with tarfile.open(fileobj=compressed, mode="w|") as archive:
+                  for name, content in metadata.items():
+                      prep.add_bytes(archive, "VectorWarp-corresponding-source/" + name, content)
+                  for name, path in sorted(items.items()):
+                      prep.add_file(archive, "VectorWarp-corresponding-source/" + name, path)
+          prep.validate_release_asset_size(archive_path)
+          actual_sha = prep.sha256(archive_path)
+          if expected_sha and actual_sha != expected_sha:
+              raise SystemExit(f"assembled archive sha256 {actual_sha} != expected {expected_sha}")
+          print(json.dumps({"archive": str(archive_path), "sha256": actual_sha, "size": archive_path.stat().st_size}))
+          PY
+          gh release upload "$TAG" "build/cloud-corresponding-source/vectorwarp-${VERSION}-macos-corresponding-source.tar.gz" --clobber

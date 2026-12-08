@@ -12,11 +12,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT_PLAN_PATH = ROOT / "packaging/artifact-plan.json"
@@ -244,6 +246,70 @@ HOMEBREW_FILES = (
     "script/vectorwarp-macos.py",
 )
 
+# Linux CI native build, CTest (including frontendPlanParity over api/), and
+# offline replay surface (ci.yml build-native / native-ctest / native-replay).
+# Excludes docs, HTML/CSS/browser/UI-only assets, macOS workflows/packaging,
+# Formula/, and Linux deb/rpm packaging-only edits (fast-checks & browser-layout
+# always run fresh on every commit).
+CI_NATIVE_PREFIXES = (
+    *LINUX_NATIVE_PREFIXES,
+    "api/",
+    "test/bearing/",
+    "test/benchmark/",
+    "test/capture/",
+    "test/data/",
+    "test/detection/",
+    "test/fixtures/",
+    "test/gpu/",
+    "test/helpers/",
+    "test/json/",
+    "test/oprs/",
+    "test/recording/",
+    "test/unit/",
+)
+CI_NATIVE_FILES = (
+    *LINUX_NATIVE_FILES,
+    ".github/workflows/ci.yml",
+    "script/compute_ci_input_hashes.py",
+    "script/prebuild_acceptance.py",
+    "script/replay_session.py",
+    "test/causal_cohort_fixture.py",
+)
+
+# Bundled Kraken companion & software-simulation surface (ci.yml
+# kraken-linux-simulation and kraken-bundled.yml). Excludes radar C++/GPU code,
+# UI/HTML/browser assets, docs, Formula/, and macOS-only workflows.
+KRAKEN_PREFIXES = (
+    "packaging/deb/",
+    "packaging/rpm/",
+    "script/patches/",
+    "test/kraken/",
+    "test/macos/kraken/",
+    "test/macos/kraken_driver/",
+)
+KRAKEN_FILES = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/kraken-bundled.yml",
+    "config/kraken-macos-sources.json",
+    "contrib/systemd/vectorwarp-heimdall.service.in",
+    "contrib/systemd/vectorwarp-kraken-build.service.in",
+    "packaging/artifact-plan.json",
+    "script/artifact-plan.py",
+    "script/build-kraken-macos.py",
+    "script/build-kraken.py",
+    "script/compute_ci_input_hashes.py",
+    "script/package-native.sh",
+    "script/stage-kraken-kit.py",
+    "script/vectorwarp-build-kraken.py",
+    "script/vectorwarp-config-guard.js",
+    "script/vectorwarp-health-watchdog.js",
+    "script/vectorwarp-heimdall.py",
+    "script/vectorwarp-kraken-macos.py",
+    "test/packaging/fedora_apparmor_ci.py",
+    "test/packaging/kraken_sourcekit_ci.py",
+    "test/packaging/test_bundled_kraken.py",
+)
+
 SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "gpu_qual": (GPU_QUAL_PREFIXES, GPU_QUAL_FILES),
     "linux_native": (LINUX_NATIVE_PREFIXES, LINUX_NATIVE_FILES),
@@ -252,6 +318,8 @@ SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "macos_standalone": (MACOS_STANDALONE_PREFIXES, MACOS_STANDALONE_FILES),
     "macos_ci": (MACOS_CI_PREFIXES, MACOS_CI_FILES),
     "homebrew": (HOMEBREW_PREFIXES, HOMEBREW_FILES),
+    "ci_native": (CI_NATIVE_PREFIXES, CI_NATIVE_FILES),
+    "kraken": (KRAKEN_PREFIXES, KRAKEN_FILES),
 }
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -408,6 +476,9 @@ def compute_surface_hash(
     if surface.startswith("linux_builder:"):
         distro = surface.split(":", 1)[1]
         return compute_linux_builder_hash(distro, root=root, ref=ref)
+    if surface.startswith("linux_service:"):
+        distro = surface.split(":", 1)[1]
+        return compute_linux_service_hash(distro, root=root, ref=ref)
     if surface not in SURFACES:
         raise ValueError(f"unknown CI input surface: {surface}")
     prefixes, exact_tuple = SURFACES[surface]
@@ -475,6 +546,49 @@ def compute_linux_builder_hash(
     digest = hasher.hexdigest()
     return {
         "surface": f"linux_builder:{distro}",
+        "distro": distro,
+        "format": fmt,
+        "baseImage": base_image,
+        "sha256": digest,
+        "shortTag": digest[:16],
+        "fileCount": len(relevant_files),
+    }
+
+
+def compute_linux_service_hash(
+    distro: str,
+    root: Path = ROOT,
+    ref: str | None = "HEAD",
+) -> dict:
+    """Compute the deterministic image hash for a disposable systemd test base image."""
+    plan = _load_artifact_plan(root, ref)
+    distros = plan.get("linux_distros", {})
+    if distro not in distros:
+        raise ValueError(f"unknown Linux distro for service image hash: {distro}")
+    spec = distros[distro]
+    fmt = spec["format"]
+    if fmt not in ("deb", "rpm"):
+        raise ValueError(f"unsupported package format for {distro}: {fmt}")
+    base_image = spec.get("image") or f"docker.io/library/{spec['id']}:{spec['version']}"
+
+    def read_file(rel: str) -> bytes:
+        if ref is None:
+            return (root / rel).read_bytes()
+        return _git_cat_blob(root, ref, rel)
+
+    relevant_files = [f"test/packaging/Containerfile.service-{fmt}"]
+    if fmt == "deb":
+        relevant_files.append("test/packaging/apt-install-with-retry.sh")
+
+    hasher = hashlib.sha256()
+    hasher.update(f"vectorwarp-linux-service-v{HASH_SCHEMA}\n".encode("utf-8"))
+    hasher.update(f"distro={distro}\nformat={fmt}\nbase_image={base_image}\n".encode("utf-8"))
+    for rel in relevant_files:
+        payload = read_file(rel)
+        hasher.update(f"file {rel} {hashlib.sha256(payload).hexdigest()}\n".encode("utf-8"))
+    digest = hasher.hexdigest()
+    return {
+        "surface": f"linux_service:{distro}",
         "distro": distro,
         "format": fmt,
         "baseImage": base_image,
@@ -562,6 +676,30 @@ def verify_origin_workflow_run(
         raise ValueError(f"origin {workflow} repository mismatch")
 
 
+def _fetch_workflow_run(repository: str, run_id: int) -> dict:
+    """Fetch a GitHub Actions workflow run via gh CLI or stdlib HTTPS fallback."""
+    if shutil.which("gh"):
+        raw = subprocess.check_output(
+            ["gh", "api", f"repos/{repository}/actions/runs/{run_id}"],
+            text=True,
+            timeout=30,
+        )
+        return json.loads(raw)
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "VectorWarp-ci-input-hashes",
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}/actions/runs/{run_id}",
+        headers=headers,
+    )
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
 def verify_workflow_reuse(
     surface: str,
     workflow: str,
@@ -597,12 +735,7 @@ def verify_workflow_reuse(
         raise ValueError("invalid originRunAttempt in reuse stamp")
 
     if run_report is None:
-        raw = subprocess.check_output(
-            ["gh", "api", f"repos/{repository}/actions/runs/{origin_run_id}"],
-            text=True,
-            timeout=30,
-        )
-        run_report = json.loads(raw)
+        run_report = _fetch_workflow_run(repository, origin_run_id)
     verify_origin_workflow_run(
         run_report,
         workflow,
@@ -688,12 +821,7 @@ def prepare_gpu_reuse(
         raise ValueError("invalid originRunAttempt in reuse provenance")
 
     if run_report is None:
-        raw = subprocess.check_output(
-            ["gh", "api", f"repos/{repository}/actions/runs/{origin_run_id}"],
-            text=True,
-            timeout=30,
-        )
-        run_report = json.loads(raw)
+        run_report = _fetch_workflow_run(repository, origin_run_id)
     verify_origin_gpu_run(
         run_report, origin_sha, origin_run_id, repository=repository, branch=branch
     )

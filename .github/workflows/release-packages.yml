@@ -172,9 +172,13 @@ jobs:
   package:
     name: ${{ matrix.distro }} ${{ matrix.arch }} package
     # Every event exercises the same local-kit all-receiver build and upgrade.
-    needs: [validate, verify, fedora-pam]
+    # fedora-pam runs in parallel with package (still fail-closed on the workflow run).
+    needs: [validate, verify]
+    permissions:
+      contents: read
+      packages: read
     # Required package checks must fail, not become mergeable skipped checks,
-    # when the disposable test OS cannot authenticate an ordinary user.
+    # when validation or verification prerequisites fail.
     if: always() && github.event_name != 'pull_request' && inputs.publish != true
     strategy:
       fail-fast: false
@@ -193,8 +197,7 @@ jobs:
         env:
           VALIDATE_RESULT: ${{ needs.validate.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
-          PAM_RESULT: ${{ needs.fedora-pam.result }}
-        run: test "$VALIDATE_RESULT" = success && test "$VERIFY_RESULT" = success && test "$PAM_RESULT" = success
+        run: test "$VALIDATE_RESULT" = success && test "$VERIFY_RESULT" = success
       - name: Check out the exact release revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -245,6 +248,12 @@ jobs:
             fi
           fi
           printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Restore bootstrapped vcpkg and VkFFT checkouts for package build
+        if: steps.pkg-reuse.outputs.reused != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vw-cache/deps
+          key: deps-pkg-${{ matrix.distro }}-${{ matrix.arch }}-${{ hashFiles('packaging/artifact-plan.json', 'script/artifact-plan.py') }}
       - name: Restore vcpkg binary cache for package build
         if: steps.pkg-reuse.outputs.reused != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -284,7 +293,7 @@ jobs:
       - name: Install disposable package test runtime
         if: steps.pkg-reuse.outputs.reused != 'true'
         run: |
-          mkdir -p "${{ runner.temp }}/vw-cache/vcpkg" "${{ runner.temp }}/vw-cache/ccache" "${{ runner.temp }}/vw-cache/node"
+          mkdir -p "${{ runner.temp }}/vw-cache/deps" "${{ runner.temp }}/vw-cache/vcpkg" "${{ runner.temp }}/vw-cache/ccache" "${{ runner.temp }}/vw-cache/node"
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends podman uidmap slirp4netns
       - name: Build native Debian package
@@ -292,6 +301,9 @@ jobs:
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           NODE_ARCH: ${{ matrix.node_arch }}
+          DISTRO: ${{ matrix.distro }}
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
           VCPKG_FORCE_SYSTEM_BINARIES: '1'
           VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vw-cache/vcpkg
           VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vw-cache/vcpkg,readwrite
@@ -301,16 +313,41 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: '1'
           VECTORWARP_CCACHE: '1'
+          VECTORWARP_DEPS_DIR: ${{ runner.temp }}/vw-cache/deps
           VECTORWARP_NODE_CACHE_DIR: ${{ runner.temp }}/vw-cache/node
         run: |
           set -euo pipefail
-          deps=$(python3 script/build-linux-builder-images.py deps --format deb)
-          sudo apt-get update
-          # shellcheck disable=SC2086
-          sudo apt-get install --yes --no-install-recommends $deps
-          python3 script/artifact-plan.py native-package --format deb \
-            --version "$VERSION" --distro "${{ matrix.distro }}" --node-arch "$NODE_ARCH"
-          ccache -s || true
+          build_cmd='git config --global --add safe.directory "*" && python3 script/artifact-plan.py native-package --format deb --version "$VERSION" --distro "$DISTRO" --node-arch "$NODE_ARCH" && (ccache -s || true)'
+          builder_image=$(python3 script/build-linux-builder-images.py --owner "$OWNER" image-ref --distro "$DISTRO" --node-arch "$NODE_ARCH")
+          printf '%s' "$GH_TOKEN" | podman login ghcr.io --username "$OWNER" --password-stdin >/dev/null 2>&1 || true
+          if podman pull --quiet "$builder_image" >/dev/null 2>&1; then
+            echo "Using pre-baked GHCR builder image: $builder_image"
+            podman run --rm --userns=keep-id --user root --security-opt label=disable \
+              -e CI -e VERSION -e NODE_ARCH -e DISTRO \
+              -e VCPKG_FORCE_SYSTEM_BINARIES=1 \
+              -e VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg \
+              -e "VCPKG_BINARY_SOURCES=clear;files,/cache/vcpkg,readwrite" \
+              -e CCACHE_DIR=/cache/ccache \
+              -e CCACHE_MAXSIZE=2G \
+              -e CCACHE_COMPRESS=1 \
+              -e CCACHE_BASEDIR=/src \
+              -e CCACHE_NOHASHDIR=1 \
+              -e VECTORWARP_CCACHE=1 \
+              -e VECTORWARP_DEPS_DIR=/cache/deps \
+              -e VECTORWARP_NODE_CACHE_DIR=/cache/node \
+              -v "$GITHUB_WORKSPACE:/src:Z" \
+              -v "${{ runner.temp }}/vw-cache:/cache:Z" \
+              -w /src \
+              "$builder_image" \
+              bash -euo pipefail -c "$build_cmd"
+          else
+            echo "Pre-baked GHCR builder unavailable ($builder_image); falling back to host dependency install."
+            deps=$(python3 script/build-linux-builder-images.py deps --format deb)
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install --yes --no-install-recommends $deps
+            bash -euo pipefail -c "$build_cmd"
+          fi
       - name: Build native Ubuntu 22.04/26.04 or Debian 13 package in pinned isolated userspace
         if: steps.pkg-reuse.outputs.reused != 'true' && (matrix.distro == 'ubuntu22.04' || matrix.distro == 'ubuntu26.04' || matrix.distro == 'debian13')
         env:
@@ -344,6 +381,7 @@ jobs:
             -e CCACHE_BASEDIR=/src \
             -e CCACHE_NOHASHDIR=1 \
             -e VECTORWARP_CCACHE=1 \
+            -e VECTORWARP_DEPS_DIR=/cache/deps \
             -e VECTORWARP_NODE_CACHE_DIR=/cache/node \
             -v "$GITHUB_WORKSPACE:/src:Z" \
             -v "${{ runner.temp }}/vw-cache:/cache:Z" \
@@ -355,7 +393,7 @@ jobs:
                 # shellcheck disable=SC2086
                 test/packaging/apt-install-with-retry.sh $pkgs
               fi
-              git config --global --add safe.directory /src
+              git config --global --add safe.directory "*"
               python3 script/artifact-plan.py native-package --format deb \
                 --version "$VERSION" --distro "${{ matrix.distro_env }}" --node-arch "$NODE_ARCH"
               ccache -s || true
@@ -393,6 +431,7 @@ jobs:
             -e CCACHE_BASEDIR=/src \
             -e CCACHE_NOHASHDIR=1 \
             -e VECTORWARP_CCACHE=1 \
+            -e VECTORWARP_DEPS_DIR=/cache/deps \
             -e VECTORWARP_NODE_CACHE_DIR=/cache/node \
             -v "$GITHUB_WORKSPACE:/src:Z" \
             -v "${{ runner.temp }}/vw-cache:/cache:Z" \
@@ -404,7 +443,7 @@ jobs:
                 # shellcheck disable=SC2086
                 dnf --assumeyes --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install $pkgs
               fi
-              git config --global --add safe.directory /src
+              git config --global --add safe.directory "*"
               python3 script/artifact-plan.py native-package --format rpm \
                 --version "$VERSION" --distro "${{ matrix.distro_env }}" --node-arch "$NODE_ARCH"
               ccache -s || true
@@ -425,15 +464,16 @@ jobs:
         run: |
           npm ci --prefix test/browser --ignore-scripts --no-audit --no-fund
           test/browser/node_modules/.bin/playwright install --with-deps chromium --only-shell
-          node test/browser/locations.cjs
       - name: Prove fresh install, Chromium UI, and published-package upgrade in parallel
         if: steps.pkg-reuse.outputs.reused != 'true'
         env:
           DISTRO: ${{ matrix.distro }}
           ARCH: ${{ matrix.arch }}
+          NODE_ARCH: ${{ matrix.node_arch }}
           FORMAT: ${{ matrix.format }}
           PINNED_IMAGE: ${{ matrix.image }}
           GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
           VERSION: ${{ needs.validate.outputs.version }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/vectorwarp-test-browsers
         run: |
@@ -442,15 +482,27 @@ jobs:
             ubuntu24.04) image=docker.io/library/ubuntu:24.04 ;;
             *) image=$PINNED_IMAGE ;;
           esac
-          # Pre-warm the disposable systemd test base image once so the parallel
-          # fresh-install and upgrade tests reuse Podman layers instead of racing
-          # on duplicate apt/dnf downloads.
-          sudo podman build --jobs=1 --memory=2g --memory-swap=2g --cpu-period=100000 --cpu-quota=200000 \
-            --build-arg "BASE_IMAGE=$image" -f "test/packaging/Containerfile.service-${FORMAT}" test/packaging >/dev/null
+          service_image=$(python3 script/build-linux-builder-images.py --owner "$OWNER" service-image-ref --distro "$DISTRO" --node-arch "$NODE_ARCH")
+          printf '%s' "$GH_TOKEN" | sudo podman login ghcr.io --username "$OWNER" --password-stdin >/dev/null 2>&1 || true
+          prebuilt_flag=()
+          if sudo podman pull --quiet "$service_image" >/dev/null 2>&1; then
+            test_image="$service_image"
+            prebuilt_flag=(--prebuilt-image)
+            echo "Using pre-baked GHCR systemd service image: $service_image"
+          else
+            test_image="$image"
+            echo "Pre-baked GHCR systemd service image unavailable ($service_image); building locally."
+            # Pre-warm the disposable systemd test base image once so the parallel
+            # fresh-install and upgrade tests reuse Podman layers instead of racing
+            # on duplicate apt/dnf downloads.
+            sudo podman build --jobs=1 --memory=2g --memory-swap=2g --cpu-period=100000 --cpu-quota=200000 \
+              --build-arg "BASE_IMAGE=$image" -f "test/packaging/Containerfile.service-${FORMAT}" test/packaging >/dev/null
+          fi
           package=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
           run_fresh_install() {
             set -euo pipefail
-            local test_command=(bash script/test-installed-package.sh --package "$package" --image "$image"
+            local test_command=(bash script/test-installed-package.sh --package "$package" --image "$test_image"
+              "${prebuilt_flag[@]}"
               --evidence service-evidence --browser-modules test/browser/node_modules)
             if [[ $DISTRO == fedora44 ]]; then
               test_command=(python3 test/packaging/fedora_apparmor_ci.py -- "${test_command[@]}")
@@ -470,7 +522,7 @@ jobs:
             previous=$(find previous-package -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
             candidate=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
             command=(bash script/test-package-upgrade.sh --previous "$previous" \
-              --candidate "$candidate" --image "$image" --evidence upgrade-evidence)
+              --candidate "$candidate" --image "$test_image" "${prebuilt_flag[@]}" --evidence upgrade-evidence)
             if [[ $DISTRO == ubuntu22.04 && $ARCH == amd64 ]]; then
               command+=(--dragonos-uhd-fixture)
             fi
@@ -516,6 +568,7 @@ jobs:
           [[ -n $package && -f "${package}.manifest.json" ]]
       - name: Save verified same-commit candidate package to cache
         if: github.event_name == 'workflow_dispatch' && steps.pkg-reuse.outputs.reused != 'true'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist

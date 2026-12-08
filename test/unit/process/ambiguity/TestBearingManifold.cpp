@@ -2,8 +2,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <unistd.h>
 
 namespace
 {
@@ -16,15 +18,20 @@ class ManifoldFile
 {
 public:
   explicit ManifoldFile(const char* contents)
-    : path_(std::filesystem::temp_directory_path() /
-        "vectorwarp-bearing-manifold-test.json")
   {
+    std::string pattern = (std::filesystem::temp_directory_path() /
+      "vectorwarp-bearing-manifold-test-XXXXXX").string();
+    char* created = ::mkdtemp(pattern.data());
+    REQUIRE(created != nullptr);
+    dir_ = created;
+    path_ = dir_ / "manifold.json";
     std::ofstream output(path_);
     output << contents;
   }
-  ~ManifoldFile() { std::error_code error; std::filesystem::remove(path_, error); }
+  ~ManifoldFile() { std::error_code error; std::filesystem::remove_all(dir_, error); }
   const std::string path() const { return path_.string(); }
 private:
+  std::filesystem::path dir_;
   std::filesystem::path path_;
 };
 }

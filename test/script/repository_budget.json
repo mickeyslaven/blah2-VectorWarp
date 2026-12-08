@@ -18573,11 +18573,11 @@
       "changes": {
         "context_characters:build-release": [
           671264,
-          690535
+          713671
         ],
         "context_characters:build-release/contracts": [
           425402,
-          464596
+          469208
         ],
         "context_characters:installation": [
           188761,
@@ -18585,11 +18585,11 @@
         ],
         "context_characters:operational-tools": [
           831930,
-          865115
+          889951
         ],
         "context_characters:operational-tools/contracts": [
           699450,
-          946158
+          958092
         ],
         "context_characters:repository-governance": [
           18436,
@@ -18699,9 +18699,13 @@
           0,
           1
         ],
+        "context_contract:operational-tools->script/verify-release-citation.py": [
+          0,
+          1
+        ],
         "context_files:build-release": [
           44,
-          46
+          47
         ],
         "context_files:build-release/contracts": [
           37,
@@ -18713,11 +18717,15 @@
         ],
         "context_files:operational-tools": [
           60,
-          61
+          65
         ],
         "context_files:operational-tools/contracts": [
           33,
-          57
+          58
+        ],
+        "context_files:production": [
+          674,
+          675
         ],
         "context_imports:build-release": [
           67,
@@ -18725,15 +18733,15 @@
         ],
         "context_imports:operational-tools": [
           42,
-          72
+          75
         ],
         "context_lines:build-release": [
           12960,
-          13453
+          13960
         ],
         "context_lines:build-release/contracts": [
           8583,
-          9517
+          9645
         ],
         "context_lines:installation": [
           3641,
@@ -18741,11 +18749,11 @@
         ],
         "context_lines:operational-tools": [
           14766,
-          15630
+          16285
         ],
         "context_lines:operational-tools/contracts": [
           12267,
-          17264
+          17505
         ],
         "context_lines:repository-governance": [
           347,
@@ -18753,11 +18761,11 @@
         ],
         "context_tokens:build-release": [
           167517,
-          172135
+          177638
         ],
         "context_tokens:build-release/contracts": [
           100502,
-          110624
+          111857
         ],
         "context_tokens:installation": [
           49427,
@@ -18765,11 +18773,11 @@
         ],
         "context_tokens:operational-tools": [
           203465,
-          211428
+          218281
         ],
         "context_tokens:operational-tools/contracts": [
           170405,
-          231027
+          234215
         ],
         "context_tokens:repository-governance": [
           4814,
@@ -18781,7 +18789,7 @@
         ],
         "files:script": [
           114,
-          117
+          122
         ],
         "lines:packaging": [
           1675,
@@ -18789,11 +18797,11 @@
         ],
         "lines:script": [
           28511,
-          29873
+          31035
         ]
       },
-      "owner": "ci/release-pipeline-speedup: input-hashed reuse, Tag-Last gate, GHCR builders, 5 trims, and macOS/Homebrew speedups, 2026-12-08",
-      "purpose": "Add deterministic git-tree CI input hashing and fail-closed GPU/macOS/Homebrew reuse (script/compute_ci_input_hashes.py), Tag-Last release readiness preflight (script/verify-release-readiness.py), pre-baked GHCR Linux builder images (packaging/linux-builders/*, script/build-linux-builder-images.py), single-pass build-native.sh --test, 10-target Linux matrix retirement, and upper-bound budget guard excluding .github/workflows/*.",
+      "owner": "ci/release-pipeline-speedup: CI/release speedup, Mac host hardening, GPU cache & cloud source-closure tooling, 2026-12-08",
+      "purpose": "Add deterministic git-tree CI input hashing and fail-closed GPU/CI/Kraken/macOS/Homebrew reuse (script/compute_ci_input_hashes.py), Tag-Last release readiness preflight (script/verify-release-readiness.py), GHCR Linux builder + systemd service image resolver (packaging/linux-builders/*, script/build-linux-builder-images.py), active Homebrew version resolver (script/resolve-brew-active-version.py), cross-process Mac CI lock (script/with-mac-ci-lock.sh), rate-limit-safe release watcher (script/watch-release-runs.py), local CI preflight (script/preflight-ci-local.py), and cloud Homebrew source-closure materializer + SHA-256 deduplication (script/materialize-homebrew-source-closure.py, script/prepare-macos-release-inputs.py).",
       "rejected_reuse": "Reused existing verify-release-ci.py, verify-release-citation.py, verify-release-soak.py, verify_qualification_receipts.py, and artifact-plan.py contracts; only new orthogonal capabilities were added.",
       "cleanup_plan": "Upper-bound bloat guard ceilings; .github/workflows/* excluded from source budget churn."
     }

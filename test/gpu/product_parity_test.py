@@ -348,10 +348,10 @@ def main():
                "blah2-receiver-hackrf" + receiver_suffix)), artifacts.keys()
     cases, fixture_hashes = [], {}
     with tempfile.TemporaryDirectory(prefix="vectorwarp-canonical-fixtures-") as temporary:
-        vk_cache = Path(temporary) / "vulkan-pipeline-cache"
-        mesa_cache = Path(temporary) / "mesa-shader-cache"
-        vk_cache.mkdir(mode=0o700)
-        mesa_cache.mkdir(mode=0o700)
+        vk_cache = Path(os.environ["VECTORWARP_VULKAN_CACHE_DIR"]) if os.environ.get("VECTORWARP_VULKAN_CACHE_DIR") else (Path(temporary) / "vulkan-pipeline-cache")
+        mesa_cache = Path(os.environ["MESA_SHADER_CACHE_DIR"]) if os.environ.get("MESA_SHADER_CACHE_DIR") else (Path(temporary) / "mesa-shader-cache")
+        vk_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+        mesa_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         previous_cache_env = VULKAN_CACHE_ENV
         VULKAN_CACHE_ENV = {
             "VECTORWARP_VULKAN_CACHE_DIR": str(vk_cache),

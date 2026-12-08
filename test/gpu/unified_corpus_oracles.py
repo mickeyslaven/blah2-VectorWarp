@@ -897,8 +897,11 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
 
     # Step A: Pre-synthesize all unique scenes for this scenario before forking
     # any process pools (never fork while ThreadPoolExecutor threads are live).
+    # Scene synthesis runs before any blah2 process and uses negligible RAM, so
+    # even low-memory FP32 iGPU hosts can parallelize scene creation safely.
     if unique_scenes:
-        with ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="corpus-scene") as scene_pool:
+        scene_workers = max(cpu_workers, min(4, max(2, os.cpu_count() or 2)))
+        with ThreadPoolExecutor(max_workers=scene_workers, thread_name_prefix="corpus-scene") as scene_pool:
             scene_futures = [
                 scene_pool.submit(_ensure_scene, cache, key, recording, recipe)
                 for key, (recording, recipe) in unique_scenes.items()
@@ -1082,15 +1085,36 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                     finally:
                         untrack(cfut)
             else:
+                # Pipeline pure-Python verification of the previous finished run
+                # (1-deep) while the next blah2 process runs, while still
+                # strictly keeping at most one live blah2 process on iGPU hosts.
+                pending_verify = None
+
+                def drain_pending_verify():
+                    nonlocal pending_verify
+                    if pending_verify is not None:
+                        prev_key, prev_fut = pending_verify
+                        pending_verify = None
+                        try:
+                            slot_results[prev_key] = prev_fut.result()
+                        finally:
+                            untrack(prev_fut)
+
                 for kind, slot_key, payload in gpu_specs:
-                    run = corpus.run_case(binary, device, payload, unit["recording"], scene)
-                    if kind == "mode":
-                        slot_results[slot_key] = verify_mode(run)
-                    elif kind == "fault":
+                    if kind == "fault":
+                        # verify_fault may launch a CPU fault-control blah2;
+                        # drain any pending verification first and run inline.
+                        drain_pending_verify()
+                        run = corpus.run_case(binary, device, payload, unit["recording"], scene)
                         slot_results[slot_key] = verify_fault(run, payload)
+                        del run
                     else:
-                        slot_results[slot_key] = verify_refusal(run)
-                    del run
+                        run = corpus.run_case(binary, device, payload, unit["recording"], scene)
+                        drain_pending_verify()
+                        fn = verify_mode if kind == "mode" else verify_refusal
+                        pending_verify = (slot_key, track(check_pool.submit(fn, run)))
+                        del run
+                drain_pending_verify()
 
             for reset_flag in (False, True):
                 if reset_flag in fault_controls:

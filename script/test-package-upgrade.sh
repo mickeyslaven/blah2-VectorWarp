@@ -21,7 +21,7 @@ run_with_log() {
   tail -n 80 "$log" >&2 || true
   die "$description failed with status $status; full log: $log"
 }
-previous= candidate= image= evidence= dragonos_fixture=false
+previous= candidate= image= evidence= dragonos_fixture=false prebuilt_image=false
 while (($#)); do
   case "$1" in
     --previous|--candidate|--image|--evidence)
@@ -32,6 +32,7 @@ while (($#)); do
       esac
       shift 2 ;;
     --dragonos-uhd-fixture) dragonos_fixture=true; shift ;;
+    --prebuilt-image) prebuilt_image=true; shift ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -51,7 +52,11 @@ previous=$(realpath "$previous"); candidate=$(realpath "$candidate")
 mkdir -p "$evidence"; evidence=$(realpath "$evidence")
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 name="vectorwarp-upgrade-test-$(date +%s)-$$"
-test_image="localhost/$name"
+if $prebuilt_image; then
+  test_image="$image"
+else
+  test_image="localhost/$name"
+fi
 container=
 cleanup() {
   local status=$?; trap - EXIT
@@ -61,16 +66,22 @@ cleanup() {
     podman inspect "$container" >"$evidence/container.json" || true
     podman rm --force "$container" >/dev/null 2>&1 || status=1
   fi
-  podman rmi "$test_image" >/dev/null 2>&1 || status=1
+  if ! $prebuilt_image; then
+    podman rmi "$test_image" >/dev/null 2>&1 || status=1
+  fi
   exit "$status"
 }
 trap cleanup EXIT
 sha256sum "$previous" "$candidate" >"$evidence/packages.sha256"
-run_with_log 'base test image build' "$evidence/base-image.log" \
-  podman build --jobs=1 --memory=2g --memory-swap=2g \
-  --cpu-period=100000 --cpu-quota=200000 --build-arg "BASE_IMAGE=$image" \
-  -t "$test_image" -f "$source_root/test/packaging/Containerfile.service-$format" \
-  "$source_root/test/packaging"
+if $prebuilt_image; then
+  printf 'Using pre-baked systemd service image: %s\n' "$test_image" >"$evidence/base-image.log"
+else
+  run_with_log 'base test image build' "$evidence/base-image.log" \
+    podman build --jobs=1 --memory=2g --memory-swap=2g \
+    --cpu-period=100000 --cpu-quota=200000 --build-arg "BASE_IMAGE=$image" \
+    -t "$test_image" -f "$source_root/test/packaging/Containerfile.service-$format" \
+    "$source_root/test/packaging"
+fi
 container=$(podman run -d --name "$name" --systemd=always --cgroupns=private \
   --cap-add=SYS_ADMIN --security-opt=label=disable --security-opt="apparmor=$apparmor_profile" \
   "${apparmor_labels[@]}" \

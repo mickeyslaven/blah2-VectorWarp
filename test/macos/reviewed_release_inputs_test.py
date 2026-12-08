@@ -246,6 +246,61 @@ class CurrentSourceArchive(unittest.TestCase):
             self.assertFalse((output / "VectorWarp-current-source.tar.gz").exists())
             self.assertNotIn("baseline_source_id", manifest)
 
+    def test_source_archive_deduplicates_identical_closure_payloads_across_arches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); output = root / "output"; output.mkdir()
+            shared_payload = b"upstream-shared-tarball-" * 4096
+            arm_only = b"arm64-recipe-bytes"
+            x64_only = b"x86_64-recipe-bytes"
+
+            def make_closure(path, arch, unique_bytes):
+                with path.open("wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tf:
+                    for name, content in (
+                        ("VectorWarp-source-closure/MANIFEST.json", json.dumps({"arch": arch}).encode()),
+                        ("VectorWarp-source-closure/source-cache/boost/1.0/primary/boost.tar.xz", shared_payload),
+                        ("VectorWarp-source-closure/recipes/boost/1.0/formula.rb", unique_bytes),
+                    ):
+                        info = tarfile.TarInfo(name); info.size = len(content)
+                        tf.addfile(info, io.BytesIO(content))
+
+            arm_closure = root / "arm64-source-closure.tar.gz"
+            x64_closure = root / "x86_64-source-closure.tar.gz"
+            make_closure(arm_closure, "arm64", arm_only)
+            make_closure(x64_closure, "x86_64", x64_only)
+            files_map = {
+                "arm64-source-closure.tar.gz": arm_closure,
+                "x86_64-source-closure.tar.gz": x64_closure,
+            }
+            review_file = root / "approved.json"
+            record = {"schema": 1, "purpose": inputs.REVIEW_PURPOSE, "source_id": SOURCE,
+                      "run_id": "123", "version": "1.2.3",
+                      "files": {k: inputs.file_record(v) for k, v in files_map.items()}, "sources": {}}
+            raw = json.dumps(record).encode()
+            review_file.write_bytes(raw); review_file.chmod(0o600)
+            (output / "input-review.json").write_bytes(raw)
+            args = types.SimpleNamespace(checkout=root, input_manifest=review_file, run_id="123",
+                                         version="1.2.3", sources=None)
+            review = inputs.reviewed_inputs(review_file, SOURCE, "123", "1.2.3", files_map, None)
+            def git_archive(*unused, **kwargs): kwargs["stdout"].write(b"first-party source")
+            with mock.patch.object(inputs, "input_files", return_value=files_map), \
+                    mock.patch.object(inputs.subprocess, "run", side_effect=git_archive):
+                archive = inputs.source_archive(args, SOURCE, {}, output, review)
+            with tarfile.open(archive) as value:
+                members = {item.name: value.extractfile(item).read() for item in value}
+            prefix = "VectorWarp-corresponding-source/"
+            manifest = json.loads(members[prefix + "MANIFEST.json"])
+            self.assertTrue(manifest["deduplicated_closures"])
+            self.assertEqual(set(manifest["source_closures"]), set(files_map))
+            shared_sha = hashlib.sha256(shared_payload).hexdigest()
+            dedup_shared = [name for name in manifest["files"] if shared_sha in name]
+            self.assertEqual(len(dedup_shared), 1, "shared upstream tarball must be stored once")
+            arm_idx = json.loads(members[prefix + "arm64-closure-index.json"])
+            x64_idx = json.loads(members[prefix + "x86_64-closure-index.json"])
+            self.assertEqual(
+                arm_idx["members"]["source-cache/boost/1.0/primary/boost.tar.xz"]["archive_member"],
+                x64_idx["members"]["source-cache/boost/1.0/primary/boost.tar.xz"]["archive_member"],
+            )
+
     def test_archive_size_bound(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "source.tar.gz"

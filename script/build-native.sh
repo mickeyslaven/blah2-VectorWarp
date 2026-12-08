@@ -3,7 +3,7 @@ set -euo pipefail
 
 SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 BUILD_DIR="$SOURCE_DIR/build/native"
-DEPS_DIR="$SOURCE_DIR/build/native-deps"
+DEPS_DIR="${VECTORWARP_DEPS_DIR:-$SOURCE_DIR/build/native-deps}"
 BACKEND=all
 GPU=AUTO
 JOBS=4

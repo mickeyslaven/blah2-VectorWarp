@@ -10,6 +10,10 @@ on:
         description: 'Verify existing physical GPU qualification for this exact revision'
         type: boolean
         default: false
+      force_rebuild:
+        description: 'Force fresh native Linux and Kraken builds even when exact input hashes match a verified prior main pass'
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -94,6 +98,8 @@ jobs:
           run_check python3 test/packaging/test_release_ci.py -v
           run_check python3 test/script/test_ci_input_hashes.py -v
           run_check python3 test/script/test_release_readiness.py -v
+          run_check python3 script/check_repository_budget.py
+          run_check python3 test/script/test_prebuild_acceptance.py -v
           finish_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run offline replay and qualification contract regressions
@@ -323,6 +329,11 @@ jobs:
 
   build-native:
     name: Build unified native targets (${{ matrix.runner }})
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      ci_native_hash: ${{ steps.hashes.outputs.ci_native_hash }}
     strategy:
       fail-fast: false
       matrix:
@@ -344,9 +355,50 @@ jobs:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: hashes
+        name: Compute deterministic Linux native CI input hash
+        run: |
+          set -euo pipefail
+          native_hash=$(python3 script/compute_ci_input_hashes.py surface ci_native --ref "$GITHUB_SHA" --raw)
+          printf 'ci_native_hash=%s\n' "$native_hash" >> "$GITHUB_OUTPUT"
+      - id: reuse-cache
+        name: Check exact-hash verified Linux native CI pass cache
+        if: inputs.force_rebuild != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-native-reuse
+          key: ci-native-pass-v1-${{ matrix.runner }}-${{ steps.hashes.outputs.ci_native_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh native build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_NATIVE_HASH: ${{ steps.hashes.outputs.ci_native_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/ci-native-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface ci_native \
+              --workflow ci.yml \
+              --stamp build/ci-native-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$CI_NATIVE_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main ci.yml native pass for unchanged ci_native hash $CI_NATIVE_HASH (${{ matrix.runner }})." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/ci-native-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
       - name: Configure persistent self-hosted build cache
-        if: startsWith(runner.name, 'vectorwarp-')
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
         run: |
           if [[ -d /cache ]]; then
             mkdir -p /cache/vcpkg /cache/ccache /cache/mesa /cache/vulkan /cache/deps
@@ -358,13 +410,16 @@ jobs:
             echo "VECTORWARP_CI_DEPS_DIR=/cache/deps" >> "$GITHUB_ENV"
           fi
       - id: node-pin
+        if: steps.reuse.outputs.reused != 'true'
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up API Node
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
       - name: Restore npm cache
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -372,9 +427,10 @@ jobs:
           restore-keys: |
             npm-linux-${{ runner.arch }}-
       - name: Install prebuild API dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install SDR and GPU build dependencies
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -383,7 +439,7 @@ jobs:
             libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
             libasio-dev rapidjson-dev
       - name: Restore vcpkg binary cache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-vcpkg-cache
@@ -391,7 +447,7 @@ jobs:
           restore-keys: |
             vcpkg-${{ matrix.runner }}-
       - name: Restore ccache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
@@ -399,7 +455,7 @@ jobs:
           restore-keys: |
             ccache-linux-${{ matrix.runner }}-
       - name: Restore software-Vulkan shader cache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -409,12 +465,13 @@ jobs:
           restore-keys: |
             swvulkan-${{ matrix.runner }}-
       - name: Restore bootstrapped vcpkg and VkFFT checkouts
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ci-deps
           key: ci-deps-${{ matrix.runner }}-${{ hashFiles('packaging/artifact-plan.json', 'script/artifact-plan.py') }}
       - name: Bootstrap pinned dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           deps_dir="${VECTORWARP_CI_DEPS_DIR:-$PWD/build/ci-deps}"
           mkdir -p "$deps_dir" "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR" "$MESA_SHADER_CACHE_DIR" "$VECTORWARP_VULKAN_CACHE_DIR"
@@ -427,6 +484,7 @@ jobs:
           python3 script/artifact-plan.py checkout VkFFT "$deps_dir/VkFFT"
           echo "RESOLVED_CI_DEPS_DIR=$deps_dir" >> "$GITHUB_ENV"
       - name: Configure unified native tests
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           cmake -G Ninja -S . -B build/ci \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -442,6 +500,7 @@ jobs:
             -DVCPKG_INSTALLED_DIR="$PWD/build/ci/vcpkg_installed" \
             -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Gate source and focused native tests
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           args=(--build-dir build/ci --receipt build/ci/prebuild-acceptance.json --native-target blah2)
           while read -r target test; do
@@ -464,12 +523,14 @@ jobs:
           CHECKS
           python3 script/prebuild_acceptance.py "${args[@]}"
       - name: Build all native targets
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
           ((jobs > 8)) && jobs=8
           cmake --build build/ci --parallel "$jobs"
           ccache -s || true
       - name: Package built binaries and CTest metadata
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           if [[ "$RESOLVED_CI_DEPS_DIR" != "$PWD/build/ci-deps" ]]; then
             mkdir -p build/ci-deps/vcpkg/scripts
@@ -487,6 +548,7 @@ jobs:
             build/ci-deps/vcpkg/scripts/buildsystems \
             build/ci-deps/vcpkg/triplets
       - name: Upload built native artifact for downstream test jobs
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-build-${{ matrix.runner }}-${{ github.sha }}
@@ -508,6 +570,9 @@ jobs:
   native-ctest:
     name: Native and software-Vulkan CTests (${{ matrix.runner }}${{ matrix.shard != 'all' && format(', {0}', matrix.shard) || '' }})
     needs: build-native
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -524,9 +589,44 @@ jobs:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: reuse-cache
+        name: Check exact-hash verified Linux native CI pass cache
+        if: inputs.force_rebuild != true && needs.build-native.outputs.ci_native_hash != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-native-reuse
+          key: ci-native-pass-v1-${{ matrix.runner }}-${{ needs.build-native.outputs.ci_native_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh CTests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_NATIVE_HASH: ${{ needs.build-native.outputs.ci_native_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -n "$CI_NATIVE_HASH" && -f build/ci-native-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface ci_native \
+              --workflow ci.yml \
+              --stamp build/ci-native-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$CI_NATIVE_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main ci.yml CTest pass for unchanged ci_native hash $CI_NATIVE_HASH (${{ matrix.runner }}/${{ matrix.shard }})." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/ci-native-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
       - name: Configure persistent self-hosted shader cache
-        if: startsWith(runner.name, 'vectorwarp-')
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
         run: |
           if [[ -d /cache ]]; then
             mkdir -p /cache/mesa /cache/vulkan
@@ -534,7 +634,7 @@ jobs:
             echo "VECTORWARP_VULKAN_CACHE_DIR=/cache/vulkan" >> "$GITHUB_ENV"
           fi
       - name: Restore software-Vulkan shader cache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -544,13 +644,16 @@ jobs:
           restore-keys: |
             swvulkan-${{ matrix.runner }}-
       - id: node-pin
+        if: steps.reuse.outputs.reused != 'true'
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up API Node
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
       - name: Restore npm cache
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -558,9 +661,10 @@ jobs:
           restore-keys: |
             npm-linux-${{ runner.arch }}-
       - name: Install prebuild API dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install native CTest runtime and standalone-CMake dependencies
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -569,13 +673,16 @@ jobs:
             libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
             libasio-dev rapidjson-dev
       - name: Download built native artifact
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: native-build-${{ matrix.runner }}-${{ github.sha }}
           path: build
       - name: Extract built native artifact
+        if: steps.reuse.outputs.reused != 'true'
         run: tar --use-compress-program=zstd -xf build/native-test-bundle.tar.zst
       - name: Run native, software Vulkan, and replay tests
+        if: steps.reuse.outputs.reused != 'true'
         # Software parity refuses physical GPUs; protected hardware receipts remain required.
         env:
           CTEST_SHARD: ${{ matrix.shard }}
@@ -600,7 +707,7 @@ jobs:
           fi
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve native CTest evidence
-        if: always()
+        if: always() && steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unified-ctest-${{ matrix.runner }}-${{ matrix.shard }}-${{ github.sha }}
@@ -616,6 +723,9 @@ jobs:
   native-replay:
     name: Offline processor replay and corpus checks (${{ matrix.runner }})
     needs: build-native
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -626,31 +736,69 @@ jobs:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: reuse-cache
+        name: Check exact-hash verified Linux native CI pass cache
+        if: inputs.force_rebuild != true && needs.build-native.outputs.ci_native_hash != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-native-reuse
+          key: ci-native-pass-v1-${{ matrix.runner }}-${{ needs.build-native.outputs.ci_native_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh offline replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_NATIVE_HASH: ${{ needs.build-native.outputs.ci_native_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -n "$CI_NATIVE_HASH" && -f build/ci-native-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface ci_native \
+              --workflow ci.yml \
+              --stamp build/ci-native-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$CI_NATIVE_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main ci.yml replay pass for unchanged ci_native hash $CI_NATIVE_HASH (${{ matrix.runner }})." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/ci-native-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
       - name: Install replay runtime dependencies
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             zstd libarmadillo-dev libfftw3-dev libhackrf-dev libuhd-dev libusb-1.0-0-dev \
             libvulkan1 mesa-vulkan-drivers glslang-dev python3-yaml
       - name: Download built native artifact
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: native-build-${{ matrix.runner }}-${{ github.sha }}
           path: build
       - name: Extract built native artifact
+        if: steps.reuse.outputs.reused != 'true'
         run: tar --use-compress-program=zstd -xf build/native-test-bundle.tar.zst
       - name: Run unified corpus contract check
-        if: matrix.runner == 'ubuntu-24.04'
+        if: steps.reuse.outputs.reused != 'true' && matrix.runner == 'ubuntu-24.04'
         run: VECTORWARP_TEST_RECORDING_INSPECTOR="$PWD/build/ci/bin/inspectRecordingProvenance" python3 test/gpu/test_unified_corpus_contract.py -v
       - name: Run offline processor replay
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           python3 test/recording/processor_replay_test.py --binary build/ci/bin/blah2 | tee build/ci/processor-replay.json
           build/ci/bin/blah2 --processing-capabilities > build/ci/processing-capabilities.json
           build/ci/bin/blah2 --receiver-status > build/ci/receiver-capabilities.json
       - name: Preserve native CI evidence
-        if: always()
+        if: always() && steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unified-ci-${{ matrix.runner }}-${{ github.sha }}
@@ -692,6 +840,35 @@ jobs:
           if [[ "$RUNNER" == ubuntu-24.04 ]]; then
             [[ "$FAST_RESULT" == success && "$BROWSER_RESULT" == success ]] || exit 1
           fi
+      - name: Record exact-hash Linux native CI main pass stamp
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build-native.outputs.ci_native_hash != ''
+        env:
+          CI_NATIVE_HASH: ${{ needs.build-native.outputs.ci_native_hash }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci-native-reuse
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "ci_native",
+              "workflow": "ci.yml",
+              "inputHash": os.environ["CI_NATIVE_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+          }
+          pathlib.Path("build/ci-native-reuse/reuse-stamp.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save exact-hash Linux native CI main pass cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build-native.outputs.ci_native_hash != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-native-reuse
+          key: ci-native-pass-v1-${{ matrix.runner }}-${{ needs.build-native.outputs.ci_native_hash }}
 
   qualified-linux-gpu:
     # Dispatch protected physical qualification after hosted checks finish.
@@ -705,6 +882,9 @@ jobs:
 
   kraken-linux-simulation:
     name: Native Kraken software simulation (${{ matrix.runner }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -717,50 +897,104 @@ jobs:
       CCACHE_COMPRESS: '1'
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: '1'
+      VECTORWARP_CCACHE: '1'
+      VECTORWARP_KRAKEN_CACHE_DIR: /tmp/vw-kraken-sources
     steps:
       - name: Check out exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Configure persistent self-hosted ccache
-        if: startsWith(runner.name, 'vectorwarp-')
+      - id: hashes
+        name: Compute deterministic Kraken input hash
+        run: |
+          set -euo pipefail
+          kraken_hash=$(python3 script/compute_ci_input_hashes.py surface kraken --ref "$GITHUB_SHA" --raw)
+          printf 'kraken_hash=%s\n' "$kraken_hash" >> "$GITHUB_OUTPUT"
+      - id: reuse-cache
+        name: Check exact-hash verified Kraken simulation pass cache
+        if: inputs.force_rebuild != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/kraken-sim-reuse
+          key: kraken-sim-pass-v1-${{ matrix.runner }}-${{ steps.hashes.outputs.kraken_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh Kraken simulation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KRAKEN_HASH: ${{ steps.hashes.outputs.kraken_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/kraken-sim-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface kraken \
+              --workflow ci.yml \
+              --stamp build/kraken-sim-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$KRAKEN_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main ci.yml Kraken simulation pass for unchanged kraken hash $KRAKEN_HASH (${{ matrix.runner }})." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/kraken-sim-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Configure persistent self-hosted ccache and Kraken source cache
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
         run: |
           if [[ -d /cache ]]; then
-            mkdir -p /cache/ccache-kraken
+            mkdir -p /cache/ccache-kraken /cache/kraken-sources
             echo "CCACHE_DIR=/cache/ccache-kraken" >> "$GITHUB_ENV"
+            echo "VECTORWARP_KRAKEN_CACHE_DIR=/cache/kraken-sources" >> "$GITHUB_ENV"
           fi
       - name: Restore Kraken ccache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache-kraken
-          key: ccache-kraken-${{ matrix.runner }}-${{ github.sha }}
+          key: ccache-kraken-${{ matrix.runner }}-${{ steps.hashes.outputs.kraken_hash }}
           restore-keys: |
             ccache-kraken-${{ matrix.runner }}-
+      - name: Restore verified Kraken source archive cache
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-kraken-sources
+          key: kraken-sources-${{ hashFiles('config/kraken-macos-sources.json') }}
       - name: Install native build dependencies
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential ccache cmake make ninja-build patch pkg-config python3 binutils \
             libfftw3-dev libeigen3-dev libusb-1.0-0-dev zlib1g-dev libssl-dev
       - name: Test fail-closed simulation audit
+        if: steps.reuse.outputs.reused != 'true'
         run: python3 test/kraken/test_linux_simulator.py -v
       - name: Build pinned driver simulation
+        if: steps.reuse.outputs.reused != 'true'
         run: PATH="/usr/lib/ccache:$PATH" python3 test/kraken/build_linux_simulator.py --output-dir build/kraken-linux-prepared --jobs 4
       - name: Build companion without hardware
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           PATH="/usr/lib/ccache:$PATH" python3 script/build-kraken.py --output-dir build/kraken-bundled --jobs 4 --test
           python3 test/packaging/test_bundled_kraken.py -v
           ccache -s || true
       - name: Test simulated loopback and calibration
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           python3 test/macos/kraken/native_simulation_test.py \
             --heimdall build/kraken-linux-prepared/heimdall-simulated \
             --manifest build/kraken-linux-prepared/binary-manifest.json \
             --output build/kraken-linux-evidence
       - name: Collect software test evidence
-        if: always()
+        if: always() && steps.reuse.outputs.reused != 'true'
         run: |
           mkdir -p build/kraken-linux-review
           python3 - <<'PY'
@@ -779,13 +1013,42 @@ jobs:
                       shutil.copy2(item, destination)
           PY
       - name: Upload Kraken software simulation evidence
-        if: always()
+        if: always() && steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kraken-linux-simulation-${{ matrix.runner }}-${{ github.sha }}
           path: build/kraken-linux-review/
           if-no-files-found: warn
           retention-days: 14
+      - name: Record exact-hash Kraken simulation main pass stamp
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          KRAKEN_HASH: ${{ steps.hashes.outputs.kraken_hash }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/kraken-sim-reuse
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "kraken",
+              "workflow": "ci.yml",
+              "inputHash": os.environ["KRAKEN_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+          }
+          pathlib.Path("build/kraken-sim-reuse/reuse-stamp.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save exact-hash Kraken simulation main pass cache
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/kraken-sim-reuse
+          key: kraken-sim-pass-v1-${{ matrix.runner }}-${{ steps.hashes.outputs.kraken_hash }}
       - name: Clean self-hosted build workspace
         if: always() && startsWith(runner.name, 'vectorwarp-')
         run: rm -rf build

@@ -61,19 +61,24 @@ physical GPU qualification, and live soak is already green for the exact pinned
 publication step, preventing burned immutable version numbers when a single
 platform or audit check needs a fix.
 
-1. Merge passing changes to `main` (including synced `CITATION.cff`, `README.md`
-   metadata, and `HOMEBREW_VERSION` in `.github/workflows/homebrew.yml`) and
-   freeze that exact commit SHA.
-2. In parallel on `main`, run and verify:
+1. Run `python3 script/preflight-ci-local.py` locally, then merge passing changes
+   to `main` (including synced `CITATION.cff`, `README.md` metadata, and
+   `HOMEBREW_VERSION` in `.github/workflows/homebrew.yml`) and freeze that exact
+   commit SHA.
+2. In parallel on `main`, run and verify (monitoring with the single
+   rate-limit-safe poller `python3 script/watch-release-runs.py --sha "$(git rev-parse HEAD)" --branch main`
+   instead of concurrent `gh run watch` loops):
    - Automatic `main` workflows (`ci.yml`, `macos.yml`, `homebrew.yml`,
      `kraken-bundled.yml`).
    - Explicit `workflow_dispatch` on `main` of `release-packages.yml` with
      `version=MAJOR.MINOR.PATCH` and `publish=false` (pulls pre-baked GHCR
-     builder images from `build-linux-builder-images.yml` with automatic
-     local-install fallback, warm `vcpkg`/`ccache`/Node/Playwright caches, and
-     verified same-commit package reuse unless `force_rebuild=true`).
-   - Explicit `workflow_dispatch` on `main` of `macos-standalone.yml` (verifies
-     both ARM64 and Intel standalone runtimes before any tag exists).
+     builder and systemd service images from `build-linux-builder-images.yml`
+     with automatic local-install fallback, warm `vcpkg`/`deps`/`ccache`/Node/Playwright
+     caches, and verified same-commit package reuse unless `force_rebuild=true`).
+   - Explicit `workflow_dispatch` on `main` of `macos-standalone.yml` with
+     `release_candidate=true` (100% cache-free ARM64 and Intel standalone build
+     before any tag exists; see `docs/MACOS_RUNNER_TART.md` for running the
+     self-hosted ARM64 runner in an isolated macOS 15 Tart VM).
    - Explicit `workflow_dispatch` on `main` of `gpu-qualification.yml` (reuses
      verified physical FP32+FP64 receipts automatically when the deterministic
      `gpu_qual` input hash from `script/compute_ci_input_hashes.py` matches a

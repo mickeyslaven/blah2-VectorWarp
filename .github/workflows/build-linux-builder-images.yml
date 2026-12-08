@@ -7,6 +7,7 @@ on:
       - 'packaging/linux-builders/**'
       - 'packaging/artifact-plan.json'
       - 'test/packaging/apt-install-with-retry.sh'
+      - 'test/packaging/Containerfile.service-*'
       - '.github/workflows/build-linux-builder-images.yml'
   schedule:
     # Weekly refresh for base OS security updates without blocking releases.
@@ -110,3 +111,36 @@ jobs:
             .
           podman push "$IMAGE_REF"
           podman push "$LATEST_REF"
+      - name: Build and push pre-baked systemd service test image when service hash is absent
+        env:
+          SERVICE_IMAGE_REF: ${{ matrix.service_image_ref }}
+          SERVICE_LATEST_REF: ${{ matrix.service_latest_ref }}
+          BASE_IMAGE: ${{ matrix.base_image }}
+          SERVICE_CONTAINERFILE: ${{ matrix.service_containerfile }}
+          SERVICE_CONTEXT: ${{ matrix.service_context }}
+          DISTRO: ${{ matrix.distro }}
+          NODE_ARCH: ${{ matrix.node_arch }}
+          SERVICE_SHA256: ${{ matrix.service_sha256 }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCE_REBUILD" != true && "$GITHUB_EVENT_NAME" != schedule ]]; then
+            if podman manifest inspect "$SERVICE_IMAGE_REF" >/dev/null 2>&1; then
+              echo "Pre-baked systemd service image already exists in GHCR: $SERVICE_IMAGE_REF"
+              exit 0
+            fi
+          fi
+          podman build \
+            --pull=missing \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "io.vectorwarp.distro=${DISTRO}" \
+            --label "io.vectorwarp.node_arch=${NODE_ARCH}" \
+            --label "io.vectorwarp.service_sha256=${SERVICE_SHA256}" \
+            -t "$SERVICE_IMAGE_REF" \
+            -t "$SERVICE_LATEST_REF" \
+            -f "$SERVICE_CONTAINERFILE" \
+            "$SERVICE_CONTEXT"
+          podman push "$SERVICE_IMAGE_REF"
+          podman push "$SERVICE_LATEST_REF"

@@ -242,6 +242,11 @@ jobs:
               exit 1
             fi
           done < <(find build/qualified-input/artifact/bin -maxdepth 1 -type f \( -name blah2 -o -name blah2-gpu-worker -o -name '*.so' \) -print0)
+          # Persist compiled Vulkan pipeline and Mesa shader caches across
+          # product_parity_test.py, unified_physical_corpus.py, and subsequent runs.
+          export VECTORWARP_VULKAN_CACHE_DIR="$HOME/.cache/vectorwarp-gpu-qual/${{ matrix.device_class }}/vulkan"
+          export MESA_SHADER_CACHE_DIR="$HOME/.cache/vectorwarp-gpu-qual/${{ matrix.device_class }}/mesa"
+          mkdir -p "$VECTORWARP_VULKAN_CACHE_DIR" "$MESA_SHADER_CACHE_DIR"
           common=(--binary build/qualified-input/artifact/bin/blah2
             --device-class '${{ matrix.device_class }}' --source-sha "$GITHUB_SHA")
           python3 test/gpu/product_parity_test.py "${common[@]}" \
@@ -302,6 +307,7 @@ jobs:
           PY
       - name: Save verified physical GPU receipts to exact-hash cache
         if: needs.authorize.outputs.reused != 'true'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/gpu-receipts-cache

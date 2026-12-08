@@ -27,8 +27,10 @@ class WorkflowContractTests(unittest.TestCase):
             {'distro': 'fedora44', 'runner': 'ubuntu-24.04'},
             {'distro': 'fedora44', 'runner': 'ubuntu-24.04-arm'},
         ])
-        self.assertIn('fedora-pam', workflow['jobs']['package']['needs'])
         package = workflow['jobs']['package']
+        # package runs in parallel with fedora-pam (starting immediately after validate+verify),
+        # while fedora-pam remains a mandatory fail-closed job on the workflow run.
+        self.assertEqual(package['needs'], ['validate', 'verify'])
         self.assertEqual(
             package['if'],
             "always() && github.event_name != 'pull_request' && inputs.publish != true",
@@ -38,8 +40,9 @@ class WorkflowContractTests(unittest.TestCase):
             "github.event_name != 'pull_request' && inputs.publish != true",
         )
         gate = package['steps'][0]
-        self.assertIn('needs.fedora-pam.result', gate['env']['PAM_RESULT'])
-        self.assertIn('test "$PAM_RESULT" = success', gate['run'])
+        self.assertIn('needs.validate.result', gate['env']['VALIDATE_RESULT'])
+        self.assertIn('needs.verify.result', gate['env']['VERIFY_RESULT'])
+        self.assertIn('test "$VALIDATE_RESULT" = success && test "$VERIFY_RESULT" = success', gate['run'])
         self.assertNotIn('continue-on-error', gate)
         steps = [step for step in probe['steps']
                  if 'fedora_pam_preflight.py' in step.get('run', '')]

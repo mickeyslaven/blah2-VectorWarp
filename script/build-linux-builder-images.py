@@ -62,12 +62,16 @@ def builder_image_info(
         raise ValueError(f"architecture {node_arch} is not configured for {distro}")
     hasher = _hasher_module()
     digest_info = hasher.compute_linux_builder_hash(distro, root=root, ref=ref)
+    service_info = hasher.compute_linux_service_hash(distro, root=root, ref=ref)
     clean_owner = normalize_owner(owner)
     fmt = spec["format"]
     repo = f"{registry}/{clean_owner}/vectorwarp-linux-builder-{distro}"
     deps_hash = digest_info["shortTag"]
     tag = f"{node_arch}-{deps_hash}"
     latest_tag = f"{node_arch}-latest"
+    service_repo = f"{registry}/{clean_owner}/vectorwarp-linux-service-{distro}"
+    service_hash = service_info["shortTag"]
+    service_tag = f"{node_arch}-{service_hash}"
     return {
         "distro": distro,
         "format": fmt,
@@ -82,6 +86,13 @@ def builder_image_info(
         "image_repo": repo,
         "image_ref": f"{repo}:{tag}",
         "latest_ref": f"{repo}:{latest_tag}",
+        "service_containerfile": f"test/packaging/Containerfile.service-{fmt}",
+        "service_context": "test/packaging",
+        "service_hash": service_hash,
+        "service_sha256": service_info["sha256"],
+        "service_image_repo": service_repo,
+        "service_image_ref": f"{service_repo}:{service_tag}",
+        "service_latest_ref": f"{service_repo}:{latest_tag}",
     }
 
 
@@ -113,10 +124,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("matrix", help="Emit JSON GitHub Actions matrix for all Linux builder images")
 
-    p_ref = sub.add_parser("image-ref", help="Print the content-addressed GHCR image reference")
+    p_ref = sub.add_parser("image-ref", help="Print the content-addressed GHCR builder image reference")
     p_ref.add_argument("--distro", required=True)
     p_ref.add_argument("--node-arch", required=True, choices=("x64", "arm64"))
     p_ref.add_argument("--json", action="store_true", dest="as_json")
+
+    p_svc = sub.add_parser("service-image-ref", help="Print the content-addressed GHCR systemd test image reference")
+    p_svc.add_argument("--distro", required=True)
+    p_svc.add_argument("--node-arch", required=True, choices=("x64", "arm64"))
+    p_svc.add_argument("--json", action="store_true", dest="as_json")
 
     p_deps = sub.add_parser("deps", help="Print space-separated packages for a format")
     p_deps.add_argument("--format", required=True, choices=("deb", "rpm"))
@@ -128,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                 builder_matrix(owner=args.owner, registry=args.registry, root=args.root, ref=args.ref),
                 separators=(",", ":"),
             ))
-        elif args.command == "image-ref":
+        elif args.command in ("image-ref", "service-image-ref"):
             info = builder_image_info(
                 args.distro,
                 args.node_arch,
@@ -140,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.as_json:
                 print(json.dumps(info, indent=2, sort_keys=True))
             else:
-                print(info["image_ref"])
+                print(info["image_ref"] if args.command == "image-ref" else info["service_image_ref"])
         elif args.command == "deps":
             deps_path = args.root / f"packaging/linux-builders/deps-{args.format}.txt"
             pkgs = [

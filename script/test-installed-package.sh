@@ -3,7 +3,7 @@
 # services, or credentials enter the container. Not a VectorWarp dependency.
 set -euo pipefail
 die() { printf 'test-installed-package: %s\n' "$*" >&2; exit 1; }
-package= image= evidence= browser_modules=
+package= image= evidence= browser_modules= prebuilt_image=false
 while (($#)); do
   case "$1" in
     --package|--image|--evidence|--browser-modules)
@@ -13,6 +13,7 @@ while (($#)); do
         --evidence) evidence=$2;; --browser-modules) browser_modules=$2;;
       esac
       shift 2;;
+    --prebuilt-image) prebuilt_image=true; shift;;
     *) die "unknown argument: $1";;
   esac
 done
@@ -39,7 +40,11 @@ quota=$(awk -v cpus="$test_cpus" 'BEGIN { printf "%.0f", cpus * 100000 }')
 cpu_set=()
 if [[ -n ${VECTORWARP_TEST_CPUSET:-} ]]; then cpu_set=(--cpuset-cpus "$VECTORWARP_TEST_CPUSET"); fi
 name="vectorwarp-service-test-$(date +%s)-$$"
-test_image="localhost/$name"
+if $prebuilt_image; then
+  test_image="$image"
+else
+  test_image="localhost/$name"
+fi
 container=
 cleanup() {
   local status=$?
@@ -51,16 +56,22 @@ cleanup() {
     podman stop --time 10 "$container" >/dev/null 2>&1 || status=1
     podman rm "$container" >/dev/null 2>&1 || status=1
   fi
-  podman rmi "$test_image" >/dev/null 2>&1 || status=1
+  if ! $prebuilt_image; then
+    podman rmi "$test_image" >/dev/null 2>&1 || status=1
+  fi
   exit "$status"
 }
 trap cleanup EXIT
 sha256sum "$package" >"$evidence/package.sha256"
 podman info --format json >"$evidence/test-runtime.json"
-podman build --jobs=1 --memory=2g --memory-swap=2g --cpu-period=100000 --cpu-quota="$quota" "${cpu_set[@]}" \
-  --build-arg "BASE_IMAGE=$image" -t "$test_image" \
-  -f "$source_root/test/packaging/Containerfile.service-$format" "$source_root/test/packaging" \
-  >"$evidence/base-image.log" 2>&1
+if $prebuilt_image; then
+  printf 'Using pre-baked systemd service image: %s\n' "$test_image" >"$evidence/base-image.log"
+else
+  podman build --jobs=1 --memory=2g --memory-swap=2g --cpu-period=100000 --cpu-quota="$quota" "${cpu_set[@]}" \
+    --build-arg "BASE_IMAGE=$image" -t "$test_image" \
+    -f "$source_root/test/packaging/Containerfile.service-$format" "$source_root/test/packaging" \
+    >"$evidence/base-image.log" 2>&1
+fi
 # SYS_ADMIN permits systemd's own mount namespaces inside the private container.
 # The outer container's generic AppArmor/SELinux profile cannot permit these
 # nested mounts on every runner. This exemption is for this disposable test OS,

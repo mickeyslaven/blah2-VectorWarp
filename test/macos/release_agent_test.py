@@ -200,6 +200,52 @@ class AgentPolicyTest(unittest.TestCase):
             command.assert_not_called()
             detail.assert_not_called()
 
+    def test_tag_last_promoted_mac_run_resolves_to_exact_main_run(self):
+        sha, tag = "a" * 40, "v1.2.3"
+        expected = {
+            f"standalone-encrypted-arm64-{sha}", f"standalone-encrypted-x86_64-{sha}",
+            "standalone-runtime-diagnostics-arm64", "standalone-runtime-diagnostics-x86_64",
+        }
+        promo = {"standalone-tag-promotion-arm64", "standalone-tag-promotion-x86_64"}
+        collect = mock.Mock(return_value={"workflows": [{"runId": 42}]})
+        with mock.patch.object(agent, "artifact_names", side_effect=[promo, expected]), \
+                mock.patch.object(agent.runpy, "run_path", return_value={"collect": collect}):
+            mac_run, tag_run = agent.resolve_promoted_mac_run(tag, sha, 99, expected)
+        self.assertEqual((mac_run, tag_run), (42, 99))
+        collect.assert_called_once_with(sha, workflows=("macos-standalone.yml",), branch="main")
+
+        # Missing artifacts on main run fails closed
+        with mock.patch.object(agent, "artifact_names", side_effect=[promo, {"only-one"}]), \
+                mock.patch.object(agent.runpy, "run_path", return_value={"collect": collect}):
+            with self.assertRaisesRegex(ValueError, "lacks encrypted runtimes"):
+                agent.resolve_promoted_mac_run(tag, sha, 99, expected)
+
+    def test_local_transfer_cache_reuses_only_exact_sha256_verified_cms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "transfer-cache"
+            dest = root / "encrypted"
+            sha = "a" * 40
+            candidate = {"commit": sha, "mac_run": 555}
+            run_dir = cache / "555" / "arm64"
+            run_dir.mkdir(parents=True)
+            cms = run_dir / "standalone-arm64.cms"
+            cms.write_bytes(b"encrypted-runtime-bytes")
+            meta = {
+                "schema": 1,
+                "source_id": sha,
+                "arch": "arm64",
+                "ciphertext_sha256": agent.digest(cms),
+                "ci": {"github_run_id": "555", "github_job": "runtime"},
+            }
+            (run_dir / "standalone-arm64.transfer.json").write_text(json.dumps(meta))
+            self.assertTrue(agent.reuse_local_transfer_cache(candidate, "arm64", dest, cache_root=cache))
+            self.assertEqual((dest / "standalone-arm64.cms").read_bytes(), b"encrypted-runtime-bytes")
+
+            # Tampered ciphertext fails closed and returns False (forcing remote download)
+            cms.write_bytes(b"tampered-bytes")
+            self.assertFalse(agent.reuse_local_transfer_cache(candidate, "arm64", root / "dest2", cache_root=cache))
+
     def linux_assets(self, number, *, bookworm=False):
         plan = runpy.run_path(str(ROOT / "script" / "artifact-plan.py"))
         names = sorted(plan["release_filenames"](number))

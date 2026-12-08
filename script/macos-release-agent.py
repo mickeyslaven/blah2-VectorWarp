@@ -255,6 +255,20 @@ def artifact_names(run_id):
     return {entry["name"] for entry in data.get("artifacts", []) if not entry.get("expired")}
 
 
+def resolve_promoted_mac_run(tag, commit, run_id, expected):
+    names = artifact_names(run_id)
+    if expected <= names:
+        return run_id, None
+    promotion = {f"standalone-tag-promotion-{arch}" for arch in ARCHES}
+    if promotion <= names:
+        gate = runpy.run_path(str(ROOT / "script/verify-release-ci.py"))
+        main_mac = gate["collect"](commit, workflows=("macos-standalone.yml",), branch="main")["workflows"][0]
+        main_run_id = main_mac["runId"]
+        if expected <= artifact_names(main_run_id):
+            return main_run_id, run_id
+    raise ValueError("successful hosted Mac run lacks encrypted runtimes or diagnostics")
+
+
 def check_candidate(settings):
     entry = choose_release(release_list())
     if not entry:
@@ -272,13 +286,14 @@ def check_candidate(settings):
     required_linux_assets(detail, tag)
     commit = trusted_tag(settings["checkout"], tag)
     runs = reviewed_runs(tag, commit)
-    run_id = runs['mac_run']
-    names = artifact_names(run_id)
     expected = {f"standalone-encrypted-{arch}-{commit}" for arch in ARCHES}
     expected.update(f"standalone-runtime-diagnostics-{arch}" for arch in ARCHES)
-    if not expected <= names:
-        raise ValueError("successful hosted Mac run lacks encrypted runtimes or diagnostics")
-    return {"tag": tag, "commit": commit, **runs, "draft": detail["isDraft"]}
+    mac_run, mac_tag_run = resolve_promoted_mac_run(tag, commit, runs["mac_run"], expected)
+    result = {"tag": tag, "commit": commit, "linux_run": runs["linux_run"],
+              "mac_run": mac_run, "draft": detail["isDraft"]}
+    if mac_tag_run is not None:
+        result["mac_tag_run"] = mac_tag_run
+    return result
 
 
 def ensure_checkout(settings, candidate, work):
@@ -291,6 +306,29 @@ def ensure_checkout(settings, candidate, work):
     return source
 
 
+def reuse_local_transfer_cache(candidate, arch, encrypted, cache_root=None):
+    """Reuse a SHA-256-verified local .cms runtime built on this same Mac."""
+    root = Path(cache_root) if cache_root is not None else (Path.home() / ".cache/vectorwarp-standalone-transfer")
+    local_dir = root / str(candidate["mac_run"]) / arch
+    cms = local_dir / f"standalone-{arch}.cms"
+    meta_path = local_dir / f"standalone-{arch}.transfer.json"
+    if not (cms.is_file() and meta_path.is_file()) or cms.is_symlink() or meta_path.is_symlink():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if (meta.get("source_id") != candidate["commit"] or
+            meta.get("arch") != arch or
+            str((meta.get("ci") or {}).get("github_run_id")) != str(candidate["mac_run"]) or
+            meta.get("ciphertext_sha256") != digest(cms)):
+        return False
+    encrypted.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cms, encrypted / cms.name)
+    shutil.copy2(meta_path, encrypted / meta_path.name)
+    return True
+
+
 def download_and_decrypt(settings, candidate, work):
     runtimes = {}
     diagnostics = {}
@@ -301,8 +339,9 @@ def download_and_decrypt(settings, candidate, work):
         diagnostic = root / "diagnostic"
         if not (encrypted / f"standalone-{arch}.cms").is_file() or not (
                 encrypted / f"standalone-{arch}.transfer.json").is_file():
-            command("gh", "run", "download", str(candidate["mac_run"]), "--name",
-                    f"standalone-encrypted-{arch}-{candidate['commit']}", "--dir", encrypted)
+            if not reuse_local_transfer_cache(candidate, arch, encrypted):
+                command("gh", "run", "download", str(candidate["mac_run"]), "--name",
+                        f"standalone-encrypted-{arch}-{candidate['commit']}", "--dir", encrypted)
         if not (diagnostic / "standalone-provenance/inventory.json").is_file() or not (
                 diagnostic / "standalone-provenance/header-input-versions.txt").is_file() or not (
                 diagnostic / "standalone-provenance/cpp-httplib-formula.rb").is_file() or not (
@@ -470,8 +509,16 @@ def release_files(settings, candidate, work, package, archive, submission, revie
 
 def upload_and_publish(candidate, assets):
     tag = candidate["tag"]
-    if reviewed_runs(tag, candidate['commit']) != {key: candidate[key] for key in ('linux_run', 'mac_run')}:
+    current = reviewed_runs(tag, candidate['commit'])
+    expected_mac_run = candidate.get("mac_tag_run", candidate["mac_run"])
+    if current != {"linux_run": candidate["linux_run"], "mac_run": expected_mac_run}:
         raise ValueError('reviewed release runs changed before publication')
+    if candidate.get("mac_tag_run") is not None:
+        expected = {f"standalone-encrypted-{arch}-{candidate['commit']}" for arch in ARCHES}
+        expected.update(f"standalone-runtime-diagnostics-{arch}" for arch in ARCHES)
+        resolved_mac, _ = resolve_promoted_mac_run(tag, candidate["commit"], current["mac_run"], expected)
+        if resolved_mac != candidate["mac_run"]:
+            raise ValueError('reviewed release runs changed before publication')
     detail = release_detail(tag)
     required_linux_assets(detail, tag)
     remote = {entry["name"]: entry for entry in detail["assets"]}
