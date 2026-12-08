@@ -194,8 +194,14 @@ For source builds and additional installation options, see the
 ## Learn more
 
 - [Receiver, recording, and replay setup](docs/SETUP.md)
+- [Web interface guide](docs/WEB_UI.md)
 - [GPU acceleration](docs/GPU_ACCELERATION.md)
+- [macOS installation and GPU setup](docs/MACOS.md)
 - [Bearing and bistatic geolocation](docs/BEARING_GEOLOCATION.md)
+- [Multi-node federation](docs/node-federation.md)
+- [Modulation-aware reference reconstruction](docs/reference-reconstruction.md)
+- [Portable transmitter catalog import](docs/transmitter-catalog.md)
+- [Benchmark evidence](docs/benchmarks/README.md)
 - [3lips multi-node setup](docs/3LIPS_SETUP.md)
 
 ## Citing VectorWarp
