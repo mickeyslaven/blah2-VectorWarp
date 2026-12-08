@@ -505,7 +505,7 @@ float beamScoreShared(uint beam,uint channels,bool adaptive){
 }
 bool excluded(uint beam,uint selected,uint fine,uint radius){uint d=beam>selected?beam-selected:selected-beam;return min(d,fine-d)<=radius;}
 void reduceMaxScore(uint lane,float localVal,uint localIdx){
- sh_redVal[lane]=localVal;sh_redIdx[lane]=localIdx;barrier();
+ barrier();sh_redVal[lane]=localVal;sh_redIdx[lane]=localIdx;barrier();
  for(uint stride=64u;stride>0u;stride>>=1u){
   if(lane<stride){
    float ov=sh_redVal[lane+stride];uint oi=sh_redIdx[lane+stride];

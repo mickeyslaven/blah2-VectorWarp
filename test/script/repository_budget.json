@@ -19936,7 +19936,7 @@
     {
       "metric": "context_characters:production",
       "from": 9889801,
-      "to": 9899174,
+      "to": 9899184,
       "owner": "perf/gpu-bearing-replay-unification",
       "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
       "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
@@ -19945,7 +19945,7 @@
     {
       "metric": "context_characters:qualified-private-gpu",
       "from": 974447,
-      "to": 993572,
+      "to": 993582,
       "owner": "perf/gpu-bearing-replay-unification",
       "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
       "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
@@ -20323,7 +20323,7 @@
     {
       "metric": "context_tokens:production",
       "from": 2505164,
-      "to": 2511386,
+      "to": 2511390,
       "owner": "perf/gpu-bearing-replay-unification",
       "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
       "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
@@ -20332,7 +20332,7 @@
     {
       "metric": "context_tokens:qualified-private-gpu",
       "from": 286086,
-      "to": 291580,
+      "to": 291584,
       "owner": "perf/gpu-bearing-replay-unification",
       "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
       "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
