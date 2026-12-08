@@ -159,8 +159,8 @@ inline uint32_t chooseType(uint32_t compatible, uint32_t required,
     const uint32_t matched = type.flags & preferred;
     uint32_t score = 0;
     if (required & hostVisible) {
-      if (matched & hostCached) score += 8u;
-      if (matched & deviceLocal) score += 4u;
+      if (matched & deviceLocal) score += 8u;
+      if (matched & hostCached) score += 4u;
       if (matched & hostCoherent) score += 2u;
       if ((type.flags & (deviceLocal | hostCached)) == (deviceLocal | hostCached)) score += 1u;
     } else if (preferred == 0u && (required & deviceLocal)) {
