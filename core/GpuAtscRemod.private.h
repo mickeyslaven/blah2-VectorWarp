@@ -29,6 +29,13 @@ public:
     double totalMs = 0.0;
   };
 
+  // Transient per-CPI scratch buffers shared across sequential lanes in SharedLanePool.
+  // Saves ~200-250 MB per additional lane (~0.8-1.0 GB across 5 lanes on 8 GB M2 Air).
+  struct SharedScratch {
+    std::shared_ptr<Buffer> rawF32, r2x, zBuf, fftA, fftB, fftZ, hBank, yEq, aClean, clutterOut;
+    std::shared_ptr<Buffer> rmsPartialsHost, pilotDecimHost, winExtractHost, z3PackedHost, merPartialsHost;
+  };
+
 private:
   static constexpr double kPi = 3.14159265358979323846;
   static constexpr uint32_t kFft8k = 8192u;
@@ -127,34 +134,34 @@ private:
   Buffer* ambigOut_ = nullptr;
   std::unique_ptr<Buffer> state_; // 32 x uint32 AtscPilotReceipt compatible
 
-  // Persistent device-local scratch buffers (ZERO per-CPI allocation!)
-  std::unique_ptr<Buffer> rawF32_;      // N * 8
-  std::unique_ptr<Buffer> r2x_;         // 2 * N * 8 (also reused as uTx in Stage 7!)
-  std::unique_ptr<Buffer> zBuf_;        // maxSyms * 8 (also reused as xUnitNoPilot in Stage 7!)
-  std::unique_ptr<Buffer> fftA_;        // kFftChunk * 16384 * 8
-  std::unique_ptr<Buffer> fftB_;        // kFftChunk * 16384 * 8
-  std::unique_ptr<Buffer> fftZ_;        // kFftChunk * 16384 * 8
-  std::unique_ptr<Buffer> hBank_;       // kMaxFields * 16384 * 8
-  std::unique_ptr<Buffer> yEq_;         // maxSyms * 4
-  std::unique_ptr<Buffer> aClean_;      // maxSyms * 4
+  // Persistent device-local scratch buffers (shared across lanes when SharedScratch is provided!)
+  std::shared_ptr<Buffer> rawF32_;      // N * 8
+  std::shared_ptr<Buffer> r2x_;         // 2 * N * 8 (also reused as uTx in Stage 7!)
+  std::shared_ptr<Buffer> zBuf_;        // maxSyms * 8 (also reused as xUnitNoPilot in Stage 7!)
+  std::shared_ptr<Buffer> fftA_;        // kFftChunk * 16384 * 8
+  std::shared_ptr<Buffer> fftB_;        // kFftChunk * 16384 * 8
+  std::shared_ptr<Buffer> fftZ_;        // kFftChunk * 16384 * 8
+  std::shared_ptr<Buffer> hBank_;       // kMaxFields * 16384 * 8
+  std::shared_ptr<Buffer> yEq_;         // maxSyms * 4
+  std::shared_ptr<Buffer> aClean_;      // maxSyms * 4
   std::unique_ptr<Buffer> kaiserLut_;   // 257 * 20 * 4
   std::unique_ptr<Buffer> hRrc8k_;      // 8192 * 4
   std::unique_ptr<Buffer> pn511Fft_;    // 16384 * 8
   std::unique_ptr<Buffer> tables16k_;   // 16384 * 16 (hVsb, mRc, 2*hRrc16k, inBand)
   std::unique_ptr<Buffer> knownSync_;   // 1408 * 4 (even + odd Field Sync)
 
-  // Small host-visible coherent control/staging buffers (tiny transfers only!)
-  std::unique_ptr<Buffer> rmsPartialsHost_;   // maxRmsWgs * 16
-  std::unique_ptr<Buffer> pilotDecimHost_;    // maxPilotSamples * 8
+  // Small host-visible coherent control/staging buffers (larger ones shared via SharedScratch!)
+  std::shared_ptr<Buffer> rmsPartialsHost_;   // maxRmsWgs * 16
+  std::shared_ptr<Buffer> pilotDecimHost_;    // maxPilotSamples * 8
   std::unique_ptr<Buffer> kaiserParamsHost_;  // 512 * 4
-  std::unique_ptr<Buffer> winExtractHost_;    // kMaxFields * 1152 * 8 (~590 KB)
+  std::shared_ptr<Buffer> winExtractHost_;    // kMaxFields * 1152 * 8 (~590 KB)
   std::unique_ptr<Buffer> pn511PeaksHost_;    // 512 * 16
-  std::unique_ptr<Buffer> ibdfeAuxHost_;      // (64 + kMaxFields * 256) * 16 (~260 KB)
+  std::unique_ptr<Buffer> ibdfeAuxHost_;      // (1024 + kMaxFields * 256) * 16 (~260 KB)
   std::unique_ptr<Buffer> daCorrHost_;        // 256 * 16 (4 KB)
-  std::unique_ptr<Buffer> z3PackedHost_;      // 12 * maxTilesPerBranch * 8 * 4 (~2.7 MB)
-  std::unique_ptr<Buffer> merPartialsHost_;   // maxMerWgs * 16 (~670 KB)
+  std::shared_ptr<Buffer> z3PackedHost_;      // 12 * maxTilesPerBranch * 4 * 4 (~2.7 MB)
+  std::shared_ptr<Buffer> merPartialsHost_;   // maxMerWgs * 16 (~670 KB)
   std::unique_ptr<Buffer> alignBlocksHost_;   // kMaxBlocks5ms * 16 (4 KB)
-  std::unique_ptr<Buffer> rsPatchHost_;       // maxSyms * 4? No, lazy/small 256 KB only if RS fixes symbols!
+  std::unique_ptr<Buffer> rsPatchHost_;       // unused
   std::unique_ptr<Buffer> stateHost_;         // 32 * 4
 
   // Reusable compute pipelines
@@ -219,7 +226,7 @@ private:
   // Safe non-throwing coherent host read helper (does not trip resident strictSignalInterval guard
   // because these are internal pre-clutter reference-conditioning staging buffers).
   void syncHostRead(Buffer& buf, uint64_t bytes) const {
-    if (buf.properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) return;
+    if (!bytes || (buf.properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) return;
     const auto range = gpu_memory::alignedRange(0, bytes, buf.allocationBytes,
       context_.candidate.properties.limits.nonCoherentAtomSize);
     VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
@@ -230,7 +237,7 @@ private:
   }
 
   void syncHostWrite(Buffer& buf, uint64_t bytes) const {
-    if (buf.properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) return;
+    if (!bytes || (buf.properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) return;
     const auto range = gpu_memory::alignedRange(0, bytes, buf.allocationBytes,
       context_.candidate.properties.limits.nonCoherentAtomSize);
     VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
@@ -443,9 +450,9 @@ private:
     outNorm = (segPow > 1e-24) ? (std::abs(c) / (std::sqrt(segPow) * pn511TmplNorm_)) : 0.0;
   }
 
-  // Write 32-word GPU state buffer whose first 22 words conform 100% to AtscPilotReceipt::decode
+  // Build 32-word GPU state buffer whose first 22 words conform 100% to AtscPilotReceipt::decode
   // (zero wire ABI change!) and words[22..31] carry full remodulation telemetry + "RMD1" marker.
-  void updateStateReceipt(const Metrics& m) {
+  std::array<uint32_t, 32> buildStateReceiptWords(const Metrics& m) const {
     using namespace ::blah2::conditioning;
     std::array<uint32_t, 32> words{};
     auto putD = [&](uint32_t at, double v) {
@@ -478,12 +485,13 @@ private:
     words[29] = static_cast<uint32_t>(m.rsCorrectedSegments);
     words[30] = static_cast<uint32_t>(m.rsUncorrectedSegments);
     words[31] = samples_;
+    return words;
+  }
 
-    std::memcpy(stateHost_->mapped, words.data(), sizeof(words));
-    syncHostWrite(*stateHost_, sizeof(words));
+  void updateStateReceipt(const Metrics& m) {
+    const auto words = buildStateReceiptWords(m);
     beginCmd();
-    VkBufferCopy cp{0, 0, sizeof(words)};
-    vkCmdCopyBuffer(cmd_, stateHost_->handle, state_->handle, 1, &cp);
+    vkCmdUpdateBuffer(cmd_, state_->handle, 0, sizeof(words), words.data());
     endAndSubmit("ATSC remod state receipt update");
   }
 
@@ -772,7 +780,8 @@ public:
                  uint32_t srcOffset = 0,
                  std::shared_ptr<Buffer> sharedAmbig = {},
                  Buffer* externalClutter = nullptr,
-                 Buffer* externalAmbig = nullptr)
+                 Buffer* externalAmbig = nullptr,
+                 std::shared_ptr<SharedScratch> sharedScratch = {})
       : context_(context), config_(cfg), samples_(samples), srcOffset_(srcOffset), raw_(&raw) {
     using namespace ::blah2::conditioning;
     if (!samples_ || cfg.sampleRateHz < kAtscMinimumSampleRateHz) {
@@ -799,12 +808,24 @@ public:
     constexpr auto hostVis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     constexpr auto hostPref = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
+    auto reuseOrAlloc = [&](std::shared_ptr<Buffer>* slot, uint64_t bytes,
+                            VkMemoryPropertyFlags req, VkMemoryPropertyFlags pref = 0) -> std::shared_ptr<Buffer> {
+      if (slot && *slot && (*slot)->bytes >= bytes && &(*slot)->context == &context_ &&
+          ((*slot)->properties & req) == req) {
+        return *slot;
+      }
+      auto buf = std::make_shared<Buffer>(context_, bytes, req, pref);
+      if (slot) *slot = buf;
+      return buf;
+    };
+
     // Clutter output (FP64 uvec4[])
     if (externalClutter && externalClutter->bytes >= uint64_t(samples_) * 16u &&
         &externalClutter->context == &context_) {
       clutterOut_ = externalClutter;
     } else {
-      clutterOwned_ = std::make_shared<Buffer>(context_, uint64_t(samples_) * 16u, devLocal);
+      clutterOwned_ = reuseOrAlloc(sharedScratch ? &sharedScratch->clutterOut : nullptr,
+                                   uint64_t(samples_) * 16u, devLocal);
       clutterOut_ = clutterOwned_.get();
     }
 
@@ -824,20 +845,20 @@ public:
     state_ = std::make_unique<Buffer>(context_, 32u * 4u, devLocal);
     stateHost_ = std::make_unique<Buffer>(context_, 32u * 4u, hostVis, hostPref);
 
-    // Device-local scratch buffers (reused across stages!)
-    rawF32_ = std::make_unique<Buffer>(context_, uint64_t(samples_) * 8u, devLocal);
+    // Device-local scratch buffers (shared across sequential lanes via SharedScratch!)
+    rawF32_ = reuseOrAlloc(sharedScratch ? &sharedScratch->rawF32 : nullptr, uint64_t(samples_) * 8u, devLocal);
     // r2x_ must hold max(2 * samples_, maxSyms_) vec2s (reused as uTx in Stage 7!)
     const uint64_t r2xElems = std::max<uint64_t>(2ull * samples_, maxSyms_);
-    r2x_ = std::make_unique<Buffer>(context_, r2xElems * 8u, devLocal);
+    r2x_ = reuseOrAlloc(sharedScratch ? &sharedScratch->r2x : nullptr, r2xElems * 8u, devLocal);
     // zBuf_ holds max(maxSyms_, samples_) vec2s (reused as xUnitNoPilot in Stage 7!)
     const uint64_t zElems = std::max<uint64_t>(maxSyms_, samples_);
-    zBuf_ = std::make_unique<Buffer>(context_, zElems * 8u, devLocal);
-    fftA_ = std::make_unique<Buffer>(context_, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
-    fftB_ = std::make_unique<Buffer>(context_, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
-    fftZ_ = std::make_unique<Buffer>(context_, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
-    hBank_ = std::make_unique<Buffer>(context_, uint64_t(kMaxFields) * kFft16k * 8u, devLocal);
-    yEq_ = std::make_unique<Buffer>(context_, uint64_t(maxSyms_) * 4u, devLocal);
-    aClean_ = std::make_unique<Buffer>(context_, uint64_t(maxSyms_) * 4u, devLocal);
+    zBuf_ = reuseOrAlloc(sharedScratch ? &sharedScratch->zBuf : nullptr, zElems * 8u, devLocal);
+    fftA_ = reuseOrAlloc(sharedScratch ? &sharedScratch->fftA : nullptr, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
+    fftB_ = reuseOrAlloc(sharedScratch ? &sharedScratch->fftB : nullptr, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
+    fftZ_ = reuseOrAlloc(sharedScratch ? &sharedScratch->fftZ : nullptr, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
+    hBank_ = reuseOrAlloc(sharedScratch ? &sharedScratch->hBank : nullptr, uint64_t(kMaxFields) * kFft16k * 8u, devLocal);
+    yEq_ = reuseOrAlloc(sharedScratch ? &sharedScratch->yEq : nullptr, uint64_t(maxSyms_) * 4u, devLocal);
+    aClean_ = reuseOrAlloc(sharedScratch ? &sharedScratch->aClean : nullptr, uint64_t(maxSyms_) * 4u, devLocal);
 
     // Immutable constant tables on device
     kaiserLut_ = std::make_unique<Buffer>(context_, 257u * 20u * 4u, devLocal);
@@ -846,16 +867,21 @@ public:
     tables16k_ = std::make_unique<Buffer>(context_, kFft16k * 16u, devLocal);
     knownSync_ = std::make_unique<Buffer>(context_, 1408u * 4u, devLocal);
 
-    // Tiny host-visible coherent control/staging buffers
-    rmsPartialsHost_ = std::make_unique<Buffer>(context_, uint64_t(maxRmsWgs_) * 16u, hostVis, hostPref);
-    pilotDecimHost_ = std::make_unique<Buffer>(context_, uint64_t(maxPilotSamples_) * 8u, hostVis, hostPref);
+    // Tiny host-visible coherent control/staging buffers (larger ones shared via SharedScratch!)
+    rmsPartialsHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->rmsPartialsHost : nullptr,
+                                    uint64_t(maxRmsWgs_) * 16u, hostVis, hostPref);
+    pilotDecimHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->pilotDecimHost : nullptr,
+                                   uint64_t(maxPilotSamples_) * 8u, hostVis, hostPref);
     kaiserParamsHost_ = std::make_unique<Buffer>(context_, 512u * 4u, hostVis, hostPref);
-    winExtractHost_ = std::make_unique<Buffer>(context_, uint64_t(kMaxFields) * 1152u * 8u, hostVis, hostPref);
+    winExtractHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->winExtractHost : nullptr,
+                                   uint64_t(kMaxFields) * 1152u * 8u, hostVis, hostPref);
     pn511PeaksHost_ = std::make_unique<Buffer>(context_, 512u * 16u, hostVis, hostPref);
     ibdfeAuxHost_ = std::make_unique<Buffer>(context_, uint64_t(1024u + kMaxFields * 256u) * 16u, hostVis, hostPref);
     daCorrHost_ = std::make_unique<Buffer>(context_, 256u * 16u, hostVis, hostPref);
-    z3PackedHost_ = std::make_unique<Buffer>(context_, uint64_t(12u) * maxTilesPerBranch_ * kTileWords * 4u, hostVis, hostPref);
-    merPartialsHost_ = std::make_unique<Buffer>(context_, uint64_t(maxMerWgs_) * 16u, hostVis, hostPref);
+    z3PackedHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->z3PackedHost : nullptr,
+                                 uint64_t(12u) * maxTilesPerBranch_ * kTileWords * 4u, hostVis, hostPref);
+    merPartialsHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->merPartialsHost : nullptr,
+                                    uint64_t(maxMerWgs_) * 16u, hostVis, hostPref);
     alignBlocksHost_ = std::make_unique<Buffer>(context_, uint64_t(kMaxBlocks5ms + 4u) * 16u, hostVis, hostPref);
 
     // Compile & bind all 15 compute pipelines once!
@@ -917,7 +943,7 @@ public:
     cai.commandBufferCount = 1;
     check(vkAllocateCommandBuffers(context_.device, &cai, &cmd_), "ATSC remod cmd alloc");
 
-    // Precompute and upload immutable tables (Kaiser 20-tap LUT, hRrc8k, hVsb/mRc/hRrc16k, PN511 FFT, KnownSync)
+    // Precompute and upload immutable tables (Kaiser 20-tap LUT, hRrc8k, hVsb/mRc/hRrc16k, PN511 FFT, KnownSync, 16K FFT Twiddles)
     uploadImmutableTables(fs);
 
     // Precompute PN511/PN63 templates & Ridge LS pseudoinverses on host
@@ -1024,23 +1050,25 @@ public:
       UnpackPush up0{samples_, 0u, samples_, pilotDecim_, fLo, fHi, srcOffset_, 0u};
       dispatch1D(cmd_, *unpackK_, up0, maxRmsWgs_);
       scopedComputeBarrier(cmd_);
+      UnpackPush up3{maxRmsWgs_, 3u, samples_, pilotDecim_, fLo, fHi, srcOffset_, 0u};
+      dispatch1D(cmd_, *unpackK_, up3, 1u);
       UnpackPush up1{pilotCount, 1u, samples_, pilotDecim_, fLo, fHi, srcOffset_, 0u};
       dispatch1D(cmd_, *unpackK_, up1, (pilotCount + 127u) / 128u);
       computeToHostBarrier(cmd_);
       endAndSubmit("ATSC remod phase 1 unpack+pilot");
     }
 
-    syncHostRead(*rmsPartialsHost_, uint64_t(maxRmsWgs_) * 16u);
+    syncHostRead(*rmsPartialsHost_, 16u);
     syncHostRead(*pilotDecimHost_, uint64_t(pilotCount) * 8u);
 
     double totalPow = 0.0;
-    const auto* rmsP = static_cast<const uint32_t*>(rmsPartialsHost_->mapped);
-    for (uint32_t w = 0; w < maxRmsWgs_; ++w) {
-      if (rmsP[4u * w + 2u] != 0u) return finishFail("non_finite_input");
+    {
+      const auto* rmsP = static_cast<const uint32_t*>(rmsPartialsHost_->mapped);
+      if (rmsP[2u] != 0u) return finishFail("non_finite_input");
       float hi = 0.0f, lo = 0.0f;
-      std::memcpy(&hi, &rmsP[4u * w + 0u], 4);
-      std::memcpy(&lo, &rmsP[4u * w + 1u], 4);
-      totalPow += double(hi) + double(lo);
+      std::memcpy(&hi, &rmsP[0u], 4);
+      std::memcpy(&lo, &rmsP[1u], 4);
+      totalPow = double(hi) + double(lo);
     }
     const double inputRms = std::sqrt(totalPow / double(samples_));
     if (!(inputRms > 0.0) || !std::isfinite(inputRms)) return finishFail("zero_input_energy");
@@ -1146,6 +1174,7 @@ public:
       syncHostWrite(*kaiserParamsHost_, 32u);
     }
 
+    const uint32_t acqBlocks = (acqSyms + 15359u) / 15360u;
     {
       const auto [cfoLo, cfoHi] = f64Bits(-pilotCfoHz / fs);
       beginCmd();
@@ -1172,54 +1201,47 @@ public:
         scopedComputeBarrier(cmd_);
       }
 
-      // Resample first ~1.05 fields (acqSyms) into zBuf_ & find zMean!
+      // Resample first ~1.05 fields (acqSyms) into zBuf_, find zMean -> peakOut[511],
+      // and run PN511 16K FFT cross-correlation + peak reduce in the SAME submit!
       KaiserPush kp{acqSyms, 0u, 2u * samples_, acqSyms, 1u /*applyPosJ*/, 0u, 0u, 0u};
       dispatch1D(cmd_, *kaiserR2xToZ_, kp, (acqSyms + 127u) / 128u);
       scopedComputeBarrier(cmd_);
 
       Pn511Push pp0{128u, 0u, acqSyms, 0u, 0.0f, 0.0f, 0u, 0u};
       dispatch1D(cmd_, *pn511K_, pp0, 1u);
-      computeToHostBarrier(cmd_);
-      endAndSubmit("ATSC remod phase 2 RRC+acq");
-    }
-    const auto tP3 = std::chrono::steady_clock::now();
-    tm.rrcUpsampleMs = std::chrono::duration<double, std::milli>(tP3 - tP2).count();
+      scopedComputeBarrier(cmd_);
 
-    // =========================================================================
-    // PHASE 3: GPU PN511 FFT Correlation -> Field Sync 0 -> Narrow Window Track -> SCO Lock
-    // =========================================================================
-    syncHostRead(*pn511PeaksHost_, 16u);
-    const auto* peakPtr = static_cast<const float*>(pn511PeaksHost_->mapped);
-    const float zMeanRe = peakPtr[0], zMeanIm = peakPtr[1];
-    const std::complex<double> zMeanAcq(zMeanRe, zMeanIm);
-
-    const uint32_t acqBlocks = (acqSyms + 15359u) / 15360u;
-    {
-      beginCmd();
       for (uint32_t b0 = 0; b0 < acqBlocks; b0 += kFftChunk) {
         const uint32_t nb = std::min(kFftChunk, acqBlocks - b0);
-        Pn511Push pp1{nb * kFft16k, 1u, acqSyms, b0, zMeanRe, zMeanIm, nb, 0u};
+        Pn511Push pp1{nb * kFft16k, 1u, acqSyms, b0, 0.0f, 0.0f, nb, 0u};
         dispatch1D(cmd_, *pn511K_, pp1, (pp1.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
 
         dispatchFft(cmd_, kFft16k, nb, false, 1.0f, false);
 
-        Pn511Push pp2{nb * kFft16k, 2u, acqSyms, b0, zMeanRe, zMeanIm, nb, 0u};
+        Pn511Push pp2{nb * kFft16k, 2u, acqSyms, b0, 0.0f, 0.0f, nb, 0u};
         dispatch1D(cmd_, *pn511K_, pp2, (pp2.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
 
         dispatchFft(cmd_, kFft16k, nb, true, 1.0f / float(kFft16k), false);
 
-        Pn511Push pp3{nb * 8u * 128u, 3u, acqSyms, b0, zMeanRe, zMeanIm, nb, 0u};
+        Pn511Push pp3{nb * 8u * 128u, 3u, acqSyms, b0, 0.0f, 0.0f, nb, 0u};
         dispatch1D(cmd_, *pn511K_, pp3, nb * 8u);
         scopedComputeBarrier(cmd_);
       }
       computeToHostBarrier(cmd_);
-      endAndSubmit("ATSC remod phase 3 PN511 corr");
+      endAndSubmit("ATSC remod phase 2+3 RRC+acq+PN511 corr");
     }
+    const auto tP3 = std::chrono::steady_clock::now();
+    tm.rrcUpsampleMs = std::chrono::duration<double, std::milli>(tP3 - tP2).count();
 
+    // =========================================================================
+    // PHASE 3: Read zMean + PN511 Peaks -> Field Sync 0 -> Narrow Window Track -> SCO Lock
+    // =========================================================================
     const uint32_t numSubTiles = acqBlocks * 8u;
-    syncHostRead(*pn511PeaksHost_, uint64_t(numSubTiles) * 16u);
+    syncHostRead(*pn511PeaksHost_, 512u * 16u);
+    const auto* peakPtr = static_cast<const float*>(pn511PeaksHost_->mapped);
+    const std::complex<double> zMeanAcq(peakPtr[511u * 4u + 0u], peakPtr[511u * 4u + 1u]);
     uint32_t bestFs0Cand = 0u;
     float bestFs0Mag2 = -1.0f;
     for (uint32_t st = 0; st < numSubTiles; ++st) {
@@ -1650,8 +1672,8 @@ public:
       metrics.preEqualizerMerDb = 10.0 * std::log10(21.0 / std::max(preMse / double(kAtscFieldSyncKnownSymbols), 1e-12));
     }
 
-    auto uploadAndFftCirs = [&]() {
-      const uint32_t F = static_cast<uint32_t>(fieldCirs.size());
+    auto stageCirsHost = [&]() -> uint32_t {
+      const uint32_t F = channelStaticAcrossCpi ? 1u : static_cast<uint32_t>(fieldCirs.size());
       auto* aux = static_cast<float*>(ibdfeAuxHost_->mapped);
       for (uint32_t f = 0; f < F; ++f) {
         for (uint32_t l = 0; l < cirLen_; ++l) {
@@ -1663,29 +1685,31 @@ public:
         }
       }
       syncHostWrite(*ibdfeAuxHost_, uint64_t(1024u + F * cirLen_) * 16u);
-      beginCmd();
-      transferToComputeBarrier(cmd_);
+      return F;
+    };
+    auto recordCirFfts = [&](VkCommandBuffer cb, uint32_t F) {
       for (uint32_t f0 = 0; f0 < F; f0 += kFftChunk) {
         const uint32_t nf = std::min(kFftChunk, F - f0);
         IbdfePush ip0{nf * kFft16k, 0u, numSyms, f0, 0.0f, 0.0f, sumMRc_, lPre_, lPost_, 0u, 0u, 0u};
-        dispatch1D(cmd_, *ibdfeK_, ip0, (ip0.count + 127u) / 128u);
-        scopedComputeBarrier(cmd_);
-        dispatchFft(cmd_, kFft16k, nf, false, 1.0f, false);
+        dispatch1D(cb, *ibdfeK_, ip0, (ip0.count + 127u) / 128u);
+        scopedComputeBarrier(cb);
+        dispatchFft(cb, kFft16k, nf, false, 1.0f, false);
         if (f0 == 0u) {
           IbdfePush ip1{nf * kFft16k, 1u, numSyms, 0u, 0.0f, 0.0f, sumMRc_, lPre_, lPost_, 0u, 0u, 0u};
-          dispatch1D(cmd_, *ibdfeK_, ip1, (ip1.count + 127u) / 128u);
+          dispatch1D(cb, *ibdfeK_, ip1, (ip1.count + 127u) / 128u);
+          scopedComputeBarrier(cb);
         } else {
-          computeToTransferBarrier(cmd_);
+          computeToTransferBarrier(cb);
           VkBufferCopy cp{0, uint64_t(f0) * kFft16k * 8u, uint64_t(nf) * kFft16k * 8u};
-          vkCmdCopyBuffer(cmd_, fftA_->handle, hBank_->handle, 1, &cp);
-          transferToComputeBarrier(cmd_);
+          vkCmdCopyBuffer(cb, fftA_->handle, hBank_->handle, 1, &cp);
+          transferToComputeBarrier(cb);
         }
       }
-      endAndSubmit("ATSC remod CIR 16K FFT");
     };
 
-    // Apply GPU piecewise-linear LO de-rotation to zBuf_ if >= 2 Field Syncs
-    if (hits.size() >= 2) {
+    // Prepare LO de-rotation knots on host (recorded inline with initial CIR FFT + Pass 0 IB-DFE!)
+    bool needLoDerotate = (hits.size() >= 2);
+    if (needLoDerotate) {
       auto* kp = static_cast<uint32_t*>(kaiserParamsHost_->mapped);
       for (std::size_t i = 0; i < hits.size(); ++i) {
         const float pf = float(symPos[i]), phf = float(unwrappedPhase[i]);
@@ -1693,13 +1717,8 @@ public:
         std::memcpy(&kp[16u + 2u * i + 1u], &phf, 4);
       }
       syncHostWrite(*kaiserParamsHost_, (16u + 2u * hits.size()) * 4u);
-      beginCmd();
-      transferToComputeBarrier(cmd_);
-      KaiserPush kdp{numSyms, 2u, numSyms, numSyms, 0u, static_cast<uint32_t>(hits.size()), 0u, 0u};
-      dispatch1D(cmd_, *kaiserR2xToZ_, kdp, (numSyms + 127u) / 128u);
-      endAndSubmit("ATSC remod LO phase derotate");
     }
-    uploadAndFftCirs();
+    uint32_t pendingCirF = stageCirsHost();
 
     const auto tP5 = std::chrono::steady_clock::now();
     tm.cirSolveMs = std::chrono::duration<double, std::milli>(tP5 - tP4).count();
@@ -1729,7 +1748,7 @@ public:
         const double midSym = double(outPos) + 0.5 * double(validCnt);
         uint32_t idx0 = 0, idx1 = 0;
         float w = 0.0f;
-        if (validFsStarts.size() > 1) {
+        if (!channelStaticAcrossCpi && validFsStarts.size() > 1) {
           if (midSym <= double(validFsStarts.front())) {
             idx0 = idx1 = 0u;
           } else if (midSym >= double(validFsStarts.back())) {
@@ -1767,9 +1786,25 @@ public:
       const float oneMinusRho2 = float(std::max(0.0, 1.0 - rho * rho));
       const bool writeZ3 = (pass + 1u == totalPasses) || (pass >= 1u);
 
-      // Single batched command buffer for ALL IB-DFE chunks + GPU tiled Viterbi + Sync/MER!
+      // Single batched command buffer: optional LO derotate + pending CIR FFTs + ALL IB-DFE chunks + Viterbi + Sync/MER + 1-WG MER reduce!
       beginCmd();
       transferToComputeBarrier(cmd_);
+      if (needLoDerotate) {
+        KaiserPush kdp{numSyms, 2u, numSyms, numSyms, 0u, static_cast<uint32_t>(hits.size()), 0u, 0u};
+        dispatch1D(cmd_, *kaiserR2xToZ_, kdp, (numSyms + 127u) / 128u);
+        scopedComputeBarrier(cmd_);
+        needLoDerotate = false;
+      }
+      if (pendingCirF > 0u) {
+        recordCirFfts(cmd_, pendingCirF);
+        pendingCirF = 0u;
+      }
+      if (channelStaticAcrossCpi) {
+        // Static-CIR fast path: compute mu ONCE (1 WG) and broadcast 1/mu to all eqBlocks!
+        IbdfePush ip3{128u, 3u, numSyms, 0u, gamma, oneMinusRho2, sumMRc_, 1u, eqBlocks, 0u, 0u, 0u};
+        dispatch1D(cmd_, *ibdfeK_, ip3, 1u);
+        scopedComputeBarrier(cmd_);
+      }
       for (uint32_t b0 = 0; b0 < eqBlocks; b0 += kFftChunk) {
         const uint32_t nb = std::min(kFftChunk, eqBlocks - b0);
 
@@ -1779,10 +1814,12 @@ public:
         scopedComputeBarrier(cmd_);
         dispatchFft(cmd_, kFft16k, nb, false, 1.0f, false);
 
-        // 2. Compute per-block mu
-        IbdfePush ip3{nb * 128u, 3u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
-        dispatch1D(cmd_, *ibdfeK_, ip3, nb);
-        scopedComputeBarrier(cmd_);
+        // 2. Compute per-block mu (skipped when channelStaticAcrossCpi already broadcast it!)
+        if (!channelStaticAcrossCpi) {
+          IbdfePush ip3{nb * 128u, 3u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
+          dispatch1D(cmd_, *ibdfeK_, ip3, nb);
+          scopedComputeBarrier(cmd_);
+        }
 
         if (pass == 0u) {
           IbdfePush ip4{nb * kFft16k, 4u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
@@ -1812,24 +1849,24 @@ public:
         scopedComputeBarrier(cmd_);
       }
 
-      // Run GPU Tile-Parallel 12-Way 4-State Soft-Decision Viterbi (local_size_x=32, on-chip shared SRAM!) + Sync Insert + MER!
+      // Run GPU Tile-Parallel 12-Way 4-State Soft-Decision Viterbi + Sync Insert + MER + 1-WG final MER reduce!
       ViterbiPush vp0{totalVitThreads, 0u, numSyms, fs0, mMin, tilesPerBranch, fs0OddU, writeZ3 ? 1u : 0u};
       dispatch1D(cmd_, *viterbiK_, vp0, (totalVitThreads + 31u) / 32u);
       scopedComputeBarrier(cmd_);
 
       ViterbiPush vp1{numSyms, 1u, numSyms, fs0, mMin, tilesPerBranch, fs0OddU, 0u};
       dispatch1D(cmd_, *syncMerK_, vp1, merWgs);
+      scopedComputeBarrier(cmd_);
+
+      ViterbiPush vp2{merWgs, 2u, numSyms, fs0, mMin, tilesPerBranch, fs0OddU, 0u};
+      dispatch1D(cmd_, *syncMerK_, vp2, 1u);
       computeToHostBarrier(cmd_);
       endAndSubmit("ATSC remod IB-DFE + Viterbi pass");
 
-      syncHostRead(*merPartialsHost_, uint64_t(merWgs) * 16u);
+      syncHostRead(*merPartialsHost_, 16u);
       const auto* merP = static_cast<const float*>(merPartialsHost_->mapped);
-      double mseSum = 0.0;
-      double misSum = 0.0;
-      for (uint32_t w = 0; w < merWgs; ++w) {
-        mseSum += double(merP[4u * w + 0u]);
-        misSum += double(merP[4u * w + 1u]);
-      }
+      const double mseSum = double(merP[0u]) + double(merP[1u]);
+      const double misSum = double(merP[2u]);
       const double mse = mseSum / double(numSyms);
       metrics.equalizerMse = mse;
       metrics.postEqualizerMerDb = 10.0 * std::log10(21.0 / std::max(mse, 1e-12));
@@ -1843,14 +1880,6 @@ public:
           finalFecStats = runFastParallelRsFec(
               static_cast<const uint32_t*>(z3PackedHost_->mapped),
               fs0, mMin, tilesPerBranch, numSyms, rsPatches);
-          if (!rsPatches.empty()) {
-            // Apply sparse RS symbol patches directly into device-local aClean_!
-            beginCmd();
-            for (const auto& [sIdx, lvl] : rsPatches) {
-              vkCmdUpdateBuffer(cmd_, aClean_->handle, uint64_t(sIdx) * 4u, 4u, &lvl);
-            }
-            endAndSubmit("ATSC remod RS symbol patches");
-          }
         }
         const auto tRs1 = std::chrono::steady_clock::now();
         tm.rsFecMs += std::chrono::duration<double, std::milli>(tRs1 - tRs0).count();
@@ -1870,7 +1899,6 @@ public:
               : validFsStarts[fIdx]);
           const uint32_t winLen = std::min(kDaWinSyms, numSyms);
           const uint32_t winStart = (center + winLen <= numSyms) ? center : (numSyms - winLen);
-          // Filter aClean[winStart .. winStart+winLen) by hVsb using 5 x 16K overlap-save blocks into r2x_[0..winLen)
           const uint32_t daBlocks = (winLen + 15359u) / 15360u;
           const uint32_t firstBlk = winStart / 15360u;
           const uint32_t alignedStart = firstBlk * 15360u;
@@ -1880,13 +1908,6 @@ public:
           dispatch1D(cmd_, *ibdfeK_, ip5, (ip5.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
           dispatchFft(cmd_, kFft16k, daBlocks, false, 1.0f, false);
-          // Multiply fftA by hVsb (reuse mode 8? Wait: mode 8 multiplies by H; let's just multiply by hVsb via mode 4?
-          // Even simpler: compute rzx & rxx with un-filtered aClean? NO, x must be hVsb-filtered!
-          // Look: in pass 0, hBank_ is untouched; wait — if we pass a dummy unit H? No, let's check:
-          // tables[k].x IS hVsb! In kIbdfeShader mode 8: fftA = fftA * hVsb * H. If we don't have a pure *hVsb mode,
-          // wait: we can run mode 8 ONLY if H=1, OR let's add a 4-line mode 12 in kIbdfeShader? Even easier:
-          // let's use kIbdfeShader mode 11? No, mode 11 is 2*hRrc16k!
-          // Let's add mode 12 (fftA *= tables[k].x) to kIbdfeShader — 3 lines, super clean!)
           IbdfePush ip12{daBlocks * kFft16k, 12u, numSyms, firstBlk, 0.0f, 0.0f, sumMRc_, daBlocks, 0u, 0u, 0u, 0u};
           dispatch1D(cmd_, *ibdfeK_, ip12, (ip12.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
@@ -1927,17 +1948,24 @@ public:
             }
           }
         }
-        uploadAndFftCirs();
+        // Stage refined CIRs on host; recordCirFfts runs inline at start of Pass 1 (saves 1 full fence!).
+        pendingCirF = stageCirsHost();
         curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * double(meanMRc_),
                                1e-5 * refCirPow * double(meanMRc_) * 4.0 * 22.5625);
       }
     }
 
-    // Compute channel-model fit correlation `remodCorrelation` on GPU over up to 32 blocks (491K symbols, 1 chunk!)
+    // Apply sparse RS symbol patches (if any) + compute channel-model fit correlation in ONE submit!
     {
       const uint32_t checkBlocks = std::min(eqBlocks, kFftChunk);
       const uint32_t startBlk = (eqBlocks > checkBlocks) ? ((eqBlocks - checkBlocks) / 2u) : 0u;
       beginCmd();
+      if (!rsPatches.empty()) {
+        for (const auto& [sIdx, lvl] : rsPatches) {
+          vkCmdUpdateBuffer(cmd_, aClean_->handle, uint64_t(sIdx) * 4u, 4u, &lvl);
+        }
+        transferToComputeBarrier(cmd_);
+      }
       IbdfePush ip5{checkBlocks * kFft16k, 5u, numSyms, startBlk, 0.0f, 0.0f, sumMRc_, checkBlocks, 0u, 0u, 0u, 0u};
       dispatch1D(cmd_, *ibdfeK_, ip5, (ip5.count + 127u) / 128u);
       scopedComputeBarrier(cmd_);
@@ -2149,12 +2177,18 @@ public:
       const double startCyc = -0.25 * startSymOffset;
       const float startCycFrac = float(startCyc - std::floor(startCyc + 0.5));
 
+      // Fold state receipt update directly into Stage 7 finalize submit (saves 1 full fence!).
+      metrics.applied = true;
+      metrics.reason = "qualified_atsc_full_remodulation";
+      const auto stateWords = buildStateReceiptWords(metrics);
+
       beginCmd();
       transferToComputeBarrier(cmd_);
       AlignPush ap2{samples_, 2u, samples_, numBlocks,
                     config_.suppressPilotInAmbiguityOutput ? 1u : 0u, 0u,
                     float(directMag), startCycFrac, 0u, 0u, startSlope, endSlope};
       dispatch1D(cmd_, *alignK_, ap2, (samples_ + 127u) / 128u);
+      vkCmdUpdateBuffer(cmd_, state_->handle, 0, sizeof(stateWords), stateWords.data());
       endAndSubmit("ATSC remod Stage 7 dual FP64 finalize");
     }
 
@@ -2165,12 +2199,9 @@ public:
     hasTrackedState_ = true;
     trackedCfoHz_ = metrics.cfoHz;
     trackedScoPpm_ = metrics.symbolClockOffsetPpm;
-    metrics.applied = true;
-    metrics.reason = "qualified_atsc_full_remodulation";
     metrics.processingMs = tm.totalMs;
     lastMetrics_ = metrics;
     lastTimings_ = tm;
-    updateStateReceipt(metrics);
     return metrics;
   }
 

@@ -38,7 +38,7 @@ void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGro
 constexpr const char* productSource=R"glsl(#version 450
 layout(local_size_x=128) in;layout(binding=0) buffer Work{vec2 work[];};layout(binding=1) readonly buffer Spectra{vec2 spectra[];};layout(binding=2) readonly buffer Lanes{uvec4 words[];};
 layout(push_constant) uniform P{uint count;uint channels;uint lanes;uint fft;uint hop;uint overlap;uint blocks;uint stride;uint inputSamples;uint inputRate;uint firstBlock;uint activeBlocks;}p;
-void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;if(i>=p.count)return;uint batch=i/p.fft,j=i-batch*p.fft,lane=(batch/p.blocks)/p.channels,spec=words[lane*4u+1u].w;vec2 a=work[i],b=spectra[spec*p.fft+j];work[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x)/float(p.fft);})glsl";
+void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;if(i>=p.count)return;uint batch=i/p.fft,j=i-batch*p.fft,lane=(batch/p.blocks)/p.channels,spec=words[lane*4u+1u].w;vec2 a=work[i],b=spectra[spec*p.fft+j];work[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);})glsl";
 constexpr const char* sharedPackSource=R"glsl(#version 450
 layout(local_size_x=128) in;layout(binding=0) readonly buffer Raw{vec2 raw[];};layout(binding=1) readonly buffer Lanes{uvec4 words[];};layout(binding=2) writeonly buffer Forward{vec2 forwardData[];};
 layout(push_constant) uniform P{uint count;uint channels;uint lanes;uint fft;uint hop;uint overlap;uint blocks;uint stride;uint inputSamples;uint inputRate;uint firstBlock;uint activeBlocks;}p;
@@ -47,13 +47,13 @@ constexpr const char* sharedProductSource=R"glsl(#version 450
 layout(local_size_x=128) in;layout(binding=0) readonly buffer Forward{vec2 forwardData[];};layout(binding=1) readonly buffer Spectra{vec2 spectra[];};layout(binding=2) readonly buffer Lanes{uvec4 words[];};layout(binding=3) writeonly buffer Work{vec2 work[];};layout(binding=4) readonly buffer Turns{vec2 turns[];};
 layout(push_constant) uniform P{uint count;uint channels;uint lanes;uint fft;uint hop;uint overlap;uint blocks;uint stride;uint inputSamples;uint inputRate;uint firstBlock;uint activeBlocks;}p;const float tau=6.283185307179586476925286766559;
 int reducePhaseIndex(int index,uint period){uint mask=period-1u;if((period&mask)==0u)return int(uint(index)&mask);int value=index%int(period);return value<0?value+int(period):value;}
-void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;if(i>=p.count)return;uint batch=i/p.fft,j=i-batch*p.fft,q=batch/p.blocks,slot=batch-q*p.blocks,lane=q/p.channels,channel=q-lane*p.channels;if(slot>=p.activeBlocks){work[i]=vec2(0);return;}uvec4 b0=words[lane*4u+1u],c=words[lane*4u+2u],d=words[lane*4u+3u];uint source=j+c.z;if(source>=p.fft)source-=p.fft;vec2 a=forwardData[(channel*p.blocks+slot)*p.fft+source],b=spectra[b0.w*p.fft+j];uint block=p.firstBlock+slot;int relativeSample=int(block*p.hop)-int(p.overlap);vec2 turn,base;if(d.w!=0u){turn=turns[d.z+uint(reducePhaseIndex(relativeSample,d.w))];base=vec2(uintBitsToFloat(d.x),uintBitsToFloat(d.y));}else{uint phaseIndex=block*p.hop;turn=turns[d.z+(phaseIndex&4095u)];base=turns[c.w+(phaseIndex>>12u)];}vec2 rotated=vec2(a.x*(base.x*turn.x-base.y*turn.y)-a.y*(base.x*turn.y+base.y*turn.x),a.x*(base.x*turn.y+base.y*turn.x)+a.y*(base.x*turn.x-base.y*turn.y));work[i]=vec2(rotated.x*b.x-rotated.y*b.y,rotated.x*b.y+rotated.y*b.x)/float(p.fft);})glsl";
+void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;if(i>=p.count)return;uint batch=i/p.fft,j=i-batch*p.fft,q=batch/p.blocks,slot=batch-q*p.blocks,lane=q/p.channels,channel=q-lane*p.channels;if(slot>=p.activeBlocks){work[i]=vec2(0);return;}uvec4 b0=words[lane*4u+1u],c=words[lane*4u+2u],d=words[lane*4u+3u];uint source=j+c.z;if(source>=p.fft)source-=p.fft;vec2 a=forwardData[(channel*p.blocks+slot)*p.fft+source],b=spectra[b0.w*p.fft+j];uint block=p.firstBlock+slot;int relativeSample=int(block*p.hop)-int(p.overlap);vec2 turn,base;if(d.w!=0u){turn=turns[d.z+uint(reducePhaseIndex(relativeSample,d.w))];base=vec2(uintBitsToFloat(d.x),uintBitsToFloat(d.y));}else{uint phaseIndex=block*p.hop;turn=turns[d.z+(phaseIndex&4095u)];base=turns[c.w+(phaseIndex>>12u)];}vec2 rotated=vec2(a.x*(base.x*turn.x-base.y*turn.y)-a.y*(base.x*turn.y+base.y*turn.x),a.x*(base.x*turn.y+base.y*turn.x)+a.y*(base.x*turn.x-base.y*turn.y));work[i]=vec2(rotated.x*b.x-rotated.y*b.y,rotated.x*b.y+rotated.y*b.x);})glsl";
 constexpr const char* foldedProductSource=R"glsl(#version 450
 layout(local_size_x=128) in;layout(binding=0) readonly buffer Forward{vec2 forwardData[];};layout(binding=1) readonly buffer Spectra{vec2 spectra[];};layout(binding=2) readonly buffer Lanes{uvec4 words[];};layout(binding=3) writeonly buffer Work{vec2 work[];};layout(binding=4) readonly buffer Turns{vec2 turns[];};
 layout(push_constant) uniform P{uint count;uint channels;uint lanes;uint fft;uint hop;uint overlap;uint blocks;uint stride;uint inputSamples;uint inputRate;uint firstBlock;uint activeBlocks;uint decimation;uint inverse;uint foldRoots;}p;
 int reducePhaseIndex(int index,uint period){uint mask=period-1u;if((period&mask)==0u)return int(uint(index)&mask);int value=index%int(period);return value<0?value+int(period):value;}
 uint foldPhaseAdvance(uint phase,uint step,uint fft){return phase>=fft-step?phase-(fft-step):phase+step;}
-void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;if(i>=p.count)return;uint batch=i/p.inverse,k=i-batch*p.inverse,q=batch/p.blocks,slot=batch-q*p.blocks,lane=q/p.channels,channel=q-lane*p.channels;if(slot>=p.activeBlocks){work[i]=vec2(0);return;}uvec4 a0=words[lane*4u],b0=words[lane*4u+1u],c=words[lane*4u+2u],d=words[lane*4u+3u];uint phaseOffset=a0.z==0u?p.decimation:a0.z,phase=k*phaseOffset,step=(phaseOffset%p.decimation)*p.inverse;vec2 sum=vec2(0);uint fwdBase=(channel*p.blocks+slot)*p.fft,specBase=b0.w*p.fft;if(step==0u){for(uint r=0u;r<p.decimation;++r){uint j=k+r*p.inverse,source=j+c.z;if(source>=p.fft)source-=p.fft;vec2 a=forwardData[fwdBase+source],b=spectra[specBase+j];sum+=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}vec2 foldTurn=turns[p.foldRoots+phase];sum=vec2(sum.x*foldTurn.x-sum.y*foldTurn.y,sum.x*foldTurn.y+sum.y*foldTurn.x);}else{for(uint r=0u;r<p.decimation;++r){uint j=k+r*p.inverse,source=j+c.z;if(source>=p.fft)source-=p.fft;vec2 a=forwardData[fwdBase+source],b=spectra[specBase+j],product=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x),foldTurn=turns[p.foldRoots+phase];sum+=vec2(product.x*foldTurn.x-product.y*foldTurn.y,product.x*foldTurn.y+product.y*foldTurn.x);phase=foldPhaseAdvance(phase,step,p.fft);}}uint block=p.firstBlock+slot;int relativeSample=int(block*p.hop)-int(p.overlap);vec2 turn,base;if(d.w!=0u){turn=turns[d.z+uint(reducePhaseIndex(relativeSample,d.w))];base=vec2(uintBitsToFloat(d.x),uintBitsToFloat(d.y));}else{uint phaseIndex=block*p.hop;turn=turns[d.z+(phaseIndex&4095u)];base=turns[c.w+(phaseIndex>>12u)];}vec2 rotation=vec2(base.x*turn.x-base.y*turn.y,base.x*turn.y+base.y*turn.x);work[i]=vec2(sum.x*rotation.x-sum.y*rotation.y,sum.x*rotation.y+sum.y*rotation.x)/float(p.fft);})glsl";
+void main(){uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;if(i>=p.count)return;uint batch=i/p.inverse,k=i-batch*p.inverse,q=batch/p.blocks,slot=batch-q*p.blocks,lane=q/p.channels,channel=q-lane*p.channels;if(slot>=p.activeBlocks){work[i]=vec2(0);return;}uvec4 a0=words[lane*4u],b0=words[lane*4u+1u],c=words[lane*4u+2u],d=words[lane*4u+3u];uint phaseOffset=a0.z==0u?p.decimation:a0.z,phase=k*phaseOffset,step=(phaseOffset%p.decimation)*p.inverse;vec2 sum=vec2(0);uint fwdBase=(channel*p.blocks+slot)*p.fft,specBase=b0.w*p.fft;if(step==0u){for(uint r=0u;r<p.decimation;++r){uint j=k+r*p.inverse,source=j+c.z;if(source>=p.fft)source-=p.fft;vec2 a=forwardData[fwdBase+source],b=spectra[specBase+j];sum+=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}vec2 foldTurn=turns[p.foldRoots+phase];sum=vec2(sum.x*foldTurn.x-sum.y*foldTurn.y,sum.x*foldTurn.y+sum.y*foldTurn.x);}else{for(uint r=0u;r<p.decimation;++r){uint j=k+r*p.inverse,source=j+c.z;if(source>=p.fft)source-=p.fft;vec2 a=forwardData[fwdBase+source],b=spectra[specBase+j],product=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x),foldTurn=turns[p.foldRoots+phase];sum+=vec2(product.x*foldTurn.x-product.y*foldTurn.y,product.x*foldTurn.y+product.y*foldTurn.x);phase=foldPhaseAdvance(phase,step,p.fft);}}uint block=p.firstBlock+slot;int relativeSample=int(block*p.hop)-int(p.overlap);vec2 turn,base;if(d.w!=0u){turn=turns[d.z+uint(reducePhaseIndex(relativeSample,d.w))];base=vec2(uintBitsToFloat(d.x),uintBitsToFloat(d.y));}else{uint phaseIndex=block*p.hop;turn=turns[d.z+(phaseIndex&4095u)];base=turns[c.w+(phaseIndex>>12u)];}vec2 rotation=vec2(base.x*turn.x-base.y*turn.y,base.x*turn.y+base.y*turn.x);work[i]=vec2(sum.x*rotation.x-sum.y*rotation.y,sum.x*rotation.y+sum.y*rotation.x);})glsl";
 struct WidePush{uint32_t count,channels,lanes,fft,hop,overlap,blocks,stride,inputSamples,inputRate,firstBlock,activeBlocks,decimation,inverse,foldRoots;};
 struct FfComplex{float rHi,rLo,iHi,iLo;};
 inline FfComplex toFf(std::complex<double> z){
@@ -61,7 +61,153 @@ inline FfComplex toFf(std::complex<double> z){
  return {rh,float(z.real()-double(rh)),ih,float(z.imag()-double(ih))};
 }
 struct FfFftPush{uint32_t count,n,halfN,m,q,twStride;int32_t dir;uint32_t pad;};
+struct FfSharedPush{uint32_t batches,R,C,log2R,log2C,fftHalf,twStride;int32_t dir;};
 struct FfNarrowPush{uint32_t count;};
+inline std::string ffBitrevGlsl(){
+ return R"glsl(
+uint bitrevN(uint x, uint bits) {
+ uint r = 0u;
+ for (uint b = 0u; b < bits; ++b) { r = (r << 1u) | (x & 1u); x >>= 1u; }
+ return r;
+}
+)glsl";
+}
+inline std::string ffSinglePassGlsl(bool narrowOut){
+ return std::string("#version 450\nlayout(local_size_x=128) in;\n") + float_float::glsl + ffBitrevGlsl() +
+  "layout(binding=0) readonly buffer Src{vec4 src[];};\n" +
+  (narrowOut ? "layout(binding=1) writeonly buffer Dst{vec2 dst[];};\n"
+             : "layout(binding=1) writeonly buffer Dst{vec4 dst[];};\n") +
+  R"glsl(layout(binding=2) readonly buffer Tw{vec4 tw[];};
+layout(push_constant) uniform P{uint batches;uint R;uint C;uint log2R;uint log2C;uint fftHalf;uint twStride;int dir;}p;
+shared vec4 sh[512];
+void main(){
+ uint lid=gl_LocalInvocationID.x;
+ uint batch=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ if(batch>=p.batches)return;
+ uint N=p.R, log2N=p.log2R, base=batch*N;
+ for(uint i=lid;i<N;i+=128u){
+  sh[bitrevN(i,log2N)]=src[base+i];
+ }
+ memoryBarrierShared();barrier();
+ uint halfN=N>>1u;
+ for(uint st=0u;st<log2N;++st){
+  uint halfLen=1u<<st, mask=halfLen-1u, twStep=p.fftHalf>>st;
+  for(uint bf=lid;bf<halfN;bf+=128u){
+   uint j=bf&mask, grp=bf>>st;
+   uint i0=(grp<<(st+1u))+j, i1=i0+halfLen;
+   vec4 u=sh[i0], v=sh[i1];
+   if(j!=0u){
+    vec4 w=tw[j*twStep];
+    if(p.dir>0)w=cff_conj(w);
+    v=cff_mul_sloppy(v,w);
+   }
+   sh[i0]=cff_add_sloppy(u,v);
+   sh[i1]=cff_sub_sloppy(u,v);
+  }
+  memoryBarrierShared();barrier();
+ }
+ for(uint i=lid;i<N;i+=128u){
+  vec4 v=sh[i];
+)glsl" + (narrowOut ? "  dst[base+i]=vec2(v.x+v.y,v.z+v.w);\n" : "  dst[base+i]=v;\n") + " }\n}\n";
+}
+inline std::string ffFourStep1Glsl(){
+ return std::string("#version 450\nlayout(local_size_x=128) in;\n") + float_float::glsl + ffBitrevGlsl() + R"glsl(
+layout(binding=0) readonly buffer Src{vec4 src[];};
+layout(binding=1) writeonly buffer Dst{vec4 dst[];};
+layout(binding=2) readonly buffer Tw{vec4 tw[];};
+layout(push_constant) uniform P{uint batches;uint R;uint C;uint log2R;uint log2C;uint fftHalf;uint twStride;int dir;}p;
+shared vec4 sh[128][5];
+void main(){
+ uint lid=gl_LocalInvocationID.x;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint tilesPerBatch=p.C>>2u;
+ uint batch=wg/tilesPerBatch;
+ if(batch>=p.batches)return;
+ uint c0=(wg-batch*tilesPerBatch)<<2u;
+ uint N=p.R<<p.log2C, base=batch*N;
+ uint totalElems=p.R<<2u;
+ for(uint idx=lid;idx<totalElems;idx+=128u){
+  uint r=idx>>2u, dc=idx&3u;
+  sh[bitrevN(r,p.log2R)][dc]=src[base+(r<<p.log2C)+c0+dc];
+ }
+ memoryBarrierShared();barrier();
+ uint totalBfs=(p.R>>1u)<<2u;
+ for(uint st=0u;st<p.log2R;++st){
+  uint halfLen=1u<<st, mask=halfLen-1u, twStep=p.fftHalf>>st;
+  for(uint bf=lid;bf<totalBfs;bf+=128u){
+   uint dc=bf&3u, bIdx=bf>>2u;
+   uint j=bIdx&mask, grp=bIdx>>st;
+   uint i0=(grp<<(st+1u))+j, i1=i0+halfLen;
+   vec4 u=sh[i0][dc], v=sh[i1][dc];
+   if(j!=0u){
+    vec4 w=tw[j*twStep];
+    if(p.dir>0)w=cff_conj(w);
+    v=cff_mul_sloppy(v,w);
+   }
+   sh[i0][dc]=cff_add_sloppy(u,v);
+   sh[i1][dc]=cff_sub_sloppy(u,v);
+  }
+  memoryBarrierShared();barrier();
+ }
+ for(uint idx=lid;idx<totalElems;idx+=128u){
+  uint k1=idx>>2u, dc=idx&3u, c=c0+dc;
+  vec4 val=sh[k1][dc];
+  uint m=(k1*c)*p.twStride;
+  if(m!=0u){
+   vec4 w=(m<p.fftHalf)?tw[m]:(-tw[m-p.fftHalf]);
+   if(p.dir>0)w=cff_conj(w);
+   val=cff_mul_sloppy(val,w);
+  }
+  dst[base+(k1<<p.log2C)+c]=val;
+ }
+})glsl";
+}
+inline std::string ffFourStep2Glsl(bool narrowOut){
+ return std::string("#version 450\nlayout(local_size_x=128) in;\n") + float_float::glsl + ffBitrevGlsl() +
+  "layout(binding=0) readonly buffer Src{vec4 src[];};\n" +
+  (narrowOut ? "layout(binding=1) writeonly buffer Dst{vec2 dst[];};\n"
+             : "layout(binding=1) writeonly buffer Dst{vec4 dst[];};\n") +
+  R"glsl(layout(binding=2) readonly buffer Tw{vec4 tw[];};
+layout(push_constant) uniform P{uint batches;uint R;uint C;uint log2R;uint log2C;uint fftHalf;uint twStride;int dir;}p;
+shared vec4 sh[128][5];
+void main(){
+ uint lid=gl_LocalInvocationID.x;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint tilesPerBatch=p.R>>2u;
+ uint batch=wg/tilesPerBatch;
+ if(batch>=p.batches)return;
+ uint k1Base=(wg-batch*tilesPerBatch)<<2u;
+ uint N=p.R<<p.log2C, base=batch*N;
+ uint totalElems=p.C<<2u, cMask=p.C-1u;
+ for(uint idx=lid;idx<totalElems;idx+=128u){
+  uint dk=idx>>p.log2C, c=idx&cMask;
+  sh[bitrevN(c,p.log2C)][dk]=src[base+((k1Base+dk)<<p.log2C)+c];
+ }
+ memoryBarrierShared();barrier();
+ uint totalBfs=(p.C>>1u)<<2u;
+ for(uint st=0u;st<p.log2C;++st){
+  uint halfLen=1u<<st, mask=halfLen-1u, twStep=p.fftHalf>>st;
+  for(uint bf=lid;bf<totalBfs;bf+=128u){
+   uint dk=bf&3u, bIdx=bf>>2u;
+   uint j=bIdx&mask, grp=bIdx>>st;
+   uint i0=(grp<<(st+1u))+j, i1=i0+halfLen;
+   vec4 u=sh[i0][dk], v=sh[i1][dk];
+   if(j!=0u){
+    vec4 w=tw[j*twStep];
+    if(p.dir>0)w=cff_conj(w);
+    v=cff_mul_sloppy(v,w);
+   }
+   sh[i0][dk]=cff_add_sloppy(u,v);
+   sh[i1][dk]=cff_sub_sloppy(u,v);
+  }
+  memoryBarrierShared();barrier();
+ }
+ for(uint idx=lid;idx<totalElems;idx+=128u){
+  uint k2=idx>>2u, dk=idx&3u;
+  vec4 v=sh[k2][dk];
+)glsl" + (narrowOut ? "  dst[base+(k2<<p.log2R)+k1Base+dk]=vec2(v.x+v.y,v.z+v.w);\n"
+                     : "  dst[base+(k2<<p.log2R)+k1Base+dk]=v;\n") + " }\n}\n";
+}
 inline std::string ffSharedPackGlsl(){
  return std::string("#version 450\nlayout(local_size_x=128) in;\n"
   "layout(binding=0) readonly buffer Raw{vec2 raw[];};\n"
@@ -149,7 +295,7 @@ void main(){
  if(d.w!=0u){turn=turns[d.z+uint(reducePhaseIndex(relativeSample,d.w))];base=bases[lane];}
  else{uint phaseIndex=block*p.hop;turn=turns[d.z+(phaseIndex&4095u)];base=turns[c.w+(phaseIndex>>12u)];}
  vec4 outVal=cff_mul_sloppy(sum,cff_mul_sloppy(base,turn));
- work[i]=outVal*(1.0/float(p.fft));
+ work[i]=outVal;
 })glsl";
 }
 constexpr const char* ffToWorkSource=R"glsl(#version 450
@@ -235,10 +381,25 @@ class VulkanWideband final:public wideband_gpu::Backend,
  std::shared_ptr<Context> contextOwner_;
  Context& context_;
  bool deviceOutput_;
- wideband_gpu::Plan plan_;uint32_t fft_=0,inverse_=0,decimation_=0,overlap_=0,hop_=0,blocks_=0,blockBatch_=0,batches_=0,stride_=0,foldRoots_=0;bool sharedForward_=false,decimated_=false,useFf_=false;
+ wideband_gpu::Plan plan_;uint32_t fft_=0,inverse_=0,decimation_=0,overlap_=0,hop_=0,blocks_=0,blockBatch_=0,batches_=0,stride_=0,foldRoots_=0;bool sharedForward_=false,decimated_=false,useFf_=false,rawAliased_=false;uint32_t ffFwdMode_=0,ffInvMode_=0;
  std::unique_ptr<Buffer> rawUpload_,deviceHistory_,forward_,work_,spectra_,dispatch_,turns_,output_;
  std::unique_ptr<Buffer> ffForwardB_,ffWorkA_,ffWorkB_,ffTwiddles_,ffBases_;
  std::shared_ptr<Buffer> raw_;
+ Buffer* rawUploadPtr()const{return rawAliased_?raw_.get():rawUpload_.get();}
+ template<class P> static void dispatchWgs(VkCommandBuffer cmd,Kernel& k,const P& push,uint32_t wgs){
+  if(!wgs)return;
+  vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k.pipeline);
+  vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k.layout,0,1,&k.set,0,nullptr);
+  vkCmdPushConstants(cmd,k.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(P),&push);
+  const uint32_t x=std::min(wgs,65535u);
+  vkCmdDispatch(cmd,x,(wgs+x-1u)/x,1);
+ }
+ static uint32_t selectFfMode(uint32_t n,uint32_t maxShmem){
+  if(maxShmem<10240u)return 0u;
+  if(n>=16u&&n<=512u)return 1u;
+  if(n>=1024u&&n<=16384u)return 2u;
+  return 0u;
+ }
  std::unique_ptr<NativePlan> forwardTransform_,transform_;
  std::vector<BatchPlan> tailPlans_;
  uint32_t lastCustomTail_=0;
@@ -295,7 +456,8 @@ class VulkanWideband final:public wideband_gpu::Backend,
   if(!sampleCount)return;
   const uint32_t chCount=plan_.config().channels;
   const uint64_t bytes=uint64_t(sampleCount)*8;
-  auto* raw=static_cast<std::complex<float>*>(rawUpload_->mapped);
+  Buffer* up=rawUploadPtr();
+  auto* raw=static_cast<std::complex<float>*>(up->mapped);
   if(bytes*chCount>=(2u<<20)&&chCount>0){
    const size_t slicesPerCh=chCount==1?4u:(chCount<=2?2u:1u);
    const size_t tasks=size_t(chCount)*slicesPerCh;
@@ -314,8 +476,8 @@ class VulkanWideband final:public wideband_gpu::Backend,
     std::memcpy(raw+offset,input.channels[c]+startSample,bytes);
    }
   }
-  if(!(rawUpload_->properties&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)){
-   for(uint32_t c=0;c<chCount;++c)rawUpload_->flush((uint64_t(c)*stride_+overlap_+startSample)*8,bytes);
+  if(!(up->properties&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)){
+   for(uint32_t c=0;c<chCount;++c)up->flush((uint64_t(c)*stride_+overlap_+startSample)*8,bytes);
   }
  }
  void recordBatch(VkCommandBuffer cmd,const wideband_gpu::Dispatch& d,uint64_t first,uint32_t n,uint32_t firstBlock,uint32_t activeBlocks){
@@ -325,23 +487,43 @@ class VulkanWideband final:public wideband_gpu::Backend,
    const uint32_t fwdBatches=channels*effBlocks;
    const uint32_t effBatches=uint32_t(uint64_t(lanes)*channels*effBlocks);
    WidePush p{uint32_t(uint64_t(fft_)*fwdBatches),channels,lanes,fft_,hop_,overlap_,effBlocks,stride_,n,plan_.config().inputRateHz,firstBlock,activeBlocks,decimation_,inverse_,foldRoots_};
-   pack_->appendWide(cmd,p,p.count);barrier(cmd);
+   pack_->appendWide(cmd,p,p.count);computeBarrier(cmd);
    const uint32_t fwdStages=log2Pow2(fft_),fwdHalf=fft_>>1u;
-   for(uint32_t s=0;s<fwdStages;++s){
-    const uint32_t m=1u<<s,q=fwdHalf>>s;
-    const FfFftPush fp{fwdBatches*fwdHalf,fft_,fwdHalf,m,q,1u,-1,0u};
-    ((s&1u)==0u?ffFwdAB_:ffFwdBA_)->appendWide(cmd,fp,fp.count);barrier(cmd);
+   if(ffFwdMode_==1u){
+    const FfSharedPush fp{fwdBatches,fft_,1u,fwdStages,0u,fwdHalf,1u,-1};
+    dispatchWgs(cmd,*ffFwdAB_,fp,fwdBatches);computeBarrier(cmd);
+   }else if(ffFwdMode_==2u){
+    const uint32_t log2R=(fwdStages+1u)>>1u,log2C=fwdStages>>1u,R=1u<<log2R,C=1u<<log2C;
+    const FfSharedPush fp{fwdBatches,R,C,log2R,log2C,fwdHalf,1u,-1};
+    dispatchWgs(cmd,*ffFwdAB_,fp,fwdBatches*(C>>2u));computeBarrier(cmd);
+    dispatchWgs(cmd,*ffFwdBA_,fp,fwdBatches*(R>>2u));computeBarrier(cmd);
+   }else{
+    for(uint32_t s=0;s<fwdStages;++s){
+     const uint32_t m=1u<<s,q=fwdHalf>>s;
+     const FfFftPush fp{fwdBatches*fwdHalf,fft_,fwdHalf,m,q,1u,-1,0u};
+     ((s&1u)==0u?ffFwdAB_:ffFwdBA_)->appendWide(cmd,fp,fp.count);computeBarrier(cmd);
+    }
    }
    p.count=uint32_t(uint64_t(inverse_)*effBatches);
-   product_->appendWide(cmd,p,p.count);barrier(cmd);
+   product_->appendWide(cmd,p,p.count);computeBarrier(cmd);
    const uint32_t invStages=log2Pow2(inverse_),invHalf=inverse_>>1u;
-   for(uint32_t s=0;s<invStages;++s){
-    const uint32_t m=1u<<s,q=invHalf>>s;
-    const FfFftPush fp{effBatches*invHalf,inverse_,invHalf,m,q,decimation_,1,0u};
-    ((s&1u)==0u?ffWorkAB_:ffWorkBA_)->appendWide(cmd,fp,fp.count);barrier(cmd);
+   if(ffInvMode_==1u){
+    const FfSharedPush fp{effBatches,inverse_,1u,invStages,0u,fwdHalf,decimation_,1};
+    dispatchWgs(cmd,*ffWorkAB_,fp,effBatches);computeBarrier(cmd);
+   }else if(ffInvMode_==2u){
+    const uint32_t log2R=(invStages+1u)>>1u,log2C=invStages>>1u,R=1u<<log2R,C=1u<<log2C;
+    const FfSharedPush fp{effBatches,R,C,log2R,log2C,fwdHalf,decimation_,1};
+    dispatchWgs(cmd,*ffWorkAB_,fp,effBatches*(C>>2u));computeBarrier(cmd);
+    dispatchWgs(cmd,*ffWorkBA_,fp,effBatches*(R>>2u));computeBarrier(cmd);
+   }else{
+    for(uint32_t s=0;s<invStages;++s){
+     const uint32_t m=1u<<s,q=invHalf>>s;
+     const FfFftPush fp{effBatches*invHalf,inverse_,invHalf,m,q,decimation_,1,0u};
+     ((s&1u)==0u?ffWorkAB_:ffWorkBA_)->appendWide(cmd,fp,fp.count);computeBarrier(cmd);
+    }
+    const FfNarrowPush np{uint32_t(uint64_t(inverse_)*effBatches)};
+    ffToWork_->appendWide(cmd,np,np.count);computeBarrier(cmd);
    }
-   const FfNarrowPush np{uint32_t(uint64_t(inverse_)*effBatches)};
-   ffToWork_->appendWide(cmd,np,np.count);barrier(cmd);
   }else{
    NativePlan* fwdPlan=nullptr;NativePlan* invPlan=nullptr;
    effBlocks=selectBatchPlan(activeBlocks,fwdPlan,invPlan);
@@ -349,17 +531,17 @@ class VulkanWideband final:public wideband_gpu::Backend,
    WidePush p{uint32_t(uint64_t(inverse_)*effBatches),channels,lanes,fft_,hop_,overlap_,effBlocks,stride_,n,plan_.config().inputRateHz,firstBlock,activeBlocks,decimation_,inverse_,foldRoots_};
    if(sharedForward_){
     p.count=uint32_t(uint64_t(fft_)*channels*effBlocks);
-    pack_->appendWide(cmd,p,p.count);barrier(cmd);
-    fwdPlan->append(cmd,-1);barrier(cmd);
+    pack_->appendWide(cmd,p,p.count);computeBarrier(cmd);
+    fwdPlan->append(cmd,-1);computeBarrier(cmd);
     p.count=uint32_t(uint64_t(inverse_)*effBatches);
     product_->appendWide(cmd,p,p.count);
    }else{
     p.count=uint32_t(uint64_t(fft_)*effBatches);
-    pack_->appendWide(cmd,p,p.count);barrier(cmd);
-    invPlan->append(cmd,-1);barrier(cmd);
+    pack_->appendWide(cmd,p,p.count);computeBarrier(cmd);
+    invPlan->append(cmd,-1);computeBarrier(cmd);
     product_->appendWide(cmd,p,p.count);
    }
-   barrier(cmd);invPlan->append(cmd,1);barrier(cmd);
+   computeBarrier(cmd);invPlan->append(cmd,1);computeBarrier(cmd);
   }
   // Each output belongs to exactly one active block interval. Separate lane
   // dispatches avoid both the old full-output scan per batch and lane scans
@@ -381,7 +563,7 @@ class VulkanWideband final:public wideband_gpu::Backend,
     gather_->appendWide(cmd,gather,gather.count);
    }
   }
-  barrier(cmd);
+  computeBarrier(cmd);
  }
 public:
  VulkanWideband(std::shared_ptr<Instance> instance,Candidate candidate,wideband_gpu::Config config)
@@ -449,15 +631,23 @@ public:
    throw std::invalid_argument("Wideband direct ring count differs from lane count");
   const auto controls=host;
   const uint64_t rawBytes=uint64_t(stride_)*plan_.config().channels*8;
-  rawUpload_=std::make_unique<Buffer>(context_,rawBytes,host,preferred);
-  if(sharedRaw&&sharedRaw->bytes>=rawBytes&&(sharedRaw->properties&device)==device)raw_=std::move(sharedRaw);
-  else raw_=std::make_shared<Buffer>(context_,rawBytes,device);
+  if(context_.topology.unifiedDirect&&!sharedRaw){
+   raw_=std::make_shared<Buffer>(context_,rawBytes,host|device,preferred);
+   rawAliased_=true;
+  }else{
+   rawUpload_=std::make_unique<Buffer>(context_,rawBytes,host,preferred);
+   if(sharedRaw&&sharedRaw->bytes>=rawBytes&&(sharedRaw->properties&device)==device)raw_=std::move(sharedRaw);
+   else raw_=std::make_shared<Buffer>(context_,rawBytes,device);
+  }
   const uint64_t elemBytes=useFf_?16ULL:8ULL;
   if(sharedForward_)forward_=std::make_unique<Buffer>(context_,uint64_t(fft_)*plan_.config().channels*blockBatch_*elemBytes,device);
   if(useFf_){
+   const uint32_t maxShmem=context_.candidate.properties.limits.maxComputeSharedMemorySize;
+   ffFwdMode_=selectFfMode(fft_,maxShmem);
+   ffInvMode_=selectFfMode(inverse_,maxShmem);
    ffForwardB_=std::make_unique<Buffer>(context_,uint64_t(fft_)*plan_.config().channels*blockBatch_*16ULL,device);
    ffWorkA_=std::make_unique<Buffer>(context_,workCount*16ULL,device);
-   ffWorkB_=std::make_unique<Buffer>(context_,workCount*16ULL,device);
+   if(ffInvMode_!=1u)ffWorkB_=std::make_unique<Buffer>(context_,workCount*16ULL,device);
    ffTwiddles_=std::make_unique<Buffer>(context_,uint64_t(fft_/2)*16ULL,device);
    ffBases_=std::make_unique<Buffer>(context_,uint64_t(plan_.config().lanes.size())*16ULL,controls,preferred);
   }
@@ -492,23 +682,46 @@ public:
    for(auto& f:cmds_.chunkFences)check(vkCreateFence(context_.device,&fi,nullptr,&f),"wideband chunk fence");
   }
   std::vector<std::complex<double>> in(fft_),out(fft_);auto* a=reinterpret_cast<fftw_complex*>(in.data());auto* b=reinterpret_cast<fftw_complex*>(out.data());fftw_plan fp=fftw_plan_dft_1d(int(fft_),a,b,FFTW_FORWARD,FFTW_ESTIMATE);if(!fp)throw std::runtime_error("Wideband filter FFT plan failed");
+  const double invFft=1.0/double(fft_);
   for(size_t u=0;u<uniqueLanes.size();++u){std::fill(in.begin(),in.end(),std::complex<double>{});const auto&t=plan_.config().lanes[uniqueLanes[u]].taps;for(size_t i=0;i<t.size();++i)in[i]=t[i];fftw_execute(fp);
-   if(useFf_){auto* sp=static_cast<FfComplex*>(spectraUpload.mapped)+u*fft_;for(uint32_t i=0;i<fft_;++i)sp[i]=toFf(out[i]);}
-   else{auto* sp=static_cast<std::complex<float>*>(spectraUpload.mapped)+u*fft_;for(uint32_t i=0;i<fft_;++i)sp[i]=std::complex<float>(out[i]);}
+   if(useFf_){auto* sp=static_cast<FfComplex*>(spectraUpload.mapped)+u*fft_;for(uint32_t i=0;i<fft_;++i)sp[i]=toFf(out[i]*invFft);}
+   else{auto* sp=static_cast<std::complex<float>*>(spectraUpload.mapped)+u*fft_;for(uint32_t i=0;i<fft_;++i)sp[i]=std::complex<float>(out[i]*invFft);}
   }fftw_destroy_plan(fp);spectraUpload.flush(0,spectraUpload.bytes);VkCommandBufferBeginInfo uploadBegin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};uploadBegin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;check(vkBeginCommandBuffer(cmds_.command,&uploadBegin),"wideband spectra upload recording");VkBufferCopy spectraCopy{0,0,spectra_->bytes};vkCmdCopyBuffer(cmds_.command,spectraUpload.handle,spectra_->handle,1,&spectraCopy);if(turnsUpload){VkBufferCopy turnsCopy{0,0,turns_->bytes};vkCmdCopyBuffer(cmds_.command,turnsUpload->handle,turns_->handle,1,&turnsCopy);}if(twiddlesUpload){VkBufferCopy twCopy{0,0,ffTwiddles_->bytes};vkCmdCopyBuffer(cmds_.command,twiddlesUpload->handle,ffTwiddles_->handle,1,&twCopy);}check(vkEndCommandBuffer(cmds_.command),"wideband spectra upload recording");submit(cmds_.command);
   if(useFf_){
    const auto packSrc=ffSharedPackGlsl();
-   const auto fftSrc=ffStockhamGlsl();
    const auto prodSrc=ffFoldedProductGlsl();
    pack_=std::make_unique<Kernel>(context_,packSrc.c_str(),std::vector<Buffer*>{raw_.get(),dispatch_.get(),forward_.get()},sizeof(WidePush));
-   ffFwdAB_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{forward_.get(),ffForwardB_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
-   ffFwdBA_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{ffForwardB_.get(),forward_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
-   Buffer* fwdOut=(log2Pow2(fft_)&1u)?ffForwardB_.get():forward_.get();
+   Buffer* fwdOut=nullptr;
+   if(ffFwdMode_==1u){
+    const auto s1=ffSinglePassGlsl(false);
+    ffFwdAB_=std::make_unique<Kernel>(context_,s1.c_str(),std::vector<Buffer*>{forward_.get(),ffForwardB_.get(),ffTwiddles_.get()},sizeof(FfSharedPush));
+    fwdOut=ffForwardB_.get();
+   }else if(ffFwdMode_==2u){
+    const auto p1=ffFourStep1Glsl(),p2=ffFourStep2Glsl(false);
+    ffFwdAB_=std::make_unique<Kernel>(context_,p1.c_str(),std::vector<Buffer*>{forward_.get(),ffForwardB_.get(),ffTwiddles_.get()},sizeof(FfSharedPush));
+    ffFwdBA_=std::make_unique<Kernel>(context_,p2.c_str(),std::vector<Buffer*>{ffForwardB_.get(),forward_.get(),ffTwiddles_.get()},sizeof(FfSharedPush));
+    fwdOut=forward_.get();
+   }else{
+    const auto fftSrc=ffStockhamGlsl();
+    ffFwdAB_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{forward_.get(),ffForwardB_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
+    ffFwdBA_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{ffForwardB_.get(),forward_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
+    fwdOut=(log2Pow2(fft_)&1u)?ffForwardB_.get():forward_.get();
+   }
    product_=std::make_unique<Kernel>(context_,prodSrc.c_str(),std::vector<Buffer*>{fwdOut,spectra_.get(),dispatch_.get(),ffWorkA_.get(),turns_.get(),ffBases_.get()},sizeof(WidePush));
-   ffWorkAB_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{ffWorkA_.get(),ffWorkB_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
-   ffWorkBA_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{ffWorkB_.get(),ffWorkA_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
-   Buffer* invOut=(log2Pow2(inverse_)&1u)?ffWorkB_.get():ffWorkA_.get();
-   ffToWork_=std::make_unique<Kernel>(context_,ffToWorkSource,std::vector<Buffer*>{invOut,work_.get()},sizeof(FfNarrowPush));
+   if(ffInvMode_==1u){
+    const auto s1=ffSinglePassGlsl(true);
+    ffWorkAB_=std::make_unique<Kernel>(context_,s1.c_str(),std::vector<Buffer*>{ffWorkA_.get(),work_.get(),ffTwiddles_.get()},sizeof(FfSharedPush));
+   }else if(ffInvMode_==2u){
+    const auto p1=ffFourStep1Glsl(),p2=ffFourStep2Glsl(true);
+    ffWorkAB_=std::make_unique<Kernel>(context_,p1.c_str(),std::vector<Buffer*>{ffWorkA_.get(),ffWorkB_.get(),ffTwiddles_.get()},sizeof(FfSharedPush));
+    ffWorkBA_=std::make_unique<Kernel>(context_,p2.c_str(),std::vector<Buffer*>{ffWorkB_.get(),work_.get(),ffTwiddles_.get()},sizeof(FfSharedPush));
+   }else{
+    const auto fftSrc=ffStockhamGlsl();
+    ffWorkAB_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{ffWorkA_.get(),ffWorkB_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
+    ffWorkBA_=std::make_unique<Kernel>(context_,fftSrc.c_str(),std::vector<Buffer*>{ffWorkB_.get(),ffWorkA_.get(),ffTwiddles_.get()},sizeof(FfFftPush));
+    Buffer* invOut=(log2Pow2(inverse_)&1u)?ffWorkB_.get():ffWorkA_.get();
+    ffToWork_=std::make_unique<Kernel>(context_,ffToWorkSource,std::vector<Buffer*>{invOut,work_.get()},sizeof(FfNarrowPush));
+   }
   }else{
    transform_=std::make_unique<NativePlan>(context_,*work_,inverse_,batches_);if(sharedForward_){forwardTransform_=std::make_unique<NativePlan>(context_,*forward_,fft_,plan_.config().channels*blockBatch_);pack_=std::make_unique<Kernel>(context_,sharedPackSource,std::vector<Buffer*>{raw_.get(),dispatch_.get(),forward_.get()},sizeof(WidePush));product_=std::make_unique<Kernel>(context_,decimated_?foldedProductSource:sharedProductSource,std::vector<Buffer*>{forward_.get(),spectra_.get(),dispatch_.get(),work_.get(),turns_.get()},sizeof(WidePush));}else{pack_=std::make_unique<Kernel>(context_,packSource,std::vector<Buffer*>{raw_.get(),dispatch_.get(),work_.get(),turns_.get()},sizeof(WidePush));product_=std::make_unique<Kernel>(context_,productSource,std::vector<Buffer*>{work_.get(),spectra_.get(),dispatch_.get()},sizeof(WidePush));}
    if(blocks_>blockBatch_){const uint32_t tail=blocks_%blockBatch_;if(tail)tailPlans_.push_back(createBatchPlan(tail));}
@@ -623,8 +836,9 @@ private:
    return d;
   }
   const uint32_t totalBatches=neededBlocks?(neededBlocks+blockBatch_-1u)/blockBatch_:0u;
+  Buffer* upBuf=rawUploadPtr();
   const bool useChunked=deviceOutput_&&totalBatches>=2u&&uint64_t(n)*8>=(4u<<20)&&
-    (rawUpload_->properties&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
+    (upBuf->properties&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
   if(useChunked){
    const uint32_t numChunks=std::min<uint32_t>(totalBatches,4u);
    const uint32_t chCount=plan_.config().channels;
@@ -666,15 +880,15 @@ private:
        else{VkBufferCopy restore{uint64_t(c)*prefix,base,prefix};vkCmdCopyBuffer(cmd,deviceHistory_->handle,raw_->handle,1,&restore);}
       }
      }
-     if(sampleEnd>sampleStart){
+     if(!rawAliased_&&sampleEnd>sampleStart){
       const uint64_t copyBytes=uint64_t(sampleEnd-sampleStart)*8;
       for(uint32_t c=0;c<chCount;++c){
        const uint64_t off=(uint64_t(c)*stride_+overlap_+sampleStart)*8;
        VkBufferCopy copy{off,off,copyBytes};
-       vkCmdCopyBuffer(cmd,rawUpload_->handle,raw_->handle,1,&copy);
+       vkCmdCopyBuffer(cmd,upBuf->handle,raw_->handle,1,&copy);
       }
      }
-     barrier(cmd);
+     if(!rawAliased_||(chunk==0&&prefix))barrier(cmd);
      if(chunk+1u==numChunks&&deviceHistory_){
       for(uint32_t c=0;c<chCount;++c){
        VkBufferCopy save{(uint64_t(c)*stride_+n)*8,uint64_t(c)*prefix,prefix};
@@ -702,18 +916,24 @@ private:
    }
    return d;
   }
-  auto* raw=static_cast<std::complex<float>*>(rawUpload_->mapped);
+  auto* raw=static_cast<std::complex<float>*>(upBuf->mapped);
   // The shader bounds-checks both history and the current capture, so only
   // initialize bytes it can consume. In particular, do not clear/flush every
   // channel's max-CPI allocation when the current capture is shorter.
   if(deviceOutput_){
    copyRawRange(input,0,n);
-  }else for(uint32_t c=0;c<plan_.config().channels;++c){auto* history=history_.data()+uint64_t(c)*overlap_;auto* destination=raw+uint64_t(c)*stride_;if(d.resetHistory)std::fill_n(destination,overlap_,std::complex<float>{});else std::copy_n(history,overlap_,destination);if(n)std::copy_n(input.channels[c],n,destination+overlap_);if(n>=overlap_)std::copy_n(input.channels[c]+n-overlap_,overlap_,history);else{if(d.resetHistory){std::fill_n(history,overlap_-n,std::complex<float>{});}else std::move(history+n,history+overlap_,history);if(n)std::copy_n(input.channels[c],n,history+overlap_-n);}rawUpload_->flush(uint64_t(c)*stride_*8,uint64_t(overlap_+n)*8);}
+  }else for(uint32_t c=0;c<plan_.config().channels;++c){auto* history=history_.data()+uint64_t(c)*overlap_;auto* destination=raw+uint64_t(c)*stride_;if(d.resetHistory)std::fill_n(destination,overlap_,std::complex<float>{});else std::copy_n(history,overlap_,destination);if(n)std::copy_n(input.channels[c],n,destination+overlap_);if(n>=overlap_)std::copy_n(input.channels[c]+n-overlap_,overlap_,history);else{if(d.resetHistory){std::fill_n(history,overlap_-n,std::complex<float>{});}else std::move(history+n,history+overlap_,history);if(n)std::copy_n(input.channels[c],n,history+overlap_-n);}upBuf->flush(uint64_t(c)*stride_*8,uint64_t(overlap_+n)*8);}
   if(neededBlocks||deviceHistory_){
    check(vkResetCommandBuffer(cmds_.command,0),"wideband command reset");
    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
    check(vkBeginCommandBuffer(cmds_.command,&bi),"wideband recording");
-   barrier(cmds_.command);
+   VkMemoryBarrier hostBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+   hostBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+   hostBarrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+   vkCmdPipelineBarrier(cmds_.command,VK_PIPELINE_STAGE_HOST_BIT,
+     VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+     0,1,&hostBarrier,0,nullptr,0,nullptr);
+   bool didTransfer=false;
    for(uint32_t c=0;c<plan_.config().channels;++c){
     const uint64_t base=uint64_t(c)*stride_*8, prefix=uint64_t(overlap_)*8;
     if(deviceOutput_&&prefix){
@@ -722,23 +942,30 @@ private:
       VkBufferCopy restore{uint64_t(c)*prefix,base,prefix};
       vkCmdCopyBuffer(cmds_.command,deviceHistory_->handle,raw_->handle,1,&restore);
      }
+     didTransfer=true;
     }
-    const uint64_t off=deviceOutput_?prefix:0;
-    VkBufferCopy copy{base+off,base+off,prefix+uint64_t(n)*8-off};
-    vkCmdCopyBuffer(cmds_.command,rawUpload_->handle,raw_->handle,1,&copy);
+    if(!rawAliased_){
+     const uint64_t off=deviceOutput_?prefix:0;
+     VkBufferCopy copy{base+off,base+off,prefix+uint64_t(n)*8-off};
+     vkCmdCopyBuffer(cmds_.command,upBuf->handle,raw_->handle,1,&copy);
+     didTransfer=true;
+    }
    }
    if(deviceHistory_){
-    barrier(cmds_.command);
+    if(didTransfer)barrier(cmds_.command);
     const uint64_t prefix=uint64_t(overlap_)*8;
     for(uint32_t c=0;c<plan_.config().channels;++c){
      VkBufferCopy save{(uint64_t(c)*stride_+n)*8,uint64_t(c)*prefix,prefix};
      vkCmdCopyBuffer(cmds_.command,raw_->handle,deviceHistory_->handle,1,&save);
     }
+    didTransfer=true;
    }
    if(neededBlocks){
-    VkMemoryBarrier uploaded{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    uploaded.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;uploaded.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmds_.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&uploaded,0,nullptr,0,nullptr);
+    if(didTransfer){
+     VkMemoryBarrier uploaded{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+     uploaded.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;uploaded.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+     vkCmdPipelineBarrier(cmds_.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&uploaded,0,nullptr,0,nullptr);
+    }
     for(uint32_t firstBlock=0;firstBlock<neededBlocks;firstBlock+=blockBatch_){
      const uint32_t activeBlocks=std::min(blockBatch_,neededBlocks-firstBlock);
      recordBatch(cmds_.command,d,first,n,firstBlock,activeBlocks);
