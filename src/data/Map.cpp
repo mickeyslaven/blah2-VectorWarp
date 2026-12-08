@@ -306,26 +306,97 @@ std::string Map<T>::to_json_presentation_km(uint64_t timestamp, uint32_t fs,
   }
   writer.EndArray();
   if (includeData) {
-    writer.Key("data"); writer.StartArray();
-    for (uint32_t row = 0; row < nRows; row += stride) {
-      writer.StartArray();
-      for (uint32_t column = 0; column < nCols; column += stride) {
-        const uint32_t rowEnd = std::min<uint32_t>(row + stride, nRows);
-        const uint32_t columnEnd = std::min<uint32_t>(column + stride, nCols);
-        double peak = -std::numeric_limits<double>::infinity();
-        for (uint32_t sourceRow = row; sourceRow < rowEnd; ++sourceRow)
-          for (uint32_t sourceColumn = column; sourceColumn < columnEnd; ++sourceColumn)
-            peak=std::max(peak,mapLevel(data[sourceRow][sourceColumn])-noisePower);
-        double energy=0; uint32_t cells=0;
-        for (uint32_t sourceRow = row; sourceRow < rowEnd; ++sourceRow)
-          for (uint32_t sourceColumn = column; sourceColumn < columnEnd; ++sourceColumn)
-          {energy+=std::pow(10.0,(mapLevel(data[sourceRow][sourceColumn])-noisePower-peak)/5.0);++cells;}
-        const double mean = peak + 5.0 * std::log10(energy / cells);
-        writer.Double(std::round(mean * 4.0) / 4.0);
+    writer.EndObject();
+    std::string out;
+    out.reserve(buffer.GetSize() + size_t(rows) * (size_t(cols) * 7 + 3) + 16);
+    out.append(buffer.GetString(), buffer.GetSize() - 1);
+    out.append(",\"data\":[");
+    static constexpr const char* kQuarterSuffix[4] = {".0", ".25", ".5", ".75"};
+    char numBuf[32];
+    const auto appendQuarterDb = [&](double v) {
+      if (std::isfinite(v) && std::fabs(v) < 1e9) {
+        const long long q = std::llround(v * 4.0);
+        if (static_cast<double>(q) * 0.25 == v) {
+          if (q < 0 || (q == 0 && std::signbit(v))) out.push_back('-');
+          const uint64_t aq = q < 0 ? uint64_t(-(q + 1)) + 1 : uint64_t(q);
+          uint64_t whole = aq >> 2;
+          char* p = numBuf + sizeof(numBuf);
+          do { *--p = char('0' + (whole % 10)); whole /= 10; } while (whole);
+          out.append(p, size_t((numBuf + sizeof(numBuf)) - p));
+          out.append(kQuarterSuffix[aq & 3u]);
+          return;
+        }
       }
-      writer.EndArray();
+      rapidjson::StringBuffer fb;
+      rapidjson::Writer<rapidjson::StringBuffer> fw(fb);
+      fw.SetMaxDecimalPlaces(2);
+      fw.Double(v);
+      out.append(fb.GetString(), fb.GetSize());
+    };
+    const auto cellMagnitude = [](const T& value) -> double {
+      const double absolute = Map<T>::MetricAccumulator::magnitude(value);
+      if (!std::isfinite(absolute))
+        throw std::runtime_error("Radar map contains a non-finite sample");
+      return std::max(1e-30, absolute);
+    };
+    for (uint32_t row = 0; row < nRows; row += stride) {
+      if (row) out.push_back(',');
+      out.push_back('[');
+      const uint32_t rowEnd = std::min<uint32_t>(row + stride, nRows);
+      const uint32_t rowSpan = rowEnd - row;
+      for (uint32_t column = 0; column < nCols; column += stride) {
+        if (column) out.push_back(',');
+        const uint32_t columnEnd = std::min<uint32_t>(column + stride, nCols);
+        const uint32_t colSpan = columnEnd - column;
+        const uint32_t cells = rowSpan * colSpan;
+        double mean = 0.0;
+        if (cells == 1) {
+          mean = 10.0 * std::log10(cellMagnitude(data[row][column])) - noisePower;
+        } else if (cells <= 16) {
+          double mags[16];
+          double maxMag = 1e-30;
+          uint32_t idx = 0;
+          for (uint32_t sourceRow = row; sourceRow < rowEnd; ++sourceRow) {
+            const auto& rowData = data[sourceRow];
+            for (uint32_t sourceColumn = column; sourceColumn < columnEnd; ++sourceColumn) {
+              const double m = cellMagnitude(rowData[sourceColumn]);
+              mags[idx++] = m;
+              if (m > maxMag) maxMag = m;
+            }
+          }
+          const double invMax = 1.0 / maxMag;
+          double energy = 0.0;
+          for (uint32_t k = 0; k < cells; ++k) {
+            const double ratio = mags[k] * invMax;
+            energy += ratio * ratio;
+          }
+          mean = (10.0 * std::log10(maxMag) - noisePower) + 5.0 * std::log10(energy / cells);
+        } else {
+          double maxMag = 1e-30;
+          for (uint32_t sourceRow = row; sourceRow < rowEnd; ++sourceRow) {
+            const auto& rowData = data[sourceRow];
+            for (uint32_t sourceColumn = column; sourceColumn < columnEnd; ++sourceColumn) {
+              const double m = cellMagnitude(rowData[sourceColumn]);
+              if (m > maxMag) maxMag = m;
+            }
+          }
+          const double invMax = 1.0 / maxMag;
+          double energy = 0.0;
+          for (uint32_t sourceRow = row; sourceRow < rowEnd; ++sourceRow) {
+            const auto& rowData = data[sourceRow];
+            for (uint32_t sourceColumn = column; sourceColumn < columnEnd; ++sourceColumn) {
+              const double ratio = cellMagnitude(rowData[sourceColumn]) * invMax;
+              energy += ratio * ratio;
+            }
+          }
+          mean = (10.0 * std::log10(maxMag) - noisePower) + 5.0 * std::log10(energy / cells);
+        }
+        appendQuarterDb(std::round(mean * 4.0) / 4.0);
+      }
+      out.push_back(']');
     }
-    writer.EndArray();
+    out.append("]}");
+    return out;
   }
   writer.EndObject();
   return std::string(buffer.GetString(), buffer.GetSize());

@@ -1,4 +1,5 @@
 #include "SpectrumAnalyser.h"
+#include "process/utility/ComplexMath.h"
 #include <complex>
 #include <iostream>
 #include <deque>
@@ -48,11 +49,13 @@ SpectrumAnalyser::SpectrumAnalyser(uint32_t _n, double _bandwidth,
   }
 
   // compute FFTW plans in constructor
-  dataX = new std::complex<double>[transformLength];
+  dataX = static_cast<std::complex<double>*>(
+    fftw_malloc(sizeof(std::complex<double>) * transformLength));
+  if (!dataX) throw std::bad_alloc();
   fftX = fftw_plan_dft_1d(transformLength, reinterpret_cast<fftw_complex *>(dataX),
                            reinterpret_cast<fftw_complex *>(dataX), FFTW_FORWARD, FFTW_ESTIMATE);
   if (!fftX) {
-    delete[] dataX;
+    fftw_free(dataX);
     throw std::runtime_error("Could not create reference spectrum FFT plan");
   }
 }
@@ -60,7 +63,7 @@ SpectrumAnalyser::SpectrumAnalyser(uint32_t _n, double _bandwidth,
 SpectrumAnalyser::~SpectrumAnalyser()
 {
   fftw_destroy_plan(fftX);
-  delete[] dataX;
+  fftw_free(dataX);
 }
 
 void SpectrumAnalyser::process(IqData *x)
@@ -92,11 +95,18 @@ void SpectrumAnalyser::processSamples(const Samples& data, IqData* output)
     for (uint32_t block = 0; block < decimation; ++block)
     {
       const uint64_t offset = uint64_t(block) * nSpectrum;
+      const double pr = blockPhase[block].real();
+      const double pi = blockPhase[block].imag();
       for (uint32_t bin = 0; bin < nSpectrum; ++bin)
-        dataX[bin] += std::complex<double>(data[offset + bin]) * blockPhase[block];
+      {
+        const std::complex<double> sample(data[offset + bin]);
+        dataX[bin] += std::complex<double>{
+          sample.real() * pr - sample.imag() * pi,
+          sample.real() * pi + sample.imag() * pr};
+      }
     }
     for (uint32_t bin = 0; bin < nSpectrum; ++bin)
-      dataX[bin] *= binPhase[bin];
+      dataX[bin] = blah2::math::cmul(dataX[bin], binPhase[bin]);
   }
   else
     for (i = 0; i < nfft; i++) dataX[i] = std::complex<double>(data[i]);

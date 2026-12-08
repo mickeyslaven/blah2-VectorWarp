@@ -63,14 +63,43 @@ struct PresentationMap {
   for(double v:doppler)writer.Double(v);
   writer.EndArray();
   if(includeData){
-   writer.Key("data");writer.StartArray();
+   writer.EndObject();
+   std::string out;
+   out.reserve(buffer.GetSize()+size_t(rows)*(size_t(cols)*7+3)+16);
+   out.append(buffer.GetString(),buffer.GetSize()-1);
+   out.append(",\"data\":[");
+   static constexpr const char* kQuarterSuffix[4]={".0",".25",".5",".75"};
+   char numBuf[32];
    for(uint32_t r=0;r<rows;++r){
-    writer.StartArray();
+    if(r)out.push_back(',');
+    out.push_back('[');
     const size_t base=size_t(r)*cols;
-    for(uint32_t c=0;c<cols;++c)writer.Double(double(data[base+c]));
-    writer.EndArray();
+    for(uint32_t c=0;c<cols;++c){
+     if(c)out.push_back(',');
+     const double v=double(data[base+c]);
+     if(std::isfinite(v)&&std::fabs(v)<1e9){
+      const long long q=std::llround(v*4.0);
+      if(double(q)*0.25==v){
+       if(q<0||(q==0&&std::signbit(v)))out.push_back('-');
+       const uint64_t aq=q<0?uint64_t(-(q+1))+1:uint64_t(q);
+       uint64_t whole=aq>>2;
+       char* p=numBuf+sizeof(numBuf);
+       do{*--p=char('0'+(whole%10));whole/=10;}while(whole);
+       out.append(p,size_t((numBuf+sizeof(numBuf))-p));
+       out.append(kQuarterSuffix[aq&3u]);
+       continue;
+      }
+     }
+     rapidjson::StringBuffer fb;
+     rapidjson::Writer<rapidjson::StringBuffer> fw(fb);
+     fw.SetMaxDecimalPlaces(2);
+     fw.Double(v);
+     out.append(fb.GetString(),fb.GetSize());
+    }
+    out.push_back(']');
    }
-   writer.EndArray();
+   out.append("]}");
+   return out;
   }
   writer.EndObject();
   return std::string(buffer.GetString(),buffer.GetSize());

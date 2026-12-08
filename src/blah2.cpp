@@ -232,6 +232,25 @@ blah2::integration::coherent_replay::Sidecar replay_lineage_sidecar(
 
 std::string resident_product_timestamp(std::string json, uint64_t timestamp)
 {
+  static constexpr std::string_view kPrefix = "{\"timestamp\":";
+  if (json.size() > kPrefix.size() + 1 &&
+      json.compare(0, kPrefix.size(), kPrefix.data(), kPrefix.size()) == 0 &&
+      json.back() == '}')
+  {
+    size_t end = kPrefix.size();
+    while (end < json.size() && json[end] >= '0' && json[end] <= '9') ++end;
+    if (end > kPrefix.size() && end < json.size() &&
+        (json[end] == ',' || json[end] == '}'))
+    {
+      const std::string replacement = std::to_string(timestamp);
+      std::string out;
+      out.reserve(kPrefix.size() + replacement.size() + (json.size() - end));
+      out.append(kPrefix.data(), kPrefix.size());
+      out.append(replacement);
+      out.append(json.data() + end, json.size() - end);
+      return out;
+    }
+  }
   rapidjson::Document document;
   document.Parse<rapidjson::kParseFullPrecisionFlag>(json.c_str());
   if (document.HasParseError() || !document.IsObject() || !document.HasMember("timestamp"))

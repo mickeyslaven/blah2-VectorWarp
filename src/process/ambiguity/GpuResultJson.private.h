@@ -629,10 +629,39 @@ inline std::string fixedPublicationReceipt(const std::string& detectionJson,
   "interpolated_accepted","accepted_families","no_accepted_phase","ordinary_overlap","key_excluded",
   "centroid_excluded","published_families","unevaluated_phases","interpolation_excluded"};
  static constexpr const char* reasons[]={"none","warmup","pilot_quality","conditioning_reset"};
- rapidjson::Document d;d.Parse(detectionJson.c_str());
- require(d.IsObject()&&d.HasMember("snr")&&d["snr"].IsArray()&&
-  canonical_gpu_detections::validAccounting(counts,coverage,available,d["snr"].Size(),refineDopplerPhase),
-  "Invalid fixed publication detector and disposition receipt");
+ const auto fastSnrCount=[&](uint32_t& outCount)->bool{
+  if(detectionJson.size()<10||detectionJson.front()!='{'||detectionJson.back()!='}'||
+     detectionJson.find("\"fixed_publication\"")!=std::string::npos)return false;
+  size_t pos=detectionJson.find(",\"snr\":[");
+  if(pos==std::string::npos){
+   if(detectionJson.compare(0,8,"{\"snr\":[")!=0)return false;
+   pos=8;
+  }else pos+=8;
+  const size_t close=detectionJson.find(']',pos);
+  if(close==std::string::npos)return false;
+  if(close==pos){outCount=0;return true;}
+  uint32_t n=1;bool prevComma=true;
+  for(size_t i=pos;i<close;++i){
+   const char ch=detectionJson[i];
+   if(ch==','){if(prevComma)return false;++n;prevComma=true;}
+   else if((ch>='0'&&ch<='9')||ch=='.'||ch=='-'||ch=='+'||ch=='e'||ch=='E')prevComma=false;
+   else return false;
+  }
+  if(prevComma)return false;
+  outCount=n;return true;
+ };
+ uint32_t snrCount=0;
+ const bool fastPath=fastSnrCount(snrCount);
+ rapidjson::Document d;
+ if(fastPath){
+  require(canonical_gpu_detections::validAccounting(counts,coverage,available,snrCount,refineDopplerPhase),
+   "Invalid fixed publication detector and disposition receipt");
+ }else{
+  d.Parse(detectionJson.c_str());
+  require(d.IsObject()&&d.HasMember("snr")&&d["snr"].IsArray()&&
+   canonical_gpu_detections::validAccounting(counts,coverage,available,d["snr"].Size(),refineDopplerPhase),
+   "Invalid fixed publication detector and disposition receipt");
+ }
  require(deviceEvidence.data&&deviceEvidence.count>=256&&generation&&consumed,"Fixed worker receipt missing");
  const auto hex=[&](size_t at,size_t n){static constexpr char digit[]="0123456789abcdef";std::string out;
   out.reserve(n*2);for(size_t i=0;i<n;++i){unsigned b=deviceEvidence.data[at+i];out.push_back(digit[b>>4]);out.push_back(digit[b&15]);}return out;};
@@ -691,7 +720,19 @@ inline std::string fixedPublicationReceipt(const std::string& detectionJson,
   row.AddMember("depth",2u<<bank,allocator);
   for(size_t n=0;n<sizeof(fields)/sizeof(*fields);++n)row.AddMember(rapidjson::StringRef(fields[n]),counts[16*bank+n],allocator);
   banks.PushBack(row,allocator);}
- receipt.AddMember("banks",banks,allocator);d.AddMember("fixed_publication",receipt,allocator);
+ receipt.AddMember("banks",banks,allocator);
+ if(fastPath){
+  rapidjson::StringBuffer buffer;rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+  receipt.Accept(writer);
+  std::string out;
+  out.reserve(detectionJson.size()+buffer.GetSize()+24);
+  out.append(detectionJson.data(),detectionJson.size()-1);
+  out.append(",\"fixed_publication\":");
+  out.append(buffer.GetString(),buffer.GetSize());
+  out.push_back('}');
+  return out;
+ }
+ d.AddMember("fixed_publication",receipt,allocator);
  rapidjson::StringBuffer buffer;rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
  d.Accept(writer);return {buffer.GetString(),buffer.GetSize()};
 }

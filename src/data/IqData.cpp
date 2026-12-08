@@ -625,37 +625,25 @@ void IqData::update_frequency(std::vector<double> _frequency)
 
 std::string IqData::to_json(uint64_t timestamp)
 {
-  rapidjson::Document document;
-  document.SetObject();
-  rapidjson::Document::AllocatorType &allocator = document.GetAllocator();
-
-  // store frequency array
-  rapidjson::Value arrayFrequency(rapidjson::kArrayType);
-  for (size_t i = 0; i < frequency.size(); i++)
-  {
-    arrayFrequency.PushBack(frequency[i], allocator);
-  }
-
-  // store spectrum array
-  rapidjson::Value arraySpectrum(rapidjson::kArrayType);
+  rapidjson::StringBuffer strbuf;
+  rapidjson::Writer<rapidjson::StringBuffer> writer(strbuf);
+  writer.SetMaxDecimalPlaces(2);
+  writer.StartObject();
+  writer.Key("timestamp"); writer.Uint64(timestamp);
+  writer.Key("min"); writer.Double(min);
+  writer.Key("max"); writer.Double(max);
+  writer.Key("mean"); writer.Double(mean);
+  writer.Key("frequency"); writer.StartArray();
+  for (size_t i = 0; i < frequency.size(); i++) writer.Double(frequency[i]);
+  writer.EndArray();
+  writer.Key("spectrum"); writer.StartArray();
   for (size_t i = 0; i < spectrum.size(); i++)
   {
     // FFT values are amplitudes: 20 log10(amplitude), not 10 log10.
     // Bound the display floor so zero samples still produce valid JSON.
-    arraySpectrum.PushBack(20 * std::log10(std::max(1e-15, std::abs(spectrum[i]))), allocator);
+    writer.Double(20 * std::log10(std::max(1e-15, std::abs(spectrum[i]))));
   }
-
-  document.AddMember("timestamp", timestamp, allocator);
-  document.AddMember("min", min, allocator);
-  document.AddMember("max", max, allocator);
-  document.AddMember("mean", mean, allocator);
-  document.AddMember("frequency", arrayFrequency, allocator);
-  document.AddMember("spectrum", arraySpectrum, allocator);
-
-  rapidjson::StringBuffer strbuf;
-  rapidjson::Writer<rapidjson::StringBuffer> writer(strbuf);
-  writer.SetMaxDecimalPlaces(2);
-  document.Accept(writer);
-
-  return strbuf.GetString();
+  writer.EndArray();
+  writer.EndObject();
+  return std::string(strbuf.GetString(), strbuf.GetSize());
 }
