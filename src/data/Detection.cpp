@@ -215,7 +215,6 @@ std::string Detection::to_json(uint64_t timestamp)
 
 std::string Detection::to_json_km(uint64_t timestamp, uint32_t fs)
 {
-  if (!evidence.empty() || evidenceSequence) return delay_bin_to_km(to_json(timestamp), fs);
   const size_t count = get_nDetections();
   if (doppler.size() < count || snr.size() < count)
     throw std::invalid_argument("Cannot convert invalid detections or zero sample rate");
@@ -224,7 +223,20 @@ std::string Detection::to_json_km(uint64_t timestamp, uint32_t fs)
   const auto ordinary = [](double value) {
     return std::isfinite(value) && std::abs(value) <= 1e9;
   };
-  if (!fs || !std::all_of(delay.begin(), delay.end(), [fs](double value) {
+  bool ordinaryEvidence = true;
+  for (const auto& item : evidence) {
+    if (valid_coherent_reinforcement(item)) {
+      for (const auto& family : item.coherentReinforcement->families) {
+        if (family.lineage.depth && !ordinary(family.cutToThreshold)) {
+          ordinaryEvidence = false;
+          break;
+        }
+      }
+      if (!ordinaryEvidence) break;
+    }
+  }
+  if (!fs || !ordinaryEvidence ||
+      !std::all_of(delay.begin(), delay.end(), [fs](double value) {
         return std::isfinite(value) &&
           std::isfinite(1.0 * value * (Constants::c / (double)fs) / 1000);
       }) ||
@@ -235,6 +247,25 @@ std::string Detection::to_json_km(uint64_t timestamp, uint32_t fs)
   rapidjson::StringBuffer buffer;
   rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
   writer.SetMaxDecimalPlaces(2);
+  const auto writeU64String = [&](uint64_t value) {
+    char buf[24];
+    char* p = buf + sizeof(buf);
+    do { *--p = char('0' + (value % 10)); value /= 10; } while (value);
+    writer.String(p, static_cast<rapidjson::SizeType>((buf + sizeof(buf)) - p));
+  };
+  const auto writeEvidenceBody = [&](const Evidence& item) {
+    writer.Key("kind");
+    writer.String(item.bank >= 5 && item.bank <= 7 ? "phase_coherent" : "temporal_power");
+    writer.Key("epoch_exact"); writeU64String(item.epoch);
+    writer.Key("newest_sequence_exact"); writeU64String(item.newestSequence);
+    writer.Key("cpis"); writer.Uint(item.depth);
+    writer.Key("bank"); writer.Uint(item.bank);
+    writer.Key("delay_motion_bins"); writer.Int(item.delayMotion);
+    writer.Key("doppler_motion_bins"); writer.Int(item.dopplerMotion);
+    writer.Key("support_sequences_exact"); writer.StartArray();
+    for (uint8_t age = 0; age < item.depth; ++age) writeU64String(item.sequences[age]);
+    writer.EndArray();
+  };
   writer.StartObject();
   writer.Key("timestamp"); writer.Uint64(timestamp);
   writer.Key("delay"); writer.StartArray();
@@ -247,6 +278,43 @@ std::string Detection::to_json_km(uint64_t timestamp, uint32_t fs)
   writer.Key("snr"); writer.StartArray();
   for (size_t i = 0; i < count; ++i) writer.Double(snr[i]);
   writer.EndArray();
+  if (evidenceSequence) {
+    writer.Key("evidence_identity"); writer.StartObject();
+    writer.Key("epoch_exact"); writeU64String(evidenceEpoch);
+    writer.Key("newest_sequence_exact"); writeU64String(evidenceSequence);
+    writer.EndObject();
+  }
+  if (!evidence.empty()) {
+    writer.Key("evidence"); writer.StartArray();
+    for (const auto& item : evidence) {
+      if (!valid_evidence(item)) { writer.Null(); continue; }
+      writer.StartObject();
+      writeEvidenceBody(item);
+      if (valid_coherent_reinforcement(item)) {
+        writer.Key("coherent_reinforcement"); writer.StartArray();
+        for (const auto& family : item.coherentReinforcement->families) {
+          if (!family.lineage.depth) continue;
+          writer.StartObject();
+          writeEvidenceBody(family.lineage);
+          writer.Key("cut_to_threshold"); writer.Double(family.cutToThreshold);
+          rapidjson::StringBuffer exact;
+          rapidjson::Writer<rapidjson::StringBuffer> exactWriter(exact);
+          exactWriter.Double(family.cutToThreshold);
+          writer.Key("cut_to_threshold_exact");
+          writer.String(exact.GetString(), static_cast<rapidjson::SizeType>(exact.GetSize()));
+          writer.Key("row"); writer.Uint(family.row);
+          writer.Key("column"); writer.Uint(family.column);
+          writer.Key("beam"); writer.Uint(family.beam);
+          writer.Key("phase_trial"); writer.Uint(family.phaseTrial);
+          writer.Key("independent_confirmation_credit"); writer.Int(0);
+          writer.EndObject();
+        }
+        writer.EndArray();
+      }
+      writer.EndObject();
+    }
+    writer.EndArray();
+  }
   writer.EndObject();
   return std::string(buffer.GetString(), buffer.GetSize());
 }

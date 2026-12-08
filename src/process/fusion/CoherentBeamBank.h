@@ -91,6 +91,7 @@ private:
   std::vector<std::complex<double>> measuredResponses_;
   std::vector<std::complex<double>> measuredDirectResponse_;
   std::vector<std::vector<std::complex<double>>> weights_;
+  std::vector<std::complex<double>> flatWeights_;
 };
 
 #endif

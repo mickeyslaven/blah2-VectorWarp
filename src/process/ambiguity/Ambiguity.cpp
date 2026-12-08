@@ -1,6 +1,7 @@
 #include "Ambiguity.h"
 #include "RangeRowWorker.h"
 #include "RangeFft.h"
+#include "process/utility/ComplexMath.h"
 #include "process/utility/FftwThreads.h"
 #include <complex>
 #include <iostream>
@@ -271,7 +272,6 @@ Map<std::complex<double>> *Ambiguity::process_impl(
   const auto surveillanceData = y ? y->sample_view() : IqSampleView{};
   auto surveillanceIt = surveillanceData.cbegin();
   uint32_t referenceIndex = 0;
-  const std::complex<double> imaginary = {0, 1};
   const auto rangePhaseStarted = std::chrono::steady_clock::now();
   if (rangeWorkers) {
     {
@@ -309,46 +309,70 @@ Map<std::complex<double>> *Ambiguity::process_impl(
         << "}\n" << std::flush;
     }
     }
-  } else for (uint16_t i = 0; i < nDopplerBins; i++)
-  {
-    uint32_t rotatedIndex = 0;
-    if (rotatedReference) {
-      const int64_t at = (int64_t(referenceIndex) + clutterDelayMin) % fullSamples;
-      rotatedIndex = uint32_t(at < 0 ? at + fullSamples : at);
-    }
-    for (uint16_t j = 0; j < nCorr; j++)
+  } else {
+    const bool hasDopplerShift = dopplerMiddle != 0;
+    const double dopplerStep = hasDopplerShift ? (2.0 * M_PI * dopplerMiddle / fs) : 0.0;
+    const std::complex<double> dopplerRotStep = hasDopplerShift
+      ? std::polar(1.0, dopplerStep) : std::complex<double>{1.0, 0.0};
+    const bool pow2Fft = (nfft & (nfft - 1)) == 0;
+    const double invNfft = 1.0 / double(nfft);
+    for (uint16_t i = 0; i < nDopplerBins; i++)
     {
-      dataXi[j] = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
-      if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
-      if (dopplerMiddle != 0)
-        dataXi[j] *= std::exp(imaginary * 2.0 * M_PI * dopplerMiddle *
-          (static_cast<double>(referenceIndex) / fs));
-      referenceIndex++;
-      dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
-    }
+      uint32_t rotatedIndex = 0;
+      if (rotatedReference) {
+        const int64_t at = (int64_t(referenceIndex) + clutterDelayMin) % fullSamples;
+        rotatedIndex = uint32_t(at < 0 ? at + fullSamples : at);
+      }
+      if (!hasDopplerShift) {
+        for (uint16_t j = 0; j < nCorr; j++)
+        {
+          dataXi[j] = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
+          if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
+          referenceIndex++;
+          dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
+        }
+      } else {
+        std::complex<double> osc = std::polar(1.0, dopplerStep * static_cast<double>(referenceIndex));
+        for (uint16_t j = 0; j < nCorr; j++)
+        {
+          if (j && (j & 4095u) == 0u)
+            osc = std::polar(1.0, dopplerStep * static_cast<double>(referenceIndex));
+          const std::complex<double> ref = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
+          if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
+          dataXi[j] = blah2::math::cmul(ref, osc);
+          osc = blah2::math::cmul(osc, dopplerRotStep);
+          referenceIndex++;
+          dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
+        }
+      }
 
-    for (uint16_t j = nCorr; j < nfft; j++)
-    {
-      dataXi[j] = {0, 0};
-      dataXi[nfft + j] = {0, 0};
-    }
+      for (uint16_t j = nCorr; j < nfft; j++)
+      {
+        dataXi[j] = {0, 0};
+        dataXi[nfft + j] = {0, 0};
+      }
 
-    fftw_execute(fftXi);
+      fftw_execute(fftXi);
 
-    // compute correlation
-    for (uint32_t j = 0; j < nfft; j++)
-    {
-      dataZi[j] = (dataXi[nfft + j] * std::conj(dataXi[j])) / (double)nfft;
-    }
+      // compute correlation
+      if (pow2Fft) {
+        for (uint32_t j = 0; j < nfft; j++)
+          dataZi[j] = blah2::math::cscale(
+            blah2::math::cmul_conj(dataXi[nfft + j], dataXi[j]), invNfft);
+      } else {
+        for (uint32_t j = 0; j < nfft; j++)
+          dataZi[j] = blah2::math::cmul_conj(dataXi[nfft + j], dataXi[j]) / (double)nfft;
+      }
 
-    fftw_execute(fftZi);
+      fftw_execute(fftZi);
 
-    // Extract signed lags directly, including the full unrounded FFT window.
-    for (uint16_t j = 0; j < nDelayBins; j++)
-    {
-      const int32_t lag = delayMin + j;
-      const uint32_t index = lag < 0 ? static_cast<int64_t>(nfft) + lag : lag;
-      map->data[i][j] = dataZi[index];
+      // Extract signed lags directly, including the full unrounded FFT window.
+      for (uint16_t j = 0; j < nDelayBins; j++)
+      {
+        const int32_t lag = delayMin + j;
+        const uint32_t index = lag < 0 ? static_cast<int64_t>(nfft) + lag : lag;
+        map->data[i][j] = dataZi[index];
+      }
     }
   }
   if (!rangeWorkers && rangeLog) {
@@ -368,6 +392,8 @@ Map<std::complex<double>> *Ambiguity::process_impl(
   }
 
   // doppler processing
+  const uint16_t dopplerShift = uint16_t((int(nDopplerBins / 2) + 1) % nDopplerBins);
+  const uint16_t dopplerTail = uint16_t(nDopplerBins - dopplerShift);
   for (uint16_t i = 0; i < nDelayBins; i++)
   {
     for (uint16_t j = 0; j < nDopplerBins; j++)
@@ -377,9 +403,10 @@ Map<std::complex<double>> *Ambiguity::process_impl(
 
     fftw_execute(fftDoppler);
 
-    for (uint16_t j = 0; j < nDopplerBins; j++)
-      map->data[j][i] =
-        dataDoppler[(j + int(nDopplerBins / 2) + 1) % nDopplerBins];
+    for (uint16_t j = 0; j < dopplerTail; j++)
+      map->data[j][i] = dataDoppler[j + dopplerShift];
+    for (uint16_t j = dopplerTail; j < nDopplerBins; j++)
+      map->data[j][i] = dataDoppler[j - dopplerTail];
   }
 
   return map.get();

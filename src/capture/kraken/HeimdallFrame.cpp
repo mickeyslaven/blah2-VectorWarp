@@ -166,26 +166,34 @@ std::vector<std::vector<std::complex<float>>> HeimdallFrame::decode_payload(
   {
     const std::size_t start = static_cast<std::size_t>(channel) *
       header.samplesPerChannel * 2;
+    const uint8_t* chBytes = bytes.data() + start;
     double meanI = 0;
     double meanQ = 0;
     if (originalMeanIq.empty()) {
+      uint64_t sumI = 0;
+      uint64_t sumQ = 0;
       for (uint32_t sample = 0; sample < header.samplesPerChannel; sample++)
       {
-        meanI += bytes[start + sample * 2];
-        meanQ += bytes[start + sample * 2 + 1];
+        sumI += chBytes[sample * 2];
+        sumQ += chBytes[sample * 2 + 1];
       }
-      meanI /= header.samplesPerChannel;
-      meanQ /= header.samplesPerChannel;
+      meanI = static_cast<double>(sumI) / header.samplesPerChannel;
+      meanQ = static_cast<double>(sumQ) / header.samplesPerChannel;
     } else {
       meanI = originalMeanIq[channel * 2]; meanQ = originalMeanIq[channel * 2 + 1];
     }
+    const float scale = gainScales[channel];
+    float lutI[256];
+    float lutQ[256];
+    for (int v = 0; v < 256; ++v)
+    {
+      lutI[v] = static_cast<float>((v - meanI) / 127.5) * scale;
+      lutQ[v] = static_cast<float>((v - meanQ) / 127.5) * scale;
+    }
+    auto* dst = channels[channel].data();
     for (uint32_t sample = 0; sample < header.samplesPerChannel; sample++)
     {
-      channels[channel][sample] = {
-        static_cast<float>((bytes[start + sample * 2] - meanI) / 127.5) *
-          gainScales[channel],
-        static_cast<float>((bytes[start + sample * 2 + 1] - meanQ) / 127.5) *
-          gainScales[channel]};
+      dst[sample] = {lutI[chBytes[sample * 2]], lutQ[chBytes[sample * 2 + 1]]};
     }
   }
   return channels;

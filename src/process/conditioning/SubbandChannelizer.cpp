@@ -1,5 +1,6 @@
 #include "process/conditioning/SubbandChannelizer.h"
 #include "process/conditioning/SamplePhase.h"
+#include "process/utility/ComplexMath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -57,8 +58,9 @@ struct SubbandChannelizer::FftState
         work[at][1] = 0;
       }
     fftw_execute(forward);
+    const double invSize = 1.0 / double(size);
     for (std::size_t index = 0; index < size; ++index)
-      kernel[index] = {work[index][0], work[index][1]};
+      kernel[index] = {work[index][0] * invSize, work[index][1] * invSize};
   }
 
   ~FftState()
@@ -247,7 +249,7 @@ SubbandChannelizer::Output SubbandChannelizer::process_impl(
       for (std::size_t index = 0; index < count; ++index)
       {
         oscillator[index] = oscillator_;
-        oscillator_ *= oscillatorStep_;
+        oscillator_ = blah2::math::cmul(oscillator_, oscillatorStep_);
       }
     }
     for (std::size_t channel = 0; channel < channelCount_; ++channel)
@@ -261,8 +263,8 @@ SubbandChannelizer::Output SubbandChannelizer::process_impl(
       }
       for (std::size_t index = 0; index < count; ++index)
       {
-        const auto value = sampleAt(channel, offset + index) *
-          oscillator[index];
+        const auto value = blah2::math::cmul(
+          sampleAt(channel, offset + index), oscillator[index]);
         fft_->work[base + overlap + index][0] = value.real();
         fft_->work[base + overlap + index][1] = value.imag();
       }
@@ -287,8 +289,9 @@ SubbandChannelizer::Output SubbandChannelizer::process_impl(
       for (std::size_t index = 0; index < fft_->size; ++index)
       {
         const std::size_t at = channel * fft_->size + index;
-        const auto value = std::complex<double>(fft_->work[at][0],
-          fft_->work[at][1]) * fft_->kernel[index];
+        const auto value = blah2::math::cmul(
+          std::complex<double>(fft_->work[at][0], fft_->work[at][1]),
+          fft_->kernel[index]);
         fft_->work[at][0] = value.real();
         fft_->work[at][1] = value.imag();
       }
@@ -308,8 +311,8 @@ SubbandChannelizer::Output SubbandChannelizer::process_impl(
            index += decimation_)
       {
         output.channels[channel].emplace_back(
-          std::complex<double>(fft_->work[base + overlap + index][0],
-            fft_->work[base + overlap + index][1]) / double(fft_->size));
+          fft_->work[base + overlap + index][0],
+          fft_->work[base + overlap + index][1]);
       }
     }
   }

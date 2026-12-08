@@ -399,26 +399,62 @@ void ArrayReferenceSynthesizer::process_into(
   }
 
   auto& combined = output.resize_contiguous_for_write(static_cast<uint32_t>(samples));
-  double inputPower = 0;
+  double rawInputPower = 0;
   double outputPower = 0;
   double directOutputPower = 0;
-  for (std::size_t sample = 0; sample < samples; sample++)
+  const bool distinctDirect = (metrics.weights != metrics.directPathWeights);
+  std::vector<double> wr(count), wi(count), dr(count), di(count);
+  for (std::size_t channel = 0; channel < count; ++channel)
   {
-    combined[sample] = {};
-    std::complex<double> directCombined{};
-    for (std::size_t channel = 0; channel < count; channel++)
-    {
-      const auto value = input[channel][sample];
-      if (!std::isfinite(value.real()) || !std::isfinite(value.imag()))
-        throw std::invalid_argument("Nonfinite array-reference IQ");
-      combined[sample] += std::conj(metrics.weights[channel]) *
-        value;
-      directCombined += std::conj(metrics.directPathWeights[channel]) * value;
-      inputPower += std::norm(value) / count;
-    }
-    outputPower += std::norm(combined[sample]);
-    directOutputPower += std::norm(directCombined);
+    wr[channel] = metrics.weights[channel].real();
+    wi[channel] = -metrics.weights[channel].imag();
+    dr[channel] = metrics.directPathWeights[channel].real();
+    di[channel] = -metrics.directPathWeights[channel].imag();
   }
+  if (!distinctDirect)
+  {
+    for (std::size_t sample = 0; sample < samples; sample++)
+    {
+      double accR = 0.0, accI = 0.0;
+      for (std::size_t channel = 0; channel < count; channel++)
+      {
+        const auto value = input[channel][sample];
+        const double xr = value.real(), xi = value.imag();
+        if (!std::isfinite(xr) || !std::isfinite(xi))
+          throw std::invalid_argument("Nonfinite array-reference IQ");
+        accR += wr[channel] * xr - wi[channel] * xi;
+        accI += wr[channel] * xi + wi[channel] * xr;
+        rawInputPower += xr * xr + xi * xi;
+      }
+      combined[sample] = {accR, accI};
+      outputPower += accR * accR + accI * accI;
+    }
+    directOutputPower = outputPower;
+  }
+  else
+  {
+    for (std::size_t sample = 0; sample < samples; sample++)
+    {
+      double accR = 0.0, accI = 0.0;
+      double dirR = 0.0, dirI = 0.0;
+      for (std::size_t channel = 0; channel < count; channel++)
+      {
+        const auto value = input[channel][sample];
+        const double xr = value.real(), xi = value.imag();
+        if (!std::isfinite(xr) || !std::isfinite(xi))
+          throw std::invalid_argument("Nonfinite array-reference IQ");
+        accR += wr[channel] * xr - wi[channel] * xi;
+        accI += wr[channel] * xi + wi[channel] * xr;
+        dirR += dr[channel] * xr - di[channel] * xi;
+        dirI += dr[channel] * xi + di[channel] * xr;
+        rawInputPower += xr * xr + xi * xi;
+      }
+      combined[sample] = {accR, accI};
+      outputPower += accR * accR + accI * accI;
+      directOutputPower += dirR * dirR + dirI * dirI;
+    }
+  }
+  const double inputPower = rawInputPower / static_cast<double>(count);
   if (!std::isfinite(inputPower) || !std::isfinite(outputPower) ||
       !std::isfinite(directOutputPower))
     throw std::overflow_error("Array-reference power overflow");

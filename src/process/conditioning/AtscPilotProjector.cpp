@@ -1,4 +1,5 @@
 #include "process/conditioning/AtscPilotProjector.h"
+#include "process/utility/ComplexMath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -43,10 +44,10 @@ AtscPilotProjector::Metrics project(const AtscPilotProjector::Config& config,
     if (!std::isfinite(sample.real()) || !std::isfinite(sample.imag())) {
       result.reason = "non_finite_input"; return result;
     }
-    const auto projected = sample * std::conj(oscillator);
+    const auto projected = blah2::math::cmul_conj(sample, oscillator);
     if (i < split) training += projected; else heldout += projected;
-    power += std::norm(sample);
-    oscillator *= step;
+    power += sample.real() * sample.real() + sample.imag() * sample.imag();
+    oscillator = blah2::math::cmul(oscillator, step);
     if ((i & 4095) == 4095) renormalize(oscillator);
   }
   const auto trainingAmplitude = training / double(split);
@@ -70,8 +71,8 @@ AtscPilotProjector::Metrics project(const AtscPilotProjector::Config& config,
   output.resize(samples);
   oscillator = {1,0};
   for (std::size_t i = 0; i < samples; ++i) {
-    output[i] = sampleAt(i) - trainingAmplitude * oscillator;
-    oscillator *= step;
+    output[i] = sampleAt(i) - blah2::math::cmul(trainingAmplitude, oscillator);
+    oscillator = blah2::math::cmul(oscillator, step);
     if ((i & 4095) == 4095) renormalize(oscillator);
   }
   result.applied = true; result.reason = "qualified_pilot_projection";
@@ -93,11 +94,11 @@ std::optional<double> refineCfo(const AtscPilotProjector::Config& config,
     const std::complex<double> sample = sampleAt(i);
     if (!std::isfinite(sample.real()) || !std::isfinite(sample.imag()))
       return std::nullopt;
-    block += sample * std::conj(oscillator);
-    oscillator *= step;
+    block += blah2::math::cmul_conj(sample, oscillator);
+    oscillator = blah2::math::cmul(oscillator, step);
     if ((i & 4095) == 4095) renormalize(oscillator);
     if (++inBlock == blockSamples) {
-      if (blocks) correlation += block * std::conj(previous);
+      if (blocks) correlation += blah2::math::cmul_conj(block, previous);
       previous = block; block = {}; inBlock = 0; ++blocks;
     }
   }

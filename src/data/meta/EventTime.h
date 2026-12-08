@@ -233,6 +233,21 @@ inline std::string annotate_event_time(std::string json,
   const EventTimeProvenance& value)
 {
   if (!value.present || json.empty()) return json;
+  if (json.size() >= 2 && json.front() == '{' && json.back() == '}' &&
+      json.find("\"eventTime\"") == std::string::npos)
+  {
+    rapidjson::Document::AllocatorType allocator;
+    const auto field = event_time_json(value, allocator);
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    field.Accept(writer);
+    json.pop_back();
+    if (json.size() > 1) json.push_back(',');
+    json.append("\"eventTime\":");
+    json.append(buffer.GetString(), buffer.GetSize());
+    json.push_back('}');
+    return json;
+  }
   rapidjson::Document document;
   document.Parse<rapidjson::kParseFullPrecisionFlag>(json.c_str());
   if (document.HasParseError() || !document.IsObject())

@@ -1,4 +1,5 @@
 #include "process/conditioning/Atsc8VsbCodec.h"
+#include "process/utility/ComplexMath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <mutex>
 #include <random>
 #include <stdexcept>
+#include <thread>
 
 #include <fftw3.h>
 
@@ -338,15 +340,18 @@ bool AtscReedSolomon::verify(const uint8_t codeword[kAtscRsCodewordBytes]) const
 int AtscReedSolomon::decode(uint8_t codeword[kAtscRsCodewordBytes]) const {
   // 1. Syndromes S[0..19] where S[k] = c(alpha^k) (ATSC A/53 FCR = 0).
   std::array<uint8_t, kAtscRsParityBytes> synd{};
-  bool anyError = false;
-  for (std::size_t j = 0; j < kAtscRsParityBytes; ++j) {
-    const uint8_t alphaJ = exp_[j];
-    uint8_t s = 0;
+  uint8_t s0 = 0u;
+  for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) s0 ^= codeword[i];
+  synd[0] = s0;
+  bool anyError = (s0 != 0u);
+  for (std::size_t j = 1; j < kAtscRsParityBytes; ++j) {
+    const uint8_t* tbl = mulAlpha_[j].data();
+    uint8_t s = 0u;
     for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) {
-      s = static_cast<uint8_t>(gfMul(s, alphaJ) ^ codeword[i]);
+      s = static_cast<uint8_t>(tbl[s] ^ codeword[i]);
     }
     synd[j] = s;
-    if (s != 0) anyError = true;
+    if (s != 0u) anyError = true;
   }
   if (!anyError) return 0;
 
@@ -652,17 +657,17 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
   const auto knownEven = atscFieldSyncKnownSymbols(false);
   const auto knownOdd = atscFieldSyncKnownSymbols(true);
 
-  // Extract all trellis-encoded data symbols in exact chronological order while
-  // re-inserting known Segment Sync and Field Sync symbols.
-  struct DataSymRef {
-    std::size_t symIndex;
-    int64_t fieldNum;      // field index relative to fs0 (0 = field starting at fs0)
-    uint32_t dataSeg;      // 0..311
-    uint32_t symInDataSeg; // 0..827
-    uint8_t branch;        // 0..11
-  };
-  std::vector<DataSymRef> dataRefs;
-  dataRefs.reserve(N);
+  // Group trellis-encoded data symbol indices directly into the 12 independent
+  // trellis streams while re-inserting known Segment Sync and Field Sync symbols.
+  if (N > std::numeric_limits<uint32_t>::max()) {
+    throw std::invalid_argument("ATSC trellis symbol count exceeds 32-bit index range");
+  }
+  std::array<std::vector<uint32_t>, kAtscTrellisBranches> branchSymIdx;
+  for (auto& v : branchSymIdx) v.reserve(N / kAtscTrellisBranches + 16);
+  std::array<std::size_t, kAtscTrellisBranches> branchStartIdx{};
+  std::array<bool, kAtscTrellisBranches> haveBranchStart{};
+  haveBranchStart.fill(false);
+  std::size_t totalDataSyms = 0;
 
   for (std::size_t i = 0; i < N; ++i) {
     const int64_t rel = static_cast<int64_t>(i) - fs0;
@@ -689,34 +694,37 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
     const uint32_t dataSeg = static_cast<uint32_t>(segInField - 1);
     const uint32_t s = static_cast<uint32_t>(symInSeg - kAtscSegmentSyncSymbols);
     const uint8_t branch = static_cast<uint8_t>(((dataSeg % 3u) * 4u + s) % kAtscTrellisBranches);
-    dataRefs.push_back({i, fieldNum, dataSeg, s, branch});
+    if (!haveBranchStart[branch] && fieldNum == 0 && dataSeg == 0 && s < kAtscTrellisBranches) {
+      branchStartIdx[branch] = branchSymIdx[branch].size();
+      haveBranchStart[branch] = true;
+    }
+    branchSymIdx[branch].push_back(static_cast<uint32_t>(i));
+    ++totalDataSyms;
   }
 
-  if (dataRefs.empty()) return stats;
+  if (totalDataSyms == 0) return stats;
 
-  // Group into the 12 independent trellis streams across the full CPI.
-  std::array<std::vector<std::size_t>, kAtscTrellisBranches> branchPos;
-  for (auto& v : branchPos) v.reserve(dataRefs.size() / kAtscTrellisBranches + 16);
-  for (std::size_t k = 0; k < dataRefs.size(); ++k) {
-    branchPos[dataRefs[k].branch].push_back(k);
-  }
-
-  // Run 4-state soft-decision Viterbi per branch, keeping both Z3 outputs and survivor conv states.
+  // Run 4-state soft-decision Viterbi independently across the 12 trellis branches,
+  // keeping both Z3 outputs and survivor conv states.
   std::array<std::vector<uint8_t>, kAtscTrellisBranches> branchZ3;
   std::array<std::vector<uint8_t>, kAtscTrellisBranches> branchStateBefore;
-  for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
-    const auto& posList = branchPos[e];
-    const std::size_t M = posList.size();
+  std::array<std::size_t, kAtscTrellisBranches> branchChanged{};
+  auto runBranch = [&](std::size_t e) {
+    const auto& symList = branchSymIdx[e];
+    const std::size_t M = symList.size();
     branchZ3[e].resize(M);
     branchStateBefore[e].resize(M);
-    if (M == 0) continue;
+    if (M == 0) return;
 
-    std::vector<std::array<uint8_t, 4>> tbPrevState(M);
-    std::vector<std::array<uint8_t, 4>> tbZ3(M);
-    std::array<double, 4> pm = {0.0, 0.0, 0.0, 0.0};
+    // Pack 4 states x 2-bit prevState into 1 byte, and 4 states x 3-bit Z3 into 2 bytes.
+    std::vector<uint8_t> tbPrevState(M);
+    std::vector<uint16_t> tbZ3(M);
+    double pm0 = 0.0, pm1 = 0.0, pm2 = 0.0, pm3 = 0.0;
+    const double* soft = softSymbols.data();
+    const uint32_t* syms = symList.data();
 
     for (std::size_t i = 0; i < M; ++i) {
-      const double y = softSymbols[dataRefs[posList[i]].symIndex];
+      const double y = soft[syms[i]];
       double bm[4];
       uint8_t bestZ3[4];
       for (uint8_t z10 = 0; z10 < 4; ++z10) {
@@ -733,68 +741,87 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
         }
       }
 
-      std::array<double, 4> nextPm = {
+      const double pmArr[4] = {pm0, pm1, pm2, pm3};
+      double nextPm[4] = {
           std::numeric_limits<double>::infinity(),
           std::numeric_limits<double>::infinity(),
           std::numeric_limits<double>::infinity(),
           std::numeric_limits<double>::infinity()};
+      uint8_t packedPrev = 0;
+      uint16_t packedZ3 = 0;
       for (uint8_t st = 0; st < 4; ++st) {
-        const double baseCost = pm[st];
+        const double baseCost = pmArr[st];
         for (uint8_t x1 = 0; x1 < 2; ++x1) {
           const uint8_t ns = kNextConvState[st][x1];
           const uint8_t z10 = kOutZ10[st][x1];
           const double cand = baseCost + bm[z10];
           if (cand < nextPm[ns]) {
             nextPm[ns] = cand;
-            tbPrevState[i][ns] = st;
-            tbZ3[i][ns] = bestZ3[z10];
+            packedPrev = static_cast<uint8_t>((packedPrev & ~(3u << (2u * ns))) | (st << (2u * ns)));
+            packedZ3 = static_cast<uint16_t>((packedZ3 & ~(7u << (3u * ns))) | (static_cast<uint16_t>(bestZ3[z10]) << (3u * ns)));
           }
         }
       }
-      const double minPm = std::min({nextPm[0], nextPm[1], nextPm[2], nextPm[3]});
-      for (int st = 0; st < 4; ++st) pm[static_cast<std::size_t>(st)] = nextPm[static_cast<std::size_t>(st)] - minPm;
+      tbPrevState[i] = packedPrev;
+      tbZ3[i] = packedZ3;
+      const double minPm = std::min(std::min(nextPm[0], nextPm[1]), std::min(nextPm[2], nextPm[3]));
+      pm0 = nextPm[0] - minPm;
+      pm1 = nextPm[1] - minPm;
+      pm2 = nextPm[2] - minPm;
+      pm3 = nextPm[3] - minPm;
     }
 
+    const double finalPm[4] = {pm0, pm1, pm2, pm3};
     uint8_t curState = 0;
-    double bestPm = pm[0];
+    double bestPm = finalPm[0];
     for (uint8_t st = 1; st < 4; ++st) {
-      if (pm[st] < bestPm) {
-        bestPm = pm[st];
+      if (finalPm[st] < bestPm) {
+        bestPm = finalPm[st];
         curState = st;
       }
     }
+    std::size_t changed = 0;
+    auto* z3Out = branchZ3[e].data();
+    auto* stOut = branchStateBefore[e].data();
+    double* cleanOut = outCleanSymbols.data();
     for (std::size_t i = M; i-- > 0;) {
-      const uint8_t z3 = tbZ3[i][curState];
-      const uint8_t prevSt = tbPrevState[i][curState];
-      branchZ3[e][i] = z3;
-      branchStateBefore[e][i] = prevSt;
+      const uint8_t z3 = static_cast<uint8_t>((tbZ3[i] >> (3u * curState)) & 7u);
+      const uint8_t prevSt = static_cast<uint8_t>((tbPrevState[i] >> (2u * curState)) & 3u);
+      z3Out[i] = z3;
+      stOut[i] = prevSt;
       const double vitLevel = levelFromZ3(z3);
-      const std::size_t symIdx = dataRefs[posList[i]].symIndex;
-      if (vitLevel != outCleanSymbols[symIdx]) ++stats.viterbiChangedSymbols;
-      outCleanSymbols[symIdx] = vitLevel;
+      const std::size_t symIdx = syms[i];
+      if (vitLevel != cleanOut[symIdx]) ++changed;
+      cleanOut[symIdx] = vitLevel;
       curState = prevSt;
     }
+    branchChanged[e] = changed;
+  };
+
+  const unsigned hwThreads = std::max(1u, std::thread::hardware_concurrency());
+  const std::size_t workerCount = (totalDataSyms >= 65536u)
+      ? std::min<std::size_t>(4u, std::min<std::size_t>(hwThreads, kAtscTrellisBranches))
+      : 1u;
+  if (workerCount <= 1u) {
+    for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) runBranch(e);
+  } else {
+    std::vector<std::thread> workers;
+    workers.reserve(workerCount - 1u);
+    for (std::size_t t = 1; t < workerCount; ++t) {
+      workers.emplace_back([&, t]() {
+        for (std::size_t e = t; e < kAtscTrellisBranches; e += workerCount) runBranch(e);
+      });
+    }
+    for (std::size_t e = 0; e < kAtscTrellisBranches; e += workerCount) runBranch(e);
+    for (auto& w : workers) w.join();
+  }
+  for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
+    stats.viterbiChangedSymbols += branchChanged[e];
   }
 
   if (!enableRsFec) return stats;
 
   // Stage B: Full 52-branch byte deinterleaving -> RS(207,187) correction -> clean trellis re-encoding.
-  // Align interleaved byte indices cleanly starting at fieldNum = 0, dataSeg = 0 (commutator branch 0).
-  // Locate the first branchPos entry for each branch e that belongs to (fieldNum == 0, dataSeg == 0, s < 12).
-  std::array<std::size_t, kAtscTrellisBranches> branchStartIdx{};
-  std::array<bool, kAtscTrellisBranches> haveBranchStart{};
-  haveBranchStart.fill(false);
-  for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
-    const auto& posList = branchPos[e];
-    for (std::size_t i = 0; i < posList.size(); ++i) {
-      const auto& ref = dataRefs[posList[i]];
-      if (ref.fieldNum == 0 && ref.dataSeg == 0 && ref.symInDataSeg < kAtscTrellisBranches) {
-        branchStartIdx[e] = i;
-        haveBranchStart[e] = true;
-        break;
-      }
-    }
-  }
   for (bool ok : haveBranchStart) {
     if (!ok) return stats; // CPI does not contain an aligned field start after fs0.
   }
@@ -802,7 +829,7 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
   // Count how many full aligned 12-byte groups (4 symbols per branch) exist from fieldNum == 0 onward.
   std::size_t minAvailBytesPerBranch = std::numeric_limits<std::size_t>::max();
   for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
-    const std::size_t availSyms = branchPos[e].size() - branchStartIdx[e];
+    const std::size_t availSyms = branchSymIdx[e].size() - branchStartIdx[e];
     minAvailBytesPerBranch = std::min(minAvailBytesPerBranch, availSyms / 4u);
   }
   if (minAvailBytesPerBranch < 2) return stats;
@@ -949,7 +976,7 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
                   conv = kNextConvState[conv][x1];
                   const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
                   const std::size_t loc = base + 4u * qb + d;
-                  const double ySoft = softSymbols[dataRefs[branchPos[e][loc]].symIndex];
+                  const double ySoft = softSymbols[branchSymIdx[e][loc]];
                   const double err = ySoft - levelFromZ3(z3);
                   dist += err * err;
                 }
@@ -976,7 +1003,7 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
               const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
               const std::size_t loc = base + 4u * qb + d;
               const double newLevel = levelFromZ3(z3);
-              const std::size_t symIdx = dataRefs[branchPos[e][loc]].symIndex;
+              const std::size_t symIdx = branchSymIdx[e][loc];
               if (newLevel != outCleanSymbols[symIdx]) {
                 outCleanSymbols[symIdx] = newLevel;
                 ++stats.rsChangedSymbols;
@@ -1034,7 +1061,7 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
                   conv = kNextConvState[conv][x1];
                   const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
                   const std::size_t loc = base + 4u * qb + d;
-                  const double ySoft = softSymbols[dataRefs[branchPos[e][loc]].symIndex];
+                  const double ySoft = softSymbols[branchSymIdx[e][loc]];
                   const double err = ySoft - levelFromZ3(z3);
                   dist += err * err;
                 }
@@ -1064,7 +1091,7 @@ AtscFecStats AtscTrellisCodec::decodeAndReencodeSymbols(
               const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
               const std::size_t loc = base + 4u * qb + d;
               const double newLevel = levelFromZ3(z3);
-              const std::size_t symIdx = dataRefs[branchPos[e][loc]].symIndex;
+              const std::size_t symIdx = branchSymIdx[e][loc];
               if (newLevel != outCleanSymbols[symIdx]) {
                 outCleanSymbols[symIdx] = newLevel;
                 ++stats.rsChangedSymbols;
@@ -1214,52 +1241,71 @@ std::vector<double> generateAtsc8VsbFields(uint32_t numFields,
   return symbols;
 }
 
-void modulateAtscSymbolsToBaseband(const std::vector<double>& symbolsWithoutPilot,
-                                   std::size_t outputSamples,
-                                   const AtscModulationParams& params,
-                                   std::vector<std::complex<double>>& output) {
-  if (params.sampleRateHz < static_cast<double>(kAtscMinimumSampleRateHz)) {
-    throw std::invalid_argument("ATSC 8-VSB modulation requires sampleRateHz >= 6.0 MHz");
+namespace {
+struct TxModFftCache {
+  static constexpr std::size_t kFftSize = 16384;
+  std::complex<double>* fftBuf = nullptr;
+  fftw_plan fwdPlan = nullptr;
+  fftw_plan invPlan = nullptr;
+  std::vector<double> hRrc;
+
+  void ensure() {
+    if (fwdPlan && invPlan && fftBuf) return;
+    buildAtscCenteredRrcFilter(kFftSize, kAtscSymbolRateHz, hRrc);
+    for (double& v : hRrc) v *= 2.0;
+    fftBuf = static_cast<std::complex<double>*>(
+        fftw_malloc(sizeof(std::complex<double>) * kFftSize));
+    if (!fftBuf) throw std::bad_alloc();
+    std::lock_guard<std::mutex> lock(codecFftwMutex());
+    fwdPlan = fftw_plan_dft_1d(static_cast<int>(kFftSize),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               FFTW_FORWARD, FFTW_ESTIMATE);
+    invPlan = fftw_plan_dft_1d(static_cast<int>(kFftSize),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               FFTW_BACKWARD, FFTW_ESTIMATE);
+    if (!fwdPlan || !invPlan) {
+      if (fwdPlan) fftw_destroy_plan(fwdPlan);
+      if (invPlan) fftw_destroy_plan(invPlan);
+      fwdPlan = invPlan = nullptr;
+      fftw_free(fftBuf);
+      fftBuf = nullptr;
+      throw std::runtime_error("FFTW plan creation failed in modulateAtscSymbolsToBaseband");
+    }
   }
-  output.assign(outputSamples, {0.0, 0.0});
-  if (outputSamples == 0 || symbolsWithoutPilot.empty()) return;
+
+  ~TxModFftCache() {
+    if (fwdPlan || invPlan) {
+      std::lock_guard<std::mutex> lock(codecFftwMutex());
+      if (fwdPlan) fftw_destroy_plan(fwdPlan);
+      if (invPlan) fftw_destroy_plan(invPlan);
+    }
+    if (fftBuf) fftw_free(fftBuf);
+  }
+};
+} // namespace
+
+void buildAtscSymbolRateTxWaveform(const std::vector<double>& symbolsWithoutPilot,
+                                   bool includePilot,
+                                   std::vector<std::complex<double>>& uTx) {
+  const std::size_t numSyms = symbolsWithoutPilot.size();
+  uTx.assign(numSyms, {0.0, 0.0});
+  if (numSyms == 0) return;
 
   // Step 1: Shift real 8-VSB impulse train (a_n + 1.25) by (-j)^n and apply exact
   // centered RRC filter (2 * H_RRC(f)) at rate fs_sym via overlap-save FFTW.
   // Output `uTx` is strictly bandlimited to [-3.0005, +3.0005] MHz inside [-5.381, +5.381] MHz!
-  constexpr std::size_t kFftSize = 16384;
-  constexpr std::size_t kOverlap = 512; // 256 samples on each side (RRC decays well below -70 dB by 128 taps)
+  constexpr std::size_t kFftSize = TxModFftCache::kFftSize;
+  constexpr std::size_t kOverlap = 512;
   constexpr std::size_t kStep = kFftSize - 2u * kOverlap;
 
-  std::vector<double> hRrc;
-  buildAtscCenteredRrcFilter(kFftSize, kAtscSymbolRateHz, hRrc);
-  for (double& v : hRrc) v *= 2.0;
+  static thread_local TxModFftCache cache;
+  cache.ensure();
+  auto* fftBuf = cache.fftBuf;
+  const double* hRrc = cache.hRrc.data();
 
-  const std::size_t numSyms = symbolsWithoutPilot.size();
-  std::vector<std::complex<double>> uTx(numSyms, {0.0, 0.0});
-  std::vector<std::complex<double>> fftBuf(kFftSize);
-
-  fftw_plan fwdPlan = nullptr;
-  fftw_plan invPlan = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(codecFftwMutex());
-    fwdPlan = fftw_plan_dft_1d(static_cast<int>(kFftSize),
-                               reinterpret_cast<fftw_complex*>(fftBuf.data()),
-                               reinterpret_cast<fftw_complex*>(fftBuf.data()),
-                               FFTW_FORWARD, FFTW_ESTIMATE);
-    invPlan = fftw_plan_dft_1d(static_cast<int>(kFftSize),
-                               reinterpret_cast<fftw_complex*>(fftBuf.data()),
-                               reinterpret_cast<fftw_complex*>(fftBuf.data()),
-                               FFTW_BACKWARD, FFTW_ESTIMATE);
-  }
-  if (!fwdPlan || !invPlan) {
-    std::lock_guard<std::mutex> lock(codecFftwMutex());
-    if (fwdPlan) fftw_destroy_plan(fwdPlan);
-    if (invPlan) fftw_destroy_plan(invPlan);
-    throw std::runtime_error("FFTW plan creation failed in modulateAtscSymbolsToBaseband");
-  }
-
-  const double pilot = params.includePilot ? kAtscPilotAmplitude : 0.0;
+  const double pilot = includePilot ? kAtscPilotAmplitude : 0.0;
   static constexpr std::complex<double> kNegJ[4] = {
       {1.0, 0.0}, {0.0, -1.0}, {-1.0, 0.0}, {0.0, 1.0}};
   const double invN = 1.0 / static_cast<double>(kFftSize);
@@ -1270,26 +1316,33 @@ void modulateAtscSymbolsToBaseband(const std::vector<double>& symbolsWithoutPilo
       const int64_t idx = inStart + static_cast<int64_t>(j);
       if (idx >= 0 && idx < static_cast<int64_t>(numSyms)) {
         const double s = symbolsWithoutPilot[static_cast<std::size_t>(idx)] + pilot;
-        fftBuf[j] = s * kNegJ[static_cast<std::size_t>(idx) & 3u];
+        const auto& negJ = kNegJ[static_cast<std::size_t>(idx) & 3u];
+        fftBuf[j] = {s * negJ.real(), s * negJ.imag()};
       } else {
         fftBuf[j] = {0.0, 0.0};
       }
     }
-    fftw_execute(fwdPlan);
-    for (std::size_t k = 0; k < kFftSize; ++k) fftBuf[k] *= hRrc[k];
-    fftw_execute(invPlan);
+    fftw_execute(cache.fwdPlan);
+    for (std::size_t k = 0; k < kFftSize; ++k)
+      fftBuf[k] = blah2::math::cscale(fftBuf[k], hRrc[k]);
+    fftw_execute(cache.invPlan);
 
     const std::size_t copyCount = std::min(kStep, numSyms - outPos);
     for (std::size_t j = 0; j < copyCount; ++j) {
-      uTx[outPos + j] = fftBuf[kOverlap + j] * invN;
+      uTx[outPos + j] = blah2::math::cscale(fftBuf[kOverlap + j], invN);
     }
   }
+}
 
-  {
-    std::lock_guard<std::mutex> lock(codecFftwMutex());
-    fftw_destroy_plan(fwdPlan);
-    fftw_destroy_plan(invPlan);
+void resampleAndModulateAtscTxWaveform(const std::vector<std::complex<double>>& uTx,
+                                       std::size_t outputSamples,
+                                       const AtscModulationParams& params,
+                                       std::vector<std::complex<double>>& output) {
+  if (params.sampleRateHz < static_cast<double>(kAtscMinimumSampleRateHz)) {
+    throw std::invalid_argument("ATSC 8-VSB modulation requires sampleRateHz >= 6.0 MHz");
   }
+  output.assign(outputSamples, {0.0, 0.0});
+  if (outputSamples == 0 || uTx.empty()) return;
 
   // Step 2: Resample `uTx` from symbol rate `params.symbolRateHz` to `params.sampleRateHz`
   // using 20-tap Kaiser-windowed sinc interpolation (0.00 dB droop across [-3.00, +3.00] MHz!).
@@ -1305,13 +1358,28 @@ void modulateAtscSymbolsToBaseband(const std::vector<double>& symbolsWithoutPilo
   std::complex<double> osc = params.complexGain;
   const double gainMag = std::abs(params.complexGain);
   for (std::size_t k = 0; k < outputSamples; ++k) {
-    output[k] *= osc;
-    osc *= rotStep;
+    output[k] = blah2::math::cmul(output[k], osc);
+    osc = blah2::math::cmul(osc, rotStep);
     if ((k & 4095u) == 4095u && gainMag > 0.0) {
       const double cur = std::abs(osc);
-      if (cur > 0.0 && std::isfinite(cur)) osc *= (gainMag / cur);
+      if (cur > 0.0 && std::isfinite(cur)) osc = blah2::math::cscale(osc, gainMag / cur);
     }
   }
+}
+
+void modulateAtscSymbolsToBaseband(const std::vector<double>& symbolsWithoutPilot,
+                                   std::size_t outputSamples,
+                                   const AtscModulationParams& params,
+                                   std::vector<std::complex<double>>& output) {
+  if (params.sampleRateHz < static_cast<double>(kAtscMinimumSampleRateHz)) {
+    throw std::invalid_argument("ATSC 8-VSB modulation requires sampleRateHz >= 6.0 MHz");
+  }
+  output.assign(outputSamples, {0.0, 0.0});
+  if (outputSamples == 0 || symbolsWithoutPilot.empty()) return;
+
+  std::vector<std::complex<double>> uTx;
+  buildAtscSymbolRateTxWaveform(symbolsWithoutPilot, params.includePilot, uTx);
+  resampleAndModulateAtscTxWaveform(uTx, outputSamples, params, output);
 }
 
 void subtractAtscAnalyticalPilot(const std::vector<std::complex<double>>& inputWithPilot,
@@ -1325,7 +1393,7 @@ void subtractAtscAnalyticalPilot(const std::vector<std::complex<double>>& inputW
   // 1.25 * sqrt(2) * complexGain * exp(-j*(pi/2)*startSymbolOffset) * exp(j*2*pi*(-symbolRateHz/4 + cfoHz)*k/sampleRateHz).
   const double amp = kAtscPilotAmplitude * std::sqrt(2.0);
   const std::complex<double> startPhase = std::polar(amp, -0.5 * kPi * params.startSymbolOffset);
-  const std::complex<double> baseGain = params.complexGain * startPhase;
+  const std::complex<double> baseGain = blah2::math::cmul(params.complexGain, startPhase);
   const double baseMag = std::abs(baseGain);
   const double pilotFreq = -0.25 * params.symbolRateHz + params.cfoHz;
   const std::complex<double> rotStep = std::polar(1.0, 2.0 * kPi * pilotFreq / params.sampleRateHz);
@@ -1333,10 +1401,10 @@ void subtractAtscAnalyticalPilot(const std::vector<std::complex<double>>& inputW
   std::complex<double> pilotOsc = baseGain;
   for (std::size_t k = 0; k < n; ++k) {
     outputWithoutPilot[k] = inputWithPilot[k] - pilotOsc;
-    pilotOsc *= rotStep;
+    pilotOsc = blah2::math::cmul(pilotOsc, rotStep);
     if ((k & 4095u) == 4095u && baseMag > 0.0) {
       const double cur = std::abs(pilotOsc);
-      if (cur > 0.0 && std::isfinite(cur)) pilotOsc *= (baseMag / cur);
+      if (cur > 0.0 && std::isfinite(cur)) pilotOsc = blah2::math::cscale(pilotOsc, baseMag / cur);
     }
   }
 }

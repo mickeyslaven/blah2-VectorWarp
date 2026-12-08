@@ -19279,6 +19279,362 @@
       "purpose": "Run 5s-timeout macOS worker IPC CTests serially and cap parallel ctest jobs at 4 in build-macos.sh",
       "rejected_reuse": "Leaving 5s worker-spawn tests under 8-way parallel ctest caused host-load starvation timeouts on self-hosted M2.",
       "cleanup_plan": "Keep serial isolation and 4-way ctest cap for timing-sensitive macOS worker tests."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1904056,
+          1929293
+        ],
+        "context_characters:canonical-data": [
+          177747,
+          183833
+        ],
+        "context_characters:capture-recording": [
+          248466,
+          249470
+        ],
+        "context_characters:ingress-kraken": [
+          70160,
+          70435
+        ],
+        "context_characters:ingress-kraken/contracts": [
+          53306,
+          53872
+        ],
+        "context_characters:native-ambiguity": [
+          779265,
+          784466
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1187545,
+          1188904
+        ],
+        "context_characters:native-analysis/contracts": [
+          134469,
+          135085
+        ],
+        "context_characters:native-clutter": [
+          49968,
+          50320
+        ],
+        "context_characters:native-clutter/contracts": [
+          10131,
+          11440
+        ],
+        "context_characters:native-conditioning": [
+          248025,
+          262347
+        ],
+        "context_characters:native-conditioning/contracts": [
+          29266,
+          30575
+        ],
+        "context_characters:native-detection": [
+          307865,
+          308746
+        ],
+        "context_characters:native-fusion": [
+          36741,
+          38037
+        ],
+        "context_characters:native-pipeline/contracts": [
+          515928,
+          518538
+        ],
+        "context_characters:native-runtime": [
+          223563,
+          224326
+        ],
+        "context_characters:native-runtime/contracts": [
+          334089,
+          335722
+        ],
+        "context_characters:native-spectrum": [
+          6758,
+          7172
+        ],
+        "context_characters:native-spectrum/contracts": [
+          14295,
+          15604
+        ],
+        "context_characters:native-utility": [
+          24610,
+          25919
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          310417,
+          311129
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          190549,
+          193484
+        ],
+        "context_contract:native-ambiguity->src/process/utility/ComplexMath.h": [
+          0,
+          1
+        ],
+        "context_contract:native-clutter->src/process/utility/ComplexMath.h": [
+          0,
+          1
+        ],
+        "context_contract:native-conditioning->src/process/utility/ComplexMath.h": [
+          0,
+          1
+        ],
+        "context_contract:native-spectrum->src/process/utility/ComplexMath.h": [
+          0,
+          1
+        ],
+        "context_dynamic:native-ambiguity": [
+          465,
+          466
+        ],
+        "context_files:native-ambiguity/contracts": [
+          58,
+          59
+        ],
+        "context_files:native-clutter/contracts": [
+          3,
+          4
+        ],
+        "context_files:native-conditioning/contracts": [
+          7,
+          8
+        ],
+        "context_files:native-spectrum/contracts": [
+          2,
+          3
+        ],
+        "context_files:native-utility": [
+          9,
+          10
+        ],
+        "context_files:production": [
+          676,
+          677
+        ],
+        "context_imports:native-ambiguity": [
+          81,
+          83
+        ],
+        "context_imports:native-clutter": [
+          3,
+          4
+        ],
+        "context_imports:native-conditioning": [
+          13,
+          18
+        ],
+        "context_imports:native-spectrum": [
+          2,
+          3
+        ],
+        "context_lines:build-integration/contracts": [
+          37720,
+          38317
+        ],
+        "context_lines:canonical-data": [
+          4670,
+          4812
+        ],
+        "context_lines:capture-recording": [
+          5138,
+          5163
+        ],
+        "context_lines:ingress-kraken": [
+          1761,
+          1769
+        ],
+        "context_lines:ingress-kraken/contracts": [
+          1216,
+          1231
+        ],
+        "context_lines:native-ambiguity": [
+          14514,
+          14632
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          20799,
+          20835
+        ],
+        "context_lines:native-analysis/contracts": [
+          2905,
+          2921
+        ],
+        "context_lines:native-clutter": [
+          1128,
+          1136
+        ],
+        "context_lines:native-clutter/contracts": [
+          283,
+          318
+        ],
+        "context_lines:native-conditioning": [
+          5909,
+          6247
+        ],
+        "context_lines:native-conditioning/contracts": [
+          712,
+          747
+        ],
+        "context_lines:native-detection": [
+          5289,
+          5312
+        ],
+        "context_lines:native-fusion": [
+          784,
+          816
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9221,
+          9292
+        ],
+        "context_lines:native-runtime": [
+          3983,
+          4002
+        ],
+        "context_lines:native-runtime/contracts": [
+          7000,
+          7045
+        ],
+        "context_lines:native-spectrum": [
+          212,
+          222
+        ],
+        "context_lines:native-spectrum/contracts": [
+          379,
+          414
+        ],
+        "context_lines:native-utility": [
+          660,
+          695
+        ],
+        "context_lines:production": [
+          181592,
+          181696
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          6428,
+          6439
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          3773,
+          3841
+        ],
+        "context_tokens:build-integration/contracts": [
+          470359,
+          477065
+        ],
+        "context_tokens:canonical-data": [
+          43682,
+          45316
+        ],
+        "context_tokens:capture-recording": [
+          61276,
+          61516
+        ],
+        "context_tokens:ingress-kraken": [
+          15893,
+          15984
+        ],
+        "context_tokens:ingress-kraken/contracts": [
+          12702,
+          12878
+        ],
+        "context_tokens:native-ambiguity": [
+          213411,
+          214995
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          292795,
+          293211
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33568,
+          33759
+        ],
+        "context_tokens:native-clutter": [
+          11732,
+          11848
+        ],
+        "context_tokens:native-clutter/contracts": [
+          2344,
+          2745
+        ],
+        "context_tokens:native-conditioning": [
+          63943,
+          67730
+        ],
+        "context_tokens:native-conditioning/contracts": [
+          6579,
+          6980
+        ],
+        "context_tokens:native-detection": [
+          70013,
+          70192
+        ],
+        "context_tokens:native-fusion": [
+          9687,
+          10045
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          129470,
+          130389
+        ],
+        "context_tokens:native-runtime": [
+          44755,
+          45018
+        ],
+        "context_tokens:native-runtime/contracts": [
+          84621,
+          85201
+        ],
+        "context_tokens:native-spectrum": [
+          1664,
+          1784
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          3319,
+          3720
+        ],
+        "context_tokens:native-utility": [
+          6500,
+          6901
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          87095,
+          87229
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          46997,
+          47725
+        ],
+        "files:src": [
+          276,
+          277
+        ],
+        "lines:src": [
+          75311,
+          76069
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          223563,
+          224326
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          3983,
+          4002
+        ],
+        "oversized_lines:src/process/conditioning/AtscFullRemodulator.cpp": [
+          1676,
+          1876
+        ]
+      },
+      "owner": "CPU pipeline & host-side performance engineering, 2026-12-08",
+      "purpose": "Add shared inline finite complex math helper (src/process/utility/ComplexMath.h) eliminating C99 ___muldc3 runtime calls while keeping -ffp-contract=off, plus host-side live/replay serialization & capture wins (A1-A6: direct little-endian replay read, throttled ReplayPlayer progress, fast quarter-dB PresentationMap/Map serialization, streaming IqData/Detection JSON, zero-DOM resident timestamp/receipt/eventTime annotation, Kraken decode LUT) and pure CPU pipeline wins (B1-B7: ATSC phasor recurrence, static-CIR IB-DFE cache, uTx hoist, RS table, parallel 12-branch Viterbi, branchless channelizer fold, flat CoherentBeamBank weights, ArrayReferenceSynthesizer single pass, Ambiguity/Clutter inline cmul and pow2 scaling, thread-local CFAR window cache).",
+      "rejected_reuse": "Removing -ffp-contract=off globally or enabling -fcx-limited-range was rejected to preserve exact cross-platform x86_64/ARM64 rounding and complex division safety; beam-outer SoA CoherentBeamBank measured 0.98x slower due to register spill and was rejected in favor of flat contiguous weights with register-hoisted channels.",
+      "cleanup_plan": "Exact upper-bound ceilings matching post-optimization measurements with zero spare headroom. Regression consumers: full CTest suite (TestAtscFullRemodulation, TestAtscRemodReplay, TestSubbandChannelizer, TestClutterFft, TestCfarEfficiency, TestCoherentCfarUnion, TestWienerHopfLoading, TestRecording, TestGpuResultJson, TestJsonOutput, TestMapData, TestSpectrum), npm test --prefix api, and all Python architecture/parity/platform/doc contract suites."
     }
   ],
   "context_snapshot": {

@@ -172,6 +172,17 @@ std::vector<double> generateAtsc8VsbFields(uint32_t numFields,
                                            uint64_t seed,
                                            bool startOddField = false);
 
+// Build the symbol-rate complex baseband ATSC 8-VSB waveform `uTx` (step 1 of modulation).
+void buildAtscSymbolRateTxWaveform(const std::vector<double>& symbolsWithoutPilot,
+                                   bool includePilot,
+                                   std::vector<std::complex<double>>& uTx);
+
+// Resample symbol-rate `uTx` to `params.sampleRateHz` and apply gain/CFO rotation (steps 2-3).
+void resampleAndModulateAtscTxWaveform(const std::vector<std::complex<double>>& uTx,
+                                       std::size_t outputSamples,
+                                       const AtscModulationParams& params,
+                                       std::vector<std::complex<double>>& output);
+
 // Modulate real 8-VSB symbols `a_n in {-7..+7}` (without pilot) into RF-channel-centered
 // complex baseband IQ at `params.sampleRateHz` (>= 6.0 MHz).
 void modulateAtscSymbolsToBaseband(const std::vector<double>& symbolsWithoutPilot,

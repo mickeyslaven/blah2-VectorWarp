@@ -1,4 +1,5 @@
 #include "process/conditioning/AtscFullRemodulator.h"
+#include "process/utility/ComplexMath.h"
 
 #include <algorithm>
 #include <armadillo>
@@ -549,6 +550,120 @@ double measureSegmentSyncScore(const std::vector<double>& yEq,
   return (count > 0) ? (sumCorr / static_cast<double>(count)) : 0.0;
 }
 
+struct EqFftCache {
+  static constexpr std::size_t kEqFft = 16384;
+  std::complex<double>* zBlock = nullptr;
+  std::complex<double>* hBlock = nullptr;
+  std::complex<double>* xBlock = nullptr;
+  std::complex<double>* eqBlock = nullptr;
+  fftw_plan fwdZ = nullptr;
+  fftw_plan fwdH = nullptr;
+  fftw_plan fwdX = nullptr;
+  fftw_plan invEq = nullptr;
+  std::vector<double> hVsb;
+  std::vector<double> mRc;
+  std::vector<double> inBand;
+  double sumMRc = 0.0;
+  double meanMRc = 0.0;
+
+  void ensure() {
+    if (fwdZ && fwdH && fwdX && invEq) return;
+    buildAtscSymbolRateVsbFilter(kEqFft, hVsb, mRc);
+    inBand.assign(kEqFft, 0.0);
+    sumMRc = 0.0;
+    for (std::size_t k = 0; k < kEqFft; ++k) {
+      if (mRc[k] > 1e-6) inBand[k] = 1.0;
+      sumMRc += mRc[k];
+    }
+    meanMRc = sumMRc / static_cast<double>(kEqFft);
+    auto allocBuf = []() -> std::complex<double>* {
+      auto* p = static_cast<std::complex<double>*>(
+          fftw_malloc(sizeof(std::complex<double>) * kEqFft));
+      if (!p) throw std::bad_alloc();
+      return p;
+    };
+    zBlock = allocBuf();
+    hBlock = allocBuf();
+    xBlock = allocBuf();
+    eqBlock = allocBuf();
+    std::lock_guard<std::mutex> lock(remodFftwMutex());
+    fwdZ = fftw_plan_dft_1d(static_cast<int>(kEqFft),
+                            reinterpret_cast<fftw_complex*>(zBlock),
+                            reinterpret_cast<fftw_complex*>(zBlock),
+                            FFTW_FORWARD, FFTW_ESTIMATE);
+    fwdH = fftw_plan_dft_1d(static_cast<int>(kEqFft),
+                            reinterpret_cast<fftw_complex*>(hBlock),
+                            reinterpret_cast<fftw_complex*>(hBlock),
+                            FFTW_FORWARD, FFTW_ESTIMATE);
+    fwdX = fftw_plan_dft_1d(static_cast<int>(kEqFft),
+                            reinterpret_cast<fftw_complex*>(xBlock),
+                            reinterpret_cast<fftw_complex*>(xBlock),
+                            FFTW_FORWARD, FFTW_ESTIMATE);
+    invEq = fftw_plan_dft_1d(static_cast<int>(kEqFft),
+                             reinterpret_cast<fftw_complex*>(eqBlock),
+                             reinterpret_cast<fftw_complex*>(eqBlock),
+                             FFTW_BACKWARD, FFTW_ESTIMATE);
+    if (!fwdZ || !fwdH || !fwdX || !invEq) {
+      if (fwdZ) fftw_destroy_plan(fwdZ);
+      if (fwdH) fftw_destroy_plan(fwdH);
+      if (fwdX) fftw_destroy_plan(fwdX);
+      if (invEq) fftw_destroy_plan(invEq);
+      fwdZ = fwdH = fwdX = invEq = nullptr;
+      fftw_free(zBlock); fftw_free(hBlock); fftw_free(xBlock); fftw_free(eqBlock);
+      zBlock = hBlock = xBlock = eqBlock = nullptr;
+      throw std::runtime_error("FFTW plan creation failed in AtscFullRemodulator IB-DFE");
+    }
+  }
+
+  ~EqFftCache() {
+    if (fwdZ || fwdH || fwdX || invEq) {
+      std::lock_guard<std::mutex> lock(remodFftwMutex());
+      if (fwdZ) fftw_destroy_plan(fwdZ);
+      if (fwdH) fftw_destroy_plan(fwdH);
+      if (fwdX) fftw_destroy_plan(fwdX);
+      if (invEq) fftw_destroy_plan(invEq);
+    }
+    if (zBlock) fftw_free(zBlock);
+    if (hBlock) fftw_free(hBlock);
+    if (xBlock) fftw_free(xBlock);
+    if (eqBlock) fftw_free(eqBlock);
+  }
+};
+
+// Apply a linear phase trajectory exp(j * (phiAtAnchor + (k - anchor) * slope))
+// over [begin, end) using a 4-way unrolled phasor recurrence re-anchored every 4096 samples.
+template <typename ApplyFn>
+void applyLinearPhasorSegment(std::size_t begin, std::size_t end,
+                              double mag, double anchor, double phiAtAnchor,
+                              double slope, ApplyFn&& apply) {
+  if (begin >= end) return;
+  const std::complex<double> step1 = std::polar(1.0, slope);
+  const std::complex<double> step4 = std::polar(1.0, 4.0 * slope);
+  constexpr std::size_t kReanchor = 4096;
+  for (std::size_t chunk = begin; chunk < end; chunk += kReanchor) {
+    const std::size_t chunkEnd = std::min(end, chunk + kReanchor);
+    std::complex<double> o0 = std::polar(mag, phiAtAnchor + (static_cast<double>(chunk) - anchor) * slope);
+    std::complex<double> o1 = blah2::math::cmul(o0, step1);
+    std::complex<double> o2 = blah2::math::cmul(o1, step1);
+    std::complex<double> o3 = blah2::math::cmul(o2, step1);
+    std::size_t k = chunk;
+    for (; k + 3u < chunkEnd; k += 4u) {
+      apply(k, o0);
+      apply(k + 1u, o1);
+      apply(k + 2u, o2);
+      apply(k + 3u, o3);
+      o0 = blah2::math::cmul(o0, step4);
+      o1 = blah2::math::cmul(o1, step4);
+      o2 = blah2::math::cmul(o2, step4);
+      o3 = blah2::math::cmul(o3, step4);
+    }
+    for (; k < chunkEnd; ++k) {
+      apply(k, o0);
+      o0 = blah2::math::cmul(o0, step1);
+    }
+  }
+}
+
 } // namespace
 
 // ============================================================================
@@ -919,21 +1034,28 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     const double lastSlope = (symPos[M - 1] > symPos[M - 2])
         ? ((unwrappedPhase[M - 1] - unwrappedPhase[M - 2]) / (symPos[M - 1] - symPos[M - 2]))
         : 0.0;
-    std::size_t segIdx = 0;
-    for (std::size_t n = 0; n < numSyms; ++n) {
-      const double nf = static_cast<double>(n);
-      double phiRel = 0.0;
-      if (nf <= symPos[0]) {
-        phiRel = (nf - symPos[0]) * firstSlope;
-      } else if (nf >= symPos[M - 1]) {
-        phiRel = (unwrappedPhase[M - 1] - basePhase) + (nf - symPos[M - 1]) * lastSlope;
-      } else {
-        while (segIdx + 1u < M && nf > symPos[segIdx + 1u]) ++segIdx;
-        const double t0 = symPos[segIdx], t1 = symPos[segIdx + 1u];
-        const double w = (t1 > t0) ? ((nf - t0) / (t1 - t0)) : 0.0;
-        phiRel = ((1.0 - w) * unwrappedPhase[segIdx] + w * unwrappedPhase[segIdx + 1u]) - basePhase;
+    auto derotateAt = [&](std::size_t idx, const std::complex<double>& rot) {
+      z[idx] = blah2::math::cmul(z[idx], rot);
+    };
+    std::size_t cur = 0;
+    if (symPos[0] >= 0.0) {
+      const std::size_t firstEnd = std::min(numSyms, static_cast<std::size_t>(std::floor(symPos[0])) + 1u);
+      applyLinearPhasorSegment(cur, firstEnd, 1.0, symPos[0], 0.0, -firstSlope, derotateAt);
+      cur = firstEnd;
+    }
+    for (std::size_t s = 0; s + 1u < M && cur < numSyms; ++s) {
+      const double t0 = symPos[s], t1 = symPos[s + 1u];
+      const std::size_t segEnd = (t1 >= 0.0)
+          ? std::min(numSyms, static_cast<std::size_t>(std::floor(t1)) + 1u)
+          : 0u;
+      if (segEnd > cur) {
+        const double slope = (t1 > t0) ? ((unwrappedPhase[s + 1u] - unwrappedPhase[s]) / (t1 - t0)) : 0.0;
+        applyLinearPhasorSegment(cur, segEnd, 1.0, t0, -(unwrappedPhase[s] - basePhase), -slope, derotateAt);
+        cur = segEnd;
       }
-      z[n] *= std::polar(1.0, -phiRel);
+    }
+    if (cur < numSyms) {
+      applyLinearPhasorSegment(cur, numSyms, 1.0, symPos[M - 1], -(unwrappedPhase[M - 1] - basePhase), -lastSlope, derotateAt);
     }
   }
 
@@ -1113,57 +1235,25 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   }
 
   // Stage 6: Turbo IB-DFE Complex Equalizer + 12-Way Viterbi + RS(207,187) FEC!
-  constexpr std::size_t kEqFft = 16384;
+  constexpr std::size_t kEqFft = EqFftCache::kEqFft;
   constexpr std::size_t kEqOverlap = 512;
   constexpr std::size_t kEqStep = kEqFft - 2u * kEqOverlap; // 15360
 
-  std::vector<double> hVsb, mRc;
-  buildAtscSymbolRateVsbFilter(kEqFft, hVsb, mRc);
-  std::vector<double> inBand(kEqFft, 0.0);
-  double sumMRc = 0.0;
-  for (std::size_t k = 0; k < kEqFft; ++k) {
-    if (mRc[k] > 1e-6) inBand[k] = 1.0;
-    sumMRc += mRc[k];
-  }
-  const double meanMRc = sumMRc / static_cast<double>(kEqFft);
-
-  std::vector<std::complex<double>> zBlock(kEqFft);
-  std::vector<std::complex<double>> hBlock(kEqFft);
-  std::vector<std::complex<double>> xBlock(kEqFft);
-  std::vector<std::complex<double>> eqBlock(kEqFft);
-
-  fftw_plan fwdZ = nullptr, fwdH = nullptr, fwdX = nullptr, invEq = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(remodFftwMutex());
-    fwdZ = fftw_plan_dft_1d(static_cast<int>(kEqFft),
-                            reinterpret_cast<fftw_complex*>(zBlock.data()),
-                            reinterpret_cast<fftw_complex*>(zBlock.data()),
-                            FFTW_FORWARD, FFTW_ESTIMATE);
-    fwdH = fftw_plan_dft_1d(static_cast<int>(kEqFft),
-                            reinterpret_cast<fftw_complex*>(hBlock.data()),
-                            reinterpret_cast<fftw_complex*>(hBlock.data()),
-                            FFTW_FORWARD, FFTW_ESTIMATE);
-    fwdX = fftw_plan_dft_1d(static_cast<int>(kEqFft),
-                            reinterpret_cast<fftw_complex*>(xBlock.data()),
-                            reinterpret_cast<fftw_complex*>(xBlock.data()),
-                            FFTW_FORWARD, FFTW_ESTIMATE);
-    invEq = fftw_plan_dft_1d(static_cast<int>(kEqFft),
-                             reinterpret_cast<fftw_complex*>(eqBlock.data()),
-                             reinterpret_cast<fftw_complex*>(eqBlock.data()),
-                             FFTW_BACKWARD, FFTW_ESTIMATE);
-  }
-  auto destroyEqPlans = [&]() {
-    std::lock_guard<std::mutex> lock(remodFftwMutex());
-    if (fwdZ) fftw_destroy_plan(fwdZ);
-    if (fwdH) fftw_destroy_plan(fwdH);
-    if (fwdX) fftw_destroy_plan(fwdX);
-    if (invEq) fftw_destroy_plan(invEq);
-    fwdZ = fwdH = fwdX = invEq = nullptr;
-  };
-  if (!fwdZ || !fwdH || !fwdX || !invEq) {
-    destroyEqPlans();
-    throw std::runtime_error("FFTW plan creation failed in AtscFullRemodulator IB-DFE");
-  }
+  static thread_local EqFftCache eqCache;
+  eqCache.ensure();
+  const auto& hVsb = eqCache.hVsb;
+  const auto& mRc = eqCache.mRc;
+  const auto& inBand = eqCache.inBand;
+  const double sumMRc = eqCache.sumMRc;
+  const double meanMRc = eqCache.meanMRc;
+  auto* zBlock = eqCache.zBlock;
+  auto* hBlock = eqCache.hBlock;
+  auto* xBlock = eqCache.xBlock;
+  auto* eqBlock = eqCache.eqBlock;
+  const fftw_plan fwdZ = eqCache.fwdZ;
+  const fftw_plan fwdH = eqCache.fwdH;
+  const fftw_plan fwdX = eqCache.fwdX;
+  const fftw_plan invEq = eqCache.invEq;
 
   std::vector<double> yEq(numSyms, 0.0);
   std::vector<double> aClean(numSyms, 0.0);
@@ -1175,6 +1265,44 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   AtscFecStats finalFecStats{};
   const uint32_t totalPasses = config_.ibdfeIterations + 1u;
 
+  const std::size_t numEqBlocks = (numSyms + kEqStep - 1u) / kEqStep;
+  const bool cacheZFreq = (totalPasses > 1u) && (numEqBlocks * kEqFft <= 8u * 1024u * 1024u);
+  std::vector<std::complex<double>> zFreqCache;
+  if (cacheZFreq) {
+    zFreqCache.resize(numEqBlocks * kEqFft);
+    for (std::size_t b = 0; b < numEqBlocks; ++b) {
+      const std::size_t outPos = b * kEqStep;
+      const int64_t inStart = static_cast<int64_t>(outPos) - static_cast<int64_t>(kEqOverlap);
+      for (std::size_t j = 0; j < kEqFft; ++j) {
+        const int64_t idx = inStart + static_cast<int64_t>(j);
+        zBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
+            ? z[static_cast<std::size_t>(idx)]
+            : std::complex<double>{0.0, 0.0};
+      }
+      fftw_execute(fwdZ);
+      std::copy_n(zBlock, kEqFft, zFreqCache.data() + b * kEqFft);
+    }
+  }
+
+  auto loadAndFftH = [&](const std::vector<std::complex<double>>& cir) {
+    std::fill_n(hBlock, kEqFft, std::complex<double>{0.0, 0.0});
+    for (int32_t l = 0; l <= lPost; ++l) {
+      hBlock[static_cast<std::size_t>(l)] = cir[static_cast<std::size_t>(lPre + l)];
+    }
+    for (int32_t l = -lPre; l < 0; ++l) {
+      hBlock[kEqFft + static_cast<std::size_t>(l)] = cir[static_cast<std::size_t>(lPre + l)];
+    }
+    fftw_execute(fwdH);
+  };
+
+  const bool staticChannel = channelStaticAcrossCpi || fieldCirs.size() == 1u;
+  std::vector<std::complex<double>> staticFNorm;
+  std::vector<std::complex<double>> staticBVal;
+  if (staticChannel) {
+    staticFNorm.resize(kEqFft);
+    staticBVal.resize(kEqFft);
+  }
+
   for (uint32_t pass = 0; pass < totalPasses; ++pass) {
     // Compute scale-invariant mean channel power |H|^2 across passband so gamma
     // always reflects true SNR regardless of input amplitude scaling!
@@ -1184,71 +1312,124 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     const double gamma = std::max(
         (curNoiseVar / std::max(meanMRc, 1e-6)) / (4.0 * 22.5625),
         1e-4 * refCirPow);
+    const double oneMinusRho2 = std::max(0.0, 1.0 - rho * rho);
 
-    for (std::size_t outPos = 0; outPos < numSyms; outPos += kEqStep) {
-      const std::size_t validCount = std::min(kEqStep, numSyms - outPos);
-      const double midSym = static_cast<double>(outPos) + 0.5 * static_cast<double>(validCount);
-      interpCirAt(midSym, hLocal);
-
-      // Prepare H(f) with tap 0 at bin 0, precursor at end of FFT buffer.
-      std::fill(hBlock.begin(), hBlock.end(), std::complex<double>{0.0, 0.0});
-      for (int32_t l = 0; l <= lPost; ++l) {
-        hBlock[static_cast<std::size_t>(l)] = hLocal[static_cast<std::size_t>(lPre + l)];
-      }
-      for (int32_t l = -lPre; l < 0; ++l) {
-        hBlock[kEqFft + static_cast<std::size_t>(l)] = hLocal[static_cast<std::size_t>(lPre + l)];
-      }
-      fftw_execute(fwdH);
-
-      // Load overlap-save Z(f) block.
-      const int64_t inStart = static_cast<int64_t>(outPos) - static_cast<int64_t>(kEqOverlap);
-      for (std::size_t j = 0; j < kEqFft; ++j) {
-        const int64_t idx = inStart + static_cast<int64_t>(j);
-        zBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
-            ? z[static_cast<std::size_t>(idx)]
-            : std::complex<double>{0.0, 0.0};
-      }
-      fftw_execute(fwdZ);
-
-      // Compute unbiased IB-DFE Feedforward filter F(f) (NO extra M_rc attenuation!).
+    if (staticChannel) {
+      loadAndFftH(fieldCirs.front());
       double muSum = 0.0;
-      const double oneMinusRho2 = std::max(0.0, 1.0 - rho * rho);
       for (std::size_t k = 0; k < kEqFft; ++k) {
         if (inBand[k] == 0.0) {
-          eqBlock[k] = {0.0, 0.0};
+          staticFNorm[k] = {0.0, 0.0};
           continue;
         }
-        const double hAbs2 = std::norm(hBlock[k]);
-        const double denom = oneMinusRho2 * hAbs2 + gamma;
-        const std::complex<double> fVal = std::conj(hBlock[k]) / denom;
-        eqBlock[k] = fVal;
-        muSum += std::real(fVal * hBlock[k]) * mRc[k];
+        const auto hk = hBlock[k];
+        const double hAbs2 = hk.real() * hk.real() + hk.imag() * hk.imag();
+        const double invDen = 1.0 / (oneMinusRho2 * hAbs2 + gamma);
+        const std::complex<double> fVal{hk.real() * invDen, -hk.imag() * invDen};
+        staticFNorm[k] = fVal;
+        muSum += (hAbs2 * invDen) * mRc[k];
       }
       const double mu = std::max(muSum / std::max(sumMRc, 1e-12), 1e-12);
       const double invMu = 1.0 / mu;
-
-      if (pass == 0) {
-        for (std::size_t k = 0; k < kEqFft; ++k) {
-          eqBlock[k] = (eqBlock[k] * invMu) * zBlock[k];
+      for (std::size_t k = 0; k < kEqFft; ++k) {
+        if (inBand[k] == 0.0) {
+          staticFNorm[k] = {0.0, 0.0};
+          staticBVal[k] = {0.0, 0.0};
+        } else {
+          const auto fn = blah2::math::cscale(staticFNorm[k], invMu);
+          staticFNorm[k] = fn;
+          if (pass > 0) {
+            const auto fh = blah2::math::cmul(fn, hBlock[k]);
+            staticBVal[k] = blah2::math::cscale({fh.real() - 1.0, fh.imag()}, hVsb[k]);
+          }
         }
+      }
+    }
+
+    for (std::size_t b = 0; b < numEqBlocks; ++b) {
+      const std::size_t outPos = b * kEqStep;
+      const std::size_t validCount = std::min(kEqStep, numSyms - outPos);
+      const int64_t inStart = static_cast<int64_t>(outPos) - static_cast<int64_t>(kEqOverlap);
+
+      const std::complex<double>* zFreq = nullptr;
+      if (cacheZFreq) {
+        zFreq = zFreqCache.data() + b * kEqFft;
       } else {
-        // Load previous iteration's Viterbi-cleaned symbols (a_clean + 1.25) -> X_tilde(f) = H_vsb * FFT(s_tilde).
         for (std::size_t j = 0; j < kEqFft; ++j) {
           const int64_t idx = inStart + static_cast<int64_t>(j);
-          xBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
-              ? std::complex<double>{aClean[static_cast<std::size_t>(idx)] + kAtscPilotAmplitude, 0.0}
+          zBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
+              ? z[static_cast<std::size_t>(idx)]
               : std::complex<double>{0.0, 0.0};
         }
-        fftw_execute(fwdX);
+        fftw_execute(fwdZ);
+        zFreq = zBlock;
+      }
+
+      if (staticChannel) {
+        if (pass == 0) {
+          for (std::size_t k = 0; k < kEqFft; ++k) {
+            eqBlock[k] = blah2::math::cmul(staticFNorm[k], zFreq[k]);
+          }
+        } else {
+          for (std::size_t j = 0; j < kEqFft; ++j) {
+            const int64_t idx = inStart + static_cast<int64_t>(j);
+            xBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
+                ? std::complex<double>{aClean[static_cast<std::size_t>(idx)] + kAtscPilotAmplitude, 0.0}
+                : std::complex<double>{0.0, 0.0};
+          }
+          fftw_execute(fwdX);
+          for (std::size_t k = 0; k < kEqFft; ++k) {
+            if (inBand[k] == 0.0) {
+              eqBlock[k] = {0.0, 0.0};
+              continue;
+            }
+            eqBlock[k] = blah2::math::cmul(staticFNorm[k], zFreq[k]) -
+                         blah2::math::cmul(staticBVal[k], xBlock[k]);
+          }
+        }
+      } else {
+        const double midSym = static_cast<double>(outPos) + 0.5 * static_cast<double>(validCount);
+        interpCirAt(midSym, hLocal);
+        loadAndFftH(hLocal);
+
+        double muSum = 0.0;
         for (std::size_t k = 0; k < kEqFft; ++k) {
           if (inBand[k] == 0.0) {
             eqBlock[k] = {0.0, 0.0};
             continue;
           }
-          const std::complex<double> fNorm = eqBlock[k] * invMu;
-          const std::complex<double> bVal = fNorm * hBlock[k] - 1.0;
-          const std::complex<double> xTil = xBlock[k] * hVsb[k];
-          eqBlock[k] = fNorm * zBlock[k] - bVal * xTil;
+          const auto hk = hBlock[k];
+          const double hAbs2 = hk.real() * hk.real() + hk.imag() * hk.imag();
+          const double invDen = 1.0 / (oneMinusRho2 * hAbs2 + gamma);
+          eqBlock[k] = {hk.real() * invDen, -hk.imag() * invDen};
+          muSum += (hAbs2 * invDen) * mRc[k];
+        }
+        const double mu = std::max(muSum / std::max(sumMRc, 1e-12), 1e-12);
+        const double invMu = 1.0 / mu;
+
+        if (pass == 0) {
+          for (std::size_t k = 0; k < kEqFft; ++k) {
+            eqBlock[k] = blah2::math::cmul(blah2::math::cscale(eqBlock[k], invMu), zFreq[k]);
+          }
+        } else {
+          for (std::size_t j = 0; j < kEqFft; ++j) {
+            const int64_t idx = inStart + static_cast<int64_t>(j);
+            xBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
+                ? std::complex<double>{aClean[static_cast<std::size_t>(idx)] + kAtscPilotAmplitude, 0.0}
+                : std::complex<double>{0.0, 0.0};
+          }
+          fftw_execute(fwdX);
+          for (std::size_t k = 0; k < kEqFft; ++k) {
+            if (inBand[k] == 0.0) {
+              eqBlock[k] = {0.0, 0.0};
+              continue;
+            }
+            const auto fNorm = blah2::math::cscale(eqBlock[k], invMu);
+            const auto fh = blah2::math::cmul(fNorm, hBlock[k]);
+            const std::complex<double> bVal{fh.real() - 1.0, fh.imag()};
+            const auto xTil = blah2::math::cscale(xBlock[k], hVsb[k]);
+            eqBlock[k] = blah2::math::cmul(fNorm, zFreq[k]) - blah2::math::cmul(bVal, xTil);
+          }
         }
       }
 
@@ -1380,23 +1561,24 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   }
 
   // Compute channel-model fit correlation `remodCorrelation = |<z, h*x_clean>| / (||z||*||h*x_clean||)`
-  // across the CPI using the already-allocated eq FFT buffers before destroying plans.
+  // across the CPI using the cached thread-local eq FFT buffers.
   {
     std::complex<double> dot{0.0, 0.0};
     double pZ = 0.0, pM = 0.0;
+    std::vector<std::complex<double>> staticHVsbH;
+    if (staticChannel) {
+      loadAndFftH(fieldCirs.front());
+      staticHVsbH.resize(kEqFft);
+      for (std::size_t k = 0; k < kEqFft; ++k)
+        staticHVsbH[k] = blah2::math::cscale(hBlock[k], hVsb[k]);
+    }
     for (std::size_t outPos = 0; outPos < numSyms; outPos += kEqStep) {
       const std::size_t validCount = std::min(kEqStep, numSyms - outPos);
-      const double midSym = static_cast<double>(outPos) + 0.5 * static_cast<double>(validCount);
-      interpCirAt(midSym, hLocal);
-
-      std::fill(hBlock.begin(), hBlock.end(), std::complex<double>{0.0, 0.0});
-      for (int32_t l = 0; l <= lPost; ++l) {
-        hBlock[static_cast<std::size_t>(l)] = hLocal[static_cast<std::size_t>(lPre + l)];
+      if (!staticChannel) {
+        const double midSym = static_cast<double>(outPos) + 0.5 * static_cast<double>(validCount);
+        interpCirAt(midSym, hLocal);
+        loadAndFftH(hLocal);
       }
-      for (int32_t l = -lPre; l < 0; ++l) {
-        hBlock[kEqFft + static_cast<std::size_t>(l)] = hLocal[static_cast<std::size_t>(lPre + l)];
-      }
-      fftw_execute(fwdH);
 
       const int64_t inStart = static_cast<int64_t>(outPos) - static_cast<int64_t>(kEqOverlap);
       for (std::size_t j = 0; j < kEqFft; ++j) {
@@ -1406,8 +1588,14 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
             : std::complex<double>{0.0, 0.0};
       }
       fftw_execute(fwdX);
-      for (std::size_t k = 0; k < kEqFft; ++k) {
-        eqBlock[k] = xBlock[k] * hVsb[k] * hBlock[k];
+      if (staticChannel) {
+        for (std::size_t k = 0; k < kEqFft; ++k) {
+          eqBlock[k] = blah2::math::cmul(xBlock[k], staticHVsbH[k]);
+        }
+      } else {
+        for (std::size_t k = 0; k < kEqFft; ++k) {
+          eqBlock[k] = blah2::math::cmul(blah2::math::cscale(xBlock[k], hVsb[k]), hBlock[k]);
+        }
       }
       fftw_execute(invEq);
 
@@ -1417,19 +1605,17 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
           ? (validCount - 256u)
           : validCount;
       for (std::size_t j = jBegin; j < jEnd; ++j) {
-        const std::complex<double> zm = eqBlock[kEqOverlap + j] * invEqN;
-        const std::complex<double> zr = z[outPos + j];
-        dot += zr * std::conj(zm);
-        pZ += std::norm(zr);
-        pM += std::norm(zm);
+        const auto zm = blah2::math::cscale(eqBlock[kEqOverlap + j], invEqN);
+        const auto zr = z[outPos + j];
+        dot += blah2::math::cmul_conj(zr, zm);
+        pZ += zr.real() * zr.real() + zr.imag() * zr.imag();
+        pM += zm.real() * zm.real() + zm.imag() * zm.imag();
       }
     }
     metrics.remodCorrelation = (pZ > 0.0 && pM > 0.0)
         ? (std::abs(dot) / std::sqrt(pZ * pM))
         : 0.0;
   }
-
-  destroyEqPlans();
 
   metrics.segmentSyncScore = measureSegmentSyncScore(yEq, validFsStarts.front());
   metrics.rsTotalSegments = finalFecStats.totalRsSegments;
@@ -1456,8 +1642,11 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   modParams.complexGain = {1.0, 0.0};
   modParams.includePilot = true;
 
+  std::vector<std::complex<double>> uTx;
+  buildAtscSymbolRateTxWaveform(aClean, modParams.includePilot, uTx);
+
   std::vector<std::complex<double>> xUnitWithPilot;
-  modulateAtscSymbolsToBaseband(aClean, input.size(), modParams, xUnitWithPilot);
+  resampleAndModulateAtscTxWaveform(uTx, input.size(), modParams, xUnitWithPilot);
 
   std::vector<std::complex<double>> xUnitNoPilot;
   subtractAtscAnalyticalPilot(xUnitWithPilot, modParams, xUnitNoPilot);
@@ -1472,7 +1661,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       auto corrAtLag = [&](int lag) -> double {
         std::complex<double> dot{0.0, 0.0};
         for (std::size_t k = 0; k < evalLen; ++k) {
-          dot += sampleAt(evalStart + k) * std::conj(xUnitNoPilot[evalStart + k - lag]);
+          dot += blah2::math::cmul_conj(sampleAt(evalStart + k), xUnitNoPilot[evalStart + k - lag]);
         }
         return std::abs(dot);
       };
@@ -1486,7 +1675,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
           // If peak is at r[k] ~ x[k - lagSamples], x needs to shift later by +lagSamples
           // -> startSymbolOffset shifts by -lagSamples * (actualSymRateHz / fs)!
           modParams.startSymbolOffset -= lagSamples * (actualSymRateHz / fs);
-          modulateAtscSymbolsToBaseband(aClean, input.size(), modParams, xUnitWithPilot);
+          resampleAndModulateAtscTxWaveform(uTx, input.size(), modParams, xUnitWithPilot);
           subtractAtscAnalyticalPilot(xUnitWithPilot, modParams, xUnitNoPilot);
         }
       }
@@ -1518,9 +1707,9 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     for (std::size_t k = bStart; k < bEnd; ++k) {
       const std::complex<double> r = sampleAt(k);
       const std::complex<double> x = xUnitNoPilot[k];
-      bDot += r * std::conj(x);
-      bRefPow += std::norm(x);
-      pInTotal += std::norm(r);
+      bDot += blah2::math::cmul_conj(r, x);
+      bRefPow += x.real() * x.real() + x.imag() * x.imag();
+      pInTotal += r.real() * r.real() + r.imag() * r.imag();
     }
     pRefTotal += bRefPow;
     magDotSum += std::abs(bDot);
@@ -1579,27 +1768,38 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       ? ((blockPhase[numBlocks - 1] - blockPhase[numBlocks - 2]) /
          std::max(blockCenter[numBlocks - 1] - blockCenter[numBlocks - 2], 1.0))
       : 0.0;
-  std::size_t bIdx = 0;
-  for (std::size_t k = 0; k < input.size(); ++k) {
-    const double kf = static_cast<double>(k);
-    double phi = blockPhase[0];
-    if (numBlocks >= 2) {
-      if (kf <= blockCenter[0]) {
-        phi = blockPhase[0] + (kf - blockCenter[0]) * startSlope;
-      } else if (kf >= blockCenter[numBlocks - 1]) {
-        phi = blockPhase[numBlocks - 1] + (kf - blockCenter[numBlocks - 1]) * endSlope;
-      } else {
-        while (bIdx + 1u < numBlocks && kf > blockCenter[bIdx + 1u]) ++bIdx;
-        const double c0 = blockCenter[bIdx], c1 = blockCenter[bIdx + 1u];
-        const double w = (c1 > c0) ? ((kf - c0) / (c1 - c0)) : 0.0;
-        phi = (1.0 - w) * blockPhase[bIdx] + w * blockPhase[bIdx + 1u];
+  auto applyGainAt = [&](std::size_t k, const std::complex<double>& gainK) {
+    const auto cOut = blah2::math::cmul(xUnitWithPilot[k], gainK);
+    clutterOutput[k] = cOut;
+    ambiguityOutput[k] = config_.suppressPilotInAmbiguityOutput
+        ? blah2::math::cmul(xUnitNoPilot[k], gainK)
+        : cOut;
+  };
+  if (numBlocks < 2u) {
+    const std::complex<double> gainK = std::polar(directMag, blockPhase[0]);
+    for (std::size_t k = 0; k < input.size(); ++k) applyGainAt(k, gainK);
+  } else {
+    const std::size_t totalK = input.size();
+    std::size_t cur = 0;
+    if (blockCenter[0] >= 0.0) {
+      const std::size_t firstEnd = std::min(totalK, static_cast<std::size_t>(std::floor(blockCenter[0])) + 1u);
+      applyLinearPhasorSegment(cur, firstEnd, directMag, blockCenter[0], blockPhase[0], startSlope, applyGainAt);
+      cur = firstEnd;
+    }
+    for (std::size_t b = 0; b + 1u < numBlocks && cur < totalK; ++b) {
+      const double c0 = blockCenter[b], c1 = blockCenter[b + 1u];
+      const std::size_t segEnd = (c1 >= 0.0)
+          ? std::min(totalK, static_cast<std::size_t>(std::floor(c1)) + 1u)
+          : 0u;
+      if (segEnd > cur) {
+        const double slope = (c1 > c0) ? ((blockPhase[b + 1u] - blockPhase[b]) / (c1 - c0)) : 0.0;
+        applyLinearPhasorSegment(cur, segEnd, directMag, c0, blockPhase[b], slope, applyGainAt);
+        cur = segEnd;
       }
     }
-    const std::complex<double> gainK = std::polar(directMag, phi);
-    clutterOutput[k] = xUnitWithPilot[k] * gainK;
-    ambiguityOutput[k] = config_.suppressPilotInAmbiguityOutput
-        ? (xUnitNoPilot[k] * gainK)
-        : clutterOutput[k];
+    if (cur < totalK) {
+      applyLinearPhasorSegment(cur, totalK, directMag, blockCenter[numBlocks - 1], blockPhase[numBlocks - 1], endSlope, applyGainAt);
+    }
   }
 
   // Measure actual observed multipath ghost suppression directly on the output waveform:
