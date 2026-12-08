@@ -187,11 +187,11 @@ void main() {
 // ----------------------------------------------------------------------------
 // 2. Coalesced Four-Step Shared-Memory Batched Radix-2 FFT (8192 & 16384)
 //    N = R * C where R = 128, C in {64, 128}.
-//    TILE = 8 columns/rows per workgroup -> 9.2 KB shared memory, hoisted stage
-//    loop (7 barriers for 8 columns = 4x fewer barriers), static device-local
-//    16K twiddle LUT (ZERO cos/sin in either pass!).
-//    Dispatch Pass 1: vkCmdDispatch(C / 8, batchCount, 1)
-//    Dispatch Pass 2: vkCmdDispatch(R / 8, batchCount, 1)
+//    TILE = 4 columns/rows per workgroup -> 5.1 KB shared memory (2x higher
+//    SM/CU occupancy on NVIDIA Ada & AMD Polaris vs TILE=8), hoisted stage
+//    loop (7 barriers total for 4 columns).
+//    Dispatch Pass 1: vkCmdDispatch(C / 4, batchCount, 1)
+//    Dispatch Pass 2: vkCmdDispatch(R / 4, batchCount, 1)
 // ----------------------------------------------------------------------------
 inline const std::string kFftFourStep1Shader = kCommonHeader + R"glsl(
 layout(local_size_x = 128) in;
@@ -259,7 +259,7 @@ void main() {
     barrier();
   }
 
-  // Apply four-step twiddle W_N^(dir * k1 * c) on-chip (zero LUT cache thrash) and coalesced store.
+  // Apply four-step twiddle W_N^(dir * k1 * c) on-chip (zero extra barrier) and coalesced store.
   float twStep = p.dir * (6.2831853071795864769 / float(N));
   for (uint t = 0u; t < 4u; ++t) {
     uint idx = t * 128u + lid;
@@ -853,27 +853,8 @@ void main() {
     return;
   }
 
-  if (p.mode == 4u) {
-    // Pass 0 MMSE: fftA = (F / mu) * Z
-    if (gid >= p.count) return;
-    uint b = gid >> 14u;
-    uint gb = p.firstBlock + b;
-    uint k = gid & 16383u;
-    vec4 tbl = tables[k];
-    if (tbl.w < 0.5) {
-      fftA[gid] = vec2(0.0);
-      return;
-    }
-    vec2 H = interpH(gb, k);
-    float h2 = dot(H, H);
-    float denom = p.oneMinusRho2 * h2 + p.gamma;
-    vec2 fNorm = vec2(H.x, -H.y) * (aux[gb].w / denom);
-    fftA[gid] = cmul(fNorm, fftA[gid]);
-    return;
-  }
-
   if (p.mode == 5u) {
-    // Pack (aClean + 1.25) overlap-save blocks into fftA (for FFT; caller swaps buffers).
+    // Pack (aClean + 1.25) overlap-save blocks into fftA (for DA-CIR & remodCorr).
     if (gid >= p.count) return;
     uint b = gid >> 14u;
     uint j = gid & 16383u;
@@ -883,38 +864,23 @@ void main() {
     return;
   }
 
-  if (p.mode == 6u) {
-    // Pass >= 1 Complex Turbo IB-DFE:
-    // Here fftB holds Z(f) (already FFT'd) and fftA holds X_clean(f) (already FFT'd)!
-    // Output eq(f) written into fftA so IFFT runs in-place on fftA!
-    if (gid >= p.count) return;
-    uint b = gid >> 14u;
-    uint gb = p.firstBlock + b;
-    uint k = gid & 16383u;
-    vec4 tbl = tables[k];
-    if (tbl.w < 0.5) {
-      fftA[gid] = vec2(0.0);
-      return;
-    }
-    vec2 H = interpH(gb, k);
-    float h2 = dot(H, H);
-    float denom = p.oneMinusRho2 * h2 + p.gamma;
-    vec2 fNorm = vec2(H.x, -H.y) * (aux[gb].w / denom);
-    vec2 bVal = cmul(fNorm, H) - vec2(1.0, 0.0);
-    vec2 xTil = fftA[gid] * tbl.x; // X * hVsb
-    vec2 zVal = fftB[gid];
-    fftA[gid] = cmul(fNorm, zVal) - cmul(bVal, xTil);
-    return;
-  }
-
   if (p.mode == 7u) {
-    // Extract yEq[outPos + j] = fftA[b*16384 + 512 + j].x - 1.25
+    // Extract real-pair yEq from fftB[pr*16384 + 512 + j].x/y - 1.25 (paramA = nb).
     if (gid >= p.count) return;
-    uint b = gid / 15360u;
-    uint j = gid - b * 15360u;
-    uint outIdx = (p.firstBlock + b) * 15360u + j;
-    if (outIdx < p.numSyms) {
-      yEq[outIdx] = fftA[b * 16384u + 512u + j].x - K_PILOT_AMP;
+    uint pr = gid / 15360u;
+    uint j = gid - pr * 15360u;
+    vec2 v = fftB[pr * 16384u + 512u + j];
+    uint b0 = 2u * pr;
+    uint out0 = (p.firstBlock + b0) * 15360u + j;
+    if (out0 < p.numSyms) {
+      yEq[out0] = v.x - K_PILOT_AMP;
+    }
+    uint b1 = b0 + 1u;
+    if (b1 < p.paramA) {
+      uint out1 = (p.firstBlock + b1) * 15360u + j;
+      if (out1 < p.numSyms) {
+        yEq[out1] = v.y - K_PILOT_AMP;
+      }
     }
     return;
   }
@@ -960,25 +926,40 @@ void main() {
   }
 
   if (p.mode == 10u) {
-    // Stage 7 RRC remod pack: fftA = aClean[idx] * (-j)^idx (zero pilot!)
+    // Stage 7 RRC remod real-pair pack into fftB (nbPairs blocks, paramA = nb; no pilot!).
+    // Frequency shift (-j)^n is applied analytically in mode 11 via exact +4096 bin rotation.
     if (gid >= p.count) return;
-    uint b = gid >> 14u;
+    uint pr = gid >> 14u;
     uint j = gid & 16383u;
-    int inStart = int((p.firstBlock + b) * 15360u) - 512;
-    int idx = inStart + int(j);
-    if (idx >= 0 && idx < int(p.numSyms)) {
-      fftA[gid] = mul_neg_j(vec2(aClean[uint(idx)], 0.0), uint(idx));
-    } else {
-      fftA[gid] = vec2(0.0);
+    uint b0 = 2u * pr;
+    int idx0 = int((p.firstBlock + b0) * 15360u) - 512 + int(j);
+    float a0 = (idx0 >= 0 && idx0 < int(p.numSyms)) ? aClean[uint(idx0)] : 0.0;
+    float a1 = 0.0;
+    uint b1 = b0 + 1u;
+    if (b1 < p.paramA) {
+      int idx1 = int((p.firstBlock + b1) * 15360u) - 512 + int(j);
+      if (idx1 >= 0 && idx1 < int(p.numSyms)) a1 = aClean[uint(idx1)];
     }
+    fftB[gid] = vec2(a0, a1);
     return;
   }
 
   if (p.mode == 11u) {
-    // Stage 7 RRC multiply by 2*hRrc16k
+    // Stage 7 RRC real-pair unpack from fftB + exact +4096 (-j)^n shift + multiply 2*hRrc16k -> fftA.
     if (gid >= p.count) return;
+    uint pr = gid >> 14u;
     uint k = gid & 16383u;
-    fftA[gid] *= tables[k].z;
+    uint kShift = (k + 4096u) & 16383u;
+    uint kShiftNeg = (16384u - kShift) & 16383u;
+    vec2 fp = fftB[pr * 16384u + kShift];
+    vec2 fm = fftB[pr * 16384u + kShiftNeg];
+    float g = tables[k].z;
+    uint b0 = 2u * pr;
+    fftA[b0 * 16384u + k] = (0.5 * vec2(fp.x + fm.x, fp.y - fm.y)) * g;
+    uint b1 = b0 + 1u;
+    if (b1 < p.paramA) {
+      fftA[b1 * 16384u + k] = (0.5 * vec2(fp.y + fm.y, fm.x - fp.x)) * g;
+    }
     return;
   }
 
@@ -987,7 +968,143 @@ void main() {
     if (gid >= p.count) return;
     uint k = gid & 16383u;
     fftA[gid] *= tables[k].x;
+    return;
   }
+
+  if (p.mode == 13u) {
+    // Pass >= 1 real-pair pack of (aClean + 1.25) into fftA (nbPairs blocks, paramA = nb).
+    if (gid >= p.count) return;
+    uint pr = gid >> 14u;
+    uint j = gid & 16383u;
+    uint b0 = 2u * pr;
+    int idx0 = int((p.firstBlock + b0) * 15360u) - 512 + int(j);
+    float a0 = (idx0 >= 0 && idx0 < int(p.numSyms)) ? (aClean[uint(idx0)] + K_PILOT_AMP) : 0.0;
+    float a1 = 0.0;
+    uint b1 = b0 + 1u;
+    if (b1 < p.paramA) {
+      int idx1 = int((p.firstBlock + b1) * 15360u) - 512 + int(j);
+      if (idx1 >= 0 && idx1 < int(p.numSyms)) a1 = aClean[uint(idx1)] + K_PILOT_AMP;
+    }
+    fftA[gid] = vec2(a0, a1);
+  }
+}
+)glsl";
+
+// ----------------------------------------------------------------------------
+// 6b. Real-Pair IB-DFE Frequency Equalizer + Persistent Z(f) Cache Shader
+//     (6 bindings <= 8 limit on all GPUs!)
+//     mode 0: Pass 0 MMSE + save Z(f) into zSpec + Hermitian-pair pack -> fftB
+//     mode 1: Pass >= 1 IB-DFE reading cached zSpec + real-pair unpack X from fftA
+//             + Hermitian-pair pack -> fftB
+// ----------------------------------------------------------------------------
+inline const std::string kIbdfeEqShader = kCommonHeader + R"glsl(
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer FftA { vec2 fftA[]; };
+layout(binding = 1) writeonly buffer FftB { vec2 fftB[]; };
+layout(binding = 2) buffer ZSpec { vec2 zSpec[]; };
+layout(binding = 3) readonly buffer HBank { vec2 hBank[]; };
+layout(binding = 4) readonly buffer Tables { vec4 tables[]; }; // x=hVsb, y=mRc, z=2*hRrc16k, w=inBand
+layout(binding = 5) readonly buffer AuxBuf { vec4 aux[]; };
+layout(push_constant) uniform Push {
+  uint count;
+  uint mode;
+  uint numSyms;
+  uint firstBlock;
+  float gamma;
+  float oneMinusRho2;
+  float sumMRc;
+  uint paramA; // nb (valid blocks in chunk)
+  uint paramB; // saveZSpec (1 on Pass 0 when totalPasses > 1)
+  uint unused0;
+  uint unused1;
+  uint unused2;
+} p;
+
+vec2 interpH(uint gb, uint k) {
+  vec4 meta = aux[gb];
+  uint idx0 = uint(meta.x);
+  uint idx1 = uint(meta.y);
+  float w = meta.z;
+  vec2 h0 = hBank[idx0 * 16384u + k];
+  if (idx0 == idx1) return h0;
+  vec2 h1 = hBank[idx1 * 16384u + k];
+  return mix(h0, h1, w);
+}
+
+vec2 evalPass0(uint b, uint gb, uint kk) {
+  vec4 tbl = tables[kk];
+  if (tbl.w < 0.5) return vec2(0.0);
+  vec2 H = interpH(gb, kk);
+  float h2 = dot(H, H);
+  float denom = p.oneMinusRho2 * h2 + p.gamma;
+  vec2 fNorm = vec2(H.x, -H.y) * (aux[gb].w / denom);
+  return cmul(fNorm, fftA[b * 16384u + kk]);
+}
+
+vec2 evalPass1(uint gb, uint kk, vec2 xVal) {
+  vec4 tbl = tables[kk];
+  if (tbl.w < 0.5) return vec2(0.0);
+  vec2 H = interpH(gb, kk);
+  float h2 = dot(H, H);
+  float denom = p.oneMinusRho2 * h2 + p.gamma;
+  vec2 fNorm = vec2(H.x, -H.y) * (aux[gb].w / denom);
+  vec2 bVal = cmul(fNorm, H) - vec2(1.0, 0.0);
+  vec2 xTil = xVal * tbl.x;
+  vec2 zVal = zSpec[gb * 16384u + kk];
+  return cmul(fNorm, zVal) - cmul(bVal, xTil);
+}
+
+void main() {
+  uint lid = gl_LocalInvocationID.x;
+  uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+  uint gid = wg * 128u + lid;
+  if (gid >= p.count) return;
+
+  uint pr = gid >> 14u;
+  uint k = gid & 16383u;
+  uint kNeg = (16384u - k) & 16383u;
+  uint b0 = 2u * pr;
+  uint b1 = b0 + 1u;
+  uint gb0 = p.firstBlock + b0;
+  uint gb1 = p.firstBlock + b1;
+  bool has1 = (b1 < p.paramA);
+
+  if (p.mode == 0u) {
+    // Save Z(f) for Pass >= 1 so Z is NEVER re-FFT'd!
+    if (p.paramB != 0u) {
+      zSpec[gb0 * 16384u + k] = fftA[b0 * 16384u + k];
+      if (has1) zSpec[gb1 * 16384u + k] = fftA[b1 * 16384u + k];
+    }
+    vec2 e0p = evalPass0(b0, gb0, k);
+    vec2 e0m = evalPass0(b0, gb0, kNeg);
+    vec2 r0 = 0.5 * vec2(e0p.x + e0m.x, e0p.y - e0m.y);
+    vec2 r1 = vec2(0.0);
+    if (has1) {
+      vec2 e1p = evalPass0(b1, gb1, k);
+      vec2 e1m = evalPass0(b1, gb1, kNeg);
+      r1 = 0.5 * vec2(e1p.x + e1m.x, e1p.y - e1m.y);
+    }
+    fftB[gid] = vec2(r0.x - r1.y, r0.y + r1.x);
+    return;
+  }
+
+  // Pass >= 1: unpack real-pair X0, X1 from fftA and read cached Z(f) from zSpec.
+  vec2 fp = fftA[pr * 16384u + k];
+  vec2 fm = fftA[pr * 16384u + kNeg];
+  vec2 x0p = 0.5 * vec2(fp.x + fm.x, fp.y - fm.y);
+  vec2 x0m = vec2(x0p.x, -x0p.y);
+  vec2 e0p = evalPass1(gb0, k, x0p);
+  vec2 e0m = evalPass1(gb0, kNeg, x0m);
+  vec2 r0 = 0.5 * vec2(e0p.x + e0m.x, e0p.y - e0m.y);
+  vec2 r1 = vec2(0.0);
+  if (has1) {
+    vec2 x1p = 0.5 * vec2(fp.y + fm.y, fm.x - fp.x);
+    vec2 x1m = vec2(x1p.x, -x1p.y);
+    vec2 e1p = evalPass1(gb1, k, x1p);
+    vec2 e1m = evalPass1(gb1, kNeg, x1m);
+    r1 = 0.5 * vec2(e1p.x + e1m.x, e1p.y - e1m.y);
+  }
+  fftB[gid] = vec2(r0.x - r1.y, r0.y + r1.x);
 }
 )glsl";
 
@@ -1067,13 +1184,14 @@ void main() {
 // ----------------------------------------------------------------------------
 // 8. GPU Tile-Parallel 12-Way 4-State Soft-Decision Viterbi + Sync Insert + MER
 //    Closed-form A/53 (seg % 3) * 4 indexing: ZERO demux pass, ZERO atomics!
-//    mode 0 (kTiledViterbiDecodeShader): local_size_x = 32, TILE=32, GUARD=16, LEN=64,
-//      shared uint shTb[64][33] (8.25 KB on-chip SRAM -> ZERO thread stack spill!).
+//    mode 0 (kTiledViterbiShader): local_size_x = 64, TILE=64, GUARD=16, LEN=96,
+//      2-bit/state (8-bit/step) packed 4 steps per uint into shared uint shTb[24][64]
+//      (6.0 KB on-chip SRAM -> high SM occupancy, ZERO thread stack spill, 25% less guard!).
 //    mode 1 (kSyncInsertMerShader): local_size_x = 128, inserts exact Segment/Field Sync
 //      symbols into aClean and reduces MSE & hard-slice mismatch.
 // ----------------------------------------------------------------------------
 inline const std::string kTiledViterbiShader = kCommonHeader + R"glsl(
-layout(local_size_x = 32) in;
+layout(local_size_x = 64) in;
 layout(binding = 0) readonly buffer YEq { float yEq[]; };
 layout(binding = 1) buffer AClean { float aClean[]; };
 layout(binding = 2) writeonly buffer Z3Packed { uint z3Packed[]; };
@@ -1090,25 +1208,12 @@ layout(push_constant) uniform Push {
   uint writeZ3;
 } p;
 
-// A/53 Fig 5.5 4-state trellis transition tables (exact match with Atsc8VsbCodec.cpp):
-const uint NEXT_ST[8] = uint[8](0u, 1u, 2u, 3u, 1u, 0u, 3u, 2u);
-const uint OUT_Z10[8] = uint[8](0u, 2u, 1u, 3u, 0u, 2u, 1u, 3u);
-
-shared uint shTb[64][33];
-
-int sym_idx_from_branch_m(uint e, int m) {
-  int fieldNum = (m >= 0) ? (m / 21528) : -(((-m - 1) / 21528) + 1);
-  int inFieldM = m - fieldNum * 21528;
-  uint dataSeg = uint(inFieldM / 69);
-  uint q = uint(inFieldM - int(dataSeg) * 69);
-  uint s = ((e + 12u - (dataSeg % 3u) * 4u) % 12u) + 12u * q;
-  return p.fs0 + fieldNum * 260416 + int(dataSeg + 1u) * 832 + 4 + int(s);
-}
+shared uint shTb[24][64];
 
 void main() {
   uint lid = gl_LocalInvocationID.x;
   uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-  uint gid = wg * 32u + lid;
+  uint gid = wg * 64u + lid;
   if (gid >= p.count) return;
 
   // Coalesced mapping: 12 adjacent threads cover branches e=0..11 of the same tile,
@@ -1117,9 +1222,9 @@ void main() {
   uint e = gid - tile * 12u;
   if (tile >= p.tilesPerBranch) return;
 
-  const int TILE = 32;
+  const int TILE = 64;
   const int GUARD = 16;
-  const int LEN = 64; // GUARD + TILE + GUARD
+  const int LEN = 96; // GUARD + TILE + GUARD
 
   int mCoreStart = p.mMin + int(tile) * TILE;
   int mStart = mCoreStart - GUARD;
@@ -1138,6 +1243,7 @@ void main() {
   uint coreDataSeg = 0u, coreQ = 0u, coreS0 = 0u;
 
   float pm0 = 0.0, pm1 = 0.0, pm2 = 0.0, pm3 = 0.0;
+  uint tbWord = 0u;
 
   for (int step = 0; step < LEN; ++step) {
     if (step == GUARD + TILE - 1) {
@@ -1145,40 +1251,40 @@ void main() {
       coreDataSeg = dataSeg; coreQ = q; coreS0 = s0;
     }
     float bm0 = 0.0, bm1 = 0.0, bm2 = 0.0, bm3 = 0.0;
-    uint bz0 = 0u, bz1 = 1u, bz2 = 2u, bz3 = 3u;
+    uint z2_0 = 0u, z2_1 = 0u, z2_2 = 0u, z2_3 = 0u; // bit1 = z2 << 1
     if (symIdx >= 0 && symIdx < int(p.numSyms)) {
       float y = yEq[uint(symIdx)];
       // Thresholded coset branch metrics: exact midpoint cutoffs (-3, -1, +1, +3) halve ALU!
-      float c0 = (y <= -3.0) ? -7.0 : 1.0; bz0 = (y <= -3.0) ? 0u : 4u; float d0 = y - c0; bm0 = d0 * d0;
-      float c1 = (y <= -1.0) ? -5.0 : 3.0; bz1 = (y <= -1.0) ? 1u : 5u; float d1 = y - c1; bm1 = d1 * d1;
-      float c2 = (y <=  1.0) ? -3.0 : 5.0; bz2 = (y <=  1.0) ? 2u : 6u; float d2 = y - c2; bm2 = d2 * d2;
-      float c3 = (y <=  3.0) ? -1.0 : 7.0; bz3 = (y <=  3.0) ? 3u : 7u; float d3 = y - c3; bm3 = d3 * d3;
+      float c0 = (y <= -3.0) ? -7.0 : 1.0; z2_0 = (y <= -3.0) ? 0u : 2u; float d0 = y - c0; bm0 = d0 * d0;
+      float c1 = (y <= -1.0) ? -5.0 : 3.0; z2_1 = (y <= -1.0) ? 0u : 2u; float d1 = y - c1; bm1 = d1 * d1;
+      float c2 = (y <=  1.0) ? -3.0 : 5.0; z2_2 = (y <=  1.0) ? 0u : 2u; float d2 = y - c2; bm2 = d2 * d2;
+      float c3 = (y <=  3.0) ? -1.0 : 7.0; z2_3 = (y <=  3.0) ? 0u : 2u; float d3 = y - c3; bm3 = d3 * d3;
     }
 
-    // Unrolled 4-state A/53 Fig 5.5 ACS (zero dynamic array indexing!):
-    // ns=0: from st=0 (x1=0, z10=0) or st=2 (x1=1, z10=2)
+    // Unrolled 4-state A/53 Fig 5.5 ACS packing 2 bits/state (bit0=branch, bit1=z2):
     float c0a = pm0 + bm0, c0b = pm2 + bm2;
     float npm0 = (c0a <= c0b) ? c0a : c0b;
-    uint p0 = (c0a <= c0b) ? (0u | (bz0 << 2u)) : (2u | (bz2 << 2u));
+    uint p0 = (c0a <= c0b) ? z2_0 : (1u | z2_2);
 
-    // ns=1: from st=0 (x1=1, z10=2) or st=2 (x1=0, z10=0)
     float c1a = pm0 + bm2, c1b = pm2 + bm0;
     float npm1 = (c1a <= c1b) ? c1a : c1b;
-    uint p1 = (c1a <= c1b) ? (0u | (bz2 << 2u)) : (2u | (bz0 << 2u));
+    uint p1 = (c1a <= c1b) ? z2_2 : (1u | z2_0);
 
-    // ns=2: from st=1 (x1=0, z10=1) or st=3 (x1=1, z10=3)
     float c2a = pm1 + bm1, c2b = pm3 + bm3;
     float npm2 = (c2a <= c2b) ? c2a : c2b;
-    uint p2 = (c2a <= c2b) ? (1u | (bz1 << 2u)) : (3u | (bz3 << 2u));
+    uint p2 = (c2a <= c2b) ? z2_1 : (1u | z2_3);
 
-    // ns=3: from st=1 (x1=1, z10=3) or st=3 (x1=0, z10=1)
     float c3a = pm1 + bm3, c3b = pm3 + bm1;
     float npm3 = (c3a <= c3b) ? c3a : c3b;
-    uint p3 = (c3a <= c3b) ? (1u | (bz3 << 2u)) : (3u | (bz1 << 2u));
+    uint p3 = (c3a <= c3b) ? z2_3 : (1u | z2_1);
 
     float minPm = min(min(npm0, npm1), min(npm2, npm3));
     pm0 = npm0 - minPm; pm1 = npm1 - minPm; pm2 = npm2 - minPm; pm3 = npm3 - minPm;
-    shTb[step][lid] = p0 | (p1 << 5u) | (p2 << 10u) | (p3 << 15u);
+
+    uint byteVal = p0 | (p1 << 2u) | (p2 << 4u) | (p3 << 6u);
+    uint sub = uint(step) & 3u;
+    if (sub == 0u) tbWord = byteVal; else tbWord |= (byteVal << (sub * 8u));
+    if (sub == 3u) shTb[uint(step) >> 2u][lid] = tbWord;
 
     // Step m -> m + 1 incrementally (0 divisions!).
     if (q < 68u) {
@@ -1205,23 +1311,30 @@ void main() {
   if (pm2 < bestPm) { bestPm = pm2; curSt = 2u; }
   if (pm3 < bestPm) { curSt = 3u; }
 
-  uint w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u;
+  uint outBase = (e * p.tilesPerBranch + tile) * 8u;
+  uint curW = 0u;
   for (int step = LEN - 1; step >= 0; --step) {
-    uint info = (shTb[step][lid] >> (curSt * 5u)) & 31u;
-    uint prevSt = info & 3u;
-    uint z3 = (info >> 2u) & 7u;
+    uint sub = uint(step) & 3u;
+    if (sub == 3u) tbWord = shTb[uint(step) >> 2u][lid];
+    uint byteVal = (tbWord >> (sub * 8u)) & 255u;
+    uint info = (byteVal >> (curSt * 2u)) & 3u;
+    uint bit0 = info & 1u;
+    uint bit1 = (info >> 1u) & 1u;
+    uint prevSt = ((curSt & 2u) >> 1u) | (bit0 << 1u);
+    uint z10 = prevSt ^ ((curSt & 1u) << 1u);
+    uint z3 = (bit1 << 2u) | z10;
     if (step >= GUARD && step < GUARD + TILE) {
-      int j = step - GUARD;
+      uint j = uint(step - GUARD);
       if (coreSymIdx >= 0 && coreSymIdx < int(p.numSyms)) {
         aClean[uint(coreSymIdx)] = 2.0 * float(z3) - 7.0;
       }
       if (p.writeZ3 != 0u) {
-        uint sh = (uint(j) & 7u) * 4u;
-        uint wi = uint(j) >> 3u;
-        if (wi == 0u) w0 |= (z3 << sh);
-        else if (wi == 1u) w1 |= (z3 << sh);
-        else if (wi == 2u) w2 |= (z3 << sh);
-        else w3 |= (z3 << sh);
+        uint nib = j & 7u;
+        curW |= (z3 << (nib * 4u));
+        if (nib == 0u) {
+          z3Packed[outBase + (j >> 3u)] = curW;
+          curW = 0u;
+        }
       }
       // Step coreSymIdx backward (m -> m - 1, 0 divisions!).
       if (coreQ > 0u) {
@@ -1242,13 +1355,6 @@ void main() {
       }
     }
     curSt = prevSt;
-  }
-  if (p.writeZ3 != 0u) {
-    uint outBase = (e * p.tilesPerBranch + tile) * 4u;
-    z3Packed[outBase + 0u] = w0;
-    z3Packed[outBase + 1u] = w1;
-    z3Packed[outBase + 2u] = w2;
-    z3Packed[outBase + 3u] = w3;
   }
 }
 )glsl";

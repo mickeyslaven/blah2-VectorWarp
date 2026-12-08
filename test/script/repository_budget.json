@@ -20640,6 +20640,106 @@
           1830
         ]
       }
+    },
+    {
+      "changes": {
+        "context_characters:build-integration": [
+          116156,
+          116492
+        ],
+        "context_characters:build-integration/contracts": [
+          1931449,
+          1933556
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1220411,
+          1220545
+        ],
+        "context_characters:native-conditioning": [
+          262347,
+          264508
+        ],
+        "context_characters:production": [
+          9959454,
+          9984545
+        ],
+        "context_characters:qualified-private-gpu": [
+          1028497,
+          1051145
+        ],
+        "context_lines:build-integration": [
+          2090,
+          2095
+        ],
+        "context_lines:build-integration/contracts": [
+          38361,
+          38396
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21579,
+          21582
+        ],
+        "context_lines:native-conditioning": [
+          6247,
+          6283
+        ],
+        "context_lines:production": [
+          184031,
+          184616
+        ],
+        "context_lines:qualified-private-gpu": [
+          19561,
+          20106
+        ],
+        "context_tokens:build-integration": [
+          18355,
+          18407
+        ],
+        "context_tokens:build-integration/contracts": [
+          477469,
+          478172
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          303600,
+          303635
+        ],
+        "context_tokens:native-conditioning": [
+          67730,
+          68445
+        ],
+        "context_tokens:production": [
+          2527579,
+          2533801
+        ],
+        "context_tokens:qualified-private-gpu": [
+          300562,
+          306029
+        ],
+        "lines:cmake": [
+          1405,
+          1410
+        ],
+        "lines:core": [
+          19561,
+          20106
+        ],
+        "lines:src": [
+          77126,
+          77161
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          2313,
+          2749
+        ],
+        "oversized_lines:core/GpuAtscRemodShader.h": [
+          1510,
+          1616
+        ]
+      },
+      "owner": "ATSC remod real-time optimization (opt/atsc-remod-realtime), 2026-12-08",
+      "purpose": "Add real-pair Hermitian IB-DFE/remod FFT packing, persistent worker pool, sparse trellis RS re-encoding, 6-way parallel RS syndrome verification, O(L^2) split-Re/Im Levinson-Durbin DA-CIR solver, fixed-buffer Linux VkFFT plans, and wider TILE=64 GPU Viterbi to bring 5-lane full ATSC remodulation well under the 500 ms CPI real-time budget across NVIDIA, AMD RADV, and Apple MoltenVK.",
+      "rejected_reuse": "Splitting GpuAtscRemod into extra standalone translation units would require widening the private Vulkan single-TU include boundary and duplicating descriptor/shader bindings; keeping the private stage self-contained and trimming oversized_bytes below 128 KiB is cleaner and safer.",
+      "cleanup_plan": "Maintain exact chained ceilings and remove any superseded fallback modes once the new real-pair IB-DFE and Linux VkFFT paths complete fleet soak validation."
     }
   ],
   "context_snapshot": {

@@ -70,6 +70,9 @@ extern "C" const glslang_resource_t* glslang_default_resource(void);
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -89,7 +92,7 @@ static VkResult budgetAllocateMemory(VkDevice, const VkMemoryAllocateInfo*,
 static void budgetFreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 #define vkAllocateMemory budgetAllocateMemory
 #define vkFreeMemory budgetFreeMemory
-#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
+#if !defined(VECTORWARP_VULKAN_CONTEXT_ONLY_V1) || defined(VKFFT_BACKEND)
 #include <vkFFT.h>
 #endif
 #undef vkFreeMemory
@@ -183,7 +186,7 @@ void check(VkResult result, const char* operation) {
     throw std::runtime_error(std::string("GPU ") + operation + " failed (" +
       std::to_string(result) + "); resident route stopped");
 }
-#ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
+#if !defined(VECTORWARP_VULKAN_CONTEXT_ONLY_V1) || defined(VKFFT_BACKEND)
 void checkFft(VkFFTResult result) {
   if (result != VKFFT_SUCCESS)
     throw std::runtime_error("GPU FFT failed (" + std::to_string(result) + "); resident route stopped");

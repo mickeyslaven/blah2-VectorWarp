@@ -322,38 +322,74 @@ void AtscReedSolomon::encode(const uint8_t payload[kAtscRsPayloadBytes],
 }
 
 bool AtscReedSolomon::verify(const uint8_t codeword[kAtscRsCodewordBytes]) const {
-  // Fast j=0 (alpha^0 = 1) XOR check first, then L1-cached table lookup for j=1..19.
-  uint8_t s0 = 0u;
-  for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) s0 ^= codeword[i];
-  if (s0 != 0u) return false;
-  for (std::size_t j = 1; j < kAtscRsParityBytes; ++j) {
-    const uint8_t* tbl = mulAlpha_[j].data();
-    uint8_t s = 0u;
-    for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) {
-      s = static_cast<uint8_t>(tbl[s] ^ codeword[i]);
-    }
-    if (s != 0u) return false;
+  // Fast 64-bit XOR check for j=0 (alpha^0 = 1) rejects ~99.6% of errored words in ~15 cycles.
+  uint64_t x64 = 0u;
+  for (std::size_t i = 0; i < 200u; i += 8u) {
+    uint64_t v = 0u;
+    std::memcpy(&v, codeword + i, 8u);
+    x64 ^= v;
   }
-  return true;
+  uint32_t x32 = static_cast<uint32_t>(x64 ^ (x64 >> 32u));
+  uint16_t x16 = static_cast<uint16_t>(x32 ^ (x32 >> 16u));
+  uint8_t s0 = static_cast<uint8_t>(x16 ^ (x16 >> 8u));
+  for (std::size_t i = 200u; i < kAtscRsCodewordBytes; ++i) s0 ^= codeword[i];
+  if (s0 != 0u) return false;
+
+  // Evaluate remaining 19 syndromes in 6-way parallel Horner passes for L1-cached ILP.
+  auto check6 = [&](std::size_t base) -> bool {
+    const uint8_t* t0 = mulAlpha_[base + 0u].data();
+    const uint8_t* t1 = mulAlpha_[base + 1u].data();
+    const uint8_t* t2 = mulAlpha_[base + 2u].data();
+    const uint8_t* t3 = mulAlpha_[base + 3u].data();
+    const uint8_t* t4 = mulAlpha_[base + 4u].data();
+    const uint8_t* t5 = mulAlpha_[base + 5u].data();
+    uint8_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u, a4 = 0u, a5 = 0u;
+    for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) {
+      const uint8_t b = codeword[i];
+      a0 = static_cast<uint8_t>(t0[a0] ^ b); a1 = static_cast<uint8_t>(t1[a1] ^ b);
+      a2 = static_cast<uint8_t>(t2[a2] ^ b); a3 = static_cast<uint8_t>(t3[a3] ^ b);
+      a4 = static_cast<uint8_t>(t4[a4] ^ b); a5 = static_cast<uint8_t>(t5[a5] ^ b);
+    }
+    return (a0 | a1 | a2 | a3 | a4 | a5) == 0u;
+  };
+  if (!check6(1u) || !check6(7u) || !check6(13u)) return false;
+  const uint8_t* t19 = mulAlpha_[19u].data();
+  uint8_t s19 = 0u;
+  for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) s19 = static_cast<uint8_t>(t19[s19] ^ codeword[i]);
+  return s19 == 0u;
 }
 
 int AtscReedSolomon::decode(uint8_t codeword[kAtscRsCodewordBytes]) const {
-  // 1. Syndromes S[0..19] where S[k] = c(alpha^k) (ATSC A/53 FCR = 0).
+  // 1. Syndromes S[0..19] where S[k] = c(alpha^k) (ATSC A/53 FCR = 0), 6-way parallel Horner.
   std::array<uint8_t, kAtscRsParityBytes> synd{};
   uint8_t s0 = 0u;
   for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) s0 ^= codeword[i];
   synd[0] = s0;
-  bool anyError = (s0 != 0u);
-  for (std::size_t j = 1; j < kAtscRsParityBytes; ++j) {
-    const uint8_t* tbl = mulAlpha_[j].data();
-    uint8_t s = 0u;
+  uint8_t anyOr = s0;
+  auto eval6 = [&](std::size_t base) {
+    const uint8_t* t0 = mulAlpha_[base + 0u].data();
+    const uint8_t* t1 = mulAlpha_[base + 1u].data();
+    const uint8_t* t2 = mulAlpha_[base + 2u].data();
+    const uint8_t* t3 = mulAlpha_[base + 3u].data();
+    const uint8_t* t4 = mulAlpha_[base + 4u].data();
+    const uint8_t* t5 = mulAlpha_[base + 5u].data();
+    uint8_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u, a4 = 0u, a5 = 0u;
     for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) {
-      s = static_cast<uint8_t>(tbl[s] ^ codeword[i]);
+      const uint8_t b = codeword[i];
+      a0 = static_cast<uint8_t>(t0[a0] ^ b); a1 = static_cast<uint8_t>(t1[a1] ^ b);
+      a2 = static_cast<uint8_t>(t2[a2] ^ b); a3 = static_cast<uint8_t>(t3[a3] ^ b);
+      a4 = static_cast<uint8_t>(t4[a4] ^ b); a5 = static_cast<uint8_t>(t5[a5] ^ b);
     }
-    synd[j] = s;
-    if (s != 0u) anyError = true;
-  }
-  if (!anyError) return 0;
+    synd[base + 0u] = a0; synd[base + 1u] = a1; synd[base + 2u] = a2;
+    synd[base + 3u] = a3; synd[base + 4u] = a4; synd[base + 5u] = a5;
+    anyOr = static_cast<uint8_t>(anyOr | a0 | a1 | a2 | a3 | a4 | a5);
+  };
+  eval6(1u); eval6(7u); eval6(13u);
+  const uint8_t* t19 = mulAlpha_[19u].data();
+  uint8_t s19 = 0u;
+  for (std::size_t i = 0; i < kAtscRsCodewordBytes; ++i) s19 = static_cast<uint8_t>(t19[s19] ^ codeword[i]);
+  synd[19] = s19;
+  if ((anyOr | s19) == 0u) return 0;
 
   // 2. Berlekamp-Massey for error locator polynomial Lambda(x) = 1 + L1*x + ... + LL*x^L.
   std::array<uint8_t, kAtscRsParityBytes + 1> C{};
