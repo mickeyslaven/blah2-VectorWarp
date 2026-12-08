@@ -20400,6 +20400,114 @@
       "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
       "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
       "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "owner": "perf/gpu-pr1-coherent-caf-submit-uma",
+      "purpose": "2/4/8-CPI phase-coherent Parallelogram Law + shmem dx tiling + tile=96, single-pass shared-memory DIF/DIT Bluestein FFT, zero-pad range FFT, canonical submit batching (10->2 submits/lane), and UMA topology/BoundaryBuffer foundation",
+      "rejected_reuse": "Multi-pass global-VRAM Bluestein, 16-row tiled coherent dispatches with 76 ALL_COMMANDS drains/lane, per-stage fence round-trips, and missing UMA memory topology awareness capped cross-vendor and M2 Air throughput",
+      "cleanup_plan": "Retain single canonical Vulkan shader and UMA memory owners under exact repository budget ceilings",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1931072,
+          1931449
+        ],
+        "context_characters:native-ambiguity": [
+          799089,
+          818437
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1199560,
+          1210822
+        ],
+        "context_characters:native-integration": [
+          1057119,
+          1062544
+        ],
+        "context_characters:production": [
+          9899184,
+          9940228
+        ],
+        "context_characters:qualified-private-gpu": [
+          993582,
+          1009930
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          336628,
+          354235
+        ],
+        "context_lines:build-integration/contracts": [
+          38356,
+          38361
+        ],
+        "context_lines:native-ambiguity": [
+          14895,
+          15320
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21095,
+          21352
+        ],
+        "context_lines:native-integration": [
+          19072,
+          19229
+        ],
+        "context_lines:production": [
+          182694,
+          183575
+        ],
+        "context_lines:qualified-private-gpu": [
+          18818,
+          19118
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          6863,
+          7249
+        ],
+        "context_tokens:build-integration/contracts": [
+          477398,
+          477469
+        ],
+        "context_tokens:native-ambiguity": [
+          218877,
+          223971
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          297067,
+          300396
+        ],
+        "context_tokens:native-integration": [
+          270883,
+          272798
+        ],
+        "context_tokens:production": [
+          2511390,
+          2522054
+        ],
+        "context_tokens:qualified-private-gpu": [
+          291584,
+          295252
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          93593,
+          98287
+        ],
+        "lines:core": [
+          18818,
+          19118
+        ],
+        "lines:src": [
+          76532,
+          77113
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          0,
+          134463
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2185,
+          2334
+        ]
+      }
     }
   ],
   "context_snapshot": {

@@ -81,17 +81,18 @@ public:
       });
     } catch(...) {poisoned_=true;throw;}
   }
-  // Batch all active coherent banks (and optional pre-record fused maxima) into
-  // a single Vulkan submission + fence wait, eliminating per-bank queue drains.
-  template<class PreRecord,class Consume,class PostFence> void runBatched(uint32_t mask,
-      const std::array<Plan,3>& plans,const Request& request,
+  // Record all active coherent banks (and optional pre-record fused maxima) into
+  // an externally owned command buffer so the caller can batch with upstream/downstream
+  // stages into a single Vulkan submission + fence wait.
+  template<class PreRecord,class Consume> std::function<void()> recordBatched(VkCommandBuffer cb,
+      uint32_t mask,const std::array<Plan,3>& plans,const Request& request,
       const std::array<MatchedDescriptorVulkan::Maximum,3>& maxima,Buffer& raw,Buffer& rawStamp,
-      uint64_t& batch,PreRecord&& preRecord,Consume&& consume,PostFence&& postFence,
+      uint64_t& batch,PreRecord&& preRecord,Consume&& consume,
       const std::array<MatchedDescriptorVulkan::NativeWeights,3>& weights,
       MatchedDescriptorVulkan& desc) {
     const auto& shape=request.shape;
     const uint32_t selected=shape.selected?shape.selected:shape.keep;
-    if(poisoned_ || !mask || (mask&~7u)!=0u || !request.validAxes() || !selected || selected>4096)
+    if(poisoned_ || !cb || !mask || (mask&~7u)!=0u || !request.validAxes() || !selected || selected>4096)
       throw std::invalid_argument("Resident matched batched plan invalid");
     try {
       uint32_t maxSlots=0, maxDepth=0;
@@ -126,8 +127,6 @@ public:
       }
       if(batch>UINT64_MAX-totalChunks)
         throw std::invalid_argument("Resident matched batched sequence overflow");
-      // Pre-reserve shared output buffers to the max across all active banks
-      // BEFORE binding any per-bank descriptor set so no later bank reallocates.
       desc.reserveSharedBuffers(maxSlots,maxDepth);
       cfar_.reserveGeneratedShared(maxScratch,maxOutput);
       for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
@@ -141,31 +140,48 @@ public:
            !cfar_.prepareGeneratedSlot(bank,desc,raw,rawStamp,compactFlags[bank]))
           throw std::invalid_argument("Resident matched batched bank capacity or source refused");
       }
-      submit("resident coherent multi-bank batched",[&](VkCommandBuffer cb){
-        preRecord(cb);
-        barrier(cb);
-        for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
-          const auto& plan=plans[bank];
-          const uint32_t chunkCap=chunkCaps[bank];
-          const bool compactFused=compactFlags[bank];
-          rank_.recordSlot(bank,cb,true);
-          for(uint32_t first=0;first<selected;first+=chunkCap) {
-            const uint32_t slots=std::min(chunkCap,selected-first);
-            auto stamp=plan.frame; stamp.batch=++batch;
-            desc.recordBatchedChunkSlot(bank,cb,first,slots,stamp);
-            cfar_.recordBatchedChunkSlot(bank,cb,slots,true);
-            const uint32_t phaseArg=(slots*plan.shape.phases)|
-              (compactFused?integration::matched_cfar::compactSummaryFlag:0u);
-            consume(cb,cfar_.familyDescriptorBuffer(),cfar_.outputBuffer(),cfar_.identityBuffer(),
-              cfar_.batchStatusBuffer(),slots,phaseArg);
-          }
-          barrier(cb);
+      preRecord(cb);
+      computeBarrier(cb);
+      for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
+        const auto& plan=plans[bank];
+        const uint32_t chunkCap=chunkCaps[bank];
+        const bool compactFused=compactFlags[bank];
+        rank_.recordSlot(bank,cb,true);
+        for(uint32_t first=0;first<selected;first+=chunkCap) {
+          const uint32_t slots=std::min(chunkCap,selected-first);
+          auto stamp=plan.frame; stamp.batch=++batch;
+          desc.recordBatchedChunkSlot(bank,cb,first,slots,stamp);
+          cfar_.recordBatchedChunkSlot(bank,cb,slots,true);
+          const uint32_t phaseArg=(slots*plan.shape.phases)|
+            (compactFused?integration::matched_cfar::compactSummaryFlag:0u);
+          consume(cb,cfar_.familyDescriptorBuffer(),cfar_.outputBuffer(),cfar_.identityBuffer(),
+            cfar_.batchStatusBuffer(),slots,phaseArg);
         }
-      },[&]{
+        computeBarrier(cb);
+      }
+      return [this,&desc]{
         const bool ranked=rank_.retireAfterFence();
         const bool descriptors=desc.retireAfterFence();
         const bool cfar=cfar_.retireAfterFence();
         if(!ranked || !descriptors || !cfar)throw std::logic_error("Resident coherent batched fence not retired");
+      };
+    } catch(...) {poisoned_=true;throw;}
+  }
+  // Batch all active coherent banks (and optional pre-record fused maxima) into
+  // a single Vulkan submission + fence wait, eliminating per-bank queue drains.
+  template<class PreRecord,class Consume,class PostFence> void runBatched(uint32_t mask,
+      const std::array<Plan,3>& plans,const Request& request,
+      const std::array<MatchedDescriptorVulkan::Maximum,3>& maxima,Buffer& raw,Buffer& rawStamp,
+      uint64_t& batch,PreRecord&& preRecord,Consume&& consume,PostFence&& postFence,
+      const std::array<MatchedDescriptorVulkan::NativeWeights,3>& weights,
+      MatchedDescriptorVulkan& desc) {
+    try {
+      std::function<void()> retire;
+      submit("resident coherent multi-bank batched",[&](VkCommandBuffer cb){
+        retire=recordBatched(cb,mask,plans,request,maxima,raw,rawStamp,batch,
+          std::forward<PreRecord>(preRecord),std::forward<Consume>(consume),weights,desc);
+      },[&]{
+        retire();
         postFence();
       });
     } catch(...) {poisoned_=true;throw;}

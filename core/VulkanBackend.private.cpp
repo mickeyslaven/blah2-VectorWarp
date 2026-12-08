@@ -321,6 +321,8 @@ struct Context {
   bool cafRingStrictFloat64=false,cafRingFloat64 = false;
   bool cafRingPortableFloat32 = false;
   bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
+  gpu_memory::Properties memProps{};
+  gpu_memory::MemoryTopology topology{};
   uint32_t timestampValidBits = 0;
   VkPhysicalDeviceFeatures supportedFeatures{};
   VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -417,6 +419,9 @@ struct Context {
         <<" timestamp_period_ns="<<candidate.properties.limits.timestampPeriod<<'\n';
       {
         const auto properties = memoryProperties(candidate.physical, instance->handle, extensions);
+        memProps = properties;
+        topology = gpu_memory::detectTopology(
+          candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, memProps);
         const auto policy = gpu_memory::allocationPolicy(properties,
           std::getenv("BLAH2_GPU_ALLOCATION_LIMIT_BYTES"));
         std::lock_guard<std::mutex> lock(allocationsMutex);

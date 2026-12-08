@@ -217,11 +217,11 @@ void main(){
   const uint32_t partialBase=b*maxTilesPerBank_;
   const int32_t fp=fastFp32?1:0;
   if(partialsReadyMask_&(1u<<b)){
-   metrics_[b]->appendWide(cb,MetricPush{1u,1u,b,partialsCount_[b],fp,partialBase,cellWords_},1u);barrier(cb);
+   metrics_[b]->appendWide(cb,MetricPush{1u,1u,b,partialsCount_[b],fp,partialBase,cellWords_},1u);computeBarrier(cb);
   }else{
    const uint32_t cells=rows_*cols_,tiles=(cells+127u)/128u;
-   metrics_[b]->appendWide(cb,MetricPush{cells,0u,b,tiles,fp,partialBase,cellWords_},cells);barrier(cb);
-   metrics_[b]->appendWide(cb,MetricPush{1u,1u,b,tiles,fp,partialBase,cellWords_},1u);barrier(cb);
+   metrics_[b]->appendWide(cb,MetricPush{cells,0u,b,tiles,fp,partialBase,cellWords_},cells);computeBarrier(cb);
+   metrics_[b]->appendWide(cb,MetricPush{1u,1u,b,tiles,fp,partialBase,cellWords_},1u);computeBarrier(cb);
   }
  }
  void local(const Buffer& buffer,uint64_t extent)const{
@@ -327,8 +327,8 @@ public:
   // Verify every stamp word even when this sparse tile has <16 outputs.
   // Invocation zero compares the entire producer identity.
   if(!params.count)throw std::invalid_argument("Resident maxima tile has no addressed output");
-  barrier(cb);expand_[bank]->appendWide(cb,params,params.count);
-  barrier(cb);nextRow_[bank]+=tileRows;partialsReadyMask_&=~(1u<<bank);
+  computeBarrier(cb);expand_[bank]->appendWide(cb,params,params.count);
+  computeBarrier(cb);nextRow_[bank]+=tileRows;partialsReadyMask_&=~(1u<<bank);
  }
  void advanceFusedRows(uint32_t activeMask,uint32_t firstRow,uint32_t tileRows,uint32_t tileWorkgroups){
   if(!open_||singleBank_||!activeMask||(activeMask&~mask_)||!tileRows||firstRow>rows_||tileRows>rows_-firstRow)
@@ -365,7 +365,7 @@ public:
   for(uint32_t b=0;b<3;++b)if((activeMask&(1u<<b))&&nextRow_[b]!=rows_)
    throw std::logic_error("Resident maxima frame missing rows");
   for(uint32_t b=0;b<3;++b)if(activeMask&(1u<<b))recordMetric(cb,b,fastFp32);
-  const Params p{1,0,0,0,0,0,0,0,0,0,1};finish_->appendWide(cb,p,1);barrier(cb);open_=false;finished_=true;
+  const Params p{1,0,0,0,0,0,0,0,0,0,1};finish_->appendWide(cb,p,1);computeBarrier(cb);open_=false;finished_=true;
  }
  void finishBank(VkCommandBuffer cb,uint32_t bank,bool fastFp32=false){
   if(!cb||!open_||!bankPtr(bank)||(singleBank_&&bank!=activeBank_))throw std::logic_error("Resident maxima bank unavailable");

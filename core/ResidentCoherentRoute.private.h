@@ -138,17 +138,85 @@ class ResidentCoherentProducer final : public ResidentFramePipeline::CanonicalPr
     check(vkEndCommandBuffer(command.command),phase);
     gpu_reference::submitAndWait(*context_,command.command,phase);
   }
-  Engine::MatchedNativeAperture aperture(const Stamp& stamp) const {
+  Engine::MatchedNativeAperture apertureFrom(const Stamp& stamp,const std::array<ResidentCafHistory::Age,8>& ages,uint32_t available) const {
     Engine::MatchedNativeAperture out;out.stamp=stamp;out.epoch=stamp.epoch;
     out.rows=config_.geometry.doppler;out.columns=config_.geometry.delays;
     out.channels=config_.geometry.channels;out.samples=uint32_t(history_->buffer().bytes/8);out.float32=true;
-    const auto& ages=history_->ages();
-    for(uint32_t age=0;age<history_->available();++age) {
+    for(uint32_t age=0;age<available;++age) {
       out.sequence[age]=ages[age].stamp.sequence;out.first[age]=ages[age].stamp.firstSample;
       out.end[age]=ages[age].stamp.endSample;out.source[age]=uint32_t(ages[age].base);
       out.rowStride[age]=ages[age].rowStride;out.channelStride[age]=ages[age].channelStride;
     }
     return out;
+  }
+  Engine::MatchedNativeAperture aperture(const Stamp& stamp) const {
+    return apertureFrom(stamp,history_->ages(),history_->available());
+  }
+  void ensureMaxima(const Engine::MatchedNativeAperture& source,bool useCompact16) {
+    const auto& c=config_.coherent;
+    if(!maxima_ || maximaMask_!=7u) {
+      uint64_t deviceAvail=0;
+      {std::lock_guard<std::mutex> lock(allocationsMutex);
+       const auto& b=deviceAllocations.at(context_->device).budget;
+       deviceAvail=b.deviceLimit()>b.deviceUsed()?b.deviceLimit()-b.deviceUsed():0;}
+      const uint64_t cellBytes=useCompact16?16ull:sizeof(integration::CoherentReduction::Cell);
+      const uint64_t threeBanks=3ull*source.rows*source.columns*cellBytes;
+      const bool useSingleBank=(c.beamCount!=0u)||(deviceAvail<threeBanks+(128ull<<20));
+      if(sharedScratch_){
+        auto& e=sharedScratch_->get(*context_,source.rows,source.columns);
+        if(!e.maxima || e.maximaMask!=7u || e.maximaCompact16!=useCompact16){
+          maxima_.reset();e.maxima.reset();
+          e.maxima=std::make_shared<ResidentGuidedMaxima>(*context_,source.rows,source.columns,7u,useSingleBank,useCompact16);
+          e.maximaMask=7u;e.maximaCompact16=useCompact16;
+        }
+        maxima_=e.maxima;maximaMask_=7u;
+      }else{
+        maxima_.reset();
+        maxima_=std::make_shared<ResidentGuidedMaxima>(*context_,source.rows,source.columns,7u,useSingleBank,useCompact16);maximaMask_=7u;
+      }
+    }
+  }
+  void prepareSourceImpl(VkCommandBuffer externalCb,Context& ctx,const ResidentFrameConfig& frame,gpu_reference::Stage& reference,
+      Buffer* ordinary,Buffer* refinement,uint32_t refinementCount,const Stamp& stamp) {
+    if(failed_ || preparedSource_.valid())throw std::logic_error("Resident coherent source transaction unavailable");
+    initialize(ctx);
+    try{
+      const auto& c=config_.coherent;
+      if(!phaseCoherent_){
+        if(beams_ && !calibration_){
+          const uint32_t anchor=config_.reference.mode==resident::ReferenceMode::capturedArray?
+            config_.surveillanceChannels.front():config_.reference.channels.front();
+          calibration_=std::make_unique<ResidentBeamCalibration>(ctx,frame,beams_.get(),refinement?refinementCount:0,
+            anchor,c.minimumPilotCoherence,std::array<uint32_t,8>{});
+        }
+        std::array<uint32_t,21> elig{};
+        static_assert(sizeof(stamp)==16u*4u);
+        std::memcpy(elig.data()+4,&stamp,sizeof(stamp));
+        const auto rec=[&](VkCommandBuffer cb){
+          if(beams_) calibration_->record(cb,reference.metadataBuffer(),ordinary,refinement,stamp,0);
+          vkCmdUpdateBuffer(cb,powerEligibility_->handle,0,sizeof(elig),elig.data());
+        };
+        if(externalCb)rec(externalCb);
+        else submit("resident power canonical eligibility",rec);
+        preparedSource_=stamp;
+        return;
+      }
+      geometry_.admit(stamp,c.captureSampleRateHz,delay_,doppler_,beams_?config_.geometry.channels:0,
+        {},nullptr,beams_!=nullptr);
+      if(!calibration_){
+        const auto plan=geometry_.fixedPlan();prepareNomination(plan);
+        const uint32_t anchor=config_.reference.mode==resident::ReferenceMode::capturedArray?
+          config_.surveillanceChannels.front():config_.reference.channels.front();
+        calibration_=std::make_unique<ResidentBeamCalibration>(ctx,frame,beams_.get(),refinement?refinementCount:0,
+          anchor,c.minimumPilotCoherence,selectedCapacities(plan));
+      }
+      const auto rec=[&](VkCommandBuffer cb){
+        calibration_->record(cb,reference.metadataBuffer(),ordinary,refinement,stamp,history_->nextSlot());
+      };
+      if(externalCb)rec(externalCb);
+      else submit("resident device source calibration",rec);
+      preparedSource_=stamp;
+    }catch(...){failed_=true;throw;}
   }
 public:
   explicit ResidentCoherentProducer(const resident::Config& config,std::shared_ptr<SharedCoherentScratch> sharedScratch={})
@@ -171,45 +239,87 @@ public:
     }
   }
   void warmup(Context& ctx) override { initialize(ctx); }
+  bool supportsBatchedPrepare() const override { return true; }
+  void recordPrepareSource(VkCommandBuffer cb,Context& ctx,const ResidentFrameConfig& frame,gpu_reference::Stage& reference,
+      Buffer* ordinary,Buffer* refinement,uint32_t refinementCount,const Stamp& stamp) override {
+    prepareSourceImpl(cb,ctx,frame,reference,ordinary,refinement,refinementCount,stamp);
+  }
   void prepareSource(Context& ctx,const ResidentFrameConfig& frame,gpu_reference::Stage& reference,
       Buffer* ordinary,Buffer* refinement,uint32_t refinementCount,const Stamp& stamp) override {
-    if(failed_ || preparedSource_.valid())throw std::logic_error("Resident coherent source transaction unavailable");
-    initialize(ctx);
-    try{
-      const auto& c=config_.coherent;
-      if(!phaseCoherent_){
-        if(beams_ && !calibration_){
-          const uint32_t anchor=config_.reference.mode==resident::ReferenceMode::capturedArray?
-            config_.surveillanceChannels.front():config_.reference.channels.front();
-          calibration_=std::make_unique<ResidentBeamCalibration>(ctx,frame,beams_.get(),refinement?refinementCount:0,
-            anchor,c.minimumPilotCoherence,std::array<uint32_t,8>{});
-        }
-        std::array<uint32_t,21> elig{};
-        static_assert(sizeof(stamp)==16u*4u);
-        std::memcpy(elig.data()+4,&stamp,sizeof(stamp));
-        submit("resident power canonical eligibility",[&](VkCommandBuffer cb){
-          if(beams_) calibration_->record(cb,reference.metadataBuffer(),ordinary,refinement,stamp,0);
-          vkCmdUpdateBuffer(cb,powerEligibility_->handle,0,sizeof(elig),elig.data());
-        });
-        preparedSource_=stamp;
-        return;
-      }
-      geometry_.admit(stamp,c.captureSampleRateHz,delay_,doppler_,beams_?config_.geometry.channels:0,
-        {},nullptr,beams_!=nullptr);
-      if(!calibration_){
-        const auto plan=geometry_.fixedPlan();prepareNomination(plan);
-        const uint32_t anchor=config_.reference.mode==resident::ReferenceMode::capturedArray?
-          config_.surveillanceChannels.front():config_.reference.channels.front();
-        calibration_=std::make_unique<ResidentBeamCalibration>(ctx,frame,beams_.get(),refinement?refinementCount:0,
-          anchor,c.minimumPilotCoherence,selectedCapacities(plan));
-      }
-      submit("resident device source calibration",[&](VkCommandBuffer cb){
-        calibration_->record(cb,reference.metadataBuffer(),ordinary,refinement,stamp,history_->nextSlot());
-      });
-      preparedSource_=stamp;
-    }catch(...){failed_=true;throw;}
+    prepareSourceImpl(VK_NULL_HANDLE,ctx,frame,reference,ordinary,refinement,refinementCount,stamp);
   }
   Buffer* eligibilityBuffer()const override{return phaseCoherent_?(calibration_?&calibration_->eligibilityBuffer():nullptr):powerEligibility_.get();}
+  bool tryRecordProduce(VkCommandBuffer cb,const ResidentFramePipeline::CanonicalInput& input,
+      const ResidentFramePipeline::ConsumeBatch& consume,Receipt& outReceipt,std::function<void()>& postFence) override {
+    const auto& stamp=input.endpoint.stamp;const auto& c=config_.coherent;
+    if(failed_ || (phaseCoherent_&&!calibration_) || !preparedSource_.valid() || &input.context!=context_ ||
+       std::memcmp(&preparedSource_,&stamp,sizeof(stamp)))
+      throw std::logic_error("Resident coherent source calibration endpoint differs");
+    if(!phaseCoherent_){
+      preparedSource_={};
+      const uint32_t avail=input.endpoint.available;
+      const uint32_t raw=(avail>=2?1u:0u)|(avail>=4?2u:0u)|(avail>=8?4u:0u);
+      outReceipt={0,raw,7u,Reason::pilotQuality,0};
+      postFence={};
+      return true;
+    }
+    if(c.beamCount!=0u)return false;
+    try {
+      history_->record(cb,input.nativeCaf,stamp);
+      std::array<ResidentCafHistory::Age,8> previewAges{};
+      const uint32_t available=history_->previewCommit(previewAges);
+      const uint32_t mask=(available>=2?1u:0u)|(available>=4?2u:0u)|(available>=8?4u:0u);
+      const uint32_t expectedMask=(input.endpoint.available>=2?1u:0u)|(input.endpoint.available>=4?2u:0u)|(input.endpoint.available>=8?4u:0u);
+      if(mask!=expectedMask){history_->abort();return false;}
+      const auto exclusion=mask==7u?Reason::none:Reason::warmup;
+      if(!mask){
+        preparedSource_={};
+        postFence=[this]{history_->commit();};
+        outReceipt={0,0,7,exclusion};
+        return true;
+      }
+      const auto source=apertureFrom(stamp,previewAges,available);
+      ensureMaxima(source,true);
+      if(maxima_->singleBank()){
+        history_->abort();
+        if(sharedScratch_){maxima_.reset();maximaMask_=0;}
+        return false;
+      }
+      preparedSource_={};
+      rankRequest_.frame=stamp;
+      const uint64_t frameElements=uint64_t(source.rows)*source.columns*source.channels;
+      const uint32_t cellWords=maxima_->cellWords();
+      rankRequest_.shape.words=cellWords;
+      uint64_t batch=0;
+      std::array<integration::matched_cfar::DescriptorPlan,3> plans{};
+      std::array<MatchedDescriptorVulkan::NativeWeights,3> weights{};
+      std::array<MatchedDescriptorVulkan::Maximum,3> bankMaxima{
+        MatchedDescriptorVulkan::Maximum{*maxima_->rawBankBuffer(0),native_->beamBuffer(),maxima_->stampBuffer(),0,cellWords,0,0,0,&maxima_->rawNoiseBuffer(),0},
+        MatchedDescriptorVulkan::Maximum{*maxima_->rawBankBuffer(1),native_->beamBuffer(),maxima_->stampBuffer(),0,cellWords,0,0,0,&maxima_->rawNoiseBuffer(),1},
+        MatchedDescriptorVulkan::Maximum{*maxima_->rawBankBuffer(2),native_->beamBuffer(),maxima_->stampBuffer(),0,cellWords,0,0,0,&maxima_->rawNoiseBuffer(),2}};
+      for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)){
+        plans[bank]=geometry_.descriptorPlan(2u<<bank,uint32_t(config_.detector.guard),
+          uint32_t(config_.detector.train),alphas_,source);
+        weights[bank]=calibration_->lease(previewAges,2u<<bank,frameElements);
+        if(!sourceGeometry_->beginBank(plans[bank],&weights[bank]))
+          throw std::invalid_argument("Resident coherent source geometry refused");
+      }
+      auto matchedRetire=matched_->recordBatched(cb,mask,plans,rankRequest_,bankMaxima,history_->buffer(),
+        history_->pendingIdentityBuffer(),batch,[&](VkCommandBuffer c2){
+          maxima_->beginMask(c2,mask,stamp,eligibilityBuffer());
+          native_->recordFusedMultiBankFast32(c2,mask,plans,*sourceGeometry_,*history_,*maxima_);
+          maxima_->finishMask(c2,mask,true);
+        },consume,weights,*sourceGeometry_);
+      postFence=[this,matchedRetire=std::move(matchedRetire),mask]{
+        history_->commit();
+        matchedRetire();
+        for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)) native_->completeBank(bank);
+        if(sharedScratch_){maxima_.reset();maximaMask_=0;}
+      };
+      outReceipt={mask,mask,7u^mask,exclusion,c.selectedCandidateLimit};
+      return true;
+    } catch(...) {if(sharedScratch_){maxima_.reset();maximaMask_=0;}failed_=true;throw;}
+  }
   Receipt produce(const ResidentFramePipeline::CanonicalInput& input,
       const ResidentFramePipeline::ConsumeBatch& consume) override {
     const auto& stamp=input.endpoint.stamp;const auto& c=config_.coherent;
@@ -235,27 +345,7 @@ public:
       const auto source=aperture(stamp);
       const uint64_t frameElements=uint64_t(source.rows)*source.columns*source.channels;
       const bool useCompact16=(c.beamCount==0u);
-      if(!maxima_ || maximaMask_!=7u) {
-        uint64_t deviceAvail=0;
-        {std::lock_guard<std::mutex> lock(allocationsMutex);
-         const auto& b=deviceAllocations.at(context_->device).budget;
-         deviceAvail=b.deviceLimit()>b.deviceUsed()?b.deviceLimit()-b.deviceUsed():0;}
-        const uint64_t cellBytes=useCompact16?16ull:sizeof(integration::CoherentReduction::Cell);
-        const uint64_t threeBanks=3ull*source.rows*source.columns*cellBytes;
-        const bool useSingleBank=(c.beamCount!=0u)||(deviceAvail<threeBanks+(128ull<<20));
-        if(sharedScratch_){
-          auto& e=sharedScratch_->get(*context_,source.rows,source.columns);
-          if(!e.maxima || e.maximaMask!=7u || e.maximaCompact16!=useCompact16){
-            maxima_.reset();e.maxima.reset();
-            e.maxima=std::make_shared<ResidentGuidedMaxima>(*context_,source.rows,source.columns,7u,useSingleBank,useCompact16);
-            e.maximaMask=7u;e.maximaCompact16=useCompact16;
-          }
-          maxima_=e.maxima;maximaMask_=7u;
-        }else{
-          maxima_.reset();
-          maxima_=std::make_shared<ResidentGuidedMaxima>(*context_,source.rows,source.columns,7u,useSingleBank,useCompact16);maximaMask_=7u;
-        }
-      }
+      ensureMaxima(source,useCompact16);
       const uint32_t cellWords=maxima_->cellWords();
       rankRequest_.shape.words=cellWords;
       uint64_t batch=0;

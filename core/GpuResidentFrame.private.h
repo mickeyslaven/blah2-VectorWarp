@@ -132,15 +132,13 @@ layout(binding=1) writeonly buffer Reference { vec2 ref[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint unused; int ignored; } p;
 )glsl")+float_float::bitsGlsl+R"glsl(
-uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
 void main(){
- uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  if(i>=p.count)return;
- uint r=i%p.range;
- vec2 y=vec2(0.0);
- if(r<p.correlation){uvec4 b=raw[(i/p.range)*p.correlation+r];y=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));}
- ref[i]=y;
- if((i&127u)==0u)atomicAdd(s[2],live(min(i+128u,p.count))-live(i));
+ uint row=i/p.correlation, r=i-row*p.correlation;
+ uvec4 b=raw[i];
+ ref[row*p.range+r]=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));
+ if((i&127u)==0u)atomicAdd(s[2],min(128u,p.count-i));
 })glsl";
 const char* referencePackSource=referencePackSourceStr.c_str();
 inline const std::string surveillanceSourceStr=std::string(R"glsl(#version 450
@@ -200,16 +198,17 @@ layout(binding=1) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int first; } p;
 )glsl")+float_float::bitsGlsl+R"glsl(
-uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
 void main(){
- uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  if(i>=p.count)return;
- uint r=i%p.range; vec2 value=vec2(0);
- uint channel=uint(p.first)&255u,source=uint(p.first)>>8;
- if(r<p.correlation){uvec4 b=raw[source*p.samples+(i/p.range)*p.correlation+r];value=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));}
+ uint row=i/p.correlation, r=i-row*p.correlation;
+ uint channel=uint(p.first)&255u, source=uint(p.first)>>8;
+ uvec4 b=raw[source*p.samples+i];
+ vec2 value=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));
  if(any(isnan(value))||any(isinf(value)))atomicCompSwap(s[0],0u,4u);
- surv[channel*p.count+i]=value;
- if((i&127u)==0u)atomicAdd(s[5],live(min(i+128u,p.count))-live(i));
+ uint doppler=channel!=0u?(p.count/p.correlation):0u;
+ surv[(channel*doppler+row)*p.range+r]=value;
+ if((i&127u)==0u)atomicAdd(s[5],min(128u,p.count-i));
 })glsl";
 const char* surveillancePackSource=surveillancePackSourceStr.c_str();
 inline const std::string subtractPackSourceStr=std::string(R"glsl(#version 450
@@ -221,24 +220,22 @@ layout(binding=3) buffer Status { uint s[]; };
 layout(binding=4) readonly buffer Baseline { vec2 baseline[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int first; } p;
 )glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
-uint live(uint at){return (at/p.range)*p.correlation+min(at%p.range,p.correlation);}
 void main(){
- uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  float e=0.0;
  if(i<p.count){
   uint encoded=uint(p.first),channel=encoded&255u,source=(encoded>>8)&255u,slot=encoded>>16;
-  uint r=i%p.range; vec2 packed=vec2(0);
-  if(r<p.correlation){
-   uint at=(i/p.range)*p.correlation+r;
-   uvec4 b=raw[source*p.samples+at];
-   vec2 base=baseline[slot*p.samples+at], est=estimate[slot*p.samples+at];
-   vec2 rx=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.xy),-base.x),-est.x);
-   vec2 ry=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.zw),-base.y),-est.y);
-   if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
-   else{packed=vec2(rx.x,ry.x);e=dot(packed,packed);}
-  }
-  surv[channel*p.count+i]=packed;
-  if((i&127u)==0u){uint covered=live(min(i+128u,p.count))-live(i);
+  uint row=i/p.correlation, r=i-row*p.correlation;
+  uvec4 b=raw[source*p.samples+i];
+  vec2 base=baseline[slot*p.samples+i], est=estimate[slot*p.samples+i];
+  vec2 rx=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.xy),-base.x),-est.x);
+  vec2 ry=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.zw),-base.y),-est.y);
+  vec2 packed=vec2(0.0);
+  if(!ff_finite(rx)||!ff_finite(ry))atomicCompSwap(s[0],0u,3u);
+  else{packed=vec2(rx.x,ry.x);e=dot(packed,packed);}
+  uint doppler=channel!=0u?(p.count/p.correlation):0u;
+  surv[(channel*doppler+row)*p.range+r]=packed;
+  if((i&127u)==0u){uint covered=min(128u,p.count-i);
    atomicAdd(s[4],covered);atomicAdd(s[5],covered);}
  }
  accumulateEnergy(10u,e);
@@ -810,15 +807,32 @@ inline bool overlaps(HostRange a,HostRange b){return a.first<b.last && b.first<a
 
 struct SharedLanePool {
  struct AmbiguityKey {
-  uint32_t range=0,doppler=0,delays=0,channels=0; int32_t delayMin=0;
+  uint32_t range=0,doppler=0,delays=0,channels=0,correlation=0; int32_t delayMin=0; bool canonical=false;
   bool operator==(const AmbiguityKey& o)const{
-   return range==o.range&&doppler==o.doppler&&delays==o.delays&&channels==o.channels&&delayMin==o.delayMin;
+   return range==o.range&&doppler==o.doppler&&delays==o.delays&&channels==o.channels&&
+    correlation==o.correlation&&delayMin==o.delayMin&&canonical==o.canonical;
   }
  };
+ static std::pair<uint32_t,uint32_t> inverseRangeZeroPad(uint32_t range,int32_t delayMin,uint32_t delays){
+  if(!delays||delays>=range)return {0u,0u};
+  const int64_t delayMax=int64_t(delayMin)+int64_t(delays)-1;
+  if(delayMin<0&&delayMax>=0){
+   const uint32_t left=uint32_t(delayMax+1),right=uint32_t(int64_t(range)+delayMin);
+   return right>left?std::pair<uint32_t,uint32_t>{left,right}:std::pair<uint32_t,uint32_t>{0u,0u};
+  }
+  if(delayMin>=0){
+   const uint32_t rightTail=uint32_t(delayMax+1),tailLen=range>rightTail?range-rightTail:0u,headLen=uint32_t(delayMin);
+   if(tailLen>=headLen&&tailLen>0u)return {rightTail,range};
+   if(headLen>0u)return {0u,headLen};
+   return {0u,0u};
+  }
+  const uint32_t leftLen=uint32_t(int64_t(range)+delayMin);
+  return leftLen>0u?std::pair<uint32_t,uint32_t>{0u,leftLen}:std::pair<uint32_t,uint32_t>{0u,0u};
+ }
  struct SharedAmbiguity {
   AmbiguityKey key{};
   std::shared_ptr<Buffer> reference,surveillance,doppler,output;
-  std::shared_ptr<Plan> referencePlan,rangePlan,dopplerPlan;
+  std::shared_ptr<Plan> referencePlan,rangePlan,rangeInversePlan,dopplerPlan;
   std::shared_ptr<Kernel> multiply,gather;
   bool gatherTiled=false;
  };
@@ -846,8 +860,8 @@ struct SharedLanePool {
  std::vector<std::shared_ptr<Buffer>> presentationMaps;
  uint64_t minTransientScratchBytes=0;
  std::shared_ptr<Buffer> transientScratch;
- SharedAmbiguity& getAmbiguity(Context& ctx,const GpuGeometry& g){
-  const AmbiguityKey key{g.range,g.doppler,g.delays,g.channels,g.delayMin};
+ SharedAmbiguity& getAmbiguity(Context& ctx,const GpuGeometry& g,uint32_t correlation,bool canonical){
+  const AmbiguityKey key{g.range,g.doppler,g.delays,g.channels,correlation,g.delayMin,canonical};
   for(auto& item:ambiguities)if(item.key==key)return item;
   const uint64_t r=uint64_t(g.range)*g.doppler,m=uint64_t(g.doppler)*g.delays;
   constexpr auto device=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -856,10 +870,13 @@ struct SharedLanePool {
   item.reference=std::make_shared<Buffer>(ctx,r*8,device);
   item.surveillance=std::make_shared<Buffer>(ctx,r*g.channels*8,device);
   item.doppler=std::make_shared<Buffer>(ctx,m*g.channels*8,device);
-  item.output=std::make_shared<Buffer>(ctx,m*g.channels*8,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+  item.output=std::make_shared<Buffer>(ctx,canonical?64ull:(m*g.channels*8),host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
   const bool ambLut=ClutterPipeline::twiddleLut(ctx.candidate.properties.vendorID);
-  item.referencePlan=std::make_shared<Plan>(ctx,*item.reference,g.range,g.doppler,ambLut);
-  item.rangePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels,ambLut);
+  const uint32_t fwdPadL=correlation<g.range?correlation:0u, fwdPadR=correlation<g.range?g.range:0u;
+  const auto [invPadL,invPadR]=inverseRangeZeroPad(g.range,g.delayMin,g.delays);
+  item.referencePlan=std::make_shared<Plan>(ctx,*item.reference,g.range,g.doppler,ambLut,fwdPadL,fwdPadR);
+  item.rangePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels,ambLut,fwdPadL,fwdPadR);
+  item.rangeInversePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels,ambLut,invPadL,invPadR);
   item.dopplerPlan=std::make_shared<Plan>(ctx,*item.doppler,g.doppler,g.delays*g.channels,ambLut);
   const auto& lim=ctx.candidate.properties.limits;
   item.gatherTiled=lim.maxComputeWorkGroupInvocations>=256u&&lim.maxComputeWorkGroupSize[0]>=16u&&lim.maxComputeWorkGroupSize[1]>=16u&&lim.maxComputeSharedMemorySize>=4096u;
@@ -926,12 +943,17 @@ public:
   virtual ~CanonicalProducer()=default;
   using Stamp=integration::matched_cfar::FrameStamp;
   virtual void warmup(Context&){}
+  virtual bool supportsBatchedPrepare() const { return false; }
+  virtual void recordPrepareSource(VkCommandBuffer,Context&,const ResidentFrameConfig&,gpu_reference::Stage&,
+      Buffer*,Buffer*,uint32_t,const Stamp&){ throw std::logic_error("Batched prepareSource unsupported"); }
   virtual void prepareSource(Context&,const ResidentFrameConfig&,gpu_reference::Stage&,
       Buffer*,Buffer*,uint32_t,const Stamp&)=0;
   virtual Buffer* eligibilityBuffer() const=0;
   // Record consume after scoring in the same command. Producer must fence
   // before retiring or rebinding any leased buffer/descriptor. All ready banks
   // must be ranked, including those that yield zero testable nominations.
+  virtual bool tryRecordProduce(VkCommandBuffer,const CanonicalInput&,const ConsumeBatch&,
+      ProducerReceipt&,std::function<void()>&){ return false; }
   virtual ProducerReceipt produce(const CanonicalInput&,const ConsumeBatch& consume)=0;
   virtual void abort() noexcept=0;
   virtual void reset()=0;
@@ -984,9 +1006,9 @@ private:
  }
  std::shared_ptr<SharedLanePool> sharedPool_;
  bool deferredReferencePrepare_=false;
- std::function<void()> deferredPromote_;
+ std::function<void(VkCommandBuffer)> deferredPromote_;
  std::shared_ptr<Buffer> reference_,surveillance_,doppler_,output_;
- std::shared_ptr<Plan> referencePlan_,rangePlan_,dopplerPlan_;
+ std::shared_ptr<Plan> referencePlan_,rangePlan_,rangeInversePlan_,dopplerPlan_;
  std::shared_ptr<Kernel> multiply_,gather_;
  bool gatherTiled_=false;
  struct Workspace {
@@ -1157,7 +1179,7 @@ private:
    gpu_resident::hostWrite(command);
    if(owner.canonical_)vkCmdFillBuffer(command,status->handle,0,status->bytes,0);
    barrier(command);
-   if(deviceCanonical){VkBufferCopy upload{0,0,canonical->bytes};
+   if(deviceCanonical&&!referenceStage->hasAtscRemod()){VkBufferCopy upload{0,0,canonical->bytes};
     vkCmdCopyBuffer(command,canonical->handle,deviceCanonical->handle,1,&upload);barrier(command);}
    referenceStage->append(command);
    timestamps->begin(command,0);
@@ -1165,8 +1187,8 @@ private:
    int64_t rotation=int64_t(g.clutterDelayMin)%n;
    if(rotation<0)rotation+=n;
    referenceCast->append(command,{n,n,0,uint32_t(rotation),0});
-   barrier(command);
-   referencePack->append(command,{g.range*g.doppler,g.range,config.correlation,0,0});
+   computeBarrier(command);
+   referencePack->append(command,{config.correlation*g.doppler,g.range,config.correlation,0,0});
    barrier(command);
    if(replayRaw){VkBufferCopy rawCopy{0,0,replayRaw->bytes},referenceCopy{0,0,replayReference->bytes};
     vkCmdCopyBuffer(command,radarInput().handle,replayRaw->handle,1,&rawCopy);
@@ -1193,10 +1215,10 @@ private:
     barrier(command);
     timestamps->begin(command,2);
     subtract->append(command,{n*active,n,first,mapping,0});
-    barrier(command);
+    computeBarrier(command);
     // Separate dispatch after a full memory barrier: no in-place read/write race.
     for(uint32_t c=first;c<first+active;++c)
-     surveillancePack->append(command,{g.range*g.doppler,g.range,config.correlation,n,int32_t(c|(config.surveillanceChannels[c]<<8))});
+     surveillancePack->append(command,{config.correlation*g.doppler,g.range,config.correlation,n,int32_t(c|(config.surveillanceChannels[c]<<8))});
     barrier(command);
     // Only the diagnostic residual route writes raw input. Copy its exact
     // completed channel intervals back before the existing host observation.
@@ -1213,33 +1235,34 @@ private:
     barrier(command);
     timestamps->begin(command,2);
     for(uint32_t c=first;c<first+active;++c)
-     subtractPack->append(command,{g.range*g.doppler,g.range,config.correlation,n,
+     subtractPack->append(command,{config.correlation*g.doppler,g.range,config.correlation,n,
       int32_t(c|(config.surveillanceChannels[c]<<8)|((c-first)<<16))});
-    barrier(command);
+    if(owner.canonical_)computeBarrier(command);
+    else barrier(command);
     timestamps->end(command,2);
     if(!owner.canonical_)gpu_resident::hostRead(command);
     check(vkEndCommandBuffer(command),"resident fused subtraction recording");
    }
    command=commands.handles[1];
    check(vkBeginCommandBuffer(command,&begin),"resident ambiguity recording");
-   barrier(command);
+   if(owner.canonical_)computeBarrier(command);
+   else barrier(command);
    timestamps->begin(command,3);
    // No legacy host-input copy here. Consume precisely the GPU-packed buffers.
    owner.referencePlan_->append(command,-1);
    owner.rangePlan_->append(command,-1);
-   barrier(command);
+   computeBarrier(command);
    const auto& full=config.geometry;
-   Push push{full.range*full.doppler*full.channels,full.range,full.doppler,full.delays,full.delayMin};
-   owner.multiply_->append(command,push);
-   barrier(command);
-   owner.rangePlan_->append(command,1);
-   barrier(command);
+   appendMultiply(command,*owner.multiply_,full.channels,full.range,full.doppler);
+   computeBarrier(command);
+   owner.rangeInversePlan_->append(command,1);
+   computeBarrier(command);
    if(owner.gatherTiled_)appendGatherTiled(command,*owner.gather_,full.channels,full.range,full.doppler,full.delays,full.delayMin);
-   else{push.count=full.doppler*full.delays*full.channels;owner.gather_->append(command,push);}
-   barrier(command);
+   else{Push push{full.doppler*full.delays*full.channels,full.range,full.doppler,full.delays,full.delayMin};owner.gather_->append(command,push);}
+   computeBarrier(command);
    if(fusionLevelsFused)postprocessStage->appendPrepare(command);
    owner.dopplerPlan_->append(command,-1);
-   barrier(command);
+   computeBarrier(command);
    timestamps->end(command,3);
    timestamps->begin(command,4);
    const Push fusionPush{full.doppler*full.delays,full.doppler,full.delays,full.channels,
@@ -1262,7 +1285,7 @@ private:
     vkCmdFillBuffer(command,presentationBuffer->handle,0,gpu_resident::presentationHeader*4,0);
     barrier(command);
     presentationDownsample->append(command,{geom.outRows*geom.outCols,full.doppler,full.delays,geom.stride,int32_t(geom.outCols)});
-    barrier(command);
+    computeBarrier(command);
    }
    if(!owner.canonical_)gpu_resident::hostRead(command);
    check(vkEndCommandBuffer(command),"resident ambiguity recording");
@@ -1533,18 +1556,21 @@ public:
   constexpr auto device=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
   constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   if(sharedPool_){
-   auto& amb=sharedPool_->getAmbiguity(context_,g);
+   auto& amb=sharedPool_->getAmbiguity(context_,g,config_.correlation,bool(canonical_));
    reference_=amb.reference;surveillance_=amb.surveillance;doppler_=amb.doppler;output_=amb.output;
-   referencePlan_=amb.referencePlan;rangePlan_=amb.rangePlan;dopplerPlan_=amb.dopplerPlan;
+   referencePlan_=amb.referencePlan;rangePlan_=amb.rangePlan;rangeInversePlan_=amb.rangeInversePlan;dopplerPlan_=amb.dopplerPlan;
    multiply_=amb.multiply;gather_=amb.gather;gatherTiled_=amb.gatherTiled;
   }else{
    reference_=std::make_shared<Buffer>(context_,r*8,device);
    surveillance_=std::make_shared<Buffer>(context_,r*g.channels*8,device);
    doppler_=std::make_shared<Buffer>(context_,m*g.channels*8,device);
-   output_=std::make_shared<Buffer>(context_,m*g.channels*8,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+   output_=std::make_shared<Buffer>(context_,canonical_?64ull:(m*g.channels*8),host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
    const bool ambLut=ClutterPipeline::twiddleLut(context_.candidate.properties.vendorID);
-   referencePlan_=std::make_shared<Plan>(context_,*reference_,g.range,g.doppler,ambLut);
-   rangePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels,ambLut);
+   const uint32_t fwdPadL=config_.correlation<g.range?config_.correlation:0u, fwdPadR=config_.correlation<g.range?g.range:0u;
+   const auto [invPadL,invPadR]=SharedLanePool::inverseRangeZeroPad(g.range,g.delayMin,g.delays);
+   referencePlan_=std::make_shared<Plan>(context_,*reference_,g.range,g.doppler,ambLut,fwdPadL,fwdPadR);
+   rangePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels,ambLut,fwdPadL,fwdPadR);
+   rangeInversePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels,ambLut,invPadL,invPadR);
    dopplerPlan_=std::make_shared<Plan>(context_,*doppler_,g.doppler,g.delays*g.channels,ambLut);
    gatherTiled_=limit.maxComputeWorkGroupInvocations>=256u&&limit.maxComputeWorkGroupSize[0]>=16u&&limit.maxComputeWorkGroupSize[1]>=16u&&limit.maxComputeSharedMemorySize>=4096u;
    multiply_=std::make_shared<Kernel>(context_,multiplySource,std::vector<Buffer*>{reference_.get(),surveillance_.get()});
@@ -1863,10 +1889,13 @@ public:
    throw std::invalid_argument("Resident canonical endpoint binding invalid");
   canonicalEndpoint_=endpoint;out={};
   try{
+    bool runStandalonePrepare=false;
+    std::function<void(VkCommandBuffer)> promoteFn;
+    bool recordDeferredRef=false;
     if(deferredReferencePrepare_){
-     if(deferredPromote_){auto fn=std::move(deferredPromote_);fn();}
      deferredReferencePrepare_=false;
      if(work_->referenceStage->hasAtscRemod()){
+      if(deferredPromote_){auto fn=std::move(deferredPromote_);fn(VK_NULL_HANDLE);}
       if(work_->deviceCanonical){
        canonicalCommands("atsc remod canonical upload",[&](VkCommandBuffer cb){
         VkBufferCopy up{0,0,work_->canonical->bytes};
@@ -1874,47 +1903,115 @@ public:
        });
       }
       work_->referenceStage->executeAtscRemod();
+     }else{
+      promoteFn=std::move(deferredPromote_);
      }
-     {gpu_host::Scope timer(context_.hostTiming,"captured.submit");
-     const VkCommandBuffer refBatch[]={work_->commands.handles[0],work_->referenceStage->commitCommandBuffer()};
-     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=2;si.pCommandBuffers=refBatch;
-     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"captured reference and commit");
-     check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"captured reference and commit");
-     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"captured reference fence reset");}
-    {gpu_host::Scope timer(context_.hostTiming,"captured.commit");
-     canonical_->producer->prepareSource(context_,config_,*work_->referenceStage,work_->fusionWeights.get(),
-       work_->refinementWeights.get(),work_->refinementBeamCount,canonicalEndpoint_.stamp);}
-   }
-   work_->clutter->setGeneration(generation_-1);
-   const uint32_t channels=config_.geometry.channels;
-   {gpu_host::Scope timer(context_.hostTiming,"radar.ambiguity_postprocess_submit");
-    std::vector<VkCommandBuffer> radarQueue;
-    std::vector<VkCommandBuffer> radarOwned;
-    radarQueue.reserve(16);radarOwned.reserve(8);
-    auto freeOwned=[&]{if(!radarOwned.empty())vkFreeCommandBuffers(context_.device,context_.pool,uint32_t(radarOwned.size()),radarOwned.data());};
-    try{
-     work_->clutter->enqueueResidentDeferredReference(radarQueue,radarOwned);
-     for(uint32_t first=0,batch=0;first<channels;first+=work_->capacity,++batch){
-      const uint32_t active=std::min(work_->capacity,channels-first);
-      radarQueue.push_back(work_->commands.handles[2+3*batch]);
-      work_->clutter->enqueueResidentDeferredBatch(radarQueue,radarOwned,first,active);
-      radarQueue.push_back(work_->commands.handles[4+3*batch]);
-     }
-     radarQueue.push_back(work_->commands.handles[1]);
-     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-     si.commandBufferCount=uint32_t(radarQueue.size());
-     si.pCommandBuffers=radarQueue.data();
-     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"resident fused radar pipeline");
-     check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"resident fused radar pipeline");
-     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"resident fused radar fence reset");
-    }catch(...){freeOwned();throw;}
-    freeOwned();
-   }
-   produceCanonical();
-   auto products=prepareCanonicalTracker();
-   prepared_=false;work_->clutter->endFrame();
-   evidenceHostResultMs_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frameStart_).count();
-   hostTiming_.finish();context_.hostTiming=nullptr;out=std::move(products);return true;
+     recordDeferredRef=true;
+     runStandalonePrepare=!canonical_->producer->supportsBatchedPrepare();
+    }
+    work_->clutter->setGeneration(generation_-1);
+    const uint32_t channels=config_.geometry.channels;
+    bool producedInline=false;
+    std::function<void()> postFence;
+    {gpu_host::Scope timer(context_.hostTiming,"radar.ambiguity_postprocess_submit");
+     std::vector<VkCommandBuffer> radarQueue;
+     std::vector<VkCommandBuffer> radarOwned;
+     radarQueue.reserve(20);radarOwned.reserve(10);
+     auto freeOwned=[&]{if(!radarOwned.empty())vkFreeCommandBuffers(context_.device,context_.pool,uint32_t(radarOwned.size()),radarOwned.data());};
+     auto allocCb=[&](const char* phase)->VkCommandBuffer{
+      VkCommandBuffer cb=VK_NULL_HANDLE;
+      VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+      ai.commandPool=context_.pool;ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ai.commandBufferCount=1;
+      check(vkAllocateCommandBuffers(context_.device,&ai,&cb),phase);
+      radarOwned.push_back(cb);
+      return cb;
+     };
+     try{
+      if(recordDeferredRef){
+       if(promoteFn){
+        VkCommandBuffer cb=allocCb("deferred promote");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(cb,&bi),"deferred promote");
+        promoteFn(cb);
+        barrier(cb);
+        check(vkEndCommandBuffer(cb),"deferred promote");
+        radarQueue.push_back(cb);
+       }
+       radarQueue.push_back(work_->commands.handles[0]);
+       radarQueue.push_back(work_->referenceStage->commitCommandBuffer());
+       if(runStandalonePrepare){
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount=uint32_t(radarQueue.size());si.pCommandBuffers=radarQueue.data();
+        check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"captured reference and commit");
+        check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"captured reference and commit");
+        check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"captured reference fence reset");
+        radarQueue.clear();
+        gpu_host::Scope commitTimer(context_.hostTiming,"captured.commit");
+        canonical_->producer->prepareSource(context_,config_,*work_->referenceStage,work_->fusionWeights.get(),
+          work_->refinementWeights.get(),work_->refinementBeamCount,canonicalEndpoint_.stamp);
+       }else{
+        VkCommandBuffer cb=allocCb("resident batched prepareSource");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(cb,&bi),"resident batched prepareSource");
+        canonical_->producer->recordPrepareSource(cb,context_,config_,*work_->referenceStage,work_->fusionWeights.get(),
+          work_->refinementWeights.get(),work_->refinementBeamCount,canonicalEndpoint_.stamp);
+        barrier(cb);
+        check(vkEndCommandBuffer(cb),"resident batched prepareSource");
+        radarQueue.push_back(cb);
+       }
+      }
+      work_->clutter->enqueueResidentDeferredReference(radarQueue,radarOwned);
+      for(uint32_t first=0,batch=0;first<channels;first+=work_->capacity,++batch){
+       const uint32_t active=std::min(work_->capacity,channels-first);
+       radarQueue.push_back(work_->commands.handles[2+3*batch]);
+       work_->clutter->enqueueResidentDeferredBatch(radarQueue,radarOwned,first,active);
+       radarQueue.push_back(work_->commands.handles[4+3*batch]);
+      }
+      radarQueue.push_back(work_->commands.handles[1]);
+      {
+       const auto& e=canonicalEndpoint_;
+       const bool powerOnly=canonical_->familyCapacity==0;
+       VkCommandBuffer cb=allocCb("resident batched produce and merge");
+       VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+       bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+       check(vkBeginCommandBuffer(cb,&bi),"resident batched produce and merge");
+       barrier(cb);
+       if(!powerOnly) candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
+       const CanonicalInput input{context_,config_,e,*doppler_,*work_->fused,work_->selectedComplex.get(),
+         work_->fusionWeights.get(),*work_->postprocessStage};
+       ProducerReceipt coverage{};
+       if(canonical_->producer->tryRecordProduce(cb,input,
+           [&](VkCommandBuffer c2,Buffer& families,Buffer& phases,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
+            if(powerOnly)throw std::logic_error("Power-only canonical producer emitted family batch");
+            candidateMerge_->appendBatch(c2,families,phases,stamp,status,count,phaseCount);
+           },coverage,postFence)){
+        appendFinalValidation(cb,coverage,powerOnly);
+        check(vkEndCommandBuffer(cb),"resident batched produce and merge");
+        radarQueue.push_back(cb);
+        producedInline=true;
+       }else{
+        vkEndCommandBuffer(cb);
+       }
+      }
+      VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      si.commandBufferCount=uint32_t(radarQueue.size());
+      si.pCommandBuffers=radarQueue.data();
+      check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"resident fused radar pipeline");
+      check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"resident fused radar pipeline");
+      if(producedInline&&postFence){postFence();postFence=nullptr;}
+      check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"resident fused radar fence reset");
+     }catch(...){freeOwned();throw;}
+     freeOwned();
+    }
+    if(!producedInline){
+     produceCanonical();
+    }
+    auto products=prepareCanonicalTracker();
+    prepared_=false;work_->clutter->endFrame();
+    evidenceHostResultMs_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frameStart_).count();
+    hostTiming_.finish();context_.hostTiming=nullptr;out=std::move(products);return true;
   }catch(const ClutterRejected& ex){canonicalResetRequired_=true;return reject(ex,"canonical radar");}
    catch(...){fail();throw;}
  }
@@ -1934,21 +2031,8 @@ private:
   record(command.command);barrier(command.command);if(publication)gpu_resident::hostRead(command.command);
   check(vkEndCommandBuffer(command.command),phase);submit(command.command,phase);
  }
- void produceCanonical(){
+ void appendFinalValidation(VkCommandBuffer cb,const ProducerReceipt& coverage,bool powerOnly){
   const auto& e=canonicalEndpoint_;
-  const bool powerOnly=canonical_->familyCapacity==0;
-  if(!powerOnly){
-   canonicalCommands("canonical merge begin",[&](VkCommandBuffer cb){
-    candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
-   });
-  }
-  const CanonicalInput input{context_,config_,e,*doppler_,*work_->fused,work_->selectedComplex.get(),
-    work_->fusionWeights.get(),*work_->postprocessStage};
-  const auto coverage=canonical_->producer->produce(input,
-   [&](VkCommandBuffer cb,Buffer& families,Buffer& phases,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
-    if(powerOnly)throw std::logic_error("Power-only canonical producer emitted family batch");
-    candidateMerge_->appendBatch(cb,families,phases,stamp,status,count,phaseCount);
-   });
   // The producer reports only the statically scheduled banks. Eligibility
   // and K are measured inside the calibrated source, on this same device.
   const uint32_t raw=(e.available>=2?1u:0u)|(e.available>=4?2u:0u)|(e.available>=8?4u:0u);
@@ -1973,15 +2057,66 @@ private:
    eligibility,&candidateMerge_->outputBuffer(),finalControls_.get()});
    guardedEligibility_=eligibility->handle;
   }
+  if(powerOnly)candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
+  candidateMerge_->finish(cb);vkCmdUpdateBuffer(cb,finalControls_->handle,0,sizeof(control),control.data());
+  barrier(cb);finalGuard_->append(cb,{1,0,0,0,0});
+ }
+ void produceCanonical(){
+  const auto& e=canonicalEndpoint_;
+  const bool powerOnly=canonical_->familyCapacity==0;
+  if(!powerOnly){
+   canonicalCommands("canonical merge begin",[&](VkCommandBuffer cb){
+    candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
+   });
+  }
+  const CanonicalInput input{context_,config_,e,*doppler_,*work_->fused,work_->selectedComplex.get(),
+    work_->fusionWeights.get(),*work_->postprocessStage};
+  const auto coverage=canonical_->producer->produce(input,
+   [&](VkCommandBuffer cb,Buffer& families,Buffer& phases,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
+    if(powerOnly)throw std::logic_error("Power-only canonical producer emitted family batch");
+    candidateMerge_->appendBatch(cb,families,phases,stamp,status,count,phaseCount);
+   });
   canonicalCommands("canonical merge and frame validation",[&](VkCommandBuffer cb){
-   if(powerOnly)candidateMerge_->begin(cb,e.stamp,generation_,e.consumedSequence,e.newestFirst,e.available);
-   candidateMerge_->finish(cb);vkCmdUpdateBuffer(cb,finalControls_->handle,0,sizeof(control),control.data());
-   barrier(cb);finalGuard_->append(cb,{1,0,0,0,0});
+   appendFinalValidation(cb,coverage,powerOnly);
   });
  }
  CanonicalProducts prepareCanonicalTracker(){
   const auto& e=canonicalEndpoint_;
-  if(!tracker_->prepare({generation_,e.consumedSequence,e.trackerTimestamp})){
+  constexpr uint64_t accountingBytes=gpu_candidate_merge::Stage::accountingBytes;
+  constexpr uint32_t eligibilityBytes=21*4;
+  auto* atsc=work_->referenceStage->atscState();
+  const uint64_t atscBytes=atsc?sizeof(CanonicalProducts::atscPilot):0;
+  constexpr uint64_t statusBytes=gpu_resident::words*4;
+  const uint64_t presBytes=work_->presentationBuffer?work_->presentationBuffer->bytes:0;
+  const uint64_t offAcc=0;
+  const uint64_t offElig=offAcc+accountingBytes;
+  const uint64_t offAtsc=offElig+eligibilityBytes;
+  const uint64_t offStatus=offAtsc+atscBytes;
+  const uint64_t offPres=offStatus+statusBytes;
+  const uint64_t offDet=offPres+presBytes;
+  const uint64_t detCapBytes=candidateMerge_->outputBuffer().bytes;
+  auto* eligibilityBuf=canonical_->producer->eligibilityBuffer();
+  const bool batchPub=detectionReadback_&&eligibilityBuf&&offDet+detCapBytes<=detectionReadback_->bytes;
+  std::function<void(VkCommandBuffer)> afterPrepare;
+  if(batchPub){
+   afterPrepare=[&](VkCommandBuffer cb){
+    const VkBufferCopy receipt{gpu_candidate_merge::Stage::accountingByteOffset,offAcc,accountingBytes};
+    vkCmdCopyBuffer(cb,candidateMerge_->accountingBuffer().handle,detectionReadback_->handle,1,&receipt);
+    const VkBufferCopy quality{0,offElig,eligibilityBytes};
+    vkCmdCopyBuffer(cb,eligibilityBuf->handle,detectionReadback_->handle,1,&quality);
+    if(atsc){const VkBufferCopy transfer{0,offAtsc,atscBytes};
+     vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
+    const VkBufferCopy statusCopy{0,offStatus,statusBytes};
+    vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
+    if(work_->presentationBuffer){
+     const VkBufferCopy presCopy{0,offPres,presBytes};
+     vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
+    }
+    const VkBufferCopy detCopy{0,offDet,detCapBytes};
+    vkCmdCopyBuffer(cb,candidateMerge_->outputBuffer().handle,detectionReadback_->handle,1,&detCopy);
+   };
+  }
+  if(!tracker_->prepare({generation_,e.consumedSequence,e.trackerTimestamp},afterPrepare)){
    if(work_&&work_->clutter&&detectionReadback_&&detectionReadback_->bytes>=64&&detectionReadback_->mapped){
     canonicalCommands("reject clutter receipt readback",[&](VkCommandBuffer cb){
      const VkBufferCopy c{0,0,64};vkCmdCopyBuffer(cb,work_->clutter->residentStatusReceipt().handle,detectionReadback_->handle,1,&c);
@@ -1997,50 +2132,64 @@ private:
    std::cerr<<"GPU_CANONICAL_TRACKER_REJECT lane="<<e.stamp.lane<<" seq="<<e.stamp.sequence<<" avail="<<e.available<<" gen="<<generation_<<"\n";std::cerr.flush();
    throw ClutterRejected("Resident canonical tracking rejected final detections");}
   CanonicalProducts products;
+  static_assert(accountingBytes==sizeof(products.accounting));
   products.checkpoint.resize(tracker_->checkpointWordCapacity());
   tracker_->copyPrepared({products.checkpoint.data(),products.checkpoint.size(),&products.tracker});
   products.checkpoint.resize(products.tracker.checkpointWords);
   products.measurements=tracker_->copyPreparedMeasurementRecords();
   const uint32_t count=tracker_->evidencePrepared()[19];
   const uint64_t bytes=canonical_gpu_detections::bytes(count);
-  constexpr uint64_t accountingBytes=gpu_candidate_merge::Stage::accountingBytes;
-  static_assert(accountingBytes==sizeof(products.accounting));
-  constexpr uint32_t eligibilityBytes=21*4;
-  auto* atsc=work_->referenceStage->atscState();
-  const uint64_t atscBytes=atsc?sizeof(products.atscPilot):0;
-  constexpr uint64_t statusBytes=gpu_resident::words*4;
-  const uint64_t presBytes=work_->presentationBuffer?work_->presentationBuffer->bytes:0;
   const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+presBytes;
   if(publishedBytes>detectionReadback_->bytes)throw ClutterRejected("Canonical detector prefix exceeds publication capacity");
-  canonicalCommands("canonical detector publication",[&](VkCommandBuffer cb){
-   const VkBufferCopy copy{0,0,bytes};
-   vkCmdCopyBuffer(cb,candidateMerge_->outputBuffer().handle,detectionReadback_->handle,1,&copy);
-   const VkBufferCopy receipt{gpu_candidate_merge::Stage::accountingByteOffset,bytes,accountingBytes};
-   vkCmdCopyBuffer(cb,candidateMerge_->accountingBuffer().handle,detectionReadback_->handle,1,&receipt);
-   const VkBufferCopy quality{0,bytes+accountingBytes,eligibilityBytes};
-   vkCmdCopyBuffer(cb,canonical_->producer->eligibilityBuffer()->handle,detectionReadback_->handle,1,&quality);
-   if(atsc){const VkBufferCopy transfer{0,bytes+accountingBytes+eligibilityBytes,atscBytes};
-    vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
-   const VkBufferCopy statusCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes,statusBytes};
-   vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
-   if(work_->presentationBuffer){
-    const VkBufferCopy presCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes,presBytes};
-    vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
-   }
-  },true);
-  detectionReadback_->invalidate(0,publishedBytes);
-  const auto* words=static_cast<const uint32_t*>(detectionReadback_->mapped);
+  const uint32_t* words=nullptr;
+  const uint32_t* accWords=nullptr;
+  const uint32_t* q=nullptr;
+  const uint32_t* atscWords=nullptr;
+  const uint32_t* statusWordsPtr=nullptr;
+  const uint32_t* pw=nullptr;
+  if(batchPub){
+   detectionReadback_->invalidate(0,offDet+bytes);
+   const auto* base=static_cast<const uint32_t*>(detectionReadback_->mapped);
+   accWords=base+offAcc/4;
+   q=base+offElig/4;
+   atscWords=base+offAtsc/4;
+   statusWordsPtr=base+offStatus/4;
+   pw=base+offPres/4;
+   words=base+offDet/4;
+  }else{
+   canonicalCommands("canonical detector publication",[&](VkCommandBuffer cb){
+    const VkBufferCopy copy{0,0,bytes};
+    vkCmdCopyBuffer(cb,candidateMerge_->outputBuffer().handle,detectionReadback_->handle,1,&copy);
+    const VkBufferCopy receipt{gpu_candidate_merge::Stage::accountingByteOffset,bytes,accountingBytes};
+    vkCmdCopyBuffer(cb,candidateMerge_->accountingBuffer().handle,detectionReadback_->handle,1,&receipt);
+    const VkBufferCopy quality{0,bytes+accountingBytes,eligibilityBytes};
+    vkCmdCopyBuffer(cb,canonical_->producer->eligibilityBuffer()->handle,detectionReadback_->handle,1,&quality);
+    if(atsc){const VkBufferCopy transfer{0,bytes+accountingBytes+eligibilityBytes,atscBytes};
+     vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
+    const VkBufferCopy statusCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes,statusBytes};
+    vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
+    if(work_->presentationBuffer){
+     const VkBufferCopy presCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes,presBytes};
+     vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
+    }
+   },true);
+   detectionReadback_->invalidate(0,publishedBytes);
+   words=static_cast<const uint32_t*>(detectionReadback_->mapped);
+   accWords=words+bytes/4;
+   q=words+(bytes+accountingBytes)/4;
+   atscWords=q+eligibilityBytes/4;
+   statusWordsPtr=words+(bytes+accountingBytes+eligibilityBytes+atscBytes)/4;
+   pw=words+(bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes)/4;
+  }
   if(words[0]!=canonical_gpu_detections::schema||words[1]||words[2]!=count)
    throw ClutterRejected("Canonical detector and tracker accepted different final products");
-  std::memcpy(products.accounting.data(),words+bytes/4,accountingBytes);
-  const auto* q=words+(bytes+accountingBytes)/4;
-  if(atsc)std::copy_n(q+eligibilityBytes/4,products.atscPilot.size(),products.atscPilot.begin());
+  std::memcpy(products.accounting.data(),accWords,accountingBytes);
+  if(atsc)std::copy_n(atscWords,products.atscPilot.size(),products.atscPilot.begin());
   std::array<uint32_t,gpu_resident::words> residentStatus{};
-  std::memcpy(residentStatus.data(),words+(bytes+accountingBytes+eligibilityBytes+atscBytes)/4,statusBytes);
+  std::memcpy(residentStatus.data(),statusWordsPtr,statusBytes);
   products.clutterEnergy=gpu_resident::decodeClutterEnergy(residentStatus);
   if(work_->presentationBuffer){
    const auto geom=gpu_resident::presentationGeometry(config_.geometry.doppler,config_.geometry.delays);
-   const auto* pw=words+(bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes)/4;
    if(pw[0]!=gpu_resident::presentationMagic||pw[1]!=geom.outRows||pw[2]!=geom.outCols||pw[3]!=geom.stride)
     throw ClutterRejected("Canonical presentation map header invalid");
    double noisePower=0;std::memcpy(&noisePower,pw+4,8);

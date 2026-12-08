@@ -117,7 +117,7 @@ public:
   const uint64_t budget=std::min<uint64_t>({integration::CoherentReduction::maximumBytes,
     uint64_t(32)<<20,ctx_.candidate.properties.limits.maxStorageBufferRange});
   if(budget<4096||rowBytes>budget-4096)throw std::invalid_argument("Native coherent row exceeds workspace limit");
-  const uint32_t tile=uint32_t(std::min<uint64_t>({rows_,16u,(budget-4096)/rowBytes}));
+  const uint32_t tile=uint32_t(std::min<uint64_t>({rows_,96u,(budget-4096)/rowBytes}));
   const uint32_t path=(556u+tile+2u)&~1u,guide=path+54u*tile*motions;
   const uint32_t cells=tile*cols_;
   auto& b=slots_[s.bank];
@@ -147,17 +147,17 @@ public:
    const uint32_t n=std::min(tile,rows_-first),count=n*cols_;
    Commands p{0,0,first,n,cols_,rows_,s.bank,s.depth,s.dx,s.df,s.beams,uint32_t(plan.float32?2u:0u),path,guide,uint32_t(input.powerFloat32?1u:0u),0u,0u,slotsPerRow,pFlags};
    const auto step=[&](uint32_t stage,uint32_t invocations){
-    p.stage=stage;p.count=invocations;b.projection->appendWide(cb,p,invocations);barrier(cb);
+    p.stage=stage;p.count=invocations;b.projection->appendWide(cb,p,invocations);computeBarrier(cb);
    };
    if(s.beams){step(0,count);step(1,count*128);step(2,count*s.depth);step(3,n*motions);}
    else if(dedup){
     const uint32_t colBlocks=(cols_+127u)/128u;
     p.stage=4;p.ageBegin=0;p.ageEnd=1;p.count=count;b.projection->appendWide(cb,p,count);
     p.ageBegin=1;p.ageEnd=s.depth;p.count=n*nDf*(s.depth-1u)*colBlocks*128u;b.projection->appendWide(cb,p,p.count);
-    barrier(cb);
+    computeBarrier(cb);
     step(5,n*motions);
    }else{step(2,count*s.depth*motions);step(3,n*motions);}
-   request.count=count;reduction_.recordNativeBank(cb,op1,request,plan.minimumCoherence,lanes);barrier(cb);
+   request.count=count;reduction_.recordNativeBank(cb,op1,request,plan.minimumCoherence,lanes);computeBarrier(cb);
    output.appendBank(cb,s.bank,first,n,*compact_,*b.metadata,source.identityBuffer(),
     {count,0,0,0,0,0,path,n*motions,s.phases,1,0},true);
   }
@@ -179,8 +179,8 @@ public:
    if(minBank0==3)minBank0=bi;
    const auto& pl=plans[bi]; const auto& s=pl.shape;
    if(!pl.valid()||s.bank!=bi||s.rows!=rows_||s.columns!=cols_||s.beams!=0u||!pl.float32||
-      source.available()<s.depth||source.buffer().bytes!=uint64_t(s.sourceSamples)*8||
-      std::memcmp(&source.ages()[0].stamp,&pl.frame,sizeof(pl.frame))||
+      source.activeAvailable()<s.depth||source.buffer().bytes!=uint64_t(s.sourceSamples)*8||
+      std::memcmp(&source.activeTopStamp(),&pl.frame,sizeof(pl.frame))||
       !geometry.matchesBankPlan(bi,pl)||!geometry.bankZeroAge0Shift(bi)||!output.rawBankBuffer(bi))
     throw std::invalid_argument("Native coherent fused multi-bank plan differs");
    if(!refInit){refDx=s.dx;refDf=s.df;refInit=true;}
@@ -198,7 +198,7 @@ public:
   const uint64_t budget=std::min<uint64_t>({integration::CoherentReduction::maximumBytes,
     uint64_t(32)<<20,ctx_.candidate.properties.limits.maxStorageBufferRange});
   if(budget<4096||rowBytes>budget-4096)throw std::invalid_argument("Native coherent fused row exceeds workspace limit");
-  const uint32_t tile=uint32_t(std::min<uint64_t>({rows_,16u,(budget-4096)/rowBytes}));
+  const uint32_t tile=uint32_t(std::min<uint64_t>({rows_,96u,(budget-4096)/rowBytes}));
   const uint32_t cells=tile*cols_;
   const uint64_t metaBytes=uint64_t(integration::coherent_gpu::fusedHeaderWords+tile*motions*integration::coherent_gpu::fusedPathWords)*4ull;
   if(!fusedMeta_||fusedMeta_->bytes<metaBytes)fusedHeaderSealed_=false;
@@ -225,14 +225,14 @@ public:
   Buffer* out1=output.rawBankBuffer(1)?output.rawBankBuffer(1):output.rawBankBuffer(maxBank);
   Buffer* out2=output.rawBankBuffer(2)?output.rawBankBuffer(2):output.rawBankBuffer(maxBank);
   std::vector<Buffer*> fusedBindings{fusedMeta_.get(),samples_.get(),out0,out1,out2,
-   &output.partialsBuffer(),&source.identityBuffer(),&output.stampBuffer(),&output.problemBuffer()};
+   &output.partialsBuffer(),&source.activeIdentityBuffer(),&output.stampBuffer(),&output.problemBuffer()};
   auto& fusedKernel=reduction_.prepareFusedNativeBanks(refinePhase,hoistPhase,output.compact16(),fusedBindings);
   barrier(cb);
   const uint32_t colBlocks=(cols_+127u)/128u;
   const uint32_t baseFlags=(hoistPhase?1u:0u)|(mask<<1u);
   uint32_t partialBase=0u;
   for(uint32_t first=0;first<rows_;first+=tile){
-   const uint32_t n=std::min(tile,rows_-first), count=n*cols_, tileWgs=(count+127u)/128u;
+   const uint32_t n=std::min(tile,rows_-first), count=n*cols_, tileWgs=n*colBlocks;
    uint32_t prevDepth=0u;
    for(uint32_t bi=0;bi<3;++bi)if(mask&(1u<<bi)){
     const auto& s=plans[bi].shape;
@@ -253,14 +253,14 @@ public:
     Commands pm{n*motions,6u,first,n,cols_,rows_,bi,s.depth,s.dx,s.df,0u,2u,0u,0u,0u,ageBegin,ageEnd,slotsPerRow,metaFlags};
     slots_[bi].projection->appendWide(cb,pm,n*motions);
    }
-   barrier(cb);
+   computeBarrier(cb);
    const integration::coherent_gpu::FusedReductionPush push{
-    count,first*cols_,cols_,nDx,nDf,slotsPerRow,mask,partialBase,output.maxTilesPerBank(),
+    n,first*cols_,cols_,nDx,nDf,slotsPerRow,mask,partialBase,output.maxTilesPerBank(),
     int32_t(refDx),int32_t(refDf),first==0u?1u:0u};
-   reduction_.recordFusedNativeBanks(cb,fusedKernel,push);
+   reduction_.recordFusedNativeBanks(cb,fusedKernel,push,tileWgs*128u);
    output.advanceFusedRows(mask,first,n,tileWgs);
    partialBase+=tileWgs;
-   barrier(cb);
+   computeBarrier(cb);
   }
  }
  void recordMultiBank(VkCommandBuffer cb,uint32_t mask,const std::array<Plan,3>& plans,MatchedDescriptorVulkan& geometry,
@@ -308,7 +308,7 @@ public:
   const uint64_t budget=std::min<uint64_t>({integration::CoherentReduction::maximumBytes,
     uint64_t(32)<<20,ctx_.candidate.properties.limits.maxStorageBufferRange});
   if(budget<4096||rowBytes>budget-4096)throw std::invalid_argument("Native coherent row exceeds workspace limit");
-  const uint32_t tile=uint32_t(std::min<uint64_t>({rows_,16u,(budget-4096)/rowBytes}));
+  const uint32_t tile=uint32_t(std::min<uint64_t>({rows_,96u,(budget-4096)/rowBytes}));
   const uint32_t path=(556u+tile+2u)&~1u, guide=path+54u*tile*motions;
   const uint32_t cells=tile*cols_;
   reserve(samples_,uint64_t(cells)*slotsPerRow*8ull);
@@ -352,13 +352,13 @@ public:
    projRange(minBank0,1u,2u);
    if(minBank1<3)projRange(minBank1,2u,4u);
    if(mask&4u)projRange(2u,4u,8u);
-   barrier(cb);
+   computeBarrier(cb);
    for(uint32_t bi=0;bi<3;++bi)if(mask&(1u<<bi)){
     const auto& pl=plans[bi]; const auto& s=pl.shape;
     Commands pm{n*motions,5u,first,n,cols_,rows_,bi,s.depth,s.dx,s.df,0u,2u,path,guide,uint32_t(input.powerFloat32?1u:0u),0u,s.depth,slotsPerRow,0u};
-    slots_[bi].projection->appendWide(cb,pm,n*motions);barrier(cb);
+    slots_[bi].projection->appendWide(cb,pm,n*motions);computeBarrier(cb);
     requests[bi].count=count;
-    reduction_.recordNativeBank(cb,*op1[bi],requests[bi],pl.minimumCoherence,1u);barrier(cb);
+    reduction_.recordNativeBank(cb,*op1[bi],requests[bi],pl.minimumCoherence,1u);computeBarrier(cb);
     output.appendBank(cb,bi,first,n,*compact_,*slots_[bi].metadata,source.identityBuffer(),
      {count,0,0,0,0,0,path,n*motions,s.phases,1,0},true);
    }

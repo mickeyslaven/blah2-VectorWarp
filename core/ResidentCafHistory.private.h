@@ -18,6 +18,7 @@ private:
   std::unique_ptr<Buffer> history_;
   std::array<std::unique_ptr<Buffer>,9> stamps_;
   std::unique_ptr<Kernel> transpose_;
+  uint64_t boundNativeId_=0;
   std::array<Age,8> ages_{};
   uint32_t count_=0,next_=0;
   uint64_t hop_=0;
@@ -76,28 +77,57 @@ public:
         stamp.sourceGeneration<=ages_[0].stamp.sourceGeneration))
       throw std::invalid_argument("Resident CAF history source is stale");
     const std::vector<Buffer*> bindings{&native,history_.get()};
-    if(transpose_)transpose_->bindBuffers(bindings);
-    else {
+    if(transpose_){
+      if(boundNativeId_!=native.id){transpose_->bindBuffers(bindings);boundNativeId_=native.id;}
+    }else{
       const auto code=integration::caf_ring_trial::wide_history::shader(
         integration::caf_ring_trial::wide_history::Layout::transposed32);
       transpose_=std::make_unique<Kernel>(context_,code.c_str(),bindings,
         sizeof(integration::caf_ring_trial::wide_history::Push));
+      boundNativeId_=native.id;
     }
-    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&mb,0,nullptr,0,nullptr);
     transpose_->appendWide(cb,integration::caf_ring_trial::wide_history::Push{
       rows_,columns_,channels_,next_},groups_*128);
-    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
     vkCmdUpdateBuffer(cb,stamps_[next_]->handle,0,sizeof(Stamp),&stamp);
-    barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      0,1,&barrier,0,nullptr,0,nullptr);
+    mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&mb,0,nullptr,0,nullptr);
     pending_=stamp;recorded_=true;
+  }
+  // Preview post-commit ages and count for batched same-submission recording
+  // before the queue fence retires commit(). Does not mutate committed state.
+  uint32_t previewCommit(std::array<Age,8>& outAges) const {
+    if(!recorded_)throw std::logic_error("Resident CAF history has no pending recording");
+    uint32_t nextCount=1u;
+    outAges={};
+    if(continues(pending_)){
+      nextCount=std::min(8u,count_+1u);
+      for(uint32_t a=nextCount-1u;a>0u;--a)outAges[a]=ages_[a-1u];
+    }
+    outAges[0]={pending_,uint64_t(next_)*frameElements_,channels_*columns_,columns_};
+    return nextCount;
+  }
+  Buffer& pendingIdentityBuffer() {
+    if(!recorded_)throw std::logic_error("Resident CAF history has no pending identity");
+    return *stamps_[next_];
+  }
+  uint32_t activeAvailable() const {
+    if(!recorded_)return count_;
+    return continues(pending_)?std::min(8u,count_+1u):1u;
+  }
+  const Stamp& activeTopStamp() const {
+    if(recorded_)return pending_;
+    if(!count_)throw std::logic_error("Resident CAF history empty");
+    return ages_[0].stamp;
+  }
+  Buffer& activeIdentityBuffer() {
+    return recorded_?pendingIdentityBuffer():identityBuffer();
   }
   // Caller has observed this queue's successful fence. No source data is read
   // by the CPU; only immutable acquisition identity is committed here.

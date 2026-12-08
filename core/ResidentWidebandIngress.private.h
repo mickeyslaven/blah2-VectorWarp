@@ -143,7 +143,7 @@ public:
  }
 private:
  friend struct WidebandIngressQualification;
- void promoteWindow(size_t index,Buffer& dest,const Stamp& stamp){
+ void recordPromoteWindow(VkCommandBuffer cb,size_t index,Buffer& dest,const Stamp& stamp){
   auto& lane=lanes_.at(index);
   if(!covers(index,stamp))throw std::invalid_argument("Wideband device lane does not cover stamped CPI");
   const uint32_t count=config().channels*lane.window;
@@ -155,10 +155,16 @@ private:
     lane.promote=std::make_unique<Kernel>(*context_,promoteSource().c_str(),std::vector<Buffer*>{lane.ring.get(),&dest},16);
     lane.destination=&dest;
    }
-   begin();
    const std::array<uint32_t,4> p{{count,lane.window,lane.capacity,
      uint32_t(outputIndex(stamp.firstSample,lane.decimation)%lane.capacity)}};
-   lane.promote->appendWide(command_.command,p,count);
+   lane.promote->appendWide(cb,p,count);
+   computeBarrier(cb);
+  }catch(...){poisoned_=true;throw;}
+ }
+ void promoteWindow(size_t index,Buffer& dest,const Stamp& stamp){
+  try{
+   begin();
+   recordPromoteWindow(command_.command,index,dest,stamp);
    submit();
   }catch(...){poisoned_=true;throw;}
  }
@@ -180,7 +186,10 @@ public:
   auto& dest=pipeline.work_->radarInput();
   if(!covers(index,stamp))throw std::invalid_argument("Wideband device lane does not cover stamped CPI");
   if(pipeline.sharedPool_){
-   pipeline.deferredPromote_=[this,index,&pipeline,stamp]{promoteWindow(index,pipeline.work_->radarInput(),stamp);};
+   pipeline.deferredPromote_=[this,index,&pipeline,stamp](VkCommandBuffer cb){
+    if(cb)recordPromoteWindow(cb,index,pipeline.work_->radarInput(),stamp);
+    else promoteWindow(index,pipeline.work_->radarInput(),stamp);
+   };
   }else{
    promoteWindow(index,dest,stamp);
   }

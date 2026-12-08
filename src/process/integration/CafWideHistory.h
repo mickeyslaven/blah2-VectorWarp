@@ -65,23 +65,27 @@ uvec2 extendWord(uint word) {
   return uvec2(low,sn|(power<<20u)|high);
 }
 void main() {
-  uint colBlocks=(p.columns+15u)/16u,rowBlocks=(p.rows+15u)/16u;
-  uint group=gl_WorkGroupID.x,lane=gl_LocalInvocationID.x;
-  uint blockCol=(group%colBlocks)*16u;
-  uint blockRow=((group/colBlocks)%rowBlocks)*16u;
-  uint channel=group/(colBlocks*rowBlocks);
+  uint colBlocks=(p.columns+15u)>>4u,rowBlocks=(p.rows+15u)>>4u;
+  uint group=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x,lane=gl_LocalInvocationID.x;
+  uint blockCol=(group%colBlocks)<<4u;
+  uint rem=group/colBlocks;
+  uint blockRow=(rem%rowBlocks)<<4u;
+  uint channel=rem/rowBlocks;
   uint x=lane&15u,y=lane>>4u;
   for(uint dy=0u;dy<16u;dy+=8u){
     uint nativeRow=blockRow+x,col=blockCol+y+dy;
     if(nativeRow<p.rows && col<p.columns)
       transposed[y+dy][x]=nativePair[(channel*p.columns+col)*p.rows+nativeRow];
   }
+  memoryBarrierShared();
   barrier();
+  uint rowShift=p.rows-(p.rows/2u+1u);
   for(uint dy=0u;dy<16u;dy+=8u){
     uint nativeRow=blockRow+y+dy,col=blockCol+x;
     if(nativeRow<p.rows && col<p.columns){
       // Invert the centered FFT row mapping used by original nativeIndex.
-      uint row=(nativeRow+p.rows-(p.rows/2u+1u))%p.rows;
+      uint rSum=nativeRow+rowShift;
+      uint row=rSum>=p.rows?rSum-p.rows:rSum;
       uint dst=((p.slot*p.rows+row)*p.channels+channel)*p.columns+col;
       uvec2 raw=transposed[x][y+dy];
       #ifdef EXPAND_WORDS

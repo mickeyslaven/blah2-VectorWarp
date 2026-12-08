@@ -156,10 +156,47 @@ inline uint32_t chooseType(uint32_t compatible, uint32_t required,
     const auto& type = properties.types[i];
     if (!(compatible & (1u << i)) || (type.flags & required) != required ||
         type.heap >= properties.heaps.size()) continue;
-    const uint32_t score = __builtin_popcount(type.flags & preferred);
+    const uint32_t matched = type.flags & preferred;
+    uint32_t score = 0;
+    if (required & hostVisible) {
+      if (matched & hostCached) score += 8u;
+      if (matched & deviceLocal) score += 4u;
+      if (matched & hostCoherent) score += 2u;
+      if ((type.flags & (deviceLocal | hostCached)) == (deviceLocal | hostCached)) score += 1u;
+    } else if (preferred == 0u && (required & deviceLocal)) {
+      score = (type.flags & hostVisible) ? 0u : 1u;
+    } else {
+      score = uint32_t(__builtin_popcount(matched));
+    }
     if (best == noType || score > bestScore) { best = i; bestScore = score; }
   }
   return best;
+}
+
+struct MemoryTopology {
+  bool unifiedDirect = false;
+  bool splitApuHeaps = false;
+};
+inline MemoryTopology detectTopology(bool integrated, const Properties& properties) {
+  MemoryTopology out{};
+  if (!integrated) return out;
+  uint64_t maxDevice = 0, maxHost = 0;
+  for (const auto& h : properties.heaps) {
+    if (h.device) maxDevice = std::max(maxDevice, h.bytes);
+    else maxHost = std::max(maxHost, h.bytes);
+  }
+  out.splitApuHeaps = maxDevice > 0 && maxHost >= 2 * maxDevice;
+  const bool singleDeviceHeap = maxDevice > 0 && maxHost == 0;
+  for (const auto& t : properties.types) {
+    if (t.heap >= properties.heaps.size() || !properties.heaps[t.heap].device) continue;
+    const bool devVis = (t.flags & (deviceLocal | hostVisible)) == (deviceLocal | hostVisible);
+    const bool cached = (t.flags & hostCached) != 0;
+    if (devVis && (cached || singleDeviceHeap)) {
+      out.unifiedDirect = true;
+      break;
+    }
+  }
+  return out;
 }
 
 // AUTO uses direct mappings only for a unified-memory topology: an integrated

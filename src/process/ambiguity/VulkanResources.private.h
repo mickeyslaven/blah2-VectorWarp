@@ -127,7 +127,8 @@ struct Buffer {
       check(vkCreateBuffer(ctx.device, &info, nullptr, &handle), "buffer allocation");
       VkMemoryRequirements requirements{};
       vkGetBufferMemoryRequirements(ctx.device, handle, &requirements);
-      const auto view = memoryProperties(ctx.candidate.physical);
+      const auto fallbackView = ctx.memProps.types.empty() ? memoryProperties(ctx.candidate.physical) : gpu_memory::Properties{};
+      const auto& view = ctx.memProps.types.empty() ? fallbackView : ctx.memProps;
       const uint32_t type = gpu_memory::chooseType(requirements.memoryTypeBits,
         required, preferred, view);
       if (type == gpu_memory::noType)
@@ -175,6 +176,75 @@ struct Buffer {
       throw std::runtime_error(std::string("Resident buffer selected a nondevice heap: ")+role);
   }
   ~Buffer() { release(); }
+};
+
+struct BoundaryBuffer {
+  enum class Direction { Upload, Readback, ReadWrite };
+  std::unique_ptr<Buffer> device_, host_;
+  bool unified = false;
+  BoundaryBuffer(Context& ctx, uint64_t bytes, Direction dir)
+      : unified(ctx.topology.unifiedDirect) {
+    constexpr auto dev = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    constexpr auto vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    constexpr auto coh = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr auto cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    if (unified) {
+      device_ = std::make_unique<Buffer>(ctx, bytes, dev | vis, cached | coh);
+    } else {
+      device_ = std::make_unique<Buffer>(ctx, bytes, dev);
+      host_ = std::make_unique<Buffer>(ctx, bytes, vis,
+        dir == Direction::Upload ? coh : (coh | cached));
+    }
+  }
+  Buffer& device() { return *device_; }
+  const Buffer& device() const { return *device_; }
+  Buffer& host() { return unified ? *device_ : *host_; }
+  const Buffer& host() const { return unified ? *device_ : *host_; }
+  void* mapped() { return host().mapped; }
+  void flush(uint64_t offset, uint64_t size) { host().flush(offset, size); }
+  void invalidate(uint64_t offset, uint64_t size) { host().invalidate(offset, size); }
+  void recordUpload(VkCommandBuffer cb, uint64_t offset = 0, uint64_t size = 0) const {
+    const uint64_t n = size ? size : device_->bytes;
+    if (unified) {
+      VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      b.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_HOST_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 1, &b, 0, nullptr, 0, nullptr);
+    } else {
+      VkBufferCopy copy{offset, offset, n};
+      vkCmdCopyBuffer(cb, host_->handle, device_->handle, 1, &copy);
+      VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+  }
+  void recordReadback(VkCommandBuffer cb, uint64_t offset = 0, uint64_t size = 0) const {
+    const uint64_t n = size ? size : device_->bytes;
+    if (unified) {
+      VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+      b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    } else {
+      VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      pre.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      pre.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &pre, 0, nullptr, 0, nullptr);
+      VkBufferCopy copy{offset, offset, n};
+      vkCmdCopyBuffer(cb, device_->handle, host_->handle, 1, &copy);
+      VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      post.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      post.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &post, 0, nullptr, 0, nullptr);
+    }
+  }
 };
 
 [[maybe_unused]] inline bool ensureVerifiedFma(Context& context);
@@ -574,13 +644,27 @@ constexpr const char* multiplySource = R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Reference { vec2 ref[]; };
 layout(binding=1) buffer Surveillance { vec2 surv[]; };
-layout(push_constant) uniform Parameters { uint count; uint range; uint doppler; uint delays; int delayMin; } p;
+layout(push_constant) uniform Parameters { uint count; uint range; uint doppler; uint invRangeBits; int channels; } p;
 void main() {
-  uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
+  uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128u;
   if (i >= p.count) return;
-  vec2 a = surv[i], b = ref[i % (p.range * p.doppler)];
-  surv[i] = vec2(a.x*b.x+a.y*b.y, a.y*b.x-a.x*b.y) / float(p.range);
+  vec2 b = ref[i];
+  float invR = uintBitsToFloat(p.invRangeBits);
+  uint chCount = uint(p.channels);
+  for (uint c = 0u; c < chCount; ++c) {
+    uint idx = c * p.count + i;
+    vec2 a = surv[idx];
+    surv[idx] = vec2(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y) * invR;
+  }
 })glsl";
+[[maybe_unused]] inline void appendMultiply(VkCommandBuffer cmd, Kernel& k, uint32_t channels,
+    uint32_t range, uint32_t doppler) {
+  if (!channels || !range || !doppler) return;
+  const float invRange = 1.0f / float(range);
+  uint32_t invBits = 0u;
+  std::memcpy(&invBits, &invRange, sizeof(invBits));
+  k.append(cmd, Push{range * doppler, range, doppler, invBits, int32_t(channels)});
+}
 constexpr const char* gatherSource = R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Surveillance { vec2 surv[]; };
@@ -647,6 +731,199 @@ void barrier(VkCommandBuffer command) {
 }
 #ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
 #ifdef __APPLE__
+// Single-pass shared-memory DIF/DIT Bluestein FFT for prime/non-smooth lengths
+// where L = M * 2^K >= 2*N - 1 fits in workgroup shared memory (M in {1,3,5}, L <= 2048).
+// Eliminates global work buffer, bit-reversal pass, 5x VRAM round-trips, and per-CPI HOST_WRITE barrier.
+constexpr const char* bluesteinFusedSource = R"glsl(#version 450
+layout(local_size_x=256) in;
+layout(constant_id=0) const uint RADIX_M = 5u;
+layout(constant_id=1) const uint LOG2_N2 = 8u;
+layout(constant_id=2) const uint PADDED = 1280u;
+layout(binding=0) buffer Data { vec2 data[]; };
+layout(binding=1) readonly buffer Chirp { vec2 chirp[]; };
+layout(binding=2) readonly buffer Spectrum { vec2 spectrum[]; };
+layout(binding=3) readonly buffer Twiddle { vec2 twiddle[]; };
+layout(push_constant) uniform Parameters { uint count; uint n; uint padded; uint batches; int direction; } p;
+shared vec2 sh[PADDED];
+vec2 mulC(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+vec2 loadChirp(uint base, uint j, float dirSgn) {
+  if (j >= p.n) return vec2(0.0);
+  vec2 c = chirp[j]; c.y *= dirSgn;
+  return mulC(data[base + j], c);
+}
+void storeChirp(uint base, uint j, vec2 v, float dirSgn) {
+  if (j >= p.n) return;
+  vec2 c = chirp[j]; c.y *= dirSgn;
+  data[base + j] = mulC(v, c);
+}
+void main() {
+  uint batch = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+  if (batch >= p.batches) return;
+  uint lane = gl_LocalInvocationID.x;
+  uint base = batch * p.n;
+  float dirSgn = p.direction > 0 ? -1.0 : 1.0;
+  const uint N2 = 1u << LOG2_N2;
+  // Step 1: Load + chirp + forward outer radix-M DIF
+  for (uint j = lane; j < N2; j += 256u) {
+    if (RADIX_M == 1u) {
+      sh[j] = loadChirp(base, j, dirSgn);
+    } else if (RADIX_M == 3u) {
+      vec2 x0 = loadChirp(base, j, dirSgn);
+      vec2 x1 = loadChirp(base, j + N2, dirSgn);
+      vec2 x2 = loadChirp(base, j + 2u * N2, dirSgn);
+      const float s3 = 0.8660254037844386;
+      vec2 a12 = x1 + x2, d12 = x1 - x2;
+      vec2 mid = x0 - 0.5 * a12;
+      vec2 im = vec2(d12.y, -d12.x) * s3;
+      sh[j]           = x0 + a12;
+      sh[N2 + j]      = mulC(mid + im, twiddle[j]);
+      sh[2u * N2 + j] = mulC(mid - im, twiddle[2u * j]);
+    } else {
+      vec2 x0 = loadChirp(base, j, dirSgn);
+      vec2 x1 = loadChirp(base, j + N2, dirSgn);
+      vec2 x2 = loadChirp(base, j + 2u * N2, dirSgn);
+      vec2 x3 = loadChirp(base, j + 3u * N2, dirSgn);
+      vec2 x4 = loadChirp(base, j + 4u * N2, dirSgn);
+      const float c1 = 0.30901699437494745, s1 = 0.9510565162951535;
+      const float c2 = -0.8090169943749474, s2 = 0.5877852522924731;
+      vec2 t1 = x1 + x4, t2 = x2 + x3, t3 = x1 - x4, t4 = x2 - x3;
+      vec2 r1 = x0 + c1 * t1 + c2 * t2;
+      vec2 r2 = x0 + c2 * t1 + c1 * t2;
+      vec2 i1 = vec2(s1 * t3.y + s2 * t4.y, -(s1 * t3.x + s2 * t4.x));
+      vec2 i2 = vec2(s2 * t3.y - s1 * t4.y, -(s2 * t3.x - s1 * t4.x));
+      sh[j]           = x0 + t1 + t2;
+      sh[N2 + j]      = mulC(r1 + i1, twiddle[j]);
+      sh[2u * N2 + j] = mulC(r2 + i2, twiddle[2u * j]);
+      sh[3u * N2 + j] = mulC(r2 - i2, twiddle[3u * j]);
+      sh[4u * N2 + j] = mulC(r1 - i1, twiddle[4u * j]);
+    }
+  }
+  memoryBarrierShared(); barrier();
+  // Step 2: Forward inner N2-pt radix-4 (+ optional radix-2) DIF
+  uint rem = LOG2_N2;
+  const uint bPerBlk = N2 >> 2u;
+  const uint totalB4 = RADIX_M * bPerBlk;
+  while (rem >= 2u) {
+    rem -= 2u;
+    uint stride = 1u << rem;
+    uint step = PADDED >> (rem + 2u);
+    for (uint b = lane; b < totalB4; b += 256u) {
+      uint pIdx = b >> (LOG2_N2 - 2u);
+      uint u = b & (bPerBlk - 1u);
+      uint sub = u >> rem;
+      uint j = u & (stride - 1u);
+      uint i0 = pIdx * N2 + (sub << (rem + 2u)) + j;
+      vec2 x0 = sh[i0], x1 = sh[i0 + stride], x2 = sh[i0 + 2u * stride], x3 = sh[i0 + 3u * stride];
+      vec2 t0 = x0 + x2, t1 = x0 - x2;
+      vec2 t2 = x1 + x3, t3 = x1 - x3;
+      vec2 t3i = vec2(t3.y, -t3.x);
+      uint twIdx = j * step;
+      sh[i0]               = t0 + t2;
+      sh[i0 + stride]      = mulC(t1 + t3i, twiddle[twIdx]);
+      sh[i0 + 2u * stride] = mulC(t0 - t2,  twiddle[2u * twIdx]);
+      sh[i0 + 3u * stride] = mulC(t1 - t3i, twiddle[3u * twIdx]);
+    }
+    memoryBarrierShared(); barrier();
+  }
+  if (rem == 1u) {
+    uint totalB2 = PADDED >> 1u;
+    for (uint b = lane; b < totalB2; b += 256u) {
+      uint i0 = b << 1u;
+      vec2 x0 = sh[i0], x1 = sh[i0 + 1u];
+      sh[i0]      = x0 + x1;
+      sh[i0 + 1u] = x0 - x1;
+    }
+    memoryBarrierShared(); barrier();
+  }
+  // Step 3: Pointwise multiply by DIF-permuted, 1/PADDED-scaled chirp spectrum
+  uint specOff = p.direction > 0 ? PADDED : 0u;
+  for (uint idx = lane; idx < PADDED; idx += 256u) {
+    sh[idx] = mulC(sh[idx], spectrum[specOff + idx]);
+  }
+  memoryBarrierShared(); barrier();
+  // Step 4: Inverse inner N2-pt radix-2 (if odd K) + radix-4 DIT
+  uint cur = 0u;
+  if ((LOG2_N2 & 1u) != 0u) {
+    uint totalB2 = PADDED >> 1u;
+    for (uint b = lane; b < totalB2; b += 256u) {
+      uint i0 = b << 1u;
+      vec2 x0 = sh[i0], x1 = sh[i0 + 1u];
+      sh[i0]      = x0 + x1;
+      sh[i0 + 1u] = x0 - x1;
+    }
+    memoryBarrierShared(); barrier();
+    cur = 1u;
+  }
+  while (cur < LOG2_N2) {
+    uint stride = 1u << cur;
+    uint step = PADDED >> (cur + 2u);
+    for (uint b = lane; b < totalB4; b += 256u) {
+      uint pIdx = b >> (LOG2_N2 - 2u);
+      uint u = b & (bPerBlk - 1u);
+      uint sub = u >> cur;
+      uint j = u & (stride - 1u);
+      uint i0 = pIdx * N2 + (sub << (cur + 2u)) + j;
+      uint twIdx = j * step;
+      vec2 w1 = twiddle[twIdx]; w1.y = -w1.y;
+      vec2 w2 = twiddle[2u * twIdx]; w2.y = -w2.y;
+      vec2 w3 = twiddle[3u * twIdx]; w3.y = -w3.y;
+      vec2 x0 = sh[i0];
+      vec2 x1 = mulC(sh[i0 + stride], w1);
+      vec2 x2 = mulC(sh[i0 + 2u * stride], w2);
+      vec2 x3 = mulC(sh[i0 + 3u * stride], w3);
+      vec2 t0 = x0 + x2, t1 = x0 - x2;
+      vec2 t2 = x1 + x3, t3 = x1 - x3;
+      vec2 t3i = vec2(-t3.y, t3.x);
+      sh[i0]               = t0 + t2;
+      sh[i0 + stride]      = t1 + t3i;
+      sh[i0 + 2u * stride] = t0 - t2;
+      sh[i0 + 3u * stride] = t1 - t3i;
+    }
+    memoryBarrierShared(); barrier();
+    cur += 2u;
+  }
+  // Step 5: Inverse outer radix-M DIT + chirp finish + direct store
+  for (uint j = lane; j < N2; j += 256u) {
+    if (RADIX_M == 1u) {
+      storeChirp(base, j, sh[j], dirSgn);
+    } else if (RADIX_M == 3u) {
+      vec2 w1 = twiddle[j]; w1.y = -w1.y;
+      vec2 w2 = twiddle[2u * j]; w2.y = -w2.y;
+      vec2 v0 = sh[j];
+      vec2 v1 = mulC(sh[N2 + j], w1);
+      vec2 v2 = mulC(sh[2u * N2 + j], w2);
+      const float s3 = 0.8660254037844386;
+      vec2 a12 = v1 + v2, d12 = v1 - v2;
+      vec2 mid = v0 - 0.5 * a12;
+      vec2 im = vec2(-d12.y, d12.x) * s3;
+      storeChirp(base, j,           v0 + a12, dirSgn);
+      storeChirp(base, j + N2,      mid + im, dirSgn);
+      storeChirp(base, j + 2u * N2, mid - im, dirSgn);
+    } else {
+      vec2 w1 = twiddle[j]; w1.y = -w1.y;
+      vec2 w2 = twiddle[2u * j]; w2.y = -w2.y;
+      vec2 w3 = twiddle[3u * j]; w3.y = -w3.y;
+      vec2 w4 = twiddle[4u * j]; w4.y = -w4.y;
+      vec2 v0 = sh[j];
+      vec2 v1 = mulC(sh[N2 + j], w1);
+      vec2 v2 = mulC(sh[2u * N2 + j], w2);
+      vec2 v3 = mulC(sh[3u * N2 + j], w3);
+      vec2 v4 = mulC(sh[4u * N2 + j], w4);
+      const float c1 = 0.30901699437494745, s1 = 0.9510565162951535;
+      const float c2 = -0.8090169943749474, s2 = 0.5877852522924731;
+      vec2 t1 = v1 + v4, t2 = v2 + v3, t3 = v1 - v4, t4 = v2 - v3;
+      vec2 r1 = v0 + c1 * t1 + c2 * t2;
+      vec2 r2 = v0 + c2 * t1 + c1 * t2;
+      vec2 i1 = vec2(-(s1 * t3.y + s2 * t4.y), s1 * t3.x + s2 * t4.x);
+      vec2 i2 = vec2(-(s2 * t3.y - s1 * t4.y), s2 * t3.x - s1 * t4.x);
+      storeChirp(base, j,           v0 + t1 + t2, dirSgn);
+      storeChirp(base, j + N2,      r1 + i1, dirSgn);
+      storeChirp(base, j + 2u * N2, r2 + i2, dirSgn);
+      storeChirp(base, j + 3u * N2, r2 - i2, dirSgn);
+      storeChirp(base, j + 4u * N2, r1 - i1, dirSgn);
+    }
+  }
+})glsl";
 constexpr const char* chirpPrepareSource = R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Input { vec2 inputData[]; };
@@ -685,7 +962,7 @@ void main() {
   uint j=i%p.n;
   vec2 a=workData[(i/p.n)*p.padded+j], b=chirp[j];
   if(p.direction>0) b.y=-b.y;
-  outputData[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x)/float(p.padded);
+  outputData[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);
 })glsl";
 
 #endif // __APPLE__
@@ -693,19 +970,28 @@ void main() {
 struct NativePlan {
   VkFFTApplication app{};
   Buffer& buffer_;
-  uint64_t bufferSize_ = 0;
+  uint64_t planBytes_ = 0;
   NativePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches,
-      bool twiddleLut = false, bool fp64 = false)
-    : buffer_(buffer), bufferSize_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)) {
-    if (bufferSize_ > buffer.bytes) bufferSize_ = buffer.bytes;
+      bool twiddleLut = false, bool fp64 = false,
+      uint32_t zeroPadLeft = 0, uint32_t zeroPadRight = 0)
+    : buffer_(buffer), planBytes_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)) {
     VkFFTConfiguration config{};
     config.FFTdim = 1; config.size[0] = length; config.numberBatches = batches;
     config.doublePrecision = fp64 ? 1 : 0;
     if (twiddleLut) config.useLUT = 1;
+#ifdef VKFFT_BACKEND
+    if (zeroPadRight > zeroPadLeft && zeroPadRight <= length) {
+      config.performZeropadding[0] = 1;
+      config.fft_zeropad_left[0] = zeroPadLeft;
+      config.fft_zeropad_right[0] = zeroPadRight;
+    }
+#else
+    (void)zeroPadLeft; (void)zeroPadRight;
+#endif
     config.device = &context.device; config.queue = &context.queue;
     config.fence = &context.fence; config.commandPool = &context.pool;
     config.physicalDevice = &context.candidate.physical;
-    config.bufferSize = &bufferSize_;
+    config.bufferSize = &buffer.bytes;
     config.isCompilerInitialized = 1;
     startupTrace(("VkFFT plan begin length=" + std::to_string(length) + " batches=" + std::to_string(batches)).c_str());
     const auto result = initializeVkFFT(&app, config);
@@ -714,7 +1000,7 @@ struct NativePlan {
   }
   ~NativePlan() { deleteVkFFT(&app); }
   void append(VkCommandBuffer command, Buffer& target, int direction) {
-    if (target.bytes < bufferSize_) throw std::invalid_argument("VkFFT target buffer smaller than plan");
+    if (target.bytes < planBytes_) throw std::invalid_argument("VkFFT target buffer smaller than plan");
     VkFFTLaunchParams params{}; params.commandBuffer = &command;
     params.buffer = &target.handle;
     checkFft(VkFFTAppend(&app, direction, &params));
@@ -723,69 +1009,164 @@ struct NativePlan {
 };
 #ifdef __APPLE__
 // Native VkFFT prime plans were intermittently incorrect through MoltenVK.
-// Express Bluestein explicitly using smooth-length GPU FFTs. Only constant
-// chirp spectra are generated in FP64 on the CPU at setup. The separate
-// clutter baseline also uses CPU FFTW; ambiguity frame transforms stay on GPU.
+// Express Bluestein explicitly using a single-pass shared-memory DIF/DIT GPU
+// FFT when L = M * 2^K <= 2048 fits in shared memory, falling back to smooth
+// VkFFT multi-pass for larger prime lengths. Static chirp/spectrum/twiddle
+// tables are uploaded once to DEVICE_LOCAL memory (zero per-CPI HOST_WRITE barrier).
 struct PortablePrimePlan {
-  uint32_t length_, batches_, padded_;
-  std::unique_ptr<Buffer> work_, chirp_, spectrum_;
+  uint32_t length_, batches_, padded_ = 0;
+  bool fusedMode_ = false;
+  std::unique_ptr<Buffer> work_, chirp_, spectrum_, twiddle_;
   std::unique_ptr<NativePlan> fft_;
-  std::unique_ptr<Kernel> prepare_, product_, finish_;
-  PortablePrimePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches)
-    : length_(length), batches_(batches), padded_(gpu_memory::nextSmooth(2ULL*length-1)) {
-    const uint64_t elements=uint64_t(padded_)*batches;
-    if (!padded_ || elements>UINT32_MAX/2 ||
-        elements*sizeof(std::complex<float>)>context.candidate.properties.limits.maxStorageBufferRange)
-      throw std::runtime_error(std::string("GPU prime FFT capacity is too small; ") + memoryFailureAction);
-    work_=std::make_unique<Buffer>(context,elements*8,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    const auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-    const auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    chirp_=std::make_unique<Buffer>(context,uint64_t(length)*8,host,preferred);
-    spectrum_=std::make_unique<Buffer>(context,uint64_t(padded_)*16,host,preferred);
-    std::vector<std::complex<double>> chirps(length), input(padded_), output(padded_);
-    auto* chirp=static_cast<std::complex<float>*>(chirp_->mapped);
-    auto* spectrum=static_cast<std::complex<float>*>(spectrum_->mapped);
-    const double pi=std::acos(-1.);
-    for (uint32_t i=0;i<length;++i) {
-      // Reduce the integer phase before conversion to avoid large-angle error.
-      const uint64_t phase=uint64_t(i)*i%(2ULL*length);
-      chirps[i]=std::polar(1.,-pi*double(phase)/length);
-      chirp[i]=static_cast<std::complex<float>>(chirps[i]);
+  std::unique_ptr<Kernel> fused_, prepare_, product_, finish_;
+  static bool selectFusedShape(uint32_t length, uint32_t maxShmemBytes,
+      uint32_t& outM, uint32_t& outK, uint32_t& outL) {
+    const uint64_t need = 2ULL * length - 1ULL;
+    uint32_t bestL = UINT32_MAX, bestM = 0, bestK = 0;
+    for (uint32_t m : {1u, 3u, 5u}) {
+      for (uint32_t k = 6u; k <= 11u; ++k) {
+        const uint64_t l = uint64_t(m) << k;
+        if (l >= need && l <= 2048u && l * 8u <= maxShmemBytes && l < bestL) {
+          bestL = uint32_t(l); bestM = m; bestK = k;
+        }
+      }
     }
-    auto plan=clutter_refinement::makePlan(padded_,input.data(),output.data(),FFTW_FORWARD);
-    for (unsigned inverse=0;inverse<2;++inverse) {
-      std::fill(input.begin(),input.end(),std::complex<double>{}); input[0]=1.;
-      for (uint32_t i=1;i<length;++i)
-        input[i]=input[padded_-i]=inverse?chirps[i]:std::conj(chirps[i]);
+    if (bestL == UINT32_MAX) return false;
+    outM = bestM; outK = bestK; outL = bestL;
+    return true;
+  }
+  static uint32_t difPermIndex(uint32_t idx, uint32_t kBits) {
+    uint32_t q = 0u, shift = 0u, rem = kBits;
+    while (rem >= 2u) {
+      q |= (((idx >> (rem - 2u)) & 3u) << shift);
+      shift += 2u; rem -= 2u;
+    }
+    if (rem == 1u) q |= ((idx & 1u) << shift);
+    return q;
+  }
+  static std::unique_ptr<Buffer> uploadStaticDevice(Context& context, const void* src, uint64_t bytes) {
+    auto dst = std::make_unique<Buffer>(context, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = context.pool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ai.commandBufferCount = 1;
+    check(vkAllocateCommandBuffers(context.device, &ai, &cb), "prime constant upload alloc");
+    std::unique_ptr<Buffer> staging;
+    try {
+      VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      check(vkBeginCommandBuffer(cb, &bi), "prime constant upload begin");
+      if (bytes <= 65536u && (bytes & 3u) == 0u) {
+        vkCmdUpdateBuffer(cb, dst->handle, 0, bytes, src);
+      } else {
+        staging = std::make_unique<Buffer>(context, bytes, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        std::memcpy(staging->mapped, src, size_t(bytes));
+        staging->flush(0, bytes);
+        VkBufferCopy cp{0, 0, bytes};
+        vkCmdCopyBuffer(cb, staging->handle, dst->handle, 1, &cp);
+      }
+      VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 1, &mb, 0, nullptr, 0, nullptr);
+      check(vkEndCommandBuffer(cb), "prime constant upload end");
+      VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+      check(vkQueueSubmit(context.queue, 1, &si, context.fence), "prime constant upload submit");
+      check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "prime constant upload fence");
+      check(vkResetFences(context.device, 1, &context.fence), "prime constant upload reset");
+    } catch (...) {
+      vkFreeCommandBuffers(context.device, context.pool, 1, &cb);
+      throw;
+    }
+    vkFreeCommandBuffers(context.device, context.pool, 1, &cb);
+    return dst;
+  }
+  PortablePrimePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches)
+    : length_(length), batches_(batches) {
+    const auto& lim = context.candidate.properties.limits;
+    uint32_t mRadix = 0u, kBits = 0u, fusedL = 0u;
+    const bool canFuse = lim.maxComputeWorkGroupInvocations >= 256u &&
+      lim.maxComputeWorkGroupSize[0] >= 256u &&
+      selectFusedShape(length, lim.maxComputeSharedMemorySize, mRadix, kBits, fusedL);
+    padded_ = canFuse ? fusedL : gpu_memory::nextSmooth(2ULL * length - 1);
+    const uint64_t elements = uint64_t(padded_) * batches;
+    if (!padded_ || (!canFuse && (elements > UINT32_MAX / 2 ||
+        elements * sizeof(std::complex<float>) > lim.maxStorageBufferRange)))
+      throw std::runtime_error(std::string("GPU prime FFT capacity is too small; ") + memoryFailureAction);
+    std::vector<std::complex<double>> chirps(length), input(padded_), output(padded_);
+    std::vector<std::complex<float>> chirpHost(length), spectrumHost(2u * padded_);
+    const double pi = std::acos(-1.);
+    for (uint32_t i = 0; i < length; ++i) {
+      // Reduce the integer phase before conversion to avoid large-angle error.
+      const uint64_t phase = uint64_t(i) * i % (2ULL * length);
+      chirps[i] = std::polar(1., -pi * double(phase) / length);
+      chirpHost[i] = static_cast<std::complex<float>>(chirps[i]);
+    }
+    const double invPadded = 1.0 / double(padded_);
+    auto plan = clutter_refinement::makePlan(padded_, input.data(), output.data(), FFTW_FORWARD);
+    for (unsigned inverse = 0; inverse < 2; ++inverse) {
+      std::fill(input.begin(), input.end(), std::complex<double>{}); input[0] = 1.;
+      for (uint32_t i = 1; i < length; ++i)
+        input[i] = input[padded_ - i] = inverse ? chirps[i] : std::conj(chirps[i]);
       fftw_execute(plan.get());
-      for (uint32_t i=0;i<padded_;++i)
-        spectrum[inverse*padded_+i]=static_cast<std::complex<float>>(output[i]);
+      if (canFuse) {
+        const uint32_t n2 = 1u << kBits;
+        for (uint32_t p = 0; p < mRadix; ++p)
+          for (uint32_t idx = 0; idx < n2; ++idx) {
+            const uint32_t m = difPermIndex(idx, kBits) * mRadix + p;
+            spectrumHost[inverse * padded_ + p * n2 + idx] =
+              static_cast<std::complex<float>>(output[m] * invPadded);
+          }
+      } else {
+        for (uint32_t i = 0; i < padded_; ++i)
+          spectrumHost[inverse * padded_ + i] = static_cast<std::complex<float>>(output[i] * invPadded);
+      }
     }
     plan.reset();
-    chirp_->flush(0,chirp_->bytes); spectrum_->flush(0,spectrum_->bytes);
-    fft_=std::make_unique<NativePlan>(context,*work_,padded_,batches,true);
-    prepare_=std::make_unique<Kernel>(context,chirpPrepareSource,
-      std::vector<Buffer*>{&buffer,work_.get(),chirp_.get()});
-    product_=std::make_unique<Kernel>(context,chirpProductSource,
-      std::vector<Buffer*>{work_.get(),spectrum_.get()});
-    finish_=std::make_unique<Kernel>(context,chirpFinishSource,
-      std::vector<Buffer*>{work_.get(),&buffer,chirp_.get()});
-    startupTrace(("portable prime FFT length="+std::to_string(length)+
-      " convolution="+std::to_string(padded_)).c_str());
+    chirp_ = uploadStaticDevice(context, chirpHost.data(), uint64_t(length) * 8);
+    spectrum_ = uploadStaticDevice(context, spectrumHost.data(), uint64_t(padded_) * 16);
+    if (canFuse) {
+      std::vector<std::complex<float>> twHost(padded_);
+      for (uint32_t k = 0; k < padded_; ++k)
+        twHost[k] = static_cast<std::complex<float>>(std::polar(1., -2.0 * pi * double(k) / double(padded_)));
+      twiddle_ = uploadStaticDevice(context, twHost.data(), uint64_t(padded_) * 8);
+      const std::array<VkSpecializationMapEntry, 3> entries{{{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}};
+      const std::array<uint32_t, 3> values{mRadix, kBits, padded_};
+      const VkSpecializationInfo spec{3u, entries.data(), sizeof(values), values.data()};
+      fused_ = std::make_unique<Kernel>(context, bluesteinFusedSource,
+        std::vector<Buffer*>{&buffer, chirp_.get(), spectrum_.get(), twiddle_.get()},
+        sizeof(Push), &spec);
+      fusedMode_ = true;
+      startupTrace(("portable single-pass prime FFT length=" + std::to_string(length) +
+        " padded=" + std::to_string(padded_) + " M=" + std::to_string(mRadix)).c_str());
+    } else {
+      work_ = std::make_unique<Buffer>(context, elements * 8, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      fft_ = std::make_unique<NativePlan>(context, *work_, padded_, batches, true);
+      prepare_ = std::make_unique<Kernel>(context, chirpPrepareSource,
+        std::vector<Buffer*>{&buffer, work_.get(), chirp_.get()});
+      product_ = std::make_unique<Kernel>(context, chirpProductSource,
+        std::vector<Buffer*>{work_.get(), spectrum_.get()});
+      finish_ = std::make_unique<Kernel>(context, chirpFinishSource,
+        std::vector<Buffer*>{work_.get(), &buffer, chirp_.get()});
+      startupTrace(("portable prime FFT length=" + std::to_string(length) +
+        " convolution=" + std::to_string(padded_)).c_str());
+    }
   }
-  void append(VkCommandBuffer command,int direction) {
-    VkMemoryBarrier hostWrite{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    hostWrite.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
-    hostWrite.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&hostWrite,0,nullptr,0,nullptr);
-    Push push{padded_*batches_,length_,padded_,batches_,direction};
-    prepare_->append(command,push); computeBarrier(command);
-    fft_->append(command,-1); computeBarrier(command);
-    product_->append(command,push); computeBarrier(command);
-    fft_->append(command,1); computeBarrier(command);
-    push.count=length_*batches_;
-    finish_->append(command,push); barrier(command);
+  void append(VkCommandBuffer command, int direction) {
+    if (fusedMode_) {
+      Push push{batches_ * 256u, length_, padded_, batches_, direction};
+      fused_->append(command, push, 256u);
+      return;
+    }
+    Push push{padded_ * batches_, length_, padded_, batches_, direction};
+    prepare_->append(command, push); computeBarrier(command);
+    fft_->append(command, -1); computeBarrier(command);
+    product_->append(command, push); computeBarrier(command);
+    fft_->append(command, 1); computeBarrier(command);
+    push.count = length_ * batches_;
+    finish_->append(command, push);
   }
 };
 #endif
@@ -795,7 +1176,7 @@ struct Plan {
   std::unique_ptr<PortablePrimePlan> portable_;
 #endif
   Plan(Context& context,Buffer& buffer,uint32_t length,uint32_t batches,
-      bool twiddleLut=false) {
+      bool twiddleLut=false,uint32_t zeroPadLeft=0,uint32_t zeroPadRight=0) {
 #ifdef __APPLE__
     uint32_t rest=length;
     for (uint32_t radix:{2u,3u,5u,7u,11u,13u}) while(rest%radix==0) rest/=radix;
@@ -804,7 +1185,7 @@ struct Plan {
       return;
     }
 #endif
-    native_=std::make_unique<NativePlan>(context,buffer,length,batches,twiddleLut);
+    native_=std::make_unique<NativePlan>(context,buffer,length,batches,twiddleLut,false,zeroPadLeft,zeroPadRight);
   }
   void append(VkCommandBuffer command,Buffer& target,int direction) {
 #ifdef __APPLE__
@@ -828,7 +1209,7 @@ layout(push_constant) uniform Parameters { uint count; uint samples; uint channe
 void main() {
   uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
   if (i >= p.count) return;
-  vec2 x = ref[i % p.samples], y = surv[i];
+  vec2 x = ref[p.channels == 1u ? i : (i % p.samples)], y = surv[i];
   crosscorr[i] = vec2(y.x*x.x+y.y*x.y, y.y*x.x-y.x*x.y);
 })glsl";
 constexpr const char* clutterProductsInPlaceSource = R"glsl(#version 450
@@ -839,7 +1220,7 @@ layout(push_constant) uniform Parameters { uint count; uint samples; uint channe
 void main() {
   uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
   if (i >= p.count) return;
-  vec2 x = ref[i % p.samples], y = surv[i];
+  vec2 x = ref[p.channels == 1u ? i : (i % p.samples)], y = surv[i];
   surv[i] = vec2(y.x*x.x+y.y*x.y, y.y*x.x-y.x*x.y);
 })glsl";
 constexpr const char* clutterMultiplySource = R"glsl(#version 450
@@ -851,18 +1232,19 @@ layout(push_constant) uniform Parameters { uint count; uint fftLength; uint chan
 void main() {
   uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
   if (i >= p.count) return;
-  vec2 a = ref[i % p.fftLength], b = weights[i];
+  vec2 a = ref[p.channels == 1u ? i : (i % p.fftLength)], b = weights[i];
   filtered[i] = vec2(a.x*b.x-a.y*b.y, a.x*b.y+a.y*b.x);
 })glsl";
 constexpr const char* clutterNormalizeSource = R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Filtered { vec2 filtered[]; };
 layout(binding=1) writeonly buffer Estimate { vec2 estimate[]; };
-layout(push_constant) uniform Parameters { uint count; uint samples; uint fftLength; uint unused; int unused2; } p;
+layout(push_constant) uniform Parameters { uint count; uint samples; uint fftLength; uint invFftBits; int unused2; } p;
 void main() {
   uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128;
   if (i >= p.count) return;
-  uint channel = i / p.samples, sampleIndex = i % p.samples;
-  estimate[i] = filtered[channel * p.fftLength + sampleIndex] / float(p.fftLength);
+  uint channel = i / p.samples, sampleIndex = i - channel * p.samples;
+  float inv = p.invFftBits != 0u ? uintBitsToFloat(p.invFftBits) : (1.0 / float(p.fftLength));
+  estimate[i] = filtered[channel * p.fftLength + sampleIndex] * inv;
 })glsl";
 #endif
