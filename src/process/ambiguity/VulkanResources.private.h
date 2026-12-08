@@ -200,7 +200,8 @@ struct Kernel {
       const bool useFma = hasFloatFloat && ensureVerifiedFma(ctx);
       if (!useFma && source && std::strstr(source, "#define FF_USE_FMA") != nullptr)
         throw std::logic_error("FF_USE_FMA enabled without verified GPU FMA probe");
-      const std::string effectiveSource = useFma ? float_float::withFma(source, true) : std::string();
+      const bool useExactOps = useFma && ctx.verifiedFmaExactOps;
+      const std::string effectiveSource = useFma ? float_float::withFma(source, true, useExactOps) : std::string();
       fmaEnabled = useFma;
       glslang_input_t input{};
       input.language = GLSLANG_SOURCE_GLSL;
@@ -437,9 +438,115 @@ void main() {
       }
     }
     context.verifiedFma = allExact;
-    startupTrace(allExact ? "hardware FMA probe verified=1" : "hardware FMA probe verified=0 (Dekker fallback)");
+    if (allExact) {
+      const char* disableExact = std::getenv("VECTORWARP_GPU_DISABLE_FMA_EXACT_OPS");
+      const bool exactDisabled = disableExact && *disableExact && std::strcmp(disableExact, "0") != 0;
+      if (!exactDisabled) {
+        try {
+          // Runtime self-verifying exact-ops probe: activates FF_FMA_EXACT_OPS ONLY when
+          // inline fma(1.0,a,b)/fma(-1.0,b,a)/fma(a,b,0.0) proves BOTH (1) 100% bit-exact
+          // parity with NoContraction TwoSum/QuickTwoSum across cancellation workloads AND
+          // (2) >= 2.0x measured speedup over NoContraction (e.g. SPIRV-Cross/MoltenVK).
+          static constexpr const char* kExactOpsBase = R"glsl(
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer In { vec4 inData[]; };
+layout(binding=1) writeonly buffer Out { vec4 outData[]; };
+layout(push_constant) uniform Parameters { uint count; uint iters; uint b; uint c; int d; } p;
+vec2 q2s(float a, float b) { float s = OP_ADD(a, b); float d = OP_SUB(s, a); float e = OP_SUB(b, d); return vec2(s, e); }
+vec2 t2s(float a, float b) {
+  float s = OP_ADD(a, b); float bb = OP_SUB(s, a); float aa = OP_SUB(s, bb);
+  float da = OP_SUB(a, aa); float db = OP_SUB(b, bb); float e = OP_ADD(da, db);
+  return vec2(s, e);
+}
+vec2 add_s(vec2 a, vec2 b) {
+  vec2 s = t2s(a.x, b.x);
+  float v = OP_ADD(a.y, b.y);
+  float w = OP_ADD(s.y, v);
+  return q2s(s.x, w);
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= p.count) return;
+  vec4 v = inData[i & 31u];
+  vec2 acc = vec2(v.x, v.y), delta = vec2(v.z, v.w);
+  vec2 ts = t2s(v.x, v.z);
+  for (uint k = 0u; k < p.iters; ++k) acc = add_s(acc, delta);
+  if (i < 32u || acc.x == 1e37) outData[i & 31u] = vec4(acc, ts);
+})glsl";
+          const std::string preciseSrc = std::string("#version 450\n"
+            "float OP_ADD(float a, float b) { precise float r = a + b; return r; }\n"
+            "float OP_SUB(float a, float b) { precise float r = a - b; return r; }\n") + kExactOpsBase;
+          const std::string fmaOpsSrc = std::string("#version 450\n"
+            "float OP_ADD(float a, float b) { return fma(1.0, a, b); }\n"
+            "float OP_SUB(float a, float b) { return fma(-1.0, b, a); }\n") + kExactOpsBase;
+          constexpr uint32_t kProbeSamples = 32u, kProbeThreads = 65536u, kProbeIters = 64u;
+          Buffer eIn(context, kProbeSamples * 16u, host, preferred);
+          Buffer eOutP(context, kProbeSamples * 16u, host, preferred);
+          Buffer eOutF(context, kProbeSamples * 16u, host, preferred);
+          auto* ep = static_cast<float*>(eIn.mapped);
+          for (uint32_t i = 0; i < kProbeSamples; ++i) {
+            ep[4 * i + 0] = (i & 1u) ? (1.0f + float(i) * 0.03125f) : pairs[i & 15u].first;
+            ep[4 * i + 1] = ((i & 2u) ? -1.0f : 1.0f) * 1.25e-8f * float(1u + (i & 7u));
+            ep[4 * i + 2] = (i & 4u) ? (1e-6f * float(1u + i)) : (pairs[i & 15u].second * 1e-6f);
+            ep[4 * i + 3] = ((i & 8u) ? -1.0f : 1.0f) * 3.5e-14f * float(1u + (i & 3u));
+          }
+          eIn.flush(0, eIn.bytes);
+          Kernel kPrecise(context, preciseSrc.c_str(), {&eIn, &eOutP});
+          Kernel kFmaOps(context, fmaOpsSrc.c_str(), {&eIn, &eOutF});
+          auto timeKernel = [&](Kernel& k, uint32_t threads) -> double {
+            VkCommandBuffer c = VK_NULL_HANDLE;
+            check(vkAllocateCommandBuffers(context.device, &alloc, &c), "exact-ops probe alloc");
+            double bestMs = 1e9;
+            try {
+              VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+              check(vkBeginCommandBuffer(c, &bi), "exact-ops probe record");
+              k.append(c, {threads, kProbeIters, 0, 0, 0}, 128u);
+              VkMemoryBarrier hr{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+              hr.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; hr.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+              vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hr, 0, nullptr, 0, nullptr);
+              check(vkEndCommandBuffer(c), "exact-ops probe end");
+              VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &c;
+              for (int pass = 0; pass < 3; ++pass) {
+                const auto t0 = std::chrono::steady_clock::now();
+                check(vkQueueSubmit(context.queue, 1, &si, context.fence), "exact-ops probe submit");
+                check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "exact-ops probe wait");
+                check(vkResetFences(context.device, 1, &context.fence), "exact-ops probe reset");
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (pass > 0 && ms < bestMs) bestMs = ms;
+              }
+            } catch (...) {
+              vkFreeCommandBuffers(context.device, context.pool, 1, &c);
+              throw;
+            }
+            vkFreeCommandBuffers(context.device, context.pool, 1, &c);
+            return bestMs;
+          };
+          const double preciseMs = timeKernel(kPrecise, kProbeThreads);
+          const double fmaMs = timeKernel(kFmaOps, kProbeThreads);
+          eOutP.invalidate(0, eOutP.bytes);
+          eOutF.invalidate(0, eOutF.bytes);
+          const auto* op = static_cast<const float*>(eOutP.mapped);
+          const auto* of = static_cast<const float*>(eOutF.mapped);
+          bool exactBitMatch = true;
+          uint32_t nonZeroErrors = 0u;
+          for (uint32_t i = 0; i < kProbeSamples * 4u; ++i) {
+            if (f32ToBits(op[i]) != f32ToBits(of[i])) { exactBitMatch = false; break; }
+            if ((i & 3u) == 3u && of[i] != 0.0f) ++nonZeroErrors;
+          }
+          context.verifiedFmaExactOps = exactBitMatch && nonZeroErrors >= 16u &&
+                                        preciseMs > 0.4 && preciseMs > fmaMs * 2.0;
+        } catch (...) {
+          context.verifiedFmaExactOps = false;
+        }
+      }
+    }
+    startupTrace(allExact
+      ? (context.verifiedFmaExactOps ? "hardware FMA probe verified=1 exact_fma_ops=1"
+                                     : "hardware FMA probe verified=1 exact_fma_ops=0")
+      : "hardware FMA probe verified=0 (Dekker fallback)");
   } catch (...) {
     context.verifiedFma = false;
+    context.verifiedFmaExactOps = false;
   }
   return context.verifiedFma;
 }

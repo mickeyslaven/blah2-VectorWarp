@@ -246,7 +246,7 @@ struct Context {
   bool portability = false;
   bool projectionFloat64 = false;
   bool normalProjectionFloat64 = false;
-  bool verifiedFma = false, verifiedFmaProbed = false;
+  bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
   Context(std::shared_ptr<Instance> owner, Candidate selected, bool requireFloat64 = false, uint64_t aggregateCeiling = 0)
     : instance(std::move(owner)), candidate(std::move(selected)) {
     try {

@@ -40,6 +40,11 @@ void compileBothFmaModes(const std::string& name,const std::string& source,unsig
  if(fma!=dekker)++fmaDistinct;
  else if(expectDiff)
   throw std::runtime_error(name+": FMA and Dekker SPIR-V modules did not differ");
+ const auto exactSrc=float_float::withFma(source,true,true);
+ if(float_float::withFma(exactSrc,true,true)!=exactSrc)
+  throw std::runtime_error(name+": withFma(exact) is not idempotent");
+ (void)compile(name+"[fma-exact]",exactSrc);
+ ++count;
 }
 }
 int main(){try{
