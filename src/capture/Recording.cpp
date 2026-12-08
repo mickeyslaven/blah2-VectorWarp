@@ -861,6 +861,7 @@ struct RecordingReader::Impl {
   uint32_t legacySize=0;
   uint32_t skipSamples=0;
   std::vector<Segment> segments;
+  std::vector<uint8_t> payload;
   HeimdallFrame::Header firstMchq{};
   bool allMchqFramesTimed=false;
   Impl(const std::string& path,ReplayOptions o):file(path),options(std::move(o)) {
@@ -1082,34 +1083,40 @@ bool RecordingReader::read(IqBlock& block) {
         (h.timing.epoch!=s.provenance.epoch ||
          h.timing.firstSample!=s.provenance.sourceFirstSample+s.position))
       fail("Kraken replay sample provenance changed during playback");
-    std::vector<uint8_t> payload(HeimdallFrame::payload_size(h)); s.file.read(payload.data(),payload.size());
+    s.payload.resize(HeimdallFrame::payload_size(h)); s.file.read(s.payload.data(),s.payload.size());
     if (!s.provenance.frames.empty()) {
       const auto segment = std::lower_bound(s.segments.begin(), s.segments.end(), s.position,
         [](const Impl::Segment& value, uint64_t sample) { return value.sample < sample; });
       if (segment == s.segments.end() || segment->sample != s.position)
         fail("Native acquisition frame position mismatch");
-      block=HeimdallFrame::decode_payload(h,payload,
+      block=HeimdallFrame::decode_payload(h,s.payload,
         s.provenance.frames[std::distance(s.segments.begin(),segment)].originalMeanIq);
-    } else block=HeimdallFrame::decode_payload(h,payload);
+    } else block=HeimdallFrame::decode_payload(h,s.payload);
   } else {
     if(s.metadata.format=="blah2") {
       std::array<uint8_t,16> h{}; s.file.read(h.data(),h.size()); count=u32(h.data());
       if(!count || count>maxBlock || u64(h.data()+8)!=s.position || u32(h.data()+4)) fail("Recording changed during playback");
     } else count=s.metadata.format=="usrp-blocks" ? s.options.legacyBlockSamples : std::min<uint64_t>(16384,s.metadata.samples-s.position);
-    const unsigned bytesPerSample=s.metadata.format=="blah2" ? s.metadata.channels*8 : s.legacySize;
-    std::vector<uint8_t> payload(size_t(count)*bytesPerSample); s.file.read(payload.data(),payload.size());
-    block.assign(s.metadata.channels,std::vector<std::complex<float>>(count));
     const bool floatBlock=s.metadata.format=="blah2" || s.metadata.format=="usrp-blocks";
-    for(unsigned ch=0;ch<s.metadata.channels;++ch) for(unsigned i=0;i<count;++i) {
-      if(floatBlock) { const auto* p=payload.data()+(size_t(ch)*count+i)*8; block[ch][i]={floating(p),floating(p+4)}; }
-      else if(s.legacySize==8) {
-        const auto* p=payload.data()+size_t(i)*8+ch*4;
-        const auto component=[](const uint8_t* p) { const uint16_t bits=uint16_t(p[0])|uint16_t(p[1])<<8; return float(bits<32768 ? int(bits) : int(bits)-65536); };
-        block[ch][i]={component(p),component(p+2)};
-      } else {
-        const auto* p=payload.data()+size_t(i)*4+ch*2;
-        const auto component=[](uint8_t v) { return float(v<128 ? int(v) : int(v)-256); };
-        block[ch][i]={component(p[0]),component(p[1])};
+    block.resize(s.metadata.channels);
+    for(unsigned ch=0;ch<s.metadata.channels;++ch) block[ch].resize(count);
+    if(floatBlock && native_float_iq_is_little_endian()) {
+      const size_t channelBytes=size_t(count)*8;
+      for(unsigned ch=0;ch<s.metadata.channels;++ch) s.file.read(block[ch].data(),channelBytes);
+    } else {
+      const unsigned bytesPerSample=s.metadata.format=="blah2" ? s.metadata.channels*8 : s.legacySize;
+      s.payload.resize(size_t(count)*bytesPerSample); s.file.read(s.payload.data(),s.payload.size());
+      for(unsigned ch=0;ch<s.metadata.channels;++ch) for(unsigned i=0;i<count;++i) {
+        if(floatBlock) { const auto* p=s.payload.data()+(size_t(ch)*count+i)*8; block[ch][i]={floating(p),floating(p+4)}; }
+        else if(s.legacySize==8) {
+          const auto* p=s.payload.data()+size_t(i)*8+ch*4;
+          const auto component=[](const uint8_t* p) { const uint16_t bits=uint16_t(p[0])|uint16_t(p[1])<<8; return float(bits<32768 ? int(bits) : int(bits)-65536); };
+          block[ch][i]={component(p),component(p+2)};
+        } else {
+          const auto* p=s.payload.data()+size_t(i)*4+ch*2;
+          const auto component=[](uint8_t v) { return float(v<128 ? int(v) : int(v)-256); };
+          block[ch][i]={component(p[0]),component(p[1])};
+        }
       }
     }
   }

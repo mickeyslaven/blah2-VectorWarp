@@ -34,6 +34,13 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
   auto start=Clock::now(); IqBlock block;
   progress.controlsAvailable=true;
   progress.state="playing"; publish(progress);
+  auto lastProgressPublish=Clock::now();
+  uint64_t publishedSamples=progress.samples;
+  const auto publishNow=[&]{
+    publish(progress);
+    lastProgressPublish=Clock::now();
+    publishedSamples=progress.samples;
+  };
   const auto applyCommand = [&](const ReplayCommand& command) {
     controlRevision=command.revision;
     reader.seek(std::min(command.seekSample,progress.total));
@@ -44,7 +51,7 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
     progress.samples=std::min(command.seekSample,progress.total);
     queuePosition(progress.samples);
     progress.trailingSamples=0;
-    ++progress.generation; progress.state=command.paused?"paused":"playing";publish(progress);
+    ++progress.generation; progress.state=command.paused?"paused":"playing";publishNow();
     start=Clock::now()-std::chrono::duration_cast<Clock::duration>(
       std::chrono::duration<double>(double(progress.samples)/progress.sampleRate));
   };
@@ -58,12 +65,13 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
           block.clear(); break;
         }
         if(command.paused) {
-          if(progress.state!="paused"){progress.state="paused";publish(progress);}
+          if(progress.state!="paused"){progress.state="paused";publishNow();}
           rest(); start=Clock::now()-std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(double(progress.samples)/progress.sampleRate));
           continue;
-        } else if(progress.state=="paused") { progress.state="playing";publish(progress); }
-        size_t count=std::min<size_t>(block.front().size()-offset, 4096);
+        } else if(progress.state=="paused") { progress.state="playing";publishNow(); }
+        const size_t chunkLimit=std::max<size_t>(4096,std::min<size_t>(frameSamples,65536));
+        size_t count=std::min<size_t>(block.front().size()-offset, chunkLimit);
         if(!options.unpaced) {
           const double elapsed=std::chrono::duration<double>(Clock::now()-start).count();
           const uint64_t permitted=uint64_t(elapsed*progress.sampleRate)+1;
@@ -88,8 +96,18 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
             queuePosition(progress.samples);
           }
         }
-        if(!count) { rest(); continue; }
-        publish(progress);
+        if(!count) {
+          if(publishedSamples!=progress.samples) publishNow();
+          rest(); continue;
+        }
+        const auto now=Clock::now();
+        if(now-lastProgressPublish>=std::chrono::milliseconds(20) ||
+            progress.samples-publishedSamples>=frameSamples ||
+            progress.samples==progress.total) {
+          publish(progress);
+          lastProgressPublish=now;
+          publishedSamples=progress.samples;
+        }
       }
     }
     if(stopped.load()) break;
@@ -124,7 +142,7 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
       ++progress.loops; ++progress.generation; reader.rewind();
       progress.samples=0; progress.trailingSamples=0;
       queuePosition(0);
-      progress.state="playing"; start=Clock::now(); publish(progress);
+      progress.state="playing"; start=Clock::now(); publishNow();
     }
   } while(!stopped.load());
   progress.controlsAvailable=false;
