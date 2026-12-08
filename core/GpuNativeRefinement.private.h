@@ -902,8 +902,8 @@ void main() {
   circAcc=cff_renorm(circAcc);
   vec2 linRe=linAcc.xy, linIm=linAcc.zw;
   vec2 source=surv[ch*p.a+j];
-  vec2 resRe=ff_sub(ff_from_f32(source.x),circAcc.xy);
-  vec2 resIm=ff_sub(ff_from_f32(source.y),circAcc.zw);
+  vec2 resRe=ff_add_f32(ff_neg(circAcc.xy),source.x);
+  vec2 resIm=ff_add_f32(ff_neg(circAcc.zw),source.y);
   vec2 value=vec2(resRe.x,resIm.x);
   if(!finite32(source) || !finite32(value) || !ff_finite(linRe) || !ff_finite(linIm)) reject(7u,6u,j,ch);
   baseline[ch*p.a+j]=vec2(linRe.x,linIm.x);

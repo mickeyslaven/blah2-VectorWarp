@@ -40,7 +40,8 @@ inline uint64_t nextGpuBufferId() noexcept {
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
 inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties,
-    bool fmaDisabled = float_float::fmaDisabledByEnv()) {
+    bool fmaDisabled = float_float::fmaDisabledByEnv(),
+    bool exactOpsDisabled = float_float::fmaExactOpsDisabledByEnv()) {
   const char* dir = std::getenv("VECTORWARP_VULKAN_CACHE_DIR");
   if (!dir || !*dir) return {};
   const char digits[] = "0123456789abcdef";
@@ -50,7 +51,7 @@ inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& propertie
   for (uint32_t i = 0; i < VK_UUID_SIZE; ++i)
     path << digits[properties.pipelineCacheUUID[i] >> 4]
          << digits[properties.pipelineCacheUUID[i] & 15];
-  path << float_float::pipelineCacheSuffix(fmaDisabled) << ".bin";
+  path << float_float::pipelineCacheSuffix(fmaDisabled, exactOpsDisabled) << ".bin";
   return path.str();
 }
 inline void Context::initPipelineCache() {
@@ -439,14 +440,13 @@ void main() {
     }
     context.verifiedFma = allExact;
     if (allExact) {
-      const char* disableExact = std::getenv("VECTORWARP_GPU_DISABLE_FMA_EXACT_OPS");
-      const bool exactDisabled = disableExact && *disableExact && std::strcmp(disableExact, "0") != 0;
-      if (!exactDisabled) {
+      if (!float_float::fmaExactOpsDisabledByEnv()) {
         try {
           // Runtime self-verifying exact-ops probe: activates FF_FMA_EXACT_OPS ONLY when
           // inline fma(1.0,a,b)/fma(-1.0,b,a)/fma(a,b,0.0) proves BOTH (1) 100% bit-exact
-          // parity with NoContraction TwoSum/QuickTwoSum across cancellation workloads AND
-          // (2) >= 2.0x measured speedup over NoContraction (e.g. SPIRV-Cross/MoltenVK).
+          // parity with NoContraction TwoSum/QuickTwoSum/TwoProd across adversarial
+          // catastrophic cancellation workloads AND (2) >= 2.0x measured speedup over
+          // NoContraction (e.g. SPIRV-Cross/MoltenVK).
           static constexpr const char* kExactOpsBase = R"glsl(
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer In { vec4 inData[]; };
@@ -458,6 +458,7 @@ vec2 t2s(float a, float b) {
   float da = OP_SUB(a, aa); float db = OP_SUB(b, bb); float e = OP_ADD(da, db);
   return vec2(s, e);
 }
+vec2 t2p(float a, float b) { float pr = OP_MUL(a, b); float er = fma(a, b, -pr); return vec2(pr, er); }
 vec2 add_s(vec2 a, vec2 b) {
   vec2 s = t2s(a.x, b.x);
   float v = OP_ADD(a.y, b.y);
@@ -470,25 +471,42 @@ void main() {
   vec4 v = inData[i & 31u];
   vec2 acc = vec2(v.x, v.y), delta = vec2(v.z, v.w);
   vec2 ts = t2s(v.x, v.z);
-  for (uint k = 0u; k < p.iters; ++k) acc = add_s(acc, delta);
-  if (i < 32u || acc.x == 1e37) outData[i & 31u] = vec4(acc, ts);
+  vec2 tp = t2p(v.x, v.z);
+  for (uint k = 0u; k < p.iters; ++k) {
+    acc = add_s(acc, delta);
+    if ((k & 15u) == 15u) acc = add_s(acc, t2p(delta.x, 1.000001));
+  }
+  if (i < 32u || acc.x == 1e37) {
+    outData[(i & 31u) * 2u] = vec4(acc, ts);
+    outData[(i & 31u) * 2u + 1u] = vec4(tp, t2s(ts.x, tp.y));
+  }
 })glsl";
           const std::string preciseSrc = std::string("#version 450\n"
             "float OP_ADD(float a, float b) { precise float r = a + b; return r; }\n"
-            "float OP_SUB(float a, float b) { precise float r = a - b; return r; }\n") + kExactOpsBase;
+            "float OP_SUB(float a, float b) { precise float r = a - b; return r; }\n"
+            "float OP_MUL(float a, float b) { precise float r = a * b; return r; }\n") + kExactOpsBase;
           const std::string fmaOpsSrc = std::string("#version 450\n"
             "float OP_ADD(float a, float b) { return fma(1.0, a, b); }\n"
-            "float OP_SUB(float a, float b) { return fma(-1.0, b, a); }\n") + kExactOpsBase;
+            "float OP_SUB(float a, float b) { return fma(-1.0, b, a); }\n"
+            "float OP_MUL(float a, float b) { return fma(a, b, 0.0); }\n") + kExactOpsBase;
           constexpr uint32_t kProbeSamples = 32u, kProbeThreads = 65536u, kProbeIters = 64u;
           Buffer eIn(context, kProbeSamples * 16u, host, preferred);
-          Buffer eOutP(context, kProbeSamples * 16u, host, preferred);
-          Buffer eOutF(context, kProbeSamples * 16u, host, preferred);
+          Buffer eOutP(context, kProbeSamples * 32u, host, preferred);
+          Buffer eOutF(context, kProbeSamples * 32u, host, preferred);
           auto* ep = static_cast<float*>(eIn.mapped);
           for (uint32_t i = 0; i < kProbeSamples; ++i) {
-            ep[4 * i + 0] = (i & 1u) ? (1.0f + float(i) * 0.03125f) : pairs[i & 15u].first;
-            ep[4 * i + 1] = ((i & 2u) ? -1.0f : 1.0f) * 1.25e-8f * float(1u + (i & 7u));
-            ep[4 * i + 2] = (i & 4u) ? (1e-6f * float(1u + i)) : (pairs[i & 15u].second * 1e-6f);
-            ep[4 * i + 3] = ((i & 8u) ? -1.0f : 1.0f) * 3.5e-14f * float(1u + (i & 3u));
+            if (i < 8u) {
+              // Adversarial catastrophic cancellation: (1 + 2^-20) + (-1) across chained TwoSums.
+              ep[4 * i + 0] = 1.0f + std::ldexp(1.0f, -20 + int(i & 3u));
+              ep[4 * i + 1] = ((i & 4u) ? -1.0f : 1.0f) * std::ldexp(1.0f, -28);
+              ep[4 * i + 2] = -1.0f + ((i & 1u) ? std::ldexp(1.0f, -23) : 0.0f);
+              ep[4 * i + 3] = ((i & 2u) ? -1.0f : 1.0f) * std::ldexp(1.0f, -31);
+            } else {
+              ep[4 * i + 0] = (i & 1u) ? (1.0f + float(i) * 0.03125f) : pairs[i & 15u].first;
+              ep[4 * i + 1] = ((i & 2u) ? -1.0f : 1.0f) * 1.25e-8f * float(1u + (i & 7u));
+              ep[4 * i + 2] = (i & 4u) ? (1e-6f * float(1u + i)) : (pairs[i & 15u].second * 1e-6f);
+              ep[4 * i + 3] = ((i & 8u) ? -1.0f : 1.0f) * 3.5e-14f * float(1u + (i & 3u));
+            }
           }
           eIn.flush(0, eIn.bytes);
           Kernel kPrecise(context, preciseSrc.c_str(), {&eIn, &eOutP});
@@ -528,12 +546,14 @@ void main() {
           const auto* op = static_cast<const float*>(eOutP.mapped);
           const auto* of = static_cast<const float*>(eOutF.mapped);
           bool exactBitMatch = true;
-          uint32_t nonZeroErrors = 0u;
-          for (uint32_t i = 0; i < kProbeSamples * 4u; ++i) {
+          uint32_t nonZeroTsErrors = 0u, nonZeroTpErrors = 0u;
+          for (uint32_t i = 0; i < kProbeSamples * 8u; ++i) {
             if (f32ToBits(op[i]) != f32ToBits(of[i])) { exactBitMatch = false; break; }
-            if ((i & 3u) == 3u && of[i] != 0.0f) ++nonZeroErrors;
+            if ((i & 7u) == 3u && of[i] != 0.0f) ++nonZeroTsErrors;
+            if ((i & 7u) == 5u && of[i] != 0.0f) ++nonZeroTpErrors;
           }
-          context.verifiedFmaExactOps = exactBitMatch && nonZeroErrors >= 16u &&
+          context.verifiedFmaExactOps = exactBitMatch && nonZeroTsErrors >= 16u &&
+                                        nonZeroTpErrors >= 16u &&
                                         preciseMs > 0.4 && preciseMs > fmaMs * 2.0;
         } catch (...) {
           context.verifiedFmaExactOps = false;

@@ -19761,6 +19761,645 @@
       "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
       "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
       "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_characters:build-integration/contracts",
+      "from": 1929382,
+      "to": 1931072,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:build-release/contracts",
+      "from": 469697,
+      "to": 470058,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:canonical-data",
+      "from": 183833,
+      "to": 184744,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:capture-recording/contracts",
+      "from": 31991,
+      "to": 32209,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:ingress-hackrf/contracts",
+      "from": 15536,
+      "to": 15754,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:ingress-kraken/contracts",
+      "from": 53872,
+      "to": 54090,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:ingress-rspduo/contracts",
+      "from": 21721,
+      "to": 21939,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:ingress-usrp/contracts",
+      "from": 30563,
+      "to": 30781,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-ambiguity",
+      "from": 790968,
+      "to": 799089,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-ambiguity/contracts",
+      "from": 1188904,
+      "to": 1199560,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-analysis/contracts",
+      "from": 135085,
+      "to": 135303,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-clutter/contracts",
+      "from": 11440,
+      "to": 11658,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-conditioning/contracts",
+      "from": 30575,
+      "to": 30793,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-integration",
+      "from": 1046001,
+      "to": 1057119,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-integration/contracts",
+      "from": 199437,
+      "to": 210863,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-pipeline",
+      "from": 244418,
+      "to": 244463,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-runtime",
+      "from": 224326,
+      "to": 224907,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-runtime/contracts",
+      "from": 335722,
+      "to": 335940,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:native-spectrum/contracts",
+      "from": 15604,
+      "to": 15822,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9889801,
+      "to": 9899174,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:qualified-private-gpu",
+      "from": 974447,
+      "to": 993572,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_characters:qualified-private-gpu/contracts",
+      "from": 317542,
+      "to": 336628,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:build-integration/contracts",
+      "from": 38320,
+      "to": 38356,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:build-release/contracts",
+      "from": 9653,
+      "to": 9659,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:canonical-data",
+      "from": 4812,
+      "to": 4836,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:capture-recording/contracts",
+      "from": 900,
+      "to": 904,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:ingress-hackrf/contracts",
+      "from": 422,
+      "to": 426,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:ingress-kraken/contracts",
+      "from": 1231,
+      "to": 1235,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:ingress-rspduo/contracts",
+      "from": 533,
+      "to": 537,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:ingress-usrp/contracts",
+      "from": 726,
+      "to": 730,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-ambiguity",
+      "from": 14755,
+      "to": 14895,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-ambiguity/contracts",
+      "from": 20835,
+      "to": 21095,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-analysis/contracts",
+      "from": 2921,
+      "to": 2925,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-clutter/contracts",
+      "from": 318,
+      "to": 322,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-conditioning/contracts",
+      "from": 747,
+      "to": 751,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-integration",
+      "from": 18903,
+      "to": 19072,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-integration/contracts",
+      "from": 3966,
+      "to": 4222,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-runtime",
+      "from": 4002,
+      "to": 4009,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-runtime/contracts",
+      "from": 7045,
+      "to": 7049,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:native-spectrum/contracts",
+      "from": 414,
+      "to": 418,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181805,
+      "to": 182694,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:qualified-private-gpu",
+      "from": 18283,
+      "to": 18818,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_lines:qualified-private-gpu/contracts",
+      "from": 6559,
+      "to": 6863,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:build-integration/contracts",
+      "from": 477084,
+      "to": 477398,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:build-release/contracts",
+      "from": 111958,
+      "to": 112041,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:canonical-data",
+      "from": 45316,
+      "to": 45520,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:capture-recording/contracts",
+      "from": 7234,
+      "to": 7277,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:ingress-hackrf/contracts",
+      "from": 3407,
+      "to": 3450,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:ingress-kraken/contracts",
+      "from": 12878,
+      "to": 12921,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:ingress-rspduo/contracts",
+      "from": 4944,
+      "to": 4987,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:ingress-usrp/contracts",
+      "from": 7935,
+      "to": 7978,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-ambiguity",
+      "from": 216664,
+      "to": 218877,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-ambiguity/contracts",
+      "from": 293211,
+      "to": 297067,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-analysis/contracts",
+      "from": 33759,
+      "to": 33802,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-clutter/contracts",
+      "from": 2745,
+      "to": 2788,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-conditioning/contracts",
+      "from": 6980,
+      "to": 7023,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-integration",
+      "from": 268348,
+      "to": 270883,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-integration/contracts",
+      "from": 49256,
+      "to": 53266,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-pipeline",
+      "from": 49631,
+      "to": 49637,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-runtime",
+      "from": 45018,
+      "to": 45088,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-runtime/contracts",
+      "from": 85201,
+      "to": 85244,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:native-spectrum/contracts",
+      "from": 3720,
+      "to": 3763,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2505164,
+      "to": 2511386,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:qualified-private-gpu",
+      "from": 286086,
+      "to": 291580,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "context_tokens:qualified-private-gpu/contracts",
+      "from": 88879,
+      "to": 93593,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "lines:core",
+      "from": 18283,
+      "to": 18818,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "lines:src",
+      "from": 76192,
+      "to": 76532,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "oversized_bytes:src/blah2.cpp",
+      "from": 224326,
+      "to": 224907,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp",
+      "from": 161326,
+      "to": 161371,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "oversized_lines:core/GpuPostprocess.private.h",
+      "from": 1633,
+      "to": 1829,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
+    },
+    {
+      "metric": "oversized_lines:src/blah2.cpp",
+      "from": 4002,
+      "to": 4009,
+      "owner": "perf/gpu-bearing-replay-unification",
+      "purpose": "Unified cross-vendor GPU bearing refinement (workgroup-parallel MVDR), unified GPU replay ingest, batched coherent-bank submission, Tier 1/2 lower-op float-float primitives with runtime-probed exact FMA ops, and Vulkan sync/accuracy hardening",
+      "rejected_reuse": "Legacy per-cell bearing refinement, CPU replay fallback, per-bank fence stalls, and NoContraction optnone spill on SPIRV-Cross/MoltenVK blocked real-time throughput across GPU vendors",
+      "cleanup_plan": "Maintain single unified cross-vendor Vulkan pipeline with exact runtime probe gating and repository ceilings"
     }
   ],
   "context_snapshot": {

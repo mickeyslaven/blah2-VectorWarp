@@ -42,10 +42,12 @@ inline constexpr char glsl[] = R"glsl(
 // over NoContraction arithmetic (e.g. SPIRV-Cross/MoltenVK where NoContraction emits
 // non-inlined [[clang::optnone]] helper calls). Stays OFF on RADV/ANV/NV where
 // NoContraction compiles to single-cycle inline hardware add/sub/mul.
+#define FF_FMA_PRECISE
 float ff_op_add(float a, float b) { return fma(1.0, a, b); }
 float ff_op_sub(float a, float b) { return fma(-1.0, b, a); }
 float ff_op_mul(float a, float b) { return fma(a, b, 0.0); }
 #else
+#define FF_FMA_PRECISE precise
 float ff_op_add(float a, float b) { precise float r = a + b; return r; }
 float ff_op_sub(float a, float b) { precise float r = a - b; return r; }
 float ff_op_mul(float a, float b) { precise float r = a * b; return r; }
@@ -69,7 +71,7 @@ vec2 ff_two_sum(float a, float b) {
 // Verified single-rounding hardware FMA TwoProd (enabled only after runtime GPU probe).
 vec2 ff_two_prod(float a, float b) {
   float p = ff_op_mul(a, b);
-  precise float e = fma(a, b, -p);
+  FF_FMA_PRECISE float e = fma(a, b, -p);
   return vec2(p, e);
 }
 #else
@@ -136,19 +138,19 @@ vec2 ff_add_f32(vec2 a, float b) {
 #ifdef FF_USE_FMA
 vec2 ff_mul(vec2 a, vec2 b) {
   vec2 p = ff_two_prod(a.x, b.x);
-  precise float c = fma(a.x, b.y, p.y);
-  precise float lo = fma(a.y, b.x, c);
+  FF_FMA_PRECISE float c = fma(a.x, b.y, p.y);
+  FF_FMA_PRECISE float lo = fma(a.y, b.x, c);
   return ff_quick_two_sum(p.x, lo);
 }
 vec2 ff_mul_f32(vec2 a, float b) {
   vec2 p = ff_two_prod(a.x, b);
-  precise float lo = fma(a.y, b, p.y);
+  FF_FMA_PRECISE float lo = fma(a.y, b, p.y);
   return ff_quick_two_sum(p.x, lo);
 }
 vec2 ff_rcp(vec2 b) {
   float th = 1.0 / b.x;
   float ph = ff_op_mul(b.x, th);
-  precise float pl = fma(b.y, th, fma(b.x, th, -ph));
+  FF_FMA_PRECISE float pl = fma(b.y, th, fma(b.x, th, -ph));
   float dh = ff_op_sub(1.0, ph);
   float d = ff_op_sub(dh, pl);
   float tl = ff_op_mul(d, th);
@@ -157,7 +159,7 @@ vec2 ff_rcp(vec2 b) {
 vec2 ff_div(vec2 a, vec2 b) {
   float th = a.x / b.x;
   float ph = ff_op_mul(b.x, th);
-  precise float pl = fma(b.y, th, fma(b.x, th, -ph));
+  FF_FMA_PRECISE float pl = fma(b.y, th, fma(b.x, th, -ph));
   float dh = ff_op_sub(a.x, ph);
   float dt = ff_op_sub(dh, pl);
   float d = ff_op_add(dt, a.y);
@@ -166,7 +168,7 @@ vec2 ff_div(vec2 a, vec2 b) {
 vec2 ff_div_f32(vec2 a, float b) {
   float th = a.x / b;
   float ph = ff_op_mul(th, b);
-  precise float pl = fma(th, b, -ph);
+  FF_FMA_PRECISE float pl = fma(th, b, -ph);
   float dh = ff_op_sub(a.x, ph);
   float dt = ff_op_sub(dh, pl);
   float d = ff_op_add(dt, a.y);
@@ -176,7 +178,7 @@ vec2 ff_sqrt(vec2 a) {
   if (a.x <= 0.0) return vec2(0.0);
   float x = sqrt(a.x);
   float px = ff_op_mul(x, x);
-  precise float pe = fma(x, x, -px);
+  FF_FMA_PRECISE float pe = fma(x, x, -px);
   float dh = ff_op_sub(a.x, px);
   float dt = ff_op_sub(dh, pe);
   float rem = ff_op_add(dt, a.y);
@@ -293,17 +295,17 @@ vec4 cff_sub_sloppy(vec4 a, vec4 b) { return vec4(ff_sub_sloppy(a.xy, b.xy), ff_
 #ifdef FF_USE_FMA
 vec4 cff_mul(vec4 a, vec4 b) {
   float p1 = ff_op_mul(a.x, b.x);
-  precise float e1 = fma(a.y, b.x, fma(a.x, b.y, fma(a.x, b.x, -p1)));
+  FF_FMA_PRECISE float e1 = fma(a.y, b.x, fma(a.x, b.y, fma(a.x, b.x, -p1)));
   float p2 = ff_op_mul(a.z, b.z);
-  precise float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
+  FF_FMA_PRECISE float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
   vec2 sr = ff_two_sum(p1, -p2); vec2 tr = ff_two_sum(e1, -e2);
   float cr = ff_op_add(sr.y, tr.x); vec2 vr = ff_quick_two_sum(sr.x, cr);
   float wr = ff_op_add(tr.y, vr.y); vec2 re = ff_quick_two_sum(vr.x, wr);
 
   float p3 = ff_op_mul(a.x, b.z);
-  precise float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
+  FF_FMA_PRECISE float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
   float p4 = ff_op_mul(a.z, b.x);
-  precise float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
+  FF_FMA_PRECISE float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
   vec2 si = ff_two_sum(p3, p4); vec2 ti = ff_two_sum(e3, e4);
   float ci = ff_op_add(si.y, ti.x); vec2 vi = ff_quick_two_sum(si.x, ci);
   float wi = ff_op_add(ti.y, vi.y); vec2 im = ff_quick_two_sum(vi.x, wi);
@@ -311,17 +313,17 @@ vec4 cff_mul(vec4 a, vec4 b) {
 }
 vec4 cff_mul_sloppy(vec4 a, vec4 b) {
   float p1 = ff_op_mul(a.x, b.x);
-  precise float e1 = fma(a.y, b.x, fma(a.x, b.y, fma(a.x, b.x, -p1)));
+  FF_FMA_PRECISE float e1 = fma(a.y, b.x, fma(a.x, b.y, fma(a.x, b.x, -p1)));
   float p2 = ff_op_mul(a.z, b.z);
-  precise float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
+  FF_FMA_PRECISE float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
   vec2 sr = ff_two_sum(p1, -p2);
   float lor = ff_op_sub(ff_op_add(sr.y, e1), e2);
   vec2 re = ff_quick_two_sum(sr.x, lor);
 
   float p3 = ff_op_mul(a.x, b.z);
-  precise float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
+  FF_FMA_PRECISE float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
   float p4 = ff_op_mul(a.z, b.x);
-  precise float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
+  FF_FMA_PRECISE float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
   vec2 si = ff_two_sum(p3, p4);
   float loi = ff_op_add(ff_op_add(si.y, e3), e4);
   vec2 im = ff_quick_two_sum(si.x, loi);
@@ -329,26 +331,28 @@ vec4 cff_mul_sloppy(vec4 a, vec4 b) {
 }
 vec2 cff_norm2(vec4 z) {
   float p1 = ff_op_mul(z.x, z.x);
-  precise float e1 = fma(2.0 * z.x, z.y, fma(z.x, z.x, -p1));
+  float z2x = z.x + z.x;
+  FF_FMA_PRECISE float e1 = fma(z2x, z.y, fma(z.x, z.x, -p1));
   float p2 = ff_op_mul(z.z, z.z);
-  precise float e2 = fma(2.0 * z.z, z.w, fma(z.z, z.z, -p2));
+  float z2z = z.z + z.z;
+  FF_FMA_PRECISE float e2 = fma(z2z, z.w, fma(z.z, z.z, -p2));
   vec2 s = ff_two_sum(p1, p2);
   float lo = ff_op_add(s.y, ff_op_add(e1, e2));
   return ff_quick_two_sum(s.x, lo);
 }
 vec4 cff_madd(vec4 acc, vec4 a, vec4 b) {
   float p1 = ff_op_mul(a.x, b.x);
-  precise float e1 = fma(a.y, b.x, fma(a.x, b.y, fma(a.x, b.x, -p1)));
+  FF_FMA_PRECISE float e1 = fma(a.y, b.x, fma(a.x, b.y, fma(a.x, b.x, -p1)));
   float p2 = ff_op_mul(a.z, b.z);
-  precise float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
+  FF_FMA_PRECISE float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
   vec2 sp = ff_two_sum(p1, -p2); vec2 sr = ff_two_sum(acc.x, sp.x);
   float lor = ff_op_add(ff_op_add(acc.y, sr.y), ff_op_add(sp.y, ff_op_sub(e1, e2)));
   vec2 re = ff_quick_two_sum(sr.x, lor);
 
   float p3 = ff_op_mul(a.x, b.z);
-  precise float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
+  FF_FMA_PRECISE float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
   float p4 = ff_op_mul(a.z, b.x);
-  precise float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
+  FF_FMA_PRECISE float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
   vec2 sq = ff_two_sum(p3, p4); vec2 si = ff_two_sum(acc.z, sq.x);
   float loi = ff_op_add(ff_op_add(acc.w, si.y), ff_op_add(sq.y, ff_op_add(e3, e4)));
   vec2 im = ff_quick_two_sum(si.x, loi);
@@ -356,16 +360,16 @@ vec4 cff_madd(vec4 acc, vec4 a, vec4 b) {
 }
 vec4 cff_madd_f32_def(vec4 acc, vec4 w, vec2 x) {
   float p1 = ff_op_mul(w.x, x.x);
-  precise float e1 = fma(w.y, x.x, fma(w.x, x.x, -p1));
+  FF_FMA_PRECISE float e1 = fma(w.y, x.x, fma(w.x, x.x, -p1));
   float p2 = ff_op_mul(w.z, x.y);
-  precise float e2 = fma(w.w, x.y, fma(w.z, x.y, -p2));
+  FF_FMA_PRECISE float e2 = fma(w.w, x.y, fma(w.z, x.y, -p2));
   vec2 sp = ff_two_sum(p1, -p2); vec2 sr = ff_two_sum(acc.x, sp.x);
   float lor = ff_op_add(ff_op_add(acc.y, sr.y), ff_op_add(sp.y, ff_op_sub(e1, e2)));
 
   float p3 = ff_op_mul(w.x, x.y);
-  precise float e3 = fma(w.y, x.y, fma(w.x, x.y, -p3));
+  FF_FMA_PRECISE float e3 = fma(w.y, x.y, fma(w.x, x.y, -p3));
   float p4 = ff_op_mul(w.z, x.x);
-  precise float e4 = fma(w.w, x.x, fma(w.z, x.x, -p4));
+  FF_FMA_PRECISE float e4 = fma(w.w, x.x, fma(w.z, x.x, -p4));
   vec2 sq = ff_two_sum(p3, p4); vec2 si = ff_two_sum(acc.z, sq.x);
   float loi = ff_op_add(ff_op_add(acc.w, si.y), ff_op_add(sq.y, ff_op_add(e3, e4)));
   return vec4(sr.x, lor, si.x, loi);
@@ -413,12 +417,17 @@ vec4 cff_madd_conj_f32_f32_def(vec4 acc, vec2 y, vec2 x) {
 vec4 cff_madd_conj_f32_f32(vec4 acc, vec2 y, vec2 x) { return cff_renorm(cff_madd_conj_f32_f32_def(acc, y, x)); }
 vec4 cff_mul_real(vec4 a, vec2 s) { return vec4(ff_mul(a.xy, s), ff_mul(a.zw, s)); }
 vec4 cff_div_real(vec4 a, vec2 s) {
+  float ax = abs(s.x);
+  if (ax < 1e-36 || ax > 1e36) return vec4(ff_div(a.xy, s), ff_div(a.zw, s));
   vec2 inv = ff_rcp(s);
   return vec4(ff_mul(a.xy, inv), ff_mul(a.zw, inv));
 }
 vec4 cff_div(vec4 a, vec4 b) {
-  vec2 invD = ff_rcp(cff_norm2(b));
+  vec2 d = cff_norm2(b);
   vec4 num = cff_mul(a, cff_conj(b));
+  float ad = abs(d.x);
+  if (ad < 1e-36 || ad > 1e36) return vec4(ff_div(num.xy, d), ff_div(num.zw, d));
+  vec2 invD = ff_rcp(d);
   return vec4(ff_mul(num.xy, invD), ff_mul(num.zw, invD));
 }
 vec2 cff_mag(vec4 x) {
@@ -606,8 +615,16 @@ inline bool fmaDisabledByEnv() noexcept {
                           std::getenv("BLAH2_GPU_FF_FMA"));
 }
 
-inline const char* pipelineCacheSuffix(bool fmaDisabled) noexcept {
-  return fmaDisabled ? "-dekker" : "";
+inline bool fmaExactOpsDisabledByEnv(const char* disableExactEnv) noexcept {
+  return disableExactEnv && *disableExactEnv && std::strcmp(disableExactEnv, "0") != 0;
+}
+inline bool fmaExactOpsDisabledByEnv() noexcept {
+  return fmaExactOpsDisabledByEnv(std::getenv("VECTORWARP_GPU_DISABLE_FMA_EXACT_OPS"));
+}
+
+inline const char* pipelineCacheSuffix(bool fmaDisabled, bool exactOpsDisabled = false) noexcept {
+  if (fmaDisabled) return "-dekker";
+  return exactOpsDisabled ? "-noexact" : "";
 }
 
 // glslang omits OpDecorate NoContraction on OpExtInst GLSL.std.450 Fma even for
@@ -672,14 +689,14 @@ vec2 ff_ln(vec2 a) {
   float ml = ldexp(a.y, -e);
   vec2 m = ff_quick_two_sum(mh, ml);
   if (m.x < 0.70710678) { m = vec2(m.x * 2.0, m.y * 2.0); e -= 1; }
-  // u = (m - 1) / (m + 1), |u| <= 0.1716; ln(m) = 2*u*(1 + u^2/3 + ... + u^12/13)
+  // u = (m - 1) / (m + 1), |u| <= 0.1716; ln(m) = 2*u*(1 + u^2/3 + ... + u^18/19)
   vec2 u = ff_div(ff_add_f32(m, -1.0), ff_add_f32(m, 1.0));
   vec2 u2 = ff_mul(u, u);
-  // High terms u^8/9 + u^10/11 + u^12/13 contribute <= 1e-7 relative to 1 -> full 48-bit accuracy in FP32.
+  // High terms u^8/9 .. u^18/19 contribute <= 1e-7 relative to 1 -> full 48-bit accuracy (<= 7.6e-15) in FP32.
 #ifdef FF_USE_FMA
-  float tail = fma(u2.x, fma(u2.x, 0.0769230769, 0.0909090909), 0.1111111111);
+  float tail = fma(u2.x, fma(u2.x, fma(u2.x, fma(u2.x, fma(u2.x, 0.0526315789, 0.0588235294), 0.0666666667), 0.0769230769), 0.0909090909), 0.1111111111);
 #else
-  float tail = (u2.x * (u2.x * 0.0769230769 + 0.0909090909)) + 0.1111111111;
+  float tail = (((((0.0526315789 * u2.x + 0.0588235294) * u2.x + 0.0666666667) * u2.x + 0.0769230769) * u2.x + 0.0909090909) * u2.x + 0.1111111111);
 #endif
   vec2 p = ff_add_sloppy(ff_mul_f32(u2, tail), vec2(0.142857149, -6.386212e-09));
   p = ff_add_sloppy(ff_mul(p, u2), vec2(0.200000003, -2.98023228e-09));

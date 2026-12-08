@@ -309,7 +309,7 @@ void emitTile(uint tileIdx){
  vec4 term=cff_mul(amp,laneOsc(lane)),step128=shStep128;
  for(uint j=first+lane;j<end;j+=128u){
   uvec4 b=raw[j]; vec4 x=vec4(ff_from_f64_bits(b.xy),ff_from_f64_bits(b.zw));
-  vec4 sub=cff_sub_sloppy(x,term);
+  vec4 sub=cff_sub(x,term);
   result[j]=uvec4(f64_bits_from_ff(sub.xy),f64_bits_from_ff(sub.zw));
   term=cff_mul_sloppy(term,step128);
  }

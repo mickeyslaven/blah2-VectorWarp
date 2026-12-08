@@ -541,7 +541,7 @@ void refineCell(uint i,uint lane){
    uint baseIdx=uint(cc)*m[32]+sh;
    for(uint c=0u;c<channels;++c){
     vec2 value=channelMaps[c*m[34]+baseIdx];
-    if(!finiteF(value))sh_abort=1u;
+    if(!finiteF(value))atomicOr(sh_abort,1u);
     else localMax=max(localMax,max(abs(value.x),abs(value.y)));
    }
   }
@@ -641,7 +641,7 @@ void refineCell(uint i,uint lane){
    barrier();
    if(lane<64u){
     uint r=lane>>3u,c=lane&7u;
-    if(r<channels&&c<channels&&(!finiteZ(sh_cov[lane])||!finiteZ(sh_inv[lane])))sh_abort=1u;
+    if(r<channels&&c<channels&&(!finiteZ(sh_cov[lane])||!finiteZ(sh_inv[lane])))atomicOr(sh_abort,1u);
    }
    barrier();
    if(sh_abort!=0u)return;
@@ -650,7 +650,7 @@ void refineCell(uint i,uint lane){
  if(lane<channels){
   vec2 val=channelMaps[lane*m[34]+column*m[32]+shifted];
   sh_values[lane]=val;
-  if(!finiteF(val))sh_valuesOk=0u;
+  if(!finiteF(val))atomicAnd(sh_valuesOk,0u);
  }
  barrier();
  bool adaptive=sh_adaptive!=0u;
@@ -658,13 +658,13 @@ void refineCell(uint i,uint lane){
   vec4 f=cff_zero();float invT=sh_invT;
   for(uint b=0u;b<channels;++b)f=cff_add(f,cff_mul(sh_inv[lane*8u+b],cff_from_vec2(sh_values[b]*invT)));
   sh_filtered[lane]=f;
-  if(!finiteZ(f))sh_filteredOk=0u;
+  if(!finiteZ(f))atomicAnd(sh_filteredOk,0u);
  }
  barrier();
  float localBest=-1.0;uint localBestBeam=0xffffffffu;
  for(uint beam=lane;beam<fine;beam+=128u){
   float power=beamScoreShared(beam,channels,adaptive);
-  if(power<-1.0)sh_abort=1u;
+  if(power<-1.0)atomicOr(sh_abort,1u);
   if(fine<=512u)sh_scores[beam]=power;
   if(power>localBest||(power>-1.0&&power==localBest&&beam<localBestBeam)){localBest=power;localBestBeam=beam;}
  }

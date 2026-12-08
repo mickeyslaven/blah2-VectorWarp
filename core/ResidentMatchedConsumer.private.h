@@ -143,7 +143,7 @@ public:
       }
       submit("resident coherent multi-bank batched",[&](VkCommandBuffer cb){
         preRecord(cb);
-        computeBarrier(cb);
+        barrier(cb);
         for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
           const auto& plan=plans[bank];
           const uint32_t chunkCap=chunkCaps[bank];
@@ -159,7 +159,7 @@ public:
             consume(cb,cfar_.familyDescriptorBuffer(),cfar_.outputBuffer(),cfar_.identityBuffer(),
               cfar_.batchStatusBuffer(),slots,phaseArg);
           }
-          computeBarrier(cb);
+          barrier(cb);
         }
       },[&]{
         const bool ranked=rank_.retireAfterFence();
