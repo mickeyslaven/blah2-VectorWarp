@@ -281,6 +281,7 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
     bank_=&banks_[b]; slots_=0; return true;
   }
   void reserveSharedBuffers(uint32_t maxSlots,uint32_t maxDepth) {
+    using namespace integration::matched_cfar;
     if(inFlight_) throw std::logic_error("Cannot reserve matched descriptor buffers while in flight");
     reserve(families_,uint64_t(maxSlots)*sizeof(Family),false);
     reserve(profiles_,uint64_t(maxSlots)*3*maxDepth*sizeof(Profile),false);
