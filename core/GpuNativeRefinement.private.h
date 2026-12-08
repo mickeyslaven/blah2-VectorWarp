@@ -885,19 +885,29 @@ layout(binding=3) buffer Surveillance { vec2 surv[]; };
 layout(binding=4) writeonly buffer Baseline { vec2 baseline[]; };
 layout(binding=5) writeonly buffer BaselineLo { vec2 baselineLo[]; };
 shared vec4 sw[64];
+shared vec2 sRef[192];
 // count=N, a=N, b=B, c=channel, d=blocks.
 void main() {
   uint ch=p.c;
   if(ch>=status[11]) return;
   uint lid=gl_LocalInvocationID.x;
+  uint wgBase=(gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x)*128u;
+  uint pad=p.b-1u;
+  uint tileLen=128u+pad;
   if(lid<p.b) sw[lid]=initial[ch*p.b+lid];
+  for(uint i=lid;i<tileLen;i+=128u) {
+    int srcIdx=int(wgBase)+int(i)-int(pad);
+    if(srcIdx<0) srcIdx+=int(p.a);
+    sRef[i]=(srcIdx<int(p.a))?ref[uint(srcIdx)]:vec2(0.0);
+  }
   memoryBarrierShared(); barrier();
-  uint j=index1(); if(j>=p.a) return;
+  uint j=wgBase+lid; if(j>=p.a) return;
   vec4 linAcc=vec4(0.0);
   uint linEnd=min(j+1u,p.b);
-  for(uint k=0u;k<linEnd;++k) linAcc=cff_madd_f32_def(linAcc,sw[k],ref[j-k]);
+  uint rAt=lid+pad;
+  for(uint k=0u;k<linEnd;++k) linAcc=cff_madd_f32_def(linAcc,sw[k],sRef[rAt-k]);
   vec4 circAcc=linAcc;
-  for(uint k=linEnd;k<p.b;++k) circAcc=cff_madd_f32_def(circAcc,sw[k],ref[p.a+j-k]);
+  for(uint k=linEnd;k<p.b;++k) circAcc=cff_madd_f32_def(circAcc,sw[k],sRef[rAt-k]);
   linAcc=cff_renorm(linAcc);
   circAcc=cff_renorm(circAcc);
   vec2 linRe=linAcc.xy, linIm=linAcc.zw;
@@ -921,17 +931,26 @@ layout(binding=3) readonly buffer Baseline { vec2 baseline[]; };
 layout(binding=4) readonly buffer BaselineLo { vec2 baselineLo[]; };
 layout(binding=5) writeonly buffer Estimate { vec2 estimate[]; };
 shared vec4 sw[64];
+shared vec2 sRef[192];
 // count=N, a=N, b=B, c=channel|(keepSeparate?0x80000000:0), d=0.
 void main() {
   uint ch=p.c&0x7fffffffu;
   if(ch>=status[11]) return;
   uint lid=gl_LocalInvocationID.x;
+  uint wgBase=(gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x)*128u;
+  uint pad=p.b-1u;
+  uint tileLen=128u+pad;
   if(lid<p.b) sw[lid]=solution[ch*p.b+lid];
+  for(uint i=lid;i<tileLen;i+=128u) {
+    int srcIdx=int(wgBase)+int(i)-int(pad);
+    sRef[i]=(srcIdx>=0 && srcIdx<int(p.a))?ref[uint(srcIdx)]:vec2(0.0);
+  }
   memoryBarrierShared(); barrier();
-  uint j=index1(); if(j>=p.a) return;
+  uint j=wgBase+lid; if(j>=p.a) return;
   vec4 corrAcc=vec4(0.0);
   uint linEnd=min(j+1u,p.b);
-  for(uint k=0u;k<linEnd;++k) corrAcc=cff_madd_f32_def(corrAcc,sw[k],ref[j-k]);
+  uint rAt=lid+pad;
+  for(uint k=0u;k<linEnd;++k) corrAcc=cff_madd_f32_def(corrAcc,sw[k],sRef[rAt-k]);
   corrAcc=cff_renorm(corrAcc);
   vec2 corrRe=corrAcc.xy, corrIm=corrAcc.zw;
   vec2 lo=baselineLo[ch*p.a+j];
@@ -1173,9 +1192,9 @@ public:
     barrier(command);
     vkCmdFillBuffer(command, autoScratch_->handle, 0, uint64_t(channels_) * fft_ * 16, 0);
     barrier(command);
-    for(uint32_t ch=0; ch<channels_; ++ch) {
-      for(uint32_t first=0; first<blocks_; first+=tileBlocks) {
-        const uint32_t valid=std::min(tileBlocks, blocks_-first);
+    for(uint32_t first=0; first<blocks_; first+=tileBlocks) {
+      const uint32_t valid=std::min(tileBlocks, blocks_-first);
+      for(uint32_t ch=0; ch<channels_; ++ch) {
         corrPack_->append(command, {tileBlocks*fft_, samples_, bins_, ch, int32_t(first)});
         computeBarrier(command);
         workPlan_->append(command, -1);
@@ -1225,10 +1244,9 @@ public:
   }
   void appendBaseline(VkCommandBuffer command) {
     if(directFir_) {
-      for(uint32_t channel=0;channel<channels_;++channel) {
+      for(uint32_t channel=0;channel<channels_;++channel)
         residualDirect_->append(command,{samples_,samples_,bins_,channel,int32_t(blocks_)});
-        computeBarrier(command);
-      }
+      computeBarrier(command);
       return;
     }
     weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
@@ -1252,10 +1270,9 @@ public:
   void appendCorrectionAndMerge(VkCommandBuffer command,bool keepSeparate=false) {
     if(directFir_) {
       const uint32_t flag=keepSeparate?0x80000000u:0u;
-      for(uint32_t channel=0;channel<channels_;++channel) {
+      for(uint32_t channel=0;channel<channels_;++channel)
         mergeDirect_->append(command,{samples_,samples_,bins_,channel|flag,0});
-        computeBarrier(command);
-      }
+      computeBarrier(command);
       return;
     }
     barrier(command);

@@ -566,7 +566,7 @@ public:
   constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
   metadata_=std::make_unique<Buffer>(context,metaWords*4,host,
-   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):preferred);
+   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|preferred):preferred);
   if(!productsOnly){
    const uint64_t phaseCount=shape_.folded?uint64_t(shape_.decimation)+shape_.bins:1;
    if(phaseCount*16>context.candidate.properties.limits.maxStorageBufferRange)throw std::runtime_error("Spectrum phase storage unsupported");
@@ -682,14 +682,14 @@ public:
   timestamps_->begin(command,0);
   if(config_.mode==ReferenceMode::capturedArray){
    kernels_[0]->append(command,{1,0,0,0,0});
-   barrier(command);
+   computeBarrier(command);
    const uint32_t count=uint32_t(config_.referenceChannels.size());
    kernels_[1]->append(command,{covariance_.partials,0,covariance_.tileObservations,covariance_.tiles,0});
-   barrier(command);
+   computeBarrier(command);
    kernels_[1]->append(command,{count*count,1,covariance_.tileObservations,covariance_.tiles,0});
-   barrier(command);
+   computeBarrier(command);
    kernels_[2]->append(command,{1,0,0,0,0});
-   barrier(command);
+   computeBarrier(command);
   }
   timestamps_->end(command,0);
   timestamps_->begin(command,1);
@@ -698,21 +698,21 @@ public:
    barrier(command);
   }else{
    kernels_[3]->append(command,{samples_,0,0,0,0});
-   barrier(command);
+   computeBarrier(command);
   }
   if(config_.mode==ReferenceMode::capturedArray){
    kernels_[4]->append(command,{1,0,0,0,0});
-   barrier(command);
+   computeBarrier(command);
    kernels_[5]->append(command,{samples_,0,0,0,0});
-   barrier(command);
+   computeBarrier(command);
   }
   if(atsc_)atsc_->append(command);
   if(anchorPilot_) {
    const uint32_t groups=samples_<=4096?1u:std::min<uint32_t>(1024u,
      std::min<uint32_t>((samples_+2047u)/2048u,std::max<uint32_t>(1u,uint32_t(work_.bytes/32u))));
-   if(groups==1u){anchorPilot_->append(command,{128,config_.pilotAnchor,0,0,0});barrier(command);}
-   else{anchorPilot_->append(command,{groups*128u,config_.pilotAnchor,1,groups,0});barrier(command);
-        anchorPilot_->append(command,{128,config_.pilotAnchor,2,groups,0});barrier(command);}
+   if(groups==1u){anchorPilot_->append(command,{128,config_.pilotAnchor,0,0,0});computeBarrier(command);}
+   else{anchorPilot_->append(command,{groups*128u,config_.pilotAnchor,1,groups,0});computeBarrier(command);
+        anchorPilot_->append(command,{128,config_.pilotAnchor,2,groups,0});computeBarrier(command);}
   }
   timestamps_->end(command,1);
   if(productsOnly_)return;

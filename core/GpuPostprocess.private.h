@@ -262,7 +262,7 @@ void main(){
   return;
  }
  if(p.a==1u){uint delayWidth=2u*m[76]+1u,dopplerWidth=2u*m[93]+1u,total=dopplerWidth*delayWidth;
-  uint ring=m[74],newest=m[79],cells=m[34],cols=m[33],rows=m[32],offTable=m[35];
+  uint ring=m[74],newest=m[79],slot0=newest%ring,cells=m[34],cols=m[33],rows=m[32],offTable=m[35];
   if((m[78]&2u)!=0u){
    float best2=-1.0,best4=-1.0,best8=-1.0;
    uint code2=0u,code4=0u,code8=0u;
@@ -276,7 +276,7 @@ void main(){
      int offset=offTable==0u?0:int(m[offBase+age]);
      int cc=int(column)-dc*int(age)-offset;
      if(cc<0||cc>=int(cols))break;
-     uint slot=(newest+ring-(age%ring))%ring,at=slot*cells+uint(rr)*cols+uint(cc);
+     uint slot=slot0>=age?slot0-age:slot0+ring-age,at=slot*cells+uint(rr)*cols+uint(cc);
      float value=history32[at];compatible=compatible&&(m[77]==0xffffffffu||angleCompatible(currentBeam,angleHistory[at]));
      if(!compatible||isnan(value)||isinf(value)||value<0.0)break;sum+=value;uint length=age+1u;
      if(length==2u){float v=sum*0.5;if(v>best2){best2=v;code2=path;}}
@@ -303,7 +303,7 @@ void main(){
      int offset=offTable==0u?0:int(m[offBase+age]);
      int cc=int(column)-dc*int(age)-offset;
      if(cc<0||cc>=int(cols))break;
-     uint slot=(newest+ring-(age%ring))%ring,at=slot*cells+uint(rr)*cols+uint(cc);
+     uint slot=slot0>=age?slot0-age:slot0+ring-age,at=slot*cells+uint(rr)*cols+uint(cc);
      vec2 value=ff_from_f64_bits(history[at]);compatible=compatible&&(m[77]==0xffffffffu||angleCompatible(currentBeam,angleHistory[at]));
      if(!compatible||!finiteD(value)||value.x<0.0)break;sum=ff_add(sum,value);uint length=age+1u;
      if(length==2u){vec2 v=ff_mul_f32(sum,0.5);if(temporalPathBetter(v,best2,false)){best2=v;code2=path;}}
@@ -1117,7 +1117,7 @@ void main(){
    int spanStart=max(0,int(colBase)-offset-maxReach);
    int spanEnd=min(int(cols),int(colBase)+128-offset+maxReach);
    uint spanLen=spanEnd>spanStart?uint(spanEnd-spanStart):0u;
-   uint slot=(newest+ring-(age%ring))%ring;
+   uint slot=slot0>=age?slot0-age:slot0+ring-age;
    uint rowOff=slot*cells+uint(rr)*cols+uint(spanStart);
    for(uint k=lane;k<spanLen;k+=128u){
     tbdShPower[k]=history32[rowOff+k];
@@ -1198,11 +1198,11 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(bool replay
 // Shared by the production seam and test-local binding of these same kernels.
 inline void appendStableCompaction(VkCommandBuffer command,Kernel& count,Kernel& prefix,Kernel& scatter,uint32_t cells,uint32_t kind){
  count.append(command,{cells,kind,0,0,0});
- barrier(command);
+ computeBarrier(command);
  prefix.append(command,{1,kind,0,0,0});
- barrier(command);
+ computeBarrier(command);
  scatter.append(command,{cells,kind,0,0,0});
- barrier(command);
+ computeBarrier(command);
 }
 inline void appendStableCompaction(VkCommandBuffer command,const std::vector<std::unique_ptr<Kernel>>& kernels,uint32_t cells,uint32_t kind){
  appendStableCompaction(command,*kernels[6],*kernels[8],*kernels[9],cells,kind);
@@ -1417,7 +1417,7 @@ public:
   if(uint64_t(words.size())*4>context.candidate.properties.limits.maxStorageBufferRange)
    throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED metadata storage range");
   metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
+   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
   std::memcpy(metadata_->mapped,words.data(),words.size()*4);
   metadata_->flush(0,metadata_->bytes);
   const bool deviceHistory=productsOnly||config.deviceHistory;
@@ -1549,39 +1549,40 @@ public:
   if(useTiled32_){
    if(!levelsFused){
     kernels_[0]->append(command,{layout_.cells,1,0,0,0});
-    barrier(command);
+    computeBarrier(command);
    }
    const uint32_t tilesPerRow=(columns_+127u)/128u;
    const uint32_t tiledCells=rows_*tilesPerRow*128u;
    kernels_[16]->append(command,{tiledCells,0,tilesPerRow,0,0});
-   barrier(command);
+   computeBarrier(command);
    timestamps_->end(command,0);
    timestamps_->begin(command,1);
    for(uint32_t pass=1;pass<=banks+2u;++pass){
     const uint32_t reportMetrics=(pass==banks+2u)?1u:0u;
-    kernels_[1]->append(command,{layout_.cells,pass,reportMetrics,0,0});barrier(command);
-    kernels_[13]->append(command,{1,pass,0,0,0});barrier(command);
-    kernels_[15]->append(command,{tiledCells,pass,tilesPerRow,uint32_t(config_.guard+config_.train),int32_t(survivorCap_)});barrier(command);
+    kernels_[1]->append(command,{layout_.cells,pass,reportMetrics,0,0});computeBarrier(command);
+    kernels_[13]->append(command,{1,pass,0,0,0});computeBarrier(command);
+    kernels_[15]->append(command,{tiledCells,pass,tilesPerRow,uint32_t(config_.guard+config_.train),int32_t(survivorCap_)});computeBarrier(command);
    }
    timestamps_->end(command,1);
    for(uint32_t stage=2;stage<=3;++stage){timestamps_->begin(command,stage);
-    for(uint32_t pass=1;pass<=banks+2u;++pass){kernels_[stage+2]->append(command,{layout_.cells,0,pass,0,int32_t(survivorCap_)});barrier(command);}
+    for(uint32_t pass=1;pass<=banks+2u;++pass)kernels_[stage+2]->append(command,{layout_.cells,0,pass,0,int32_t(survivorCap_)});
+    computeBarrier(command);
     timestamps_->end(command,stage);}
    timestamps_->begin(command,4);
-   kernels_[14]->append(command,{layout_.cells,0,0,0,int32_t(survivorCap_)});barrier(command);
-   if(survivorCap_!=0u){kernels_[14]->append(command,{layout_.cells,5,0,0,int32_t(survivorCap_)});barrier(command);}
-   for(uint32_t pass=1;pass<=banks+2u;++pass){kernels_[14]->append(command,{layout_.cells,1,pass,0,int32_t(survivorCap_)});barrier(command);}
-   kernels_[14]->append(command,{layout_.cells,2,0,0,int32_t(survivorCap_)});barrier(command);
-   kernels_[14]->append(command,{layout_.cells,3,0,0,int32_t(survivorCap_)});barrier(command);
-   kernels_[14]->append(command,{layout_.cells,4,0,0,int32_t(survivorCap_)});barrier(command);
-   if(config_.beamCount){kernels_[12]->append(command,{layout_.cells,0,0,0,int32_t(survivorCap_)});barrier(command);}
+   kernels_[14]->append(command,{layout_.cells,0,0,0,int32_t(survivorCap_)});computeBarrier(command);
+   if(survivorCap_!=0u){kernels_[14]->append(command,{layout_.cells,5,0,0,int32_t(survivorCap_)});computeBarrier(command);}
+   for(uint32_t pass=1;pass<=banks+2u;++pass){kernels_[14]->append(command,{layout_.cells,1,pass,0,int32_t(survivorCap_)});computeBarrier(command);}
+   kernels_[14]->append(command,{layout_.cells,2,0,0,int32_t(survivorCap_)});computeBarrier(command);
+   kernels_[14]->append(command,{layout_.cells,3,0,0,int32_t(survivorCap_)});computeBarrier(command);
+   kernels_[14]->append(command,{layout_.cells,4,0,0,int32_t(survivorCap_)});computeBarrier(command);
+   if(config_.beamCount){kernels_[12]->append(command,{layout_.cells,0,0,0,int32_t(survivorCap_)});computeBarrier(command);}
    appendStableCompaction(command,kernels_,layout_.cells,0);
    kernels_[7]->append(command,{layout_.cells,0,0,0,0});
-   barrier(command);
+   computeBarrier(command);
    timestamps_->end(command,4);
    timestamps_->begin(command,5);
    timestamps_->end(command,5);
-   kernels_[11]->append(command,{1,0,0,0,0});barrier(command);
+   kernels_[11]->append(command,{1,0,0,0,0});computeBarrier(command);
    return;
   }
   kernels_[0]->append(command,{layout_.cells,0,0,0,0});

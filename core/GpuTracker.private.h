@@ -353,6 +353,7 @@ void main(){uint i=indexOf();if(m[0]!=0u||m[2]!=2u)return;
 const char* associateBody=R"glsl(
 shared vec2 distances[128];shared uint identities[128];
 void main(){uint lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u)return;
+ uint lPairs=0u,lClaimed=0u,lDelayRej=0u,lDopplerRej=0u,lInnovRej=0u,lSpatialRej=0u,lInGate=0u;
  for(uint i=0u;i<m[18];++i){uint r=record(i),w=work(i),previousSpatial=latestSpatial(r),state=src(r+14u);vec2 dp=md(w),vp=md(w+2u),cpi=md(42u);
   bool expiredTentative=(src(r+12u)&0x40000000u)==0u&&
     !greater64(uvec2(m[40],0u),pairS(r+8u));
@@ -372,16 +373,19 @@ void main(){uint lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u)return;
    (!adaptiveAssociation||(gateTime.x>0.0&&q.x>0.0&&finiteD(span)));if(m[19]>0u&&!validGate)reject(305u);
   vec2 best=ff_pos_inf();uint match=0xffffffffu;
   for(uint j=lane;j<m[19];j+=128u){uint at=m[5]+8u*j;vec2 delay=sd(at),doppler=sd(at+2u);
-   diagnosticAdd(DIAG_pairs,1u);
+   ++lPairs;
    AssociationDecision decision=associationDecision(delay,doppler,dp,vp,cpi,adaptiveAssociation,
     gateTime,span,q,normalizedInnovationGate(),associationNis());
    if(!decision.valid)reject(305u);
-   if(s[m[6]+j]!=0u)diagnosticAdd(DIAG_pairClaimed,1u);
-   else if(!decision.accepted)diagnosticAdd(decision.rejection==2u?DIAG_pairDelayRejected:
-    decision.rejection==4u?DIAG_pairDopplerRejected:DIAG_pairInnovationRejected,1u);
-   else if(!bearingCompatible(previousSpatial,detectionSpatial(j)))diagnosticAdd(DIAG_pairSpatialRejected,1u);
-   else diagnosticAdd(DIAG_pairInGate,1u);
-   if(decision.accepted&&s[m[6]+j]==0u&&bearingCompatible(previousSpatial,detectionSpatial(j))){
+   bool unclaimed=s[m[6]+j]==0u;
+   if(!unclaimed)++lClaimed;
+   else if(!decision.accepted){
+    if(decision.rejection==2u)++lDelayRej;
+    else if(decision.rejection==4u)++lDopplerRej;
+    else ++lInnovRej;
+   }else if(!bearingCompatible(previousSpatial,detectionSpatial(j)))++lSpatialRej;
+   else{
+    ++lInGate;
     vec2 distance=decision.distance;
     if(!finiteD(distance))reject(305u);else if(ff_lt(distance,best)){best=distance;match=j;}
    }}
@@ -431,6 +435,13 @@ void main(){uint lane=gl_LocalInvocationID.x;if(m[0]!=0u||m[2]!=2u)return;
   }
   memoryBarrierBuffer();barrier();if(m[0]!=0u)return;
  }
+ if(lPairs!=0u)diagnosticAdd(DIAG_pairs,lPairs);
+ if(lClaimed!=0u)diagnosticAdd(DIAG_pairClaimed,lClaimed);
+ if(lDelayRej!=0u)diagnosticAdd(DIAG_pairDelayRejected,lDelayRej);
+ if(lDopplerRej!=0u)diagnosticAdd(DIAG_pairDopplerRejected,lDopplerRej);
+ if(lInnovRej!=0u)diagnosticAdd(DIAG_pairInnovationRejected,lInnovRej);
+ if(lSpatialRej!=0u)diagnosticAdd(DIAG_pairSpatialRejected,lSpatialRej);
+ if(lInGate!=0u)diagnosticAdd(DIAG_pairInGate,lInGate);
 }
 )glsl";
 const char* unmatchedCountBody=R"glsl(
@@ -756,7 +767,7 @@ class Stage {
   check(vkEndCommandBuffer(command.command),"tracker command recording");
   submit(command.command);}
  void append(VkCommandBuffer command,uint32_t kernel,uint32_t count){kernels_[kernel]->append(command,{count,0,0,0,0});
- barrier(command);}
+ computeBarrier(command);}
  void stagePersistence(VkCommandBuffer command){
   if(ridgeCapacity_){
    const auto words=ridgeWords(),base=8u+2u*endpointWords();
@@ -896,20 +907,18 @@ public:
   banks_[0]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
   banks_[1]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
   metadata_=std::make_unique<Buffer>(context,admission_.stageBytes,host,preferred);
-  clutterPersistence_=std::make_unique<Buffer>(context,persistenceBytes(config.stationaryClutter,cells),host,preferred);
-  std::memset(clutterPersistence_->mapped,0,size_t(clutterPersistence_->bytes));
-  auto* persistence=static_cast<uint32_t*>(clutterPersistence_->mapped);
-  persistence[0]=config.stationaryClutter;
-  persistence[1]=config.stationaryPersistenceCpis;
-  persistence[11]=config.maximumStationaryCells;
-  std::memcpy(persistence+2,&config.stationaryMaxDopplerHz,8);
+  clutterPersistence_=std::make_unique<Buffer>(context,persistenceBytes(config.stationaryClutter,cells),VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  std::array<uint32_t,clutterHeaderWords> persistenceHeader{};
+  persistenceHeader[0]=config.stationaryClutter;
+  persistenceHeader[1]=config.stationaryPersistenceCpis;
+  persistenceHeader[11]=config.maximumStationaryCells;
+  std::memcpy(persistenceHeader.data()+2,&config.stationaryMaxDopplerHz,8);
   const auto retirement=stationaryRetirementPolicy(config.stationaryClutter,
     config.cpi,config.stationaryPersistenceCpis);
-  persistence[4]=retirement.samples;
-  persistence[5]=retirement.minimumAssociated;
-  std::memcpy(persistence+6,&retirement.maxDelaySpan,8);
-  std::memcpy(persistence+8,&retirement.maxDopplerSpanHz,8);
-  clutterPersistence_->flush(0,clutterPersistence_->bytes);
+  persistenceHeader[4]=retirement.samples;
+  persistenceHeader[5]=retirement.minimumAssociated;
+  std::memcpy(persistenceHeader.data()+6,&retirement.maxDelaySpan,8);
+  std::memcpy(persistenceHeader.data()+8,&retirement.maxDopplerSpanHz,8);
   std::memset(metadata_->mapped,0,size_t(metadata_->bytes));
   putDouble(static_cast<uint32_t*>(metadata_->mapped),minInitiationSnrWord,config.minInitiationSnrDb);
   metadata_->flush(0,metadata_->bytes);
@@ -931,7 +940,15 @@ public:
   }
   for(const auto& source:shaderSources(canonicalProducts_!=nullptr,ridgeCapacity_!=0u))kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
   setup({},0);
-  commands([&](VkCommandBuffer command){timestamps_->begin(command,6);append(command,0,1);timestamps_->end(command,6);});
+  commands([&](VkCommandBuffer command){
+   timestamps_->begin(command,6);
+   vkCmdFillBuffer(command,clutterPersistence_->handle,0,clutterPersistence_->bytes,0);
+   barrier(command);
+   vkCmdUpdateBuffer(command,clutterPersistence_->handle,0,sizeof(persistenceHeader),persistenceHeader.data());
+   barrier(command);
+   append(command,0,1);
+   timestamps_->end(command,6);
+  });
  if(!canonicalProducts_)std::cerr<<"GPU_TRACKER_READY capacity="<<config.capacity<<" history="<<admission_.historyCount<<" record_bytes="<<admission_.recordWords*4<<" bank_bytes="<<uint64_t(admission_.bankWords)*4<<" stage_bytes="<<admission_.stageBytes<<" requested_bytes="<<admission_.totalBytes<<" normalized_innovation_gate="<<config.normalizedInnovationGate<<" gpu_initialize_ms="<<timestamps_->milliseconds(6)<<" selected_live_capacity=0\n";
  }
  bool pending()const{return pending_;}

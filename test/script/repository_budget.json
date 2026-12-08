@@ -20572,6 +20572,74 @@
           2345
         ]
       }
+    },
+    {
+      "owner": "perf/gpu-pr3-clutter-cfar-tracker-uma",
+      "purpose": "Clutter sRef[192] shmem tiling + first-outer SLC locality, MatchedFamilyCfar O(1) closed-form trainCount, GpuTracker pure DEVICE_LOCAL clutterPersistence + register-accumulated association diagnostics, GpuPostprocess modulo-free ring stepping + parallel centroid/interpolation + HOST_CACHED metadata, and computeBarrier upgrades",
+      "rejected_reuse": "Per-pair global atomics in tracker association, per-family prefix barriers in MatchedFamilyCfar, redundant ALL_COMMANDS drains, and uncached host-visible clutterPersistence caused avoidable synchronization and memory stalls",
+      "cleanup_plan": "Keep single canonical Vulkan clutter, CFAR, postprocess, calibration, and tracker stages within exact budget ceilings",
+      "changes": {
+        "context_characters:native-integration": [
+          1062544,
+          1063203
+        ],
+        "context_characters:production": [
+          9956416,
+          9959454
+        ],
+        "context_characters:qualified-private-gpu": [
+          1026118,
+          1028497
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          354235,
+          354894
+        ],
+        "context_lines:native-integration": [
+          19229,
+          19242
+        ],
+        "context_lines:production": [
+          183961,
+          184031
+        ],
+        "context_lines:qualified-private-gpu": [
+          19504,
+          19561
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7249,
+          7262
+        ],
+        "context_tokens:native-integration": [
+          272798,
+          273013
+        ],
+        "context_tokens:production": [
+          2526774,
+          2527579
+        ],
+        "context_tokens:qualified-private-gpu": [
+          299972,
+          300562
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          98287,
+          98502
+        ],
+        "lines:core": [
+          19504,
+          19561
+        ],
+        "lines:src": [
+          77113,
+          77126
+        ],
+        "oversized_lines:core/GpuPostprocess.private.h": [
+          1829,
+          1830
+        ]
+      }
     }
   ],
   "context_snapshot": {
