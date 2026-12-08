@@ -94,8 +94,8 @@ public:
       throw std::invalid_argument("Resident fused reduction bindings invalid");
     return fusedPipeline(refinePhase,phaseHoisted,compactOut,bindings);
   }
-  void recordFusedNativeBanks(VkCommandBuffer cb,Kernel& kernel,const integration::coherent_gpu::FusedReductionPush& push){
-    kernel.appendWide(cb,push,push.count);
+  void recordFusedNativeBanks(VkCommandBuffer cb,Kernel& kernel,const integration::coherent_gpu::FusedReductionPush& push,uint32_t totalInvocations=0u){
+    kernel.appendWide(cb,push,totalInvocations?totalInvocations:push.count);
   }
   void prewarmNativeBanks(bool refineDopplerPhase){
     if(portable_?!ctx_.cafRingPortableFloat32:!ctx_.residentReductionFloat64Enabled)return;

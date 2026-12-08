@@ -643,32 +643,60 @@ void fastFp32Cell(uint cell,uint guide,uint outputAt) {
       uint phaseAt=b+22u+4u*age;
       vf[age]=multiplyF(vf[age],vec2(uintBitsToFloat(readU(phaseAt)),uintBitsToFloat(readU(phaseAt+1u))));
     }
-    vec2 transformedF[16];
-    if(transformDirection!=0u)
-      canonicalTransformF(vf,transformDirection==1u?1.0:-1.0,transformedF);
     float pathBestF=-1.0;
-    float denomF=float(bankDepth)*powerF, minPowF=minF*denomF, maxPowF=(1.0+1e-4)*denomF;
+    float denomF=float(bankDepth)*powerF;
     if(isnan(denomF)||isinf(denomF)) { repair=true; break; }
     vec2 pathSumF=vec2(0.0); uint bestTrialF=0u;
-    for(uint trial=0u;trial<bankTrials;++trial) {
-      vec2 sumF=vec2(0.0);
-      if(transformDirection!=0u) {
-        uint bin=trial==0u?0u:trial<=bankDepth?trial+bankDepth-1u:trial-bankDepth;
-        sumF=transformedF[bin];
-      } else for(uint age=0u;age<bankDepth;++age) {
-        uint residualAt=36u+4u*(trial*8u+age);
-        vec2 rotated=vf[age];
-        if(bankTrials>1u) rotated=multiplyF(rotated,vec2(readF32(residualAt),readF32(residualAt+2u)));
-        sumF+=rotated;
+    if(transformDirection!=0u) {
+      float dir=transformDirection==1u?1.0:-1.0;
+      if(bankDepth==2u) {
+        float d0=dot(vf[0],vf[1]);
+        float c0=dir*(vf[0].y*vf[1].x-vf[0].x*vf[1].y);
+        float ad=abs(d0), ac=abs(c0);
+        if(ad>=ac) {
+          pathBestF=powerF+2.0*ad; bestTrialF=d0>=0.0?0u:1u;
+          pathSumF=d0>=0.0?(vf[0]+vf[1]):(vf[0]-vf[1]);
+        } else {
+          pathBestF=powerF+2.0*ac; bestTrialF=c0<=0.0?2u:3u;
+          vec2 q1=quarterTurnF(vf[1],dir);
+          pathSumF=c0<=0.0?(vf[0]-q1):(vf[0]+q1);
+        }
+      } else {
+        vec2 transformedF[16];
+        canonicalTransformF(vf,dir,transformedF);
+        for(uint k=0u;k<bankDepth;++k) {
+          vec2 sP=transformedF[k], sM=transformedF[k+bankDepth];
+          uint trP=k==0u?0u:(k+bankDepth), trM=k+1u;
+          float spP=dot(sP,sP), spM=dot(sM,sM);
+          bool pickP=spP>spM||(spP==spM&&trP<trM);
+          float sp=pickP?spP:spM; uint tr=pickP?trP:trM;
+          if(sp>pathBestF||(sp==pathBestF&&tr<bestTrialF)) {
+            pathBestF=sp; pathSumF=pickP?sP:sM; bestTrialF=tr;
+          }
+        }
       }
-      float sumPowerF=dot(sumF,sumF);
-      if(isnan(sumPowerF)||isinf(sumPowerF)) { repair=true; break; }
-      if(sumPowerF<=0.0||sumPowerF<minPowF||sumPowerF>maxPowF||sumPowerF<=pathBestF) continue;
-      pathBestF=sumPowerF; pathSumF=sumF; bestTrialF=trial;
+      if(isnan(pathBestF)||isinf(pathBestF)) { repair=true; break; }
+      if(pathBestF<=0.0) pathBestF=-1.0;
+    } else {
+      float minPowF=minF*denomF, maxPowF=(1.0+1e-4)*denomF;
+      for(uint trial=0u;trial<bankTrials;++trial) {
+        vec2 sumF=vec2(0.0);
+        for(uint age=0u;age<bankDepth;++age) {
+          uint residualAt=36u+4u*(trial*8u+age);
+          vec2 rotated=vf[age];
+          if(bankTrials>1u) rotated=multiplyF(rotated,vec2(readF32(residualAt),readF32(residualAt+2u)));
+          sumF+=rotated;
+        }
+        float sumPowerF=dot(sumF,sumF);
+        if(isnan(sumPowerF)||isinf(sumPowerF)) { repair=true; break; }
+        if(sumPowerF<=0.0||sumPowerF<minPowF||sumPowerF>maxPowF||sumPowerF<=pathBestF) continue;
+        pathBestF=sumPowerF; pathSumF=sumF; bestTrialF=trial;
+      }
     }
     if(repair) break;
     if(pathBestF<0.0) continue;
     if(minF>0.0) {
+      if(pathBestF<minF*denomF) continue;
       float pathCoherenceF=pathBestF/denomF;
       if(isnan(pathCoherenceF)||isinf(pathCoherenceF)) { repair=true; break; }
       if(pathCoherenceF<minF||pathCoherenceF>1.0+1e-4) continue;
@@ -778,6 +806,9 @@ layout(push_constant) uniform FusedParams {
   uint checkStamp;
 } p;
 )glsl") + float_float::glsl + R"glsl(
+shared vec2 shAge[7][192];
+shared int shMinS[7];
+shared uint shTileOk[7];
 shared vec2 shM0[128], shM1[128], shM2[128];
 vec2 readSample32(uint i) {
   return vec2(uintBitsToFloat(sampleWords[2u*i]), uintBitsToFloat(sampleWords[2u*i+1u]));
@@ -793,22 +824,99 @@ void padded8C(vec2 a, vec2 b, vec2 c, vec2 d, float dir, out vec2 bins[8]) {
   vec2 ev[4], od[4];
   padded4C(a, c, dir, ev); padded4C(b, d, dir, od);
   const float h = 0.7071067811865475;
-  vec2 t1 = mulC(od[1], vec2(h, dir*h));
+  vec2 t1 = h * vec2(od[1].x - dir*od[1].y, dir*od[1].x + od[1].y);
   vec2 t2 = qTurn(od[2], dir);
-  vec2 t3 = mulC(od[3], vec2(-h, dir*h));
+  vec2 t3 = h * vec2(-od[3].x - dir*od[3].y, dir*od[3].x - od[3].y);
   bins[0] = ev[0] + od[0]; bins[4] = ev[0] - od[0];
   bins[1] = ev[1] + t1;    bins[5] = ev[1] - t1;
   bins[2] = ev[2] + t2;    bins[6] = ev[2] - t2;
   bins[3] = ev[3] + t3;    bins[7] = ev[3] - t3;
 }
-void checkTrial(vec2 sm, uint tr, float minP, float maxP,
-                inout float pathBest, inout vec2 pathSum, inout uint bestTr, inout bool rep) {
-  float sp = dot(sm, sm);
-  if (isnan(sp) || isinf(sp)) { rep = true; return; }
-  if (sp > 0.0 && sp >= minP && sp <= maxP &&
-      (sp > pathBest || (sp == pathBest && tr < bestTr))) {
-    pathBest = sp; pathSum = sm; bestTr = tr;
+vec2 padded4One(vec2 a, vec2 b, float dir, uint j) {
+  if (j == 0u) return a + b;
+  if (j == 2u) return a - b;
+  vec2 qb = qTurn(b, dir);
+  return j == 1u ? (a + qb) : (a - qb);
+}
+vec2 padded8One(vec2 a, vec2 b, vec2 c, vec2 d, float dir, uint k) {
+  uint j = k & 3u;
+  vec2 e = padded4One(a, c, dir, j);
+  vec2 o = padded4One(b, d, dir, j);
+  const float h = 0.7071067811865475;
+  vec2 t = o;
+  if (j == 1u) t = h * vec2(o.x - dir*o.y, dir*o.x + o.y);
+  else if (j == 2u) t = qTurn(o, dir);
+  else if (j == 3u) t = h * vec2(-o.x - dir*o.y, dir*o.x - o.y);
+  return k < 4u ? (e + t) : (e - t);
+}
+void checkPair(vec2 e, vec2 t, uint trP, uint trM, inout float pathBest, inout uint bestTr) {
+  float cr = dot(e, t);
+  float sp = dot(e, e) + dot(t, t) + 2.0 * abs(cr);
+  uint tr = (cr > 0.0 || (cr == 0.0 && trP < trM)) ? trP : trM;
+  if (sp > pathBest || (sp == pathBest && tr < bestTr)) {
+    pathBest = sp; bestTr = tr;
   }
+}
+vec2 loadAgeSample(uint rowSampleBase, uint a, uint dfIdx, uint pb, uint col, uint lane) {
+  int sh = int(meta[pb + 6u + a]);
+  if (shTileOk[a - 1u] != 0u) return shAge[a - 1u][lane + uint(sh - shMinS[a - 1u])];
+  return readSample32(rowSampleBase + (1u + (a - 1u) * p.nDf + dfIdx) * p.cols + uint(int(col) + sh));
+}
+vec2 reconstructSum(uint bank, uint bestPath, uint bestTr, float bestSc, float dir,
+                    uint rowSampleBase, uint rowPathBase, vec2 v0raw, uint col) {
+  uint dfIdx = bestPath / p.nDx;
+  uint pb = rowPathBase + bestPath * 36u;
+  float invSc = (bestSc == 1.0) ? 1.0 : (1.0 / bestSc);
+  vec2 a0 = v0raw;
+  if (phaseHoisted == 0u) a0 = mulC(a0, vec2(uintBitsToFloat(meta[pb+20u]), uintBitsToFloat(meta[pb+21u])));
+  a0 *= invSc;
+  vec2 a1 = readSample32(rowSampleBase + (1u + dfIdx) * p.cols + uint(int(col) + int(meta[pb+7u])));
+  if (phaseHoisted == 0u) a1 = mulC(a1, vec2(uintBitsToFloat(meta[pb+22u]), uintBitsToFloat(meta[pb+23u])));
+  a1 *= invSc;
+  if (bank == 0u) {
+    if (refinePhase == 0u || bestTr == 0u) return a0 + a1;
+    if (bestTr == 1u) return a0 - a1;
+    vec2 q1 = qTurn(a1, dir);
+    return bestTr == 2u ? (a0 - q1) : (a0 + q1);
+  }
+  vec2 a2 = readSample32(rowSampleBase + (1u + p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+8u])));
+  vec2 a3 = readSample32(rowSampleBase + (1u + 2u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+9u])));
+  if (phaseHoisted == 0u) {
+    a2 = mulC(a2, vec2(uintBitsToFloat(meta[pb+24u]), uintBitsToFloat(meta[pb+25u])));
+    a3 = mulC(a3, vec2(uintBitsToFloat(meta[pb+26u]), uintBitsToFloat(meta[pb+27u])));
+  }
+  a2 *= invSc; a3 *= invSc;
+  if (bank == 1u) {
+    if (refinePhase == 0u) return a0 + a1 + a2 + a3;
+    uint bin = bestTr == 0u ? 0u : (bestTr <= 4u ? bestTr + 3u : bestTr - 4u);
+    return padded8One(a0, a1, a2, a3, dir, bin);
+  }
+  vec2 a4 = readSample32(rowSampleBase + (1u + 3u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+10u])));
+  vec2 a5 = readSample32(rowSampleBase + (1u + 4u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+11u])));
+  vec2 a6 = readSample32(rowSampleBase + (1u + 5u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+12u])));
+  vec2 a7 = readSample32(rowSampleBase + (1u + 6u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+13u])));
+  if (phaseHoisted == 0u) {
+    a4 = mulC(a4, vec2(uintBitsToFloat(meta[pb+28u]), uintBitsToFloat(meta[pb+29u])));
+    a5 = mulC(a5, vec2(uintBitsToFloat(meta[pb+30u]), uintBitsToFloat(meta[pb+31u])));
+    a6 = mulC(a6, vec2(uintBitsToFloat(meta[pb+32u]), uintBitsToFloat(meta[pb+33u])));
+    a7 = mulC(a7, vec2(uintBitsToFloat(meta[pb+34u]), uintBitsToFloat(meta[pb+35u])));
+  }
+  a4 *= invSc; a5 *= invSc; a6 *= invSc; a7 *= invSc;
+  if (refinePhase == 0u) return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
+  uint bin = bestTr == 0u ? 0u : (bestTr <= 8u ? bestTr + 7u : bestTr - 8u);
+  uint k = bin & 7u;
+  vec2 e = padded8One(a0, a2, a4, a6, dir, k);
+  vec2 o = padded8One(a1, a3, a5, a7, dir, k);
+  const float h = 0.7071067811865475, c = 0.9238795325112868, s = 0.3826834323650898;
+  vec2 t = o;
+  if (k == 1u) t = mulC(o, vec2( c, dir*s));
+  else if (k == 2u) t = h * vec2(o.x - dir*o.y, dir*o.x + o.y);
+  else if (k == 3u) t = mulC(o, vec2( s, dir*c));
+  else if (k == 4u) t = qTurn(o, dir);
+  else if (k == 5u) t = mulC(o, vec2(-s, dir*c));
+  else if (k == 6u) t = h * vec2(-o.x - dir*o.y, dir*o.x - o.y);
+  else if (k == 7u) t = mulC(o, vec2(-c, dir*s));
+  return bin < 8u ? (e + t) : (e - t);
 }
 bool betterCand(float pathBest, float sc, float candMag2,
                 float bestPow, float bestSc, float bestMag2, uint bestPath) {
@@ -877,57 +985,93 @@ bool finalizeMeta(uint bank, uint bestPath, uint bestTrial, float bestPow, float
 void main() {
   uint lane = gl_LocalInvocationID.x;
   uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-  if (wg * 128u >= p.count) return;
-  uint i = wg * 128u + lane;
-  if (p.checkStamp != 0u && i == 0u) {
+  uint colBlocks = (p.cols + 127u) >> 7u;
+  uint localRow = wg / colBlocks;
+  if (localRow >= p.count) return;
+  uint colBlock = wg - localRow * colBlocks;
+  uint baseCol = colBlock * 128u;
+  uint col = baseCol + lane;
+  if (p.checkStamp != 0u && wg == 0u && lane == 0u) {
     for (uint k = 0u; k < 16u; ++k)
       if (sourceStamp[k] != expectedStamp[k]) atomicOr(error, 1u);
   }
-  bool inRange = i < p.count;
+  bool inRange = col < p.cols;
   uint activeMask = p.bankMask & eligibility[0];
   bool do0 = (activeMask & 1u) != 0u;
   bool do1 = (activeMask & 2u) != 0u;
   bool do2 = (activeMask & 4u) != 0u;
   float level0 = 0.0, level1 = 0.0, level2 = 0.0;
   float valid0 = 0.0, valid1 = 0.0, valid2 = 0.0;
+  uint globalCell = p.firstCell + localRow * p.cols + col;
 
-  if (inRange) {
-    uint localRow = i / p.cols;
-    uint col = i - localRow * p.cols;
-    uint globalCell = p.firstCell + i;
-
-    if (activeMask == 0u) {
+  if (activeMask == 0u) {
+    if (inRange) {
       if ((p.bankMask & 1u) != 0u) writeZero0(globalCell);
       if ((p.bankMask & 2u) != 0u) writeZero1(globalCell);
       if ((p.bankMask & 4u) != 0u) writeZero2(globalCell);
-    } else {
-      uint rowSampleBase = localRow * p.slotsPerRow * p.cols;
-      vec2 v0raw = readSample32(rowSampleBase + col);
-      bool bad0 = any(isnan(v0raw)) || any(isinf(v0raw));
-      float min0 = uintBitsToFloat(meta[0]), min1 = uintBitsToFloat(meta[1]), min2 = uintBitsToFloat(meta[2]);
-      float dir0 = meta[6] == 1u ? 1.0 : -1.0;
-      float dir1 = meta[7] == 1u ? 1.0 : -1.0;
-      float dir2 = meta[8] == 1u ? 1.0 : -1.0;
+    }
+  } else {
+    uint rowSampleBase = localRow * p.slotsPerRow * p.cols;
+    vec2 v0raw = inRange ? readSample32(rowSampleBase + col) : vec2(0.0);
+    bool bad0 = inRange && (any(isnan(v0raw)) || any(isinf(v0raw)));
+    float min0 = uintBitsToFloat(meta[0]), min1 = uintBitsToFloat(meta[1]), min2 = uintBitsToFloat(meta[2]);
+    float dir0 = meta[6] == 1u ? 1.0 : -1.0;
+    float dir1 = meta[7] == 1u ? 1.0 : -1.0;
+    float dir2 = meta[8] == 1u ? 1.0 : -1.0;
 
-      vec2 bestSum0 = vec2(0.0), bestSum1 = vec2(0.0), bestSum2 = vec2(0.0);
-      float bestPow0 = 0.0, bestPow1 = 0.0, bestPow2 = 0.0;
-      float bestMag20 = 0.0, bestMag21 = 0.0, bestMag22 = 0.0;
-      float bestSc0 = 1.0, bestSc1 = 1.0, bestSc2 = 1.0;
-      float bestDen0 = 1.0, bestDen1 = 1.0, bestDen2 = 1.0;
-      uint bestPath0 = 0xffffffffu, bestPath1 = 0xffffffffu, bestPath2 = 0xffffffffu;
-      uint bestTr0 = 0u, bestTr1 = 0u, bestTr2 = 0u;
-      bool rep0 = false, rep1 = false, rep2 = false;
+    float bestPow0 = 0.0, bestPow1 = 0.0, bestPow2 = 0.0;
+    float bestMag20 = 0.0, bestMag21 = 0.0, bestMag22 = 0.0;
+    float bestSc0 = 1.0, bestSc1 = 1.0, bestSc2 = 1.0;
+    float bestDen0 = 1.0, bestDen1 = 1.0, bestDen2 = 1.0;
+    uint bestPath0 = 0xffffffffu, bestPath1 = 0xffffffffu, bestPath2 = 0xffffffffu;
+    uint bestTr0 = 0u, bestTr1 = 0u, bestTr2 = 0u;
+    bool rep0 = false, rep1 = false, rep2 = false;
 
-      uint motions = p.nDx * p.nDf;
-      uint rowPathBase = 128u + localRow * motions * 36u;
+    uint motions = p.nDx * p.nDf;
+    uint rowPathBase = 128u + localRow * motions * 36u;
+    uint maxAge = do2 ? 7u : (do1 ? 3u : (do0 ? 1u : 0u));
 
-      for (uint dfIdx = 0u; dfIdx < p.nDf; ++dfIdx) {
+    for (uint dfIdx = 0u; dfIdx < p.nDf; ++dfIdx) {
+      if (lane < maxAge) {
+        uint a = lane + 1u;
+        int mn = 2147483647, mx = -2147483647;
+        for (uint dxIdx = 0u; dxIdx < p.nDx; ++dxIdx) {
+          uint pb = rowPathBase + (dfIdx * p.nDx + dxIdx) * 36u;
+          bool validPath = a == 1u
+            ? ((do0 && meta[pb] < meta[pb+1u]) || (do1 && meta[pb+2u] < meta[pb+3u]) || (do2 && meta[pb+4u] < meta[pb+5u]))
+            : (a <= 3u ? ((do1 && meta[pb+2u] < meta[pb+3u]) || (do2 && meta[pb+4u] < meta[pb+5u]))
+                       : (do2 && meta[pb+4u] < meta[pb+5u]));
+          if (validPath) {
+            int sh = int(meta[pb + 6u + a]);
+            mn = min(mn, sh);
+            mx = max(mx, sh);
+          }
+        }
+        shMinS[lane] = mn;
+        shTileOk[lane] = (mn <= mx && (mx - mn) <= 64) ? 1u : 0u;
+      }
+      memoryBarrierShared(); barrier();
+      for (uint a = 1u; a <= maxAge; ++a) {
+        if (shTileOk[a - 1u] != 0u) {
+          int mn = shMinS[a - 1u];
+          uint slotBase = rowSampleBase + (1u + (a - 1u) * p.nDf + dfIdx) * p.cols;
+          int sc0 = int(baseCol) + mn + int(lane);
+          shAge[a - 1u][lane] = (sc0 >= 0 && sc0 < int(p.cols)) ? readSample32(slotBase + uint(sc0)) : vec2(0.0);
+          if (lane < 64u) {
+            int sc1 = sc0 + 128;
+            shAge[a - 1u][128u + lane] = (sc1 >= 0 && sc1 < int(p.cols)) ? readSample32(slotBase + uint(sc1)) : vec2(0.0);
+          }
+        }
+      }
+      memoryBarrierShared(); barrier();
+
+      if (inRange) {
         for (uint dxIdx = 0u; dxIdx < p.nDx; ++dxIdx) {
           uint path = dfIdx * p.nDx + dxIdx;
           uint pb = rowPathBase + path * 36u;
-          bool ok0 = do0 && !rep0 && col >= meta[pb]      && col < meta[pb+1u];
-          bool ok1 = do1 && !rep1 && col >= meta[pb+2u]   && col < meta[pb+3u];
-          bool ok2 = do2 && !rep2 && col >= meta[pb+4u]   && col < meta[pb+5u];
+          bool ok0 = do0 && !rep0 && col >= meta[pb]    && col < meta[pb+1u];
+          bool ok1 = do1 && !rep1 && col >= meta[pb+2u] && col < meta[pb+3u];
+          bool ok2 = do2 && !rep2 && col >= meta[pb+4u] && col < meta[pb+5u];
           if (!(ok0 || ok1 || ok2)) continue;
           if (bad0) {
             if (ok0) rep0 = true;
@@ -938,7 +1082,7 @@ void main() {
           vec2 v0 = v0raw;
           if (phaseHoisted == 0u)
             v0 = mulC(v0, vec2(uintBitsToFloat(meta[pb+20u]), uintBitsToFloat(meta[pb+21u])));
-          vec2 v1 = readSample32(rowSampleBase + (1u + dfIdx) * p.cols + uint(int(col) + int(meta[pb+7u])));
+          vec2 v1 = loadAgeSample(rowSampleBase, 1u, dfIdx, pb, col, lane);
           if (any(isnan(v1)) || any(isinf(v1))) {
             if (ok0) rep0 = true;
             if (ok1) rep1 = true;
@@ -948,41 +1092,50 @@ void main() {
           if (phaseHoisted == 0u)
             v1 = mulC(v1, vec2(uintBitsToFloat(meta[pb+22u]), uintBitsToFloat(meta[pb+23u])));
           float s2 = max(max(abs(v0.x), abs(v0.y)), max(abs(v1.x), abs(v1.y)));
-          vec2 sum2u = v0 + v1;
+          if (phaseHoisted == 0u && isinf(s2)) {
+            if (ok0) rep0 = true;
+            if (ok1) rep1 = true;
+            if (ok2) rep2 = true;
+            continue;
+          }
           float p2u = s2 <= 1e15 ? (dot(v0, v0) + dot(v1, v1)) : 0.0;
 
           if (ok0 && s2 > 0.0) {
             bool un0 = (s2 >= 1e-15 && s2 <= 1e15);
             float sc0 = un0 ? 1.0 : s2;
-            vec2 a0 = un0 ? v0 : v0 * (1.0 / s2);
-            vec2 a1 = un0 ? v1 : v1 * (1.0 / s2);
-            float pow0 = un0 ? p2u : (dot(a0, a0) + dot(a1, a1));
-            float denom0 = 2.0 * pow0;
-            if (isnan(denom0) || isinf(denom0)) { rep0 = true; }
+            float inv0 = un0 ? 1.0 : (1.0 / s2);
+            if (!un0 && isinf(inv0)) { rep0 = true; }
             else {
-              float pathBest = -1.0; vec2 pathSum = vec2(0.0); uint bestTr = 0u;
-              float minP = min0 * denom0, maxP = (1.0 + 1e-4) * denom0;
+              vec2 a0 = un0 ? v0 : v0 * inv0;
+              vec2 a1 = un0 ? v1 : v1 * inv0;
+              float pow0 = un0 ? p2u : (dot(a0, a0) + dot(a1, a1));
+              float denom0 = 2.0 * pow0;
+              float pathBest = -1.0; uint bestTr = 0u;
               if (refinePhase == 0u) {
-                vec2 sm = un0 ? sum2u : (a0 + a1);
-                checkTrial(sm, 0u, minP, maxP, pathBest, pathSum, bestTr, rep0);
+                vec2 sm = a0 + a1;
+                float sp = dot(sm, sm);
+                if (sp > 0.0) pathBest = sp;
               } else {
-                vec2 q1 = qTurn(a1, dir0);
-                checkTrial(a0 + a1, 0u, minP, maxP, pathBest, pathSum, bestTr, rep0);
-                checkTrial(a0 - a1, 1u, minP, maxP, pathBest, pathSum, bestTr, rep0);
-                checkTrial(a0 - q1, 2u, minP, maxP, pathBest, pathSum, bestTr, rep0);
-                checkTrial(a0 + q1, 3u, minP, maxP, pathBest, pathSum, bestTr, rep0);
+                float d0 = dot(a0, a1);
+                float c0 = dir0 * (a0.y * a1.x - a0.x * a1.y);
+                float ad = abs(d0), ac = abs(c0);
+                if (ad >= ac) {
+                  pathBest = pow0 + 2.0 * ad;
+                  bestTr = d0 >= 0.0 ? 0u : 1u;
+                } else {
+                  pathBest = pow0 + 2.0 * ac;
+                  bestTr = c0 <= 0.0 ? 2u : 3u;
+                }
               }
-              if (!rep0 && pathBest > 0.0) {
+              if (pathBest > 0.0) {
                 bool pass0 = true;
                 if (min0 > 0.0) {
-                  float c0 = pathBest / denom0;
-                  if (isnan(c0) || isinf(c0)) { rep0 = true; pass0 = false; }
-                  else if (c0 < min0 || c0 > 1.0 + 1e-4) pass0 = false;
+                  if (pathBest < min0 * denom0 || (pathBest / denom0) < min0) pass0 = false;
                 }
                 if (pass0) {
                   float cm2 = un0 ? pathBest : pathBest * (sc0 * sc0);
                   if (betterCand(pathBest, sc0, cm2, bestPow0, bestSc0, bestMag20, bestPath0)) {
-                    bestPow0 = pathBest; bestMag20 = cm2; bestSum0 = pathSum;
+                    bestPow0 = pathBest; bestMag20 = cm2;
                     bestSc0 = sc0; bestDen0 = denom0; bestPath0 = path; bestTr0 = bestTr;
                   }
                 }
@@ -991,8 +1144,8 @@ void main() {
           }
 
           if (!(ok1 || ok2)) continue;
-          vec2 v2 = readSample32(rowSampleBase + (1u + p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+8u])));
-          vec2 v3 = readSample32(rowSampleBase + (1u + 2u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+9u])));
+          vec2 v2 = loadAgeSample(rowSampleBase, 2u, dfIdx, pb, col, lane);
+          vec2 v3 = loadAgeSample(rowSampleBase, 3u, dfIdx, pb, col, lane);
           if (any(isnan(v2)) || any(isinf(v2)) || any(isnan(v3)) || any(isinf(v3))) {
             if (ok1) rep1 = true;
             if (ok2) rep2 = true;
@@ -1003,53 +1156,49 @@ void main() {
             v3 = mulC(v3, vec2(uintBitsToFloat(meta[pb+26u]), uintBitsToFloat(meta[pb+27u])));
           }
           float s4 = max(s2, max(max(abs(v2.x), abs(v2.y)), max(abs(v3.x), abs(v3.y))));
-          vec2 sum4u = sum2u + v2 + v3;
+          if (phaseHoisted == 0u && isinf(s4)) {
+            if (ok1) rep1 = true;
+            if (ok2) rep2 = true;
+            continue;
+          }
           float p4u = s4 <= 1e15 ? (p2u + dot(v2, v2) + dot(v3, v3)) : 0.0;
 
           if (ok1 && s4 > 0.0) {
             bool un1 = (s4 >= 1e-15 && s4 <= 1e15);
             float sc1 = un1 ? 1.0 : s4;
             float inv1 = un1 ? 1.0 : (1.0 / s4);
-            vec2 a0 = un1 ? v0 : v0 * inv1;
-            vec2 a1 = un1 ? v1 : v1 * inv1;
-            vec2 a2 = un1 ? v2 : v2 * inv1;
-            vec2 a3 = un1 ? v3 : v3 * inv1;
-            float pow1 = un1 ? p4u : (dot(a0, a0) + dot(a1, a1) + dot(a2, a2) + dot(a3, a3));
-            float denom1 = 4.0 * pow1;
-            if (isnan(denom1) || isinf(denom1)) { rep1 = true; }
+            if (!un1 && isinf(inv1)) { rep1 = true; }
             else {
-              float pathBest = -1.0; vec2 pathSum = vec2(0.0); uint bestTr = 0u;
-              float minP = min1 * denom1, maxP = (1.0 + 1e-4) * denom1;
+              vec2 a0 = un1 ? v0 : v0 * inv1;
+              vec2 a1 = un1 ? v1 : v1 * inv1;
+              vec2 a2 = un1 ? v2 : v2 * inv1;
+              vec2 a3 = un1 ? v3 : v3 * inv1;
+              float pow1 = un1 ? p4u : (dot(a0, a0) + dot(a1, a1) + dot(a2, a2) + dot(a3, a3));
+              float denom1 = 4.0 * pow1;
+              float pathBest = -1.0; uint bestTr = 0u;
               if (refinePhase == 0u) {
-                vec2 sm = un1 ? sum4u : (a0 + a1 + a2 + a3);
-                checkTrial(sm, 0u, minP, maxP, pathBest, pathSum, bestTr, rep1);
+                vec2 sm = (a0 + a1) + (a2 + a3);
+                float sp = dot(sm, sm);
+                if (sp > 0.0) pathBest = sp;
               } else {
-                vec2 ev[4], od[4];
-                padded4C(a0, a2, dir1, ev); padded4C(a1, a3, dir1, od);
+                vec2 q2 = qTurn(a2, dir1), q3 = qTurn(a3, dir1);
                 const float h = 0.7071067811865475;
-                vec2 t1 = mulC(od[1], vec2(h, dir1*h));
-                vec2 t2 = qTurn(od[2], dir1);
-                vec2 t3 = mulC(od[3], vec2(-h, dir1*h));
-                checkTrial(ev[0] + od[0], 0u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[0] - od[0], 1u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[1] + t1,    5u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[1] - t1,    2u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[2] + t2,    6u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[2] - t2,    3u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[3] + t3,    7u, minP, maxP, pathBest, pathSum, bestTr, rep1);
-                checkTrial(ev[3] - t3,    4u, minP, maxP, pathBest, pathSum, bestTr, rep1);
+                checkPair(a0 + a2, a1 + a3, 0u, 1u, pathBest, bestTr);
+                vec2 o1 = a1 + q3;
+                checkPair(a0 + q2, h * vec2(o1.x - dir1*o1.y, dir1*o1.x + o1.y), 5u, 2u, pathBest, bestTr);
+                checkPair(a0 - a2, qTurn(a1 - a3, dir1), 6u, 3u, pathBest, bestTr);
+                vec2 o3 = a1 - q3;
+                checkPair(a0 - q2, h * vec2(-o3.x - dir1*o3.y, dir1*o3.x - o3.y), 7u, 4u, pathBest, bestTr);
               }
-              if (!rep1 && pathBest > 0.0) {
+              if (pathBest > 0.0) {
                 bool pass1 = true;
                 if (min1 > 0.0) {
-                  float c1 = pathBest / denom1;
-                  if (isnan(c1) || isinf(c1)) { rep1 = true; pass1 = false; }
-                  else if (c1 < min1 || c1 > 1.0 + 1e-4) pass1 = false;
+                  if (pathBest < min1 * denom1 || (pathBest / denom1) < min1) pass1 = false;
                 }
                 if (pass1) {
                   float cm2 = un1 ? pathBest : pathBest * (sc1 * sc1);
                   if (betterCand(pathBest, sc1, cm2, bestPow1, bestSc1, bestMag21, bestPath1)) {
-                    bestPow1 = pathBest; bestMag21 = cm2; bestSum1 = pathSum;
+                    bestPow1 = pathBest; bestMag21 = cm2;
                     bestSc1 = sc1; bestDen1 = denom1; bestPath1 = path; bestTr1 = bestTr;
                   }
                 }
@@ -1058,10 +1207,10 @@ void main() {
           }
 
           if (!ok2) continue;
-          vec2 v4 = readSample32(rowSampleBase + (1u + 3u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+10u])));
-          vec2 v5 = readSample32(rowSampleBase + (1u + 4u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+11u])));
-          vec2 v6 = readSample32(rowSampleBase + (1u + 5u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+12u])));
-          vec2 v7 = readSample32(rowSampleBase + (1u + 6u * p.nDf + dfIdx) * p.cols + uint(int(col) + int(meta[pb+13u])));
+          vec2 v4 = loadAgeSample(rowSampleBase, 4u, dfIdx, pb, col, lane);
+          vec2 v5 = loadAgeSample(rowSampleBase, 5u, dfIdx, pb, col, lane);
+          vec2 v6 = loadAgeSample(rowSampleBase, 6u, dfIdx, pb, col, lane);
+          vec2 v7 = loadAgeSample(rowSampleBase, 7u, dfIdx, pb, col, lane);
           if (any(isnan(v4)) || any(isinf(v4)) || any(isnan(v5)) || any(isinf(v5)) ||
               any(isnan(v6)) || any(isinf(v6)) || any(isnan(v7)) || any(isinf(v7))) {
             rep2 = true; continue;
@@ -1074,54 +1223,52 @@ void main() {
           }
           float s8 = max(s4, max(max(max(abs(v4.x), abs(v4.y)), max(abs(v5.x), abs(v5.y))),
                                  max(max(abs(v6.x), abs(v6.y)), max(abs(v7.x), abs(v7.y)))));
+          if (phaseHoisted == 0u && isinf(s8)) { rep2 = true; continue; }
           if (s8 > 0.0) {
             bool un2 = (s8 >= 1e-15 && s8 <= 1e15);
             float sc2 = un2 ? 1.0 : s8;
             float inv2 = un2 ? 1.0 : (1.0 / s8);
-            vec2 a0 = un2 ? v0 : v0 * inv2;
-            vec2 a1 = un2 ? v1 : v1 * inv2;
-            vec2 a2 = un2 ? v2 : v2 * inv2;
-            vec2 a3 = un2 ? v3 : v3 * inv2;
-            vec2 a4 = un2 ? v4 : v4 * inv2;
-            vec2 a5 = un2 ? v5 : v5 * inv2;
-            vec2 a6 = un2 ? v6 : v6 * inv2;
-            vec2 a7 = un2 ? v7 : v7 * inv2;
-            float pow2 = un2 ? (p4u + dot(v4, v4) + dot(v5, v5) + dot(v6, v6) + dot(v7, v7))
-                             : (dot(a0, a0) + dot(a1, a1) + dot(a2, a2) + dot(a3, a3) +
-                                dot(a4, a4) + dot(a5, a5) + dot(a6, a6) + dot(a7, a7));
-            float denom2 = 8.0 * pow2;
-            if (isnan(denom2) || isinf(denom2)) { rep2 = true; }
+            if (!un2 && isinf(inv2)) { rep2 = true; }
             else {
-              float pathBest = -1.0; vec2 pathSum = vec2(0.0); uint bestTr = 0u;
-              float minP = min2 * denom2, maxP = (1.0 + 1e-4) * denom2;
+              vec2 a0 = un2 ? v0 : v0 * inv2;
+              vec2 a1 = un2 ? v1 : v1 * inv2;
+              vec2 a2 = un2 ? v2 : v2 * inv2;
+              vec2 a3 = un2 ? v3 : v3 * inv2;
+              vec2 a4 = un2 ? v4 : v4 * inv2;
+              vec2 a5 = un2 ? v5 : v5 * inv2;
+              vec2 a6 = un2 ? v6 : v6 * inv2;
+              vec2 a7 = un2 ? v7 : v7 * inv2;
+              float pow2 = un2 ? (p4u + dot(v4, v4) + dot(v5, v5) + dot(v6, v6) + dot(v7, v7))
+                               : (dot(a0, a0) + dot(a1, a1) + dot(a2, a2) + dot(a3, a3) +
+                                  dot(a4, a4) + dot(a5, a5) + dot(a6, a6) + dot(a7, a7));
+              float denom2 = 8.0 * pow2;
+              float pathBest = -1.0; uint bestTr = 0u;
               if (refinePhase == 0u) {
-                vec2 sm = un2 ? (sum4u + v4 + v5 + v6 + v7) : (a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7);
-                checkTrial(sm, 0u, minP, maxP, pathBest, pathSum, bestTr, rep2);
+                vec2 sm = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7));
+                float sp = dot(sm, sm);
+                if (sp > 0.0) pathBest = sp;
               } else {
                 vec2 ev[8], od[8];
                 padded8C(a0, a2, a4, a6, dir2, ev); padded8C(a1, a3, a5, a7, dir2, od);
                 const float h = 0.7071067811865475, c = 0.9238795325112868, s = 0.3826834323650898;
-                vec2 t;
-                t = od[0];                            checkTrial(ev[0]+t,  0u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[0]-t, 1u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = mulC(od[1], vec2( c, dir2*s));    checkTrial(ev[1]+t,  9u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[1]-t, 2u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = mulC(od[2], vec2( h, dir2*h));    checkTrial(ev[2]+t, 10u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[2]-t, 3u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = mulC(od[3], vec2( s, dir2*c));    checkTrial(ev[3]+t, 11u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[3]-t, 4u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = qTurn(od[4], dir2);               checkTrial(ev[4]+t, 12u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[4]-t, 5u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = mulC(od[5], vec2(-s, dir2*c));    checkTrial(ev[5]+t, 13u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[5]-t, 6u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = mulC(od[6], vec2(-h, dir2*h));    checkTrial(ev[6]+t, 14u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[6]-t, 7u, minP, maxP, pathBest, pathSum, bestTr, rep2);
-                t = mulC(od[7], vec2(-c, dir2*s));    checkTrial(ev[7]+t, 15u, minP, maxP, pathBest, pathSum, bestTr, rep2); checkTrial(ev[7]-t, 8u, minP, maxP, pathBest, pathSum, bestTr, rep2);
+                checkPair(ev[0], od[0], 0u, 1u, pathBest, bestTr);
+                checkPair(ev[1], mulC(od[1], vec2( c, dir2*s)),  9u, 2u, pathBest, bestTr);
+                checkPair(ev[2], h * vec2(od[2].x - dir2*od[2].y, dir2*od[2].x + od[2].y), 10u, 3u, pathBest, bestTr);
+                checkPair(ev[3], mulC(od[3], vec2( s, dir2*c)), 11u, 4u, pathBest, bestTr);
+                checkPair(ev[4], qTurn(od[4], dir2),            12u, 5u, pathBest, bestTr);
+                checkPair(ev[5], mulC(od[5], vec2(-s, dir2*c)), 13u, 6u, pathBest, bestTr);
+                checkPair(ev[6], h * vec2(-od[6].x - dir2*od[6].y, dir2*od[6].x - od[6].y), 14u, 7u, pathBest, bestTr);
+                checkPair(ev[7], mulC(od[7], vec2(-c, dir2*s)), 15u, 8u, pathBest, bestTr);
               }
-              if (!rep2 && pathBest > 0.0) {
+              if (pathBest > 0.0) {
                 bool pass2 = true;
                 if (min2 > 0.0) {
-                  float c2 = pathBest / denom2;
-                  if (isnan(c2) || isinf(c2)) { rep2 = true; pass2 = false; }
-                  else if (c2 < min2 || c2 > 1.0 + 1e-4) pass2 = false;
+                  if (pathBest < min2 * denom2 || (pathBest / denom2) < min2) pass2 = false;
                 }
                 if (pass2) {
                   float cm2 = un2 ? pathBest : pathBest * (sc2 * sc2);
                   if (betterCand(pathBest, sc2, cm2, bestPow2, bestSc2, bestMag22, bestPath2)) {
-                    bestPow2 = pathBest; bestMag22 = cm2; bestSum2 = pathSum;
+                    bestPow2 = pathBest; bestMag22 = cm2;
                     bestSc2 = sc2; bestDen2 = denom2; bestPath2 = path; bestTr2 = bestTr;
                   }
                 }
@@ -1130,13 +1277,17 @@ void main() {
           }
         }
       }
+      if (dfIdx + 1u < p.nDf) { memoryBarrierShared(); barrier(); }
+    }
 
+    if (inRange) {
       // Emit Bank 0
       if ((p.bankMask & 1u) != 0u) {
         if (!do0 || rep0 || bestPath0 == 0xffffffffu) {
           if (rep0) atomicOr(error, 1u);
           writeZero0(globalCell);
         } else {
+          vec2 bestSum0 = reconstructSum(0u, bestPath0, bestTr0, bestSc0, dir0, rowSampleBase, rowPathBase, v0raw, col);
           vec2 res; float coh, lv; uvec2 gainB;
           if (!finalizeMeta(0u, bestPath0, bestTr0, bestPow0, bestSc0, bestDen0, bestSum0, rowPathBase, res, coh, gainB, lv)) {
             writeZero0(globalCell);
@@ -1165,6 +1316,7 @@ void main() {
           if (rep1) atomicOr(error, 1u);
           writeZero1(globalCell);
         } else {
+          vec2 bestSum1 = reconstructSum(1u, bestPath1, bestTr1, bestSc1, dir1, rowSampleBase, rowPathBase, v0raw, col);
           vec2 res; float coh, lv; uvec2 gainB;
           if (!finalizeMeta(1u, bestPath1, bestTr1, bestPow1, bestSc1, bestDen1, bestSum1, rowPathBase, res, coh, gainB, lv)) {
             writeZero1(globalCell);
@@ -1193,6 +1345,7 @@ void main() {
           if (rep2) atomicOr(error, 1u);
           writeZero2(globalCell);
         } else {
+          vec2 bestSum2 = reconstructSum(2u, bestPath2, bestTr2, bestSc2, dir2, rowSampleBase, rowPathBase, v0raw, col);
           vec2 res; float coh, lv; uvec2 gainB;
           if (!finalizeMeta(2u, bestPath2, bestTr2, bestPow2, bestSc2, bestDen2, bestSum2, rowPathBase, res, coh, gainB, lv)) {
             writeZero2(globalCell);

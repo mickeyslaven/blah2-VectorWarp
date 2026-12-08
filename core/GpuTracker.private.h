@@ -969,7 +969,7 @@ public:
   std::memcpy(target+4,ready_.data()+10,8);std::memcpy(target+6,ready_.data()+12,8);
   std::memcpy(target+8,ready_.data()+16,8);std::memcpy(target+10,ready_.data()+14,8);
  }
- bool prepare(TrackerFrame frame){healthy();
+ bool prepare(TrackerFrame frame,const std::function<void(VkCommandBuffer)>& afterPrepare={}){healthy();
  if(pending_)throw std::logic_error("GPU tracker already has a prepared transaction");
  if(serial_==UINT64_MAX)throw std::overflow_error("GPU tracker transaction exhausted");
  if(acceptedFrames_==UINT64_MAX)throw std::overflow_error("GPU tracker accepted-frame clock exhausted");
@@ -986,7 +986,8 @@ public:
     append(command,4,cells_);append(command,5,1);append(command,6,cells_);timestamps_->end(command,2);
     timestamps_->begin(command,3);append(command,7,128*config_.capacity);append(command,8,128*config_.capacity);append(command,9,1);timestamps_->end(command,3);
     timestamps_->begin(command,4);append(command,10,config_.capacity);timestamps_->end(command,4);
-    timestamps_->begin(command,5);append(command,11,1);timestamps_->end(command,5);});
+    timestamps_->begin(command,5);append(command,11,1);timestamps_->end(command,5);
+    if(afterPrepare)afterPrepare(command);});
    if(canonicalProducts_)context_.strictSignalInterval=false; // All tracking and final guard dispatches are fenced.
    ready_=status();
    checkTokenEcho(ready_,pendingToken_);

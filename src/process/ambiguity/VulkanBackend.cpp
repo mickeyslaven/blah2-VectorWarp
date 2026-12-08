@@ -247,6 +247,8 @@ struct Context {
   bool projectionFloat64 = false;
   bool normalProjectionFloat64 = false;
   bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
+  gpu_memory::Properties memProps{};
+  gpu_memory::MemoryTopology topology{};
   Context(std::shared_ptr<Instance> owner, Candidate selected, bool requireFloat64 = false, uint64_t aggregateCeiling = 0)
     : instance(std::move(owner)), candidate(std::move(selected)) {
     try {
@@ -286,6 +288,9 @@ struct Context {
       check(vkCreateDevice(candidate.physical, &info, nullptr, &device), "device initialization");
       {
         const auto properties = memoryProperties(candidate.physical, instance->handle, extensions);
+        memProps = properties;
+        topology = gpu_memory::detectTopology(
+          candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, memProps);
         auto policy = gpu_memory::allocationPolicy(properties,
           std::getenv("BLAH2_GPU_ALLOCATION_LIMIT_BYTES"));
         if (aggregateCeiling && policy.aggregateIncludesHostHeaps) policy.bytes = std::min(policy.bytes, aggregateCeiling);
@@ -522,8 +527,7 @@ public:
       VkBufferCopy ref{0,0,n*8};
       vkCmdCopyBuffer(prepare_, input_->handle, reference_->handle, 1, &ref);
     }
-    vkCmdFillBuffer(prepare_, filterReference_->handle, 0, l*8, 0);
-    barrier(prepare_);
+    if (l > n) vkCmdFillBuffer(prepare_, filterReference_->handle, n*8, (l - n)*8, 0);
     VkBufferCopy filterRef{0,0,n*8};
     vkCmdCopyBuffer(prepare_, direct_ ? reference_->handle : input_->handle,
       filterReference_->handle, 1, &filterRef);
@@ -571,10 +575,13 @@ public:
       vkCmdCopyBuffer(finish_, weightUpload_->handle, weights_->handle, 1, &copy);
     }
     barrier(finish_);
-    weightPlan_->append(finish_, -1); barrier(finish_);
-    multiply_->append(finish_, {uint32_t(lc), length_, channels_, 0, 0}); barrier(finish_);
-    filteredPlan_->append(finish_, 1); barrier(finish_);
-    normalize_->append(finish_, {uint32_t(nc), samples_, length_, 0, 0}); barrier(finish_);
+    weightPlan_->append(finish_, -1); computeBarrier(finish_);
+    multiply_->append(finish_, {uint32_t(lc), length_, channels_, 0, 0}); computeBarrier(finish_);
+    filteredPlan_->append(finish_, 1); computeBarrier(finish_);
+    const float invLen = 1.0f / float(length_);
+    uint32_t invLenBits = 0u;
+    std::memcpy(&invLenBits, &invLen, sizeof(invLenBits));
+    normalize_->append(finish_, {uint32_t(nc), samples_, length_, invLenBits, 0}); barrier(finish_);
     if (!direct_) {
       VkBufferCopy outputCopy{0,0,nc*8};
       vkCmdCopyBuffer(finish_, estimate_->handle, output_->handle, 1, &outputCopy);
@@ -918,12 +925,11 @@ public:
       vkCmdCopyBuffer(command_, input_->handle, surveillance_->handle, 1, &survCopy);
       barrier(command_);
     }
-    referencePlan_->append(command_, -1); rangePlan_->append(command_, -1); barrier(command_);
-    Push push{uint32_t(range * g.channels), g.range, g.doppler, g.delays, g.delayMin};
-    multiply_->append(command_, push); barrier(command_);
-    rangePlan_->append(command_, 1); barrier(command_);
-    push.count = doppler;
-    gather_->append(command_, push); barrier(command_);
+    referencePlan_->append(command_, -1); rangePlan_->append(command_, -1); computeBarrier(command_);
+    appendMultiply(command_, *multiply_, g.channels, g.range, g.doppler); computeBarrier(command_);
+    rangePlan_->append(command_, 1); computeBarrier(command_);
+    Push push{static_cast<uint32_t>(doppler), g.range, g.doppler, g.delays, g.delayMin};
+    gather_->append(command_, push); computeBarrier(command_);
     dopplerPlan_->append(command_, -1); barrier(command_);
     VkMemoryBarrier hostRead{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
