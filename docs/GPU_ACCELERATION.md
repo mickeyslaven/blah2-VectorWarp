@@ -40,8 +40,10 @@ they are not product variants. The all-receiver artifact contains the open SDR
 adapters and the manual-SDK RSPduo source kit when the proprietary SDK is absent.
 
 `test/gpu/product_parity_test.py` runs the same canonical target and two-CPI
-temporal fixture through CPU, portable GPU and resident processing under all four receiver
-identities, without opening an SDR. It compares complete maps, detections,
+temporal fixture on CPU under all four receiver identities (`RspDuo`, `Usrp`,
+`HackRF`, `Kraken`, verifying bit-exact receiver-identity invariance without
+opening an SDR) and through portable GPU (`gpu`) and resident (`gpu-resident`)
+processing on the canonical `Usrp` receiver. It compares complete maps, detections,
 track updates/IDs and exact temporal support/reset lineage, including a second
 replay epoch. Every receipt binds the source SHA, native artifact hashes,
 fixture hashes, device `shaderFloat64`, and each observed execution frame's
@@ -50,8 +52,9 @@ not qualification. The final two frames must execute GPU stages without the
 startup CPU oracle. Both FP32-only and FP64 Vulkan device classes execute `gpu`
 (portable/wideband) and `gpu-resident` routes with zero `shaderFloat64`
 requirement, and both classes must pass resident parity for the direct and
-channelized temporal fixtures. This is a 24-case,
-two-channel baseline per device class, not full unified-pipeline acceptance.
+channelized temporal fixtures. This is a 12-case,
+two-channel baseline per device class (8 CPU cases across all four receiver
+identities plus 4 GPU/resident cases on `Usrp`), not full unified-pipeline acceptance.
 
 Full acceptance additionally requires `gpu-unified-features-fp32.json` and
 `gpu-unified-features-fp64.json`, bound to the same source, native artifact,
