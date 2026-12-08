@@ -7,11 +7,12 @@ require "open-uri"
 require "optparse"
 require "pathname"
 
-options = {}
+options = {plan_only: false}
 OptionParser.new do |parser|
   %i[specs api_metadata output manifest arch source_id run_id].each do |name|
     parser.on("--#{name.to_s.tr('_', '-')} VALUE") { |value| options[name] = value }
   end
+  parser.on("--plan-only", "Evaluate frozen recipes and emit a download plan without fetching tarballs") { options[:plan_only] = true }
 end.parse!
 abort "missing arguments" unless options.values_at(:specs, :api_metadata, :output, :manifest, :arch, :source_id, :run_id).all?
 abort "invalid architecture" unless %w[arm64 x86_64].include?(options[:arch])
@@ -165,6 +166,54 @@ prepared = rows.sort_by { |row| row[0, 2] }.map do |formula, version, usages, re
    recipe: recipe, recipe_copy: recipe_copy, before: before,
    dependencies: loaded.deps.map(&:name).sort.uniq,
    jobs: jobs, inputs: Array.new(jobs.length)}
+end
+
+def plan_download(downloadable, input_id)
+  checksum = downloadable.respond_to?(:checksum) && downloadable.checksum ? downloadable.checksum.hexdigest : nil
+  revision = immutable_revision(downloadable)
+  abort "mutable unchecked input: #{input_id}" unless checksum || revision
+  source_urls = urls(downloadable)
+  is_vcs = downloadable.respond_to?(:download_strategy) &&
+           downloadable.download_strategy.to_s.include?("Git")
+  kind = is_vcs ? "vcs" : (input_id.start_with?("patch:") ? "external-patch" : "archive")
+  {"id" => input_id, "kind" => kind, "urls" => source_urls,
+   "checksum" => checksum && {"algorithm" => "sha256", "value" => checksum},
+   "revision" => revision}
+end
+
+def plan_local_patch(patch, metadata, formula, input_id)
+  path = patch.file.to_s
+  checksum = metadata.fetch("local_patch_checksums", {}).fetch(path, nil)
+  revision = metadata["tap_git_head"]
+  tap = metadata["tap"]
+  abort "unbound local patch: #{formula} #{path}" unless checksum&.match?(/\A[0-9a-f]{64}\z/) && revision&.match?(/\A[0-9a-f]{40}\z/) && tap == "homebrew/core"
+  abort "unsafe local patch path" if path.start_with?("/") || Pathname(path).each_filename.any? { |part| part == ".." }
+  url = "https://raw.githubusercontent.com/Homebrew/homebrew-core/#{revision}/#{path}"
+  {"id" => input_id, "kind" => "local-patch", "urls" => [url],
+   "checksum" => {"algorithm" => "sha256", "value" => checksum}, "revision" => revision,
+   "filename" => Pathname(path).basename.to_s}
+end
+
+if options[:plan_only]
+  prepared.each do |entry|
+    entry[:jobs].each_with_index do |job, input_index|
+      entry[:inputs][input_index] = case job[0]
+      when :embedded_patch then job[1]
+      when :local_patch then plan_local_patch(job[1], job[2], entry[:formula], job[3])
+      else plan_download(job[1], job[2])
+      end
+    end
+  end
+  formulas = prepared.map do |entry|
+    abort "frozen recipe changed during export" unless file_sha(entry[:recipe]) == entry[:before] && file_sha(entry[:recipe_copy]) == entry[:before]
+    {"id" => entry[:identity], "formula" => entry[:formula], "version" => entry[:version], "usage" => entry[:usages],
+     "recipe" => {"path" => entry[:recipe_copy].relative_path_from(root).to_s, "sha256" => entry[:before], "size" => entry[:recipe_copy].size},
+     "dependencies" => entry[:dependencies], "inputs" => entry[:inputs]}
+  end
+  plan = {"schema" => 2, "plan_only" => true, "arch" => options[:arch], "source_id" => options[:source_id],
+          "run_id" => options[:run_id], "brew_version" => HOMEBREW_VERSION, "formulas" => formulas}
+  Pathname(options[:manifest]).write(JSON.pretty_generate(plan) + "\n")
+  exit 0
 end
 
 work = Queue.new

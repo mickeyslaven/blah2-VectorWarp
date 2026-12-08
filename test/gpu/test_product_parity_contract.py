@@ -56,7 +56,8 @@ def receipt(feature_class):
         "tolerance": {"absolute": parity.ABS_TOLERANCE, "relative": parity.REL_TOLERANCE},
         "fixtures": {name: {"iq": "c" * 64, "lineage": "d" * 64} for name in ("False", "True")}, "cases": []}
     for receiver in parity.RECEIVERS:
-        for temporal, modes in ((False, ("cpu", "gpu", "gpu-resident")), (True, ("cpu", "gpu", "gpu-resident"))):
+        modes = ("cpu", "gpu", "gpu-resident") if receiver == parity.GPU_PARITY_RECEIVER else ("cpu",)
+        for temporal in (False, True):
             for mode in modes:
                 case = {"receiver": receiver, "mode": mode, "temporal": temporal}
                 case.update(processorGeneration=f"{receiver}-{mode}-{temporal}", processorPid=123,
@@ -124,7 +125,8 @@ class ProductParityContractTest(unittest.TestCase):
     def test_receipt_refuses_missing_or_backend_changed_native_plan(self):
         for change in (None, "b" * 64):
             value = receipt("fp64")
-            value["cases"][1]["radarPlanSha256"] = change
+            gpu_case = next(c for c in value["cases"] if c["mode"] == "gpu" and not c["temporal"])
+            gpu_case["radarPlanSha256"] = change
             with self.assertRaisesRegex(AssertionError, "plan identity"):
                 verify.validate(value, "a" * 40, "fp64")
 
@@ -261,7 +263,7 @@ class ProductParityContractTest(unittest.TestCase):
             lambda p: p[0]["device"].update(shaderFloat64=True),
             lambda p: p[0].update(sourceSha="f" * 40),
             lambda p: p[0]["cases"][2].update(refused=True, reason="shaderFloat64=0"),
-            lambda p: p[1]["cases"][1]["execution"][-1]["stages"]["acceleration"].update(cpuExecuted=True)):
+            lambda p: next(c for c in p[1]["cases"] if c["mode"] == "gpu")["execution"][-1]["stages"]["acceleration"].update(cpuExecuted=True)):
             broken = copy.deepcopy(pair)
             mutation(broken)
             with self.assertRaises(AssertionError): verify.validate_pair(broken, "a" * 40, features)
@@ -272,11 +274,14 @@ class ProductParityContractTest(unittest.TestCase):
             verify.validate_pair(pair, "a" * 40)
         for scenario in verify.REQUIREMENTS["scenarios"]:
             self.assertIn(scenario["id"], str(failure.exception))
-        self.assertEqual(len(pair[0]["cases"]), 24)
-        self.assertEqual(len(pair[1]["cases"]), 24)
+        self.assertEqual(len(pair[0]["cases"]), 12)
+        self.assertEqual(len(pair[1]["cases"]), 12)
         for item in pair:
             for receiver in parity.RECEIVERS:
-                self.assertTrue(any(case["receiver"] == receiver and case["mode"] == "gpu-resident"
+                self.assertTrue(any(case["receiver"] == receiver and case["mode"] == "cpu"
+                                    and case["temporal"] is True for case in item["cases"]))
+            for mode in ("gpu", "gpu-resident"):
+                self.assertTrue(any(case["receiver"] == parity.GPU_PARITY_RECEIVER and case["mode"] == mode
                                     and case["temporal"] is True for case in item["cases"]))
 
     def test_feature_receipts_require_bound_measured_evidence_and_all_checks(self):

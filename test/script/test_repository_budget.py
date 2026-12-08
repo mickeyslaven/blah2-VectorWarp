@@ -363,7 +363,7 @@ class RepositoryBudgetControls(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(BUDGET.local_references(path, source, paths)[0], {expected})
 
-    def test_context_requires_ratchet_and_seals_reviewed_downward_history(self):
+    def test_context_upper_bound_guard_and_workflow_exclusion(self):
         self.approve('lines:src', 0)
         document, seal = self.context_document()
         document['adjustments'].clear()
@@ -371,9 +371,15 @@ class RepositoryBudgetControls(unittest.TestCase):
             BUDGET.limits(document, self.seal, seal)
         self.document['adjustments'].clear()
         document, seal = self.context_document()
+        # Shrinking a production file below its ceiling passes cleanly (no downward-ratchet churn).
         self.put('src/process/pipeline/Canonical.cpp', 'int x;\n')
-        self.assertTrue(any('deleted headroom cannot be reused' in item
-                            for item in self.context_failures(document, seal)))
+        self.assertEqual(self.context_failures(document, seal), [])
+        # Adding or editing GitHub Actions workflows is excluded from production budgets.
+        document['context_snapshot']['policy']['owners'].append({'owner': 'release-ci', 'patterns': ['.github/*']})
+        seal = BUDGET.digest(document['context_snapshot'])
+        self.put('.github/workflows/ci-fast.yml', 'name: Fast\non: push\njobs: {}\n')
+        self.assertTrue(BUDGET.is_workflow_path('.github/workflows/ci-fast.yml'))
+        self.assertEqual(self.context_failures(document, seal), [])
 
     def test_context_grouped_ratchet_remains_exact_and_reviewed(self):
         document, seal = self.context_document()

@@ -4,11 +4,13 @@
 #include "AdaptiveMixedGeometryFixture.h"
 #include "process/ambiguity/Ambiguity.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <random>
 #include <tuple>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 namespace rr = blah2::resident_replay;
@@ -2073,7 +2075,10 @@ int main(int argc, char** argv) {
       "Missing resident session was accepted alongside valid source epoch zero");
     auto tampered=encoded; tampered[120]^=1; rejects([&]{cr::decodeSidecar(tampered.data(),tampered.size(),firstBytes.data(),firstBytes.size());}, "tampered sidecar accepted");
     rejects([&]{cr::decodeSidecar(encoded.data(),encoded.size(),secondBytes.data(),secondBytes.size());}, "sidecar snapshot swap accepted");
-    const auto directory=fs::temp_directory_path()/"direct-path-coherent-replay-contract"; std::error_code ignored; fs::remove_all(directory,ignored); fs::create_directory(directory);
+    std::string tempPattern=(fs::temp_directory_path()/"direct-path-coherent-replay-contract-XXXXXX").string();
+    char* createdDirectory=::mkdtemp(tempPattern.data()); check(createdDirectory!=nullptr,"Cannot create isolated replay contract directory");
+    const fs::path directory(createdDirectory);
+    struct TempDirCleanup{fs::path dir;~TempDirCleanup(){std::error_code ignored;fs::remove_all(dir,ignored);}} directoryCleanup{directory};
     fractionalMaps(directory);
     hybridReplay(directory);
     composedMigration(directory);
@@ -2122,7 +2127,6 @@ int main(int argc, char** argv) {
     fs::remove(cr::sidecarPath(two)); auto changedModule=sidecar(second,value,164);
     changedModule.identity.moduleHash[0]^=1; cr::writeSidecarExclusive(two,changedModule);
     rejects([&]{reader.append(two);}, "changed module provenance bridged coherent history");
-    fs::remove_all(directory,ignored);
     std::cout << "COMPLETE direct-path coherent replay CPU contract gpu_execution=0 detector_mutation=0\n"; return 0;
   } catch (const std::exception& error) { std::cerr << "FAIL direct-path coherent replay: " << error.what() << '\n'; return 1; }
 }

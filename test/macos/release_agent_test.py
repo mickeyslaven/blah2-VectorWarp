@@ -200,6 +200,92 @@ class AgentPolicyTest(unittest.TestCase):
             command.assert_not_called()
             detail.assert_not_called()
 
+    def test_tag_last_promoted_mac_run_resolves_to_exact_main_run(self):
+        sha, tag = "a" * 40, "v1.2.3"
+        expected = {
+            f"standalone-encrypted-arm64-{sha}", f"standalone-encrypted-x86_64-{sha}",
+            "standalone-runtime-diagnostics-arm64", "standalone-runtime-diagnostics-x86_64",
+        }
+        promo = {"standalone-tag-promotion-arm64", "standalone-tag-promotion-x86_64"}
+        collect = mock.Mock(return_value={"workflows": [{"runId": 42}]})
+        with mock.patch.object(agent, "artifact_names", side_effect=[promo, expected]), \
+                mock.patch.object(agent.runpy, "run_path", return_value={"collect": collect}):
+            mac_run, tag_run = agent.resolve_promoted_mac_run(tag, sha, 99, expected)
+        self.assertEqual((mac_run, tag_run), (42, 99))
+        collect.assert_called_once_with(sha, workflows=("macos-standalone.yml",), branch="main")
+
+        # Missing artifacts on main run fails closed
+        with mock.patch.object(agent, "artifact_names", side_effect=[promo, {"only-one"}]), \
+                mock.patch.object(agent.runpy, "run_path", return_value={"collect": collect}):
+            with self.assertRaisesRegex(ValueError, "lacks encrypted runtimes"):
+                agent.resolve_promoted_mac_run(tag, sha, 99, expected)
+
+    def test_local_transfer_cache_reuses_only_exact_sha256_verified_cms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "transfer-cache"
+            dest = root / "encrypted"
+            sha = "a" * 40
+            candidate = {"commit": sha, "mac_run": 555}
+            run_dir = cache / "555" / "arm64"
+            run_dir.mkdir(parents=True)
+            cms = run_dir / "standalone-arm64.cms"
+            cms.write_bytes(b"encrypted-runtime-bytes")
+            meta = {
+                "schema": 1,
+                "source_id": sha,
+                "arch": "arm64",
+                "ciphertext_sha256": agent.digest(cms),
+                "ci": {"github_run_id": "555", "github_job": "runtime"},
+            }
+            (run_dir / "standalone-arm64.transfer.json").write_text(json.dumps(meta))
+            self.assertTrue(agent.reuse_local_transfer_cache(candidate, "arm64", dest, cache_root=cache))
+            self.assertEqual((dest / "standalone-arm64.cms").read_bytes(), b"encrypted-runtime-bytes")
+
+            # Tampered ciphertext fails closed and returns False (forcing remote download)
+            cms.write_bytes(b"tampered-bytes")
+            self.assertFalse(agent.reuse_local_transfer_cache(candidate, "arm64", root / "dest2", cache_root=cache))
+
+    def test_post_release_dispatches_pages_and_homebrew_idempotently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout = root / "checkout"
+            (checkout / ".github/workflows").mkdir(parents=True)
+            (checkout / ".github/workflows/homebrew.yml").write_text(
+                "      HOMEBREW_VERSION: 1.2.3\n      HOMEBREW_VERSION: 1.2.3\n",
+                encoding="utf-8",
+            )
+            state_path = root / "state.json"
+            sha = "a" * 40
+            state = {"commit": sha, "stage": "published", "downstream_pending": True}
+            agent.save_state(state_path, state)
+            calls = []
+
+            def fake_cmd(*args, **_kwargs):
+                calls.append(args)
+                if args[:3] == ("git", "-C", checkout):
+                    return sha
+                return ""
+
+            with mock.patch.object(agent, "command", side_effect=fake_cmd):
+                agent.dispatch_post_release_workflows(
+                    {"checkout": checkout}, {"tag": "v1.2.3", "commit": sha}, state, state_path
+                )
+            workflows_dispatched = [c[3] for c in calls if c[:3] == ("gh", "workflow", "run")]
+            self.assertEqual(workflows_dispatched, ["publish-package-repository.yml", "homebrew.yml"])
+            saved = json.loads(state_path.read_text())
+            self.assertTrue(saved["pages_dispatched"])
+            self.assertTrue(saved["homebrew_dispatched"])
+            self.assertFalse(saved["downstream_pending"])
+
+            # Re-running dispatch is idempotent (no duplicate gh workflow run calls)
+            calls.clear()
+            with mock.patch.object(agent, "command", side_effect=fake_cmd):
+                agent.dispatch_post_release_workflows(
+                    {"checkout": checkout}, {"tag": "v1.2.3", "commit": sha}, saved, state_path
+                )
+            self.assertEqual(calls, [])
+
     def linux_assets(self, number, *, bookworm=False):
         plan = runpy.run_path(str(ROOT / "script" / "artifact-plan.py"))
         names = sorted(plan["release_filenames"](number))
@@ -210,14 +296,21 @@ class AgentPolicyTest(unittest.TestCase):
             names += ["release-ci-provenance.json", "release-soak-provenance.json"]
         return {"assets": [{"name": name} for name in names]}
 
-    def test_linux_matrix_requires_bookworm_arm64_for_new_stable_versions(self):
-        for number in ("0.1.10", "0.1.11", "0.2.0"):
+    def test_linux_matrix_requires_bookworm_arm64_for_historical_and_ten_targets_for_current_versions(self):
+        for number in ("0.1.10", "0.1.11", "0.1.48"):
             with self.subTest(version=number):
                 tag = "v" + number
                 complete = self.linux_assets(number, bookworm=True)
                 agent.required_linux_assets(complete, tag)
                 with self.assertRaisesRegex(ValueError, "complete Linux draft"):
                     agent.required_linux_assets(self.linux_assets(number), tag)
+                with self.assertRaisesRegex(ValueError, "complete Linux draft"):
+                    agent.required_linux_assets({"assets": complete["assets"][:-1]}, tag)
+        for number in ("0.1.49", "0.2.0"):
+            with self.subTest(version=number):
+                tag = "v" + number
+                complete = self.linux_assets(number)
+                agent.required_linux_assets(complete, tag)
                 with self.assertRaisesRegex(ValueError, "complete Linux draft"):
                     agent.required_linux_assets({"assets": complete["assets"][:-1]}, tag)
 

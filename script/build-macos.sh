@@ -160,8 +160,9 @@ cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   -DCMAKE_PREFIX_PATH="$BREW_PREFIX${UHD_PREFIX:+;$UHD_PREFIX}"
 cmake --build "$CMAKE_DIR" --parallel "$JOBS"
 if $RUN_TESTS; then
-  serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture|coherentFullSearchCliContract|iqDataFifo|capturePoolSharedCoreAbi|gpuWidebandWorkerProtocol)$'
-  ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$JOBS"
+  serial_tests='^(multiIlluminatorRadar|canonicalDyadicObservation|causalBestEffortSocket|krakenSocketCapture|coherentFullSearchCliContract|iqDataFifo|capturePoolSharedCoreAbi|gpuWidebandWorkerProtocol|gpuProcessIsolation|gpuDriverDiagnostics)$'
+  ctest_jobs=$((JOBS > 4 ? 4 : JOBS))
+  ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -LE performance -E "$serial_tests" --parallel "$ctest_jobs"
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -L performance --repeat until-pass:2
 fi

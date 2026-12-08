@@ -44,16 +44,16 @@ class HomepageTests(unittest.TestCase):
             text))
         self.assertFalse(links - allowed, f'Untracked release downloads: {sorted(links - allowed)}')
 
-    def release_manifest(self):
+    def release_manifest(self, release_version="1.2.3"):
         entries = []
-        for (format, distro, version), (_, architectures) in repository.TARGETS.items():
+        for (format, distro, version), (_, architectures) in repository.ARTIFACT_PLAN["release_targets"](release_version).items():
             for arch in sorted(architectures):
                 label = f"{distro}{version}"
-                filename = (f"vectorwarp_1.2.3-1_{label}_{arch}.deb" if format == "deb" else
-                            f"vectorwarp-1.2.3-1.fc{version}.{arch}.rpm")
+                filename = (f"vectorwarp_{release_version}-1_{label}_{arch}.deb" if format == "deb" else
+                            f"vectorwarp-{release_version}-1.fc{version}.{arch}.rpm")
                 entries.append(dict(format=format, distro=distro, distro_version=version,
                                     arch=arch, filename=filename))
-        return dict(version="1.2.3", source_commit="a" * 40,
+        return dict(version=release_version, source_commit="a" * 40,
                     signing_fingerprint="A" * 40, packages=entries)
 
     def test_package_managers_are_primary_and_manual_routes_are_collapsed(self):
@@ -76,7 +76,7 @@ class HomepageTests(unittest.TestCase):
         self.assertIn('checksum alone does not authenticate', manual)
         self.assertNotRegex(manual, r'(?i)raspberry pi|pi 4')
         self.assertEqual(len({link for link in re.findall(r'href="([^"]+)"', manual)
-                              if link.endswith(('.deb', '.rpm'))}), 12)
+                              if link.endswith(('.deb', '.rpm'))}), 10)
         self.assertNotRegex(page, r'<details[^>]*\bopen(?:[ =>])')
         self.assertLess(page.index('id="install-macos"'), page.index('id="package-downloads"'))
         self.assertLess(page.index('id="features"'), page.index('id="install-pi"'))
@@ -104,15 +104,19 @@ class HomepageTests(unittest.TestCase):
         package_links = {link for link in links if link.endswith((".deb", ".rpm"))}
         base = "https://github.com/mickeyslaven/blah2-VectorWarp/releases/download/v1.2.3"
         self.assertEqual(package_links, {f"{base}/{entry['filename']}" for entry in manifest['packages']})
-        self.assertEqual(len(package_links), 12)
-        for label in ('Ubuntu 22.04', 'Ubuntu 24.04', 'Ubuntu 26.04', 'Debian 12', 'Debian 13', 'Fedora 43', 'Fedora 44',
+        self.assertEqual(len(package_links), 10)
+        for label in ('Ubuntu 22.04', 'Ubuntu 24.04', 'Ubuntu 26.04', 'Debian 13', 'Fedora 44',
                       'DragonOS · Ubuntu 22.04 base', 'DragonOS · Ubuntu 24.04 base',
                       'DragonOS · Ubuntu 26.04 base', 'Limited platform: Raspberry Pi 4B',
                       'amd64 / x86_64', 'arm64 / aarch64'):
             self.assertIn(label, page)
         primary_table = page[page.index('<details id="package-downloads">'):page.index('<section class="panel" aria-labelledby="results">')]
         self.assertNotIn('Raspberry Pi', primary_table)
-        pi_section = page[page.index('<section id="install-pi"'):page.index('</main>')]
+        self.assertNotIn('Debian 12', primary_table)
+        self.assertNotIn('Fedora 43', primary_table)
+        # Historical v0.1.46 preserves its 12-package matrix including Debian 12 ARM64 and Fedora 43.
+        hist_page = repository.repository_homepage(self.release_manifest("0.1.46"))
+        pi_section = hist_page[hist_page.index('<section id="install-pi"'):hist_page.index('</main>')]
         self.assertIn('debian12_arm64.deb', pi_section)
         self.assertNotIn('debian12_amd64.deb', pi_section)
         self.assertLess(page.index('id="install"'), page.index('id="results"'))
@@ -615,7 +619,7 @@ class PublicDeploymentTests(unittest.TestCase):
         manifest = HomepageTests().release_manifest()
         expected = {f'https://github.com/mickeyslaven/blah2-VectorWarp/releases/download/v1.2.3/{p["filename"]}'
                     for p in manifest['packages']}
-        for mode, count in (('current', 16), ('retry', 17)):
+        for mode, count in (('current', 14), ('retry', 15)):
             with self.subTest(mode=mode):
                 result, requests = self.run_check(mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -758,16 +762,24 @@ class ManifestTests(unittest.TestCase):
                 self.load(document=document)
 
     def test_release_matrix_requires_every_target_once(self):
-        entries = []
-        for format, distro, version, arch in repository.release_targets_for_version("1.2.3"):
-            entries.append({"format": format, "distro": distro, "distro_version": version,
-                            "arch": arch})
-        repository.verify_release_matrix(entries, "0.1.48")
+        current = [{"format": fmt, "distro": distro, "distro_version": version, "arch": arch}
+                   for fmt, distro, version, arch in repository.release_targets_for_version("1.2.3")]
+        self.assertEqual(len(current), 10)
+        for version in ("0.1.49", "1.2.3"):
+            repository.verify_release_matrix(current, version)
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(entries[:-1], "0.1.48")
+            repository.verify_release_matrix(current[:-1], "1.2.3")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(entries + [entries[0]], "0.1.48")
-        previous = [entry for entry in entries if entry["distro_version"] != "43"]
+            repository.verify_release_matrix(current + [current[0]], "1.2.3")
+        v0148 = [{"format": fmt, "distro": distro, "distro_version": version, "arch": arch}
+                 for fmt, distro, version, arch in repository.release_targets_for_version("0.1.48")]
+        self.assertEqual(len(v0148), 12)
+        repository.verify_release_matrix(v0148, "0.1.48")
+        with self.assertRaisesRegex(ValueError, "matrix"):
+            repository.verify_release_matrix(v0148[:-1], "0.1.48")
+        with self.assertRaisesRegex(ValueError, "matrix"):
+            repository.verify_release_matrix(v0148, "0.1.49")
+        previous = [entry for entry in v0148 if entry["distro_version"] != "43"]
         self.assertEqual(len(previous), 11)
         for version in ("0.1.10", "0.1.38"):
             repository.verify_release_matrix(previous, version)
@@ -776,7 +788,7 @@ class ManifestTests(unittest.TestCase):
         legacy = [entry for entry in previous if entry["distro_version"] != "12"]
         repository.verify_release_matrix(legacy, "0.1.9")
         with self.assertRaisesRegex(ValueError, "matrix"):
-            repository.verify_release_matrix(entries, "0.1.9")
+            repository.verify_release_matrix(v0148, "0.1.9")
 
     def test_pi_image_receipt_is_validated_and_never_invented(self):
         with tempfile.TemporaryDirectory() as directory:

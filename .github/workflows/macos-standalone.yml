@@ -6,6 +6,15 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_candidate:
+        description: 'Run a 100% cache-free release-candidate build on main (disables ccache and uhd-cache) before tagging'
+        type: boolean
+        default: false
+      force_rebuild:
+        description: 'Force a fresh standalone build even when an exact-SHA main run already passed'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +31,9 @@ jobs:
   runtime:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
     name: Standalone runtime (${{ matrix.arch }})
+    permissions:
+      contents: read
+      actions: read
     runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -44,13 +56,80 @@ jobs:
       CCACHE_COMPRESS: '1'
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: '1'
-      VECTORWARP_CCACHE: ${{ github.ref_type != 'tag' && '1' || '0' }}
+      VECTORWARP_CCACHE: ${{ (github.ref_type != 'tag' && inputs.release_candidate != true) && '1' || '0' }}
+      MACOS_MINIMUM_OS: ${{ vars.VECTORWARP_MACOS_MINIMUM_OS || '26.0' }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - id: tag-reuse
+        name: Promote already-verified exact-SHA main standalone artifacts on Tag-Last push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          HAS_RECIPIENT_CERT: ${{ vars.VECTORWARP_STANDALONE_RECIPIENT_CERT != '' && 'true' || 'false' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$GITHUB_REF_TYPE" == tag && "$FORCE_REBUILD" != true ]]; then
+            mkdir -p build
+            if python3 script/verify-release-ci.py --source-sha "$GITHUB_SHA" \
+              --workflows macos-standalone.yml --branch main \
+              --output build/main-macos-standalone.json >/dev/null 2>&1; then
+              main_run_id=$(jq -er '.workflows[0].runId' build/main-macos-standalone.json)
+              # Verify the exact-SHA main run holds every required artifact (so macos-release-agent.py
+              # can authenticate and decrypt directly against main_run_id with matching run_id).
+              artifacts_ok=true
+              python3 - "$GITHUB_REPOSITORY" "$main_run_id" "$GITHUB_SHA" "$HAS_RECIPIENT_CERT" <<'PY' || artifacts_ok=false
+          import json, subprocess, sys
+          repo, run_id, sha, has_cert = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "true"
+          data = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"], text=True
+          ))
+          names = {a["name"] for a in data.get("artifacts", []) if not a.get("expired")}
+          required = {"standalone-runtime-diagnostics-arm64", "standalone-runtime-diagnostics-x86_64"}
+          if has_cert:
+              required.update({f"standalone-encrypted-arm64-{sha}", f"standalone-encrypted-x86_64-{sha}"})
+          if not required <= names:
+              raise SystemExit(f"missing artifacts on main run {run_id}: {sorted(required - names)}")
+          PY
+              mkdir -p build/tag-promote-diag
+              if [[ "$artifacts_ok" == true ]] && gh run download "$main_run_id" --name "standalone-runtime-diagnostics-${ARCH}" --dir build/tag-promote-diag; then
+                diag_ok=true
+                python3 - "$GITHUB_SHA" "$ARCH" "$main_run_id" <<'PY' || diag_ok=false
+          import json, pathlib, sys
+          sha, arch, main_run_id = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          root = pathlib.Path("build/tag-promote-diag")
+          manifest = json.loads((root / "standalone runtime/standalone.json").read_text())
+          if manifest.get("source_id") != sha or manifest.get("arch") != arch:
+              raise SystemExit("standalone.json source_id/arch mismatch")
+          closure = root / f"macos-source-closure-{arch}.tar.gz"
+          if not closure.is_file() or closure.stat().st_size == 0:
+              raise SystemExit("missing source closure")
+          promo = {"schema": 1, "source_id": sha, "arch": arch, "origin_run_id": main_run_id}
+          pathlib.Path(f"build/standalone-tag-promotion-{arch}.json").write_text(
+              json.dumps(promo, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+                if [[ "$diag_ok" == true ]]; then
+                  cp -a build/tag-promote-diag/. build/
+                  reused=true
+                  echo "Tag-Last fast promotion: verified exact-SHA main macos-standalone run ${main_run_id} for ${ARCH} @ ${GITHUB_SHA} (artifacts remain bound to origin run ${main_run_id})." >> "$GITHUB_STEP_SUMMARY"
+                else
+                  rm -rf build
+                fi
+              fi
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Configure persistent ccache on self-hosted runner
+        if: steps.tag-reuse.outputs.reused != 'true' && github.ref_type != 'tag' && inputs.release_candidate != true && startsWith(runner.name, 'vectorwarp-')
+        run: |
+          mkdir -p "$HOME/.cache/vectorwarp-ccache"
+          echo "CCACHE_DIR=$HOME/.cache/vectorwarp-ccache" >> "$GITHUB_ENV"
       - name: Restore ccache for non-tag standalone builds
-        if: github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
+        if: steps.tag-reuse.outputs.reused != 'true' && github.ref_type != 'tag' && inputs.release_candidate != true && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
@@ -58,41 +137,84 @@ jobs:
           restore-keys: |
             ccache-macos-standalone-${{ matrix.runner }}-
             ccache-macos-${{ matrix.runner }}-
+      - name: Restore npm cache
+        if: steps.tag-reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-standalone-${{ matrix.runner }}-${{ hashFiles('api/package-lock.json') }}
+          restore-keys: |
+            npm-macos-standalone-${{ matrix.runner }}-
+      - name: Restore verified Node 24 archive cache
+        if: steps.tag-reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vectorwarp-node-cache
+          key: node-darwin-${{ matrix.node_arch }}-${{ hashFiles('packaging/node-runtime.env') }}
+      - name: Restore verified Homebrew source-closure download cache
+        if: steps.tag-reuse.outputs.reused != 'true' && !(startsWith(runner.name, 'vectorwarp-') && matrix.arch == 'arm64')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vectorwarp-homebrew-downloads
+          key: homebrew-src-downloads-${{ matrix.arch }}-${{ hashFiles('packaging/homebrew/vectorwarp-uhd.rb', 'CMakeLists.txt') }}
+          restore-keys: |
+            homebrew-src-downloads-${{ matrix.arch }}-
       - name: Install build-host dependencies
+        if: steps.tag-reuse.outputs.reused != 'true'
         id: brew-deps
         run: |
-          brew install cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk
-          # Intel runners already link python.org's 3.12 into /usr/local/bin.
-          # The formula uses the explicit Homebrew opt path and needs no links.
-          brew install --skip-link python@3.12
+          formulae=(cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            missing=()
+            for f in "${formulae[@]}"; do
+              brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f")
+            done
+            ((${#missing[@]} == 0)) || brew install "${missing[@]}"
+            brew list --versions python@3.12 >/dev/null 2>&1 || brew install --skip-link python@3.12
+          else
+            brew install "${formulae[@]}"
+            # Intel runners already link python.org's 3.12 into /usr/local/bin.
+            # The formula uses the explicit Homebrew opt path and needs no links.
+            brew install --skip-link python@3.12
+          fi
           mkdir -p build/standalone-provenance
-          brew list --versions asio cpp-httplib eigen rapidjson vulkan-headers | awk '{print $1, $2}' > build/standalone-provenance/header-input-versions.txt
+          python3 script/resolve-brew-active-version.py --format versions asio cpp-httplib eigen rapidjson vulkan-headers > build/standalone-provenance/header-input-versions.txt
           cp "$(brew --prefix cpp-httplib)/.brew/cpp-httplib.rb" build/standalone-provenance/cpp-httplib-formula.rb
           printf 'cellar=%s\n' "$(brew --cellar)" >> "$GITHUB_OUTPUT"
-          uhd_deps_key="$(brew list --versions boost libusb | tr ' \n' '--' | sed 's/-*$//')"
+          uhd_deps_key="$(python3 script/resolve-brew-active-version.py --format versions boost libusb | tr ' \n' '--' | sed 's/-*$//')"
           printf 'uhd_deps_key=%s\n' "$uhd_deps_key" >> "$GITHUB_OUTPUT"
       - name: Restore cached vectorwarp-uhd Cellar for non-tag builds
         id: uhd-cache
-        if: github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
+        if: steps.tag-reuse.outputs.reused != 'true' && github.ref_type != 'tag' && inputs.release_candidate != true && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.brew-deps.outputs.cellar }}/vectorwarp-uhd
           key: vectorwarp-uhd-${{ matrix.runner }}-${{ hashFiles('packaging/homebrew/vectorwarp-uhd.rb') }}-${{ steps.brew-deps.outputs.uhd_deps_key }}
       - name: Install pinned vectorwarp-uhd formula
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
+          # Avoid symlink collisions on long-lived self-hosted Macs that also run macos.yml with stock uhd.
+          brew_prefix="$(brew --prefix)"
+          if brew list --formula uhd >/dev/null 2>&1; then
+            if [[ -L "$brew_prefix/lib/libuhd.dylib" || -e "$brew_prefix/bin/uhd_find_devices" ]]; then
+              echo "STOCK_UHD_WAS_LINKED=1" >> "$GITHUB_ENV"
+            fi
+            brew unlink uhd >/dev/null 2>&1 || true
+          fi
           brew tap | grep -qx vectorwarp/release-build || brew tap-new vectorwarp/release-build
           tap_root="$(brew --repository vectorwarp/release-build)"
           mkdir -p "$tap_root/Formula"
           cp "$GITHUB_WORKSPACE/packaging/homebrew/vectorwarp-uhd.rb" "$tap_root/Formula/vectorwarp-uhd.rb"
           brew trust --tap vectorwarp/release-build
-          if [[ "${{ steps.uhd-cache.outputs.cache-hit }}" == "true" ]] || brew list --formula vectorwarp/release-build/vectorwarp-uhd >/dev/null 2>&1; then
-            brew unlink uhd >/dev/null 2>&1 || true
+          if [[ "${{ steps.uhd-cache.outputs.cache-hit }}" == "true" ]] || ([[ "${{ inputs.release_candidate }}" != "true" && "$GITHUB_REF_TYPE" != "tag" ]] && brew list --formula vectorwarp/release-build/vectorwarp-uhd >/dev/null 2>&1); then
             brew link --overwrite vectorwarp/release-build/vectorwarp-uhd
             brew test vectorwarp/release-build/vectorwarp-uhd || brew reinstall --formula vectorwarp/release-build/vectorwarp-uhd
           else
+            brew uninstall --force vectorwarp/release-build/vectorwarp-uhd >/dev/null 2>&1 || true
             brew install --formula vectorwarp/release-build/vectorwarp-uhd
           fi
       - name: Verify and select patched Node 24
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           source packaging/node-runtime.env
@@ -102,60 +224,84 @@ jobs:
             *) exit 2 ;;
           esac
           archive="node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
-          curl --fail --location --proto '=https' --tlsv1.2 "$NODE_BASE_URL/$archive" --output "$RUNNER_TEMP/$archive"
-          printf '%s  %s\n' "$node_sha" "$RUNNER_TEMP/$archive" | shasum -a 256 --check
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$archive"
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            cache_dir="$HOME/.cache/vectorwarp-node-cache"
+          else
+            cache_dir="$RUNNER_TEMP/vectorwarp-node-cache"
+          fi
+          mkdir -p "$cache_dir"
+          if [[ ! -f "$cache_dir/$archive" ]] || ! printf '%s  %s\n' "$node_sha" "$cache_dir/$archive" | shasum -a 256 --check >/dev/null 2>&1; then
+            curl --fail --location --proto '=https' --tlsv1.2 "$NODE_BASE_URL/$archive" --output "$cache_dir/$archive"
+          fi
+          printf '%s  %s\n' "$node_sha" "$cache_dir/$archive" | shasum -a 256 --check
+          tar -C "$RUNNER_TEMP" -xzf "$cache_dir/$archive"
           node_root="$RUNNER_TEMP/${archive%.tar.gz}"
           "$node_root/bin/node" script/check-node-version.js
           echo "$node_root/bin" >> "$GITHUB_PATH"
           echo "VECTORWARP_STANDALONE_NODE=$node_root/bin/node" >> "$GITHUB_ENV"
       - name: Build CPU, GPU, and open receiver adapters
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           python3 script/artifact-plan.py checkout VkFFT build/VkFFT
-          BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
+          # ARM64 runs full CTest against pinned vectorwarp-uhd; hosted Intel
+          # omits redundant CTest compilation (already gated by macos.yml on
+          # Intel) while still exercising staged UHD loading, replay, and audit.
+          test_flags=()
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            test_flags=(--test)
+          fi
+          build_cmd=(env BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on ${test_flags[@]+"${test_flags[@]}"} --jobs "$(sysctl -n hw.ncpu)")
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            script/with-mac-ci-lock.sh --label macos-standalone -- "${build_cmd[@]}"
+          else
+            "${build_cmd[@]}"
+          fi
           if [[ ${VECTORWARP_CCACHE:-0} == 1 ]]; then ccache -s || true; fi
       - name: Stage and audit standalone runtime
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           node="$VECTORWARP_STANDALONE_NODE"
           python="$(brew --prefix python@3.12)/bin/python3.12"
-          python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --minimum-os 26.0 --source-id "${{ github.sha }}" --output 'build/standalone runtime'
+          python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --minimum-os "$MACOS_MINIMUM_OS" --source-id "${{ github.sha }}" --output 'build/standalone runtime'
           provenance="$GITHUB_WORKSPACE/build/standalone-provenance"
           python3 script/collect-macos-standalone-provenance.py --runtime "$GITHUB_WORKSPACE/build/standalone runtime" --cellar "$(brew --cellar)" --output "$provenance/inventory.json" --notices-dir "$provenance/notices"
-          log_dir=$(mktemp -d)
-          trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
-            local log="$log_dir/$((log_seq++)).log"
-            cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 &
-            pids+=("$!")
-          }
-          run_check node api/macos-receiver-management.test.js
-          run_check node api/macos-platform.test.js
-          run_check node api/macos-rspduo-build.test.js
-          run_check node api/macos-local-apply.test.js
-          run_check python3 test/macos/license_inventory_test.py
-          run_check python3 test/macos/standalone_provenance_test.py
-          run_check python3 test/macos/standalone_launcher_test.py
-          run_check python3 test/macos/standalone_package_test.py
-          run_check python3 test/macos/standalone_signing_test.py
-          run_check python3 test/macos/standalone_transfer_test.py
-          run_check python3 test/macos/standalone_release_trigger_test.py
-          run_check python3 test/macos/release_agent_test.py
-          run_check python3 test/macos/reviewed_release_inputs_test.py
-          run_check python3 test/macos/source_closure_test.py
-          run_check python3 test/macos/standalone_isolation_test.py
-          run_check python3 test/macos/standalone_driver_probe_test.py
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"
-            echo "::endgroup::"
-          done
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+          # The 4 macOS Node tests already run in ci.yml and macos.yml on both
+          # arches; run the 12 pure-Python standalone contract suites once on
+          # ARM64 rather than duplicating them on hosted Intel.
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            log_dir=$(mktemp -d)
+            trap 'rm -rf "$log_dir"' EXIT
+            pids=(); cmds=(); logs=(); failed=(); log_seq=0
+            run_check() {
+              while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+              local log="$log_dir/$((log_seq++)).log"
+              cmds+=("$*"); logs+=("$log")
+              "$@" >"$log" 2>&1 &
+              pids+=("$!")
+            }
+            run_check python3 test/macos/license_inventory_test.py
+            run_check python3 test/macos/standalone_provenance_test.py
+            run_check python3 test/macos/standalone_launcher_test.py
+            run_check python3 test/macos/standalone_package_test.py
+            run_check python3 test/macos/standalone_signing_test.py
+            run_check python3 test/macos/standalone_transfer_test.py
+            run_check python3 test/macos/standalone_release_trigger_test.py
+            run_check python3 test/macos/release_agent_test.py
+            run_check python3 test/macos/reviewed_release_inputs_test.py
+            run_check python3 test/macos/source_closure_test.py
+            run_check python3 test/macos/standalone_isolation_test.py
+            run_check python3 test/macos/standalone_driver_probe_test.py
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"
+              echo "::endgroup::"
+            done
+            if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+          fi
       - name: Export exact corresponding-source closure
+        if: steps.tag-reuse.outputs.reused != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -168,10 +314,7 @@ jobs:
           api_metadata="$RUNNER_TEMP/vectorwarp-formula-api.json"
           mkdir -p "$closure_inputs" "$source_cache"
           jq -r '.components[] | [.formula,.version,"runtime"] | @tsv' "$provenance/inventory.json" > "$raw_specs"
-          for formula in asio cpp-httplib eigen rapidjson vulkan-headers; do
-            version="$(brew list --versions "$formula" | awk '{print $2}')"
-            printf '%s\t%s\tcompile-header\n' "$formula" "$version" >> "$raw_specs"
-          done
+          python3 script/resolve-brew-active-version.py --format tsv --usage compile-header asio cpp-httplib eigen rapidjson vulkan-headers >> "$raw_specs"
           python3 - "$raw_specs" "$specs" "$(brew --cellar)" "$api_metadata" <<'PY'
           import hashlib, json, os, pathlib, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
           raw, output, cellar, api_output = map(pathlib.Path, sys.argv[1:])
@@ -199,8 +342,7 @@ jobs:
                       continue
                   result.append(line)
               return "".join(result)
-          def core_path_history(input_path, official_head):
-              revisions = [official_head] if official_head else []
+          def core_path_history_pages(input_path, official_head):
               for page in range(1, 101):
                   commits_url = (
                       "https://api.github.com/repos/Homebrew/homebrew-core/commits?sha="
@@ -209,10 +351,15 @@ jobs:
                       + "&per_page=100&page=" + str(page)
                   )
                   commits = json.loads(fetch(commits_url))
-                  revisions.extend(item["sha"] for item in commits)
+                  yield [item["sha"] for item in commits if item.get("sha")]
                   if len(commits) < 100:
-                      return list(dict.fromkeys(value for value in revisions if value))
+                      return
               raise SystemExit("Homebrew core input history exceeds review bound: " + input_path)
+          def core_path_history(input_path, official_head):
+              revisions = [official_head] if official_head else []
+              for page_revisions in core_path_history_pages(input_path, official_head):
+                  revisions.extend(page_revisions)
+              return list(dict.fromkeys(value for value in revisions if value))
           def bind_local_patches(formula, version, source, info):
               installed = source.read_text()
               patch_paths = sorted(set(re.findall(r'^\s*file\s+"(Patches/[^"]+)"', installed, re.MULTILINE)))
@@ -223,11 +370,12 @@ jobs:
               if not formula_path: raise SystemExit("missing Homebrew core formula path: " + formula)
               official_head = official.get("tap_git_head")
               if not official_head: raise SystemExit("missing Homebrew core revision: " + formula)
-              candidates = []
-              for input_path in (formula_path, *patch_paths):
-                  candidates.extend(core_path_history(input_path, official_head))
+              seen = set()
               matches = []
-              for candidate in dict.fromkeys(candidates):
+              def check_candidate(candidate):
+                  if not candidate or candidate in seen:
+                      return
+                  seen.add(candidate)
                   raw_url = "https://raw.githubusercontent.com/Homebrew/homebrew-core/" + candidate + "/" + formula_path
                   candidate_text = fetch(raw_url).decode()
                   if without_bottle_block(candidate_text) == installed:
@@ -239,6 +387,23 @@ jobs:
                               raise SystemExit("cannot bind frozen Homebrew patch: " + formula) from error
                           checksums[patch_path] = hashlib.sha256(patch).hexdigest()
                       matches.append((candidate, checksums))
+              # Check official_head and page 1 across formula + patch paths (preserving
+              # full ambiguity checks), then stop without crawling up to 100 pages once matched.
+              check_candidate(official_head)
+              iterators = [core_path_history_pages(p, official_head) for p in (formula_path, *patch_paths)]
+              while iterators:
+                  next_iterators = []
+                  for it in iterators:
+                      try:
+                          page_revisions = next(it)
+                      except StopIteration:
+                          continue
+                      next_iterators.append(it)
+                      for candidate in page_revisions:
+                          check_candidate(candidate)
+                  if matches:
+                      break
+                  iterators = next_iterators
               if not matches: raise SystemExit("cannot bind frozen Homebrew formula revision: " + formula)
               identities = {tuple(sorted(checksums.items())) for _, checksums in matches}
               if len(identities) != 1:
@@ -280,41 +445,72 @@ jobs:
           api_output.write_text(json.dumps(metadata, sort_keys=True) + "\n")
           PY
           source packaging/node-runtime.env
-          (
-            curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 "$NODE_BASE_URL/node-v${NODE_VERSION}.tar.gz" --output "$RUNNER_TEMP/node-source.tar.gz"
-            printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$RUNNER_TEMP/node-source.tar.gz" | shasum -a 256 --check
-          ) & node_src_pid=$!
-          (
-            git -C build/VkFFT archive --format=tar.gz --output "$RUNNER_TEMP/vkfft-source.tar.gz" "$(python3 script/artifact-plan.py pin VkFFT)"
-          ) & vkfft_src_pid=$!
-          (
-            curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 https://www.sqlite.org/copyright.html --output "$RUNNER_TEMP/sqlite-public-domain.html"
-            printf '%s  %s\n' '44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70' "$RUNNER_TEMP/sqlite-public-domain.html" | shasum -a 256 --check
-          ) & sqlite_src_pid=$!
-          HOMEBREW_CACHE="$source_cache" brew ruby script/export-homebrew-formula-inputs.rb -- \
-            --specs "$specs" --api-metadata "$api_metadata" \
-            --output "$closure_inputs" --manifest "$closure_inputs/formula-inputs.json" \
-            --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}"
-          wait "$node_src_pid" "$vkfft_src_pid" "$sqlite_src_pid"
-          python3 script/export-macos-source-closure.py \
-            --inventory "$provenance/inventory.json" \
-            --runtime-manifest "$GITHUB_WORKSPACE/build/standalone runtime/standalone.json" \
-            --formula-inputs "$closure_inputs/formula-inputs.json" \
-            --source-cache "$closure_inputs/source-cache" --recipes "$closure_inputs/recipes" --notices "$provenance/notices" \
-            --header-versions "$provenance/header-input-versions.txt" \
-            --node-source "$RUNNER_TEMP/node-source.tar.gz" --vkfft-source "$RUNNER_TEMP/vkfft-source.tar.gz" \
-            --sqlite-notice "$RUNNER_TEMP/sqlite-public-domain.html" \
-            --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}" \
-            --output "build/macos-source-closure-${{ matrix.arch }}.tar.gz"
-      - name: Record original-build GPU driver control
-        run: |
-          python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --evidence build/source-driver-probe
-          icd="$GITHUB_WORKSPACE/build/standalone runtime/share/vulkan/icd.d/MoltenVK_icd.json"
-          VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" python3 test/macos/standalone_driver_probe.py --observe-only --worker 'build/standalone runtime/bin/blah2-gpu-worker' --evidence build/staged-driver-control
-          if [ "${{ matrix.arch }}" = x86_64 ]; then
-            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --evidence build/source-compatibility-control
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* && "${{ matrix.arch }}" == arm64 ]]; then
+            # On the self-hosted home Mac, evaluate frozen recipes natively into a ~2 MB
+            # metadata plan so the cloud ubuntu-24.04 job fetches & uploads the ~850 MB
+            # source closure at 1+ Gbps instead of saturating residential uplink.
+            plan_dir="build/cloud-source-plan"
+            mkdir -p "$plan_dir"
+            git -C build/VkFFT archive --format=tar.gz --output "$plan_dir/vkfft-source.tar.gz" "$(python3 script/artifact-plan.py pin VkFFT)"
+            brew ruby script/export-homebrew-formula-inputs.rb -- \
+              --plan-only --specs "$specs" --api-metadata "$api_metadata" \
+              --output "$plan_dir" --manifest "$plan_dir/formula-plan.json" \
+              --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}"
+          else
+            (
+              node_src_cache="$RUNNER_TEMP/vectorwarp-node-cache/node-v${NODE_VERSION}.tar.gz"
+              mkdir -p "$RUNNER_TEMP/vectorwarp-node-cache"
+              if [[ ! -f "$node_src_cache" ]] || ! printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$node_src_cache" | shasum -a 256 --check >/dev/null 2>&1; then
+                curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 "$NODE_BASE_URL/node-v${NODE_VERSION}.tar.gz" --output "$node_src_cache"
+              fi
+              printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$node_src_cache" | shasum -a 256 --check
+              cp "$node_src_cache" "$RUNNER_TEMP/node-source.tar.gz"
+            ) & node_src_pid=$!
+            (
+              git -C build/VkFFT archive --format=tar.gz --output "$RUNNER_TEMP/vkfft-source.tar.gz" "$(python3 script/artifact-plan.py pin VkFFT)"
+            ) & vkfft_src_pid=$!
+            (
+              curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 https://www.sqlite.org/copyright.html --output "$RUNNER_TEMP/sqlite-public-domain.html"
+              printf '%s  %s\n' '44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70' "$RUNNER_TEMP/sqlite-public-domain.html" | shasum -a 256 --check
+            ) & sqlite_src_pid=$!
+            brew ruby script/export-homebrew-formula-inputs.rb -- \
+              --plan-only --specs "$specs" --api-metadata "$api_metadata" \
+              --output "$closure_inputs" --manifest "$closure_inputs/formula-plan.json" \
+              --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}"
+            python3 script/materialize-homebrew-source-closure.py \
+              --plan "$closure_inputs/formula-plan.json" \
+              --output "$closure_inputs" --manifest "$closure_inputs/formula-inputs.json" \
+              --cache-dir "$source_cache" --jobs 8
+            wait "$node_src_pid" "$vkfft_src_pid" "$sqlite_src_pid"
+            python3 script/export-macos-source-closure.py \
+              --inventory "$provenance/inventory.json" \
+              --runtime-manifest "$GITHUB_WORKSPACE/build/standalone runtime/standalone.json" \
+              --formula-inputs "$closure_inputs/formula-inputs.json" \
+              --source-cache "$closure_inputs/source-cache" --recipes "$closure_inputs/recipes" --notices "$provenance/notices" \
+              --header-versions "$provenance/header-input-versions.txt" \
+              --node-source "$RUNNER_TEMP/node-source.tar.gz" --vkfft-source "$RUNNER_TEMP/vkfft-source.tar.gz" \
+              --sqlite-notice "$RUNNER_TEMP/sqlite-public-domain.html" \
+              --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}" \
+              --output "build/macos-source-closure-${{ matrix.arch }}.tar.gz"
           fi
+      - name: Record original-build GPU driver control
+        if: steps.tag-reuse.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          moltenvk_lib="$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+          icd="$GITHUB_WORKSPACE/build/standalone runtime/share/vulkan/icd.d/MoltenVK_icd.json"
+          probe_pids=()
+          python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$moltenvk_lib" --evidence build/source-driver-probe &
+          probe_pids+=("$!")
+          VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" python3 test/macos/standalone_driver_probe.py --observe-only --worker 'build/standalone runtime/bin/blah2-gpu-worker' --evidence build/staged-driver-control &
+          probe_pids+=("$!")
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$moltenvk_lib" --evidence build/source-compatibility-control &
+            probe_pids+=("$!")
+          fi
+          for pid in ${probe_pids[@]+"${probe_pids[@]}"}; do wait "$pid"; done
       - name: Verify replay, configuration, and standalone isolation
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           test "$GITHUB_ACTIONS" = true
@@ -371,11 +567,13 @@ jobs:
             cat "${iso_logs[$i]}"; echo "::endgroup::"
           done
           if ((${#iso_failed[@]})); then printf 'FAILED (%d):\n' "${#iso_failed[@]}" >&2; printf '  - %s\n' "${iso_failed[@]}" >&2; exit "$iso_status"; fi
+          compat_pids=()
           if [ "${{ matrix.arch }}" = x86_64 ]; then
             # A/B observation of the exact Metal encoder path seen in the crash.
             # The default driver gate below is unchanged; this is not a waiver.
-            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P test/macos/standalone_driver_probe.py --observe-only --worker "$runtime/bin/blah2-gpu-worker" --evidence build/standalone-compatibility-control
-            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P - "$runtime/bin/blah2" <<'PY' > build/standalone-compatibility-replay.log 2>&1
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P test/macos/standalone_driver_probe.py --observe-only --worker "$runtime/bin/blah2-gpu-worker" --evidence build/standalone-compatibility-control &
+            compat_pids+=("$!")
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P - "$runtime/bin/blah2" <<'PY' > build/standalone-compatibility-replay.log 2>&1 &
           import importlib.util, json, sys, traceback
           from pathlib import Path
           spec = importlib.util.spec_from_file_location('gpu_control', 'test/macos/gpu_runtime_test.py')
@@ -388,11 +586,13 @@ jobs:
               traceback.print_exc()
               print(json.dumps({'observe_only': True, 'passed': False}))
           PY
+            compat_pids+=("$!")
           fi
           # Run CPU lifecycle first so a driver failure retains that evidence.
           # A failed/crashed probe still fails this job; diagnostics do not waive it.
           driver_status=0
           "$runtime/python/bin/python3" -s -P test/macos/standalone_driver_probe.py --worker "$runtime/bin/blah2-gpu-worker" --evidence build/standalone-driver-probe || driver_status=$?
+          for pid in ${compat_pids[@]+"${compat_pids[@]}"}; do wait "$pid" || true; done
           # Hosted macOS VMs need not expose a physical GPU. The loader probe
           # validates structured availability; physical parity is a separate
           # explicit qualification and must never be inferred from this job.
@@ -404,13 +604,47 @@ jobs:
         if: vars.VECTORWARP_STANDALONE_RECIPIENT_CERT != ''
         env:
           RECIPIENT_CERT: ${{ vars.VECTORWARP_STANDALONE_RECIPIENT_CERT }}
+          TAG_REUSED: ${{ steps.tag-reuse.outputs.reused }}
         run: |
+          if [[ "$TAG_REUSED" == true ]]; then
+            echo "Encrypted runtime already verified and promoted from main run."
+            exit 0
+          fi
           certificate="$RUNNER_TEMP/vectorwarp-recipient.pem"
           printf '%s\n' "$RECIPIENT_CERT" > "$certificate"
           python3 script/transfer-macos-runtime.py encrypt --runtime 'build/standalone runtime' --certificate "$certificate" --output 'build/standalone-${{ matrix.arch }}.cms' --metadata 'build/standalone-${{ matrix.arch }}.transfer.json'
           rm "$certificate"
+          # Cache a local copy on self-hosted Macs so macos-release-agent.py on the
+          # same machine can reuse it (SHA-256 verified) instead of re-downloading it.
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            local_cache="$HOME/.cache/vectorwarp-standalone-transfer/${GITHUB_RUN_ID}/${{ matrix.arch }}"
+            mkdir -p "$local_cache"
+            cp "build/standalone-${{ matrix.arch }}.cms" "$local_cache/"
+            cp "build/standalone-${{ matrix.arch }}.transfer.json" "$local_cache/"
+            # Retain only the 3 newest numeric run directories on disk.
+            python3 - "$HOME/.cache/vectorwarp-standalone-transfer" <<'PY' || true
+          import pathlib, shutil, sys
+          root = pathlib.Path(sys.argv[1])
+          dirs = sorted(
+              (p for p in root.iterdir() if p.is_dir() and p.name.isdigit()),
+              key=lambda p: int(p.name),
+              reverse=True,
+          )
+          for stale in dirs[3:]:
+              shutil.rmtree(stale, ignore_errors=True)
+          PY
+          fi
+      - id: cloud-closure-flag
+        name: Record whether ARM64 source closure will be materialized in cloud
+        if: always()
+        run: |
+          if [[ -f build/cloud-source-plan/formula-plan.json ]]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload encrypted development runtime
-        if: vars.VECTORWARP_STANDALONE_RECIPIENT_CERT != ''
+        if: steps.tag-reuse.outputs.reused != 'true' && vars.VECTORWARP_STANDALONE_RECIPIENT_CERT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: standalone-encrypted-${{ matrix.arch }}-${{ github.sha }}
@@ -419,8 +653,39 @@ jobs:
             build/standalone-${{ matrix.arch }}.transfer.json
           if-no-files-found: error
           retention-days: 7
+      - name: Upload Tag-Last promotion receipt
+        if: steps.tag-reuse.outputs.reused == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: standalone-tag-promotion-${{ matrix.arch }}
+          path: build/standalone-tag-promotion-${{ matrix.arch }}.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload compact ARM64 provenance and source plan for cloud closure assembly
+        if: always() && steps.cloud-closure-flag.outputs.needed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: standalone-source-plan-${{ matrix.arch }}
+          include-hidden-files: true
+          path: |
+            build/cloud-source-plan/
+            build/standalone runtime/standalone.json
+            build/standalone-provenance/inventory.json
+            build/standalone-provenance/header-input-versions.txt
+            build/standalone-provenance/cpp-httplib-formula.rb
+            build/standalone-provenance/notices
+            build/standalone-replay.log
+            build/standalone-config.log
+            build/standalone-sdk-closure.log
+            build/source-driver-probe
+            build/staged-driver-control
+            build/standalone-driver-probe
+            build/standalone-lifecycle.log
+            build/standalone-audit.log
+          if-no-files-found: warn
+          retention-days: 3
       - name: Upload standalone diagnostics only
-        if: always()
+        if: always() && steps.cloud-closure-flag.outputs.needed != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: standalone-runtime-diagnostics-${{ matrix.arch }}
@@ -447,9 +712,128 @@ jobs:
             build/standalone-audit.log
           if-no-files-found: warn
           retention-days: 14
+      - name: Restore stock Homebrew uhd on self-hosted runner
+        if: always() && startsWith(runner.name, 'vectorwarp-') && steps.tag-reuse.outputs.reused != 'true'
+        run: |
+          brew unlink vectorwarp/release-build/vectorwarp-uhd >/dev/null 2>&1 || true
+          if [[ "${STOCK_UHD_WAS_LINKED:-0}" == 1 ]]; then
+            brew link uhd >/dev/null 2>&1 || true
+          fi
       - name: Clean build tree on self-hosted runner
         if: always() && matrix.runner == 'macos-15' && runner.environment == 'self-hosted'
         run: rm -rf build
+
+  source-closure-arm64:
+    # Materialize the ~850 MB ARM64 corresponding-source closure on a 1+ Gbps cloud
+    # runner from the ~2 MB frozen recipe plan uploaded by the self-hosted home Mac.
+    name: Cloud source-closure assembly (arm64)
+    needs: runtime
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'ci:full-matrix') && github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: plan-check
+        name: Check whether ARM64 uploaded a cloud source-closure plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          needed=false
+          if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false and .name == "standalone-source-plan-arm64") | .name' \
+            | grep -qx 'standalone-source-plan-arm64'; then
+            needed=true
+          fi
+          printf 'needed=%s\n' "$needed" >> "$GITHUB_OUTPUT"
+      - name: Download compact ARM64 provenance and recipe plan
+        if: steps.plan-check.outputs.needed == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: standalone-source-plan-arm64
+          path: build
+      - name: Restore verified cloud Homebrew source tarball cache
+        if: steps.plan-check.outputs.needed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vw-cloud-source-cache
+          key: homebrew-cloud-src-v1-${{ hashFiles('packaging/homebrew/vectorwarp-uhd.rb', 'CMakeLists.txt') }}
+          restore-keys: |
+            homebrew-cloud-src-v1-
+      - name: Restore verified Node source archive cache
+        if: steps.plan-check.outputs.needed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vw-cloud-node-source
+          key: node-source-v1-${{ hashFiles('packaging/node-runtime.env') }}
+      - name: Fetch, SHA-256 verify, and pack exact ARM64 source closure in cloud
+        if: steps.plan-check.outputs.needed == 'true'
+        run: |
+          set -euo pipefail
+          source packaging/node-runtime.env
+          mkdir -p "$RUNNER_TEMP/vw-cloud-node-source" "$RUNNER_TEMP/vw-cloud-source-cache"
+          node_src="$RUNNER_TEMP/vw-cloud-node-source/node-v${NODE_VERSION}.tar.gz"
+          (
+            if [[ ! -f "$node_src" ]] || ! printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$node_src" | sha256sum --check >/dev/null 2>&1; then
+              curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 \
+                "$NODE_BASE_URL/node-v${NODE_VERSION}.tar.gz" --output "$node_src"
+            fi
+            printf '%s  %s\n' "$NODE_SOURCE_SHA256" "$node_src" | sha256sum --check
+          ) & node_pid=$!
+          (
+            curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 \
+              https://www.sqlite.org/copyright.html --output "$RUNNER_TEMP/sqlite-public-domain.html"
+            printf '%s  %s\n' '44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70' \
+              "$RUNNER_TEMP/sqlite-public-domain.html" | sha256sum --check
+          ) & sqlite_pid=$!
+          python3 script/materialize-homebrew-source-closure.py \
+            --plan build/cloud-source-plan/formula-plan.json \
+            --output build/cloud-source-plan \
+            --manifest build/cloud-source-plan/formula-inputs.json \
+            --cache-dir "$RUNNER_TEMP/vw-cloud-source-cache" \
+            --jobs 8
+          wait "$node_pid" "$sqlite_pid"
+          python3 script/export-macos-source-closure.py \
+            --inventory build/standalone-provenance/inventory.json \
+            --runtime-manifest "build/standalone runtime/standalone.json" \
+            --formula-inputs build/cloud-source-plan/formula-inputs.json \
+            --source-cache build/cloud-source-plan/source-cache \
+            --recipes build/cloud-source-plan/recipes \
+            --notices build/standalone-provenance/notices \
+            --header-versions build/standalone-provenance/header-input-versions.txt \
+            --node-source "$node_src" \
+            --vkfft-source build/cloud-source-plan/vkfft-source.tar.gz \
+            --sqlite-notice "$RUNNER_TEMP/sqlite-public-domain.html" \
+            --arch arm64 --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}" \
+            --output build/macos-source-closure-arm64.tar.gz
+      - name: Upload ARM64 standalone diagnostics and verified source closure
+        if: steps.plan-check.outputs.needed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: standalone-runtime-diagnostics-arm64
+          include-hidden-files: true
+          path: |
+            build/standalone runtime/standalone.json
+            build/standalone-provenance/inventory.json
+            build/standalone-provenance/header-input-versions.txt
+            build/standalone-provenance/cpp-httplib-formula.rb
+            build/standalone-provenance/notices
+            build/macos-source-closure-arm64.tar.gz
+            build/standalone-replay.log
+            build/standalone-config.log
+            build/standalone-sdk-closure.log
+            build/source-driver-probe
+            build/staged-driver-control
+            build/standalone-driver-probe
+            build/standalone-lifecycle.log
+            build/standalone-audit.log
+          if-no-files-found: warn
+          retention-days: 14
 
 # Intentionally no runtime/app artifact upload: corresponding source, notices,
 # and redistribution review must be complete before any binary distribution job.

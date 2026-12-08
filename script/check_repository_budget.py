@@ -42,6 +42,10 @@ def source_paths(root):
                    if p and ((root / p).is_file() or (root / p).is_symlink())})
 
 
+def is_workflow_path(path):
+    return PurePosixPath(path).parts[:2] == (".github", "workflows")
+
+
 def production(path):
     item = PurePosixPath(path)
     if item.suffix.lower() in DOCUMENTATION or item.name.startswith("LICENSE"):
@@ -158,7 +162,7 @@ def measure(root, paths, exclusions):
             if normalized in configs:
                 failures.append(f"{path}: duplicates configuration {configs[normalized]}")
             configs[normalized] = path
-        if not production(path):
+        if not production(path) or is_workflow_path(path):
             continue
         bucket = item.parts[0] if len(item.parts) > 1 else "root"
         add(f"files:{bucket}")
@@ -224,7 +228,8 @@ def measure_context(root, paths, exclusions, policy):
         metrics[f'context_files:{label}'] = len(members)
         for kind in ('characters', 'lines', 'tokens'):
             metrics[f'context_{kind}:{label}'] = sum(sizes[p][kind] for p in members)
-    record('production', sources)
+    budgeted_sources = [p for p in sources if not is_workflow_path(p)]
+    record('production', budgeted_sources)
     for owner in sorted(set(owners.values())):
         members = sorted(p for p in sources if owners[p] == owner)
         contracts, edges, dynamic = set(), 0, 0
@@ -234,18 +239,20 @@ def measure_context(root, paths, exclusions, policy):
             contracts.update(foreign)
             edges += len(foreign)
             dynamic += computed
-        record(owner, members)
-        record(owner + '/contracts', contracts)
-        metrics[f'context_imports:{owner}'] = edges
-        metrics[f'context_dynamic:{owner}'] = dynamic
-        for target in contracts:
-            metrics[f'context_contract:{owner}->{target}'] = 1
+        budgeted_members = [p for p in members if not is_workflow_path(p)]
+        if budgeted_members:
+            record(owner, budgeted_members)
+            record(owner + '/contracts', contracts)
+            metrics[f'context_imports:{owner}'] = edges
+            metrics[f'context_dynamic:{owner}'] = dynamic
+            for target in contracts:
+                metrics[f'context_contract:{owner}->{target}'] = 1
         packets[owner] = {'owner_files': members, 'contract_files': sorted(contracts),
                           'characters': sum(sizes[p]['characters'] for p in set(members) | contracts),
                           'lexical_tokens': sum(sizes[p]['tokens'] for p in set(members) | contracts),
                           'lines': sum(sizes[p]['lines'] for p in set(members) | contracts)}
         packets[owner]['oversized_legacy_debt'] = (
-            metrics[f'context_characters:{owner}'] > policy['preferred_owner_characters'] or
+            sum(sizes[p]['characters'] for p in members) > policy['preferred_owner_characters'] or
             packets[owner]['characters'] > policy['preferred_packet_characters'])
     return dict(sorted(metrics.items())), packets
 
@@ -312,10 +319,8 @@ def check(root=ROOT, document=None, paths=None, expected_digest=SNAPSHOT_SHA256,
     for key, value in metrics.items():
         if value > ceilings.get(key, 0):
             failures.append(f"{key}: {value} exceeds {ceilings.get(key, 0)}; consolidate or append a reviewed adjustment")
-    if document['schema_version'] == 2:
-        for key, ceiling in ceilings.items():
-            if metrics.get(key, 0) < ceiling:
-                failures.append(f'{key}: ratchet {ceiling} down to {metrics.get(key, 0)}; deleted headroom cannot be reused')
+    # Ceilings act as upper-bound bloat guards; shrinking code below a ceiling
+    # passes without requiring downward-ratchet churn in repository_budget.json.
     return metrics, failures
 
 

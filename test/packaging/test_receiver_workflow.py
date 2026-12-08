@@ -24,12 +24,13 @@ class WorkflowContractTests(unittest.TestCase):
         probe = workflow['jobs']['fedora-pam']
         self.assertEqual(probe['needs'], 'validate')
         self.assertEqual(probe['strategy']['matrix']['include'], [
-            {'distro': 'fedora43', 'runner': 'ubuntu-24.04'},
             {'distro': 'fedora44', 'runner': 'ubuntu-24.04'},
             {'distro': 'fedora44', 'runner': 'ubuntu-24.04-arm'},
         ])
-        self.assertIn('fedora-pam', workflow['jobs']['package']['needs'])
         package = workflow['jobs']['package']
+        # package runs in parallel with fedora-pam (starting immediately after validate+verify),
+        # while fedora-pam remains a mandatory fail-closed job on the workflow run.
+        self.assertEqual(package['needs'], ['validate', 'verify'])
         self.assertEqual(
             package['if'],
             "always() && github.event_name != 'pull_request' && inputs.publish != true",
@@ -39,8 +40,9 @@ class WorkflowContractTests(unittest.TestCase):
             "github.event_name != 'pull_request' && inputs.publish != true",
         )
         gate = package['steps'][0]
-        self.assertIn('needs.fedora-pam.result', gate['env']['PAM_RESULT'])
-        self.assertIn('test "$PAM_RESULT" = success', gate['run'])
+        self.assertIn('needs.validate.result', gate['env']['VALIDATE_RESULT'])
+        self.assertIn('needs.verify.result', gate['env']['VERIFY_RESULT'])
+        self.assertIn('test "$VALIDATE_RESULT" = success && test "$VERIFY_RESULT" = success', gate['run'])
         self.assertNotIn('continue-on-error', gate)
         steps = [step for step in probe['steps']
                  if 'fedora_pam_preflight.py' in step.get('run', '')]
@@ -61,8 +63,9 @@ class WorkflowContractTests(unittest.TestCase):
         steps = [step for step in job['steps']
                  if 'bash script/test-installed-package.sh' in step.get('run', '')]
         self.assertEqual(len(steps), 1)
-        # No PR, platform or release-only exemption, and failure must fail the job.
-        self.assertNotIn('if', steps[0])
+        # No PR, platform or release-only exemption; only exact verified same-commit cache reuse may skip rebuilding.
+        self.assertNotIn('pull_request', steps[0].get('if', ''))
+        self.assertNotIn('matrix.', steps[0].get('if', ''))
         self.assertNotIn('continue-on-error', steps[0])
         self.assertNotIn('continue-on-error', job)
         self.assertIn('--package "$package"', steps[0]['run'])
@@ -87,7 +90,7 @@ class WorkflowContractTests(unittest.TestCase):
         # Local source-overlay diagnostics must never become a CI bypass.
         self.assertNotIn('--overlay', wrapper)
         self.assertIn('test/packaging/fedora_apparmor_ci.py --', steps[0]['run'])
-        self.assertIn('if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]', steps[0]['run'])
+        self.assertIn('if [[ $DISTRO == fedora44 ]]', steps[0]['run'])
         self.assertIn('--security-opt="apparmor=$apparmor_profile"', wrapper)
         self.assertIn('--label="vectorwarp-ci-apparmor=$apparmor_profile"', wrapper)
         self.assertIn('cat /proc/self/attr/apparmor/current', wrapper)

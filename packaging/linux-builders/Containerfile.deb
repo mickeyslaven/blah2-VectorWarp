@@ -1,0 +1,10 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY test/packaging/apt-install-with-retry.sh /usr/local/bin/apt-install-with-retry
+COPY packaging/linux-builders/deps-deb.txt /usr/local/share/vectorwarp-builder-deps.txt
+RUN chmod 0755 /usr/local/bin/apt-install-with-retry && \
+    pkgs="$(grep -vE '^[[:space:]]*(#|$)' /usr/local/share/vectorwarp-builder-deps.txt | tr '\n' ' ')" && \
+    /usr/local/bin/apt-install-with-retry $pkgs && \
+    rm -rf /var/lib/apt/lists/* && \
+    git config --global --add safe.directory /src
+ENV VECTORWARP_PREBAKED_BUILDER=1

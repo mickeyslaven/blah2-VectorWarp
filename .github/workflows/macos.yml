@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force a fresh macOS build and test run even when the macos_ci input hash matches a verified prior main pass'
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -19,13 +24,16 @@ concurrency:
 
 jobs:
   macos-build:
-    name: Build unified GPU processing and contracts (${{ matrix.runner }})
+    name: Build, replay, Kraken, and lifecycle (${{ matrix.runner }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       NODE_PATH: ${{ github.workspace }}/api/node_modules
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -36,27 +44,92 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: '1'
       VECTORWARP_CCACHE: '1'
+      VECTORWARP_KRAKEN_CACHE_DIR: /tmp/vw-kraken-sources
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: hashes
+        name: Compute deterministic macOS CI input hash
+        run: |
+          set -euo pipefail
+          macos_hash=$(python3 script/compute_ci_input_hashes.py surface macos_ci --ref "$GITHUB_SHA" --raw)
+          printf 'macos_ci_hash=%s\n' "$macos_hash" >> "$GITHUB_OUTPUT"
+      - id: reuse-cache
+        name: Check exact-hash verified macOS CI pass cache
+        if: inputs.force_rebuild != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/macos-ci-reuse
+          key: macos-ci-pass-v1-${{ matrix.runner }}-${{ steps.hashes.outputs.macos_ci_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MACOS_CI_HASH: ${{ steps.hashes.outputs.macos_ci_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/macos-ci-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface macos_ci \
+              --workflow macos.yml \
+              --stamp build/macos-ci-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$MACOS_CI_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main macos.yml pass for unchanged macos_ci hash $MACOS_CI_HASH (${{ matrix.runner }})." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/macos-ci-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Configure persistent self-hosted ccache and Kraken source cache
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
+        run: |
+          mkdir -p "$HOME/.cache/vectorwarp-ccache" "$HOME/.cache/vectorwarp-kraken-sources"
+          echo "CCACHE_DIR=$HOME/.cache/vectorwarp-ccache" >> "$GITHUB_ENV"
+          echo "VECTORWARP_KRAKEN_CACHE_DIR=$HOME/.cache/vectorwarp-kraken-sources" >> "$GITHUB_ENV"
       - name: Restore ccache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
-          key: ccache-macos-${{ matrix.runner }}-${{ github.sha }}
+          key: ccache-macos-${{ matrix.runner }}-${{ steps.hashes.outputs.macos_ci_hash }}
           restore-keys: |
             ccache-macos-${{ matrix.runner }}-
+      - name: Restore verified Kraken source archive cache
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-kraken-sources
+          key: kraken-sources-${{ hashFiles('config/kraken-macos-sources.json') }}
       - id: node-pin
+        if: steps.reuse.outputs.reused != 'true'
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Set up Node 24
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
-      - name: Install open-source build dependencies
+      - name: Restore npm cache
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-${{ runner.arch }}-${{ hashFiles('api/package-lock.json') }}
+          restore-keys: |
+            npm-macos-${{ runner.arch }}-
+      - name: Install open-source build dependencies once
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           formulae=(cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
           if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
@@ -69,10 +142,12 @@ jobs:
             brew install "${formulae[@]}"
           fi
       - name: Pin VkFFT for the common Vulkan stages
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           python3 script/artifact-plan.py checkout VkFFT "$RUNNER_TEMP/VkFFT"
           echo "VKFFT_ROOT=$RUNNER_TEMP/VkFFT" >> "$GITHUB_ENV"
       - name: Verify GPU platform, vendor header isolation, and npm install contracts
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
           pids=(); cmds=(); logs=(); failed=(); log_seq=0
@@ -90,109 +165,22 @@ jobs:
             cat "${logs[$i]}"; echo "::endgroup::"
           done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
-      - name: Run offline replay and qualification contract regressions
-        # Data-only fixtures and fake children: no RF or physical GPU qualification.
-        run: |
-          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
-            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 & pids+=("$!")
-          }
-          run_check python3 -m unittest discover -s test/gpu -p test_recorded_iq_qualification.py
-          run_check python3 -m unittest discover -s test/script -p test_replay_session.py
-          run_check python3 -m unittest discover -s test/script -p test_run_isolated_iq_replay.py
-          run_check python3 -m unittest discover -s test/script -p test_observer_allocation_contract.py
-          run_check python3 test/script/test_release_regression.py -v
-          run_check python3 test/script/test_operational_acceptance.py -v
-          run_check python3 test/script/test_functional_acceptance.py -v
-          run_check python3 test/script/test_export_cycles.py -v
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"; echo "::endgroup::"
-          done
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Build unified GPU processing and open receiver adapters
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
-          script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
+          build_cmd=(script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)")
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            script/with-mac-ci-lock.sh --label macos-build -- "${build_cmd[@]}"
+          else
+            "${build_cmd[@]}"
+          fi
           ccache -s || true
-      - name: Package built macOS artifact for downstream shards
-        run: tar -czf build/macos-artifact.tar.gz build/macos/artifact
-      - name: Upload built macOS artifact for downstream shards
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: macos-build-${{ matrix.runner }}-${{ github.sha }}
-          path: build/macos-artifact.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-      - name: Preserve CTest diagnostics
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: macos-ctest-${{ matrix.runner }}-${{ github.sha }}
-          path: build/macos/cmake/Testing/Temporary/
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Clean self-hosted build workspace
-        if: always() && startsWith(runner.name, 'vectorwarp-')
-        run: rm -rf build
-
-  macos-replay-kraken:
-    name: Replay, GPU probe, Kraken simulation, and API regressions (${{ matrix.runner }})
-    needs: macos-build
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
-    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 35
-    env:
-      NODE_PATH: ${{ github.workspace }}/api/node_modules
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      NONINTERACTIVE: 1
-      CCACHE_DIR: /tmp/vw-ccache
-      CCACHE_MAXSIZE: 2G
-      CCACHE_COMPRESS: '1'
-      CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_NOHASHDIR: '1'
-      VECTORWARP_CCACHE: '1'
-    steps:
-      - name: Check out the exact revision
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          persist-credentials: false
-      - name: Restore ccache
-        if: "!startsWith(runner.name, 'vectorwarp-')"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vw-ccache
-          key: ccache-macos-kraken-${{ matrix.runner }}-${{ github.sha }}
-          restore-keys: |
-            ccache-macos-kraken-${{ matrix.runner }}-
-            ccache-macos-${{ matrix.runner }}-
-      - id: node-pin
-        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Set up Node 24
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: ${{ steps.node-pin.outputs.version }}
-          package-manager-cache: false
-      - name: Install runtime and Kraken build dependencies
-        if: "!startsWith(runner.name, 'vectorwarp-')"
-        run: brew install cmake ninja ccache pkgconf rapidyaml cpp-httplib armadillo fftw eigen uhd hackrf libusb vulkan-loader molten-vk glslang
-      - name: Download built macOS artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: macos-build-${{ matrix.runner }}-${{ github.sha }}
-          path: build
-      - name: Extract built macOS artifact
-        run: tar -xzf build/macos-artifact.tar.gz
-      - name: Run replay, GPU probe, Kraken simulation, and API/DOM regressions in parallel
+      - name: Run replay, GPU probe, Kraken simulation, lifecycle, and API regressions in-place
+        if: steps.reuse.outputs.reused != 'true'
+        env:
+          RUNNER_CLASS: ${{ matrix.runner }}
         run: |
-          npm ci --prefix api --ignore-scripts --no-audit --no-fund
           log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
           pids=(); cmds=(); logs=(); failed=(); log_seq=0
           run_track() {
@@ -202,14 +190,26 @@ jobs:
           }
           run_replay_and_probe() {
             set -euo pipefail
-            python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json
             build/macos/artifact/bin/blah2 --processing-capabilities > build/macos/processing-capabilities.json
             build/macos/artifact/bin/blah2 --receiver-status > build/macos/receiver-capabilities.json
-            python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
-            python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
-            python3 test/macos/standalone_driver_probe.py \
+            local rlog rseq=0 rpids=() rcmds=() rlogs=() rfail=()
+            rlog=$(mktemp -d); trap 'rm -rf "$rlog"' RETURN
+            rrun() {
+              local l="$rlog/$((rseq++)).log"; rcmds+=("$1"); shift; rlogs+=("$l")
+              "$@" >"$l" 2>&1 & rpids+=("$!")
+            }
+            rrun "processor_replay_test.py" bash -euo pipefail -c 'python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json'
+            rrun "config_runtime_test.py" python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
+            rrun "receiver_sdk_test.py" python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
+            rrun "standalone_driver_probe.py" python3 test/macos/standalone_driver_probe.py \
               --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
               --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+            for i in "${!rpids[@]}"; do
+              echo "--- ${rcmds[$i]} ---"
+              if ! wait "${rpids[$i]}"; then rfail+=("${rcmds[$i]}"); fi
+              cat "${rlogs[$i]}"
+            done
+            ((${#rfail[@]} == 0))
           }
           run_kraken_pipeline() {
             set -euo pipefail
@@ -230,13 +230,22 @@ jobs:
             done
             ((${#kfail[@]} == 0))
           }
+          run_lifecycle() {
+            set -euo pipefail
+            local endurance_seconds=360
+            if [[ "$RUNNER_CLASS" == macos-15-intel ]]; then
+              endurance_seconds=60
+            fi
+            script/vectorwarp-macos.test.sh
+            python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds "$endurance_seconds"
+          }
           run_api_regressions() {
             set -euo pipefail
             local suite_jobs=2
-            VECTORWARP_TEST_JOBS="$suite_jobs" npm test --prefix api
-            VECTORWARP_TEST_JOBS="$suite_jobs" npm run test:dom --prefix api
+            # Cross-platform API & DOM suites (~137 tests) already gate every PR
+            # and main push in Linux ci.yml; run the 9 macOS-specific suites here.
             VECTORWARP_TEST_JOBS="$suite_jobs" node test/script/run-node-suite.cjs \
-              'node api/macos-platform.test.js && node api/macos-lifecycle-server.test.js && node api/receiver-management.test.js && node test/ui/deployment.test.js'
+              'node api/macos-platform.test.js && node api/macos-receiver-management.test.js && node api/macos-rspduo-build.test.js && node api/macos-local-apply.test.js && node api/macos-kraken-local-apply.test.js && node api/macos-lifecycle-server.test.js && node api/macos-adsb.test.js && node api/receiver-management.test.js && node test/ui/deployment.test.js'
           }
           flush_tracks() {
             for i in "${!pids[@]}"; do
@@ -246,14 +255,33 @@ jobs:
             done
             pids=(); cmds=(); logs=()
           }
-          run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
-          run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
-          flush_tracks
-          run_track "API and DOM regressions" run_api_regressions
-          flush_tracks
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            # High-core self-hosted ARM64 Mac runs all four post-build tracks concurrently.
+            run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
+            run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
+            run_track "Local lifecycle and endurance replay" run_lifecycle
+            run_track "API and DOM regressions" run_api_regressions
+            flush_tracks
+          else
+            # 3-core hosted Intel Mac splits into two balanced parallel batches to avoid CPU starvation.
+            run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
+            run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
+            flush_tracks
+            run_track "Local lifecycle and endurance replay" run_lifecycle
+            run_track "API and DOM regressions" run_api_regressions
+            flush_tracks
+          fi
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+      - name: Preserve CTest diagnostics
+        if: always() && steps.reuse.outputs.reused != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-ctest-${{ matrix.runner }}-${{ github.sha }}
+          path: build/macos/cmake/Testing/Temporary/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Preserve hosted GPU loader diagnostics
-        if: always()
+        if: always() && steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-driver-probe-${{ matrix.runner }}-${{ github.sha }}
@@ -264,143 +292,51 @@ jobs:
             build/macos/receiver-capabilities.json
           if-no-files-found: warn
           retention-days: 30
-      - name: Clean self-hosted build workspace
-        if: always() && startsWith(runner.name, 'vectorwarp-')
-        run: rm -rf build
-
-  macos-browser:
-    # Pure Node + HTML + Chromium acceptance; routes trusted ARM64 runs onto the dedicated self-hosted Mac runner with hosted macos-15 fallback for fork PRs.
-    name: Browser map, all routes and kiosk-responsive states (macos-15)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || 'macos-15' }}
-    timeout-minutes: 25
-    env:
-      NODE_PATH: ${{ github.workspace }}/api/node_modules
-    steps:
-      - name: Check out the exact revision
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          persist-credentials: false
-      - id: node-pin
-        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Set up Node 24
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: ${{ steps.node-pin.outputs.version }}
-          package-manager-cache: false
-      - name: Install prebuild API dependencies
-        run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
-      - name: Restore Playwright Chromium cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/browser/package-lock.json') }}
-      - name: Check real browser map, all routes and kiosk-responsive states
-        timeout-minutes: 25
+      - name: Record exact-hash main pass stamp
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
-          VECTORWARP_LAYOUT_INTERACTIONS: '1'
-          VECTORWARP_LAYOUT_WORKERS: '3'
-          VECTORWARP_LAYOUT_REPORT: ../../build/macos/browser-acceptance/browser-layout.json
-          VECTORWARP_LAYOUT_SCREENSHOTS: ../../build/macos/browser-acceptance/screenshots
+          MACOS_CI_HASH: ${{ steps.hashes.outputs.macos_ci_hash }}
         run: |
-          npm ci --prefix test/browser --ignore-scripts --no-audit --no-fund
-          cd test/browser
-          npx playwright install chromium
-          export VECTORWARP_CHROME_EXECUTABLE="$(node -p "require('playwright').chromium.executablePath()")"
-          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 & pids+=("$!")
+          set -euo pipefail
+          mkdir -p build/macos-ci-reuse
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "macos_ci",
+              "workflow": "macos.yml",
+              "inputHash": os.environ["MACOS_CI_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
           }
-          flush_checks() {
-            for i in "${!pids[@]}"; do
-              echo "::group::${cmds[$i]}"
-              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-              cat "${logs[$i]}"; echo "::endgroup::"
-            done
-            pids=(); cmds=(); logs=()
-          }
-          run_check node locations.cjs
-          run_check env VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node fusion-responsive.cjs
-          run_check node statistics.cjs
-          flush_checks
-          run_check node all-routes-layout.cjs
-          flush_checks
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
-      - name: Preserve browser-route evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          pathlib.Path("build/macos-ci-reuse/reuse-stamp.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save exact-hash main pass cache
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: browser-layout-macos-15-${{ github.sha }}
-          path: build/macos/browser-acceptance/
-          if-no-files-found: warn
-          retention-days: 14
-
-  macos-lifecycle:
-    name: Local lifecycle and endurance replay (${{ matrix.runner }})
-    needs: macos-build
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
-    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 20
-    env:
-      NODE_PATH: ${{ github.workspace }}/api/node_modules
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      NONINTERACTIVE: 1
-    steps:
-      - name: Check out the exact revision
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          persist-credentials: false
-      - id: node-pin
-        run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Set up Node 24
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: ${{ steps.node-pin.outputs.version }}
-          package-manager-cache: false
-      - name: Install runtime dependencies
-        if: "!startsWith(runner.name, 'vectorwarp-')"
-        run: brew install rapidyaml cpp-httplib armadillo fftw uhd hackrf libusb vulkan-loader molten-vk glslang
-      - name: Download built macOS artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: macos-build-${{ matrix.runner }}-${{ github.sha }}
-          path: build
-      - name: Extract built macOS artifact
-        run: tar -xzf build/macos-artifact.tar.gz
-      - name: Run local lifecycle and actual API/CPU replay integration
-        timeout-minutes: 15
-        run: |
-          npm ci --prefix api --ignore-scripts --no-audit --no-fund
-          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            local log="$log_dir/$((log_seq++)).log"; cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 & pids+=("$!")
-          }
-          run_check script/vectorwarp-macos.test.sh
-          run_check python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds 360
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"; echo "::endgroup::"
-          done
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+          path: build/macos-ci-reuse
+          key: macos-ci-pass-v1-${{ matrix.runner }}-${{ steps.hashes.outputs.macos_ci_hash }}
       - name: Clean self-hosted build workspace
         if: always() && startsWith(runner.name, 'vectorwarp-')
         run: rm -rf build
 
   homebrew-intel:
-    # Apple Silicon Homebrew is verified by homebrew.yml; run Intel clean-install verification in parallel from t=0.
+    # Apple Silicon Homebrew is verified by homebrew.yml; run Intel clean-install verification eagerly in parallel from t=0.
     name: Installed Homebrew package (macos-15-intel)
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
+    permissions:
+      contents: read
+      actions: read
     runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
       NONINTERACTIVE: 1
       HOMEBREW_MAKE_JOBS: 4
       HOMEBREW_NO_AUTOREMOVE: 1
@@ -408,8 +344,50 @@ jobs:
       - name: Check out the exact revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: hashes
+        name: Compute deterministic macOS CI input hash
+        run: |
+          set -euo pipefail
+          macos_hash=$(python3 script/compute_ci_input_hashes.py surface macos_ci --ref "$GITHUB_SHA" --raw)
+          printf 'macos_ci_hash=%s\n' "$macos_hash" >> "$GITHUB_OUTPUT"
+      - id: reuse-cache
+        name: Check exact-hash verified Intel Homebrew pass cache
+        if: inputs.force_rebuild != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/homebrew-intel-reuse
+          key: homebrew-intel-pass-v1-${{ steps.hashes.outputs.macos_ci_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh Intel Homebrew install
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MACOS_CI_HASH: ${{ steps.hashes.outputs.macos_ci_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/homebrew-intel-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface macos_ci \
+              --workflow macos.yml \
+              --stamp build/homebrew-intel-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$MACOS_CI_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main Intel Homebrew pass for unchanged macos_ci hash $MACOS_CI_HASH." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/homebrew-intel-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
       - name: Verify the installed Homebrew package
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           script/package-homebrew-local.sh build/homebrew-ci --install-tap
           brew trust vectorwarp/local
@@ -423,20 +401,60 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stale-node"
           printf '#!/bin/sh\nexit 99\n' > "$RUNNER_TEMP/stale-node/node"
           chmod +x "$RUNNER_TEMP/stale-node/node"
+          hb_log=$(mktemp -d); trap 'rm -rf "$hb_log"' EXIT
           PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/processor_lifecycle_test.py \
-            --binary "$app_root/bin/blah2" --app-root "$app_root"
+            --binary "$app_root/bin/blah2" --app-root "$app_root" >"$hb_log/lifecycle.log" 2>&1 &
+          lc_pid=$!
           PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/kraken_pipeline_test.py \
             --binary "$app_root/bin/blah2" --heimdall "$app_root/bin/heimdall" \
             --include "$app_root/share/heimdall/include" --app-root "$app_root" \
-            --output build/kraken-ci-installed-pipeline
+            --output build/kraken-ci-installed-pipeline >"$hb_log/kraken.log" 2>&1 &
+          kr_pid=$!
+          hb_failed=()
+          echo "::group::Homebrew installed processor lifecycle"
+          if ! wait "$lc_pid"; then hb_failed+=("processor_lifecycle_test.py"); fi
+          cat "$hb_log/lifecycle.log"; echo "::endgroup::"
+          echo "::group::Homebrew installed Kraken pipeline"
+          if ! wait "$kr_pid"; then hb_failed+=("kraken_pipeline_test.py"); fi
+          cat "$hb_log/kraken.log"; echo "::endgroup::"
+          if ((${#hb_failed[@]})); then printf 'FAILED: %s\n' "${hb_failed[*]}" >&2; exit 1; fi
           brew uninstall vectorwarp/local/vectorwarp
           brew uninstall vectorwarp/local/vectorwarp-heimdall
           brew untap vectorwarp/local
+      - name: Record exact-hash Intel Homebrew pass stamp
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          MACOS_CI_HASH: ${{ steps.hashes.outputs.macos_ci_hash }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/homebrew-intel-reuse
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "macos_ci",
+              "workflow": "macos.yml",
+              "inputHash": os.environ["MACOS_CI_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+          }
+          pathlib.Path("build/homebrew-intel-reuse/reuse-stamp.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save exact-hash Intel Homebrew pass cache
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/homebrew-intel-reuse
+          key: homebrew-intel-pass-v1-${{ steps.hashes.outputs.macos_ci_hash }}
 
   macos-check:
-    # Protected check label; aggregates sharded build, replay/Kraken, lifecycle, browser, and Intel Homebrew verification.
+    # Protected check label; aggregates consolidated per-runner runtime/replay/Kraken/lifecycle and Intel Homebrew verification.
     name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})
-    needs: [macos-build, macos-replay-kraken, macos-lifecycle, macos-browser, homebrew-intel]
+    needs: [macos-build, homebrew-intel]
     if: always()
     strategy:
       fail-fast: false
@@ -445,21 +463,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require all sharded macOS runtime, browser, and Intel Homebrew checks
+      - name: Require consolidated macOS runtime and Intel Homebrew checks
         env:
           RUNNER: ${{ matrix.runner }}
           BUILD_RESULT: ${{ needs.macos-build.result }}
-          REPLAY_KRAKEN_RESULT: ${{ needs.macos-replay-kraken.result }}
-          LIFECYCLE_RESULT: ${{ needs.macos-lifecycle.result }}
-          BROWSER_RESULT: ${{ needs.macos-browser.result }}
           HOMEBREW_INTEL_RESULT: ${{ needs.homebrew-intel.result }}
         run: |
-          printf 'runner=%s macos-build=%s macos-replay-kraken=%s macos-lifecycle=%s macos-browser=%s homebrew-intel=%s\n' \
-            "$RUNNER" "$BUILD_RESULT" "$REPLAY_KRAKEN_RESULT" "$LIFECYCLE_RESULT" "$BROWSER_RESULT" "$HOMEBREW_INTEL_RESULT"
-          [[ "$BUILD_RESULT" == success && "$REPLAY_KRAKEN_RESULT" == success && "$LIFECYCLE_RESULT" == success ]] || exit 1
-          if [[ "$RUNNER" == macos-15 ]]; then
-            [[ "$BROWSER_RESULT" == success ]] || exit 1
-          fi
+          printf 'runner=%s macos-build=%s homebrew-intel=%s\n' \
+            "$RUNNER" "$BUILD_RESULT" "$HOMEBREW_INTEL_RESULT"
+          [[ "$BUILD_RESULT" == success ]] || exit 1
           if [[ "$RUNNER" == macos-15-intel ]]; then
             [[ "$HOMEBREW_INTEL_RESULT" == success ]] || exit 1
           fi

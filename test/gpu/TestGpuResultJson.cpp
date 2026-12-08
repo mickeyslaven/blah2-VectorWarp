@@ -16,6 +16,7 @@
 #include "process/pipeline/RadarPipeline.h"
 #include "process/integration/TemporalEvidence.h"
 #include <complex>
+#include <cstdlib>
 #include <vector>
 #include <deque>
 #include <iostream>
@@ -24,6 +25,7 @@
 #include <fstream>
 #include <tuple>
 #include <set>
+#include <unistd.h>
 namespace {
 using namespace blah2::gpu_result_json;
 void check(bool yes,const char*why){if(!yes)throw std::runtime_error(why);}
@@ -581,12 +583,15 @@ void detectionCases(){
  artifact.StartArray();artifact.StartArray();artifact.Double(1);artifact.Double(0);artifact.EndArray();artifact.StartArray();artifact.Double(1);artifact.Double(0);artifact.EndArray();artifact.EndArray();
  artifact.StartArray();artifact.StartArray();artifact.Double(1);artifact.Double(0);artifact.EndArray();artifact.StartArray();artifact.Double(0);artifact.Double(1);artifact.EndArray();artifact.EndArray();artifact.EndArray();
  artifact.EndObject();
- const auto manifoldPath=std::filesystem::temp_directory_path()/"vectorwarp-gain-roundtrip-manifold.json";
+ std::string manifoldDirPattern=(std::filesystem::temp_directory_path()/"vectorwarp-gain-roundtrip-XXXXXX").string();
+ char* createdManifoldDir=::mkdtemp(manifoldDirPattern.data());check(createdManifoldDir!=nullptr,"Cannot create temp directory for manifold test");
+ const std::filesystem::path manifoldDir(createdManifoldDir);
+ struct ManifoldDirCleanup{std::filesystem::path dir;~ManifoldDirCleanup(){std::error_code ec;std::filesystem::remove_all(dir,ec);}} manifoldCleanup{manifoldDir};
+ const auto manifoldPath=manifoldDir/"manifold.json";
  {std::ofstream out(manifoldPath);out.write(artifactBuffer.GetString(),std::streamsize(artifactBuffer.GetSize()));}
  const auto loaded=blah2::bearing_manifold::loadDetection(manifoldPath.string(),539e6,2,2,
   manifoldIdentity,blah2::bearing_manifold::DetectionUse::offlineReplay);
  blah2::bearing_manifold::validateActualGains(loaded,actualGains);
- std::error_code removeError;std::filesystem::remove(manifoldPath,removeError);
  // The initial analysis is update one while the completed-frame counter is
  // still zero. Those counters have different meanings and no ordering rule.
  auto initial=manifoldEvidence(5,539e6,2.4e6,3,2,2,

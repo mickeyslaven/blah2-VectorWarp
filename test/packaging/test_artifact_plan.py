@@ -18,17 +18,23 @@ SPEC.loader.exec_module(plan)
 
 
 class ArtifactPlanTests(unittest.TestCase):
-    def test_fedora43_preserves_historical_release_inventory(self):
-        previous = plan.release_filenames('0.1.38')
-        current = plan.release_filenames('0.1.48')
-        self.assertEqual(len(previous), 11)
-        self.assertEqual(len(current), 12)
-        self.assertEqual(current - {name.replace('0.1.38', '0.1.48') for name in previous},
+    def test_retired_legacy_targets_preserve_historical_release_inventory(self):
+        v0138 = plan.release_filenames('0.1.38')
+        v0148 = plan.release_filenames('0.1.48')
+        v0149 = plan.release_filenames('0.1.49')
+        self.assertEqual(len(v0138), 11)
+        self.assertEqual(len(v0148), 12)
+        self.assertEqual(len(v0149), 10)
+        self.assertEqual(v0148 - {name.replace('0.1.38', '0.1.48') for name in v0138},
                          {'vectorwarp-0.1.48-1.fc43.x86_64.rpm'})
-        rows = [row for row in plan.matrix()['include'] if row['distro'] == 'fedora43']
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]['arch'], rows[0]['node_arch']), ('x86_64', 'x64'))
-        self.assertRegex(rows[0]['image'], r'^registry.fedoraproject.org/fedora@sha256:[a-f0-9]{64}$')
+        self.assertEqual(
+            {name.replace('0.1.48', '0.1.49') for name in v0148} - v0149,
+            {'vectorwarp_0.1.49-1_debian12_arm64.deb', 'vectorwarp-0.1.49-1.fc43.x86_64.rpm'},
+        )
+        active_distros = {row['distro'] for row in plan.matrix()['include']}
+        self.assertEqual(len(plan.matrix()['include']), 10)
+        self.assertNotIn('debian12', active_distros)
+        self.assertNotIn('fedora43', active_distros)
         for arch, version, accepted in (('x64', '43', True), ('arm64', '43', False), ('x64', '44', False)):
             result = subprocess.run(['python3', str(ROOT / 'script/artifact-plan.py'), 'target', 'fedora43',
                 '--format', 'rpm', '--node-arch', arch, '--os-id', 'fedora', '--os-version', version],
@@ -239,11 +245,21 @@ class ArtifactPlanTests(unittest.TestCase):
                     with mock.patch.object(plan, "ROOT", self.root), mock.patch.object(plan, "key_values", return_value=pins), \
                             mock.patch.object(plan.subprocess, "run", side_effect=command):
                         plan.native_package(args)
-                    self.assertEqual([item[0][0] for item in calls], ["curl", "tar", "bash", "bash", "bash"])
+                    self.assertEqual([item[0][0] for item in calls], ["curl", "tar", "bash", "bash"])
                     self.assertIn("--test", calls[2][0])
                     self.assertEqual(calls[3][0][-3:], [distro, "--output-dir", "dist"])
                     self.assertIn(f"linux-{architecture}.tar.xz", calls[0][0][-3])
                     self.assertFalse(Path(calls[0][0][-1]).exists())
+                    # Verify --skip-ctest omits --test and --smoke invokes smoke-native-package.sh
+                    calls.clear()
+                    args_opt = types.SimpleNamespace(node_arch=architecture, format=kind, distro=distro, version="1.2.3",
+                                                     skip_ctest=True, smoke=True)
+                    with mock.patch.object(plan, "ROOT", self.root), mock.patch.object(plan, "key_values", return_value=pins), \
+                            mock.patch.object(plan.subprocess, "run", side_effect=command):
+                        plan.native_package(args_opt)
+                    self.assertEqual([item[0][0] for item in calls], ["curl", "tar", "bash", "bash", "bash"])
+                    self.assertNotIn("--test", calls[2][0])
+                    self.assertIn("smoke-native-package.sh", calls[4][0][1])
 
     def test_no_parallel_profiles_stagers_or_embedded_dependency_pins(self):
         for filename in ("build-native.sh", "build-macos.sh", "install-native.sh", "package-native.sh"):

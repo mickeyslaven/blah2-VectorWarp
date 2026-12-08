@@ -787,10 +787,17 @@ def fault_checks(run, checks, proof, cpu):
         # including the drained tail, must also agree numerically.
         compared = [frame for frame in recovered if (frame["id"], corpus.lineage_key(frame)) in expected]
         assert all(frame in compared for frame in exact + next_frames)
+        semantic_cache = cpu.setdefault("_semantic_cache", {})
         for frame in compared:
-            oracle = expected[(frame["id"], corpus.lineage_key(frame))]
+            key = (frame["id"], corpus.lineage_key(frame))
+            oracle = expected[key]
             for product in ("map", "detections", "tracks"):
-                corpus.parity.compare(corpus.semantic(oracle[product]), corpus.semantic(frame[product]), f"fault.cpu.{product}")
+                cache_key = (key, product)
+                expected_sem = semantic_cache.get(cache_key)
+                if expected_sem is None:
+                    expected_sem = corpus.semantic(oracle[product])
+                    semantic_cache[cache_key] = expected_sem
+                corpus.parity.compare(expected_sem, corpus.semantic(frame[product]), f"fault.cpu.{product}")
         if not run["case"]["target"]:
             actual_false = sum(frame["tracks"]["n"] for frame in recovered
                                if (frame["id"], corpus.lineage_key(frame)) in expected)
@@ -814,25 +821,66 @@ def fault_checks(run, checks, proof, cpu):
     # separately by base_checks, and resident reset events are bound above.
 
 
+def _iq_scene_key(recipe):
+    """Canonical key for the bit-exact IQ payload (trajectory is independent of motion)."""
+    return fixtures.fingerprint({k: v for k, v in recipe.items() if k != "motion"})
+
+
 def _ensure_scene(cache, key, recording, recipe):
+    iq_key = _iq_scene_key(recipe)
     with _SCENE_LOCKS_GUARD:
         if key in cache:
             return cache[key]
-        lock = _SCENE_LOCKS.setdefault((str(recording), key), threading.Lock())
+        base = cache.get(("iq", iq_key))
+        if base is not None:
+            scene = {**base, "recipe": recipe}
+            cache[key] = scene
+            return scene
+        lock = _SCENE_LOCKS.setdefault((str(recording), iq_key), threading.Lock())
     with lock:
         with _SCENE_LOCKS_GUARD:
             if key in cache:
                 return cache[key]
+            base = cache.get(("iq", iq_key))
+            if base is not None:
+                scene = {**base, "recipe": recipe}
+                cache[key] = scene
+                return scene
         scene = fixtures.write_scene(recording, recipe)
         with _SCENE_LOCKS_GUARD:
+            cache[("iq", iq_key)] = scene
             cache[key] = scene
         return scene
 
 
+_FP32_OVERLAP_MIN_MEM_BYTES = 4 << 30
+
+
+def _available_memory_bytes():
+    if sys.platform != "linux":
+        return None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return int(parts[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def _allow_fp32_cpu_overlap(mem_available_bytes=None):
+    """Permit 1 CPU + 1 GPU overlap on fp32 only when host MemAvailable >= 4 GiB."""
+    if mem_available_bytes is None:
+        mem_available_bytes = _available_memory_bytes()
+    return mem_available_bytes is not None and mem_available_bytes >= _FP32_OVERLAP_MIN_MEM_BYTES
+
+
 def _worker_counts(contract, device_class):
     if device_class != "fp64":
-        # Shared-memory iGPU hosts (fp32) must never overlap multiple blah2
-        # processes or host MemAvailable can dip below the GPU safety reserve.
+        # Shared-memory iGPU hosts (fp32) must never overlap >1 GPU blah2 worker
+        # or host MemAvailable can dip below the GPU safety reserve.
         return 1, 1
     cpus = os.cpu_count() or 2
     cpu_workers = min(8, max(2, cpus))
@@ -856,7 +904,8 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
         for target in (True, False):
             recipe = fixtures.scene_recipe(variant, target)
             key = fixtures.fingerprint(recipe)
-            recording = root / f"{key}.blah2iq"
+            iq_key = _iq_scene_key(recipe)
+            recording = root / f"{iq_key}.blah2iq"
             unique_scenes.setdefault(key, (recording, recipe))
             cpu_variant = copy.deepcopy(variant)
             if cpu_variant["fusion"] == "noise-whitened":
@@ -893,12 +942,15 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             })
 
     cpu_workers, gpu_workers = _worker_counts(contract, device_class)
-    overlap_subprocesses = (device_class == "fp64")
+    overlap_subprocesses = (device_class == "fp64") or _allow_fp32_cpu_overlap()
 
     # Step A: Pre-synthesize all unique scenes for this scenario before forking
     # any process pools (never fork while ThreadPoolExecutor threads are live).
+    # Scene synthesis runs before any blah2 process and uses negligible RAM, so
+    # even low-memory FP32 iGPU hosts can parallelize scene creation safely.
     if unique_scenes:
-        with ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="corpus-scene") as scene_pool:
+        scene_workers = max(cpu_workers, min(4, max(2, os.cpu_count() or 2)))
+        with ThreadPoolExecutor(max_workers=scene_workers, thread_name_prefix="corpus-scene") as scene_pool:
             scene_futures = [
                 scene_pool.submit(_ensure_scene, cache, key, recording, recipe)
                 for key, (recording, recipe) in unique_scenes.items()
@@ -943,7 +995,7 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                         gpu_specs.append(("mode", (v_idx, m_idx, -1), case))
                     for f_idx, fcase in enumerate(entry["mode_faults"][mode]):
                         gpu_specs.append(("fault", (v_idx, m_idx, f_idx), fcase))
-                        if mode == "gpu":
+                        if mode == "gpu" or (mode == "auto" and variant["lanes"] == 1):
                             needed_fault_resets.add(False)
                         elif mode == "auto" and variant["lanes"] >= 2 and variant["statistic"] == "power":
                             needed_fault_resets.add(fcase["fault"] not in ("startup", "allocation"))
@@ -1014,6 +1066,11 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                 # Sequential low-memory path (fp32): never run >1 blah2 process at
                 # a time so host MemAvailable stays above the iGPU safety reserve.
                 cpu = corpus.run_case(binary, device, cpu_case, unit["recording"], scene)
+                # Pre-run any needed CPU fault controls now (still strictly 1 blah2
+                # process at a time) so every subsequent fault run can pipeline its
+                # pure-Python verify_fault() 1-deep in check_pool without stalling.
+                for reset_flag in sorted(needed_fault_resets):
+                    get_fault_control(reset_flag)
                 completed_gpu = None
 
             # Phase 2 (or sequential inline): Verify CPU baseline and all GPU runs
@@ -1082,15 +1139,41 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                     finally:
                         untrack(cfut)
             else:
+                # Pipeline pure-Python verification of the previous finished run
+                # (1-deep) while the next blah2 process runs, while still
+                # strictly keeping at most one live blah2 process on iGPU hosts.
+                pending_verify = None
+
+                def drain_pending_verify():
+                    nonlocal pending_verify
+                    if pending_verify is not None:
+                        prev_key, prev_fut = pending_verify
+                        pending_verify = None
+                        try:
+                            slot_results[prev_key] = prev_fut.result()
+                        finally:
+                            untrack(prev_fut)
+
                 for kind, slot_key, payload in gpu_specs:
-                    run = corpus.run_case(binary, device, payload, unit["recording"], scene)
-                    if kind == "mode":
-                        slot_results[slot_key] = verify_mode(run)
-                    elif kind == "fault":
-                        slot_results[slot_key] = verify_fault(run, payload)
+                    if kind == "fault":
+                        run = corpus.run_case(binary, device, payload, unit["recording"], scene)
+                        route = run["config"]["capture"]["replay"]["qualification"]["fault"]["route"]
+                        reset_control = route == "resident" and payload["fault"] not in ("startup", "allocation")
+                        if not run["exited"] and reset_control not in fault_controls:
+                            # Rare unpredicted control: drain pending verify first so <=1 blah2 runs.
+                            drain_pending_verify()
+                            slot_results[slot_key] = verify_fault(run, payload)
+                        else:
+                            drain_pending_verify()
+                            pending_verify = (slot_key, track(check_pool.submit(verify_fault, run, payload)))
+                        del run
                     else:
-                        slot_results[slot_key] = verify_refusal(run)
-                    del run
+                        run = corpus.run_case(binary, device, payload, unit["recording"], scene)
+                        drain_pending_verify()
+                        fn = verify_mode if kind == "mode" else verify_refusal
+                        pending_verify = (slot_key, track(check_pool.submit(fn, run)))
+                        del run
+                drain_pending_verify()
 
             for reset_flag in (False, True):
                 if reset_flag in fault_controls:

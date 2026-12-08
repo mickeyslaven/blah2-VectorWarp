@@ -52,20 +52,106 @@ sudo env "PATH=$PATH" bash script/test-installed-package.sh \
 ```
 
 Use the base image matching the package being tested.
+`test-installed-package.sh` includes the folded address-family sandbox
+(`check_api_address_families.py`), `--receiver-status`, and
+`--processing-capabilities` checks inside the real systemd container (so
+`script/artifact-plan.py native-package` no longer runs a redundant third
+install via `smoke-native-package.sh` unless `--smoke` is passed explicitly),
+and accepts `--skip-direct-replay` when live installed systemd replay
+(`installed_service_test.py --verify-replay`) is used on non-representative
+distros.
 
-## Publish a release
+## Publish a release (Tag-Last flow)
 
-1. Merge passing changes to `main`, freeze that exact commit, and complete the
-   final artifact qualification and live soak below. Only then create an
-   immutable `vMAJOR.MINOR.PATCH` tag at the qualified commit.
-2. `release-packages.yml` builds and checks the DEB and RPM matrix. Signing and
-   draft publication require an explicit dispatch with `publish` enabled at
-   the qualified release tag; an ordinary merge or tag does not authorize it.
-3. The macOS release agent verifies the exact tag, signs and notarizes the Mac
-   package, attaches its source and receipt, and publishes the complete draft.
-4. `publish-package-repository.yml` verifies the release, signs APT/DNF
-   metadata, and deploys the download page through Pages.
-5. Verify the public install page, package matrix, checksums, signing key, and
+Never create or push a `vMAJOR.MINOR.PATCH` tag until every platform build,
+physical GPU qualification, and live soak is already green for the exact pinned
+`main` commit SHA. Tagging is strictly the final ~2-minute signing and
+publication step, preventing burned immutable version numbers when a single
+platform or audit check needs a fix.
+
+1. Run `python3 script/preflight-ci-local.py` locally (18 fast offline checks
+   including YAML/SHA pins, repository budget, CI workflow contracts, and
+   `standalone-isolation`), then merge passing changes to `main` (including
+   synced `CITATION.cff`, `README.md` metadata, and `HOMEBREW_VERSION` in
+   `.github/workflows/homebrew.yml`) and freeze that exact commit SHA.
+2. In parallel on `main`, run and verify (monitoring with the single
+   rate-limit-safe poller `python3 script/watch-release-runs.py --sha "$(git rev-parse HEAD)" --branch main`
+   instead of concurrent `gh run watch` loops):
+   - Automatic `main` workflows (`ci.yml`, `macos.yml` — including eager
+     `homebrew-intel` and the 9 macOS-specific Node suites while Linux `ci.yml`
+     gates the ~137 cross-platform API/DOM suites — `homebrew.yml`, and
+     `kraken-bundled.yml`).
+   - Explicit `workflow_dispatch` on `main` of `release-packages.yml` with
+     `version=MAJOR.MINOR.PATCH` and `publish=false` (pulls pre-baked GHCR
+     builder and systemd service images from `build-linux-builder-images.yml`
+     with automatic local-install fallback, warm `vcpkg`/`deps`/`ccache`/Node/Playwright
+     caches, overlapped Playwright setup during containerized builds, full CTest
+     and 18-case direct replay on representative `ubuntu24.04` and `fedora44`
+     x64+arm64 targets while all 10 distros verify live systemd replay,
+     Chromium UI, folded capability/sandbox checks, and published-package
+     upgrade, plus verified same-commit package reuse unless
+     `force_rebuild=true`).
+   - Explicit `workflow_dispatch` on `main` of `macos-standalone.yml` with
+     `release_candidate=true` (100% cache-free ARM64 and Intel standalone build
+     before any tag exists; ARM64 runs full CTest and standalone Python
+     contracts while hosted Intel skips redundant Catch2 CTest recompilation
+     already gated by `macos.yml` and still proves staged UHD loading, isolated
+     replay, lifecycle, driver probes, and audit; see
+     `docs/MACOS_RUNNER_TART.md` for running the self-hosted ARM64 runner in an
+     isolated macOS 15 Tart VM).
+   - Explicit `workflow_dispatch` on `main` of `gpu-qualification.yml` (reuses
+     verified physical FP32+FP64 receipts automatically when the deterministic
+     `gpu_qual` input hash from `script/compute_ci_input_hashes.py` matches a
+     prior authenticated `main` pass; set `force_gpu_qual=true` to force a
+     fresh physical run. Fresh FP32 runs overlap `1 CPU + 1 GPU` when host
+     `MemAvailable >= 4 GiB` while keeping strictly `gpu_workers=1`, and verify
+     the 12-case parity baseline plus `failure-injection-portable` and
+     `power-tbd-8-*`; FP64 retains the full 10-scenario matrix).
+3. Complete the bounded live soak against the exact `unsigned-package-*`
+   artifacts from step 2 (see below).
+4. Run the Tag-Last preflight gate locally against that exact `main` commit
+   before creating any tag:
+
+   ```sh
+   python3 script/verify-release-readiness.py \
+     --version MAJOR.MINOR.PATCH \
+     --candidate-run-id <CANDIDATE_RUN_ID> \
+     --soak-receipt /path/to/soak-receipt.json \
+     --print-commands
+   ```
+
+   This refuses tagging unless the checkout is clean, the tag does not already
+   exist locally or on `origin`, `CITATION.cff` and `homebrew.yml` match the
+   version, every required `main` workflow (including `macos-standalone.yml`,
+   `gpu-qualification.yml`, and `release-packages.yml`) is green for the exact
+   commit SHA, and the soak receipt binds the exact candidate run.
+5. Only after `verify-release-readiness.py` passes, create and push the
+   immutable `vMAJOR.MINOR.PATCH` tag at that exact commit:
+   - `macos-standalone.yml` on the tag detects the already-verified exact-SHA
+     `main` run and promotes its verified encrypted runtimes & diagnostics in
+     ~20 seconds without rebuilding (unless `force_rebuild=true`).
+   - Dispatch `release-packages.yml` from `vMAJOR.MINOR.PATCH` with
+     `publish=true`, `candidate_run_id`, and `soak_receipt` to sign RPMs and
+     create the draft release without rebuilding (~2 minutes).
+6. The macOS release agent verifies the exact tag (accepting the promoted tag
+   or exact-SHA `main` standalone run), signs and notarizes the Mac package,
+   attaches its receipt (and delegates corresponding-source assembly to GitHub
+   cloud via `publish-macos-corresponding-source.yml`), publishes the complete
+   draft, and immediately dispatches **both** `publish-package-repository.yml`
+   (`publish=true`) and `homebrew.yml` (`publish=true`, when `origin/main` and
+   `HOMEBREW_VERSION` match the release) in parallel (idempotently tracked in
+   `state.json`; disable via `"auto_dispatch_downstream": false`).
+7. For manual or Linux-only releases, run one command to trigger both
+   post-release workflows in parallel and watch them to completion:
+
+   ```sh
+   python3 script/trigger-post-release.py --tag vMAJOR.MINOR.PATCH --watch
+   ```
+
+   `publish-package-repository.yml` verifies the release, signs APT/DNF
+   metadata, and deploys the download page through Pages while `homebrew.yml`
+   publishes the tap in parallel.
+8. Verify the public install page, package matrix, checksums, signing key, and
    clean-host installation.
 
 ### Citation metadata and Zenodo DOI
@@ -97,9 +183,13 @@ Before publication, satisfy the release acceptance conditions below for the
 candidate being advertised. A prior version's soak is not current evidence.
 
 `homebrew.yml` builds and tests on merges to `main`; those runs cannot publish.
-After acceptance, an explicit dispatch with `publish` enabled regenerates the
-formulas, verifies the exact current `main` source, and fast-forwards the public
-tap. It does not require a Linux release tag.
+After acceptance, an explicit dispatch with `publish` enabled (automatically
+triggered by `macos-release-agent.py` or `script/trigger-post-release.py`, or
+manually via `workflow_dispatch`) authenticates the already-green exact-SHA
+`main` run holding `reviewed-homebrew-tap`, skips recompiling on the Mac runner
+unless `force_rebuild=true`, independently regenerates and diffs the formulas
+for the exact current `main` source, and fast-forwards the public tap in ~35
+seconds. It does not require a Linux release tag.
 
 For a local formula build:
 

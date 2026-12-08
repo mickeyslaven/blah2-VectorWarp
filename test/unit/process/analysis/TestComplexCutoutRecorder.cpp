@@ -4,14 +4,29 @@
 #include <catch2/catch_test_macros.hpp>
 #include <rapidjson/document.h>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <unistd.h>
 
+namespace {
+struct ScopedCutoutDir {
+  std::filesystem::path dir;
+  explicit ScopedCutoutDir(const char* prefix) {
+    std::string pattern = (std::filesystem::temp_directory_path() / (std::string(prefix) + "-XXXXXX")).string();
+    char* created = ::mkdtemp(pattern.data());
+    REQUIRE(created != nullptr);
+    dir = created;
+  }
+  ~ScopedCutoutDir() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+};
+}
+
 TEST_CASE("complex cutout recorder preserves channel phase near the requested cell")
 {
-  const std::string path = "/tmp/vectorwarp-complex-cutout-" +
-    std::to_string(getpid()) + ".jsonl";
+  ScopedCutoutDir temp("vectorwarp-complex-cutout");
+  const std::string path = (temp.dir / "cutout.jsonl").string();
   blah2::analysis::ComplexCutoutRecorder::Config config;
   config.enabled = true; config.path = path;
   config.delayKm = 0.124913524; config.dopplerHz = 0;
@@ -64,7 +79,8 @@ TEST_CASE("complex cutout recorder rejects live input")
 TEST_CASE("complex cutout stops before a record exceeds its storage budget")
 {
   using namespace blah2::analysis;
-  const std::string path = "/tmp/vectorwarp-bounded-cutout-" + std::to_string(getpid()) + ".jsonl";
+  ScopedCutoutDir temp("vectorwarp-bounded-cutout");
+  const std::string path = (temp.dir / "cutout.jsonl").string();
   ComplexCutoutRecorder::Config config;
   config.enabled = true; config.path = path; config.maximumBytes = 1ULL << 20;
   config.delayRadiusBins = 64; config.dopplerRadiusBins = 64;
@@ -115,8 +131,8 @@ TEST_CASE("experimental native routes reject accepted but inert combinations")
 TEST_CASE("native cutout preserves tiny complex phase and exact capture identity")
 {
   using namespace blah2::analysis;
-  const std::string path = "/tmp/vectorwarp-native-cutout-" +
-    std::to_string(getpid()) + ".jsonl";
+  ScopedCutoutDir temp("vectorwarp-native-cutout");
+  const std::string path = (temp.dir / "cutout.jsonl").string();
   ComplexCutoutRecorder::Config config;
   config.enabled = true; config.path = path; config.maxFrames = 1;
   config.delayKm = 0; config.dopplerHz = 0;

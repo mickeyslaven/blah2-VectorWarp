@@ -84,7 +84,15 @@ def source(name, spec, build, supplied):
         if not directory.is_dir():
             raise ValueError(f'Missing staged Homebrew resource: {name}')
         return directory
+    cache_env = os.environ.get('VECTORWARP_KRAKEN_CACHE_DIR', '').strip()
+    cache_dir = Path(cache_env).expanduser().resolve() if cache_env else None
     archive = build / (name + '.tar.gz')
+    cached = (cache_dir / f"{name}-{spec['sha256']}.tar.gz") if cache_dir else None
+    if cached and cached.is_file() and not cached.is_symlink():
+        if hashlib.sha256(cached.read_bytes()).hexdigest() == spec['sha256']:
+            shutil.copy2(cached, archive)
+        else:
+            cached.unlink(missing_ok=True)
     if not archive.exists():
         temporary = archive.with_suffix('.download')
         try:
@@ -95,6 +103,14 @@ def source(name, spec, build, supplied):
             temporary.unlink(missing_ok=True)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != spec['sha256']:
         raise ValueError(f'Pinned {name} archive checksum mismatch: {archive}')
+    if cached and not cached.exists():
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        staged = cache_dir / f".{name}-{spec['sha256']}-{os.getpid()}.tmp"
+        try:
+            shutil.copy2(archive, staged)
+            staged.replace(cached)
+        finally:
+            staged.unlink(missing_ok=True)
     destination = build / 'sources' / name
     destination.mkdir(parents=True)
     with tarfile.open(archive) as bundle:
@@ -185,18 +201,22 @@ def main():
             raise ValueError(f'Kraken companion tests failed: {summary}')
     prefix = work / 'driver'
     common = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', f'-DCMAKE_PREFIX_PATH={brew}']
+    build_env = dict(os.environ)
     if os.environ.get('VECTORWARP_CCACHE') == '1' and shutil.which('ccache'):
         common.extend(['-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'])
+        # Normalize random mkdtemp build roots so ccache hits across fresh build trees.
+        build_env['CCACHE_BASEDIR'] = str(work)
+        build_env['CCACHE_NOHASHDIR'] = '1'
     driver_build = work / 'driver-build' if macos else driver_source / 'build'
     run(['cmake', '-S', driver_source, '-B', driver_build, *common,
          f'-DCMAKE_INSTALL_PREFIX={prefix}', '-DINSTALL_UDEV_RULES=OFF',
-         '-DDETACH_KERNEL_DRIVER=' + ('OFF' if macos else 'ON'), '-DWITH_RPC=OFF'])
-    run(['cmake', '--build', driver_build, '--parallel', args.jobs])
-    run(['cmake', '--install', driver_build])
-    run(['make', 'WITH_SSL=0', f'-j{args.jobs}'], cwd=native / 'uWebSockets/uSockets')
-    env = dict(os.environ, PKG_CONFIG_PATH=f'{prefix}/lib/pkgconfig:{brew}/lib/pkgconfig')
+         '-DDETACH_KERNEL_DRIVER=' + ('OFF' if macos else 'ON'), '-DWITH_RPC=OFF'], env=build_env)
+    run(['cmake', '--build', driver_build, '--parallel', args.jobs], env=build_env)
+    run(['cmake', '--install', driver_build], env=build_env)
+    run(['make', 'WITH_SSL=0', f'-j{args.jobs}'], cwd=native / 'uWebSockets/uSockets', env=build_env)
+    env = dict(build_env, PKG_CONFIG_PATH=f'{prefix}/lib/pkgconfig:{brew}/lib/pkgconfig')
     run(['cmake', '-S', native, '-B', work / 'heimdall-build', *common], env=env)
-    run(['cmake', '--build', work / 'heimdall-build', '--parallel', args.jobs])
+    run(['cmake', '--build', work / 'heimdall-build', '--parallel', args.jobs], env=env)
     destination = args.output_dir.resolve()
     for directory in ('bin', 'lib/kraken', 'share/heimdall', 'share/heimdall/licenses'):
         (destination / directory).mkdir(parents=True, exist_ok=True)

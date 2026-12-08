@@ -52,7 +52,8 @@ class DistributionTests(unittest.TestCase):
         self.assertNotIn('vectorwarp-sdrplay-sdk', text)
         self.assertNotIn('VECTORWARP_SDRPLAY', text)
         self.assertNotIn('release-signing', str(package.get('runs-on')))
-        self.assertNotIn('actions/cache', text)
+        cache_steps = [step for step in package['steps'] if 'actions/cache' in step.get('uses', '')]
+        self.assertNotIn('sdrplay', str(cache_steps).lower())
         uploads = [step for step in package['steps'] if step.get('uses', '').startswith('actions/upload-artifact@')]
         self.assertEqual([step['with']['path'] for step in uploads], [
             'service-evidence/',
@@ -60,10 +61,10 @@ class DistributionTests(unittest.TestCase):
             'dist/'
         ])
         evidence = uploads[0]
-        self.assertEqual(evidence['if'], 'always()')
+        self.assertIn('always()', evidence['if'])
         self.assertTrue(evidence['with']['name'].startswith('installed-service-'))
         upgrade = uploads[1]
-        self.assertEqual(upgrade['if'], 'always()')
+        self.assertIn('always()', upgrade['if'])
         self.assertTrue(upgrade['with']['name'].startswith('package-upgrade-'))
         packager = (ROOT / 'script/package-native.sh').read_text()
         self.assertIn('script/artifact-plan.py" validate', packager)
@@ -75,12 +76,9 @@ class DistributionTests(unittest.TestCase):
         expected = [('ubuntu' + version, 'deb', arch)
                     for version in ('22.04', '24.04', '26.04')
                     for arch in ('amd64', 'arm64')]
-        expected += [('debian12', 'deb', 'arm64'),
-                     ('debian13', 'deb', 'amd64'), ('debian13', 'deb', 'arm64'),
-                     ('fedora43', 'rpm', 'x86_64'),
+        expected += [('debian13', 'deb', 'amd64'), ('debian13', 'deb', 'arm64'),
                      ('fedora44', 'rpm', 'x86_64'), ('fedora44', 'rpm', 'aarch64')]
-        # Check each supported target (including Bookworm ARM64), not just a
-        # count that could hide a missing target behind a duplicated entry.
+        # Check every active target, not just a count that could hide a missing target.
         self.assertCountEqual([(row['distro'], row['format'], row['arch'])
                                for row in matrix], expected)
         pr_steps = [step for step in package['steps']

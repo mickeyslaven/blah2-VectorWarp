@@ -6,10 +6,12 @@
 
 #include <cmath>
 #include <complex>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <unistd.h>
 #include <vector>
 
 using namespace blah2;
@@ -151,9 +153,11 @@ TEST_CASE("End-to-end offline .blah2iq replay compares pilot_aided vs atsc_remod
     iqToWrite[1][k] = std::complex<float>(static_cast<float>(s.real()), static_cast<float>(s.imag()));
   }
 
-  // Write temporary .blah2iq file & clean up automatically on scope exit
-  const auto tempDir = std::filesystem::temp_directory_path() / "vectorwarp-atsc-remod-replay-test";
-  std::filesystem::create_directories(tempDir);
+  // Write temporary .blah2iq file in a unique per-run temp directory & clean up on scope exit
+  std::string tempPattern = (std::filesystem::temp_directory_path() / "vectorwarp-atsc-remod-replay-test-XXXXXX").string();
+  char* createdDir = ::mkdtemp(tempPattern.data());
+  REQUIRE(createdDir != nullptr);
+  const std::filesystem::path tempDir(createdDir);
   const auto iqPath = tempDir / "synthetic_multipath_atsc.blah2iq";
   struct TempCleaner {
     std::filesystem::path dir;

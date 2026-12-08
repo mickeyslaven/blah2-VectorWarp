@@ -4,13 +4,75 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force a fresh bundled Kraken build even when the kraken input hash matches a verified prior main pass'
+        type: boolean
+        default: false
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
 jobs:
+  plan:
+    name: Check exact-hash Kraken contract reuse
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      kraken_hash: ${{ steps.hashes.outputs.kraken_hash }}
+      reused: ${{ steps.reuse.outputs.reused }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: hashes
+        name: Compute deterministic Kraken input hash
+        run: |
+          set -euo pipefail
+          kraken_hash=$(python3 script/compute_ci_input_hashes.py surface kraken --ref "$GITHUB_SHA" --raw)
+          printf 'kraken_hash=%s\n' "$kraken_hash" >> "$GITHUB_OUTPUT"
+      - id: reuse-cache
+        name: Check exact-hash verified Kraken pass cache
+        if: inputs.force_rebuild != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/kraken-bundled-reuse
+          key: kraken-bundled-pass-v1-${{ steps.hashes.outputs.kraken_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or schedule full Kraken build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KRAKEN_HASH: ${{ steps.hashes.outputs.kraken_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/kraken-bundled-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface kraken \
+              --workflow kraken-bundled.yml \
+              --stamp build/kraken-bundled-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$KRAKEN_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main kraken-bundled.yml pass for unchanged kraken hash $KRAKEN_HASH." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/kraken-bundled-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
   installed-source-kit:
+    needs: plan
+    if: needs.plan.outputs.reused != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -28,6 +90,8 @@ jobs:
           path: build/kraken-sourcekit-evidence/
           retention-days: 14
   distro:
+    needs: plan
+    if: needs.plan.outputs.reused != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -47,16 +111,38 @@ jobs:
         shell: bash
         run: |
           if command -v dnf >/dev/null; then
-            dnf -y install git gcc-c++ cmake ninja-build make patch python3 pkgconf-pkg-config eigen3-devel libusb1-devel openssl-devel zlib-devel binutils tar
+            dnf -y install ccache git gcc-c++ cmake ninja-build make patch python3 pkgconf-pkg-config eigen3-devel libusb1-devel openssl-devel zlib-devel binutils tar
           else
             apt-get update
-            apt-get install -y --no-install-recommends git g++ cmake ninja-build make patch python3 pkg-config libeigen3-dev libusb-1.0-0-dev libssl-dev zlib1g-dev binutils ca-certificates
+            apt-get install -y --no-install-recommends ccache git g++ cmake ninja-build make patch python3 pkg-config libeigen3-dev libusb-1.0-0-dev libssl-dev zlib1g-dev binutils ca-certificates
           fi
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
+      - name: Restore Kraken ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache-kraken-distro
+          key: ccache-kraken-distro-${{ matrix.distro }}-${{ matrix.runner }}-${{ needs.plan.outputs.kraken_hash }}
+          restore-keys: |
+            ccache-kraken-distro-${{ matrix.distro }}-${{ matrix.runner }}-
+      - name: Restore verified Kraken source archive cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-kraken-sources
+          key: kraken-sources-${{ hashFiles('config/kraken-macos-sources.json') }}
       - name: Build pinned companion and run deterministic upstream tests
-        run: python3 script/build-kraken.py --jobs 2 --test --output-dir build/companion
+        env:
+          CCACHE_DIR: /tmp/vw-ccache-kraken-distro
+          CCACHE_MAXSIZE: 512M
+          CCACHE_COMPRESS: '1'
+          CCACHE_NOHASHDIR: '1'
+          VECTORWARP_CCACHE: '1'
+          VECTORWARP_KRAKEN_CACHE_DIR: /tmp/vw-kraken-sources
+        run: |
+          mkdir -p "$CCACHE_DIR" "$VECTORWARP_KRAKEN_CACHE_DIR"
+          PATH="/usr/lib/ccache:/usr/lib64/ccache:$PATH" python3 script/build-kraken.py --jobs "$(nproc)" --test --output-dir build/companion
+          ccache -s || true
       - name: Verify package lifecycle and binary provenance contracts
         run: python3 test/packaging/test_bundled_kraken.py -v
       - name: Upload provenance only
@@ -67,3 +153,37 @@ jobs:
             build/companion/share/heimdall/build.json
             build/companion/share/heimdall/sbom.cdx.json
           retention-days: 14
+  record-pass:
+    name: Record exact-hash Kraken contract main pass
+    needs: [plan, installed-source-kit, distro]
+    if: needs.plan.outputs.reused != 'true' && needs.installed-source-kit.result == 'success' && needs.distro.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record exact-hash main pass stamp
+        env:
+          KRAKEN_HASH: ${{ needs.plan.outputs.kraken_hash }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/kraken-bundled-reuse
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "kraken",
+              "workflow": "kraken-bundled.yml",
+              "inputHash": os.environ["KRAKEN_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+          }
+          pathlib.Path("build/kraken-bundled-reuse/reuse-stamp.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save exact-hash main pass cache
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/kraken-bundled-reuse
+          key: kraken-bundled-pass-v1-${{ needs.plan.outputs.kraken_hash }}

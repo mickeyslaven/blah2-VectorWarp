@@ -40,20 +40,31 @@ def profile(name, with_rspduo=False):
     return compiled, local
 
 
+def active_linux_distros():
+    return {name: spec for name, spec in PLAN["linux_distros"].items() if "retired" not in spec}
+
+
 def matrix():
     return {"include": [
         {"runner": PLAN["linux_arches"][arch]["runner"], "distro": name, "format": spec["format"],
          "arch": PLAN["linux_arches"][arch][spec["format"]], "node_arch": arch, "distro_env": name,
          **({"image": spec["image"]} if "image" in spec else {})}
-        for name, spec in PLAN["linux_distros"].items() for arch in spec["arches"]]}
+        for name, spec in active_linux_distros().items() for arch in spec["arches"]]}
+
+
+def _semver(version):
+    return tuple(map(int, version.split(".")))
 
 
 def release_targets(version=None):
-    """The introduction date preserves immutable historical package receipts."""
+    """Introduction and retirement versions preserve immutable historical package receipts."""
     return {(spec["format"], spec["id"], spec["version"]):
             (spec["codename"] or None, {PLAN["linux_arches"][arch][spec["format"]] for arch in spec["arches"]})
             for spec in PLAN["linux_distros"].values()
-            if version is None or tuple(map(int, version.split("."))) >= tuple(map(int, spec.get("introduced", "0.0.0").split(".")))}
+            if version is None or (
+                _semver(version) >= _semver(spec.get("introduced", "0.0.0"))
+                and ("retired" not in spec or _semver(version) < _semver(spec["retired"]))
+            )}
 
 
 def release_filenames(version):
@@ -174,16 +185,28 @@ def native_package(args, root=None, package_script=None, output_dir=None):
     with tempfile.TemporaryDirectory(prefix="vectorwarp-package-node-") as temporary:
         directory = Path(temporary)
         archive = directory / (name + ".tar.xz")
-        subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--tlsv1.2",
-                        pins["NODE_BASE_URL"] + "/" + archive.name, "--output", str(archive)], check=True)
-        if IDENTITY["file_hash"](archive) != pins[f"NODE_{args.node_arch.upper()}_SHA256"]:
-            raise ValueError("downloaded Node archive differs from reviewed pin")
+        expected_sha = pins[f"NODE_{args.node_arch.upper()}_SHA256"]
+        cache_dir = os.environ.get("VECTORWARP_NODE_CACHE_DIR", "").strip()
+        cached = Path(cache_dir) / archive.name if cache_dir else None
+        if cached is not None and cached.is_file() and IDENTITY["file_hash"](cached) == expected_sha:
+            shutil.copy2(cached, archive)
+        else:
+            subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--tlsv1.2",
+                            pins["NODE_BASE_URL"] + "/" + archive.name, "--output", str(archive)], check=True)
+            if IDENTITY["file_hash"](archive) != expected_sha:
+                raise ValueError("downloaded Node archive differs from reviewed pin")
+            if cached is not None:
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(archive, cached)
         subprocess.run(["tar", "-C", temporary, "-xf", str(archive)], check=True)
         node = directory / name
         environment = {**os.environ, "PATH": str(node / "bin") + os.pathsep + os.environ["PATH"]}
         jobs = str(max(2, min(os.cpu_count() or 2, 8)))
-        subprocess.run(["bash", str(root / "script/build-native.sh"), "--backend", "all", "--gpu", "auto",
-                        "--build-dir", "build/package", "--jobs", jobs, "--test"], cwd=root, env=environment, check=True)
+        build_cmd = ["bash", str(root / "script/build-native.sh"), "--backend", "all", "--gpu", "auto",
+                     "--build-dir", "build/package", "--jobs", jobs]
+        if not getattr(args, "skip_ctest", False):
+            build_cmd.append("--test")
+        subprocess.run(build_cmd, cwd=root, env=environment, check=True)
         subprocess.run(["bash", str(package_script or root / "script/package-native.sh"), "--format", args.format,
                         "--artifact", "build/package/artifact", "--node-runtime", str(node),
                         "--version", args.version, "--distro", args.distro,
@@ -192,8 +215,9 @@ def native_package(args, root=None, package_script=None, output_dir=None):
         packages = list(output.glob("*." + args.format))
         if len(packages) != 1:
             raise ValueError("package output is not one exact native artifact")
-        subprocess.run(["bash", str(root / "script/smoke-native-package.sh"), "--package", str(packages[0])],
-                       cwd=root, env=environment, check=True)
+        if getattr(args, "smoke", False):
+            subprocess.run(["bash", str(root / "script/smoke-native-package.sh"), "--package", str(packages[0])],
+                           cwd=root, env=environment, check=True)
         return packages[0]
 
 
@@ -276,6 +300,10 @@ def main():
     release.add_argument("--distro", choices=PLAN["linux_distros"], required=True)
     release.add_argument("--version", required=True)
     release.add_argument("--node-arch", choices=("x64", "arm64"), required=True)
+    release.add_argument("--skip-ctest", action="store_true",
+                         help="Skip CTest during package build when another representative target runs full CTest")
+    release.add_argument("--smoke", action="store_true",
+                         help="Also run smoke-native-package.sh inside the builder environment")
     args = parser.parse_args()
     try:
         if args.command == "pin":
