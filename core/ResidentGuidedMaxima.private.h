@@ -380,6 +380,7 @@ public:
  uint32_t maxTilesPerBank()const{return maxTilesPerBank_;}
  bool isOpen()const{return open_;}
  Buffer* rawBankBuffer(uint32_t b)const{return bankPtr(b);}
+ Buffer& rawNoiseBuffer()const{return *noise_;}
  Buffer& partialsBuffer()const{return *partials_;}
  Buffer& stampBuffer()const{return *stamp_;}
  Buffer& bankBuffer(uint32_t b)const{

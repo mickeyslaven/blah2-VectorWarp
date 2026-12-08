@@ -81,4 +81,93 @@ public:
       });
     } catch(...) {poisoned_=true;throw;}
   }
+  // Batch all active coherent banks (and optional pre-record fused maxima) into
+  // a single Vulkan submission + fence wait, eliminating per-bank queue drains.
+  template<class PreRecord,class Consume,class PostFence> void runBatched(uint32_t mask,
+      const std::array<Plan,3>& plans,const Request& request,
+      const std::array<MatchedDescriptorVulkan::Maximum,3>& maxima,Buffer& raw,Buffer& rawStamp,
+      uint64_t& batch,PreRecord&& preRecord,Consume&& consume,PostFence&& postFence,
+      const std::array<MatchedDescriptorVulkan::NativeWeights,3>& weights,
+      MatchedDescriptorVulkan& desc) {
+    const auto& shape=request.shape;
+    const uint32_t selected=shape.selected?shape.selected:shape.keep;
+    if(poisoned_ || !mask || (mask&~7u)!=0u || !request.validAxes() || !selected || selected>4096)
+      throw std::invalid_argument("Resident matched batched plan invalid");
+    try {
+      uint32_t maxSlots=0, maxDepth=0;
+      uint64_t maxScratch=0, maxOutput=0;
+      std::array<uint32_t,3> chunkCaps{};
+      std::array<bool,3> compactFlags{};
+      uint64_t totalChunks=0;
+      for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
+        const auto& plan=plans[bank];
+        const auto& maximum=maxima[bank];
+        const uint32_t chunkCap=plan.float32?integration::matched_cfar::residentMaximumFamilies:integration::matched_cfar::maximumFamilies;
+        if(!plan.valid() || plan.shape.bank!=bank ||
+           shape.rows!=plan.shape.rows || shape.columns!=plan.shape.columns ||
+           shape.words!=maximum.cellWords || shape.base!=maximum.baseWords ||
+           std::memcmp(&request.frame,&plan.frame,sizeof(Stamp)) ||
+           shape.guard!=plan.shape.guard || shape.training!=plan.shape.training)
+          throw std::invalid_argument("Resident matched batched bank plan differs from source or nomination");
+        chunkCaps[bank]=chunkCap;
+        totalChunks+=(selected+chunkCap-1)/chunkCap;
+        const uint32_t maxChunk=std::min(chunkCap,selected);
+        maxSlots=std::max(maxSlots,maxChunk);
+        maxDepth=std::max(maxDepth,plan.shape.depth);
+        const bool compactFused=plan.float32 && cfar_.compactFusedSupported();
+        compactFlags[bank]=compactFused;
+        const uint64_t scratch=compactFused ? 16u :
+          uint64_t(maxChunk)*(plan.width()+2)*plan.shape.phases*(plan.float32?8u:16u);
+        const uint64_t output=compactFused ?
+          uint64_t(maxChunk)*sizeof(integration::matched_cfar::CompactFamily) :
+          uint64_t(maxChunk)*plan.shape.phases*sizeof(integration::matched_cfar::Phase);
+        maxScratch=std::max(maxScratch,scratch);
+        maxOutput=std::max(maxOutput,output);
+      }
+      if(batch>UINT64_MAX-totalChunks)
+        throw std::invalid_argument("Resident matched batched sequence overflow");
+      // Pre-reserve shared output buffers to the max across all active banks
+      // BEFORE binding any per-bank descriptor set so no later bank reallocates.
+      desc.reserveSharedBuffers(maxSlots,maxDepth);
+      cfar_.reserveGeneratedShared(maxScratch,maxOutput);
+      for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
+        const auto& plan=plans[bank];
+        const auto& maximum=maxima[bank];
+        const uint32_t maxChunk=std::min(chunkCaps[bank],selected);
+        auto initialStamp=plan.frame; initialStamp.batch=batch+1;
+        if(!rank_.prepareSlot(bank,request,&maximum.values,&maximum.stamp,weights[bank].eligibility,plan.float32) ||
+           !desc.matchesBankPlan(bank,plan) ||
+           !desc.prepareChunkSlot(bank,rank_,bank,maximum,initialStamp,0,maxChunk,selected) ||
+           !cfar_.prepareGeneratedSlot(bank,desc,raw,rawStamp,compactFlags[bank]))
+          throw std::invalid_argument("Resident matched batched bank capacity or source refused");
+      }
+      submit("resident coherent multi-bank batched",[&](VkCommandBuffer cb){
+        preRecord(cb);
+        computeBarrier(cb);
+        for(uint32_t bank=0;bank<3;++bank) if(mask&(1u<<bank)) {
+          const auto& plan=plans[bank];
+          const uint32_t chunkCap=chunkCaps[bank];
+          const bool compactFused=compactFlags[bank];
+          rank_.recordSlot(bank,cb,true);
+          for(uint32_t first=0;first<selected;first+=chunkCap) {
+            const uint32_t slots=std::min(chunkCap,selected-first);
+            auto stamp=plan.frame; stamp.batch=++batch;
+            desc.recordBatchedChunkSlot(bank,cb,first,slots,stamp);
+            cfar_.recordBatchedChunkSlot(bank,cb,slots,true);
+            const uint32_t phaseArg=(slots*plan.shape.phases)|
+              (compactFused?integration::matched_cfar::compactSummaryFlag:0u);
+            consume(cb,cfar_.familyDescriptorBuffer(),cfar_.outputBuffer(),cfar_.identityBuffer(),
+              cfar_.batchStatusBuffer(),slots,phaseArg);
+          }
+          computeBarrier(cb);
+        }
+      },[&]{
+        const bool ranked=rank_.retireAfterFence();
+        const bool descriptors=desc.retireAfterFence();
+        const bool cfar=cfar_.retireAfterFence();
+        if(!ranked || !descriptors || !cfar)throw std::logic_error("Resident coherent batched fence not retired");
+        postFence();
+      });
+    } catch(...) {poisoned_=true;throw;}
+  }
 };

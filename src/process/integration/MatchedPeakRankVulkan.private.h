@@ -13,6 +13,14 @@ class MatchedPeakRankVulkan {
   RankShape shape_{};
   std::vector<double> uploadedAxes_;bool axesPending_=false;
   bool resultB_=false,deviceLimit_=false,fastFp32_=false,useRadix_=false;
+  struct SlotState {
+    RankShape shape{};
+    integration::matched_cfar::FrameStamp frame{};
+    Buffer* maximum=nullptr;
+    uint64_t version=0;
+    bool issued=false,deviceLimit=false,fastFp32=false,useRadix=false;
+  };
+  std::array<SlotState,3> slots_{};
   static uint64_t radixScratchBytes(const RankShape& s) {
     const uint64_t maxPeaks=uint64_t(s.rows)*((uint64_t(s.columns)+1u)/2u);
     return (18464ull+2ull*maxPeaks)*sizeof(uint32_t);
@@ -38,7 +46,7 @@ public:
       const std::string denorm="spirv_execution_mode(extensions=[\"SPV_KHR_float_controls\"], capabilities=[4464], 4459, 64);\n";
       auto pos=code.find(denorm); if(pos!=std::string::npos) code.erase(pos,denorm.size());
     }
-    kernel_=std::make_unique<Kernel>(ctx,code.c_str(),std::vector<Buffer*>(9,&initial),88);
+    kernel_=std::make_unique<Kernel>(ctx,code.c_str(),std::vector<Buffer*>(9,&initial),88,nullptr,3u);
     const auto& l=ctx.candidate.properties.limits;
     if(l.maxComputeSharedMemorySize>=25088 && l.maxComputeWorkGroupInvocations>=128 && l.maxComputeWorkGroupSize[0]>=128) {
       std::string code2048=integration::matched_cfar::rank2048Shader;
@@ -46,7 +54,7 @@ public:
         const std::string denorm="spirv_execution_mode(extensions=[\"SPV_KHR_float_controls\"], capabilities=[4464], 4459, 64);\n";
         auto pos=code2048.find(denorm); if(pos!=std::string::npos) code2048.erase(pos,denorm.size());
       }
-      kernel2048_=std::make_unique<Kernel>(ctx,code2048.c_str(),std::vector<Buffer*>(9,&initial),88);
+      kernel2048_=std::make_unique<Kernel>(ctx,code2048.c_str(),std::vector<Buffer*>(9,&initial),88,nullptr,3u);
     }
     if(l.maxComputeSharedMemorySize>=16384 && l.maxComputeWorkGroupInvocations>=128 && l.maxComputeWorkGroupSize[0]>=128) {
       std::string codeRadix=integration::matched_cfar::rankRadixShader;
@@ -54,7 +62,7 @@ public:
         const std::string denorm="spirv_execution_mode(extensions=[\"SPV_KHR_float_controls\"], capabilities=[4464], 4459, 64);\n";
         auto pos=codeRadix.find(denorm); if(pos!=std::string::npos) codeRadix.erase(pos,denorm.size());
       }
-      kernelRadix_=std::make_unique<Kernel>(ctx,codeRadix.c_str(),std::vector<Buffer*>(9,&initial),88);
+      kernelRadix_=std::make_unique<Kernel>(ctx,codeRadix.c_str(),std::vector<Buffer*>(9,&initial),88,nullptr,3u);
     }
     if(l.maxComputeSharedMemorySize>=32768 && l.maxComputeWorkGroupInvocations>=256 && l.maxComputeWorkGroupSize[0]>=256) {
       std::string codeSort=integration::matched_cfar::rankRadixSort4096Shader;
@@ -62,19 +70,21 @@ public:
         const std::string denorm="spirv_execution_mode(extensions=[\"SPV_KHR_float_controls\"], capabilities=[4464], 4459, 64);\n";
         auto pos=codeSort.find(denorm); if(pos!=std::string::npos) codeSort.erase(pos,denorm.size());
       }
-      kernelRadixSort4096_=std::make_unique<Kernel>(ctx,codeSort.c_str(),std::vector<Buffer*>(9,&initial),88);
+      kernelRadixSort4096_=std::make_unique<Kernel>(ctx,codeSort.c_str(),std::vector<Buffer*>(9,&initial),88,nullptr,3u);
     }
   }
-  bool prepare(const RankRequest& input,Buffer* native=nullptr,Buffer* producerStamp=nullptr,Buffer* eligibility=nullptr,bool fastFp32=false) {
-    if(inFlight_) return false;
-    shape_={}; issued_=false; maximum_=nullptr; fastFp32_=false; useRadix_=false; if(!input.validAxes() || version_==UINT64_MAX) return false;
+  bool prepareSlot(uint32_t slot,const RankRequest& input,Buffer* native=nullptr,Buffer* producerStamp=nullptr,Buffer* eligibility=nullptr,bool fastFp32=false) {
+    if(slot>=3u || inFlight_) return false;
+    auto& st=slots_[slot]; st={};
+    if(slot==0u){shape_={}; issued_=false; maximum_=nullptr; fastFp32_=false; useRadix_=false;}
+    if(!input.validAxes() || version_==UINT64_MAX) return false;
     if((native!=nullptr)!=(producerStamp!=nullptr) || (native && (!input.frame.valid() || input.frame.batch ||
         &producerStamp->context!=&ctx_ || !producerStamp->handle || producerStamp->bytes<sizeof(frame_) ||
         !(producerStamp->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))) return false;
     if(eligibility && (!native || &eligibility->context!=&ctx_ || !eligibility->handle || eligibility->bytes<21*4 ||
         !(eligibility->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))return false;
-    deviceLimit_=eligibility!=nullptr;
-    frame_=input.frame; reserve(stampBuffer_,sizeof(frame_),false);
+    const bool devLim=eligibility!=nullptr;
+    const auto fr=input.frame; reserve(stampBuffer_,sizeof(frame_),false);
     const auto& s=input.shape; const auto& limits=ctx_.candidate.properties.limits;
     const uint64_t words=uint64_t(s.cells())*s.words;
     if(native && (&native->context!=&ctx_ || !(native->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
@@ -106,33 +116,44 @@ public:
     reserve(ordered_,uint64_t(count)*sizeof(Peak),false);
     const std::vector<Buffer*> bindings{native,axes_.get(),a_.get(),b_.get(),status_.get(),producerStamp ? producerStamp : stampBuffer_.get(),stampBuffer_.get(),ordered_.get(),eligibility?eligibility:stampBuffer_.get()};
     if(radix) {
-      kernelRadix_->bindBuffers(bindings);
-      if(kernelRadixSort4096_) kernelRadixSort4096_->bindBuffers(bindings);
+      kernelRadix_->bindBuffersSlot(slot,bindings);
+      if(kernelRadixSort4096_) kernelRadixSort4096_->bindBuffersSlot(slot,bindings);
     } else {
-      kernel_->bindBuffers(bindings);
-      if(kernel2048_) kernel2048_->bindBuffers(bindings);
+      kernel_->bindBuffersSlot(slot,bindings);
+      if(kernel2048_) kernel2048_->bindBuffersSlot(slot,bindings);
     }
-    maximum_=native; ++version_; shape_=s; resultB_=false; fastFp32_=fastFp32; useRadix_=radix; return true;
+    ++version_;
+    st={s,fr,native,version_,false,devLim,fastFp32,radix};
+    if(slot==0u){frame_=fr;deviceLimit_=devLim;maximum_=native;shape_=s;resultB_=false;fastFp32_=fastFp32;useRadix_=radix;}
+    return true;
   }
-  void record(VkCommandBuffer cb) {
-    if(!shape_.valid() || inFlight_ || vkGetFenceStatus(ctx_.device,ctx_.fence)!=VK_NOT_READY) throw std::logic_error("Missing peak nomination plan");
+  bool prepare(const RankRequest& input,Buffer* native=nullptr,Buffer* producerStamp=nullptr,Buffer* eligibility=nullptr,bool fastFp32=false) {
+    return prepareSlot(0u,input,native,producerStamp,eligibility,fastFp32);
+  }
+  void recordSlot(uint32_t slot,VkCommandBuffer cb,bool allowBatchedInFlight=false) {
+    if(slot>=3u) throw std::out_of_range("Peak rank slot out of range");
+    auto& st=slots_[slot];
+    if(!st.shape.valid() || (!allowBatchedInFlight && inFlight_) || vkGetFenceStatus(ctx_.device,ctx_.fence)!=VK_NOT_READY)
+      throw std::logic_error("Missing peak nomination plan");
     const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    inFlight_=true; issued_=true; vkCmdUpdateBuffer(cb,stampBuffer_->handle,0,sizeof(frame_),&frame_);
+    inFlight_=true; st.issued=true; if(slot==0u) issued_=true;
+    vkCmdUpdateBuffer(cb,stampBuffer_->handle,0,sizeof(st.frame),&st.frame);
     if(axesPending_){
       const VkBufferCopy axes{0,0,uploadedAxes_.size()*8};
       vkCmdCopyBuffer(cb,axesUpload_->handle,axes_->handle,1,&axes);axesPending_=false;
     }
-    vkCmdFillBuffer(cb,status_->handle,0,useRadix_?12:8,0);
-    if(useRadix_) vkCmdFillBuffer(cb,b_->handle,0,6176u*4u,0);
+    vkCmdFillBuffer(cb,status_->handle,0,st.useRadix?12:8,0);
+    if(st.useRadix) vkCmdFillBuffer(cb,b_->handle,0,6176u*4u,0);
     dependency(cb,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT|compute,
       VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT,compute,
       VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
     struct Push { RankShape s; uint32_t stage,padded,span,step,fromB,prior,groupRows,groupsX,deviceLimit,fastFp32; } p{};
     static_assert(sizeof(Push)==88);
-    p.s=shape_;p.deviceLimit=deviceLimit_; p.padded=shape_.padded(); p.fastFp32=fastFp32_?1u:0u;
-    if(useRadix_) {
+    p.s=st.shape;p.deviceLimit=st.deviceLimit; p.padded=st.shape.padded(); p.fastFp32=st.fastFp32?1u:0u;
+    if(st.useRadix) {
+      const VkDescriptorSet rset=kernelRadix_->descriptorSet(slot);
       vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernelRadix_->pipeline);
-      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernelRadix_->layout,0,1,&kernelRadix_->set,0,nullptr);
+      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernelRadix_->layout,0,1,&rset,0,nullptr);
       const uint32_t maxWgX=ctx_.candidate.properties.limits.maxComputeWorkGroupCount[0];
       const auto runRadix=[&](uint32_t stage,uint32_t gx,uint32_t gy=1u) {
         p.stage=stage; p.groupsX=gx;
@@ -140,15 +161,15 @@ public:
         vkCmdDispatch(cb,gx,gy,1);
         dependency(cb,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
       };
-      if(shape_.columns<=2048u) {
-        const uint32_t gx=std::min(shape_.rows,maxWgX);
-        runRadix(0u,gx,(shape_.rows+gx-1u)/gx);
+      if(st.shape.columns<=2048u) {
+        const uint32_t gx=std::min(st.shape.rows,maxWgX);
+        runRadix(0u,gx,(st.shape.rows+gx-1u)/gx);
       } else {
-        const uint32_t totalWg=(shape_.cells()+127u)/128u;
+        const uint32_t totalWg=(st.shape.cells()+127u)/128u;
         const uint32_t gx=std::min(totalWg,std::min(maxWgX,1024u));
         runRadix(1u,gx,1u);
       }
-      const uint32_t maxPeaks=shape_.rows*((shape_.columns+1u)/2u);
+      const uint32_t maxPeaks=st.shape.rows*((st.shape.columns+1u)/2u);
       const uint32_t filterWg=std::max(1u,std::min((maxPeaks+127u)/128u,std::min(maxWgX,256u)));
       runRadix(2u,1u);
       runRadix(3u,filterWg);
@@ -160,15 +181,16 @@ public:
       runRadix(9u,filterWg);
       runRadix(10u,1u);
       runRadix(11u,filterWg);
-      uint32_t sortCap=1u; while(sortCap<shape_.keep) sortCap*=2u;
-      uint32_t orderedCap=1u; while(orderedCap<(shape_.selected?shape_.selected:shape_.keep)) orderedCap*=2u;
+      uint32_t sortCap=1u; while(sortCap<st.shape.keep) sortCap*=2u;
+      uint32_t orderedCap=1u; while(orderedCap<(st.shape.selected?st.shape.selected:st.shape.keep)) orderedCap*=2u;
       if(sortCap<=2048u) {
         p.span=sortCap; p.step=orderedCap;
         runRadix(12u,1u);
       } else if(kernelRadixSort4096_) {
         p.span=sortCap; p.step=orderedCap;
+        const VkDescriptorSet sset=kernelRadixSort4096_->descriptorSet(slot);
         vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernelRadixSort4096_->pipeline);
-        vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernelRadixSort4096_->layout,0,1,&kernelRadixSort4096_->set,0,nullptr);
+        vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernelRadixSort4096_->layout,0,1,&sset,0,nullptr);
         vkCmdPushConstants(cb,kernelRadixSort4096_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(cb,1,1,1);
         dependency(cb,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
@@ -188,9 +210,10 @@ public:
       resultB_=false;
       return;
     }
+    const VkDescriptorSet mset=kernel_->descriptorSet(slot);
     const auto bindMain=[&]{
       vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->pipeline);
-      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->layout,0,1,&kernel_->set,0,nullptr);
+      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->layout,0,1,&mset,0,nullptr);
     };
     const auto dispatch=[&](uint32_t invocations) {
       const uint32_t groups=(invocations+63)/64;
@@ -199,24 +222,25 @@ public:
       vkCmdDispatch(cb,p.groupsX,(groups+p.groupsX-1)/p.groupsX,1);
       dependency(cb,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
     };
-    const uint32_t slots=shape_.rows*p.padded;
-    if(kernel2048_ && shape_.columns<=2048u && shape_.rows<=ctx_.candidate.properties.limits.maxComputeWorkGroupCount[0]) {
-      p.stage=6; p.groupsX=shape_.rows;
+    const uint32_t slots=st.shape.rows*p.padded;
+    if(kernel2048_ && st.shape.columns<=2048u && st.shape.rows<=ctx_.candidate.properties.limits.maxComputeWorkGroupCount[0]) {
+      p.stage=6; p.groupsX=st.shape.rows;
+      const VkDescriptorSet s2048=kernel2048_->descriptorSet(slot);
       vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel2048_->pipeline);
-      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel2048_->layout,0,1,&kernel2048_->set,0,nullptr);
+      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel2048_->layout,0,1,&s2048,0,nullptr);
       vkCmdPushConstants(cb,kernel2048_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-      vkCmdDispatch(cb,shape_.rows,1,1);
+      vkCmdDispatch(cb,st.shape.rows,1,1);
       dependency(cb,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
       bindMain();
-    } else if(p.padded<=512u && shape_.rows<=ctx_.candidate.properties.limits.maxComputeWorkGroupCount[0]) {
+    } else if(p.padded<=512u && st.shape.rows<=ctx_.candidate.properties.limits.maxComputeWorkGroupCount[0]) {
       bindMain();
-      p.stage=6; p.groupsX=shape_.rows;
+      p.stage=6; p.groupsX=st.shape.rows;
       vkCmdPushConstants(cb,kernel_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-      vkCmdDispatch(cb,shape_.rows,1,1);
+      vkCmdDispatch(cb,st.shape.rows,1,1);
       dependency(cb,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
     } else if(p.padded>512u && (p.padded%512u)==0u) {
       bindMain();
-      const uint32_t groups=shape_.rows*(p.padded/512u);
+      const uint32_t groups=st.shape.rows*(p.padded/512u);
       p.stage=8; p.groupsX=std::min(groups,ctx_.candidate.properties.limits.maxComputeWorkGroupCount[0]);
       vkCmdPushConstants(cb,kernel_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
       vkCmdDispatch(cb,p.groupsX,(groups+p.groupsX-1)/p.groupsX,1);
@@ -237,14 +261,14 @@ public:
       for(p.span=2;p.span<=p.padded;p.span*=2) for(p.step=p.span/2;p.step;p.step/=2) dispatch(slots);
       p.stage=2; dispatch(slots);
     }
-    p.stage=3; p.prior=std::min(shape_.rowLimit,p.padded);
-    for(p.groupRows=1;p.groupRows<shape_.rows;p.groupRows*=2) {
-      const uint32_t groups=(shape_.rows+2*p.groupRows-1)/(2*p.groupRows);
-      const uint32_t stride=std::min(shape_.keep,2*p.prior);
+    p.stage=3; p.prior=std::min(st.shape.rowLimit,p.padded);
+    for(p.groupRows=1;p.groupRows<st.shape.rows;p.groupRows*=2) {
+      const uint32_t groups=(st.shape.rows+2*p.groupRows-1)/(2*p.groupRows);
+      const uint32_t stride=std::min(st.shape.keep,2*p.prior);
       dispatch(groups*stride); p.prior=stride; p.fromB^=1;
     }
     resultB_=bool(p.fromB);
-    uint32_t capacity=1; while(capacity<(shape_.selected?shape_.selected:shape_.keep)) capacity*=2;
+    uint32_t capacity=1; while(capacity<(st.shape.selected?st.shape.selected:st.shape.keep)) capacity*=2;
     p.stage=4; p.step=capacity; dispatch(capacity);
     const uint32_t localBlock=std::min(capacity,512u);
     if(localBlock>=2u) {
@@ -255,14 +279,21 @@ public:
     }
     p.stage=5;
     for(p.span=localBlock*2u;p.span<=capacity;p.span*=2) for(p.step=p.span/2;p.step;p.step/=2) dispatch(capacity);
-
   }
+  void record(VkCommandBuffer cb) { recordSlot(0u,cb,false); }
   uint64_t version() const {return version_;}
+  uint64_t slotVersion(uint32_t slot) const {return slots_.at(slot).version;}
   bool issued(uint64_t version) const {return issued_ && version==version_;}
+  bool slotIssued(uint32_t slot,uint64_t version) const {const auto& st=slots_.at(slot); return st.issued && st.version==version;}
+  bool admitsDescriptorSlot(uint32_t slot,const integration::matched_cfar::FrameStamp& expected,uint32_t rows,uint32_t cols,uint32_t keep,
+      const Buffer& maxima,uint32_t base,uint32_t words)const {
+    const auto& st=slots_.at(slot);
+    return st.maximum==&maxima && st.shape.base==base && st.shape.words==words && st.shape.valid() && st.frame.valid() && !st.frame.batch && !std::memcmp(&expected,&st.frame,sizeof(st.frame)) &&
+      st.shape.rows==rows && st.shape.columns==cols && (st.shape.selected?st.shape.selected:st.shape.keep)==keep;
+  }
   bool admitsDescriptor(const integration::matched_cfar::FrameStamp& expected,uint32_t rows,uint32_t cols,uint32_t keep,
       const Buffer& maxima,uint32_t base,uint32_t words)const {
-    return maximum_==&maxima && shape_.base==base && shape_.words==words && shape_.valid() && frame_.valid() && !frame_.batch && !std::memcmp(&expected,&frame_,sizeof(frame_)) &&
-      shape_.rows==rows && shape_.columns==cols && (shape_.selected?shape_.selected:shape_.keep)==keep;
+    return admitsDescriptorSlot(0u,expected,rows,cols,keep,maxima,base,words);
   }
   bool retireAfterFence() {
     if(!inFlight_ || vkGetFenceStatus(ctx_.device,ctx_.fence)!=VK_SUCCESS) return false;

@@ -184,15 +184,17 @@ struct Kernel {
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkDescriptorPool pool = VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
+  std::vector<VkDescriptorSet> sets;
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkShaderModule shader = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
   uint32_t pushBytes=sizeof(Push), bindingCount=0;
   bool fmaEnabled = false;
   Kernel(Context& ctx, const char* source, const std::vector<Buffer*>& buffers,
-      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr)
+      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr,
+      uint32_t descriptorSlots=1u)
       : context(ctx),pushBytes(requestedPushBytes),bindingCount(uint32_t(buffers.size())) {
-    if(!pushBytes||pushBytes>128||pushBytes%4)throw std::invalid_argument("GPU push constant shape invalid");
+    if(!pushBytes||pushBytes>128||pushBytes%4||!descriptorSlots)throw std::invalid_argument("GPU push constant shape invalid");
     try {
       const bool hasFloatFloat = float_float::usesFloatFloat(source);
       const bool useFma = hasFloatFloat && ensureVerifiedFma(ctx);
@@ -266,29 +268,33 @@ struct Kernel {
       pipelineInfo.stage.pName = "main";
       pipelineInfo.stage.pSpecializationInfo = specialization;
       check(vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
-      VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size())};
+      VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size()) * descriptorSlots};
       VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      poolInfo.maxSets = 1;
+      poolInfo.maxSets = descriptorSlots;
       poolInfo.poolSizeCount = 1;
       poolInfo.pPoolSizes = &poolSize;
       check(vkCreateDescriptorPool(ctx.device, &poolInfo, nullptr, &pool), "descriptor pool");
+      std::vector<VkDescriptorSetLayout> layouts(descriptorSlots, setLayout);
+      sets.resize(descriptorSlots, VK_NULL_HANDLE);
       VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
       allocation.descriptorPool = pool;
-      allocation.descriptorSetCount = 1;
-      allocation.pSetLayouts = &setLayout;
-      check(vkAllocateDescriptorSets(ctx.device, &allocation, &set), "descriptor allocation");
-      bindBuffers(buffers);
+      allocation.descriptorSetCount = descriptorSlots;
+      allocation.pSetLayouts = layouts.data();
+      check(vkAllocateDescriptorSets(ctx.device, &allocation, sets.data()), "descriptor allocation");
+      set = sets[0];
+      for (uint32_t slot = 0; slot < descriptorSlots; ++slot) bindBuffersSlot(slot, buffers);
     } catch (...) { release();
     throw; }
   }
   // Rebind only after prior submissions have completed. The pipeline and shader
   // remain cached when a stateless capability changes its buffer geometry.
-  void bindBuffers(const std::vector<Buffer*>& buffers) {
+  void bindBuffersSlot(uint32_t slot, const std::vector<Buffer*>& buffers) {
+    if (slot >= sets.size()) throw std::out_of_range("GPU descriptor slot out of range");
     if (buffers.size() != bindingCount) throw std::invalid_argument("GPU descriptor count differs");
     for (uint32_t i = 0; i < buffers.size(); ++i) {
       VkDescriptorBufferInfo bufferInfo{buffers[i]->handle, 0, buffers[i]->bytes};
       VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      write.dstSet = set;
+      write.dstSet = sets[slot];
       write.dstBinding = i;
       write.descriptorCount = 1;
       write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -296,6 +302,8 @@ struct Kernel {
       vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
     }
   }
+  void bindBuffers(const std::vector<Buffer*>& buffers) { bindBuffersSlot(0, buffers); }
+  VkDescriptorSet descriptorSet(uint32_t slot = 0) const { return sets.at(slot); }
   void release() {
     if (pipeline) vkDestroyPipeline(context.device, pipeline, nullptr);
     if (shader) vkDestroyShaderModule(context.device, shader, nullptr);

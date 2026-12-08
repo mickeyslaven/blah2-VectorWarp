@@ -262,6 +262,10 @@ public:
       if(!maxima_->singleBank() && c.beamCount==0u){
         std::array<integration::matched_cfar::DescriptorPlan,3> plans{};
         std::array<MatchedDescriptorVulkan::NativeWeights,3> weights{};
+        std::array<MatchedDescriptorVulkan::Maximum,3> bankMaxima{
+          MatchedDescriptorVulkan::Maximum{*maxima_->rawBankBuffer(0),native_->beamBuffer(),maxima_->stampBuffer(),0,cellWords,0,0,0,&maxima_->rawNoiseBuffer(),0},
+          MatchedDescriptorVulkan::Maximum{*maxima_->rawBankBuffer(1),native_->beamBuffer(),maxima_->stampBuffer(),0,cellWords,0,0,0,&maxima_->rawNoiseBuffer(),1},
+          MatchedDescriptorVulkan::Maximum{*maxima_->rawBankBuffer(2),native_->beamBuffer(),maxima_->stampBuffer(),0,cellWords,0,0,0,&maxima_->rawNoiseBuffer(),2}};
         for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)){
           plans[bank]=geometry_.descriptorPlan(2u<<bank,uint32_t(config_.detector.guard),
             uint32_t(config_.detector.train),alphas_,source);
@@ -269,17 +273,14 @@ public:
           if(!sourceGeometry_->beginBank(plans[bank],&weights[bank]))
             throw std::invalid_argument("Resident coherent source geometry refused");
         }
-        submit("resident coherent native multi-bank",[&](VkCommandBuffer cb){
-          maxima_->beginMask(cb,mask,stamp,eligibilityBuffer());
-          native_->recordFusedMultiBankFast32(cb,mask,plans,*sourceGeometry_,*history_,*maxima_);
-          maxima_->finishMask(cb,mask,true);
-        });
-        for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)) native_->completeBank(bank);
-        for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)){
-          const MatchedDescriptorVulkan::Maximum maximum{maxima_->bankBuffer(bank),native_->beamBuffer(),
-            maxima_->identityBuffer(),0,cellWords,0,0,0,&maxima_->noiseBuffer(),bank};
-          matched_->run(plans[bank],rankRequest_,maximum,history_->buffer(),history_->identityBuffer(),batch,consume,&weights[bank],sourceGeometry_.get());
-        }
+        matched_->runBatched(mask,plans,rankRequest_,bankMaxima,history_->buffer(),history_->identityBuffer(),
+          batch,[&](VkCommandBuffer cb){
+            maxima_->beginMask(cb,mask,stamp,eligibilityBuffer());
+            native_->recordFusedMultiBankFast32(cb,mask,plans,*sourceGeometry_,*history_,*maxima_);
+            maxima_->finishMask(cb,mask,true);
+          },consume,[&]{
+            for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)) native_->completeBank(bank);
+          },weights,*sourceGeometry_);
       }else{
         for(uint32_t bank=0;bank<3;++bank)if(mask&(1u<<bank)) {
           const auto plan=geometry_.descriptorPlan(2u<<bank,uint32_t(config_.detector.guard),

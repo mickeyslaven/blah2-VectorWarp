@@ -34,6 +34,8 @@ class MatchedFamilyCfarVulkan {
   uint64_t familyBytes_=0;
   bool readbackReady_ = false;
   uint32_t width_ = 0, families_ = 0, phases_ = 0;
+  struct BankSlot { uint32_t width=0, families=0, phases=0; bool fp32=false, compactReduce=false, prepared=false; };
+  std::array<BankSlot,3> bankSlots_{};
   static void dependency(VkCommandBuffer cb, VkPipelineStageFlags from, VkAccessFlags writes,
       VkPipelineStageFlags to, VkAccessFlags reads) {
     VkMemoryBarrier m{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -54,7 +56,7 @@ public:
       auto pos=code.find(denorm); if(pos!=std::string::npos) code.erase(pos,denorm.size());
     }
     kernel_=std::make_unique<Kernel>(context_,code.c_str(),
-      std::vector<Buffer*>(10,&initial),2*sizeof(uint32_t));
+      std::vector<Buffer*>(10,&initial),2*sizeof(uint32_t),nullptr,3u);
     if(l.maxComputeSharedMemorySize>=8192) {
       std::string fusedCode=integration::matched_cfar::fusedCompactShader;
       if(!denormPreserve){
@@ -62,7 +64,7 @@ public:
         auto pos=fusedCode.find(denorm); if(pos!=std::string::npos) fusedCode.erase(pos,denorm.size());
       }
       fusedKernel_=std::make_unique<Kernel>(context_,fusedCode.c_str(),
-        std::vector<Buffer*>(10,&initial),2*sizeof(uint32_t));
+        std::vector<Buffer*>(10,&initial),2*sizeof(uint32_t),nullptr,3u);
     }
   }
   bool compactFusedSupported() const noexcept { return fusedKernel_!=nullptr; }
@@ -110,6 +112,84 @@ public:
       storage_[4].get(),native ? native : storage_[2].get(),producerStamp ? producerStamp : stampBuffer_.get(),stampBuffer_.get(),boundStatus_,storage_[2].get()});
     for(uint32_t i=0;i<n.families;++i) width_=std::max(width_,input.families[i].width+2);
     families_=n.families; phases_=n.outputs; return true;
+  }
+  void reserveGeneratedShared(uint64_t scratch,uint64_t output) {
+    if(inFlight_) throw std::logic_error("Cannot reserve matched CFAR buffers while in flight");
+    if(scratch+output>integration::matched_cfar::maximumBytes)
+      throw std::invalid_argument("Matched CFAR shared buffer extent exceeded");
+    for(auto role:{3u,4u}) {
+      const auto bytes=role==3 ? scratch : output;
+      if(bytes && (!storage_[role] || storage_[role]->bytes<bytes)) {
+        storage_[role].reset();
+        storage_[role]=std::make_unique<Buffer>(context_,bytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      }
+    }
+  }
+  template<class Generated> bool prepareGeneratedSlot(uint32_t bankIndex,Generated& d,Buffer& native,Buffer& producerStamp,bool compactReduce=false) {
+    using namespace integration::matched_cfar;
+    if(inFlight_ || bankIndex>=3u) return false;
+    auto& st=bankSlots_[bankIndex]; st={};
+    const bool bFp32=d.bankFloat32(bankIndex);
+    const uint32_t bSlots=d.bankSlots(bankIndex), bWidth=d.bankWidth(bankIndex), bPhases=d.bankPhases(bankIndex), bSources=d.bankSources(bankIndex);
+    const uint32_t maxSlots=bFp32?residentMaximumFamilies:maximumFamilies;
+    if(!d.frame().valid() || !d.frame().batch || !bSlots || bSlots>maxSlots ||
+        !bWidth || bWidth>509 || !bPhases || bPhases>16 || !bSources ||
+        &d.familyDescriptorBuffer().context!=&context_ || &producerStamp.context!=&context_ ||
+        &native.context!=&context_ || !native.handle || !producerStamp.handle || producerStamp.bytes<sizeof(FrameStamp) ||
+        !(producerStamp.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || !(native.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+        native.bytes>context_.candidate.properties.limits.maxStorageBufferRange ||
+        uint64_t(bSources)*(bFp32?8:16)>native.bytes) return false;
+    const bool useCompact=compactReduce && bFp32 && fusedKernel_!=nullptr;
+    const uint64_t scratch=useCompact ? 16u : uint64_t(bSlots)*(bWidth+2)*bPhases*(bFp32?8u:16u);
+    const uint64_t output=useCompact ? uint64_t(bSlots)*sizeof(CompactFamily) : uint64_t(bSlots)*bPhases*sizeof(Phase);
+    if(scratch+output>maximumBytes) return false;
+    for(auto role:{3u,4u}) {
+      const auto bytes=role==3 ? scratch:output;
+      if(!storage_[role] || storage_[role]->bytes<bytes) {
+        storage_[role].reset(); storage_[role]=std::make_unique<Buffer>(context_,bytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      }
+    }
+    generated_=true; readbackReady_=false; frame_=d.frame();
+    boundFamilies_=&d.familyDescriptorBuffer(); boundStatus_=&d.batchStatusBuffer(); boundStamp_=&d.identityBuffer();
+    const std::vector<Buffer*> bindings{boundFamilies_,&d.profileBuffer(),&d.bankPoolBuffer(bankIndex),storage_[3].get(),storage_[4].get(),
+      &native,&producerStamp,boundStamp_,boundStatus_,&d.bankPool32Buffer(bankIndex)};
+    if(useCompact) fusedKernel_->bindBuffersSlot(bankIndex,bindings);
+    else kernel_->bindBuffersSlot(bankIndex,bindings);
+    st={bWidth+2,bSlots,bSlots*bPhases,bFp32,useCompact,true};
+    return true;
+  }
+  void recordBatchedChunkSlot(uint32_t bankIndex,VkCommandBuffer cb,uint32_t slots,bool fastFp32) {
+    if(bankIndex>=3u) throw std::out_of_range("Matched CFAR bank slot out of range");
+    const auto& st=bankSlots_[bankIndex];
+    if(!st.prepared || !st.families || !generated_ || !slots || slots>st.families ||
+        (!fastFp32 && slots>integration::matched_cfar::maximumFamilies) || (st.compactReduce && !fastFp32))
+      throw std::logic_error("Matched CFAR batched chunk invalid");
+    inFlight_=true;
+    dependency(cb,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    if(st.compactReduce) {
+      const VkDescriptorSet fset=fusedKernel_->descriptorSet(bankIndex);
+      vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,fusedKernel_->pipeline);
+      vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,fusedKernel_->layout,0,1,&fset,0,nullptr);
+      const std::array<uint32_t,2> push{0u,2u};
+      vkCmdPushConstants(cb,fusedKernel_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),push.data());
+      vkCmdDispatch(cb,1,slots,1);
+      dependency(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_HOST_READ_BIT);
+      return;
+    }
+    const VkDescriptorSet kset=kernel_->descriptorSet(bankIndex);
+    vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->pipeline);
+    vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->layout,0,1,&kset,0,nullptr);
+    const uint32_t fpMode=(st.fp32&&fastFp32)?2u:(st.fp32?1u:0u);
+    for(uint32_t stage=0;stage<2;++stage) {
+      const std::array<uint32_t,2> push{stage,fpMode};
+      vkCmdPushConstants(cb,kernel_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),push.data());
+      vkCmdDispatch(cb,stage ? 1 : (st.width+63)/64,slots,1);
+      dependency(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_HOST_READ_BIT);
+    }
   }
   template<class Generated> bool prepareGenerated(Generated& d,Buffer& native,Buffer& producerStamp,bool compactReduce=false) {
     using namespace integration::matched_cfar;
