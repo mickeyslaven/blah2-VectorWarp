@@ -39,7 +39,8 @@ inline uint64_t nextGpuBufferId() noexcept {
   static std::atomic<uint64_t> sequence{1};
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
-inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties) {
+inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties,
+    bool fmaDisabled = float_float::fmaDisabledByEnv()) {
   const char* dir = std::getenv("VECTORWARP_VULKAN_CACHE_DIR");
   if (!dir || !*dir) return {};
   const char digits[] = "0123456789abcdef";
@@ -49,7 +50,7 @@ inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& propertie
   for (uint32_t i = 0; i < VK_UUID_SIZE; ++i)
     path << digits[properties.pipelineCacheUUID[i] >> 4]
          << digits[properties.pipelineCacheUUID[i] & 15];
-  path << ".bin";
+  path << float_float::pipelineCacheSuffix(fmaDisabled) << ".bin";
   return path.str();
 }
 inline void Context::initPipelineCache() {
@@ -175,6 +176,7 @@ struct Buffer {
   ~Buffer() { release(); }
 };
 
+[[maybe_unused]] inline bool ensureVerifiedFma(Context& context);
 struct Push { uint32_t count, range, doppler, delays;
 int32_t delayMin; };
 struct Kernel {
@@ -186,11 +188,18 @@ struct Kernel {
   VkShaderModule shader = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
   uint32_t pushBytes=sizeof(Push), bindingCount=0;
+  bool fmaEnabled = false;
   Kernel(Context& ctx, const char* source, const std::vector<Buffer*>& buffers,
       uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr)
       : context(ctx),pushBytes(requestedPushBytes),bindingCount(uint32_t(buffers.size())) {
     if(!pushBytes||pushBytes>128||pushBytes%4)throw std::invalid_argument("GPU push constant shape invalid");
     try {
+      const bool hasFloatFloat = float_float::usesFloatFloat(source);
+      const bool useFma = hasFloatFloat && ensureVerifiedFma(ctx);
+      if (!useFma && source && std::strstr(source, "#define FF_USE_FMA") != nullptr)
+        throw std::logic_error("FF_USE_FMA enabled without verified GPU FMA probe");
+      const std::string effectiveSource = useFma ? float_float::withFma(source, true) : std::string();
+      fmaEnabled = useFma;
       glslang_input_t input{};
       input.language = GLSLANG_SOURCE_GLSL;
       input.stage = GLSLANG_STAGE_COMPUTE;
@@ -198,7 +207,7 @@ struct Kernel {
       input.client_version = GLSLANG_TARGET_VULKAN_1_0;
       input.target_language = GLSLANG_TARGET_SPV;
       input.target_language_version = GLSLANG_TARGET_SPV_1_0;
-      input.code = source;
+      input.code = useFma ? effectiveSource.c_str() : source;
       input.default_version = 450;
       input.default_profile = GLSLANG_NO_PROFILE;
       input.messages = static_cast<glslang_messages_t>(GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT);
@@ -229,9 +238,11 @@ struct Kernel {
       glslang_program_SPIRV_generate(program.get(), input.stage);
       const auto words = glslang_program_SPIRV_get_size(program.get());
       if (!words) throw std::runtime_error("GPU shader generation failed");
+      const uint32_t* rawCode = glslang_program_SPIRV_get_ptr(program.get());
+      const auto patchedCode = float_float::decorateFmaNoContraction(rawCode, words);
       VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-      shaderInfo.codeSize = words * sizeof(uint32_t);
-      shaderInfo.pCode = glslang_program_SPIRV_get_ptr(program.get());
+      shaderInfo.codeSize = (patchedCode.empty() ? words : patchedCode.size()) * sizeof(uint32_t);
+      shaderInfo.pCode = patchedCode.empty() ? rawCode : patchedCode.data();
       check(vkCreateShaderModule(ctx.device, &shaderInfo, nullptr, &shader), "shader creation");
       std::vector<VkDescriptorSetLayoutBinding> bindings(buffers.size());
       for (uint32_t i = 0; i < buffers.size(); ++i)
@@ -315,6 +326,115 @@ struct Kernel {
     if(groups)vkCmdDispatch(command,x,(groups+x-1)/x,1);
   }
 };
+[[maybe_unused]] inline bool ensureVerifiedFma(Context& context) {
+  if (context.verifiedFmaProbed) return context.verifiedFma;
+#ifdef VECTORWARP_RESIDENT_READBACK_GUARD
+  if (context.strictSignalInterval) return false;
+#endif
+  context.verifiedFmaProbed = true;
+  if (float_float::fmaDisabledByEnv()) {
+    startupTrace("hardware FMA probe disabled by env (Dekker fallback)");
+    return false;
+  }
+  static constexpr const char* fmaProbeSource = R"glsl(#version 450
+layout(local_size_x=16) in;
+layout(binding=0) readonly buffer In { vec2 pairs[]; };
+layout(binding=1) writeonly buffer Out { vec2 results[]; };
+layout(push_constant) uniform Parameters { uint count; uint a; uint b; uint c; int d; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= p.count) return;
+  float a = pairs[i].x, b = pairs[i].y;
+  precise float prod = a * b;
+  precise float err = fma(a, b, -prod);
+  results[i] = vec2(prod, err);
+})glsl";
+  auto bitsToF32 = [](uint32_t u) { float v = 0.0f; std::memcpy(&v, &u, 4); return v; };
+  auto f32ToBits = [](float v) { uint32_t u = 0; std::memcpy(&u, &v, 4); return u; };
+  const std::array<std::pair<float, float>, 16> pairs{{
+    {1.0f + std::ldexp(1.0f, -23), 1.0f + std::ldexp(1.0f, -22)},
+    {1.0f + std::ldexp(1.0f, -23), 1.0f - std::ldexp(1.0f, -23)},
+    {1.33333337f, 1.66666663f},
+    {-1.33333337f, 1.66666663f},
+    {-1.33333337f, -1.66666663f},
+    {3.14159274f, 2.71828175f},
+    {bitsToF32(0x3fffffffu), bitsToF32(0x3fffffffu)},
+    {bitsToF32(0x3f800001u), bitsToF32(0x3f800001u)},
+    {std::ldexp(1.0f + std::ldexp(1.0f, -23), 50), std::ldexp(1.0f + std::ldexp(1.0f, -23), -50)},
+    {std::ldexp(1.0f + std::ldexp(1.0f, -23), 60), std::ldexp(1.0f + std::ldexp(1.0f, -23), 60)},
+    {std::ldexp(1.0f + std::ldexp(1.0f, -23), -40), std::ldexp(1.0f + std::ldexp(1.0f, -23), -40)},
+    {1.5f + std::ldexp(1.0f, -23), 1.5f + std::ldexp(1.0f, -22)},
+    {bitsToF32(0x41c90fdbu), bitsToF32(0xbf3504f3u)},
+    {bitsToF32(0x3eaaaaabu), bitsToF32(0x3f2aaaabu)},
+    {std::ldexp(1.75f + std::ldexp(1.0f, -22), 30), std::ldexp(-1.25f - std::ldexp(1.0f, -23), 25)},
+    {bitsToF32(0x461c3ffeu), bitsToF32(0xc59c3fffu)}
+  }};
+  try {
+    constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    constexpr auto preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    Buffer inBuf(context, pairs.size() * 8, host, preferred);
+    Buffer outBuf(context, pairs.size() * 8, host, preferred);
+    auto* inPtr = static_cast<float*>(inBuf.mapped);
+    for (size_t i = 0; i < pairs.size(); ++i) {
+      inPtr[2 * i] = pairs[i].first;
+      inPtr[2 * i + 1] = pairs[i].second;
+    }
+    inBuf.flush(0, inBuf.bytes);
+    Kernel probe(context, fmaProbeSource, {&inBuf, &outBuf});
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    alloc.commandPool = context.pool;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 1;
+    check(vkAllocateCommandBuffers(context.device, &alloc, &cmd), "FMA probe command allocation");
+    try {
+      VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      check(vkBeginCommandBuffer(cmd, &bi), "FMA probe recording");
+      VkMemoryBarrier hostWrite{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      hostWrite.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+      hostWrite.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 1, &hostWrite, 0, nullptr, 0, nullptr);
+      probe.append(cmd, {uint32_t(pairs.size()), 0, 0, 0, 0}, 16u);
+      VkMemoryBarrier hostRead{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      hostRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        0, 1, &hostRead, 0, nullptr, 0, nullptr);
+      check(vkEndCommandBuffer(cmd), "FMA probe recording");
+      VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      si.commandBufferCount = 1;
+      si.pCommandBuffers = &cmd;
+      check(vkQueueSubmit(context.queue, 1, &si, context.fence), "FMA probe submit");
+      check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "FMA probe wait");
+      check(vkResetFences(context.device, 1, &context.fence), "FMA probe fence reset");
+    } catch (...) {
+      vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
+      throw;
+    }
+    vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
+    outBuf.invalidate(0, outBuf.bytes);
+    const auto* outPtr = static_cast<const float*>(outBuf.mapped);
+    bool allExact = true;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+      const float a = pairs[i].first, b = pairs[i].second;
+      const volatile float prodVol = a * b;
+      const float expectedProd = prodVol;
+      const float expectedErr = static_cast<float>(double(a) * double(b) - double(expectedProd));
+      if (f32ToBits(outPtr[2 * i]) != f32ToBits(expectedProd) ||
+          f32ToBits(outPtr[2 * i + 1]) != f32ToBits(expectedErr)) {
+        allExact = false;
+        break;
+      }
+    }
+    context.verifiedFma = allExact;
+    startupTrace(allExact ? "hardware FMA probe verified=1" : "hardware FMA probe verified=0 (Dekker fallback)");
+  } catch (...) {
+    context.verifiedFma = false;
+  }
+  return context.verifiedFma;
+}
 constexpr const char* multiplySource = R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Reference { vec2 ref[]; };

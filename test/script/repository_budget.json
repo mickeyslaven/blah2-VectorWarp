@@ -19635,6 +19635,132 @@
       "purpose": "Add shared inline finite complex math helper (src/process/utility/ComplexMath.h) eliminating C99 ___muldc3 runtime calls while keeping -ffp-contract=off, plus host-side live/replay serialization & capture wins (A1-A6: direct little-endian replay read, throttled ReplayPlayer progress, fast quarter-dB PresentationMap/Map serialization, streaming IqData/Detection JSON, zero-DOM resident timestamp/receipt/eventTime annotation, Kraken decode LUT) and pure CPU pipeline wins (B1-B7: ATSC phasor recurrence, static-CIR IB-DFE cache, uTx hoist, RS table, parallel 12-branch Viterbi, branchless channelizer fold, flat CoherentBeamBank weights, ArrayReferenceSynthesizer single pass, Ambiguity/Clutter inline cmul and pow2 scaling, thread-local CFAR window cache).",
       "rejected_reuse": "Removing -ffp-contract=off globally or enabling -fcx-limited-range was rejected to preserve exact cross-platform x86_64/ARM64 rounding and complex division safety; beam-outer SoA CoherentBeamBank measured 0.98x slower due to register spill and was rejected in favor of flat contiguous weights with register-hoisted channels.",
       "cleanup_plan": "Exact upper-bound ceilings matching post-optimization measurements with zero spare headroom. Regression consumers: full CTest suite (TestAtscFullRemodulation, TestAtscRemodReplay, TestSubbandChannelizer, TestClutterFft, TestCfarEfficiency, TestCoherentCfarUnion, TestWienerHopfLoading, TestRecording, TestGpuResultJson, TestJsonOutput, TestMapData, TestSpectrum), npm test --prefix api, and all Python architecture/parity/platform/doc contract suites."
+    },
+    {
+      "metric": "lines:src",
+      "from": 76069,
+      "to": 76192,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_characters:build-integration/contracts",
+      "from": 1929293,
+      "to": 1929382,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_characters:native-ambiguity",
+      "from": 784466,
+      "to": 790968,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_characters:native-integration/contracts",
+      "from": 195583,
+      "to": 199437,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_characters:qualified-private-gpu/contracts",
+      "from": 311129,
+      "to": 317542,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_lines:build-integration/contracts",
+      "from": 38317,
+      "to": 38320,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_lines:native-ambiguity",
+      "from": 14632,
+      "to": 14755,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_lines:native-integration/contracts",
+      "from": 3875,
+      "to": 3966,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181696,
+      "to": 181805,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_lines:qualified-private-gpu/contracts",
+      "from": 6439,
+      "to": 6559,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_tokens:build-integration/contracts",
+      "from": 477065,
+      "to": 477084,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_tokens:native-ambiguity",
+      "from": 214995,
+      "to": 216664,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_tokens:native-integration/contracts",
+      "from": 48203,
+      "to": 49256,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
+    },
+    {
+      "metric": "context_tokens:qualified-private-gpu/contracts",
+      "from": 87229,
+      "to": 88879,
+      "owner": "perf/gpu-verified-fma-resident-shaders",
+      "purpose": "Wire runtime-verified hardware FMA (FF_USE_FMA) and SPIR-V decorateFmaNoContraction across resident Vulkan shaders with Dekker fallback and shader compile tests",
+      "rejected_reuse": "Centralized in VulkanResources.private.h so all 17 resident shader files share one runtime probe and SPIR-V pass without per-shader duplication.",
+      "cleanup_plan": "Maintain single centralized FMA probe and SPIR-V NoContraction decorator."
     }
   ],
   "context_snapshot": {

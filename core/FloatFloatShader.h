@@ -1,5 +1,10 @@
 #pragma once
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
 #include <string>
+#include <vector>
 // Shared GLSL 450 float-float (vec2 hi/lo, ~48-bit mantissa) and IEEE-754
 // binary64 bit-interchange library. Requires ZERO GL_ARB_gpu_shader_fp64 so one
 // unified resident shader pipeline runs across AMD, NVIDIA, Intel, and FP32-only GPUs.
@@ -331,6 +336,92 @@ bool f64_bits_llround(uvec2 b, out int outVal) {
 
 inline std::string glslFor(bool useFma) {
   return useFma ? (std::string("#define FF_USE_FMA 1\n") + glsl) : std::string(glsl);
+}
+
+// Detect whether a GLSL shader embeds float_float::glsl (and thus honors FF_USE_FMA).
+inline bool usesFloatFloat(const char* source) noexcept {
+  return source && std::strstr(source, "FF_USE_FMA") != nullptr;
+}
+
+// Inject #define FF_USE_FMA 1 immediately after the #version directive when
+// useFma is true and the shader embeds float_float::glsl. Idempotent if
+// already defined; leaves source untouched when useFma is false.
+inline std::string withFma(std::string source, bool useFma) {
+  if (!useFma || !usesFloatFloat(source.c_str())) return source;
+  if (source.find("#define FF_USE_FMA") != std::string::npos) return source;
+  const auto versionPos = source.find("#version");
+  const auto lineEnd = versionPos == std::string::npos ? std::string::npos : source.find('\n', versionPos);
+  if (lineEnd == std::string::npos)
+    throw std::logic_error("Unexpected GLSL header when enabling FF_USE_FMA");
+  source.insert(lineEnd + 1, "#define FF_USE_FMA 1\n");
+  return source;
+}
+
+// Strictly fail-safe opt-out for A/B benchmarking or driver regression checks.
+// Never bypasses a failing GPU FMA probe to force FMA on.
+inline bool fmaDisabledByEnv(const char* disableFmaEnv, const char* legacyFmaEnv) noexcept {
+  if (disableFmaEnv && *disableFmaEnv && std::strcmp(disableFmaEnv, "0") != 0) return true;
+  if (legacyFmaEnv && std::strcmp(legacyFmaEnv, "0") == 0) return true;
+  return false;
+}
+inline bool fmaDisabledByEnv() noexcept {
+  return fmaDisabledByEnv(std::getenv("VECTORWARP_GPU_DISABLE_FMA"),
+                          std::getenv("BLAH2_GPU_FF_FMA"));
+}
+
+inline const char* pipelineCacheSuffix(bool fmaDisabled) noexcept {
+  return fmaDisabled ? "-dekker" : "";
+}
+
+// glslang omits OpDecorate NoContraction on OpExtInst GLSL.std.450 Fma even for
+// `precise` results. Without it, Mesa NIR (AMD RADV RDNA1-4) can split
+// ffma(a, b, -(a * b)) into fmul+fadd and cancel TwoProd's rounding error to 0.
+// When the module already uses NoContraction, append OpDecorate NoContraction
+// in the Annotations section for every undecorated GLSL.std.450 Fma.
+inline std::vector<uint32_t> decorateFmaNoContraction(const uint32_t* words, size_t count) {
+  if (!words || count < 5 || words[0] != 0x07230203u) return {};
+  uint32_t glslExtId = 0;
+  size_t insertPos = 0;
+  bool hasAnyNoContraction = false;
+  std::vector<uint32_t> decorated;
+  std::vector<uint32_t> fmaIds;
+  for (size_t i = 5; i < count; ) {
+    const uint32_t wc = words[i] >> 16u;
+    const uint32_t op = words[i] & 0xffffu;
+    if (wc == 0 || i + wc > count) return {};
+    if (op == 11u && wc >= 6u) {
+      if (std::memcmp(&words[i + 2u], "GLSL.std.450", 13u) == 0) glslExtId = words[i + 1u];
+    } else if (op >= 71u && op <= 75u) {
+      insertPos = i + wc;
+      if (op == 71u && wc == 3u && words[i + 2u] == 42u) {
+        hasAnyNoContraction = true;
+        decorated.push_back(words[i + 1u]);
+      }
+    } else if (op == 12u && wc >= 5u && glslExtId != 0u &&
+               words[i + 3u] == glslExtId && words[i + 4u] == 50u) {
+      fmaIds.push_back(words[i + 2u]);
+    }
+    i += wc;
+  }
+  if (!hasAnyNoContraction || insertPos == 0 || fmaIds.empty()) return {};
+  std::vector<uint32_t> toAdd;
+  toAdd.reserve(fmaIds.size());
+  for (uint32_t id : fmaIds) {
+    bool found = false;
+    for (uint32_t d : decorated) { if (d == id) { found = true; break; } }
+    if (!found) { toAdd.push_back(id); decorated.push_back(id); }
+  }
+  if (toAdd.empty()) return {};
+  std::vector<uint32_t> out;
+  out.reserve(count + toAdd.size() * 3u);
+  out.insert(out.end(), words, words + insertPos);
+  for (uint32_t id : toAdd) {
+    out.push_back((3u << 16u) | 71u);
+    out.push_back(id);
+    out.push_back(42u);
+  }
+  out.insert(out.end(), words + insertPos, words + count);
+  return out;
 }
 
 // --- High-precision float-float log/log10 (precomputed reciprocal constants) ---
