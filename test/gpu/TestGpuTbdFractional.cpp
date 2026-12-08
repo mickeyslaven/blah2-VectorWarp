@@ -70,14 +70,14 @@ struct Fixture {
   const auto sources=gpu_postprocess::shaderSources();
   levels=std::make_unique<Kernel>(c,sources[0].second.c_str(),buffers);
   tbd=std::make_unique<Kernel>(c,sources[10].second.c_str(),buffers);
-  // Independent 64-lane workgroup geometry: compare 32-lane vs 64-lane dispatch.
+  // Independent 32-lane workgroup geometry: compare 64-lane vs 32-lane dispatch.
   auto former64=sources[10].second;
   const auto restoreGeometry=[&](const std::string& from,const std::string& to,unsigned expected){
    size_t pos=0;unsigned replaced=0;
    while((pos=former64.find(from,pos))!=std::string::npos){former64.replace(pos,from.size(),to);pos+=to.size();++replaced;}
-   require(replaced==expected,"Former 64-lane geometry oracle seam changed");};
-  restoreGeometry("layout(local_size_x=32)","layout(local_size_x=64)",1);
-  restoreGeometry("#define TBD_LOCAL_SIZE 32u\n","#define TBD_LOCAL_SIZE 64u\n",1);
+   require(replaced==expected,"Former 32-lane geometry oracle seam changed");};
+  restoreGeometry("layout(local_size_x=64)","layout(local_size_x=32)",1);
+  restoreGeometry("#define TBD_LOCAL_SIZE 64u\n","#define TBD_LOCAL_SIZE 32u\n",1);
   former64Tbd=std::make_unique<Kernel>(c,former64.c_str(),buffers);
   auto legacy=sources[10].second;
   const std::string lookup="int offset=offTable==0u?0:int(m[offBase+age]);";
@@ -144,7 +144,7 @@ struct Fixture {
   if(offsetWords){tbd->append(command.command,{offsetWords,3,0,0,0},gpu_postprocess::tbdLocalSize);barrier(command.command);}
   auto& paths=former64?former64Tbd:(legacy?legacyTbd:tbd);
   levels->append(command.command,{cells,0,0,0,0});barrier(command.command);
-  const uint32_t localSize=former64?64u:gpu_postprocess::tbdLocalSize;
+  const uint32_t localSize=former64?32u:gpu_postprocess::tbdLocalSize;
   paths->append(command.command,{cells,0,0,0,0},localSize);barrier(command.command);
   paths->append(command.command,{cells,1,0,0,0},localSize);barrier(command.command);
   paths->append(command.command,{cells,2,0,0,0},localSize);barrier(command.command);

@@ -320,7 +320,7 @@ struct Context {
   bool portability = false;
   bool cafRingStrictFloat64=false,cafRingFloat64 = false;
   bool cafRingPortableFloat32 = false;
-  bool verifiedFma = false, verifiedFmaProbed = false;
+  bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
   uint32_t timestampValidBits = 0;
   VkPhysicalDeviceFeatures supportedFeatures{};
   VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};

@@ -33,8 +33,7 @@ vec2 powerFF(uint cell,out bool validOut) {
    valid=m[off+3u]!=0u;
    validOut=valid;
    if(!valid) return vec2(-1.0,0.0);
-   vec2 re=vec2(uintBitsToFloat(m[off]),0.0), im=vec2(uintBitsToFloat(m[off+1u]),0.0);
-   vec2 z=ff_add(ff_mul(re,re),ff_mul(im,im));
+   vec2 z=ff_norm2_f32(vec2(uintBitsToFloat(m[off]),uintBitsToFloat(m[off+1u])));
    if(!ff_finite(z)) atomicOr(error,1u);
    return z;
  } else if(p.words==5u) {
@@ -50,7 +49,7 @@ vec2 powerFF(uint cell,out bool validOut) {
  if(!valid) return vec2(-1.0,0.0);
  vec2 re=ff_from_f64_bits(uvec2(m[off],m[off+1u]));
  vec2 im=ff_from_f64_bits(uvec2(m[off+2u],m[off+3u]));
- vec2 z=ff_add(ff_mul(re,re),ff_mul(im,im));
+ vec2 z=cff_norm2(vec4(re,im));
  if(!ff_finite(z)) atomicOr(error,1u);
  return z;
 }
@@ -328,8 +327,7 @@ vec2 powerFF(uint cell,out bool validOut) {
    valid=m[off+3u]!=0u;
    validOut=valid;
    if(!valid) return vec2(-1.0,0.0);
-   vec2 re=vec2(uintBitsToFloat(m[off]),0.0), im=vec2(uintBitsToFloat(m[off+1u]),0.0);
-   vec2 z=ff_add(ff_mul(re,re),ff_mul(im,im));
+   vec2 z=ff_norm2_f32(vec2(uintBitsToFloat(m[off]),uintBitsToFloat(m[off+1u])));
    if(!ff_finite(z)) atomicOr(error,1u);
    return z;
  } else if(p.words==5u) {
@@ -345,7 +343,7 @@ vec2 powerFF(uint cell,out bool validOut) {
  if(!valid) return vec2(-1.0,0.0);
  vec2 re=ff_from_f64_bits(uvec2(m[off],m[off+1u]));
  vec2 im=ff_from_f64_bits(uvec2(m[off+2u],m[off+3u]));
- vec2 z=ff_add(ff_mul(re,re),ff_mul(im,im));
+ vec2 z=cff_norm2(vec4(re,im));
  if(!ff_finite(z)) atomicOr(error,1u);
  return z;
 }

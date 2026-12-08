@@ -415,10 +415,14 @@ const auto&t=c.tracker;
  for(const auto value:c.fusion.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.bearing.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.fusion.directResponse){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
+ {
+  size_t x=configBytes-600;
+  const uint32_t atscFlags=(r.atscPilotAided?1u:0u)|(r.atscRemodulation?2u:0u)|
+    (c.coherent.enabled&&c.coherent.publishPresentationMap?4u:0u);
+  w.u32(x,c.coherent.enabled?1u:0u);w.u32(x+4,atscFlags);
+ }
  if(c.coherent.enabled){
-  const auto& f=c.coherent;size_t x=configBytes-600;
-  const uint32_t atscFlags=(r.atscPilotAided?1u:0u)|(r.atscRemodulation?2u:0u)|(f.publishPresentationMap?4u:0u);
-  w.u32(x,1);w.u32(x+4,atscFlags);x+=8;
+  const auto& f=c.coherent;size_t x=configBytes-600+8;
   w.u64(x,f.sourceEpoch);x+=8;
   w.u64(x,f.sourcePlan);x+=8;
   w.u64(x,f.sourceSamplesPerCpi);x+=8;
@@ -508,11 +512,12 @@ for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r
  const size_t fixedOffset=configBytes-600;
  require(at<=fixedOffset,"Manifold overlaps fixed publication plan");
  r.zeros(at,fixedOffset-at);at=fixedOffset;
- if(r.u32(at)){require(r.u32(at)==1,"Unknown fixed publication plan");
-  auto& f=c.coherent;f.enabled=true;const uint32_t atscFlags=r.u32(at+4);
-  require(atscFlags<=7u,"Resident ATSC projection flag invalid");
-  c.reference.atscPilotAided=(atscFlags&1u)!=0u;
-  c.reference.atscRemodulation=(atscFlags&2u)!=0u;
+ const uint32_t fixedKind=r.u32(at),atscFlags=r.u32(at+4);
+ require(atscFlags<=(fixedKind?7u:3u),"Resident ATSC projection flag invalid");
+ c.reference.atscPilotAided=(atscFlags&1u)!=0u;
+ c.reference.atscRemodulation=(atscFlags&2u)!=0u;
+ if(fixedKind){require(fixedKind==1,"Unknown fixed publication plan");
+  auto& f=c.coherent;f.enabled=true;
   f.publishPresentationMap=(atscFlags&4u)!=0u;size_t x=at+8;
   f.sourceEpoch=r.u64(x);x+=8;
   f.sourcePlan=r.u64(x);x+=8;
@@ -551,7 +556,7 @@ for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r
   for(uint32_t i=0;i<count;++i){std::array<double,3> pos{};
    for(auto& axis:pos){axis=r.f64(x);x+=8;}f.positionsM.push_back(pos);}
   r.zeros(x,at+448-x);
- }else r.zeros(at,448);
+ }else r.zeros(at+8,440);
  at+=448;
 if(c.replay.maxBytes){
  r.zeros(at,configBytes-152-at);at=configBytes-152;

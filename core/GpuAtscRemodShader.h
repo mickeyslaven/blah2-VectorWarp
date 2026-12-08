@@ -110,7 +110,7 @@ void main() {
           rawF32[gid] = vec2(0.0);
         } else {
           rawF32[gid] = v;
-          pw = ff_add(ff_two_prod(v.x, v.x), ff_two_prod(v.y, v.y));
+          pw = ff_norm2_f32(v);
         }
       }
     }
@@ -120,7 +120,7 @@ void main() {
     barrier();
     for (uint s = 64u; s > 0u; s >>= 1u) {
       if (lid < s) {
-        shPow[lid] = ff_add(shPow[lid], shPow[lid + s]);
+        shPow[lid] = ff_add_sloppy(shPow[lid], shPow[lid + s]);
         shBad[lid] |= shBad[lid + s];
       }
       memoryBarrierShared();

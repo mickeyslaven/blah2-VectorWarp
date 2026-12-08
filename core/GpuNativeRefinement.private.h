@@ -104,18 +104,18 @@ vec4 mulDi(vec4 z) {
 }
 void radix4Dif(uint i0, uint i1, uint i2, uint i3, uint col, uint twIdx, uint twStep) {
   vec4 x0 = tile[i0][col], x1 = tile[i1][col], x2 = tile[i2][col], x3 = tile[i3][col];
-  vec4 t0 = cff_add(x0, x2), t1 = cff_sub(x0, x2);
-  vec4 t2 = cff_add(x1, x3), t3 = cff_sub(x1, x3);
+  vec4 t0 = cff_add_sloppy(x0, x2), t1 = cff_sub_sloppy(x0, x2);
+  vec4 t2 = cff_add_sloppy(x1, x3), t3 = cff_sub_sloppy(x1, x3);
   vec4 it3 = mulDi(t3);
-  vec4 y0 = cff_add(t0, t2);
-  vec4 y1 = cff_add(t1, it3);
-  vec4 y2 = cff_sub(t0, t2);
-  vec4 y3 = cff_sub(t1, it3);
+  vec4 y0 = cff_add_sloppy(t0, t2);
+  vec4 y1 = cff_add_sloppy(t1, it3);
+  vec4 y2 = cff_sub_sloppy(t0, t2);
+  vec4 y3 = cff_sub_sloppy(t1, it3);
   if (twIdx != 0u) {
     uint m1 = twIdx * twStep;
-    y1 = cff_mul(y1, loadTw(m1));
-    y2 = cff_mul(y2, loadTw(m1 << 1u));
-    y3 = cff_mul(y3, loadTw(m1 * 3u));
+    y1 = cff_mul_sloppy(y1, loadTw(m1));
+    y2 = cff_mul_sloppy(y2, loadTw(m1 << 1u));
+    y3 = cff_mul_sloppy(y3, loadTw(m1 * 3u));
   }
   tile[i0][col] = y0;
   tile[i1][col] = y1;
@@ -123,7 +123,7 @@ void radix4Dif(uint i0, uint i1, uint i2, uint i3, uint col, uint twIdx, uint tw
   tile[i3][col] = y3;
 }
 void writePass1(uint bBase, uint k1, uint n2, vec4 v) {
-  if (k1 != 0u && n2 != 0u) v = cff_mul(v, loadTw(k1 * n2));
+  if (k1 != 0u && n2 != 0u) v = cff_mul_sloppy(v, loadTw(k1 * n2));
   dst[bBase + k1 * AUTO_R2 + n2] = v;
 }
 // Coalesced radix-4 DIF 4-step pass 1: 16 columns/wg, padded shared tile, 3 barriers.
@@ -157,15 +157,15 @@ void main() {
     uint bf = t + (pass << 3u);
     uint base = bf << 2u;
     vec4 x0 = tile[base][col], x1 = tile[base + 1u][col], x2 = tile[base + 2u][col], x3 = tile[base + 3u][col];
-    vec4 s0 = cff_add(x0, x2), s1 = cff_sub(x0, x2);
-    vec4 s2 = cff_add(x1, x3), s3 = cff_sub(x1, x3);
+    vec4 s0 = cff_add_sloppy(x0, x2), s1 = cff_sub_sloppy(x0, x2);
+    vec4 s2 = cff_add_sloppy(x1, x3), s3 = cff_sub_sloppy(x1, x3);
     vec4 is3 = mulDi(s3);
     uint m0 = (bf >> 2u) & 3u, m1 = bf & 3u;
     uint kBase = (m1 << 2u) | m0;
-    writePass1(bBase, kBase,       n2, cff_add(s0, s2));
-    writePass1(bBase, kBase | 16u, n2, cff_add(s1, is3));
-    writePass1(bBase, kBase | 32u, n2, cff_sub(s0, s2));
-    writePass1(bBase, kBase | 48u, n2, cff_sub(s1, is3));
+    writePass1(bBase, kBase,       n2, cff_add_sloppy(s0, s2));
+    writePass1(bBase, kBase | 16u, n2, cff_add_sloppy(s1, is3));
+    writePass1(bBase, kBase | 32u, n2, cff_sub_sloppy(s0, s2));
+    writePass1(bBase, kBase | 48u, n2, cff_sub_sloppy(s1, is3));
   }
 #else
   radix4Dif(t, t + 8u, t + 16u, t + 24u, col, t, CLUTTER_FFT >> 5u);
@@ -181,8 +181,8 @@ void main() {
     vec4 x0 = tile[base][col], x1 = tile[base + 1u][col];
     uint m0 = (bf >> 2u) & 3u, m1 = bf & 3u;
     uint kBase = (m1 << 2u) | m0;
-    writePass1(bBase, kBase,       n2, cff_add(x0, x1));
-    writePass1(bBase, kBase | 16u, n2, cff_sub(x0, x1));
+    writePass1(bBase, kBase,       n2, cff_add_sloppy(x0, x1));
+    writePass1(bBase, kBase | 16u, n2, cff_sub_sloppy(x0, x1));
   }
 #endif
 }
@@ -201,18 +201,18 @@ vec4 mulDi(vec4 z) {
 }
 void radix4Dif(uint i0, uint i1, uint i2, uint i3, uint col, uint twIdx, uint twStep) {
   vec4 x0 = tile[i0][col], x1 = tile[i1][col], x2 = tile[i2][col], x3 = tile[i3][col];
-  vec4 t0 = cff_add(x0, x2), t1 = cff_sub(x0, x2);
-  vec4 t2 = cff_add(x1, x3), t3 = cff_sub(x1, x3);
+  vec4 t0 = cff_add_sloppy(x0, x2), t1 = cff_sub_sloppy(x0, x2);
+  vec4 t2 = cff_add_sloppy(x1, x3), t3 = cff_sub_sloppy(x1, x3);
   vec4 it3 = mulDi(t3);
-  vec4 y0 = cff_add(t0, t2);
-  vec4 y1 = cff_add(t1, it3);
-  vec4 y2 = cff_sub(t0, t2);
-  vec4 y3 = cff_sub(t1, it3);
+  vec4 y0 = cff_add_sloppy(t0, t2);
+  vec4 y1 = cff_add_sloppy(t1, it3);
+  vec4 y2 = cff_sub_sloppy(t0, t2);
+  vec4 y3 = cff_sub_sloppy(t1, it3);
   if (twIdx != 0u) {
     uint m1 = twIdx * twStep;
-    y1 = cff_mul(y1, loadTw(m1));
-    y2 = cff_mul(y2, loadTw(m1 << 1u));
-    y3 = cff_mul(y3, loadTw(m1 * 3u));
+    y1 = cff_mul_sloppy(y1, loadTw(m1));
+    y2 = cff_mul_sloppy(y2, loadTw(m1 << 1u));
+    y3 = cff_mul_sloppy(y3, loadTw(m1 * 3u));
   }
   tile[i0][col] = y0;
   tile[i1][col] = y1;
@@ -254,15 +254,15 @@ void main() {
     uint bf = t + (pass << 3u);
     uint base = bf << 2u;
     vec4 x0 = tile[base][col], x1 = tile[base + 1u][col], x2 = tile[base + 2u][col], x3 = tile[base + 3u][col];
-    vec4 s0 = cff_add(x0, x2), s1 = cff_sub(x0, x2);
-    vec4 s2 = cff_add(x1, x3), s3 = cff_sub(x1, x3);
+    vec4 s0 = cff_add_sloppy(x0, x2), s1 = cff_sub_sloppy(x0, x2);
+    vec4 s2 = cff_add_sloppy(x1, x3), s3 = cff_sub_sloppy(x1, x3);
     vec4 is3 = mulDi(s3);
     uint m0 = (bf >> 2u) & 3u, m1 = bf & 3u;
     uint kBase = (m1 << 2u) | m0;
-    dst[bBase + k1 + AUTO_R1 * kBase]         = cff_add(s0, s2);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_add(s1, is3);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 32u)] = cff_sub(s0, s2);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 48u)] = cff_sub(s1, is3);
+    dst[bBase + k1 + AUTO_R1 * kBase]         = cff_add_sloppy(s0, s2);
+    dst[bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_add_sloppy(s1, is3);
+    dst[bBase + k1 + AUTO_R1 * (kBase | 32u)] = cff_sub_sloppy(s0, s2);
+    dst[bBase + k1 + AUTO_R1 * (kBase | 48u)] = cff_sub_sloppy(s1, is3);
   }
 #else
   radix4Dif(t, t + 8u, t + 16u, t + 24u, col, t, CLUTTER_FFT >> 5u);
@@ -278,8 +278,8 @@ void main() {
     vec4 x0 = tile[base][col], x1 = tile[base + 1u][col];
     uint m0 = (bf >> 2u) & 3u, m1 = bf & 3u;
     uint kBase = (m1 << 2u) | m0;
-    dst[bBase + k1 + AUTO_R1 * kBase]         = cff_add(x0, x1);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_sub(x0, x1);
+    dst[bBase + k1 + AUTO_R1 * kBase]         = cff_add_sloppy(x0, x1);
+    dst[bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_sub_sloppy(x0, x1);
   }
 #endif
 }
@@ -294,8 +294,8 @@ void main() {
   bool odd=(k&1u)!=0u;
   for(uint j=0u;j<p.a;++j) {
     vec4 fa=work[j*CLUTTER_FFT+k], fn=work[(j+1u)*CLUTTER_FFT+k];
-    vec4 fb=odd?cff_sub(fa,fn):cff_add(fa,fn);
-    acc=cff_add(acc,cff_mul(cff_conj(fa),fb));
+    vec4 fb=odd?cff_sub_sloppy(fa,fn):cff_add_sloppy(fa,fn);
+    acc=cff_madd(acc,cff_conj(fa),fb);
   }
   spec[k]=acc;
 }
@@ -309,7 +309,7 @@ void main() {
   vec4 acc=spec[k];
   for(uint j=0u;j<p.a;++j) {
     vec4 fa=work[2u*j*CLUTTER_FFT+k], fb=work[(2u*j+1u)*CLUTTER_FFT+k];
-    acc=cff_add(acc,cff_mul(cff_conj(fa),fb));
+    acc=cff_madd(acc,cff_conj(fa),fb);
   }
   spec[k]=acc;
 }
@@ -403,11 +403,9 @@ void main() {
     uint blk=p.b+j;
     vec2 y=work[j*CLUTTER_FFT+f];
     vec2 x=(blk==0u)?firstCirc[f]:cache[blk*CLUTTER_FFT+f];
-    vec2 re=ff_add(ff_two_prod(y.x,x.x),ff_two_prod(y.y,x.y));
-    vec2 im=ff_sub(ff_two_prod(y.y,x.x),ff_two_prod(y.x,x.y));
-    acc=cff_add(acc,vec4(re,im));
+    acc=cff_madd_conj_f32_f32_def(acc,y,x);
   }
-  spec[outIdx]=acc;
+  spec[outIdx]=cff_renorm(acc);
 }
 )glsl";
 const std::string corrCollect = common + R"glsl(
@@ -556,21 +554,21 @@ void main() {
     if(lane==0u) lower[k*B+k]=vec4(beta,0.0,0.0);
     if(k+1u<B) {
       vec4 sum=vec4(0.0);
-      for(uint j=lane;j<k;j+=128u) sum=cff_add(sum,cff_mul(corr[k-j],alpha[j]));
+      for(uint j=lane;j<k;j+=128u) sum=cff_madd(sum,corr[k-j],alpha[j]);
       partial[lane]=sum;
       memoryBarrierShared(); barrier();
       if(lane<16u) {
-        vec4 s0=cff_add(cff_add(partial[lane],partial[lane+16u]),cff_add(partial[lane+32u],partial[lane+48u]));
-        vec4 s1=cff_add(cff_add(partial[lane+64u],partial[lane+80u]),cff_add(partial[lane+96u],partial[lane+112u]));
-        partial[lane]=cff_add(s0,s1);
+        vec4 s0=cff_add_sloppy(cff_add_sloppy(partial[lane],partial[lane+16u]),cff_add_sloppy(partial[lane+32u],partial[lane+48u]));
+        vec4 s1=cff_add_sloppy(cff_add_sloppy(partial[lane+64u],partial[lane+80u]),cff_add_sloppy(partial[lane+96u],partial[lane+112u]));
+        partial[lane]=cff_add_sloppy(s0,s1);
       }
       memoryBarrierShared(); barrier();
       if(lane==0u) {
-        vec4 t0=cff_add(cff_add(partial[0],partial[1]),cff_add(partial[2],partial[3]));
-        vec4 t1=cff_add(cff_add(partial[4],partial[5]),cff_add(partial[6],partial[7]));
-        vec4 t2=cff_add(cff_add(partial[8],partial[9]),cff_add(partial[10],partial[11]));
-        vec4 t3=cff_add(cff_add(partial[12],partial[13]),cff_add(partial[14],partial[15]));
-        vec4 total=cff_add(cff_add(t0,t1),cff_add(t2,t3));
+        vec4 t0=cff_add_sloppy(cff_add_sloppy(partial[0],partial[1]),cff_add_sloppy(partial[2],partial[3]));
+        vec4 t1=cff_add_sloppy(cff_add_sloppy(partial[4],partial[5]),cff_add_sloppy(partial[6],partial[7]));
+        vec4 t2=cff_add_sloppy(cff_add_sloppy(partial[8],partial[9]),cff_add_sloppy(partial[10],partial[11]));
+        vec4 t3=cff_add_sloppy(cff_add_sloppy(partial[12],partial[13]),cff_add_sloppy(partial[14],partial[15]));
+        vec4 total=cff_add_sloppy(cff_add_sloppy(t0,t1),cff_add_sloppy(t2,t3));
         vec4 q=cff_add(corr[k+1u],total);
         gamma=cff_div_real(cff_neg(q),beta);
         vec2 normG=cff_norm2(gamma);
@@ -583,11 +581,11 @@ void main() {
       memoryBarrierShared(); barrier(); if(failed!=0u)return;
       for(uint j=lane;j<k/2u;j+=128u) {
         uint pair=k-1u-j; vec4 left=alpha[j],right=alpha[pair];
-        alpha[j]=cff_add(left,cff_mul(gamma,cff_conj(right)));
-        alpha[pair]=cff_add(right,cff_mul(gamma,cff_conj(left)));
+        alpha[j]=cff_madd(left,gamma,cff_conj(right));
+        alpha[pair]=cff_madd(right,gamma,cff_conj(left));
       }
       if((k&1u)!=0u && lane==0u) { uint middle=k/2u; vec4 value=alpha[middle];
-        alpha[middle]=cff_add(value,cff_mul(gamma,cff_conj(value))); }
+        alpha[middle]=cff_madd(value,gamma,cff_conj(value)); }
       if(lane==0u) alpha[k]=gamma;
       memoryBarrierShared(); barrier();
     }
@@ -619,24 +617,24 @@ void main() {
   memoryBarrierShared(); barrier(); if(failed!=0u)return;
   for(uint k=1u;k<B;++k) {
     vec4 sum=vec4(0.0);
-    for(uint j=lane;j<k;j+=128u) sum=cff_add(sum,cff_mul(autoCorr[k-j],localSolution[j]));
+    for(uint j=lane;j<k;j+=128u) sum=cff_madd(sum,autoCorr[k-j],localSolution[j]);
     partial[lane]=sum;
     memoryBarrierShared(); barrier();
     if(lane<16u) {
-      vec4 s0=cff_add(cff_add(partial[lane],partial[lane+16u]),cff_add(partial[lane+32u],partial[lane+48u]));
-      vec4 s1=cff_add(cff_add(partial[lane+64u],partial[lane+80u]),cff_add(partial[lane+96u],partial[lane+112u]));
-      partial[lane]=cff_add(s0,s1);
+      vec4 s0=cff_add_sloppy(cff_add_sloppy(partial[lane],partial[lane+16u]),cff_add_sloppy(partial[lane+32u],partial[lane+48u]));
+      vec4 s1=cff_add_sloppy(cff_add_sloppy(partial[lane+64u],partial[lane+80u]),cff_add_sloppy(partial[lane+96u],partial[lane+112u]));
+      partial[lane]=cff_add_sloppy(s0,s1);
     }
     memoryBarrierShared(); barrier();
     if(lane==0u) {
       vec2 bk=lower[k*B+k].xy;
       if(!ff_finite(bk) || ff_le(bk,ff_mul_f32(scale,1e-8))) { reject(3u,p.c,k,ch); failed=1u; }
       else {
-        vec4 t0=cff_add(cff_add(partial[0],partial[1]),cff_add(partial[2],partial[3]));
-        vec4 t1=cff_add(cff_add(partial[4],partial[5]),cff_add(partial[6],partial[7]));
-        vec4 t2=cff_add(cff_add(partial[8],partial[9]),cff_add(partial[10],partial[11]));
-        vec4 t3=cff_add(cff_add(partial[12],partial[13]),cff_add(partial[14],partial[15]));
-        vec4 total=cff_add(cff_add(t0,t1),cff_add(t2,t3));
+        vec4 t0=cff_add_sloppy(cff_add_sloppy(partial[0],partial[1]),cff_add_sloppy(partial[2],partial[3]));
+        vec4 t1=cff_add_sloppy(cff_add_sloppy(partial[4],partial[5]),cff_add_sloppy(partial[6],partial[7]));
+        vec4 t2=cff_add_sloppy(cff_add_sloppy(partial[8],partial[9]),cff_add_sloppy(partial[10],partial[11]));
+        vec4 t3=cff_add_sloppy(cff_add_sloppy(partial[12],partial[13]),cff_add_sloppy(partial[14],partial[15]));
+        vec4 total=cff_add_sloppy(cff_add_sloppy(t0,t1),cff_add_sloppy(t2,t3));
         vec4 rhs=cff_sub(corr[base+k],total);
         mu=cff_div_real(rhs,bk);
         if(!cff_finite(mu)) { reject(4u,p.c,k,ch); failed=1u; }
@@ -644,7 +642,7 @@ void main() {
     }
     memoryBarrierShared(); barrier(); if(failed!=0u)return;
     for(uint j=lane;j<k;j+=128u)
-      localSolution[j]=cff_add(localSolution[j],cff_mul(mu,lower[k*B+j]));
+      localSolution[j]=cff_madd(localSolution[j],mu,lower[k*B+j]);
     if(lane==0u) localSolution[k]=mu;
     memoryBarrierShared(); barrier();
   }
@@ -895,22 +893,17 @@ void main() {
   if(lid<p.b) sw[lid]=initial[ch*p.b+lid];
   memoryBarrierShared(); barrier();
   uint j=index1(); if(j>=p.a) return;
-  vec2 linRe=vec2(0.0), linIm=vec2(0.0);
+  vec4 linAcc=vec4(0.0);
   uint linEnd=min(j+1u,p.b);
-  for(uint k=0u;k<linEnd;++k) {
-    vec4 w=sw[k]; vec2 x=ref[j-k];
-    linRe=ff_add(linRe,ff_sub(ff_mul_f32(w.xy,x.x),ff_mul_f32(w.zw,x.y)));
-    linIm=ff_add(linIm,ff_add(ff_mul_f32(w.xy,x.y),ff_mul_f32(w.zw,x.x)));
-  }
-  vec2 circRe=linRe, circIm=linIm;
-  for(uint k=linEnd;k<p.b;++k) {
-    vec4 w=sw[k]; vec2 x=ref[p.a+j-k];
-    circRe=ff_add(circRe,ff_sub(ff_mul_f32(w.xy,x.x),ff_mul_f32(w.zw,x.y)));
-    circIm=ff_add(circIm,ff_add(ff_mul_f32(w.xy,x.y),ff_mul_f32(w.zw,x.x)));
-  }
+  for(uint k=0u;k<linEnd;++k) linAcc=cff_madd_f32_def(linAcc,sw[k],ref[j-k]);
+  vec4 circAcc=linAcc;
+  for(uint k=linEnd;k<p.b;++k) circAcc=cff_madd_f32_def(circAcc,sw[k],ref[p.a+j-k]);
+  linAcc=cff_renorm(linAcc);
+  circAcc=cff_renorm(circAcc);
+  vec2 linRe=linAcc.xy, linIm=linAcc.zw;
   vec2 source=surv[ch*p.a+j];
-  vec2 resRe=ff_sub(ff_from_f32(source.x),circRe);
-  vec2 resIm=ff_sub(ff_from_f32(source.y),circIm);
+  vec2 resRe=ff_add_f32(ff_neg(circAcc.xy),source.x);
+  vec2 resIm=ff_add_f32(ff_neg(circAcc.zw),source.y);
   vec2 value=vec2(resRe.x,resIm.x);
   if(!finite32(source) || !finite32(value) || !ff_finite(linRe) || !ff_finite(linIm)) reject(7u,6u,j,ch);
   baseline[ch*p.a+j]=vec2(linRe.x,linIm.x);
@@ -936,13 +929,11 @@ void main() {
   if(lid<p.b) sw[lid]=solution[ch*p.b+lid];
   memoryBarrierShared(); barrier();
   uint j=index1(); if(j>=p.a) return;
-  vec2 corrRe=vec2(0.0), corrIm=vec2(0.0);
+  vec4 corrAcc=vec4(0.0);
   uint linEnd=min(j+1u,p.b);
-  for(uint k=0u;k<linEnd;++k) {
-    vec4 w=sw[k]; vec2 x=ref[j-k];
-    corrRe=ff_add(corrRe,ff_sub(ff_mul_f32(w.xy,x.x),ff_mul_f32(w.zw,x.y)));
-    corrIm=ff_add(corrIm,ff_add(ff_mul_f32(w.xy,x.y),ff_mul_f32(w.zw,x.x)));
-  }
+  for(uint k=0u;k<linEnd;++k) corrAcc=cff_madd_f32_def(corrAcc,sw[k],ref[j-k]);
+  corrAcc=cff_renorm(corrAcc);
+  vec2 corrRe=corrAcc.xy, corrIm=corrAcc.zw;
   vec2 lo=baselineLo[ch*p.a+j];
   vec2 value;
   if((p.c&0x80000000u)!=0u) {

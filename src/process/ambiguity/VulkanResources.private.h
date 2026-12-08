@@ -40,7 +40,8 @@ inline uint64_t nextGpuBufferId() noexcept {
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
 inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties,
-    bool fmaDisabled = float_float::fmaDisabledByEnv()) {
+    bool fmaDisabled = float_float::fmaDisabledByEnv(),
+    bool exactOpsDisabled = float_float::fmaExactOpsDisabledByEnv()) {
   const char* dir = std::getenv("VECTORWARP_VULKAN_CACHE_DIR");
   if (!dir || !*dir) return {};
   const char digits[] = "0123456789abcdef";
@@ -50,7 +51,7 @@ inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& propertie
   for (uint32_t i = 0; i < VK_UUID_SIZE; ++i)
     path << digits[properties.pipelineCacheUUID[i] >> 4]
          << digits[properties.pipelineCacheUUID[i] & 15];
-  path << float_float::pipelineCacheSuffix(fmaDisabled) << ".bin";
+  path << float_float::pipelineCacheSuffix(fmaDisabled, exactOpsDisabled) << ".bin";
   return path.str();
 }
 inline void Context::initPipelineCache() {
@@ -184,21 +185,24 @@ struct Kernel {
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkDescriptorPool pool = VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
+  std::vector<VkDescriptorSet> sets;
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkShaderModule shader = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
   uint32_t pushBytes=sizeof(Push), bindingCount=0;
   bool fmaEnabled = false;
   Kernel(Context& ctx, const char* source, const std::vector<Buffer*>& buffers,
-      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr)
+      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr,
+      uint32_t descriptorSlots=1u)
       : context(ctx),pushBytes(requestedPushBytes),bindingCount(uint32_t(buffers.size())) {
-    if(!pushBytes||pushBytes>128||pushBytes%4)throw std::invalid_argument("GPU push constant shape invalid");
+    if(!pushBytes||pushBytes>128||pushBytes%4||!descriptorSlots)throw std::invalid_argument("GPU push constant shape invalid");
     try {
       const bool hasFloatFloat = float_float::usesFloatFloat(source);
       const bool useFma = hasFloatFloat && ensureVerifiedFma(ctx);
       if (!useFma && source && std::strstr(source, "#define FF_USE_FMA") != nullptr)
         throw std::logic_error("FF_USE_FMA enabled without verified GPU FMA probe");
-      const std::string effectiveSource = useFma ? float_float::withFma(source, true) : std::string();
+      const bool useExactOps = useFma && ctx.verifiedFmaExactOps;
+      const std::string effectiveSource = useFma ? float_float::withFma(source, true, useExactOps) : std::string();
       fmaEnabled = useFma;
       glslang_input_t input{};
       input.language = GLSLANG_SOURCE_GLSL;
@@ -266,29 +270,33 @@ struct Kernel {
       pipelineInfo.stage.pName = "main";
       pipelineInfo.stage.pSpecializationInfo = specialization;
       check(vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
-      VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size())};
+      VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size()) * descriptorSlots};
       VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      poolInfo.maxSets = 1;
+      poolInfo.maxSets = descriptorSlots;
       poolInfo.poolSizeCount = 1;
       poolInfo.pPoolSizes = &poolSize;
       check(vkCreateDescriptorPool(ctx.device, &poolInfo, nullptr, &pool), "descriptor pool");
+      std::vector<VkDescriptorSetLayout> layouts(descriptorSlots, setLayout);
+      sets.resize(descriptorSlots, VK_NULL_HANDLE);
       VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
       allocation.descriptorPool = pool;
-      allocation.descriptorSetCount = 1;
-      allocation.pSetLayouts = &setLayout;
-      check(vkAllocateDescriptorSets(ctx.device, &allocation, &set), "descriptor allocation");
-      bindBuffers(buffers);
+      allocation.descriptorSetCount = descriptorSlots;
+      allocation.pSetLayouts = layouts.data();
+      check(vkAllocateDescriptorSets(ctx.device, &allocation, sets.data()), "descriptor allocation");
+      set = sets[0];
+      for (uint32_t slot = 0; slot < descriptorSlots; ++slot) bindBuffersSlot(slot, buffers);
     } catch (...) { release();
     throw; }
   }
   // Rebind only after prior submissions have completed. The pipeline and shader
   // remain cached when a stateless capability changes its buffer geometry.
-  void bindBuffers(const std::vector<Buffer*>& buffers) {
+  void bindBuffersSlot(uint32_t slot, const std::vector<Buffer*>& buffers) {
+    if (slot >= sets.size()) throw std::out_of_range("GPU descriptor slot out of range");
     if (buffers.size() != bindingCount) throw std::invalid_argument("GPU descriptor count differs");
     for (uint32_t i = 0; i < buffers.size(); ++i) {
       VkDescriptorBufferInfo bufferInfo{buffers[i]->handle, 0, buffers[i]->bytes};
       VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      write.dstSet = set;
+      write.dstSet = sets[slot];
       write.dstBinding = i;
       write.descriptorCount = 1;
       write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -296,6 +304,8 @@ struct Kernel {
       vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
     }
   }
+  void bindBuffers(const std::vector<Buffer*>& buffers) { bindBuffersSlot(0, buffers); }
+  VkDescriptorSet descriptorSet(uint32_t slot = 0) const { return sets.at(slot); }
   void release() {
     if (pipeline) vkDestroyPipeline(context.device, pipeline, nullptr);
     if (shader) vkDestroyShaderModule(context.device, shader, nullptr);
@@ -429,9 +439,134 @@ void main() {
       }
     }
     context.verifiedFma = allExact;
-    startupTrace(allExact ? "hardware FMA probe verified=1" : "hardware FMA probe verified=0 (Dekker fallback)");
+    if (allExact) {
+      if (!float_float::fmaExactOpsDisabledByEnv()) {
+        try {
+          // Runtime self-verifying exact-ops probe: activates FF_FMA_EXACT_OPS ONLY when
+          // inline fma(1.0,a,b)/fma(-1.0,b,a)/fma(a,b,0.0) proves BOTH (1) 100% bit-exact
+          // parity with NoContraction TwoSum/QuickTwoSum/TwoProd across adversarial
+          // catastrophic cancellation workloads AND (2) >= 2.0x measured speedup over
+          // NoContraction (e.g. SPIRV-Cross/MoltenVK).
+          static constexpr const char* kExactOpsBase = R"glsl(
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer In { vec4 inData[]; };
+layout(binding=1) writeonly buffer Out { vec4 outData[]; };
+layout(push_constant) uniform Parameters { uint count; uint iters; uint b; uint c; int d; } p;
+vec2 q2s(float a, float b) { float s = OP_ADD(a, b); float d = OP_SUB(s, a); float e = OP_SUB(b, d); return vec2(s, e); }
+vec2 t2s(float a, float b) {
+  float s = OP_ADD(a, b); float bb = OP_SUB(s, a); float aa = OP_SUB(s, bb);
+  float da = OP_SUB(a, aa); float db = OP_SUB(b, bb); float e = OP_ADD(da, db);
+  return vec2(s, e);
+}
+vec2 t2p(float a, float b) { float pr = OP_MUL(a, b); float er = fma(a, b, -pr); return vec2(pr, er); }
+vec2 add_s(vec2 a, vec2 b) {
+  vec2 s = t2s(a.x, b.x);
+  float v = OP_ADD(a.y, b.y);
+  float w = OP_ADD(s.y, v);
+  return q2s(s.x, w);
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= p.count) return;
+  vec4 v = inData[i & 31u];
+  vec2 acc = vec2(v.x, v.y), delta = vec2(v.z, v.w);
+  vec2 ts = t2s(v.x, v.z);
+  vec2 tp = t2p(v.x, v.z);
+  for (uint k = 0u; k < p.iters; ++k) {
+    acc = add_s(acc, delta);
+    if ((k & 15u) == 15u) acc = add_s(acc, t2p(delta.x, 1.000001));
+  }
+  if (i < 32u || acc.x == 1e37) {
+    outData[(i & 31u) * 2u] = vec4(acc, ts);
+    outData[(i & 31u) * 2u + 1u] = vec4(tp, t2s(ts.x, tp.y));
+  }
+})glsl";
+          const std::string preciseSrc = std::string("#version 450\n"
+            "float OP_ADD(float a, float b) { precise float r = a + b; return r; }\n"
+            "float OP_SUB(float a, float b) { precise float r = a - b; return r; }\n"
+            "float OP_MUL(float a, float b) { precise float r = a * b; return r; }\n") + kExactOpsBase;
+          const std::string fmaOpsSrc = std::string("#version 450\n"
+            "float OP_ADD(float a, float b) { return fma(1.0, a, b); }\n"
+            "float OP_SUB(float a, float b) { return fma(-1.0, b, a); }\n"
+            "float OP_MUL(float a, float b) { return fma(a, b, 0.0); }\n") + kExactOpsBase;
+          constexpr uint32_t kProbeSamples = 32u, kProbeThreads = 65536u, kProbeIters = 64u;
+          Buffer eIn(context, kProbeSamples * 16u, host, preferred);
+          Buffer eOutP(context, kProbeSamples * 32u, host, preferred);
+          Buffer eOutF(context, kProbeSamples * 32u, host, preferred);
+          auto* ep = static_cast<float*>(eIn.mapped);
+          for (uint32_t i = 0; i < kProbeSamples; ++i) {
+            if (i < 8u) {
+              // Adversarial catastrophic cancellation: (1 + 2^-20) + (-1) across chained TwoSums.
+              ep[4 * i + 0] = 1.0f + std::ldexp(1.0f, -20 + int(i & 3u));
+              ep[4 * i + 1] = ((i & 4u) ? -1.0f : 1.0f) * std::ldexp(1.0f, -28);
+              ep[4 * i + 2] = -1.0f + ((i & 1u) ? std::ldexp(1.0f, -23) : 0.0f);
+              ep[4 * i + 3] = ((i & 2u) ? -1.0f : 1.0f) * std::ldexp(1.0f, -31);
+            } else {
+              ep[4 * i + 0] = (i & 1u) ? (1.0f + float(i) * 0.03125f) : pairs[i & 15u].first;
+              ep[4 * i + 1] = ((i & 2u) ? -1.0f : 1.0f) * 1.25e-8f * float(1u + (i & 7u));
+              ep[4 * i + 2] = (i & 4u) ? (1e-6f * float(1u + i)) : (pairs[i & 15u].second * 1e-6f);
+              ep[4 * i + 3] = ((i & 8u) ? -1.0f : 1.0f) * 3.5e-14f * float(1u + (i & 3u));
+            }
+          }
+          eIn.flush(0, eIn.bytes);
+          Kernel kPrecise(context, preciseSrc.c_str(), {&eIn, &eOutP});
+          Kernel kFmaOps(context, fmaOpsSrc.c_str(), {&eIn, &eOutF});
+          auto timeKernel = [&](Kernel& k, uint32_t threads) -> double {
+            VkCommandBuffer c = VK_NULL_HANDLE;
+            check(vkAllocateCommandBuffers(context.device, &alloc, &c), "exact-ops probe alloc");
+            double bestMs = 1e9;
+            try {
+              VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+              check(vkBeginCommandBuffer(c, &bi), "exact-ops probe record");
+              k.append(c, {threads, kProbeIters, 0, 0, 0}, 128u);
+              VkMemoryBarrier hr{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+              hr.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; hr.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+              vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hr, 0, nullptr, 0, nullptr);
+              check(vkEndCommandBuffer(c), "exact-ops probe end");
+              VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &c;
+              for (int pass = 0; pass < 3; ++pass) {
+                const auto t0 = std::chrono::steady_clock::now();
+                check(vkQueueSubmit(context.queue, 1, &si, context.fence), "exact-ops probe submit");
+                check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "exact-ops probe wait");
+                check(vkResetFences(context.device, 1, &context.fence), "exact-ops probe reset");
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (pass > 0 && ms < bestMs) bestMs = ms;
+              }
+            } catch (...) {
+              vkFreeCommandBuffers(context.device, context.pool, 1, &c);
+              throw;
+            }
+            vkFreeCommandBuffers(context.device, context.pool, 1, &c);
+            return bestMs;
+          };
+          const double preciseMs = timeKernel(kPrecise, kProbeThreads);
+          const double fmaMs = timeKernel(kFmaOps, kProbeThreads);
+          eOutP.invalidate(0, eOutP.bytes);
+          eOutF.invalidate(0, eOutF.bytes);
+          const auto* op = static_cast<const float*>(eOutP.mapped);
+          const auto* of = static_cast<const float*>(eOutF.mapped);
+          bool exactBitMatch = true;
+          uint32_t nonZeroTsErrors = 0u, nonZeroTpErrors = 0u;
+          for (uint32_t i = 0; i < kProbeSamples * 8u; ++i) {
+            if (f32ToBits(op[i]) != f32ToBits(of[i])) { exactBitMatch = false; break; }
+            if ((i & 7u) == 3u && of[i] != 0.0f) ++nonZeroTsErrors;
+            if ((i & 7u) == 5u && of[i] != 0.0f) ++nonZeroTpErrors;
+          }
+          context.verifiedFmaExactOps = exactBitMatch && nonZeroTsErrors >= 16u &&
+                                        nonZeroTpErrors >= 16u &&
+                                        preciseMs > 0.4 && preciseMs > fmaMs * 2.0;
+        } catch (...) {
+          context.verifiedFmaExactOps = false;
+        }
+      }
+    }
+    startupTrace(allExact
+      ? (context.verifiedFmaExactOps ? "hardware FMA probe verified=1 exact_fma_ops=1"
+                                     : "hardware FMA probe verified=1 exact_fma_ops=0")
+      : "hardware FMA probe verified=0 (Dekker fallback)");
   } catch (...) {
     context.verifiedFma = false;
+    context.verifiedFmaExactOps = false;
   }
   return context.verifiedFma;
 }

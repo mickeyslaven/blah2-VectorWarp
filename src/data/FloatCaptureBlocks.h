@@ -378,6 +378,8 @@ public:
   void prepare_reserve() { pool_->prepare_reserve(); }
   auto reserve_stats() const { return pool_->reserve_stats(); }
   void discard(std::size_t count) { queued_.discard(count); }
+  FloatCaptureBlockBatch::Transfer take(std::size_t count, std::vector<std::complex<float>>& result)
+  { return queued_.take(count, result); }
 
   template<class Complex = std::complex<double>>
   std::deque<Complex> copy(std::size_t count) const

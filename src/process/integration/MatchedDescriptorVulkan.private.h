@@ -179,6 +179,10 @@ private:
   uint32_t slots_=0; bool inFlight_=false;
   struct Push {Shape shape; uint32_t start,slots,keep,base,words,pathBase,pathCount,beamBase,extra,noiseIndex;};
   Push push_{};
+  std::array<Push,3> bankPush_{};
+  std::array<uint32_t,3> bankSlots_{};
+  std::array<uint64_t,3> bankRankVersion_{};
+  std::array<uint32_t,3> bankRankSlot_{};
   void reserve(std::unique_ptr<Buffer>& b,uint64_t n,bool host) {
     n=std::max(n,uint64_t(16));
     if(n>ctx_.candidate.properties.limits.maxStorageBufferRange) throw std::invalid_argument("Matched geometry buffer extent");
@@ -193,7 +197,7 @@ public:
         l.maxPushConstantsSize<sizeof(Push) || l.maxComputeWorkGroupSize[0]<64 || l.maxComputeWorkGroupInvocations<64)
       throw std::invalid_argument("Matched GPU descriptor geometry unsupported");
     Buffer initial(ctx,16,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    kernel_=std::make_unique<Kernel>(ctx,integration::matched_cfar::descriptorShader,std::vector<Buffer*>(14,&initial),sizeof(Push));
+    kernel_=std::make_unique<Kernel>(ctx,integration::matched_cfar::descriptorShader,std::vector<Buffer*>(14,&initial),sizeof(Push),nullptr,3u);
     poolTo32Source_ = std::string(R"glsl(#version 450
 layout(local_size_x=128) in;
 layout(std430,binding=0) readonly buffer InPool { uvec4 src[]; };
@@ -276,33 +280,60 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
     if(inFlight_ || b>=3 || !banks_[b].prepared) return false;
     bank_=&banks_[b]; slots_=0; return true;
   }
-  bool prepareChunk(MatchedPeakRankVulkan& rank,const Maximum& maximum,const Stamp& expected,
+  void reserveSharedBuffers(uint32_t maxSlots,uint32_t maxDepth) {
+    using namespace integration::matched_cfar;
+    if(inFlight_) throw std::logic_error("Cannot reserve matched descriptor buffers while in flight");
+    reserve(families_,uint64_t(maxSlots)*sizeof(Family),false);
+    reserve(profiles_,uint64_t(maxSlots)*3*maxDepth*sizeof(Profile),false);
+    reserve(status_,16,false);
+    reserve(stamp_,sizeof(Stamp),false);
+  }
+  bool prepareChunkSlot(uint32_t bankIndex,MatchedPeakRankVulkan& rank,uint32_t rankSlot,const Maximum& maximum,const Stamp& expected,
       uint32_t first,uint32_t slots,uint32_t primaryLimit) {
     using namespace integration::matched_cfar;
-    if(inFlight_ || !bank_ || !bank_->prepared) return false;
-    slots_=0;
-    const uint32_t maxSlots=bank_->fp32?residentMaximumFamilies:maximumFamilies;
+    if(inFlight_ || bankIndex>=3u || !banks_[bankIndex].prepared) return false;
+    auto& bk=banks_[bankIndex];
+    bankSlots_[bankIndex]=0;
+    const uint32_t maxSlots=bk.fp32?residentMaximumFamilies:maximumFamilies;
     if(!slots || slots>maxSlots || primaryLimit>4096 || !primaryLimit || first>=primaryLimit ||
         slots>primaryLimit-first || !expected.valid() || !expected.batch ||
-        std::memcmp(&bank_->frame,&expected,offsetof(Stamp,batch)) ||
-        !rank.admitsDescriptor(bank_->frame,bank_->shape.rows,bank_->shape.columns,primaryLimit,maximum.values,maximum.baseWords,maximum.cellWords) ||
+        std::memcmp(&bk.frame,&expected,offsetof(Stamp,batch)) ||
+        !rank.admitsDescriptorSlot(rankSlot,bk.frame,bk.shape.rows,bk.shape.columns,primaryLimit,maximum.values,maximum.baseWords,maximum.cellWords) ||
         (maximum.cellWords!=4 && maximum.cellWords!=8 && maximum.cellWords!=14)) return false;
     const auto fits=[&](const Buffer& b,uint64_t bytes) {return &b.context==&ctx_ && b.handle && b.bytes>=bytes &&
       b.bytes<=ctx_.candidate.properties.limits.maxStorageBufferRange && (b.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);};
-    const uint64_t cells=uint64_t(bank_->shape.rows)*bank_->shape.columns;
+    const uint64_t cells=uint64_t(bk.shape.rows)*bk.shape.columns;
     if(!maximum.noisePower || !fits(*maximum.noisePower,(uint64_t(maximum.noiseIndex)+1)*8) ||
         !fits(maximum.values,(maximum.baseWords+cells*maximum.cellWords)*4) ||
         !fits(maximum.stamp,sizeof(Stamp)) ||
-        !fits(maximum.metadata,bank_->shape.beams?(uint64_t(maximum.beamBaseWords)+cells)*4:4) ||
+        !fits(maximum.metadata,bk.shape.beams?(uint64_t(maximum.beamBaseWords)+cells)*4:4) ||
         (maximum.cellWords==8 && (!maximum.pathCount ||
           !fits(maximum.metadata,(uint64_t(maximum.pathBaseWords)+54ULL*maximum.pathCount)*4)))) return false;
-    reserve(families_,slots*sizeof(Family),false); reserve(profiles_,uint64_t(slots)*3*bank_->shape.depth*sizeof(Profile),false);
+    reserve(families_,slots*sizeof(Family),false); reserve(profiles_,uint64_t(slots)*3*bk.shape.depth*sizeof(Profile),false);
     reserve(status_,16,false); reserve(stamp_,sizeof(Stamp),false);
-    rank_=&rank; rankVersion_=rank.version();
-    push_={bank_->shape,first,slots,primaryLimit,maximum.baseWords,maximum.cellWords,maximum.pathBaseWords,
-      maximum.pathCount,maximum.beamBaseWords,bank_->extra,maximum.noiseIndex}; chunk_=expected; slots_=slots;
-    kernel_->bindBuffers({&rank.selectedByCellBuffer(),&rank.statusBuffer(),&maximum.values,&maximum.metadata,bank_->rows.get(),
-      bank_->refs.get(),bank_->pool.get(),families_.get(),profiles_.get(),status_.get(),&rank.identityBuffer(),stamp_.get(),&maximum.stamp,maximum.noisePower});
+    rank_=&rank;
+    bankRankSlot_[bankIndex]=rankSlot;
+    bankRankVersion_[bankIndex]=rank.slotVersion(rankSlot);
+    bankPush_[bankIndex]={bk.shape,first,slots,primaryLimit,maximum.baseWords,maximum.cellWords,maximum.pathBaseWords,
+      maximum.pathCount,maximum.beamBaseWords,bk.extra,maximum.noiseIndex};
+    bankSlots_[bankIndex]=slots;
+    chunk_=expected;
+    kernel_->bindBuffersSlot(bankIndex,{&rank.selectedByCellBuffer(),&rank.statusBuffer(),&maximum.values,&maximum.metadata,bk.rows.get(),
+      bk.refs.get(),bk.pool.get(),families_.get(),profiles_.get(),status_.get(),&rank.identityBuffer(),stamp_.get(),&maximum.stamp,maximum.noisePower});
+    return true;
+  }
+  bool prepareChunk(MatchedPeakRankVulkan& rank,const Maximum& maximum,const Stamp& expected,
+      uint32_t first,uint32_t slots,uint32_t primaryLimit) {
+    if(!bank_) return false;
+    const uint32_t bankIndex=bank_->shape.bank;
+    if(!prepareChunkSlot(bankIndex,rank,0u,maximum,expected,first,slots,primaryLimit)) return false;
+    rankVersion_=bankRankVersion_[bankIndex];
+    push_=bankPush_[bankIndex];
+    slots_=bankSlots_[bankIndex];
+    if(bankIndex!=0u) {
+      kernel_->bindBuffersSlot(0u,{&rank.selectedByCellBuffer(),&rank.statusBuffer(),&maximum.values,&maximum.metadata,bank_->rows.get(),
+        bank_->refs.get(),bank_->pool.get(),families_.get(),profiles_.get(),status_.get(),&rank.identityBuffer(),stamp_.get(),&maximum.stamp,maximum.noisePower});
+    }
     return true;
   }
   bool matchesBankPlan(uint32_t b,const Plan& p)const {
@@ -377,6 +408,30 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
     if(!bank_) throw std::logic_error("Matched bank plan unavailable");
     recordBankUpload(cb,bank_->shape.bank);
   }
+  void recordBatchedChunkSlot(uint32_t bankIndex,VkCommandBuffer cb,uint32_t first,uint32_t slots,const Stamp& expected) {
+    if(bankIndex>=3u || !bankSlots_[bankIndex] || !rank_ ||
+        !rank_->slotIssued(bankRankSlot_[bankIndex],bankRankVersion_[bankIndex]) || slots>bankSlots_[bankIndex])
+      throw std::logic_error("Matched descriptor batched chunk invalid");
+    auto& p=bankPush_[bankIndex];
+    p.start=first; p.slots=slots; chunk_=expected;
+    const auto barrier=[&](VkPipelineStageFlags from,VkAccessFlags writes,VkPipelineStageFlags to,VkAccessFlags reads) {
+      VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask=writes; b.dstAccessMask=reads;
+      vkCmdPipelineBarrier(cb,from,to,0,1,&b,0,nullptr,0,nullptr);
+    };
+    barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+    vkCmdUpdateBuffer(cb,stamp_->handle,0,sizeof(chunk_),&chunk_);
+    recordBankUpload(cb,bankIndex);
+    barrier(VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+    const VkDescriptorSet dset=kernel_->descriptorSet(bankIndex);
+    vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->pipeline);
+    vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,kernel_->layout,0,1,&dset,0,nullptr);
+    vkCmdPushConstants(cb,kernel_->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p); vkCmdDispatch(cb,1,1,1);
+    barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    inFlight_=true;
+  }
   void recordBatchedChunk(VkCommandBuffer cb,uint32_t first,uint32_t slots,const Stamp& expected) {
     if(!slots_ || !rank_ || !rank_->issued(rankVersion_) || slots>slots_) throw std::logic_error("Matched descriptor batched chunk invalid");
     push_.start=first; push_.slots=slots; chunk_=expected;
@@ -427,6 +482,11 @@ void main() { uint i = gl_GlobalInvocationID.x; if (i < p.count) { uvec4 b = src
   Buffer& batchStatusBuffer()const{return *status_;}
   const Stamp& frame()const{return chunk_;}
   uint32_t slots()const{return slots_;}
+  uint32_t bankSlots(uint32_t b)const{return bankSlots_.at(b);}
+  uint32_t bankPhases(uint32_t b)const{return banks_.at(b).shape.phases;}
+  uint32_t bankWidth(uint32_t b)const{return banks_.at(b).wp;}
+  uint32_t bankSources(uint32_t b)const{return banks_.at(b).shape.sourceSamples;}
+  bool bankFloat32(uint32_t b)const{return banks_.at(b).fp32;}
   uint32_t phases()const{return bank_->shape.phases;}
   uint32_t width()const{return bank_->wp;}
   uint32_t sources()const{return bank_->shape.sourceSamples;}

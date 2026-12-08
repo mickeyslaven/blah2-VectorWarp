@@ -1806,7 +1806,8 @@ try
     hasTrackerGpuCapacity;
   const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
   const bool residentHostProducts = residentMode && !coherentFusion &&
-    (state || accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !canonicalResident;
+    (replayQualificationActive || saveMapRequested || complexCutoutRequested ||
+     accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !canonicalResident;
   blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,
     dopplerRidge.enabled);
   if (dopplerRidge.enabled && (!isDetection || !isTracker))
@@ -2530,8 +2531,9 @@ try
   // ordinary capture storage available for the canonical CPU path.
   directResidentFloatCapture = !multiIlluminatorEnabled &&
     multiRadar->prefersNativeFloatCapture();
-  nativeFloatGpuCapture = !state && !echoInjector.enabled() &&
-    (bool(multiGpuChannelizer) || bool(multiSharedSource) || directResidentFloatCapture);
+  nativeFloatGpuCapture = !echoInjector.enabled() &&
+    !blah2::replay_gpu_qualification::injectEcho() &&
+    (bool(multiGpuChannelizer) || directResidentFloatCapture || bool(multiSharedSource));
   if (nativeFloatGpuCapture) {
     if (multiGpuStagingInput.empty())
       multiGpuStagingInput.assign(captureChannelCount,
@@ -2830,7 +2832,7 @@ try
         // Never move replay tails into the live-only consumer queue where that
         // ownership protocol cannot see them.
         const bool chunkLiveCapture = !state && !usePairedQueue;
-        const bool directFloatCapture = chunkLiveCapture && nativeFloatGpuCapture;
+        const bool directFloatCapture = !usePairedQueue && nativeFloatGpuCapture;
         completeCycleEvidence();
         const auto residentWholeStart=std::chrono::steady_clock::now();
         streamProfile.complete(residentWholeStart);
@@ -2989,7 +2991,11 @@ try
               // Keep replay ownership visible to ReplayPlayer: remove exactly
               // one CPI while processingBusy is held and leave all later CPIs
               // and the terminal sub-CPI tail in the producer FIFOs.
-              if (multiGpuSubmissionExecutor && captureChannelCount > 1 && nSamples >= 65536) {
+              if (directFloatCapture) {
+                for (std::size_t channel = 0; channel < captureChannelCount; channel++)
+                  captureBuffers[channel]->drain_front_float_into(nSamples,
+                    multiGpuStagingInput[channel]);
+              } else if (multiGpuSubmissionExecutor && captureChannelCount > 1 && nSamples >= 65536) {
                 multiGpuSubmissionExecutor->parallel_for(captureChannelCount, [&](std::size_t channel) {
                   captureBuffers[channel]->drain_front_into(nSamples, *captureData[channel]);
                 });
@@ -3262,7 +3268,7 @@ try
             if (multiGpuQualifier) multiGpuQualifier->reset();
             resetMultiRadar();
             multiPendingPublication.reset();
-            multiPipelineDelayed = !state && multiGpuChannelizer &&
+            multiPipelineDelayed = !replayQualificationActive && multiGpuChannelizer &&
               multiGpuChannelizer->supportsSplitFrame();
             multiPipelineState.input_epoch_reset();
             // A capture gap invalidates FIR/radar history, not the already
@@ -3393,7 +3399,7 @@ try
                 buildMultiPipeline(true);
               }
               multiPendingPublication.reset();
-              multiPipelineDelayed = !state && multiGpuChannelizer &&
+              multiPipelineDelayed = !replayQualificationActive && multiGpuChannelizer &&
                 multiGpuChannelizer->supportsSplitFrame();
               if (drainLiveDuringRebind) {
                 retireOwnedCpi();
@@ -3448,8 +3454,9 @@ try
             std::vector<const std::deque<std::complex<double>>*>
               channelizerInput;
             channelizerInput.reserve(captureData.size());
-            if (multiIlluminatorEnabled) for (const auto& channel : captureData)
-              channelizerInput.push_back(&channel->view_data());
+            if (multiIlluminatorEnabled && !directFloatCapture)
+              for (const auto& channel : captureData)
+                channelizerInput.push_back(&channel->view_data());
             if(multiGpuRecoveryPending && !multiGpuChannelizer){
               if(multiGpuRecoveryCooldownFrames) --multiGpuRecoveryCooldownFrames;
               else try {
@@ -3473,7 +3480,7 @@ try
                 multiGpuRecoveryPending=false;
                 multiGpuRecoveryFailures=0;
                 multiGpuRecoveryCooldownFrames=0;
-                multiPipelineDelayed=!state&&
+                multiPipelineDelayed=!replayQualificationActive&&
                   multiGpuChannelizer->supportsSplitFrame();
                 std::cerr<<"[MultiIlluminator] recreated GPU channelizer worker "
                   <<multiGpuChannelizer->deviceName()
@@ -3675,7 +3682,7 @@ try
               }
               const auto elapsed=std::chrono::duration<double,std::milli>(PipelineClock::now()-channelizerStart).count();
               queueCurrent(std::move(current),currentPublication(elapsed,false,true,false));
-            } else if(!state&&multiGpuChannelizer&&multiGpuChannelizer->supportsSplitFrame()){
+            } else if(!replayQualificationActive&&multiGpuChannelizer&&multiGpuChannelizer->supportsSplitFrame()){
               multiPipelineDelayed=true;
               // These owned vectors stay fixed until the next iteration.
               // Overlap their shared-memory copy with prior-frame radar;
@@ -3788,7 +3795,7 @@ try
                 const auto& frame = frames[index];
                 const auto& framePublication = multiProductPublications.at(frame.publicationSequence);
                 const auto annotate = frameAnnotator(frame, framePublication);
-                // Live displays stay bounded; offline replay retains every
+                // Live displays stay bounded; offline host-map replay retains every
                 // canonical map cell for numerical and lifecycle comparison.
                 serialized[index].map = annotate(
                   multi_map_json(frame, framePublication.timestampMs,

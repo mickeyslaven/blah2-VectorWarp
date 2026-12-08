@@ -643,9 +643,9 @@ struct RadarBank::Context
       coherentFusion ? uint32_t(channels.size()) : 0);
     // Host-conditioned reference needs the portable GPU frontend. Skipping
     // incompatible residency must preserve that independent fallback.
-    const bool residentAtscRemod = atscFullRemodulator && fullResidentCanonical && !config.arrayReference &&
+    const bool residentAtscRemod = atscFullRemodulator && !config.arrayReference &&
       definition.outputRateHz >= conditioning::kAtscMinimumSampleRateHz;
-    const bool residentAtsc = !residentAtscRemod && atscPilotProjector && fullResidentCanonical && !config.arrayReference;
+    const bool residentAtsc = !residentAtscRemod && atscPilotProjector && !config.arrayReference;
     const bool residentReferenceCompatible =
       !fmReferenceFilter &&
       (!atscFullRemodulator || residentAtscRemod) &&
@@ -773,7 +773,7 @@ struct RadarBank::Context
           f.nominalPfa=policy.pfa*f.upstreamSpatialTrials;
           f.familyPfaFraction=phaseCoherent?.5:0.0;
           f.ordinaryPfaFraction=1.0;f.ridge=policy.ridgeBirth;
-        }else if(config.offlineReplay||config.accelerationMode!="gpu-resident"||config.advanced.coherentIntegration.enabled)
+        }else if(config.replayPrimaryParity||qualificationObserver||config.accelerationMode!="gpu-resident"||config.advanced.coherentIntegration.enabled)
           configureResidentProductOwner(frontend, config.advanced);
         frontend.presence = resident::wire::mandatoryPresence(frontend) |
           resident::bit(resident::Section::filtered) |
@@ -1607,7 +1607,7 @@ struct RadarBank::Context
             config.bearingPublication,config.advanced.bearingManifoldRecorder,
             config.manifoldEvidence,{gains.data(),gains.size()},
             !liveTemporalIdentity||liveTemporalIdentity->samplePositionAvailable,
-            config.offlineReplay);
+            config.replayPrimaryParity||bool(qualificationObserver));
           referenceSpectrum = residentProducts->spectrum;
           if (!residentProductRoute || (config.stages.tracking && !residentFrontend->config().tracker.enabled))
             residentDetections = residentFrontend->hostDetections(
@@ -2509,7 +2509,7 @@ struct RadarBank::Context
         staged.qualification ? &observedTrials : nullptr, &stages->executor(), &coherentInput);
     };
     const bool canonicalDetector = !result.residentProducts ||
-      ((config.offlineReplay || config.accelerationMode != "gpu-resident" ||
+      ((config.replayPrimaryParity || qualificationObserver || config.accelerationMode != "gpu-resident" ||
         config.advanced.coherentIntegration.enabled) &&
        usesCanonicalProductOwner(config.advanced));
     // Spatial resident products own serialized detections and private tracker

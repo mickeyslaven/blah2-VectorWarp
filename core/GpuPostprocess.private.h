@@ -51,13 +51,13 @@ struct PostprocessOutputs {
  size_t detectionCellCapacity=0; // final stable grid keys (deduplicated for multi-bank evidence)
 };
 namespace gpu_postprocess {
-// Smaller lattices need only 32 lanes. Retain 64-lane chunks for larger
-// envelopes so their dispatch/barrier count cannot increase. Both sizes fit
-// the 128-invocation minimum required by the other resident shaders.
-inline constexpr uint32_t tbdLocalSize=32u;
+// Use 64-lane workgroups across all trajectory lattices so AMD GCN4 wave64
+// runs at 100% lane occupancy while filling 2 full NVIDIA warps / Apple SIMD32
+// and Intel SIMD16/32 cleanly.
+inline constexpr uint32_t tbdLocalSize=64u;
 inline uint32_t tbdWorkgroupSize(const PostprocessConfig& c){
- const uint64_t trajectories=(2ULL*c.integrationDelayMotionBins+1)*(2ULL*c.integrationDopplerMotionBins+1);
- return trajectories<=tbdLocalSize?tbdLocalSize:64u;
+ (void)c;
+ return tbdLocalSize;
 }
 enum Counter : uint32_t {error=0,levelCells=1,metricCells=2,displayCells=3,cfarCells=4,
  trainingAdds=5,cfarAccepted=6,centroidExamined=7,centroidKept=8,interpolationExamined=9,
@@ -459,83 +459,279 @@ void main(){uvec4 counts=uvec4(0u);cfarCell(counts);uint lane=gl_LocalInvocation
 }
 )glsl";
 const char* refineBody=R"glsl(
-vec4 g_inverse[64];
+shared uint sh_active[128];
+shared uint sh_activeCount;
+shared vec4 sh_cov[64];
+shared vec4 sh_inv[64];
+shared vec4 sh_mult[8];
+shared vec2 sh_values[8];
+shared vec4 sh_filtered[8];
+shared float sh_scores[512];
+shared float sh_redVal[128];
+shared uint sh_redIdx[128];
+shared uint sh_adaptive;
+shared uint sh_abort;
+shared uint sh_samples;
+shared uint sh_choice;
+shared uint sh_valuesOk;
+shared uint sh_filteredOk;
+shared int sh_expT;
+shared float sh_invT;
+shared vec2 sh_load;
+shared vec2 sh_denomS;
+shared vec4 sh_divisor;
 vec2 cmul(vec2 a,vec2 b){return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
 bool finiteF(vec2 value){return !any(isnan(value))&&!any(isinf(value));}
 bool finiteZ(vec4 value){return cff_finite(value);}
-float beamScore(uint beam,uint channels,uint cell,uint shifted,bool adaptive,float invT){
+float beamScoreShared(uint beam,uint channels,bool adaptive){
  float modelPower=0.0;for(uint c=0u;c<channels;++c){vec2 w=refineWeights[beam*channels+c];
   if(!finiteF(w))return -2.0;modelPower+=dot(w,w);}
  if(isnan(modelPower)||isinf(modelPower))return -2.0;if(!(modelPower>1e-20))return -1.0;
- vec2 values[8];vec4 filtered[8];for(uint c=0u;c<channels;++c){values[c]=channelMaps[c*m[34]+cell%m[33]*m[32]+shifted];if(!finiteF(values[c]))return -2.0;}
- if(!adaptive){vec2 numerator=vec2(0.0);for(uint c=0u;c<channels;++c)numerator+=cmul(refineWeights[beam*channels+c],values[c]);
+ if(sh_valuesOk==0u)return -2.0;
+ if(!adaptive){vec2 numerator=vec2(0.0);for(uint c=0u;c<channels;++c)numerator+=cmul(refineWeights[beam*channels+c],sh_values[c]);
   float power=dot(numerator,numerator);return isnan(power)||isinf(power)?-2.0:power;}
- for(uint c=0u;c<channels;++c)values[c]*=invT;
- for(uint a=0u;a<channels;++a){filtered[a]=cff_zero();for(uint b=0u;b<channels;++b)filtered[a]=cff_add(filtered[a],cff_mul(g_inverse[a*8u+b],cff_from_vec2(values[b])));if(!finiteZ(filtered[a]))return -2.0;}
- vec4 numerator=cff_zero(),denominator=cff_zero();for(uint c=0u;c<channels;++c)numerator=cff_add(numerator,cff_mul(cff_from_vec2(refineWeights[beam*channels+c]),filtered[c]));
+ if(sh_filteredOk==0u)return -2.0;
+ vec4 numerator=cff_zero(),denominator=cff_zero();
+ for(uint c=0u;c<channels;++c)numerator=cff_madd_f32_def(numerator,sh_filtered[c],refineWeights[beam*channels+c]);
+ numerator=cff_renorm(numerator);
  for(uint a=0u;a<channels;++a){vec4 z=cff_zero();
-  for(uint b=0u;b<channels;++b){vec4 steering=cff_conj(cff_from_vec2(refineWeights[beam*channels+b]));z=cff_add(z,cff_mul(g_inverse[a*8u+b],steering));}
-  denominator=cff_add(denominator,cff_mul(cff_from_vec2(refineWeights[beam*channels+a]),z));}
+  for(uint b=0u;b<channels;++b){vec2 w=refineWeights[beam*channels+b];z=cff_madd_f32_def(z,sh_inv[a*8u+b],vec2(w.x,-w.y));}
+  z=cff_renorm(z);
+  denominator=cff_madd_f32_def(denominator,z,refineWeights[beam*channels+a]);}
+ denominator=cff_renorm(denominator);
  if(!finiteZ(numerator)||!finiteZ(denominator)||!(denominator.x>0.0))return -2.0;
  vec2 square=cff_norm2(numerator);float power=ff_div(square,denominator.xy).x;
  return isnan(power)||isinf(power)?-2.0:power;
 }
 bool excluded(uint beam,uint selected,uint fine,uint radius){uint d=beam>selected?beam-selected:selected-beam;return min(d,fine-d)<=radius;}
-void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u||m[78]==0u)return;
- if(p.d!=0){uint cap=uint(p.d),survBase=5u*m[34];
-  if((s[survBase+9u]&2u)==0u&&s[survBase+8u]<=cap){
-   uint mk=s[survBase+8u];if(i>=mk)return;i=s[survBase+16u+5u*cap+i];}}
+void reduceMaxScore(uint lane,float localVal,uint localIdx){
+ barrier();sh_redVal[lane]=localVal;sh_redIdx[lane]=localIdx;barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){
+  if(lane<stride){
+   float ov=sh_redVal[lane+stride];uint oi=sh_redIdx[lane+stride];
+   float cv=sh_redVal[lane];uint ci=sh_redIdx[lane];
+   if(ov>cv||(ov>-1.0&&ov==cv&&oi<ci)){sh_redVal[lane]=ov;sh_redIdx[lane]=oi;}
+  }
+  barrier();
+ }
+}
+void refineCell(uint i,uint lane){
  if(s[m[40]+i]==0u)return;
- atomicAdd(m[15],1u);
+ if(lane==0u){
+  atomicAdd(m[15],1u);
+  s[m[86]+i]=0u;
+  sh_abort=0u;sh_adaptive=m[87]==1u?1u:0u;sh_invT=1.0;sh_expT=0;sh_samples=0u;
+  sh_valuesOk=1u;sh_filteredOk=1u;
+ }
+ if(lane<64u){sh_cov[lane]=cff_zero();sh_inv[lane]=cff_zero();}
+ barrier();
  uint source=(s[m[41]+i]-1u)%m[34];
- uint row=source/m[33],column=source%m[33],factor=m[81],channels=m[82],fine=m[83];
- s[m[86]+i]=0u;
- uint shifted=(row+m[32]/2u+1u)%m[32],bestBeam=0u,secondBeam=0u,thirdBeam=0u;float best=-1.0,second=-1.0,third=-1.0;
- vec4 covariance[64];for(uint k=0u;k<64u;++k){covariance[k]=cff_zero();g_inverse[k]=cff_zero();}
- bool adaptive=m[87]==1u;uint samples=0u;float invT=1.0;
- if(adaptive){int training=int(m[89]),guard=int(m[88]);
-  float maxTrain=0.0;
-  for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){if(abs(dr)<=guard&&abs(dc)<=guard)continue;
-   int rr=int(row)+dr,cc=int(column)+dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
-   uint sh=(uint(rr)+m[32]/2u+1u)%m[32];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;maxTrain=max(maxTrain,max(abs(value.x),abs(value.y)));}}
-  int expT=0;if(maxTrain>1e6){frexp(maxTrain,expT);invT=ldexp(1.0,-expT);}
-  for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){if(abs(dr)<=guard&&abs(dc)<=guard)continue;
-   int rr=int(row)+dr,cc=int(column)+dc;if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
-   uint sh=(uint(rr)+m[32]/2u+1u)%m[32];vec4 v[8];for(uint c=0u;c<channels;++c){vec2 value=channelMaps[c*m[34]+uint(cc)*m[32]+sh];if(!finiteF(value))return;v[c]=cff_from_vec2(value*invT);}
-   for(uint a=0u;a<channels;++a)for(uint b=0u;b<channels;++b)covariance[a*8u+b]=cff_add(covariance[a*8u+b],cff_mul(v[a],cff_conj(v[b])));samples++;}
-  vec2 trace=vec2(0.0);for(uint c=0u;c<channels;++c)trace=ff_add(trace,covariance[c*8u+c].xy);
-  vec2 denomSC=ff_max(ff_from_u32(samples*channels),vec2(1.0,0.0));
-  vec2 minLoad=expT>0?vec2(expT>40?0.0:ldexp(1e-12,-2*expT),0.0):vec2(1e-12,0.0);
-  vec2 load=ff_max(ff_mul_f32(ff_div(trace,denomSC),uintBitsToFloat(m[90])),minLoad);
-  if(!finiteD(trace)||!finiteD(load))return;
-  vec2 denomS=ff_max(ff_from_u32(samples),vec2(1.0,0.0));
-  for(uint a=0u;a<channels;++a){for(uint b=0u;b<channels;++b)covariance[a*8u+b]=cff_div_real(covariance[a*8u+b],denomS);covariance[a*8u+a].xy=ff_add(covariance[a*8u+a].xy,load);g_inverse[a*8u+a]=vec4(1.0,0.0,0.0,0.0);}
-  for(uint pivot=0u;pivot<channels;++pivot){uint choice=pivot;vec2 magnitude=cff_norm2(covariance[pivot*8u+pivot]);if(!finiteD(magnitude))return;
-   for(uint r=pivot+1u;r<channels;++r){vec2 candidate=cff_norm2(covariance[r*8u+pivot]);if(!finiteD(candidate))return;if(ff_gt(candidate,magnitude)){magnitude=candidate;choice=r;}}
-   if(!ff_gt(magnitude,vec2(1e-20,0.0))){adaptive=false;break;}
-   if(choice!=pivot)for(uint c=0u;c<channels;++c){vec4 q=covariance[pivot*8u+c];covariance[pivot*8u+c]=covariance[choice*8u+c];covariance[choice*8u+c]=q;q=g_inverse[pivot*8u+c];g_inverse[pivot*8u+c]=g_inverse[choice*8u+c];g_inverse[choice*8u+c]=q;}
-   vec4 divisor=covariance[pivot*8u+pivot];for(uint c=0u;c<channels;++c){covariance[pivot*8u+c]=cff_div(covariance[pivot*8u+c],divisor);g_inverse[pivot*8u+c]=cff_div(g_inverse[pivot*8u+c],divisor);}
-   for(uint r=0u;r<channels;++r)if(r!=pivot){vec4 multiplier=covariance[r*8u+pivot];for(uint c=0u;c<channels;++c){covariance[r*8u+c]=cff_sub(covariance[r*8u+c],cff_mul(multiplier,covariance[pivot*8u+c]));g_inverse[r*8u+c]=cff_sub(g_inverse[r*8u+c],cff_mul(multiplier,g_inverse[pivot*8u+c]));}}
-   for(uint a=0u;a<channels;++a)for(uint b=0u;b<channels;++b)if(!finiteZ(covariance[a*8u+b])||!finiteZ(g_inverse[a*8u+b]))return;
+ uint row=source/m[33],column=source%m[33],channels=m[82],fine=m[83];
+ uint shifted=(row+m[32]/2u+1u)%m[32];
+ if(m[87]==1u){
+  int training=int(m[89]),guard=int(m[88]);
+  uint span=uint(2*training+1),totalPts=span*span;
+  float localMax=0.0;
+  for(uint pt=lane;pt<totalPts;pt+=128u){
+   int dr=int(pt/span)-training,dc=int(pt%span)-training;
+   if(abs(dr)<=guard&&abs(dc)<=guard)continue;
+   int rr=int(row)+dr,cc=int(column)+dc;
+   if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
+   uint sh=(uint(rr)+m[32]/2u+1u)%m[32];
+   uint baseIdx=uint(cc)*m[32]+sh;
+   for(uint c=0u;c<channels;++c){
+    vec2 value=channelMaps[c*m[34]+baseIdx];
+    if(!finiteF(value))atomicOr(sh_abort,1u);
+    else localMax=max(localMax,max(abs(value.x),abs(value.y)));
+   }
+  }
+  sh_redVal[lane]=localMax;barrier();
+  for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)sh_redVal[lane]=max(sh_redVal[lane],sh_redVal[lane+stride]);barrier();}
+  if(lane==0u){
+   int expT=0;float invT=1.0;
+   if(sh_redVal[0]>1e6){frexp(sh_redVal[0],expT);invT=ldexp(1.0,-expT);}
+   sh_expT=expT;sh_invT=invT;
+  }
+  barrier();
+  if(sh_abort!=0u)return;
+  if(lane<64u){
+   uint a=lane>>3u,b=lane&7u;
+   if(a<channels&&b<channels){
+    vec4 acc=cff_zero();uint samp=0u;float invT=sh_invT;
+    for(int dr=-training;dr<=training;++dr)for(int dc=-training;dc<=training;++dc){
+     if(abs(dr)<=guard&&abs(dc)<=guard)continue;
+     int rr=int(row)+dr,cc=int(column)+dc;
+     if(rr<0||cc<0||rr>=int(m[32])||cc>=int(m[33]))continue;
+     uint sh=(uint(rr)+m[32]/2u+1u)%m[32];
+     uint cellIdx=uint(cc)*m[32]+sh;
+     vec2 va=channelMaps[a*m[34]+cellIdx]*invT;
+     vec2 vb=channelMaps[b*m[34]+cellIdx]*invT;
+     acc=cff_madd_conj_f32_f32(acc,va,vb);
+     samp++;
+    }
+    sh_cov[lane]=acc;
+    if(lane==0u)sh_samples=samp;
+   }
+  }
+  barrier();
+  if(lane==0u){
+   vec2 trace=vec2(0.0);for(uint c=0u;c<channels;++c)trace=ff_add(trace,sh_cov[c*8u+c].xy);
+   vec2 denomSC=ff_max(ff_from_u32(sh_samples*channels),vec2(1.0,0.0));
+   int expT=sh_expT;
+   vec2 minLoad=expT>0?vec2(expT>40?0.0:ldexp(1e-12,-2*expT),0.0):vec2(1e-12,0.0);
+   vec2 load=ff_max(ff_mul_f32(ff_div(trace,denomSC),uintBitsToFloat(m[90])),minLoad);
+   if(!finiteD(trace)||!finiteD(load))sh_abort=1u;
+   sh_load=load;sh_denomS=ff_max(ff_from_u32(sh_samples),vec2(1.0,0.0));
+  }
+  barrier();
+  if(sh_abort!=0u)return;
+  if(lane<64u){
+   uint a=lane>>3u,b=lane&7u;
+   if(a<channels&&b<channels){
+    vec4 v=cff_div_real(sh_cov[lane],sh_denomS);
+    if(a==b){v.xy=ff_add(v.xy,sh_load);sh_inv[lane]=vec4(1.0,0.0,0.0,0.0);}
+    sh_cov[lane]=v;
+   }
+  }
+  barrier();
+  for(uint pivot=0u;pivot<channels;++pivot){
+   if(sh_adaptive==0u)break;
+   if(lane==0u){
+    uint choice=pivot;vec2 magnitude=cff_norm2(sh_cov[pivot*8u+pivot]);
+    if(!finiteD(magnitude)){sh_abort=1u;}
+    else{
+     for(uint r=pivot+1u;r<channels;++r){
+      vec2 candidate=cff_norm2(sh_cov[r*8u+pivot]);
+      if(!finiteD(candidate)){sh_abort=1u;break;}
+      if(ff_gt(candidate,magnitude)){magnitude=candidate;choice=r;}
+     }
+     if(sh_abort==0u&&!ff_gt(magnitude,vec2(1e-20,0.0)))sh_adaptive=0u;
+    }
+    sh_choice=choice;
+   }
+   barrier();
+   if(sh_abort!=0u)return;
+   if(sh_adaptive==0u)break;
+   if(sh_choice!=pivot){
+    if(lane<channels){
+     uint pAt=pivot*8u+lane,cAt=sh_choice*8u+lane;
+     vec4 q=sh_cov[pAt];sh_cov[pAt]=sh_cov[cAt];sh_cov[cAt]=q;
+     q=sh_inv[pAt];sh_inv[pAt]=sh_inv[cAt];sh_inv[cAt]=q;
+    }
+    barrier();
+   }
+   if(lane==0u)sh_divisor=sh_cov[pivot*8u+pivot];
+   barrier();
+   if(lane<channels){
+    uint pAt=pivot*8u+lane;
+    sh_cov[pAt]=cff_div(sh_cov[pAt],sh_divisor);
+    sh_inv[pAt]=cff_div(sh_inv[pAt],sh_divisor);
+   }
+   barrier();
+   if(lane<channels)sh_mult[lane]=sh_cov[lane*8u+pivot];
+   barrier();
+   if(lane<64u){
+    uint r=lane>>3u,c=lane&7u;
+    if(r<channels&&c<channels&&r!=pivot){
+     vec4 multiplier=sh_mult[r];uint pAt=pivot*8u+c;
+     sh_cov[lane]=cff_sub(sh_cov[lane],cff_mul(multiplier,sh_cov[pAt]));
+     sh_inv[lane]=cff_sub(sh_inv[lane],cff_mul(multiplier,sh_inv[pAt]));
+    }
+   }
+   barrier();
+   if(lane<64u){
+    uint r=lane>>3u,c=lane&7u;
+    if(r<channels&&c<channels&&(!finiteZ(sh_cov[lane])||!finiteZ(sh_inv[lane])))atomicOr(sh_abort,1u);
+   }
+   barrier();
+   if(sh_abort!=0u)return;
   }
  }
- uint passLimit=min(3u,fine+3u);
- for(uint pass=0u;pass<passLimit;++pass){
-  for(uint beam=0u;beam<fine;++beam){
-   if(pass>0u&&excluded(beam,bestBeam,fine,m[85]))continue;
-   if(pass>1u&&excluded(beam,secondBeam,fine,m[85]))continue;
-   float power=beamScore(beam,channels,source,shifted,adaptive,invT);
-   if(pass==0u){if(power<-1.0)return;if(power>best){best=power;bestBeam=beam;}}
-   else if(pass==1u){if(power>second){second=power;secondBeam=beam;}}
-   else{if(power>third){third=power;thirdBeam=beam;}}
-  }
-  if(pass==0u&&(!(best>0.0)||isnan(best)||isinf(best)))return;
+ if(lane<channels){
+  vec2 val=channelMaps[lane*m[34]+column*m[32]+shifted];
+  sh_values[lane]=val;
+  if(!finiteF(val))atomicAnd(sh_valuesOk,0u);
  }
- float scaleB=best>1e20?1e-20:(best<1e-20?1e20:1.0);float nb=best*scaleB;
- uint ratio2=second>0.0?uint(clamp(floor(31.0*((second*scaleB)/nb)+0.5),0.0,31.0)):0u;
- uint ratio3=third>0.0?uint(clamp(floor(31.0*((third*scaleB)/nb)+0.5),0.0,31.0)):0u;
- uint secondCode=second>0.0?secondBeam+1u:0u,thirdCode=third>0.0?thirdBeam+1u:0u;
- s[m[86]+i]=0x80000000u|(bestBeam+1u)|(secondCode<<7u)|(thirdCode<<14u)|(ratio2<<21u)|(ratio3<<26u);
+ barrier();
+ bool adaptive=sh_adaptive!=0u;
+ if(adaptive&&sh_valuesOk!=0u&&lane<channels){
+  vec4 f=cff_zero();float invT=sh_invT;
+  for(uint b=0u;b<channels;++b)f=cff_add(f,cff_mul(sh_inv[lane*8u+b],cff_from_vec2(sh_values[b]*invT)));
+  sh_filtered[lane]=f;
+  if(!finiteZ(f))atomicAnd(sh_filteredOk,0u);
+ }
+ barrier();
+ float localBest=-1.0;uint localBestBeam=0xffffffffu;
+ for(uint beam=lane;beam<fine;beam+=128u){
+  float power=beamScoreShared(beam,channels,adaptive);
+  if(power<-1.0)atomicOr(sh_abort,1u);
+  if(fine<=512u)sh_scores[beam]=power;
+  if(power>localBest||(power>-1.0&&power==localBest&&beam<localBestBeam)){localBest=power;localBestBeam=beam;}
+ }
+ barrier();
+ if(sh_abort!=0u)return;
+ reduceMaxScore(lane,localBest,localBestBeam);
+ float best=sh_redVal[0];uint bestBeam=sh_redIdx[0]==0xffffffffu?0u:sh_redIdx[0];
+ if(!(best>0.0)||isnan(best)||isinf(best))return;
+ float localSecond=-1.0;uint localSecondBeam=0xffffffffu;
+ if(fine>0u){
+  for(uint beam=lane;beam<fine;beam+=128u){
+   if(excluded(beam,bestBeam,fine,m[85]))continue;
+   float power=fine<=512u?sh_scores[beam]:beamScoreShared(beam,channels,adaptive);
+   if(power>localSecond||(power>-1.0&&power==localSecond&&beam<localSecondBeam)){localSecond=power;localSecondBeam=beam;}
+  }
+ }
+ reduceMaxScore(lane,localSecond,localSecondBeam);
+ float second=sh_redVal[0];uint secondBeam=sh_redIdx[0]==0xffffffffu?0u:sh_redIdx[0];
+ float localThird=-1.0;uint localThirdBeam=0xffffffffu;
+ if(fine>0u){
+  for(uint beam=lane;beam<fine;beam+=128u){
+   if(excluded(beam,bestBeam,fine,m[85])||excluded(beam,secondBeam,fine,m[85]))continue;
+   float power=fine<=512u?sh_scores[beam]:beamScoreShared(beam,channels,adaptive);
+   if(power>localThird||(power>-1.0&&power==localThird&&beam<localThirdBeam)){localThird=power;localThirdBeam=beam;}
+  }
+ }
+ reduceMaxScore(lane,localThird,localThirdBeam);
+ float third=sh_redVal[0];uint thirdBeam=sh_redIdx[0]==0xffffffffu?0u:sh_redIdx[0];
+ if(lane==0u){
+  float scaleB=best>1e20?1e-20:(best<1e-20?1e20:1.0);float nb=best*scaleB;
+  uint ratio2=second>0.0?uint(clamp(floor(31.0*((second*scaleB)/nb)+0.5),0.0,31.0)):0u;
+  uint ratio3=third>0.0?uint(clamp(floor(31.0*((third*scaleB)/nb)+0.5),0.0,31.0)):0u;
+  uint secondCode=second>0.0?secondBeam+1u:0u,thirdCode=third>0.0?thirdBeam+1u:0u;
+  s[m[86]+i]=0x80000000u|(bestBeam+1u)|(secondCode<<7u)|(thirdCode<<14u)|(ratio2<<21u)|(ratio3<<26u);
+ }
+}
+void main(){
+ if(m[0]!=0u||m[78]==0u)return;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint totalWgs=(m[34]+127u)/128u;
+ if(wg>=totalWgs)return;
+ uint lane=gl_LocalInvocationID.x;
+ if(p.d!=0){
+  uint cap=uint(p.d),survBase=5u*m[34];
+  if((s[survBase+9u]&2u)==0u&&s[survBase+8u]<=cap){
+   uint mk=s[survBase+8u];
+   for(uint idx=wg;idx<mk;idx+=totalWgs){
+    uint cell=s[survBase+16u+5u*cap+idx];
+    refineCell(cell,lane);
+    barrier();
+   }
+   return;
+  }
+ }
+ uint cell=wg*128u+lane;
+ if(lane==0u)sh_activeCount=0u;
+ barrier();
+ if(cell<m[34]&&s[m[40]+cell]!=0u){
+  uint slot=atomicAdd(sh_activeCount,1u);
+  sh_active[slot]=cell;
+ }
+ barrier();
+ uint count=sh_activeCount;
+ for(uint k=0u;k<count;++k){
+  refineCell(sh_active[k],lane);
+  barrier();
+ }
 }
 )glsl";
 const char* centroidBody=R"glsl(

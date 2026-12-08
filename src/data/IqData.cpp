@@ -195,6 +195,10 @@ void IqData::push_back_batch(const std::complex<float>* samples, std::size_t cou
 {
   if (!count) return;
   if (!samples) throw std::invalid_argument("Null IQ sample batch");
+  if (floatCapture) {
+    append_unlocked(samples, count);
+    return;
+  }
   if (!ringCapture) {
     for (std::size_t i = 0; i < count; ++i) push_back(std::complex<double>(samples[i]));
     return;
@@ -251,6 +255,14 @@ void IqData::drain_front_into(uint32_t count, IqData& destination)
   auto end = data->begin() + count;
   std::copy(data->begin(), end, dst.begin());
   data->erase(data->begin(), end);
+}
+
+FloatCaptureBlockBatch::Transfer IqData::drain_front_float_into(uint32_t count,
+  std::vector<std::complex<float>>& destination)
+{
+  if (!floatCapture)
+    throw std::logic_error("Native float capture is not enabled for this queue");
+  return floatCaptureData->take(count, destination);
 }
 
 std::deque<std::complex<double>> IqData::drain_front(uint32_t count)

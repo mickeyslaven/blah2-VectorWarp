@@ -40,6 +40,11 @@ void compileBothFmaModes(const std::string& name,const std::string& source,unsig
  if(fma!=dekker)++fmaDistinct;
  else if(expectDiff)
   throw std::runtime_error(name+": FMA and Dekker SPIR-V modules did not differ");
+ const auto exactSrc=float_float::withFma(source,true,true);
+ if(float_float::withFma(exactSrc,true,true)!=exactSrc)
+  throw std::runtime_error(name+": withFma(exact) is not idempotent");
+ (void)compile(name+"[fma-exact]",exactSrc);
+ ++count;
 }
 }
 int main(){try{
@@ -98,31 +103,35 @@ int main(){try{
     !float_float::fmaDisabledByEnv(nullptr,"0")||
     !float_float::fmaDisabledByEnv("1","1"))
   throw std::runtime_error("fmaDisabledByEnv policy contract violated");
- if(std::string(float_float::pipelineCacheSuffix(false))==std::string(float_float::pipelineCacheSuffix(true)))
-  throw std::runtime_error("pipelineCacheSuffix must distinguish Dekker fallback from auto FMA");
+ if(std::string(float_float::pipelineCacheSuffix(false))==std::string(float_float::pipelineCacheSuffix(true))||
+    std::string(float_float::pipelineCacheSuffix(false,false))==std::string(float_float::pipelineCacheSuffix(false,true))||
+    std::string(float_float::pipelineCacheSuffix(true,true))!=std::string(float_float::pipelineCacheSuffix(true,false)))
+  throw std::runtime_error("pipelineCacheSuffix must distinguish Dekker, noexact, and auto FMA");
  {
   const char* prevCache=std::getenv("VECTORWARP_VULKAN_CACHE_DIR");
   const std::string savedCache=prevCache?prevCache:"";
   setenv("VECTORWARP_VULKAN_CACHE_DIR","/tmp/vw-fma-cache-check",1);
   VkPhysicalDeviceProperties props{};props.vendorID=0x106bu;props.deviceID=1u;props.driverVersion=1u;
-  const auto pAuto=blah2::pipelineCachePath(props,false);
-  const auto pDekker=blah2::pipelineCachePath(props,true);
+  const auto pAuto=blah2::pipelineCachePath(props,false,false);
+  const auto pNoExact=blah2::pipelineCachePath(props,false,true);
+  const auto pDekker=blah2::pipelineCachePath(props,true,false);
   if(prevCache)setenv("VECTORWARP_VULKAN_CACHE_DIR",savedCache.c_str(),1);
   else unsetenv("VECTORWARP_VULKAN_CACHE_DIR");
-  if(pAuto.empty()||pDekker.empty()||pAuto==pDekker)
-   throw std::runtime_error("pipelineCachePath must distinguish auto FMA from Dekker fallback");
+  if(pAuto.empty()||pNoExact.empty()||pDekker.empty()||pAuto==pDekker||pAuto==pNoExact||pNoExact==pDekker)
+   throw std::runtime_error("pipelineCachePath must distinguish auto FMA, noexact, and Dekker fallback");
  }
  if(float_float::glslFor(true)==float_float::glslFor(false))
   throw std::runtime_error("glslFor(true) and glslFor(false) must differ");
  if(float_float::withFma(blah2::multiplySource,true)!=blah2::multiplySource)
   throw std::runtime_error("withFma modified pure FP32 shader");
  {
-  const auto minimal=[](bool useFma){
-   return std::string("#version 450\nlayout(local_size_x=1) in;\n")+float_float::glslFor(useFma)+
+  const auto minimal=[](bool useFma,bool exactOps=false){
+   return std::string("#version 450\nlayout(local_size_x=1) in;\n")+float_float::glslFor(useFma,exactOps)+
     "layout(binding=0) buffer B{vec2 v[];};void main(){v[0]=ff_two_prod(v[0].x,v[0].y);}\n";
   };
   const auto spv0=compile("glslFor[dekker]",minimal(false));
-  const auto spv1=compile("glslFor[fma]",minimal(true));
+  const auto spv1=compile("glslFor[fma]",minimal(true,false));
+  const auto spv2=compile("glslFor[fma-exact]",minimal(true,true));
   if(spv0==spv1)throw std::runtime_error("glslFor(true) and glslFor(false) produced identical SPIR-V");
   if(!float_float::decorateFmaNoContraction(spv0.data(),spv0.size()).empty())
    throw std::runtime_error("decorateFmaNoContraction modified Dekker SPIR-V");
@@ -131,7 +140,9 @@ int main(){try{
    throw std::runtime_error("decorateFmaNoContraction did not decorate GLSL.std.450 Fma");
   if(!float_float::decorateFmaNoContraction(spv1Patched.data(),spv1Patched.size()).empty())
    throw std::runtime_error("decorateFmaNoContraction is not idempotent");
-  count+=2;
+  if(!float_float::decorateFmaNoContraction(spv2.data(),spv2.size()).empty())
+   throw std::runtime_error("decorateFmaNoContraction must leave exact-ops SPIR-V untouched");
+  count+=3;
  }
  for(const auto& shader:std::array<std::pair<const char*,const char*>,5>{{
   {"surveillance-cast",blah2::gpu_resident::surveillanceSource},
