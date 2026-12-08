@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 #include <fftw3.h>
+#include "process/utility/ComplexMath.h"
 
 #ifdef __linux__
 #include <pthread.h>
@@ -60,9 +61,9 @@ inline void accumulate_correlation(const Complex* buffer, uint32_t length,
   const Complex* currentX = history + length;
   const Complex* currentY = currentX + length;
   for (uint32_t i = 0; i < length; ++i) {
-    const Complex reference = std::conj(history[i]);
-    autocorrelation[i] += currentX[i] * reference;
-    crosscorrelation[i] += currentY[i] * reference;
+    const Complex h = history[i];
+    autocorrelation[i] += blah2::math::cmul_conj(currentX[i], h);
+    crosscorrelation[i] += blah2::math::cmul_conj(currentY[i], h);
   }
 }
 
@@ -136,7 +137,7 @@ inline void filter_block(const FilterJob& job, Complex* input, Complex* output)
   for (uint32_t lane = 0; lane < job.lanes; ++lane)
     for (uint32_t i = 0; i < job.length; ++i) {
       const uint64_t at = uint64_t(lane) * job.length + i;
-      output[at] = input[at] * job.weights[i];
+      output[at] = blah2::math::cmul(input[at], job.weights[i]);
     }
   fftw_execute_dft(job.inverse, reinterpret_cast<fftw_complex*>(output),
                    reinterpret_cast<fftw_complex*>(output));
@@ -149,14 +150,21 @@ inline void subtract_filter_block(const FilterJob& job, const Complex* output,
   if (!output || !surveillance)
     throw std::invalid_argument("Invalid clutter filter output");
   const uint32_t hop = job.overlapSave ? job.length - job.taps + 1 : job.samples;
+  const bool pow2Length = (job.length & (job.length - 1)) == 0;
+  const double invLength = 1.0 / double(job.length);
   for (uint32_t lane = 0; lane < job.lanes; ++lane) {
     const uint64_t begin = job.base + uint64_t(lane) * hop;
     if (begin >= job.samples) break;
     const uint32_t count = std::min<uint64_t>(hop, job.samples - begin);
     const Complex* valid = output + uint64_t(lane) * job.length +
       (job.overlapSave ? job.taps - 1 : 0);
-    for (uint32_t i = 0; i < count; ++i)
-      surveillance[begin + i] -= valid[i] / double(job.length);
+    if (pow2Length) {
+      for (uint32_t i = 0; i < count; ++i)
+        surveillance[begin + i] -= blah2::math::cscale(valid[i], invLength);
+    } else {
+      for (uint32_t i = 0; i < count; ++i)
+        surveillance[begin + i] -= valid[i] / double(job.length);
+    }
   }
 }
 

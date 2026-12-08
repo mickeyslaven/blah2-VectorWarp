@@ -1,5 +1,6 @@
 #pragma once
 #include <fftw3.h>
+#include "process/utility/ComplexMath.h"
 #include "process/utility/FftwThreads.h"
 #include "data/IqSampleView.h"
 #include <algorithm>
@@ -53,7 +54,11 @@ private:
           (!job.fullSamples || job.last * uint64_t(job.corr) > job.fullSamples)) ||
         job.last * uint64_t(job.delays) > job.rows->size())
       throw std::invalid_argument("Invalid ambiguity range-row job");
-    const Complex imaginary{0,1};
+    const bool hasDopplerShift = job.dopplerMiddle != 0;
+    const double dopplerStep = hasDopplerShift ? (2.0 * M_PI * job.dopplerMiddle / job.fs) : 0.0;
+    const Complex dopplerRotStep = hasDopplerShift ? std::polar(1.0, dopplerStep) : Complex{1.0, 0.0};
+    const bool pow2Fft = (job.fft & (job.fft - 1)) == 0;
+    const double invFft = 1.0 / double(job.fft);
     for (uint32_t row = job.first; row < job.last; ++row) {
       const uint64_t base = uint64_t(row) * job.corr;
       uint32_t rotatedIndex = 0;
@@ -61,19 +66,35 @@ private:
         const int64_t at = (int64_t(base) + job.rotation) % job.fullSamples;
         rotatedIndex = uint32_t(at < 0 ? at + job.fullSamples : at);
       }
-      for (uint32_t j = 0; j < job.corr; ++j) {
-        input_[j] = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
-        if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
-        if (job.dopplerMiddle != 0)
-          input_[j] *= std::exp(imaginary * 2.0 * M_PI * job.dopplerMiddle *
-            (static_cast<double>(base+j) / job.fs));
-        input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+      if (!hasDopplerShift) {
+        for (uint32_t j = 0; j < job.corr; ++j) {
+          input_[j] = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
+          if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
+          input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+        }
+      } else {
+        Complex osc = std::polar(1.0, dopplerStep * static_cast<double>(base));
+        for (uint32_t j = 0; j < job.corr; ++j) {
+          if (j && (j & 4095u) == 0u)
+            osc = std::polar(1.0, dopplerStep * static_cast<double>(base + j));
+          const Complex ref = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
+          if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
+          input_[j] = blah2::math::cmul(ref, osc);
+          osc = blah2::math::cmul(osc, dopplerRotStep);
+          input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+        }
       }
       std::fill(input_.begin()+job.corr, input_.begin()+job.fft, Complex{});
       std::fill(input_.begin()+job.fft+job.corr, input_.end(), Complex{});
       fftw_execute(forward_);
-      for (uint32_t j = 0; j < job.fft; ++j)
-        product_[j] = input_[job.fft+j] * std::conj(input_[j]) / double(job.fft);
+      if (pow2Fft) {
+        for (uint32_t j = 0; j < job.fft; ++j)
+          product_[j] = blah2::math::cscale(
+            blah2::math::cmul_conj(input_[job.fft+j], input_[j]), invFft);
+      } else {
+        for (uint32_t j = 0; j < job.fft; ++j)
+          product_[j] = blah2::math::cmul_conj(input_[job.fft+j], input_[j]) / double(job.fft);
+      }
       fftw_execute(inverse_);
       for (uint32_t j = 0; j < job.delays; ++j) {
         const int32_t lag = job.delayMin + int32_t(j);

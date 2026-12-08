@@ -39,6 +39,14 @@ private:
   /// @brief Number of independent power samples averaged into each map cell.
   uint32_t integrationCpis;
 
+  struct Window {
+    int leftBegin, leftEnd, rightBegin, rightEnd, count;
+    double alpha;
+  };
+  int cachedDelayBins = -1;
+  std::vector<Window> cachedWindows;
+  std::vector<double> cachedIntegratedAlpha;
+
 public:
   struct Training { double sum = 0; uint32_t count = 0; };
   struct FixedTraining {

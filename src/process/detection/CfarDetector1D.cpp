@@ -232,37 +232,39 @@ std::unique_ptr<Detection> CfarDetector1D::process(Map<std::complex<double>> *x,
   std::vector<double> mapRowSquare(nDelayBins);
   std::vector<double> mapRowRawPower(nDelayBins);
   std::vector<double> trainingSums;
-  struct Window {
-    int leftBegin, leftEnd, rightBegin, rightEnd, count;
-    double alpha;
-  };
   // The training geometry and false-alarm factor depend on delay, not Doppler.
   // Preserve the original left-then-right summation order: rolling/prefix sums
   // can round differently at the detection threshold.
-  std::vector<Window> windows;
-  windows.reserve(nDelayBins);
-  std::vector<double> integratedAlpha(std::size_t(2 * nTrain + 1),
-    std::numeric_limits<double>::quiet_NaN());
-  for (int j = 0; j < nDelayBins; ++j) {
-    const int leftBegin = std::max(0, j - nGuard - nTrain);
-    const int leftEnd = std::max(0, j - nGuard);
-    const int rightBegin = std::min(nDelayBins, j + nGuard + 1);
-    const int rightEnd = std::min(nDelayBins, j + nGuard + nTrain + 1);
-    const int count = leftEnd - leftBegin + rightEnd - rightBegin;
-    double alpha = 0;
-    if (count) {
-      if (integrationCpis == 1)
-        alpha = count * (pow(pfa, -1.0 / count) - 1);
-      else {
-        auto& cached = integratedAlpha.at(std::size_t(count));
-        if (!std::isfinite(cached))
-          cached = blah2::detection::integrated_cfar::alpha(
-            pfa, uint32_t(count), integrationCpis);
-        alpha = cached;
+  if (cachedIntegratedAlpha.empty())
+    cachedIntegratedAlpha.assign(std::size_t(2 * nTrain + 1),
+      std::numeric_limits<double>::quiet_NaN());
+  auto& integratedAlpha = cachedIntegratedAlpha;
+  if (cachedDelayBins != nDelayBins) {
+    cachedWindows.clear();
+    cachedWindows.reserve(nDelayBins);
+    for (int j = 0; j < nDelayBins; ++j) {
+      const int leftBegin = std::max(0, j - nGuard - nTrain);
+      const int leftEnd = std::max(0, j - nGuard);
+      const int rightBegin = std::min(nDelayBins, j + nGuard + 1);
+      const int rightEnd = std::min(nDelayBins, j + nGuard + nTrain + 1);
+      const int count = leftEnd - leftBegin + rightEnd - rightBegin;
+      double alpha = 0;
+      if (count) {
+        if (integrationCpis == 1)
+          alpha = count * (pow(pfa, -1.0 / count) - 1);
+        else {
+          auto& cached = integratedAlpha.at(std::size_t(count));
+          if (!std::isfinite(cached))
+            cached = blah2::detection::integrated_cfar::alpha(
+              pfa, uint32_t(count), integrationCpis);
+          alpha = cached;
+        }
       }
+      cachedWindows.push_back({leftBegin, leftEnd, rightBegin, rightEnd, count, alpha});
     }
-    windows.push_back({leftBegin, leftEnd, rightBegin, rightEnd, count, alpha});
+    cachedDelayBins = nDelayBins;
   }
+  const auto& windows = cachedWindows;
 
   // store detections temporarily
   std::vector<double> delay;
