@@ -168,12 +168,12 @@ class NativeOutputPathwayContract(unittest.TestCase):
         # full raster before the publisher can apply display cadence/limits.
         self.assertIn("bool serializeMap=true", coordinator)
         self.assertIn("if(serializeMap)result.map=json::map", coordinator)
-        self.assertIn("config.replayPrimaryParity||bool(qualificationObserver));", radar)
+        self.assertIn("config.offlineReplay);", radar)
         # Direct displays receive a bounded raster every CPI because that UI
         # does not cache metadata-only frames. Channelized views own a cache.
         self.assertIn("const bool publishFullMap = !multiIlluminatorEnabled ||", main)
         self.assertIn("(!recoveringBacklog && fullMapCadence);", main)
-        self.assertEqual(main.count("framePublication.publishFullMap, !replayQualificationActive && !saveMapRequested)"), 2)
+        self.assertEqual(main.count("framePublication.publishFullMap, !state)"), 2)
         # Research saves remain full-resolution and are not presentation JSON.
         self.assertIn("publication.timestampMs, true, false", main)
 
@@ -238,7 +238,7 @@ class NativeOutputPathwayContract(unittest.TestCase):
         self.assertTrue("if(residentMode)throw" in resident_guard)
         # Only coherent resident products need this template. Noncoherent
         # resident frontends feed the canonical shared FP64 host products.
-        self.assertIn("if ((coherentFusion||canonicalResident||!residentHostProducts) && residentTemplateNeeded) multiConfig.residentProductTemplate = residentConfig", main)
+        self.assertIn("if ((coherentFusion||canonicalResident||!residentHostProducts) && residentMode) multiConfig.residentProductTemplate = residentConfig", main)
         radar = (ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text()
         self.assertIn("if (residentRequired && !residentProductRoute)", radar)
         self.assertIn("requires a qualified resident backend", radar)
