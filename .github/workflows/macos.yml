@@ -41,6 +41,11 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Configure persistent self-hosted ccache
+        if: startsWith(runner.name, 'vectorwarp-')
+        run: |
+          mkdir -p "$HOME/.cache/vectorwarp-ccache"
+          echo "CCACHE_DIR=$HOME/.cache/vectorwarp-ccache" >> "$GITHUB_ENV"
       - name: Restore ccache
         if: "!startsWith(runner.name, 'vectorwarp-')"
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -56,6 +61,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-macos-${{ runner.arch }}-
       - name: Install open-source build dependencies
         run: |
           formulae=(cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
@@ -164,6 +176,11 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Configure persistent self-hosted ccache
+        if: startsWith(runner.name, 'vectorwarp-')
+        run: |
+          mkdir -p "$HOME/.cache/vectorwarp-ccache"
+          echo "CCACHE_DIR=$HOME/.cache/vectorwarp-ccache" >> "$GITHUB_ENV"
       - name: Restore ccache
         if: "!startsWith(runner.name, 'vectorwarp-')"
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -180,6 +197,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-macos-${{ runner.arch }}-
       - name: Install runtime and Kraken build dependencies
         if: "!startsWith(runner.name, 'vectorwarp-')"
         run: brew install cmake ninja ccache pkgconf rapidyaml cpp-httplib armadillo fftw eigen uhd hackrf libusb vulkan-loader molten-vk glslang
@@ -248,9 +272,15 @@ jobs:
           }
           run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
           run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
-          flush_tracks
-          run_track "API and DOM regressions" run_api_regressions
-          flush_tracks
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            # High-core self-hosted ARM64 Mac runs API/DOM regressions in the same parallel batch.
+            run_track "API and DOM regressions" run_api_regressions
+            flush_tracks
+          else
+            flush_tracks
+            run_track "API and DOM regressions" run_api_regressions
+            flush_tracks
+          fi
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve hosted GPU loader diagnostics
         if: always()
@@ -287,6 +317,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-macos-${{ runner.arch }}-
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Restore Playwright Chromium cache
@@ -361,6 +398,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-macos-${{ runner.arch }}-
       - name: Install runtime dependencies
         if: "!startsWith(runner.name, 'vectorwarp-')"
         run: brew install rapidyaml cpp-httplib armadillo fftw uhd hackrf libusb vulkan-loader molten-vk glslang

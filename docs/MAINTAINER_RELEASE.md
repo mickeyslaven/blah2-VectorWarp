@@ -53,19 +53,64 @@ sudo env "PATH=$PATH" bash script/test-installed-package.sh \
 
 Use the base image matching the package being tested.
 
-## Publish a release
+## Publish a release (Tag-Last flow)
 
-1. Merge passing changes to `main`, freeze that exact commit, and complete the
-   final artifact qualification and live soak below. Only then create an
-   immutable `vMAJOR.MINOR.PATCH` tag at the qualified commit.
-2. `release-packages.yml` builds and checks the DEB and RPM matrix. Signing and
-   draft publication require an explicit dispatch with `publish` enabled at
-   the qualified release tag; an ordinary merge or tag does not authorize it.
-3. The macOS release agent verifies the exact tag, signs and notarizes the Mac
-   package, attaches its source and receipt, and publishes the complete draft.
-4. `publish-package-repository.yml` verifies the release, signs APT/DNF
+Never create or push a `vMAJOR.MINOR.PATCH` tag until every platform build,
+physical GPU qualification, and live soak is already green for the exact pinned
+`main` commit SHA. Tagging is strictly the final ~2-minute signing and
+publication step, preventing burned immutable version numbers when a single
+platform or audit check needs a fix.
+
+1. Merge passing changes to `main` (including synced `CITATION.cff`, `README.md`
+   metadata, and `HOMEBREW_VERSION` in `.github/workflows/homebrew.yml`) and
+   freeze that exact commit SHA.
+2. In parallel on `main`, run and verify:
+   - Automatic `main` workflows (`ci.yml`, `macos.yml`, `homebrew.yml`,
+     `kraken-bundled.yml`).
+   - Explicit `workflow_dispatch` on `main` of `release-packages.yml` with
+     `version=MAJOR.MINOR.PATCH` and `publish=false` (pulls pre-baked GHCR
+     builder images from `build-linux-builder-images.yml` with automatic
+     local-install fallback, warm `vcpkg`/`ccache`/Node/Playwright caches, and
+     verified same-commit package reuse unless `force_rebuild=true`).
+   - Explicit `workflow_dispatch` on `main` of `macos-standalone.yml` (verifies
+     both ARM64 and Intel standalone runtimes before any tag exists).
+   - Explicit `workflow_dispatch` on `main` of `gpu-qualification.yml` (reuses
+     verified physical FP32+FP64 receipts automatically when the deterministic
+     `gpu_qual` input hash from `script/compute_ci_input_hashes.py` matches a
+     prior authenticated `main` pass; set `force_gpu_qual=true` to force a
+     fresh physical run).
+3. Complete the bounded live soak against the exact `unsigned-package-*`
+   artifacts from step 2 (see below).
+4. Run the Tag-Last preflight gate locally against that exact `main` commit
+   before creating any tag:
+
+   ```sh
+   python3 script/verify-release-readiness.py \
+     --version MAJOR.MINOR.PATCH \
+     --candidate-run-id <CANDIDATE_RUN_ID> \
+     --soak-receipt /path/to/soak-receipt.json \
+     --print-commands
+   ```
+
+   This refuses tagging unless the checkout is clean, the tag does not already
+   exist locally or on `origin`, `CITATION.cff` and `homebrew.yml` match the
+   version, every required `main` workflow (including `macos-standalone.yml`,
+   `gpu-qualification.yml`, and `release-packages.yml`) is green for the exact
+   commit SHA, and the soak receipt binds the exact candidate run.
+5. Only after `verify-release-readiness.py` passes, create and push the
+   immutable `vMAJOR.MINOR.PATCH` tag at that exact commit:
+   - `macos-standalone.yml` on the tag detects the already-verified exact-SHA
+     `main` run and promotes its verified encrypted runtimes & diagnostics in
+     ~20 seconds without rebuilding (unless `force_rebuild=true`).
+   - Dispatch `release-packages.yml` from `vMAJOR.MINOR.PATCH` with
+     `publish=true`, `candidate_run_id`, and `soak_receipt` to sign RPMs and
+     create the draft release without rebuilding (~2 minutes).
+6. The macOS release agent verifies the exact tag (accepting the promoted tag
+   or exact-SHA `main` standalone run), signs and notarizes the Mac package,
+   attaches its source and receipt, and publishes the complete draft.
+7. `publish-package-repository.yml` verifies the release, signs APT/DNF
    metadata, and deploys the download page through Pages.
-5. Verify the public install page, package matrix, checksums, signing key, and
+8. Verify the public install page, package matrix, checksums, signing key, and
    clean-host installation.
 
 ### Citation metadata and Zenodo DOI

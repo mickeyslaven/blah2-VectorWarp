@@ -6,6 +6,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force a fresh standalone build even when an exact-SHA main run already passed'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +27,9 @@ jobs:
   runtime:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
     name: Standalone runtime (${{ matrix.arch }})
+    permissions:
+      contents: read
+      actions: read
     runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -49,8 +57,64 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - id: tag-reuse
+        name: Promote already-verified exact-SHA main standalone artifacts on Tag-Last push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          HAS_RECIPIENT_CERT: ${{ vars.VECTORWARP_STANDALONE_RECIPIENT_CERT != '' && 'true' || 'false' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$GITHUB_REF_TYPE" == tag && "$FORCE_REBUILD" != true ]]; then
+            mkdir -p build
+            if python3 script/verify-release-ci.py --source-sha "$GITHUB_SHA" \
+              --workflows macos-standalone.yml --branch main \
+              --output build/main-macos-standalone.json >/dev/null 2>&1; then
+              main_run_id=$(jq -er '.workflows[0].runId' build/main-macos-standalone.json)
+              mkdir -p build/tag-promote-diag
+              if gh run download "$main_run_id" --name "standalone-runtime-diagnostics-${ARCH}" --dir build/tag-promote-diag; then
+                diag_ok=true
+                python3 - "$GITHUB_SHA" "$ARCH" <<'PY' || diag_ok=false
+          import json, pathlib, sys
+          sha, arch = sys.argv[1], sys.argv[2]
+          root = pathlib.Path("build/tag-promote-diag")
+          manifest = json.loads((root / "standalone runtime/standalone.json").read_text())
+          if manifest.get("source_id") != sha or manifest.get("arch") != arch:
+              raise SystemExit("standalone.json source_id/arch mismatch")
+          closure = root / f"macos-source-closure-{arch}.tar.gz"
+          if not closure.is_file() or closure.stat().st_size == 0:
+              raise SystemExit("missing source closure")
+          PY
+                enc_ok=true
+                if [[ "$HAS_RECIPIENT_CERT" == true && "$diag_ok" == true ]]; then
+                  mkdir -p build/tag-promote-enc
+                  if gh run download "$main_run_id" --name "standalone-encrypted-${ARCH}-${GITHUB_SHA}" --dir build/tag-promote-enc; then
+                    cp -a build/tag-promote-enc/. build/
+                    test -f "build/standalone-${ARCH}.cms" -a -f "build/standalone-${ARCH}.transfer.json" || enc_ok=false
+                  else
+                    enc_ok=false
+                  fi
+                fi
+                if [[ "$diag_ok" == true && "$enc_ok" == true ]]; then
+                  cp -a build/tag-promote-diag/. build/
+                  reused=true
+                  echo "Tag-Last fast promotion: reused verified main macos-standalone run ${main_run_id} for ${ARCH} @ ${GITHUB_SHA}." >> "$GITHUB_STEP_SUMMARY"
+                else
+                  rm -rf build
+                fi
+              fi
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Configure persistent ccache on self-hosted runner
+        if: steps.tag-reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
+        run: |
+          mkdir -p "$HOME/.cache/vectorwarp-ccache"
+          echo "CCACHE_DIR=$HOME/.cache/vectorwarp-ccache" >> "$GITHUB_ENV"
       - name: Restore ccache for non-tag standalone builds
-        if: github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
+        if: steps.tag-reuse.outputs.reused != 'true' && github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
@@ -58,13 +122,38 @@ jobs:
           restore-keys: |
             ccache-macos-standalone-${{ matrix.runner }}-
             ccache-macos-${{ matrix.runner }}-
+      - name: Restore npm cache
+        if: steps.tag-reuse.outputs.reused != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-macos-standalone-${{ matrix.runner }}-${{ hashFiles('api/package-lock.json') }}
+          restore-keys: |
+            npm-macos-standalone-${{ matrix.runner }}-
+      - name: Restore verified Node 24 archive cache
+        if: steps.tag-reuse.outputs.reused != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vectorwarp-node-cache
+          key: node-darwin-${{ matrix.node_arch }}-${{ hashFiles('packaging/node-runtime.env') }}
       - name: Install build-host dependencies
+        if: steps.tag-reuse.outputs.reused != 'true'
         id: brew-deps
         run: |
-          brew install cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk
-          # Intel runners already link python.org's 3.12 into /usr/local/bin.
-          # The formula uses the explicit Homebrew opt path and needs no links.
-          brew install --skip-link python@3.12
+          formulae=(cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            missing=()
+            for f in "${formulae[@]}"; do
+              brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f")
+            done
+            ((${#missing[@]} == 0)) || brew install "${missing[@]}"
+            brew list --versions python@3.12 >/dev/null 2>&1 || brew install --skip-link python@3.12
+          else
+            brew install "${formulae[@]}"
+            # Intel runners already link python.org's 3.12 into /usr/local/bin.
+            # The formula uses the explicit Homebrew opt path and needs no links.
+            brew install --skip-link python@3.12
+          fi
           mkdir -p build/standalone-provenance
           brew list --versions asio cpp-httplib eigen rapidjson vulkan-headers > build/standalone-provenance/header-input-versions.txt
           cp "$(brew --prefix cpp-httplib)/.brew/cpp-httplib.rb" build/standalone-provenance/cpp-httplib-formula.rb
@@ -73,12 +162,13 @@ jobs:
           printf 'uhd_deps_key=%s\n' "$uhd_deps_key" >> "$GITHUB_OUTPUT"
       - name: Restore cached vectorwarp-uhd Cellar for non-tag builds
         id: uhd-cache
-        if: github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
+        if: steps.tag-reuse.outputs.reused != 'true' && github.ref_type != 'tag' && (matrix.runner != 'macos-15' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.brew-deps.outputs.cellar }}/vectorwarp-uhd
           key: vectorwarp-uhd-${{ matrix.runner }}-${{ hashFiles('packaging/homebrew/vectorwarp-uhd.rb') }}-${{ steps.brew-deps.outputs.uhd_deps_key }}
       - name: Install pinned vectorwarp-uhd formula
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           brew tap | grep -qx vectorwarp/release-build || brew tap-new vectorwarp/release-build
           tap_root="$(brew --repository vectorwarp/release-build)"
@@ -92,6 +182,7 @@ jobs:
             brew install --formula vectorwarp/release-build/vectorwarp-uhd
           fi
       - name: Verify and select patched Node 24
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           source packaging/node-runtime.env
@@ -101,20 +192,26 @@ jobs:
             *) exit 2 ;;
           esac
           archive="node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
-          curl --fail --location --proto '=https' --tlsv1.2 "$NODE_BASE_URL/$archive" --output "$RUNNER_TEMP/$archive"
-          printf '%s  %s\n' "$node_sha" "$RUNNER_TEMP/$archive" | shasum -a 256 --check
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$archive"
+          cache_dir="$RUNNER_TEMP/vectorwarp-node-cache"
+          mkdir -p "$cache_dir"
+          if [[ ! -f "$cache_dir/$archive" ]] || ! printf '%s  %s\n' "$node_sha" "$cache_dir/$archive" | shasum -a 256 --check >/dev/null 2>&1; then
+            curl --fail --location --proto '=https' --tlsv1.2 "$NODE_BASE_URL/$archive" --output "$cache_dir/$archive"
+          fi
+          printf '%s  %s\n' "$node_sha" "$cache_dir/$archive" | shasum -a 256 --check
+          tar -C "$RUNNER_TEMP" -xzf "$cache_dir/$archive"
           node_root="$RUNNER_TEMP/${archive%.tar.gz}"
           "$node_root/bin/node" script/check-node-version.js
           echo "$node_root/bin" >> "$GITHUB_PATH"
           echo "VECTORWARP_STANDALONE_NODE=$node_root/bin/node" >> "$GITHUB_ENV"
       - name: Build CPU, GPU, and open receiver adapters
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           python3 script/artifact-plan.py checkout VkFFT build/VkFFT
           BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)"
           if [[ ${VECTORWARP_CCACHE:-0} == 1 ]]; then ccache -s || true; fi
       - name: Stage and audit standalone runtime
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           node="$VECTORWARP_STANDALONE_NODE"
           python="$(brew --prefix python@3.12)/bin/python3.12"
@@ -155,6 +252,7 @@ jobs:
           done
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Export exact corresponding-source closure
+        if: steps.tag-reuse.outputs.reused != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -306,6 +404,7 @@ jobs:
             --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}" \
             --output "build/macos-source-closure-${{ matrix.arch }}.tar.gz"
       - name: Record original-build GPU driver control
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --evidence build/source-driver-probe
           icd="$GITHUB_WORKSPACE/build/standalone runtime/share/vulkan/icd.d/MoltenVK_icd.json"
@@ -314,6 +413,7 @@ jobs:
             MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --evidence build/source-compatibility-control
           fi
       - name: Verify replay, configuration, and standalone isolation
+        if: steps.tag-reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           test "$GITHUB_ACTIONS" = true
@@ -402,7 +502,12 @@ jobs:
         if: vars.VECTORWARP_STANDALONE_RECIPIENT_CERT != ''
         env:
           RECIPIENT_CERT: ${{ vars.VECTORWARP_STANDALONE_RECIPIENT_CERT }}
+          TAG_REUSED: ${{ steps.tag-reuse.outputs.reused }}
         run: |
+          if [[ "$TAG_REUSED" == true ]]; then
+            echo "Encrypted runtime already verified and promoted from main run."
+            exit 0
+          fi
           certificate="$RUNNER_TEMP/vectorwarp-recipient.pem"
           printf '%s\n' "$RECIPIENT_CERT" > "$certificate"
           python3 script/transfer-macos-runtime.py encrypt --runtime 'build/standalone runtime' --certificate "$certificate" --output 'build/standalone-${{ matrix.arch }}.cms' --metadata 'build/standalone-${{ matrix.arch }}.transfer.json'

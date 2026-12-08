@@ -18568,6 +18568,286 @@
       "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
       "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
       "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "changes": {
+        "context_characters:build-release": [
+          671264,
+          689291
+        ],
+        "context_characters:build-release/contracts": [
+          425402,
+          456754
+        ],
+        "context_characters:installation": [
+          188761,
+          190529
+        ],
+        "context_characters:operational-tools": [
+          831930,
+          857311
+        ],
+        "context_characters:operational-tools/contracts": [
+          699450,
+          919882
+        ],
+        "context_characters:production": [
+          9889548,
+          9964415
+        ],
+        "context_characters:release-ci": [
+          182092,
+          211783
+        ],
+        "context_characters:release-ci/contracts": [
+          378914,
+          416908
+        ],
+        "context_contract:build-release->packaging/artifact-plan.json": [
+          0,
+          1
+        ],
+        "context_contract:build-release->script/compute_ci_input_hashes.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->packaging/node-runtime.env": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/build-kraken-macos.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/build-linux-builder-images.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/collect-macos-standalone-provenance.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/download-previous-package.sh": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/export-homebrew-formula-inputs.rb": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/export-macos-source-closure.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/install-release.sh": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/macos-license-inventory.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/package-macos-standalone.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/replay_session.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/stage-kraken-kit.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/stage-rspduo-kit.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/transfer-macos-runtime.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/vectorwarp-build-sdrplay-macos.js": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/vectorwarp-build-sdrplay-macos.sh": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/vectorwarp-kraken-macos.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/vectorwarp-macos.py": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/vectorwarp-prepare-sdrplay.js": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->script/vectorwarp-sdrplay-service.py": [
+          0,
+          1
+        ],
+        "context_contract:release-ci->packaging/artifact-plan.json": [
+          0,
+          1
+        ],
+        "context_contract:release-ci->packaging/linux-builders/deps-deb.txt": [
+          0,
+          1
+        ],
+        "context_contract:release-ci->packaging/linux-builders/deps-rpm.txt": [
+          0,
+          1
+        ],
+        "context_contract:release-ci->script/build-linux-builder-images.py": [
+          0,
+          1
+        ],
+        "context_contract:release-ci->script/compute_ci_input_hashes.py": [
+          0,
+          1
+        ],
+        "context_files:build-release": [
+          44,
+          46
+        ],
+        "context_files:build-release/contracts": [
+          37,
+          39
+        ],
+        "context_files:installation": [
+          53,
+          57
+        ],
+        "context_files:operational-tools": [
+          60,
+          61
+        ],
+        "context_files:operational-tools/contracts": [
+          33,
+          53
+        ],
+        "context_files:production": [
+          674,
+          682
+        ],
+        "context_files:release-ci": [
+          11,
+          12
+        ],
+        "context_files:release-ci/contracts": [
+          35,
+          40
+        ],
+        "context_imports:build-release": [
+          67,
+          70
+        ],
+        "context_imports:operational-tools": [
+          42,
+          68
+        ],
+        "context_imports:release-ci": [
+          51,
+          61
+        ],
+        "context_lines:build-release": [
+          12960,
+          13426
+        ],
+        "context_lines:build-release/contracts": [
+          8583,
+          9310
+        ],
+        "context_lines:installation": [
+          3641,
+          3722
+        ],
+        "context_lines:operational-tools": [
+          14766,
+          15423
+        ],
+        "context_lines:operational-tools/contracts": [
+          12267,
+          16701
+        ],
+        "context_lines:production": [
+          181590,
+          183414
+        ],
+        "context_lines:release-ci": [
+          3485,
+          4105
+        ],
+        "context_lines:release-ci/contracts": [
+          7233,
+          8183
+        ],
+        "context_tokens:build-release": [
+          167517,
+          171794
+        ],
+        "context_tokens:build-release/contracts": [
+          100502,
+          108755
+        ],
+        "context_tokens:installation": [
+          49427,
+          49933
+        ],
+        "context_tokens:operational-tools": [
+          203465,
+          209583
+        ],
+        "context_tokens:operational-tools/contracts": [
+          170405,
+          224213
+        ],
+        "context_tokens:production": [
+          2505073,
+          2523096
+        ],
+        "context_tokens:release-ci": [
+          43096,
+          50218
+        ],
+        "context_tokens:release-ci/contracts": [
+          98758,
+          108631
+        ],
+        "files:.github": [
+          11,
+          12
+        ],
+        "files:packaging": [
+          19,
+          23
+        ],
+        "files:script": [
+          114,
+          117
+        ],
+        "lines:.github": [
+          3485,
+          4105
+        ],
+        "lines:packaging": [
+          1675,
+          1756
+        ],
+        "lines:script": [
+          28511,
+          29634
+        ]
+      },
+      "owner": "ci/release-pipeline-speedup: input-hashed reuse, Tag-Last release gate, and GHCR Linux builders, 2026-12-08",
+      "purpose": "Add deterministic git-tree CI input hashing and fail-closed GPU reuse (script/compute_ci_input_hashes.py), Tag-Last release readiness preflight (script/verify-release-readiness.py), pre-baked GHCR Linux builder images (packaging/linux-builders/*, script/build-linux-builder-images.py, .github/workflows/build-linux-builder-images.yml), and cross-workflow caching/parallelism speedups with zero test degradation.",
+      "rejected_reuse": "Reused existing verify-release-ci.py, verify-release-citation.py, verify-release-soak.py, verify_qualification_receipts.py, and artifact-plan.py contracts; only new orthogonal capabilities (input hashing, GHCR builder image resolution/workflow, and pre-tag readiness checks) were added.",
+      "cleanup_plan": "Exact post-implementation ceilings; consolidate further if legacy Debian 12 / Fedora 43 targets or duplicate CI checks are retired in a follow-up."
     }
   ],
   "context_snapshot": {

@@ -72,11 +72,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-sha", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--exclude-run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+    parser.add_argument("--workflows", nargs="+", default=list(WORKFLOWS))
+    parser.add_argument("--branch", default="main")
     parser.add_argument("--output", type=Path, default=Path("release-ci-provenance.json"))
     args = parser.parse_args()
     require(os.environ.get("GITHUB_REPOSITORY", REPOSITORY) == REPOSITORY,
             "release CI must use the canonical repository")
-    receipt = collect(args.source_sha, args.exclude_run_id)
+    receipt = collect(args.source_sha, args.exclude_run_id, workflows=tuple(args.workflows), branch=args.branch)
     args.output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     print(f"All {len(receipt['workflows'])} hosted workflows passed for {args.source_sha}")
 

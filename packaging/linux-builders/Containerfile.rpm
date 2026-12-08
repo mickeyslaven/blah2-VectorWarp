@@ -1,0 +1,8 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY packaging/linux-builders/deps-rpm.txt /usr/local/share/vectorwarp-builder-deps.txt
+RUN pkgs="$(grep -vE '^[[:space:]]*(#|$)' /usr/local/share/vectorwarp-builder-deps.txt | tr '\n' ' ')" && \
+    dnf --assumeyes --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install $pkgs && \
+    dnf clean all && \
+    git config --global --add safe.directory /src
+ENV VECTORWARP_PREBAKED_BUILDER=1

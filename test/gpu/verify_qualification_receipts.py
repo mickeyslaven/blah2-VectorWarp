@@ -7,6 +7,7 @@ to a successful workflow_dispatch run of gpu-qualification.yml at sourceSha.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,14 +16,74 @@ import re
 if not __debug__:
     raise RuntimeError("GPU receipt validation cannot run with Python assertions disabled")
 
+ROOT = Path(__file__).resolve().parents[2]
 RECEIVERS = {"RspDuo", "Usrp", "HackRF", "Kraken"}
 REQUIREMENTS_PATH = Path(__file__).with_name("unified_qualification_requirements.json")
 REQUIREMENTS = json.loads(REQUIREMENTS_PATH.read_text())
 CONTRACT_SHA256 = hashlib.sha256(REQUIREMENTS_PATH.read_bytes()).hexdigest()
+REUSE_ATTESTATION_SCHEMA = "vectorwarp-gpu-reuse-attestation-v1"
 
 
 def sha256(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _input_hasher():
+    spec = importlib.util.spec_from_file_location(
+        "compute_ci_input_hashes", ROOT / "script/compute_ci_input_hashes.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_reuse_attestation(attestation, target_source_sha, repo_root=ROOT):
+    """Fail-closed validation of an input-hashed GPU qualification reuse attestation."""
+    assert isinstance(attestation, dict), "reuse attestation must be a JSON object"
+    assert attestation.get("schema") == REUSE_ATTESTATION_SCHEMA, "unsupported reuse attestation schema"
+    assert attestation.get("surface") == "gpu_qual", "reuse attestation surface must be gpu_qual"
+    assert attestation.get("targetSourceSha") == target_source_sha, "reuse attestation target commit mismatch"
+    origin = attestation.get("originSourceSha")
+    assert isinstance(origin, str) and re.fullmatch(r"[0-9a-f]{40}", origin), "invalid reuse origin commit"
+    assert type(attestation.get("originRunId")) is int and attestation["originRunId"] > 0, "invalid reuse origin run ID"
+    assert type(attestation.get("originRunAttempt")) is int and attestation["originRunAttempt"] > 0, "invalid reuse origin run attempt"
+    input_hash = attestation.get("inputHash")
+    assert sha256(input_hash), "invalid reuse inputHash"
+    hasher = _input_hasher()
+    try:
+        hasher.verify_same_surface(
+            "gpu_qual",
+            origin,
+            target_source_sha,
+            expected_hash=input_hash,
+            root=Path(repo_root),
+        )
+    except Exception as exc:
+        raise AssertionError(f"GPU qualification reuse rejected: {exc}") from exc
+    return origin
+
+
+def validate_receipt_directory(receipts_dir, source_sha, repo_root=ROOT):
+    """Validate physical GPU receipts (direct or input-hash reused) in a directory."""
+    assert re.fullmatch(r"[0-9a-f]{40}", source_sha)
+    receipts_dir = Path(receipts_dir)
+    paths = sorted(receipts_dir.rglob("gpu-product-parity-*.json"))
+    feature_paths = sorted(receipts_dir.rglob("gpu-unified-features-*.json"))
+    attestation_paths = sorted(receipts_dir.rglob("gpu-reuse-attestation.json"))
+    effective_source_sha = source_sha
+    reused = False
+    if attestation_paths:
+        assert len(attestation_paths) == 2, "reuse requires matching attestations for both fp32 and fp64"
+        attestations = [json.loads(path.read_text()) for path in attestation_paths]
+        assert attestations[0] == attestations[1], "fp32 and fp64 reuse attestations disagree"
+        effective_source_sha = validate_reuse_attestation(attestations[0], source_sha, repo_root=repo_root)
+        reused = True
+    feature_receipts = [json.loads(path.read_text()) for path in feature_paths]
+    validate_pair([json.loads(path.read_text()) for path in paths], effective_source_sha,
+                  feature_receipts)
+    for path, receipt in zip(feature_paths, feature_receipts):
+        validate_evidence_files(receipt, path)
+    return {"reused": reused, "effectiveSourceSha": effective_source_sha}
 
 
 def validate(receipt, source_sha, feature_class):
@@ -223,15 +284,14 @@ def main():
         return
     if args.receipts is None or args.source_sha is None:
         parser.error("--receipts and --source-sha are required unless printing --requirements")
-    assert re.fullmatch(r"[0-9a-f]{40}", args.source_sha)
-    paths = sorted(args.receipts.rglob("gpu-product-parity-*.json"))
-    feature_paths = sorted(args.receipts.rglob("gpu-unified-features-*.json"))
-    feature_receipts = [json.loads(path.read_text()) for path in feature_paths]
-    validate_pair([json.loads(path.read_text()) for path in paths], args.source_sha,
-                  feature_receipts)
-    for path, receipt in zip(feature_paths, feature_receipts):
-        validate_evidence_files(receipt, path)
-    print("Required Linux FP32-only + FP64 product parity and unified feature evidence match the exact source and artifact.")
+    result = validate_receipt_directory(args.receipts, args.source_sha)
+    if result["reused"]:
+        print(
+            "Required Linux FP32-only + FP64 product parity and unified feature evidence "
+            f"verified via input-hash reuse from {result['effectiveSourceSha']}."
+        )
+    else:
+        print("Required Linux FP32-only + FP64 product parity and unified feature evidence match the exact source and artifact.")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,112 @@
+name: Build pre-baked Linux builder images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/linux-builders/**'
+      - 'packaging/artifact-plan.json'
+      - 'test/packaging/apt-install-with-retry.sh'
+      - '.github/workflows/build-linux-builder-images.yml'
+  schedule:
+    # Weekly refresh for base OS security updates without blocking releases.
+    - cron: '17 6 * * 0'
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Rebuild and push images even when the exact deps-hash tag already exists in GHCR'
+        type: boolean
+        default: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-builder-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Compute builder image matrix and dependency hashes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: matrix
+        name: Emit deterministic per-distro builder matrix
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          matrix=$(python3 script/build-linux-builder-images.py --owner "$OWNER" matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Pre-bake ${{ matrix.distro }} (${{ matrix.node_arch }}) builder
+    needs: plan
+    if: github.repository == 'mickeyslaven/blah2-VectorWarp' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends podman
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | podman login ghcr.io --username "$OWNER" --password-stdin
+      - name: Build and push pre-baked builder image when deps hash is absent
+        env:
+          IMAGE_REF: ${{ matrix.image_ref }}
+          LATEST_REF: ${{ matrix.latest_ref }}
+          BASE_IMAGE: ${{ matrix.base_image }}
+          CONTAINERFILE: ${{ matrix.containerfile }}
+          DISTRO: ${{ matrix.distro }}
+          NODE_ARCH: ${{ matrix.node_arch }}
+          DEPS_SHA256: ${{ matrix.deps_sha256 }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCE_REBUILD" != true && "$GITHUB_EVENT_NAME" != schedule ]]; then
+            if podman manifest inspect "$IMAGE_REF" >/dev/null 2>&1; then
+              echo "Pre-baked builder already exists in GHCR: $IMAGE_REF"
+              exit 0
+            fi
+          fi
+          podman build \
+            --pull=missing \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "io.vectorwarp.distro=${DISTRO}" \
+            --label "io.vectorwarp.node_arch=${NODE_ARCH}" \
+            --label "io.vectorwarp.deps_sha256=${DEPS_SHA256}" \
+            -t "$IMAGE_REF" \
+            -t "$LATEST_REF" \
+            -f "$CONTAINERFILE" \
+            .
+          podman push "$IMAGE_REF"
+          podman push "$LATEST_REF"

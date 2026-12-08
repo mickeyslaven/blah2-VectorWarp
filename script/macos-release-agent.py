@@ -62,7 +62,12 @@ def choose_release(releases):
 def reviewed_runs(tag, commit):
     gate = runpy.run_path(str(ROOT / "script/verify-release-ci.py"))
     gate['collect'](commit)
-    mac = gate['collect'](commit, workflows=('macos-standalone.yml',), branch=tag)['workflows'][0]
+    try:
+        mac = gate['collect'](commit, workflows=('macos-standalone.yml',), branch=tag)['workflows'][0]
+    except ValueError as error:
+        if f"no {tag} run for exact source" not in str(error):
+            raise
+        mac = gate['collect'](commit, workflows=('macos-standalone.yml',), branch='main')['workflows'][0]
     signed = gate['collect'](commit, workflows=('release-packages.yml',), branch=tag)['workflows'][0]
     jobs = json_command('gh', 'api', f"repos/{REPO}/actions/runs/{signed['runId']}/"
                         f"attempts/{signed['runAttempt']}/jobs?per_page=100")

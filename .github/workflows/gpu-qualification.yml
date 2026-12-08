@@ -3,6 +3,11 @@ name: Trusted unified GPU qualification
 # Dispatch only the protected default-branch revision; never run PR code on GPUs.
 on:
   workflow_dispatch:
+    inputs:
+      force_gpu_qual:
+        description: 'Force a fresh physical GPU build and qualification even if the gpu_qual input hash matches a verified prior pass'
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -22,7 +27,21 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.authorize.outputs.matrix }}
+      gpu_qual_hash: ${{ steps.hashes.outputs.gpu_qual_hash }}
+      reused: ${{ steps.reuse.outputs.reused }}
     steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: hashes
+        name: Compute deterministic GPU qualification input hash
+        run: |
+          set -euo pipefail
+          gpu_hash=$(python3 script/compute_ci_input_hashes.py surface gpu_qual --ref "$GITHUB_SHA" --raw)
+          printf 'gpu_qual_hash=%s\n' "$gpu_hash" >> "$GITHUB_OUTPUT"
+          printf 'gpu_qual input hash: `%s`\n' "$gpu_hash" >> "$GITHUB_STEP_SUMMARY"
       - id: authorize
         name: Require protected revision and runner classes
         env:
@@ -53,8 +72,60 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('matrix=' + json.dumps({'include': matrix}, separators=(',', ':')) + '\n')
           PY
+      - id: restore-gpu-cache
+        name: Check exact-hash verified GPU qualification cache
+        if: inputs.force_gpu_qual != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/gpu-receipts-cache
+          key: gpu-qual-receipts-v1-${{ steps.hashes.outputs.gpu_qual_hash }}
+      - id: reuse
+        name: Authenticate cached physical GPU receipts or fall back to full run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GPU_QUAL_HASH: ${{ steps.hashes.outputs.gpu_qual_hash }}
+          CACHE_HIT: ${{ steps.restore-gpu-cache.outputs.cache-hit }}
+          FORCE_GPU_QUAL: ${{ inputs.force_gpu_qual == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$FORCE_GPU_QUAL" != true && "$CACHE_HIT" == true ]]; then
+            if python3 script/compute_ci_input_hashes.py prepare-gpu-reuse \
+              --cache-dir build/gpu-receipts-cache \
+              --output-dir build/gpu-reused \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$GPU_QUAL_HASH" \
+              --repository "$GH_REPO" \
+              --branch "$DEFAULT_BRANCH"; then
+              reused=true
+              echo "Reusing verified physical GPU qualification receipts for unchanged gpu_qual hash $GPU_QUAL_HASH." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Cached GPU qualification failed strict reuse verification; falling back to fresh physical GPU qualification."
+              rm -rf build/gpu-reused
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Upload verified reused FP32 GPU receipts
+        if: steps.reuse.outputs.reused == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gpu-product-parity-fp32-${{ github.sha }}
+          path: build/gpu-reused/fp32/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload verified reused FP64 GPU receipts
+        if: steps.reuse.outputs.reused == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gpu-product-parity-fp64-${{ github.sha }}
+          path: build/gpu-reused/fp64/
+          if-no-files-found: error
+          retention-days: 30
   build:
     needs: authorize
+    if: needs.authorize.outputs.reused != 'true'
     runs-on: [self-hosted, Linux, X64, vectorwarp-strix-ci]
     timeout-minutes: 60
     env:
@@ -76,10 +147,11 @@ jobs:
         if: startsWith(runner.name, 'vectorwarp-')
         run: |
           if [[ -d /cache ]]; then
-            mkdir -p /cache/vcpkg /cache/ccache
+            mkdir -p /cache/vcpkg /cache/ccache /cache/deps
             echo "VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg" >> "$GITHUB_ENV"
             echo "VCPKG_BINARY_SOURCES=clear;files,/cache/vcpkg,readwrite" >> "$GITHUB_ENV"
             echo "CCACHE_DIR=/cache/ccache" >> "$GITHUB_ENV"
+            echo "VECTORWARP_DEPS_DIR=/cache/deps" >> "$GITHUB_ENV"
           fi
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -100,7 +172,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/vw-ccache
-          key: ccache-linux-gpu-qual-${{ github.sha }}
+          key: ccache-linux-gpu-qual-${{ needs.authorize.outputs.gpu_qual_hash }}
           restore-keys: |
             ccache-linux-gpu-qual-
             ccache-linux-ubuntu-24.04-
@@ -117,7 +189,11 @@ jobs:
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
           jobs="${VECTORWARP_CI_JOBS:-$(nproc)}"
           ((jobs > 8)) && jobs=8
-          script/build-native.sh --backend all --gpu on --test --jobs "$jobs" --build-dir build/gpu-qualification
+          deps_args=()
+          if [[ -n ${VECTORWARP_DEPS_DIR:-} ]]; then
+            deps_args=(--deps-dir "$VECTORWARP_DEPS_DIR")
+          fi
+          script/build-native.sh --backend all --gpu on --test --jobs "$jobs" --build-dir build/gpu-qualification "${deps_args[@]}"
           ccache -s || true
           python3 test/recording/processor_replay_test.py --binary build/gpu-qualification/artifact/bin/blah2
           tar -C build/gpu-qualification -czf build/unified-gpu-artifact.tar.gz artifact
@@ -132,6 +208,7 @@ jobs:
         run: rm -rf build
   qualify:
     needs: [authorize, build]
+    if: needs.authorize.outputs.reused != 'true'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -184,12 +261,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   acceptance:
-    needs: qualify
+    needs: [authorize, build, qualify]
+    if: always() && needs.authorize.result == 'success' && (needs.authorize.outputs.reused == 'true' || (needs.build.result == 'success' && needs.qualify.result == 'success'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -197,3 +276,33 @@ jobs:
           path: build/gpu-receipts
       - name: Require complete exact-artifact physical GPU receipts
         run: python3 test/gpu/verify_qualification_receipts.py --receipts build/gpu-receipts --source-sha "$GITHUB_SHA"
+      - name: Stage verified physical receipts for exact-hash cache
+        if: needs.authorize.outputs.reused != 'true'
+        env:
+          GPU_QUAL_HASH: ${{ needs.authorize.outputs.gpu_qual_hash }}
+        run: |
+          set -euo pipefail
+          rm -rf build/gpu-receipts-cache
+          mkdir -p build/gpu-receipts-cache/fp32 build/gpu-receipts-cache/fp64
+          cp -a "build/gpu-receipts/gpu-product-parity-fp32-${GITHUB_SHA}/." build/gpu-receipts-cache/fp32/
+          cp -a "build/gpu-receipts/gpu-product-parity-fp64-${GITHUB_SHA}/." build/gpu-receipts-cache/fp64/
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "gpu_qual",
+              "inputHash": os.environ["GPU_QUAL_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+          }
+          pathlib.Path("build/gpu-receipts-cache/reuse-provenance.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save verified physical GPU receipts to exact-hash cache
+        if: needs.authorize.outputs.reused != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/gpu-receipts-cache
+          key: gpu-qual-receipts-v1-${{ needs.authorize.outputs.gpu_qual_hash }}

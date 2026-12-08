@@ -174,10 +174,19 @@ def native_package(args, root=None, package_script=None, output_dir=None):
     with tempfile.TemporaryDirectory(prefix="vectorwarp-package-node-") as temporary:
         directory = Path(temporary)
         archive = directory / (name + ".tar.xz")
-        subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--tlsv1.2",
-                        pins["NODE_BASE_URL"] + "/" + archive.name, "--output", str(archive)], check=True)
-        if IDENTITY["file_hash"](archive) != pins[f"NODE_{args.node_arch.upper()}_SHA256"]:
-            raise ValueError("downloaded Node archive differs from reviewed pin")
+        expected_sha = pins[f"NODE_{args.node_arch.upper()}_SHA256"]
+        cache_dir = os.environ.get("VECTORWARP_NODE_CACHE_DIR", "").strip()
+        cached = Path(cache_dir) / archive.name if cache_dir else None
+        if cached is not None and cached.is_file() and IDENTITY["file_hash"](cached) == expected_sha:
+            shutil.copy2(cached, archive)
+        else:
+            subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--tlsv1.2",
+                            pins["NODE_BASE_URL"] + "/" + archive.name, "--output", str(archive)], check=True)
+            if IDENTITY["file_hash"](archive) != expected_sha:
+                raise ValueError("downloaded Node archive differs from reviewed pin")
+            if cached is not None:
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(archive, cached)
         subprocess.run(["tar", "-C", temporary, "-xf", str(archive)], check=True)
         node = directory / name
         environment = {**os.environ, "PATH": str(node / "bin") + os.pathsep + os.environ["PATH"]}

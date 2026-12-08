@@ -47,16 +47,31 @@ jobs:
         shell: bash
         run: |
           if command -v dnf >/dev/null; then
-            dnf -y install git gcc-c++ cmake ninja-build make patch python3 pkgconf-pkg-config eigen3-devel libusb1-devel openssl-devel zlib-devel binutils tar
+            dnf -y install ccache git gcc-c++ cmake ninja-build make patch python3 pkgconf-pkg-config eigen3-devel libusb1-devel openssl-devel zlib-devel binutils tar
           else
             apt-get update
-            apt-get install -y --no-install-recommends git g++ cmake ninja-build make patch python3 pkg-config libeigen3-dev libusb-1.0-0-dev libssl-dev zlib1g-dev binutils ca-certificates
+            apt-get install -y --no-install-recommends ccache git g++ cmake ninja-build make patch python3 pkg-config libeigen3-dev libusb-1.0-0-dev libssl-dev zlib1g-dev binutils ca-certificates
           fi
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
+      - name: Restore Kraken ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vw-ccache-kraken-distro
+          key: ccache-kraken-distro-${{ matrix.distro }}-${{ matrix.runner }}-${{ github.sha }}
+          restore-keys: |
+            ccache-kraken-distro-${{ matrix.distro }}-${{ matrix.runner }}-
       - name: Build pinned companion and run deterministic upstream tests
-        run: python3 script/build-kraken.py --jobs 2 --test --output-dir build/companion
+        env:
+          CCACHE_DIR: /tmp/vw-ccache-kraken-distro
+          CCACHE_MAXSIZE: 512M
+          CCACHE_COMPRESS: '1'
+          CCACHE_NOHASHDIR: '1'
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          PATH="/usr/lib/ccache:/usr/lib64/ccache:$PATH" python3 script/build-kraken.py --jobs "$(nproc)" --test --output-dir build/companion
+          ccache -s || true
       - name: Verify package lifecycle and binary provenance contracts
         run: python3 test/packaging/test_bundled_kraken.py -v
       - name: Upload provenance only

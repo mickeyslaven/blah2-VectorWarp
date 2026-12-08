@@ -47,6 +47,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-linux-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-linux-${{ runner.arch }}-
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install packaging and contract test tools
@@ -85,6 +92,8 @@ jobs:
           run_check python3 test/script/test_soak_identity.py -v
           run_check python3 test/packaging/test_ci_workflows.py -v
           run_check python3 test/packaging/test_release_ci.py -v
+          run_check python3 test/script/test_ci_input_hashes.py -v
+          run_check python3 test/script/test_release_readiness.py -v
           finish_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Run offline replay and qualification contract regressions
@@ -257,6 +266,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-linux-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-linux-${{ runner.arch }}-
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Restore Playwright Chromium cache
@@ -332,12 +348,13 @@ jobs:
         if: startsWith(runner.name, 'vectorwarp-')
         run: |
           if [[ -d /cache ]]; then
-            mkdir -p /cache/vcpkg /cache/ccache /cache/mesa /cache/vulkan
+            mkdir -p /cache/vcpkg /cache/ccache /cache/mesa /cache/vulkan /cache/deps
             echo "VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg" >> "$GITHUB_ENV"
             echo "VCPKG_BINARY_SOURCES=clear;files,/cache/vcpkg,readwrite" >> "$GITHUB_ENV"
             echo "CCACHE_DIR=/cache/ccache" >> "$GITHUB_ENV"
             echo "MESA_SHADER_CACHE_DIR=/cache/mesa" >> "$GITHUB_ENV"
             echo "VECTORWARP_VULKAN_CACHE_DIR=/cache/vulkan" >> "$GITHUB_ENV"
+            echo "VECTORWARP_CI_DEPS_DIR=/cache/deps" >> "$GITHUB_ENV"
           fi
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -346,6 +363,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-linux-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-linux-${{ runner.arch }}-
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install SDR and GPU build dependencies
@@ -383,14 +407,24 @@ jobs:
           key: swvulkan-${{ matrix.runner }}-${{ hashFiles('core/**', 'src/process/ambiguity/**', 'src/process/clutter/gpu/**') }}
           restore-keys: |
             swvulkan-${{ matrix.runner }}-
+      - name: Restore bootstrapped vcpkg and VkFFT checkouts
+        if: "!startsWith(runner.name, 'vectorwarp-')"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-deps
+          key: ci-deps-${{ matrix.runner }}-${{ hashFiles('packaging/artifact-plan.json', 'script/artifact-plan.py') }}
       - name: Bootstrap pinned dependencies
         run: |
-          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR" "$MESA_SHADER_CACHE_DIR" "$VECTORWARP_VULKAN_CACHE_DIR"
-          python3 script/artifact-plan.py checkout vcpkg build/ci-deps/vcpkg
-          build/ci-deps/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          deps_dir="${VECTORWARP_CI_DEPS_DIR:-$PWD/build/ci-deps}"
+          mkdir -p "$deps_dir" "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR" "$MESA_SHADER_CACHE_DIR" "$VECTORWARP_VULKAN_CACHE_DIR"
+          python3 script/artifact-plan.py checkout vcpkg "$deps_dir/vcpkg"
+          if [[ ! -x "$deps_dir/vcpkg/vcpkg" ]]; then
+            "$deps_dir/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          fi
           mkdir -p build/ci-manifest
           cp lib/vcpkg.json build/ci-manifest/vcpkg.json
-          python3 script/artifact-plan.py checkout VkFFT build/ci-deps/VkFFT
+          python3 script/artifact-plan.py checkout VkFFT "$deps_dir/VkFFT"
+          echo "RESOLVED_CI_DEPS_DIR=$deps_dir" >> "$GITHUB_ENV"
       - name: Configure unified native tests
         run: |
           cmake -G Ninja -S . -B build/ci \
@@ -400,9 +434,9 @@ jobs:
             -DBLAH2_ENABLE_HACKRF=ON -DBLAH2_ENABLE_RSPDUO=OFF \
             -DBLAH2_LOCAL_BUILD_RSPDUO=ON \
             -DBLAH2_GPU=ON -DBLAH2_GPU_ADVANCED=ON -DBLAH2_TEST_SOFTWARE_VULKAN=ON \
-            -DVKFFT_ROOT="$PWD/build/ci-deps/VkFFT" \
+            -DVKFFT_ROOT="$RESOLVED_CI_DEPS_DIR/VkFFT" \
             -DBLAH2_OUTPUT_DIR="$PWD/build/ci/bin" \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/build/ci-deps/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+            -DCMAKE_TOOLCHAIN_FILE="$RESOLVED_CI_DEPS_DIR/vcpkg/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_MANIFEST_DIR="$PWD/build/ci-manifest" \
             -DVCPKG_INSTALLED_DIR="$PWD/build/ci/vcpkg_installed" \
             -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
@@ -436,6 +470,13 @@ jobs:
           ccache -s || true
       - name: Package built binaries and CTest metadata
         run: |
+          if [[ "$RESOLVED_CI_DEPS_DIR" != "$PWD/build/ci-deps" ]]; then
+            mkdir -p build/ci-deps/vcpkg/scripts
+            cp -a "$RESOLVED_CI_DEPS_DIR/VkFFT" build/ci-deps/VkFFT
+            cp -a "$RESOLVED_CI_DEPS_DIR/vcpkg/.vcpkg-root" build/ci-deps/vcpkg/.vcpkg-root
+            cp -a "$RESOLVED_CI_DEPS_DIR/vcpkg/scripts/buildsystems" build/ci-deps/vcpkg/scripts/buildsystems
+            cp -a "$RESOLVED_CI_DEPS_DIR/vcpkg/triplets" build/ci-deps/vcpkg/triplets
+          fi
           tar --use-compress-program=zstd -cf build/native-test-bundle.tar.zst \
             --exclude='build/ci/CMakeFiles' \
             --exclude='*.o' \
@@ -508,6 +549,13 @@ jobs:
         with:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
+      - name: Restore npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-linux-${{ runner.arch }}-${{ hashFiles('api/package-lock.json', 'test/browser/package-lock.json') }}
+          restore-keys: |
+            npm-linux-${{ runner.arch }}-
       - name: Install prebuild API dependencies
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
       - name: Install native CTest runtime and standalone-CMake dependencies
