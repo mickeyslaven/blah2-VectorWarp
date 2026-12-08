@@ -334,8 +334,13 @@ void main() {
   for(uint k=lane;k<80u;k+=64u) shCross[k/5u][k%5u]=vec2(0.0);
   for(uint ph=0u;ph<phases;++ph) shTrainPow[ph][lane]=0.0;
   barrier();
-  uint localCount=0u;
-  float rootF=pool32[f.coeff.z].x;
+  // Closed-form O(1) training-cell count (eliminates 64-lane reduction + 6 barriers per family!).
+  uint loEnd=(center>f.coeff.x)?min(band0.y,center-f.coeff.x):0u;
+  uint leftCnt=(loEnd>band0.x)?(loEnd-band0.x):0u;
+  uint hiStart=max(band0.x,center+f.coeff.x+1u);
+  uint rightCnt=(band0.y>hiStart)?(band0.y-hiStart):0u;
+  uint trainCount=supported?(leftCnt+rightCnt):0u;
+  float invRootF=1.0/pool32[f.coeff.z].x;
   bool useFft=(phases==2u*depth);
   float dir=useFft?(pool32[f.coeff.y+(depth+1u)*depth+1u].y>=0.0?1.0:-1.0):1.0;
   for(uint pt=lane;pt<width+2u;pt+=64u) {
@@ -356,7 +361,7 @@ void main() {
       if(!bad && scale32>0.0) {
         float invScale=1.0/scale32;
         for(uint age=0u;age<depth;++age) values32[age]*=invScale;
-        outScale=scale32/rootF;
+        outScale=scale32*invRootF;
         if(useFft) {
           canonicalTransformF(values32,depth,dir,bins);
         } else {
@@ -367,36 +372,44 @@ void main() {
       }
     }
     bool isTrain=supported && pt>=band0.x && pt<band0.y && abs(int(pt)-int(center))>int(f.coeff.x);
-    if(isTrain) ++localCount;
     bool isC0=(pt==center);
     bool isC1=(center>0u && pt==center-1u);
     bool isC2=(center+1u<width && pt==center+1u);
     bool isC3=(pt==width);
     bool isC4=(pt==width+1u);
-    for(uint ph=0u;ph<phases;++ph) {
-      vec2 z;
-      if(bad) {
-        z=vec2(uintBitsToFloat(0x7fc00000u));
-      } else if(scale32>0.0) {
-        uint bin=useFft?(ph==0u?0u:(ph<=depth?ph+depth-1u:ph-depth)):0u;
-        z=bins[bin]*outScale;
-      } else {
-        z=vec2(0.0);
+    if(isTrain && !isC0 && !isC1 && !isC2 && !isC3 && !isC4) {
+      if(!bad && scale32>0.0) {
+        float outScale2=outScale*outScale;
+        for(uint ph=0u;ph<phases;++ph) {
+          uint bin=useFft?(ph==0u?0u:(ph<=depth?ph+depth-1u:ph-depth)):0u;
+          float pw=dot(bins[bin],bins[bin])*outScale2;
+          if(isnan(pw)||isinf(pw)) atomicOr(shErr,1u);
+          shTrainPow[ph][lane]+=pw;
+        }
       }
-      float pw=dot(z,z);
-      if(isnan(pw)||isinf(pw)) atomicOr(shErr,1u);
-      if(isTrain) shTrainPow[ph][lane]+=pw;
-      if(isC0) shCross[ph][0]=z;
-      if(isC1) shCross[ph][1]=z;
-      if(isC2) shCross[ph][2]=z;
-      if(isC3) shCross[ph][3]=z;
-      if(isC4) shCross[ph][4]=z;
+    } else {
+      for(uint ph=0u;ph<phases;++ph) {
+        vec2 z;
+        if(bad) {
+          z=vec2(uintBitsToFloat(0x7fc00000u));
+        } else if(scale32>0.0) {
+          uint bin=useFft?(ph==0u?0u:(ph<=depth?ph+depth-1u:ph-depth)):0u;
+          z=bins[bin]*outScale;
+        } else {
+          z=vec2(0.0);
+        }
+        float pw=dot(z,z);
+        if(isnan(pw)||isinf(pw)) atomicOr(shErr,1u);
+        if(isTrain) shTrainPow[ph][lane]+=pw;
+        if(isC0) shCross[ph][0]=z;
+        if(isC1) shCross[ph][1]=z;
+        if(isC2) shCross[ph][2]=z;
+        if(isC3) shCross[ph][3]=z;
+        if(isC4) shCross[ph][4]=z;
+      }
     }
   }
-  shCount[lane]=localCount;
   barrier();
-  for(uint s=32u;s>0u;s>>=1u) { if(lane<s) shCount[lane]+=shCount[lane+s]; barrier(); }
-  uint trainCount=shCount[0];
   uint groupSize=64u/phases;
   uint myPh=lane/groupSize, sub=lane%groupSize;
   float acc=0.0;

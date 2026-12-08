@@ -302,10 +302,12 @@ public:
   barrier(cb);
   vkCmdUpdateBuffer(cb,output_->handle,0,sizeof(header),header.data());
   vkCmdUpdateBuffer(cb,control_->handle,0,sizeof(ctrl),ctrl.data());
-  vkCmdFillBuffer(cb,work_->handle,0,uint64_t(cells_)*4,0);
-  vkCmdFillBuffer(cb,work_->handle,uint64_t(ctrl[35])*4,uint64_t(cells_)*4,0);
+  if(familyCapacity_){
+   vkCmdFillBuffer(cb,work_->handle,0,uint64_t(cells_)*4,0);
+   vkCmdFillBuffer(cb,work_->handle,uint64_t(ctrl[35])*4,uint64_t(cells_)*4,0);
+  }
   barrier(cb);
-  merge_->append(cb,{1,0,0,0,0});barrier(cb);
+  merge_->append(cb,{1,0,0,0,0});computeBarrier(cb);
   familyCount_=0;batchCount_=0;open_=true;
  }
  // The matched producer owns batch descriptors through completion. A new
@@ -322,20 +324,20 @@ public:
    reduce_->bindBuffers(bindings(descriptors,phases,stamp,status));
    boundFamiliesId_=descriptors.id;boundPhasesId_=phases.id;boundStampId_=stamp.id;boundStatusId_=status.id;
   }
-  barrier(cb);
+  computeBarrier(cb);
   reduce_->append(cb,{count,compact?6u:1u,familyCount_,actualPhases,int32_t(++batchCount_)});
-  barrier(cb);familyCount_+=count;
+  computeBarrier(cb);familyCount_+=count;
  }
  void appendCompactBatch(VkCommandBuffer cb,Buffer& descriptors,Buffer& compactSummaries,Buffer& stamp,Buffer& status,uint32_t count,uint32_t phaseCount){
   appendBatch(cb,descriptors,compactSummaries,stamp,status,count,phaseCount|integration::matched_cfar::compactSummaryFlag);
  }
  void finish(VkCommandBuffer cb){
   if(!cb||!open_)throw std::logic_error("Candidate merge frame missing");
-  if(familyCount_){merge_->append(cb,{familyCount_,2,0,0,0});barrier(cb);}
-  merge_->append(cb,{cells_,3,0,0,0});barrier(cb);
-  if(familyCount_){merge_->append(cb,{familyCount_,4,0,0,0});barrier(cb);}
+  if(familyCount_){merge_->append(cb,{familyCount_,2,0,0,0});computeBarrier(cb);}
+  merge_->append(cb,{cells_,3,0,0,0});computeBarrier(cb);
+  if(familyCount_){merge_->append(cb,{familyCount_,4,0,0,0});computeBarrier(cb);}
   gpu_postprocess::appendStableCompaction(cb,*count_,*prefix_,*scatter_,cells_,0);
-  merge_->append(cb,{std::min(cells_,detectionCapacity_),5,0,0,0});barrier(cb);
+  merge_->append(cb,{std::min(cells_,detectionCapacity_),5,0,0,0});computeBarrier(cb);
   open_=false;
  }
  Buffer& outputBuffer()const{return *output_;}

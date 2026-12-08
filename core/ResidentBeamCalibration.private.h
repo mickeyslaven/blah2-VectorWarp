@@ -19,6 +19,7 @@ class ResidentBeamCalibration {
   std::array<Stamp, 9> sources_{};
   Stamp last_{};
   uint32_t weights_ = 0;
+  uint64_t boundMetaId_ = 0, boundFusionId_ = 0, boundBearingId_ = 0;
   template <class Config>
   void ordinary(const Config &config, uint32_t beams, bool refinement,
                 std::vector<Complex> &table) {
@@ -174,10 +175,17 @@ public:
     };
     if (!fits(operations_[2], fusion) || !fits(operations_[3], bearing))
       throw std::invalid_argument("Resident fusion output extent differs");
-    kernel_->bindBuffers({&metadata, constants_.get(), history_.get(),
-                          fusion ? fusion : dummy_.get(),
-                          bearing ? bearing : dummy_.get(), receipt_.get(),
-                          endpoint_.get()});
+    if (metadata.id != boundMetaId_ ||
+        (fusion ? fusion->id : 0u) != boundFusionId_ ||
+        (bearing ? bearing->id : 0u) != boundBearingId_) {
+      kernel_->bindBuffers({&metadata, constants_.get(), history_.get(),
+                            fusion ? fusion : dummy_.get(),
+                            bearing ? bearing : dummy_.get(), receipt_.get(),
+                            endpoint_.get()});
+      boundMetaId_ = metadata.id;
+      boundFusionId_ = fusion ? fusion->id : 0u;
+      boundBearingId_ = bearing ? bearing->id : 0u;
+    }
     if (!last_.valid()) {
       const VkBufferCopy config{0, 0, constants_->bytes};
       vkCmdCopyBuffer(cb, initialConstants_->handle, constants_->handle, 1,
@@ -185,13 +193,25 @@ public:
     }
     vkCmdUpdateBuffer(cb, endpoint_->handle, 0, sizeof(stamp), &stamp);
     barrier(cb);
-    for (auto op : operations_)
-      if (op.count) {
+    // Mode 0 updates receipt/constants; modes 1/2/3 write disjoint outputs (history/fusion/bearing) and run in parallel!
+    if (operations_[0].count) {
+      auto op = operations_[0];
+      op.slot = slot;
+      op.restart = !last_.valid();
+      kernel_->appendWide(cb, op, op.count);
+      computeBarrier(cb);
+    }
+    bool ranOutputs = false;
+    for (size_t idx = 1; idx < operations_.size(); ++idx) {
+      if (operations_[idx].count) {
+        auto op = operations_[idx];
         op.slot = slot;
         op.restart = !last_.valid();
         kernel_->appendWide(cb, op, op.count);
-        barrier(cb);
+        ranOutputs = true;
       }
+    }
+    if (ranOutputs) computeBarrier(cb);
     last_ = stamp;
     sources_[slot] = stamp;
   }
