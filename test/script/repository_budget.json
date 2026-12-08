@@ -18631,6 +18631,96 @@
       "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
       "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
       "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_characters:build-release",
+      "from": 671264,
+      "to": 671305,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:operational-tools/contracts",
+      "from": 699450,
+      "to": 699491,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9889737,
+      "to": 9889801,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:release-ci",
+      "from": 182281,
+      "to": 182304,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_characters:release-ci/contracts",
+      "from": 378914,
+      "to": 378955,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:build-release",
+      "from": 167517,
+      "to": 167533,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:operational-tools/contracts",
+      "from": 170405,
+      "to": 170421,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2505136,
+      "to": 2505164,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:release-ci",
+      "from": 43159,
+      "to": 43171,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
+    },
+    {
+      "metric": "context_tokens:release-ci/contracts",
+      "from": 98758,
+      "to": 98774,
+      "owner": "v0.1.48 macOS bin cleanup and single-version Homebrew header pin, 2026-12-07",
+      "purpose": "Strip all non-blah2/libblah2 CMake test/inspect binaries from build/macos/artifact/bin in script/build-macos.sh so sign-macos-standalone.py native_inventory passes cleanly, emit only the active linked Homebrew version in macos-standalone.yml header-input-versions.txt on persistent self-hosted runners, and align release pins to 0.1.48.",
+      "rejected_reuse": "In-place 0-line edits (+41 chars in build-macos.sh, +23 chars in macos-standalone.yml) rather than duplicating packaging allowlists.",
+      "cleanup_plan": "Exact ceiling after macOS artifact bin cleanup."
     }
   ],
   "context_snapshot": {

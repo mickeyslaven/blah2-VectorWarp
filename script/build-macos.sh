@@ -165,7 +165,7 @@ if $RUN_TESTS; then
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=ignore -LE performance -R "$serial_tests"
   ctest --test-dir "$CMAKE_DIR" --output-on-failure --no-tests=error -L performance --repeat until-pass:2
 fi
-find "$OUTPUT_DIR/bin" -maxdepth 1 -type f -name 'test*' -delete
+find "$OUTPUT_DIR/bin" -maxdepth 1 -type f ! -name 'blah2' ! -name 'blah2-*' ! -name 'libblah2-*' -delete
 rm -rf "$OUTPUT_DIR/bin/test"
 python3 "$ARTIFACT_PLAN" stage --source "$SOURCE_DIR" --output "$OUTPUT_DIR" --platform macos
 rm -f "$OUTPUT_DIR/vectorwarp-macos"
