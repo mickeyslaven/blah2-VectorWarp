@@ -174,6 +174,12 @@ std::string Timing::to_json(bool evidenceOnly)
   }
   evidence.AddMember("records", records, allocator);
   document.AddMember("cycleEvidence", evidence, allocator);
+  if (evidenceOnly) {
+    rapidjson::StringBuffer strbuf;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(strbuf);
+    document.Accept(writer);
+    return strbuf.GetString();
+  }
   if (processingCycleMetrics[4].samples) {
     rapidjson::Value cycles(rapidjson::kObjectType);
     cycles.AddMember("scope", "completed_multi_consumer_cycles", allocator);
