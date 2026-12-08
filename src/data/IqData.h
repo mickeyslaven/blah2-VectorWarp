@@ -131,6 +131,10 @@ public:
   /// @brief Drain count samples from front directly into destination contiguous storage.
   void drain_front_into(uint32_t count, IqData& destination);
 
+  /// @brief Drain count FP32 samples directly from native float capture into destination.
+  FloatCaptureBlockBatch::Transfer drain_front_float_into(uint32_t count,
+    std::vector<std::complex<float>>& destination);
+
   /// @brief Remove and return a block from the front of the queue.
   std::deque<std::complex<double>> drain_front(uint32_t count);
 

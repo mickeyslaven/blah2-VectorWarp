@@ -624,8 +624,9 @@ public:
    kernels_.push_back(need?std::make_unique<Kernel>(context_,sources[idx].second.c_str(),bindings):nullptr);
   }
   if(config_.atscRemodulation){
-   if(!productsOnly_||config_.mode!=ReferenceMode::capturedDedicated||
-      config_.pilotAnchor!=config_.referenceChannels.front()||sampleRate_!=std::floor(sampleRate_)||
+   if(config_.mode!=ReferenceMode::capturedDedicated||
+      (config_.pilotAnchor!=UINT32_MAX&&config_.pilotAnchor!=config_.referenceChannels.front())||
+      sampleRate_!=std::floor(sampleRate_)||
       sampleRate_<6000000.0||sampleRate_>UINT32_MAX)
     throw std::invalid_argument("ATSC full remodulation requires a bound dedicated source at >= 6.0 MHz");
    ::blah2::conditioning::AtscFullRemodulator::Config remodCfg{};
@@ -639,8 +640,9 @@ public:
     atscRemod_=std::make_unique<AtscRemodStage>(context_,*canonical_,samples_,remodCfg,refChanOff,std::move(sharedAtscResult),&reference_,nullptr);
    }
   }else if(config_.atscPilotAided){
-   if(!productsOnly_||config_.mode!=ReferenceMode::capturedDedicated||
-      config_.pilotAnchor!=config_.referenceChannels.front()||sampleRate_!=std::floor(sampleRate_)||
+   if(config_.mode!=ReferenceMode::capturedDedicated||
+      (config_.pilotAnchor!=UINT32_MAX&&config_.pilotAnchor!=config_.referenceChannels.front())||
+      sampleRate_!=std::floor(sampleRate_)||
       sampleRate_>UINT32_MAX)throw std::invalid_argument("ATSC pilot projection requires a bound dedicated source");
    if(dedicatedZeroCopy_){
     // Read unprojected channel 0 straight from canonical and emit directly into
