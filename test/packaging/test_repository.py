@@ -138,7 +138,7 @@ class HomepageTests(unittest.TestCase):
                                      'source_archive': {'filename': 'vectorwarp-1.2.3-macos-corresponding-source.tar.gz',
                                                         'sha256': 'b' * 64}}
         page = repository.repository_homepage(manifest)
-        self.assertIn('macOS 15+ · universal', page)
+        self.assertIn('macOS 26+ · universal', page)
         self.assertIn('releases/download/v1.2.3/vectorwarp-1.2.3-macos-universal.pkg', page)
         self.assertIn('/Applications/VectorWarp.app/Contents/MacOS/VectorWarp', page)
         self.assertIn('pkgutil --check-signature vectorwarp-1.2.3-macos-universal.pkg', page)

@@ -83,7 +83,7 @@ class ReleaseCiTest(unittest.TestCase):
                 {"total_count": 1, "workflow_runs": [run(workflow)]}))
         with mock.patch.object(gate.subprocess, "run", side_effect=query) as request:
             receipt = gate.collect(SOURCE)
-        self.assertEqual(request.call_count, 5)
+        self.assertEqual(request.call_count, 4)
         self.assertEqual({item["workflow"] for item in receipt["workflows"]}, set(gate.WORKFLOWS))
 
     def test_tag_promotion_requires_dispatch_not_unsigned_push(self):

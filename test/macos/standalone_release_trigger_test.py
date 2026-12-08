@@ -12,7 +12,7 @@ class StandaloneReleaseTriggerTest(unittest.TestCase):
     def test_main_merges_and_version_tags_build_both_hosted_architectures(self):
         source = WORKFLOW.read_text()
         triggers = source.split("permissions:", 1)[0]
-        self.assertRegex(triggers, r"(?m)^  push:\n    branches: \[main\]\n    tags: \['v\*'\]$")
+        self.assertRegex(triggers, r"(?m)^  push:\n    tags: \['v\*'\]$")
         self.assertIn(
             "runner: macos-15\n            arch: arm64\n            node_arch: arm64",
             source,

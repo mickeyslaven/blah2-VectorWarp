@@ -67,7 +67,7 @@ def release_installation(manifest):
             raise ValueError("Mac package filename disagrees with release version")
         if not isinstance(macos.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", macos["sha256"]):
             raise ValueError("Mac package checksum is missing")
-        rows.append(f'<tr><th scope="row">macOS 15+ · universal</th>'
+        rows.append(f'<tr><th scope="row">macOS 26+ · universal</th>'
                     f'<td colspan="2"><a href="{base}/{escape(filename)}">Download signed PKG</a></td></tr>')
     table_rows = "\n".join(rows)
     macos_guidance = ('''For macOS, open the signed, notarized PKG in Finder, then launch

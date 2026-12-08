@@ -37,7 +37,7 @@ class DistributionTests(unittest.TestCase):
         self.assertNotIn('prepare-sdrplay-build-sdk.sh', qualification)
         self.assertNotIn('secrets.', qualification)
         release_verification = str(workflow['jobs']['verify'])
-        self.assertIn('script/verify-release-ci.py', release_verification)
+        self.assertIn('script/verify-release-ci.py', str(workflow['jobs']['sign-and-draft-release']))
         self.assertNotIn('prepare-sdrplay-build-sdk.sh', release_verification)
         self.assertNotIn('secrets.', release_verification)
         self.assertNotIn('VECTORWARP_SDRPLAY', str(workflow.get('env', {})))

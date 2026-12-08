@@ -4,7 +4,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -119,7 +118,7 @@ jobs:
         run: |
           node="$VECTORWARP_STANDALONE_NODE"
           python="$(brew --prefix python@3.12)/bin/python3.12"
-          python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --output 'build/standalone runtime'
+          python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --minimum-os 26.0 --source-id "${{ github.sha }}" --output 'build/standalone runtime'
           provenance="$GITHUB_WORKSPACE/build/standalone-provenance"
           python3 script/collect-macos-standalone-provenance.py --runtime "$GITHUB_WORKSPACE/build/standalone runtime" --cellar "$(brew --cellar)" --output "$provenance/inventory.json" --notices-dir "$provenance/notices"
           log_dir=$(mktemp -d)
