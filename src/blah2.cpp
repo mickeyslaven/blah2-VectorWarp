@@ -2717,7 +2717,7 @@ try
               const auto annotate = frameAnnotator(frame, framePublication);
               serialized[index].map=annotate(
                 multi_map_json(frame, framePublication.timestampMs,
-                  framePublication.publishFullMap, !state));
+                  framePublication.publishFullMap, !replayQualificationActive && !saveMapRequested));
               serialized[index].detections=annotate(
                 multi_detection_json(frame, framePublication.timestampMs));
               serialized[index].tracks=annotate(
@@ -3795,11 +3795,10 @@ try
                 const auto& frame = frames[index];
                 const auto& framePublication = multiProductPublications.at(frame.publicationSequence);
                 const auto annotate = frameAnnotator(frame, framePublication);
-                // Live displays stay bounded; offline host-map replay retains every
-                // canonical map cell for numerical and lifecycle comparison.
+                // Live and interactive replay share bounded presentation maps.
                 serialized[index].map = annotate(
                   multi_map_json(frame, framePublication.timestampMs,
-                    framePublication.publishFullMap, !state));
+                    framePublication.publishFullMap, !replayQualificationActive && !saveMapRequested));
                 serialized[index].detections = annotate(
                   multi_detection_json(frame, framePublication.timestampMs));
                 serialized[index].tracks = annotate(

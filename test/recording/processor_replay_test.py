@@ -470,8 +470,8 @@ def assert_processor_outputs(sinks, receiver, minimum_cpis=1):
     map_json = first_json(sinks.payloads["map"], "map")
     if not isinstance(map_json, dict) or not isinstance(map_json.get("data"), list):
         raise AssertionError("map output has no data array")
-    if map_json.get("presentation_only") or map_json.get("data_omitted"):
-        raise AssertionError("offline replay must publish complete canonical maps")
+    if map_json.get("data_omitted"):
+        raise AssertionError("offline replay must publish map data")
     assert_finite(map_json)
     assert_finite_numbers(map_json["data"])
     timing_json = first_json(sinks.payloads["timing"], "timing")
