@@ -2532,7 +2532,6 @@ try
   directResidentFloatCapture = !multiIlluminatorEnabled &&
     multiRadar->prefersNativeFloatCapture();
   nativeFloatGpuCapture = !echoInjector.enabled() &&
-    !blah2::replay_gpu_qualification::injectEcho() &&
     (bool(multiGpuChannelizer) || directResidentFloatCapture || bool(multiSharedSource));
   if (nativeFloatGpuCapture) {
     if (multiGpuStagingInput.empty())

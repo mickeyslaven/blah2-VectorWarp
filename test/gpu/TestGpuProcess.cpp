@@ -318,6 +318,17 @@ int main() {
         {{8ULL << 30, true}, {16ULL << 30, false}}};
       check(chooseType(0xf, deviceLocal | hostVisible,
         hostCoherent | hostCached, properties) == 3, "Preferred mapped memory type was not selected");
+      {
+        Properties discrete{{
+          {deviceLocal, 0},
+          {hostVisible | hostCoherent | hostCached, 1},
+          {deviceLocal | hostVisible | hostCoherent, 2}},
+          {{8ULL << 30, true}, {16ULL << 30, false}, {256ULL << 20, true}}};
+        check(chooseType(0x7, hostVisible, deviceLocal | hostCoherent | hostCached, discrete) == 2,
+          "Discrete GPU preferred DEVICE_LOCAL was overridden by non-device HOST_CACHED");
+        check(chooseType(0x7, hostVisible, hostCoherent | hostCached, discrete) == 1,
+          "Discrete GPU host staging failed to prefer HOST_CACHED");
+      }
       check(chooseType(0x3, deviceLocal | hostVisible, 0, properties) == noType,
         "Incompatible mapped memory type was accepted");
       check(autoDirect(true, 0, 128ULL << 20, properties),
