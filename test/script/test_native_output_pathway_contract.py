@@ -173,7 +173,7 @@ class NativeOutputPathwayContract(unittest.TestCase):
         # does not cache metadata-only frames. Channelized views own a cache.
         self.assertIn("const bool publishFullMap = !multiIlluminatorEnabled ||", main)
         self.assertIn("(!recoveringBacklog && fullMapCadence);", main)
-        self.assertEqual(main.count("framePublication.publishFullMap, !state)"), 2)
+        self.assertEqual(main.count("framePublication.publishFullMap, !replayQualificationActive && !saveMapRequested)"), 2)
         # Research saves remain full-resolution and are not presentation JSON.
         self.assertIn("publication.timestampMs, true, false", main)
 
