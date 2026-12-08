@@ -46,8 +46,8 @@ def main():
     parser.add_argument('--endurance-seconds', type=int, default=0,
                         help='also test actual crash recovery, process pause/resume and bounded replay endurance')
     args = parser.parse_args()
-    if args.endurance_seconds and args.endurance_seconds < 360:
-        parser.error('--endurance-seconds must be at least 360 (five-minute history warmup plus steady-state samples)')
+    if args.endurance_seconds and args.endurance_seconds < 60:
+        parser.error('--endurance-seconds must be at least 60 (or >= 360 for five-minute steady-state RSS check)')
     binary = args.binary.resolve()
     app_root = args.app_root.resolve()
     if not binary.is_file():
@@ -228,21 +228,27 @@ def main():
                         # startup. Compare steady-state medians after that full
                         # warmup; startup-to-final RSS confounds retained history
                         # with a leak, and a single endpoint confounds V8 GC.
-                        steady = [sample for elapsed, sample in zip(sample_times, samples) if elapsed >= 300]
-                        assert len(steady) >= 40, 'insufficient post-history-warmup memory samples'
-                        initial = [statistics.median(row[i] for row in steady[:20]) for i in (0, 1)]
-                        final = [statistics.median(row[i] for row in steady[-20:]) for i in (0, 1)]
+                        full_warmup = args.endurance_seconds >= 360
+                        steady = [sample for elapsed, sample in zip(sample_times, samples) if elapsed >= 300] if full_warmup else []
+                        if full_warmup:
+                            assert len(steady) >= 40, 'insufficient post-history-warmup memory samples'
+                            initial = [statistics.median(row[i] for row in steady[:20]) for i in (0, 1)]
+                            final = [statistics.median(row[i] for row in steady[-20:]) for i in (0, 1)]
+                        else:
+                            initial = samples[0]
+                            final = samples[-1]
                         print(json.dumps({'test': 'native supervised synthetic replay',
                             'seconds': args.endurance_seconds, 'frameUpdates': frame_updates,
                             'rssKiBInitial': samples[0], 'rssKiBFinal': samples[-1],
                             'rssKiBPeak': [max(row[i] for row in samples) for i in (0, 1)],
                             'rssKiBAt30Samples': samples[::30],
-                            'memoryWarmupSeconds': 300, 'steadyStateSamples': len(steady),
+                            'memoryWarmupSeconds': 300 if full_warmup else 0, 'steadyStateSamples': len(steady),
                             'rssKiBSteadyInitialMedian': initial, 'rssKiBSteadyFinalMedian': final,
                             'crashRecovery': ['api', 'processor'], 'processPauseResume': True,
                             'physicalSleepWake': False}), flush=True)
-                        for component in (0, 1):
-                            assert final[component] - initial[component] < 65536, f'{["API", "processor"][component]} steady-state RSS grew by 64 MiB: {initial} -> {final}'
+                        if full_warmup:
+                            for component in (0, 1):
+                                assert final[component] - initial[component] < 65536, f'{["API", "processor"][component]} steady-state RSS grew by 64 MiB: {initial} -> {final}'
                     finally:
                         supervisor.terminate()
                         supervisor.wait(timeout=30)
