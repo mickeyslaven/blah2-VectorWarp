@@ -18568,6 +18568,69 @@
       "purpose": "Pass --minimum-os 26.0 for self-hosted macOS 26 Tahoe ARM64 standalone builds, unblock candidate package builds in release-packages.yml from waiting on verify-release-ci.py (kept strictly enforced on sign-and-draft-release before signing credentials), and run macos-standalone.yml only on v* tags/dispatch/ci:full-matrix instead of duplicating on main push.",
       "rejected_reuse": "Net -13 lines and -455 production chars; small +27 char delta in verify-release-ci.py keeps tagged macos-standalone.yml push event authentication intact.",
       "cleanup_plan": "Exact post-simplification ceiling."
+    },
+    {
+      "metric": "lines:.github",
+      "from": 3485,
+      "to": 3487,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_characters:production",
+      "from": 9889548,
+      "to": 9889737,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_characters:release-ci",
+      "from": 182092,
+      "to": 182281,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_lines:production",
+      "from": 181590,
+      "to": 181592,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_lines:release-ci",
+      "from": 3485,
+      "to": 3487,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_tokens:production",
+      "from": 2505073,
+      "to": 2505136,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
+    },
+    {
+      "metric": "context_tokens:release-ci",
+      "from": 43096,
+      "to": 43159,
+      "owner": "v0.1.47 self-hosted macOS standalone Homebrew isolation and uhd unlink guard, 2026-12-07",
+      "purpose": "Avoid passwordless sudo requirement when hiding a user-writable Homebrew prefix on the self-hosted Apple Silicon runner in macos-standalone.yml (preserving sudo on hosted Intel runners and standalone_isolation_test.py), unlink stock uhd before linking vectorwarp-uhd, and align release pins to 0.1.47.",
+      "rejected_reuse": "Uses a single brew_fs shell helper (+2 lines) rather than duplicating the isolation script or weakening Homebrew-hidden standalone verification.",
+      "cleanup_plan": "Exact ceiling after self-hosted macOS isolation fix."
     }
   ],
   "context_snapshot": {

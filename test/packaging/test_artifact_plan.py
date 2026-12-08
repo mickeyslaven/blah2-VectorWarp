@@ -20,11 +20,11 @@ SPEC.loader.exec_module(plan)
 class ArtifactPlanTests(unittest.TestCase):
     def test_fedora43_preserves_historical_release_inventory(self):
         previous = plan.release_filenames('0.1.38')
-        current = plan.release_filenames('0.1.46')
+        current = plan.release_filenames('0.1.47')
         self.assertEqual(len(previous), 11)
         self.assertEqual(len(current), 12)
-        self.assertEqual(current - {name.replace('0.1.38', '0.1.46') for name in previous},
-                         {'vectorwarp-0.1.46-1.fc43.x86_64.rpm'})
+        self.assertEqual(current - {name.replace('0.1.38', '0.1.47') for name in previous},
+                         {'vectorwarp-0.1.47-1.fc43.x86_64.rpm'})
         rows = [row for row in plan.matrix()['include'] if row['distro'] == 'fedora43']
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]['arch'], rows[0]['node_arch']), ('x86_64', 'x64'))

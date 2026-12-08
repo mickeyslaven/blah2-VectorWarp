@@ -13,8 +13,8 @@ SPEC.loader.exec_module(MOD)
 
 class ReleaseCitationTests(unittest.TestCase):
     def test_repository_citation_valid_and_matches_v0142(self):
-        result = MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.46")
-        self.assertEqual(result["version"], "0.1.46")
+        result = MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.47")
+        self.assertEqual(result["version"], "0.1.47")
         self.assertEqual(result["dois"], [])
 
     def test_rejects_tag_version_mismatch(self):
@@ -29,7 +29,7 @@ class ReleaseCitationTests(unittest.TestCase):
             readme = t / "README.md"
             cff.write_text(base + '\ndoi: "10.5281/zenodo.1234567"\n', encoding="utf-8")
             readme.write_text("# VectorWarp\nDOI: 10.5281/zenodo.1234567\n", encoding="utf-8")
-            res = MOD.validate_citation(cff, readme, "v0.1.46")
+            res = MOD.validate_citation(cff, readme, "v0.1.47")
             self.assertEqual(res["dois"], ["10.5281/zenodo.1234567"])
             readme.write_text("# VectorWarp\nNo DOI here\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "README.md must reference"):
