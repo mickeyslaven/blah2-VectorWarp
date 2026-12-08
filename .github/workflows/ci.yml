@@ -305,6 +305,7 @@ jobs:
             done
             pids=(); cmds=(); logs=()
           }
+          run_check node test/browser/locations.cjs
           run_check env VECTORWARP_SCREENSHOT_DIR="$VECTORWARP_LAYOUT_SCREENSHOTS/fusion" node test/browser/fusion-responsive.cjs
           run_check node test/browser/statistics.cjs
           flush_checks

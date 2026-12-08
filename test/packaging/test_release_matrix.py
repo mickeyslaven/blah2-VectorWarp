@@ -129,7 +129,7 @@ exit 0
         self.assertIn('script/repair-macos-homebrew-python-links.sh', installed_step)
         self.assertLess(installed_step.index('script/repair-macos-homebrew-python-links.sh'),
                         installed_step.index('brew install --build-from-source'))
-        self.assertIn('needs: [macos-build, macos-replay-kraken, macos-lifecycle, macos-browser, homebrew-intel]', macos)
+        self.assertIn('needs: [macos-build, homebrew-intel]', macos)
         self.assertIn('name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})', macos)
 
     def test_release_build_isolated_from_test_outputs(self):

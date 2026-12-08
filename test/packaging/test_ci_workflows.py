@@ -158,12 +158,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(macos_jobs["homebrew-intel"]["if"],
                          "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')")
         self.assertEqual(set(macos_jobs["macos-check"]["needs"]),
-                         {"macos-build", "macos-replay-kraken", "macos-lifecycle", "macos-browser", "homebrew-intel"})
+                         {"macos-build", "homebrew-intel"})
         self.assertEqual(macos_jobs["macos-check"]["name"],
                          "CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})")
-        self.assertEqual(macos_jobs["macos-replay-kraken"]["needs"], "macos-build")
-        self.assertEqual(macos_jobs["macos-lifecycle"]["needs"], "macos-build")
-        self.assertNotIn("needs", macos_jobs["macos-browser"])
+        for removed in ("macos-browser", "macos-replay-kraken", "macos-lifecycle"):
+            self.assertNotIn(removed, macos_jobs)
         package = workflow("release-packages.yml")["jobs"]["package"]
         self.assertNotIn("environment", package)
         self.assertEqual(package["strategy"]["matrix"], "${{ fromJSON(needs.validate.outputs.matrix) }}")
@@ -272,46 +271,45 @@ class WorkflowContracts(unittest.TestCase):
                         "frontendPlanParity requires the API dependency tree during CTest")
         self.assertEqual(sum("npm ci --prefix api" in step.get("run", "") for step in steps), 1)
 
-    def test_full_browser_route_matrix_is_required_on_linux_and_both_macs(self):
-        for name, job_name in (("ci.yml", "browser-layout"), ("macos.yml", "macos-browser")):
-            job = workflow(name)["jobs"][job_name]
-            step = next(s for s in job["steps"] if "node " in s.get("run", "") and
-                        "all-routes-layout.cjs" in s["run"])
-            self.assertNotIn("continue-on-error", step)
-            self.assertEqual(step["env"]["VECTORWARP_LAYOUT_INTERACTIONS"], "1")
-            self.assertTrue(step["env"]["VECTORWARP_LAYOUT_SCREENSHOTS"].endswith("/screenshots"))
-            self.assertTrue(step["env"]["VECTORWARP_LAYOUT_REPORT"].endswith("/browser-layout.json"))
-            measured_timeout_limit = 15 if name == "ci.yml" else 25
-            self.assertLessEqual(int(step["timeout-minutes"]), measured_timeout_limit)
-            self.assertNotIn("VECTORWARP_LAYOUT_ROUTES", step["run"], "Do not select a partial route subset")
-            self.assertNotIn("VECTORWARP_LAYOUT_ROUTES", step["env"])
-            self.assertIn("chromium.executablePath()", step["run"])
-            self.assertIn("playwright install", step["run"])
-            self.assertNotIn("--only-shell", step["run"], "CDP runner launches the full Chromium binary")
-            self.assertIn("fusion-responsive.cjs", step["run"],
-                          "The portrait fusion kiosk needs its real-browser regression")
-            self.assertIn("statistics.cjs", step["run"],
-                          "The statistics kiosk needs its real-browser regression")
-            self.assertIn("VECTORWARP_SCREENSHOT_DIR", step["run"],
-                          "Retain fusion-kiosk screenshots with route evidence")
-            self.assertLess(step["run"].index("fusion-responsive.cjs"),
-                            step["run"].index("all-routes-layout.cjs"))
-            self.assertLess(step["run"].index("statistics.cjs"),
-                            step["run"].index("all-routes-layout.cjs"))
-            if name == "ci.yml":
-                self.assertEqual(job["runs-on"], "ubuntu-24.04")
-                build_job = workflow("ci.yml")["jobs"]["build-native"]
-                self.assertIn("patch", " ".join(s.get("run", "") for s in build_job["steps"]
-                                                if "apt-get install" in s.get("run", "")))
-            else:
-                self.assertIn("vectorwarp-macos-arm64", str(job["runs-on"]))
-                self.assertIn("'macos-15'", str(job["runs-on"]))
-                build_runners = workflow("macos.yml")["jobs"]["macos-build"]["strategy"]["matrix"]["runner"]
-                self.assertIn("github.event_name == 'pull_request'", build_runners)
-                self.assertIn('["macos-15","macos-15-intel"]', build_runners)
-            evidence = next(s for s in job["steps"] if s.get("with", {}).get("path", "").endswith("browser-acceptance/"))
-            self.assertIn("always()", evidence["if"])
-            self.assertEqual(int(evidence["with"]["retention-days"]), 14)
+    def test_full_browser_route_matrix_runs_once_in_linux_ci_including_locations(self):
+        job = workflow("ci.yml")["jobs"]["browser-layout"]
+        step = next(s for s in job["steps"] if "node " in s.get("run", "") and
+                    "all-routes-layout.cjs" in s["run"])
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(step["env"]["VECTORWARP_LAYOUT_INTERACTIONS"], "1")
+        self.assertTrue(step["env"]["VECTORWARP_LAYOUT_SCREENSHOTS"].endswith("/screenshots"))
+        self.assertTrue(step["env"]["VECTORWARP_LAYOUT_REPORT"].endswith("/browser-layout.json"))
+        self.assertLessEqual(int(step["timeout-minutes"]), 15)
+        self.assertNotIn("VECTORWARP_LAYOUT_ROUTES", step["run"], "Do not select a partial route subset")
+        self.assertNotIn("VECTORWARP_LAYOUT_ROUTES", step["env"])
+        self.assertIn("chromium.executablePath()", step["run"])
+        self.assertIn("playwright install", step["run"])
+        self.assertNotIn("--only-shell", step["run"], "CDP runner launches the full Chromium binary")
+        self.assertIn("test/browser/locations.cjs", step["run"])
+        self.assertIn("fusion-responsive.cjs", step["run"],
+                      "The portrait fusion kiosk needs its real-browser regression")
+        self.assertIn("statistics.cjs", step["run"],
+                      "The statistics kiosk needs its real-browser regression")
+        self.assertIn("VECTORWARP_SCREENSHOT_DIR", step["run"],
+                      "Retain fusion-kiosk screenshots with route evidence")
+        self.assertLess(step["run"].index("locations.cjs"),
+                        step["run"].index("all-routes-layout.cjs"))
+        self.assertLess(step["run"].index("fusion-responsive.cjs"),
+                        step["run"].index("all-routes-layout.cjs"))
+        self.assertLess(step["run"].index("statistics.cjs"),
+                        step["run"].index("all-routes-layout.cjs"))
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        build_job = workflow("ci.yml")["jobs"]["build-native"]
+        self.assertIn("patch", " ".join(s.get("run", "") for s in build_job["steps"]
+                                        if "apt-get install" in s.get("run", "")))
+        evidence = next(s for s in job["steps"] if s.get("with", {}).get("path", "").endswith("browser-acceptance/"))
+        self.assertIn("always()", evidence["if"])
+        self.assertEqual(int(evidence["with"]["retention-days"]), 14)
+        macos_jobs = workflow("macos.yml")["jobs"]
+        self.assertNotIn("macos-browser", macos_jobs)
+        build_runners = macos_jobs["macos-build"]["strategy"]["matrix"]["runner"]
+        self.assertIn("github.event_name == 'pull_request'", build_runners)
+        self.assertIn('["macos-15","macos-15-intel"]', build_runners)
 
     def test_publication_requires_explicit_dispatch_opt_in(self):
         for name, job_name, ref in (
@@ -357,7 +355,7 @@ class WorkflowContracts(unittest.TestCase):
         mac_build = workflow("macos.yml")["jobs"]["macos-build"]
         self.assertFalse(any(s.get("name") == "Run offline replay and qualification contract regressions"
                              for s in mac_build["steps"]))
-        mac_life = "\n".join(s.get("run", "") for s in workflow("macos.yml")["jobs"]["macos-lifecycle"]["steps"])
+        mac_life = "\n".join(s.get("run", "") for s in mac_build["steps"])
         self.assertIn("endurance_seconds=360", mac_life)
         self.assertIn("endurance_seconds=60", mac_life)
         self.assertIn("macos-15-intel", mac_life)

@@ -167,12 +167,91 @@ MACOS_STANDALONE_FILES = (
     "script/vectorwarp-macos.py",
 )
 
+# macOS CI surface (macos.yml including homebrew-intel): native C++, UI/API,
+# macOS scripts/tests, Homebrew formulas/scripts, and macos.yml. Excludes
+# Linux-only packaging/workflows, docs, README, CITATION.cff, AGENTS.md, and
+# standalone-only notarization/closure workflows.
+MACOS_CI_PREFIXES = (
+    *LINUX_NATIVE_PREFIXES,
+    "api/",
+    "html/",
+    "schemas/",
+    "services/",
+    "test/ui/",
+    "Formula/",
+    "packaging/homebrew/",
+    "packaging/macos/",
+    "test/macos/",
+    "test/recording/",
+)
+MACOS_CI_FILES = (
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    ".github/workflows/macos.yml",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "packaging/artifact-plan.json",
+    "packaging/node-runtime.env",
+    "script/artifact-plan.py",
+    "script/build-kraken-macos.py",
+    "script/build-macos.sh",
+    "script/check-node-version.js",
+    "script/compute_ci_input_hashes.py",
+    "script/package-homebrew-local.sh",
+    "script/package-homebrew-release.py",
+    "script/repair-macos-homebrew-python-links.sh",
+    "script/replay_session.py",
+    "script/vectorwarp-build-sdrplay-macos.js",
+    "script/vectorwarp-build-sdrplay-macos.sh",
+    "script/vectorwarp-kraken-macos.py",
+    "script/vectorwarp-macos",
+    "script/vectorwarp-macos.py",
+    "script/vectorwarp-macos.test.sh",
+)
+
+# Homebrew tap formula build & upgrade verification surface (homebrew.yml).
+# Excludes Linux packaging/workflows, docs, browser/UI/GPU-only tests, and
+# macOS standalone workflows.
+HOMEBREW_PREFIXES = (
+    *LINUX_NATIVE_PREFIXES,
+    "api/",
+    "html/",
+    "schemas/",
+    "services/",
+    "Formula/",
+    "packaging/homebrew/",
+    "test/macos/",
+    "test/recording/",
+)
+HOMEBREW_FILES = (
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    ".github/workflows/homebrew.yml",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "packaging/artifact-plan.json",
+    "packaging/node-runtime.env",
+    "script/artifact-plan.py",
+    "script/build-kraken-macos.py",
+    "script/build-macos.sh",
+    "script/check-node-version.js",
+    "script/compute_ci_input_hashes.py",
+    "script/package-homebrew-release.py",
+    "script/publish-homebrew-tap.py",
+    "script/replay_session.py",
+    "script/vectorwarp-kraken-macos.py",
+    "script/vectorwarp-macos",
+    "script/vectorwarp-macos.py",
+)
+
 SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "gpu_qual": (GPU_QUAL_PREFIXES, GPU_QUAL_FILES),
     "linux_native": (LINUX_NATIVE_PREFIXES, LINUX_NATIVE_FILES),
     "ui_api": (UI_API_PREFIXES, UI_API_FILES),
     "linux_package": (LINUX_PACKAGE_PREFIXES, LINUX_PACKAGE_FILES),
     "macos_standalone": (MACOS_STANDALONE_PREFIXES, MACOS_STANDALONE_FILES),
+    "macos_ci": (MACOS_CI_PREFIXES, MACOS_CI_FILES),
+    "homebrew": (HOMEBREW_PREFIXES, HOMEBREW_FILES),
 }
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -455,6 +534,99 @@ def verify_same_surface(
     }
 
 
+def verify_origin_workflow_run(
+    run_report: dict,
+    workflow: str,
+    origin_sha: str,
+    origin_run_id: int,
+    *,
+    repository: str = "mickeyslaven/blah2-VectorWarp",
+    branch: str = "main",
+    allowed_events: tuple[str, ...] = ("push", "workflow_dispatch"),
+) -> None:
+    """Authenticate that a cached pass stamp came from a passing canonical main workflow run."""
+    if run_report.get("id") != origin_run_id:
+        raise ValueError(f"origin {workflow} run ID mismatch")
+    if run_report.get("status") != "completed" or run_report.get("conclusion") != "success":
+        raise ValueError(f"origin {workflow} run did not succeed")
+    if run_report.get("event") not in allowed_events:
+        raise ValueError(f"origin {workflow} run event {run_report.get('event')!r} not in {allowed_events}")
+    if run_report.get("head_branch") != branch:
+        raise ValueError(f"origin {workflow} run branch must be {branch}")
+    if run_report.get("head_sha") != origin_sha:
+        raise ValueError(f"origin {workflow} run head_sha mismatch")
+    if run_report.get("path") != f".github/workflows/{workflow}":
+        raise ValueError(f"origin {workflow} workflow path mismatch")
+    if (run_report.get("repository", {}).get("full_name") != repository or
+            run_report.get("head_repository", {}).get("full_name") != repository):
+        raise ValueError(f"origin {workflow} repository mismatch")
+
+
+def verify_workflow_reuse(
+    surface: str,
+    workflow: str,
+    stamp_path: Path,
+    target_sha: str,
+    expected_hash: str,
+    *,
+    repository: str = "mickeyslaven/blah2-VectorWarp",
+    branch: str = "main",
+    root: Path = ROOT,
+    run_report: dict | None = None,
+) -> dict:
+    """Fail-closed verification of a cached workflow pass stamp for an unchanged input surface."""
+    if not SHA40_RE.fullmatch(target_sha):
+        raise ValueError("target_sha must be a 40-character lowercase hex SHA")
+    if not HASH64_RE.fullmatch(expected_hash):
+        raise ValueError("expected_hash must be a 64-character lowercase SHA-256")
+    if not stamp_path.is_file():
+        raise ValueError(f"missing reuse stamp: {stamp_path}")
+    stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+    if stamp.get("schema") != 1 or stamp.get("surface") != surface or stamp.get("workflow") != workflow:
+        raise ValueError("invalid workflow reuse stamp schema, surface, or workflow")
+    if stamp.get("inputHash") != expected_hash:
+        raise ValueError("cached reuse stamp inputHash does not match current surface hash")
+    origin_sha = stamp.get("originSourceSha", "")
+    origin_run_id = stamp.get("originRunId")
+    origin_attempt = stamp.get("originRunAttempt")
+    if not SHA40_RE.fullmatch(origin_sha):
+        raise ValueError("invalid originSourceSha in reuse stamp")
+    if type(origin_run_id) is not int or origin_run_id <= 0:
+        raise ValueError("invalid originRunId in reuse stamp")
+    if type(origin_attempt) is not int or origin_attempt <= 0:
+        raise ValueError("invalid originRunAttempt in reuse stamp")
+
+    if run_report is None:
+        raw = subprocess.check_output(
+            ["gh", "api", f"repos/{repository}/actions/runs/{origin_run_id}"],
+            text=True,
+            timeout=30,
+        )
+        run_report = json.loads(raw)
+    verify_origin_workflow_run(
+        run_report,
+        workflow,
+        origin_sha,
+        origin_run_id,
+        repository=repository,
+        branch=branch,
+    )
+    verify_same_surface(
+        surface, origin_sha, target_sha, expected_hash=expected_hash, root=root
+    )
+    return {
+        "schema": 1,
+        "surface": surface,
+        "workflow": workflow,
+        "inputHash": expected_hash,
+        "originSourceSha": origin_sha,
+        "originRunId": origin_run_id,
+        "originRunAttempt": origin_attempt,
+        "targetSourceSha": target_sha,
+        "reused": True,
+    }
+
+
 def verify_origin_gpu_run(
     run_report: dict,
     origin_sha: str,
@@ -597,6 +769,16 @@ def main(argv: list[str] | None = None) -> int:
     p_gpu.add_argument("--branch", default="main")
     p_gpu.add_argument("--run-json", type=Path, default=None)
 
+    p_wf = sub.add_parser("verify-workflow-reuse", help="Fail closed unless a cached workflow pass stamp is authentic and exact-tree-hash equal")
+    p_wf.add_argument("--surface", required=True)
+    p_wf.add_argument("--workflow", required=True)
+    p_wf.add_argument("--stamp", type=Path, required=True)
+    p_wf.add_argument("--target-sha", required=True)
+    p_wf.add_argument("--expected-hash", required=True)
+    p_wf.add_argument("--repository", default="mickeyslaven/blah2-VectorWarp")
+    p_wf.add_argument("--branch", default="main")
+    p_wf.add_argument("--run-json", type=Path, default=None)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "all":
@@ -638,6 +820,20 @@ def main(argv: list[str] | None = None) -> int:
                 run_report=report,
             )
             print(json.dumps(attestation, indent=2, sort_keys=True))
+        elif args.command == "verify-workflow-reuse":
+            report = json.loads(args.run_json.read_text(encoding="utf-8")) if args.run_json else None
+            verified = verify_workflow_reuse(
+                args.surface,
+                args.workflow,
+                args.stamp,
+                args.target_sha,
+                args.expected_hash,
+                repository=args.repository,
+                branch=args.branch,
+                root=args.root,
+                run_report=report,
+            )
+            print(json.dumps(verified, indent=2, sort_keys=True))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"compute_ci_input_hashes: {exc}", file=sys.stderr)
         return 1

@@ -11,6 +11,10 @@ on:
         description: 'Publish the tested formulas to the public Homebrew tap'
         type: boolean
         default: false
+      force_rebuild:
+        description: 'Force a fresh Homebrew upgrade build even when the homebrew input hash matches a verified prior main pass'
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -44,13 +48,15 @@ jobs:
       github.repository == 'mickeyslaven/blah2-VectorWarp' &&
       github.event_name != 'pull_request' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || 'macos-15' }}
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_AUTOREMOVE: 1
       NONINTERACTIVE: '1'
-      HOMEBREW_MAKE_JOBS: 3
       HOMEBREW_VERSION: 0.1.46
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -58,7 +64,49 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - id: hashes
+        name: Compute deterministic Homebrew input hash
+        run: |
+          set -euo pipefail
+          brew_hash=$(python3 script/compute_ci_input_hashes.py surface homebrew --ref "$GITHUB_SHA" --raw)
+          printf 'homebrew_hash=%s\n' "$brew_hash" >> "$GITHUB_OUTPUT"
+      - id: reuse-cache
+        name: Check exact-hash verified Homebrew pass cache
+        if: inputs.publish != true && inputs.force_rebuild != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/homebrew-reuse
+          key: homebrew-pass-v1-${{ steps.hashes.outputs.homebrew_hash }}
+      - id: reuse
+        name: Authenticate cached exact-hash main pass or run fresh upgrade test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HOMEBREW_HASH: ${{ steps.hashes.outputs.homebrew_hash }}
+          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
+          PUBLISH: ${{ inputs.publish == true && 'true' || 'false' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          if [[ "$PUBLISH" != true && "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/homebrew-reuse/reuse-stamp.json ]]; then
+            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
+              --surface homebrew \
+              --workflow homebrew.yml \
+              --stamp build/homebrew-reuse/reuse-stamp.json \
+              --target-sha "$GITHUB_SHA" \
+              --expected-hash "$HOMEBREW_HASH" \
+              --repository "$GH_REPO" \
+              --branch main; then
+              reused=true
+              echo "Reusing verified main homebrew.yml pass for unchanged homebrew hash $HOMEBREW_HASH." >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -rf build/homebrew-reuse
+            fi
+          fi
+          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
       - name: Generate formulas from the immutable source archive
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -71,17 +119,57 @@ jobs:
           python3 script/package-homebrew-release.py --source-archive "$RUNNER_TEMP/source.tar.gz" \
             --source-url "$url" --version "$HOMEBREW_VERSION" --revision "$revision" \
             --output-tap-dir "$RUNNER_TEMP/reviewed-tap"
-      - name: Install the previous published tap, then upgrade to the generated formulas
+      - name: Install or restore the previous published tap, then upgrade to the generated formulas
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          export HOMEBREW_MAKE_JOBS="$(sysctl -n hw.ncpu)"
           tap="$(brew --repository)/Library/Taps/mickeyslaven/homebrew-vectorwarp"
+          cellar="$(brew --cellar)"
           brew uninstall --force mickeyslaven/vectorwarp/vectorwarp mickeyslaven/vectorwarp/vectorwarp-heimdall >/dev/null 2>&1 || true
           brew untap mickeyslaven/vectorwarp >/dev/null 2>&1 || true
           rm -rf "$tap"
           brew tap mickeyslaven/vectorwarp
           brew trust mickeyslaven/vectorwarp
-          brew install --build-from-source mickeyslaven/vectorwarp/vectorwarp
+          # Key the previous published tap keg cache by exact formula bytes + prefix + macOS major version.
+          prev_key=$(
+            {
+              printf '%s\n%s\n' "$(brew --prefix)" "$(sw_vers -productVersion | cut -d. -f1)"
+              shasum -a 256 "$tap/Formula/vectorwarp.rb" "$tap/Formula/vectorwarp-heimdall.rb"
+            } | shasum -a 256 | awk '{print $1}'
+          )
+          keg_cache_root="$HOME/.cache/vectorwarp-homebrew-prev-kegs"
+          keg_cache="$keg_cache_root/$prev_key"
+          restored=false
+          if [[ -d "$keg_cache/vectorwarp" && -d "$keg_cache/vectorwarp-heimdall" ]]; then
+            echo "Restoring cached previous published tap kegs ($prev_key)..."
+            rm -rf "$cellar/vectorwarp" "$cellar/vectorwarp-heimdall"
+            cp -a "$keg_cache/vectorwarp-heimdall" "$cellar/vectorwarp-heimdall"
+            cp -a "$keg_cache/vectorwarp" "$cellar/vectorwarp"
+            if brew link --overwrite mickeyslaven/vectorwarp/vectorwarp-heimdall && \
+               brew link --overwrite mickeyslaven/vectorwarp/vectorwarp && \
+               brew list --versions mickeyslaven/vectorwarp/vectorwarp >/dev/null 2>&1; then
+              restored=true
+            else
+              echo "Cached previous tap kegs failed link check; falling back to clean source build."
+              brew uninstall --force mickeyslaven/vectorwarp/vectorwarp mickeyslaven/vectorwarp/vectorwarp-heimdall >/dev/null 2>&1 || true
+              rm -rf "$keg_cache"
+            fi
+          fi
+          if [[ "$restored" != true ]]; then
+            brew install --build-from-source mickeyslaven/vectorwarp/vectorwarp
+            if [[ -d "$cellar/vectorwarp" && -d "$cellar/vectorwarp-heimdall" ]]; then
+              mkdir -p "$keg_cache_root"
+              staging=$(mktemp -d "$keg_cache_root/.stage-XXXXXXXX")
+              cp -a "$cellar/vectorwarp-heimdall" "$staging/vectorwarp-heimdall"
+              cp -a "$cellar/vectorwarp" "$staging/vectorwarp"
+              rm -rf "$keg_cache"
+              mv "$staging" "$keg_cache"
+              # Keep only the 3 most recent previous-tap keg snapshots on the runner.
+              find "$keg_cache_root" -mindepth 1 -maxdepth 1 -type d ! -name '.stage-*' ! -name "$prev_key" -exec rm -rf {} + || true
+            fi
+          fi
           previous_receipt=$(brew info --json=v2 mickeyslaven/vectorwarp/vectorwarp | jq -er '.formulae[0].linked_keg')
           rm -rf "$tap/Formula"
           cp -R "$RUNNER_TEMP/reviewed-tap/." "$tap/"
@@ -92,6 +180,7 @@ jobs:
           brew test mickeyslaven/vectorwarp/vectorwarp-heimdall
           brew test mickeyslaven/vectorwarp/vectorwarp
       - name: Verify installed replay and lifecycle without radio hardware
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -104,6 +193,7 @@ jobs:
           PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/processor_lifecycle_test.py \
             --binary "$app_root/bin/blah2" --app-root "$app_root"
       - name: Upload only formulas that passed the installed checks
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: reviewed-homebrew-tap
@@ -111,14 +201,43 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve Homebrew upgrade receipt
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: homebrew-upgrade-${{ github.sha }}
           path: ${{ runner.temp }}/homebrew-upgrade.txt
           if-no-files-found: error
           retention-days: 14
+      - name: Record exact-hash main pass stamp
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main'
+        env:
+          HOMEBREW_HASH: ${{ steps.hashes.outputs.homebrew_hash }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/homebrew-reuse
+          python3 - <<'PY'
+          import json, os, pathlib
+          payload = {
+              "schema": 1,
+              "surface": "homebrew",
+              "workflow": "homebrew.yml",
+              "inputHash": os.environ["HOMEBREW_HASH"],
+              "originSourceSha": os.environ["GITHUB_SHA"],
+              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
+              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+          }
+          pathlib.Path("build/homebrew-reuse/reuse-stamp.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+      - name: Save exact-hash main pass cache
+        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/homebrew-reuse
+          key: homebrew-pass-v1-${{ steps.hashes.outputs.homebrew_hash }}
       - name: Remove runner-owned formulas
-        if: always()
+        if: always() && steps.reuse.outputs.reused != 'true'
         shell: bash
         run: |
           brew uninstall --force mickeyslaven/vectorwarp/vectorwarp || true

@@ -64,6 +64,8 @@ def _init_mini_repo(root: Path) -> tuple[Path, str]:
         "test/packaging/apt-install-with-retry.sh": (ROOT / "test/packaging/apt-install-with-retry.sh").read_text(),
         "script/compute_ci_input_hashes.py": (ROOT / "script/compute_ci_input_hashes.py").read_text(),
         ".github/workflows/macos-standalone.yml": "name: macos\n",
+        ".github/workflows/macos.yml": "name: macos-ci\n",
+        ".github/workflows/homebrew.yml": "name: homebrew\n",
         ".github/workflows/gpu-qualification.yml": "name: gpu\n",
         ".github/workflows/release-packages.yml": "name: pkg\n",
     }
@@ -96,7 +98,7 @@ class CiInputHashesTest(unittest.TestCase):
             self.assertEqual(first["surfaces"], working["surfaces"])
             self.assertEqual(
                 set(first["surfaces"]),
-                {"gpu_qual", "linux_native", "ui_api", "linux_package", "macos_standalone"},
+                {"gpu_qual", "linux_native", "ui_api", "linux_package", "macos_standalone", "macos_ci", "homebrew"},
             )
 
     def test_macos_workflow_and_citation_edits_do_not_invalidate_gpu_or_linux(self):
@@ -239,6 +241,62 @@ class CiInputHashesTest(unittest.TestCase):
                     hasher.prepare_gpu_reuse(
                         cache_dir, tmp / f"bad-{bad_field}", target_sha, gpu_hash, root=repo, run_report=bad_run
                     )
+
+    def test_macos_ci_and_homebrew_reuse_isolates_linux_doc_edits_and_fails_closed(self):
+        with tempfile.TemporaryDirectory(prefix="vw-mac-reuse-") as temp:
+            tmp = Path(temp)
+            repo, origin_sha = _init_mini_repo(tmp / "repo")
+            doc_sha = _commit_change(repo, "docs/INSTALL.md", "# Updated Linux install docs\n", "doc edit")
+            linux_pkg_sha = _commit_change(repo, "packaging/deb/postinst", "#!/bin/sh\necho ok\n", "deb edit")
+
+            for surface, workflow in (("macos_ci", "macos.yml"), ("homebrew", "homebrew.yml")):
+                expected = hasher.compute_surface_hash(surface, root=repo, ref=linux_pkg_sha)["sha256"]
+                stamp_path = tmp / f"{surface}-stamp.json"
+                stamp_path.write_text(json.dumps({
+                    "schema": 1,
+                    "surface": surface,
+                    "workflow": workflow,
+                    "inputHash": expected,
+                    "originSourceSha": origin_sha,
+                    "originRunId": 7001,
+                    "originRunAttempt": 1,
+                }))
+                good_run = {
+                    "id": 7001,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "event": "push",
+                    "head_branch": "main",
+                    "head_sha": origin_sha,
+                    "path": f".github/workflows/{workflow}",
+                    "repository": {"full_name": "mickeyslaven/blah2-VectorWarp"},
+                    "head_repository": {"full_name": "mickeyslaven/blah2-VectorWarp"},
+                }
+                verified = hasher.verify_workflow_reuse(
+                    surface, workflow, stamp_path, linux_pkg_sha, expected, root=repo, run_report=good_run
+                )
+                self.assertTrue(verified["reused"])
+                self.assertEqual(verified["originSourceSha"], origin_sha)
+
+                # Wrong workflow or failed run fails closed
+                with self.assertRaises(ValueError):
+                    hasher.verify_workflow_reuse(
+                        surface, workflow, stamp_path, linux_pkg_sha, expected, root=repo,
+                        run_report={**good_run, "conclusion": "failure"},
+                    )
+                with self.assertRaises(ValueError):
+                    hasher.verify_workflow_reuse(
+                        surface, workflow, stamp_path, linux_pkg_sha, expected, root=repo,
+                        run_report={**good_run, "head_branch": "feature"},
+                    )
+
+            # Real macOS/Homebrew input change invalidates BOTH macos_ci and homebrew fail-closed
+            formula_sha = _commit_change(repo, "Formula/vectorwarp.rb", "class Vectorwarp < Formula; desc 'new'; end\n", "formula")
+            for surface in ("macos_ci", "homebrew"):
+                with self.assertRaisesRegex(ValueError, f"{surface} input hash changed"):
+                    hasher.verify_same_surface(surface, origin_sha, formula_sha, root=repo)
+            self.assertTrue(hasher.verify_same_surface("gpu_qual", origin_sha, formula_sha, root=repo)["matched"])
+            self.assertTrue(hasher.verify_same_surface("linux_package", doc_sha, doc_sha, root=repo)["matched"])
 
 
 class LinuxBuilderImagesTest(unittest.TestCase):
