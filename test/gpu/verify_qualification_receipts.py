@@ -18,6 +18,7 @@ if not __debug__:
 
 ROOT = Path(__file__).resolve().parents[2]
 RECEIVERS = {"RspDuo", "Usrp", "HackRF", "Kraken"}
+GPU_PARITY_RECEIVER = "Usrp"
 REQUIREMENTS_PATH = Path(__file__).with_name("unified_qualification_requirements.json")
 REQUIREMENTS = json.loads(REQUIREMENTS_PATH.read_text())
 CONTRACT_SHA256 = hashlib.sha256(REQUIREMENTS_PATH.read_bytes()).hexdigest()
@@ -116,8 +117,10 @@ def validate(receipt, source_sha, feature_class):
     assert receipt.get("tolerance") == {"absolute": .020001, "relative": 1e-7}
     assert set(receipt.get("fixtures", {})) == {"False", "True"}
     assert all(sha256(item.get(key)) for item in receipt["fixtures"].values() for key in ("iq", "lineage"))
-    expected = {(receiver, mode, temporal) for receiver in RECEIVERS
-                for mode in ("cpu", "gpu", "gpu-resident") for temporal in (False, True)}
+    expected = (
+        {(receiver, "cpu", temporal) for receiver in RECEIVERS for temporal in (False, True)}
+        | {(GPU_PARITY_RECEIVER, mode, temporal) for mode in ("gpu", "gpu-resident") for temporal in (False, True)}
+    )
     observed = set()
     generations = set()
     plans = {}

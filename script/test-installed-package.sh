@@ -3,7 +3,7 @@
 # services, or credentials enter the container. Not a VectorWarp dependency.
 set -euo pipefail
 die() { printf 'test-installed-package: %s\n' "$*" >&2; exit 1; }
-package= image= evidence= browser_modules= prebuilt_image=false
+package= image= evidence= browser_modules= prebuilt_image=false skip_direct_replay=false
 while (($#)); do
   case "$1" in
     --package|--image|--evidence|--browser-modules)
@@ -14,6 +14,7 @@ while (($#)); do
       esac
       shift 2;;
     --prebuilt-image) prebuilt_image=true; shift;;
+    --skip-direct-replay) skip_direct_replay=true; shift;;
     *) die "unknown argument: $1";;
   esac
 done
@@ -112,7 +113,45 @@ if [[ $format == deb ]]; then
   podman exec "$container" env DEBIAN_FRONTEND=noninteractive apt-get --yes install /tmp/package.deb >"$evidence/install.log" 2>&1
 else
   podman exec "$container" dnf --assumeyes --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install /tmp/package.rpm >"$evidence/install.log" 2>&1
+  podman exec "$container" sh -c "id -nG vectorwarp | tr ' ' '\n' | grep -Fxq usrp" ||
+    die 'Fedora processor account cannot access official UHD device nodes'
 fi
+# Verify installed address-family sandbox, receiver adapters, and GPU module
+# inventory inside the real systemd container without a redundant builder install.
+podman cp "$source_root/test/packaging/check_api_address_families.py" "$container:/tmp/check_api_address_families.py"
+podman exec "$container" bash -euo pipefail -c '
+  node=/opt/vectorwarp/runtime/node/bin/node
+  test -x "$node" && test -f /opt/vectorwarp/PACKAGE-METADATA && test -f /opt/vectorwarp/current/BUILD-RECEIPT.json
+  python3 /tmp/check_api_address_families.py --unit /usr/lib/systemd/system/vectorwarp-api.service --node "$node"
+  receiver_types=$(sed -n '\''s/^Environment="BLAH2_RECEIVER_TYPES=\(.*\)"$/\1/p'\'' /usr/lib/systemd/system/vectorwarp-api.service)
+  local_build_receivers=$(sed -n '\''s/^local_build_receivers=//p'\'' /opt/vectorwarp/PACKAGE-METADATA)
+  test -n "$receiver_types" && test "$local_build_receivers" = RspDuo
+  /opt/vectorwarp/current/bin/blah2 --receiver-status | EXPECTED_RECEIVERS="$receiver_types" LOCAL_BUILD_RECEIVERS="$local_build_receivers" "$node" -e '\''
+    let body=""; process.stdin.on("data", d => { body += d; });
+    process.stdin.on("end", () => {
+      const report = JSON.parse(body);
+      const expected = process.env.EXPECTED_RECEIVERS.split(",");
+      const known = ["Kraken", "RspDuo", "Usrp", "HackRF"];
+      if (report.schema !== 1 || report.hardwareProbed !== false || report.receivers?.length !== known.length) process.exit(1);
+      const byName = new Map(report.receivers.map(i => [i.receiver, i]));
+      if (byName.size !== known.length || known.some(n => !byName.has(n))) process.exit(1);
+      for (const item of report.receivers) {
+        const compiled = expected.includes(item.receiver);
+        if (item.compiled !== compiled) process.exit(1);
+        if (!compiled && item.moduleLoadable !== false) process.exit(1);
+        if (compiled && item.receiver !== "RspDuo" && item.moduleLoadable !== true) process.exit(1);
+        if (item.receiver === "RspDuo" && process.env.LOCAL_BUILD_RECEIVERS === "RspDuo" && item.localBuildable !== true) process.exit(1);
+      }
+    });
+  '\''
+  /opt/vectorwarp/current/bin/blah2 --processing-capabilities | "$node" -e '\''
+    let body=""; process.stdin.on("data", d => { body += d; });
+    process.stdin.on("end", () => {
+      const report = JSON.parse(body);
+      if (report.schema !== 1 || report.portableGpu !== true || report.widebandGpu !== true || report.residentGpu !== true) process.exit(1);
+    });
+  '\''
+' >"$evidence/installed-capabilities.log" 2>&1
 podman cp "$source_root/test/packaging/service_account_exec.py" "$container:/tmp/service_account_exec.py"
 podman cp "$source_root/test/packaging/installed_reinstall_test.py" "$container:/tmp/installed_reinstall_test.py"
 podman exec "$container" python3 /tmp/installed_reinstall_test.py "/tmp/package.$format" >"$evidence/reinstall.log" 2>&1
@@ -140,15 +179,17 @@ podman exec "$container" python3 /tmp/installed_reinstall_test.py "/tmp/package.
 # Keep the independently tested direct 18-case replay harness from competing
 # with the installed looping service for the runner's bounded CPU allowance.
 podman exec "$container" systemctl stop vectorwarp-processor.service
-# This tests the actual installed processor and shared libraries with synthetic
-# IQ and loopback sinks. It is not a live receiver or detection-accuracy claim.
-# Do not open a PAM session here: Fedora UHD deliberately gives @usrp rtprio 99,
-# which pam_limits cannot grant inside this capability-bounded test container.
-# systemd service identities do not use PAM; the helper verifies the exact
-# UID/GID/supplementary groups and zero capability sets before exec.
-podman exec "$container" setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
-  --reuid=vectorwarp --regid=vectorwarp --init-groups --reset-env \
-  /usr/bin/python3 -I /tmp/service_account_exec.py vectorwarp /usr/bin/env \
-  VECTORWARP_REPLAY_SESSION=/tmp/replay_session.py /usr/bin/python3 /tmp/processor_replay_test.py \
-  --binary /opt/vectorwarp/current/bin/blah2 >"$evidence/processor-replay.log" 2>&1
+if ! $skip_direct_replay; then
+  # This tests the actual installed processor and shared libraries with synthetic
+  # IQ and loopback sinks. It is not a live receiver or detection-accuracy claim.
+  # Do not open a PAM session here: Fedora UHD deliberately gives @usrp rtprio 99,
+  # which pam_limits cannot grant inside this capability-bounded test container.
+  # systemd service identities do not use PAM; the helper verifies the exact
+  # UID/GID/supplementary groups and zero capability sets before exec.
+  podman exec "$container" setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+    --reuid=vectorwarp --regid=vectorwarp --init-groups --reset-env \
+    /usr/bin/python3 -I /tmp/service_account_exec.py vectorwarp /usr/bin/env \
+    VECTORWARP_REPLAY_SESSION=/tmp/replay_session.py /usr/bin/python3 /tmp/processor_replay_test.py \
+    --binary /opt/vectorwarp/current/bin/blah2 >"$evidence/processor-replay.log" 2>&1
+fi
 printf 'Installed service, browser, and synthetic processor tests passed: %s\n' "$package"

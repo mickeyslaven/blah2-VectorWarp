@@ -18752,7 +18752,7 @@
     {
       "metric": "lines:script",
       "from": 28511,
-      "to": 31213,
+      "to": 31262,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
@@ -18770,7 +18770,7 @@
     {
       "metric": "context_characters:build-release/contracts",
       "from": 425402,
-      "to": 469208,
+      "to": 469697,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
@@ -18788,7 +18788,7 @@
     {
       "metric": "context_characters:operational-tools",
       "from": 831930,
-      "to": 895500,
+      "to": 898834,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
@@ -19139,7 +19139,7 @@
     {
       "metric": "context_lines:build-release/contracts",
       "from": 8583,
-      "to": 9645,
+      "to": 9653,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
@@ -19157,7 +19157,7 @@
     {
       "metric": "context_lines:operational-tools",
       "from": 14766,
-      "to": 16426,
+      "to": 16475,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
@@ -19193,7 +19193,7 @@
     {
       "metric": "context_tokens:build-release/contracts",
       "from": 100502,
-      "to": 111857,
+      "to": 111958,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",
@@ -19211,7 +19211,7 @@
     {
       "metric": "context_tokens:operational-tools",
       "from": 203465,
-      "to": 219797,
+      "to": 220726,
       "owner": "ci/release-pipeline-speedup",
       "purpose": "Add deterministic CI input hashing, Tag-Last readiness checks, pre-baked GHCR Linux builders, Mac runner hardening, cloud source closure, fast Homebrew publish reuse, and parallel post-release dispatch (synced with PR #155/#156)",
       "rejected_reuse": "Existing workflows had no deterministic tree hashing, local preflight, cloud source materializer, or rate-limit-safe release poller",

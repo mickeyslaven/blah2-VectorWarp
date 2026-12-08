@@ -242,11 +242,10 @@ jobs:
           run_api_regressions() {
             set -euo pipefail
             local suite_jobs=2
-            VECTORWARP_TEST_JOBS="$suite_jobs" npm test --prefix api
-            VECTORWARP_TEST_JOBS="$suite_jobs" npm run test:dom --prefix api
-            # macos-platform.test.js and macos-lifecycle-server.test.js already ran in npm test above.
+            # Cross-platform API & DOM suites (~137 tests) already gate every PR
+            # and main push in Linux ci.yml; run the 9 macOS-specific suites here.
             VECTORWARP_TEST_JOBS="$suite_jobs" node test/script/run-node-suite.cjs \
-              'node api/receiver-management.test.js && node test/ui/deployment.test.js'
+              'node api/macos-platform.test.js && node api/macos-receiver-management.test.js && node api/macos-rspduo-build.test.js && node api/macos-local-apply.test.js && node api/macos-kraken-local-apply.test.js && node api/macos-lifecycle-server.test.js && node api/macos-adsb.test.js && node api/receiver-management.test.js && node test/ui/deployment.test.js'
           }
           flush_tracks() {
             for i in "${!pids[@]}"; do

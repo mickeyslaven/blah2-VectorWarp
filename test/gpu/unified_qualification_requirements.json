@@ -23,7 +23,7 @@
     },
     {
       "id": "power-tbd-4-single",
-      "deviceClasses": ["fp32", "fp64"],
+      "deviceClasses": ["fp64"],
       "settings": {"lanes": 1, "maxCpis": 4, "motion": ["integer", "fractional-delay"], "modes": ["cpu", "gpu", "gpu-resident"]},
       "checks": ["history-warmup", "four-cpi-support", "map-detection-track-parity", "motion-trajectory-oracle", "gap-reset", "epoch-reset", "no-cross-epoch-support"]
     },
@@ -35,7 +35,7 @@
     },
     {
       "id": "power-tbd-4-multilane",
-      "deviceClasses": ["fp32", "fp64"],
+      "deviceClasses": ["fp64"],
       "settings": {"lanes": 2, "maxCpis": 4, "motion": ["integer", "fractional-delay"], "modes": ["cpu", "gpu", "gpu-resident"]},
       "checks": ["history-warmup", "four-cpi-support", "map-detection-track-parity", "motion-trajectory-oracle", "lane-isolation", "gap-reset", "epoch-reset", "no-cross-epoch-support"]
     },

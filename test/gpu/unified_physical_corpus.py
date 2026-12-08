@@ -109,7 +109,16 @@ def planned_cases(contract, device_class):
                 # forced resident and multilane AUTO on the FP64 artifact.
                 if fault in ("prepare", "commit") and mode == "auto" and variant["lanes"] == 1:
                     continue
-                for target in (True, False):
+                # On lanes=1 in failure-injection-portable, mode="auto" resolves
+                # to the exact same portable worker path as mode="gpu".
+                if contract["id"] == "failure-injection-portable" and mode == "auto" and variant["lanes"] == 1:
+                    continue
+                targets = (True, False)
+                if contract["id"] == "failure-injection-portable" and fault != "worker-exit":
+                    # Null-control fault recovery is exercised on the representative
+                    # runtime fault ("worker-exit") for every distinct route.
+                    targets = (True,)
+                for target in targets:
                     yield {"variant": variant, "mode": mode, "target": target, "fault": fault}
 
 

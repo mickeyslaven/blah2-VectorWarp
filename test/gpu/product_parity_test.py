@@ -36,6 +36,11 @@ ARTIFACT_SPEC = importlib.util.spec_from_file_location("qualification_artifact_b
 artifacts = importlib.util.module_from_spec(ARTIFACT_SPEC)
 ARTIFACT_SPEC.loader.exec_module(artifacts)
 RECEIVERS = ("RspDuo", "Usrp", "HackRF", "Kraken")
+# Offline replay never opens SDR hardware and CPU receiver-identity parity
+# proves bit-exact identical output across all 4 receiver strings; run GPU
+# parity on the canonical Usrp receiver instead of repeating the same GPU
+# workload 4 times.
+GPU_PARITY_RECEIVER = "Usrp"
 FRAMES = 12
 # Match the public two-decimal serialization envelope, not a percentage-based
 # allowance that could hide a displaced target or changed track association.
@@ -385,9 +390,9 @@ def main():
                 for receiver in RECEIVERS:
                     cpu_futures[(temporal, receiver)] = cpu_pool.submit(
                         run_case, binary, recording, receiver, "cpu", temporal, device)
-                    for mode in modes:
-                        gpu_futures[(temporal, receiver, mode)] = gpu_pool.submit(
-                            run_case, binary, recording, receiver, mode, temporal, device)
+                for mode in modes:
+                    gpu_futures[(temporal, GPU_PARITY_RECEIVER, mode)] = gpu_pool.submit(
+                        run_case, binary, recording, GPU_PARITY_RECEIVER, mode, temporal, device)
             active_futures.extend(cpu_futures.values())
             active_futures.extend(gpu_futures.values())
             for temporal in (False, True):
@@ -398,11 +403,12 @@ def main():
                         compare(identity_baseline, cpu["products"], f"{receiver}.receiverIdentity", exact=True)
                     identity_baseline = cpu["products"]
                     cases.append(cpu)
-                    for mode in modes:
-                        gpu = gpu_futures[(temporal, receiver, mode)].result()
-                        assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
-                        compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
-                        cases.append(gpu)
+                    if receiver == GPU_PARITY_RECEIVER:
+                        for mode in modes:
+                            gpu = gpu_futures[(temporal, receiver, mode)].result()
+                            assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
+                            compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
+                            cases.append(gpu)
         except BaseException:
             for future in active_futures:
                 future.cancel()

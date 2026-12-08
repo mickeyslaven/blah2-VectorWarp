@@ -202,8 +202,11 @@ def native_package(args, root=None, package_script=None, output_dir=None):
         node = directory / name
         environment = {**os.environ, "PATH": str(node / "bin") + os.pathsep + os.environ["PATH"]}
         jobs = str(max(2, min(os.cpu_count() or 2, 8)))
-        subprocess.run(["bash", str(root / "script/build-native.sh"), "--backend", "all", "--gpu", "auto",
-                        "--build-dir", "build/package", "--jobs", jobs, "--test"], cwd=root, env=environment, check=True)
+        build_cmd = ["bash", str(root / "script/build-native.sh"), "--backend", "all", "--gpu", "auto",
+                     "--build-dir", "build/package", "--jobs", jobs]
+        if not getattr(args, "skip_ctest", False):
+            build_cmd.append("--test")
+        subprocess.run(build_cmd, cwd=root, env=environment, check=True)
         subprocess.run(["bash", str(package_script or root / "script/package-native.sh"), "--format", args.format,
                         "--artifact", "build/package/artifact", "--node-runtime", str(node),
                         "--version", args.version, "--distro", args.distro,
@@ -212,8 +215,9 @@ def native_package(args, root=None, package_script=None, output_dir=None):
         packages = list(output.glob("*." + args.format))
         if len(packages) != 1:
             raise ValueError("package output is not one exact native artifact")
-        subprocess.run(["bash", str(root / "script/smoke-native-package.sh"), "--package", str(packages[0])],
-                       cwd=root, env=environment, check=True)
+        if getattr(args, "smoke", False):
+            subprocess.run(["bash", str(root / "script/smoke-native-package.sh"), "--package", str(packages[0])],
+                           cwd=root, env=environment, check=True)
         return packages[0]
 
 
@@ -296,6 +300,10 @@ def main():
     release.add_argument("--distro", choices=PLAN["linux_distros"], required=True)
     release.add_argument("--version", required=True)
     release.add_argument("--node-arch", choices=("x64", "arm64"), required=True)
+    release.add_argument("--skip-ctest", action="store_true",
+                         help="Skip CTest during package build when another representative target runs full CTest")
+    release.add_argument("--smoke", action="store_true",
+                         help="Also run smoke-native-package.sh inside the builder environment")
     args = parser.parse_args()
     try:
         if args.command == "pin":

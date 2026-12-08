@@ -244,7 +244,14 @@ jobs:
         run: |
           npm ci --prefix api --ignore-scripts --no-audit --no-fund
           python3 script/artifact-plan.py checkout VkFFT build/VkFFT
-          build_cmd=(env BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on --test --jobs "$(sysctl -n hw.ncpu)")
+          # ARM64 runs full CTest against pinned vectorwarp-uhd; hosted Intel
+          # omits redundant CTest compilation (already gated by macos.yml on
+          # Intel) while still exercising staged UHD loading, replay, and audit.
+          test_flags=()
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            test_flags=(--test)
+          fi
+          build_cmd=(env BLAH2_UHD_FORMULA=vectorwarp/release-build/vectorwarp-uhd VKFFT_ROOT="$GITHUB_WORKSPACE/build/VkFFT" script/build-macos.sh --backend all --gpu on ${test_flags[@]+"${test_flags[@]}"} --jobs "$(sysctl -n hw.ncpu)")
           if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
             script/with-mac-ci-lock.sh --label macos-standalone -- "${build_cmd[@]}"
           else
@@ -259,39 +266,40 @@ jobs:
           python3 script/package-macos-standalone.py stage --artifact build/macos/artifact --node "$node" --python "$python" --moltenvk "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --arch "${{ matrix.arch }}" --minimum-os "$MACOS_MINIMUM_OS" --source-id "${{ github.sha }}" --output 'build/standalone runtime'
           provenance="$GITHUB_WORKSPACE/build/standalone-provenance"
           python3 script/collect-macos-standalone-provenance.py --runtime "$GITHUB_WORKSPACE/build/standalone runtime" --cellar "$(brew --cellar)" --output "$provenance/inventory.json" --notices-dir "$provenance/notices"
-          log_dir=$(mktemp -d)
-          trap 'rm -rf "$log_dir"' EXIT
-          pids=(); cmds=(); logs=(); failed=(); log_seq=0
-          run_check() {
-            while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
-            local log="$log_dir/$((log_seq++)).log"
-            cmds+=("$*"); logs+=("$log")
-            "$@" >"$log" 2>&1 &
-            pids+=("$!")
-          }
-          run_check node api/macos-receiver-management.test.js
-          run_check node api/macos-platform.test.js
-          run_check node api/macos-rspduo-build.test.js
-          run_check node api/macos-local-apply.test.js
-          run_check python3 test/macos/license_inventory_test.py
-          run_check python3 test/macos/standalone_provenance_test.py
-          run_check python3 test/macos/standalone_launcher_test.py
-          run_check python3 test/macos/standalone_package_test.py
-          run_check python3 test/macos/standalone_signing_test.py
-          run_check python3 test/macos/standalone_transfer_test.py
-          run_check python3 test/macos/standalone_release_trigger_test.py
-          run_check python3 test/macos/release_agent_test.py
-          run_check python3 test/macos/reviewed_release_inputs_test.py
-          run_check python3 test/macos/source_closure_test.py
-          run_check python3 test/macos/standalone_isolation_test.py
-          run_check python3 test/macos/standalone_driver_probe_test.py
-          for i in "${!pids[@]}"; do
-            echo "::group::${cmds[$i]}"
-            if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
-            cat "${logs[$i]}"
-            echo "::endgroup::"
-          done
-          if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+          # The 4 macOS Node tests already run in ci.yml and macos.yml on both
+          # arches; run the 12 pure-Python standalone contract suites once on
+          # ARM64 rather than duplicating them on hosted Intel.
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            log_dir=$(mktemp -d)
+            trap 'rm -rf "$log_dir"' EXIT
+            pids=(); cmds=(); logs=(); failed=(); log_seq=0
+            run_check() {
+              while (( $(jobs -rp | wc -l) >= 4 )); do sleep 0.05; done
+              local log="$log_dir/$((log_seq++)).log"
+              cmds+=("$*"); logs+=("$log")
+              "$@" >"$log" 2>&1 &
+              pids+=("$!")
+            }
+            run_check python3 test/macos/license_inventory_test.py
+            run_check python3 test/macos/standalone_provenance_test.py
+            run_check python3 test/macos/standalone_launcher_test.py
+            run_check python3 test/macos/standalone_package_test.py
+            run_check python3 test/macos/standalone_signing_test.py
+            run_check python3 test/macos/standalone_transfer_test.py
+            run_check python3 test/macos/standalone_release_trigger_test.py
+            run_check python3 test/macos/release_agent_test.py
+            run_check python3 test/macos/reviewed_release_inputs_test.py
+            run_check python3 test/macos/source_closure_test.py
+            run_check python3 test/macos/standalone_isolation_test.py
+            run_check python3 test/macos/standalone_driver_probe_test.py
+            for i in "${!pids[@]}"; do
+              echo "::group::${cmds[$i]}"
+              if ! wait "${pids[$i]}"; then failed+=("${cmds[$i]}"); fi
+              cat "${logs[$i]}"
+              echo "::endgroup::"
+            done
+            if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
+          fi
       - name: Export exact corresponding-source closure
         if: steps.tag-reuse.outputs.reused != 'true'
         env:

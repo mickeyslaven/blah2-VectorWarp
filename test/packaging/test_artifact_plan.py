@@ -245,11 +245,21 @@ class ArtifactPlanTests(unittest.TestCase):
                     with mock.patch.object(plan, "ROOT", self.root), mock.patch.object(plan, "key_values", return_value=pins), \
                             mock.patch.object(plan.subprocess, "run", side_effect=command):
                         plan.native_package(args)
-                    self.assertEqual([item[0][0] for item in calls], ["curl", "tar", "bash", "bash", "bash"])
+                    self.assertEqual([item[0][0] for item in calls], ["curl", "tar", "bash", "bash"])
                     self.assertIn("--test", calls[2][0])
                     self.assertEqual(calls[3][0][-3:], [distro, "--output-dir", "dist"])
                     self.assertIn(f"linux-{architecture}.tar.xz", calls[0][0][-3])
                     self.assertFalse(Path(calls[0][0][-1]).exists())
+                    # Verify --skip-ctest omits --test and --smoke invokes smoke-native-package.sh
+                    calls.clear()
+                    args_opt = types.SimpleNamespace(node_arch=architecture, format=kind, distro=distro, version="1.2.3",
+                                                     skip_ctest=True, smoke=True)
+                    with mock.patch.object(plan, "ROOT", self.root), mock.patch.object(plan, "key_values", return_value=pins), \
+                            mock.patch.object(plan.subprocess, "run", side_effect=command):
+                        plan.native_package(args_opt)
+                    self.assertEqual([item[0][0] for item in calls], ["curl", "tar", "bash", "bash", "bash"])
+                    self.assertNotIn("--test", calls[2][0])
+                    self.assertIn("smoke-native-package.sh", calls[4][0][1])
 
     def test_no_parallel_profiles_stagers_or_embedded_dependency_pins(self):
         for filename in ("build-native.sh", "build-macos.sh", "install-native.sh", "package-native.sh"):

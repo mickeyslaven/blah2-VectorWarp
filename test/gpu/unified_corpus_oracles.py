@@ -853,10 +853,34 @@ def _ensure_scene(cache, key, recording, recipe):
         return scene
 
 
+_FP32_OVERLAP_MIN_MEM_BYTES = 4 << 30
+
+
+def _available_memory_bytes():
+    if sys.platform != "linux":
+        return None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return int(parts[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def _allow_fp32_cpu_overlap(mem_available_bytes=None):
+    """Permit 1 CPU + 1 GPU overlap on fp32 only when host MemAvailable >= 4 GiB."""
+    if mem_available_bytes is None:
+        mem_available_bytes = _available_memory_bytes()
+    return mem_available_bytes is not None and mem_available_bytes >= _FP32_OVERLAP_MIN_MEM_BYTES
+
+
 def _worker_counts(contract, device_class):
     if device_class != "fp64":
-        # Shared-memory iGPU hosts (fp32) must never overlap multiple blah2
-        # processes or host MemAvailable can dip below the GPU safety reserve.
+        # Shared-memory iGPU hosts (fp32) must never overlap >1 GPU blah2 worker
+        # or host MemAvailable can dip below the GPU safety reserve.
         return 1, 1
     cpus = os.cpu_count() or 2
     cpu_workers = min(8, max(2, cpus))
@@ -918,7 +942,7 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
             })
 
     cpu_workers, gpu_workers = _worker_counts(contract, device_class)
-    overlap_subprocesses = (device_class == "fp64")
+    overlap_subprocesses = (device_class == "fp64") or _allow_fp32_cpu_overlap()
 
     # Step A: Pre-synthesize all unique scenes for this scenario before forking
     # any process pools (never fork while ThreadPoolExecutor threads are live).

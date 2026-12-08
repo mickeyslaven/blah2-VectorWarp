@@ -519,13 +519,19 @@ class UnifiedCorpusContractTest(unittest.TestCase):
         self.assertGreaterEqual(oracles._worker_counts(fp64["failure-injection-resident"], "fp64")[1], 2)
         self.assertGreaterEqual(oracles._worker_counts(fp64["coherent-tbd-4-8"], "fp64")[1], 2)
         fp32 = corpus.verify.required_scenarios("fp32")
+        self.assertEqual(set(fp32), {"failure-injection-portable", "power-tbd-8-single", "power-tbd-8-multilane"})
         for contract in fp32.values():
             cpu_w, gpu_w = oracles._worker_counts(contract, "fp32")
             self.assertEqual(cpu_w, 1)
             self.assertEqual(gpu_w, 1)
+        self.assertFalse(oracles._allow_fp32_cpu_overlap(2 << 30))
+        self.assertTrue(oracles._allow_fp32_cpu_overlap(4 << 30))
+        portable_cases = list(corpus.planned_cases(fp32["failure-injection-portable"], "fp32"))
+        self.assertFalse(any(c.get("fault") and c["mode"] == "auto" and c["variant"]["lanes"] == 1 for c in portable_cases))
+        self.assertEqual({c["fault"] for c in portable_cases if c.get("fault") and not c["target"]}, {"worker-exit"})
 
     def test_evidence_and_checks_are_thread_safe(self):
-        contract = corpus.verify.required_scenarios("fp32")["power-tbd-4-single"]
+        contract = corpus.verify.required_scenarios("fp32")["power-tbd-8-single"]
         expected_checks = sorted(set(corpus.verify.REQUIREMENTS["commonChecks"]) | set(contract["checks"]))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
