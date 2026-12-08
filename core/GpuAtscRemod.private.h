@@ -29,22 +29,170 @@ public:
     double totalMs = 0.0;
   };
 
+  // Lightweight persistent worker pool shared across sequential lanes to avoid
+  // spawning/joining OS threads twice per lane (10x/CPI) during CIR solve & RS FEC.
+  class WorkerPool {
+  public:
+    explicit WorkerPool(unsigned threads) : numWorkers_(threads > 1u ? (threads - 1u) : 0u) {
+      workers_.reserve(numWorkers_);
+      for (unsigned i = 0; i < numWorkers_; ++i) {
+        workers_.emplace_back([this, tid = i + 1u]() { workerLoop(tid); });
+      }
+    }
+    ~WorkerPool() {
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        stop_ = true;
+        ++gen_;
+      }
+      cv_.notify_all();
+      for (auto& th : workers_) {
+        if (th.joinable()) th.join();
+      }
+    }
+    WorkerPool(const WorkerPool&) = delete;
+    WorkerPool& operator=(const WorkerPool&) = delete;
+
+    unsigned totalThreads() const { return numWorkers_ + 1u; }
+
+    template <class Fn>
+    void parallelFor(unsigned nTasks, Fn&& fn) {
+      if (nTasks == 0u) return;
+      if (nTasks == 1u || numWorkers_ == 0u) {
+        for (unsigned i = 0u; i < nTasks; ++i) fn(i);
+        return;
+      }
+      const unsigned activeWorkers = std::min(numWorkers_, nTasks - 1u);
+      nextTask_.store(0u, std::memory_order_relaxed);
+      taskCount_ = nTasks;
+      activeFn_ = [&](unsigned idx) { fn(idx); };
+      doneCount_.store(0u, std::memory_order_relaxed);
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        activeWorkers_ = activeWorkers;
+        ++gen_;
+      }
+      cv_.notify_all();
+
+      // Calling thread participates in dynamic work stealing.
+      for (;;) {
+        const unsigned idx = nextTask_.fetch_add(1u, std::memory_order_relaxed);
+        if (idx >= nTasks) break;
+        activeFn_(idx);
+      }
+
+      // Wait for dispatched workers to finish.
+      if (doneCount_.load(std::memory_order_acquire) < activeWorkers) {
+        std::unique_lock<std::mutex> lk(doneMu_);
+        doneCv_.wait(lk, [&]() { return doneCount_.load(std::memory_order_acquire) >= activeWorkers; });
+      }
+      activeFn_ = nullptr;
+    }
+
+  private:
+    void workerLoop(unsigned tid) {
+      uint64_t myGen = 0u;
+      for (;;) {
+        unsigned active = 0u;
+        {
+          std::unique_lock<std::mutex> lk(mu_);
+          cv_.wait(lk, [&]() { return gen_ != myGen; });
+          myGen = gen_;
+          if (stop_) return;
+          active = activeWorkers_;
+        }
+        if (tid <= active) {
+          const unsigned n = taskCount_;
+          for (;;) {
+            const unsigned idx = nextTask_.fetch_add(1u, std::memory_order_relaxed);
+            if (idx >= n) break;
+            activeFn_(idx);
+          }
+          if (doneCount_.fetch_add(1u, std::memory_order_release) + 1u == active) {
+            std::lock_guard<std::mutex> dlk(doneMu_);
+            doneCv_.notify_one();
+          }
+        }
+      }
+    }
+
+    unsigned numWorkers_ = 0u;
+    std::vector<std::thread> workers_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    uint64_t gen_ = 0u;
+    bool stop_ = false;
+    unsigned activeWorkers_ = 0u;
+    unsigned taskCount_ = 0u;
+    std::atomic<unsigned> nextTask_{0u};
+    std::function<void(unsigned)> activeFn_;
+    std::mutex doneMu_;
+    std::condition_variable doneCv_;
+    std::atomic<unsigned> doneCount_{0u};
+  };
+
+#if defined(VKFFT_BACKEND) && !defined(__APPLE__)
+  // Normalized FP32 batched VkFFT plan pinned to ONE fixed VkBuffer (zero per-CPI
+  // vkUpdateDescriptorSets mutation -> 100% Vulkan-spec valid on RADV and NVIDIA;
+  // disabled on Apple MoltenVK where the hand-tuned TILE=4 4-step GLSL FFT is faster).
+  struct RemodVkFftPlan {
+    VkFFTApplication app{};
+    VkBuffer boundHandle_ = VK_NULL_HANDLE;
+    uint64_t bufBytes_ = 0;
+    RemodVkFftPlan(Context& context, Buffer& fixedBuf, uint32_t length, uint32_t batches)
+        : boundHandle_(fixedBuf.handle), bufBytes_(fixedBuf.bytes) {
+      VkFFTConfiguration config{};
+      config.FFTdim = 1;
+      config.size[0] = length;
+      config.numberBatches = batches;
+      config.doublePrecision = 0;
+      config.normalize = 1;
+      config.device = &context.device;
+      config.queue = &context.queue;
+      config.fence = &context.fence;
+      config.commandPool = &context.pool;
+      config.physicalDevice = &context.candidate.physical;
+      config.buffer = &boundHandle_;
+      config.bufferSize = &bufBytes_;
+      config.isCompilerInitialized = 1;
+      const auto res = initializeVkFFT(&app, config);
+      if (res != VKFFT_SUCCESS) {
+        deleteVkFFT(&app);
+        checkFft(res);
+      }
+    }
+    ~RemodVkFftPlan() { deleteVkFFT(&app); }
+    RemodVkFftPlan(const RemodVkFftPlan&) = delete;
+    RemodVkFftPlan& operator=(const RemodVkFftPlan&) = delete;
+    void append(VkCommandBuffer cb, int direction) {
+      VkFFTLaunchParams params{};
+      params.commandBuffer = &cb;
+      params.buffer = &boundHandle_;
+      checkFft(VkFFTAppend(&app, direction, &params));
+    }
+  };
+#endif
+
   // Transient per-CPI scratch buffers shared across sequential lanes in SharedLanePool.
   // Saves ~200-250 MB per additional lane (~0.8-1.0 GB across 5 lanes on 8 GB M2 Air).
   struct SharedScratch {
-    std::shared_ptr<Buffer> rawF32, r2x, zBuf, fftA, fftB, fftZ, hBank, yEq, aClean, clutterOut;
+    std::shared_ptr<Buffer> rawF32, r2x, zBuf, fftA, fftB, zSpec, hBank, yEq, aClean, clutterOut;
     std::shared_ptr<Buffer> rmsPartialsHost, pilotDecimHost, winExtractHost, z3PackedHost, merPartialsHost;
+    std::shared_ptr<WorkerPool> workerPool;
+#if defined(VKFFT_BACKEND) && !defined(__APPLE__)
+    std::shared_ptr<RemodVkFftPlan> vkFft8k64A, vkFft16k64A, vkFft16k64B, vkFft16k32A, vkFft16k32B;
+#endif
   };
 
 private:
   static constexpr double kPi = 3.14159265358979323846;
   static constexpr uint32_t kFft8k = 8192u;
   static constexpr uint32_t kFft16k = 16384u;
-  static constexpr uint32_t kFftChunk = 32u; // 32 x 16K = 4.2 MB per chunk buffer
+  static constexpr uint32_t kFftChunk = 64u; // 64 x 16K = 8.4 MB per chunk buffer (2x occupancy, 2x fewer barriers)
   static constexpr uint32_t kMaxFields = 64u;
   static constexpr uint32_t kMaxBlocks5ms = 256u;
-  static constexpr uint32_t kTileSyms = 32u;
-  static constexpr uint32_t kTileWords = 4u; // 32 nibbles = 4 uint32 words
+  static constexpr uint32_t kTileSyms = 64u;
+  static constexpr uint32_t kTileWords = 8u; // 64 nibbles = 8 uint32 words
   static constexpr uint32_t kDaWinSyms = 65536u;
 
   struct UnpackPush {
@@ -112,12 +260,13 @@ private:
   StageTimings lastTimings_{};
 
   // Precomputed Ridge LS CIR pseudoinverses (L x nEq, row-major, ISI-free interior rows [rStart..rEnd))
+  // Stored in split real/imag double arrays so AVX2/NEON FMA vectorizes with ZERO __muldc3 calls!
   std::size_t cirRStart_ = 0;
   std::size_t cirNEq_ = 0;
-  std::vector<std::complex<double>> xEven_;
-  std::vector<std::complex<double>> xOdd_;
-  std::vector<std::complex<double>> pinvEven_;
-  std::vector<std::complex<double>> pinvOdd_;
+  std::vector<double> xEvenRe_, xEvenIm_;
+  std::vector<double> xOddRe_, xOddIm_;
+  std::vector<double> pinvEvenRe_, pinvEvenIm_;
+  std::vector<double> pinvOddRe_, pinvOddIm_;
   std::vector<std::complex<double>> pn511Tmpl_;
   std::vector<std::complex<double>> pn63MidTmpl_;
   double pn511TmplNorm_ = 1.0;
@@ -125,6 +274,9 @@ private:
   // Precomputed A/53 Table 5.3 sequential-load bijection (cached once for max bytes/branch -> 0 ms/CPI!)
   std::size_t cachedBranchAirCap_ = 0;
   std::array<std::vector<uint32_t>, 12> cachedBranchAirIdx_;
+  std::shared_ptr<WorkerPool> workerPool_;
+  std::vector<uint8_t> rsAirBytes_;
+  std::vector<uint8_t> rsAirModified_;
 
   // External / owned output buffers (device-local FP64 uvec4[])
   Buffer* raw_ = nullptr;
@@ -140,7 +292,7 @@ private:
   std::shared_ptr<Buffer> zBuf_;        // maxSyms * 8 (also reused as xUnitNoPilot in Stage 7!)
   std::shared_ptr<Buffer> fftA_;        // kFftChunk * 16384 * 8
   std::shared_ptr<Buffer> fftB_;        // kFftChunk * 16384 * 8
-  std::shared_ptr<Buffer> fftZ_;        // kFftChunk * 16384 * 8
+  std::shared_ptr<Buffer> zSpec_;       // maxEqBlocks * 16384 * 8 (persistent Z(f) cache across IB-DFE passes!)
   std::shared_ptr<Buffer> hBank_;       // kMaxFields * 16384 * 8
   std::shared_ptr<Buffer> yEq_;         // maxSyms * 4
   std::shared_ptr<Buffer> aClean_;      // maxSyms * 4
@@ -158,7 +310,7 @@ private:
   std::unique_ptr<Buffer> pn511PeaksHost_;    // 512 * 16
   std::unique_ptr<Buffer> ibdfeAuxHost_;      // (1024 + kMaxFields * 256) * 16 (~260 KB)
   std::unique_ptr<Buffer> daCorrHost_;        // 256 * 16 (4 KB)
-  std::shared_ptr<Buffer> z3PackedHost_;      // 12 * maxTilesPerBranch * 4 * 4 (~2.7 MB)
+  std::shared_ptr<Buffer> z3PackedHost_;      // 12 * maxTilesPerBranch * 8 * 4 (~2.7 MB)
   std::shared_ptr<Buffer> merPartialsHost_;   // maxMerWgs * 16 (~670 KB)
   std::unique_ptr<Buffer> alignBlocksHost_;   // kMaxBlocks5ms * 16 (4 KB)
   std::unique_ptr<Buffer> rsPatchHost_;       // unused
@@ -177,10 +329,18 @@ private:
   std::unique_ptr<Kernel> kaiserUtxToX_;
   std::unique_ptr<Kernel> pn511K_;
   std::unique_ptr<Kernel> ibdfeK_;
+  std::unique_ptr<Kernel> ibdfeEqK_;
   std::unique_ptr<Kernel> daCirK_;
   std::unique_ptr<Kernel> viterbiK_;
   std::unique_ptr<Kernel> syncMerK_;
   std::unique_ptr<Kernel> alignK_;
+#if defined(VKFFT_BACKEND) && !defined(__APPLE__)
+  std::shared_ptr<RemodVkFftPlan> vkFft8k64A_;
+  std::shared_ptr<RemodVkFftPlan> vkFft16k64A_;
+  std::shared_ptr<RemodVkFftPlan> vkFft16k64B_;
+  std::shared_ptr<RemodVkFftPlan> vkFft16k32A_;
+  std::shared_ptr<RemodVkFftPlan> vkFft16k32B_;
+#endif
 
   // Reusable command buffer (reset & re-recorded per phase, zero alloc/free per CPI!)
   VkCommandBuffer cmd_ = VK_NULL_HANDLE;
@@ -276,6 +436,25 @@ private:
 
   void dispatchFft(VkCommandBuffer cb, uint32_t N, uint32_t batches, bool inverse,
                    float customScale, bool startInB) {
+#if defined(VKFFT_BACKEND) && !defined(__APPLE__)
+    const float expectedScale = inverse ? (1.0f / float(N)) : 1.0f;
+    const bool standardScale = (customScale <= 0.0f) || (std::abs(customScale - expectedScale) < 1e-9f);
+    if (standardScale) {
+      RemodVkFftPlan* plan = nullptr;
+      if (N == kFft8k && !startInB && batches > 8u && batches <= kFftChunk && vkFft8k64A_) {
+        plan = vkFft8k64A_.get();
+      } else if (N == kFft16k && batches > 8u && batches <= 32u) {
+        plan = startInB ? vkFft16k32B_.get() : vkFft16k32A_.get();
+      } else if (N == kFft16k && batches > 32u && batches <= kFftChunk) {
+        plan = startInB ? vkFft16k64B_.get() : vkFft16k64A_.get();
+      }
+      if (plan) {
+        plan->append(cb, inverse ? 1 : -1);
+        scopedComputeBarrier(cb);
+        return;
+      }
+    }
+#endif
     const uint32_t R = 128u;
     const uint32_t C = (N == 8192u) ? 64u : 128u;
     const uint32_t log2R = 7u;
@@ -300,7 +479,7 @@ private:
     scopedComputeBarrier(cb);
   }
 
-  // In-place radix-2 Cooley-Tukey FFT on host (for tiny 16K-32K pilot CFO & startup PN511 init).
+  // In-place radix-2 Cooley-Tukey FFT on host (split Re/Im avoids __muldc3 libgcc calls).
   static void hostRadix2Fft(std::vector<std::complex<double>>& x, bool inverse) {
     const std::size_t n = x.size();
     for (std::size_t i = 1, j = 0; i < n; ++i) {
@@ -311,42 +490,120 @@ private:
     }
     const double dir = inverse ? 1.0 : -1.0;
     for (std::size_t len = 2; len <= n; len <<= 1) {
+      const std::size_t half = len >> 1;
       const double ang = dir * 2.0 * kPi / static_cast<double>(len);
-      const std::complex<double> wlen(std::cos(ang), std::sin(ang));
+      const double wlr = std::cos(ang), wli = std::sin(ang);
       for (std::size_t i = 0; i < n; i += len) {
-        std::complex<double> w(1.0, 0.0);
-        for (std::size_t j = 0; j < len / 2; ++j) {
-          const auto u = x[i + j];
-          const auto v = x[i + j + len / 2] * w;
-          x[i + j] = u + v;
-          x[i + j + len / 2] = u - v;
-          w *= wlen;
+        double wr = 1.0, wi = 0.0;
+        for (std::size_t j = 0; j < half; ++j) {
+          const double ur = x[i + j].real(), ui = x[i + j].imag();
+          const double xr = x[i + j + half].real(), xi = x[i + j + half].imag();
+          const double vr = xr * wr - xi * wi;
+          const double vi = xr * wi + xi * wr;
+          x[i + j] = {ur + vr, ui + vi};
+          x[i + j + half] = {ur - vr, ui - vi};
+          const double nwr = wr * wlr - wi * wli;
+          wi = wr * wli + wi * wlr;
+          wr = nwr;
         }
       }
     }
     if (inverse) {
       const double invN = 1.0 / static_cast<double>(n);
-      for (auto& v : x) v *= invN;
+      for (auto& v : x) v = {v.real() * invN, v.imag() * invN};
     }
   }
 
-  // Self-contained Hermitian positive-definite Cholesky (A = L * L^H) in FP64.
+  // Exact O(n^2) Hermitian positive-definite Toeplitz solver (Levinson-Durbin, split Re/Im FP64):
+  // solves T * x = rhs where T[i,j] = t[i-j] (i>=j), conj(t[j-i]) (i<j), t[0] real > 0.
+  static bool solveHermitianToeplitzLevinson(const std::vector<std::complex<double>>& t,
+                                             const std::vector<std::complex<double>>& rhs,
+                                             std::vector<std::complex<double>>& out) {
+    const std::size_t n = t.size();
+    if (n == 0u || rhs.size() != n) return false;
+    double err = t[0].real();
+    if (!(err > 1e-30) || !std::isfinite(err)) return false;
+
+    std::vector<double> aR(n, 0.0), aI(n, 0.0), tmpR(n, 0.0), tmpI(n, 0.0);
+    std::vector<double> xR(n, 0.0), xI(n, 0.0);
+    aR[0] = 1.0;
+    const double invE0 = 1.0 / err;
+    xR[0] = rhs[0].real() * invE0;
+    xI[0] = rhs[0].imag() * invE0;
+
+    for (std::size_t m = 1; m < n; ++m) {
+      double dR = 0.0, dI = 0.0;
+      for (std::size_t j = 0; j < m; ++j) {
+        const double tr = t[m - j].real(), ti = t[m - j].imag();
+        dR += tr * aR[j] - ti * aI[j];
+        dI += tr * aI[j] + ti * aR[j];
+      }
+      const double invE = 1.0 / err;
+      const double kR = -dR * invE;
+      const double kI = -dI * invE;
+      const double kMag2 = kR * kR + kI * kI;
+      if (!(kMag2 < 1.0 - 1e-14) || !std::isfinite(kMag2)) return false;
+      err *= (1.0 - kMag2);
+      if (!(err > 1e-30) || !std::isfinite(err)) return false;
+
+      for (std::size_t j = 1; j < m; ++j) {
+        // a_new[j] = a[j] + k * conj(a[m - j])
+        const double br = aR[m - j], bi = -aI[m - j];
+        tmpR[j] = aR[j] + (kR * br - kI * bi);
+        tmpI[j] = aI[j] + (kR * bi + kI * br);
+      }
+      for (std::size_t j = 1; j < m; ++j) {
+        aR[j] = tmpR[j];
+        aI[j] = tmpI[j];
+      }
+      aR[m] = kR;
+      aI[m] = kI;
+
+      double etaR = 0.0, etaI = 0.0;
+      for (std::size_t j = 0; j < m; ++j) {
+        const double tr = t[m - j].real(), ti = t[m - j].imag();
+        etaR += tr * xR[j] - ti * xI[j];
+        etaI += tr * xI[j] + ti * xR[j];
+      }
+      const double invENew = 1.0 / err;
+      const double muR = (rhs[m].real() - etaR) * invENew;
+      const double muI = (rhs[m].imag() - etaI) * invENew;
+      for (std::size_t j = 0; j < m; ++j) {
+        // x_new[j] = x[j] + mu * conj(a[m - j])
+        const double br = aR[m - j], bi = -aI[m - j];
+        xR[j] += muR * br - muI * bi;
+        xI[j] += muR * bi + muI * br;
+      }
+      xR[m] = muR;
+      xI[m] = muI;
+    }
+
+    out.resize(n);
+    for (std::size_t i = 0; i < n; ++i) out[i] = {xR[i], xI[i]};
+    return true;
+  }
+
+  // Self-contained Hermitian positive-definite Cholesky (A = L * L^H) in split Re/Im FP64.
   static bool choleskyFactor(std::vector<std::complex<double>>& A, std::size_t n) {
     for (std::size_t j = 0; j < n; ++j) {
       double diag = A[j * n + j].real();
       for (std::size_t k = 0; k < j; ++k) {
-        diag -= std::norm(A[j * n + k]);
+        const double r = A[j * n + k].real(), im = A[j * n + k].imag();
+        diag -= (r * r + im * im);
       }
       if (!(diag > 1e-30) || !std::isfinite(diag)) return false;
       const double ljj = std::sqrt(diag);
       A[j * n + j] = {ljj, 0.0};
       const double invLjj = 1.0 / ljj;
       for (std::size_t i = j + 1; i < n; ++i) {
-        std::complex<double> s = A[i * n + j];
+        double sr = A[i * n + j].real(), si = A[i * n + j].imag();
         for (std::size_t k = 0; k < j; ++k) {
-          s -= A[i * n + k] * std::conj(A[j * n + k]);
+          const double ar = A[i * n + k].real(), ai = A[i * n + k].imag();
+          const double br = A[j * n + k].real(), bi = A[j * n + k].imag();
+          sr -= (ar * br + ai * bi);
+          si -= (ai * br - ar * bi);
         }
-        A[i * n + j] = s * invLjj;
+        A[i * n + j] = {sr * invLjj, si * invLjj};
       }
     }
     return true;
@@ -358,15 +615,27 @@ private:
                                std::complex<double>* out) {
     // Forward substitution: L * y = rhs
     for (std::size_t i = 0; i < n; ++i) {
-      std::complex<double> s = rhs[i];
-      for (std::size_t k = 0; k < i; ++k) s -= Lmat[i * n + k] * out[k];
-      out[i] = s / Lmat[i * n + i].real();
+      double sr = rhs[i].real(), si = rhs[i].imag();
+      for (std::size_t k = 0; k < i; ++k) {
+        const double lr = Lmat[i * n + k].real(), li = Lmat[i * n + k].imag();
+        const double or_ = out[k].real(), oi = out[k].imag();
+        sr -= (lr * or_ - li * oi);
+        si -= (lr * oi + li * or_);
+      }
+      const double invD = 1.0 / Lmat[i * n + i].real();
+      out[i] = {sr * invD, si * invD};
     }
     // Backward substitution: L^H * x = y
     for (std::size_t i = n; i-- > 0;) {
-      std::complex<double> s = out[i];
-      for (std::size_t k = i + 1; k < n; ++k) s -= std::conj(Lmat[k * n + i]) * out[k];
-      out[i] = s / Lmat[i * n + i].real();
+      double sr = out[i].real(), si = out[i].imag();
+      for (std::size_t k = i + 1; k < n; ++k) {
+        const double lr = Lmat[k * n + i].real(), li = Lmat[k * n + i].imag();
+        const double or_ = out[k].real(), oi = out[k].imag();
+        sr -= (lr * or_ + li * oi);
+        si -= (lr * oi - li * or_);
+      }
+      const double invD = 1.0 / Lmat[i * n + i].real();
+      out[i] = {sr * invD, si * invD};
     }
   }
 
@@ -380,11 +649,13 @@ private:
     const std::size_t nEq = cirNEq_;
 
     auto buildOne = [&](bool odd,
-                        std::vector<std::complex<double>>& xOut,
-                        std::vector<std::complex<double>>& pinvOut) {
+                        std::vector<double>& xReOut,
+                        std::vector<double>& xImOut,
+                        std::vector<double>& pinvReOut,
+                        std::vector<double>& pinvImOut) {
       const auto ref = buildAtscComplexFieldSync(odd, true);
       // X is nEq x L: ISI-free interior rows [cirRStart_ .. cirRStart_ + nEq)
-      xOut.assign(nEq * L, {0.0, 0.0});
+      std::vector<std::complex<double>> xOut(nEq * L, {0.0, 0.0});
       for (std::size_t idx = 0; idx < nEq; ++idx) {
         const std::size_t row = cirRStart_ + idx;
         for (std::size_t c = 0; c < L; ++c) {
@@ -413,16 +684,26 @@ private:
         throw std::runtime_error("ATSC GPU Ridge LS Cholesky failed");
       }
       // Solve G * pinv[:, idx] = X[idx, :]^H for each interior row idx in [0..nEq-1]
-      pinvOut.assign(L * nEq, {0.0, 0.0});
+      xReOut.resize(nEq * L);
+      xImOut.resize(nEq * L);
+      for (std::size_t i = 0; i < nEq * L; ++i) {
+        xReOut[i] = xOut[i].real();
+        xImOut[i] = xOut[i].imag();
+      }
+      pinvReOut.assign(L * nEq, 0.0);
+      pinvImOut.assign(L * nEq, 0.0);
       std::vector<std::complex<double>> rhs(L), col(L);
       for (std::size_t idx = 0; idx < nEq; ++idx) {
         for (std::size_t i = 0; i < L; ++i) rhs[i] = std::conj(xOut[idx * L + i]);
         choleskySolveVec(G, L, rhs.data(), col.data());
-        for (std::size_t i = 0; i < L; ++i) pinvOut[i * nEq + idx] = col[i];
+        for (std::size_t i = 0; i < L; ++i) {
+          pinvReOut[i * nEq + idx] = col[i].real();
+          pinvImOut[i * nEq + idx] = col[i].imag();
+        }
       }
     };
-    buildOne(false, xEven_, pinvEven_);
-    buildOne(true, xOdd_, pinvOdd_);
+    buildOne(false, xEvenRe_, xEvenIm_, pinvEvenRe_, pinvEvenIm_);
+    buildOne(true, xOddRe_, xOddIm_, pinvOddRe_, pinvOddIm_);
   }
 
   void evalPn511InWindow(const std::complex<float>* win,
@@ -432,22 +713,27 @@ private:
                          std::complex<double>& outCorr,
                          double& outNorm) const {
     constexpr std::size_t kPnLen = 511u;
-    std::complex<double> c{0.0, 0.0};
-    double segPow = 0.0;
     const std::size_t base = idx + 4u;
     if (base + kPnLen > winLen) {
       outCorr = {0.0, 0.0};
       outNorm = 0.0;
       return;
     }
+    const double zmRe = zMean.real(), zmIm = zMean.imag();
+    double cRe = 0.0, cIm = 0.0, segPow = 0.0;
+    const auto* wPtr = win + base;
+    const auto* tPtr = pn511Tmpl_.data();
     for (std::size_t i = 0; i < kPnLen; ++i) {
-      const std::complex<double> s(double(win[base + i].real()) - zMean.real(),
-                                   double(win[base + i].imag()) - zMean.imag());
-      c += s * std::conj(pn511Tmpl_[i]);
-      segPow += std::norm(s);
+      const double sr = double(wPtr[i].real()) - zmRe;
+      const double si = double(wPtr[i].imag()) - zmIm;
+      const double tr = tPtr[i].real();
+      const double ti = tPtr[i].imag();
+      cRe += sr * tr + si * ti;
+      cIm += si * tr - sr * ti;
+      segPow += sr * sr + si * si;
     }
-    outCorr = c;
-    outNorm = (segPow > 1e-24) ? (std::abs(c) / (std::sqrt(segPow) * pn511TmplNorm_)) : 0.0;
+    outCorr = {cRe, cIm};
+    outNorm = (segPow > 1e-24) ? (std::hypot(cRe, cIm) / (std::sqrt(segPow) * pn511TmplNorm_)) : 0.0;
   }
 
   // Build 32-word GPU state buffer whose first 22 words conform 100% to AtscPilotReceipt::decode
@@ -524,10 +810,9 @@ private:
     if (loc0 >= totalBranchSyms) return stats;
 
     auto getZ3 = [&](std::size_t e, std::size_t loc) -> uint8_t {
-      const std::size_t tile = loc >> 5u;
-      const std::size_t j = loc & 31u;
-      const uint32_t word = z3Packed[(e * tilesPerBranch + tile) * kTileWords + (j >> 3u)];
-      return static_cast<uint8_t>((word >> ((j & 7u) * 4u)) & 7u);
+      // Tiles are contiguous 64-nibble (8-word) blocks, so tile*8 + (j>>3) == loc>>3!
+      const uint32_t word = z3Packed[(e * tilesPerBranch) * kTileWords + (loc >> 3u)];
+      return static_cast<uint8_t>((word >> ((loc & 7u) * 4u)) & 7u);
     };
 
     auto symIdxOf = [&](std::size_t e, int64_t m) -> int64_t {
@@ -555,7 +840,8 @@ private:
     if (minAvailBytes < 2u) return stats;
 
     const std::size_t totalAirBytes = minAvailBytes * kAtscTrellisBranches;
-    std::vector<uint8_t> airBytes(totalAirBytes, 0u);
+    if (rsAirBytes_.size() < totalAirBytes) rsAirBytes_.resize(totalAirBytes);
+    uint8_t* airBytes = rsAirBytes_.data();
 
     // Ensure static A/53 Table 5.3 sequential-load bijection is cached (0.00 ms per CPI!).
     if (cachedBranchAirCap_ < minAvailBytes) {
@@ -580,45 +866,49 @@ private:
     }
     const auto& branchAirIdx = cachedBranchAirIdx_;
 
-    // Parallelize 12-branch airBytes extraction across worker threads!
-    const unsigned hwThreads = std::max(1u, std::min(6u, std::thread::hardware_concurrency()));
-    {
-      const unsigned nExtWorkers = (minAvailBytes >= 8192u) ? hwThreads : 1u;
-      auto extFn = [&](unsigned tid) {
-        for (std::size_t e = tid; e < kAtscTrellisBranches; e += nExtWorkers) {
-          uint8_t prevZ2 = 0u;
-          if (loc0 > 0 && symIdxOf(e, -1) >= 0) {
-            prevZ2 = static_cast<uint8_t>((getZ3(e, loc0 - 1) >> 2) & 1u);
-          }
-          const auto* airMap = branchAirIdx[e].data();
-          const uint32_t* brBase = z3Packed + (e * tilesPerBranch) * kTileWords;
-          for (std::size_t q = 0; q < minAvailBytes; ++q) {
-            uint8_t byteVal = 0;
-            const std::size_t baseLoc = loc0 + 4u * q;
-            for (std::size_t d = 0; d < 4; ++d) {
-              const std::size_t loc = baseLoc + d;
-              const std::size_t tile = loc >> 5u;
-              const std::size_t j = loc & 31u;
-              const uint8_t z3 = static_cast<uint8_t>((brBase[tile * kTileWords + (j >> 3u)] >> ((j & 7u) * 4u)) & 7u);
-              const uint8_t z2 = static_cast<uint8_t>((z3 >> 2) & 1u);
-              const uint8_t x1 = static_cast<uint8_t>((z3 >> 1) & 1u);
-              const uint8_t x2 = static_cast<uint8_t>(z2 ^ prevZ2);
-              prevZ2 = z2;
-              byteVal = static_cast<uint8_t>((byteVal << 2) | (x2 << 1) | x1);
-            }
-            airBytes[airMap[q]] = byteVal;
-          }
+    // Parallelize airBytes extraction by contiguous q-chunks across all 12 branches!
+    // Each thread writes to a completely disjoint ~100 KB region of airBytes -> ZERO false sharing!
+    const unsigned nExtChunks = (minAvailBytes >= 4096u && workerPool_)
+        ? std::min<unsigned>(workerPool_->totalThreads(), 12u) : 1u;
+    auto extChunk = [&](unsigned cid) {
+      const std::size_t q0 = (minAvailBytes * cid) / nExtChunks;
+      const std::size_t q1 = (minAvailBytes * (cid + 1u)) / nExtChunks;
+      if (q0 >= q1) return;
+      for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
+        uint8_t prevZ2 = 0u;
+        const std::size_t firstLoc = loc0 + 4u * q0;
+        if (q0 > 0) {
+          prevZ2 = static_cast<uint8_t>((getZ3(e, firstLoc - 1u) >> 2) & 1u);
+        } else if (loc0 > 0 && symIdxOf(e, -1) >= 0) {
+          prevZ2 = static_cast<uint8_t>((getZ3(e, loc0 - 1u) >> 2) & 1u);
         }
-      };
-      if (nExtWorkers == 1u) {
-        extFn(0u);
-      } else {
-        std::vector<std::thread> threads;
-        threads.reserve(nExtWorkers - 1u);
-        for (unsigned t = 1u; t < nExtWorkers; ++t) threads.emplace_back(extFn, t);
-        extFn(0u);
-        for (auto& th : threads) th.join();
+        const auto* airMap = branchAirIdx[e].data();
+        const uint32_t* brBase = z3Packed + (e * tilesPerBranch) * kTileWords;
+        for (std::size_t q = q0; q < q1; ++q) {
+          const std::size_t baseLoc = loc0 + 4u * q;
+          const std::size_t wIdx = baseLoc >> 3u;
+          const std::size_t nib = baseLoc & 7u;
+          uint32_t w = brBase[wIdx];
+          uint32_t pack = (nib <= 4u) ? (w >> (nib * 4u))
+                                      : ((w >> (nib * 4u)) | (brBase[wIdx + 1u] << ((8u - nib) * 4u)));
+          uint8_t byteVal = 0u;
+          for (std::size_t d = 0; d < 4u; ++d) {
+            const uint8_t z3 = static_cast<uint8_t>(pack & 7u);
+            pack >>= 4u;
+            const uint8_t z2 = static_cast<uint8_t>((z3 >> 2) & 1u);
+            const uint8_t x1 = static_cast<uint8_t>((z3 >> 1) & 1u);
+            const uint8_t x2 = static_cast<uint8_t>(z2 ^ prevZ2);
+            prevZ2 = z2;
+            byteVal = static_cast<uint8_t>((byteVal << 2) | (x2 << 1) | x1);
+          }
+          airBytes[airMap[q]] = byteVal;
+        }
       }
+    };
+    if (nExtChunks == 1u) {
+      extChunk(0u);
+    } else {
+      workerPool_->parallelFor(nExtChunks, extChunk);
     }
 
     // Zero-latency in-place 52-branch gather/RS(207,187)/scatter (exact match with Atsc8VsbCodec.cpp!):
@@ -637,51 +927,56 @@ private:
     const std::size_t numSegs = numRsSegs - firstSeg;
     stats.totalRsSegments = numSegs;
 
-    // Parallel RS(207,187) check & correction across worker threads!
+    // Parallel RS(207,187) check & correction across persistent worker pool (ZERO % 52 divisions!).
     static const AtscReedSolomon kRs;
-    const unsigned nWorkers = (numSegs >= 128u) ? hwThreads : 1u;
-    std::vector<uint8_t> airModified(totalAirBytes, 0u);
-    std::vector<std::size_t> corrSegs(nWorkers, 0u), uncorrSegs(nWorkers, 0u), corrBytes(nWorkers, 0u);
+    const unsigned nWorkers = (numSegs >= 128u && workerPool_)
+        ? std::min<unsigned>(workerPool_->totalThreads(), 12u) : 1u;
+    if (rsAirModified_.size() < totalAirBytes) rsAirModified_.resize(totalAirBytes);
+    std::memset(rsAirModified_.data(), 0, totalAirBytes);
+    uint8_t* airModified = rsAirModified_.data();
+    std::array<std::size_t, 16> corrSegs{}, uncorrSegs{}, corrBytes{};
 
     auto workerFn = [&](unsigned tid) {
       const std::size_t s0 = firstSeg + (numSegs * tid) / nWorkers;
       const std::size_t s1 = firstSeg + (numSegs * (tid + 1u)) / nWorkers;
       std::array<uint8_t, kAtscRsCodewordBytes> cw{};
       std::array<uint8_t, kAtscRsCodewordBytes> cwOrig{};
+      std::size_t cSeg = 0u, uSeg = 0u, cByt = 0u;
       for (std::size_t seg = s0; seg < s1; ++seg) {
         const std::size_t basePos = seg * kAtscRsCodewordBytes;
+        std::size_t br = basePos % kAtscInterleaverBranches;
         for (std::size_t j = 0; j < kAtscRsCodewordBytes; ++j) {
-          const std::size_t pos = basePos + j;
-          cw[j] = airBytes[pos + 208u * (pos % kAtscInterleaverBranches)];
+          cw[j] = airBytes[basePos + j + 208u * br];
+          if (++br == kAtscInterleaverBranches) br = 0u;
         }
-        if (kRs.verify(cw.data())) continue; // Fast zero-syndrome path!
+        if (kRs.verify(cw.data())) continue; // Fast 6-way parallel Horner zero-syndrome path!
         cwOrig = cw;
         const int corrected = kRs.decode(cw.data());
         if (corrected > 0) {
-          ++corrSegs[tid];
-          corrBytes[tid] += static_cast<std::size_t>(corrected);
+          ++cSeg;
+          cByt += static_cast<std::size_t>(corrected);
+          std::size_t brW = basePos % kAtscInterleaverBranches;
           for (std::size_t j = 0; j < kAtscRsCodewordBytes; ++j) {
             if (cw[j] != cwOrig[j]) {
-              const std::size_t pos = basePos + j;
-              const std::size_t airIdx = pos + 208u * (pos % kAtscInterleaverBranches);
+              const std::size_t airIdx = basePos + j + 208u * brW;
               airBytes[airIdx] = cw[j];
               airModified[airIdx] = 1u;
             }
+            if (++brW == kAtscInterleaverBranches) brW = 0u;
           }
         } else if (corrected < 0) {
-          ++uncorrSegs[tid];
+          ++uSeg;
         }
       }
+      corrSegs[tid] = cSeg;
+      uncorrSegs[tid] = uSeg;
+      corrBytes[tid] = cByt;
     };
 
     if (nWorkers == 1u) {
       workerFn(0u);
     } else {
-      std::vector<std::thread> threads;
-      threads.reserve(nWorkers - 1u);
-      for (unsigned t = 1u; t < nWorkers; ++t) threads.emplace_back(workerFn, t);
-      workerFn(0u);
-      for (auto& th : threads) th.join();
+      workerPool_->parallelFor(nWorkers, workerFn);
     }
 
     for (unsigned t = 0; t < nWorkers; ++t) {
@@ -693,80 +988,139 @@ private:
     // Fast path: 0 RS corrections -> GPU d_aClean is ALREADY 100% RS-clean! ZERO upload!
     if (stats.correctedRsSegments == 0) return stats;
 
-    // Re-encode affected trellis spans on host and collect exact (symIdx, newLevel) patches.
-    std::vector<uint8_t> airCovered(totalAirBytes, 0u);
-    for (std::size_t seg = firstSeg; seg < numRsSegs; ++seg) {
-      const std::size_t basePos = seg * kAtscRsCodewordBytes;
-      for (std::size_t j = 0; j < kAtscRsCodewordBytes; ++j) {
-        const std::size_t pos = basePos + j;
-        airCovered[pos + 208u * (pos % kAtscInterleaverBranches)] = 1u;
-      }
-    }
+    // Closed-form O(1) airCovered test: since 208 = 4 * 52, airIdx % 52 == pos % 52!
+    // Hence pos = airIdx - 208 * (airIdx % 52), covered iff pos in [minCovPos, maxCovPos).
+    const std::size_t minCovPos = firstSeg * kAtscRsCodewordBytes;
+    const std::size_t maxCovPos = numRsSegs * kAtscRsCodewordBytes;
+    const std::size_t fullCovLo = minCovPos + kMaxSpan;
+    auto isAirCovered = [&](std::size_t airIdx) -> bool {
+      if (airIdx >= fullCovLo && airIdx < maxCovPos) return true;
+      const std::size_t off = 208u * (airIdx % kAtscInterleaverBranches);
+      if (airIdx < off) return false;
+      const std::size_t pos = airIdx - off;
+      return pos >= minCovPos && pos < maxCovPos;
+    };
 
+    // Parallelize 12-branch trellis re-encoding across persistent worker pool!
     if (stats.uncorrectedRsSegments == 0) {
-      for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
+      std::array<std::vector<std::pair<uint32_t, float>>, kAtscTrellisBranches> branchPatches;
+      auto reencBranch = [&](unsigned e) {
+        const auto* airMap = branchAirIdx[e].data();
+        const uint32_t* brBase = z3Packed + (std::size_t(e) * tilesPerBranch) * kTileWords;
+        auto& patches = branchPatches[e];
         std::size_t q = 0;
         while (q < minAvailBytes) {
-          if (!airCovered[branchAirIdx[e][q]]) { ++q; continue; }
+          if (!isAirCovered(airMap[q])) { ++q; continue; }
           const std::size_t qStart = q;
           bool spanMod = false;
-          while (q < minAvailBytes && airCovered[branchAirIdx[e][q]]) {
-            if (airModified[branchAirIdx[e][q]]) spanMod = true;
+          while (q < minAvailBytes && isAirCovered(airMap[q])) {
+            if (airModified[airMap[q]]) spanMod = true;
             ++q;
           }
           const std::size_t qEnd = q;
           if (!spanMod) continue;
 
-          // Anchor precoder & conv state via exact 8-state majority over first up to 32 bytes of this clean span
-          const std::size_t probeEnd = std::min(qEnd, qStart + 32u);
-          uint8_t bestPrec = 0u, bestConv = 0u;
-          std::size_t bestScore = 0u;
-          for (uint8_t pInit = 0; pInit < 2u; ++pInit) {
-            for (uint8_t cInit = 0; cInit < 4u; ++cInit) {
-              uint8_t prec = pInit, conv = cInit;
-              std::size_t score = 0;
-              for (std::size_t qb = qStart; qb < probeEnd; ++qb) {
-                const uint8_t b = airBytes[branchAirIdx[e][qb]];
-                for (std::size_t d = 0; d < 4u; ++d) {
-                  const int shift = 6 - 2 * static_cast<int>(d);
-                  const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
-                  const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
-                  const uint8_t y2 = static_cast<uint8_t>(x2 ^ prec);
-                  prec = y2;
-                  const uint8_t z10 = AtscTrellisCodec::outZ10(conv, x1);
-                  conv = AtscTrellisCodec::nextConvState(conv, x1);
-                  const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
-                  if (z3 == getZ3(e, loc0 + 4u * qb + d)) ++score;
+          // Sparse exact trellis re-encoding: for each modified byte qb, recover the exact
+          // 3-bit (prec, S1, S0) state from the 2 clean preceding symbols (or full-span
+          // 8-state anchor if qb < qStart + 2), then re-encode forward until 4 consecutive
+          // unmodified bytes match origZ3 (exact mathematical resynchronization!).
+          std::size_t qb = qStart;
+          while (qb < qEnd) {
+            while (qb < qEnd && !airModified[airMap[qb]]) ++qb;
+            if (qb >= qEnd) break;
+
+            uint8_t prec = 0u, conv = 0u;
+            std::size_t runStart = qb;
+            if (qb >= qStart + 2u && !airModified[airMap[qb - 1u]] && (loc0 + 4u * qb) >= 2u) {
+              const std::size_t prevLoc = loc0 + 4u * qb - 1u;
+              const uint8_t zPrev2 = getZ3(e, prevLoc - 1u);
+              const uint8_t zPrev1 = getZ3(e, prevLoc);
+              prec = static_cast<uint8_t>((zPrev1 >> 2u) & 1u);
+              const uint8_t s1After = static_cast<uint8_t>(zPrev1 & 1u);
+              const uint8_t s0After = static_cast<uint8_t>((zPrev2 & 1u) ^ ((zPrev1 >> 1u) & 1u));
+              conv = static_cast<uint8_t>((s1After << 1u) | s0After);
+            } else {
+              // Modified byte right at span start: anchor via exact 8-state majority over first <=32 bytes.
+              runStart = qStart;
+              const std::size_t probeEnd = std::min(qEnd, qStart + 32u);
+              std::size_t bestScore = 0u;
+              for (uint8_t pInit = 0; pInit < 2u; ++pInit) {
+                for (uint8_t cInit = 0; cInit < 4u; ++cInit) {
+                  uint8_t p = pInit, c = cInit;
+                  std::size_t score = 0;
+                  for (std::size_t qp = qStart; qp < probeEnd; ++qp) {
+                    const uint8_t b = airBytes[airMap[qp]];
+                    const std::size_t baseLoc = loc0 + 4u * qp;
+                    const std::size_t wIdx = baseLoc >> 3u;
+                    const std::size_t nib = baseLoc & 7u;
+                    uint32_t w = brBase[wIdx];
+                    uint32_t pack = (nib <= 4u) ? (w >> (nib * 4u))
+                                                : ((w >> (nib * 4u)) | (brBase[wIdx + 1u] << ((8u - nib) * 4u)));
+                    for (std::size_t d = 0; d < 4u; ++d) {
+                      const int shift = 6 - 2 * static_cast<int>(d);
+                      const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
+                      const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
+                      const uint8_t y2 = static_cast<uint8_t>(x2 ^ p);
+                      p = y2;
+                      const uint8_t z10 = AtscTrellisCodec::outZ10(c, x1);
+                      c = AtscTrellisCodec::nextConvState(c, x1);
+                      const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
+                      if (z3 == static_cast<uint8_t>(pack & 7u)) ++score;
+                      pack >>= 4u;
+                    }
+                  }
+                  if (score > bestScore) { bestScore = score; prec = pInit; conv = cInit; }
                 }
               }
-              if (score > bestScore) { bestScore = score; bestPrec = pInit; bestConv = cInit; }
             }
-          }
 
-          uint8_t prec = bestPrec, conv = bestConv;
-          for (std::size_t qb = qStart; qb < qEnd; ++qb) {
-            const uint8_t b = airBytes[branchAirIdx[e][qb]];
-            for (std::size_t d = 0; d < 4u; ++d) {
-              const int shift = 6 - 2 * static_cast<int>(d);
-              const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
-              const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
-              const uint8_t y2 = static_cast<uint8_t>(x2 ^ prec);
-              prec = y2;
-              const uint8_t z10 = AtscTrellisCodec::outZ10(conv, x1);
-              conv = AtscTrellisCodec::nextConvState(conv, x1);
-              const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
-              const std::size_t loc = loc0 + 4u * qb + d;
-              if (z3 != getZ3(e, loc)) {
-                const int64_t sIdx = symIdxOf(e, static_cast<int64_t>(4u * qb + d));
-                if (sIdx >= 0 && sIdx < static_cast<int64_t>(numSyms)) {
-                  outPatches.emplace_back(static_cast<uint32_t>(sIdx),
-                                          static_cast<float>(2.0 * double(z3) - 7.0));
-                  ++stats.rsChangedSymbols;
+            std::size_t cleanStreak = 0u;
+            for (qb = runStart; qb < qEnd; ++qb) {
+              const uint8_t b = airBytes[airMap[qb]];
+              const std::size_t baseLoc = loc0 + 4u * qb;
+              const std::size_t wIdx = baseLoc >> 3u;
+              const std::size_t nib = baseLoc & 7u;
+              uint32_t w = brBase[wIdx];
+              uint32_t pack = (nib <= 4u) ? (w >> (nib * 4u))
+                                          : ((w >> (nib * 4u)) | (brBase[wIdx + 1u] << ((8u - nib) * 4u)));
+              bool anyDiff = false;
+              for (std::size_t d = 0; d < 4u; ++d) {
+                const int shift = 6 - 2 * static_cast<int>(d);
+                const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
+                const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
+                const uint8_t y2 = static_cast<uint8_t>(x2 ^ prec);
+                prec = y2;
+                const uint8_t z10 = AtscTrellisCodec::outZ10(conv, x1);
+                conv = AtscTrellisCodec::nextConvState(conv, x1);
+                const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
+                const uint8_t origZ3 = static_cast<uint8_t>(pack & 7u);
+                pack >>= 4u;
+                if (z3 != origZ3) {
+                  anyDiff = true;
+                  const int64_t sIdx = symIdxOf(e, static_cast<int64_t>(4u * qb + d));
+                  if (sIdx >= 0 && sIdx < static_cast<int64_t>(numSyms)) {
+                    patches.emplace_back(static_cast<uint32_t>(sIdx),
+                                         static_cast<float>(2.0 * double(z3) - 7.0));
+                  }
                 }
+              }
+              if (!anyDiff && !airModified[airMap[qb]]) {
+                if (++cleanStreak >= 4u) { ++qb; break; }
+              } else {
+                cleanStreak = 0u;
               }
             }
           }
         }
+      };
+      if (minAvailBytes >= 4096u && workerPool_) {
+        workerPool_->parallelFor(kAtscTrellisBranches, reencBranch);
+      } else {
+        for (unsigned e = 0; e < kAtscTrellisBranches; ++e) reencBranch(e);
+      }
+      for (std::size_t e = 0; e < kAtscTrellisBranches; ++e) {
+        stats.rsChangedSymbols += branchPatches[e].size();
+        outPatches.insert(outPatches.end(), branchPatches[e].begin(), branchPatches[e].end());
       }
     }
     return stats;
@@ -853,12 +1207,39 @@ public:
     // zBuf_ holds max(maxSyms_, samples_) vec2s (reused as xUnitNoPilot in Stage 7!)
     const uint64_t zElems = std::max<uint64_t>(maxSyms_, samples_);
     zBuf_ = reuseOrAlloc(sharedScratch ? &sharedScratch->zBuf : nullptr, zElems * 8u, devLocal);
+    const uint32_t maxEqBlocks = std::min(512u, (maxSyms_ + 15359u) / 15360u + 1u);
     fftA_ = reuseOrAlloc(sharedScratch ? &sharedScratch->fftA : nullptr, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
     fftB_ = reuseOrAlloc(sharedScratch ? &sharedScratch->fftB : nullptr, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
-    fftZ_ = reuseOrAlloc(sharedScratch ? &sharedScratch->fftZ : nullptr, uint64_t(kFftChunk) * kFft16k * 8u, devLocal);
+    zSpec_ = reuseOrAlloc(sharedScratch ? &sharedScratch->zSpec : nullptr, uint64_t(maxEqBlocks) * kFft16k * 8u, devLocal);
     hBank_ = reuseOrAlloc(sharedScratch ? &sharedScratch->hBank : nullptr, uint64_t(kMaxFields) * kFft16k * 8u, devLocal);
     yEq_ = reuseOrAlloc(sharedScratch ? &sharedScratch->yEq : nullptr, uint64_t(maxSyms_) * 4u, devLocal);
     aClean_ = reuseOrAlloc(sharedScratch ? &sharedScratch->aClean : nullptr, uint64_t(maxSyms_) * 4u, devLocal);
+
+    // Persistent worker pool & VkFFT plans (shared across sequential lanes via SharedScratch!)
+    const unsigned poolThreads = std::max(1u, std::min(12u, std::thread::hardware_concurrency()));
+    if (sharedScratch) {
+      if (!sharedScratch->workerPool) {
+        sharedScratch->workerPool = std::make_shared<WorkerPool>(poolThreads);
+      }
+      workerPool_ = sharedScratch->workerPool;
+    } else {
+      workerPool_ = std::make_shared<WorkerPool>(poolThreads);
+    }
+#if defined(VKFFT_BACKEND) && !defined(__APPLE__)
+    auto reusePlan = [&](std::shared_ptr<RemodVkFftPlan>* slot, Buffer& fixedBuf, uint32_t len, uint32_t batch) {
+      if (slot && *slot && (*slot)->boundHandle_ == fixedBuf.handle && (*slot)->bufBytes_ == fixedBuf.bytes) {
+        return *slot;
+      }
+      auto p = std::make_shared<RemodVkFftPlan>(context_, fixedBuf, len, batch);
+      if (slot) *slot = p;
+      return p;
+    };
+    vkFft8k64A_ = reusePlan(sharedScratch ? &sharedScratch->vkFft8k64A : nullptr, *fftA_, kFft8k, kFftChunk);
+    vkFft16k64A_ = reusePlan(sharedScratch ? &sharedScratch->vkFft16k64A : nullptr, *fftA_, kFft16k, kFftChunk);
+    vkFft16k64B_ = reusePlan(sharedScratch ? &sharedScratch->vkFft16k64B : nullptr, *fftB_, kFft16k, kFftChunk);
+    vkFft16k32A_ = reusePlan(sharedScratch ? &sharedScratch->vkFft16k32A : nullptr, *fftA_, kFft16k, 32u);
+    vkFft16k32B_ = reusePlan(sharedScratch ? &sharedScratch->vkFft16k32B : nullptr, *fftB_, kFft16k, 32u);
+#endif
 
     // Immutable constant tables on device
     kaiserLut_ = std::make_unique<Buffer>(context_, 257u * 20u * 4u, devLocal);
@@ -917,8 +1298,12 @@ public:
         std::vector<Buffer*>{zBuf_.get(), fftA_.get(), pn511Fft_.get(), pn511PeaksHost_.get()},
         sizeof(Pn511Push));
     ibdfeK_ = std::make_unique<Kernel>(context_, kIbdfeShader.c_str(),
-        std::vector<Buffer*>{zBuf_.get(), aClean_.get(), yEq_.get(), fftA_.get(), fftZ_.get(),
+        std::vector<Buffer*>{zBuf_.get(), aClean_.get(), yEq_.get(), fftA_.get(), fftB_.get(),
                              hBank_.get(), tables16k_.get(), ibdfeAuxHost_.get()},
+        sizeof(IbdfePush));
+    ibdfeEqK_ = std::make_unique<Kernel>(context_, kIbdfeEqShader.c_str(),
+        std::vector<Buffer*>{fftA_.get(), fftB_.get(), zSpec_.get(), hBank_.get(),
+                             tables16k_.get(), ibdfeAuxHost_.get()},
         sizeof(IbdfePush));
     daCirK_ = std::make_unique<Kernel>(context_, kDaCirAndUtxShader.c_str(),
         std::vector<Buffer*>{zBuf_.get(), fftA_.get(), r2x_.get(), daCorrHost_.get()},
@@ -1037,9 +1422,7 @@ public:
       return finishFail("insufficient_samples");
     }
 
-    // =========================================================================
     // PHASE 1: Unpack FP64 -> FP32 + RMS Reduction + Decimated Pilot Stream
-    // =========================================================================
     const auto tP1 = std::chrono::steady_clock::now();
     const uint32_t pilotCount = samples_ / pilotDecim_;
     if (pilotCount < 64u) return finishFail("insufficient_pilot_samples");
@@ -1118,17 +1501,23 @@ public:
       const std::size_t numBlocks = std::min<std::size_t>(std::max<std::size_t>(4u, pilotCount / 64u), 64u);
       const std::size_t blkLen = pilotCount / numBlocks;
       if (blkLen >= 8u) {
-        const std::complex<double> step = std::polar(1.0, -2.0 * kPi * cfo / fsDec);
-        std::complex<double> osc{1.0, 0.0};
+        const double angStep = -2.0 * kPi * cfo / fsDec;
+        const double stepR = std::cos(angStep), stepI = std::sin(angStep);
+        double oscR = 1.0, oscI = 0.0;
+        const double invBlk = invInputRms / double(blkLen);
         std::vector<std::complex<double>> blkMeans(numBlocks, {0.0, 0.0});
         for (std::size_t b = 0; b < numBlocks; ++b) {
-          std::complex<double> acc{0.0, 0.0};
+          double accR = 0.0, accI = 0.0;
           for (std::size_t j = 0; j < blkLen; ++j) {
             const auto& v = pDec[b * blkLen + j];
-            acc += std::complex<double>(v.real(), v.imag()) * (invInputRms * osc);
-            osc *= step;
+            const double vr = double(v.real()), vi = double(v.imag());
+            accR += vr * oscR - vi * oscI;
+            accI += vr * oscI + vi * oscR;
+            const double nR = oscR * stepR - oscI * stepI;
+            oscI = oscR * stepI + oscI * stepR;
+            oscR = nR;
           }
-          blkMeans[b] = acc / double(blkLen);
+          blkMeans[b] = {accR * invBlk, accI * invBlk};
         }
         std::complex<double> diffAcc{0.0, 0.0};
         for (std::size_t b = 1; b < numBlocks; ++b) {
@@ -1148,10 +1537,8 @@ public:
     const auto tP2 = std::chrono::steady_clock::now();
     tm.unpackPilotMs = std::chrono::duration<double, std::milli>(tP2 - tP1).count();
 
-    // =========================================================================
     // PHASE 2: Batched 8K -> 16K Overlap-Save RRC Matched Filter & 2x Upsample
     //          + GPU Acquisition Slice (1.05 fields) + GPU PN511 FFT Correlation!
-    // =========================================================================
     const uint32_t totalRrcBlocks = (samples_ + 7679u) / 7680u;
     const double initSymRate = hasTrackedState_
         ? kAtscSymbolRateHz * (1.0 + trackedScoPpm_ * 1e-6)
@@ -1193,8 +1580,8 @@ public:
         dispatch1D(cmd_, *rrcK_, rp1, (rp1.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
 
-        // 16K IFFT starting in fftB -> lands back in fftB, scaled by 1/8192!
-        dispatchFft(cmd_, kFft16k, nb, true, 1.0f / float(kFft8k), true);
+        // 16K IFFT starting in fftB -> lands back in fftB, normalized by 1/16384 (hRrc8k is pre-scaled by 2x -> net 1/8192)!
+        dispatchFft(cmd_, kFft16k, nb, true, 1.0f / float(kFft16k), true);
 
         RrcPush rp2{nb * 15360u, 2u, samples_, b0, cfoLo, cfoHi, float(invInputRms), nb};
         dispatch1D(cmd_, *rrcK_, rp2, (rp2.count + 127u) / 128u);
@@ -1235,9 +1622,7 @@ public:
     const auto tP3 = std::chrono::steady_clock::now();
     tm.rrcUpsampleMs = std::chrono::duration<double, std::milli>(tP3 - tP2).count();
 
-    // =========================================================================
     // PHASE 3: Read zMean + PN511 Peaks -> Field Sync 0 -> Narrow Window Track -> SCO Lock
-    // =========================================================================
     const uint32_t numSubTiles = acqBlocks * 8u;
     syncHostRead(*pn511PeaksHost_, 512u * 16u);
     const auto* peakPtr = static_cast<const float*>(pn511PeaksHost_->mapped);
@@ -1520,57 +1905,102 @@ public:
     const auto tP4 = std::chrono::steady_clock::now();
     tm.syncAcquireMs = std::chrono::duration<double, std::milli>(tP4 - tP3).count();
 
-    // =========================================================================
     // PHASE 4: Per-Field Ridge LS CIR Estimation (on host from 160 KB slices)
     //          + GPU LO De-Rotation + GPU 16K CIR FFT into hBank_!
-    // =========================================================================
-    std::vector<std::size_t> validFsStarts;
-    std::vector<bool> validFsOdd;
-    std::vector<std::vector<std::complex<double>>> fieldCirs;
-    double meanNoiseVar = 0.0;
-
-    for (std::size_t hi = 0; hi < hits.size(); ++hi) {
+    // Parallel per-Field-Sync Ridge LS CIR solve in split real/imag FP64 (ZERO __muldc3!).
+    struct CirFieldResult {
+      bool valid = false;
+      std::size_t fsStart = 0;
+      bool fsOdd = false;
+      double resVar = 0.0;
+      std::vector<std::complex<double>> cir;
+    };
+    std::vector<CirFieldResult> cirResults(hits.size());
+    auto solveFieldCir = [&](unsigned hi) {
       const auto& h = hits[hi];
       const std::size_t w = lockedSliceIdx[hi];
       const uint32_t sliceStart = (predFsStarts[w] >= kSlicePre) ? (predFsStarts[w] - kSlicePre) : 0u;
       const std::size_t localOff = h.intStart - sliceStart;
       const auto* ptr = sliceData + w * kSliceLen + localOff;
       const double phiRel = (hits.size() >= 2) ? (unwrappedPhase[hi] - unwrappedPhase[0]) : 0.0;
-      const std::complex<double> derot = std::polar(1.0, -phiRel);
+      const double dRe = std::cos(-phiRel), dIm = std::sin(-phiRel);
 
       const std::size_t nEq = cirNEq_;
-      std::vector<std::complex<double>> yVec(nEq);
+      std::vector<double> yRe(nEq), yIm(nEq);
       double yNorm2 = 0.0;
       for (std::size_t idx = 0; idx < nEq; ++idx) {
-        const auto& s = ptr[cirRStart_ + idx];
-        yVec[idx] = std::complex<double>(s.real(), s.imag()) * derot;
-        yNorm2 += std::norm(yVec[idx]);
+        const double sr = double(ptr[cirRStart_ + idx].real());
+        const double si = double(ptr[cirRStart_ + idx].imag());
+        const double yr = sr * dRe - si * dIm;
+        const double yi = sr * dIm + si * dRe;
+        yRe[idx] = yr;
+        yIm[idx] = yi;
+        yNorm2 += yr * yr + yi * yi;
       }
 
-      const auto& pinv = h.oddField ? pinvOdd_ : pinvEven_;
-      const auto& Xmat = h.oddField ? xOdd_ : xEven_;
-      std::vector<std::complex<double>> cir(cirLen_, {0.0, 0.0});
+      const double* pinvRe = h.oddField ? pinvOddRe_.data() : pinvEvenRe_.data();
+      const double* pinvIm = h.oddField ? pinvOddIm_.data() : pinvEvenIm_.data();
+      const double* xRe = h.oddField ? xOddRe_.data() : xEvenRe_.data();
+      const double* xIm = h.oddField ? xOddIm_.data() : xEvenIm_.data();
+
+      std::vector<double> cirRe(cirLen_, 0.0), cirIm(cirLen_, 0.0);
       for (std::size_t l = 0; l < cirLen_; ++l) {
-        std::complex<double> acc{0.0, 0.0};
-        const auto* row = &pinv[l * nEq];
-        for (std::size_t idx = 0; idx < nEq; ++idx) acc += row[idx] * yVec[idx];
-        cir[l] = acc;
+        double accRe = 0.0, accIm = 0.0;
+        const double* rRe = pinvRe + l * nEq;
+        const double* rIm = pinvIm + l * nEq;
+        for (std::size_t idx = 0; idx < nEq; ++idx) {
+          const double ar = rRe[idx], ai = rIm[idx];
+          const double br = yRe[idx], bi = yIm[idx];
+          accRe += ar * br - ai * bi;
+          accIm += ar * bi + ai * br;
+        }
+        cirRe[l] = accRe;
+        cirIm[l] = accIm;
       }
 
       // Compute exact interior residual variance (identical to CPU FieldSyncOmpCache!)
       double resPow = 0.0;
       for (std::size_t idx = 0; idx < nEq; ++idx) {
-        std::complex<double> pred{0.0, 0.0};
-        const auto* xRow = &Xmat[idx * cirLen_];
-        for (std::size_t l = 0; l < cirLen_; ++l) pred += xRow[l] * cir[l];
-        resPow += std::norm(yVec[idx] - pred);
+        double pRe = 0.0, pIm = 0.0;
+        const double* xr = xRe + idx * cirLen_;
+        const double* xi = xIm + idx * cirLen_;
+        for (std::size_t l = 0; l < cirLen_; ++l) {
+          const double ar = xr[l], ai = xi[l];
+          const double br = cirRe[l], bi = cirIm[l];
+          pRe += ar * br - ai * bi;
+          pIm += ar * bi + ai * br;
+        }
+        const double dr = yRe[idx] - pRe;
+        const double di = yIm[idx] - pIm;
+        resPow += dr * dr + di * di;
       }
       const double resVar = std::max(resPow / double(nEq), 1e-6 * (std::max(yNorm2, 1e-30) / double(nEq)));
-      if (std::abs(cir[lPre_]) > 1e-12) {
-        validFsStarts.push_back(h.intStart);
-        validFsOdd.push_back(h.oddField);
-        fieldCirs.push_back(std::move(cir));
-        meanNoiseVar += resVar;
+      if (std::hypot(cirRe[lPre_], cirIm[lPre_]) > 1e-12) {
+        auto& out = cirResults[hi];
+        out.valid = true;
+        out.fsStart = h.intStart;
+        out.fsOdd = h.oddField;
+        out.resVar = resVar;
+        out.cir.resize(cirLen_);
+        for (std::size_t l = 0; l < cirLen_; ++l) out.cir[l] = {cirRe[l], cirIm[l]};
+      }
+    };
+    if (hits.size() >= 2u && workerPool_) {
+      workerPool_->parallelFor(static_cast<unsigned>(hits.size()), solveFieldCir);
+    } else {
+      for (unsigned hi = 0; hi < hits.size(); ++hi) solveFieldCir(hi);
+    }
+
+    std::vector<std::size_t> validFsStarts;
+    std::vector<bool> validFsOdd;
+    std::vector<std::vector<std::complex<double>>> fieldCirs;
+    double meanNoiseVar = 0.0;
+    for (auto& r : cirResults) {
+      if (r.valid) {
+        validFsStarts.push_back(r.fsStart);
+        validFsOdd.push_back(r.fsOdd);
+        fieldCirs.push_back(std::move(r.cir));
+        meanNoiseVar += r.resVar;
       }
     }
     if (fieldCirs.empty()) return finishFail("channel_estimation_failed");
@@ -1723,10 +2153,8 @@ public:
     const auto tP5 = std::chrono::steady_clock::now();
     tm.cirSolveMs = std::chrono::duration<double, std::milli>(tP5 - tP4).count();
 
-    // =========================================================================
     // PHASE 5: GPU Complex Turbo IB-DFE + GPU Tile-Parallel 12-Way Viterbi
     //          + GPU Data-Aided CIR Refinement + Parallel Host RS(207,187)
-    // =========================================================================
     const uint32_t eqBlocks = (numSyms + 15359u) / 15360u;
     const int32_t fs0 = static_cast<int32_t>(validFsStarts.front());
     const uint32_t fs0OddU = validFsOdd.front() ? 1u : 0u;
@@ -1807,14 +2235,9 @@ public:
       }
       for (uint32_t b0 = 0; b0 < eqBlocks; b0 += kFftChunk) {
         const uint32_t nb = std::min(kFftChunk, eqBlocks - b0);
+        const uint32_t nbPairs = (nb + 1u) / 2u;
 
-        // 1. Pack Z -> fftA, run 16K FFT
-        IbdfePush ip2{nb * kFft16k, 2u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
-        dispatch1D(cmd_, *ibdfeK_, ip2, (ip2.count + 127u) / 128u);
-        scopedComputeBarrier(cmd_);
-        dispatchFft(cmd_, kFft16k, nb, false, 1.0f, false);
-
-        // 2. Compute per-block mu (skipped when channelStaticAcrossCpi already broadcast it!)
+        // Compute per-block mu (skipped when channelStaticAcrossCpi already broadcast it!)
         if (!channelStaticAcrossCpi) {
           IbdfePush ip3{nb * 128u, 3u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
           dispatch1D(cmd_, *ibdfeK_, ip3, nb);
@@ -1822,36 +2245,40 @@ public:
         }
 
         if (pass == 0u) {
-          IbdfePush ip4{nb * kFft16k, 4u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
-          dispatch1D(cmd_, *ibdfeK_, ip4, (ip4.count + 127u) / 128u);
-          scopedComputeBarrier(cmd_);
-        } else {
-          // Copy Z(f) from fftA -> fftZ, then pack & FFT X_clean -> fftA, then apply IB-DFE!
-          computeToTransferBarrier(cmd_);
-          VkBufferCopy cp{0, 0, uint64_t(nb) * kFft16k * 8u};
-          vkCmdCopyBuffer(cmd_, fftA_->handle, fftZ_->handle, 1, &cp);
-          transferToComputeBarrier(cmd_);
-
-          IbdfePush ip5{nb * kFft16k, 5u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
-          dispatch1D(cmd_, *ibdfeK_, ip5, (ip5.count + 127u) / 128u);
+          // 1. Pack Z -> fftA, run 16K FFT
+          IbdfePush ip2{nb * kFft16k, 2u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
+          dispatch1D(cmd_, *ibdfeK_, ip2, (ip2.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
           dispatchFft(cmd_, kFft16k, nb, false, 1.0f, false);
 
-          IbdfePush ip6{nb * kFft16k, 6u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
-          dispatch1D(cmd_, *ibdfeK_, ip6, (ip6.count + 127u) / 128u);
+          // 2. Save Z(f) into zSpec_ + MMSE equalize + Hermitian-pair pack -> fftB (nbPairs blocks!)
+          const uint32_t saveZ = (totalPasses > 1u) ? 1u : 0u;
+          IbdfePush eq0{nbPairs * kFft16k, 0u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, saveZ, 0u, 0u, 0u};
+          dispatch1D(cmd_, *ibdfeEqK_, eq0, (eq0.count + 127u) / 128u);
+          scopedComputeBarrier(cmd_);
+        } else {
+          // Pass >= 1: Z(f) is ALREADY cached in zSpec_! Real-pair pack X_clean -> fftA (nbPairs blocks!).
+          IbdfePush ip13{nbPairs * kFft16k, 13u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
+          dispatch1D(cmd_, *ibdfeK_, ip13, (ip13.count + 127u) / 128u);
+          scopedComputeBarrier(cmd_);
+          dispatchFft(cmd_, kFft16k, nbPairs, false, 1.0f, false);
+
+          // Unpack real-pair X(f), read cached Z(f) from zSpec_, apply IB-DFE & Hermitian-pair pack -> fftB!
+          IbdfePush eq1{nbPairs * kFft16k, 1u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
+          dispatch1D(cmd_, *ibdfeEqK_, eq1, (eq1.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
         }
 
-        // 3. 16K IFFT -> extract yEq
-        dispatchFft(cmd_, kFft16k, nb, true, 1.0f / float(kFft16k), false);
-        IbdfePush ip7{nb * 15360u, 7u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
+        // 3. Half-count 16K IFFT (nbPairs blocks in fftB -> fftB) + real-pair extract -> yEq!
+        dispatchFft(cmd_, kFft16k, nbPairs, true, 1.0f / float(kFft16k), true);
+        IbdfePush ip7{nbPairs * 15360u, 7u, numSyms, b0, gamma, oneMinusRho2, sumMRc_, nb, 0u, 0u, 0u, 0u};
         dispatch1D(cmd_, *ibdfeK_, ip7, (ip7.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
       }
 
-      // Run GPU Tile-Parallel 12-Way 4-State Soft-Decision Viterbi + Sync Insert + MER + 1-WG final MER reduce!
+      // Run GPU Tile-Parallel 12-Way 4-State Soft-Decision Viterbi (local_size_x=64, TILE=64) + Sync/MER!
       ViterbiPush vp0{totalVitThreads, 0u, numSyms, fs0, mMin, tilesPerBranch, fs0OddU, writeZ3 ? 1u : 0u};
-      dispatch1D(cmd_, *viterbiK_, vp0, (totalVitThreads + 31u) / 32u);
+      dispatch1D(cmd_, *viterbiK_, vp0, (totalVitThreads + 63u) / 64u);
       scopedComputeBarrier(cmd_);
 
       ViterbiPush vp1{numSyms, 1u, numSyms, fs0, mMin, tilesPerBranch, fs0OddU, 0u};
@@ -1930,17 +2357,23 @@ public:
             rxx[c] = {double(cPtr[4u * c + 2u]), double(cPtr[4u * c + 3u])};
           }
           const double r0 = std::max(rxx[0].real(), 1e-12);
-          std::vector<std::complex<double>> R(cirLen_ * cirLen_, {0.0, 0.0});
-          for (uint32_t i = 0; i < cirLen_; ++i) {
-            for (uint32_t j = 0; j < cirLen_; ++j) {
-              if (i >= j) R[i * cirLen_ + j] = rxx[i - j];
-              else R[i * cirLen_ + j] = std::conj(rxx[j - i]);
+          rxx[0] = {rxx[0].real() + 2e-4 * r0, 0.0};
+          std::vector<std::complex<double>> hRefined;
+          bool solved = solveHermitianToeplitzLevinson(rxx, rhs, hRefined);
+          if (!solved) {
+            std::vector<std::complex<double>> R(cirLen_ * cirLen_, {0.0, 0.0});
+            for (uint32_t i = 0; i < cirLen_; ++i) {
+              for (uint32_t j = 0; j < cirLen_; ++j) {
+                R[i * cirLen_ + j] = (i >= j) ? rxx[i - j] : std::conj(rxx[j - i]);
+              }
             }
-            R[i * cirLen_ + i] += 2e-4 * r0;
+            if (choleskyFactor(R, cirLen_)) {
+              hRefined.resize(cirLen_);
+              choleskySolveVec(R, cirLen_, rhs.data(), hRefined.data());
+              solved = true;
+            }
           }
-          if (choleskyFactor(R, cirLen_)) {
-            std::vector<std::complex<double>> hRefined(cirLen_);
-            choleskySolveVec(R, cirLen_, rhs.data(), hRefined.data());
+          if (solved) {
             if (channelStaticAcrossCpi) {
               for (auto& cir : fieldCirs) cir = hRefined;
             } else {
@@ -1957,7 +2390,7 @@ public:
 
     // Apply sparse RS symbol patches (if any) + compute channel-model fit correlation in ONE submit!
     {
-      const uint32_t checkBlocks = std::min(eqBlocks, kFftChunk);
+      const uint32_t checkBlocks = std::min(eqBlocks, 32u);
       const uint32_t startBlk = (eqBlocks > checkBlocks) ? ((eqBlocks - checkBlocks) / 2u) : 0u;
       beginCmd();
       if (!rsPatches.empty()) {
@@ -2008,11 +2441,9 @@ public:
       return finishFail("remod_correlation_below_threshold");
     }
 
-    // =========================================================================
     // PHASE 6: Clean 8-VSB RRC Remodulation (pilot-free, single batched submit!)
     //          + 20-tap Kaiser Resample to fs + Sub-Sample Delay Polish
     //          + 5ms Block Common-Mode LO Phase Tracking + Dual FP64 Output!
-    // =========================================================================
     double startSymOffset = -startPos2x / refinedStep2x;
     const double stepPerOut = actualSymRateHz / fs;
     auto writeResampleOutParams = [&](double symOff) {
@@ -2035,11 +2466,14 @@ public:
       transferToComputeBarrier(cmd_);
       for (uint32_t b0 = 0; b0 < eqBlocks; b0 += kFftChunk) {
         const uint32_t nb = std::min(kFftChunk, eqBlocks - b0);
-        IbdfePush ip10{nb * kFft16k, 10u, numSyms, b0, 0.0f, 0.0f, sumMRc_, nb, 0u, 0u, 0u, 0u};
+        const uint32_t nbPairs = (nb + 1u) / 2u;
+        // Real-pair forward 16K FFT of aClean (nbPairs blocks in fftB -> fftB, 2x fewer fwd FFTs!),
+        // then unpack + exact +4096 (-j)^n frequency shift * 2*hRrc16k -> fftA (nb blocks) -> 16K IFFT -> uTx!
+        IbdfePush ip10{nbPairs * kFft16k, 10u, numSyms, b0, 0.0f, 0.0f, sumMRc_, nb, 0u, 0u, 0u, 0u};
         dispatch1D(cmd_, *ibdfeK_, ip10, (ip10.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
-        dispatchFft(cmd_, kFft16k, nb, false, 1.0f, false);
-        IbdfePush ip11{nb * kFft16k, 11u, numSyms, b0, 0.0f, 0.0f, sumMRc_, nb, 0u, 0u, 0u, 0u};
+        dispatchFft(cmd_, kFft16k, nbPairs, false, 1.0f, true);
+        IbdfePush ip11{nbPairs * kFft16k, 11u, numSyms, b0, 0.0f, 0.0f, sumMRc_, nb, 0u, 0u, 0u, 0u};
         dispatch1D(cmd_, *ibdfeK_, ip11, (ip11.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
         dispatchFft(cmd_, kFft16k, nb, true, 1.0f / float(kFft16k), false);
@@ -2241,11 +2675,11 @@ private:
       for (int t = 0; t < 20; ++t) kaiserHost[static_cast<std::size_t>(p * 20 + t)] = float(tmp[t] / sum);
     }
 
-    // 2. hRrc8k
+    // 2. hRrc8k (pre-scaled by 2.0 so normalized 1/16384 16K IFFT yields exact 1/8192 2x-upsample gain!)
     std::vector<double> hRrc8kD;
     buildAtscCenteredRrcFilter(kFft8k, fs, hRrc8kD);
     std::vector<float> hRrc8kF(kFft8k);
-    for (uint32_t k = 0; k < kFft8k; ++k) hRrc8kF[k] = float(hRrc8kD[k]);
+    for (uint32_t k = 0; k < kFft8k; ++k) hRrc8kF[k] = float(2.0 * hRrc8kD[k]);
 
     // 3. tables16k: (hVsb, mRc, 2*hRrc16k, inBand)
     std::vector<double> hVsbD, mRcD, hRrc16kD;
@@ -2307,6 +2741,8 @@ private:
     VkBufferCopy c3{off3, 0, sz3}; vkCmdCopyBuffer(cmd_, stage.handle, pn511Fft_->handle, 1, &c3);
     VkBufferCopy c4{off4, 0, sz4}; vkCmdCopyBuffer(cmd_, stage.handle, knownSync_->handle, 1, &c4);
     vkCmdFillBuffer(cmd_, state_->handle, 0, state_->bytes, 0);
+    vkCmdFillBuffer(cmd_, fftA_->handle, 0, fftA_->bytes, 0);
+    vkCmdFillBuffer(cmd_, fftB_->handle, 0, fftB_->bytes, 0);
     barrier(cmd_);
     endAndSubmit("ATSC remod immutable table upload");
   }

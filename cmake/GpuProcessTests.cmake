@@ -447,6 +447,11 @@ if(Vulkan_FOUND AND TARGET glslang::glslang)
   target_include_directories(testGpuAtscRemodVulkan PRIVATE
     ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
   target_include_directories(testGpuAtscRemodVulkan SYSTEM PRIVATE ${Vulkan_INCLUDE_DIRS})
+  if(NOT APPLE AND VKFFT_ROOT AND EXISTS "${VKFFT_ROOT}/vkFFT/vkFFT.h")
+    target_compile_definitions(testGpuAtscRemodVulkan PRIVATE VKFFT_BACKEND=0)
+    target_include_directories(testGpuAtscRemodVulkan SYSTEM PRIVATE ${VKFFT_ROOT}/vkFFT ${GLSLANG_C_INCLUDE})
+    blah2_isolate_vkfft_vendor_warnings(testGpuAtscRemodVulkan)
+  endif()
   target_link_libraries(testGpuAtscRemodVulkan PRIVATE
     blah2RadarDsp blah2RapidJson
     Vulkan::Vulkan glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits
