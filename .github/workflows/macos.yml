@@ -121,7 +121,7 @@ jobs:
           node-version: ${{ steps.node-pin.outputs.version }}
           package-manager-cache: false
       - name: Restore npm cache
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -190,14 +190,26 @@ jobs:
           }
           run_replay_and_probe() {
             set -euo pipefail
-            python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json
             build/macos/artifact/bin/blah2 --processing-capabilities > build/macos/processing-capabilities.json
             build/macos/artifact/bin/blah2 --receiver-status > build/macos/receiver-capabilities.json
-            python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
-            python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
-            python3 test/macos/standalone_driver_probe.py \
+            local rlog rseq=0 rpids=() rcmds=() rlogs=() rfail=()
+            rlog=$(mktemp -d); trap 'rm -rf "$rlog"' RETURN
+            rrun() {
+              local l="$rlog/$((rseq++)).log"; rcmds+=("$1"); shift; rlogs+=("$l")
+              "$@" >"$l" 2>&1 & rpids+=("$!")
+            }
+            rrun "processor_replay_test.py" bash -euo pipefail -c 'python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json'
+            rrun "config_runtime_test.py" python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
+            rrun "receiver_sdk_test.py" python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
+            rrun "standalone_driver_probe.py" python3 test/macos/standalone_driver_probe.py \
               --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
               --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+            for i in "${!rpids[@]}"; do
+              echo "--- ${rcmds[$i]} ---"
+              if ! wait "${rpids[$i]}"; then rfail+=("${rcmds[$i]}"); fi
+              cat "${rlogs[$i]}"
+            done
+            ((${#rfail[@]} == 0))
           }
           run_kraken_pipeline() {
             set -euo pipefail
@@ -232,8 +244,9 @@ jobs:
             local suite_jobs=2
             VECTORWARP_TEST_JOBS="$suite_jobs" npm test --prefix api
             VECTORWARP_TEST_JOBS="$suite_jobs" npm run test:dom --prefix api
+            # macos-platform.test.js and macos-lifecycle-server.test.js already ran in npm test above.
             VECTORWARP_TEST_JOBS="$suite_jobs" node test/script/run-node-suite.cjs \
-              'node api/macos-platform.test.js && node api/macos-lifecycle-server.test.js && node api/receiver-management.test.js && node test/ui/deployment.test.js'
+              'node api/receiver-management.test.js && node test/ui/deployment.test.js'
           }
           flush_tracks() {
             for i in "${!pids[@]}"; do
@@ -324,6 +337,7 @@ jobs:
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
       NONINTERACTIVE: 1
       HOMEBREW_MAKE_JOBS: 4
       HOMEBREW_NO_AUTOREMOVE: 1
@@ -388,12 +402,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stale-node"
           printf '#!/bin/sh\nexit 99\n' > "$RUNNER_TEMP/stale-node/node"
           chmod +x "$RUNNER_TEMP/stale-node/node"
+          hb_log=$(mktemp -d); trap 'rm -rf "$hb_log"' EXIT
           PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/processor_lifecycle_test.py \
-            --binary "$app_root/bin/blah2" --app-root "$app_root"
+            --binary "$app_root/bin/blah2" --app-root "$app_root" >"$hb_log/lifecycle.log" 2>&1 &
+          lc_pid=$!
           PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/kraken_pipeline_test.py \
             --binary "$app_root/bin/blah2" --heimdall "$app_root/bin/heimdall" \
             --include "$app_root/share/heimdall/include" --app-root "$app_root" \
-            --output build/kraken-ci-installed-pipeline
+            --output build/kraken-ci-installed-pipeline >"$hb_log/kraken.log" 2>&1 &
+          kr_pid=$!
+          hb_failed=()
+          echo "::group::Homebrew installed processor lifecycle"
+          if ! wait "$lc_pid"; then hb_failed+=("processor_lifecycle_test.py"); fi
+          cat "$hb_log/lifecycle.log"; echo "::endgroup::"
+          echo "::group::Homebrew installed Kraken pipeline"
+          if ! wait "$kr_pid"; then hb_failed+=("kraken_pipeline_test.py"); fi
+          cat "$hb_log/kraken.log"; echo "::endgroup::"
+          if ((${#hb_failed[@]})); then printf 'FAILED: %s\n' "${hb_failed[*]}" >&2; exit 1; fi
           brew uninstall vectorwarp/local/vectorwarp
           brew uninstall vectorwarp/local/vectorwarp-heimdall
           brew untap vectorwarp/local

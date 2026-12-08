@@ -787,10 +787,17 @@ def fault_checks(run, checks, proof, cpu):
         # including the drained tail, must also agree numerically.
         compared = [frame for frame in recovered if (frame["id"], corpus.lineage_key(frame)) in expected]
         assert all(frame in compared for frame in exact + next_frames)
+        semantic_cache = cpu.setdefault("_semantic_cache", {})
         for frame in compared:
-            oracle = expected[(frame["id"], corpus.lineage_key(frame))]
+            key = (frame["id"], corpus.lineage_key(frame))
+            oracle = expected[key]
             for product in ("map", "detections", "tracks"):
-                corpus.parity.compare(corpus.semantic(oracle[product]), corpus.semantic(frame[product]), f"fault.cpu.{product}")
+                cache_key = (key, product)
+                expected_sem = semantic_cache.get(cache_key)
+                if expected_sem is None:
+                    expected_sem = corpus.semantic(oracle[product])
+                    semantic_cache[cache_key] = expected_sem
+                corpus.parity.compare(expected_sem, corpus.semantic(frame[product]), f"fault.cpu.{product}")
         if not run["case"]["target"]:
             actual_false = sum(frame["tracks"]["n"] for frame in recovered
                                if (frame["id"], corpus.lineage_key(frame)) in expected)
@@ -814,17 +821,34 @@ def fault_checks(run, checks, proof, cpu):
     # separately by base_checks, and resident reset events are bound above.
 
 
+def _iq_scene_key(recipe):
+    """Canonical key for the bit-exact IQ payload (trajectory is independent of motion)."""
+    return fixtures.fingerprint({k: v for k, v in recipe.items() if k != "motion"})
+
+
 def _ensure_scene(cache, key, recording, recipe):
+    iq_key = _iq_scene_key(recipe)
     with _SCENE_LOCKS_GUARD:
         if key in cache:
             return cache[key]
-        lock = _SCENE_LOCKS.setdefault((str(recording), key), threading.Lock())
+        base = cache.get(("iq", iq_key))
+        if base is not None:
+            scene = {**base, "recipe": recipe}
+            cache[key] = scene
+            return scene
+        lock = _SCENE_LOCKS.setdefault((str(recording), iq_key), threading.Lock())
     with lock:
         with _SCENE_LOCKS_GUARD:
             if key in cache:
                 return cache[key]
+            base = cache.get(("iq", iq_key))
+            if base is not None:
+                scene = {**base, "recipe": recipe}
+                cache[key] = scene
+                return scene
         scene = fixtures.write_scene(recording, recipe)
         with _SCENE_LOCKS_GUARD:
+            cache[("iq", iq_key)] = scene
             cache[key] = scene
         return scene
 
@@ -856,7 +880,8 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
         for target in (True, False):
             recipe = fixtures.scene_recipe(variant, target)
             key = fixtures.fingerprint(recipe)
-            recording = root / f"{key}.blah2iq"
+            iq_key = _iq_scene_key(recipe)
+            recording = root / f"{iq_key}.blah2iq"
             unique_scenes.setdefault(key, (recording, recipe))
             cpu_variant = copy.deepcopy(variant)
             if cpu_variant["fusion"] == "noise-whitened":
@@ -946,7 +971,7 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                         gpu_specs.append(("mode", (v_idx, m_idx, -1), case))
                     for f_idx, fcase in enumerate(entry["mode_faults"][mode]):
                         gpu_specs.append(("fault", (v_idx, m_idx, f_idx), fcase))
-                        if mode == "gpu":
+                        if mode == "gpu" or (mode == "auto" and variant["lanes"] == 1):
                             needed_fault_resets.add(False)
                         elif mode == "auto" and variant["lanes"] >= 2 and variant["statistic"] == "power":
                             needed_fault_resets.add(fcase["fault"] not in ("startup", "allocation"))
@@ -1017,6 +1042,11 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
                 # Sequential low-memory path (fp32): never run >1 blah2 process at
                 # a time so host MemAvailable stays above the iGPU safety reserve.
                 cpu = corpus.run_case(binary, device, cpu_case, unit["recording"], scene)
+                # Pre-run any needed CPU fault controls now (still strictly 1 blah2
+                # process at a time) so every subsequent fault run can pipeline its
+                # pure-Python verify_fault() 1-deep in check_pool without stalling.
+                for reset_flag in sorted(needed_fault_resets):
+                    get_fault_control(reset_flag)
                 completed_gpu = None
 
             # Phase 2 (or sequential inline): Verify CPU baseline and all GPU runs
@@ -1102,11 +1132,16 @@ def qualify_scenario(contract, device_class, binary, device, root, cache, eviden
 
                 for kind, slot_key, payload in gpu_specs:
                     if kind == "fault":
-                        # verify_fault may launch a CPU fault-control blah2;
-                        # drain any pending verification first and run inline.
-                        drain_pending_verify()
                         run = corpus.run_case(binary, device, payload, unit["recording"], scene)
-                        slot_results[slot_key] = verify_fault(run, payload)
+                        route = run["config"]["capture"]["replay"]["qualification"]["fault"]["route"]
+                        reset_control = route == "resident" and payload["fault"] not in ("startup", "allocation")
+                        if not run["exited"] and reset_control not in fault_controls:
+                            # Rare unpredicted control: drain pending verify first so <=1 blah2 runs.
+                            drain_pending_verify()
+                            slot_results[slot_key] = verify_fault(run, payload)
+                        else:
+                            drain_pending_verify()
+                            pending_verify = (slot_key, track(check_pool.submit(verify_fault, run, payload)))
                         del run
                     else:
                         run = corpus.run_case(binary, device, payload, unit["recording"], scene)

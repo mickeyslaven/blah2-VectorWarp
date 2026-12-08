@@ -378,27 +378,28 @@ def main():
                 fixture_hashes[str(temporal)] = hashes
 
             modes = ("gpu", "gpu-resident")
+            cpu_futures = {}
+            gpu_futures = {}
             for temporal in (False, True):
                 recording = recordings[temporal]
-                cpu_futures = {
-                    receiver: cpu_pool.submit(run_case, binary, recording, receiver, "cpu", temporal, device)
-                    for receiver in RECEIVERS
-                }
-                gpu_futures = {
-                    (receiver, mode): gpu_pool.submit(run_case, binary, recording, receiver, mode, temporal, device)
-                    for receiver in RECEIVERS for mode in modes
-                }
-                active_futures.extend(cpu_futures.values())
-                active_futures.extend(gpu_futures.values())
+                for receiver in RECEIVERS:
+                    cpu_futures[(temporal, receiver)] = cpu_pool.submit(
+                        run_case, binary, recording, receiver, "cpu", temporal, device)
+                    for mode in modes:
+                        gpu_futures[(temporal, receiver, mode)] = gpu_pool.submit(
+                            run_case, binary, recording, receiver, mode, temporal, device)
+            active_futures.extend(cpu_futures.values())
+            active_futures.extend(gpu_futures.values())
+            for temporal in (False, True):
                 identity_baseline = None
                 for receiver in RECEIVERS:
-                    cpu = cpu_futures[receiver].result()
+                    cpu = cpu_futures[(temporal, receiver)].result()
                     if identity_baseline is not None:
                         compare(identity_baseline, cpu["products"], f"{receiver}.receiverIdentity", exact=True)
                     identity_baseline = cpu["products"]
                     cases.append(cpu)
                     for mode in modes:
-                        gpu = gpu_futures[(receiver, mode)].result()
+                        gpu = gpu_futures[(temporal, receiver, mode)].result()
                         assert cpu["radarPlanSha256"] == gpu["radarPlanSha256"], "backend changed resolved radar plan"
                         compare(cpu["products"], gpu["products"], f"{receiver}.{mode}.cpuParity")
                         cases.append(gpu)

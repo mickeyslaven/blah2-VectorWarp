@@ -32,6 +32,7 @@ CORE_CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("receiver-workflow", (sys.executable, "test/packaging/test_receiver_workflow.py", "-v")),
     ("sdrplay-distribution", (sys.executable, "test/packaging/test_sdrplay_distribution.py", "-v")),
     ("standalone-trigger", (sys.executable, "test/macos/standalone_release_trigger_test.py", "-v")),
+    ("standalone-isolation", (sys.executable, "test/macos/standalone_isolation_test.py", "-v")),
     ("homebrew-publish", (sys.executable, "test/macos/homebrew_publish_test.py", "-v")),
     ("release-agent", (sys.executable, "test/macos/release_agent_test.py", "-v")),
 )

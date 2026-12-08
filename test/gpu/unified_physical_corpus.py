@@ -23,6 +23,11 @@ import threading
 import time
 import uuid
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 import product_parity_test as parity
 import unified_corpus_fixtures as fixtures
 import verify_qualification_receipts as verify
@@ -354,9 +359,9 @@ def run_case(binary, device, case, recording, scene, *, timeout=CASE_TIMEOUT, co
                     return True
                 if configuration is not None:
                     return any(value.get("state") == "complete" for value in status.snapshot())
-                if bytes(sinks.payloads["timestamp"]).count(b'"timestamp"') < PUBLISHED_FRAMES:
+                if sinks.payloads["timestamp"].count(b'"timestamp"') < PUBLISHED_FRAMES:
                     return False
-                payload = bytes(sinks.payloads["timing"])
+                payload = sinks.payloads["timing"]
                 return payload.count(b'"nCpi"') - payload.count(b'"cycleEvidenceOnly":true') >= PUBLISHED_FRAMES
             deadline = time.monotonic() + timeout
             while True:
@@ -407,7 +412,10 @@ def semantic(value):
         if isinstance(result.get("detector_integration"), dict):
             result["detector_integration"].pop("backend", None)
         return result
-    if isinstance(value, list): return [semantic(item) for item in value]
+    if isinstance(value, list):
+        if value and type(value[0]) in (int, float):
+            return value
+        return [semantic(item) for item in value]
     return value
 
 
@@ -508,6 +516,23 @@ def complex_values(value):
 
 
 def complex_error(expected, actual, rms_limit=.002, peak_limit=.005):
+    if np is not None:
+        try:
+            left_arr = np.asarray(expected, dtype=np.float64)
+            right_arr = np.asarray(actual, dtype=np.float64)
+            if (left_arr.ndim >= 2 and left_arr.shape[-1] == 2
+                    and left_arr.shape == right_arr.shape and left_arr.size > 0):
+                assert np.all(np.isfinite(left_arr)) and np.all(np.isfinite(right_arr))
+                diff = left_arr - right_arr
+                errors = diff[..., 0] ** 2 + diff[..., 1] ** 2
+                power = left_arr[..., 0] ** 2 + left_arr[..., 1] ** 2
+                rms = math.sqrt(float(np.sum(errors)) / max(float(np.sum(power)), 1e-30))
+                peak = math.sqrt(float(np.max(errors)) / max(float(np.max(power)), 1e-30))
+                assert rms <= rms_limit and peak <= peak_limit, ("complex numerical oracle", rms, peak)
+                return {"values": int(errors.size), "relativeRms": rms, "relativePeak": peak,
+                        "limits": {"rms": rms_limit, "peak": peak_limit}}
+        except (TypeError, ValueError):
+            pass
     left, right = complex_values(expected), complex_values(actual)
     assert left and len(left) == len(right), "complex observer geometry differs"
     assert all(math.isfinite(v.real) and math.isfinite(v.imag) for v in left + right)

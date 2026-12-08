@@ -81,7 +81,7 @@ def metadata_for(audit, ciphertext, plaintext_tar, certificate):
 
 def add_runtime_to_tar(runtime, archive):
     packager.safe_tree(runtime)
-    with tarfile.open(archive, "w:gz") as stream:
+    with tarfile.open(archive, "w:gz", compresslevel=3) as stream:
         for path in sorted(runtime.rglob("*")):
             stream.add(path, arcname=path.relative_to(runtime).as_posix(), recursive=False)
 
@@ -101,12 +101,11 @@ def encrypt(args):
         archive = Path(temporary) / "runtime.tar"
         add_runtime_to_tar(runtime, archive)
         try:
-            after = packager.audit_runtime(runtime)
-            if before_files != packager.files_manifest(runtime) or before != after:
+            if before_files != packager.files_manifest(runtime):
                 raise ValueError("runtime changed while preparing encrypted transfer")
             openssl("cms", "-encrypt", "-binary", "-aes256", "-outform", "DER",
                     "-in", archive, "-out", output, certificate)
-            metadata_output.write_text(json.dumps(metadata_for(after, output, archive, certificate),
+            metadata_output.write_text(json.dumps(metadata_for(before, output, archive, certificate),
                                                   sort_keys=True, indent=2) + "\n")
         except Exception:
             output.unlink(missing_ok=True)

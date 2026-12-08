@@ -482,6 +482,19 @@ jobs:
             ubuntu24.04) image=docker.io/library/ubuntu:24.04 ;;
             *) image=$PINNED_IMAGE ;;
           esac
+          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
+          # Start downloading the previous published package in parallel with
+          # pulling/warming the systemd test image so mirror I/O overlaps.
+          candidate_tag=
+          if [[ $GITHUB_REF_TYPE == tag ]]; then candidate_tag=$GITHUB_REF_NAME; fi
+          mkdir -p previous-package
+          (
+            set -euo pipefail
+            script/download-previous-package.sh --distro "$DISTRO" \
+              --arch "$ARCH" --candidate-tag "$candidate_tag" --candidate-version "$VERSION" \
+              --output previous-package >"$log_dir/prev-download.log" 2>&1
+            cp "$log_dir/prev-download.log" previous-package/resolution.txt
+          ) & prev_dl_pid=$!
           service_image=$(python3 script/build-linux-builder-images.py --owner "$OWNER" service-image-ref --distro "$DISTRO" --node-arch "$NODE_ARCH")
           printf '%s' "$GH_TOKEN" | sudo podman login ghcr.io --username "$OWNER" --password-stdin >/dev/null 2>&1 || true
           prebuilt_flag=()
@@ -512,12 +525,7 @@ jobs:
           }
           run_upgrade_path() {
             set -euo pipefail
-            local candidate_tag=
-            if [[ $GITHUB_REF_TYPE == tag ]]; then candidate_tag=$GITHUB_REF_NAME; fi
-            mkdir -p previous-package
-            script/download-previous-package.sh --distro "$DISTRO" \
-              --arch "$ARCH" --candidate-tag "$candidate_tag" --candidate-version "$VERSION" \
-              --output previous-package | tee previous-package/resolution.txt
+            cat previous-package/resolution.txt
             local previous candidate command
             previous=$(find previous-package -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
             candidate=$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print -quit)
@@ -531,15 +539,20 @@ jobs:
             fi
             sudo env "PATH=$PATH" "${command[@]}"
           }
-          log_dir=$(mktemp -d); trap 'rm -rf "$log_dir"' EXIT
           run_fresh_install >"$log_dir/fresh.log" 2>&1 & fresh_pid=$!
-          run_upgrade_path >"$log_dir/upgrade.log" 2>&1 & upgrade_pid=$!
           failed=()
+          if ! wait "$prev_dl_pid"; then
+            cp "$log_dir/prev-download.log" "$log_dir/upgrade.log" 2>/dev/null || true
+            upgrade_pid=""
+            failed+=("previous-package-download")
+          else
+            run_upgrade_path >"$log_dir/upgrade.log" 2>&1 & upgrade_pid=$!
+          fi
           echo "::group::Prove a fresh package starts its installed services and works in Chromium"
           if ! wait "$fresh_pid"; then failed+=("fresh-install"); fi
           cat "$log_dir/fresh.log"; echo "::endgroup::"
           echo "::group::Upgrade the published package to the candidate without replacing the SDR ecosystem"
-          if ! wait "$upgrade_pid"; then failed+=("upgrade"); fi
+          if [[ -n "$upgrade_pid" ]] && ! wait "$upgrade_pid"; then failed+=("upgrade"); fi
           cat "$log_dir/upgrade.log"; echo "::endgroup::"
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve installed-service logs and browser evidence

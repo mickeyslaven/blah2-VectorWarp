@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def workflow_script(arch='arm64'):
     source = (ROOT / '.github/workflows/macos-standalone.yml').read_text()
     block = re.search(r'      - name: Verify replay, configuration, and standalone isolation\n'
+                      r'(?:        (?:if|env|id|shell|working-directory): .*\n)*'
                       r'        run: \|\n((?:          .*\n)+)', source)
     if not block:
         raise AssertionError('workflow isolation block missing')

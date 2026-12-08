@@ -138,7 +138,7 @@ jobs:
             ccache-macos-standalone-${{ matrix.runner }}-
             ccache-macos-${{ matrix.runner }}-
       - name: Restore npm cache
-        if: steps.tag-reuse.outputs.reused != 'true'
+        if: steps.tag-reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -146,13 +146,13 @@ jobs:
           restore-keys: |
             npm-macos-standalone-${{ matrix.runner }}-
       - name: Restore verified Node 24 archive cache
-        if: steps.tag-reuse.outputs.reused != 'true'
+        if: steps.tag-reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/vectorwarp-node-cache
           key: node-darwin-${{ matrix.node_arch }}-${{ hashFiles('packaging/node-runtime.env') }}
       - name: Restore verified Homebrew source-closure download cache
-        if: steps.tag-reuse.outputs.reused != 'true'
+        if: steps.tag-reuse.outputs.reused != 'true' && !(startsWith(runner.name, 'vectorwarp-') && matrix.arch == 'arm64')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/vectorwarp-homebrew-downloads
@@ -224,7 +224,11 @@ jobs:
             *) exit 2 ;;
           esac
           archive="node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
-          cache_dir="$RUNNER_TEMP/vectorwarp-node-cache"
+          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+            cache_dir="$HOME/.cache/vectorwarp-node-cache"
+          else
+            cache_dir="$RUNNER_TEMP/vectorwarp-node-cache"
+          fi
           mkdir -p "$cache_dir"
           if [[ ! -f "$cache_dir/$archive" ]] || ! printf '%s  %s\n' "$node_sha" "$cache_dir/$archive" | shasum -a 256 --check >/dev/null 2>&1; then
             curl --fail --location --proto '=https' --tlsv1.2 "$NODE_BASE_URL/$archive" --output "$cache_dir/$archive"
@@ -461,10 +465,14 @@ jobs:
               curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 https://www.sqlite.org/copyright.html --output "$RUNNER_TEMP/sqlite-public-domain.html"
               printf '%s  %s\n' '44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70' "$RUNNER_TEMP/sqlite-public-domain.html" | shasum -a 256 --check
             ) & sqlite_src_pid=$!
-            HOMEBREW_CACHE="$source_cache" brew ruby script/export-homebrew-formula-inputs.rb -- \
-              --specs "$specs" --api-metadata "$api_metadata" \
-              --output "$closure_inputs" --manifest "$closure_inputs/formula-inputs.json" \
+            brew ruby script/export-homebrew-formula-inputs.rb -- \
+              --plan-only --specs "$specs" --api-metadata "$api_metadata" \
+              --output "$closure_inputs" --manifest "$closure_inputs/formula-plan.json" \
               --arch "${{ matrix.arch }}" --source-id "${{ github.sha }}" --run-id "${{ github.run_id }}"
+            python3 script/materialize-homebrew-source-closure.py \
+              --plan "$closure_inputs/formula-plan.json" \
+              --output "$closure_inputs" --manifest "$closure_inputs/formula-inputs.json" \
+              --cache-dir "$source_cache" --jobs 8
             wait "$node_src_pid" "$vkfft_src_pid" "$sqlite_src_pid"
             python3 script/export-macos-source-closure.py \
               --inventory "$provenance/inventory.json" \
@@ -480,12 +488,19 @@ jobs:
       - name: Record original-build GPU driver control
         if: steps.tag-reuse.outputs.reused != 'true'
         run: |
-          python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --evidence build/source-driver-probe
+          set -euo pipefail
+          moltenvk_lib="$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
           icd="$GITHUB_WORKSPACE/build/standalone runtime/share/vulkan/icd.d/MoltenVK_icd.json"
-          VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" python3 test/macos/standalone_driver_probe.py --observe-only --worker 'build/standalone runtime/bin/blah2-gpu-worker' --evidence build/staged-driver-control
+          probe_pids=()
+          python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$moltenvk_lib" --evidence build/source-driver-probe &
+          probe_pids+=("$!")
+          VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" python3 test/macos/standalone_driver_probe.py --observe-only --worker 'build/standalone runtime/bin/blah2-gpu-worker' --evidence build/staged-driver-control &
+          probe_pids+=("$!")
           if [ "${{ matrix.arch }}" = x86_64 ]; then
-            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" --evidence build/source-compatibility-control
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 python3 test/macos/standalone_driver_probe.py --observe-only --worker build/macos/artifact/bin/blah2-gpu-worker --icd-library "$moltenvk_lib" --evidence build/source-compatibility-control &
+            probe_pids+=("$!")
           fi
+          for pid in ${probe_pids[@]+"${probe_pids[@]}"}; do wait "$pid"; done
       - name: Verify replay, configuration, and standalone isolation
         if: steps.tag-reuse.outputs.reused != 'true'
         run: |
@@ -544,11 +559,13 @@ jobs:
             cat "${iso_logs[$i]}"; echo "::endgroup::"
           done
           if ((${#iso_failed[@]})); then printf 'FAILED (%d):\n' "${#iso_failed[@]}" >&2; printf '  - %s\n' "${iso_failed[@]}" >&2; exit "$iso_status"; fi
+          compat_pids=()
           if [ "${{ matrix.arch }}" = x86_64 ]; then
             # A/B observation of the exact Metal encoder path seen in the crash.
             # The default driver gate below is unchanged; this is not a waiver.
-            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P test/macos/standalone_driver_probe.py --observe-only --worker "$runtime/bin/blah2-gpu-worker" --evidence build/standalone-compatibility-control
-            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P - "$runtime/bin/blah2" <<'PY' > build/standalone-compatibility-replay.log 2>&1
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P test/macos/standalone_driver_probe.py --observe-only --worker "$runtime/bin/blah2-gpu-worker" --evidence build/standalone-compatibility-control &
+            compat_pids+=("$!")
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "$runtime/python/bin/python3" -s -P - "$runtime/bin/blah2" <<'PY' > build/standalone-compatibility-replay.log 2>&1 &
           import importlib.util, json, sys, traceback
           from pathlib import Path
           spec = importlib.util.spec_from_file_location('gpu_control', 'test/macos/gpu_runtime_test.py')
@@ -561,11 +578,13 @@ jobs:
               traceback.print_exc()
               print(json.dumps({'observe_only': True, 'passed': False}))
           PY
+            compat_pids+=("$!")
           fi
           # Run CPU lifecycle first so a driver failure retains that evidence.
           # A failed/crashed probe still fails this job; diagnostics do not waive it.
           driver_status=0
           "$runtime/python/bin/python3" -s -P test/macos/standalone_driver_probe.py --worker "$runtime/bin/blah2-gpu-worker" --evidence build/standalone-driver-probe || driver_status=$?
+          for pid in ${compat_pids[@]+"${compat_pids[@]}"}; do wait "$pid" || true; done
           # Hosted macOS VMs need not expose a physical GPU. The loader probe
           # validates structured availability; physical parity is a separate
           # explicit qualification and must never be inferred from this job.
