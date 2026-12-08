@@ -2127,7 +2127,6 @@ int main(int argc, char** argv) {
     fs::remove(cr::sidecarPath(two)); auto changedModule=sidecar(second,value,164);
     changedModule.identity.moduleHash[0]^=1; cr::writeSidecarExclusive(two,changedModule);
     rejects([&]{reader.append(two);}, "changed module provenance bridged coherent history");
-    fs::remove_all(directory,ignored);
     std::cout << "COMPLETE direct-path coherent replay CPU contract gpu_execution=0 detector_mutation=0\n"; return 0;
   } catch (const std::exception& error) { std::cerr << "FAIL direct-path coherent replay: " << error.what() << '\n'; return 1; }
 }

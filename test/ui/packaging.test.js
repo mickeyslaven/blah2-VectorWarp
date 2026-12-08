@@ -197,25 +197,23 @@ assert.match(packageSmoke, /\/display\/configuration\//);
 assert.doesNotMatch(packageSmoke, /systemctl|vectorwarp-processor/);
 const releaseWorkflow = read('.github/workflows/release-packages.yml');
 const standaloneWorkflow = read('.github/workflows/macos-standalone.yml');
-const releaseCommands = releaseWorkflow.replace(/\\\n\s*/g, ' ').split('\n');
-const debHackrfInstalls = releaseCommands.filter(line => /apt-get install|apt-install-with-retry\.sh/.test(line) && /\blibhackrf-dev\b/.test(line));
-const rpmHackrfInstalls = releaseCommands.filter(line => /dnf --assumeyes(?:\s+--setopt=\S+)* install/.test(line) && /\bhackrf-devel\b/.test(line));
+const debBuilderDeps = read('packaging/linux-builders/deps-deb.txt');
+const rpmBuilderDeps = read('packaging/linux-builders/deps-rpm.txt');
 assert.doesNotMatch(releaseWorkflow, /\blibhackrf-devel\b/, 'Fedora calls its SDK package hackrf-devel');
-assert.equal(debHackrfInstalls.length, 2,
-  'The native and isolated Debian-family builders each need the complete SDK once');
-assert.equal(rpmHackrfInstalls.length, 2,
-  'The candidate and pinned prior-release Fedora builders each need the complete SDK once');
-for (const command of debHackrfInstalls) {
-  assert.match(command, /\blibusb-1\.0-0-dev\b/, 'HackRF pkg-config exposes libusb headers on Debian-family builds');
-  assert.match(command, /\blibuhd-dev\b/);
-  assert.match(command, /\buhd-host\b/, 'The native build preflight also requires uhd_config_info');
-  assert.match(command, /\blibboost-dev\b/, 'UHD public headers require the Boost development headers');
+assert.doesNotMatch(rpmBuilderDeps, /\blibhackrf-devel\b/, 'Fedora calls its SDK package hackrf-devel');
+assert.ok(releaseWorkflow.includes('packaging/linux-builders/deps-deb.txt'),
+  'Debian-family fallback builder must consume the canonical deps-deb.txt manifest');
+assert.ok(releaseWorkflow.includes('packaging/linux-builders/deps-rpm.txt'),
+  'Fedora fallback builder must consume the canonical deps-rpm.txt manifest');
+assert.ok(read('packaging/linux-builders/Containerfile.deb').includes('packaging/linux-builders/deps-deb.txt'));
+assert.ok(read('packaging/linux-builders/Containerfile.rpm').includes('packaging/linux-builders/deps-rpm.txt'));
+for (const pkg of ['libhackrf-dev', 'libusb-1.0-0-dev', 'libuhd-dev', 'uhd-host', 'libboost-dev']) {
+  assert.match(debBuilderDeps, new RegExp(`^${pkg.replace(/\./g, '\\.')}$`, 'm'),
+    `Canonical Debian-family builder deps must include ${pkg}`);
 }
-for (const command of rpmHackrfInstalls) {
-  assert.match(command, /\bcpio\b/, 'Fedora package verification extracts the final RPM with cpio.');
-  assert.match(command, /\blibusb1-devel\b/, 'Fedora must also declare the transitive development dependency');
-  assert.match(command, /\buhd-devel\b/);
-  assert.match(command, /\bboost-devel\b/, 'Fedora UHD builds require the Boost development headers');
+for (const pkg of ['cpio', 'hackrf-devel', 'libusb1-devel', 'uhd-devel', 'boost-devel']) {
+  assert.match(rpmBuilderDeps, new RegExp(`^${pkg.replace(/\./g, '\\.')}$`, 'm'),
+    `Canonical Fedora builder deps must include ${pkg}`);
 }
 assert.match(read('docs/SETUP.md'), /\]\(INSTALL\.md\)/,
   'Receiver setup must point to the canonical installation instructions');
@@ -227,8 +225,8 @@ assert.doesNotMatch(sourceSetup, /\blibhackrf-devel\b/);
 const packagingGuide = read('packaging/README.md');
 assert.ok(packagingGuide.includes('x86-64 (amd64 / x86_64)'));
 assert.ok(packagingGuide.includes('ARM64 (arm64 / aarch64)'));
-assert.match(releaseWorkflow, /expected twelve package manifests/);
-assert.match(releaseWorkflow, /-eq 12/);
+assert.match(releaseWorkflow, /expected \{len\(expected\)\} package manifests/);
+assert.match(releaseWorkflow, /-eq 10/);
 assert.match(releaseWorkflow, /Stable tags must point to the exact current main commit/);
 assert.match(releaseWorkflow, /Unsigned test packages must be built from the exact current main commit/);
 assert.match(releaseWorkflow, /'version': version, 'source_commit': source_commit\.lower\(\)/);
