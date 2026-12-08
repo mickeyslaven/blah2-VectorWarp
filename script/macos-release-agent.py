@@ -85,10 +85,12 @@ def config(path):
     required = {"checkout", "cache", "recipient_key", "recipient_certificate",
                 "input_manifest", "current_notices", "application_identity",
                 "installer_identity", "team_id", "notary_profile"}
-    optional = {"public_sources"}
+    optional = {"public_sources", "auto_dispatch_downstream"}
     if (not required <= set(value) or set(value) - required - optional or
             value["team_id"] != "DJGHPX8T7R"):
         raise ValueError("invalid local agent configuration")
+    if "auto_dispatch_downstream" in value and not isinstance(value["auto_dispatch_downstream"], bool):
+        raise ValueError("auto_dispatch_downstream must be a boolean")
     for name in required - {"application_identity", "installer_identity", "team_id", "notary_profile", "input_manifest"}:
         value[name] = Path(value[name]).expanduser().resolve()
     # Preserve the final component: the review reader rejects symlinks.
@@ -551,6 +553,38 @@ def verify_public(tag):
             pkg in page and source in page)
 
 
+def dispatch_post_release_workflows(settings, candidate, state, state_path):
+    """Automatically dispatch APT/DNF Pages and Homebrew publish in parallel after release."""
+    tag, commit = candidate["tag"], candidate["commit"]
+    version_text = tag[1:]
+    if not state.get("pages_dispatched"):
+        command(
+            "gh", "workflow", "run", "publish-package-repository.yml",
+            "--repo", REPO, "--ref", "main",
+            "-f", f"tag={tag}", "-f", f"release_sha={commit}", "-f", "publish=true",
+        )
+        state["pages_dispatched"] = True
+        save_state(state_path, state)
+    if not state.get("homebrew_dispatched"):
+        checkout = settings.get("checkout")
+        can_dispatch_brew = False
+        if checkout is not None:
+            main_sha = command("git", "-C", checkout, "rev-parse", "refs/remotes/origin/main")
+            brew_wf = Path(checkout) / ".github/workflows/homebrew.yml"
+            pins = re.findall(r"(?m)^\s*HOMEBREW_VERSION:\s*(\S+)\s*$", brew_wf.read_text(encoding="utf-8")) if brew_wf.is_file() else []
+            can_dispatch_brew = (main_sha == commit and bool(pins) and all(p == version_text for p in pins))
+        if can_dispatch_brew:
+            command(
+                "gh", "workflow", "run", "homebrew.yml",
+                "--repo", REPO, "--ref", "main",
+                "-f", "publish=true",
+            )
+            state["homebrew_dispatched"] = True
+            save_state(state_path, state)
+    state["downstream_pending"] = False
+    save_state(state_path, state)
+
+
 def process(settings, candidate):
     tag, commit = candidate["tag"], candidate["commit"]
     path = state_file(settings["cache"], tag)
@@ -571,7 +605,11 @@ def process(settings, candidate):
         assets = release_files(settings, candidate, work, pkg, archive, submission, review)
         upload_and_publish(candidate, assets)
         state["stage"] = "published"
+        if settings.get("auto_dispatch_downstream", True):
+            state["downstream_pending"] = True
         save_state(path, state)
+    if state.get("downstream_pending"):
+        dispatch_post_release_workflows(settings, candidate, state, path)
     if verify_public(tag):
         state["stage"] = "complete"
         save_state(path, state)

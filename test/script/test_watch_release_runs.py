@@ -291,6 +291,38 @@ class MacCiLockAndKrakenCacheTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "failed to fetch verified source"):
                     mat.materialize_plan(plan_path, root / "out3", root / "out3/formula-inputs.json", cache_dir=root / "empty-cache")
 
+    def test_trigger_post_release_validates_latest_stable_and_builds_parallel_dispatches(self):
+        trig = _load("trigger_post_release", "script/trigger-post-release.py")
+        sha = "b" * 40
+        with tempfile.TemporaryDirectory(prefix="vw-post-rel-") as temp:
+            root = Path(temp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/homebrew.yml").write_text(
+                "      HOMEBREW_VERSION: 0.1.47\n      HOMEBREW_VERSION: 0.1.47\n",
+                encoding="utf-8",
+            )
+
+            def fake_runner(cmd):
+                if cmd[:3] == ["gh", "release", "list"]:
+                    return json.dumps([
+                        {"tagName": "v0.1.46", "isDraft": False, "isPrerelease": False},
+                        {"tagName": "v0.1.47", "isDraft": False, "isPrerelease": False},
+                    ])
+                if cmd[:2] == ["git", "ls-remote"]:
+                    return f"{sha}\trefs/heads/main\n{sha}\trefs/tags/v0.1.47^{{}}\n"
+                raise AssertionError(cmd)
+
+            state = trig.resolve_release_state("v0.1.47", root=root, runner=fake_runner)
+            self.assertTrue(state["homebrew_ready"])
+            cmds = trig.build_dispatch_commands(state)
+            self.assertEqual(len(cmds), 2)
+            self.assertIn("publish-package-repository.yml", cmds[0])
+            self.assertIn("homebrew.yml", cmds[1])
+
+            # Reject rolling back to an older release
+            with self.assertRaisesRegex(ValueError, "older release"):
+                trig.resolve_release_state("v0.1.46", root=root, runner=fake_runner)
+
 
 if __name__ == "__main__":
     unittest.main()

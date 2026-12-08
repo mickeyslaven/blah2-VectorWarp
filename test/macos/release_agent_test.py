@@ -246,6 +246,46 @@ class AgentPolicyTest(unittest.TestCase):
             cms.write_bytes(b"tampered-bytes")
             self.assertFalse(agent.reuse_local_transfer_cache(candidate, "arm64", root / "dest2", cache_root=cache))
 
+    def test_post_release_dispatches_pages_and_homebrew_idempotently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout = root / "checkout"
+            (checkout / ".github/workflows").mkdir(parents=True)
+            (checkout / ".github/workflows/homebrew.yml").write_text(
+                "      HOMEBREW_VERSION: 1.2.3\n      HOMEBREW_VERSION: 1.2.3\n",
+                encoding="utf-8",
+            )
+            state_path = root / "state.json"
+            sha = "a" * 40
+            state = {"commit": sha, "stage": "published", "downstream_pending": True}
+            agent.save_state(state_path, state)
+            calls = []
+
+            def fake_cmd(*args, **_kwargs):
+                calls.append(args)
+                if args[:3] == ("git", "-C", checkout):
+                    return sha
+                return ""
+
+            with mock.patch.object(agent, "command", side_effect=fake_cmd):
+                agent.dispatch_post_release_workflows(
+                    {"checkout": checkout}, {"tag": "v1.2.3", "commit": sha}, state, state_path
+                )
+            workflows_dispatched = [c[3] for c in calls if c[:3] == ("gh", "workflow", "run")]
+            self.assertEqual(workflows_dispatched, ["publish-package-repository.yml", "homebrew.yml"])
+            saved = json.loads(state_path.read_text())
+            self.assertTrue(saved["pages_dispatched"])
+            self.assertTrue(saved["homebrew_dispatched"])
+            self.assertFalse(saved["downstream_pending"])
+
+            # Re-running dispatch is idempotent (no duplicate gh workflow run calls)
+            calls.clear()
+            with mock.patch.object(agent, "command", side_effect=fake_cmd):
+                agent.dispatch_post_release_workflows(
+                    {"checkout": checkout}, {"tag": "v1.2.3", "commit": sha}, saved, state_path
+                )
+            self.assertEqual(calls, [])
+
     def linux_assets(self, number, *, bookworm=False):
         plan = runpy.run_path(str(ROOT / "script" / "artifact-plan.py"))
         names = sorted(plan["release_filenames"](number))

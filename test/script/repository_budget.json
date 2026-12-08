@@ -18573,7 +18573,7 @@
       "changes": {
         "context_characters:build-release": [
           671264,
-          713671
+          715643
         ],
         "context_characters:build-release/contracts": [
           425402,
@@ -18585,7 +18585,7 @@
         ],
         "context_characters:operational-tools": [
           831930,
-          889951
+          895403
         ],
         "context_characters:operational-tools/contracts": [
           699450,
@@ -18717,7 +18717,7 @@
         ],
         "context_files:operational-tools": [
           60,
-          65
+          66
         ],
         "context_files:operational-tools/contracts": [
           33,
@@ -18725,7 +18725,7 @@
         ],
         "context_files:production": [
           674,
-          675
+          676
         ],
         "context_imports:build-release": [
           67,
@@ -18737,7 +18737,7 @@
         ],
         "context_lines:build-release": [
           12960,
-          13960
+          13998
         ],
         "context_lines:build-release/contracts": [
           8583,
@@ -18749,7 +18749,7 @@
         ],
         "context_lines:operational-tools": [
           14766,
-          16285
+          16425
         ],
         "context_lines:operational-tools/contracts": [
           12267,
@@ -18761,7 +18761,7 @@
         ],
         "context_tokens:build-release": [
           167517,
-          177638
+          178114
         ],
         "context_tokens:build-release/contracts": [
           100502,
@@ -18773,7 +18773,7 @@
         ],
         "context_tokens:operational-tools": [
           203465,
-          218281
+          219768
         ],
         "context_tokens:operational-tools/contracts": [
           170405,
@@ -18789,7 +18789,7 @@
         ],
         "files:script": [
           114,
-          122
+          123
         ],
         "lines:packaging": [
           1675,
@@ -18797,7 +18797,7 @@
         ],
         "lines:script": [
           28511,
-          31035
+          31213
         ]
       },
       "owner": "ci/release-pipeline-speedup: CI/release speedup, Mac host hardening, GPU cache & cloud source-closure tooling, 2026-12-08",

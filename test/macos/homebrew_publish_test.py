@@ -259,6 +259,10 @@ class HomebrewPublishTest(unittest.TestCase):
         self.assertNotIn("HOMEBREW_TAP_TOKEN", publish)
         policy = workflow.split("  formula:\n", 1)[0]
         self.assertNotIn("HOMEBREW_TAP_DEPLOY_KEY", policy)
+        self.assertIn("publish_reuse:", policy)
+        self.assertIn("reviewed_run_id:", policy)
+        self.assertIn("needs.policy.outputs.publish_reuse == 'true' && 'ubuntu-24.04'", workflow)
+        self.assertIn("run-id: ${{ needs.policy.outputs.reviewed_run_id || github.run_id }}", publish)
 
 
 if __name__ == "__main__":

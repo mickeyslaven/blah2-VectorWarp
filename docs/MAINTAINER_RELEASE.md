@@ -112,9 +112,22 @@ platform or audit check needs a fix.
      create the draft release without rebuilding (~2 minutes).
 6. The macOS release agent verifies the exact tag (accepting the promoted tag
    or exact-SHA `main` standalone run), signs and notarizes the Mac package,
-   attaches its source and receipt, and publishes the complete draft.
-7. `publish-package-repository.yml` verifies the release, signs APT/DNF
-   metadata, and deploys the download page through Pages.
+   attaches its receipt (and delegates corresponding-source assembly to GitHub
+   cloud via `publish-macos-corresponding-source.yml`), publishes the complete
+   draft, and immediately dispatches **both** `publish-package-repository.yml`
+   (`publish=true`) and `homebrew.yml` (`publish=true`, when `origin/main` and
+   `HOMEBREW_VERSION` match the release) in parallel (idempotently tracked in
+   `state.json`; disable via `"auto_dispatch_downstream": false`).
+7. For manual or Linux-only releases, run one command to trigger both
+   post-release workflows in parallel and watch them to completion:
+
+   ```sh
+   python3 script/trigger-post-release.py --tag vMAJOR.MINOR.PATCH --watch
+   ```
+
+   `publish-package-repository.yml` verifies the release, signs APT/DNF
+   metadata, and deploys the download page through Pages while `homebrew.yml`
+   publishes the tap in parallel.
 8. Verify the public install page, package matrix, checksums, signing key, and
    clean-host installation.
 
@@ -147,9 +160,13 @@ Before publication, satisfy the release acceptance conditions below for the
 candidate being advertised. A prior version's soak is not current evidence.
 
 `homebrew.yml` builds and tests on merges to `main`; those runs cannot publish.
-After acceptance, an explicit dispatch with `publish` enabled regenerates the
-formulas, verifies the exact current `main` source, and fast-forwards the public
-tap. It does not require a Linux release tag.
+After acceptance, an explicit dispatch with `publish` enabled (automatically
+triggered by `macos-release-agent.py` or `script/trigger-post-release.py`, or
+manually via `workflow_dispatch`) authenticates the already-green exact-SHA
+`main` run holding `reviewed-homebrew-tap`, skips recompiling on the Mac runner
+unless `force_rebuild=true`, independently regenerates and diffs the formulas
+for the exact current `main` source, and fast-forwards the public tap in ~35
+seconds. It does not require a Linux release tag.
 
 For a local formula build:
 

@@ -31,6 +31,12 @@ jobs:
   policy:
     name: Check Homebrew packaging and publication policy
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      publish_reuse: ${{ steps.publish-reuse.outputs.reused }}
+      reviewed_run_id: ${{ steps.publish-reuse.outputs.reviewed_run_id }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -40,6 +46,34 @@ jobs:
           python3 test/macos/homebrew_release_test.py
           python3 test/macos/homebrew_publish_test.py
           python3 test/packaging/test_release_ci.py
+      - id: publish-reuse
+        name: Authenticate existing exact-SHA main Homebrew run for fast publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish == true && 'true' || 'false' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          reused=false
+          reviewed_run_id=""
+          if [[ "$PUBLISH" == true && "$FORCE_REBUILD" != true && "$GITHUB_REF" == refs/heads/main ]]; then
+            if python3 script/verify-release-ci.py \
+              --source-sha "$GITHUB_SHA" \
+              --exclude-run-id "$GITHUB_RUN_ID" \
+              --workflows homebrew.yml \
+              --branch main \
+              --output "$RUNNER_TEMP/homebrew-prior.json" >/dev/null 2>&1; then
+              candidate_run=$(jq -er '.workflows[0].runId' "$RUNNER_TEMP/homebrew-prior.json")
+              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate_run}/artifacts?per_page=100" \
+                --jq '.artifacts[] | select(.expired == false and .name == "reviewed-homebrew-tap") | .name' \
+                | grep -qx 'reviewed-homebrew-tap'; then
+                reused=true
+                reviewed_run_id="$candidate_run"
+                echo "Fast Homebrew publish: verified exact-SHA main run ${candidate_run} already passed and holds reviewed-homebrew-tap; skipping duplicate Mac build." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
+          printf 'reused=%s\nreviewed_run_id=%s\n' "$reused" "$reviewed_run_id" >> "$GITHUB_OUTPUT"
 
   formula:
     name: Build and test exact merged source on Apple Silicon
@@ -51,7 +85,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || 'macos-15' }}
+    runs-on: ${{ needs.policy.outputs.publish_reuse == 'true' && 'ubuntu-24.04' || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || 'macos-15') }}
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -60,19 +94,21 @@ jobs:
       HOMEBREW_VERSION: 0.1.46
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        if: needs.policy.outputs.publish_reuse != 'true'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - id: hashes
         name: Compute deterministic Homebrew input hash
+        if: needs.policy.outputs.publish_reuse != 'true'
         run: |
           set -euo pipefail
           brew_hash=$(python3 script/compute_ci_input_hashes.py surface homebrew --ref "$GITHUB_SHA" --raw)
           printf 'homebrew_hash=%s\n' "$brew_hash" >> "$GITHUB_OUTPUT"
       - id: reuse-cache
         name: Check exact-hash verified Homebrew pass cache
-        if: inputs.publish != true && inputs.force_rebuild != true
+        if: needs.policy.outputs.publish_reuse != 'true' && inputs.publish != true && inputs.force_rebuild != true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/homebrew-reuse
@@ -85,11 +121,16 @@ jobs:
           HOMEBREW_HASH: ${{ steps.hashes.outputs.homebrew_hash }}
           CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
           PUBLISH: ${{ inputs.publish == true && 'true' || 'false' }}
+          PUBLISH_REUSE: ${{ needs.policy.outputs.publish_reuse }}
+          REVIEWED_RUN_ID: ${{ needs.policy.outputs.reviewed_run_id }}
           FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
         run: |
           set -euo pipefail
           reused=false
-          if [[ "$PUBLISH" != true && "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/homebrew-reuse/reuse-stamp.json ]]; then
+          if [[ "$PUBLISH_REUSE" == true && -n "$REVIEWED_RUN_ID" ]]; then
+            reused=true
+            echo "Fast publish reuse: skipping duplicate Apple Silicon Homebrew build; publish job will verify reviewed-homebrew-tap from authenticated main run ${REVIEWED_RUN_ID}." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$PUBLISH" != true && "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/homebrew-reuse/reuse-stamp.json ]]; then
             if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
               --surface homebrew \
               --workflow homebrew.yml \
@@ -238,7 +279,7 @@ jobs:
           path: build/homebrew-reuse
           key: homebrew-pass-v1-${{ steps.hashes.outputs.homebrew_hash }}
       - name: Remove runner-owned formulas
-        if: always() && steps.reuse.outputs.reused != 'true'
+        if: always() && needs.policy.outputs.publish_reuse != 'true' && steps.reuse.outputs.reused != 'true'
         shell: bash
         run: |
           brew uninstall --force mickeyslaven/vectorwarp/vectorwarp || true
@@ -271,6 +312,8 @@ jobs:
         with:
           name: reviewed-homebrew-tap
           path: ${{ runner.temp }}/reviewed-tap
+          run-id: ${{ needs.policy.outputs.reviewed_run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Independently regenerate and verify the tested formulas
         env:
           HOMEBREW_VERSION: 0.1.46
