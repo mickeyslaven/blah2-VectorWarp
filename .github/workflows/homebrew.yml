@@ -207,7 +207,7 @@ jobs:
               cp -a "$cellar/vectorwarp" "$staging/vectorwarp"
               rm -rf "$keg_cache"
               mv "$staging" "$keg_cache"
-              # Keep only the 3 most recent previous-tap keg snapshots on the runner.
+              # Keep only the current previous-tap keg snapshot on the runner.
               find "$keg_cache_root" -mindepth 1 -maxdepth 1 -type d ! -name '.stage-*' ! -name "$prev_key" -exec rm -rf {} + || true
             fi
           fi

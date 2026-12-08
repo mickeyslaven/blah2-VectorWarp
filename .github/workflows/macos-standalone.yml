@@ -593,8 +593,18 @@ jobs:
             mkdir -p "$local_cache"
             cp "build/standalone-${{ matrix.arch }}.cms" "$local_cache/"
             cp "build/standalone-${{ matrix.arch }}.transfer.json" "$local_cache/"
-            # Retain only the 3 most recent run directories on disk.
-            find "$HOME/.cache/vectorwarp-standalone-transfer" -mindepth 1 -maxdepth 1 -type d | sort -rn | tail -n +4 | xargs -r rm -rf || true
+            # Retain only the 3 newest numeric run directories on disk.
+            python3 - "$HOME/.cache/vectorwarp-standalone-transfer" <<'PY' || true
+          import pathlib, shutil, sys
+          root = pathlib.Path(sys.argv[1])
+          dirs = sorted(
+              (p for p in root.iterdir() if p.is_dir() and p.name.isdigit()),
+              key=lambda p: int(p.name),
+              reverse=True,
+          )
+          for stale in dirs[3:]:
+              shutil.rmtree(stale, ignore_errors=True)
+          PY
           fi
       - id: cloud-closure-flag
         name: Record whether ARM64 source closure will be materialized in cloud
