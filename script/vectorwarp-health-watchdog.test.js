@@ -34,6 +34,16 @@ assert(Number.isFinite(unitTimeoutMs));
 assert(unitTimeoutMs >= FRAME_RECOVERY_TIMEOUT_MS + RECEIVER_READINESS_TIMEOUT_MS + 120000,
   'packaged watchdog allows frame/receiver deadlines plus bounded service-transition headroom');
 assert(unitTimeoutMs <= 600000, 'the watchdog oneshot retains an explicit hard upper bound');
+const restartUnit = fs.readFileSync(path.join(__dirname,
+  '../contrib/systemd/vectorwarp-restart.service.in'), 'utf8');
+const restartTimeoutSec = Number(/^TimeoutStartSec=(\d+)$/m.exec(restartUnit)?.[1]);
+assert(Number.isFinite(restartTimeoutSec) && restartTimeoutSec >= 480,
+  'vectorwarp-restart.service.in TimeoutStartSec covers stop + wait-api + 180s processor start/retries');
+const heimdallUnit = fs.readFileSync(path.join(__dirname,
+  '../contrib/systemd/vectorwarp-heimdall.service.in'), 'utf8');
+const heimdallTimeoutSec = Number(/^TimeoutStartSec=(\d+)$/m.exec(heimdallUnit)?.[1]);
+assert(Number.isFinite(heimdallTimeoutSec) && heimdallTimeoutSec >= 120,
+  'vectorwarp-heimdall.service.in TimeoutStartSec covers read_capture(15s x 3) plus 60s Heimdall startup');
 
 const config = {capture: {fc: 563000000, fs: 2400000, device: {type: 'Kraken',
   channel_count: 5, heimdall: {gain: 2, channel_gains: [19.7, 25.4, 20.7, 25.4, 22.9]}}}};

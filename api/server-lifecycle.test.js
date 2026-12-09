@@ -42,16 +42,29 @@ function makeConfig(ports, receiverType = 'Usrp') {
   return cfg;
 }
 
-function getJson(port, urlPath) {
+function requestJson(port, method, urlPath, body, headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.get({host: '127.0.0.1', port, path: urlPath, timeout: 2000}, res => {
-      let body = '';
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const req = http.request({
+      host: '127.0.0.1', port, path: urlPath, method, timeout: 2000,
+      headers: {
+        ...(payload ? {'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload)} : {}),
+        ...headers
+      }
+    }, res => {
+      let raw = '';
       res.setEncoding('utf8');
-      res.on('data', chunk => { body += chunk; });
-      res.on('end', () => resolve({status: res.statusCode, body: JSON.parse(body)}));
+      res.on('data', chunk => { raw += chunk; });
+      res.on('end', () => resolve({status: res.statusCode, headers: res.headers, body: raw ? JSON.parse(raw) : null}));
     });
     req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
   });
+}
+
+function getJson(port, urlPath) {
+  return requestJson(port, 'GET', urlPath);
 }
 
 function waitReady(port, timeoutMs = 8000) {
@@ -155,6 +168,8 @@ async function testDurableRestartReceiptAcrossApiRestart() {
       }));
       child = spawn(process.execPath, [path.join(__dirname, 'server.js'), cfgFile], {
         env: {...process.env, BLAH2_SETUP_HOST: '127.0.0.1',
+          BLAH2_RECEIVER_TYPES: receiverType,
+          BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e', 'process.exit(0)']),
           VECTORWARP_RESTART_STATUS_FILE: receiptFile},
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -204,6 +219,24 @@ async function testDurableRestartReceiptAcrossApiRestart() {
         message: 'Expired failure.', exitCode: 78, updatedAt: Date.now() - 11 * 60 * 1000
       }));
       assert.equal((await getJson(ports[0], '/api/system/status')).body.restart.state, 'idle');
+
+      // Concurrent PUT /api/config?restart=true is blocked (409) when durable receipt says running after API bounce.
+      const cfgResp = await requestJson(ports[0], 'GET', '/api/config');
+      const etag = cfgResp.headers.etag;
+      fs.writeFileSync(receiptFile, JSON.stringify({
+        schema: 1, state: 'running', phase: 'wait-api',
+        message: 'Waiting for VectorWarp API service to become ready.', exitCode: null, updatedAt: Date.now()
+      }));
+      const blockedPut = await requestJson(ports[0], 'PUT', '/api/config?restart=true',
+        {...cfgResp.body, location: {...cfgResp.body.location, tx: {...cfgResp.body.location.tx, name: 'Concurrent'}}},
+        {
+          Origin: `http://127.0.0.1:${ports[0]}`,
+          'If-Match': etag,
+          'X-VectorWarp-Intent': 'config-write-v1',
+          ...(receiverType === 'RspDuo' ? {'X-VectorWarp-Receiver-Sync': 'synchronize-v1'} : {})
+        });
+      assert.equal(blockedPut.status, 409, `${receiverType}: concurrent PUT during durable running must fail with 409`);
+      assert.match(blockedPut.body.errors.join(' '), /already in progress/);
     } finally {
       try { tsSock?.destroy(); } catch (_) {}
       if (child && child.exitCode === null) {
@@ -212,6 +245,63 @@ async function testDurableRestartReceiptAcrossApiRestart() {
       }
       fs.rmSync(dir, {recursive: true, force: true});
     }
+  }
+}
+
+async function testPreRestartApiFailureFromCommandComplete() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-srv-prebounce-'));
+  const ports = await findFreePorts(11);
+  const receiptFile = path.join(dir, 'restart-status.json');
+  let child = null;
+  try {
+    const cfgFile = path.join(dir, 'config.yml');
+    const cfg = makeConfig(ports, 'Usrp');
+    fs.writeFileSync(cfgFile, yaml.dump(cfg));
+    child = spawn(process.execPath, [path.join(__dirname, 'server.js'), cfgFile], {
+      env: {
+        ...process.env,
+        BLAH2_SETUP_HOST: '127.0.0.1',
+        BLAH2_RECEIVER_TYPES: 'Usrp',
+        BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e', 'process.exit(0)']),
+        VECTORWARP_RESTART_STATUS_FILE: receiptFile
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    await waitReady(ports[0]);
+    const initial = await requestJson(ports[0], 'GET', '/api/config');
+    const putRes = await requestJson(ports[0], 'PUT', '/api/config?restart=true',
+      {...initial.body, location: {...initial.body.location, tx: {...initial.body.location.tx, name: 'NextTx'}}},
+      {
+        Origin: `http://127.0.0.1:${ports[0]}`,
+        'If-Match': initial.headers.etag,
+        'X-VectorWarp-Intent': 'config-write-v1'
+      });
+    assert.equal(putRes.status, 200);
+    for (let i = 0; i < 40; i++) {
+      const s = await getJson(ports[0], '/api/system/status');
+      if (s.body.restart.state === 'command-complete') break;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    assert.equal((await getJson(ports[0], '/api/system/status')).body.restart.state, 'command-complete');
+
+    // Simulate vectorwarp-restart failing at stop-processor BEFORE restart-api.
+    fs.writeFileSync(receiptFile, JSON.stringify({
+      schema: 1, state: 'failed', phase: 'stop-processor',
+      message: 'Stopping radar processing service. (exit 1).', exitCode: 1, updatedAt: Date.now() + 10
+    }));
+    const full = await getJson(ports[0], '/api/system/status');
+    assert.equal(full.body.restart.state, 'failed');
+    assert.equal(full.body.restart.phase, 'stop-processor');
+    assert.equal(full.body.restart.exitCode, 1);
+    const summary = await getJson(ports[0], '/api/system/status?summary=1');
+    assert.equal(summary.body.restart.state, 'failed');
+    assert.equal(summary.body.restart.phase, 'stop-processor');
+  } finally {
+    if (child && child.exitCode === null) {
+      child.kill('SIGTERM');
+      await new Promise(resolve => child.once('exit', resolve));
+    }
+    fs.rmSync(dir, {recursive: true, force: true});
   }
 }
 
@@ -373,6 +463,7 @@ exit 0
   await testCleanSignalShutdown('SIGINT');
   await testCleanSignalShutdown('SIGTERM');
   await testDurableRestartReceiptAcrossApiRestart();
+  await testPreRestartApiFailureFromCommandComplete();
   await testRestartScriptDurableStatusReceipt();
   await testTimingSocketCloseDrainOnShutdown();
   console.log('server-lifecycle tests passed');

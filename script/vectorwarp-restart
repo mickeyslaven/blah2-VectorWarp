@@ -15,7 +15,13 @@ restart_message='Preparing restart and checking configuration.'
 restart_now_ms() {
   ts=$(date +%s%3N 2>/dev/null || true)
   case "$ts" in
-    ''|*[!0-9]*) printf '%s000' "$(date +%s 2>/dev/null || echo 0)" ;;
+    ''|*[!0-9]*)
+      ts=$(python3 -c 'import time; print(int(time.time() * 1000))' 2>/dev/null || true)
+      case "$ts" in
+        ''|*[!0-9]*) printf '%s000' "$(date +%s 2>/dev/null || echo 0)" ;;
+        *) printf '%s' "$ts" ;;
+      esac
+      ;;
     *) printf '%s' "$ts" ;;
   esac
 }

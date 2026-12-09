@@ -4,7 +4,7 @@ Documentation=https://github.com/mickeyslaven/blah2-VectorWarp
 
 [Service]
 Type=oneshot
-TimeoutStartSec=210
+TimeoutStartSec=480
 TimeoutStopSec=5
 RuntimeDirectory=vectorwarp-sdrplay vectorwarp
 RuntimeDirectoryMode=0755

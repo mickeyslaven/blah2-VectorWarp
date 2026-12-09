@@ -268,6 +268,54 @@ async function reservePorts(count) {
         assert.equal(explicitNoGpu.radar, 'degraded');
       }
 
+      // Wrapped widebandAcceleration GPU-absent reasons under requested=auto must stay in normal law,
+      // while non-exit-2 transport faults, OOM/-4 faults, and explicit gpu requests trigger direct law.
+      const widebandAutoNoGpuReasons = [
+        'Optional GPU channelizer unavailable: No compatible wideband GPU',
+        'Optional GPU channelizer unavailable: Wideband GPU worker spawn failed',
+        'Optional GPU channelizer unavailable: Wideband GPU worker transport failed (worker exited 2)',
+        'Optional GPU channelizer unavailable: GPU module load failed: /opt/vectorwarp/current/bin/blah2-gpu-wideband-vulkan.so',
+        'Optional GPU channelizer unavailable: GPU driver initialization failed (-9); using CPU',
+        'Optional GPU channelizer unavailable: GPU driver initialization failed (-3); using CPU'
+      ];
+      for (const reason of widebandAutoNoGpuReasons) {
+        timingSock.write(JSON.stringify({
+          timestamp: Date.now(),
+          acceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'fallback', reason},
+          multiIlluminatorLaneHealth: []
+        }) + '\n');
+        await delay(60);
+        const summary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+        assert.notEqual(summary.flightLaw, 'direct', `wrapped wideband GPU-absent reason must not trigger direct law: ${reason}`);
+        assert.equal(summary.degradationReasons.some(r => r.includes(reason)), false,
+          `wrapped wideband GPU-absent reason must not appear in degradationReasons: ${reason}`);
+        if (summary.evidenceHealth?.status === 'healthy') {
+          assert.equal(summary.flightLaw, 'normal', `expected normal law for: ${reason}`);
+          assert.equal(summary.radar, 'receiving', `expected receiving radar for: ${reason}`);
+        }
+      }
+
+      for (const [requested, reason] of [
+        ['auto', 'Optional GPU channelizer unavailable: Wideband GPU worker transport failed (worker exited 1)'],
+        ['auto', 'Optional GPU channelizer unavailable: Wideband GPU worker timed out or failed'],
+        ['auto', 'Optional GPU channelizer unavailable: GPU driver initialization failed (-4); using CPU'],
+        ['gpu', 'Optional GPU channelizer unavailable: No compatible wideband GPU']
+      ]) {
+        timingSock.write(JSON.stringify({
+          timestamp: Date.now(),
+          acceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          widebandAcceleration: {requested, active: 'cpu', state: 'fallback', reason},
+          multiIlluminatorLaneHealth: []
+        }) + '\n');
+        await delay(60);
+        const summary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+        assert.equal(summary.flightLaw, 'direct', `expected direct law for requested=${requested}: ${reason}`);
+        assert.equal(summary.radar, 'degraded');
+      }
+
       // Verify clutter fallback reason is not masked by healthy acceleration.reason,
       // and widebandAcceleration fallback also triggers direct flight law.
       timingSock.write(JSON.stringify({

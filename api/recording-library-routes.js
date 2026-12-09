@@ -9,19 +9,18 @@ const {descriptor: recordingPackageDescriptor, streamPackage: streamRecordingPac
 const {summarizeTimeline, unavailableRadarSummary, isRadarProductFrame,
   RADAR_SUMMARY_SCHEMA} = require('./recording-timeline.js');
 const {isLocalDeviceRequest, reveal: revealRecording} = require('./recording-share.js');
-const configProfiles = require('../html/js/config_profiles');
 
 // Clean disabled-parent and replay-incompatible dependent settings on archived
 // replay profiles so loading a live canonical preset in replay validates cleanly.
-function cleanupReplayProfileDependents(profile) {
+function cleanupReplayProfileDependents(profile, {cleanupDisabledFeatureDependents} = {}) {
   if (!profile || typeof profile !== 'object') return profile;
   if (profile.process && typeof profile.process === 'object') {
-    if (typeof configProfiles.cleanupDisabledFeatureDependents === 'function') {
+    if (typeof cleanupDisabledFeatureDependents === 'function') {
       const replayTarget = {
         ...profile,
         capture: {...(profile.capture || {}), replay: {...(profile.capture?.replay || {}), state: true}}
       };
-      const cleaned = configProfiles.cleanupDisabledFeatureDependents(replayTarget, {replay: true});
+      const cleaned = cleanupDisabledFeatureDependents(replayTarget, {replay: true});
       if (cleaned?.process && typeof cleaned.process === 'object') {
         profile.process = cleaned.process;
       }
@@ -102,14 +101,22 @@ function cleanupReplayProfileDependents(profile) {
         (!residentCapable || !trackerEnabled || !clutterEnabled || proc.multi_illuminator?.enabled === true)) {
       proc.evidence.causal_funnel.enabled = false;
     }
+    if (proc.reference_synthesis && typeof proc.reference_synthesis === 'object' &&
+        proc.reference_synthesis.target_protection_enabled === true) {
+      proc.reference_synthesis.target_protection_enabled = false;
+    }
   }
   return profile;
 }
 
 function installRecordingLibraryRoutes(app, {
   recordingLibrary, recordingTimeline, recordingPasses, activeRecordingFile,
-  currentProcessor, configWriteOriginAllowed
+  currentProcessor, configWriteOriginAllowed, cleanupReplayProfile,
+  cleanupDisabledFeatureDependents
 }) {
+  const cleanReplayProfile = typeof cleanupReplayProfile === 'function' ?
+    cleanupReplayProfile :
+    doc => cleanupReplayProfileDependents(doc, {cleanupDisabledFeatureDependents});
   const publicRecording = item => {
     const {path: replay_file, ...value} = item;
     return {...value, replay_file};
@@ -199,7 +206,7 @@ function installRecordingLibraryRoutes(app, {
     const legacy = timeline?.replay_profile || null;
     const rawProfile = packaged || legacy;
     const profile = rawProfile ?
-      cleanupReplayProfileDependents(
+      cleanReplayProfile(
         require('./config-store').stripLegacyNoOps(JSON.parse(JSON.stringify(rawProfile)))) :
       null;
     const source = profile?.capture || {};
