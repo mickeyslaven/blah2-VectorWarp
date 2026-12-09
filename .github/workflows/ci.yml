@@ -316,6 +316,7 @@ jobs:
           run_check node test/browser/statistics.cjs
           flush_checks
           run_check node test/browser/all-routes-layout.cjs
+          run_check node test/browser/setup-wizard-e2e.cjs
           flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve browser evidence

@@ -301,7 +301,7 @@ pre{max-width:100%;overflow-x:auto;padding:1rem;background:#f3f0eb;border-radius
 code{overflow-wrap:anywhere}pre code{overflow-wrap:normal}summary{cursor:pointer;font-weight:650}details{margin-top:1rem}
 .install-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.8rem;margin:1.2rem 0 2rem}.install-choices a{display:flex;flex-direction:column;gap:.3rem;padding:1rem;border:1px solid #d8c8b7;border-radius:.5rem;text-decoration:none}.install-choices span{font-size:.88rem;color:#59544b}html{scroll-behavior:smooth}h4[id],details[id]{scroll-margin-top:1rem}
 .features h3{font-size:1rem;margin:0}.features p{margin:.3rem 0 0}footer{font-size:.85rem;color:#59544b}
-@media(max-width:40rem){main,header,footer{padding:1rem}.panel{padding:1rem}}
+@media(max-width:40rem){main,header,footer{padding:1rem}.panel{padding:1rem}table{min-width:0;font-size:.82rem}th,td{padding:.5rem .35rem}caption{font-size:.92rem}}
 </style></head><body>
 <header><span class="brand" aria-hidden="true">VW</span> VectorWarp</header>
 <main>
@@ -319,9 +319,28 @@ Install with APT or DNF on Linux, or Homebrew on macOS. Manual downloads are opt
 <!-- VERIFIED_RELEASE_INSTALLATION -->
 <section class="panel" aria-labelledby="results">
 <h2 id="results">Faster than regular blah2</h2>
-<p>Same recorded IQ at its original rate. Same CPU budget on each host.</p>
-<div class="table-scroll" tabindex="0" role="region" aria-label="Regular blah2 and VectorWarp processing comparison">
-<table><caption>Matched 200 ms processing workloads; lower is better</caption>
+<p>Same recorded IQ at its original rate. Same CPU budget on each host. Full pinned
+measurements and provenance live in the
+<a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/benchmarks/20261207-v0143-followup/REPORT.md">December 2026 benchmark report</a>.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="December 2026 KrakenSDR CPU comparison and GPU-resident timing">
+<table><caption>December 2026 KrakenSDR 2.4 MS/s, 200 ms CPI (Strix); lower is better</caption>
+<thead><tr><th scope="col">Workload</th><th scope="col">Upstream blah2 CPU</th><th scope="col">VectorWarp CPU</th><th scope="col">GPU-resident (8-CPI)</th></tr></thead>
+<tbody>
+<tr><th scope="row">±800 Hz (after read / with read)</th><td>77.6 / 85.4 ms</td><td>27.8 / 35.5 ms</td><td>16.5 ms (14.6 ms no heatmap)</td></tr>
+<tr><th scope="row">±2,400 Hz (after read / with read)</th><td>120.6 / 128.5 ms</td><td>52.8 / 60.7 ms</td><td>—</td></tr>
+</tbody></table></div>
+<p>On the same KrakenSDR recording, VectorWarp CPU ran <strong>2.79× faster at ±800 Hz</strong>
+and <strong>2.28× faster at ±2,400 Hz</strong> after read (<strong>2.40× / 2.12×</strong> with IQ
+read and decode included) than pinned upstream <code>30hours/blah2</code>. In the separate
+eight-CPI GPU-resident heatmap diagnostic (<code>M=4, N=25, delete=10</code>), Strix reached
+<strong>16.52–16.58 ms</strong> median per CPI with live presentation heatmaps and
+<strong>14.59–14.75 ms</strong> without heatmaps.</p>
+<p><strong>Live five-lane USRP B210 workload:</strong> processing five ATSC 1.0 lanes from
+two 30.72 MS/s B210 inputs with 2–8 CPI coherent accumulation (11.93 million evaluated phases),
+live HomePortal averaged <strong>339.6 ms median CPI</strong> (406.9 ms p95, 0 of 140 above the
+500 ms deadline).</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Earlier multi-host September 2026 regular blah2 and VectorWarp comparison">
+<table><caption>Earlier multi-host campaign (September 2026, 200 ms CPI); lower is better</caption>
 <thead><tr><th scope="col">Hardware and workload</th><th scope="col">Regular blah2 CPU</th><th scope="col">VectorWarp CPU</th><th scope="col">VectorWarp GPU</th></tr></thead>
 <tbody>
 <tr><th scope="row">Strix, ±800 Hz</th><td>79.5 ms</td><td>65.5 ms</td><td>31.1 ms</td></tr>
@@ -331,10 +350,10 @@ Install with APT or DNF on Linux, or Homebrew on macOS. Manual downloads are opt
 <p>On the RTX 4050 workload, regular blah2 missed 22 of 24 measured intervals;
 VectorWarp GPU missed none. Accuracy qualification runs at startup; accepted
 steady GPU frames do not repeat CPU clutter or complex-map accuracy calculations.</p>
-<p>At 200 ms CPI and ±2400 Hz, these hosts used about 25% less processing time
-in CPU mode and 64–71% less in GPU mode than original blah2.</p>
-<p class="scope">GPU acceleration covers clutter FFT/filtering and delay–Doppler work;
-the small FP64 coefficient solve and other radar stages remain on CPU.</p>
+<p class="scope">The December 2026 follow-up uses a different physical KrakenSDR recording
+and updated pipeline than the earlier September 2026 multi-host table; the two tables are
+reported separately rather than as a same-recording ratio. Subsequent <code>v0.1.49</code>
+GPU optimizations further target unified-memory and discrete Vulkan throughput.</p>
 <p><strong>Earlier live array proof:</strong> at 527 MHz and 2.4 MS/s, a five-channel
 array GPU run at ±800 Hz and 200 ms CPI averaged 95.5 ms. This is live capacity
 evidence from the prior version with recurring CPU checks, not a new live run

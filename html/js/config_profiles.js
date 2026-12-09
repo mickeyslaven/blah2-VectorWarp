@@ -423,6 +423,9 @@
         ((pipeline.detection?.integration_cpis ?? 1) > 1 ||
           pipeline.detection?.track_before_detect?.enable === true));
     performance.acceleration = mode === 'cpu' ? 'cpu' : needsResident ? 'gpu-resident' : 'auto';
+    if (performance.acceleration === 'gpu-resident' && pipeline.tracker &&
+        pipeline.tracker.gpu_capacity === undefined)
+      pipeline.tracker.gpu_capacity = 256;
     return config;
   }
 

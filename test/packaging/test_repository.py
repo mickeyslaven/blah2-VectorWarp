@@ -301,6 +301,35 @@ class HomepageTests(unittest.TestCase):
                (path.name.endswith(forbidden_suffixes) or path.name in forbidden_names)]
         self.assertEqual(raw, [], f'raw benchmark payloads belong in CI/release artifacts: {raw[:8]}')
 
+    def test_homepage_results_section_leads_with_latest_benchmark_report(self):
+        bench_root = ROOT / 'docs/benchmarks'
+        campaigns = sorted(
+            ((match.group(1), entry.name)
+             for entry in bench_root.iterdir()
+             if entry.is_dir()
+             and (match := re.match(r'^(\d{8})-[A-Za-z0-9._-]+$', entry.name))
+             and (entry / 'REPORT.md').is_file()),
+        )
+        self.assertTrue(campaigns, 'Expected at least one docs/benchmarks/<YYYYMMDD>-*/REPORT.md')
+        latest_date, latest_name = campaigns[-1]
+        months = ('', 'January', 'February', 'March', 'April', 'May', 'June',
+                  'July', 'August', 'September', 'October', 'November', 'December')
+        month_year = f'{months[int(latest_date[4:6])]} {latest_date[:4]}'
+
+        page = repository.repository_homepage()
+        results = re.search(r'(?s)<section\b[^>]*aria-labelledby="results"[^>]*>(.*?)</section>', page)
+        self.assertIsNotNone(results, 'Homepage must render the #results benchmark section')
+        body = results.group(1)
+        report_url = (
+            'https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/'
+            f'docs/benchmarks/{latest_name}/REPORT.md'
+        )
+        self.assertIn(report_url, body)
+        lead_table = re.search(r'(?s)<table>\s*<caption>(.*?)</caption>(.*?)</table>', body)
+        self.assertIsNotNone(lead_table, '#results must render a lead benchmark table')
+        self.assertIn(month_year, lead_table.group(1))
+        self.assertLess(body.index(report_url), lead_table.start())
+
     def test_page_has_accessible_layout_and_current_repository(self):
         page = repository.repository_homepage()
         for required in ('lang="en"', 'name="viewport"', '<caption>',

@@ -24,6 +24,25 @@ ARCHIVED_PI_DOCS = {
     "docs/PI4_GUIDE.md",
     "docs/PI_IMAGE_PACKAGING.md",
 }
+BENCHMARK_CAMPAIGN_RE = re.compile(r"^(\d{8})-[A-Za-z0-9._-]+$")
+MONTH_NAMES = (
+    "",
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def benchmark_campaign_reports() -> list[tuple[str, Path]]:
+    """Return sorted (YYYYMMDD, campaign_dir) pairs for docs/benchmarks/<YYYYMMDD>-*/REPORT.md."""
+    bench_root = ROOT / "docs/benchmarks"
+    found: list[tuple[str, Path]] = []
+    for entry in sorted(bench_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        match = BENCHMARK_CAMPAIGN_RE.match(entry.name)
+        if match and (entry / "REPORT.md").is_file():
+            found.append((match.group(1), entry))
+    return sorted(found, key=lambda item: (item[0], item[1].name))
 
 
 def _rel(path: Path) -> str:
@@ -232,6 +251,100 @@ class DocAccuracyContractTest(unittest.TestCase):
 
         packaging = _normalize((ROOT / "packaging/README.md").read_text(encoding="utf-8"))
         self.assertNotIn("automatic public tap updates run after merges to `main`", packaging)
+
+    def test_latest_benchmark_campaign_is_reflected_on_install_page_and_docs(self):
+        reports = benchmark_campaign_reports()
+        self.assertTrue(
+            reports,
+            "Expected at least one dated benchmark campaign docs/benchmarks/<YYYYMMDD>-*/REPORT.md",
+        )
+
+        # Every dated campaign report must be indexed in docs/benchmarks/README.md.
+        bench_index = (ROOT / "docs/benchmarks/README.md").read_text(encoding="utf-8")
+        for _, campaign_dir in reports:
+            rel_link = f"{campaign_dir.name}/REPORT.md"
+            with self.subTest(doc="docs/benchmarks/README.md", campaign=campaign_dir.name):
+                self.assertIn(
+                    rel_link,
+                    bench_index,
+                    f"docs/benchmarks/README.md must index {rel_link}",
+                )
+
+        # Every campaign on the latest YYYYMMDD date must be surfaced across all user-facing docs.
+        latest_date = reports[-1][0]
+        latest_campaigns = [d for date, d in reports if date == latest_date]
+        month_num = int(latest_date[4:6])
+        self.assertTrue(1 <= month_num <= 12, f"Invalid campaign date prefix: {latest_date}")
+        month_year = f"{MONTH_NAMES[month_num]} {latest_date[:4]}"
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        gpu_doc = (ROOT / "docs/GPU_ACCELERATION.md").read_text(encoding="utf-8")
+        measured_match = re.search(
+            r"(?ms)^## Measured performance\n(.*?)(?=^## |\Z)",
+            gpu_doc,
+        )
+        self.assertIsNotNone(
+            measured_match,
+            "docs/GPU_ACCELERATION.md must retain a '## Measured performance' section",
+        )
+        measured_section = measured_match.group(1)
+
+        repo_script = (ROOT / "script/build-package-repository.py").read_text(encoding="utf-8")
+        results_match = re.search(
+            r'(?s)<section\b[^>]*aria-labelledby="results"[^>]*>(.*?)</section>',
+            repo_script,
+        )
+        self.assertIsNotNone(
+            results_match,
+            "script/build-package-repository.py must contain the #results benchmark section",
+        )
+        results_section = results_match.group(1)
+        lead_caption_match = re.search(r"(?s)<table>\s*<caption>(.*?)</caption>", results_section)
+        self.assertIsNotNone(
+            lead_caption_match,
+            "script/build-package-repository.py #results must include a lead benchmark <table><caption>",
+        )
+        lead_caption = lead_caption_match.group(1)
+
+        # Guard against stale pre-resident CPU-clutter-only prose returning to the install page.
+        self.assertNotRegex(
+            _normalize(results_section),
+            re.compile(r"the small FP64 coefficient solve and other radar stages remain on CPU", re.IGNORECASE),
+            "script/build-package-repository.py #results must not re-introduce stale CPU-only FP64 clutter claims",
+        )
+
+        for campaign_dir in latest_campaigns:
+            name = campaign_dir.name
+            with self.subTest(latest_campaign=name):
+                self.assertIn(
+                    f"docs/benchmarks/{name}/REPORT.md",
+                    readme,
+                    f"README.md must link the latest benchmark report docs/benchmarks/{name}/REPORT.md",
+                )
+                self.assertIn(
+                    f"benchmarks/{name}/REPORT.md",
+                    measured_section,
+                    f"docs/GPU_ACCELERATION.md '## Measured performance' must link benchmarks/{name}/REPORT.md",
+                )
+                expected_url = (
+                    "https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/"
+                    f"docs/benchmarks/{name}/REPORT.md"
+                )
+                self.assertIn(
+                    expected_url,
+                    results_section,
+                    f"script/build-package-repository.py #results must link {expected_url}",
+                )
+                self.assertLess(
+                    results_section.index(expected_url),
+                    lead_caption_match.start(),
+                    "Latest benchmark report link must appear before the lead #results table",
+                )
+                self.assertIn(
+                    month_year,
+                    lead_caption,
+                    f"Lead #results table caption ({lead_caption!r}) must reflect latest campaign {month_year!r}",
+                )
 
 
 if __name__ == "__main__":

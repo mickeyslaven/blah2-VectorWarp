@@ -4,10 +4,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fcntl.h>
 #include <iostream>
 #include <memory>
 #include <netdb.h>
 #include <optional>
+#include <poll.h>
 #include <stdexcept>
 #include <sys/socket.h>
 #include <thread>
@@ -252,11 +254,6 @@ void Kraken::stream_heimdall(const std::vector<IqData *>& buffers)
     if (header.numChannels != buffers.size())
       throw std::runtime_error(
         "Heimdall V2 channel count does not match BLAH2 configuration");
-    for (float frequency : header.frequencies)
-      if (std::abs(static_cast<double>(frequency) - fc) > 256.0)
-        throw std::runtime_error(
-          "Heimdall V2 frequency does not match BLAH2 configuration");
-
     if (frequencyChangeCounter &&
         *frequencyChangeCounter != header.frequencyChangeCounter) {
       recording_epoch_discontinuity("Kraken input retuned during recording", false);
@@ -273,6 +270,10 @@ void Kraken::stream_heimdall(const std::vector<IqData *>& buffers)
       resetPending = true;
       continue;
     }
+    for (float frequency : header.frequencies)
+      if (std::abs(static_cast<double>(frequency) - fc) > 256.0)
+        throw std::runtime_error(
+          "Heimdall V2 frequency does not match BLAH2 configuration");
     if (!resetPending && ((!frequencies.empty() && frequencies != header.frequencies) ||
         (!gains.empty() && gains != header.gains))) {
       recording_epoch_discontinuity(
@@ -384,8 +385,35 @@ void Kraken::connect_heimdall()
     if (!running) throw ConnectionError("Kraken capture stopped");
     const int fd = socket(address->ai_family, address->ai_socktype,
       address->ai_protocol);
-    if (fd >= 0 &&
-        connect(fd, address->ai_addr, address->ai_addrlen) == 0)
+    if (fd < 0) continue;
+    const int flags = fcntl(fd, F_GETFL, 0);
+    bool connected = false;
+    if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
+    {
+      if (connect(fd, address->ai_addr, address->ai_addrlen) == 0)
+        connected = true;
+      else if (errno == EINPROGRESS)
+      {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (running && std::chrono::steady_clock::now() < deadline)
+        {
+          pollfd pfd{fd, POLLOUT, 0};
+          const int ready = poll(&pfd, 1, 100);
+          if (ready > 0)
+          {
+            int err = 0; socklen_t len = sizeof(err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0)
+              connected = true;
+            break;
+          }
+          if (ready < 0 && errno != EINTR) break;
+        }
+      }
+      if (connected) fcntl(fd, F_SETFL, flags);
+    }
+    else if (connect(fd, address->ai_addr, address->ai_addrlen) == 0)
+      connected = true;
+    if (connected)
     {
       {
         std::lock_guard<std::mutex> lock(socketMutex);
@@ -401,7 +429,7 @@ void Kraken::connect_heimdall()
         << heimdallHost << ":" << heimdallPort << std::endl;
       return;
     }
-    if (fd >= 0) close(fd);
+    close(fd);
   }
   throw ConnectionError("Unable to connect to Heimdall V2");
 }

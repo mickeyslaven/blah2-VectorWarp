@@ -21960,6 +21960,238 @@
       "purpose": "Eliminate live FFTW3 cross-thread planner races under a single process-wide lock in FftwThreads.h, replace all 17 unbounded vkWaitForFences(UINT64_MAX) waits with device-class-scaled bounded waits, cap the GLSL CAS spin-loop in GpuPostprocess, enable VK_ERROR_DEVICE_LOST recovery with a bounded circuit breaker, fix CanonicalRadar destructor order on Linux PDEATHSIG, bound TCP socket/forwarder writes and signal handling, add portable zero-dependency sd_notify heartbeats, and fix Linux watchdog and macOS supervise liveness recovery.",
       "rejected_reuse": "Keeping separate file-local FFTW mutexes leaves live multi-thread data races; relying only on parent IPC kill for stuck Vulkan fences or unbounded GLSL CAS risks GPU TDR and permanently strands portable lanes on CPU after VK_ERROR_DEVICE_LOST.",
       "cleanup_plan": "No temporary code introduced; subsequent Phase 2 FDIR PR will isolate per-lane exceptions and SDR ingress quirks behind canonical health contracts."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1942703,
+          1945422
+        ],
+        "context_characters:build-release": [
+          718533,
+          720436
+        ],
+        "context_characters:configuration-policy": [
+          240029,
+          240200
+        ],
+        "context_characters:configuration-policy/contracts": [
+          159286,
+          159546
+        ],
+        "context_characters:evidence-api/contracts": [
+          179599,
+          179770
+        ],
+        "context_characters:ingress-hackrf": [
+          26669,
+          27103
+        ],
+        "context_characters:ingress-kraken": [
+          70435,
+          71413
+        ],
+        "context_characters:ingress-usrp": [
+          51688,
+          52691
+        ],
+        "context_characters:native-runtime": [
+          227408,
+          227712
+        ],
+        "context_characters:production": [
+          10074055,
+          10103235
+        ],
+        "context_characters:runtime-api/contracts": [
+          969527,
+          969958
+        ],
+        "context_characters:ui-presentation": [
+          367902,
+          368985
+        ],
+        "context_characters:ui-presentation/contracts": [
+          768301,
+          791776
+        ],
+        "context_characters:ui-settings": [
+          305669,
+          328973
+        ],
+        "context_characters:ui-settings/contracts": [
+          55436,
+          55607
+        ],
+        "context_characters:ui-shared/contracts": [
+          24777,
+          24948
+        ],
+        "context_lines:build-integration/contracts": [
+          38607,
+          38674
+        ],
+        "context_lines:build-release": [
+          14045,
+          14064
+        ],
+        "context_lines:configuration-policy": [
+          3525,
+          3528
+        ],
+        "context_lines:configuration-policy/contracts": [
+          2772,
+          2776
+        ],
+        "context_lines:evidence-api/contracts": [
+          3195,
+          3198
+        ],
+        "context_lines:ingress-hackrf": [
+          644,
+          658
+        ],
+        "context_lines:ingress-kraken": [
+          1769,
+          1797
+        ],
+        "context_lines:ingress-usrp": [
+          1174,
+          1192
+        ],
+        "context_lines:native-runtime": [
+          4063,
+          4070
+        ],
+        "context_lines:production": [
+          186422,
+          186905
+        ],
+        "context_lines:runtime-api/contracts": [
+          16778,
+          16785
+        ],
+        "context_lines:ui-presentation": [
+          4595,
+          4603
+        ],
+        "context_lines:ui-presentation/contracts": [
+          12173,
+          12562
+        ],
+        "context_lines:ui-settings": [
+          5113,
+          5499
+        ],
+        "context_lines:ui-settings/contracts": [
+          930,
+          933
+        ],
+        "context_lines:ui-shared/contracts": [
+          449,
+          452
+        ],
+        "context_tokens:build-integration/contracts": [
+          480196,
+          480845
+        ],
+        "context_tokens:build-release": [
+          178473,
+          179132
+        ],
+        "context_tokens:configuration-policy": [
+          57792,
+          57830
+        ],
+        "context_tokens:configuration-policy/contracts": [
+          40011,
+          40063
+        ],
+        "context_tokens:evidence-api/contracts": [
+          44752,
+          44790
+        ],
+        "context_tokens:ingress-hackrf": [
+          6465,
+          6578
+        ],
+        "context_tokens:ingress-kraken": [
+          15984,
+          16232
+        ],
+        "context_tokens:ingress-usrp": [
+          11704,
+          11892
+        ],
+        "context_tokens:native-runtime": [
+          45679,
+          45779
+        ],
+        "context_tokens:production": [
+          2554119,
+          2561556
+        ],
+        "context_tokens:runtime-api/contracts": [
+          229826,
+          229916
+        ],
+        "context_tokens:ui-presentation": [
+          109739,
+          110108
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          203790,
+          209550
+        ],
+        "context_tokens:ui-settings": [
+          77444,
+          83166
+        ],
+        "context_tokens:ui-settings/contracts": [
+          13316,
+          13354
+        ],
+        "context_tokens:ui-shared/contracts": [
+          5913,
+          5951
+        ],
+        "lines:html": [
+          16768,
+          17165
+        ],
+        "lines:script": [
+          31375,
+          31394
+        ],
+        "lines:src": [
+          77391,
+          77458
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          211199,
+          218972
+        ],
+        "oversized_bytes:html/lib/blah2.css": [
+          158860,
+          159943
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          227408,
+          227712
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          3822,
+          3962
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4063,
+          4070
+        ]
+      },
+      "owner": "VectorWarp maintainers",
+      "purpose": "Combine v0.1.49 release readiness fixes: native USRP/Kraken/HackRF startup and shutdown hardening, all-SDR setup wizard/settings/replay-exit P0 fixes with click-through Chrome E2E CI, December 2026 16.5 ms GPU-resident install-page benchmark update with mobile layout fix, and Docs CI benchmark-freshness guardrails.",
+      "rejected_reuse": "Existing native SDR ingress paths lacked bounded lock/drain/timeout guards, setup wizard transitions left stale receiver parameters across SDR switches, and the package-repository homepage previously hard-coded September 2026 tables without a CI freshness link to docs/benchmarks.",
+      "cleanup_plan": "Consolidate shared setup-wizard and settings receiver-adaptation helpers into config_profiles.js and keep future install-page benchmark rows strictly tied to docs/benchmarks/<YYYYMMDD>-*/REPORT.md."
     }
   ],
   "context_snapshot": {
