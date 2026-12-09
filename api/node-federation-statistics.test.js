@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const zlib = require('node:zlib');
 const {compactNodeStatistics, combineNodeStatistics, probeJson,
   selectFusedTrackerSnapshot, FEDERATION_ASSOCIATION_MAX_BYTES,
   FEDERATION_PASSES_MAX_BYTES} = require(
@@ -25,6 +26,35 @@ test('large association reads require an explicit bounded allowance', async t =>
   assert.equal(accepted.value.passes[0].length, 2 * 1024 * 1024);
   await assert.rejects(probeJson(origin, '/association', 2500, 17 * 1024 * 1024),
     /byte limit is invalid/);
+});
+
+test('probeJson accepts gzip responses and enforces uncompressed maxBytes ceiling', async t => {
+  const payload = JSON.stringify({ok: true, data: 'a'.repeat(128 * 1024)});
+  const gzipped = zlib.gzipSync(payload);
+  let seenAcceptEncoding = null;
+  const server = http.createServer((request, response) => {
+    seenAcceptEncoding = request.headers['accept-encoding'] || '';
+    if (request.url === '/bad-encoding') {
+      response.writeHead(200, {'Content-Type': 'application/json', 'Content-Encoding': 'br'});
+      response.end(payload);
+      return;
+    }
+    response.writeHead(200, {'Content-Type': 'application/json', 'Content-Encoding': 'gzip',
+      'X-VectorWarp-Node-Id': 'homeportal'});
+    response.end(gzipped);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const res = await probeJson(origin, '/gzip', 2500, 512 * 1024);
+  assert.match(seenAcceptEncoding, /\bgzip\b/);
+  assert.equal(res.identity, 'homeportal');
+  assert.equal(res.value.ok, true);
+  assert.equal(res.value.data.length, 128 * 1024);
+  // Compressed buffer is < 1 KB, but uncompressed payload is > 64 KB: must reject!
+  await assert.rejects(probeJson(origin, '/gzip', 2500, 64 * 1024), /response is too large/);
+  await assert.rejects(probeJson(origin, '/bad-encoding', 2500, 512 * 1024),
+    /unsupported Content-Encoding/);
 });
 
 test('network summary uses the bounded association basis contract', () => {

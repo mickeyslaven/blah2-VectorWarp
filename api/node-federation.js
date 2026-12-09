@@ -6,6 +6,7 @@ const net = require('net');
 const os = require('os');
 const http = require('http');
 const https = require('https');
+const zlib = require('zlib');
 const {geometryCatalog, CooperativeDetectionTracker} = require('./cooperative-detection-tracker');
 const {FederatedGeographicFusion} = require('./federated-geographic-fusion');
 const {compactAssociationPass, expandFederationAssociationPassTransport} =
@@ -180,15 +181,34 @@ function probeJson(origin, pathname, timeoutMs = 2500, maxBytes = 2 * 1024 * 102
     const target = new URL(pathname, origin);
     const request = (target.protocol === 'https:' ? https : http).get(target, {timeout: timeoutMs,
       agent: target.protocol === 'https:' ? HTTPS_AGENT : HTTP_AGENT,
-      headers: {Accept: 'application/json', 'Accept-Encoding': 'identity', ...headers}}, response => {
+      headers: {Accept: 'application/json', 'Accept-Encoding': 'gzip, identity', ...headers}}, response => {
       if (response.statusCode !== 200) { response.resume();
         return finish(new Error(`Node probe returned HTTP ${response.statusCode}`)); }
+      const encoding = String(response.headers['content-encoding'] || '').trim().toLowerCase();
+      if (encoding && !['identity', 'gzip', 'x-gzip'].includes(encoding)) {
+        response.resume();
+        return finish(new Error(`Node probe returned unsupported Content-Encoding: ${encoding}`));
+      }
       response.on('data', chunk => { size += chunk.length;
         if (size > maxBytes) request.destroy(new Error('Node probe response is too large'));
         else chunks.push(chunk); });
-      response.on('end', () => { try { finish(null, {value: JSON.parse(Buffer.concat(chunks)),
-        identity: response.headers['x-vectorwarp-node-id'] || null}); }
-      catch (_) { finish(new Error('Node probe returned invalid JSON')); } });
+      response.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        const identity = response.headers['x-vectorwarp-node-id'] || null;
+        const parseBody = buffer => {
+          try { finish(null, {value: JSON.parse(buffer), identity}); }
+          catch (_) { finish(new Error('Node probe returned invalid JSON')); }
+        };
+        if (encoding === 'gzip' || encoding === 'x-gzip') {
+          zlib.gunzip(raw, {maxOutputLength: maxBytes}, (error, decoded) => {
+            if (error) return finish(new Error(error.code === 'ERR_BUFFER_TOO_LARGE' ?
+              'Node probe response is too large' : 'Node probe returned invalid gzip payload'));
+            parseBody(decoded);
+          });
+          return;
+        }
+        parseBody(raw);
+      });
       response.on('error', finish);
     });
     request.on('timeout', () => request.destroy(new Error('Node probe timed out')));
