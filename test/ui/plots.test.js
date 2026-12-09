@@ -343,6 +343,42 @@ const clone = value => JSON.parse(JSON.stringify(value));
       await update(atomic(3002, [-40, -40]));
       assert.ok(Math.abs(context.maxHoldState.grid[0][0] - 12.8) < 1e-10,
         'A newly saved display rate applies to the next frame without restarting the view');
+      // Max-hold controls bar displays active decay rate, frame count, and clears held state on click.
+      const maxholdNodes = new Map();
+      const makeNode = (tag, attrs = {}) => {
+        const listeners = {}, children = [], node = {tagName: tag, className: '', textContent: '',
+          dataset: {}, ...attrs,
+          append(...items) { children.push(...items); },
+          appendChild(item) { children.push(item); return item; },
+          insertBefore(item) { children.push(item); return item; },
+          addEventListener(name, fn) { listeners[name] = fn; },
+          click() { listeners.click?.(); },
+          querySelector(selector) {
+            if (selector === '[data-maxhold-status]') return children.find(c => 'maxholdStatus' in (c.dataset || {})) || null;
+            if (selector === '[data-maxhold-clear]') return children.find(c => 'maxholdClear' in (c.dataset || {})) || null;
+            return null;
+          }};
+        return node;
+      };
+      const topbar = makeNode('section');
+      const prevDoc = context.document;
+      context.document = {
+        getElementById: id => id === 'data' ? plot : maxholdNodes.get(id) || null,
+        querySelector: sel => sel === '.insight-topbar' ? topbar : null,
+        querySelectorAll: () => [],
+        createElement: tag => {
+          const el = makeNode(tag);
+          return new Proxy(el, {set(t, prop, val) { t[prop] = val; if (prop === 'id') maxholdNodes.set(val, t); return true; }});
+        }
+      };
+      context.updateMaxHoldControls(running.display);
+      const mhBar = maxholdNodes.get('maxhold-controls');
+      assert.ok(mhBar, 'Max-hold view mounts live controls bar');
+      assert.match(mhBar.querySelector('[data-maxhold-status]').textContent, /Infinite hold \(0 dB\/s\) · 3 frames/);
+      mhBar.querySelector('[data-maxhold-clear]').click();
+      assert.equal(context.maxHoldState, null, 'Clear hold button resets accumulated max-hold state');
+      assert.match(mhBar.querySelector('[data-maxhold-status]').textContent, /Hold cleared/);
+      context.document = prevDoc;
       // Regression: unavailable / final-products-only map payloads must keep all
       // 6 traces alive with detections, ADS-B, updated/coasting tracks, and Remote ID.
       context.window.vectorwarpMapMode = undefined;

@@ -82,7 +82,27 @@ const procedural = [
   let copied='';navigator.clipboard.writeText=async value=>{copied=value;};await copyButton.onclick();
   assert.equal(document.querySelector('.report-state').textContent,'Report copied.');
   assert.equal(copied,document.querySelector('.report-preview').textContent);
+  document.querySelector('#report-dialog textarea').value = 'User note before copy without input event';
+  await copyButton.onclick();
+  assert.equal(JSON.parse(copied).comment, 'User note before copy without input event',
+    'Copy report must flush comment textarea before writing to clipboard');
   document.getElementById('report-dialog').remove();
+
+  const degradedReport = reports.buildReport({
+    incident: {code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
+      occurrences: 0, message: 'manual'},
+    status: status({radar: 'degraded', processor: {state: 'live', sampleRate: 0, frequency: 0, channels: 0}}),
+    config: {capture: {fc: 0, fs: 0, device: {type: 'Usrp', channel_count: 0}}},
+    comment: 'Testing degraded B210'
+  });
+  assert.equal(degradedReport.incident.occurrences, 1, 'Zero occurrences normalizes to 1 for relay compatibility');
+  assert.equal(degradedReport.receiver.health.streamEstablished, true,
+    'Degraded live radar still has an established stream');
+  assert.equal(degradedReport.receiver.sampleRateHz, null, 'Zero sampleRateHz normalizes to null');
+  assert.equal(degradedReport.receiver.centerFrequencyHz, null, 'Zero centerFrequencyHz normalizes to null');
+  assert.equal(degradedReport.receiver.channelCount, null, 'Zero channelCount normalizes to null');
+  const relayDegraded = relay.normalizeReport(degradedReport);
+  assert.equal(relayDegraded.receiver.health.streamEstablished, true);
 
   const hostile = ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: "Bearer ghp_quoted"',
     'password=\\"correct horse battery staple\\"',
@@ -168,14 +188,16 @@ const procedural = [
   await new Promise(resolve => setImmediate(resolve));
   const retained = JSON.parse(localStorage.getItem(reports.STORAGE_KEY));
   assert.equal(retained.incident.code, 'MANUAL_REPORT');
+  assert.equal(document.querySelector('.report-support button').textContent, 'Retry report',
+    'Settings entry updates dynamically to Retry report after a failed send without page reload');
   document.getElementById('report-dialog').remove();
-  document.getElementById('settings').textContent = '';
-  reports.addSettingsEntry(document.getElementById('settings'), () => { throw new Error('must reuse retained report'); });
-  assert.equal(document.querySelector('.report-support button').textContent, 'Retry report');
+  // Clicking the same mounted Settings entry without re-rendering must reopen the retained report.
   document.querySelector('.report-support button').click();
   [...document.querySelectorAll('.site-dialog-actions button')].at(-1).click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(sends, 2); assert.equal(localStorage.getItem(reports.STORAGE_KEY), null);
+  assert.equal(document.querySelector('.report-support button').textContent, 'Report an issue',
+    'Settings entry resets dynamically to Report an issue after retry succeeds');
   assert.match(document.querySelector('.report-state').textContent, /stable-id/);
   console.log('error reporting UI/client contract passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -68,6 +68,9 @@
   function integer(value, fallback = null) {
     return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
   }
+  function positiveInteger(value, fallback = null) {
+    return Number.isSafeInteger(value) && value >= 1 ? value : fallback;
+  }
   function scalars(value = {}) {
     const result = {};
     for (const [key, item] of Object.entries(value).slice(0, 40)) {
@@ -228,7 +231,7 @@
       severity: severityValues.has(value.severity) ? value.severity : 'error',
       message: `VectorWarp detected ${code} during ${component} ${stage}.`,
       firstSeenAt: iso(value.firstSeenAt, now), lastSeenAt: iso(value.lastSeenAt, now),
-      occurrences: integer(value.occurrences, 1), recovered: value.recovered === true};
+      occurrences: positiveInteger(value.occurrences, 1), recovered: value.recovered === true};
   }
   function normalizeReport(value, now = Date.now()) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || value.schema !== 1 ||
@@ -247,8 +250,8 @@
         kernel: release(system.kernel, 128), browser: null},
       receiver: {type: allowedReceivers.has(receiver.type) ? receiver.type : 'Unknown', model: null,
         driverVersion: release(receiver.driverVersion), apiVersion: release(receiver.apiVersion),
-        firmwareVersion: release(receiver.firmwareVersion), sampleRateHz: integer(receiver.sampleRateHz),
-        centerFrequencyHz: integer(receiver.centerFrequencyHz), channelCount: integer(receiver.channelCount),
+        firmwareVersion: release(receiver.firmwareVersion), sampleRateHz: positiveInteger(receiver.sampleRateHz),
+        centerFrequencyHz: positiveInteger(receiver.centerFrequencyHz), channelCount: positiveInteger(receiver.channelCount),
         transport: transportValues.has(receiver.transport) ? receiver.transport : null,
         startupStages: scalars(receiver.startupStages), health: scalars(receiver.health)},
       runtime: {processorState: identifierValue(runtime.processorState, 48),
@@ -274,7 +277,7 @@
       severity: severityValues.has(incident.severity) ? incident.severity : 'error',
       message: `VectorWarp detected ${code} during ${component} ${stage}.`,
       firstSeenAt: new Date(incident.firstSeenAt || now).toISOString(),
-      lastSeenAt: new Date(now).toISOString(), occurrences: integer(incident.occurrences, 1),
+      lastSeenAt: new Date(now).toISOString(), occurrences: positiveInteger(incident.occurrences, 1),
       recovered: incident.recovered === true
     }, build: {version: release(status.build?.version) || 'development',
       commit: /^[a-f0-9]{7,40}$/i.test(status.build?.commit || '') ? status.build.commit : '0000000',
@@ -283,11 +286,11 @@
       kernel: release(status.system?.kernel, 128), browser: null},
     receiver: {type, model: null,
       driverVersion: release(processor.driverVersion), apiVersion: release(processor.apiVersion),
-      firmwareVersion: release(processor.firmwareVersion), sampleRateHz: integer(processor.sampleRate || sampleRate),
-      centerFrequencyHz: integer(processor.frequency || frequency), channelCount: integer(processor.channels || channels),
+      firmwareVersion: release(processor.firmwareVersion), sampleRateHz: positiveInteger(processor.sampleRate || sampleRate),
+      centerFrequencyHz: positiveInteger(processor.frequency || frequency), channelCount: positiveInteger(processor.channels || channels),
       transport: transportValues.has(processor.transport) ? processor.transport : null,
       startupStages: scalars(processor.receiverStartup?.sdk?.stages),
-      health: scalars({streamEstablished: status.radar === 'receiving', callbackFault: Boolean(processor.error)})},
+      health: scalars({streamEstablished: status.radar === 'receiving' || status.radar === 'degraded', callbackFault: Boolean(processor.error)})},
     runtime: {processorState: identifierValue(processor.state || status.radar, 48),
       restartState: identifierValue(status.restart?.state, 48),
       backend: identifierValue(status.acceleration?.active || 'cpu'),
@@ -298,8 +301,14 @@
     recentEvents: [], features: normalizeFeatures(status.featureDiagnostics),
     comment: clean(comment, 2000)};
   }
-  function retain(report, storage = reportStorage()) { storage.setItem(STORAGE_KEY, JSON.stringify(report)); }
-  function clear(storage = reportStorage()) { storage.removeItem(STORAGE_KEY); }
+  function refreshSettingsEntries(hasPending) {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.report-support [data-report-entry]').forEach(entry => {
+      entry.textContent = hasPending ? 'Retry report' : 'Report an issue';
+    });
+  }
+  function retain(report, storage = reportStorage()) { storage.setItem(STORAGE_KEY, JSON.stringify(report)); refreshSettingsEntries(true); }
+  function clear(storage = reportStorage()) { storage.removeItem(STORAGE_KEY); refreshSettingsEntries(false); }
   function pending(storage = reportStorage()) {
     try {
       const value = storage.getItem(STORAGE_KEY); if (!value) return null;
@@ -335,6 +344,7 @@
     commentInput.addEventListener('input', updateComment);
     view.onclick = () => { updateComment(); preview.hidden = !preview.hidden; copy.hidden = preview.hidden; view.textContent = preview.hidden ? 'View report' : 'Hide report'; };
     copy.onclick = async () => {
+      updateComment();
       try { await navigator.clipboard.writeText(preview.textContent); state.textContent = 'Report copied.'; }
       catch (_) { preview.hidden = false; state.textContent = 'Clipboard access was blocked. Select the report text and copy it manually.'; }
     };
@@ -344,10 +354,13 @@
     actions.append(view, copy, cancel, send); dialog.append(commentLabel, preview, state, actions); document.body.append(dialog); dialog.showModal?.(); if (!dialog.open) dialog.setAttribute('open', '');
   }
   function addSettingsEntry(container, context) {
-    const retainedReport = pending();
     const strip = document.createElement('section'); strip.className = 'report-support'; strip.innerHTML = '<div><strong>Having trouble with VectorWarp?</strong><span>Send a sanitized diagnostic report.</span></div>';
-    const send = button(retainedReport ? 'Retry report' : 'Report an issue');
-    send.onclick = () => open(retainedReport ? {report: retainedReport} : context());
+    const send = button(pending() ? 'Retry report' : 'Report an issue');
+    send.dataset.reportEntry = '';
+    send.onclick = () => {
+      const retainedReport = pending();
+      open(retainedReport ? {report: retainedReport} : context());
+    };
     strip.append(send); container.append(strip); return strip;
   }
   function addContextAction(container, context) {

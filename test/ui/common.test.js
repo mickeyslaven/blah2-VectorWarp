@@ -133,6 +133,28 @@ function page(origin, apiOrigin = origin) {
     await test.context.refreshLiveStatus();
     assert.ok(test.labels['live-status'].innerHTML.endsWith('RADAR ' + expected));
   }
+  test.state.radar = 'degraded';
+  test.state.rfInputQuality = {safe: true, channels: [{channel: 0, sampledComponents: '100000'}]};
+  test.state.trackingPerformance = {status: 'degraded',
+    reasons: ['primary sustained 34 candidates for 0 operational tracks.']};
+  await test.context.refreshLiveStatus();
+  assert.ok(test.labels['live-status'].innerHTML.endsWith('RADAR DEGRADED'),
+    'Non-RF tracking degradation must label as DEGRADED rather than RF DEGRADED');
+  assert.match(test.labels['live-status'].title, /primary sustained 34 candidates/);
+  test.state.rfInputQuality = {safe: false, channels: [{channel: 0, sampledComponents: '100000'}, {channel: 1, sampledComponents: '100'}]};
+  test.state.trackingPerformance = {status: 'degraded',
+    reasons: ['primary sustained 34 candidates for 0 operational tracks.']};
+  await test.context.refreshLiveStatus();
+  assert.ok(test.labels['live-status'].innerHTML.endsWith('RADAR DEGRADED'),
+    'Incomplete inputQuality channels must not falsely claim RF DEGRADED');
+  test.state.rfInputQuality = {safe: false, channels: [{channel: 0, sampledComponents: '100000'}, {channel: 1, sampledComponents: '100000'}]};
+  test.state.trackingPerformance = {status: 'healthy', reasons: []};
+  await test.context.refreshLiveStatus();
+  assert.ok(test.labels['live-status'].innerHTML.endsWith('RADAR RF DEGRADED'),
+    'Actual RF input overload keeps the RF DEGRADED header pill');
+  assert.match(test.labels['live-status'].title, /RF input overloaded/);
+  test.state.rfInputQuality = null;
+  test.state.trackingPerformance = null;
   test.state.radar = 'receiving';
   await test.context.refreshLiveStatus();
   test.state.failStatus = true;

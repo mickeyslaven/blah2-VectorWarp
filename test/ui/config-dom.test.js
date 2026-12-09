@@ -24,6 +24,7 @@ let revision = 'initial';
 let writes = 0;
 let holdValidation = false;
 let releaseValidation;
+let systemStatusOverride = null;
 window.liveApiUrl = value => value;
 window.confirm = () => true;
 window.fetchStatusResource = (url, options) => window.fetch(url, options);
@@ -61,9 +62,10 @@ window.fetch = async (url, options = {}) => {
   };
   else if (url === '/api/upstream/status') body = {supported: false, matched: false,
     message: 'Hardware is not verified.'};
-  else if (url === '/api/system/status') body = {serverId: 'test',
-    configRevision: revision, loadedRevision: revision, radar: 'no-data',
-    message: 'No radar frames received.', errors: []};
+  else if (url === '/api/system/status') body = systemStatusOverride ?
+    (typeof systemStatusOverride === 'function' ? systemStatusOverride() : systemStatusOverride) :
+    {serverId: 'test', configRevision: revision, loadedRevision: revision, radar: 'no-data',
+      message: 'No radar frames received.', errors: []};
   else throw new Error(`Unexpected URL: ${url}`);
   return {ok: status === 200, status, headers: {get: key => key === 'ETag' ? `"${revision}"` : null},
     json: async () => clone(body)};
@@ -617,6 +619,49 @@ function change(input, value, event = 'input') {
         assert.equal(await window.validateActiveConfiguration(), false, 'browser rejects insufficient coast horizon');
       }
     }
+    // Regression: degraded live radar (e.g. B210 without antennas) must not trigger
+    // a 130s restart hang, false stale banner, hidden GPU status, or ADS-B report hijack.
+    const maxHoldHelp = query('display.max_hold_decay_db_per_second').querySelector('.config-field-copy small');
+    assert.equal(maxHoldHelp.hidden, false, 'Max-hold decay help text must be visible so users know 0 holds and lower holds longer');
+    assert.match(maxHoldHelp.textContent, /0 holds indefinitely/i);
+    let capturedManualReport = null;
+    window.VectorWarpReports = {
+      classify: status => status?.adsb?.enabled && !status.adsb.online ?
+        {code: 'ADSB_SOURCE_FAILED', component: 'adsb', stage: 'connect', severity: 'degraded', message: 'offline'} : null,
+      addSettingsEntry: (_target, ctx) => { capturedManualReport = ctx; },
+      addContextAction: () => null
+    };
+    systemStatusOverride = {
+      serverId: 'test-2', configRevision: revision, loadedRevision: revision,
+      radar: 'degraded', processorFresh: true, timestampConnections: 2,
+      lastFrameAt: Date.now() + 5000,
+      restart: {state: 'command-complete', timestampConnections: 1},
+      acceleration: {active: 'vulkan', device: 'Intel UHD Graphics'},
+      clutterAcceleration: {active: 'cpu', reason: 'CPU clutter selected'},
+      adsb: {enabled: true, online: false, sources: [{healthy: false, consecutive_failures: 149}]},
+      featureDiagnostics: {
+        trackingPerformance: {status: 'degraded', reasons: ['primary sustained 34 candidates for 0 operational tracks.']}
+      },
+      processor: {receiver: 'Usrp', input: 'live', state: 'live',
+        receiverStartup: {status: 'accepted', readbackAvailable: true, selected: {}, sdk: {stages: {}}, requested: {}}},
+      errors: [], message: null
+    };
+    await window.renderConfiguration();
+    await window.refreshConfigDiagnostics();
+    assert.doesNotMatch(window.document.getElementById('config-diagnostics').textContent, /Radar data is stale/i,
+      'Degraded live radar must not display a false stale error');
+    assert.match(window.document.getElementById('config-diagnostics').textContent,
+      /primary sustained 34 candidates.*ADS-B source unavailable\./,
+      'Degraded live radar with offline ADS-B must surface both causes so the banner matches Send report');
+    assert.equal(capturedManualReport().incident.code, 'MANUAL_REPORT',
+      'Settings manual "Report an issue" must not be hijacked into ADSB_SOURCE_FAILED');
+    // Also verify browser/server clock skew (server clock 5 minutes behind browser) does not hang 130s.
+    systemStatusOverride.lastFrameAt = Date.now() - 300000;
+    await window.monitorRadarRestart({serverId: 'test-1', timestampConnections: 1, lastFrameAt: Date.now() - 305000}, revision);
+    assert.match(window.document.getElementById('config-restart-label').textContent,
+      /Radar restarted; new frames received/,
+      'Restart monitor must confirm using server timestamps even under browser/server clock skew');
+    systemStatusOverride = null;
     console.log('Browser DOM tests passed: all-device layout, save validation and disjoint temporal admission.');
   } finally { window.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1452,6 +1452,36 @@ function renderConfigMigrationHistory(target, receipts, evidence = {}) {
   showConfigMigrations(receipts, false, evidence);
 }
 
+function radarDegradedInfo(status) {
+  const inputQuality = status?.rfInputQuality || status?.processor?.receiverHealth?.inputQuality || null;
+  const inputChannels = Array.isArray(inputQuality?.channels) ? inputQuality.channels : null;
+  const inputReady = !inputChannels || (inputChannels.length > 0 &&
+    inputChannels.every(channel => Number(channel?.sampledComponents) >= 65536));
+  const rfDegraded = inputQuality?.safe === false && inputReady;
+  const tracking = status?.trackingPerformance || status?.featureDiagnostics?.trackingPerformance || null;
+  const trackingDegraded = tracking?.status === 'degraded';
+  const evidence = status?.evidenceHealth || status?.featureDiagnostics?.evidenceStatistics || null;
+  const evidenceDegraded = evidence?.status === 'degraded';
+  const reasons = [];
+  if (rfDegraded) reasons.push('RF input overloaded or clipping.');
+  if (trackingDegraded) {
+    const detail = Array.isArray(tracking.reasons) && tracking.reasons.length ?
+      tracking.reasons.join(' ') : 'Tracking quality degraded.';
+    reasons.push(detail);
+  }
+  if (evidenceDegraded) {
+    const errors = (evidence.channels || []).flatMap(channel =>
+      Array.isArray(channel?.errors) ? channel.errors : []).filter(Boolean);
+    reasons.push(errors.length ? `Evidence statistics: ${errors.join(' ')}` : 'Evidence statistics degraded.');
+  }
+  return {
+    label: rfDegraded ? 'RF DEGRADED' : 'DEGRADED',
+    reason: reasons.length ?
+      `Radar is receiving frames, but quality is degraded: ${reasons.join(' ')}` :
+      'Radar is receiving frames, but signal or tracking quality is degraded.'
+  };
+}
+
 async function refreshLiveStatus() {
   const radarLabel = document.getElementById('live-status');
   const adsbLabel = document.getElementById('adsb-status');
@@ -1469,6 +1499,7 @@ async function refreshLiveStatus() {
     const replay = processor?.input === 'replay' ? processor : null;
     const restarting = ['scheduled', 'running'].includes(status.restart?.state);
     let label;
+    const degradedInfo = status.radar === 'degraded' ? radarDegradedInfo(status) : null;
     if (processor?.state === 'error') {
       label = replay ? 'REPLAY ERROR' : 'INPUT ERROR';
     } else if (replay) {
@@ -1477,9 +1508,9 @@ async function refreshLiveStatus() {
         replay.state === 'stopped' ? 'REPLAY STOPPED' : `REPLAY ${replay.state.toUpperCase()}${progress}`;
     } else label = restarting ? 'RESTARTING' : status.errors?.length ? 'ERROR' :
       status.radar === 'receiving' ? 'ONLINE' : status.radar === 'degraded' ?
-        'RF DEGRADED' : status.radar === 'stale' ? 'STALE' : 'OFFLINE';
+        degradedInfo.label : status.radar === 'stale' ? 'STALE' : 'OFFLINE';
     updateLiveStatusLabel(radarLabel, 'RADAR', label, label === 'ONLINE');
-    radarLabel.title = processor?.error || status.errors?.[0] || status.message || '';
+    radarLabel.title = processor?.error || status.errors?.[0] || degradedInfo?.reason || status.message || '';
     rememberLiveStatus('RADAR', label, label === 'ONLINE', radarLabel.title);
     if (processorAlert) {
       processorAlert.textContent = processor?.error || '';

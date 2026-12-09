@@ -1133,3 +1133,7 @@ body[data-insight-view="statistics"].distance-view .statistics-kiosk-visuals{dis
 .cpi-kiosk-continuity dt{font-size:clamp(18px,2.4vw,28px);color:var(--muted)}
 .cpi-kiosk-continuity dd{margin:0;font-size:clamp(28px,4vw,48px);font-weight:750;font-variant-numeric:tabular-nums}
 .cpi-kiosk-continuity footer{grid-template-columns:1fr;gap:6px}
+.setup-wizard-hint.warning{border-color:#a5652a;background:rgb(92 48 18 / .35);color:#ffd29d}
+.maxhold-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-left:auto}
+.maxhold-status{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+@media (max-width:760px){.maxhold-controls{width:100%;margin-left:0;justify-content:space-between}}

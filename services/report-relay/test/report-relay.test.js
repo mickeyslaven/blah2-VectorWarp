@@ -191,3 +191,30 @@ test('GitHub failures are generic and never expose upstream details', async () =
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), {ok: false, error: 'Report destination is temporarily unavailable'});
 });
+
+test('schema accepts 4-part driver/kernel versions, legacy zero measurements, and config routeName', () => {
+  const report = sample();
+  report.receiver.driverVersion = '4.6.0.0';
+  report.receiver.apiVersion = '4.6.0.0';
+  report.receiver.firmwareVersion = '8.0.0.1';
+  report.system.kernel = '5.15.167.4-microsoft-standard-WSL2';
+  report.receiver.sampleRateHz = 0;
+  report.receiver.centerFrequencyHz = 0;
+  report.receiver.channelCount = 0;
+  report.runtime.details = {routeName: 'configuration'};
+  const normalized = normalizeReport(report);
+  assert.equal(normalized.receiver.driverVersion, '4.6.0.0');
+  assert.equal(normalized.receiver.apiVersion, '4.6.0.0');
+  assert.equal(normalized.receiver.firmwareVersion, '8.0.0.1');
+  assert.equal(normalized.system.kernel, '5.15.167.4-microsoft-standard-WSL2');
+  assert.equal(normalized.receiver.sampleRateHz, null);
+  assert.equal(normalized.receiver.centerFrequencyHz, null);
+  assert.equal(normalized.receiver.channelCount, null);
+  assert.equal(normalized.runtime.details.routeName, 'configuration');
+  const canonical = sample();
+  canonical.runtime.details = {routeName: 'config'};
+  assert.equal(normalizeReport(canonical).runtime.details.routeName, 'config');
+  const negativeRate = sample();
+  negativeRate.receiver.sampleRateHz = -1;
+  assert.throws(() => normalizeReport(negativeRate), /sampleRateHz/);
+});

@@ -141,6 +141,57 @@ function delayDopplerColorMaximum(grid, floor = 13) {
   return Number.isFinite(robust) ? Math.max(floor, robust) : floor;
 }
 
+var lastMaxHoldDisplay = null;
+
+function effectiveMaxHoldDecayRate(display) {
+  const rate = display?.max_hold_decay_db_per_second;
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 20 ? rate : 1;
+}
+
+function updateMaxHoldControls(display) {
+  if (display !== undefined) lastMaxHoldDisplay = display;
+  if (typeof window === 'undefined' || window.vectorwarpMapMode !== 'maxhold' ||
+      typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+  const host = document.querySelector('.insight-topbar') || document.querySelector('.radar-toolbar');
+  if (!host) return null;
+  let bar = document.getElementById('maxhold-controls');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'maxhold-controls';
+    bar.className = 'maxhold-controls';
+    const status = document.createElement('span');
+    status.className = 'maxhold-status';
+    status.dataset.maxholdStatus = '';
+    status.title = 'Lower decay holds peaks longer (0 holds indefinitely). Change in Settings → Radar.';
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'button-secondary';
+    clear.dataset.maxholdClear = '';
+    clear.textContent = 'Clear hold';
+    clear.addEventListener('click', () => {
+      maxHoldState = null;
+      status.textContent = 'Hold cleared · waiting for next frame';
+    });
+    bar.append(status, clear);
+    const scope = host.querySelector('.illuminator-scope-control');
+    if (scope) host.insertBefore(bar, scope);
+    else host.appendChild(bar);
+  }
+  const status = bar.querySelector('[data-maxhold-status]');
+  if (status) {
+    const activeDisplay = display !== undefined ? display : lastMaxHoldDisplay;
+    if (!maxHoldState && activeDisplay === null) {
+      status.textContent = 'Waiting for frames…';
+    } else {
+      const rate = maxHoldState?.rate ?? effectiveMaxHoldDecayRate(activeDisplay);
+      const mode = rate === 0 ? 'Infinite hold (0 dB/s)' : `Decay: ${rate} dB/s`;
+      const frames = maxHoldState?.frames || 0;
+      status.textContent = frames ? `${mode} · ${frames} ${frames === 1 ? 'frame' : 'frames'}` : mode;
+    }
+  }
+  return bar;
+}
+
 function applyClientMaxHold(frame, display, now = performance.now()) {
   if (typeof window === 'undefined' || window.vectorwarpMapMode !== 'maxhold' ||
       !Array.isArray(frame?.data)) { maxHoldState = null; return frame; }
@@ -150,14 +201,15 @@ function applyClientMaxHold(frame, display, now = performance.now()) {
   const continuing = previous && previous.axes === axes && now >= previous.at &&
     !(timestamp < previous.timestamp) && previous.grid.length === frame.data.length &&
     previous.grid.every((row, index) => row.length === frame.data[index]?.length);
-  const rate = display?.max_hold_decay_db_per_second;
-  const decay = continuing ? (typeof rate === 'number' && Number.isFinite(rate) &&
-    rate >= 0 && rate <= 20 ? rate : 1) * (now - previous.at) / 1000 : 0;
+  const activeRate = effectiveMaxHoldDecayRate(display);
+  const decay = continuing ? activeRate * (now - previous.at) / 1000 : 0;
   // Published map cells are dB: subtract a wall-time rate, including below zero.
   // A monotonic clock keeps the fade independent of frame cadence and CPI.
   const grid = frame.data.map((row, r) => row.map((value, c) => continuing ?
     Math.max(Number(value), previous.grid[r][c] - decay) : Number(value)));
-  maxHoldState = {grid, axes, at: now, timestamp};
+  maxHoldState = {grid, axes, at: now, timestamp,
+    frames: continuing ? (previous.frames || 1) + 1 : 1, rate: activeRate};
+  updateMaxHoldControls(display);
   // A full desktop map contains more than 300k cells. Spreading that array
   // into Math.max exceeds JavaScript's argument limit even though the exact
   // same selected-lane frame works after mobile downsampling.
@@ -647,6 +699,7 @@ function configureMapChannel(context) {
   urlMap = radarDisplayUrl('map', mapPresentationUrl(liveMapPath,
     typeof window === 'undefined' ? 1280 : window.innerWidth), context);
   maxHoldState = null;
+  updateMaxHoldControls();
   gridSignature = '';
   selectedDelayDopplerTarget = null;
   delayDopplerSelectionTraces = [];
