@@ -261,7 +261,7 @@ const rules = {
   'capture.device.rfNotch': setting({type: "boolean"}, "RF notch filter", "Enable the RSPduo RF notch filter"),
   'process.clutter.enable': setting({type: "boolean"}, "Remove clutter", "Filter stationary background reflections."),
   'process.clutter.followAmbiguity': setting({type: "boolean"}, "Follow radar delay range", "Cancel across the complete delay map; disable only for a manual filter range."),
-  'process.clutter.sliding_eca.enable': setting({type: "boolean", optional: true}, "Sliding ECA direct-path pass", "Run short-delay Sliding ECA (Colone et al. ECA-S) ahead of Wiener-Hopf clutter cancellation."),
+  'process.clutter.sliding_eca.enable': setting({type: "boolean", optional: true}, "Sliding ECA direct-path pass", "Run short-delay Sliding ECA (ECA-S) ahead of Wiener-Hopf clutter cancellation."),
   'process.clutter.sliding_eca.min_lag': setting({...integer(-64, 64), optional: true}, "Sliding ECA minimum lag", "Minimum short-delay reference tap lag, in lane samples."),
   'process.clutter.sliding_eca.max_lag': setting({...integer(-64, 64), optional: true}, "Sliding ECA maximum lag", "Maximum short-delay reference tap lag, in lane samples."),
   'process.clutter.sliding_eca.window_ms': setting({...numeric(0.1, 1000), optional: true}, "Sliding ECA fit window", "Centered estimation window length, in milliseconds."),

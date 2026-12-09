@@ -1262,9 +1262,10 @@ struct RadarBank::Context
     process_loaded_cpi(cpi.firstInputSample);
   }
 
-  void clear(const char* reason = "explicit_reset", bool retainProducts = false, bool flushEca = false)
+  void clear(const char* reason = "explicit_reset", bool retainProducts = false)
   {
-    if (retainProducts && flushEca && pendingEcaCpi) {
+    const bool flushEca = retainProducts && reason && std::strcmp(reason, "input_discontinuity") == 0;
+    if (flushEca && pendingEcaCpi) {
       flushPendingEcaCpi();
       collectPending();
     } else {
@@ -1368,7 +1369,7 @@ struct RadarBank::Context
         // The channelizer has already discarded its pre-gap FIR history.  Do
         // the same for clutter, tracker, and partial-CPI state so no adaptive
         // evidence crosses a missing-sample boundary.
-        clear("input_discontinuity", true, true);
+        clear("input_discontinuity", true);
         pendingFirstInputSample = input.firstInputSample;
         positioned = true;
       }
@@ -1437,6 +1438,7 @@ struct RadarBank::Context
             }
           }
           pendingEcaCpi = std::move(next);
+          pendingFirstInputSample += static_cast<uint64_t>(samples) * decimation;
         };
         if (pendingCount == 0 && count - offset >= samples) {
           PendingEcaCpi next;
@@ -1459,7 +1461,6 @@ struct RadarBank::Context
             }
           }
           submitHostCpi(std::move(next));
-          pendingFirstInputSample += uint64_t(samples) * decimation;
           offset += samples;
           continue;
         }
@@ -1505,7 +1506,6 @@ struct RadarBank::Context
           partialEcaDouble.clear();
           partialEcaFloat.clear();
           submitHostCpi(std::move(next));
-          pendingFirstInputSample += uint64_t(samples) * decimation;
           pendingCount = 0;
         }
         continue;
