@@ -45,6 +45,10 @@ struct UsrpIngressTiming {
   }
 };
 
+struct UsrpQueueOverflow : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 template<class Commit>
 void append_usrp_block_committed(IqData& first, IqData& second,
     const std::complex<float>* a, const std::complex<float>* b,
@@ -62,11 +66,9 @@ void append_usrp_block_committed(IqData& first, IqData& second,
     throw std::runtime_error("[USRP] Input channels lost sample alignment; input stopped.");
   if (size > first.get_n() || size > second.get_n() ||
       count > first.get_n() - size || count > second.get_n() - size)
-    throw std::runtime_error("[USRP] IQ processing queue is full (" +
+    throw UsrpQueueOverflow("[USRP] IQ processing queue is full (" +
       std::to_string(size) + " samples queued; incoming block " +
-      std::to_string(count) + "). Input stopped before dropping samples. "
-      "Check processing load, recording speed and host stalls; reduce the workload "
-      "if processing cannot keep up, then restart.");
+      std::to_string(count) + "); requalifying stream epoch.");
   const bool profiling=timing.profile.enabled(),sampled=timing.profile.sample();
   blah2::stream_profile::ReceiveRecord profile;
   auto probeStart=profiling?UsrpIngressTiming::Clock::now():UsrpIngressTiming::Clock::time_point{};

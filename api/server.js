@@ -1255,7 +1255,11 @@ app.get('/api/system/status', async (req, res) => {
   const inputQuality = processor?.receiverHealth?.inputQuality || null;
   const inputQualityReady = inputQuality?.channels?.every(channel =>
     /^\d+$/.test(channel.sampledComponents || '') && BigInt(channel.sampledComponents) >= 65536n);
-  const rfInputDegraded = inputQualityReady && inputQuality.safe === false;
+  const rspOverload = processor?.receiverHealth?.overload || null;
+  const rspAckFailures = Number(processor?.receiverHealth?.ackFailures || 0);
+  const rspOverloadActive = rspOverload?.A?.active === true || rspOverload?.B?.active === true ||
+    rspAckFailures > 0;
+  const rfInputDegraded = (inputQualityReady && inputQuality.safe === false) || rspOverloadActive;
   radarPerformanceHealth.expect(config.process?.multi_illuminator?.enabled === true ?
     (config.process.multi_illuminator.illuminators || [])
       .filter(item => item?.enabled === true).map(item => item.id) : ['primary']);
@@ -1266,9 +1270,62 @@ app.get('/api/system/status', async (req, res) => {
     return {status: errors.length ? 'degraded' : 'healthy', channels: [
       {id: 'primary', status: errors.length ? 'degraded' : 'healthy', errors}]};
   })();
+  const backend = currentTimingBackend();
+  const gpuFallbackActive = backend.acceleration?.state === 'fallback' ||
+    backend.clutterAcceleration?.state === 'fallback';
+  const rawLaneHealth = Array.isArray(backend.multiIlluminatorLaneHealth) ?
+    backend.multiIlluminatorLaneHealth : [];
+  const laneHealth = rawLaneHealth.map(lane => {
+    const hasLastCpi = lane?.hasLastCpi === true;
+    const lastAccepted = lane?.lastAccepted === true;
+    const consecutiveFaults = Number(lane?.consecutiveFaults || 0);
+    const explicitState = typeof lane?.healthState === 'string' && lane.healthState ? lane.healthState : null;
+    const healthState = explicitState || (hasLastCpi && !lastAccepted ?
+      (consecutiveFaults >= 3 ? 'isolated' : 'degraded') : 'nominal');
+    return {
+      id: String(lane?.id || ''),
+      frequencyHz: Number(lane?.frequencyHz || 0),
+      healthState,
+      consecutiveFaults,
+      acceptedCpis: Number(lane?.acceptedCpis || 0),
+      rejectedCpis: Number(lane?.rejectedCpis || 0),
+      hasLastCpi,
+      lastAccepted,
+      lastReason: typeof lane?.lastReason === 'string' ? lane.lastReason : '',
+      recoveryCount: Number(lane?.recoveryCount || 0),
+      lastFaultTimestampMs: Number(lane?.lastFaultTimestampMs || 0),
+      lastRecoveryTimestampMs: Number(lane?.lastRecoveryTimestampMs || 0),
+      lastRecoveredReason: typeof lane?.lastRecoveredReason === 'string' ? lane.lastRecoveredReason : ''
+    };
+  }).filter(lane => lane.id);
+  const unhealthyLanes = laneHealth.filter(lane =>
+    lane.healthState === 'degraded' || lane.healthState === 'isolated' ||
+    (lane.hasLastCpi && !lane.lastAccepted));
+  const degradationReasons = [];
+  if (inputQualityReady && inputQuality.safe === false)
+    degradationReasons.push('RF input clipping or headroom degraded');
+  if (rspOverload?.A?.active === true || rspOverload?.B?.active === true)
+    degradationReasons.push('RSPduo ADC overload active');
+  if (rspAckFailures > 0)
+    degradationReasons.push(`RSPduo overload acknowledgement failures (${rspAckFailures})`);
+  for (const lane of unhealthyLanes) {
+    const count = lane.consecutiveFaults || 1;
+    const detail = lane.lastReason ? `: ${lane.lastReason}` : '';
+    degradationReasons.push(
+      `Illuminator ${lane.id} ${lane.healthState} (${count} consecutive fault${count === 1 ? '' : 's'}${detail})`);
+  }
+  if (gpuFallbackActive)
+    degradationReasons.push(backend.acceleration?.reason || backend.clutterAcceleration?.reason || 'GPU fell back to CPU');
+  if (trackingPerformance.status === 'degraded')
+    degradationReasons.push(...(trackingPerformance.reasons || ['Tracking performance degraded']));
+  if (evidenceHealth.status === 'degraded')
+    degradationReasons.push('Evidence statistics persistence degraded');
+  const flightLaw = gpuFallbackActive ? 'direct' :
+    degradationReasons.length > 0 ? 'alternate' : 'normal';
   const radar = baseRadar === 'receiving' &&
-    (rfInputDegraded || trackingPerformance.status === 'degraded' ||
-      evidenceHealth.status === 'degraded') ? 'degraded' : baseRadar;
+    (rfInputDegraded || gpuFallbackActive || unhealthyLanes.length > 0 ||
+      trackingPerformance.status === 'degraded' || evidenceHealth.status === 'degraded') ?
+    'degraded' : baseRadar;
   // This header polls continuously. Dedicated/settings views own receiver
   // discovery, GPU setup, build metadata and the full ADS-B source report.
   const document = readConfig(configFile);
@@ -1279,7 +1336,8 @@ app.get('/api/system/status', async (req, res) => {
       totalSamples: processor.totalSamples, positionSamples: processor.positionSamples,
       sampleRate: processor.sampleRate, file: processor.file
     } : null;
-    return res.json({radar, node_role: nodeRole(), rfInputQuality: inputQuality, trackingPerformance,
+    return res.json({radar, flightLaw, degradationReasons, laneHealth, node_role: nodeRole(),
+      rfInputQuality: inputQuality, trackingPerformance,
       evidenceHealth,
       configMigrations: document.configMigrations,
       configMigrationError: document.configMigrationError,
@@ -1302,7 +1360,6 @@ app.get('/api/system/status', async (req, res) => {
     config.truth?.remote_id?.enabled === true ? remoteIdSource.status() :
       Promise.resolve({enabled: false, online: false, aircraft: [], drones: []})
   ]);
-  const backend = currentTimingBackend();
   const sourceRows = Array.isArray(adsb?.sources) ? adsb.sources : [];
   const positionSources = adsb?.fusion?.position_sources || {};
   const featureDiagnostics = {
@@ -1390,7 +1447,7 @@ app.get('/api/system/status', async (req, res) => {
     adsbEnabled: config.truth?.adsb?.enabled === true,
     remoteIdEnabled: config.truth?.remote_id?.enabled === true,
     gainCheckPending: gainPublicationBlocked,
-    radar, rfInputQuality: inputQuality,
+    radar, flightLaw, degradationReasons, laneHealth, rfInputQuality: inputQuality,
     processor: processor && {...processor, receivedAt: radarSession.processorStatus.receivedAt},
     processorFresh: processor !== null,
     errors: [...serviceErrors.values()],

@@ -14,9 +14,11 @@
     while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
     return `${amount.toFixed(unit < 2 ? 0 : 1)} ${units[unit]}`;
   };
-  const configuredSite = site => finite(site?.latitude) && finite(site?.longitude) &&
+  const configuredSite = site => typeof site?.name === 'string' && site.name.trim().length > 0 &&
+    finite(site?.latitude) && finite(site?.longitude) &&
     (Math.abs(site.latitude) > 1e-8 || Math.abs(site.longitude) > 1e-8) &&
-    !/^Set (receiver|transmitter) site$/.test(site.name || '');
+    !/^Set (receiver|transmitter) site$/.test(site.name.trim());
+  const rspDuoMaxLna = fc => fc < 60_000_000 ? 6 : fc < 1_000_000_000 ? 9 : 8;
   const configuredTransmitters = config => {
     if (configuredSite(config.location?.tx)) return true;
     if (config.process?.multi_illuminator?.enabled !== true) return false;
@@ -86,7 +88,8 @@
       }
       if (Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm = 0;
     }
-    return {valid: maxDelayBins >= 2 && maxRangeKm > 0, captureRate, sampleRate: refRate, frequency, cpiSeconds,
+    return {valid: maxDelayBins >= 2 && maxRangeKm > 0, tooLargeCorrelation: correlationSamples >= 64800,
+      captureRate, sampleRate: refRate, frequency, cpiSeconds,
       kmPerBin, dopplerMax, dopplerBins, correlationSamples, maxEffectiveDelayBins, maxDelayBins,
       maxRangeKm, minDelaySpan};
   }
@@ -98,7 +101,9 @@
     const fcMhz = (limits.frequency / 1e6).toFixed(1);
     const fsMsps = (limits.captureRate / 1e6).toFixed(2);
     if (!limits.valid) return {warning: true, limits,
-      text: `At ${fcMhz} MHz and ${fsMsps} MS/s, ±${limits.dopplerMax} Hz leaves too few delay samples. Lower max speed, raise sample rate, or adjust CPI.`};
+      text: limits.tooLargeCorrelation ?
+        `At ${fcMhz} MHz and ${fsMsps} MS/s, ±${limits.dopplerMax} Hz exceeds the correlation FFT size limit. Raise max speed, lower sample rate, or shorten CPI.` :
+        `At ${fcMhz} MHz and ${fsMsps} MS/s, ±${limits.dopplerMax} Hz leaves too few delay samples. Lower max speed, raise sample rate, or adjust CPI.`};
     const result = searchWindow(config, rangeKm, speedMps);
     if (result && result.delayMax > limits.maxDelayBins) return {warning: true, limits,
       text: `${rangeKm} km needs ${result.delayMax} samples, exceeding the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit at ${fcMhz} MHz, ${fsMsps} MS/s, ±${limits.dopplerMax} Hz. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`};
@@ -117,8 +122,113 @@
   let wizardSearchDraft = null;
   let setupQueryHandled = false;
 
+  function ambiguityNeedsAdaptation(config) {
+    const fs = Number(config.capture?.fs), cpi = Number(config.process?.data?.cpi);
+    const amb = config.process?.ambiguity;
+    if (!(fs > 0) || !(cpi > 0) || !amb) return false;
+    let effective = config.process;
+    if (config.process?.delay_reference_sample_rate_hz !== undefined) {
+      try {
+        effective = configProfiles.effectiveDelayConfig(config, fs,
+          {scaleNeighborhoods: config.process?.multi_illuminator?.enabled !== true}).process;
+      } catch (_) { return true; }
+      if ((effective.detection?.nGuard ?? 0) > 32 || (effective.detection?.nTrain ?? 0) > 127) return true;
+    }
+    const cpiSamples = Math.round(cpi * fs);
+    if (cpiSamples < 2000) return true;
+    const dMin = Number(effective.ambiguity?.delayMin), dMax = Number(effective.ambiguity?.delayMax);
+    const fMin = Number(effective.ambiguity?.dopplerMin), fMax = Number(effective.ambiguity?.dopplerMax);
+    if (!finite(dMin) || !finite(dMax) || !finite(fMin) || !finite(fMax) || dMin >= dMax || fMin >= fMax) return true;
+    const middle = (fMin + fMax) / 2;
+    const positiveSteps = Math.max(0, Math.floor((fMax - middle) * (cpiSamples / fs)));
+    const dopplerBins = 1 + 2 * positiveSteps;
+    if (dopplerBins > cpiSamples || dopplerBins > 65535) return true;
+    const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+    if (dMin <= -correlationSamples || dMax >= correlationSamples) return true;
+    const delayBins = dMax - dMin + 1;
+    if (delayBins < 2 || delayBins > 65534) return true;
+    const required = correlationSamples + Math.max(Math.abs(dMin), Math.abs(dMax));
+    if (required > 64800 || delayBins >= 64800) return true;
+    const nGuard = Number(effective.detection?.nGuard ?? 0);
+    if (Number.isInteger(nGuard) && 2 * nGuard + 2 >= delayBins) return true;
+    const minDelay = Number(effective.detection?.minDelay);
+    if (finite(minDelay) && (minDelay < dMin || minDelay > dMax)) return true;
+    const minDoppler = Number(effective.detection?.minDoppler);
+    if (finite(minDoppler) && minDoppler > Math.max(Math.abs(fMin), Math.abs(fMax))) return true;
+    return false;
+  }
+
+  function adaptProvisionalAmbiguity(config, api) {
+    const fs = Number(config.capture?.fs);
+    if (!(fs > 0) || !config.process?.ambiguity) return;
+    if (config.process.delay_reference_sample_rate_hz !== undefined) {
+      let refBroken = false;
+      try {
+        const eff = configProfiles.effectiveDelayConfig(config, fs,
+          {scaleNeighborhoods: config.process?.multi_illuminator?.enabled !== true}).process;
+        if ((eff.detection?.nGuard ?? 0) > 32 || (eff.detection?.nTrain ?? 0) > 127) refBroken = true;
+      } catch (_) { refBroken = true; }
+      if (refBroken) api.set(['process', 'delay_reference_sample_rate_hz'], fs);
+    }
+    let cpi = Number(config.process.data?.cpi) || 0.5;
+    if (Math.round(cpi * fs) < 2000) {
+      cpi = Math.ceil((2000 / fs) * 100) / 100;
+      api.set(['process', 'data', 'cpi'], cpi);
+    }
+    const cpiSamples = Math.round(cpi * fs);
+    const nGuard = Number.isInteger(config.process.detection?.nGuard) ? config.process.detection.nGuard : 4;
+    const minCorr = Math.max(16, 2 * nGuard + 8);
+    const minDopplerBins = Math.max(1, Math.ceil(cpiSamples / 60000));
+    const maxDopplerBins = Math.max(3, Math.min(65535, Math.floor(cpiSamples / minCorr)));
+    const minDopplerHz = Math.max(10, Math.ceil(((Math.max(1, Math.ceil((minDopplerBins - 1) / 2))) / cpi) / 10) * 10);
+    const maxDopplerHz = Math.max(minDopplerHz, Math.floor((((maxDopplerBins - 1) / 2) / cpi) / 10) * 10);
+    const currentDoppler = Math.max(Math.abs(Number(config.process.ambiguity.dopplerMin) || 0),
+      Math.abs(Number(config.process.ambiguity.dopplerMax) || 0)) || 300;
+    const nextDoppler = Math.min(maxDopplerHz, Math.max(minDopplerHz, currentDoppler));
+    const positiveSteps = Math.max(0, Math.floor(nextDoppler * (cpiSamples / fs)));
+    const dopplerBins = 1 + 2 * positiveSteps;
+    const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+    const maxDelay = Math.max(2 * nGuard + 4, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    let refRate = Number(config.process.delay_reference_sample_rate_hz ?? fs);
+    if (refRate !== fs && refRate < fs) {
+      const scaledMax = configProfiles.scaleDelayBin(Math.max(2 * nGuard + 4, Math.floor(maxDelay * refRate / fs)), fs, refRate, true);
+      if (scaledMax > maxDelay) {
+        api.set(['process', 'delay_reference_sample_rate_hz'], fs);
+        refRate = fs;
+      }
+    }
+    const toRaw = eff => refRate === fs ? eff : Math.max(1, Math.floor(eff * refRate / fs));
+    const maxRawDelay = refRate === fs ? Math.max(2 * nGuard + 4, maxDelay) :
+      Math.max(1, toRaw(maxDelay));
+    const curMin = Number(config.process.ambiguity.delayMin ?? 0);
+    const curMax = Number(config.process.ambiguity.delayMax ?? 100);
+    const nextDelayMin = Math.max(-maxRawDelay, Math.min(0, finite(curMin) ? curMin : 0));
+    const nextDelayMax = Math.max(Math.min(maxRawDelay, Math.max(2 * nGuard + 4, nextDelayMin + 2 * nGuard + 3)),
+      Math.min(maxRawDelay, finite(curMax) && curMax > 0 ? curMax : Math.min(maxRawDelay, 100)));
+    api.set(['process', 'ambiguity', 'delayMin'], nextDelayMin);
+    api.set(['process', 'ambiguity', 'delayMax'], nextDelayMax);
+    api.set(['process', 'ambiguity', 'dopplerMin'], -nextDoppler);
+    api.set(['process', 'ambiguity', 'dopplerMax'], nextDoppler);
+    if (config.process.detection) {
+      const md = Number(config.process.detection.minDelay ?? 0);
+      if (md < nextDelayMin || md > nextDelayMax)
+        api.set(['process', 'detection', 'minDelay'], Math.max(nextDelayMin, Math.min(nextDelayMax, md)));
+      const mf = Number(config.process.detection.minDoppler ?? 0);
+      if (mf > nextDoppler) api.set(['process', 'detection', 'minDoppler'], nextDoppler);
+    }
+    if (config.process.clutter && config.process.clutter.followAmbiguity === false) {
+      const cMin = Number(config.process.clutter.delayMin ?? 0);
+      const cMax = Number(config.process.clutter.delayMax ?? 0);
+      if (cMin < nextDelayMin || cMax > nextDelayMax + 1 || cMin >= cMax) {
+        api.set(['process', 'clutter', 'delayMin'], nextDelayMin);
+        api.set(['process', 'clutter', 'delayMax'], nextDelayMax + 1);
+      }
+    }
+  }
+
   function receiverTransitionConflicts(config) {
     const conflicts = [];
+    const device = config.capture?.device || {};
     const multi = config.process?.multi_illuminator;
     if (multi?.enabled === true) {
       const badLane = (multi.illuminators || []).some(lane => lane?.enabled === true &&
@@ -126,14 +236,43 @@
       if (badLane) conflicts.push('multi-illuminator channels exceed this receiver sample rate or passband');
     }
     const count = channels(config);
+    if (device.type === 'Kraken') {
+      const p = config.process || {};
+      const syn = p.reference_synthesis;
+      const dedicatedOverlap = syn?.mode === 'dedicated' &&
+        Array.isArray(device.surveillance_channels) &&
+        device.surveillance_channels.includes(device.reference_channel ?? 0);
+      if (!syn || !syn.mode || !p.surveillance_fusion || dedicatedOverlap)
+        conflicts.push('KrakenSDR array reference and fusion settings need initialization');
+    }
     if (count > 0 && count < 3) {
       const p = config.process || {};
+      const refChannels = p.reference_synthesis?.channels;
+      const badRefChannels = Array.isArray(refChannels) &&
+        (refChannels.length > 1 || refChannels.some(ch => ch >= count));
       if (p.bearing?.enable === true ||
           ['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(p.surveillance_fusion?.mode) ||
           p.reference_synthesis?.mode === 'array_eigenbeam' ||
+          badRefChannels ||
+          p.surveillance_fusion?.manifold_file !== undefined ||
+          p.bearing?.manifold_file !== undefined ||
+          p.bearing?.reference_anchor === 'fixed_site_projected' ||
+          p.bearing?.manifold_recorder?.enabled === true ||
+          p.bearing?.manifold_recorder?.enabled === 'on' ||
+          p.reference_synthesis?.target_protection_enabled === true ||
           p.tracker?.beam_tolerance !== undefined)
         conflicts.push('multi-antenna array processing requires at least 3 channels');
     }
+    const fc = Number(config.capture?.fc);
+    if (device.type === 'RspDuo' && finite(fc) && fc > 2_000_000_000)
+      conflicts.push('center frequency exceeds the RSPduo 2,000 MHz upper limit');
+    if (device.type === 'HackRF' && finite(fc) && fc > 0 && fc < 1_000_000)
+      conflicts.push('center frequency is below the HackRF 1 MHz lower limit');
+    if (device.type === 'RspDuo' && finite(fc) && fc > 0 && fc <= 2_000_000_000 &&
+        Number(device.lnaState) > rspDuoMaxLna(fc))
+      conflicts.push('LNA state exceeds the allowed maximum for this frequency band');
+    if (device.type && device.type !== 'Unconfigured' && ambiguityNeedsAdaptation(config))
+      conflicts.push('delay and Doppler limits exceed this receiver sample rate or frequency');
     return conflicts;
   }
 
@@ -197,12 +336,14 @@
       const hardwareFields = device.type === 'HackRF' ?
         `<div class="setup-wizard-fields"><label class="setup-wizard-field">Reference HackRF serial<input data-receiver-field="serial.0" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? cleanSerial(device.serial[0]) : '')}"></label><label class="setup-wizard-field">Surveillance HackRF serial<input data-receiver-field="serial.1" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? cleanSerial(device.serial[1]) : '')}"></label></div>` :
         !hardwareReady && device.type === 'Usrp' ?
-          `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(device.address || 'type=b200')}"></label></div>` :
+          `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(device.address || 'type=b200')}"></label><label class="setup-wizard-field">USRP subdevice<input data-receiver-field="subdev" placeholder="A:A A:B" value="${valueAttr(device.subdev || 'A:A A:B')}"></label></div>` :
         !hardwareReady && device.type === 'Kraken' ?
-          `<div class="setup-wizard-fields"><label class="setup-wizard-field">Heimdall host<input data-receiver-field="heimdall.host" placeholder="127.0.0.1" value="${valueAttr(device.heimdall?.host || '127.0.0.1')}"></label><label class="setup-wizard-field">IQ stream port<input data-receiver-field="heimdall.port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.port || 5000)}"></label></div>` : '';
+          `<div class="setup-wizard-fields"><label class="setup-wizard-field">Heimdall host<input data-receiver-field="heimdall.host" placeholder="127.0.0.1" value="${valueAttr(device.heimdall?.host || '127.0.0.1')}"></label><label class="setup-wizard-field">IQ stream port<input data-receiver-field="heimdall.port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.port || 8091)}"></label><label class="setup-wizard-field">Control port<input data-receiver-field="heimdall.control_port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.control_port || 8092)}"></label></div>` : '';
       const conflicts = receiverTransitionConflicts(config);
+      const conflictSummary = conflicts.length ?
+        conflicts.join('; ').replace(/^[a-z]/, ch => ch.toUpperCase()) : '';
       const conflictPrompt = conflicts.length ?
-        `<div class="setup-wizard-readiness warning"><strong>Previous receiver settings need adjustment.</strong> ${escape(conflicts.join('; '))}.<div style="margin-top:8px"><button type="button" class="button-secondary" data-wizard-adapt-receiver>Adapt incompatible settings for ${escape(selected?.label || device.type || 'this receiver')}</button></div></div>` : '';
+        `<div class="setup-wizard-readiness warning"><strong>Previous receiver settings need adjustment.</strong> ${escape(conflictSummary)}.<div style="margin-top:8px"><button type="button" class="button-secondary" data-wizard-adapt-receiver>Adapt incompatible settings for ${escape(selected?.label || device.type || 'this receiver')}</button></div></div>` : '';
       const placeholderOption = !selected ? '<option value="" selected disabled>Choose a receiver…</option>' : '';
       return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${placeholderOption}${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}${conflictPrompt}${hardwareFields}`;
     }
@@ -239,7 +380,7 @@
     const automatic = wizardAutomatic || recommendedAutomatic();
     const receiverLabel = profiles.find(profile => profile.type === config.capture?.device?.type)?.label || config.capture?.device?.type || 'Unconfigured';
     const option = (key, label) => `<label><input data-wizard-automatic="${key}" type="checkbox"${checked(automatic[key])}><span>${label}</span><strong class="setup-recommended">RECOMMENDED</strong></label>`;
-    return `<h2>Review setup</h2><p>Finish applies these settings and starts the radar.</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : 'Needs attention'}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
+    return `<h2>Review setup</h2><p>Finish applies these settings and starts the radar.</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : escape(item.detail || 'Needs attention')}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
   }
 
   function mountWizard(target, api) {
@@ -249,14 +390,15 @@
     const checks = wizardChecks(config, profiles);
     wizardStep = Math.max(0, Math.min(checks.length - 1, wizardStep));
     const locked = index => index > 0 && checks.slice(0, index).some(item => !item.complete);
+    const receiverMissing = wizardStep === 0 && !profiles.some(profile => profile.type === config.capture?.device?.type);
     const dialog = target.ownerDocument.createElement('dialog');
     dialog.className = 'setup-wizard';
     dialog.setAttribute('aria-labelledby', 'setup-wizard-title');
-    dialog.innerHTML = `<div class="setup-wizard-shell"><aside><div><strong id="setup-wizard-title">VectorWarp setup</strong><small>Step ${wizardStep + 1} of ${checks.length}</small></div><nav aria-label="Setup steps">${checks.map((item, index) => `<button type="button" data-wizard-step="${index}" class="${index === wizardStep ? 'active' : ''} ${item.complete ? 'complete' : ''}"${index === wizardStep ? ' aria-current="step"' : ''}${locked(index) ? ' disabled' : ''}><span>${item.complete ? '✓' : index + 1}</span>${escape(item.title)}</button>`).join('')}</nav></aside><section class="setup-wizard-content">${wizardPanel(config, wizardStep, profiles)}<p class="setup-wizard-notice" role="status"${wizardNotice ? '' : ' hidden'}>${escape(wizardNotice)}</p><p class="setup-wizard-error" role="alert"${wizardError ? '' : ' hidden'}>${escape(wizardError)}</p><footer><button type="button" class="button-secondary" data-wizard-close>Cancel</button><span></span>${wizardStep ? '<button type="button" class="button-secondary" data-wizard-back>Back</button>' : ''}<button type="button" class="button-primary" data-wizard-next>${wizardStep === checks.length - 1 ? 'Finish & Start radar' : 'Save step & Continue'}</button></footer></section></div>`;
+    dialog.innerHTML = `<div class="setup-wizard-shell"><aside><div><strong id="setup-wizard-title">VectorWarp setup</strong><small>Step ${wizardStep + 1} of ${checks.length}</small></div><nav aria-label="Setup steps">${checks.map((item, index) => `<button type="button" data-wizard-step="${index}" class="${index === wizardStep ? 'active' : ''} ${item.complete ? 'complete' : ''}"${index === wizardStep ? ' aria-current="step"' : ''}${locked(index) ? ' disabled' : ''}><span>${item.complete ? '✓' : index + 1}</span>${escape(item.title)}</button>`).join('')}</nav></aside><section class="setup-wizard-content">${wizardPanel(config, wizardStep, profiles)}<p class="setup-wizard-notice" role="status"${wizardNotice ? '' : ' hidden'}>${escape(wizardNotice)}</p><p class="setup-wizard-error" role="alert"${wizardError ? '' : ' hidden'}>${escape(wizardError)}</p><footer><button type="button" class="button-secondary" data-wizard-close>Cancel</button><span></span>${wizardStep ? '<button type="button" class="button-secondary" data-wizard-back>Back</button>' : ''}<button type="button" class="button-primary" data-wizard-next${receiverMissing ? ' disabled' : ''}>${wizardStep === checks.length - 1 ? 'Finish & Start radar' : 'Save step & Continue'}</button></footer></section></div>`;
     target.appendChild(dialog);
     const close = (revert = false) => {
       const snapshot = wizardSnapshot;
-      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardSearchDraft = null; wizardError = '';
+      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardSearchDraft = null; wizardError = ''; wizardNotice = '';
       if (typeof dialog.close === 'function') dialog.close(); dialog.remove();
       if (revert && snapshot && typeof api.restoreDraft === 'function') api.restoreDraft(snapshot);
       target.querySelector('[data-start-setup]')?.focus();
@@ -264,25 +406,87 @@
     dialog.querySelector('[data-wizard-close]').addEventListener('click', () => close(true));
     dialog.querySelector('[data-wizard-receiver]')?.addEventListener('change', event => {
       wizardError = '';
+      wizardNotice = '';
       wizardSearchDraft = null;
       api.switchReceiver(event.currentTarget.value);
     });
     dialog.querySelector('[data-wizard-adapt-receiver]')?.addEventListener('click', () => {
       wizardError = '';
+      const device = config.capture?.device || {};
       if (config.process?.multi_illuminator?.enabled === true) {
         const badLane = (config.process.multi_illuminator.illuminators || []).some(lane => lane?.enabled === true &&
           configProfiles.channelizerPreview(config, lane).errors.length > 0);
-        if (badLane) api.set(['process', 'multi_illuminator', 'enabled'], false);
+        if (badLane) {
+          api.set(['process', 'multi_illuminator', 'enabled'], false);
+          if (config.process.multi_illuminator.experimental_fm_reference_quality_filter === true)
+            api.set(['process', 'multi_illuminator', 'experimental_fm_reference_quality_filter'], false);
+        }
+      }
+      if (device.type === 'Kraken') {
+        const krakenProfile = profiles.find(item => item.type === 'Kraken');
+        if (krakenProfile?.process) {
+          for (const key of ['reference_synthesis', 'surveillance_fusion']) {
+            if (!config.process?.[key] && krakenProfile.process[key])
+              api.set(['process', key], JSON.parse(JSON.stringify(krakenProfile.process[key])));
+          }
+        }
+        if (config.process?.reference_synthesis?.mode === 'dedicated') {
+          const refCh = Number.isInteger(device.reference_channel) ? device.reference_channel : 0;
+          api.set(['process', 'reference_synthesis', 'channels'], [refCh]);
+          if (Array.isArray(device.surveillance_channels))
+            api.set(['capture', 'device', 'surveillance_channels'],
+              device.surveillance_channels.filter(ch => ch !== refCh));
+        }
       }
       if (channels(config) < 3) {
-        if (config.process?.bearing?.enable === true) api.set(['process', 'bearing', 'enable'], false);
-        if (['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(config.process?.surveillance_fusion?.mode))
-          api.set(['process', 'surveillance_fusion', 'mode'], 'noncoherent');
-        if (config.process?.reference_synthesis?.mode === 'array_eigenbeam')
-          api.set(['process', 'reference_synthesis', 'mode'], 'dedicated');
+        if (config.process?.bearing) {
+          if (config.process.bearing.enable === true) api.set(['process', 'bearing', 'enable'], false);
+          if (config.process.bearing.manifold_file !== undefined) delete config.process.bearing.manifold_file;
+          if (config.process.bearing.reference_anchor === 'fixed_site_projected')
+            api.set(['process', 'bearing', 'reference_anchor'], 'live_eigenbeam');
+          if (config.process.bearing.manifold_recorder &&
+              (config.process.bearing.manifold_recorder.enabled === true ||
+               config.process.bearing.manifold_recorder.enabled === 'on'))
+            api.set(['process', 'bearing', 'manifold_recorder', 'enabled'], 'auto');
+        }
+        if (config.process?.surveillance_fusion) {
+          if (['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(config.process.surveillance_fusion.mode))
+            api.set(['process', 'surveillance_fusion', 'mode'], 'noncoherent');
+          if (config.process.surveillance_fusion.manifold_file !== undefined)
+            delete config.process.surveillance_fusion.manifold_file;
+          if (config.process.surveillance_fusion.mode === 'noncoherent') {
+            if (config.process.surveillance_fusion.effective_beam_trials !== undefined)
+              delete config.process.surveillance_fusion.effective_beam_trials;
+          } else if (config.process.surveillance_fusion.beams !== undefined &&
+              config.process.surveillance_fusion.effective_beam_trials > config.process.surveillance_fusion.beams) {
+            api.set(['process', 'surveillance_fusion', 'effective_beam_trials'], config.process.surveillance_fusion.beams);
+          }
+        }
+        if (config.process?.reference_synthesis) {
+          if (config.process.reference_synthesis.mode !== 'dedicated')
+            api.set(['process', 'reference_synthesis', 'mode'], 'dedicated');
+          if (Array.isArray(config.process.reference_synthesis.channels))
+            api.set(['process', 'reference_synthesis', 'channels'], [0]);
+          if (config.process.reference_synthesis.target_protection_enabled === true)
+            api.set(['process', 'reference_synthesis', 'target_protection_enabled'], false);
+        }
         if (config.process?.tracker?.beam_tolerance !== undefined)
           delete config.process.tracker.beam_tolerance;
+        if (config.process?.performance?.acceleration === 'gpu-resident')
+          configProfiles.applyProcessingMode(config, 'automatic');
       }
+      const fc = Number(config.capture?.fc);
+      if (device.type === 'RspDuo' && finite(fc) && fc > 2_000_000_000)
+        api.set(['capture', 'fc'], 509_000_000);
+      if (device.type === 'HackRF' && finite(fc) && fc > 0 && fc < 1_000_000)
+        api.set(['capture', 'fc'], 509_000_000);
+      if (device.type === 'RspDuo') {
+        const nextFc = Number(config.capture?.fc);
+        const maxLna = rspDuoMaxLna(nextFc);
+        if (Number(device.lnaState) > maxLna) api.set(['capture', 'device', 'lnaState'], maxLna);
+      }
+      if (ambiguityNeedsAdaptation(config)) adaptProvisionalAmbiguity(config, api);
+      wizardSearchDraft = null;
       wizardNotice = 'Incompatible settings from the previous receiver were adjusted for this draft.';
       api.refresh();
     });
@@ -291,11 +495,25 @@
     });
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(true); });
     dialog.querySelectorAll('[data-wizard-step]').forEach(button => button.addEventListener('click', () => {
+      wizardError = ''; wizardNotice = '';
       wizardStep = Number(button.dataset.wizardStep); render(target, api);
     }));
     dialog.querySelectorAll('[data-wizard-automatic]').forEach(input =>
-      input.addEventListener('change', () => { wizardAutomatic[input.dataset.wizardAutomatic] = input.checked; }));
+      input.addEventListener('change', () => {
+        const key = input.dataset.wizardAutomatic;
+        wizardAutomatic[key] = input.checked;
+        if (key === 'detection' && !input.checked) {
+          wizardAutomatic.tracker = false;
+          const trackerBox = dialog.querySelector('[data-wizard-automatic="tracker"]');
+          if (trackerBox) trackerBox.checked = false;
+        } else if (key === 'tracker' && input.checked) {
+          wizardAutomatic.detection = true;
+          const detectionBox = dialog.querySelector('[data-wizard-automatic="detection"]');
+          if (detectionBox) detectionBox.checked = true;
+        }
+      }));
     dialog.querySelector('[data-wizard-back]')?.addEventListener('click', () => {
+      wizardError = ''; wizardNotice = '';
       wizardStep -= 1; render(target, api);
     });
     if (wizardStep === 3) {
@@ -322,12 +540,15 @@
     dialog.querySelector('[data-wizard-next]').addEventListener('click', async event => {
       if (wizardBusy) return;
       wizardBusy = true; wizardError = '';
+      const errorNode = dialog.querySelector('.setup-wizard-error');
+      if (errorNode) { errorNode.hidden = true; errorNode.textContent = ''; }
       const next = event.currentTarget;
       next.disabled = true; next.textContent = wizardStep === checks.length - 1 ? 'Starting…' : 'Saving…';
       let advance = true;
       try {
       if (wizardStep === 0) {
         const type = dialog.querySelector('[data-wizard-receiver]').value;
+        if (!type) throw new Error('Choose a receiver before continuing.');
         if (type !== config.capture?.device?.type) await api.switchReceiver(type);
         dialog.querySelectorAll('[data-receiver-field]').forEach(input => {
           const path = input.dataset.receiverField.split('.').map(part =>
@@ -339,15 +560,38 @@
           throw new Error('Complete the required receiver hardware fields before continuing.');
         wizardVisited.add(0);
       } else if (wizardStep === 1) {
-        api.set(['capture','fc'], configProfiles.scaledInputNumber(dialog.querySelector('[data-wizard-fc]').value, 1e6));
-        api.set(['capture','fs'], configProfiles.scaledInputNumber(dialog.querySelector('[data-wizard-fs]').value, 1e6));
+        const fcRaw = dialog.querySelector('[data-wizard-fc]').value;
+        const fsRaw = dialog.querySelector('[data-wizard-fs]').value;
+        const fcHz = fcRaw === '' ? NaN : configProfiles.scaledInputNumber(fcRaw, 1e6);
+        const fsHz = fsRaw === '' ? NaN : configProfiles.scaledInputNumber(fsRaw, 1e6);
+        if (!finite(fcHz) || fcHz <= 0) throw new Error('Enter a valid center frequency in MHz.');
+        if (!finite(fsHz) || fsHz <= 0) throw new Error('Enter a valid sample rate in MS/s.');
+        api.set(['capture','fc'], fcHz);
+        api.set(['capture','fs'], fsHz);
+        if (config.capture?.device?.type === 'RspDuo') {
+          const maxLna = rspDuoMaxLna(fcHz);
+          if (Number(config.capture.device.lnaState) > maxLna)
+            api.set(['capture', 'device', 'lnaState'], maxLna);
+        }
+        if (ambiguityNeedsAdaptation(config)) adaptProvisionalAmbiguity(config, api);
         wizardSearchDraft = null;
         wizardVisited.add(1);
       } else if (wizardStep === 2) {
-        dialog.querySelectorAll('[data-site]').forEach(input => {
+        const siteInputs = [...dialog.querySelectorAll('[data-site]')];
+        for (const input of siteInputs) {
+          const [role, key] = input.dataset.site.split('.');
+          if (key === 'name') {
+            if (!input.value.trim()) throw new Error(`Enter a ${role === 'rx' ? 'receiver' : 'transmitter'} site name.`);
+          } else if (input.value.trim() === '' || !finite(Number(input.value))) {
+            throw new Error(`Enter a valid numeric ${key} for the ${role === 'rx' ? 'receiver' : 'transmitter'} site.`);
+          }
+        }
+        siteInputs.forEach(input => {
           const [role, key] = input.dataset.site.split('.');
           api.set(['location', role, key], key === 'name' ? input.value.trim() : Number(input.value));
         });
+        if (!configuredSite(config.location?.rx) || !configuredTransmitters(config))
+          throw new Error('Enter valid non-zero receiver and illuminator coordinates before continuing.');
         wizardVisited.add(2);
       } else if (wizardStep === 3) {
         const cpiRaw = dialog.querySelector('[data-wizard-cpi]').value;
@@ -364,7 +608,9 @@
         const limits = searchWindowLimits(config, speedMps, cpiValue);
         const result = searchWindow(config, rangeKm, speedMps);
         if (limits && !limits.valid)
-          throw new Error(`Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) leaves too few delay samples for this frequency, sample rate, and CPI. Lower max speed or raise sample rate.`);
+          throw new Error(limits.tooLargeCorrelation ?
+            `Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) exceeds the correlation FFT size limit for this sample rate and CPI. Raise max speed, lower sample rate, or shorten CPI.` :
+            `Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) leaves too few delay samples for this frequency, sample rate, and CPI. Lower max speed or raise sample rate.`);
         if (limits && result && result.delayMax > limits.maxDelayBins)
           throw new Error(`Maximum range ${rangeKm} km (${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit for this frequency, sample rate, and speed. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`);
         const scaleBin = (bin, up) => !limits || limits.sampleRate === limits.captureRate ? bin :
@@ -403,6 +649,8 @@
         const automatic = wizardAutomatic || recommendedAutomatic();
         api.set(['process','detection','enable'], automatic.detection);
         api.set(['process','tracker','enable'], automatic.tracker);
+        if (!automatic.tracker && config.process?.tracker?.initiate?.doppler_ridge_clutter?.enable === true)
+          api.set(['process','tracker','initiate','doppler_ridge_clutter','enable'], false);
         api.set(['truth','adsb','enabled'], automatic.adsb);
         if (config.capture?.aircraft_clips)
           api.set(['capture','aircraft_clips','enabled'], automatic.clips);
@@ -417,6 +665,7 @@
           'This step could not be saved. Correct the highlighted setting and try again.');
         wizardSnapshot = JSON.parse(JSON.stringify(api.getConfig()));
         if (wizardStep === 3) wizardSearchDraft = null;
+        wizardNotice = '';
         wizardStep += 1;
         api.refresh();
       }
@@ -462,6 +711,7 @@
         api.refresh();
         return;
       }
+      const wasUnconfigured = api.getConfig().capture?.device?.type === 'Unconfigured';
       button.disabled = true; button.textContent = 'Looking for SDR…';
       wizardError = ''; wizardNotice = '';
       try {
@@ -469,19 +719,25 @@
           await api.discoverReceivers() : [];
         if (detected.length === 1) {
           const receiver = detected[0];
-          if (receiver.type !== api.getConfig().capture?.device?.type)
+          if (wasUnconfigured) {
             await api.switchReceiver(receiver.type);
-          wizardNotice = `${receiver.label || receiver.type} was detected and selected automatically.`;
+            wizardNotice = `${receiver.label || receiver.type} was detected and selected automatically.`;
+          } else if (receiver.type === api.getConfig().capture?.device?.type) {
+            wizardNotice = `${receiver.label || receiver.type} is connected.`;
+          }
         } else if (detected.length > 1) {
           wizardNotice = `${detected.length} supported receivers were detected. Choose the one to use.`;
-        } else wizardNotice = 'No supported receiver was detected automatically. Choose one to configure manually.';
+        } else if (wasUnconfigured) {
+          wizardNotice = 'No supported receiver was detected automatically. Choose one to configure manually.';
+        }
       } catch (error) {
-        wizardNotice = 'Automatic receiver detection was unavailable. You can still choose a receiver manually.';
+        if (wasUnconfigured)
+          wizardNotice = 'Automatic receiver detection was unavailable. You can still choose a receiver manually.';
       }
       wizardOpen = true;
       wizardAutomatic = recommendedAutomatic();
       const refreshedChecks = wizardChecks(api.getConfig(), api.receiverProfiles()).slice(0, 5);
-      wizardStep = refreshedChecks.findIndex(item => !item.complete);
+      wizardStep = wasUnconfigured ? 0 : refreshedChecks.findIndex(item => !item.complete);
       if (wizardStep < 0) wizardStep = refreshedChecks.length;
       api.refresh();
     });

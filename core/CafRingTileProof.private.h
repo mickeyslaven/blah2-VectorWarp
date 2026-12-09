@@ -148,7 +148,7 @@ class CafRingTileProof {
       q.queryType=VK_QUERY_TYPE_TIMESTAMP;q.queryCount=6;
       if(vkCreateQueryPool(ctx.device,&q,nullptr,&queries)!=VK_SUCCESS)queries=VK_NULL_HANDLE;
     }
-    ~DeviceTimestamps(){if(queries)vkDestroyQueryPool(ctx.device,queries,nullptr);}
+    ~DeviceTimestamps(){ctx.quarantine.retireQueryPool(ctx.device,queries);}
     void begin(VkCommandBuffer cb)const{
       if(!queries)return;
       vkCmdResetQueryPool(cb,queries,0,6);
@@ -231,6 +231,7 @@ class CafRingTileProof {
     check(vkBeginCommandBuffer(cb,&start),"CAF command begin"); record(cb);
     check(vkEndCommandBuffer(cb),"CAF command end");
     try {gpu_reference::submitAndWait(ctx_,cb,stage);}
+    catch(const blah2_vk_quarantine::GpuFenceTimeoutError&){throw;}
     catch(const std::exception& e){throw CafRingSubmissionFailure(e.what());}
   }
   void boundedBuffers(uint64_t meta,uint64_t weights,uint64_t output) const {

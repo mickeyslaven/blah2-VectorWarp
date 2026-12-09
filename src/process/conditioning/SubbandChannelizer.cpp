@@ -299,6 +299,13 @@ SubbandChannelizer::Output SubbandChannelizer::process_impl(
       }
     }
     fftw_execute(fft_->forward);
+    for (std::size_t channel = 0; channel < channelCount_; ++channel) {
+      const std::size_t dc = channel * fft_->size;
+      if (!std::isfinite(fft_->work[dc][0]) || !std::isfinite(fft_->work[dc][1])) {
+        reset();
+        throw blah2::RecoverableCpiFault("Subband channelizer received non-finite IQ sample");
+      }
+    }
     for (std::size_t channel = 0; channel < channelCount_; ++channel)
       for (std::size_t index = 0; index < fft_->size; ++index)
       {

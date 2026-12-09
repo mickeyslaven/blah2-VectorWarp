@@ -329,7 +329,7 @@ async function main(argv = process.argv.slice(2)) {
     processorProgress: processorProgress(processorPid),
     lastFrameAt: status?.lastFrameAt ?? null}, previous);
   const next = {...previous, ...decision.state, configRevision: document.revision,
-    lastProbeAt: Date.now(), lastProbeReason: evidenceErrors && decision.action === 'none'
+    lastProbeAt: Date.now(), lastProbeReason: evidenceErrors && !decision.action
       ? 'evidence-statistics-unavailable' : decision.reason};
   if (evidenceErrors) next.evidenceErrors = evidenceErrors;
   else delete next.evidenceErrors;

@@ -154,7 +154,10 @@ function renderDetectionSettings() {
     {value: 'research', label: 'Maximum sensitivity — research (many false alarms)'},
     {value: 'custom', label: 'Custom'}
   ], configProfiles.detectionSensitivity(activeConfig), value => {
-    if (value !== 'custom') applyComposite(config => configProfiles.applyDetectionSensitivity(config, value));
+    if (value !== 'custom') {
+      applyComposite(config => configProfiles.applyDetectionSensitivity(config, value));
+      renderEditor();
+    }
   });
   body.appendChild(compositeField('Detection sensitivity',
     'Changes the whole-bank false-alarm probability. Weak targets admits more noise; it does not create signal that is absent.',
@@ -198,13 +201,16 @@ function renderInterferenceRejectionSettings() {
     selectInput([{value: 'physical', label: 'Fixed physical distance'},
       {value: 'legacy', label: 'Legacy lane-local sample bins'}],
     activeConfig.process.delay_reference_sample_rate_hz === undefined ? 'legacy' : 'physical',
-    value => applyComposite(config => {
-      if (value === 'legacy') delete config.process.delay_reference_sample_rate_hz;
-      else config.process.delay_reference_sample_rate_hz =
-        configProfiles.legacyDelayReferenceRate(config) ||
-        config.process.multi_illuminator?.illuminators?.find(lane => lane?.enabled === true)?.output_sample_rate_hz ||
-        config.capture.fs;
-    }))));
+    value => {
+      applyComposite(config => {
+        if (value === 'legacy') delete config.process.delay_reference_sample_rate_hz;
+        else config.process.delay_reference_sample_rate_hz =
+          configProfiles.legacyDelayReferenceRate(config) ||
+          config.process.multi_illuminator?.illuminators?.find(lane => lane?.enabled === true)?.output_sample_rate_hz ||
+          config.capture.fs;
+      });
+      renderEditor();
+    })));
   if (activeConfig.process.delay_reference_sample_rate_hz !== undefined)
     body.appendChild(field(activeConfig.process.delay_reference_sample_rate_hz,
       ['process', 'delay_reference_sample_rate_hz']));
@@ -266,10 +272,13 @@ function renderTrackerSettings() {
     'Turn repeated detections into persistent tracks without changing detector sensitivity.');
   details.open = true;
   body.appendChild(field(tracker.enable, ['process', 'tracker', 'enable']));
-  body.appendChild(field(tracker.profile ?? 'balanced', ['process', 'tracker', 'profile']));
+  body.appendChild(field(tracker.profile ?? 'permissive', ['process', 'tracker', 'profile']));
   const {details: tuning, fields} = compositeTuning('Track confirmation and lifetime');
-  for (const key of ['M', 'N', 'min_snr_db', 'maxAcc', 'acceleration_model'])
-    if (tracker.initiate?.[key] !== undefined) fields.appendChild(field(tracker.initiate[key], ['process', 'tracker', 'initiate', key]));
+  for (const key of ['M', 'N', 'min_snr_db', 'maxAcc', 'acceleration_model']) {
+    const val = (key === 'min_snr_db' && tracker.profile === undefined && tracker.initiate?.min_snr_db === undefined)
+      ? 7 : tracker.initiate?.[key];
+    if (val !== undefined) fields.appendChild(field(val, ['process', 'tracker', 'initiate', key]));
+  }
   fields.appendChild(field(tracker.delete, ['process', 'tracker', 'delete']));
   body.appendChild(tuning);
   const ridge = tracker.initiate?.doppler_ridge_clutter;
@@ -371,14 +380,9 @@ function experimentalSettingPath(path) {
 }
 
 function exposeLegacyTrackerProfile(config) {
-  const tracker = config?.process?.tracker;
-  if (!tracker || tracker.profile !== undefined) return config;
-  // Released configurations predate profiles and are behaviorally permissive.
-  // Make that safe legacy choice visible without changing it merely by opening
-  // Settings. A later explicit save persists the selected profile.
-  tracker.profile = 'permissive';
-  if (tracker.initiate && tracker.initiate.min_snr_db === undefined)
-    tracker.initiate.min_snr_db = 7;
+  // Legacy configurations omitting tracker.profile are behaviorally permissive.
+  // Render that default in renderTrackerSettings() without mutating activeConfig
+  // on load so display-only saves still match the on-disk config.
   return config;
 }
 function refreshSetupAssistant() {
@@ -718,8 +722,16 @@ function normalizeKrakenChannels(config, previousCount = null) {
   geometryEditor?.invalidate(device.array_geometry);
   const synthesis = config.process?.reference_synthesis;
   const count = device.channel_count;
-  if (!Number.isInteger(count) || count < 2 || count > 8 || !synthesis)
+  if (!Number.isInteger(count) || count < 2 || count > 8)
     return config;
+  if (Array.isArray(device.heimdall?.channel_gains) && device.heimdall.channel_gains.length !== count) {
+    const existing = device.heimdall.channel_gains;
+    const fill = existing.length ? existing[existing.length - 1] :
+      (typeof device.heimdall.gain === 'number' && device.heimdall.gain >= 0 ? device.heimdall.gain : 0);
+    device.heimdall.channel_gains = Array.from({length: count}, (_, idx) =>
+      idx < existing.length ? existing[idx] : fill);
+  }
+  if (!synthesis) return config;
   // Preserve explicit channel identities. Invalid/out-of-range mappings remain
   // visible for repair instead of selecting a different physical reference.
   return config;
@@ -847,21 +859,37 @@ function experimentalSettingCapability(path, config = activeConfig, fieldRules =
 function updateProcessingControlAvailability(root = document.getElementById('config-fields')) {
   if (!root || !activeConfig) return;
   const available = processingControlCapabilities();
-  const permits = path => experimentalSettingCapability(path)?.available ?? (
-    path.startsWith('process.bearing.manifold_recorder.') ? available.manifoldRecorder :
-    path.startsWith('process.reference_synthesis.') ? available.topology.referenceConstruction.available &&
-      available.topology.referenceMode === 'array_eigenbeam' :
-    path.startsWith('process.detection.track_before_detect.') ?
-    (path.endsWith('.fractional_delay') ? available.fractional : available.tbd) :
-    path.startsWith('process.tracker.initiate.stationary_clutter.') ? available.stationary :
-    path === 'process.tracker.gpu_capacity' ? available.capacity :
-    path === 'process.tracker.beam_tolerance' ? available.beamTolerance :
-    path.startsWith('process.bearing.') ? available.bearing :
-    ['process.detection.integration_cpis', 'process.detection.integration_motion_bins'].includes(path) ? available.integration :
-    path === 'capture.device.agcSetPoint' && activeConfig.capture?.device?.type === 'RspDuo' ?
-      Number(activeConfig.capture.device.bandwidthNumber) > 0 :
-    path === 'capture.device.gainReduction' && activeConfig.capture?.device?.type === 'RspDuo' ?
-      Number(activeConfig.capture.device.bandwidthNumber) === 0 : null);
+  const permits = path => {
+    const experimental = experimentalSettingCapability(path);
+    if (experimental) return experimental.available;
+    const count = available.topology.channelCount;
+    if (path === 'process.reference_synthesis.mode') {
+      if (activeConfig.process?.reference_synthesis?.mode === 'array_eigenbeam' && count < 3) return true;
+      return available.topology.referenceConstruction.available;
+    }
+    if (path === 'process.reference_synthesis.channels') {
+      const ch = activeConfig.process?.reference_synthesis?.channels;
+      if (Array.isArray(ch) && (ch.length > 1 || ch.some(v => v >= count)) && count < 3) return true;
+      return available.topology.referenceConstruction.available && available.topology.referenceMode === 'array_eigenbeam';
+    }
+    if (path === 'process.reference_synthesis.target_protection_enabled' &&
+        activeConfig.process?.reference_synthesis?.target_protection_enabled === true) return true;
+    return (
+      path.startsWith('process.bearing.manifold_recorder.') ? available.manifoldRecorder :
+      path.startsWith('process.reference_synthesis.') ? available.topology.referenceConstruction.available &&
+        available.topology.referenceMode === 'array_eigenbeam' :
+      path.startsWith('process.detection.track_before_detect.') ?
+      (path.endsWith('.fractional_delay') ? available.fractional : available.tbd) :
+      path.startsWith('process.tracker.initiate.stationary_clutter.') ? available.stationary :
+      path === 'process.tracker.gpu_capacity' ? available.capacity :
+      path === 'process.tracker.beam_tolerance' ? available.beamTolerance :
+      path.startsWith('process.bearing.') ? available.bearing :
+      ['process.detection.integration_cpis', 'process.detection.integration_motion_bins'].includes(path) ? available.integration :
+      path === 'capture.device.agcSetPoint' && activeConfig.capture?.device?.type === 'RspDuo' ?
+        Number(activeConfig.capture.device.bandwidthNumber) > 0 :
+      path === 'capture.device.gainReduction' && activeConfig.capture?.device?.type === 'RspDuo' ?
+        Number(activeConfig.capture.device.bandwidthNumber) === 0 : null);
+  };
   const reasonFor = path => experimentalSettingCapability(path)?.reason || (path.startsWith('process.bearing.manifold_recorder.') ?
       (available.laneIntegration ? 'Live calibration capture is single-lane; use RF/rate/site-matched calibration files for each illuminator.' :
         available.topology.appliedGainReason || available.topology.spatialProcessing.reason ||
@@ -939,7 +967,10 @@ function updateProcessingControlAvailability(root = document.getElementById('con
     note = document.createElement('p'); note.id = 'processing-capability-note';
     note.className = 'config-capability-note'; root.prepend(note);
   }
-  note.textContent = `${firstReason} Saved values are preserved.`;
+  let formattedReason = String(firstReason || '').trim();
+  if (/^[a-z]/.test(formattedReason)) formattedReason = `Spatial processing ${formattedReason}`;
+  if (formattedReason && !/[.!?]$/.test(formattedReason)) formattedReason += '.';
+  note.textContent = `${formattedReason} Saved values are preserved.`;
 }
 
 function receiverSpecificProcessPath(path) {
@@ -1083,7 +1114,7 @@ function arrayInput(value, path) {
     key === 'process.reference_synthesis.channels';
   wrapper.className = channelList ? 'channel-choice-grid' : 'array-inputs';
   if (channelList) {
-    const count = activeConfig.capture?.device?.channel_count || value.length;
+    const count = processingControlCapabilities().topology.channelCount || value.length;
     const dedicatedReference = key === 'process.reference_synthesis.channels' &&
       activeConfig.process?.reference_synthesis?.mode === 'dedicated';
     for (let channel = 0; channel < count; channel += 1) {
@@ -1241,6 +1272,8 @@ function illuminatorListInput(value, path) {
     anchor.value = String(items.length);
     wrapper.replaceChildren(anchor);
     const grouping = activeConfig.process.multi_illuminator.transmitter_site_grouping || 'automatic';
+    const groupingRow = document.createElement('div');
+    groupingRow.className = 'illuminator-grouping-row';
     const groupingLabel = document.createElement('label');
     groupingLabel.textContent = 'Transmitter-site grouping';
     const groupingSelect = selectInput([
@@ -1251,17 +1284,18 @@ function illuminatorListInput(value, path) {
       renderEditor();
     });
     groupingSelect.title = 'Channels with the same site ID share one transmitter geometry. Different IDs remain independent. Automatic mode uses coordinate proximity only when an ID is blank.';
-    groupingLabel.appendChild(groupingSelect); wrapper.appendChild(groupingLabel);
+    groupingLabel.appendChild(groupingSelect); groupingRow.appendChild(groupingLabel);
     const radiusLabel = document.createElement('label');
     radiusLabel.textContent = 'Automatic co-location radius (m)';
     const radius = document.createElement('input');
-    radius.type = 'number'; radius.min = '0'; radius.max = '10000'; radius.step = '1';
+    radius.type = 'number'; radius.min = '0'; radius.max = '10000'; radius.step = 'any';
     radius.value = activeConfig.process.multi_illuminator.co_location_radius_m ?? 100;
     radius.disabled = grouping === 'explicit';
     radius.title = 'Used only for channels whose transmitter site ID is blank.';
     radius.addEventListener('input', () => setValue(['process', 'multi_illuminator',
       'co_location_radius_m'], Number(radius.value)));
-    radiusLabel.appendChild(radius); wrapper.appendChild(radiusLabel);
+    radiusLabel.appendChild(radius); groupingRow.appendChild(radiusLabel);
+    wrapper.appendChild(groupingRow);
     const siteSummary = document.createElement('p');
     const enabledSites = new Map();
     items.filter(item => item.enabled === true).forEach(item => {
@@ -1411,14 +1445,15 @@ function illuminatorListInput(value, path) {
         role.title = 'Coherent lanes must inherit matching array-eigenbeam reference and surveillance inputs. Saved overrides remain visible.';
       }
       inputRoleLabel.appendChild(role); card.appendChild(inputRoleLabel);
-      const originalFrequency = item.frequency_hz; item.frequency_hz = originalFrequency / 1e6;
+      const originalFrequency = item.frequency_hz;
+      item.frequency_hz = originalFrequency == null ? '' : originalFrequency / 1e6;
       addNumber('Frequency (MHz)', 'frequency_hz', 1e6); item.frequency_hz = originalFrequency;
       const originalBandwidth = item.occupied_bandwidth_hz;
-      item.occupied_bandwidth_hz = originalBandwidth / 1000;
+      item.occupied_bandwidth_hz = originalBandwidth == null ? '' : originalBandwidth / 1000;
       addNumber('Occupied waveform bandwidth (kHz)', 'occupied_bandwidth_hz', 1000);
       item.occupied_bandwidth_hz = originalBandwidth;
       const originalRate = item.output_sample_rate_hz;
-      item.output_sample_rate_hz = originalRate / 1000;
+      item.output_sample_rate_hz = originalRate == null ? '' : originalRate / 1000;
       addNumber('Output rate (kS/s)', 'output_sample_rate_hz', 1000);
       item.output_sample_rate_hz = originalRate;
       addNumber('Filter taps per phase (4–128)', 'filter_taps_per_phase');
@@ -1427,7 +1462,7 @@ function illuminatorListInput(value, path) {
         Object.assign(item, candidate); commit(); renderEditor();
       }));
       addText('Transmitter', 'transmitter.name');
-      addText('Transmitter site group', 'transmitter.site_id');
+      addText('Transmitter site group', 'transmitter.site_id', value => value.trim(), true);
       addNumber('Latitude', 'transmitter.latitude');
       addNumber('Longitude', 'transmitter.longitude');
       addNumber('Altitude (m)', 'transmitter.altitude');
@@ -1461,7 +1496,10 @@ function illuminatorListInput(value, path) {
     const add = document.createElement('button');
     add.type = 'button'; add.className = 'button-secondary'; add.textContent = 'Add illuminator';
     add.addEventListener('click', () => {
-      items.push({id: `illuminator-${items.length + 1}`, enabled: true, standard: 'FM',
+      const usedIds = new Set(items.map(entry => entry.id));
+      let nextNumber = items.length + 1;
+      while (usedIds.has(`illuminator-${nextNumber}`)) nextNumber += 1;
+      items.push({id: `illuminator-${nextNumber}`, enabled: true, standard: 'FM',
         frequency_hz: activeConfig.capture?.replay?.state === true ? activeConfig.capture.replay.frequency_hz ?? activeConfig.capture.fc : activeConfig.capture?.fc,
         occupied_bandwidth_hz: 200000, output_sample_rate_hz: activeConfig.capture?.replay?.state === true ? activeConfig.capture.replay.sample_rate_hz ?? activeConfig.capture.fs : activeConfig.capture?.fs,
         filter_taps_per_phase: 24, atsc_reference_mode: 'raw', input_role_mode: 'manual',
@@ -1492,7 +1530,9 @@ function adsbExchangeId(source) {
 function adsbPublicSource(id, config = activeConfig) {
   const latitude = Number(config.location?.rx?.latitude);
   const longitude = Number(config.location?.rx?.longitude);
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 || Math.abs(longitude) > 180 ||
+      (Math.abs(latitude) <= 1e-8 && Math.abs(longitude) <= 1e-8)) return null;
   if (id === 'adsb-fi')
     return `exchange:https://opendata.adsb.fi/api/v3/lat/${latitude}/lon/${longitude}/dist/60`;
   if (id === 'adsb-lol')
@@ -1515,16 +1555,27 @@ function adsbSourcesInput(legacyValue, path) {
   };
 
   const commit = () => {
-    const next = [...wrapper.querySelectorAll('[data-adsb-source]')]
+    let next = [...wrapper.querySelectorAll('[data-adsb-source]')]
       .map(input => input.value.trim()).filter(Boolean);
+    const exchanges = [];
     for (const exchange of ADSB_PUBLIC_EXCHANGES) {
       const toggle = wrapper.querySelector(`[data-adsb-exchange="${exchange.id}"]`);
       if (!toggle?.checked) continue;
       const existing = sources.find(source => adsbExchangeId(source) === exchange.id);
       const generated = adsbPublicSource(exchange.id);
-      if (existing || generated) next.push(existing || generated);
+      if (existing || generated) exchanges.push(existing || generated);
     }
+    if (exchanges.length) next = next.filter(source => source !== 'auto');
+    next.push(...exchanges);
     writeSources(next);
+    const rowInputs = [...wrapper.querySelectorAll('[data-adsb-source]')];
+    rowInputs.forEach(input => {
+      const trimmed = input.value.trim();
+      const idx = sources.indexOf(trimmed);
+      if (idx >= 0) input.dataset.sourceIndex = String(idx);
+      const removeButton = input.parentElement?.querySelector('.adsb-source-remove');
+      if (removeButton) removeButton.disabled = sources.length <= 1;
+    });
     for (const exchange of ADSB_PUBLIC_EXCHANGES) {
       const toggle = wrapper.querySelector(`[data-adsb-exchange="${exchange.id}"]`);
       if (!toggle) continue;
@@ -1799,6 +1850,13 @@ function typedInput(value, path) {
         selected === 'fixed' ? 'manual' : 'automatic'));
       manual.hidden = selected !== 'fixed';
     });
+    if (capabilities.receiverSynchronization?.measuredGainSupported === false && modeValue === 'fixed') {
+      const measuredOption = [...mode.options].find(opt => opt.value === 'measured_per_channel');
+      if (measuredOption) {
+        measuredOption.disabled = true;
+        measuredOption.title = 'Automatic measured gain is not supported by this receiver connection.';
+      }
+    }
     manual.hidden = modeValue !== 'fixed';
     wrapper.append(mode, manual); return wrapper;
   }
@@ -1811,7 +1869,10 @@ function typedInput(value, path) {
     return selectInput([{value: 'balanced', label: 'Balanced (recommended)'},
       {value: 'conservative', label: 'Conservative'},
       {value: 'permissive', label: 'Permissive'}], value,
-      selected => applyComposite(config => configProfiles.applyTrackingProfile(config, selected)));
+      selected => {
+        applyComposite(config => configProfiles.applyTrackingProfile(config, selected));
+        renderEditor();
+      });
   if (Array.isArray(value)) return arrayInput(value, path);
   const selection = rule.control;
   if (selection?.choices) return declaredSelect(value, path, rule, selection);
@@ -2316,9 +2377,13 @@ async function validateActiveConfiguration() {
     const result = await response.json();
     if (sequence !== validationSequence || snapshot !== serializeConfig(activeConfig)) return false;
     geometryEditor?.showAssessment(document, result.arrayGeometry);
-    const nativeErrors = Array.from(document.querySelectorAll('#config-fields input, #config-fields select'))
-      .filter(input => !input.disabled && !input.checkValidity()).map(input =>
-        `${input.closest('.config-field').dataset.path}: ${input.validationMessage}`);
+    const wizardActive = Boolean(document.querySelector('dialog.setup-wizard[open]'));
+    const nativeErrors = wizardActive ? [] :
+      Array.from(document.querySelectorAll('#config-fields input, #config-fields select'))
+        .filter(input => !input.disabled && !input.checkValidity()).map(input => {
+          const path = input.closest('.config-field')?.dataset.path || input.getAttribute('aria-label') || 'setting';
+          return `${path}: ${input.validationMessage}`;
+        });
     validationErrors = [...new Set(nativeErrors.concat(
       configProfiles.temporalConfirmationErrors(activeConfig), result.valid ? [] :
       (result.errors || ['The configuration is invalid.'])))];
@@ -2383,7 +2448,8 @@ function displayValidationNotices() {
 
 function displayFieldErrors(errors) {
   document.querySelectorAll('.config-field').forEach(field => {
-    const messages = errors.filter(error => error.includes(field.dataset.path));
+    const messages = errors.filter(error => error.includes(field.dataset.path) ||
+      (field.dataset.path === 'truth.adsb.tar1090' && error.includes('truth.adsb.sources')));
     field.classList.toggle('invalid', messages.length > 0);
     field.querySelector('.config-field-error').textContent = messages.map(humanizeError).join(' ');
     field.querySelectorAll('input, select').forEach(input => input.setAttribute('aria-invalid', String(messages.length > 0)));
@@ -2816,8 +2882,8 @@ function removeEmptySettingsGroups(panel, technical) {
 
 function organizeTechnicalControls(panel, tab) {
   const fields = [...panel.querySelectorAll('.config-field')];
-  const technicalFields = fields.filter(item => item.closest('.composite-tuning') ||
-    !primarySettingPath(tab, item.dataset.path || ''));
+  const technicalFields = fields.filter(item => !item.closest('.composite-custom') &&
+    (item.closest('.composite-tuning') || !primarySettingPath(tab, item.dataset.path || '')));
   if (!technicalFields.length) return;
   const details = document.createElement('details');
   details.className = 'config-group settings-technical';
@@ -2973,6 +3039,52 @@ function renderEditor() {
     else
       panel.appendChild(field(value, [key]));
     if (key === 'capture') {
+      if (recorded) {
+        const replayCard = document.createElement('section');
+        replayCard.className = 'upstream-status replay-active-card';
+        replayCard.id = 'replay-active-card';
+        const header = document.createElement('div');
+        header.className = 'upstream-header';
+        const title = document.createElement('strong');
+        title.textContent = 'Recorded replay active';
+        const badge = document.createElement('span');
+        badge.className = 'upstream-badge warning';
+        badge.textContent = 'Replay';
+        header.append(title, badge);
+        const fileNote = document.createElement('p');
+        fileNote.textContent = `Recording: ${activeConfig.capture.replay.file || 'None selected'}. Live receiver controls stay hidden while replay is active.`;
+        const actions = document.createElement('div');
+        actions.className = 'replay-card-actions';
+        const loopLabel = document.createElement('label');
+        loopLabel.className = 'replay-loop-toggle';
+        const loopBox = document.createElement('input');
+        loopBox.type = 'checkbox';
+        loopBox.checked = activeConfig.capture.replay.loop === true;
+        loopBox.disabled = !capabilities.editable;
+        loopBox.dataset.originalDisabled = String(loopBox.disabled);
+        loopBox.addEventListener('change', () => setValue(['capture', 'replay', 'loop'], loopBox.checked));
+        loopLabel.append(loopBox, document.createTextNode('Loop recording'));
+        const exitButton = document.createElement('button');
+        exitButton.type = 'button';
+        exitButton.className = 'button-secondary';
+        exitButton.dataset.exitReplay = 'true';
+        exitButton.textContent = 'Return to live receiver';
+        exitButton.disabled = !capabilities.editable;
+        exitButton.addEventListener('click', () => {
+          if (!capabilities.editable || configurationBusy()) return;
+          activeConfig.capture.replay.state = false;
+          for (const key of ['sample_rate_hz', 'frequency_hz', 'channel_count', 'reference_channel',
+              'reference_mode', 'surveillance_channels', 'reference_channels'])
+            delete activeConfig.capture.replay[key];
+          replayLaunchPending = false;
+          showMessage('Switched draft back to live receiver. Review receiver settings and Save & Restart to apply.', 'warning');
+          renderEditor();
+          scheduleValidation();
+        });
+        actions.append(loopLabel, exitButton);
+        replayCard.append(header, fileNote, actions);
+        panel.prepend(replayCard);
+      }
       panel.appendChild(renderSiteSettings());
       if (activeConfig.capture?.replay) panel.appendChild(group('replay', {
         recording_sha256: activeConfig.capture.replay.recording_sha256 ?? '',
@@ -3246,7 +3358,7 @@ function renderReceiverSetup() {
   output.setAttribute('role', 'status'); output.setAttribute('aria-live', 'polite');
   let buildPolls = 0;
   let buildPollTimer = null;
-  const paragraph = text => { const p = document.createElement('p'); p.textContent = text; output.appendChild(p); return p; };
+  const paragraph = (text, container = output) => { const p = document.createElement('p'); p.textContent = text; container.appendChild(p); return p; };
   const post = async (route, body, timeout = 30000, intent = 'receiver-management-v1') => {
     const response = await configFetch(liveApiUrl(route), {method: 'POST', headers: {
       'Content-Type': 'application/json', 'X-VectorWarp-Intent': intent}, body: JSON.stringify(body)}, timeout);
@@ -3254,7 +3366,15 @@ function renderReceiverSetup() {
     if (!response.ok) throw new Error(result.errors?.join(' ') || result.message || 'Receiver software check failed.');
     return result;
   };
-  const button = (label, callback) => {
+  const refreshCapabilities = async () => {
+    try {
+      const response = await configFetch(liveApiUrl('/api/config/capabilities'), {cache: 'no-store'});
+      if (!response.ok) return;
+      capabilities = await response.json();
+      refreshSetupAssistant();
+    } catch (_) { /* Keep current capabilities until next reload. */ }
+  };
+  const button = (label, callback, container = output) => {
     const element = document.createElement('button');
     element.type = 'button'; element.className = 'button-secondary'; element.textContent = label;
     element.addEventListener('click', async () => {
@@ -3263,16 +3383,16 @@ function renderReceiverSetup() {
       try { await callback(element); } catch (error) { paragraph(error.message); }
       finally { if (element.isConnected) element.disabled = false; }
     });
-    output.appendChild(element);
+    container.appendChild(element);
     return element;
   };
-  const sdrplayLink = (label = 'Install SDRplay support') => {
+  const sdrplayLink = (label = 'Install SDRplay support', container = output) => {
     const link = document.createElement('a');
     link.href = 'https://sdrplay.com/hardware-api/';
     link.className = 'button-secondary';
     link.textContent = label;
     link.target = '_blank'; link.rel = 'noopener noreferrer';
-    output.appendChild(link);
+    container.appendChild(link);
   };
   const refreshBuildStatus = () => {
     if (buildPollTimer) window.clearTimeout(buildPollTimer);
@@ -3295,6 +3415,7 @@ function renderReceiverSetup() {
     const result = await post('/api/receivers/execute',
       {nonce: plan.nonce, configRevision: plan.configRevision}, 210000);
     paragraph(result.message);
+    await refreshCapabilities();
     await discover();
   }
   async function runBuild() {
@@ -3376,10 +3497,11 @@ function renderReceiverSetup() {
           ready ? 'Support installed.' :
           'Connect the receiver and scan again.';
         card.append(cardHeader, state);
-        output.appendChild(card);
+        const cardActions = document.createElement('div');
+        cardActions.className = 'receiver-software-actions';
         if (receiver.type === 'RspDuo' && receiver.dependencies.state !== 'installed') {
-          paragraph('Vendor license acceptance is required.');
-          sdrplayLink();
+          paragraph('Vendor license acceptance is required.', card);
+          sdrplayLink('Install SDRplay support', cardActions);
         }
         if (receiver.type === 'RspDuo') {
           try {
@@ -3388,24 +3510,29 @@ function renderReceiverSetup() {
             const relevantProgress = build.progress && (!build.progress.kit_id ||
               build.progress.kit_id === build.kit_id) ? build.progress : null;
             if (build.buildable && ['missing', 'stale'].includes(build.state)) {
-              if (receiver.dependencies.state !== 'missing') button('Install SDRplay support', runBuild);
-            } else if (build.buildable && build.state === 'current') paragraph('SDRplay support is ready.');
-            else if (!needsSdrplay && !build.buildable) paragraph(build.reason || 'This VectorWarp installation is missing its SDRplay adapter kit. Reinstall the current package.');
+              if (receiver.dependencies.state !== 'missing') button('Install SDRplay support', runBuild, cardActions);
+            } else if (build.buildable && build.state === 'current') {
+              paragraph('SDRplay support is ready.', card);
+              if (capabilities.deviceProfiles?.find(p => p.type === 'RspDuo')?.liveAvailable === false)
+                void refreshCapabilities();
+            } else if (!needsSdrplay && !build.buildable) paragraph(build.reason || 'This VectorWarp installation is missing its SDRplay adapter kit. Reinstall the current package.', card);
             if (relevantProgress?.state === 'failed')
-              paragraph(relevantProgress.reason || 'SDRplay support installation failed.');
+              paragraph(relevantProgress.reason || 'SDRplay support installation failed.', card);
             if (relevantProgress && ['queued', 'running'].includes(relevantProgress.state)) refreshBuildStatus();
-          } catch (_) { if (!needsSdrplay) paragraph('SDRplay support could not be checked. Scan again.'); }
+          } catch (_) { if (!needsSdrplay) paragraph('SDRplay support could not be checked. Scan again.', card); }
         }
-        if (receiver.capabilities.liveCompiled ||
-            (receiver.type === 'RspDuo' && receiver.capabilities.localBuildable)) button(`Use ${receiver.label}`, () => {
+        if (!(selected && ready) && (receiver.capabilities.liveCompiled ||
+            (receiver.type === 'RspDuo' && receiver.capabilities.localBuildable))) button(`Use ${receiver.label}`, () => {
           switchDevice(receiver.type);
           paragraph(`${receiver.label} selected. Save to apply.`);
-        });
+        }, cardActions);
         for (const action of result.management?.actions?.filter(item => item.receiverType === receiver.type) || []) {
           if (action.available && !action.ready) button(action.kind === 'start-service' ?
             (receiver.type === 'RspDuo' ? 'Start SDRplay' : 'Start receiver') : 'Install receiver software',
-            (_element) => runAction(receiver.type, action.id, _element));
+            (_element) => runAction(receiver.type, action.id, _element), cardActions);
         }
+        if (cardActions.children.length) card.appendChild(cardActions);
+        output.appendChild(card);
       }
       if (result.processor?.state === 'error') paragraph(`Processor input error: ${result.processor.error}`);
       if (result.errors?.length) paragraph('One or more receiver checks failed. Scan again or send a diagnostic report.');
@@ -3433,6 +3560,8 @@ async function saveConfiguration(mode) {
   let writeAttempted = false;
   let responseReceived = false;
   let fileOutcomeUnknown = false;
+  let lastResult = null;
+  const previousReplayState = activeConfig?.capture?.replay?.state === true;
   try {
     if (!(await validateActiveConfiguration())) return false;
     const snapshot = serializeConfig(activeConfig);
@@ -3466,8 +3595,9 @@ async function saveConfiguration(mode) {
     // and idle waits. Allow another 15s for bind checks and response transport.
     // Transport loss still leaves the outcome unknown; never retry automatically.
     }, measuredGain ? MEASURED_GAIN_SAVE_TIMEOUT_MS : CONFIG_SAVE_TIMEOUT_MS);
-    const result = await response.json();
     responseReceived = true;
+    const result = await response.json().catch(() => ({}));
+    lastResult = result;
     if (!response.ok) {
       fileOutcomeUnknown = saveLater && result.code === 'PENDING_SAVE_PERSISTENCE_FAILED';
       if (receiverMayHaveChanged(result.receiverSync)) invalidateGeometryAfterReceiverChange();
@@ -3477,10 +3607,13 @@ async function saveConfiguration(mode) {
     receiverApplyPending = result.receiverSync?.status === 'saved-pending';
     rememberSites();
     configRevision = result.revision;
-    if (result.config) activeConfig = result.config;
+    if (result.config) activeConfig = exposeLegacyTrackerProfile(result.config);
     receiverInvalidatedGeometry = false;
     rememberOriginalConfig(activeConfig);
-    capabilities.setupRequired = false;
+    if (!saveLater) {
+      capabilities.setupRequired = false;
+      replayLaunchPending = false;
+    }
     pendingLiveConfig = null;
     restartRetry = false;
     if (result.receiverSync?.status === 'synchronized' ||
@@ -3508,9 +3641,13 @@ async function saveConfiguration(mode) {
       setRestartProgress(100, 'Saved; manual restart required.', 'complete');
       showMessage(receiverSaveMessage(result, false), 'warning', receiverSaveDetails(result));
     }
+    if ((result.config || previousReplayState !== (activeConfig?.capture?.replay?.state === true)) &&
+        !document.querySelector('dialog.setup-wizard[open]'))
+      renderEditor();
   } catch (error) {
     const unknownOutcome = writeAttempted && !responseReceived;
-    if (writeAttempted && !saveLater && !displayOnly) receiverApplyPending = true;
+    if (!saveLater && !displayOnly && (unknownOutcome || receiverMayHaveChanged(lastResult?.receiverSync)))
+      receiverApplyPending = true;
     if (unknownOutcome && !saveLater && !displayOnly) invalidateGeometryAfterReceiverChange();
     showMessage(unknownOutcome ? saveLater || displayOnly ?
       `${error.message || 'Connection lost.'} Save not confirmed. No receiver changes or restart requested. Reload saved settings before retrying.` :
@@ -3531,6 +3668,7 @@ async function saveConfiguration(mode) {
     document.querySelectorAll('#config-fields input, #config-fields select').forEach(input => {
       input.disabled = input.dataset.originalDisabled === 'true';
     });
+    updateProcessingControlAvailability();
     updateDirtyState();
     if (saveLater) button.textContent = 'Save for later';
   }
@@ -3543,7 +3681,7 @@ async function syncConfigurationFromServer() {
   try {
     const response = await configFetch(liveApiUrl('/api/config'), {cache: 'no-store'});
     if (!response.ok) return;
-    const liveConfig = await response.json();
+    const liveConfig = exposeLegacyTrackerProfile(await response.json());
     const serialized = serializeConfig(liveConfig);
     const revision = response.headers.get('ETag')?.replace(/^"|"$/g, '');
     if (serialized === originalConfig) { configRevision = revision; return; }
@@ -3677,8 +3815,8 @@ async function renderConfiguration() {
       validationErrors = [];
       validatedSnapshot = null;
       if (pendingLiveConfig !== null) {
-        activeConfig = pendingLiveConfig;
-        rememberOriginalConfig(pendingLiveConfig);
+        activeConfig = exposeLegacyTrackerProfile(pendingLiveConfig);
+        rememberOriginalConfig(activeConfig);
         configRevision = pendingRevision;
         pendingLiveConfig = null;
         showMessage('Reloaded the saved configuration.', 'success');

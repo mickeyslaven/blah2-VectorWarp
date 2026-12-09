@@ -114,6 +114,10 @@ private:
   unsigned recoveryCooldownFrames_ = 0;
   unsigned recoveryWindowAttempts_ = 0;
   double recoveryWindowStartMs_ = 0.0;
+  bool breakerOpen_ = false;
+  bool halfOpenProbe_ = false;
+  unsigned breakerTrips_ = 0;
+  double breakerRetryAfterMs_ = 0.0;
   uint64_t requalifications_ = 0;
 };
 }

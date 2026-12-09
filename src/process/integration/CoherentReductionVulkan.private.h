@@ -541,7 +541,7 @@ public:
         std::chrono::steady_clock::now() - start).count();
       struct Command {
         Context& context; VkCommandBuffer handle = VK_NULL_HANDLE;
-        ~Command() { if (handle) vkFreeCommandBuffers(context.device, context.pool, 1, &handle); }
+        ~Command() { context.quarantine.retireCommandBuffer(context.device, context.pool, handle); }
       } command{context_};
       VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
       allocation.commandPool = context_.pool; allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -584,14 +584,15 @@ public:
       } else barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
         VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
       check(vkEndCommandBuffer(command.handle), "projection command end");
+      ensureContextNotTimedOut(context_, "projection submit");
       VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       submit.commandBufferCount = 1; submit.pCommandBuffers = &command.handle;
       const auto submitted = std::chrono::steady_clock::now();
       check(vkQueueSubmit(context_.queue, 1, &submit, context_.fence), "projection submit");
       ++statistics_.submissions;
-      // Existing process deadline/reaper owns cancellation; never release a
-      // submitted buffer while its fence can still write into it.
-      checkFenceWait(waitFenceBounded(context_, context_.fence), "projection fence");
+      // Bounded fence wait: on VK_TIMEOUT, quarantine all in-flight handles and
+      // propagate GpuFenceTimeoutError to worker recovery.
+      checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, "projection fence"), "projection fence");
       ++statistics_.fences;
       statistics_.gpuMilliseconds += std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - submitted).count();
@@ -667,6 +668,8 @@ public:
         } catch (const std::bad_alloc&) {}
       }
       result.status = Reduction::Status::completed;
+    } catch (const blah2_vk_quarantine::GpuFenceTimeoutError&) {
+      forgetProjectionSources(); usable_ = false; projectionUsable_ = false; result.cells.clear(); throw;
     } catch (const std::exception&) {
       forgetProjectionSources(); projectionUsable_ = false; result.cells.clear(); result.status = Reduction::Status::unavailable;
     }
@@ -704,7 +707,9 @@ public:
   bool matchedPeakRankAvailable() const noexcept override {return usable_ && bool(rank_);}
   bool rankMatchedPeaks(const integration::matched_cfar::RankRequest& input,integration::matched_cfar::Ranked& out) override {
     out={}; if(!matchedPeakRankAvailable()) return false;
-    try {return rank_->run(input,out);} catch(const std::exception&) {rank_.reset(); return false;}
+    try {return rank_->run(input,out);}
+    catch(const blah2_vk_quarantine::GpuFenceTimeoutError&) {usable_=false; projectionUsable_=false; throw;}
+    catch(const std::exception&) {rank_.reset(); return false;}
   }
   bool matchedFamilyAvailable() const noexcept override { return usable_ && bool(matched_); }
   bool evaluateMatchedFamily(const integration::matched_cfar::View& input,
@@ -715,7 +720,8 @@ public:
       if (!matched_->run(input)) return false;
       matched_->read(output);
       if (input.validResults(output.data())) return true;
-    } catch (const std::exception&) { matched_.reset(); }
+    } catch (const blah2_vk_quarantine::GpuFenceTimeoutError&) { usable_ = false; projectionUsable_ = false; output.clear(); throw; }
+    catch (const std::exception&) { matched_.reset(); }
     output.clear(); return false;
   }
   bool directFirAvailable() const noexcept override { return usable_ && bool(directFirKernel_); }
@@ -976,7 +982,7 @@ private:
       statistics_.packingMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
       struct Command {
         Context& context; VkCommandBuffer handle = VK_NULL_HANDLE;
-        ~Command() { if (handle) vkFreeCommandBuffers(context.device, context.pool, 1, &handle); }
+        ~Command() { context.quarantine.retireCommandBuffer(context.device, context.pool, handle); }
       } command{context_};
       VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
       allocation.commandPool = context_.pool; allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; allocation.commandBufferCount = 1;
@@ -1025,13 +1031,14 @@ private:
       vkCmdPipelineBarrier(command.handle, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
         0, 1, &memory, 0, nullptr, 0, nullptr);
       check(vkEndCommandBuffer(command.handle), "coherent command end");
+      ensureContextNotTimedOut(context_, "coherent submit");
       VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount = 1; submit.pCommandBuffers = &command.handle;
       const auto submitted = std::chrono::steady_clock::now();
       check(vkQueueSubmit(context_.queue, 1, &submit, context_.fence), "coherent submit");
       ++statistics_.submissions; statistics_.banks += requests.size();
-      // The process transport enforces the deadline and reaps a stalled driver.
-      // Never free in-flight buffers in response to a local fence timeout.
-      checkFenceWait(waitFenceBounded(context_, context_.fence), "coherent fence");
+      // Bounded fence wait: on VK_TIMEOUT, quarantine all in-flight handles and
+      // propagate GpuFenceTimeoutError to worker recovery.
+      checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, "coherent fence"), "coherent fence");
       ++statistics_.fences;
       if (direct) {
         receipt->batches = 1; receipt->banks = requests.size();
@@ -1080,7 +1087,8 @@ private:
       }
       statistics_.readbackMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readback).count();
       return results;
-    } catch (const std::exception&) { usable_ = false;
+    } catch (const blah2_vk_quarantine::GpuFenceTimeoutError&) { usable_ = false; projectionUsable_ = false; throw; }
+    catch (const std::exception&) { usable_ = false;
       for (auto& result : results) { result.status = Reduction::Status::unavailable; result.cells.clear(); result.borrowedCells = {}; } return results; }
   }
 };

@@ -102,6 +102,11 @@ public:
     }
     if (pool_) vkDestroyQueryPool(device_, pool_, nullptr);
   }
+  VkQueryPool releasePool() noexcept {
+    VkQueryPool p = pool_;
+    pool_ = VK_NULL_HANDLE;
+    return p;
+  }
   void beginFrame() {
     diagnostics_.begin();
     liveActive_=liveSize_<liveLimit_;

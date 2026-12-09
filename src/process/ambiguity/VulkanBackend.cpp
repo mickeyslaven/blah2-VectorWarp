@@ -172,6 +172,12 @@ struct Instance {
       info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
 #endif
+#ifdef VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+    if (const char* layers = std::getenv("VK_INSTANCE_LAYERS"); layers && *layers &&
+        supports(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+      enabled.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    }
+#endif
     info.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
     info.ppEnabledExtensionNames = enabled.data();
     startupTrace("vkCreateInstance begin");
@@ -234,6 +240,7 @@ std::vector<Candidate> enumerate(Instance& instance) {
   startupTrace("device enumeration complete");
   return result;
 }
+#include "VulkanFenceQuarantine.private.h"
 struct Context {
   std::shared_ptr<Instance> instance;
   Candidate candidate;
@@ -249,8 +256,10 @@ struct Context {
   bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
   gpu_memory::Properties memProps{};
   gpu_memory::MemoryTopology topology{};
+  blah2_vk_quarantine::ContextQuarantine quarantine;
   Context(std::shared_ptr<Instance> owner, Candidate selected, bool requireFloat64 = false, uint64_t aggregateCeiling = 0)
     : instance(std::move(owner)), candidate(std::move(selected)) {
+    blah2_vk_quarantine::ZombieContextQueue<Instance>::global().reap(0);
     try {
       const float priority = 1;
       VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -343,17 +352,13 @@ struct Context {
   void initPipelineCache();
   void savePipelineCache() const noexcept;
   void release() {
-    if (compiler) glslang_finalize_process();
-    if (pipelineCache) {
-      savePipelineCache();
-      vkDestroyPipelineCache(device, pipelineCache, nullptr);
+    if (compiler) {
+      glslang_finalize_process();
+      compiler = false;
     }
-    if (fence) vkDestroyFence(device, fence, nullptr);
-    if (pool) vkDestroyCommandPool(device, pool, nullptr);
-    if (device) {
-      vkDestroyDevice(device, nullptr);
+    auto eraseDeviceBudget = [](VkDevice destroyedDevice) {
       std::lock_guard<std::mutex> lock(allocationsMutex);
-      const auto found = deviceAllocations.find(device);
+      const auto found = deviceAllocations.find(destroyedDevice);
       if (found != deviceAllocations.end()) {
         if (std::getenv("BLAH2_GPU_DIAGNOSTICS"))
           std::cerr << "GPU allocation budget peak=" << found->second.budget.peak()
@@ -361,6 +366,48 @@ struct Context {
             << " remaining=" << found->second.budget.used() << '\n';
         deviceAllocations.erase(found);
       }
+    };
+    if (quarantine.isTimedOut() && device) {
+      auto entry = std::make_unique<blah2_vk_quarantine::ZombieContextQueue<Instance>::Entry>();
+      entry->instance = std::move(instance);
+      entry->device = device;
+      entry->pool = pool;
+      entry->pipelineCache = pipelineCache;
+      entry->fence = fence;
+      quarantine.moveInto(entry->quarantine);
+      entry->freeMem = [](VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks* cb) {
+        budgetFreeMemory(d, m, cb);
+      };
+      entry->onDeviceDestroyed = eraseDeviceBudget;
+      device = VK_NULL_HANDLE;
+      pool = VK_NULL_HANDLE;
+      pipelineCache = VK_NULL_HANDLE;
+      fence = VK_NULL_HANDLE;
+      const uint64_t graceNs = quarantine.teardownGraceOverrideNs != UINT64_MAX
+          ? quarantine.teardownGraceOverrideNs
+          : blah2_vk_quarantine::ZombieContextQueue<Instance>::kDefaultTeardownGraceNs;
+      blah2_vk_quarantine::ZombieContextQueue<Instance>::global().releaseOrQuarantine(
+          std::move(entry), graceNs);
+      return;
+    }
+    if (pipelineCache) {
+      savePipelineCache();
+      vkDestroyPipelineCache(device, pipelineCache, nullptr);
+      pipelineCache = VK_NULL_HANDLE;
+    }
+    if (fence) {
+      vkDestroyFence(device, fence, nullptr);
+      fence = VK_NULL_HANDLE;
+    }
+    if (pool) {
+      vkDestroyCommandPool(device, pool, nullptr);
+      pool = VK_NULL_HANDLE;
+    }
+    if (device) {
+      VkDevice dev = device;
+      device = VK_NULL_HANDLE;
+      vkDestroyDevice(dev, nullptr);
+      eraseDeviceBudget(dev);
     }
   }
   ~Context() { release(); }
@@ -391,8 +438,8 @@ class ClutterPipeline {
     CommandBuffers(const CommandBuffers&) = delete;
     CommandBuffers& operator=(const CommandBuffers&) = delete;
     ~CommandBuffers() {
-      for (const auto command : handles)
-        if (command) vkFreeCommandBuffers(context.device, context.pool, 1, &command);
+      for (auto& command : handles)
+        context.quarantine.retireCommandBuffer(context.device, context.pool, command);
     }
   } commands_;
   // The command owner is destroyed before its referenced kernels/plans/buffers,
@@ -401,6 +448,7 @@ class ClutterPipeline {
   bool direct_ = false;
 
   void enqueue(VkCommandBuffer command, const char* phase) {
+    ensureContextNotTimedOut(context_, phase);
     submission_.enqueue([&] {
       VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
@@ -410,7 +458,7 @@ class ClutterPipeline {
   void complete(const char* phase) {
     submission_.complete(
       [&] { auto timing=profile_.scope(GpuClutterProfile::FenceWait);
-        checkFenceWait(waitFenceBounded(context_, context_.fence), phase); },
+        checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, phase), phase); },
       [&] { check(vkResetFences(context_.device, 1, &context_.fence), "clutter fence reset"); });
   }
   void submit(VkCommandBuffer command, const char* phase) {
@@ -634,9 +682,22 @@ public:
         << " baseline_fft=" << baseline_->fft() << " covariance=host_fp64_blocked\n";
   }
   ~ClutterPipeline() {
-    // Normal and numerical-rejection paths are already complete. Device/API
-    // faults may leave work pending; drain before freeing commands or buffers.
-    if (submission_.needsDrain()) vkDeviceWaitIdle(context_.device);
+    // Never block indefinitely in vkDeviceWaitIdle on a wedged GPU. If a fence
+    // already timed out (or a bounded drain times out here), quarantine the
+    // query pool and all member handles so Context::release() retires them
+    // strictly after GPU completion.
+    if (submission_.needsDrain() && !context_.quarantine.isTimedOut() && context_.fence) {
+      const VkResult waited = waitFenceBounded(context_, context_.fence, "clutter teardown drain");
+      if (waited == VK_TIMEOUT) {
+        context_.quarantine.markTimedOut(context_.fence);
+      } else if (waited == VK_SUCCESS) {
+        vkResetFences(context_.device, 1, &context_.fence);
+      }
+    }
+    if (context_.quarantine.isTimedOut()) {
+      VkQueryPool qp = profile_.releasePool();
+      context_.quarantine.retireQueryPool(context_.device, qp);
+    }
   }
   void ensureIdle() const { submission_.ensureIdle(); }
   void endFrame() {
@@ -993,6 +1054,8 @@ public:
             std::to_string(channels) + " frame_channels=" +
             std::to_string(g.channels) + " twiddles=" + (lut ? "lut" : "native")).c_str());
           return true;
+        } catch (const blah2_vk_quarantine::GpuFenceTimeoutError&) {
+          throw;
         } catch (const std::exception& error) {
           startupTrace(error.what());
           // Failed construction releases its buffers/plans before retrying a
@@ -1053,12 +1116,13 @@ public:
         surveillance, surveillance_->bytes);
       input_->flush(0, input_->bytes);
     }
+    ensureContextNotTimedOut(context_, "execution");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command_;
     check(vkQueueSubmit(context_.queue, 1, &submit, context_.fence), "submission");
-    // Device loss is surfaced by the driver. A slow-but-running queue must be
-    // drained before freeing its buffers; it is not safe to pretend cancellation.
-    checkFenceWait(waitFenceBounded(context_, context_.fence), "execution");
+    // Bounded wait: on VK_TIMEOUT, quarantine all in-flight handles rather than
+    // freeing them while pending on the GPU, and fail out to worker recovery.
+    checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, "execution"), "execution");
     check(vkResetFences(context_.device, 1, &context_.fence), "fence reset");
     Buffer& result = direct_ ? *doppler_ : *output_;
     result.invalidate(0, result.bytes);

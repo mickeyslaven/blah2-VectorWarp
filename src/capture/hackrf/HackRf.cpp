@@ -1,8 +1,9 @@
 #include "HackRf.h"
 
-#include <iostream>
-#include <complex>
 #include <array>
+#include <chrono>
+#include <complex>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <unordered_set>
@@ -59,6 +60,11 @@ void HackRf::check_status(int status, std::string message)
 void HackRf::start()
 {
   try {
+  std::lock_guard<std::mutex> deviceLock(deviceMutex);
+  {
+    std::lock_guard<std::mutex> lock(pairingMutex);
+    if (stopRequested) return;
+  }
   startupAccepted = false;
   resolvedSerial = {};
   // global hackrf config
@@ -173,18 +179,115 @@ void HackRf::process(IqData *buffer1, IqData *buffer2)
     reset_pairing(buffer1, buffer2);
     {
       std::lock_guard<std::mutex> lock(pairingMutex);
-      stopRequested = false;
+      if (stopRequested) return;
       terminalError.clear();
     }
-    status = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
-    check_status(status, "Failed to start RX streaming.");
-    status = hackrf_start_rx(dev[0], rx_callback, &channels[0]);
-    check_status(status, "Failed to start RX streaming.");
+    {
+      std::lock_guard<std::mutex> deviceLock(deviceMutex);
+      {
+        std::lock_guard<std::mutex> lock(pairingMutex);
+        if (stopRequested) return;
+      }
+      if (!dev[0] || !dev[1])
+        throw std::runtime_error("[HackRF] Devices are not open.");
+      const int64_t startSteadyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+      lastCallbackSteadyNs[0].store(startSteadyNs, std::memory_order_release);
+      lastCallbackSteadyNs[1].store(startSteadyNs, std::memory_order_release);
+      status = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
+      check_status(status, "Failed to start RX streaming.");
+      status = hackrf_start_rx(dev[0], rx_callback, &channels[0]);
+      check_status(status, "Failed to start RX streaming.");
+    }
     std::string fatal;
     {
       std::unique_lock<std::mutex> lock(pairingMutex);
       pairing.monitoring = !stopRequested && terminalError.empty();
-      processCv.wait(lock, [&] { return stopRequested || !terminalError.empty(); });
+      const auto pollInterval = std::chrono::milliseconds(monitorPollMs > 0 ? monitorPollMs : 2000);
+      const int64_t stallTimeoutNs =
+        (callbackStallTimeoutMs > 0 ? callbackStallTimeoutMs : 10000) * 1000000LL;
+      constexpr unsigned kMaxInProcessStallRestarts = 2;
+      unsigned stallRestarts = 0;
+      while (!stopRequested && terminalError.empty()) {
+        if (processCv.wait_for(lock, pollInterval,
+            [&] { return stopRequested || !terminalError.empty(); })) {
+          break;
+        }
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool refStalled =
+          (nowNs - lastCallbackSteadyNs[0].load(std::memory_order_acquire)) >= stallTimeoutNs;
+        const bool survStalled =
+          (nowNs - lastCallbackSteadyNs[1].load(std::memory_order_acquire)) >= stallTimeoutNs;
+        if (!refStalled && !survStalled) continue;
+        std::string reason;
+        if (refStalled && survStalled) {
+          reason = "USB RX stream stalled on both reference and surveillance radios (no callbacks)";
+        } else if (survStalled) {
+          reason = (pairing.callbacks[1] == 0 && pairing.callbacks[0] > 0)
+            ? "surveillance radio never triggered while reference streamed (check hardware sync/trigger cable)"
+            : "surveillance radio RX callbacks stalled while reference continued streaming";
+        } else {
+          reason = (pairing.callbacks[0] == 0 && pairing.callbacks[1] > 0)
+            ? "reference radio produced no RX callbacks while surveillance streamed"
+            : "reference radio RX callbacks stalled while surveillance continued streaming";
+        }
+        const bool canRestart = stallRestarts < kMaxInProcessStallRestarts &&
+          invalidate_pair_locked(reason);
+        if (canRestart) {
+          ++stallRestarts;
+          pairing.accepting = false;
+          pairing.reason = reason + "; attempting bounded in-process HackRF RX restart (" +
+            std::to_string(stallRestarts) + "/" + std::to_string(kMaxInProcessStallRestarts) + ")";
+          std::cerr << "[HackRF] " << pairing.reason << "\n";
+          lock.unlock();
+          recording_epoch_discontinuity(reason);
+          bool restarted = false;
+          std::string restartError;
+          {
+            std::lock_guard<std::mutex> deviceLock(deviceMutex);
+            if (!stopRequested && dev[0] && dev[1]) {
+              (void)hackrf_stop_rx(dev[0]);
+              (void)hackrf_stop_rx(dev[1]);
+              {
+                std::lock_guard<std::mutex> stateLock(pairingMutex);
+                pairing.drainRequired = false;
+                pairing.drainSeen = {};
+                pairing.qualificationObserved = 0;
+                pairing.accepting = !stopRequested;
+                pairing.state = "requalifying";
+                pairing.reason = "in-process RX restart complete; awaiting two matched callback pairs";
+              }
+              const int64_t restartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+              lastCallbackSteadyNs[0].store(restartNs, std::memory_order_release);
+              lastCallbackSteadyNs[1].store(restartNs, std::memory_order_release);
+              const int s1 = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
+              const int s0 = (s1 == HACKRF_SUCCESS) ?
+                hackrf_start_rx(dev[0], rx_callback, &channels[0]) : s1;
+              if (s1 == HACKRF_SUCCESS && s0 == HACKRF_SUCCESS) {
+                restarted = true;
+              } else {
+                restartError = "in-process RX restart failed (status=" +
+                  std::to_string(s1 != HACKRF_SUCCESS ? s1 : s0) + ")";
+              }
+            }
+          }
+          lock.lock();
+          if (restarted) continue;
+          if (stopRequested) break;
+          if (!restartError.empty()) reason += "; " + restartError;
+        }
+        pairing.accepting = false;
+        pairing.qualified = false;
+        pairing.monitoring = false;
+        pairing.state = "unavailable";
+        pairing.reason = reason + "; bounded in-process restart budget exhausted";
+        qualified.store(false, std::memory_order_release);
+        terminalError = pairing.reason;
+        std::cerr << "[HackRF] " << terminalError << "\n";
+        break;
+      }
       fatal = terminalError;
       pairing.accepting = false;
       pairing.monitoring = false;
@@ -395,6 +498,11 @@ int HackRf::rx_callback(hackrf_transfer* transfer)
   if (!transfer || !transfer->rx_ctx || !transfer->buffer) return -1;
   auto& channel = *static_cast<ChannelContext*>(transfer->rx_ctx);
   auto& source = *channel.source;
+  if (channel.channel < 2) {
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+    source.lastCallbackSteadyNs[channel.channel].store(nowNs, std::memory_order_release);
+  }
   const bool validLength = transfer->buffer_length > 0 &&
     transfer->valid_length == transfer->buffer_length &&
     transfer->valid_length % 2 == 0;
@@ -505,10 +613,11 @@ int HackRf::rx_callback(hackrf_transfer* transfer)
     }
   }
   if (!discontinuity.empty()) {
-    source.recording_epoch_discontinuity(discontinuity);
     if (terminal) {
-      source.close_file();
+      source.recording_discontinuity(discontinuity);
       source.processCv.notify_all();
+    } else {
+      source.recording_epoch_discontinuity(discontinuity);
     }
     return terminal ? -1 : 0;
   }

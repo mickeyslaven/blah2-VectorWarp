@@ -43,6 +43,7 @@ jobs:
           run_check python3 script/verify-release-citation.py
           run_check python3 test/script/test_release_citation.py -v
           run_check python3 -m unittest discover -s test/script -p test_doc_accuracy_contract.py
+          run_check python3 test/macos/supervise_health_test.py -v
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - id: node-pin
         run: version=$(python3 script/artifact-plan.py pin node) && echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -316,6 +317,7 @@ jobs:
           run_check node test/browser/statistics.cjs
           flush_checks
           run_check node test/browser/all-routes-layout.cjs
+          run_check node test/browser/setup-wizard-e2e.cjs
           flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve browser evidence
@@ -436,7 +438,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential ccache cmake curl git ninja-build patch pkg-config python3-yaml tar unzip xz-utils zip zstd \
             glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
-            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
+            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libasio-dev rapidjson-dev
       - name: Restore vcpkg binary cache
         if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
@@ -670,7 +672,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential cmake ninja-build pkg-config python3-yaml zstd \
             glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
-            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers \
+            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libasio-dev rapidjson-dev
       - name: Download built native artifact
         if: steps.reuse.outputs.reused != 'true'
@@ -686,6 +688,7 @@ jobs:
         # Software parity refuses physical GPUs; protected hardware receipts remain required.
         env:
           CTEST_SHARD: ${{ matrix.shard }}
+          VECTORWARP_REQUIRE_VULKAN_VALIDATION: ${{ !startsWith(runner.name, 'vectorwarp-') && '1' || '0' }}
         run: |
           mkdir -p "$MESA_SHADER_CACHE_DIR" "$VECTORWARP_VULKAN_CACHE_DIR"
           failed=()

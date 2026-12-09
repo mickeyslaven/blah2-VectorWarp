@@ -61,6 +61,7 @@ private:
   std::atomic<bool> callbackFault{false};
   std::atomic<const char*> callbackFaultReason{nullptr};
   std::atomic<bool> streamEstablished{false};
+  std::atomic<int64_t> lastCallbackSteadyNs{0};
   // Diagnostic counters only; no per-event I/O on the SDK event thread.
   std::atomic<uint64_t> gainEventsA{0}, gainEventsB{0};
   struct GainEventState {

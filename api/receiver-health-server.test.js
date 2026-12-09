@@ -88,11 +88,79 @@ async function reservePorts(count) {
     current = await systemStatus();
     assert.deepEqual(current.processor.receiverHealth, active);
     assert.ok(current.processor.receivedAt > firstReceivedAt, 'Each accepted update refreshes its receipt time');
+    assert.equal(current.flightLaw, 'alternate');
+    assert.ok(current.degradationReasons.some(r => /RSPduo ADC overload active/.test(r)));
+    assert.ok(current.degradationReasons.some(r => /acknowledgement failures \(1\)/.test(r)));
 
     const corrected = {...active, overload: {...active.overload, B: {...active.overload.B,
       active: false, correctedCount: 1, lastCorrectedAt: Date.now()}}};
     assert.equal((await post({...live, receiverHealth: corrected})).status, 204);
-    assert.deepEqual((await systemStatus()).processor.receiverHealth, corrected);
+    const afterCorrected = await systemStatus();
+    assert.deepEqual(afterCorrected.processor.receiverHealth, corrected);
+    assert.equal(afterCorrected.flightLaw, 'alternate',
+      'Non-zero ackFailures must keep flightLaw in alternate even after overload clears');
+    assert.ok(afterCorrected.degradationReasons.some(r => /acknowledgement failures \(1\)/.test(r)));
+    // Also verify native multiIlluminatorLaneHealth flows through timing TCP -> API status (fault -> recovery).
+    const openTcp = port => new Promise((resolve, reject) => {
+      const sock = net.createConnection({host: '127.0.0.1', port}, () => resolve(sock));
+      sock.once('error', reject);
+    });
+    const tsSock = await openTcp(config.network.ports.timestamp);
+    const timingSock = await openTcp(config.network.ports.timing);
+    try {
+      const nowTs = Date.now();
+      tsSock.write(`${JSON.stringify({timestamp: nowTs})}\n`);
+      timingSock.write(`${JSON.stringify({
+        timestamp: nowTs,
+        multiIlluminatorLaneHealth: [
+          {id: 'ch-fault', frequencyHz: 500000000, acceptedCpis: 5, rejectedCpis: 3,
+           hasLastCpi: true, lastAccepted: false, consecutiveFaults: 3, healthState: 'isolated',
+           lastReason: 'lane_runtime_fault: non-finite IQ', recoveryCount: 0,
+           lastFaultTimestampMs: nowTs, lastRecoveryTimestampMs: 0, lastRecoveredReason: ''},
+          {id: 'ch-ok', frequencyHz: 506000000, acceptedCpis: 8, rejectedCpis: 0,
+           hasLastCpi: true, lastAccepted: true, consecutiveFaults: 0, healthState: 'nominal',
+           lastReason: '', recoveryCount: 0, lastFaultTimestampMs: 0, lastRecoveryTimestampMs: 0, lastRecoveredReason: ''}
+        ]
+      })}\n`);
+      await delay(50);
+      assert.equal((await post({...live, receiverHealth: health})).status, 204);
+      const laneDegradedSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.equal(laneDegradedSummary.radar, 'degraded');
+      assert.equal(laneDegradedSummary.flightLaw, 'alternate');
+      assert.equal(laneDegradedSummary.laneHealth.length, 2);
+      assert.equal(laneDegradedSummary.laneHealth[0].healthState, 'isolated');
+      assert.ok(laneDegradedSummary.degradationReasons.some(r =>
+        r.includes('ch-fault') && r.includes('isolated') && r.includes('non-finite IQ')));
+      const recoveredTs = Date.now();
+      tsSock.write(`${JSON.stringify({timestamp: recoveredTs})}\n`);
+      timingSock.write(`${JSON.stringify({
+        timestamp: recoveredTs,
+        multiIlluminatorLaneHealth: [
+          {id: 'ch-fault', frequencyHz: 500000000, acceptedCpis: 6, rejectedCpis: 3,
+           hasLastCpi: true, lastAccepted: true, consecutiveFaults: 0, healthState: 'nominal',
+           lastReason: '', recoveryCount: 1, lastFaultTimestampMs: nowTs,
+           lastRecoveryTimestampMs: recoveredTs, lastRecoveredReason: 'lane_runtime_fault: non-finite IQ'},
+          {id: 'ch-ok', frequencyHz: 506000000, acceptedCpis: 9, rejectedCpis: 0,
+           hasLastCpi: true, lastAccepted: true, consecutiveFaults: 0, healthState: 'nominal',
+           lastReason: '', recoveryCount: 0, lastFaultTimestampMs: 0, lastRecoveryTimestampMs: 0, lastRecoveredReason: ''}
+        ]
+      })}\n`);
+      await delay(50);
+      const laneRecoveredSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.equal(laneRecoveredSummary.laneHealth[0].healthState, 'nominal');
+      assert.equal(laneRecoveredSummary.laneHealth[0].recoveryCount, 1);
+      assert.equal(laneRecoveredSummary.laneHealth[0].lastRecoveryTimestampMs, recoveredTs);
+      assert.equal(laneRecoveredSummary.laneHealth[0].lastRecoveredReason, 'lane_runtime_fault: non-finite IQ');
+      assert.equal(laneRecoveredSummary.degradationReasons.some(r => r.includes('ch-fault')), false);
+      if (laneRecoveredSummary.evidenceHealth?.status === 'healthy') {
+        assert.equal(laneRecoveredSummary.radar, 'receiving');
+        assert.equal(laneRecoveredSummary.flightLaw, 'normal');
+      }
+    } finally {
+      tsSock.destroy();
+      timingSock.destroy();
+    }
+    assert.equal((await post({...live, receiverHealth: corrected})).status, 204);
     const stopped = {...corrected, monitoring: false};
     assert.equal((await post({...live, state: 'stopped', receiverHealth: stopped})).status, 204);
     current = await systemStatus();

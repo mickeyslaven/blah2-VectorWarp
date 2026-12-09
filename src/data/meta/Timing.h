@@ -74,6 +74,17 @@ private:
   bool inputDiscontinuity = false;
   bool captureTerminal = false;
   std::vector<blah2::multi_illuminator::LaneHealthStatus> multiLaneHealth;
+public:
+  struct LiveOutputDropMetric {
+    std::string channel;
+    uint64_t dropped = 0;
+    uint64_t overwritten = 0;
+    uint64_t writeFailed = 0;
+    uint64_t oversized = 0;
+    uint64_t reconnects = 0;
+  };
+private:
+  std::vector<LiveOutputDropMetric> liveOutputDrops;
 
   // Inclusive consumer-cycle diagnostics, not DSP stage receipts. A cycle is
   // closed on the next loop entry, after publication and local destruction.
@@ -195,6 +206,9 @@ public:
   void set_multi_lane_health(
       std::vector<blah2::multi_illuminator::LaneHealthStatus> health) {
     multiLaneHealth = std::move(health);
+  }
+  void set_live_output_drops(std::vector<LiveOutputDropMetric> drops) {
+    liveOutputDrops = std::move(drops);
   }
   void observe_capture_peak(const std::vector<uint64_t>& backlog) {
     if (capturePeakBacklogSamples.size() < backlog.size())

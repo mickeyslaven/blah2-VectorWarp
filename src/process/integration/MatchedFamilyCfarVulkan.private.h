@@ -4,7 +4,7 @@
 template<class Record,class Complete> void submitMatchedCommand(Context& context_,Record&& record,Complete&& afterFence) {
     struct Command {
       Context& ctx; VkCommandBuffer cb=VK_NULL_HANDLE;
-      ~Command(){if(cb) vkFreeCommandBuffers(ctx.device,ctx.pool,1,&cb);}
+      ~Command(){ctx.quarantine.retireCommandBuffer(ctx.device,ctx.pool,cb);}
     } command{context_};
     VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     a.commandPool=context_.pool; a.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY; a.commandBufferCount=1;
@@ -13,9 +13,10 @@ template<class Record,class Complete> void submitMatchedCommand(Context& context
     check(vkBeginCommandBuffer(command.cb,&b),"matched command begin");
     record(command.cb);
     check(vkEndCommandBuffer(command.cb),"matched CFAR command end");
+    ensureContextNotTimedOut(context_,"matched CFAR submit");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command.cb;
     check(vkQueueSubmit(context_.queue,1,&submit,context_.fence),"matched CFAR submit");
-    checkFenceWait(waitFenceBounded(context_, context_.fence),"matched CFAR fence");
+    checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, "matched CFAR fence"),"matched CFAR fence");
     afterFence();
     check(vkResetFences(context_.device,1,&context_.fence),"matched CFAR reset");
 }

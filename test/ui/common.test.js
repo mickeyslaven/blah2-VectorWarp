@@ -548,5 +548,49 @@ function page(origin, apiOrigin = origin) {
   assert.ok(localLive.events.includes('vectorwarp:illuminator-change'),
     'switching from __fusion__ to cached default channel must dispatch illuminator-change');
 
-  console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector and service freshness tests passed.');
+  // 5. FDIR cockpit status surfaces lane isolation, recovery timestamp, GPU fallback, and RSPduo ackFailures.
+  const fdir = page('http://radar.local:9876');
+  fdir.state.radar = 'degraded';
+  fdir.state.flightLaw = 'alternate';
+  fdir.state.laneHealth = [
+    {id: 'ch-fault', healthState: 'isolated', consecutiveFaults: 3, hasLastCpi: true, lastAccepted: false,
+     lastReason: 'non-finite IQ', recoveryCount: 0, lastFaultTimestampMs: 1700000000000, lastRecoveryTimestampMs: 0},
+    {id: 'ch-ok', healthState: 'nominal', consecutiveFaults: 0, hasLastCpi: true, lastAccepted: true,
+     lastReason: '', recoveryCount: 0, lastFaultTimestampMs: 0, lastRecoveryTimestampMs: 0}
+  ];
+  await fdir.context.refreshLiveStatus();
+  assert.match(fdir.labels['live-status'].innerHTML, /RADAR LANE ISOLATED/);
+  assert.match(fdir.labels['live-status'].title, /ch-fault isolated/);
+  assert.equal(fdir.labels['processor-alert'].hidden, false);
+  assert.match(fdir.labels['processor-alert'].textContent, /ch-fault isolated.*non-finite IQ/);
+
+  // Recovery clears processor-alert, returns status pill to ONLINE, and records recovery time in tooltip.
+  fdir.state.radar = 'receiving';
+  fdir.state.flightLaw = 'normal';
+  fdir.state.laneHealth = [
+    {id: 'ch-fault', healthState: 'nominal', consecutiveFaults: 0, hasLastCpi: true, lastAccepted: true,
+     lastReason: '', recoveryCount: 1, lastFaultTimestampMs: 1700000000000,
+     lastRecoveryTimestampMs: 1700000005000, lastRecoveredReason: 'non-finite IQ'},
+    {id: 'ch-ok', healthState: 'nominal', consecutiveFaults: 0, hasLastCpi: true, lastAccepted: true,
+     lastReason: '', recoveryCount: 0, lastFaultTimestampMs: 0, lastRecoveryTimestampMs: 0}
+  ];
+  await fdir.context.refreshLiveStatus();
+  assert.match(fdir.labels['live-status'].innerHTML, /RADAR ONLINE/);
+  assert.equal(fdir.labels['processor-alert'].hidden, true);
+  assert.match(fdir.labels['live-status'].title, /ch-fault recovered at .* after non-finite IQ/);
+
+  // RSPduo ackFailures triggers RF DEGRADED label and reason.
+  fdir.state.radar = 'degraded';
+  fdir.state.flightLaw = 'alternate';
+  fdir.state.laneHealth = [];
+  fdir.state.processorFresh = true;
+  fdir.state.processor = {state: 'live', receiver: 'RspDuo', receiverHealth: {
+    monitoring: true, ackFailures: 2,
+    overload: {A: {active: false, detectedCount: 0, correctedCount: 0}, B: {active: false, detectedCount: 0, correctedCount: 0}}
+  }};
+  await fdir.context.refreshLiveStatus();
+  assert.match(fdir.labels['live-status'].innerHTML, /RADAR RF DEGRADED/);
+  assert.match(fdir.labels['live-status'].title, /acknowledgement failures: 2/);
+
+  console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector, FDIR status and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -619,6 +619,28 @@ process.stdout.write(yaml.dump(c));'''
             print(f'VectorWarp: {url}')
             subprocess.run(['open', url], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def replay_configured(self):
+        try:
+            config = self.config_data()
+        except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+            return False
+        capture = config.get('capture') if isinstance(config, dict) else None
+        replay = capture.get('replay') if isinstance(capture, dict) else None
+        return isinstance(replay, dict) and replay.get('state') is True
+
+    @staticmethod
+    def status_indicates_replay(status):
+        if not isinstance(status, dict):
+            return False
+        diagnostics = status.get('featureDiagnostics')
+        replay = diagnostics.get('replay') if isinstance(diagnostics, dict) else None
+        if isinstance(replay, dict) and replay.get('active') is True:
+            return True
+        processor = status.get('processor')
+        if isinstance(processor, dict) and processor.get('input') == 'replay':
+            return True
+        return False
+
     def supervise(self, stopping):
         """Foreground launchd target: restart the owned stack after a child dies."""
         delay = 1
@@ -660,7 +682,8 @@ process.stdout.write(yaml.dump(c));'''
                             except (OSError, ValueError):
                                 status = None
                             if not isinstance(status, dict):
-                                api_unhealthy_since = api_unhealthy_since or now
+                                if api_unhealthy_since is None:
+                                    api_unhealthy_since = now
                                 if now - api_unhealthy_since < 45.0:
                                     continue
                                 print('vectorwarp-macos supervisor: api-unreachable; restarting stack', file=sys.stderr)
@@ -671,18 +694,24 @@ process.stdout.write(yaml.dump(c));'''
                                     self.stop('api')
                                 break
                             api_unhealthy_since = None
-                            if status.get('replay') is True or status.get('setupRequired') is True:
+                            restart_info = status.get('restart')
+                            restart_state = restart_info.get('state') if isinstance(restart_info, dict) else None
+                            if (self.replay_configured() or self.status_indicates_replay(status) or
+                                    status.get('setupRequired') is True or
+                                    status.get('gainCheckPending') is True or
+                                    restart_state in ('scheduled', 'running')):
                                 frame_stale_since = None
                                 continue
                             frame_at = status.get('lastFrameAt')
-                            if isinstance(frame_at, (int, float)) and (
-                                    last_seen_frame is None or frame_at > last_seen_frame):
+                            if (isinstance(frame_at, (int, float)) and not isinstance(frame_at, bool) and
+                                    (last_seen_frame is None or frame_at > last_seen_frame)):
                                 last_seen_frame = frame_at
                                 frame_stale_since = None
                                 continue
                             if now - started_at < 90.0:
                                 continue
-                            frame_stale_since = frame_stale_since or now
+                            if frame_stale_since is None:
+                                frame_stale_since = now
                             if now - frame_stale_since < 60.0:
                                 continue
                             print('vectorwarp-macos supervisor: processor-frames-stale; restarting processor', file=sys.stderr)

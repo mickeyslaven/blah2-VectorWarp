@@ -450,6 +450,7 @@ std::unique_ptr<Backend> createLeasedProcess(const Config&c,const std::string&d,
 int runWorker(const Factory&factory)
 {
   if(!gpu_worker_lifetime::protectWorker())return 2;
+  std::unique_ptr<Backend> backend;
   try{
     gpu_artifact_binding::workerStart();
     Header h;io(3,&h,sizeof(h),false);
@@ -478,7 +479,7 @@ int runWorker(const Factory&factory)
     auto*shared=static_cast<std::complex<float>*>(mmap(nullptr,h.bytes,
       PROT_READ|PROT_WRITE,MAP_SHARED,4,0));
     if(shared==MAP_FAILED)throw std::runtime_error("Wideband GPU worker mapping failed");
-    auto backend=factory(c,h.device);Reply ready;ready.lanes=h.lanes;
+    backend=factory(c,h.device);Reply ready;ready.lanes=h.lanes;
     std::strncpy(ready.device,backend->deviceName().c_str(),sizeof(ready.device)-1);
     io(3,&ready,sizeof(ready),true);
     unsigned traceRemaining=h.traceFrames;

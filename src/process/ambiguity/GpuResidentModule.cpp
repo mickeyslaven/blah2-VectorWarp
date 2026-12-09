@@ -764,6 +764,9 @@ public:
   token_={};
  }
  void shutdown(const Packet& p)override{rw::require(!ready_&&!prepared_,"Resident module shutdown while pending");
+ const bool quarantined=source_
+   ?(source_->context&&source_->context->quarantine.isTimedOut())
+   :(pipeline_&&pipeline_->context_.quarantine.isTimedOut());
 #if defined(__linux__)
  cafService_.reset();
 #endif
@@ -771,10 +774,15 @@ public:
  pipeline_.reset();
  if(source_){
   source_->detached.at(config_.coherent.sourceLane)=true;
-  std::lock_guard<std::mutex> lock(allocationsMutex);
-  const auto& a=deviceAllocations.at(source_->context->device);
-  exit_={true,a.budget.deviceUsed(),a.budget.devicePeak(),a.budget.deviceLimit(),a.allocations.size()};
- }else rw::require(exit_.valid&&!exit_.used&&!exit_.live,"Resident module cleanup incomplete");
+  if(!quarantined&&source_->context&&source_->context->device){
+   std::lock_guard<std::mutex> lock(allocationsMutex);
+   const auto it=deviceAllocations.find(source_->context->device);
+   if(it!=deviceAllocations.end()){
+    const auto& a=it->second;
+    exit_={true,a.budget.deviceUsed(),a.budget.devicePeak(),a.budget.deviceLimit(),a.allocations.size()};
+   }
+  }
+ }else if(!quarantined) rw::require(exit_.valid&&!exit_.used&&!exit_.live,"Resident module cleanup incomplete");
  control(p,resident::Phase::settled);}
 };
 class SharedSourceModule final:public resident::SharedSourceBackend {
@@ -799,9 +807,11 @@ public:
   if(!source_->context)throw std::logic_error("Shared source is already closed");
   for(size_t index=0;index<source_->lanes.size();++index)if(source_->lanes[index]&&!source_->detached[index])
    throw std::logic_error("Shared source still has an active radar lane");
+  const bool quarantined=source_->context->quarantine.isTimedOut();
   source_->ingress.reset();source_->sharedCoherent.reset();source_->sharedPool.reset();source_->context.reset();
   const auto& exit=source_->released;
-  rw::require(exit.valid&&!exit.used&&!exit.live,"Shared resident source cleanup incomplete");
+  if(!quarantined)
+   rw::require(exit.valid&&!exit.used&&!exit.live,"Shared resident source cleanup incomplete");
  }
 };
 

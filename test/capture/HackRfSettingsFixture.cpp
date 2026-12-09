@@ -19,6 +19,12 @@
 #include <vector>
 
 struct hackrf_device { unsigned channel; };
+struct HackRfTestAccess {
+  static void setStallMonitor(HackRf& rx, int64_t pollMs, int64_t timeoutMs) {
+    rx.monitorPollMs = pollMs;
+    rx.callbackStallTimeoutMs = timeoutMs;
+  }
+};
 namespace {
 struct Applied {
   uint64_t frequency = 0;
@@ -462,6 +468,60 @@ int main() {
   caseSensitiveSuffixes.start();
   caseSensitiveSuffixes.stop();
   assert(opened == closed && initialized == exited && listed == freed);
+  // Bounded in-process RX stall recovery: when callbacks stall, HackRF restarts
+  // both RX streams in-process, requalifies on two matched pairs, and resumes valid IQ.
+  {
+    reset();
+    HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
+      {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
+    HackRfTestAccess::setStallMonitor(receiver, 25, 60);
+    receiver.start();
+    IqData first(16), second(16);
+    ProcessRunner runner(receiver, &first, &second);
+    uint8_t ref[4]{1, 2, 3, 4}, surv[4]{5, 6, 7, 8};
+    for (unsigned pair = 0; pair < 2; ++pair) {
+      assert(callback(0, ref, 4, 4) == 0);
+      assert(callback(1, surv, 4, 4) == 0);
+    }
+    assert(first.get_length() == 4 && receiver.sample_time_position().epoch == 1);
+    const auto stallStart = std::chrono::steady_clock::now();
+    // Wait for in-process stall detection + RX restart (startedRxCount advances from 2 -> 4).
+    {
+      std::unique_lock<std::mutex> lock(startMutex);
+      const bool restarted = startCv.wait_for(lock, std::chrono::seconds(2),
+        [] { return startedRxCount >= 4; });
+      assert(restarted);
+    }
+    // Deliver two matched pairs on the restarted stream -> automatic requalification!
+    for (unsigned pair = 0; pair < 2; ++pair) {
+      assert(callback(0, ref, 4, 4) == 0);
+      assert(callback(1, surv, 4, 4) == 0);
+    }
+    const auto recoveryMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - stallStart).count();
+    assert(first.get_length() == 4 && second.get_length() == 4);
+    const auto pos = receiver.sample_time_position();
+    assert(pos.available && pos.epoch == 2 && pos.nextSample == 4);
+    rapidjson::Document health; health.Parse(receiver.health_json().c_str());
+    assert(health["pairing"]["state"] == "qualified");
+    assert(std::string(health["pairing"]["requalifications"].GetString()) == "1");
+    receiver.stop(); runner.join(); assert(runner.error.empty());
+    std::cout << "HackRF in-process stall restart and requalification passed (downtime_ms=" << recoveryMs << ").\n";
+  }
+  // Persistent stall exhausts bounded in-process restart budget (2 restarts) and exits cleanly.
+  {
+    reset();
+    HackRf receiver("HackRF", 527000000, 6000000, "/unused", &record,
+      {"a1", "b2"}, {16, 32}, {20, 40}, {false, true});
+    HackRfTestAccess::setStallMonitor(receiver, 20, 50);
+    receiver.start();
+    IqData first(16), second(16);
+    ProcessRunner runner(receiver, &first, &second);
+    runner.join();
+    assert(!runner.error.empty() &&
+      runner.error.find("restart budget exhausted") != std::string::npos);
+    assert(opened == closed && initialized == exited && listed == freed);
+  }
   std::cout << "HackRF mocked SDK: all settings and paired callbacks at 2/6/20 MS/s, "
-    << failureCases << " setter/start failures, serial identity refusals and idempotent cleanup passed; no hardware opened.\n";
+    << failureCases << " setter/start failures, serial identity refusals, in-process stall recovery and idempotent cleanup passed; no hardware opened.\n";
 }

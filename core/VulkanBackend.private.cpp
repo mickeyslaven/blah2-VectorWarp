@@ -232,6 +232,12 @@ struct Instance {
       info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
 #endif
+#ifdef VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+    if (const char* layers = std::getenv("VK_INSTANCE_LAYERS"); layers && *layers &&
+        supports(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+      enabled.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    }
+#endif
     info.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
     info.ppEnabledExtensionNames = enabled.data();
     startupTrace("vkCreateInstance begin");
@@ -302,6 +308,7 @@ std::vector<Candidate> enumerate(Instance& instance) {
 #include "GpuHostTiming.private.h"
 struct AllocationExit {bool valid=false;
 uint64_t used=0,peak=0,limit=0,live=0;};
+#include "process/ambiguity/VulkanFenceQuarantine.private.h"
 struct Context {
   enum class Arithmetic { fp32, fp64 };
   AllocationExit* releaseEvidence=nullptr;
@@ -326,12 +333,14 @@ struct Context {
   bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
   gpu_memory::Properties memProps{};
   gpu_memory::MemoryTopology topology{};
+  blah2_vk_quarantine::ContextQuarantine quarantine;
   uint32_t timestampValidBits = 0;
   VkPhysicalDeviceFeatures supportedFeatures{};
   VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
   Context(std::shared_ptr<Instance> owner, Candidate selected,
       Arithmetic arithmetic = Arithmetic::fp32, bool qualifyCafRing = false)
     : instance(std::move(owner)), candidate(std::move(selected)) {
+    blah2_vk_quarantine::ZombieContextQueue<Instance>::global().reap(0);
     try {
       const float priority = 1;
       VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -478,20 +487,17 @@ struct Context {
   void initPipelineCache();
   void savePipelineCache() const noexcept;
   void release() {
-    if (compiler) glslang_finalize_process();
-    if (pipelineCache) {
-      savePipelineCache();
-      vkDestroyPipelineCache(device, pipelineCache, nullptr);
+    if (compiler) {
+      glslang_finalize_process();
+      compiler = false;
     }
-    if (fence) vkDestroyFence(device, fence, nullptr);
-    if (pool) vkDestroyCommandPool(device, pool, nullptr);
-    if (device) {
-      vkDestroyDevice(device, nullptr);
+    AllocationExit* evidenceOut = releaseEvidence;
+    auto eraseDeviceBudget = [evidenceOut](VkDevice destroyedDevice) {
       std::lock_guard<std::mutex> lock(allocationsMutex);
-      const auto found = deviceAllocations.find(device);
+      const auto found = deviceAllocations.find(destroyedDevice);
       if (found != deviceAllocations.end()) {
-        if(releaseEvidence)*releaseEvidence={true,found->second.budget.deviceUsed(),
-          found->second.budget.devicePeak(),found->second.budget.deviceLimit(),
+        if (evidenceOut) *evidenceOut = {true, found->second.budget.deviceUsed(),
+          found->second.budget.devicePeak(), found->second.budget.deviceLimit(),
           found->second.allocations.size()};
         if (std::getenv("BLAH2_GPU_DIAGNOSTICS"))
           std::cerr << "GPU allocation budget peak=" << found->second.budget.peak()
@@ -499,6 +505,52 @@ struct Context {
             << " remaining=" << found->second.budget.used() << '\n';
         deviceAllocations.erase(found);
       }
+    };
+    if (quarantine.isTimedOut() && device) {
+      auto entry = std::make_unique<blah2_vk_quarantine::ZombieContextQueue<Instance>::Entry>();
+      entry->instance = std::move(instance);
+      entry->device = device;
+      entry->pool = pool;
+      entry->pipelineCache = pipelineCache;
+      entry->fence = fence;
+      quarantine.moveInto(entry->quarantine);
+      entry->freeMem = [](VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks* cb) {
+        budgetFreeMemory(d, m, cb);
+      };
+      // Do not capture stack-local AllocationExit* past Context lifetime when parked.
+      entry->onDeviceDestroyed = [](VkDevice destroyedDevice) {
+        std::lock_guard<std::mutex> lock(allocationsMutex);
+        deviceAllocations.erase(destroyedDevice);
+      };
+      device = VK_NULL_HANDLE;
+      pool = VK_NULL_HANDLE;
+      pipelineCache = VK_NULL_HANDLE;
+      fence = VK_NULL_HANDLE;
+      const uint64_t graceNs = quarantine.teardownGraceOverrideNs != UINT64_MAX
+          ? quarantine.teardownGraceOverrideNs
+          : blah2_vk_quarantine::ZombieContextQueue<Instance>::kDefaultTeardownGraceNs;
+      blah2_vk_quarantine::ZombieContextQueue<Instance>::global().releaseOrQuarantine(
+          std::move(entry), graceNs);
+      return;
+    }
+    if (pipelineCache) {
+      savePipelineCache();
+      vkDestroyPipelineCache(device, pipelineCache, nullptr);
+      pipelineCache = VK_NULL_HANDLE;
+    }
+    if (fence) {
+      vkDestroyFence(device, fence, nullptr);
+      fence = VK_NULL_HANDLE;
+    }
+    if (pool) {
+      vkDestroyCommandPool(device, pool, nullptr);
+      pool = VK_NULL_HANDLE;
+    }
+    if (device) {
+      VkDevice dev = device;
+      device = VK_NULL_HANDLE;
+      vkDestroyDevice(dev, nullptr);
+      eraseDeviceBudget(dev);
     }
   }
   ~Context() { release(); }
@@ -536,8 +588,8 @@ class ClutterPipeline {
     CommandBuffers(const CommandBuffers&) = delete;
     CommandBuffers& operator=(const CommandBuffers&) = delete;
     ~CommandBuffers() {
-      for (const auto command : handles)
-        if (command) vkFreeCommandBuffers(context.device, context.pool, 1, &command);
+      for (auto& command : handles)
+        context.quarantine.retireCommandBuffer(context.device, context.pool, command);
     }
   } commands_;
   // Destroy command buffers before their referenced GPU resources, even if
@@ -546,11 +598,12 @@ class ClutterPipeline {
   void factorReference() = delete;
   void solveWeights() = delete;
   void submitCommands(const VkCommandBuffer* commands,uint32_t count,const char* phase) {
+    ensureContextNotTimedOut(context_, phase);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = count;
     submit.pCommandBuffers = commands;
     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue, 1, &submit, context_.fence);}), phase);
-    checkFenceWait(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence);}), phase);
+    checkFenceWait(context_, context_.fence, gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence, phase);}), phase);
     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device, 1, &context_.fence);}), "clutter fence reset");
   }
   void submit(VkCommandBuffer command,const char* phase) { submitCommands(&command,1,phase); }

@@ -182,7 +182,33 @@ int main() {
       const auto position = radio.sample_time_position();
       assert(!position.available);
     }
-    // Software queue-full must stop, not evict old IQ to hide a gap.
+    // Software queue-full recovers automatically once the consumer drains,
+    // requalifying in 2 blocks and resuming aligned frames on the new epoch.
+    {
+      uhd::fake = {}; uhd::fake.failCall = 100;
+      IqData a(21), b(21); // Fits 3 blocks of 7 samples; 4th block triggers UsrpQueueOverflow.
+      Usrp radio("Usrp", 527000000, 2000000, "/unused", &save,
+        "type=b200", "A:A A:B", {"RX2", "RX2"}, {10, 20});
+      uhd::fake.beforeReceive = [&] {
+        // Calls 1..3 fill 21 samples, call 4 triggers UsrpQueueOverflow + recover(),
+        // calls 5..6 requalify (14 samples), call 7 delivers steady block (21 samples),
+        // then call 8 stops cleanly.
+        if (uhd::fake.calls == 8) radio.stop();
+      };
+      radio.process(&a, &b);
+      assert(a.get_length() == 21 && b.get_length() == 21 && uhd::fake.calls == 8);
+      const auto pos = radio.sample_time_position();
+      assert(pos.available && pos.epoch == 1 && pos.nextSample == 21);
+      rapidjson::Document health; health.Parse(radio.health_json().c_str());
+      assert(std::string(health["recovery"]["state"].GetString()) == "qualified");
+      assert(std::string(health["recovery"]["discontinuities"].GetString()) == "1");
+      assert(std::string(health["recovery"]["requalifications"].GetString()) == "1");
+      assert(std::string(health["recovery"]["lastDiscontinuity"].GetString()).find(
+        "IQ processing queue is full") != std::string::npos);
+      locks_released(a, b);
+    }
+    // Persistent software queue-full (capacity smaller than requalification window)
+    // exhausts the bounded discontinuity budget and stops cleanly without evicting IQ.
     for (bool native : {false, true}) {
       uhd::fake = {}; uhd::fake.failCall = 100;
       IqData a(10), b(10);

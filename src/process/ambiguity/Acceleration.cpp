@@ -120,6 +120,24 @@ void Acceleration::fallback(const std::string& message) {
   release_vector(output_);
   release_vector(cpuClutter_);
   combinedPending_ = false;
+  if (lostWorker && halfOpenProbe_) {
+    // Half-open bounded re-probe failed during execution/requalification:
+    // immediately re-open the breaker with backed-off cooldown (5 -> 10 -> 15 min).
+    halfOpenProbe_ = false;
+    recoveryPending_ = false;
+    breakerOpen_ = true;
+    ++breakerTrips_;
+    const double cooldownMs = std::min(900000.0,
+      300000.0 * static_cast<double>(1u << std::min(breakerTrips_ - 1u, 2u)));
+    breakerRetryAfterMs_ = now_ms() + cooldownMs;
+    const unsigned mins = static_cast<unsigned>(cooldownMs / 60000.0);
+    status_.reason = "GPU worker circuit breaker open (half-open re-probe failed; next bounded re-probe in " +
+      std::to_string(mins) + " min); using CPU";
+    if (geometry_.clutterSamples) clutterStatus_.reason = status_.reason;
+    std::cerr << "Acceleration: " << status_.reason << '\n';
+    return;
+  }
+  halfOpenProbe_ = false;
   recoveryPending_ = lostWorker;
   recoveryCooldownFrames_ = 0;
   std::cerr << "Acceleration: " << message << '\n';
@@ -139,29 +157,47 @@ bool Acceleration::recoverableWorkerFailure(const std::string& message) {
      message.find("no longer available") != std::string::npos);
 }
 void Acceleration::recoverWorkerIfPending() {
-  if (!recoveryPending_ || gpu_) return;
+  if (gpu_) return;
+  const double now = now_ms();
+  if (breakerOpen_) {
+    if (now < breakerRetryAfterMs_) return;
+    // Cooldown expired: transition to half-open and allow one bounded re-probe.
+    breakerOpen_ = false;
+    halfOpenProbe_ = true;
+    recoveryPending_ = true;
+    recoveryCooldownFrames_ = 0;
+  }
+  if (!recoveryPending_) return;
   if (recoveryCooldownFrames_) { --recoveryCooldownFrames_; return; }
   constexpr unsigned kMaxRecoveryAttemptsPerWindow = 5;
   constexpr double kRecoveryWindowMs = 300000.0;
-  const double now = now_ms();
-  if (recoveryWindowAttempts_ == 0 || (now - recoveryWindowStartMs_) > kRecoveryWindowMs) {
-    recoveryWindowStartMs_ = now;
-    recoveryWindowAttempts_ = 0;
-  }
-  if (recoveryWindowAttempts_ >= kMaxRecoveryAttemptsPerWindow) {
-    recoveryPending_ = false;
-    status_.active = "cpu";
-    status_.state = "fallback";
-    status_.reason = "GPU worker recovery circuit breaker tripped (5 attempts in 5 min); using CPU";
-    if (geometry_.clutterSamples) {
-      clutterStatus_.active = "cpu";
-      clutterStatus_.state = "fallback";
-      clutterStatus_.reason = status_.reason;
+  if (!halfOpenProbe_) {
+    if (recoveryWindowAttempts_ == 0 || (now - recoveryWindowStartMs_) > kRecoveryWindowMs) {
+      recoveryWindowStartMs_ = now;
+      recoveryWindowAttempts_ = 0;
     }
-    std::cerr << "Acceleration: " << status_.reason << '\n';
-    return;
+    if (recoveryWindowAttempts_ >= kMaxRecoveryAttemptsPerWindow) {
+      recoveryPending_ = false;
+      breakerOpen_ = true;
+      ++breakerTrips_;
+      const double cooldownMs = std::min(900000.0,
+        300000.0 * static_cast<double>(1u << std::min(breakerTrips_ - 1u, 2u)));
+      breakerRetryAfterMs_ = now + cooldownMs;
+      const unsigned mins = static_cast<unsigned>(cooldownMs / 60000.0);
+      status_.active = "cpu";
+      status_.state = "fallback";
+      status_.reason = "GPU worker recovery circuit breaker open (5 attempts in 5 min; next bounded re-probe in " +
+        std::to_string(mins) + " min); using CPU";
+      if (geometry_.clutterSamples) {
+        clutterStatus_.active = "cpu";
+        clutterStatus_.state = "fallback";
+        clutterStatus_.reason = status_.reason;
+      }
+      std::cerr << "Acceleration: " << status_.reason << '\n';
+      return;
+    }
+    ++recoveryWindowAttempts_;
   }
-  ++recoveryWindowAttempts_;
   if (requalifications_ != UINT64_MAX) ++requalifications_;
   try {
     auto replacement = backendFactory_ ? backendFactory_(geometry_, deviceSelector_) :
@@ -173,7 +209,9 @@ void Acceleration::recoverWorkerIfPending() {
     status_.device = replacement->device().id;
     status_.active = "cpu";
     status_.state = "checking";
-    status_.reason = "Numerically checking recovered GPU worker";
+    status_.reason = halfOpenProbe_ ?
+      "Half-open GPU circuit breaker re-probe: numerically checking recovered worker" :
+      "Numerically checking recovered GPU worker";
     if (!ambiguityDisabled_ && checks_ >= AmbiguityQualificationFrames)
       checks_ = AmbiguityQualificationFrames - 1;
     if (geometry_.clutterSamples) {
@@ -192,8 +230,24 @@ void Acceleration::recoverWorkerIfPending() {
     recoveryFailures_ = 0;
     recoveryCooldownFrames_ = 0;
     std::cerr << "Acceleration: recreated GPU worker " << status_.device
+      << (halfOpenProbe_ ? " (half-open re-probe)" : "")
       << "; numerical requalification required\n";
   } catch (const std::exception& error) {
+    if (halfOpenProbe_) {
+      halfOpenProbe_ = false;
+      recoveryPending_ = false;
+      breakerOpen_ = true;
+      ++breakerTrips_;
+      const double cooldownMs = std::min(900000.0,
+        300000.0 * static_cast<double>(1u << std::min(breakerTrips_ - 1u, 2u)));
+      breakerRetryAfterMs_ = now + cooldownMs;
+      const unsigned mins = static_cast<unsigned>(cooldownMs / 60000.0);
+      status_.reason = "GPU worker circuit breaker open (half-open re-probe failed: " +
+        std::string(error.what()) + "; next bounded re-probe in " + std::to_string(mins) + " min); using CPU";
+      if (geometry_.clutterSamples) clutterStatus_.reason = status_.reason;
+      std::cerr << "Acceleration: " << status_.reason << '\n';
+      return;
+    }
     ++recoveryFailures_;
     recoveryCooldownFrames_ = 1u << std::min(recoveryFailures_, 4u);
     status_.reason = std::string("GPU worker recovery failed: ") + error.what();
@@ -204,6 +258,7 @@ void Acceleration::recoverWorkerIfPending() {
 }
 void Acceleration::disableAmbiguity(const std::string& message) {
   ambiguityDisabled_ = true;
+  halfOpenProbe_ = false;
   status_.active = "cpu";
   status_.state = "fallback";
   status_.reason = message;
@@ -531,6 +586,7 @@ void Acceleration::processInput(
       clutterStatus_.active = "vulkan";
       clutterStatus_.state = "ready";
       clutterStatus_.reason.clear();
+      halfOpenProbe_ = false;
     }
     return;
   }
@@ -743,8 +799,16 @@ void Acceleration::processInput(
       if (++checks_ == AmbiguityQualificationFrames) {
         // AUTO retains correctness-qualified GPU work. Timings are diagnostic,
         // not a noisy short-window admission policy or a steady-state demotion.
+        const bool closedBreaker = halfOpenProbe_ || breakerTrips_ > 0;
+        breakerOpen_ = false;
+        halfOpenProbe_ = false;
+        breakerTrips_ = 0;
+        recoveryWindowAttempts_ = 0;
+        recoveryWindowStartMs_ = 0.0;
+        recoveryFailures_ = 0;
         status_.active = "vulkan"; status_.state = "ready"; status_.reason.clear();
-        std::cout << "Acceleration: Vulkan / " << status_.device << '\n';
+        std::cout << "Acceleration: Vulkan / " << status_.device
+                  << (closedBreaker ? " (recovered; circuit breaker closed)" : "") << '\n';
       }
       return;
     }

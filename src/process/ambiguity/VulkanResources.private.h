@@ -39,16 +39,31 @@ inline uint64_t nextGpuBufferId() noexcept {
   static std::atomic<uint64_t> sequence{1};
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
-inline uint64_t boundedFenceTimeoutNs(const Context& context) noexcept {
-  return context.candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
+inline uint64_t boundedFenceTimeoutNs(VkPhysicalDeviceType deviceType) noexcept {
+  return deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
       ? 90000000000ULL : 15000000000ULL;
 }
-inline VkResult waitFenceBounded(const Context& context, VkFence fence) noexcept {
-  return vkWaitForFences(context.device, 1, &fence, VK_TRUE, boundedFenceTimeoutNs(context));
+inline uint64_t boundedFenceTimeoutNs(const Context& context, const char* phase = nullptr) noexcept {
+  if (context.quarantine.fenceTimeoutOverrideNs)
+    return context.quarantine.fenceTimeoutOverrideNs;
+  if (const uint64_t injected = blah2_vk_quarantine::consumeTestSubprocessTimeoutNs(phase))
+    return injected;
+  return boundedFenceTimeoutNs(context.candidate.properties.deviceType);
 }
-inline void checkFenceWait(VkResult result, const char* phase) {
-  if (result == VK_TIMEOUT)
-    throw std::runtime_error(std::string("GPU worker fence timed out (") + phase + ")");
+inline void ensureContextNotTimedOut(const Context& context, const char* phase) {
+  if (context.quarantine.isTimedOut())
+    throw blah2_vk_quarantine::GpuFenceTimeoutError(
+        std::string("GPU worker fence timed out (context already timed out before ") + phase + ")");
+}
+inline VkResult waitFenceBounded(const Context& context, VkFence fence, const char* phase = nullptr) noexcept {
+  return vkWaitForFences(context.device, 1, &fence, VK_TRUE, boundedFenceTimeoutNs(context, phase));
+}
+inline void checkFenceWait(Context& context, VkFence& fence, VkResult result, const char* phase) {
+  if (result == VK_TIMEOUT) {
+    context.quarantine.markTimedOut(fence);
+    throw blah2_vk_quarantine::GpuFenceTimeoutError(
+        std::string("GPU worker fence timed out (") + phase + ")");
+  }
   check(result, phase);
 }
 inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties,
@@ -178,9 +193,7 @@ struct Buffer {
   }
   void release() {
     caf_scratch_clock::Event timing(false,allocationBytes);
-    if (mapped) vkUnmapMemory(context.device, memory);
-    if (handle) vkDestroyBuffer(context.device, handle, nullptr);
-    if (memory) budgetFreeMemory(context.device, memory, nullptr);
+    context.quarantine.retireBuffer(context.device, handle, memory, mapped, budgetFreeMemory);
   }
   // Check the selected Vulkan memory type for every hot strict-path binding.
   void requireDeviceLocal(const char* role) const {
@@ -389,11 +402,7 @@ struct Kernel {
   void bindBuffers(const std::vector<Buffer*>& buffers) { bindBuffersSlot(0, buffers); }
   VkDescriptorSet descriptorSet(uint32_t slot = 0) const { return sets.at(slot); }
   void release() {
-    if (pipeline) vkDestroyPipeline(context.device, pipeline, nullptr);
-    if (shader) vkDestroyShaderModule(context.device, shader, nullptr);
-    if (layout) vkDestroyPipelineLayout(context.device, layout, nullptr);
-    if (pool) vkDestroyDescriptorPool(context.device, pool, nullptr);
-    if (setLayout) vkDestroyDescriptorSetLayout(context.device, setLayout, nullptr);
+    context.quarantine.retireKernel(context.device, pipeline, shader, layout, pool, setLayout);
   }
   ~Kernel() { release(); }
   // Most resident shaders use 128 lanes.  A narrowly specialized shader may
@@ -498,14 +507,15 @@ void main() {
       VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       si.commandBufferCount = 1;
       si.pCommandBuffers = &cmd;
+      ensureContextNotTimedOut(context, "FMA probe submit");
       check(vkQueueSubmit(context.queue, 1, &si, context.fence), "FMA probe submit");
-      checkFenceWait(waitFenceBounded(context, context.fence), "FMA probe wait");
+      checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "FMA probe wait"), "FMA probe wait");
       check(vkResetFences(context.device, 1, &context.fence), "FMA probe fence reset");
     } catch (...) {
-      vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
+      context.quarantine.retireCommandBuffer(context.device, context.pool, cmd);
       throw;
     }
-    vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
+    context.quarantine.retireCommandBuffer(context.device, context.pool, cmd);
     outBuf.invalidate(0, outBuf.bytes);
     const auto* outPtr = static_cast<const float*>(outBuf.mapped);
     bool allExact = true;
@@ -608,17 +618,18 @@ void main() {
               VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &c;
               for (int pass = 0; pass < 3; ++pass) {
                 const auto t0 = std::chrono::steady_clock::now();
+                ensureContextNotTimedOut(context, "exact-ops probe submit");
                 check(vkQueueSubmit(context.queue, 1, &si, context.fence), "exact-ops probe submit");
-                checkFenceWait(waitFenceBounded(context, context.fence), "exact-ops probe wait");
+                checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "exact-ops probe wait"), "exact-ops probe wait");
                 check(vkResetFences(context.device, 1, &context.fence), "exact-ops probe reset");
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 if (pass > 0 && ms < bestMs) bestMs = ms;
               }
             } catch (...) {
-              vkFreeCommandBuffers(context.device, context.pool, 1, &c);
+              context.quarantine.retireCommandBuffer(context.device, context.pool, c);
               throw;
             }
-            vkFreeCommandBuffers(context.device, context.pool, 1, &c);
+            context.quarantine.retireCommandBuffer(context.device, context.pool, c);
             return bestMs;
           };
           const double preciseMs = timeKernel(kPrecise, kProbeThreads);
@@ -637,6 +648,9 @@ void main() {
           context.verifiedFmaExactOps = exactBitMatch && nonZeroTsErrors >= 16u &&
                                         nonZeroTpErrors >= 16u &&
                                         preciseMs > 0.4 && preciseMs > fmaMs * 2.0;
+        } catch (const blah2_vk_quarantine::GpuFenceTimeoutError&) {
+          context.verifiedFmaExactOps = false;
+          throw;
         } catch (...) {
           context.verifiedFmaExactOps = false;
         }
@@ -646,6 +660,10 @@ void main() {
       ? (context.verifiedFmaExactOps ? "hardware FMA probe verified=1 exact_fma_ops=1"
                                      : "hardware FMA probe verified=1 exact_fma_ops=0")
       : "hardware FMA probe verified=0 (Dekker fallback)");
+  } catch (const blah2_vk_quarantine::GpuFenceTimeoutError&) {
+    context.verifiedFma = false;
+    context.verifiedFmaExactOps = false;
+    throw;
   } catch (...) {
     context.verifiedFma = false;
     context.verifiedFmaExactOps = false;
@@ -977,13 +995,33 @@ void main() {
 })glsl";
 
 struct NativePlan {
+  Context& context_;
   VkFFTApplication app{};
   Buffer& buffer_;
   uint64_t planBytes_ = 0;
+  template <class Ctx>
+  static auto retireApp(Ctx& ctx, VkFFTApplication& handle, int)
+      -> decltype(ctx.quarantine.isTimedOut(), void()) {
+    if (ctx.quarantine.isTimedOut()) {
+      auto* deferred = new VkFFTApplication(handle);
+      ctx.quarantine.retireDeferred(ctx.device, [deferred](VkDevice liveDevice) {
+        VkDevice devCopy = liveDevice;
+        deferred->configuration.device = &devCopy;
+        deleteVkFFT(deferred);
+        delete deferred;
+      });
+    } else {
+      deleteVkFFT(&handle);
+    }
+  }
+  template <class Ctx>
+  static void retireApp(Ctx&, VkFFTApplication& handle, long) {
+    deleteVkFFT(&handle);
+  }
   NativePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches,
       bool twiddleLut = false, bool fp64 = false,
       uint32_t zeroPadLeft = 0, uint32_t zeroPadRight = 0)
-    : buffer_(buffer), planBytes_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)) {
+    : context_(context), buffer_(buffer), planBytes_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)) {
     VkFFTConfiguration config{};
     config.FFTdim = 1; config.size[0] = length; config.numberBatches = batches;
     config.doublePrecision = fp64 ? 1 : 0;
@@ -1007,7 +1045,7 @@ struct NativePlan {
     startupTrace(("VkFFT plan complete result=" + std::to_string(result)).c_str());
     if (result != VKFFT_SUCCESS) { deleteVkFFT(&app); checkFft(result); }
   }
-  ~NativePlan() { deleteVkFFT(&app); }
+  ~NativePlan() { retireApp(context_, app, 0); }
   void append(VkCommandBuffer command, Buffer& target, int direction) {
     if (target.bytes < planBytes_) throw std::invalid_argument("VkFFT target buffer smaller than plan");
     VkFFTLaunchParams params{}; params.commandBuffer = &command;
@@ -1081,14 +1119,15 @@ struct PortablePrimePlan {
       check(vkEndCommandBuffer(cb), "prime constant upload end");
       VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+      ensureContextNotTimedOut(context, "prime constant upload submit");
       check(vkQueueSubmit(context.queue, 1, &si, context.fence), "prime constant upload submit");
-      checkFenceWait(waitFenceBounded(context, context.fence), "prime constant upload fence");
+      checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "prime constant upload fence"), "prime constant upload fence");
       check(vkResetFences(context.device, 1, &context.fence), "prime constant upload reset");
     } catch (...) {
-      vkFreeCommandBuffers(context.device, context.pool, 1, &cb);
+      context.quarantine.retireCommandBuffer(context.device, context.pool, cb);
       throw;
     }
-    vkFreeCommandBuffers(context.device, context.pool, 1, &cb);
+    context.quarantine.retireCommandBuffer(context.device, context.pool, cb);
     return dst;
   }
   PortablePrimePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches)

@@ -478,10 +478,11 @@ inline Shape validate(const ReferenceSpectrumConfig& c,uint32_t n,uint32_t chann
  return s;
 }
 template<class Completed> inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase,Completed&& completed){
+ ensureContextNotTimedOut(context,phase);
  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
  submit.commandBufferCount=1;submit.pCommandBuffers=&command;
  check(gpu_host::call(context.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context.queue,1,&submit,context.fence);}),phase);
- checkFenceWait(gpu_host::call(context.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context, context.fence);}),phase);
+ checkFenceWait(context, context.fence, gpu_host::call(context.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context, context.fence, phase);}),phase);
  // Stage leases retire only while this completed submission fence is signaled.
  // Always return the fence to the ordinary reusable state, including when a
  // completion invariant rejects the transaction.
@@ -497,7 +498,7 @@ struct CommandOwner {
  Context& context;
  VkCommandBuffer command=VK_NULL_HANDLE;
  explicit CommandOwner(Context& c):context(c){}
- ~CommandOwner(){if(command)vkFreeCommandBuffers(context.device,context.pool,1,&command);}
+ ~CommandOwner(){context.quarantine.retireCommandBuffer(context.device,context.pool,command);}
  void allocate(){VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
  a.commandPool=context.pool;
  a.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;

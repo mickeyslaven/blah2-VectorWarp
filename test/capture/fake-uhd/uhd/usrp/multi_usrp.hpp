@@ -35,7 +35,8 @@ struct stream_cmd_t {
   stream_cmd_t(Mode mode) : stream_mode(mode) {}
 };
 struct rx_metadata_t {
-  enum Error { ERROR_CODE_NONE, ERROR_CODE_OVERFLOW, ERROR_CODE_TIMEOUT, ERROR_CODE_BAD_PACKET };
+  enum Error { ERROR_CODE_NONE, ERROR_CODE_OVERFLOW, ERROR_CODE_TIMEOUT, ERROR_CODE_BAD_PACKET,
+    ERROR_CODE_LATE_COMMAND, ERROR_CODE_BROKEN_CHAIN };
   Error error_code = ERROR_CODE_NONE;
   bool out_of_sequence = false;
   bool has_time_spec = false;
@@ -67,12 +68,13 @@ public:
   size_t get_max_num_samps() const { return fake.capacity; }
   void issue_stream_cmd(const stream_cmd_t& command) {
     if (command.stream_mode == stream_cmd_t::STREAM_MODE_START_CONTINUOUS) {
-      assert(!command.stream_now && command.time_spec.seconds == 10.05);
+      assert(!command.stream_now && std::abs(command.time_spec.seconds - 10.25) < 1e-9);
       fake.started = true;
+      fake.stopped = false;
     } else fake.stopped = true;
   }
   size_t recv(const std::vector<std::complex<float>*>& buffers, size_t capacity,
-      rx_metadata_t& metadata) {
+      rx_metadata_t& metadata, double = 0.1) {
     assert(fake.started && !fake.stopped && capacity == fake.capacity);
     ++fake.calls;
     if (fake.beforeReceive) fake.beforeReceive();

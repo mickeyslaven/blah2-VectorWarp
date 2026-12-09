@@ -2,6 +2,7 @@
 #include "RangeRowWorker.h"
 #include "RangeFft.h"
 #include "process/utility/ComplexMath.h"
+#include "data/CanonicalSignal.h"
 #include "process/utility/FftwThreads.h"
 #include <complex>
 #include <iostream>
@@ -409,6 +410,18 @@ Map<std::complex<double>> *Ambiguity::process_impl(
       map->data[j][i] = dataDoppler[j - dopplerTail];
   }
 
+  // O(nDelayBins) DFT-row finiteness BIST: any NaN/Inf in any column cell
+  // propagates across every Doppler FFT bin of that column.
+  if (nDopplerBins > 0) {
+    for (uint16_t j = 0; j < nDelayBins; ++j) {
+      if (!std::isfinite(map->data[0][j].real()) || !std::isfinite(map->data[0][j].imag())) {
+        for (auto& row : map->data)
+          std::fill(row.begin(), row.end(), Complex{0.0, 0.0});
+        throw blah2::RecoverableCpiFault("Ambiguity produced non-finite output from invalid IQ input");
+      }
+    }
+  }
+
   return map.get();
 }
 
@@ -446,5 +459,17 @@ Map<Ambiguity::Complex>* Ambiguity::import_gpu(const std::complex<float>* output
       map->data[d][delay] = output[delay * nDopplerBins +
         (d + nDopplerBins / 2 + 1) % nDopplerBins];
   }
+  // O(nDelayBins) DFT-row finiteness BIST: any NaN/Inf in any column cell
+  // propagates across every Doppler FFT bin of that column.
+  if (nDopplerBins > 0) {
+    for (uint16_t j = 0; j < nDelayBins; ++j) {
+      if (!std::isfinite(map->data[0][j].real()) || !std::isfinite(map->data[0][j].imag())) {
+        for (auto& row : map->data)
+          std::fill(row.begin(), row.end(), Complex{0.0, 0.0});
+        throw blah2::RecoverableCpiFault("Ambiguity produced non-finite output from invalid IQ input");
+      }
+    }
+  }
+
   return map.get();
 }

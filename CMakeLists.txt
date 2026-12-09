@@ -39,6 +39,16 @@ option(BLAH2_ENABLE_HACKRF "Build the HackRF live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -ffp-contract=off")
+set(BLAH2_SANITIZE "" CACHE STRING
+  "Optional sanitizer suite (e.g. 'address,undefined' or 'thread'); empty in Release")
+if(BLAH2_SANITIZE)
+  message(STATUS "Enabling sanitizers: ${BLAH2_SANITIZE}")
+  add_compile_options(-fsanitize=${BLAH2_SANITIZE} -fno-omit-frame-pointer -fno-optimize-sibling-calls)
+  add_link_options(-fsanitize=${BLAH2_SANITIZE})
+elseif(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND
+    (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+  add_compile_options(-fstack-protector-strong)
+endif()
 # GCC 15 diagnoses RapidJSON 1.1's intentionally unusable StringRef assignment
 # body while parsing the vendor header, even though that template is never
 # instantiated. Keep all project warnings fatal and isolate only this new
@@ -480,11 +490,40 @@ target_link_libraries(testSpectrum PRIVATE Catch2::Catch2WithMain blah2RadarDsp)
 set_target_properties(testSpectrum PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
 add_test(NAME testSpectrum COMMAND testSpectrum)
-add_executable(testSocket test/unit/process/utility/TestSocket.cpp)
+add_executable(testSocket
+  test/unit/process/utility/TestSocket.cpp
+  src/process/utility/Socket.cpp)
 target_link_libraries(testSocket PRIVATE Catch2::Catch2WithMain asio::asio Threads::Threads)
 set_target_properties(testSocket PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
 add_test(NAME testSocket COMMAND testSocket)
+set_tests_properties(testSocket PROPERTIES TIMEOUT 30)
+add_executable(testFftwConcurrentPlanning
+  test/unit/process/utility/TestFftwConcurrentPlanning.cpp)
+target_link_libraries(testFftwConcurrentPlanning PRIVATE
+  Catch2::Catch2WithMain blah2RadarDsp blah2Channelizer blah2Atsc8VsbCodec Threads::Threads)
+set_target_properties(testFftwConcurrentPlanning PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME fftwConcurrentPlanning COMMAND testFftwConcurrentPlanning)
+set_tests_properties(fftwConcurrentPlanning PROPERTIES TIMEOUT 60
+  ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+add_executable(testFdirFaultInjection
+  test/unit/process/analysis/TestFdirFaultInjection.cpp)
+target_link_libraries(testFdirFaultInjection PRIVATE
+  Catch2::Catch2WithMain blah2MultiIlluminatorRadar blah2Channelizer blah2RadarDsp)
+set_target_properties(testFdirFaultInjection PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME fdirFaultInjection COMMAND testFdirFaultInjection)
+set_tests_properties(fdirFaultInjection PROPERTIES TIMEOUT 60
+  ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+add_executable(testParserFuzzCorpus
+  test/fuzz/TestParserFuzzCorpus.cpp)
+target_link_libraries(testParserFuzzCorpus PRIVATE
+  Catch2::Catch2WithMain blah2CaptureCore blah2RadarDsp blah2RapidJson)
+set_target_properties(testParserFuzzCorpus PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME parserFuzzCorpus COMMAND testParserFuzzCorpus)
+set_tests_properties(parserFuzzCorpus PROPERTIES TIMEOUT 60)
 add_executable(testMapData test/unit/process/spectrum/TestMapData.cpp)
 target_link_libraries(testMapData PRIVATE Catch2::Catch2WithMain blah2RadarData)
 set_target_properties(testMapData PROPERTIES
