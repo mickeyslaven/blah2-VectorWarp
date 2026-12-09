@@ -3440,12 +3440,13 @@ try
             // Spectrum publication is intentionally slower than radar CPI
             // processing because it is a UI-only product.
             if(profileCycle)profileRecord.time[4]=std::chrono::steady_clock::now();
-            if (multiIlluminatorEnabled && publishSpectrum) {
-              if (directFloatCapture)
-                spectrumAnalyser->process(multiGpuStagingInput[referenceChannel],
-                  captureData[referenceChannel].get());
-              else
-                spectrumAnalyser->process(captureData[referenceChannel].get());
+            // In directFloatCapture mode, defer spectrum folding to overlap
+            // asynchronously with GPU radar execution so capture_prepare never
+            // takes a 20+ ms synchronous CPU stall every 20 CPIs.
+            const bool deferMultiSpectrum = multiIlluminatorEnabled &&
+              publishSpectrum && directFloatCapture;
+            if (multiIlluminatorEnabled && publishSpectrum && !deferMultiSpectrum) {
+              spectrumAnalyser->process(captureData[referenceChannel].get());
               socket_iqdata->sendData(attachEventTime(
                 captureData[referenceChannel]->to_json(frameTimestampMs)));
             }
@@ -3773,6 +3774,21 @@ try
             const auto radarStart=PipelineClock::now();
             if(profileCycle){profileRecord.time[8]=radarStart;
               profileRecord.publishedFirst=publication->captureFirst;}
+            struct AsyncSpectrumGuard {
+              std::future<std::string> future;
+              ~AsyncSpectrumGuard() { if (future.valid()) future.wait(); }
+            } asyncSpectrum;
+            if (deferMultiSpectrum) {
+              asyncSpectrum.future = std::async(std::launch::async,
+                [sa = spectrumAnalyser.get(),
+                 &samples = multiGpuStagingInput[referenceChannel],
+                 iq = captureData[referenceChannel].get(),
+                 ts = frameTimestampMs,
+                 &attachEventTime]() -> std::string {
+                  sa->process(samples, iq);
+                  return attachEventTime(iq->to_json(ts));
+                });
+            }
             auto frames = processMultiFrames(std::move(channelized), *publication);
             const auto framePublications = multiProductPublications.snapshotsFor(frames);
             if (profileCycle && !framePublications.empty())
@@ -3812,6 +3828,8 @@ try
               const auto& framePublication = multiProductPublications.at(frame.publicationSequence);
               publishRadarFrame(frame, framePublication, product.map, product.detections, product.tracks);
             }
+            if (asyncSpectrum.future.valid())
+              socket_iqdata->sendData(asyncSpectrum.future.get());
             const auto outputEnd=PipelineClock::now();
             if(profileCycle)profileRecord.time[11]=outputEnd;
             const auto milliseconds=[](auto end,auto start){return std::chrono::duration<double,std::milli>(end-start).count();};

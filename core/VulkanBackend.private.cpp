@@ -368,7 +368,7 @@ struct Context {
       // The extension name is stable even in SDKs that gate the beta feature
       // structs. We use no optional subset features and need no beta headers.
       const char* portabilityExtension = "VK_KHR_portability_subset";
-      std::array<const char*,2> selectedExtensions{};
+      std::array<const char*, 3> selectedExtensions{};
       uint32_t selectedCount=0;
       if (std::any_of(extensions.begin(),extensions.end(),[&](const auto& ext){
         return std::strcmp(ext.extensionName,portabilityExtension)==0;
@@ -392,11 +392,39 @@ struct Context {
         if (cafRingPortableFloat32)
           selectedExtensions[selectedCount++]=VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
       }
+#ifdef VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME
+      VkDeviceQueueGlobalPriorityCreateInfoKHR globalPriorityInfo{
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR};
+      globalPriorityInfo.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
+      const char* globalPriorityExt = nullptr;
+      for (const auto& ext : extensions) {
+        if (std::strcmp(ext.extensionName, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME) == 0) {
+          globalPriorityExt = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
+          break;
+        }
+        if (!globalPriorityExt &&
+            std::strcmp(ext.extensionName, "VK_EXT_global_priority") == 0)
+          globalPriorityExt = "VK_EXT_global_priority";
+      }
+      if (globalPriorityExt && selectedCount < selectedExtensions.size()) {
+        selectedExtensions[selectedCount++] = globalPriorityExt;
+        queueInfo.pNext = &globalPriorityInfo;
+      }
+#endif
       info.enabledExtensionCount=selectedCount;
       info.ppEnabledExtensionNames=selectedCount?selectedExtensions.data():nullptr;
       startupTrace(candidate.info.name.c_str());
       startupTrace("vkCreateDevice begin");
-      check(vkCreateDevice(candidate.physical, &info, nullptr, &device), "device initialization");
+      VkResult createResult = vkCreateDevice(candidate.physical, &info, nullptr, &device);
+#ifdef VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME
+      if (queueInfo.pNext && (createResult == VK_ERROR_NOT_PERMITTED_KHR ||
+          createResult == VK_ERROR_INITIALIZATION_FAILED ||
+          createResult == VK_ERROR_FEATURE_NOT_PRESENT)) {
+        queueInfo.pNext = nullptr;
+        createResult = vkCreateDevice(candidate.physical, &info, nullptr, &device);
+      }
+#endif
+      check(createResult, "device initialization");
       VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
       if (supportsProps2) {
         VkPhysicalDeviceProperties2 identified{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};

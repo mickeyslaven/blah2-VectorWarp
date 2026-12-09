@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 // constructor
 SpectrumAnalyser::SpectrumAnalyser(uint32_t _n, double _bandwidth,
@@ -92,17 +93,53 @@ void SpectrumAnalyser::processSamples(const Samples& data, IqData* output)
   if (folded)
   {
     std::fill(dataX, dataX + nSpectrum, std::complex<double>{});
-    for (uint32_t block = 0; block < decimation; ++block)
+    const uint32_t workers = (decimation >= 64 && nfft >= 1000000) ?
+      std::min<uint32_t>(4u, std::max<uint32_t>(1u, std::thread::hardware_concurrency())) : 1u;
+    if (workers > 1u)
     {
-      const uint64_t offset = uint64_t(block) * nSpectrum;
-      const double pr = blockPhase[block].real();
-      const double pi = blockPhase[block].imag();
-      for (uint32_t bin = 0; bin < nSpectrum; ++bin)
+      std::vector<std::vector<std::complex<double>>> partials(
+        workers, std::vector<std::complex<double>>(nSpectrum, std::complex<double>{}));
+      std::vector<std::thread> threads;
+      threads.reserve(workers - 1u);
+      const auto runSlice = [&](uint32_t t) {
+        const uint32_t b0 = (decimation * t) / workers;
+        const uint32_t b1 = (decimation * (t + 1u)) / workers;
+        auto* dst = partials[t].data();
+        for (uint32_t block = b0; block < b1; ++block)
+        {
+          const uint64_t offset = uint64_t(block) * nSpectrum;
+          const double pr = blockPhase[block].real();
+          const double pi = blockPhase[block].imag();
+          for (uint32_t bin = 0; bin < nSpectrum; ++bin)
+          {
+            const std::complex<double> sample(data[offset + bin]);
+            dst[bin] += std::complex<double>{
+              sample.real() * pr - sample.imag() * pi,
+              sample.real() * pi + sample.imag() * pr};
+          }
+        }
+      };
+      for (uint32_t t = 1u; t < workers; ++t) threads.emplace_back(runSlice, t);
+      runSlice(0u);
+      for (auto& th : threads) th.join();
+      for (uint32_t t = 0u; t < workers; ++t)
+        for (uint32_t bin = 0; bin < nSpectrum; ++bin)
+          dataX[bin] += partials[t][bin];
+    }
+    else
+    {
+      for (uint32_t block = 0; block < decimation; ++block)
       {
-        const std::complex<double> sample(data[offset + bin]);
-        dataX[bin] += std::complex<double>{
-          sample.real() * pr - sample.imag() * pi,
-          sample.real() * pi + sample.imag() * pr};
+        const uint64_t offset = uint64_t(block) * nSpectrum;
+        const double pr = blockPhase[block].real();
+        const double pi = blockPhase[block].imag();
+        for (uint32_t bin = 0; bin < nSpectrum; ++bin)
+        {
+          const std::complex<double> sample(data[offset + bin]);
+          dataX[bin] += std::complex<double>{
+            sample.real() * pr - sample.imag() * pi,
+            sample.real() * pi + sample.imag() * pr};
+        }
       }
     }
     for (uint32_t bin = 0; bin < nSpectrum; ++bin)
