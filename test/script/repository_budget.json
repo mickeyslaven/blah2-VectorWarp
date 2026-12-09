@@ -20808,6 +20808,90 @@
       "purpose": "Raise adaptive clutter tileBlocks (512 for fft=1024, 256 for fft=2048/4096) with scoped compute/transfer barriers, move GpuTracker canonicalState_ to DEVICE_LOCAL VRAM with compact 64 KB detection pre-copy and exact-size copyPreparedCompact(), switch wideband rawUpload_ to write-combined 16-chunk overlap, enable single-pass shared-memory Bluestein FFT on Linux for prime Doppler sizes, and batch dynamic DA-CIR windows into a single GPU submit with parallel Levinson solves.",
       "rejected_reuse": "Keeping canonicalState_ in PCIe host memory, zero-faulting full bankWords checkpoints per CPI, and copying full 31.6 MB detection capacities per lane caused ~71 ms/CPI of tracker overhead on 5-lane RTX 4050; targeted in-place updates keep existing contracts and ABIs intact without duplicating files.",
       "cleanup_plan": "Maintain exact chained ceilings and revisit GpuTracker banks_/metadata_ DEVICE_LOCAL staging in a follow-up if higher lane counts are added."
+    },
+    {
+      "changes": {
+        "context_characters:evidence-api": [
+          340671,
+          350246
+        ],
+        "context_characters:evidence-api/contracts": [
+          171630,
+          173713
+        ],
+        "context_characters:production": [
+          9988607,
+          10000265
+        ],
+        "context_characters:runtime-api/contracts": [
+          945055,
+          956713
+        ],
+        "context_characters:ui-presentation": [
+          360158,
+          362241
+        ],
+        "context_lines:evidence-api": [
+          6015,
+          6199
+        ],
+        "context_lines:evidence-api/contracts": [
+          3010,
+          3061
+        ],
+        "context_lines:production": [
+          184677,
+          184912
+        ],
+        "context_lines:runtime-api/contracts": [
+          16280,
+          16515
+        ],
+        "context_lines:ui-presentation": [
+          4419,
+          4470
+        ],
+        "context_tokens:evidence-api": [
+          78372,
+          80595
+        ],
+        "context_tokens:evidence-api/contracts": [
+          42472,
+          43133
+        ],
+        "context_tokens:production": [
+          2534583,
+          2537467
+        ],
+        "context_tokens:runtime-api/contracts": [
+          224036,
+          226920
+        ],
+        "context_tokens:ui-presentation": [
+          107587,
+          108248
+        ],
+        "lines:api": [
+          28280,
+          28464
+        ],
+        "lines:html": [
+          16395,
+          16446
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          168422,
+          176215
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          2924,
+          3076
+        ]
+      },
+      "owner": "API federation event-loop & persistence optimization (opt/api-federation-eventloop), 2026-12-08",
+      "purpose": "Eliminate 10-15s Node.js event-loop freezes on multi-illuminator nodes by adding non-blocking chunked-yielding persistBackground() with cached sites serialization, lean associationStatus() skipping 10 discarded band stratifications, per-lane finalized measuredTrackBasis caching, short-TTL version-keyed federation caches for compact association-basis and federation-v1 passes, and O(N) numeric interval equality / sorted fast-path in measured_track_coverage.js.",
+      "rejected_reuse": "Replacing synchronous persist() outright would break deterministic shutdown and synchronous mock-fs/flush unit tests; keeping sync persist() for close()/mocks while routing periodic and capture-admission flushes through non-blocking persistBackground() preserves all contracts and eliminates event-loop stalls.",
+      "cleanup_plan": "Maintain exact chained ceilings and monitor multi-illuminator API CPU/latency across live fleet nodes."
     }
   ],
   "context_snapshot": {
