@@ -139,7 +139,7 @@ exit 98
                 'node:prepare-begin',
                 'systemctl:is-active --quiet vectorwarp-processor.service',
                 'systemctl:stop vectorwarp-processor.service',
-                'systemctl:restart vectorwarp-api.service',
+                'systemctl:--job-mode=ignore-dependencies restart vectorwarp-api.service',
                 'node:wait-api',
                 'env:-i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C ' +
                 str(script.parent / 'fake/node') + ' ' + str(script.parent / 'prefix/libexec/vectorwarp-prepare-sdrplay.js') +
@@ -147,6 +147,7 @@ exit 98
                 ' ' + str(script.parent / 'prefix/libexec/vectorwarp-sdrplay-service'),
                 'node:prepare-sdr',
                 'node:processor-configuration',
+                'systemctl:reset-failed vectorwarp-processor.service vectorwarp-heimdall.service',
                 'systemctl:start vectorwarp-processor.service',
                 'systemctl:is-active --quiet vectorwarp-processor.service',
                 'env:-i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C ' +
@@ -164,7 +165,7 @@ exit 98
                     self.assertNotEqual(result.returncode, 0)
                     entries = self.entries(log)
                     self.assertGreater(len(entries), 0)
-                    self.assertIn('systemctl:restart vectorwarp-api.service', entries)
+                    self.assertIn('systemctl:--job-mode=ignore-dependencies restart vectorwarp-api.service', entries)
                     self.assertIn('node:prepare-sdr', entries)
                     self.assertNotIn('systemctl:start vectorwarp-processor.service', entries)
                     self.assertIn('node:prepare-finish:' + ('14' if mode == 'prepare-missing' else '15'), entries)
@@ -176,7 +177,7 @@ exit 98
             self.assertNotEqual(result.returncode, 0)
             entries = self.entries(log)
             self.assertGreater(len(entries), 0)
-            self.assertIn('systemctl:restart vectorwarp-api.service', entries)
+            self.assertIn('systemctl:--job-mode=ignore-dependencies restart vectorwarp-api.service', entries)
             self.assertIn('node:wait-api', entries)
             self.assertNotIn('node:prepare-sdr', entries)
             self.assertNotIn('systemctl:start vectorwarp-processor.service', entries)

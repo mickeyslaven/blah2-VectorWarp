@@ -761,22 +761,37 @@ private:
       std::memcpy(&words[at], &safe, sizeof(double));
     };
     const bool ok = m.applied && m.locked;
+    const auto finiteOrZero = [](double v) { return std::isfinite(v) ? v : 0.0; };
+    const double remodC = finiteOrZero(m.remodCorrelation);
+    const double fsC = finiteOrZero(m.fieldSyncCorr);
+    const double safeCoh = ok
+        ? std::clamp(remodC, 0.7, 1.0)
+        : std::clamp(remodC > 0.0 ? remodC : fsC, 0.0, 1.0);
+    const bool pilotCandidate = m.available && (safeCoh >= 0.7);
+    const double safeMer = finiteOrZero(m.postEqualizerMerDb);
+    uint32_t reasonCode = ok
+        ? AtscPilotReceipt::kQualifiedRemodReason
+        : AtscPilotReceipt::encodeReason(m.reason);
+    if (!ok && (reasonCode == AtscPilotReceipt::kQualifiedPilotReason ||
+                reasonCode == AtscPilotReceipt::kQualifiedRemodReason)) {
+      reasonCode = 1u;
+    }
     words[0] = ok ? 1u : 0u;                      // tracking active
     words[1] = ok ? 1u : 0u;                      // cfoLocked
     words[2] = ok ? 3u : 0u;                      // qualifiedCpis (>= 3 when locked)
     words[3] = 0u;                                // failedCpis
-    words[4] = ok ? 1u : 0u;                      // pilotCandidate
-    words[5] = ok ? 10u : 1u;                     // reason: 10=qualified, 1=pilot_unqualified
+    words[4] = pilotCandidate ? 1u : 0u;          // pilotCandidate (exact >= 0.7 contract)
+    words[5] = reasonCode;                        // explicit ATSC remodulation accept/reject reason
     words[6] = ok ? 1u : 0u;                      // applied
     words[7] = m.available ? 1u : 0u;             // available
     putD(8u, m.cfoHz - m.residualCfoHz);          // coarseCfoHz
     putD(10u, m.residualCfoHz);                   // residualCfoHz
     putD(12u, m.cfoHz);                           // cfoHz
-    putD(14u, ok ? std::clamp(m.remodCorrelation, 0.7, 1.0) : std::clamp(m.fieldSyncCorr, 0.0, 0.69));
+    putD(14u, safeCoh);                           // honest measured coherence (remodCorr or fieldSyncCorr)
     // heldoutSuppressionDb >= 6.0 and removedPowerFraction in (0, 0.25] when applied (exact ATSC pilot power ~7%)
-    putD(16u, ok ? std::max(6.5, m.postEqualizerMerDb) : 0.0);
+    putD(16u, ok ? std::max(6.5, safeMer) : std::max(0.0, safeMer));
     putD(18u, ok ? 0.069 : 0.0);
-    putD(20u, ok ? m.postEqualizerMerDb : 0.0);
+    putD(20u, safeMer);                           // post-equalizer MER (dB) even on rejection!
     // Extended full-remodulation telemetry in words[22..31]
     words[22] = 0x524d4431u; // "RMD1"
     words[23] = ok ? 1u : 0u;
@@ -1257,6 +1272,10 @@ public:
     lPre_ = static_cast<uint32_t>(std::max(1, cfg.precursorTaps));
     lPost_ = static_cast<uint32_t>(std::max(1, cfg.postcursorTaps));
     cirLen_ = lPre_ + lPost_ + 1u;
+    if (cirLen_ > 256u ||
+        std::size_t(lPost_) + std::size_t(lPre_) + 48u >= kAtscFieldSyncKnownSymbols) {
+      throw std::invalid_argument("ATSC GPU remodulation CIR length exceeds Field Sync / staging bounds");
+    }
 
     const double fs = static_cast<double>(cfg.sampleRateHz);
     const double maxSymExact = (static_cast<double>(samples_) / fs) * kAtscSymbolRateHz * 1.005 + 4096.0;
@@ -1491,8 +1510,10 @@ public:
     trackedScoPpm_ = 0.0;
     lastMetrics_ = {};
     lastTimings_ = {};
+    std::array<uint32_t, 32> words{};
+    words[5] = 1u; // Non-zero reason code so reset receipt never decodes as qualified_atsc_pilot.
     beginCmd();
-    vkCmdFillBuffer(cmd_, state_->handle, 0, state_->bytes, 0);
+    vkCmdUpdateBuffer(cmd_, state_->handle, 0, sizeof(words), words.data());
     endAndSubmit("ATSC remod reset");
   }
 
@@ -1508,7 +1529,6 @@ public:
     metrics.requiredMinSampleRateHz = config_.minimumSampleRateHz;
     metrics.samples = samples_;
     metrics.bandwidthSufficient = (config_.sampleRateHz >= config_.minimumSampleRateHz);
-    metrics.available = true;
 
     auto finishFail = [&](const std::string& reason) -> Metrics {
       metrics.reason = reason;
@@ -1530,6 +1550,7 @@ public:
     if (samples_ < std::max<std::size_t>(1024u, minSamples)) {
       return finishFail("insufficient_samples");
     }
+    metrics.available = true;
 
     // PHASE 1: Unpack FP64 -> FP32 + RMS Reduction + Decimated Pilot Stream
     const auto tP1 = std::chrono::steady_clock::now();
@@ -2083,7 +2104,10 @@ public:
         const double di = yIm[idx] - pIm;
         resPow += dr * dr + di * di;
       }
-      const double resVar = std::max(resPow / double(nEq), 1e-6 * (std::max(yNorm2, 1e-30) / double(nEq)));
+      const double dofDen = double(std::max(
+          std::max<std::size_t>(1u, nEq / 4u),
+          (nEq > cirLen_) ? (nEq - cirLen_) : 0u));
+      const double resVar = std::max(resPow / dofDen, 1e-6 * (std::max(yNorm2, 1e-30) / double(nEq)));
       if (std::hypot(cirRe[lPre_], cirIm[lPre_]) > 1e-12) {
         auto& out = cirResults[hi];
         out.valid = true;
@@ -2131,23 +2155,37 @@ public:
         minPairCorr = std::min(minPairCorr, corr);
       }
       double halfCorr = 0.0;
+      double evenOddCorr = 0.0;
       if (fieldCirs.size() >= 4) {
         const std::size_t half = fieldCirs.size() / 2;
         std::vector<std::complex<double>> hA(cirLen_, {0.0, 0.0}), hB(cirLen_, {0.0, 0.0});
-        for (std::size_t i = 0; i < half; ++i)
-          for (std::size_t l = 0; l < cirLen_; ++l) hA[l] += fieldCirs[i][l];
-        for (std::size_t i = half; i < fieldCirs.size(); ++i)
-          for (std::size_t l = 0; l < cirLen_; ++l) hB[l] += fieldCirs[i][l];
-        std::complex<double> dot{0.0, 0.0};
-        double pA = 0.0, pB = 0.0;
-        for (std::size_t l = 0; l < cirLen_; ++l) {
-          dot += hB[l] * std::conj(hA[l]);
-          pA += std::norm(hA[l]);
-          pB += std::norm(hB[l]);
+        std::vector<std::complex<double>> hEv(cirLen_, {0.0, 0.0}), hOd(cirLen_, {0.0, 0.0});
+        for (std::size_t i = 0; i < fieldCirs.size(); ++i) {
+          auto& hHalf = (i < half) ? hA : hB;
+          auto& hPar = ((i & 1u) == 0u) ? hEv : hOd;
+          for (std::size_t l = 0; l < cirLen_; ++l) {
+            hHalf[l] += fieldCirs[i][l];
+            hPar[l] += fieldCirs[i][l];
+          }
         }
-        halfCorr = (pA > 0.0 && pB > 0.0) ? (std::abs(dot) / std::sqrt(pA * pB)) : 0.0;
+        auto cirCorr = [&](const std::vector<std::complex<double>>& u,
+                           const std::vector<std::complex<double>>& v) -> double {
+          std::complex<double> dot{0.0, 0.0};
+          double pU = 0.0, pV = 0.0;
+          for (std::size_t l = 0; l < cirLen_; ++l) {
+            dot += v[l] * std::conj(u[l]);
+            pU += std::norm(u[l]);
+            pV += std::norm(v[l]);
+          }
+          return (pU > 0.0 && pV > 0.0) ? (std::abs(dot) / std::sqrt(pU * pV)) : 0.0;
+        };
+        halfCorr = cirCorr(hA, hB);
+        evenOddCorr = cirCorr(hEv, hOd);
       }
-      if (minPairCorr > 0.992 || (fieldCirs.size() >= 4 && minPairCorr > 0.95 && halfCorr > 0.995)) {
+      const bool staticByHalves = fieldCirs.size() >= 4 &&
+          ((minPairCorr > 0.95 && halfCorr > 0.995) ||
+           (minPairCorr > 0.90 && halfCorr > 0.990 && evenOddCorr > 0.993));
+      if (minPairCorr > 0.992 || staticByHalves) {
         channelStaticAcrossCpi = true;
         std::vector<std::complex<double>> avg(cirLen_, {0.0, 0.0});
         for (const auto& c : fieldCirs) {
@@ -2426,8 +2464,10 @@ public:
       const double estVitSer = std::min(hardSer, 0.5 * hardSer * hardSer + 0.02 * hardSer);
       rho = std::clamp(1.0 - (4.0 * estVitSer) / 21.0, 0.0, 0.996);
 
-      // GPU DA-CIR refinement after pass 0 (1 batched submit + parallel Levinson)
-      if (pass == 0u && pass + 1u < totalPasses && rho > 0.96 && numSyms >= 16384u) {
+      // GPU DA-CIR refinement after pass 0 ONLY when Viterbi achieved genuinely clean decisions
+      // (rho > 0.96, MER >= 15.5 dB, hard SER < 0.12) so noisy Pass-0 decisions never corrupt CIR!
+      if (pass == 0u && pass + 1u < totalPasses && rho > 0.96 &&
+          metrics.postEqualizerMerDb >= 15.5 && hardSer < 0.12 && numSyms >= 16384u) {
         const uint32_t numSolves = channelStaticAcrossCpi
             ? 1u
             : std::min<uint32_t>(static_cast<uint32_t>(fieldCirs.size()), kMaxFields);
@@ -2489,19 +2529,26 @@ public:
           }
           if (solved) refinedOk[fIdx] = 1u;
         });
+        bool anyRefined = false;
         if (channelStaticAcrossCpi) {
           if (refinedOk[0u]) {
             for (auto& cir : fieldCirs) cir = refinedCirs[0u];
+            anyRefined = true;
           }
         } else {
           for (uint32_t fIdx = 0; fIdx < numSolves; ++fIdx) {
-            if (refinedOk[fIdx]) fieldCirs[fIdx] = std::move(refinedCirs[fIdx]);
+            if (refinedOk[fIdx]) {
+              fieldCirs[fIdx] = std::move(refinedCirs[fIdx]);
+              anyRefined = true;
+            }
           }
         }
         // Stage refined CIRs; recordCirFfts runs at start of Pass 1
-        pendingCirF = stageCirsHost();
-        curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * double(meanMRc_),
-                               1e-5 * refCirPow * double(meanMRc_) * 4.0 * 22.5625);
+        if (anyRefined) {
+          pendingCirF = stageCirsHost();
+          curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * double(meanMRc_),
+                                 1e-5 * refCirPow * double(meanMRc_) * 4.0 * 22.5625);
+        }
       }
     }
 
@@ -2876,13 +2923,15 @@ private:
     std::memcpy(dst + off, syncF.data(), sz4);      const uint64_t off4 = off;
     syncHostWrite(stage, totalBytes);
 
+    std::array<uint32_t, 32> initStateWords{};
+    initStateWords[5] = 1u;
     beginCmd();
     VkBufferCopy c0{off0, 0, sz0}; vkCmdCopyBuffer(cmd_, stage.handle, kaiserLut_->handle, 1, &c0);
     VkBufferCopy c1{off1, 0, sz1}; vkCmdCopyBuffer(cmd_, stage.handle, hRrc8k_->handle, 1, &c1);
     VkBufferCopy c2{off2, 0, sz2}; vkCmdCopyBuffer(cmd_, stage.handle, tables16k_->handle, 1, &c2);
     VkBufferCopy c3{off3, 0, sz3}; vkCmdCopyBuffer(cmd_, stage.handle, pn511Fft_->handle, 1, &c3);
     VkBufferCopy c4{off4, 0, sz4}; vkCmdCopyBuffer(cmd_, stage.handle, knownSync_->handle, 1, &c4);
-    vkCmdFillBuffer(cmd_, state_->handle, 0, state_->bytes, 0);
+    vkCmdUpdateBuffer(cmd_, state_->handle, 0, sizeof(initStateWords), initStateWords.data());
     vkCmdFillBuffer(cmd_, fftA_->handle, 0, fftA_->bytes, 0);
     vkCmdFillBuffer(cmd_, fftB_->handle, 0, fftB_->bytes, 0);
     barrier(cmd_);

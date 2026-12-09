@@ -157,5 +157,194 @@ window.eval(fs.readFileSync(path.join(__dirname, '../../html/js/recordings.js'),
   assert.match(window.document.getElementById('recording-library-summary').textContent, /Refresh delayed/);
   assert.doesNotMatch(window.document.getElementById('recording-list').textContent, /No matching recordings/,
     'A failed library scan is an error, not an empty result');
-  console.log('Recording browser mobile pagination, compact layout and deletion passed.');
+
+  // Verify radar evidence sort options exist alongside existing sort options and send sort=... on change.
+  const sortSelect = window.document.getElementById('recording-sort');
+  const sortOptions = Object.fromEntries(Array.from(sortSelect.options).map(option => [option.value, option.textContent]));
+  for (const [value, label] of [
+    ['newest', 'Newest first'],
+    ['oldest', 'Oldest first'],
+    ['largest', 'Largest first'],
+    ['smallest', 'Smallest first'],
+    ['strongest_tracks', 'Strongest radar tracks'],
+    ['measured_points', 'Most measured track points'],
+    ['matched_detections', 'Most matched detections'],
+    ['continuity', 'Best track continuity'],
+    ['clutter_separation', 'Best clutter separation']
+  ]) {
+    assert.equal(sortOptions[value], label, `Sort option ${value} must exist with label "${label}"`);
+  }
+
+  deferredRequests = null;
+  for (const sortValue of ['strongest_tracks', 'measured_points', 'matched_detections', 'continuity', 'clutter_separation']) {
+    sortSelect.value = sortValue;
+    sortSelect.dispatchEvent(new window.Event('change', {bubbles: true}));
+    await new Promise(resolve => setImmediate(resolve));
+    const lastUrl = new URL(calls.at(-1).url, 'http://radar.local');
+    assert.equal(lastUrl.searchParams.get('sort'), sortValue, `Changing sort to ${sortValue} requests sort=${sortValue}`);
+    assert.equal(lastUrl.searchParams.get('offset'), '0', 'Changing sort resets pagination offset to 0');
+  }
+
+  // Verify radar evidence rendering across available, partial, unavailable, and omitted radar_summary clips.
+  deferredRequests = [];
+  sortSelect.value = 'strongest_tracks';
+  sortSelect.dispatchEvent(new window.Event('change', {bubbles: true}));
+  deferredRequests[0]({ok: true, json: async () => ({
+    total: 4, offset: 0, limit: 10,
+    indexing: false, metadata_indexing: true, search_incomplete: true,
+    storage: {recording_bytes: 4096, free_bytes: 999999},
+    retention: {automaticCleanup: false, lowSpacePolicy: 'stop_recording', minimumFreeGb: 5},
+    recordings: [
+      {
+        ...item(100),
+        id: 'clip-available',
+        title: 'DAL123',
+        kind: 'automatic',
+        aircraft: [{flight: 'DAL123', icao: 'A1B2C3', slant_range_km: 18.4, elevation_deg: 9.2}],
+        radar_summary: {
+          schema: 'vectorwarp-clip-radar-summary-v1',
+          status: 'available',
+          reason: null,
+          adsb_truth_only: true,
+          measured_moving_tracks: 3,
+          measured_tracks_total: 4,
+          measured_tracking_points: 42,
+          predicted_tracking_points: 7,
+          matched_detections: 58,
+          max_detection_snr_db: 21.4,
+          median_detection_snr_db: 13.8,
+          continuity: {
+            longest_measured_run_frames: 18,
+            measured_frame_ratio: 0.78,
+            coverage_ratio: 0.92,
+            score: 0.85
+          },
+          clutter_separation: {
+            available: true,
+            median_peak_to_noise_db: 15.1,
+            median_moving_doppler_hz: 64.5,
+            median_moving_snr_db: 16.0,
+            score_db: 14.2
+          },
+          coverage: {
+            frames_total: 40,
+            frames_with_detections: 36,
+            frames_with_tracks: 32,
+            frames_with_map_summary: 40,
+            frames_complete: 40,
+            frames_partial: 0,
+            gap_count: 0
+          }
+        }
+      },
+      {
+        ...item(101),
+        id: 'clip-partial',
+        title: 'UAL456',
+        kind: 'automatic',
+        aircraft: [{flight: 'UAL456', icao: 'D4E5F6'}],
+        radar_summary: {
+          schema: 'vectorwarp-clip-radar-summary-v1',
+          status: 'partial',
+          reason: 'missing_map_summary',
+          adsb_truth_only: true,
+          measured_moving_tracks: 1,
+          measured_tracks_total: 1,
+          measured_tracking_points: 12,
+          predicted_tracking_points: 0,
+          matched_detections: 15,
+          max_detection_snr_db: null,
+          median_detection_snr_db: null,
+          continuity: {
+            longest_measured_run_frames: 6,
+            measured_frame_ratio: 0.5,
+            coverage_ratio: 0.75,
+            score: null
+          },
+          clutter_separation: {
+            available: false,
+            median_peak_to_noise_db: null,
+            median_moving_doppler_hz: null,
+            median_moving_snr_db: null,
+            score_db: 0
+          },
+          coverage: {
+            frames_total: 24,
+            frames_with_detections: 15,
+            frames_with_tracks: 12,
+            frames_with_map_summary: 0,
+            frames_complete: 18,
+            frames_partial: 4,
+            gap_count: 2
+          }
+        }
+      },
+      {
+        ...item(102),
+        id: 'clip-unavailable',
+        title: 'LEGACY1',
+        radar_summary: {
+          schema: 'vectorwarp-clip-radar-summary-v1',
+          status: 'unavailable',
+          reason: 'no_saved_radar_stream',
+          adsb_truth_only: true
+        }
+      },
+      {
+        ...item(103),
+        id: 'clip-omitted',
+        title: 'OLDER-VWR'
+      }
+    ]
+  })});
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Page status reflects background radar evidence indexing while sorting by evidence.
+  assert.match(window.document.getElementById('recording-page-status').textContent,
+    /Indexing saved radar evidence metadata for complete ranking/,
+    'Evidence sort surfaces radar metadata indexing status');
+
+  const availableCard = window.document.querySelector('[data-recording-id="clip-available"]');
+  const availableEvidence = availableCard.querySelector('.recording-radar-evidence');
+  const availableAircraft = availableCard.querySelector('.recording-aircraft-list');
+  assert.ok(availableEvidence, 'Available clip renders .recording-radar-evidence strip');
+  assert.ok(availableAircraft && !availableEvidence.contains(availableAircraft),
+    'ADS-B evaluation truth stays separate from saved radar evidence');
+  assert.match(availableCard.querySelector('summary').textContent, /3 moving tracks/,
+    'Collapsed summary includes moving tracks indicator');
+  assert.match(availableEvidence.textContent, /3 moving tracks/);
+  assert.match(availableEvidence.textContent, /42 measured pts/);
+  assert.match(availableEvidence.innerHTML, /7 predicted pts excluded/,
+    'Measured points tooltip distinguishes measured vs predicted points');
+  assert.match(availableEvidence.textContent, /58 detections \(21\.4 dB max\)/);
+  assert.match(availableEvidence.textContent, /85% continuity/);
+  assert.match(availableEvidence.textContent, /14\.2 dB clutter sep/);
+  assert.doesNotMatch(availableEvidence.textContent, /Partial coverage|Clutter sep unavailable/);
+
+  const partialCard = window.document.querySelector('[data-recording-id="clip-partial"]');
+  const partialEvidence = partialCard.querySelector('.recording-radar-evidence');
+  assert.match(partialCard.querySelector('summary').textContent, /1 moving track/);
+  assert.match(partialEvidence.textContent, /1 moving track/);
+  assert.match(partialEvidence.textContent, /12 measured pts/);
+  assert.match(partialEvidence.textContent, /15 detections/);
+  assert.match(partialEvidence.textContent, /6-frame run/);
+  assert.match(partialEvidence.textContent, /Clutter sep unavailable/,
+    'Unavailable clutter separation never fakes 0 dB');
+  assert.doesNotMatch(partialEvidence.textContent, /0\.0 dB clutter sep/);
+  assert.match(partialEvidence.textContent, /Partial coverage \(2 gaps\)/,
+    'Partial coverage and gap count surface clearly');
+
+  for (const id of ['clip-unavailable', 'clip-omitted']) {
+    const legacyCard = window.document.querySelector(`[data-recording-id="${id}"]`);
+    const legacyEvidence = legacyCard.querySelector('.recording-radar-evidence');
+    assert.ok(legacyEvidence, `${id} renders .recording-radar-evidence strip`);
+    assert.match(legacyCard.querySelector('summary').textContent, /Radar evidence unavailable/,
+      `${id} summary reports radar evidence unavailable`);
+    assert.match(legacyEvidence.textContent, /Saved radar evidence unavailable/,
+      `${id} explicitly reports unavailable saved radar evidence`);
+    assert.doesNotMatch(legacyCard.textContent, /0 moving tracks|0 tracks|0 measured pts/,
+      `${id} must never display fake zero tracks for legacy/unavailable clips`);
+  }
+
+  console.log('Recording browser mobile pagination, compact layout, radar evidence and deletion passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

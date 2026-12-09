@@ -409,6 +409,7 @@ int main(int argc, char** argv) {
       require(corrAmbig > 0.9999, "Ambiguity output parity < 0.9999");
       require(rmsClutt < 0.015 && rmsAmbig < 0.015, "Relative RMS diff > 1.5%");
       require(decodedReceipt.projection.applied && decodedReceipt.quality.pilotCandidate &&
+              decodedReceipt.projection.reason == "qualified_atsc_full_remodulation" &&
               stateWords[22] == 0x524d4431u && stateWords[23] == 1u,
               "GPU state receipt invalid");
       std::cout << "[PASS] 80 ms CPU vs Vulkan parity (> 0.9999 correlation)\n";
@@ -421,14 +422,22 @@ int main(int argc, char** argv) {
       uploadAndReadback(ctx, rawDev, noise);
       const auto noiseM = gpuStage.execute();
       require(!noiseM.applied && !noiseM.locked, "Pure noise must fail-closed");
+      const auto noiseState = downloadState(ctx, gpuStage.stateBuffer());
+      AtscPilotReceipt::Words noiseWords{};
+      std::copy_n(noiseState.begin(), noiseWords.size(), noiseWords.begin());
+      const auto decodedNoise = AtscPilotReceipt::decode(noiseWords, nSamples, kRate);
+      require(!decodedNoise.projection.applied && decodedNoise.projection.reason == noiseM.reason &&
+              decodedNoise.projection.reason != "pilot_unqualified",
+              "GPU fail-closed receipt must preserve explicit reject reason (got " +
+                  decodedNoise.projection.reason + ", expected " + noiseM.reason + ")");
       const auto fbClutt = downloadBuffer(ctx, gpuStage.clutterOutputBuffer(), nSamples);
       const auto fbAmbig = downloadBuffer(ctx, gpuStage.ambiguityOutputBuffer(), nSamples);
       for (std::size_t i = 0; i < nSamples; i += 257u) {
         require(fbClutt[i] == noise[i] && fbAmbig[i] == noise[i],
                 "Fail-closed pass-through did not preserve exact raw IQ");
       }
-      std::cout << "[PASS] Fail-closed fallback on pure noise (exact raw pass-through, reason="
-                << noiseM.reason << ")\n";
+      std::cout << "[PASS] Fail-closed fallback on pure noise (exact raw pass-through, explicit receipt reason="
+                << decodedNoise.projection.reason << ")\n";
     }
 
     // -------------------------------------------------------------------------

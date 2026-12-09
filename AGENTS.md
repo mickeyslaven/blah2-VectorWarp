@@ -41,6 +41,26 @@ while an obsolete path or temporary compatibility copy remains.
     GitHub Release and keep `CITATION.cff` `version` and `date-released` (plus
     version DOI if tracked) up to date.
 
+## Resilient degraded operation and explicit degradation
+
+- Prefer redundant fallbacks and bounded degraded operation over needless
+  fail-closed halts when a single accelerator, processing lane, optional
+  truth/network feed, output display consumer, or recording metadata sink
+  degrades. Keep live SDR capture, healthy radar lanes, and active IQ recording
+  running whenever safe.
+- Surface every degradation explicitly to the user: report the active flight law
+  (`normal`, `alternate`, or `direct`), the specific human-readable degradation
+  reason, and the next safe action. Never mask degraded operation as healthy or
+  silently drop evidence.
+- Reserve fail-closed refusal strictly for safety and correctness boundaries
+  where continuing would corrupt scientific or numerical truth, mix incompatible
+  cohorts, violate memory or disk bounds, or publish invalid radar geometry or
+  lineage.
+- Reflect this principle in QI and CI acceptance gates: verify bounded fallback,
+  isolated-lane survival, live capture and recording preservation under output
+  or metadata faults, and clean recovery back to `normal` law rather than
+  relying solely on happy-path or fail-closed-exit assertions.
+
 ## Evidence-based radar rule
 
 Production behavior requires a traceable evidence ladder: numerically correct

@@ -196,3 +196,30 @@ about 20 minutes. Inconclusive samples reset that clock; actual faults remain
 sticky. Exact-source hosted CI, physical FP32/FP64 product/unified-corpus parity,
 package installation/upgrade and all signatures remain mandatory. Release notes
 must disclose the selected mode and unevaluated whole-pass yield claim.
+
+## Degraded operation, fallback resilience, and fault isolation
+
+Operational resilience prefers redundant fallbacks and bounded degraded
+operation over needless fail-closed halts when a single accelerator, processing
+lane, optional truth or network feed, output display consumer, or recording
+metadata sink degrades. Live SDR capture, healthy radar lanes, and active IQ
+recording must stay running whenever safe, while strict fail-closed refusal
+remains reserved for safety and correctness boundaries where continuing would
+corrupt scientific or numerical truth, mix incompatible cohorts, violate memory
+or disk bounds, or publish invalid radar geometry or lineage.
+
+Every active degradation must remain explicit in user-facing telemetry and
+operational diagnostics: report the current flight law (`normal`, `alternate`, or
+`direct`), a specific human-readable degradation reason, and the next safe
+action. Degraded or fallback execution may never be masked as `normal` or
+silently drop evidence. Recording metadata sinks must be fault-isolated from
+capture and preserve metadata parity with active raw IQ recordings—or explicitly
+surface a metadata fault without aborting live capture or fabricating missing
+fields.
+
+QI and CI acceptance gates must verify these resilience boundaries alongside
+happy-path and fail-closed checks: confirm bounded fallback behavior,
+isolated-lane survival under single-lane or accelerator faults, live capture
+and IQ recording preservation under output-consumer or metadata-sink faults,
+recording metadata parity, and clear recovery back to `normal` law once the
+fault clears.

@@ -8,7 +8,7 @@ const {once} = require('events');
 const MAGIC = Buffer.from('VECTORWARP-RECORDING-PACKAGE-V1\n');
 const RECORDING_EXTENSIONS = new Set(['.blah2iq', '.mchq']);
 const SIDECAR_SUFFIXES = ['.acquisition.json', '.admission.json', '.timeline.json', '.timeline.jsonl.gz',
-  '.provenance.json', '.replay.json', '.json'];
+  '.radar-summary.json', '.provenance.json', '.replay.json', '.json'];
 const MAX_HEADER_BYTES = 4096;
 const MAX_ENTRIES = 16;
 

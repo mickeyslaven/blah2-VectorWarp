@@ -15,6 +15,126 @@
   const frequency = value => Number.isFinite(value) ? `${(value / 1e6).toFixed(3)} MHz` : '—';
   const escape = value => String(value ?? '').replace(/[&<>"']/g, character =>
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;', "'":'&#39;'}[character]));
+  const radarEvidenceSorts = new Set([
+    'strongest_tracks', 'measured_points', 'matched_detections', 'continuity', 'clutter_separation'
+  ]);
+  const whole = value => Number.isFinite(value) ? Math.max(0, Math.round(value)) : null;
+  const percent = value => {
+    if (!Number.isFinite(value)) return null;
+    const scaled = value >= 0 && value <= 1 ? value * 100 : value;
+    return `${Math.round(Math.max(0, Math.min(100, scaled)))}%`;
+  };
+  const radarAvailable = item => {
+    const summary = item?.radar_summary;
+    return Boolean(summary && typeof summary === 'object' &&
+      (summary.status === 'available' || summary.status === 'partial'));
+  };
+  const radarQuick = item => {
+    if (!radarAvailable(item)) return 'Radar evidence unavailable';
+    const summary = item.radar_summary;
+    const moving = whole(summary.measured_moving_tracks);
+    const total = whole(summary.measured_tracks_total);
+    if (moving !== null && moving > 0) return `${moving} moving ${moving === 1 ? 'track' : 'tracks'}`;
+    if (total !== null && total > 0) return `${total} measured ${total === 1 ? 'track' : 'tracks'}`;
+    return 'No measured tracks';
+  };
+  const radarPill = (text, {tone = '', title = ''} = {}) =>
+    `<span class="recording-radar-pill${tone ? ` ${tone}` : ''}"${title ? ` title="${escape(title)}"` : ''}>${escape(text)}</span>`;
+  const radarEvidence = item => {
+    const summary = item?.radar_summary;
+    if (!radarAvailable(item)) {
+      const reason = typeof summary?.reason === 'string' && summary.reason.trim() ? summary.reason.trim() : '';
+      return `<div class="recording-radar-evidence unavailable" aria-label="Saved radar evidence"><span class="recording-section-label">Radar evidence</span>${radarPill('Saved radar evidence unavailable', {tone: 'muted', title: reason})}</div>`;
+    }
+    const moving = whole(summary.measured_moving_tracks);
+    const total = whole(summary.measured_tracks_total);
+    const measuredPts = whole(summary.measured_tracking_points);
+    const predictedPts = whole(summary.predicted_tracking_points);
+    const detections = whole(summary.matched_detections);
+    const maxSnr = Number.isFinite(summary.max_detection_snr_db) ? summary.max_detection_snr_db : null;
+    const medianSnr = Number.isFinite(summary.median_detection_snr_db) ? summary.median_detection_snr_db : null;
+    const continuity = summary.continuity && typeof summary.continuity === 'object' ? summary.continuity : {};
+    const scorePct = percent(continuity.score);
+    const longestRun = whole(continuity.longest_measured_run_frames);
+    const frameRatioPct = percent(continuity.measured_frame_ratio);
+    const coverageRatioPct = percent(continuity.coverage_ratio);
+    const clutter = summary.clutter_separation && typeof summary.clutter_separation === 'object' ? summary.clutter_separation : {};
+    const clutterAvailable = clutter.available === true && Number.isFinite(clutter.score_db);
+    const coverage = summary.coverage && typeof summary.coverage === 'object' ? summary.coverage : {};
+    const gapCount = whole(coverage.gap_count) || 0;
+    const pills = [];
+    if (moving !== null) {
+      pills.push(radarPill(`${moving} moving ${moving === 1 ? 'track' : 'tracks'}`, {
+        tone: moving > 0 ? 'strong' : 'muted',
+        title: `Measured moving radar tracks${total !== null ? ` (${total} total measured ${total === 1 ? 'track' : 'tracks'})` : ''}`
+      }));
+    } else if (total !== null) {
+      pills.push(radarPill(`${total} measured ${total === 1 ? 'track' : 'tracks'}`, {
+        tone: total > 0 ? 'strong' : 'muted',
+        title: 'Measured radar tracks'
+      }));
+    }
+    if (measuredPts !== null) {
+      const ptsTitle = predictedPts && predictedPts > 0 ?
+        `Measured track points only (${predictedPts} predicted ${predictedPts === 1 ? 'pt' : 'pts'} excluded from measured evidence)` :
+        'Measured track points (excluding predicted coasting points)';
+      pills.push(radarPill(`${measuredPts} measured ${measuredPts === 1 ? 'pt' : 'pts'}`, {
+        tone: measuredPts > 0 ? '' : 'muted',
+        title: ptsTitle
+      }));
+    }
+    if (detections !== null) {
+      const detText = `${detections} ${detections === 1 ? 'detection' : 'detections'}${maxSnr !== null ? ` (${maxSnr.toFixed(1)} dB max)` : ''}`;
+      const detTitle = ['Saved matched radar detections',
+        maxSnr !== null ? `max SNR ${maxSnr.toFixed(1)} dB` : null,
+        medianSnr !== null ? `median SNR ${medianSnr.toFixed(1)} dB` : null].filter(Boolean).join(' · ');
+      pills.push(radarPill(detText, {tone: detections > 0 ? '' : 'muted', title: detTitle}));
+    }
+    const contTitle = ['Track continuity',
+      longestRun !== null ? `longest measured run ${longestRun} ${longestRun === 1 ? 'frame' : 'frames'}` : null,
+      frameRatioPct ? `${frameRatioPct} measured frames` : null,
+      coverageRatioPct ? `${coverageRatioPct} coverage` : null].filter(Boolean).join(' · ');
+    if (scorePct !== null) {
+      pills.push(radarPill(`${scorePct} continuity`, {
+        tone: continuity.score > 0 ? '' : 'muted', title: contTitle
+      }));
+    } else if (longestRun !== null) {
+      pills.push(radarPill(`${longestRun}-frame run`, {
+        tone: longestRun > 0 ? '' : 'muted', title: contTitle
+      }));
+    } else if (frameRatioPct !== null) {
+      pills.push(radarPill(`${frameRatioPct} continuity`, {
+        tone: continuity.measured_frame_ratio > 0 ? '' : 'muted', title: contTitle
+      }));
+    }
+    if (clutterAvailable) {
+      const clutterTitle = ['Clutter separation',
+        Number.isFinite(clutter.median_peak_to_noise_db) ? `median peak-to-noise ${clutter.median_peak_to_noise_db.toFixed(1)} dB` : null,
+        Number.isFinite(clutter.median_moving_snr_db) ? `median moving SNR ${clutter.median_moving_snr_db.toFixed(1)} dB` : null,
+        Number.isFinite(clutter.median_moving_doppler_hz) ? `median moving Doppler ${clutter.median_moving_doppler_hz.toFixed(1)} Hz` : null]
+        .filter(Boolean).join(' · ');
+      pills.push(radarPill(`${clutter.score_db.toFixed(1)} dB clutter sep`, {title: clutterTitle}));
+    } else {
+      pills.push(radarPill('Clutter sep unavailable', {
+        tone: 'muted', title: 'Clutter separation could not be measured from saved map/clutter summaries'
+      }));
+    }
+    if (summary.status === 'partial' || gapCount > 0) {
+      const warnText = summary.status === 'partial' ?
+        (gapCount > 0 ? `Partial coverage (${gapCount} ${gapCount === 1 ? 'gap' : 'gaps'})` : 'Partial coverage') :
+        `${gapCount} coverage ${gapCount === 1 ? 'gap' : 'gaps'}`;
+      const framesTotal = whole(coverage.frames_total);
+      const framesComplete = whole(coverage.frames_complete);
+      const framesPartial = whole(coverage.frames_partial);
+      const warnTitle = [
+        framesComplete !== null && framesTotal !== null ? `${framesComplete}/${framesTotal} complete frames` : null,
+        framesPartial ? `${framesPartial} partial frames` : null,
+        typeof summary.reason === 'string' && summary.reason.trim() ? summary.reason.trim() : null
+      ].filter(Boolean).join(' · ');
+      pills.push(radarPill(warnText, {tone: 'warn', title: warnTitle}));
+    }
+    return `<div class="recording-radar-evidence${summary.status === 'partial' ? ' partial' : ''}" aria-label="Saved radar evidence"><span class="recording-section-label">Radar evidence</span>${pills.join('')}</div>`;
+  };
   const aircraft = item => item.aircraft?.length ? item.aircraft.map(value => {
     const name = value.flight || value.icao || 'Aircraft';
     const details = [value.icao && value.flight ? value.icao : null,
@@ -28,13 +148,13 @@
       '<span class="recording-integrity">Portable recording</span>';
   function card(item) {
     const expanded = typeof window === 'undefined' || window.innerWidth > 760 ? ' open' : '';
-    const quick = [duration(item.duration_seconds), bytes(item.size_bytes), frequency(item.frequency_hz)].filter(value => value !== '—').join(' · ');
+    const quick = [radarQuick(item), duration(item.duration_seconds), bytes(item.size_bytes), frequency(item.frequency_hz)].filter(value => value && value !== '—').join(' · ');
     const remote = typeof selectedNode === 'function' && selectedNode() !== 'local';
     const replay = `/display/configuration?replayFile=${encodeURIComponent(item.replay_file || '')}&replayId=${encodeURIComponent(item.id || '')}`;
     const download = remote && !item.active && /^[A-Za-z0-9_-]{1,256}$/.test(item.id || '') ?
       `<a class="button-link" href="${escape(liveApiUrl(`/api/recordings/${item.id}/package`))}">Download package (up to 64 MiB)</a>` : '';
     const localActions = remote ? '' : `<a class="button-link recording-replay" href="${escape(replay)}">Replay recording</a><button class="button-secondary recording-share" type="button" data-id="${escape(item.id)}" data-name="${escape(item.filename)}" ${item.active ? 'disabled title="Finish recording before sharing"' : ''}>Share recording</button><button class="button-secondary recording-delete" type="button" data-id="${escape(item.id)}" data-name="${escape(item.filename)}" ${item.active ? 'disabled' : ''}>Delete</button>`;
-    return `<details class="recording-card" data-recording-id="${escape(item.id)}"${expanded}><summary><span><strong>${escape(item.title)}</strong><small>${escape(quick)}</small></span><span class="recording-kind ${escape(item.kind)}">${item.kind === 'automatic' ? 'Aircraft clip' : 'Manual'}</span></summary><div class="recording-card-body"><p class="recording-filename">${escape(item.filename)}</p><div class="recording-aircraft-list">${aircraft(item)}</div><dl><div><dt>Recorded</dt><dd>${escape(new Date(item.created_at).toLocaleString())}</dd></div><div><dt>Length</dt><dd>${escape(duration(item.duration_seconds))}</dd></div><div><dt>Size</dt><dd>${escape(bytes(item.size_bytes))}</dd></div><div><dt>Frequency</dt><dd>${escape(frequency(item.frequency_hz))}</dd></div><div><dt>Receiver</dt><dd>${escape(item.receiver || '—')}</dd></div><div><dt>Channels</dt><dd>${escape(item.channels ?? '—')}</dd></div></dl><footer>${download}${localActions}${integrity(item)}${item.active ? '<strong class="recording-active">Recording now</strong>' : ''}</footer></div></details>`;
+    return `<details class="recording-card" data-recording-id="${escape(item.id)}"${expanded}><summary><span><strong>${escape(item.title)}</strong><small>${escape(quick)}</small></span><span class="recording-kind ${escape(item.kind)}">${item.kind === 'automatic' ? 'Aircraft clip' : 'Manual'}</span></summary><div class="recording-card-body"><p class="recording-filename">${escape(item.filename)}</p>${radarEvidence(item)}<div class="recording-aircraft-list" aria-label="ADS-B evaluation truth"><span class="recording-section-label">ADS-B truth</span>${aircraft(item)}</div><dl><div><dt>Recorded</dt><dd>${escape(new Date(item.created_at).toLocaleString())}</dd></div><div><dt>Length</dt><dd>${escape(duration(item.duration_seconds))}</dd></div><div><dt>Size</dt><dd>${escape(bytes(item.size_bytes))}</dd></div><div><dt>Frequency</dt><dd>${escape(frequency(item.frequency_hz))}</dd></div><div><dt>Receiver</dt><dd>${escape(item.receiver || '—')}</dd></div><div><dt>Channels</dt><dd>${escape(item.channels ?? '—')}</dd></div></dl><footer>${download}${localActions}${integrity(item)}${item.active ? '<strong class="recording-active">Recording now</strong>' : ''}</footer></div></details>`;
   }
   function query() {
     const params = new URLSearchParams({offset: state.offset, limit: pageSize(),
@@ -49,10 +169,19 @@
     const indexing = result.indexing || result.metadata_indexing;
     const filtering = Boolean(document.getElementById('recording-search')?.value ||
       document.getElementById('recording-kind')?.value);
+    const sortingByEvidence = radarEvidenceSorts.has(document.getElementById('recording-sort')?.value || 'newest');
     document.getElementById('recording-page-status').textContent =
-      result.search_incomplete && filtering ? `Showing ${start}–${end} of ${result.total} indexed matches. Search indexing continues…` :
+      result.search_incomplete && (filtering || sortingByEvidence) ?
+        (filtering && sortingByEvidence ?
+          `Showing ${start}–${end} of ${result.total} indexed matches. Indexing aircraft and saved radar evidence metadata for complete search and ranking…` :
+          sortingByEvidence ?
+            `Showing ${start}–${end} of ${result.total}. Indexing saved radar evidence metadata for complete ranking…` :
+            `Showing ${start}–${end} of ${result.total} indexed matches. Search indexing continues…`) :
       indexing && !result.recordings.length ? 'Loading recordings… The local library is still being indexed.' :
-        result.metadata_indexing ? `Showing ${start}–${end} of ${result.total}. Indexing aircraft metadata for complete search…` :
+        result.metadata_indexing ?
+          (sortingByEvidence ?
+            `Showing ${start}–${end} of ${result.total}. Indexing saved radar evidence and aircraft metadata for complete ranking…` :
+            `Showing ${start}–${end} of ${result.total}. Indexing aircraft and radar metadata for complete search…`) :
         `Showing ${start}–${end} of ${result.total}`;
     document.getElementById('recording-page').textContent =
       `Page ${result.total ? Math.floor(result.offset / pageSize()) + 1 : 1} of ${Math.max(1, Math.ceil(result.total / pageSize()))}`;
@@ -98,8 +227,8 @@
       summary.innerHTML = `<div><strong>${indexError ? 'Showing the last available recording index' : result.indexing ? 'Indexing recordings…' : `${result.total} matching recording${result.total === 1 ? '' : 's'}`}</strong><span>${indexError ? `Refresh delayed: ${escape(indexError)}` : `${escape(bytes(storage.recording_bytes))} stored · ${escape(bytes(storage.free_bytes))} disk free`}</span></div><div><strong>${retention.automaticCleanup ? 'Automatic cleanup on' : 'Automatic cleanup off'}</strong><span>${retention.automaticCleanup ? `Keep up to ${escape(limits || 'configured limits')}; reserve ${escape(retention.minimumFreeGb)} GB free` : `${escape(lowSpace)} at the ${escape(retention.minimumFreeGb)} GB reserve`}</span></div>`;
       const indexing = result.indexing || result.metadata_indexing;
       list.innerHTML = recordings.length ? recordings.map(card).join('') : result.search_incomplete ?
-        '<div class="empty-state recording-loading-state"><strong>No indexed matches yet</strong><p>Aircraft labels are still being indexed; search results will update automatically.</p></div>' : indexing ?
-        '<div class="empty-state recording-loading-state"><strong>Loading recordings…</strong><p>Indexing the local recording library and aircraft labels.</p></div>' :
+        '<div class="empty-state recording-loading-state"><strong>No indexed matches yet</strong><p>Aircraft labels and saved radar evidence are still being indexed; results will update automatically.</p></div>' : indexing ?
+        '<div class="empty-state recording-loading-state"><strong>Loading recordings…</strong><p>Indexing the local recording library, aircraft labels, and saved radar evidence.</p></div>' :
         '<div class="empty-state"><strong>No matching recordings</strong><p>Change the filters, record manually, import a recording, or enable automatic aircraft clips.</p></div>';
       state.rendered = true;
       pageControls(result);

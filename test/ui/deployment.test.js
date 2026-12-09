@@ -169,8 +169,9 @@ function fetchHttp(url, options = {}) {
     assert.match(restartUnit, /ExecStart=@PREFIX@\/libexec\/vectorwarp-restart/);
     assert.doesNotMatch(sudoers, /vectorwarp-restart\.service/);
     assert.match(helper, /systemctl stop vectorwarp-processor\.service/);
-    assert.match(helper, /systemctl restart vectorwarp-api\.service/);
+    assert.match(helper, /systemctl --job-mode=ignore-dependencies restart vectorwarp-api\.service/);
     assert.match(helper, /vectorwarp-wait-api\.js/);
+    assert.match(helper, /systemctl reset-failed vectorwarp-processor\.service vectorwarp-heimdall\.service/);
     assert.match(helper, /systemctl start vectorwarp-processor\.service/);
     assert.match(helper, /"\$#" -ne 0/);
     assert.match(installer, /PREFIX=\/opt\/vectorwarp/);

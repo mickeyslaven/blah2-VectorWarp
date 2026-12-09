@@ -277,4 +277,116 @@ TEST_CASE("automatic per-illuminator input roles select strongest in-band direct
   REQUIRE(realAdvantage.referenceChannel == 0);
   REQUIRE(realAdvantage.changedFromDefault);
   REQUIRE(std::abs(realAdvantage.marginDb - 5.0) < 1e-6);
+
+  // Broadband multipath-notch awareness: ch1 has +0.8 dB higher total power,
+  // but suffers a severe two-ray mid-band spectral notch (SFM = -4.8 dB) whereas
+  // ch0 is spectrally flat (SFM = -0.6 dB). Effective DFE capacity (Cioffi/Szego
+  // geometric-mean PSD) must select the flat ch0 by > 3 dB.
+  {
+    const std::size_t bbSamples = 65536;
+    std::vector<std::vector<std::complex<float>>> bb(2, std::vector<std::complex<float>>(bbSamples));
+    // Deterministic wideband QPSK/8-VSB-like broadband signal inside +12 MHz lane (5.38 MHz BW).
+    std::vector<std::complex<double>> flat(bbSamples);
+    uint64_t state = 0x51A7F00D12345678ULL;
+    auto nextRand = [&]() -> double {
+      state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+      return double(int64_t(state >> 11)) / double(1ULL << 52) - 1.0;
+    };
+    // Simple 2-tap moving sum in baseband to keep energy broadband inside 5.38 MHz around +12 MHz.
+    std::vector<std::complex<double>> rawNoise(bbSamples);
+    for (std::size_t n = 0; n < bbSamples; ++n) rawNoise[n] = {nextRand(), nextRand()};
+    // 5-tap boxcar lowpass (cutoff ~6 MHz at 30.72 MS/s) modulated to +12 MHz.
+    for (std::size_t n = 4; n < bbSamples; ++n) {
+      std::complex<double> lp{0.0, 0.0};
+      for (int k = 0; k < 5; ++k) lp += rawNoise[n - std::size_t(k)];
+      lp *= 0.2;
+      const double t = double(n) / double(fs);
+      flat[n] = lp * std::polar(1.0, twoPi * 12000000.0 * t);
+    }
+    // ch0 = clean flat signal; ch1 = deep two-ray multipath notch (1 + 0.96*z^-11) scaled to +0.8 dB total power!
+    double p0 = 0.0, p1 = 0.0;
+    std::vector<std::complex<double>> notched(bbSamples, {0.0, 0.0});
+    for (std::size_t n = 11; n < bbSamples; ++n) {
+      notched[n] = flat[n] + 0.96 * flat[n - 11];
+      p0 += std::norm(flat[n]);
+      p1 += std::norm(notched[n]);
+    }
+    const double scale1 = std::sqrt((p0 / std::max(p1, 1e-30)) * std::pow(10.0, 0.8 / 10.0));
+    for (std::size_t n = 0; n < bbSamples; ++n) {
+      bb[0][n] = std::complex<float>(flat[n]);
+      bb[1][n] = std::complex<float>(notched[n] * scale1);
+    }
+    blah2::iq::SignalDefinition notchLane;
+    notchLane.id = "notched-broadband";
+    notchLane.frequencyHz = 563000000;
+    notchLane.occupiedBandwidthHz = 5380000;
+    notchLane.outputRateHz = 6144000;
+    notchLane.automaticInputRoles = true;
+    const auto bbDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(bb[ch][idx]); },
+      {notchLane}, 1, 0.5, {40.0, 40.0});
+    REQUIRE(bbDec.size() == 1);
+    REQUIRE(bbDec[0].spectralFlatnessWeighted);
+    // Verify ch1 genuinely had higher raw power, yet ch0 wins via spectral flatness!
+    REQUIRE(bbDec[0].inputReferredPowersDb[1] > bbDec[0].inputReferredPowersDb[0] + 0.5);
+    REQUIRE(bbDec[0].spectralFlatnessDb[0] > bbDec[0].spectralFlatnessDb[1] + 2.5);
+    REQUIRE(bbDec[0].referenceChannel == 0);
+    REQUIRE(bbDec[0].changedFromDefault);
+    REQUIRE(bbDec[0].marginDb > 1.5);
+
+    // Narrowband / CW tone on ch0 (+12 dB above flat thermal noise on ch1) inside a
+    // wide lane must NEVER be beaten by flat AWGN on ch1!
+    std::vector<std::vector<std::complex<float>>> cwVsNoise(
+      2, std::vector<std::complex<float>>(bbSamples));
+    for (std::size_t n = 0; n < bbSamples; ++n) {
+      const double t = double(n) / double(fs);
+      cwVsNoise[0][n] = std::complex<float>(std::polar(1.0, twoPi * 12000000.0 * t));
+      cwVsNoise[1][n] = std::complex<float>(0.25 * rawNoise[n]);
+    }
+    const auto cwDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(cwVsNoise[ch][idx]); },
+      {notchLane}, 1, 0.5, {40.0, 40.0});
+    REQUIRE(cwDec.size() == 1);
+    REQUIRE_FALSE(cwDec[0].spectralFlatnessWeighted);
+    REQUIRE(cwDec[0].referenceChannel == 0);
+    REQUIRE(cwDec[0].changedFromDefault);
+    REQUIRE(cwDec[0].marginDb > 10.0);
+
+    // FM / narrowband (< 1 MHz) lanes must never enable broadband SFM weighting.
+    blah2::iq::SignalDefinition fmLane;
+    fmLane.id = "fm-narrowband";
+    fmLane.frequencyHz = 563000000;
+    fmLane.occupiedBandwidthHz = 200000;
+    fmLane.outputRateHz = 240000;
+    fmLane.standard = "FM";
+    fmLane.automaticInputRoles = true;
+    const auto fmDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(bb[ch][idx]); },
+      {fmLane}, 0, 0.5, {40.0, 40.0});
+    REQUIRE(fmDec.size() == 1);
+    REQUIRE_FALSE(fmDec[0].spectralFlatnessWeighted);
+
+    // Stronger notched broadband ATSC on ch1 (+8 dB above flat thermal noise on ch0)
+    // must still select the real signal on ch1 despite ch0's flat noise spectrum.
+    std::vector<std::vector<std::complex<float>>> notchVsNoise(
+      2, std::vector<std::complex<float>>(bbSamples));
+    double pNoise = 0.0;
+    for (std::size_t n = 0; n < bbSamples; ++n) pNoise += std::norm(rawNoise[n]);
+    const double noiseScale = std::sqrt((p1 * scale1 * scale1 / std::max(pNoise, 1e-30)) *
+                                        std::pow(10.0, -8.0 / 10.0));
+    for (std::size_t n = 0; n < bbSamples; ++n) {
+      notchVsNoise[0][n] = std::complex<float>(rawNoise[n] * noiseScale);
+      notchVsNoise[1][n] = bb[1][n];
+    }
+    const auto nvnDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(notchVsNoise[ch][idx]); },
+      {notchLane}, 0, 0.5, {40.0, 40.0});
+    REQUIRE(nvnDec.size() == 1);
+    REQUIRE(nvnDec[0].referenceChannel == 1);
+    REQUIRE(nvnDec[0].changedFromDefault);
+  }
 }

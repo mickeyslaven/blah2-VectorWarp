@@ -3431,6 +3431,18 @@ try
                 if (c) msg << ",";
                 msg << d.inputReferredPowersDb[c];
               }
+              if (d.spectralFlatnessWeighted && d.spectralFlatnessDb.size() == d.inputReferredPowersDb.size()) {
+                msg << "] sfm_db=[";
+                for (std::size_t c = 0; c < d.spectralFlatnessDb.size(); ++c) {
+                  if (c) msg << ",";
+                  msg << d.spectralFlatnessDb[c];
+                }
+                msg << "] eff_db=[";
+                for (std::size_t c = 0; c < d.effectiveQualityDb.size(); ++c) {
+                  if (c) msg << ",";
+                  msg << d.effectiveQualityDb[c];
+                }
+              }
               msg << "]\n";
               std::cout << msg.str();
               const uint32_t currentRef = lane.hasInputRoles ? lane.referenceChannel : referenceChannel;

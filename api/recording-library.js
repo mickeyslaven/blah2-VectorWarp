@@ -3,10 +3,16 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const {RecordingTimeline, summarizeTimeline, unavailableRadarSummary,
+  RADAR_SUMMARY_SCHEMA} = require('./recording-timeline.js');
 
 const RECORDING_EXTENSIONS = new Set(['.blah2iq', '.mchq']);
 const SIDECAR_SUFFIXES = ['.acquisition.json', '.admission.json', '.timeline.json', '.timeline.jsonl.gz',
-  '.provenance.json', '.replay.json', '.json'];
+  '.radar-summary.json', '.provenance.json', '.replay.json', '.json'];
+const RADAR_SORTS = new Set(['strongest_tracks', 'measured_points', 'matched_detections',
+  'continuity', 'clutter_separation']);
+const MAX_DERIVED_TIMELINE_JSON_BYTES = 32 * 1024 * 1024;
+const MAX_DERIVED_TIMELINE_GZ_BYTES = 16 * 1024 * 1024;
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 500;
 const METADATA_BATCH = 32;
@@ -89,8 +95,84 @@ const automaticRecordingName = filename => {
     (extension === '.blah2iq' && /^aircraft-\d+(?:-\d+)?\.blah2iq$/i.test(filename));
 };
 const metadataKey = item => `${item.filename}\0${item.modified_at}`;
+const cloneSummary = summary => summary ? JSON.parse(JSON.stringify(summary)) : null;
 const cloneItems = items => items.map(item => ({...item,
-  aircraft: item.aircraft.map(value => ({...value}))}));
+  aircraft: item.aircraft.map(value => ({...value})),
+  radar_summary: cloneSummary(item.radar_summary)}));
+const hasSavedRadarEvidence = summary => Boolean(summary &&
+  (summary.status === 'available' || summary.status === 'partial'));
+const compareDescFinite = (left, right) => {
+  const lf = finite(left), rf = finite(right);
+  if (lf && rf) return left === right ? 0 : right - left;
+  if (lf !== rf) return lf ? -1 : 1;
+  return 0;
+};
+function compareRadarSort(sort, left, right, leftSummary, rightSummary) {
+  const la = hasSavedRadarEvidence(leftSummary) ? 1 : 0;
+  const ra = hasSavedRadarEvidence(rightSummary) ? 1 : 0;
+  if (la !== ra) return ra - la;
+  if (la === 0) {
+    return (right.created_at - left.created_at) || left.filename.localeCompare(right.filename);
+  }
+  const L = leftSummary, R = rightSummary;
+  let delta = 0;
+  if (sort === 'strongest_tracks') {
+    delta = compareDescFinite(L.measured_moving_tracks, R.measured_moving_tracks) ||
+      compareDescFinite(L.measured_tracks_total, R.measured_tracks_total) ||
+      compareDescFinite(L.measured_tracking_points, R.measured_tracking_points) ||
+      compareDescFinite(L.continuity?.score, R.continuity?.score) ||
+      compareDescFinite(L.matched_detections, R.matched_detections);
+  } else if (sort === 'measured_points') {
+    delta = compareDescFinite(L.measured_tracking_points, R.measured_tracking_points) ||
+      compareDescFinite(L.measured_moving_tracks, R.measured_moving_tracks) ||
+      compareDescFinite(L.continuity?.score, R.continuity?.score);
+  } else if (sort === 'matched_detections') {
+    delta = compareDescFinite(L.matched_detections, R.matched_detections) ||
+      compareDescFinite(L.max_detection_snr_db, R.max_detection_snr_db) ||
+      compareDescFinite(L.median_detection_snr_db, R.median_detection_snr_db);
+  } else if (sort === 'continuity') {
+    delta = compareDescFinite(L.continuity?.score, R.continuity?.score) ||
+      compareDescFinite(L.continuity?.longest_measured_run_frames, R.continuity?.longest_measured_run_frames) ||
+      compareDescFinite(L.continuity?.measured_frame_ratio, R.continuity?.measured_frame_ratio) ||
+      compareDescFinite(L.measured_tracking_points, R.measured_tracking_points);
+  } else if (sort === 'clutter_separation') {
+    const lClutter = L.clutter_separation?.available === true ? 1 : 0;
+    const rClutter = R.clutter_separation?.available === true ? 1 : 0;
+    delta = (rClutter - lClutter) ||
+      compareDescFinite(L.clutter_separation?.score_db, R.clutter_separation?.score_db) ||
+      compareDescFinite(L.clutter_separation?.median_moving_snr_db, R.clutter_separation?.median_moving_snr_db) ||
+      compareDescFinite(L.clutter_separation?.median_peak_to_noise_db, R.clutter_separation?.median_peak_to_noise_db) ||
+      compareDescFinite(L.measured_moving_tracks, R.measured_moving_tracks);
+  }
+  return delta || (right.created_at - left.created_at) || left.filename.localeCompare(right.filename);
+}
+const METADATA_SIDECARS = ['.admission.json', '.radar-summary.json', '.timeline.json', '.timeline.jsonl.gz'];
+async function sidecarSignature(filename) {
+  const parts = await Promise.all(METADATA_SIDECARS.map(async suffix => {
+    try {
+      const stat = await fsp.stat(`${filename}${suffix}`);
+      return stat.isFile() ? `${stat.mtimeMs}:${stat.size}` : '';
+    } catch (_) { return ''; }
+  }));
+  return parts.join('|');
+}
+async function deriveRadarSummary(timelineReader, filename, receiver) {
+  for (const [suffix, maxBytes] of [['.timeline.json', MAX_DERIVED_TIMELINE_JSON_BYTES],
+      ['.timeline.jsonl.gz', MAX_DERIVED_TIMELINE_GZ_BYTES]]) {
+    const candidate = `${filename}${suffix}`;
+    let stat;
+    try { stat = await fsp.stat(candidate); } catch (_) { continue; }
+    if (!stat.isFile()) continue;
+    if (stat.size > maxBytes) {
+      return unavailableRadarSummary('no_saved_radar_products', {receiver: receiver || null});
+    }
+    const timeline = timelineReader.loadFile(candidate, maxBytes);
+    return timeline
+      ? summarizeTimeline(timeline, {receiver: receiver || null})
+      : unavailableRadarSummary('no_saved_radar_products', {receiver: receiver || null});
+  }
+  return unavailableRadarSummary('no_saved_radar_products', {receiver: receiver || null});
+}
 const timestamp = (value, fallback) => {
   const parsed = typeof value === 'string' ? Date.parse(value) : Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -133,7 +215,9 @@ class RecordingLibrary {
     this.getConfig = getConfig; this.now = now; this.cache = null;
     this.environment = environment;
     this.scanPromise = null; this.scanError = null; this.metadataCache = new Map();
+    this.metadataSignatures = new Map();
     this.metadataIndexPromise = null; this.metadataIndexKey = null;
+    this.timelineReader = new RecordingTimeline();
   }
   directory() { return recordingDirectory(this.getConfig()); }
   root() {
@@ -185,17 +269,40 @@ class RecordingLibrary {
     this.pruneMetadata(recordingNames);
     return items;
   }
+  invalidate(filename = '') {
+    this.cache = null;
+    this.metadataIndexKey = null;
+    if (!filename) {
+      this.metadataCache.clear();
+      this.metadataSignatures.clear();
+      return;
+    }
+    const prefix = `${path.basename(filename)}\0`;
+    for (const key of this.metadataCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.metadataCache.delete(key);
+        this.metadataSignatures.delete(key);
+      }
+    }
+  }
   pruneMetadata(recordingNames) {
     const names = new Set(recordingNames);
-    for (const key of this.metadataCache.keys())
-      if (!names.has(key.split('\0', 1)[0])) this.metadataCache.delete(key);
+    for (const key of this.metadataCache.keys()) {
+      if (!names.has(key.split('\0', 1)[0])) {
+        this.metadataCache.delete(key);
+        this.metadataSignatures.delete(key);
+      }
+    }
   }
   async metadata(item) {
     const key = metadataKey(item);
-    if (this.metadataCache.has(key)) return this.metadataCache.get(key);
-    const [metadataValue, provenanceValue, acquisitionValue, admissionValue] = await Promise.all([
+    const sig = await sidecarSignature(item.path);
+    if (this.metadataCache.has(key) && this.metadataSignatures.get(key) === sig)
+      return this.metadataCache.get(key);
+    const [metadataValue, provenanceValue, acquisitionValue, admissionValue, radarSummaryValue] = await Promise.all([
       readJson(`${item.path}.json`), readJson(`${item.path}.provenance.json`),
-      readJson(`${item.path}.acquisition.json`), readJson(`${item.path}.admission.json`)]);
+      readJson(`${item.path}.acquisition.json`), readJson(`${item.path}.admission.json`),
+      readJson(`${item.path}.radar-summary.json`)]);
     const provenance = provenanceValue || {};
     const acq = acquisitionValue?.acquisition || acquisitionValue || {};
     let header = null;
@@ -215,17 +322,23 @@ class RecordingLibrary {
     const admission = admissionValue || {};
     const samples = metadata.samplesPerChannel ?? metadata.samples ?? null;
     const rate = metadata.sampleRate ?? null;
+    const receiverName = metadata.receiver || null;
+    const radar_summary = radarSummaryValue?.schema === RADAR_SUMMARY_SCHEMA
+      ? radarSummaryValue
+      : await deriveRadarSummary(this.timelineReader, item.path, receiverName);
     const enriched = {...item,
       created_at: timestamp(metadata.createdAt, item.created_at),
-      format: metadata.format || item.format, receiver: metadata.receiver || null,
+      format: metadata.format || item.format, receiver: receiverName,
       channels: metadata.channels ?? null, sample_rate_hz: rate,
       frequency_hz: metadata.frequency ?? null,
       duration_seconds: finite(samples) && finite(rate) && rate > 0 ? samples / rate : null,
       complete: metadata.complete !== false, admission: admission.state || null,
       kind: Array.isArray(metadata.eventIds) && metadata.eventIds.length ? 'automatic' : item.kind,
-      aircraft: aircraft(admission)};
+      aircraft: aircraft(admission),
+      radar_summary};
     enriched.title = titleFor(enriched);
     this.metadataCache.set(key, enriched);
+    this.metadataSignatures.set(key, sig);
     return enriched;
   }
   async enrich(item, passMap, activeFile = '') {
@@ -278,12 +391,15 @@ class RecordingLibrary {
     // Opening the library must not turn into an archive-wide I/O job. Only an
     // explicit metadata-dependent query indexes every recording; a normal page
     // enriches just the visible rows below.
-    const needsMetadataIndex = Boolean(normalized || kind || receiver || frequency);
+    const needsMetadataIndex = Boolean(normalized || kind || receiver || frequency || RADAR_SORTS.has(sort));
     // Metadata for a large archive can take minutes to read.  Start that work,
     // but never make an interactive search wait for the whole archive.  Each
     // refresh searches everything indexed so far and converges as the
     // background index advances.
-    if (needsMetadataIndex) this.startMetadataIndex(items);
+    if (needsMetadataIndex) {
+      const indexPromise = this.startMetadataIndex(items);
+      if (waitForIndex && indexPromise) await indexPromise;
+    }
     const facets = {receivers: [...new Set(items.map(item =>
       this.metadataCache.get(metadataKey(item))?.receiver).filter(Boolean))].sort(),
     frequencies: [...new Set(items.map(item =>
@@ -313,6 +429,14 @@ class RecordingLibrary {
     if (sort === 'oldest') items.sort((left, right) => left.created_at - right.created_at);
     else if (sort === 'largest') items.sort((left, right) => right.size_bytes - left.size_bytes);
     else if (sort === 'smallest') items.sort((left, right) => left.size_bytes - right.size_bytes);
+    else if (RADAR_SORTS.has(sort)) {
+      items.sort((left, right) => {
+        const leftMeta = this.metadataCache.get(metadataKey(left)) || left;
+        const rightMeta = this.metadataCache.get(metadataKey(right)) || right;
+        return compareRadarSort(sort, leftMeta, rightMeta,
+          leftMeta.radar_summary, rightMeta.radar_summary);
+      });
+    }
     const total = items.length;
     const page = await Promise.all(items.slice(boundedOffset, boundedOffset + boundedLimit)
       .map(item => this.enrich(item, passMap, activeFile)));
@@ -377,9 +501,7 @@ class RecordingLibrary {
     const stat = await fsp.stat(filename);
     for (const candidate of [filename, ...sidecarsFor(filename)])
       await fsp.rm(candidate, {force: true});
-    this.cache = null;
-    for (const key of this.metadataCache.keys())
-      if (key.startsWith(`${path.basename(filename)}\0`)) this.metadataCache.delete(key);
+    this.invalidate(filename);
     return {removed: true, filename: path.basename(filename), size_bytes: stat.size};
   }
   canRecord({writeBytesPerSecond = 0, safetySeconds = 0} = {}) {

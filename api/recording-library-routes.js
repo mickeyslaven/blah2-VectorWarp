@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const {pipeline} = require('stream/promises');
 const {descriptor: recordingPackageDescriptor, streamPackage: streamRecordingPackage,
   extractPackage: extractRecordingPackage} = require('./recording-package.js');
+const {summarizeTimeline, unavailableRadarSummary, isRadarProductFrame,
+  RADAR_SUMMARY_SCHEMA} = require('./recording-timeline.js');
 const {isLocalDeviceRequest, reveal: revealRecording} = require('./recording-share.js');
 
 function installRecordingLibraryRoutes(app, {
@@ -34,6 +36,38 @@ function installRecordingLibraryRoutes(app, {
   app.get('/api/recordings/directories', async (req, res, next) => {
     try { res.json(await recordingLibrary.directories()); }
     catch (error) { next(error); }
+  });
+  app.get('/api/recordings/:id/radar-evidence', async (req, res, next) => {
+    try {
+      const filename = recordingLibrary.resolve(req.params.id);
+      if (!filename) return recordingNotFound(res);
+      const timeline = recordingTimeline.load(filename);
+      let sidecarSummary = typeof recordingTimeline.loadRadarSummary === 'function'
+        ? recordingTimeline.loadRadarSummary(filename)
+        : null;
+      if (!sidecarSummary) {
+        try {
+          const parsed = JSON.parse(await fs.promises.readFile(`${filename}.radar-summary.json`, 'utf8'));
+          if (parsed?.schema === RADAR_SUMMARY_SCHEMA) sidecarSummary = parsed;
+        } catch (_) {}
+      }
+      const frames = Array.isArray(timeline?.frames)
+        ? timeline.frames.filter(isRadarProductFrame)
+        : [];
+      const radar_summary = timeline
+        ? summarizeTimeline(timeline)
+        : (sidecarSummary || unavailableRadarSummary('no_saved_radar_products'));
+      res.json({
+        file: filename,
+        radar_summary,
+        timeline_available: Boolean(timeline),
+        schema: timeline?.schema ?? null,
+        receiver: radar_summary.coverage?.receiver ?? timeline?.receiver ?? null,
+        lanes: radar_summary.coverage?.lanes ?? [],
+        frames_count: frames.length,
+        frames
+      });
+    } catch (error) { next(error); }
   });
   app.get('/api/recordings/:id/replay-profile', async (req, res) => {
     const filename = recordingLibrary.resolve(req.params.id);

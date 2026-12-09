@@ -20,7 +20,10 @@ struct AutomaticInputRoleDecision {
   std::vector<uint32_t> surveillanceChannels;
   std::vector<double> channelPowersDbfs;
   std::vector<double> inputReferredPowersDb;
+  std::vector<double> spectralFlatnessDb;
+  std::vector<double> effectiveQualityDb;
   bool gainNormalized = false;
+  bool spectralFlatnessWeighted = false;
   double marginDb = 0.0;
   bool changedFromDefault = false;
 };
@@ -59,13 +62,32 @@ inline double linearPowerToDbfs(double linearPower) {
   return 10.0 * std::log10(std::max(linearPower, 1e-30));
 }
 
+inline bool isBroadbandSfmEligible(const iq::SignalDefinition& def) {
+  const uint32_t bwHz = def.occupiedBandwidthHz ? def.occupiedBandwidthHz : def.outputRateHz;
+  if (bwHz < 1000000u) return false;
+  std::string stdLower;
+  stdLower.reserve(def.standard.size());
+  for (unsigned char c : def.standard) {
+    if (c >= 'A' && c <= 'Z') stdLower.push_back(char(c - 'A' + 'a'));
+    else stdLower.push_back(char(c));
+  }
+  if (stdLower == "fm" || stdLower == "wbfm" || stdLower == "nbfm" ||
+      stdLower == "am" || stdLower == "cw" || stdLower == "narrowband" ||
+      stdLower.rfind("fm-", 0) == 0 || stdLower.rfind("fm_", 0) == 0 ||
+      stdLower.rfind("am-", 0) == 0 || stdLower.rfind("am_", 0) == 0) {
+    return false;
+  }
+  return true;
+}
+
 } // namespace detail
 
 inline AutomaticInputRoleDecision chooseAutomaticInputRole(
     const std::string& illuminatorId, uint64_t frequencyHz,
     const std::vector<double>& linearPowers, uint32_t defaultReferenceChannel,
     double minSwitchMarginDb = 0.5,
-    const std::vector<double>& channelGainDb = {}) {
+    const std::vector<double>& channelGainDb = {},
+    const std::vector<double>& channelSpectralFlatnessDb = {}) {
   if (linearPowers.size() < 2)
     throw std::invalid_argument(
       "Automatic per-illuminator input roles require at least two coherent input channels");
@@ -77,54 +99,72 @@ inline AutomaticInputRoleDecision chooseAutomaticInputRole(
     channelGainDb.size() == linearPowers.size() &&
     std::all_of(channelGainDb.begin(), channelGainDb.end(),
       [](double g) { return std::isfinite(g); });
+  const bool useSpectralFlatness =
+    channelSpectralFlatnessDb.size() == linearPowers.size() &&
+    std::all_of(channelSpectralFlatnessDb.begin(), channelSpectralFlatnessDb.end(),
+      [](double s) { return std::isfinite(s) && s <= 1e-9; });
 
   AutomaticInputRoleDecision decision;
   decision.illuminatorId = illuminatorId;
   decision.frequencyHz = frequencyHz;
   decision.gainNormalized = useGainNormalization;
+  decision.spectralFlatnessWeighted = useSpectralFlatness;
   decision.channelPowersDbfs.reserve(linearPowers.size());
   decision.inputReferredPowersDb.reserve(linearPowers.size());
+  decision.effectiveQualityDb.reserve(linearPowers.size());
+  if (useSpectralFlatness) decision.spectralFlatnessDb = channelSpectralFlatnessDb;
 
   // Normalize out per-channel LNA gain so antenna role selection reflects true
   // incident RF power at the antenna connector rather than receiver gain bias.
-  std::vector<double> effectivePowers(linearPowers.size(), 0.0);
+  // When broadband spectral flatness (Wiener entropy: geometric/arithmetic PSD)
+  // is supplied, weight by bounded SFM ([-6, 0] dB) so deep multipath notches
+  // are penalized according to Cioffi/Szego MMSE-DFE effective channel capacity
+  // without allowing a much weaker flat noise floor to outrank a real signal.
+  std::vector<bool> hasPower(linearPowers.size(), false);
   uint32_t bestChannel = defaultReferenceChannel;
-  double bestPower = -1.0;
+  double bestEffDb = -std::numeric_limits<double>::infinity();
+  bool anyHasPower = false;
   for (std::size_t ch = 0; ch < linearPowers.size(); ++ch) {
     const double rawP = (std::isfinite(linearPowers[ch]) && linearPowers[ch] > 0.0)
       ? linearPowers[ch] : 0.0;
+    const bool validP = rawP > 0.0;
+    hasPower[ch] = validP;
     const double rawDbfs = detail::linearPowerToDbfs(rawP);
     decision.channelPowersDbfs.push_back(rawDbfs);
-    const double effP = (useGainNormalization && rawP > 0.0)
-      ? rawP * std::pow(10.0, -channelGainDb[ch] / 10.0) : rawP;
-    effectivePowers[ch] = effP;
-    decision.inputReferredPowersDb.push_back(
-      useGainNormalization ? (rawP > 0.0 ? rawDbfs - channelGainDb[ch] : -300.0) : rawDbfs);
-    if (effP > bestPower) {
-      bestPower = effP;
+    const double rfDb =
+      useGainNormalization ? (validP ? rawDbfs - channelGainDb[ch] : -300.0) : rawDbfs;
+    decision.inputReferredPowersDb.push_back(rfDb);
+    const double sfmPenaltyDb = useSpectralFlatness
+      ? std::clamp(channelSpectralFlatnessDb[ch], -6.0, 0.0) : 0.0;
+    const double effDb = validP ? (rfDb + sfmPenaltyDb) : -300.0;
+    decision.effectiveQualityDb.push_back(effDb);
+    if (validP && (!anyHasPower || effDb > bestEffDb)) {
+      anyHasPower = true;
+      bestEffDb = effDb;
       bestChannel = uint32_t(ch);
     }
   }
 
   uint32_t chosen = defaultReferenceChannel;
-  if (bestPower > 0.0) {
-    const double defaultPower = effectivePowers[defaultReferenceChannel];
+  if (anyHasPower) {
     if (bestChannel != defaultReferenceChannel) {
-      const double gainOverDefaultDb =
-        10.0 * std::log10(bestPower / std::max(defaultPower, 1e-30));
+      const double defaultEffDb = decision.effectiveQualityDb[defaultReferenceChannel];
+      const double gainOverDefaultDb = bestEffDb - defaultEffDb;
       if (gainOverDefaultDb >= minSwitchMarginDb) chosen = bestChannel;
     }
   }
 
-  double runnerUpPower = 0.0;
-  for (std::size_t ch = 0; ch < effectivePowers.size(); ++ch) {
+  double runnerUpEffDb = -300.0;
+  bool anyRunnerUp = false;
+  for (std::size_t ch = 0; ch < linearPowers.size(); ++ch) {
     if (ch == chosen) continue;
-    if (effectivePowers[ch] > runnerUpPower) runnerUpPower = effectivePowers[ch];
+    if (!anyRunnerUp || decision.effectiveQualityDb[ch] > runnerUpEffDb) {
+      anyRunnerUp = true;
+      runnerUpEffDb = decision.effectiveQualityDb[ch];
+    }
   }
-  const double chosenPower = effectivePowers[chosen];
-  if (chosenPower > 0.0) {
-    decision.marginDb =
-      10.0 * std::log10(chosenPower / std::max(runnerUpPower, 1e-30));
+  if (hasPower[chosen]) {
+    decision.marginDb = decision.effectiveQualityDb[chosen] - runnerUpEffDb;
   } else {
     decision.marginDb = 0.0;
   }
@@ -203,13 +243,20 @@ inline std::vector<AutomaticInputRoleDecision> selectAutomaticInputRolesWideband
   for (const auto& def : definitions) {
     if (!def.automaticInputRoles) continue;
     std::vector<double> lanePowers(channelCount, 0.0);
+    std::vector<double> laneFlatnessDb;
     if (useFft) {
       const double offsetHz = double(int64_t(def.frequencyHz) - int64_t(captureCenterHz));
       const double halfBwHz = 0.5 * double(def.occupiedBandwidthHz ? def.occupiedBandwidthHz : def.outputRateHz);
+      // Evaluate Wiener spectral flatness on the inner 85% of occupied bandwidth
+      // to avoid filter roll-off skirts and adjacent-channel spillover.
+      const double innerHalfBwHz = 0.85 * halfBwHz;
       const double binHz = double(captureSampleRateHz) / double(fftSize);
       std::size_t matchedBins = 0;
+      std::size_t innerBins = 0;
       std::size_t nearestBin = 0;
       double nearestDist = std::numeric_limits<double>::infinity();
+      std::vector<double> innerArith(channelCount, 0.0);
+      std::vector<double> innerLogSum(channelCount, 0.0);
       for (std::size_t k = 0; k < fftSize; ++k) {
         const double signedBin = (k <= fftSize / 2) ? double(k) : double(k) - double(fftSize);
         const double binFreq = signedBin * binHz;
@@ -223,17 +270,62 @@ inline std::vector<AutomaticInputRoleDecision> selectAutomaticInputRolesWideband
           for (std::size_t ch = 0; ch < channelCount; ++ch)
             lanePowers[ch] += psd[ch][k];
         }
+        if (dist <= innerHalfBwHz) {
+          ++innerBins;
+          for (std::size_t ch = 0; ch < channelCount; ++ch) {
+            const double rawBin = psd[ch][k];
+            const double p = (std::isfinite(rawBin) && rawBin > 1e-30) ? rawBin : 1e-30;
+            innerArith[ch] += p;
+            innerLogSum[ch] += std::log(p);
+          }
+        }
       }
       if (matchedBins == 0) {
         for (std::size_t ch = 0; ch < channelCount; ++ch)
           lanePowers[ch] = psd[ch][nearestBin];
+      } else if (innerBins >= 16 && detail::isBroadbandSfmEligible(def)) {
+        const bool useGainNorm =
+          channelGainDb.size() == channelCount &&
+          std::all_of(channelGainDb.begin(), channelGainDb.end(),
+            [](double g) { return std::isfinite(g); });
+        std::size_t strongestRfCh = 0;
+        double maxRfDb = -std::numeric_limits<double>::infinity();
+        bool anyLanePower = false;
+        for (std::size_t ch = 0; ch < channelCount; ++ch) {
+          const double rawP = (std::isfinite(lanePowers[ch]) && lanePowers[ch] > 0.0)
+            ? lanePowers[ch] : 0.0;
+          if (rawP > 0.0) {
+            const double rawDbfs = detail::linearPowerToDbfs(rawP);
+            const double rfDb = useGainNorm ? (rawDbfs - channelGainDb[ch]) : rawDbfs;
+            if (!anyLanePower || rfDb > maxRfDb) {
+              anyLanePower = true;
+              maxRfDb = rfDb;
+              strongestRfCh = ch;
+            }
+          }
+        }
+        std::vector<double> sfmDb(channelCount, -300.0);
+        for (std::size_t ch = 0; ch < channelCount; ++ch) {
+          const double meanP = innerArith[ch] / double(innerBins);
+          const double geomP = std::exp(innerLogSum[ch] / double(innerBins));
+          if (meanP > 1e-29 && geomP > 0.0) {
+            sfmDb[ch] = std::min(0.0, 10.0 * std::log10(std::max(geomP, 1e-30) / meanP));
+          }
+        }
+        // Only apply broadband spectral-flatness weighting when the strongest
+        // incident-RF channel genuinely fills the broadband lane (SFM > -15 dB);
+        // narrowband/CW/FM signals stay on pure power even if another channel
+        // carries flat thermal noise.
+        if (anyLanePower && sfmDb[strongestRfCh] > -15.0) {
+          laneFlatnessDb = std::move(sfmDb);
+        }
       }
     } else {
       lanePowers = widebandPowers;
     }
     decisions.push_back(chooseAutomaticInputRole(
       def.id, def.frequencyHz, lanePowers, defaultReferenceChannel,
-      minSwitchMarginDb, channelGainDb));
+      minSwitchMarginDb, channelGainDb, laneFlatnessDb));
   }
   return decisions;
 }

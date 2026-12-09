@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const {PassThrough} = require('stream');
 const {descriptor, streamPackage, extractPackage, MAGIC} = require('./recording-package');
+const {RecordingTimeline} = require('./recording-timeline');
+const {RecordingLibrary} = require('./recording-library');
 
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vectorwarp-package-'));
@@ -61,6 +63,73 @@ async function main() {
   const truncated = path.join(root, 'truncated.vwr');
   fs.writeFileSync(truncated, fs.readFileSync(output).subarray(0, value.size - 3));
   await assert.rejects(extractPackage(truncated, destination), /truncated|trailing/);
+
+  // Round-trip a clip produced by RecordingTimeline (standalone primary) with .radar-summary.json
+  const primarySrc = path.join(source, 'PRIMARY1.mchq');
+  fs.writeFileSync(primarySrc, Buffer.from([10, 11, 12, 13]));
+  fs.writeFileSync(`${primarySrc}.json`, JSON.stringify({channels: 5, sampleRate: 2400000, receiver: 'Kraken'}));
+  const tl = new RecordingTimeline();
+  const lineage = {available: true, captureEpochExact: '3', firstInputSampleExact: '0', endInputSampleExact: '1200000'};
+  tl.acceptPrimaryProduct('map', {
+    timestamp: 5000, nRows: 64, nCols: 64, noisePower: -44, maxPower: 22,
+    delay: [0, 10, 20], doppler: [-40, 0, 40], data: [[99, 99]], input_lineage: lineage
+  }, {receiver: 'Kraken', now: 5000});
+  tl.acceptPrimaryProduct('detection', {
+    timestamp: 5000, delay: [10.0], doppler: [18.5], snr: [19.2], input_lineage: lineage
+  }, {receiver: 'Kraken', now: 5000});
+  tl.acceptPrimaryProduct('tracker', {
+    timestamp: 5000, n: 1, nActive: 1,
+    data: [{id: 'TRK-1', state: 'active', measured: true, source: 'detector',
+      delay: 10.0, doppler: 18.5, acceleration: 0.1, n: 3, snr: 19.2,
+      associated_delay: [9.8, 9.9, 10.0]}],
+    input_lineage: lineage
+  }, {receiver: 'Kraken', now: 5000});
+  await tl.write(primarySrc, 4500, 5500, {receiver: 'Kraken', sample_rate_hz: 2400000});
+  const primaryDesc = await descriptor(primarySrc);
+  assert.ok(primaryDesc.entries.some(e => e.name === 'PRIMARY1.mchq.radar-summary.json'),
+    'package descriptor includes .radar-summary.json when present');
+  const primaryVwr = path.join(root, 'primary.vwr');
+  const primaryStream = fs.createWriteStream(primaryVwr);
+  await streamPackage(primaryDesc, primaryStream);
+  await new Promise(resolve => primaryStream.once('close', resolve));
+  const primaryImportDest = path.join(root, 'primary-import');
+  const importedPrimary = await extractPackage(primaryVwr, primaryImportDest);
+  assert.ok(importedPrimary.files.includes('PRIMARY1.mchq.radar-summary.json'));
+  const importedSummary = JSON.parse(fs.readFileSync(
+    path.join(primaryImportDest, `${importedPrimary.filename}.radar-summary.json`), 'utf8'));
+  const originalSummary = JSON.parse(fs.readFileSync(`${primarySrc}.radar-summary.json`, 'utf8'));
+  assert.deepEqual(importedSummary, originalSummary, '.vwr round-trip preserves exact radar_summary');
+  assert.equal(importedSummary.measured_moving_tracks, 1);
+  assert.equal(importedSummary.matched_detections, 1);
+  const importedTimelineText = fs.readFileSync(
+    path.join(primaryImportDest, `${importedPrimary.filename}.timeline.json`), 'utf8');
+  assert.equal(importedTimelineText.includes('associated_delay'), false);
+  assert.equal(JSON.parse(importedTimelineText).frames[0].products.map, null);
+
+  // Older .vwr import without .radar-summary.json and without radar products imports cleanly as unavailable
+  const legacySrc = path.join(source, 'LEGACY1.mchq');
+  fs.writeFileSync(legacySrc, Buffer.from([1, 2, 3, 4]));
+  fs.writeFileSync(`${legacySrc}.json`, JSON.stringify({channels: 5, sampleRate: 2400000, receiver: 'Kraken'}));
+  fs.writeFileSync(`${legacySrc}.timeline.json`, JSON.stringify({
+    schema: 'vectorwarp-recording-timeline-v1', start_ms: 1000,
+    frames: [{timestamp_ms: 1000, aircraft: {a: {hex: 'AAA'}}, delay_doppler: {}}]
+  }));
+  const legacyDesc = await descriptor(legacySrc);
+  assert.equal(legacyDesc.entries.some(e => e.name.endsWith('.radar-summary.json')), false);
+  const legacyVwr = path.join(root, 'legacy.vwr');
+  const legacyStream = fs.createWriteStream(legacyVwr);
+  await streamPackage(legacyDesc, legacyStream);
+  await new Promise(resolve => legacyStream.once('close', resolve));
+  const legacyImportDest = path.join(root, 'legacy-import');
+  const importedLegacy = await extractPackage(legacyVwr, legacyImportDest);
+  assert.equal(importedLegacy.filename, 'LEGACY1.mchq');
+  const legacyLib = new RecordingLibrary(() => ({save: {path: legacyImportDest}}));
+  const legacyList = await legacyLib.list();
+  assert.equal(legacyList.recordings.length, 1);
+  assert.equal(legacyList.recordings[0].radar_summary.status, 'unavailable');
+  assert.equal(legacyList.recordings[0].radar_summary.reason, 'no_saved_radar_products');
+  assert.equal(legacyList.recordings[0].radar_summary.measured_moving_tracks, null);
+
   fs.rmSync(root, {recursive: true, force: true});
   console.log('Recording package streaming, complete replay import and traversal rejection passed.');
 }

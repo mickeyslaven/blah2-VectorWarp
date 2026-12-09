@@ -9,7 +9,8 @@ const assetVersions = {'error_reporting.js': 'reporting-5', 'transmitter_catalog
   'plot_map.js': 'ui-consistency-39', 'config_ui.js': 'ui-consistency-41', 'config_profiles.js': 'ui-consistency-38', 'kraken_geometry.js': 'ui-consistency-33',
   'processing_capabilities.js': 'ui-consistency-37', 'setup_assistant.js': 'ui-consistency-40',
   'measured_track_coverage.js': 'ui-consistency-37', 'radar_statistics_metrics.js': 'stats-metrics-1',
-  'fusion_aircraft.js': 'ui-consistency-33', 'fusion_scope.js': 'ui-consistency-35'};
+  'fusion_aircraft.js': 'ui-consistency-33', 'fusion_scope.js': 'ui-consistency-35',
+  'recordings.js': 'ui-consistency-43'};
 // Changing a dynamic dependency also changes the loader URL at every entry point.
 const assets = ['error_reporting.js', 'transmitter_catalog.js', 'common.js', 'insights.js', 'plot_map.js', 'blah2.css', 'consolidated_views.js',
   'plot_detection.js', 'plot_timing.js', 'plot_spectrum.js', 'recordings.js', 'config_ui.js', 'setup_assistant.js',
