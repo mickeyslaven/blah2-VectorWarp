@@ -248,9 +248,11 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
     // create a USRP object
     uhd::usrp::multi_usrp::sptr usrp = 
       uhd::usrp::multi_usrp::make(address);
+    if (stopRequested) return;
 
     // Set and independently read back timing source and both channels before opening the stream.
     const auto applied = apply_usrp_settings(*usrp, uhd::usrp::subdev_spec_t(subdev), fc, fs, gain, antenna, timingSource);
+    if (stopRequested) return;
     if (applied.sampleRateHz.size() != 2 ||
         std::abs(applied.sampleRateHz[0] - applied.sampleRateHz[1]) >
           std::max(1e-6, std::max(applied.sampleRateHz[0], applied.sampleRateHz[1]) * 1e-12))
@@ -262,7 +264,7 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
     // the absolute UHD time by that residue invents a one-sample gap every few
     // seconds at wideband rates.  The independently published appliedReadback
     // remains available for diagnostics and configuration attestation.
-    const auto attestation = attest_usrp_coherence(*usrp, subdev);
+    const auto attestation = attest_usrp_coherence(*usrp, uhd::usrp::subdev_spec_t(subdev).to_string());
     {
       std::lock_guard<std::mutex> lock(provenanceMutex);
       coherence = attestation;
@@ -290,11 +292,19 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
     UsrpIngressTiming ingressTiming;
 
     // setup stream
+    constexpr double START_LEAD_SECONDS = 0.25;
+    const double blockTimeoutSeconds = std::max(0.5,
+      2.0 * static_cast<double>(samps_per_buff) / std::max<double>(1.0, fs));
+    bool awaitingStreamStart = true;
+    const auto issue_start_stream = [&]() {
+      uhd::stream_cmd_t streamCmd = uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS;
+      streamCmd.stream_now = false;
+      streamCmd.time_spec = usrp->get_time_now() + uhd::time_spec_t(START_LEAD_SECONDS);
+      rxStreamer->issue_stream_cmd(streamCmd);
+      awaitingStreamStart = true;
+    };
     uhd::rx_metadata_t metadata;
-    uhd::stream_cmd_t streamCmd = uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS;
-    streamCmd.stream_now = false;
-    streamCmd.time_spec  = usrp->get_time_now() + uhd::time_spec_t(0.05);
-    rxStreamer->issue_stream_cmd(streamCmd);
+    issue_start_stream();
     struct StopStream {
       uhd::rx_streamer::sptr stream;
       ~StopStream() {
@@ -360,7 +370,9 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
     {
       // receive samples
       ingressTiming.before_receive();
-      size_t nReceived = rxStreamer->recv(buff_ptrs, samps_per_buff, metadata);
+      const double recvTimeout = blockTimeoutSeconds + (awaitingStreamStart ? START_LEAD_SECONDS : 0.0);
+      size_t nReceived = rxStreamer->recv(buff_ptrs, samps_per_buff, metadata, recvTimeout);
+      awaitingStreamStart = false;
       ingressTiming.received();
       if (stopRequested) break;
       // Reject only the discontinuous block. Clear unpublished pre-fault IQ,
@@ -374,6 +386,12 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
         if (metadata.error_code != uhd::rx_metadata_t::ERROR_CODE_NONE ||
             metadata.out_of_sequence) {
           recover(message, nReceived);
+          if (metadata.error_code == uhd::rx_metadata_t::ERROR_CODE_LATE_COMMAND ||
+              metadata.error_code == uhd::rx_metadata_t::ERROR_CODE_TIMEOUT ||
+              metadata.error_code == uhd::rx_metadata_t::ERROR_CODE_BROKEN_CHAIN) {
+            rxStreamer->issue_stream_cmd(uhd::stream_cmd_t(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS));
+            issue_start_stream();
+          }
           continue;
         }
         recording_discontinuity(message);

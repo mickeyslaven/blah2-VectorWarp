@@ -21604,6 +21604,98 @@
       "purpose": "Prevent display-only config saves from stopping vectorwarp-processor via config-guard; prevent Step 5 Apply from skipping Kraken sync/gain when prior receiver state is unsettled; avoid first-run Kraken AUTOMATIC_GAIN_UNAVAILABLE and preflight gainPublicationBlocked lockout; reconcile geometry before config validation; validate B210 integer gain/antenna/min sample rate; cache native capability/driver probes with bounded timeouts; keep health watchdog idle on Unconfigured and Replay configs; ignore transient ECONNRESET/EPIPE during restart.",
       "rejected_reuse": "Uncached per-request capability subprocesses time out at 6-11s on slower GPUs and disable live Kraken bearing/integration; leaving displayOnlyChange out of the receiver journal triggers config-guard processor stops on every max-hold decay edit.",
       "cleanup_plan": "Covered by api/config-server.test.js, api/config-manager.test.js, and script/vectorwarp-health-watchdog.test.js."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1938117,
+          1940836
+        ],
+        "context_characters:ingress-hackrf": [
+          26669,
+          27103
+        ],
+        "context_characters:ingress-kraken": [
+          70435,
+          71413
+        ],
+        "context_characters:ingress-usrp": [
+          51688,
+          52691
+        ],
+        "context_characters:native-runtime": [
+          225764,
+          226068
+        ],
+        "context_characters:production": [
+          10062314,
+          10065033
+        ],
+        "context_lines:build-integration/contracts": [
+          38493,
+          38560
+        ],
+        "context_lines:ingress-hackrf": [
+          644,
+          658
+        ],
+        "context_lines:ingress-kraken": [
+          1769,
+          1797
+        ],
+        "context_lines:ingress-usrp": [
+          1174,
+          1192
+        ],
+        "context_lines:native-runtime": [
+          4025,
+          4032
+        ],
+        "context_lines:production": [
+          186147,
+          186214
+        ],
+        "context_tokens:build-integration/contracts": [
+          479058,
+          479707
+        ],
+        "context_tokens:ingress-hackrf": [
+          6465,
+          6578
+        ],
+        "context_tokens:ingress-kraken": [
+          15984,
+          16232
+        ],
+        "context_tokens:ingress-usrp": [
+          11704,
+          11892
+        ],
+        "context_tokens:native-runtime": [
+          45243,
+          45343
+        ],
+        "context_tokens:production": [
+          2551728,
+          2552377
+        ],
+        "lines:src": [
+          77252,
+          77319
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          225764,
+          226068
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4025,
+          4032
+        ]
+      },
+      "owner": "Full-stack SDR & Setup P0 audit \u2014 Native C++ SDR startup & shutdown hardening, 2026-12-08",
+      "purpose": "Translate wildcard network.ip (0.0.0.0/::) to loopback in blah2 client sockets for macOS; harden USRP B210 stream start lead-time (0.25s), dynamic recv timeout, LATE_COMMAND/TIMEOUT/BROKEN_CHAIN stream restart recovery, normalized subdev coherence attestation, and stopRequested checks; skip unsynchronized/retuning Heimdall frames before frequency-mismatch check and use interruptible non-blocking connect in Kraken; normalize HackRF serials case-insensitively and guard start/process/stop deviceMutex + stopRequested.",
+      "rejected_reuse": "Leaving wildcard bind addresses untranslated crashes blah2 on macOS with EADDRNOTAVAIL; checking frequency before is_synchronized_data crashes blah2 during Kraken retuning; 50ms USRP start lead-time with 100ms recv timeout and no stream restart causes startup failures under load.",
+      "cleanup_plan": "Verified by Linux and macOS native CI builds and capture tests."
     }
   ],
   "context_snapshot": {

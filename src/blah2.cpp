@@ -653,7 +653,13 @@ try
     if (replay.has_child("sample_rate_hz")) replay["sample_rate_hz"] >> fs;
     if (replay.has_child("frequency_hz")) replay["frequency_hz"] >> fc;
   }
+  const auto normalize_connect_host = [](std::string value) {
+    if (value == "0.0.0.0") return std::string("127.0.0.1");
+    if (value == "::") return std::string("::1");
+    return value;
+  };
   tree["network"]["ip"] >> ip_capture;
+  ip_capture = normalize_connect_host(std::move(ip_capture));
   tree["network"]["ports"]["api"] >> port_capture;
   if (fs == 0 || fc == 0 || port_capture == 0)
   {
@@ -1101,6 +1107,7 @@ try
   tree["network"]["ports"]["timing"] >> port_timing;
   tree["network"]["ports"]["iqdata"] >> port_iqdata;
   tree["network"]["ip"] >> ip;
+  ip = normalize_connect_host(std::move(ip));
   
   try {
     socket_map = std::make_unique<Socket>(ip, port_map);
