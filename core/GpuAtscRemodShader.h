@@ -1176,7 +1176,7 @@ void main() {
       memoryBarrierShared();
       barrier();
     }
-    if (lid == 0u) corrOut[c] = shC[0];
+    if (lid == 0u) corrOut[p.firstBlock * p.L + c] = shC[0];
   }
 }
 )glsl";

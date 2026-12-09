@@ -20740,6 +20740,74 @@
       "purpose": "Add real-pair Hermitian IB-DFE/remod FFT packing, persistent worker pool, sparse trellis RS re-encoding, 6-way parallel RS syndrome verification, O(L^2) split-Re/Im Levinson-Durbin DA-CIR solver, fixed-buffer Linux VkFFT plans, and wider TILE=64 GPU Viterbi to bring 5-lane full ATSC remodulation well under the 500 ms CPI real-time budget across NVIDIA, AMD RADV, and Apple MoltenVK.",
       "rejected_reuse": "Splitting GpuAtscRemod into extra standalone translation units would require widening the private Vulkan single-TU include boundary and duplicating descriptor/shader bindings; keeping the private stage self-contained and trimming oversized_bytes below 128 KiB is cleaner and safer.",
       "cleanup_plan": "Maintain exact chained ceilings and remove any superseded fallback modes once the new real-pair IB-DFE and Linux VkFFT paths complete fleet soak validation."
+    },
+    {
+      "changes": {
+        "context_characters:native-ambiguity": [
+          818437,
+          818577
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1220545,
+          1220573
+        ],
+        "context_characters:production": [
+          9984545,
+          9988607
+        ],
+        "context_characters:qualified-private-gpu": [
+          1051145,
+          1055067
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          354894,
+          355070
+        ],
+        "context_lines:production": [
+          184616,
+          184677
+        ],
+        "context_lines:qualified-private-gpu": [
+          20106,
+          20173
+        ],
+        "context_tokens:native-ambiguity": [
+          223971,
+          224002
+        ],
+        "context_tokens:production": [
+          2533801,
+          2534583
+        ],
+        "context_tokens:qualified-private-gpu": [
+          306029,
+          306780
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          98502,
+          98543
+        ],
+        "lines:core": [
+          20106,
+          20173
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          135158,
+          135326
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          2749,
+          2757
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2345,
+          2350
+        ]
+      },
+      "owner": "HomePortal 5-lane real-time GPU pipeline optimization (opt/homeportal-pipeline-realtime), 2026-12-08",
+      "purpose": "Raise adaptive clutter tileBlocks (512 for fft=1024, 256 for fft=2048/4096) with scoped compute/transfer barriers, move GpuTracker canonicalState_ to DEVICE_LOCAL VRAM with compact 64 KB detection pre-copy and exact-size copyPreparedCompact(), switch wideband rawUpload_ to write-combined 16-chunk overlap, enable single-pass shared-memory Bluestein FFT on Linux for prime Doppler sizes, and batch dynamic DA-CIR windows into a single GPU submit with parallel Levinson solves.",
+      "rejected_reuse": "Keeping canonicalState_ in PCIe host memory, zero-faulting full bankWords checkpoints per CPI, and copying full 31.6 MB detection capacities per lane caused ~71 ms/CPI of tracker overhead on 5-lane RTX 4050; targeted in-place updates keep existing contracts and ABIs intact without duplicating files.",
+      "cleanup_plan": "Maintain exact chained ceilings and revisit GpuTracker banks_/metadata_ DEVICE_LOCAL staging in a follow-up if higher lane counts are added."
     }
   ],
   "context_snapshot": {

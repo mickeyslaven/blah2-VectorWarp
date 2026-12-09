@@ -3,6 +3,8 @@
 namespace gpu_native {
 constexpr uint32_t fft = 1024, maxBins = 2048, tileBlocks = 64, statusWords = 16;
 inline constexpr uint32_t selectFft(uint32_t bins) { return bins <= 512u ? 1024u : (bins <= 1024u ? 2048u : 4096u); }
+inline constexpr uint32_t selectTileBlocks(uint32_t fftLen) { return fftLen <= 1024u ? 512u : 256u; }
+inline constexpr uint64_t workBytes(uint32_t bins) { const uint32_t f = selectFft(bins); return uint64_t(selectTileBlocks(f)) * f * 16; }
 inline constexpr uint32_t selectSolveMax(uint32_t bins) {
   const uint32_t rounded = ((bins + 63u) / 64u) * 64u;
   return rounded < 256u ? 256u : (rounded > 2048u ? 2048u : rounded);
@@ -973,7 +975,7 @@ void main() {
 )glsl";
 class Refinement {
   static constexpr uint32_t directMaxBins = 64u;
-  uint32_t samples_, bins_, channels_, fft_, solveMax_, hop_, blocks_;
+  uint32_t samples_, bins_, channels_, fft_, tileBlocks_, solveMax_, hop_, blocks_;
   std::unique_ptr<Buffer> status_, cache_, work_, autoScratch_, autoTwiddle_, suffix_, firstCircSpec_, lower_, solution_, initial_, weights_, baseline_, baselineLo_, autoCorr64_, autoSpec_, corr64_;
   std::unique_ptr<NativePlan> workPlan_, weightPlan_;
   std::unique_ptr<Kernel> pack_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, multiply_, residualFromWork_, cast_, mergeFromWork_;
@@ -981,6 +983,20 @@ class Refinement {
   std::unique_ptr<Kernel> firstCircPack_, firstCircSave_, corrPack_, corrAccum_, corrCollect_;
   std::unique_ptr<Kernel> circPack_, circMul_, circRes_, mergeBaselineAndWork_, residualDirect_, mergeDirect_;
   bool toeplitz_ = false, directFir_ = false;
+  static void computeToTransferBarrier(VkCommandBuffer command) {
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+  }
+  static void transferToComputeBarrier(VkCommandBuffer command) {
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+  }
   void appendAutoFft(VkCommandBuffer command, uint32_t batches, int32_t direction) {
     const uint32_t r1 = (fft_ == 1024u) ? 32u : 64u;
     const uint32_t r2 = (fft_ == 4096u) ? 64u : 32u;
@@ -992,17 +1008,17 @@ class Refinement {
 public:
   static uint64_t requiredBytes(uint32_t samples,uint32_t bins,uint32_t channels) {
     if(!bins || bins>maxBins || !samples || bins>samples || !channels || channels>8) return UINT64_MAX;
-    const uint32_t f=selectFft(bins);
+    const uint32_t f=selectFft(bins), tb=selectTileBlocks(f);
     const uint64_t blocks=(uint64_t(samples)+(f-bins))/(f-bins+1);
     const uint64_t cache=blocks*f;
     if(cache>UINT32_MAX) return UINT64_MAX;
     const uint64_t extraLo=(bins<=directMaxBins)?uint64_t(samples)*channels*8:0;
-    return std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tileBlocks)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*4;
+    return std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tb)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*4;
   }
   Refinement(Context& context,uint32_t samples,uint32_t bins,uint32_t channels,
       Buffer& reference,Buffer& correlations,Buffer& originalAndEstimate,
       Buffer& surveillance,Buffer& rounded,bool deviceStatus=false,bool twiddleLut=false)
-      :samples_(samples),bins_(bins),channels_(channels),fft_(selectFft(bins)),solveMax_(selectSolveMax(bins)),
+      :samples_(samples),bins_(bins),channels_(channels),fft_(selectFft(bins)),tileBlocks_(selectTileBlocks(fft_)),solveMax_(selectSolveMax(bins)),
        hop_(fft_-bins+1),blocks_((samples+hop_-1)/hop_),directFir_(bins<=directMaxBins) {
     const char* solver=std::getenv("BLAH2_GPU_TOEPLITZ_SOLVER");
     const bool forceToeplitz=solver && std::string(solver)=="levinson";
@@ -1029,8 +1045,8 @@ public:
     status_=deviceStatus?buffer(statusWords*4):std::make_unique<Buffer>(context,statusWords*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     cache_=buffer(std::max(uint64_t(blocks_)*fft_*8,uint64_t(samples)*16));
-    work_=buffer(uint64_t(tileBlocks)*fft_*16);
-    autoScratch_=buffer(uint64_t(tileBlocks)*fft_*16);
+    work_=buffer(uint64_t(tileBlocks_)*fft_*16);
+    autoScratch_=buffer(uint64_t(tileBlocks_)*fft_*16);
     autoTwiddle_=buffer(uint64_t(fft_)*16);
     suffix_=buffer(std::max<uint32_t>(1,bins-1)*8);
     firstCircSpec_=buffer(uint64_t(fft_)*8);
@@ -1041,7 +1057,7 @@ public:
     autoCorr64_=buffer(uint64_t(bins)*16);
     autoSpec_=buffer(uint64_t(fft_)*16);
     corr64_=buffer(uint64_t(bins)*channels*16);
-    workPlan_=std::make_unique<NativePlan>(context,*work_,fft_,tileBlocks,twiddleLut,false);
+    workPlan_=std::make_unique<NativePlan>(context,*work_,fft_,tileBlocks_,twiddleLut,false);
     weightPlan_=std::make_unique<NativePlan>(context,*weights_,fft_,channels,twiddleLut,false);
     auto kernel=[&](const std::string& source,std::vector<Buffer*> buffers) {
       buffers.insert(buffers.begin(),status_.get());
@@ -1102,7 +1118,7 @@ public:
       }catch(...){vkFreeCommandBuffers(context.device,context.pool,1,&initCmd);throw;}
       vkFreeCommandBuffers(context.device,context.pool,1,&initCmd);
     }
-    std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft_<<" tile_blocks="<<tileBlocks
+    std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft_<<" tile_blocks="<<tileBlocks_
       <<" shader_float64=0 arithmetic=fp32_ff verified_fma="<<(useFma?1:0)
       <<" host_dsp_workspace_bytes=0 cpu_baseline_calls=0 cpu_solve_calls=0\n";
   }
@@ -1139,7 +1155,7 @@ public:
     vkCmdFillBuffer(command, autoSpec_->handle, 0, autoSpec_->bytes, 0);
     barrier(command);
     if((samples_ % autoHop) == 0u && autoBlocks >= 1u) {
-      const uint32_t stepBatch = tileBlocks - 1u;
+      const uint32_t stepBatch = tileBlocks_ - 1u;
       for(uint32_t first=0; first<autoBlocks; first+=stepBatch) {
         const uint32_t valid = std::min(stepBatch, autoBlocks - first);
         const uint32_t batches = valid + 1u;
@@ -1150,7 +1166,7 @@ public:
         computeBarrier(command);
       }
     } else {
-      const uint32_t pairBatch = tileBlocks / 2u;
+      const uint32_t pairBatch = tileBlocks_ / 2u;
       for(uint32_t first=0; first<autoBlocks; first+=pairBatch) {
         const uint32_t valid = std::min(pairBatch, autoBlocks - first);
         const uint32_t batches = 2u * valid;
@@ -1161,24 +1177,24 @@ public:
         computeBarrier(command);
       }
     }
-    barrier(command);
+    computeToTransferBarrier(command);
     VkBufferCopy copy{0, 0, uint64_t(fft_) * 16};
     vkCmdCopyBuffer(command, autoSpec_->handle, work_->handle, 1, &copy);
-    barrier(command);
+    transferToComputeBarrier(command);
     appendAutoFft(command, 1, 1);
     autoCollect_->append(command, {bins_, 0, 0, 0, 0});
     computeBarrier(command);
   }
   void appendReference(VkCommandBuffer command) {
-    for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
-      const uint32_t valid=std::min(tileBlocks,blocks_-first);
-      pack_->append(command,{tileBlocks*fft_,samples_,bins_,hop_,int32_t(first)});
+    for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
+      const uint32_t valid=std::min(tileBlocks_,blocks_-first);
+      pack_->append(command,{tileBlocks_*fft_,samples_,bins_,hop_,int32_t(first)});
       computeBarrier(command);
       workPlan_->append(command,-1);
-      barrier(command);
+      computeToTransferBarrier(command);
       VkBufferCopy copy{0,uint64_t(first)*fft_*8,uint64_t(valid)*fft_*8};
       vkCmdCopyBuffer(command,work_->handle,cache_->handle,1,&copy);
-      barrier(command);
+      transferToComputeBarrier(command);
     }
   }
   void appendReferenceCirc(VkCommandBuffer command) {
@@ -1189,13 +1205,13 @@ public:
     computeBarrier(command);
   }
   void appendCrossCorrelations(VkCommandBuffer command) {
-    barrier(command);
+    computeToTransferBarrier(command);
     vkCmdFillBuffer(command, autoScratch_->handle, 0, uint64_t(channels_) * fft_ * 16, 0);
-    barrier(command);
-    for(uint32_t first=0; first<blocks_; first+=tileBlocks) {
-      const uint32_t valid=std::min(tileBlocks, blocks_-first);
+    transferToComputeBarrier(command);
+    for(uint32_t first=0; first<blocks_; first+=tileBlocks_) {
+      const uint32_t valid=std::min(tileBlocks_, blocks_-first);
       for(uint32_t ch=0; ch<channels_; ++ch) {
-        corrPack_->append(command, {tileBlocks*fft_, samples_, bins_, ch, int32_t(first)});
+        corrPack_->append(command, {tileBlocks_*fft_, samples_, bins_, ch, int32_t(first)});
         computeBarrier(command);
         workPlan_->append(command, -1);
         computeBarrier(command);
@@ -1203,10 +1219,10 @@ public:
         computeBarrier(command);
       }
     }
-    barrier(command);
+    computeToTransferBarrier(command);
     VkBufferCopy copy{0, 0, uint64_t(channels_) * fft_ * 16};
     vkCmdCopyBuffer(command, autoScratch_->handle, work_->handle, 1, &copy);
-    barrier(command);
+    transferToComputeBarrier(command);
     appendAutoFft(command, channels_, 1);
     corrCollect_->append(command, {bins_*channels_, samples_, bins_, 0, 0});
     computeBarrier(command);
@@ -1254,9 +1270,9 @@ public:
     weightPlan_->append(command,-1);
     computeBarrier(command);
     for(uint32_t channel=0;channel<channels_;++channel)
-      for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
-        const uint32_t valid=std::min(tileBlocks,blocks_-first),start=first*hop_;
-        multiply_->append(command,{tileBlocks*fft_,channel,valid,first,0});
+      for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
+        const uint32_t valid=std::min(tileBlocks_,blocks_-first),start=first*hop_;
+        multiply_->append(command,{tileBlocks_*fft_,channel,valid,first,0});
         computeBarrier(command);
         workPlan_->append(command,1);
         computeBarrier(command);
@@ -1275,19 +1291,19 @@ public:
       computeBarrier(command);
       return;
     }
-    barrier(command);
+    computeToTransferBarrier(command);
     VkBufferCopy copy{0,0,initial_->bytes};
     vkCmdCopyBuffer(command,solution_->handle,initial_->handle,1,&copy);
-    barrier(command);
+    transferToComputeBarrier(command);
     weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
     computeBarrier(command);
     weightPlan_->append(command,-1);
     computeBarrier(command);
     const uint32_t flag=keepSeparate?0x80000000u:0u;
     for(uint32_t channel=0;channel<channels_;++channel)
-      for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
-        const uint32_t valid=std::min(tileBlocks,blocks_-first), start=first*hop_;
-        multiply_->append(command,{tileBlocks*fft_,channel,valid,first,0});
+      for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
+        const uint32_t valid=std::min(tileBlocks_,blocks_-first), start=first*hop_;
+        multiply_->append(command,{tileBlocks_*fft_,channel,valid,first,0});
         computeBarrier(command);
         workPlan_->append(command,1);
         computeBarrier(command);
@@ -1308,9 +1324,9 @@ public:
     weightPlan_->append(command,-1);
     computeBarrier(command);
     for(uint32_t channel=0;channel<channels_;++channel)
-      for(uint32_t first=0;first<blocks_;first+=tileBlocks) {
-        const uint32_t valid=std::min(tileBlocks,blocks_-first),start=first*hop_;
-        multiply_->append(command,{tileBlocks*fft_,channel,valid,first,0});
+      for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
+        const uint32_t valid=std::min(tileBlocks_,blocks_-first),start=first*hop_;
+        multiply_->append(command,{tileBlocks_*fft_,channel,valid,first,0});
         computeBarrier(command);
         workPlan_->append(command,1);
         computeBarrier(command);

@@ -635,7 +635,7 @@ public:
    raw_=std::make_shared<Buffer>(context_,rawBytes,host|device,preferred);
    rawAliased_=true;
   }else{
-   rawUpload_=std::make_unique<Buffer>(context_,rawBytes,host,preferred);
+   rawUpload_=std::make_unique<Buffer>(context_,rawBytes,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
    if(sharedRaw&&sharedRaw->bytes>=rawBytes&&(sharedRaw->properties&device)==device)raw_=std::move(sharedRaw);
    else raw_=std::make_shared<Buffer>(context_,rawBytes,device);
   }
@@ -840,7 +840,7 @@ private:
   const bool useChunked=deviceOutput_&&totalBatches>=2u&&uint64_t(n)*8>=(4u<<20)&&
     (upBuf->properties&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
   if(useChunked){
-   const uint32_t numChunks=std::min<uint32_t>(totalBatches,4u);
+   const uint32_t numChunks=std::min<uint32_t>(totalBatches,16u);
    const uint32_t chCount=plan_.config().channels;
    const uint64_t prefix=uint64_t(overlap_)*8;
    std::array<bool,2> inFlight{false,false};

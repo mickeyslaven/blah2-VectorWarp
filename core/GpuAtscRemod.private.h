@@ -1258,7 +1258,7 @@ public:
                                    uint64_t(kMaxFields) * 1152u * 8u, hostVis, hostPref);
     pn511PeaksHost_ = std::make_unique<Buffer>(context_, 512u * 16u, hostVis, hostPref);
     ibdfeAuxHost_ = std::make_unique<Buffer>(context_, uint64_t(1024u + kMaxFields * 256u) * 16u, hostVis, hostPref);
-    daCorrHost_ = std::make_unique<Buffer>(context_, 256u * 16u, hostVis, hostPref);
+    daCorrHost_ = std::make_unique<Buffer>(context_, uint64_t(kMaxFields) * 256u * 16u, hostVis, hostPref);
     z3PackedHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->z3PackedHost : nullptr,
                                  uint64_t(12u) * maxTilesPerBranch_ * kTileWords * 4u, hostVis, hostPref);
     merPartialsHost_ = reuseOrAlloc(sharedScratch ? &sharedScratch->merPartialsHost : nullptr,
@@ -1328,7 +1328,7 @@ public:
     cai.commandBufferCount = 1;
     check(vkAllocateCommandBuffers(context_.device, &cai, &cmd_), "ATSC remod cmd alloc");
 
-    // Precompute and upload immutable tables (Kaiser 20-tap LUT, hRrc8k, hVsb/mRc/hRrc16k, PN511 FFT, KnownSync, 16K FFT Twiddles)
+    // Upload immutable tables (Kaiser LUT, hRrc8k, hVsb/mRc/hRrc16k, PN511, KnownSync, 16K twiddles)
     uploadImmutableTables(fs);
 
     // Precompute PN511/PN63 templates & Ridge LS pseudoinverses on host
@@ -1580,7 +1580,7 @@ public:
         dispatch1D(cmd_, *rrcK_, rp1, (rp1.count + 127u) / 128u);
         scopedComputeBarrier(cmd_);
 
-        // 16K IFFT starting in fftB -> lands back in fftB, normalized by 1/16384 (hRrc8k is pre-scaled by 2x -> net 1/8192)!
+        // 16K IFFT in fftB (normalized 1/16384; hRrc8k pre-scaled 2x -> net 1/8192)
         dispatchFft(cmd_, kFft16k, nb, true, 1.0f / float(kFft16k), true);
 
         RrcPush rp2{nb * 15360u, 2u, samples_, b0, cfoLo, cfoHi, float(invInputRms), nb};
@@ -2214,7 +2214,7 @@ public:
       const float oneMinusRho2 = float(std::max(0.0, 1.0 - rho * rho));
       const bool writeZ3 = (pass + 1u == totalPasses) || (pass >= 1u);
 
-      // Single batched command buffer: optional LO derotate + pending CIR FFTs + ALL IB-DFE chunks + Viterbi + Sync/MER + 1-WG MER reduce!
+      // Batched pass: LO derotate + CIR FFTs + IB-DFE chunks + Viterbi + Sync/MER
       beginCmd();
       transferToComputeBarrier(cmd_);
       if (needLoDerotate) {
@@ -2276,7 +2276,7 @@ public:
         scopedComputeBarrier(cmd_);
       }
 
-      // Run GPU Tile-Parallel 12-Way 4-State Soft-Decision Viterbi (local_size_x=64, TILE=64) + Sync/MER!
+      // GPU Tile-Parallel 12-Way Viterbi + Sync/MER
       ViterbiPush vp0{totalVitThreads, 0u, numSyms, fs0, mMin, tilesPerBranch, fs0OddU, writeZ3 ? 1u : 0u};
       dispatch1D(cmd_, *viterbiK_, vp0, (totalVitThreads + 63u) / 64u);
       scopedComputeBarrier(cmd_);
@@ -2317,9 +2317,12 @@ public:
       const double estVitSer = std::min(hardSer, 0.5 * hardSer * hardSer + 0.02 * hardSer);
       rho = std::clamp(1.0 - (4.0 * estVitSer) / 21.0, 0.0, 0.996);
 
-      // GPU Data-Aided CIR refinement after pass 0 when rho > 0.96 (16K-chunk xVsb + 241-lag GPU corr + 0.3ms Cholesky!)
+      // GPU DA-CIR refinement after pass 0 (1 batched submit + parallel Levinson)
       if (pass == 0u && pass + 1u < totalPasses && rho > 0.96 && numSyms >= 16384u) {
-        const uint32_t numSolves = channelStaticAcrossCpi ? 1u : static_cast<uint32_t>(fieldCirs.size());
+        const uint32_t numSolves = channelStaticAcrossCpi
+            ? 1u
+            : std::min<uint32_t>(static_cast<uint32_t>(fieldCirs.size()), kMaxFields);
+        beginCmd();
         for (uint32_t fIdx = 0; fIdx < numSolves; ++fIdx) {
           const uint32_t center = static_cast<uint32_t>(channelStaticAcrossCpi
               ? validFsStarts[fieldCirs.size() / 2]
@@ -2330,7 +2333,6 @@ public:
           const uint32_t firstBlk = winStart / 15360u;
           const uint32_t alignedStart = firstBlk * 15360u;
           const uint32_t alignedLen = std::min(daBlocks * 15360u, numSyms - alignedStart);
-          beginCmd();
           IbdfePush ip5{daBlocks * kFft16k, 5u, numSyms, firstBlk, 0.0f, 0.0f, sumMRc_, daBlocks, 0u, 0u, 0u, 0u};
           dispatch1D(cmd_, *ibdfeK_, ip5, (ip5.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
@@ -2339,18 +2341,22 @@ public:
           dispatch1D(cmd_, *ibdfeK_, ip12, (ip12.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
           dispatchFft(cmd_, kFft16k, daBlocks, true, 1.0f / float(kFft16k), false);
-
           DaCirPush dp0{daBlocks * 15360u, 0u, alignedLen, 0u, alignedStart, alignedLen, lPre_, cirLen_};
           dispatch1D(cmd_, *daCirK_, dp0, (dp0.count + 127u) / 128u);
           scopedComputeBarrier(cmd_);
-
-          DaCirPush dp1{cirLen_ * 128u, 1u, numSyms, 0u, alignedStart, alignedLen, lPre_, cirLen_};
+          DaCirPush dp1{cirLen_ * 128u, 1u, numSyms, fIdx, alignedStart, alignedLen, lPre_, cirLen_};
           dispatch1D(cmd_, *daCirK_, dp1, cirLen_);
-          computeToHostBarrier(cmd_);
-          endAndSubmit("ATSC remod DA-CIR GPU corr");
+          if (fIdx + 1u < numSolves) scopedComputeBarrier(cmd_);
+        }
+        computeToHostBarrier(cmd_);
+        endAndSubmit("ATSC remod DA-CIR GPU corr");
 
-          syncHostRead(*daCorrHost_, uint64_t(cirLen_) * 16u);
-          const auto* cPtr = static_cast<const float*>(daCorrHost_->mapped);
+        syncHostRead(*daCorrHost_, uint64_t(numSolves) * cirLen_ * 16u);
+        const auto* cBase = static_cast<const float*>(daCorrHost_->mapped);
+        std::vector<std::vector<std::complex<double>>> refinedCirs(numSolves);
+        std::vector<uint8_t> refinedOk(numSolves, 0u);
+        workerPool_->parallelFor(numSolves, [&](unsigned fIdx) {
+          const float* cPtr = cBase + size_t(fIdx) * cirLen_ * 4u;
           std::vector<std::complex<double>> rhs(cirLen_), rxx(cirLen_);
           for (uint32_t c = 0; c < cirLen_; ++c) {
             rhs[c] = {double(cPtr[4u * c + 0u]), double(cPtr[4u * c + 1u])};
@@ -2358,8 +2364,7 @@ public:
           }
           const double r0 = std::max(rxx[0].real(), 1e-12);
           rxx[0] = {rxx[0].real() + 2e-4 * r0, 0.0};
-          std::vector<std::complex<double>> hRefined;
-          bool solved = solveHermitianToeplitzLevinson(rxx, rhs, hRefined);
+          bool solved = solveHermitianToeplitzLevinson(rxx, rhs, refinedCirs[fIdx]);
           if (!solved) {
             std::vector<std::complex<double>> R(cirLen_ * cirLen_, {0.0, 0.0});
             for (uint32_t i = 0; i < cirLen_; ++i) {
@@ -2368,20 +2373,23 @@ public:
               }
             }
             if (choleskyFactor(R, cirLen_)) {
-              hRefined.resize(cirLen_);
-              choleskySolveVec(R, cirLen_, rhs.data(), hRefined.data());
+              refinedCirs[fIdx].resize(cirLen_);
+              choleskySolveVec(R, cirLen_, rhs.data(), refinedCirs[fIdx].data());
               solved = true;
             }
           }
-          if (solved) {
-            if (channelStaticAcrossCpi) {
-              for (auto& cir : fieldCirs) cir = hRefined;
-            } else {
-              fieldCirs[fIdx] = std::move(hRefined);
-            }
+          if (solved) refinedOk[fIdx] = 1u;
+        });
+        if (channelStaticAcrossCpi) {
+          if (refinedOk[0u]) {
+            for (auto& cir : fieldCirs) cir = refinedCirs[0u];
+          }
+        } else {
+          for (uint32_t fIdx = 0; fIdx < numSolves; ++fIdx) {
+            if (refinedOk[fIdx]) fieldCirs[fIdx] = std::move(refinedCirs[fIdx]);
           }
         }
-        // Stage refined CIRs on host; recordCirFfts runs inline at start of Pass 1 (saves 1 full fence!).
+        // Stage refined CIRs; recordCirFfts runs at start of Pass 1
         pendingCirF = stageCirsHost();
         curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * double(meanMRc_),
                                1e-5 * refCirPow * double(meanMRc_) * 4.0 * 22.5625);

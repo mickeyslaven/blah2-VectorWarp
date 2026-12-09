@@ -774,7 +774,7 @@ inline ResidentFrameConfig validate(ResidentFrameConfig config){
  const uint64_t mc=uint64_t(g.delays)*g.doppler*g.channels;
  if(nc>UINT32_MAX/2 || rc>UINT32_MAX/2 || mc>UINT32_MAX/2 || nc>SIZE_MAX/16)
   throw std::invalid_argument("GPU_RESIDENT_UNSUPPORTED index capacity");
- gpu_reference::validate(config.reference,g.clutterSamples,config.inputChannels,config.sampleRate,uint64_t(gpu_native::tileBlocks)*gpu_native::selectFft(g.clutterBins)*16);
+ gpu_reference::validate(config.reference,g.clutterSamples,config.inputChannels,config.sampleRate,gpu_native::workBytes(g.clutterBins));
  if(config.postprocess.bearingReferenceAnchor==2){
   if(config.reference.mode!=ReferenceMode::capturedArray||
      config.reference.referenceChannels.size()!=g.channels||g.channels<2||
@@ -2106,6 +2106,7 @@ private:
   const uint64_t offPres=offStatus+statusBytes;
   const uint64_t offDet=offPres+presBytes;
   const uint64_t detCapBytes=candidateMerge_->outputBuffer().bytes;
+  const uint64_t detPreCopyBytes=std::min<uint64_t>(detCapBytes,65536u);
   auto* eligibilityBuf=canonical_->producer->eligibilityBuffer();
   const bool batchPub=detectionReadback_&&eligibilityBuf&&offDet+detCapBytes<=detectionReadback_->bytes;
   std::function<void(VkCommandBuffer)> afterPrepare;
@@ -2123,7 +2124,7 @@ private:
      const VkBufferCopy presCopy{0,offPres,presBytes};
      vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
     }
-    const VkBufferCopy detCopy{0,offDet,detCapBytes};
+    const VkBufferCopy detCopy{0,offDet,detPreCopyBytes};
     vkCmdCopyBuffer(cb,candidateMerge_->outputBuffer().handle,detectionReadback_->handle,1,&detCopy);
    };
   }
@@ -2144,9 +2145,7 @@ private:
    throw ClutterRejected("Resident canonical tracking rejected final detections");}
   CanonicalProducts products;
   static_assert(accountingBytes==sizeof(products.accounting));
-  products.checkpoint.resize(tracker_->checkpointWordCapacity());
-  tracker_->copyPrepared({products.checkpoint.data(),products.checkpoint.size(),&products.tracker});
-  products.checkpoint.resize(products.tracker.checkpointWords);
+  tracker_->copyPreparedCompact(products.checkpoint,&products.tracker);
   products.measurements=tracker_->copyPreparedMeasurementRecords();
   const uint32_t count=tracker_->evidencePrepared()[19];
   const uint64_t bytes=canonical_gpu_detections::bytes(count);
@@ -2159,6 +2158,12 @@ private:
   const uint32_t* statusWordsPtr=nullptr;
   const uint32_t* pw=nullptr;
   if(batchPub){
+   if(bytes>detPreCopyBytes){
+    canonicalCommands("canonical detector overflow readback",[&](VkCommandBuffer cb){
+     const VkBufferCopy detCopy{0,offDet,bytes};
+     vkCmdCopyBuffer(cb,candidateMerge_->outputBuffer().handle,detectionReadback_->handle,1,&detCopy);
+    },true);
+   }
    detectionReadback_->invalidate(0,offDet+bytes);
    const auto* base=static_cast<const uint32_t*>(detectionReadback_->mapped);
    accWords=base+offAcc/4;

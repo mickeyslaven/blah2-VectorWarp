@@ -680,7 +680,8 @@ class Stage {
  Buffer& post_;
  Buffer& scratch_;
  Buffer* canonicalProducts_;
- std::unique_ptr<Buffer> canonicalState_;
+ std::unique_ptr<Buffer> canonicalState_, canonicalEndpointReadback_;
+ uint64_t canonicalPreCopyWords_=0;
  uint32_t ridgeCapacity_=0;
  uint64_t endpointWords()const{return 32u*(1u+uint64_t(config_.capacity));}
  uint64_t ridgeWords()const{return 1u+5u*uint64_t(ridgeCapacity_);}
@@ -924,18 +925,18 @@ public:
   metadata_->flush(0,metadata_->bytes);
   timestamps_=std::make_unique<gpu_native::Timestamps>(context);
   std::vector<Buffer*> bindings{metadata_.get(),banks_[0].get(),banks_[1].get(),&scratch_,&post_,clutterPersistence_.get()};
+  std::array<uint32_t,8> canonicalHeader{};
   if(canonicalProducts_){
    const uint64_t stateWords=canonical_gpu_detections::trackerStateBytes(config.capacity,cells,ridgeCapacity_!=0u)/4u;
    if(stateWords>UINT32_MAX||4u*stateWords>limit.maxStorageBufferRange)
     throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED canonical publication/ridge state");
-   canonicalState_=std::make_unique<Buffer>(context,4u*stateWords,host,preferred);
-   std::memset(canonicalState_->mapped,0,size_t(canonicalState_->bytes));
-   auto* state=static_cast<uint32_t*>(canonicalState_->mapped);
-   state[0]=ridgeCapacity_;state[1]=ridgeCapacity_?canonicalPolicy.ridge.persistenceCpis:0u;
-   putDouble(state,2,canonicalPolicy.ridge.toleranceHz);
-   putDouble(state,4,canonicalPolicy.ridge.minimumDelaySeparationKm*1000.0/config.rangeRes);
-   putDouble(state,6,canonicalPolicy.maximumNis);
-   canonicalState_->flush(0,canonicalState_->bytes);
+   canonicalState_=std::make_unique<Buffer>(context,4u*stateWords,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   canonicalEndpointReadback_=std::make_unique<Buffer>(context,4u*2u*endpointWords(),host,preferred);
+   canonicalPreCopyWords_=std::min<uint64_t>(endpointWords(),32u*257u);
+   canonicalHeader[0]=ridgeCapacity_;canonicalHeader[1]=ridgeCapacity_?canonicalPolicy.ridge.persistenceCpis:0u;
+   putDouble(canonicalHeader.data(),2,canonicalPolicy.ridge.toleranceHz);
+   putDouble(canonicalHeader.data(),4,canonicalPolicy.ridge.minimumDelaySeparationKm*1000.0/config.rangeRes);
+   putDouble(canonicalHeader.data(),6,canonicalPolicy.maximumNis);
    bindings.push_back(canonicalProducts_);bindings.push_back(canonicalState_.get());
   }
   for(const auto& source:shaderSources(canonicalProducts_!=nullptr,ridgeCapacity_!=0u))kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
@@ -943,8 +944,10 @@ public:
   commands([&](VkCommandBuffer command){
    timestamps_->begin(command,6);
    vkCmdFillBuffer(command,clutterPersistence_->handle,0,clutterPersistence_->bytes,0);
+   if(canonicalState_)vkCmdFillBuffer(command,canonicalState_->handle,0,canonicalState_->bytes,0);
    barrier(command);
    vkCmdUpdateBuffer(command,clutterPersistence_->handle,0,sizeof(persistenceHeader),persistenceHeader.data());
+   if(canonicalState_)vkCmdUpdateBuffer(command,canonicalState_->handle,0,sizeof(canonicalHeader),canonicalHeader.data());
    barrier(command);
    append(command,0,1);
    timestamps_->end(command,6);
@@ -1004,6 +1007,17 @@ public:
     timestamps_->begin(command,3);append(command,7,128*config_.capacity);append(command,8,128*config_.capacity);append(command,9,1);timestamps_->end(command,3);
     timestamps_->begin(command,4);append(command,10,config_.capacity);timestamps_->end(command,4);
     timestamps_->begin(command,5);append(command,11,1);timestamps_->end(command,5);
+    if(canonicalState_&&canonicalEndpointReadback_&&canonicalPreCopyWords_){
+     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+     mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;mb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
+     const uint64_t ew=endpointWords();
+     const VkBufferCopy copies[2]={
+      {4u*8u, 0u, 4u*canonicalPreCopyWords_},
+      {4u*(8u+ew), 4u*ew, 4u*canonicalPreCopyWords_}
+     };
+     vkCmdCopyBuffer(command,canonicalState_->handle,canonicalEndpointReadback_->handle,2,copies);
+    }
     if(afterPrepare)afterPrepare(command);});
    if(canonicalProducts_)context_.strictSignalInterval=false; // All tracking and final guard dispatches are fenced.
    ready_=status();
@@ -1026,11 +1040,35 @@ public:
  std::vector<uint32_t> copyPreparedMeasurementRecords(){
   healthy();
   if(!pending_||!canonicalState_)throw std::logic_error("GPU tracker has no canonical publication");
-  const uint64_t at=8u+endpointWords()*(noOp_?active_:1u-active_);
+  const uint32_t bank=noOp_?active_:1u-active_;
+  const uint64_t ew=endpointWords();
   const uint64_t count=32u+32u*uint64_t(ready_[54]);
-  canonicalState_->invalidate(4u*at,4u*count);
-  const auto* source=static_cast<const uint32_t*>(canonicalState_->mapped)+at;
+  if(count>canonicalPreCopyWords_){
+   commands([&](VkCommandBuffer command){
+    const VkBufferCopy cp{4u*(8u+ew*bank),4u*(ew*bank),4u*count};
+    vkCmdCopyBuffer(command,canonicalState_->handle,canonicalEndpointReadback_->handle,1,&cp);
+   });
+  }
+  const uint64_t dstOff=ew*bank;
+  canonicalEndpointReadback_->invalidate(4u*dstOff,4u*count);
+  const auto* source=static_cast<const uint32_t*>(canonicalEndpointReadback_->mapped)+dstOff;
   return {source,source+count};
+ }
+ void copyPreparedCompact(std::vector<uint32_t>& checkpoint,TrackerResult* result){
+  healthy();
+  if(!pending_)throw std::logic_error("GPU tracker has no prepared transaction");
+  copied_=false;
+  const uint32_t words=ready_[24];
+  if(words<headerWords||words>admission_.bankWords)throw std::runtime_error("GPU tracker checkpoint size invalid");
+  if(!result)throw std::invalid_argument("GPU tracker output dimensions changed");
+  checkpoint.resize(words);
+  try{
+   const uint32_t bank=noOp_?active_:1u-active_;
+   banks_[bank]->invalidate(0,uint64_t(words)*4);
+   std::memcpy(checkpoint.data(),banks_[bank]->mapped,size_t(words)*4);
+   *result={pendingToken_,words,noOp_,preparedDiagnostics_};
+   copied_=true;
+  }catch(...){poisoned_=true;throw;}
  }
  void copyPrepared(TrackerOutputs out){healthy();
  if(!pending_)throw std::logic_error("GPU tracker has no prepared transaction");
