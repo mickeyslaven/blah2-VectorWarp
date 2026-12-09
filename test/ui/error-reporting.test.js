@@ -89,11 +89,13 @@ const procedural = [
   document.getElementById('report-dialog').remove();
 
   const degradedReport = reports.buildReport({
-    incident: {code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded', message: 'manual'},
+    incident: {code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
+      occurrences: 0, message: 'manual'},
     status: status({radar: 'degraded', processor: {state: 'live', sampleRate: 0, frequency: 0, channels: 0}}),
     config: {capture: {fc: 0, fs: 0, device: {type: 'Usrp', channel_count: 0}}},
     comment: 'Testing degraded B210'
   });
+  assert.equal(degradedReport.incident.occurrences, 1, 'Zero occurrences normalizes to 1 for relay compatibility');
   assert.equal(degradedReport.receiver.health.streamEstablished, true,
     'Degraded live radar still has an established stream');
   assert.equal(degradedReport.receiver.sampleRateHz, null, 'Zero sampleRateHz normalizes to null');
@@ -186,14 +188,16 @@ const procedural = [
   await new Promise(resolve => setImmediate(resolve));
   const retained = JSON.parse(localStorage.getItem(reports.STORAGE_KEY));
   assert.equal(retained.incident.code, 'MANUAL_REPORT');
+  assert.equal(document.querySelector('.report-support button').textContent, 'Retry report',
+    'Settings entry updates dynamically to Retry report after a failed send without page reload');
   document.getElementById('report-dialog').remove();
-  document.getElementById('settings').textContent = '';
-  reports.addSettingsEntry(document.getElementById('settings'), () => { throw new Error('must reuse retained report'); });
-  assert.equal(document.querySelector('.report-support button').textContent, 'Retry report');
+  // Clicking the same mounted Settings entry without re-rendering must reopen the retained report.
   document.querySelector('.report-support button').click();
   [...document.querySelectorAll('.site-dialog-actions button')].at(-1).click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(sends, 2); assert.equal(localStorage.getItem(reports.STORAGE_KEY), null);
+  assert.equal(document.querySelector('.report-support button').textContent, 'Report an issue',
+    'Settings entry resets dynamically to Report an issue after retry succeeds');
   assert.match(document.querySelector('.report-state').textContent, /stable-id/);
   console.log('error reporting UI/client contract passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

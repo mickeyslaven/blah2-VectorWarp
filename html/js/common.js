@@ -1454,9 +1454,10 @@ function renderConfigMigrationHistory(target, receipts, evidence = {}) {
 
 function radarDegradedInfo(status) {
   const inputQuality = status?.rfInputQuality || status?.processor?.receiverHealth?.inputQuality || null;
-  const inputChannels = Array.isArray(inputQuality?.channels) ?
-    inputQuality.channels.filter(channel => Number(channel?.sampledComponents) >= 65536) : [];
-  const rfDegraded = inputQuality?.safe === false && (inputChannels.length > 0 || !Array.isArray(inputQuality?.channels));
+  const inputChannels = Array.isArray(inputQuality?.channels) ? inputQuality.channels : null;
+  const inputReady = !inputChannels || (inputChannels.length > 0 &&
+    inputChannels.every(channel => Number(channel?.sampledComponents) >= 65536));
+  const rfDegraded = inputQuality?.safe === false && inputReady;
   const tracking = status?.trackingPerformance || status?.featureDiagnostics?.trackingPerformance || null;
   const trackingDegraded = tracking?.status === 'degraded';
   const evidence = status?.evidenceHealth || status?.featureDiagnostics?.evidenceStatistics || null;

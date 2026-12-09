@@ -2565,7 +2565,13 @@ async function monitorRadarRestart(previousState) {
       state.loadedRevision === configRevision;
     const radarReconnected = state && state.restart?.state === 'command-complete' &&
       state.timestampConnections > state.restart.timestampConnections;
-    if ((apiRestarted || radarReconnected) && isRadarStreaming(state.radar) && state.lastFrameAt > started) {
+    // Compare server timestamps to server timestamps so browser/server clock
+    // skew cannot stall restart confirmation for 130 seconds.
+    const freshPostRestartFrame = Number.isFinite(state?.lastFrameAt) && (
+      apiRestarted ? state.lastFrameAt > 0 :
+      radarReconnected && state.lastFrameAt > (state.restart?.startedAt || previousState.lastFrameAt || 0)
+    );
+    if ((apiRestarted || radarReconnected) && isRadarStreaming(state.radar) && freshPostRestartFrame) {
       setRestartProgress(100, state.radar === 'degraded' ?
         'Radar restarted; new frames received (quality degraded).' :
         'Radar restarted; new frames received.', 'complete');
@@ -3763,7 +3769,8 @@ async function refreshConfigDiagnostics() {
       status.restart?.state === 'failed' ? status.restart.message :
       (status.restartRequired ?? (status.configRevision !== status.loadedRevision)) ?
         'Saved settings differ from running settings. Run vectorwarp restart to apply them.' :
-        status.radar === 'degraded' ? radarDegradedMessage(status) :
+        status.radar === 'degraded' ?
+          `${radarDegradedMessage(status)}${reportIncident?.code === 'ADSB_SOURCE_FAILED' ? ' ADS-B source unavailable.' : ''}` :
         status.radar === 'no-data' ? status.message || 'No radar frames received.' :
         status.radar !== 'receiving' ? status.message || 'Radar data is stale. Check the processing service.' :
         reportIncident?.code === 'ADSB_SOURCE_FAILED' ?

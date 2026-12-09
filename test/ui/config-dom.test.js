@@ -651,14 +651,16 @@ function change(input, value, event = 'input') {
     assert.doesNotMatch(window.document.getElementById('config-diagnostics').textContent, /Radar data is stale/i,
       'Degraded live radar must not display a false stale error');
     assert.match(window.document.getElementById('config-diagnostics').textContent,
-      /primary sustained 34 candidates/,
-      'Degraded live radar must surface the actual degradation reason');
+      /primary sustained 34 candidates.*ADS-B source unavailable\./,
+      'Degraded live radar with offline ADS-B must surface both causes so the banner matches Send report');
     assert.equal(capturedManualReport().incident.code, 'MANUAL_REPORT',
       'Settings manual "Report an issue" must not be hijacked into ADSB_SOURCE_FAILED');
-    await window.monitorRadarRestart({serverId: 'test-1', timestampConnections: 1}, revision);
+    // Also verify browser/server clock skew (server clock 5 minutes behind browser) does not hang 130s.
+    systemStatusOverride.lastFrameAt = Date.now() - 300000;
+    await window.monitorRadarRestart({serverId: 'test-1', timestampConnections: 1, lastFrameAt: Date.now() - 305000}, revision);
     assert.match(window.document.getElementById('config-restart-label').textContent,
       /Radar restarted; new frames received/,
-      'Restart monitor must confirm immediately when fresh frames arrive in degraded radar state');
+      'Restart monitor must confirm using server timestamps even under browser/server clock skew');
     systemStatusOverride = null;
     console.log('Browser DOM tests passed: all-device layout, save validation and disjoint temporal admission.');
   } finally { window.close(); }

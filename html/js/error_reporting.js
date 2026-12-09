@@ -231,7 +231,7 @@
       severity: severityValues.has(value.severity) ? value.severity : 'error',
       message: `VectorWarp detected ${code} during ${component} ${stage}.`,
       firstSeenAt: iso(value.firstSeenAt, now), lastSeenAt: iso(value.lastSeenAt, now),
-      occurrences: integer(value.occurrences, 1), recovered: value.recovered === true};
+      occurrences: positiveInteger(value.occurrences, 1), recovered: value.recovered === true};
   }
   function normalizeReport(value, now = Date.now()) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || value.schema !== 1 ||
@@ -277,7 +277,7 @@
       severity: severityValues.has(incident.severity) ? incident.severity : 'error',
       message: `VectorWarp detected ${code} during ${component} ${stage}.`,
       firstSeenAt: new Date(incident.firstSeenAt || now).toISOString(),
-      lastSeenAt: new Date(now).toISOString(), occurrences: integer(incident.occurrences, 1),
+      lastSeenAt: new Date(now).toISOString(), occurrences: positiveInteger(incident.occurrences, 1),
       recovered: incident.recovered === true
     }, build: {version: release(status.build?.version) || 'development',
       commit: /^[a-f0-9]{7,40}$/i.test(status.build?.commit || '') ? status.build.commit : '0000000',
@@ -301,8 +301,14 @@
     recentEvents: [], features: normalizeFeatures(status.featureDiagnostics),
     comment: clean(comment, 2000)};
   }
-  function retain(report, storage = reportStorage()) { storage.setItem(STORAGE_KEY, JSON.stringify(report)); }
-  function clear(storage = reportStorage()) { storage.removeItem(STORAGE_KEY); }
+  function refreshSettingsEntries(hasPending) {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.report-support [data-report-entry]').forEach(entry => {
+      entry.textContent = hasPending ? 'Retry report' : 'Report an issue';
+    });
+  }
+  function retain(report, storage = reportStorage()) { storage.setItem(STORAGE_KEY, JSON.stringify(report)); refreshSettingsEntries(true); }
+  function clear(storage = reportStorage()) { storage.removeItem(STORAGE_KEY); refreshSettingsEntries(false); }
   function pending(storage = reportStorage()) {
     try {
       const value = storage.getItem(STORAGE_KEY); if (!value) return null;
@@ -348,10 +354,13 @@
     actions.append(view, copy, cancel, send); dialog.append(commentLabel, preview, state, actions); document.body.append(dialog); dialog.showModal?.(); if (!dialog.open) dialog.setAttribute('open', '');
   }
   function addSettingsEntry(container, context) {
-    const retainedReport = pending();
     const strip = document.createElement('section'); strip.className = 'report-support'; strip.innerHTML = '<div><strong>Having trouble with VectorWarp?</strong><span>Send a sanitized diagnostic report.</span></div>';
-    const send = button(retainedReport ? 'Retry report' : 'Report an issue');
-    send.onclick = () => open(retainedReport ? {report: retainedReport} : context());
+    const send = button(pending() ? 'Retry report' : 'Report an issue');
+    send.dataset.reportEntry = '';
+    send.onclick = () => {
+      const retainedReport = pending();
+      open(retainedReport ? {report: retainedReport} : context());
+    };
     strip.append(send); container.append(strip); return strip;
   }
   function addContextAction(container, context) {

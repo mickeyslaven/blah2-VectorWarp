@@ -141,12 +141,15 @@ function delayDopplerColorMaximum(grid, floor = 13) {
   return Number.isFinite(robust) ? Math.max(floor, robust) : floor;
 }
 
+var lastMaxHoldDisplay = null;
+
 function effectiveMaxHoldDecayRate(display) {
   const rate = display?.max_hold_decay_db_per_second;
   return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 20 ? rate : 1;
 }
 
 function updateMaxHoldControls(display) {
+  if (display !== undefined) lastMaxHoldDisplay = display;
   if (typeof window === 'undefined' || window.vectorwarpMapMode !== 'maxhold' ||
       typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
   const host = document.querySelector('.insight-topbar') || document.querySelector('.radar-toolbar');
@@ -159,7 +162,7 @@ function updateMaxHoldControls(display) {
     const status = document.createElement('span');
     status.className = 'maxhold-status';
     status.dataset.maxholdStatus = '';
-    status.title = 'Lower decay holds peaks longer (0 holds indefinitely). Change in Settings → Radar processing.';
+    status.title = 'Lower decay holds peaks longer (0 holds indefinitely). Change in Settings → Radar.';
     const clear = document.createElement('button');
     clear.type = 'button';
     clear.className = 'button-secondary';
@@ -176,10 +179,15 @@ function updateMaxHoldControls(display) {
   }
   const status = bar.querySelector('[data-maxhold-status]');
   if (status) {
-    const rate = maxHoldState?.rate ?? effectiveMaxHoldDecayRate(display);
-    const mode = rate === 0 ? 'Infinite hold (0 dB/s)' : `Decay: ${rate} dB/s`;
-    const frames = maxHoldState?.frames || 0;
-    status.textContent = frames ? `${mode} · ${frames} ${frames === 1 ? 'frame' : 'frames'}` : mode;
+    const activeDisplay = display !== undefined ? display : lastMaxHoldDisplay;
+    if (!maxHoldState && activeDisplay === null) {
+      status.textContent = 'Waiting for frames…';
+    } else {
+      const rate = maxHoldState?.rate ?? effectiveMaxHoldDecayRate(activeDisplay);
+      const mode = rate === 0 ? 'Infinite hold (0 dB/s)' : `Decay: ${rate} dB/s`;
+      const frames = maxHoldState?.frames || 0;
+      status.textContent = frames ? `${mode} · ${frames} ${frames === 1 ? 'frame' : 'frames'}` : mode;
+    }
   }
   return bar;
 }

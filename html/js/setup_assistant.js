@@ -47,22 +47,34 @@
       kmPerBin};
   }
   function searchWindowLimits(config, speedMps, cpi = config.process?.data?.cpi) {
-    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? config.capture?.fs),
+    const captureRate = Number(config.capture?.fs),
+      refRate = Number(config.process?.delay_reference_sample_rate_hz ?? captureRate),
       frequency = Number(config.capture?.fc),
       cpiSeconds = Number(cpi);
-    if (!(sampleRate > 0) || !(frequency > 0) || !(speedMps > 0) || !(cpiSeconds > 0)) return null;
-    const kmPerBin = c / sampleRate / 1000;
+    if (!(captureRate > 0) || !(refRate > 0) || !(frequency > 0) || !(speedMps > 0) || !(cpiSeconds > 0)) return null;
+    const kmPerBin = c / refRate / 1000;
     const dopplerMax = Math.ceil((2 * speedMps * frequency / c) / 10) * 10;
-    const cpiSamples = Math.round(cpiSeconds * sampleRate);
-    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / sampleRate)));
+    const cpiSamples = Math.round(cpiSeconds * captureRate);
+    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / captureRate)));
     const dopplerBins = 1 + 2 * positiveSteps;
     if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
-      return {valid: false, sampleRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
-        dopplerBins, correlationSamples: 0, maxDelayBins: 0, maxRangeKm: 0};
+      return {valid: false, captureRate, sampleRate: refRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
+        dopplerBins, correlationSamples: 0, maxEffectiveDelayBins: 0, maxDelayBins: 0, maxRangeKm: 0, minDelaySpan: 2};
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    const maxDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    const maxEffectiveDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    const scaleBin = (bin, up) => refRate === captureRate ? bin :
+      configProfiles.scaleDelayBin(bin, captureRate, refRate, up);
+    let maxDelayBins = refRate === captureRate ? maxEffectiveDelayBins :
+      Math.max(0, Math.floor(maxEffectiveDelayBins * refRate / captureRate));
+    while (maxDelayBins > 0 && scaleBin(maxDelayBins, true) > maxEffectiveDelayBins) maxDelayBins -= 1;
+    while (scaleBin(maxDelayBins + 1, true) <= maxEffectiveDelayBins) maxDelayBins += 1;
+    const rawGuard = config.process?.detection?.nGuard;
+    const scaleNeighborhoods = config.process?.multi_illuminator?.enabled !== true;
+    const effGuard = Number.isInteger(rawGuard) ?
+      (scaleNeighborhoods && refRate !== captureRate ? Math.ceil(rawGuard * captureRate / refRate) : rawGuard) : 0;
+    const minDelaySpan = Number.isInteger(rawGuard) ? 2 * effGuard + 3 : 2;
     let maxRangeKm = 0;
-    if (maxDelayBins >= 2) {
+    if (maxDelayBins >= 2 && maxEffectiveDelayBins + 1 >= minDelaySpan) {
       const exactKm = maxDelayBins * kmPerBin / 2;
       if (exactKm >= 1) {
         maxRangeKm = Math.floor(exactKm);
@@ -74,8 +86,9 @@
       }
       if (Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm = 0;
     }
-    return {valid: maxDelayBins >= 2 && maxRangeKm > 0, sampleRate, frequency, cpiSeconds,
-      kmPerBin, dopplerMax, dopplerBins, correlationSamples, maxDelayBins, maxRangeKm};
+    return {valid: maxDelayBins >= 2 && maxRangeKm > 0, captureRate, sampleRate: refRate, frequency, cpiSeconds,
+      kmPerBin, dopplerMax, dopplerBins, correlationSamples, maxEffectiveDelayBins, maxDelayBins,
+      maxRangeKm, minDelaySpan};
   }
   function searchWindowHint(config, cpiValue, rangeValue, speedValue) {
     const cpiSeconds = Number(cpiValue), rangeKm = Number(rangeValue), speedMps = Number(speedValue);
@@ -83,7 +96,7 @@
     if (!limits) return {warning: false, limits: null,
       text: 'Enter CPI, maximum range (km), and maximum speed (m/s) to set delay and Doppler limits.'};
     const fcMhz = (limits.frequency / 1e6).toFixed(1);
-    const fsMsps = (limits.sampleRate / 1e6).toFixed(2);
+    const fsMsps = (limits.captureRate / 1e6).toFixed(2);
     if (!limits.valid) return {warning: true, limits,
       text: `At ${fcMhz} MHz and ${fsMsps} MS/s, ±${limits.dopplerMax} Hz leaves too few delay samples. Lower max speed, raise sample rate, or adjust CPI.`};
     const result = searchWindow(config, rangeKm, speedMps);
@@ -342,23 +355,41 @@
         const speedRaw = dialog.querySelector('[data-wizard-speed]').value;
         wizardSearchDraft = {cpi: cpiRaw, rangeKm: rangeRaw, speedMps: speedRaw};
         const cpiValue = Number(cpiRaw), rangeKm = Number(rangeRaw), speedMps = Number(speedRaw);
+        if (!finite(cpiValue) || cpiValue <= 0)
+          throw new Error('Enter a positive CPI in seconds.');
+        if (!finite(rangeKm) || rangeKm <= 0)
+          throw new Error('Enter a positive maximum range in km.');
+        if (!finite(speedMps) || speedMps <= 0)
+          throw new Error('Enter a positive maximum speed in m/s.');
         const limits = searchWindowLimits(config, speedMps, cpiValue);
         const result = searchWindow(config, rangeKm, speedMps);
         if (limits && !limits.valid)
           throw new Error(`Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) leaves too few delay samples for this frequency, sample rate, and CPI. Lower max speed or raise sample rate.`);
         if (limits && result && result.delayMax > limits.maxDelayBins)
           throw new Error(`Maximum range ${rangeKm} km (${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit for this frequency, sample rate, and speed. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`);
+        const scaleBin = (bin, up) => !limits || limits.sampleRate === limits.captureRate ? bin :
+          configProfiles.scaleDelayBin(bin, limits.captureRate, limits.sampleRate, up);
+        const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
+        const maxNegBin = limits ? -limits.maxDelayBins : rawDelayMin;
+        const nextDelayMin = limits && result &&
+          (Math.abs(scaleBin(rawDelayMin, false)) > limits.maxEffectiveDelayBins || rawDelayMin >= result.delayMax) ?
+          Math.min(0, Math.max(maxNegBin, rawDelayMin)) : rawDelayMin;
+        if (limits && result) {
+          const effSpan = scaleBin(result.delayMax, true) - scaleBin(nextDelayMin, false) + 1;
+          if (effSpan < limits.minDelaySpan)
+            throw new Error(`Maximum range ${rangeKm} km creates only ${effSpan} delay bins, which is too narrow for the detector guard window (need at least ${limits.minDelaySpan} bins). Increase maximum range.`);
+        }
         api.set(['process','data','cpi'], cpiValue);
         if (result) {
-          if (limits && config.process?.ambiguity &&
-              (Number(config.process.ambiguity.delayMin) <= -limits.correlationSamples ||
-               Number(config.process.ambiguity.delayMin) >= result.delayMax))
-            api.set(['process','ambiguity','delayMin'], Math.min(0, Math.max(1 - limits.correlationSamples, Number(config.process.ambiguity.delayMin) || 0)));
+          if (config.process?.ambiguity && nextDelayMin !== rawDelayMin)
+            api.set(['process','ambiguity','delayMin'], nextDelayMin);
           api.set(['process','ambiguity','delayMax'], result.delayMax);
           api.set(['process','ambiguity','dopplerMin'], -result.dopplerMax);
           api.set(['process','ambiguity','dopplerMax'], result.dopplerMax);
           if (config.process?.detection && Number(config.process.detection.minDelay) > result.delayMax)
             api.set(['process','detection','minDelay'], result.delayMax);
+          if (config.process?.detection && Number(config.process.detection.minDelay) < nextDelayMin)
+            api.set(['process','detection','minDelay'], nextDelayMin);
           if (config.process?.detection && Number(config.process.detection.minDoppler) > result.dopplerMax)
             api.set(['process','detection','minDoppler'], result.dopplerMax);
         }

@@ -21269,31 +21269,31 @@
         ],
         "context_characters:operational-tools/contracts": [
           958372,
-          960092
+          960119
         ],
         "context_characters:production": [
           10032999,
-          10046567
+          10050100
         ],
         "context_characters:ui-insights/contracts": [
           136374,
-          138081
+          138108
         ],
         "context_characters:ui-presentation": [
           364641,
-          367212
+          367902
         ],
         "context_characters:ui-presentation/contracts": [
           755125,
-          765458
+          768301
         ],
         "context_characters:ui-settings": [
           294227,
-          302853
+          305669
         ],
         "context_characters:ui-shared": [
           140943,
-          142650
+          142677
         ],
         "context_lines:installation": [
           3722,
@@ -21301,31 +21301,31 @@
         ],
         "context_lines:operational-tools/contracts": [
           17508,
-          17538
+          17539
         ],
         "context_lines:production": [
           185634,
-          185862
+          185918
         ],
         "context_lines:ui-insights/contracts": [
           2518,
-          2548
+          2549
         ],
         "context_lines:ui-presentation": [
           4525,
-          4578
+          4595
         ],
         "context_lines:ui-presentation/contracts": [
           11976,
-          12134
+          12173
         ],
         "context_lines:ui-settings": [
           4947,
-          5075
+          5113
         ],
         "context_lines:ui-shared": [
           2605,
-          2635
+          2636
         ],
         "context_tokens:configuration-policy": [
           57672,
@@ -21337,35 +21337,35 @@
         ],
         "context_tokens:operational-tools/contracts": [
           234280,
-          234690
+          234689
         ],
         "context_tokens:production": [
           2544949,
-          2548217
+          2548974
         ],
         "context_tokens:ui-insights/contracts": [
           35508,
-          35914
+          35913
         ],
         "context_tokens:ui-presentation": [
           108926,
-          109593
+          109739
         ],
         "context_tokens:ui-presentation/contracts": [
           200746,
-          203179
+          203790
         ],
         "context_tokens:ui-settings": [
           74805,
-          76832
+          77444
         ],
         "context_tokens:ui-shared": [
           36721,
-          37127
+          37126
         ],
         "lines:html": [
           16501,
-          16712
+          16768
         ],
         "lines:services": [
           667,
@@ -21373,11 +21373,11 @@
         ],
         "oversized_bytes:html/js/common.js": [
           136510,
-          138217
+          138244
         ],
         "oversized_bytes:html/js/config_ui.js": [
           209201,
-          210731
+          211199
         ],
         "oversized_bytes:html/lib/blah2.css": [
           158485,
@@ -21385,16 +21385,16 @@
         ],
         "oversized_lines:html/js/common.js": [
           2518,
-          2548
+          2549
         ],
         "oversized_lines:html/js/config_ui.js": [
           3791,
-          3815
+          3822
         ]
       },
-      "owner": "User feedback fixes: degraded streaming, Setup Assistant S-band limits, Max Hold controls & report-relay 422s, 2026-12-08",
-      "purpose": "Treat degraded live radar as streaming across restart monitor, diagnostics, GPU summary, and error reporting; distinguish non-RF tracking degradation in the header pill; compute feasible km range limits and preserve Step 3 drafts in Setup Assistant; surface visible Max-hold decay help and live decay/Clear hold controls on /display/signal?view=maxhold; fix report-relay 4-part version/zero-value/routeName 422s and flush comments on Copy report.",
-      "rejected_reuse": "Clamping only in backend validation leaves Setup Assistant users guessing sample limits; hiding degraded status behind stale errors stalls B210 config changes for 130s; running IPv4 regex on structured version fields breaks UHD 4.6.0.0 and WSL2 kernels.",
+      "owner": "User feedback fixes & audit hardening: degraded streaming, Setup Assistant limits, Max Hold controls & report-relay 422s, 2026-12-08",
+      "purpose": "Treat degraded live radar as streaming across restart monitor (with server-to-server timestamp confirmation immune to clock skew), diagnostics, GPU summary, and error reporting; distinguish non-RF tracking degradation in the header pill; compute capture.fs-accurate km range limits and preserve Step 3 drafts in Setup Assistant; surface visible Max-hold decay help and live decay/Clear hold controls on /display/signal?view=maxhold; fix report-relay 4-part version/zero-value/routeName 422s, dynamic Settings retry state, occurrences>=1, and comment flush on Copy report.",
+      "rejected_reuse": "Clamping only in backend validation leaves Setup Assistant users guessing sample limits; comparing browser vs server wall clocks or excluding degraded radar stalls B210 config saves for 130s; running IPv4 regex on structured version fields breaks UHD 4.6.0.0 and WSL2 kernels.",
       "cleanup_plan": "Keep UI copy, asset cache contract, and report-relay schema synchronized via the new CI regression tests."
     }
   ],

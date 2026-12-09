@@ -348,3 +348,61 @@ test('high-carrier S-band B210 Step 3 defaults to feasible km range, validates c
   assert.match(target.querySelector('.setup-wizard-content').textContent, /review storage/i);
   dom.window.close();
 });
+
+test('Step 3 limits respect capture.fs when delay_reference_sample_rate_hz differs and reject blank/tiny inputs', async () => {
+  for (const [label, receiver, fc, fs, cpi] of [
+    ['RSPduo 0.5 MS/s L-band', 'RspDuo', 1_990_000_000, 500_000, 0.5],
+    ['B210 30.72 MS/s VHF FFT ceiling', 'Usrp', 204_640_000, 30_720_000, 0.5],
+    ['B210 6 MS/s S-band', 'Usrp', 2_330_210_000, 6_000_000, 0.5]
+  ]) {
+    const config = configurationForReceiver(receiver);
+    config.capture.fc = fc;
+    config.capture.fs = fs;
+    config.process.delay_reference_sample_rate_hz = 2_000_000;
+    config.process.data.cpi = cpi;
+    config.process.ambiguity.delayMin = 0;
+    config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    const limits = searchWindowLimits(config, 300, cpi);
+    assert.equal(limits.valid, true, label);
+    assert.equal(limits.captureRate, fs, label);
+    const chosenRange = Math.min(200, limits.maxRangeKm);
+    const win = searchWindow(config, chosenRange, 300);
+    assert.ok(win.delayMax <= limits.maxDelayBins, `${label}: ${win.delayMax} <= ${limits.maxDelayBins}`);
+    config.process.ambiguity.delayMax = win.delayMax;
+    config.process.ambiguity.dopplerMin = -win.dopplerMax;
+    config.process.ambiguity.dopplerMax = win.dopplerMax;
+    config.process.detection.minDelay = Math.min(config.process.detection.minDelay, win.delayMax);
+    config.process.detection.minDoppler = Math.min(config.process.detection.minDoppler, win.dopplerMax);
+    const checked = validateConfig(config);
+    assert.equal(checked.valid, true, `${label}: ${checked.errors.join('; ')}`);
+  }
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const cfg = configurationForReceiver('Usrp');
+  cfg.capture.fc = 2_330_210_000;
+  cfg.capture.fs = 6_000_000;
+  cfg.process.delay_reference_sample_rate_hz = 2_000_000;
+  cfg.process.data.cpi = 0.5;
+  cfg.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  const api = {
+    getConfig: () => cfg,
+    receiverProfiles: () => getDeviceProfiles().map(p => ({...p, liveAvailable: true})),
+    set: (p, v) => { let cur = cfg; for (const k of p.slice(0, -1)) cur = cur[k]; cur[p.at(-1)] = v; },
+    switchReceiver() {}, discoverReceivers: async () => [],
+    saveStep: async () => validateConfig(cfg).valid, save: async () => true,
+    refresh: () => render(target, api)
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  target.querySelector('[data-wizard-step="3"]').click();
+  assert.match(target.querySelector('[data-wizard-search-hint]').textContent, /6\.00 MS\/s/,
+    'Step 3 hint must display capture.fs rather than delay_reference_sample_rate_hz');
+  target.querySelector('[data-wizard-range]').value = '';
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(target.querySelector('.setup-wizard-error').textContent, /positive maximum range/i);
+  dom.window.close();
+});
