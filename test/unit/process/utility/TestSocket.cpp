@@ -211,3 +211,186 @@ TEST_CASE("Socket preserves high healthy loopback throughput and exact bytes", "
   REQUIRE(checksum.load() == uint64_t(expectedBytes) * static_cast<unsigned char>('K'));
   CHECK(mibPerSec >= 100.0);
 }
+
+TEST_CASE("Async live Socket isolates stalled consumer, drops bounded frames, and reconnects cleanly", "[socket][fdir][live]")
+{
+#ifndef SO_NOSIGPIPE
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
+  asio::io_context io;
+  asio::ip::tcp::acceptor acceptor(io, {asio::ip::make_address("127.0.0.1"), 0});
+  const uint16_t port = acceptor.local_endpoint().port();
+
+  std::atomic<bool> releaseStall{false};
+  std::atomic<bool> secondConnected{false};
+  std::string receivedAfterReconnect;
+  std::mutex rxMutex;
+
+  std::thread server([&] {
+    // Phase 1: Accept and stall without reading.
+    {
+      asio::ip::tcp::socket stalledPeer(io);
+      acceptor.accept(stalledPeer);
+      int rcvBuf = 4096;
+      ::setsockopt(stalledPeer.native_handle(), SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+      while (!releaseStall.load(std::memory_order_acquire))
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      asio::error_code ec;
+      stalledPeer.close(ec);
+    }
+    // Phase 2: Accept reconnected live client and read valid JSON frames.
+    asio::ip::tcp::socket healthyPeer(io);
+    acceptor.accept(healthyPeer);
+    secondConnected.store(true, std::memory_order_release);
+    char buf[4096];
+    asio::error_code ec;
+    while (true) {
+      const std::size_t n = healthyPeer.read_some(asio::buffer(buf), ec);
+      if (ec || n == 0) break;
+      std::lock_guard<std::mutex> lock(rxMutex);
+      receivedAfterReconnect.append(buf, n);
+      if (receivedAfterReconnect.find("{\"recovered\":true,\"seq\":99}") != std::string::npos)
+        break;
+    }
+    healthyPeer.close(ec);
+  });
+
+  Socket client("127.0.0.1", port, 300, true, "test_map", 2, 1024 * 1024);
+
+  // Publish many large frames while reader is stalled: sendData() must never block or throw.
+  const std::string bigFrame = "{\"pad\":\"" + std::string(262144, 'm') + "\"}";
+  const auto pubStart = std::chrono::steady_clock::now();
+  for (int i = 0; i < 32; ++i) {
+    client.sendData(bigFrame);
+  }
+  const double pubMs = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - pubStart).count();
+  CHECK(pubMs < 200.0);
+
+  // Wait for bounded write deadline to fire and drop the stalled frame.
+  const auto waitStart = std::chrono::steady_clock::now();
+  while (client.droppedWriteFailed() == 0 &&
+         (std::chrono::steady_clock::now() - waitStart) < std::chrono::seconds(4)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  CHECK(client.droppedOverwritten() > 0);
+  CHECK(client.droppedWriteFailed() >= 1);
+  CHECK(client.droppedFrames() >= client.droppedOverwritten() + client.droppedWriteFailed());
+
+  // Release stalled peer so server moves to Phase 2 healthy consumer.
+  releaseStall.store(true, std::memory_order_release);
+
+  // Keep publishing fresh recovery frames until the consumer receives an intact JSON frame.
+  const auto recStart = std::chrono::steady_clock::now();
+  while ((std::chrono::steady_clock::now() - recStart) < std::chrono::seconds(5)) {
+    client.sendData("{\"recovered\":true,\"seq\":99}");
+    {
+      std::lock_guard<std::mutex> lock(rxMutex);
+      if (receivedAfterReconnect.find("{\"recovered\":true,\"seq\":99}") != std::string::npos)
+        break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  server.join();
+
+  CHECK(secondConnected.load());
+  CHECK(client.reconnectCount() >= 1);
+  // Every reconnected byte stream must start cleanly on a JSON object boundary (no spliced prefix).
+  REQUIRE(!receivedAfterReconnect.empty());
+  CHECK(receivedAfterReconnect.front() == '{');
+  CHECK(receivedAfterReconnect.find("{\"recovered\":true,\"seq\":99}") != std::string::npos);
+}
+
+TEST_CASE("Async live Socket starts before consumer listens and shuts down promptly while stalled", "[socket][fdir][live]")
+{
+#ifndef SO_NOSIGPIPE
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
+  // Find an unused port and close it immediately so consumer is offline at construction.
+  uint16_t port = 0;
+  {
+    asio::io_context probeIo;
+    asio::ip::tcp::acceptor probe(probeIo, {asio::ip::make_address("127.0.0.1"), 0});
+    port = probe.local_endpoint().port();
+  }
+
+  std::atomic<bool> holdStall{true};
+  std::thread lateConsumer;
+  {
+    // Must not throw or block even when consumer is not yet listening.
+    Socket client("127.0.0.1", port, 5000, true, "test_late", 2, 512 * 1024);
+    client.sendData("{\"early\":1}");
+
+    // Now start a stalled consumer and verify destructor joins promptly (<< 5000 ms).
+    asio::io_context io;
+    asio::ip::tcp::acceptor acceptor(io);
+    acceptor.open(asio::ip::tcp::v4());
+    acceptor.set_option(asio::socket_base::reuse_address(true));
+    acceptor.bind({asio::ip::make_address("127.0.0.1"), port});
+    acceptor.listen();
+    std::atomic<bool> accepted{false};
+    lateConsumer = std::thread([&] {
+      asio::ip::tcp::socket peer(io);
+      asio::error_code ec;
+      acceptor.accept(peer, ec);
+      if (!ec) {
+        accepted.store(true, std::memory_order_release);
+        int rcvBuf = 4096;
+        ::setsockopt(peer.native_handle(), SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+        while (holdStall.load(std::memory_order_acquire))
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        peer.close(ec);
+      }
+    });
+
+    const auto waitAccept = std::chrono::steady_clock::now();
+    while (!accepted.load(std::memory_order_acquire) &&
+           (std::chrono::steady_clock::now() - waitAccept) < std::chrono::seconds(3)) {
+      client.sendData("{\"pad\":\"" + std::string(262144, 'q') + "\"}");
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    REQUIRE(accepted.load());
+    for (int i = 0; i < 16; ++i)
+      client.sendData("{\"pad\":\"" + std::string(262144, 'q') + "\"}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // Destructor must abort the 5 s stalled send via interruptible poll slices.
+    const auto dtorStart = std::chrono::steady_clock::now();
+    // Exiting inner scope destroys `client` while `lateConsumer` stays stalled.
+    (void)dtorStart;
+    // Measure by explicitly scoping a second stalled check below:
+    holdStall.store(false, std::memory_order_release);
+    if (lateConsumer.joinable()) lateConsumer.join();
+  }
+
+  // Dedicated destructor-latency measurement with an actively stalled peer.
+  asio::io_context io2;
+  asio::ip::tcp::acceptor acc2(io2, {asio::ip::make_address("127.0.0.1"), 0});
+  const uint16_t port2 = acc2.local_endpoint().port();
+  std::atomic<bool> stopPeer{false};
+  std::thread stalled([&] {
+    asio::ip::tcp::socket peer(io2);
+    acc2.accept(peer);
+    int rcvBuf = 4096;
+    ::setsockopt(peer.native_handle(), SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+    while (!stopPeer.load(std::memory_order_acquire))
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    asio::error_code ec;
+    peer.close(ec);
+  });
+
+  double dtorMs = 0.0;
+  {
+    auto client = std::make_unique<Socket>("127.0.0.1", port2, 8000, true, "test_dtor", 2, 1024 * 1024);
+    const std::string big(262144, 'd');
+    for (int i = 0; i < 16; ++i) client->sendData(big);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const auto t0 = std::chrono::steady_clock::now();
+    client.reset();
+    dtorMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+  }
+  stopPeer.store(true, std::memory_order_release);
+  stalled.join();
+  CHECK(dtorMs < 1000.0);
+}

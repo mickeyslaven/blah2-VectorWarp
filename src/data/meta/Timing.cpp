@@ -282,6 +282,20 @@ std::string Timing::to_json(bool evidenceOnly)
     laneHealth.PushBack(item, allocator);
   }
   document.AddMember("multiIlluminatorLaneHealth", laneHealth, allocator);
+  if (!liveOutputDrops.empty()) {
+    rapidjson::Value drops(rapidjson::kArrayType);
+    for (const auto& item : liveOutputDrops) {
+      rapidjson::Value entry(rapidjson::kObjectType);
+      entry.AddMember("channel", rapidjson::Value(item.channel.c_str(), allocator), allocator);
+      entry.AddMember("dropped", item.dropped, allocator);
+      entry.AddMember("overwritten", item.overwritten, allocator);
+      entry.AddMember("writeFailed", item.writeFailed, allocator);
+      entry.AddMember("oversized", item.oversized, allocator);
+      entry.AddMember("reconnects", item.reconnects, allocator);
+      drops.PushBack(entry, allocator);
+    }
+    document.AddMember("liveOutputDrops", drops, allocator);
+  }
   rapidjson::Value backlog(rapidjson::kArrayType), dropped(rapidjson::kArrayType),
     peak(rapidjson::kArrayType), boundaryDiscarded(rapidjson::kArrayType),
     stopDiscarded(rapidjson::kArrayType);

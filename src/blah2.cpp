@@ -1141,17 +1141,38 @@ try
   tree["network"]["ip"] >> ip;
   ip = normalize_connect_host(std::move(ip));
   
+  const bool liveAsyncOutputs = !state && !blah2::replay_gpu_qualification::enabled();
+  const std::size_t illuminatorQueueFrames =
+    std::max<std::size_t>(8, illuminatorDefinitions.size() * 2);
+  struct OutputSocketShutdownGuard {
+    ~OutputSocketShutdownGuard() noexcept {
+      socket_map.reset();
+      socket_detection.reset();
+      socket_track.reset();
+      socket_illuminator.reset();
+      socket_bearing.reset();
+      socket_manifold.reset();
+      socket_timestamp.reset();
+      socket_iqdata.reset();
+      socket_timing.reset();
+      socket_causal.reset();
+    }
+  } outputSocketShutdownGuard;
   try {
-    socket_map = std::make_unique<Socket>(ip, port_map);
-    socket_detection = std::make_unique<Socket>(ip, port_detection);
-    socket_track = std::make_unique<Socket>(ip, port_track);
+    socket_map = std::make_unique<Socket>(ip, port_map, 10000, liveAsyncOutputs, "map", 2, 16 * 1024 * 1024);
+    socket_detection = std::make_unique<Socket>(ip, port_detection, 10000, liveAsyncOutputs, "detection", 4, 8 * 1024 * 1024);
+    socket_track = std::make_unique<Socket>(ip, port_track, 10000, liveAsyncOutputs, "track", 4, 8 * 1024 * 1024);
     if(multiIlluminatorEnabled)
-      socket_illuminator = std::make_unique<Socket>(ip, port_illuminator);
-    if(bearingEnabled)socket_bearing = std::make_unique<Socket>(ip, port_bearing);
-    if(manifoldRecorderEnabled)socket_manifold = std::make_unique<Socket>(ip, port_manifold);
-    socket_timestamp = std::make_unique<Socket>(ip, port_timestamp);
+      socket_illuminator = std::make_unique<Socket>(
+        ip, port_illuminator, 10000, liveAsyncOutputs, "illuminator",
+        illuminatorQueueFrames, 32 * 1024 * 1024);
+    if(bearingEnabled)socket_bearing = std::make_unique<Socket>(ip, port_bearing, 10000, liveAsyncOutputs, "bearing", 4, 8 * 1024 * 1024);
+    if(manifoldRecorderEnabled)socket_manifold = std::make_unique<Socket>(
+      ip, port_manifold, 10000, liveAsyncOutputs, "manifold",
+      multiIlluminatorEnabled ? illuminatorQueueFrames : 4, 16 * 1024 * 1024);
+    socket_timestamp = std::make_unique<Socket>(ip, port_timestamp, 10000, liveAsyncOutputs, "timestamp", 4, 1024 * 1024);
     socket_timing = std::make_unique<blah2::BestEffortSocket>(ip, port_timing);
-    socket_iqdata = std::make_unique<Socket>(ip, port_iqdata);
+    socket_iqdata = std::make_unique<Socket>(ip, port_iqdata, 10000, liveAsyncOutputs, "iqdata", 2, 8 * 1024 * 1024);
   } catch (const std::exception& e) {
     std::cerr << "Failed to initialize socket connections: " << e.what() << "\n";
     std::cerr << "Make sure the server at " << ip << " is reachable." << "\n";
@@ -2717,6 +2738,26 @@ try
           } else {
             timing->set_clutter_metrics(false, 0, 0, 0, 0, 0, 0, false);
           }
+          const auto collectLiveOutputDrops = [&]() {
+            std::vector<Timing::LiveOutputDropMetric> drops;
+            const Socket* channels[] = {
+              socket_map.get(), socket_detection.get(), socket_track.get(),
+              socket_illuminator.get(), socket_bearing.get(), socket_manifold.get(),
+              socket_timestamp.get(), socket_iqdata.get()
+            };
+            for (const Socket* sock : channels) {
+              if (!sock) continue;
+              const uint64_t dropped = sock->droppedFrames();
+              const uint64_t reconnects = sock->reconnectCount();
+              if (dropped == 0 && reconnects == 0) continue;
+              drops.push_back({
+                sock->channelName(), dropped, sock->droppedOverwritten(),
+                sock->droppedWriteFailed(), sock->droppedOversized(), reconnects
+              });
+            }
+            return drops;
+          };
+          timing->set_live_output_drops(collectLiveOutputDrops());
           socket_timing->sendData(blah2::annotate_event_time(
             attachExperimentStatus(timing->to_json()), framePublication.eventTime));
           socket_timestamp->sendData("{\"timestamp\":" +
@@ -2840,6 +2881,23 @@ try
           timing->set_capture_queues(backlog, dropped);
           timing->set_capture_discard_accounting(consumerBoundaryDiscarded,
             consumerStopDiscarded);
+          std::vector<Timing::LiveOutputDropMetric> terminalDrops;
+          const Socket* outputSockets[] = {
+            socket_map.get(), socket_detection.get(), socket_track.get(),
+            socket_illuminator.get(), socket_bearing.get(), socket_manifold.get(),
+            socket_timestamp.get(), socket_iqdata.get()
+          };
+          for (const Socket* sock : outputSockets) {
+            if (!sock) continue;
+            const uint64_t dropped = sock->droppedFrames();
+            const uint64_t reconnects = sock->reconnectCount();
+            if (dropped == 0 && reconnects == 0) continue;
+            terminalDrops.push_back({
+              sock->channelName(), dropped, sock->droppedOverwritten(),
+              sock->droppedWriteFailed(), sock->droppedOversized(), reconnects
+            });
+          }
+          timing->set_live_output_drops(std::move(terminalDrops));
           timing->set_capture_terminal(true);
           completeCycleEvidence();
           socket_timing->sendData(timing->to_json());

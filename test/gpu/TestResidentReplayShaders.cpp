@@ -227,13 +227,13 @@ int main(){try{
      blah2::boundedFenceTimeoutNs(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)!=15000000000ULL||
      blah2::boundedFenceTimeoutNs(VK_PHYSICAL_DEVICE_TYPE_CPU)!=90000000000ULL)
    throw std::runtime_error("boundedFenceTimeoutNs device-class scaling mismatch");
-  blah2::checkFenceWait(VK_SUCCESS,"ok");
-  bool timedOutCaught=false;
-  try{blah2::checkFenceWait(VK_TIMEOUT,"test-phase");}
-  catch(const std::runtime_error& e){
-   timedOutCaught=(std::string(e.what())=="GPU worker fence timed out (test-phase)");
-  }
-  if(!timedOutCaught)throw std::runtime_error("checkFenceWait(VK_TIMEOUT) did not throw recoverable timeout message");
+  blah2::blah2_vk_quarantine::ContextQuarantine testQuarantine{};
+  VkFence testFence=VK_NULL_HANDLE;
+  if(testQuarantine.isTimedOut())
+   throw std::runtime_error("ContextQuarantine unexpectedly started timed out");
+  testQuarantine.markTimedOut(testFence);
+  if(!testQuarantine.isTimedOut())
+   throw std::runtime_error("ContextQuarantine::markTimedOut did not quarantine context");
  }
  glslang_finalize_process();std::cout<<"COMPLETE replay shader compile count="<<count<<" fma_distinct="<<fmaDistinct<<" gpu_execution=0\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL replay shaders: "<<e.what()<<'\n';return 1;}}
