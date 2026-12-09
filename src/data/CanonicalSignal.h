@@ -15,6 +15,18 @@
 #include <variant>
 #include <vector>
 
+namespace blah2 {
+
+// Per-CPI recoverable data/numeric fault (e.g. non-finite IQ input or invalid
+// single-CPI intermediate values). Isolated per lane without tearing down
+// healthy sibling lanes, strict GPU-resident workers, or single-lane nodes;
+// the next valid CPI restores nominal service.
+struct RecoverableCpiFault : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+} // namespace blah2
+
 namespace blah2::iq {
 
 class FrontendPlan;

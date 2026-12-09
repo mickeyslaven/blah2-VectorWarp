@@ -38,6 +38,16 @@ struct RspDuoTestAccess {
     receiver.callbackBProcessingMutex.unlock();
     return false;
   }
+  static void deliverPairAndBackdate(RspDuo& receiver, int64_t ageSeconds) {
+    short ax[] = {1, 3}, aq[] = {2, 4}, bx[] = {7, 9}, bq[] = {8, 10};
+    sdrplay_api_StreamCbParamsT p{};
+    p.firstSampleNum = 100;
+    RspDuo::_stream_a_callback(ax, aq, &p, 2, 0, &receiver);
+    RspDuo::_stream_b_callback(bx, bq, &p, 2, 0, &receiver);
+    const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+    receiver.lastCallbackSteadyNs.store(nowNs - ageSeconds * 1000000000LL, std::memory_order_release);
+  }
 };
 
 namespace {
@@ -634,5 +644,36 @@ int main() {
   assert(replay.provenance().contractValid && !replay.provenance().decisionGrade &&
     !replay.provenance().exactTime);
   std::filesystem::remove_all(recordingDirectory);
-  std::cout << "RSPduo mocked API: dual-tuner settings, startup failures, and real-IQ callback pairing/reset/removal faults passed. No hardware opened.\n";
+  // Silent callback stall (>10s after stream established) triggers clean fault exit
+  // and full SDK handle cleanup for supervisor restart (never hangs indefinitely).
+  {
+    reset();
+    run_fg = true;
+    callbackScenario = CallbackScenario::None;
+    bool rec = false;
+    RspDuo stalled("RspDuo", 204640000, 2000000, "/unused", &rec,
+      -30, 50, 30, 31, 3, true, true);
+    IqData a(16), b(16);
+    stalled.start();
+    const auto stallStart = std::chrono::steady_clock::now();
+    std::thread injector([&] {
+      for (int i = 0; i < 200 && !callbackContext; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      assert(callbackContext == &stalled);
+      RspDuoTestAccess::deliverPairAndBackdate(stalled, 12);
+    });
+    bool threwStall = false;
+    try { stalled.process(&a, &b); }
+    catch (const std::runtime_error& error) {
+      threwStall = std::string(error.what()).find("stalled for >10s") != std::string::npos;
+    }
+    injector.join();
+    stalled.stop();
+    const auto faultExitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - stallStart).count();
+    assert(threwStall);
+    assert(opened == closed && initialized == uninitialized && selected == released && locked == unlocked);
+    std::cout << "RSPduo silent callback stall fault-exit passed (detect_and_exit_ms=" << faultExitMs << "; escalates to supervisor restart).\n";
+  }
+  std::cout << "RSPduo mocked API: dual-tuner settings, startup failures, silent stall fault-exit, and real-IQ callback pairing/reset/removal faults passed. No hardware opened.\n";
 }

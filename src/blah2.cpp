@@ -3883,11 +3883,19 @@ try
             // token's timing before advancing. Full consumer cadence is still
             // recorded through pipelineEnd below.
             blah2::multi_illuminator::publish_then_advance([&] {
-              publishRadarTiming(frames, framePublications, laneHealth,
-                {milliseconds(radarEnd,radarStart),
-                milliseconds(serializationEnd,radarEnd),
-                milliseconds(outputEnd,serializationEnd),0.0,
-                milliseconds(outputEnd,pipelineStart)});
+              if (!framePublications.empty()) {
+                publishRadarTiming(frames, framePublications, laneHealth,
+                  {milliseconds(radarEnd,radarStart),
+                  milliseconds(serializationEnd,radarEnd),
+                  milliseconds(outputEnd,serializationEnd),0.0,
+                  milliseconds(outputEnd,pipelineStart)});
+              } else if (rejected && publication.has_value()) {
+                // Publish degraded/isolated lane health immediately even when
+                // every lane rejected this CPI (e.g. a single-lane bad CPI).
+                timing->set_multi_lane_health(laneHealth);
+                socket_timing->sendData(blah2::annotate_event_time(
+                  attachExperimentStatus(timing->to_json()), publication->eventTime));
+              }
             }, finishCurrent);
             const auto pipelineEnd=PipelineClock::now();
             if(profileCycle)profileRecord.time[12]=pipelineEnd;

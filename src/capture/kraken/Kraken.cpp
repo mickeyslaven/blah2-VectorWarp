@@ -201,16 +201,21 @@ void Kraken::process(const std::vector<IqData *>& buffers)
 
 void Kraken::process_heimdall(const std::vector<IqData *>& buffers)
 {
+  unsigned retryDelaySeconds = 1;
   while (running)
   {
+    const auto attemptStart = std::chrono::steady_clock::now();
     try
     {
       stream_heimdall(buffers);
+      retryDelaySeconds = 1;
     }
     catch (const ConnectionError& error)
     {
       close_socket(false);
       if (!running) return;
+      if (std::chrono::steady_clock::now() - attemptStart >= std::chrono::seconds(10))
+        retryDelaySeconds = 1;
       recording_epoch_discontinuity("Kraken input connection was interrupted", false);
       clipRecorder->discontinuity("Kraken input connection was interrupted");
       samplePositionAvailable.store(false, std::memory_order_release);
@@ -220,8 +225,10 @@ void Kraken::process_heimdall(const std::vector<IqData *>& buffers)
       }
       clear_buffers(buffers, true);
       std::cerr << "[Kraken] " << error.what()
-        << "; retrying in 1 second" << std::endl;
-      std::this_thread::sleep_for(std::chrono::seconds(1));
+        << "; retrying in " << retryDelaySeconds << " second(s)" << std::endl;
+      for (unsigned tick = 0; tick < retryDelaySeconds * 10 && running; ++tick)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      retryDelaySeconds = std::min(retryDelaySeconds * 2u, 15u);
     }
   }
 }
@@ -415,6 +422,12 @@ void Kraken::connect_heimdall()
       connected = true;
     if (connected)
     {
+      timeval rcvTimeout{};
+      rcvTimeout.tv_sec = 5;
+      rcvTimeout.tv_usec = 0;
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, sizeof(rcvTimeout));
+      int keepAlive = 1;
+      setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive));
       {
         std::lock_guard<std::mutex> lock(socketMutex);
         if (!running)

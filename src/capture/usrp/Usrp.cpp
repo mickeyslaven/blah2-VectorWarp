@@ -442,6 +442,9 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
               consecutiveDiscontinuities = 0;
             });
           ingressTiming.blocks += staged.size() - 1;
+        } catch (const UsrpQueueOverflow& error) {
+          recover(std::string(error.what()) + ingressTiming.summary(), qualified[0].size());
+          continue;
         } catch (const std::exception& error) {
           const std::string message = std::string(error.what()) + ingressTiming.summary();
           recording_discontinuity(message);
@@ -456,6 +459,9 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
       try {
         append_usrp_block_committed(*buffer1, *buffer2, buff_ptrs[0], buff_ptrs[1],
           nReceived, ingressTiming, [&] { deviceTime.commit(observation); });
+      } catch (const UsrpQueueOverflow& error) {
+        recover(std::string(error.what()) + ingressTiming.summary(), nReceived);
+        continue;
       } catch (const std::exception& error) {
         const std::string message = std::string(error.what()) + ingressTiming.summary();
         recording_discontinuity(message);

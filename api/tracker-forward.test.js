@@ -5,10 +5,10 @@ const {EventEmitter} = require('events');
 const {TrackerForwarder, createTrackerForwarder} = require('./tracker-forward');
 
 class Socket extends EventEmitter {
-  constructor() { super(); this.writes = []; }
+  constructor() { super(); this.writes = []; this.writableLength = 0; this.destroyed = false; }
   write(value) { this.writes.push(value); return true; }
   setNoDelay() {}
-  destroy() { this.emit('close'); }
+  destroy() { this.destroyed = true; this.emit('close'); }
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -126,6 +126,32 @@ async function makesPrimaryFeedUnassistedWithoutTruthReads() {
   forwarder.close();
 }
 
+async function boundsOutboundSocketBufferAt4MiB() {
+  const socketOver = new Socket();
+  socketOver.writableLength = 4 * 1024 * 1024 + 1;
+  const source = {get: async kind => kind === 'aircraft' ? feed : predictions};
+  const forwarderOver = new TrackerForwarder(config, source, {connect: () => socketOver});
+  socketOver.emit('connect');
+  forwarderOver.accept({timestamp: 1, delay: [12.5], doppler: [-38], snr: [8]});
+  await tick(); await tick();
+  assert.equal(socketOver.writes.length, 0, 'Over-cap socket must not enqueue unbounded bytes');
+  assert.equal(socketOver.destroyed, true, 'Over-cap socket must be destroyed to trigger reconnect');
+  assert.match(forwarderOver.status().error || '', /4 MiB/);
+  assert.equal(forwarderOver.status().forwarded, 0);
+  forwarderOver.close();
+
+  const socketExact = new Socket();
+  socketExact.writableLength = 4 * 1024 * 1024;
+  const forwarderExact = new TrackerForwarder(config, source, {connect: () => socketExact});
+  socketExact.emit('connect');
+  forwarderExact.accept({timestamp: 2, delay: [12.5], doppler: [-38], snr: [8]});
+  await tick(); await tick();
+  assert.equal(socketExact.writes.length, 1, 'Exact 4 MiB boundary must still forward');
+  assert.equal(socketExact.destroyed, false);
+  assert.equal(forwarderExact.status().forwarded, 1);
+  forwarderExact.close();
+}
+
 (async () => {
   await forwardsAnnotatedDelimitedFrames();
   await keepsOnlyNewestFrameWhileTruthIsSlow();
@@ -133,5 +159,6 @@ async function makesPrimaryFeedUnassistedWithoutTruthReads() {
   await rejectsIncompleteFrames();
   await mirrorsFramesWithoutAdsbToAnIndependentShadow();
   await makesPrimaryFeedUnassistedWithoutTruthReads();
+  await boundsOutboundSocketBufferAt4MiB();
   console.log('tracker-forward tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

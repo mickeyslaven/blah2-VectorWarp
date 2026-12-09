@@ -159,7 +159,13 @@ int main(){try{
   compileBothFmaModes("tracker-"+shader.first,shader.second,count,fmaDistinct,false);
  }
  for(bool replay:{false,true}){
-  for(const auto& shader:blah2::gpu_postprocess::shaderSources(replay)){compileBothFmaModes(shader.first,shader.second,count,fmaDistinct,false);}
+  for(const auto& shader:blah2::gpu_postprocess::shaderSources(replay)){
+   if(shader.second.find("for(;;)")!=std::string::npos)
+    throw std::runtime_error("Unbounded for(;;) loop in postprocess shader "+shader.first);
+   if(shader.first=="temporal_merge"&&(shader.second.find("for(uint iter=0u;iter<64u;++iter)")==std::string::npos||
+      shader.second.find("reject(212u);")==std::string::npos))
+    throw std::runtime_error("temporal_merge CAS loop missing bounded 64-iteration cap or reject(212u)");
+   compileBothFmaModes(shader.first,shader.second,count,fmaDistinct,false);}
   for(const auto& shader:blah2::gpu_postprocess::shaderSources(replay,64))if(shader.first=="tbd"){
    compileBothFmaModes("tbd-64",shader.second,count,fmaDistinct,false);}
   for(bool coherent:{false,true})for(bool selected:{false,true}){
@@ -216,5 +222,18 @@ int main(){try{
   count+=2;++fmaDistinct;
  }
  if(fmaDistinct<40)throw std::runtime_error("Unexpectedly few FMA-distinct SPIR-V shaders");
+ {
+  if(blah2::boundedFenceTimeoutNs(VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)!=15000000000ULL||
+     blah2::boundedFenceTimeoutNs(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)!=15000000000ULL||
+     blah2::boundedFenceTimeoutNs(VK_PHYSICAL_DEVICE_TYPE_CPU)!=90000000000ULL)
+   throw std::runtime_error("boundedFenceTimeoutNs device-class scaling mismatch");
+  blah2::checkFenceWait(VK_SUCCESS,"ok");
+  bool timedOutCaught=false;
+  try{blah2::checkFenceWait(VK_TIMEOUT,"test-phase");}
+  catch(const std::runtime_error& e){
+   timedOutCaught=(std::string(e.what())=="GPU worker fence timed out (test-phase)");
+  }
+  if(!timedOutCaught)throw std::runtime_error("checkFenceWait(VK_TIMEOUT) did not throw recoverable timeout message");
+ }
  glslang_finalize_process();std::cout<<"COMPLETE replay shader compile count="<<count<<" fma_distinct="<<fmaDistinct<<" gpu_execution=0\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL replay shaders: "<<e.what()<<'\n';return 1;}}

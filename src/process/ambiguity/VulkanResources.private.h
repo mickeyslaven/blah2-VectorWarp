@@ -39,13 +39,16 @@ inline uint64_t nextGpuBufferId() noexcept {
   static std::atomic<uint64_t> sequence{1};
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
+inline uint64_t boundedFenceTimeoutNs(VkPhysicalDeviceType deviceType) noexcept {
+  return deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
+      ? 90000000000ULL : 15000000000ULL;
+}
 inline uint64_t boundedFenceTimeoutNs(const Context& context, const char* phase = nullptr) noexcept {
   if (context.quarantine.fenceTimeoutOverrideNs)
     return context.quarantine.fenceTimeoutOverrideNs;
   if (const uint64_t injected = blah2_vk_quarantine::consumeTestSubprocessTimeoutNs(phase))
     return injected;
-  return context.candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
-      ? 90000000000ULL : 15000000000ULL;
+  return boundedFenceTimeoutNs(context.candidate.properties.deviceType);
 }
 inline void ensureContextNotTimedOut(const Context& context, const char* phase) {
   if (context.quarantine.isTimedOut())

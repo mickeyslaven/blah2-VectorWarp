@@ -273,6 +273,12 @@ std::string Timing::to_json(bool evidenceOnly)
     item.AddMember("lastFirstInputSample", lane.lastFirstInputSample, allocator);
     item.AddMember("lastEndInputSample", lane.lastEndInputSample, allocator);
     item.AddMember("lastReason", rapidjson::Value(lane.lastReason.c_str(), allocator), allocator);
+    item.AddMember("consecutiveFaults", lane.consecutiveFaults, allocator);
+    item.AddMember("healthState", rapidjson::Value(lane.healthState.c_str(), allocator), allocator);
+    item.AddMember("recoveryCount", lane.recoveryCount, allocator);
+    item.AddMember("lastFaultTimestampMs", lane.lastFaultTimestampMs, allocator);
+    item.AddMember("lastRecoveryTimestampMs", lane.lastRecoveryTimestampMs, allocator);
+    item.AddMember("lastRecoveredReason", rapidjson::Value(lane.lastRecoveredReason.c_str(), allocator), allocator);
     laneHealth.PushBack(item, allocator);
   }
   document.AddMember("multiIlluminatorLaneHealth", laneHealth, allocator);

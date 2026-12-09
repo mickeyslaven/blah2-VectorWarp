@@ -1,6 +1,7 @@
 #pragma once
 #include "GpuResidentBackend.h"
 #include "data/CanonicalSignal.h"
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <thread>
@@ -9,6 +10,12 @@ namespace blah2::resident {
 // Shared by Coordinator and CPU boundary tests. Validate the complete capture
 // before copying; preserve canonical capture order, including the reference.
 namespace detail {
+inline bool finiteRange(const std::complex<double>* data, size_t n) noexcept {
+  bool ok = true;
+  for (size_t i = 0; i < n; ++i)
+    ok = ok && std::isfinite(data[i].real()) && std::isfinite(data[i].imag());
+  return ok;
+}
 template<class V>
 auto copySamples(const V& v,std::complex<double>* dst,size_t n,int)->decltype(v.data(),void()){
  if(!n)return;
@@ -27,10 +34,12 @@ void copyCanonicalInput(const Config& config,Span<std::complex<double>> output,
   throw std::invalid_argument("Resident capture/canonical input dimensions differ");
  for(const auto& channel:capture)if(samples(channel).size()!=n)
   throw std::invalid_argument("Resident captured CPI size differs");
+ std::atomic<bool> allFinite{true};
  const auto copyOne=[&](size_t ch){
   const auto& values=samples(capture[ch]);
   auto* dst=output.data+ch*n;
   detail::copySamples(values,dst,n,0);
+  if(!detail::finiteRange(dst,n))allFinite.store(false,std::memory_order_relaxed);
  };
  if(capture.size()>1 && n>=65536){
   std::vector<std::thread> workers;
@@ -41,6 +50,8 @@ void copyCanonicalInput(const Config& config,Span<std::complex<double>> output,
  }else{
   for(size_t ch=0;ch<capture.size();++ch)copyOne(ch);
  }
+ if(!allFinite.load(std::memory_order_relaxed))
+  throw blah2::RecoverableCpiFault("Non-finite IQ sample in resident CPI input");
 }
 inline void copyCanonicalSignalInput(const Config& config,
  Span<std::complex<double>> output,const iq::CoherentSamples& capture,
@@ -56,17 +67,25 @@ inline void copyCanonicalSignalInput(const Config& config,
    if(first>values.size()||n>values.size()-first)
     throw std::invalid_argument("Resident captured CPI size differs");
   });
+ std::atomic<bool> allFinite{true};
+ const auto copyAndCheck=[&](size_t ch){
+  auto* dst=output.data+ch*n;
+  capture.copyChannelTo(ch,dst,n,first);
+  if(!detail::finiteRange(dst,n))allFinite.store(false,std::memory_order_relaxed);
+ };
  if(capture.channelCount()>1 && n>=65536){
   std::vector<std::thread> workers;
   workers.reserve(capture.channelCount()-1);
   for(size_t ch=1;ch<capture.channelCount();++ch)
-   workers.emplace_back([&,ch]{capture.copyChannelTo(ch,output.data+ch*n,n,first);});
-  capture.copyChannelTo(0,output.data,n,first);
+   workers.emplace_back([&,ch]{copyAndCheck(ch);});
+  copyAndCheck(0);
   for(auto& w:workers)w.join();
  }else{
   for(size_t channel=0;channel<capture.channelCount();++channel)
-   capture.copyChannelTo(channel,output.data+channel*n,n,first);
+   copyAndCheck(channel);
  }
+ if(!allFinite.load(std::memory_order_relaxed))
+  throw blah2::RecoverableCpiFault("Non-finite IQ sample in resident CPI input");
 }
 // Qualification stage boundary, never a detector/tracker result. Fused.imag
 // is a zero-based beam annotation, not a complex amplitude component.

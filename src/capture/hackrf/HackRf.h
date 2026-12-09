@@ -22,6 +22,7 @@
 
 class HackRf : public Source
 {
+  friend struct HackRfTestAccess;
 private:
 
   /// @brief Vector of serial numbers.
@@ -76,6 +77,9 @@ protected:
   std::atomic<bool> qualified{false};
   std::atomic<uint64_t> epoch{0}, nextSample{0};
   std::atomic<bool> startupAccepted{false};
+  std::atomic<int64_t> lastCallbackSteadyNs[2]{{0}, {0}};
+  int64_t monitorPollMs = 2000;
+  int64_t callbackStallTimeoutMs = 10000;
 
   void reset_pairing(IqData* first, IqData* second);
   bool invalidate_pair_locked(const std::string& reason);

@@ -398,6 +398,13 @@ struct RadarBank::Context
     auto& frame = *completedProduct;
     frame.inputProcessing.productJoinMs = elapsedMs(joinStart);
     ++health.acceptedCpis;
+    if (health.consecutiveFaults > 0 || health.healthState != "nominal") {
+      ++health.recoveryCount;
+      health.lastRecoveryTimestampMs = multi_illuminator::lane_health_wall_ms();
+      health.lastRecoveredReason = health.lastReason;
+    }
+    health.consecutiveFaults = 0;
+    health.healthState = "nominal";
     health.hasLastCpi = true;
     health.lastAccepted = true;
     health.lastFirstInputSample = frame.firstInputSample;
@@ -1634,6 +1641,19 @@ struct RadarBank::Context
         residentExecuted = true;
         clutterGpuExecuted = true;
         clutterCpuExecuted = false;
+      } catch (const blah2::RecoverableCpiFault& error) {
+        // Recoverable per-CPI input fault (e.g. non-finite IQ sample detected
+        // before launching the resident transaction). Preserve the qualified
+        // strict resident GPU worker intact, reset adaptive/temporal history,
+        // and reject only this CPI so the next valid CPI restores service.
+        residentProducts.reset();
+        residentDetections.reset();
+        resetAdaptiveState("recoverable_cpi_fault");
+        if (residentFrontend && residentFrontend->config().detector.enabled &&
+            residentFrontend->config().detector.integrationCpis > 1)
+          residentFrontend->resetInput();
+        reject(first, error.what());
+        return;
       } catch (const std::exception& error) {
         // Canonical host IQ is unchanged by the worker. Reset all host temporal
         // state before retrying this CPI; never splice two reference histories.
@@ -2638,6 +2658,9 @@ struct RadarBank::Context
     if (qualificationObserver)
       qualificationObserver->rejected(qualificationFrame(first), reason);
     ++health.rejectedCpis;
+    ++health.consecutiveFaults;
+    health.lastFaultTimestampMs = multi_illuminator::lane_health_wall_ms();
+    health.healthState = health.consecutiveFaults >= 3 ? "isolated" : "degraded";
     health.hasLastCpi = true;
     health.lastAccepted = false;
     health.lastFirstInputSample = first;
@@ -2844,26 +2867,69 @@ std::vector<RadarFrame> RadarBank::processImpl(
         throw std::invalid_argument("Canonical signal frontend plan changed");
       if (expected) expected->validate(found->second->samples);
     }
+    struct LaneFaultRecord {
+      std::exception_ptr error;
+      std::string message;
+      bool recoverable = false;
+    };
     std::vector<std::vector<RadarFrame>> perContext(contexts_.size());
+    std::vector<LaneFaultRecord> laneFaults(contexts_.size());
     executor_->parallel_for(contexts_.size(), [&](std::size_t index) {
       auto& context = *contexts_[index];
-      const auto& previous = context.liveTemporalIdentity;
-      if (context.positioned && (bool(previous) != bool(liveIdentity) ||
-          (previous && liveIdentity &&
-           (previous->captureEpoch != liveIdentity->captureEpoch ||
-            previous->inputGainDb != liveIdentity->inputGainDb ||
-            previous->samplePositionAvailable != liveIdentity->samplePositionAvailable))))
-        context.clear("capture_identity_changed", true);
-      context.liveTemporalIdentity = liveIdentity;
-      perContext[index] = contexts_[index]->consume(
-        byId.at(contexts_[index]->definition.id)->samples);
-      if (!deferProducts) {
-        context.collectPending();
-        for (auto& frame : context.readyProducts)
-          perContext[index].push_back(std::move(frame));
-        context.readyProducts.clear();
+      const bool isolateArbitraryRuntimeFaults = contexts_.size() > 1 &&
+        !context.residentRequired && !context.residentFailClosed;
+      try {
+        const auto& previous = context.liveTemporalIdentity;
+        if (context.positioned && (bool(previous) != bool(liveIdentity) ||
+            (previous && liveIdentity &&
+             (previous->captureEpoch != liveIdentity->captureEpoch ||
+              previous->inputGainDb != liveIdentity->inputGainDb ||
+              previous->samplePositionAvailable != liveIdentity->samplePositionAvailable))))
+          context.clear("capture_identity_changed", true);
+        context.liveTemporalIdentity = liveIdentity;
+        perContext[index] = contexts_[index]->consume(
+          byId.at(contexts_[index]->definition.id)->samples);
+        if (!deferProducts) {
+          context.collectPending();
+          for (auto& frame : context.readyProducts)
+            perContext[index].push_back(std::move(frame));
+          context.readyProducts.clear();
+        }
+      } catch (const blah2::RecoverableCpiFault& error) {
+        if (context.nativeObserverFailed) throw;
+        laneFaults[index].error = std::current_exception();
+        laneFaults[index].recoverable = true;
+        laneFaults[index].message = error.what();
+      } catch (const std::runtime_error& error) {
+        if (!isolateArbitraryRuntimeFaults || context.nativeObserverFailed) throw;
+        laneFaults[index].error = std::current_exception();
+        laneFaults[index].message = error.what();
       }
     });
+    std::size_t nonRecoverableFaults = 0;
+    for (const auto& fault : laneFaults)
+      if (fault.error && !fault.recoverable) ++nonRecoverableFaults;
+    if (nonRecoverableFaults == contexts_.size() && nonRecoverableFaults > 0) {
+      for (const auto& fault : laneFaults)
+        if (fault.error && !fault.recoverable)
+          std::rethrow_exception(fault.error);
+    }
+    for (std::size_t index = 0; index < contexts_.size(); ++index) {
+      if (!laneFaults[index].error) continue;
+      auto& context = *contexts_[index];
+      perContext[index].clear();
+      try { context.clear("lane_runtime_fault", true); } catch (...) {}
+      ++context.health.rejectedCpis;
+      ++context.health.consecutiveFaults;
+      context.health.lastFaultTimestampMs = multi_illuminator::lane_health_wall_ms();
+      context.health.hasLastCpi = true;
+      context.health.lastAccepted = false;
+      context.health.lastReason = std::string("lane_runtime_fault: ") + laneFaults[index].message;
+      context.health.healthState = context.health.consecutiveFaults >= 3 ? "isolated" : "degraded";
+      std::cerr << "[RadarBank] Isolated runtime fault on lane " << context.definition.id
+                << " (consecutive=" << context.health.consecutiveFaults << "): "
+                << laneFaults[index].message << '\n';
+    }
     std::vector<RadarFrame> result;
     for (auto& frames : perContext)
       for (auto& frame : frames) result.push_back(std::move(frame));
@@ -2879,9 +2945,53 @@ std::vector<RadarFrame> RadarBank::processImpl(
 std::vector<RadarFrame> RadarBank::drain()
 {
   try {
+    struct LaneFaultRecord {
+      std::exception_ptr error;
+      std::string message;
+      bool recoverable = false;
+    };
+    std::vector<LaneFaultRecord> laneFaults(contexts_.size());
     executor_->parallel_for(contexts_.size(), [&](std::size_t index) {
-      contexts_[index]->collectPending();
+      auto& context = *contexts_[index];
+      const bool isolateArbitraryRuntimeFaults = contexts_.size() > 1 &&
+        !context.residentRequired && !context.residentFailClosed;
+      try {
+        context.collectPending();
+      } catch (const blah2::RecoverableCpiFault& error) {
+        if (context.nativeObserverFailed) throw;
+        laneFaults[index].error = std::current_exception();
+        laneFaults[index].recoverable = true;
+        laneFaults[index].message = error.what();
+      } catch (const std::runtime_error& error) {
+        if (!isolateArbitraryRuntimeFaults || context.nativeObserverFailed) throw;
+        laneFaults[index].error = std::current_exception();
+        laneFaults[index].message = error.what();
+      }
     });
+    std::size_t nonRecoverableFaults = 0;
+    for (const auto& fault : laneFaults)
+      if (fault.error && !fault.recoverable) ++nonRecoverableFaults;
+    if (nonRecoverableFaults == contexts_.size() && nonRecoverableFaults > 0) {
+      for (const auto& fault : laneFaults)
+        if (fault.error && !fault.recoverable)
+          std::rethrow_exception(fault.error);
+    }
+    for (std::size_t index = 0; index < contexts_.size(); ++index) {
+      if (!laneFaults[index].error) continue;
+      auto& context = *contexts_[index];
+      context.discardPending();
+      try { context.clear("lane_drain_fault", true); } catch (...) {}
+      ++context.health.rejectedCpis;
+      ++context.health.consecutiveFaults;
+      context.health.lastFaultTimestampMs = multi_illuminator::lane_health_wall_ms();
+      context.health.hasLastCpi = true;
+      context.health.lastAccepted = false;
+      context.health.lastReason = std::string("lane_drain_fault: ") + laneFaults[index].message;
+      context.health.healthState = context.health.consecutiveFaults >= 3 ? "isolated" : "degraded";
+      std::cerr << "[RadarBank] Isolated deferred product fault on lane " << context.definition.id
+                << " (consecutive=" << context.health.consecutiveFaults << "): "
+                << laneFaults[index].message << '\n';
+    }
     std::vector<RadarFrame> result;
     for (auto& context : contexts_) {
       for (auto& frame : context->readyProducts) result.push_back(std::move(frame));

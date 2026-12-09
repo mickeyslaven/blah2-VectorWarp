@@ -1452,18 +1452,54 @@ function renderConfigMigrationHistory(target, receipts, evidence = {}) {
   showConfigMigrations(receipts, false, evidence);
 }
 
+function laneHealthSummary(status) {
+  const lanes = Array.isArray(status?.laneHealth) ? status.laneHealth : [];
+  const unhealthy = lanes.filter(lane => lane &&
+    (lane.healthState === 'degraded' || lane.healthState === 'isolated' ||
+      (lane.hasLastCpi && !lane.lastAccepted)));
+  const recovered = lanes.filter(lane => lane && lane.healthState === 'nominal' &&
+    Number(lane.recoveryCount || 0) > 0 && Number(lane.lastRecoveryTimestampMs || 0) > 0);
+  const isolated = unhealthy.filter(lane => lane.healthState === 'isolated');
+  const faultMessages = unhealthy.map(lane => {
+    const count = Number(lane.consecutiveFaults || 1);
+    const reason = lane.lastReason ? `: ${lane.lastReason}` : '';
+    return `${lane.id} ${lane.healthState} (${count} fault${count === 1 ? '' : 's'}${reason})`;
+  });
+  const recoveryMessages = recovered.map(lane => {
+    const at = new Date(Number(lane.lastRecoveryTimestampMs)).toISOString();
+    const prior = lane.lastRecoveredReason ? ` after ${lane.lastRecoveredReason}` : '';
+    return `${lane.id} recovered at ${at}${prior}`;
+  });
+  return {lanes, unhealthy, isolated, recovered, faultMessages, recoveryMessages};
+}
+
 function radarDegradedInfo(status) {
   const inputQuality = status?.rfInputQuality || status?.processor?.receiverHealth?.inputQuality || null;
   const inputChannels = Array.isArray(inputQuality?.channels) ? inputQuality.channels : null;
   const inputReady = !inputChannels || (inputChannels.length > 0 &&
     inputChannels.every(channel => Number(channel?.sampledComponents) >= 65536));
-  const rfDegraded = inputQuality?.safe === false && inputReady;
+  const rspOverload = status?.processor?.receiverHealth?.overload || null;
+  const rspAckFailures = Number(status?.processor?.receiverHealth?.ackFailures || 0);
+  const rspDegraded = rspOverload?.A?.active === true || rspOverload?.B?.active === true || rspAckFailures > 0;
+  const rfDegraded = (inputQuality?.safe === false && inputReady) || rspDegraded;
   const tracking = status?.trackingPerformance || status?.featureDiagnostics?.trackingPerformance || null;
   const trackingDegraded = tracking?.status === 'degraded';
   const evidence = status?.evidenceHealth || status?.featureDiagnostics?.evidenceStatistics || null;
   const evidenceDegraded = evidence?.status === 'degraded';
+  const laneSummary = laneHealthSummary(status);
+  const gpuFallback = status?.flightLaw === 'direct';
   const reasons = [];
-  if (rfDegraded) reasons.push('RF input overloaded or clipping.');
+  if (inputQuality?.safe === false && inputReady) reasons.push('RF input overloaded or clipping.');
+  if (rspOverload?.A?.active === true || rspOverload?.B?.active === true) reasons.push('RSPduo ADC overload active.');
+  if (rspAckFailures > 0) reasons.push(`RSPduo SDK acknowledgement failures: ${rspAckFailures}.`);
+  if (laneSummary.faultMessages.length) {
+    reasons.push(`Illuminator coverage loss: ${laneSummary.faultMessages.join('; ')}.`);
+  }
+  if (gpuFallback) {
+    const gpuReasons = (Array.isArray(status?.degradationReasons) ? status.degradationReasons : [])
+      .filter(reason => /gpu|vulkan|cpu/i.test(String(reason)));
+    reasons.push(gpuReasons.length ? gpuReasons.join(' ') : 'GPU acceleration fell back to CPU.');
+  }
   if (trackingDegraded) {
     const detail = Array.isArray(tracking.reasons) && tracking.reasons.length ?
       tracking.reasons.join(' ') : 'Tracking quality degraded.';
@@ -1474,8 +1510,15 @@ function radarDegradedInfo(status) {
       Array.isArray(channel?.errors) ? channel.errors : []).filter(Boolean);
     reasons.push(errors.length ? `Evidence statistics: ${errors.join(' ')}` : 'Evidence statistics degraded.');
   }
+  if (!reasons.length && Array.isArray(status?.degradationReasons) && status.degradationReasons.length) {
+    reasons.push(...status.degradationReasons);
+  }
+  const label = rfDegraded ? 'RF DEGRADED' :
+    laneSummary.isolated.length ? 'LANE ISOLATED' :
+    laneSummary.unhealthy.length ? 'LANE DEGRADED' :
+    gpuFallback ? 'CPU FALLBACK' : 'DEGRADED';
   return {
-    label: rfDegraded ? 'RF DEGRADED' : 'DEGRADED',
+    label,
     reason: reasons.length ?
       `Radar is receiving frames, but quality is degraded: ${reasons.join(' ')}` :
       'Radar is receiving frames, but signal or tracking quality is degraded.'
@@ -1499,7 +1542,9 @@ async function refreshLiveStatus() {
     const replay = processor?.input === 'replay' ? processor : null;
     const restarting = ['scheduled', 'running'].includes(status.restart?.state);
     let label;
-    const degradedInfo = status.radar === 'degraded' ? radarDegradedInfo(status) : null;
+    const laneSummary = laneHealthSummary(status);
+    const degradedInfo = (status.radar === 'degraded' || laneSummary.unhealthy.length > 0) ?
+      radarDegradedInfo(status) : null;
     if (processor?.state === 'error') {
       label = replay ? 'REPLAY ERROR' : 'INPUT ERROR';
     } else if (replay) {
@@ -1510,11 +1555,16 @@ async function refreshLiveStatus() {
       status.radar === 'receiving' ? 'ONLINE' : status.radar === 'degraded' ?
         degradedInfo.label : status.radar === 'stale' ? 'STALE' : 'OFFLINE';
     updateLiveStatusLabel(radarLabel, 'RADAR', label, label === 'ONLINE');
-    radarLabel.title = processor?.error || status.errors?.[0] || degradedInfo?.reason || status.message || '';
+    const recoveryNote = !laneSummary.unhealthy.length && laneSummary.recoveryMessages.length ?
+      `Lane recovery: ${laneSummary.recoveryMessages.join('; ')}` : '';
+    radarLabel.title = processor?.error || status.errors?.[0] || degradedInfo?.reason || recoveryNote || status.message || '';
     rememberLiveStatus('RADAR', label, label === 'ONLINE', radarLabel.title);
     if (processorAlert) {
-      processorAlert.textContent = processor?.error || '';
-      processorAlert.hidden = !processor?.error;
+      const laneAlert = !processor?.error && laneSummary.faultMessages.length ?
+        `Illuminator fault: ${laneSummary.faultMessages.join('; ')}` : '';
+      const alertText = processor?.error || laneAlert;
+      processorAlert.textContent = alertText;
+      processorAlert.hidden = !alertText;
     }
     window.blah2AdsbEnabled = replay ? status.recordedAdsb === true : status.adsbEnabled === true;
     if (adsbLabel) {

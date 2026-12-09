@@ -235,13 +235,21 @@ void RspDuo::process(IqData *_buffer1, IqData *_buffer2)
   lock.unlock();
 
   // control loop
+  constexpr int64_t kCallbackStallNs = 10LL * 1000LL * 1000LL * 1000LL;
   while (run_fg)
   {
+    const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto lastCbNs = lastCallbackSteadyNs.load(std::memory_order_acquire);
+    if (streamEstablished.load(std::memory_order_acquire) &&
+        lastCbNs > 0 && (nowNs - lastCbNs) > kCallbackStallNs)
+    {
+      signal_callback_fault("SDRplay callback stream stalled for >10s");
+      break;
+    }
     if (stats_fg)
     {
       const auto ackStart = ackStartNs.load(std::memory_order_acquire);
-      const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
       std::cerr << "[RspDuo] max_a_nr: " << max_a_nr.exchange(0, std::memory_order_relaxed) <<
         " max_b_nr: " << max_b_nr.exchange(0, std::memory_order_relaxed) <<
         " gainA=" << gainEventsA.exchange(0) <<
@@ -621,7 +629,11 @@ unsigned int reset, void *cbContext)
   std::lock_guard<std::mutex> lock(callbackMutex);
   if (!run_fg || callbackFault.load(std::memory_order_relaxed)) return;
   const bool malformed = !xi || !xq || !params || !numSamples || numSamples > MAX_CALLBACK_SAMPLES;
-  const bool scaledRateChanged = !malformed && scaledSampleCounter && params->fsChanged;
+  const bool scaledRateChanged = !malformed && params->fsChanged;
+  lastCallbackSteadyNs.store(
+    std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count(),
+    std::memory_order_release);
   bool discontinuity = false;
   if (!malformed && !reset) {
     if (scaledSampleCounter) {
@@ -682,7 +694,10 @@ unsigned int reset, void *cbContext)
     short localMax = max_a_nr.load(std::memory_order_relaxed);
     for (i = 0; i < numSamples; i++)
     {
-      if (xi[i] > localMax) localMax = xi[i];
+      const int magI = std::abs(static_cast<int>(xi[i]));
+      const int magQ = std::abs(static_cast<int>(xq[i]));
+      const short peak = static_cast<short>(std::min(32767, std::max(magI, magQ)));
+      if (peak > localMax) localMax = peak;
     }
     max_a_nr.store(localMax, std::memory_order_relaxed);
   }
@@ -705,7 +720,11 @@ unsigned int reset, void *cbContext)
     std::lock_guard<std::mutex> lock(callbackMutex);
     if (!run_fg || callbackFault.load(std::memory_order_relaxed)) return;
     const bool malformed = !xi || !xq || !params || !numSamples || numSamples > MAX_CALLBACK_SAMPLES;
-    const bool scaledRateChanged = !malformed && scaledSampleCounter && params->fsChanged;
+    const bool scaledRateChanged = !malformed && params->fsChanged;
+    lastCallbackSteadyNs.store(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count(),
+      std::memory_order_release);
     const int pendingSlot = pendingCount ? int(pendingSlots[pendingHead]) : -1;
     const bool pairingMismatch = !malformed && (pendingSlot < 0 ||
       pendingSamples[pendingSlot] != numSamples ||
@@ -809,7 +828,10 @@ unsigned int reset, void *cbContext)
     short localMax = max_b_nr.load(std::memory_order_relaxed);
     for (i = 0; i < numSamples; i++)
     {
-      if (xi[i] > localMax) localMax = xi[i];
+      const int magI = std::abs(static_cast<int>(xi[i]));
+      const int magQ = std::abs(static_cast<int>(xq[i]));
+      const short peak = static_cast<short>(std::min(32767, std::max(magI, magQ)));
+      if (peak > localMax) localMax = peak;
     }
     max_b_nr.store(localMax, std::memory_order_relaxed);
   }

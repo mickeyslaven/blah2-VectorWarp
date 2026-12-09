@@ -334,6 +334,11 @@ struct WienerHopf::Impl {
     // blocked FFT reduction can leave a small imaginary rounding residue at
     // raw ADC amplitudes; it must not become an imaginary matrix diagonal.
     a[0] = Complex(a[0].real(), 0);
+    if (!std::isfinite(a[0].real()) || a[0].real() < 0.0 ||
+        !std::isfinite(b[0].real()) || !std::isfinite(b[0].imag())) {
+      std::cerr << "Non-finite covariance input, skip clutter filter\n";
+      return false;
+    }
     const auto diagnosticCorrelationFinished = std::chrono::steady_clock::now();
     matrix = arma::toeplitz(a);
     for (uint32_t row = 0; row < taps; ++row)
@@ -350,7 +355,8 @@ struct WienerHopf::Impl {
     if (!arma::chol(matrix, matrix)) {
       std::cerr << "Chol decomposition failed, skip clutter filter\n"; return false;
     }
-    if (!arma::solve(weights, arma::trimatu(matrix), arma::solve(arma::trimatl(arma::trans(matrix)), b))) {
+    if (!arma::solve(weights, arma::trimatu(matrix), arma::solve(arma::trimatl(arma::trans(matrix)), b)) ||
+        !weights.is_finite()) {
       std::cerr << "Solve failed, skip clutter filter\n"; return false;
     }
     const auto diagnosticSolveFinished = std::chrono::steady_clock::now();

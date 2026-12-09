@@ -248,7 +248,15 @@ int main() {
   { Capture c; c.send_bytes(frame()); c.send_bytes(frame(5, 0, 4, 527000000.0F, 15.0F, 0, 1));
     c.send_bytes(frame()); c.finish(); c.length(8); }
   { Capture c; c.send_bytes(frame()); auto partial = frame(); partial.resize(83);
-    c.send_bytes(partial); c.disconnect(); c.accept_next(); c.send_bytes(frame(), true); c.finish(); c.length(8); }
+    c.send_bytes(partial);
+    const auto dropAt = std::chrono::steady_clock::now();
+    c.disconnect(); c.accept_next();
+    const auto reconnectMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - dropAt).count();
+    c.send_bytes(frame(), true); c.finish(); c.length(8);
+    assert(c.source->processing_epoch() >= 1);
+    std::cout << "Kraken TCP disconnect/reconnect recovery passed (reconnect_ms=" << reconnectMs << ").\n";
+  }
   for (float value : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
       -std::numeric_limits<float>::infinity()}) {
     { Capture c; c.send_bytes(frame(5, 0, 4, value));
