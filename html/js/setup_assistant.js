@@ -48,6 +48,40 @@
       dopplerMax: Math.ceil((2 * speedMps * frequency / c) / 10) * 10,
       kmPerBin};
   }
+  function enabledLaneRates(config) {
+    if (config.process?.multi_illuminator?.enabled !== true) return [];
+    return (config.process.multi_illuminator.illuminators || [])
+      .filter(lane => lane?.enabled === true && Number(lane.output_sample_rate_hz) > 0)
+      .map(lane => Number(lane.output_sample_rate_hz));
+  }
+  function rateWindowLimit(config, rate, scaleNeighborhoods, dopplerMax, cpiSeconds) {
+    const hasRef = config.process?.delay_reference_sample_rate_hz !== undefined;
+    const refRate = hasRef ? Number(config.process.delay_reference_sample_rate_hz) : rate;
+    if (!(refRate > 0)) return {valid: false, rate, localRef: refRate, dopplerBins: 0,
+      correlationSamples: 0, maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
+    const cpiSamples = Math.round(cpiSeconds * rate);
+    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / rate)));
+    const dopplerBins = 1 + 2 * positiveSteps;
+    if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
+      return {valid: false, rate, localRef: refRate, dopplerBins, correlationSamples: 0,
+        maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
+    const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+    const maxEffectiveDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    const scaleBin = (bin, up) => refRate === rate ? bin :
+      configProfiles.scaleDelayBin(bin, rate, refRate, up);
+    let maxDelayBins = refRate === rate ? maxEffectiveDelayBins :
+      Math.max(0, Math.floor(maxEffectiveDelayBins * refRate / rate));
+    while (maxDelayBins > 0 && scaleBin(maxDelayBins, true) > maxEffectiveDelayBins) maxDelayBins -= 1;
+    while (scaleBin(maxDelayBins + 1, true) <= maxEffectiveDelayBins) maxDelayBins += 1;
+    const rawGuard = config.process?.detection?.nGuard;
+    const effGuard = Number.isInteger(rawGuard) ?
+      (scaleNeighborhoods && refRate !== rate ? Math.ceil(rawGuard * rate / refRate) : rawGuard) : 0;
+    const minDelaySpan = Number.isInteger(rawGuard) ? 2 * effGuard + 3 : 2;
+    return {valid: maxDelayBins >= 2 && maxEffectiveDelayBins + 1 >= minDelaySpan,
+      tooLargeCorrelation: correlationSamples >= 64800,
+      rate, localRef: refRate, dopplerBins, correlationSamples, maxEffectiveDelayBins,
+      maxDelayBins, minDelaySpan, scaleBin};
+  }
   function searchWindowLimits(config, speedMps, cpi = config.process?.data?.cpi) {
     const captureRate = Number(config.capture?.fs),
       refRate = Number(config.process?.delay_reference_sample_rate_hz ?? captureRate),
@@ -56,27 +90,25 @@
     if (!(captureRate > 0) || !(refRate > 0) || !(frequency > 0) || !(speedMps > 0) || !(cpiSeconds > 0)) return null;
     const kmPerBin = c / refRate / 1000;
     const dopplerMax = Math.ceil((2 * speedMps * frequency / c) / 10) * 10;
-    const cpiSamples = Math.round(cpiSeconds * captureRate);
-    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / captureRate)));
-    const dopplerBins = 1 + 2 * positiveSteps;
-    if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
-      return {valid: false, captureRate, sampleRate: refRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
-        dopplerBins, correlationSamples: 0, maxEffectiveDelayBins: 0, maxDelayBins: 0, maxRangeKm: 0, minDelaySpan: 2};
-    const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    const maxEffectiveDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
-    const scaleBin = (bin, up) => refRate === captureRate ? bin :
-      configProfiles.scaleDelayBin(bin, captureRate, refRate, up);
-    let maxDelayBins = refRate === captureRate ? maxEffectiveDelayBins :
-      Math.max(0, Math.floor(maxEffectiveDelayBins * refRate / captureRate));
-    while (maxDelayBins > 0 && scaleBin(maxDelayBins, true) > maxEffectiveDelayBins) maxDelayBins -= 1;
-    while (scaleBin(maxDelayBins + 1, true) <= maxEffectiveDelayBins) maxDelayBins += 1;
-    const rawGuard = config.process?.detection?.nGuard;
-    const scaleNeighborhoods = config.process?.multi_illuminator?.enabled !== true;
-    const effGuard = Number.isInteger(rawGuard) ?
-      (scaleNeighborhoods && refRate !== captureRate ? Math.ceil(rawGuard * captureRate / refRate) : rawGuard) : 0;
-    const minDelaySpan = Number.isInteger(rawGuard) ? 2 * effGuard + 3 : 2;
+    const multiEnabled = config.process?.multi_illuminator?.enabled === true;
+    const rateLimits = [
+      rateWindowLimit(config, captureRate, !multiEnabled, dopplerMax, cpiSeconds),
+      ...enabledLaneRates(config).map(rate => rateWindowLimit(config, rate, true, dopplerMax, cpiSeconds))
+    ];
+    const invalid = rateLimits.find(entry => !entry.valid);
+    if (invalid) {
+      return {valid: false, tooLargeCorrelation: rateLimits.some(entry => entry.tooLargeCorrelation),
+        captureRate, sampleRate: refRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
+        dopplerBins: invalid.dopplerBins, correlationSamples: invalid.correlationSamples,
+        maxEffectiveDelayBins: invalid.maxEffectiveDelayBins, maxDelayBins: 0, maxRangeKm: 0,
+        minDelaySpan: invalid.minDelaySpan};
+    }
+    const bottleneck = rateLimits.reduce((best, entry) =>
+      entry.maxDelayBins < best.maxDelayBins ? entry : best, rateLimits[0]);
+    const maxDelayBins = bottleneck.maxDelayBins;
+    const minDelaySpan = Math.max(...rateLimits.map(entry => entry.minDelaySpan));
     let maxRangeKm = 0;
-    if (maxDelayBins >= 2 && maxEffectiveDelayBins + 1 >= minDelaySpan) {
+    if (maxDelayBins >= 2) {
       const exactKm = maxDelayBins * kmPerBin / 2;
       if (exactKm >= 1) {
         maxRangeKm = Math.floor(exactKm);
@@ -88,16 +120,18 @@
       }
       if (Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm = 0;
     }
-    return {valid: maxDelayBins >= 2 && maxRangeKm > 0, tooLargeCorrelation: correlationSamples >= 64800,
-      captureRate, sampleRate: refRate, frequency, cpiSeconds,
-      kmPerBin, dopplerMax, dopplerBins, correlationSamples, maxEffectiveDelayBins, maxDelayBins,
-      maxRangeKm, minDelaySpan};
+    return {valid: maxDelayBins >= 2 && maxRangeKm > 0,
+      tooLargeCorrelation: rateLimits.some(entry => entry.tooLargeCorrelation),
+      captureRate, sampleRate: refRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
+      dopplerBins: bottleneck.dopplerBins, correlationSamples: bottleneck.correlationSamples,
+      maxEffectiveDelayBins: bottleneck.maxEffectiveDelayBins, maxDelayBins,
+      maxRangeKm, minDelaySpan, rateLimits};
   }
   function searchWindowHint(config, cpiValue, rangeValue, speedValue) {
     const cpiSeconds = Number(cpiValue), rangeKm = Number(rangeValue), speedMps = Number(speedValue);
     const limits = searchWindowLimits(config, speedMps, cpiSeconds);
     if (!limits) return {warning: false, limits: null,
-      text: 'Enter CPI, maximum range (km), and maximum speed (m/s) to set delay and Doppler limits.'};
+      text: 'Enter CPI, maximum one-way range (km), and maximum speed (m/s) to set a ~2× bistatic excess-path window and Doppler limits.'};
     const fcMhz = (limits.frequency / 1e6).toFixed(1);
     const fsMsps = (limits.captureRate / 1e6).toFixed(2);
     if (!limits.valid) return {warning: true, limits,
@@ -106,8 +140,8 @@
         `At ${fcMhz} MHz and ${fsMsps} MS/s, ±${limits.dopplerMax} Hz leaves too few delay samples. Lower max speed, raise sample rate, or adjust CPI.`};
     const result = searchWindow(config, rangeKm, speedMps);
     if (result && result.delayMax > limits.maxDelayBins) return {warning: true, limits,
-      text: `${rangeKm} km needs ${result.delayMax} samples, exceeding the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit at ${fcMhz} MHz, ${fsMsps} MS/s, ±${limits.dopplerMax} Hz. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`};
-    const current = result ? `${rangeKm} km (${result.delayMax} samples), ±${result.dopplerMax} Hz · ` : '';
+      text: `${rangeKm} km one-way (~${(result.delayMax * result.kmPerBin).toFixed(1)} km excess path, ${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit at ${fcMhz} MHz, ${fsMsps} MS/s, ±${limits.dopplerMax} Hz. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`};
+    const current = result ? `${rangeKm} km one-way (~${(result.delayMax * result.kmPerBin).toFixed(1)} km excess path, ${result.delayMax} samples), ±${result.dopplerMax} Hz · ` : '';
     return {warning: false, limits,
       text: `${current}Max ${limits.maxRangeKm} km (${limits.maxDelayBins} samples) at ${fcMhz} MHz, ${fsMsps} MS/s, ${cpiSeconds} s CPI.`};
   }
@@ -119,28 +153,72 @@
   let wizardNotice = '';
   let wizardAutomatic = null;
   let wizardSnapshot = null;
+  let wizardStartedUnconfigured = false;
+  let wizardReceiverDraft = null;
+  let wizardTuningDraft = null;
+  let wizardSiteDraft = null;
   let wizardSearchDraft = null;
   let setupQueryHandled = false;
 
-  function ambiguityNeedsAdaptation(config) {
-    const fs = Number(config.capture?.fs), cpi = Number(config.process?.data?.cpi);
+  function cleanValueInInterval(low, high, matches) {
+    if (!(high > low) || !(high > 0)) return null;
+    const mid = (low + high) / 2;
+    for (const step of [100, 50, 10, 5, 1, 0.5, 0.1, 0.01, 0.001]) {
+      const start = Math.ceil((low - 1e-12) / step);
+      const end = Math.floor((high + 1e-12) / step);
+      if (end - start > 500) continue;
+      let best = null;
+      for (let k = start; k <= end; k++) {
+        const candidate = Number((k * step).toFixed(6));
+        if (candidate > 0 && matches(candidate) &&
+            (best === null || Math.abs(candidate - mid) < Math.abs(best - mid)))
+          best = candidate;
+      }
+      if (best !== null) return best;
+    }
+    return Number(mid.toFixed(3));
+  }
+
+  function hydratedSearchValues(config) {
     const amb = config.process?.ambiguity;
-    if (!(fs > 0) || !(cpi > 0) || !amb) return false;
+    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? config.capture?.fs);
+    const frequency = Number(config.capture?.fc);
+    const cpi = config.process?.data?.cpi;
+    if (!amb || !(sampleRate > 0) || !(frequency > 0) || ambiguityNeedsAdaptation(config)) return null;
+    const delayMax = Number(amb.delayMax);
+    const dopplerMag = Math.max(Math.abs(Number(amb.dopplerMin) || 0), Math.abs(Number(amb.dopplerMax) || 0));
+    if (!(delayMax > 0) || !(dopplerMag > 0)) return null;
+    const kmPerBin = c / sampleRate / 1000;
+    const rangeKm = cleanValueInInterval(Math.max(0, (delayMax - 1) * kmPerBin / 2), delayMax * kmPerBin / 2,
+      candidate => Math.ceil(2 * candidate / kmPerBin) === delayMax);
+    let speedMps = dopplerMag % 10 === 0 ?
+      cleanValueInInterval(Math.max(0, dopplerMag - 10) * c / (2 * frequency), dopplerMag * c / (2 * frequency),
+        candidate => Math.ceil((2 * candidate * frequency / c) / 10) * 10 === dopplerMag) : null;
+    if (speedMps === null)
+      speedMps = Math.max(10, Math.min(3000, Math.round(dopplerMag * c / (2 * frequency))));
+    if (!(rangeKm > 0) || !(speedMps > 0)) return null;
+    const limits = searchWindowLimits(config, speedMps, Number(cpi));
+    if (limits?.valid && delayMax > limits.maxDelayBins) return null;
+    return {cpi, rangeKm, speedMps};
+  }
+
+  function rateAmbiguityNeedsAdaptation(config, rate, scaleNeighborhoods) {
+    const cpi = Number(config.process?.data?.cpi);
+    if (!(rate > 0) || !(cpi > 0)) return false;
     let effective = config.process;
     if (config.process?.delay_reference_sample_rate_hz !== undefined) {
       try {
-        effective = configProfiles.effectiveDelayConfig(config, fs,
-          {scaleNeighborhoods: config.process?.multi_illuminator?.enabled !== true}).process;
+        effective = configProfiles.effectiveDelayConfig(config, rate, {scaleNeighborhoods}).process;
       } catch (_) { return true; }
       if ((effective.detection?.nGuard ?? 0) > 32 || (effective.detection?.nTrain ?? 0) > 127) return true;
     }
-    const cpiSamples = Math.round(cpi * fs);
+    const cpiSamples = Math.round(cpi * rate);
     if (cpiSamples < 2000) return true;
     const dMin = Number(effective.ambiguity?.delayMin), dMax = Number(effective.ambiguity?.delayMax);
     const fMin = Number(effective.ambiguity?.dopplerMin), fMax = Number(effective.ambiguity?.dopplerMax);
     if (!finite(dMin) || !finite(dMax) || !finite(fMin) || !finite(fMax) || dMin >= dMax || fMin >= fMax) return true;
     const middle = (fMin + fMax) / 2;
-    const positiveSteps = Math.max(0, Math.floor((fMax - middle) * (cpiSamples / fs)));
+    const positiveSteps = Math.max(0, Math.floor((fMax - middle) * (cpiSamples / rate)));
     const dopplerBins = 1 + 2 * positiveSteps;
     if (dopplerBins > cpiSamples || dopplerBins > 65535) return true;
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
@@ -158,52 +236,82 @@
     return false;
   }
 
+  function ambiguityNeedsAdaptation(config) {
+    const fs = Number(config.capture?.fs), cpi = Number(config.process?.data?.cpi);
+    const amb = config.process?.ambiguity;
+    if (!(fs > 0) || !(cpi > 0) || !amb) return false;
+    const multi = config.process?.multi_illuminator?.enabled === true;
+    if (rateAmbiguityNeedsAdaptation(config, fs, !multi)) return true;
+    return enabledLaneRates(config).some(rate => rateAmbiguityNeedsAdaptation(config, rate, true));
+  }
+
   function adaptProvisionalAmbiguity(config, api) {
     const fs = Number(config.capture?.fs);
     if (!(fs > 0) || !config.process?.ambiguity) return;
+    const multi = config.process?.multi_illuminator?.enabled === true;
+    const rateEntries = [{rate: fs, scaleNeighborhoods: !multi},
+      ...enabledLaneRates(config).map(rate => ({rate, scaleNeighborhoods: true}))];
     if (config.process.delay_reference_sample_rate_hz !== undefined) {
-      let refBroken = false;
-      try {
-        const eff = configProfiles.effectiveDelayConfig(config, fs,
-          {scaleNeighborhoods: config.process?.multi_illuminator?.enabled !== true}).process;
-        if ((eff.detection?.nGuard ?? 0) > 32 || (eff.detection?.nTrain ?? 0) > 127) refBroken = true;
-      } catch (_) { refBroken = true; }
+      const refBroken = rateEntries.some(entry => {
+        try {
+          const eff = configProfiles.effectiveDelayConfig(config, entry.rate,
+            {scaleNeighborhoods: entry.scaleNeighborhoods}).process;
+          return (eff.detection?.nGuard ?? 0) > 32 || (eff.detection?.nTrain ?? 0) > 127;
+        } catch (_) { return true; }
+      });
       if (refBroken) api.set(['process', 'delay_reference_sample_rate_hz'], fs);
     }
+    const minRate = Math.min(...rateEntries.map(entry => entry.rate));
     let cpi = Number(config.process.data?.cpi) || 0.5;
-    if (Math.round(cpi * fs) < 2000) {
-      cpi = Math.ceil((2000 / fs) * 100) / 100;
+    if (Math.round(cpi * minRate) < 2000) {
+      cpi = Math.ceil((2000 / minRate) * 100) / 100;
       api.set(['process', 'data', 'cpi'], cpi);
     }
-    const cpiSamples = Math.round(cpi * fs);
     const nGuard = Number.isInteger(config.process.detection?.nGuard) ? config.process.detection.nGuard : 4;
     const minCorr = Math.max(16, 2 * nGuard + 8);
-    const minDopplerBins = Math.max(1, Math.ceil(cpiSamples / 60000));
-    const maxDopplerBins = Math.max(3, Math.min(65535, Math.floor(cpiSamples / minCorr)));
-    const minDopplerHz = Math.max(10, Math.ceil(((Math.max(1, Math.ceil((minDopplerBins - 1) / 2))) / cpi) / 10) * 10);
-    const maxDopplerHz = Math.max(minDopplerHz, Math.floor((((maxDopplerBins - 1) / 2) / cpi) / 10) * 10);
+    let minDopplerHz = 10, maxDopplerHz = Infinity;
+    for (const entry of rateEntries) {
+      const cpiSamples = Math.round(cpi * entry.rate);
+      const minDopplerBins = Math.max(1, Math.ceil(cpiSamples / 60000));
+      const maxDopplerBins = Math.max(3, Math.min(65535, Math.floor(cpiSamples / minCorr)));
+      minDopplerHz = Math.max(minDopplerHz,
+        Math.ceil(((Math.max(1, Math.ceil((minDopplerBins - 1) / 2))) / cpi) / 10) * 10);
+      maxDopplerHz = Math.min(maxDopplerHz,
+        Math.floor((((maxDopplerBins - 1) / 2) / cpi) / 10) * 10);
+    }
+    maxDopplerHz = Math.max(minDopplerHz, maxDopplerHz);
     const currentDoppler = Math.max(Math.abs(Number(config.process.ambiguity.dopplerMin) || 0),
       Math.abs(Number(config.process.ambiguity.dopplerMax) || 0)) || 300;
     const nextDoppler = Math.min(maxDopplerHz, Math.max(minDopplerHz, currentDoppler));
-    const positiveSteps = Math.max(0, Math.floor(nextDoppler * (cpiSamples / fs)));
-    const dopplerBins = 1 + 2 * positiveSteps;
-    const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    const maxDelay = Math.max(2 * nGuard + 4, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
-    let refRate = Number(config.process.delay_reference_sample_rate_hz ?? fs);
-    if (refRate !== fs && refRate < fs) {
-      const scaledMax = configProfiles.scaleDelayBin(Math.max(2 * nGuard + 4, Math.floor(maxDelay * refRate / fs)), fs, refRate, true);
-      if (scaledMax > maxDelay) {
-        api.set(['process', 'delay_reference_sample_rate_hz'], fs);
-        refRate = fs;
-      }
+    let refRate = config.process.delay_reference_sample_rate_hz !== undefined ?
+      Number(config.process.delay_reference_sample_rate_hz) : null;
+    const minMaxRaw = () => rateEntries.reduce((limit, entry) => {
+      const cpiSamples = Math.round(cpi * entry.rate);
+      const positiveSteps = Math.max(0, Math.floor(nextDoppler * (cpiSamples / entry.rate)));
+      const dopplerBins = 1 + 2 * positiveSteps;
+      const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+      const maxDelay = Math.max(2 * nGuard + 4, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+      const localRef = refRate ?? entry.rate;
+      const effGuard = entry.scaleNeighborhoods && localRef !== entry.rate ?
+        Math.ceil(nGuard * entry.rate / localRef) : nGuard;
+      const minSpanRaw = localRef === entry.rate ? (2 * effGuard + 4) :
+        Math.max(2 * nGuard + 4, Math.ceil((2 * effGuard + 4) * localRef / entry.rate));
+      const rawBound = localRef === entry.rate ? maxDelay : Math.max(1, Math.floor(maxDelay * localRef / entry.rate));
+      return {maxRaw: Math.min(limit.maxRaw, rawBound), minSpan: Math.max(limit.minSpan, minSpanRaw),
+        brokenRef: limit.brokenRef || (localRef !== entry.rate && localRef < entry.rate &&
+          configProfiles.scaleDelayBin(Math.max(2 * nGuard + 4, rawBound), entry.rate, localRef, true) > maxDelay)};
+    }, {maxRaw: Infinity, minSpan: 2 * nGuard + 4, brokenRef: false});
+    let bounds = minMaxRaw();
+    if (refRate !== null && bounds.brokenRef) {
+      api.set(['process', 'delay_reference_sample_rate_hz'], fs);
+      refRate = fs;
+      bounds = minMaxRaw();
     }
-    const toRaw = eff => refRate === fs ? eff : Math.max(1, Math.floor(eff * refRate / fs));
-    const maxRawDelay = refRate === fs ? Math.max(2 * nGuard + 4, maxDelay) :
-      Math.max(1, toRaw(maxDelay));
+    const maxRawDelay = Math.max(bounds.minSpan, bounds.maxRaw);
     const curMin = Number(config.process.ambiguity.delayMin ?? 0);
     const curMax = Number(config.process.ambiguity.delayMax ?? 100);
     const nextDelayMin = Math.max(-maxRawDelay, Math.min(0, finite(curMin) ? curMin : 0));
-    const nextDelayMax = Math.max(Math.min(maxRawDelay, Math.max(2 * nGuard + 4, nextDelayMin + 2 * nGuard + 3)),
+    const nextDelayMax = Math.max(Math.min(maxRawDelay, Math.max(bounds.minSpan, nextDelayMin + bounds.minSpan - 1)),
       Math.min(maxRawDelay, finite(curMax) && curMax > 0 ? curMax : Math.min(maxRawDelay, 100)));
     api.set(['process', 'ambiguity', 'delayMin'], nextDelayMin);
     api.set(['process', 'ambiguity', 'delayMax'], nextDelayMax);
@@ -282,6 +390,12 @@
     adsb: true,
     clips: true
   });
+  const automaticFromConfig = (cfg = {}) => ({
+    detection: cfg.process?.detection?.enable === undefined ? true : Boolean(cfg.process.detection.enable),
+    tracker: cfg.process?.tracker?.enable === undefined ? true : Boolean(cfg.process.tracker.enable),
+    adsb: cfg.truth?.adsb?.enabled === undefined ? true : Boolean(cfg.truth.adsb.enabled),
+    clips: cfg.capture?.aircraft_clips?.enabled === undefined ? true : Boolean(cfg.capture.aircraft_clips.enabled)
+  });
 
   function receiverHardwareReady(device = {}) {
     if (device.type === 'HackRF')
@@ -333,12 +447,14 @@
           '<p class="setup-wizard-readiness warning"><strong>Hardware identity required.</strong> Complete the receiver fields below before continuing.</p>';
       const device = config.capture?.device || {};
       const cleanSerial = value => /^(?:REFERENCE|SURVEILLANCE)_DEVICE_SERIAL_NUMBER$/i.test(String(value || '').trim()) ? '' : value;
+      const receiverValue = (key, fallback) => wizardReceiverDraft?.[key] !== undefined ?
+        wizardReceiverDraft[key] : fallback;
       const hardwareFields = device.type === 'HackRF' ?
-        `<div class="setup-wizard-fields"><label class="setup-wizard-field">Reference HackRF serial<input data-receiver-field="serial.0" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? cleanSerial(device.serial[0]) : '')}"></label><label class="setup-wizard-field">Surveillance HackRF serial<input data-receiver-field="serial.1" placeholder="Hex serial or unique suffix" value="${valueAttr(Array.isArray(device.serial) ? cleanSerial(device.serial[1]) : '')}"></label></div>` :
+        `<div class="setup-wizard-fields"><label class="setup-wizard-field">Reference HackRF serial<input data-receiver-field="serial.0" placeholder="Hex serial or unique suffix" value="${valueAttr(receiverValue('serial.0', Array.isArray(device.serial) ? cleanSerial(device.serial[0]) : ''))}"></label><label class="setup-wizard-field">Surveillance HackRF serial<input data-receiver-field="serial.1" placeholder="Hex serial or unique suffix" value="${valueAttr(receiverValue('serial.1', Array.isArray(device.serial) ? cleanSerial(device.serial[1]) : ''))}"></label></div>` :
         !hardwareReady && device.type === 'Usrp' ?
-          `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(device.address || 'type=b200')}"></label><label class="setup-wizard-field">USRP subdevice<input data-receiver-field="subdev" placeholder="A:A A:B" value="${valueAttr(device.subdev || 'A:A A:B')}"></label></div>` :
+          `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(receiverValue('address', device.address || 'type=b200'))}"></label><label class="setup-wizard-field">USRP subdevice<input data-receiver-field="subdev" placeholder="A:A A:B" value="${valueAttr(receiverValue('subdev', device.subdev || 'A:A A:B'))}"></label></div>` :
         !hardwareReady && device.type === 'Kraken' ?
-          `<div class="setup-wizard-fields"><label class="setup-wizard-field">Heimdall host<input data-receiver-field="heimdall.host" placeholder="127.0.0.1" value="${valueAttr(device.heimdall?.host || '127.0.0.1')}"></label><label class="setup-wizard-field">IQ stream port<input data-receiver-field="heimdall.port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.port || 8091)}"></label><label class="setup-wizard-field">Control port<input data-receiver-field="heimdall.control_port" type="number" min="1" max="65535" value="${valueAttr(device.heimdall?.control_port || 8092)}"></label></div>` : '';
+          `<div class="setup-wizard-fields"><label class="setup-wizard-field">Heimdall host<input data-receiver-field="heimdall.host" placeholder="127.0.0.1" value="${valueAttr(receiverValue('heimdall.host', device.heimdall?.host || '127.0.0.1'))}"></label><label class="setup-wizard-field">IQ stream port<input data-receiver-field="heimdall.port" type="number" min="1" max="65535" value="${valueAttr(receiverValue('heimdall.port', device.heimdall?.port || 8091))}"></label><label class="setup-wizard-field">Control port<input data-receiver-field="heimdall.control_port" type="number" min="1" max="65535" value="${valueAttr(receiverValue('heimdall.control_port', device.heimdall?.control_port || 8092))}"></label></div>` : '';
       const conflicts = receiverTransitionConflicts(config);
       const conflictSummary = conflicts.length ?
         conflicts.join('; ').replace(/^[a-z]/, ch => ch.toUpperCase()) : '';
@@ -350,13 +466,23 @@
     if (index === 1) {
       const rates = profiles.find(profile => profile.type === config.capture?.device?.type)?.sampleRates || {};
       const values = rates.values || rates.suggestions || [];
-      const rateControl = rates.values ? `<select data-wizard-fs>${values.includes(config.capture?.fs) ? '' : `<option selected value="${valueAttr(config.capture?.fs / 1e6)}">${valueAttr(config.capture?.fs / 1e6)} MS/s (saved; unsupported)</option>`}${values.map(rate =>
-        `<option value="${rate / 1e6}"${rate === config.capture?.fs ? ' selected' : ''}>${rate / 1e6} MS/s</option>`).join('')}</select>` :
-        `<input data-wizard-fs type="number" min="${(rates.min || 1) / 1e6}"${rates.max ? ` max="${rates.max / 1e6}"` : ''} step="0.000001" list="wizard-rates" value="${valueAttr(Number(config.capture?.fs || 0) / 1e6)}"><datalist id="wizard-rates">${values.map(rate => `<option value="${rate / 1e6}"></option>`).join('')}</datalist>`;
-      return `<h2>Set frequency and sample rate</h2><div class="setup-wizard-fields"><label class="setup-wizard-field">Center frequency (MHz)<input data-wizard-fc type="number" min="0.000001" step="0.000001" value="${valueAttr(Number(config.capture?.fc || 0) / 1e6)}"></label><label class="setup-wizard-field">Sample rate per input (MS/s)${rateControl}</label></div><p>Rates must match hardware readback; suggestions do not guarantee host throughput. Direct input uses the full band. Configure optional RF channel extraction in Settings before starting.</p>`;
+      const fcDisplay = wizardTuningDraft ? wizardTuningDraft.fc : Number(config.capture?.fc || 0) / 1e6;
+      const fsDisplay = wizardTuningDraft ? wizardTuningDraft.fs : Number(config.capture?.fs || 0) / 1e6;
+      const fsMatched = wizardTuningDraft ?
+        values.some(rate => String(rate / 1e6) === String(fsDisplay)) :
+        values.includes(config.capture?.fs);
+      const rateControl = rates.values ? `<select data-wizard-fs>${fsMatched ? '' : `<option selected value="${valueAttr(fsDisplay)}">${valueAttr(fsDisplay)} MS/s (saved; unsupported)</option>`}${values.map(rate =>
+        `<option value="${rate / 1e6}"${(wizardTuningDraft ? String(rate / 1e6) === String(fsDisplay) : rate === config.capture?.fs) ? ' selected' : ''}>${rate / 1e6} MS/s</option>`).join('')}</select>` :
+        `<input data-wizard-fs type="number" min="${(rates.min || 1) / 1e6}"${rates.max ? ` max="${rates.max / 1e6}"` : ''} step="0.000001" list="wizard-rates" value="${valueAttr(fsDisplay)}"><datalist id="wizard-rates">${values.map(rate => `<option value="${rate / 1e6}"></option>`).join('')}</datalist>`;
+      return `<h2>Set frequency and sample rate</h2><div class="setup-wizard-fields"><label class="setup-wizard-field">Center frequency (MHz)<input data-wizard-fc type="number" min="0.000001" step="0.000001" value="${valueAttr(fcDisplay)}"></label><label class="setup-wizard-field">Sample rate per input (MS/s)${rateControl}</label></div><p>Rates must match hardware readback; suggestions do not guarantee host throughput. Direct input uses the full band. Configure optional RF channel extraction in Settings before starting.</p>`;
     }
     if (index === 2) {
-      const site = (role, title) => { const item = config.location?.[role] || {}; return `<fieldset class="setup-wizard-site"><legend>${title}</legend><label>Name<input data-site="${role}.name" value="${valueAttr(item.name)}"></label><label>Latitude<input data-site="${role}.latitude" type="number" min="-90" max="90" step="any" value="${valueAttr(item.latitude)}"></label><label>Longitude<input data-site="${role}.longitude" type="number" min="-180" max="180" step="any" value="${valueAttr(item.longitude)}"></label><label>Altitude (m)<input data-site="${role}.altitude" type="number" step="any" value="${valueAttr(item.altitude)}"></label></fieldset>`; };
+      const site = (role, title) => {
+        const item = config.location?.[role] || {};
+        const val = key => wizardSiteDraft?.[`${role}.${key}`] !== undefined ?
+          wizardSiteDraft[`${role}.${key}`] : item[key];
+        return `<fieldset class="setup-wizard-site"><legend>${title}</legend><label>Name<input data-site="${role}.name" value="${valueAttr(val('name'))}"></label><label>Latitude<input data-site="${role}.latitude" type="number" min="-90" max="90" step="any" value="${valueAttr(val('latitude'))}"></label><label>Longitude<input data-site="${role}.longitude" type="number" min="-180" max="180" step="any" value="${valueAttr(val('longitude'))}"></label><label>Altitude (m)<input data-site="${role}.altitude" type="number" step="any" value="${valueAttr(val('altitude'))}"></label></fieldset>`;
+      };
       const perLaneTx = config.process?.multi_illuminator?.enabled === true &&
         !configuredSite(config.location?.tx) && configuredTransmitters(config);
       const txPanel = perLaneTx ?
@@ -365,19 +491,23 @@
       return `<h2>Locate the receiver and illuminator</h2><div class="setup-wizard-sites">${site('rx', 'Receiver site')}${txPanel}</div>`;
     }
     if (index === 3) {
-      const cpiValue = wizardSearchDraft ? wizardSearchDraft.cpi : config.process?.data?.cpi;
-      const speedValue = wizardSearchDraft ? wizardSearchDraft.speedMps : 300;
+      const hydrated = !wizardStartedUnconfigured && wizardSearchDraft === null ?
+        hydratedSearchValues(config) : null;
+      const cpiValue = wizardSearchDraft ? wizardSearchDraft.cpi :
+        (hydrated ? hydrated.cpi : config.process?.data?.cpi);
+      const speedValue = wizardSearchDraft ? wizardSearchDraft.speedMps :
+        (hydrated ? hydrated.speedMps : 300);
       const limits = searchWindowLimits(config, Number(speedValue), Number(cpiValue));
       const rangeValue = wizardSearchDraft ? wizardSearchDraft.rangeKm :
-        (limits?.valid ? Math.min(50, limits.maxRangeKm) : 50);
+        (hydrated ? hydrated.rangeKm : (limits?.valid ? Math.min(50, limits.maxRangeKm) : 50));
       const maxRangeAttr = limits?.valid ? limits.maxRangeKm : 1000;
-      const minRangeAttr = limits?.valid && limits.maxRangeKm < 1 ? 0.1 : 1;
+      const minRangeAttr = !limits || !limits.valid || limits.maxRangeKm >= 0.1 ? 0.1 : 1;
       const hint = searchWindowHint(config, cpiValue, rangeValue, speedValue);
-      return `<h2 title="Range and speed set the delay and Doppler limits.">Choose the radar search</h2><div class="setup-wizard-fields"><label class="setup-wizard-field">CPI (seconds)<input data-wizard-cpi type="number" min="0.01" step="0.01" value="${valueAttr(cpiValue)}"></label><label class="setup-wizard-field">Maximum range (km)<input data-wizard-range type="number" min="${minRangeAttr}" max="${maxRangeAttr}" step="any" value="${valueAttr(rangeValue)}"></label><label class="setup-wizard-field">Maximum speed (m/s)<input data-wizard-speed type="number" min="10" max="3000" value="${valueAttr(speedValue)}"></label></div><p class="setup-wizard-hint${hint.warning ? ' warning' : ''}" data-wizard-search-hint>${escape(hint.text)}</p>`;
+      return `<h2 title="One-way range sets a ~2× bistatic excess-path delay window.">Choose the radar search</h2><p class="setup-wizard-hint">Maximum one-way range sets a ~2× bistatic excess-path delay window.</p><div class="setup-wizard-fields"><label class="setup-wizard-field">CPI (seconds)<input data-wizard-cpi type="number" min="0.01" step="0.01" value="${valueAttr(cpiValue)}"></label><label class="setup-wizard-field">Maximum one-way range (km)<input data-wizard-range type="number" min="${minRangeAttr}" max="${maxRangeAttr}" step="any" value="${valueAttr(rangeValue)}"></label><label class="setup-wizard-field">Maximum speed (m/s)<input data-wizard-speed type="number" min="10" max="3000" step="any" value="${valueAttr(speedValue)}"></label></div><p class="setup-wizard-hint${hint.warning ? ' warning' : ''}" data-wizard-search-hint>${escape(hint.text)}</p>`;
     }
     if (index === 4) return `<h2>Review storage</h2><div class="setup-wizard-summary"><strong>Storage estimate</strong><span>${estimate.clipLabel}</span><span>Manual IQ: ${formatBytes(estimate.manualHour)} per hour</span><span>Aircraft clip: about ${formatBytes(estimate.clip)} each</span></div>`;
     const checks = wizardChecks(config, profiles).slice(0, 5);
-    const automatic = wizardAutomatic || recommendedAutomatic();
+    const automatic = wizardAutomatic || automaticFromConfig(config);
     const receiverLabel = profiles.find(profile => profile.type === config.capture?.device?.type)?.label || config.capture?.device?.type || 'Unconfigured';
     const option = (key, label) => `<label><input data-wizard-automatic="${key}" type="checkbox"${checked(automatic[key])}><span>${label}</span><strong class="setup-recommended">RECOMMENDED</strong></label>`;
     return `<h2>Review setup</h2><p>Finish applies these settings and starts the radar.</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : escape(item.detail || 'Needs attention')}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
@@ -398,7 +528,10 @@
     target.appendChild(dialog);
     const close = (revert = false) => {
       const snapshot = wizardSnapshot;
-      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardSearchDraft = null; wizardError = ''; wizardNotice = '';
+      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardStartedUnconfigured = false;
+      wizardReceiverDraft = null; wizardTuningDraft = null; wizardSiteDraft = null; wizardSearchDraft = null;
+      wizardError = ''; wizardNotice = '';
+      if (revert) wizardVisited.clear();
       if (typeof dialog.close === 'function') dialog.close(); dialog.remove();
       if (revert && snapshot && typeof api.restoreDraft === 'function') api.restoreDraft(snapshot);
       target.querySelector('[data-start-setup]')?.focus();
@@ -407,9 +540,25 @@
     dialog.querySelector('[data-wizard-receiver]')?.addEventListener('change', event => {
       wizardError = '';
       wizardNotice = '';
-      wizardSearchDraft = null;
+      wizardReceiverDraft = null; wizardTuningDraft = null; wizardSiteDraft = null; wizardSearchDraft = null;
       api.switchReceiver(event.currentTarget.value);
     });
+    dialog.querySelectorAll('[data-receiver-field]').forEach(input => input.addEventListener('input', () => {
+      wizardReceiverDraft = {...(wizardReceiverDraft || {}), [input.dataset.receiverField]: input.value};
+    }));
+    if (wizardStep === 1) {
+      const fcInput = dialog.querySelector('[data-wizard-fc]');
+      const fsInput = dialog.querySelector('[data-wizard-fs]');
+      const syncTuning = () => { wizardTuningDraft = {fc: fcInput?.value || '', fs: fsInput?.value || ''}; };
+      fcInput?.addEventListener('input', syncTuning);
+      fsInput?.addEventListener('input', syncTuning);
+      fsInput?.addEventListener('change', syncTuning);
+    }
+    if (wizardStep === 2) {
+      dialog.querySelectorAll('[data-site]').forEach(input => input.addEventListener('input', () => {
+        wizardSiteDraft = {...(wizardSiteDraft || {}), [input.dataset.site]: input.value};
+      }));
+    }
     dialog.querySelector('[data-wizard-adapt-receiver]')?.addEventListener('click', () => {
       wizardError = '';
       const device = config.capture?.device || {};
@@ -486,7 +635,7 @@
         if (Number(device.lnaState) > maxLna) api.set(['capture', 'device', 'lnaState'], maxLna);
       }
       if (ambiguityNeedsAdaptation(config)) adaptProvisionalAmbiguity(config, api);
-      wizardSearchDraft = null;
+      wizardReceiverDraft = null; wizardTuningDraft = null; wizardSiteDraft = null; wizardSearchDraft = null;
       wizardNotice = 'Incompatible settings from the previous receiver were adjusted for this draft.';
       api.refresh();
     });
@@ -500,6 +649,7 @@
     }));
     dialog.querySelectorAll('[data-wizard-automatic]').forEach(input =>
       input.addEventListener('change', () => {
+        if (!wizardAutomatic) wizardAutomatic = automaticFromConfig(config);
         const key = input.dataset.wizardAutomatic;
         wizardAutomatic[key] = input.checked;
         if (key === 'detection' && !input.checked) {
@@ -522,11 +672,11 @@
       const speedInput = dialog.querySelector('[data-wizard-speed]');
       const hintNode = dialog.querySelector('[data-wizard-search-hint]');
       const syncSearchHint = () => {
-        wizardSearchDraft = {cpi: cpiInput.value, rangeKm: rangeInput.value, speedMps: speedInput.value};
+        wizardSearchDraft = {cpi: cpiInput.value, rangeKm: rangeInput.value, speedMps: speedInput.value, dirty: true};
         const hint = searchWindowHint(config, cpiInput.value, rangeInput.value, speedInput.value);
         if (hint.limits?.valid) {
           rangeInput.max = String(hint.limits.maxRangeKm);
-          rangeInput.min = String(hint.limits.maxRangeKm < 1 ? 0.1 : 1);
+          rangeInput.min = String(hint.limits.maxRangeKm >= 0.1 ? 0.1 : 1);
         }
         if (hintNode) {
           hintNode.textContent = hint.text;
@@ -549,7 +699,10 @@
       if (wizardStep === 0) {
         const type = dialog.querySelector('[data-wizard-receiver]').value;
         if (!type) throw new Error('Choose a receiver before continuing.');
-        if (type !== config.capture?.device?.type) await api.switchReceiver(type);
+        if (type !== config.capture?.device?.type) {
+          wizardSearchDraft = null;
+          await api.switchReceiver(type);
+        }
         dialog.querySelectorAll('[data-receiver-field]').forEach(input => {
           const path = input.dataset.receiverField.split('.').map(part =>
             /^\d+$/.test(part) ? Number(part) : part);
@@ -566,6 +719,8 @@
         const fsHz = fsRaw === '' ? NaN : configProfiles.scaledInputNumber(fsRaw, 1e6);
         if (!finite(fcHz) || fcHz <= 0) throw new Error('Enter a valid center frequency in MHz.');
         if (!finite(fsHz) || fsHz <= 0) throw new Error('Enter a valid sample rate in MS/s.');
+        const prevFc = Number(config.capture?.fc);
+        const prevFs = Number(config.capture?.fs);
         api.set(['capture','fc'], fcHz);
         api.set(['capture','fs'], fsHz);
         if (config.capture?.device?.type === 'RspDuo') {
@@ -574,7 +729,7 @@
             api.set(['capture', 'device', 'lnaState'], maxLna);
         }
         if (ambiguityNeedsAdaptation(config)) adaptProvisionalAmbiguity(config, api);
-        wizardSearchDraft = null;
+        if (fcHz !== prevFc || fsHz !== prevFs) wizardSearchDraft = null;
         wizardVisited.add(1);
       } else if (wizardStep === 2) {
         const siteInputs = [...dialog.querySelectorAll('[data-site]')];
@@ -597,7 +752,11 @@
         const cpiRaw = dialog.querySelector('[data-wizard-cpi]').value;
         const rangeRaw = dialog.querySelector('[data-wizard-range]').value;
         const speedRaw = dialog.querySelector('[data-wizard-speed]').value;
-        wizardSearchDraft = {cpi: cpiRaw, rangeKm: rangeRaw, speedMps: speedRaw};
+        const prevDirty = wizardSearchDraft?.dirty === true;
+        const hasDisplayedModel = wizardSearchDraft ? true : Boolean(hydratedSearchValues(config));
+        const untouchedValid = !wizardStartedUnconfigured && !prevDirty && hasDisplayedModel &&
+          config.process?.ambiguity && !ambiguityNeedsAdaptation(config);
+        wizardSearchDraft = {cpi: cpiRaw, rangeKm: rangeRaw, speedMps: speedRaw, dirty: prevDirty};
         const cpiValue = Number(cpiRaw), rangeKm = Number(rangeRaw), speedMps = Number(speedRaw);
         if (!finite(cpiValue) || cpiValue <= 0)
           throw new Error('Enter a positive CPI in seconds.');
@@ -605,39 +764,57 @@
           throw new Error('Enter a positive maximum range in km.');
         if (!finite(speedMps) || speedMps <= 0)
           throw new Error('Enter a positive maximum speed in m/s.');
-        const limits = searchWindowLimits(config, speedMps, cpiValue);
-        const result = searchWindow(config, rangeKm, speedMps);
-        if (limits && !limits.valid)
-          throw new Error(limits.tooLargeCorrelation ?
-            `Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) exceeds the correlation FFT size limit for this sample rate and CPI. Raise max speed, lower sample rate, or shorten CPI.` :
-            `Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) leaves too few delay samples for this frequency, sample rate, and CPI. Lower max speed or raise sample rate.`);
-        if (limits && result && result.delayMax > limits.maxDelayBins)
-          throw new Error(`Maximum range ${rangeKm} km (${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit for this frequency, sample rate, and speed. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`);
-        const scaleBin = (bin, up) => !limits || limits.sampleRate === limits.captureRate ? bin :
-          configProfiles.scaleDelayBin(bin, limits.captureRate, limits.sampleRate, up);
-        const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
-        const maxNegBin = limits ? -limits.maxDelayBins : rawDelayMin;
-        const nextDelayMin = limits && result &&
-          (Math.abs(scaleBin(rawDelayMin, false)) > limits.maxEffectiveDelayBins || rawDelayMin >= result.delayMax) ?
-          Math.min(0, Math.max(maxNegBin, rawDelayMin)) : rawDelayMin;
-        if (limits && result) {
-          const effSpan = scaleBin(result.delayMax, true) - scaleBin(nextDelayMin, false) + 1;
-          if (effSpan < limits.minDelaySpan)
-            throw new Error(`Maximum range ${rangeKm} km creates only ${effSpan} delay bins, which is too narrow for the detector guard window (need at least ${limits.minDelaySpan} bins). Increase maximum range.`);
-        }
-        api.set(['process','data','cpi'], cpiValue);
-        if (result) {
-          if (config.process?.ambiguity && nextDelayMin !== rawDelayMin)
-            api.set(['process','ambiguity','delayMin'], nextDelayMin);
-          api.set(['process','ambiguity','delayMax'], result.delayMax);
-          api.set(['process','ambiguity','dopplerMin'], -result.dopplerMax);
-          api.set(['process','ambiguity','dopplerMax'], result.dopplerMax);
-          if (config.process?.detection && Number(config.process.detection.minDelay) > result.delayMax)
-            api.set(['process','detection','minDelay'], result.delayMax);
-          if (config.process?.detection && Number(config.process.detection.minDelay) < nextDelayMin)
-            api.set(['process','detection','minDelay'], nextDelayMin);
-          if (config.process?.detection && Number(config.process.detection.minDoppler) > result.dopplerMax)
-            api.set(['process','detection','minDoppler'], result.dopplerMax);
+        if (!untouchedValid) {
+          const limits = searchWindowLimits(config, speedMps, cpiValue);
+          const result = searchWindow(config, rangeKm, speedMps);
+          if (limits && !limits.valid)
+            throw new Error(limits.tooLargeCorrelation ?
+              `Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) exceeds the correlation FFT size limit for this sample rate and CPI. Raise max speed, lower sample rate, or shorten CPI.` :
+              `Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) leaves too few delay samples for this frequency, sample rate, and CPI. Lower max speed or raise sample rate.`);
+          if (limits && result && result.delayMax > limits.maxDelayBins)
+            throw new Error(`Maximum range ${rangeKm} km (${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit for this frequency, sample rate, and speed. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`);
+          const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
+          const maxNegBin = limits ? -limits.maxDelayBins : rawDelayMin;
+          const scaleBin = (bin, up) => !limits || limits.sampleRate === limits.captureRate ? bin :
+            configProfiles.scaleDelayBin(bin, limits.captureRate, limits.sampleRate, up);
+          const negLimitEntries = limits?.rateLimits || (limits ? [{scaleBin, maxEffectiveDelayBins: limits.maxEffectiveDelayBins}] : []);
+          const exceedsNegLimit = negLimitEntries.some(entry =>
+            Math.abs(entry.scaleBin(rawDelayMin, false)) > entry.maxEffectiveDelayBins);
+          const nextDelayMin = limits && result && (exceedsNegLimit || rawDelayMin >= result.delayMax) ?
+            Math.min(0, Math.max(maxNegBin, rawDelayMin)) : rawDelayMin;
+          if (limits && result) {
+            const spanChecks = limits.rateLimits || [{localRef: limits.sampleRate, rate: limits.captureRate,
+              minDelaySpan: limits.minDelaySpan, scaleBin}];
+            for (const entry of spanChecks) {
+              const effSpan = entry.scaleBin(result.delayMax, true) - entry.scaleBin(nextDelayMin, false) + 1;
+              if (effSpan < entry.minDelaySpan)
+                throw new Error(`Maximum range ${rangeKm} km creates only ${effSpan} delay bins, which is too narrow for the detector guard window (need at least ${entry.minDelaySpan} bins). Increase maximum range.`);
+            }
+          }
+          api.set(['process','data','cpi'], cpiValue);
+          if (result) {
+            if (config.process?.ambiguity && nextDelayMin !== rawDelayMin)
+              api.set(['process','ambiguity','delayMin'], nextDelayMin);
+            api.set(['process','ambiguity','delayMax'], result.delayMax);
+            api.set(['process','ambiguity','dopplerMin'], -result.dopplerMax);
+            api.set(['process','ambiguity','dopplerMax'], result.dopplerMax);
+            if (config.process?.detection && Number(config.process.detection.minDelay) > result.delayMax)
+              api.set(['process','detection','minDelay'], result.delayMax);
+            if (config.process?.detection && Number(config.process.detection.minDelay) < nextDelayMin)
+              api.set(['process','detection','minDelay'], nextDelayMin);
+            if (config.process?.detection && Number(config.process.detection.minDoppler) > result.dopplerMax)
+              api.set(['process','detection','minDoppler'], result.dopplerMax);
+            if (config.process?.clutter && config.process.clutter.followAmbiguity === false) {
+              const rawCMin = config.process.clutter.delayMin;
+              const rawCMax = config.process.clutter.delayMax;
+              const cMin = finite(Number(rawCMin)) ? Number(rawCMin) : nextDelayMin;
+              const clampedMin = Math.max(nextDelayMin, Math.min(result.delayMax, cMin));
+              const cMax = finite(Number(rawCMax)) ? Number(rawCMax) : result.delayMax + 1;
+              const clampedMax = Math.max(clampedMin + 1, Math.min(result.delayMax + 1, cMax));
+              if (clampedMin !== rawCMin) api.set(['process','clutter','delayMin'], clampedMin);
+              if (clampedMax !== rawCMax) api.set(['process','clutter','delayMax'], clampedMax);
+            }
+          }
         }
         wizardVisited.add(3);
       } else if (wizardStep === 4) {
@@ -646,11 +823,29 @@
         const ready = wizardChecks(config, api.receiverProfiles()).slice(0, 5)
           .every(item => item.complete);
         if (!ready) throw new Error('Complete every required setup step before starting the radar.');
-        const automatic = wizardAutomatic || recommendedAutomatic();
-        api.set(['process','detection','enable'], automatic.detection);
-        api.set(['process','tracker','enable'], automatic.tracker);
-        if (!automatic.tracker && config.process?.tracker?.initiate?.doppler_ridge_clutter?.enable === true)
-          api.set(['process','tracker','initiate','doppler_ridge_clutter','enable'], false);
+        const automatic = wizardAutomatic || automaticFromConfig(config);
+        const enableDetection = automatic.detection;
+        const enableTracker = automatic.detection && automatic.tracker;
+        api.set(['process','detection','enable'], enableDetection);
+        api.set(['process','tracker','enable'], enableTracker);
+        if (!enableDetection || !enableTracker) {
+          const nextProcess = JSON.parse(JSON.stringify(config.process || {}));
+          nextProcess.detection = {...(nextProcess.detection || {}), enable: enableDetection};
+          nextProcess.tracker = {...(nextProcess.tracker || {}), enable: enableTracker};
+          configProfiles.cleanupDisabledFeatureDependents(nextProcess, {
+            replay: config.capture?.replay?.state === true,
+            includeSubFields: !enableDetection
+          });
+          const syncDiffs = (cur, nextObj, prefix) => {
+            if (!nextObj || typeof nextObj !== 'object' || Array.isArray(nextObj)) return;
+            for (const [k, v] of Object.entries(nextObj)) {
+              if (v !== null && typeof v === 'object' && !Array.isArray(v))
+                syncDiffs(cur?.[k], v, [...prefix, k]);
+              else if (cur?.[k] !== v) api.set([...prefix, k], v);
+            }
+          };
+          syncDiffs(config.process, nextProcess, ['process']);
+        }
         api.set(['truth','adsb','enabled'], automatic.adsb);
         if (config.capture?.aircraft_clips)
           api.set(['capture','aircraft_clips','enabled'], automatic.clips);
@@ -658,20 +853,35 @@
         if (saved === false) throw new Error(api.saveError?.() ||
           'VectorWarp could not apply the completed setup. Cancel to review Settings, then try again.');
         close(false); advance = false;
+        api.refresh?.();
       }
       if (advance) {
         const saved = await api.saveStep();
         if (saved === false) throw new Error(api.saveError?.() ||
           'This step could not be saved. Correct the highlighted setting and try again.');
         wizardSnapshot = JSON.parse(JSON.stringify(api.getConfig()));
-        if (wizardStep === 3) wizardSearchDraft = null;
+        if (wizardStep === 0) wizardReceiverDraft = null;
+        if (wizardStep === 1) wizardTuningDraft = null;
+        if (wizardStep === 2) wizardSiteDraft = null;
+        if (wizardStep === 3) {
+          wizardStartedUnconfigured = false;
+          if (wizardSearchDraft) wizardSearchDraft.dirty = false;
+        }
         wizardNotice = '';
         wizardStep += 1;
         api.refresh();
       }
       } catch (error) {
         wizardError = error?.message || 'This setup step could not be saved.';
-        api.refresh();
+        if (errorNode) {
+          errorNode.textContent = wizardError;
+          errorNode.hidden = false;
+          errorNode.tabIndex = -1;
+          errorNode.focus({preventScroll: true});
+          errorNode.scrollIntoView?.({block: 'center'});
+        }
+        next.disabled = false;
+        next.textContent = wizardStep === checks.length - 1 ? 'Finish & Start radar' : 'Save step & Continue';
       } finally { wizardBusy = false; }
     });
     if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
@@ -704,14 +914,17 @@
     startButton.addEventListener('click', async event => {
       const button = event.currentTarget;
       wizardSnapshot = JSON.parse(JSON.stringify(api.getConfig()));
+      wizardReceiverDraft = null; wizardTuningDraft = null; wizardSiteDraft = null; wizardSearchDraft = null;
       if (complete) {
         wizardOpen = true;
-        wizardAutomatic = recommendedAutomatic();
+        wizardStartedUnconfigured = false;
+        wizardAutomatic = automaticFromConfig(api.getConfig());
         wizardStep = checks.length;
         api.refresh();
         return;
       }
       const wasUnconfigured = api.getConfig().capture?.device?.type === 'Unconfigured';
+      wizardStartedUnconfigured = wasUnconfigured;
       button.disabled = true; button.textContent = 'Looking for SDR…';
       wizardError = ''; wizardNotice = '';
       try {
@@ -735,7 +948,7 @@
           wizardNotice = 'Automatic receiver detection was unavailable. You can still choose a receiver manually.';
       }
       wizardOpen = true;
-      wizardAutomatic = recommendedAutomatic();
+      wizardAutomatic = wasUnconfigured ? recommendedAutomatic() : automaticFromConfig(api.getConfig());
       const refreshedChecks = wizardChecks(api.getConfig(), api.receiverProfiles()).slice(0, 5);
       wizardStep = wasUnconfigured ? 0 : refreshedChecks.findIndex(item => !item.complete);
       if (wizardStep < 0) wizardStep = refreshedChecks.length;

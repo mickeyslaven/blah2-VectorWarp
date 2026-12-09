@@ -129,6 +129,15 @@ test('assistant opens a guided tabbed wizard, saves each step and applies helper
     'The next incomplete step is directly selectable once earlier sections are ready');
   target.querySelector('[data-wizard-step="3"]').click();
   assert.match(target.querySelector('.setup-wizard-content').textContent, /radar search/i);
+  assert.equal(target.querySelector('[data-wizard-range]').value, '6.2');
+  assert.equal(target.querySelector('[data-wizard-speed]').value, '28');
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(config.process.ambiguity.delayMax, 100, 'Untouched valid Step 3 preserves ambiguity without drift');
+  target.querySelector('[data-wizard-back]').click();
+  target.querySelector('[data-wizard-range]').value = '50';
+  target.querySelector('[data-wizard-speed]').value = '300';
+  target.querySelector('[data-wizard-range]').dispatchEvent(new dom.window.Event('input'));
   target.querySelector('[data-wizard-next]').click();
   assert.ok(writes.some(([path, value]) => path === 'process.ambiguity.delayMax' && value === 801));
   assert.ok(target.querySelector('.setup-wizard'), 'The next guided step remains in the wizard');
@@ -214,7 +223,8 @@ test('Review setup opens the unlocked final page when essentials are ready', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.match(target.querySelector('.setup-wizard-content').textContent, /Review setup/);
   assert.equal(target.querySelector('[data-wizard-step="5"]').disabled, false);
-  assert.equal(target.querySelectorAll('[data-wizard-automatic]:checked').length, 4);
+  assert.equal(target.querySelectorAll('[data-wizard-automatic]:checked').length, 2,
+    'Review setup preserves Kraken saved defaults (detection & tracker on, ADS-B & clips off)');
 });
 
 test('assistant uses one compact summary without a second settings mode', () => {
@@ -288,7 +298,7 @@ test('high-carrier S-band B210 Step 3 defaults to feasible km range, validates c
   config.capture.fc = 2_330_210_000;
   config.capture.fs = 2_000_000;
   config.process.data.cpi = 0.75;
-  config.process.ambiguity.delayMin = -500;
+  config.process.ambiguity = {delayMin: -500, delayMax: 801, dopplerMin: -4670, dopplerMax: 4670};
   config.process.detection.minDelay = 400;
   config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
     tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
@@ -506,5 +516,231 @@ test('Step 5 unchecking detection automatically unchecks tracker and Step 0 disa
   det.checked = false;
   det.dispatchEvent(new dom.window.Event('change'));
   assert.equal(trk.checked, false, 'Disabling detection on Step 5 must also disable tracker');
+  dom.window.close();
+});
+
+test('Review setup preserves disabled automatic flags without expanding dropdown and cleans disabled dependents on Finish', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const config = configurationForReceiver('Kraken');
+  config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  config.process.detection.enable = false;
+  config.process.tracker.enable = false;
+  config.process.tracker.initiate.stationary_clutter = {enable: true, persistence_cpis: 12, max_doppler_hz: 5};
+  config.process.tracker.initiate.doppler_ridge_clutter = {enable: true};
+  config.process.detection.track_before_detect = {
+    enable: true, max_cpis: 8, fractional_delay: true, phase_coherent: true,
+    phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2',
+    dyadic_expiry_observation: true
+  };
+  config.process.bearing.enable = true;
+  config.process.bearing.manifold_recorder = {enabled: 'on'};
+  config.truth.adsb.enabled = false;
+  config.capture.aircraft_clips.enabled = false;
+  let refreshes = 0, saves = 0;
+  const api = {
+    getConfig: () => config,
+    receiverProfiles: () => getDeviceProfiles().map(p => ({...p, liveAvailable: true})),
+    set: (p, v) => {
+      let cur = config;
+      for (const k of p.slice(0, -1)) { if (!cur[k]) cur[k] = {}; cur = cur[k]; }
+      cur[p.at(-1)] = v;
+    },
+    switchReceiver() {}, discoverReceivers: async () => [],
+    saveStep: async () => true,
+    save: async () => { saves++; return true; },
+    refresh: () => { refreshes++; render(target, api); }
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  const autoBox = target.querySelector('.setup-wizard-automatic');
+  assert.equal(autoBox.open, false);
+  for (const key of ['detection', 'tracker', 'adsb', 'clips']) {
+    assert.equal(target.querySelector(`[data-wizard-automatic="${key}"]`).checked, false, `${key} stays disabled`);
+  }
+  const beforeFinishRefresh = refreshes;
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saves, 1);
+  assert.ok(refreshes > beforeFinishRefresh, 'Finish calls api.refresh() after closing wizard');
+  assert.equal(config.process.detection.enable, false);
+  assert.equal(config.process.tracker.enable, false);
+  assert.equal(config.truth.adsb.enabled, false);
+  assert.equal(config.capture.aircraft_clips.enabled, false);
+  assert.equal(config.process.detection.track_before_detect.enable, false);
+  assert.equal(config.process.detection.track_before_detect.fractional_delay, false);
+  assert.equal(config.process.detection.track_before_detect.phase_coherent, false);
+  assert.equal(config.process.detection.track_before_detect.dyadic_expiry_observation, false);
+  assert.equal(config.process.tracker.initiate.stationary_clutter.enable, false);
+  assert.equal(config.process.tracker.initiate.doppler_ridge_clutter.enable, false);
+  assert.equal(config.process.bearing.enable, false);
+  assert.equal(config.process.bearing.manifold_recorder.enabled, 'off');
+
+  // When detection stays enabled but tracker is disabled, Finish keeps TBD while cleaning tracker dependents.
+  config.process.detection.enable = true;
+  config.process.tracker.enable = false;
+  Object.assign(config.process.detection.track_before_detect, {
+    enable: true, max_cpis: 8, phase_coherent: true, dyadic_expiry_observation: true
+  });
+  config.process.tracker.initiate.stationary_clutter.enable = true;
+  config.process.tracker.initiate.doppler_ridge_clutter.enable = true;
+  config.process.bearing.enable = true;
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(config.process.detection.enable, true);
+  assert.equal(config.process.tracker.enable, false);
+  assert.equal(config.process.detection.track_before_detect.enable, true);
+  assert.equal(config.process.detection.track_before_detect.phase_coherent, false);
+  assert.equal(config.process.detection.track_before_detect.dyadic_expiry_observation, false);
+  assert.equal(config.process.tracker.initiate.stationary_clutter.enable, false);
+  assert.equal(config.process.tracker.initiate.doppler_ridge_clutter.enable, false);
+  assert.equal(config.process.bearing.enable, false);
+  dom.window.close();
+});
+
+test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review setup, supports fractional km/speed, clamps clutter and handles multi-illuminator', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const config = configurationForReceiver('Usrp');
+  config.capture.fc = 550_000_000;
+  config.capture.fs = 2_000_000;
+  config.process.data.cpi = 0.5;
+  config.process.ambiguity = {delayMin: 0, delayMax: 294, dopplerMin: -1620, dopplerMax: 1620};
+  config.process.clutter = {enable: true, followAmbiguity: false, delayMin: -10, delayMax: 500};
+  config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  const profiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+  const api = {
+    getConfig: () => config,
+    receiverProfiles: () => profiles,
+    set: (p, v) => { let cur = config; for (const k of p.slice(0, -1)) cur = cur[k]; cur[p.at(-1)] = v; },
+    switchReceiver() {}, discoverReceivers: async () => [],
+    saveStep: async () => validateConfig(config).valid,
+    saveError: () => validateConfig(config).errors.join('; '),
+    save: async () => true,
+    refresh: () => render(target, api)
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  target.querySelector('[data-wizard-step="3"]').click();
+  assert.match(target.querySelector('[for]')?.textContent || target.querySelector('.setup-wizard-content').textContent,
+    /Maximum one-way range \(km\)/);
+  assert.match(target.querySelector('.setup-wizard-hint').textContent, /~2× bistatic excess-path/);
+  const rangeInput = target.querySelector('[data-wizard-range]');
+  const speedInput = target.querySelector('[data-wizard-speed]');
+  assert.equal(rangeInput.value, '22', '294 bins at 2 MS/s hydrates to exact 22 km');
+  assert.equal(speedInput.value, '440', '±1620 Hz at 550 MHz hydrates to exact 440 m/s');
+  assert.equal(speedInput.step, 'any');
+  assert.equal(rangeInput.min, '0.1');
+  assert.match(target.querySelector('[data-wizard-search-hint]').textContent,
+    /22 km one-way \(~44\.1 km excess path, 294 samples\), ±1620 Hz/);
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(config.process.ambiguity, {delayMin: 0, delayMax: 294, dopplerMin: -1620, dopplerMax: 1620});
+  target.querySelector('[data-wizard-back]').click();
+  assert.equal(target.querySelector('[data-wizard-range]').value, '22');
+  assert.equal(target.querySelector('[data-wizard-speed]').value, '440');
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(config.process.ambiguity, {delayMin: 0, delayMax: 294, dopplerMin: -1620, dopplerMax: 1620});
+  target.querySelector('[data-wizard-close]').click();
+
+  // Reopen Review setup after reload and verify same clean hydration and persistence across Back+Continue.
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  target.querySelector('[data-wizard-step="3"]').click();
+  assert.equal(target.querySelector('[data-wizard-range]').value, '22');
+  assert.equal(target.querySelector('[data-wizard-speed]').value, '440');
+
+  // Test fractional km + speed AND manual clutter delay clamping when followAmbiguity === false.
+  target.querySelector('[data-wizard-range]').value = '0.5';
+  target.querySelector('[data-wizard-speed]').value = '123.5';
+  target.querySelector('[data-wizard-range]').dispatchEvent(new dom.window.Event('input'));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(config.process.ambiguity.delayMax, 7);
+  assert.equal(config.process.clutter.delayMin, 0);
+  assert.equal(config.process.clutter.delayMax, 8);
+  target.querySelector('[data-wizard-back]').click();
+  assert.equal(target.querySelector('[data-wizard-range]').value, '0.5');
+  assert.equal(target.querySelector('[data-wizard-speed]').value, '123.5');
+  target.querySelector('[data-wizard-close]').click();
+
+  // Multi-illuminator lane bottleneck tightens searchWindowLimits.
+  config.capture.fs = 6_000_000;
+  config.process.delay_reference_sample_rate_hz = 2_000_000;
+  config.process.multi_illuminator = {enabled: true, illuminators: [{
+    id: 'narrow-lane', enabled: true, frequency_hz: 550_000_000,
+    occupied_bandwidth_hz: 200_000, output_sample_rate_hz: 250_000, filter_taps_per_phase: 24,
+    transmitter: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}
+  }]};
+  const singleConfig = JSON.parse(JSON.stringify(config));
+  singleConfig.process.multi_illuminator.enabled = false;
+  const singleLimits = searchWindowLimits(singleConfig, 300, 0.5);
+  const multiLimits = searchWindowLimits(config, 300, 0.5);
+  assert.ok(multiLimits.valid && singleLimits.valid);
+  assert.ok(multiLimits.maxDelayBins < singleLimits.maxDelayBins,
+    `Narrow lane (250 kS/s) must tighten maxDelayBins (${multiLimits.maxDelayBins} < ${singleLimits.maxDelayBins})`);
+  dom.window.close();
+});
+
+test('Step 1 and Step 2 validation errors report in-place without erasing valid DOM inputs', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const config = configurationForReceiver('Usrp');
+  config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  const profiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+  const api = {
+    getConfig: () => config, receiverProfiles: () => profiles,
+    set: (p, v) => { let cur = config; for (const k of p.slice(0, -1)) cur = cur[k]; cur[p.at(-1)] = v; },
+    switchReceiver() {}, discoverReceivers: async () => [],
+    saveStep: async () => true, save: async () => true,
+    refresh: () => render(target, api)
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Step 1: valid fc, invalid fs='0' -> error in place, fc value intact in DOM.
+  target.querySelector('[data-wizard-step="1"]').click();
+  const fcInput = target.querySelector('[data-wizard-fc]');
+  const fsInput = target.querySelector('[data-wizard-fs]');
+  fcInput.value = '205';
+  fcInput.dispatchEvent(new dom.window.Event('input'));
+  fsInput.value = '0';
+  fsInput.dispatchEvent(new dom.window.Event('change'));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(target.querySelector('.setup-wizard-error').textContent, /valid sample rate/i);
+  assert.equal(target.querySelector('[data-wizard-fc]').value, '205',
+    'Validation failure on fs preserves edited valid fc in DOM');
+  assert.equal(target.querySelector('[data-wizard-fs]').value, '0');
+  assert.equal(target.querySelector('[data-wizard-next]').disabled, false);
+
+  // Step 2: valid rx & tx fields with blank tx altitude -> error preserves every other edited field.
+  target.querySelector('[data-wizard-step="2"]').click();
+  const rxName = target.querySelector('[data-site="rx.name"]');
+  const txLat = target.querySelector('[data-site="tx.latitude"]');
+  const txAlt = target.querySelector('[data-site="tx.altitude"]');
+  rxName.value = 'Custom Rx Hill';
+  rxName.dispatchEvent(new dom.window.Event('input'));
+  txLat.value = '41.25';
+  txLat.dispatchEvent(new dom.window.Event('input'));
+  txAlt.value = '';
+  txAlt.dispatchEvent(new dom.window.Event('input'));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(target.querySelector('.setup-wizard-error').textContent, /numeric altitude for the transmitter site/i);
+  assert.equal(target.querySelector('[data-site="rx.name"]').value, 'Custom Rx Hill');
+  assert.equal(target.querySelector('[data-site="tx.latitude"]').value, '41.25');
+  assert.equal(target.querySelector('[data-site="tx.altitude"]').value, '');
   dom.window.close();
 });

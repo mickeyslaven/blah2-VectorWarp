@@ -221,10 +221,32 @@ const capacity = 'process.tracker.gpu_capacity';
   await fixture(unconfirmed,true,({disabled})=>{disabled(`${tbd}.enable`,false);disabled('process.bearing.enable',true);});
   for (const feature of ['clutter','detection','tracker']) {
     const disabledFeature=configuration('Kraken',{array:true});disabledFeature.process[feature].enable=false;
-    await fixture(disabledFeature,true,({disabled})=>{
-      disabled(stationary,feature!=='clutter');disabled(capacity,true);
-      disabled(`${tbd}.enable`,feature==='detection');
+    await fixture(disabledFeature,true,({disabled,control})=>{
+      disabled(stationary,false);
+      assert.equal(control(stationary).checked,true,'Saved stationary clutter remains enabled for switch-off recovery');
+      disabled(capacity,true);
+      disabled(`${tbd}.enable`,false);
+      assert.equal(control(`${tbd}.enable`).checked,true,'Saved TBD remains enabled for switch-off recovery');
       disabled('process.detection.integration_cpis',feature==='detection');
+      if (feature!=='clutter') {
+        control(stationary).click();
+        assert.equal(control(stationary).checked,false);
+        disabled(stationary,true);
+      }
+      if (feature==='detection') {
+        control(`${tbd}.enable`).click();
+        assert.equal(control(`${tbd}.enable`).checked,false);
+        assert.equal(control(`${tbd}.fractional_delay`).checked,false);
+        disabled(`${tbd}.enable`,true);
+        disabled(`${tbd}.fractional_delay`,true);
+      }
+    });
+    const offDependents=configuration('Kraken',{array:true,enabled:false});
+    offDependents.process[feature].enable=false;
+    await fixture(offDependents,true,({disabled})=>{
+      disabled(stationary,feature!=='clutter');
+      disabled(`${tbd}.enable`,feature==='detection');
+      disabled(`${tbd}.fractional_delay`,true);
     });
   }
   const invalidRoles=configuration('Usrp');invalidRoles.process.reference_synthesis={mode:'dedicated',channels:[0,0]};
@@ -266,7 +288,16 @@ const capacity = 'process.tracker.gpu_capacity';
   });
   const badTiming=configuration('Usrp');badTiming.capture.fs=0;
   await fixture(badTiming,false,({disabled,control})=>{
-    disabled(`${tbd}.enable`,false);disabled(`${tbd}.fractional_delay`,true);
+    disabled(`${tbd}.enable`,false);disabled(`${tbd}.fractional_delay`,false);
+    control(`${tbd}.fractional_delay`).click();
+    assert.equal(control(`${tbd}.fractional_delay`).checked,false);
+    disabled(`${tbd}.fractional_delay`,true);
+    assert.match(control(`${tbd}.fractional_delay`).title,/sample rate/);
+  });
+  const badTimingOff=configuration('Usrp');badTimingOff.capture.fs=0;
+  badTimingOff.process.detection.track_before_detect.fractional_delay=false;
+  await fixture(badTimingOff,false,({disabled,control})=>{
+    disabled(`${tbd}.fractional_delay`,true);
     assert.match(control(`${tbd}.fractional_delay`).title,/sample rate/);
   });
   const multi=configuration('HackRF');multi.process.multi_illuminator={enabled:true,
@@ -289,7 +320,8 @@ const capacity = 'process.tracker.gpu_capacity';
       const fusion=w.document.querySelector('[data-path="process.surveillance_fusion.mode"] option[value="coherent_beam_bank"]');
       assert.equal(fusion.disabled,true,'Legacy transmitter metadata is not an implicit coherent site');
       assert.match(fusion.title,/explicit transmitter/);
-      disabled('process.bearing.enable',true);
+      disabled('process.bearing.enable',false);
+      disabled('process.bearing.method',true);
       const card=w.document.querySelector('.illuminator-card');
       const get=key=>card.querySelector(`[data-lane-field="${key}"]`);
       assert.equal(get('transmitter_location.latitude').value,'','Missing geometry remains missing');
@@ -301,7 +333,8 @@ const capacity = 'process.tracker.gpu_capacity';
       }
       assert.equal(fusion.disabled,true,'Explicit lane sites do not manufacture replay coherence');
       assert.match(fusion.title,/Authenticated recorded coherence/);
-      disabled('process.bearing.enable',true);
+      disabled('process.bearing.enable',false);
+      disabled('process.bearing.method',true);
       disabled(capacity,true);
       disabled('process.bearing.manifold_recorder.enabled',true);
       const projected=w.document.querySelector('[data-path="process.bearing.reference_anchor"] option[value="fixed_site_projected"]');
@@ -318,9 +351,13 @@ const capacity = 'process.tracker.gpu_capacity';
     coherent.process.multi_illuminator.illuminators[0].transmitter_location={latitude:40,longitude:-80,altitude:300};
     coherent.process.multi_illuminator.illuminators[0].reference_channel=0;
     coherent.process.multi_illuminator.illuminators[0].surveillance_channels=[1,2,3,4];
-    await fixture(coherent,selectable,({w,disabled})=>{
+    await fixture(coherent,selectable,({w,disabled,control})=>{
       const fusion=w.document.querySelector('[data-path="process.surveillance_fusion.mode"] option[value="coherent_beam_bank"]');
       assert.equal(fusion.disabled,true);assert.match(fusion.title,/dedicated per-lane overrides/);
+      disabled('process.bearing.enable',false);
+      disabled('process.bearing.method',true);
+      control('process.bearing.enable').click();
+      assert.equal(control('process.bearing.enable').checked,false);
       disabled('process.bearing.enable',true);
       assert.equal(JSON.parse(w.readFixtureDraft()).process.multi_illuminator.illuminators[0].reference_channel,0,
         'Unsupported role override is preserved until an explicit operator edit');

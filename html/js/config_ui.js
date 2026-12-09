@@ -67,20 +67,22 @@ function compositeField(title, description, control, path, fieldState = null) {
   const copy = document.createElement('div'); copy.className = 'config-field-copy';
   const label = document.createElement('label'); label.textContent = title;
   const help = document.createElement('small'); help.textContent = description;
-  help.hidden = path !== 'display.max_hold_decay_db_per_second';
+  help.hidden = path !== 'display.max_hold_decay_db_per_second' && !DELAY_BIN_PATHS.has(path);
   copy.title = description;
   copy.append(label, help);
-  const controls = control.matches?.('input, select') ? [control] : control.querySelectorAll('input, select');
+  const controls = control.matches?.('input:not([type="hidden"]), select') ? [control] :
+    control.querySelectorAll('input:not([type="hidden"]), select');
   if (fieldState?.readOnly) control.querySelectorAll('button').forEach(button => { button.disabled = true; });
   Array.from(controls).forEach((input, index) => {
     input.disabled ||= fieldState ? fieldState.readOnly : !capabilities.editable;
     input.dataset.originalDisabled = String(input.disabled);
     if (fieldState) input.id = `config-${path.replaceAll('.', '-')}-${index}`;
     else if (!input.id) input.id = `composite-${(path || title).replace(/[^a-z0-9]+/gi, '-')}-${index}`;
-    input.title = description;
+    if (!input.title) input.title = description;
     if (!index) { label.htmlFor = input.id; help.id = `${input.id}-help`; }
     input.setAttribute('aria-describedby', help.id);
-    if (fieldState && !input.hasAttribute('aria-label'))
+    if (fieldState && !input.hasAttribute('aria-label') && !input.hasAttribute('aria-labelledby') &&
+        !input.closest('label') && !(input.labels?.length))
       input.setAttribute('aria-label', `${title}${controls.length > 1 ? ` ${index + 1}` : ''}`);
   });
   const error = document.createElement('small'); error.className = 'config-field-error';
@@ -122,7 +124,11 @@ function renderClutterSettings() {
     {value: 'custom', label: 'Custom filter range'}
   ], configProfiles.clutterMode(activeConfig), value => {
     if (select.selectedOptions[0]?.disabled) return;
-    applyComposite(config => configProfiles.applyClutterMode(config, value));
+    applyComposite(config => {
+      configProfiles.applyClutterMode(config, value);
+      if (value === 'off') configProfiles.cleanupDisabledFeatureDependents(config.process,
+        {replay: config.capture?.replay?.state === true});
+    });
     custom.hidden = value !== 'custom';
   });
   if (activeConfig.process.multi_illuminator?.enabled === true) {
@@ -165,6 +171,43 @@ function renderDetectionSettings() {
   const {details: tuning, fields} = compositeTuning('CFAR tuning');
   for (const key of ['pfa', 'nGuard', 'nTrain', 'nCentroid']) fields.appendChild(field(detection[key], ['process', 'detection', key]));
   body.appendChild(tuning); return details;
+}
+
+const DELAY_BIN_PATHS = new Set([
+  'process.ambiguity.delayMin', 'process.ambiguity.delayMax',
+  'process.clutter.delayMin', 'process.clutter.delayMax'
+]);
+function delayBinDescription(path, value, description, config = activeConfig) {
+  if (!DELAY_BIN_PATHS.has(path) || !config) return description;
+  const multi = config.process?.multi_illuminator;
+  const lanes = multi?.enabled === true ?
+    (multi.illuminators || []).filter(lane => lane?.enabled === true && Number(lane.output_sample_rate_hz) > 0) : [];
+  if (config.process?.delay_reference_sample_rate_hz === undefined && lanes.length > 0)
+    return `${description} ${delaySampleDescription(config)}`;
+  const ref = config.process?.delay_reference_sample_rate_hz ??
+    (config.capture?.replay?.state === true ? config.capture.replay.sample_rate_hz ?? config.capture.fs : config.capture?.fs);
+  const rate = Number(ref), bins = Number(value);
+  if (Number.isFinite(rate) && rate > 0 && Number.isFinite(bins)) {
+    const kmPerBin = 299792.458 / rate;
+    const oneWay = path === 'process.ambiguity.delayMax' && bins > 0 ?
+      ` (~${(bins * kmPerBin / 2).toFixed(1)} km one-way)` : '';
+    return `${description} ${bins} bins ≈ ${(bins * kmPerBin).toFixed(1)} km bistatic excess path${oneWay} (${kmPerBin.toFixed(3)} km/bin at ${(rate / 1e6).toFixed(3)} MS/s).`;
+  }
+  return `${description} ${delaySampleDescription(config)}`;
+}
+function refreshDelayBinHelpers() {
+  if (typeof document === 'undefined' || !activeConfig) return;
+  DELAY_BIN_PATHS.forEach(dotted => {
+    const fieldEl = document.querySelector(`.config-field[data-path="${dotted}"]`);
+    const help = fieldEl?.querySelector('.config-field-copy small');
+    if (!help) return;
+    const parts = dotted.split('.');
+    const base = help.dataset.baseDescription || metadata(parts)[1];
+    const current = parts.reduce((acc, key) => acc?.[key], activeConfig);
+    const updated = delayBinDescription(dotted, current, base);
+    help.textContent = updated;
+    fieldEl.querySelector('.config-field-copy').title = updated;
+  });
 }
 
 function delaySampleDescription(config) {
@@ -241,7 +284,11 @@ function renderWeakTargetSettings() {
   const select = selectInput(choices, configProfiles.weakTargetMode(activeConfig), value => {
     if (select.selectedOptions[0]?.disabled) return;
     if (value !== 'custom') {
-      applyComposite(config => configProfiles.applyWeakTargetMode(config, value));
+      applyComposite(config => {
+        configProfiles.applyWeakTargetMode(config, value);
+        configProfiles.cleanupDisabledFeatureDependents(config.process,
+          {replay: config.capture?.replay?.state === true});
+      });
       renderEditor();
     }
   });
@@ -302,7 +349,11 @@ function renderPerformanceSettings() {
     'Automatic prefers an available qualified GPU and safely falls back to CPU.');
   const select = selectInput([{value: 'automatic', label: `Automatic (${performance.acceleration === 'gpu-resident' ? 'GPU resident' : performance.acceleration === 'gpu' ? 'GPU with fallback' : 'best available'})`},
     {value: 'cpu', label: 'CPU only (free the GPU)'}], configProfiles.processingMode(activeConfig), value => {
-    applyComposite(config => configProfiles.applyProcessingMode(config, value));
+    applyComposite(config => {
+      configProfiles.applyProcessingMode(config, value);
+      configProfiles.cleanupDisabledFeatureDependents(config.process,
+        {replay: config.capture?.replay?.state === true});
+    });
   });
   body.appendChild(compositeField('Processing hardware',
     'Hardware selection preserves radar settings. Unsupported combinations must be corrected before saving.',
@@ -688,25 +739,48 @@ function setValue(path, value) {
     let target = activeConfig;
     path.slice(0, -1).forEach(key => { target = target[key]; });
     target[path[path.length - 1]] = value;
-    if (value === undefined && /^capture\.replay\.(recording|acquisition)_sha256$/.test(path.join('.')))
+    const dotted = path.join('.');
+    if (value === undefined && /^capture\.replay\.(recording|acquisition)_sha256$/.test(dotted))
       delete target[path[path.length - 1]];
-    if (value === false && path.join('.') === 'process.detection.track_before_detect.enable') {
-      const tbd = activeConfig.process.detection.track_before_detect;
-      if (tbd.fractional_delay !== undefined) tbd.fractional_delay = false;
-      // Reflect the operator's explicit disable action; loading settings never
-      // clears saved, currently unavailable values.
-      renderEditor();
-    }
-    if ((value === true && (path.join('.') === 'process.bearing.enable' ||
-      path.join('.') === 'process.detection.track_before_detect.enable' &&
+    if ((value === true && (dotted === 'process.bearing.enable' ||
+      dotted === 'process.detection.track_before_detect.enable' &&
         activeConfig.process.tracker?.beam_tolerance !== undefined)) ||
-      (path.join('.') === 'process.surveillance_fusion.mode' && value === 'noise_whitened_beam_bank'))
+      (dotted === 'process.surveillance_fusion.mode' && value === 'noise_whitened_beam_bank'))
       configProfiles.applyProcessingMode(activeConfig, 'automatic');
-    if (path.join('.') === 'capture.device.heimdall.gain_control' && value === 'measured') {
+    const parentCleanup =
+      (dotted === 'process.detection.enable' && value === false) ||
+      (dotted === 'process.tracker.enable' && value === false) ||
+      (dotted === 'process.detection.track_before_detect.enable' && value === false) ||
+      (dotted === 'process.detection.track_before_detect.max_cpis' && value !== 8) ||
+      (dotted === 'process.detection.track_before_detect.phase_coherent' && value === false) ||
+      dotted === 'process.detection.track_before_detect.phase_coherent_policy' ||
+      (dotted === 'process.bearing.enable' && value === true) ||
+      dotted === 'process.surveillance_fusion.mode' ||
+      dotted === 'process.performance.acceleration' ||
+      (dotted === 'process.clutter.enable' && value === false) ||
+      dotted === 'capture.replay.state';
+    let cleanedChanged = false;
+    if (parentCleanup) {
+      const before = JSON.stringify(activeConfig.process);
+      configProfiles.cleanupDisabledFeatureDependents(activeConfig.process, {
+        replay: activeConfig.capture?.replay?.state === true,
+        includeSubFields: dotted === 'process.detection.enable' && value === false
+      });
+      cleanedChanged = JSON.stringify(activeConfig.process) !== before;
+    }
+    if (cleanedChanged || dotted.startsWith('process.detection.track_before_detect.')) {
+      // Reflect the operator's explicit disable/update action in-place so async
+      // controls (such as save.path) and focus are preserved.
+      syncProcessControlsInDom();
+    }
+    if (DELAY_BIN_PATHS.has(dotted) || dotted === 'capture.fs' ||
+        dotted === 'process.delay_reference_sample_rate_hz')
+      refreshDelayBinHelpers();
+    if (dotted === 'capture.device.heimdall.gain_control' && value === 'measured') {
       delete activeConfig.capture.device.heimdall.channel_gains;
       document.querySelector('[data-path="capture.device.heimdall.channel_gains"]')?.remove();
     }
-    if (path.join('.') === 'capture.fc' && activeConfig.capture?.device?.type === 'RspDuo') {
+    if (dotted === 'capture.fc' && activeConfig.capture?.device?.type === 'RspDuo') {
       const control = document.getElementById('config-capture-device-lnaState-0');
       if (control) {
         const next = rspDuoLnaInput(activeConfig.capture.device.lnaState);
@@ -839,10 +913,11 @@ function experimentalSettingCapability(path, config = activeConfig, fieldRules =
   }
   if (path === 'process.detection.track_before_detect.dyadic_expiry_observation') {
     const process = config?.process, tbd = process?.detection?.track_before_detect;
-    return {available: tbd?.enable === true && tbd?.max_cpis === 8 &&
+    return {available: (tbd?.enable === true && tbd?.max_cpis === 8 &&
       tbd?.phase_coherent === true &&
       tbd?.phase_coherent_policy === 'coherent_causal_measured_prior_hybrid_research_v2' &&
-      process?.detection?.enable === true && process?.tracker?.enable === true,
+      process?.detection?.enable === true && process?.tracker?.enable === true) ||
+      tbd?.dyadic_expiry_observation === true,
       reason: 'Enable eight-CPI track before detect, causal coherent continuation, detection and tracking first.'};
   }
   if (path.startsWith('process.reference_synthesis.target_protection_'))
@@ -851,7 +926,9 @@ function experimentalSettingCapability(path, config = activeConfig, fieldRules =
   if (path.startsWith('save.complex_cutout.')) return {available: available.complexCutout,
     reason: 'Complex CAF export requires replay and explicit CPU or portable GPU. AUTO/resident routes do not expose the required complex maps.'};
   if (path.startsWith('process.tracker.initiate.doppler_ridge_clutter.'))
-    return {available: available.ridgeBirth,
+    return {available: available.ridgeBirth ||
+      (path === 'process.tracker.initiate.doppler_ridge_clutter.enable' &&
+        config?.process?.tracker?.initiate?.doppler_ridge_clutter?.enable === true),
       reason: 'Doppler-ridge birth filtering requires enabled detection and host tracking; resident products do not implement it.'};
   return null;
 }
@@ -874,6 +951,14 @@ function updateProcessingControlAvailability(root = document.getElementById('con
     }
     if (path === 'process.reference_synthesis.target_protection_enabled' &&
         activeConfig.process?.reference_synthesis?.target_protection_enabled === true) return true;
+    if (path === 'process.detection.track_before_detect.enable' &&
+        activeConfig.process?.detection?.track_before_detect?.enable === true) return true;
+    if (path === 'process.detection.track_before_detect.fractional_delay' &&
+        activeConfig.process?.detection?.track_before_detect?.fractional_delay === true) return true;
+    if (path === 'process.tracker.initiate.stationary_clutter.enable' &&
+        activeConfig.process?.tracker?.initiate?.stationary_clutter?.enable === true) return true;
+    if (path === 'process.bearing.enable' &&
+        activeConfig.process?.bearing?.enable === true) return true;
     return (
       path.startsWith('process.bearing.manifold_recorder.') ? available.manifoldRecorder :
       path.startsWith('process.reference_synthesis.') ? available.topology.referenceConstruction.available &&
@@ -971,6 +1056,42 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   if (/^[a-z]/.test(formattedReason)) formattedReason = `Spatial processing ${formattedReason}`;
   if (formattedReason && !/[.!?]$/.test(formattedReason)) formattedReason += '.';
   note.textContent = `${formattedReason} Saved values are preserved.`;
+}
+
+function syncProcessControlsInDom(root = document.getElementById('config-fields')) {
+  if (!root || !activeConfig) return;
+  root.querySelectorAll('.config-field[data-path^="process."]').forEach(item => {
+    const path = item.dataset.path, val = valueAtPath(activeConfig, path);
+    if (Array.isArray(val) || (val !== null && typeof val === 'object') || val === undefined) return;
+    const checkbox = item.querySelector('input[type="checkbox"]');
+    if (checkbox) { checkbox.checked = Boolean(val); return; }
+    const select = item.querySelector('select');
+    if (select) {
+      const auto = capabilities.fieldRules?.[path]?.type === 'autoBoolean';
+      select.value = auto && typeof val === 'boolean' ? (val ? 'on' : 'off') : String(val);
+    }
+  });
+  const recovery = root.querySelector('[data-processing-control="recovery-mode"]');
+  if (recovery) {
+    const tbd = activeConfig.process?.detection?.track_before_detect || {};
+    const phaseCoherent = tbd.enable === true && tbd.phase_coherent === true;
+    recovery.value = configProfiles.weakTargetMode(activeConfig);
+    for (const option of recovery.options) {
+      if (option.value === 'four')
+        option.textContent = phaseCoherent ? 'Four-frame track-before-detect (phase-coherent active)' : 'Four-frame track-before-detect';
+      if (option.value === 'eight')
+        option.textContent = phaseCoherent ? 'Eight-frame track-before-detect (phase-coherent active)' : 'Eight-frame track-before-detect';
+    }
+    const existingNote = root.querySelector('[data-coherent-accumulation-status="active"]');
+    if (!phaseCoherent) existingNote?.remove();
+    else if (!existingNote) {
+      const note = document.createElement('p');
+      note.className = 'config-capability-note';
+      note.dataset.coherentAccumulationStatus = 'active';
+      note.textContent = 'Phase-coherent accumulation active (configure policy in Experimental → Experimental coherent integration).';
+      recovery.closest('.config-field')?.after(note);
+    }
+  }
 }
 
 function receiverSpecificProcessPath(path) {
@@ -1850,6 +1971,7 @@ function typedInput(value, path) {
         selected === 'fixed' ? 'manual' : 'automatic'));
       manual.hidden = selected !== 'fixed';
     });
+    mode.setAttribute('aria-label', 'Gain mode');
     if (capabilities.receiverSynchronization?.measuredGainSupported === false && modeValue === 'fixed') {
       const measuredOption = [...mode.options].find(opt => opt.value === 'measured_per_channel');
       if (measuredOption) {
@@ -1941,10 +2063,13 @@ function field(value, path) {
   const unusedDedicatedInput = key === 'capture.device.reference_channel' &&
     activeConfig.process?.reference_synthesis?.mode === 'array_eigenbeam';
   const readOnly = !rule || rule.readOnly || !capabilities.editable || unusedDedicatedInput;
-  const help = !readOnly ? description : unusedDedicatedInput ?
+  const baseHelp = !readOnly ? description : unusedDedicatedInput ?
     'Not used in combined-input mode. The reference is synthesized from the inputs below.' :
     `${description} ${rule?.readOnly || (!rule ? 'Unknown setting preserved; edit in YAML if needed.' : '')}`;
+  const help = delayBinDescription(key, value, baseHelp);
   const wrapper = compositeField(labelText, help, control, key, {readOnly});
+  const helpEl = wrapper.querySelector('.config-field-copy small');
+  if (helpEl && DELAY_BIN_PATHS.has(key)) helpEl.dataset.baseDescription = baseHelp;
   if (control.classList?.contains('illuminator-list'))
     wrapper.classList.add('config-field-wide', 'config-field-illuminators');
   if (control.classList?.contains('adsb-source-editor'))
@@ -2446,12 +2571,23 @@ function displayValidationNotices() {
   }
 }
 
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function matchesErrorPath(error, path) {
+  if (!path) return false;
+  const pattern = new RegExp(`(?:^|[^A-Za-z0-9_.]|configuration\\.)${escapeRegExp(path)}(?![A-Za-z0-9_-])`);
+  return pattern.test(String(error || ''));
+}
+
 function displayFieldErrors(errors) {
   document.querySelectorAll('.config-field').forEach(field => {
-    const messages = errors.filter(error => error.includes(field.dataset.path) ||
-      (field.dataset.path === 'truth.adsb.tar1090' && error.includes('truth.adsb.sources')));
+    const path = field.dataset.path;
+    const messages = path ? errors.filter(error => matchesErrorPath(error, path) ||
+      (path === 'truth.adsb.tar1090' && matchesErrorPath(error, 'truth.adsb.sources'))) : [];
     field.classList.toggle('invalid', messages.length > 0);
-    field.querySelector('.config-field-error').textContent = messages.map(humanizeError).join(' ');
+    const errorNode = field.querySelector('.config-field-error');
+    if (errorNode) errorNode.textContent = messages.map(humanizeError).join(' ');
     field.querySelectorAll('input, select').forEach(input => input.setAttribute('aria-invalid', String(messages.length > 0)));
     if (messages.length) {
       let parent = field.parentElement;
@@ -2618,6 +2754,7 @@ async function monitorRadarRestart(previousState) {
   // enough to receive its final receipt and a newly produced radar frame.
   const timeout = 130000;
   let upstreamCheckedAt = 0;
+  let sawRestarting = false;
   while (Date.now() - started < timeout) {
     let state;
     try {
@@ -2625,10 +2762,20 @@ async function monitorRadarRestart(previousState) {
     } catch (_) {
       setRestartProgress(50, 'Reconnecting to VectorWarp…');
     }
-    if (state?.restart?.state === 'failed') throw new Error(state.restart.message);
+    if (state?.restart?.state === 'failed') throw new Error(state.restart.message || 'Radar restart failed.');
     if (state?.errors?.length) throw new Error(state.errors.join(' '));
     const apiRestarted = state && state.serverId !== previousState.serverId &&
       state.loadedRevision === configRevision;
+    const restartActive = ['scheduled', 'running'].includes(state?.restart?.state);
+    if (restartActive) sawRestarting = true;
+    const freshProcessorError = state?.processorFresh !== false && state?.processor?.state === 'error' &&
+      (!previousState?.processor || previousState.processor.state !== 'error' ||
+        apiRestarted || sawRestarting || state.restart?.state === 'command-complete' ||
+        (state.processor.receivedAt && state.processor.receivedAt !== previousState.processor.receivedAt) ||
+        Date.now() - started >= 3000);
+    if (!restartActive && freshProcessorError)
+      throw new Error(state.processor.error || state.processor.message || state.processor.reason ||
+        'Radar processor failed to start.');
     const radarReconnected = state && state.restart?.state === 'command-complete' &&
       state.timestampConnections > state.restart.timestampConnections;
     // Compare server timestamps to server timestamps so browser/server clock
@@ -3127,6 +3274,7 @@ function renderEditor() {
   displayFieldErrors(validationErrors);
   displayValidationNotices();
   updateDirtyState();
+  syncSetupRequiredNote();
   refreshSetupAssistant();
   if (focusedLane) {
     const card = target.querySelectorAll('.illuminator-card')[focusedLane.index];
@@ -3613,6 +3761,7 @@ async function saveConfiguration(mode) {
     if (!saveLater) {
       capabilities.setupRequired = false;
       replayLaunchPending = false;
+      syncSetupRequiredNote();
     }
     pendingLiveConfig = null;
     restartRetry = false;
@@ -3655,7 +3804,7 @@ async function saveConfiguration(mode) {
       error.message || 'Unable to save configuration.', 'error');
     const failureKind = saved ? 'restart' : fileOutcomeUnknown || unknownOutcome ?
       'config-persistence' : 'receiver-sync';
-    const reportIncident = window.VectorWarpReports?.classifyFailure(failureKind, {
+    const reportIncident = window.VectorWarpReports?.classifyFailure?.(failureKind, {
       message: error.message || 'Unable to save configuration.',
       details: {writeAttempted, responseReceived, saved, fileOutcomeUnknown, unknownOutcome}});
     showReportAction(document.getElementById('config-message'), reportIncident);
@@ -3793,6 +3942,8 @@ async function renderConfiguration() {
     } else if (capabilities.setupRequired) {
       const title = document.createElement('strong');
       const copy = document.createElement('span');
+      title.dataset.setupRequiredNote = 'true';
+      copy.dataset.setupRequiredNote = 'true';
       title.textContent = ' Setup required.';
       copy.textContent = ' Complete the setup assistant before starting.';
       setup.append(title, copy);
@@ -3836,9 +3987,14 @@ async function renderConfiguration() {
     window.renderLocalNodes?.();
     if (replayFile)
       showMessage('Recording selected. Start replay to use its saved configuration; the live SDR stays closed.', 'warning');
-    if (window.VectorWarpReports) window.VectorWarpReports.addSettingsEntry(target, () =>
-      reportContext({code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
-        message: 'User requested a diagnostic report'}));
+    if (window.VectorWarpReports) window.VectorWarpReports.addSettingsEntry(target, () => {
+      const build = () => reportContext({code: 'MANUAL_REPORT', component: 'support', stage: 'manual',
+        severity: 'degraded', message: 'User requested a diagnostic report'});
+      if (lastReportingStatus && Object.keys(lastReportingStatus).length > 0) return build();
+      return readRadarState().then(status => {
+        if (status && typeof status === 'object') lastReportingStatus = status;
+      }).catch(() => {}).then(build);
+    });
     scheduleValidation();
     refreshConfigDiagnostics();
     refreshUpstreamStatus();
@@ -3951,9 +4107,15 @@ function accelerationSummary(value, radar) {
   return `CPU${value.reason ? ` — ${value.reason}` : ''}`;
 }
 
+function syncSetupRequiredNote() {
+  if (typeof document === 'undefined' || capabilities.setupRequired) return;
+  document.querySelectorAll('.config-setup-note [data-setup-required-note]')
+    .forEach(node => node.remove());
+}
+
 if (typeof module !== 'undefined')
   module.exports = {applyDeviceProfile, metadata, normalizeKrakenChannels, receiverFeatureCapabilities, processingControlCapabilities,
-    experimentalSettingCapability,
+    experimentalSettingCapability, matchesErrorPath,
     receiverSpecificProcessPath, delaySampleDescription, adsbExchangeId, adsbPublicSource,
     serializeConfig, upstreamRestartError, receiverSaveMessage, receiverFailureMessage, receiverMayHaveChanged,
     receiverSaveDetails, receiverUsesUpstreamStatus, accelerationSummary, isRadarStreaming, radarDegradedMessage,
