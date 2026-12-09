@@ -3820,11 +3820,13 @@ try
               } catch (const blah2::RecoverableCpiFault& fault) {
                 std::cerr << "[Channelizer] Isolated recoverable CPI fault: " << fault.what() << '\n';
                 if (multiChannelizer) multiChannelizer->reset();
-                timing->processing_evidence_outcome("rejected");
-                time.clear();
-                std::fill(consumerClaimedSamples.begin(),
-                  consumerClaimedSamples.end(), 0);
-                continue;
+                if (!haveChannelized) {
+                  timing->processing_evidence_outcome("rejected");
+                  time.clear();
+                  std::fill(consumerClaimedSamples.begin(),
+                    consumerClaimedSamples.end(), 0);
+                  continue;
+                }
               }
             }else{
               try {
@@ -3838,11 +3840,13 @@ try
               } catch (const blah2::RecoverableCpiFault& fault) {
                 std::cerr << "[Channelizer] Isolated recoverable CPI fault: " << fault.what() << '\n';
                 if (multiChannelizer) multiChannelizer->reset();
-                timing->processing_evidence_outcome("rejected");
-                time.clear();
-                std::fill(consumerClaimedSamples.begin(),
-                  consumerClaimedSamples.end(), 0);
-                continue;
+                if (!haveChannelized) {
+                  timing->processing_evidence_outcome("rejected");
+                  time.clear();
+                  std::fill(consumerClaimedSamples.begin(),
+                    consumerClaimedSamples.end(), 0);
+                  continue;
+                }
               }
             }
             const auto finishCurrent=[&]{

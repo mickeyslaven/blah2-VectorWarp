@@ -246,30 +246,41 @@ void HackRf::process(IqData *buffer1, IqData *buffer2)
           std::string restartError;
           {
             std::lock_guard<std::mutex> deviceLock(deviceMutex);
-            if (!stopRequested && dev[0] && dev[1]) {
+            bool stoppedNow = false;
+            {
+              std::lock_guard<std::mutex> stateLock(pairingMutex);
+              stoppedNow = stopRequested;
+            }
+            if (!stoppedNow && dev[0] && dev[1]) {
               (void)hackrf_stop_rx(dev[0]);
               (void)hackrf_stop_rx(dev[1]);
               {
                 std::lock_guard<std::mutex> stateLock(pairingMutex);
-                pairing.drainRequired = false;
-                pairing.drainSeen = {};
-                pairing.qualificationObserved = 0;
-                pairing.accepting = !stopRequested;
-                pairing.state = "requalifying";
-                pairing.reason = "in-process RX restart complete; awaiting two matched callback pairs";
+                stoppedNow = stopRequested;
+                if (!stoppedNow) {
+                  pairing.drainRequired = false;
+                  pairing.drainSeen = {};
+                  pairing.qualificationObserved = 0;
+                  pairing.accepting = true;
+                  pairing.state = "requalifying";
+                  pairing.reason = "in-process RX restart complete; awaiting two matched callback pairs";
+                }
               }
-              const int64_t restartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count();
-              lastCallbackSteadyNs[0].store(restartNs, std::memory_order_release);
-              lastCallbackSteadyNs[1].store(restartNs, std::memory_order_release);
-              const int s1 = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
-              const int s0 = (s1 == HACKRF_SUCCESS) ?
-                hackrf_start_rx(dev[0], rx_callback, &channels[0]) : s1;
-              if (s1 == HACKRF_SUCCESS && s0 == HACKRF_SUCCESS) {
-                restarted = true;
-              } else {
-                restartError = "in-process RX restart failed (status=" +
-                  std::to_string(s1 != HACKRF_SUCCESS ? s1 : s0) + ")";
+              if (!stoppedNow) {
+                const int64_t restartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  std::chrono::steady_clock::now().time_since_epoch()).count();
+                lastCallbackSteadyNs[0].store(restartNs, std::memory_order_release);
+                lastCallbackSteadyNs[1].store(restartNs, std::memory_order_release);
+                const int s1 = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
+                const int s0 = (s1 == HACKRF_SUCCESS) ?
+                  hackrf_start_rx(dev[0], rx_callback, &channels[0]) : s1;
+                if (s1 == HACKRF_SUCCESS && s0 == HACKRF_SUCCESS) {
+                  restarted = true;
+                } else {
+                  if (s1 == HACKRF_SUCCESS) (void)hackrf_stop_rx(dev[1]);
+                  restartError = "in-process RX restart failed (status=" +
+                    std::to_string(s1 != HACKRF_SUCCESS ? s1 : s0) + ")";
+                }
               }
             }
           }
@@ -286,6 +297,10 @@ void HackRf::process(IqData *buffer1, IqData *buffer2)
         qualified.store(false, std::memory_order_release);
         terminalError = pairing.reason;
         std::cerr << "[HackRF] " << terminalError << "\n";
+        const std::string terminalReason = terminalError;
+        lock.unlock();
+        recording_discontinuity(terminalReason);
+        lock.lock();
         break;
       }
       fatal = terminalError;

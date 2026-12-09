@@ -620,13 +620,28 @@ process.stdout.write(yaml.dump(c));'''
             subprocess.run(['open', url], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def replay_configured(self):
+        cache_key = None
+        config_path = getattr(self, 'config', None)
+        if isinstance(config_path, Path):
+            try:
+                st = config_path.stat()
+                cache_key = (str(config_path), st.st_ino, st.st_mtime_ns, st.st_size)
+            except OSError:
+                cache_key = None
+                self._replay_config_cache = None
+            cached = getattr(self, '_replay_config_cache', None)
+            if cache_key is not None and cached is not None and cached[0] == cache_key:
+                return cached[1]
         try:
             config = self.config_data()
         except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
             return False
         capture = config.get('capture') if isinstance(config, dict) else None
         replay = capture.get('replay') if isinstance(capture, dict) else None
-        return isinstance(replay, dict) and replay.get('state') is True
+        result = isinstance(replay, dict) and replay.get('state') is True
+        if cache_key is not None:
+            self._replay_config_cache = (cache_key, result)
+        return result
 
     @staticmethod
     def status_indicates_replay(status):
@@ -677,7 +692,7 @@ process.stdout.write(yaml.dump(c));'''
                             last_probe = now
                             status = None
                             try:
-                                with self.http.open(self.endpoint() + '/api/system/status', timeout=2.0) as response:
+                                with self.http.open(self.endpoint() + '/api/system/status', timeout=5.0) as response:
                                     status = json.loads(response.read(262145))
                             except (OSError, ValueError):
                                 status = None
@@ -696,10 +711,11 @@ process.stdout.write(yaml.dump(c));'''
                             api_unhealthy_since = None
                             restart_info = status.get('restart')
                             restart_state = restart_info.get('state') if isinstance(restart_info, dict) else None
-                            if (self.replay_configured() or self.status_indicates_replay(status) or
+                            if (self.status_indicates_replay(status) or
                                     status.get('setupRequired') is True or
                                     status.get('gainCheckPending') is True or
-                                    restart_state in ('scheduled', 'running')):
+                                    restart_state in ('scheduled', 'running') or
+                                    self.replay_configured()):
                                 frame_stale_since = None
                                 continue
                             frame_at = status.get('lastFrameAt')

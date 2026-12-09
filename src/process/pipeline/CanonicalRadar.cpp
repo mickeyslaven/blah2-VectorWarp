@@ -2915,7 +2915,11 @@ std::vector<RadarFrame> RadarBank::processImpl(
       if (!laneFaults[index].error) continue;
       auto& context = *contexts_[index];
       perContext[index].clear();
-      try { context.clear("lane_runtime_fault", true); } catch (...) {}
+      try {
+        context.clear("lane_runtime_fault", true);
+      } catch (...) {
+        try { context.clear("lane_runtime_fault", false); } catch (...) {}
+      }
       // Move any already-completed prior-CPI products drained by clear(..., true)
       // into this cycle's publication cohort so PublicationFifo stays synchronized
       // and prior healthy frames are never stranded into later CPIs.

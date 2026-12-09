@@ -449,7 +449,7 @@ jobs:
             # On the self-hosted home Mac, evaluate frozen recipes natively into a ~2 MB
             # metadata plan so the cloud ubuntu-24.04 job fetches & uploads the ~850 MB
             # source closure at 1+ Gbps instead of saturating residential uplink.
-            plan_dir="build/cloud-source-plan"
+            plan_dir="$GITHUB_WORKSPACE/build/cloud-source-plan"
             mkdir -p "$plan_dir"
             git -C build/VkFFT archive --format=tar.gz --output "$plan_dir/vkfft-source.tar.gz" "$(python3 script/artifact-plan.py pin VkFFT)"
             brew ruby script/export-homebrew-formula-inputs.rb -- \

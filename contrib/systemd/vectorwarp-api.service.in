@@ -7,7 +7,7 @@ Wants=network-online.target
 # consumer. Pull it back into the same start transaction so a direct API
 # restart cannot leave an otherwise healthy radar stopped.
 Wants=vectorwarp-processor.service
-StartLimitIntervalSec=120
+StartLimitIntervalSec=30
 StartLimitBurst=5
 
 [Service]

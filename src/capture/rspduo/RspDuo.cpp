@@ -237,15 +237,23 @@ void RspDuo::process(IqData *_buffer1, IqData *_buffer2)
 
   // control loop
   constexpr int64_t kCallbackStallNs = 10LL * 1000LL * 1000LL * 1000LL;
+  constexpr int64_t kStartupStallNs = 20LL * 1000LL * 1000LL * 1000LL;
+  const auto streamStartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
   while (run_fg)
   {
     const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
     const auto lastCbNs = lastCallbackSteadyNs.load(std::memory_order_acquire);
-    if (streamEstablished.load(std::memory_order_acquire) &&
-        lastCbNs > 0 && (nowNs - lastCbNs) > kCallbackStallNs)
+    const bool established = streamEstablished.load(std::memory_order_acquire);
+    if (established && lastCbNs > 0 && (nowNs - lastCbNs) > kCallbackStallNs)
     {
       signal_callback_fault("SDRplay callback stream stalled for >10s");
+      break;
+    }
+    if (!established && (nowNs - streamStartNs) > kStartupStallNs)
+    {
+      signal_callback_fault("SDRplay callback stream never started within 20s");
       break;
     }
     if (stats_fg)

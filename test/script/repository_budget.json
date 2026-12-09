@@ -22760,6 +22760,230 @@
       "purpose": "Combine v0.1.49 release candidate fixes: PR #179 SDR/setup/docs P0s and Chrome E2E CI, Channel Performance Fix Phases 1-3 FDIR (resident/drain/single-lane isolation, half-open GPU breaker, 4-SDR recovery, API/UI telemetry), live async output socket isolation with bounded queues and drop reporting, and all P0/P1 oppositional review fixes.",
       "rejected_reuse": "Synchronous output sockets halt live SDR capture and active IQ recording when an API consumer stalls; omitting per-lane FDIR isolation or SDR stall/overload recovery allows single-CPI faults to take down healthy radar channels.",
       "cleanup_plan": "No temporary code introduced; single combined v0.1.49 review candidate replacing separate unmerged draft branches."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1988134,
+          1990865
+        ],
+        "context_characters:build-release": [
+          721921,
+          723163
+        ],
+        "context_characters:build-release/contracts": [
+          478077,
+          478671
+        ],
+        "context_characters:ingress-hackrf": [
+          32253,
+          32823
+        ],
+        "context_characters:ingress-rspduo": [
+          61405,
+          61832
+        ],
+        "context_characters:ingress-usrp": [
+          53229,
+          53716
+        ],
+        "context_characters:installation/contracts": [
+          264702,
+          264869
+        ],
+        "context_characters:native-ambiguity": [
+          844935,
+          845991
+        ],
+        "context_characters:native-pipeline": [
+          251360,
+          251456
+        ],
+        "context_characters:native-pipeline/contracts": [
+          519634,
+          519675
+        ],
+        "context_characters:native-runtime": [
+          233689,
+          233825
+        ],
+        "context_characters:native-runtime/contracts": [
+          340287,
+          340328
+        ],
+        "context_characters:operational-tools/contracts": [
+          974286,
+          975695
+        ],
+        "context_characters:production": [
+          10187213,
+          10191391
+        ],
+        "context_characters:runtime-api": [
+          538193,
+          538360
+        ],
+        "context_lines:build-integration/contracts": [
+          39628,
+          39696
+        ],
+        "context_lines:build-release": [
+          14093,
+          14123
+        ],
+        "context_lines:build-release/contracts": [
+          9801,
+          9815
+        ],
+        "context_lines:ingress-hackrf": [
+          756,
+          771
+        ],
+        "context_lines:ingress-rspduo": [
+          1511,
+          1519
+        ],
+        "context_lines:ingress-usrp": [
+          1205,
+          1217
+        ],
+        "context_lines:installation/contracts": [
+          4470,
+          4476
+        ],
+        "context_lines:native-ambiguity": [
+          16007,
+          16033
+        ],
+        "context_lines:native-pipeline": [
+          4642,
+          4646
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9323,
+          9324
+        ],
+        "context_lines:native-runtime": [
+          4179,
+          4183
+        ],
+        "context_lines:native-runtime/contracts": [
+          7148,
+          7149
+        ],
+        "context_lines:operational-tools/contracts": [
+          17787,
+          17823
+        ],
+        "context_lines:production": [
+          188784,
+          188889
+        ],
+        "context_lines:runtime-api": [
+          9576,
+          9582
+        ],
+        "context_tokens:build-integration/contracts": [
+          490038,
+          490505
+        ],
+        "context_tokens:build-release": [
+          179395,
+          179642
+        ],
+        "context_tokens:build-release/contracts": [
+          113912,
+          114046
+        ],
+        "context_tokens:ingress-hackrf": [
+          7623,
+          7710
+        ],
+        "context_tokens:ingress-rspduo": [
+          14462,
+          14554
+        ],
+        "context_tokens:ingress-usrp": [
+          11987,
+          12057
+        ],
+        "context_tokens:installation/contracts": [
+          62191,
+          62233
+        ],
+        "context_tokens:native-ambiguity": [
+          229704,
+          229891
+        ],
+        "context_tokens:native-pipeline": [
+          51067,
+          51089
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          130622,
+          130627
+        ],
+        "context_tokens:native-runtime": [
+          46910,
+          46924
+        ],
+        "context_tokens:native-runtime/contracts": [
+          86121,
+          86126
+        ],
+        "context_tokens:operational-tools/contracts": [
+          237624,
+          237913
+        ],
+        "context_tokens:production": [
+          2579165,
+          2579926
+        ],
+        "context_tokens:runtime-api": [
+          132674,
+          132716
+        ],
+        "lines:api": [
+          29173,
+          29179
+        ],
+        "lines:script": [
+          31423,
+          31453
+        ],
+        "lines:src": [
+          78993,
+          79062
+        ],
+        "oversized_bytes:api/server.js": [
+          148579,
+          148746
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          233689,
+          233825
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          168105,
+          168201
+        ],
+        "oversized_lines:api/server.js": [
+          2631,
+          2637
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4179,
+          4183
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          3052,
+          3056
+        ]
+      },
+      "owner": "VectorWarp maintainers",
+      "purpose": "Integrate FDIR oppositional-review hardening (wideband/clutter fallback telemetry, macOS replay config inode/mtime cache, pipelined channelizer fault retention, HackRF stall-restart guards, RSPduo 20s startup stall timeout, USRP 30s overflow budget reset, CanonicalRadar fault fallback) and release-gate fixes (GPU worker execution-failure backoff + single per-frame poll, Homebrew 5-7 SoftwareSpec download_strategy handling, macos-standalone absolute plan_dir, systemd StartLimitIntervalSec=30).",
+      "rejected_reuse": "Zero-cooldown GPU worker respawn loops stall virtualized/broken GPUs on every frame; calling SoftwareSpec#download_strategy directly crashes on Homebrew 5-7; 16-block USRP overflow reset (~1 ms at 30.72 MS/s) defeats bounded overflow protection.",
+      "cleanup_plan": "No temporary code introduced; targeted FDIR and release-gate fixes."
     }
   ],
   "context_snapshot": {

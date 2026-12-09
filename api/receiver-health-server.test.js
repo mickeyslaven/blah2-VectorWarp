@@ -156,6 +156,31 @@ async function reservePorts(count) {
         assert.equal(laneRecoveredSummary.radar, 'receiving');
         assert.equal(laneRecoveredSummary.flightLaw, 'normal');
       }
+      // Verify clutter fallback reason is not masked by healthy acceleration.reason,
+      // and widebandAcceleration fallback also triggers direct flight law.
+      timingSock.write(JSON.stringify({
+        timestamp: Date.now(),
+        acceleration: {requested: 'auto', active: 'vulkan', state: 'ready', reason: 'GPU-resident stages qualified'},
+        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'fallback', reason: 'Clutter Vulkan OOM; using CPU'},
+        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'fallback', reason: 'Wideband GPU fell back to CPU'},
+        multiIlluminatorLaneHealth: []
+      }) + '\n');
+      await delay(100);
+      const fallbackSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.equal(fallbackSummary.flightLaw, 'direct');
+      assert.equal(fallbackSummary.radar, 'degraded');
+      assert.ok(fallbackSummary.degradationReasons.includes('Clutter Vulkan OOM; using CPU'));
+      assert.ok(fallbackSummary.degradationReasons.includes('Wideband GPU fell back to CPU'));
+      assert.ok(!fallbackSummary.degradationReasons.includes('GPU-resident stages qualified'));
+      // Clear fallback state back to ready before subsequent tests
+      timingSock.write(JSON.stringify({
+        timestamp: Date.now(),
+        acceleration: {requested: 'auto', active: 'vulkan', state: 'ready', reason: ''},
+        clutterAcceleration: {requested: 'auto', active: 'vulkan', state: 'ready', reason: ''},
+        widebandAcceleration: {requested: 'auto', active: 'vulkan', state: 'ready', reason: ''},
+        multiIlluminatorLaneHealth: []
+      }) + '\n');
+      await delay(100);
     } finally {
       tsSock.destroy();
       timingSock.destroy();
