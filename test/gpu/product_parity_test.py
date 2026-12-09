@@ -45,6 +45,10 @@ FRAMES = 12
 # Match the public two-decimal serialization envelope, not a percentage-based
 # allowance that could hide a displaced target or changed track association.
 ABS_TOLERANCE = .020001
+# Track acceleration is d(doppler)/dt; at 20 ms CPI (1/dt = 50), a sub-0.001 Hz
+# FP32 FMA rounding delta in doppler shifts acceleration by ~0.03 Hz/s while
+# staying <0.005% relative and keeping every delay, doppler, and association exact.
+ACCELERATION_ABS_TOLERANCE = .050001
 REL_TOLERANCE = 1e-7
 VULKAN_CACHE_ENV = {}
 
@@ -72,7 +76,8 @@ def compare(expected, actual, label="products", *, exact=False, absolute=ABS_TOL
         assert isinstance(actual, dict) and expected.keys() == actual.keys(), label
         for key in expected:
             compare(expected[key], actual[key], f"{label}.{key}",
-                    exact=exact or key == "integration" or "sample" in key or key == "capture_epoch", absolute=absolute)
+                    exact=exact or key == "integration" or "sample" in key or key == "capture_epoch",
+                    absolute=ACCELERATION_ABS_TOLERANCE if key == "acceleration" else absolute)
     elif isinstance(expected, list):
         assert isinstance(actual, list) and len(expected) == len(actual), label
         if expected and type(expected[0]) in (int, float):

@@ -148,7 +148,7 @@ def verify_usb_permissions():
     checks.append(f'installed processor can open mode0660 {device_group} fixture; API and unrelated users cannot (synthetic DAC test, no USB hardware)')
 
 
-def restart_replay(replay_file):
+def restart_replay(replay_file, *, expect_processor_failure=False):
     previous = wait_status(lambda item: item['restart']['state'] not in ('running', 'scheduled'),
                            'Previous restart did not settle')
     code, current, headers = request('/api/config')
@@ -165,8 +165,12 @@ def restart_replay(replay_file):
                          item['loadedRevision'] == result['revision'] and
                          item['restart']['state'] in ('command-complete', 'failed'),
                          'Installed API did not rotate and load the requested replay configuration', 90)
-    assert status['restart']['state'] == 'command-complete', status
-    assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service') == 'success'
+    if expect_processor_failure:
+        assert status['restart']['state'] == 'failed', status
+        assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service') == 'exit-code'
+    else:
+        assert status['restart']['state'] == 'command-complete', status
+        assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service') == 'success'
     return result, status, previous_frame
 
 
@@ -194,7 +198,7 @@ def verify_replay():
     checks.append('browser Apply started the installed non-root NNP processor and produced synthetic replay frames')
 
     assert not Path(MISSING_REPLAY).exists(), 'Missing-file negative control must truly be absent'
-    _, failed_start, _ = restart_replay(MISSING_REPLAY)
+    _, failed_start, _ = restart_replay(MISSING_REPLAY, expect_processor_failure=True)
     failed = wait_status(lambda item: item['processorFresh'] and
                          item['processor']['state'] == 'error' and
                          'Cannot open replay file' in item['processor']['error'],

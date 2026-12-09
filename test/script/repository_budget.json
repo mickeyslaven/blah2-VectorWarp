@@ -22984,6 +22984,54 @@
       "purpose": "Integrate FDIR oppositional-review hardening (wideband/clutter fallback telemetry, macOS replay config inode/mtime cache, pipelined channelizer fault retention, HackRF stall-restart guards, RSPduo 20s startup stall timeout, USRP 30s overflow budget reset, CanonicalRadar fault fallback) and release-gate fixes (GPU worker execution-failure backoff + single per-frame poll, Homebrew 5-7 SoftwareSpec download_strategy handling, macos-standalone absolute plan_dir, systemd StartLimitIntervalSec=30).",
       "rejected_reuse": "Zero-cooldown GPU worker respawn loops stall virtualized/broken GPUs on every frame; calling SoftwareSpec#download_strategy directly crashes on Homebrew 5-7; 16-block USRP overflow reset (~1 ms at 30.72 MS/s) defeats bounded overflow protection.",
       "cleanup_plan": "No temporary code introduced; targeted FDIR and release-gate fixes."
+    },
+    {
+      "changes": {
+        "context_characters:build-release": [
+          723163,
+          724057
+        ],
+        "context_characters:operational-tools/contracts": [
+          975695,
+          976589
+        ],
+        "context_characters:production": [
+          10191391,
+          10192285
+        ],
+        "context_lines:build-release": [
+          14123,
+          14146
+        ],
+        "context_lines:operational-tools/contracts": [
+          17823,
+          17846
+        ],
+        "context_lines:production": [
+          188889,
+          188912
+        ],
+        "context_tokens:build-release": [
+          179642,
+          179853
+        ],
+        "context_tokens:operational-tools/contracts": [
+          237913,
+          238124
+        ],
+        "context_tokens:production": [
+          2579926,
+          2580137
+        ],
+        "lines:script": [
+          31453,
+          31476
+        ]
+      },
+      "owner": "VectorWarp maintainers",
+      "purpose": "Fix final v0.1.49 release-gate regressions: ExternalPatch resource.checksum extraction in export-homebrew-formula-inputs.rb, Type=notify missing-replay restart failure expectation in installed_service_test.py, and 0.05 Hz/s track acceleration derivative envelope (<0.001 Hz doppler) in product_parity_test.py.",
+      "rejected_reuse": "ExternalPatch does not expose #checksum directly in Homebrew; Type=notify processor exits before READY=1 on missing replay file; 1/dt=50 amplifies sub-0.001 Hz FP32 FMA rounding past 0.02 Hz/s.",
+      "cleanup_plan": "No temporary code introduced."
     }
   ],
   "context_snapshot": {

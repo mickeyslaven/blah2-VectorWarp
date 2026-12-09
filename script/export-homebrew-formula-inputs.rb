@@ -31,23 +31,44 @@ def safe(value)
   value
 end
 
+def download_resource(downloadable)
+  downloadable.respond_to?(:resource) && downloadable.resource ? downloadable.resource : downloadable
+end
+
+def download_checksum(downloadable)
+  target = download_resource(downloadable)
+  value = if target.respond_to?(:checksum) && target.checksum
+            target.checksum
+          elsif downloadable.respond_to?(:checksum) && downloadable.checksum
+            downloadable.checksum
+          end
+  value&.hexdigest
+end
+
 def immutable_revision(downloadable)
-  specs = downloadable.respond_to?(:specs) ? downloadable.specs : {}
+  target = download_resource(downloadable)
+  specs = target.respond_to?(:specs) && target.specs.is_a?(Hash) ? target.specs :
+          (downloadable.respond_to?(:specs) && downloadable.specs.is_a?(Hash) ? downloadable.specs : {})
   revision = specs[:revision] || specs["revision"]
   return revision if revision.to_s.match?(/\A[0-9a-f]{40}\z/)
-  url = downloadable.respond_to?(:url) ? downloadable.url.to_s : ""
+  url = target.respond_to?(:url) && target.url ? target.url.to_s :
+        (downloadable.respond_to?(:url) ? downloadable.url.to_s : "")
   match = url.match(%r{/(?:commit|raw)/([0-9a-f]{40})(?:[/.?]|\z)})
   match && match[1]
 end
 
 def urls(downloadable)
-  values = [downloadable.url.to_s]
+  target = download_resource(downloadable)
+  values = []
+  values << target.url.to_s if target.respond_to?(:url) && target.url
+  values << downloadable.url.to_s if downloadable.respond_to?(:url) && downloadable.url
+  values.concat(target.mirrors.map(&:to_s)) if target.respond_to?(:mirrors)
   values.concat(downloadable.mirrors.map(&:to_s)) if downloadable.respond_to?(:mirrors)
   values.reject(&:empty?).uniq
 end
 
 def materialize(downloadable, destination, formula, version, input_id)
-  checksum = downloadable.respond_to?(:checksum) && downloadable.checksum ? downloadable.checksum.hexdigest : nil
+  checksum = download_checksum(downloadable)
   revision = immutable_revision(downloadable)
   segment = safe(input_id.gsub(":", "-"))
   directory = destination / "source-cache" / safe(formula) / safe(version) / segment
@@ -169,22 +190,24 @@ prepared = rows.sort_by { |row| row[0, 2] }.map do |formula, version, usages, re
 end
 
 def vcs_download?(downloadable)
-  target = downloadable.respond_to?(:resource) && downloadable.resource ? downloadable.resource : downloadable
+  target = download_resource(downloadable)
   if target.respond_to?(:download_strategy)
     begin
       return true if target.download_strategy.to_s.include?("Git")
     rescue ArgumentError, NoMethodError
     end
   end
-  specs = downloadable.respond_to?(:specs) && downloadable.specs.is_a?(Hash) ? downloadable.specs : {}
+  specs = target.respond_to?(:specs) && target.specs.is_a?(Hash) ? target.specs :
+          (downloadable.respond_to?(:specs) && downloadable.specs.is_a?(Hash) ? downloadable.specs : {})
   using = specs[:using] || specs["using"]
   return true if using.to_s.downcase.include?("git")
-  url = downloadable.respond_to?(:url) ? downloadable.url.to_s : ""
+  url = target.respond_to?(:url) && target.url ? target.url.to_s :
+        (downloadable.respond_to?(:url) ? downloadable.url.to_s : "")
   url.end_with?(".git")
 end
 
 def plan_download(downloadable, input_id)
-  checksum = downloadable.respond_to?(:checksum) && downloadable.checksum ? downloadable.checksum.hexdigest : nil
+  checksum = download_checksum(downloadable)
   revision = immutable_revision(downloadable)
   abort "mutable unchecked input: #{input_id}" unless checksum || revision
   source_urls = urls(downloadable)
