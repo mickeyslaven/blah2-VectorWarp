@@ -536,7 +536,7 @@ int main(int argc, char** argv) {
           { 1.15, std::polar(0.24,  1.40)},
       };
       const auto rxHeavy = applyMultipathChannel(
-          cleanTx, double(kRate), notchMp, 20.8, 0.02, -0.25, 0x29292929u);
+          cleanTx, double(kRate), notchMp, 21.4, 0.02, -0.25, 0x29292929u);
 
       AtscFullRemodulator::Config cfg{};
       cfg.sampleRateHz = kRate;
