@@ -1002,88 +1002,179 @@ private:
     };
 
     // Parallelize 12-branch trellis re-encoding across persistent worker pool!
-    if (stats.uncorrectedRsSegments == 0) {
+    // Both full RS-clean (uncorrectedRsSegments == 0) and partial RS recovery
+    // (uncorrectedRsSegments > 0) match Atsc8VsbCodec::decodeAndReencodeSymbols:
+    //  - When all RS segments are verified clean, anchor each contiguous RS-covered span
+    //    ONCE via 8-state majority over up to 64 bytes (256 symbols) and re-encode the
+    //    entire span continuously (eliminating Viterbi Z0/conv^3 coset slips that corrupt
+    //    downstream symbols when re-anchoring from unpatched z3Packed inside a span!).
+    //  - When some RS segments are uncorrectable, re-encode only modified islands with
+    //    strict post-island boundary state verification so uncorrectable errors cannot
+    //    propagate precoder/convolutional state slips.
+    {
       std::array<std::vector<std::pair<uint32_t, float>>, kAtscTrellisBranches> branchPatches;
+      const bool allClean = (stats.uncorrectedRsSegments == 0u);
       auto reencBranch = [&](unsigned e) {
         const auto* airMap = branchAirIdx[e].data();
         const uint32_t* brBase = z3Packed + (std::size_t(e) * tilesPerBranch) * kTileWords;
         auto& patches = branchPatches[e];
-        std::size_t q = 0;
-        while (q < minAvailBytes) {
-          if (!isAirCovered(airMap[q])) { ++q; continue; }
-          const std::size_t qStart = q;
-          bool spanMod = false;
-          while (q < minAvailBytes && isAirCovered(airMap[q])) {
-            if (airModified[airMap[q]]) spanMod = true;
-            ++q;
+
+        auto readByteZ3Pack = [&](std::size_t qByte) -> uint32_t {
+          const std::size_t baseLoc = loc0 + 4u * qByte;
+          const std::size_t wIdx = baseLoc >> 3u;
+          const std::size_t nib = baseLoc & 7u;
+          const uint32_t w = brBase[wIdx];
+          return (nib <= 4u) ? (w >> (nib * 4u))
+                             : ((w >> (nib * 4u)) | (brBase[wIdx + 1u] << ((8u - nib) * 4u)));
+        };
+
+        auto reencBoundedIsland = [&](std::size_t qStart, std::size_t qEnd) {
+          const bool hasAfter = (qEnd < minAvailBytes) && ((loc0 + 4u * qEnd + 1u) < totalBranchSyms);
+          uint8_t targetPrec = 0u, targetConv = 0u;
+          if (hasAfter) {
+            const std::size_t nextLoc = loc0 + 4u * qEnd;
+            const uint8_t zNext0 = getZ3(e, nextLoc);
+            const uint8_t zNext1 = getZ3(e, nextLoc + 1u);
+            const uint8_t nextX2 = static_cast<uint8_t>((airBytes[airMap[qEnd]] >> 7u) & 1u);
+            targetPrec = static_cast<uint8_t>(((zNext0 >> 2u) & 1u) ^ nextX2);
+            const uint8_t s0Target = static_cast<uint8_t>(zNext0 & 1u);
+            const uint8_t s1Target = static_cast<uint8_t>((zNext1 & 1u) ^ ((zNext0 >> 1u) & 1u));
+            targetConv = static_cast<uint8_t>((s1Target << 1u) | s0Target);
           }
-          const std::size_t qEnd = q;
-          if (!spanMod) continue;
+          const bool hasBefore = (loc0 + 4u * qStart) >= 2u;
+          uint8_t beforePrec = 0u, beforeConv = 0u;
+          if (hasBefore) {
+            const std::size_t prevLoc = loc0 + 4u * qStart - 1u;
+            const uint8_t zPrev2 = getZ3(e, prevLoc - 1u);
+            const uint8_t zPrev1 = getZ3(e, prevLoc);
+            beforePrec = static_cast<uint8_t>((zPrev1 >> 2u) & 1u);
+            const uint8_t s1After = static_cast<uint8_t>(zPrev1 & 1u);
+            const uint8_t s0After = static_cast<uint8_t>((zPrev2 & 1u) ^ ((zPrev1 >> 1u) & 1u));
+            beforeConv = static_cast<uint8_t>((s1After << 1u) | s0After);
+          }
 
-          // Sparse exact trellis re-encoding: for each modified byte qb, recover the exact
-          // 3-bit (prec, S1, S0) state from the 2 clean preceding symbols (or full-span
-          // 8-state anchor if qb < qStart + 2), then re-encode forward until 4 consecutive
-          // unmodified bytes match origZ3 (exact mathematical resynchronization!).
-          std::size_t qb = qStart;
-          while (qb < qEnd) {
-            while (qb < qEnd && !airModified[airMap[qb]]) ++qb;
-            if (qb >= qEnd) break;
+          uint8_t bestP0 = beforePrec, bestC0 = beforeConv;
+          double bestScore = std::numeric_limits<double>::infinity();
+          bool bestMatchedAfter = !hasAfter;
+          for (uint8_t pInit = 0; pInit < 2u; ++pInit) {
+            for (uint8_t cInit = 0; cInit < 4u; ++cInit) {
+              uint8_t p = pInit, c = cInit;
+              double dist = 0.0;
+              for (std::size_t qp = qStart; qp < qEnd; ++qp) {
+                const uint8_t b = airBytes[airMap[qp]];
+                uint32_t pack = readByteZ3Pack(qp);
+                for (std::size_t d = 0; d < 4u; ++d) {
+                  const int shift = 6 - 2 * static_cast<int>(d);
+                  const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
+                  const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
+                  const uint8_t y2 = static_cast<uint8_t>(x2 ^ p);
+                  p = y2;
+                  const uint8_t z10 = AtscTrellisCodec::outZ10(c, x1);
+                  c = AtscTrellisCodec::nextConvState(c, x1);
+                  const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
+                  const int diff = static_cast<int>(z3) - static_cast<int>(pack & 7u);
+                  dist += static_cast<double>(diff * diff);
+                  pack >>= 4u;
+                }
+              }
+              const bool matchedAfter = !hasAfter || (p == targetPrec && c == targetConv);
+              double penalty = matchedAfter ? 0.0 : 1e6;
+              if (hasBefore && (pInit != beforePrec || cInit != beforeConv)) penalty += 25.0;
+              if (dist + penalty < bestScore) {
+                bestScore = dist + penalty;
+                bestP0 = pInit;
+                bestC0 = cInit;
+                bestMatchedAfter = matchedAfter;
+              }
+            }
+          }
+          if (!bestMatchedAfter) return;
 
-            uint8_t prec = 0u, conv = 0u;
-            std::size_t runStart = qb;
-            if (qb >= qStart + 2u && !airModified[airMap[qb - 1u]] && (loc0 + 4u * qb) >= 2u) {
-              const std::size_t prevLoc = loc0 + 4u * qb - 1u;
-              const uint8_t zPrev2 = getZ3(e, prevLoc - 1u);
-              const uint8_t zPrev1 = getZ3(e, prevLoc);
-              prec = static_cast<uint8_t>((zPrev1 >> 2u) & 1u);
-              const uint8_t s1After = static_cast<uint8_t>(zPrev1 & 1u);
-              const uint8_t s0After = static_cast<uint8_t>((zPrev2 & 1u) ^ ((zPrev1 >> 1u) & 1u));
-              conv = static_cast<uint8_t>((s1After << 1u) | s0After);
-            } else {
-              // Modified byte right at span start: anchor via exact 8-state majority over first <=32 bytes.
-              runStart = qStart;
-              const std::size_t probeEnd = std::min(qEnd, qStart + 32u);
-              std::size_t bestScore = 0u;
-              for (uint8_t pInit = 0; pInit < 2u; ++pInit) {
-                for (uint8_t cInit = 0; cInit < 4u; ++cInit) {
-                  uint8_t p = pInit, c = cInit;
-                  std::size_t score = 0;
-                  for (std::size_t qp = qStart; qp < probeEnd; ++qp) {
-                    const uint8_t b = airBytes[airMap[qp]];
-                    const std::size_t baseLoc = loc0 + 4u * qp;
-                    const std::size_t wIdx = baseLoc >> 3u;
-                    const std::size_t nib = baseLoc & 7u;
-                    uint32_t w = brBase[wIdx];
-                    uint32_t pack = (nib <= 4u) ? (w >> (nib * 4u))
-                                                : ((w >> (nib * 4u)) | (brBase[wIdx + 1u] << ((8u - nib) * 4u)));
-                    for (std::size_t d = 0; d < 4u; ++d) {
-                      const int shift = 6 - 2 * static_cast<int>(d);
-                      const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
-                      const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
-                      const uint8_t y2 = static_cast<uint8_t>(x2 ^ p);
-                      p = y2;
-                      const uint8_t z10 = AtscTrellisCodec::outZ10(c, x1);
-                      c = AtscTrellisCodec::nextConvState(c, x1);
-                      const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
-                      if (z3 == static_cast<uint8_t>(pack & 7u)) ++score;
-                      pack >>= 4u;
-                    }
+          uint8_t prec = bestP0, conv = bestC0;
+          for (std::size_t qb = qStart; qb < qEnd; ++qb) {
+            const uint8_t b = airBytes[airMap[qb]];
+            uint32_t pack = readByteZ3Pack(qb);
+            for (std::size_t d = 0; d < 4u; ++d) {
+              const int shift = 6 - 2 * static_cast<int>(d);
+              const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
+              const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
+              const uint8_t y2 = static_cast<uint8_t>(x2 ^ prec);
+              prec = y2;
+              const uint8_t z10 = AtscTrellisCodec::outZ10(conv, x1);
+              conv = AtscTrellisCodec::nextConvState(conv, x1);
+              const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
+              const uint8_t origZ3 = static_cast<uint8_t>(pack & 7u);
+              pack >>= 4u;
+              if (z3 != origZ3) {
+                const int64_t sIdx = symIdxOf(e, static_cast<int64_t>(4u * qb + d));
+                if (sIdx >= 0 && sIdx < static_cast<int64_t>(numSyms)) {
+                  patches.emplace_back(static_cast<uint32_t>(sIdx),
+                                       static_cast<float>(2.0 * double(z3) - 7.0));
+                }
+              }
+            }
+          }
+        };
+
+        if (allClean) {
+          std::size_t q = 0;
+          while (q < minAvailBytes) {
+            if (!isAirCovered(airMap[q])) { ++q; continue; }
+            const std::size_t qStart = q;
+            bool spanMod = false;
+            while (q < minAvailBytes && isAirCovered(airMap[q])) {
+              if (airModified[airMap[q]]) spanMod = true;
+              ++q;
+            }
+            const std::size_t qEnd = q;
+            if (!spanMod) continue;
+
+            if (qEnd - qStart < 8u) {
+              reencBoundedIsland(qStart, qEnd);
+              continue;
+            }
+
+            // Anchor ONCE at qStart via 8-state majority over first <=64 bytes (256 symbols)
+            // then continuously re-encode the full verified span [qStart, qEnd).
+            const std::size_t probeEnd = std::min(qEnd, qStart + 64u);
+            uint8_t bestP0 = 0u, bestC0 = 0u;
+            std::size_t bestExact = 0u;
+            std::size_t bestErr = std::numeric_limits<std::size_t>::max();
+            for (uint8_t pInit = 0; pInit < 2u; ++pInit) {
+              for (uint8_t cInit = 0; cInit < 4u; ++cInit) {
+                uint8_t p = pInit, c = cInit;
+                std::size_t exact = 0u, errSum = 0u;
+                for (std::size_t qp = qStart; qp < probeEnd; ++qp) {
+                  const uint8_t b = airBytes[airMap[qp]];
+                  uint32_t pack = readByteZ3Pack(qp);
+                  for (std::size_t d = 0; d < 4u; ++d) {
+                    const int shift = 6 - 2 * static_cast<int>(d);
+                    const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
+                    const uint8_t x1 = static_cast<uint8_t>((b >> shift) & 1u);
+                    const uint8_t y2 = static_cast<uint8_t>(x2 ^ p);
+                    p = y2;
+                    const uint8_t z10 = AtscTrellisCodec::outZ10(c, x1);
+                    c = AtscTrellisCodec::nextConvState(c, x1);
+                    const uint8_t z3 = static_cast<uint8_t>((y2 << 2) | z10);
+                    const uint8_t origZ3 = static_cast<uint8_t>(pack & 7u);
+                    pack >>= 4u;
+                    if (z3 == origZ3) ++exact;
+                    else errSum += static_cast<std::size_t>(std::abs(int(z3) - int(origZ3)));
                   }
-                  if (score > bestScore) { bestScore = score; prec = pInit; conv = cInit; }
+                }
+                if (exact > bestExact || (exact == bestExact && errSum < bestErr)) {
+                  bestExact = exact;
+                  bestErr = errSum;
+                  bestP0 = pInit;
+                  bestC0 = cInit;
                 }
               }
             }
 
-            std::size_t cleanStreak = 0u;
-            for (qb = runStart; qb < qEnd; ++qb) {
+            uint8_t prec = bestP0, conv = bestC0;
+            for (std::size_t qb = qStart; qb < qEnd; ++qb) {
               const uint8_t b = airBytes[airMap[qb]];
-              const std::size_t baseLoc = loc0 + 4u * qb;
-              const std::size_t wIdx = baseLoc >> 3u;
-              const std::size_t nib = baseLoc & 7u;
-              uint32_t w = brBase[wIdx];
-              uint32_t pack = (nib <= 4u) ? (w >> (nib * 4u))
-                                          : ((w >> (nib * 4u)) | (brBase[wIdx + 1u] << ((8u - nib) * 4u)));
-              bool anyDiff = false;
+              uint32_t pack = readByteZ3Pack(qb);
               for (std::size_t d = 0; d < 4u; ++d) {
                 const int shift = 6 - 2 * static_cast<int>(d);
                 const uint8_t x2 = static_cast<uint8_t>((b >> (shift + 1)) & 1u);
@@ -1096,7 +1187,6 @@ private:
                 const uint8_t origZ3 = static_cast<uint8_t>(pack & 7u);
                 pack >>= 4u;
                 if (z3 != origZ3) {
-                  anyDiff = true;
                   const int64_t sIdx = symIdxOf(e, static_cast<int64_t>(4u * qb + d));
                   if (sIdx >= 0 && sIdx < static_cast<int64_t>(numSyms)) {
                     patches.emplace_back(static_cast<uint32_t>(sIdx),
@@ -1104,12 +1194,16 @@ private:
                   }
                 }
               }
-              if (!anyDiff && !airModified[airMap[qb]]) {
-                if (++cleanStreak >= 4u) { ++qb; break; }
-              } else {
-                cleanStreak = 0u;
-              }
             }
+          }
+        } else {
+          std::size_t q = 0;
+          while (q < minAvailBytes) {
+            if (!airModified[airMap[q]]) { ++q; continue; }
+            const std::size_t qStart = q;
+            while (q < minAvailBytes && airModified[airMap[q]]) ++q;
+            const std::size_t qEnd = q;
+            reencBoundedIsland(qStart, qEnd);
           }
         }
       };
@@ -2396,16 +2490,41 @@ public:
       }
     }
 
-    // Apply sparse RS symbol patches (if any) + compute channel-model fit correlation in ONE submit!
+    // Apply sparse RS symbol patches (if any) via batched GPU scatter (reusing z3PackedHost_,
+    // zero vkCmdUpdateBuffer loops!) + compute channel-model fit correlation in ONE submit!
     {
       const uint32_t checkBlocks = std::min(eqBlocks, 32u);
       const uint32_t startBlk = (eqBlocks > checkBlocks) ? ((eqBlocks - checkBlocks) / 2u) : 0u;
-      beginCmd();
+      const std::size_t maxBatch = std::max<std::size_t>(1u, static_cast<std::size_t>(z3PackedHost_->bytes / 8u));
+      uint32_t finalBatchCount = 0u;
       if (!rsPatches.empty()) {
-        for (const auto& [sIdx, lvl] : rsPatches) {
-          vkCmdUpdateBuffer(cmd_, aClean_->handle, uint64_t(sIdx) * 4u, 4u, &lvl);
+        auto* dst = static_cast<uint32_t*>(z3PackedHost_->mapped);
+        for (std::size_t off = 0u; off < rsPatches.size(); off += maxBatch) {
+          const uint32_t cnt = static_cast<uint32_t>(std::min(maxBatch, rsPatches.size() - off));
+          for (uint32_t i = 0u; i < cnt; ++i) {
+            dst[2u * i + 0u] = rsPatches[off + i].first;
+            uint32_t fbits = 0u;
+            std::memcpy(&fbits, &rsPatches[off + i].second, sizeof(float));
+            dst[2u * i + 1u] = fbits;
+          }
+          syncHostWrite(*z3PackedHost_, uint64_t(cnt) * 8u);
+          if (off + cnt < rsPatches.size()) {
+            beginCmd();
+            transferToComputeBarrier(cmd_);
+            ViterbiPush vp3{cnt, 3u, numSyms, 0, 0, 0u, 0u, 0u};
+            dispatch1D(cmd_, *syncMerK_, vp3, (cnt + 127u) / 128u);
+            endAndSubmit("ATSC remod RS patch scatter batch");
+          } else {
+            finalBatchCount = cnt;
+          }
         }
+      }
+      beginCmd();
+      if (finalBatchCount > 0u) {
         transferToComputeBarrier(cmd_);
+        ViterbiPush vp3{finalBatchCount, 3u, numSyms, 0, 0, 0u, 0u, 0u};
+        dispatch1D(cmd_, *syncMerK_, vp3, (finalBatchCount + 127u) / 128u);
+        scopedComputeBarrier(cmd_);
       }
       IbdfePush ip5{checkBlocks * kFft16k, 5u, numSyms, startBlk, 0.0f, 0.0f, sumMRc_, checkBlocks, 0u, 0u, 0u, 0u};
       dispatch1D(cmd_, *ibdfeK_, ip5, (ip5.count + 127u) / 128u);
