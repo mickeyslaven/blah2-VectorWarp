@@ -354,13 +354,16 @@
         const option = document.createElement('option'); option.value = value; option.textContent = label; role.appendChild(option);
       }
       role.value = channelRole(config, selected); role.disabled = !canEdit();
+      role.dataset.originalDisabled = String(role.disabled);
       role.addEventListener('change', () => { applyChannelRole(config, selected, role.value); changed(true); });
       const labelInput = document.createElement('input'); labelInput.value = element.id || ''; labelInput.disabled = !canEdit();
+      labelInput.dataset.originalDisabled = String(labelInput.disabled);
       labelInput.addEventListener('input', () => { element.id = labelInput.value; invalidate(geometry); changed(false); });
       const coordinates = document.createElement('div'); coordinates.className = 'geometry-coordinate-grid';
       ['x (m)', 'y (m)', 'z (m)'].forEach((name, axis) => {
         const input = document.createElement('input'); input.type = 'number'; input.step = 'any';
         input.value = element.position?.[axis] ?? ''; input.disabled = !canEdit();
+        input.dataset.originalDisabled = String(input.disabled);
         input.addEventListener('input', () => {
           if (!Array.isArray(element.position)) element.position = [null, null, null];
           element.position[axis] = input.value === '' ? null : Number(input.value);
@@ -374,6 +377,7 @@
       const gain = document.createElement('input'); gain.type = 'number'; gain.min = '0'; gain.max = '50'; gain.step = '.1';
       gain.value = Array.isArray(gains) && Number.isFinite(gains[selected]) ? gains[selected] : '';
       gain.disabled = automatic || !canEdit();
+      gain.dataset.originalDisabled = String(gain.disabled);
       gain.addEventListener('input', () => {
         const vector = Array.isArray(config.capture.device.heimdall.channel_gains) ?
           [...config.capture.device.heimdall.channel_gains] : Array.from({length: device.channel_count}, () => 0);

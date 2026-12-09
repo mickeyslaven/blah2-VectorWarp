@@ -1,8 +1,8 @@
 #include "HackRf.h"
 
-#include <iostream>
-#include <complex>
 #include <array>
+#include <complex>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <unordered_set>
@@ -59,6 +59,11 @@ void HackRf::check_status(int status, std::string message)
 void HackRf::start()
 {
   try {
+  std::lock_guard<std::mutex> deviceLock(deviceMutex);
+  {
+    std::lock_guard<std::mutex> lock(pairingMutex);
+    if (stopRequested) return;
+  }
   startupAccepted = false;
   resolvedSerial = {};
   // global hackrf config
@@ -173,13 +178,22 @@ void HackRf::process(IqData *buffer1, IqData *buffer2)
     reset_pairing(buffer1, buffer2);
     {
       std::lock_guard<std::mutex> lock(pairingMutex);
-      stopRequested = false;
+      if (stopRequested) return;
       terminalError.clear();
     }
-    status = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
-    check_status(status, "Failed to start RX streaming.");
-    status = hackrf_start_rx(dev[0], rx_callback, &channels[0]);
-    check_status(status, "Failed to start RX streaming.");
+    {
+      std::lock_guard<std::mutex> deviceLock(deviceMutex);
+      {
+        std::lock_guard<std::mutex> lock(pairingMutex);
+        if (stopRequested) return;
+      }
+      if (!dev[0] || !dev[1])
+        throw std::runtime_error("[HackRF] Devices are not open.");
+      status = hackrf_start_rx(dev[1], rx_callback, &channels[1]);
+      check_status(status, "Failed to start RX streaming.");
+      status = hackrf_start_rx(dev[0], rx_callback, &channels[0]);
+      check_status(status, "Failed to start RX streaming.");
+    }
     std::string fatal;
     {
       std::unique_lock<std::mutex> lock(pairingMutex);

@@ -3,7 +3,7 @@ const test = require('node:test');
 const {JSDOM} = require('./jsdom');
 const {render, recordingEstimate, searchWindow, searchWindowLimits, gpuActive, receiverHardwareReady,
   wizardChecks} = require('../../html/js/setup_assistant.js');
-const {configurationForReceiver} = require('../../api/config-store');
+const {configurationForReceiver, setupDefaults} = require('../../api/config-store');
 const {getDeviceProfiles, validateConfig} = require('../../api/config-manager');
 
 test('recording estimates distinguish compact Kraken clips from portable recordings', () => {
@@ -404,5 +404,107 @@ test('Step 3 limits respect capture.fs when delay_reference_sample_rate_hz diffe
   target.querySelector('[data-wizard-next]').click();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(target.querySelector('.setup-wizard-error').textContent, /positive maximum range/i);
+  dom.window.close();
+});
+
+test('all-SDR wizard transitions detect conflicts and Adapt produces backend-valid configs', async () => {
+  const profiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+  const runTransition = async (startType, mutateStart, targetType) => {
+    const dom = new JSDOM('<div id="assistant"></div>');
+    const target = dom.window.document.getElementById('assistant');
+    let config = configurationForReceiver(startType);
+    config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    mutateStart(config);
+    const api = {
+      getConfig: () => config,
+      receiverProfiles: () => profiles,
+      set: (p, v) => {
+        let cur = config;
+        for (const k of p.slice(0, -1)) { if (!cur[k]) cur[k] = {}; cur = cur[k]; }
+        cur[p.at(-1)] = v;
+      },
+      switchReceiver: type => {
+        const p = profiles.find(item => item.type === type);
+        config.capture.device = JSON.parse(JSON.stringify(p.device));
+        config.capture.fs = p.sampleRate;
+        render(target, api);
+      },
+      discoverReceivers: async () => [],
+      saveStep: async () => validateConfig(config).valid,
+      saveError: () => validateConfig(config).errors.join('; '),
+      save: async () => true,
+      refresh: () => render(target, api)
+    };
+    render(target, api);
+    target.querySelector('[data-start-setup]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    target.querySelector('[data-wizard-step="0"]').click();
+    const select = target.querySelector('[data-wizard-receiver]');
+    select.value = targetType;
+    select.dispatchEvent(new dom.window.Event('change'));
+    const adapt = target.querySelector('[data-wizard-adapt-receiver]');
+    assert.ok(adapt, `${startType} -> ${targetType} must offer one-click Adapt`);
+    adapt.click();
+    const checked = validateConfig(config);
+    assert.equal(checked.valid, true, `${startType} -> ${targetType} after Adapt: ${checked.errors.join('; ')}`);
+    target.querySelector('[data-wizard-next]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(target.querySelector('.setup-wizard-error').hidden, true,
+      `${startType} -> ${targetType} Step 0 save must succeed cleanly`);
+    dom.window.close();
+  };
+
+  await runTransition('Kraken', cfg => {
+    cfg.process.reference_synthesis = {...cfg.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4]};
+    cfg.process.surveillance_fusion = {...cfg.process.surveillance_fusion, mode: 'coherent_beam_bank', beams: 16, effective_beam_trials: 16};
+    cfg.process.bearing = {...cfg.process.bearing, enable: true, method: 'covariance_mvdr', reference_anchor: 'fixed_site_projected'};
+  }, 'Usrp');
+
+  await runTransition('Usrp', cfg => {
+    cfg.capture.fc = 2_330_210_000;
+    cfg.capture.fs = 30_720_000;
+    cfg.process.ambiguity.delayMax = 1000;
+    cfg.process.ambiguity.dopplerMin = -4670;
+    cfg.process.ambiguity.dopplerMax = 4670;
+  }, 'RspDuo');
+
+  await runTransition('Usrp', cfg => {
+    delete cfg.process.reference_synthesis;
+    delete cfg.process.surveillance_fusion;
+  }, 'Kraken');
+});
+
+test('Step 5 unchecking detection automatically unchecks tracker and Step 0 disables Next on placeholder', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const config = setupDefaults();
+  const profiles = getDeviceProfiles().filter(p => p.type !== 'Unconfigured').map(p => ({...p, liveAvailable: true}));
+  const api = {
+    getConfig: () => config, receiverProfiles: () => profiles,
+    set: (p, v) => { let cur = config; for (const k of p.slice(0, -1)) cur = cur[k]; cur[p.at(-1)] = v; },
+    switchReceiver: type => {
+      const p = profiles.find(item => item.type === type);
+      Object.assign(config, configurationForReceiver(type));
+      render(target, api);
+    },
+    discoverReceivers: async () => [], saveStep: async () => true, save: async () => true,
+    refresh: () => render(target, api)
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(target.querySelector('[data-wizard-next]').disabled, true,
+    'Next must stay disabled while placeholder Choose a receiver is selected');
+  api.switchReceiver('Usrp');
+  config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  render(target, api);
+  target.querySelector('[data-wizard-step="5"]').click();
+  const det = target.querySelector('[data-wizard-automatic="detection"]');
+  const trk = target.querySelector('[data-wizard-automatic="tracker"]');
+  det.checked = false;
+  det.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(trk.checked, false, 'Disabling detection on Step 5 must also disable tracker');
   dom.window.close();
 });
