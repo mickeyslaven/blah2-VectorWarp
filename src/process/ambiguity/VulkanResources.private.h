@@ -39,6 +39,18 @@ inline uint64_t nextGpuBufferId() noexcept {
   static std::atomic<uint64_t> sequence{1};
   return sequence.fetch_add(1, std::memory_order_relaxed);
 }
+inline uint64_t boundedFenceTimeoutNs(const Context& context) noexcept {
+  return context.candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
+      ? 90000000000ULL : 15000000000ULL;
+}
+inline VkResult waitFenceBounded(const Context& context, VkFence fence) noexcept {
+  return vkWaitForFences(context.device, 1, &fence, VK_TRUE, boundedFenceTimeoutNs(context));
+}
+inline void checkFenceWait(VkResult result, const char* phase) {
+  if (result == VK_TIMEOUT)
+    throw std::runtime_error(std::string("GPU worker fence timed out (") + phase + ")");
+  check(result, phase);
+}
 inline std::string pipelineCachePath(const VkPhysicalDeviceProperties& properties,
     bool fmaDisabled = float_float::fmaDisabledByEnv(),
     bool exactOpsDisabled = float_float::fmaExactOpsDisabledByEnv()) {
@@ -487,7 +499,7 @@ void main() {
       si.commandBufferCount = 1;
       si.pCommandBuffers = &cmd;
       check(vkQueueSubmit(context.queue, 1, &si, context.fence), "FMA probe submit");
-      check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "FMA probe wait");
+      checkFenceWait(waitFenceBounded(context, context.fence), "FMA probe wait");
       check(vkResetFences(context.device, 1, &context.fence), "FMA probe fence reset");
     } catch (...) {
       vkFreeCommandBuffers(context.device, context.pool, 1, &cmd);
@@ -597,7 +609,7 @@ void main() {
               for (int pass = 0; pass < 3; ++pass) {
                 const auto t0 = std::chrono::steady_clock::now();
                 check(vkQueueSubmit(context.queue, 1, &si, context.fence), "exact-ops probe submit");
-                check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "exact-ops probe wait");
+                checkFenceWait(waitFenceBounded(context, context.fence), "exact-ops probe wait");
                 check(vkResetFences(context.device, 1, &context.fence), "exact-ops probe reset");
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 if (pass > 0 && ms < bestMs) bestMs = ms;
@@ -1070,7 +1082,7 @@ struct PortablePrimePlan {
       VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       si.commandBufferCount = 1; si.pCommandBuffers = &cb;
       check(vkQueueSubmit(context.queue, 1, &si, context.fence), "prime constant upload submit");
-      check(vkWaitForFences(context.device, 1, &context.fence, VK_TRUE, UINT64_MAX), "prime constant upload fence");
+      checkFenceWait(waitFenceBounded(context, context.fence), "prime constant upload fence");
       check(vkResetFences(context.device, 1, &context.fence), "prime constant upload reset");
     } catch (...) {
       vkFreeCommandBuffers(context.device, context.pool, 1, &cb);

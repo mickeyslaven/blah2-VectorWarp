@@ -1,5 +1,6 @@
 #include "SpectrumAnalyser.h"
 #include "process/utility/ComplexMath.h"
+#include "process/utility/FftwThreads.h"
 #include <complex>
 #include <iostream>
 #include <deque>
@@ -53,8 +54,11 @@ SpectrumAnalyser::SpectrumAnalyser(uint32_t _n, double _bandwidth,
   dataX = static_cast<std::complex<double>*>(
     fftw_malloc(sizeof(std::complex<double>) * transformLength));
   if (!dataX) throw std::bad_alloc();
-  fftX = fftw_plan_dft_1d(transformLength, reinterpret_cast<fftw_complex *>(dataX),
-                           reinterpret_cast<fftw_complex *>(dataX), FFTW_FORWARD, FFTW_ESTIMATE);
+  {
+    std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+    fftX = fftw_plan_dft_1d(transformLength, reinterpret_cast<fftw_complex *>(dataX),
+                             reinterpret_cast<fftw_complex *>(dataX), FFTW_FORWARD, FFTW_ESTIMATE);
+  }
   if (!fftX) {
     fftw_free(dataX);
     throw std::runtime_error("Could not create reference spectrum FFT plan");
@@ -63,7 +67,10 @@ SpectrumAnalyser::SpectrumAnalyser(uint32_t _n, double _bandwidth,
 
 SpectrumAnalyser::~SpectrumAnalyser()
 {
-  fftw_destroy_plan(fftX);
+  {
+    std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+    if (fftX) fftw_destroy_plan(fftX);
+  }
   fftw_free(dataX);
 }
 

@@ -1113,7 +1113,7 @@ public:
         check(vkEndCommandBuffer(initCmd),"auto twiddle recording");
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&initCmd;
         check(vkQueueSubmit(context.queue,1,&si,context.fence),"auto twiddle submit");
-        check(vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_MAX),"auto twiddle wait");
+        checkFenceWait(waitFenceBounded(context, context.fence),"auto twiddle wait");
         check(vkResetFences(context.device,1,&context.fence),"auto twiddle fence reset");
       }catch(...){vkFreeCommandBuffers(context.device,context.pool,1,&initCmd);throw;}
       vkFreeCommandBuffers(context.device,context.pool,1,&initCmd);

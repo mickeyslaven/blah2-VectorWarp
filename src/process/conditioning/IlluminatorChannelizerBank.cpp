@@ -175,13 +175,23 @@ struct IlluminatorChannelizerBank::SharedRasterState
       std::string(std::getenv("VECTORWARP_FFTW_PLAN")) == "estimate" ?
       FFTW_ESTIMATE : FFTW_MEASURE;
     int full = int(transform), shortLength = int(foldedLength);
-    forward = fftw_plan_many_dft(1, &full, int(channels), forwardWork,
-      nullptr, 1, full, forwardWork, nullptr, 1, full, FFTW_FORWARD, flags);
-    inverse = fftw_plan_many_dft(1, &shortLength, int(channels * lanes),
-      foldedWork, nullptr, 1, shortLength, foldedWork, nullptr, 1,
-      shortLength, FFTW_BACKWARD, flags);
-    if (!forward || !inverse)
+    {
+      std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+      forward = fftw_plan_many_dft(1, &full, int(channels), forwardWork,
+        nullptr, 1, full, forwardWork, nullptr, 1, full, FFTW_FORWARD, flags);
+      inverse = fftw_plan_many_dft(1, &shortLength, int(channels * lanes),
+        foldedWork, nullptr, 1, shortLength, foldedWork, nullptr, 1,
+        shortLength, FFTW_BACKWARD, flags);
+      if (!forward || !inverse) {
+        if (forward) { fftw_destroy_plan(forward); forward = nullptr; }
+        if (inverse) { fftw_destroy_plan(inverse); inverse = nullptr; }
+      }
+    }
+    if (!forward || !inverse) {
+      fftw_free(forwardWork); forwardWork = nullptr;
+      fftw_free(foldedWork); foldedWork = nullptr;
       throw std::runtime_error("shared raster FFT plan failed");
+    }
     // Four fold workers was the best sustained cache/memory-bandwidth point
     // in the same 8/16-core width sweeps used by the radar executor. More
     // workers increase contention without overlapping either FFT plan.
@@ -191,8 +201,11 @@ struct IlluminatorChannelizerBank::SharedRasterState
       {lanes * channels, cpuBudget, std::size_t(4)}));
     std::vector<std::complex<double>> filter(transform);
     auto* raw = reinterpret_cast<fftw_complex*>(filter.data());
-    fftw_plan filterPlan = fftw_plan_dft_1d(int(transform), raw, raw,
-      FFTW_FORWARD, flags);
+    fftw_plan filterPlan = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+      filterPlan = fftw_plan_dft_1d(int(transform), raw, raw, FFTW_FORWARD, flags);
+    }
     if (!filterPlan) throw std::runtime_error("shared raster filter plan failed");
     for (std::size_t lane = 0; lane < lanes; ++lane)
     {
@@ -202,13 +215,19 @@ struct IlluminatorChannelizerBank::SharedRasterState
       std::copy(filter.begin(), filter.end(),
         kernels.begin() + lane * transform);
     }
-    fftw_destroy_plan(filterPlan);
+    {
+      std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+      fftw_destroy_plan(filterPlan);
+    }
   }
 
   ~SharedRasterState()
   {
-    if (forward) fftw_destroy_plan(forward);
-    if (inverse) fftw_destroy_plan(inverse);
+    {
+      std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+      if (forward) fftw_destroy_plan(forward);
+      if (inverse) fftw_destroy_plan(inverse);
+    }
     if (forwardWork) fftw_free(forwardWork);
     if (foldedWork) fftw_free(foldedWork);
   }

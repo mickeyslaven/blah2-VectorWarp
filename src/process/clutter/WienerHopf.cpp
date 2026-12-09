@@ -49,7 +49,7 @@ uint32_t blockLength(uint64_t minimum, uint32_t floor) {
   }
   return value;
 }
-std::mutex& plannerMutex() { static std::mutex mutex; return mutex; }
+std::mutex& plannerMutex() { return blah2::fftw_planner_mutex(); }
 struct RestoreThreads {
   const int previous = blah2::fftw_planner_threads();
   ~RestoreThreads() { blah2::set_fftw_planner_threads(previous); }

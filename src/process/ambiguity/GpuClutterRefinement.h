@@ -33,7 +33,7 @@ template<class T> bool finiteRange(const T* values, size_t count) {
 
 // The isolated GPU module uses this lock for both the clutter baseline and
 // macOS prime-plan constants. Completed plans execute outside the planner lock.
-inline std::mutex& plannerMutex() { static std::mutex value; return value; }
+inline std::mutex& plannerMutex() { return blah2::fftw_planner_mutex(); }
 struct FftFree { void operator()(Double* p) const { fftw_free(p); } };
 using Buffer = std::unique_ptr<Double, FftFree>;
 inline Buffer allocate(size_t count) {

@@ -436,6 +436,10 @@ public:
 }
 bool recoverableWorkerFailure(std::string_view reason) noexcept
 {
+  if (reason.find("(-4)") != std::string_view::npos ||
+      reason.find("(-2)") != std::string_view::npos ||
+      reason.find("fence timed out") != std::string_view::npos)
+    return true;
   if (reason.find("Wideband GPU worker ") == std::string_view::npos) return false;
   return reason.find("transport failed") != std::string_view::npos ||
     reason.find("timed out") != std::string_view::npos ||

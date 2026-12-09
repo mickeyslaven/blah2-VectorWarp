@@ -204,5 +204,86 @@ assert.equal(skippedDecision.action, 'start-processor',
   } finally {
     fs.rmSync(tmpDir, {recursive: true, force: true});
   }
+  // Watchdog must restart vectorwarp-api.service (not processor) when API is unreachable for >= 30s,
+  // and evidence-degraded must alert loudly without blinding frame-liveness recovery.
+  {
+    const operations = [];
+    let clock = 500000, apiReachable = false, evidenceStatus = 'healthy', frameAt = 1;
+    let processorActive = true;
+    const stateStore = new Map();
+    const sandbox = {__dirname, module: {exports: {}}, console: {error() {}, log() {}},
+      Date: class extends Date {static now() {return clock;}},
+      process: {argv: [], exitCode: 0},
+      setTimeout(callback, delay) {clock += delay; queueMicrotask(callback);}};
+    sandbox.require = name => {
+      if (name === 'fs') return {
+        existsSync: fs.existsSync,
+        lstatSync: p => {
+          if (stateStore.has(p)) return {isFile: () => true, size: stateStore.get(p).length};
+          const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e;
+        },
+        readFileSync: p => stateStore.get(p),
+        mkdirSync: () => {},
+        writeFileSync: (p, v) => stateStore.set(p, v),
+        renameSync: (a, b) => { stateStore.set(b, stateStore.get(a)); stateStore.delete(a); }
+      };
+      if (name.endsWith('/config-store')) return {readConfig: () => ({exists: true,
+        validation: {valid: true}, revision: 'rev-1', config: {capture: {device: {type: 'Usrp'},
+          replay: {state: false}}, network: {ip: '127.0.0.1', ports: {api: 1}}}})};
+      if (name === 'child_process') return {execFileSync: (_file, args) => {
+        operations.push(args.join(' '));
+        if (args[0] === 'stop' && args[1] === 'vectorwarp-processor.service') processorActive = false;
+        if (args[0] === 'start' && args[1] === 'vectorwarp-processor.service') { processorActive = true; frameAt = clock; }
+        if (args[0] === 'restart' && args[1] === 'vectorwarp-api.service') apiReachable = true;
+        if (args[0] === 'is-active' && !processorActive) throw new Error('inactive');
+        return args[0] === 'show' ? '42' : '';
+      }};
+      if (name === 'http') return {get: (_options, callback) => {
+        const request = new EventEmitter();
+        if (!apiReachable) {
+          queueMicrotask(() => request.emit('error', new Error('ECONNREFUSED')));
+          return request;
+        }
+        const response = new EventEmitter();
+        response.statusCode = 200; response.setEncoding = () => {};
+        queueMicrotask(() => {
+          callback(response);
+          response.emit('data', JSON.stringify({
+            configRevision: 'rev-1', loadedRevision: 'rev-1', gainCheckPending: false,
+            restart: {state: 'idle'}, lastFrameAt: frameAt,
+            evidenceHealth: evidenceStatus === 'degraded'
+              ? {status: 'degraded', channels: [{id: 'primary', errors: ['ENOSPC']}]}
+              : {status: 'healthy'}
+          }));
+          response.emit('end');
+        });
+        return request;
+      }};
+      return require(name);
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'vectorwarp-health-watchdog.js'), 'utf8'), sandbox);
+    const {main: mockMain} = sandbox.module.exports;
+    // 1) First API failure records api-degraded without restarting yet.
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert.equal(operations.filter(o => o.startsWith('restart')).length, 0);
+    assert.equal(JSON.parse(stateStore.get('/inert/state.json')).status, 'api-degraded');
+    // 2) Sustained API failure (>= 30s) restarts vectorwarp-api.service (never processor directly).
+    clock += 35000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert(operations.includes('restart vectorwarp-api.service'), 'unreachable API must restart vectorwarp-api.service');
+    assert(!operations.includes('stop vectorwarp-processor.service'), 'unreachable API must not misdiagnose processor');
+    assert.equal(JSON.parse(stateStore.get('/inert/state.json')).status, 'api-recovered');
+    // 3) Evidence degradation alerts (exitCode=1) without blinding frame-liveness recovery.
+    operations.length = 0; evidenceStatus = 'degraded'; frameAt = 1;
+    clock += 130000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert.equal(sandbox.process.exitCode, 1);
+    clock += 100000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    clock += 35000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert(operations.includes('stop vectorwarp-processor.service'),
+      'evidence degradation must not blind stale-frame processor recovery');
+  }
   console.log('PASS exact RF preservation and bounded receiver-readiness retry');
 })().catch(error => { console.error(error); process.exitCode = 1; });

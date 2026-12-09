@@ -21604,6 +21604,362 @@
       "purpose": "Prevent display-only config saves from stopping vectorwarp-processor via config-guard; prevent Step 5 Apply from skipping Kraken sync/gain when prior receiver state is unsettled; avoid first-run Kraken AUTOMATIC_GAIN_UNAVAILABLE and preflight gainPublicationBlocked lockout; reconcile geometry before config validation; validate B210 integer gain/antenna/min sample rate; cache native capability/driver probes with bounded timeouts; keep health watchdog idle on Unconfigured and Replay configs; ignore transient ECONNRESET/EPIPE during restart.",
       "rejected_reuse": "Uncached per-request capability subprocesses time out at 6-11s on slower GPUs and disable live Kraken bearing/integration; leaving displayOnlyChange out of the receiver journal triggers config-guard processor stops on every max-hold decay edit.",
       "cleanup_plan": "Covered by api/config-server.test.js, api/config-manager.test.js, and script/vectorwarp-health-watchdog.test.js."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1938117,
+          1942703
+        ],
+        "context_characters:build-release": [
+          715716,
+          718533
+        ],
+        "context_characters:build-release/contracts": [
+          472602,
+          473364
+        ],
+        "context_characters:installation": [
+          191218,
+          191509
+        ],
+        "context_characters:installation/contracts": [
+          260663,
+          261425
+        ],
+        "context_characters:native-ambiguity": [
+          819855,
+          821599
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1221906,
+          1222182
+        ],
+        "context_characters:native-analysis/contracts": [
+          135303,
+          135466
+        ],
+        "context_characters:native-clutter/contracts": [
+          11658,
+          12003
+        ],
+        "context_characters:native-conditioning": [
+          264508,
+          265706
+        ],
+        "context_characters:native-conditioning/contracts": [
+          30793,
+          31138
+        ],
+        "context_characters:native-integration/contracts": [
+          210863,
+          211371
+        ],
+        "context_characters:native-pipeline": [
+          245251,
+          245414
+        ],
+        "context_characters:native-pipeline/contracts": [
+          518538,
+          518617
+        ],
+        "context_characters:native-runtime": [
+          225764,
+          227408
+        ],
+        "context_characters:native-runtime/contracts": [
+          335940,
+          336364
+        ],
+        "context_characters:native-spectrum": [
+          8715,
+          8922
+        ],
+        "context_characters:native-spectrum/contracts": [
+          15822,
+          17035
+        ],
+        "context_characters:native-utility": [
+          25919,
+          26653
+        ],
+        "context_characters:operational-tools": [
+          899981,
+          902138
+        ],
+        "context_characters:operational-tools/contracts": [
+          962418,
+          966505
+        ],
+        "context_characters:production": [
+          10062314,
+          10074055
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          355070,
+          355566
+        ],
+        "context_characters:runtime-api": [
+          533710,
+          534685
+        ],
+        "context_contract:native-spectrum->src/process/utility/FftwThreads.h": [
+          0,
+          1
+        ],
+        "context_files:native-spectrum/contracts": [
+          3,
+          4
+        ],
+        "context_imports:native-conditioning": [
+          18,
+          21
+        ],
+        "context_imports:native-spectrum": [
+          3,
+          4
+        ],
+        "context_lines:build-integration/contracts": [
+          38493,
+          38607
+        ],
+        "context_lines:build-release": [
+          13998,
+          14045
+        ],
+        "context_lines:build-release/contracts": [
+          9695,
+          9716
+        ],
+        "context_lines:installation": [
+          3739,
+          3755
+        ],
+        "context_lines:installation/contracts": [
+          4392,
+          4413
+        ],
+        "context_lines:native-ambiguity": [
+          15342,
+          15385
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21610,
+          21619
+        ],
+        "context_lines:native-analysis/contracts": [
+          2925,
+          2927
+        ],
+        "context_lines:native-clutter/contracts": [
+          322,
+          331
+        ],
+        "context_lines:native-conditioning": [
+          6283,
+          6312
+        ],
+        "context_lines:native-conditioning/contracts": [
+          751,
+          760
+        ],
+        "context_lines:native-integration/contracts": [
+          4222,
+          4233
+        ],
+        "context_lines:native-pipeline": [
+          4524,
+          4526
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9292,
+          9294
+        ],
+        "context_lines:native-runtime": [
+          4025,
+          4063
+        ],
+        "context_lines:native-runtime/contracts": [
+          7049,
+          7060
+        ],
+        "context_lines:native-spectrum": [
+          259,
+          266
+        ],
+        "context_lines:native-spectrum/contracts": [
+          418,
+          456
+        ],
+        "context_lines:native-utility": [
+          695,
+          715
+        ],
+        "context_lines:operational-tools": [
+          16494,
+          16540
+        ],
+        "context_lines:operational-tools/contracts": [
+          17572,
+          17651
+        ],
+        "context_lines:production": [
+          186147,
+          186422
+        ],
+        "context_lines:qualified-private-gpu": [
+          20331,
+          20332
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7262,
+          7268
+        ],
+        "context_lines:runtime-api": [
+          9489,
+          9515
+        ],
+        "context_tokens:build-integration/contracts": [
+          479058,
+          480196
+        ],
+        "context_tokens:build-release": [
+          178139,
+          178473
+        ],
+        "context_tokens:build-release/contracts": [
+          112578,
+          112794
+        ],
+        "context_tokens:installation": [
+          50121,
+          50171
+        ],
+        "context_tokens:installation/contracts": [
+          61226,
+          61442
+        ],
+        "context_tokens:native-ambiguity": [
+          224172,
+          224552
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          303816,
+          303863
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33802,
+          33834
+        ],
+        "context_tokens:native-clutter/contracts": [
+          2788,
+          2864
+        ],
+        "context_tokens:native-conditioning": [
+          68445,
+          68723
+        ],
+        "context_tokens:native-conditioning/contracts": [
+          7023,
+          7099
+        ],
+        "context_tokens:native-integration/contracts": [
+          53266,
+          53374
+        ],
+        "context_tokens:native-pipeline": [
+          49766,
+          49798
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          130389,
+          130401
+        ],
+        "context_tokens:native-runtime": [
+          45243,
+          45679
+        ],
+        "context_tokens:native-runtime/contracts": [
+          85244,
+          85332
+        ],
+        "context_tokens:native-spectrum": [
+          2201,
+          2260
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          3763,
+          4022
+        ],
+        "context_tokens:native-utility": [
+          6901,
+          7066
+        ],
+        "context_tokens:operational-tools": [
+          221017,
+          221505
+        ],
+        "context_tokens:operational-tools/contracts": [
+          235174,
+          235832
+        ],
+        "context_tokens:production": [
+          2551728,
+          2554119
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          98543,
+          98624
+        ],
+        "context_tokens:runtime-api": [
+          131608,
+          131872
+        ],
+        "lines:api": [
+          29086,
+          29112
+        ],
+        "lines:contrib": [
+          351,
+          367
+        ],
+        "lines:core": [
+          20331,
+          20332
+        ],
+        "lines:script": [
+          31282,
+          31375
+        ],
+        "lines:src": [
+          77252,
+          77391
+        ],
+        "oversized_bytes:api/server.js": [
+          144540,
+          145302
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          225764,
+          227408
+        ],
+        "oversized_lines:api/server.js": [
+          2553,
+          2574
+        ],
+        "oversized_lines:core/GpuPostprocess.private.h": [
+          1830,
+          1831
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4025,
+          4063
+        ]
+      },
+      "owner": "Flight-control FDIR Phase 1: core runtime & cross-OS supervision hardening (feat/fdir-phase1-core-safety), 2026-12-08",
+      "purpose": "Eliminate live FFTW3 cross-thread planner races under a single process-wide lock in FftwThreads.h, replace all 17 unbounded vkWaitForFences(UINT64_MAX) waits with device-class-scaled bounded waits, cap the GLSL CAS spin-loop in GpuPostprocess, enable VK_ERROR_DEVICE_LOST recovery with a bounded circuit breaker, fix CanonicalRadar destructor order on Linux PDEATHSIG, bound TCP socket/forwarder writes and signal handling, add portable zero-dependency sd_notify heartbeats, and fix Linux watchdog and macOS supervise liveness recovery.",
+      "rejected_reuse": "Keeping separate file-local FFTW mutexes leaves live multi-thread data races; relying only on parent IPC kill for stuck Vulkan fences or unbounded GLSL CAS risks GPU TDR and permanently strands portable lanes on CPU after VK_ERROR_DEVICE_LOST.",
+      "cleanup_plan": "No temporary code introduced; subsequent Phase 2 FDIR PR will isolate per-lane exceptions and SDR ingress quirks behind canonical health contracts."
     }
   ],
   "context_snapshot": {

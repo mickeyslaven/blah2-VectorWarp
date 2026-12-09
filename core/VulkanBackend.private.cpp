@@ -550,7 +550,7 @@ class ClutterPipeline {
     submit.commandBufferCount = count;
     submit.pCommandBuffers = commands;
     check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue, 1, &submit, context_.fence);}), phase);
-    check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX);}), phase);
+    checkFenceWait(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence);}), phase);
     check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device, 1, &context_.fence);}), "clutter fence reset");
   }
   void submit(VkCommandBuffer command,const char* phase) { submitCommands(&command,1,phase); }

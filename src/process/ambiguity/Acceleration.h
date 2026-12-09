@@ -112,6 +112,8 @@ private:
   bool recoveryPending_ = false;
   unsigned recoveryFailures_ = 0;
   unsigned recoveryCooldownFrames_ = 0;
+  unsigned recoveryWindowAttempts_ = 0;
+  double recoveryWindowStartMs_ = 0.0;
   uint64_t requalifications_ = 0;
 };
 }

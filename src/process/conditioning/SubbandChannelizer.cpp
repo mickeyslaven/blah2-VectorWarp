@@ -1,6 +1,7 @@
 #include "process/conditioning/SubbandChannelizer.h"
 #include "process/conditioning/SamplePhase.h"
 #include "process/utility/ComplexMath.h"
+#include "process/utility/FftwThreads.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,12 +45,22 @@ struct SubbandChannelizer::FftState
     const char* planMode = std::getenv("VECTORWARP_FFTW_PLAN");
     const unsigned flags = (planMode && std::strcmp(planMode, "estimate") == 0)
       ? FFTW_ESTIMATE : FFTW_MEASURE;
-    forward = fftw_plan_many_dft(1, &length, int(channels), work, nullptr,
-      1, length, work, nullptr, 1, length, FFTW_FORWARD, flags);
-    inverse = fftw_plan_many_dft(1, &length, int(channels), work, nullptr,
-      1, length, work, nullptr, 1, length, FFTW_BACKWARD, flags);
-    if (!forward || !inverse)
+    {
+      std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+      forward = fftw_plan_many_dft(1, &length, int(channels), work, nullptr,
+        1, length, work, nullptr, 1, length, FFTW_FORWARD, flags);
+      inverse = fftw_plan_many_dft(1, &length, int(channels), work, nullptr,
+        1, length, work, nullptr, 1, length, FFTW_BACKWARD, flags);
+      if (!forward || !inverse) {
+        if (forward) { fftw_destroy_plan(forward); forward = nullptr; }
+        if (inverse) { fftw_destroy_plan(inverse); inverse = nullptr; }
+      }
+    }
+    if (!forward || !inverse) {
+      fftw_free(work);
+      work = nullptr;
       throw std::runtime_error("Subband channelizer FFT plan failed");
+    }
     for (std::size_t channel = 0; channel < channels; ++channel)
       for (std::size_t index = 0; index < size; ++index)
       {
@@ -65,8 +76,11 @@ struct SubbandChannelizer::FftState
 
   ~FftState()
   {
-    if (forward) fftw_destroy_plan(forward);
-    if (inverse) fftw_destroy_plan(inverse);
+    {
+      std::lock_guard<std::mutex> lock(blah2::fftw_planner_mutex());
+      if (forward) fftw_destroy_plan(forward);
+      if (inverse) fftw_destroy_plan(inverse);
+    }
     if (work) fftw_free(work);
   }
 };

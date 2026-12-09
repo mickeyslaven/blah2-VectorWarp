@@ -481,7 +481,7 @@ template<class Completed> inline void submitAndWait(Context& context,VkCommandBu
  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
  submit.commandBufferCount=1;submit.pCommandBuffers=&command;
  check(gpu_host::call(context.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context.queue,1,&submit,context.fence);}),phase);
- check(gpu_host::call(context.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_MAX);}),phase);
+ checkFenceWait(gpu_host::call(context.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context, context.fence);}),phase);
  // Stage leases retire only while this completed submission fence is signaled.
  // Always return the fence to the ordinary reusable state, including when a
  // completion invariant rejects the transaction.

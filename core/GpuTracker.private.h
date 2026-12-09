@@ -754,7 +754,7 @@ class Stage {
  info.commandBufferCount=1;
  info.pCommandBuffers=&command;
   check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&info,context_.fence);}),"tracker submit");
-  check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"tracker wait");
+  checkFenceWait(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence);}),"tracker wait");
   check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"tracker fence reset");
  }
  template<class F> void commands(F&& record){gpu_reference::CommandOwner command(context_);

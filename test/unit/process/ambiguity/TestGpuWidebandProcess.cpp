@@ -61,6 +61,9 @@ TEST_CASE("wideband recovery admits only transient worker transport loss")
   REQUIRE(recoverableWorkerFailure("Wideband GPU worker timed out or failed"));
   REQUIRE(recoverableWorkerFailure(
     "Wideband GPU worker failed; recreate transport"));
+  REQUIRE(recoverableWorkerFailure("GPU execution failed (-4); using CPU"));
+  REQUIRE(recoverableWorkerFailure("GPU allocation failed (-2); using CPU"));
+  REQUIRE(recoverableWorkerFailure("GPU worker fence timed out (wideband wait)"));
   REQUIRE_FALSE(recoverableWorkerFailure(
     "Wideband GPU response sample position differs"));
   REQUIRE_FALSE(recoverableWorkerFailure(

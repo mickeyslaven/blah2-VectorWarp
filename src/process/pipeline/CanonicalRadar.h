@@ -571,9 +571,11 @@ private:
   uint32_t captureRateHz_ = 0;
   std::size_t channelCount_ = 0;
   const RadarConfig config_;
-  std::vector<std::unique_ptr<Context>> contexts_;
+  // Executors must outlive contexts_ so GPU workers spawned on executor threads
+  // shut down cleanly via Op::quit before worker threads exit (Linux PDEATHSIG).
   std::unique_ptr<utility::FixedExecutor> executor_;
   std::unique_ptr<utility::FixedExecutor> productExecutor_;
+  std::vector<std::unique_ptr<Context>> contexts_;
   bool startupPrepared_ = false;
   bool inputStarted_ = false;
 };

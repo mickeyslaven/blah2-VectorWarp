@@ -3113,7 +3113,7 @@ private:
   struct PhaseTransform {
     std::vector<std::complex<double>> values;
     fftw_plan plan = nullptr;
-    static std::mutex& plannerMutex() { static std::mutex mutex; return mutex; }
+    static std::mutex& plannerMutex() { return blah2::fftw_planner_mutex(); }
     PhaseTransform(uint32_t depth, int direction) : values(2 * depth * tile) {
       const int length = int(2 * depth);
       auto* data = reinterpret_cast<fftw_complex*>(values.data());

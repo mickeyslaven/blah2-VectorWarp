@@ -2332,26 +2332,33 @@ app.use((error, req, res, next) => {
   console.error(`API request failed: ${error.message}`);
   res.status(500).json({ok: false, errors: ['The server could not complete this request. Check the VectorWarp API log.']});
 });
-app.listen(PORT, HOST, () => {
+const dataServers = [];
+const httpServer = app.listen(PORT, HOST, () => {
   ownedPorts.add(PORT);
   console.log(`Running on http://${HOST}:${PORT}`);
 }).on('error', error => {
   console.error(`Settings API cannot listen on ${HOST}:${PORT}: ${error.code}. Choose a free API port or BLAH2_SETUP_PORT.`);
+  process.exit(1);
 });
 
 function listenData(server, name) {
   if (!localRadar) return;
+  server.maxConnections = 16;
+  dataServers.push(server);
   server.on('error', error => {
     const message = bindMessage(`${name} data port`, error.code);
     serviceErrors.set(name, message);
     console.error(message);
   });
-  server.on('connection', socket => socket.on('error', error => {
-    if (['ECONNRESET', 'EPIPE'].includes(error.code) &&
-        ['scheduled', 'running', 'command-complete'].includes(restartState.state))
-      return;
-    serviceErrors.set(name, `${name} connection: ${error.code}`);
-  }));
+  server.on('connection', socket => {
+    socket.setKeepAlive(true, 30000);
+    socket.on('error', error => {
+      if (['ECONNRESET', 'EPIPE'].includes(error.code) &&
+          ['scheduled', 'running', 'command-complete'].includes(restartState.state))
+        return;
+      serviceErrors.set(name, `${name} connection: ${error.code}`);
+    });
+  });
   const port = config.network?.ports?.[name];
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === PORT) {
     serviceErrors.set(name, `${name} has an invalid or conflicting port. Correct it in Settings.`);
@@ -2538,16 +2545,30 @@ listenData(jsonStreamServer('iqdata', (frame, _connection, parsed) =>
   radarSession.acceptProduct('iqdata', frame, {parsed})), 'iqdata');
 if (localRadar) gainMonitor.start();
 
-process.on('SIGTERM', async () => {
-  console.log('SIGTERM signal received.');
+let shuttingDown = false;
+async function shutdownServer(signalName) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signalName} signal received.`);
+  const forceExit = setTimeout(() => {
+    console.error(`Shutdown timed out after 10s (${signalName}); forcing exit.`);
+    process.exit(1);
+  }, 10000);
+  forceExit.unref();
+  try { httpServer.close(); } catch (_) {}
+  for (const srv of dataServers) { try { srv.close(); } catch (_) {} }
   trackerForwarder.close();
   evidenceStatistics?.close();
   provisionalEvidenceStatistics?.close();
   multiIlluminatorEvidence?.close();
   oprsEventRecorder.close();
   gainMonitor.stop();
+  try { adsbSource?.stop?.(); } catch (_) {}
+  try { remoteIdSource?.stop?.(); } catch (_) {}
   await processingCycleLedger.close();
   try { await recordingTimeline.stop(null, Date.now()); }
   catch (error) { console.error(`Manual recording ADS-B timeline failed: ${error.message}`); }
   process.exit(0);
-});
+}
+process.on('SIGTERM', () => shutdownServer('SIGTERM'));
+process.on('SIGINT', () => shutdownServer('SIGINT'));

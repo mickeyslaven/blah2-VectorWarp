@@ -76,12 +76,16 @@
 #include <limits>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <numeric>
 #include <optional>
 #include <regex>
 #include <set>
 #include <filesystem>
 #include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "rapidjson/stringbuffer.h"
@@ -107,6 +111,29 @@ std::unique_ptr<blah2::BestEffortSocket> socket_timing;
 std::unique_ptr<Socket> socket_iqdata;
 
 void signal_callback_handler(int signum);
+// Zero-dependency POSIX service notification (sd_notify protocol). Pure no-op
+// when NOTIFY_SOCKET is unset (macOS, containers, interactive CLI, tests).
+void notify_service_manager(const char* state) noexcept {
+  const char* socketPath = std::getenv("NOTIFY_SOCKET");
+  if (!socketPath || !*socketPath || !state || !*state) return;
+  const std::size_t pathLen = std::strlen(socketPath);
+  if (pathLen >= sizeof(sockaddr_un::sun_path) ||
+      (socketPath[0] != '/' && socketPath[0] != '@'))
+    return;
+  const int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (fd < 0) return;
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
+  fcntl(fd, F_SETFL, O_NONBLOCK);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::memcpy(addr.sun_path, socketPath, pathLen);
+  if (socketPath[0] == '@') addr.sun_path[0] = '\0';
+  const socklen_t addrLen = static_cast<socklen_t>(
+      offsetof(sockaddr_un, sun_path) + pathLen + (socketPath[0] == '@' ? 0 : 1));
+  (void)sendto(fd, state, std::strlen(state), MSG_DONTWAIT,
+               reinterpret_cast<const sockaddr*>(&addr), addrLen);
+  close(fd);
+}
 void getopt_print_help();
 std::string getopt_process(int argc, char **argv);
 std::string ryml_get_file(const char *filename);
@@ -506,9 +533,14 @@ try
               << ",\"reason\":\"\"}\n";
     return 0;
   }
-  // input handling
-  signal(SIGTERM, signal_callback_handler);
-  signal(SIGINT, signal_callback_handler);
+  // input handling (portable POSIX signal hygiene: never crash on SIGPIPE)
+  signal(SIGPIPE, SIG_IGN);
+  struct sigaction sa{};
+  sa.sa_handler = signal_callback_handler;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  sigaction(SIGTERM, &sa, nullptr);
+  sigaction(SIGINT, &sa, nullptr);
   std::string file = getopt_process(argc, argv);
   std::ifstream filePath(file);
   if (!filePath.is_open())
@@ -2556,10 +2588,11 @@ try
     for (auto* buffer : captureBuffers) buffer->enable_ring_capture();
   }
   std::cout << "[Startup] DSP ready for capture\n";
+  notify_service_manager("READY=1");
 
   // set up output timing
   uint64_t tStart = current_time_ms();
-  Timing *timing = new Timing(tStart);
+  auto timing = std::make_unique<Timing>(tStart);
   timing->set_capture_storage_contract(pairedQueueRequested ? 4u :
     (nativeFloatGpuCapture ? 8u : 16u), captureBufferSamples);
   std::vector<uint64_t> time;
@@ -2569,6 +2602,7 @@ try
   std::exception_ptr consumerShutdownError;
   std::thread t1;
   std::thread t2([&]{
+    auto lastWatchdogNotify = std::chrono::steady_clock::now();
     blah2::stream_profile::Consumer streamProfile;
     uint64_t streamProfileSequence=0;
     std::vector<CaptureChunkQueue> pendingCapture(captureChannelCount);
@@ -2834,6 +2868,10 @@ try
         const bool directFloatCapture = !usePairedQueue && nativeFloatGpuCapture;
         completeCycleEvidence();
         const auto residentWholeStart=std::chrono::steady_clock::now();
+        if (residentWholeStart - lastWatchdogNotify >= std::chrono::seconds(5)) {
+          notify_service_manager("WATCHDOG=1");
+          lastWatchdogNotify = residentWholeStart;
+        }
         streamProfile.complete(residentWholeStart);
         const bool profileCycle=streamProfile.enabled();
         blah2::stream_profile::CycleRecord profileRecord;
