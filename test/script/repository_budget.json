@@ -21112,6 +21112,42 @@
       "purpose": "Fix shouldCompactJournal() to gate compaction on dead/uncompacted growth (lines > retainedCount and bytes > max(24 MiB, compactedBytes * 2)) and persist compactedBytes in passStore metadata so compacted journals >24 MiB never re-compact every 30s.",
       "rejected_reuse": "Raising the static byte ceiling alone would fail again on higher-traffic nodes; tracking compactedBytes scales cleanly to any legitimate retained 24h journal size.",
       "cleanup_plan": "Verify steady-state zero re-compaction writes on live multi-illuminator nodes."
+    },
+    {
+      "changes": {
+        "context_characters:production": [
+          10026981,
+          10027857
+        ],
+        "context_characters:runtime-api": [
+          529167,
+          530043
+        ],
+        "context_lines:production": [
+          185503,
+          185523
+        ],
+        "context_lines:runtime-api": [
+          9409,
+          9429
+        ],
+        "context_tokens:production": [
+          2543787,
+          2544001
+        ],
+        "context_tokens:runtime-api": [
+          130560,
+          130774
+        ],
+        "lines:api": [
+          29000,
+          29020
+        ]
+      },
+      "owner": "Bounded gzip support for federation probes (perf/federation-gzip), 2026-12-08",
+      "purpose": "Enable Accept-Encoding: gzip, identity in api/node-federation.js probeJson() with async bounded zlib.gunzip(..., {maxOutputLength: maxBytes}) to cut multi-illuminator Wi-Fi/Tailscale federation transfers ~4.7x (4.75 MB -> ~1.0 MB) while strictly enforcing maxBytes against zip-bombs.",
+      "rejected_reuse": "Keeping identity-only encoding forces 4.75 MB uncompressed JSON over Wi-Fi on every coordinator refresh, pushing transfers close to the 6s nodeStatisticsTimeout.",
+      "cleanup_plan": "Maintain strict maxOutputLength decompression bounds and verify coordinator cold-refresh latency across Wi-Fi/Tailscale peers."
     }
   ],
   "context_snapshot": {
