@@ -148,7 +148,7 @@ class CafRingTileProof {
       q.queryType=VK_QUERY_TYPE_TIMESTAMP;q.queryCount=6;
       if(vkCreateQueryPool(ctx.device,&q,nullptr,&queries)!=VK_SUCCESS)queries=VK_NULL_HANDLE;
     }
-    ~DeviceTimestamps(){if(queries)vkDestroyQueryPool(ctx.device,queries,nullptr);}
+    ~DeviceTimestamps(){ctx.quarantine.retireQueryPool(ctx.device,queries);}
     void begin(VkCommandBuffer cb)const{
       if(!queries)return;
       vkCmdResetQueryPool(cb,queries,0,6);

@@ -24,18 +24,22 @@ private:
     /// @brief The ASIO socket.
     asio::ip::tcp::socket socket;
 
+    /// @brief Single absolute deadline in milliseconds for connect and per-frame sends.
+    int sendTimeoutMs;
+
 public:
     /// @brief Constructor for Socket.
     /// @param ip IP address of data destination.
     /// @param port Port of data destination.
+    /// @param timeoutMs Bounded connect and per-frame send deadline in milliseconds.
     /// @return The object.
-    Socket(const std::string& ip, uint16_t port);
+    Socket(const std::string& ip, uint16_t port, int timeoutMs = 10000);
 
     /// @brief Destructor.
     /// @return Void.
     ~Socket();
 
-    /// @brief Helper function to send data in chunks.
+    /// @brief Send one complete frame within a single absolute deadline.
     /// @param data String of complete data to send.
     /// @return Void.
     void sendData(const std::string& data);

@@ -136,11 +136,12 @@ public:
   // vkUpdateDescriptorSets mutation -> 100% Vulkan-spec valid on RADV and NVIDIA;
   // disabled on Apple MoltenVK where the hand-tuned TILE=4 4-step GLSL FFT is faster).
   struct RemodVkFftPlan {
+    Context& context_;
     VkFFTApplication app{};
     VkBuffer boundHandle_ = VK_NULL_HANDLE;
     uint64_t bufBytes_ = 0;
     RemodVkFftPlan(Context& context, Buffer& fixedBuf, uint32_t length, uint32_t batches)
-        : boundHandle_(fixedBuf.handle), bufBytes_(fixedBuf.bytes) {
+        : context_(context), boundHandle_(fixedBuf.handle), bufBytes_(fixedBuf.bytes) {
       VkFFTConfiguration config{};
       config.FFTdim = 1;
       config.size[0] = length;
@@ -161,7 +162,19 @@ public:
         checkFft(res);
       }
     }
-    ~RemodVkFftPlan() { deleteVkFFT(&app); }
+    ~RemodVkFftPlan() {
+      if (context_.quarantine.isTimedOut()) {
+        auto* deferred = new VkFFTApplication(app);
+        context_.quarantine.retireDeferred(context_.device, [deferred](VkDevice liveDevice) {
+          VkDevice devCopy = liveDevice;
+          deferred->configuration.device = &devCopy;
+          deleteVkFFT(deferred);
+          delete deferred;
+        });
+      } else {
+        deleteVkFFT(&app);
+      }
+    }
     RemodVkFftPlan(const RemodVkFftPlan&) = delete;
     RemodVkFftPlan& operator=(const RemodVkFftPlan&) = delete;
     void append(VkCommandBuffer cb, int direction) {
@@ -408,6 +421,7 @@ private:
   }
 
   void beginCmd() {
+    ensureContextNotTimedOut(context_, "ATSC remod cmd reset");
     check(vkResetCommandBuffer(cmd_, 0), "ATSC remod cmd reset");
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -416,11 +430,12 @@ private:
 
   void endAndSubmit(const char* phase) {
     check(vkEndCommandBuffer(cmd_), phase);
+    ensureContextNotTimedOut(context_, phase);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
     check(vkQueueSubmit(context_.queue, 1, &si, context_.fence), phase);
-    checkFenceWait(waitFenceBounded(context_, context_.fence), phase);
+    checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, phase), phase);
     check(vkResetFences(context_.device, 1, &context_.fence), phase);
   }
 
@@ -1458,7 +1473,7 @@ public:
   }
 
   ~AtscRemodStage() {
-    if (cmd_) vkFreeCommandBuffers(context_.device, context_.pool, 1, &cmd_);
+    context_.quarantine.retireCommandBuffer(context_.device, context_.pool, cmd_);
   }
 
   AtscRemodStage(const AtscRemodStage&) = delete;

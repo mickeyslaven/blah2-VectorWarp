@@ -251,9 +251,12 @@ assert.equal(skippedDecision.action, 'start-processor',
           response.emit('data', JSON.stringify({
             configRevision: 'rev-1', loadedRevision: 'rev-1', gainCheckPending: false,
             restart: {state: 'idle'}, lastFrameAt: frameAt,
-            evidenceHealth: evidenceStatus === 'degraded'
-              ? {status: 'degraded', channels: [{id: 'primary', errors: ['ENOSPC']}]}
-              : {status: 'healthy'}
+            featureDiagnostics: {
+              replay: {active: false, paused: false},
+              evidenceStatistics: evidenceStatus === 'degraded'
+                ? {status: 'degraded', channels: [{id: 'primary', errors: ['ENOSPC']}]}
+                : {status: 'healthy', channels: []}
+            }
           }));
           response.emit('end');
         });

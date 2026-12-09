@@ -480,11 +480,14 @@ target_link_libraries(testSpectrum PRIVATE Catch2::Catch2WithMain blah2RadarDsp)
 set_target_properties(testSpectrum PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
 add_test(NAME testSpectrum COMMAND testSpectrum)
-add_executable(testSocket test/unit/process/utility/TestSocket.cpp)
+add_executable(testSocket
+  test/unit/process/utility/TestSocket.cpp
+  src/process/utility/Socket.cpp)
 target_link_libraries(testSocket PRIVATE Catch2::Catch2WithMain asio::asio Threads::Threads)
 set_target_properties(testSocket PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
 add_test(NAME testSocket COMMAND testSocket)
+set_tests_properties(testSocket PROPERTIES TIMEOUT 30)
 add_executable(testMapData test/unit/process/spectrum/TestMapData.cpp)
 target_link_libraries(testMapData PRIVATE Catch2::Catch2WithMain blah2RadarData)
 set_target_properties(testMapData PROPERTIES

@@ -236,6 +236,7 @@ jobs:
             if [[ "$RUNNER_CLASS" == macos-15-intel ]]; then
               endurance_seconds=60
             fi
+            python3 test/macos/supervise_health_test.py -v
             script/vectorwarp-macos.test.sh
             python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds "$endurance_seconds"
           }

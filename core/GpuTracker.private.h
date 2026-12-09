@@ -750,11 +750,13 @@ class Stage {
    std::memset(static_cast<uint8_t*>(metadata_->mapped)+offset,0,2064u*4u);
    metadata_->flush(offset,2064u*4u);}
  }
- void submit(VkCommandBuffer command){VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
- info.commandBufferCount=1;
- info.pCommandBuffers=&command;
+ void submit(VkCommandBuffer command){
+  ensureContextNotTimedOut(context_,"tracker submit");
+  VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  info.commandBufferCount=1;
+  info.pCommandBuffers=&command;
   check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&info,context_.fence);}),"tracker submit");
-  checkFenceWait(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence);}),"tracker wait");
+  checkFenceWait(context_, context_.fence, gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence, "tracker wait");}),"tracker wait");
   check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"tracker fence reset");
  }
  template<class F> void commands(F&& record){gpu_reference::CommandOwner command(context_);

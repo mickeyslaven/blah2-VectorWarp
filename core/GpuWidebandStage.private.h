@@ -415,9 +415,10 @@ class VulkanWideband final:public wideband_gpu::Backend,
   CommandResources(const CommandResources&)=delete;
   CommandResources& operator=(const CommandResources&)=delete;
   ~CommandResources(){
-   for(auto& f:chunkFences)if(f)vkDestroyFence(context.device,f,nullptr);
-   if(chunkCommands[0])vkFreeCommandBuffers(context.device,context.pool,2,chunkCommands.data());
-   if(command)vkFreeCommandBuffers(context.device,context.pool,1,&command);
+   for(auto& f:chunkFences)context.quarantine.retireFence(context.device,f);
+   context.quarantine.retireCommandBuffers(context.device,context.pool,chunkCommands.data(),uint32_t(chunkCommands.size()));
+   chunkCommands.fill(VK_NULL_HANDLE);
+   context.quarantine.retireCommandBuffer(context.device,context.pool,command);
   }
  };
  std::vector<std::complex<float>> history_;std::vector<uint32_t> turnOffsets_,anchorOffsets_;
@@ -429,7 +430,7 @@ class VulkanWideband final:public wideband_gpu::Backend,
  static bool smooth(uint64_t n){for(uint64_t p:{2,3,5,7})while(n%p==0)n/=p;return n==1;}
  static uint32_t commonDecimation(const wideband_gpu::Config& config){if(config.lanes.empty())return 0;const uint32_t value=config.lanes.front().decimation;for(const auto& lane:config.lanes)if(lane.decimation!=value)return 0;return value;}
  static uint32_t sharedSize(const wideband_gpu::Config& config,uint32_t taps,uint64_t bank,uint64_t target,uint32_t required){uint64_t period=std::max(1u,required);for(const auto& lane:config.lanes){const int64_t center=std::llround(lane.centerOffsetHz);if(std::abs(lane.centerOffsetHz-double(center))>1e-9)return 0;const uint64_t magnitude=center<0?uint64_t(-(center+1))+1:uint64_t(center);const uint64_t needed=config.inputRateHz/std::gcd<uint64_t>(config.inputRateHz,magnitude%config.inputRateHz);const uint64_t divisor=std::gcd(period,needed);if(period>UINT32_MAX/(needed/divisor))return 0;period*=needed/divisor;}if(isPow2(period)){uint64_t n=period;while(n<uint64_t(taps)*2&&n<=UINT32_MAX/2)n*=2;uint64_t bestPow2=0;double bestPow2Cost=0;for(;n<=UINT32_MAX&&n*bank*16<=target;n*=2){const double cost=double(n)*std::log2(double(n))/double(n-(taps-1));if(!bestPow2||cost<bestPow2Cost){bestPow2=n;bestPow2Cost=cost;}}if(bestPow2)return uint32_t(bestPow2);}uint64_t best=0;double bestCost=0;const uint64_t first=(uint64_t(taps)*2+period-1)/period;const uint64_t last=std::min<uint64_t>(UINT32_MAX/period,target/(8*bank)/period);for(uint64_t k=first;k<=last;++k){const uint64_t n=k*period;if(!smooth(n))continue;const double cost=double(n)*std::log2(double(n))/double(n-(taps-1));if(!best||cost<bestCost){best=n;bestCost=cost;}if(best&&n>best*4)break;}return uint32_t(best);}
- void submit(VkCommandBuffer command){VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&command;check(vkQueueSubmit(context_.queue,1,&s,context_.fence),"wideband submit");const VkResult waited=vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,5000000000ULL);if(waited!=VK_SUCCESS){vkDeviceWaitIdle(context_.device);check(waited,"wideband wait");}check(vkResetFences(context_.device,1,&context_.fence),"wideband fence reset");}
+ void submit(VkCommandBuffer command){ensureContextNotTimedOut(context_,"wideband submit");VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&command;check(vkQueueSubmit(context_.queue,1,&s,context_.fence),"wideband submit");checkFenceWait(context_,context_.fence,waitFenceBounded(context_,context_.fence,"wideband wait"),"wideband wait");check(vkResetFences(context_.device,1,&context_.fence),"wideband fence reset");}
  BatchPlan createBatchPlan(uint32_t blockCount){
   BatchPlan bp;bp.blocks=blockCount;
   const uint32_t invBatches=uint32_t(uint64_t(plan_.config().lanes.size())*plan_.config().channels*blockCount);
@@ -444,7 +445,8 @@ class VulkanWideband final:public wideband_gpu::Backend,
    try{
     tailPlans_.push_back(createBatchPlan(activeBlocks));
     auto& bp=tailPlans_.back();fwdOut=bp.forward.get();invOut=bp.inverse.get();return bp.blocks;
-   }catch(...){}
+   }catch(const blah2_vk_quarantine::GpuFenceTimeoutError&){throw;}
+   catch(...){}
   }
   lastCustomTail_=activeBlocks;
   const BatchPlan* best=nullptr;
@@ -846,8 +848,12 @@ private:
    std::array<bool,2> inFlight{false,false};
    const auto waitSlot=[&](uint32_t slot){
     if(!inFlight[slot])return;
-    const VkResult waited=vkWaitForFences(context_.device,1,&cmds_.chunkFences[slot],VK_TRUE,5000000000ULL);
-    if(waited!=VK_SUCCESS){vkDeviceWaitIdle(context_.device);check(waited,"wideband chunk wait");}
+    const VkResult waited=waitFenceBounded(context_,cmds_.chunkFences[slot],"wideband chunk wait");
+    if(waited==VK_TIMEOUT){
+     inFlight[slot]=false;
+     checkFenceWait(context_,cmds_.chunkFences[slot],waited,"wideband chunk wait");
+    }
+    check(waited,"wideband chunk wait");
     check(vkResetFences(context_.device,1,&cmds_.chunkFences[slot]),"wideband chunk fence reset");
     inFlight[slot]=false;
    };
@@ -863,6 +869,7 @@ private:
      copyRawRange(input,sampleStart,sampleEnd-sampleStart);
      const uint32_t slot=chunk&1u;
      waitSlot(slot);
+     ensureContextNotTimedOut(context_,"wideband chunk submit");
      VkCommandBuffer cmd=cmds_.chunkCommands[slot];
      check(vkResetCommandBuffer(cmd,0),"wideband chunk command reset");
      VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -908,9 +915,16 @@ private:
     }
     waitSlot(0);waitSlot(1);
    }catch(...){
-    if(inFlight[0]||inFlight[1]){
-     vkDeviceWaitIdle(context_.device);
-     for(uint32_t slot=0;slot<2;++slot)if(inFlight[slot])vkResetFences(context_.device,1,&cmds_.chunkFences[slot]);
+    for(uint32_t slot=0;slot<2;++slot){
+     if(!inFlight[slot])continue;
+     if(context_.quarantine.isTimedOut()){
+      context_.quarantine.markTimedOut(cmds_.chunkFences[slot]);
+     }else{
+      const VkResult waited=waitFenceBounded(context_,cmds_.chunkFences[slot],"wideband chunk unwind");
+      if(waited==VK_SUCCESS)vkResetFences(context_.device,1,&cmds_.chunkFences[slot]);
+      else context_.quarantine.markTimedOut(cmds_.chunkFences[slot]);
+     }
+     inFlight[slot]=false;
     }
     throw;
    }

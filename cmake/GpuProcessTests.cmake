@@ -62,6 +62,48 @@ if(TARGET blah2GpuVulkan)
     set_tests_properties(clutterReplaySoftwareVulkanParity clutterReplaySoftwareVulkanNativeParity
       PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS "software-vulkan;clutter-replay")
   endif()
+  add_executable(testVulkanFenceTimeout ${PROJECT_ROOT}/test/gpu/TestVulkanFenceTimeout.cpp)
+  target_compile_features(testVulkanFenceTimeout PRIVATE cxx_std_17)
+  target_compile_definitions(testVulkanFenceTimeout PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testVulkanFenceTimeout PRIVATE ${PROJECT_ROOT}/src)
+  target_include_directories(testVulkanFenceTimeout SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testVulkanFenceTimeout PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads)
+  target_compile_options(testVulkanFenceTimeout PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testVulkanFenceTimeout PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testVulkanFenceTimeout)
+  if(BLAH2_TEST_SOFTWARE_VULKAN)
+    add_test(NAME vulkanFenceTimeoutRecovery COMMAND testVulkanFenceTimeout --software)
+    set_tests_properties(vulkanFenceTimeoutRecovery PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+      LABELS "software-vulkan;fence-timeout")
+  endif()
+endif()
+if(TARGET blah2GpuResidentVulkan)
+  add_executable(testVulkanNativeRefinementTimeout ${PROJECT_ROOT}/test/gpu/TestVulkanNativeRefinementTimeout.cpp)
+  target_compile_features(testVulkanNativeRefinementTimeout PRIVATE cxx_std_17)
+  target_compile_definitions(testVulkanNativeRefinementTimeout PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testVulkanNativeRefinementTimeout PRIVATE
+    ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/core)
+  target_include_directories(testVulkanNativeRefinementTimeout SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testVulkanNativeRefinementTimeout PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads blah2RapidJson
+    blah2RadarData blah2FixedExecutor blah2Detection blah2Fusion)
+  target_compile_options(testVulkanNativeRefinementTimeout PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testVulkanNativeRefinementTimeout PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testVulkanNativeRefinementTimeout)
+  if(BLAH2_TEST_SOFTWARE_VULKAN)
+    add_test(NAME vulkanNativeRefinementTimeoutRecovery COMMAND testVulkanNativeRefinementTimeout --software)
+    set_tests_properties(vulkanNativeRefinementTimeoutRecovery PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+      LABELS "software-vulkan;fence-timeout")
+  endif()
 endif()
 add_executable(testGpuReceiveDeadline ${PROJECT_ROOT}/test/gpu/TestGpuReceiveDeadline.cpp)
 target_compile_features(testGpuReceiveDeadline PRIVATE cxx_std_17)

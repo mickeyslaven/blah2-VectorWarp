@@ -1480,9 +1480,10 @@ public:
    if(offsetWords)kernels_[10]->append(command.command,{offsetWords,3,0,0,0},tbdLocalSize_);
    barrier(command.command);
    check(vkEndCommandBuffer(command.command),"fractional offsets recording end");
+   ensureContextNotTimedOut(context,"fractional offsets submit");
    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command.command;
    check(vkQueueSubmit(context.queue,1,&submit,context.fence),"fractional offsets submit");
-   checkFenceWait(waitFenceBounded(context, context.fence),"fractional offsets fence");
+   checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "fractional offsets fence"),"fractional offsets fence");
    check(vkResetFences(context.device,1,&context.fence),"fractional offsets fence reset");
   }
  }
@@ -1789,9 +1790,10 @@ class MapStage {
  gpu_reference::CommandOwner frame_,reset_;
  static PostprocessConfig deviceConfig(PostprocessConfig config){config.deviceHistory=true;return config;}
  void submit(VkCommandBuffer command){
+  ensureContextNotTimedOut(context_,"temporal map submit");
   VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};info.commandBufferCount=1;info.pCommandBuffers=&command;
   check(vkQueueSubmit(context_.queue,1,&info,context_.fence),"temporal map submit");
-  checkFenceWait(waitFenceBounded(context_, context_.fence),"temporal map fence");
+  checkFenceWait(context_, context_.fence, waitFenceBounded(context_, context_.fence, "temporal map fence"),"temporal map fence");
   check(vkResetFences(context_.device,1,&context_.fence),"temporal map fence reset");
  }
 public:

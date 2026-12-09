@@ -1112,11 +1112,12 @@ public:
         barrier(initCmd);
         check(vkEndCommandBuffer(initCmd),"auto twiddle recording");
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&initCmd;
+        ensureContextNotTimedOut(context,"auto twiddle submit");
         check(vkQueueSubmit(context.queue,1,&si,context.fence),"auto twiddle submit");
-        checkFenceWait(waitFenceBounded(context, context.fence),"auto twiddle wait");
+        checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "auto twiddle wait"),"auto twiddle wait");
         check(vkResetFences(context.device,1,&context.fence),"auto twiddle fence reset");
-      }catch(...){vkFreeCommandBuffers(context.device,context.pool,1,&initCmd);throw;}
-      vkFreeCommandBuffers(context.device,context.pool,1,&initCmd);
+      }catch(...){context.quarantine.retireCommandBuffer(context.device,context.pool,initCmd);throw;}
+      context.quarantine.retireCommandBuffer(context.device,context.pool,initCmd);
     }
     std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft_<<" tile_blocks="<<tileBlocks_
       <<" shader_float64=0 arithmetic=fp32_ff verified_fma="<<(useFma?1:0)
@@ -1353,7 +1354,7 @@ public:
   double observed(uint32_t stage)const{if(stage>=12||!(observedMask_&(1u<<stage)))throw std::logic_error("GPU timestamp was not observed");
   return observed_[stage];}
   uint32_t observedMask()const{return observedMask_;}
-  ~Timestamps(){ if(pool_) vkDestroyQueryPool(context_.device,pool_,nullptr); }
+  ~Timestamps(){ context_.quarantine.retireQueryPool(context_.device,pool_); }
   void begin(VkCommandBuffer command,uint32_t stage) {
     if (!pool_) return;
     vkCmdResetQueryPool(command,pool_,2*stage,2);
