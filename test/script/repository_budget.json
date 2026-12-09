@@ -23032,6 +23032,154 @@
       "purpose": "Fix final v0.1.49 release-gate regressions: ExternalPatch resource.checksum extraction in export-homebrew-formula-inputs.rb, Type=notify missing-replay restart failure expectation in installed_service_test.py, and 0.05 Hz/s track acceleration derivative envelope (<0.001 Hz doppler) in product_parity_test.py.",
       "rejected_reuse": "ExternalPatch does not expose #checksum directly in Homebrew; Type=notify processor exits before READY=1 on missing replay file; 1/dt=50 amplifies sub-0.001 Hz FP32 FMA rounding past 0.02 Hz/s.",
       "cleanup_plan": "No temporary code introduced."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1990865,
+          1992435
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1226451,
+          1227432
+        ],
+        "context_characters:native-conditioning": [
+          266486,
+          271252
+        ],
+        "context_characters:native-runtime": [
+          233825,
+          234398
+        ],
+        "context_characters:native-runtime/contracts": [
+          340328,
+          343116
+        ],
+        "context_characters:operational-tools": [
+          902138,
+          902281
+        ],
+        "context_characters:production": [
+          10192285,
+          10199473
+        ],
+        "context_characters:qualified-private-gpu": [
+          1067259,
+          1068955
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          370352,
+          371333
+        ],
+        "context_lines:build-integration/contracts": [
+          39696,
+          39728
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21711,
+          21729
+        ],
+        "context_lines:native-conditioning": [
+          6329,
+          6417
+        ],
+        "context_lines:native-runtime": [
+          4183,
+          4195
+        ],
+        "context_lines:native-runtime/contracts": [
+          7149,
+          7199
+        ],
+        "context_lines:operational-tools": [
+          16540,
+          16542
+        ],
+        "context_lines:production": [
+          188912,
+          189046
+        ],
+        "context_lines:qualified-private-gpu": [
+          20430,
+          20462
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7671,
+          7689
+        ],
+        "context_tokens:build-integration/contracts": [
+          490505,
+          490913
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          304654,
+          304847
+        ],
+        "context_tokens:native-conditioning": [
+          68929,
+          70053
+        ],
+        "context_tokens:native-runtime": [
+          46924,
+          47064
+        ],
+        "context_tokens:native-runtime/contracts": [
+          86126,
+          86789
+        ],
+        "context_tokens:operational-tools": [
+          221505,
+          221533
+        ],
+        "context_tokens:production": [
+          2580137,
+          2581824
+        ],
+        "context_tokens:qualified-private-gpu": [
+          309162,
+          309552
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          101753,
+          101946
+        ],
+        "lines:core": [
+          20430,
+          20462
+        ],
+        "lines:script": [
+          31476,
+          31478
+        ],
+        "lines:src": [
+          79062,
+          79162
+        ],
+        "oversized_bytes:core/GpuAtscRemod.private.h": [
+          137515,
+          139211
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          233825,
+          234398
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          2891,
+          2923
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4183,
+          4195
+        ],
+        "oversized_lines:src/process/conditioning/AtscFullRemodulator.cpp": [
+          1876,
+          1894
+        ]
+      },
+      "owner": "VectorWarp maintainers",
+      "purpose": "Integrate sibling ATSC multipath-aware reference selection, IB-DFE deep-notch DoF/even-odd/DA-CIR fixes, explicit GPU reject reasons (f1f4eb91) with oppositional review hardening, and reset-failed in vectorwarp-restart before explicit Apply restarts.",
+      "rejected_reuse": "Pure power reference selection picks deep-notch multipath channels over flat channels; generic pilot_unqualified hides real ATSC remodulation reject reasons; omitting reset-failed in vectorwarp-restart leaves StartLimitBurst=5 locked out after a prior bad config.",
+      "cleanup_plan": "No temporary code introduced."
     }
   ],
   "context_snapshot": {

@@ -148,6 +148,43 @@ TEST_CASE("AtscPilotReceipt decode resists deterministic fuzz and NaN/Inf bit pa
       // Expected clean rejection.
     }
   }
+
+  // Verify explicit ATSC full-remodulation reject/accept reasons round-trip cleanly.
+  const std::vector<std::string> rejectReasons = {
+      "mer_below_threshold", "remod_correlation_below_threshold",
+      "field_sync_not_locked", "field_sync_corr_below_threshold",
+      "channel_estimation_failed", "cfo_estimation_failed", "zero_input_energy"};
+  for (const auto& r : rejectReasons) {
+    blah2::conditioning::AtscPilotReceipt::Words w{};
+    w[4] = 1u;
+    w[5] = blah2::conditioning::AtscPilotReceipt::encodeReason(r);
+    w[6] = 0u;
+    w[7] = 1u;
+    const double coh = 0.96, mer = 13.01;
+    std::memcpy(&w[14], &coh, sizeof(double));
+    std::memcpy(&w[16], &mer, sizeof(double));
+    std::memcpy(&w[20], &mer, sizeof(double));
+    const auto dec = blah2::conditioning::AtscPilotReceipt::decode(w, 3072000u, 6144000u);
+    REQUIRE_FALSE(dec.projection.applied);
+    REQUIRE(dec.projection.reason == r);
+    REQUIRE(dec.quality.pilotCandidate);
+    REQUIRE(std::abs(dec.quality.coherence - coh) < 1e-12);
+    REQUIRE(std::abs(dec.quality.pilotToResidualDb - mer) < 1e-12);
+  }
+  {
+    blah2::conditioning::AtscPilotReceipt::Words w{};
+    w[0] = 1u; w[1] = 1u; w[2] = 3u; w[4] = 1u;
+    w[5] = blah2::conditioning::AtscPilotReceipt::kQualifiedRemodReason;
+    w[6] = 1u; w[7] = 1u;
+    const double coh = 0.996, mer = 21.16, rpf = 0.069;
+    std::memcpy(&w[14], &coh, sizeof(double));
+    std::memcpy(&w[16], &mer, sizeof(double));
+    std::memcpy(&w[18], &rpf, sizeof(double));
+    std::memcpy(&w[20], &mer, sizeof(double));
+    const auto dec = blah2::conditioning::AtscPilotReceipt::decode(w, 3072000u, 6144000u);
+    REQUIRE(dec.projection.applied);
+    REQUIRE(dec.projection.reason == "qualified_atsc_full_remodulation");
+  }
 }
 
 TEST_CASE("RecordingReader resists truncated, corrupted, and malformed sidecar files", "[fuzz][recording]") {

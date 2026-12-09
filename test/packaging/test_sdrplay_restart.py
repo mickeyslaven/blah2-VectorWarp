@@ -139,6 +139,7 @@ exit 98
                 'node:prepare-begin',
                 'systemctl:is-active --quiet vectorwarp-processor.service',
                 'systemctl:stop vectorwarp-processor.service',
+                'systemctl:reset-failed vectorwarp-processor.service',
                 'systemctl:restart vectorwarp-api.service',
                 'node:wait-api',
                 'env:-i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C ' +

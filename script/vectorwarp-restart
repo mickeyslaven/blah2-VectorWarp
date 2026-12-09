@@ -24,6 +24,8 @@ if /usr/bin/systemctl is-active --quiet vectorwarp-processor.service; then
   processor_was_active=true
 fi
 /usr/bin/systemctl stop vectorwarp-processor.service
+# Clear any prior crash-loop/StartLimitBurst lock before an explicit Apply restart.
+/usr/bin/systemctl reset-failed vectorwarp-processor.service || true
 /usr/bin/systemctl restart vectorwarp-api.service
 /usr/bin/node @PREFIX@/libexec/vectorwarp-wait-api.js \
   @SYSCONFDIR@/config.yml @PREFIX@/current/api/node_modules

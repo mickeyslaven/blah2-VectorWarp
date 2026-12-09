@@ -529,7 +529,10 @@ void estimateCirOmp(const FieldSyncOmpCache& cache,
   hOut.resize(L);
   for (std::size_t l = 0; l < L; ++l) hOut[l] = h(l);
   const double yNorm2 = std::max(arma::cdot(y, y).real(), 1e-30);
-  outResidualVar = std::max(resNorm2 / static_cast<double>(nEq), 1e-6 * (yNorm2 / static_cast<double>(nEq)));
+  // Degrees-of-freedom correction for L fitted CIR taps over nEq interior Field Sync equations
+  // prevents ~2x noise-variance underestimation on weak/deep-notch channels.
+  const double dofDen = static_cast<double>(nEq > L ? (nEq - L) : std::max<std::size_t>(1u, nEq));
+  outResidualVar = std::max(resNorm2 / dofDen, 1e-6 * (yNorm2 / static_cast<double>(nEq)));
 }
 
 // Compute Segment Sync score across CPI after equalization: average correlation with [+5,-5,-5,+5].
@@ -1118,23 +1121,37 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       minPairCorr = std::min(minPairCorr, corr);
     }
     double halfCorr = 0.0;
+    double evenOddCorr = 0.0;
     if (fieldCirs.size() >= 4) {
       const std::size_t half = fieldCirs.size() / 2;
       std::vector<std::complex<double>> hA(L, {0.0, 0.0}), hB(L, {0.0, 0.0});
-      for (std::size_t i = 0; i < half; ++i)
-        for (std::size_t l = 0; l < L; ++l) hA[l] += fieldCirs[i][l];
-      for (std::size_t i = half; i < fieldCirs.size(); ++i)
-        for (std::size_t l = 0; l < L; ++l) hB[l] += fieldCirs[i][l];
-      std::complex<double> dot{0.0, 0.0};
-      double pA = 0.0, pB = 0.0;
-      for (std::size_t l = 0; l < L; ++l) {
-        dot += hB[l] * std::conj(hA[l]);
-        pA += std::norm(hA[l]);
-        pB += std::norm(hB[l]);
+      std::vector<std::complex<double>> hEv(L, {0.0, 0.0}), hOd(L, {0.0, 0.0});
+      for (std::size_t i = 0; i < fieldCirs.size(); ++i) {
+        auto& hHalf = (i < half) ? hA : hB;
+        auto& hPar = ((i & 1u) == 0u) ? hEv : hOd;
+        for (std::size_t l = 0; l < L; ++l) {
+          hHalf[l] += fieldCirs[i][l];
+          hPar[l] += fieldCirs[i][l];
+        }
       }
-      halfCorr = (pA > 0.0 && pB > 0.0) ? (std::abs(dot) / std::sqrt(pA * pB)) : 0.0;
+      auto cirCorr = [&](const std::vector<std::complex<double>>& u,
+                         const std::vector<std::complex<double>>& v) -> double {
+        std::complex<double> dot{0.0, 0.0};
+        double pU = 0.0, pV = 0.0;
+        for (std::size_t l = 0; l < L; ++l) {
+          dot += v[l] * std::conj(u[l]);
+          pU += std::norm(u[l]);
+          pV += std::norm(v[l]);
+        }
+        return (pU > 0.0 && pV > 0.0) ? (std::abs(dot) / std::sqrt(pU * pV)) : 0.0;
+      };
+      halfCorr = cirCorr(hA, hB);
+      evenOddCorr = cirCorr(hEv, hOd);
     }
-    if (minPairCorr > 0.992 || (fieldCirs.size() >= 4 && minPairCorr > 0.95 && halfCorr > 0.995)) {
+    const bool staticByHalves = fieldCirs.size() >= 4 &&
+        ((minPairCorr > 0.95 && halfCorr > 0.995) ||
+         (minPairCorr > 0.90 && halfCorr > 0.990 && evenOddCorr > 0.993));
+    if (minPairCorr > 0.992 || staticByHalves) {
       channelStaticAcrossCpi = true;
       // Strictly static channel across CPI: coherent average gives +10*log10(M) dB CIR SNR!
       std::vector<std::complex<double>> avg(L, {0.0, 0.0});
@@ -1480,10 +1497,13 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     const double estVitSer = std::min(hardSer, 0.5 * hardSer * hardSer + 0.02 * hardSer);
     rho = std::clamp(1.0 - (4.0 * estVitSer) / 21.0, 0.0, 0.996);
 
-    // Data-Aided CIR Refinement after pass 0 when Viterbi achieved strong reliability (rho > 0.96).
+    // Data-Aided CIR Refinement after pass 0 ONLY when Viterbi achieved genuinely clean
+    // decisions (rho > 0.96, MER >= 15.5 dB, hard SER < 0.12) so noisy weak-channel
+    // Pass-0 decisions never corrupt a clean averaged Field-Sync CIR.
     // When channelStaticAcrossCpi is true, solve ONCE over a single 65536-symbol interior window
     // and share across all fields (10x faster on 500 ms CPIs!).
-    if (pass == 0 && pass + 1u < totalPasses && rho > 0.96) {
+    if (pass == 0 && pass + 1u < totalPasses && rho > 0.96 &&
+        metrics.postEqualizerMerDb >= 15.5 && hardSer < 0.12) {
       const std::size_t daFft = 65536;
       std::vector<double> hVsbDa, mRcDa;
       buildAtscSymbolRateVsbFilter(daFft, hVsbDa, mRcDa);
