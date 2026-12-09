@@ -156,6 +156,45 @@ async function reservePorts(count) {
         assert.equal(laneRecoveredSummary.radar, 'receiving');
         assert.equal(laneRecoveredSummary.flightLaw, 'normal');
       }
+      // Verify auto-requested CPU-only hosts ("No compatible GPU is available; using CPU")
+      // stay in normal law rather than false-alarming as GPU fallback degradation,
+      // while explicit vulkan requests on CPU-only hosts still report direct fallback.
+      timingSock.write(JSON.stringify({
+        timestamp: Date.now(),
+        acceleration: {
+          requested: 'auto', active: 'cpu', state: 'fallback',
+          reason: 'primary: No compatible GPU is available; using CPU',
+          members: [{laneId: 'primary', state: 'fallback', reason: 'No compatible GPU is available; using CPU'}]
+        },
+        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        multiIlluminatorLaneHealth: []
+      }) + '\n');
+      await delay(100);
+      const autoNoGpuSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.notEqual(autoNoGpuSummary.flightLaw, 'direct');
+      assert.equal(autoNoGpuSummary.degradationReasons.some(r => r.includes('No compatible GPU')), false);
+      if (autoNoGpuSummary.evidenceHealth?.status === 'healthy') {
+        assert.equal(autoNoGpuSummary.flightLaw, 'normal');
+        assert.equal(autoNoGpuSummary.radar, 'receiving');
+      }
+
+      timingSock.write(JSON.stringify({
+        timestamp: Date.now(),
+        acceleration: {
+          requested: 'vulkan', active: 'cpu', state: 'fallback',
+          reason: 'primary: No compatible GPU is available; using CPU',
+          members: [{laneId: 'primary', state: 'fallback', reason: 'No compatible GPU is available; using CPU'}]
+        },
+        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        multiIlluminatorLaneHealth: []
+      }) + '\n');
+      await delay(100);
+      const explicitVulkanNoGpu = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.equal(explicitVulkanNoGpu.flightLaw, 'direct');
+      assert.equal(explicitVulkanNoGpu.radar, 'degraded');
+
       // Verify clutter fallback reason is not masked by healthy acceleration.reason,
       // and widebandAcceleration fallback also triggers direct flight law.
       timingSock.write(JSON.stringify({

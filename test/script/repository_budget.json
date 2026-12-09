@@ -23187,6 +23187,86 @@
       "owner": "mickeyslaven",
       "purpose": "Integrate multipath-aware ATSC/role conditioning, systemd restart StartLimitBurst recovery (--job-mode=ignore-dependencies + reset-failed), and unified standalone/multi-illuminator recording radar-product parity with clip radar summaries, .vwr packaging, and Recordings UI evidence sorting.",
       "rejected_reuse": "Standalone primary products bypassed RecordingTimeline, existing .timeline.json serialized O(N^2) track history arrays without summary sidecars, and restart without --job-mode=ignore-dependencies re-triggered StartLimitBurst."
+    },
+    {
+      "changes": {
+        "context_characters:build-release/contracts": [
+          481587,
+          482100
+        ],
+        "context_characters:installation/contracts": [
+          267785,
+          268298
+        ],
+        "context_characters:operational-tools/contracts": [
+          979505,
+          980018
+        ],
+        "context_characters:production": [
+          10268556,
+          10269069
+        ],
+        "context_characters:runtime-api": [
+          541276,
+          541789
+        ],
+        "context_lines:build-release/contracts": [
+          9869,
+          9880
+        ],
+        "context_lines:installation/contracts": [
+          4530,
+          4541
+        ],
+        "context_lines:operational-tools/contracts": [
+          17900,
+          17911
+        ],
+        "context_lines:production": [
+          190600,
+          190611
+        ],
+        "context_lines:runtime-api": [
+          9636,
+          9647
+        ],
+        "context_tokens:build-release/contracts": [
+          114642,
+          114784
+        ],
+        "context_tokens:installation/contracts": [
+          62829,
+          62971
+        ],
+        "context_tokens:operational-tools/contracts": [
+          238720,
+          238862
+        ],
+        "context_tokens:production": [
+          2597439,
+          2597581
+        ],
+        "context_tokens:runtime-api": [
+          133312,
+          133454
+        ],
+        "lines:api": [
+          30529,
+          30540
+        ],
+        "oversized_bytes:api/server.js": [
+          151662,
+          152175
+        ],
+        "oversized_lines:api/server.js": [
+          2691,
+          2702
+        ]
+      },
+      "cleanup_plan": "No temporary code introduced.",
+      "owner": "mickeyslaven",
+      "purpose": "Do not treat requested=auto CPU selection on GPU-less hosts as a degraded direct-law GPU fallback; keep direct law for explicit vulkan requests and real GPU faults.",
+      "rejected_reuse": "Checking only stage.state === 'fallback' marked healthy CPU-only auto hosts as radar='degraded' / flightLaw='direct'."
     }
   ],
   "context_snapshot": {
