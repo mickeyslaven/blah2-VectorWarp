@@ -1955,7 +1955,7 @@ public:
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount=uint32_t(radarQueue.size());si.pCommandBuffers=radarQueue.data();
         check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"captured reference and commit");
-        check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"captured reference and commit");
+        checkFenceWait(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence);}),"captured reference and commit");
         check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"captured reference fence reset");
         radarQueue.clear();
         gpu_host::Scope commitTimer(context_.hostTiming,"captured.commit");
@@ -2010,7 +2010,7 @@ public:
       si.commandBufferCount=uint32_t(radarQueue.size());
       si.pCommandBuffers=radarQueue.data();
       check(gpu_host::call(context_.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context_.queue,1,&si,context_.fence);}),"resident fused radar pipeline");
-      check(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX);}),"resident fused radar pipeline");
+      checkFenceWait(gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_, context_.fence);}),"resident fused radar pipeline");
       if(producedInline&&postFence){postFence();postFence=nullptr;}
       check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"resident fused radar fence reset");
      }catch(...){freeOwned();throw;}

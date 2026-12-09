@@ -7,6 +7,8 @@ Wants=network-online.target
 # consumer. Pull it back into the same start transaction so a direct API
 # restart cannot leave an otherwise healthy radar stopped.
 Wants=vectorwarp-processor.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -29,8 +31,10 @@ Environment="BLAH2_CONFIG_RESTART_COMMAND=[\"@PREFIX@/libexec/vectorwarp-receive
 ExecCondition=/usr/bin/node @PREFIX@/libexec/vectorwarp-check-node-version
 ExecCondition=+/usr/bin/python3 @PREFIX@/libexec/vectorwarp-cohort-check --preflight --release @PREFIX@/current --config @SYSCONFDIR@/config.yml
 ExecStart=/usr/bin/node @PREFIX@/current/api/server.js @SYSCONFDIR@/config.yml
+TimeoutStopSec=15
 Restart=on-failure
 RestartSec=3s
+LimitCORE=0
 UMask=0007
 NoNewPrivileges=yes
 PrivateTmp=yes

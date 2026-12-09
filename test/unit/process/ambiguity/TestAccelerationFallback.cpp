@@ -31,6 +31,10 @@ struct Backend : blah2::GpuBackend {
       throw std::runtime_error("GPU device lost; using CPU");
     if (state->fault == "transient" && state->calls > 3)
       throw std::runtime_error("GPU worker stopped unexpectedly; using CPU");
+    if (state->fault == "device-lost" && state->calls > 3)
+      throw std::runtime_error("GPU execution failed (-4); using CPU");
+    if (state->fault == "device-lost-always")
+      throw std::runtime_error("GPU execution failed (-4); using CPU");
     output = state->output;
     if (state->fault == "wrong") for (auto& item : output) item *= 2;
     if (state->fault == "nan") output[0] = {std::numeric_limits<float>::quiet_NaN(), 0};
@@ -392,6 +396,65 @@ void testTransientWorkerRecovery() {
   std::cout << "PASS transient worker self-recovery and numerical requalification\n";
 }
 
+void testDeviceLostRecoveryAndCircuitBreaker() {
+  constexpr unsigned samples = 4800;
+  Ambiguity cpu(-5, 20, -100, 100, 48000, samples, true);
+  IqData reference(samples), input(samples);
+  const unsigned doppler = cpu.get_n_doppler_bins(), delays = cpu.get_n_delay_bins();
+  // 1) Transient VK_ERROR_DEVICE_LOST (-4) must trigger worker recreation + requalification.
+  {
+    auto failed = std::make_shared<State>(); failed->fault = "device-lost";
+    auto replacement = std::make_shared<State>();
+    unsigned creations = 0;
+    blah2::Acceleration acceleration("gpu", {cpu.get_nfft(), doppler, delays, 1, -5},
+      cpu.get_n_corr(), 48000, 0, "auto",
+      [&](const blah2::GpuGeometry&, const std::string&) -> std::unique_ptr<blah2::GpuBackend> {
+        ++creations;
+        return std::make_unique<Backend>(creations == 1 ? failed : replacement);
+      });
+    for (unsigned frame = 0; frame < 6; ++frame) {
+      blah2::startup::fillIq({&reference, &input}, samples, frame);
+      const auto raw = input.get_data();
+      cpu.process(reference.view_data(), &input);
+      std::vector<std::complex<float>> output(size_t(doppler) * delays);
+      for (unsigned d = 0; d < doppler; ++d) for (unsigned r = 0; r < delays; ++r)
+        output[r * doppler + (d + doppler / 2 + 1) % doppler] = cpu.result()->data[d][r];
+      failed->output = output; replacement->output = output;
+      input.replace(std::deque<Complex>(raw));
+      acceleration.process(reference.view_data(), {&input}, {&cpu}, [&] {
+        cpu.process(reference.view_data(), &input);
+      });
+    }
+    check(creations == 2, "VK_ERROR_DEVICE_LOST (-4) did not recreate worker once");
+    check(acceleration.status().active == "vulkan" && acceleration.status().state == "ready",
+      "VK_ERROR_DEVICE_LOST (-4) recovery did not restore qualified GPU execution");
+  }
+  // 2) Persistent VK_ERROR_DEVICE_LOST (-4) must trip the 5-attempt circuit breaker and stay on CPU.
+  {
+    unsigned creations = 0;
+    double clockMs = 1000.0;
+    blah2::Acceleration acceleration("gpu", {cpu.get_nfft(), doppler, delays, 1, -5},
+      cpu.get_n_corr(), 48000, 0, "auto",
+      [&](const blah2::GpuGeometry&, const std::string&) -> std::unique_ptr<blah2::GpuBackend> {
+        ++creations;
+        auto alwaysBad = std::make_shared<State>(); alwaysBad->fault = "device-lost-always";
+        return std::make_unique<Backend>(alwaysBad);
+      },
+      [&] { clockMs += 500.0; return clockMs; });
+    for (unsigned frame = 0; frame < 12; ++frame) {
+      blah2::startup::fillIq({&reference, &input}, samples, frame);
+      acceleration.process(reference.view_data(), {&input}, {&cpu}, [&] {
+        cpu.process(reference.view_data(), &input);
+      });
+    }
+    check(creations == 6, "Circuit breaker should allow initial + 5 bounded recovery attempts");
+    check(acceleration.status().active == "cpu" &&
+          acceleration.status().reason.find("circuit breaker") != std::string::npos,
+      "Circuit breaker did not latch persistent GPU failure to CPU fallback");
+  }
+  std::cout << "PASS VK_ERROR_DEVICE_LOST recovery and circuit breaker\n";
+}
+
 int main(int argc, char**) {
   try {
     testPackedFrames();
@@ -399,6 +462,7 @@ int main(int argc, char**) {
     testIndependentPortableLanesCanOverlap();
     testStartupPreparation();
     testTransientWorkerRecovery();
+    testDeviceLostRecoveryAndCircuitBreaker();
     blah2::Acceleration cpuEvidence("cpu", {64, 4, 3, 1, -1}, 32, 48000, 0);
     cpuEvidence.beginFrame();
     check(cpuEvidence.requalificationCount() == 0,

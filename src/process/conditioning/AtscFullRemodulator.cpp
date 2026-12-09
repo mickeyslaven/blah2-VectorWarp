@@ -1,5 +1,6 @@
 #include "process/conditioning/AtscFullRemodulator.h"
 #include "process/utility/ComplexMath.h"
+#include "process/utility/FftwThreads.h"
 
 #include <algorithm>
 #include <armadillo>
@@ -18,10 +19,7 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-std::mutex& remodFftwMutex() {
-  static std::mutex m;
-  return m;
-}
+std::mutex& remodFftwMutex() { return blah2::fftw_planner_mutex(); }
 
 inline double hardSlice8Vsb(double y) {
   const double q = 2.0 * std::round((y + 1.0) * 0.5) - 1.0;

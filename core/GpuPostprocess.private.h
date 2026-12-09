@@ -883,7 +883,7 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u)return;
   if(keepVal==0u)return;
   uint record=bankRecord(p.b,i),key=candidateKey(record);
   if(key==0xffffffffu){reject(211u);return;}uint code=(p.b-1u)*m[34]+i+1u,prior=atomicAdd(s[m[41]+key],0u);
-  for(;;){if(prior!=0u){vec2 other=readS(encodedRecord(prior)+4u),value=readS(record+4u);
+  for(uint iter=0u;iter<64u;++iter){if(prior!=0u){vec2 other=readS(encodedRecord(prior)+4u),value=readS(record+4u);
     if(!temporalCandidateBetter(currentPass(p.b),value,currentPass((prior-1u)/m[34]+1u),
       other,readD(96u),code<prior))return;}
    uint observed=atomicCompSwap(s[m[41]+key],prior,code);
@@ -894,7 +894,8 @@ void main(){uint i=indexOf();if(i>=m[34]||m[0]!=0u)return;
      else atomicOr(s[survBase+9u],2u);
     }
     return;}
-   prior=observed;}}
+   prior=observed;}
+  reject(212u);return;}
  if(p.d!=0){uint cap=uint(p.d),survBase=5u*m[34];
   if((s[survBase+9u]&2u)==0u&&s[survBase+8u]<=cap){
    uint mk=s[survBase+8u];if(i>=mk)return;i=s[survBase+16u+5u*cap+i];}}
@@ -1481,7 +1482,7 @@ public:
    check(vkEndCommandBuffer(command.command),"fractional offsets recording end");
    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command.command;
    check(vkQueueSubmit(context.queue,1,&submit,context.fence),"fractional offsets submit");
-   check(vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_MAX),"fractional offsets fence");
+   checkFenceWait(waitFenceBounded(context, context.fence),"fractional offsets fence");
    check(vkResetFences(context.device,1,&context.fence),"fractional offsets fence reset");
   }
  }
@@ -1790,7 +1791,7 @@ class MapStage {
  void submit(VkCommandBuffer command){
   VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};info.commandBufferCount=1;info.pCommandBuffers=&command;
   check(vkQueueSubmit(context_.queue,1,&info,context_.fence),"temporal map submit");
-  check(vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX),"temporal map fence");
+  checkFenceWait(waitFenceBounded(context_, context_.fence),"temporal map fence");
   check(vkResetFences(context_.device,1,&context_.fence),"temporal map fence reset");
  }
 public:

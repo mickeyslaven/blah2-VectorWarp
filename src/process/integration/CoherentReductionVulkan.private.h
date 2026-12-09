@@ -591,7 +591,7 @@ public:
       ++statistics_.submissions;
       // Existing process deadline/reaper owns cancellation; never release a
       // submitted buffer while its fence can still write into it.
-      check(vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX), "projection fence");
+      checkFenceWait(waitFenceBounded(context_, context_.fence), "projection fence");
       ++statistics_.fences;
       statistics_.gpuMilliseconds += std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - submitted).count();
@@ -1031,7 +1031,7 @@ private:
       ++statistics_.submissions; statistics_.banks += requests.size();
       // The process transport enforces the deadline and reaps a stalled driver.
       // Never free in-flight buffers in response to a local fence timeout.
-      check(vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX), "coherent fence");
+      checkFenceWait(waitFenceBounded(context_, context_.fence), "coherent fence");
       ++statistics_.fences;
       if (direct) {
         receipt->batches = 1; receipt->banks = requests.size();

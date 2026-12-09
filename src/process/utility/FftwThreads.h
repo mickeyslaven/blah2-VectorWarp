@@ -3,9 +3,18 @@
 #include <fftw3.h>
 
 #include <atomic>
+#include <mutex>
 #include <stdexcept>
 
 namespace blah2 {
+
+// FFTW3's planner API (fftw_plan_*, fftw_destroy_plan, fftw_plan_with_nthreads)
+// is not thread-safe process-wide; only fftw_execute* is thread-safe. All DSP
+// stages must serialize planning and teardown through this single shared lock.
+inline std::mutex& fftw_planner_mutex() {
+  static std::mutex mutex;
+  return mutex;
+}
 
 // FFTW 3.3.8 exposes the planner-thread setter but not its getter. Keep the
 // process-configured value alongside the setter so planning scopes can restore

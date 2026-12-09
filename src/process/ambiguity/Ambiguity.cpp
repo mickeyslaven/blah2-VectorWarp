@@ -18,7 +18,7 @@
 #include <string>
 
 namespace {
-std::mutex& fftw_planner_mutex() { static std::mutex mutex; return mutex; }
+std::mutex& fftw_planner_mutex() { return blah2::fftw_planner_mutex(); }
 bool fftw_threads_ready() {
   static std::once_flag once;
   static bool ready = false;

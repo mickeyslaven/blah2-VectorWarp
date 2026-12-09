@@ -8,9 +8,12 @@ Wants=network-online.target
 # A direct API restart closes the processor's output socket. Propagate that
 # restart so the processor is quiesced first and never remains active/no-frame.
 PartOf=vectorwarp-api.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 User=vectorwarp
 Group=vectorwarp
 SupplementaryGroups=vectorwarp-config
@@ -20,9 +23,13 @@ Environment=VECTORWARP_LINUX_SERVICE=1
 ExecCondition=+/usr/bin/python3 @PREFIX@/libexec/vectorwarp-cohort-check --preflight --release @PREFIX@/current --config @SYSCONFDIR@/config.yml
 ExecCondition=/usr/bin/node @PREFIX@/current/api/receiver-start-check.js @SYSCONFDIR@/config.yml
 ExecStart=@PREFIX@/current/bin/blah2 --config @SYSCONFDIR@/config.yml
+TimeoutStartSec=180
+TimeoutStopSec=15
+WatchdogSec=90s
 Restart=on-failure
 RestartPreventExitStatus=78
 RestartSec=3s
+LimitCORE=0
 UMask=0007
 NoNewPrivileges=yes
 PrivateTmp=yes

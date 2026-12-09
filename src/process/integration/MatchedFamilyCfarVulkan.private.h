@@ -15,7 +15,7 @@ template<class Record,class Complete> void submitMatchedCommand(Context& context
     check(vkEndCommandBuffer(command.cb),"matched CFAR command end");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command.cb;
     check(vkQueueSubmit(context_.queue,1,&submit,context_.fence),"matched CFAR submit");
-    check(vkWaitForFences(context_.device,1,&context_.fence,VK_TRUE,UINT64_MAX),"matched CFAR fence");
+    checkFenceWait(waitFenceBounded(context_, context_.fence),"matched CFAR fence");
     afterFence();
     check(vkResetFences(context_.device,1,&context_.fence),"matched CFAR reset");
 }

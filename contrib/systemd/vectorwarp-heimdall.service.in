@@ -2,6 +2,8 @@
 Description=VectorWarp bundled coherent Kraken receiver
 Before=vectorwarp-processor.service
 PartOf=vectorwarp-processor.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=notify
@@ -16,6 +18,9 @@ ExecCondition=/usr/bin/python3 -I @PREFIX@/current/share/heimdall/service.py che
 ExecStart=/usr/bin/python3 -I @PREFIX@/current/share/heimdall/service.py run --root @PREFIX@/current --config @SYSCONFDIR@/config.yml --node /usr/bin/node
 TimeoutStartSec=75
 TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3s
+LimitCORE=0
 KillMode=control-group
 NoNewPrivileges=yes
 PrivateTmp=yes

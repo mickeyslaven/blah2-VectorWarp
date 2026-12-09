@@ -125,6 +125,10 @@ void Acceleration::fallback(const std::string& message) {
   std::cerr << "Acceleration: " << message << '\n';
 }
 bool Acceleration::recoverableWorkerFailure(const std::string& message) {
+  if (message.find("(-4)") != std::string::npos ||
+      message.find("(-2)") != std::string::npos ||
+      message.find("fence timed out") != std::string::npos)
+    return true;
   return message.find("GPU worker ") != std::string::npos &&
     (message.find("timed out") != std::string::npos ||
      message.find("stopped unexpectedly") != std::string::npos ||
@@ -137,6 +141,27 @@ bool Acceleration::recoverableWorkerFailure(const std::string& message) {
 void Acceleration::recoverWorkerIfPending() {
   if (!recoveryPending_ || gpu_) return;
   if (recoveryCooldownFrames_) { --recoveryCooldownFrames_; return; }
+  constexpr unsigned kMaxRecoveryAttemptsPerWindow = 5;
+  constexpr double kRecoveryWindowMs = 300000.0;
+  const double now = now_ms();
+  if (recoveryWindowAttempts_ == 0 || (now - recoveryWindowStartMs_) > kRecoveryWindowMs) {
+    recoveryWindowStartMs_ = now;
+    recoveryWindowAttempts_ = 0;
+  }
+  if (recoveryWindowAttempts_ >= kMaxRecoveryAttemptsPerWindow) {
+    recoveryPending_ = false;
+    status_.active = "cpu";
+    status_.state = "fallback";
+    status_.reason = "GPU worker recovery circuit breaker tripped (5 attempts in 5 min); using CPU";
+    if (geometry_.clutterSamples) {
+      clutterStatus_.active = "cpu";
+      clutterStatus_.state = "fallback";
+      clutterStatus_.reason = status_.reason;
+    }
+    std::cerr << "Acceleration: " << status_.reason << '\n';
+    return;
+  }
+  ++recoveryWindowAttempts_;
   if (requalifications_ != UINT64_MAX) ++requalifications_;
   try {
     auto replacement = backendFactory_ ? backendFactory_(geometry_, deviceSelector_) :

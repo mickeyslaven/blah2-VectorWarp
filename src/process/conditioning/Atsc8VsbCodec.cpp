@@ -1,5 +1,6 @@
 #include "process/conditioning/Atsc8VsbCodec.h"
 #include "process/utility/ComplexMath.h"
+#include "process/utility/FftwThreads.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,10 +18,7 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-std::mutex& codecFftwMutex() {
-  static std::mutex m;
-  return m;
-}
+std::mutex& codecFftwMutex() { return blah2::fftw_planner_mutex(); }
 
 double besselI0(double x) {
   double sum = 1.0;

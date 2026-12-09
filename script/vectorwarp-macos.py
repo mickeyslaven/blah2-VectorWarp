@@ -634,6 +634,11 @@ process.stdout.write(yaml.dump(c));'''
                             self.start_kraken()
                             self.start_processor()
                     delay = 1
+                    started_at = time.monotonic()
+                    last_probe = started_at
+                    api_unhealthy_since = None
+                    frame_stale_since = None
+                    last_seen_frame = None
                     while not stopping.wait(.25):
                         if requires_setup:
                             if self.live('api') and self.setup_required():
@@ -644,7 +649,49 @@ process.stdout.write(yaml.dump(c));'''
                             break
                         kraken_ok = not self.kraken_settings() or self.live('kraken')
                         if self.live('api') and self.live('processor') and kraken_ok:
-                            continue
+                            now = time.monotonic()
+                            if now - last_probe < 15.0:
+                                continue
+                            last_probe = now
+                            status = None
+                            try:
+                                with self.http.open(self.endpoint() + '/api/system/status', timeout=2.0) as response:
+                                    status = json.loads(response.read(262145))
+                            except (OSError, ValueError):
+                                status = None
+                            if not isinstance(status, dict):
+                                api_unhealthy_since = api_unhealthy_since or now
+                                if now - api_unhealthy_since < 45.0:
+                                    continue
+                                print('vectorwarp-macos supervisor: api-unreachable; restarting stack', file=sys.stderr)
+                                with self.lock():
+                                    self.refuse_foreign_instances()
+                                    self.stop('processor')
+                                    self.stop('kraken')
+                                    self.stop('api')
+                                break
+                            api_unhealthy_since = None
+                            if status.get('replay') is True or status.get('setupRequired') is True:
+                                frame_stale_since = None
+                                continue
+                            frame_at = status.get('lastFrameAt')
+                            if isinstance(frame_at, (int, float)) and (
+                                    last_seen_frame is None or frame_at > last_seen_frame):
+                                last_seen_frame = frame_at
+                                frame_stale_since = None
+                                continue
+                            if now - started_at < 90.0:
+                                continue
+                            frame_stale_since = frame_stale_since or now
+                            if now - frame_stale_since < 60.0:
+                                continue
+                            print('vectorwarp-macos supervisor: processor-frames-stale; restarting processor', file=sys.stderr)
+                            with self.lock():
+                                self.refuse_foreign_instances()
+                                self.stop('processor')
+                                if self.kraken_settings():
+                                    self.stop('kraken')
+                            break
                         with self.lock():
                             self.refuse_foreign_instances()
                             # Preserve API fault visibility while restarting

@@ -12,8 +12,12 @@ const {createReceiverJournal} = require(path.join(apiRoot, 'receiver-journal'));
 const {createReceiverSynchronizer} = require(path.join(apiRoot, 'receiver-sync'));
 const {evaluateFrameLiveness} = require(path.join(apiRoot, 'frame-liveness'));
 
+const API = 'vectorwarp-api.service';
 const PROCESSOR = 'vectorwarp-processor.service';
 const HEIMDALL = 'vectorwarp-heimdall.service';
+const API_STALE_MS = 30000;
+const RESTART_WINDOW_MS = 15 * 60 * 1000;
+const MAX_RESTART_ATTEMPTS = 2;
 const FRAME_RECOVERY_TIMEOUT_MS = 300000;
 const RECEIVER_READINESS_TIMEOUT_MS = 60000;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -264,6 +268,46 @@ async function main(argv = process.argv.slice(2)) {
   let status = null;
   try { status = await apiStatus(document.config); delete previous.lastProbeError; }
   catch (error) { previous.lastProbeError = String(error.message).slice(0, 240); }
+  if (!status) {
+    const now = Date.now();
+    const apiUnhealthySince = Number.isFinite(previous.apiUnhealthySince) ? previous.apiUnhealthySince : now;
+    const recentAttempts = (previous.attempts || []).filter(ts => Number.isFinite(ts) && now - ts < RESTART_WINDOW_MS);
+    const next = {...previous, apiUnhealthySince, attempts: recentAttempts,
+      configRevision: document.revision, lastProbeAt: now, lastProbeReason: 'api-unreachable'};
+    if (now - apiUnhealthySince < API_STALE_MS) {
+      next.status = 'api-degraded';
+      writeState(stateFile, next);
+      return;
+    }
+    if (recentAttempts.length >= MAX_RESTART_ATTEMPTS) {
+      next.status = 'restart-loop-blocked';
+      writeState(stateFile, next);
+      console.error('VECTORWARP_LIVENESS_ALERT api-unreachable restart-loop-blocked; manual repair required');
+      process.exitCode = 1;
+      return;
+    }
+    next.attempts = [...recentAttempts, now];
+    const incident = {detectedAt: now, reason: 'api-unreachable', error: previous.lastProbeError || 'probe failed',
+      configRevision: document.revision};
+    next.history = [...(next.history || []), incident];
+    writeState(stateFile, next);
+    console.error(`VECTORWARP_LIVENESS_ALERT api-unreachable (${incident.error}); restarting ${API}`);
+    try {
+      systemctl('restart', API);
+      incident.completedAt = Date.now();
+      next.status = 'api-recovered';
+      next.apiUnhealthySince = null;
+    } catch (error) {
+      incident.failedAt = Date.now();
+      incident.error = String(error.message).slice(0, 500);
+      next.status = 'recovery-failed';
+      console.error(`VECTORWARP_LIVENESS_ALERT api-recovery-failed: ${incident.error}`);
+      process.exitCode = 1;
+    }
+    writeState(stateFile, next);
+    return;
+  }
+  delete previous.apiUnhealthySince;
   const interlock = applicationInterlock(document, status, {processorActive});
   if (interlock) {
     writeState(stateFile, {...previous, status: 'application-pending',
@@ -276,19 +320,21 @@ async function main(argv = process.argv.slice(2)) {
   }
   const evidenceErrors = evidenceFailure(status);
   if (evidenceErrors) {
-    writeState(stateFile, {...previous, status: 'evidence-degraded',
-      configRevision: document.revision, lastProbeAt: Date.now(),
-      lastProbeReason: 'evidence-statistics-unavailable', evidenceErrors});
+    // Report persistence degradation loudly, but NEVER blind frame-liveness
+    // supervision: a stalled processor must still be recovered cleanly.
     console.error(`VECTORWARP_LIVENESS_ALERT evidence-statistics-unavailable: ${evidenceErrors.join('; ') || 'unknown persistence failure'}`);
     process.exitCode = 1;
-    return;
   }
   const decision = evaluateFrameLiveness({now: Date.now(), processorActive, processorPid,
     processorProgress: processorProgress(processorPid),
     lastFrameAt: status?.lastFrameAt ?? null}, previous);
   const next = {...previous, ...decision.state, configRevision: document.revision,
-    lastProbeAt: Date.now(), lastProbeReason: decision.reason};
+    lastProbeAt: Date.now(), lastProbeReason: evidenceErrors && decision.action === 'none'
+      ? 'evidence-statistics-unavailable' : decision.reason};
+  if (evidenceErrors) next.evidenceErrors = evidenceErrors;
+  else delete next.evidenceErrors;
   if (!['recover', 'start-processor'].includes(decision.action)) {
+    if (evidenceErrors && next.status !== 'restart-loop-blocked') next.status = 'evidence-degraded';
     writeState(stateFile, next);
     if (decision.reason === 'restart-loop-blocked') {
       console.error('VECTORWARP_LIVENESS_ALERT restart-loop-blocked; manual repair required');

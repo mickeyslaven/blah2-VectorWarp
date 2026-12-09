@@ -420,7 +420,7 @@ private:
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
     check(vkQueueSubmit(context_.queue, 1, &si, context_.fence), phase);
-    check(vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX), phase);
+    checkFenceWait(waitFenceBounded(context_, context_.fence), phase);
     check(vkResetFences(context_.device, 1, &context_.fence), phase);
   }
 

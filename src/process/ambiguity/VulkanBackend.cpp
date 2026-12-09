@@ -410,7 +410,7 @@ class ClutterPipeline {
   void complete(const char* phase) {
     submission_.complete(
       [&] { auto timing=profile_.scope(GpuClutterProfile::FenceWait);
-        check(vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX), phase); },
+        checkFenceWait(waitFenceBounded(context_, context_.fence), phase); },
       [&] { check(vkResetFences(context_.device, 1, &context_.fence), "clutter fence reset"); });
   }
   void submit(VkCommandBuffer command, const char* phase) {
@@ -1058,7 +1058,7 @@ public:
     check(vkQueueSubmit(context_.queue, 1, &submit, context_.fence), "submission");
     // Device loss is surfaced by the driver. A slow-but-running queue must be
     // drained before freeing its buffers; it is not safe to pretend cancellation.
-    check(vkWaitForFences(context_.device, 1, &context_.fence, VK_TRUE, UINT64_MAX), "execution");
+    checkFenceWait(waitFenceBounded(context_, context_.fence), "execution");
     check(vkResetFences(context_.device, 1, &context_.fence), "fence reset");
     Buffer& result = direct_ ? *doppler_ : *output_;
     result.invalidate(0, result.bytes);

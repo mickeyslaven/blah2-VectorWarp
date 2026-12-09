@@ -136,6 +136,11 @@ class TrackerForwarder {
     try {
       const annotated = await this.annotate(frame);
       if (!this.connected || !this.socket || this.closed) return;
+      if (Number(this.socket.writableLength || 0) > 4 * 1024 * 1024) {
+        this.error = 'Tracker forwarder outbound buffer exceeded 4 MiB; reconnecting';
+        this.socket.destroy();
+        return;
+      }
       this.socket.write(`${JSON.stringify(annotated)}\n`);
       this.counters.forwarded += 1;
       this.lastForwardAt = this.now();
