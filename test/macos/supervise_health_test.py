@@ -310,7 +310,8 @@ class SuperviseHealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.yml"
             cfg_path.write_text("capture: {}\n", encoding="utf-8")
-            lc = MOD.Lifecycle({"VECTORWARP_MACOS_CONFIG": str(cfg_path)})
+            lc = MOD.Lifecycle.__new__(MOD.Lifecycle)
+            lc.config = cfg_path
             calls = [0]
 
             def fake_config_data(_path=None):
