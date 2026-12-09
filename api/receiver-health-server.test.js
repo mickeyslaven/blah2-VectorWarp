@@ -179,6 +179,40 @@ async function reservePorts(count) {
         assert.equal(autoNoGpuSummary.radar, 'receiving');
       }
 
+      // Minimal Fedora/Linux hosts without a Vulkan ICD emit VK_ERROR_INCOMPATIBLE_DRIVER (-9);
+      // requested=auto must stay out of direct law, while real driver faults (e.g. -4) must trigger direct law.
+      timingSock.write(JSON.stringify({
+        timestamp: Date.now(),
+        acceleration: {
+          requested: 'auto', active: 'cpu', state: 'fallback',
+          reason: 'primary: GPU driver initialization failed (-9); using CPU',
+          members: [{laneId: 'primary', state: 'fallback', reason: 'GPU driver initialization failed (-9); using CPU'}]
+        },
+        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        multiIlluminatorLaneHealth: []
+      }) + '\n');
+      await delay(100);
+      const autoNoIcdSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.notEqual(autoNoIcdSummary.flightLaw, 'direct');
+      assert.equal(autoNoIcdSummary.degradationReasons.some(r => r.includes('(-9)')), false);
+
+      timingSock.write(JSON.stringify({
+        timestamp: Date.now(),
+        acceleration: {
+          requested: 'auto', active: 'cpu', state: 'fallback',
+          reason: 'primary: GPU driver initialization failed (-4); using CPU',
+          members: [{laneId: 'primary', state: 'fallback', reason: 'GPU driver initialization failed (-4); using CPU'}]
+        },
+        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+        multiIlluminatorLaneHealth: []
+      }) + '\n');
+      await delay(100);
+      const autoDeviceLostSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+      assert.equal(autoDeviceLostSummary.flightLaw, 'direct');
+      assert.equal(autoDeviceLostSummary.radar, 'degraded');
+
       timingSock.write(JSON.stringify({
         timestamp: Date.now(),
         acceleration: {

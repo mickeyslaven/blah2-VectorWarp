@@ -23267,6 +23267,86 @@
       "owner": "mickeyslaven",
       "purpose": "Do not treat requested=auto CPU selection on GPU-less hosts as a degraded direct-law GPU fallback; keep direct law for explicit vulkan requests and real GPU faults.",
       "rejected_reuse": "Checking only stage.state === 'fallback' marked healthy CPU-only auto hosts as radar='degraded' / flightLaw='direct'."
+    },
+    {
+      "changes": {
+        "context_characters:build-release/contracts": [
+          482100,
+          482187
+        ],
+        "context_characters:installation/contracts": [
+          268298,
+          268385
+        ],
+        "context_characters:operational-tools/contracts": [
+          980018,
+          980105
+        ],
+        "context_characters:production": [
+          10269069,
+          10269156
+        ],
+        "context_characters:runtime-api": [
+          541789,
+          541876
+        ],
+        "context_lines:build-release/contracts": [
+          9880,
+          9881
+        ],
+        "context_lines:installation/contracts": [
+          4541,
+          4542
+        ],
+        "context_lines:operational-tools/contracts": [
+          17911,
+          17912
+        ],
+        "context_lines:production": [
+          190611,
+          190612
+        ],
+        "context_lines:runtime-api": [
+          9647,
+          9648
+        ],
+        "context_tokens:build-release/contracts": [
+          114784,
+          114815
+        ],
+        "context_tokens:installation/contracts": [
+          62971,
+          63002
+        ],
+        "context_tokens:operational-tools/contracts": [
+          238862,
+          238893
+        ],
+        "context_tokens:production": [
+          2597581,
+          2597612
+        ],
+        "context_tokens:runtime-api": [
+          133454,
+          133485
+        ],
+        "lines:api": [
+          30540,
+          30541
+        ],
+        "oversized_bytes:api/server.js": [
+          152175,
+          152262
+        ],
+        "oversized_lines:api/server.js": [
+          2702,
+          2703
+        ]
+      },
+      "cleanup_plan": "No temporary code introduced.",
+      "owner": "mickeyslaven",
+      "purpose": "Treat VK_ERROR_INCOMPATIBLE_DRIVER (-9) on minimal GPU-less hosts (e.g. Fedora without Vulkan ICD) as auto CPU selection rather than degraded direct-law GPU fallback, while preserving direct law for real driver faults (-4, OOM, etc.).",
+      "rejected_reuse": "Minimal Fedora hosts without Vulkan ICDs emit GPU driver initialization failed (-9) instead of No compatible GPU is available."
     }
   ],
   "context_snapshot": {
