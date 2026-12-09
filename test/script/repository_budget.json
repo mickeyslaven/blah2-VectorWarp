@@ -22176,6 +22176,590 @@
       "purpose": "Fix three PR #180 regressions on main: deferred Vulkan handle quarantine + zombie context retirement across all 19 fence-wait sites with real Vulkan validation tests, macOS supervise replay watchdog using real /api/system/status contract + virtual-clock tests, and non-blocking single-absolute-deadline native Socket::sendData/connect with stalled/slow/disconnected reader tests.",
       "rejected_reuse": "Existing vkFreeCommandBuffers/vkDestroy* destructors violated Vulkan VUIDs and caused GPU DMA UAF on VK_TIMEOUT; vkDeviceWaitIdle hung indefinitely on wedged GPUs; asio::write swallowed SO_SNDTIMEO EAGAIN into infinite poll_write(-1); vectorwarp-macos.py checked a non-existent top-level replay boolean.",
       "cleanup_plan": "Keep VulkanFenceQuarantine.private.h as the single shared deferred-retirement seam for both portable and resident Vulkan backends."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration": [
+          119484,
+          122425
+        ],
+        "context_characters:build-integration/contracts": [
+          1949660,
+          1988134
+        ],
+        "context_characters:build-release": [
+          720018,
+          721921
+        ],
+        "context_characters:build-release/contracts": [
+          473364,
+          478077
+        ],
+        "context_characters:canonical-data": [
+          184744,
+          186798
+        ],
+        "context_characters:canonical-data/contracts": [
+          4773,
+          5246
+        ],
+        "context_characters:capture-recording/contracts": [
+          32209,
+          32393
+        ],
+        "context_characters:configuration-policy": [
+          240029,
+          240200
+        ],
+        "context_characters:configuration-policy/contracts": [
+          159286,
+          159546
+        ],
+        "context_characters:evidence-api/contracts": [
+          179599,
+          179770
+        ],
+        "context_characters:ingress-hackrf": [
+          26669,
+          32253
+        ],
+        "context_characters:ingress-kraken": [
+          70435,
+          72113
+        ],
+        "context_characters:ingress-rspduo": [
+          60002,
+          61405
+        ],
+        "context_characters:ingress-usrp": [
+          51688,
+          53229
+        ],
+        "context_characters:installation/contracts": [
+          261425,
+          264702
+        ],
+        "context_characters:native-ambiguity": [
+          838928,
+          844935
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1225631,
+          1226451
+        ],
+        "context_characters:native-analysis": [
+          125523,
+          125996
+        ],
+        "context_characters:native-clutter": [
+          50320,
+          50905
+        ],
+        "context_characters:native-conditioning": [
+          265706,
+          266486
+        ],
+        "context_characters:native-conditioning/contracts": [
+          31138,
+          31555
+        ],
+        "context_characters:native-pipeline": [
+          245414,
+          251360
+        ],
+        "context_characters:native-pipeline/contracts": [
+          518617,
+          519634
+        ],
+        "context_characters:native-runtime": [
+          227408,
+          233689
+        ],
+        "context_characters:native-runtime/contracts": [
+          336605,
+          340287
+        ],
+        "context_characters:native-spectrum/contracts": [
+          17035,
+          17452
+        ],
+        "context_characters:native-utility": [
+          31178,
+          43432
+        ],
+        "context_characters:operational-tools/contracts": [
+          967990,
+          974286
+        ],
+        "context_characters:production": [
+          10105404,
+          10187213
+        ],
+        "context_characters:qualified-private-gpu": [
+          1066697,
+          1067259
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          370224,
+          370352
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          193522,
+          193555
+        ],
+        "context_characters:runtime-api": [
+          534685,
+          538193
+        ],
+        "context_characters:runtime-api/contracts": [
+          969527,
+          969958
+        ],
+        "context_characters:ui-insights/contracts": [
+          138108,
+          141127
+        ],
+        "context_characters:ui-presentation": [
+          367902,
+          368985
+        ],
+        "context_characters:ui-presentation/contracts": [
+          768301,
+          795524
+        ],
+        "context_characters:ui-settings": [
+          305669,
+          329702
+        ],
+        "context_characters:ui-settings/contracts": [
+          55436,
+          55607
+        ],
+        "context_characters:ui-shared": [
+          142677,
+          145696
+        ],
+        "context_characters:ui-shared/contracts": [
+          24777,
+          24948
+        ],
+        "context_imports:native-ambiguity": [
+          83,
+          84
+        ],
+        "context_imports:native-conditioning": [
+          21,
+          23
+        ],
+        "context_lines:build-integration": [
+          2140,
+          2189
+        ],
+        "context_lines:build-integration/contracts": [
+          38781,
+          39628
+        ],
+        "context_lines:build-release": [
+          14074,
+          14093
+        ],
+        "context_lines:build-release/contracts": [
+          9716,
+          9801
+        ],
+        "context_lines:canonical-data": [
+          4836,
+          4882
+        ],
+        "context_lines:canonical-data/contracts": [
+          113,
+          126
+        ],
+        "context_lines:capture-recording/contracts": [
+          904,
+          908
+        ],
+        "context_lines:configuration-policy": [
+          3525,
+          3528
+        ],
+        "context_lines:configuration-policy/contracts": [
+          2772,
+          2776
+        ],
+        "context_lines:evidence-api/contracts": [
+          3195,
+          3198
+        ],
+        "context_lines:ingress-hackrf": [
+          644,
+          756
+        ],
+        "context_lines:ingress-kraken": [
+          1769,
+          1810
+        ],
+        "context_lines:ingress-rspduo": [
+          1483,
+          1511
+        ],
+        "context_lines:ingress-usrp": [
+          1174,
+          1205
+        ],
+        "context_lines:installation/contracts": [
+          4413,
+          4470
+        ],
+        "context_lines:native-ambiguity": [
+          15854,
+          16007
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21694,
+          21711
+        ],
+        "context_lines:native-analysis": [
+          2421,
+          2434
+        ],
+        "context_lines:native-clutter": [
+          1136,
+          1151
+        ],
+        "context_lines:native-conditioning": [
+          6312,
+          6329
+        ],
+        "context_lines:native-conditioning/contracts": [
+          760,
+          772
+        ],
+        "context_lines:native-pipeline": [
+          4526,
+          4642
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9294,
+          9323
+        ],
+        "context_lines:native-runtime": [
+          4063,
+          4179
+        ],
+        "context_lines:native-runtime/contracts": [
+          7064,
+          7148
+        ],
+        "context_lines:native-spectrum/contracts": [
+          456,
+          468
+        ],
+        "context_lines:native-utility": [
+          828,
+          1151
+        ],
+        "context_lines:operational-tools/contracts": [
+          17680,
+          17787
+        ],
+        "context_lines:production": [
+          187177,
+          188784
+        ],
+        "context_lines:qualified-private-gpu": [
+          20422,
+          20430
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7668,
+          7671
+        ],
+        "context_lines:runtime-api": [
+          9515,
+          9576
+        ],
+        "context_lines:runtime-api/contracts": [
+          16778,
+          16785
+        ],
+        "context_lines:ui-insights/contracts": [
+          2549,
+          2599
+        ],
+        "context_lines:ui-presentation": [
+          4595,
+          4603
+        ],
+        "context_lines:ui-presentation/contracts": [
+          12173,
+          12624
+        ],
+        "context_lines:ui-settings": [
+          5113,
+          5511
+        ],
+        "context_lines:ui-settings/contracts": [
+          930,
+          933
+        ],
+        "context_lines:ui-shared": [
+          2636,
+          2686
+        ],
+        "context_lines:ui-shared/contracts": [
+          449,
+          452
+        ],
+        "context_tokens:build-integration": [
+          18826,
+          19229
+        ],
+        "context_tokens:build-integration/contracts": [
+          481722,
+          490038
+        ],
+        "context_tokens:build-release": [
+          178736,
+          179395
+        ],
+        "context_tokens:build-release/contracts": [
+          112794,
+          113912
+        ],
+        "context_tokens:canonical-data": [
+          45520,
+          45969
+        ],
+        "context_tokens:canonical-data/contracts": [
+          1440,
+          1547
+        ],
+        "context_tokens:capture-recording/contracts": [
+          7277,
+          7319
+        ],
+        "context_tokens:configuration-policy": [
+          57792,
+          57830
+        ],
+        "context_tokens:configuration-policy/contracts": [
+          40011,
+          40063
+        ],
+        "context_tokens:evidence-api/contracts": [
+          44752,
+          44790
+        ],
+        "context_tokens:ingress-hackrf": [
+          6465,
+          7623
+        ],
+        "context_tokens:ingress-kraken": [
+          15984,
+          16390
+        ],
+        "context_tokens:ingress-rspduo": [
+          14103,
+          14462
+        ],
+        "context_tokens:ingress-usrp": [
+          11704,
+          11987
+        ],
+        "context_tokens:installation/contracts": [
+          61442,
+          62191
+        ],
+        "context_tokens:native-ambiguity": [
+          228165,
+          229704
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          304477,
+          304654
+        ],
+        "context_tokens:native-analysis": [
+          34340,
+          34447
+        ],
+        "context_tokens:native-clutter": [
+          11848,
+          12046
+        ],
+        "context_tokens:native-conditioning": [
+          68723,
+          68929
+        ],
+        "context_tokens:native-conditioning/contracts": [
+          7099,
+          7191
+        ],
+        "context_tokens:native-pipeline": [
+          49798,
+          51067
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          130401,
+          130622
+        ],
+        "context_tokens:native-runtime": [
+          45679,
+          46910
+        ],
+        "context_tokens:native-runtime/contracts": [
+          85377,
+          86121
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          4022,
+          4114
+        ],
+        "context_tokens:native-utility": [
+          8136,
+          10631
+        ],
+        "context_tokens:operational-tools/contracts": [
+          236095,
+          237624
+        ],
+        "context_tokens:production": [
+          2560388,
+          2579165
+        ],
+        "context_tokens:qualified-private-gpu": [
+          309040,
+          309162
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          101737,
+          101753
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          47737,
+          47747
+        ],
+        "context_tokens:runtime-api": [
+          131872,
+          132674
+        ],
+        "context_tokens:runtime-api/contracts": [
+          229826,
+          229916
+        ],
+        "context_tokens:ui-insights/contracts": [
+          35913,
+          36693
+        ],
+        "context_tokens:ui-presentation": [
+          109739,
+          110108
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          203790,
+          210510
+        ],
+        "context_tokens:ui-settings": [
+          77444,
+          83346
+        ],
+        "context_tokens:ui-settings/contracts": [
+          13316,
+          13354
+        ],
+        "context_tokens:ui-shared": [
+          37126,
+          37906
+        ],
+        "context_tokens:ui-shared/contracts": [
+          5913,
+          5951
+        ],
+        "lines:api": [
+          29112,
+          29173
+        ],
+        "lines:cmake": [
+          1452,
+          1465
+        ],
+        "lines:core": [
+          20422,
+          20430
+        ],
+        "lines:html": [
+          16768,
+          17227
+        ],
+        "lines:root": [
+          669,
+          705
+        ],
+        "lines:script": [
+          31404,
+          31423
+        ],
+        "lines:src": [
+          77982,
+          78993
+        ],
+        "oversized_bytes:api/server.js": [
+          145302,
+          148579
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          135627,
+          135786
+        ],
+        "oversized_bytes:html/js/common.js": [
+          138244,
+          141263
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          211199,
+          218852
+        ],
+        "oversized_bytes:html/lib/blah2.css": [
+          158860,
+          159943
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          227408,
+          233689
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          162159,
+          168105
+        ],
+        "oversized_lines:api/server.js": [
+          2574,
+          2631
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2352,
+          2355
+        ],
+        "oversized_lines:html/js/common.js": [
+          2549,
+          2599
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          3822,
+          3960
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4063,
+          4179
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          2936,
+          3052
+        ]
+      },
+      "owner": "VectorWarp maintainers",
+      "purpose": "Combine v0.1.49 release candidate fixes: PR #179 SDR/setup/docs P0s and Chrome E2E CI, Channel Performance Fix Phases 1-3 FDIR (resident/drain/single-lane isolation, half-open GPU breaker, 4-SDR recovery, API/UI telemetry), live async output socket isolation with bounded queues and drop reporting, and all P0/P1 oppositional review fixes.",
+      "rejected_reuse": "Synchronous output sockets halt live SDR capture and active IQ recording when an API consumer stalls; omitting per-lane FDIR isolation or SDR stall/overload recovery allows single-CPI faults to take down healthy radar channels.",
+      "cleanup_plan": "No temporary code introduced; single combined v0.1.49 review candidate replacing separate unmerged draft branches."
     }
   ],
   "context_snapshot": {

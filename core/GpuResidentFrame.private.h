@@ -1627,6 +1627,9 @@ public:
     config_.postprocess.integrationCpis,candidateMerge_?&candidateMerge_->outputBuffer():nullptr,
     canonical_?canonical_->trackerPolicy:gpu_tracker::CanonicalPolicy{});
    break;}
+   catch(const blah2_vk_quarantine::GpuFenceTimeoutError&){
+    tracker_.reset();candidateMerge_.reset();detectionReadback_.reset();work_.reset();
+    throw;}
    catch(const std::exception& error){reason=error.what();
     tracker_.reset();candidateMerge_.reset();detectionReadback_.reset();work_.reset();
     std::lock_guard<std::mutex> lock(allocationsMutex);

@@ -162,6 +162,7 @@ void RspDuo::start()
   callbackFault = false;
   callbackFaultReason = nullptr;
   streamEstablished = false;
+  lastCallbackSteadyNs.store(0, std::memory_order_release);
   pairedPublishedSamples = 0;
   sampleEpoch.store(1, std::memory_order_release);
   nextEpochSample.store(0, std::memory_order_release);
@@ -744,7 +745,7 @@ unsigned int reset, void *cbContext)
     paired = callbackStorage[pairedSlot].data();
     pendingHead = (pendingHead + 1) % CALLBACK_SLOTS;
     --pendingCount;
-    streamEstablished.store(true, std::memory_order_relaxed);
+    streamEstablished.store(true, std::memory_order_release);
   }
   try {
   unsigned int i = 0;
@@ -852,12 +853,16 @@ void RspDuo::event_callback(sdrplay_api_EventT eventId,
   void *cbContext)
 {
   (void)cbContext;
+  if (eventId != sdrplay_api_DeviceRemoved && (!run_fg.load() || stopRequested.load()))
+    return;
   const bool tunerA = tuner == sdrplay_api_Tuner_A;
   switch (eventId) {
   case sdrplay_api_GainChange:
     gain_change(tuner, params);
     break;
   case sdrplay_api_PowerOverloadChange: {
+    auto* activeDevice = chosenDevice;
+    if (!activeDevice || !activeDevice->dev) break;
     (tunerA ? overloadEventsA : overloadEventsB).fetch_add(1, std::memory_order_relaxed);
     if (params && (tunerA || tuner == sdrplay_api_Tuner_B)) {
       const auto change = params->powerOverloadParams.powerOverloadChangeType;
@@ -874,7 +879,7 @@ void RspDuo::event_callback(sdrplay_api_EventT eventId,
     ackTuner.store(tunerA ? 0 : 1, std::memory_order_relaxed);
     ackStartNs.store(beginNs, std::memory_order_release);
     // Preserve the vendor example's synchronous overload acknowledgement.
-    const auto status = sdrplay_api_Update(chosenDevice->dev, tuner,
+    const auto status = sdrplay_api_Update(activeDevice->dev, tuner,
       sdrplay_api_Update_Ctrl_OverloadMsgAck, sdrplay_api_Update_Ext1_None);
     ackStartNs.store(0, std::memory_order_release);
     ackLastStatus.store(static_cast<int>(status), std::memory_order_relaxed);

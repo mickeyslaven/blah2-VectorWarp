@@ -1,4 +1,5 @@
 #include "ArrayReferenceSynthesizer.h"
+#include "data/CanonicalSignal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@ void normalize(std::vector<std::complex<double>>& values)
   double scale = 0;
   for (const auto& value : values) {
     if (!std::isfinite(value.real()) || !std::isfinite(value.imag()))
-      throw std::invalid_argument("Nonfinite array-reference iterate");
+      throw blah2::RecoverableCpiFault("Nonfinite array-reference iterate");
     scale = std::max({scale, std::abs(value.real()), std::abs(value.imag())});
   }
   if (scale == 0) return;
@@ -189,7 +190,7 @@ void ArrayReferenceSynthesizer::decorrelate_surveillance_into(
     const auto r = referenceSamples[index], s = surveillanceSamples[index];
     if (!std::isfinite(r.real()) || !std::isfinite(r.imag()) ||
         !std::isfinite(s.real()) || !std::isfinite(s.imag()))
-      throw std::invalid_argument("Nonfinite common-mode IQ");
+      throw blah2::RecoverableCpiFault("Nonfinite common-mode IQ");
     referencePower += std::norm(r);
     surveillancePower += std::norm(s);
     cross += std::conj(r) * s;
@@ -279,7 +280,7 @@ void ArrayReferenceSynthesizer::process_into(
       }
     const double loading = config.diagonalLoading * trace / count;
     if (!std::isfinite(trace) || !std::isfinite(loading))
-      throw std::invalid_argument("Nonfinite array-reference covariance");
+      throw blah2::RecoverableCpiFault("Nonfinite array-reference covariance");
     for (std::size_t channel = 0; channel < count; channel++)
       covariance[channel][channel] += loading;
     metrics.covariance.clear();

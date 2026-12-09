@@ -332,7 +332,9 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
         coherence.clockSource, coherence.timeSource,
         coherence.motherboard, coherence.subdevices};
     };
-    const auto recover = [&](const std::string& reason, uint64_t rejectedSamples) {
+    uint64_t queueOverflowRecoveries = 0;
+    const auto recover = [&](const std::string& reason, uint64_t rejectedSamples,
+                             bool fromQueueOverflow = false) {
       uint64_t queuedSamples = 0;
       {
         std::unique_lock<IqData> firstLock(*buffer1);
@@ -356,9 +358,12 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
         discardedSamples += rejectedSamples + queuedSamples + stagedSamples;
         lastDiscontinuity = reason;
       }
+      if (fromQueueOverflow) ++queueOverflowRecoveries;
+      else queueOverflowRecoveries = 0;
       staged.clear();
       recording_epoch_discontinuity(reason);
-      if (consecutive > MAX_CONSECUTIVE_DISCONTINUITIES) {
+      if (consecutive > MAX_CONSECUTIVE_DISCONTINUITIES ||
+          queueOverflowRecoveries > MAX_CONSECUTIVE_DISCONTINUITIES) {
         close_file();
         throw std::runtime_error(reason +
           " Automatic requalification exceeded the bounded discontinuity budget." +
@@ -443,7 +448,7 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
             });
           ingressTiming.blocks += staged.size() - 1;
         } catch (const UsrpQueueOverflow& error) {
-          recover(std::string(error.what()) + ingressTiming.summary(), qualified[0].size());
+          recover(std::string(error.what()) + ingressTiming.summary(), qualified[0].size(), true);
           continue;
         } catch (const std::exception& error) {
           const std::string message = std::string(error.what()) + ingressTiming.summary();
@@ -460,7 +465,7 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
         append_usrp_block_committed(*buffer1, *buffer2, buff_ptrs[0], buff_ptrs[1],
           nReceived, ingressTiming, [&] { deviceTime.commit(observation); });
       } catch (const UsrpQueueOverflow& error) {
-        recover(std::string(error.what()) + ingressTiming.summary(), nReceived);
+        recover(std::string(error.what()) + ingressTiming.summary(), nReceived, true);
         continue;
       } catch (const std::exception& error) {
         const std::string message = std::string(error.what()) + ingressTiming.summary();

@@ -72,7 +72,6 @@ protected:
   mutable std::mutex pairingMutex;
   std::mutex deviceMutex;
   std::condition_variable processCv;
-  bool stopRequested = false;
   std::string terminalError;
   std::atomic<bool> qualified{false};
   std::atomic<uint64_t> epoch{0}, nextSample{0};

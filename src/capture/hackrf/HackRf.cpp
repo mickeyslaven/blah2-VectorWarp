@@ -613,10 +613,11 @@ int HackRf::rx_callback(hackrf_transfer* transfer)
     }
   }
   if (!discontinuity.empty()) {
-    source.recording_epoch_discontinuity(discontinuity);
     if (terminal) {
-      source.close_file();
+      source.recording_discontinuity(discontinuity);
       source.processCv.notify_all();
+    } else {
+      source.recording_epoch_discontinuity(discontinuity);
     }
     return terminal ? -1 : 0;
   }

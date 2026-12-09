@@ -1649,9 +1649,6 @@ struct RadarBank::Context
         residentProducts.reset();
         residentDetections.reset();
         resetAdaptiveState("recoverable_cpi_fault");
-        if (residentFrontend && residentFrontend->config().detector.enabled &&
-            residentFrontend->config().detector.integrationCpis > 1)
-          residentFrontend->resetInput();
         reject(first, error.what());
         return;
       } catch (const std::exception& error) {
@@ -2919,6 +2916,12 @@ std::vector<RadarFrame> RadarBank::processImpl(
       auto& context = *contexts_[index];
       perContext[index].clear();
       try { context.clear("lane_runtime_fault", true); } catch (...) {}
+      // Move any already-completed prior-CPI products drained by clear(..., true)
+      // into this cycle's publication cohort so PublicationFifo stays synchronized
+      // and prior healthy frames are never stranded into later CPIs.
+      for (auto& frame : context.readyProducts)
+        perContext[index].push_back(std::move(frame));
+      context.readyProducts.clear();
       ++context.health.rejectedCpis;
       ++context.health.consecutiveFaults;
       context.health.lastFaultTimestampMs = multi_illuminator::lane_health_wall_ms();
@@ -3004,8 +3007,11 @@ std::vector<RadarFrame> RadarBank::drain()
 std::vector<uint64_t> RadarBank::pendingPublicationSequences() const
 {
   std::vector<uint64_t> result;
-  for (const auto& context : contexts_)
+  for (const auto& context : contexts_) {
     if (context->pendingProduct.valid()) result.push_back(context->pendingPublication);
+    for (const auto& frame : context->readyProducts)
+      result.push_back(frame.publicationSequence);
+  }
   return result;
 }
 

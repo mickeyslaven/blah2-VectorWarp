@@ -189,13 +189,21 @@
     const dopplerBins = 1 + 2 * positiveSteps;
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
     const maxDelay = Math.max(2 * nGuard + 4, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
-    const refRate = Number(config.process.delay_reference_sample_rate_hz ?? fs);
+    let refRate = Number(config.process.delay_reference_sample_rate_hz ?? fs);
+    if (refRate !== fs && refRate < fs) {
+      const scaledMax = configProfiles.scaleDelayBin(Math.max(2 * nGuard + 4, Math.floor(maxDelay * refRate / fs)), fs, refRate, true);
+      if (scaledMax > maxDelay) {
+        api.set(['process', 'delay_reference_sample_rate_hz'], fs);
+        refRate = fs;
+      }
+    }
     const toRaw = eff => refRate === fs ? eff : Math.max(1, Math.floor(eff * refRate / fs));
-    const maxRawDelay = Math.max(2 * nGuard + 4, toRaw(maxDelay));
+    const maxRawDelay = refRate === fs ? Math.max(2 * nGuard + 4, maxDelay) :
+      Math.max(1, toRaw(maxDelay));
     const curMin = Number(config.process.ambiguity.delayMin ?? 0);
     const curMax = Number(config.process.ambiguity.delayMax ?? 100);
     const nextDelayMin = Math.max(-maxRawDelay, Math.min(0, finite(curMin) ? curMin : 0));
-    const nextDelayMax = Math.max(Math.max(2 * nGuard + 4, nextDelayMin + 2 * nGuard + 3),
+    const nextDelayMax = Math.max(Math.min(maxRawDelay, Math.max(2 * nGuard + 4, nextDelayMin + 2 * nGuard + 3)),
       Math.min(maxRawDelay, finite(curMax) && curMax > 0 ? curMax : Math.min(maxRawDelay, 100)));
     api.set(['process', 'ambiguity', 'delayMin'], nextDelayMin);
     api.set(['process', 'ambiguity', 'delayMax'], nextDelayMax);
@@ -446,9 +454,13 @@
             api.set(['process', 'surveillance_fusion', 'mode'], 'noncoherent');
           if (config.process.surveillance_fusion.manifold_file !== undefined)
             delete config.process.surveillance_fusion.manifold_file;
-          if (config.process.surveillance_fusion.beams !== undefined &&
-              config.process.surveillance_fusion.effective_beam_trials > config.process.surveillance_fusion.beams)
+          if (config.process.surveillance_fusion.mode === 'noncoherent') {
+            if (config.process.surveillance_fusion.effective_beam_trials !== undefined)
+              delete config.process.surveillance_fusion.effective_beam_trials;
+          } else if (config.process.surveillance_fusion.beams !== undefined &&
+              config.process.surveillance_fusion.effective_beam_trials > config.process.surveillance_fusion.beams) {
             api.set(['process', 'surveillance_fusion', 'effective_beam_trials'], config.process.surveillance_fusion.beams);
+          }
         }
         if (config.process?.reference_synthesis) {
           if (config.process.reference_synthesis.mode !== 'dedicated')
@@ -637,6 +649,8 @@
         const automatic = wizardAutomatic || recommendedAutomatic();
         api.set(['process','detection','enable'], automatic.detection);
         api.set(['process','tracker','enable'], automatic.tracker);
+        if (!automatic.tracker && config.process?.tracker?.initiate?.doppler_ridge_clutter?.enable === true)
+          api.set(['process','tracker','initiate','doppler_ridge_clutter','enable'], false);
         api.set(['truth','adsb','enabled'], automatic.adsb);
         if (config.capture?.aircraft_clips)
           api.set(['capture','aircraft_clips','enabled'], automatic.clips);

@@ -423,7 +423,7 @@ void Kraken::connect_heimdall()
     if (connected)
     {
       timeval rcvTimeout{};
-      rcvTimeout.tv_sec = 5;
+      rcvTimeout.tv_sec = 15;
       rcvTimeout.tv_usec = 0;
       setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, sizeof(rcvTimeout));
       int keepAlive = 1;

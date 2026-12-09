@@ -231,6 +231,7 @@ class CafRingTileProof {
     check(vkBeginCommandBuffer(cb,&start),"CAF command begin"); record(cb);
     check(vkEndCommandBuffer(cb),"CAF command end");
     try {gpu_reference::submitAndWait(ctx_,cb,stage);}
+    catch(const blah2_vk_quarantine::GpuFenceTimeoutError&){throw;}
     catch(const std::exception& e){throw CafRingSubmissionFailure(e.what());}
   }
   void boundedBuffers(uint64_t meta,uint64_t weights,uint64_t output) const {

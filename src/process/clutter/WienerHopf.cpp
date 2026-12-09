@@ -270,8 +270,13 @@ struct WienerHopf::Impl {
     fftw_execute(preparedWorkspace->plans[1].get());
     for (uint32_t i = 0; i < taps; ++i)
       b[i] = scratch.get()[i] / double(samples);
+    if (!std::isfinite(b[0].real()) || !std::isfinite(b[0].imag())) {
+      std::cerr << "Non-finite cross-correlation input, skip clutter filter\n";
+      return false;
+    }
     if (!arma::solve(weights, arma::trimatu(reference.cholesky_),
-                     arma::solve(arma::trimatl(arma::trans(reference.cholesky_)), b))) {
+                     arma::solve(arma::trimatl(arma::trans(reference.cholesky_)), b)) ||
+        !weights.is_finite()) {
       std::cerr << "Solve failed, skip clutter filter\n";
       return false;
     }
@@ -541,16 +546,20 @@ bool WienerHopf::PreparedReference::prepare(const IqData& reference)
   for (uint32_t row = 0; row < taps_; ++row)
     for (uint32_t col = 0; col < row; ++col)
       cholesky_(row, col) = std::conj(cholesky_(row, col));
+  const double scale = correlation_[0].real();
+  if (!std::isfinite(scale) || scale < 0) {
+    std::cerr << "Invalid covariance scale, skip clutter filter\n";
+    return false;
+  }
   if (relativeDiagonalLoading_) {
-    const double scale = correlation_[0].real();
     const double loading = relativeDiagonalLoading_ * scale;
-    if (!std::isfinite(scale) || scale < 0 || !std::isfinite(loading)) {
+    if (!std::isfinite(loading)) {
       std::cerr << "Invalid covariance scale, skip clutter filter\n";
       return false;
     }
     cholesky_.diag() += loading;
   }
-  valid_ = arma::chol(cholesky_, cholesky_);
+  valid_ = arma::chol(cholesky_, cholesky_) && cholesky_.is_finite();
   if (!valid_) std::cerr << "Chol decomposition failed, skip clutter filter\n";
   return valid_;
 }

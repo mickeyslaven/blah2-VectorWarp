@@ -272,10 +272,13 @@ function renderTrackerSettings() {
     'Turn repeated detections into persistent tracks without changing detector sensitivity.');
   details.open = true;
   body.appendChild(field(tracker.enable, ['process', 'tracker', 'enable']));
-  body.appendChild(field(tracker.profile ?? 'balanced', ['process', 'tracker', 'profile']));
+  body.appendChild(field(tracker.profile ?? 'permissive', ['process', 'tracker', 'profile']));
   const {details: tuning, fields} = compositeTuning('Track confirmation and lifetime');
-  for (const key of ['M', 'N', 'min_snr_db', 'maxAcc', 'acceleration_model'])
-    if (tracker.initiate?.[key] !== undefined) fields.appendChild(field(tracker.initiate[key], ['process', 'tracker', 'initiate', key]));
+  for (const key of ['M', 'N', 'min_snr_db', 'maxAcc', 'acceleration_model']) {
+    const val = (key === 'min_snr_db' && tracker.profile === undefined && tracker.initiate?.min_snr_db === undefined)
+      ? 7 : tracker.initiate?.[key];
+    if (val !== undefined) fields.appendChild(field(val, ['process', 'tracker', 'initiate', key]));
+  }
   fields.appendChild(field(tracker.delete, ['process', 'tracker', 'delete']));
   body.appendChild(tuning);
   const ridge = tracker.initiate?.doppler_ridge_clutter;
@@ -377,14 +380,9 @@ function experimentalSettingPath(path) {
 }
 
 function exposeLegacyTrackerProfile(config) {
-  const tracker = config?.process?.tracker;
-  if (!tracker || tracker.profile !== undefined) return config;
-  // Released configurations predate profiles and are behaviorally permissive.
-  // Make that safe legacy choice visible without changing it merely by opening
-  // Settings. A later explicit save persists the selected profile.
-  tracker.profile = 'permissive';
-  if (tracker.initiate && tracker.initiate.min_snr_db === undefined)
-    tracker.initiate.min_snr_db = 7;
+  // Legacy configurations omitting tracker.profile are behaviorally permissive.
+  // Render that default in renderTrackerSettings() without mutating activeConfig
+  // on load so display-only saves still match the on-disk config.
   return config;
 }
 function refreshSetupAssistant() {

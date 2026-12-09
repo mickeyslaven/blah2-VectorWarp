@@ -137,6 +137,7 @@ void Acceleration::fallback(const std::string& message) {
     std::cerr << "Acceleration: " << status_.reason << '\n';
     return;
   }
+  halfOpenProbe_ = false;
   recoveryPending_ = lostWorker;
   recoveryCooldownFrames_ = 0;
   std::cerr << "Acceleration: " << message << '\n';
@@ -257,6 +258,7 @@ void Acceleration::recoverWorkerIfPending() {
 }
 void Acceleration::disableAmbiguity(const std::string& message) {
   ambiguityDisabled_ = true;
+  halfOpenProbe_ = false;
   status_.active = "cpu";
   status_.state = "fallback";
   status_.reason = message;
@@ -584,6 +586,7 @@ void Acceleration::processInput(
       clutterStatus_.active = "vulkan";
       clutterStatus_.state = "ready";
       clutterStatus_.reason.clear();
+      halfOpenProbe_ = false;
     }
     return;
   }

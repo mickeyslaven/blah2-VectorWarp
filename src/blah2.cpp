@@ -1143,7 +1143,7 @@ try
   
   const bool liveAsyncOutputs = !state && !blah2::replay_gpu_qualification::enabled();
   const std::size_t illuminatorQueueFrames =
-    std::max<std::size_t>(8, illuminatorDefinitions.size() * 2);
+    std::max<std::size_t>(16, illuminatorDefinitions.size() * 4);
   struct OutputSocketShutdownGuard {
     ~OutputSocketShutdownGuard() noexcept {
       socket_map.reset();
@@ -3796,71 +3796,97 @@ try
                  firstInputSample]{backend->begin(input,firstInputSample);}));
               splitScheduled=true;
             }else if(multiGpuChannelizer){
-              std::vector<blah2::wideband_gpu::LaneOutput> gpu;
-              const bool qualificationFrame=!multiGpuQualified;
-              const bool gpuSucceeded=blah2::wideband_gpu::attemptOptionalWithFallback(
-                [&]{gpu=multiGpuChannelizer->process(multiGpuStagingInput,firstInputSample);},
-                [&](const std::exception& error){runtimeFallback("process",error);});
-              const bool gpuExecuted=gpuSucceeded;
-              bool cpuExecuted=!gpuSucceeded;
-              std::vector<blah2::channelizer::IlluminatorOutput> current;
-              if(!gpuSucceeded)current=multiChannelizer->process(multiGpuStagingInput,firstInputSample);
-              else if(qualificationFrame){
-                const double gpuMs=std::chrono::duration<double,std::milli>(
+              try {
+                std::vector<blah2::wideband_gpu::LaneOutput> gpu;
+                const bool qualificationFrame=!multiGpuQualified;
+                const bool gpuSucceeded=blah2::wideband_gpu::attemptOptionalWithFallback(
+                  [&]{gpu=multiGpuChannelizer->process(multiGpuStagingInput,firstInputSample);},
+                  [&](const std::exception& error){runtimeFallback("process",error);});
+                const bool gpuExecuted=gpuSucceeded;
+                bool cpuExecuted=!gpuSucceeded;
+                std::vector<blah2::channelizer::IlluminatorOutput> current;
+                if(!gpuSucceeded)current=multiChannelizer->process(multiGpuStagingInput,firstInputSample);
+                else if(qualificationFrame){
+                  const double gpuMs=std::chrono::duration<double,std::milli>(
+                    PipelineClock::now()-channelizerStart).count();
+                  if(qualifyGpu(gpu,gpuMs))current=convertGpu(std::move(gpu));
+                  else{current=multiChannelizer->process(multiGpuStagingInput,
+                    firstInputSample);cpuExecuted=true;}
+                }else current=convertGpu(std::move(gpu));
+                const double channelizerMs=std::chrono::duration<double,std::milli>(
                   PipelineClock::now()-channelizerStart).count();
-                if(qualifyGpu(gpu,gpuMs))current=convertGpu(std::move(gpu));
-                else{current=multiChannelizer->process(multiGpuStagingInput,
-                  firstInputSample);cpuExecuted=true;}
-              }else current=convertGpu(std::move(gpu));
-              const double channelizerMs=std::chrono::duration<double,std::milli>(
-                PipelineClock::now()-channelizerStart).count();
-              queueCurrent(std::move(current),currentPublication(channelizerMs,
-                qualificationFrame,gpuExecuted,cpuExecuted));
+                queueCurrent(std::move(current),currentPublication(channelizerMs,
+                  qualificationFrame,gpuExecuted,cpuExecuted));
+              } catch (const blah2::RecoverableCpiFault& fault) {
+                std::cerr << "[Channelizer] Isolated recoverable CPI fault: " << fault.what() << '\n';
+                if (multiChannelizer) multiChannelizer->reset();
+                timing->processing_evidence_outcome("rejected");
+                time.clear();
+                std::fill(consumerClaimedSamples.begin(),
+                  consumerClaimedSamples.end(), 0);
+                continue;
+              }
             }else{
-              auto current=directFloatCapture?
-                multiChannelizer->process(multiGpuStagingInput,firstInputSample):
-                multiChannelizer->process(channelizerInput,firstInputSample);
-              const double channelizerMs=std::chrono::duration<double,std::milli>(
-                PipelineClock::now()-channelizerStart).count();
-              queueCurrent(std::move(current),currentPublication(channelizerMs,
-                false,false,true));
+              try {
+                auto current=directFloatCapture?
+                  multiChannelizer->process(multiGpuStagingInput,firstInputSample):
+                  multiChannelizer->process(channelizerInput,firstInputSample);
+                const double channelizerMs=std::chrono::duration<double,std::milli>(
+                  PipelineClock::now()-channelizerStart).count();
+                queueCurrent(std::move(current),currentPublication(channelizerMs,
+                  false,false,true));
+              } catch (const blah2::RecoverableCpiFault& fault) {
+                std::cerr << "[Channelizer] Isolated recoverable CPI fault: " << fault.what() << '\n';
+                if (multiChannelizer) multiChannelizer->reset();
+                timing->processing_evidence_outcome("rejected");
+                time.clear();
+                std::fill(consumerClaimedSamples.begin(),
+                  consumerClaimedSamples.end(), 0);
+                continue;
+              }
             }
             const auto finishCurrent=[&]{
               if(!splitScheduled||splitFinished)return;
               splitFinished=true;
-              std::vector<blah2::channelizer::IlluminatorOutput> next;
-              std::vector<blah2::wideband_gpu::LaneOutput> gpu;
-              const bool qualificationFrame=!multiGpuQualified;
-              const bool began=blah2::wideband_gpu::attemptOptionalWithFallback(
-                [&]{splitSubmission->get();},
-                [&](const std::exception& error){runtimeFallback("begin",error);});
-              bool success=false;
-              // Qualification retains the existing owned oracle contract.
-              // Steady-state shared views pin a bounded slot until canonical
-              // processing consumes the prior publication, including EOF drain.
-              auto* leased=multiGpuChannelizer?dynamic_cast<
-                blah2::wideband_gpu::LeasedOutputBackend*>(multiGpuChannelizer.get()):nullptr;
-              const bool useLease=!qualificationFrame&&leased&&leased->supportsLeasedOutput();
-              if(began)success=blah2::wideband_gpu::attemptOptionalWithFallback(
-                [&]{
-                  if(useLease)next=convertLeasedGpu(leased->finishLeasedFrame());
-                  else gpu=multiGpuChannelizer->finishFrame();
-                },
-                [&](const std::exception& error){runtimeFallback("finish",error);});
-              const bool gpuExecuted=success;
-              bool cpuExecuted=!success;
-              if(!success)next=multiChannelizer->process(multiGpuStagingInput,firstInputSample);
-              else if(qualificationFrame){
-                const double gpuMs=std::chrono::duration<double,std::milli>(
+              try {
+                std::vector<blah2::channelizer::IlluminatorOutput> next;
+                std::vector<blah2::wideband_gpu::LaneOutput> gpu;
+                const bool qualificationFrame=!multiGpuQualified;
+                const bool began=blah2::wideband_gpu::attemptOptionalWithFallback(
+                  [&]{splitSubmission->get();},
+                  [&](const std::exception& error){runtimeFallback("begin",error);});
+                bool success=false;
+                // Qualification retains the existing owned oracle contract.
+                // Steady-state shared views pin a bounded slot until canonical
+                // processing consumes the prior publication, including EOF drain.
+                auto* leased=multiGpuChannelizer?dynamic_cast<
+                  blah2::wideband_gpu::LeasedOutputBackend*>(multiGpuChannelizer.get()):nullptr;
+                const bool useLease=!qualificationFrame&&leased&&leased->supportsLeasedOutput();
+                if(began)success=blah2::wideband_gpu::attemptOptionalWithFallback(
+                  [&]{
+                    if(useLease)next=convertLeasedGpu(leased->finishLeasedFrame());
+                    else gpu=multiGpuChannelizer->finishFrame();
+                  },
+                  [&](const std::exception& error){runtimeFallback("finish",error);});
+                const bool gpuExecuted=success;
+                bool cpuExecuted=!success;
+                if(!success)next=multiChannelizer->process(multiGpuStagingInput,firstInputSample);
+                else if(qualificationFrame){
+                  const double gpuMs=std::chrono::duration<double,std::milli>(
+                    PipelineClock::now()-channelizerStart).count();
+                  if(qualifyGpu(gpu,gpuMs))next=convertGpu(std::move(gpu));
+                  else{next=multiChannelizer->process(multiGpuStagingInput,
+                    firstInputSample);cpuExecuted=true;}
+                }else if(!useLease)next=convertGpu(std::move(gpu));
+                const double channelizerMs=std::chrono::duration<double,std::milli>(
                   PipelineClock::now()-channelizerStart).count();
-                if(qualifyGpu(gpu,gpuMs))next=convertGpu(std::move(gpu));
-                else{next=multiChannelizer->process(multiGpuStagingInput,
-                  firstInputSample);cpuExecuted=true;}
-              }else if(!useLease)next=convertGpu(std::move(gpu));
-              const double channelizerMs=std::chrono::duration<double,std::milli>(
-                PipelineClock::now()-channelizerStart).count();
-              multiPendingPublication.store(std::move(next),currentPublication(
-                channelizerMs,qualificationFrame,gpuExecuted,cpuExecuted));
+                multiPendingPublication.store(std::move(next),currentPublication(
+                  channelizerMs,qualificationFrame,gpuExecuted,cpuExecuted));
+              } catch (const blah2::RecoverableCpiFault& fault) {
+                std::cerr << "[Channelizer] Isolated recoverable CPI fault during split finish: "
+                          << fault.what() << '\n';
+                if (multiChannelizer) multiChannelizer->reset();
+              }
             };
             if(!haveChannelized){finishCurrent();
               timing->processing_evidence_outcome("warmup");
@@ -3951,6 +3977,23 @@ try
                 // Publish degraded/isolated lane health immediately even when
                 // every lane rejected this CPI (e.g. a single-lane bad CPI).
                 timing->set_multi_lane_health(laneHealth);
+                std::vector<Timing::LiveOutputDropMetric> rejectedDrops;
+                const Socket* liveSocks[] = {
+                  socket_map.get(), socket_detection.get(), socket_track.get(),
+                  socket_illuminator.get(), socket_bearing.get(), socket_manifold.get(),
+                  socket_timestamp.get(), socket_iqdata.get()
+                };
+                for (const Socket* sock : liveSocks) {
+                  if (!sock) continue;
+                  const uint64_t dropped = sock->droppedFrames();
+                  const uint64_t reconnects = sock->reconnectCount();
+                  if (dropped == 0 && reconnects == 0) continue;
+                  rejectedDrops.push_back({
+                    sock->channelName(), dropped, sock->droppedOverwritten(),
+                    sock->droppedWriteFailed(), sock->droppedOversized(), reconnects
+                  });
+                }
+                timing->set_live_output_drops(std::move(rejectedDrops));
                 socket_timing->sendData(blah2::annotate_event_time(
                   attachExperimentStatus(timing->to_json()), publication->eventTime));
               }

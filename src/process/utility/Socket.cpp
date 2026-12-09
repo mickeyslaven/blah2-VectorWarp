@@ -35,6 +35,11 @@ void closeQuietly(asio::ip::tcp::socket& socket) {
     if (socket.is_open()) socket.close(ignored);
 }
 
+std::mutex& sharedSocketCerrMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 } // namespace
 
 Socket::Socket(const std::string& ip, uint16_t port, int timeoutMs,
@@ -64,7 +69,10 @@ Socket::Socket(const std::string& ip, uint16_t port, int timeoutMs,
 
 Socket::~Socket() {
     if (asyncLive) {
-        stop_.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            stop_.store(true, std::memory_order_release);
+        }
         queueCv_.notify_all();
         if (writerThread_.joinable())
             writerThread_.join();
@@ -237,13 +245,16 @@ bool Socket::sendBounded(const std::string& data, bool interruptible, asio::erro
 
 void Socket::logDrop(const char* reason, const std::string& detail) {
     const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(logMutex_);
-    if (hasLoggedDrop_ && lastDropReason_ == reason &&
-        (now - lastDropLog_) < std::chrono::seconds(5))
-        return;
-    hasLoggedDrop_ = true;
-    lastDropReason_ = reason;
-    lastDropLog_ = now;
+    {
+        std::lock_guard<std::mutex> lock(logMutex_);
+        if (hasLoggedDrop_ && lastDropReason_ == reason &&
+            (now - lastDropLog_) < std::chrono::seconds(5))
+            return;
+        hasLoggedDrop_ = true;
+        lastDropReason_ = reason;
+        lastDropLog_ = now;
+    }
+    std::lock_guard<std::mutex> cerrLock(sharedSocketCerrMutex());
     std::cerr << "LIVE_OUTPUT_DROP channel=" << channelName_
               << " reason=" << reason
               << " dropped=" << droppedFrames_.load(std::memory_order_relaxed)
@@ -309,6 +320,7 @@ void Socket::writerLoop() {
             backoffMs = kInitialReconnectBackoffMs;
             if (everConnected || hadFailure) {
                 const uint64_t reconnects = reconnectCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+                std::lock_guard<std::mutex> cerrLock(sharedSocketCerrMutex());
                 std::cerr << "LIVE_OUTPUT_CONNECTED channel=" << channelName_
                           << " reconnects=" << reconnects
                           << " dropped=" << droppedFrames_.load(std::memory_order_relaxed)

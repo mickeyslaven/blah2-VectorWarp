@@ -267,11 +267,13 @@ TEST_CASE("Async live Socket isolates stalled consumer, drops bounded frames, an
       std::chrono::steady_clock::now() - pubStart).count();
   CHECK(pubMs < 200.0);
 
-  // Wait for bounded write deadline to fire and drop the stalled frame.
+  // Keep publishing periodically so the OS loopback send/receive buffers fill
+  // regardless of kernel autotuning, then verify the bounded write deadline fires.
   const auto waitStart = std::chrono::steady_clock::now();
   while (client.droppedWriteFailed() == 0 &&
          (std::chrono::steady_clock::now() - waitStart) < std::chrono::seconds(4)) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    client.sendData(bigFrame);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
   }
   CHECK(client.droppedOverwritten() > 0);
   CHECK(client.droppedWriteFailed() >= 1);

@@ -679,11 +679,15 @@ function hackrfHealth(payload, outer, errors) {
       (pairing.state === 'unavailable' && payload.monitoring) ||
       (pairing.drainRequired && pairing.state !== 'requalifying'))
     errors.push(`${name}.pairing state is inconsistent`);
+  const stallOrRestartUnavailable = pairing.state === 'unavailable' &&
+    payload.monitoring === false &&
+    typeof reason === 'string' && reason.length > 0;
   if (BigInt(requalifications) > BigInt(discontinuities) ||
       BigInt(consecutiveDiscontinuities) > BigInt(discontinuities) ||
       BigInt(retryBudget) !== 8n ||
       (pairing.state === 'unavailable' && BigInt(discontinuities) > 0n &&
-        BigInt(consecutiveDiscontinuities) <= BigInt(retryBudget)) ||
+        BigInt(consecutiveDiscontinuities) <= BigInt(retryBudget) &&
+        !stallOrRestartUnavailable) ||
       (pairing.qualified && BigInt(consecutiveDiscontinuities) !== 0n))
     errors.push(`${name}.pairing recovery counters are inconsistent`);
   if (pairing.qualified) {

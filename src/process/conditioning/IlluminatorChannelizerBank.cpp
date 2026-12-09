@@ -1,4 +1,5 @@
 #include "process/conditioning/IlluminatorChannelizerBank.h"
+#include "data/CanonicalSignal.h"
 #include "process/conditioning/FrontendPlan.h"
 #include "process/utility/ComplexMath.h"
 #include "process/utility/FftwThreads.h"
@@ -323,6 +324,14 @@ struct IlluminatorChannelizerBank::SharedRasterState
       if (measureStages)
         lastTiming.forwardMs += std::chrono::duration<double, std::milli>(
           Clock::now() - stageStart).count();
+      for (std::size_t channel = 0; channel < channels; ++channel) {
+        const auto* dc = forwardWork + channel * transform;
+        if (!std::isfinite(dc[0][0]) || !std::isfinite(dc[0][1])) {
+          reset();
+          throw blah2::RecoverableCpiFault(
+            "SharedRasterState detected non-finite IQ sample in wideband CPI input");
+        }
+      }
       const uint64_t blockFirst = first + offset;
       const uint32_t remainder = uint32_t(blockFirst % decimation);
       const std::size_t firstOutput = remainder ? decimation - remainder : 0;

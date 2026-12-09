@@ -415,7 +415,11 @@ class VulkanWideband final:public wideband_gpu::Backend,
   CommandResources(const CommandResources&)=delete;
   CommandResources& operator=(const CommandResources&)=delete;
   ~CommandResources(){
-   for(auto& f:chunkFences)context.quarantine.retireFence(context.device,f);
+   // Any in-flight chunkFences were already transferred to context.quarantine
+   // via markTimedOut() (which nulls the handle). Remaining non-null fences are
+   // idle/unsubmitted and must not be quarantined (an unsubmitted unsignaled
+   // fence would stall ZombieContextQueue::pollFences forever).
+   for(auto& f:chunkFences){if(context.device&&f)vkDestroyFence(context.device,f,nullptr);f=VK_NULL_HANDLE;}
    context.quarantine.retireCommandBuffers(context.device,context.pool,chunkCommands.data(),uint32_t(chunkCommands.size()));
    chunkCommands.fill(VK_NULL_HANDLE);
    context.quarantine.retireCommandBuffer(context.device,context.pool,command);
