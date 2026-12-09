@@ -1363,7 +1363,7 @@ inline const std::string kSyncInsertMerShader = kCommonHeader + R"glsl(
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer YEq { float yEq[]; };
 layout(binding = 1) buffer AClean { float aClean[]; };
-layout(binding = 2) writeonly buffer Z3Packed { uint z3Packed[]; };
+layout(binding = 2) buffer Z3Packed { uint z3Packed[]; };
 layout(binding = 3) readonly buffer KnownSync { float knownSync[]; };
 layout(binding = 4) buffer MerPartials { vec4 merPartials[]; };
 layout(push_constant) uniform Push {
@@ -1386,6 +1386,17 @@ void main() {
   uint lid = gl_LocalInvocationID.x;
   uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
   uint gid = wg * 128u + lid;
+
+  if (p.mode == 3u) {
+    // Batched RS symbol patch scatter: z3Packed[2*gid] = symIdx, z3Packed[2*gid+1] = floatBits(level).
+    if (gid < p.count) {
+      uint sIdx = z3Packed[2u * gid + 0u];
+      if (sIdx < p.numSyms) {
+        aClean[sIdx] = uintBitsToFloat(z3Packed[2u * gid + 1u]);
+      }
+    }
+    return;
+  }
 
   if (p.mode == 2u) {
     // 1-WG final reduction of p.count MER partials into merPartials[0].

@@ -2345,26 +2345,40 @@ struct RadarBank::Context
         "pilot_projection_requires_dedicated_reference";
     if (atscFullRemodulator)
     {
-      result.atscRemodulation = atscRemodulationMetrics;
-      if (atscRemodulationMetrics && atscRemodulationMetrics->applied)
+      if (!atscRemodulationMetrics && residentProducts && residentProducts->atsc)
       {
-        result.atscReferenceEffective = "atsc_remodulation";
-        result.atscReferenceReason = atscRemodulationMetrics->reason;
-      }
-      else if (atscPilot)
-      {
-        result.atscPilot = atscPilot->metrics();
-        result.atscPilotProjection = atscPilotProjectionMetrics;
-        result.atscReferenceEffective = atscPilotProjectionMetrics &&
-          atscPilotProjectionMetrics->applied ? "pilot_aided" : "raw";
-        result.atscReferenceReason = atscRemodulationMetrics ?
-          atscRemodulationMetrics->reason : "remodulation_not_observed";
+        if (!residentPilotGroupDelay) throw std::logic_error("ATSC acquisition group delay absent");
+        residentProducts->atsc->stampQuality(first, decimation, *residentPilotGroupDelay);
+        result.atscPilot = residentProducts->atsc->quality;
+        result.atscPilotProjection = residentProducts->atsc->projection;
+        result.atscReferenceEffective = residentProducts->atsc->projection.applied ?
+          "atsc_remodulation" : "raw";
+        result.atscReferenceReason = residentProducts->atsc->projection.applied ?
+          "qualified_atsc_full_remodulation" : residentProducts->atsc->projection.reason;
       }
       else
       {
-        result.atscReferenceEffective = "raw";
-        result.atscReferenceReason = atscRemodulationMetrics ?
-          atscRemodulationMetrics->reason : "remodulation_not_observed";
+        result.atscRemodulation = atscRemodulationMetrics;
+        if (atscRemodulationMetrics && atscRemodulationMetrics->applied)
+        {
+          result.atscReferenceEffective = "atsc_remodulation";
+          result.atscReferenceReason = atscRemodulationMetrics->reason;
+        }
+        else if (atscPilot)
+        {
+          result.atscPilot = atscPilot->metrics();
+          result.atscPilotProjection = atscPilotProjectionMetrics;
+          result.atscReferenceEffective = atscPilotProjectionMetrics &&
+            atscPilotProjectionMetrics->applied ? "pilot_aided" : "raw";
+          result.atscReferenceReason = atscRemodulationMetrics ?
+            atscRemodulationMetrics->reason : "remodulation_not_observed";
+        }
+        else
+        {
+          result.atscReferenceEffective = "raw";
+          result.atscReferenceReason = atscRemodulationMetrics ?
+            atscRemodulationMetrics->reason : "remodulation_not_observed";
+        }
       }
       atscRemodulationMetrics.reset();
     }

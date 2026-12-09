@@ -510,6 +510,107 @@ int main(int argc, char** argv) {
       std::cout << "[PASS] Full 500 ms HomePortal CPI Vulkan parity & benchmark!\n";
     }
 
+    // -------------------------------------------------------------------------
+    // Test 3: Heavy RS(207,187) Correction Parity (deep multipath notch + lower SNR)
+    //         Exercises hundreds of RS-corrected segments and batched GPU patch scatter
+    //         to catch trellis branch conv^3 / precoder state slips and vkCmdUpdateBuffer stalls!
+    // -------------------------------------------------------------------------
+    {
+      const uint32_t nHeavy = 983040u; // 160 ms @ 6.144 MS/s (~1,800 RS segments)
+      const auto syms = generateAtsc8VsbFields(8, 0x29A77F01ull);
+      AtscModulationParams txParams{};
+      txParams.sampleRateHz = double(kRate);
+      txParams.symbolRateHz = kAtscSymbolRateHz * (1.0 + 0.14e-6);
+      txParams.startSymbolOffset = 9103.25;
+      txParams.cfoHz = 87.6;
+      txParams.complexGain = std::polar(1.0, 0.41);
+      txParams.includePilot = true;
+
+      std::vector<Complex> cleanTx;
+      modulateAtscSymbolsToBaseband(syms, nHeavy, txParams, cleanTx);
+      // Deep mid-band spectral notch (~18 dB, matching HomePortal WWAT-RF29)
+      const std::vector<MultipathTap> notchMp = {
+          {-0.65, std::polar(0.18,  0.90)},
+          { 0.00, std::polar(1.00,  0.00)},
+          { 0.37, std::polar(0.76, -2.85)},
+          { 1.15, std::polar(0.24,  1.40)},
+      };
+      const auto rxHeavy = applyMultipathChannel(
+          cleanTx, double(kRate), notchMp, 21.4, 0.02, -0.25, 0x29292929u);
+
+      AtscFullRemodulator::Config cfg{};
+      cfg.sampleRateHz = kRate;
+
+      AtscFullRemodulator cpuRemod(cfg);
+      std::vector<Complex> cpuClutt, cpuAmbig;
+      const auto cpuM = cpuRemod.process(::IqSampleView(rxHeavy.data(), rxHeavy.size()), cpuClutt, cpuAmbig);
+      require(cpuM.applied && cpuM.locked, "CPU heavy-RS notch test failed: " + cpuM.reason);
+
+      blah2::Buffer rawDev(ctx, uint64_t(nHeavy) * 16u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      uploadAndReadback(ctx, rawDev, rxHeavy);
+      blah2::AtscRemodStage gpuStage(ctx, rawDev, nHeavy, cfg);
+      const auto gpuM = gpuStage.execute();
+      const auto gpuT = gpuStage.lastTimings();
+      require(gpuM.applied && gpuM.locked, "GPU heavy-RS notch test failed: " + gpuM.reason);
+
+      const auto gpuClutt = downloadBuffer(ctx, gpuStage.clutterOutputBuffer(), nHeavy);
+      const auto gpuAmbig = downloadBuffer(ctx, gpuStage.ambiguityOutputBuffer(), nHeavy);
+      const double corrClutt = complexCorrelation(gpuClutt, cpuClutt, 2048u);
+      const double corrAmbig = complexCorrelation(gpuAmbig, cpuAmbig, 2048u);
+      const double rmsClutt = relativeRmsDiff(gpuClutt, cpuClutt, 2048u);
+
+      std::cout << std::fixed << std::setprecision(4)
+                << "[TEST 3: 160 ms Deep-Notch Heavy RS(207,187) Correction]\n"
+                << "  CPU: MER=" << cpuM.postEqualizerMerDb << " dB, RS=" << cpuM.rsTotalSegments
+                << " (corr=" << cpuM.rsCorrectedSegments << ", uncorr=" << cpuM.rsUncorrectedSegments
+                << ", bytes=" << cpuM.rsCorrectedBytes << "), remodCorr=" << cpuM.remodCorrelation << "\n"
+                << "  GPU: MER=" << gpuM.postEqualizerMerDb << " dB, RS=" << gpuM.rsTotalSegments
+                << " (corr=" << gpuM.rsCorrectedSegments << ", uncorr=" << gpuM.rsUncorrectedSegments
+                << ", bytes=" << gpuM.rsCorrectedBytes << "), remodCorr=" << gpuM.remodCorrelation
+                << ", wall=" << gpuT.totalMs << " ms (ibdfe=" << gpuT.ibdfeViterbiMs
+                << " ms, rs=" << gpuT.rsFecMs << " ms)\n"
+                << "  Parity: clutterCorr=" << corrClutt << " (relRms=" << rmsClutt
+                << "), ambigCorr=" << corrAmbig << "\n";
+
+      require(gpuM.rsCorrectedSegments >= 100u,
+              "Test 3 must exercise heavy RS correction (>= 100 corrected segments)");
+      require(gpuM.rsUncorrectedSegments == 0u,
+              "Test 3 should fully correct all RS segments");
+      require(corrClutt > 0.9995 && corrAmbig > 0.9995,
+              "Heavy-RS GPU vs CPU parity degraded (< 0.9995)");
+      require(rmsClutt < 0.035, "Heavy-RS relative RMS diff > 3.5%");
+      std::cout << "[PASS] Deep-notch heavy RS correction parity (> 0.9995 correlation)\n";
+
+      // Test 4: Partial RS recovery (lower SNR where some RS segments are uncorrectable
+      //         while most are corrected — verifies boundary-matched island re-encoding).
+      const auto rxPartial = applyMultipathChannel(
+          cleanTx, double(kRate), notchMp, 19.2, 0.02, -0.25, 0x2929292Au);
+      AtscFullRemodulator cpuPartial(cfg);
+      std::vector<Complex> cpuPClutt, cpuPAmbig;
+      const auto cpuPM = cpuPartial.process(::IqSampleView(rxPartial.data(), rxPartial.size()), cpuPClutt, cpuPAmbig);
+      require(cpuPM.applied && cpuPM.locked, "CPU partial-RS test failed: " + cpuPM.reason);
+
+      uploadAndReadback(ctx, rawDev, rxPartial);
+      const auto gpuPM = gpuStage.execute();
+      const auto gpuPT = gpuStage.lastTimings();
+      require(gpuPM.applied && gpuPM.locked, "GPU partial-RS test failed: " + gpuPM.reason);
+      const auto gpuPClutt = downloadBuffer(ctx, gpuStage.clutterOutputBuffer(), nHeavy);
+      const double corrPClutt = complexCorrelation(gpuPClutt, cpuPClutt, 2048u);
+
+      std::cout << std::fixed << std::setprecision(4)
+                << "[TEST 4: 160 ms Partial RS(207,187) Recovery]\n"
+                << "  CPU: MER=" << cpuPM.postEqualizerMerDb << " dB, RS=" << cpuPM.rsTotalSegments
+                << " (corr=" << cpuPM.rsCorrectedSegments << ", uncorr=" << cpuPM.rsUncorrectedSegments << ")\n"
+                << "  GPU: MER=" << gpuPM.postEqualizerMerDb << " dB, RS=" << gpuPM.rsTotalSegments
+                << " (corr=" << gpuPM.rsCorrectedSegments << ", uncorr=" << gpuPM.rsUncorrectedSegments
+                << "), wall=" << gpuPT.totalMs << " ms, clutterCorr=" << corrPClutt << "\n";
+
+      require(gpuPM.rsCorrectedSegments >= 100u && gpuPM.rsUncorrectedSegments >= 1u,
+              "Test 4 must exercise partial RS recovery (both corrected and uncorrected segments)");
+      require(corrPClutt > 0.990, "Partial-RS GPU vs CPU parity degraded (< 0.990)");
+      std::cout << "[PASS] Partial RS recovery parity (> 0.990 correlation)\n";
+    }
+
     std::cout << "ALL VULKAN ATSC FULL REMODULATION TESTS PASSED!\n";
     return 0;
   } catch (const std::exception& e) {

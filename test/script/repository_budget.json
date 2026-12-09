@@ -21396,6 +21396,90 @@
       "purpose": "Treat degraded live radar as streaming across restart monitor (with server-to-server timestamp confirmation immune to clock skew), diagnostics, GPU summary, and error reporting; distinguish non-RF tracking degradation in the header pill; compute capture.fs-accurate km range limits and preserve Step 3 drafts in Setup Assistant; surface visible Max-hold decay help and live decay/Clear hold controls on /display/signal?view=maxhold; fix report-relay 4-part version/zero-value/routeName 422s, dynamic Settings retry state, occurrences>=1, and comment flush on Copy report.",
       "rejected_reuse": "Clamping only in backend validation leaves Setup Assistant users guessing sample limits; comparing browser vs server wall clocks or excluding degraded radar stalls B210 config saves for 130s; running IPv4 regex on structured version fields breaks UHD 4.6.0.0 and WSL2 kernels.",
       "cleanup_plan": "Keep UI copy, asset cache contract, and report-relay schema synchronized via the new CI regression tests."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1937329,
+          1938117
+        ],
+        "context_characters:native-pipeline": [
+          244463,
+          245251
+        ],
+        "context_characters:production": [
+          10050100,
+          10057123
+        ],
+        "context_characters:qualified-private-gpu": [
+          1056400,
+          1062635
+        ],
+        "context_lines:build-integration/contracts": [
+          38479,
+          38493
+        ],
+        "context_lines:native-pipeline": [
+          4510,
+          4524
+        ],
+        "context_lines:production": [
+          185918,
+          186062
+        ],
+        "context_lines:qualified-private-gpu": [
+          20201,
+          20331
+        ],
+        "context_tokens:build-integration/contracts": [
+          478929,
+          479058
+        ],
+        "context_tokens:native-pipeline": [
+          49637,
+          49766
+        ],
+        "context_tokens:production": [
+          2548974,
+          2550487
+        ],
+        "context_tokens:qualified-private-gpu": [
+          306961,
+          308345
+        ],
+        "lines:core": [
+          20201,
+          20331
+        ],
+        "lines:src": [
+          77238,
+          77252
+        ],
+        "oversized_bytes:core/GpuAtscRemod.private.h": [
+          0,
+          136953
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          161371,
+          162159
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          2757,
+          2876
+        ],
+        "oversized_lines:core/GpuAtscRemodShader.h": [
+          1616,
+          1627
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          2922,
+          2936
+        ]
+      },
+      "owner": "GPU ATSC RS-FEC trellis continuity + batched scatter (fix/gpu-atsc-remod-rs-fec), 2026-12-08",
+      "purpose": "Fix GPU ATSC 8-VSB RS-FEC re-encoding trellis branch corruption (conv^3 invariant coset) under heavy multipath RS corrections, add verified partial-RS island recovery, replace the per-symbol vkCmdUpdateBuffer host stall with a batched GPU compute scatter (mode 3) reusing z3PackedHost_/syncMerK_, and populate residentProducts->atsc receipt in CanonicalRadar for accurate live remodulation telemetry.",
+      "rejected_reuse": "Falling back to CPU RS-FEC/trellis re-encoding would require full-CPI symbol readback and host-side trellis rebuild; keeping sparse-island re-anchoring on unpatched Viterbi symbols causes permanent Z0 branch inversion whenever a parity slip precedes a corrected byte.",
+      "cleanup_plan": "Consider splitting GpuAtscRemod.private.h RS-FEC helpers into a dedicated private helper header if future ATSC GPU codec changes expand the file further."
     }
   ],
   "context_snapshot": {
