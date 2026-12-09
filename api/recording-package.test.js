@@ -130,6 +130,18 @@ async function main() {
   assert.equal(legacyList.recordings[0].radar_summary.reason, 'no_saved_radar_products');
   assert.equal(legacyList.recordings[0].radar_summary.measured_moving_tracks, null);
 
+  // Unreadable recording files must fail descriptor() with 403 BEFORE streaming HTTP 200 OK
+  if (!process.getuid || process.getuid() !== 0) {
+    const locked = path.join(source, 'LOCKED.blah2iq');
+    fs.writeFileSync(locked, Buffer.from([1, 2, 3, 4]));
+    fs.chmodSync(locked, 0o000);
+    try {
+      await assert.rejects(() => descriptor(locked), error => error.status === 403);
+    } finally {
+      fs.chmodSync(locked, 0o600);
+    }
+  }
+
   fs.rmSync(root, {recursive: true, force: true});
   console.log('Recording package streaming, complete replay import and traversal rejection passed.');
 }

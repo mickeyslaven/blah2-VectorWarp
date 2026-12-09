@@ -62,7 +62,7 @@ std::string fnv1a64(const std::string& value) {
 struct File {
   int fd=-1;
   explicit File(const std::string& path,bool writing=false) {
-    fd=::open(path.c_str(), writing ? O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC : O_RDONLY|O_NONBLOCK|O_CLOEXEC,0600);
+    fd=::open(path.c_str(), writing ? O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC : O_RDONLY|O_NONBLOCK|O_CLOEXEC,0640);
     if(fd<0) fail(std::string(writing ? "Cannot create recording: " : "Cannot open replay file: ")+std::strerror(errno));
     struct stat info{};
     if(fstat(fd,&info) || !S_ISREG(info.st_mode)) { ::close(fd); fd=-1; fail("Recording path must be a regular file"); }
