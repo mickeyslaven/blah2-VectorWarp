@@ -1182,6 +1182,33 @@ function validateConfig(config, baseline = null, options = {}) {
   if (clutterMin !== null && clutterMax !== null && cpiSamples !== null &&
       clutterMax - clutterMin + cpiSamples + 1 > INT32_MAX)
     errors.push('process.clutter.delayMax: filter FFT exceeds the processor limit');
+  if (clutter.sliding_eca !== undefined) {
+    if (typeof clutter.sliding_eca !== 'object' || clutter.sliding_eca === null || Array.isArray(clutter.sliding_eca)) {
+      errors.push('process.clutter.sliding_eca must be an object');
+    } else {
+      const eca = clutter.sliding_eca;
+      if (eca.enable !== undefined) boolean(eca.enable, 'process.clutter.sliding_eca.enable');
+      const minLag = eca.min_lag === undefined ? -4 : number(eca.min_lag, 'process.clutter.sliding_eca.min_lag');
+      const maxLag = eca.max_lag === undefined ? 4 : number(eca.max_lag, 'process.clutter.sliding_eca.max_lag');
+      if (minLag !== null && maxLag !== null) {
+        if (!Number.isInteger(minLag) || !Number.isInteger(maxLag))
+          errors.push('process.clutter.sliding_eca min_lag and max_lag must be integers');
+        else if (minLag > maxLag || maxLag - minLag + 1 > 16 || Math.abs(minLag) > 64 || Math.abs(maxLag) > 64)
+          errors.push('process.clutter.sliding_eca lag span must be 1–16 taps within ±64 samples');
+      }
+      const winMs = eca.window_ms === undefined ? 25 : number(eca.window_ms, 'process.clutter.sliding_eca.window_ms');
+      const stepMs = eca.step_ms === undefined ? 2.5 : number(eca.step_ms, 'process.clutter.sliding_eca.step_ms');
+      if (winMs !== null && (!(winMs > 0) || winMs > 1000))
+        errors.push('process.clutter.sliding_eca.window_ms must be in (0, 1000]');
+      if (stepMs !== null && winMs !== null && (!(stepMs > 0) || stepMs > winMs))
+        errors.push('process.clutter.sliding_eca.step_ms must be in (0, window_ms]');
+      if (eca.diagonal_loading !== undefined) {
+        const loading = number(eca.diagonal_loading, 'process.clutter.sliding_eca.diagonal_loading');
+        if (loading !== null && (loading < 0 || loading > 1))
+          errors.push('process.clutter.sliding_eca.diagonal_loading must be in [0, 1]');
+      }
+    }
+  }
   // Once the physical receiver is bypassed, validate processing against the
   // recording's channel topology rather than the machine's installed SDR.
   const capabilities = processingCapabilities(root);

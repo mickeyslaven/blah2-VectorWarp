@@ -463,6 +463,29 @@ std::string multi_illuminator_frame_json(
     writer.Key("channels"); writer.Uint(frame.clutterMetrics.channelCount);
     writer.EndObject();
   }
+  if (frame.slidingEcaMetrics && frame.slidingEcaMetrics->applied) {
+    const auto& eca = *frame.slidingEcaMetrics;
+    writer.Key("sliding_eca"); writer.StartObject();
+    writer.Key("applied"); writer.Bool(true);
+    writer.Key("taps"); writer.Uint(eca.numTaps);
+    writer.Key("fragments"); writer.Uint(eca.fragments);
+    writer.Key("left_context_samples"); writer.Uint(eca.leftContextSamples);
+    writer.Key("right_context_samples"); writer.Uint(eca.rightContextSamples);
+    if (std::isfinite(eca.medianTapNorm) && eca.maxTapNorm > 0.0) {
+      writer.Key("min_tap_norm"); writer.Double(eca.minTapNorm);
+      writer.Key("median_tap_norm"); writer.Double(eca.medianTapNorm);
+      writer.Key("max_tap_norm"); writer.Double(eca.maxTapNorm);
+    }
+    if (std::isfinite(eca.reductionDb) && eca.prePowerDb != 0.0) {
+      writer.Key("pre_power_db"); writer.Double(eca.prePowerDb);
+      writer.Key("post_power_db"); writer.Double(eca.postPowerDb);
+      writer.Key("reduction_db"); writer.Double(eca.reductionDb);
+    }
+    if (eca.elapsedMs > 0.0) {
+      writer.Key("elapsed_ms"); writer.Double(eca.elapsedMs);
+    }
+    writer.EndObject();
+  }
   writer.Key("trackerDiagnostics");
   writeTrackerFrameDiagnostics(writer, frame.trackerDiagnostics);
   writer.Key("tracker_birth"); writer.StartObject();
@@ -1519,6 +1542,18 @@ try
   delayMinClutter = effectiveCaptureClutter.clutterDelayMin;
   delayMaxClutter = effectiveCaptureClutter.clutterDelayMax;
   clutterConfig["enable"] >> isClutter;
+  blah2::clutter::SlidingEcaConfig slidingEcaConfig;
+  if (clutterConfig.has_child("sliding_eca")) {
+    const auto& ecaNode = clutterConfig["sliding_eca"];
+    if (ecaNode.has_child("enable")) ecaNode["enable"] >> slidingEcaConfig.enabled;
+    if (ecaNode.has_child("min_lag")) ecaNode["min_lag"] >> slidingEcaConfig.minLag;
+    if (ecaNode.has_child("max_lag")) ecaNode["max_lag"] >> slidingEcaConfig.maxLag;
+    if (ecaNode.has_child("window_ms")) ecaNode["window_ms"] >> slidingEcaConfig.windowMs;
+    if (ecaNode.has_child("step_ms")) ecaNode["step_ms"] >> slidingEcaConfig.stepMs;
+    if (ecaNode.has_child("diagonal_loading"))
+      ecaNode["diagonal_loading"] >> slidingEcaConfig.diagonalLoading;
+    if (slidingEcaConfig.enabled) slidingEcaConfig.validate();
+  }
   const int64_t clutterBins = int64_t(delayMaxClutter) - delayMinClutter;
   if (isClutter && (clutterBins <= 0 || clutterBins > nSamples || clutterBins > UINT32_MAX))
     throw std::invalid_argument("Clutter delay range must be a non-empty half-open interval no longer than the CPI");
@@ -2026,6 +2061,7 @@ try
   radarIntent.clutterDelayMin = configuredDelayMinClutter;
   radarIntent.clutterDelayMax = configuredDelayMaxClutter;
   radarIntent.clutterFollowsAmbiguity = followAmbiguity;
+  radarIntent.slidingEca = slidingEcaConfig;
   radarIntent.pfa = detectorPfa;
   radarIntent.guardCells = configuredNGuard;
   radarIntent.trainingCells = configuredNTrain;
@@ -2265,7 +2301,7 @@ try
   blah2::multi_illuminator::PendingPublication<std::vector<
     blah2::channelizer::IlluminatorOutput>> multiPendingPublication;
   blah2::multi_illuminator::PublicationFifo multiProductPublications(
-    2 * illuminatorDefinitions.size() + 1);
+    2 * illuminatorDefinitions.size() + 4);
   bool multiPipelineDelayed = false;
   blah2::multi_illuminator::PipelineState multiPipelineState;
   const auto buildMultiPipeline = [&](bool runPrepareStartup) {

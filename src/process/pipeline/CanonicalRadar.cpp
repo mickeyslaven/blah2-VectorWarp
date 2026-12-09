@@ -354,6 +354,25 @@ struct RadarBank::Context
   std::unique_ptr<conditioning::AtscFullRemodulator> atscFullRemodulator;
   std::optional<conditioning::AtscFullRemodulator::Metrics>
     atscRemodulationMetrics;
+  std::unique_ptr<clutter::SlidingEca> slidingEca;
+  std::optional<clutter::SlidingEcaMetrics> lastSlidingEcaMetrics;
+  struct PendingEcaCpi {
+    uint64_t firstInputSample = 0;
+    double groupDelayInputSamples = 0;
+    std::optional<LiveTemporalIdentity> liveIdentity;
+    bool deviceBacked = false;
+    bool isDouble = false;
+    std::vector<std::vector<std::complex<float>>> floatChannels;
+    std::vector<std::vector<std::complex<double>>> doubleChannels;
+  };
+  std::optional<PendingEcaCpi> pendingEcaCpi;
+  uint32_t deviceLeftContext = 0;
+  bool leftHistoryIsDouble = false;
+  std::vector<std::vector<std::complex<float>>> leftHistoryFloat;
+  std::vector<std::vector<std::complex<double>>> leftHistoryDouble;
+  bool partialEcaIsDouble = false;
+  std::vector<std::vector<std::complex<float>>> partialEcaFloat;
+  std::vector<std::vector<std::complex<double>>> partialEcaDouble;
   std::optional<LiveTemporalIdentity> liveTemporalIdentity;
   uint64_t processingEpoch = 1;
   std::optional<temporal_gpu::Config> temporalCandidate;
@@ -560,6 +579,11 @@ struct RadarBank::Context
               definition.outputRateHz});
       }
     }
+    if (config.stages.clutter && config.slidingEca.enabled && !config.arrayReference)
+    {
+      slidingEca = std::make_unique<clutter::SlidingEca>(
+        config.slidingEca, definition.outputRateHz, samples);
+    }
     health.illuminatorId = definition.id;
     health.frequencyHz = definition.frequencyHz;
     if (!samples || samples < 2000 || captureRateHz % definition.outputRateHz)
@@ -753,6 +777,8 @@ struct RadarBank::Context
             frontend.tracker.capacity && plan.products().integrationCpis <= 2)
           frontend.tracker = plan.residentTracker(frontend.tracker.capacity);
         if(fullResidentCanonical){
+          if (slidingEca && bool(config.sharedCaptureSource))
+            frontend.slidingEca = config.slidingEca;
           auto& f=frontend.coherent;const auto& policy=plan.products();
           const auto& phase=policy.coherentIntegration;const auto motion=track_before_detect::decodeMotionBins(policy.integrationMotion);
           const bool phaseCoherent=phase.enabled;
@@ -990,10 +1016,266 @@ struct RadarBank::Context
       !config.arrayReference && config.surveillanceChannels.size() == 1;
   }
 
+  void clearSlidingEcaState()
+  {
+    pendingEcaCpi.reset();
+    lastSlidingEcaMetrics.reset();
+    deviceLeftContext = 0;
+    leftHistoryIsDouble = false;
+    leftHistoryFloat.clear();
+    leftHistoryDouble.clear();
+    partialEcaIsDouble = false;
+    partialEcaFloat.clear();
+    partialEcaDouble.clear();
+  }
+
+  void flushPendingEcaCpi(
+    const std::vector<const std::complex<float>*>* rightFloat = nullptr,
+    const std::vector<const std::complex<double>*>* rightDouble = nullptr,
+    std::size_t rightCount = 0)
+  {
+    if (!pendingEcaCpi) return;
+    PendingEcaCpi cpi = std::move(*pendingEcaCpi);
+    pendingEcaCpi.reset();
+
+    const auto savedIdentity = liveTemporalIdentity;
+    const auto savedGroupDelay = residentPilotGroupDelay;
+    struct RestoreGuard {
+      std::optional<LiveTemporalIdentity>& id;
+      std::optional<double>& gd;
+      std::optional<LiveTemporalIdentity> oldId;
+      std::optional<double> oldGd;
+      ~RestoreGuard() { id = std::move(oldId); gd = oldGd; }
+    } restore{liveTemporalIdentity, residentPilotGroupDelay, savedIdentity, savedGroupDelay};
+
+    liveTemporalIdentity = cpi.liveIdentity;
+    if (residentConfiguration && residentConfiguration->reference.hasAtscConditioning())
+      residentPilotGroupDelay = cpi.groupDelayInputSamples;
+
+    lastSlidingEcaMetrics.reset();
+    if (cpi.deviceBacked) {
+      if (!residentFrontend || !residentConfiguration || !residentConfiguration->coherent.deviceSource)
+        throw std::runtime_error("Device-resident input lost its lane owner");
+      inputProcessing.path = "resident_device_wideband";
+      clutter::SlidingEcaMetrics gpuMetrics;
+      gpuMetrics.applied = true;
+      gpuMetrics.numTaps = slidingEca->geometry().numTaps;
+      gpuMetrics.fragments = slidingEca->geometry().fragmentCount;
+      gpuMetrics.leftContextSamples = deviceLeftContext;
+      gpuMetrics.rightContextSamples = std::min<uint32_t>(
+        uint32_t(rightCount), slidingEca->geometry().contextSamples);
+      deviceLeftContext = std::min<uint32_t>(samples, slidingEca->geometry().contextSamples);
+      lastSlidingEcaMetrics = gpuMetrics;
+      process_cpi(cpi.firstInputSample,
+        [&](resident::Frame f){residentFrontend->beginDevice(f);},
+        [](size_t,size_t)->std::complex<double>{throw std::logic_error("Raw lane accessed from host");},
+        []{throw std::logic_error("Device-resident frame attempted host fallback");},
+        [](IqSampleView)->std::optional<std::complex<double>>{throw std::logic_error("Device-resident pilot accessed from host");});
+      return;
+    }
+
+    selectCpuStages();
+    const uint32_t refCh = config.referenceChannel;
+    const std::size_t ctxMax = slidingEca->geometry().contextSamples;
+    const std::size_t keepLeft = std::min<std::size_t>(samples, ctxMax);
+    const std::size_t effRight = std::min<std::size_t>(rightCount, ctxMax);
+
+    if (atscPilot && !(residentFrontend && residentConfiguration && residentConfiguration->reference.hasAtscConditioning())) {
+      const auto qualityStart = CostClock::now();
+      if (cpi.isDouble) {
+        const auto& ref = cpi.doubleChannels.at(refCh);
+        atscPilot->observe(samples,
+          [&](std::size_t index) { return ref[index]; },
+          cpi.firstInputSample, decimation, cpi.groupDelayInputSamples);
+      } else {
+        const auto& ref = cpi.floatChannels.at(refCh);
+        atscPilot->observe(samples,
+          [&](std::size_t index) { return ref[index]; },
+          cpi.firstInputSample, decimation, cpi.groupDelayInputSamples);
+      }
+      inputProcessing.pilotQualityMs += elapsedMs(qualityStart);
+    }
+
+    auto* exec = &stages->executor();
+    if (!cpi.isDouble && (directFloatBorrowed || residentFrontend)) {
+      const auto ecaStart = CostClock::now();
+      const std::size_t leftCount = (!leftHistoryIsDouble && leftHistoryFloat.size() == ownedChannels.size()) ?
+        leftHistoryFloat.at(refCh).size() : 0;
+      const auto* leftRef = leftCount ? leftHistoryFloat[refCh].data() : nullptr;
+      std::vector<std::complex<float>> rightRefTmp;
+      const std::complex<float>* rightRef = nullptr;
+      if (effRight) {
+        if (rightFloat) rightRef = rightFloat->at(refCh);
+        else if (rightDouble) {
+          rightRefTmp.resize(effRight);
+          for (std::size_t i = 0; i < effRight; ++i)
+            rightRefTmp[i] = std::complex<float>(rightDouble->at(refCh)[i]);
+          rightRef = rightRefTmp.data();
+        }
+      }
+
+      auto cleaned = std::make_shared<std::vector<std::vector<std::complex<float>>>>(ownedChannels.size());
+      (*cleaned)[refCh] = cpi.floatChannels[refCh]; // Bit-for-bit untouched raw reference.
+      clutter::SlidingEcaMetrics aggMetrics{};
+      for (const uint32_t survCh : config.surveillanceChannels) {
+        (*cleaned)[survCh].resize(samples);
+        const auto* leftSurv = leftCount ? leftHistoryFloat[survCh].data() : nullptr;
+        std::vector<std::complex<float>> rightSurvTmp;
+        const std::complex<float>* rightSurv = nullptr;
+        if (effRight) {
+          if (rightFloat) rightSurv = rightFloat->at(survCh);
+          else if (rightDouble) {
+            rightSurvTmp.resize(effRight);
+            for (std::size_t i = 0; i < effRight; ++i)
+              rightSurvTmp[i] = std::complex<float>(rightDouble->at(survCh)[i]);
+            rightSurv = rightSurvTmp.data();
+          }
+        }
+        aggMetrics = slidingEca->cancel(
+          leftRef, leftCount, cpi.floatChannels[refCh].data(),
+          rightRef, rightRef ? effRight : 0,
+          leftSurv, cpi.floatChannels[survCh].data(), rightSurv,
+          (*cleaned)[survCh].data(), exec);
+      }
+      inputProcessing.slidingEcaMs += elapsedMs(ecaStart);
+      lastSlidingEcaMetrics = aggMetrics;
+
+      // Retain ORIGINAL unmodified tail as left history for the next CPI.
+      leftHistoryIsDouble = false;
+      leftHistoryDouble.clear();
+      leftHistoryFloat.resize(ownedChannels.size());
+      for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+        leftHistoryFloat[ch].assign(
+          cpi.floatChannels[ch].end() - std::ptrdiff_t(keepLeft),
+          cpi.floatChannels[ch].end());
+      }
+
+      iq::CoherentSamples cleanedSamples;
+      cleanedSamples.firstInputSample = cpi.firstInputSample;
+      cleanedSamples.hasFirstInputSample = true;
+      cleanedSamples.inputSamplesPerOutput = decimation;
+      cleanedSamples.groupDelayInputSamples = cpi.groupDelayInputSamples;
+      iq::BorrowedSamples::FloatChannels views;
+      views.reserve(cleaned->size());
+      for (const auto& ch : *cleaned) views.push_back({ch.data(), ch.size()});
+      cleanedSamples.borrowed = iq::BorrowedSamples{cleaned, std::move(views)};
+
+      if (directFloatBorrowed) {
+        process_float_cpi(cleanedSamples, 0, cpi.firstInputSample);
+      } else {
+        process_resident_borrowed_cpi(cleanedSamples, 0, cpi.firstInputSample);
+      }
+      return;
+    }
+
+    // Double-precision path (including ATSC full remodulation and non-borrowed CPU).
+    const auto ecaStart = CostClock::now();
+    std::vector<std::vector<std::complex<double>>> cpiDouble(ownedChannels.size());
+    if (cpi.isDouble) {
+      cpiDouble = std::move(cpi.doubleChannels);
+    } else {
+      for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+        cpiDouble[ch].resize(samples);
+        for (std::size_t i = 0; i < samples; ++i)
+          cpiDouble[ch][i] = std::complex<double>(cpi.floatChannels[ch][i]);
+      }
+    }
+
+    std::size_t leftCount = 0;
+    std::vector<std::vector<std::complex<double>>> leftDoubleTmp;
+    const std::vector<std::vector<std::complex<double>>>* leftSource = nullptr;
+    if (leftHistoryIsDouble && leftHistoryDouble.size() == ownedChannels.size()) {
+      leftCount = leftHistoryDouble[refCh].size();
+      leftSource = &leftHistoryDouble;
+    } else if (!leftHistoryIsDouble && leftHistoryFloat.size() == ownedChannels.size()) {
+      leftCount = leftHistoryFloat[refCh].size();
+      leftDoubleTmp.resize(ownedChannels.size());
+      for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+        leftDoubleTmp[ch].resize(leftCount);
+        for (std::size_t i = 0; i < leftCount; ++i)
+          leftDoubleTmp[ch][i] = std::complex<double>(leftHistoryFloat[ch][i]);
+      }
+      leftSource = &leftDoubleTmp;
+    }
+
+    std::vector<std::complex<double>> rightRefTmp;
+    const std::complex<double>* rightRef = nullptr;
+    if (effRight) {
+      if (rightDouble) rightRef = rightDouble->at(refCh);
+      else if (rightFloat) {
+        rightRefTmp.resize(effRight);
+        for (std::size_t i = 0; i < effRight; ++i)
+          rightRefTmp[i] = std::complex<double>(rightFloat->at(refCh)[i]);
+        rightRef = rightRefTmp.data();
+      }
+    }
+
+    // Copy raw reference bit-for-bit into ownedChannels[refCh].
+    {
+      auto& refDest = ownedChannels[refCh]->resize_contiguous_for_write(samples);
+      std::copy(cpiDouble[refCh].begin(), cpiDouble[refCh].end(), refDest.begin());
+    }
+    clutter::SlidingEcaMetrics aggMetrics{};
+    for (const uint32_t survCh : config.surveillanceChannels) {
+      auto& survDest = ownedChannels[survCh]->resize_contiguous_for_write(samples);
+      const auto* leftRefPtr = leftCount ? (*leftSource)[refCh].data() : nullptr;
+      const auto* leftSurvPtr = leftCount ? (*leftSource)[survCh].data() : nullptr;
+      std::vector<std::complex<double>> rightSurvTmp;
+      const std::complex<double>* rightSurv = nullptr;
+      if (effRight) {
+        if (rightDouble) rightSurv = rightDouble->at(survCh);
+        else if (rightFloat) {
+          rightSurvTmp.resize(effRight);
+          for (std::size_t i = 0; i < effRight; ++i)
+            rightSurvTmp[i] = std::complex<double>(rightFloat->at(survCh)[i]);
+          rightSurv = rightSurvTmp.data();
+        }
+      }
+      aggMetrics = slidingEca->cancel(
+        leftRefPtr, leftCount, cpiDouble[refCh].data(),
+        rightRef, rightRef ? effRight : 0,
+        leftSurvPtr, cpiDouble[survCh].data(), rightSurv,
+        survDest.data(), exec);
+    }
+    // Copy any remaining non-reference, non-surveillance channels unchanged.
+    for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+      if (ch == refCh) continue;
+      if (std::find(config.surveillanceChannels.begin(), config.surveillanceChannels.end(), uint32_t(ch)) !=
+          config.surveillanceChannels.end()) continue;
+      auto& dest = ownedChannels[ch]->resize_contiguous_for_write(samples);
+      std::copy(cpiDouble[ch].begin(), cpiDouble[ch].end(), dest.begin());
+    }
+    inputProcessing.slidingEcaMs += elapsedMs(ecaStart);
+    inputProcessing.path = cpi.isDouble ? "contiguous_double" : "sliding_eca_contiguous_double";
+    lastSlidingEcaMetrics = aggMetrics;
+
+    // Retain ORIGINAL unmodified tail as left history for the next CPI.
+    leftHistoryIsDouble = true;
+    leftHistoryFloat.clear();
+    leftHistoryDouble.resize(ownedChannels.size());
+    for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+      leftHistoryDouble[ch].assign(
+        cpiDouble[ch].end() - std::ptrdiff_t(keepLeft),
+        cpiDouble[ch].end());
+    }
+
+    process_loaded_cpi(cpi.firstInputSample);
+  }
+
   void clear(const char* reason = "explicit_reset", bool retainProducts = false)
   {
-    if (retainProducts) collectPending();
-    else discardPending();
+    const bool flushEca = retainProducts && reason &&
+      (std::strcmp(reason, "input_discontinuity") == 0 ||
+       std::strcmp(reason, "capture_identity_changed") == 0);
+    if (flushEca && pendingEcaCpi) {
+      flushPendingEcaCpi();
+      collectPending();
+    } else {
+      pendingEcaCpi.reset();
+      if (retainProducts) collectPending();
+      else discardPending();
+    }
+    clearSlidingEcaState();
     pendingCount = 0;
     positioned = false;
     pendingFirstInputSample = 0;
@@ -1119,13 +1401,114 @@ struct RadarBank::Context
         if(!residentSourceOffset)residentSourceOffset=input.firstInputSample-input.deviceRange->rawFirst;
         pendingCount+=observed;offset+=observed;
         if(pendingCount==samples){
-          inputProcessing.path="resident_device_wideband";
-          process_cpi(pendingFirstInputSample,
-            [&](resident::Frame f){residentFrontend->beginDevice(f);},
-            [](size_t,size_t)->std::complex<double>{throw std::logic_error("Raw lane accessed from host");},
-            []{throw std::logic_error("Device-resident frame attempted host fallback");},
-            [](IqSampleView)->std::optional<std::complex<double>>{throw std::logic_error("Device-resident pilot accessed from host");});
+          if(slidingEca){
+            if(pendingEcaCpi)flushPendingEcaCpi(nullptr, nullptr, samples);
+            PendingEcaCpi next;
+            next.firstInputSample=pendingFirstInputSample;
+            next.groupDelayInputSamples=input.groupDelayInputSamples;
+            next.liveIdentity=liveTemporalIdentity;
+            next.deviceBacked=true;
+            pendingEcaCpi=std::move(next);
+          }else{
+            inputProcessing.path="resident_device_wideband";
+            process_cpi(pendingFirstInputSample,
+              [&](resident::Frame f){residentFrontend->beginDevice(f);},
+              [](size_t,size_t)->std::complex<double>{throw std::logic_error("Raw lane accessed from host");},
+              []{throw std::logic_error("Device-resident frame attempted host fallback");},
+              [](IqSampleView)->std::optional<std::complex<double>>{throw std::logic_error("Device-resident pilot accessed from host");});
+          }
           pendingFirstInputSample+=uint64_t(samples)*decimation;pendingCount=0;
+        }
+        continue;
+      }
+      if (slidingEca)
+      {
+        const auto submitHostCpi = [&](PendingEcaCpi next) {
+          const std::size_t ctxMax = slidingEca->geometry().contextSamples;
+          const std::size_t rightCount = std::min<std::size_t>(samples, ctxMax);
+          if (pendingEcaCpi) {
+            if (next.isDouble) {
+              std::vector<const std::complex<double>*> rightPtrs(ownedChannels.size());
+              for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch)
+                rightPtrs[ch] = next.doubleChannels[ch].data();
+              flushPendingEcaCpi(nullptr, &rightPtrs, rightCount);
+            } else {
+              std::vector<const std::complex<float>*> rightPtrs(ownedChannels.size());
+              for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch)
+                rightPtrs[ch] = next.floatChannels[ch].data();
+              flushPendingEcaCpi(&rightPtrs, nullptr, rightCount);
+            }
+          }
+          pendingEcaCpi = std::move(next);
+          pendingFirstInputSample += static_cast<uint64_t>(samples) * decimation;
+        };
+        if (pendingCount == 0 && count - offset >= samples) {
+          PendingEcaCpi next;
+          next.firstInputSample = pendingFirstInputSample;
+          next.groupDelayInputSamples = input.groupDelayInputSamples;
+          next.liveIdentity = liveTemporalIdentity;
+          next.isDouble = input.isDouble();
+          if (next.isDouble) {
+            next.doubleChannels.resize(ownedChannels.size());
+            for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+              next.doubleChannels[ch].resize(samples);
+              input.copyChannelTo(ch, next.doubleChannels[ch].data(), samples, offset);
+            }
+          } else {
+            next.floatChannels.resize(ownedChannels.size());
+            for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+              const auto view = input.channel(ch);
+              next.floatChannels[ch].assign(view.begin() + std::ptrdiff_t(offset),
+                view.begin() + std::ptrdiff_t(offset + samples));
+            }
+          }
+          submitHostCpi(std::move(next));
+          offset += samples;
+          continue;
+        }
+        const std::size_t copied = std::min<std::size_t>(samples - pendingCount, count - offset);
+        if (pendingCount == 0) {
+          partialEcaIsDouble = input.isDouble();
+          partialEcaFloat.clear();
+          partialEcaDouble.clear();
+          if (partialEcaIsDouble) {
+            partialEcaDouble.assign(ownedChannels.size(), std::vector<std::complex<double>>(samples));
+          } else {
+            partialEcaFloat.assign(ownedChannels.size(), std::vector<std::complex<float>>(samples));
+          }
+        } else if (!partialEcaIsDouble && input.isDouble()) {
+          // Promote partial float accumulator to double if a double chunk arrives mid-CPI.
+          partialEcaDouble.assign(ownedChannels.size(), std::vector<std::complex<double>>(samples));
+          for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch)
+            for (std::size_t i = 0; i < pendingCount; ++i)
+              partialEcaDouble[ch][i] = std::complex<double>(partialEcaFloat[ch][i]);
+          partialEcaFloat.clear();
+          partialEcaIsDouble = true;
+        }
+        if (partialEcaIsDouble) {
+          for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch)
+            input.copyChannelTo(ch, partialEcaDouble[ch].data() + pendingCount, copied, offset);
+        } else {
+          for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
+            const auto view = input.channel(ch);
+            std::copy_n(view.begin() + std::ptrdiff_t(offset), copied,
+              partialEcaFloat[ch].begin() + std::ptrdiff_t(pendingCount));
+          }
+        }
+        pendingCount += copied;
+        offset += copied;
+        if (pendingCount == samples) {
+          PendingEcaCpi next;
+          next.firstInputSample = pendingFirstInputSample;
+          next.groupDelayInputSamples = input.groupDelayInputSamples;
+          next.liveIdentity = liveTemporalIdentity;
+          next.isDouble = partialEcaIsDouble;
+          if (partialEcaIsDouble) next.doubleChannels = std::move(partialEcaDouble);
+          else next.floatChannels = std::move(partialEcaFloat);
+          partialEcaDouble.clear();
+          partialEcaFloat.clear();
+          submitHostCpi(std::move(next));
+          pendingCount = 0;
         }
         continue;
       }
@@ -2481,6 +2864,8 @@ struct RadarBank::Context
       result.ambiguityGpuExecuted = false;
       result.ambiguityCpuExecuted = true;
     }
+    result.slidingEcaMetrics = lastSlidingEcaMetrics;
+    lastSlidingEcaMetrics.reset();
     return staged;
   }
 
@@ -2963,7 +3348,12 @@ std::vector<RadarFrame> RadarBank::drain()
       const bool isolateArbitraryRuntimeFaults = contexts_.size() > 1 &&
         !context.residentRequired && !context.residentFailClosed;
       try {
-        context.collectPending();
+        if (context.pendingEcaCpi) {
+          context.flushPendingEcaCpi();
+          if (context.readyProducts.empty()) context.collectPending();
+        } else {
+          context.collectPending();
+        }
       } catch (const blah2::RecoverableCpiFault& error) {
         if (context.nativeObserverFailed) throw;
         laneFaults[index].error = std::current_exception();
@@ -3013,6 +3403,8 @@ std::vector<uint64_t> RadarBank::pendingPublicationSequences() const
   std::vector<uint64_t> result;
   for (const auto& context : contexts_) {
     if (context->pendingProduct.valid()) result.push_back(context->pendingPublication);
+    if (context->pendingEcaCpi && context->pendingEcaCpi->liveIdentity)
+      result.push_back(context->pendingEcaCpi->liveIdentity->publicationSequence);
     for (const auto& frame : context->readyProducts)
       result.push_back(frame.publicationSequence);
   }

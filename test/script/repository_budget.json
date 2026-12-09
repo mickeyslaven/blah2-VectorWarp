@@ -23419,6 +23419,382 @@
       "owner": "mickeyslaven",
       "purpose": "Refresh apt package index inside pre-baked Debian/Ubuntu systemd service containers before apt-get install so upstream mirror security rotations (e.g. libsndfile1 on ports.ubuntu.com) do not 404.",
       "rejected_reuse": "Pre-baked GHCR systemd images carry static /var/lib/apt/lists snapshots that 404 once upstream rotates security patches."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration": [
+          122425,
+          122901
+        ],
+        "context_characters:build-integration/contracts": [
+          1992583,
+          2028648
+        ],
+        "context_characters:build-release/contracts": [
+          482187,
+          482327
+        ],
+        "context_characters:configuration-data": [
+          19867,
+          20007
+        ],
+        "context_characters:configuration-policy": [
+          240200,
+          243184
+        ],
+        "context_characters:installation/contracts": [
+          268385,
+          270282
+        ],
+        "context_characters:native-ambiguity": [
+          845991,
+          847086
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1227432,
+          1234841
+        ],
+        "context_characters:native-analysis/contracts": [
+          135466,
+          135754
+        ],
+        "context_characters:native-clutter": [
+          50905,
+          72158
+        ],
+        "context_characters:native-clutter/contracts": [
+          12003,
+          13408
+        ],
+        "context_characters:native-integration/contracts": [
+          211371,
+          211659
+        ],
+        "context_characters:native-pipeline": [
+          251456,
+          269653
+        ],
+        "context_characters:native-pipeline/contracts": [
+          519675,
+          525917
+        ],
+        "context_characters:native-runtime": [
+          234398,
+          236367
+        ],
+        "context_characters:operational-tools/contracts": [
+          980105,
+          981399
+        ],
+        "context_characters:production": [
+          10269617,
+          10333510
+        ],
+        "context_characters:qualified-private-gpu": [
+          1069649,
+          1087428
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          371333,
+          377494
+        ],
+        "context_characters:runtime-api/contracts": [
+          1023588,
+          1025485
+        ],
+        "context_contract:build-integration->src/process/clutter/SlidingEca.cpp": [
+          0,
+          1
+        ],
+        "context_contract:native-ambiguity->src/process/clutter/SlidingEca.h": [
+          0,
+          1
+        ],
+        "context_contract:native-clutter->src/process/utility/FixedExecutor.h": [
+          0,
+          1
+        ],
+        "context_contract:native-pipeline->src/process/clutter/SlidingEca.h": [
+          0,
+          1
+        ],
+        "context_contract:qualified-private-gpu->src/process/clutter/SlidingEca.h": [
+          0,
+          1
+        ],
+        "context_dynamic:native-ambiguity": [
+          466,
+          469
+        ],
+        "context_files:build-integration/contracts": [
+          91,
+          92
+        ],
+        "context_files:native-ambiguity/contracts": [
+          59,
+          60
+        ],
+        "context_files:native-clutter": [
+          5,
+          7
+        ],
+        "context_files:native-clutter/contracts": [
+          4,
+          5
+        ],
+        "context_files:native-pipeline/contracts": [
+          42,
+          43
+        ],
+        "context_files:production": [
+          679,
+          682
+        ],
+        "context_files:qualified-private-gpu": [
+          36,
+          37
+        ],
+        "context_files:qualified-private-gpu/contracts": [
+          29,
+          30
+        ],
+        "context_imports:build-integration": [
+          143,
+          144
+        ],
+        "context_imports:native-ambiguity": [
+          84,
+          85
+        ],
+        "context_imports:native-clutter": [
+          4,
+          5
+        ],
+        "context_imports:native-pipeline": [
+          50,
+          51
+        ],
+        "context_imports:qualified-private-gpu": [
+          33,
+          34
+        ],
+        "context_lines:build-integration": [
+          2189,
+          2197
+        ],
+        "context_lines:build-integration/contracts": [
+          39734,
+          40554
+        ],
+        "context_lines:build-release/contracts": [
+          9881,
+          9888
+        ],
+        "context_lines:configuration-data": [
+          349,
+          356
+        ],
+        "context_lines:configuration-policy": [
+          3528,
+          3561
+        ],
+        "context_lines:installation/contracts": [
+          4542,
+          4569
+        ],
+        "context_lines:native-ambiguity": [
+          16033,
+          16066
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21729,
+          21913
+        ],
+        "context_lines:native-analysis/contracts": [
+          2927,
+          2933
+        ],
+        "context_lines:native-clutter": [
+          1151,
+          1674
+        ],
+        "context_lines:native-clutter/contracts": [
+          331,
+          373
+        ],
+        "context_lines:native-integration/contracts": [
+          4233,
+          4239
+        ],
+        "context_lines:native-pipeline": [
+          4646,
+          5042
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9324,
+          9488
+        ],
+        "context_lines:native-runtime": [
+          4195,
+          4231
+        ],
+        "context_lines:operational-tools/contracts": [
+          17912,
+          17922
+        ],
+        "context_lines:production": [
+          190618,
+          192143
+        ],
+        "context_lines:qualified-private-gpu": [
+          20479,
+          20968
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7689,
+          7851
+        ],
+        "context_lines:runtime-api/contracts": [
+          18081,
+          18108
+        ],
+        "context_tokens:build-integration": [
+          19229,
+          19296
+        ],
+        "context_tokens:build-integration/contracts": [
+          490946,
+          500479
+        ],
+        "context_tokens:build-release/contracts": [
+          114815,
+          114840
+        ],
+        "context_tokens:configuration-data": [
+          5864,
+          5889
+        ],
+        "context_tokens:configuration-policy": [
+          57830,
+          58652
+        ],
+        "context_tokens:installation/contracts": [
+          63002,
+          63515
+        ],
+        "context_tokens:native-ambiguity": [
+          229891,
+          230232
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          304847,
+          306586
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33834,
+          33895
+        ],
+        "context_tokens:native-clutter": [
+          12046,
+          18156
+        ],
+        "context_tokens:native-clutter/contracts": [
+          2864,
+          3190
+        ],
+        "context_tokens:native-integration/contracts": [
+          53374,
+          53435
+        ],
+        "context_tokens:native-pipeline": [
+          51089,
+          55144
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          130627,
+          132068
+        ],
+        "context_tokens:native-runtime": [
+          47064,
+          47574
+        ],
+        "context_tokens:operational-tools/contracts": [
+          238893,
+          239244
+        ],
+        "context_tokens:production": [
+          2597731,
+          2614560
+        ],
+        "context_tokens:qualified-private-gpu": [
+          309699,
+          314598
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          101946,
+          103368
+        ],
+        "context_tokens:runtime-api/contracts": [
+          241672,
+          242185
+        ],
+        "files:core": [
+          36,
+          37
+        ],
+        "files:src": [
+          278,
+          280
+        ],
+        "lines:api": [
+          30544,
+          30577
+        ],
+        "lines:cmake": [
+          1465,
+          1468
+        ],
+        "lines:config": [
+          344,
+          351
+        ],
+        "lines:core": [
+          20479,
+          20968
+        ],
+        "lines:root": [
+          705,
+          710
+        ],
+        "lines:src": [
+          79210,
+          80198
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          234398,
+          236367
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          168201,
+          186191
+        ],
+        "oversized_lines:api/config-manager.js": [
+          1817,
+          1844
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4195,
+          4231
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          3056,
+          3448
+        ]
+      },
+      "cleanup_plan": "No temporary code introduced; keep CPU SlidingEca and GPU GpuSlidingEca as the single canonical pre-Wiener-Hopf ECA-S stages.",
+      "owner": "mickeyslaven",
+      "purpose": "Add native Colone et al. Sliding ECA (ECA-S) short-delay raw-reference cancellation ahead of Wiener-Hopf clutter cancellation on CPU and DEVICE_LOCAL Vulkan resident paths, with 1-CPI lookahead, exact sample timestamps, config/API schema, and v0.1.50 release alignment.",
+      "rejected_reuse": "Reusing the offline wideband-resampling prototype would require host readbacks, break DEVICE_LOCAL GPU residency, distort timestamps, and double channelizer work; Wiener-Hopf alone operates at full-CPI timescale and cannot track 25 ms direct-path drift."
     }
   ],
   "context_snapshot": {

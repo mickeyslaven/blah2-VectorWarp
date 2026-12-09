@@ -327,6 +327,8 @@ if(TARGET blah2GpuResidentVulkan)
   endfunction()
   # Explicitly invoked only: this small numerical test requires a physical GPU.
   blah2_add_resident_vulkan_test(ArrayReferencePhysical blah2RadarDsp)
+  blah2_add_resident_vulkan_test(SlidingEcaPhysical blah2RadarDsp)
+  target_sources(testSlidingEcaPhysical PRIVATE ${PROJECT_ROOT}/src/process/ambiguity/GpuWidebandChannelizer.cpp)
   blah2_add_resident_vulkan_test(ResidentReplayShaders)
   add_test(NAME residentReplayShaderCpuCompile COMMAND testResidentReplayShaders)
   set_tests_properties(residentReplayShaderCpuCompile PROPERTIES TIMEOUT 30)

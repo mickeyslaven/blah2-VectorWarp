@@ -146,8 +146,13 @@ void validateConfig(const Config& c){
   "Disabled resident bearing has configuration");
  require(uint64_t(f.manifoldResponses.size())+uint64_t(b.manifoldResponses.size())+
    uint64_t(f.directResponse.size())<=
-  (configBytes-648-(c.replay.maxBytes?152:0))/sizeof(std::complex<float>),
+  (configBytes-648-640)/sizeof(std::complex<float>),
   "Resident measured manifolds exceed config capacity");
+ if(c.slidingEca.enabled){
+  c.slidingEca.validate();
+  require(r.mode==ReferenceMode::capturedDedicated,
+   "Resident Sliding ECA requires a dedicated reference channel");
+ }
  const double spectrumResolution=c.sampleRate/g.clutterSamples;
  const uint32_t decimation=uint32_t(std::min<double>(g.clutterSamples,std::max(1.0,std::ceil(r.bandwidthHz/spectrumResolution))));
  require(c.spectrumBins==1+(g.clutterSamples-1)/decimation,"Resident spectrum shape differs");
@@ -415,6 +420,17 @@ const auto&t=c.tracker;
  for(const auto value:c.fusion.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.bearing.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.fusion.directResponse){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
+ if(c.slidingEca.enabled){
+  const size_t ecaAt=configBytes-640;
+  require(at<=ecaAt,"Resident Sliding ECA overlaps measured manifolds");
+  w.u32(ecaAt,1u);
+  w.u32(ecaAt+4,uint32_t(c.slidingEca.minLag));
+  w.u32(ecaAt+8,uint32_t(c.slidingEca.maxLag));
+  w.u32(ecaAt+12,0u);
+  w.f64(ecaAt+16,c.slidingEca.windowMs);
+  w.f64(ecaAt+24,c.slidingEca.stepMs);
+  w.f64(ecaAt+32,c.slidingEca.diagonalLoading);
+ }
  {
   size_t x=configBytes-600;
   const uint32_t atscFlags=(r.atscPilotAided?1u:0u)|(r.atscRemodulation?2u:0u)|
@@ -501,7 +517,7 @@ for(uint32_t i=0;i<bearingChannels;++i)bearing.channelMapping.push_back(r.u32(54
 r.zeros(548+4*bearingChannels,4*(8-bearingChannels));
 const uint32_t manifoldCount=r.u32(580);require(manifoldCount<=127*8,"Resident bearing manifold count invalid");
  c.replay.maxBytes=r.u64(624);c.replay.maxFrames=r.u32(632);
-require(uint64_t(fusionManifoldCount)+manifoldCount+fusionDirectCount<=(configBytes-648-600)/8,
+require(uint64_t(fusionManifoldCount)+manifoldCount+fusionDirectCount<=(configBytes-648-640)/8,
  "Resident measured manifold counts exceed config capacity");
 size_t at=648;c.fusion.manifoldResponses.reserve(fusionManifoldCount);
 for(uint32_t i=0;i<fusionManifoldCount;++i){c.fusion.manifoldResponses.emplace_back(r.f32(at),r.f32(at+4));at+=8;}
@@ -509,9 +525,24 @@ bearing.manifoldResponses.reserve(manifoldCount);
 for(uint32_t i=0;i<manifoldCount;++i){bearing.manifoldResponses.emplace_back(r.f32(at),r.f32(at+4));at+=8;}
 c.fusion.directResponse.reserve(fusionDirectCount);
 for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r.f32(at),r.f32(at+4));at+=8;}
+ const size_t ecaOffset=configBytes-640;
  const size_t fixedOffset=configBytes-600;
- require(at<=fixedOffset,"Manifold overlaps fixed publication plan");
- r.zeros(at,fixedOffset-at);at=fixedOffset;
+ require(at<=ecaOffset,"Manifold overlaps Sliding ECA or fixed publication plan");
+ r.zeros(at,ecaOffset-at);at=ecaOffset;
+ const uint32_t ecaEnabled=r.u32(at);
+ require(ecaEnabled<=1u,"Resident Sliding ECA boolean invalid");
+ if(ecaEnabled){
+  c.slidingEca.enabled=true;
+  c.slidingEca.minLag=r.i32(at+4);
+  c.slidingEca.maxLag=r.i32(at+8);
+  r.zeros(at+12,4);
+  c.slidingEca.windowMs=r.f64(at+16);
+  c.slidingEca.stepMs=r.f64(at+24);
+  c.slidingEca.diagonalLoading=r.f64(at+32);
+ }else{
+  r.zeros(at,40);
+ }
+ at=fixedOffset;
  const uint32_t fixedKind=r.u32(at),atscFlags=r.u32(at+4);
  require(atscFlags<=(fixedKind?7u:3u),"Resident ATSC projection flag invalid");
  c.reference.atscPilotAided=(atscFlags&1u)!=0u;

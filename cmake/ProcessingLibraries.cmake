@@ -34,6 +34,7 @@ target_link_libraries(blah2Atsc8VsbCodec PUBLIC
 # usage requirements. Accelerator capability flags stay on the backend/pipeline.
 add_library(blah2RadarDsp STATIC EXCLUDE_FROM_ALL
   ${PROJECT_ROOT}/src/process/ambiguity/Ambiguity.cpp
+  ${PROJECT_ROOT}/src/process/clutter/SlidingEca.cpp
   ${PROJECT_ROOT}/src/process/clutter/WienerHopf.cpp
   ${PROJECT_ROOT}/src/process/conditioning/ArrayReferenceSynthesizer.cpp
   ${PROJECT_ROOT}/src/process/conditioning/AtscFullRemodulator.cpp
@@ -42,7 +43,7 @@ add_library(blah2RadarDsp STATIC EXCLUDE_FROM_ALL
   ${PROJECT_ROOT}/src/process/spectrum/SpectrumAnalyser.cpp)
 target_include_directories(blah2RadarDsp SYSTEM PUBLIC
   ${ARMADILLO_INCLUDE_DIRS} ${BLAH2_FFTW3_INCLUDE_DIR})
-target_link_libraries(blah2RadarDsp PUBLIC blah2Atsc8VsbCodec blah2RadarData blah2IqData
+target_link_libraries(blah2RadarDsp PUBLIC blah2Atsc8VsbCodec blah2RadarData blah2IqData blah2FixedExecutor
   ${ARMADILLO_LIBRARIES} ${BLAH2_FFTW3_THREADS_LIBRARY}
   ${BLAH2_FFTW3_LIBRARY} Threads::Threads)
 add_library(blah2Acceleration STATIC EXCLUDE_FROM_ALL ${PROJECT_ROOT}/src/process/ambiguity/Acceleration.cpp)

@@ -5,6 +5,7 @@
 #include "process/tracker/CanonicalGpuDetections.h"
 #include "process/tracker/Tracker.h"
 #include "process/conditioning/AtscPilotReceipt.h"
+#include "process/clutter/SlidingEca.h"
 #include "process/analysis/ResidentReplaySnapshot.h"
 #include "../../../core/TrackBeforeDetect.private.h"
 #include <algorithm>
@@ -186,6 +187,7 @@ struct Config {
  resident_replay::ExportConfig replay;
  std::string device;
  FixedPublication coherent{};
+ clutter::SlidingEcaConfig slidingEca{};
  // Noncoherent fusion has no steering frequency; motion still follows the
  // actual canonical lane's carrier, not the capture center or another lane.
  double temporalCarrierHz()const{return fusion.mode==FusionMode::noncoherent?

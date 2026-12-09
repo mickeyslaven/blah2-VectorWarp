@@ -3,6 +3,7 @@
 
 #include "process/pipeline/RawIqStages.h"
 #include "process/pipeline/RadarPipeline.h"
+#include "process/clutter/SlidingEca.h"
 #include "process/analysis/MultiIlluminatorHealth.h"
 #include "process/ambiguity/Acceleration.h"
 #include "data/CanonicalSignal.h"
@@ -182,6 +183,7 @@ struct RadarConfig
   int32_t delayMin = -10, delayMax = 100;
   int32_t dopplerMin = -200, dopplerMax = 200;
   int32_t clutterDelayMin = -10, clutterDelayMax = 101;
+  clutter::SlidingEcaConfig slidingEca;
   // When present, saved delay bins describe this reference rate and are
   // projected independently into each lane's output sample rate.
   std::optional<uint32_t> delayReferenceRateHz;
@@ -349,7 +351,7 @@ struct RadarFrame
     uint64_t contiguousSamples = 0, contiguousAllocations = 0;
     uint64_t dequeMaterializations = 0, materializedSamples = 0;
     double materializationMs = 0;
-    double ingestionMs = 0, pilotQualityMs = 0, pilotProjectionMs = 0, pilotAnchorMs = 0;
+    double ingestionMs = 0, slidingEcaMs = 0, pilotQualityMs = 0, pilotProjectionMs = 0, pilotAnchorMs = 0;
     RawIqStages::ReferenceClutterTiming referenceClutter;
     double nativeObserverMs = 0, nativeStagingMs = 0;
     uint64_t nativeMetricRefreshCells = 0;
@@ -371,6 +373,7 @@ struct RadarFrame
       count("deque_materializations", dequeMaterializations);
       count("deque_materialized_bytes", materializedSamples * sizeof(std::complex<double>));
       scalar("deque_materialization_ms", materializationMs); scalar("ingestion_ms", ingestionMs);
+      scalar("sliding_eca_ms", slidingEcaMs);
       scalar("pilot_quality_ms", pilotQualityMs); scalar("pilot_projection_ms", pilotProjectionMs);
       scalar("pilot_anchor_ms", pilotAnchorMs);
       scalar("cpu_clutter_ms", referenceClutter.clutterMs);
@@ -473,6 +476,7 @@ struct RadarFrame
     uint32_t channelCount = 0;
   };
   ClutterCancellationMetrics clutterMetrics;
+  std::optional<clutter::SlidingEcaMetrics> slidingEcaMetrics;
   bool clutterGpuExecuted = false;
   bool clutterCpuExecuted = true;
   bool ambiguityGpuExecuted = false;

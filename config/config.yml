@@ -74,6 +74,13 @@ process:
     followAmbiguity: true
     delayMin: -10
     delayMax: 400
+    sliding_eca:
+      enable: true
+      min_lag: -4
+      max_lag: 4
+      window_ms: 25
+      step_ms: 2.5
+      diagonal_loading: 0.001
   detection:
     enable: true
     pfa: 0.00001
