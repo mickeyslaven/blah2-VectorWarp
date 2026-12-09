@@ -21480,6 +21480,130 @@
       "purpose": "Fix GPU ATSC 8-VSB RS-FEC re-encoding trellis branch corruption (conv^3 invariant coset) under heavy multipath RS corrections, add verified partial-RS island recovery, replace the per-symbol vkCmdUpdateBuffer host stall with a batched GPU compute scatter (mode 3) reusing z3PackedHost_/syncMerK_, and populate residentProducts->atsc receipt in CanonicalRadar for accurate live remodulation telemetry.",
       "rejected_reuse": "Falling back to CPU RS-FEC/trellis re-encoding would require full-CPI symbol readback and host-side trellis rebuild; keeping sparse-island re-anchoring on unpatched Viterbi symbols causes permanent Z0 branch inversion whenever a parity slip precedes a corrected byte.",
       "cleanup_plan": "Consider splitting GpuAtscRemod.private.h RS-FEC helpers into a dedicated private helper header if future ATSC GPU codec changes expand the file further."
+    },
+    {
+      "changes": {
+        "context_characters:build-release/contracts": [
+          470303,
+          472602
+        ],
+        "context_characters:configuration-policy": [
+          239652,
+          240029
+        ],
+        "context_characters:installation/contracts": [
+          257987,
+          260663
+        ],
+        "context_characters:operational-tools": [
+          898834,
+          899981
+        ],
+        "context_characters:operational-tools/contracts": [
+          960119,
+          962418
+        ],
+        "context_characters:production": [
+          10057123,
+          10062314
+        ],
+        "context_characters:runtime-api": [
+          530043,
+          533710
+        ],
+        "context_characters:runtime-api/contracts": [
+          969150,
+          969527
+        ],
+        "context_lines:build-release/contracts": [
+          9662,
+          9695
+        ],
+        "context_lines:configuration-policy": [
+          3519,
+          3525
+        ],
+        "context_lines:installation/contracts": [
+          4353,
+          4392
+        ],
+        "context_lines:operational-tools": [
+          16475,
+          16494
+        ],
+        "context_lines:operational-tools/contracts": [
+          17539,
+          17572
+        ],
+        "context_lines:production": [
+          186062,
+          186147
+        ],
+        "context_lines:runtime-api": [
+          9429,
+          9489
+        ],
+        "context_lines:runtime-api/contracts": [
+          16772,
+          16778
+        ],
+        "context_tokens:build-release/contracts": [
+          112093,
+          112578
+        ],
+        "context_tokens:configuration-policy": [
+          57676,
+          57792
+        ],
+        "context_tokens:installation/contracts": [
+          60625,
+          61226
+        ],
+        "context_tokens:operational-tools": [
+          220726,
+          221017
+        ],
+        "context_tokens:operational-tools/contracts": [
+          234689,
+          235174
+        ],
+        "context_tokens:production": [
+          2550487,
+          2551728
+        ],
+        "context_tokens:runtime-api": [
+          130774,
+          131608
+        ],
+        "context_tokens:runtime-api/contracts": [
+          229710,
+          229826
+        ],
+        "lines:api": [
+          29020,
+          29086
+        ],
+        "lines:script": [
+          31263,
+          31282
+        ],
+        "oversized_bytes:api/server.js": [
+          142241,
+          144540
+        ],
+        "oversized_lines:api/config-manager.js": [
+          1811,
+          1817
+        ],
+        "oversized_lines:api/server.js": [
+          2520,
+          2553
+        ]
+      },
+      "owner": "Full-stack SDR & Setup P0 audit \u2014 API, config-guard, gain-sync, watchdog & capabilities fixes, 2026-12-08",
+      "purpose": "Prevent display-only config saves from stopping vectorwarp-processor via config-guard; prevent Step 5 Apply from skipping Kraken sync/gain when prior receiver state is unsettled; avoid first-run Kraken AUTOMATIC_GAIN_UNAVAILABLE and preflight gainPublicationBlocked lockout; reconcile geometry before config validation; validate B210 integer gain/antenna/min sample rate; cache native capability/driver probes with bounded timeouts; keep health watchdog idle on Unconfigured and Replay configs; ignore transient ECONNRESET/EPIPE during restart.",
+      "rejected_reuse": "Uncached per-request capability subprocesses time out at 6-11s on slower GPUs and disable live Kraken bearing/integration; leaving displayOnlyChange out of the receiver journal triggers config-guard processor stops on every max-hold decay edit.",
+      "cleanup_plan": "Covered by api/config-server.test.js, api/config-manager.test.js, and script/vectorwarp-health-watchdog.test.js."
     }
   ],
   "context_snapshot": {

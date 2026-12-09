@@ -778,6 +778,21 @@ function connect(port) {
         .capture.device.type, profile.type);
       previous = switched;
     }
+    // Display-only save after a settled receiver save must keep the receiver
+    // journal revision aligned so vectorwarp-config-guard never stops the processor.
+    const settledDisplay = (await request('GET', '/api/config')).body;
+    settledDisplay.display = {...(settledDisplay.display || {}), max_hold_decay_db_per_second: 0.05};
+    const settledDisplayRes = await request('PUT', '/api/config?restart=false', settledDisplay,
+      {'X-VectorWarp-Receiver-Sync': ''});
+    assert.equal(settledDisplayRes.status, 200, JSON.stringify(settledDisplayRes.body));
+    assert.equal(settledDisplayRes.body.displayApplied, true);
+    revision = settledDisplayRes.body.revision;
+    const {evaluateConfigRevision} = require('./config-revision-guard');
+    const {createReceiverJournal} = require('./receiver-journal');
+    const {readConfig: readDiskConfig} = require('./config-store');
+    assert.equal(evaluateConfigRevision(readDiskConfig(filename),
+      createReceiverJournal(filename).load()).quiesce, false,
+      'Display-only save on a settled config must keep config-guard from stopping the processor');
     const unsupportedLive = JSON.parse(JSON.stringify(previous));
     unsupportedLive.capture.replay.state = false;
     const liveRejected = await request('PUT', '/api/config?restart=false', unsupportedLive);

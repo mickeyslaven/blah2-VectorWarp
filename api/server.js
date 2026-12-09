@@ -32,7 +32,7 @@ const {createGainMonitor} = require('./gain-monitor.js');
 const directGain = require('./direct-gain.js');
 const {createReceiverJournal} = require('./receiver-journal.js');
 const gainRestart = require('./gain-restart.js');
-const {invalidate: invalidateGeometry} = require('../html/js/kraken_geometry');
+const {invalidate: invalidateGeometry, reconcile: reconcileGeometry} = require('../html/js/kraken_geometry');
 const {displayOnlyChange} = require('../html/js/config_profiles');
 const {createAdsbSource} = require('./adsb-source.js');
 const {DelayDopplerHistory} = require('./adsb-geometry.js');
@@ -1516,7 +1516,10 @@ app.post('/api/config/validate', async (req, res) => {
   if (!configWriteOriginAllowed(req))
     return res.status(403).json({valid: false,
       errors: ['Configuration checks must come from this VectorWarp host.']});
-  const validation = validateConfig(req.body, readConfig(configFile).config);
+  const priorConfig = readConfig(configFile).config;
+  const reconciledBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ?
+    reconcileGeometry(JSON.parse(JSON.stringify(req.body)), priorConfig) : req.body;
+  const validation = validateConfig(reconciledBody, priorConfig);
   if (validation.valid) {
     validation.errors.push(...await checkNetworkBindings(req.body, config, ownedPorts));
     validation.valid = validation.errors.length === 0;
@@ -1622,7 +1625,8 @@ app.put('/api/config', async (req, res) => {
   // A failed final journal write can leave both the restart marker and an
   // unresolved receiver outcome. Allow explicit Apply to reconcile that case;
   // publication remains blocked until a successful transaction and restart.
-  if (gainRestart.pending(receiverSyncState) && !receiverReconciliationRequired)
+  if (gainRestart.pending(receiverSyncState) && !receiverReconciliationRequired &&
+      !(wantsRestart && restartState.state === 'failed'))
     return res.status(409).json({ok: false, code: 'GAIN_CHECK_RESTART_PENDING',
       errors: ['The verified gain is awaiting a confirmed processor and API restart. Complete that restart before changing settings.']});
   if (configWriteInProgress || receiverManagement.busy() || macRspduoBuild?.busy())
@@ -1633,11 +1637,27 @@ app.put('/api/config', async (req, res) => {
   if (expectedRevision !== currentDocument.revision)
     return res.status(409).json({ok: false,
       errors: ['The config file changed. Reload settings before saving; your edits have not been written.']});
-  const validation = validateConfig(req.body, currentDocument.config);
+  const reconciledBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ?
+    reconcileGeometry(JSON.parse(JSON.stringify(req.body)), currentDocument.config) : req.body;
+  const validation = validateConfig(reconciledBody, currentDocument.config);
   if (!validation.valid)
     return res.status(422).json({ok: false, errors: validation.errors});
   if (!wantsRestart && displayOnlyChange(currentDocument.config, req.body)) {
+    const verifiedPredecessor = observerReceiverStateSettled(currentDocument.revision);
     const saved = saveConfig(configFile, req.body, currentDocument.revision);
+    if (verifiedPredecessor) {
+      const priorReceipt = receiverSyncState.receipt || {schemaVersion: 1,
+        receiverType: req.body.capture.device.type, status: 'not-required', operations: []};
+      const receipt = {...priorReceipt, configRevision: saved.revision,
+        configPersisted: true, metadataOnly: true};
+      const settledState = ['synchronized', 'already-matched', 'not-required'].includes(
+        receiverSyncState.state) ? receiverSyncState.state : receipt.status;
+      receiverSyncState = {...receiverSyncState, state: settledState,
+        completedAt: Date.now(), receipt, configRevision: saved.revision,
+        applicationVerified: true, reconciliationRequired: false};
+      receiverJournal.write(receiverSyncState);
+    }
+    config = saved.config;
     return res.json({ok: true, restarting: false, displayApplied: true,
       revision: saved.revision, config: saved.config, receiverSync: receiverSyncState.receipt,
       message: 'Display saved.'});
@@ -1650,7 +1670,9 @@ app.put('/api/config', async (req, res) => {
     return res.status(422).json({ok: false, errors: [
       'This receiver backend is unavailable for live capture in this installation. Use Save for later, or install a build containing this backend before applying it.'
     ]});
-  const independentChange = receiverIndependentChange(currentDocument.config, req.body);
+  const predecessorSettled = observerReceiverStateSettled(currentDocument.revision);
+  const independentChange = (!wantsRestart || predecessorSettled || receiverReconciliationRequired) &&
+    receiverIndependentChange(currentDocument.config, req.body);
   const adsbChange = independentChange &&
     JSON.stringify(currentDocument.config?.truth?.adsb) !== JSON.stringify(req.body?.truth?.adsb);
   // Site labels and Remote ID metadata are immediately API-local. ADS-B owns
@@ -1698,7 +1720,9 @@ app.put('/api/config', async (req, res) => {
   // an Apply+restart of ADS-B association policy must not stop Kraken to rerun
   // automatic gain merely because the unchanged receiver profile uses measured
   // gain control.
-  const measuredGain = !saveLater && !independentChange &&
+  const previousLiveKraken = currentDocument.config?.capture?.device?.type === 'Kraken' &&
+    currentDocument.config?.capture?.replay?.state !== true;
+  const measuredGain = !saveLater && !independentChange && previousLiveKraken &&
     automaticGainEnabled(req.body);
   if (measuredGain && !gainRestart.installedGainRestartSupported(restartCommand))
     return res.status(409).json({ok: false, code: 'GAIN_CHECK_RESTART_UNSUPPORTED',
@@ -1916,6 +1940,12 @@ app.put('/api/config', async (req, res) => {
       reconciliationRequired: receiverReconciliationRequired};
     try { receiverJournal.write(receiverSyncState); }
     catch (_) { receiverReconciliationRequired = true; }
+    const preflightGainRejection = ['AUTOMATIC_GAIN_UNAVAILABLE', 'AUTOMATIC_GAIN_ENDPOINT_CHANGED',
+      'AUTOMATIC_GAIN_INVALID_GAIN'].includes(error.code) &&
+      !(error.receiverSync?.operations?.length > 0) &&
+      !(error.receiverSync?.automaticGain?.probes?.length > 0);
+    if (preflightGainRejection && !receiverReconciliationRequired && !gainRestart.pending(receiverSyncState))
+      gainPublicationBlocked = false;
     res.status(error.status || 500).json({ok: false,
       ...(error.code ? {code: error.code} : {}),
       ...(error.receiverSync ? {receiverSync: error.receiverSync} : {}),
@@ -2317,6 +2347,9 @@ function listenData(server, name) {
     console.error(message);
   });
   server.on('connection', socket => socket.on('error', error => {
+    if (['ECONNRESET', 'EPIPE'].includes(error.code) &&
+        ['scheduled', 'running', 'command-complete'].includes(restartState.state))
+      return;
     serviceErrors.set(name, `${name} connection: ${error.code}`);
   }));
   const port = config.network?.ports?.[name];

@@ -19,9 +19,17 @@ function writeDiagnostic(filename, value) {
 function main(argv = process.argv.slice(2)) {
   if (argv.length !== 2) throw new Error('usage: vectorwarp-config-guard CONFIG DIAGNOSTIC');
   const [configFile, diagnosticFile] = argv;
-  const document = readConfig(configFile);
-  const journal = createReceiverJournal(configFile).load();
-  const decision = evaluateConfigRevision(document, journal);
+  let document = readConfig(configFile);
+  let journal = createReceiverJournal(configFile).load();
+  let decision = evaluateConfigRevision(document, journal);
+  if (decision.quiesce && decision.reason === 'config-revision-unsettled') {
+    // Allow an in-flight API saveConfig + receiverJournal.write pair to finish
+    // renaming the sibling journal before quiescing the processor.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+    document = readConfig(configFile);
+    journal = createReceiverJournal(configFile).load();
+    decision = evaluateConfigRevision(document, journal);
+  }
   if (!decision.quiesce) return;
   let processorPid = 0;
   try {

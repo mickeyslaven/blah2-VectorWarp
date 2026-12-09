@@ -67,19 +67,44 @@ function parseNativeProcessingCapabilities(text) {
   return value;
 }
 
+const CAPABILITY_CACHE_TTL_MS = 60000;
+const capabilityCache = new Map();
+const capabilityPending = new Map();
+
+function cachedProbe(key, ttlMs, bypass, probe) {
+  if (bypass) return probe();
+  const now = Date.now();
+  const cached = capabilityCache.get(key);
+  if (cached && now - cached.at < ttlMs) return Promise.resolve({...cached.value});
+  const inflight = capabilityPending.get(key);
+  if (inflight) return inflight.then(value => ({...value}));
+  const pending = probe().then(value => {
+    capabilityPending.delete(key);
+    // Cache healthy responses for 60s; retry failed probes quickly (5s) so transient startup load recovers.
+    const effectiveTtl = value?.reason === 'native-capability-query-failed' ||
+      value?.error === 'gpu-driver-query-failed' ? 5000 : ttlMs;
+    capabilityCache.set(key, {value, at: Date.now() - (ttlMs - effectiveTtl)});
+    return value;
+  }, error => { capabilityPending.delete(key); throw error; });
+  capabilityPending.set(key, pending);
+  return pending.then(value => ({...value}));
+}
+
 function readNativeProcessingCapabilities(options = {}) {
   const executable = options.executable ||
     process.env.BLAH2_RECEIVER_STATUS_EXECUTABLE ||
     path.resolve(__dirname, '../bin/blah2');
   const run = options.execFile || execFile;
-  return new Promise(resolve => run(executable, ['--processing-capabilities'], {
-    timeout: 1500, maxBuffer: 4096, encoding: 'utf8', windowsHide: true,
-    cwd: '/', env: {PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C', LC_ALL: 'C'}
-  }, (error, stdout) => {
-    if (error) return resolve({...unavailable});
-    try { resolve(parseNativeProcessingCapabilities(stdout)); }
-    catch (_) { resolve({...unavailable}); }
-  }));
+  const bypass = Boolean(options.execFile || options.noCache);
+  return cachedProbe(`caps:${executable}`, CAPABILITY_CACHE_TTL_MS, bypass, () =>
+    new Promise(resolve => run(executable, ['--processing-capabilities'], {
+      timeout: 5000, maxBuffer: 4096, encoding: 'utf8', windowsHide: true,
+      cwd: '/', env: {PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C', LC_ALL: 'C'}
+    }, (error, stdout) => {
+      if (error) return resolve({...unavailable});
+      try { resolve(parseNativeProcessingCapabilities(stdout)); }
+      catch (_) { resolve({...unavailable}); }
+    })));
 }
 
 function readGpuDriverStatus(options = {}) {
@@ -87,6 +112,7 @@ function readGpuDriverStatus(options = {}) {
     process.env.BLAH2_RECEIVER_STATUS_EXECUTABLE || path.resolve(__dirname, '../bin/blah2');
   const worker = options.worker || path.join(path.dirname(executable), 'blah2-gpu-worker');
   const run = options.execFile || execFile;
+  const bypass = Boolean(options.execFile || options.noCache);
   const env = {PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C', LC_ALL: 'C'};
   if ((options.platform || process.platform) === 'darwin') {
     // The standalone driver is not installed in a system Vulkan search path.
@@ -101,27 +127,28 @@ function readGpuDriverStatus(options = {}) {
       }
     } catch (_) { /* Non-standalone installs use normal system discovery. */ }
   }
-  return new Promise(resolve => run(worker, ['--driver-status'], {
-    timeout: 6000, maxBuffer: 32768, encoding: 'utf8', windowsHide: true,
-    cwd: '/', env
-  }, (error, stdout) => {
-    try {
-      if (typeof stdout !== 'string' || Buffer.byteLength(stdout) > 32768)
-        throw new Error('Invalid GPU driver status');
-      const value = JSON.parse(stdout);
-      if (!value || value.version !== 1 || typeof value.available !== 'boolean' ||
-          value.qualification !== 'not-run' || !Array.isArray(value.devices) ||
-          value.devices.length > 16 || value.devices.some(device => !device ||
-            typeof device.id !== 'string' || !device.id || device.id.length > 256 ||
-            typeof device.name !== 'string' || !device.name || device.name.length > 256 ||
-            typeof device.shaderFloat64 !== 'boolean') ||
-          (!value.available && (value.devices.length ||
-            typeof value.error !== 'string' || value.error.length > 4096)) ||
-          (error && value.available))
-        throw new Error('Invalid GPU driver status');
-      resolve(value);
-    } catch (_) { resolve({...unavailableDriver}); }
-  }));
+  return cachedProbe(`driver:${worker}`, CAPABILITY_CACHE_TTL_MS, bypass, () =>
+    new Promise(resolve => run(worker, ['--driver-status'], {
+      timeout: 15000, maxBuffer: 32768, encoding: 'utf8', windowsHide: true,
+      cwd: '/', env
+    }, (error, stdout) => {
+      try {
+        if (typeof stdout !== 'string' || Buffer.byteLength(stdout) > 32768)
+          throw new Error('Invalid GPU driver status');
+        const value = JSON.parse(stdout);
+        if (!value || value.version !== 1 || typeof value.available !== 'boolean' ||
+            value.qualification !== 'not-run' || !Array.isArray(value.devices) ||
+            value.devices.length > 16 || value.devices.some(device => !device ||
+              typeof device.id !== 'string' || !device.id || device.id.length > 256 ||
+              typeof device.name !== 'string' || !device.name || device.name.length > 256 ||
+              typeof device.shaderFloat64 !== 'boolean') ||
+            (!value.available && (value.devices.length ||
+              typeof value.error !== 'string' || value.error.length > 4096)) ||
+            (error && value.available))
+          throw new Error('Invalid GPU driver status');
+        resolve(value);
+      } catch (_) { resolve({...unavailableDriver}); }
+    })));
 }
 
 // Prefer native decimal receipts; never recover an exact identity by rounding

@@ -67,7 +67,8 @@ function writeState(filename, value) {
 }
 
 function apiStatus(config, timeoutMs = 5000) {
-  const host = config.network?.ip;
+  const rawHost = config.network?.ip;
+  const host = rawHost === '0.0.0.0' ? '127.0.0.1' : rawHost === '::' ? '::1' : rawHost;
   const port = config.network?.ports?.api;
   return new Promise((resolve, reject) => {
     const request = http.get({host, port, path: '/api/system/status', timeout: timeoutMs}, response => {
@@ -248,6 +249,16 @@ async function main(argv = process.argv.slice(2)) {
   const [configFile, stateFile] = argv;
   const document = readConfig(configFile);
   const previous = readState(stateFile);
+  const deviceType = document.config?.capture?.device?.type;
+  const replayActive = document.config?.capture?.replay?.state === true;
+  if (document.setupRequired || document.validation?.valid !== true ||
+      deviceType === 'Unconfigured' || replayActive) {
+    const reason = replayActive ? 'replay-active' :
+      deviceType === 'Unconfigured' || document.setupRequired ? 'setup-required' : 'config-invalid';
+    writeState(stateFile, {...previous, status: 'idle', unhealthySince: null,
+      configRevision: document.revision || null, lastProbeAt: Date.now(), lastProbeReason: reason});
+    return;
+  }
   const processorActive = active(PROCESSOR);
   const processorPid = pid(PROCESSOR);
   let status = null;
