@@ -1264,7 +1264,9 @@ struct RadarBank::Context
 
   void clear(const char* reason = "explicit_reset", bool retainProducts = false)
   {
-    const bool flushEca = retainProducts && reason && std::strcmp(reason, "input_discontinuity") == 0;
+    const bool flushEca = retainProducts && reason &&
+      (std::strcmp(reason, "input_discontinuity") == 0 ||
+       std::strcmp(reason, "capture_identity_changed") == 0);
     if (flushEca && pendingEcaCpi) {
       flushPendingEcaCpi();
       collectPending();
@@ -3265,7 +3267,7 @@ std::vector<RadarFrame> RadarBank::processImpl(
              (previous->captureEpoch != liveIdentity->captureEpoch ||
               previous->inputGainDb != liveIdentity->inputGainDb ||
               previous->samplePositionAvailable != liveIdentity->samplePositionAvailable))))
-          context.clear("capture_identity_changed", true, true);
+          context.clear("capture_identity_changed", true);
         context.liveTemporalIdentity = liveIdentity;
         perContext[index] = contexts_[index]->consume(
           byId.at(contexts_[index]->definition.id)->samples);

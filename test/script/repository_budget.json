@@ -23428,7 +23428,7 @@
         ],
         "context_characters:build-integration/contracts": [
           1992583,
-          2028583
+          2028648
         ],
         "context_characters:build-release/contracts": [
           482187,
@@ -23472,7 +23472,7 @@
         ],
         "context_characters:native-pipeline": [
           251456,
-          269588
+          269653
         ],
         "context_characters:native-pipeline/contracts": [
           519675,
@@ -23488,7 +23488,7 @@
         ],
         "context_characters:production": [
           10269617,
-          10333445
+          10333510
         ],
         "context_characters:qualified-private-gpu": [
           1069649,
@@ -23584,7 +23584,7 @@
         ],
         "context_lines:build-integration/contracts": [
           39734,
-          40552
+          40554
         ],
         "context_lines:build-release/contracts": [
           9881,
@@ -23628,7 +23628,7 @@
         ],
         "context_lines:native-pipeline": [
           4646,
-          5040
+          5042
         ],
         "context_lines:native-pipeline/contracts": [
           9324,
@@ -23644,7 +23644,7 @@
         ],
         "context_lines:production": [
           190618,
-          192141
+          192143
         ],
         "context_lines:qualified-private-gpu": [
           20479,
@@ -23664,7 +23664,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           490946,
-          500463
+          500479
         ],
         "context_tokens:build-release/contracts": [
           114815,
@@ -23708,7 +23708,7 @@
         ],
         "context_tokens:native-pipeline": [
           51089,
-          55128
+          55144
         ],
         "context_tokens:native-pipeline/contracts": [
           130627,
@@ -23724,7 +23724,7 @@
         ],
         "context_tokens:production": [
           2597731,
-          2614544
+          2614560
         ],
         "context_tokens:qualified-private-gpu": [
           309699,
@@ -23768,7 +23768,7 @@
         ],
         "lines:src": [
           79210,
-          80196
+          80198
         ],
         "oversized_bytes:src/blah2.cpp": [
           234398,
@@ -23776,7 +23776,7 @@
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           168201,
-          186126
+          186191
         ],
         "oversized_lines:api/config-manager.js": [
           1817,
@@ -23788,7 +23788,7 @@
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           3056,
-          3446
+          3448
         ]
       },
       "cleanup_plan": "No temporary code introduced; keep CPU SlidingEca and GPU GpuSlidingEca as the single canonical pre-Wiener-Hopf ECA-S stages.",
