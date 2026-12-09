@@ -385,7 +385,7 @@ class ResidentModule final:public resident::Backend,public integration::caf_ring
  w.u64(re::ready::times,15);
  times(w,re::ready::times+16,stage.evidenceTimes(),0,3);
  w.f64(re::ready::times+40,pipeline_->work_->timestamps->observed(0));
- const auto shape=gpu_reference::validate(private_.reference,config_.geometry.clutterSamples,config_.inputChannels,config_.sampleRate,uint64_t(gpu_native::tileBlocks)*gpu_native::selectFft(config_.geometry.clutterBins)*16);
+ const auto shape=gpu_reference::validate(private_.reference,config_.geometry.clutterSamples,config_.inputChannels,config_.sampleRate,gpu_native::workBytes(config_.geometry.clutterBins));
  const uint32_t v[]={config_.geometry.clutterSamples,config_.inputChannels,uint32_t(config_.reference.channels.size()),uint32_t(config_.reference.mode),config_.reference.analysisSamples,config_.reference.analysisInterval,config_.reference.powerIterations,shape.bins,shape.decimation,shape.folded?1u:0u,shape.transform,shape.stride,shape.observations,shape.chunks,config_.correlation,config_.geometry.doppler};
  for(size_t i=0;i<16;++i)w.u32(re::ready::shape+4*i,v[i]);
  const auto anchor=stage.anchorEvidence();

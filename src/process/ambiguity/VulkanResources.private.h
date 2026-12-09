@@ -730,7 +730,6 @@ void barrier(VkCommandBuffer command) {
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
 }
 #ifndef VECTORWARP_VULKAN_CONTEXT_ONLY_V1
-#ifdef __APPLE__
 // Single-pass shared-memory DIF/DIT Bluestein FFT for prime/non-smooth lengths
 // where L = M * 2^K >= 2*N - 1 fits in workgroup shared memory (M in {1,3,5}, L <= 2048).
 // Eliminates global work buffer, bit-reversal pass, 5x VRAM round-trips, and per-CPI HOST_WRITE barrier.
@@ -965,8 +964,6 @@ void main() {
   outputData[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);
 })glsl";
 
-#endif // __APPLE__
-
 struct NativePlan {
   VkFFTApplication app{};
   Buffer& buffer_;
@@ -1007,12 +1004,11 @@ struct NativePlan {
   }
   void append(VkCommandBuffer command, int direction) { append(command, buffer_, direction); }
 };
-#ifdef __APPLE__
-// Native VkFFT prime plans were intermittently incorrect through MoltenVK.
 // Express Bluestein explicitly using a single-pass shared-memory DIF/DIT GPU
-// FFT when L = M * 2^K <= 2048 fits in shared memory, falling back to smooth
-// VkFFT multi-pass for larger prime lengths. Static chirp/spectrum/twiddle
-// tables are uploaded once to DEVICE_LOCAL memory (zero per-CPI HOST_WRITE barrier).
+// FFT when L = M * 2^K <= 2048 fits in shared memory (used on all platforms for
+// small prime lengths such as 601-bin Doppler, and on MoltenVK portability devices
+// with smooth VkFFT multi-pass fallback for larger primes). Static chirp/spectrum/
+// twiddle tables are uploaded once to DEVICE_LOCAL memory.
 struct PortablePrimePlan {
   uint32_t length_, batches_, padded_ = 0;
   bool fusedMode_ = false;
@@ -1169,34 +1165,32 @@ struct PortablePrimePlan {
     finish_->append(command, push);
   }
 };
-#endif
 struct Plan {
   std::unique_ptr<NativePlan> native_;
-#ifdef __APPLE__
   std::unique_ptr<PortablePrimePlan> portable_;
-#endif
   Plan(Context& context,Buffer& buffer,uint32_t length,uint32_t batches,
       bool twiddleLut=false,uint32_t zeroPadLeft=0,uint32_t zeroPadRight=0) {
-#ifdef __APPLE__
     uint32_t rest=length;
     for (uint32_t radix:{2u,3u,5u,7u,11u,13u}) while(rest%radix==0) rest/=radix;
-    if (context.portability && rest!=1) {
-      portable_=std::make_unique<PortablePrimePlan>(context,buffer,length,batches);
-      return;
+    if (rest!=1) {
+      const auto& lim = context.candidate.properties.limits;
+      uint32_t m=0, k=0, l=0;
+      const bool canFuse = lim.maxComputeWorkGroupInvocations >= 256u &&
+        lim.maxComputeWorkGroupSize[0] >= 256u &&
+        PortablePrimePlan::selectFusedShape(length, lim.maxComputeSharedMemorySize, m, k, l);
+      if (context.portability || canFuse) {
+        portable_=std::make_unique<PortablePrimePlan>(context,buffer,length,batches);
+        return;
+      }
     }
-#endif
     native_=std::make_unique<NativePlan>(context,buffer,length,batches,twiddleLut,false,zeroPadLeft,zeroPadRight);
   }
   void append(VkCommandBuffer command,Buffer& target,int direction) {
-#ifdef __APPLE__
     if (portable_) { portable_->append(command,direction); return; }
-#endif
     native_->append(command,target,direction);
   }
   void append(VkCommandBuffer command,int direction) {
-#ifdef __APPLE__
     if (portable_) { portable_->append(command,direction); return; }
-#endif
     native_->append(command,direction);
   }
 };
