@@ -23383,6 +23383,42 @@
       "owner": "mickeyslaven",
       "purpose": "Fix P0 real-hardware manual .vwr export/import permissions: create manual .blah2iq files 0640 (group-readable by vectorwarp-api), setgid 2770 on /var/lib/vectorwarp/recordings so imported .vwr files are readable by vectorwarp-processor, and fail descriptor() with HTTP 403 before streaming unreadable files.",
       "rejected_reuse": "0600 manual recordings caused EACCES mid-stream truncation on packaged Linux hosts and non-setgid 0770 blocked vectorwarp-processor from replaying imported .vwr files."
+    },
+    {
+      "changes": {
+        "context_characters:operational-tools": [
+          902335,
+          902604
+        ],
+        "context_characters:production": [
+          10269348,
+          10269617
+        ],
+        "context_lines:operational-tools": [
+          16542,
+          16545
+        ],
+        "context_lines:production": [
+          190615,
+          190618
+        ],
+        "context_tokens:operational-tools": [
+          221545,
+          221610
+        ],
+        "context_tokens:production": [
+          2597666,
+          2597731
+        ],
+        "lines:script": [
+          31478,
+          31481
+        ]
+      },
+      "cleanup_plan": "No temporary code introduced.",
+      "owner": "mickeyslaven",
+      "purpose": "Refresh apt package index inside pre-baked Debian/Ubuntu systemd service containers before apt-get install so upstream mirror security rotations (e.g. libsndfile1 on ports.ubuntu.com) do not 404.",
+      "rejected_reuse": "Pre-baked GHCR systemd images carry static /var/lib/apt/lists snapshots that 404 once upstream rotates security patches."
     }
   ],
   "context_snapshot": {

@@ -110,6 +110,7 @@ if [[ $boot_state != running && $boot_state != degraded ]]; then
 fi
 podman cp "$package" "$container:/tmp/package.$format"
 if [[ $format == deb ]]; then
+  podman exec "$container" env DEBIAN_FRONTEND=noninteractive apt-get update -qq >"$evidence/apt-update.log" 2>&1
   podman exec "$container" env DEBIAN_FRONTEND=noninteractive apt-get --yes install /tmp/package.deb >"$evidence/install.log" 2>&1
 else
   podman exec "$container" dnf --assumeyes --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=retries=10 --setopt=timeout=30 --setopt=minrate=50000 install /tmp/package.rpm >"$evidence/install.log" 2>&1

@@ -96,6 +96,8 @@ done
 podman cp "$previous" "$container:/tmp/previous.$format"
 podman cp "$candidate" "$container:/tmp/candidate.$format"
 if [[ $format == deb ]]; then
+  run_with_log 'apt package index refresh' "$evidence/apt-update.log" \
+    podman exec "$container" env DEBIAN_FRONTEND=noninteractive apt-get update -qq
   # Automated upgrades must preserve the operator-owned dpkg conffile without
   # reading stdin. The byte-for-byte hash assertion below remains authoritative.
   install_cmd=(env DEBIAN_FRONTEND=noninteractive apt-get --yes \
