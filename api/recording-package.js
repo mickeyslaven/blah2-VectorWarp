@@ -30,6 +30,9 @@ async function descriptor(recording) {
     let stat;
     try { stat = await fs.promises.lstat(filename); } catch (_) { continue; }
     if (!stat.isFile() || stat.isSymbolicLink()) continue;
+    try { await fs.promises.access(filename, fs.constants.R_OK); } catch (_) {
+      throw Object.assign(new Error('Recording file is not readable by the API service.'), {status: 403});
+    }
     const name = path.basename(filename);
     entries.push({filename, name, size: stat.size, header: frame({name, size: stat.size})});
   }

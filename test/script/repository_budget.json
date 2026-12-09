@@ -23347,6 +23347,42 @@
       "owner": "mickeyslaven",
       "purpose": "Treat VK_ERROR_INCOMPATIBLE_DRIVER (-9) on minimal GPU-less hosts (e.g. Fedora without Vulkan ICD) as auto CPU selection rather than degraded direct-law GPU fallback, while preserving direct law for real driver faults (-4, OOM, etc.).",
       "rejected_reuse": "Minimal Fedora hosts without Vulkan ICDs emit GPU driver initialization failed (-9) instead of No compatible GPU is available."
+    },
+    {
+      "changes": {
+        "context_characters:production": [
+          10269156,
+          10269348
+        ],
+        "context_characters:recording-api": [
+          156935,
+          157127
+        ],
+        "context_lines:production": [
+          190612,
+          190615
+        ],
+        "context_lines:recording-api": [
+          3203,
+          3206
+        ],
+        "context_tokens:production": [
+          2597612,
+          2597666
+        ],
+        "context_tokens:recording-api": [
+          37509,
+          37563
+        ],
+        "lines:api": [
+          30541,
+          30544
+        ]
+      },
+      "cleanup_plan": "No temporary code introduced.",
+      "owner": "mickeyslaven",
+      "purpose": "Fix P0 real-hardware manual .vwr export/import permissions: create manual .blah2iq files 0640 (group-readable by vectorwarp-api), setgid 2770 on /var/lib/vectorwarp/recordings so imported .vwr files are readable by vectorwarp-processor, and fail descriptor() with HTTP 403 before streaming unreadable files.",
+      "rejected_reuse": "0600 manual recordings caused EACCES mid-stream truncation on packaged Linux hosts and non-setgid 0770 blocked vectorwarp-processor from replaying imported .vwr files."
     }
   ],
   "context_snapshot": {

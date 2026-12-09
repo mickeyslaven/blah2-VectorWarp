@@ -263,6 +263,9 @@ assert.match(debPostinst, /systemd-tmpfiles/);
 assert.match(read('contrib/systemd/vectorwarp.tmpfiles'),
   /^d \/var\/lib\/vectorwarp-api\/calibration 0750 vectorwarp-api vectorwarp-api -$/m,
   'Package activation must repair the writable statistics-ledger directory');
+assert.match(read('contrib/systemd/vectorwarp.tmpfiles'),
+  /^d \/var\/lib\/vectorwarp\/recordings 2770 vectorwarp vectorwarp-config -$/m,
+  'Recordings directory must carry setgid 2770 so imported .vwr files remain readable by vectorwarp-processor');
 assert.match(debPostinst, /\/opt\/vectorwarp\/libexec\/vectorwarp-activate-web/);
 const webActivation = read('script/vectorwarp-activate-web');
 assert.match(webActivation, /is-active --quiet vectorwarp-api\.service/);
