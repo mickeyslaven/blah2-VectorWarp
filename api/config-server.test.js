@@ -821,6 +821,33 @@ function connect(port) {
     assert.match(status.restart.message, /fixed restart request was refused/);
     assert.equal((await request('GET', '/api/config')).status, 200,
       'Failed restart must not make saved settings inaccessible');
+
+    // Verify a durable 'failed' restart receipt survives an API restart and is returned in status.restart.
+    const restartReceiptFile = path.join(directory, 'restart-status.json');
+    fs.writeFileSync(restartReceiptFile, JSON.stringify({
+      schema: 1, state: 'failed', phase: 'start-processor',
+      message: 'Processor remained inactive after receiver preparation; restart is incomplete. (exit 78).',
+      exitCode: 78, updatedAt: Date.now()
+    }));
+    child.kill('SIGTERM');
+    await new Promise(resolve => child.once('exit', resolve));
+    const restartedChild = spawn(process.execPath, [path.join(__dirname, 'server.js'), filename], {
+      env: {...process.env, BLAH2_RECEIVER_ORIGINS: 'http://127.0.0.1:49153',
+        BLAH2_CONFIG_RESTART_COMMAND: '[]', BLAH2_RECEIVER_TYPES: 'Kraken',
+        VECTORWARP_RESTART_STATUS_FILE: restartReceiptFile},
+      stdio: ['ignore', 'ignore', 'pipe']
+    });
+    try {
+      await waitForServer();
+      const postRestartStatus = (await request('GET', '/api/system/status')).body;
+      assert.equal(postRestartStatus.restart.state, 'failed');
+      assert.equal(postRestartStatus.restart.phase, 'start-processor');
+      assert.equal(postRestartStatus.restart.exitCode, 78);
+      assert.match(postRestartStatus.restart.message, /restart is incomplete/);
+    } finally {
+      restartedChild.kill('SIGTERM');
+      await new Promise(resolve => restartedChild.once('exit', resolve));
+    }
     console.log('Configuration API integration tests passed.');
   } finally {
     child.kill('SIGTERM');

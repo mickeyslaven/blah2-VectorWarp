@@ -133,7 +133,11 @@ assert.equal(skippedDecision.action, 'start-processor',
     const result = await recover('/inert/config', 1);
     assert.equal(result.configRevision, 'original');
     assert.equal(result.firstRecoveredFrameAt, clock);
-    assert.deepEqual(operations.slice(0, 2), ['stop vectorwarp-processor.service', 'start vectorwarp-processor.service']);
+    assert.deepEqual(operations.slice(0, 3), [
+      'stop vectorwarp-processor.service',
+      'reset-failed vectorwarp-processor.service',
+      'start vectorwarp-processor.service'
+    ]);
     assert(!operations.some(value => value.includes('heimdall')), 'SDK capture must not operate Kraken ingress');
     changeOnResponse = true;
     await assert.rejects(recover('/inert/config', 1), /configuration revision changed/);
@@ -287,6 +291,115 @@ assert.equal(skippedDecision.action, 'start-processor',
     await mockMain(['/inert/config', '/inert/state.json']);
     assert(operations.includes('stop vectorwarp-processor.service'),
       'evidence degradation must not blind stale-frame processor recovery');
+  }
+  // Kraken HEIMDALL inactive / start-limit-hit recovery + reset-failed + 10s start retry pacing.
+  {
+    const operations = [];
+    const sleeps = [];
+    let clock = 800000;
+    let heimdallActive = false;
+    let heimdallStartLimitHit = true;
+    let heimdallRestartFailures = 1;
+    let processorActive = false;
+    let processorStartLimitHit = true;
+    let processorStartFailures = 1;
+    let resetFailedThrows = false;
+    const krakenConfig = {
+      capture: {
+        fc: 563000000, fs: 2400000, replay: {state: false},
+        device: {type: 'Kraken', channel_count: 5, heimdall: {host: '127.0.0.1', port: 5000, control_port: 8092, gain: 2}}
+      },
+      network: {ip: '127.0.0.1', ports: {api: 1}}
+    };
+    const sandbox = {__dirname, module: {exports: {}}, console: {error() {}, log() {}},
+      Date: class extends Date {static now() {return clock;}}, process,
+      setTimeout(callback, delay) {sleeps.push(delay); clock += delay; queueMicrotask(callback);}};
+    sandbox.require = name => {
+      if (name.endsWith('/config-store')) return {readConfig: () => ({exists: true,
+        validation: {valid: true}, revision: 'kraken-rev-1', config: krakenConfig})};
+      if (name.endsWith('/receiver-journal')) return {createReceiverJournal: () => ({write() {}})};
+      if (name.endsWith('/receiver-sync')) return {createReceiverSynchronizer: () => ({
+        synchronize: async () => ({status: 'synchronized', requested: requested(krakenConfig), operations: []})
+      })};
+      if (name === 'child_process') return {execFileSync: (_file, args) => {
+        operations.push(args.join(' '));
+        if (args[0] === 'reset-failed') {
+          if (resetFailedThrows) throw new Error('unit not failed');
+          if (args.includes('vectorwarp-heimdall.service')) heimdallStartLimitHit = false;
+          if (args.includes('vectorwarp-processor.service')) processorStartLimitHit = false;
+          return '';
+        }
+        if (args[0] === 'restart' && args[1] === 'vectorwarp-heimdall.service') {
+          if (heimdallStartLimitHit) throw new Error('start-limit-hit');
+          if (heimdallRestartFailures > 0) { heimdallRestartFailures -= 1; throw new Error('transient USB'); }
+          heimdallActive = true;
+          return '';
+        }
+        if (args[0] === 'stop' && args[1] === 'vectorwarp-processor.service') {
+          processorActive = false;
+          return '';
+        }
+        if (args[0] === 'start' && args[1] === 'vectorwarp-processor.service') {
+          if (processorStartLimitHit || !heimdallActive) throw new Error('start-limit-hit');
+          if (processorStartFailures > 0) { processorStartFailures -= 1; return ''; }
+          processorActive = true;
+          return '';
+        }
+        if (args[0] === 'is-active') {
+          const unit = args[2];
+          if (unit === 'vectorwarp-heimdall.service' && !heimdallActive) throw new Error('inactive');
+          if (unit === 'vectorwarp-processor.service' && !processorActive) throw new Error('inactive');
+          return '';
+        }
+        return args[0] === 'show' ? '77' : '';
+      }};
+      if (name === 'http') return {get: (_options, callback) => {
+        const request = new EventEmitter(), response = new EventEmitter();
+        response.statusCode = 200; response.setEncoding = () => {};
+        queueMicrotask(() => {
+          callback(response);
+          response.emit('data', JSON.stringify({lastFrameAt: clock}));
+          response.emit('end');
+        });
+        return request;
+      }};
+      return require(name);
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'vectorwarp-health-watchdog.js'), 'utf8'), sandbox);
+    const {startProcessor: mockStartProcessor, recover: mockRecover, resetFailed: mockResetFailed} = sandbox.module.exports;
+
+    // 1) startProcessor recovers inactive/start-limit-hit HEIMDALL first and uses 10s retry pacing.
+    const startResult = await mockStartProcessor('/inert/config', 1);
+    assert.equal(startResult.processorPid, 77);
+    assert.equal(heimdallActive, true);
+    assert.deepEqual(operations.slice(0, 6), [
+      'is-active --quiet vectorwarp-heimdall.service',
+      'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service',
+      'restart vectorwarp-heimdall.service',
+      'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service',
+      'restart vectorwarp-heimdall.service',
+      'reset-failed vectorwarp-processor.service vectorwarp-heimdall.service'
+    ]);
+    assert(sleeps.includes(3000), 'transient HEIMDALL restart failure retries after 3000ms');
+    assert(sleeps.includes(10000), 'processor start retry waits 10000ms to stay under StartLimitBurst=5');
+    assert(!sleeps.includes(5000), 'old 5000ms retry wait must not be used');
+
+    // 2) recover() resets both HEIMDALL and PROCESSOR and retries transient HEIMDALL restart once.
+    operations.length = 0; sleeps.length = 0;
+    heimdallActive = false; heimdallStartLimitHit = true; heimdallRestartFailures = 1;
+    processorActive = true; processorStartLimitHit = false; processorStartFailures = 0;
+    const recResult = await mockRecover('/inert/config', 1);
+    assert.equal(recResult.receiverStatus, 'synchronized');
+    assert.equal(operations[0], 'stop vectorwarp-processor.service');
+    assert.equal(operations[1], 'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service');
+    assert.equal(operations[2], 'restart vectorwarp-heimdall.service');
+    assert.equal(operations[3], 'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service');
+    assert.equal(operations[4], 'restart vectorwarp-heimdall.service');
+    assert(sleeps.includes(3000));
+
+    // 3) resetFailed is non-fatal when systemctl reset-failed errors.
+    resetFailedThrows = true;
+    assert.doesNotThrow(() => mockResetFailed('vectorwarp-processor.service', 'vectorwarp-heimdall.service'));
   }
   console.log('PASS exact RF preservation and bounded receiver-readiness retry');
 })().catch(error => { console.error(error); process.exitCode = 1; });

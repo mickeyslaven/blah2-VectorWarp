@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const {installRecordingLibraryRoutes} = require('./recording-library-routes');
+const {installRecordingLibraryRoutes, cleanupReplayProfileDependents} = require('./recording-library-routes');
 
 const routes = new Map();
 const app = {get: (route, handler) => routes.set(`GET ${route}`, handler),
@@ -102,6 +102,96 @@ const response = () => ({statusCode: 200, body: null, status(code) { this.status
     assert.equal(legacyEvidenceRes.body.radar_summary.reason, 'no_saved_radar_products');
     assert.equal(legacyEvidenceRes.body.frames_count, 0);
     assert.deepEqual(legacyEvidenceRes.body.frames, []);
+
+    // Archived replay profiles with live canonical doppler_ridge_clutter.enable: true or
+    // disabled parents (tracker.enable: false / tbd.enable: false / detection.enable: false)
+    // must clean dependent settings so validateConfig() passes in replay mode.
+    const canonicalKraken = configurationForReceiver('Kraken');
+    canonicalKraken.capture.device.heimdall.gain_control = 'fixed';
+    canonicalKraken.capture.device.heimdall.gain = 20;
+    canonicalKraken.capture.device.array_geometry = {
+      shape: 'regular_polygon', units: 'm', coordinate_frame: 'array_xy_right_handed',
+      mapping_confirmed: true, geometry_confirmed: true, orientation_confirmed: true,
+      x_axis_bearing_deg_true: 0,
+      bearing_channels: [0, 1, 2, 3, 4],
+      elements: Array.from({length: 5}, (_, i) => ({
+        id: `channel-${i}`, daq_channel: i, receiver_serial: String(1000 + i),
+        position: [Math.cos(2 * Math.PI * i / 5) * 0.2, Math.sin(2 * Math.PI * i / 5) * 0.2, 0]
+      }))
+    };
+    const buildReplayMerged = profileProcess => {
+      const cfg = JSON.parse(JSON.stringify(canonicalKraken));
+      cfg.process = JSON.parse(JSON.stringify(profileProcess));
+      cfg.capture.replay = {
+        ...cfg.capture.replay, state: true, file: legacyIq,
+        sample_rate_hz: 2400000, frequency_hz: 527000000, channel_count: 5,
+        reference_mode: 'array_eigenbeam', reference_channels: [0, 1, 2, 3, 4],
+        surveillance_channels: [0, 1, 2, 3, 4], provenance: 'decision-grade'
+      };
+      return cfg;
+    };
+
+    const canonicalRidgeProcess = JSON.parse(JSON.stringify(canonicalKraken.process));
+    canonicalRidgeProcess.surveillance_fusion = {mode: 'coherent_beam_bank', beams: 12, effective_beam_trials: 12, direct_path_null_db: 0};
+    canonicalRidgeProcess.detection.track_before_detect = {
+      enable: true, max_cpis: 8, motion_bins: 1, fractional_delay: true,
+      phase_coherent: true, phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2',
+      dyadic_expiry_observation: true
+    };
+    canonicalRidgeProcess.tracker.initiate.M = 3;
+    canonicalRidgeProcess.tracker.initiate.N = 17;
+    canonicalRidgeProcess.tracker.delete = 7;
+    canonicalRidgeProcess.tracker.gpu_capacity = 256;
+    canonicalRidgeProcess.tracker.beam_tolerance = 1;
+    canonicalRidgeProcess.tracker.initiate.doppler_ridge_clutter = {
+      enable: true, persistence_cpis: 4, doppler_tolerance_hz: 1.5, minimum_delay_separation_km: 1.5
+    };
+
+    const trackerOffProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    trackerOffProcess.tracker.enable = false;
+    trackerOffProcess.tracker.initiate.stationary_clutter = {enable: true, persistence_cpis: 4};
+    trackerOffProcess.bearing = {...trackerOffProcess.bearing, enable: true, reference_anchor: 'fixed_site_projected'};
+    trackerOffProcess.evidence = {causal_funnel: {enabled: true, epoch_id: 'test-epoch-1', path: '/tmp/cf', max_candidates: 32, max_queue: 8, max_queue_mb: 16, max_file_mb: 8, max_files: 4}};
+
+    const tbdOffProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    tbdOffProcess.detection.track_before_detect.enable = false;
+    tbdOffProcess.detection.integration_cpis = 1;
+    tbdOffProcess.detection.integration_motion_bins = 1;
+    tbdOffProcess.bearing = {...tbdOffProcess.bearing, enable: true};
+
+    const detectionOffProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    detectionOffProcess.detection.enable = false;
+    detectionOffProcess.detection.integration_motion_bins = 1;
+
+    for (const [label, rawProc] of [
+      ['canonical-coherent-ridge', canonicalRidgeProcess],
+      ['tracker-disabled', trackerOffProcess],
+      ['tbd-disabled', tbdOffProcess],
+      ['detection-disabled', detectionOffProcess]
+    ]) {
+      const replayRoutes = new Map();
+      installRecordingLibraryRoutes(
+        {get: (r, h) => replayRoutes.set(`GET ${r}`, h), post: () => {}, delete: () => {}},
+        {recordingLibrary: {resolve: id => id === 'archived' ? legacyIq : null},
+         recordingTimeline: {load: () => null, loadReplayProfile: () => ({
+           configuration_complete: true,
+           capture: {reference_mode: 'array_eigenbeam', reference_channels: [0, 1, 2, 3, 4], surveillance_channels: [0, 1, 2, 3, 4]},
+           process: rawProc
+         })},
+         recordingPasses: () => [], activeRecordingFile: () => '',
+         currentProcessor: () => null, configWriteOriginAllowed: () => true});
+      const r = response();
+      await replayRoutes.get('GET /api/recordings/:id/replay-profile')({params: {id: 'archived'}}, r, assert.fail);
+      assert.equal(r.statusCode, 200);
+      assert.equal(r.body.profile.process.tracker.initiate.doppler_ridge_clutter.enable, false,
+        `${label}: doppler_ridge_clutter.enable must be cleared for replay`);
+      const replayMerged = buildReplayMerged(r.body.profile.process);
+      const resCheck = validateConfig(replayMerged);
+      assert.equal(resCheck.valid, true, `${label}: ${resCheck.errors.join('; ')}`);
+    }
+    // Direct helper also cleans in-memory profile for recordingReplayProfile().
+    const directCleaned = cleanupReplayProfileDependents({process: JSON.parse(JSON.stringify(canonicalRidgeProcess))});
+    assert.equal(directCleaned.process.tracker.initiate.doppler_ridge_clutter.enable, false);
 
     // GET /api/recordings/:id/radar-evidence for clip with saved compact radar products
     const {RecordingTimeline} = require('./recording-timeline');

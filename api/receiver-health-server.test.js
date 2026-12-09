@@ -180,54 +180,93 @@ async function reservePorts(count) {
       }
 
       // Minimal Fedora/Linux hosts without a Vulkan ICD emit VK_ERROR_INCOMPATIBLE_DRIVER (-9);
-      // requested=auto must stay out of direct law, while real driver faults (e.g. -4) must trigger direct law.
-      timingSock.write(JSON.stringify({
-        timestamp: Date.now(),
-        acceleration: {
-          requested: 'auto', active: 'cpu', state: 'fallback',
-          reason: 'primary: GPU driver initialization failed (-9); using CPU',
-          members: [{laneId: 'primary', state: 'fallback', reason: 'GPU driver initialization failed (-9); using CPU'}]
-        },
-        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
-        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
-        multiIlluminatorLaneHealth: []
-      }) + '\n');
-      await delay(100);
-      const autoNoIcdSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
-      assert.notEqual(autoNoIcdSummary.flightLaw, 'direct');
-      assert.equal(autoNoIcdSummary.degradationReasons.some(r => r.includes('(-9)')), false);
+      // requested=auto must stay out of direct law for all GPU-absent probe reasons,
+      // while real driver faults (e.g. -4, OOM, timeout, worker crash) and explicit
+      // gpu/gpu-resident requests must trigger direct law.
+      const autoNoGpuReasons = [
+        'primary: No compatible GPU is available; using CPU',
+        'No compatible GPU is available',
+        'No Vulkan compute GPU is available; using CPU coherent reduction',
+        'primary: GPU driver initialization failed (-9); using CPU',
+        'primary: GPU driver initialization failed (-3); using CPU',
+        'GPU extension discovery failed (-3); using CPU',
+        'GPU device discovery failed (-9); using CPU',
+        'GPU worker is unavailable',
+        'GPU worker is unavailable; using CPU',
+        'GPU module load failed: /opt/vectorwarp/current/bin/blah2-gpu-vulkan.so',
+        'Resident lane unavailable: No selectable FP64 resident device',
+        'Resident lane unavailable: GPU driver query worker is unavailable'
+      ];
+      for (const reason of autoNoGpuReasons) {
+        const bareReason = reason.replace(/^primary:\s*/, '');
+        timingSock.write(JSON.stringify({
+          timestamp: Date.now(),
+          acceleration: {
+            requested: 'auto', active: 'cpu', state: 'fallback',
+            reason,
+            members: [{laneId: 'primary', state: 'fallback', reason: bareReason}]
+          },
+          clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          multiIlluminatorLaneHealth: []
+        }) + '\n');
+        await delay(60);
+        const summary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+        assert.notEqual(summary.flightLaw, 'direct', `auto GPU-absent reason must not trigger direct law: ${reason}`);
+        assert.equal(summary.degradationReasons.some(r => r.includes(bareReason)), false,
+          `auto GPU-absent reason must not appear in degradationReasons: ${reason}`);
+        if (summary.evidenceHealth?.status === 'healthy') {
+          assert.equal(summary.flightLaw, 'normal', `expected normal law for: ${reason}`);
+          assert.equal(summary.radar, 'receiving', `expected receiving radar for: ${reason}`);
+        }
+      }
 
-      timingSock.write(JSON.stringify({
-        timestamp: Date.now(),
-        acceleration: {
-          requested: 'auto', active: 'cpu', state: 'fallback',
-          reason: 'primary: GPU driver initialization failed (-4); using CPU',
-          members: [{laneId: 'primary', state: 'fallback', reason: 'GPU driver initialization failed (-4); using CPU'}]
-        },
-        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
-        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
-        multiIlluminatorLaneHealth: []
-      }) + '\n');
-      await delay(100);
-      const autoDeviceLostSummary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
-      assert.equal(autoDeviceLostSummary.flightLaw, 'direct');
-      assert.equal(autoDeviceLostSummary.radar, 'degraded');
+      const realFaultReasons = [
+        'primary: GPU driver initialization failed (-4); using CPU',
+        'GPU driver initialization failed (-1); using CPU',
+        'GPU device discovery failed (-4); using CPU',
+        'GPU out of memory; using CPU',
+        'GPU execution timeout; using CPU',
+        'GPU worker exited (status 1); using CPU',
+        'GPU worker is no longer available; using CPU',
+        'Resident lane unavailable: Resident lane exceeded its reserved allocation ceiling'
+      ];
+      for (const reason of realFaultReasons) {
+        const bareReason = reason.replace(/^primary:\s*/, '');
+        timingSock.write(JSON.stringify({
+          timestamp: Date.now(),
+          acceleration: {
+            requested: 'auto', active: 'cpu', state: 'fallback',
+            reason,
+            members: [{laneId: 'primary', state: 'fallback', reason: bareReason}]
+          },
+          clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          multiIlluminatorLaneHealth: []
+        }) + '\n');
+        await delay(60);
+        const summary = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+        assert.equal(summary.flightLaw, 'direct', `runtime GPU fault must trigger direct law: ${reason}`);
+        assert.equal(summary.radar, 'degraded', `runtime GPU fault must degrade radar: ${reason}`);
+      }
 
-      timingSock.write(JSON.stringify({
-        timestamp: Date.now(),
-        acceleration: {
-          requested: 'vulkan', active: 'cpu', state: 'fallback',
-          reason: 'primary: No compatible GPU is available; using CPU',
-          members: [{laneId: 'primary', state: 'fallback', reason: 'No compatible GPU is available; using CPU'}]
-        },
-        clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
-        widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
-        multiIlluminatorLaneHealth: []
-      }) + '\n');
-      await delay(100);
-      const explicitVulkanNoGpu = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
-      assert.equal(explicitVulkanNoGpu.flightLaw, 'direct');
-      assert.equal(explicitVulkanNoGpu.radar, 'degraded');
+      for (const explicitRequested of ['vulkan', 'gpu', 'gpu-resident']) {
+        timingSock.write(JSON.stringify({
+          timestamp: Date.now(),
+          acceleration: {
+            requested: explicitRequested, active: 'cpu', state: 'fallback',
+            reason: 'Resident lane unavailable: No selectable FP64 resident device',
+            members: [{laneId: 'primary', state: 'fallback', reason: 'No compatible GPU is available; using CPU'}]
+          },
+          clutterAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          widebandAcceleration: {requested: 'auto', active: 'cpu', state: 'selected', reason: ''},
+          multiIlluminatorLaneHealth: []
+        }) + '\n');
+        await delay(60);
+        const explicitNoGpu = await (await fetch(`${origin}/api/system/status?summary=1`)).json();
+        assert.equal(explicitNoGpu.flightLaw, 'direct', `${explicitRequested} without GPU must trigger direct law`);
+        assert.equal(explicitNoGpu.radar, 'degraded');
+      }
 
       // Verify clutter fallback reason is not masked by healthy acceleration.reason,
       // and widebandAcceleration fallback also triggers direct flight law.

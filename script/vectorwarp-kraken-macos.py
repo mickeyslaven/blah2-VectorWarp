@@ -34,10 +34,42 @@ def trusted_file(value, executable=False):
     return path
 
 
-def read_profile(config, root, node):
-    source = "const r=require(process.argv[1]).readConfig(process.argv[2]);if(r.readError)throw Error(r.readError);process.stdout.write(JSON.stringify(r.config.capture));"
-    capture = json.loads(subprocess.check_output([
-        node, '-e', source, str(root / 'api/config-store.js'), str(config)], timeout=5))
+_CAPTURE_CACHE = {}
+
+
+def read_capture(config, root, node, timeout=15, attempts=3):
+    """Read and cache capture settings, retrying only on Node startup timeouts."""
+    config_path = Path(config).resolve(strict=True)
+    info = config_path.stat()
+    cache_key = (str(config_path), info.st_ino, info.st_mtime_ns, info.st_size)
+    if cache_key in _CAPTURE_CACHE:
+        return _CAPTURE_CACHE[cache_key]
+    source = (
+        "const r=require(process.argv[1]).readConfig(process.argv[2]);"
+        "if(r.readError)throw Error(r.readError);"
+        "process.stdout.write(JSON.stringify(r.config.capture));"
+    )
+    command = [str(node), '-e', source, str(Path(root) / 'api/config-store.js'), str(config_path)]
+    total_attempts = max(1, int(attempts))
+    for attempt in range(1, total_attempts + 1):
+        try:
+            capture = json.loads(subprocess.check_output(command, timeout=timeout))
+        except subprocess.TimeoutExpired:
+            if attempt >= total_attempts:
+                raise
+            time.sleep(min(2, attempt))
+            continue
+        if not isinstance(capture, dict):
+            raise ValueError('Capture configuration must be a JSON object')
+        _CAPTURE_CACHE[cache_key] = capture
+        return capture
+
+
+def read_profile(config, root, node, capture=None):
+    if capture is None:
+        capture = read_capture(config, root, node)
+    elif not isinstance(capture, dict):
+        raise ValueError('Capture configuration must be a JSON object')
     device = capture.get('device', {})
     if device.get('type') != 'Kraken' or capture.get('replay', {}).get('state') is not False:
         raise ValueError('Local Heimdall requires a saved live Kraken profile')
