@@ -6,15 +6,41 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function() {
   'use strict';
   const valid = interval => Array.isArray(interval) && interval.length === 2 &&
-    interval.every(Number.isFinite) && interval[1] > interval[0];
-  function union(intervals = []) {
-    const result = [];
-    for (const [start, end] of intervals.filter(valid).sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    typeof interval[0] === 'number' && typeof interval[1] === 'number' &&
+    Number.isFinite(interval[0]) && Number.isFinite(interval[1]) && interval[1] > interval[0];
+  function intervalsEqual(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; ++i)
+      if (a[i][0] !== b[i][0] || a[i][1] !== b[i][1]) return false;
+    return true;
+  }
+  function unionValidated(list) {
+    const n = list.length;
+    if (n === 0) return [];
+    if (n === 1) return [[list[0][0], list[0][1]]];
+    let sorted = true;
+    for (let i = 1; i < n; ++i) {
+      const pa = list[i - 1], ca = list[i];
+      if (ca[0] < pa[0] || (ca[0] === pa[0] && ca[1] < pa[1])) { sorted = false; break; }
+    }
+    const ordered = sorted ? list : [...list].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const result = [[ordered[0][0], ordered[0][1]]];
+    for (let i = 1; i < n; ++i) {
+      const start = ordered[i][0], end = ordered[i][1];
       const last = result[result.length - 1];
-      if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+      if (start <= last[1]) { if (end > last[1]) last[1] = end; }
       else result.push([start, end]);
     }
     return result;
+  }
+  function union(intervals = []) {
+    const filtered = [];
+    for (let i = 0; i < intervals.length; ++i) {
+      const item = intervals[i];
+      if (valid(item)) filtered.push(item);
+    }
+    return unionValidated(filtered);
   }
   // Extend a canonical sorted union in place. Live CPI ingestion normally
   // touches only its tail; temporal support can reach back a few intervals.
@@ -51,26 +77,34 @@
   // remain breaks: no time rounding, gap filling, interval sampling or row cap.
   function compactBasis(source) {
     if (source?.version !== 1 || !Array.isArray(source.aircraft)) return source;
-    const aircraft = [];
-    for (const row of source.aircraft) {
-      if (!row || !['eligible', 'scored', 'measured'].every(field =>
-        Array.isArray(row[field]) && row[field].every(valid))) return source;
+    const fields = ['eligible', 'scored', 'measured'];
+    const aircraft = new Array(source.aircraft.length);
+    for (let r = 0; r < source.aircraft.length; ++r) {
+      const row = source.aircraft[r];
+      if (!row || !Array.isArray(row.eligible) || !Array.isArray(row.scored) || !Array.isArray(row.measured))
+        return source;
       const origin = row.eligible[0]?.[0] ?? row.scored[0]?.[0] ?? row.measured[0]?.[0] ?? 0;
       const encoded = {hex: row.hex, origin};
-      for (const field of ['eligible', 'scored', 'measured']) {
-        if (field === 'scored' && JSON.stringify(row.scored) === JSON.stringify(row.eligible)) {
+      for (let f = 0; f < 3; ++f) {
+        const field = fields[f];
+        const list = row[field];
+        if (field === 'scored' && intervalsEqual(list, row.eligible)) {
           encoded.scored = 'eligible'; continue;
         }
         let previous = origin;
-        encoded[field] = [];
-        for (const [start, end] of row[field]) {
+        const out = new Array(list.length * 2);
+        for (let i = 0; i < list.length; ++i) {
+          const item = list[i];
+          if (!valid(item)) return source;
+          const start = item[0], end = item[1];
           const gap = start - previous, duration = end - start;
           // Preserve IEEE-754 values exactly, including fractional endpoints.
           if (previous + gap !== start || start + duration !== end) return source;
-          encoded[field].push(gap, duration); previous = end;
+          out[i * 2] = gap; out[i * 2 + 1] = duration; previous = end;
         }
+        encoded[field] = out;
       }
-      aircraft.push(encoded);
+      aircraft[r] = encoded;
     }
     return {...source, version: 2, encoding: 'delta-duration-ms-v1', aircraft};
   }
@@ -107,32 +141,49 @@
   // This same union is used for aggregation and compact node transport. Keep
   // the three interval sets separate until the final aggregate: pre-clipping
   // measured time to one channel's scored time would change cross-node unions.
+  const HEX_RE = /^[0-9a-f]{6}$/i;
+  const COVERAGE_FIELDS = ['eligible', 'scored', 'measured'];
   function unionBasis(sources = [], {from = -Infinity, to = Infinity} = {}) {
     const aircraft = new Map(); let available = sources.length > 0, complete = available, excluded = 0;
-    for (const input of sources) {
-      const source = expandBasis(input);
+    const unbounded = from === -Infinity && to === Infinity;
+    for (let s = 0; s < sources.length; ++s) {
+      const source = expandBasis(sources[s]);
       if (source?.version !== 1 || !Array.isArray(source.aircraft)) { available = complete = false; continue; }
       if (source.available === false) available = complete = false;
       complete &&= source.complete === true;
       excluded += source.excluded_passes || 0;
-      for (const row of source.aircraft) {
-        if (!row || !/^[0-9a-f]{6}$/i.test(row.hex || '')) { available = complete = false; continue; }
-        const value = aircraft.get(row.hex.toLowerCase()) || {eligible: [], scored: [], measured: []};
-        for (const field of Object.keys(value)) {
-          if (!Array.isArray(row[field])) { available = complete = false; continue; }
-          row[field].forEach(interval => {
-            if (!valid(interval)) { available = complete = false; return; }
-            const start = Math.max(from, interval[0]), end = Math.min(to, interval[1]);
+      const rows = source.aircraft;
+      for (let r = 0; r < rows.length; ++r) {
+        const row = rows[r];
+        if (!row || !HEX_RE.test(row.hex || '')) { available = complete = false; continue; }
+        const hex = row.hex.toLowerCase();
+        let value = aircraft.get(hex);
+        if (!value) { value = {eligible: [], scored: [], measured: []}; aircraft.set(hex, value); }
+        for (let f = 0; f < 3; ++f) {
+          const field = COVERAGE_FIELDS[f];
+          const list = row[field];
+          if (!Array.isArray(list)) { available = complete = false; continue; }
+          const dst = value[field];
+          for (let i = 0; i < list.length; ++i) {
+            const interval = list[i];
+            if (!valid(interval)) { available = complete = false; continue; }
+            if (unbounded) { dst.push(interval); continue; }
+            const start = interval[0] > from ? interval[0] : from;
+            const end = interval[1] < to ? interval[1] : to;
             if (Number.isFinite(start) && Number.isFinite(end) && end > start)
-              value[field].push(start === interval[0] && end === interval[1] ? interval : [start, end]);
-          });
+              dst.push(start === interval[0] && end === interval[1] ? interval : [start, end]);
+          }
         }
-        aircraft.set(row.hex.toLowerCase(), value);
       }
     }
-    return {version: 1, available, complete, excluded_passes: excluded,
-      aircraft: [...aircraft].map(([hex, value]) => ({hex,
-        eligible: union(value.eligible), scored: union(value.scored), measured: union(value.measured)}))};
+    const merged = [];
+    for (const [hex, value] of aircraft) {
+      const eligible = unionValidated(value.eligible);
+      const scored = intervalsEqual(value.scored, value.eligible) ? eligible : unionValidated(value.scored);
+      const measured = unionValidated(value.measured);
+      merged.push({hex, eligible, scored, measured});
+    }
+    return {version: 1, available, complete, excluded_passes: excluded, aircraft: merged};
   }
   function aggregate(sources = [], options = {}) {
     const basis = unionBasis(sources, options);
@@ -140,7 +191,7 @@
     let eligibleMs = 0, scoredMs = 0, measuredMs = 0; const gaps = [];
     for (const value of basis.aircraft) {
       const eligible = value.eligible;
-      const scored = intersect(eligible, value.scored);
+      const scored = intervalsEqual(eligible, value.scored) ? eligible : intersect(eligible, value.scored);
       const measured = intersect(scored, value.measured);
       eligibleMs += milliseconds(eligible); scoredMs += milliseconds(scored); measuredMs += milliseconds(measured);
       // Only fully observed internal gaps count. Eligibility breaks, unscored

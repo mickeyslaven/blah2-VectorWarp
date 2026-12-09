@@ -260,9 +260,15 @@ function passExposure(pass, cpiSeconds) {
 }
 
 function compactAssociationPass(value) {
-  return {...Object.fromEntries(['pass_id', 'hex', 'flight', 'started_at', 'finalized_at',
-    'outcome', 'channel', 'site_epoch', 'evaluation_contract_hash', 'evaluation_policy_hash',
-    'timing_policy', 'sensitivity_epoch_id'].map(field => [field, value[field] ?? null])),
+  return {
+    pass_id: value.pass_id ?? null, hex: value.hex ?? null, flight: value.flight ?? null,
+    started_at: value.started_at ?? null, finalized_at: value.finalized_at ?? null,
+    outcome: value.outcome ?? null, channel: value.channel ?? null,
+    site_epoch: value.site_epoch ?? null,
+    evaluation_contract_hash: value.evaluation_contract_hash ?? null,
+    evaluation_policy_hash: value.evaluation_policy_hash ?? null,
+    timing_policy: value.timing_policy ?? null,
+    sensitivity_epoch_id: value.sensitivity_epoch_id ?? null,
     sensitivity_epoch_mixed: value.sensitivity_epoch_mixed === true,
     decision_grade: value.decision_grade === true,
     eligible_cpis: Number(value.eligible_cpis) || 0,
@@ -294,10 +300,11 @@ function federationAssociationPassTransport(values) {
   };
   const rows = (Array.isArray(values) ? values : []).map(value => {
     const pass = compactAssociationPass(value);
-    const identity = ASSOCIATION_PROVENANCE_FIELDS.map(field => pass[field]);
-    const key = JSON.stringify(identity);
+    const key = `${pass.site_epoch ?? ''}\0${pass.evaluation_contract_hash ?? ''}\0${pass.evaluation_policy_hash ?? ''}\0${pass.timing_policy ?? ''}\0${pass.sensitivity_epoch_id ?? ''}\0${pass.decision_grade ? 1 : 0}`;
     if (!provenanceIndex.has(key)) {
-      provenanceIndex.set(key, provenance.length); provenance.push(identity);
+      provenanceIndex.set(key, provenance.length);
+      provenance.push([pass.site_epoch, pass.evaluation_contract_hash, pass.evaluation_policy_hash,
+        pass.timing_policy, pass.sensitivity_epoch_id, pass.decision_grade]);
     }
     const flags = Number(pass.eligible !== false) |
       (Number(pass.detected === true) << 1) |
@@ -1378,6 +1385,9 @@ class EvidenceStatistics {
     this.lastDetectionFrameTimestamp = null; this.lastTrackerFrameTimestamp = null;
     this.running = 0; this.pendingBuckets = new Set(); this.completedBuckets = new Set();
     this.lastPersistAt = 0; this.closed = false;
+    this._finalizedVersion = 0; this._dirty = false;
+    this._persisting = false; this._persistAgain = false;
+    this._sitesJsonCache = null; this._finalizedBasisCache = null; this._finalizedPassBasisCache = null;
     this.clearInterval = clearIntervalFn;
     this.onEligibilityEvent = onEligibilityEvent;
     this.onPeriodicCapture = onPeriodicCapture;
@@ -1527,6 +1537,7 @@ class EvidenceStatistics {
         this.archivePass(this.state.passes.shift());
       this.trimPassHistory();
       this.trimEligibilityEvents();
+      this._finalizedVersion += 1;
     } catch (error) {
       if (error.code !== 'ENOENT') this.state.error = error.message;
     }
@@ -1870,9 +1881,9 @@ class EvidenceStatistics {
       }
       this.emitUnmatchedMotionCapture(timestamp);
       this.expire(timestamp);
-      this.state.updatedAt = this.now(); this.state.error = null;
+      this.state.updatedAt = this.now(); this.state.error = null; this._dirty = true;
       if (this.now() >= this.nextPersistAt)
-        this.flushScheduler.request(this, () => { if (!this.closed) this.persist(); });
+        this.flushScheduler.request(this, () => { if (!this.closed) void this.persistBackground(); });
     } catch (error) { this.state.error = error.message; }
     finally {
       this.running -= 1; this.pendingBuckets.delete(bucket); this.completedBuckets.add(bucket);
@@ -2288,8 +2299,8 @@ class EvidenceStatistics {
       if (initial) updateLegacyCapture(event, initial);
       else updateLegacyCapture(event, record);
     }
-    this.state.updatedAt = this.now();
-    this.persist();
+    this.state.updatedAt = this.now(); this._dirty = true;
+    this.persist({background: true});
   }
 
   prepareCaptureAdmissions(records, revision = null) {
@@ -2336,7 +2347,8 @@ class EvidenceStatistics {
           this.state.captureAdmission.reasons[reason] = (this.state.captureAdmission.reasons[reason] || 0) + 1;
       }
     }
-    this.persist();
+    this._dirty = true;
+    this.persist({background: true});
   }
 
   auditRetainedCaptures() {
@@ -2374,6 +2386,7 @@ class EvidenceStatistics {
     while (this.state.passes.length > MAX_PASSES) {
       this.archivePass(this.state.passes.shift());
     }
+    this._finalizedVersion += 1; this._dirty = true;
   }
 
   archivePass(pass) {
@@ -2384,10 +2397,12 @@ class EvidenceStatistics {
       this.passHistoryBytes = (this.passHistoryBytes || 0) + Buffer.byteLength(JSON.stringify(summary));
     }
     this.trimPassHistory();
+    this._finalizedVersion += 1;
   }
 
   trimPassHistory() {
     const cutoff = this.now() - PASS_HISTORY_MS;
+    const beforeLen = this.state.passHistory.length;
     this.state.passHistory = this.state.passHistory.filter(pass => {
       if (pass.lastAt >= cutoff) return true;
       this.passHistoryBytes -= Buffer.byteLength(JSON.stringify(pass));
@@ -2398,6 +2413,7 @@ class EvidenceStatistics {
       this.passHistoryBytes -= Buffer.byteLength(JSON.stringify(pass));
       this.state.passHistoryStartedAt = Math.max(this.state.passHistoryStartedAt, pass.lastAt + 1);
     }
+    if (this.state.passHistory.length !== beforeLen) this._finalizedVersion += 1;
   }
 
   retainedPasses() {
@@ -2419,23 +2435,99 @@ class EvidenceStatistics {
       if (timestamp - pass.lastAt > PASS_GAP_MS) this.finish(hex);
   }
 
-  persist() {
+  preparePersistState() {
+    this.trimPassHistory();
+    // Compact before stringify as well as during load.  This bounds both the
+    // live heap and the serialization pause if a source briefly adds aircraft
+    // faster than normal expiry can finalize them.
+    for (const pass of Object.values(this.state.active)) compactActivePass(pass);
+    for (const event of this.state.eligibilityEvents) compactEligibilityEvent(event);
+    if (boundMeasuredCoverage([...this.state.passHistory, ...this.state.passes, ...Object.values(this.state.active)])) {
+      this.passHistoryBytes = this.state.passHistory.reduce((sum, pass) => sum + Buffer.byteLength(JSON.stringify(pass)), 0);
+      this._finalizedVersion += 1;
+    }
+  }
+
+  async stringifyStateYielding() {
+    const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
+    const stringifyArray = async (items, chunk = 48) => {
+      if (!items.length) return '[]';
+      const parts = new Array(items.length);
+      for (let i = 0; i < items.length; ++i) {
+        parts[i] = JSON.stringify(items[i]);
+        if ((i + 1) % chunk === 0 && i + 1 < items.length) await yieldTurn();
+      }
+      return `[${parts.join(',')}]`;
+    };
+    const keys = Object.keys(this.state);
+    const entries = [];
+    for (const key of keys) {
+      const value = this.state[key];
+      if (value === undefined) continue;
+      let serialized;
+      if (key === 'sites' && value && typeof value === 'object') {
+        const siteKeys = Object.keys(value);
+        const cacheKey = `${siteKeys.length}:${this.key}:${value[this.key]?.updatedAt || 0}`;
+        if (this._sitesJsonCache?.key === cacheKey && this._sitesJsonCache.ref === value) {
+          serialized = this._sitesJsonCache.json;
+        } else {
+          serialized = JSON.stringify(value);
+          this._sitesJsonCache = {key: cacheKey, ref: value, json: serialized};
+          await yieldTurn();
+        }
+      } else if ((key === 'passes' || key === 'passHistory') && Array.isArray(value)) {
+        serialized = await stringifyArray(value);
+        await yieldTurn();
+      } else {
+        serialized = JSON.stringify(value);
+      }
+      if (serialized !== undefined) entries.push(`${JSON.stringify(key)}:${serialized}`);
+    }
+    return `{${entries.join(',')}}\n`;
+  }
+
+  persist(options = {}) {
+    if (options?.background && !this.closed && this.fs.promises?.writeFile) {
+      this.flushScheduler.request(this, () => { if (!this.closed) void this.persistBackground(); });
+      return;
+    }
     this.flushScheduler.cancel(this);
     try {
-      this.trimPassHistory();
-      // Compact before stringify as well as during load.  This bounds both the
-      // live heap and the synchronous atomic-write pause if a source briefly
-      // adds aircraft faster than normal expiry can finalize them.
-      for (const pass of Object.values(this.state.active)) compactActivePass(pass);
-      for (const event of this.state.eligibilityEvents) compactEligibilityEvent(event);
-      if (boundMeasuredCoverage([...this.state.passHistory, ...this.state.passes, ...Object.values(this.state.active)]))
-        this.passHistoryBytes = this.state.passHistory.reduce((sum, pass) => sum + Buffer.byteLength(JSON.stringify(pass)), 0);
+      this.preparePersistState();
       this.fs.mkdirSync(path.dirname(this.filename), {recursive: true});
       const temporary = `${this.filename}.tmp-${process.pid}`;
       this.fs.writeFileSync(temporary, `${JSON.stringify(this.state)}\n`, {mode: 0o640});
       this.fs.renameSync(temporary, this.filename); this.lastPersistAt = this.now();
+      this._dirty = false;
       this.nextPersistAt = nextPhase(this.lastPersistAt, this.persistPhase, PERSIST_INTERVAL_MS);
     } catch (error) { this.state.error = error.message; }
+  }
+
+  async persistBackground() {
+    if (this.closed) return;
+    if (!this.fs.promises?.writeFile) { this.persist(); return; }
+    if (this._persisting) { this._persistAgain = true; return; }
+    this.flushScheduler.cancel(this);
+    this._persisting = true;
+    try {
+      this.preparePersistState();
+      const payload = await this.stringifyStateYielding();
+      if (this.closed) return;
+      await this.fs.promises.mkdir(path.dirname(this.filename), {recursive: true});
+      const temporary = `${this.filename}.tmp-${process.pid}-bg`;
+      await this.fs.promises.writeFile(temporary, payload, {mode: 0o640});
+      if (this.closed) { await this.fs.promises.rm(temporary, {force: true}).catch(() => {}); return; }
+      await this.fs.promises.rename(temporary, this.filename);
+      this.lastPersistAt = this.now(); this._dirty = false;
+      this.nextPersistAt = nextPhase(this.lastPersistAt, this.persistPhase, PERSIST_INTERVAL_MS);
+    } catch (error) { this.state.error = error.message; }
+    finally {
+      this._persisting = false;
+      if (this._persistAgain && !this.closed) {
+        this._persistAgain = false;
+        this.flushScheduler.request(this, () => { if (!this.closed) void this.persistBackground(); });
+      }
+    }
   }
 
   isLivePass(pass) {
@@ -2660,6 +2752,53 @@ class EvidenceStatistics {
     return {audits, exactTiming, joinFrames, decisionGrade, warning};
   }
 
+  summarizeAssociationLifetime(timestamp) {
+    const included = pass => pass.siteKey === this.key &&
+      (!pass.evaluationContractHash || pass.evaluationContractHash === this.scoreContractHash);
+    const rows = this.state.passes.filter(included);
+    const active = Object.values(this.state.active).filter(included);
+    const observed = rows.concat(active);
+    let eligibleLen = 0, comparableLen = 0, detectedLen = 0, trackedLen = 0;
+    for (let i = 0; i < rows.length; ++i) {
+      const pass = rows[i];
+      if (pass.eligibleFrames >= 3) {
+        ++eligibleLen;
+        if (associationCpis(pass) >= 3) {
+          ++comparableLen;
+          if (pass.detectedFrames >= 3) ++detectedLen;
+          if (pass.trackedFrames >= 3) ++trackedLen;
+        }
+      }
+    }
+    const base = this.state.rollup;
+    const eligibleCount = eligibleLen + base.eligible;
+    const comparableCount = comparableLen + (base.associationEligible ?? base.eligible);
+    const detectedCount = detectedLen + base.detected;
+    const trackedCount = trackedLen + base.tracked;
+    const exposure = cpiExposure(sumCpiCounts(observed, base), this.limits?.cpiSeconds || .5, {
+      complete: !(base.cpiExposureIncompleteArchivedPasses > 0),
+      excludedArchivedPasses: base.cpiExposureIncompleteArchivedPasses || 0});
+    if (!this._finalizedPassBasisCache || this._finalizedPassBasisCache.version !== this._finalizedVersion ||
+        this._finalizedPassBasisCache.key !== this.key ||
+        this._finalizedPassBasisCache.contract !== this.scoreContractHash) {
+      this._finalizedPassBasisCache = {version: this._finalizedVersion, key: this.key,
+        contract: this.scoreContractHash,
+        basis: measuredCoverage.unionBasis([coverageBasis(rows)])};
+    }
+    const sources = active.length ? [this._finalizedPassBasisCache.basis, coverageBasis(active)] :
+      [this._finalizedPassBasisCache.basis];
+    return {finalized_pass_window: this.associationWindow(Infinity, timestamp),
+      eligible_passes: eligibleCount, association_eligible_passes: comparableCount,
+      association_unresolved_passes: eligibleCount - comparableCount,
+      detected_passes: detectedCount, tracked_passes: trackedCount,
+      missed_passes: comparableCount - trackedCount,
+      detection_yield: ratio(detectedCount, comparableCount),
+      tracking_yield: ratio(trackedCount, comparableCount),
+      denominator_semantics: 'eligible passes have >=3 fresh searchable presence CPIs; yield and misses require >=3 association-eligible CPIs',
+      cpi_exposure: exposure,
+      measured_track_coverage: measuredCoverage.aggregate(sources, {from: -Infinity, to: timestamp})};
+  }
+
   associationStatus() {
     const timestamp = this.now();
     const quality = this.associationQuality(timestamp);
@@ -2670,7 +2809,7 @@ class EvidenceStatistics {
       evaluation_policy_hash: this.scorePolicyHash,
       evaluation_contract_started_at: this.state.liveScoreContract?.startedAt || timestamp,
       sensitivity_epoch: this.state.sensitivityEpoch || null,
-      current_setup_lifetime: this.summarize(Infinity, timestamp),
+      current_setup_lifetime: this.summarizeAssociationLifetime(timestamp),
       data_quality: {audited_aircraft_cpis: quality.audits.length,
         exact_timed_aircraft_cpis: quality.exactTiming}};
   }
@@ -2834,9 +2973,22 @@ class EvidenceStatistics {
   }
 
   measuredTrackBasis() {
-    return {...coverageBasis([...this.retainedPasses(), ...Object.values(this.state.active)]
-      .filter(pass => this.isLivePass(pass))),
-    timing_policy: this.timingPolicy};
+    const nowBucket = Math.floor(this.now() / 30000);
+    if (!this._finalizedBasisCache || this._finalizedBasisCache.version !== this._finalizedVersion ||
+        this._finalizedBasisCache.bucket !== nowBucket ||
+        this._finalizedBasisCache.key !== this.key ||
+        this._finalizedBasisCache.contract !== this.scoreContractHash) {
+      const finalized = this.retainedPasses().filter(pass => this.isLivePass(pass));
+      this._finalizedBasisCache = {version: this._finalizedVersion, bucket: nowBucket,
+        key: this.key, contract: this.scoreContractHash,
+        basis: measuredCoverage.unionBasis([coverageBasis(finalized)])};
+    }
+    const active = Object.values(this.state.active).filter(pass => this.isLivePass(pass));
+    const merged = active.length ?
+      measuredCoverage.unionBasis([this._finalizedBasisCache.basis, coverageBasis(active)]) :
+      this._finalizedBasisCache.basis;
+    return {version: 1, complete: merged.complete, excluded_passes: merged.excluded_passes,
+      aircraft: merged.aircraft, timing_policy: this.timingPolicy};
   }
 
   recordingSubjects() {

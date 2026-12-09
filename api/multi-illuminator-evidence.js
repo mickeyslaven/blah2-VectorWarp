@@ -474,7 +474,27 @@ class MultiIlluminatorEvidence {
 
   associationPasses({timing = 'provisional', durationMs = 24 * 60 * 60 * 1000,
     federation = false} = {}) {
-    return [...this.lanes.values()].flatMap(lane => {
+    const lanes = [...this.lanes.values()];
+    const hasVersions = federation && lanes.length > 0 && lanes.every(lane =>
+      Number.isInteger((timing === 'exact' ? lane.exact : lane.operational)?._finalizedVersion));
+    if (hasVersions) {
+      this.federationPassesCache ||= new Map();
+      const verKey = `${timing}:${durationMs}:${lanes.map(lane =>
+        (timing === 'exact' ? lane.exact : lane.operational)._finalizedVersion).join(',')}`;
+      const cached = this.federationPassesCache.get(verKey);
+      if (cached && Date.now() - cached.timestamp < 5000) return cached.value;
+      const value = lanes.flatMap(lane => {
+        const statistics = timing === 'exact' ? lane.exact : lane.operational;
+        const channel = lane.illuminator.id;
+        return (typeof statistics.associationPasses === 'function' ?
+          statistics.associationPasses({durationMs, federation}) : [])
+          .map(pass => ({...pass, channel}));
+      });
+      this.federationPassesCache.clear();
+      this.federationPassesCache.set(verKey, {timestamp: Date.now(), value});
+      return value;
+    }
+    return lanes.flatMap(lane => {
       const statistics = timing === 'exact' ? lane.exact : lane.operational;
       const channel = lane.illuminator.id;
       return (typeof statistics.associationPasses === 'function' ?
@@ -530,12 +550,19 @@ class MultiIlluminatorEvidence {
 
   associationBasis({timing = 'exact', compact = false, kiosk = false, dashboard = false} = {}) {
     this.kioskAssociationBasisCache ||= new Map();
-    const cacheKey = kiosk ? `kiosk:${timing}` : dashboard ? `dashboard:${timing}` : null;
+    const lanes = [...this.lanes.values()];
+    const hasVersions = lanes.length > 0 && lanes.every(lane =>
+      Number.isInteger((timing === 'provisional' ? lane.operational : lane.exact)?._finalizedVersion));
+    const versionTag = hasVersions ? lanes.map(lane =>
+      (timing === 'provisional' ? lane.operational : lane.exact)._finalizedVersion).join(',') : null;
+    const cacheKey = kiosk ? `kiosk:${timing}` : dashboard ? `dashboard:${timing}` :
+      (compact && hasVersions) ? `compact:${timing}:${versionTag}` : null;
+    const ttlMs = (compact && !kiosk && !dashboard) ? 3000 : 10000;
     const cached = cacheKey ? this.kioskAssociationBasisCache.get(cacheKey) : null;
-    if (cached && Date.now() - cached.timestamp < 10000) return cached.value;
+    if (cached && Date.now() - cached.timestamp < ttlMs) return cached.value;
     const bases = [];
     const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
-    const channels = [...this.lanes.values()].map(lane => {
+    const channels = lanes.map(lane => {
       const statistics = timing === 'provisional' ? lane.operational : lane.exact;
       const status = (compact || kiosk) && typeof statistics.associationStatus === 'function' ?
         statistics.associationStatus() : statistics.liveStatus();
@@ -582,7 +609,12 @@ class MultiIlluminatorEvidence {
     });
     const value = {schema: 'vectorwarp-association-basis-v1', timing_policy: timing, channels,
       ...(compact ? {measured_track_basis: measuredCoverage.compactBasis(measuredCoverage.unionBasis(bases))} : {})};
-    if (cacheKey) this.kioskAssociationBasisCache.set(cacheKey, {timestamp: Date.now(), value});
+    if (cacheKey) {
+      if (cacheKey.startsWith('compact:'))
+        for (const k of this.kioskAssociationBasisCache.keys())
+          if (k.startsWith(`compact:${timing}:`)) this.kioskAssociationBasisCache.delete(k);
+      this.kioskAssociationBasisCache.set(cacheKey, {timestamp: Date.now(), value});
+    }
     return value;
   }
 
