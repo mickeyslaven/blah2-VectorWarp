@@ -1275,11 +1275,22 @@ app.get('/api/system/status', async (req, res) => {
       {id: 'primary', status: errors.length ? 'degraded' : 'healthy', errors}]};
   })();
   const backend = currentTimingBackend();
+  const isAutoNoGpuReason = reason =>
+    typeof reason === 'string' &&
+    /(?:^|:\s*)No compatible GPU is available; using CPU$/i.test(reason.trim());
+  const isAutoNoGpuStage = stage => {
+    if (stage?.requested !== 'auto') return false;
+    if (Array.isArray(stage.members) && stage.members.length > 0) {
+      return stage.members.every(member =>
+        member?.state !== 'fallback' || isAutoNoGpuReason(member?.reason));
+    }
+    return isAutoNoGpuReason(stage?.reason);
+  };
   const gpuFallbackStages = [
     backend.acceleration,
     backend.clutterAcceleration,
     backend.widebandAcceleration
-  ].filter(stage => stage?.state === 'fallback');
+  ].filter(stage => stage?.state === 'fallback' && !isAutoNoGpuStage(stage));
   const gpuFallbackActive = gpuFallbackStages.length > 0;
   const rawLaneHealth = Array.isArray(backend.multiIlluminatorLaneHealth) ?
     backend.multiIlluminatorLaneHealth : [];
