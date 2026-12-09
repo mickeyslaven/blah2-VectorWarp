@@ -363,5 +363,68 @@ const capacity = 'process.tracker.gpu_capacity';
         'Unsupported role override is preserved until an explicit operator edit');
     });
   }
+
+  // DOM beam_tolerance cleanup passes real validateConfig across uncheck-tracker, uncheck-detection, uncheck-tbd, and 8->4->off.
+  const makeBeamDraft = () => {
+    const cfg = configuration('Kraken', {array: true});
+    cfg.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    cfg.process.performance.acceleration = 'gpu-resident';
+    cfg.process.detection.track_before_detect = {enable: true, max_cpis: 8, motion_bins: 1};
+    cfg.process.tracker.initiate.N = 1 + 8 * (cfg.process.tracker.initiate.M - 1);
+    cfg.process.tracker.delete = Math.max(cfg.process.tracker.delete, 7);
+    cfg.process.tracker.beam_tolerance = 1;
+    assert.equal(configManager.validateConfig(cfg).valid, true, configManager.validateConfig(cfg).errors.join('; '));
+    return cfg;
+  };
+  for (const [label, act] of [
+    ['uncheck-tracker', ({control}) => control('process.tracker.enable').click()],
+    ['uncheck-detection', ({control}) => control('process.detection.enable').click()],
+    ['uncheck-tbd', ({control}) => control(`${tbd}.enable`).click()],
+    ['8->4->off', ({w, option}) => {
+      const sel = option('eight').parentElement;
+      sel.value = 'four'; sel.dispatchEvent(new w.Event('change', {bubbles: true}));
+      assert.equal(configManager.validateConfig(JSON.parse(w.readFixtureDraft())).valid, true);
+      const sel2 = w.document.querySelector('[data-processing-control="recovery-mode"]');
+      sel2.value = 'off'; sel2.dispatchEvent(new w.Event('change', {bubbles: true}));
+    }]
+  ]) {
+    await fixture(makeBeamDraft(), true, ({w, control, option}) => {
+      act({w, control, option});
+      const draft = JSON.parse(w.readFixtureDraft());
+      assert.equal(draft.process.tracker.beam_tolerance, undefined, `${label}: clears beam_tolerance`);
+      const res = configManager.validateConfig(draft);
+      assert.equal(res.valid, true, `${label}: ${res.errors.join('; ')}`);
+    });
+  }
+
+  // Switch-off recovery in DOM for beam_tolerance and manifold_recorder.enabled.
+  const beamRecovery = makeBeamDraft();
+  beamRecovery.process.surveillance_fusion.mode = 'noncoherent';
+  await fixture(beamRecovery, true, ({w, control, disabled}) => {
+    disabled('process.tracker.beam_tolerance', false);
+    const input = control('process.tracker.beam_tolerance');
+    assert.equal(input.value, '1');
+    assert.equal(input.required, false);
+    input.value = '';
+    input.dispatchEvent(new w.Event('input', {bubbles: true}));
+    const draft = JSON.parse(w.readFixtureDraft());
+    assert.equal('beam_tolerance' in draft.process.tracker, false, 'Clearing beam_tolerance removes the key');
+    disabled('process.tracker.beam_tolerance', true);
+    assert.equal(configManager.validateConfig(draft).valid, true, configManager.validateConfig(draft).errors.join('; '));
+  });
+  const recRecovery = configuration('Kraken', {array: true});
+  recRecovery.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  recRecovery.truth.adsb.enabled = false;
+  recRecovery.process.bearing.manifold_recorder.enabled = 'on';
+  await fixture(recRecovery, true, ({w, control, disabled}) => {
+    const sel = control('process.bearing.manifold_recorder.enabled');
+    disabled('process.bearing.manifold_recorder.enabled', false);
+    assert.equal(sel.querySelector('option[value="on"]').disabled, true);
+    sel.value = 'off';
+    sel.dispatchEvent(new w.Event('change', {bubbles: true}));
+    disabled('process.bearing.manifold_recorder.enabled', true);
+  });
   console.log('Processing capability DOM matrix passed: four FP32 profiles, FP64 dedicated profiles, coherent array, prerequisites, and recorded-array replay under all live profiles.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

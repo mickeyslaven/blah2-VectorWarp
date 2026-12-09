@@ -271,8 +271,8 @@ for (const preset of ['pentagon5', 'square4']) {
   profiles.cleanupDisabledFeatureDependents(detDisabled.process);
   assert.equal(detDisabled.process.tracker.enable, false);
   assert.equal(detDisabled.process.bearing.manifold_recorder.enabled, 'off');
-  assert.equal(detDisabled.process.detection.track_before_detect.enable, true,
-    'Settings default preserves tbd.enable unless includeSubFields is requested');
+  assert.equal(detDisabled.process.detection.track_before_detect.enable, false,
+    'Disabling detection clears track_before_detect.enable so candidate passes validateConfig');
   assert.equal(detDisabled.process.tracker.initiate.stationary_clutter.enable, false);
   assert.equal(detDisabled.process.tracker.initiate.doppler_ridge_clutter.enable, false);
   assert.equal(detDisabled.process.bearing.enable, false);
@@ -283,7 +283,7 @@ for (const preset of ['pentagon5', 'square4']) {
   const detWithSub = configured();
   detWithSub.process.detection.enable = false;
   Object.assign(detWithSub.process.detection.track_before_detect, {enable: true, fractional_delay: true});
-  profiles.cleanupDisabledFeatureDependents(detWithSub.process, {includeSubFields: true});
+  profiles.cleanupDisabledFeatureDependents(detWithSub.process);
   assert.equal(detWithSub.process.detection.track_before_detect.enable, false);
   assert.equal(detWithSub.process.detection.track_before_detect.fractional_delay, false);
 
@@ -351,6 +351,67 @@ for (const preset of ['pentagon5', 'square4']) {
   profiles.applyWeakTargetMode(weak, 'two');
   assert.equal(weak.process.detection.track_before_detect.phase_coherent, false,
     'Switching off TBD clears phase_coherent when previously true');
+
+  // beam_tolerance & integration_motion_bins cleanup pass real validateConfig() across every transition.
+  const residentArrayBase = () => {
+    const cfg = configured();
+    cfg.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    cfg.process.reference_synthesis = {...cfg.process.reference_synthesis,
+      mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4]};
+    cfg.capture.device.reference_channel = 0;
+    cfg.capture.device.surveillance_channels = [0, 1, 2, 3, 4];
+    cfg.process.surveillance_fusion = {...cfg.process.surveillance_fusion, mode: 'coherent_beam_bank', beams: 12};
+    profiles.applyWeakTargetMode(cfg, 'eight');
+    qualifyTemporalFixture(cfg);
+    cfg.process.tracker.beam_tolerance = 1;
+    assert.equal(validateConfig(cfg).valid, true, validateConfig(cfg).errors.join('; '));
+    return cfg;
+  };
+  {
+    const cfg = residentArrayBase();
+    cfg.process.tracker.enable = false;
+    profiles.cleanupDisabledFeatureDependents(cfg.process);
+    assert.equal('beam_tolerance' in cfg.process.tracker, false);
+    assert.equal(validateConfig(cfg).valid, true, validateConfig(cfg).errors.join('; '));
+  }
+  {
+    const cfg = residentArrayBase();
+    cfg.process.detection.enable = false;
+    profiles.cleanupDisabledFeatureDependents(cfg.process);
+    assert.equal('beam_tolerance' in cfg.process.tracker, false);
+    assert.equal(validateConfig(cfg).valid, true, validateConfig(cfg).errors.join('; '));
+  }
+  {
+    const cfg = residentArrayBase();
+    cfg.process.detection.track_before_detect.enable = false;
+    profiles.cleanupDisabledFeatureDependents(cfg.process);
+    assert.equal('beam_tolerance' in cfg.process.tracker, false);
+    assert.equal(validateConfig(cfg).valid, true, validateConfig(cfg).errors.join('; '));
+  }
+  {
+    const cfg = residentArrayBase();
+    profiles.applyWeakTargetMode(cfg, 'four');
+    profiles.cleanupDisabledFeatureDependents(cfg.process);
+    assert.equal(cfg.process.tracker.beam_tolerance, 1, '4-CPI resident preserves valid beam_tolerance');
+    assert.equal(validateConfig(cfg).valid, true, validateConfig(cfg).errors.join('; '));
+    profiles.applyWeakTargetMode(cfg, 'off');
+    profiles.cleanupDisabledFeatureDependents(cfg.process);
+    assert.equal('beam_tolerance' in cfg.process.tracker, false);
+    assert.equal(validateConfig(cfg).valid, true, validateConfig(cfg).errors.join('; '));
+  }
+  {
+    const motionCfg = residentArrayBase();
+    profiles.applyWeakTargetMode(motionCfg, 'two_motion');
+    profiles.cleanupDisabledFeatureDependents(motionCfg.process);
+    assert.equal(motionCfg.process.detection.integration_cpis, 2);
+    assert.equal(motionCfg.process.detection.integration_motion_bins, 1);
+    motionCfg.process.detection.integration_cpis = 1;
+    profiles.cleanupDisabledFeatureDependents(motionCfg.process);
+    assert.equal(motionCfg.process.detection.integration_motion_bins, 0,
+      'Non-2-CPI resets orphaned integration_motion_bins');
+    assert.equal(validateConfig(motionCfg).valid, true, validateConfig(motionCfg).errors.join('; '));
+  }
 }
 
 console.log('Composite settings preserve radar intent; incompatible execution choices are refused.');

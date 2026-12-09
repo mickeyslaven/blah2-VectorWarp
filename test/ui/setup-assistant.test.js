@@ -527,15 +527,20 @@ test('Review setup preserves disabled automatic flags without expanding dropdown
     tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
   config.process.detection.enable = false;
   config.process.tracker.enable = false;
-  config.process.tracker.initiate.stationary_clutter = {enable: true, persistence_cpis: 12, max_doppler_hz: 5};
-  config.process.tracker.initiate.doppler_ridge_clutter = {enable: true};
-  config.process.detection.track_before_detect = {
+  Object.assign(config.process.tracker.initiate.stationary_clutter, {enable: true, persistence_cpis: 12, max_doppler_hz: 5});
+  Object.assign(config.process.tracker.initiate.doppler_ridge_clutter, {enable: true});
+  Object.assign(config.process.detection.track_before_detect, {
     enable: true, max_cpis: 8, fractional_delay: true, phase_coherent: true,
     phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2',
     dyadic_expiry_observation: true
-  };
+  });
+  config.process.tracker.initiate.N = 1 + 8 * (config.process.tracker.initiate.M - 1);
+  config.process.tracker.delete = Math.max(config.process.tracker.delete, 7);
   config.process.bearing.enable = true;
-  config.process.bearing.manifold_recorder = {enabled: 'on'};
+  Object.assign(config.process.bearing.manifold_recorder, {enabled: 'on'});
+  config.process.tracker.beam_tolerance = 1;
+  config.process.detection.integration_cpis = 1;
+  config.process.detection.integration_motion_bins = 1;
   config.truth.adsb.enabled = false;
   config.capture.aircraft_clips.enabled = false;
   let refreshes = 0, saves = 0;
@@ -577,10 +582,16 @@ test('Review setup preserves disabled automatic flags without expanding dropdown
   assert.equal(config.process.tracker.initiate.doppler_ridge_clutter.enable, false);
   assert.equal(config.process.bearing.enable, false);
   assert.equal(config.process.bearing.manifold_recorder.enabled, 'off');
+  assert.equal('beam_tolerance' in config.process.tracker, false,
+    'Finish removes deleted beam_tolerance via syncDiffs');
+  assert.equal(config.process.detection.integration_motion_bins, 0);
+  const finishedCheck = validateConfig(config);
+  assert.equal(finishedCheck.valid, true, finishedCheck.errors.join('; '));
 
-  // When detection stays enabled but tracker is disabled, Finish keeps TBD while cleaning tracker dependents.
+  // When detection stays enabled but tracker is disabled, Finish keeps TBD while cleaning tracker dependents & beam_tolerance.
   config.process.detection.enable = true;
   config.process.tracker.enable = false;
+  config.process.tracker.beam_tolerance = 1;
   Object.assign(config.process.detection.track_before_detect, {
     enable: true, max_cpis: 8, phase_coherent: true, dyadic_expiry_observation: true
   });
@@ -600,6 +611,8 @@ test('Review setup preserves disabled automatic flags without expanding dropdown
   assert.equal(config.process.tracker.initiate.stationary_clutter.enable, false);
   assert.equal(config.process.tracker.initiate.doppler_ridge_clutter.enable, false);
   assert.equal(config.process.bearing.enable, false);
+  assert.equal('beam_tolerance' in config.process.tracker, false);
+  assert.equal(validateConfig(config).valid, true, validateConfig(config).errors.join('; '));
   dom.window.close();
 });
 
@@ -671,6 +684,14 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
   target.querySelector('[data-wizard-back]').click();
   assert.equal(target.querySelector('[data-wizard-range]').value, '0.5');
   assert.equal(target.querySelector('[data-wizard-speed]').value, '123.5');
+  // Dispatching only 'change' (without 'input') still marks Step 3 draft dirty so edited values apply.
+  target.querySelector('[data-wizard-range]').value = '10';
+  target.querySelector('[data-wizard-speed]').value = '250';
+  target.querySelector('[data-wizard-speed]').dispatchEvent(new dom.window.Event('change'));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(config.process.ambiguity.delayMax, 134,
+    'Change-only Step 3 edit applies cleanly instead of skipping save as untouchedValid');
   target.querySelector('[data-wizard-close]').click();
 
   // Multi-illuminator lane bottleneck tightens searchWindowLimits.

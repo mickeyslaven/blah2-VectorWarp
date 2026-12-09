@@ -143,6 +143,7 @@ function delayDopplerColorMaximum(grid, floor = 13) {
 
 var lastMaxHoldDisplay = null;
 var pendingMaxHoldDecay = null;
+var maxHoldDecaySave = {saving: false, queuedRate: null};
 var lastLiveRadarFrame = null;
 const MAXHOLD_DECAY_PRESETS = [0, 0.2, 0.5, 1, 2, 5];
 
@@ -150,9 +151,17 @@ function effectiveMaxHoldDecayRate(display) {
   const rate = display?.max_hold_decay_db_per_second;
   const valid = typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 20;
   if (pendingMaxHoldDecay !== null) {
-    if (valid && (rate === pendingMaxHoldDecay.value || rate !== pendingMaxHoldDecay.baseline))
+    if (valid && rate === pendingMaxHoldDecay.value &&
+        !maxHoldDecaySave.saving && maxHoldDecaySave.queuedRate === null) {
       pendingMaxHoldDecay = null;
-    else return pendingMaxHoldDecay.value;
+      return rate;
+    }
+    if (Date.now() >= pendingMaxHoldDecay.expiresAt &&
+        !maxHoldDecaySave.saving && maxHoldDecaySave.queuedRate === null) {
+      pendingMaxHoldDecay = null;
+    } else {
+      return pendingMaxHoldDecay.value;
+    }
   }
   return valid ? rate : 1;
 }
@@ -173,6 +182,41 @@ async function persistMaxHoldDecayRate(rate) {
   const response = await fetch(putUrl, {method: 'PUT', headers, body: JSON.stringify(nextConfig)});
   if (!response?.ok) throw new Error('Unable to save max-hold decay');
   return true;
+}
+
+async function queueMaxHoldDecaySave(rate) {
+  if (maxHoldDecaySave.saving) {
+    maxHoldDecaySave.queuedRate = rate;
+    return;
+  }
+  maxHoldDecaySave.saving = true;
+  try {
+    let targetRate = rate;
+    while (targetRate !== null) {
+      maxHoldDecaySave.queuedRate = null;
+      await persistMaxHoldDecayRate(targetRate);
+      if (typeof invalidateRadarRuntimeConfig === 'function')
+        invalidateRadarRuntimeConfig();
+      if (maxHoldDecaySave.queuedRate !== null && maxHoldDecaySave.queuedRate !== targetRate) {
+        targetRate = maxHoldDecaySave.queuedRate;
+      } else {
+        targetRate = null;
+      }
+    }
+    if (pendingMaxHoldDecay) {
+      const now = Date.now();
+      pendingMaxHoldDecay = {value: pendingMaxHoldDecay.value, confirmedAt: now, expiresAt: now + 5000};
+      if (typeof getRadarRuntimeConfig === 'function')
+        void getRadarRuntimeConfig().catch(() => {});
+    }
+  } finally {
+    maxHoldDecaySave.saving = false;
+    if (maxHoldDecaySave.queuedRate !== null) {
+      const nextRate = maxHoldDecaySave.queuedRate;
+      maxHoldDecaySave.queuedRate = null;
+      void queueMaxHoldDecaySave(nextRate).catch(() => {});
+    }
+  }
 }
 
 function syncMaxHoldDecayOptions(select, activeRate) {
@@ -218,12 +262,11 @@ function updateMaxHoldControls(display) {
     decay.addEventListener('change', () => {
       const nextRate = Number(decay.value);
       if (!Number.isFinite(nextRate) || nextRate < 0 || nextRate > 20) return;
-      const baseline = lastMaxHoldDisplay?.max_hold_decay_db_per_second;
-      pendingMaxHoldDecay = {value: nextRate, baseline: typeof baseline === 'number' ? baseline : 1};
+      pendingMaxHoldDecay = {value: nextRate, confirmedAt: 0, expiresAt: Date.now() + 5000};
       lastMaxHoldDisplay = {...(lastMaxHoldDisplay || {}), max_hold_decay_db_per_second: nextRate};
       if (maxHoldState) maxHoldState.rate = nextRate;
       updateMaxHoldControls(lastMaxHoldDisplay);
-      void persistMaxHoldDecayRate(nextRate).catch(() => {});
+      void queueMaxHoldDecaySave(nextRate).catch(() => {});
     });
     const clear = document.createElement('button');
     clear.type = 'button';
@@ -245,7 +288,9 @@ function updateMaxHoldControls(display) {
     else host.appendChild(bar);
   }
   const activeDisplay = display !== undefined ? display : lastMaxHoldDisplay;
-  const rate = maxHoldState?.rate ?? effectiveMaxHoldDecayRate(activeDisplay);
+  const rate = pendingMaxHoldDecay !== null ?
+    effectiveMaxHoldDecayRate(activeDisplay) :
+    (maxHoldState?.rate ?? effectiveMaxHoldDecayRate(activeDisplay));
   const decay = bar.querySelector('[data-maxhold-decay]');
   if (decay) syncMaxHoldDecayOptions(decay, rate);
   const status = bar.querySelector('[data-maxhold-status]');

@@ -631,5 +631,28 @@ function page(origin, apiOrigin = origin) {
   assert.equal(usrpHealthTarget.hidden, false);
   assert.match(usrpHealthTarget.textContent, /Usrp RF input degraded · input 0: gain 70 dB, p99\.9 92\.0%, clipped 0\.2000%/);
 
+  // invalidateRadarRuntimeConfig forces immediate refresh within the 2-second runtime config cache window.
+  let runtimeDecay = 1;
+  let runtimeReads = 0;
+  const rtPage = page('http://radar.local:9876');
+  const prevFetch = rtPage.context.fetch;
+  rtPage.context.fetch = async (url, options = {}) => {
+    const target = new URL(url, 'http://radar.local:9876');
+    if (target.pathname === '/api/runtime/config') {
+      runtimeReads++;
+      return {ok: true, status: 200, text: async () => JSON.stringify({display: {max_hold_decay_db_per_second: runtimeDecay}})};
+    }
+    return prevFetch(url, options);
+  };
+  assert.equal((await rtPage.context.getRadarRuntimeConfig()).display.max_hold_decay_db_per_second, 1);
+  runtimeDecay = 0;
+  assert.equal((await rtPage.context.getRadarRuntimeConfig()).display.max_hold_decay_db_per_second, 1,
+    'Cached runtime config returns prior value within 2s window');
+  assert.equal(runtimeReads, 1);
+  rtPage.context.invalidateRadarRuntimeConfig();
+  assert.equal((await rtPage.context.getRadarRuntimeConfig()).display.max_hold_decay_db_per_second, 0,
+    'Invalidating runtime cache fetches updated display setting immediately');
+  assert.equal(runtimeReads, 2);
+
   console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector, FDIR status and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

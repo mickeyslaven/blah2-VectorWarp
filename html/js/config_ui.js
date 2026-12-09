@@ -740,7 +740,8 @@ function setValue(path, value) {
     path.slice(0, -1).forEach(key => { target = target[key]; });
     target[path[path.length - 1]] = value;
     const dotted = path.join('.');
-    if (value === undefined && /^capture\.replay\.(recording|acquisition)_sha256$/.test(dotted))
+    if (value === undefined && (/^capture\.replay\.(recording|acquisition)_sha256$/.test(dotted) ||
+        dotted === 'process.tracker.beam_tolerance'))
       delete target[path[path.length - 1]];
     if ((value === true && (dotted === 'process.bearing.enable' ||
       dotted === 'process.detection.track_before_detect.enable' &&
@@ -749,8 +750,9 @@ function setValue(path, value) {
       configProfiles.applyProcessingMode(activeConfig, 'automatic');
     const parentCleanup =
       (dotted === 'process.detection.enable' && value === false) ||
+      (dotted === 'process.detection.integration_cpis') ||
       (dotted === 'process.tracker.enable' && value === false) ||
-      (dotted === 'process.detection.track_before_detect.enable' && value === false) ||
+      dotted === 'process.detection.track_before_detect.enable' ||
       (dotted === 'process.detection.track_before_detect.max_cpis' && value !== 8) ||
       (dotted === 'process.detection.track_before_detect.phase_coherent' && value === false) ||
       dotted === 'process.detection.track_before_detect.phase_coherent_policy' ||
@@ -763,8 +765,7 @@ function setValue(path, value) {
     if (parentCleanup) {
       const before = JSON.stringify(activeConfig.process);
       configProfiles.cleanupDisabledFeatureDependents(activeConfig.process, {
-        replay: activeConfig.capture?.replay?.state === true,
-        includeSubFields: dotted === 'process.detection.enable' && value === false
+        replay: activeConfig.capture?.replay?.state === true
       });
       cleanedChanged = JSON.stringify(activeConfig.process) !== before;
     }
@@ -959,6 +960,10 @@ function updateProcessingControlAvailability(root = document.getElementById('con
         activeConfig.process?.tracker?.initiate?.stationary_clutter?.enable === true) return true;
     if (path === 'process.bearing.enable' &&
         activeConfig.process?.bearing?.enable === true) return true;
+    if (path === 'process.bearing.manifold_recorder.enabled' &&
+        ['on', true].includes(activeConfig.process?.bearing?.manifold_recorder?.enabled)) return true;
+    if (path === 'process.tracker.beam_tolerance' &&
+        activeConfig.process?.tracker?.beam_tolerance !== undefined) return true;
     return (
       path.startsWith('process.bearing.manifold_recorder.') ? available.manifoldRecorder :
       path.startsWith('process.reference_synthesis.') ? available.topology.referenceConstruction.available &&
@@ -1046,6 +1051,8 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   root.querySelectorAll('[data-path="process.bearing.reference_anchor"] option[value="fixed_site_projected"]').forEach(option =>
     disable(option, !available.projectedBearing,
       'Experimental projected bearing requires five channels, confirmed lane geometry, resident covariance bearing, ideal coherent fusion with zero null, and no measured manifold files.'));
+  root.querySelectorAll('[data-path="process.bearing.manifold_recorder.enabled"] option[value="on"]').forEach(option =>
+    disable(option, !available.manifoldRecorder, reasonFor('process.bearing.manifold_recorder.enabled')));
   let note = root.querySelector('#processing-capability-note');
   if (!unavailable) { note?.remove(); return; }
   if (!note) {
@@ -1062,6 +1069,11 @@ function syncProcessControlsInDom(root = document.getElementById('config-fields'
   if (!root || !activeConfig) return;
   root.querySelectorAll('.config-field[data-path^="process."]').forEach(item => {
     const path = item.dataset.path, val = valueAtPath(activeConfig, path);
+    if (val === undefined && path === 'process.tracker.beam_tolerance') {
+      const input = item.querySelector('input');
+      if (input) input.value = '';
+      return;
+    }
     if (Array.isArray(val) || (val !== null && typeof val === 'object') || val === undefined) return;
     const checkbox = item.querySelector('input[type="checkbox"]');
     if (checkbox) { checkbox.checked = Boolean(val); return; }
@@ -1069,7 +1081,10 @@ function syncProcessControlsInDom(root = document.getElementById('config-fields'
     if (select) {
       const auto = capabilities.fieldRules?.[path]?.type === 'autoBoolean';
       select.value = auto && typeof val === 'boolean' ? (val ? 'on' : 'off') : String(val);
+      return;
     }
+    const input = item.querySelector('input');
+    if (input && typeof val === 'number') input.value = String(val);
   });
   const recovery = root.querySelector('[data-processing-control="recovery-mode"]');
   if (recovery) {
@@ -2018,10 +2033,13 @@ function typedInput(value, path) {
     if (rule.max !== undefined) input.max = rule.max / scale;
     if (rateCapabilities?.min !== undefined) input.min = rateCapabilities.min / scale;
     if (rateCapabilities?.max !== undefined) input.max = rateCapabilities.max / scale;
-    input.required = true;
-    input.value = value / scale;
+    const optionalBeamTolerance = key === 'process.tracker.beam_tolerance';
+    input.required = !optionalBeamTolerance;
+    if (optionalBeamTolerance) input.placeholder = 'Optional (blank removes)';
+    input.value = value == null ? '' : value / scale;
     input.addEventListener('input', () => {
-      setValue(path, input.value === '' ? null : configProfiles.scaledInputNumber(input.value, scale));
+      setValue(path, input.value === '' ? (optionalBeamTolerance ? undefined : null) :
+        configProfiles.scaledInputNumber(input.value, scale));
     });
     if (presentation) {
       const wrapper = document.createElement('div');

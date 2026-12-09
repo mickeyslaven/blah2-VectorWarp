@@ -276,7 +276,7 @@
     return config;
   }
 
-  function cleanupDisabledFeatureDependents(processConfig, {replay = false, includeSubFields = false} = {}) {
+  function cleanupDisabledFeatureDependents(processConfig, {replay = false} = {}) {
     if (!object(processConfig)) return processConfig;
     const detection = object(processConfig.detection) ? processConfig.detection : null;
     const tbd = detection && object(detection.track_before_detect) ? detection.track_before_detect : null;
@@ -288,8 +288,10 @@
       if (tracker && tracker.enable === true) tracker.enable = false;
       if (bearing && object(bearing.manifold_recorder) && ['on', true].includes(bearing.manifold_recorder.enabled))
         bearing.manifold_recorder.enabled = typeof bearing.manifold_recorder.enabled === 'string' ? 'off' : false;
-      if (includeSubFields && tbd && tbd.enable === true) tbd.enable = false;
+      if (tbd && tbd.enable === true) tbd.enable = false;
     }
+    if (detection && (detection.integration_cpis ?? 1) !== 2 && (detection.integration_motion_bins ?? 0) > 0)
+      detection.integration_motion_bins = 0;
     if (tracker?.enable === false) {
       if (initiate && object(initiate.stationary_clutter) && initiate.stationary_clutter.enable === true)
         initiate.stationary_clutter.enable = false;
@@ -319,6 +321,12 @@
           tbd.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2') &&
           tbd.dyadic_expiry_observation === true)
         tbd.dyadic_expiry_observation = false;
+    }
+    if (tracker && Object.prototype.hasOwnProperty.call(tracker, 'beam_tolerance')) {
+      if (detection?.enable === false || tracker.enable === false || tbd?.enable !== true ||
+          (tbd.max_cpis !== undefined && ![4, 8].includes(tbd.max_cpis)) ||
+          processConfig.surveillance_fusion?.mode === 'noncoherent')
+        delete tracker.beam_tolerance;
     }
     if (initiate && object(initiate.doppler_ridge_clutter) && initiate.doppler_ridge_clutter.enable === true) {
       const accel = processConfig.performance?.acceleration ?? 'auto';

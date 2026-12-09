@@ -683,9 +683,11 @@
           hintNode.classList.toggle('warning', hint.warning);
         }
       };
-      cpiInput?.addEventListener('input', syncSearchHint);
-      rangeInput?.addEventListener('input', syncSearchHint);
-      speedInput?.addEventListener('input', syncSearchHint);
+      ['input', 'change'].forEach(eventName => {
+        cpiInput?.addEventListener(eventName, syncSearchHint);
+        rangeInput?.addEventListener(eventName, syncSearchHint);
+        speedInput?.addEventListener(eventName, syncSearchHint);
+      });
     }
     dialog.querySelector('[data-wizard-next]').addEventListener('click', async event => {
       if (wizardBusy) return;
@@ -828,24 +830,29 @@
         const enableTracker = automatic.detection && automatic.tracker;
         api.set(['process','detection','enable'], enableDetection);
         api.set(['process','tracker','enable'], enableTracker);
-        if (!enableDetection || !enableTracker) {
-          const nextProcess = JSON.parse(JSON.stringify(config.process || {}));
-          nextProcess.detection = {...(nextProcess.detection || {}), enable: enableDetection};
-          nextProcess.tracker = {...(nextProcess.tracker || {}), enable: enableTracker};
-          configProfiles.cleanupDisabledFeatureDependents(nextProcess, {
-            replay: config.capture?.replay?.state === true,
-            includeSubFields: !enableDetection
-          });
-          const syncDiffs = (cur, nextObj, prefix) => {
-            if (!nextObj || typeof nextObj !== 'object' || Array.isArray(nextObj)) return;
-            for (const [k, v] of Object.entries(nextObj)) {
-              if (v !== null && typeof v === 'object' && !Array.isArray(v))
-                syncDiffs(cur?.[k], v, [...prefix, k]);
-              else if (cur?.[k] !== v) api.set([...prefix, k], v);
+        const nextProcess = JSON.parse(JSON.stringify(config.process || {}));
+        nextProcess.detection = {...(nextProcess.detection || {}), enable: enableDetection};
+        nextProcess.tracker = {...(nextProcess.tracker || {}), enable: enableTracker};
+        configProfiles.cleanupDisabledFeatureDependents(nextProcess, {
+          replay: config.capture?.replay?.state === true
+        });
+        const syncDiffs = (cur, nextObj, prefix) => {
+          if (!nextObj || typeof nextObj !== 'object' || Array.isArray(nextObj)) return;
+          for (const [k, v] of Object.entries(nextObj)) {
+            if (v !== null && typeof v === 'object' && !Array.isArray(v))
+              syncDiffs(cur?.[k], v, [...prefix, k]);
+            else if (cur?.[k] !== v) api.set([...prefix, k], v);
+          }
+          if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
+            for (const k of Object.keys(cur)) {
+              if (!Object.prototype.hasOwnProperty.call(nextObj, k)) {
+                api.set([...prefix, k], undefined);
+                delete cur[k];
+              }
             }
-          };
-          syncDiffs(config.process, nextProcess, ['process']);
-        }
+          }
+        };
+        syncDiffs(config.process, nextProcess, ['process']);
         api.set(['truth','adsb','enabled'], automatic.adsb);
         if (config.capture?.aircraft_clips)
           api.set(['capture','aircraft_clips','enabled'], automatic.clips);
