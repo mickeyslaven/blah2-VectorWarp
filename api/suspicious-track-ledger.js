@@ -32,7 +32,38 @@ const DEFAULTS = Object.freeze({gapMs: 3000, coincidenceSlopMs: 3000,
   maximumActiveTracks: 512, maximumRetainedTracks: 512,
   maximumEvents: 256, maximumTotalSamples: 100000, maximumCandidateTracks: 128,
   maximumFileBytes: 32 * 1024 * 1024, coincidenceIntervalMs: 1000,
-  persistIntervalMs: 30000});
+  persistIntervalMs: 300000});
+
+const SAMPLE_FIELDS = ['timestamp', 'state', 'measured', 'delay_km', 'doppler_hz',
+  'association_count', 'confidence', 'snr_db', 'capture_epoch',
+  'capture_first_sample', 'capture_end_sample'];
+
+function encodeTrackSamples(samples) {
+  if (!Array.isArray(samples) || !samples.length) return [];
+  const out = new Array(samples.length);
+  for (let i = 0; i < samples.length; ++i) {
+    const s = samples[i];
+    out[i] = [s.timestamp, s.state, s.measured ? 1 : 0, s.delay_km, s.doppler_hz,
+      s.association_count ?? null, s.confidence ?? null, s.snr_db ?? null,
+      s.capture_epoch ?? null, s.capture_first_sample ?? null, s.capture_end_sample ?? null];
+  }
+  return out;
+}
+
+function decodeTrackSamples(samples) {
+  if (!Array.isArray(samples) || !samples.length) return [];
+  if (!Array.isArray(samples[0])) return samples;
+  const out = new Array(samples.length);
+  for (let i = 0; i < samples.length; ++i) {
+    const row = samples[i];
+    if (!Array.isArray(row)) { out[i] = row; continue; }
+    out[i] = {timestamp: row[0], state: row[1], measured: row[2] === 1 || row[2] === true,
+      delay_km: row[3], doppler_hz: row[4], association_count: row[5] ?? null,
+      confidence: row[6] ?? null, snr_db: row[7] ?? null, capture_epoch: row[8] ?? null,
+      capture_first_sample: row[9] ?? null, capture_end_sample: row[10] ?? null};
+  }
+  return out;
+}
 
 function publicTrack(track, includeSamples = true) {
   const measured = track.samples.filter(sample => sample.measured !== false);
@@ -63,6 +94,8 @@ class SuspiciousTrackLedger {
       evicted_retained_tracks: 0, evicted_events: 0, persistence_errors: 0};
     this.lastPersistAt = 0;
     this.lastCoincidenceAt = 0;
+    this._dirty = false;
+    this._persisting = false;
     this.closed = false;
     this.load();
   }
@@ -72,7 +105,9 @@ class SuspiciousTrackLedger {
     try {
       const value = JSON.parse(fs.readFileSync(this.filename, 'utf8'));
       if (value?.schema !== 'vectorwarp-suspicious-track-ledger-v1') return;
-      this.retained = Array.isArray(value.retained_tracks) ? value.retained_tracks : [];
+      this.retained = Array.isArray(value.retained_tracks) ?
+        value.retained_tracks.map(track => track && Array.isArray(track.samples) ?
+          {...track, samples: decodeTrackSamples(track.samples)} : track) : [];
       this.events = Array.isArray(value.events) ? value.events : [];
       this.assessments = new Map((value.assessments || []).map(item => [item.event_id, item]));
       Object.assign(this.counters, value.counters || {});
@@ -164,7 +199,10 @@ class SuspiciousTrackLedger {
     const track = this.active.get(key);
     if (!track) return;
     this.active.delete(key);
-    if (this.eligible(track)) this.retained.push(publicTrack(track));
+    if (this.eligible(track)) {
+      this.retained.push(publicTrack(track));
+      this._dirty = true;
+    }
   }
 
   sameSiteEvidence(left, right) {
@@ -237,6 +275,7 @@ class SuspiciousTrackLedger {
           event.same_site_consistency.push({channels: [left.channel, right.channel], ...sameSite});
         event.evidence_class = event.distinct_transmitter_sites.length >= 2 ?
           'multiple-distinct-bistatic-geometries' : 'co-sited-frequency-corroboration';
+        this._dirty = true;
       }
     this.enforceBounds();
   }
@@ -245,7 +284,7 @@ class SuspiciousTrackLedger {
     if (!this.events.some(event => event.event_id === eventIdValue)) return false;
     const row = {event_id: eventIdValue, assessed_at: this.now(),
       role: 'post-inference-evaluation-only', assessment: clone(assessment)};
-    this.assessments.set(eventIdValue, row); this.maybePersist(true); return true;
+    this.assessments.set(eventIdValue, row); this._dirty = true; this.maybePersist(true); return true;
   }
 
   enforceBounds() {
@@ -283,28 +322,68 @@ class SuspiciousTrackLedger {
       assessments: clone([...this.assessments.values()])};
   }
 
+  serializeForDisk() {
+    const encodeTrack = track => ({...track, samples: encodeTrackSamples(track.samples)});
+    const buildPayload = () => {
+      const tracks = [];
+      for (let i = 0; i < this.retained.length; ++i) tracks.push(encodeTrack(this.retained[i]));
+      for (const track of this.active.values())
+        if (this.eligible(track)) tracks.push(encodeTrack(publicTrack(track, true)));
+      return `${JSON.stringify({schema: 'vectorwarp-suspicious-track-ledger-v1',
+        sample_format: 'tuple-v1', sample_fields: SAMPLE_FIELDS,
+        selection_policy: 'truth-blind-radar-kinematics-and-cross-illuminator-consistency',
+        decision_effect: 'observation-only', bounds: this.options,
+        counters: this.counters, active_track_lifecycles: this.active.size,
+        retained_tracks: tracks, events: this.events,
+        assessments: [...this.assessments.values()]})}\n`;
+    };
+    let serialized = buildPayload();
+    while (Buffer.byteLength(serialized) > this.options.maximumFileBytes &&
+        (this.retained.length || this.active.size)) {
+      if (this.retained.length) {
+        this.retained.shift(); this.counters.evicted_retained_tracks += 1;
+      } else {
+        const oldest = [...this.active.entries()]
+          .sort((a, b) => a[1].last_at - b[1].last_at)[0];
+        this.active.delete(oldest[0]); this.counters.evicted_active_tracks += 1;
+      }
+      serialized = buildPayload();
+    }
+    return serialized;
+  }
+
   maybePersist(force = false) {
-    if (!this.filename || this.closed || !force && this.now() - this.lastPersistAt <
-        this.options.persistIntervalMs) return;
+    if (!this.filename || this.closed) return;
+    if (!force && (!this._dirty || this._persisting ||
+        this.now() - this.lastPersistAt < this.options.persistIntervalMs)) return;
+    if (!force && fs.promises?.writeFile) {
+      this._persisting = true;
+      this._dirty = false;
+      this.lastPersistAt = this.now();
+      let serialized;
+      try { serialized = this.serializeForDisk(); }
+      catch (_) { this._persisting = false; this.counters.persistence_errors += 1; return; }
+      const temporary = `${this.filename}.${process.pid}.bg.tmp`;
+      void (async () => {
+        try {
+          await fs.promises.mkdir(path.dirname(this.filename), {recursive: true});
+          await fs.promises.writeFile(temporary, serialized, {encoding: 'utf8', mode: 0o600});
+          if (this.closed) { await fs.promises.rm(temporary, {force: true}).catch(() => {}); return; }
+          await fs.promises.rename(temporary, this.filename);
+        } catch (_) { this.counters.persistence_errors += 1; }
+        finally { this._persisting = false; }
+      })();
+      return;
+    }
     try {
       fs.mkdirSync(path.dirname(this.filename), {recursive: true});
       const temporary = `${this.filename}.${process.pid}.tmp`;
-      let serialized = `${JSON.stringify(this.snapshot({includeSamples: true}))}\n`;
-      while (Buffer.byteLength(serialized) > this.options.maximumFileBytes &&
-          (this.retained.length || this.active.size)) {
-        if (this.retained.length) {
-          this.retained.shift(); this.counters.evicted_retained_tracks += 1;
-        } else {
-          const oldest = [...this.active.entries()]
-            .sort((a, b) => a[1].last_at - b[1].last_at)[0];
-          this.active.delete(oldest[0]); this.counters.evicted_active_tracks += 1;
-        }
-        serialized = `${JSON.stringify(this.snapshot({includeSamples: true}))}\n`;
-      }
+      const serialized = this.serializeForDisk();
       fs.writeFileSync(temporary, serialized,
         {encoding: 'utf8', mode: 0o600});
       fs.renameSync(temporary, this.filename);
       this.lastPersistAt = this.now();
+      this._dirty = false;
     } catch (_) { this.counters.persistence_errors += 1; }
   }
 
