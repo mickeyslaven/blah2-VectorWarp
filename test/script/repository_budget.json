@@ -21256,6 +21256,146 @@
       "purpose": "Enable VK_KHR_global_priority (VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR with graceful fallback) in VulkanBackend compute devices to shield radar CPIs from desktop/browser GPU preemption, parallelize folded SpectrumAnalyser block reduction across up to 4 threads, and overlap directFloatCapture multi-illuminator spectrum folding asynchronously with GPU radar execution to eliminate the periodic 22-24 ms capture_prepare stall.",
       "rejected_reuse": "Dropping reference spectrum publication would lose UI passband visibility; overlapping the read-only directFloatCapture buffer with GPU radar execution preserves exact spectrum output at 0 ms critical-path cost.",
       "cleanup_plan": "Monitor live HomePortal and HP CPI p95/p99/max distributions to confirm steady-state spike elimination."
+    },
+    {
+      "changes": {
+        "context_characters:configuration-policy": [
+          239639,
+          239652
+        ],
+        "context_characters:installation": [
+          190567,
+          191218
+        ],
+        "context_characters:operational-tools/contracts": [
+          958372,
+          960092
+        ],
+        "context_characters:production": [
+          10032999,
+          10046567
+        ],
+        "context_characters:ui-insights/contracts": [
+          136374,
+          138081
+        ],
+        "context_characters:ui-presentation": [
+          364641,
+          367212
+        ],
+        "context_characters:ui-presentation/contracts": [
+          755125,
+          765458
+        ],
+        "context_characters:ui-settings": [
+          294227,
+          302853
+        ],
+        "context_characters:ui-shared": [
+          140943,
+          142650
+        ],
+        "context_lines:installation": [
+          3722,
+          3739
+        ],
+        "context_lines:operational-tools/contracts": [
+          17508,
+          17538
+        ],
+        "context_lines:production": [
+          185634,
+          185862
+        ],
+        "context_lines:ui-insights/contracts": [
+          2518,
+          2548
+        ],
+        "context_lines:ui-presentation": [
+          4525,
+          4578
+        ],
+        "context_lines:ui-presentation/contracts": [
+          11976,
+          12134
+        ],
+        "context_lines:ui-settings": [
+          4947,
+          5075
+        ],
+        "context_lines:ui-shared": [
+          2605,
+          2635
+        ],
+        "context_tokens:configuration-policy": [
+          57672,
+          57676
+        ],
+        "context_tokens:installation": [
+          49957,
+          50121
+        ],
+        "context_tokens:operational-tools/contracts": [
+          234280,
+          234690
+        ],
+        "context_tokens:production": [
+          2544949,
+          2548217
+        ],
+        "context_tokens:ui-insights/contracts": [
+          35508,
+          35914
+        ],
+        "context_tokens:ui-presentation": [
+          108926,
+          109593
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          200746,
+          203179
+        ],
+        "context_tokens:ui-settings": [
+          74805,
+          76832
+        ],
+        "context_tokens:ui-shared": [
+          36721,
+          37127
+        ],
+        "lines:html": [
+          16501,
+          16712
+        ],
+        "lines:services": [
+          667,
+          684
+        ],
+        "oversized_bytes:html/js/common.js": [
+          136510,
+          138217
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          209201,
+          210731
+        ],
+        "oversized_bytes:html/lib/blah2.css": [
+          158485,
+          158860
+        ],
+        "oversized_lines:html/js/common.js": [
+          2518,
+          2548
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          3791,
+          3815
+        ]
+      },
+      "owner": "User feedback fixes: degraded streaming, Setup Assistant S-band limits, Max Hold controls & report-relay 422s, 2026-12-08",
+      "purpose": "Treat degraded live radar as streaming across restart monitor, diagnostics, GPU summary, and error reporting; distinguish non-RF tracking degradation in the header pill; compute feasible km range limits and preserve Step 3 drafts in Setup Assistant; surface visible Max-hold decay help and live decay/Clear hold controls on /display/signal?view=maxhold; fix report-relay 4-part version/zero-value/routeName 422s and flush comments on Copy report.",
+      "rejected_reuse": "Clamping only in backend validation leaves Setup Assistant users guessing sample limits; hiding degraded status behind stale errors stalls B210 config changes for 130s; running IPv4 regex on structured version fields breaks UHD 4.6.0.0 and WSL2 kernels.",
+      "cleanup_plan": "Keep UI copy, asset cache contract, and report-relay schema synchronized via the new CI regression tests."
     }
   ],
   "context_snapshot": {

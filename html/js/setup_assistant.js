@@ -46,6 +46,53 @@
       dopplerMax: Math.ceil((2 * speedMps * frequency / c) / 10) * 10,
       kmPerBin};
   }
+  function searchWindowLimits(config, speedMps, cpi = config.process?.data?.cpi) {
+    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? config.capture?.fs),
+      frequency = Number(config.capture?.fc),
+      cpiSeconds = Number(cpi);
+    if (!(sampleRate > 0) || !(frequency > 0) || !(speedMps > 0) || !(cpiSeconds > 0)) return null;
+    const kmPerBin = c / sampleRate / 1000;
+    const dopplerMax = Math.ceil((2 * speedMps * frequency / c) / 10) * 10;
+    const cpiSamples = Math.round(cpiSeconds * sampleRate);
+    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / sampleRate)));
+    const dopplerBins = 1 + 2 * positiveSteps;
+    if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
+      return {valid: false, sampleRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
+        dopplerBins, correlationSamples: 0, maxDelayBins: 0, maxRangeKm: 0};
+    const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+    const maxDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    let maxRangeKm = 0;
+    if (maxDelayBins >= 2) {
+      const exactKm = maxDelayBins * kmPerBin / 2;
+      if (exactKm >= 1) {
+        maxRangeKm = Math.floor(exactKm);
+        while (maxRangeKm > 1 && Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm -= 1;
+      } else {
+        maxRangeKm = Math.floor(exactKm * 10) / 10;
+        while (maxRangeKm > 0.1 && Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins)
+          maxRangeKm = Math.round((maxRangeKm - 0.1) * 10) / 10;
+      }
+      if (Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm = 0;
+    }
+    return {valid: maxDelayBins >= 2 && maxRangeKm > 0, sampleRate, frequency, cpiSeconds,
+      kmPerBin, dopplerMax, dopplerBins, correlationSamples, maxDelayBins, maxRangeKm};
+  }
+  function searchWindowHint(config, cpiValue, rangeValue, speedValue) {
+    const cpiSeconds = Number(cpiValue), rangeKm = Number(rangeValue), speedMps = Number(speedValue);
+    const limits = searchWindowLimits(config, speedMps, cpiSeconds);
+    if (!limits) return {warning: false, limits: null,
+      text: 'Enter CPI, maximum range (km), and maximum speed (m/s) to set delay and Doppler limits.'};
+    const fcMhz = (limits.frequency / 1e6).toFixed(1);
+    const fsMsps = (limits.sampleRate / 1e6).toFixed(2);
+    if (!limits.valid) return {warning: true, limits,
+      text: `At ${fcMhz} MHz and ${fsMsps} MS/s, ±${limits.dopplerMax} Hz leaves too few delay samples. Lower max speed, raise sample rate, or adjust CPI.`};
+    const result = searchWindow(config, rangeKm, speedMps);
+    if (result && result.delayMax > limits.maxDelayBins) return {warning: true, limits,
+      text: `${rangeKm} km needs ${result.delayMax} samples, exceeding the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit at ${fcMhz} MHz, ${fsMsps} MS/s, ±${limits.dopplerMax} Hz. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`};
+    const current = result ? `${rangeKm} km (${result.delayMax} samples), ±${result.dopplerMax} Hz · ` : '';
+    return {warning: false, limits,
+      text: `${current}Max ${limits.maxRangeKm} km (${limits.maxDelayBins} samples) at ${fcMhz} MHz, ${fsMsps} MS/s, ${cpiSeconds} s CPI.`};
+  }
   let wizardOpen = false;
   let wizardStep = 0;
   const wizardVisited = new Set();
@@ -54,6 +101,7 @@
   let wizardNotice = '';
   let wizardAutomatic = null;
   let wizardSnapshot = null;
+  let wizardSearchDraft = null;
   let setupQueryHandled = false;
 
   function receiverTransitionConflicts(config) {
@@ -162,7 +210,17 @@
         site('tx', 'Illuminator site');
       return `<h2>Locate the receiver and illuminator</h2><div class="setup-wizard-sites">${site('rx', 'Receiver site')}${txPanel}</div>`;
     }
-    if (index === 3) return `<h2 title="Range and speed set the delay and Doppler limits.">Choose the radar search</h2><div class="setup-wizard-fields"><label class="setup-wizard-field">CPI (seconds)<input data-wizard-cpi type="number" min="0.01" step="0.01" value="${valueAttr(config.process?.data?.cpi)}"></label><label class="setup-wizard-field">Maximum range (km)<input data-wizard-range type="number" min="1" max="1000" value="50"></label><label class="setup-wizard-field">Maximum speed (m/s)<input data-wizard-speed type="number" min="10" max="3000" value="300"></label></div>`;
+    if (index === 3) {
+      const cpiValue = wizardSearchDraft ? wizardSearchDraft.cpi : config.process?.data?.cpi;
+      const speedValue = wizardSearchDraft ? wizardSearchDraft.speedMps : 300;
+      const limits = searchWindowLimits(config, Number(speedValue), Number(cpiValue));
+      const rangeValue = wizardSearchDraft ? wizardSearchDraft.rangeKm :
+        (limits?.valid ? Math.min(50, limits.maxRangeKm) : 50);
+      const maxRangeAttr = limits?.valid ? limits.maxRangeKm : 1000;
+      const minRangeAttr = limits?.valid && limits.maxRangeKm < 1 ? 0.1 : 1;
+      const hint = searchWindowHint(config, cpiValue, rangeValue, speedValue);
+      return `<h2 title="Range and speed set the delay and Doppler limits.">Choose the radar search</h2><div class="setup-wizard-fields"><label class="setup-wizard-field">CPI (seconds)<input data-wizard-cpi type="number" min="0.01" step="0.01" value="${valueAttr(cpiValue)}"></label><label class="setup-wizard-field">Maximum range (km)<input data-wizard-range type="number" min="${minRangeAttr}" max="${maxRangeAttr}" step="any" value="${valueAttr(rangeValue)}"></label><label class="setup-wizard-field">Maximum speed (m/s)<input data-wizard-speed type="number" min="10" max="3000" value="${valueAttr(speedValue)}"></label></div><p class="setup-wizard-hint${hint.warning ? ' warning' : ''}" data-wizard-search-hint>${escape(hint.text)}</p>`;
+    }
     if (index === 4) return `<h2>Review storage</h2><div class="setup-wizard-summary"><strong>Storage estimate</strong><span>${estimate.clipLabel}</span><span>Manual IQ: ${formatBytes(estimate.manualHour)} per hour</span><span>Aircraft clip: about ${formatBytes(estimate.clip)} each</span></div>`;
     const checks = wizardChecks(config, profiles).slice(0, 5);
     const automatic = wizardAutomatic || recommendedAutomatic();
@@ -185,7 +243,7 @@
     target.appendChild(dialog);
     const close = (revert = false) => {
       const snapshot = wizardSnapshot;
-      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardError = '';
+      wizardOpen = false; wizardAutomatic = null; wizardSnapshot = null; wizardSearchDraft = null; wizardError = '';
       if (typeof dialog.close === 'function') dialog.close(); dialog.remove();
       if (revert && snapshot && typeof api.restoreDraft === 'function') api.restoreDraft(snapshot);
       target.querySelector('[data-start-setup]')?.focus();
@@ -193,6 +251,7 @@
     dialog.querySelector('[data-wizard-close]').addEventListener('click', () => close(true));
     dialog.querySelector('[data-wizard-receiver]')?.addEventListener('change', event => {
       wizardError = '';
+      wizardSearchDraft = null;
       api.switchReceiver(event.currentTarget.value);
     });
     dialog.querySelector('[data-wizard-adapt-receiver]')?.addEventListener('click', () => {
@@ -226,6 +285,27 @@
     dialog.querySelector('[data-wizard-back]')?.addEventListener('click', () => {
       wizardStep -= 1; render(target, api);
     });
+    if (wizardStep === 3) {
+      const cpiInput = dialog.querySelector('[data-wizard-cpi]');
+      const rangeInput = dialog.querySelector('[data-wizard-range]');
+      const speedInput = dialog.querySelector('[data-wizard-speed]');
+      const hintNode = dialog.querySelector('[data-wizard-search-hint]');
+      const syncSearchHint = () => {
+        wizardSearchDraft = {cpi: cpiInput.value, rangeKm: rangeInput.value, speedMps: speedInput.value};
+        const hint = searchWindowHint(config, cpiInput.value, rangeInput.value, speedInput.value);
+        if (hint.limits?.valid) {
+          rangeInput.max = String(hint.limits.maxRangeKm);
+          rangeInput.min = String(hint.limits.maxRangeKm < 1 ? 0.1 : 1);
+        }
+        if (hintNode) {
+          hintNode.textContent = hint.text;
+          hintNode.classList.toggle('warning', hint.warning);
+        }
+      };
+      cpiInput?.addEventListener('input', syncSearchHint);
+      rangeInput?.addEventListener('input', syncSearchHint);
+      speedInput?.addEventListener('input', syncSearchHint);
+    }
     dialog.querySelector('[data-wizard-next]').addEventListener('click', async event => {
       if (wizardBusy) return;
       wizardBusy = true; wizardError = '';
@@ -248,6 +328,7 @@
       } else if (wizardStep === 1) {
         api.set(['capture','fc'], configProfiles.scaledInputNumber(dialog.querySelector('[data-wizard-fc]').value, 1e6));
         api.set(['capture','fs'], configProfiles.scaledInputNumber(dialog.querySelector('[data-wizard-fs]').value, 1e6));
+        wizardSearchDraft = null;
         wizardVisited.add(1);
       } else if (wizardStep === 2) {
         dialog.querySelectorAll('[data-site]').forEach(input => {
@@ -256,9 +337,31 @@
         });
         wizardVisited.add(2);
       } else if (wizardStep === 3) {
-        api.set(['process','data','cpi'], Number(dialog.querySelector('[data-wizard-cpi]').value));
-        const result = searchWindow(config, Number(dialog.querySelector('[data-wizard-range]').value), Number(dialog.querySelector('[data-wizard-speed]').value));
-        if (result) { api.set(['process','ambiguity','delayMax'], result.delayMax); api.set(['process','ambiguity','dopplerMin'], -result.dopplerMax); api.set(['process','ambiguity','dopplerMax'], result.dopplerMax); }
+        const cpiRaw = dialog.querySelector('[data-wizard-cpi]').value;
+        const rangeRaw = dialog.querySelector('[data-wizard-range]').value;
+        const speedRaw = dialog.querySelector('[data-wizard-speed]').value;
+        wizardSearchDraft = {cpi: cpiRaw, rangeKm: rangeRaw, speedMps: speedRaw};
+        const cpiValue = Number(cpiRaw), rangeKm = Number(rangeRaw), speedMps = Number(speedRaw);
+        const limits = searchWindowLimits(config, speedMps, cpiValue);
+        const result = searchWindow(config, rangeKm, speedMps);
+        if (limits && !limits.valid)
+          throw new Error(`Maximum speed ${speedMps} m/s (±${limits.dopplerMax} Hz) leaves too few delay samples for this frequency, sample rate, and CPI. Lower max speed or raise sample rate.`);
+        if (limits && result && result.delayMax > limits.maxDelayBins)
+          throw new Error(`Maximum range ${rangeKm} km (${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit for this frequency, sample rate, and speed. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`);
+        api.set(['process','data','cpi'], cpiValue);
+        if (result) {
+          if (limits && config.process?.ambiguity &&
+              (Number(config.process.ambiguity.delayMin) <= -limits.correlationSamples ||
+               Number(config.process.ambiguity.delayMin) >= result.delayMax))
+            api.set(['process','ambiguity','delayMin'], Math.min(0, Math.max(1 - limits.correlationSamples, Number(config.process.ambiguity.delayMin) || 0)));
+          api.set(['process','ambiguity','delayMax'], result.delayMax);
+          api.set(['process','ambiguity','dopplerMin'], -result.dopplerMax);
+          api.set(['process','ambiguity','dopplerMax'], result.dopplerMax);
+          if (config.process?.detection && Number(config.process.detection.minDelay) > result.delayMax)
+            api.set(['process','detection','minDelay'], result.delayMax);
+          if (config.process?.detection && Number(config.process.detection.minDoppler) > result.dopplerMax)
+            api.set(['process','detection','minDoppler'], result.dopplerMax);
+        }
         wizardVisited.add(3);
       } else if (wizardStep === 4) {
         wizardVisited.add(4);
@@ -282,6 +385,7 @@
         if (saved === false) throw new Error(api.saveError?.() ||
           'This step could not be saved. Correct the highlighted setting and try again.');
         wizardSnapshot = JSON.parse(JSON.stringify(api.getConfig()));
+        if (wizardStep === 3) wizardSearchDraft = null;
         wizardStep += 1;
         api.refresh();
       }
@@ -357,9 +461,9 @@
     }
     mountWizard(target, api);
   }
-  root.VectorWarpSetupAssistant = {render, recordingEstimate, searchWindow, gpuActive,
-    receiverHardwareReady, wizardChecks};
+  root.VectorWarpSetupAssistant = {render, recordingEstimate, searchWindow, searchWindowLimits,
+    gpuActive, receiverHardwareReady, wizardChecks};
   if (typeof module !== 'undefined' && module.exports)
-    module.exports = {render, recordingEstimate, searchWindow, gpuActive,
+    module.exports = {render, recordingEstimate, searchWindow, searchWindowLimits, gpuActive,
       receiverHardwareReady, wizardChecks};
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -7,7 +7,7 @@ const {getDeviceProfiles, validateConfig, FIELD_RULES} =
   require('../../api/config-manager.js');
 const {applyDeviceProfile, metadata: fieldMetadata, normalizeKrakenChannels, receiverFeatureCapabilities,
   receiverSpecificProcessPath, adsbExchangeId, adsbPublicSource, upstreamRestartError,
-  accelerationSummary, receiverSaveMessage, receiverSaveDetails, CONFIG_SAVE_TIMEOUT_MS,
+  accelerationSummary, isRadarStreaming, radarDegradedMessage, receiverSaveMessage, receiverSaveDetails, CONFIG_SAVE_TIMEOUT_MS,
   MEASURED_GAIN_SAVE_TIMEOUT_MS} =
   require('../../html/js/config_ui.js');
 const metadata = (path, receiver) => fieldMetadata(path, receiver, FIELD_RULES);
@@ -23,9 +23,18 @@ assert.ok(MEASURED_GAIN_SAVE_TIMEOUT_MS >= MAX_AUTOMATIC_GAIN_MS + 15000,
 const base = require('../../api/config-store').configurationForReceiver('Kraken');
 const clone = value => JSON.parse(JSON.stringify(value));
 assert.equal(accelerationSummary({active: 'vulkan', device: 'RTX 4050'}, 'receiving'), 'GPU: RTX 4050');
+assert.equal(accelerationSummary({active: 'vulkan', device: 'Intel UHD'}, 'degraded'), 'GPU: Intel UHD');
 assert.equal(accelerationSummary({active: 'vulkan', device: 'RTX 4050'}, 'stale'), 'Waiting for radar');
 assert.equal(accelerationSummary({active: 'cpu', reason: 'Driver missing'}, 'receiving'), 'CPU — Driver missing');
 assert.equal(accelerationSummary(null, 'receiving'), 'Not reported');
+assert.equal(isRadarStreaming('receiving'), true);
+assert.equal(isRadarStreaming('degraded'), true);
+assert.equal(isRadarStreaming('stale'), false);
+assert.equal(isRadarStreaming('no-data'), false);
+assert.match(radarDegradedMessage({radar: 'degraded', featureDiagnostics: {
+  trackingPerformance: {status: 'degraded', reasons: ['primary sustained 34 candidates for 0 operational tracks.']}}}),
+  /receiving frames.*primary sustained 34 candidates/);
+assert.doesNotMatch(radarDegradedMessage({radar: 'degraded'}), /stale/i);
 assert.equal(metadata(['truth'])[0], 'ADS-B');
 assert.equal(metadata(['truth', 'adsb'])[0], 'ADS-B');
 assert.equal(metadata(['truth', 'adsb', 'enabled'])[0], 'Show ADS-B');

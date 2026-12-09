@@ -67,7 +67,7 @@ function compositeField(title, description, control, path, fieldState = null) {
   const copy = document.createElement('div'); copy.className = 'config-field-copy';
   const label = document.createElement('label'); label.textContent = title;
   const help = document.createElement('small'); help.textContent = description;
-  help.hidden = true;
+  help.hidden = path !== 'display.max_hold_decay_db_per_second';
   copy.title = description;
   copy.append(label, help);
   const controls = control.matches?.('input, select') ? [control] : control.querySelectorAll('input, select');
@@ -2565,11 +2565,13 @@ async function monitorRadarRestart(previousState) {
       state.loadedRevision === configRevision;
     const radarReconnected = state && state.restart?.state === 'command-complete' &&
       state.timestampConnections > state.restart.timestampConnections;
-    if ((apiRestarted || radarReconnected) && state.radar === 'receiving' && state.lastFrameAt > started) {
-      setRestartProgress(100, 'Radar restarted; new frames received.', 'complete');
+    if ((apiRestarted || radarReconnected) && isRadarStreaming(state.radar) && state.lastFrameAt > started) {
+      setRestartProgress(100, state.radar === 'degraded' ?
+        'Radar restarted; new frames received (quality degraded).' :
+        'Radar restarted; new frames received.', 'complete');
       return;
     }
-    if (apiRestarted && state.radar !== 'receiving' &&
+    if (apiRestarted && !isRadarStreaming(state.radar) &&
         processingTopology.processingCapabilities(activeConfig).liveMchq &&
         Date.now() - started > 2000 && Date.now() - upstreamCheckedAt > 2000) {
       upstreamCheckedAt = Date.now();
@@ -3032,7 +3034,7 @@ function receiverStartupShell(status, target, receiver, messages) {
     receipt.status !== 'accepted' ? `Applying settings through ${messages.sdk}…` :
     messages.qualification && !receipt[messages.qualification] ? messages.unqualified :
     processor.state === 'stopped' ? `Receiver stopped. ${messages.stopped}` :
-    `${messages.accepted}; ${status.radar === 'receiving' ? 'receiving' : 'waiting for'} ${messages.frames || 'radar frames'}.`;
+    `${messages.accepted}; ${isRadarStreaming(status.radar) ? 'receiving' : 'waiting for'} ${messages.frames || 'radar frames'}.`;
   let heading = target.querySelector('[data-receiver-startup-heading]');
   if (!heading) {
     heading = document.createElement('h3');
@@ -3691,9 +3693,8 @@ async function renderConfiguration() {
     if (replayFile)
       showMessage('Recording selected. Start replay to use its saved configuration; the live SDR stays closed.', 'warning');
     if (window.VectorWarpReports) window.VectorWarpReports.addSettingsEntry(target, () =>
-      reportContext(window.VectorWarpReports.classify(lastReportingStatus) ||
-        {code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
-          message: 'User requested a diagnostic report'}));
+      reportContext({code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
+        message: 'User requested a diagnostic report'}));
     scheduleValidation();
     refreshConfigDiagnostics();
     refreshUpstreamStatus();
@@ -3721,7 +3722,7 @@ async function renderConfiguration() {
     retry.addEventListener('click', renderConfiguration);
     target.append(message, retry);
     showReportAction(target, window.VectorWarpReports?.classifyFailure('api', {
-      message: error.message || 'Settings API unavailable', details: {routeName: 'configuration'}}));
+      message: error.message || 'Settings API unavailable', details: {routeName: 'config'}}));
   }
 }
 
@@ -3757,12 +3758,17 @@ async function refreshConfigDiagnostics() {
         }
       }
     }
+    const reportIncident = window.VectorWarpReports?.classify(status);
     target.textContent = status.errors?.length ? status.errors.join(' ') :
       status.restart?.state === 'failed' ? status.restart.message :
       (status.restartRequired ?? (status.configRevision !== status.loadedRevision)) ?
         'Saved settings differ from running settings. Run vectorwarp restart to apply them.' :
-        status.radar !== 'receiving' ? status.message || 'Radar data is stale. Check the processing service.' : '';
-    showReportAction(target, window.VectorWarpReports?.classify(status));
+        status.radar === 'degraded' ? radarDegradedMessage(status) :
+        status.radar === 'no-data' ? status.message || 'No radar frames received.' :
+        status.radar !== 'receiving' ? status.message || 'Radar data is stale. Check the processing service.' :
+        reportIncident?.code === 'ADSB_SOURCE_FAILED' ?
+          'ADS-B source unavailable. Radar processing continues without ADS-B overlay.' : '';
+    showReportAction(target, reportIncident);
   } catch (_) {
     if (typeof document === 'undefined' || !target.isConnected) return;
     renderReceiverStartup(null);
@@ -3773,8 +3779,26 @@ async function refreshConfigDiagnostics() {
   }
 }
 
+function isRadarStreaming(radar) {
+  return radar === 'receiving' || radar === 'degraded';
+}
+
+function radarDegradedMessage(status) {
+  if (typeof radarDegradedInfo === 'function') return radarDegradedInfo(status).reason;
+  const tracking = status?.trackingPerformance || status?.featureDiagnostics?.trackingPerformance;
+  if (tracking?.status === 'degraded' && Array.isArray(tracking.reasons) && tracking.reasons.length)
+    return `Radar is receiving frames, but tracking quality is degraded: ${tracking.reasons.join(' ')}`;
+  const inputQuality = status?.rfInputQuality || status?.processor?.receiverHealth?.inputQuality;
+  if (inputQuality?.safe === false)
+    return 'Radar is receiving frames, but RF input is overloaded or clipping.';
+  const evidence = status?.evidenceHealth || status?.featureDiagnostics?.evidenceStatistics;
+  if (evidence?.status === 'degraded')
+    return 'Radar is receiving frames, but evidence statistics reported an error.';
+  return status?.message || 'Radar is receiving frames, but signal or tracking quality is degraded.';
+}
+
 function accelerationSummary(value, radar) {
-  if (radar !== 'receiving') return 'Waiting for radar';
+  if (!isRadarStreaming(radar)) return 'Waiting for radar';
   if (!value) return 'Not reported';
   if (value.state === 'checking') return `Checking GPU: ${value.device || 'detected device'}`;
   if (typeof value.active === 'string' && value.active.startsWith('vulkan'))
@@ -3787,5 +3811,5 @@ if (typeof module !== 'undefined')
     experimentalSettingCapability,
     receiverSpecificProcessPath, delaySampleDescription, adsbExchangeId, adsbPublicSource,
     serializeConfig, upstreamRestartError, receiverSaveMessage, receiverFailureMessage, receiverMayHaveChanged,
-    receiverSaveDetails, receiverUsesUpstreamStatus, accelerationSummary,
+    receiverSaveDetails, receiverUsesUpstreamStatus, accelerationSummary, isRadarStreaming, radarDegradedMessage,
     CONFIG_SAVE_TIMEOUT_MS, MEASURED_GAIN_SAVE_TIMEOUT_MS};

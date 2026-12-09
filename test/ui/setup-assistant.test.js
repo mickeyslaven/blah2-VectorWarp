@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {JSDOM} = require('./jsdom');
-const {render, recordingEstimate, searchWindow, gpuActive, receiverHardwareReady,
+const {render, recordingEstimate, searchWindow, searchWindowLimits, gpuActive, receiverHardwareReady,
   wizardChecks} = require('../../html/js/setup_assistant.js');
 const {configurationForReceiver} = require('../../api/config-store');
-const {getDeviceProfiles} = require('../../api/config-manager');
+const {getDeviceProfiles, validateConfig} = require('../../api/config-manager');
 
 test('recording estimates distinguish compact Kraken clips from portable recordings', () => {
   const config = {capture: {fs: 2_400_000, device: {type: 'Kraken', channel_count: 5,
@@ -278,5 +278,73 @@ test('Cancel restores pre-wizard draft and receiver conflicts offer one-click ad
   assert.ok(restored, 'Cancel invokes restoreDraft');
   assert.equal(config.capture.device.type, 'Usrp', 'Cancel restores original receiver');
   assert.equal(config.process.multi_illuminator.enabled, true, 'Cancel restores original multi-illuminator state');
+  dom.window.close();
+});
+
+test('high-carrier S-band B210 Step 3 defaults to feasible km range, validates cleanly and preserves draft on error', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const config = configurationForReceiver('Usrp');
+  config.capture.fc = 2_330_210_000;
+  config.capture.fs = 2_000_000;
+  config.process.data.cpi = 0.75;
+  config.process.ambiguity.delayMin = -500;
+  config.process.detection.minDelay = 400;
+  config.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+    tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+  const limits = searchWindowLimits(config, 300, 0.75);
+  assert.equal(limits.valid, true);
+  assert.equal(limits.dopplerMax, 4670);
+  assert.equal(limits.maxDelayBins, 213);
+  assert.equal(limits.maxRangeKm, 15);
+  const profiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+  const api = {
+    getConfig: () => config,
+    receiverProfiles: () => profiles,
+    set: (path, value) => {
+      let cur = config;
+      for (const key of path.slice(0, -1)) cur = cur[key];
+      cur[path.at(-1)] = value;
+    },
+    switchReceiver() {},
+    discoverReceivers: async () => [],
+    saveStep: async () => validateConfig(config).valid,
+    saveError: () => validateConfig(config).errors.join('; '),
+    save: async () => true,
+    refresh: () => render(target, api)
+  };
+  render(target, api);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  target.querySelector('[data-wizard-step="3"]').click();
+  const rangeInput = target.querySelector('[data-wizard-range]');
+  const speedInput = target.querySelector('[data-wizard-speed]');
+  assert.equal(rangeInput.value, '15', 'S-band Step 3 must default to a feasible km range instead of invalid 50 km');
+  assert.equal(rangeInput.max, '15');
+  assert.match(target.querySelector('[data-wizard-search-hint]').textContent, /Max 15 km \(213 samples\)/);
+  rangeInput.value = '50';
+  rangeInput.dispatchEvent(new dom.window.Event('input'));
+  assert.ok(target.querySelector('[data-wizard-search-hint]').classList.contains('warning'));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(target.querySelector('.setup-wizard-error').textContent, /15 km \(213-sample\) limit/);
+  assert.equal(target.querySelector('[data-wizard-range]').value, '50',
+    'Validation failure must preserve user input instead of resetting to defaults');
+  const liveSpeedInput = target.querySelector('[data-wizard-speed]');
+  liveSpeedInput.value = '100';
+  liveSpeedInput.dispatchEvent(new dom.window.Event('input'));
+  assert.ok(Number(target.querySelector('[data-wizard-range]').max) > 15,
+    'Lowering max speed dynamically expands feasible range');
+  target.querySelector('[data-wizard-range]').value = '15';
+  target.querySelector('[data-wizard-speed]').value = '300';
+  target.querySelector('[data-wizard-range]').dispatchEvent(new dom.window.Event('input'));
+  target.querySelector('[data-wizard-next]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  const checked = validateConfig(config);
+  assert.equal(checked.valid, true, checked.errors.join('; '));
+  assert.ok(config.process.ambiguity.delayMax <= 213);
+  assert.ok(config.process.ambiguity.delayMin > -214);
+  assert.ok(config.process.detection.minDelay <= config.process.ambiguity.delayMax);
+  assert.match(target.querySelector('.setup-wizard-content').textContent, /review storage/i);
   dom.window.close();
 });

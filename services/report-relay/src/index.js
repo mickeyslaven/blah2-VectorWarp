@@ -30,7 +30,7 @@ const STRING_DETAILS = new Map(Object.entries({
   receiptState: ['failed'], terminationSignal: ['none', 'SIGINT', 'SIGTERM', 'SIGKILL'],
   driverState: ['failed'], errorClass: ['permission', 'timeout', 'disconnected', 'invalid-response',
     'device-busy', 'unavailable'], writeStage: ['write', 'fsync', 'rename'],
-  routeName: ['status', 'config', 'restart']
+  routeName: ['status', 'config', 'configuration', 'restart']
 }).map(([key, values]) => [key, new Set(values)]));
 
 const responseHeaders = {
@@ -105,6 +105,11 @@ function boundedInteger(value, minimum, maximum, name, required = false) {
   return value;
 }
 
+function positiveBoundedInteger(value, minimum, maximum, name) {
+  if (value === undefined || value === null || value === 0) return null;
+  return boundedInteger(value, minimum, maximum, name);
+}
+
 function booleanOrNull(value, name) {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'boolean') throw new ReportError(`${name} must be boolean`);
@@ -124,18 +129,30 @@ function enumValue(value, choices, name, fallback = null) {
   return value;
 }
 
-function identifier(value, maximum, name, required = false) {
-  const result = redactText(value, maximum, name, required);
-  if (result !== null && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(result))
-    throw new ReportError(`${name} must be a stable identifier`);
+function boundedIdentifier(value, maximum, name, pattern, description, required = false) {
+  if (value === undefined || value === null || value === '') {
+    if (required) throw new ReportError(`${name} is required`);
+    return null;
+  }
+  if (typeof value !== 'string') throw new ReportError(`${name} must be text`);
+  const result = value.normalize('NFKC').trim();
+  if (!result) {
+    if (required) throw new ReportError(`${name} is required`);
+    return null;
+  }
+  if (result.length > maximum || !pattern.test(result))
+    throw new ReportError(`${name} must be a ${description}`);
   return result;
 }
 
+function identifier(value, maximum, name, required = false) {
+  return boundedIdentifier(value, maximum, name, /^[A-Za-z0-9][A-Za-z0-9_.-]*$/,
+    'stable identifier', required);
+}
+
 function releaseIdentifier(value, maximum, name, required = false) {
-  const result = redactText(value, maximum, name, required);
-  if (result !== null && !/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/.test(result))
-    throw new ReportError(`${name} must be a stable release identifier`);
-  return result;
+  return boundedIdentifier(value, maximum, name, /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/,
+    'stable release identifier', required);
 }
 
 function safeDetails(value, name) {
@@ -304,9 +321,9 @@ export function normalizeReport(value) {
       driverVersion: releaseIdentifier(receiver.driverVersion, 64, 'receiver.driverVersion'),
       apiVersion: releaseIdentifier(receiver.apiVersion, 64, 'receiver.apiVersion'),
       firmwareVersion: releaseIdentifier(receiver.firmwareVersion, 64, 'receiver.firmwareVersion'),
-      sampleRateHz: boundedInteger(receiver.sampleRateHz, 1, 1000000000, 'receiver.sampleRateHz'),
-      centerFrequencyHz: boundedInteger(receiver.centerFrequencyHz, 1, 100000000000, 'receiver.centerFrequencyHz'),
-      channelCount: boundedInteger(receiver.channelCount, 1, 64, 'receiver.channelCount'),
+      sampleRateHz: positiveBoundedInteger(receiver.sampleRateHz, 1, 1000000000, 'receiver.sampleRateHz'),
+      centerFrequencyHz: positiveBoundedInteger(receiver.centerFrequencyHz, 1, 100000000000, 'receiver.centerFrequencyHz'),
+      channelCount: positiveBoundedInteger(receiver.channelCount, 1, 64, 'receiver.channelCount'),
       transport: enumValue(receiver.transport, new Set(['usb', 'network', 'replay', 'unknown']),
         'receiver.transport'),
       startupStages: safeDetails(receiver.startupStages, 'receiver.startupStages'),

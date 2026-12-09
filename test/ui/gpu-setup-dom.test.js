@@ -45,6 +45,12 @@ window.eval(fs.readFileSync(path.resolve(__dirname, '../../html/js/config_ui.js'
   await window.refreshConfigDiagnostics();
   assert.match(target.textContent, /macOS GPU acceleration has not been qualified/);
   assert(!target.textContent.includes('sudo '), 'macOS must not offer Linux driver helpers');
+  state = {...state, radar: 'degraded', gpuSetup: {pi: false},
+    clutterAcceleration: {active: 'cpu', state: 'fallback', reason: 'CPU clutter selected'}};
+  await window.refreshConfigDiagnostics();
+  assert.match(target.textContent, /Delay–Doppler: GPU: V3D 4\.2/,
+    'Degraded live radar must keep displaying active GPU acceleration');
+  assert.match(target.textContent, /Clutter: CPU — CPU clutter selected/);
   state = {...state, radar: 'stale', gpuSetup: {pi: false}};
   await window.refreshConfigDiagnostics();
   assert.match(target.textContent, /Waiting for radar/); assert(!target.textContent.includes('GPU: V3D'));
