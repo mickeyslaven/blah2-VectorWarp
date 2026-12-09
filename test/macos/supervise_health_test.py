@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -304,6 +305,26 @@ class SuperviseHealthTests(unittest.TestCase):
         self.assertIn("kraken", stops)
         self.assertNotIn("api", stops)
         self.assertIn("processor-frames-stale; restarting processor", stderr)
+
+    def test_replay_configured_caches_by_config_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yml"
+            cfg_path.write_text("capture: {}\n", encoding="utf-8")
+            lc = MOD.Lifecycle.__new__(MOD.Lifecycle)
+            lc.config = cfg_path
+            calls = [0]
+
+            def fake_config_data(_path=None):
+                calls[0] += 1
+                return {"capture": {"replay": {"state": False}}}
+
+            lc.config_data = fake_config_data
+            self.assertFalse(lc.replay_configured())
+            self.assertFalse(lc.replay_configured())
+            self.assertEqual(calls[0], 1, "Unchanged config must not re-spawn node on every probe")
+            cfg_path.write_text("capture:\n  replay:\n    state: true\n", encoding="utf-8")
+            lc.config_data = lambda _path=None: {"capture": {"replay": {"state": True}}}
+            self.assertTrue(lc.replay_configured())
 
 
 if __name__ == "__main__":

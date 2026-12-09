@@ -8,7 +8,7 @@ Wants=network-online.target
 # A direct API restart closes the processor's output socket. Propagate that
 # restart so the processor is quiesced first and never remains active/no-frame.
 PartOf=vectorwarp-api.service
-StartLimitIntervalSec=120
+StartLimitIntervalSec=30
 StartLimitBurst=5
 
 [Service]

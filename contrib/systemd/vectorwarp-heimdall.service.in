@@ -2,7 +2,7 @@
 Description=VectorWarp bundled coherent Kraken receiver
 Before=vectorwarp-processor.service
 PartOf=vectorwarp-processor.service
-StartLimitIntervalSec=120
+StartLimitIntervalSec=30
 StartLimitBurst=5
 
 [Service]

@@ -110,6 +110,7 @@ private:
   bool ambiguityGpuExecuted_ = false;
   bool ambiguityCpuExecuted_ = false;
   bool recoveryPending_ = false;
+  bool recoveryPolledThisFrame_ = false;
   unsigned recoveryFailures_ = 0;
   unsigned recoveryCooldownFrames_ = 0;
   unsigned recoveryWindowAttempts_ = 0;

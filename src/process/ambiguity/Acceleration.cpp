@@ -96,7 +96,10 @@ void Acceleration::retryClutterQualificationAfterStartup() {
   clutterStatus_.reason =
     "Startup fixture rejected GPU clutter; checking live RF before admission";
 }
-void Acceleration::beginFrame() { recoverWorkerIfPending(); }
+void Acceleration::beginFrame() {
+  recoverWorkerIfPending();
+  recoveryPolledThisFrame_ = true;
+}
 double Acceleration::now_ms() const { return timeSource_ ? timeSource_() : monotonic_ms(); }
 namespace {
 template<class T> void release_vector(std::vector<T>& value) {
@@ -139,7 +142,21 @@ void Acceleration::fallback(const std::string& message) {
   }
   halfOpenProbe_ = false;
   recoveryPending_ = lostWorker;
-  recoveryCooldownFrames_ = 0;
+  if (lostWorker) {
+    // A proven GPU that drops transiently in steady-state recovers on the very
+    // next CPI (zero cooldown). A never-qualified GPU or a freshly recreated
+    // worker that immediately fails execution backs off exponentially so broken
+    // virtualized/driver GPUs do not stall consecutive CPIs with repeated spawns.
+    const bool provenWorker = checks_ > 0 || clutterChecks_ > 0 || combinedChecks_ > 0;
+    if (provenWorker && recoveryWindowAttempts_ == 0) {
+      recoveryCooldownFrames_ = 0;
+    } else {
+      ++recoveryFailures_;
+      recoveryCooldownFrames_ = 1u << std::min(recoveryFailures_ - 1u, 3u);
+    }
+  } else {
+    recoveryCooldownFrames_ = 0;
+  }
   std::cerr << "Acceleration: " << message << '\n';
 }
 bool Acceleration::recoverableWorkerFailure(const std::string& message) {
@@ -227,7 +244,6 @@ void Acceleration::recoverWorkerIfPending() {
     }
     gpu_ = std::move(replacement);
     recoveryPending_ = false;
-    recoveryFailures_ = 0;
     recoveryCooldownFrames_ = 0;
     std::cerr << "Acceleration: recreated GPU worker " << status_.device
       << (halfOpenProbe_ ? " (half-open re-probe)" : "")
@@ -279,7 +295,7 @@ bool Acceleration::processClutter(const IqData& reference,
 bool Acceleration::processClutter(const IqData& reference,
     const std::vector<IqData*>& surveillance, const ClutterCpuRun& cpuRun,
     const CpuRun& hostWork) {
-  recoverWorkerIfPending();
+  if (!recoveryPolledThisFrame_) recoverWorkerIfPending();
   if (combinedPending_)
     throw std::logic_error("GPU clutter frame was not followed by ambiguity processing");
   clutterTiming_ = {};
@@ -508,7 +524,11 @@ void Acceleration::processInput(
     const std::vector<const std::complex<double>*>& borrowedSurveillance,
     uint32_t borrowedSamples, int32_t borrowedRotation,
     const std::vector<Ambiguity*>& cpu, const CpuRun& cpuRun) {
-  if (!geometry_.clutterSamples) recoverWorkerIfPending();
+  struct ResetFramePoll {
+    bool& polled;
+    ~ResetFramePoll() { polled = false; }
+  } resetFramePoll{recoveryPolledThisFrame_};
+  if (!geometry_.clutterSamples && !recoveryPolledThisFrame_) recoverWorkerIfPending();
   const bool borrowed = borrowedReference != nullptr;
   if (borrowed && (clutterAvailable() || combinedPending_))
     throw std::invalid_argument(
@@ -586,7 +606,12 @@ void Acceleration::processInput(
       clutterStatus_.active = "vulkan";
       clutterStatus_.state = "ready";
       clutterStatus_.reason.clear();
+      breakerOpen_ = false;
       halfOpenProbe_ = false;
+      breakerTrips_ = 0;
+      recoveryWindowAttempts_ = 0;
+      recoveryWindowStartMs_ = 0.0;
+      recoveryFailures_ = 0;
     }
     return;
   }

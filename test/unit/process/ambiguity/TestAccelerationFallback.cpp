@@ -459,33 +459,37 @@ void testDeviceLostRecoveryAndCircuitBreaker() {
         cpu.process(reference.view_data(), &input);
       });
     };
-    for (unsigned frame = 0; frame < 12; ++frame) runFrame(frame);
+    // Never-qualified GPU failures must back off exponentially (1, 2, 4, 8, 8)
+    // instead of spawning a new worker on every consecutive frame.
+    for (unsigned frame = 0; frame < 5; ++frame) runFrame(frame);
+    check(creations == 2, "Never-qualified GPU should back off instead of respawning every frame");
+    for (unsigned frame = 5; frame < 40; ++frame) runFrame(frame);
     check(creations == 6, "Circuit breaker should allow initial + 5 bounded recovery attempts");
     check(acceleration.status().active == "cpu" &&
           acceleration.status().reason.find("circuit breaker") != std::string::npos,
       "Circuit breaker did not open on persistent GPU failure");
     // During the 5-minute cooldown, zero worker spawns may occur.
-    for (unsigned frame = 12; frame < 16; ++frame) runFrame(frame);
+    for (unsigned frame = 40; frame < 44; ++frame) runFrame(frame);
     check(creations == 6, "Circuit breaker thrashing detected during 5-minute cooldown");
     // Advance past 5-minute cooldown while GPU is STILL broken -> 1 bounded half-open probe,
     // which fails and immediately re-opens the breaker for 10 minutes.
     clockMs += 305000.0;
-    runFrame(16);
+    runFrame(44);
     check(creations == 7, "Half-open re-probe did not run once after 5-minute cooldown");
     check(acceleration.status().active == "cpu" &&
           acceleration.status().reason.find("10 min") != std::string::npos,
       "Failed half-open re-probe did not re-open breaker with 10-minute backoff");
-    for (unsigned frame = 17; frame < 21; ++frame) runFrame(frame);
+    for (unsigned frame = 45; frame < 49; ++frame) runFrame(frame);
     check(creations == 7, "Circuit breaker thrashing detected during 10-minute cooldown");
     // Advance past 10-minute cooldown with GPU now healthy -> half-open probe passes
     // full numerical requalification and restores GPU Normal Law!
     gpuHealthy = true;
     clockMs += 605000.0;
-    for (unsigned frame = 21; frame < 24; ++frame) runFrame(frame); // Half-open probe + 3-frame numerical requalification
+    for (unsigned frame = 49; frame < 52; ++frame) runFrame(frame); // Half-open probe + 3-frame numerical requalification
     check(creations == 8, "Half-open re-probe did not run after 10-minute cooldown");
     check(acceleration.status().active == "vulkan" && acceleration.status().state == "ready",
       "Healthy half-open re-probe did not close breaker and restore qualified GPU execution");
-    runFrame(24); // Steady-state GPU frame
+    runFrame(52); // Steady-state GPU frame
     check(acceleration.ambiguityGpuExecuted() && !acceleration.ambiguityCpuExecuted(),
       "Post-breaker-recovery steady frame did not execute exclusively on GPU");
   }

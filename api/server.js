@@ -1271,8 +1271,12 @@ app.get('/api/system/status', async (req, res) => {
       {id: 'primary', status: errors.length ? 'degraded' : 'healthy', errors}]};
   })();
   const backend = currentTimingBackend();
-  const gpuFallbackActive = backend.acceleration?.state === 'fallback' ||
-    backend.clutterAcceleration?.state === 'fallback';
+  const gpuFallbackStages = [
+    backend.acceleration,
+    backend.clutterAcceleration,
+    backend.widebandAcceleration
+  ].filter(stage => stage?.state === 'fallback');
+  const gpuFallbackActive = gpuFallbackStages.length > 0;
   const rawLaneHealth = Array.isArray(backend.multiIlluminatorLaneHealth) ?
     backend.multiIlluminatorLaneHealth : [];
   const laneHealth = rawLaneHealth.map(lane => {
@@ -1314,8 +1318,10 @@ app.get('/api/system/status', async (req, res) => {
     degradationReasons.push(
       `Illuminator ${lane.id} ${lane.healthState} (${count} consecutive fault${count === 1 ? '' : 's'}${detail})`);
   }
-  if (gpuFallbackActive)
-    degradationReasons.push(backend.acceleration?.reason || backend.clutterAcceleration?.reason || 'GPU fell back to CPU');
+  if (gpuFallbackActive) {
+    const reasons = [...new Set(gpuFallbackStages.map(stage => stage?.reason).filter(Boolean))];
+    degradationReasons.push(...(reasons.length ? reasons : ['GPU fell back to CPU']));
+  }
   if (trackingPerformance.status === 'degraded')
     degradationReasons.push(...(trackingPerformance.reasons || ['Tracking performance degraded']));
   if (evidenceHealth.status === 'degraded')

@@ -333,8 +333,13 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
         coherence.motherboard, coherence.subdevices};
     };
     uint64_t queueOverflowRecoveries = 0;
+    uint64_t healthySteadySamples = 0;
+    const uint64_t overflowBudgetResetSamples =
+      std::max<uint64_t>(static_cast<uint64_t>(fs) * 30ULL,
+                         static_cast<uint64_t>(samps_per_buff));
     const auto recover = [&](const std::string& reason, uint64_t rejectedSamples,
                              bool fromQueueOverflow = false) {
+      healthySteadySamples = 0;
       uint64_t queuedSamples = 0;
       {
         std::unique_lock<IqData> firstLock(*buffer1);
@@ -471,6 +476,13 @@ void Usrp::process(IqData *buffer1, IqData *buffer2)
         const std::string message = std::string(error.what()) + ingressTiming.summary();
         recording_discontinuity(message);
         throw std::runtime_error(message);
+      }
+      if (queueOverflowRecoveries > 0) {
+        healthySteadySamples += nReceived;
+        if (healthySteadySamples >= overflowBudgetResetSamples) {
+          queueOverflowRecoveries = 0;
+          healthySteadySamples = 0;
+        }
       }
       inputQuality.observe(buff_ptrs[0], buff_ptrs[1], nReceived);
       if (recording_wants_samples() && nReceived) {

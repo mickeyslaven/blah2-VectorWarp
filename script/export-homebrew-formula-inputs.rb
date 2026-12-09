@@ -168,13 +168,27 @@ prepared = rows.sort_by { |row| row[0, 2] }.map do |formula, version, usages, re
    jobs: jobs, inputs: Array.new(jobs.length)}
 end
 
+def vcs_download?(downloadable)
+  target = downloadable.respond_to?(:resource) && downloadable.resource ? downloadable.resource : downloadable
+  if target.respond_to?(:download_strategy)
+    begin
+      return true if target.download_strategy.to_s.include?("Git")
+    rescue ArgumentError, NoMethodError
+    end
+  end
+  specs = downloadable.respond_to?(:specs) && downloadable.specs.is_a?(Hash) ? downloadable.specs : {}
+  using = specs[:using] || specs["using"]
+  return true if using.to_s.downcase.include?("git")
+  url = downloadable.respond_to?(:url) ? downloadable.url.to_s : ""
+  url.end_with?(".git")
+end
+
 def plan_download(downloadable, input_id)
   checksum = downloadable.respond_to?(:checksum) && downloadable.checksum ? downloadable.checksum.hexdigest : nil
   revision = immutable_revision(downloadable)
   abort "mutable unchecked input: #{input_id}" unless checksum || revision
   source_urls = urls(downloadable)
-  is_vcs = downloadable.respond_to?(:download_strategy) &&
-           downloadable.download_strategy.to_s.include?("Git")
+  is_vcs = vcs_download?(downloadable)
   kind = is_vcs ? "vcs" : (input_id.start_with?("patch:") ? "external-patch" : "archive")
   {"id" => input_id, "kind" => kind, "urls" => source_urls,
    "checksum" => checksum && {"algorithm" => "sha256", "value" => checksum},
