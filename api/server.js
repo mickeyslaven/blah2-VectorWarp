@@ -1277,7 +1277,8 @@ app.get('/api/system/status', async (req, res) => {
   const backend = currentTimingBackend();
   const isAutoNoGpuReason = reason =>
     typeof reason === 'string' &&
-    /(?:^|:\s*)No compatible GPU is available; using CPU$/i.test(reason.trim());
+    /(?:^|:\s*)(?:No compatible GPU is available|No Vulkan compute GPU is available|GPU driver initialization failed \(-9\))(?:\s*;|\s*$)/i
+      .test(reason.trim());
   const isAutoNoGpuStage = stage => {
     if (stage?.requested !== 'auto') return false;
     if (Array.isArray(stage.members) && stage.members.length > 0) {
