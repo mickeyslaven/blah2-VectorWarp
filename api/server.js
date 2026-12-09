@@ -103,6 +103,7 @@ const radarSession = new RadarSessionStore({config, onProduct: observeRadarProdu
     multiIlluminatorTrackFuser.reset();
     radarPerformanceHealth.reset();
     coherentFateLedger.reset();
+    try { recordingTimeline.flushPending(); } catch (_) {}
   }});
 const adsbSource = createAdsbSource(config, {preview: process.env.BLAH2_PREVIEW === 'true'});
 const primaryRadar = primaryRadarContext(config, adsbSource);
@@ -274,8 +275,11 @@ async function finalizeCaptureAdmission(revision, file, samples) {
       {sample_rate_hz: integrityMetadata?.sampleRate || config.capture?.fs || null,
         frequency_hz: integrityMetadata?.frequency || config.capture?.fc || null,
         channels: integrityMetadata?.channels || config.capture?.device?.channel_count || null,
+        receiver: integrityMetadata?.receiver || radarSession.processorStatus?.value?.receiver ||
+          config.capture?.device?.type || null,
         replay_profile: recordingReplayProfile()});
   } catch (error) { console.error(`Recording ADS-B timeline failed: ${error.message}`); }
+  if (file) recordingLibrary.invalidate(file);
   captureTriggerQueue.setAdmission(revision, admissions, integrity);
   const recordedAdmissions = Object.fromEntries(Object.entries(admissions).map(([id, truth]) =>
     [id, {valid: truth.valid && integrity.valid,
@@ -1485,6 +1489,7 @@ app.post('/api/processor/status', (req, res) => {
   if (previous?.input === 'live' && previous.recording &&
       (!checked.value.recording || checked.value.recordingFile !== previous.recordingFile))
     void recordingTimeline.stop(previous.recordingFile, now)
+      .finally(() => recordingLibrary.invalidate(previous.recordingFile))
       .catch(error => console.error(`Manual recording ADS-B timeline failed: ${error.message}`));
   if (checked.value.input === 'live' && checked.value.recording && checked.value.recordingFile) {
     const isNewManualRecording = previous?.recording !== true ||
@@ -1512,9 +1517,9 @@ app.post('/api/processor/status', (req, res) => {
     if (clipPreRollUnavailable(checked.value.clipError)) {
       setTimeout(() => {
         const retry = captureTriggerQueue.retryPreRollFailure(revision);
-        if (!retry)
-          captureAdmissionEvidence.acceptCaptureEvents(
-            captureTriggerQueue.eventsForRevision(revision));
+        if (retry) reserveCaptureTimeline({clip: retry});
+        else captureAdmissionEvidence.acceptCaptureEvents(
+          captureTriggerQueue.eventsForRevision(revision));
       }, CLIP_PRE_ROLL_RETRY_DELAY_MS).unref();
     } else if (checked.value.clipError) captureAdmissionEvidence.acceptCaptureEvents(
       captureTriggerQueue.eventsForRevision(revision));
@@ -2460,9 +2465,27 @@ function jsonStreamServer(name, onFrame) {
     socket.on('close', () => {
       if (telemetry && radarSession.close(connection) && name === 'timestamp')
         gainRestartTimestampAt = null;
+      if (['map', 'detection', 'track', 'illuminator'].includes(name)) {
+        try { recordingTimeline.noteDisconnect(name); } catch (_) {}
+      }
       console.log('Connection closed.');
     });
   });
+}
+
+function recordPrimaryTimelineProduct(kind, parsed) {
+  if (config.process?.multi_illuminator?.enabled === true) return;
+  const receiver = radarSession.processorStatus?.value?.receiver || config.capture?.device?.type || null;
+  const detectionEnabled = config.process?.detection?.enable !== false;
+  const trackingEnabled = detectionEnabled && config.process?.tracker?.enable !== false;
+  try {
+    recordingTimeline.acceptPrimaryProduct(kind, parsed, {
+      receiver,
+      expectedProducts: {map_summary: true, detections: detectionEnabled, tracks: trackingEnabled}
+    });
+  } catch (error) {
+    console.error(`Recording timeline product failed (${kind}): ${error.message}`);
+  }
 }
 
 // One admission path publishes both legacy sockets and primary illuminator views.
@@ -2474,12 +2497,26 @@ function observeRadarProduct(name, frame,
   case 'map': {
     evidenceStatistics?.acceptMap?.(parsed);
     provisionalEvidenceStatistics?.acceptMap?.(parsed);
+    recordPrimaryTimelineProduct('map', parsed);
     const at = frameTimestamp(parsed);
-    if (Number.isSafeInteger(at))
+    if (Number.isSafeInteger(at)) {
+      const lineage = parsed?.input_lineage ?? null;
       void recordingTimeline.track(at, Promise.all([eventTruthAt(adsbSource, 'aircraft', at),
         eventTruthAt(adsbSource, 'delayDoppler', at)])
-        .then(([aircraft, delayDoppler]) => recordingTimeline.add({timestamp_ms: at,
-          aircraft, delay_doppler: delayDoppler})).catch(() => {}));
+        .then(([aircraft, delayDoppler]) => {
+          if (config.process?.multi_illuminator?.enabled === true) {
+            recordingTimeline.add({timestamp_ms: at, aircraft, delay_doppler: delayDoppler});
+          } else {
+            recordingTimeline.attachTruth({
+              illuminator: 'primary',
+              timestamp_ms: at,
+              input_lineage: lineage,
+              aircraft,
+              delay_doppler: delayDoppler
+            });
+          }
+        }).catch(() => {}));
+    }
     break;
   }
   case 'detection':
@@ -2488,6 +2525,7 @@ function observeRadarProduct(name, frame,
     evidenceStatistics?.acceptDetection(parsed);
     provisionalEvidenceStatistics?.acceptDetection(parsed);
     oprsEventRecorder.acceptDetection(parsed);
+    recordPrimaryTimelineProduct('detection', parsed);
     break;
   case 'tracker': {
     ingestTrackerFrame({tracker: publishedParsed ?? published, healthTracker: parsed,
@@ -2498,6 +2536,7 @@ function observeRadarProduct(name, frame,
       radarPerformanceHealth: admitHealth ? radarPerformanceHealth : null,
       coherentFateLedger: admitHealth ? coherentFateLedger : null,
       evidenceConsumers: [evidenceStatistics, provisionalEvidenceStatistics, oprsEventRecorder].filter(Boolean)});
+    recordPrimaryTimelineProduct('tracker', parsed);
     break;
   }
   case 'bearing':
@@ -2547,17 +2586,32 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
     for (const name of ['map', 'detection', 'track']) serviceErrors.delete(name);
   if (duplicate) return;
   const geometry = recordingIlluminatorAdsbGeometry.get(value.id);
-  const record = aircraft => recordingTimeline.addIlluminator({timestamp_ms: value.timestamp,
-    illuminator: value.id, aircraft,
-    delay_doppler: aircraft && geometry ? geometry.update(aircraft).data : null,
-    map: value.map, detections: value.detections, tracks: value.tracks,
-    doppler_window: value.doppler_window ?? 'unknown',
-    atsc_reference: value.atsc_reference ?? null,
-    first_input_sample: value.first_input_sample,
-    end_input_sample: value.end_input_sample});
-  void recordingTimeline.track(value.timestamp,
-    eventTruthAt(adsbSource, 'aircraft', value.timestamp)
-      .then(record).catch(() => record(null)));
+  const receiver = radarSession.processorStatus?.value?.receiver || config.capture?.device?.type || null;
+  const detectionEnabled = config.process?.detection?.enable !== false;
+  const trackingEnabled = detectionEnabled && config.process?.tracker?.enable !== false;
+  const inputLineage = value.input_lineage ?? value.tracks?.input_lineage ??
+    value.detections?.input_lineage ?? value.map?.input_lineage ?? null;
+  const captureEpoch = value.capture_epoch ?? inputLineage?.captureEpochExact ?? null;
+  try {
+    recordingTimeline.addIlluminator({
+      timestamp_ms: value.timestamp, illuminator: value.id, receiver,
+      capture_epoch: captureEpoch, input_lineage: inputLineage,
+      input_samples_per_output: value.input_samples_per_output ?? null,
+      expectedProducts: {map_summary: true, detections: detectionEnabled, tracks: trackingEnabled},
+      aircraft: null, delay_doppler: null,
+      map: value.map, detections: value.detections, tracks: value.tracks,
+      doppler_window: value.doppler_window ?? 'unknown',
+      atsc_reference: value.atsc_reference ?? null,
+      first_input_sample: value.first_input_sample, end_input_sample: value.end_input_sample
+    });
+  } catch (error) { console.error(`Recording illuminator timeline failed (${value.id}): ${error.message}`); }
+  void recordingTimeline.track(value.timestamp, eventTruthAt(adsbSource, 'aircraft', value.timestamp)
+    .then(aircraft => aircraft && recordingTimeline.attachTruth({
+      illuminator: value.id, timestamp_ms: value.timestamp, capture_epoch: captureEpoch,
+      first_input_sample: value.first_input_sample, end_input_sample: value.end_input_sample,
+      input_lineage: inputLineage, aircraft,
+      delay_doppler: geometry ? geometry.update(aircraft).data : null
+    })).catch(() => {}));
 }
 if (config.process?.multi_illuminator?.enabled === true &&
     Number.isInteger(config.network?.ports?.illuminator)) {

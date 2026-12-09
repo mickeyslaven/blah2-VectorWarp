@@ -19,7 +19,7 @@ installRecordingLibraryRoutes(app, {
   currentProcessor: () => processor, configWriteOriginAllowed: () => false
 });
 
-assert.equal(routes.size, 10, 'all recording-library endpoints are installed together');
+assert.equal(routes.size, 11, 'all recording-library endpoints are installed together');
 const response = () => ({statusCode: 200, body: null, status(code) { this.statusCode = code; return this; },
   json(value) { this.body = value; return this; }});
 
@@ -88,6 +88,76 @@ const response = () => ({statusCode: 200, body: null, status(code) { this.status
       surveillance_channels: res.body.surveillance_channels};
     const checked = validateConfig(merged);
     assert.equal(checked.valid, true, checked.errors.join('; '));
+
+    // GET /api/recordings/:id/radar-evidence for legacy clip (no timeline)
+    const missingEvidenceRes = response();
+    await legacyRoutes.get('GET /api/recordings/:id/radar-evidence')({params: {id: 'unknown'}}, missingEvidenceRes, assert.fail);
+    assert.equal(missingEvidenceRes.statusCode, 404);
+
+    const legacyEvidenceRes = response();
+    await legacyRoutes.get('GET /api/recordings/:id/radar-evidence')({params: {id: 'legacy'}}, legacyEvidenceRes, assert.fail);
+    assert.equal(legacyEvidenceRes.statusCode, 200);
+    assert.equal(legacyEvidenceRes.body.timeline_available, false);
+    assert.equal(legacyEvidenceRes.body.radar_summary.status, 'unavailable');
+    assert.equal(legacyEvidenceRes.body.radar_summary.reason, 'no_saved_radar_products');
+    assert.equal(legacyEvidenceRes.body.frames_count, 0);
+    assert.deepEqual(legacyEvidenceRes.body.frames, []);
+
+    // GET /api/recordings/:id/radar-evidence for clip with saved compact radar products
+    const {RecordingTimeline} = require('./recording-timeline');
+    const evidenceClip = path.join(tmpDir, 'kraken-evidence.mchq');
+    fs.writeFileSync(evidenceClip, Buffer.alloc(16));
+    const tl = new RecordingTimeline();
+    const lin = {available: true, captureEpochExact: '9', firstInputSampleExact: '0', endInputSampleExact: '2400000'};
+    tl.acceptPrimaryProduct('map', {
+      timestamp: 8000, nRows: 128, nCols: 64, noisePower: -44, maxPower: 20,
+      delay: [0, 10, 20], doppler: [-40, 0, 40], data: [[1, 2]], input_lineage: lin
+    }, {receiver: 'Kraken', now: 8000});
+    tl.acceptPrimaryProduct('detection', {
+      timestamp: 8000, delay: [10], doppler: [22], snr: [17], input_lineage: lin
+    }, {receiver: 'Kraken', now: 8000});
+    tl.acceptPrimaryProduct('tracker', {
+      timestamp: 8000, n: 1, nActive: 1,
+      data: [{id: 'K1', state: 'active', measured: true, source: 'detector',
+        delay: 10, doppler: 22, acceleration: 0.1, n: 3, snr: 17, associated_delay: [9, 10]}],
+      input_lineage: lin
+    }, {receiver: 'Kraken', now: 8000});
+    await tl.write(evidenceClip, 7500, 8500, {receiver: 'Kraken', sample_rate_hz: 2400000});
+
+    const evRoutes = new Map();
+    installRecordingLibraryRoutes(
+      {get: (r, h) => evRoutes.set(`GET ${r}`, h), post: () => {}, delete: () => {}},
+      {recordingLibrary: {resolve: id => id === 'ev1' ? evidenceClip : null},
+       recordingTimeline: tl,
+       recordingPasses: () => [], activeRecordingFile: () => '',
+       currentProcessor: () => null, configWriteOriginAllowed: () => true});
+    const evRes = response();
+    await evRoutes.get('GET /api/recordings/:id/radar-evidence')({params: {id: 'ev1'}}, evRes, assert.fail);
+    assert.equal(evRes.statusCode, 200);
+    assert.equal(evRes.body.file, evidenceClip);
+    assert.equal(evRes.body.timeline_available, true);
+    assert.equal(evRes.body.schema, 'vectorwarp-recording-timeline-v2');
+    assert.equal(evRes.body.receiver, 'Kraken');
+    assert.deepEqual(evRes.body.lanes, ['primary']);
+    assert.equal(evRes.body.frames_count, 1);
+    assert.equal(evRes.body.radar_summary.status, 'available');
+    assert.equal(evRes.body.radar_summary.measured_moving_tracks, 1);
+    assert.equal(evRes.body.radar_summary.matched_detections, 1);
+    assert.equal(evRes.body.frames[0].products.map, null);
+    assert.equal(evRes.body.frames[0].products.tracks.data[0].id, 'K1');
+    assert.equal(evRes.body.frames[0].products.tracks.data[0].associated_delay, undefined);
+
+    // P2 #2 regression: unexpected errors in radar-evidence route forward to next(error)
+    const errRoutes = new Map();
+    installRecordingLibraryRoutes(
+      {get: (r, h) => errRoutes.set(`GET ${r}`, h), post: () => {}, delete: () => {}},
+      {recordingLibrary: {resolve: () => { throw new Error('boom'); }},
+       recordingTimeline: tl,
+       recordingPasses: () => [], activeRecordingFile: () => '',
+       currentProcessor: () => null, configWriteOriginAllowed: () => true});
+    let forwarded = null;
+    await errRoutes.get('GET /api/recordings/:id/radar-evidence')({params: {id: 'ev1'}}, response(), err => { forwarded = err; });
+    assert.equal(forwarded?.message, 'boom', 'radar-evidence forwards unexpected errors to Express next()');
   } finally {
     fs.rmSync(tmpDir, {recursive: true, force: true});
   }

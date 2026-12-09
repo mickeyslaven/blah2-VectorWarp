@@ -334,5 +334,59 @@ TEST_CASE("automatic per-illuminator input roles select strongest in-band direct
     REQUIRE(bbDec[0].referenceChannel == 0);
     REQUIRE(bbDec[0].changedFromDefault);
     REQUIRE(bbDec[0].marginDb > 1.5);
+
+    // Narrowband / CW tone on ch0 (+12 dB above flat thermal noise on ch1) inside a
+    // wide lane must NEVER be beaten by flat AWGN on ch1!
+    std::vector<std::vector<std::complex<float>>> cwVsNoise(
+      2, std::vector<std::complex<float>>(bbSamples));
+    for (std::size_t n = 0; n < bbSamples; ++n) {
+      const double t = double(n) / double(fs);
+      cwVsNoise[0][n] = std::complex<float>(std::polar(1.0, twoPi * 12000000.0 * t));
+      cwVsNoise[1][n] = std::complex<float>(0.25 * rawNoise[n]);
+    }
+    const auto cwDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(cwVsNoise[ch][idx]); },
+      {notchLane}, 1, 0.5, {40.0, 40.0});
+    REQUIRE(cwDec.size() == 1);
+    REQUIRE_FALSE(cwDec[0].spectralFlatnessWeighted);
+    REQUIRE(cwDec[0].referenceChannel == 0);
+    REQUIRE(cwDec[0].changedFromDefault);
+    REQUIRE(cwDec[0].marginDb > 10.0);
+
+    // FM / narrowband (< 1 MHz) lanes must never enable broadband SFM weighting.
+    blah2::iq::SignalDefinition fmLane;
+    fmLane.id = "fm-narrowband";
+    fmLane.frequencyHz = 563000000;
+    fmLane.occupiedBandwidthHz = 200000;
+    fmLane.outputRateHz = 240000;
+    fmLane.standard = "FM";
+    fmLane.automaticInputRoles = true;
+    const auto fmDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(bb[ch][idx]); },
+      {fmLane}, 0, 0.5, {40.0, 40.0});
+    REQUIRE(fmDec.size() == 1);
+    REQUIRE_FALSE(fmDec[0].spectralFlatnessWeighted);
+
+    // Stronger notched broadband ATSC on ch1 (+8 dB above flat thermal noise on ch0)
+    // must still select the real signal on ch1 despite ch0's flat noise spectrum.
+    std::vector<std::vector<std::complex<float>>> notchVsNoise(
+      2, std::vector<std::complex<float>>(bbSamples));
+    double pNoise = 0.0;
+    for (std::size_t n = 0; n < bbSamples; ++n) pNoise += std::norm(rawNoise[n]);
+    const double noiseScale = std::sqrt((p1 * scale1 * scale1 / std::max(pNoise, 1e-30)) *
+                                        std::pow(10.0, -8.0 / 10.0));
+    for (std::size_t n = 0; n < bbSamples; ++n) {
+      notchVsNoise[0][n] = std::complex<float>(rawNoise[n] * noiseScale);
+      notchVsNoise[1][n] = bb[1][n];
+    }
+    const auto nvnDec = blah2::conditioning::selectAutomaticInputRolesWideband(
+      fc, fs, 2, bbSamples,
+      [&](std::size_t ch, std::size_t idx) { return std::complex<double>(notchVsNoise[ch][idx]); },
+      {notchLane}, 0, 0.5, {40.0, 40.0});
+    REQUIRE(nvnDec.size() == 1);
+    REQUIRE(nvnDec[0].referenceChannel == 1);
+    REQUIRE(nvnDec[0].changedFromDefault);
   }
 }

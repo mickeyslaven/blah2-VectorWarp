@@ -1272,6 +1272,10 @@ public:
     lPre_ = static_cast<uint32_t>(std::max(1, cfg.precursorTaps));
     lPost_ = static_cast<uint32_t>(std::max(1, cfg.postcursorTaps));
     cirLen_ = lPre_ + lPost_ + 1u;
+    if (cirLen_ > 256u ||
+        std::size_t(lPost_) + std::size_t(lPre_) + 48u >= kAtscFieldSyncKnownSymbols) {
+      throw std::invalid_argument("ATSC GPU remodulation CIR length exceeds Field Sync / staging bounds");
+    }
 
     const double fs = static_cast<double>(cfg.sampleRateHz);
     const double maxSymExact = (static_cast<double>(samples_) / fs) * kAtscSymbolRateHz * 1.005 + 4096.0;
@@ -1506,8 +1510,10 @@ public:
     trackedScoPpm_ = 0.0;
     lastMetrics_ = {};
     lastTimings_ = {};
+    std::array<uint32_t, 32> words{};
+    words[5] = 1u; // Non-zero reason code so reset receipt never decodes as qualified_atsc_pilot.
     beginCmd();
-    vkCmdFillBuffer(cmd_, state_->handle, 0, state_->bytes, 0);
+    vkCmdUpdateBuffer(cmd_, state_->handle, 0, sizeof(words), words.data());
     endAndSubmit("ATSC remod reset");
   }
 
@@ -1523,7 +1529,6 @@ public:
     metrics.requiredMinSampleRateHz = config_.minimumSampleRateHz;
     metrics.samples = samples_;
     metrics.bandwidthSufficient = (config_.sampleRateHz >= config_.minimumSampleRateHz);
-    metrics.available = true;
 
     auto finishFail = [&](const std::string& reason) -> Metrics {
       metrics.reason = reason;
@@ -1545,6 +1550,7 @@ public:
     if (samples_ < std::max<std::size_t>(1024u, minSamples)) {
       return finishFail("insufficient_samples");
     }
+    metrics.available = true;
 
     // PHASE 1: Unpack FP64 -> FP32 + RMS Reduction + Decimated Pilot Stream
     const auto tP1 = std::chrono::steady_clock::now();
@@ -2098,7 +2104,9 @@ public:
         const double di = yIm[idx] - pIm;
         resPow += dr * dr + di * di;
       }
-      const double dofDen = double(nEq > cirLen_ ? (nEq - cirLen_) : std::max<std::size_t>(1u, nEq));
+      const double dofDen = double(std::max(
+          std::max<std::size_t>(1u, nEq / 4u),
+          (nEq > cirLen_) ? (nEq - cirLen_) : 0u));
       const double resVar = std::max(resPow / dofDen, 1e-6 * (std::max(yNorm2, 1e-30) / double(nEq)));
       if (std::hypot(cirRe[lPre_], cirIm[lPre_]) > 1e-12) {
         auto& out = cirResults[hi];
@@ -2521,19 +2529,26 @@ public:
           }
           if (solved) refinedOk[fIdx] = 1u;
         });
+        bool anyRefined = false;
         if (channelStaticAcrossCpi) {
           if (refinedOk[0u]) {
             for (auto& cir : fieldCirs) cir = refinedCirs[0u];
+            anyRefined = true;
           }
         } else {
           for (uint32_t fIdx = 0; fIdx < numSolves; ++fIdx) {
-            if (refinedOk[fIdx]) fieldCirs[fIdx] = std::move(refinedCirs[fIdx]);
+            if (refinedOk[fIdx]) {
+              fieldCirs[fIdx] = std::move(refinedCirs[fIdx]);
+              anyRefined = true;
+            }
           }
         }
         // Stage refined CIRs; recordCirFfts runs at start of Pass 1
-        pendingCirF = stageCirsHost();
-        curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * double(meanMRc_),
-                               1e-5 * refCirPow * double(meanMRc_) * 4.0 * 22.5625);
+        if (anyRefined) {
+          pendingCirF = stageCirsHost();
+          curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * double(meanMRc_),
+                                 1e-5 * refCirPow * double(meanMRc_) * 4.0 * 22.5625);
+        }
       }
     }
 
@@ -2908,13 +2923,15 @@ private:
     std::memcpy(dst + off, syncF.data(), sz4);      const uint64_t off4 = off;
     syncHostWrite(stage, totalBytes);
 
+    std::array<uint32_t, 32> initStateWords{};
+    initStateWords[5] = 1u;
     beginCmd();
     VkBufferCopy c0{off0, 0, sz0}; vkCmdCopyBuffer(cmd_, stage.handle, kaiserLut_->handle, 1, &c0);
     VkBufferCopy c1{off1, 0, sz1}; vkCmdCopyBuffer(cmd_, stage.handle, hRrc8k_->handle, 1, &c1);
     VkBufferCopy c2{off2, 0, sz2}; vkCmdCopyBuffer(cmd_, stage.handle, tables16k_->handle, 1, &c2);
     VkBufferCopy c3{off3, 0, sz3}; vkCmdCopyBuffer(cmd_, stage.handle, pn511Fft_->handle, 1, &c3);
     VkBufferCopy c4{off4, 0, sz4}; vkCmdCopyBuffer(cmd_, stage.handle, knownSync_->handle, 1, &c4);
-    vkCmdFillBuffer(cmd_, state_->handle, 0, state_->bytes, 0);
+    vkCmdUpdateBuffer(cmd_, state_->handle, 0, sizeof(initStateWords), initStateWords.data());
     vkCmdFillBuffer(cmd_, fftA_->handle, 0, fftA_->bytes, 0);
     vkCmdFillBuffer(cmd_, fftB_->handle, 0, fftB_->bytes, 0);
     barrier(cmd_);

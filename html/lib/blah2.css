@@ -1145,3 +1145,13 @@ body[data-insight-view="statistics"].distance-view .statistics-kiosk-visuals{dis
 .maxhold-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-left:auto}
 .maxhold-status{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
 @media (max-width:760px){.maxhold-controls{width:100%;margin-left:0;justify-content:space-between}}
+.recording-browser-controls label,.recording-browser-controls select{min-width:0}
+.recording-radar-evidence{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:rgb(255 255 255/.02)}
+.recording-radar-evidence.unavailable{border-style:dashed}
+.recording-section-label{color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-right:2px}
+.recording-radar-pill{display:inline-flex;align-items:center;max-width:100%;padding:3px 8px;border:1px solid var(--line);border-radius:999px;background:var(--surface-raised);color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums;line-height:1.35;overflow-wrap:anywhere}
+.recording-radar-pill.strong{border-color:#357463;background:rgb(77 212 176/.12);color:#8be8cf;font-weight:650}
+.recording-radar-pill.warn{border-color:#a5652a;background:rgb(92 48 18/.35);color:#ffd29d}
+.recording-radar-pill.muted{color:var(--muted);background:transparent}
+.recording-aircraft-list{align-items:center}
+@media (max-width:760px){.recording-browser-controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.recording-radar-evidence{padding:7px 8px;gap:5px}.recording-radar-pill{font-size:11.5px}}

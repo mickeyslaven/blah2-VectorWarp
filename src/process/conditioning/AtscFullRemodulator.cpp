@@ -531,7 +531,9 @@ void estimateCirOmp(const FieldSyncOmpCache& cache,
   const double yNorm2 = std::max(arma::cdot(y, y).real(), 1e-30);
   // Degrees-of-freedom correction for L fitted CIR taps over nEq interior Field Sync equations
   // prevents ~2x noise-variance underestimation on weak/deep-notch channels.
-  const double dofDen = static_cast<double>(nEq > L ? (nEq - L) : std::max<std::size_t>(1u, nEq));
+  const double dofDen = static_cast<double>(std::max(
+      std::max<std::size_t>(1u, nEq / 4u),
+      (nEq > L) ? (nEq - L) : 0u));
   outResidualVar = std::max(resNorm2 / dofDen, 1e-6 * (yNorm2 / static_cast<double>(nEq)));
 }
 
@@ -1502,13 +1504,14 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     // Pass-0 decisions never corrupt a clean averaged Field-Sync CIR.
     // When channelStaticAcrossCpi is true, solve ONCE over a single 65536-symbol interior window
     // and share across all fields (10x faster on 500 ms CPIs!).
-    if (pass == 0 && pass + 1u < totalPasses && rho > 0.96 &&
+    if (pass == 0 && pass + 1u < totalPasses && numSyms >= 16384u && rho > 0.96 &&
         metrics.postEqualizerMerDb >= 15.5 && hardSer < 0.12) {
       const std::size_t daFft = 65536;
       std::vector<double> hVsbDa, mRcDa;
       buildAtscSymbolRateVsbFilter(daFft, hVsbDa, mRcDa);
       std::vector<std::complex<double>> zDa(daFft), xDa(daFft);
       const std::size_t numSolves = channelStaticAcrossCpi ? 1u : fieldCirs.size();
+      bool anySolved = false;
       for (std::size_t fIdx = 0; fIdx < numSolves; ++fIdx) {
         const std::size_t center = channelStaticAcrossCpi
             ? validFsStarts[fieldCirs.size() / 2]
@@ -1563,6 +1566,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
         }
         arma::cx_vec hRefined;
         if (arma::solve(hRefined, R, rhs, arma::solve_opts::fast)) {
+          anySolved = true;
           if (channelStaticAcrossCpi) {
             for (auto& cir : fieldCirs) {
               for (std::size_t l = 0; l < L; ++l) cir[l] = hRefined(l);
@@ -1573,8 +1577,10 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
         }
       }
       // Scale post-equalizer symbol MSE back into channel-output noise variance units!
-      curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * meanMRc,
-                             1e-5 * refCirPow * meanMRc * 4.0 * 22.5625);
+      if (anySolved) {
+        curNoiseVar = std::max((mse / 21.0) * refCirPow * 4.0 * 22.5625 * meanMRc,
+                               1e-5 * refCirPow * meanMRc * 4.0 * 22.5625);
+      }
     }
   }
 

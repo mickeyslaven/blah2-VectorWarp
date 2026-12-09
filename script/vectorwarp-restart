@@ -24,9 +24,7 @@ if /usr/bin/systemctl is-active --quiet vectorwarp-processor.service; then
   processor_was_active=true
 fi
 /usr/bin/systemctl stop vectorwarp-processor.service
-# Clear any prior crash-loop/StartLimitBurst lock before an explicit Apply restart.
-/usr/bin/systemctl reset-failed vectorwarp-processor.service || true
-/usr/bin/systemctl restart vectorwarp-api.service
+/usr/bin/systemctl --job-mode=ignore-dependencies restart vectorwarp-api.service
 /usr/bin/node @PREFIX@/libexec/vectorwarp-wait-api.js \
   @SYSCONFDIR@/config.yml @PREFIX@/current/api/node_modules
 /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C \
@@ -41,6 +39,8 @@ process.stdout.write(config?.capture?.device?.type === "Unconfigured" &&
   config.capture?.replay?.state === false ? "neutral" : "configured");
 ' @SYSCONFDIR@/config.yml @PREFIX@/current/api/node_modules)
 [ "$processor_configuration" = neutral ] || [ "$processor_configuration" = configured ] || exit 78
+# Clear any prior crash-loop/StartLimitBurst lock immediately before starting.
+/usr/bin/systemctl reset-failed vectorwarp-processor.service vectorwarp-heimdall.service || true
 processor_attempt=1
 processor_attempt_limit=12
 processor_retry_seconds=5
