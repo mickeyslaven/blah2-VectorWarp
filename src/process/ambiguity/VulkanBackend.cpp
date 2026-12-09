@@ -281,11 +281,39 @@ struct Context {
       // Unified FP32 + float-float coherent projection needs no hardware FP64 controls.
       normalProjectionFloat64 = true;
       projectionFloat64 = true;
+#ifdef VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME
+      VkDeviceQueueGlobalPriorityCreateInfoKHR globalPriorityInfo{
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR};
+      globalPriorityInfo.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
+      const char* globalPriorityExt = nullptr;
+      for (const auto& ext : extensions) {
+        if (std::strcmp(ext.extensionName, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME) == 0) {
+          globalPriorityExt = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
+          break;
+        }
+        if (!globalPriorityExt &&
+            std::strcmp(ext.extensionName, "VK_EXT_global_priority") == 0)
+          globalPriorityExt = "VK_EXT_global_priority";
+      }
+      if (globalPriorityExt) {
+        enabledExtensions.push_back(globalPriorityExt);
+        queueInfo.pNext = &globalPriorityInfo;
+      }
+#endif
       info.enabledExtensionCount = uint32_t(enabledExtensions.size());
       info.ppEnabledExtensionNames = enabledExtensions.data();
       startupTrace(candidate.info.name.c_str());
       startupTrace("vkCreateDevice begin");
-      check(vkCreateDevice(candidate.physical, &info, nullptr, &device), "device initialization");
+      VkResult createResult = vkCreateDevice(candidate.physical, &info, nullptr, &device);
+#ifdef VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME
+      if (queueInfo.pNext && (createResult == VK_ERROR_NOT_PERMITTED_KHR ||
+          createResult == VK_ERROR_INITIALIZATION_FAILED ||
+          createResult == VK_ERROR_FEATURE_NOT_PRESENT)) {
+        queueInfo.pNext = nullptr;
+        createResult = vkCreateDevice(candidate.physical, &info, nullptr, &device);
+      }
+#endif
+      check(createResult, "device initialization");
       {
         const auto properties = memoryProperties(candidate.physical, instance->handle, extensions);
         memProps = properties;

@@ -21148,6 +21148,114 @@
       "purpose": "Enable Accept-Encoding: gzip, identity in api/node-federation.js probeJson() with async bounded zlib.gunzip(..., {maxOutputLength: maxBytes}) to cut multi-illuminator Wi-Fi/Tailscale federation transfers ~4.7x (4.75 MB -> ~1.0 MB) while strictly enforcing maxBytes against zip-bombs.",
       "rejected_reuse": "Keeping identity-only encoding forces 4.75 MB uncompressed JSON over Wi-Fi on every coordinator refresh, pushing transfers close to the 6s nodeStatisticsTimeout.",
       "cleanup_plan": "Maintain strict maxOutputLength decompression bounds and verify coordinator cold-refresh latency across Wi-Fi/Tailscale peers."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          1933556,
+          1937329
+        ],
+        "context_characters:native-ambiguity": [
+          818577,
+          819855
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1220573,
+          1221906
+        ],
+        "context_characters:native-runtime": [
+          224907,
+          225764
+        ],
+        "context_characters:native-spectrum": [
+          7172,
+          8715
+        ],
+        "context_characters:production": [
+          10027857,
+          10032999
+        ],
+        "context_characters:qualified-private-gpu": [
+          1055067,
+          1056400
+        ],
+        "context_lines:build-integration/contracts": [
+          38396,
+          38479
+        ],
+        "context_lines:native-ambiguity": [
+          15320,
+          15342
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21582,
+          21610
+        ],
+        "context_lines:native-runtime": [
+          4009,
+          4025
+        ],
+        "context_lines:native-spectrum": [
+          222,
+          259
+        ],
+        "context_lines:production": [
+          185523,
+          185634
+        ],
+        "context_lines:qualified-private-gpu": [
+          20173,
+          20201
+        ],
+        "context_tokens:build-integration/contracts": [
+          478172,
+          478929
+        ],
+        "context_tokens:native-ambiguity": [
+          224002,
+          224172
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          303635,
+          303816
+        ],
+        "context_tokens:native-runtime": [
+          45088,
+          45243
+        ],
+        "context_tokens:native-spectrum": [
+          1784,
+          2201
+        ],
+        "context_tokens:production": [
+          2544001,
+          2544949
+        ],
+        "context_tokens:qualified-private-gpu": [
+          306780,
+          306961
+        ],
+        "lines:core": [
+          20173,
+          20201
+        ],
+        "lines:src": [
+          77161,
+          77238
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          224907,
+          225764
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4009,
+          4025
+        ]
+      },
+      "owner": "CPI spike elimination: Vulkan queue priority + overlapped async spectrum (perf/cpi-spike-fixes), 2026-12-08",
+      "purpose": "Enable VK_KHR_global_priority (VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR with graceful fallback) in VulkanBackend compute devices to shield radar CPIs from desktop/browser GPU preemption, parallelize folded SpectrumAnalyser block reduction across up to 4 threads, and overlap directFloatCapture multi-illuminator spectrum folding asynchronously with GPU radar execution to eliminate the periodic 22-24 ms capture_prepare stall.",
+      "rejected_reuse": "Dropping reference spectrum publication would lose UI passband visibility; overlapping the read-only directFloatCapture buffer with GPU radar execution preserves exact spectrum output at 0 ms critical-path cost.",
+      "cleanup_plan": "Monitor live HomePortal and HP CPI p95/p99/max distributions to confirm steady-state spike elimination."
     }
   ],
   "context_snapshot": {
