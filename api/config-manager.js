@@ -116,7 +116,7 @@ const DEVICE_PROFILES = [
     description: 'Two coherent B210 receive channels through UHD; requested tuning and rate must match hardware readback',
     features: {residentIntegration: true},
     sampleRate: 2000000,
-    sampleRates: {min: 1, max: 30720000, suggestions: [2000000, 6000000, 12288000, 24576000, 30720000],
+    sampleRates: {min: 200000, max: 30720000, suggestions: [2000000, 6000000, 12288000, 24576000, 30720000],
       channels: {min: 2, max: 2}, requiresReadback: true},
     device: {
       type: 'Usrp', address: 'type=b200', subdev: 'A:A A:B',
@@ -846,7 +846,10 @@ function validateConfig(config, baseline = null, options = {}) {
           mapping.some(channel => !['A:A', 'A:B'].includes(channel)))
         errors.push('capture.device.subdev must map both B210 inputs exactly once: A:A A:B (or A:B A:A to reverse reference/surveillance)');
     }
-    if (replay.state !== true && capture.fs > DEVICE_PROFILES.find(profile => profile.type === device.type).sampleRates.max)
+    const usrpRates = DEVICE_PROFILES.find(profile => profile.type === device.type).sampleRates;
+    if (replay.state !== true && capture.fs < usrpRates.min)
+      errors.push('capture.fs must be at least 0.2 MS/s for the qualified two-channel B210 adapter');
+    if (replay.state !== true && capture.fs > usrpRates.max)
       errors.push('capture.fs must not exceed 30.72 MS/s for the qualified two-channel B210 adapter; UHD must also accept the exact requested rate');
     if (device.timing_source !== undefined && !['internal', 'gpsdo'].includes(device.timing_source))
       errors.push('capture.device.timing_source must be internal or gpsdo');
@@ -855,9 +858,12 @@ function validateConfig(config, baseline = null, options = {}) {
     if (!Array.isArray(device.gain) || device.gain.length !== 2)
       errors.push('capture.device.gain must contain exactly two values');
     else device.gain.forEach((value, index) =>
-      number(value, `capture.device.gain[${index}]`, {min: 0, max: 76}));
-    if (Array.isArray(device.antenna)) device.antenna.forEach((value, index) =>
-      string(value, `capture.device.antenna[${index}]`));
+      number(value, `capture.device.gain[${index}]`, {integer: true, min: 0, max: 76}));
+    if (Array.isArray(device.antenna)) device.antenna.forEach((value, index) => {
+      string(value, `capture.device.antenna[${index}]`);
+      if (typeof value === 'string' && !['RX2', 'TX/RX'].includes(value))
+        errors.push(`capture.device.antenna[${index}] must be RX2 or TX/RX`);
+    });
   } else if (device.type === 'HackRF') {
     if (replay.state !== true && (capture.fs < 2000000 || capture.fs > 20000000))
       errors.push('capture.fs must be between 2 and 20 MS/s for HackRF');

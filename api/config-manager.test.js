@@ -896,6 +896,16 @@ for (const mutate of [
   assert.equal(validateConfig(invalidRspDuo).valid, false);
 }
 
+for (const mutate of [
+  config => { config.capture.device.gain = [40.5, 40]; },
+  config => { config.capture.device.antenna = ['rx2', 'RX2']; },
+  config => { config.capture.fs = 50000; }
+]) {
+  const invalidUsrp = switchedTo('Usrp');
+  mutate(invalidUsrp);
+  assert.equal(validateConfig(invalidUsrp).valid, false,
+    'USRP validation must reject fractional gain, invalid antenna case, and sub-200kS/s sample rate');
+}
 for (const [frequency, maximum] of [[1000000, 6], [59999999, 6],
   [60000000, 9], [999999999, 9], [1000000000, 8], [2000000000, 8]]) {
   const config = switchedTo('RspDuo');

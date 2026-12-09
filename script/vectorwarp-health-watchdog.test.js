@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const {EventEmitter} = require('events');
-const {receiverSettlement, requested, sameSettings, synchronizeAfterRestart, applicationInterlock,
+const {main: watchdogMain, receiverSettlement, requested, sameSettings, synchronizeAfterRestart, applicationInterlock,
   processorProgress, evidenceFailure, FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS} =
   require('./vectorwarp-health-watchdog');
 const {evaluateFrameLiveness} = require('../api/frame-liveness');
@@ -180,5 +180,29 @@ assert.equal(skippedDecision.action, 'start-processor',
     timeoutMs: 1000
   }), /receiver rejected settings/);
   assert.equal(attempts, 1);
+  // Watchdog must exit cleanly without burning recovery attempts on Unconfigured or Replay configs.
+  const yaml = require('js-yaml');
+  const {configurationForReceiver} = require('../api/config-store');
+  const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'vw-watchdog-idle-'));
+  try {
+    for (const [mode, mutate] of [
+      ['setup-required', cfg => { cfg.capture.device = {type: 'Unconfigured'}; }],
+      ['replay-active', cfg => { cfg.capture.replay = {...cfg.capture.replay, state: true, file: '/tmp/test.blah2iq'}; }]
+    ]) {
+      const cfgPath = path.join(tmpDir, `${mode}.yml`);
+      const stPath = path.join(tmpDir, `${mode}.state.json`);
+      const cfg = configurationForReceiver('Usrp');
+      mutate(cfg);
+      fs.writeFileSync(cfgPath, yaml.dump(cfg));
+      process.exitCode = 0;
+      await watchdogMain([cfgPath, stPath]);
+      assert.equal(process.exitCode, 0, `${mode} must exit 0`);
+      const st = JSON.parse(fs.readFileSync(stPath, 'utf8'));
+      assert.equal(st.status, 'idle');
+      assert.equal(st.lastProbeReason, mode);
+    }
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
   console.log('PASS exact RF preservation and bounded receiver-readiness retry');
 })().catch(error => { console.error(error); process.exitCode = 1; });
