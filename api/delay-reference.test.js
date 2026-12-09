@@ -189,7 +189,8 @@ try {
   assert.deepEqual(projectedKraken.ambiguity,
     {delayMin: -12, delayMax: 480, dopplerMin: -200, dopplerMax: 200});
   assert.deepEqual(projectedKraken.clutter,
-    {enable: true, followAmbiguity: true, delayMin: -12, delayMax: 481});
+    {enable: true, followAmbiguity: true, delayMin: -12, delayMax: 481,
+      sliding_eca: {enable: true, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001}});
   assert.deepEqual(['nGuard', 'nTrain', 'minDelay', 'nCentroid'].map(key => projectedKraken.detection[key]),
     [3, 8, 6, 8], 'physical delay neighborhoods round outward on actual sample grid');
   assert.ok(Math.abs(km(projectedKraken.ambiguity.delayMax, 2400000) - km(400, 2000000)) < 1e-12);

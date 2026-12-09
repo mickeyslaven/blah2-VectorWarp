@@ -371,6 +371,11 @@ add_executable(testWienerHopfLoading
   test/unit/process/clutter/TestWienerHopfLoading.cpp)
 target_link_libraries(testWienerHopfLoading PRIVATE blah2RadarDsp blah2DirectPathCoherentReplay)
 add_test(NAME wienerHopfRelativeDiagonalLoading COMMAND testWienerHopfLoading)
+
+add_executable(testSlidingEca
+  test/unit/process/clutter/TestSlidingEca.cpp)
+target_link_libraries(testSlidingEca PRIVATE blah2MultiIlluminatorRadar)
+add_test(NAME slidingEcaDirectPathCancellation COMMAND testSlidingEca)
 set_tests_properties(wienerHopfRelativeDiagonalLoading PROPERTIES TIMEOUT 10)
 
 # Compile the wrapper against a minimal FFTW 3.3.8-shaped header: the public

@@ -1,6 +1,7 @@
 #pragma once
 // Included in the resident module namespace. A single issuer owns the raw
 // upload, canonical wideband DSP and every lane ring on the worker's device.
+#include "GpuSlidingEca.private.h"
 class ResidentWidebandIngress {
  using Device=wideband_stage::VulkanWideband;
  using Stamp=integration::matched_cfar::FrameStamp;
@@ -36,6 +37,7 @@ void main(){
   // [oldest,end) in absolute decimated sample indices.
   std::unique_ptr<Buffer> ring;
   std::unique_ptr<Kernel> promote;
+  std::unique_ptr<gpu_sliding_eca::Stage> slidingEca;
   Buffer* destination=nullptr;
  };
  std::shared_ptr<Context> context_;
@@ -77,13 +79,24 @@ public:
    lane.decimation=source.decimation;lane.window=r.geometry.clutterSamples;
    lane.epoch=r.coherent.sourceEpoch;lane.plan=r.coherent.sourcePlan;
    const uint64_t block=(uint64_t(config.maxInputSamples)+lane.decimation-1)/lane.decimation;
-   const uint64_t cap=uint64_t(lane.window)+block;
+   const bool useSlidingEca=r.slidingEca.enabled&&r.reference.mode==resident::ReferenceMode::capturedDedicated;
+   uint64_t extraContext=0;
+   if(useSlidingEca){
+    const auto ecaGeom=clutter::SlidingEcaGeometry::resolve(r.slidingEca,uint32_t(r.sampleRate),lane.window);
+    extraContext=uint64_t(ecaGeom.contextSamples)+64u;
+   }
+   const uint64_t cap=uint64_t(lane.window)+std::max<uint64_t>(block,useSlidingEca?uint64_t(lane.window):0u)+extraContext;
    const uint64_t elements=cap*config.channels;
    if(elements>UINT32_MAX||elements*8>context_->candidate.properties.limits.maxStorageBufferRange)
     throw std::invalid_argument("Wideband resident lane ring exceeds device limits");
    lane.capacity=uint32_t(cap);
    lane.ring=std::make_unique<Buffer>(*context_,elements*8,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    lane.ring->requireDeviceLocal("channelized lane ring");
+   if(useSlidingEca){
+    lane.slidingEca=std::make_unique<gpu_sliding_eca::Stage>(
+     *context_,r.slidingEca,uint32_t(r.sampleRate),lane.window,
+     r.reference.channels.front(),r.surveillanceChannels,*lane.ring);
+   }
    directRings.emplace_back(lane.ring.get(),lane.capacity);
    lanes_.push_back(std::move(lane));
   }
@@ -151,14 +164,23 @@ private:
   if(dest.mapped||dest.bytes!=uint64_t(count)*16||(lane.destination&&lane.destination!=&dest))
    throw std::logic_error("Wideband device destination or geometry changed");
   try{
-   if(!lane.promote){
-    lane.promote=std::make_unique<Kernel>(*context_,promoteSource().c_str(),std::vector<Buffer*>{lane.ring.get(),&dest},16);
+   const uint64_t cpiFirst=outputIndex(stamp.firstSample,lane.decimation);
+   const uint64_t cpiEnd=cpiFirst+lane.window;
+   const uint32_t head=uint32_t(cpiFirst%lane.capacity);
+   if(lane.slidingEca){
     lane.destination=&dest;
+    const uint32_t leftAvail=uint32_t(std::min<uint64_t>(cpiFirst-lane.oldest,lane.slidingEca->geometry().contextSamples));
+    const uint32_t rightAvail=uint32_t(std::min<uint64_t>(lane.end-cpiEnd,lane.slidingEca->geometry().contextSamples));
+    lane.slidingEca->record(cb,*lane.ring,dest,config().channels,lane.capacity,head,leftAvail,rightAvail);
+   }else{
+    if(!lane.promote){
+     lane.promote=std::make_unique<Kernel>(*context_,promoteSource().c_str(),std::vector<Buffer*>{lane.ring.get(),&dest},16);
+     lane.destination=&dest;
+    }
+    const std::array<uint32_t,4> p{{count,lane.window,lane.capacity,head}};
+    lane.promote->appendWide(cb,p,count);
+    computeBarrier(cb);
    }
-   const std::array<uint32_t,4> p{{count,lane.window,lane.capacity,
-     uint32_t(outputIndex(stamp.firstSample,lane.decimation)%lane.capacity)}};
-   lane.promote->appendWide(cb,p,count);
-   computeBarrier(cb);
   }catch(...){poisoned_=true;throw;}
  }
  void promoteWindow(size_t index,Buffer& dest,const Stamp& stamp){
