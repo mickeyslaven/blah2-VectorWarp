@@ -194,16 +194,19 @@ async function compactJournalAsync(fileSystem, filename, passes, passHistory, is
   return {lines: parts.length, bytes: Buffer.byteLength(payload)};
 }
 
-function shouldCompactJournal({lines, bytes, retainedCount, lastCompactedAt, now, forceRewrite}) {
+function shouldCompactJournal({lines, bytes, compactedBytes = 0, retainedCount,
+    lastCompactedAt, now, forceRewrite}) {
   if (forceRewrite) return true;
-  if (bytes > JOURNAL_COMPACT_MAX_BYTES) return true;
+  if (lines <= retainedCount) return false;
+  const byteThreshold = Math.max(JOURNAL_COMPACT_MAX_BYTES, compactedBytes * 2);
+  if (bytes > byteThreshold) return true;
   if (lines > Math.max(1000, retainedCount * 2)) return true;
-  if (Number.isFinite(lastCompactedAt) && now - lastCompactedAt >= JOURNAL_COMPACT_INTERVAL_MS &&
-      lines > retainedCount) return true;
+  if (Number.isFinite(lastCompactedAt) && now - lastCompactedAt >= JOURNAL_COMPACT_INTERVAL_MS)
+    return true;
   return false;
 }
 
-function buildPassStoreMeta(filename, passes, passHistory, compactedAt) {
+function buildPassStoreMeta(filename, passes, passHistory, compactedAt, compactedBytes = 0) {
   return {
     schema: JOURNAL_SCHEMA,
     file: path.basename(passJournalPath(filename)),
@@ -211,7 +214,8 @@ function buildPassStoreMeta(filename, passes, passHistory, compactedAt) {
     historyCount: passHistory.length,
     checkpointFirstPassId: passes[0]?.id || null,
     checkpointLastPassId: passes.length ? (passes[passes.length - 1]?.id || null) : null,
-    compactedAt: compactedAt || null
+    compactedAt: compactedAt || null,
+    compactedBytes: compactedBytes || 0
   };
 }
 

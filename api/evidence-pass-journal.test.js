@@ -209,3 +209,29 @@ test('SuspiciousTrackLedger persists compact tuple-v1 samples and reloads lossle
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('shouldCompactJournal never loops when already-compacted journal exceeds 24 MiB', () => {
+  const now = 1800000000000;
+  const mb = 1024 * 1024;
+  // Already compacted at 32 MiB with 3600 retained lines: must NOT re-compact.
+  assert.equal(passJournal.shouldCompactJournal({
+    lines: 3600, bytes: 32 * mb, compactedBytes: 32 * mb,
+    retainedCount: 3600, lastCompactedAt: now - 30000, now, forceRewrite: false
+  }), false);
+  // 20 new appends (+100 KB) on top of 32 MiB compacted baseline: must NOT re-compact.
+  assert.equal(passJournal.shouldCompactJournal({
+    lines: 3620, bytes: 32 * mb + 100 * 1024, compactedBytes: 32 * mb,
+    retainedCount: 3600, lastCompactedAt: now - 60000, now, forceRewrite: false
+  }), false);
+  // After 2x byte growth (> 64 MiB) with dead lines: MUST compact.
+  assert.equal(passJournal.shouldCompactJournal({
+    lines: 4200, bytes: 65 * mb, compactedBytes: 32 * mb,
+    retainedCount: 3600, lastCompactedAt: now - 600000, now, forceRewrite: false
+  }), true);
+  // After 6 hours with dead lines: MUST compact.
+  assert.equal(passJournal.shouldCompactJournal({
+    lines: 3620, bytes: 32 * mb + 100 * 1024, compactedBytes: 32 * mb,
+    retainedCount: 3600, lastCompactedAt: now - 6 * 3600000, now, forceRewrite: false
+  }), true);
+});
+
