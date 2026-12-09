@@ -258,6 +258,22 @@ jobs:
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: repository
+      - name: Wait for GitHub Pages artifact metadata visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.name == "github-pages" and (.expired | not)) | .id' | grep -q '^[0-9]\+$'; then
+              sleep 2
+              exit 0
+            fi
+            echo "Waiting for github-pages artifact metadata (attempt ${attempt}/30)..."
+            sleep 2
+          done
+          echo 'Timed out waiting for github-pages artifact metadata to become visible.' >&2
+          exit 1
       - id: deployment
         name: Deploy reviewed repository
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
