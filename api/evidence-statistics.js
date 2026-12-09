@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const {validateTruthWindow} = require('./capture-admission');
 const {TrackPopulationStatistics} = require('./track-population-statistics');
+const passJournal = require('./evidence-pass-journal');
 const truthUncertainty = require('./truth-uncertainty');
 const measuredCoverage = require('../html/js/measured_track_coverage');
 const radarMetrics = require('../html/js/radar_statistics_metrics');
@@ -65,6 +66,11 @@ const MAX_TIMING_FRAMES = 2048;
 const MAX_RADAR_FRAMES = 256;
 const MAX_PENDING_SAMPLES = 32;
 const PERSIST_INTERVAL_MS = 30000;
+const BACKGROUND_HOT_PERSIST_MS = Math.max(PERSIST_INTERVAL_MS,
+  Number(process.env.BLAH2_STATISTICS_PERSIST_INTERVAL_MS) || 300000);
+const MAX_ARCHIVED_SITES = 32;
+const RADAR_COVERAGE_RETENTION_MS = 8 * 24 * 3600000;
+const JOURNAL_ACTIVATION_THRESHOLD = 32;
 // Bound the engineering tail to prevent huge ledgers blocking the event loop.
 // Counters, extents, first/last truth, capture windows and rollups are separate.
 const MAX_CPI_AUDIT = 16;
@@ -198,6 +204,36 @@ function cpiExposure({eligibleFrames = 0, detectedFrames = 0, trackedFrames = 0,
     denominator_semantics: 'yield and misses use association-eligible CPIs; eligible CPIs retain all fresh searchable aircraft presence'};
 }
 
+function advanceQualityContinuity(state, row, cpiSeconds) {
+  const cpiMs = cpiSeconds * 1000;
+  const adjacent = finite(state.lastTimestamp) &&
+    Math.abs(row.timestamp - state.lastTimestamp - cpiMs) <= Math.max(2, cpiMs * .1);
+  if (!adjacent || !row.scored) Object.assign(state, {currentDetectedRun: 0,
+    currentMissRun: 0, currentTrackedRun: 0, currentUntrackedRun: 0,
+    priorDetected: null, priorTracked: null});
+  state.lastTimestamp = row.timestamp;
+  if (!row.scored) return;
+  for (const [present, hit, miss, reacquisitions] of [
+    [row.detected, 'Detected', 'Miss', 'detectionReacquisitions'],
+    [row.tracked, 'Tracked', 'Untracked', 'trackReacquisitions']]) {
+    const run = present ? hit : miss, reset = present ? miss : hit;
+    state[`current${run}Run`] += 1;
+    state[`current${reset}Run`] = 0;
+    state[`longest${run}Run`] = Math.max(state[`longest${run}Run`], state[`current${run}Run`]);
+    if (present && state[`prior${hit}`] === false) state[reacquisitions] += 1;
+    state[`prior${hit}`] = present;
+  }
+}
+
+function foldQualityContinuity(quality, cpiSeconds = .5) {
+  const continuity = quality?.continuity;
+  if (!continuity || !Array.isArray(continuity.tail) || !continuity.tail.length) return;
+  if (!continuity.base) return;
+  while (continuity.tail.length)
+    advanceQualityContinuity(continuity.base, continuity.tail.shift(), cpiSeconds);
+  Object.assign(quality, continuity.base);
+}
+
 function observeQualityContinuity(quality, timestamp, cpiSeconds, scored, detected, tracked) {
   const empty = () => ({lastTimestamp: null,
     currentDetectedRun: 0, longestDetectedRun: 0, currentMissRun: 0, longestMissRun: 0,
@@ -213,29 +249,10 @@ function observeQualityContinuity(quality, timestamp, cpiSeconds, scored, detect
   }
   continuity.tail.push({timestamp, scored, detected, tracked});
   continuity.tail.sort((left, right) => left.timestamp - right.timestamp);
-  const advance = (state, row) => {
-    const cpiMs = cpiSeconds * 1000;
-    const adjacent = finite(state.lastTimestamp) &&
-      Math.abs(row.timestamp - state.lastTimestamp - cpiMs) <= Math.max(2, cpiMs * .1);
-    if (!adjacent || !row.scored) Object.assign(state, {currentDetectedRun: 0,
-      currentMissRun: 0, currentTrackedRun: 0, currentUntrackedRun: 0,
-      priorDetected: null, priorTracked: null});
-    state.lastTimestamp = row.timestamp;
-    if (!row.scored) return;
-    for (const [present, hit, miss, reacquisitions] of [
-      [row.detected, 'Detected', 'Miss', 'detectionReacquisitions'],
-      [row.tracked, 'Tracked', 'Untracked', 'trackReacquisitions']]) {
-      const run = present ? hit : miss, reset = present ? miss : hit;
-      state[`current${run}Run`] += 1;
-      state[`current${reset}Run`] = 0;
-      state[`longest${run}Run`] = Math.max(state[`longest${run}Run`], state[`current${run}Run`]);
-      if (present && state[`prior${hit}`] === false) state[reacquisitions] += 1;
-      state[`prior${hit}`] = present;
-    }
-  };
-  while (continuity.tail.length > MAX_PENDING_SAMPLES) advance(continuity.base, continuity.tail.shift());
+  while (continuity.tail.length > MAX_PENDING_SAMPLES)
+    advanceQualityContinuity(continuity.base, continuity.tail.shift(), cpiSeconds);
   const current = {...continuity.base};
-  for (const row of continuity.tail) advance(current, row);
+  for (const row of continuity.tail) advanceQualityContinuity(current, row, cpiSeconds);
   Object.assign(quality, current);
 }
 
@@ -838,13 +855,14 @@ function compactCpiAudit(rows, maximum) {
   return rows.filter(row => keep.has(row));
 }
 
-function compactFinalizedPass(pass) {
+function compactFinalizedPass(pass, cpiSeconds = .5) {
   if (!pass || typeof pass !== 'object') return pass;
   pass.cpiAudit = compactCpiAudit(pass.cpiAudit, MAX_FINALIZED_CPI_AUDIT);
   if (Array.isArray(pass.truthHistory) &&
       pass.truthHistory.length > MAX_FINALIZED_TRUTH_SAMPLES)
     pass.truthHistory = MAX_FINALIZED_TRUTH_SAMPLES ?
       pass.truthHistory.slice(-MAX_FINALIZED_TRUTH_SAMPLES) : [];
+  foldQualityContinuity(pass.qualityCpi, cpiSeconds);
   return pass;
 }
 
@@ -977,6 +995,40 @@ function rememberRadarCoverage(state, pass, sample) {
   const oldest = sample.timestamp_ms - 8 * 24 * RADAR_COVERAGE_BUCKET_MS;
   for (const [key, value] of Object.entries(state.radarCoverage.buckets))
     if (!finite(value?.at) || value.at < oldest) delete state.radarCoverage.buckets[key];
+}
+
+function pruneRadarCoverageBuckets(coverage, now) {
+  if (!coverage || typeof coverage !== 'object' || !coverage.buckets ||
+      typeof coverage.buckets !== 'object') return false;
+  const oldest = now - RADAR_COVERAGE_RETENTION_MS;
+  let pruned = false;
+  for (const [key, value] of Object.entries(coverage.buckets))
+    if (!finite(value?.at) || value.at < oldest) {
+      delete coverage.buckets[key];
+      pruned = true;
+    }
+  return pruned;
+}
+
+function pruneArchivedSites(state, currentKey, now) {
+  if (!state?.sites || typeof state.sites !== 'object') return false;
+  let changed = false;
+  for (const [siteId, descriptor] of Object.entries(state.sites)) {
+    if (descriptor?.radar_coverage && pruneRadarCoverageBuckets(descriptor.radar_coverage, now))
+      changed = true;
+  }
+  const keys = Object.keys(state.sites);
+  if (keys.length <= MAX_ARCHIVED_SITES) return changed;
+  const protectedKeys = new Set([currentKey]);
+  for (const pass of state.passes || []) if (pass?.siteKey) protectedKeys.add(pass.siteKey);
+  for (const pass of state.passHistory || []) if (pass?.siteKey) protectedKeys.add(pass.siteKey);
+  const removable = keys.filter(k => !protectedKeys.has(k));
+  const excess = keys.length - MAX_ARCHIVED_SITES;
+  for (let i = 0; i < excess && i < removable.length; ++i) {
+    delete state.sites[removable[i]];
+    changed = true;
+  }
+  return changed;
 }
 
 function radarCoverageFromAccumulator(accumulator, {now = Date.now(), hours = 24,
@@ -1348,7 +1400,7 @@ class EvidenceStatistics {
     flushScheduler = sharedFlushScheduler,
     onEligibilityEvent = () => {}, onPeriodicCapture = () => {},
     onTrackCapture = () => {}, onUnmatchedMotionCapture = () => {},
-    timingPolicy = 'exact'} = {}) {
+    timingPolicy = 'exact', journalThreshold = JOURNAL_ACTIVATION_THRESHOLD} = {}) {
     this.config = config;
     this.adsbSource = adsbSource;
     this.exactTimingRequired = typeof adsbSource?.getAt === 'function';
@@ -1388,6 +1440,11 @@ class EvidenceStatistics {
     this._finalizedVersion = 0; this._dirty = false;
     this._persisting = false; this._persistAgain = false;
     this._sitesJsonCache = null; this._finalizedBasisCache = null; this._finalizedPassBasisCache = null;
+    this._journalSupported = passJournal.supportsPassJournal(this.fs);
+    this._journalThreshold = Math.max(1, Number(journalThreshold) || JOURNAL_ACTIVATION_THRESHOLD);
+    this._journalActive = false; this._journalNeedsRewrite = false;
+    this._journalLines = 0; this._journalBytes = 0; this._journalCompactedAt = 0;
+    this._pendingJournalLines = []; this._lastHotSnapshotAt = 0;
     this.clearInterval = clearIntervalFn;
     this.onEligibilityEvent = onEligibilityEvent;
     this.onPeriodicCapture = onPeriodicCapture;
@@ -1520,16 +1577,40 @@ class EvidenceStatistics {
       this.state.rollup.associationEligible ??= this.state.rollup.eligible;
       this.state.rollup.associationEligibleCpis ??= this.state.rollup.eligibleCpis;
       this.state.rollup.associationAbstainedCpis ||= 0;
-      for (const pass of this.state.passes) compactFinalizedPass(pass);
-      const coveragePasses = [...this.state.passHistory, ...this.state.passes, ...Object.values(this.state.active)];
-      for (const pass of coveragePasses) if (pass.measuredCoverage)
-        for (const field of ['eligible', 'scored', 'measured']) {
-          const values = pass.measuredCoverage[field];
-          if (!Array.isArray(values) || values.some(interval => !Array.isArray(interval) ||
-              interval.length !== 2 || !interval.every(Number.isFinite) || interval[1] <= interval[0]))
-            pass.measuredCoverage.complete = false;
-          pass.measuredCoverage[field] = measuredCoverage.union(Array.isArray(values) ? values : []);
+      if (this._journalSupported && (value.passStore?.schema === passJournal.JOURNAL_SCHEMA ||
+          (!this.state.passes.length && !this.state.passHistory.length))) {
+        const journal = passJournal.loadPassJournal(this.fs, this.filename, this.state, {
+          maxPasses: MAX_PASSES, compactPassSummary,
+          archivePass: pass => this.archivePass(pass)});
+        if (journal.loaded) {
+          this._journalActive = true;
+          this._journalLines = journal.lines;
+          this._journalBytes = journal.bytes;
+          this._journalCompactedAt = finite(value.passStore?.compactedAt) ?
+            value.passStore.compactedAt : this.now();
         }
+      }
+      delete this.state.passStore;
+      if (this._journalSupported && !this._journalActive &&
+          this.state.passes.length + this.state.passHistory.length >= this._journalThreshold)
+        this._journalNeedsRewrite = true;
+      const cpiS = this.limits?.cpiSeconds || .5;
+      for (const pass of this.state.passes) compactFinalizedPass(pass, cpiS);
+      for (const pass of this.state.passHistory) foldQualityContinuity(pass?.qualityCpi, cpiS);
+      pruneRadarCoverageBuckets(this.state.radarCoverage, this.now());
+      pruneArchivedSites(this.state, this.key, this.now());
+      const coveragePasses = [...this.state.passHistory, ...this.state.passes, ...Object.values(this.state.active)];
+      for (const pass of coveragePasses) {
+        if (pass?.measuredCoverage?.v === 2) passJournal.decodePassFromDisk(pass);
+        if (pass.measuredCoverage)
+          for (const field of ['eligible', 'scored', 'measured']) {
+            const values = pass.measuredCoverage[field];
+            if (!Array.isArray(values) || values.some(interval => !Array.isArray(interval) ||
+                interval.length !== 2 || !interval.every(Number.isFinite) || interval[1] <= interval[0]))
+              pass.measuredCoverage.complete = false;
+            pass.measuredCoverage[field] = measuredCoverage.union(Array.isArray(values) ? values : []);
+          }
+      }
       boundMeasuredCoverage(coveragePasses);
       this.passHistoryBytes = this.state.passHistory.reduce((sum, pass) =>
         sum + Buffer.byteLength(JSON.stringify(pass)), 0);
@@ -2381,10 +2462,16 @@ class EvidenceStatistics {
     pass.trackingFailureClass = trackingFailureClass(pass, this.limits);
     delete pass.detectionTimestamps;
     delete pass.trackTimestamps;
-    compactFinalizedPass(pass);
+    compactFinalizedPass(pass, this.limits?.cpiSeconds || .5);
     this.state.passes.push(pass); delete this.state.active[hex];
     while (this.state.passes.length > MAX_PASSES) {
       this.archivePass(this.state.passes.shift());
+    }
+    if (this._journalSupported) {
+      if (this._journalActive && !this._journalNeedsRewrite)
+        this._pendingJournalLines.push(passJournal.journalLine('p', pass));
+      else if (this.state.passes.length + this.state.passHistory.length >= this._journalThreshold)
+        this._journalNeedsRewrite = true;
     }
     this._finalizedVersion += 1; this._dirty = true;
   }
@@ -2437,6 +2524,8 @@ class EvidenceStatistics {
 
   preparePersistState() {
     this.trimPassHistory();
+    pruneRadarCoverageBuckets(this.state.radarCoverage, this.now());
+    if (pruneArchivedSites(this.state, this.key, this.now())) this._sitesJsonCache = null;
     // Compact before stringify as well as during load.  This bounds both the
     // live heap and the serialization pause if a source briefly adds aircraft
     // faster than normal expiry can finalize them.
@@ -2445,10 +2534,24 @@ class EvidenceStatistics {
     if (boundMeasuredCoverage([...this.state.passHistory, ...this.state.passes, ...Object.values(this.state.active)])) {
       this.passHistoryBytes = this.state.passHistory.reduce((sum, pass) => sum + Buffer.byteLength(JSON.stringify(pass)), 0);
       this._finalizedVersion += 1;
+      if (this._journalActive) this._journalNeedsRewrite = true;
     }
   }
 
-  async stringifyStateYielding() {
+  hotSnapshotState() {
+    return {...this.state, passes: [], passHistory: [],
+      passStore: passJournal.buildPassStoreMeta(this.filename,
+        this.state.passes, this.state.passHistory, this._journalCompactedAt)};
+  }
+
+  usesPassJournal(asyncMode = false) {
+    if (!this._journalSupported) return false;
+    if (asyncMode && !this.fs.promises?.appendFile) return false;
+    return this._journalActive || this._journalNeedsRewrite ||
+      this.state.passes.length + this.state.passHistory.length >= this._journalThreshold;
+  }
+
+  async stringifyStateYielding(targetState = this.state) {
     const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
     const stringifyArray = async (items, chunk = 48) => {
       if (!items.length) return '[]';
@@ -2459,10 +2562,10 @@ class EvidenceStatistics {
       }
       return `[${parts.join(',')}]`;
     };
-    const keys = Object.keys(this.state);
+    const keys = Object.keys(targetState);
     const entries = [];
     for (const key of keys) {
-      const value = this.state[key];
+      const value = targetState[key];
       if (value === undefined) continue;
       let serialized;
       if (key === 'sites' && value && typeof value === 'object') {
@@ -2496,8 +2599,31 @@ class EvidenceStatistics {
       this.preparePersistState();
       this.fs.mkdirSync(path.dirname(this.filename), {recursive: true});
       const temporary = `${this.filename}.tmp-${process.pid}`;
-      this.fs.writeFileSync(temporary, `${JSON.stringify(this.state)}\n`, {mode: 0o640});
-      this.fs.renameSync(temporary, this.filename); this.lastPersistAt = this.now();
+      let snapshot = this.state;
+      if (this.usesPassJournal(false)) {
+        const now = this.now();
+        const retainedCount = this.state.passes.length + this.state.passHistory.length;
+        if (!this._journalActive || this._journalNeedsRewrite || passJournal.shouldCompactJournal({
+          lines: this._journalLines, bytes: this._journalBytes, retainedCount,
+          lastCompactedAt: this._journalCompactedAt, now, forceRewrite: false
+        })) {
+          const compacted = passJournal.compactJournalSync(this.fs, this.filename,
+            this.state.passes, this.state.passHistory);
+          this._journalLines = compacted.lines; this._journalBytes = compacted.bytes;
+          this._journalCompactedAt = now; this._journalActive = true;
+          this._journalNeedsRewrite = false; this._pendingJournalLines = [];
+        } else if (this._pendingJournalLines.length) {
+          const added = passJournal.appendJournalLinesSync(this.fs, this.filename, this._pendingJournalLines);
+          this._journalLines += this._pendingJournalLines.length;
+          this._journalBytes += added;
+          this._pendingJournalLines = [];
+        }
+        snapshot = this.hotSnapshotState();
+      }
+      this.fs.writeFileSync(temporary, `${JSON.stringify(snapshot)}\n`, {mode: 0o640});
+      this.fs.renameSync(temporary, this.filename);
+      this.lastPersistAt = this.now();
+      this._lastHotSnapshotAt = this.lastPersistAt;
       this._dirty = false;
       this.nextPersistAt = nextPhase(this.lastPersistAt, this.persistPhase, PERSIST_INTERVAL_MS);
     } catch (error) { this.state.error = error.message; }
@@ -2508,17 +2634,66 @@ class EvidenceStatistics {
     if (!this.fs.promises?.writeFile) { this.persist(); return; }
     if (this._persisting) { this._persistAgain = true; return; }
     this.flushScheduler.cancel(this);
+    if (!this._dirty && !this._pendingJournalLines.length && !this._journalNeedsRewrite) {
+      this.nextPersistAt = nextPhase(this.now(), this.persistPhase, PERSIST_INTERVAL_MS);
+      return;
+    }
     this._persisting = true;
     try {
       this.preparePersistState();
-      const payload = await this.stringifyStateYielding();
+      let snapshot = this.state;
+      let forceHotSnapshot = true;
+      if (this.usesPassJournal(true)) {
+        const now = this.now();
+        const retainedCount = this.state.passes.length + this.state.passHistory.length;
+        const needsCompact = !this._journalActive || this._journalNeedsRewrite ||
+          passJournal.shouldCompactJournal({
+            lines: this._journalLines, bytes: this._journalBytes, retainedCount,
+            lastCompactedAt: this._journalCompactedAt, now, forceRewrite: false
+          });
+        if (needsCompact) {
+          const pendingBefore = this._pendingJournalLines.length;
+          const passesCopy = this.state.passes.slice();
+          const historyCopy = this.state.passHistory.slice();
+          const compacted = await passJournal.compactJournalAsync(
+            this.fs, this.filename, passesCopy, historyCopy, () => this.closed);
+          if (!compacted || this.closed) return;
+          this._pendingJournalLines.splice(0, pendingBefore);
+          this._journalLines = compacted.lines; this._journalBytes = compacted.bytes;
+          this._journalCompactedAt = now; this._journalActive = true;
+          this._journalNeedsRewrite = false;
+          forceHotSnapshot = true;
+        } else {
+          if (this._pendingJournalLines.length) {
+            const batch = this._pendingJournalLines.splice(0);
+            try {
+              const added = await passJournal.appendJournalLinesAsync(this.fs, this.filename, batch);
+              this._journalLines += batch.length;
+              this._journalBytes += added;
+            } catch (appendErr) {
+              this._pendingJournalLines.unshift(...batch);
+              throw appendErr;
+            }
+          }
+          forceHotSnapshot = this._lastHotSnapshotAt === 0 ||
+            now - this._lastHotSnapshotAt >= BACKGROUND_HOT_PERSIST_MS;
+        }
+        if (!forceHotSnapshot) {
+          this.nextPersistAt = nextPhase(this.now(), this.persistPhase, PERSIST_INTERVAL_MS);
+          return;
+        }
+        snapshot = this.hotSnapshotState();
+      }
+      const payload = await this.stringifyStateYielding(snapshot);
       if (this.closed) return;
       await this.fs.promises.mkdir(path.dirname(this.filename), {recursive: true});
       const temporary = `${this.filename}.tmp-${process.pid}-bg`;
       await this.fs.promises.writeFile(temporary, payload, {mode: 0o640});
       if (this.closed) { await this.fs.promises.rm(temporary, {force: true}).catch(() => {}); return; }
       await this.fs.promises.rename(temporary, this.filename);
-      this.lastPersistAt = this.now(); this._dirty = false;
+      this.lastPersistAt = this.now();
+      this._lastHotSnapshotAt = this.lastPersistAt;
+      this._dirty = false;
       this.nextPersistAt = nextPhase(this.lastPersistAt, this.persistPhase, PERSIST_INTERVAL_MS);
     } catch (error) { this.state.error = error.message; }
     finally {

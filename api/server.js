@@ -202,14 +202,16 @@ const automaticCaptureCallbacks = {
   onUnmatchedMotionCapture: (event, timestamp) => admitAutomaticCapture(() =>
     captureTriggerQueue.acceptUnmatchedMotionEvent(event, timestamp))
 };
-const {exact: evidenceStatistics, operational: provisionalEvidenceStatistics} =
-  localRadar ? createEvidenceStatisticsLanes(primaryRadar.config, primaryRadar.source, {operational: {
-    filename: defaultProvisionalEvidenceStatisticsPath(primaryRadar.config),
-    // Per-lane statistics own capture callbacks in multi-illuminator mode.
-    ...(primaryRadar.illuminator ? {} : automaticCaptureCallbacks)}}) : {};
-const captureEvidenceStatistics = provisionalEvidenceStatistics;
 const multiIlluminatorEvidence = localRadar ? new MultiIlluminatorEvidence(config, adsbSource,
   {dependencies: automaticCaptureCallbacks}) : null;
+// In multi-illuminator mode each enabled illuminator owns its own exact and
+// provisional ledger; skip creating a duplicate standalone primary ledger.
+const {exact: evidenceStatistics, operational: provisionalEvidenceStatistics} =
+  localRadar && !multiIlluminatorEvidence?.enabled ?
+    createEvidenceStatisticsLanes(primaryRadar.config, primaryRadar.source, {operational: {
+      filename: defaultProvisionalEvidenceStatisticsPath(primaryRadar.config),
+      ...automaticCaptureCallbacks}}) : {};
+const captureEvidenceStatistics = provisionalEvidenceStatistics;
 const captureAdmissionEvidence = multiIlluminatorEvidence?.enabled ?
   multiIlluminatorEvidence : captureEvidenceStatistics;
 const oprsEventRecorder = createOprsEventRecorder(primaryRadar.config,
@@ -1061,6 +1063,7 @@ app.get('/api/suspicious-track-ledger', async (req, res, next) => {
 });
 function recordingPasses() {
   if (!localRadar) return [];
+  if (multiIlluminatorEvidence?.enabled) return multiIlluminatorEvidence.recordingPasses();
   const scorecard = provisionalEvidenceStatistics.liveStatus();
   const subjects = [...captureEvidenceStatistics.recordingSubjects(),
     ...(scorecard.active_passes || []), ...(scorecard.recent_finalized_passes || [])];
@@ -2366,8 +2369,8 @@ function observeRadarProduct(name, frame,
   if (!localRadar) return;
   switch (name) {
   case 'map': {
-    evidenceStatistics.acceptMap?.(parsed);
-    provisionalEvidenceStatistics.acceptMap?.(parsed);
+    evidenceStatistics?.acceptMap?.(parsed);
+    provisionalEvidenceStatistics?.acceptMap?.(parsed);
     const at = frameTimestamp(parsed);
     if (Number.isSafeInteger(at))
       void recordingTimeline.track(at, Promise.all([eventTruthAt(adsbSource, 'aircraft', at),
@@ -2379,8 +2382,8 @@ function observeRadarProduct(name, frame,
   case 'detection':
     if (admitHealth) coherentFateLedger.acceptDetection(parsed, {channel: 'primary'});
     trackerForwarder.accept(parsed);
-    evidenceStatistics.acceptDetection(parsed);
-    provisionalEvidenceStatistics.acceptDetection(parsed);
+    evidenceStatistics?.acceptDetection(parsed);
+    provisionalEvidenceStatistics?.acceptDetection(parsed);
     oprsEventRecorder.acceptDetection(parsed);
     break;
   case 'tracker': {
@@ -2391,19 +2394,19 @@ function observeRadarProduct(name, frame,
         radarSession.processorStatus?.value?.input === 'replay',
       radarPerformanceHealth: admitHealth ? radarPerformanceHealth : null,
       coherentFateLedger: admitHealth ? coherentFateLedger : null,
-      evidenceConsumers: [evidenceStatistics, provisionalEvidenceStatistics, oprsEventRecorder]});
+      evidenceConsumers: [evidenceStatistics, provisionalEvidenceStatistics, oprsEventRecorder].filter(Boolean)});
     break;
   }
   case 'bearing':
     if (connection?.firstFrame) bearingHypotheses.reset();
-    evidenceStatistics.acceptBearing(parsed);
-    provisionalEvidenceStatistics.acceptBearing(parsed);
+    evidenceStatistics?.acceptBearing(parsed);
+    provisionalEvidenceStatistics?.acceptBearing(parsed);
     break;
   case 'timing':
     if (history) {
       oprsEventRecorder.acceptTiming(parsed);
-      evidenceStatistics.acceptTiming(parsed);
-      provisionalEvidenceStatistics.acceptTiming(provisionalTimingFrame(parsed));
+      evidenceStatistics?.acceptTiming(parsed);
+      provisionalEvidenceStatistics?.acceptTiming(provisionalTimingFrame(parsed));
     }
     break;
   }
@@ -2432,8 +2435,8 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
       if (fused?.available && Array.isArray(fused.tracks) && fused.tracks.length) {
         const geoPayload = {timestamp: fused.timestamp || value.timestamp, source: 'multi_illuminator_3d', tracks: fused.tracks};
         multiIlluminatorEvidence?.acceptGeolocation?.(geoPayload);
-        evidenceStatistics.acceptGeolocation?.(geoPayload);
-        provisionalEvidenceStatistics.acceptGeolocation?.(geoPayload);
+        evidenceStatistics?.acceptGeolocation?.(geoPayload);
+        provisionalEvidenceStatistics?.acceptGeolocation?.(geoPayload);
       }
     }
   }

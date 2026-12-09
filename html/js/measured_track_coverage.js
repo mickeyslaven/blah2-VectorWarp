@@ -136,6 +136,60 @@
     return {...metadata, version: 1, aircraft};
   }
 
+  // Lossless per-pass storage encoding matching delta-duration-ms-v1.
+  function compactPassCoverage(coverage) {
+    if (!coverage || typeof coverage !== 'object') return coverage;
+    if (coverage.v === 2) return coverage;
+    const {eligible, scored, measured} = coverage;
+    if (!Array.isArray(eligible) || !Array.isArray(scored) || !Array.isArray(measured)) return coverage;
+    const origin = eligible[0]?.[0] ?? scored[0]?.[0] ?? measured[0]?.[0] ?? 0;
+    const encode = list => {
+      let previous = origin;
+      const out = new Array(list.length * 2);
+      for (let i = 0; i < list.length; ++i) {
+        const item = list[i];
+        if (!valid(item)) return null;
+        const start = item[0], end = item[1];
+        const gap = start - previous, duration = end - start;
+        if (previous + gap !== start || start + duration !== end) return null;
+        out[i * 2] = gap; out[i * 2 + 1] = duration; previous = end;
+      }
+      return out;
+    };
+    const e = encode(eligible);
+    if (!e) return coverage;
+    const s = intervalsEqual(scored, eligible) ? 'e' : encode(scored);
+    if (s === null) return coverage;
+    const m = encode(measured);
+    if (!m) return coverage;
+    return {v: 2, c: coverage.complete === true, o: origin, e, s, m};
+  }
+
+  function expandPassCoverage(coverage) {
+    if (!coverage || typeof coverage !== 'object' || coverage.v !== 2) return coverage;
+    if (!Number.isFinite(coverage.o)) return null;
+    const decode = values => {
+      if (!Array.isArray(values) || values.length % 2) return null;
+      let previous = coverage.o;
+      const out = new Array(values.length / 2);
+      for (let i = 0; i < values.length; i += 2) {
+        const gap = values[i], dur = values[i + 1];
+        if (!Number.isFinite(gap) || !Number.isFinite(dur)) return null;
+        const start = previous + gap, end = start + dur;
+        if (!valid([start, end])) return null;
+        out[i / 2] = [start, end]; previous = end;
+      }
+      return out;
+    };
+    const eligible = decode(coverage.e);
+    if (!eligible) return null;
+    const scored = coverage.s === 'e' ? eligible.map(item => [item[0], item[1]]) : decode(coverage.s);
+    if (!scored) return null;
+    const measured = decode(coverage.m);
+    if (!measured) return null;
+    return {complete: coverage.c === true, eligible, scored, measured};
+  }
+
   // Sources carry actual intervals, never additive per-channel percentages or
   // guessed timestamps reconstructed from historical CPI counts.
   // This same union is used for aggregation and compact node transport. Keep
@@ -249,5 +303,6 @@
     measured_track_coverage: aggregate([channel.measured_track_basis]),
     cpi_exposure: cpiExposure};
   }
-  return {union, extendUnion, intersect, unionBasis, aggregate, compactBasis, expandBasis, kioskAssociationChannel};
+  return {union, extendUnion, intersect, unionBasis, aggregate, compactBasis, expandBasis,
+    compactPassCoverage, expandPassCoverage, kioskAssociationChannel};
 });

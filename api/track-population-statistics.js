@@ -18,6 +18,8 @@ function quantile(values, fraction) {
 }
 
 function features(track) {
+  if (track?.cached_features && (!Array.isArray(track.samples) || !track.samples.length))
+    return {...track.cached_features};
   const duration = Math.max(0, (track.last_at - track.started_at) / 1000);
   const transitions = Math.max(1, track.measured_observations - 1);
   const measured = (track.samples || []).filter(sample => sample.measured !== false &&
@@ -139,6 +141,15 @@ function recurrenceEligible(track) {
     (track.features?.doppler_motion_hz || 0) <= 10;
 }
 
+function compactFinalizedTrack(track) {
+  if (!track || typeof track !== 'object') return track;
+  if (Array.isArray(track.samples) && track.samples.length) {
+    track.cached_features = features(track);
+    track.samples = [];
+  }
+  return track;
+}
+
 class TrackPopulationStatistics {
   constructor(state = null, {gapMs = DEFAULT_GAP_MS} = {}) {
     this.state = state && typeof state === 'object' ? state : {};
@@ -156,6 +167,8 @@ class TrackPopulationStatistics {
     this.state.finalized = this.state.finalized.filter(track =>
       track.seeded_reference !== true && !String(track.key || '').startsWith('associated:'));
     for (const track of seeded) this.addReference(track);
+    for (const track of this.state.finalized) compactFinalizedTrack(track);
+    for (const track of this.state.reference) compactFinalizedTrack(track);
     this.gapMs = gapMs;
     // Deliberately not restored from disk: a restart cannot certify coverage.
     this.observedSince = null; this.observedThrough = null; this.evictedThrough = null;
@@ -163,7 +176,7 @@ class TrackPopulationStatistics {
 
   addReference(track) {
     if (!track?.key || this.state.reference.some(item => item.key === track.key)) return false;
-    this.state.reference.push({...track, active: false});
+    this.state.reference.push(compactFinalizedTrack({...track, active: false}));
     if (this.state.reference.length > MAX_REFERENCE_TRACKS)
       this.state.reference.splice(0, this.state.reference.length - MAX_REFERENCE_TRACKS);
     return true;
@@ -332,6 +345,7 @@ class TrackPopulationStatistics {
     const track = this.state.active[id];
     if (!track) return;
     delete this.state.active[id]; track.active = false;
+    compactFinalizedTrack(track);
     this.state.finalized.push(track);
     if (track.associated_aircraft?.length) this.addReference({...track,
       key: `live-reference:${track.key}`});

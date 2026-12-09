@@ -626,6 +626,25 @@ class MultiIlluminatorEvidence {
     });
   }
 
+  recordingPasses() {
+    const subjects = [];
+    for (const lane of this.lanes.values()) {
+      const stats = lane.operational;
+      if (!stats) continue;
+      if (typeof stats.recordingSubjects === 'function')
+        subjects.push(...stats.recordingSubjects());
+      for (const pass of Object.values(stats.state?.active || {}))
+        if (pass?.id) subjects.push({pass_id: pass.id, hex: pass.hex || null, flight: pass.flight || null});
+      const finalized = stats.state?.passes || [];
+      for (let i = Math.max(0, finalized.length - 50); i < finalized.length; ++i) {
+        const pass = finalized[i];
+        if (pass?.id) subjects.push({pass_id: pass.id, hex: pass.hex || null, flight: pass.flight || null});
+      }
+    }
+    return [...new Map(subjects.filter(item => item?.pass_id)
+      .map(item => [item.pass_id, item])).values()];
+  }
+
   close() {
     for (const lane of this.lanes.values()) {
       lane.exact.close(); lane.operational.close();
