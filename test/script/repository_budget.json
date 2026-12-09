@@ -21056,6 +21056,62 @@
       "purpose": "Add dedicated append-only finalized pass journal (api/evidence-pass-journal.js) with crash-safe watermark recovery and background compaction, lossless delta-encoded compactPassCoverage/expandPassCoverage, expired (>8d) archived site radar_coverage pruning and 32-site cap, finalized TrackPopulationStatistics sample compaction, async dirty-gated tuple-v1 SuspiciousTrackLedger persistence, and eliminate duplicate standalone primary ledger in multi-illuminator mode to cap multi-year disk growth and cut SSD write amplification >100x.",
       "rejected_reuse": "Requiring node:sqlite or a native npm dependency would break Node 22 compatibility and zero-native-dep packaging policy; pure-JS append-only NDJSON sidecar + compact hot JSON snapshot preserves all existing mock-fs/flush/legacy tests and works identically across Node 22/24/26.",
       "cleanup_plan": "Keep hot snapshot and append-only journal strictly bounded over multi-year operation and monitor daily disk writes on live multi-illuminator nodes."
+    },
+    {
+      "changes": {
+        "context_characters:evidence-api": [
+          370180,
+          370831
+        ],
+        "context_characters:production": [
+          10026330,
+          10026981
+        ],
+        "context_characters:runtime-api/contracts": [
+          968670,
+          969150
+        ],
+        "context_lines:evidence-api": [
+          6641,
+          6653
+        ],
+        "context_lines:production": [
+          185491,
+          185503
+        ],
+        "context_lines:runtime-api/contracts": [
+          16764,
+          16772
+        ],
+        "context_tokens:evidence-api": [
+          85139,
+          85244
+        ],
+        "context_tokens:production": [
+          2543682,
+          2543787
+        ],
+        "context_tokens:runtime-api/contracts": [
+          229639,
+          229710
+        ],
+        "lines:api": [
+          28988,
+          29000
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          184914,
+          185394
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3251,
+          3259
+        ]
+      },
+      "owner": "Pass journal compaction threshold fix (fix/pass-journal-compaction), 2026-12-08",
+      "purpose": "Fix shouldCompactJournal() to gate compaction on dead/uncompacted growth (lines > retainedCount and bytes > max(24 MiB, compactedBytes * 2)) and persist compactedBytes in passStore metadata so compacted journals >24 MiB never re-compact every 30s.",
+      "rejected_reuse": "Raising the static byte ceiling alone would fail again on higher-traffic nodes; tracking compactedBytes scales cleanly to any legitimate retained 24h journal size.",
+      "cleanup_plan": "Verify steady-state zero re-compaction writes on live multi-illuminator nodes."
     }
   ],
   "context_snapshot": {

@@ -1443,7 +1443,8 @@ class EvidenceStatistics {
     this._journalSupported = passJournal.supportsPassJournal(this.fs);
     this._journalThreshold = Math.max(1, Number(journalThreshold) || JOURNAL_ACTIVATION_THRESHOLD);
     this._journalActive = false; this._journalNeedsRewrite = false;
-    this._journalLines = 0; this._journalBytes = 0; this._journalCompactedAt = 0;
+    this._journalLines = 0; this._journalBytes = 0;
+    this._journalCompactedAt = 0; this._journalCompactedBytes = 0;
     this._pendingJournalLines = []; this._lastHotSnapshotAt = 0;
     this.clearInterval = clearIntervalFn;
     this.onEligibilityEvent = onEligibilityEvent;
@@ -1588,6 +1589,8 @@ class EvidenceStatistics {
           this._journalBytes = journal.bytes;
           this._journalCompactedAt = finite(value.passStore?.compactedAt) ?
             value.passStore.compactedAt : this.now();
+          this._journalCompactedBytes = finite(value.passStore?.compactedBytes) &&
+            value.passStore.compactedBytes > 0 ? value.passStore.compactedBytes : journal.bytes;
         }
       }
       delete this.state.passStore;
@@ -2541,7 +2544,8 @@ class EvidenceStatistics {
   hotSnapshotState() {
     return {...this.state, passes: [], passHistory: [],
       passStore: passJournal.buildPassStoreMeta(this.filename,
-        this.state.passes, this.state.passHistory, this._journalCompactedAt)};
+        this.state.passes, this.state.passHistory, this._journalCompactedAt,
+        this._journalCompactedBytes)};
   }
 
   usesPassJournal(asyncMode = false) {
@@ -2604,12 +2608,14 @@ class EvidenceStatistics {
         const now = this.now();
         const retainedCount = this.state.passes.length + this.state.passHistory.length;
         if (!this._journalActive || this._journalNeedsRewrite || passJournal.shouldCompactJournal({
-          lines: this._journalLines, bytes: this._journalBytes, retainedCount,
+          lines: this._journalLines, bytes: this._journalBytes,
+          compactedBytes: this._journalCompactedBytes, retainedCount,
           lastCompactedAt: this._journalCompactedAt, now, forceRewrite: false
         })) {
           const compacted = passJournal.compactJournalSync(this.fs, this.filename,
             this.state.passes, this.state.passHistory);
           this._journalLines = compacted.lines; this._journalBytes = compacted.bytes;
+          this._journalCompactedBytes = compacted.bytes;
           this._journalCompactedAt = now; this._journalActive = true;
           this._journalNeedsRewrite = false; this._pendingJournalLines = [];
         } else if (this._pendingJournalLines.length) {
@@ -2648,7 +2654,8 @@ class EvidenceStatistics {
         const retainedCount = this.state.passes.length + this.state.passHistory.length;
         const needsCompact = !this._journalActive || this._journalNeedsRewrite ||
           passJournal.shouldCompactJournal({
-            lines: this._journalLines, bytes: this._journalBytes, retainedCount,
+            lines: this._journalLines, bytes: this._journalBytes,
+            compactedBytes: this._journalCompactedBytes, retainedCount,
             lastCompactedAt: this._journalCompactedAt, now, forceRewrite: false
           });
         if (needsCompact) {
@@ -2660,6 +2667,7 @@ class EvidenceStatistics {
           if (!compacted || this.closed) return;
           this._pendingJournalLines.splice(0, pendingBefore);
           this._journalLines = compacted.lines; this._journalBytes = compacted.bytes;
+          this._journalCompactedBytes = compacted.bytes;
           this._journalCompactedAt = now; this._journalActive = true;
           this._journalNeedsRewrite = false;
           forceHotSnapshot = true;
