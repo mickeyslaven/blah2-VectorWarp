@@ -1,6 +1,4 @@
-// Portable batched ambiguity processing. Uses Vulkan compute, not graphics or
-// vendor-specific CUDA/ROCm runtimes. VkFFT supplies the FFT kernels; the two
-// small shaders below implement the same correlation/gather as CPU Ambiguity.
+// Portable Vulkan batched ambiguity processing (VkFFT + compute shaders).
 #include "GpuBackend.h"
 #include "ClutterReplayCheckpoint.private.h"
 #include "GpuClutterBatch.h"
@@ -41,9 +39,7 @@ extern "C" const glslang_resource_t* glslang_default_resource(void);
 #include <fftw3.h>
 #endif
 
-// VkFFT is header-only. Route its own device allocations through the same
-// budget as our buffers, including transient upload and prime-length scratch.
-// The definitions below call the real Vulkan functions after these macros end.
+// Route header-only VkFFT allocations through our device allocation budget.
 static VkResult budgetAllocateMemory(VkDevice, const VkMemoryAllocateInfo*,
   const VkAllocationCallbacks*, VkDeviceMemory*);
 static void budgetFreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
@@ -989,7 +985,11 @@ public:
     startupTrace("multiply kernel begin");
     multiply_ = std::make_unique<Kernel>(context_, multiplySource, std::vector<Buffer*>{reference_.get(), surveillance_.get()});
     startupTrace("gather kernel begin");
-    gather_ = std::make_unique<Kernel>(context_, gatherSource, std::vector<Buffer*>{surveillance_.get(), doppler_.get()});
+    const bool gatherTiled = limits.maxComputeWorkGroupInvocations >= 256u &&
+      limits.maxComputeWorkGroupSize[0] >= 16u && limits.maxComputeWorkGroupSize[1] >= 16u &&
+      limits.maxComputeSharedMemorySize >= 4096u;
+    gather_ = std::make_unique<Kernel>(context_, gatherTiled ? gatherTiledSource : gatherSource,
+      std::vector<Buffer*>{surveillance_.get(), doppler_.get()});
     VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocation.commandPool = context_.pool; allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocation.commandBufferCount = 1;
@@ -1017,8 +1017,9 @@ public:
     referencePlan_->append(command_, -1); rangePlan_->append(command_, -1); computeBarrier(command_);
     appendMultiply(command_, *multiply_, g.channels, g.range, g.doppler); computeBarrier(command_);
     rangePlan_->append(command_, 1); computeBarrier(command_);
-    Push push{static_cast<uint32_t>(doppler), g.range, g.doppler, g.delays, g.delayMin};
-    gather_->append(command_, push); computeBarrier(command_);
+    if (gatherTiled) appendGatherTiled(command_, *gather_, g.channels, g.range, g.doppler, g.delays, g.delayMin);
+    else gather_->append(command_, Push{static_cast<uint32_t>(doppler), g.range, g.doppler, g.delays, g.delayMin});
+    computeBarrier(command_);
     dopplerPlan_->append(command_, -1); barrier(command_);
     VkMemoryBarrier hostRead{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -1036,9 +1037,7 @@ public:
     }
     check(vkEndCommandBuffer(command_), "command recording");
     if (g.clutterSamples) {
-      // Retain the complete ambiguity/IPC frame, but bound clutter's working
-      // storage by its channel batch. The allocator still enforces every
-      // aggregate/per-heap limit, including VkFFT scratch and lookup tables.
+      // Bound clutter storage by channel batch while retaining the ambiguity frame.
       clutterBatchChannels_ = selectClutterBatch(g.channels,
         std::getenv("BLAH2_GPU_CLUTTER_TWIDDLES"), [&](uint32_t channels, bool lut) {
         auto batch = g;
