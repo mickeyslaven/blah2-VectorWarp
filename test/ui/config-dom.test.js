@@ -25,6 +25,9 @@ let writes = 0;
 let holdValidation = false;
 let releaseValidation;
 let systemStatusOverride = null;
+let setupRequiredOverride = false;
+let restartAvailableOverride = false;
+let customValidateOverride = null;
 window.liveApiUrl = value => value;
 window.confirm = () => true;
 window.fetchStatusResource = (url, options) => window.fetch(url, options);
@@ -41,7 +44,8 @@ window.fetch = async (url, options = {}) => {
   let body;
   let status = 200;
   if (url === '/api/config/validate') {
-    body = validateConfig(JSON.parse(options.body), saved);
+    body = customValidateOverride ? customValidateOverride(JSON.parse(options.body)) :
+      validateConfig(JSON.parse(options.body), saved);
     if (holdValidation) {
       holdValidation = false;
       await new Promise(resolve => { releaseValidation = resolve; });
@@ -52,10 +56,13 @@ window.fetch = async (url, options = {}) => {
     saved = JSON.parse(options.body);
     writes++;
     revision = `save-${writes}`;
-    body = {ok: true, restarting: false, revision, message: 'Saved; restart manually.'};
+    setupRequiredOverride = false;
+    body = {ok: true, restarting: restartAvailableOverride, revision,
+      message: restartAvailableOverride ? 'Restarting…' : 'Saved; restart manually.'};
   } else if (url === '/api/config') body = saved;
   else if (url === '/api/config/capabilities') body = {
-    editable: true, restartAvailable: false, configRevision: revision,
+    editable: true, restartAvailable: restartAvailableOverride, setupRequired: setupRequiredOverride,
+    configRevision: revision,
     configMigrations: migrationReceipts,
     deviceProfiles: getDeviceProfiles().map(profile => ({...profile,
       liveAvailable: profile.type === 'Kraken'})), fieldRules: FIELD_RULES
@@ -628,6 +635,7 @@ function change(input, value, event = 'input') {
     window.VectorWarpReports = {
       classify: status => status?.adsb?.enabled && !status.adsb.online ?
         {code: 'ADSB_SOURCE_FAILED', component: 'adsb', stage: 'connect', severity: 'degraded', message: 'offline'} : null,
+      classifyFailure: () => null,
       addSettingsEntry: (_target, ctx) => { capturedManualReport = ctx; },
       addContextAction: () => null
     };
@@ -662,6 +670,149 @@ function change(input, value, event = 'input') {
       /Radar restarted; new frames received/,
       'Restart monitor must confirm using server timestamps even under browser/server clock skew');
     systemStatusOverride = null;
+
+    // Fix 4: Radar delay bin helpers render live km conversions on ambiguity & clutter delay bounds.
+    saved = configurationForReceiver('Kraken');
+    saved.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    await window.renderConfiguration();
+    const ambMinHelp = query('process.ambiguity.delayMin').querySelector('.config-field-copy small');
+    const ambMaxHelp = query('process.ambiguity.delayMax').querySelector('.config-field-copy small');
+    const clutterMinHelp = query('process.clutter.delayMin').querySelector('.config-field-copy small');
+    const clutterMaxHelp = query('process.clutter.delayMax').querySelector('.config-field-copy small');
+    for (const help of [ambMinHelp, ambMaxHelp, clutterMinHelp, clutterMaxHelp]) {
+      assert.equal(help.hidden, false);
+      assert.match(help.textContent, /bins ≈ .* km bistatic excess path/);
+    }
+    assert.match(ambMaxHelp.textContent, /km one-way/);
+    change(query('process.ambiguity.delayMax').querySelector('input'), '800');
+    assert.match(ambMaxHelp.textContent, /800 bins ≈ 119\.9 km bistatic excess path \(~60\.0 km one-way\)/);
+
+    // Fix 5: RF channelizer inputs keep semantic labels instead of "RF channels N"; Gain mode gets explicit aria-label.
+    const gainSelect = query('capture.device.heimdall.gain_control').querySelector('select');
+    assert.equal(gainSelect.getAttribute('aria-label'), 'Gain mode');
+    saved.process.multi_illuminator = {enabled: true, illuminators: [
+      {id: 'ch0', enabled: true, standard: 'FM', frequency_hz: 90_500_000,
+        occupied_bandwidth_hz: 200_000, output_sample_rate_hz: 300_000, filter_taps_per_phase: 24,
+        transmitter: {name: 'FM Tx', latitude: 40.5, longitude: -80.1, altitude: 350}}
+    ]};
+    await window.renderConfiguration();
+    const rfField = query('process.multi_illuminator.illuminators');
+    assert.ok(rfField);
+    for (const controlEl of rfField.querySelectorAll('input:not([type="hidden"]), select')) {
+      const aria = controlEl.getAttribute('aria-label') || '';
+      assert.doesNotMatch(aria, /^RF channels/i, `RF control must not fall back to generic label (${aria})`);
+      assert.ok(controlEl.closest('label') || aria.length > 0, 'RF control keeps semantic label');
+    }
+
+    // Fix 6: matchesErrorPath & displayFieldErrors prevent underscore-sibling collisions while preserving child/indexed paths.
+    assert.equal(window.matchesErrorPath('capture.device.gain must be non-negative', 'capture.device.gain'), true);
+    assert.equal(window.matchesErrorPath('capture.device.gain must be non-negative', 'capture.device.gain_lna'), false);
+    assert.equal(window.matchesErrorPath('capture.device.gain_lna must be finite', 'capture.device.gain'), false);
+    assert.equal(window.matchesErrorPath('process.detection.track_before_detect.phase_coherent requires replay',
+      'process.detection.track_before_detect.phase_coherent_policy'), false);
+    assert.equal(window.matchesErrorPath('process.detection.track_before_detect.phase_coherent_policy invalid',
+      'process.detection.track_before_detect.phase_coherent'), false);
+    assert.equal(window.matchesErrorPath('process.data.max_queue exceeds bound', 'process.data.max_queue_mb'), false);
+    assert.equal(window.matchesErrorPath('process.data.max_queue_mb exceeds bound', 'process.data.max_queue'), false);
+    assert.equal(window.matchesErrorPath('truth.adsb.source invalid', 'truth.adsb.source_timeout'), false);
+    assert.equal(window.matchesErrorPath('truth.adsb.source_timeout invalid', 'truth.adsb.source'), false);
+    assert.equal(window.matchesErrorPath('process.tracker.initiate.N too small', 'process.tracker.initiate'), true);
+    assert.equal(window.matchesErrorPath('capture.device.gain[0] invalid', 'capture.device.gain'), true);
+    customValidateOverride = () => ({valid: false,
+      errors: ['process.detection.track_before_detect.phase_coherent requires replay']});
+    assert.equal(await window.validateActiveConfiguration(), false);
+    assert.equal(query('process.detection.track_before_detect.phase_coherent').classList.contains('invalid'), true);
+    assert.equal(query('process.detection.track_before_detect.phase_coherent_policy').classList.contains('invalid'), false,
+      'Sibling phase_coherent_policy must not be highlighted when only phase_coherent fails');
+    customValidateOverride = null;
+
+    // Fix 7: Setup required note clears on manual-restart Save while migration history remains intact.
+    saved.process.multi_illuminator.enabled = false;
+    setupRequiredOverride = true;
+    await window.renderConfiguration();
+    assert.ok(window.document.querySelector('.config-setup-note [data-setup-required-note]'),
+      'Setup required note renders before completion');
+    assert.match(window.document.querySelector('.config-setup-note').textContent, /Setup required\./);
+    const migDiv = window.document.createElement('div');
+    migDiv.id = 'config-migration-history';
+    window.document.querySelector('.config-setup-note').appendChild(migDiv);
+    assert.equal(await window.validateActiveConfiguration(), true);
+    assert.equal(await window.saveConfiguration(), true);
+    assert.equal(window.document.querySelectorAll('.config-setup-note [data-setup-required-note]').length, 0,
+      'Setup required note is removed once setup completes');
+    assert.ok(window.document.getElementById('config-migration-history'),
+      'Migration history stays intact inside .config-setup-note');
+
+    // Fix 9: monitorRadarRestart fails fast when /api/system/status reports processor.state === 'error' and re-enables form.
+    saved = configurationForReceiver('Usrp');
+    saved.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    restartAvailableOverride = true;
+    await window.renderConfiguration();
+    change(query('process.data.cpi').querySelector('input'), '0.6');
+    let fastErrorChecks = 0;
+    const prevFetch = window.fetch;
+    window.fetch = async (url, options = {}) => {
+      if (url === '/api/system/status') {
+        fastErrorChecks++;
+        return {ok: true, status: 200, headers: {get: () => null}, json: async () => (
+          fastErrorChecks === 1 ?
+            {serverId: 'usrp-fast-fail', radar: 'receiving', processor: {receiver: 'Usrp', state: 'live'}} :
+            {serverId: 'usrp-fast-fail', radar: 'no-data',
+              processor: {receiver: 'Usrp', state: 'error', message: 'UHD b210 USB transfer failed'}}
+        )};
+      }
+      return prevFetch(url, options);
+    };
+    assert.equal(await window.saveConfiguration(), true, 'Save write succeeded before restart failed fast');
+    assert.equal(fastErrorChecks, 2, 'readRadarState before save + 1 restart check fails fast instead of hanging 130s');
+    assert.match(window.document.getElementById('config-message').textContent, /UHD b210 USB transfer failed/);
+    assert.equal(query('process.data.cpi').querySelector('input').disabled, false,
+      'Form controls re-enable cleanly after fast-fail restart error');
+    await assert.rejects(
+      window.monitorRadarRestart({serverId: 'usrp-fast-fail', processor: {state: 'error'}}),
+      /UHD b210 USB transfer failed/);
+    window.fetch = prevFetch;
+    restartAvailableOverride = false;
+
+    // Fix 11: addSettingsEntry refreshes lastReportingStatus on demand if still empty before polling runs.
+    const freshDom = new JSDOM('<div id="configuration"></div>', {
+      url: 'http://127.0.0.1:3000/display/configuration/', runScripts: 'outside-only'
+    });
+    const fw = freshDom.window;
+    let statusRequests = 0;
+    let capturedAsyncCtx = null;
+    fw.liveApiUrl = value => value;
+    fw.fetchStatusResource = (url, options) => fw.fetch(url, options);
+    fw.rememberApiPort = () => {};
+    fw.setInterval = () => 0;
+    fw.VectorWarpSetupAssistant = {render() {}};
+    fw.VectorWarpReports = {
+      classify: () => null,
+      addSettingsEntry: (_target, ctx) => { capturedAsyncCtx = ctx; },
+      addContextAction: () => null
+    };
+    fw.fetch = async url => {
+      const body = url === '/api/config' ? clone(saved) :
+        url === '/api/config/capabilities' ? {editable: true, restartAvailable: false, fieldRules: FIELD_RULES,
+          deviceProfiles: getDeviceProfiles()} :
+        url === '/api/system/status' ? (++statusRequests, {
+          serverId: 'fresh-usrp', radar: 'receiving',
+          processor: {receiver: 'Usrp', state: 'live', sampleRate: 2_000_000}
+        }) : {};
+      return {ok: true, status: 200, headers: {get: () => null}, json: async () => clone(body)};
+    };
+    for (const file of ['processing_capabilities', 'config_profiles', 'kraken_geometry', 'config_ui'])
+      fw.eval(fs.readFileSync(path.join(__dirname, '../../html/js', `${file}.js`), 'utf8'));
+    fw.refreshConfigDiagnostics = async () => {};
+    await fw.renderConfiguration();
+    assert.equal(statusRequests, 0, 'Precondition: polling has not fetched status yet');
+    const resolvedReportCtx = await capturedAsyncCtx();
+    assert.equal(statusRequests, 1, 'Opening manual report before status poll fetches /api/system/status');
+    assert.equal(resolvedReportCtx.status.serverId, 'fresh-usrp');
+    freshDom.window.close();
+
     console.log('Browser DOM tests passed: all-device layout, save validation and disjoint temporal admission.');
   } finally { window.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

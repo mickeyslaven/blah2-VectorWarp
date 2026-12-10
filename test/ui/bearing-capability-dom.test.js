@@ -48,17 +48,23 @@ async function check(advertised, editable = true) {
     assert.ok(enabled && method, 'Saved bearing settings remain visible');
     assert.equal(enabled.checked, true, 'Unavailable bearing does not erase the saved enable value');
     assert.equal(method.value, config.process.bearing.method, 'Saved method is preserved');
-    for (const control of [enabled, method]) {
-      assert.equal(control.disabled, advertised !== true || !editable);
-      if (advertised !== true) {
-        assert.equal(control.dataset.originalDisabled, 'true', 'Save completion cannot re-enable an unavailable control');
-        assert.match(control.getAttribute('aria-describedby'), /processing-capability-note/);
-      }
+    assert.equal(enabled.disabled, !editable,
+      'Enabled unavailable bearing remains switch-off recoverable when editable');
+    assert.equal(method.disabled, advertised !== true || !editable);
+    if (advertised !== true) {
+      assert.equal(method.dataset.originalDisabled, 'true', 'Save completion cannot re-enable an unavailable control');
+      assert.match(method.getAttribute('aria-describedby'), /processing-capability-note/);
     }
     const note = w.document.getElementById('processing-capability-note');
     if (advertised !== true) assert.match(note.textContent, /unavailable.*current backend.*Saved values are preserved/);
     assert.equal(JSON.stringify(config), original);
     assert.equal(w.document.getElementById('config-save').disabled, true, 'Viewing unavailable values does not dirty settings');
+    if (advertised !== true && editable) {
+      enabled.click();
+      assert.equal(enabled.checked, false, 'Operator can switch off unavailable saved bearing');
+      assert.equal(enabled.disabled, true, 'Once switched off, unavailable bearing locks disabled');
+      assert.equal(enabled.dataset.originalDisabled, 'true');
+    }
   } finally { w.close(); }
 }
 

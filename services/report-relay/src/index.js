@@ -78,9 +78,13 @@ function redactText(value, maximum, name, required = false) {
       'Bearer [redacted]')
     .replace(/\b(?:authorization\s*[:=]\s*)?basic\s+[A-Za-z0-9+/]+={0,2}/gi,
       'Basic [redacted]')
-    .replace(/\{[^}\r\n]{0,1024}\}/g, '[structured text redacted]')
-    .replace(/\[[^\]\r\n]{0,512}\]/g, '[structured text redacted]')
-    .replace(/["'“”]?(?:serial(?:[\s_-]*number)?|access[_-]?token(?:value)?|api[_-]?key|token|password|secret|hostname|host|endpoint|address|aircraft[\s_-]*hex|hex|icao|callsign|flight)["'“”]?\s*(?::|=|\s)\s*(?:["“](?:\\.|[^"”\\])*["”]|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+    .replace(/\{(?=[^}\r\n]*(?:["']|:))[^}\r\n]{0,1024}\}/g, '[structured text redacted]')
+    .replace(/\[(?=[^\]\r\n]*(?:["']|\b\w+\s*:))[^\]\r\n]{0,512}\]/g, '[structured text redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16})\b/g,
+      '[sensitive value redacted]')
+    .replace(/["'“”]?(?:access[_-]?token(?:value)?|api[_-]?key|password|secret)["'“”]?\s*(?::|=|\s)\s*(?:["“](?:\\.|[^"”\\])*["”]|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      '[sensitive value redacted]')
+    .replace(/["'“”]?(?:serial(?:[\s_-]*number)?|token|hostname|host|endpoint|address|aircraft[\s_-]*hex|hex|icao(?:24)?|callsign|call_sign|flight(?:[\s_-]*number)?)["'“”]?\s*[:=]\s*(?:["“](?:\\.|[^"”\\])*["”]|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
       '[sensitive value redacted]')
     .replace(/["']?(?:lat(?:itude)?|lon(?:gitude)?)["']?\s*[:=]\s*["']?-?\d+(?:\.\d+)?["']?/gi,
       match => `${match.split(/\s*[:=]\s*/)[0]}=[redacted]`)

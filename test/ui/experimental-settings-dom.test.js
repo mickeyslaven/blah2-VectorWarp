@@ -127,6 +127,55 @@ async function check(receiver, platform) {
       'Radar tab clearly shows phase-coherent accumulation is active');
     assert.ok(w.document.querySelector('[data-coherent-accumulation-status="active"]'),
       'Radar tab shows active phase-coherent accumulation indicator');
+
+    // Switch-off recovery for doppler_ridge_clutter and dyadic_expiry_observation, plus parent disable cascade.
+    const savedTrackerEnable = config.process.tracker.enable;
+    config.process.tracker.enable = false;
+    config.process.tracker.initiate.doppler_ridge_clutter.enable = true;
+    Object.assign(config.process.detection.track_before_detect, {
+      enable: true, max_cpis: 4, phase_coherent: true, phase_coherent_policy: causalPolicy,
+      dyadic_expiry_observation: true
+    });
+    await w.renderConfiguration();
+    const ridgeControl = w.document.querySelector(
+      '[data-path="process.tracker.initiate.doppler_ridge_clutter.enable"] input');
+    const dyadicControl = w.document.querySelector(
+      '[data-path="process.detection.track_before_detect.dyadic_expiry_observation"] input');
+    assert.equal(ridgeControl.disabled, false, 'Imported enabled doppler_ridge_clutter stays switch-off recoverable');
+    assert.equal(dyadicControl.disabled, false, 'Imported enabled dyadic_expiry_observation stays switch-off recoverable');
+    ridgeControl.click();
+    assert.equal(ridgeControl.checked, false);
+    assert.equal(ridgeControl.disabled, true, 'Unavailable doppler_ridge_clutter locks disabled after switch-off');
+    dyadicControl.click();
+    assert.equal(dyadicControl.checked, false);
+    assert.equal(dyadicControl.disabled, true, 'Unavailable dyadic_expiry_observation locks disabled after switch-off');
+
+    // Enabling and disabling parent tracker.enable cascades cleanup into Experimental toggles without rebuilding.
+    config.process.tracker.enable = true;
+    config.process.tracker.initiate.doppler_ridge_clutter.enable = true;
+    config.process.detection.track_before_detect.max_cpis = 8;
+    config.process.detection.track_before_detect.dyadic_expiry_observation = true;
+    await w.renderConfiguration();
+    const trackerToggle = w.document.querySelector('[data-path="process.tracker.enable"] input');
+    const ridgeAfterReload = w.document.querySelector(
+      '[data-path="process.tracker.initiate.doppler_ridge_clutter.enable"] input');
+    const dyadicAfterReload = w.document.querySelector(
+      '[data-path="process.detection.track_before_detect.dyadic_expiry_observation"] input');
+    const phaseAfterReload = w.document.querySelector(
+      '[data-path="process.detection.track_before_detect.phase_coherent"] input');
+    assert.equal(ridgeAfterReload.checked, true);
+    assert.equal(dyadicAfterReload.checked, true);
+    trackerToggle.click();
+    assert.equal(trackerToggle.checked, false);
+    assert.equal(ridgeAfterReload.checked, false, 'Disabling tracker clears doppler_ridge_clutter in-place');
+    assert.equal(dyadicAfterReload.checked, false, 'Disabling tracker clears dyadic_expiry_observation in-place');
+    assert.equal(phaseAfterReload.checked, false, 'Disabling tracker live clears phase_coherent in-place');
+    assert.equal(w.document.querySelector('[data-coherent-accumulation-status="active"]'), null,
+      'Coherent status note clears in-place when phase_coherent flips off');
+    assert.equal(phaseAfterReload.disabled, true);
+    assert.equal(ridgeAfterReload.disabled, true);
+    assert.equal(dyadicAfterReload.disabled, true);
+    config.process.tracker.enable = savedTrackerEnable;
   } finally { w.close(); }
 }
 (async () => {

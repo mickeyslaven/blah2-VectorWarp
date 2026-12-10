@@ -121,15 +121,22 @@ async function saveAndAssert(label, expected) {
         ['auto', 'on', 'off']);
       assert.equal(control(key).value, 'on');
     }
-    // Unqualified saved settings are retained and unavailable, not silently
-    // edited or made actionable by a synthetic event on a disabled control.
-    for (const key of autoBooleanPaths) assert.equal(control(key).disabled,true,key);
+    // Saved unavailable manifold_recorder=true remains switch-off recoverable,
+    // while keeping "on" disabled until switched to "off" or "auto".
+    assert.equal(control('process.bearing.manifold_recorder.enabled').disabled, false,
+      'Unavailable saved on/true remains switch-off recoverable');
+    assert.equal(control('process.bearing.manifold_recorder.enabled')
+      .querySelector('option[value="on"]').disabled, true);
     assert.equal(saved.process.bearing.manifold_recorder.enabled,true);
     assert.equal(await window.validateActiveConfiguration(),false,
       'The validator still reports unavailable saved enablement');
+    change(control('process.bearing.manifold_recorder.enabled'), 'off', 'change');
+    assert.equal(control('process.bearing.manifold_recorder.enabled').disabled, true,
+      'Switching manifold_recorder off locks control disabled while unavailable');
     // Load a valid independent fixture for the editable round-trip matrix.
     saved.process.bearing.manifold_recorder.enabled = false;
     await window.renderConfiguration();
+    assert.equal(control('process.bearing.manifold_recorder.enabled').disabled, true);
 
     // Saved incompatible array intent stays visible for explicit repair.
     window.switchDevice('RspDuo');
