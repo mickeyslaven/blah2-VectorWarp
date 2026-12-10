@@ -435,8 +435,8 @@ def build_preset_config(
     cfg["process"]["data"]["cpi"] = cpi_s
     cfg["process"]["performance"]["acceleration"] = "gpu-resident"
     if canonical_live:
-        cfg["process"]["clutter"].update(enable=True, delayMin=-4, delayMax=59)
-        cfg["process"]["ambiguity"].update(delayMin=-4, delayMax=127, dopplerMin=-200, dopplerMax=200)
+        cfg["process"]["clutter"].update(enable=True, delayMin=-4, delayMax=15)
+        cfg["process"]["ambiguity"].update(delayMin=-4, delayMax=63, dopplerMin=-120, dopplerMax=120)
         cfg["process"]["detection"].update(
             enable=True,
             pfa=1e-5,
@@ -451,7 +451,7 @@ def build_preset_config(
         )
         cfg["process"]["tracker"].update(
             enable=True,
-            gpu_capacity=4096,
+            gpu_capacity=512,
             delete=8,
             initiate={
                 "M": 2,
