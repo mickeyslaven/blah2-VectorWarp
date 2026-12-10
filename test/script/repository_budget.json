@@ -23880,7 +23880,7 @@
         ],
         "context_characters:production": [
           10333510,
-          10401803
+          10402032
         ],
         "context_characters:qualified-private-gpu/contracts": [
           377494,
@@ -23916,11 +23916,11 @@
         ],
         "context_characters:ui-presentation/contracts": [
           803802,
-          831925
+          832154
         ],
         "context_characters:ui-settings": [
           329702,
-          352915
+          353144
         ],
         "context_characters:ui-settings/contracts": [
           55607,
@@ -24008,7 +24008,7 @@
         ],
         "context_lines:production": [
           192143,
-          193489
+          193493
         ],
         "context_lines:qualified-private-gpu/contracts": [
           7851,
@@ -24044,11 +24044,11 @@
         ],
         "context_lines:ui-presentation/contracts": [
           12753,
-          13236
+          13240
         ],
         "context_lines:ui-settings": [
           5511,
-          5911
+          5915
         ],
         "context_lines:ui-settings/contracts": [
           933,
@@ -24144,7 +24144,7 @@
         ],
         "context_tokens:production": [
           2614560,
-          2630740
+          2630789
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           103368,
@@ -24180,11 +24180,11 @@
         ],
         "context_tokens:ui-presentation/contracts": [
           212667,
-          219431
+          219480
         ],
         "context_tokens:ui-settings": [
           83346,
-          89034
+          89083
         ],
         "context_tokens:ui-settings/contracts": [
           13354,
@@ -24208,7 +24208,7 @@
         ],
         "lines:html": [
           17366,
-          17987
+          17991
         ],
         "lines:script": [
           31481,
@@ -24232,7 +24232,7 @@
         ],
         "oversized_bytes:html/js/config_ui.js": [
           218852,
-          228903
+          229132
         ],
         "oversized_bytes:src/blah2.cpp": [
           236367,
@@ -24256,7 +24256,7 @@
         ],
         "oversized_lines:html/js/config_ui.js": [
           3960,
-          4140
+          4144
         ],
         "oversized_lines:src/blah2.cpp": [
           4231,

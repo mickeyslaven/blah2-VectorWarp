@@ -372,7 +372,7 @@ void testOneSidedLagWindowsBoundarySafety() {
   const uint32_t cpiSamples = 4000;
   const uint32_t numCpis = 3;
   const std::size_t totalN = std::size_t(cpiSamples) * numCpis;
-  for (const auto [minLag, maxLag] : std::array<std::pair<int32_t, int32_t>, 2>{{{2, 4}, {-4, -2}}}) {
+  for (const auto& [minLag, maxLag] : std::array<std::pair<int32_t, int32_t>, 2>{{{2, 4}, {-4, -2}}}) {
     blah2::clutter::SlidingEcaConfig cfg;
     cfg.enabled = true;
     cfg.minLag = minLag;

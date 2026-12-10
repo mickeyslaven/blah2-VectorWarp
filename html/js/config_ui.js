@@ -752,16 +752,20 @@ function setValue(path, value) {
       (dotted === 'process.detection.enable' && value === false) ||
       (dotted === 'process.detection.integration_cpis') ||
       (dotted === 'process.tracker.enable' && value === false) ||
-      dotted === 'process.detection.track_before_detect.enable' ||
+      (dotted === 'process.detection.track_before_detect.enable' && value === false) ||
       (dotted === 'process.detection.track_before_detect.max_cpis' && value !== 8) ||
       (dotted === 'process.detection.track_before_detect.phase_coherent' && value === false) ||
       dotted === 'process.detection.track_before_detect.phase_coherent_policy' ||
-      (dotted === 'process.bearing.enable' && value === true) ||
       dotted === 'process.surveillance_fusion.mode' ||
       dotted === 'process.performance.acceleration' ||
       (dotted === 'process.clutter.enable' && value === false) ||
       dotted === 'capture.replay.state';
     let cleanedChanged = false;
+    if (dotted === 'process.bearing.enable' && value === true &&
+        activeConfig.process?.tracker?.initiate?.doppler_ridge_clutter?.enable === true) {
+      activeConfig.process.tracker.initiate.doppler_ridge_clutter.enable = false;
+      cleanedChanged = true;
+    }
     if (parentCleanup) {
       const before = JSON.stringify(activeConfig.process);
       configProfiles.cleanupDisabledFeatureDependents(activeConfig.process, {
