@@ -148,6 +148,18 @@ def verify_usb_permissions():
     checks.append(f'installed processor can open mode0660 {device_group} fixture; API and unrelated users cannot (synthetic DAC test, no USB hardware)')
 
 
+def wait_restart_result(expected_result, timeout=15):
+    deadline = time.monotonic() + timeout
+    state = ''
+    while time.monotonic() < deadline:
+        state = run('systemctl', 'show', '-p', 'ActiveState', '--value', 'vectorwarp-restart.service')
+        if state in ('inactive', 'failed'):
+            break
+        time.sleep(.1)
+    result = run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service')
+    assert state in ('inactive', 'failed') and result == expected_result, (state, result, expected_result)
+
+
 def restart_replay(replay_file, *, expect_processor_failure=False):
     previous = wait_status(lambda item: item['restart']['state'] not in ('running', 'scheduled'),
                            'Previous restart did not settle')
@@ -167,10 +179,10 @@ def restart_replay(replay_file, *, expect_processor_failure=False):
                          'Installed API did not rotate and load the requested replay configuration', 90)
     if expect_processor_failure:
         assert status['restart']['state'] == 'failed', status
-        assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service') == 'exit-code'
+        wait_restart_result('exit-code')
     else:
         assert status['restart']['state'] == 'command-complete', status
-        assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service') == 'success'
+        wait_restart_result('success')
     return result, status, previous_frame
 
 
@@ -187,7 +199,7 @@ def verify_replay():
     api_pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'vectorwarp-api.service'))
     assert api_pid > 0 and 'NoNewPrivs:\t1' in Path(f'/proc/{api_pid}/status').read_text()
     assert run('systemctl', 'show', '-p', 'User', '--value', 'vectorwarp-api.service') == 'vectorwarp-api'
-    assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-restart.service') == 'success'
+    wait_restart_result('success')
     pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'vectorwarp-processor.service'))
     assert pid > 0 and run('systemctl', 'show', '-p', 'ActiveState', '--value', 'vectorwarp-processor.service') == 'active'
     assert run('systemctl', 'show', '-p', 'User', '--value', 'vectorwarp-processor.service') == 'vectorwarp'
