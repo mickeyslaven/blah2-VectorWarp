@@ -249,6 +249,8 @@ jobs:
           mkdir -p "$VECTORWARP_VULKAN_CACHE_DIR" "$MESA_SHADER_CACHE_DIR"
           common=(--binary build/qualified-input/artifact/bin/blah2
             --device-class '${{ matrix.device_class }}' --source-sha "$GITHUB_SHA")
+          python3 test/gpu/gpu_perf_regression_gate.py "${common[@]}" \
+            --receipt 'build/gpu-perf-regression-${{ matrix.device_class }}.json'
           python3 test/gpu/product_parity_test.py "${common[@]}" \
             --receipt 'build/gpu-product-parity-${{ matrix.device_class }}.json'
           python3 -c 'import shutil; assert shutil.disk_usage("build").free >= 40 * 2**30, "Supplemental evidence requires 40 GiB free disk"'
@@ -262,6 +264,7 @@ jobs:
           path: |
             build/gpu-product-parity-${{ matrix.device_class }}.json
             build/gpu-unified-features-${{ matrix.device_class }}.json
+            build/gpu-perf-regression-${{ matrix.device_class }}.json
             build/gpu-feature-evidence/
           if-no-files-found: error
           retention-days: 30
