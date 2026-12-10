@@ -77,9 +77,9 @@ platform or audit check needs a fix.
 2. In parallel on `main`, run and verify (monitoring with the single
    rate-limit-safe poller `python3 script/watch-release-runs.py --sha "$(git rev-parse HEAD)" --branch main`
    instead of concurrent `gh run watch` loops):
-   - Automatic `main` workflows (`ci.yml`, `macos.yml` — including eager
-     `homebrew-intel` and the 9 macOS-specific Node suites while Linux `ci.yml`
-     gates the ~137 cross-platform API/DOM suites — `homebrew.yml`, and
+   - Automatic `main` workflows (`ci.yml`, `macos.yml` — Apple Silicon build,
+     replay, Kraken, lifecycle, and the 9 macOS-specific Node suites while Linux
+     `ci.yml` gates the ~137 cross-platform API/DOM suites — `homebrew.yml`, and
      `kraken-bundled.yml`).
    - Explicit `workflow_dispatch` on `main` of `release-packages.yml` with
      `version=MAJOR.MINOR.PATCH` and `publish=false` (pulls pre-baked GHCR
@@ -92,13 +92,11 @@ platform or audit check needs a fix.
      upgrade, plus verified same-commit package reuse unless
      `force_rebuild=true`).
    - Explicit `workflow_dispatch` on `main` of `macos-standalone.yml` with
-     `release_candidate=true` (100% cache-free ARM64 and Intel standalone build
-     before any tag exists; ARM64 runs full CTest and standalone Python
-     contracts while hosted Intel skips redundant Catch2 CTest recompilation
-     already gated by `macos.yml` and still proves staged UHD loading, isolated
-     replay, lifecycle, driver probes, and audit; see
-     `docs/MACOS_RUNNER_TART.md` for running the self-hosted ARM64 runner in an
-     isolated macOS 15 Tart VM).
+     `release_candidate=true` (100% cache-free Apple Silicon ARM64 standalone
+     build before any tag exists; runs full CTest, standalone Python contracts,
+     staged UHD loading, isolated replay, lifecycle, driver probes, and audit;
+     see `docs/MACOS_RUNNER_TART.md` for running the self-hosted ARM64 runner in
+     an isolated macOS 15 Tart VM).
    - Explicit `workflow_dispatch` on `main` of `gpu-qualification.yml` (reuses
      verified physical FP32+FP64 receipts automatically when the deterministic
      `gpu_qual` input hash from `script/compute_ci_input_hashes.py` matches a
@@ -272,7 +270,7 @@ receipts must cover the same unified artifact (both device classes execute and
 qualify `gpu` and `gpu-resident` with zero `shaderFloat64` requirement via
 FP32 + 48-bit float-float emulated precision). A two-node soak does not qualify
 every receiver or OS. Physical SDR checks and any separately rebuilt package
-still need their own evidence. Both Linux and macOS (Apple Silicon and Intel via
+still need their own evidence. Both Linux and macOS (Apple Silicon via
 MoltenVK) build and package all three Vulkan GPU modules (`blah2-gpu-vulkan.so`,
 `blah2-gpu-wideband-vulkan.so`, and `blah2-gpu-resident-vulkan.so`) with zero
 `shaderFloat64` requirement; Raspberry Pi is archived and no longer a

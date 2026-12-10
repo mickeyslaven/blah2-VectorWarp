@@ -150,30 +150,27 @@ class StandalonePackageTest(unittest.TestCase):
             packager.safe_tree(runtime)
 
     def test_assembly_refuses_absent_and_mismatched_runtime_identities_before_output(self):
-        architecture = local_arch()
-        current, _, _ = self.runtime(architecture, "a" * 40)
         missing = self.base / "missing"
-        arguments = SimpleNamespace(arm64=current if architecture == "arm64" else missing,
-                                    x86_64=current if architecture == "x86_64" else missing,
+        arguments = SimpleNamespace(arm64=missing,
                                     output=self.base / "absent-output", version="1.2.3")
         with self.assertRaises(FileNotFoundError):
             packager.assemble(arguments)
         self.assertFalse(arguments.output.exists())
 
         arm, _, _ = self.runtime("arm64", "a" * 40)
-        intel, _, _ = self.runtime("x86_64", "b" * 40)
-        arguments = SimpleNamespace(arm64=arm, x86_64=intel,
+        metadata = json.loads((arm / "standalone.json").read_text())
+        metadata["arch"] = "x86_64"
+        (arm / "standalone.json").write_text(json.dumps(metadata, sort_keys=True))
+        arguments = SimpleNamespace(arm64=arm,
                                     output=self.base / "mismatch-output", version="1.2.3")
-        with self.assertRaisesRegex(ValueError, "same source identity"):
+        with self.assertRaisesRegex(ValueError, "invalid standalone metadata"):
             packager.assemble(arguments)
         self.assertFalse(arguments.output.exists())
 
     def test_assembly_builds_and_runs_a_universal_app_and_component_package(self):
         source_id = "c" * 40
         arm, _, _ = self.runtime("arm64", source_id)
-        intel, _, _ = self.runtime("x86_64", source_id)
         self.add_standalone_script(arm)
-        self.add_standalone_script(intel)
         output = self.base / "assembled output"
         app = output / "VectorWarp.app"
         original_run = packager.run
@@ -191,7 +188,7 @@ class StandalonePackageTest(unittest.TestCase):
             return result
 
         with mock.patch.object(packager, 'run', side_effect=add_finder_metadata_after_compile):
-            packager.assemble(SimpleNamespace(arm64=arm, x86_64=intel,
+            packager.assemble(SimpleNamespace(arm64=arm,
                                               output=output, version="1.2.3"))
         self.assertEqual(original_run('/usr/bin/xattr', '-p', 'io.vectorwarp.keep', app).strip(), 'retained')
         attributes = original_run('/usr/bin/xattr', '-r', app)
@@ -204,7 +201,6 @@ class StandalonePackageTest(unittest.TestCase):
         self.assertEqual(set(packager.run("/usr/bin/lipo", "-archs", launcher).split()),
                          set(packager.ARCHES))
         self.assertEqual(packager.audit_runtime(app / "Contents/Resources/runtime/arm64", "arm64")["source_id"], source_id)
-        self.assertEqual(packager.audit_runtime(app / "Contents/Resources/runtime/x86_64", "x86_64")["source_id"], source_id)
         result = subprocess.run([str(launcher), "literal space", "$HOME", "--flag"],
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -221,18 +217,16 @@ class StandalonePackageTest(unittest.TestCase):
     def test_assembly_validates_and_embeds_notice_bundle(self):
         source_id = "e" * 40
         arm, _, _ = self.runtime("arm64", source_id)
-        intel, _, _ = self.runtime("x86_64", source_id)
         notices = self.base / "notices"; notices.mkdir(); (notices / "LICENSES").mkdir()
         (notices / "LICENSES/example.txt").write_text("notice")
         manifest = {"schema": 1, "source_id": source_id,
-          "runtime_manifest_sha256": {"arm64": packager.digest(arm / "standalone.json"), "x86_64": packager.digest(intel / "standalone.json")},
+          "runtime_manifest_sha256": {"arm64": packager.digest(arm / "standalone.json")},
           "files": {"LICENSES/example.txt": packager.digest(notices / "LICENSES/example.txt")}}
         (notices / "notices.json").write_text(json.dumps(manifest))
         output = self.base / "notice-output"
-        packager.assemble(SimpleNamespace(arm64=arm, x86_64=intel, output=output, version="1.2.3", notices_dir=notices))
+        packager.assemble(SimpleNamespace(arm64=arm, output=output, version="1.2.3", notices_dir=notices))
         self.assertEqual((output / "VectorWarp.app/Contents/Resources/ThirdPartyNotices/LICENSES/example.txt").read_text(), "notice")
         self.assertEqual(packager.digest(arm / "standalone.json"), manifest["runtime_manifest_sha256"]["arm64"])
-        self.assertEqual(packager.digest(intel / "standalone.json"), manifest["runtime_manifest_sha256"]["x86_64"])
         expanded = self.base / "notice-expanded"
         packager.run('/usr/sbin/pkgutil', '--expand-full',
                      output / 'VectorWarp-universal-local.pkg', expanded)
@@ -251,7 +245,7 @@ class StandalonePackageTest(unittest.TestCase):
                 if case == 'source':
                     value['source_id'] = 'f' * 40
                 elif case == 'runtime-hash':
-                    value['runtime_manifest_sha256']['x86_64'] = '0' * 64
+                    value['runtime_manifest_sha256']['arm64'] = '0' * 64
                 elif case == 'unsafe-path':
                     value['files']['../outside'] = '0' * 64
                 elif case == 'altered':
@@ -277,11 +271,11 @@ class StandalonePackageTest(unittest.TestCase):
                     candidate_metadata.write_text(json.dumps(value))
                 rejected_output = self.base / ('rejected-' + case)
                 with self.assertRaisesRegex(ValueError, 'notices'):
-                    packager.assemble(SimpleNamespace(arm64=arm, x86_64=intel,
+                    packager.assemble(SimpleNamespace(arm64=arm,
                         output=rejected_output, version='1.2.3', notices_dir=candidate))
                 self.assertFalse(rejected_output.exists(), 'invalid notices created output')
         with self.assertRaisesRegex(ValueError, 'overlap'):
-            packager.assemble(SimpleNamespace(arm64=arm, x86_64=intel,
+            packager.assemble(SimpleNamespace(arm64=arm,
                 output=notices / 'overlap', version='1.2.3', notices_dir=notices))
         self.assertFalse((notices / 'overlap').exists())
 
@@ -293,18 +287,16 @@ class StandalonePackageTest(unittest.TestCase):
     def test_assembly_treats_equivalent_minimum_os_spellings_as_equal(self):
         """15.0 and 15.0.0 name the same deployment target."""
         arm, _, _ = self.runtime("arm64", "d" * 40)
-        intel, _, _ = self.runtime("x86_64", "d" * 40)
-        metadata = json.loads((intel / "standalone.json").read_text())
+        metadata = json.loads((arm / "standalone.json").read_text())
         metadata["minimum_os"] = "15.0.0"
-        metadata["files"] = packager.files_manifest(intel)
-        (intel / "standalone.json").write_text(json.dumps(metadata, sort_keys=True))
-        packager.assemble(SimpleNamespace(arm64=arm, x86_64=intel,
+        metadata["files"] = packager.files_manifest(arm)
+        (arm / "standalone.json").write_text(json.dumps(metadata, sort_keys=True))
+        packager.assemble(SimpleNamespace(arm64=arm,
                                           output=self.base / "normalized", version="1.2.3"))
 
     def test_assembly_rejects_output_nested_in_an_input_runtime(self):
         arm, _, _ = self.runtime("arm64", "e" * 40)
-        intel, _, _ = self.runtime("x86_64", "e" * 40)
-        arguments = SimpleNamespace(arm64=arm, x86_64=intel,
+        arguments = SimpleNamespace(arm64=arm,
                                     output=arm / "nested-output", version="1.2.3")
         with self.assertRaisesRegex(ValueError, "output and input trees must not overlap"):
             packager.assemble(arguments)

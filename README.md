@@ -101,7 +101,7 @@ Current development builds (`v0.1.50` series) include:
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
   precision (`ff_*`), so both FP64 and FP32-only Vulkan GPUs execute and pass
   `gpu-resident` physical qualification parity. Both Linux and macOS (Apple
-  Silicon and Intel via MoltenVK) build and package all three Vulkan GPU
+  Silicon via MoltenVK) build and package all three Vulkan GPU
   modules: portable (`blah2-gpu-vulkan.so`), wideband
   (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
   (`blah2-gpu-resident-vulkan.so`).
@@ -130,8 +130,7 @@ Current development builds (`v0.1.50` series) include:
   independent phase-preserving station lanes.
 - **Per-node capability reporting, resilient telemetry, and config-preserving
   upgrades** across Linux (Ubuntu, Debian, Fedora, DragonOS) and macOS (Apple
-  Silicon and Intel). Raspberry Pi is archived and no longer a supported
-  platform.
+  Silicon). Intel Macs and Raspberry Pi are unsupported.
 - **Recorded-IQ and five-lane B210 benchmark evidence:** see the
   [December 2026 benchmark follow-up report](docs/benchmarks/20261207-v0143-followup/REPORT.md)
   ([reproducibility & CSVs](docs/benchmarks/20261207-v0143-followup/REPRODUCIBILITY.md),

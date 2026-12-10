@@ -2,8 +2,8 @@
 
 Install the signed package or Homebrew formula using the
 [installation guide](INSTALL.md#macos). The package includes CPU processing,
-the web application, receiver adapters, recording and replay. Both Apple
-Silicon and Intel macOS build, package, and run all three Vulkan/MoltenVK GPU
+the web application, receiver adapters, recording and replay. Apple Silicon
+macOS (ARM64) builds, packages, and runs all three Vulkan/MoltenVK GPU
 modules — portable (`blah2-gpu-vulkan.so`), wideband
 (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
 (`blah2-gpu-resident-vulkan.so`) — using FP32 plus 48-bit float-float emulated
@@ -136,7 +136,8 @@ software tests. They do not prove physical USB capture, receiver tuning,
 clocking, coherence, sustained sample throughput or RF behavior. The M2 Kraken
 run proves a bounded local USB/capture/calibration path, not external RF
 coherence, arbitrary interruption recovery, or a hard real-time deadline.
-Apple Silicon and Intel macOS need separate execution evidence. The presence of
+Apple Silicon macOS requires its own execution evidence (Intel Macs are
+unsupported following Homebrew's x86_64 EOL). The presence of
 a Vulkan SDK or an Apple GPU does not qualify GPU processing; CPU fallback stays
 available.
 
@@ -161,7 +162,7 @@ fixtures. GPU-enabled builds also run physical GPU checks; they require a workin
 device and cannot be replaced by SDK discovery. Linux privileged receiver-helper
 tests require Linux; the Linux CI/package matrix retains that coverage. The
 current macOS workflows require the common CPU/GPU product-parity harness on
-Apple Silicon and Intel, including the standalone package with Homebrew hidden.
+Apple Silicon, including the standalone package with Homebrew hidden.
 Workflow definitions alone are not execution evidence for the current source.
 
 The matching [Linux release-package run](https://github.com/mickeyslaven/blah2-VectorWarp/actions/runs/35400739837)
@@ -199,8 +200,8 @@ growth. Physical GPU application checks require a GPU-enabled artifact:
 Settings uses the same decoder choices on both platforms. On macOS, local
 discovery checks `<brew-prefix>/var/run/<decoder>/aircraft.json` and
 `~/Library/Application Support/VectorWarp/adsb/<decoder>/aircraft.json`.
-The standard Homebrew prefix is `/opt/homebrew` on Apple Silicon and
-`/usr/local` on Intel; an explicit `HOMEBREW_PREFIX` can override it. Decoder
+The standard Homebrew prefix is `/opt/homebrew` on Apple Silicon; an explicit
+`HOMEBREW_PREFIX` can override it. Decoder
 names are `readsb`, `dump1090-fa`, `dump1090`, and `dump1090-mutability`.
 Configure your separately installed decoder to write fresh aircraft JSON in
 one of these directories, or select its HTTP address in Settings. VectorWarp

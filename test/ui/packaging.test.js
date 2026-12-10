@@ -246,7 +246,7 @@ assert.match(nodePin, /^NODE_DARWIN_X64_SHA256=[0-9a-f]{64}$/m);
 assert.match(nodePin, /^NODE_DARWIN_ARM64_SHA256=[0-9a-f]{64}$/m);
 assert.ok(standaloneWorkflow.includes('source packaging/node-runtime.env'));
 assert.ok(standaloneWorkflow.includes('NODE_DARWIN_ARM64_SHA256'));
-assert.ok(standaloneWorkflow.includes('NODE_DARWIN_X64_SHA256'));
+assert.ok(!standaloneWorkflow.includes('NODE_DARWIN_X64_SHA256'));
 assert.ok(standaloneWorkflow.includes('VECTORWARP_STANDALONE_NODE'));
 assert.doesNotMatch(standaloneWorkflow, /brew --prefix node@24/,
   'Standalone packages must use the checksum-pinned official Node runtime');

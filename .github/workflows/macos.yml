@@ -31,8 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
-    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
+        runner: [macos-15]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
     timeout-minutes: 55
     env:
       NODE_PATH: ${{ github.workspace }}/api/node_modules
@@ -241,9 +241,6 @@ jobs:
           run_lifecycle() {
             set -euo pipefail
             local endurance_seconds=360
-            if [[ "$RUNNER_CLASS" == macos-15-intel ]]; then
-              endurance_seconds=60
-            fi
             python3 test/macos/supervise_health_test.py -v
             script/vectorwarp-macos.test.sh
             python3 test/macos/processor_lifecycle_test.py --binary build/macos/artifact/bin/blah2 --endurance-seconds "$endurance_seconds"
@@ -272,7 +269,7 @@ jobs:
             run_track "API and DOM regressions" run_api_regressions
             flush_tracks
           else
-            # Hosted Intel Mac isolates replay/probe from Kraken C++ compilation to avoid 4-core CPU starvation.
+            # Hosted Apple Silicon Mac isolates replay/probe from Kraken C++ compilation on 3-4 vCPUs.
             run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
             flush_tracks
             run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
@@ -335,153 +332,22 @@ jobs:
         if: always() && startsWith(runner.name, 'vectorwarp-')
         run: rm -rf build
 
-  homebrew-intel:
-    # Apple Silicon Homebrew is verified by homebrew.yml; run Intel clean-install verification eagerly in parallel from t=0.
-    name: Installed Homebrew package (macos-15-intel)
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')
-    permissions:
-      contents: read
-      actions: read
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
-      NONINTERACTIVE: 1
-      HOMEBREW_MAKE_JOBS: 4
-      HOMEBREW_NO_AUTOREMOVE: 1
-    steps:
-      - name: Check out the exact revision
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: hashes
-        name: Compute deterministic macOS CI input hash
-        run: |
-          set -euo pipefail
-          macos_hash=$(python3 script/compute_ci_input_hashes.py surface macos_ci --ref "$GITHUB_SHA" --raw)
-          printf 'macos_ci_hash=%s\n' "$macos_hash" >> "$GITHUB_OUTPUT"
-      - id: reuse-cache
-        name: Check exact-hash verified Intel Homebrew pass cache
-        if: inputs.force_rebuild != true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/homebrew-intel-reuse
-          key: homebrew-intel-pass-v1-${{ steps.hashes.outputs.macos_ci_hash }}
-      - id: reuse
-        name: Authenticate cached exact-hash main pass or run fresh Intel Homebrew install
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          MACOS_CI_HASH: ${{ steps.hashes.outputs.macos_ci_hash }}
-          CACHE_HIT: ${{ steps.reuse-cache.outputs.cache-hit }}
-          FORCE_REBUILD: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
-        run: |
-          set -euo pipefail
-          reused=false
-          if [[ "$FORCE_REBUILD" != true && "$CACHE_HIT" == true && -f build/homebrew-intel-reuse/reuse-stamp.json ]]; then
-            if python3 script/compute_ci_input_hashes.py verify-workflow-reuse \
-              --surface macos_ci \
-              --workflow macos.yml \
-              --stamp build/homebrew-intel-reuse/reuse-stamp.json \
-              --target-sha "$GITHUB_SHA" \
-              --expected-hash "$MACOS_CI_HASH" \
-              --repository "$GH_REPO" \
-              --branch main; then
-              reused=true
-              echo "Reusing verified main Intel Homebrew pass for unchanged macos_ci hash $MACOS_CI_HASH." >> "$GITHUB_STEP_SUMMARY"
-            else
-              rm -rf build/homebrew-intel-reuse
-            fi
-          fi
-          printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
-      - name: Verify the installed Homebrew package
-        if: steps.reuse.outputs.reused != 'true'
-        run: |
-          script/package-homebrew-local.sh build/homebrew-ci --install-tap
-          brew trust vectorwarp/local
-          if [[ $(uname -m) == x86_64 ]]; then
-            script/repair-macos-homebrew-python-links.sh
-          fi
-          brew install --build-from-source vectorwarp/local/vectorwarp
-          brew test vectorwarp/local/vectorwarp
-          brew test vectorwarp/local/vectorwarp-heimdall
-          app_root="$(brew --prefix vectorwarp/local/vectorwarp)/libexec"
-          mkdir -p "$RUNNER_TEMP/stale-node"
-          printf '#!/bin/sh\nexit 99\n' > "$RUNNER_TEMP/stale-node/node"
-          chmod +x "$RUNNER_TEMP/stale-node/node"
-          hb_log=$(mktemp -d); trap 'rm -rf "$hb_log"' EXIT
-          PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/processor_lifecycle_test.py \
-            --binary "$app_root/bin/blah2" --app-root "$app_root" >"$hb_log/lifecycle.log" 2>&1 &
-          lc_pid=$!
-          PATH="$RUNNER_TEMP/stale-node:$PATH" python3 test/macos/kraken_pipeline_test.py \
-            --binary "$app_root/bin/blah2" --heimdall "$app_root/bin/heimdall" \
-            --include "$app_root/share/heimdall/include" --app-root "$app_root" \
-            --output build/kraken-ci-installed-pipeline >"$hb_log/kraken.log" 2>&1 &
-          kr_pid=$!
-          hb_failed=()
-          echo "::group::Homebrew installed processor lifecycle"
-          if ! wait "$lc_pid"; then hb_failed+=("processor_lifecycle_test.py"); fi
-          cat "$hb_log/lifecycle.log"; echo "::endgroup::"
-          echo "::group::Homebrew installed Kraken pipeline"
-          if ! wait "$kr_pid"; then hb_failed+=("kraken_pipeline_test.py"); fi
-          cat "$hb_log/kraken.log"; echo "::endgroup::"
-          if ((${#hb_failed[@]})); then printf 'FAILED: %s\n' "${hb_failed[*]}" >&2; exit 1; fi
-          brew uninstall vectorwarp/local/vectorwarp
-          brew uninstall vectorwarp/local/vectorwarp-heimdall
-          brew untap vectorwarp/local
-      - name: Record exact-hash Intel Homebrew pass stamp
-        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          MACOS_CI_HASH: ${{ steps.hashes.outputs.macos_ci_hash }}
-        run: |
-          set -euo pipefail
-          mkdir -p build/homebrew-intel-reuse
-          python3 - <<'PY'
-          import json, os, pathlib
-          payload = {
-              "schema": 1,
-              "surface": "macos_ci",
-              "workflow": "macos.yml",
-              "inputHash": os.environ["MACOS_CI_HASH"],
-              "originSourceSha": os.environ["GITHUB_SHA"],
-              "originRunId": int(os.environ["GITHUB_RUN_ID"]),
-              "originRunAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-          }
-          pathlib.Path("build/homebrew-intel-reuse/reuse-stamp.json").write_text(
-              json.dumps(payload, indent=2, sort_keys=True) + "\n"
-          )
-          PY
-      - name: Save exact-hash Intel Homebrew pass cache
-        if: steps.reuse.outputs.reused != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/homebrew-intel-reuse
-          key: homebrew-intel-pass-v1-${{ steps.hashes.outputs.macos_ci_hash }}
-
   macos-check:
-    # Protected check label; aggregates consolidated per-runner runtime/replay/Kraken/lifecycle and Intel Homebrew verification.
+    # Protected check label; aggregates consolidated Apple Silicon runtime/replay/Kraken/lifecycle verification.
     name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})
-    needs: [macos-build, homebrew-intel]
+    needs: [macos-build]
     if: always()
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')) && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
+        runner: [macos-15]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require consolidated macOS runtime and Intel Homebrew checks
+      - name: Require consolidated Apple Silicon macOS checks
         env:
           RUNNER: ${{ matrix.runner }}
           BUILD_RESULT: ${{ needs.macos-build.result }}
-          HOMEBREW_INTEL_RESULT: ${{ needs.homebrew-intel.result }}
         run: |
-          printf 'runner=%s macos-build=%s homebrew-intel=%s\n' \
-            "$RUNNER" "$BUILD_RESULT" "$HOMEBREW_INTEL_RESULT"
+          printf 'runner=%s macos-build=%s\n' "$RUNNER" "$BUILD_RESULT"
           [[ "$BUILD_RESULT" == success ]] || exit 1
-          if [[ "$RUNNER" == macos-15-intel ]]; then
-            [[ "$HOMEBREW_INTEL_RESULT" == success ]] || exit 1
-          fi

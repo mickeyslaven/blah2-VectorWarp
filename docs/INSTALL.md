@@ -133,7 +133,7 @@ Use the radar computer's hostname or IP address in place of
 | Debian | 12 Bookworm | ARM64 | Retired (historical releases <= v0.1.46 only) |
 | Fedora | 43 | x86-64 | Retired (historical release v0.1.46 only) |
 | Raspberry Pi OS | Debian 12 or 13 base | ARM64 | Unsupported (archived / legacy) |
-| macOS | Current supported release | Apple Silicon or Intel | Homebrew |
+| macOS | Current supported release | Apple Silicon (ARM64) | Homebrew |
 
 The [package page](https://mickeyslaven.github.io/blah2-VectorWarp/#install)
 selects the matching download for each supported Linux system.

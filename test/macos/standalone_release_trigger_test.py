@@ -17,10 +17,7 @@ class StandaloneReleaseTriggerTest(unittest.TestCase):
             "runner: macos-15\n            arch: arm64\n            node_arch: arm64",
             source,
         )
-        self.assertIn(
-            "runner: macos-15-intel\n            arch: x86_64\n            node_arch: x64",
-            source,
-        )
+        self.assertNotIn("macos-15-intel", source)
         self.assertIn(
             'archive="node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"',
             source,

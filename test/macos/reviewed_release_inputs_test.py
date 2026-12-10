@@ -150,7 +150,7 @@ class CurrentNoticeCoverage(unittest.TestCase):
         with self.assertRaises(ValueError): self.verify()
 
     def test_each_runtime_must_ship_its_notice(self):
-        (self.runtimes["x86_64"] / "api/node_modules/demo/LICENSE").unlink()
+        (self.runtimes["arm64"] / "api/node_modules/demo/LICENSE").unlink()
         with self.assertRaises(ValueError): self.verify()
 
     def test_current_pair_approval_cannot_bypass_candidate_provenance_or_source_pins(self):
@@ -187,10 +187,10 @@ class CurrentNoticeCoverage(unittest.TestCase):
                 mock.patch.object(inputs.subprocess, "check_output", side_effect=lambda command, **unused: SOURCE if "rev-parse" in command else ""), \
                 mock.patch.object(inputs, "verify_source_closure", return_value=closure):
             self.assertEqual(inputs.verify_inputs(args)[1], SOURCE)
-            inventory = inputs.read_json(args.x86_64_inventory)
-            args.x86_64_inventory.write_text(json.dumps({**inventory, "arch": "arm64"})); approve()
+            inventory = inputs.read_json(args.arm64_inventory)
+            args.arm64_inventory.write_text(json.dumps({**inventory, "arch": "x86_64"})); approve()
             with self.assertRaisesRegex(ValueError, "candidate runtime"): inputs.verify_inputs(args)
-            args.x86_64_inventory.write_text(json.dumps(inventory)); approve()
+            args.arm64_inventory.write_text(json.dumps(inventory)); approve()
             closure["files"]["node-source.tar.gz"]["sha256"] = "b" * 64
             with self.assertRaisesRegex(ValueError, "Node version or corresponding source"): inputs.verify_inputs(args)
             closure["files"]["node-source.tar.gz"]["sha256"] = "a" * 64

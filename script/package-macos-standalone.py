@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHES = ('arm64', 'x86_64')
+ARCHES = ('arm64',)
 MACH_MAGIC = {bytes.fromhex(h) for h in ('feedface', 'cefaedfe', 'feedfacf',
              'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
 SYSTEM = ('/usr/lib/', '/System/Library/')
@@ -416,7 +416,7 @@ def assemble(args):
         if copied_hash != notice_manifest_hash:
             raise ValueError('notices manifest changed during assembly')
     launcher = contents / 'MacOS/VectorWarp'
-    run('/usr/bin/clang', '-Wall', '-Wextra', '-Werror', '-arch', 'arm64', '-arch', 'x86_64',
+    run('/usr/bin/clang', '-Wall', '-Wextra', '-Werror', '-arch', 'arm64',
         '-mmacosx-version-min=' + minimum, ROOT / 'packaging/macos/launcher.c', '-o', launcher)
     info = {'CFBundleExecutable': 'VectorWarp', 'CFBundleIdentifier': 'io.github.mickeyslaven.vectorwarp',
         'CFBundleName': 'VectorWarp', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': args.version,

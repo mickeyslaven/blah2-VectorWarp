@@ -73,8 +73,7 @@ def release_installation(manifest):
     macos_guidance = ('''For macOS, open the signed, notarized PKG in Finder, then launch
 <code>/Applications/VectorWarp.app/Contents/MacOS/VectorWarp</code>.''' if macos else
                       '''For macOS, use the public Homebrew tap; this release has no PKG asset.''')
-    macos_scope = ('''The macOS PKG is universal, with Apple Silicon validation on M2;
-physical Intel Mac execution remains unverified. ''' if macos else "")
+    macos_scope = ('''The macOS PKG targets Apple Silicon (validated on M2); Intel Macs are unsupported. ''' if macos else "")
     macos_verify = (f'''<p>For the macOS PKG, compare its SHA-256 with
 <code>{macos["sha256"]}</code>, then check the Apple installer signature and notarization:</p>
 <pre><code>shasum -a 256 {escape(macos["filename"])}
@@ -154,7 +153,7 @@ brew trust mickeyslaven/vectorwarp
 brew install vectorwarp
 vectorwarp</code></pre>
 <p><a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/INSTALL.md#macos">Homebrew setup and updates</a>.
-Apple Silicon is tested on M2; Intel remains experimental.
+Apple Silicon (ARM64) only, tested on M2 (Intel Macs are unsupported).
 A signed PKG, when available, is an <a href="#package-downloads">optional manual download</a>.</p>
 <h3>2. Configure and start radar</h3>
 <p>{startup_guidance}</p>
@@ -311,7 +310,7 @@ code{overflow-wrap:anywhere}pre code{overflow-wrap:normal}summary{cursor:pointer
 <p>Native passive radar for Linux and macOS with coherent multi-channel processing,
 optional GPU acceleration, and browser controls for live displays, settings,
 recording and replay.</p>
-<p class="scope">Apple Silicon macOS is tested on M2; Intel Mac support remains experimental.
+<p class="scope">Apple Silicon macOS (ARM64) is tested on M2; Intel Macs are unsupported.
 Install with APT or DNF on Linux, or Homebrew on macOS. Manual downloads are optional.</p>
 <div class="actions"><a class="button" href="#install">Get started</a>
 <a href="https://github.com/mickeyslaven/blah2-VectorWarp">Explore the project</a></div>

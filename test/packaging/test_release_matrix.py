@@ -119,17 +119,12 @@ exit 0
     def test_macos_has_clean_installs_on_both_runners_and_upgrade(self):
         macos = (ROOT / '.github/workflows/macos.yml').read_text()
         homebrew = (ROOT / '.github/workflows/homebrew.yml').read_text()
-        homebrew_intel = macos.split('\n  homebrew-intel:\n', 1)[1].split('\n  macos-check:\n', 1)[0]
-        self.assertIn('runs-on: macos-15-intel', homebrew_intel)
-        self.assertIn("github.event_name != 'pull_request'", homebrew_intel)
-        installed_step = homebrew_intel.split('- name: Verify the installed Homebrew package', 1)[1]
+        self.assertNotIn('macos-15-intel', macos)
+        self.assertNotIn('homebrew-intel:', macos)
         self.assertIn('brew upgrade --build-from-source mickeyslaven/vectorwarp/vectorwarp', homebrew)
         self.assertEqual(homebrew.count("jq -er '.formulae[0].linked_keg'"), 2)
         self.assertIn("github.event_name == 'pull_request'", homebrew)
-        self.assertIn('script/repair-macos-homebrew-python-links.sh', installed_step)
-        self.assertLess(installed_step.index('script/repair-macos-homebrew-python-links.sh'),
-                        installed_step.index('brew install --build-from-source'))
-        self.assertIn('needs: [macos-build, homebrew-intel]', macos)
+        self.assertIn('needs: [macos-build]', macos)
         self.assertIn('name: CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})', macos)
 
     def test_release_build_isolated_from_test_outputs(self):
