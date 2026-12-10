@@ -105,7 +105,10 @@ def run_case(binary, name, changes, receiver='Usrp', channels=2, gpu_capable=Fal
             assert 'Setting up device' not in logs, 'Replay attempted live receiver initialization'
             replay.assert_processor_outputs(sinks, receiver)
             map_data = replay.first_json(sinks.payloads['map'], 'map')
-            timing = replay.first_json(sinks.payloads['timing'], 'timing')
+            timing = next(
+                item for item in replay.json_values(sinks.payloads['timing'], 'timing')
+                if isinstance(item, dict) and item.get('cycleEvidenceOnly') is not True
+            )
             ambiguity = config['process']['ambiguity']
             assert map_data['nCols'] == ambiguity['delayMax']-ambiguity['delayMin']+1
             assert len(map_data['delay']) == map_data['nCols']
