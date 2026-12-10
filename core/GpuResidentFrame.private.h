@@ -1045,7 +1045,7 @@ private:
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
   std::shared_ptr<Buffer> canonical,fused,presentationBuffer;
-  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,status,statusReadback,energyPartials,fusionWeights,refinementWeights;
+  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,selectedComplexReadback,fusedReadback,status,statusReadback,energyPartials,fusionWeights,fusionWeightsUpload,refinementWeights,refinementWeightsUpload;
   std::unique_ptr<Buffer> replayRaw,replayReference,replayBank;
   // Stage descriptors/plans die before the canonical and borrowed native storage.
   std::unique_ptr<gpu_reference::Stage> referenceStage;
@@ -1083,11 +1083,14 @@ private:
    // and diagnostic value unchanged. Unified memory already needs no copy.
    if((owner.canonical_||cacheInput)&&!(canonical->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
     deviceCanonical=std::make_unique<Buffer>(context,canonical->bytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-   const VkMemoryPropertyFlags mapMemory=owner.canonical_?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:host;
-   const VkMemoryPropertyFlags mapPreferred=owner.canonical_?0u:preferred;
-   fused=owner.sharedPool_?owner.sharedPool_->getBuffer(owner.sharedPool_->fuseds,context,uint64_t(g.doppler)*g.delays*16,mapMemory,mapPreferred):std::make_shared<Buffer>(context,uint64_t(g.doppler)*g.delays*16,mapMemory,mapPreferred);
-   if(config.selectedComplex)
-    selectedComplex=std::make_unique<Buffer>(context,fused->bytes,mapMemory,mapPreferred);
+   fused=owner.sharedPool_?owner.sharedPool_->getBuffer(owner.sharedPool_->fuseds,context,uint64_t(g.doppler)*g.delays*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT):std::make_shared<Buffer>(context,uint64_t(g.doppler)*g.delays*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   if(!owner.canonical_)
+    fusedReadback=std::make_unique<Buffer>(context,fused->bytes,host,preferred);
+   if(config.selectedComplex){
+    selectedComplex=std::make_unique<Buffer>(context,fused->bytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if(!owner.canonical_)
+     selectedComplexReadback=std::make_unique<Buffer>(context,fused->bytes,host,preferred);
+   }
    status=std::make_unique<Buffer>(context,gpu_resident::words*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    if(!owner.canonical_)
     statusReadback=std::make_unique<Buffer>(context,gpu_resident::words*4,host,preferred);
@@ -1134,7 +1137,9 @@ private:
      std::vector<Buffer*>{energyPartials.get(),status.get()});
    if(config.fusion.mode!=0){
     const uint64_t weightCount=uint64_t(config.fusion.beams)*config.geometry.channels;
-    fusionWeights=std::make_unique<Buffer>(context,weightCount*sizeof(std::complex<float>),mapMemory,mapPreferred);
+    fusionWeights=std::make_unique<Buffer>(context,weightCount*sizeof(std::complex<float>),VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if(!owner.canonical_)
+     fusionWeightsUpload=std::make_unique<Buffer>(context,fusionWeights->bytes,host,preferred);
     const double waveNumber=6.283185307179586476925286766559*config.fusion.frequencyHz/299792458.0;
     const double normalization=1.0/std::sqrt(double(config.geometry.channels));
     const auto initializeWeights=[&](Buffer& buffer,uint32_t beams){auto* target=static_cast<std::complex<float>*>(buffer.mapped);
@@ -1147,16 +1152,18 @@ private:
        std::complex<float>(normalization*std::cos(phase),normalization*std::sin(phase));
      }
     }buffer.flush(0,buffer.bytes);};
-    if(!owner.canonical_)initializeWeights(*fusionWeights,config.fusion.beams);
+    if(fusionWeightsUpload)initializeWeights(*fusionWeightsUpload,config.fusion.beams);
     if(config.postprocess.integrationCpis>2){
-     refinementWeights=std::make_unique<Buffer>(context,uint64_t(refinementBeamCount)*config.geometry.channels*sizeof(std::complex<float>),mapMemory,mapPreferred);
-     if(!owner.canonical_){auto* target=static_cast<std::complex<float>*>(refinementWeights->mapped);
+     refinementWeights=std::make_unique<Buffer>(context,uint64_t(refinementBeamCount)*config.geometry.channels*sizeof(std::complex<float>),VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+     if(!owner.canonical_){
+      refinementWeightsUpload=std::make_unique<Buffer>(context,refinementWeights->bytes,host,preferred);
+      auto* target=static_cast<std::complex<float>*>(refinementWeightsUpload->mapped);
      for(uint32_t beam=0;beam<refinementBeamCount;++beam){const double beamAngle=6.283185307179586476925286766559*double(beam)/refinementBeamCount;
       for(uint32_t channel=0;channel<config.geometry.channels;++channel){const uint32_t physical=config.postprocess.bearingChannelMapping.empty()?channel:config.postprocess.bearingChannelMapping[channel];
        const double elementAngle=config.fusion.element0Rad+physical*config.fusion.elementStepRad;
        const double phase=waveNumber*config.fusion.radiusM*std::cos(elementAngle-beamAngle);
        target[uint64_t(beam)*config.geometry.channels+channel]=std::complex<float>(normalization*std::cos(phase),normalization*std::sin(phase));}}
-     refinementWeights->flush(0,refinementWeights->bytes);}
+     refinementWeightsUpload->flush(0,refinementWeightsUpload->bytes);}
     }
    }
    if(config.postprocess.enabled){
@@ -1318,6 +1325,18 @@ private:
    check(vkBeginCommandBuffer(command,&begin),"resident ambiguity recording");
    if(owner.canonical_)computeBarrier(command);
    else barrier(command);
+   if(!owner.canonical_&&(fusionWeightsUpload||refinementWeightsUpload)){
+    gpu_resident::hostWrite(command);
+    if(fusionWeightsUpload){
+     VkBufferCopy wCopy{0,0,fusionWeights->bytes};
+     vkCmdCopyBuffer(command,fusionWeightsUpload->handle,fusionWeights->handle,1,&wCopy);
+    }
+    if(refinementWeightsUpload){
+     VkBufferCopy rCopy{0,0,refinementWeights->bytes};
+     vkCmdCopyBuffer(command,refinementWeightsUpload->handle,refinementWeights->handle,1,&rCopy);
+    }
+    barrier(command);
+   }
    timestamps->begin(command,3);
    // No legacy host-input copy here. Consume precisely the GPU-packed buffers.
    owner.referencePlan_->append(command,-1);
@@ -1345,6 +1364,12 @@ private:
    if(!owner.canonical_){
     VkBufferCopy mapCopy{0,0,owner.doppler_->bytes};
     vkCmdCopyBuffer(command,owner.doppler_->handle,owner.output_->handle,1,&mapCopy);
+    VkBufferCopy fusedCopy{0,0,fused->bytes};
+    vkCmdCopyBuffer(command,fused->handle,fusedReadback->handle,1,&fusedCopy);
+    if(selectedComplex){
+     VkBufferCopy scCopy{0,0,selectedComplex->bytes};
+     vkCmdCopyBuffer(command,selectedComplex->handle,selectedComplexReadback->handle,1,&scCopy);
+    }
     barrier(command);
    }
    timestamps->end(command,4);
@@ -1382,8 +1407,7 @@ private:
     checkpoint.covariance.data(),checkpoint.weights.data(),channels,
     checkpoint.config.diagonalLoading,whiten);
    const double nullFraction=1.0-std::pow(10.0,-config.fusion.directPathNullDb/20.0);
-   const auto calibrate=[&](Buffer& buffer,uint32_t beams){auto* target=static_cast<std::complex<float>*>(buffer.mapped);
-   const bool bearingRefinement=&buffer==refinementWeights.get();
+   const auto calibrate=[&](Buffer& buffer,uint32_t beams,bool bearingRefinement){auto* target=static_cast<std::complex<float>*>(buffer.mapped);
    const bool measuredFusion=!bearingRefinement&&!config.fusion.manifoldResponses.empty();
    const bool measuredBearing=bearingRefinement&&!config.postprocess.bearingManifoldResponses.empty();
    const bool measured=measuredBearing;
@@ -1453,8 +1477,8 @@ private:
     }
    }
    buffer.flush(0,buffer.bytes);};
-   calibrate(*fusionWeights,config.fusion.beams);
-   if(refinementWeights)calibrate(*refinementWeights,refinementBeamCount);
+   calibrate(*fusionWeightsUpload,config.fusion.beams,false);
+   if(refinementWeightsUpload)calibrate(*refinementWeightsUpload,refinementBeamCount,true);
   }
  };
  std::unique_ptr<Workspace> work_; // Released before full ambiguity/context.
@@ -1608,7 +1632,8 @@ public:
   const uint64_t ambiguityBytes=(r*(1+g.channels)+2*m*g.channels)*8;
   const uint64_t maxPartials=std::max<uint64_t>({1ull,(uint64_t(g.clutterSamples)*g.channels+127u)/128u,
    uint64_t(g.channels)*((uint64_t(config_.correlation)*g.doppler+127u)/128u)});
-  const uint64_t lateBytes=uint64_t(g.clutterSamples)*config_.inputChannels*16+m*16+gpu_resident::words*4*(canonical_?1u:2u)+maxPartials*sizeof(float);
+  const uint64_t mapMulti=canonical_?1u:2u;
+  const uint64_t lateBytes=uint64_t(g.clutterSamples)*config_.inputChannels*16+m*16*mapMulti*(config_.selectedComplex?2u:1u)+gpu_resident::words*4*mapMulti+maxPartials*sizeof(float);
   uint64_t budget=0;
   {std::lock_guard<std::mutex> lock(allocationsMutex);
    budget=deviceAllocations.at(context_.device).budget.deviceLimit();}
@@ -1903,7 +1928,7 @@ private:
       std::memcpy(work_->canonical->mapped,canonical,totalBytes);
      }
      work_->canonical->flush(0,totalBytes);}}
-   if(stamp&&sharedPool_){
+   if(stamp){
     deferredReferencePrepare_=true;
     prepared_=true;return true;
    }
@@ -1918,14 +1943,6 @@ private:
    }
    {gpu_host::Scope timer(context_.hostTiming,"captured.submit");
    submit(work_->commands.handles[0],"captured reference");}
-   if(stamp){
-    gpu_host::Scope timer(context_.hostTiming,"captured.commit");
-    committing=true;
-    work_->referenceStage->commitDevice();
-    canonical_->producer->prepareSource(context_,config_,*work_->referenceStage,work_->fusionWeights.get(),
-      work_->refinementWeights.get(),work_->refinementBeamCount,*stamp);
-    prepared_=true;return true;
-   }
    std::array<uint32_t,gpu_resident::words> s{};
    {gpu_host::Scope timer(context_.hostTiming,"captured.status_outputs");
    work_->referenceStage->checkStatus();
@@ -2380,12 +2397,12 @@ private:
     throw std::runtime_error("Resident map coverage mismatch");
    if(work_->postprocessStage)work_->postprocessStage->checkStatus();
    output_->invalidate(0,output_->bytes);
-   work_->fused->invalidate(0,work_->fused->bytes);
+   work_->fusedReadback->invalidate(0,work_->fusedReadback->bytes);
    std::memcpy(out.maps,output_->mapped,output_->bytes);
-   std::memcpy(out.fused,work_->fused->mapped,work_->fused->bytes);
-   if(work_->selectedComplex){
-    work_->selectedComplex->invalidate(0,work_->selectedComplex->bytes);
-    std::memcpy(out.selectedComplex,work_->selectedComplex->mapped,work_->selectedComplex->bytes);
+   std::memcpy(out.fused,work_->fusedReadback->mapped,work_->fusedReadback->bytes);
+   if(work_->selectedComplexReadback){
+    work_->selectedComplexReadback->invalidate(0,work_->selectedComplexReadback->bytes);
+    std::memcpy(out.selectedComplex,work_->selectedComplexReadback->mapped,work_->selectedComplexReadback->bytes);
    }}
    // Final resident detection records must be consumed before optional stage
    // reconstruction reuses them. A remains committed until explicit caller ack.
