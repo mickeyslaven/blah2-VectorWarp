@@ -120,6 +120,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {distro: fedora43, runner: ubuntu-24.04}
           - {distro: fedora44, runner: ubuntu-24.04}
           - {distro: fedora44, runner: ubuntu-24.04-arm}
     steps:
@@ -373,8 +374,8 @@ jobs:
             sudo apt-get install --yes --no-install-recommends $deps
             bash -euo pipefail -c "$build_cmd"
           fi
-      - name: Build native Ubuntu 22.04/26.04 or Debian 13 package in pinned isolated userspace
-        if: steps.pkg-reuse.outputs.reused != 'true' && (matrix.distro == 'ubuntu22.04' || matrix.distro == 'ubuntu26.04' || matrix.distro == 'debian13')
+      - name: Build native Ubuntu 22.04/26.04 or Debian 12/13 package in pinned isolated userspace
+        if: steps.pkg-reuse.outputs.reused != 'true' && (matrix.distro == 'ubuntu22.04' || matrix.distro == 'ubuntu26.04' || matrix.distro == 'debian12' || matrix.distro == 'debian13')
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           NODE_ARCH: ${{ matrix.node_arch }}
@@ -574,7 +575,7 @@ jobs:
             if [[ $DISTRO != ubuntu24.04 && $DISTRO != fedora44 ]]; then
               test_command+=(--skip-direct-replay)
             fi
-            if [[ $DISTRO == fedora44 ]]; then
+            if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
               test_command=(python3 test/packaging/fedora_apparmor_ci.py -- "${test_command[@]}")
             fi
             sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" \
@@ -591,7 +592,7 @@ jobs:
             if [[ $DISTRO == ubuntu22.04 && $ARCH == amd64 ]]; then
               command+=(--dragonos-uhd-fixture)
             fi
-            if [[ $DISTRO == fedora44 ]]; then
+            if [[ $DISTRO == fedora43 || $DISTRO == fedora44 ]]; then
               command=(python3 test/packaging/fedora_apparmor_ci.py -- "${command[@]}")
             fi
             sudo env "PATH=$PATH" "${command[@]}"
@@ -811,7 +812,7 @@ jobs:
             --output release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
           gpgv --keyring repository/keys/vectorwarp.gpg \
             release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
-          test $(find release-assets -type f \( -name '*.deb' -o -name '*.rpm' \) | wc -l) -eq 10
+          test $(find release-assets -type f \( -name '*.deb' -o -name '*.rpm' \) | wc -l) -eq 12
       - name: Create draft release for maintainer review
         env:
           GH_TOKEN: ${{ github.token }}

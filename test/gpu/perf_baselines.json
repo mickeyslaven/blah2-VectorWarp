@@ -1,0 +1,60 @@
+{
+  "schema": "vectorwarp-gpu-perf-baselines-v1",
+  "max_regression_ratio": 1.2,
+  "hard_max_cpi_ms": 500.0,
+  "warmup_cpis": 2,
+  "presets": {
+    "lightweight_noncanonical": {
+      "description": "Single-lane non-canonical gpu-resident replay (clutter ON, TBD OFF, tracking OFF, raw reference, 500 ms CPI @ 2 MS/s)",
+      "cpi_seconds": 0.5,
+      "sample_rate_hz": 2000000,
+      "frames": 8,
+      "unpaced": true,
+      "canonical_live": false,
+      "require_stage_timings": true
+    },
+    "canonical_live": {
+      "description": "Single-lane canonical full-GPU gpu-resident replay (clutter ON, TBD max_cpis=8, tracking ON, raw reference, 250 ms CPI @ 2 MS/s)",
+      "cpi_seconds": 0.25,
+      "sample_rate_hz": 2000000,
+      "frames": 8,
+      "unpaced": false,
+      "canonical_live": true,
+      "require_stage_timings": false
+    }
+  },
+  "device_classes": {
+    "fp64": {
+      "description": "FP64 physical GPU qualification runner (e.g. AMD Radeon 8060S Strix Halo)",
+      "presets": {
+        "lightweight_noncanonical": {
+          "baseline_cpi_ms": 60.0,
+          "baseline_worker_envelope_ms": 50.0,
+          "baseline_gpu_ref_cast_ms": 10.0,
+          "baseline_pack_gpu_ms": 10.0,
+          "baseline_subtract_pack_gpu_ms": 10.0
+        },
+        "canonical_live": {
+          "baseline_cpi_ms": 60.0,
+          "baseline_worker_envelope_ms": 50.0
+        }
+      }
+    },
+    "fp32": {
+      "description": "FP32 physical GPU qualification runner (e.g. discrete NVIDIA RTX 4050 / display2 / Apple Silicon)",
+      "presets": {
+        "lightweight_noncanonical": {
+          "baseline_cpi_ms": 60.0,
+          "baseline_worker_envelope_ms": 50.0,
+          "baseline_gpu_ref_cast_ms": 10.0,
+          "baseline_pack_gpu_ms": 10.0,
+          "baseline_subtract_pack_gpu_ms": 10.0
+        },
+        "canonical_live": {
+          "baseline_cpi_ms": 60.0,
+          "baseline_worker_envelope_ms": 50.0
+        }
+      }
+    }
+  }
+}

@@ -971,13 +971,14 @@ void main() {
 class Refinement {
   static constexpr uint32_t directMaxBins = 64u;
   uint32_t samples_, bins_, channels_, fft_, tileBlocks_, solveMax_, hop_, blocks_;
-  std::unique_ptr<Buffer> status_, cache_, work_, autoScratch_, autoTwiddle_, suffix_, firstCircSpec_, lower_, solution_, initial_, weights_, baseline_, baselineLo_, autoCorr64_, autoSpec_, corr64_;
+  std::unique_ptr<Buffer> status_, statusReadback_, cache_, work_, autoScratch_, autoTwiddle_, suffix_, firstCircSpec_, lower_, solution_, initial_, weights_, baseline_, baselineLo_, autoCorr64_, autoSpec_, corr64_;
   std::unique_ptr<NativePlan> workPlan_;
   std::unique_ptr<Kernel> pack_, pack48_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, multiply_, residualFromWork_, cast_;
   std::unique_ptr<Kernel> autoTwiddleInit_, autoPack_, autoPackSingle_, autoFftPass1_, autoFftPass2_, autoAccum_, autoAccumShift_, autoCollect_;
   std::unique_ptr<Kernel> firstCircPack_, firstCircSave_, corrPack_, corrAccum_, corrCollect_;
   std::unique_ptr<Kernel> circPack_, circMul_, circRes_, mergeBaselineAndWork_, residualDirect_, mergeDirect_;
   bool toeplitz_ = false, directFir_ = false;
+  VkCommandBuffer batchStatusUploadedCmd_ = VK_NULL_HANDLE;
   static void computeToTransferBarrier(VkCommandBuffer command) {
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -1033,7 +1034,7 @@ public:
     const uint64_t cache=blocks*f;
     if(cache>UINT32_MAX) return UINT64_MAX;
     const uint64_t extraLo=uint64_t(samples)*channels*8;
-    return std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tb)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*4;
+    return std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tb)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*8;
   }
   Refinement(Context& context,uint32_t samples,uint32_t bins,uint32_t channels,
       Buffer& reference,Buffer& correlations,Buffer& originalAndEstimate,
@@ -1062,8 +1063,10 @@ public:
     };
     if(deviceStatus&&(correlations.mapped||rounded.mapped))
       throw std::invalid_argument("Deferred clutter solver intermediates must remain unmapped");
-    status_=deviceStatus?buffer(statusWords*4):std::make_unique<Buffer>(context,statusWords*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    status_=buffer(statusWords*4);
+    if(!deviceStatus)
+      statusReadback_=std::make_unique<Buffer>(context,statusWords*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     cache_=buffer(std::max(uint64_t(blocks_)*fft_*8,uint64_t(samples)*16));
     work_=buffer(uint64_t(tileBlocks_)*fft_*16);
     autoScratch_=buffer(uint64_t(tileBlocks_)*fft_*16);
@@ -1148,17 +1151,17 @@ public:
   Buffer& baselineBuffer() { return *baseline_; }
   Buffer& statusBuffer() { return *status_; }
   void resetStatus(uint32_t active) {
-    if(!status_->mapped)throw std::logic_error("Host reset of device-only native status");
+    if(!statusReadback_||!statusReadback_->mapped)throw std::logic_error("Host reset of device-only native status");
     std::array<uint32_t,statusWords> values{};
     values[activeChannels]=active;
-    std::memcpy(status_->mapped,values.data(),sizeof(values));
-    status_->flush(0,status_->bytes);
+    std::memcpy(statusReadback_->mapped,values.data(),sizeof(values));
+    statusReadback_->flush(0,statusReadback_->bytes);
   }
   std::array<uint32_t,statusWords> readStatus() {
-    if(!status_->mapped)throw std::logic_error("Host read of device-only native status");
-    status_->invalidate(0,status_->bytes);
+    if(!statusReadback_||!statusReadback_->mapped)throw std::logic_error("Host read of device-only native status");
+    statusReadback_->invalidate(0,statusReadback_->bytes);
     std::array<uint32_t,statusWords> values{};
-    std::memcpy(values.data(),status_->mapped,sizeof(values));
+    std::memcpy(values.data(),statusReadback_->mapped,sizeof(values));
     if(values[error]) {
       std::ostringstream why;
       why<<"GPU native precision guard code="<<values[error]
@@ -1174,6 +1177,7 @@ public:
     const uint32_t autoHop = fft_ / 2u;
     const uint32_t autoBlocks = (samples_ + autoHop - 1u) / autoHop;
     vkCmdFillBuffer(command, autoSpec_->handle, 0, autoSpec_->bytes, 0);
+    if(statusReadback_) vkCmdFillBuffer(command, status_->handle, 0, status_->bytes, 0);
     barrier(command);
     if((samples_ % autoHop) == 0u && autoBlocks >= 1u) {
       const uint32_t stepBatch = tileBlocks_ - 1u;
@@ -1227,6 +1231,11 @@ public:
   }
   void appendCrossCorrelations(VkCommandBuffer command) {
     computeToTransferBarrier(command);
+    if(statusReadback_ && batchStatusUploadedCmd_!=command) {
+      batchStatusUploadedCmd_=command;
+      VkBufferCopy statusCopy{0, 0, status_->bytes};
+      vkCmdCopyBuffer(command, statusReadback_->handle, status_->handle, 1, &statusCopy);
+    }
     vkCmdFillBuffer(command, autoScratch_->handle, 0, uint64_t(channels_) * fft_ * 16, 0);
     transferToComputeBarrier(command);
     for(uint32_t first=0; first<blocks_; first+=tileBlocks_) {
@@ -1251,6 +1260,11 @@ public:
   void appendFactor(VkCommandBuffer command) {
     factor_->append(command,{128,samples_,bins_,0,0});
     computeBarrier(command);
+    if(statusReadback_) {
+      computeToTransferBarrier(command);
+      VkBufferCopy copy{0,0,status_->bytes};
+      vkCmdCopyBuffer(command,status_->handle,statusReadback_->handle,1,&copy);
+    }
   }
   void appendSolve(VkCommandBuffer command,bool initial) {
     const uint32_t phase=initial?3u:4u;
@@ -1297,13 +1311,19 @@ public:
       for(uint32_t channel=0;channel<channels_;++channel)
         mergeDirect_->append(command,{samples_,samples_,bins_,channel|flag,0});
       computeBarrier(command);
-      return;
+    } else {
+      computeToTransferBarrier(command);
+      VkBufferCopy copy{0,0,initial_->bytes};
+      vkCmdCopyBuffer(command,solution_->handle,initial_->handle,1,&copy);
+      transferToComputeBarrier(command);
+      appendOverlapSave48(command, false, flag);
     }
-    computeToTransferBarrier(command);
-    VkBufferCopy copy{0,0,initial_->bytes};
-    vkCmdCopyBuffer(command,solution_->handle,initial_->handle,1,&copy);
-    transferToComputeBarrier(command);
-    appendOverlapSave48(command, false, flag);
+    if(statusReadback_) {
+      computeToTransferBarrier(command);
+      VkBufferCopy copy{0,0,status_->bytes};
+      vkCmdCopyBuffer(command,status_->handle,statusReadback_->handle,1,&copy);
+      if(batchStatusUploadedCmd_==command) batchStatusUploadedCmd_=VK_NULL_HANDLE;
+    }
   }
 };
 

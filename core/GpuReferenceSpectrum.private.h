@@ -237,8 +237,8 @@ void main(){
   for(uint c=0u;c<count;++c)inputPower=ff_add_sloppy(inputPower,sampleInputPower[c*128u+lane+j]);
   outputPower=ff_add_sloppy(outputPower,sampleOutputPower[lane+j]);
  }
- writeScratch(chunk,vec4(inputPower,outputPower));atomicAdd(m[7],1u);
- atomicAdd(m[5],amount);
+ writeScratch(chunk,vec4(inputPower,outputPower));
+ if(lane==0u){uint wgSamples=min(128u,samples-n);atomicAdd(m[7],(wgSamples+31u)/32u);atomicAdd(m[5],wgSamples);}
 }
 )glsl";
 const char* scaleBody=R"glsl(
@@ -258,21 +258,27 @@ void main(){
   if(lane<w){scaleIn[lane]=ff_add(scaleIn[lane],scaleIn[lane+w]);scaleOut[lane]=ff_add(scaleOut[lane],scaleOut[lane+w]);}
   barrier();
  }
- if(lane!=0u)return;
  vec2 inputPower=scaleIn[0],outputPower=scaleOut[0];
- if(!finiteD(inputPower)||inputPower.x<0.0||!finiteD(outputPower)||outputPower.x<0.0){reject(108u);return;}
- m[114]=0u;
+ if(!finiteD(inputPower)||inputPower.x<0.0||!finiteD(outputPower)||outputPower.x<0.0){if(lane==0u)reject(108u);return;}
+ if(lane==0u)m[114]=0u;
  if(inputPower.x>0.0&&ff_lt(outputPower,ff_mul_f32(inputPower,0.25))){
   uint strongest=0u;vec2 strongestPower=vec2(-1.0,0.0);
-  for(uint c=0u;c<m[18];++c){vec2 power=vec2(0.0);
-   for(uint n=0u;n<m[16];++n)power=ff_add(power,normZ(readRaw(m[32u+c]*m[16]+n)));
-   if(!finiteD(power)){reject(108u);return;}
+  uint samples=m[16],refs=m[18];
+  for(uint c=0u;c<refs;++c){
+   uint base=m[32u+c]*samples;vec2 lp=vec2(0.0);
+   for(uint n=lane;n<samples;n+=128u)lp=ff_add(lp,normZ(readRaw(base+n)));
+   barrier();scaleIn[lane]=lp;memoryBarrierShared();barrier();
+   for(uint w=64u;w>0u;w>>=1u){if(lane<w)scaleIn[lane]=ff_add(scaleIn[lane],scaleIn[lane+w]);memoryBarrierShared();barrier();}
+   vec2 power=scaleIn[0];
+   if(!finiteD(power)){if(lane==0u)reject(108u);return;}
    if(ff_gt(power,strongestPower)){strongest=c;strongestPower=power;}
   }
-  for(uint c=0u;c<m[18];++c)writeZ(72u+4u*c,vec4(c==strongest?1.0:0.0,0.0,0.0,0.0));
-  m[114]=strongest+1u;writeD(104u,vec2(0.0));writeD(106u,vec2(0.0));m[64]=0u;m[65]=0u;
- }else if(inputPower.x==0.0){writeD(104u,vec2(0.0));writeD(106u,vec2(0.0));m[64]=0u;m[65]=0u;}
- writeD(108u,vec2(1.0,0.0));writeD(110u,inputPower);writeD(112u,outputPower);
+  if(lane==0u){
+   for(uint c=0u;c<refs;++c)writeZ(72u+4u*c,vec4(c==strongest?1.0:0.0,0.0,0.0,0.0));
+   m[114]=strongest+1u;writeD(104u,vec2(0.0));writeD(106u,vec2(0.0));m[64]=0u;m[65]=0u;
+  }
+ }else if(lane==0u&&inputPower.x==0.0){writeD(104u,vec2(0.0));writeD(106u,vec2(0.0));m[64]=0u;m[65]=0u;}
+ if(lane==0u){writeD(108u,vec2(1.0,0.0));writeD(110u,inputPower);writeD(112u,outputPower);}
 }
 )glsl";
 const char* normalizeBody=R"glsl(
@@ -520,7 +526,7 @@ class Stage {
  Buffer* canonical_=nullptr;
  bool dedicatedZeroCopy_=false;
  const CovarianceLayout covariance_;
- std::unique_ptr<Buffer> metadata_,phases_,output_;
+ std::unique_ptr<Buffer> metadata_,metadataHost_,phases_,output_,outputHost_;
  std::unique_ptr<NativePlan> spectrumPlan_;
  std::vector<std::unique_ptr<Kernel>> kernels_;
  std::unique_ptr<AtscPilotStage> atsc_;
@@ -537,8 +543,8 @@ class Stage {
  return value;}
  static uint64_t get64(const uint32_t* words,uint32_t at){return uint64_t(words[at])|(uint64_t(words[at+1])<<32);}
  ReferenceCheckpoint decode(uint32_t at){
-  metadata_->invalidate(0,metadata_->bytes);
-  const auto* m=static_cast<const uint32_t*>(metadata_->mapped);
+  metadataHost_->invalidate(0,metadataHost_->bytes);
+  const auto* m=static_cast<const uint32_t*>(metadataHost_->mapped);
   ReferenceCheckpoint cp;
   cp.config=config_;
   cp.samples=samples_;
@@ -566,13 +572,17 @@ public:
   if(!productsOnly&&shape_.folded&&shape_.bins==1)spectrumReductionLayout(shape_.decimation,work.bytes);
   constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-  metadata_=std::make_unique<Buffer>(context,metaWords*4,host,
-   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|preferred):preferred);
+  metadata_=std::make_unique<Buffer>(context,metaWords*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  metadataHost_=std::make_unique<Buffer>(context,metaWords*4,host,preferred);
+  std::unique_ptr<Buffer> phasesStage;
   if(!productsOnly){
    const uint64_t phaseCount=shape_.folded?uint64_t(shape_.decimation)+shape_.bins:1;
    if(phaseCount*16>context.candidate.properties.limits.maxStorageBufferRange)throw std::runtime_error("Spectrum phase storage unsupported");
-   phases_=std::make_unique<Buffer>(context,phaseCount*16,host,preferred);
-   output_=std::make_unique<Buffer>(context,std::max(uint64_t(shape_.bins)*24,uint64_t(512)),host,preferred);
+   phases_=std::make_unique<Buffer>(context,phaseCount*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   phasesStage=std::make_unique<Buffer>(context,phaseCount*16,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   const uint64_t outBytes=std::max(uint64_t(shape_.bins)*24,uint64_t(512));
+   output_=std::make_unique<Buffer>(context,outBytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   outputHost_=std::make_unique<Buffer>(context,outBytes,host,preferred);
    if(shape_.transform>1)spectrumPlan_=std::make_unique<NativePlan>(context,work_,shape_.transform,1,false,false);
   }
   std::array<uint32_t,metaWords> words{};
@@ -593,18 +603,31 @@ public:
   std::copy(c.referenceChannels.begin(),c.referenceChannels.end(),words.begin()+cfgSelection);
   putD(words.data(),cfgSmoothing,c.covarianceSmoothing);
   putD(words.data(),cfgLoading,c.diagonalLoading);
-  std::memcpy(metadata_->mapped,words.data(),sizeof(words));
-  metadata_->flush(0,metadata_->bytes);
+  std::memcpy(metadataHost_->mapped,words.data(),sizeof(words));
+  metadataHost_->flush(0,metadataHost_->bytes);
   if(!productsOnly){
-   auto* phases=static_cast<std::complex<double>*>(phases_->mapped);
+   auto* phases=static_cast<std::complex<double>*>(phasesStage->mapped);
    if(shape_.folded){const uint32_t remainder=((n+1)/2)%shape_.decimation;
    const double phase=-2.0*std::acos(-1.0)*remainder;
     for(uint32_t block=0;block<shape_.decimation;++block)phases[block]=std::polar(1.0,phase*block/shape_.decimation);
     for(uint32_t bin=0;bin<shape_.bins;++bin)phases[shape_.decimation+bin]=std::polar(1.0,phase*bin/n);
    }else phases[0]={1,0};
-   phases_->flush(0,phases_->bytes);
+   phasesStage->flush(0,phasesStage->bytes);
    frequencies_.reserve(shape_.bins);
    for(uint32_t i=0;i<n;i+=shape_.decimation)frequencies_.push_back(((double(i)-n/2)*(sampleRate/n)+c.centreHz)/1000);
+  }
+  {
+   CommandOwner init(context);init.allocate();
+   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+   check(vkBeginCommandBuffer(init.command,&begin),"reference initialization");
+   vkCmdUpdateBuffer(init.command,metadata_->handle,0,sizeof(words),words.data());
+   if(phasesStage){
+    VkBufferCopy cp{0,0,phases_->bytes};
+    vkCmdCopyBuffer(init.command,phasesStage->handle,phases_->handle,1,&cp);
+   }
+   barrier(init.command);
+   check(vkEndCommandBuffer(init.command),"reference initialization");
+   submitAndWait(context,init.command,"reference initialization");
   }
   timestamps_=std::make_unique<gpu_native::Timestamps>(context);
  }
@@ -618,7 +641,7 @@ public:
   // spectrum kernels. The final-product route never dispatches those kernels.
   std::vector<Buffer*> bindings{metadata_.get(),&canonical,&reference_,&work_,
     phases_?phases_.get():metadata_.get(),output_?output_.get():metadata_.get()};
-  if(productsOnly_)for(const auto* binding:{&canonical,&reference_,&work_})binding->requireDeviceLocal("canonical source reference");
+  if(productsOnly_)for(const auto* binding:{metadata_.get(),&canonical,&reference_,&work_})binding->requireDeviceLocal("canonical source reference");
   const bool arrayMode=config_.mode==ReferenceMode::capturedArray;
   const auto sources=shaderSources();
   kernels_.reserve(sources.size());
@@ -667,10 +690,15 @@ public:
   barrier(commitCommand_.command);
   kernels_[8]->append(commitCommand_.command,{stateWords,0,0,0,0});
   barrier(commitCommand_.command);
-  if(!productsOnly_){VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-  read.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
-  read.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-  vkCmdPipelineBarrier(commitCommand_.command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&read,0,nullptr,0,nullptr);}
+  if(!productsOnly_){
+   VkBufferCopy metaCopy{0,0,metadata_->bytes};
+   vkCmdCopyBuffer(commitCommand_.command,metadata_->handle,metadataHost_->handle,1,&metaCopy);
+   barrier(commitCommand_.command);
+   VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+   read.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+   read.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+   vkCmdPipelineBarrier(commitCommand_.command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&read,0,nullptr,0,nullptr);
+  }
   check(vkEndCommandBuffer(commitCommand_.command),"reference commit recording");
  }
  void append(VkCommandBuffer command){
@@ -723,11 +751,20 @@ public:
   kernels_[7]->append(command,{shape_.bins,0,0,0,0});
   barrier(command);
   timestamps_->end(command,2);
+  VkBufferCopy metaRead{0,0,metadata_->bytes};
+  vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&metaRead);
+  VkBufferCopy outRead{0,0,output_->bytes};
+  vkCmdCopyBuffer(command,output_->handle,outputHost_->handle,1,&outRead);
+  barrier(command);
+  VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  read.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+  read.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+  vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&read,0,nullptr,0,nullptr);
  }
  std::array<uint32_t,16> checkStatus(bool committedState=false){
-  metadata_->invalidate(0,metadata_->bytes);
+  metadataHost_->invalidate(0,metadataHost_->bytes);
   std::array<uint32_t,16> s{};
-  std::memcpy(s.data(),metadata_->mapped,sizeof(s));
+  std::memcpy(s.data(),metadataHost_->mapped,sizeof(s));
   evidenceStatus_=s;
   if(s[error])throw ClutterRejected("GPU reference/spectrum numeric rejection code="+std::to_string(s[error]));
   const bool array=config_.mode==ReferenceMode::capturedArray;
@@ -744,8 +781,8 @@ public:
  void commitDevice(){submitAndWait(context_,commitCommand_.command,"reference device commit");}
  ReferenceCheckpoint commit(){const auto status=checkStatus();
   if(status[analyzed]){
-   metadata_->invalidate(0,metadata_->bytes);
-   const auto* m=static_cast<const uint32_t*>(metadata_->mapped);
+   metadataHost_->invalidate(0,metadataHost_->bytes);
+   const auto* m=static_cast<const uint32_t*>(metadataHost_->mapped);
    const uint32_t count=uint32_t(config_.referenceChannels.size());
    for(uint32_t i=0;i<count*count;++i)
     std::memcpy(static_cast<void*>(&covarianceCache_[i]),m+covariance+4*i,16);
@@ -772,16 +809,28 @@ public:
   putD(words.data(),40,cp.coherentFraction);
   putD(words.data(),42,cp.coherentGainDb);
   putD(words.data(),44,cp.scale);
-  std::memcpy(static_cast<uint32_t*>(metadata_->mapped)+committed,words.data(),sizeof(words));
-  metadata_->flush(committed*4,sizeof(words));
+  std::memcpy(static_cast<uint32_t*>(metadataHost_->mapped)+committed,words.data(),sizeof(words));
+  metadataHost_->flush(committed*4,sizeof(words));
   if(anchorPilot_) {
-   std::memset(static_cast<uint32_t*>(metadata_->mapped)+452,0,12*4);
-   metadata_->flush(452*4,12*4);
+   std::memset(static_cast<uint32_t*>(metadataHost_->mapped)+452,0,12*4);
+   metadataHost_->flush(452*4,12*4);
   }
-  static_cast<uint32_t*>(metadata_->mapped)[464]=0;metadata_->flush(464*4,4);
+  static_cast<uint32_t*>(metadataHost_->mapped)[464]=0;metadataHost_->flush(464*4,4);
   covarianceValid_=false;
-  if(atsc_){atsc_->reset();static_cast<uint32_t*>(metadata_->mapped)[30]=0;metadata_->flush(30*4,4);}
-  if(atscRemod_){atscRemod_->reset();static_cast<uint32_t*>(metadata_->mapped)[30]=0;metadata_->flush(30*4,4);}
+  if(atsc_){atsc_->reset();static_cast<uint32_t*>(metadataHost_->mapped)[30]=0;metadataHost_->flush(30*4,4);}
+  if(atscRemod_){atscRemod_->reset();static_cast<uint32_t*>(metadataHost_->mapped)[30]=0;metadataHost_->flush(30*4,4);}
+  {
+   CommandOwner upload(context_);upload.allocate();
+   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+   check(vkBeginCommandBuffer(upload.command,&begin),"reference restore upload");
+   vkCmdUpdateBuffer(upload.command,metadata_->handle,committed*4,sizeof(words),words.data());
+   if(anchorPilot_)vkCmdFillBuffer(upload.command,metadata_->handle,452*4,12*4,0);
+   vkCmdFillBuffer(upload.command,metadata_->handle,464*4,4,0);
+   if(atsc_||atscRemod_)vkCmdFillBuffer(upload.command,metadata_->handle,30*4,4,0);
+   barrier(upload.command);
+   check(vkEndCommandBuffer(upload.command),"reference restore upload");
+   submitAndWait(context_,upload.command,"reference restore upload");
+  }
  }
  void reset(){ReferenceCheckpoint cp;
  cp.config=config_;
@@ -793,8 +842,8 @@ public:
  uint32_t spectrumCount()const{return shape_.bins;}
  AnchorEvidence anchorEvidence() const {
   AnchorEvidence result; if(!anchorPilot_)return result;
-  metadata_->invalidate(452*4,12*4);
-  const auto* w=static_cast<const uint32_t*>(metadata_->mapped);
+  metadataHost_->invalidate(452*4,12*4);
+  const auto* w=static_cast<const uint32_t*>(metadataHost_->mapped);
   if(w[455]!=samples_ || w[452]!=UINT32_C(0x504c5431) || w[453]>3 || w[454]!=config_.pilotAnchor)
     throw std::runtime_error("Resident source pilot receipt invalid");
   result.computed=true; result.anchorChannel=w[454];
@@ -812,8 +861,8 @@ public:
  Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
  void copySpectrum(ReferenceOutputs out){
   if(productsOnly_)throw std::logic_error("Spectrum output requires the diagnostic reference route");
-  output_->invalidate(0,output_->bytes);
- const auto* data=static_cast<const double*>(output_->mapped);
+  outputHost_->invalidate(0,outputHost_->bytes);
+ const auto* data=static_cast<const double*>(outputHost_->mapped);
   std::memcpy(static_cast<void*>(out.spectrum),data,size_t(shape_.bins)*16);
   std::memcpy(out.spectrumDb,data+2*shape_.bins,size_t(shape_.bins)*8);}
  void log(uint64_t frame){const auto s=checkStatus(true);

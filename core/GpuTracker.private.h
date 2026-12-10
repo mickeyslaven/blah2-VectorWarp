@@ -685,10 +685,10 @@ class Stage {
  uint32_t ridgeCapacity_=0;
  uint64_t endpointWords()const{return 32u*(1u+uint64_t(config_.capacity));}
  uint64_t ridgeWords()const{return 1u+5u*uint64_t(ridgeCapacity_);}
- std::unique_ptr<Buffer> banks_[2],metadata_,clutterPersistence_;
+ std::unique_ptr<Buffer> banks_[2],metadata_,metadataHost_,bankStaging_,clutterPersistence_;
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  std::vector<std::unique_ptr<Kernel>> kernels_;
- uint32_t active_=0;
+ uint32_t active_=0,preCopiedBank_=UINT32_MAX,preCopiedWords_=0;
  uint64_t serial_=0,acceptedFrames_=0;
  bool pending_=false,poisoned_=false,lastCommitted_=false,noOp_=false,copied_=false;
  std::array<uint32_t,statusWords> controlEvidence_{};
@@ -705,10 +705,10 @@ class Stage {
  b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
   vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);}
  void healthy()const{if(poisoned_)throw std::logic_error("GPU tracker is poisoned");}
- std::array<uint32_t,statusWords> status(){metadata_->invalidate(0,metadataHeaderWords*4);
+ std::array<uint32_t,statusWords> status(){metadataHost_->invalidate(0,metadataHeaderWords*4);
  std::array<uint32_t,statusWords>s{};
- std::memcpy(s.data(),metadata_->mapped,sizeof(s));
- std::memcpy(rejections_.data(),static_cast<const uint32_t*>(metadata_->mapped)+rejectionBase,sizeof(rejections_));
+ std::memcpy(s.data(),metadataHost_->mapped,sizeof(s));
+ std::memcpy(rejections_.data(),static_cast<const uint32_t*>(metadataHost_->mapped)+rejectionBase,sizeof(rejections_));
  controlEvidence_=s;
  return s;}
  void setup(const TrackerToken& token,uint64_t timestamp,uint32_t disposition=0){
@@ -739,16 +739,41 @@ class Stage {
   putDouble(s.data(),48,admission_.resolution);
   // Words 50-51 hold per-frame working state. The configured birth threshold
   // lives after the fixed evidence header and is never reset or shader-written.
-  std::memcpy(metadata_->mapped,s.data(),sizeof(s));
-  auto* privateWords=static_cast<uint32_t*>(metadata_->mapped);
+  std::memcpy(metadataHost_->mapped,s.data(),sizeof(s));
+  auto* privateWords=static_cast<uint32_t*>(metadataHost_->mapped);
   privateWords[acceptedFrameWord]=acceptedFrames_!=0;
   put64(privateWords,stationaryOrdinalWord,acceptedFrames_+1);
-  std::memset(static_cast<uint32_t*>(metadata_->mapped)+rejectionBase,0,sizeof(rejections_));
+  std::memset(privateWords+rejectionBase,0,sizeof(rejections_));
   std::memset(privateWords+diagnosticsBase,0,diagnosticsWords*4);
-  metadata_->flush(0,metadataHeaderWords*4);
-  if(config_.causalDiagnostics){const auto offset=metadata_->bytes-2064u*4u;
-   std::memset(static_cast<uint8_t*>(metadata_->mapped)+offset,0,2064u*4u);
-   metadata_->flush(offset,2064u*4u);}
+  metadataHost_->flush(0,metadataHeaderWords*4);
+ }
+ void uploadMetadataHeader(VkCommandBuffer command){
+  vkCmdUpdateBuffer(command,metadata_->handle,0,metadataHeaderWords*4,metadataHost_->mapped);
+  if(config_.causalDiagnostics)
+   vkCmdFillBuffer(command,metadata_->handle,metadata_->bytes-2064u*4u,2064u*4u,0);
+  barrier(command);
+ }
+ void downloadMetadataHeader(VkCommandBuffer command,bool withTrace=false){
+  VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;mb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+  vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
+  VkBufferCopy cp{0,0,metadataHeaderWords*4};
+  vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&cp);
+  if(withTrace&&config_.causalDiagnostics){
+   VkBufferCopy tc{metadata_->bytes-2064u*4u,metadataHeaderWords*4,2064u*4u};
+   vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&tc);
+  }
+ }
+ uint32_t bankPreCopyWords()const{
+  return std::min<uint32_t>(admission_.bankWords,headerWords+admission_.recordWords*32u);
+ }
+ void ensureBankStaged(uint32_t bank,uint32_t words){
+  if(preCopiedBank_==bank&&preCopiedWords_>=words)return;
+  commands([&](VkCommandBuffer command){
+   const VkBufferCopy cp{0,0,uint64_t(words)*4};
+   vkCmdCopyBuffer(command,banks_[bank]->handle,bankStaging_->handle,1,&cp);
+  });
+  preCopiedBank_=bank;preCopiedWords_=words;
  }
  void submit(VkCommandBuffer command){
   ensureContextNotTimedOut(context_,"tracker submit");
@@ -814,19 +839,20 @@ class Stage {
   const auto a=range(out.checkpoint,out.wordCapacity*4),z=range(out.result,sizeof(TrackerResult));
   const auto overlaps=[](auto x,auto y){return x.first<y.second&&y.first<x.second;};
   if(overlaps(a,z))throw std::invalid_argument("GPU tracker outputs overlap");
-  for(const Buffer* b:{banks_[0].get(),banks_[1].get(),metadata_.get(),clutterPersistence_.get(),&post_,&scratch_,canonicalProducts_,canonicalState_.get()})if(b&&b->mapped){const auto x=range(b->mapped,size_t(b->bytes));
+  for(const Buffer* b:{banks_[0].get(),banks_[1].get(),metadata_.get(),metadataHost_.get(),bankStaging_.get(),clutterPersistence_.get(),&post_,&scratch_,canonicalProducts_,canonicalState_.get()})if(b&&b->mapped){const auto x=range(b->mapped,size_t(b->bytes));
   if(overlaps(a,x)||overlaps(z,x))throw std::invalid_argument("GPU tracker output aliases device storage");}
  }
  void copyBank(uint32_t bank,uint32_t words,TrackerOutputs out,const TrackerToken& token,bool noOp,
   const TrackerFrameDiagnostics& diagnostics){
   validateOutputs(out);
   if(words<headerWords||words>admission_.bankWords)throw std::runtime_error("GPU tracker checkpoint size invalid");
-  banks_[bank]->invalidate(0,uint64_t(words)*4);
-  std::memcpy(out.checkpoint,banks_[bank]->mapped,size_t(words)*4);
+  ensureBankStaged(bank,words);
+  bankStaging_->invalidate(0,uint64_t(words)*4);
+  std::memcpy(out.checkpoint,bankStaging_->mapped,size_t(words)*4);
   *out.result={token,words,noOp,diagnostics};
  }
  void captureDiagnostics(){
-  preparedDiagnostics_={};const auto* values=static_cast<const uint32_t*>(metadata_->mapped)+diagnosticsBase;
+  preparedDiagnostics_={};const auto* values=static_cast<const uint32_t*>(metadataHost_->mapped)+diagnosticsBase;
   for(size_t i=0;i<trackerDiagnosticCount;++i)preparedDiagnostics_.*trackerDiagnosticFields[i].member=
    uint64_t(values[2*i])|(uint64_t(values[2*i+1])<<32);
   auto& d=preparedDiagnostics_;d.noOp=noOp_;d.detections=ready_[19];
@@ -875,14 +901,31 @@ public:
   :context_(context),config_(config),maximumDepth_(maximumDepth),admission_(validate(config,cells,maximumDepth)),cells_(cells),layout_(layout),post_(post),scratch_(scratch),
    canonicalProducts_(canonicalProducts){
   const auto& limit=context_.candidate.properties.limits;
-  const auto*postWords=static_cast<const uint32_t*>(post.mapped);
-  if(layout.cells!=cells||post.bytes<34u*4||!post.mapped||
-     !postWords[32]||!postWords[33]||uint64_t(postWords[32])*postWords[33]!=cells||scratch.bytes<layout.bytes||
+  if(layout.cells!=cells||post.bytes<34u*4||&post.context!=&context)
+   throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED buffers or device limits");
+  const uint64_t postReadWords=std::min<uint64_t>(post.bytes/4,87u);
+  std::array<uint32_t,87> postCopy{};
+  if(post.mapped){
+   std::memcpy(postCopy.data(),post.mapped,size_t(postReadWords)*4);
+  }else{
+   Buffer postStage(context,postReadWords*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+   commands([&](VkCommandBuffer command){
+    const VkBufferCopy cp{0,0,postReadWords*4};
+    vkCmdCopyBuffer(command,post.handle,postStage.handle,1,&cp);
+   });
+   postStage.invalidate(0,postReadWords*4);
+   std::memcpy(postCopy.data(),postStage.mapped,size_t(postReadWords)*4);
+  }
+  const auto* postWords=postCopy.data();
+  if(!postWords[32]||!postWords[33]||uint64_t(postWords[32])*postWords[33]!=cells||scratch.bytes<layout.bytes||
      uint64_t(layout.keep)+cells>layout.indices||uint64_t(layout.indices)+cells>layout.candidates||
      uint64_t(layout.candidates)+cells+(uint64_t(cells)+127)/128>layout.records||uint64_t(layout.records)+uint64_t(cells)*8>layout.bytes/4||
      post.handle==scratch.handle||
      std::max({uint64_t(admission_.bankWords)*4,admission_.stageBytes,persistenceBytes(config.stationaryClutter,cells)})>limit.maxStorageBufferRange||limit.maxComputeSharedMemorySize<2048||limit.maxPerStageDescriptorStorageBuffers<6u||limit.maxDescriptorSetStorageBuffers<6u)
    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED buffers or device limits");
+  if(maximumDepth_>1u&&post.bytes<80u*4)
+   throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED disjoint lineage metadata buffer");
   if(canonicalProducts_){
    const auto& ridge=canonicalPolicy.ridge;
    const uint64_t postWordCount=post.bytes/4;
@@ -907,9 +950,12 @@ public:
    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED policy requires canonical input");
   const VkMemoryPropertyFlags host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   constexpr auto preferred=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-  banks_[0]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
-  banks_[1]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
-  metadata_=std::make_unique<Buffer>(context,admission_.stageBytes,host,preferred);
+  banks_[0]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  banks_[1]=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  metadata_=std::make_unique<Buffer>(context,admission_.stageBytes,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  const uint64_t metaHostBytes=uint64_t(metadataHeaderWords+(config.causalDiagnostics?2064u:0u))*4;
+  metadataHost_=std::make_unique<Buffer>(context,metaHostBytes,host,preferred);
+  bankStaging_=std::make_unique<Buffer>(context,uint64_t(admission_.bankWords)*4,host,preferred);
   clutterPersistence_=std::make_unique<Buffer>(context,persistenceBytes(config.stationaryClutter,cells),VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   std::array<uint32_t,clutterHeaderWords> persistenceHeader{};
   persistenceHeader[0]=config.stationaryClutter;
@@ -922,9 +968,9 @@ public:
   persistenceHeader[5]=retirement.minimumAssociated;
   std::memcpy(persistenceHeader.data()+6,&retirement.maxDelaySpan,8);
   std::memcpy(persistenceHeader.data()+8,&retirement.maxDopplerSpanHz,8);
-  std::memset(metadata_->mapped,0,size_t(metadata_->bytes));
-  putDouble(static_cast<uint32_t*>(metadata_->mapped),minInitiationSnrWord,config.minInitiationSnrDb);
-  metadata_->flush(0,metadata_->bytes);
+  std::memset(metadataHost_->mapped,0,size_t(metadataHost_->bytes));
+  putDouble(static_cast<uint32_t*>(metadataHost_->mapped),minInitiationSnrWord,config.minInitiationSnrDb);
+  metadataHost_->flush(0,metadataHost_->bytes);
   timestamps_=std::make_unique<gpu_native::Timestamps>(context);
   std::vector<Buffer*> bindings{metadata_.get(),banks_[0].get(),banks_[1].get(),&scratch_,&post_,clutterPersistence_.get()};
   std::array<uint32_t,8> canonicalHeader{};
@@ -945,9 +991,12 @@ public:
   setup({},0);
   commands([&](VkCommandBuffer command){
    timestamps_->begin(command,6);
+   for(auto& bank:banks_)vkCmdFillBuffer(command,bank->handle,0,bank->bytes,0);
+   vkCmdFillBuffer(command,metadata_->handle,0,metadata_->bytes,0);
    vkCmdFillBuffer(command,clutterPersistence_->handle,0,clutterPersistence_->bytes,0);
    if(canonicalState_)vkCmdFillBuffer(command,canonicalState_->handle,0,canonicalState_->bytes,0);
    barrier(command);
+   vkCmdUpdateBuffer(command,metadata_->handle,0,metadataHeaderWords*4,metadataHost_->mapped);
    vkCmdUpdateBuffer(command,clutterPersistence_->handle,0,sizeof(persistenceHeader),persistenceHeader.data());
    if(canonicalState_)vkCmdUpdateBuffer(command,canonicalState_->handle,0,sizeof(canonicalHeader),canonicalHeader.data());
    barrier(command);
@@ -959,7 +1008,7 @@ public:
  bool pending()const{return pending_;}
  void resetInput(){healthy();
   if(pending_)throw std::logic_error("GPU tracker input reset while pending");
-  try{active_=0;setup({},0);
+  try{active_=0;preCopiedBank_=UINT32_MAX;preCopiedWords_=0;setup({},0);
    commands([&](VkCommandBuffer command){
     timestamps_->begin(command,6);
     for(auto& bank:banks_)vkCmdFillBuffer(command,bank->handle,0,bank->bytes,0);
@@ -968,7 +1017,8 @@ public:
     if(canonicalState_)vkCmdFillBuffer(command,canonicalState_->handle,32,canonicalState_->bytes-32,0);
     if(config_.stationaryClutter){vkCmdFillBuffer(command,clutterPersistence_->handle,
      clutterHeaderWords*4,clutterPersistence_->bytes-clutterHeaderWords*4,0);}
-    barrier(command);append(command,0,1);timestamps_->end(command,6);
+    uploadMetadataHeader(command);
+    append(command,0,1);timestamps_->end(command,6);
    });
    // Preserve serial_: an input discontinuity cannot revive a stale token.
    acceptedFrames_=0;lastCommitted_=noOp_=copied_=false;pendingToken_=lastToken_={};
@@ -985,8 +1035,8 @@ public:
  void copyCausalTrace(uint32_t* target,size_t words){
   if(!config_.causalDiagnostics||!pending_||!target||words!=2064u)
    throw std::invalid_argument("GPU tracker causal trace contract");
-  const auto offset=metadata_->bytes-2064u*4u;metadata_->invalidate(offset,2064u*4u);
-  std::memcpy(target,static_cast<const uint8_t*>(metadata_->mapped)+offset,2064u*4u);
+  const auto offset=uint64_t(metadataHeaderWords)*4u;metadataHost_->invalidate(offset,2064u*4u);
+  std::memcpy(target,static_cast<const uint8_t*>(metadataHost_->mapped)+offset,2064u*4u);
   target[0]=1u;target[1]=noOp_?0u:ready_[19];target[2]=noOp_?0u:ready_[18];target[3]=noOp_?1u:0u;
   std::memcpy(target+4,ready_.data()+10,8);std::memcpy(target+6,ready_.data()+12,8);
   std::memcpy(target+8,ready_.data()+16,8);std::memcpy(target+10,ready_.data()+14,8);
@@ -996,10 +1046,13 @@ public:
  if(serial_==UINT64_MAX)throw std::overflow_error("GPU tracker transaction exhausted");
  if(acceptedFrames_==UINT64_MAX)throw std::overflow_error("GPU tracker accepted-frame clock exhausted");
   copied_=false;
+  preCopiedBank_=UINT32_MAX;preCopiedWords_=0;
   preparedDiagnostics_={};
   pendingToken_={config_.epoch,++serial_,frame.generation,frame.consumedSequence};
+  const uint32_t preWords=bankPreCopyWords();
   try{setup(pendingToken_,frame.timestamp);
   commands([&](VkCommandBuffer command){
+    uploadMetadataHeader(command);
     stagePersistence(command);
     timestamps_->begin(command,0);append(command,1,1);append(command,2,std::max(cells_,config_.capacity));timestamps_->end(command,0);
     timestamps_->begin(command,1);append(command,14,cells_);append(command,3,1);timestamps_->end(command,1);
@@ -1009,10 +1062,10 @@ public:
     timestamps_->begin(command,3);append(command,7,128*config_.capacity);append(command,8,128*config_.capacity);append(command,9,1);timestamps_->end(command,3);
     timestamps_->begin(command,4);append(command,10,config_.capacity);timestamps_->end(command,4);
     timestamps_->begin(command,5);append(command,11,1);timestamps_->end(command,5);
+    downloadMetadataHeader(command,true);
+    const VkBufferCopy bankCopy{0,0,uint64_t(preWords)*4};
+    vkCmdCopyBuffer(command,banks_[1u-active_]->handle,bankStaging_->handle,1,&bankCopy);
     if(canonicalState_&&canonicalEndpointReadback_&&canonicalPreCopyWords_){
-     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-     mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;mb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
      const uint64_t ew=endpointWords();
      const VkBufferCopy copies[2]={
       {4u*8u, 0u, 4u*canonicalPreCopyWords_},
@@ -1028,6 +1081,7 @@ public:
    return false;}
    checkCoverage(ready_);
    noOp_=ready_[2]==1;
+   if(!noOp_){preCopiedBank_=1u-active_;preCopiedWords_=preWords;}
    captureDiagnostics();
    pending_=true;
    logPrepared(ready_);
@@ -1066,8 +1120,9 @@ public:
   checkpoint.resize(words);
   try{
    const uint32_t bank=noOp_?active_:1u-active_;
-   banks_[bank]->invalidate(0,uint64_t(words)*4);
-   std::memcpy(checkpoint.data(),banks_[bank]->mapped,size_t(words)*4);
+   ensureBankStaged(bank,words);
+   bankStaging_->invalidate(0,uint64_t(words)*4);
+   std::memcpy(checkpoint.data(),bankStaging_->mapped,size_t(words)*4);
    *result={pendingToken_,words,noOp_,preparedDiagnostics_};
    copied_=true;
   }catch(...){poisoned_=true;throw;}
@@ -1085,7 +1140,7 @@ public:
   if(!sameToken(token,pendingToken_))throw std::logic_error("GPU tracker commit token mismatch");
   if(!copied_)throw std::logic_error("GPU tracker commit before successful snapshot copy");
   const auto began=std::chrono::steady_clock::now();
-  try{commands([&](VkCommandBuffer command){timestamps_->begin(command,7);append(command,12,1);timestamps_->end(command,7);});
+  try{commands([&](VkCommandBuffer command){timestamps_->begin(command,7);append(command,12,1);timestamps_->end(command,7);downloadMetadataHeader(command);});
    const auto s=status();
    checkTokenEcho(s,token);
    if(s[0]||s[58]!=1||s[1]!=(noOp_?active_:1-active_))throw std::runtime_error("GPU tracker commit acknowledgement invalid");
@@ -1108,8 +1163,9 @@ public:
  copied_=false;preparedDiagnostics_={};}
  void copyCommitted(TrackerOutputs out){healthy();
  validateOutputs(out);
- try{banks_[active_]->invalidate(0,headerWords*4);
- const auto* words=static_cast<const uint32_t*>(banks_[active_]->mapped);
+ try{ensureBankStaged(active_,bankPreCopyWords());
+ bankStaging_->invalidate(0,headerWords*4);
+ const auto* words=static_cast<const uint32_t*>(bankStaging_->mapped);
   if(words[5]||words[4]>config_.capacity){throw std::runtime_error("GPU tracker committed count invalid");}
    copyBank(active_,headerWords+admission_.recordWords*words[4],out,lastCommitted_?lastToken_:TrackerToken{},committedDiagnostics_.noOp,committedDiagnostics_);
   }catch(...){poisoned_=true;
@@ -1128,33 +1184,60 @@ public:
    const uintptr_t at=reinterpret_cast<uintptr_t>(buffer->mapped);
    if(buffer->bytes>UINTPTR_MAX-at||(first<at+buffer->bytes&&at<first+bytes))
     throw std::invalid_argument("GPU tracker checkpoint aliases device storage");}
+  for(const Buffer* staging:{metadataHost_.get(),bankStaging_.get(),canonicalEndpointReadback_.get()})if(staging&&staging->mapped){
+   const uintptr_t at=reinterpret_cast<uintptr_t>(staging->mapped);
+   if(staging->bytes>UINTPTR_MAX-at||(first<at+staging->bytes&&at<first+bytes))
+    throw std::invalid_argument("GPU tracker checkpoint aliases device storage");}
   if(checkpoint[5]||checkpoint[4]>config_.capacity||words!=headerWords+admission_.recordWords*checkpoint[4])throw std::invalid_argument("GPU tracker checkpoint count invalid");
   // The public kinematic checkpoint contains neither stationary cells nor the
   // accepted-frame clock/rolling temporal buffers. These modes admit only the
   // exact current checkpoint in this warm lifecycle; stale/foreign/reset input
   // cannot reconstruct the missing state.
  if(disjointLineage()||config_.stationaryClutter){
-   banks_[active_]->invalidate(0,uint64_t(words)*4);
-   post_.invalidate(0,post_.bytes);
-   const auto* current=static_cast<const uint32_t*>(banks_[active_]->mapped);
-   const auto* postWords=static_cast<const uint32_t*>(post_.mapped);
+   uint32_t postWord79=0;
+   if(post_.mapped){
+    post_.invalidate(0,post_.bytes);
+    if(disjointLineage())postWord79=static_cast<const uint32_t*>(post_.mapped)[79];
+   }
+   std::unique_ptr<Buffer> postStage;
+   if(disjointLineage()&&!post_.mapped){
+    postStage=std::make_unique<Buffer>(context_,4u,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+   }
+   preCopiedBank_=UINT32_MAX;preCopiedWords_=0;
+   commands([&](VkCommandBuffer command){
+    const VkBufferCopy cp{0,0,uint64_t(words)*4};
+    vkCmdCopyBuffer(command,banks_[active_]->handle,bankStaging_->handle,1,&cp);
+    if(postStage){const VkBufferCopy pc{79u*4u,0,4u};vkCmdCopyBuffer(command,post_.handle,postStage->handle,1,&pc);}
+   });
+   bankStaging_->invalidate(0,uint64_t(words)*4);
+   if(postStage){postStage->invalidate(0,4u);postWord79=*static_cast<const uint32_t*>(postStage->mapped);}
+   const auto* current=static_cast<const uint32_t*>(bankStaging_->mapped);
    if(acceptedFrames_==0||checkpoint[0]!=5u||
-      (disjointLineage()&&(checkpoint[27]!=1u||checkpoint[26]!=postWords[79]))||
+      (disjointLineage()&&(checkpoint[27]!=1u||checkpoint[26]!=postWord79))||
       std::memcmp(current,checkpoint,words*4)!=0)
     throw std::invalid_argument("GPU tracker restore requires identical current warm lifecycle; reset input instead");
   }
   if(canonicalState_)return; // Identical current warm kinematics, endpoint and ridge bank stay bound.
   if(serial_==UINT64_MAX)throw std::overflow_error("GPU tracker transaction exhausted");
   try{setup({},0,3);
-  static_cast<uint32_t*>(metadata_->mapped)[24]=uint32_t(words);
-  metadata_->flush(0,statusWords*4);
-   std::memcpy(banks_[1-active_]->mapped,checkpoint,words*4);
-   banks_[1-active_]->flush(0,words*4);
-   commands([&](VkCommandBuffer command){stagePersistence(command);timestamps_->begin(command,5);append(command,10,config_.capacity);append(command,11,1);timestamps_->end(command,5);});
+  static_cast<uint32_t*>(metadataHost_->mapped)[24]=uint32_t(words);
+  metadataHost_->flush(0,metadataHeaderWords*4);
+   preCopiedBank_=UINT32_MAX;preCopiedWords_=0;
+   std::memcpy(bankStaging_->mapped,checkpoint,words*4);
+   bankStaging_->flush(0,words*4);
+   commands([&](VkCommandBuffer command){
+    uploadMetadataHeader(command);
+    const VkBufferCopy up{0,0,uint64_t(words)*4};
+    vkCmdCopyBuffer(command,bankStaging_->handle,banks_[1-active_]->handle,1,&up);
+    barrier(command);
+    stagePersistence(command);timestamps_->begin(command,5);append(command,10,config_.capacity);append(command,11,1);timestamps_->end(command,5);
+    downloadMetadataHeader(command);
+   });
    auto s=status();
    if(s[0])throw std::invalid_argument("GPU tracker checkpoint invariants rejected code="+std::to_string(s[0]));
    if(s[54]!=checkpoint[4])throw std::runtime_error("GPU tracker restore coverage mismatch");
-   commands([&](VkCommandBuffer command){timestamps_->begin(command,7);append(command,12,1);timestamps_->end(command,7);});
+   commands([&](VkCommandBuffer command){timestamps_->begin(command,7);append(command,12,1);timestamps_->end(command,7);downloadMetadataHeader(command);});
    s=status();
    if(s[0]||s[58]!=1||s[1]!=1-active_){throw std::runtime_error("GPU tracker restore commit invalid");}
    active_=s[1];

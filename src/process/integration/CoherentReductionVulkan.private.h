@@ -121,10 +121,9 @@ private:
   }
   static bool requestProjectionStaging(const Candidate& candidate, InputTransport mode) {
     if (mode != InputTransport::automatic) return mode == InputTransport::staged;
-    // A recorded qualification can opt in a named physical device. A vendor
-    // alone says nothing about mapped bandwidth, driver policy, or copy cost.
-    const char* name = std::getenv("BLAH2_GPU_COHERENT_PROJECTION_STAGED_DEVICE");
-    return name && candidate.info.name == name;
+    if (const char* name = std::getenv("BLAH2_GPU_COHERENT_PROJECTION_STAGED_DEVICE"))
+      return *name != '\0' && candidate.info.name == name;
+    return candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
   }
   void releaseProjectionStorage() {
     // Called only between synchronous dispatches; old descriptors are rebound
@@ -162,12 +161,16 @@ private:
     // also admits arbitrary finite coefficients; those retain full FP64.
     return std::abs(std::norm(value) - 1.0) <= 8 * std::numeric_limits<double>::epsilon();
   }
+  static bool requestInputStaging(const Candidate& candidate, InputTransport mode) noexcept {
+    if (mode != InputTransport::automatic) return mode == InputTransport::staged;
+    if (const char* path = std::getenv("BLAH2_GPU_MEMORY_PATH"); path && *path) {
+      if (std::strcmp(path, "direct") == 0) return false;
+      if (std::strcmp(path, "staged") == 0) return true;
+    }
+    return candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+  }
   bool wantsStaging() const noexcept {
-    // Device-local staging is qualified explicitly below, but is not a safe
-    // automatic win: on cached discrete mappings its copy cost can exceed the
-    // saved reads. Production keeps the exact mapped path until a backend has
-    // a measured transport selector.
-    return !stagingUnavailable_ && inputTransport_ == InputTransport::staged;
+    return !stagingUnavailable_ && requestInputStaging(context_.candidate, inputTransport_);
   }
   static uint32_t canonicalTransformDirection(const Reduction::Request& request) {
     if (request.phaseTrials != 2 * request.depth) return 0;
@@ -202,7 +205,8 @@ public:
       bool pruneCoherence = true, bool parallelPaths = false, InputTransport inputTransport = InputTransport::automatic,
       bool indexedGuides = true, InputTransport projectionTransport = InputTransport::automatic)
     : context_(std::move(owner), candidate, true,
-        requestProjectionStaging(candidate, projectionTransport) &&
+        (requestProjectionStaging(candidate, projectionTransport) ||
+         requestInputStaging(candidate, inputTransport)) &&
         candidate.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 0 : Reduction::maximumBytes),
       stageProjection_(requestProjectionStaging(context_.candidate, projectionTransport)),
       mixedPrecision_(mixedPrecision), inputTransport_(inputTransport),
@@ -212,11 +216,7 @@ public:
       const auto& budget = deviceAllocations.at(context_.device).budget;
       projectionAggregateLimit_ = budget.limit(); projectionDeviceLimit_ = budget.deviceLimit();
     }
-    // Specialize the same canonical kernel during capability startup, before
-    // the worker advertises readiness. Descriptor storage needs no radar
-    // geometry or synthetic execution; real request sizes are still admitted
-    // and allocated below. The startup deadline and initialization receipt
-    // account for compilation instead of charging the first 2-CPI window.
+    // Specialize canonical kernels at startup without submitting synthetic work.
     constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     constexpr auto preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     metadata_ = std::make_unique<Buffer>(context_, 16, host, preferred);
@@ -813,8 +813,8 @@ private:
       const bool grow = !metadata_ || metadata_->bytes < metadataBytes || samples_->bytes < sampleBytes || output_->bytes < outputBytes;
       if (stageProjection_ && (grow || wantsStaging())) releaseProjectionMirrors();
       if (projectionSlotSamples_ || (stageProjection_ && projectionSamples_)) {
-        bool keepSources = !wantsStaging();
-        if (keepSources && grow) {
+        bool keepSources = true;
+        if (grow || (wantsStaging() && !deviceSamples_)) {
           auto m = std::max(metadataBytes, metadata_ ? metadata_->bytes : 0);
           auto in = std::max(sampleBytes, samples_ ? samples_->bytes : 0);
           auto out = std::max(std::max(UINT64_C(16), outputBytes), output_ ? output_->bytes : 0);
@@ -822,18 +822,14 @@ private:
             m = metadataBytes; in = sampleBytes; out = std::max(UINT64_C(16), outputBytes);
           }
           try {
-            // Query driver alignment BEFORE any allocation, retaining immutable
-            // sources only if the actual replacement reduction set still fits.
-            keepSources = projectionAllocationBytes() + allocationRequirement(m) +
-              allocationRequirement(in) + allocationRequirement(out) <= Reduction::maximumBytes;
+            const uint64_t mult = wantsStaging() ? 2u : 1u;
+            keepSources = projectionAllocationBytes() + mult * (allocationRequirement(m) +
+              allocationRequirement(in)) + allocationRequirement(out) <= Reduction::maximumBytes;
           } catch (const std::exception&) { keepSources = false; }
         }
         if (!keepSources) releaseProjectionStorage();
       }
-      // 2/4/8 banks alternate sizes every CPI. Retain their high-water storage
-      // instead of freeing/reallocating three buffers at every depth change.
-      // A different shape may exceed the combined retained limit; in that case
-      // use exact request sizes. Release the old set before allocating growth.
+      // Retain high-water storage across alternating 2/4/8 banks; shrink if combined exceeds budget.
       if (!direct && directBuffers_[0]) directBuffers_ = {};
       const bool exactStageFits = !direct && wantsStaging() && stagingFits(metadataBytes, sampleBytes, std::max(UINT64_C(16), outputBytes));
       const bool shrinkForStaging = exactStageFits && metadata_ &&
@@ -857,11 +853,10 @@ private:
         samples_ = std::make_unique<Buffer>(context_, sampleCapacity, host, preferred);
         output_ = std::make_unique<Buffer>(context_, outputCapacity, host, preferred);
       }
-      // Discrete GPUs reuse history across paths. Copy it once to their local
-      // heap instead of repeatedly reading mapped host RAM. Unified-memory
-      // and CPU devices keep direct mappings; oversized/failed staging keeps
-      // the same exact shader and existing mapped transport.
-      const bool stage = !direct && wantsStaging() && stagingFits(metadata_->bytes, samples_->bytes, output_->bytes);
+      // Stage inputs into VRAM on discrete GPUs when within budget; unified/CPU keep mapped.
+      const uint64_t estStaged = 2u * (metadata_->allocationBytes + samples_->allocationBytes) + output_->allocationBytes;
+      const bool stage = !direct && wantsStaging() && stagingFits(metadata_->bytes, samples_->bytes, output_->bytes) &&
+        (inputTransport_ == InputTransport::staged || estStaged <= projectionAggregateLimit_);
       bool rebound = grow || shrinkForStaging || shrinkForDirect || directBound_;
       directBound_ = false;
       if (stage && !deviceSamples_) {

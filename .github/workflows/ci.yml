@@ -90,6 +90,8 @@ jobs:
             done
           }
           run_check python3 test/script/test_canonical_processing_architecture.py -v
+          run_check python3 test/script/test_gpu_heap_placement_contract.py -v
+          run_check python3 test/script/test_gpu_perf_regression_gate.py -v
           run_check python3 test/packaging/test_gpu_platform_contract.py -v
           run_check python3 test/packaging/test_release_matrix.py -v
           run_check python3 test/gpu/test_product_parity_contract.py -v

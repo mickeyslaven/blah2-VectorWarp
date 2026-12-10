@@ -96,6 +96,14 @@ def builder_image_info(
     }
 
 
+def _is_active_distro(spec: dict) -> bool:
+    if "retired" not in spec:
+        return True
+    if "reintroduced" not in spec:
+        return False
+    return tuple(map(int, spec["reintroduced"].split("."))) > tuple(map(int, spec["retired"].split(".")))
+
+
 def builder_matrix(
     *,
     owner: str = DEFAULT_OWNER,
@@ -103,12 +111,12 @@ def builder_matrix(
     root: Path = ROOT,
     ref: str | None = None,
 ) -> dict:
-    """Emit the complete active 10-target native Linux builder matrix (x64 + arm64)."""
+    """Emit the complete active 12-target native Linux builder matrix (x64 + arm64)."""
     plan = load_plan(root)
     include = [
         builder_image_info(distro, node_arch, owner=owner, registry=registry, root=root, ref=ref)
         for distro, spec in plan["linux_distros"].items()
-        if "retired" not in spec
+        if _is_active_distro(spec)
         for node_arch in spec["arches"]
     ]
     return {"include": include}

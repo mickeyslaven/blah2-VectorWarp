@@ -296,8 +296,8 @@ class AgentPolicyTest(unittest.TestCase):
             names += ["release-ci-provenance.json", "release-soak-provenance.json"]
         return {"assets": [{"name": name} for name in names]}
 
-    def test_linux_matrix_requires_bookworm_arm64_for_historical_and_ten_targets_for_current_versions(self):
-        for number in ("0.1.10", "0.1.11", "0.1.48"):
+    def test_linux_matrix_requires_bookworm_arm64_and_preserves_retirement_gap(self):
+        for number in ("0.1.10", "0.1.11", "0.1.48", "0.1.51", "0.2.0"):
             with self.subTest(version=number):
                 tag = "v" + number
                 complete = self.linux_assets(number, bookworm=True)
@@ -306,7 +306,7 @@ class AgentPolicyTest(unittest.TestCase):
                     agent.required_linux_assets(self.linux_assets(number), tag)
                 with self.assertRaisesRegex(ValueError, "complete Linux draft"):
                     agent.required_linux_assets({"assets": complete["assets"][:-1]}, tag)
-        for number in ("0.1.49", "0.2.0"):
+        for number in ("0.1.49", "0.1.50"):
             with self.subTest(version=number):
                 tag = "v" + number
                 complete = self.linux_assets(number)

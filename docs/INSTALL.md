@@ -127,11 +127,11 @@ Use the radar computer's hostname or IP address in place of
 | System | Version or base | Architecture | Install method |
 | --- | --- | --- | --- |
 | Ubuntu | 22.04, 24.04, or 26.04 | x86-64 or ARM64 | APT |
+| Debian | 12 Bookworm | ARM64 | APT |
 | Debian | 13 Trixie | x86-64 or ARM64 | APT |
 | Fedora | 44 | x86-64 or ARM64 | DNF |
+| Fedora | 43 | x86-64 | DNF |
 | DragonOS | Matching supported Ubuntu base | x86-64 or ARM64 | APT |
-| Debian | 12 Bookworm | ARM64 | Retired (historical releases <= v0.1.46 only) |
-| Fedora | 43 | x86-64 | Retired (historical release v0.1.46 only) |
 | Raspberry Pi OS | Debian 12 or 13 base | ARM64 | Unsupported (archived / legacy) |
 | macOS | Current supported release | Apple Silicon (ARM64) | Homebrew |
 

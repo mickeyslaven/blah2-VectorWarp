@@ -142,7 +142,7 @@ struct Buffer {
   void* mapped = nullptr;
   uint64_t bytes, allocationBytes = 0;
   VkMemoryPropertyFlags properties = 0;
-  uint32_t heap = UINT32_MAX;
+  uint32_t heap = UINT32_MAX, memoryType = UINT32_MAX;
   Buffer(Context& ctx, uint64_t size, VkMemoryPropertyFlags required,
       VkMemoryPropertyFlags preferred = 0) : context(ctx), bytes(size) {
     caf_scratch_clock::Event timing(true,allocationBytes);
@@ -162,6 +162,7 @@ struct Buffer {
         throw std::runtime_error(std::string("GPU has no suitable memory; ") + memoryFailureAction);
       this->properties = view.types[type].flags;
       heap = view.types[type].heap;
+      memoryType = type;
       allocationBytes = requirements.size;
       VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
       allocation.allocationSize = requirements.size; allocation.memoryTypeIndex = type;

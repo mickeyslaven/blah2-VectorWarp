@@ -40,8 +40,27 @@ def profile(name, with_rspduo=False):
     return compiled, local
 
 
+def _semver(version):
+    return tuple(map(int, version.split(".")))
+
+
+def _distro_active(spec):
+    if "retired" not in spec:
+        return True
+    return "reintroduced" in spec and _semver(spec["reintroduced"]) > _semver(spec["retired"])
+
+
+def _distro_active_at(spec, version):
+    v = _semver(version)
+    if v < _semver(spec.get("introduced", "0.0.0")):
+        return False
+    if "retired" not in spec or v < _semver(spec["retired"]):
+        return True
+    return "reintroduced" in spec and v >= _semver(spec["reintroduced"])
+
+
 def active_linux_distros():
-    return {name: spec for name, spec in PLAN["linux_distros"].items() if "retired" not in spec}
+    return {name: spec for name, spec in PLAN["linux_distros"].items() if _distro_active(spec)}
 
 
 def matrix():
@@ -52,25 +71,41 @@ def matrix():
         for name, spec in active_linux_distros().items() for arch in spec["arches"]]}
 
 
-def _semver(version):
-    return tuple(map(int, version.split(".")))
-
-
 def release_targets(version=None):
-    """Introduction and retirement versions preserve immutable historical package receipts."""
+    """Introduction, retirement and reintroduction versions preserve immutable historical package receipts."""
     return {(spec["format"], spec["id"], spec["version"]):
             (spec["codename"] or None, {PLAN["linux_arches"][arch][spec["format"]] for arch in spec["arches"]})
             for spec in PLAN["linux_distros"].values()
-            if version is None or (
-                _semver(version) >= _semver(spec.get("introduced", "0.0.0"))
-                and ("retired" not in spec or _semver(version) < _semver(spec["retired"]))
-            )}
+            if version is None or _distro_active_at(spec, version)}
 
 
 def release_filenames(version):
     return {f"vectorwarp_{version}-1_{distro}{release}_{arch}.deb" if kind == "deb" else
             f"vectorwarp-{version}-1.fc{release}.{arch}.rpm"
             for (kind, distro, release), (_, arches) in release_targets(version).items() for arch in arches}
+
+
+def reintroduction_prior(distro, latest_tag, candidate_version, manifest_path, tags):
+    """Resolve the exact prior published tag across a reviewed retirement gap, or fail closed."""
+    spec = PLAN["linux_distros"][distro]
+    if "retired" not in spec or "reintroduced" not in spec:
+        raise ValueError(f"{distro} has no reviewed reintroduction transition")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", latest_tag):
+        raise ValueError(f"invalid latest tag: {latest_tag}")
+    latest_version = latest_tag[1:]
+    if not (_semver(spec["retired"]) <= _semver(latest_version) < _semver(spec["reintroduced"])):
+        raise ValueError(f"{latest_tag} is outside the reviewed retirement gap for {distro}")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", candidate_version) or _semver(candidate_version) < _semver(spec["reintroduced"]):
+        raise ValueError(f"candidate {candidate_version!r} is not eligible for {distro} reintroduction")
+    manifest = json.loads(Path(manifest_path).read_text())
+    filenames = [entry.get("filename") for entry in manifest.get("packages", [])]
+    if manifest.get("version") != latest_version or len(filenames) != len(set(filenames)) or set(filenames) != release_filenames(latest_version):
+        raise ValueError(f"{latest_tag} package manifest is incomplete or mismatched")
+    prior = [tag for tag in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
+             and _semver(tag[1:]) < _semver(spec["retired"]) and _distro_active_at(spec, tag[1:])]
+    if not prior:
+        raise ValueError(f"no prior published release carried {distro}")
+    return max(prior, key=lambda tag: _semver(tag[1:]))
 
 
 def checkout(name, directory, offline=False, dry_run=False):
@@ -304,6 +339,12 @@ def main():
                          help="Skip CTest during package build when another representative target runs full CTest")
     release.add_argument("--smoke", action="store_true",
                          help="Also run smoke-native-package.sh inside the builder environment")
+    reintro = commands.add_parser("reintroduction-prior")
+    reintro.add_argument("--distro", choices=PLAN["linux_distros"], required=True)
+    reintro.add_argument("--latest-tag", required=True)
+    reintro.add_argument("--candidate-version", required=True)
+    reintro.add_argument("--manifest", type=Path, required=True)
+    reintro.add_argument("--tags", required=True)
     args = parser.parse_args()
     try:
         if args.command == "pin":
@@ -332,6 +373,11 @@ def main():
             stage(args.source, args.output, args.platform)
         elif args.command == "native-package":
             native_package(args)
+        elif args.command == "reintroduction-prior":
+            print(reintroduction_prior(
+                args.distro, args.latest_tag, args.candidate_version, args.manifest,
+                [item for item in args.tags.split(",") if item],
+            ))
         else:
             fields = validate(args.root, args.level, args.backend, args.test_only)
             if args.level == "install":

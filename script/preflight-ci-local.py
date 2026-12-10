@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE_CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("repository-budget", (sys.executable, "script/check_repository_budget.py")),
     ("release-citation", (sys.executable, "script/verify-release-citation.py")),
+    ("gpu-heap-placement", (sys.executable, "test/script/test_gpu_heap_placement_contract.py", "-v")),
+    ("gpu-perf-gate-unit", (sys.executable, "test/script/test_gpu_perf_regression_gate.py", "-v")),
     ("ci-workflows", (sys.executable, "test/packaging/test_ci_workflows.py", "-v")),
     ("release-matrix", (sys.executable, "test/packaging/test_release_matrix.py", "-v")),
     ("artifact-plan", (sys.executable, "test/packaging/test_artifact_plan.py", "-v")),

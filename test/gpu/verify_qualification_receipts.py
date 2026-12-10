@@ -70,6 +70,7 @@ def validate_receipt_directory(receipts_dir, source_sha, repo_root=ROOT):
     receipts_dir = Path(receipts_dir)
     paths = sorted(receipts_dir.rglob("gpu-product-parity-*.json"))
     feature_paths = sorted(receipts_dir.rglob("gpu-unified-features-*.json"))
+    perf_paths = sorted(receipts_dir.rglob("gpu-perf-regression-*.json"))
     attestation_paths = sorted(receipts_dir.rglob("gpu-reuse-attestation.json"))
     effective_source_sha = source_sha
     reused = False
@@ -84,7 +85,26 @@ def validate_receipt_directory(receipts_dir, source_sha, repo_root=ROOT):
                   feature_receipts)
     for path, receipt in zip(feature_paths, feature_receipts):
         validate_evidence_files(receipt, path)
+    if perf_paths:
+        validate_perf_receipts([json.loads(path.read_text()) for path in perf_paths], effective_source_sha)
     return {"reused": reused, "effectiveSourceSha": effective_source_sha}
+
+
+def validate_perf_receipts(perf_receipts, source_sha):
+    """Fail-closed validation of physical GPU performance regression gate receipts."""
+    assert len(perf_receipts) == 2, "performance regression receipts must cover both fp32 and fp64"
+    by_class = {receipt.get("deviceClass"): receipt for receipt in perf_receipts}
+    assert set(by_class) == {"fp32", "fp64"}, "missing physical device class in performance receipts"
+    for kind, receipt in by_class.items():
+        assert receipt.get("schema") == "vectorwarp-gpu-perf-regression-v1", kind
+        assert receipt.get("passed") is True, f"{kind} GPU performance gate did not pass"
+        assert receipt.get("statusDeviceLocal") is True, f"{kind} GPU status buffer not DEVICE_LOCAL"
+        assert receipt.get("sourceSha") == source_sha, f"{kind} performance receipt sourceSha mismatch"
+        assert sha256(receipt.get("baselinesSha256")), f"{kind} missing baselinesSha256"
+        presets = receipt.get("presets", [])
+        assert isinstance(presets, list) and len(presets) >= 2, f"{kind} missing perf presets"
+        for preset in presets:
+            assert preset.get("passed") is True and preset.get("statusDeviceLocal") is True, (kind, preset.get("preset"))
 
 
 def validate(receipt, source_sha, feature_class):
