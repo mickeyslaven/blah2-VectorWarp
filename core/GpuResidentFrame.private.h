@@ -1197,10 +1197,14 @@ private:
    const uint32_t n=g.clutterSamples;
    int64_t rotation=int64_t(g.clutterDelayMin)%n;
    if(rotation<0)rotation+=n;
+   timestamps->begin(command,5);
    referenceCast->append(command,{n,n,0,uint32_t(rotation),0});
    computeBarrier(command);
+   timestamps->end(command,5);
+   timestamps->begin(command,6);
    referencePack->append(command,{config.correlation*g.doppler,g.range,config.correlation,0,0});
    barrier(command);
+   timestamps->end(command,6);
    if(replayRaw){VkBufferCopy rawCopy{0,0,replayRaw->bytes},referenceCopy{0,0,replayReference->bytes};
     vkCmdCopyBuffer(command,radarInput().handle,replayRaw->handle,1,&rawCopy);
     vkCmdCopyBuffer(command,referenceInput->handle,replayReference->handle,1,&referenceCopy);barrier(command);}
@@ -1653,7 +1657,11 @@ public:
     <<" device_used="<<b.deviceUsed()<<" device_peak="<<b.devicePeak()
     <<" device_limit="<<b.deviceLimit()
     <<" supplied_reference=0 stages="<<config_.stages<<" cpu_bulk_calls=0 cpu_solve_calls=0"
-    <<" diagnostic_capacity_bytes="<<gpu_diagnostics::FrameLog::capacity<<" diagnostic_host_bytes="<<sizeof(gpu_diagnostics::FrameLog)<<'\n';}
+    <<" diagnostic_capacity_bytes="<<gpu_diagnostics::FrameLog::capacity<<" diagnostic_host_bytes="<<sizeof(gpu_diagnostics::FrameLog)
+    <<" status_mem_type="<<work_->status->memoryType
+    <<" status_mem_flags=0x"<<std::hex<<work_->status->properties<<std::dec
+    <<" status_heap="<<work_->status->heap
+    <<" status_device_local="<<((work_->status->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)?1:0)<<'\n';}
  }
  GpuDevice device()const{return context_.candidate.info;}
  uint32_t batchCapacity()const{return work_->capacity;}
@@ -1877,6 +1885,8 @@ private:
    work_->referenceStage->log(generation_);
    context_.diagnostics.stream()<<std::setprecision(12)<<"GPU_RESIDENT_REFERENCE frame="<<generation_<<" device_cast_samples="<<s[1]
     <<" device_packed_live="<<s[2]<<" gpu_pack_ms="<<work_->timestamps->milliseconds(0)
+    <<" gpu_ref_cast_ms="<<work_->timestamps->milliseconds(5)
+    <<" gpu_ref_pack_ms="<<work_->timestamps->milliseconds(6)
     <<" cpu_reference_cast_calls=0 cpu_mix_calls=0\n";}
    readyEvidence_=s;
    return true;
@@ -2256,12 +2266,10 @@ private:
    for(uint32_t first=0,batch=0;first<g.channels;first+=work_->capacity,++batch){
     const uint32_t active=std::min(work_->capacity,g.channels-first);
     std::array<uint32_t,gpu_resident::words> s{};
-    double packMs=0;
     {gpu_host::Scope timer(context_.hostTiming,"radar.pack",first);
     submit(work_->commands.handles[2+3*batch],"resident surveillance packing");
     s=status();
-     if(s[gpu_resident::surveillanceSamples]!=uint64_t(n)*(first+active))throw std::runtime_error("Resident input coverage mismatch");
-     packMs=work_->timestamps->milliseconds(1);}
+     if(s[gpu_resident::surveillanceSamples]!=uint64_t(n)*(first+active))throw std::runtime_error("Resident input coverage mismatch");}
     bool batchReady=false;
     {gpu_host::Scope timer(context_.hostTiming,"radar.native_batch",first);
     batchReady=work_->clutter->processResident(first,active);}
@@ -2292,6 +2300,7 @@ private:
      }
     }
     {gpu_host::Scope timer(context_.hostTiming,"radar.batch_query_log",first);
+    const double packMs=work_->timestamps->milliseconds(1);
     context_.diagnostics.stream()<<std::setprecision(12)<<"GPU_RESIDENT_BATCH frame="<<generation_<<" first="<<first<<" active="<<active
      <<" device_cast_total="<<s[3]<<" device_subtract_total="<<s[4]<<" device_packed_live_total="<<s[5]
      <<" gpu_pack_ms="<<packMs<<" gpu_subtract_pack_ms="<<work_->timestamps->milliseconds(2)
