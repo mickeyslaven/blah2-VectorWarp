@@ -1016,7 +1016,7 @@ private:
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
   std::shared_ptr<Buffer> canonical,fused,presentationBuffer;
-  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,status,fusionWeights,refinementWeights;
+  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,status,statusReadback,fusionWeights,refinementWeights;
   std::unique_ptr<Buffer> replayRaw,replayReference,replayBank;
   // Stage descriptors/plans die before the canonical and borrowed native storage.
   std::unique_ptr<gpu_reference::Stage> referenceStage;
@@ -1059,7 +1059,9 @@ private:
    fused=owner.sharedPool_?owner.sharedPool_->getBuffer(owner.sharedPool_->fuseds,context,uint64_t(g.doppler)*g.delays*16,mapMemory,mapPreferred):std::make_shared<Buffer>(context,uint64_t(g.doppler)*g.delays*16,mapMemory,mapPreferred);
    if(config.selectedComplex)
     selectedComplex=std::make_unique<Buffer>(context,fused->bytes,mapMemory,mapPreferred);
-   status=std::make_unique<Buffer>(context,gpu_resident::words*4,mapMemory,mapPreferred);
+   status=std::make_unique<Buffer>(context,gpu_resident::words*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   if(!owner.canonical_)
+    statusReadback=std::make_unique<Buffer>(context,gpu_resident::words*4,host,preferred);
    if(config.replayMaxBytes){
     if(config.replayMaxBytes>resident_replay::byteLimit||!config.postprocess.replaySnapshot||!config.postprocess.detection||!referenceStage)
      throw std::invalid_argument("Resident replay requires bounded captured detector state");
@@ -1184,11 +1186,20 @@ private:
    timestamps=std::make_unique<gpu_native::Timestamps>(context);
    const uint32_t batches=(config.geometry.channels+channels-1)/channels;
    commands.allocate(2+3*batches);
+   const auto copyStatusReadback=[&](VkCommandBuffer cb){
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+     VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
+    VkBufferCopy statusCopy{0,0,status->bytes};
+    vkCmdCopyBuffer(cb,status->handle,statusReadback->handle,1,&statusCopy);
+   };
    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
    auto command=commands.handles[0];
    check(vkBeginCommandBuffer(command,&begin),"resident reference recording");
    gpu_resident::hostWrite(command);
-   if(owner.canonical_)vkCmdFillBuffer(command,status->handle,0,status->bytes,0);
+   vkCmdFillBuffer(command,status->handle,0,status->bytes,0);
    barrier(command);
    if(deviceCanonical&&!referenceStage->hasAtscRemod()){VkBufferCopy upload{0,0,canonical->bytes};
     vkCmdCopyBuffer(command,canonical->handle,deviceCanonical->handle,1,&upload);barrier(command);}
@@ -1209,7 +1220,7 @@ private:
     vkCmdCopyBuffer(command,radarInput().handle,replayRaw->handle,1,&rawCopy);
     vkCmdCopyBuffer(command,referenceInput->handle,replayReference->handle,1,&referenceCopy);barrier(command);}
    timestamps->end(command,0);
-   if(!owner.canonical_)gpu_resident::hostRead(command);
+   if(!owner.canonical_){copyStatusReadback(command);gpu_resident::hostRead(command);}
    check(vkEndCommandBuffer(command),"resident reference recording");
    uint32_t mapping=0;
    for(uint32_t i=0;i<config.geometry.channels;++i)mapping|=config.surveillanceChannels[i]<<(4*i);
@@ -1223,7 +1234,7 @@ private:
     surveillanceCast->append(command,{n*channels,n,first,active,int32_t(mapping)});
     barrier(command);
     timestamps->end(command,1);
-    if(!owner.canonical_)gpu_resident::hostRead(command);
+    if(!owner.canonical_){copyStatusReadback(command);gpu_resident::hostRead(command);}
     check(vkEndCommandBuffer(command),"resident input recording");
     command=commands.handles[3+3*batch];
     check(vkBeginCommandBuffer(command,&begin),"resident subtraction recording");
@@ -1243,7 +1254,7 @@ private:
      vkCmdCopyBuffer(command,deviceCanonical->handle,canonical->handle,1,&residual);}
      barrier(command);}
     timestamps->end(command,2);
-    if(!owner.canonical_)gpu_resident::hostRead(command);
+    if(!owner.canonical_){copyStatusReadback(command);gpu_resident::hostRead(command);}
     check(vkEndCommandBuffer(command),"resident subtraction recording");
     command=commands.handles[4+3*batch];
     check(vkBeginCommandBuffer(command,&begin),"resident fused subtraction recording");
@@ -1255,7 +1266,7 @@ private:
     if(owner.canonical_)computeBarrier(command);
     else barrier(command);
     timestamps->end(command,2);
-    if(!owner.canonical_)gpu_resident::hostRead(command);
+    if(!owner.canonical_){copyStatusReadback(command);gpu_resident::hostRead(command);}
     check(vkEndCommandBuffer(command),"resident fused subtraction recording");
    }
    command=commands.handles[1];
@@ -1302,7 +1313,7 @@ private:
     presentationDownsample->append(command,{geom.outRows*geom.outCols,full.doppler,full.delays,geom.stride,int32_t(geom.outCols)});
     computeBarrier(command);
    }
-   if(!owner.canonical_)gpu_resident::hostRead(command);
+   if(!owner.canonical_){copyStatusReadback(command);gpu_resident::hostRead(command);}
    check(vkEndCommandBuffer(command),"resident ambiguity recording");
   }
   Buffer& postprocessScratch(){return dedicatedPostprocessScratch?*dedicatedPostprocessScratch:clutter->borrowedReference();}
@@ -1426,8 +1437,8 @@ private:
  void submit(VkCommandBuffer command,const char* phase){gpu_reference::submitAndWait(context_,command,phase);}
  std::array<uint32_t,gpu_resident::words> status(){
   std::array<uint32_t,gpu_resident::words> value{};
-  work_->status->invalidate(0,work_->status->bytes);
-  std::memcpy(value.data(),work_->status->mapped,work_->status->bytes);
+  work_->statusReadback->invalidate(0,work_->statusReadback->bytes);
+  std::memcpy(value.data(),work_->statusReadback->mapped,work_->statusReadback->bytes);
   if(value[gpu_resident::error])throw ClutterRejected("GPU resident nonfinite stage="+std::to_string(value[0]));
   return value;
  }
@@ -1550,7 +1561,7 @@ public:
   const auto& g=config_.geometry;
   const uint64_t r=uint64_t(g.range)*g.doppler,m=uint64_t(g.doppler)*g.delays;
   const uint64_t ambiguityBytes=(r*(1+g.channels)+2*m*g.channels)*8;
-  const uint64_t lateBytes=uint64_t(g.clutterSamples)*config_.inputChannels*16+m*16+gpu_resident::words*4;
+  const uint64_t lateBytes=uint64_t(g.clutterSamples)*config_.inputChannels*16+m*16+gpu_resident::words*4*(canonical_?1u:2u);
   uint64_t budget=0;
   {std::lock_guard<std::mutex> lock(allocationsMutex);
    budget=deviceAllocations.at(context_.device).budget.deviceLimit();}
@@ -1661,7 +1672,12 @@ public:
     <<" status_mem_type="<<work_->status->memoryType
     <<" status_mem_flags=0x"<<std::hex<<work_->status->properties<<std::dec
     <<" status_heap="<<work_->status->heap
-    <<" status_device_local="<<((work_->status->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)?1:0)<<'\n';}
+    <<" status_device_local="<<((work_->status->properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)?1:0);
+   if(work_->statusReadback)
+    std::cerr<<" status_readback_mem_type="<<work_->statusReadback->memoryType
+     <<" status_readback_mem_flags=0x"<<std::hex<<work_->statusReadback->properties<<std::dec
+     <<" status_readback_heap="<<work_->statusReadback->heap;
+   std::cerr<<'\n';}
  }
  GpuDevice device()const{return context_.candidate.info;}
  uint32_t batchCapacity()const{return work_->capacity;}
@@ -1821,8 +1837,6 @@ private:
   bool committing=false;
   try{
    {gpu_host::Scope timer(context_.hostTiming,"captured.upload");
-    if(!stamp){std::memset(work_->status->mapped,0,work_->status->bytes);
-    work_->status->flush(0,work_->status->bytes);}
     // The only captured input upload. finishResidentRadar uses this allocation.
     if(!deviceIngress_){
      const size_t totalBytes=count*16;
