@@ -112,30 +112,34 @@ class Spawner {
     int result = 0;
     bool done = false;
   };
-  std::mutex mutex_;
-  std::condition_variable queueCv_, doneCv_;
-  std::deque<Task*> queue_;
-  bool stop_ = false;
+  struct State {
+    std::mutex mutex;
+    std::condition_variable queueCv, doneCv;
+    std::deque<Task*> queue;
+    bool stop = false;
+    std::unique_ptr<std::thread> thread;
+  };
   pid_t ownerPid_ = getpid();
-  std::unique_ptr<std::thread> thread_;
+  std::unique_ptr<State> state_;
 
   void loop() {
+    auto* state = state_.get();
     for (;;) {
       Task* task = nullptr;
       {
-        std::unique_lock<std::mutex> lock(mutex_);
-        queueCv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
-        if (queue_.empty()) break;
-        task = queue_.front();
-        queue_.pop_front();
+        std::unique_lock<std::mutex> lock(state->mutex);
+        state->queueCv.wait(lock, [&] { return state->stop || !state->queue.empty(); });
+        if (state->queue.empty()) break;
+        task = state->queue.front();
+        state->queue.pop_front();
       }
       task->result = posix_spawn(task->pid, task->path, task->actions,
         task->attributes, task->argv, task->envp);
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(state->mutex);
         task->done = true;
       }
-      doneCv_.notify_all();
+      state->doneCv.notify_all();
     }
   }
 
@@ -155,20 +159,24 @@ class Spawner {
   }
 
 public:
-  Spawner() : thread_(std::make_unique<std::thread>(&Spawner::loop, this)) {}
+  Spawner() : state_(std::make_unique<State>()) {
+    state_->thread = std::make_unique<std::thread>(&Spawner::loop, this);
+  }
   Spawner(const Spawner&) = delete;
   Spawner& operator=(const Spawner&) = delete;
   ~Spawner() {
     if (ownerPid_ != getpid()) {
-      thread_.release();
+      // Do not destroy mutex/condition_variable/thread inherited across fork().
+      state_.release();
       return;
     }
+    if (!state_) return;
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stop_ = true;
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->stop = true;
     }
-    queueCv_.notify_all();
-    if (thread_ && thread_->joinable()) thread_->join();
+    state_->queueCv.notify_all();
+    if (state_->thread && state_->thread->joinable()) state_->thread->join();
   }
 
   pid_t ownerPid() const noexcept { return ownerPid_; }
@@ -181,12 +189,12 @@ public:
       throw std::runtime_error("Cannot use pre-fork GPU worker spawner after fork");
     Task task{pid, path, actions, attributes, argv, envp, 0, false};
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      queue_.push_back(&task);
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->queue.push_back(&task);
     }
-    queueCv_.notify_one();
-    std::unique_lock<std::mutex> lock(mutex_);
-    doneCv_.wait(lock, [&] { return task.done; });
+    state_->queueCv.notify_one();
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    state_->doneCv.wait(lock, [&] { return task.done; });
     return task.result;
   }
 

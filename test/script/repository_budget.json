@@ -23795,6 +23795,482 @@
       "owner": "mickeyslaven",
       "purpose": "Add native Colone et al. Sliding ECA (ECA-S) short-delay raw-reference cancellation ahead of Wiener-Hopf clutter cancellation on CPU and DEVICE_LOCAL Vulkan resident paths, with 1-CPI lookahead, exact sample timestamps, config/API schema, and v0.1.50 release alignment.",
       "rejected_reuse": "Reusing the offline wideband-resampling prototype would require host readbacks, break DEVICE_LOCAL GPU residency, distort timestamps, and double channelizer work; Wiener-Hopf alone operates at full-CPI timescale and cannot track 25 ms direct-path drift."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration": [
+          122901,
+          124200
+        ],
+        "context_characters:build-integration/contracts": [
+          2028648,
+          2033331
+        ],
+        "context_characters:build-release": [
+          724057,
+          725612
+        ],
+        "context_characters:build-release/contracts": [
+          482327,
+          489482
+        ],
+        "context_characters:canonical-data": [
+          186798,
+          187590
+        ],
+        "context_characters:capture-recording": [
+          249470,
+          249486
+        ],
+        "context_characters:configuration-policy": [
+          243184,
+          249053
+        ],
+        "context_characters:evidence-api/contracts": [
+          179770,
+          184296
+        ],
+        "context_characters:installation": [
+          191509,
+          191881
+        ],
+        "context_characters:installation/contracts": [
+          270282,
+          278852
+        ],
+        "context_characters:native-ambiguity": [
+          847086,
+          854177
+        ],
+        "context_characters:native-analysis/contracts": [
+          135754,
+          135815
+        ],
+        "context_characters:native-clutter": [
+          72158,
+          72178
+        ],
+        "context_characters:native-integration/contracts": [
+          211659,
+          215602
+        ],
+        "context_characters:native-pipeline": [
+          269653,
+          269970
+        ],
+        "context_characters:native-pipeline/contracts": [
+          525917,
+          531117
+        ],
+        "context_characters:native-runtime": [
+          236367,
+          240162
+        ],
+        "context_characters:native-runtime/contracts": [
+          344865,
+          347940
+        ],
+        "context_characters:native-utility": [
+          43432,
+          44681
+        ],
+        "context_characters:operational-tools": [
+          902604,
+          905594
+        ],
+        "context_characters:production": [
+          10333510,
+          10401803
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          377494,
+          378714
+        ],
+        "context_characters:receiver-control-api": [
+          213743,
+          213937
+        ],
+        "context_characters:recording-api": [
+          157127,
+          162786
+        ],
+        "context_characters:replay-evidence-tools": [
+          300335,
+          301588
+        ],
+        "context_characters:runtime-api": [
+          541876,
+          549103
+        ],
+        "context_characters:runtime-api/contracts": [
+          1025485,
+          1037013
+        ],
+        "context_characters:ui-insights/contracts": [
+          141127,
+          141511
+        ],
+        "context_characters:ui-presentation": [
+          370576,
+          377078
+        ],
+        "context_characters:ui-presentation/contracts": [
+          803802,
+          831925
+        ],
+        "context_characters:ui-settings": [
+          329702,
+          352915
+        ],
+        "context_characters:ui-settings/contracts": [
+          55607,
+          60133
+        ],
+        "context_characters:ui-shared": [
+          145696,
+          146080
+        ],
+        "context_characters:ui-shared/contracts": [
+          24948,
+          29474
+        ],
+        "context_lines:build-integration": [
+          2197,
+          2216
+        ],
+        "context_lines:build-integration/contracts": [
+          40554,
+          40635
+        ],
+        "context_lines:build-release": [
+          14146,
+          14189
+        ],
+        "context_lines:build-release/contracts": [
+          9888,
+          10030
+        ],
+        "context_lines:canonical-data": [
+          4882,
+          4899
+        ],
+        "context_lines:configuration-policy": [
+          3561,
+          3656
+        ],
+        "context_lines:evidence-api/contracts": [
+          3198,
+          3270
+        ],
+        "context_lines:installation": [
+          3755,
+          3759
+        ],
+        "context_lines:installation/contracts": [
+          4569,
+          4731
+        ],
+        "context_lines:native-ambiguity": [
+          16066,
+          16240
+        ],
+        "context_lines:native-analysis/contracts": [
+          2933,
+          2935
+        ],
+        "context_lines:native-integration/contracts": [
+          4239,
+          4366
+        ],
+        "context_lines:native-pipeline": [
+          5042,
+          5046
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9488,
+          9637
+        ],
+        "context_lines:native-runtime": [
+          4231,
+          4295
+        ],
+        "context_lines:native-runtime/contracts": [
+          7241,
+          7305
+        ],
+        "context_lines:native-utility": [
+          1151,
+          1184
+        ],
+        "context_lines:operational-tools": [
+          16545,
+          16638
+        ],
+        "context_lines:production": [
+          192143,
+          193489
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7851,
+          7866
+        ],
+        "context_lines:receiver-control-api": [
+          3924,
+          3930
+        ],
+        "context_lines:recording-api": [
+          3206,
+          3312
+        ],
+        "context_lines:replay-evidence-tools": [
+          5683,
+          5713
+        ],
+        "context_lines:runtime-api": [
+          9648,
+          9787
+        ],
+        "context_lines:runtime-api/contracts": [
+          18108,
+          18309
+        ],
+        "context_lines:ui-insights/contracts": [
+          2599,
+          2610
+        ],
+        "context_lines:ui-presentation": [
+          4613,
+          4751
+        ],
+        "context_lines:ui-presentation/contracts": [
+          12753,
+          13236
+        ],
+        "context_lines:ui-settings": [
+          5511,
+          5911
+        ],
+        "context_lines:ui-settings/contracts": [
+          933,
+          1005
+        ],
+        "context_lines:ui-shared": [
+          2686,
+          2697
+        ],
+        "context_lines:ui-shared/contracts": [
+          452,
+          524
+        ],
+        "context_tokens:build-integration": [
+          19296,
+          19483
+        ],
+        "context_tokens:build-integration/contracts": [
+          500479,
+          501248
+        ],
+        "context_tokens:build-release": [
+          179853,
+          180148
+        ],
+        "context_tokens:build-release/contracts": [
+          114840,
+          116644
+        ],
+        "context_tokens:canonical-data": [
+          45969,
+          46089
+        ],
+        "context_tokens:capture-recording": [
+          61516,
+          61520
+        ],
+        "context_tokens:configuration-policy": [
+          58652,
+          60008
+        ],
+        "context_tokens:evidence-api/contracts": [
+          44790,
+          45811
+        ],
+        "context_tokens:installation": [
+          50171,
+          50412
+        ],
+        "context_tokens:installation/contracts": [
+          63515,
+          65704
+        ],
+        "context_tokens:native-ambiguity": [
+          230232,
+          232060
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33895,
+          33907
+        ],
+        "context_tokens:native-clutter": [
+          18156,
+          18168
+        ],
+        "context_tokens:native-integration/contracts": [
+          53435,
+          54459
+        ],
+        "context_tokens:native-pipeline": [
+          55144,
+          55206
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          132068,
+          133428
+        ],
+        "context_tokens:native-runtime": [
+          47574,
+          48170
+        ],
+        "context_tokens:native-runtime/contracts": [
+          87194,
+          87993
+        ],
+        "context_tokens:native-utility": [
+          10631,
+          10996
+        ],
+        "context_tokens:operational-tools": [
+          221610,
+          222436
+        ],
+        "context_tokens:production": [
+          2614560,
+          2630740
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          103368,
+          103700
+        ],
+        "context_tokens:receiver-control-api": [
+          51625,
+          51663
+        ],
+        "context_tokens:recording-api": [
+          37563,
+          38762
+        ],
+        "context_tokens:replay-evidence-tools": [
+          67266,
+          67519
+        ],
+        "context_tokens:runtime-api": [
+          133485,
+          135339
+        ],
+        "context_tokens:runtime-api/contracts": [
+          242185,
+          244740
+        ],
+        "context_tokens:ui-insights/contracts": [
+          36693,
+          36748
+        ],
+        "context_tokens:ui-presentation": [
+          110608,
+          112308
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          212667,
+          219431
+        ],
+        "context_tokens:ui-settings": [
+          83346,
+          89034
+        ],
+        "context_tokens:ui-settings/contracts": [
+          13354,
+          14375
+        ],
+        "context_tokens:ui-shared": [
+          37906,
+          37961
+        ],
+        "context_tokens:ui-shared/contracts": [
+          5951,
+          6972
+        ],
+        "lines:api": [
+          30577,
+          30851
+        ],
+        "lines:cmake": [
+          1468,
+          1487
+        ],
+        "lines:html": [
+          17366,
+          17987
+        ],
+        "lines:script": [
+          31481,
+          31647
+        ],
+        "lines:services": [
+          684,
+          688
+        ],
+        "lines:src": [
+          80198,
+          80490
+        ],
+        "oversized_bytes:api/server.js": [
+          152262,
+          159489
+        ],
+        "oversized_bytes:html/js/common.js": [
+          141263,
+          141647
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          218852,
+          228903
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          236367,
+          240162
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          186191,
+          186447
+        ],
+        "oversized_lines:api/config-manager.js": [
+          1844,
+          1867
+        ],
+        "oversized_lines:api/server.js": [
+          2703,
+          2842
+        ],
+        "oversized_lines:html/js/common.js": [
+          2599,
+          2610
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          3960,
+          4140
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4231,
+          4295
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          3448,
+          3450
+        ]
+      },
+      "cleanup_plan": "No temporary code added; keep 48-bit overlap-save refinement, fork-safe worker Spawner, replay tail cycle accounting, Heimdall recovery retries, durable restart receipts, preset dependent cleanup, and Setup/Settings/max-hold/report fixes as canonical implementations.",
+      "owner": "mickeyslaven",
+      "purpose": "Pre-v0.1.50 bug-fix sweep: 48-bit >64-tap overlap-save clutter and single-CPI qualification bounds, Sliding ECA OOB guard, prime-length Vulkan FFT zero-padding, multi-lane narrow-Doppler startup, replay tail timing drain, fork-safe worker Spawner PDEATHSIG, Heimdall recovery timeouts/retries, durable restart receipts, wrapped wideband no-GPU auto law, preset dependent cleanup, and Setup/Settings/max-hold/report UI fixes.",
+      "rejected_reuse": "Existing 24-bit FP32 overlap-save introduced 1e-4 ghost taps on RTX 4050, in-memory restartState was lost across API restarts, raw-rate startup validation rejected valid decimated lanes, and single-field UI cleanups left dependent settings breaking replay validation."
     }
   ],
   "context_snapshot": {
