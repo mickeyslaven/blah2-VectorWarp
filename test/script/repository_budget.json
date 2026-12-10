@@ -24371,6 +24371,194 @@
       "owner": "mickeyslaven",
       "purpose": "v0.1.51 discrete-GPU slowdown fixes (10.4x single-lane and 20.2% live 5-lane RTX 4050 speedup), fast static and physical GPU replay speed-regression CI gates, and restoration of fedora43 (x86_64) and debian12 (arm64) to the active 12-target Linux matrix with fail-closed v0.1.48 reintroduction upgrade resolution.",
       "rejected_reuse": "HOST_VISIBLE status/metadata/tracker/history buffers caused 33x-700x PCIe atomic/read stalls on discrete GPUs, single-word CAS loops contended across 24k workgroups/channel even in VRAM, and v0.1.49-v0.1.50 lacked fedora43/debian12 requiring explicit fail-closed reintroduction upgrade resolution."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2033331,
+          2052238
+        ],
+        "context_characters:build-release/contracts": [
+          491750,
+          491810
+        ],
+        "context_characters:capture-recording": [
+          249486,
+          251605
+        ],
+        "context_characters:native-ambiguity": [
+          854177,
+          874201
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1234841,
+          1236639
+        ],
+        "context_characters:native-integration/contracts": [
+          215602,
+          216482
+        ],
+        "context_characters:native-pipeline": [
+          269970,
+          270060
+        ],
+        "context_characters:native-pipeline/contracts": [
+          531117,
+          531750
+        ],
+        "context_characters:native-runtime": [
+          240162,
+          240367
+        ],
+        "context_characters:native-runtime/contracts": [
+          347940,
+          348133
+        ],
+        "context_characters:production": [
+          10418314,
+          10443299
+        ],
+        "context_characters:qualified-private-gpu": [
+          1098832,
+          1101335
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          378764,
+          381039
+        ],
+        "context_lines:build-integration/contracts": [
+          40635,
+          41032
+        ],
+        "context_lines:build-release/contracts": [
+          10069,
+          10070
+        ],
+        "context_lines:capture-recording": [
+          5163,
+          5213
+        ],
+        "context_lines:native-ambiguity": [
+          16240,
+          16677
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21913,
+          21930
+        ],
+        "context_lines:native-integration/contracts": [
+          4366,
+          4386
+        ],
+        "context_lines:native-pipeline": [
+          5046,
+          5048
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9637,
+          9653
+        ],
+        "context_lines:native-runtime": [
+          4295,
+          4297
+        ],
+        "context_lines:native-runtime/contracts": [
+          7305,
+          7309
+        ],
+        "context_lines:production": [
+          193704,
+          194238
+        ],
+        "context_lines:qualified-private-gpu": [
+          21090,
+          21133
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7867,
+          7935
+        ],
+        "context_tokens:build-integration/contracts": [
+          501248,
+          505926
+        ],
+        "context_tokens:build-release/contracts": [
+          117299,
+          117308
+        ],
+        "context_tokens:capture-recording": [
+          61520,
+          61992
+        ],
+        "context_tokens:native-ambiguity": [
+          232060,
+          236917
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          306586,
+          307116
+        ],
+        "context_tokens:native-integration/contracts": [
+          54459,
+          54681
+        ],
+        "context_tokens:native-pipeline": [
+          55206,
+          55224
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          133428,
+          133598
+        ],
+        "context_tokens:native-runtime": [
+          48170,
+          48208
+        ],
+        "context_tokens:native-runtime/contracts": [
+          87993,
+          88032
+        ],
+        "context_tokens:production": [
+          2635113,
+          2641087
+        ],
+        "context_tokens:qualified-private-gpu": [
+          317335,
+          317910
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          103708,
+          104138
+        ],
+        "lines:core": [
+          21090,
+          21133
+        ],
+        "lines:src": [
+          80490,
+          80971
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          240162,
+          240367
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          186447,
+          186537
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4295,
+          4297
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          3450,
+          3452
+        ]
+      },
+      "cleanup_plan": "Retain split-stage WorkerProgress receipt, Vulkan idle-wake (op=4), single-pass RecordingReader reuse, and live/ordinary-replay residentProductRoute parity permanently; no temporary scaffolding remains.",
+      "owner": "mickeyslaven (Antigravity HP wideband fix)",
+      "purpose": "Fix HP Radeon 500 wideband worker timeout and live/ordinary-replay product-routing parity: coherent split-stage WIDEBAND_FAILURE_RECEIPT diagnostics with distinct delayed/partial/closed/errored reply reporting, zero-write Vulkan idle-wake (op=4) before charging per-frame deadlines after discrete-GPU runtime D3cold suspension, single-pass RecordingReader reuse with TOCTOU stat verification eliminating duplicate 11.5 GB HDD SHA-256 hashing and post-warmup GPU idle gaps, and symmetric residentProductRoute/residentRequired admission across live SDR and ordinary replay.",
+      "rejected_reuse": "Weakening per-frame worker deadlines would hide genuine GPU stalls; opening the replay file twice caused a second ~250s HDD SHA-256 read after GPU warmup that put headless discrete GPUs into runtime D3cold; gating residentProductRoute on !offlineReplay diverged single-CPI ordinary replay from live SDR product handling."
     }
   ],
   "context_snapshot": {

@@ -252,22 +252,38 @@ inline unsigned frameLimit() noexcept {
 
 namespace blah2::gpu_receive_deadline {
 using Clock=std::chrono::steady_clock;
+struct WaitResult {
+  enum class Kind { ready, timed_out, poll_error, socket_error };
+  Kind kind=Kind::ready;
+  int pollResult=0;
+  short revents=0;
+  int err=0;
+  Clock::time_point at{};
+};
 // A host thread may resume after the worker has completed. Always inspect the
 // queue, even at/after expiry; an empty queue receives no renewed allowance.
-inline void waitReadable(int descriptor,Clock::time_point deadline,const char* failure){
+inline WaitResult waitReadableDetailed(int descriptor,Clock::time_point deadline){
   for(;;){
     const auto remaining=deadline-Clock::now();
     const auto milliseconds=std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
     const auto rounded=milliseconds.count()+(remaining>milliseconds?1:0);
     pollfd socket{descriptor,POLLIN,0};
+    errno=0;
     const int ready=poll(&socket,1,int(std::max<int64_t>(0,std::min<int64_t>(rounded,INT_MAX))));
-    if(ready<0&&errno==EINTR)continue; // Recompute the same absolute deadline.
-    if(ready<0)throw std::runtime_error(failure);
+    const int err=errno;
+    const auto now=Clock::now();
+    if(ready<0&&err==EINTR)continue; // Recompute the same absolute deadline.
+    if(ready<0)return {WaitResult::Kind::poll_error,ready,socket.revents,err,now};
     if(ready>0){
-      if(socket.revents&(POLLIN|POLLHUP))return;
-      throw std::runtime_error(failure);
+      if(socket.revents&(POLLIN|POLLHUP))
+        return {WaitResult::Kind::ready,ready,socket.revents,0,now};
+      return {WaitResult::Kind::socket_error,ready,socket.revents,err,now};
     }
-    if(Clock::now()>=deadline)throw std::runtime_error(failure);
+    if(now>=deadline)return {WaitResult::Kind::timed_out,0,socket.revents,0,now};
   }
+}
+inline void waitReadable(int descriptor,Clock::time_point deadline,const char* failure){
+  const auto result=waitReadableDetailed(descriptor,deadline);
+  if(result.kind!=WaitResult::Kind::ready)throw std::runtime_error(failure);
 }
 }

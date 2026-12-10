@@ -8544,3 +8544,140 @@ TEST_CASE("stale phase_coherent_policy and beam_tolerance cause no side effects 
     std::vector<uint32_t>{0}, std::vector<uint32_t>{1});
   REQUIRE_NOTHROW(blah2::pipeline::RadarBank(2 * rate, 2, {def}, config));
 }
+
+TEST_CASE("ordinary replay and live SDR share resident product route admission symmetrically")
+{
+  using namespace blah2;
+  constexpr uint32_t rate = 20000;
+  blah2::iq::SignalDefinition def{"only", 100000000, rate / 2, rate, 16};
+  def.frontendPlan = std::make_shared<const blah2::iq::FrontendPlan>(
+    def.frequencyHz, 2 * rate, 2, def, true,
+    std::vector<uint32_t>{0}, std::vector<uint32_t>{1});
+
+  // Explicit gpu-resident single-CPI preset with residentProductTemplate present:
+  // both live (offlineReplay=false) and ordinary replay (offlineReplay=true)
+  // must resolve residentProductRoute=true symmetrically (proven via
+  // validateDopplerRidgeAdmission(residentProductRoute && !fullResidentCanonical)).
+  for (const bool offline : {false, true}) {
+    CAPTURE(offline);
+    auto cfg = smallLaneConfig();
+    cfg.offlineReplay = offline;
+    cfg.accelerationMode = "gpu-resident";
+    cfg.stages.clutter = cfg.stages.detection = true;
+    cfg.stages.tracking = false;
+    cfg.residentProductTemplate.emplace();
+    cfg.trackerDopplerRidge.enabled = true;
+    REQUIRE_THROWS_AS(
+      pipeline::RadarBank(2 * rate, 2, {def}, cfg),
+      std::invalid_argument);
+  }
+
+  // Without residentProductTemplate (e.g. save.map or qualification), both live
+  // and ordinary replay must resolve residentProductRoute=false symmetrically
+  // without spuriously throwing the coherent residentRequired error.
+  for (const bool offline : {false, true}) {
+    CAPTURE(offline);
+    auto cfg = smallLaneConfig();
+    cfg.offlineReplay = offline;
+    cfg.accelerationMode = "gpu-resident";
+    cfg.stages.clutter = cfg.stages.detection = true;
+    cfg.stages.tracking = false;
+    cfg.residentProductTemplate.reset();
+    cfg.trackerDopplerRidge.enabled = false;
+    // Both must pass route admission (may only fail later if no physical GPU exists,
+    // never with the coherent residentRequired invalid_argument).
+    try {
+      pipeline::RadarBank bank(2 * rate, 2, {def}, cfg);
+    } catch (const std::invalid_argument& e) {
+      FAIL("Unexpected route admission rejection: " << e.what());
+    } catch (const std::runtime_error&) {
+      // Expected on CPU-only hosts where no physical resident Vulkan device exists.
+    }
+  }
+}
+
+TEST_CASE("same-IQ SDR feed and ordinary replay match on physical GPU-resident single-CPI route",
+    "[.physical][live-replay-resident-parity]")
+{
+  using namespace blah2;
+  const char* device = std::getenv("VECTORWARP_TEST_RESIDENT_DEVICE");
+  REQUIRE(device);
+  REQUIRE(std::string(device).size() > 0);
+  constexpr uint32_t rate = 20000, captureRate = 40000, samples = 2000;
+  blah2::iq::SignalDefinition def{"rf27-parity", 100000000, rate / 2, rate, 16};
+  def.frontendPlan = std::make_shared<const blah2::iq::FrontendPlan>(
+    def.frequencyHz, captureRate, 2, def, true,
+    std::vector<uint32_t>{0}, std::vector<uint32_t>{1});
+
+  auto runRoute = [&](bool offline) {
+    auto cfg = smallLaneConfig();
+    cfg.offlineReplay = offline;
+    cfg.accelerationMode = "gpu-resident";
+    cfg.accelerationDevice = device;
+    cfg.stages.clutter = cfg.stages.detection = true;
+    cfg.stages.tracking = false;
+    cfg.residentProductTemplate.emplace();
+
+    pipeline::RadarBank bank(captureRate, 2, {def}, cfg);
+    bank.prepareStartup();
+    channelizer::IlluminatorChannelizerBank ingress(def.frequencyHz, captureRate, 2, {def});
+
+    std::vector<std::vector<std::complex<float>>> ch(2, std::vector<std::complex<float>>(samples * 2));
+    uint32_t state = 0x12345678u;
+    for (uint32_t i = 0; i < samples * 2; ++i) {
+      state = 1664525u * state + 1013904223u;
+      const float r = float(int32_t(state)) / 2147483648.0f;
+      state = 1664525u * state + 1013904223u;
+      const float im = float(int32_t(state)) / 2147483648.0f;
+      ch[0][i] = {r, im};
+      ch[1][i] = ch[0][i] * 0.25f + (i >= 8 ? ch[0][i - 8] * 0.08f : std::complex<float>{});
+    }
+    struct Output {
+      std::string plan, active, reason, detJson, trackJson;
+      bool gpuExecuted = false, trackerOnHost = true;
+      uint64_t firstSample = 0, endSample = 0;
+    };
+    std::vector<Output> outs;
+    for (uint64_t cpi = 0; cpi < 2; ++cpi) {
+      const uint64_t first = 191854599696ULL + cpi * (samples * 2);
+      auto blocks = ingress.process(ch, first);
+      REQUIRE(blocks.size() == 1);
+      const uint64_t ts = 1000000ULL + cpi * 100ULL;
+      const auto res = bank.process(std::move(blocks), pipeline::LiveTemporalIdentity{ts, 0, true, {}});
+      REQUIRE(res.size() == 1);
+      const auto& r = res.front();
+      REQUIRE(r.residentProducts.has_value());
+      Output o;
+      o.plan = r.resolvedProductPlan;
+      o.active = r.acceleration.active;
+      o.reason = r.acceleration.reason;
+      o.gpuExecuted = r.ambiguityGpuExecuted && r.clutterGpuExecuted;
+      o.trackerOnHost = r.residentProducts->trackerOnHost;
+      o.detJson = r.residentProducts->detections;
+      o.trackJson = r.residentProducts->tracks;
+      o.firstSample = r.firstInputSample;
+      o.endSample = r.endInputSample;
+      outs.push_back(std::move(o));
+    }
+    return outs;
+  };
+
+  const auto liveOuts = runRoute(false);
+  const auto replayOuts = runRoute(true);
+  REQUIRE(liveOuts.size() == replayOuts.size());
+  for (size_t i = 0; i < liveOuts.size(); ++i) {
+    CAPTURE(i);
+    REQUIRE(replayOuts[i].plan == liveOuts[i].plan);
+    REQUIRE(liveOuts[i].active == "vulkan-resident");
+    REQUIRE(replayOuts[i].active == liveOuts[i].active);
+    REQUIRE(replayOuts[i].reason == liveOuts[i].reason);
+    REQUIRE(liveOuts[i].gpuExecuted);
+    REQUIRE(replayOuts[i].gpuExecuted);
+    REQUIRE_FALSE(liveOuts[i].trackerOnHost);
+    REQUIRE(replayOuts[i].trackerOnHost == liveOuts[i].trackerOnHost);
+    REQUIRE(replayOuts[i].detJson == liveOuts[i].detJson);
+    REQUIRE(replayOuts[i].trackJson == liveOuts[i].trackJson);
+    REQUIRE(replayOuts[i].firstSample == liveOuts[i].firstSample);
+    REQUIRE(replayOuts[i].endSample == liveOuts[i].endSample);
+  }
+}

@@ -475,7 +475,7 @@ struct RadarBank::Context
     qualificationLaneIndex = laneIndex;
     residentRequired = requiresResidentProducts(config.advanced)||
       (fullResidentCanonical&&(config.accelerationMode=="gpu-resident"||bool(config.fixedPublicationSourceEpoch)))||
-      (!config.offlineReplay&&config.accelerationMode=="gpu-resident");
+      (config.accelerationMode=="gpu-resident"&&config.residentProductTemplate.has_value());
     residentFailClosed = residentRequired||config.accelerationMode=="gpu-resident";
     if(config.fixedPublicationSourceEpoch){
       const auto& phase=config.advanced.coherentIntegration;
@@ -486,7 +486,7 @@ struct RadarBank::Context
          config.advanced.bearingManifoldRecorder||config.advanced.bearing)
         throw std::invalid_argument("Offline fixed publication requires the existing fixed-hypothesis detector/tracker plan and compact outputs");
       residentProductRoute=true;
-    } else if (fullResidentCanonical || (!config.offlineReplay && config.accelerationMode == "gpu-resident" && config.residentProductTemplate.has_value())) {
+    } else if (fullResidentCanonical || (config.accelerationMode == "gpu-resident" && config.residentProductTemplate.has_value())) {
       residentProductRoute = true;
     }
     (void)selectRequiredResidentRoute(config.accelerationMode, residentRequired);
@@ -776,6 +776,8 @@ struct RadarBank::Context
         if (residentProductRoute && !coherentFusion && config.stages.tracking &&
             frontend.tracker.capacity && plan.products().integrationCpis <= 2)
           frontend.tracker = plan.residentTracker(frontend.tracker.capacity);
+        else if (!coherentFusion && !config.stages.tracking)
+          frontend.tracker = {};
         if(fullResidentCanonical){
           if (slidingEca && bool(config.sharedCaptureSource))
             frontend.slidingEca = config.slidingEca;

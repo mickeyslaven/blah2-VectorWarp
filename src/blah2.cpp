@@ -1016,6 +1016,7 @@ try
   if (state) capture->set_replay(loop, replayFile, replayFormat,
     legacyReplayBlockSamples, replayProvenanceMode, replayStartSample, blah2::replay_gpu_qualification::enabled());
   blah2::RecordingProvenance replayIdentityProvenance;
+  std::unique_ptr<blah2::RecordingReader> preopenedReplayReader;
   std::optional<std::array<double,3>> geographicRx, geographicTx;
   const auto coordinates = [](const rapidjson::Value& site) {
     return std::array<double,3>{site["latitude"].GetDouble(), site["longitude"].GetDouble(), site["altitude"].GetDouble()};
@@ -1026,8 +1027,8 @@ try
     options.expectedRecordingSha256 = replayRecordingHash;
     options.expectedAcquisitionSha256 = replayAcquisitionHash;
     try {
-      blah2::RecordingReader identity(replayFile, options);
-      replayIdentityProvenance = identity.provenance();
+      preopenedReplayReader = std::make_unique<blah2::RecordingReader>(replayFile, options);
+      replayIdentityProvenance = preopenedReplayReader->provenance();
     } catch (const std::exception& error) {
       capture->processing_error(error.what());
       if (!capture->publish_status(ip_capture, port_capture))
@@ -1430,6 +1431,7 @@ try
       throw std::invalid_argument("Exact acquisition qualification requires require_exact:true and trusted lowercase SHA-256 identities");
     capture->require_exact_replay_acquisition(recordingHash, acquisitionHash);
   }
+  if (preopenedReplayReader) capture->adopt_replay_reader(std::move(preopenedReplayReader));
   if (!state && tree["capture"].has_child("aircraft_clips")) {
     bool enabled = false;
     double preSeconds = 0, postSeconds = 0;

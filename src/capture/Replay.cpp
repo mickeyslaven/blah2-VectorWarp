@@ -19,12 +19,21 @@ void ReplayPlayer::run(const std::string& file,const ReplayOptions& options,
     const std::vector<IqData*>& buffers,uint32_t frameSamples,bool loop,
     const std::atomic<bool>& stopped,const Progress& publish,
     const std::function<bool()>& consumerBusy,const Control& control,
-    bool awaitControlsAtEof,const QueuePosition& queuePosition) {
+    bool awaitControlsAtEof,const QueuePosition& queuePosition,
+    std::unique_ptr<RecordingReader> preopened) {
   if(!frameSamples || buffers.size()!=options.channels) throw std::invalid_argument("Invalid playback channel/frame configuration");
   for(auto* buffer:buffers) if(!buffer || buffer->get_n()<frameSamples)
     throw std::invalid_argument("Playback buffer must hold at least one radar frame");
   ReplayProgress progress; publish(progress);
-  RecordingReader reader(file,options);
+  std::unique_ptr<RecordingReader> ownedReader;
+  if(preopened) {
+    preopened->validateReplayOptions(options);
+    preopened->rewind();
+    ownedReader = std::move(preopened);
+  } else {
+    ownedReader = std::make_unique<RecordingReader>(file,options);
+  }
+  RecordingReader& reader = *ownedReader;
   progress.total=reader.metadata().samples; progress.sampleRate=reader.metadata().sampleRate;
   progress.provenance=reader.provenance(); publish(progress);
   if(progress.total<frameSamples) throw std::runtime_error("Recording is shorter than one processing frame; reduce the frame interval");

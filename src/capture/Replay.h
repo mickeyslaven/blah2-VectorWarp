@@ -50,6 +50,7 @@ public:
     const std::function<bool()>& consumerBusy = [] { return false; },
     const Control& control = [] { return ReplayCommand{}; },
     bool awaitControlsAtEof = false,
-    const QueuePosition& queuePosition = [](uint64_t) {});
+    const QueuePosition& queuePosition = [](uint64_t) {},
+    std::unique_ptr<RecordingReader> preopened = nullptr);
 };
 }

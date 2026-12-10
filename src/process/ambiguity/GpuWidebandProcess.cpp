@@ -7,6 +7,7 @@
 #include "process/ambiguity/GpuWorkerLifetime.h"
 #include "process/utility/FixedExecutor.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cerrno>
 #include <cstring>
@@ -31,11 +32,122 @@ namespace blah2::wideband_gpu
 {
 namespace
 {
-constexpr uint32_t magic=0x42574702; // v2: explicit parent-authorized trace policy.
+constexpr uint32_t magic=0x42574703; // v3: shared worker progress trailer + explicit trace policy.
 struct Header{uint32_t tag=magic,inputRate=0,channels=0,maxInput=0,lanes=0,traceFrames=0;uint64_t bytes=0;char device[96]{};};
 struct LaneWire{uint64_t frequency=0;uint32_t decimation=0,taps=0;double center=0;};
 struct Frame{uint32_t tag=magic,op=1,samples=0,reserved=0;uint64_t sequence=0,first=0;};
 struct Reply{uint32_t tag=magic,status=0,lanes=0;uint64_t sequence=0;uint32_t samples[maxLanes]{};uint64_t first[maxLanes]{};uint8_t has[maxLanes]{};char reason[256]{},device[256]{};};
+constexpr uint64_t progressTrailerBytes=4096;
+inline uint64_t monotonicNs()noexcept{
+  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+inline uint64_t monotonicNs(std::chrono::steady_clock::time_point tp)noexcept{
+  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+    tp.time_since_epoch()).count());
+}
+struct alignas(64) WorkerProgress{
+  std::atomic<uint64_t> writeSeq{0};
+  std::atomic<uint64_t> sequence{0};
+  std::atomic<uint64_t> firstSample{0};
+  std::atomic<uint32_t> inputSamples{0};
+  std::atomic<uint32_t> currentStep{0};
+  std::atomic<uint32_t> lastCompletedStep{0};
+  std::atomic<uint32_t> workerPid{0};
+  std::atomic<uint64_t> detailA{0};
+  std::atomic<uint64_t> detailB{0};
+  std::atomic<uint64_t> stepNs[uint32_t(WorkerStep::step_count)]{};
+  char errorReason[160]{};
+  void startFrame(uint64_t seq,uint64_t first,uint32_t samples)noexcept{
+    const uint64_t now=monotonicNs();
+    writeSeq.fetch_add(1,std::memory_order_acq_rel);
+    sequence.store(seq,std::memory_order_relaxed);
+    firstSample.store(first,std::memory_order_relaxed);
+    inputSamples.store(samples,std::memory_order_relaxed);
+    for(auto& slot:stepNs)slot.store(0,std::memory_order_relaxed);
+    errorReason[0]='\0';
+    stepNs[uint32_t(WorkerStep::frame_received)].store(now,std::memory_order_relaxed);
+    lastCompletedStep.store(uint32_t(WorkerStep::frame_received),std::memory_order_relaxed);
+    currentStep.store(uint32_t(WorkerStep::frame_received),std::memory_order_relaxed);
+    writeSeq.fetch_add(1,std::memory_order_release);
+  }
+  void record(WorkerStep step,uint64_t a=0,uint64_t b=0,bool completed=true)noexcept{
+    const uint32_t idx=uint32_t(step);
+    const uint64_t now=monotonicNs();
+    writeSeq.fetch_add(1,std::memory_order_acq_rel);
+    if(idx<uint32_t(WorkerStep::step_count))
+      stepNs[idx].store(now,std::memory_order_relaxed);
+    detailA.store(a,std::memory_order_relaxed);
+    detailB.store(b,std::memory_order_relaxed);
+    if(completed)lastCompletedStep.store(idx,std::memory_order_relaxed);
+    currentStep.store(idx,std::memory_order_relaxed);
+    writeSeq.fetch_add(1,std::memory_order_release);
+  }
+  void recordError(const char* msg)noexcept{
+    const uint32_t idx=uint32_t(WorkerStep::error_thrown);
+    const uint64_t now=monotonicNs();
+    writeSeq.fetch_add(1,std::memory_order_acq_rel);
+    if(msg){
+      const size_t len=std::min(std::strlen(msg),sizeof(errorReason)-1);
+      std::memcpy(errorReason,msg,len);
+      errorReason[len]='\0';
+    }
+    stepNs[idx].store(now,std::memory_order_relaxed);
+    currentStep.store(idx,std::memory_order_relaxed);
+    writeSeq.fetch_add(1,std::memory_order_release);
+  }
+};
+struct WorkerProgressSnapshot{
+  bool valid=false;
+  bool coherent=false;
+  uint64_t sequence=0;
+  uint64_t firstSample=0;
+  uint32_t inputSamples=0;
+  uint32_t currentStep=0;
+  uint32_t lastCompletedStep=0;
+  uint32_t workerPid=0;
+  uint64_t detailA=0;
+  uint64_t detailB=0;
+  uint64_t stepNs[uint32_t(WorkerStep::step_count)]{};
+  char errorReason[160]{};
+};
+static WorkerProgressSnapshot readProgressSnapshot(const WorkerProgress* p)noexcept{
+  WorkerProgressSnapshot out;
+  if(!p)return out;
+  out.valid=true;
+  for(int attempt=0;attempt<64;++attempt){
+    const uint64_t seq0=p->writeSeq.load(std::memory_order_acquire);
+    if(seq0&1ULL)continue;
+    out.sequence=p->sequence.load(std::memory_order_relaxed);
+    out.firstSample=p->firstSample.load(std::memory_order_relaxed);
+    out.inputSamples=p->inputSamples.load(std::memory_order_relaxed);
+    out.currentStep=p->currentStep.load(std::memory_order_relaxed);
+    out.lastCompletedStep=p->lastCompletedStep.load(std::memory_order_relaxed);
+    out.workerPid=p->workerPid.load(std::memory_order_relaxed);
+    out.detailA=p->detailA.load(std::memory_order_relaxed);
+    out.detailB=p->detailB.load(std::memory_order_relaxed);
+    for(uint32_t i=0;i<uint32_t(WorkerStep::step_count);++i)
+      out.stepNs[i]=p->stepNs[i].load(std::memory_order_relaxed);
+    std::memcpy(out.errorReason,p->errorReason,sizeof(out.errorReason)-1);
+    out.errorReason[sizeof(out.errorReason)-1]='\0';
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const uint64_t seq1=p->writeSeq.load(std::memory_order_acquire);
+    if(seq0==seq1){out.coherent=true;return out;}
+  }
+  return out;
+}
+static_assert(sizeof(WorkerProgress)<=progressTrailerBytes,"WorkerProgress exceeds trailer page");
+static void workerProgressHook(void* ctx,uint32_t step,uint64_t a,uint64_t b)noexcept{
+  if(!ctx)return;
+  auto* p=static_cast<WorkerProgress*>(ctx);
+  const auto ws=static_cast<WorkerStep>(step);
+  const bool completed=(ws==WorkerStep::upload_done||ws==WorkerStep::gpu_record_done||
+    ws==WorkerStep::gpu_submit_done||ws==WorkerStep::gpu_fence_done||
+    ws==WorkerStep::gpu_fence_reset_done||ws==WorkerStep::readback_done||
+    ws==WorkerStep::output_copy_done||ws==WorkerStep::reply_send_done||
+    ws==WorkerStep::reset_done||ws==WorkerStep::wake_done);
+  p->record(ws,a,b,completed);
+}
 void io(int fd,void* data,size_t bytes,bool writing){auto*p=static_cast<unsigned char*>(data);while(bytes){ssize_t n;if(writing)n=::send(fd,p,bytes,MSG_NOSIGNAL);else n=::read(fd,p,bytes);if(n<0&&errno==EINTR)continue;if(n<=0)throw std::runtime_error("Wideband GPU worker transport failed");p+=n;bytes-=size_t(n);}}
 void sendStartup(int fd,const void* data,size_t bytes,
   std::chrono::steady_clock::time_point deadline)
@@ -58,19 +170,70 @@ void sendStartup(int fd,const void* data,size_t bytes,
     throw std::runtime_error("Wideband GPU worker startup transport failed");
   }
 }
-void receive(int fd,void* data,size_t bytes,gpu_receive_deadline::Clock::time_point deadline){
+struct ReceiveResult{
+  bool ok=true;
+  size_t bytesReceived=0;
+  size_t bytesExpected=0;
+  const char* kind="ok";
+  int pollResult=0;
+  short pollRevents=0;
+  int pollErrno=0;
+  int recvErrno=0;
+  gpu_receive_deadline::Clock::time_point finishedAt{};
+  std::string message;
+};
+ReceiveResult receiveDetailed(int fd,void* data,size_t bytes,gpu_receive_deadline::Clock::time_point deadline){
+ ReceiveResult out;out.bytesExpected=bytes;
  auto*p=static_cast<unsigned char*>(data);
- while(bytes){
-  gpu_receive_deadline::waitReadable(fd,deadline,"Wideband GPU worker timed out or failed");
-  const ssize_t n=recv(fd,p,bytes,MSG_DONTWAIT);
-  if(n<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
-  if(n<=0)throw std::runtime_error("Wideband GPU worker transport failed");
-  p+=n;bytes-=size_t(n);
+ while(out.bytesReceived<bytes){
+  const auto waited=gpu_receive_deadline::waitReadableDetailed(fd,deadline);
+  out.pollResult=waited.pollResult;out.pollRevents=waited.revents;out.pollErrno=waited.err;
+  out.finishedAt=waited.at;
+  if(waited.kind!=gpu_receive_deadline::WaitResult::Kind::ready){
+    out.ok=false;
+    if(waited.kind==gpu_receive_deadline::WaitResult::Kind::timed_out){
+      out.kind=out.bytesReceived?"partial_timeout":"timeout";
+      out.message=out.bytesReceived
+        ?"Wideband GPU worker timed out on partial reply"
+        :"Wideband GPU worker timed out waiting for reply";
+    }else if(waited.kind==gpu_receive_deadline::WaitResult::Kind::poll_error){
+      out.kind="poll_error";
+      out.message="Wideband GPU worker transport failed (poll error)";
+    }else{
+      out.kind="socket_error";
+      out.message="Wideband GPU worker transport failed (socket error)";
+    }
+    return out;
+  }
+  errno=0;
+  const ssize_t n=recv(fd,p+out.bytesReceived,bytes-out.bytesReceived,MSG_DONTWAIT);
+  const int rerr=errno;
+  out.finishedAt=gpu_receive_deadline::Clock::now();
+  if(n<0&&(rerr==EINTR||rerr==EAGAIN||rerr==EWOULDBLOCK))continue;
+  if(n==0){
+    out.ok=false;
+    out.kind=out.bytesReceived?"partial_closed":"closed";
+    out.message=out.bytesReceived
+      ?"Wideband GPU worker transport failed (closed mid-reply)"
+      :"Wideband GPU worker transport failed (closed before reply)";
+    return out;
+  }
+  if(n<0){
+    out.ok=false;
+    out.recvErrno=rerr;
+    out.kind="recv_error";
+    out.message="Wideband GPU worker transport failed (recv error)";
+    return out;
+  }
+  out.bytesReceived+=size_t(n);
  }
+ return out;
 }
 uint64_t inputElements(const Config&c){return uint64_t(c.channels)*c.maxInputSamples;}
 size_t converterWorkers(const Config&c){return std::max<size_t>(1,c.channels);}
 uint64_t mappingBytes(const Plan&p,unsigned slots=1){return (inputElements(p.config())+slots*p.layout().outputElements)*sizeof(std::complex<float>);}
+uint64_t progressOffset(const Plan&p,unsigned slots=1){return (mappingBytes(p,slots)+63ULL)&~63ULL;}
+uint64_t totalMappingBytes(const Plan&p,unsigned slots=1){return progressOffset(p,slots)+progressTrailerBytes;}
 constexpr uint64_t sharedBudget=512ULL<<20;
 bool twoOutputSlotsFit(const Plan& plan)
 {return plan.layout().totalBytes+plan.layout().outputElements*sizeof(std::complex<float>)<=sharedBudget;}
@@ -133,7 +296,8 @@ struct OutputTraceTiming
 // before any output is copied. The borrowed view never escapes this call.
 void copyWorkerOutput(Backend& backend,const Config& config,
   const Backend::InputView& input,const Dispatch& expected,
-  std::complex<float>* destination,Reply& reply,OutputTraceTiming* timing)
+  std::complex<float>* destination,Reply& reply,OutputTraceTiming* timing,
+  WorkerProgress* progress=nullptr)
 {
   if(timing)timing->begin=TraceClock::now();
   if(auto* borrowed=dynamic_cast<BorrowedOutputBackend*>(&backend)){
@@ -156,9 +320,11 @@ void copyWorkerOutput(Backend& backend,const Config& config,
     // Copy the completed mapped GPU output straight into IPC, without a full
     // bank of temporary LaneOutput allocations and another sample copy.
     if(timing)timing->copyBegin=TraceClock::now();
+    if(progress)progress->record(WorkerStep::output_copy_begin,expected.outputElements*sizeof(std::complex<float>),1,false);
     if(expected.outputElements)
       std::memcpy(destination,output.data,
         size_t(expected.outputElements)*sizeof(std::complex<float>));
+    if(progress)progress->record(WorkerStep::output_copy_done,expected.outputElements*sizeof(std::complex<float>),1,true);
     if(timing)timing->copyEnd=TraceClock::now();
   }else{
     const auto output=backend.processView(input,expected.firstInputSample);
@@ -179,6 +345,7 @@ void copyWorkerOutput(Backend& backend,const Config& config,
           throw std::runtime_error("Wideband GPU output shape invalid");
     }
     if(timing)timing->copyBegin=TraceClock::now();
+    if(progress)progress->record(WorkerStep::output_copy_begin,expected.outputElements*sizeof(std::complex<float>),0,false);
     for(size_t lane=0;lane<output.size();++lane){
       const auto& e=expected.lanes[lane];
       for(size_t channel=0;channel<config.channels;++channel)
@@ -186,6 +353,7 @@ void copyWorkerOutput(Backend& backend,const Config& config,
           output[lane].channels[channel].end(),
           destination+e.outputOffset+channel*e.outputSamples);
     }
+    if(progress)progress->record(WorkerStep::output_copy_done,expected.outputElements*sizeof(std::complex<float>),0,true);
     if(timing)timing->copyEnd=TraceClock::now();
   }
   reply.lanes=expected.lanes.size();
@@ -198,7 +366,7 @@ void copyWorkerOutput(Backend& backend,const Config& config,
 void reap(pid_t child)noexcept{if(child<=0)return;int status=0;pid_t result;const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);do{result=waitpid(child,&status,WNOHANG);if(result==child||(result<0&&errno!=EINTR))return;std::this_thread::sleep_for(std::chrono::milliseconds(1));}while(std::chrono::steady_clock::now()<deadline);kill(child,SIGKILL);try{std::thread([child]{int value;while(waitpid(child,&value,0)<0&&errno==EINTR){}}).detach();}catch(...){}}
 class Process final:public Backend,public LeasedOutputBackend{
  std::shared_ptr<gpu_worker_lifetime::Spawner> spawner_;
- Config config_;Plan plan_;GpuProcessOptions options_;utility::FixedExecutor converter_;Timing timing_;int socket_=-1,memory_=-1;pid_t child_=-1;std::complex<float>*shared_=nullptr;uint64_t bytes_=0,sequence_=0,pendingSequence_=0;bool pending_=false;Dispatch pendingDispatch_;std::chrono::steady_clock::time_point pendingBegin_{};std::string device_;
+ Config config_;Plan plan_;GpuProcessOptions options_;utility::FixedExecutor converter_;Timing timing_;int socket_=-1,memory_=-1;pid_t child_=-1;std::complex<float>*shared_=nullptr;uint64_t bytes_=0,sequence_=0,pendingSequence_=0;bool pending_=false;Dispatch pendingDispatch_;std::chrono::steady_clock::time_point pendingBegin_{},lastActivity_{};std::string device_;
  unsigned traceRemaining_=0;
  TraceRecords traceRecords_;
  std::shared_ptr<SharedMapping> mapping_;
@@ -216,20 +384,159 @@ class Process final:public Backend,public LeasedOutputBackend{
   }
   throw std::logic_error("Wideband GPU output slots are still leased");
  }
- std::string childState(){if(child_<=0)return " (worker already reaped)";int status=0;pid_t result=0;const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(20);do{result=waitpid(child_,&status,WNOHANG);if(result==child_||result<0)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}while(std::chrono::steady_clock::now()<deadline);if(result!=child_)return " (worker status unavailable)";child_=-1;if(WIFEXITED(status))return " (worker exited "+std::to_string(WEXITSTATUS(status))+")";if(WIFSIGNALED(status))return " (worker killed by signal "+std::to_string(WTERMSIG(status))+")";return " (worker stopped unexpectedly)";}
- Reply reply(gpu_receive_deadline::Clock::time_point deadline){Reply r;try{receive(socket_,&r,sizeof(r),deadline);}catch(const std::exception& error){throw std::runtime_error(std::string(error.what())+childState());}if(r.tag!=magic||r.status){r.reason[255]=0;throw std::runtime_error(r.reason[0]?r.reason:"Wideband GPU worker rejected request");}return r;}
- Reply reply(unsigned timeout){return reply(gpu_receive_deadline::Clock::now()+std::chrono::milliseconds(timeout));}
- void beginSubmit(size_t n,uint64_t first,std::shared_ptr<OutputLease> lease){if(pending_)throw std::logic_error("Wideband GPU frame already in flight");pendingDispatch_=plan_.prepare(first,uint32_t(n));Frame f;f.samples=n;f.first=first;f.reserved=lease->slot;f.sequence=++sequence_;pendingBegin_=std::chrono::steady_clock::now();try{io(socket_,&f,sizeof(f),true);}catch(const std::exception& error){failed_=true;throw std::runtime_error(std::string(error.what())+childState());}pendingLease_=std::move(lease);pendingSequence_=f.sequence;pending_=true;}
+ struct ChildProbe{
+   pid_t pid=-1;
+   pid_t waitResult=0;
+   int waitErrno=0;
+   int rawStatus=0;
+   std::string suffix;
+ };
+ WorkerProgress* progressView()const noexcept{
+   if(!shared_)return nullptr;
+   return reinterpret_cast<WorkerProgress*>(
+     reinterpret_cast<unsigned char*>(shared_)+progressOffset(plan_,outputSlots_));
+ }
+ ChildProbe childStateDetailed(){
+   ChildProbe probe;probe.pid=child_;
+   if(child_<=0){probe.suffix=" (worker already reaped)";return probe;}
+   int status=0;pid_t result=0;int lastErr=0;
+   const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(20);
+   do{
+     errno=0;
+     result=waitpid(child_,&status,WNOHANG);
+     lastErr=errno;
+     if(result==child_||(result<0&&lastErr!=EINTR))break;
+     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   }while(std::chrono::steady_clock::now()<deadline);
+   probe.waitResult=result;probe.waitErrno=lastErr;probe.rawStatus=status;
+   if(result==0){probe.suffix=" (worker alive; waitpid=0)";return probe;}
+   if(result!=child_){probe.suffix=" (worker waitpid_errno="+std::to_string(lastErr)+")";return probe;}
+   child_=-1;
+   if(WIFEXITED(status)){probe.suffix=" (worker exited "+std::to_string(WEXITSTATUS(status))+")";return probe;}
+   if(WIFSIGNALED(status)){probe.suffix=" (worker killed by signal "+std::to_string(WTERMSIG(status))+")";return probe;}
+   probe.suffix=" (worker stopped unexpectedly)";return probe;
+ }
+ std::string childState(){return childStateDetailed().suffix;}
+ void emitFailureReceipt(const char* phase,uint64_t seq,uint64_t firstSample,uint32_t inputSamples,
+   gpu_receive_deadline::Clock::time_point sendAt,gpu_receive_deadline::Clock::time_point finishBeginAt,
+   gpu_receive_deadline::Clock::time_point deadline,const ReceiveResult& rx,
+   const WorkerProgressSnapshot& snap,const ChildProbe& child,
+   const char* workerReplyError=nullptr)const noexcept{
+   const uint64_t sendNs=sendAt.time_since_epoch().count()?monotonicNs(sendAt):0;
+   const uint64_t finishNs=finishBeginAt.time_since_epoch().count()?monotonicNs(finishBeginAt):0;
+   const uint64_t deadlineNs=monotonicNs(deadline);
+   const uint64_t recvNs=rx.finishedAt.time_since_epoch().count()?monotonicNs(rx.finishedAt):monotonicNs();
+   const double sendToFinishMs=(sendNs&&finishNs&&finishNs>=sendNs)?double(finishNs-sendNs)/1e6:-1.0;
+   const double finishWaitMs=(finishNs&&recvNs>=finishNs)?double(recvNs-finishNs)/1e6:-1.0;
+   const double sendToFailMs=(sendNs&&recvNs>=sendNs)?double(recvNs-sendNs)/1e6:-1.0;
+   const bool seqMatches=snap.valid&&snap.coherent&&snap.sequence==seq;
+   auto deltaMs=[&](WorkerStep a,WorkerStep b)->double{
+     if(!seqMatches)return -1.0;
+     const uint64_t ta=snap.stepNs[uint32_t(a)],tb=snap.stepNs[uint32_t(b)];
+     return (ta&&tb&&tb>=ta)?double(tb-ta)/1e6:-1.0;
+   };
+   const uint64_t curStepNs=(seqMatches&&snap.currentStep<uint32_t(WorkerStep::step_count))
+     ?snap.stepNs[snap.currentStep]:0;
+   const double inStepMs=(curStepNs&&recvNs>=curStepNs)?double(recvNs-curStepNs)/1e6:-1.0;
+   const char* errText=(workerReplyError&&*workerReplyError)?workerReplyError:
+     (snap.errorReason[0]?snap.errorReason:"none");
+   std::fprintf(stderr,
+     "WIDEBAND_FAILURE_RECEIPT phase=%s sequence=%llu first_sample=%llu input_samples=%u "
+     "send_ns=%llu finish_begin_ns=%llu deadline_ns=%llu receive_end_ns=%llu "
+     "send_to_finish_ms=%.3f finish_wait_ms=%.3f send_to_fail_ms=%.3f "
+     "failure_kind=%s bytes_received=%zu bytes_expected=%zu "
+     "poll_result=%d poll_revents=0x%x poll_errno=%d recv_errno=%d "
+     "child_pid=%d waitpid_result=%d waitpid_errno=%d child_raw_status=%d "
+     "worker_pid=%u worker_progress_coherent=%d worker_sequence=%llu worker_first_sample=%llu "
+     "worker_step=%s worker_last_completed=%s worker_in_step_ms=%.3f "
+     "worker_upload_ms=%.3f worker_record_ms=%.3f worker_submit_ms=%.3f "
+     "worker_fence_wait_ms=%.3f worker_fence_reset_ms=%.3f worker_readback_ms=%.3f "
+     "worker_copy_ms=%.3f worker_reply_ms=%.3f "
+     "worker_detail_a=%llu worker_detail_b=%llu worker_error=\"%s\"\n",
+     phase,
+     static_cast<unsigned long long>(seq),
+     static_cast<unsigned long long>(firstSample),
+     inputSamples,
+     static_cast<unsigned long long>(sendNs),
+     static_cast<unsigned long long>(finishNs),
+     static_cast<unsigned long long>(deadlineNs),
+     static_cast<unsigned long long>(recvNs),
+     sendToFinishMs,finishWaitMs,sendToFailMs,
+     rx.kind,rx.bytesReceived,rx.bytesExpected,
+     rx.pollResult,unsigned(static_cast<unsigned short>(rx.pollRevents)),rx.pollErrno,rx.recvErrno,
+     int(child.pid),int(child.waitResult),child.waitErrno,child.rawStatus,
+     snap.workerPid,snap.coherent?1:0,
+     static_cast<unsigned long long>(snap.sequence),
+     static_cast<unsigned long long>(snap.firstSample),
+     workerStepName(snap.currentStep),workerStepName(snap.lastCompletedStep),inStepMs,
+     deltaMs(WorkerStep::upload_begin,WorkerStep::upload_done),
+     deltaMs(WorkerStep::upload_done,WorkerStep::gpu_record_done),
+     deltaMs(WorkerStep::gpu_submit_begin,WorkerStep::gpu_submit_done),
+     deltaMs(WorkerStep::gpu_submit_done,WorkerStep::gpu_fence_done),
+     deltaMs(WorkerStep::gpu_fence_done,WorkerStep::gpu_fence_reset_done),
+     deltaMs(WorkerStep::gpu_fence_reset_done,WorkerStep::readback_done),
+     deltaMs(WorkerStep::output_copy_begin,WorkerStep::output_copy_done),
+     deltaMs(WorkerStep::reply_send_begin,WorkerStep::reply_send_done),
+     static_cast<unsigned long long>(snap.detailA),
+     static_cast<unsigned long long>(snap.detailB),
+     errText);
+   std::fflush(stderr);
+ }
+ Reply reply(gpu_receive_deadline::Clock::time_point deadline,const char* phase="frame",
+   uint64_t seq=0,uint64_t firstSample=0,uint32_t inputSamples=0,
+   gpu_receive_deadline::Clock::time_point sendAt={},
+   gpu_receive_deadline::Clock::time_point finishBeginAt={}){
+   Reply r;
+   const auto rx=receiveDetailed(socket_,&r,sizeof(r),deadline);
+   if(!rx.ok){
+     const auto snap=readProgressSnapshot(progressView());
+     const auto child=childStateDetailed();
+     emitFailureReceipt(phase,seq,firstSample,inputSamples,sendAt,finishBeginAt,deadline,rx,snap,child);
+     throw std::runtime_error(rx.message+child.suffix);
+   }
+   if(r.tag!=magic||r.status){
+     const auto snap=readProgressSnapshot(progressView());
+     r.reason[255]=0;
+     const std::string reason=r.reason[0]?std::string(r.reason):std::string("Wideband GPU worker rejected request");
+     ReceiveResult errRx=rx;errRx.ok=false;errRx.kind=(r.tag!=magic)?"bad_magic":"worker_error";
+     const auto child=childStateDetailed();
+     emitFailureReceipt(phase,seq,firstSample,inputSamples,sendAt,finishBeginAt,deadline,errRx,snap,child,reason.c_str());
+     throw std::runtime_error(reason);
+   }
+   return r;
+ }
+ Reply reply(unsigned timeout,const char* phase="reset",uint64_t seq=0,
+   gpu_receive_deadline::Clock::time_point sendAt={}){
+   const auto now=gpu_receive_deadline::Clock::now();
+   return reply(now+std::chrono::milliseconds(timeout),phase,seq,0,0,sendAt,now);
+ }
+ void wakeIfIdle(){
+   if(!options_.idleWakeMs||!lastActivity_.time_since_epoch().count())return;
+   const auto now=std::chrono::steady_clock::now();
+   if(now-lastActivity_<std::chrono::milliseconds(options_.idleWakeMs))return;
+   try{
+     Frame f;f.op=4;f.sequence=++sequence_;
+     const auto sendAt=now;
+     io(socket_,&f,sizeof(f),true);
+     const unsigned wakeMs=std::max(options_.frameMs,std::min(options_.startupMs,15000u));
+     const auto r=reply(wakeMs,"wake",f.sequence,sendAt);
+     if(r.sequence!=f.sequence)throw std::runtime_error("Wideband GPU wake sequence differs");
+     lastActivity_=std::chrono::steady_clock::now();
+   }catch(...){failed_=true;throw;}
+ }
+ void beginSubmit(size_t n,uint64_t first,std::shared_ptr<OutputLease> lease){if(pending_)throw std::logic_error("Wideband GPU frame already in flight");wakeIfIdle();pendingDispatch_=plan_.prepare(first,uint32_t(n));Frame f;f.samples=n;f.first=first;f.reserved=lease->slot;f.sequence=++sequence_;pendingBegin_=std::chrono::steady_clock::now();try{io(socket_,&f,sizeof(f),true);}catch(const std::exception& error){failed_=true;throw std::runtime_error(std::string(error.what())+childState());}pendingLease_=std::move(lease);pendingSequence_=f.sequence;pending_=true;}
  std::vector<LaneOutput> finishSubmitImpl(std::vector<LeasedLaneOutput>* leased){
   const bool trace=traceRemaining_!=0;
-  const auto finishBegin=trace?TraceClock::now():TraceClock::time_point{};
+  const auto finishBegin=TraceClock::now();
   Reply r;
   try{
     // Split-frame callers may consume a completed reply only after prior-CPI
     // CPU work. Host scheduling delay is not evidence of a slow GPU. Drain an
     // already-ready reply even after the deadline, but never grant a fresh
     // frame timeout: an unfinished/partial reply receives no new wait.
-    r=reply(pendingBegin_+std::chrono::milliseconds(options_.frameMs));
+    r=reply(pendingBegin_+std::chrono::milliseconds(options_.frameMs),
+      "frame",pendingSequence_,pendingDispatch_.firstInputSample,pendingDispatch_.inputSamples,
+      pendingBegin_,finishBegin);
   }catch(...){pending_=false;throw;}
   const auto received=trace?TraceClock::now():TraceClock::time_point{};
   pending_=false;
@@ -274,6 +581,7 @@ class Process final:public Backend,public LeasedOutputBackend{
     out.push_back(std::move(o));
   }
   const auto completed=TraceClock::now();
+  lastActivity_=completed;
   timing_.workerMs=traceMilliseconds(completed,pendingBegin_);
   if(trace){
     --traceRemaining_;
@@ -313,7 +621,7 @@ public:
   if(device.size()>=sizeof(Header{}.device))
     throw std::invalid_argument("Wideband GPU device identity too long");
   outputSlots_=leased&&twoOutputSlotsFit(plan_)?2:1;
-  bytes_=mappingBytes(plan_,outputSlots_);
+  bytes_=totalMappingBytes(plan_,outputSlots_);
 #ifdef __linux__
   memory_=int(syscall(SYS_memfd_create,"vectorwarp-wideband",0));
 #else
@@ -322,6 +630,7 @@ public:
   if(memory_<0||ftruncate(memory_,off_t(bytes_)))
     throw std::runtime_error("Wideband GPU shared memory failed");
   mapping_=std::make_shared<SharedMapping>(memory_,bytes_);shared_=mapping_->data;
+  new (progressView()) WorkerProgress{};
   int pair[2];
   if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))throw std::runtime_error("Wideband GPU socket failed");
   socket_=pair[0];peer=pair[1];
@@ -406,8 +715,9 @@ public:
     sendStartup(socket_,&wire,sizeof(wire),startupDeadline);
     sendStartup(socket_,lane.taps.data(),lane.taps.size()*sizeof(double),startupDeadline);
   }
-  const auto ready=reply(startupDeadline);
+  const auto ready=reply(startupDeadline,"startup",0,0,0,startupDeadline-std::chrono::milliseconds(options_.startupMs),std::chrono::steady_clock::now());
   device_=ready.device;
+  lastActivity_=std::chrono::steady_clock::now();
   if(options_.warmup){std::fill_n(shared_,inputElements(config_),std::complex<float>{});submit(config_.maxInputSamples,0);reset();timing_={};}
   }catch(...){
 #ifdef __APPLE__
@@ -424,7 +734,7 @@ public:
  ~Process(){stop();}
  std::string deviceName()const override{return device_;}
  Timing lastTiming()const noexcept override{return timing_;}
- void reset()override{if(pending_)throw std::logic_error("Cannot reset wideband GPU with frame in flight");if(failed_)throw std::runtime_error("Wideband GPU worker failed; recreate transport");try{Frame f;f.op=3;f.sequence=++sequence_;io(socket_,&f,sizeof(f),true);auto r=reply(options_.frameMs);if(r.sequence!=sequence_)throw std::runtime_error("Wideband GPU reset sequence differs");plan_.reset();}catch(...){failed_=true;throw;}}
+ void reset()override{if(pending_)throw std::logic_error("Cannot reset wideband GPU with frame in flight");if(failed_)throw std::runtime_error("Wideband GPU worker failed; recreate transport");try{Frame f;f.op=3;f.sequence=++sequence_;const auto sendAt=std::chrono::steady_clock::now();io(socket_,&f,sizeof(f),true);auto r=reply(options_.frameMs,"reset",f.sequence,sendAt);if(r.sequence!=sequence_)throw std::runtime_error("Wideband GPU reset sequence differs");plan_.reset();}catch(...){failed_=true;throw;}}
  bool supportsSplitFrame()const noexcept override{return true;}
  bool frameInFlight()const noexcept override{return pending_;}
   std::vector<LaneOutput> process(const std::vector<std::vector<std::complex<float>>>&input,uint64_t first)override{begin(input,first);return finishSubmit();}
@@ -453,6 +763,7 @@ int runWorker(const Factory&factory)
 {
   if(!gpu_worker_lifetime::protectWorker())return 2;
   std::unique_ptr<Backend> backend;
+  WorkerProgress* progress=nullptr;
   try{
     gpu_artifact_binding::workerStart();
     Header h;io(3,&h,sizeof(h),false);
@@ -470,8 +781,8 @@ int runWorker(const Factory&factory)
       c.lanes.push_back(std::move(l));
     }
     Plan plan(c);
-    const unsigned outputSlots=h.bytes==mappingBytes(plan)?1:
-      (twoOutputSlotsFit(plan)&&h.bytes==mappingBytes(plan,2)?2:0);
+    const unsigned outputSlots=h.bytes==totalMappingBytes(plan)?1:
+      (twoOutputSlotsFit(plan)&&h.bytes==totalMappingBytes(plan,2)?2:0);
     if(!outputSlots)
       throw std::runtime_error("Wideband GPU mapping size differs");
     struct stat sharedStat{};
@@ -481,7 +792,13 @@ int runWorker(const Factory&factory)
     auto*shared=static_cast<std::complex<float>*>(mmap(nullptr,h.bytes,
       PROT_READ|PROT_WRITE,MAP_SHARED,4,0));
     if(shared==MAP_FAILED)throw std::runtime_error("Wideband GPU worker mapping failed");
-    backend=factory(c,h.device);Reply ready;ready.lanes=h.lanes;
+    progress=reinterpret_cast<WorkerProgress*>(
+      reinterpret_cast<unsigned char*>(shared)+progressOffset(plan,outputSlots));
+    progress->workerPid.store(uint32_t(getpid()),std::memory_order_release);
+    backend=factory(c,h.device);
+    if(auto* reporter=dynamic_cast<StageProgressBackend*>(backend.get()))
+      reporter->setProgressHook(&workerProgressHook,progress);
+    Reply ready;ready.lanes=h.lanes;
     std::strncpy(ready.device,backend->deviceName().c_str(),sizeof(ready.device)-1);
     io(3,&ready,sizeof(ready),true);
     unsigned traceRemaining=h.traceFrames;
@@ -492,11 +809,30 @@ int runWorker(const Factory&factory)
       if(f.tag!=magic)throw std::runtime_error("Wideband GPU frame invalid");
       if(f.op==2)break;
       if(f.op==3){
-        backend->reset();plan.reset();Reply r;r.sequence=f.sequence;r.lanes=h.lanes;
-        io(3,&r,sizeof(r),true);continue;
+        progress->startFrame(f.sequence,0,0);
+        progress->record(WorkerStep::reset_begin,0,0,false);
+        backend->reset();plan.reset();
+        progress->record(WorkerStep::reset_done,0,0,true);
+        Reply r;r.sequence=f.sequence;r.lanes=h.lanes;
+        progress->record(WorkerStep::reply_send_begin,sizeof(r),0,false);
+        io(3,&r,sizeof(r),true);
+        progress->record(WorkerStep::reply_send_done,sizeof(r),0,true);
+        continue;
+      }
+      if(f.op==4){
+        progress->startFrame(f.sequence,0,0);
+        progress->record(WorkerStep::wake_begin,0,0,false);
+        if(auto* wakeable=dynamic_cast<WakeableBackend*>(backend.get()))wakeable->wake();
+        progress->record(WorkerStep::wake_done,0,0,true);
+        Reply r;r.sequence=f.sequence;r.lanes=h.lanes;
+        progress->record(WorkerStep::reply_send_begin,sizeof(r),0,false);
+        io(3,&r,sizeof(r),true);
+        progress->record(WorkerStep::reply_send_done,sizeof(r),0,true);
+        continue;
       }
       if(f.op!=1||f.samples>c.maxInputSamples||f.reserved>=outputSlots)
         throw std::runtime_error("Wideband GPU frame shape invalid");
+      progress->startFrame(f.sequence,f.first,f.samples);
       const bool trace=traceRemaining!=0;
       const bool profile=streamProfile.enabled();
       stream_profile::WorkRecord profileRecord;
@@ -511,25 +847,39 @@ int runWorker(const Factory&factory)
       Reply r;r.sequence=f.sequence;
       copyWorkerOutput(*backend,c,view,expected,
         shared+inputElements(c)+f.reserved*plan.layout().outputElements,r,
-        (trace||profile)?&traceTiming:nullptr);
+        (trace||profile)?&traceTiming:nullptr,progress);
+      progress->record(WorkerStep::reply_send_begin,sizeof(r),0,false);
       io(3,&r,sizeof(r),true);
+      progress->record(WorkerStep::reply_send_done,sizeof(r),0,true);
       if(profile){profileRecord.time={traceTiming.begin,traceTiming.backendEnd,
         traceTiming.copyBegin,traceTiming.copyEnd};streamProfile.record(profileRecord);}
       if(trace){
         --traceRemaining;
         const double total=traceMilliseconds(TraceClock::now(),workerBegin);
-        traceRecords.append("WIDEBAND_TRANSPORT role=worker sequence=%llu first=%llu input_samples=%u output_bytes=%llu mode=%s backend_ms=%.6f validate_ms=%.6f copy_ms=%.6f worker_total_ms=%.6f\n",
+        auto stepMs=[&](WorkerStep a,WorkerStep b)->double{
+          const uint64_t ta=progress->stepNs[uint32_t(a)].load(std::memory_order_relaxed);
+          const uint64_t tb=progress->stepNs[uint32_t(b)].load(std::memory_order_relaxed);
+          return (ta&&tb&&tb>=ta)?double(tb-ta)/1e6:0.0;
+        };
+        traceRecords.append("WIDEBAND_TRANSPORT role=worker sequence=%llu first=%llu input_samples=%u output_bytes=%llu mode=%s backend_ms=%.6f validate_ms=%.6f copy_ms=%.6f worker_total_ms=%.6f upload_ms=%.6f record_ms=%.6f submit_ms=%.6f fence_wait_ms=%.6f fence_reset_ms=%.6f readback_ms=%.6f\n",
           static_cast<unsigned long long>(f.sequence),
           static_cast<unsigned long long>(f.first),f.samples,
           static_cast<unsigned long long>(expected.outputElements)*sizeof(std::complex<float>),
           traceTiming.borrowed?"borrowed":"owned",
           traceMilliseconds(traceTiming.backendEnd,traceTiming.begin),
           traceMilliseconds(traceTiming.copyBegin,traceTiming.backendEnd),
-          traceMilliseconds(traceTiming.copyEnd,traceTiming.copyBegin),total);
+          traceMilliseconds(traceTiming.copyEnd,traceTiming.copyBegin),total,
+          stepMs(WorkerStep::upload_begin,WorkerStep::upload_done),
+          stepMs(WorkerStep::upload_done,WorkerStep::gpu_record_done),
+          stepMs(WorkerStep::gpu_submit_begin,WorkerStep::gpu_submit_done),
+          stepMs(WorkerStep::gpu_submit_done,WorkerStep::gpu_fence_done),
+          stepMs(WorkerStep::gpu_fence_done,WorkerStep::gpu_fence_reset_done),
+          stepMs(WorkerStep::gpu_fence_reset_done,WorkerStep::readback_done));
       }
     }
     munmap(shared,h.bytes);return 0;
   }catch(const std::exception&e){
+    if(progress)progress->recordError(e.what());
     Reply r;r.status=1;std::strncpy(r.reason,e.what(),sizeof(r.reason)-1);
     try{io(3,&r,sizeof(r),true);}catch(...){}
     return 2;

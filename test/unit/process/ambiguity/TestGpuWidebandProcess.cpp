@@ -232,8 +232,8 @@ TEST_CASE("wideband legacy transport cannot expose its single output slot")
 TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slots before work")
 {
   // Deliberately construct hostile wire requests, independently of Process's
-  // reservation logic. Module ABI remains unchanged; wire v2 binds trace policy.
-  constexpr uint32_t magic=0x42574702;
+  // reservation logic. Module ABI remains unchanged; wire v3 adds progress page.
+  constexpr uint32_t magic=0x42574703;
   struct Header{uint32_t tag=magic,inputRate=8000,channels=2,maxInput=8,lanes=1,traceFrames=0;
     uint64_t bytes=0;char device[96]{};};
   struct LaneWire{uint64_t frequency=100000000;uint32_t decimation=2,taps=9;double center=0;};
@@ -260,8 +260,10 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
       }
     } fixture;
     REQUIRE(fixture.file);REQUIRE(socketpair(AF_UNIX,SOCK_STREAM,0,fixture.sockets)==0);
-    Header header;header.bytes=(16+(fault=="double-slot"?2:1)*8)*sizeof(std::complex<float>);
-    if(fault=="legacy-header")header.tag=0x42574701;
+    Header header;
+    const uint64_t dataBytes=(16+(fault=="double-slot"?2:1)*8)*sizeof(std::complex<float>);
+    header.bytes=((dataBytes+63ULL)&~63ULL)+4096ULL;
+    if(fault=="legacy-header")header.tag=0x42574702;
     const auto fileBytes=header.bytes-(fault=="file"?1:0);
     if(fault=="mapping")++header.bytes;
     REQUIRE(ftruncate(fileno(fixture.file),off_t(fileBytes))==0);
@@ -918,4 +920,91 @@ TEST_CASE("wideband worker survives creator thread exit via persistent spawner")
   REQUIRE(output.size()==1);
   REQUIRE(output.front().firstInputSample==16);
   process.reset();
+}
+
+TEST_CASE("wideband transport emits distinct failure diagnostics and receipts")
+{
+  struct CapturedStderr{
+    FILE* file=std::tmpfile();
+    int saved=dup(STDERR_FILENO);
+    ~CapturedStderr(){if(saved>=0){std::fflush(stderr);dup2(saved,STDERR_FILENO);close(saved);}if(file)std::fclose(file);}
+    std::string read()const{std::fflush(stderr);std::rewind(file);std::string text;char buf[512];size_t n;while((n=std::fread(buf,1,sizeof(buf),file))>0)text.append(buf,n);return text;}
+  };
+  struct EnvGuard{~EnvGuard(){unsetenv("VW_MOCK_WIDEBAND_FAILURE");}} envGuard;
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,2,0,std::vector<double>(9,1.0/9)}}};
+  const FloatChannels input(2,std::vector<std::complex<float>>(8,{1.0f,-2.0f}));
+  struct Case{const char* mode;const char* expectedErr;const char* expectedKind;};
+  const Case cases[]={
+    {"hang","Wideband GPU worker timed out waiting for reply","failure_kind=timeout"},
+    {"partial","Wideband GPU worker timed out on partial reply","failure_kind=partial_timeout"},
+    {"closed","Wideband GPU worker transport failed (closed before reply)","failure_kind=closed"},
+    {"partial-closed","Wideband GPU worker transport failed (closed mid-reply)","failure_kind=partial_closed"},
+    {"error-reply","Mock wideband backend failed","failure_kind=worker_error"},
+  };
+  for(const auto& tc:cases){
+    CAPTURE(tc.mode);
+    CapturedStderr captured;
+    REQUIRE(captured.file!=nullptr);
+    REQUIRE(captured.saved>=0);
+    REQUIRE(dup2(fileno(captured.file),STDERR_FILENO)>=0);
+    REQUIRE(setenv("VW_MOCK_WIDEBAND_FAILURE",tc.mode,1)==0);
+    blah2::GpuProcessOptions options;options.executable=GPU_WIDEBAND_MOCK;
+    options.argument="--mock";options.warmup=false;options.startupMs=2000;options.frameMs=60;
+    auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+    std::string errMsg;
+    try{
+      (void)process->process(input,32);
+    }catch(const std::exception& e){
+      errMsg=e.what();
+    }
+    REQUIRE(errMsg.find(tc.expectedErr)!=std::string::npos);
+    if(std::string(tc.mode)!="error-reply")
+      REQUIRE(blah2::wideband_gpu::recoverableWorkerFailure(errMsg));
+    const std::string log=captured.read();
+    REQUIRE(log.find("WIDEBAND_FAILURE_RECEIPT ")!=std::string::npos);
+    REQUIRE(log.find(tc.expectedKind)!=std::string::npos);
+    REQUIRE(log.find("sequence=1 first_sample=32 input_samples=8")!=std::string::npos);
+    REQUIRE(log.find("poll_revents=")!=std::string::npos);
+    REQUIRE(log.find("waitpid_result=")!=std::string::npos);
+    REQUIRE(log.find("worker_progress_coherent=")!=std::string::npos);
+    REQUIRE(log.find("worker_submit_ms=")!=std::string::npos);
+    REQUIRE(log.find("worker_fence_wait_ms=")!=std::string::npos);
+    REQUIRE(log.find("worker_fence_reset_ms=")!=std::string::npos);
+    REQUIRE(log.find("worker_last_completed=")!=std::string::npos);
+    process.reset();
+  }
+}
+
+TEST_CASE("wideband transport wakes an idle worker before charging the frame deadline")
+{
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,2,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=true;
+  options.startupMs=2000;
+  options.frameMs=120;
+  options.idleWakeMs=20;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+  const FloatChannels firstBlock(2,std::vector<std::complex<float>>(8,{2.0f,-3.0f}));
+  const FloatChannels secondBlock(2,std::vector<std::complex<float>>(8,{-1.0f,4.0f}));
+  const auto out1=process->process(firstBlock,10);
+  REQUIRE(out1.size()==1);
+  REQUIRE(out1.front().firstInputSample==10);
+  REQUIRE(out1.front().channels.front().size()==4);
+  std::this_thread::sleep_for(std::chrono::milliseconds(35));
+  const auto out2=process->process(secondBlock,18);
+  REQUIRE(out2.size()==1);
+  REQUIRE(out2.front().firstInputSample==18);
+  REQUIRE(out2.front().channels.front().size()==4);
+  // Compare against a control worker with idleWakeMs disabled to prove wake is state-neutral.
+  options.idleWakeMs=0;
+  auto control=blah2::wideband_gpu::createProcess(config,"mock",options);
+  (void)control->process(firstBlock,10);
+  const auto ctrl2=control->process(secondBlock,18);
+  REQUIRE(out2.front().channels==ctrl2.front().channels);
+  process.reset();
+  control.reset();
 }

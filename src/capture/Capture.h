@@ -39,6 +39,7 @@ private:
   /// @brief Absolute path of file to replay.
   std::string file;
   blah2::ReplayOptions replayOptions;
+  std::unique_ptr<blah2::RecordingReader> preopenedReplayReader;
   mutable std::mutex statusMutex;
   blah2::ReplayProgress replayProgress;
   std::atomic<uint64_t> replayQueuedSamples{0};
@@ -136,6 +137,9 @@ public:
   void trust_replay_acquisition(std::string trustedSha256, std::string trustedAcquisitionSha256 = {}) {
     replayOptions.expectedRecordingSha256 = std::move(trustedSha256);
     replayOptions.expectedAcquisitionSha256 = std::move(trustedAcquisitionSha256);
+  }
+  void adopt_replay_reader(std::unique_ptr<blah2::RecordingReader> reader) {
+    preopenedReplayReader = std::move(reader);
   }
 
   /// @brief Implement the capture process.

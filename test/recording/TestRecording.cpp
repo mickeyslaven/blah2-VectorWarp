@@ -1418,6 +1418,73 @@ int main() try {
       "MCHQ without configured geometry/manifold identities passed exact acquisition qualification");
     raw.back()=128; raw[15]=3; write(path,raw); // Phase no longer calibrated.
     rejects([&] { RecordingReader invalid(path,{"auto","Kraken",2,2400000,527000000,0}); },"Accepted calibration frame");
+
+    // Preopened RecordingReader reuse: verifies identical samples without double-opening,
+    // enforces expectedRecordingSha256 and detects on-disk modification (TOCTOU guard).
+    {
+      const std::string reusePath = path.string() + ".reuse.blah2iq";
+      std::filesystem::remove(reusePath);
+      RecordingMetadata meta{2, 2400000, 527000000, 0, "blah2"};
+      {
+        RecordingWriter writer(reusePath, meta);
+        IqBlock samples(2, std::vector<std::complex<float>>(32));
+        for (size_t i = 0; i < 32; ++i) {
+          samples[0][i] = {float(i), -float(i) * 0.5f};
+          samples[1][i] = {float(i) * 0.25f, 1.0f};
+        }
+        writer.append(samples);
+        writer.close();
+      }
+      const std::string digest = acquisition::fileDigest(reusePath);
+      ReplayOptions opts{"auto", "Usrp", 2, 2400000, 527000000, 0};
+      opts.expectedRecordingSha256 = digest;
+      opts.unpaced = true;
+      auto preopened = std::make_unique<RecordingReader>(reusePath, opts);
+      IqData ch0(64), ch1(64);
+      std::vector<IqData*> bufs{&ch0, &ch1};
+      std::atomic<bool> stopFlag{false}, consume{true};
+      std::vector<std::complex<double>> drained0, drained1;
+      std::thread consumer([&] {
+        while (consume.load()) {
+          ch0.lock(); ch1.lock();
+          while (ch0.get_length() >= 16 && ch1.get_length() >= 16) {
+            for (int k = 0; k < 16; ++k) {
+              drained0.push_back(ch0.pop_front());
+              drained1.push_back(ch1.pop_front());
+            }
+          }
+          ch1.unlock(); ch0.unlock();
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      });
+      ReplayProgress finalProg;
+      ReplayPlayer player;
+      player.run(reusePath, opts, bufs, 16, false, stopFlag,
+        [&](const ReplayProgress& p) { finalProg = p; },
+        [] { return false; }, [] { return ReplayCommand{}; }, false,
+        [](uint64_t) {}, std::move(preopened));
+      consume = false;
+      consumer.join();
+      require(finalProg.state == "complete" && finalProg.total == 32 && finalProg.samples == 32,
+        "Preopened replay sample count");
+      require(drained0.size() == 32 && drained1.size() == 32 &&
+        drained0[31] == std::complex<double>(31.0, -15.5) &&
+        drained1[31] == std::complex<double>(7.75, 1.0),
+        "Preopened replay sample parity");
+
+      auto badCheck = std::make_unique<RecordingReader>(reusePath, opts);
+      ReplayOptions wrongHash = opts;
+      wrongHash.expectedRecordingSha256 = std::string(64, '0');
+      rejects([&] { badCheck->validateReplayOptions(wrongHash); }, "Preopened reader accepted wrong SHA-256");
+
+      // Mutating the file on disk after preopen must fail closed in validateReplayOptions.
+      {
+        std::ofstream mutate(reusePath, std::ios::binary | std::ios::app);
+        mutate.put('\0');
+      }
+      rejects([&] { badCheck->validateReplayOptions(opts); }, "Preopened reader ignored on-disk file mutation");
+      std::filesystem::remove(reusePath);
+    }
     cleanup();
     std::cout << "Recording: 2–8 channels, exact samples, EOF/rewind, metadata, malformed files, legacy RSPduo/USRP/HackRF and MCHQ passed\n";
   } catch(...) { cleanup(); throw; }
