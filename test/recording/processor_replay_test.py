@@ -844,13 +844,13 @@ def main():
         # the final sub-CPI tail.
         (run_case, (binary, "Usrp", 2),
          {"recording_frames": 5, "recording_frame_samples": 20000, "minimum_cpis": 2}),
-        # Valid narrow Doppler grid (+/-200 Hz) at 30.72 MS/s capture rate with a
-        # 6.144 MS/s multi-illuminator lane must be admitted and complete cleanly.
+        # Narrow Doppler (+/-40 Hz, 17 bins) at 6 MS/s x 0.2 s (raw 70,588 > 65,535)
+        # with 5:1 decimated 1.2 MS/s lane (14,117 <= 65,535); fits 2 GiB containers.
         (run_case, (binary, "Usrp", 2),
-         {"sample_rate": 30720000, "cpi": .5, "clutter": True,
+         {"sample_rate": 6000000, "cpi": .2, "clutter": True,
           "recording_frames": 2, "minimum_cpis": 2,
-          "multi_lane": True, "doppler": (-200, 200),
-          "lane_rate": 6144000, "occupied_bandwidth": 2000000}),
+          "multi_lane": True, "doppler": (-40, 40),
+          "lane_rate": 1200000, "occupied_bandwidth": 400000}),
     ])
     collected = run_parallel(tasks)
     results = list(collected[startup_slice])
