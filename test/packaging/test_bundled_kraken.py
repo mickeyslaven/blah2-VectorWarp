@@ -200,5 +200,106 @@ class BundledKraken(unittest.TestCase):
         self.assertIn('ProtectSystem=strict', build_unit)
         self.assertNotIn('[Install]', build_unit)
 
+    def test_read_capture_caches_per_stat_retries_timeouts_and_fails_closed(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'kraken_adapter', ROOT / 'script/vectorwarp-kraken-macos.py')
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = Path(temp) / 'config.yml'
+            cfg.write_text('capture: {}\n')
+            capture_doc = {
+                'fs': 2400000, 'fc': 527000000, 'replay': {'state': False},
+                'device': {'type': 'Kraken', 'channel_count': 5,
+                           'heimdall': {'host': '127.0.0.1', 'port': 5000, 'control_port': 8092, 'gain': 20}},
+            }
+            sleeps = []
+            calls = [0]
+
+            def flaky_timeout(*_args, **kwargs):
+                calls[0] += 1
+                self.assertEqual(kwargs.get('timeout'), 15)
+                if calls[0] < 3:
+                    raise subprocess.TimeoutExpired(['node'], 15)
+                return json.dumps(capture_doc).encode()
+
+            with patch.object(adapter.subprocess, 'check_output', side_effect=flaky_timeout), \
+                 patch.object(adapter.time, 'sleep', side_effect=sleeps.append):
+                first = adapter.read_capture(cfg, ROOT, 'node')
+                second = adapter.read_capture(cfg, ROOT, 'node')
+                # read_profile reusing passed capture must not invoke Node at all.
+                profile = adapter.read_profile(cfg, ROOT, 'node', capture=first)
+            self.assertEqual(calls[0], 3)
+            self.assertEqual(sleeps, [1, 2])
+            self.assertEqual(second, first)
+            self.assertEqual(profile['frequency'], 527000000)
+
+            # Updating config invalidates stat cache; non-timeout errors fail closed immediately.
+            cfg.write_text('capture: {updated: true}\n')
+            os.utime(cfg, ns=(cfg.stat().st_atime_ns, cfg.stat().st_mtime_ns + 1_000_000))
+            for err in (
+                subprocess.CalledProcessError(1, ['node']),
+                b'not-json',
+                b'["schema-error"]',
+            ):
+                sleeps.clear()
+                calls[0] = 0
+                effect = err if isinstance(err, Exception) else (lambda *_a, _val=err, **_k: _val)
+                with patch.object(adapter.subprocess, 'check_output', side_effect=effect), \
+                     patch.object(adapter.time, 'sleep', side_effect=sleeps.append):
+                    with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                        adapter.read_capture(cfg, ROOT, 'node')
+                self.assertEqual(sleeps, [])
+
+    def test_heimdall_check_and_run_spawn_node_once_each(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'bin').mkdir()
+            (root / 'share/heimdall').mkdir(parents=True)
+            binary = root / 'bin/heimdall'
+            binary.write_bytes(b'pinned')
+            (root / 'share/heimdall/index.html').write_text('<html></html>')
+            receipt = {
+                'schema': 2, 'driverLinkage': 'pinned-static', 'protocol': 'MCHT-v1;MCHQ-v2',
+                'artifacts': {'bin/heimdall': hashlib.sha256(b'pinned').hexdigest()},
+            }
+            (root / 'share/heimdall/build.json').write_text(json.dumps(receipt))
+            shutil.copy2(ROOT / 'script/vectorwarp-kraken-macos.py', root / 'share/heimdall/controller.py')
+            shutil.copy2(ROOT / 'script/vectorwarp-heimdall.py', root / 'share/heimdall/service.py')
+            cfg = root / 'config.yml'
+            cfg.write_text('capture: {}\n')
+            capture_doc = {
+                'fs': 2400000, 'fc': 527000000, 'replay': {'state': False},
+                'device': {'type': 'Kraken', 'channel_count': 5,
+                           'heimdall': {'host': '127.0.0.1', 'port': 5000, 'control_port': 8092, 'gain': 20}},
+            }
+            for action in ('check', 'run'):
+                with self.subTest(action=action):
+                    node_calls = [0]
+
+                    def fake_check_output(*_args, **_kwargs):
+                        node_calls[0] += 1
+                        return json.dumps(capture_doc).encode()
+
+                    fake_adapter = runpy.run_path(str(root / 'share/heimdall/controller.py'))
+                    fake_adapter['main'] = lambda _argv: 0 if fake_adapter['read_profile'](
+                        cfg.resolve(), root, 'node')['frequency'] == 527000000 else 1
+
+                    original_run_path = runpy.run_path
+
+                    def intercept_run_path(path_arg, *args, **kwargs):
+                        if Path(path_arg).name == 'controller.py':
+                            return fake_adapter
+                        return original_run_path(path_arg, *args, **kwargs)
+
+                    with patch('subprocess.check_output', side_effect=fake_check_output), \
+                         patch('runpy.run_path', side_effect=intercept_run_path), \
+                         patch('sys.argv', ['service.py', action, '--root', str(root),
+                                            '--config', str(cfg), '--node', 'node']):
+                        service = original_run_path(str(root / 'share/heimdall/service.py'))
+                        self.assertEqual(service['main'](), 0)
+                    self.assertEqual(node_calls[0], 1, f'{action} must spawn Node only once')
+
 
 if __name__ == '__main__': unittest.main()

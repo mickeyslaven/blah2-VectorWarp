@@ -64,16 +64,13 @@ def main():
     adapter = runpy.run_path(str(root / 'share/heimdall/controller.py'))
     # Check applicability before verifying the companion: replay/other receivers
     # do not acquire USB merely because the processor wants this service.
-    import subprocess
-    expression = "const r=require(process.argv[1]).readConfig(process.argv[2]);if(r.readError)throw Error(r.readError);process.stdout.write(JSON.stringify(r.config.capture));"
-    capture = json.loads(subprocess.check_output([args.node, '-e', expression,
-        str(root / 'api/config-store.js'), str(args.config)], timeout=5))
+    capture = adapter['read_capture'](args.config, root, args.node)
     if (capture.get('replay', {}).get('state') is not False or
             capture.get('device', {}).get('type') != 'Kraken' or
             capture.get('device', {}).get('heimdall', {}).get('host') != '127.0.0.1'):
         return 1 if args.action == 'check' else 0
     companion = companion_root(root)
-    profile = adapter['read_profile'](args.config, root, args.node)
+    profile = adapter['read_profile'](args.config, root, args.node, capture=capture)
     if args.action == 'check':
         return 0
     # Ignore ambient executable overrides; immutable release is authoritative.

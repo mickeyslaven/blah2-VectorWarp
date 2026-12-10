@@ -9,15 +9,20 @@ const {execFileSync} = require('child_process');
 function verifyBundledLocalOwner(config, {read = fs.readFileSync, execute = execFileSync} = {}) {
   const endpoint = config.capture?.device?.heimdall;
   if (endpoint?.host !== '127.0.0.1') return;
-  const unit = 'vectorwarp-heimdall.service';
-  execute('/usr/bin/systemctl', ['is-active', '--quiet', unit], {timeout: 3000});
-  const pid = Number(execute('/usr/bin/systemctl', ['show', '--property=MainPID', '--value', unit],
-    {encoding: 'utf8', timeout: 3000}));
-  const ready = JSON.parse(read('/run/vectorwarp-heimdall/ready.json', 'utf8'));
-  if (!Number.isSafeInteger(pid) || pid <= 0 || ready.pid !== pid || ready.status !== 'ready' ||
-      ready.bindHost !== '127.0.0.1' || ready.dataPort !== endpoint.port ||
-      ready.controlPort !== (endpoint.control_port ?? 8092))
-    throw new Error('Local Kraken is not owned by this VectorWarp bundled receiver service.');
+  try {
+    const unit = 'vectorwarp-heimdall.service';
+    execute('/usr/bin/systemctl', ['is-active', '--quiet', unit], {timeout: 3000});
+    const pid = Number(execute('/usr/bin/systemctl', ['show', '--property=MainPID', '--value', unit],
+      {encoding: 'utf8', timeout: 3000}));
+    const ready = JSON.parse(read('/run/vectorwarp-heimdall/ready.json', 'utf8'));
+    if (!Number.isSafeInteger(pid) || pid <= 0 || ready.pid !== pid || ready.status !== 'ready' ||
+        ready.bindHost !== '127.0.0.1' || ready.dataPort !== endpoint.port ||
+        ready.controlPort !== (endpoint.control_port ?? 8092))
+      throw new Error('Local Kraken is not owned by this VectorWarp bundled receiver service.');
+  } catch (error) {
+    if (error && typeof error === 'object') error.code = 'KRAKEN_LOCAL_SERVICE_NOT_READY';
+    throw error;
+  }
 }
 
 // EX_CONFIG: startup is intentionally blocked until receiver state/configuration
@@ -28,7 +33,8 @@ const TRANSIENT_LOCAL_KRAKEN_START_CODES = new Set([
   'KRAKEN_CONNECTION_CLOSED',
   'KRAKEN_STATUS_TIMEOUT',
   'KRAKEN_CALIBRATION_UNVERIFIED',
-  'KRAKEN_BUSY'
+  'KRAKEN_BUSY',
+  'KRAKEN_LOCAL_SERVICE_NOT_READY'
 ]);
 
 function delay(milliseconds) {

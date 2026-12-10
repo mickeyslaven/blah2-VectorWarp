@@ -33,7 +33,7 @@ const directGain = require('./direct-gain.js');
 const {createReceiverJournal} = require('./receiver-journal.js');
 const gainRestart = require('./gain-restart.js');
 const {invalidate: invalidateGeometry, reconcile: reconcileGeometry} = require('../html/js/kraken_geometry');
-const {displayOnlyChange} = require('../html/js/config_profiles');
+const {displayOnlyChange, cleanupDisabledFeatureDependents} = require('../html/js/config_profiles');
 const {createAdsbSource} = require('./adsb-source.js');
 const {DelayDopplerHistory} = require('./adsb-geometry.js');
 const {createRemoteIdSource} = require('./remote-id-source.js');
@@ -66,7 +66,7 @@ const {catalogSources: illuminatorCatalogSources} = require('./illuminator-catal
 const {RecordingLibrary} = require('./recording-library.js');
 const {portableRecordingBytesPerSecond, manualRecordingExpired} = require('./recording-rate.js');
 const {RecordingTimeline, eventTruthAt} = require('./recording-timeline.js');
-const {installRecordingLibraryRoutes} = require('./recording-library-routes.js');
+const {installRecordingLibraryRoutes, cleanupReplayProfileDependents} = require('./recording-library-routes.js');
 const {checkNetworkBindings, bindMessage} = require('./network-check.js');
 const {installMapImageryRoutes} = require('./map-imagery.js');
 const {status: validateProcessorStatus} = require('./processor-status.js');
@@ -148,7 +148,7 @@ function recordingReplayProfile() {
   if (processProfile.bearing) delete processProfile.bearing.manifold_recorder;
   const illuminators = clone(config.process?.multi_illuminator?.illuminators || [])
     .filter(item => item?.enabled === true);
-  return {schema: 'vectorwarp-replay-profile-v2', configuration_complete: true,
+  return cleanupReplayProfileDependents({schema: 'vectorwarp-replay-profile-v2', configuration_complete: true,
     created_at: Date.now(),
     capture: {sample_rate_hz: config.capture?.fs || null,
       frequency_hz: config.capture?.fc || null,
@@ -159,7 +159,7 @@ function recordingReplayProfile() {
     multi_illuminator: {enabled: config.process?.multi_illuminator?.enabled === true,
       illuminators, timeline_semantics: 'per-illuminator-truth-derived-products-v3',
       map_storage: 'regenerated-from-full-passband-iq'},
-    location: clone(config.location) || null};
+    location: clone(config.location) || null}, {cleanupDisabledFeatureDependents});
 }
 const CLIP_PRE_ROLL_UNAVAILABLE = 'IQ clip pre-roll is unavailable';
 const LEGACY_CLIP_PRE_ROLL_UNAVAILABLE = 'Kraken clip pre-roll is unavailable';
@@ -343,7 +343,8 @@ const gainMonitor = createGainMonitor({
     captureTriggerQueue.status().pending ||
     !radarSession.processorFresh() ||
     startupDocument.revision !== readConfig(configFile).revision ||
-    ['running', 'scheduled'].includes(restartState.state),
+    ['running', 'scheduled'].includes(restartState.state) ||
+    readDurableRestartStatus()?.state === 'running',
   isEligible: candidate => automaticGainEnabled(candidate) || directGain.enabled(candidate),
   measureGain: (candidate, options) => {
     if (!directGain.enabled(candidate)) return measureGain(candidate, options);
@@ -600,11 +601,103 @@ function currentGpuRuntime(freshness) {
 // api server
 const app = express();
 const {readSdrplayStartup} = require('./sdrplay-startup');
+const RESTART_STATUS_FILE = process.env.VECTORWARP_RESTART_STATUS_FILE || '/run/vectorwarp/restart-status.json';
+const DURABLE_RESTART_MAX_AGE_MS = 10 * 60 * 1000;
+let clearedDurableRestartAt = 0;
+
+function readDurableRestartStatus(now = Date.now(), {allowSucceeded = false} = {}) {
+  let fd;
+  try {
+    const stat = fs.lstatSync(RESTART_STATUS_FILE);
+    if (!stat.isFile() || stat.size > 8192) return null;
+    if (typeof process.getuid === 'function' && stat.uid !== 0 && stat.uid !== process.getuid()) return null;
+    if (stat.mode & (stat.uid === 0 ? 0o022 : 0o002)) return null;
+    fd = fs.openSync(RESTART_STATUS_FILE, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const fstat = fs.fstatSync(fd);
+    if (!fstat.isFile() || fstat.size > 8192) return null;
+    const buffer = Buffer.alloc(8193);
+    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    if (bytesRead > 8192) return null;
+    const parsed = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!['running', 'failed', 'succeeded'].includes(parsed.state)) return null;
+    if (!Number.isFinite(parsed.updatedAt) || parsed.updatedAt - now > 60000) return null;
+    if (now - parsed.updatedAt >= DURABLE_RESTART_MAX_AGE_MS) return null;
+    if (parsed.updatedAt <= clearedDurableRestartAt) return null;
+    const lastFrameAt = radarSession.lastFrameAt;
+    if (Number.isFinite(lastFrameAt) && lastFrameAt > parsed.updatedAt) {
+      clearedDurableRestartAt = Math.max(clearedDurableRestartAt, parsed.updatedAt);
+      return null;
+    }
+    if (!allowSucceeded && !['running', 'failed'].includes(parsed.state)) return null;
+    const phase = typeof parsed.phase === 'string' && parsed.phase ? parsed.phase.slice(0, 128) : null;
+    const message = typeof parsed.message === 'string' && parsed.message ? parsed.message.slice(0, 1800) : null;
+    const exitCode = Number.isInteger(parsed.exitCode) ? parsed.exitCode : null;
+    return {
+      state: parsed.state,
+      ...(phase ? {phase} : {}),
+      ...(message ? {message} : {}),
+      ...(exitCode !== null ? {exitCode, exitStatus: exitCode} : {}),
+      updatedAt: parsed.updatedAt,
+      startedAt: parsed.updatedAt
+    };
+  } catch (_) {
+    return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {}
+  }
+}
+
 // SDRplay's durable startup receipt is receiver-specific.  A stale receipt
 // from an earlier RSPduo session must never make Kraken, USRP or HackRF look
 // like their restart failed (or block their settings transactions).
 function activeSdrplayStartup(revision = null, receiverType = config.capture?.device?.type) {
   return receiverType === 'RspDuo' ? readSdrplayStartup(revision) : null;
+}
+
+function effectiveRestartStatus(document, now = Date.now()) {
+  const sdrplayStartup = activeSdrplayStartup(document.revision, document.config.capture?.device?.type);
+  const sdrplayRestart = sdrplayStartup && sdrplayStartup.updatedAt >= (restartState.requestedAt || 0) ? {
+    state: sdrplayStartup.inProgress ? 'running' : sdrplayStartup.state === 'failed' ? 'failed' : 'command-complete',
+    message: sdrplayStartup.message,
+    startedAt: sdrplayStartup.updatedAt
+  } : null;
+  const activeCommand = restartState.state === 'running' || restartState.state === 'command-complete';
+  const durable = readDurableRestartStatus(now, {allowSucceeded: activeCommand});
+  if (restartState.state === 'idle') {
+    if (durable && (!sdrplayRestart || durable.updatedAt >= sdrplayRestart.startedAt ||
+        (sdrplayRestart.state === 'command-complete' && ['running', 'failed'].includes(durable.state))))
+      return {restart: durable, sdrplayStartup};
+  } else if (activeCommand) {
+    const floor = restartState.startedAt || restartState.requestedAt || 0;
+    if (durable && durable.updatedAt >= floor) {
+      if (durable.state === 'failed') {
+        if (!sdrplayRestart || durable.updatedAt >= sdrplayRestart.startedAt ||
+            sdrplayRestart.state === 'command-complete')
+          return {restart: durable, sdrplayStartup};
+      } else if (durable.state === 'running') {
+        const mergedRunning = {
+          ...restartState,
+          ...durable,
+          state: 'running',
+          startedAt: restartState.startedAt || durable.startedAt
+        };
+        if (sdrplayRestart?.state === 'failed' && sdrplayRestart.startedAt > durable.updatedAt)
+          return {restart: sdrplayRestart, sdrplayStartup};
+        return {restart: mergedRunning, sdrplayStartup};
+      } else if (durable.state === 'succeeded' && restartState.state === 'running') {
+        const mergedDone = {
+          ...restartState,
+          state: 'command-complete',
+          ...(durable.phase ? {phase: durable.phase} : {}),
+          ...(durable.message ? {message: durable.message} : {}),
+          updatedAt: durable.updatedAt
+        };
+        return {restart: sdrplayRestart || mergedDone, sdrplayStartup};
+      }
+    }
+  }
+  return {restart: sdrplayRestart || restartState, sdrplayStartup};
 }
 function completePendingGainRestart() {
   if (!gainPublicationBlocked || !gainRestart.pending(receiverSyncState)) return;
@@ -731,6 +824,8 @@ function launchRestart() {
   radarSession.restart();
   bearingHypotheses.reset();
   gainRestartTimestampAt = null;
+  const priorDurable = readDurableRestartStatus(Date.now(), {allowSucceeded: true});
+  if (priorDurable) clearedDurableRestartAt = Math.max(clearedDurableRestartAt, priorDurable.updatedAt);
   restartState = {...restartState, state: 'running', startedAt: Date.now(),
     timestampConnections: radarSession.timestampConnections};
   launchLifecycleRestart(restartCommand, {onComplete(result) {
@@ -1077,7 +1172,9 @@ function recordingPasses() {
 installRecordingLibraryRoutes(app, {recordingLibrary, recordingTimeline, recordingPasses,
   activeRecordingFile,
   currentProcessor: () => radarSession.currentProcessor(),
-  configWriteOriginAllowed});
+  configWriteOriginAllowed,
+  cleanupDisabledFeatureDependents,
+  cleanupReplayProfile: profile => cleanupReplayProfileDependents(profile, {cleanupDisabledFeatureDependents})});
 app.get('/api/tracker-forward', (req, res) => {
   res.json(trackerForwarder.status());
 });
@@ -1275,10 +1372,24 @@ app.get('/api/system/status', async (req, res) => {
       {id: 'primary', status: errors.length ? 'degraded' : 'healthy', errors}]};
   })();
   const backend = currentTimingBackend();
-  const isAutoNoGpuReason = reason =>
-    typeof reason === 'string' &&
-    /(?:^|:\s*)(?:No compatible GPU is available|No Vulkan compute GPU is available|GPU driver initialization failed \(-9\))(?:\s*;|\s*$)/i
-      .test(reason.trim());
+  const isAutoNoGpuReason = (reason, depth = 0) => {
+    if (typeof reason !== 'string' || depth > 4) return false;
+    const text = reason.trim();
+    if (!text) return false;
+    const body = text.replace(/^[A-Za-z0-9._-]+:\s*/, '');
+    if (/^(?:Resident lane unavailable|Optional GPU channelizer unavailable):\s*/i.test(body)) {
+      const detail = body.replace(/^(?:Resident lane unavailable|Optional GPU channelizer unavailable):\s*/i, '');
+      if (/^No selectable FP64 resident device(?:\s*;|\s*$)/i.test(detail)) return true;
+      return isAutoNoGpuReason(detail, depth + 1);
+    }
+    return (
+      /^(?:No compatible GPU is available|No Vulkan compute GPU is available|No compatible wideband GPU)(?:\s*;\s*using CPU[^;]*)?$/i.test(body) ||
+      /^(?:GPU (?:driver initialization|extension discovery|device discovery) failed(?:\s*\((?:-3|-6|-7|-8|-9|VK_ERROR_(?:INITIALIZATION_FAILED|INCOMPATIBLE_DRIVER|LAYER_NOT_PRESENT|EXTENSION_NOT_PRESENT|FEATURE_NOT_PRESENT))\))?|VK_ERROR_(?:INITIALIZATION_FAILED|INCOMPATIBLE_DRIVER))(?:\s*;\s*using CPU[^;]*)?$/i.test(body) ||
+      /^GPU (?:driver query )?worker is unavailable(?:\s*;\s*using CPU[^;]*)?$/i.test(body) ||
+      /^Wideband GPU worker (?:spawn failed|(?:startup )?transport failed \(worker exited 2\))(?:\s*;\s*using CPU[^;]*)?$/i.test(body) ||
+      /^GPU module load failed(?::\s*[^;]+|\s*\([^)]+\))?(?:\s*;\s*using CPU[^;]*)?$/i.test(body)
+    );
+  };
   const isAutoNoGpuStage = stage => {
     if (stage?.requested !== 'auto') return false;
     if (Array.isArray(stage.members) && stage.members.length > 0) {
@@ -1351,6 +1462,7 @@ app.get('/api/system/status', async (req, res) => {
   // This header polls continuously. Dedicated/settings views own receiver
   // discovery, GPU setup, build metadata and the full ADS-B source report.
   const document = readConfig(configFile);
+  const {restart: persistedRestart, sdrplayStartup} = effectiveRestartStatus(document);
   if (req.query.summary === '1') {
     const headerProcessor = processor ? {
       input: processor.input, state: processor.state, error: processor.error || '',
@@ -1368,15 +1480,12 @@ app.get('/api/system/status', async (req, res) => {
       adsbEnabled: config.truth?.adsb?.enabled === true,
       remoteIdEnabled: config.truth?.remote_id?.enabled === true,
       recordedAdsb: processor?.input === 'replay' && recordingTimeline.has(processor.file),
-      restart: {state: restartState.state}, gainCheckPending: gainPublicationBlocked,
+      restart: persistedRestart.state === 'idle' ? {state: 'idle'} : persistedRestart,
+      gainCheckPending: gainPublicationBlocked,
       processor: headerProcessor, processorFresh: processor !== null,
       errors: [...serviceErrors.values()],
       message: radarSession.lastFrameAt === null ? 'No radar frames received.' : null});
   }
-  const sdrplayStartup = activeSdrplayStartup(document.revision, document.config.capture?.device?.type);
-  const persistedRestart = sdrplayStartup && sdrplayStartup.updatedAt >= (restartState.requestedAt || 0) ?
-    {state: sdrplayStartup.inProgress ? 'running' : sdrplayStartup.state === 'failed' ? 'failed' : 'command-complete',
-      message: sdrplayStartup.message, startedAt: sdrplayStartup.updatedAt} : restartState;
   const [gpuSetup, adsb, remoteId] = await Promise.all([
     gpuSetupStatus(() => currentGpuRuntime(freshness)), adsbSource.status(),
     config.truth?.remote_id?.enabled === true ? remoteIdSource.status() :
@@ -1582,6 +1691,7 @@ const receiverManagement = installReceiverRoutes(app, {
   helperExecutable: process.env.BLAH2_RECEIVER_HELPER,
   extraOrigins: (process.env.BLAH2_RECEIVER_ORIGINS || '').split(',').filter(Boolean),
   transactionBusy: () => configWriteInProgress || macRspduoBuild?.busy() || ['running', 'scheduled'].includes(restartState.state) ||
+    readDurableRestartStatus()?.state === 'running' ||
     activeSdrplayStartup(null)?.inProgress === true,
   processorStatus: () => radarSession.currentProcessor(),
   preview: process.env.BLAH2_PREVIEW === 'true',
@@ -1589,7 +1699,8 @@ const receiverManagement = installReceiverRoutes(app, {
 });
 if (macRspduoBuild) installMacRspduoBuildRoutes(app, {allowedOrigins: receiverOrigins, build: macRspduoBuild,
   transactionBusy: () => configWriteInProgress || receiverManagement.busy() ||
-    ['running', 'scheduled'].includes(restartState.state) || activeSdrplayStartup(null)?.inProgress === true});
+    ['running', 'scheduled'].includes(restartState.state) ||
+    readDurableRestartStatus()?.state === 'running' || activeSdrplayStartup(null)?.inProgress === true});
 else installSdrplayBuildRoutes(app, {allowedOrigins: receiverOrigins,
   helper: process.env.BLAH2_SDRPLAY_BUILD_HELPER || '/opt/vectorwarp/libexec/vectorwarp-build-sdrplay'});
 app.post('/api/config/validate', async (req, res) => {
@@ -1700,13 +1811,15 @@ app.put('/api/config', async (req, res) => {
       errors: ['A safe restart command is not configured on this server.']});
   if (!req.get('If-Match'))
     return res.status(428).json({ok: false, errors: ['Reload settings before saving (configuration revision required).']});
-  if (restartState.state === 'running' || restartState.state === 'scheduled')
+  if (restartState.state === 'running' || restartState.state === 'scheduled' ||
+      readDurableRestartStatus()?.state === 'running')
     return res.status(409).json({ok: false, errors: ['A restart is already in progress. Wait for its result.']});
   // A failed final journal write can leave both the restart marker and an
   // unresolved receiver outcome. Allow explicit Apply to reconcile that case;
   // publication remains blocked until a successful transaction and restart.
   if (gainRestart.pending(receiverSyncState) && !receiverReconciliationRequired &&
-      !(wantsRestart && restartState.state === 'failed'))
+      !(wantsRestart && (restartState.state === 'failed' ||
+        readDurableRestartStatus()?.state === 'failed')))
     return res.status(409).json({ok: false, code: 'GAIN_CHECK_RESTART_PENDING',
       errors: ['The verified gain is awaiting a confirmed processor and API restart. Complete that restart before changing settings.']});
   if (configWriteInProgress || receiverManagement.busy() || macRspduoBuild?.busy())
@@ -1860,6 +1973,7 @@ app.put('/api/config', async (req, res) => {
     if (networkErrors.length) return res.status(422).json({ok: false, errors: networkErrors});
     // Another request can finish while the asynchronous bind checks run.
     if (restartState.state === 'running' || restartState.state === 'scheduled' ||
+        readDurableRestartStatus()?.state === 'running' ||
         activeSdrplayStartup(null, req.body?.capture?.device?.type)?.inProgress)
       return res.status(409).json({ok: false, errors: ['A restart is already in progress. Wait for its result.']});
     if (readConfig(configFile).revision !== currentDocument.revision)
@@ -2451,8 +2565,31 @@ function listenData(server, name) {
   });
 }
 
+const activeTimingSockets = new Set();
+function drainTimingSockets(timeoutMs = 500) {
+  if (activeTimingSockets.size === 0) return Promise.resolve();
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      for (const sock of activeTimingSockets) sock.off('close', check);
+      resolve();
+    };
+    const check = () => {
+      if (activeTimingSockets.size === 0) finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    for (const sock of activeTimingSockets) sock.on('close', check);
+    check();
+  });
+}
+
 function jsonStreamServer(name, onFrame) {
   return net.createServer(socket => {
+    if (name === 'timing') activeTimingSockets.add(socket);
     const connection = radarSession.open(name);
     const priorError = serviceErrors.get(name);
     if (typeof priorError === 'string' &&
@@ -2475,6 +2612,7 @@ function jsonStreamServer(name, onFrame) {
       }
     });
     socket.on('close', () => {
+      if (name === 'timing') activeTimingSockets.delete(socket);
       if (telemetry && radarSession.close(connection) && name === 'timestamp')
         gainRestartTimestampAt = null;
       if (['map', 'detection', 'track', 'illuminator'].includes(name)) {
@@ -2686,6 +2824,7 @@ async function shutdownServer(signalName) {
   forceExit.unref();
   try { httpServer.close(); } catch (_) {}
   for (const srv of dataServers) { try { srv.close(); } catch (_) {} }
+  await drainTimingSockets(500);
   trackerForwarder.close();
   evidenceStatistics?.close();
   provisionalEvidenceStatistics?.close();

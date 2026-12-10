@@ -54,6 +54,17 @@ const KRAKEN_MAX_CHANNELS = 8;
 const UINT32_MAX = 4294967295;
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
+
+// Match native next_hamming (2-3-5 smooth lengths) up to 65535 without
+// unbounded user-sized iteration.
+function nextHamming65535(required) {
+  let fft = Infinity;
+  for (let a = 1; a <= 65535; a *= 2)
+    for (let b = a; b <= 65535; b *= 3)
+      for (let n = b; n <= 65535; n *= 5)
+        if (n >= required) fft = Math.min(fft, n);
+  return fft;
+}
 const DEVICE_PROFILES = [
   {
     type: 'Kraken',
@@ -1120,42 +1131,38 @@ function validateConfig(config, baseline = null, options = {}) {
     errors.push('process.ambiguity.dopplerMin must be smaller than process.ambiguity.dopplerMax');
   const delayBins = delayMin !== null && delayMax !== null ?
     delayMax - delayMin + 1 : null;
-  if (delayBins !== null && (delayBins < 2 || delayBins > 65534))
-    errors.push('process.ambiguity.delayMax: delay span must contain 2–65534 bins');
-  if (delayMin !== null && delayMin > 1)
-    errors.push('process.ambiguity.delayMin must be 1 or smaller');
-  if (delayMax !== null && delayMax < -1)
-    errors.push('process.ambiguity.delayMax must be -1 or larger');
   let ambiguityCpi = null, ambiguityDopplerBins = null;
-  if (cpi !== null && cpiSamples !== null && cpiSamples > 0 &&
-      dopplerMin !== null && dopplerMax !== null && dopplerMin < dopplerMax) {
-    const middle = (dopplerMin + dopplerMax) / 2;
-    if (dopplerMin + dopplerMax < INT32_MIN || dopplerMin + dopplerMax > INT32_MAX)
-      errors.push('process.ambiguity.dopplerMax: combined Doppler limits overflow the processor');
-    const positiveSteps = Math.max(0,
-      Math.floor((dopplerMax - middle) * (cpiSamples / sampleRate)));
-    const dopplerBins = 1 + 2 * positiveSteps;
-    ambiguityDopplerBins = dopplerBins;
-    if (dopplerBins > cpiSamples || dopplerBins > 65535)
-      errors.push('process.ambiguity.dopplerMax: Doppler span creates too many bins for this CPI');
-    else {
-      const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-      if (delayMin !== null && delayMax !== null &&
-          (delayMin <= -correlationSamples || delayMax >= correlationSamples))
-        errors.push(`process.ambiguity.delayMax: delay limits must be within ${1 - correlationSamples} to ${correlationSamples - 1} samples; reduce the delay range or narrow the Doppler span`);
-      ambiguityCpi = correlationSamples * dopplerBins / sampleRate;
-      // FFT rounding matches next_hamming (factors 2, 3 and 5). Never loop
-      // through user-sized ranges: only bounded candidate lengths are searched.
-      const required = correlationSamples + Math.max(Math.abs(delayMin || 0), Math.abs(delayMax || 0));
-      let fft = Infinity;
-      for (let a = 1; a <= 65535; a *= 2)
-        for (let b = a; b <= 65535; b *= 3)
-          for (let n = b; n <= 65535; n *= 5)
-            if (n >= required) fft = Math.min(fft, n);
-      if (!Number.isFinite(fft))
-        errors.push('process.ambiguity.dopplerMax: widen the Doppler span; correlation FFT exceeds the processor limit');
-      if (delayBins !== null && delayBins >= fft)
-        errors.push('process.ambiguity.delayMax: reduce the delay span or narrow the Doppler span');
+  if (multiIlluminator?.enabled !== true) {
+    if (delayBins !== null && (delayBins < 2 || delayBins > 65534))
+      errors.push('process.ambiguity.delayMax: delay span must contain 2–65534 bins');
+    if (delayMin !== null && delayMin > 1)
+      errors.push('process.ambiguity.delayMin must be 1 or smaller');
+    if (delayMax !== null && delayMax < -1)
+      errors.push('process.ambiguity.delayMax must be -1 or larger');
+    if (cpi !== null && cpiSamples !== null && cpiSamples > 0 &&
+        dopplerMin !== null && dopplerMax !== null && dopplerMin < dopplerMax) {
+      const middle = (dopplerMin + dopplerMax) / 2;
+      if (dopplerMin + dopplerMax < INT32_MIN || dopplerMin + dopplerMax > INT32_MAX)
+        errors.push('process.ambiguity.dopplerMax: combined Doppler limits overflow the processor');
+      const positiveSteps = Math.max(0,
+        Math.floor((dopplerMax - middle) * (cpiSamples / sampleRate)));
+      const dopplerBins = 1 + 2 * positiveSteps;
+      ambiguityDopplerBins = dopplerBins;
+      if (dopplerBins > cpiSamples || dopplerBins > 65535)
+        errors.push('process.ambiguity.dopplerMax: Doppler span creates too many bins for this CPI');
+      else {
+        const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+        if (delayMin !== null && delayMax !== null &&
+            (delayMin <= -correlationSamples || delayMax >= correlationSamples))
+          errors.push(`process.ambiguity.delayMax: delay limits must be within ${1 - correlationSamples} to ${correlationSamples - 1} samples; reduce the delay range or narrow the Doppler span`);
+        ambiguityCpi = correlationSamples * dopplerBins / sampleRate;
+        const required = correlationSamples + Math.max(Math.abs(delayMin || 0), Math.abs(delayMax || 0));
+        const fft = nextHamming65535(required);
+        if (!Number.isFinite(fft))
+          errors.push('process.ambiguity.dopplerMax: widen the Doppler span; correlation FFT exceeds the processor limit');
+        if (delayBins !== null && delayBins >= fft)
+          errors.push('process.ambiguity.delayMax: reduce the delay span or narrow the Doppler span');
+      }
     }
   }
   boolean(clutter.enable, 'process.clutter.enable');
@@ -1176,12 +1183,12 @@ function validateConfig(config, baseline = null, options = {}) {
     delayMax + 1 : (followsAmbiguity ? null : configuredClutterMax);
   if (clutterMin !== null && clutterMax !== null && clutterMin >= clutterMax)
     errors.push('process.clutter.delayMin must be smaller than process.clutter.delayMax');
-  if (clutterMin !== null && clutterMax !== null && cpiSamples !== null &&
-      clutterMax - clutterMin > cpiSamples)
-    errors.push('process.clutter.delayMax: filter delay span must fit inside the CPI sample count');
-  if (clutterMin !== null && clutterMax !== null && cpiSamples !== null &&
-      clutterMax - clutterMin + cpiSamples + 1 > INT32_MAX)
-    errors.push('process.clutter.delayMax: filter FFT exceeds the processor limit');
+  if (multiIlluminator?.enabled !== true && clutterMin !== null && clutterMax !== null && cpiSamples !== null) {
+    if (clutterMax - clutterMin > cpiSamples)
+      errors.push('process.clutter.delayMax: filter delay span must fit inside the CPI sample count');
+    if (clutterMax - clutterMin + cpiSamples + 1 > INT32_MAX)
+      errors.push('process.clutter.delayMax: filter FFT exceeds the processor limit');
+  }
   if (clutter.sliding_eca !== undefined) {
     if (typeof clutter.sliding_eca !== 'object' || clutter.sliding_eca === null || Array.isArray(clutter.sliding_eca)) {
       errors.push('process.clutter.sliding_eca must be an object');
@@ -1291,18 +1298,20 @@ function validateConfig(config, baseline = null, options = {}) {
     if (trackBeforeDetect.doppler_motion_bins !== undefined)
       number(trackBeforeDetect.doppler_motion_bins, 'process.detection.track_before_detect.doppler_motion_bins');
   }
-  if (delayBins !== null && Number.isInteger(detection.nGuard) &&
-      Number.isInteger(detection.nTrain) &&
-      2 * detection.nGuard + 2 >= delayBins)
-    errors.push('process.detection.nGuard: reduce guard cells or widen the delay span so noise cells remain');
-  if (delayMin !== null && delayMax !== null &&
-      Number.isInteger(detection.minDelay) &&
-      (detection.minDelay < delayMin || detection.minDelay > delayMax))
-    errors.push('process.detection.minDelay must be inside the ambiguity delay span');
-  if (dopplerMin !== null && dopplerMax !== null &&
-      Number.isFinite(detection.minDoppler) &&
-      detection.minDoppler > Math.max(Math.abs(dopplerMin), Math.abs(dopplerMax)))
-    errors.push('process.detection.minDoppler must be inside the Doppler span');
+  if (multiIlluminator?.enabled !== true) {
+    if (delayBins !== null && Number.isInteger(detection.nGuard) &&
+        Number.isInteger(detection.nTrain) &&
+        2 * detection.nGuard + 2 >= delayBins)
+      errors.push('process.detection.nGuard: reduce guard cells or widen the delay span so noise cells remain');
+    if (delayMin !== null && delayMax !== null &&
+        Number.isInteger(detection.minDelay) &&
+        (detection.minDelay < delayMin || detection.minDelay > delayMax))
+      errors.push('process.detection.minDelay must be inside the ambiguity delay span');
+    if (dopplerMin !== null && dopplerMax !== null &&
+        Number.isFinite(detection.minDoppler) &&
+        detection.minDoppler > Math.max(Math.abs(dopplerMin), Math.abs(dopplerMax)))
+      errors.push('process.detection.minDoppler must be inside the Doppler span');
+  }
   boolean(tracker.enable, 'process.tracker.enable');
   if (tracker.enable && !detection.enable)
     errors.push('tracking requires process.detection.enable');
@@ -1327,12 +1336,15 @@ function validateConfig(config, baseline = null, options = {}) {
       'process.tracker.initiate.doppler_ridge_clutter');
     boolean(ridge.enable,
       'process.tracker.initiate.doppler_ridge_clutter.enable');
-    number(ridge.persistence_cpis, 'process.tracker.initiate.doppler_ridge_clutter.persistence_cpis');
-    number(ridge.doppler_tolerance_hz, 'process.tracker.initiate.doppler_ridge_clutter.doppler_tolerance_hz');
-    number(ridge.minimum_delay_separation_km,
-      'process.tracker.initiate.doppler_ridge_clutter.minimum_delay_separation_km');
+    if (ridge.enable === true || ridge.persistence_cpis !== undefined)
+      number(ridge.persistence_cpis, 'process.tracker.initiate.doppler_ridge_clutter.persistence_cpis');
+    if (ridge.enable === true || ridge.doppler_tolerance_hz !== undefined)
+      number(ridge.doppler_tolerance_hz, 'process.tracker.initiate.doppler_ridge_clutter.doppler_tolerance_hz');
+    if (ridge.enable === true || ridge.minimum_delay_separation_km !== undefined)
+      number(ridge.minimum_delay_separation_km,
+        'process.tracker.initiate.doppler_ridge_clutter.minimum_delay_separation_km');
   }
-  if (maxAcc !== null && ambiguityCpi &&
+  if (multiIlluminator?.enabled !== true && maxAcc !== null && ambiguityCpi &&
       maxAcc * ambiguityCpi * ambiguityCpi > 65535)
     errors.push('process.tracker.initiate.maxAcc is too large for this CPI');
   number(tracker.delete, 'process.tracker.delete');
@@ -1768,22 +1780,33 @@ function validateConfig(config, baseline = null, options = {}) {
     for (const lane of multiIlluminator.illuminators.filter(item => item?.enabled === true)) {
       try {
         const rate = lane.output_sample_rate_hz;
+        if (!Number.isFinite(cpi) || cpi <= 0 || !Number.isInteger(rate) || rate <= 0) continue;
         const effective = effectiveDelayConfig(root, rate, {scaleNeighborhoods: true}).process;
         const a = effective.ambiguity, d = effective.detection, c = effective.clutter;
         const samples = Math.round(cpi * rate), bins = a.delayMax - a.delayMin + 1;
-        const dopplers = 1 + 2 * Math.floor((a.dopplerMax - a.dopplerMin) / 2 * samples / rate);
+        const middle = (a.dopplerMin + a.dopplerMax) / 2;
+        const dopplers = 1 + 2 * Math.max(0, Math.floor((a.dopplerMax - middle) * (samples / rate)));
         const budgetError = temporalBudgetError(dopplers, bins, d);
         if (budgetError) errors.push(`process.multi_illuminator.${lane.id}: ${budgetError}`);
         const correlation = Math.floor(samples / dopplers);
+        const laneCpi = correlation * dopplers / rate;
+        const fft = Number.isInteger(a.delayMin) && Number.isInteger(a.delayMax) ?
+          nextHamming65535(correlation + Math.max(Math.abs(a.delayMin), Math.abs(a.delayMax))) : Infinity;
         const cmin = c.followAmbiguity ? a.delayMin : c.delayMin;
         const cmax = c.followAmbiguity ? a.delayMax + 1 : c.delayMax;
-        if (!Number.isSafeInteger(samples) || samples < 2000 || samples > INT32_MAX ||
-            !Number.isInteger(dopplers) || dopplers < 1 || dopplers > 65535 ||
-            bins < 2 || bins > 65534 || a.delayMin <= -correlation || a.delayMax >= correlation ||
-            correlation + Math.max(Math.abs(a.delayMin), Math.abs(a.delayMax)) > 65535 ||
+        if (a.dopplerMin + a.dopplerMax < INT32_MIN || a.dopplerMin + a.dopplerMax > INT32_MAX ||
+            !Number.isSafeInteger(samples) || samples < 2000 || samples > INT32_MAX ||
+            !Number.isInteger(dopplers) || dopplers < 1 || dopplers > samples || dopplers > 65535 ||
+            bins < 2 || bins > 65534 || a.delayMin > 1 || a.delayMax < -1 ||
+            a.delayMin <= -correlation || a.delayMax >= correlation ||
+            !Number.isFinite(fft) || bins >= fft ||
             d.minDelay < a.delayMin || d.minDelay > a.delayMax || 2 * d.nGuard + 2 >= bins ||
+            (Number.isFinite(d.minDoppler) &&
+              d.minDoppler > Math.max(Math.abs(a.dopplerMin), Math.abs(a.dopplerMax))) ||
             (c.enable && (!(cmax > cmin) || cmax - cmin > samples || cmax - cmin + samples + 1 > INT32_MAX)))
           errors.push(`process.multi_illuminator.${lane.id}: effective delay/CPI geometry exceeds lane limits`);
+        if (maxAcc !== null && laneCpi > 0 && maxAcc * laneCpi * laneCpi > 65535)
+          errors.push(`process.multi_illuminator.${lane.id}: process.tracker.initiate.maxAcc is too large for this lane CPI`);
       } catch (error) { errors.push(`process.multi_illuminator.${lane.id}: ${error.message}`); }
     }
   }

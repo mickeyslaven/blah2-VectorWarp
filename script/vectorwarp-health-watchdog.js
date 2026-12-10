@@ -36,6 +36,28 @@ function pid(unit) {
   catch (_) { return 0; }
 }
 
+function resetFailed(...units) {
+  const names = units.filter(Boolean);
+  if (!names.length) return;
+  try { systemctl('reset-failed', ...names); } catch (_) {}
+}
+
+function isLocalKraken(config) {
+  return config?.capture?.device?.type === 'Kraken' &&
+    config.capture.device.heimdall?.host === '127.0.0.1';
+}
+
+async function restartHeimdall() {
+  resetFailed(HEIMDALL, PROCESSOR);
+  try {
+    systemctl('restart', HEIMDALL);
+  } catch (_) {
+    await wait(3000);
+    resetFailed(HEIMDALL, PROCESSOR);
+    systemctl('restart', HEIMDALL);
+  }
+}
+
 function processorProgress(processorPid, readFile = fs.readFileSync) {
   if (!Number.isInteger(processorPid) || processorPid <= 0) return null;
   try {
@@ -189,8 +211,8 @@ async function recover(configFile, baselineFrame) {
   if (before.config.capture?.device?.type !== 'Kraken')
     return startProcessor(configFile, baselineFrame, before.revision);
   const wanted = requested(before.config);
-  if (before.config.capture?.device?.heimdall?.host === '127.0.0.1') {
-    systemctl('restart', HEIMDALL);
+  if (isLocalKraken(before.config)) {
+    await restartHeimdall();
   }
   // systemctl reports the native process as started before its control socket
   // is listening. Retry only transport readiness; receiver/protocol failures
@@ -217,15 +239,21 @@ async function startProcessor(configFile, baselineFrame, expectedRevision) {
   const revision = document.revision;
   if (expectedRevision !== undefined && revision !== expectedRevision)
     throw new Error('configuration revision changed during recovery; processor remains stopped');
+  const localKraken = isLocalKraken(document.config);
+  const localHeimdall = localKraken ? [HEIMDALL] : [];
+  if (localKraken && !active(HEIMDALL)) {
+    await restartHeimdall();
+  }
   const deadline = Date.now() + FRAME_RECOVERY_TIMEOUT_MS;
   let lastError = null;
   while (Date.now() < deadline) {
     const current = readConfig(configFile);
     if (current.revision !== revision)
       throw new Error('configuration revision changed while waiting to start processor');
+    resetFailed(PROCESSOR, ...localHeimdall);
     try { systemctl('start', PROCESSOR); } catch (error) { lastError = error; }
     if (active(PROCESSOR)) break;
-    await wait(5000);
+    await wait(10000);
   }
   if (!active(PROCESSOR))
     throw new Error(`processor did not start after calibration: ${lastError || 'blocked'}`);
@@ -370,4 +398,4 @@ if (require.main === module)
 
 module.exports = {main, recover, receiverSettlement, requested, sameSettings, startProcessor, processorProgress,
   synchronizeAfterRestart, applicationInterlock, receiverApplicationVerified, evidenceFailure,
-  FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS};
+  resetFailed, FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS};

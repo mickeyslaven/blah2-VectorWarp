@@ -821,6 +821,79 @@ function connect(port) {
     assert.match(status.restart.message, /fixed restart request was refused/);
     assert.equal((await request('GET', '/api/config')).status, 200,
       'Failed restart must not make saved settings inaccessible');
+
+    // Verify a durable 'failed' restart receipt survives an API restart and is returned in status.restart.
+    const restartReceiptFile = path.join(directory, 'restart-status.json');
+    fs.writeFileSync(restartReceiptFile, JSON.stringify({
+      schema: 1, state: 'failed', phase: 'start-processor',
+      message: 'Processor remained inactive after receiver preparation; restart is incomplete. (exit 78).',
+      exitCode: 78, updatedAt: Date.now()
+    }));
+    child.kill('SIGTERM');
+    await new Promise(resolve => child.once('exit', resolve));
+    const restartedChild = spawn(process.execPath, [path.join(__dirname, 'server.js'), filename], {
+      env: {...process.env, BLAH2_RECEIVER_ORIGINS: 'http://127.0.0.1:49153',
+        BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e', 'process.exit(0)']),
+        BLAH2_RECEIVER_TYPES: 'Kraken',
+        VECTORWARP_RESTART_STATUS_FILE: restartReceiptFile},
+      stdio: ['ignore', 'ignore', 'pipe']
+    });
+    try {
+      await waitForServer();
+      const postRestartStatus = (await request('GET', '/api/system/status')).body;
+      assert.equal(postRestartStatus.restart.state, 'failed');
+      assert.equal(postRestartStatus.restart.phase, 'start-processor');
+      assert.equal(postRestartStatus.restart.exitCode, 78);
+      assert.match(postRestartStatus.restart.message, /restart is incomplete/);
+
+      // While a durable restart is actively 'running' after an API bounce, concurrent
+      // PUT /api/config?restart=true must be rejected with 409.
+      fs.writeFileSync(restartReceiptFile, JSON.stringify({
+        schema: 1, state: 'running', phase: 'start-processor',
+        message: 'Starting radar processing service.', exitCode: null, updatedAt: Date.now()
+      }));
+      const currentCfg = await request('GET', '/api/config');
+      revision = currentCfg.headers.etag.replace(/^"|"$/g, '');
+      const concurrent = await request('PUT', '/api/config?restart=true', {
+        ...currentCfg.body,
+        location: {...currentCfg.body.location, tx: {...currentCfg.body.location.tx, name: 'Blocked'}}
+      });
+      assert.equal(concurrent.status, 409, 'concurrent save+restart during durable running must return 409');
+      assert.match(concurrent.body.errors.join(' '), /already in progress/);
+
+      // Once durable receipt is terminal ('succeeded'), PUT /api/config?restart=true succeeds and
+      // enters 'command-complete'; if the helper then fails pre-restart-api, status.restart surfaces 'failed'.
+      fs.writeFileSync(restartReceiptFile, JSON.stringify({
+        schema: 1, state: 'succeeded', phase: 'complete',
+        message: 'Restart completed successfully.', exitCode: 0, updatedAt: Date.now()
+      }));
+      const started = await request('PUT', '/api/config?restart=true', {
+        ...currentCfg.body,
+        location: {...currentCfg.body.location, tx: {...currentCfg.body.location.tx, name: 'PreRestartApiFail'}}
+      });
+      assert.equal(started.status, 200);
+      let commandCompleteSeen = false;
+      for (let i = 0; i < 40; i++) {
+        const cur = (await request('GET', '/api/system/status')).body;
+        if (cur.restart.state === 'command-complete') { commandCompleteSeen = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(commandCompleteSeen, true, 'non-blocking restart helper should reach command-complete');
+      fs.writeFileSync(restartReceiptFile, JSON.stringify({
+        schema: 1, state: 'failed', phase: 'stop-processor',
+        message: 'Stopping radar processing service. (exit 1).', exitCode: 1, updatedAt: Date.now() + 10
+      }));
+      const preBounceFailed = (await request('GET', '/api/system/status')).body;
+      assert.equal(preBounceFailed.restart.state, 'failed');
+      assert.equal(preBounceFailed.restart.phase, 'stop-processor');
+      assert.equal(preBounceFailed.restart.exitCode, 1);
+      const preBounceSummary = (await request('GET', '/api/system/status?summary=1')).body;
+      assert.equal(preBounceSummary.restart.state, 'failed');
+      assert.equal(preBounceSummary.restart.phase, 'stop-processor');
+    } finally {
+      restartedChild.kill('SIGTERM');
+      await new Promise(resolve => restartedChild.once('exit', resolve));
+    }
     console.log('Configuration API integration tests passed.');
   } finally {
     child.kill('SIGTERM');
