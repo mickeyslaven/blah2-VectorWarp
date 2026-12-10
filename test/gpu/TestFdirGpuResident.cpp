@@ -226,6 +226,96 @@ int main() {
       std::cout << "PASS strict gpu-resident fail-closed backend contract preserved\n";
     }
 
+    // 4) 1-lane RF27 single-CPI pfa=1e-5 >64 clutter taps (~505k cells): tracker=off and tracker=on
+    for (const bool enableTracker : {false, true}) {
+      constexpr uint32_t kRf27Rate = 2000000;
+      constexpr size_t kRf27Samples = 1000000;
+      const std::vector<iq::SignalDefinition> defs = {
+        {"rf27-single", 503000000ULL, kRf27Rate, kRf27Rate, 16},
+      };
+      auto config = make_resident_config(deviceId);
+      config.cpiSeconds = 0.5;
+      config.delayMin = -31;
+      config.delayMax = 1230;
+      config.clutterDelayMin = -31;
+      config.clutterDelayMax = 1230;
+      config.clutterFollowsAmbiguity = true;
+      config.dopplerMin = -400;
+      config.dopplerMax = 400;
+      config.slidingEca.enabled = true;
+      config.slidingEca.minLag = -4;
+      config.slidingEca.maxLag = 4;
+      config.slidingEca.windowMs = 25.0;
+      config.slidingEca.stepMs = 2.5;
+      config.slidingEca.diagonalLoading = 0.001;
+      config.pfa = 1e-5;
+      config.guardCells = 2;
+      config.trainingCells = 6;
+      config.minimumDelay = 5;
+      config.minimumDopplerHz = 15;
+      config.centroidRadius = 6;
+      config.laneWorkers = 1;
+      config.stages = {true, true, enableTracker};
+      config.advanced.detectorIntegrationCpis = 1;
+      config.advanced.detectorIntegrationMotionBins = 0;
+      config.advanced.trackBeforeDetect = false;
+      config.advanced.trackerEnabled = enableTracker;
+      config.residentProductTemplate.emplace();
+      config.residentProductTemplate->tracker.capacity = enableTracker ? 4096u : 0u;
+
+      pipeline::RadarBank bank(kRf27Rate, 2, defs, config);
+      bank.prepareStartup();
+      auto frames = bank.process({
+        make_block("rf27-single", 503000000ULL, 0, kRf27Samples, false),
+      });
+      auto drained = bank.drain();
+      frames.insert(frames.end(), std::make_move_iterator(drained.begin()), std::make_move_iterator(drained.end()));
+      check(frames.size() == 1, "RF27 single-CPI pfa=1e-5 did not emit 1 frame");
+      verify_resident_frame(frames[0], enableTracker ? "rf27/tracker-on" : "rf27/tracker-off");
+      std::cout << "PASS 1-lane RF27 single-CPI pfa=1e-5 >64 clutter taps tracker="
+                << (enableTracker ? "on" : "off") << '\n';
+    }
+
+    // 5) 5-lane >64 clutter taps gpu-resident checkMaps + checkProducts parity
+    {
+      const std::vector<iq::SignalDefinition> defs = {
+        {"res-5-0", 497000000ULL, kRate, kRate, 16},
+        {"res-5-1", 500000000ULL, kRate, kRate, 16},
+        {"res-5-2", 503000000ULL, kRate, kRate, 16},
+        {"res-5-3", 506000000ULL, kRate, kRate, 16},
+        {"res-5-4", 509000000ULL, kRate, kRate, 16},
+      };
+      auto config = make_resident_config(deviceId);
+      config.delayMin = -5;
+      config.delayMax = 120;
+      config.clutterDelayMin = -5;
+      config.clutterDelayMax = 120;
+      config.clutterFollowsAmbiguity = true;
+      config.pfa = 1e-4;
+      config.laneWorkers = 2;
+      config.stages = {true, true, true};
+      config.advanced.detectorIntegrationCpis = 1;
+      config.advanced.detectorIntegrationMotionBins = 0;
+      config.advanced.trackBeforeDetect = false;
+      config.advanced.trackerEnabled = true;
+      config.residentProductTemplate.emplace();
+      config.residentProductTemplate->tracker.capacity = 64;
+
+      pipeline::RadarBank bank(kRate, 2, defs, config);
+      bank.prepareStartup();
+      std::vector<iq::SignalBlock> blocks;
+      blocks.reserve(defs.size());
+      for (const auto& def : defs) {
+        blocks.push_back(make_block(def.id, def.frequencyHz, 0, kCpiSamples, false));
+      }
+      const auto frames = bank.process(std::move(blocks));
+      check(frames.size() == defs.size(), "5-lane >64-tap resident run did not emit 5 frames");
+      for (const auto& frame : frames) {
+        verify_resident_frame(frame, "5-lane/" + frame.illuminatorId);
+      }
+      std::cout << "PASS 5-lane >64-tap gpu-resident checkMaps + checkProducts + execution\n";
+    }
+
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -458,6 +458,37 @@ void startupQualification(const std::string&exe){
     [&]{++resets;});},"Interrupted startup qualification admitted capture");
   check(gate.completed()==3&&settled==3&&!resets,"Rejected startup transaction received credit");
  }
+ {
+  ++cases;Qualification single(2,1);
+  single.control(false,true,0,0,0,false,false,31);
+  single.control(false,true,5,0,0,false,false,31);
+  single.control(false,true,31,0,0,false,false,31);
+  single.control(false,true,8,8,0,true,false,31,31);
+  reject([&]{single.control(false,true,32,0,0,false,false,31);},
+   "Single-CPI untracked negative control exceeded statistical false-alarm bound");
+  reject([&]{single.control(false,true,1,1,0,false,false,31);},
+   "Single-CPI untracked negative control accepted a track");
+  reject([&]{single.control(false,true,1,1,0,true,false,31,0);},
+   "Tracked single-CPI negative control exceeded tentative track bound");
+  reject([&]{single.control(false,true,0,1,0,true,false,31,31);},
+   "Tracked single-CPI negative control accepted detectionless track");
+  reject([&]{single.control(false,true,1,1,1,true,false,31,31);},
+   "Tracked single-CPI negative control accepted confirmed track");
+  Qualification multi(2,8);
+  reject([&]{multi.control(false,true,1,0,0,false,false,31);},
+   "Multi-CPI negative control accepted a false detection");
+  reject([&]{multi.control(false,true,1,1,0,true,false,31,31);},
+   "Multi-CPI tracked negative control accepted a false detection");
+ }
+ {
+  ++cases;
+  std::unique_ptr<Session> cross;
+  std::thread spawner([&]{cross=session(exe,"normal");});
+  spawner.join();
+  const auto v=prepared(*cross,1);
+  check(v.spectrum.data[0].real()>0,"Cross-thread resident session failed after spawner exit");
+  cross->commit(v.trackerToken);cross->published();cross.reset();reaped();
+ }
 }
 void canonicalPresentationCases(const std::string& exe){
  setenv("VECTORWARP_TEST_RESIDENT_MODE","normal",1);

@@ -135,7 +135,7 @@ SlidingEcaMetrics runSlidingEca(
     const int64_t maxLag = int64_t(g.maxLag);
 
     // Fast inner path when all lagged accesses stay strictly inside cpiRef/cpiSurv.
-    if (a - maxLag >= 0 && b - minLag <= N) {
+    if (a >= 0 && b <= N && a - maxLag >= 0 && b - minLag <= N) {
       for (int64_t n = a; n < b; ++n) {
         const std::complex<double> r0 = std::complex<double>(cpiRef[std::size_t(n - minLag)]);
         const std::complex<double> r0c = std::conj(r0);

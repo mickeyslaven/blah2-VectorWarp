@@ -1644,12 +1644,20 @@ function restoreLiveStatusLabel(target, prefix, now = Date.now()) {
 let radarRuntimeCache = null;
 let radarRuntimeReadAt = -Infinity;
 let radarRuntimePending = null;
+let radarRuntimeGeneration = 0;
+
+function invalidateRadarRuntimeConfig() {
+  radarRuntimeGeneration += 1;
+  radarRuntimeCache = null;
+  radarRuntimeReadAt = -Infinity;
+  radarRuntimePending = null;
+}
 
 async function fetchRadarJson(url) {
   // The scheduler already bounds this read to once every two seconds. Do not
   // layer stale-while-revalidate on top or a restarted CPI can remain hidden
   // for another complete cache window.
-  return fetchCachedJsonResource(url, {}, {freshMs: 0, awaitFresh: true});
+  return fetchCachedJsonResource(url, {}, {freshMs: -1, awaitFresh: true});
 }
 
 function radarPresentationUrl(path) {
@@ -2066,12 +2074,15 @@ async function startRadarDisplay(name, render, {url, configure, unavailable, pau
 async function getRadarRuntimeConfig() {
   if (radarRuntimeCache && Date.now() - radarRuntimeReadAt < 2000) return radarRuntimeCache;
   if (!radarRuntimePending) {
+    const generation = radarRuntimeGeneration;
     radarRuntimePending = fetchRadarJson(liveApiUrl('/api/runtime/config')).then(config => {
       if (!config || typeof config !== 'object') throw new Error('Running configuration unavailable');
-      radarRuntimeCache = config;
-      radarRuntimeReadAt = Date.now();
+      if (generation === radarRuntimeGeneration) {
+        radarRuntimeCache = config;
+        radarRuntimeReadAt = Date.now();
+      }
       return config;
-    }).finally(() => { radarRuntimePending = null; });
+    }).finally(() => { if (generation === radarRuntimeGeneration) radarRuntimePending = null; });
   }
   return radarRuntimePending;
 }
@@ -2582,7 +2593,7 @@ function siteSvgMarkup(kind = 'receiver') {
 if (typeof module !== 'undefined')
   module.exports = {configuredApiPort, liveApiUrl,
     recordingDuration, rememberApiPort, radarFrameIntervalMs, startRadarUpdates,
-    startRadarPlot, getRadarRuntimeConfig, radarPresentationUrl, radarFrameUrl,
+    startRadarPlot, getRadarRuntimeConfig, invalidateRadarRuntimeConfig, radarPresentationUrl, radarFrameUrl,
     radarDisplayLanes, radarDisplayUrl, readRadarDisplay, readFederatedRadar, startRadarDisplay,
     readRadarDisplayBundle, readRadarDisplayConfig, readRadarDisplayTruth, ensureRadarDisplayMap, selectedNode,
     discoverApiEndpoint, fetchStatusResource,

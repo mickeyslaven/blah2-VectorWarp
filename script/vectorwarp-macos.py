@@ -130,11 +130,22 @@ class Lifecycle:
         self.logs = self.state / 'logs'
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+    def _node_check_output(self, args, timeout=15, attempts=3, **kwargs):
+        command = [self.node, *args]
+        total_attempts = max(1, int(attempts))
+        for attempt in range(1, total_attempts + 1):
+            try:
+                return subprocess.check_output(command, timeout=timeout, **kwargs)
+            except subprocess.TimeoutExpired:
+                if attempt >= total_attempts:
+                    raise
+                time.sleep(min(2, attempt))
+
     def config_data(self, config_path=None):
         config_path = Path(config_path or self.config).resolve()
         source = "const c=require(process.argv[1]).readConfig(process.argv[2]).config;process.stdout.write(JSON.stringify(c));"
-        return json.loads(subprocess.check_output([self.node, '-e', source,
-            str(self.root / 'api/config-store.js'), str(config_path)], timeout=5))
+        return json.loads(self._node_check_output(['-e', source,
+            str(self.root / 'api/config-store.js'), str(config_path)]))
 
     def kraken_config(self):
         candidate = self.env.get('VECTORWARP_MACOS_KRAKEN_CONFIG')
@@ -405,8 +416,8 @@ process.stdout.write(yaml.dump(c));'''
             host, port = '127.0.0.1', int(self.env['VECTORWARP_MACOS_API_PORT'])
         else:
             source = "const c=require(process.argv[1]).readConfig(process.argv[2]).config;process.stdout.write(JSON.stringify(c.network));"
-            network = json.loads(subprocess.check_output([self.node, '-e', source,
-                str(self.root / 'api/config-store.js'), str(self.config)], timeout=5))
+            network = json.loads(self._node_check_output(['-e', source,
+                str(self.root / 'api/config-store.js'), str(self.config)]))
             host, port = network['ip'], network['ports']['api']
             host = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
         if type(port) is not int or not 0 < port <= 65535:
@@ -416,8 +427,8 @@ process.stdout.write(yaml.dump(c));'''
     def setup_required(self, config_path=None):
         source = ('const store=require(process.argv[1]);'
                   'process.stdout.write(store.readConfig(process.argv[2]).setupRequired?"1":"0")')
-        value = subprocess.check_output([self.node, '-e', source,
-            str(self.root / 'api/config-store.js'), str(config_path or self.config)], timeout=5, text=True)
+        value = self._node_check_output(['-e', source,
+            str(self.root / 'api/config-store.js'), str(config_path or self.config)], text=True)
         return value == '1'
 
     def receiver_types(self):

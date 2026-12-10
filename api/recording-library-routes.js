@@ -10,10 +10,113 @@ const {summarizeTimeline, unavailableRadarSummary, isRadarProductFrame,
   RADAR_SUMMARY_SCHEMA} = require('./recording-timeline.js');
 const {isLocalDeviceRequest, reveal: revealRecording} = require('./recording-share.js');
 
+// Clean disabled-parent and replay-incompatible dependent settings on archived
+// replay profiles so loading a live canonical preset in replay validates cleanly.
+function cleanupReplayProfileDependents(profile, {cleanupDisabledFeatureDependents} = {}) {
+  if (!profile || typeof profile !== 'object') return profile;
+  if (profile.process && typeof profile.process === 'object') {
+    if (typeof cleanupDisabledFeatureDependents === 'function') {
+      const replayTarget = {
+        ...profile,
+        capture: {...(profile.capture || {}), replay: {...(profile.capture?.replay || {}), state: true}}
+      };
+      const cleaned = cleanupDisabledFeatureDependents(replayTarget, {replay: true});
+      if (cleaned?.process && typeof cleaned.process === 'object') {
+        profile.process = cleaned.process;
+      }
+    }
+    const proc = profile.process;
+    const detection = proc.detection && typeof proc.detection === 'object' ? proc.detection : null;
+    const tracker = proc.tracker && typeof proc.tracker === 'object' ? proc.tracker : null;
+    const tbd = detection?.track_before_detect && typeof detection.track_before_detect === 'object' ?
+      detection.track_before_detect : null;
+    const initiate = tracker?.initiate && typeof tracker.initiate === 'object' ? tracker.initiate : null;
+    const clutter = proc.clutter && typeof proc.clutter === 'object' ? proc.clutter : null;
+    const clutterEnabled = clutter?.enable !== false;
+    const fusionMode = proc.surveillance_fusion?.mode ?? 'noncoherent';
+    const coherentFusion = fusionMode === 'coherent_beam_bank' || fusionMode === 'noise_whitened_beam_bank';
+    const detectionEnabled = detection?.enable === true;
+    if (!detectionEnabled) {
+      if (tracker && tracker.enable === true) tracker.enable = false;
+      if (tbd && tbd.enable === true) tbd.enable = false;
+      if (detection && (detection.integration_cpis ?? 1) > 1) detection.integration_cpis = 1;
+    }
+    const trackerEnabled = detectionEnabled && tracker?.enable === true;
+    const tbdEnabled = detectionEnabled && tbd?.enable === true;
+    const tbdMaxCpis = tbd?.max_cpis ?? 8;
+    const integrationCpis = detection?.integration_cpis ?? 1;
+    if (detection && (!detectionEnabled || integrationCpis !== 2) &&
+        (detection.integration_motion_bins ?? 0) > 0) {
+      detection.integration_motion_bins = 0;
+    }
+    if (tbd && !tbdEnabled) {
+      if (tbd.fractional_delay !== undefined) tbd.fractional_delay = false;
+      if (tbd.phase_coherent !== undefined) tbd.phase_coherent = false;
+      if (tbd.dyadic_expiry_observation !== undefined) tbd.dyadic_expiry_observation = false;
+    }
+    if (tbd && tbd.phase_coherent === true && !tbd.phase_coherent_policy) {
+      tbd.phase_coherent = false;
+    }
+    if (tbd && tbd.dyadic_expiry_observation === true &&
+        (!tbdEnabled || tbd.phase_coherent !== true ||
+         tbd.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2' ||
+         tbdMaxCpis !== 8 || !trackerEnabled)) {
+      tbd.dyadic_expiry_observation = false;
+    }
+    if (initiate) {
+      if (initiate.stationary_clutter && typeof initiate.stationary_clutter === 'object' && !trackerEnabled) {
+        initiate.stationary_clutter.enable = false;
+      }
+      // liveCanonicalResident is always false in replay, so doppler_ridge_clutter
+      // cannot remain enabled for coherent fusion replay (or when detection/tracking are off).
+      if (initiate.doppler_ridge_clutter && typeof initiate.doppler_ridge_clutter === 'object' &&
+          (!trackerEnabled || coherentFusion)) {
+        initiate.doppler_ridge_clutter.enable = false;
+      }
+    }
+    const residentCapable = ['auto', 'gpu-resident'].includes(proc.performance?.acceleration ?? 'auto');
+    if (tracker && tracker.beam_tolerance !== undefined &&
+        (!residentCapable || !trackerEnabled || !clutterEnabled || !coherentFusion ||
+         (!tbdEnabled && integrationCpis <= 2))) {
+      delete tracker.beam_tolerance;
+    }
+    if (proc.bearing && typeof proc.bearing === 'object') {
+      if (proc.bearing.enable === true &&
+          (!residentCapable || !trackerEnabled || !clutterEnabled || !coherentFusion ||
+           !tbdEnabled || ![4, 8].includes(tbdMaxCpis))) {
+        proc.bearing.enable = false;
+      }
+      if (proc.bearing.reference_anchor === 'fixed_site_projected' &&
+          (proc.bearing.enable !== true || clutter?.enable !== true ||
+           proc.bearing.method !== 'covariance_mvdr' || fusionMode !== 'coherent_beam_bank')) {
+        delete proc.bearing.reference_anchor;
+      }
+      if (!detectionEnabled && proc.bearing.manifold_recorder &&
+          typeof proc.bearing.manifold_recorder === 'object') {
+        proc.bearing.manifold_recorder.enabled = false;
+      }
+    }
+    if (proc.evidence?.causal_funnel && typeof proc.evidence.causal_funnel === 'object' &&
+        proc.evidence.causal_funnel.enabled === true &&
+        (!residentCapable || !trackerEnabled || !clutterEnabled || proc.multi_illuminator?.enabled === true)) {
+      proc.evidence.causal_funnel.enabled = false;
+    }
+    if (proc.reference_synthesis && typeof proc.reference_synthesis === 'object' &&
+        proc.reference_synthesis.target_protection_enabled === true) {
+      proc.reference_synthesis.target_protection_enabled = false;
+    }
+  }
+  return profile;
+}
+
 function installRecordingLibraryRoutes(app, {
   recordingLibrary, recordingTimeline, recordingPasses, activeRecordingFile,
-  currentProcessor, configWriteOriginAllowed
+  currentProcessor, configWriteOriginAllowed, cleanupReplayProfile,
+  cleanupDisabledFeatureDependents
 }) {
+  const cleanReplayProfile = typeof cleanupReplayProfile === 'function' ?
+    cleanupReplayProfile :
+    doc => cleanupReplayProfileDependents(doc, {cleanupDisabledFeatureDependents});
   const publicRecording = item => {
     const {path: replay_file, ...value} = item;
     return {...value, replay_file};
@@ -102,7 +205,10 @@ function installRecordingLibraryRoutes(app, {
     const channels = timeline?.channels ?? metadata.channels ?? null;
     const legacy = timeline?.replay_profile || null;
     const rawProfile = packaged || legacy;
-    const profile = rawProfile ? require('./config-store').stripLegacyNoOps(JSON.parse(JSON.stringify(rawProfile))) : null;
+    const profile = rawProfile ?
+      cleanReplayProfile(
+        require('./config-store').stripLegacyNoOps(JSON.parse(JSON.stringify(rawProfile)))) :
+      null;
     const source = profile?.capture || {};
     const referenceMode = profile?.process?.reference_synthesis?.mode ||
       (channels > 2 ? 'array_eigenbeam' : 'dedicated');
@@ -230,4 +336,4 @@ function installRecordingLibraryRoutes(app, {
   });
 }
 
-module.exports = {installRecordingLibraryRoutes};
+module.exports = {installRecordingLibraryRoutes, cleanupReplayProfileDependents};

@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const {installRecordingLibraryRoutes} = require('./recording-library-routes');
+const {installRecordingLibraryRoutes, cleanupReplayProfileDependents} = require('./recording-library-routes');
 
 const routes = new Map();
 const app = {get: (route, handler) => routes.set(`GET ${route}`, handler),
@@ -102,6 +102,210 @@ const response = () => ({statusCode: 200, body: null, status(code) { this.status
     assert.equal(legacyEvidenceRes.body.radar_summary.reason, 'no_saved_radar_products');
     assert.equal(legacyEvidenceRes.body.frames_count, 0);
     assert.deepEqual(legacyEvidenceRes.body.frames, []);
+
+    // Archived replay profiles with live canonical doppler_ridge_clutter.enable: true or
+    // disabled parents (tracker.enable: false / tbd.enable: false / detection.enable: false)
+    // must clean dependent settings so validateConfig() passes in replay mode.
+    const canonicalKraken = configurationForReceiver('Kraken');
+    canonicalKraken.capture.device.heimdall.gain_control = 'fixed';
+    canonicalKraken.capture.device.heimdall.gain = 20;
+    canonicalKraken.capture.device.array_geometry = {
+      shape: 'regular_polygon', units: 'm', coordinate_frame: 'array_xy_right_handed',
+      mapping_confirmed: true, geometry_confirmed: true, orientation_confirmed: true,
+      x_axis_bearing_deg_true: 0,
+      bearing_channels: [0, 1, 2, 3, 4],
+      elements: Array.from({length: 5}, (_, i) => ({
+        id: `channel-${i}`, daq_channel: i, receiver_serial: String(1000 + i),
+        position: [Math.cos(2 * Math.PI * i / 5) * 0.2, Math.sin(2 * Math.PI * i / 5) * 0.2, 0]
+      }))
+    };
+    const buildReplayMerged = profileProcess => {
+      const cfg = JSON.parse(JSON.stringify(canonicalKraken));
+      cfg.process = JSON.parse(JSON.stringify(profileProcess));
+      cfg.capture.replay = {
+        ...cfg.capture.replay, state: true, file: legacyIq,
+        sample_rate_hz: 2400000, frequency_hz: 527000000, channel_count: 5,
+        reference_mode: 'array_eigenbeam', reference_channels: [0, 1, 2, 3, 4],
+        surveillance_channels: [0, 1, 2, 3, 4], provenance: 'decision-grade'
+      };
+      return cfg;
+    };
+
+    const canonicalRidgeProcess = JSON.parse(JSON.stringify(canonicalKraken.process));
+    canonicalRidgeProcess.surveillance_fusion = {mode: 'coherent_beam_bank', beams: 12, effective_beam_trials: 12, direct_path_null_db: 0};
+    canonicalRidgeProcess.detection.track_before_detect = {
+      enable: true, max_cpis: 8, motion_bins: 1, fractional_delay: true,
+      phase_coherent: true, phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2',
+      dyadic_expiry_observation: true
+    };
+    canonicalRidgeProcess.tracker.initiate.M = 3;
+    canonicalRidgeProcess.tracker.initiate.N = 17;
+    canonicalRidgeProcess.tracker.delete = 7;
+    canonicalRidgeProcess.tracker.gpu_capacity = 256;
+    canonicalRidgeProcess.tracker.beam_tolerance = 1;
+    canonicalRidgeProcess.tracker.initiate.doppler_ridge_clutter = {
+      enable: true, persistence_cpis: 4, doppler_tolerance_hz: 1.5, minimum_delay_separation_km: 1.5
+    };
+
+    const trackerOffProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    trackerOffProcess.tracker.enable = false;
+    trackerOffProcess.tracker.initiate.stationary_clutter = {enable: true, persistence_cpis: 4};
+    trackerOffProcess.bearing = {...trackerOffProcess.bearing, enable: true, reference_anchor: 'fixed_site_projected'};
+    trackerOffProcess.evidence = {causal_funnel: {enabled: true, epoch_id: 'test-epoch-1', path: '/tmp/cf', max_candidates: 32, max_queue: 8, max_queue_mb: 16, max_file_mb: 8, max_files: 4}};
+
+    const tbdOffProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    tbdOffProcess.detection.track_before_detect.enable = false;
+    tbdOffProcess.detection.integration_cpis = 1;
+    tbdOffProcess.detection.integration_motion_bins = 1;
+    tbdOffProcess.bearing = {...tbdOffProcess.bearing, enable: true};
+
+    const detectionOffProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    detectionOffProcess.detection.enable = false;
+    detectionOffProcess.detection.integration_motion_bins = 1;
+
+    const targetProtectionProcess = JSON.parse(JSON.stringify(canonicalRidgeProcess));
+    targetProtectionProcess.performance = {acceleration: 'gpu'};
+    targetProtectionProcess.reference_synthesis = {
+      ...targetProtectionProcess.reference_synthesis,
+      target_protection_enabled: true, target_protection_beams: 24, target_protection_beam_index: 3
+    };
+
+    for (const [label, rawProc] of [
+      ['canonical-coherent-ridge', canonicalRidgeProcess],
+      ['tracker-disabled', trackerOffProcess],
+      ['tbd-disabled', tbdOffProcess],
+      ['detection-disabled', detectionOffProcess],
+      ['target-protection-replay', targetProtectionProcess]
+    ]) {
+      const replayRoutes = new Map();
+      installRecordingLibraryRoutes(
+        {get: (r, h) => replayRoutes.set(`GET ${r}`, h), post: () => {}, delete: () => {}},
+        {recordingLibrary: {resolve: id => id === 'archived' ? legacyIq : null},
+         recordingTimeline: {load: () => null, loadReplayProfile: () => ({
+           configuration_complete: true,
+           capture: {reference_mode: 'array_eigenbeam', reference_channels: [0, 1, 2, 3, 4], surveillance_channels: [0, 1, 2, 3, 4]},
+           process: rawProc
+         })},
+         recordingPasses: () => [], activeRecordingFile: () => '',
+         currentProcessor: () => null, configWriteOriginAllowed: () => true});
+      const r = response();
+      await replayRoutes.get('GET /api/recordings/:id/replay-profile')({params: {id: 'archived'}}, r, assert.fail);
+      assert.equal(r.statusCode, 200);
+      assert.equal(r.body.profile.process.tracker.initiate.doppler_ridge_clutter.enable, false,
+        `${label}: doppler_ridge_clutter.enable must be cleared for replay`);
+      if (label === 'target-protection-replay') {
+        assert.equal(r.body.profile.process.reference_synthesis.target_protection_enabled, false,
+          'target_protection_enabled must be cleared for replay');
+        // Also simulate recordingReplayProfile() deleting performance before merge
+        delete r.body.profile.process.performance;
+      }
+      const replayMerged = buildReplayMerged(r.body.profile.process);
+      const resCheck = validateConfig(replayMerged);
+      assert.equal(resCheck.valid, true, `${label}: ${resCheck.errors.join('; ')}`);
+    }
+    // Direct helper also cleans in-memory profile for recordingReplayProfile(), including injected cleanup hook.
+    let hookCalled = false;
+    const directCleaned = cleanupReplayProfileDependents({process: JSON.parse(JSON.stringify(targetProtectionProcess))}, {
+      cleanupDisabledFeatureDependents: doc => { hookCalled = true; return doc; }
+    });
+    assert.equal(hookCalled, true);
+    assert.equal(directCleaned.process.tracker.initiate.doppler_ridge_clutter.enable, false);
+    assert.equal(directCleaned.process.reference_synthesis.target_protection_enabled, false);
+
+    // Live server.js recordingReplayProfile() with Kraken + acceleration: 'gpu' + target_protection_enabled: true ->
+    // persisted replay profile validates cleanly when merged in replay mode.
+    await (async () => {
+      const http = require('http');
+      const net = require('net');
+      const {spawn} = require('child_process');
+      const yaml = require('js-yaml');
+      const srvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-replay-srv-'));
+      const srvPorts = await new Promise((resolve, reject) => {
+        const list = [];
+        const srvs = [];
+        (function next() {
+          if (list.length === 11) return Promise.all(srvs.map(s => new Promise(r => s.close(r)))).then(() => resolve(list), reject);
+          const s = net.createServer();
+          s.on('error', reject);
+          s.listen(0, '127.0.0.1', () => { list.push(s.address().port); srvs.push(s); next(); });
+        })();
+      });
+      const srvCfg = JSON.parse(JSON.stringify(canonicalKraken));
+      srvCfg.network.ip = '127.0.0.1';
+      ['api', 'map', 'detection', 'track', 'illuminator', 'bearing', 'manifold', 'causal_funnel', 'timestamp', 'timing', 'iqdata']
+        .forEach((k, idx) => { srvCfg.network.ports[k] = srvPorts[idx]; });
+      srvCfg.save.path = `${path.join(srvDir, 'rec')}/`;
+      srvCfg.save.retention = {...(srvCfg.save.retention || {}), minimum_free_gb: 0};
+      fs.mkdirSync(srvCfg.save.path, {recursive: true});
+      const recFile = path.join(srvCfg.save.path, 'kraken-tp.mchq');
+      fs.writeFileSync(recFile, Buffer.alloc(64));
+      srvCfg.process = JSON.parse(JSON.stringify(targetProtectionProcess));
+      srvCfg.process.tracker.initiate.doppler_ridge_clutter.enable = false;
+      srvCfg.capture.device.heimdall.gain_control = 'fixed';
+      srvCfg.capture.device.heimdall.gain = 20;
+      srvCfg.process.performance = {acceleration: 'gpu'};
+      const srvCfgFile = path.join(srvDir, 'config.yml');
+      fs.writeFileSync(srvCfgFile, yaml.dump(srvCfg));
+      const srvProc = spawn(process.execPath, [path.join(__dirname, 'server.js'), srvCfgFile], {
+        env: {...process.env, BLAH2_SETUP_HOST: '127.0.0.1'},
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      try {
+        for (let i = 0; i < 60; i++) {
+          try {
+            const ok = await new Promise(r => {
+              const req = http.get({host: '127.0.0.1', port: srvPorts[0], path: '/api/system/status', timeout: 500}, res => {
+                res.resume(); r(res.statusCode === 200);
+              });
+              req.on('error', () => r(false));
+            });
+            if (ok) break;
+          } catch (_) {}
+          await new Promise(r => setTimeout(r, 100));
+        }
+        const statusBody = JSON.stringify({
+          input: 'live', state: 'live', receiver: 'Kraken', error: '', file: '',
+          positionSamples: 0, totalSamples: 0, loops: 0, trailingSamples: 0,
+          recording: true, recordingFile: recFile, recordingError: '',
+          recordedSamples: 2400000, sampleRate: 2400000, frequency: 527000000
+        });
+        await new Promise((resolve, reject) => {
+          const req = http.request({
+            host: '127.0.0.1', port: srvPorts[0], path: '/api/processor/status', method: 'POST',
+            headers: {Origin: `http://127.0.0.1:${srvPorts[0]}`, 'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(statusBody)}
+          }, res => { res.resume(); assert.equal(res.statusCode, 204); resolve(); });
+          req.on('error', reject);
+          req.end(statusBody);
+        });
+        for (let i = 0; i < 40 && !fs.existsSync(`${recFile}.replay.json`); i++) {
+          await new Promise(r => setTimeout(r, 25));
+        }
+        const {encodeId} = require('./recording-library');
+        const rpRes = await new Promise((resolve, reject) => {
+          const req = http.get({
+            host: '127.0.0.1', port: srvPorts[0],
+            path: `/api/recordings/${encodeURIComponent(encodeId(path.basename(recFile)))}/replay-profile`
+          }, res => {
+            let raw = ''; res.setEncoding('utf8'); res.on('data', c => { raw += c; });
+            res.on('end', () => resolve({status: res.statusCode, body: JSON.parse(raw)}));
+          });
+          req.on('error', reject);
+        });
+        assert.equal(rpRes.status, 200);
+        assert.equal(rpRes.body.configuration_complete, true, 'live server.js must write packaged replay profile');
+        assert.equal(rpRes.body.profile.process.reference_synthesis.target_protection_enabled, false);
+        const mergedSrvReplay = buildReplayMerged(rpRes.body.profile.process);
+        const srvReplayCheck = validateConfig(mergedSrvReplay);
+        assert.equal(srvReplayCheck.valid, true, srvReplayCheck.errors.join('; '));
+      } finally {
+        if (srvProc.exitCode === null) {
+          srvProc.kill('SIGTERM');
+          await new Promise(r => srvProc.once('exit', r));
+        }
+        fs.rmSync(srvDir, {recursive: true, force: true});
+      }
+    })();
 
     // GET /api/recordings/:id/radar-evidence for clip with saved compact radar products
     const {RecordingTimeline} = require('./recording-timeline');

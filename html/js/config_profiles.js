@@ -267,10 +267,81 @@
     if (mode === 'eight') tbd.max_cpis = 8;
     if (!tbd.enable) {
       if (tbd.fractional_delay !== undefined) tbd.fractional_delay = false;
+      if (tbd.phase_coherent === true) tbd.phase_coherent = false;
     }
+    if ((!tbd.enable || mode === 'four') && tbd.dyadic_expiry_observation === true)
+      tbd.dyadic_expiry_observation = false;
     // Adjacent-CPI integration is supported by CPU and portable GPU paths too.
     // Two-frame presets must not silently switch an FP32 machine to resident.
     return config;
+  }
+
+  function cleanupDisabledFeatureDependents(processConfig, {replay = false} = {}) {
+    if (!object(processConfig)) return processConfig;
+    const detection = object(processConfig.detection) ? processConfig.detection : null;
+    const tbd = detection && object(detection.track_before_detect) ? detection.track_before_detect : null;
+    const tracker = object(processConfig.tracker) ? processConfig.tracker : null;
+    const initiate = tracker && object(tracker.initiate) ? tracker.initiate : null;
+    const bearing = object(processConfig.bearing) ? processConfig.bearing : null;
+
+    if (detection?.enable === false) {
+      if (tracker && tracker.enable === true) tracker.enable = false;
+      if (bearing && object(bearing.manifold_recorder) && ['on', true].includes(bearing.manifold_recorder.enabled))
+        bearing.manifold_recorder.enabled = typeof bearing.manifold_recorder.enabled === 'string' ? 'off' : false;
+      if (tbd && tbd.enable === true) tbd.enable = false;
+    }
+    if (detection && (detection.integration_cpis ?? 1) !== 2 && (detection.integration_motion_bins ?? 0) > 0)
+      detection.integration_motion_bins = 0;
+    if (tracker?.enable === false) {
+      if (initiate && object(initiate.stationary_clutter) && initiate.stationary_clutter.enable === true)
+        initiate.stationary_clutter.enable = false;
+      if (initiate && object(initiate.doppler_ridge_clutter) && initiate.doppler_ridge_clutter.enable === true)
+        initiate.doppler_ridge_clutter.enable = false;
+      if (bearing && bearing.enable === true) bearing.enable = false;
+      if (object(processConfig.evidence?.causal_funnel) && processConfig.evidence.causal_funnel.enabled === true)
+        processConfig.evidence.causal_funnel.enabled = false;
+      if (tbd) {
+        if (!replay && tbd.phase_coherent === true) tbd.phase_coherent = false;
+        if (tbd.dyadic_expiry_observation === true) tbd.dyadic_expiry_observation = false;
+      }
+    }
+    if (tbd) {
+      if (tbd.enable === false) {
+        if (tbd.fractional_delay === true) tbd.fractional_delay = false;
+        if (tbd.phase_coherent === true) tbd.phase_coherent = false;
+        if (tbd.dyadic_expiry_observation === true) tbd.dyadic_expiry_observation = false;
+        if (bearing && bearing.enable === true) bearing.enable = false;
+      } else if (tbd.enable === true) {
+        if (tbd.max_cpis !== undefined && tbd.max_cpis !== 8 && tbd.dyadic_expiry_observation === true)
+          tbd.dyadic_expiry_observation = false;
+        if (tbd.max_cpis !== undefined && ![4, 8].includes(tbd.max_cpis) && bearing && bearing.enable === true)
+          bearing.enable = false;
+      }
+      if ((tbd.phase_coherent === false ||
+          tbd.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2') &&
+          tbd.dyadic_expiry_observation === true)
+        tbd.dyadic_expiry_observation = false;
+    }
+    if (tracker && Object.prototype.hasOwnProperty.call(tracker, 'beam_tolerance')) {
+      if (detection?.enable === false || tracker.enable === false || tbd?.enable !== true ||
+          (tbd.max_cpis !== undefined && ![4, 8].includes(tbd.max_cpis)) ||
+          processConfig.surveillance_fusion?.mode === 'noncoherent')
+        delete tracker.beam_tolerance;
+    }
+    if (initiate && object(initiate.doppler_ridge_clutter) && initiate.doppler_ridge_clutter.enable === true) {
+      const accel = processConfig.performance?.acceleration ?? 'auto';
+      const fusionMode = processConfig.surveillance_fusion?.mode ?? 'noncoherent';
+      const residentRequired = fusionMode === 'noise_whitened_beam_bank' || bearing?.enable === true ||
+        (tracker?.beam_tolerance !== undefined && tracker.beam_tolerance !== 4294967295) ||
+        processConfig.evidence?.causal_funnel?.enabled === true;
+      const residentProducts = (accel === 'gpu-resident' || (accel === 'auto' && residentRequired)) &&
+        fusionMode !== 'noncoherent';
+      const nonCanonical = replay || processConfig.clutter?.enable !== true || tbd?.enable !== true ||
+        (tbd.max_cpis ?? 8) !== 8 || bearing?.enable === true ||
+        processConfig.evidence?.causal_funnel?.enabled === true;
+      if (residentProducts && nonCanonical) initiate.doppler_ridge_clutter.enable = false;
+    }
+    return processConfig;
   }
 
   function processingMode(config) {
@@ -447,6 +518,7 @@
     channelizerPreview, scaleDelayBin, effectiveDelayConfig, legacyDelayReferenceRate,
     detectionProfiles, trackingProfiles, gainMode, applyGainMode, clutterMode, applyClutterMode,
     detectionSensitivity, applyDetectionSensitivity, weakTargetMode, applyWeakTargetMode,
+    cleanupDisabledFeatureDependents,
     temporalConfirmationErrors, temporalConfirmationRequirements,
     applyTrackingProfile, processingMode, applyProcessingMode, applyReceiverProfile, associationGates, assignments};
 });

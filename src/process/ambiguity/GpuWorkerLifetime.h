@@ -8,8 +8,14 @@
 #include <csignal>
 #include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
 #include <poll.h>
+#include <pthread.h>
+#include <spawn.h>
 #include <sstream>
 #include <stdexcept>
 #include <cstdlib>
@@ -17,11 +23,11 @@
 #include <limits>
 #include <string>
 #include <sys/resource.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 #ifdef __APPLE__
 #include <sys/event.h>
-#include <thread>
 #else
 #include <sys/prctl.h>
 #endif
@@ -92,6 +98,123 @@ inline bool protectWorker() {
   setrlimit(RLIMIT_CORE, &noCore);
   return true;
 }
+
+/// Persistent worker-spawning thread so Linux PR_SET_PDEATHSIG binds to a
+/// thread outliving transient caller threads (and dies with the process).
+class Spawner {
+  struct Task {
+    pid_t* pid = nullptr;
+    const char* path = nullptr;
+    const posix_spawn_file_actions_t* actions = nullptr;
+    const posix_spawnattr_t* attributes = nullptr;
+    char* const* argv = nullptr;
+    char* const* envp = nullptr;
+    int result = 0;
+    bool done = false;
+  };
+  struct State {
+    std::mutex mutex;
+    std::condition_variable queueCv, doneCv;
+    std::deque<Task*> queue;
+    bool stop = false;
+    std::unique_ptr<std::thread> thread;
+  };
+  pid_t ownerPid_ = getpid();
+  std::unique_ptr<State> state_;
+
+  void loop() {
+    auto* state = state_.get();
+    for (;;) {
+      Task* task = nullptr;
+      {
+        std::unique_lock<std::mutex> lock(state->mutex);
+        state->queueCv.wait(lock, [&] { return state->stop || !state->queue.empty(); });
+        if (state->queue.empty()) break;
+        task = state->queue.front();
+        state->queue.pop_front();
+      }
+      task->result = posix_spawn(task->pid, task->path, task->actions,
+        task->attributes, task->argv, task->envp);
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        task->done = true;
+      }
+      state->doneCv.notify_all();
+    }
+  }
+
+  struct Registry {
+    std::mutex mutex;
+    std::weak_ptr<Spawner> current;
+  };
+  static Registry& registry() {
+    static Registry state;
+    return state;
+  }
+  static void atForkPrepare() { registry().mutex.lock(); }
+  static void atForkParent() { registry().mutex.unlock(); }
+  static void atForkChild() {
+    registry().current.reset();
+    registry().mutex.unlock();
+  }
+
+public:
+  Spawner() : state_(std::make_unique<State>()) {
+    state_->thread = std::make_unique<std::thread>(&Spawner::loop, this);
+  }
+  Spawner(const Spawner&) = delete;
+  Spawner& operator=(const Spawner&) = delete;
+  ~Spawner() {
+    if (ownerPid_ != getpid()) {
+      // Do not destroy mutex/condition_variable/thread inherited across fork().
+      state_.release();
+      return;
+    }
+    if (!state_) return;
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->stop = true;
+    }
+    state_->queueCv.notify_all();
+    if (state_->thread && state_->thread->joinable()) state_->thread->join();
+  }
+
+  pid_t ownerPid() const noexcept { return ownerPid_; }
+
+  int spawn(pid_t* pid, const char* path,
+      const posix_spawn_file_actions_t* actions,
+      const posix_spawnattr_t* attributes,
+      char* const argv[], char* const envp[]) {
+    if (ownerPid_ != getpid())
+      throw std::runtime_error("Cannot use pre-fork GPU worker spawner after fork");
+    Task task{pid, path, actions, attributes, argv, envp, 0, false};
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->queue.push_back(&task);
+    }
+    state_->queueCv.notify_one();
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    state_->doneCv.wait(lock, [&] { return task.done; });
+    return task.result;
+  }
+
+  static std::shared_ptr<Spawner> acquire() {
+    static std::once_flag atForkOnce;
+    std::call_once(atForkOnce, [] {
+      pthread_atfork(&Spawner::atForkPrepare, &Spawner::atForkParent,
+        &Spawner::atForkChild);
+    });
+    std::lock_guard<std::mutex> lock(registry().mutex);
+    auto instance = registry().current.lock();
+    if (!instance || instance->ownerPid_ != getpid()) {
+      instance = std::make_shared<Spawner>();
+      registry().current = instance;
+    }
+    return instance;
+  }
+};
+
+inline std::shared_ptr<Spawner> spawner() { return Spawner::acquire(); }
 }
 
 // Per-spawn diagnostics require an explicitly authorized offline caller.

@@ -901,3 +901,21 @@ TEST_CASE("wideband transport trace is opt in and bounded without changing outpu
       REQUIRE(workerCount==limit);REQUIRE(parentCount==limit);
     }
 }
+
+TEST_CASE("wideband worker survives creator thread exit via persistent spawner")
+{
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,2,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";options.warmup=true;options.startupMs=2000;options.frameMs=250;
+  std::unique_ptr<blah2::wideband_gpu::Backend> process;
+  std::thread creator([&]{process=blah2::wideband_gpu::createProcess(config,"mock",options);});
+  creator.join();
+  REQUIRE(process);
+  const FloatChannels input(2,std::vector<std::complex<float>>(8,{3.0f,-7.0f}));
+  process->begin(input,16);
+  const auto output=process->finishFrame();
+  REQUIRE(output.size()==1);
+  REQUIRE(output.front().firstInputSample==16);
+  process.reset();
+}

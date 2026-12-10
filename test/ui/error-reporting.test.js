@@ -199,5 +199,89 @@ const procedural = [
   assert.equal(document.querySelector('.report-support button').textContent, 'Report an issue',
     'Settings entry resets dynamically to Report an issue after retry succeeds');
   assert.match(document.querySelector('.report-state').textContent, /stable-id/);
+  document.getElementById('report-dialog').remove();
+
+  // Discard saved report button clears localStorage and reopens fresh context when retained report exists.
+  localStorage.setItem(reports.STORAGE_KEY, JSON.stringify(retained));
+  document.getElementById('settings').textContent = '';
+  let contextCalls = 0;
+  reports.addSettingsEntry(document.getElementById('settings'), async () => ({
+    incident: {code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
+      message: `fresh-${++contextCalls}`, details: {routeName: 'configuration'}},
+    status: status({radar: 'receiving'}), config
+  }));
+  assert.equal(document.querySelector('.report-support button').textContent, 'Retry report');
+  document.querySelector('.report-support button').click();
+  const discardButton = [...document.querySelectorAll('.site-dialog-actions button')]
+    .find(button => button.textContent === 'Discard saved report');
+  assert.ok(discardButton, 'Retained report dialog shows Discard saved report action');
+  await discardButton.onclick();
+  assert.equal(localStorage.getItem(reports.STORAGE_KEY), null);
+  assert.equal(document.querySelector('.report-support button').textContent, 'Report an issue');
+  assert.equal(contextCalls, 1, 'Discarding saved report captures fresh context');
+  assert.equal([...document.querySelectorAll('.site-dialog-actions button')]
+    .find(button => button.textContent === 'Discard saved report'), undefined,
+  'Fresh report dialog does not show Discard saved report');
+  document.querySelector('.site-dialog-actions button').click();
+  assert.equal(JSON.parse(document.querySelector('.report-preview').textContent).runtime.details.routeName,
+    'configuration');
+  document.getElementById('report-dialog').remove();
+
+  // Technical comments survive redaction while actual credentials, emails, IPs, paths, and JSON stay redacted.
+  const techComment = '[USRP] 120s timeout on host CPU with address type=b200 and 204.64 MHz tuning';
+  const cleanedTech = reports.clean(techComment);
+  assert.equal(cleanedTech, techComment, 'Technical USRP/host/address comment is preserved verbatim');
+  const redactedMixed = reports.clean(
+    '[USRP] host CPU failed at 192.168.1.50 for admin@example.com from /Users/alice/secret token=ghp_1234567890abcdef password=mysecret {"api_key":"secret"}');
+  assert.match(redactedMixed, /\[USRP\] host CPU/);
+  assert.doesNotMatch(redactedMixed, /192\.168\.1\.50|admin@example\.com|\/Users\/alice|ghp_1234567890abcdef|mysecret|api_key/);
+
+  // Real USRP B210 /api/system/status payload -> buildReport -> relay.handleRequest round-trip.
+  const usrpStatus = {
+    serverId: 'usrp-srv-1', configRevision: 'sha256:b210abc', loadedRevision: 'sha256:b210abc',
+    radar: 'degraded', processorFresh: true, timestampConnections: 3, uptimeSeconds: 95,
+    processor: {
+      receiver: 'Usrp', model: 'Ettus USRP B210', state: 'live', driverVersion: '4.6.0.0',
+      apiVersion: '4.6.0.0', firmwareVersion: '8.0.0.1', sampleRate: 2000000, frequency: 550000000,
+      channels: 2, totalSamples: 4000000, loops: 4,
+      receiverStartup: {status: 'accepted', readbackAvailable: true, sdk: {stages: {open: true, init: true}}},
+      receiverHealth: {inputQuality: {safe: false, channels: [
+        {channel: 0, sampledComponents: 131072, railFraction: 0.01, p999Fraction: 0.9},
+        {channel: 1, sampledComponents: 131072, railFraction: 0.0, p999Fraction: 0.2}
+      ]}}
+    },
+    restart: {state: 'command-complete'},
+    acceleration: {active: 'cpu', reason: 'Host CPU fallback selected'},
+    system: {os: 'Linux', architecture: 'x86_64', kernel: '6.8.0'},
+    build: {version: '0.1.32', commit: 'b'.repeat(40), package: 'deb'},
+    featureDiagnostics: {processing: {acceleration: 'cpu', clutterAcceleration: 'cpu', configuredCpiMs: 500}}
+  };
+  const usrpConfig = {capture: {fc: 550000000, fs: 2000000,
+    device: {type: 'Usrp', channel_count: 2, address: 'type=b200', serial: 'UHD_SERIAL_REDACTED'}},
+  truth: {adsb: {enabled: false}}};
+  const usrpReport = reports.buildReport({
+    incident: {code: 'MANUAL_REPORT', component: 'support', stage: 'manual', severity: 'degraded',
+      message: 'USRP B210 check', details: {routeName: 'configuration'}},
+    status: usrpStatus, config: usrpConfig, comment: techComment
+  });
+  let outboundIssue = null;
+  const relayResp = await relay.handleRequest(
+    new Request('https://reports.example/v1/reports', {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-VectorWarp-Report': '1'},
+      body: JSON.stringify(usrpReport)
+    }),
+    {GITHUB_TOKEN: 'gh-tok', GITHUB_REPOSITORY: 'owner/repo', REPORT_LABELS: 'bug',
+      REPORT_RATE_LIMITER: {limit: async () => ({success: true})}},
+    {fetch: async (_url, opts) => {
+      outboundIssue = JSON.parse(opts.body);
+      return new Response(JSON.stringify({number: 101, html_url: 'https://github.com/owner/repo/issues/101'}),
+        {status: 201});
+    }, deduplicate: (r, e, f) => relay.createIssue(r, e, f)}
+  );
+  assert.equal(relayResp.status, 201);
+  assert.doesNotMatch(outboundIssue.body, /UHD_SERIAL_REDACTED/);
+  assert.match(outboundIssue.body, /\[USRP\] 120s timeout on host CPU with address type=b200/);
+  assert.match(outboundIssue.body, /\*\*Receiver:\*\* Usrp/);
+  assert.equal(usrpReport.receiver.driverVersion, '4.6.0.0');
   console.log('error reporting UI/client contract passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

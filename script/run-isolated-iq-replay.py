@@ -65,7 +65,8 @@ def validate(products, statuses, args, config):
     if errored and not recovered_errors:
         errors.append("processor reported an unrecovered or explicit-mode error during replay")
     terminal = [frame for frame in products["timing"] if frame.get("captureTerminal") is True]
-    timing = [frame for frame in products["timing"] if frame.get("captureTerminal") is not True]
+    timing = [frame for frame in products["timing"]
+              if frame.get("captureTerminal") is not True and frame.get("cycleEvidenceOnly") is not True]
     if len(timing) != args.expected_cpis:
         errors.append(f"timing count: {len(timing)} != {args.expected_cpis}")
     channels = config["capture"]["device"]["channel_count"]

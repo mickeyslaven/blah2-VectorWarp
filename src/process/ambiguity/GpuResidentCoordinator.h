@@ -695,8 +695,34 @@ public:
      if(state=="ACTIVE"||state=="COASTING")++confirmedTracks;
     }
    }
+   uint32_t allowedSingleCpiFalseAlarms=0;
+   uint64_t allowedSingleCpiTentativeTracks=0;
+   if(!privatePositive_&&config().detector.integrationCpis==1){
+    const auto& c=config();
+    uint64_t eligibleRows=0,eligibleCols=0;
+    for(double v:c.dopplerAxis)if(std::abs(v)>=c.detector.minDoppler)++eligibleRows;
+    const int cols=int(c.delayAxis.size()),guard=int(c.detector.guard),train=int(c.detector.train);
+    for(int j=0;j<cols;++j){
+     if(c.delayAxis[j]<c.detector.minDelay)continue;
+     const int left=std::max(0,j-guard)-std::max(0,j-guard-train);
+     const int right=std::min(cols,j+guard+train+1)-std::min(cols,j+guard+1);
+     if(left+right>0)++eligibleCols;
+    }
+    const double expectedFa=c.detector.pfa*double(eligibleRows*eligibleCols);
+    allowedSingleCpiFalseAlarms=expectedFa<=0.0?0u:uint32_t(std::min<double>(
+     double(eligibleRows*eligibleCols)/20.0,
+     expectedFa+10.0*std::sqrt(expectedFa)+(expectedFa>=0.1?4.0:1.0)));
+    if(c.tracker.enabled&&!privateTrackMature_&&allowedSingleCpiFalseAlarms){
+     const uint64_t multiplicity=Tracker::initiationMultiplicity(
+      c.tracker.cpi,c.tracker.maxAccInit,
+      c.tracker.initiationMode==TrackerInitiationMode::adaptiveGate);
+     allowedSingleCpiTentativeTracks=multiplicity>UINT64_MAX/allowedSingleCpiFalseAlarms?
+      UINT64_MAX:uint64_t(allowedSingleCpiFalseAlarms)*multiplicity;
+    }
+   }
    try{qualification_.control(privatePositive_,privateMature_,prepared_.detectionCount,tracks,
-    confirmedTracks,config().tracker.enabled,privateTrackMature_);}
+    confirmedTracks,config().tracker.enabled,privateTrackMature_,
+    allowedSingleCpiFalseAlarms,allowedSingleCpiTentativeTracks);}
    catch(const std::logic_error& failure){
     std::string detail=" controls frame="+std::to_string(pendingFrame_.consumedSequence)+
      " depth="+std::to_string(config().detector.integrationCpis)+" M="+std::to_string(config().tracker.m)+

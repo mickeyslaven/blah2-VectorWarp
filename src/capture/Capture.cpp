@@ -264,7 +264,7 @@ void Capture::process(const std::vector<IqData *>& buffers,
       }
       if (device && !inputStopped.load()) device->service_recording();
       cli.Post("/api/processor/status", status_json(), "application/json");
-      for (unsigned i=0; i<25 && !stopping.load(); ++i)
+      for (unsigned i=0; i<25 && !stopping.load() && !STOP_SIGNAL; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (device && !deviceStopped) {

@@ -57,11 +57,16 @@ public:
  uint32_t completed()const{return completed_;}
  uint32_t maximumFrames()const{return required_+depth_-1;}
  void control(bool positive,bool mature,uint32_t detections,uint64_t tracks,
-  uint64_t confirmedTracks,bool requireTrack,bool confirmationDue){
+  uint64_t confirmedTracks,bool requireTrack,bool confirmationDue,
+  uint32_t allowedSingleCpiFalseAlarms=0,uint64_t allowedSingleCpiTentativeTracks=0){
   if(!pending())throw std::logic_error("Private qualification control after admission");
   if(confirmedTracks>tracks)throw std::logic_error("Private qualification track counts invalid");
   if(!positive){
-   if(detections||tracks)throw std::logic_error("Private qualification negative control accepted a detection/track");
+   const uint32_t allowedDetections=(depth_==1)?allowedSingleCpiFalseAlarms:0u;
+   const uint64_t allowedTracks=(depth_==1&&requireTrack&&!confirmationDue)?
+    allowedSingleCpiTentativeTracks:0u;
+   if(detections>allowedDetections||confirmedTracks||tracks>allowedTracks||(tracks&&!detections))
+    throw std::logic_error("Private qualification negative control accepted a detection/track");
    if(mature)negative_=true;
   }else if(mature){
    if(!detections||(requireTrack&&confirmationDue&&!confirmedTracks))

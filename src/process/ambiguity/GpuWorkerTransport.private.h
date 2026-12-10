@@ -50,6 +50,7 @@ inline void reap(pid_t process,bool retainReservation,bool offlineDrain=false,bo
 }
 
 class Child {
+ std::shared_ptr<gpu_worker_lifetime::Spawner> spawner_;
  Policy policy_;
  bool profileDrain_=false;
  GpuProcessOptions options_;
@@ -63,7 +64,7 @@ public:
  process_=-1;
  if(shared_){munmap(shared_,size_t(bytes_));
  shared_=nullptr;}if(memory_>=0){close(memory_);
- memory_=-1;}}
+ memory_=-1;}spawner_.reset();}
  Child(const Child&)=delete;
  Child&operator=(const Child&)=delete;
  template<class Prepare>Child(Policy policy,uint64_t bytes,GpuProcessOptions options,Prepare prepare,
@@ -190,7 +191,8 @@ public:
       std::vector<char*> childEnvironmentPointers;
       for (auto& item : childEnvironment) childEnvironmentPointers.push_back(item.data());
       childEnvironmentPointers.push_back(nullptr);
-      const int error = posix_spawn(&process_, executable.c_str(), &actions,
+      spawner_ = gpu_worker_lifetime::spawner();
+      const int error = spawner_->spawn(&process_, executable.c_str(), &actions,
 #ifdef __APPLE__
         &attributes,
 #else

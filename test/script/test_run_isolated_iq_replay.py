@@ -196,6 +196,16 @@ class IsolatedReplay(unittest.TestCase):
                      "illuminator.json", "timing.raw", "timing.json"):
             self.assertTrue((self.args.output / name).is_file(), name)
 
+    def test_cycle_evidence_only_timing_frame_ignored_cleanly(self):
+        self.borrowed_fixture()
+        self.products["timing"].append({
+            "cycleEvidenceOnly": True, "nCpi": 8, "timestamp": 999999999,
+            "processingCycle": {"lastCompletedNCpi": 8, "processing": {"samples": 8}},
+        })
+        result, _, _ = self.execute()
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(result["acceptance"]["capture_cpis"], 8)
+
     def test_exact_nonzero_replay_start_is_configured_and_receipted(self):
         self.args.start_sample = 7
         self.args.recording_samples = 410

@@ -142,10 +142,101 @@ function delayDopplerColorMaximum(grid, floor = 13) {
 }
 
 var lastMaxHoldDisplay = null;
+var pendingMaxHoldDecay = null;
+var maxHoldDecaySave = {saving: false, queuedRate: null};
+var lastLiveRadarFrame = null;
+const MAXHOLD_DECAY_PRESETS = [0, 0.2, 0.5, 1, 2, 5];
 
 function effectiveMaxHoldDecayRate(display) {
   const rate = display?.max_hold_decay_db_per_second;
-  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 20 ? rate : 1;
+  const valid = typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 20;
+  if (pendingMaxHoldDecay !== null) {
+    if (valid && rate === pendingMaxHoldDecay.value &&
+        !maxHoldDecaySave.saving && maxHoldDecaySave.queuedRate === null) {
+      pendingMaxHoldDecay = null;
+      return rate;
+    }
+    if (Date.now() >= pendingMaxHoldDecay.expiresAt &&
+        !maxHoldDecaySave.saving && maxHoldDecaySave.queuedRate === null) {
+      pendingMaxHoldDecay = null;
+    } else {
+      return pendingMaxHoldDecay.value;
+    }
+  }
+  return valid ? rate : 1;
+}
+
+async function persistMaxHoldDecayRate(rate) {
+  if (typeof fetch !== 'function') return false;
+  const configUrl = typeof liveApiUrl === 'function' ? liveApiUrl('/api/config') : '/api/config';
+  const current = await fetch(configUrl, {cache: 'no-store'});
+  if (!current?.ok) throw new Error('Unable to read saved configuration');
+  const etag = current.headers?.get?.('ETag') || current.headers?.get?.('etag');
+  const savedConfig = await current.json();
+  const nextConfig = {...savedConfig,
+    display: {...(savedConfig?.display || {}), max_hold_decay_db_per_second: rate}};
+  const putUrl = typeof liveApiUrl === 'function' ?
+    liveApiUrl('/api/config?restart=false') : '/api/config?restart=false';
+  const headers = {'Content-Type': 'application/json', 'X-VectorWarp-Intent': 'config-write-v1'};
+  if (etag) headers['If-Match'] = etag;
+  const response = await fetch(putUrl, {method: 'PUT', headers, body: JSON.stringify(nextConfig)});
+  if (!response?.ok) throw new Error('Unable to save max-hold decay');
+  return true;
+}
+
+async function queueMaxHoldDecaySave(rate) {
+  if (maxHoldDecaySave.saving) {
+    maxHoldDecaySave.queuedRate = rate;
+    return;
+  }
+  maxHoldDecaySave.saving = true;
+  try {
+    let targetRate = rate;
+    while (targetRate !== null) {
+      maxHoldDecaySave.queuedRate = null;
+      await persistMaxHoldDecayRate(targetRate);
+      if (typeof invalidateRadarRuntimeConfig === 'function')
+        invalidateRadarRuntimeConfig();
+      if (maxHoldDecaySave.queuedRate !== null && maxHoldDecaySave.queuedRate !== targetRate) {
+        targetRate = maxHoldDecaySave.queuedRate;
+      } else {
+        targetRate = null;
+      }
+    }
+    if (pendingMaxHoldDecay) {
+      const now = Date.now();
+      pendingMaxHoldDecay = {value: pendingMaxHoldDecay.value, confirmedAt: now, expiresAt: now + 5000};
+      if (typeof getRadarRuntimeConfig === 'function')
+        void getRadarRuntimeConfig().catch(() => {});
+    }
+  } finally {
+    maxHoldDecaySave.saving = false;
+    if (maxHoldDecaySave.queuedRate !== null) {
+      const nextRate = maxHoldDecaySave.queuedRate;
+      maxHoldDecaySave.queuedRate = null;
+      void queueMaxHoldDecaySave(nextRate).catch(() => {});
+    }
+  }
+}
+
+function syncMaxHoldDecayOptions(select, activeRate) {
+  if (!select || typeof document?.createElement !== 'function') return;
+  const rates = MAXHOLD_DECAY_PRESETS.includes(activeRate) ? MAXHOLD_DECAY_PRESETS :
+    [...MAXHOLD_DECAY_PRESETS, activeRate].sort((left, right) => left - right);
+  const signature = rates.join(',');
+  if (select.dataset.ratesSignature !== signature) {
+    select.dataset.ratesSignature = signature;
+    if (typeof select.replaceChildren === 'function') select.replaceChildren();
+    else if (Array.isArray(select.children)) select.children.length = 0;
+    else select.textContent = '';
+    for (const value of rates) {
+      const option = document.createElement('option');
+      option.value = String(value);
+      option.textContent = value === 0 ? '0 dB/s (Infinite)' : `${value} dB/s`;
+      select.appendChild(option);
+    }
+  }
+  select.value = String(activeRate);
 }
 
 function updateMaxHoldControls(display) {
@@ -162,7 +253,21 @@ function updateMaxHoldControls(display) {
     const status = document.createElement('span');
     status.className = 'maxhold-status';
     status.dataset.maxholdStatus = '';
-    status.title = 'Lower decay holds peaks longer (0 holds indefinitely). Change in Settings → Radar.';
+    status.title = 'Lower decay holds peaks longer (0 holds indefinitely).';
+    const decay = document.createElement('select');
+    decay.className = 'maxhold-decay-select';
+    decay.dataset.maxholdDecay = '';
+    decay.setAttribute?.('aria-label', 'Max-hold decay rate');
+    decay.title = 'Select decay rate in dB/s (persists to display settings).';
+    decay.addEventListener('change', () => {
+      const nextRate = Number(decay.value);
+      if (!Number.isFinite(nextRate) || nextRate < 0 || nextRate > 20) return;
+      pendingMaxHoldDecay = {value: nextRate, confirmedAt: 0, expiresAt: Date.now() + 5000};
+      lastMaxHoldDisplay = {...(lastMaxHoldDisplay || {}), max_hold_decay_db_per_second: nextRate};
+      if (maxHoldState) maxHoldState.rate = nextRate;
+      updateMaxHoldControls(lastMaxHoldDisplay);
+      void queueMaxHoldDecaySave(nextRate).catch(() => {});
+    });
     const clear = document.createElement('button');
     clear.type = 'button';
     clear.className = 'button-secondary';
@@ -170,20 +275,29 @@ function updateMaxHoldControls(display) {
     clear.textContent = 'Clear hold';
     clear.addEventListener('click', () => {
       maxHoldState = null;
-      status.textContent = 'Hold cleared · waiting for next frame';
+      if (lastLiveRadarFrame && lastLiveRadarFrame.channel === selectedIlluminator) {
+        status.textContent = 'Hold cleared';
+        void renderRadarMap(lastLiveRadarFrame.payload);
+      } else {
+        status.textContent = 'Hold cleared · waiting for next frame';
+      }
     });
-    bar.append(status, clear);
+    bar.append(status, decay, clear);
     const scope = host.querySelector('.illuminator-scope-control');
     if (scope) host.insertBefore(bar, scope);
     else host.appendChild(bar);
   }
+  const activeDisplay = display !== undefined ? display : lastMaxHoldDisplay;
+  const rate = pendingMaxHoldDecay !== null ?
+    effectiveMaxHoldDecayRate(activeDisplay) :
+    (maxHoldState?.rate ?? effectiveMaxHoldDecayRate(activeDisplay));
+  const decay = bar.querySelector('[data-maxhold-decay]');
+  if (decay) syncMaxHoldDecayOptions(decay, rate);
   const status = bar.querySelector('[data-maxhold-status]');
   if (status) {
-    const activeDisplay = display !== undefined ? display : lastMaxHoldDisplay;
-    if (!maxHoldState && activeDisplay === null) {
+    if (!maxHoldState && activeDisplay === null && pendingMaxHoldDecay === null) {
       status.textContent = 'Waiting for frames…';
     } else {
-      const rate = maxHoldState?.rate ?? effectiveMaxHoldDecayRate(activeDisplay);
       const mode = rate === 0 ? 'Infinite hold (0 dB/s)' : `Decay: ${rate} dB/s`;
       const frames = maxHoldState?.frames || 0;
       status.textContent = frames ? `${mode} · ${frames} ${frames === 1 ? 'frame' : 'frames'}` : mode;
@@ -481,6 +595,13 @@ async function renderRadarMap(data) {
   // during a transient request and lets startRadarPlot retry this timestamp.
   if (trackerFrame === null ||
       (detectionEnabled && visible.detections && detected === null)) return false;
+  const liveHeatmapGrid = data?.available !== false && Array.isArray(data?.data) && data.data.length > 0 ?
+    data.data : null;
+  const liveColorMax = liveHeatmapGrid ? delayDopplerColorMaximum(liveHeatmapGrid) : null;
+  if (data && typeof data === 'object') {
+    lastLiveRadarFrame = {channel: frameChannel,
+      payload: atomicFrame ? {...atomicFrame, map: {...data}} : {...data}};
+  }
   data = applyClientMaxHold(data, runningConfig.display);
   detection = detected || {delay: [], doppler: []};
   const tracked = trackerOverlay(trackerFrame, runningConfig);
@@ -545,7 +666,7 @@ async function renderRadarMap(data) {
         colorscale: 'Viridis',
         zauto: false,
         zmin: 0,
-        zmax: delayDopplerColorMaximum(data.data),
+        zmax: liveColorMax ?? delayDopplerColorMaximum(data.data),
         showscale: plotPresentation.showScale,
         colorbar: plotPresentation.colorbar,
         type: 'heatmap'
@@ -660,7 +781,7 @@ async function renderRadarMap(data) {
     };
     if (hasHeatmap) {
       trace_update.z = [data.data, [], [], [], [], []];
-      trace_update.zmax = [delayDopplerColorMaximum(data.data), [], [], [], [], []];
+      trace_update.zmax = [liveColorMax ?? delayDopplerColorMaximum(data.data), [], [], [], [], []];
     }
     await Plotly.update('data', trace_update);
     await Plotly.restyle('data', {'marker.color': [adsb.colors]}, [2]);
@@ -699,6 +820,8 @@ function configureMapChannel(context) {
   urlMap = radarDisplayUrl('map', mapPresentationUrl(liveMapPath,
     typeof window === 'undefined' ? 1280 : window.innerWidth), context);
   maxHoldState = null;
+  lastLiveRadarFrame = null;
+  pendingMaxHoldDecay = null;
   updateMaxHoldControls();
   gridSignature = '';
   selectedDelayDopplerTarget = null;

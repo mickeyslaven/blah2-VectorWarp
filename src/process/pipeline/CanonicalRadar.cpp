@@ -551,10 +551,10 @@ struct RadarBank::Context
     detection::validateDopplerRidgeAdmission(residentProductRoute&&!fullResidentCanonical,
       config.trackerDopplerRidge.enabled);
     detection::validateTemporalRouteAdmission(residentProductRoute,
-      config.advanced.trackerBeamToleranceConfigured,
+      config.advanced.trackerEnabled && config.advanced.trackerBeamToleranceConfigured,
       config.advanced.detectorIntegrationCpis>1||config.advanced.trackBeforeDetect,config.stages.tracking);
     track_before_detect::validateBeamHistory(config.advanced.detectorIntegrationCpis,
-      config.advanced.trackerBeamToleranceConfigured?0u:UINT32_MAX);
+      (config.advanced.trackerEnabled && config.advanced.trackerBeamToleranceConfigured)?0u:UINT32_MAX);
     const auto effectiveReferenceMode = conditioning::resolveAtscReferenceMode(
       definition.standard, definition.atscReferenceMode,
       config.offlineReplay, config.arrayReference);
@@ -806,7 +806,8 @@ struct RadarBank::Context
           f.nominalPfa=policy.pfa*f.upstreamSpatialTrials;
           f.familyPfaFraction=phaseCoherent?.5:0.0;
           f.ordinaryPfaFraction=1.0;f.ridge=policy.ridgeBirth;
-        }else if(config.replayPrimaryParity||qualificationObserver||config.accelerationMode!="gpu-resident"||config.advanced.coherentIntegration.enabled)
+        }else if(config.advanced.trackBeforeDetect&&config.advanced.coherentIntegration.enabled&&
+            (config.replayPrimaryParity||qualificationObserver||config.accelerationMode!="gpu-resident"||config.advanced.coherentIntegration.enabled))
           configureResidentProductOwner(frontend, config.advanced);
         frontend.presence = resident::wire::mandatoryPresence(frontend) |
           resident::bit(resident::Section::filtered) |
@@ -2925,7 +2926,8 @@ struct RadarBank::Context
         staged.qualification ? &observedTrials : nullptr, &stages->executor(), &coherentInput);
     };
     const bool canonicalDetector = !result.residentProducts ||
-      ((config.replayPrimaryParity || qualificationObserver || config.accelerationMode != "gpu-resident" ||
+      (config.advanced.trackBeforeDetect && config.advanced.coherentIntegration.enabled &&
+       (config.replayPrimaryParity || qualificationObserver || config.accelerationMode != "gpu-resident" ||
         config.advanced.coherentIntegration.enabled) &&
        usesCanonicalProductOwner(config.advanced));
     // Spatial resident products own serialized detections and private tracker

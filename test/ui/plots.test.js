@@ -353,9 +353,13 @@ const clone = value => JSON.parse(JSON.stringify(value));
           insertBefore(item) { children.push(item); return item; },
           addEventListener(name, fn) { listeners[name] = fn; },
           click() { listeners.click?.(); },
+          dispatchEvent(ev) { listeners[ev.type]?.(); },
+          setAttribute() {},
+          children,
           querySelector(selector) {
             if (selector === '[data-maxhold-status]') return children.find(c => 'maxholdStatus' in (c.dataset || {})) || null;
             if (selector === '[data-maxhold-clear]') return children.find(c => 'maxholdClear' in (c.dataset || {})) || null;
+            if (selector === '[data-maxhold-decay]') return children.find(c => 'maxholdDecay' in (c.dataset || {})) || null;
             return null;
           }};
         return node;
@@ -375,10 +379,127 @@ const clone = value => JSON.parse(JSON.stringify(value));
       const mhBar = maxholdNodes.get('maxhold-controls');
       assert.ok(mhBar, 'Max-hold view mounts live controls bar');
       assert.match(mhBar.querySelector('[data-maxhold-status]').textContent, /Infinite hold \(0 dB\/s\) · 3 frames/);
+      const decaySelect = mhBar.querySelector('[data-maxhold-decay]');
+      assert.ok(decaySelect, 'Max-hold controls include inline decay selector');
+      assert.deepEqual(decaySelect.children.map(o => Number(o.value)), [0, 0.2, 0.5, 1, 2, 5]);
+      assert.equal(decaySelect.value, '0');
+      const decaySaves = [];
+      context.fetch = async (url, options = {}) => {
+        decaySaves.push({url, method: options.method || 'GET', headers: options.headers || {},
+          body: options.body ? JSON.parse(options.body) : null});
+        if (!options.method || options.method === 'GET') {
+          return {ok: true, headers: {get: key => key === 'ETag' ? '"mh-rev-1"' : null},
+            json: async () => clone(running)};
+        }
+        return {ok: true, headers: {get: () => null}, json: async () => ({ok: true})};
+      };
+      decaySelect.value = '2';
+      decaySelect.dispatchEvent({type: 'change'});
+      assert.equal(context.maxHoldState.rate, 2, 'Decay change updates active maxHoldState immediately');
+      assert.match(mhBar.querySelector('[data-maxhold-status]').textContent, /Decay: 2 dB\/s/);
+      // Stale runtime config poll does not clobber pending inline rate selection.
+      context.updateMaxHoldControls({max_hold_decay_db_per_second: 0});
+      assert.equal(decaySelect.value, '2');
+      await new Promise(resolve => setImmediate(resolve));
+      const putSave = decaySaves.find(req => req.method === 'PUT');
+      assert.ok(putSave, 'Inline decay change persists via PUT');
+      assert.equal(putSave.url, '/api/config?restart=false');
+      assert.equal(putSave.headers['If-Match'], '"mh-rev-1"');
+      assert.equal(putSave.body.display.max_hold_decay_db_per_second, 2);
+
+      // Clear hold immediately redraws latest live frame without waiting for a new timestamp.
+      const beforeClearUpdates = calls.length;
       mhBar.querySelector('[data-maxhold-clear]').click();
       assert.equal(context.maxHoldState, null, 'Clear hold button resets accumulated max-hold state');
       assert.match(mhBar.querySelector('[data-maxhold-status]').textContent, /Hold cleared/);
+      await new Promise(resolve => setImmediate(resolve));
+      const clearUpdate = calls.slice(beforeClearUpdates).find(call => call.method === 'update');
+      assert.ok(clearUpdate, 'Clear hold immediately triggers a Plotly.update redraw from lastLiveRadarFrame');
+      assert.deepEqual(clearUpdate.args[1].z[0], [[-40, -40]],
+        'Immediate clear redraw paints live unheld grid instead of stale held peaks');
+
+      // Live-baseline zmax prevents accumulating held peaks from inflating the color ceiling and dimming the plot.
+      context.maxHoldState = null;
+      running.display.max_hold_decay_db_per_second = 0;
+      const cellRow = activeCol => Array.from({length: 100}, (_, col) => col === activeCol ? 25 : 2);
+      const wideFrame = (timestamp, activeCol) => ({
+        schema: 'vectorwarp-radar-display-frame-v1',
+        map: {timestamp, delay: Array.from({length: 100}, (_, col) => col), doppler: [0],
+          data: [cellRow(activeCol)], maxPower: 25},
+        detections: {delay: [], doppler: []}, tracks: {data: []}
+      });
+      await update(wideFrame(3100, 0));
+      await update(wideFrame(3101, 1));
+      await update(wideFrame(3102, 2));
+      const heldUpdate = calls.filter(call => call.method === 'update').at(-1);
+      assert.equal(heldUpdate.args[1].z[0][0].slice(0, 3).every(v => v === 25), true,
+        'Max-hold buffer accumulates all three moving target peaks');
+      assert.equal(heldUpdate.args[1].zmax[0], 13,
+        'Color ceiling uses single live frame baseline (13) instead of inflated held 99th percentile (25)');
+
+      // Rapid 1 -> 0.2 -> 0 decay switches serialize ETag writes and never revert to stale 1 dB/s within cache window.
+      let revCounter = 0;
+      let serverDecayRate = 1;
+      let invalidations = 0;
+      const prevInvalidate = context.invalidateRadarRuntimeConfig;
+      const prevGetRuntime = context.getRadarRuntimeConfig;
+      context.invalidateRadarRuntimeConfig = () => { invalidations++; };
+      running.display.max_hold_decay_db_per_second = 1;
+      context.getRadarRuntimeConfig = async () => ({...clone(running),
+        display: {max_hold_decay_db_per_second: serverDecayRate}});
+      let inFlightPuts = 0;
+      const putSequence = [];
+      let releaseFirstPut;
+      context.fetch = async (_url, options = {}) => {
+        if (!options.method || options.method === 'GET') {
+          const rev = `rev-${revCounter}`;
+          return {ok: true, headers: {get: key => key === 'ETag' ? `"${rev}"` : null},
+            json: async () => ({...clone(running), display: {max_hold_decay_db_per_second: serverDecayRate}})};
+        }
+        inFlightPuts++;
+        assert.equal(inFlightPuts, 1, 'Serialized max-hold PUT queue must never issue concurrent conflicting ETag writes');
+        const body = JSON.parse(options.body);
+        assert.equal(options.headers['If-Match'], `"rev-${revCounter}"`, 'Queued PUT uses latest sequential ETag');
+        if (revCounter === 0) await new Promise(resolve => { releaseFirstPut = resolve; });
+        serverDecayRate = body.display.max_hold_decay_db_per_second;
+        revCounter++;
+        putSequence.push(serverDecayRate);
+        inFlightPuts--;
+        return {ok: true, headers: {get: () => null}, json: async () => ({ok: true})};
+      };
+      context.maxHoldState = null;
+      await update(atomic(3150, [10, -10]));
+      assert.equal(decaySelect.value, '1');
+      decaySelect.value = '0.2';
+      decaySelect.dispatchEvent({type: 'change'});
+      decaySelect.value = '0';
+      decaySelect.dispatchEvent({type: 'change'});
+      assert.equal(decaySelect.value, '0');
+      // Even if a stale cached runtime poll reports 1 while 0.2 is in-flight, decay must NOT revert to 1 or 0.2.
+      context.getRadarRuntimeConfig = async () => ({...clone(running),
+        display: {max_hold_decay_db_per_second: 1}});
+      await update(atomic(3151, [-40, -40]));
+      assert.equal(decaySelect.value, '0', 'Cached stale display cannot revert rapid selection back to 1');
+      assert.equal(context.maxHoldState.rate, 0);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(releaseFirstPut);
+      releaseFirstPut();
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(putSequence, [0.2, 0], 'Queued latest decay rate saves sequentially without 409 conflict');
+      assert.ok(invalidations >= 2, 'Runtime config cache invalidated after each persisted decay write');
+      context.getRadarRuntimeConfig = async () => ({...clone(running),
+        display: {max_hold_decay_db_per_second: serverDecayRate}});
+      await update(atomic(3152, [-40, -40]));
+      assert.equal(decaySelect.value, '0');
+      assert.equal(context.maxHoldState.rate, 0);
+      context.invalidateRadarRuntimeConfig = prevInvalidate;
+      context.getRadarRuntimeConfig = prevGetRuntime;
       context.document = prevDoc;
+
+      // Navigation card for decaying max-hold exists in controller/index.html.
+      const controllerHtml = fs.readFileSync(path.join(__dirname, '../../html/controller/index.html'), 'utf8');
+      assert.match(controllerHtml, /href="\/display\/signal\?view=maxhold"[\s\S]*?Decaying max-hold/);
       // Regression: unavailable / final-products-only map payloads must keep all
       // 6 traces alive with detections, ADS-B, updated/coasting tracks, and Remote ID.
       context.window.vectorwarpMapMode = undefined;

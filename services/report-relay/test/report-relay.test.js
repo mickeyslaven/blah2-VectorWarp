@@ -218,3 +218,23 @@ test('schema accepts 4-part driver/kernel versions, legacy zero measurements, an
   negativeRate.receiver.sampleRateHz = -1;
   assert.throws(() => normalizeReport(negativeRate), /sampleRateHz/);
 });
+
+test('relay preserves benign technical comments while keeping secrets and PII redacted', async () => {
+  const technical = sample({
+    comment: '[USRP] 120s timeout on host CPU with address type=b200 at 204.64 MHz'
+  });
+  const cleanNormalized = normalizeReport(technical);
+  assert.equal(cleanNormalized.comment,
+    '[USRP] 120s timeout on host CPU with address type=b200 at 204.64 MHz');
+  const cleanIssue = githubIssue(cleanNormalized, await reportFingerprint(cleanNormalized),
+    await submissionReceiptId(cleanNormalized));
+  assert.match(cleanIssue.body, /\[USRP\] 120s timeout on host CPU with address type=b200/);
+
+  const mixed = sample({
+    comment: '[USRP] host CPU failed at 10.0.0.8 for ops@example.com serial=UHD123 password=topsecret /Users/dev/key {"token":"secret"}'
+  });
+  const mixedNormalized = normalizeReport(mixed);
+  assert.match(mixedNormalized.comment, /\[USRP\] host CPU/);
+  assert.doesNotMatch(mixedNormalized.comment,
+    /10\.0\.0\.8|ops@example\.com|UHD123|topsecret|\/Users\/dev|\"token\"/);
+});

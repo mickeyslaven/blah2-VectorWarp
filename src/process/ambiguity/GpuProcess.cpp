@@ -381,7 +381,8 @@ std::string queryGpuDriverStatus(const GpuProcessOptions& options) {
     for(auto& item:childEnvironment)childEnvironmentPointers.push_back(item.data());
     childEnvironmentPointers.push_back(nullptr);
     const auto deadline = Clock::now() + std::chrono::milliseconds(options.startupMs);
-    const int error = posix_spawn(&child, executable.c_str(), &actions,
+    auto querySpawner = gpu_worker_lifetime::spawner();
+    const int error = querySpawner->spawn(&child, executable.c_str(), &actions,
 #ifdef __APPLE__
       &attributes,
 #else

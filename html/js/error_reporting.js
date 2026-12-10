@@ -31,7 +31,7 @@
     syncState: ['failed', 'partial', 'indeterminate'], receiptState: ['failed'],
     terminationSignal: ['none', 'SIGINT', 'SIGTERM', 'SIGKILL'], driverState: ['failed'],
     errorClass: ['permission', 'timeout', 'disconnected', 'invalid-response', 'device-busy', 'unavailable'],
-    writeStage: ['write', 'fsync', 'rename'], routeName: ['status', 'config', 'restart']
+    writeStage: ['write', 'fsync', 'rename'], routeName: ['status', 'config', 'configuration', 'restart']
   }).map(([key, values]) => [key, new Set(values)]));
   const incidentTracker = {active: null, generations: new Map()};
   const memory = new Map();
@@ -52,9 +52,13 @@
       .replace(IPV6_PATTERN, '[IP redacted]')
       .replace(/\b(?:authorization\s*[:=]\s*)?bearer\s+[A-Za-z0-9._~+\/-]+={0,2}/gi, 'Bearer [redacted]')
       .replace(/\b(?:authorization\s*[:=]\s*)?basic\s+[A-Za-z0-9+/]+={0,2}/gi, 'Basic [redacted]')
-      .replace(/\{[^}\r\n]{0,1024}\}/g, '[structured text redacted]')
-      .replace(/\[[^\]\r\n]{0,512}\]/g, '[structured text redacted]')
-      .replace(/["'“”]?(?:serial(?:[\s_-]*number)?|access[_-]?token(?:value)?|api[_-]?key|token|password|secret|hostname|host|endpoint|address|aircraft[\s_-]*hex|hex|icao|callsign|flight)["'“”]?\s*(?::|=|\s)\s*(?:["“](?:\\.|[^"”\\])*["”]|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      .replace(/\{(?=[^}\r\n]*(?:["']|:))[^}\r\n]{0,1024}\}/g, '[structured text redacted]')
+      .replace(/\[(?=[^\]\r\n]*(?:["']|\b\w+\s*:))[^\]\r\n]{0,512}\]/g, '[structured text redacted]')
+      .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16})\b/g,
+        '[sensitive value redacted]')
+      .replace(/["'“”]?(?:access[_-]?token(?:value)?|api[_-]?key|password|secret)["'“”]?\s*(?::|=|\s)\s*(?:["“](?:\\.|[^"”\\])*["”]|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+        '[sensitive value redacted]')
+      .replace(/["'“”]?(?:serial(?:[\s_-]*number)?|token|hostname|host|endpoint|address|aircraft[\s_-]*hex|hex|icao(?:24)?|callsign|call_sign|flight(?:[\s_-]*number)?)["'“”]?\s*[:=]\s*(?:["“](?:\\.|[^"”\\])*["”]|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
         '[sensitive value redacted]')
       .replace(/["']?(?:lat(?:itude)?|lon(?:gitude)?)["']?\s*[:=]\s*["']?-?\d+(?:\.\d+)?["']?/gi,
         match => `${match.split(/\s*[:=]\s*/)[0]}=[redacted]`)
@@ -323,7 +327,7 @@
     clear(storage); return result.reportId;
   }
   function button(label, className = 'button-secondary') { const value = document.createElement('button'); value.type = 'button'; value.className = className; value.textContent = label; return value; }
-  async function open({incident, status, config, comment = '', report: retainedReport = null}) {
+  async function open({incident, status, config, comment = '', report: retainedReport = null, freshContext = null}) {
     document.getElementById('report-dialog')?.remove();
     const report = normalizeReport(retainedReport || buildReport({incident, status, config, comment}));
     const dialog = document.createElement('dialog'); dialog.id = 'report-dialog'; dialog.className = 'site-dialog report-dialog';
@@ -339,6 +343,7 @@
     const state = document.createElement('p'); state.className = 'report-state'; state.setAttribute('role', 'status');
     const actions = document.createElement('div'); actions.className = 'site-dialog-actions';
     const view = button('View report'); const copy = button('Copy report'); copy.hidden = true;
+    const discard = retainedReport ? button('Discard saved report') : null;
     const cancel = button('Cancel'); const send = button('Send report', 'button-primary');
     const updateComment = () => { report.comment = clean(commentInput.value, 2000); preview.textContent = JSON.stringify(report, null, 2); };
     commentInput.addEventListener('input', updateComment);
@@ -349,9 +354,15 @@
       catch (_) { preview.hidden = false; state.textContent = 'Clipboard access was blocked. Select the report text and copy it manually.'; }
     };
     const close = () => { dialog.close?.(); dialog.remove(); };
+    if (discard) discard.onclick = async () => {
+      clear(); close();
+      if (typeof freshContext === 'function') await open(await freshContext());
+    };
     cancel.onclick = close; dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     send.onclick = async () => { updateComment(); send.disabled = true; state.textContent = 'Sending…'; try { const id = await submit(report); state.textContent = `Report sent. Report ID: ${id}`; send.textContent = 'Sent'; cancel.textContent = 'Close'; } catch (error) { retain(report); state.textContent = `${error.message}. The report is retained in this browser; retry or copy it.`; send.disabled = false; send.textContent = 'Retry'; preview.hidden = false; copy.hidden = false; } };
-    actions.append(view, copy, cancel, send); dialog.append(commentLabel, preview, state, actions); document.body.append(dialog); dialog.showModal?.(); if (!dialog.open) dialog.setAttribute('open', '');
+    if (discard) actions.append(view, copy, discard, cancel, send);
+    else actions.append(view, copy, cancel, send);
+    dialog.append(commentLabel, preview, state, actions); document.body.append(dialog); dialog.showModal?.(); if (!dialog.open) dialog.setAttribute('open', '');
   }
   function addSettingsEntry(container, context) {
     const strip = document.createElement('section'); strip.className = 'report-support'; strip.innerHTML = '<div><strong>Having trouble with VectorWarp?</strong><span>Send a sanitized diagnostic report.</span></div>';
@@ -359,7 +370,10 @@
     send.dataset.reportEntry = '';
     send.onclick = () => {
       const retainedReport = pending();
-      open(retainedReport ? {report: retainedReport} : context());
+      if (retainedReport) { open({report: retainedReport, freshContext: context}); return; }
+      const next = context();
+      if (next && typeof next.then === 'function') void next.then(resolved => open(resolved));
+      else open(next);
     };
     strip.append(send); container.append(strip); return strip;
   }

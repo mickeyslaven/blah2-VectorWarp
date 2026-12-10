@@ -222,5 +222,68 @@ try {
   const description = delaySampleDescription(mixed);
   assert.match(description, /limits scale automatically/);
   assert.match(description, /lane-1: -512–1024 bins/);
+
+  // Narrow Doppler grid in multi-illuminator mode validates against lane sample rates,
+  // not raw capture.fs (30.72 MS/s @ 0.5s CPI @ ±200 Hz -> corr=76417 exceeds raw 65535,
+  // while 6.144 MS/s lane -> corr=15283 <= 65535).
+  const narrowMulti = clone(config);
+  narrowMulti.capture.fs = 30720000;
+  narrowMulti.process.data.cpi = 0.5;
+  narrowMulti.process.delay_reference_sample_rate_hz = 2000000;
+  narrowMulti.process.ambiguity = {delayMin: -10, delayMax: 400, dopplerMin: -200, dopplerMax: 200};
+  narrowMulti.process.clutter = {enable: true, followAmbiguity: true};
+  narrowMulti.process.detection.minDelay = 5;
+  narrowMulti.process.multi_illuminator = {
+    enabled: true,
+    illuminators: [{
+      id: 'atsc-narrow', enabled: true, standard: 'ATSC',
+      frequency_hz: narrowMulti.capture.fc, occupied_bandwidth_hz: 5380000,
+      output_sample_rate_hz: 6144000, filter_taps_per_phase: 48, transmitter: config.location.tx
+    }]
+  };
+  const narrowResult = validateConfig(narrowMulti);
+  assert.equal(narrowResult.valid, true, narrowResult.errors.join('; '));
+
+  // Negative control 1: per-lane 2-3-5 smooth next_hamming FFT > 65535 (even when raw sum <= 65535).
+  // 2.4 MS/s * 0.5s = 1,200,000 samples; doppler -18..18 -> 19 bins -> corr=63157; delayMax=600@2MS/s -> 720 -> 63157+720=63877,
+  // wait: 64800 is 2^5 * 3^4 * 5^2 (largest smooth <= 65535), so required = 64801..65535 fails smooth next_hamming!
+  const nonSmoothLane = clone(narrowMulti);
+  nonSmoothLane.capture.fs = 2400000;
+  nonSmoothLane.process.ambiguity = {delayMin: -10, delayMax: 1370, dopplerMin: -18, dopplerMax: 18};
+  nonSmoothLane.process.multi_illuminator.illuminators[0].output_sample_rate_hz = 2400000;
+  nonSmoothLane.process.multi_illuminator.illuminators[0].occupied_bandwidth_hz = 2000000;
+  const nonSmoothResult = validateConfig(nonSmoothLane);
+  assert.equal(nonSmoothResult.valid, false, 'non-smooth correlation FFT (>64800 -> >65535) must fail');
+
+  // Negative control 2: per-lane bins >= fft.
+  const binsOverflowLane = clone(narrowMulti);
+  binsOverflowLane.capture.fs = 6144000;
+  binsOverflowLane.process.data.cpi = 0.25;
+  binsOverflowLane.process.delay_reference_sample_rate_hz = 6144000;
+  binsOverflowLane.process.ambiguity = {delayMin: -2000, delayMax: 2100, dopplerMin: -375, dopplerMax: 375};
+  binsOverflowLane.process.detection.minDelay = 0;
+  // samples=1536000, dopplers=189, corr=8126? Let's use smaller corr: doppler -1600..1600 -> 801 bins -> corr=1917 -> required=4017 -> fft=4050, bins=4101 >= 4050!
+  binsOverflowLane.process.ambiguity = {delayMin: -2000, delayMax: 2100, dopplerMin: -1600, dopplerMax: 1600};
+  const binsOverflowResult = validateConfig(binsOverflowLane);
+  assert.equal(binsOverflowResult.valid, false, 'bins >= smooth correlation FFT must fail');
+
+  // Negative control 3: per-lane maxAcc * laneCpi * laneCpi > 65535.
+  const maxAccLane = clone(narrowMulti);
+  maxAccLane.process.tracker.initiate.maxAcc = 300000;
+  const maxAccResult = validateConfig(maxAccLane);
+  assert.equal(maxAccResult.valid, false);
+  assert.ok(maxAccResult.errors.some(err => err.includes('maxAcc is too large for this lane CPI')));
+
+  // doppler_ridge_clutter: {enable: false} without subfields is valid; {enable: true} without subfields is invalid;
+  // invalid explicit subfield with enable: false still fails.
+  const ridgeDisabled = clone(narrowMulti);
+  ridgeDisabled.process.tracker.initiate.doppler_ridge_clutter = {enable: false};
+  assert.equal(validateConfig(ridgeDisabled).valid, true, validateConfig(ridgeDisabled).errors.join('; '));
+  const ridgeEnabledMissing = clone(narrowMulti);
+  ridgeEnabledMissing.process.tracker.initiate.doppler_ridge_clutter = {enable: true};
+  assert.equal(validateConfig(ridgeEnabledMissing).valid, false);
+  const ridgeDisabledBadField = clone(narrowMulti);
+  ridgeDisabledBadField.process.tracker.initiate.doppler_ridge_clutter = {enable: false, persistence_cpis: 'bad'};
+  assert.equal(validateConfig(ridgeDisabledBadField).valid, false);
 } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 console.log('Reference-rate delay scaling, physical windows, mixed lanes, UI, defaults and safe migration passed.');

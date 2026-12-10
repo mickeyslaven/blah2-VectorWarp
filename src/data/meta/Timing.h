@@ -153,6 +153,11 @@ public:
     CycleClock::time_point pipelineStart, CycleClock::time_point pipelineEnd,
     CycleClock::time_point publicationEnd) noexcept;
   void complete_processing_cycle(CycleClock::time_point end) noexcept;
+  void record_drained_processing_cycle(CycleClock::time_point start,
+    CycleClock::time_point pipelineStart, CycleClock::time_point pipelineEnd,
+    CycleClock::time_point publicationEnd) noexcept;
+  void complete_drained_processing_cycle(CycleClock::time_point end) noexcept;
+  uint64_t completed_processing_cycles() const noexcept { return processingCycleMetrics[4].samples; }
   bool processing_evidence_pending() const noexcept { return evidencePending; }
   void begin_processing_evidence(CycleClock::time_point start,
     const CaptureEvidence& capture) noexcept;

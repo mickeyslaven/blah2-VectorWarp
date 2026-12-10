@@ -592,5 +592,67 @@ function page(origin, apiOrigin = origin) {
   assert.match(fdir.labels['live-status'].innerHTML, /RADAR RF DEGRADED/);
   assert.match(fdir.labels['live-status'].title, /acknowledgement failures: 2/);
 
+  // flightLaw === 'direct' renders RADAR CPU FALLBACK with GPU/CPU degradation reason.
+  fdir.state.radar = 'degraded';
+  fdir.state.flightLaw = 'direct';
+  fdir.state.degradationReasons = ['Vulkan pipeline failed; falling back to CPU processor.'];
+  fdir.state.processor = {state: 'live', receiver: 'Usrp'};
+  fdir.state.rfInputQuality = null;
+  fdir.state.evidenceHealth = null;
+  await fdir.context.refreshLiveStatus();
+  assert.match(fdir.labels['live-status'].innerHTML, /RADAR CPU FALLBACK/);
+  assert.match(fdir.labels['live-status'].title, /falling back to CPU processor/);
+
+  // evidenceHealth degradation renders RADAR DEGRADED and surfaces channel errors.
+  fdir.state.flightLaw = 'normal';
+  fdir.state.degradationReasons = [];
+  fdir.state.evidenceHealth = {status: 'degraded', channels: [{errors: ['Covariance matrix non-finite']}]};
+  await fdir.context.refreshLiveStatus();
+  assert.match(fdir.labels['live-status'].innerHTML, /RADAR DEGRADED/);
+  assert.match(fdir.labels['live-status'].title, /Evidence statistics: Covariance matrix non-finite/);
+
+  // USRP inputQuality renders receiver health warning and triggers RADAR RF DEGRADED when >= 65536 samples analyzed.
+  fdir.state.evidenceHealth = null;
+  fdir.state.processorFresh = true;
+  const usrpHealthTarget = {dataset: {}, hidden: true, _children: [],
+    replaceChildren(...children) { this._children = children; },
+    appendChild(child) { this._children.push(child); },
+    get textContent() { return this._children.map(c => c.textContent || '').join(' '); }};
+  fdir.labels['receiver-health-status'] = usrpHealthTarget;
+  fdir.state.processor = {state: 'live', receiver: 'Usrp', receiverHealth: {
+    inputQuality: {safe: false, channels: [
+      {channel: 0, sampledComponents: 131072, gainDb: 70, railFraction: 0.002, p999Fraction: 0.92},
+      {channel: 1, sampledComponents: 131072, gainDb: 50, railFraction: 0.0, p999Fraction: 0.3}
+    ]}
+  }};
+  await fdir.context.refreshLiveStatus();
+  assert.match(fdir.labels['live-status'].innerHTML, /RADAR RF DEGRADED/);
+  assert.match(fdir.labels['live-status'].title, /RF input overloaded or clipping/);
+  assert.equal(usrpHealthTarget.hidden, false);
+  assert.match(usrpHealthTarget.textContent, /Usrp RF input degraded · input 0: gain 70 dB, p99\.9 92\.0%, clipped 0\.2000%/);
+
+  // invalidateRadarRuntimeConfig forces immediate refresh within the 2-second runtime config cache window.
+  let runtimeDecay = 1;
+  let runtimeReads = 0;
+  const rtPage = page('http://radar.local:9876');
+  const prevFetch = rtPage.context.fetch;
+  rtPage.context.fetch = async (url, options = {}) => {
+    const target = new URL(url, 'http://radar.local:9876');
+    if (target.pathname === '/api/runtime/config') {
+      runtimeReads++;
+      return {ok: true, status: 200, text: async () => JSON.stringify({display: {max_hold_decay_db_per_second: runtimeDecay}})};
+    }
+    return prevFetch(url, options);
+  };
+  assert.equal((await rtPage.context.getRadarRuntimeConfig()).display.max_hold_decay_db_per_second, 1);
+  runtimeDecay = 0;
+  assert.equal((await rtPage.context.getRadarRuntimeConfig()).display.max_hold_decay_db_per_second, 1,
+    'Cached runtime config returns prior value within 2s window');
+  assert.equal(runtimeReads, 1);
+  rtPage.context.invalidateRadarRuntimeConfig();
+  assert.equal((await rtPage.context.getRadarRuntimeConfig()).display.max_hold_decay_db_per_second, 0,
+    'Invalidating runtime cache fetches updated display setting immediately');
+  assert.equal(runtimeReads, 2);
+
   console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector, FDIR status and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

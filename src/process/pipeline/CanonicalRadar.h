@@ -77,6 +77,7 @@ struct AdvancedFeatureConfig
   uint32_t detectorIntegrationMotionBins = 0;
   bool trackBeforeDetect = false;
   detection::CoherentIntegrationConfig coherentIntegration;
+  bool trackerEnabled = true;
   bool trackerBeamToleranceConfigured = false;
   bool trackerGpuCapacityConfigured = false;
   // Resolved normalized tracking policy; independent of ingress arrangement.
@@ -94,7 +95,8 @@ void validateAdvancedFeatures(const AdvancedFeatureConfig& config);
 inline bool requiresResidentProducts(const AdvancedFeatureConfig& config)
 {
   return config.surveillanceFusionMode == "noise_whitened_beam_bank" ||
-    config.bearing || config.trackerBeamToleranceConfigured || config.residentDiagnostics;
+    config.bearing || (config.trackerEnabled && config.trackerBeamToleranceConfigured) ||
+    config.residentDiagnostics;
 }
 
 // The causal policy has one detector/tracker owner even with phase disabled:
