@@ -681,7 +681,7 @@ void observedPopulationParity(Fixture& fixture){
    require(!passes||metrics.cfarCount>0,"Observed population fixture never accepted its positive control");
   }
   const auto rejectCount=[&](uint32_t count){
-   auto& metadata=stage.metadataBuffer();metadata.invalidate(0,metadata.bytes);
+   auto& metadata=stage.metadataHostBuffer();metadata.invalidate(0,metadata.bytes);
    static_cast<uint32_t*>(metadata.mapped)[63]=count;metadata.flush(63*4,4);
    std::string reason;try{stage.copyOutputs(out);}catch(const std::runtime_error& e){reason=e.what();}
    require(reason.find("GPU observed CFAR population differs from executed tests evaluatedCells=")==0&&
