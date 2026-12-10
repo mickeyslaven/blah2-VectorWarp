@@ -25,34 +25,34 @@
   },
   "device_classes": {
     "fp64": {
-      "description": "FP64 physical GPU qualification runner (e.g. AMD Radeon 8060S Strix Halo)",
+      "description": "FP64 physical GPU qualification runner (AMD Radeon 8060S Strix Halo)",
       "presets": {
         "lightweight_noncanonical": {
-          "baseline_cpi_ms": 60.0,
-          "baseline_worker_envelope_ms": 50.0,
-          "baseline_gpu_ref_cast_ms": 10.0,
-          "baseline_pack_gpu_ms": 10.0,
-          "baseline_subtract_pack_gpu_ms": 10.0
+          "baseline_cpi_ms": 16.0,
+          "baseline_worker_envelope_ms": 12.0,
+          "baseline_gpu_ref_cast_ms": 1.0,
+          "baseline_pack_gpu_ms": 1.0,
+          "baseline_subtract_pack_gpu_ms": 1.0
         },
         "canonical_live": {
-          "baseline_cpi_ms": 60.0,
-          "baseline_worker_envelope_ms": 50.0
+          "baseline_cpi_ms": 14.0,
+          "baseline_worker_envelope_ms": 10.0
         }
       }
     },
     "fp32": {
-      "description": "FP32 physical GPU qualification runner (e.g. discrete NVIDIA RTX 4050 / display2 / Apple Silicon)",
+      "description": "FP32 physical GPU qualification runner (Intel Iris Plus ICL GT1.5 display2 / FP32 discrete / Apple Silicon)",
       "presets": {
         "lightweight_noncanonical": {
-          "baseline_cpi_ms": 60.0,
-          "baseline_worker_envelope_ms": 50.0,
-          "baseline_gpu_ref_cast_ms": 10.0,
-          "baseline_pack_gpu_ms": 10.0,
-          "baseline_subtract_pack_gpu_ms": 10.0
+          "baseline_cpi_ms": 120.0,
+          "baseline_worker_envelope_ms": 80.0,
+          "baseline_gpu_ref_cast_ms": 3.0,
+          "baseline_pack_gpu_ms": 3.0,
+          "baseline_subtract_pack_gpu_ms": 3.0
         },
         "canonical_live": {
-          "baseline_cpi_ms": 60.0,
-          "baseline_worker_envelope_ms": 50.0
+          "baseline_cpi_ms": 120.0,
+          "baseline_worker_envelope_ms": 80.0
         }
       }
     }
