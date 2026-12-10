@@ -127,5 +127,33 @@ void candidateMergeParity(Context& context){
    "merge near half rounding, Doppler midpoint, stable multi-tile order");
  };
  for(auto test:{positive,overflow,staleStamp,wrongOrdinal,shortBatch,failedBatch,duplicate,overlappingPhases,gappedPhases,unclaimedTail,empty,noAccepted})run(test);
+ {
+  const uint32_t tiles=(cells+127u)/128u;
+  auto dirtyWork=std::make_shared<Buffer>(context,(5ull*cells+tiles)*4,local);
+  Stage stage(context,gpu_postprocess::OrdinaryWinners{metadata,ordinary,layout},capacity,0u,dirtyWork);
+  VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  alloc.commandPool=context.pool;alloc.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;alloc.commandBufferCount=1;
+  VkCommandBuffer cb{};check(vkAllocateCommandBuffers(context.device,&alloc,&cb),"merge dirty-work command");
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};check(vkBeginCommandBuffer(cb,&begin),"merge dirty-work begin");
+  vkCmdUpdateBuffer(cb,metadata.handle,0,post.size()*4,post.data());
+  vkCmdUpdateBuffer(cb,ordinary.handle,0,power.size()*4,power.data());
+  vkCmdFillBuffer(cb,dirtyWork->handle,0,dirtyWork->bytes,0xDEADBEEFu);
+  stage.begin(cb,frame,37,66,support,8);
+  stage.finish(cb);
+  const uint64_t outBytes=stage.outputBuffer().bytes;
+  VkBufferCopy copy{0,0,outBytes};vkCmdCopyBuffer(cb,stage.outputBuffer().handle,download.handle,1,&copy);
+  copy={Stage::accountingByteOffset,outBytes,Stage::accountingBytes};
+  vkCmdCopyBuffer(cb,stage.accountingBuffer().handle,download.handle,1,&copy);
+  VkMemoryBarrier read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};read.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;read.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+  vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&read,0,nullptr,0,nullptr);
+  check(vkEndCommandBuffer(cb),"merge dirty-work end");VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.commandBufferCount=1;submit.pCommandBuffers=&cb;check(vkQueueSubmit(context.queue,1,&submit,context.fence),"merge dirty-work submit");
+  check(vkWaitForFences(context.device,1,&context.fence,VK_TRUE,UINT64_C(10000000000)),"merge dirty-work fence");
+  check(vkResetFences(context.device,1,&context.fence),"merge dirty-work reset");
+  vkFreeCommandBuffers(context.device,context.pool,1,&cb);download.invalidate(0,download.bytes);
+  const auto* o=words(download);
+  require(o[1]==0&&o[2]==1&&o[32+6]==key(-2,2)&&o[32+8]==256,"merge zero-family dirty work buffer must not fabricate detections");
+  require(o[outBytes/4+48]==1,"merge zero-family dirty work ordinary count");
+ }
  std::cout<<"PASS merge: power overlap before centroid, exact keys, stable compaction, reject stale/partial/overlapping or gapped phase records\n";
 }
