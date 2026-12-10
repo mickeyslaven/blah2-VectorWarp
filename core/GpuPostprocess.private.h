@@ -1220,7 +1220,8 @@ class Stage {
  Buffer& fused_;
  Buffer& scratch_;
  Buffer& staging_;
- std::unique_ptr<Buffer> metadata_;
+ static constexpr uint32_t hostMetaWords=80u,hostObserveWord=80u;
+ std::unique_ptr<Buffer> metadata_,metadataHost_;
  std::unique_ptr<Buffer> integration_,integration32_;
  std::shared_ptr<Buffer> currentPower_,tbdBanks_;
  std::unique_ptr<Buffer> angleHistory_;
@@ -1285,6 +1286,10 @@ class Stage {
      size_t(copy.bytes));
   return true;
  }
+ void downloadMetadataHeader(VkCommandBuffer command){
+  VkBufferCopy metaRead{0,0,uint64_t(hostMetaWords)*4};
+  vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&metaRead);
+ }
 public:
  const auto& evidenceStatus()const{return evidenceStatus_;}
  // Called at a fenced frame boundary. Resident commands are recorded once,
@@ -1292,9 +1297,8 @@ public:
  // CUT counting remains inside the dispatched CFAR kernel after exclusions.
  void observeDetector(bool enabled){
   if(enabled==observeDetector_)return;
-  metadata_->invalidate(59*4,4);
-  static_cast<uint32_t*>(metadata_->mapped)[59]=enabled?1u:0u;
-  metadata_->flush(59*4,4);observeDetector_=enabled;
+  static_cast<uint32_t*>(metadataHost_->mapped)[hostObserveWord]=enabled?1u:0u;
+  metadataHost_->flush(hostObserveWord*4,4);observeDetector_=enabled;
  }
  const gpu_native::Timestamps& evidenceTimes()const{return *timestamps_;}
  double milliseconds(uint32_t stage){return timestamps_->milliseconds(stage);}
@@ -1417,25 +1421,16 @@ public:
     config.integrationDelayMotionBins,config.integrationDopplerMotionBins,uint32_t(config.train));
   if(uint64_t(words.size())*4>context.candidate.properties.limits.maxStorageBufferRange)
    throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED metadata storage range");
-  metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-   productsOnly?(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
-  std::memcpy(metadata_->mapped,words.data(),words.size()*4);
-  metadata_->flush(0,metadata_->bytes);
-  const bool deviceHistory=productsOnly||config.deviceHistory;
+  metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  metadataHost_=std::make_unique<Buffer>(context,uint64_t(hostMetaWords+1u)*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+  std::memset(metadataHost_->mapped,0,size_t(metadataHost_->bytes));
+  std::memcpy(metadataHost_->mapped,words.data(),uint64_t(hostMetaWords)*4);
+  metadataHost_->flush(0,metadataHost_->bytes);
   integration_=std::make_unique<Buffer>(context,powerHistory32_?16ull:uint64_t(layout_.cells)*(tbd?config.integrationCpis:1u)*8,
-   deviceHistory?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-   deviceHistory?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   integration32_=std::make_unique<Buffer>(context,uint64_t(layout_.cells)*(tbd?config.integrationCpis:1u)*4,
-   deviceHistory?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-   deviceHistory?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-  if(!deviceHistory){
-   auto* history=static_cast<double*>(integration_->mapped);
-   std::fill(history,history+layout_.cells*(tbd?config.integrationCpis:1u),std::numeric_limits<double>::quiet_NaN());
-   integration_->flush(0,integration_->bytes);
-   auto* history32=static_cast<float*>(integration32_->mapped);
-   std::fill(history32,history32+layout_.cells*(tbd?config.integrationCpis:1u),std::numeric_limits<float>::quiet_NaN());
-   integration32_->flush(0,integration32_->bytes);
-  }
+   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   currentPower_=(sharedCurrentPower&&sharedCurrentPower->bytes==uint64_t(layout_.cells)*8)?std::move(sharedCurrentPower):std::make_shared<Buffer>(context,uint64_t(layout_.cells)*8,
    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   const uint64_t angleWords=track_before_detect::angleHistoryWords(layout_.cells,
@@ -1453,7 +1448,7 @@ public:
   std::vector<Buffer*> bindings{metadata_.get(),&fused_,&scratch_,integration_.get(),currentPower_.get(),bankBinding,mapBinding,weightBinding,angleHistory_.get(),integration32_.get()};
   if(replayStatistics_)bindings.push_back(replayStatistics_.get());
   if(productsOnly)for(const Buffer* buffer:bindings)
-   if(buffer!=metadata_.get())buffer->requireDeviceLocal("ordinary detection and temporal history");
+   buffer->requireDeviceLocal("ordinary detection and temporal history");
   const auto sources=shaderSources(config.replaySnapshot,tbdLocalSize_);
   const uint32_t tilesPerRow=(columns+127u)/128u;
   useTiled32_=powerHistory32_&&config.detection&&(config.guard+config.train<=254)&&
@@ -1468,23 +1463,24 @@ public:
       (tbd&&(idx==10u||idx==11u||idx==14u))||(tbd&&config.beamCount&&idx==12u));
    kernels_.push_back(need?std::make_unique<Kernel>(context,sources[idx].second.c_str(),bindings):nullptr);
   }
-  if(offsetWords||productsOnly){
+  {
+   Buffer initUpload(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   std::memcpy(initUpload.mapped,words.data(),words.size()*4);
+   initUpload.flush(0,initUpload.bytes);
    gpu_reference::CommandOwner command(context);command.allocate();
    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-   check(vkBeginCommandBuffer(command.command,&begin),"fractional offsets recording");
-   VkMemoryBarrier upload{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-   upload.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;upload.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-   vkCmdPipelineBarrier(command.command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-    0,1,&upload,0,nullptr,0,nullptr);
-   if(productsOnly)appendInputReset(command.command);
-   if(offsetWords)kernels_[10]->append(command.command,{offsetWords,3,0,0,0},tbdLocalSize_);
+   check(vkBeginCommandBuffer(command.command,&begin),"postprocess initialization recording");
+   VkBufferCopy metaInit{0,0,metadata_->bytes};
+   vkCmdCopyBuffer(command.command,initUpload.handle,metadata_->handle,1,&metaInit);
    barrier(command.command);
-   check(vkEndCommandBuffer(command.command),"fractional offsets recording end");
-   ensureContextNotTimedOut(context,"fractional offsets submit");
+   appendInputReset(command.command);
+   if(offsetWords){kernels_[10]->append(command.command,{offsetWords,3,0,0,0},tbdLocalSize_);barrier(command.command);}
+   check(vkEndCommandBuffer(command.command),"postprocess initialization recording end");
+   ensureContextNotTimedOut(context,"postprocess initialization submit");
    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command.command;
-   check(vkQueueSubmit(context.queue,1,&submit,context.fence),"fractional offsets submit");
-   checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "fractional offsets fence"),"fractional offsets fence");
-   check(vkResetFences(context.device,1,&context.fence),"fractional offsets fence reset");
+   check(vkQueueSubmit(context.queue,1,&submit,context.fence),"postprocess initialization submit");
+   checkFenceWait(context, context.fence, waitFenceBounded(context, context.fence, "postprocess initialization fence"),"postprocess initialization fence");
+   check(vkResetFences(context.device,1,&context.fence),"postprocess initialization fence reset");
   }
  }
  const Layout& scratchLayout()const{return layout_;}
@@ -1498,6 +1494,7 @@ public:
  }
  uint32_t expectedTrainingAdds()const{return expectedTrainingAdds_;}
  Buffer& metadataBuffer(){return *metadata_;} // Tracker reads final count before diagnostic reconstruction.
+ Buffer& metadataHostBuffer(){return *metadataHost_;}
  Buffer& integrationBuffer(){return *integration_;} // Rolling power history; remains device resident.
  Buffer& integration32Buffer(){return *integration32_;}
  bool powerHistoryFloat32()const{return powerHistory32_;}
@@ -1519,19 +1516,23 @@ public:
   vkCmdFillBuffer(command,integration32_->handle,0,integration32_->bytes,0x7fc00000u);
   for(Buffer* buffer:{currentPower_.get(),angleHistory_.get(),tbdBanks_.get(),replayStatistics_.get()})
    if(buffer)vkCmdFillBuffer(command,buffer->handle,0,buffer->bytes,0);
-  barrier(command);if(!productsOnly_)hostRead(command);
+  barrier(command);if(!productsOnly_){downloadMetadataHeader(command);barrier(command);hostRead(command);}
  }
  void completeInputReset(){
-  metadata_->invalidate(0,metadata_->bytes);
-  const auto* words=static_cast<const uint32_t*>(metadata_->mapped);
+  metadataHost_->invalidate(0,uint64_t(hostMetaWords)*4);
+  const auto* words=static_cast<const uint32_t*>(metadataHost_->mapped);
   if(words[0]||words[79])throw std::runtime_error("Resident temporal history reset not acknowledged");
   evidenceStatus_={};
  }
  void appendPrepare(VkCommandBuffer command){
-  VkMemoryBarrier observation{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-  observation.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;observation.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-  vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-   0,1,&observation,0,nullptr,0,nullptr);
+  if(!productsOnly_){
+   VkMemoryBarrier observation{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+   observation.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;observation.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+   vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+    0,1,&observation,0,nullptr,0,nullptr);
+   VkBufferCopy obsCopy{hostObserveWord*4,59*4,4};
+   vkCmdCopyBuffer(command,metadataHost_->handle,metadata_->handle,1,&obsCopy);
+  }
   vkCmdFillBuffer(command,metadata_->handle,0,statusWords*4,0);
   vkCmdFillBuffer(command,metadata_->handle,61*4,2*4,0);
   vkCmdFillBuffer(command,metadata_->handle,63*4,4,0);
@@ -1539,6 +1540,11 @@ public:
    vkCmdFillBuffer(command,scratch_.handle,uint64_t(layout_.indices)*4,uint64_t(layout_.cells)*4,0);
    vkCmdFillBuffer(command,scratch_.handle,uint64_t(5u*layout_.cells)*4,16u*4,0);
   }
+  VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  ready.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+  ready.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+  vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+   0,1,&ready,0,nullptr,0,nullptr);
  }
  void append(VkCommandBuffer command,bool levelsFused=false){
   const bool tbd=config_.integrationCpis>2;
@@ -1631,12 +1637,12 @@ public:
   barrier(command);
   timestamps_->end(command,5);
   if(tbd){kernels_[11]->append(command,{1,0,0,0,0});barrier(command);}
-  if(!productsOnly_)hostRead(command);
+  if(!productsOnly_){downloadMetadataHeader(command);barrier(command);hostRead(command);}
  }
  std::array<uint32_t,statusWords> checkStatus(){
-  metadata_->invalidate(0,metadata_->bytes);
+  metadataHost_->invalidate(0,uint64_t(hostMetaWords)*4);
   std::array<uint32_t,statusWords> s{};
-  std::memcpy(s.data(),metadata_->mapped,sizeof(s));
+  std::memcpy(s.data(),metadataHost_->mapped,sizeof(s));
   evidenceStatus_=s;
   if(s[error])throw ClutterRejected("GPU postprocess numeric rejection code="+std::to_string(s[error]));
   const uint32_t motionEcho=track_before_detect::motionEcho({config_.integrationDelayMotionBins,
@@ -1658,7 +1664,7 @@ public:
      s[compactTileCounts]!=passes*((layout_.cells+127u)/128u)||s[compactPrefixTiles]!=s[compactTileCounts]||
      s[compactScatterCells]!=passes*layout_.cells)
    throw std::runtime_error("GPU stable compaction coverage mismatch");
-  const auto* metadata=static_cast<const uint32_t*>(metadata_->mapped);
+  const auto* metadata=static_cast<const uint32_t*>(metadataHost_->mapped);
   if(s[cfarDiagnosticRecords]&&s[cfarDiagnosticRecords]!=(tbd?metadata[61]:s[cfarAccepted]))throw std::runtime_error("GPU CFAR diagnostic coverage mismatch");
   if(s[centroidDiagnosticRecords]&&s[centroidDiagnosticRecords]!=(tbd?metadata[62]:s[centroidKept]))throw std::runtime_error("GPU centroid diagnostic coverage mismatch");
   return s;
@@ -1690,6 +1696,7 @@ public:
   add(scratch_.mapped,size_t(scratch_.bytes),1);
   add(staging_.mapped,size_t(staging_.bytes),1);
   add(metadata_->mapped,size_t(metadata_->bytes),1);
+  add(metadataHost_->mapped,size_t(metadataHost_->bytes),1);
   add(integration_->mapped,size_t(integration_->bytes),1);
   for(size_t i=0;i<ranges.size();++i)for(size_t j=0;j<i;++j)if(ranges[i].first<ranges[j].second&&ranges[j].first<ranges[i].second)
    throw std::invalid_argument("GPU postprocess host buffers overlap");
@@ -1714,7 +1721,7 @@ public:
    copy(request.source,request.target,request.bytes);
   if(out.decisionFlags){
    if(config_.integrationCpis<=1)for(size_t i=0;i<out.decisionFlagCount;++i)out.decisionFlags[i]&=7u;}
-  const auto* words=static_cast<const uint32_t*>(metadata_->mapped);
+  const auto* words=static_cast<const uint32_t*>(metadataHost_->mapped);
   const uint32_t cfarDiagnostic=config_.integrationCpis>2?words[61]:s[cfarAccepted],
    centroidDiagnostic=config_.integrationCpis>2?words[62]:s[centroidKept];
   if(out.cfar)copyDiagnostic(1,out.cfar,cfarDiagnostic);
@@ -1749,6 +1756,8 @@ private:
   barrier(command.command);
   appendStableCompaction(command.command,kernels_,layout_.cells,kind);
   kernels_[7]->append(command.command,{layout_.cells,kind,0,0,0});
+  barrier(command.command);
+  downloadMetadataHeader(command.command);
   barrier(command.command);
   hostRead(command.command);
   check(vkEndCommandBuffer(command.command),"postprocess diagnostic recording");
