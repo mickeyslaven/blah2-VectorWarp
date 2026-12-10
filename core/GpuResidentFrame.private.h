@@ -90,16 +90,40 @@ inline ResidentFrameOutputs::ClutterEnergy decodeClutterEnergy(const std::array<
 }
 inline const char* energyReduceGlsl=R"glsl(
 shared float wgEnergy[128];
-void accumulateEnergy(uint slot,float value){
+void writeEnergyPartial(uint base,uint groups,float value){
  uint lane=gl_LocalInvocationID.x;
  wgEnergy[lane]=value;
  memoryBarrierShared();barrier();
  for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)wgEnergy[lane]+=wgEnergy[lane+stride];memoryBarrierShared();barrier();}
- if(lane==0u){float total=wgEnergy[0];if(total>0.0&&!isnan(total)){
-  uint old=s[slot],assumed;
-  do{assumed=old;old=atomicCompSwap(s[slot],assumed,floatBitsToUint(uintBitsToFloat(assumed)+total));}while(old!=assumed);}}
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ if(lane==0u&&wg<groups){float total=wgEnergy[0];partial[base+wg]=(total>0.0&&!isnan(total)&&!isinf(total))?total:0.0;}
 }
 )glsl";
+inline constexpr char energyReduceSource[]=R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer EnergyPartials { float partial[]; };
+layout(binding=1) buffer Status { uint s[]; };
+layout(push_constant) uniform P { uint ignoredCount; uint partialCount; uint slot; uint unused; int ignored; } p;
+shared float wgEnergy[128];
+void main(){
+ uint lane=gl_LocalInvocationID.x;
+ float sum=0.0;
+ for(uint i=lane;i<p.partialCount;i+=128u){
+  float v=partial[i];
+  if(v>0.0&&!isnan(v)&&!isinf(v))sum+=v;
+ }
+ wgEnergy[lane]=sum;
+ memoryBarrierShared();barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){if(lane<stride)wgEnergy[lane]+=wgEnergy[lane+stride];memoryBarrierShared();barrier();}
+ if(lane==0u){
+  float total=wgEnergy[0];
+  if(total>0.0&&!isnan(total)&&!isinf(total)){
+   float prev=uintBitsToFloat(s[p.slot]);
+   float next=(!isnan(prev)&&!isinf(prev)&&prev>=0.0)?(prev+total):total;
+   if(!isnan(next)&&!isinf(next))s[p.slot]=floatBitsToUint(next);
+  }
+ }
+})glsl";
 // Status is GPU-written coverage, not a count inferred from host submissions.
 // Each workgroup's lane 0 counts its exact covered interval. This also handles
 // dispatch rows, padding, inactive short-batch slots and nonmultiple tails.
@@ -108,6 +132,7 @@ layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Clutter { vec2 ref[]; };
 layout(binding=2) buffer Status { uint s[]; };
+layout(binding=3) writeonly buffer EnergyPartials { float partial[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint unused; uint rotation; int ignored; } p;
 )glsl")+float_float::bitsGlsl+energyReduceGlsl+R"glsl(
 void main(){
@@ -122,7 +147,7 @@ void main(){
   ref[i]=y;
   if((i&127u)==0u)atomicAdd(s[1],min(128u,p.count-i));
  }
- accumulateEnergy(8u,e);
+ writeEnergyPartial(0u,(p.count+127u)/128u,e);
 })glsl";
 const char* referenceSource=referenceSourceStr.c_str();
 inline const std::string referencePackSourceStr=std::string(R"glsl(#version 450
@@ -146,6 +171,7 @@ layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=2) buffer Status { uint s[]; };
+layout(binding=3) writeonly buffer EnergyPartials { float partial[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint first; uint activeCount; uint mapping; } p;
 )glsl")+float_float::bitsGlsl+energyReduceGlsl+R"glsl(
 void main(){
@@ -163,7 +189,7 @@ void main(){
    if((i&127u)==0u)atomicAdd(s[3],min(128u,p.samples*p.activeCount-i));
   }
  }
- accumulateEnergy(9u,e);
+ writeEnergyPartial(0u,(p.count+127u)/128u,e);
 })glsl";
 const char* surveillanceSource=surveillanceSourceStr.c_str();
 inline const std::string subtractSourceStr=std::string(R"glsl(#version 450
@@ -172,6 +198,7 @@ layout(binding=0) buffer Canonical { uvec4 raw[]; };
 layout(binding=1) readonly buffer Estimate { vec2 estimate[]; };
 layout(binding=2) buffer Status { uint s[]; };
 layout(binding=3) readonly buffer Baseline { vec2 baseline[]; };
+layout(binding=4) writeonly buffer EnergyPartials { float partial[]; };
 layout(push_constant) uniform P { uint count; uint samples; uint first; uint mapping; int ignored; } p;
 )glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 void main(){
@@ -188,7 +215,7 @@ void main(){
   raw[at]=uvec4(f64_bits_from_ff(rx),f64_bits_from_ff(ry));
   if((i&127u)==0u)atomicAdd(s[4],min(128u,p.count-i));
  }
- accumulateEnergy(10u,e);
+ writeEnergyPartial(0u,(p.count+127u)/128u,e);
 })glsl";
 const char* subtractSource=subtractSourceStr.c_str();
 inline const std::string surveillancePackSourceStr=std::string(R"glsl(#version 450
@@ -218,13 +245,15 @@ layout(binding=1) readonly buffer Estimate { vec2 estimate[]; };
 layout(binding=2) writeonly buffer Surveillance { vec2 surv[]; };
 layout(binding=3) buffer Status { uint s[]; };
 layout(binding=4) readonly buffer Baseline { vec2 baseline[]; };
+layout(binding=5) writeonly buffer EnergyPartials { float partial[]; };
 layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int first; } p;
 )glsl")+float_float::glsl+energyReduceGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  float e=0.0;
+ uint encoded=uint(p.first),slot=encoded>>16,groups=(p.count+127u)/128u;
  if(i<p.count){
-  uint encoded=uint(p.first),channel=encoded&255u,source=(encoded>>8)&255u,slot=encoded>>16;
+  uint channel=encoded&255u,source=(encoded>>8)&255u;
   uint row=i/p.correlation, r=i-row*p.correlation;
   uvec4 b=raw[source*p.samples+i];
   vec2 base=baseline[slot*p.samples+i], est=estimate[slot*p.samples+i];
@@ -238,7 +267,7 @@ void main(){
   if((i&127u)==0u){uint covered=min(128u,p.count-i);
    atomicAdd(s[4],covered);atomicAdd(s[5],covered);}
  }
- accumulateEnergy(10u,e);
+ writeEnergyPartial(slot*groups,groups,e);
 })glsl";
 const char* subtractPackSource=subtractPackSourceStr.c_str();
 inline const std::string fusionSourceStr=std::string(R"glsl(#version 450
@@ -1016,7 +1045,7 @@ private:
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
   std::shared_ptr<Buffer> canonical,fused,presentationBuffer;
-  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,status,statusReadback,fusionWeights,refinementWeights;
+  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,status,statusReadback,energyPartials,fusionWeights,refinementWeights;
   std::unique_ptr<Buffer> replayRaw,replayReference,replayBank;
   // Stage descriptors/plans die before the canonical and borrowed native storage.
   std::unique_ptr<gpu_reference::Stage> referenceStage;
@@ -1027,7 +1056,7 @@ private:
   // Keep the zero-allocation fast path and allocate dedicated device storage
   // only when the actual postprocess layout requires it.
   std::shared_ptr<Buffer> dedicatedPostprocessScratch;
-  std::unique_ptr<Kernel> referenceCast,referencePack,surveillanceCast,subtract,surveillancePack,subtractPack,fusion,presentationDownsample;
+  std::unique_ptr<Kernel> referenceCast,referencePack,surveillanceCast,subtract,surveillancePack,subtractPack,energyReduce,fusion,presentationDownsample;
   bool fusionTiled=false,fusionLevelsFused=false;
   std::unique_ptr<gpu_native::Timestamps> timestamps;
   gpu_resident::Commands commands; // Destroy commands before anything they reference.
@@ -1062,6 +1091,11 @@ private:
    status=std::make_unique<Buffer>(context,gpu_resident::words*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    if(!owner.canonical_)
     statusReadback=std::make_unique<Buffer>(context,gpu_resident::words*4,host,preferred);
+   const uint64_t refGroups=(uint64_t(g.clutterSamples)+127u)/128u;
+   const uint64_t survBatchGroups=(uint64_t(g.clutterSamples)*channels+127u)/128u;
+   const uint64_t subtractPackBatchGroups=uint64_t(channels)*((uint64_t(config.correlation)*g.doppler+127u)/128u);
+   const uint64_t maxPartials=std::max<uint64_t>({1ull,refGroups,survBatchGroups,subtractPackBatchGroups});
+   energyPartials=std::make_unique<Buffer>(context,maxPartials*sizeof(float),VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
    if(config.replayMaxBytes){
     if(config.replayMaxBytes>resident_replay::byteLimit||!config.postprocess.replaySnapshot||!config.postprocess.detection||!referenceStage)
      throw std::invalid_argument("Resident replay requires bounded captured detector state");
@@ -1085,17 +1119,19 @@ private:
    referenceStage->bind(radarInput(),std::move(sharedAtsc),std::move(sharedRemodScratch));
    Buffer* referenceInput=&referenceStage->referenceBuffer();
    referenceCast=std::make_unique<Kernel>(context,gpu_resident::referenceSource,
-     std::vector<Buffer*>{referenceInput,&clutter->residentReference(),status.get()});
+     std::vector<Buffer*>{referenceInput,&clutter->residentReference(),status.get(),energyPartials.get()});
    referencePack=std::make_unique<Kernel>(context,gpu_resident::referencePackSource,
      std::vector<Buffer*>{&referenceStage->ambiguityReferenceBuffer(),owner.reference_.get(),status.get()});
    surveillanceCast=std::make_unique<Kernel>(context,gpu_resident::surveillanceSource,
-     std::vector<Buffer*>{&radarInput(),&clutter->residentSurveillance(),status.get()});
+     std::vector<Buffer*>{&radarInput(),&clutter->residentSurveillance(),status.get(),energyPartials.get()});
    subtract=std::make_unique<Kernel>(context,gpu_resident::subtractSource,
-     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),status.get(),&clutter->residentBaseline()});
+     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),status.get(),&clutter->residentBaseline(),energyPartials.get()});
    surveillancePack=std::make_unique<Kernel>(context,gpu_resident::surveillancePackSource,
      std::vector<Buffer*>{&radarInput(),owner.surveillance_.get(),status.get()});
    subtractPack=std::make_unique<Kernel>(context,gpu_resident::subtractPackSource,
-     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),owner.surveillance_.get(),status.get(),&clutter->residentBaseline()});
+     std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),owner.surveillance_.get(),status.get(),&clutter->residentBaseline(),energyPartials.get()});
+   energyReduce=std::make_unique<Kernel>(context,gpu_resident::energyReduceSource,
+     std::vector<Buffer*>{energyPartials.get(),status.get()});
    if(config.fusion.mode!=0){
     const uint64_t weightCount=uint64_t(config.fusion.beams)*config.geometry.channels;
     fusionWeights=std::make_unique<Buffer>(context,weightCount*sizeof(std::complex<float>),mapMemory,mapPreferred);
@@ -1211,6 +1247,8 @@ private:
    timestamps->begin(command,5);
    referenceCast->append(command,{n,n,0,uint32_t(rotation),0});
    computeBarrier(command);
+   energyReduce->append(command,{128u,(n+127u)/128u,gpu_resident::referenceEnergy,0u,0});
+   computeBarrier(command);
    timestamps->end(command,5);
    timestamps->begin(command,6);
    referencePack->append(command,{config.correlation*g.doppler,g.range,config.correlation,0,0});
@@ -1232,6 +1270,8 @@ private:
     barrier(command);
     timestamps->begin(command,1);
     surveillanceCast->append(command,{n*channels,n,first,active,int32_t(mapping)});
+    computeBarrier(command);
+    energyReduce->append(command,{128u,(n*channels+127u)/128u,gpu_resident::preClutterEnergy,0u,0});
     barrier(command);
     timestamps->end(command,1);
     if(!owner.canonical_){copyStatusReadback(command);gpu_resident::hostRead(command);}
@@ -1241,6 +1281,8 @@ private:
     barrier(command);
     timestamps->begin(command,2);
     subtract->append(command,{n*active,n,first,mapping,0});
+    computeBarrier(command);
+    energyReduce->append(command,{128u,(n*active+127u)/128u,gpu_resident::postClutterEnergy,0u,0});
     computeBarrier(command);
     // Separate dispatch after a full memory barrier: no in-place read/write race.
     for(uint32_t c=first;c<first+active;++c)
@@ -1260,9 +1302,12 @@ private:
     check(vkBeginCommandBuffer(command,&begin),"resident fused subtraction recording");
     barrier(command);
     timestamps->begin(command,2);
+    const uint32_t live=config.correlation*g.doppler;
     for(uint32_t c=first;c<first+active;++c)
-     subtractPack->append(command,{config.correlation*g.doppler,g.range,config.correlation,n,
+     subtractPack->append(command,{live,g.range,config.correlation,n,
       int32_t(c|(config.surveillanceChannels[c]<<8)|((c-first)<<16))});
+    computeBarrier(command);
+    energyReduce->append(command,{128u,active*((live+127u)/128u),gpu_resident::postClutterEnergy,0u,0});
     if(owner.canonical_)computeBarrier(command);
     else barrier(command);
     timestamps->end(command,2);
@@ -1561,7 +1606,9 @@ public:
   const auto& g=config_.geometry;
   const uint64_t r=uint64_t(g.range)*g.doppler,m=uint64_t(g.doppler)*g.delays;
   const uint64_t ambiguityBytes=(r*(1+g.channels)+2*m*g.channels)*8;
-  const uint64_t lateBytes=uint64_t(g.clutterSamples)*config_.inputChannels*16+m*16+gpu_resident::words*4*(canonical_?1u:2u);
+  const uint64_t maxPartials=std::max<uint64_t>({1ull,(uint64_t(g.clutterSamples)*g.channels+127u)/128u,
+   uint64_t(g.channels)*((uint64_t(config_.correlation)*g.doppler+127u)/128u)});
+  const uint64_t lateBytes=uint64_t(g.clutterSamples)*config_.inputChannels*16+m*16+gpu_resident::words*4*(canonical_?1u:2u)+maxPartials*sizeof(float);
   uint64_t budget=0;
   {std::lock_guard<std::mutex> lock(allocationsMutex);
    budget=deviceAllocations.at(context_.device).budget.deviceLimit();}
