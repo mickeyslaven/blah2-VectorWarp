@@ -35,7 +35,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -163,20 +163,13 @@ jobs:
         if: steps.tag-reuse.outputs.reused != 'true'
         id: brew-deps
         run: |
-          formulae=(cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
-          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
-            missing=()
-            for f in "${formulae[@]}"; do
-              brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f")
-            done
-            ((${#missing[@]} == 0)) || brew install "${missing[@]}"
-            brew list --versions python@3.12 >/dev/null 2>&1 || brew install --skip-link python@3.12
-          else
-            brew install "${formulae[@]}"
-            # Intel runners already link python.org's 3.12 into /usr/local/bin.
-            # The formula uses the explicit Homebrew opt path and needs no links.
-            brew install --skip-link python@3.12
-          fi
+          formulae=(cmake ninja pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
+          [[ "${{ matrix.arch }}" == arm64 ]] && formulae+=(catch2)
+          missing=()
+          for f in "${formulae[@]}"; do brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f"); done
+          ((${#missing[@]} == 0)) || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "${missing[@]}"
+          brew list --versions ccache >/dev/null 2>&1 || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ccache || true
+          brew list --versions python@3.12 >/dev/null 2>&1 || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --skip-link python@3.12
           mkdir -p build/standalone-provenance
           python3 script/resolve-brew-active-version.py --format versions asio cpp-httplib eigen rapidjson vulkan-headers > build/standalone-provenance/header-input-versions.txt
           cp "$(brew --prefix cpp-httplib)/.brew/cpp-httplib.rb" build/standalone-provenance/cpp-httplib-formula.rb

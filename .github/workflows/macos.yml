@@ -131,16 +131,11 @@ jobs:
       - name: Install open-source build dependencies once
         if: steps.reuse.outputs.reused != 'true'
         run: |
-          formulae=(cmake ninja ccache pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
-          if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
-            missing=()
-            for f in "${formulae[@]}"; do
-              brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f")
-            done
-            ((${#missing[@]} == 0)) || brew install "${missing[@]}"
-          else
-            brew install "${formulae[@]}"
-          fi
+          formulae=(cmake ninja pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
+          missing=()
+          for f in "${formulae[@]}"; do brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f"); done
+          ((${#missing[@]} == 0)) || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "${missing[@]}"
+          brew list --versions ccache >/dev/null 2>&1 || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ccache || true
       - name: Pin VkFFT for the common Vulkan stages
         if: steps.reuse.outputs.reused != 'true'
         run: |
@@ -198,18 +193,31 @@ jobs:
               local l="$rlog/$((rseq++)).log"; rcmds+=("$1"); shift; rlogs+=("$l")
               "$@" >"$l" 2>&1 & rpids+=("$!")
             }
-            rrun "processor_replay_test.py" bash -euo pipefail -c 'python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json'
-            rrun "config_runtime_test.py" python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
-            rrun "receiver_sdk_test.py" python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
-            rrun "standalone_driver_probe.py" python3 test/macos/standalone_driver_probe.py \
-              --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
-              --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
-            for i in "${!rpids[@]}"; do
-              echo "--- ${rcmds[$i]} ---"
-              if ! wait "${rpids[$i]}"; then rfail+=("${rcmds[$i]}"); fi
-              cat "${rlogs[$i]}"
-            done
-            ((${#rfail[@]} == 0))
+            if [[ "${RUNNER_NAME:-}" == vectorwarp-* ]]; then
+              rrun "processor_replay_test.py" bash -euo pipefail -c 'python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json'
+              rrun "config_runtime_test.py" python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
+              rrun "receiver_sdk_test.py" python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
+              rrun "standalone_driver_probe.py" python3 test/macos/standalone_driver_probe.py \
+                --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
+                --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+              for i in "${!rpids[@]}"; do
+                echo "--- ${rcmds[$i]} ---"
+                if ! wait "${rpids[$i]}"; then rfail+=("${rcmds[$i]}"); fi
+                cat "${rlogs[$i]}"
+              done
+              ((${#rfail[@]} == 0))
+            else
+              echo "--- processor_replay_test.py ---"
+              VECTORWARP_REPLAY_WORKERS=2 python3 test/recording/processor_replay_test.py --binary build/macos/artifact/bin/blah2 | tee build/macos/processor-replay.json
+              echo "--- config_runtime_test.py ---"
+              python3 test/macos/config_runtime_test.py --gpu-capable --binary build/macos/artifact/bin/blah2
+              echo "--- receiver_sdk_test.py ---"
+              python3 test/macos/receiver_sdk_test.py --binary build/macos/artifact/bin/blah2
+              echo "--- standalone_driver_probe.py ---"
+              python3 test/macos/standalone_driver_probe.py \
+                --worker build/macos/artifact/bin/blah2-gpu-worker --evidence build/macos-driver-probe \
+                --icd-library "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+            fi
           }
           run_kraken_pipeline() {
             set -euo pipefail
@@ -264,8 +272,9 @@ jobs:
             run_track "API and DOM regressions" run_api_regressions
             flush_tracks
           else
-            # 3-core hosted Intel Mac splits into two balanced parallel batches to avoid CPU starvation.
+            # Hosted Intel Mac isolates replay/probe from Kraken C++ compilation to avoid 4-core CPU starvation.
             run_track "Synthetic processor replay and GPU loader probe" run_replay_and_probe
+            flush_tracks
             run_track "Kraken controller build and native USB pipeline simulation" run_kraken_pipeline
             flush_tracks
             run_track "Local lifecycle and endurance replay" run_lifecycle
