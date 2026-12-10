@@ -305,13 +305,13 @@ class CiInputHashesTest(unittest.TestCase):
 
 
 class LinuxBuilderImagesTest(unittest.TestCase):
-    def test_builder_matrix_covers_all_ten_active_linux_release_targets(self):
+    def test_builder_matrix_covers_all_twelve_active_linux_release_targets(self):
         matrix = builders.builder_matrix()
         items = matrix["include"]
-        self.assertEqual(len(items), 10)
+        self.assertEqual(len(items), 12)
         distros = {item["distro"] for item in items}
-        self.assertNotIn("debian12", distros)
-        self.assertNotIn("fedora43", distros)
+        self.assertIn("debian12", distros)
+        self.assertIn("fedora43", distros)
         for item in items:
             self.assertRegex(item["deps_hash"], r"^[0-9a-f]{16}$")
             self.assertRegex(item["deps_sha256"], r"^[0-9a-f]{64}$")

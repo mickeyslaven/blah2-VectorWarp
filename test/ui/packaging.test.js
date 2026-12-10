@@ -226,7 +226,7 @@ const packagingGuide = read('packaging/README.md');
 assert.ok(packagingGuide.includes('x86-64 (amd64 / x86_64)'));
 assert.ok(packagingGuide.includes('ARM64 (arm64 / aarch64)'));
 assert.match(releaseWorkflow, /expected \{len\(expected\)\} package manifests/);
-assert.match(releaseWorkflow, /-eq 10/);
+assert.match(releaseWorkflow, /-eq 12/);
 assert.match(releaseWorkflow, /Stable tags must point to the exact current main commit/);
 assert.match(releaseWorkflow, /Unsigned test packages must be built from the exact current main commit/);
 assert.match(releaseWorkflow, /'version': version, 'source_commit': source_commit\.lower\(\)/);

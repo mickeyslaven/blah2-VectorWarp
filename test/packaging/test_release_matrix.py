@@ -19,8 +19,8 @@ class ReleaseMatrixTest(unittest.TestCase):
             ('ubuntu22.04', 'amd64'), ('ubuntu22.04', 'arm64'),
             ('ubuntu24.04', 'amd64'), ('ubuntu24.04', 'arm64'),
             ('ubuntu26.04', 'amd64'), ('ubuntu26.04', 'arm64'),
-            ('debian13', 'amd64'), ('debian13', 'arm64'),
-            ('fedora44', 'x86_64'), ('fedora44', 'aarch64'),
+            ('debian12', 'arm64'), ('debian13', 'amd64'), ('debian13', 'arm64'),
+            ('fedora43', 'x86_64'), ('fedora44', 'x86_64'), ('fedora44', 'aarch64'),
         }
         matrix = json.loads(subprocess.check_output(["python3", str(ROOT / "script/artifact-plan.py"), "matrix"], text=True))
         actual = {(item["distro"], item["arch"]) for item in matrix["include"]}
@@ -105,8 +105,8 @@ exit 0
             'ubuntu22.04/amd64', 'ubuntu22.04/arm64',
             'ubuntu24.04/amd64', 'ubuntu24.04/arm64',
             'ubuntu26.04/amd64', 'ubuntu26.04/arm64',
-            'debian13/amd64', 'debian13/arm64',
-            'fedora44/x86_64', 'fedora44/aarch64',
+            'debian12/arm64', 'debian13/amd64', 'debian13/arm64',
+            'fedora43/x86_64', 'fedora44/x86_64', 'fedora44/aarch64',
         }.issubset(targets))
         names = {row[0] for row in rows}
         self.assertTrue({'dragonos-focalx-r37.1', 'dragonos-noble-r9',

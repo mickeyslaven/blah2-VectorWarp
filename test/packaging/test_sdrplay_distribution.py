@@ -76,8 +76,8 @@ class DistributionTests(unittest.TestCase):
         expected = [('ubuntu' + version, 'deb', arch)
                     for version in ('22.04', '24.04', '26.04')
                     for arch in ('amd64', 'arm64')]
-        expected += [('debian13', 'deb', 'amd64'), ('debian13', 'deb', 'arm64'),
-                     ('fedora44', 'rpm', 'x86_64'), ('fedora44', 'rpm', 'aarch64')]
+        expected += [('debian12', 'deb', 'arm64'), ('debian13', 'deb', 'amd64'), ('debian13', 'deb', 'arm64'),
+                     ('fedora43', 'rpm', 'x86_64'), ('fedora44', 'rpm', 'x86_64'), ('fedora44', 'rpm', 'aarch64')]
         # Check every active target, not just a count that could hide a missing target.
         self.assertCountEqual([(row['distro'], row['format'], row['arch'])
                                for row in matrix], expected)

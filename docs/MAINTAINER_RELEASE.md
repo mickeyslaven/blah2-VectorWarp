@@ -87,7 +87,7 @@ platform or audit check needs a fix.
      with automatic local-install fallback, warm `vcpkg`/`deps`/`ccache`/Node/Playwright
      caches, overlapped Playwright setup during containerized builds, full CTest
      and 18-case direct replay on representative `ubuntu24.04` and `fedora44`
-     x64+arm64 targets while all 10 distros verify live systemd replay,
+     x64+arm64 targets while all 12 targets verify live systemd replay,
      Chromium UI, folded capability/sandbox checks, and published-package
      upgrade, plus verified same-commit package reuse unless
      `force_rebuild=true`).

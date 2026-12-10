@@ -18,28 +18,76 @@ SPEC.loader.exec_module(plan)
 
 
 class ArtifactPlanTests(unittest.TestCase):
-    def test_retired_legacy_targets_preserve_historical_release_inventory(self):
+    def test_retired_and_reintroduced_targets_preserve_historical_release_inventory(self):
         v0138 = plan.release_filenames('0.1.38')
         v0148 = plan.release_filenames('0.1.48')
         v0149 = plan.release_filenames('0.1.49')
+        v0150 = plan.release_filenames('0.1.50')
+        v0151 = plan.release_filenames('0.1.51')
         self.assertEqual(len(v0138), 11)
         self.assertEqual(len(v0148), 12)
         self.assertEqual(len(v0149), 10)
+        self.assertEqual(len(v0150), 10)
+        self.assertEqual(len(v0151), 12)
         self.assertEqual(v0148 - {name.replace('0.1.38', '0.1.48') for name in v0138},
                          {'vectorwarp-0.1.48-1.fc43.x86_64.rpm'})
+        for retired_ver, files in (('0.1.49', v0149), ('0.1.50', v0150)):
+            self.assertEqual(
+                {name.replace('0.1.48', retired_ver) for name in v0148} - files,
+                {f'vectorwarp_{retired_ver}-1_debian12_arm64.deb',
+                 f'vectorwarp-{retired_ver}-1.fc43.x86_64.rpm'},
+            )
         self.assertEqual(
-            {name.replace('0.1.48', '0.1.49') for name in v0148} - v0149,
-            {'vectorwarp_0.1.49-1_debian12_arm64.deb', 'vectorwarp-0.1.49-1.fc43.x86_64.rpm'},
+            v0151 - {name.replace('0.1.50', '0.1.51') for name in v0150},
+            {'vectorwarp_0.1.51-1_debian12_arm64.deb', 'vectorwarp-0.1.51-1.fc43.x86_64.rpm'},
         )
         active_distros = {row['distro'] for row in plan.matrix()['include']}
-        self.assertEqual(len(plan.matrix()['include']), 10)
-        self.assertNotIn('debian12', active_distros)
-        self.assertNotIn('fedora43', active_distros)
+        self.assertEqual(len(plan.matrix()['include']), 12)
+        self.assertIn('debian12', active_distros)
+        self.assertIn('fedora43', active_distros)
         for arch, version, accepted in (('x64', '43', True), ('arm64', '43', False), ('x64', '44', False)):
             result = subprocess.run(['python3', str(ROOT / 'script/artifact-plan.py'), 'target', 'fedora43',
                 '--format', 'rpm', '--node-arch', arch, '--os-id', 'fedora', '--os-version', version],
                 text=True, capture_output=True)
             self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
+    def test_reintroduction_prior_resolves_only_reviewed_retirement_gap(self):
+        tags = ['v0.1.50', 'v0.1.49', 'v0.1.48', 'v0.1.47', 'v0.1.38']
+        manifest_50 = self.root / 'manifest-50.json'
+        manifest_50.write_text(json.dumps({
+            'version': '0.1.50',
+            'packages': [{'filename': name} for name in sorted(plan.release_filenames('0.1.50'))],
+        }))
+        for distro in ('fedora43', 'debian12'):
+            for candidate in ('0.1.51', '9999.0.0'):
+                self.assertEqual(
+                    plan.reintroduction_prior(distro, 'v0.1.50', candidate, manifest_50, tags),
+                    'v0.1.48',
+                )
+        # Never resolve across a non-retired gap, wrong candidate, or unretired distro.
+        manifest_51 = self.root / 'manifest-51.json'
+        manifest_51.write_text(json.dumps({
+            'version': '0.1.51',
+            'packages': [{'filename': name} for name in sorted(plan.release_filenames('0.1.51'))],
+        }))
+        for distro, latest, candidate, mpath in (
+            ('fedora43', 'v0.1.51', '0.1.52', manifest_51),
+            ('debian12', 'v0.1.51', '0.1.52', manifest_51),
+            ('fedora43', 'v0.1.50', '0.1.50', manifest_50),
+            ('debian12', 'v0.1.50', '0.1.50', manifest_50),
+            ('fedora44', 'v0.1.50', '0.1.51', manifest_50),
+            ('ubuntu24.04', 'v0.1.50', '0.1.51', manifest_50),
+        ):
+            with self.subTest(distro=distro, latest=latest, candidate=candidate):
+                with self.assertRaises(ValueError):
+                    plan.reintroduction_prior(distro, latest, candidate, mpath, tags)
+        tampered = self.root / 'tampered-50.json'
+        tampered.write_text(json.dumps({
+            'version': '0.1.50',
+            'packages': [{'filename': name} for name in sorted(plan.release_filenames('0.1.50'))[:-1]],
+        }))
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            plan.reintroduction_prior('fedora43', 'v0.1.50', '0.1.51', tampered, tags)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
