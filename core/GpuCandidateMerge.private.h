@@ -302,8 +302,8 @@ public:
   barrier(cb);
   vkCmdUpdateBuffer(cb,output_->handle,0,sizeof(header),header.data());
   vkCmdUpdateBuffer(cb,control_->handle,0,sizeof(ctrl),ctrl.data());
+  vkCmdFillBuffer(cb,work_->handle,0,uint64_t(cells_)*4,0);
   if(familyCapacity_){
-   vkCmdFillBuffer(cb,work_->handle,0,uint64_t(cells_)*4,0);
    vkCmdFillBuffer(cb,work_->handle,uint64_t(ctrl[35])*4,uint64_t(cells_)*4,0);
   }
   barrier(cb);
