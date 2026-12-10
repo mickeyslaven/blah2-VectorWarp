@@ -58,13 +58,12 @@ class SigningTest(unittest.TestCase):
 
     def assembled(self):
         arm = self.source_runtime('arm64')
-        intel = self.source_runtime('x86_64')
         notices = self.base / 'notices'; notices.mkdir()
         (notices / 'LICENSE').write_text('fixture notice\n')
         signer.write_json(notices / 'notices.json', {'schema': 1, 'source_id': 'a' * 40,
-            'runtime_manifest_sha256': {a: signer.package.digest(r / 'standalone.json') for a, r in [('arm64', arm), ('x86_64', intel)]},
+            'runtime_manifest_sha256': {'arm64': signer.package.digest(arm / 'standalone.json')},
             'files': {'LICENSE': signer.package.digest(notices / 'LICENSE')}})
-        signer.package.assemble(SimpleNamespace(arm64=arm, x86_64=intel,
+        signer.package.assemble(SimpleNamespace(arm64=arm,
                                 notices_dir=notices, version='1.2.3', output=self.base / 'assembled'))
         return self.base / 'assembled/VectorWarp.app'
 

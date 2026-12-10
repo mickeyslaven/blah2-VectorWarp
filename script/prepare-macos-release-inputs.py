@@ -612,10 +612,8 @@ def prepare(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("arm64", "x86_64", "arm64-inventory", "x86_64-inventory",
-                 "arm64-closure", "x86_64-closure", "run-id",
-                 "arm64-header-versions", "x86_64-header-versions",
-                 "arm64-cpp-formula", "x86_64-cpp-formula",
+    for name in ("arm64", "arm64-inventory", "arm64-closure", "run-id",
+                 "arm64-header-versions", "arm64-cpp-formula",
                  "input-manifest", "notices", "checkout", "version", "output"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--sources", type=Path, help="optional offline reviewed public source directory")

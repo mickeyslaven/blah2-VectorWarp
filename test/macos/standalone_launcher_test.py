@@ -37,7 +37,7 @@ class StandaloneLauncherTest(unittest.TestCase):
     def compile_launcher(self):
         result = subprocess.run([
             "xcrun", "--sdk", "macosx", "clang", "-Wall", "-Wextra", "-Werror",
-            "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=15.0",
+            "-arch", "arm64", "-mmacosx-version-min=15.0",
             "-o", str(self.launcher), str(SOURCE)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -61,7 +61,7 @@ class StandaloneLauncherTest(unittest.TestCase):
     def test_universal_binary_contains_both_required_architectures(self):
         result = subprocess.run(["lipo", "-archs", str(self.launcher)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(set(result.stdout.split()), {"arm64", "x86_64"})
+        self.assertEqual(set(result.stdout.split()), {"arm64"})
 
     def test_local_arch_dispatch_and_literal_arguments(self):
         self.install_runtime()

@@ -34,8 +34,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ${{ matrix.runner == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
-    timeout-minutes: 90
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","vectorwarp-macos-arm64"]') || matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -43,9 +43,6 @@ jobs:
           - runner: macos-15
             arch: arm64
             node_arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            node_arch: x64
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -88,9 +85,9 @@ jobs:
               ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"], text=True
           ))
           names = {a["name"] for a in data.get("artifacts", []) if not a.get("expired")}
-          required = {"standalone-runtime-diagnostics-arm64", "standalone-runtime-diagnostics-x86_64"}
+          required = {"standalone-runtime-diagnostics-arm64"}
           if has_cert:
-              required.update({f"standalone-encrypted-arm64-{sha}", f"standalone-encrypted-x86_64-{sha}"})
+              required.add(f"standalone-encrypted-arm64-{sha}")
           if not required <= names:
               raise SystemExit(f"missing artifacts on main run {run_id}: {sorted(required - names)}")
           PY
@@ -163,8 +160,7 @@ jobs:
         if: steps.tag-reuse.outputs.reused != 'true'
         id: brew-deps
         run: |
-          formulae=(cmake ninja pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
-          [[ "${{ matrix.arch }}" == arm64 ]] && formulae+=(catch2)
+          formulae=(cmake ninja pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
           missing=()
           for f in "${formulae[@]}"; do brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f"); done
           ((${#missing[@]} == 0)) || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "${missing[@]}"
@@ -213,7 +209,6 @@ jobs:
           source packaging/node-runtime.env
           case "${{ matrix.node_arch }}" in
             arm64) node_sha="$NODE_DARWIN_ARM64_SHA256" ;;
-            x64) node_sha="$NODE_DARWIN_X64_SHA256" ;;
             *) exit 2 ;;
           esac
           archive="node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"

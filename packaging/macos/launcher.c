@@ -13,10 +13,8 @@
 
 #if defined(__arm64__)
 #define VECTORWARP_RUNTIME_ARCH "arm64"
-#elif defined(__x86_64__)
-#define VECTORWARP_RUNTIME_ARCH "x86_64"
 #else
-#error "VectorWarp launcher supports only arm64 and x86_64"
+#error "VectorWarp launcher supports only arm64"
 #endif
 
 static int executable_path(char *result, size_t result_size) {

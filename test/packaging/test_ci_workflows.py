@@ -154,14 +154,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(set(ci_jobs["test"]["needs"]),
                          {"build-native", "native-ctest", "native-replay", "fast-checks", "browser-layout"})
         macos_jobs = workflow("macos.yml")["jobs"]
-        self.assertEqual(macos_jobs["homebrew-intel"]["runs-on"], "macos-15-intel")
-        self.assertEqual(macos_jobs["homebrew-intel"]["if"],
-                         "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')")
-        self.assertEqual(set(macos_jobs["macos-check"]["needs"]),
-                         {"macos-build", "homebrew-intel"})
+        self.assertNotIn("homebrew-intel", macos_jobs)
+        self.assertEqual(set(macos_jobs["macos-check"]["needs"]), {"macos-build"})
         self.assertEqual(macos_jobs["macos-check"]["name"],
                          "CPU, open receiver adapters and local lifecycle (${{ matrix.runner }})")
-        for removed in ("macos-browser", "macos-replay-kraken", "macos-lifecycle"):
+        for removed in ("macos-browser", "macos-replay-kraken", "macos-lifecycle", "homebrew-intel"):
             self.assertNotIn(removed, macos_jobs)
         package = workflow("release-packages.yml")["jobs"]["package"]
         self.assertNotIn("environment", package)
@@ -308,8 +305,7 @@ class WorkflowContracts(unittest.TestCase):
         macos_jobs = workflow("macos.yml")["jobs"]
         self.assertNotIn("macos-browser", macos_jobs)
         build_runners = macos_jobs["macos-build"]["strategy"]["matrix"]["runner"]
-        self.assertIn("github.event_name == 'pull_request'", build_runners)
-        self.assertIn('["macos-15","macos-15-intel"]', build_runners)
+        self.assertEqual(build_runners, ["macos-15"])
 
     def test_publication_requires_explicit_dispatch_opt_in(self):
         for name, job_name, ref in (
@@ -357,8 +353,7 @@ class WorkflowContracts(unittest.TestCase):
                              for s in mac_build["steps"]))
         mac_life = "\n".join(s.get("run", "") for s in mac_build["steps"])
         self.assertIn("endurance_seconds=360", mac_life)
-        self.assertIn("endurance_seconds=60", mac_life)
-        self.assertIn("macos-15-intel", mac_life)
+        self.assertNotIn("macos-15-intel", mac_life)
 
     def test_signing_downloads_only_packages_and_rechecks_remote_tag(self):
         jobs = workflow("release-packages.yml")["jobs"]

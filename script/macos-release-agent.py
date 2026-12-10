@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = "mickeyslaven/blah2-VectorWarp"
 BASE_URL = "https://mickeyslaven.github.io/blah2-VectorWarp/"
 MIN_VERSION = (0, 1, 9)
-ARCHES = ("arm64", "x86_64")
+ARCHES = ("arm64",)
 RELEASE_ASSETS = ("macos-release.json",)
 
 
@@ -424,7 +424,7 @@ def sign_package(settings, candidate, work, source, runtimes, inputs):
         if pending.exists():
             shutil.rmtree(pending)
         command(sys.executable, source / "script/package-macos-standalone.py", "assemble",
-                "--arm64", runtimes["arm64"], "--x86_64", runtimes["x86_64"],
+                "--arm64", runtimes["arm64"],
                 "--notices-dir", inputs / "notices", "--version", candidate["tag"][1:],
                 "--output", pending)
         os.replace(pending, assembled)

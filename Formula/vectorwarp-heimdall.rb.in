@@ -10,6 +10,7 @@ class VectorwarpHeimdall < Formula
   revision @FORMULA_REVISION@
 
   depends_on :macos
+  depends_on arch: :arm64
   depends_on "cmake" => :build
   depends_on "ninja" => :build
   depends_on "pkgconf" => :build

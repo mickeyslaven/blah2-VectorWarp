@@ -575,7 +575,7 @@ int main() {
         )
         macos = (ROOT / ".github/workflows/macos.yml").read_text()
         self.assertIn("macos-15", macos)
-        self.assertIn("macos-15-intel", macos)
+        self.assertNotIn("macos-15-intel", macos)
 
     def test_physical_receipts_are_required_and_self_hosted_work_is_trusted(self):
         qualification = (ROOT / ".github/workflows/gpu-qualification.yml").read_text()
@@ -600,7 +600,7 @@ int main() {
             source = (ROOT / ".github/workflows" / name).read_text()
             self.assertIn("test/macos/standalone_driver_probe.py", source)
             self.assertNotIn("test/gpu/product_parity_test.py", source)
-            self.assertIn("macos-15-intel", source)
+            self.assertNotIn("macos-15-intel", source)
 
 
 if __name__ == "__main__":
