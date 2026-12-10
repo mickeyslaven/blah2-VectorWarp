@@ -924,6 +924,8 @@ public:
      post.handle==scratch.handle||
      std::max({uint64_t(admission_.bankWords)*4,admission_.stageBytes,persistenceBytes(config.stationaryClutter,cells)})>limit.maxStorageBufferRange||limit.maxComputeSharedMemorySize<2048||limit.maxPerStageDescriptorStorageBuffers<6u||limit.maxDescriptorSetStorageBuffers<6u)
    throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED buffers or device limits");
+  if(maximumDepth_>1u&&post.bytes<80u*4)
+   throw std::invalid_argument("GPU_TRACKER_UNSUPPORTED disjoint lineage metadata buffer");
   if(canonicalProducts_){
    const auto& ridge=canonicalPolicy.ridge;
    const uint64_t postWordCount=post.bytes/4;

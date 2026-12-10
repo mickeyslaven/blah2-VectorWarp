@@ -1296,6 +1296,7 @@ public:
  // so this per-frame request must live in metadata, not a baked push constant.
  // CUT counting remains inside the dispatched CFAR kernel after exclusions.
  void observeDetector(bool enabled){
+  if(productsOnly_&&enabled)throw std::logic_error("GPU_POSTPROCESS_UNSUPPORTED observeDetector on productsOnly stage");
   if(enabled==observeDetector_)return;
   static_cast<uint32_t*>(metadataHost_->mapped)[hostObserveWord]=enabled?1u:0u;
   metadataHost_->flush(hostObserveWord*4,4);observeDetector_=enabled;

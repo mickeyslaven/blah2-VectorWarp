@@ -267,8 +267,8 @@ void main(){
   for(uint c=0u;c<refs;++c){
    uint base=m[32u+c]*samples;vec2 lp=vec2(0.0);
    for(uint n=lane;n<samples;n+=128u)lp=ff_add(lp,normZ(readRaw(base+n)));
-   barrier();scaleIn[lane]=lp;barrier();
-   for(uint w=64u;w>0u;w>>=1u){if(lane<w)scaleIn[lane]=ff_add(scaleIn[lane],scaleIn[lane+w]);barrier();}
+   barrier();scaleIn[lane]=lp;memoryBarrierShared();barrier();
+   for(uint w=64u;w>0u;w>>=1u){if(lane<w)scaleIn[lane]=ff_add(scaleIn[lane],scaleIn[lane+w]);memoryBarrierShared();barrier();}
    vec2 power=scaleIn[0];
    if(!finiteD(power)){if(lane==0u)reject(108u);return;}
    if(ff_gt(power,strongestPower)){strongest=c;strongestPower=power;}

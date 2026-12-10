@@ -24271,6 +24271,106 @@
       "owner": "mickeyslaven",
       "purpose": "Pre-v0.1.50 bug-fix sweep: 48-bit >64-tap overlap-save clutter and single-CPI qualification bounds, Sliding ECA OOB guard, prime-length Vulkan FFT zero-padding, multi-lane narrow-Doppler startup, replay tail timing drain, fork-safe worker Spawner PDEATHSIG, Heimdall recovery timeouts/retries, durable restart receipts, wrapped wideband no-GPU auto law, preset dependent cleanup, and Setup/Settings/max-hold/report UI fixes.",
       "rejected_reuse": "Existing 24-bit FP32 overlap-save introduced 1e-4 ghost taps on RTX 4050, in-memory restartState was lost across API restarts, raw-rate startup validation rejected valid decimated lanes, and single-field UI cleanups left dependent settings breaking replay validation."
+    },
+    {
+      "changes": {
+        "context_characters:build-release": [
+          725612,
+          727073
+        ],
+        "context_characters:build-release/contracts": [
+          489482,
+          491750
+        ],
+        "context_characters:operational-tools": [
+          905594,
+          908423
+        ],
+        "context_characters:production": [
+          10402032,
+          10418314
+        ],
+        "context_characters:qualified-private-gpu": [
+          1087428,
+          1098832
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          378714,
+          378764
+        ],
+        "context_lines:build-release": [
+          14189,
+          14216
+        ],
+        "context_lines:build-release/contracts": [
+          10030,
+          10069
+        ],
+        "context_lines:operational-tools": [
+          16638,
+          16686
+        ],
+        "context_lines:production": [
+          193493,
+          193704
+        ],
+        "context_lines:qualified-private-gpu": [
+          20968,
+          21090
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7866,
+          7867
+        ],
+        "context_tokens:build-release": [
+          180148,
+          180601
+        ],
+        "context_tokens:build-release/contracts": [
+          116644,
+          117299
+        ],
+        "context_tokens:operational-tools": [
+          222436,
+          223190
+        ],
+        "context_tokens:production": [
+          2630789,
+          2635113
+        ],
+        "context_tokens:qualified-private-gpu": [
+          314598,
+          317335
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          103700,
+          103708
+        ],
+        "lines:core": [
+          20968,
+          21090
+        ],
+        "lines:script": [
+          31647,
+          31722
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          135786,
+          141231
+        ],
+        "oversized_lines:core/GpuPostprocess.private.h": [
+          1833,
+          1843
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2355,
+          2442
+        ]
+      },
+      "cleanup_plan": "No temporary code added; keep DEVICE_LOCAL status/metadata/tracker/postprocess/ref-spectrum/ATSC/wideband staging, two-pass workgroup energy reduction, tiled portable gather, batched RSPduo ingress, fast CI perf/heap guards, and 12-target Linux matrix restoration as canonical implementations.",
+      "owner": "mickeyslaven",
+      "purpose": "v0.1.51 discrete-GPU slowdown fixes (10.4x single-lane and 20.2% live 5-lane RTX 4050 speedup), fast static and physical GPU replay speed-regression CI gates, and restoration of fedora43 (x86_64) and debian12 (arm64) to the active 12-target Linux matrix with fail-closed v0.1.48 reintroduction upgrade resolution.",
+      "rejected_reuse": "HOST_VISIBLE status/metadata/tracker/history buffers caused 33x-700x PCIe atomic/read stalls on discrete GPUs, single-word CAS loops contended across 24k workgroups/channel even in VRAM, and v0.1.49-v0.1.50 lacked fedora43/debian12 requiring explicit fail-closed reintroduction upgrade resolution."
     }
   ],
   "context_snapshot": {
