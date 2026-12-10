@@ -115,6 +115,18 @@ void Timing::complete_processing_cycle(CycleClock::time_point end) noexcept
   processingCyclePending = false;
 }
 
+void Timing::record_drained_processing_cycle(CycleClock::time_point start,
+    CycleClock::time_point pipelineStart, CycleClock::time_point pipelineEnd,
+    CycleClock::time_point publicationEnd) noexcept
+{
+  record_processing_cycle(start, pipelineStart, pipelineEnd, publicationEnd);
+}
+
+void Timing::complete_drained_processing_cycle(CycleClock::time_point end) noexcept
+{
+  complete_processing_cycle(end);
+}
+
 std::string Timing::to_json()
 {
   return to_json(false);
@@ -174,12 +186,6 @@ std::string Timing::to_json(bool evidenceOnly)
   }
   evidence.AddMember("records", records, allocator);
   document.AddMember("cycleEvidence", evidence, allocator);
-  if (evidenceOnly) {
-    rapidjson::StringBuffer strbuf;
-    rapidjson::Writer<rapidjson::StringBuffer> writer(strbuf);
-    document.Accept(writer);
-    return strbuf.GetString();
-  }
   if (processingCycleMetrics[4].samples) {
     rapidjson::Value cycles(rapidjson::kObjectType);
     cycles.AddMember("scope", "completed_multi_consumer_cycles", allocator);
@@ -201,6 +207,12 @@ std::string Timing::to_json(bool evidenceOnly)
       cycles.AddMember(rapidjson::Value(keys[i], allocator), value, allocator);
     }
     document.AddMember("processingCycle", cycles, allocator);
+  }
+  if (evidenceOnly) {
+    rapidjson::StringBuffer strbuf;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(strbuf);
+    document.Accept(writer);
+    return strbuf.GetString();
   }
   const auto backendJson = [&](const blah2::AccelerationStatus& status, bool known) {
     rapidjson::Value gpu(rapidjson::kObjectType);

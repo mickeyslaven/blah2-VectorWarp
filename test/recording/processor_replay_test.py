@@ -142,7 +142,8 @@ def write_portable_lineage(path, channels, sample_rate, frequency, samples,
 
 
 def config(receiver, channels, recording, api_port, sink_ports, loop=False, mismatch=False,
-           temporal_lane=False):
+           temporal_lane=False, multi_lane=False, doppler=(-1000, 1000),
+           lane_rate=200000, occupied_bandwidth=100000):
     sample_rate = 2400000 if receiver == "Kraken" else 2000000
     frequency = 204640000
     file_channels = channels - 1 if mismatch else channels
@@ -165,7 +166,7 @@ def config(receiver, channels, recording, api_port, sink_ports, loop=False, mism
         "performance": {"surveillance_workers": 1, "fft_threads": 1, "acceleration": "cpu"},
         "data": {"cpi": .02, "buffer": 2},
         # ±1000 Hz produces a legal FFT geometry for the legacy CPU path.
-        "ambiguity": {"delayMin": -4, "delayMax": 59, "dopplerMin": -1000, "dopplerMax": 1000},
+        "ambiguity": {"delayMin": -4, "delayMax": 59, "dopplerMin": doppler[0], "dopplerMax": doppler[1]},
         # Isolate replay ingress from clutter rank behaviour in this harness.
         "clutter": {"enable": False, "delayMin": -4, "delayMax": 59},
         "detection": {"enable": True, "pfa": .01, "nGuard": 2, "nTrain": 6,
@@ -175,7 +176,7 @@ def config(receiver, channels, recording, api_port, sink_ports, loop=False, mism
     }
     if receiver == "Kraken":
         process["reference_synthesis"] = {"mode": "dedicated", "channels": [0]}
-    if temporal_lane:
+    if temporal_lane or multi_lane:
         # The target is at lane delay 8 (80 capture samples / decimation 10).
         # Cancel only the stationary direct-path neighborhood, leaving the
         # injected target outside the explicit half-open cancellation span.
@@ -184,11 +185,12 @@ def config(receiver, channels, recording, api_port, sink_ports, loop=False, mism
             "enabled": True,
             "illuminators": [{"enabled": True, "id": "parity-lane",
                 "standard": "CUSTOM", "frequency_hz": frequency,
-                "occupied_bandwidth_hz": 100000,
-                "output_sample_rate_hz": 200000, "filter_taps_per_phase": 16,
+                "occupied_bandwidth_hz": occupied_bandwidth,
+                "output_sample_rate_hz": lane_rate, "filter_taps_per_phase": 16,
                 "input_role_mode": "manual", "reference_channel": 0,
                 "surveillance_channels": [1]}],
         }
+    if temporal_lane:
         process["detection"]["integration_cpis"] = 2
         process["detection"]["integration_motion_bins"] = 1
     return {
@@ -423,15 +425,33 @@ def temporal_loop_prefix(trace, frames_per_loop):
     return prefix
 
 
-def assert_temporal_processor_outputs(sinks, minimum_cpis):
+def assert_processing_cycles(timing_frames, completed_cpis, expected_cpis=None):
+    cycles = [item.get("processingCycle") for item in timing_frames
+              if isinstance(item, dict) and isinstance(item.get("processingCycle"), dict)]
+    if not cycles:
+        raise AssertionError("timing output missing completed processingCycle")
+    last_cycle = cycles[-1]
+    samples = last_cycle.get("processing", {}).get("samples")
+    last_n = last_cycle.get("lastCompletedNCpi")
+    target = expected_cpis if expected_cpis is not None else completed_cpis
+    if samples != target or last_n != target or completed_cpis != target:
+        raise AssertionError(
+            f"tail CPI timing mismatch: completed_cpis={completed_cpis}, "
+            f"processing.samples={samples}, lastCompletedNCpi={last_n}, expected={target}")
+
+
+def assert_temporal_processor_outputs(sinks, minimum_cpis, expected_cpis=None):
     if not all(sinks.bytes[name] for name in ("illuminator", "timestamp", "timing")):
         raise AssertionError("temporal processor did not produce lane, timestamp and timing output")
-    timing_frames = json_values(sinks.payloads["timing"], "timing")
-    completed_cpis = max((item.get("nCpi", 0) for item in timing_frames
-                          if isinstance(item, dict)), default=0)
+    raw_timing_frames = json_values(sinks.payloads["timing"], "timing")
+    timing_frames = [item for item in raw_timing_frames
+                     if isinstance(item, dict) and item.get("cycleEvidenceOnly") is not True]
+    completed_cpis = max((item.get("nCpi", 0) for item in timing_frames), default=0)
     if completed_cpis < minimum_cpis:
         raise AssertionError(
             f"temporal replay completed after {completed_cpis} CPIs; expected {minimum_cpis}")
+    if expected_cpis is not None:
+        assert_processing_cycles(raw_timing_frames, completed_cpis, expected_cpis)
 
 
 def assert_frontend_plans(sinks, config, channels, channelized):
@@ -464,7 +484,7 @@ def assert_frontend_plans(sinks, config, channels, channelized):
         identity = plan
 
 
-def assert_processor_outputs(sinks, receiver, minimum_cpis=1):
+def assert_processor_outputs(sinks, receiver, minimum_cpis=1, expected_cpis=None):
     if not all(sinks.bytes[name] for name in ("map", "timestamp", "timing")):
         raise AssertionError("processor did not produce map, timestamp and timing output")
     map_json = first_json(sinks.payloads["map"], "map")
@@ -474,15 +494,18 @@ def assert_processor_outputs(sinks, receiver, minimum_cpis=1):
         raise AssertionError("offline replay must publish map data")
     assert_finite(map_json)
     assert_finite_numbers(map_json["data"])
-    timing_json = first_json(sinks.payloads["timing"], "timing")
-    if not isinstance(timing_json, dict) or timing_json.get("nCpi", 0) < 1:
+    raw_timing_frames = json_values(sinks.payloads["timing"], "timing")
+    timing_frames = [item for item in raw_timing_frames
+                     if isinstance(item, dict) and item.get("cycleEvidenceOnly") is not True]
+    if not timing_frames or timing_frames[0].get("nCpi", 0) < 1:
         raise AssertionError("timing output has no completed CPI")
-    timing_frames = json_values(sinks.payloads["timing"], "timing")
-    completed_cpis = max((item.get("nCpi", 0) for item in timing_frames
-                          if isinstance(item, dict)), default=0)
+    timing_json = timing_frames[0]
+    completed_cpis = max((item.get("nCpi", 0) for item in timing_frames), default=0)
     if completed_cpis < minimum_cpis:
         raise AssertionError(
             f"replay completed after {completed_cpis} processed CPIs; expected at least {minimum_cpis}")
+    if expected_cpis is not None:
+        assert_processing_cycles(raw_timing_frames, completed_cpis, expected_cpis)
     for key in ("acceleration", "clutterAcceleration"):
         backend = timing_json.get(key)
         if not isinstance(backend, dict) or backend.get("active") not in ("cpu", "vulkan", "vulkan-resident"):
@@ -525,30 +548,34 @@ def assert_processor_outputs(sinks, receiver, minimum_cpis=1):
 
 def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, cpi=.02,
              clutter=False, recording_frames=3, recording_frame_samples=None,
-             minimum_cpis=1, target_fixture=False, temporal_lane=False):
+             minimum_cpis=1, target_fixture=False, temporal_lane=False,
+             multi_lane=False, doppler=(-1000, 1000), lane_rate=200000,
+             occupied_bandwidth=100000):
     loop = kind == "loop"
+    channelized = temporal_lane or multi_lane
     with tempfile.TemporaryDirectory(prefix="vectorwarp-replay-") as temporary:
         root = Path(temporary)
         recording = root / "input.blah2iq"
         sample_rate = sample_rate or (2400000 if receiver == "Kraken" else 2000000)
+        frame_samples = recording_frame_samples or round(sample_rate * cpi)
+        cpi_samples = round(sample_rate * cpi)
+        expected_cpis = (recording_frames * frame_samples) // cpi_samples if kind == "complete" else None
         if kind != "missing":
             if target_fixture:
                 if channels != 2:
                     raise AssertionError("target replay fixture requires exactly two channels")
                 write_target_blah2iq(recording, sample_rate, 204640000,
                                      frames=recording_frames,
-                                     frame_samples=(recording_frame_samples or
-                                                    int(sample_rate * cpi)),
+                                     frame_samples=frame_samples,
                                      delay_samples=80 if temporal_lane else 8,
                                      stationary_clutter=.25 if clutter else 0.0)
             else:
                 write_blah2iq(recording, channels, sample_rate, 204640000,
                               frames=recording_frames,
-                              frame_samples=(recording_frame_samples or
-                                             int(sample_rate * cpi)))
+                              frame_samples=frame_samples)
             if temporal_lane:
                 write_portable_lineage(recording, channels, sample_rate, 204640000,
-                    recording_frames * (recording_frame_samples or int(sample_rate * cpi)))
+                    recording_frames * frame_samples)
         status = StatusServer()
         sinks = SinkGroup(max_retained_output=(16 << 20) if loop else MAX_RETAINED_OUTPUT)
         process = None
@@ -557,7 +584,9 @@ def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, c
                 status.start()
             sinks.start()
             payload = config(receiver, channels, recording, status.port, sinks.ports(), loop,
-                             mismatch=kind == "mismatch", temporal_lane=temporal_lane)
+                             mismatch=kind == "mismatch", temporal_lane=temporal_lane,
+                             multi_lane=multi_lane, doppler=doppler, lane_rate=lane_rate,
+                             occupied_bandwidth=occupied_bandwidth)
             payload["capture"]["fs"] = sample_rate
             payload["process"]["data"]["cpi"] = cpi
             payload["process"]["clutter"]["enable"] = clutter
@@ -592,7 +621,7 @@ def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, c
                         "startup_rejection": expected, "status": "error", "output_bytes": 0}
             # Large-rate software fixtures get a bounded allowance on slow CI
             # hosts. This is a correctness test, never a real-time speed claim.
-            deadline = time.monotonic() + (60 if sample_rate == 6000000 else 14)
+            deadline = time.monotonic() + (120 if sample_rate >= 20000000 else 60 if sample_rate == 6000000 else 14)
             if kind == "complete":
                 ok = wait_for(lambda: any(item.get("state") == "complete" for item in status.snapshot()), deadline)
                 expectation = "complete"
@@ -609,6 +638,8 @@ def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, c
             if process.poll() is not None:
                 raise AssertionError(f"{receiver}/{channels} exited before controlled shutdown")
             forced = stop_process(process)
+            if not sinks.wait_drained(timeout=2):
+                raise AssertionError(f"{receiver}/{channels} sinks did not drain after shutdown")
             output = process.stdout.read() if process.stdout else ""
             if forced or process.returncode != 0:
                 raise AssertionError(f"{receiver}/{channels} did not stop cleanly (returncode={process.returncode}): {output[-16000:]}")
@@ -640,17 +671,17 @@ def run_case(binary, receiver, channels, kind="complete", *, sample_rate=None, c
                                      any(item.get("state") == "complete" for item in states))
                 if not progress_observed:
                     raise AssertionError(f"{receiver}/{channels} never reported {required_state}")
-                if temporal_lane:
-                    assert_temporal_processor_outputs(sinks, minimum_cpis)
+                if channelized:
+                    assert_temporal_processor_outputs(sinks, minimum_cpis, expected_cpis=expected_cpis)
                 else:
-                    assert_processor_outputs(sinks, receiver, minimum_cpis)
-                assert_frontend_plans(sinks, payload, channels, temporal_lane)
+                    assert_processor_outputs(sinks, receiver, minimum_cpis, expected_cpis=expected_cpis)
+                assert_frontend_plans(sinks, payload, channels, channelized)
             product_fingerprints = None
             product_frames = None
             if kind == "complete":
-                if target_fixture and not temporal_lane:
+                if target_fixture and not channelized:
                     assert_target_trace(sinks)
-                if not temporal_lane:
+                if not channelized:
                     products = {
                         "map": product_fingerprint(sinks.payloads["map"], "map"),
                         "detection": product_fingerprint(
@@ -813,6 +844,13 @@ def main():
         # the final sub-CPI tail.
         (run_case, (binary, "Usrp", 2),
          {"recording_frames": 5, "recording_frame_samples": 20000, "minimum_cpis": 2}),
+        # Valid narrow Doppler grid (+/-200 Hz) at 30.72 MS/s capture rate with a
+        # 6.144 MS/s multi-illuminator lane must be admitted and complete cleanly.
+        (run_case, (binary, "Usrp", 2),
+         {"sample_rate": 30720000, "cpi": .5, "clutter": True,
+          "recording_frames": 2, "minimum_cpis": 2,
+          "multi_lane": True, "doppler": (-200, 200),
+          "lane_rate": 6144000, "occupied_bandwidth": 2000000}),
     ])
     collected = run_parallel(tasks)
     results = list(collected[startup_slice])

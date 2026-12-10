@@ -468,6 +468,19 @@ int main() {
       check(calls == 2 && acceleration.status().state == "fallback", "Worker fault did not recover on CPU");
       std::cout << "PASS same-frame=" << mode << '\n';
     }
+    {
+      blah2::GpuProcessOptions options;
+      options.executable = blah2::gpuSiblingPath("testGpuWorkerDouble");
+      options.argument = "raw"; options.startupMs = 2000; options.frameMs = 150;
+      std::unique_ptr<blah2::GpuBackend> crossThread;
+      std::thread spawner([&] { crossThread = blah2::createGpuProcess(geometry, "auto", options); });
+      spawner.join();
+      crossThread->process(reference, surveillance, output);
+      check(output.size() == 21 * 26 && output.front() == reference.front(),
+        "Portable worker failed after creator thread exited");
+      crossThread.reset();
+      std::cout << "PASS cross-thread spawner survival\n";
+    }
     return 0;
   } catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
 }

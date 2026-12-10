@@ -367,6 +367,91 @@ void testResidentWireRoundTrip() {
   std::cout << "PASS resident wire round-trip (disabled zero-preserving + enabled exact)\n";
 }
 
+void testOneSidedLagWindowsBoundarySafety() {
+  const uint32_t rate = 16000;
+  const uint32_t cpiSamples = 4000;
+  const uint32_t numCpis = 3;
+  const std::size_t totalN = std::size_t(cpiSamples) * numCpis;
+  for (const auto [minLag, maxLag] : std::array<std::pair<int32_t, int32_t>, 2>{{{2, 4}, {-4, -2}}}) {
+    blah2::clutter::SlidingEcaConfig cfg;
+    cfg.enabled = true;
+    cfg.minLag = minLag;
+    cfg.maxLag = maxLag;
+    cfg.windowMs = 50.0;
+    cfg.stepMs = 5.0;
+    cfg.diagonalLoading = 1e-3;
+    blah2::clutter::SlidingEca eca(cfg, rate, cpiSamples);
+    const auto& g = eca.geometry();
+
+    std::mt19937 rng(uint32_t(minLag + 100));
+    std::normal_distribution<double> dist(0.0, 1.0);
+    std::vector<C> ref(totalN), surv(totalN);
+    for (std::size_t i = 0; i < totalN; ++i) {
+      ref[i] = {dist(rng), dist(rng)};
+      surv[i] = 0.05 * C{dist(rng), dist(rng)};
+    }
+    const int32_t midLag = (minLag + maxLag) / 2;
+    for (std::size_t n = 0; n < totalN; ++n) {
+      auto rAt = [&](int64_t idx) -> C {
+        return (idx >= 0 && idx < int64_t(totalN)) ? ref[std::size_t(idx)] : C{};
+      };
+      surv[n] += 0.7 * rAt(int64_t(n) - midLag);
+    }
+    const auto expected = bruteForceSlidingEca(
+      ref, surv, cfg.minLag, cfg.maxLag, g.halfStepSamples, g.fittedHalves, cfg.diagonalLoading);
+    const C canary{999.0, -999.0};
+    for (uint32_t c = 0; c < numCpis; ++c) {
+      const std::size_t base = std::size_t(c) * cpiSamples;
+      const std::size_t leftCount = c > 0 ? g.contextSamples : 0;
+      const std::size_t rightCount = c + 1 < numCpis ? g.contextSamples : 0;
+      const std::size_t pad = 32;
+      std::vector<C> cpiRefGuard(pad * 2 + cpiSamples, canary);
+      std::vector<C> cpiSurvGuard(pad * 2 + cpiSamples, canary);
+      std::copy_n(ref.data() + base, cpiSamples, cpiRefGuard.data() + pad);
+      std::copy_n(surv.data() + base, cpiSamples, cpiSurvGuard.data() + pad);
+      std::vector<C> leftRefBuf(ref.data() + base - leftCount, ref.data() + base);
+      std::vector<C> leftSurvBuf(surv.data() + base - leftCount, surv.data() + base);
+      std::vector<C> rightRefBuf(ref.data() + base + cpiSamples, ref.data() + base + cpiSamples + rightCount);
+      std::vector<C> rightSurvBuf(surv.data() + base + cpiSamples, surv.data() + base + cpiSamples + rightCount);
+      std::vector<C> actual(cpiSamples);
+      const auto metrics = eca.cancel(
+        leftCount ? leftRefBuf.data() : nullptr, leftCount, cpiRefGuard.data() + pad,
+        rightCount ? rightRefBuf.data() : nullptr, rightCount,
+        leftCount ? leftSurvBuf.data() : nullptr, cpiSurvGuard.data() + pad,
+        rightCount ? rightSurvBuf.data() : nullptr, actual.data());
+      check(metrics.applied, "one-sided metrics.applied");
+      double maxDiff = 0.0;
+      for (std::size_t i = 0; i < cpiSamples; ++i)
+        maxDiff = std::max(maxDiff, std::abs(actual[i] - expected[base + i]));
+      check(maxDiff < 1e-11, "one-sided double parity failed");
+      std::vector<F> rF(cpiSamples), sF(cpiSamples), aF(cpiSamples);
+      for (std::size_t i = 0; i < cpiSamples; ++i) {
+        rF[i] = F(float(ref[base + i].real()), float(ref[base + i].imag()));
+        sF[i] = F(float(surv[base + i].real()), float(surv[base + i].imag()));
+      }
+      std::vector<F> lRF(leftCount), lSF(leftCount), rRF(rightCount), rSF(rightCount);
+      for (std::size_t i = 0; i < leftCount; ++i) {
+        lRF[i] = F(float(leftRefBuf[i].real()), float(leftRefBuf[i].imag()));
+        lSF[i] = F(float(leftSurvBuf[i].real()), float(leftSurvBuf[i].imag()));
+      }
+      for (std::size_t i = 0; i < rightCount; ++i) {
+        rRF[i] = F(float(rightRefBuf[i].real()), float(rightRefBuf[i].imag()));
+        rSF[i] = F(float(rightSurvBuf[i].real()), float(rightSurvBuf[i].imag()));
+      }
+      (void)eca.cancel(
+        leftCount ? lRF.data() : nullptr, leftCount, rF.data(),
+        rightCount ? rRF.data() : nullptr, rightCount,
+        leftCount ? lSF.data() : nullptr, sF.data(),
+        rightCount ? rSF.data() : nullptr, aF.data());
+      double maxFloatDiff = 0.0;
+      for (std::size_t i = 0; i < cpiSamples; ++i)
+        maxFloatDiff = std::max(maxFloatDiff, std::abs(C(aF[i]) - expected[base + i]));
+      check(maxFloatDiff < 1e-4, "one-sided float parity failed");
+    }
+  }
+  std::cout << "PASS one-sided lag windows boundary safety (positive and negative lags, double and float)\n";
+}
+
 } // namespace
 
 int main() {
@@ -374,6 +459,7 @@ int main() {
   testExactParityAndBoundaryContinuity();
   testRadarBankLookaheadAndTimestamps();
   testResidentWireRoundTrip();
+  testOneSidedLagWindowsBoundarySafety();
   std::cout << "ALL TestSlidingEca CHECKS PASSED\n";
   return 0;
 }

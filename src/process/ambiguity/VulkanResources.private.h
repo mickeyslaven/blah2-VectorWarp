@@ -768,6 +768,8 @@ layout(local_size_x=256) in;
 layout(constant_id=0) const uint RADIX_M = 5u;
 layout(constant_id=1) const uint LOG2_N2 = 8u;
 layout(constant_id=2) const uint PADDED = 1280u;
+layout(constant_id=3) const uint ZPAD_LEFT = 0u;
+layout(constant_id=4) const uint ZPAD_RIGHT = 0u;
 layout(binding=0) buffer Data { vec2 data[]; };
 layout(binding=1) readonly buffer Chirp { vec2 chirp[]; };
 layout(binding=2) readonly buffer Spectrum { vec2 spectrum[]; };
@@ -775,13 +777,14 @@ layout(binding=3) readonly buffer Twiddle { vec2 twiddle[]; };
 layout(push_constant) uniform Parameters { uint count; uint n; uint padded; uint batches; int direction; } p;
 shared vec2 sh[PADDED];
 vec2 mulC(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+bool zeroPadded(uint j) { return ZPAD_RIGHT > ZPAD_LEFT && j >= ZPAD_LEFT && j < ZPAD_RIGHT; }
 vec2 loadChirp(uint base, uint j, float dirSgn) {
-  if (j >= p.n) return vec2(0.0);
+  if (j >= p.n || (p.direction < 0 && zeroPadded(j))) return vec2(0.0);
   vec2 c = chirp[j]; c.y *= dirSgn;
   return mulC(data[base + j], c);
 }
 void storeChirp(uint base, uint j, vec2 v, float dirSgn) {
-  if (j >= p.n) return;
+  if (j >= p.n || (p.direction > 0 && zeroPadded(j))) return;
   vec2 c = chirp[j]; c.y *= dirSgn;
   data[base + j] = mulC(v, c);
 }
@@ -955,6 +958,8 @@ void main() {
 })glsl";
 constexpr const char* chirpPrepareSource = R"glsl(#version 450
 layout(local_size_x=128) in;
+layout(constant_id=0) const uint ZPAD_LEFT = 0u;
+layout(constant_id=1) const uint ZPAD_RIGHT = 0u;
 layout(binding=0) readonly buffer Input { vec2 inputData[]; };
 layout(binding=1) writeonly buffer Work { vec2 workData[]; };
 layout(binding=2) readonly buffer Chirp { vec2 chirp[]; };
@@ -963,7 +968,7 @@ void main() {
   uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
   if(i>=p.count) return;
   uint j=i%p.padded;
-  if(j>=p.n) { workData[i]=vec2(0); return; }
+  if(j>=p.n || (p.direction<0 && ZPAD_RIGHT>ZPAD_LEFT && j>=ZPAD_LEFT && j<ZPAD_RIGHT)) { workData[i]=vec2(0); return; }
   vec2 a=inputData[(i/p.padded)*p.n+j], b=chirp[j];
   if(p.direction>0) b.y=-b.y;
   workData[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);
@@ -981,14 +986,17 @@ void main() {
 })glsl";
 constexpr const char* chirpFinishSource = R"glsl(#version 450
 layout(local_size_x=128) in;
+layout(constant_id=0) const uint ZPAD_LEFT = 0u;
+layout(constant_id=1) const uint ZPAD_RIGHT = 0u;
 layout(binding=0) readonly buffer Work { vec2 workData[]; };
-layout(binding=1) writeonly buffer Output { vec2 outputData[]; };
+layout(binding=1) buffer Output { vec2 outputData[]; };
 layout(binding=2) readonly buffer Chirp { vec2 chirp[]; };
 layout(push_constant) uniform Parameters { uint count; uint n; uint padded; uint batches; int direction; } p;
 void main() {
   uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128;
   if(i>=p.count) return;
   uint j=i%p.n;
+  if(p.direction>0 && ZPAD_RIGHT>ZPAD_LEFT && j>=ZPAD_LEFT && j<ZPAD_RIGHT) return;
   vec2 a=workData[(i/p.n)*p.padded+j], b=chirp[j];
   if(p.direction>0) b.y=-b.y;
   outputData[i]=vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);
@@ -1130,7 +1138,8 @@ struct PortablePrimePlan {
     context.quarantine.retireCommandBuffer(context.device, context.pool, cb);
     return dst;
   }
-  PortablePrimePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches)
+  PortablePrimePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches,
+      uint32_t zeroPadLeft = 0, uint32_t zeroPadRight = 0)
     : length_(length), batches_(batches) {
     const auto& lim = context.candidate.properties.limits;
     uint32_t mRadix = 0u, kBits = 0u, fusedL = 0u;
@@ -1174,14 +1183,17 @@ struct PortablePrimePlan {
     plan.reset();
     chirp_ = uploadStaticDevice(context, chirpHost.data(), uint64_t(length) * 8);
     spectrum_ = uploadStaticDevice(context, spectrumHost.data(), uint64_t(padded_) * 16);
+    const bool zpad = zeroPadRight > zeroPadLeft && zeroPadRight <= length;
+    const uint32_t zpLeft = zpad ? zeroPadLeft : 0u;
+    const uint32_t zpRight = zpad ? zeroPadRight : 0u;
     if (canFuse) {
       std::vector<std::complex<float>> twHost(padded_);
       for (uint32_t k = 0; k < padded_; ++k)
         twHost[k] = static_cast<std::complex<float>>(std::polar(1., -2.0 * pi * double(k) / double(padded_)));
       twiddle_ = uploadStaticDevice(context, twHost.data(), uint64_t(padded_) * 8);
-      const std::array<VkSpecializationMapEntry, 3> entries{{{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}};
-      const std::array<uint32_t, 3> values{mRadix, kBits, padded_};
-      const VkSpecializationInfo spec{3u, entries.data(), sizeof(values), values.data()};
+      const std::array<VkSpecializationMapEntry, 5> entries{{{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}, {4, 16, 4}}};
+      const std::array<uint32_t, 5> values{mRadix, kBits, padded_, zpLeft, zpRight};
+      const VkSpecializationInfo spec{5u, entries.data(), sizeof(values), values.data()};
       fused_ = std::make_unique<Kernel>(context, bluesteinFusedSource,
         std::vector<Buffer*>{&buffer, chirp_.get(), spectrum_.get(), twiddle_.get()},
         sizeof(Push), &spec);
@@ -1191,12 +1203,15 @@ struct PortablePrimePlan {
     } else {
       work_ = std::make_unique<Buffer>(context, elements * 8, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
       fft_ = std::make_unique<NativePlan>(context, *work_, padded_, batches, true);
+      const std::array<VkSpecializationMapEntry, 2> zpEntries{{{0, 0, 4}, {1, 4, 4}}};
+      const std::array<uint32_t, 2> zpValues{zpLeft, zpRight};
+      const VkSpecializationInfo zpSpec{2u, zpEntries.data(), sizeof(zpValues), zpValues.data()};
       prepare_ = std::make_unique<Kernel>(context, chirpPrepareSource,
-        std::vector<Buffer*>{&buffer, work_.get(), chirp_.get()});
+        std::vector<Buffer*>{&buffer, work_.get(), chirp_.get()}, sizeof(Push), &zpSpec);
       product_ = std::make_unique<Kernel>(context, chirpProductSource,
         std::vector<Buffer*>{work_.get(), spectrum_.get()});
       finish_ = std::make_unique<Kernel>(context, chirpFinishSource,
-        std::vector<Buffer*>{work_.get(), &buffer, chirp_.get()});
+        std::vector<Buffer*>{work_.get(), &buffer, chirp_.get()}, sizeof(Push), &zpSpec);
       startupTrace(("portable prime FFT length=" + std::to_string(length) +
         " convolution=" + std::to_string(padded_)).c_str());
     }
@@ -1230,7 +1245,7 @@ struct Plan {
         lim.maxComputeWorkGroupSize[0] >= 256u &&
         PortablePrimePlan::selectFusedShape(length, lim.maxComputeSharedMemorySize, m, k, l);
       if (context.portability || canFuse) {
-        portable_=std::make_unique<PortablePrimePlan>(context,buffer,length,batches);
+        portable_=std::make_unique<PortablePrimePlan>(context,buffer,length,batches,zeroPadLeft,zeroPadRight);
         return;
       }
     }

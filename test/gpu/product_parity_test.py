@@ -251,8 +251,8 @@ def run_case(binary, recording, receiver, mode, temporal, device, *, refuse=Fals
             exited = process.poll() is not None
             forced = replay.stop_process(process)
             # All socket connections must drain before parsing their final byte.
-            for thread in sinks.threads:
-                thread.join(.05)
+            if not sinks.wait_drained(timeout=2):
+                raise AssertionError("sinks did not drain after processor shutdown")
             log.seek(0)
             output = log.read()
             artifact_receipt = artifacts.validate(binding, artifact_channel.finish(), process.pid,

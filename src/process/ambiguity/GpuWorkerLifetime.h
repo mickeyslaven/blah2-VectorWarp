@@ -8,8 +8,14 @@
 #include <csignal>
 #include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
 #include <poll.h>
+#include <pthread.h>
+#include <spawn.h>
 #include <sstream>
 #include <stdexcept>
 #include <cstdlib>
@@ -17,11 +23,11 @@
 #include <limits>
 #include <string>
 #include <sys/resource.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 #ifdef __APPLE__
 #include <sys/event.h>
-#include <thread>
 #else
 #include <sys/prctl.h>
 #endif
@@ -92,6 +98,115 @@ inline bool protectWorker() {
   setrlimit(RLIMIT_CORE, &noCore);
   return true;
 }
+
+/// Persistent worker-spawning thread so Linux PR_SET_PDEATHSIG binds to a
+/// thread outliving transient caller threads (and dies with the process).
+class Spawner {
+  struct Task {
+    pid_t* pid = nullptr;
+    const char* path = nullptr;
+    const posix_spawn_file_actions_t* actions = nullptr;
+    const posix_spawnattr_t* attributes = nullptr;
+    char* const* argv = nullptr;
+    char* const* envp = nullptr;
+    int result = 0;
+    bool done = false;
+  };
+  std::mutex mutex_;
+  std::condition_variable queueCv_, doneCv_;
+  std::deque<Task*> queue_;
+  bool stop_ = false;
+  pid_t ownerPid_ = getpid();
+  std::unique_ptr<std::thread> thread_;
+
+  void loop() {
+    for (;;) {
+      Task* task = nullptr;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        queueCv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+        if (queue_.empty()) break;
+        task = queue_.front();
+        queue_.pop_front();
+      }
+      task->result = posix_spawn(task->pid, task->path, task->actions,
+        task->attributes, task->argv, task->envp);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        task->done = true;
+      }
+      doneCv_.notify_all();
+    }
+  }
+
+  struct Registry {
+    std::mutex mutex;
+    std::weak_ptr<Spawner> current;
+  };
+  static Registry& registry() {
+    static Registry state;
+    return state;
+  }
+  static void atForkPrepare() { registry().mutex.lock(); }
+  static void atForkParent() { registry().mutex.unlock(); }
+  static void atForkChild() {
+    registry().current.reset();
+    registry().mutex.unlock();
+  }
+
+public:
+  Spawner() : thread_(std::make_unique<std::thread>(&Spawner::loop, this)) {}
+  Spawner(const Spawner&) = delete;
+  Spawner& operator=(const Spawner&) = delete;
+  ~Spawner() {
+    if (ownerPid_ != getpid()) {
+      thread_.release();
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    queueCv_.notify_all();
+    if (thread_ && thread_->joinable()) thread_->join();
+  }
+
+  pid_t ownerPid() const noexcept { return ownerPid_; }
+
+  int spawn(pid_t* pid, const char* path,
+      const posix_spawn_file_actions_t* actions,
+      const posix_spawnattr_t* attributes,
+      char* const argv[], char* const envp[]) {
+    if (ownerPid_ != getpid())
+      throw std::runtime_error("Cannot use pre-fork GPU worker spawner after fork");
+    Task task{pid, path, actions, attributes, argv, envp, 0, false};
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      queue_.push_back(&task);
+    }
+    queueCv_.notify_one();
+    std::unique_lock<std::mutex> lock(mutex_);
+    doneCv_.wait(lock, [&] { return task.done; });
+    return task.result;
+  }
+
+  static std::shared_ptr<Spawner> acquire() {
+    static std::once_flag atForkOnce;
+    std::call_once(atForkOnce, [] {
+      pthread_atfork(&Spawner::atForkPrepare, &Spawner::atForkParent,
+        &Spawner::atForkChild);
+    });
+    std::lock_guard<std::mutex> lock(registry().mutex);
+    auto instance = registry().current.lock();
+    if (!instance || instance->ownerPid_ != getpid()) {
+      instance = std::make_shared<Spawner>();
+      registry().current = instance;
+    }
+    return instance;
+  }
+};
+
+inline std::shared_ptr<Spawner> spawner() { return Spawner::acquire(); }
 }
 
 // Per-spawn diagnostics require an explicitly authorized offline caller.

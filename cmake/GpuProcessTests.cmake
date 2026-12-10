@@ -81,6 +81,25 @@ if(TARGET blah2GpuVulkan)
     set_tests_properties(vulkanFenceTimeoutRecovery PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
       LABELS "software-vulkan;fence-timeout")
   endif()
+  add_executable(testVulkanPrimeZeroPad ${PROJECT_ROOT}/test/gpu/TestVulkanPrimeZeroPad.cpp)
+  target_compile_features(testVulkanPrimeZeroPad PRIVATE cxx_std_17)
+  target_compile_definitions(testVulkanPrimeZeroPad PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testVulkanPrimeZeroPad PRIVATE ${PROJECT_ROOT}/src)
+  target_include_directories(testVulkanPrimeZeroPad SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testVulkanPrimeZeroPad PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads)
+  target_compile_options(testVulkanPrimeZeroPad PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testVulkanPrimeZeroPad PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testVulkanPrimeZeroPad)
+  if(BLAH2_TEST_SOFTWARE_VULKAN)
+    add_test(NAME vulkanPrimeZeroPadSoftwareParity COMMAND testVulkanPrimeZeroPad --software)
+    set_tests_properties(vulkanPrimeZeroPadSoftwareParity PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+      LABELS "software-vulkan;prime-zeropad")
+  endif()
 endif()
 if(TARGET blah2GpuResidentVulkan)
   add_executable(testVulkanNativeRefinementTimeout ${PROJECT_ROOT}/test/gpu/TestVulkanNativeRefinementTimeout.cpp)

@@ -600,15 +600,17 @@ try
   blah2::detection::CoherentIntegrationConfig coherentResearch;
   if (tree["process"]["detection"].has_child("track_before_detect")) {
     const auto temporal = tree["process"]["detection"]["track_before_detect"];
-    if (temporal.has_child("phase_coherent")) temporal["phase_coherent"] >> coherentResearch.enabled;
-    if (temporal.has_child("dyadic_expiry_observation"))
-      temporal["dyadic_expiry_observation"] >> coherentResearch.dyadicExpiryObservation;
-    if (temporal.has_child("phase_coherent_policy")) {
-      std::string policy; temporal["phase_coherent_policy"] >> policy;
-      coherentResearch.policy = blah2::detection::parseCoherentResearchPolicy(policy);
-    }
     bool temporalEnabled = false;
     if (temporal.has_child("enable")) temporal["enable"] >> temporalEnabled;
+    if (temporal.has_child("phase_coherent")) temporal["phase_coherent"] >> coherentResearch.enabled;
+    if (temporal.has_child("phase_coherent_policy")) {
+      std::string policy; temporal["phase_coherent_policy"] >> policy;
+      const auto parsed = blah2::detection::parseCoherentResearchPolicy(policy);
+      if (temporalEnabled && coherentResearch.enabled) coherentResearch.policy = parsed;
+    }
+    if (temporalEnabled && coherentResearch.enabled &&
+        temporal.has_child("dyadic_expiry_observation"))
+      temporal["dyadic_expiry_observation"] >> coherentResearch.dyadicExpiryObservation;
     if (coherentResearch.enabled && (!temporalEnabled || !temporal.has_child("phase_coherent_policy")))
       throw std::invalid_argument("phase_coherent requires enabled track-before-detect and an explicit phase_coherent_policy");
   }
@@ -904,8 +906,11 @@ try
       multiAdvanced.coherentIntegration = coherentResearch;
     }
     const auto trackerNode = process["tracker"];
+    bool multiTrackerEnabled = false;
+    if (trackerNode.has_child("enable")) trackerNode["enable"] >> multiTrackerEnabled;
+    multiAdvanced.trackerEnabled = multiTrackerEnabled;
     multiAdvanced.trackerBeamToleranceConfigured =
-      trackerNode.has_child("beam_tolerance");
+      multiTrackerEnabled && trackerNode.has_child("beam_tolerance");
     multiAdvanced.trackerGpuCapacityConfigured =
       trackerNode.has_child("gpu_capacity");
     if (trackerNode.has_child("initiate"))
@@ -941,7 +946,9 @@ try
 
 
   // set up socket
-  sleep(2);
+  for (int ms = 0; ms < 2000 && !STOP_SIGNAL; ms += 50)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  if (STOP_SIGNAL) return 0;
   // Input adapters establish coherence and metadata support; radar features
   // below are gated by those facts and the validated channel topology.
   const auto inputAdapter = (state && type == "Unconfigured") ?
@@ -1194,7 +1201,7 @@ try
       ip, port_manifold, 10000, liveAsyncOutputs, "manifold",
       multiIlluminatorEnabled ? illuminatorQueueFrames : 4, 16 * 1024 * 1024);
     socket_timestamp = std::make_unique<Socket>(ip, port_timestamp, 10000, liveAsyncOutputs, "timestamp", 4, 1024 * 1024);
-    socket_timing = std::make_unique<blah2::BestEffortSocket>(ip, port_timing);
+    socket_timing = std::make_unique<blah2::BestEffortSocket>(ip, port_timing, state);
     socket_iqdata = std::make_unique<Socket>(ip, port_iqdata, 10000, liveAsyncOutputs, "iqdata", 2, 8 * 1024 * 1024);
   } catch (const std::exception& e) {
     std::cerr << "Failed to initialize socket connections: " << e.what() << "\n";
@@ -1485,6 +1492,10 @@ try
     if (!value) throw std::invalid_argument("Delay reference sample rate must be positive");
     delayReferenceRateHz = value;
   }
+  const uint32_t compatibilitySampleRateHz = multiIlluminatorEnabled ?
+    illuminatorDefinitions.front().outputRateHz : fs;
+  const uint32_t compatibilitySamples = multiIlluminatorEnabled ?
+    blah2::pipeline::resolveCpiSamples(compatibilitySampleRateHz, tCpi) : nSamples;
   blah2::multi_illuminator::RadarConfig captureDelayProjection;
   captureDelayProjection.delayMin = configuredDelayMin;
   captureDelayProjection.delayMax = configuredDelayMax;
@@ -1496,19 +1507,18 @@ try
   captureDelayProjection.trainingCells = 0;
   captureDelayProjection.centroidRadius = 0;
   // Multi-illuminator processing projects each lane independently below.
-  // Its unused full-passband compatibility objects must not reject valid
-  // narrow lanes because full-rate CFAR neighborhoods would exceed int8.
-  captureDelayProjection.delayReferenceRateHz = multiIlluminatorEnabled ?
-    std::nullopt : delayReferenceRateHz;
+  // Size top-level compatibility ambiguity/clutter objects at the leading
+  // lane rate while preserving delayReferenceRateHz for exact projection.
+  captureDelayProjection.delayReferenceRateHz = delayReferenceRateHz;
   const auto effectiveCaptureDelay =
     blah2::multi_illuminator::scaleRadarConfigForLane(
-      captureDelayProjection, fs);
+      captureDelayProjection, compatibilitySampleRateHz);
   delayMin = effectiveCaptureDelay.delayMin;
   delayMax = effectiveCaptureDelay.delayMax;
   std::vector<std::unique_ptr<Ambiguity>> ambiguity;
   // One shape object resolves immutable configuration; RadarBank owns DSP.
   ambiguity.push_back(blah2::pipeline::makeAmbiguity(delayMin, delayMax,
-      dopplerMin, dopplerMax, fs, nSamples, roundHamming));
+      dopplerMin, dopplerMax, compatibilitySampleRateHz, compatibilitySamples, roundHamming));
 
   // Set up clutter before the shared accelerator so its worker can allocate a
   // bounded batched pipeline only when filtering is enabled.
@@ -1538,7 +1548,7 @@ try
   captureClutterProjection.clutterFollowsAmbiguity = followAmbiguity;
   const auto effectiveCaptureClutter =
     blah2::multi_illuminator::scaleRadarConfigForLane(
-      captureClutterProjection, fs);
+      captureClutterProjection, compatibilitySampleRateHz);
   delayMinClutter = effectiveCaptureClutter.clutterDelayMin;
   delayMaxClutter = effectiveCaptureClutter.clutterDelayMax;
   clutterConfig["enable"] >> isClutter;
@@ -1555,7 +1565,7 @@ try
     if (slidingEcaConfig.enabled) slidingEcaConfig.validate();
   }
   const int64_t clutterBins = int64_t(delayMaxClutter) - delayMinClutter;
-  if (isClutter && (clutterBins <= 0 || clutterBins > nSamples || clutterBins > UINT32_MAX))
+  if (isClutter && (clutterBins <= 0 || clutterBins > compatibilitySamples || clutterBins > UINT32_MAX))
     throw std::invalid_argument("Clutter delay range must be a non-empty half-open interval no longer than the CPI");
 
   std::string accelerationMode = "auto";
@@ -1563,13 +1573,18 @@ try
       tree["process"]["performance"].has_child("acceleration"))
     tree["process"]["performance"]["acceleration"] >> accelerationMode;
   const char* gpuDevice = std::getenv("BLAH2_GPU_DEVICE");
+  bool isDetection{}, isTracker{};
+  tree["process"]["detection"]["enable"] >> isDetection;
+  tree["process"]["tracker"]["enable"] >> isTracker;
   auto requiredResidentFeatures = multiAdvanced;
   requiredResidentFeatures.surveillanceFusionMode = surveillanceFusionMode;
   requiredResidentFeatures.bearing = bearingEnabled;
+  requiredResidentFeatures.trackerEnabled = isTracker;
   uint32_t requestedBeamTolerance = UINT32_MAX;
-  if (tree["process"]["tracker"].has_child("beam_tolerance"))
+  if (isTracker && tree["process"]["tracker"].has_child("beam_tolerance"))
     tree["process"]["tracker"]["beam_tolerance"] >> requestedBeamTolerance;
-  requiredResidentFeatures.trackerBeamToleranceConfigured = requestedBeamTolerance != UINT32_MAX;
+  requiredResidentFeatures.trackerBeamToleranceConfigured =
+    isTracker && requestedBeamTolerance != UINT32_MAX;
   std::optional<uint64_t> fixedSourceEpoch;
   if(fixedPublicationRequested){
     const auto& request=tree["capture"]["replay"]["resident_fixed_publication"];
@@ -1813,9 +1828,6 @@ try
     directPathAzimuthRad, std::move(echoPositions), state);
 
   // set up process detection
-  bool isDetection, isTracker;
-  tree["process"]["detection"]["enable"] >> isDetection;
-  tree["process"]["tracker"]["enable"] >> isTracker;
   blah2::pipeline::Stages{isClutter, isDetection, isTracker}.validate();
   double pfa, minDoppler;
   int8_t configuredNGuard, configuredNTrain;
@@ -1852,7 +1864,7 @@ try
     if(node.has_child("delay_motion_bins"))node["delay_motion_bins"]>>trackBeforeDetectDelayMotionBins;
     if(node.has_child("doppler_motion_bins"))node["doppler_motion_bins"]>>trackBeforeDetectDopplerMotionBins;
   }
-  if (tree["process"]["tracker"].has_child("beam_tolerance"))
+  if (isTracker && tree["process"]["tracker"].has_child("beam_tolerance"))
     tree["process"]["tracker"]["beam_tolerance"] >> integrationBeamTolerance;
   if (integrationCpis < 1 || integrationCpis > 2)
     throw std::invalid_argument("Detection integration_cpis must be 1 or 2");
@@ -2094,9 +2106,12 @@ try
     track_before_detect::encodeMotionBins(trackBeforeDetectDelayMotionBins,
       trackBeforeDetectDopplerMotionBins, trackBeforeDetectFractionalDelay) : integrationMotionBins;
   radarIntent.advanced.trackBeforeDetect = trackBeforeDetect;
-  radarIntent.advanced.coherentIntegration = coherentResearch;
+  radarIntent.advanced.coherentIntegration = (trackBeforeDetect && coherentResearch.enabled) ?
+    coherentResearch : blah2::detection::CoherentIntegrationConfig{};
   radarIntent.advanced.bearing = bearingEnabled;
-  radarIntent.advanced.trackerBeamToleranceConfigured = integrationBeamTolerance != UINT32_MAX;
+  radarIntent.advanced.trackerEnabled = isTracker;
+  radarIntent.advanced.trackerBeamToleranceConfigured =
+    isTracker && integrationBeamTolerance != UINT32_MAX;
   radarIntent.advanced.trackerAccelerationModel = trackerAccelerationModel;
   radarIntent.advanced.stationaryClutter = stationaryClutter;
   radarIntent.advanced.bearingManifoldRecorder = manifoldRecorderEnabled;
@@ -2139,10 +2154,9 @@ try
       stationaryClutter?stationaryMaxDopplerHz:0.0};
   }
   auto directIntent = radarIntent;
-  if (multiIlluminatorEnabled) directIntent.delayReferenceRateHz.reset();
   const auto radarPlan = blah2::pipeline::resolveRadarPlan(
-    blah2::pipeline::scaleRadarConfigForLane(std::move(directIntent), fs),
-    *ambiguity.front(), fs, fc, nSamples, residentMode && !residentHostProducts,
+    blah2::pipeline::scaleRadarConfigForLane(std::move(directIntent), compatibilitySampleRateHz),
+    *ambiguity.front(), compatibilitySampleRateHz, fc, compatibilitySamples, residentMode && !residentHostProducts,
     uint32_t(blah2::cap_fft_threads_for_lanes(8, multiIlluminatorWorkers, threadPlan.availableCpus)));
 
   // Resident mode consumes canonical capture order. Array inputs retain the
@@ -2159,10 +2173,10 @@ try
       throw std::invalid_argument("Resident GPU requires clutter cancellation");
     if(arrayReference&&surveillanceChannels.size()!=captureChannelCount)
       throw std::invalid_argument("Resident array reference requires identity all-capture surveillance");
-    residentConfig.geometry={ambiguity.front()->get_nfft(),ambiguity.front()->get_n_doppler_bins(),ambiguity.front()->get_n_delay_bins(),uint32_t(surveillanceChannels.size()),delayMin,nSamples,uint32_t(clutterBins),delayMinClutter};
+    residentConfig.geometry={ambiguity.front()->get_nfft(),ambiguity.front()->get_n_doppler_bins(),ambiguity.front()->get_n_delay_bins(),uint32_t(surveillanceChannels.size()),delayMin,compatibilitySamples,uint32_t(clutterBins),delayMinClutter};
     residentConfig.inputChannels=captureChannelCount;
     residentConfig.correlation=ambiguity.front()->get_n_corr();
-    residentConfig.sampleRate=fs;
+    residentConfig.sampleRate=compatibilitySampleRateHz;
     residentConfig.middle=ambiguity.front()->get_doppler_middle();
     residentConfig.epoch=1;
     residentConfig.device=!residentDevice.empty()?residentDevice:(gpuDevice?gpuDevice:"auto");
@@ -2205,9 +2219,9 @@ try
         bearingReferenceAnchor=="fixed_site"?blah2::resident::BearingReferenceAnchor::fixedSite:blah2::resident::BearingReferenceAnchor::liveEigenbeam,
         bearingScanBeams,bearingCandidatePeaks,bearingGuardRadius,bearingTrainingRadius,bearingDiagonalLoading,bearingChannelMapping,manifold};}
     }
-    const double spectrumResolution=double(fs)/nSamples;
-    const uint32_t decimation=uint32_t(std::min<double>(nSamples,std::max(1.0,std::ceil(spectrumBandwidth/spectrumResolution))));
-    residentConfig.spectrumBins=1+(nSamples-1)/decimation;
+    const double spectrumResolution=double(compatibilitySampleRateHz)/compatibilitySamples;
+    const uint32_t decimation=uint32_t(std::min<double>(compatibilitySamples,std::max(1.0,std::ceil(spectrumBandwidth/spectrumResolution))));
+    residentConfig.spectrumBins=1+(compatibilitySamples-1)/decimation;
     if (!residentHostProducts)
       residentConfig.detector = radarPlan.residentDetector();
     if(isTracker && ((!residentHostProducts && (coherentFusion || !trackBeforeDetect)) || canonicalResident)){
@@ -2275,16 +2289,16 @@ try
   bool automaticRolesPending = std::any_of(
     illuminatorDefinitions.begin(), illuminatorDefinitions.end(),
     [](const auto& lane) { return lane.automaticInputRoles; });
+  std::shared_ptr<blah2::resident::SharedSource> multiSharedSource;
+  std::unique_ptr<blah2::wideband_gpu::Backend> multiGpuChannelizer;
+  std::unique_ptr<blah2::wideband_gpu::SelectedOutputQualifier>
+    multiGpuQualifier;
+  std::optional<blah2::wideband_gpu::Config> multiGpuConfig;
   std::unique_ptr<blah2::channelizer::IlluminatorChannelizerBank>
     multiChannelizer;
   std::unique_ptr<blah2::pipeline::RadarBank> multiRadar;
   std::unique_ptr<blah2::utility::FixedExecutor> multiSerializationExecutor;
   std::unique_ptr<blah2::utility::FixedExecutor> multiGpuSubmissionExecutor;
-  std::unique_ptr<blah2::wideband_gpu::Backend> multiGpuChannelizer;
-  std::unique_ptr<blah2::wideband_gpu::SelectedOutputQualifier>
-    multiGpuQualifier;
-  std::optional<blah2::wideband_gpu::Config> multiGpuConfig;
-  std::shared_ptr<blah2::resident::SharedSource> multiSharedSource;
   bool fixedPublicationFailed=false;
   blah2::GpuProcessOptions multiGpuOptions;
   std::string multiGpuDevice;
@@ -2666,6 +2680,25 @@ try
   std::exception_ptr consumerShutdownError;
   std::thread t1;
   std::thread t2([&]{
+    struct WorkerCleanupGuard {
+      std::unique_ptr<blah2::pipeline::RadarBank>& radar;
+      std::unique_ptr<blah2::wideband_gpu::Backend>& wideband;
+      std::shared_ptr<blah2::resident::SharedSource>& shared;
+      std::exception_ptr& shutdownError;
+      ~WorkerCleanupGuard() {
+        try {
+          radar.reset();
+          wideband.reset();
+          if (shared) {
+            shared->shutdown();
+            shared.reset();
+          }
+        } catch (...) {
+          if (!shutdownError) shutdownError = std::current_exception();
+        }
+      }
+    } workerCleanupGuard{multiRadar, multiGpuChannelizer, multiSharedSource,
+        consumerShutdownError};
     auto lastWatchdogNotify = std::chrono::steady_clock::now();
     blah2::stream_profile::Consumer streamProfile;
     uint64_t streamProfileSequence=0;
@@ -2717,12 +2750,14 @@ try
       }
       return result;
     };
+    uint64_t publishedProcessingCycles = 0;
     const auto completeCycleEvidence = [&]() noexcept {
       if (!timing->processing_evidence_pending()) return;
       try {
         const auto snapshot = captureEvidence();
         timing->complete_processing_evidence(std::chrono::steady_clock::now(), snapshot);
         socket_timing->sendData(timing->to_json(true));
+        publishedProcessingCycles = timing->completed_processing_cycles();
       } catch (...) { timing->fail_processing_evidence("evidence-publication-fault"); }
     };
     try {
@@ -2796,6 +2831,7 @@ try
           timing->set_live_output_drops(collectLiveOutputDrops());
           socket_timing->sendData(blah2::annotate_event_time(
             attachExperimentStatus(timing->to_json()), framePublication.eventTime));
+          publishedProcessingCycles = timing->completed_processing_cycles();
           socket_timestamp->sendData("{\"timestamp\":" +
             std::to_string(framePublication.timestampMs) + "}");
           if (blah2::replay_gpu_qualification::enabled() && framePublication.qualificationFrame)
@@ -2806,16 +2842,27 @@ try
         }
       };
       const auto drainMultiPublications = [&] {
+        using DrainClock=std::chrono::steady_clock;
         const bool ownCycle = !timing->processing_evidence_pending();
-        if (ownCycle && multiRadar && (multiPendingPublication.has_value() ||
-            !multiRadar->pendingPublicationSequences().empty())) {
-          timing->begin_processing_evidence(std::chrono::steady_clock::now(), captureEvidence());
+        const bool hadPending = multiRadar && (multiPendingPublication.has_value() ||
+            !multiRadar->pendingPublicationSequences().empty());
+        if (ownCycle && hadPending) {
+          timing->begin_processing_evidence(DrainClock::now(), captureEvidence());
           timing->processing_evidence_outcome("drain");
         }
         while(multiRadar && (multiPendingPublication.has_value() ||
-            !multiRadar->pendingPublicationSequences().empty())){using DrainClock=std::chrono::steady_clock;
+            !multiRadar->pendingPublicationSequences().empty())){
           timing->processing_evidence_drain();
           const auto drainStart=DrainClock::now();
+          timing->complete_drained_processing_cycle(drainStart);
+          streamProfile.complete(drainStart);
+          blah2::stream_profile::CycleRecord drainProfileRecord;
+          const bool profileDrain = streamProfile.enabled();
+          if (profileDrain) {
+            drainProfileRecord.time.fill(drainStart);
+            drainProfileRecord.threadBegin = blah2::stream_profile::Activity::capture(true);
+            drainProfileRecord.processBegin = blah2::stream_profile::Activity::capture(true, true);
+          }
           blah2::multi_illuminator::PublicationContext publication;
           std::vector<blah2::multi_illuminator::RadarFrame> frames;
           if (multiPendingPublication.has_value()) {
@@ -2826,6 +2873,11 @@ try
           const auto framePublications = multiProductPublications.snapshotsFor(frames);
           const auto laneHealth=multiRadar->laneHealth();
           const auto radarEnd=DrainClock::now();
+          if (profileDrain) {
+            drainProfileRecord.time[8] = drainStart;
+            drainProfileRecord.time[9] = radarEnd;
+            drainProfileRecord.rate = compatibilitySampleRateHz;
+          }
           struct FinalSerialized{std::string map,detections,tracks;};
           std::vector<FinalSerialized> serialized(frames.size());
           multiSerializationExecutor->parallel_for(frames.size(),
@@ -2840,18 +2892,37 @@ try
               serialized[index].tracks=annotate(
                 multi_track_json(frame, framePublication.timestampMs));});
           const auto serializationEnd=DrainClock::now();
+          if (profileDrain) drainProfileRecord.time[10] = serializationEnd;
           for(std::size_t index=0;index<frames.size();++index){
             const auto& frame=frames[index];const auto& product=serialized[index];
             const auto& framePublication=multiProductPublications.at(frame.publicationSequence);
             publishRadarFrame(frame, framePublication, product.map, product.detections, product.tracks);}
           const auto drainEnd=DrainClock::now();
+          if (profileDrain) { drainProfileRecord.time[11] = drainEnd; drainProfileRecord.time[12] = drainEnd; }
           const auto milliseconds=[](auto end,auto start){return std::chrono::duration<double,std::milli>(end-start).count();};
           publishRadarTiming(frames, framePublications, laneHealth,
             {milliseconds(radarEnd,drainStart),
              milliseconds(serializationEnd,radarEnd),
              milliseconds(drainEnd,serializationEnd),0.0,
              milliseconds(drainEnd,drainStart)});
+          if (!framePublications.empty()) {
+            const auto pubEnd = DrainClock::now();
+            timing->record_drained_processing_cycle(drainStart, drainStart, drainEnd, pubEnd);
+            if (profileDrain) {
+              const auto& lastPub = framePublications.back().second;
+              drainProfileRecord.publishedFirst = lastPub.captureFirst;
+              drainProfileRecord.first = lastPub.captureFirst;
+              drainProfileRecord.end = lastPub.captureEnd;
+              drainProfileRecord.epoch = lastPub.captureEpoch;
+              drainProfileRecord.sequence = ++streamProfileSequence;
+              drainProfileRecord.time[13] = pubEnd;
+              streamProfile.record(drainProfileRecord);
+            }
+          }
         }
+        const auto drainDone = DrainClock::now();
+        timing->complete_drained_processing_cycle(drainDone);
+        streamProfile.complete(drainDone);
         if (ownCycle) completeCycleEvidence();
       };
       uint64_t inputGeneration = 0;
@@ -4048,6 +4119,7 @@ try
                 timing->set_live_output_drops(std::move(rejectedDrops));
                 socket_timing->sendData(blah2::annotate_event_time(
                   attachExperimentStatus(timing->to_json()), publication->eventTime));
+                publishedProcessingCycles = timing->completed_processing_cycles();
               }
             }, finishCurrent);
             const auto pipelineEnd=PipelineClock::now();
@@ -4075,6 +4147,10 @@ try
       // Live stop and finite replay both complete the held channelizer and
       // product CPIs. Capture/loop boundaries use this same publication drain.
       drainMultiPublications();
+      if (state && timing->completed_processing_cycles() > publishedProcessingCycles) {
+        socket_timing->sendData(timing->to_json(true));
+        publishedProcessingCycles = timing->completed_processing_cycles();
+      }
     } catch (const std::exception& error) {
       if(bool(fixedSourceEpoch)||residentMode)fixedPublicationFailed=true;
       timing->fail_processing_evidence("processing-exception");
@@ -4092,24 +4168,12 @@ try
     if (!state && t1.joinable()) {
       capture->request_stop();
       t1.join();
-    } else if (fixedPublicationFailed && t1.joinable()) {
+    } else if ((fixedPublicationFailed || STOP_SIGNAL) && t1.joinable()) {
       capture->request_stop();
       t1.join();
     }
     publishTerminalCaptureAccounting();
-    // Shut down resident/wideband workers before the consumer thread exits:
-    // AutomaticInputRoles rebinding creates replacement workers on this thread,
-    // and Linux PR_SET_PDEATHSIG kills them as soon as the spawning thread exits.
-    try {
-      multiRadar.reset();
-      multiGpuChannelizer.reset();
-      if (multiSharedSource) {
-        multiSharedSource->shutdown();
-        multiSharedSource.reset();
-      }
-    } catch (...) {
-      consumerShutdownError = std::current_exception();
-    }
+    if (socket_timing) socket_timing->flush(std::chrono::milliseconds(500));
     });
   t2.join();
   if (t1.joinable()) t1.join();

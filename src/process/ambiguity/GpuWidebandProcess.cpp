@@ -197,6 +197,7 @@ void copyWorkerOutput(Backend& backend,const Config& config,
 }
 void reap(pid_t child)noexcept{if(child<=0)return;int status=0;pid_t result;const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);do{result=waitpid(child,&status,WNOHANG);if(result==child||(result<0&&errno!=EINTR))return;std::this_thread::sleep_for(std::chrono::milliseconds(1));}while(std::chrono::steady_clock::now()<deadline);kill(child,SIGKILL);try{std::thread([child]{int value;while(waitpid(child,&value,0)<0&&errno==EINTR){}}).detach();}catch(...){}}
 class Process final:public Backend,public LeasedOutputBackend{
+ std::shared_ptr<gpu_worker_lifetime::Spawner> spawner_;
  Config config_;Plan plan_;GpuProcessOptions options_;utility::FixedExecutor converter_;Timing timing_;int socket_=-1,memory_=-1;pid_t child_=-1;std::complex<float>*shared_=nullptr;uint64_t bytes_=0,sequence_=0,pendingSequence_=0;bool pending_=false;Dispatch pendingDispatch_;std::chrono::steady_clock::time_point pendingBegin_{};std::string device_;
  unsigned traceRemaining_=0;
  TraceRecords traceRecords_;
@@ -205,7 +206,7 @@ class Process final:public Backend,public LeasedOutputBackend{
  std::array<std::weak_ptr<OutputLease>,2> outputLeases_;
  unsigned outputSlots_=1;
  bool failed_=false;
- void stop()noexcept{if(socket_>=0){Frame q;q.op=2;::send(socket_,&q,sizeof(q),MSG_NOSIGNAL|MSG_DONTWAIT);close(socket_);socket_=-1;}reap(child_);child_=-1;pendingLease_.reset();mapping_.reset();shared_=nullptr;if(memory_>=0){close(memory_);memory_=-1;}}
+ void stop()noexcept{if(socket_>=0){Frame q;q.op=2;::send(socket_,&q,sizeof(q),MSG_NOSIGNAL|MSG_DONTWAIT);close(socket_);socket_=-1;}reap(child_);child_=-1;pendingLease_.reset();mapping_.reset();shared_=nullptr;if(memory_>=0){close(memory_);memory_=-1;}spawner_.reset();}
  std::shared_ptr<OutputLease> reserveOutput(){
   if(failed_)throw std::runtime_error("Wideband GPU worker failed; recreate transport");
   if(pending_)throw std::logic_error("Wideband GPU frame already in flight");
@@ -378,7 +379,8 @@ public:
   std::vector<char*> childEnvironmentPointers;
   for(auto& item:childEnvironment)childEnvironmentPointers.push_back(item.data());
   childEnvironmentPointers.push_back(nullptr);
-  const int error=posix_spawn(&child_,exe.c_str(),&actions,
+  spawner_=gpu_worker_lifetime::spawner();
+  const int error=spawner_->spawn(&child_,exe.c_str(),&actions,
 #ifdef __APPLE__
     &attributes,
 #else

@@ -5673,6 +5673,7 @@ TEST_CASE("consumer cycle timing includes omitted phases and retains explicit co
 
   timing.record_processing_cycle(at(1000), at(1020), at(1370), at(1400));
   timing.complete_processing_cycle(at(1500));
+  REQUIRE(timing.completed_processing_cycles() == 2);
   json.Parse(timing.to_json().c_str());
   const auto& second = json["processingCycle"];
   REQUIRE(second["lastCompletedNCpi"].GetUint64() == 2);
@@ -5683,6 +5684,17 @@ TEST_CASE("consumer cycle timing includes omitted phases and retains explicit co
   REQUIRE(second["pipeline"]["totalMs"].GetDouble() == 600);
   REQUIRE(second["completion_interval"]["samples"].GetUint64() == 1);
   REQUIRE(second["completion_interval"]["latestMs"].GetDouble() == 1100);
+
+  timing.update(300, {120}, {"cpi"});
+  timing.record_drained_processing_cycle(at(2000), at(2010), at(2130), at(2150));
+  timing.complete_drained_processing_cycle(at(2200));
+  REQUIRE(timing.completed_processing_cycles() == 3);
+  json.Parse(timing.to_json(true).c_str());
+  REQUIRE(json["cycleEvidenceOnly"].GetBool());
+  REQUIRE(json.HasMember("processingCycle"));
+  REQUIRE(json["processingCycle"]["lastCompletedNCpi"].GetUint64() == 3);
+  REQUIRE(json["processingCycle"]["processing"]["samples"].GetUint64() == 3);
+  REQUIRE(json["processingCycle"]["processing"]["latestMs"].GetDouble() == 200);
 }
 
 TEST_CASE("cycle evidence retains consecutive outcomes and lossless capture counters")
@@ -8492,4 +8504,43 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   fixed.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
   REQUIRE(usesFullResidentCanonicalPipeline(fixed));
   REQUIRE(fixed.fixedPublicationSourceEpoch.has_value());
+}
+
+TEST_CASE("stale phase_coherent_policy and beam_tolerance cause no side effects when inactive")
+{
+  using namespace blah2;
+  pipeline::AdvancedFeatureConfig features;
+  features.coherentIntegration.enabled = false;
+  features.coherentIntegration.policy = detection::CoherentResearchPolicy::causalContinuationV2;
+  features.coherentIntegration.dyadicExpiryObservation = false;
+  features.trackBeforeDetect = false;
+  features.trackerEnabled = false;
+  features.trackerBeamToleranceConfigured = true;
+  REQUIRE_FALSE(pipeline::requiresResidentProducts(features));
+
+  features.trackerEnabled = true;
+  REQUIRE(pipeline::requiresResidentProducts(features));
+  features.trackerEnabled = false;
+
+  resident::Config frontend;
+  frontend.detector.enabled = true;
+  frontend.tracker.enabled = false;
+  frontend.fusion.mode = resident::FusionMode::noiseWhitenedRegularPolygon;
+  frontend.fusion.beams = 12;
+  pipeline::RadarConfig config = smallLaneConfig();
+  config.accelerationMode = "auto";
+  config.stages.clutter = config.stages.detection = true;
+  config.stages.tracking = false;
+  config.arrayReference = false;
+  config.referenceChannel = 0;
+  config.surveillanceChannels = {1};
+  config.advanced = features;
+  // Construction with stale causal policy and stale beam tolerance while TBD/phase_coherent/tracker are disabled
+  // must stay on CPU/auto without promoting gpu-resident or disabling resident detection.
+  constexpr uint32_t rate = 20000;
+  blah2::iq::SignalDefinition def{"only", 100000000, rate / 2, rate, 16};
+  def.frontendPlan = std::make_shared<const blah2::iq::FrontendPlan>(
+    def.frequencyHz, 2 * rate, 2, def, true,
+    std::vector<uint32_t>{0}, std::vector<uint32_t>{1});
+  REQUIRE_NOTHROW(blah2::pipeline::RadarBank(2 * rate, 2, {def}, config));
 }

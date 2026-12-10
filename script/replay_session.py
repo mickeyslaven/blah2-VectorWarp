@@ -36,6 +36,8 @@ class SinkGroup:
     def __init__(self, max_retained_output=MAX_RETAINED_OUTPUT, retained=None):
         self.listeners = {name: free_listener() for name in PORT_NAMES}
         self.max_retained_output = max_retained_output
+        self.lock = threading.Lock()
+        self.connected = set()
         self.drained = {name: threading.Event() for name in PORT_NAMES}
         self.bytes = {name: 0 for name in PORT_NAMES}
         # Retain bounded copies of every mathematical product. Receiver parity
@@ -64,8 +66,14 @@ class SinkGroup:
                 continue
             except OSError:
                 return
-            with connection:
+            lock = getattr(self, "lock", None)
+            if lock is not None:
+                with lock:
+                    self.connected.add(name)
+                    self.drained[name].clear()
+            else:
                 self.drained[name].clear()
+            with connection:
                 connection.settimeout(.2)
                 while not self.stop.is_set():
                     try:
@@ -83,7 +91,23 @@ class SinkGroup:
                             self.truncated.add(name)
                         if remaining > 0:
                             self.payloads[name].extend(block[:remaining])
-            self.drained[name].set()
+            if lock is not None:
+                with lock:
+                    self.drained[name].set()
+            else:
+                self.drained[name].set()
+
+    def wait_drained(self, names=(), timeout=2):
+        deadline = time.monotonic() + timeout
+        required = set(names)
+        while True:
+            with self.lock:
+                targets = required | set(self.connected)
+            if all(self.drained[name].is_set() for name in targets):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(.005)
 
     def ports(self):
         return {name: listener.getsockname()[1] for name, listener in self.listeners.items()}
@@ -403,6 +427,8 @@ class ReplaySession:
         for name in spec.required:
             if not self.sinks.drained[name].wait(2):
                 raise RuntimeError(f"{name} sink did not drain after child shutdown")
+        if not self.sinks.wait_drained(spec.required, timeout=2):
+            raise RuntimeError("connected sinks did not drain after child shutdown")
         self.logger.thread.join(2)
         if (self.logger.thread.is_alive() or self.logger.overflow.is_set() or self.logger.error or
                 self.sinks.truncated or self.status.overflow):

@@ -762,79 +762,72 @@ void main() {
 }
 )glsl";
 
-const std::string weightPack = common + R"glsl(
+// Exact 48-bit float-float overlap-save FIR for B > directMaxBins: avoids
+// 24-bit FP32 FFT/IFFT ghost-tap impulse-response errors outside the clutter
+// window on high-CNR direct-path cancellation.
+const std::string weightPack48 = common + R"glsl(
 layout(binding=1) readonly buffer Initial { vec4 initial[]; };
-layout(binding=2) writeonly buffer Weights { vec2 weights[]; };
+layout(binding=2) writeonly buffer Work { vec4 work[]; };
 // a=B, count=CLUTTER_FFT*capacity channels.
 void main() {
   uint i=index1(); if(i>=p.count) return;
-  uint ch=i/CLUTTER_FFT,j=i%CLUTTER_FFT;
-  weights[i]=(ch<status[11] && j<p.a)?cff_to_vec2(initial[ch*p.a+j]):vec2(0.0);
+  uint ch=i/CLUTTER_FFT, j=i%CLUTTER_FFT;
+  work[i]=(ch<status[11] && j<p.a)?initial[ch*p.a+j]:vec4(0.0);
   if(ch<status[11] && j==0u) atomicAdd(status[9],1u);
 }
 )glsl";
-const std::string multiply = common + R"glsl(
-layout(binding=1) readonly buffer Cache { vec2 cache[]; };
-layout(binding=2) readonly buffer Weights { vec2 weights[]; };
-layout(binding=3) writeonly buffer Work { vec2 work[]; };
+const std::string referencePack48 = common + R"glsl(
+layout(binding=1) readonly buffer Input { vec2 inputData[]; };
+layout(binding=2) writeonly buffer Work { vec4 work[]; };
+// count=valid*CLUTTER_FFT, a=N, b=B, c=hop, d=first block.
 void main() {
   uint i=index1(); if(i>=p.count) return;
-  work[i]=(p.a<status[11] && i/CLUTTER_FFT<p.b)?mul32(cache[p.c*CLUTTER_FFT+i],weights[p.a*CLUTTER_FFT+i%CLUTTER_FFT]):vec2(0.0);
+  uint block=uint(p.d)+i/CLUTTER_FFT, j=i%CLUTTER_FFT;
+  uint pos=block*p.c+j, pad=p.b-1u;
+  vec2 value=(pos<pad || pos-pad>=p.a)?vec2(0.0):inputData[pos-pad];
+  work[i]=vec4(value.x,0.0,value.y,0.0);
 }
 )glsl";
-const std::string residualFromWork = common + R"glsl(
-layout(binding=1) readonly buffer Work { vec2 work[]; };
-layout(binding=2) readonly buffer Original { vec2 original[]; };
-layout(binding=3) readonly buffer Initial { vec4 initial[]; };
-layout(binding=4) readonly buffer Suffix { vec2 suffix[]; };
-layout(binding=5) writeonly buffer Residual { vec2 residual[]; };
+const std::string multiply48 = common + R"glsl(
+layout(binding=1) readonly buffer Weights { vec4 weights[]; };
+layout(binding=2) buffer Work { vec4 work[]; };
+// count=valid*CLUTTER_FFT, a=channel.
 void main() {
-  uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
-  uint hop=CLUTTER_FFT-p.b+1u,j=uint(p.d)+i;
-  vec2 circular=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
-  for(uint k=j+1u;k<p.b;++k)
-    circular+=mul32(cff_to_vec2(initial[p.c*p.b+k]),suffix[p.b-1u+j-k]);
-  vec2 source=original[p.c*p.a+j];
-  vec2 value=source-circular;
-  if(!finite32(source) || !finite32(value)) reject(7u,6u,j,p.c);
-  residual[p.c*p.a+j]=value;
-  if(i%hop==0u) atomicAdd(status[5],1u);
-  if((i&127u)==0u) { uint covered=min(128u,p.count-i);
-    atomicAdd(status[6],covered); atomicAdd(status[10],covered); }
+  uint i=index1(); if(i>=p.count) return;
+  work[i]=(p.a<status[11])?cff_mul(work[i],weights[p.a*CLUTTER_FFT+i%CLUTTER_FFT]):vec4(0.0);
 }
 )glsl";
-const std::string residualAndCache = common + R"glsl(
-layout(binding=1) readonly buffer Work { vec2 work[]; };
+const std::string residualAndCache48 = common + R"glsl(
+layout(binding=1) readonly buffer Work { vec4 work[]; };
 layout(binding=2) readonly buffer Initial { vec4 initial[]; };
 layout(binding=3) readonly buffer Suffix { vec2 suffix[]; };
 layout(binding=4) buffer Surveillance { vec2 surv[]; };
 layout(binding=5) writeonly buffer Baseline { vec2 baseline[]; };
+layout(binding=6) writeonly buffer BaselineLo { vec2 baselineLo[]; };
+// count=samplesValid, a=N, b=B, c=channel, d=start.
 void main() {
   uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
-  uint hop=CLUTTER_FFT-p.b+1u,j=uint(p.d)+i;
-  vec2 linear=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
-  vec2 circular=linear;
-  for(uint k=j+1u;k<p.b;++k)
-    circular+=mul32(cff_to_vec2(initial[p.c*p.b+k]),suffix[p.b-1u+j-k]);
+  uint hop=CLUTTER_FFT-p.b+1u, j=uint(p.d)+i;
+  float invL=1.0/CLUTTER_FFT_F;
+  vec4 raw=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop];
+  vec4 lin=cff_renorm(vec4(raw.xy*invL,raw.zw*invL));
+  vec4 circ=lin;
+  if(j+1u<p.b) {
+    for(uint k=j+1u;k<p.b;++k)
+      circ=cff_madd_f32_def(circ,initial[p.c*p.b+k],suffix[p.b-1u+j-k]);
+    circ=cff_renorm(circ);
+  }
   vec2 source=surv[p.c*p.a+j];
-  vec2 value=source-circular;
-  if(!finite32(source) || !finite32(value) || !finite32(linear)) reject(7u,6u,j,p.c);
-  baseline[p.c*p.a+j]=linear;
+  vec2 resRe=ff_add_f32(ff_neg(circ.xy),source.x);
+  vec2 resIm=ff_add_f32(ff_neg(circ.zw),source.y);
+  vec2 value=vec2(resRe.x,resIm.x);
+  if(!finite32(source) || !finite32(value) || !ff_finite(lin.xy) || !ff_finite(lin.zw)) reject(7u,6u,j,p.c);
+  baseline[p.c*p.a+j]=vec2(lin.x,lin.z);
+  baselineLo[p.c*p.a+j]=vec2(lin.y,lin.w);
   surv[p.c*p.a+j]=value;
   if(i%hop==0u) atomicAdd(status[5],1u);
   if((i&127u)==0u) { uint covered=min(128u,p.count-i);
     atomicAdd(status[6],covered); atomicAdd(status[10],covered); }
-}
-)glsl";
-const std::string mergeCached = common + R"glsl(
-layout(binding=1) readonly buffer Baseline { vec2 baseline[]; };
-layout(binding=2) buffer Estimate { vec2 estimate[]; };
-void main() {
-  uint i=index1(); if(i>=p.count || i/p.a>=status[11]) return;
-  vec2 correction=estimate[i], value=baseline[i]+correction;
-  if(!finite32(correction) || !finite32(value)) reject(9u,8u,i%p.a,i/p.a);
-  estimate[i]=value;
-  if((i&127u)==0u) atomicAdd(status[7],min(128u,status[11]*p.a-i));
 }
 )glsl";
 const std::string castCorrection = common + R"glsl(
@@ -847,32 +840,34 @@ void main() {
   rounded[i]=value;
 }
 )glsl";
-const std::string mergeFromWork = common + R"glsl(
-layout(binding=1) readonly buffer Work { vec2 work[]; };
-layout(binding=2) buffer Estimate { vec2 estimate[]; };
-void main() {
-  uint i=index1(); if(i>=p.count || p.c>=status[11]) return;
-  uint hop=CLUTTER_FFT-p.b+1u,j=uint(p.d)+i;
-  vec2 baseline=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
-  vec2 correction=estimate[p.c*p.a+j];
-  vec2 value=baseline+correction;
-  if(!finite32(correction) || !finite32(value)) reject(9u,8u,j,p.c);
-  estimate[p.c*p.a+j]=value;
-  if((i&127u)==0u) atomicAdd(status[7],min(128u,p.count-i));
-}
-)glsl";
 
-const std::string mergeBaselineAndWork = common + R"glsl(
-layout(binding=1) readonly buffer Work { vec2 work[]; };
+const std::string mergeBaselineAndWork48 = common + R"glsl(
+layout(binding=1) readonly buffer Work { vec4 work[]; };
 layout(binding=2) readonly buffer Baseline { vec2 baseline[]; };
-layout(binding=3) writeonly buffer Estimate { vec2 estimate[]; };
+layout(binding=3) readonly buffer BaselineLo { vec2 baselineLo[]; };
+layout(binding=4) writeonly buffer Estimate { vec2 estimate[]; };
+// count=samplesValid, a=N, b=B, c=channel|(keepSeparate?0x80000000:0), d=start.
 void main() {
   uint ch=p.c&0x7fffffffu;
   uint i=index1(); if(i>=p.count || ch>=status[11]) return;
   uint hop=CLUTTER_FFT-p.b+1u, j=uint(p.d)+i;
-  vec2 corr=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop]/CLUTTER_FFT_F;
-  vec2 value=(p.c&0x80000000u)!=0u?corr:(baseline[ch*p.a+j]+corr);
-  if(!finite32(corr) || !finite32(value)) reject(9u,8u,j,ch);
+  float invL=1.0/CLUTTER_FFT_F;
+  vec4 raw=work[(i/hop)*CLUTTER_FFT+(p.b-1u)+i%hop];
+  vec4 corr=cff_renorm(vec4(raw.xy*invL,raw.zw*invL));
+  vec2 corrRe=corr.xy, corrIm=corr.zw;
+  vec2 lo=baselineLo[ch*p.a+j];
+  vec2 value;
+  if((p.c&0x80000000u)!=0u) {
+    vec2 rx=ff_add(ff_from_f32(lo.x),corrRe);
+    vec2 ry=ff_add(ff_from_f32(lo.y),corrIm);
+    value=vec2(rx.x,ry.x);
+  } else {
+    vec2 hi=baseline[ch*p.a+j];
+    vec2 rx=ff_add(ff_add(ff_from_f32(hi.x),ff_from_f32(lo.x)),corrRe);
+    vec2 ry=ff_add(ff_add(ff_from_f32(hi.y),ff_from_f32(lo.y)),corrIm);
+    value=vec2(rx.x,ry.x);
+  }
+  if(!ff_finite(corrRe) || !ff_finite(corrIm) || !finite32(value)) reject(9u,8u,j,ch);
   estimate[ch*p.a+j]=value;
   if((i&127u)==0u) atomicAdd(status[7],min(128u,p.count-i));
 }
@@ -977,8 +972,8 @@ class Refinement {
   static constexpr uint32_t directMaxBins = 64u;
   uint32_t samples_, bins_, channels_, fft_, tileBlocks_, solveMax_, hop_, blocks_;
   std::unique_ptr<Buffer> status_, cache_, work_, autoScratch_, autoTwiddle_, suffix_, firstCircSpec_, lower_, solution_, initial_, weights_, baseline_, baselineLo_, autoCorr64_, autoSpec_, corr64_;
-  std::unique_ptr<NativePlan> workPlan_, weightPlan_;
-  std::unique_ptr<Kernel> pack_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, multiply_, residualFromWork_, cast_, mergeFromWork_;
+  std::unique_ptr<NativePlan> workPlan_;
+  std::unique_ptr<Kernel> pack_, pack48_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, multiply_, residualFromWork_, cast_;
   std::unique_ptr<Kernel> autoTwiddleInit_, autoPack_, autoPackSingle_, autoFftPass1_, autoFftPass2_, autoAccum_, autoAccumShift_, autoCollect_;
   std::unique_ptr<Kernel> firstCircPack_, firstCircSave_, corrPack_, corrAccum_, corrCollect_;
   std::unique_ptr<Kernel> circPack_, circMul_, circRes_, mergeBaselineAndWork_, residualDirect_, mergeDirect_;
@@ -997,6 +992,31 @@ class Refinement {
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
   }
+  void appendOverlapSave48(VkCommandBuffer command, bool baselinePass, uint32_t flag = 0u) {
+    weightsPack_->append(command, {fft_ * channels_, bins_, 0, 0, 0});
+    computeBarrier(command);
+    appendAutoFft(command, channels_, -1);
+    computeToTransferBarrier(command);
+    VkBufferCopy wCopy{0, 0, uint64_t(channels_) * fft_ * 16};
+    vkCmdCopyBuffer(command, work_->handle, weights_->handle, 1, &wCopy);
+    transferToComputeBarrier(command);
+    for (uint32_t channel = 0; channel < channels_; ++channel)
+      for (uint32_t first = 0; first < blocks_; first += tileBlocks_) {
+        const uint32_t valid = std::min(tileBlocks_, blocks_ - first), start = first * hop_;
+        const uint32_t samplesValid = std::min(valid * hop_, samples_ - start);
+        pack48_->append(command, {valid * fft_, samples_, bins_, hop_, int32_t(first)});
+        computeBarrier(command);
+        appendAutoFft(command, valid, -1);
+        multiply_->append(command, {valid * fft_, channel, 0, 0, 0});
+        computeBarrier(command);
+        appendAutoFft(command, valid, 1);
+        if (baselinePass)
+          residualFromWork_->append(command, {samplesValid, samples_, bins_, channel, int32_t(start)});
+        else
+          mergeBaselineAndWork_->append(command, {samplesValid, samples_, bins_, channel | flag, int32_t(start)});
+        computeBarrier(command);
+      }
+  }
   void appendAutoFft(VkCommandBuffer command, uint32_t batches, int32_t direction) {
     const uint32_t r1 = (fft_ == 1024u) ? 32u : 64u;
     const uint32_t r2 = (fft_ == 4096u) ? 64u : 32u;
@@ -1012,7 +1032,7 @@ public:
     const uint64_t blocks=(uint64_t(samples)+(f-bins))/(f-bins+1);
     const uint64_t cache=blocks*f;
     if(cache>UINT32_MAX) return UINT64_MAX;
-    const uint64_t extraLo=(bins<=directMaxBins)?uint64_t(samples)*channels*8:0;
+    const uint64_t extraLo=uint64_t(samples)*channels*8;
     return std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tb)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*4;
   }
   Refinement(Context& context,uint32_t samples,uint32_t bins,uint32_t channels,
@@ -1053,12 +1073,11 @@ public:
     lower_=buffer(uint64_t(bins)*bins*16);
     solution_=buffer(uint64_t(bins)*channels*16);
     initial_=buffer(uint64_t(bins)*channels*16);
-    weights_=buffer(uint64_t(fft_)*channels*8);
+    weights_=buffer(uint64_t(fft_)*channels*16);
     autoCorr64_=buffer(uint64_t(bins)*16);
     autoSpec_=buffer(uint64_t(fft_)*16);
     corr64_=buffer(uint64_t(bins)*channels*16);
     workPlan_=std::make_unique<NativePlan>(context,*work_,fft_,tileBlocks_,twiddleLut,false);
-    weightPlan_=std::make_unique<NativePlan>(context,*weights_,fft_,channels,twiddleLut,false);
     auto kernel=[&](const std::string& source,std::vector<Buffer*> buffers) {
       buffers.insert(buffers.begin(),status_.get());
       if(deviceStatus)for(const auto* binding:buffers)binding->requireDeviceLocal("deferred clutter refinement");
@@ -1087,17 +1106,18 @@ public:
       circRes_=kernel(toeplitzCircRes,{corr64_.get(),work_.get(),autoScratch_.get()});
       solveResReduce_=kernel(toeplitzResidualReduce,{autoScratch_.get()});
     }
-    weightsPack_=kernel(weightPack,{initial_.get(),weights_.get()});
-    multiply_=kernel(multiply,{cache_.get(),weights_.get(),work_.get()});
     baseline_=buffer(uint64_t(samples_)*channels_*8);
+    baselineLo_=buffer(uint64_t(samples_)*channels_*8);
     if(directFir_) {
-      baselineLo_=buffer(uint64_t(samples_)*channels_*8);
       residualDirect_=kernel(residualDirect48,{&reference,initial_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
       mergeDirect_=kernel(mergeDirect48,{&reference,solution_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
+    } else {
+      pack48_=kernel(referencePack48,{&reference,work_.get()});
+      weightsPack_=kernel(weightPack48,{initial_.get(),work_.get()});
+      multiply_=kernel(multiply48,{weights_.get(),work_.get()});
+      residualFromWork_=kernel(residualAndCache48,{work_.get(),initial_.get(),suffix_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
+      mergeBaselineAndWork_=kernel(mergeBaselineAndWork48,{work_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
     }
-    residualFromWork_=kernel(residualAndCache,{work_.get(),initial_.get(),suffix_.get(),&surveillance,baseline_.get()});
-    mergeFromWork_=kernel(mergeCached,{baseline_.get(),&originalAndEstimate});
-    mergeBaselineAndWork_=kernel(mergeBaselineAndWork,{work_.get(),baseline_.get(),&originalAndEstimate});
     cast_=kernel(castCorrection,{solution_.get(),&rounded});
     {
       VkCommandBuffer initCmd=VK_NULL_HANDLE;
@@ -1266,27 +1286,14 @@ public:
       computeBarrier(command);
       return;
     }
-    weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
-    computeBarrier(command);
-    weightPlan_->append(command,-1);
-    computeBarrier(command);
-    for(uint32_t channel=0;channel<channels_;++channel)
-      for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
-        const uint32_t valid=std::min(tileBlocks_,blocks_-first),start=first*hop_;
-        multiply_->append(command,{tileBlocks_*fft_,channel,valid,first,0});
-        computeBarrier(command);
-        workPlan_->append(command,1);
-        computeBarrier(command);
-        residualFromWork_->append(command,{std::min(valid*hop_,samples_-start),samples_,bins_,channel,int32_t(start)});
-        computeBarrier(command);
-      }
+    appendOverlapSave48(command, true);
   }
   void appendResidual(VkCommandBuffer command) {
     computeBarrier(command);
   }
   void appendCorrectionAndMerge(VkCommandBuffer command,bool keepSeparate=false) {
+    const uint32_t flag=keepSeparate?0x80000000u:0u;
     if(directFir_) {
-      const uint32_t flag=keepSeparate?0x80000000u:0u;
       for(uint32_t channel=0;channel<channels_;++channel)
         mergeDirect_->append(command,{samples_,samples_,bins_,channel|flag,0});
       computeBarrier(command);
@@ -1296,44 +1303,7 @@ public:
     VkBufferCopy copy{0,0,initial_->bytes};
     vkCmdCopyBuffer(command,solution_->handle,initial_->handle,1,&copy);
     transferToComputeBarrier(command);
-    weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
-    computeBarrier(command);
-    weightPlan_->append(command,-1);
-    computeBarrier(command);
-    const uint32_t flag=keepSeparate?0x80000000u:0u;
-    for(uint32_t channel=0;channel<channels_;++channel)
-      for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
-        const uint32_t valid=std::min(tileBlocks_,blocks_-first), start=first*hop_;
-        multiply_->append(command,{tileBlocks_*fft_,channel,valid,first,0});
-        computeBarrier(command);
-        workPlan_->append(command,1);
-        computeBarrier(command);
-        mergeBaselineAndWork_->append(command,{std::min(valid*hop_,samples_-start),samples_,bins_,channel|flag,int32_t(start)});
-        computeBarrier(command);
-      }
-  }
-  void appendMerge(VkCommandBuffer command) {
-    if(baseline_){
-      weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
-      computeBarrier(command);
-      mergeFromWork_->append(command,{samples_*channels_,samples_,0,0,0});
-      computeBarrier(command);
-      return;
-    }
-    weightsPack_->append(command,{fft_*channels_,bins_,0,0,0});
-    computeBarrier(command);
-    weightPlan_->append(command,-1);
-    computeBarrier(command);
-    for(uint32_t channel=0;channel<channels_;++channel)
-      for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
-        const uint32_t valid=std::min(tileBlocks_,blocks_-first),start=first*hop_;
-        multiply_->append(command,{tileBlocks_*fft_,channel,valid,first,0});
-        computeBarrier(command);
-        workPlan_->append(command,1);
-        computeBarrier(command);
-        mergeFromWork_->append(command,{std::min(valid*hop_,samples_-start),samples_,bins_,channel,int32_t(start)});
-        computeBarrier(command);
-      }
+    appendOverlapSave48(command, false, flag);
   }
 };
 

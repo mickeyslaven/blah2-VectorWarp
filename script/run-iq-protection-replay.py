@@ -103,6 +103,9 @@ def align_product_timeline(products, timeline):
         by_timestamp[timestamp] = endpoint
     counts = {}
     for name, frames in products.items():
+        if name == "timing" and isinstance(frames, list):
+            frames = [row for row in frames
+                      if not isinstance(row, dict) or row.get("cycleEvidenceOnly") is not True]
         if not isinstance(frames, list) or not frames:
             raise ValueError(f"{name} products are empty")
         counts[name] = len(frames)
