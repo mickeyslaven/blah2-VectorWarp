@@ -1,10 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "process/spectrum/SpectrumAnalyser.h"
+#include "process/spectrum/AsyncSpectrumPublisher.h"
 #include "rapidjson/document.h"
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <deque>
+#include <future>
+#include <mutex>
 #include <random>
 #include <vector>
 #include <algorithm>
@@ -158,6 +162,239 @@ TEST_CASE("Native float spectrum exactly matches widened input without owning sa
     CHECK_THROWS_AS(native.process(input, &output), std::invalid_argument);
     REQUIRE(output.to_json(1234567) == previous);
     CHECK_THROWS_AS(native.process(input, nullptr), std::invalid_argument);
+  }
+}
+
+TEST_CASE("Single-worker folded spectrum matches automatic multi-worker output", "[spectrum][regression]")
+{
+  // Exceed the 1,000,000-sample / 64-decimation multi-worker threshold to verify
+  // maxWorkers=1 matches the default multi-worker folded transform.
+  constexpr uint32_t count = 1024000;
+  constexpr double sampleRate = 2048000.0;
+  constexpr double bandwidth = 2000.0;
+  SpectrumAnalyser autoSpec(count, bandwidth, 551000000.0, sampleRate);
+  SpectrumAnalyser singleSpec(count, bandwidth, 551000000.0, sampleRate);
+  std::vector<std::complex<float>> samples(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    const float phase = float(2.0 * Pi * double(i) * 17.0 / double(count));
+    samples[i] = {std::cos(phase), std::sin(phase)};
+  }
+  IqData outAuto(count), outSingle(count);
+  autoSpec.process(samples, &outAuto, 0u);
+  singleSpec.process(samples, &outSingle, 1u);
+  REQUIRE(outSingle.to_json(424242) == outAuto.to_json(424242));
+}
+
+TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact metadata, busy skip, epoch invalidation, and clean shutdown", "[spectrum][async][regression]")
+{
+  constexpr uint32_t count = 128;
+  constexpr double sampleRate = 128000.0;
+  constexpr double centerHz = 551000000.0;
+  constexpr double bandwidth = 8000.0;
+
+  auto makeTone = [&](double binOffset) {
+    std::vector<std::complex<float>> buf(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      const double angle = 2.0 * Pi * binOffset * double(i) / double(count);
+      buf[i] = {static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
+    }
+    return buf;
+  };
+
+  auto makeEventTime = [&](uint64_t epoch, uint64_t firstSample, uint64_t endSample, int64_t ns) {
+    blah2::EventTimeProvenance meta{};
+    meta.present = true;
+    meta.estimateAvailable = true;
+    meta.estimateNanoseconds = ns;
+    meta.epoch = epoch;
+    meta.firstSample = firstSample;
+    meta.endSample = endSample;
+    meta.sampleRate = static_cast<uint32_t>(sampleRate);
+    meta.source = "usrp_uhd_device_time";
+    return meta;
+  };
+
+  SECTION("Float swap preserves exact spectrum/timestamp/eventTime even when caller immediately mutates buffer")
+  {
+    SpectrumAnalyser expectedAnalyser(count, bandwidth, centerHz, sampleRate);
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+
+    const auto toneA = makeTone(16.0);
+    const auto toneB = makeTone(-24.0);
+    const auto eventA = makeEventTime(3, 1000, 1000 + count, 1733800000123456789LL);
+    constexpr uint64_t tsA = 1733800000123ULL;
+
+    IqData refIq(count);
+    expectedAnalyser.process(toneA, &refIq, 1u);
+    const std::string expectedJson = blah2::annotate_event_time(refIq.to_json(tsA), eventA);
+
+    std::promise<void> analyzedPromise;
+    auto analyzedFuture = analyzedPromise.get_future();
+    std::promise<void> releasePromise;
+    auto releaseFuture = releasePromise.get_future().share();
+    std::mutex outMutex;
+    std::vector<std::string> published;
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [&](const std::string& payload) {
+        std::lock_guard<std::mutex> lock(outMutex);
+        published.push_back(payload);
+      },
+      /*reserveFloatBuffer=*/true, /*maxWorkers=*/1u,
+      [&]() {
+        analyzedPromise.set_value();
+        releaseFuture.wait();
+      });
+
+    auto staging = toneA;
+    REQUIRE(publisher.trySubmitSwap(staging, {tsA, eventA, eventA.epoch}));
+    REQUIRE(staging.size() == count);
+    // Immediately overwrite caller's staging vector with unrelated samples
+    // before the background worker publishes.
+    staging = toneB;
+
+    // While the worker is busy, additional submissions must skip immediately
+    // without blocking or modifying the caller buffer.
+    auto skippedBuf = toneB;
+    REQUIRE_FALSE(publisher.trySubmitSwap(skippedBuf, {tsA + 500, eventA, eventA.epoch}));
+    REQUIRE(skippedBuf == toneB);
+    REQUIRE_FALSE(publisher.trySubmitSwap(skippedBuf, {tsA + 1000, eventA, eventA.epoch}));
+
+    analyzedFuture.wait();
+    releasePromise.set_value();
+    publisher.drain();
+    publisher.stop();
+
+    const auto stats = publisher.stats();
+    REQUIRE(stats.submitted == 1);
+    REQUIRE(stats.published == 1);
+    REQUIRE(stats.skippedBusy == 2);
+    REQUIRE(stats.suppressedStale == 0);
+    REQUIRE(stats.processErrors == 0);
+    REQUIRE(stats.publishErrors == 0);
+    REQUIRE_FALSE(stats.busy);
+
+    REQUIRE(published.size() == 1);
+    REQUIRE(published.front() == expectedJson);
+
+    rapidjson::Document doc;
+    doc.Parse(published.front().c_str());
+    REQUIRE_FALSE(doc.HasParseError());
+    REQUIRE(doc["timestamp"].GetUint64() == tsA);
+    REQUIRE(std::string(doc["eventTime"]["epoch"].GetString()) == "3");
+    REQUIRE(std::string(doc["eventTime"]["firstSample"].GetString()) == "1000");
+    REQUIRE(std::string(doc["eventTime"]["endSample"].GetString()) == std::to_string(1000 + count));
+  }
+
+  SECTION("FP64 copy handoff matches direct SpectrumAnalyser output byte-for-byte")
+  {
+    SpectrumAnalyser expectedAnalyser(count, bandwidth, centerHz, sampleRate);
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto eventMeta = makeEventTime(7, 4096, 4096 + count, 1733800005000000000LL);
+    constexpr uint64_t ts = 1733800005000ULL;
+
+    IqData inputIq(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      const double angle = 2.0 * Pi * 8.0 * double(i) / double(count);
+      inputIq.push_back({std::cos(angle), std::sin(angle)});
+    }
+    expectedAnalyser.process(&inputIq, 1u);
+    const std::string expectedJson = blah2::annotate_event_time(inputIq.to_json(ts), eventMeta);
+
+    std::vector<std::string> published;
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [&](const std::string& payload) { published.push_back(payload); },
+      /*reserveFloatBuffer=*/false, /*maxWorkers=*/1u);
+
+    REQUIRE(publisher.trySubmitCopy(inputIq.sample_view(), {ts, eventMeta, eventMeta.epoch}));
+    publisher.drain();
+    publisher.stop();
+
+    REQUIRE(published.size() == 1);
+    REQUIRE(published.front() == expectedJson);
+  }
+
+  SECTION("Epoch invalidation suppresses stale-epoch publication while allowing subsequent epoch")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto tone0 = makeTone(16.0);
+    const auto tone1 = makeTone(-16.0);
+    const auto event0 = makeEventTime(0, 0, count, 1733800010000000000LL);
+    const auto event1 = makeEventTime(1, count, 2 * count, 1733800010500000000LL);
+
+    std::atomic<int> callIndex{0};
+    std::promise<void> firstAnalyzed;
+    auto firstAnalyzedFuture = firstAnalyzed.get_future();
+    std::promise<void> releaseFirst;
+    auto releaseFirstFuture = releaseFirst.get_future().share();
+    std::mutex outMutex;
+    std::vector<std::string> published;
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [&](const std::string& payload) {
+        std::lock_guard<std::mutex> lock(outMutex);
+        published.push_back(payload);
+      },
+      /*reserveFloatBuffer=*/true, /*maxWorkers=*/1u,
+      [&]() {
+        if (callIndex.fetch_add(1) == 0) {
+          firstAnalyzed.set_value();
+          releaseFirstFuture.wait();
+        }
+      });
+
+    auto buf0 = tone0;
+    REQUIRE(publisher.trySubmitSwap(buf0, {1733800010000ULL, event0, event0.epoch}));
+    firstAnalyzedFuture.wait();
+    publisher.invalidateEpoch();
+    releaseFirst.set_value();
+    publisher.drain();
+
+    auto statsAfterReset = publisher.stats();
+    REQUIRE(statsAfterReset.published == 0);
+    REQUIRE(statsAfterReset.suppressedStale == 1);
+
+    auto buf1 = tone1;
+    REQUIRE(publisher.trySubmitSwap(buf1, {1733800010500ULL, event1, event1.epoch}));
+    publisher.drain();
+    publisher.stop();
+
+    const auto finalStats = publisher.stats();
+    REQUIRE(finalStats.published == 1);
+    REQUIRE(finalStats.suppressedStale == 1);
+    REQUIRE(published.size() == 1);
+
+    rapidjson::Document doc;
+    doc.Parse(published.front().c_str());
+    REQUIRE_FALSE(doc.HasParseError());
+    REQUIRE(doc["timestamp"].GetUint64() == 1733800010500ULL);
+    REQUIRE(std::string(doc["eventTime"]["epoch"].GetString()) == "1");
+  }
+
+  SECTION("Publish exceptions are isolated and shutdown never hangs")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto tone = makeTone(8.0);
+    const auto eventMeta = makeEventTime(2, 0, count, 1733800020000000000LL);
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [](const std::string&) { throw std::runtime_error("simulated closed sink"); },
+      /*reserveFloatBuffer=*/true, /*maxWorkers=*/1u);
+
+    auto buf = tone;
+    REQUIRE(publisher.trySubmitSwap(buf, {1733800020000ULL, eventMeta, eventMeta.epoch}));
+    publisher.drain();
+    publisher.stop();
+
+    const auto stats = publisher.stats();
+    REQUIRE(stats.submitted == 1);
+    REQUIRE(stats.published == 0);
+    REQUIRE(stats.publishErrors == 1);
+    REQUIRE_FALSE(stats.busy);
   }
 }
 

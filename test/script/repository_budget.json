@@ -24380,7 +24380,7 @@
         ],
         "context_characters:build-integration/contracts": [
           2033331,
-          2054291
+          2056018
         ],
         "context_characters:build-release/contracts": [
           491750,
@@ -24408,19 +24408,27 @@
         ],
         "context_characters:native-pipeline/contracts": [
           531117,
-          531750
+          532051
         ],
         "context_characters:native-runtime": [
           240162,
-          240367
+          241671
         ],
         "context_characters:native-runtime/contracts": [
           347940,
-          348133
+          359269
+        ],
+        "context_characters:native-spectrum": [
+          8922,
+          20481
+        ],
+        "context_characters:native-spectrum/contracts": [
+          17452,
+          33506
         ],
         "context_characters:production": [
           10418314,
-          10445392
+          10458255
         ],
         "context_characters:qualified-private-gpu": [
           1098832,
@@ -24430,13 +24438,49 @@
           378764,
           381039
         ],
+        "context_contract:native-runtime->src/process/spectrum/AsyncSpectrumPublisher.h": [
+          0,
+          1
+        ],
+        "context_contract:native-spectrum->src/data/IqSampleView.h": [
+          0,
+          1
+        ],
+        "context_contract:native-spectrum->src/data/meta/EventTime.h": [
+          0,
+          1
+        ],
+        "context_files:native-runtime/contracts": [
+          51,
+          52
+        ],
+        "context_files:native-spectrum": [
+          2,
+          3
+        ],
+        "context_files:native-spectrum/contracts": [
+          4,
+          6
+        ],
+        "context_files:production": [
+          682,
+          683
+        ],
+        "context_imports:native-runtime": [
+          51,
+          52
+        ],
+        "context_imports:native-spectrum": [
+          4,
+          8
+        ],
         "context_lines:build-integration": [
           2216,
           2217
         ],
         "context_lines:build-integration/contracts": [
           40635,
-          41068
+          41100
         ],
         "context_lines:build-release/contracts": [
           10069,
@@ -24464,19 +24508,27 @@
         ],
         "context_lines:native-pipeline/contracts": [
           9637,
-          9653
+          9657
         ],
         "context_lines:native-runtime": [
           4295,
-          4297
+          4319
         ],
         "context_lines:native-runtime/contracts": [
           7305,
-          7309
+          7665
+        ],
+        "context_lines:native-spectrum": [
+          266,
+          632
+        ],
+        "context_lines:native-spectrum/contracts": [
+          468,
+          814
         ],
         "context_lines:production": [
           193704,
-          194275
+          194663
         ],
         "context_lines:qualified-private-gpu": [
           21090,
@@ -24492,7 +24544,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           501248,
-          506443
+          506641
         ],
         "context_tokens:build-release/contracts": [
           117299,
@@ -24520,19 +24572,27 @@
         ],
         "context_tokens:native-pipeline/contracts": [
           133428,
-          133598
+          133665
         ],
         "context_tokens:native-runtime": [
           48170,
-          48208
+          48324
         ],
         "context_tokens:native-runtime/contracts": [
           87993,
-          88032
+          90418
+        ],
+        "context_tokens:native-spectrum": [
+          2260,
+          4728
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          4114,
+          7603
         ],
         "context_tokens:production": [
           2635113,
-          2641615
+          2644199
         ],
         "context_tokens:qualified-private-gpu": [
           317335,
@@ -24541,6 +24601,10 @@
         "context_tokens:qualified-private-gpu/contracts": [
           103708,
           104138
+        ],
+        "files:src": [
+          280,
+          281
         ],
         "lines:core": [
           21090,
@@ -24552,11 +24616,11 @@
         ],
         "lines:src": [
           80490,
-          81007
+          81395
         ],
         "oversized_bytes:src/blah2.cpp": [
           240162,
-          240367
+          241671
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           186447,
@@ -24564,17 +24628,17 @@
         ],
         "oversized_lines:src/blah2.cpp": [
           4295,
-          4297
+          4319
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           3450,
           3452
         ]
       },
-      "cleanup_plan": "Keep split-stage wideband failure receipts, single-pass RecordingReader reuse with pre-digest stat verification and pinned legacyBlockSamples geometry, immutable Reply::gpuActivityNs idle-wake tracking with no-dispatch preservation, explicit v3 Header::outputSlots encoding, live-vs-ordinary-replay resident product-routing symmetry, and production capture-FIFO parity coverage minimal and consolidated without duplicate transport or routing logic.",
+      "cleanup_plan": "Keep split-stage wideband failure receipts, single-pass RecordingReader reuse with pre-digest stat verification and pinned legacyBlockSamples geometry, immutable Reply::gpuActivityNs idle-wake tracking with no-dispatch preservation, explicit v3 Header::outputSlots encoding, live-vs-ordinary-replay resident product-routing symmetry, bounded persistent AsyncSpectrumPublisher offloading, and parity/spectrum regression coverage minimal and consolidated without duplicate transport or routing logic.",
       "owner": "mickeyslaven",
-      "purpose": "PR #202: Fix wideband GPU worker diagnostics/idle-wake (split-stage shared-memory progress trailer + failure receipts, single-pass RecordingReader reuse with pre-digest stat check and pinned legacy usrp-blocks geometry, immutable Reply::gpuActivityNs idle wake preserving prior timestamp on proven no-dispatch frames even across incoherent progress snapshots, explicit v3 Header::outputSlots encoding, null-safe deviceOutput_ direct-ring submit), fix live-vs-ordinary-replay resident product-routing parity, add production capture-FIFO SDR vs ordinary paced ReplayPlayer parity tests, and update v3 wideband contract checks.",
-      "rejected_reuse": "Double SHA-256 hashing forced ~185-200s post-warmup PCI runtime suspend and VRAM eviction before CPI 1, v2 wire magic lacked the shared progress trailer and op=4 wake, inferring outputSlots from 64-byte-rounded mapping bytes aliased 1- and 2-slot small configs, reading mutable WorkerProgress after reply send raced with odd seqlock writes on no-dispatch frames, mutating impl_->options on revalidation broke pinned legacy usrp-blocks geometry, and direct-SignalBlock tests alone did not exercise the production IqData capture FIFO/staging and ReplayPlayer EOF path."
+      "purpose": "PR #202: Fix wideband GPU worker diagnostics/idle-wake (split-stage shared-memory progress trailer + failure receipts, single-pass RecordingReader reuse with pre-digest stat check and pinned legacy usrp-blocks geometry, immutable Reply::gpuActivityNs idle wake preserving prior timestamp on proven no-dispatch frames even across incoherent progress snapshots, explicit v3 Header::outputSlots encoding, null-safe deviceOutput_ direct-ring submit), fix live-vs-ordinary-replay resident product-routing parity, isolate optional UI reference spectrum publication off the radar CPI critical path via bounded persistent AsyncSpectrumPublisher with O(1) float-staging swap, busy skip/coalescing, epoch invalidation, and single-worker background folding, add production capture-FIFO SDR vs ordinary paced ReplayPlayer parity and async spectrum semantics tests, and update v3 wideband contract checks.",
+      "rejected_reuse": "Double SHA-256 hashing forced ~185-200s post-warmup PCI runtime suspend and VRAM eviction before CPI 1, v2 wire magic lacked the shared progress trailer and op=4 wake, inferring outputSlots from 64-byte-rounded mapping bytes aliased 1- and 2-slot small configs, reading mutable WorkerProgress after reply send raced with odd seqlock writes on no-dispatch frames, mutating impl_->options on revalidation broke pinned legacy usrp-blocks geometry, direct SignalBlock tests alone did not exercise the production IqData capture FIFO/staging and ReplayPlayer EOF path, and per-frame std::async borrowing multiGpuStagingInput forced synchronous future.get() stalls (248-1593 ms on HP CPI 19) on the radar CPI critical path."
     }
   ],
   "context_snapshot": {
