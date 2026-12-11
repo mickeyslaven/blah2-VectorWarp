@@ -24699,6 +24699,66 @@
       "owner": "mickeyslaven",
       "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes and canonicalizing validated receiverDetails strings, keys, and whitespace via RapidJSON Reader/Writer with kParseNumbersAsStringsFlag and RawValue so original numeric lexemes survive verbatim, preserving whitespace and equivalent-escape compatibility and deep writer/reader nesting alignment while rejecting duplicate keys and real tampering, and using full-precision iterative parsing in Source::recording_provenance_locked.",
       "rejected_reuse": "Reparsing and re-emitting receiverDetails doubles via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; stripping whitespace lexically did not canonicalize equivalent JSON string/key escapes such as \\u0042210; adding a re-serialized double fallback would weaken tamper detection."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2060097,
+          2060201
+        ],
+        "context_characters:capture-recording": [
+          254052,
+          254535
+        ],
+        "context_characters:ingress-kraken/contracts": [
+          54090,
+          54573
+        ],
+        "context_characters:production": [
+          10472255,
+          10472738
+        ],
+        "context_lines:build-integration/contracts": [
+          41191,
+          41195
+        ],
+        "context_lines:capture-recording": [
+          5266,
+          5284
+        ],
+        "context_lines:ingress-kraken/contracts": [
+          1235,
+          1253
+        ],
+        "context_lines:production": [
+          195030,
+          195048
+        ],
+        "context_tokens:build-integration/contracts": [
+          507508,
+          507535
+        ],
+        "context_tokens:capture-recording": [
+          62600,
+          62723
+        ],
+        "context_tokens:ingress-kraken/contracts": [
+          12921,
+          13044
+        ],
+        "context_tokens:production": [
+          2647153,
+          2647276
+        ],
+        "lines:src": [
+          81762,
+          81780
+        ]
+      },
+      "cleanup_plan": "Keep Darwin F_NOCACHE strictly scoped to RecordingAcquisitionJson::fileDigest via RecordingFileCacheIo::restore RAII while preserving F_NOCACHE on recording writers and ordinary UBC caching/read-ahead on reused replay descriptors.",
+      "owner": "mickeyslaven",
+      "purpose": "Add RecordingFileCacheIo::restore(int fd) to clear Darwin F_NOCACHE and restore F_RDAHEAD, and invoke it via an RAII scope guard in acquisition::fileDigest(int fd) so whole-file integrity hashing on a preopened replay descriptor never leaves F_NOCACHE=1 sticky across subsequent native BLAH2 block header and per-channel playback reads.",
+      "rejected_reuse": "Removing F_NOCACHE from RecordingFileCacheIo::prepare would regress writer cache isolation and allow large whole-file digest passes to evict RAM on 8 GiB Macs; reopening the path for playback would reintroduce a TOCTOU window between digest verification and playback reads."
     }
   ],
   "context_snapshot": {

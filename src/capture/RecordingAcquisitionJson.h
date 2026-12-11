@@ -205,6 +205,10 @@ inline std::pair<uint64_t, std::string> fileDigest(int fd) {
     throw std::runtime_error("Acquisition recording must be a regular file");
   Sha256 hash; std::array<uint8_t,65536> bytes{}; uint64_t total = 0;
   Io::prepare(fd);
+  struct CacheScope {
+    int fd;
+    ~CacheScope() noexcept { Io::restore(fd); }
+  } restoreCache{fd};
   RecordingFileCache<Io> cache;
   // Bound work to the original length and leave the caller's replay cursor
   // untouched. A growing or truncated file cannot extend this verification.

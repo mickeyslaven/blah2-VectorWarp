@@ -17,6 +17,20 @@ struct RecordingFileCacheIo {
     (void)fd;
 #endif
   }
+  static void restore(int fd) noexcept {
+#if defined(__APPLE__)
+    // Restore ordinary UBC caching and sequential read-ahead once a bounded
+    // integrity pass finishes on a descriptor that playback will reuse.
+#if defined(F_NOCACHE)
+    (void)::fcntl(fd, F_NOCACHE, 0);
+#endif
+#if defined(F_RDAHEAD)
+    (void)::fcntl(fd, F_RDAHEAD, 1);
+#endif
+#else
+    (void)fd;
+#endif
+  }
   static bool writeback(int fd, uint64_t offset, uint64_t bytes, bool wait) {
 #if defined(__linux__) && defined(SYNC_FILE_RANGE_WRITE)
     const unsigned flags = SYNC_FILE_RANGE_WRITE |
