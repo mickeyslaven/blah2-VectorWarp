@@ -11,7 +11,8 @@ const {evaluateKrakenArray} = require('./kraken-array');
 const {effectiveDelayConfig, temporalConfirmationErrors, channelizerStandards,
   channelizerPreview, trackingProfiles} = require('../html/js/config_profiles');
 const {processingCapabilities, residentReferenceCompatible, regularSurveillancePolygon,
-  residentRouteRequested, experimentalSettingSupport, waveformReferenceCapability} = require('../html/js/processing_capabilities');
+  residentRouteRequested, residentCanonicalFixedShape, experimentalSettingSupport,
+  waveformReferenceCapability} = require('../html/js/processing_capabilities');
 const FIELD_RULES = require('./config-rules')(SOURCE_CHOICES);
 
 // Upgrade-only values, absent from the advertised settings contract. Keep
@@ -225,10 +226,16 @@ function effectiveRadarPlan(config) {
       throw new Error('dyadic_expiry_observation requires eight-CPI causal coherent detection and tracking');
     if (tbd.phase_coherent === true) {
       const policyRule = FIELD_RULES['process.detection.track_before_detect.phase_coherent_policy'];
+      const residentCanonicalFixed = residentCanonicalFixedShape(config, topology);
       if (tbd.enable !== true || !policyRule.choices.includes(tbd.phase_coherent_policy))
         throw new Error('phase_coherent requires enabled track-before-detect and an explicit supported phase_coherent_policy');
+      if (residentCanonicalFixed &&
+          tbd.phase_coherent_policy === 'coherent_causal_measured_prior_hybrid_research_v2')
+        throw new Error('Resident full-GPU coherent pipeline implements coherent_fixed_hypothesis_publication_research_v1 and cannot execute coherent_causal_measured_prior_hybrid_research_v2; select coherent_fixed_hypothesis_publication_research_v1 for resident GPU, disable phase_coherent, or select cpu acceleration');
       if (capture.replay?.state !== true) {
-        if (!policyRule.liveChoices.includes(tbd.phase_coherent_policy))
+        const liveAllowed = policyRule.liveChoices.includes(tbd.phase_coherent_policy) ||
+          (residentCanonicalFixed && tbd.phase_coherent_policy === 'coherent_fixed_hypothesis_publication_research_v1');
+        if (!liveAllowed)
           throw new Error('phase_coherent selected policy requires replay; live capture is forbidden');
         if (!features.tracking)
           throw new Error('Live phase_coherent continuation requires enabled detection and tracking');
@@ -1269,8 +1276,14 @@ function validateConfig(config, baseline = null, options = {}) {
         'process.detection.track_before_detect.phase_coherent');
     if (trackBeforeDetect.phase_coherent === true) {
       const policyRule = FIELD_RULES['process.detection.track_before_detect.phase_coherent_policy'];
+      const residentCanonicalFixed = residentCanonicalFixedShape(root);
+      if (residentCanonicalFixed &&
+          trackBeforeDetect.phase_coherent_policy === 'coherent_causal_measured_prior_hybrid_research_v2')
+        errors.push('Resident full-GPU coherent pipeline implements coherent_fixed_hypothesis_publication_research_v1 and cannot execute coherent_causal_measured_prior_hybrid_research_v2; select coherent_fixed_hypothesis_publication_research_v1 for resident GPU, disable phase_coherent, or select cpu acceleration');
       if (replay.state !== true) {
-        if (!policyRule.liveChoices.includes(trackBeforeDetect.phase_coherent_policy))
+        const liveAllowed = policyRule.liveChoices.includes(trackBeforeDetect.phase_coherent_policy) ||
+          (residentCanonicalFixed && trackBeforeDetect.phase_coherent_policy === 'coherent_fixed_hypothesis_publication_research_v1');
+        if (!liveAllowed)
           errors.push('process.detection.track_before_detect.phase_coherent selected policy requires replay; live capture is forbidden. Select causal measured-prior hybrid or disable coherent integration');
         if (detection.enable !== true || tracker.enable !== true)
           errors.push('Live phase_coherent continuation requires enabled detection and tracking');

@@ -624,7 +624,14 @@ inline rapidjson::Value fixedBirths(const FixedFrameOutput& out,rapidjson::Docum
 inline std::string fixedPublicationReceipt(const std::string& detectionJson,
  const canonical_gpu_detections::ProducerReceipt& coverage,const canonical_gpu_detections::Accounting& counts,
  uint32_t available,uint64_t firstSample,uint64_t endSample,uint64_t sourcePlan,uint32_t lane,
- uint64_t generation,uint64_t consumed,uint32_t stageMask,View<uint8_t> deviceEvidence,bool refineDopplerPhase,const FixedFrameOutput* final=nullptr,const conditioning::AtscPilotReceipt* atsc=nullptr){
+ uint64_t generation,uint64_t consumed,uint32_t stageMask,View<uint8_t> deviceEvidence,bool refineDopplerPhase,
+ const FixedFrameOutput* final=nullptr,const conditioning::AtscPilotReceipt* atsc=nullptr,
+ const char* requestedCoherentPolicy=nullptr,const char* executedCoherentPolicy=nullptr){
+ const char* defaultPolicy=coverage.selectionCapacity?"coherent_fixed_hypothesis_publication_research_v1":"none";
+ const char* reqPolicy=(requestedCoherentPolicy&&*requestedCoherentPolicy)?requestedCoherentPolicy:defaultPolicy;
+ const char* execPolicy=(executedCoherentPolicy&&*executedCoherentPolicy)?executedCoherentPolicy:defaultPolicy;
+ require(std::string_view(reqPolicy)==std::string_view(execPolicy),
+  "Resident fixed publication requested/executed coherent policy mismatch");
  static constexpr const char* fields[]={"selected_families","frozen_phases","tested_phases","threshold_accepted",
   "interpolated_accepted","accepted_families","no_accepted_phase","ordinary_overlap","key_excluded",
   "centroid_excluded","published_families","unevaluated_phases","interpolation_excluded"};
@@ -667,6 +674,8 @@ inline std::string fixedPublicationReceipt(const std::string& detectionJson,
   out.reserve(n*2);for(size_t i=0;i<n;++i){unsigned b=deviceEvidence.data[at+i];out.push_back(digit[b>>4]);out.push_back(digit[b&15]);}return out;};
  auto& allocator=d.GetAllocator();rapidjson::Value receipt(rapidjson::kObjectType),banks(rapidjson::kArrayType);
  receipt.AddMember("schema","resident-fixed-publication-v1",allocator);
+ receipt.AddMember("requested_coherent_policy",rapidjson::Value(reqPolicy,allocator),allocator);
+ receipt.AddMember("executed_coherent_policy",rapidjson::Value(execPolicy,allocator),allocator);
  if(final){
   receipt.AddMember("acquisition_input_bytes",final->iqBytes,allocator);
   if(final->source){

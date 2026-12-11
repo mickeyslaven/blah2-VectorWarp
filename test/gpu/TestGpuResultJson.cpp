@@ -50,6 +50,22 @@ void fixedPublicationCases(){
  check(d["evidence"][0]["bank"].GetUint()==5&&receipt["ordinary_published"].GetUint()==0&&
   receipt["banks"][0]["published_families"].GetUint()==1&&receipt["end_sample"].GetUint64()==164,
   "Fixed receipt conflates primary coherent publication with ordinary detections");
+ check(std::string(receipt["requested_coherent_policy"].GetString())=="coherent_fixed_hypothesis_publication_research_v1"&&
+  std::string(receipt["executed_coherent_policy"].GetString())=="coherent_fixed_hypothesis_publication_research_v1",
+  "Fixed receipt missing matching requested/executed coherent policy");
+ fixed::ProducerReceipt powerOnlyCoverage{0,0,7,fixed::ExclusionReason::warmup,0};
+ fixed::Accounting powerOnlyCounts{};
+ Detection powerOnlyDetections(std::vector<double>{},std::vector<double>{},std::vector<double>{});
+ const auto powerOnlyJson=fixedPublicationReceipt(powerOnlyDetections.to_json_km(13,128000),powerOnlyCoverage,powerOnlyCounts,1,100,164,
+   2,0,1,18,510,{identity.data(),identity.size()},false,nullptr,nullptr,"none","none");
+ rapidjson::Document powerDoc;powerDoc.Parse(powerOnlyJson.c_str());
+ check(std::string(powerDoc["fixed_publication"]["requested_coherent_policy"].GetString())=="none"&&
+  std::string(powerDoc["fixed_publication"]["executed_coherent_policy"].GetString())=="none",
+  "Power-only resident receipt did not emit none coherent policy");
+ rejects([&]{fixedPublicationReceipt(detections.to_json_km(13,128000),coverage,counts,2,100,164,
+   2,0,1,18,510,{identity.data(),identity.size()},false,nullptr,nullptr,
+   "coherent_causal_measured_prior_hybrid_research_v2",
+   "coherent_fixed_hypothesis_publication_research_v1");});
  counts[48]=1;rejects([&]{fixedPublicationReceipt(detections.to_json_km(13,128000),coverage,counts,2,100,164,
    2,0,1,18,510,{identity.data(),identity.size()},false);});
 }

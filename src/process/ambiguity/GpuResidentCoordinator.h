@@ -457,9 +457,12 @@ public:
    {v.canonicalMeasurements.data,v.canonicalMeasurements.size},{v.trackerCheckpoint.data,v.trackerCheckpoint.size},
    v.trackerDiagnostics.initiated,wire::Reader{v.preparedEvidence}.u64(evidence::prepared::fixedIqBytes),
    config().coherent.deviceSource?std::optional<SourceFrontendReceipt>{readSourceFrontend(v.preparedEvidence)}:std::nullopt};
+  const char* coherentPolicy=config().coherent.selectedCandidateLimit
+    ?"coherent_fixed_hypothesis_publication_research_v1":"none";
   result.detections=json::fixedPublicationReceipt(detected.to_json_km(timestamp,uint32_t(config().sampleRate)),
     v.fixedCoverage,v.fixedAccounting,v.availableCpis,source.firstSample,source.endSample,source.plan,source.lane,
-    pendingFrame_.logicalId,pendingFrame_.consumedSequence,config().stages(),{v.preparedEvidence.data,v.preparedEvidence.size},config().coherent.refineDopplerPhase,&final,result.atsc?&*result.atsc:nullptr);
+    pendingFrame_.logicalId,pendingFrame_.consumedSequence,config().stages(),{v.preparedEvidence.data,v.preparedEvidence.size},
+    config().coherent.refineDopplerPhase,&final,result.atsc?&*result.atsc:nullptr,coherentPolicy,coherentPolicy);
   const json::CheckpointBinding binding{config().tracker.capacity,config().epoch,pendingFrame_.logicalId,
     pendingFrame_.consumedSequence,config().fusion.beams,config().bearing.scanBeams};
   result.tracks=json::trackerCheckpoint(timestamp,{v.trackerCheckpoint.data,v.trackerCheckpoint.size},

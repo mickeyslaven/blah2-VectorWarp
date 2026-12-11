@@ -266,23 +266,54 @@ struct RadarConfig
 // whenever the configured stages match the resident canonical contract (strict
 // qualification/parity/observer runs keep liveCanonicalResidentEligible=false
 // or set fixedPublicationSourceEpoch).
-inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
+inline bool residentCanonicalShapeEligible(const RadarConfig& config)
+{
+  const auto& phase = config.advanced.coherentIntegration;
+  return config.liveCanonicalResidentEligible &&
+    (config.residentProductTemplate.has_value() || config.advanced.trackerGpuCapacityConfigured) &&
+    config.stages.clutter && config.stages.detection && config.stages.tracking &&
+    config.advanced.detectorIntegrationCpis == 8 &&
+    !phase.requireGpuReduction &&
+    !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
+    !config.nativeCafSelectedProjectionOnly &&
+    !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;
+}
+
+inline bool residentCanonicalCoreEligible(const RadarConfig& config)
+{
+  return config.residentProductTemplate.has_value() && residentCanonicalShapeEligible(config);
+}
+
+inline void validateResidentCanonicalCoherentPolicy(const RadarConfig& config)
+{
+  const auto& phase = config.advanced.coherentIntegration;
+  if (!config.fixedPublicationSourceEpoch &&
+      config.accelerationMode == "gpu-resident" &&
+      residentCanonicalCoreEligible(config) &&
+      phase.enabled &&
+      phase.policy == detection::CoherentResearchPolicy::causalContinuationV2)
+    throw std::invalid_argument(
+      "Resident full-GPU coherent pipeline implements coherent_fixed_hypothesis_publication_research_v1 "
+      "and cannot execute requested coherent_causal_measured_prior_hybrid_research_v2; "
+      "select coherent_fixed_hypothesis_publication_research_v1 for resident GPU, "
+      "disable phase_coherent, or select cpu acceleration");
+}
+
+inline bool canUseFullResidentCanonicalPipeline(const RadarConfig& config)
 {
   if (config.fixedPublicationSourceEpoch) return true;
   const auto& phase = config.advanced.coherentIntegration;
   const bool residentRoute = config.accelerationMode == "gpu-resident" ||
     config.accelerationMode == "auto";
   const bool phaseCompatible = !phase.enabled ||
-    phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
-    phase.policy == detection::CoherentResearchPolicy::causalContinuationV2;
-  return config.liveCanonicalResidentEligible &&
-    residentRoute && config.residentProductTemplate.has_value() &&
-    config.stages.clutter && config.stages.detection && config.stages.tracking &&
-    config.advanced.detectorIntegrationCpis == 8 && phaseCompatible &&
-    !phase.requireGpuReduction &&
-    !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
-    !config.nativeCafSelectedProjectionOnly &&
-    !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;
+    phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
+  return residentRoute && phaseCompatible && residentCanonicalShapeEligible(config);
+}
+
+inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
+{
+  if (config.fixedPublicationSourceEpoch) return true;
+  return config.residentProductTemplate.has_value() && canUseFullResidentCanonicalPipeline(config);
 }
 
 // Public for deterministic native contract tests and replay tooling. Throws

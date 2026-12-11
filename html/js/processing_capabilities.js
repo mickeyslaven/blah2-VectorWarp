@@ -192,11 +192,9 @@ function residentRouteRequested(config) {
   const mode = config.process?.performance?.acceleration ?? 'auto';
   return mode === 'gpu-resident' || (mode === 'auto' && residentRouteRequired(config));
 }
-function liveCanonicalResident(config, topology = processingCapabilities(config)) {
+function manifoldRecorderIsActive(config, topology = processingCapabilities(config)) {
   const process = config.process || {};
   const replay = config.capture?.replay || {};
-  const tbd = process.detection?.track_before_detect || {};
-  const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
   const recorder = process.bearing?.manifold_recorder;
   const manifoldPort = config.network?.ports?.manifold;
   const autoManifoldActive = (recorder?.enabled === 'auto' || recorder?.enabled === undefined) &&
@@ -206,20 +204,46 @@ function liveCanonicalResident(config, topology = processingCapabilities(config)
     topology.appliedGainMetadata && topology.physicalChannelGains.available &&
     process.detection?.enable === true && config.truth?.adsb?.enabled === true &&
     Number.isInteger(manifoldPort) && manifoldPort >= 1 && manifoldPort <= 65535;
-  const manifoldRecorderActive = ['on', true].includes(recorder?.enabled) || autoManifoldActive;
+  return ['on', true].includes(recorder?.enabled) || autoManifoldActive;
+}
+function residentCanonicalFixedShape(config, topology = processingCapabilities(config)) {
+  const process = config.process || {};
+  const replay = config.capture?.replay || {};
+  const tbd = process.detection?.track_before_detect || {};
+  const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
+  return process.performance?.acceleration === 'gpu-resident' &&
+    process.clutter?.enable === true &&
+    process.detection?.enable === true &&
+    process.tracker?.enable === true &&
+    tbd.enable === true && depth === 8 &&
+    Number.isInteger(process.tracker?.gpu_capacity) && process.tracker.gpu_capacity > 0 &&
+    process.evidence?.causal_funnel?.enabled !== true &&
+    replay.resident_snapshot?.enabled !== true &&
+    replay.primary_parity !== true &&
+    !manifoldRecorderIsActive(config, topology) &&
+    process.bearing?.enable !== true &&
+    config.save?.map !== true &&
+    config.save?.complex_cutout?.state !== true;
+}
+function liveCanonicalResident(config, topology = processingCapabilities(config)) {
+  const process = config.process || {};
+  const replay = config.capture?.replay || {};
+  const tbd = process.detection?.track_before_detect || {};
+  const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
+  const explicitResident = process.performance?.acceleration === 'gpu-resident';
   return replay.state !== true &&
     residentRouteRequested(config) &&
     process.clutter?.enable === true &&
     process.detection?.enable === true &&
     process.tracker?.enable === true &&
+    Number.isInteger(process.tracker?.gpu_capacity) && process.tracker.gpu_capacity > 0 &&
     depth === 8 &&
     tbd.enable === true &&
     (tbd.phase_coherent !== true ||
-      ['coherent_fixed_hypothesis_publication_research_v1',
-       'coherent_causal_measured_prior_hybrid_research_v2'].includes(tbd.phase_coherent_policy)) &&
+      (explicitResident && tbd.phase_coherent_policy === 'coherent_fixed_hypothesis_publication_research_v1')) &&
     process.evidence?.causal_funnel?.enabled !== true &&
     replay.resident_snapshot?.enabled !== true &&
-    !manifoldRecorderActive &&
+    !manifoldRecorderIsActive(config, topology) &&
     process.bearing?.enable !== true &&
     config.save?.map !== true &&
     config.save?.complex_cutout?.state !== true;
@@ -269,6 +293,6 @@ function waveformReferenceCapability({standard, referenceMethod = 'dedicated',
 }
 
 return {processingCapabilities, residentReferenceCompatible, regularSurveillancePolygon,
-  residentRouteRequired, residentRouteRequested, experimentalSettingSupport,
-  waveformReferenceCapability};
+  residentRouteRequired, residentRouteRequested, residentCanonicalFixedShape,
+  experimentalSettingSupport, waveformReferenceCapability};
 });
