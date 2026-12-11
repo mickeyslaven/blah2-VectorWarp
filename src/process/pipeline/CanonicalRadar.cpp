@@ -203,7 +203,7 @@ RadarPlan resolveRadarPlan(const RadarConfig& config, const Ambiguity& shape,
 {
   validateAdvancedFeatures(config.advanced);
   detection::validateCoherentResearchAdmission(config.advanced.coherentIntegration,
-    config.offlineReplay, config.accelerationMode == "gpu-resident");
+    config.offlineReplay, usesFullResidentCanonicalPipeline(config));
   if (config.stages.detection && config.advanced.detectorIntegrationCpis > 1)
     (void)detection::temporalIntegrationBudget(shape.get_n_doppler_bins(),
       shape.get_n_delay_bins(), config.advanced.detectorIntegrationCpis,
@@ -457,6 +457,7 @@ struct RadarBank::Context
   {
     // The explicit resident mode owns coherent execution in this worker. The
     // portable observer's historical replay pins select a different binary.
+    validateResidentCanonicalCoherentPolicy(config);
     fullResidentCanonical = usesFullResidentCanonicalPipeline(config) &&
       (residentSelectable || config.accelerationMode == "gpu-resident" ||
        bool(config.fixedPublicationSourceEpoch));
@@ -467,7 +468,7 @@ struct RadarBank::Context
       phase.gpuSearchPolicy.clear();phase.gpuDeadlineMs=0;
     }
     detection::validateCoherentResearchAdmission(config.advanced.coherentIntegration,
-      config.offlineReplay, config.accelerationMode == "gpu-resident");
+      config.offlineReplay, fullResidentCanonical);
     if (definition.frontendPlan) definition.frontendPlan->validateRoles(config.arrayReference ?
       config.referenceChannels : std::vector<uint32_t>{config.referenceChannel}, config.surveillanceChannels);
     residentBudget = std::move(budget);

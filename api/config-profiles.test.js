@@ -414,4 +414,87 @@ for (const preset of ['pentagon5', 'square4']) {
   }
 }
 
+// Coherent policy parity: gpu-resident canonical 8-CPI refuses silent substitution
+// of causalContinuationV2 with fixedHypothesisPublicationV1, permits explicit
+// fixedHypothesisPublicationV1 in live/replay only on the canonical resident route,
+// and keeps live fixedHypothesisPublicationV1 forbidden on CPU and non-canonical routes.
+{
+  const {effectiveRadarPlan} = require('./config-manager');
+  const {experimentalSettingSupport} = require('../html/js/processing_capabilities');
+  const coherentBase = (acceleration, replayState, policy, maxCpis = 8) => {
+    const cfg = configurationForReceiver('Usrp');
+    cfg.process.performance = {...cfg.process.performance, acceleration};
+    cfg.capture.replay = {...cfg.capture.replay, state: replayState};
+    if (replayState) {
+      cfg.capture.replay.file = '/tmp/synthetic.vwr';
+      cfg.capture.replay.format = 'blah2';
+    }
+    cfg.process.detection.track_before_detect = {
+      ...cfg.process.detection.track_before_detect,
+      enable: true,
+      max_cpis: maxCpis,
+      phase_coherent: true,
+      phase_coherent_policy: policy,
+      dyadic_expiry_observation: false
+    };
+    cfg.process.tracker.gpu_capacity = 4096;
+    cfg.process.tracker.initiate.M = 3;
+    cfg.process.tracker.initiate.N = 1 + maxCpis * 2;
+    cfg.process.tracker.delete = Math.max(7, maxCpis);
+    return cfg;
+  };
+
+  for (const replayState of [false, true]) {
+    const mismatched = coherentBase('gpu-resident', replayState,
+      'coherent_causal_measured_prior_hybrid_research_v2', 8);
+    const check = validateConfig(mismatched);
+    assert.equal(check.valid, false,
+      `gpu-resident canonical must reject causalContinuationV2 (replay=${replayState})`);
+    assert.ok(check.errors.some(err => err.includes('cannot execute coherent_causal_measured_prior_hybrid_research_v2')),
+      `missing explicit policy mismatch error: ${check.errors.join('; ')}`);
+    assert.throws(() => effectiveRadarPlan(mismatched),
+      /cannot execute coherent_causal_measured_prior_hybrid_research_v2/);
+    assert.equal(experimentalSettingSupport(mismatched).canonicalResident, false,
+      'canonicalResident must be false for causalContinuationV2');
+
+    const fixedResident = coherentBase('gpu-resident', replayState,
+      'coherent_fixed_hypothesis_publication_research_v1', 8);
+    const fixedCheck = validateConfig(fixedResident);
+    assert.equal(fixedCheck.valid, true,
+      `gpu-resident canonical must accept fixedHypothesisPublicationV1 (replay=${replayState}): ${fixedCheck.errors.join('; ')}`);
+    assert.doesNotThrow(() => effectiveRadarPlan(fixedResident));
+    assert.equal(experimentalSettingSupport(fixedResident).canonicalResident, !replayState,
+      'canonicalResident must be true for live gpu-resident fixedHypothesisPublicationV1');
+  }
+
+  // Non-canonical live gpu-resident (max_cpis=4 or omitted gpu_capacity) cannot admit fixed-hypothesis in live mode.
+  const nonCanonicalFixed = coherentBase('gpu-resident', false,
+    'coherent_fixed_hypothesis_publication_research_v1', 4);
+  assert.equal(validateConfig(nonCanonicalFixed).valid, false,
+    'Live non-canonical gpu-resident (4-CPI) must reject replay-only fixedHypothesisPublicationV1');
+  assert.throws(() => effectiveRadarPlan(nonCanonicalFixed), /live capture is forbidden/);
+
+  const noCapacityFixed = coherentBase('gpu-resident', false,
+    'coherent_fixed_hypothesis_publication_research_v1', 8);
+  delete noCapacityFixed.process.tracker.gpu_capacity;
+  assert.equal(validateConfig(noCapacityFixed).valid, false,
+    'Live gpu-resident without tracker.gpu_capacity must reject fixedHypothesisPublicationV1');
+
+  // CPU live permits causalContinuationV2 and rejects fixedHypothesisPublicationV1.
+  const cpuCausal = coherentBase('cpu', false,
+    'coherent_causal_measured_prior_hybrid_research_v2', 8);
+  assert.equal(validateConfig(cpuCausal).valid, true, validateConfig(cpuCausal).errors.join('; '));
+  const cpuFixed = coherentBase('cpu', false,
+    'coherent_fixed_hypothesis_publication_research_v1', 8);
+  assert.equal(validateConfig(cpuFixed).valid, false,
+    'Live CPU must still reject fixedHypothesisPublicationV1');
+
+  // Auto live with causalContinuationV2 stays valid without selecting liveCanonicalResident.
+  const autoCausal = coherentBase('auto', false,
+    'coherent_causal_measured_prior_hybrid_research_v2', 8);
+  assert.equal(validateConfig(autoCausal).valid, true, validateConfig(autoCausal).errors.join('; '));
+  assert.equal(experimentalSettingSupport(autoCausal).canonicalResident, false,
+    'auto + causalContinuationV2 must not silently enter canonical resident fixed-hypothesis route');
+}
+
 console.log('Composite settings preserve radar intent; incompatible execution choices are refused.');

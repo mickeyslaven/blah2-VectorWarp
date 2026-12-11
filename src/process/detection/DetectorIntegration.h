@@ -11,6 +11,7 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #include <optional>
+#include <cstdio>
 #include <chrono>
 #include <deque>
 #include <exception>
@@ -319,6 +320,8 @@ struct CoherentIntegrationMetrics {
   uint64_t causalPriorMotionTrials = 0, causalPriorEvaluatedMotions = 0,
     causalPriorSupportedMotions = 0, causalPriorReselectedMotions = 0;
   uint64_t causalPriorEndpointPreviewTrials = 0, causalPriorEvaluatedEndpointPreviews = 0;
+  bool causalCapacityExhausted = false;
+  uint64_t causalWorkCapacityExceededFrames = 0, causalPriorWorkCapacityExceededFrames = 0;
   double nominalPfa = 0, upstreamSpatialTrials = 1;
   const char* reason = "phase_unavailable";
   CoherentResearchPolicy policy = CoherentResearchPolicy::integerObservationV4;
@@ -435,7 +438,11 @@ class DetectorIntegration {
   std::vector<CausalCandidate> causalCandidates_;
   uint64_t causalTimingEpoch_ = 0, causalSpan_ = 0, causalHop_ = 0;
   bool causalTimingFault_ = false;
+  uint64_t causalWorkCapacityExceededFrames_ = 0, causalPriorWorkCapacityExceededFrames_ = 0;
   std::unique_ptr<utility::FixedExecutor> causalExecutor_;
+  static bool shouldLogCapacityExhaustion(uint64_t count) noexcept {
+    return count > 0 && (count & (count - 1)) == 0;
+  }
 public:
   const integration::TemporalEvidence& diagnosticEvidence() const noexcept { return evidence_; }
   // Two explicit prior models share canonical kinematics. The first protects
@@ -513,6 +520,7 @@ public:
     coherentConditioningIdentity_.clear();
     if (!retainPendingDispositions) causalCandidates_.clear();
     causalTimingEpoch_ = causalSpan_ = causalHop_ = 0; causalTimingFault_ = false;
+    causalWorkCapacityExceededFrames_ = causalPriorWorkCapacityExceededFrames_ = 0;
   }
   void preflightCoherent(uint32_t rows, uint32_t columns, uint32_t spatialChannels = 0) const {
     if (coherent_) {
@@ -723,6 +731,19 @@ public:
     result.causalPriorCells = jobs.size();
     if (jobs.size() > CoherentIntegrationMetrics::causalMaximumPriorJobs || result.causalPriorWorkBound > (uint64_t(1) << 23)) {
       result.reason = "causal_prior_work_capacity_exceeded";
+      result.causalCapacityExhausted = true;
+      result.causalPriorWorkCapacityExceededFrames = ++causalPriorWorkCapacityExceededFrames_;
+      result.causalWorkCapacityExceededFrames = causalWorkCapacityExceededFrames_;
+      if (shouldLogCapacityExhaustion(causalPriorWorkCapacityExceededFrames_)) {
+        std::fprintf(stderr,
+          "[CoherentCausal] capacity_exhausted reason=%s prior_jobs=%zu prior_job_capacity=%u "
+          "prior_work_bound=%llu prior_work_capacity=%llu work_exceeded_frames=%llu prior_exceeded_frames=%llu\n",
+          result.reason, jobs.size(), CoherentIntegrationMetrics::causalMaximumPriorJobs,
+          static_cast<unsigned long long>(result.causalPriorWorkBound),
+          static_cast<unsigned long long>(uint64_t(1) << 23),
+          static_cast<unsigned long long>(causalWorkCapacityExceededFrames_),
+          static_cast<unsigned long long>(causalPriorWorkCapacityExceededFrames_));
+      }
       for (const auto& job : jobs) refuse(job.id, job.depth, result.reason, job.source,
         job.future[0] == UINT64_MAX ? job.future[1] : job.future[0], job.beam);
       result.causalFrozen = causalCandidates_.size(); return;
@@ -940,6 +961,19 @@ private:
       result.causalWorkBound += coherent_->causalProjectionWorkBound(candidate->frozen, radius);
     if (due.size() > CoherentIntegrationMetrics::causalEndpointCapacity ||
         result.causalWorkBound > CoherentIntegrationMetrics::causalProjectionWorkCapacity) {
+      result.causalCapacityExhausted = true;
+      result.causalWorkCapacityExceededFrames = ++causalWorkCapacityExceededFrames_;
+      result.causalPriorWorkCapacityExceededFrames = causalPriorWorkCapacityExceededFrames_;
+      if (shouldLogCapacityExhaustion(causalWorkCapacityExceededFrames_)) {
+        std::fprintf(stderr,
+          "[CoherentCausal] capacity_exhausted reason=causal_work_capacity_exceeded due=%zu endpoint_capacity=%u "
+          "work_bound=%llu work_capacity=%llu work_exceeded_frames=%llu prior_exceeded_frames=%llu\n",
+          due.size(), CoherentIntegrationMetrics::causalEndpointCapacity,
+          static_cast<unsigned long long>(result.causalWorkBound),
+          static_cast<unsigned long long>(CoherentIntegrationMetrics::causalProjectionWorkCapacity),
+          static_cast<unsigned long long>(causalWorkCapacityExceededFrames_),
+          static_cast<unsigned long long>(causalPriorWorkCapacityExceededFrames_));
+      }
       refuseDue("causal_work_capacity_exceeded"); return;
     }
     if(chargeRefusal){refuseDue(chargeRefusal);return;}
@@ -1059,6 +1093,8 @@ public:
     const bool dyadic = coherentConfig_.dyadicExpiryObservation;
     auto result = std::make_shared<CoherentIntegrationMetrics>();
     result->policy = coherentConfig_.policy;
+    result->causalWorkCapacityExceededFrames = causalWorkCapacityExceededFrames_;
+    result->causalPriorWorkCapacityExceededFrames = causalPriorWorkCapacityExceededFrames_;
     result->dyadicEnabled = dyadic;
     if (dyadic) {
       result->dyadicReason = "warmup";
@@ -2126,7 +2162,11 @@ void writeIntegration(Writer& writer, const IntegrationMetrics& metrics) {
       publication ? "offline_fixed_hypothesis_publication" : "observation_only_current_cpi_reinforcement");
     writer.Key("execution_scope"); writer.String(metrics.coherent->offlineReplay ? "offline_replay" : "live");
     writer.Key("live_admission_allowed"); writer.Bool(causal);
-    writer.Key("research_policy"); writer.String(coherentResearchPolicyName(metrics.coherent->policy));
+    const char* policyName = coherentResearchPolicyName(metrics.coherent->policy);
+    writer.Key("research_policy"); writer.String(policyName);
+    writer.Key("requested_policy"); writer.String(policyName);
+    writer.Key("executed_policy"); writer.String(policyName);
+    writer.Key("capacity_exhausted"); writer.Bool(metrics.coherent->causalCapacityExhausted);
     writer.Key("production_qualified"); writer.Bool(false);
     writer.Key("available"); writer.Bool(coherentReady);
     writer.Key("reason"); writer.String(metrics.coherent->reason);
@@ -2219,6 +2259,8 @@ void writeIntegration(Writer& writer, const IntegrationMetrics& metrics) {
       writer.Key("admission_threshold"); writer.String("frozen_test_threshold");
       writer.Key("work_bound"); writer.Uint64(metrics.coherent->causalWorkBound);
       writer.Key("work_capacity"); writer.Uint64(CoherentIntegrationMetrics::causalProjectionWorkCapacity);
+      writer.Key("work_capacity_exceeded_frames"); writer.Uint64(metrics.coherent->causalWorkCapacityExceededFrames);
+      writer.Key("prior_work_capacity_exceeded_frames"); writer.Uint64(metrics.coherent->causalPriorWorkCapacityExceededFrames);
       writer.Key("projection_workers"); writer.Uint(CoherentIntegrationMetrics::causalWorkers);
       writer.Key("selection_policy"); writer.String("causal-sparse-prior-fixed-beam-coherent-motion-phase-max-v4");
       writer.Key("dense_reduction_cells"); writer.Uint64(0);

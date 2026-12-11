@@ -8474,22 +8474,56 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   config.stages.clutter = config.stages.detection = config.stages.tracking = true;
   config.advanced.detectorIntegrationCpis = 8;
   config.advanced.coherentIntegration.enabled = true;
-  config.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::causalContinuationV2;
+  config.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
   config.residentProductTemplate.emplace();
   config.liveCanonicalResidentEligible = true;
 
-  // Live run uses full-GPU canonical pipeline and publishes presentation heatmaps.
+  // Live run uses full-GPU canonical pipeline and publishes presentation heatmaps
+  // when coherent integration is disabled or explicitly fixedHypothesisPublicationV1.
   config.offlineReplay = false;
   config.fixedPublicationSourceEpoch.reset();
+  REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(config));
   REQUIRE(usesFullResidentCanonicalPipeline(config));
   REQUIRE_FALSE(config.fixedPublicationSourceEpoch.has_value());
+  REQUIRE_NOTHROW(blah2::detection::validateCoherentResearchAdmission(
+    config.advanced.coherentIntegration, false, usesFullResidentCanonicalPipeline(config)));
+
+  auto powerOnly = config;
+  powerOnly.advanced.coherentIntegration.enabled = false;
+  REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(powerOnly));
+  REQUIRE(usesFullResidentCanonicalPipeline(powerOnly));
 
   // Normal interactive UI file replay (offlineReplay=true, no fixedPublicationSourceEpoch)
   // uses the same full-GPU canonical pipeline (including ATSC pilot/remod compatibility)
   // and keeps publishPresentationMap enabled.
   config.offlineReplay = true;
+  REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(config));
   REQUIRE(usesFullResidentCanonicalPipeline(config));
   REQUIRE_FALSE(config.fixedPublicationSourceEpoch.has_value());
+
+  // Requesting causalContinuationV2 on explicit gpu-resident canonical shape must NOT
+  // silently substitute fixedHypothesisPublicationV1; it fails closed explicitly.
+  auto mismatched = config;
+  mismatched.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::causalContinuationV2;
+  for (bool replay : {false, true}) {
+    mismatched.offlineReplay = replay;
+    REQUIRE_FALSE(usesFullResidentCanonicalPipeline(mismatched));
+    REQUIRE_THROWS_AS(validateResidentCanonicalCoherentPolicy(mismatched), std::invalid_argument);
+  }
+  auto autoCausal = mismatched;
+  autoCausal.accelerationMode = "auto";
+  autoCausal.offlineReplay = false;
+  REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoCausal));
+  REQUIRE_FALSE(usesFullResidentCanonicalPipeline(autoCausal));
+
+  // Non-canonical live gpu-resident (e.g., 4-CPI) cannot admit fixedHypothesisPublicationV1.
+  auto nonCanonicalLiveFixed = config;
+  nonCanonicalLiveFixed.offlineReplay = false;
+  nonCanonicalLiveFixed.advanced.detectorIntegrationCpis = 4;
+  REQUIRE_FALSE(usesFullResidentCanonicalPipeline(nonCanonicalLiveFixed));
+  REQUIRE_THROWS_AS(blah2::detection::validateCoherentResearchAdmission(
+    nonCanonicalLiveFixed.advanced.coherentIntegration, false,
+    usesFullResidentCanonicalPipeline(nonCanonicalLiveFixed)), std::invalid_argument);
 
   // Strict offline qualification / observer runs stay excluded from live/UI canonical mode.
   auto qual = config;
@@ -8507,6 +8541,58 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   fixed.advanced.coherentIntegration.policy = blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
   REQUIRE(usesFullResidentCanonicalPipeline(fixed));
   REQUIRE(fixed.fixedPublicationSourceEpoch.has_value());
+}
+
+TEST_CASE("coherent integration telemetry surfaces requested/executed policy and CPU causal capacity exhaustion")
+{
+  using namespace blah2::detection;
+  IntegrationMetrics metrics;
+  metrics.cpis = 8;
+  metrics.ready = true;
+  metrics.window.epoch = 11;
+  metrics.window.newestSequence = 42;
+  metrics.window.depth = 8;
+  metrics.window.sequences = {35, 36, 37, 38, 39, 40, 41, 42};
+  metrics.coherent = std::make_shared<CoherentIntegrationMetrics>();
+  metrics.coherent->policy = CoherentResearchPolicy::causalContinuationV2;
+  metrics.coherent->causalReady = false;
+  metrics.coherent->reason = "causal_work_capacity_exceeded";
+  metrics.coherent->causalWorkBound = CoherentIntegrationMetrics::causalProjectionWorkCapacity + 1;
+  metrics.coherent->causalCapacityExhausted = true;
+  metrics.coherent->causalWorkCapacityExceededFrames = 169;
+  metrics.coherent->causalPriorWorkCapacityExceededFrames = 5;
+
+  rapidjson::StringBuffer buf;
+  rapidjson::Writer<rapidjson::StringBuffer> writer(buf);
+  writeIntegration(writer, metrics);
+  rapidjson::Document doc;
+  doc.Parse(buf.GetString());
+  REQUIRE_FALSE(doc.HasParseError());
+  const auto& cq = doc["coherent_qualification"];
+  CHECK(std::string(cq["research_policy"].GetString()) == "coherent_causal_measured_prior_hybrid_research_v2");
+  CHECK(std::string(cq["requested_policy"].GetString()) == "coherent_causal_measured_prior_hybrid_research_v2");
+  CHECK(std::string(cq["executed_policy"].GetString()) == "coherent_causal_measured_prior_hybrid_research_v2");
+  CHECK(cq["capacity_exhausted"].GetBool() == true);
+  const auto& cc = cq["causal_continuation"];
+  CHECK(cc["work_capacity"].GetUint64() == (UINT64_C(1) << 23));
+  CHECK(cc["work_bound"].GetUint64() == (UINT64_C(1) << 23) + 1);
+  CHECK(cc["work_capacity_exceeded_frames"].GetUint64() == 169);
+  CHECK(cc["prior_work_capacity_exceeded_frames"].GetUint64() == 5);
+
+  // Verify non-exhausted frame reports capacity_exhausted=false while keeping policy fields aligned.
+  metrics.coherent->causalReady = true;
+  metrics.coherent->reason = "ready";
+  metrics.coherent->causalCapacityExhausted = false;
+  metrics.coherent->causalWorkBound = 1024;
+  rapidjson::StringBuffer buf2;
+  rapidjson::Writer<rapidjson::StringBuffer> writer2(buf2);
+  writeIntegration(writer2, metrics);
+  rapidjson::Document doc2;
+  doc2.Parse(buf2.GetString());
+  REQUIRE_FALSE(doc2.HasParseError());
+  CHECK(doc2["coherent_qualification"]["capacity_exhausted"].GetBool() == false);
+  CHECK(std::string(doc2["coherent_qualification"]["requested_policy"].GetString()) ==
+        std::string(doc2["coherent_qualification"]["executed_policy"].GetString()));
 }
 
 TEST_CASE("stale phase_coherent_policy and beam_tolerance cause no side effects when inactive")

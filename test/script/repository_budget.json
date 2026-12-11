@@ -24867,6 +24867,214 @@
       "owner": "mickeyslaven",
       "purpose": "Add RecordingFileCacheIo::restore(int fd) to clear Darwin F_NOCACHE and restore F_RDAHEAD, and invoke it via an RAII scope guard in acquisition::fileDigest(int fd) so whole-file integrity hashing on a preopened replay descriptor never leaves F_NOCACHE=1 sticky across subsequent native BLAH2 block header and per-channel playback reads.",
       "rejected_reuse": "Removing F_NOCACHE from RecordingFileCacheIo::prepare would regress writer cache isolation and allow large whole-file digest passes to evict RAM on 8 GiB Macs; reopening the path for playback would reintroduce a TOCTOU window between digest verification and playback reads."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2061840,
+          2062926
+        ],
+        "context_characters:configuration-policy": [
+          249053,
+          251542
+        ],
+        "context_characters:installation/contracts": [
+          278852,
+          281409
+        ],
+        "context_characters:native-ambiguity": [
+          877773,
+          878713
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1236652,
+          1239682
+        ],
+        "context_characters:native-analysis/contracts": [
+          135815,
+          136678
+        ],
+        "context_characters:native-detection": [
+          308746,
+          311776
+        ],
+        "context_characters:native-integration/contracts": [
+          216760,
+          217623
+        ],
+        "context_characters:native-pipeline": [
+          270060,
+          270956
+        ],
+        "context_characters:native-pipeline/contracts": [
+          532051,
+          536021
+        ],
+        "context_characters:native-runtime": [
+          242999,
+          243852
+        ],
+        "context_characters:native-runtime/contracts": [
+          369237,
+          369389
+        ],
+        "context_characters:production": [
+          10474655,
+          10483063
+        ],
+        "context_characters:runtime-api/contracts": [
+          1037013,
+          1039502
+        ],
+        "context_dynamic:native-ambiguity": [
+          469,
+          470
+        ],
+        "context_lines:build-integration/contracts": [
+          41227,
+          41243
+        ],
+        "context_lines:configuration-policy": [
+          3656,
+          3682
+        ],
+        "context_lines:installation/contracts": [
+          4731,
+          4758
+        ],
+        "context_lines:native-ambiguity": [
+          16745,
+          16757
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21930,
+          21972
+        ],
+        "context_lines:native-analysis/contracts": [
+          2935,
+          2955
+        ],
+        "context_lines:native-detection": [
+          5312,
+          5354
+        ],
+        "context_lines:native-integration/contracts": [
+          4394,
+          4414
+        ],
+        "context_lines:native-pipeline": [
+          5048,
+          5069
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9657,
+          9711
+        ],
+        "context_lines:native-runtime": [
+          4345,
+          4356
+        ],
+        "context_lines:production": [
+          195088,
+          195204
+        ],
+        "context_lines:runtime-api/contracts": [
+          18309,
+          18335
+        ],
+        "context_tokens:build-integration/contracts": [
+          507937,
+          508094
+        ],
+        "context_tokens:configuration-policy": [
+          60008,
+          60469
+        ],
+        "context_tokens:installation/contracts": [
+          65704,
+          66172
+        ],
+        "context_tokens:native-ambiguity": [
+          237803,
+          237967
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          307120,
+          307569
+        ],
+        "context_tokens:native-analysis/contracts": [
+          33907,
+          34030
+        ],
+        "context_tokens:native-detection": [
+          70192,
+          70641
+        ],
+        "context_tokens:native-integration/contracts": [
+          54756,
+          54879
+        ],
+        "context_tokens:native-pipeline": [
+          55224,
+          55337
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          133665,
+          134278
+        ],
+        "context_tokens:native-runtime": [
+          48559,
+          48687
+        ],
+        "context_tokens:production": [
+          2647753,
+          2649107
+        ],
+        "context_tokens:runtime-api/contracts": [
+          244740,
+          245201
+        ],
+        "lines:api": [
+          30851,
+          30878
+        ],
+        "lines:src": [
+          81820,
+          81910
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          242999,
+          243852
+        ],
+        "oversized_bytes:src/process/detection/DetectorIntegration.h": [
+          173932,
+          176962
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          186537,
+          186570
+        ],
+        "oversized_lines:api/config-manager.js": [
+          1867,
+          1894
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4345,
+          4356
+        ],
+        "oversized_lines:src/process/detection/DetectorIntegration.h": [
+          2721,
+          2763
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          3452,
+          3453
+        ]
+      },
+      "cleanup_plan": "Retain exact requested-vs-executed policy regressions in config-profiles.test.js, TestMultiIlluminatorRadar.cpp, and TestGpuResultJson.cpp, and revisit if an on-device causalContinuationV2 implementation is later qualified.",
+      "owner": "Coherent policy parity and CPU capacity exhaustion telemetry, 2026-12-11; native-pipeline",
+      "purpose": "Eliminate silent coherent policy substitution in gpu-resident 8-CPI canonical mode (fail closed when causalContinuationV2 is requested instead of substituting fixedHypothesisPublicationV1, while permitting explicit fixedHypothesisPublicationV1 only on the canonical full-GPU route), emit requested_coherent_policy/executed_coherent_policy and requested_policy/executed_policy receipts, and surface CPU causal_continuation_v2 work-capacity exhaustion via capacity_exhausted, cumulative exceeded-frame counters, and bounded stderr diagnostics without altering 1<<23/96/384 caps.",
+      "rejected_reuse": "Silently demoting five-illuminator live gpu-resident detection to CPU violates 500 ms CPI cadence and memory bounds; implementing stateful track-coupled causalContinuationV2 on-device is a separate shader/wire/qualification effort. Enforcing fail-closed admission and policy receipts in existing config-manager, CanonicalRadar, GpuResultJson, and DetectorIntegration owners avoids adding parallel files or dependencies."
     }
   ],
   "context_snapshot": {

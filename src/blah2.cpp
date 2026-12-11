@@ -1885,8 +1885,22 @@ try
       tree["save"]["complex_cutout"].has_child("state"))
     tree["save"]["complex_cutout"]["state"] >> complexCutoutRequested;
   const bool canonicalPhaseCompatible = !coherentResearch.enabled ||
-    coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1 ||
-    coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2;
+    coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
+  const bool canonicalResidentShape = isClutter && isDetection && isTracker &&
+    (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
+    !coherentResearch.requireGpuReduction &&
+    !blah2::replay_gpu_qualification::enabled() &&
+    !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
+    !saveMapRequested && !complexCutoutRequested &&
+    tree["process"]["tracker"].has_child("gpu_capacity");
+  if (!fixedSourceEpoch && accelerationMode == "gpu-resident" && canonicalResidentShape &&
+      coherentResearch.enabled &&
+      coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2)
+    throw std::invalid_argument(
+      "Resident full-GPU coherent pipeline implements coherent_fixed_hypothesis_publication_research_v1 "
+      "and cannot execute requested coherent_causal_measured_prior_hybrid_research_v2; "
+      "select coherent_fixed_hypothesis_publication_research_v1 for resident GPU, "
+      "disable phase_coherent, or select cpu acceleration");
   std::string autoGeometryShape;
   if (tree["capture"]["device"].has_child("array_geometry") &&
       tree["capture"]["device"]["array_geometry"].has_child("shape"))
@@ -1915,6 +1929,7 @@ try
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
   const bool canonicalResident = bool(fixedSourceEpoch) || liveCanonicalResident;
+  blah2::detection::validateCoherentResearchAdmission(coherentResearch, state, canonicalResident);
   const bool residentHostProducts = residentMode && !coherentFusion &&
     (replayQualificationActive || saveMapRequested || complexCutoutRequested ||
      accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !canonicalResident;
