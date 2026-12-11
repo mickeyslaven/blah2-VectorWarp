@@ -24651,6 +24651,54 @@
       "owner": "mickeyslaven",
       "purpose": "PR #202: Fix wideband GPU worker diagnostics/idle-wake (split-stage shared-memory progress trailer + failure receipts, single-pass RecordingReader reuse with pre-digest stat check and pinned legacy usrp-blocks geometry, immutable Reply::gpuActivityNs idle wake preserving prior timestamp on proven no-dispatch frames even across incoherent progress snapshots, explicit v3 Header::outputSlots encoding, null-safe deviceOutput_ direct-ring submit), fix live-vs-ordinary-replay resident product-routing parity, isolate optional UI reference spectrum publication off the radar CPI critical path via bounded persistent AsyncSpectrumPublisher with O(1) float-staging swap, busy skip/coalescing, epoch invalidation, and single-worker background folding, add production capture-FIFO SDR vs ordinary paced ReplayPlayer parity and async spectrum semantics tests, and update v3 wideband contract checks.",
       "rejected_reuse": "Double SHA-256 hashing forced ~185-200s post-warmup PCI runtime suspend and VRAM eviction before CPI 1, v2 wire magic lacked the shared progress trailer and op=4 wake, inferring outputSlots from 64-byte-rounded mapping bytes aliased 1- and 2-slot small configs, reading mutable WorkerProgress after reply send raced with odd seqlock writes on no-dispatch frames, mutating impl_->options on revalidation broke pinned legacy usrp-blocks geometry, direct SignalBlock tests alone did not exercise the production IqData capture FIFO/staging and ReplayPlayer EOF path, and per-frame std::async borrowing multiGpuStagingInput forced synchronous future.get() stalls (248-1593 ms on HP CPI 19) on the radar CPI critical path."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2058248,
+          2060097
+        ],
+        "context_characters:capture-recording": [
+          252003,
+          254052
+        ],
+        "context_characters:production": [
+          10470453,
+          10472255
+        ],
+        "context_lines:build-integration/contracts": [
+          41150,
+          41191
+        ],
+        "context_lines:capture-recording": [
+          5221,
+          5266
+        ],
+        "context_lines:production": [
+          194996,
+          195030
+        ],
+        "context_tokens:build-integration/contracts": [
+          507047,
+          507508
+        ],
+        "context_tokens:capture-recording": [
+          62100,
+          62600
+        ],
+        "context_tokens:production": [
+          2646739,
+          2647153
+        ],
+        "lines:src": [
+          81728,
+          81762
+        ]
+      },
+      "cleanup_plan": "Keep v2 provenance configuration fingerprint validation on the single shared JsonObjectBytes raw-token extractor plus RapidJSON RawNumberWriter canonicalization without introducing any normalized-hash fallback, artificial nesting cap, or duplicate JSON lexer.",
+      "owner": "mickeyslaven",
+      "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes and canonicalizing validated receiverDetails strings, keys, and whitespace via RapidJSON Reader/Writer with kParseNumbersAsStringsFlag and RawValue so original numeric lexemes survive verbatim, preserving whitespace and equivalent-escape compatibility and deep writer/reader nesting alignment while rejecting duplicate keys and real tampering, and using full-precision iterative parsing in Source::recording_provenance_locked.",
+      "rejected_reuse": "Reparsing and re-emitting receiverDetails doubles via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; stripping whitespace lexically did not canonicalize equivalent JSON string/key escapes such as \\u0042210; adding a re-serialized double fallback would weaken tamper detection."
     }
   ],
   "context_snapshot": {
