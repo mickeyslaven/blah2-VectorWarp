@@ -1884,15 +1884,24 @@ try
   if (tree.rootref().has_child("save") && tree["save"].has_child("complex_cutout") &&
       tree["save"]["complex_cutout"].has_child("state"))
     tree["save"]["complex_cutout"]["state"] >> complexCutoutRequested;
+  bool replayPrimaryParity = false;
+  if (tree["capture"]["replay"].has_child("primary_parity"))
+    tree["capture"]["replay"]["primary_parity"] >> replayPrimaryParity;
+  bool hasTrackerGpuCapacity = false;
+  if (tree["process"]["tracker"].has_child("gpu_capacity")) {
+    int64_t configuredCapacity = 0;
+    tree["process"]["tracker"]["gpu_capacity"] >> configuredCapacity;
+    hasTrackerGpuCapacity = configuredCapacity > 0;
+  }
   const bool canonicalPhaseCompatible = !coherentResearch.enabled ||
     coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
   const bool canonicalResidentShape = isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     !coherentResearch.requireGpuReduction &&
-    !blah2::replay_gpu_qualification::enabled() &&
+    !blah2::replay_gpu_qualification::enabled() && !replayPrimaryParity &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
-    tree["process"]["tracker"].has_child("gpu_capacity");
+    hasTrackerGpuCapacity;
   if (!fixedSourceEpoch && accelerationMode == "gpu-resident" && canonicalResidentShape &&
       coherentResearch.enabled &&
       coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2)
@@ -1908,14 +1917,13 @@ try
   const bool autoCanonicalTopologyCompatible =
     (!arrayReference || surveillanceChannels.size() == captureChannelCount) &&
     (!coherentFusion || (autoGeometryShape == "regular_polygon" && coherentPositions.size() >= 3));
-  const bool hasTrackerGpuCapacity = tree["process"]["tracker"].has_child("gpu_capacity");
   const bool replayQualificationActive = blah2::replay_gpu_qualification::enabled();
   const bool autoCanonicalCandidate = !residentMode && accelerationMode == "auto" &&
     autoCanonicalTopologyCompatible &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
-    !replayQualificationActive &&
+    !replayQualificationActive && !replayPrimaryParity &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
@@ -1924,7 +1932,7 @@ try
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
-    !replayQualificationActive &&
+    !replayQualificationActive && !replayPrimaryParity &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
@@ -2128,6 +2136,7 @@ try
     coherentResearch : blah2::detection::CoherentIntegrationConfig{};
   radarIntent.advanced.bearing = bearingEnabled;
   radarIntent.advanced.trackerEnabled = isTracker;
+  radarIntent.advanced.trackerGpuCapacityConfigured = hasTrackerGpuCapacity;
   radarIntent.advanced.trackerBeamToleranceConfigured =
     isTracker && integrationBeamTolerance != UINT32_MAX;
   radarIntent.advanced.trackerAccelerationModel = trackerAccelerationModel;
@@ -2152,8 +2161,7 @@ try
   radarIntent.fixedPublicationSourceEpoch=fixedSourceEpoch;
   radarIntent.liveCanonicalResidentEligible=!saveMapRequested&&!complexCutoutRequested&&
     !replayQualificationActive&&!coherentResearch.requireGpuReduction;
-  if (tree["capture"]["replay"].has_child("primary_parity"))
-    tree["capture"]["replay"]["primary_parity"] >> radarIntent.replayPrimaryParity;
+  radarIntent.replayPrimaryParity = replayPrimaryParity;
   if (radarIntent.replayPrimaryParity && (!state ||
       (accelerationMode != "cpu" && accelerationMode != "gpu" && accelerationMode != "gpu-resident")))
     throw std::invalid_argument("Exact primary parity requires an explicit CPU or GPU replay backend");

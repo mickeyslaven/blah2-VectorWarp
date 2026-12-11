@@ -8516,6 +8516,34 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoCausal));
   REQUIRE_FALSE(usesFullResidentCanonicalPipeline(autoCausal));
 
+  // Pre-template resolveRadarPlan() (called by blah2.cpp before residentProductTemplate is built)
+  // must accept live gpu-resident fixedHypothesisPublicationV1 when trackerGpuCapacityConfigured is set,
+  // and reject it when trackerGpuCapacityConfigured is false or depth != 8.
+  {
+    Ambiguity shape(0, 4, -8, 8, 20000, 10000);
+    RadarConfig preTemplate = config;
+    preTemplate.offlineReplay = false;
+    preTemplate.residentProductTemplate.reset();
+    preTemplate.advanced.trackBeforeDetect = true;
+    preTemplate.advanced.trackerEnabled = true;
+    preTemplate.advanced.trackerGpuCapacityConfigured = true;
+    preTemplate.trackerM = 3;
+    preTemplate.trackerN = 17;
+    preTemplate.trackerDelete = 7;
+    REQUIRE(canUseFullResidentCanonicalPipeline(preTemplate));
+    REQUIRE_NOTHROW(resolveRadarPlan(preTemplate, shape, 20000, 100000000, 10000, false));
+
+    auto noCap = preTemplate;
+    noCap.advanced.trackerGpuCapacityConfigured = false;
+    REQUIRE_FALSE(canUseFullResidentCanonicalPipeline(noCap));
+    REQUIRE_THROWS_AS(resolveRadarPlan(noCap, shape, 20000, 100000000, 10000, false), std::invalid_argument);
+
+    auto depth4 = preTemplate;
+    depth4.advanced.detectorIntegrationCpis = 4;
+    REQUIRE_FALSE(canUseFullResidentCanonicalPipeline(depth4));
+    REQUIRE_THROWS_AS(resolveRadarPlan(depth4, shape, 20000, 100000000, 10000, false), std::invalid_argument);
+  }
+
   // Non-canonical live gpu-resident (e.g., 4-CPI) cannot admit fixedHypothesisPublicationV1.
   auto nonCanonicalLiveFixed = config;
   nonCanonicalLiveFixed.offlineReplay = false;

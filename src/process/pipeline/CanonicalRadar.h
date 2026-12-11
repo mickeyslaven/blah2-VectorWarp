@@ -266,17 +266,22 @@ struct RadarConfig
 // whenever the configured stages match the resident canonical contract (strict
 // qualification/parity/observer runs keep liveCanonicalResidentEligible=false
 // or set fixedPublicationSourceEpoch).
-inline bool residentCanonicalCoreEligible(const RadarConfig& config)
+inline bool residentCanonicalShapeEligible(const RadarConfig& config)
 {
   const auto& phase = config.advanced.coherentIntegration;
   return config.liveCanonicalResidentEligible &&
-    config.residentProductTemplate.has_value() &&
+    (config.residentProductTemplate.has_value() || config.advanced.trackerGpuCapacityConfigured) &&
     config.stages.clutter && config.stages.detection && config.stages.tracking &&
     config.advanced.detectorIntegrationCpis == 8 &&
     !phase.requireGpuReduction &&
     !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
     !config.nativeCafSelectedProjectionOnly &&
     !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;
+}
+
+inline bool residentCanonicalCoreEligible(const RadarConfig& config)
+{
+  return config.residentProductTemplate.has_value() && residentCanonicalShapeEligible(config);
 }
 
 inline void validateResidentCanonicalCoherentPolicy(const RadarConfig& config)
@@ -294,7 +299,7 @@ inline void validateResidentCanonicalCoherentPolicy(const RadarConfig& config)
       "disable phase_coherent, or select cpu acceleration");
 }
 
-inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
+inline bool canUseFullResidentCanonicalPipeline(const RadarConfig& config)
 {
   if (config.fixedPublicationSourceEpoch) return true;
   const auto& phase = config.advanced.coherentIntegration;
@@ -302,7 +307,13 @@ inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
     config.accelerationMode == "auto";
   const bool phaseCompatible = !phase.enabled ||
     phase.policy == detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
-  return residentRoute && phaseCompatible && residentCanonicalCoreEligible(config);
+  return residentRoute && phaseCompatible && residentCanonicalShapeEligible(config);
+}
+
+inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
+{
+  if (config.fixedPublicationSourceEpoch) return true;
+  return config.residentProductTemplate.has_value() && canUseFullResidentCanonicalPipeline(config);
 }
 
 // Public for deterministic native contract tests and replay tooling. Throws

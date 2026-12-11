@@ -203,7 +203,7 @@ RadarPlan resolveRadarPlan(const RadarConfig& config, const Ambiguity& shape,
 {
   validateAdvancedFeatures(config.advanced);
   detection::validateCoherentResearchAdmission(config.advanced.coherentIntegration,
-    config.offlineReplay, usesFullResidentCanonicalPipeline(config));
+    config.offlineReplay, canUseFullResidentCanonicalPipeline(config));
   if (config.stages.detection && config.advanced.detectorIntegrationCpis > 1)
     (void)detection::temporalIntegrationBudget(shape.get_n_doppler_bins(),
       shape.get_n_delay_bins(), config.advanced.detectorIntegrationCpis,
