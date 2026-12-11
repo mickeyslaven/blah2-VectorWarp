@@ -350,7 +350,8 @@ void Source::write_recording_provenance_locked(bool complete) {
 std::string Source::recording_provenance_locked(bool complete) const {
   const auto backendDetails = recording_provenance_json();
   rapidjson::Document details;
-  details.Parse(backendDetails.c_str());
+  details.Parse<rapidjson::kParseFullPrecisionFlag | rapidjson::kParseIterativeFlag>(
+    backendDetails.data(), backendDetails.size());
   if (details.HasParseError() || !details.IsObject())
     throw std::runtime_error("Receiver returned invalid recording provenance");
   const auto current = sample_time_position();

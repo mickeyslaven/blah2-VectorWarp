@@ -794,6 +794,194 @@ void acquisition_manifest_tests(const std::filesystem::path& directory) {
   rejects([&] { RecordingReader invalid(path, options); }, "Manifest admission weakened full recording integrity");
 }
 
+void provenance_fingerprint_portable_tests(const std::filesystem::path& directory) {
+  const auto path = directory / "portable-v2-provenance.blah2iq";
+  const IqBlock samples(2, std::vector<std::complex<float>>(8, {0.25f, -0.75f}));
+  { RecordingWriter writer(path, {2, 30720000, 551000000, 0, "blah2"});
+    writer.append(samples); writer.close(); }
+  const auto sidecar = path.string() + ".provenance.json";
+  const auto fnv = [](const std::string& value) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (unsigned char byte : value) { hash ^= byte; hash *= 1099511628211ULL; }
+    char out[25]{};
+    std::snprintf(out, sizeof(out), "fnv1a64:%016llx", static_cast<unsigned long long>(hash));
+    return std::string(out);
+  };
+  const auto save = [&](const std::string& value) {
+    std::ofstream file(sidecar, std::ios::binary | std::ios::trunc);
+    file.write(value.data(), static_cast<std::streamsize>(value.size()));
+    file.close();
+    require(bool(file), "Cannot write portable v2 provenance fixture");
+  };
+  const auto envelope = [&](const std::string& detailsJson, const std::string& configFp,
+      const std::string& detailsKey = R"("receiverDetails")",
+      const std::string& extraFingerprints = "") {
+    return std::string(R"({"schema":"vectorwarp-recording-provenance-v2","receiver":"Usrp","backend":"uhd",)") +
+      R"("format":"blah2iq-v1+sidecar-v2","channels":2,"sampleRateHz":30720000,"frequencyHz":551000000,)" +
+      R"("device":{"identitySource":"receiverDetails","identityReadbackRequired":true},)" +
+      R"("channelSettings":[{"channel":0},{"channel":1}],)" +
+      R"("topology":{"source":"receiverDetails","clockSource":"internal","timeSource":"internal","motherboard":"B210","subdevices":"A:A A:B"},)" +
+      R"("timing":{"source":"uhd-device-time","exact":false,"uncertaintyBounded":false,"uncertaintyNs":null,)" +
+      R"("continuous":true,"epoch":"0","firstSample":"0","endSample":"8","sourceFirstSample":"191854599696",)" +
+      R"("deviceTimeEpochTick":"38528119","gaps":[],"discontinuities":[]},)" +
+      R"("fingerprints":{"configuration":")" + configFp + R"(")" + extraFingerprints +
+      R"(,"code":"sha256:fixture;receiver-cohort:fixture"},)" +
+      R"("recording":{"complete":true,"samples":"8","error":""},)" +
+      detailsKey + ":" + detailsJson + "}";
+  };
+
+  // Exact Linux-produced B210 receiverDetails whose decimal lexemes diverge under
+  // Darwin RapidJSON parse+re-emit (30720000.023935355->...357, 0.14189609329267913->...914).
+  const std::string linuxB210Details =
+    R"JSON({"schema":"vectorwarp-usrp-recording-provenance-v1","startup":{"schema":1,"receiver":"Usrp","status":"accepted","hardwareVerified":true,"readbackAvailable":true,"physicalRfVerified":false,"requested":{"address":"type=b200,serial=197408,num_recv_frames=2048,recv_frame_size=16360","subdevices":"A:A A:B","timingSource":"internal","frequency":551000000,"sampleRate":30720000,"antennas":["RX2","RX2"],"gains":[40.0,44.0]},"appliedReadback":{"subdevices":"A:A A:B","perChannelFrequencyHz":[550999999.9999994,550999999.9999994],"perChannelSampleRateHz":[30720000.023935355,30720000.023935355],"perChannelGainDb":[40.0,44.0],"perChannelAntenna":["RX2","RX2"]},"coherence":{"motherboards":1,"channels":2,"motherboard":"B210","clockSource":"internal","timeSource":"internal","subdevices":"A:A A:B","policy":"single-motherboard-b210-v1","singleMotherboard":true,"deviceIdentity":{"complete":true,"motherboardId":"B210","motherboardSerial":"197408","rxIds":["Unknown (0xffff)","Unknown (0xffff)"],"rxSerials":["",""],"rxSubdeviceNames":["FE-RX2","FE-RX1"]}}},"timing":{"schema":1,"receiver":"Usrp","monitoring":true,"deviceTime":{"source":"uhd-device-time","utcMapped":false,"continuous":true,"sampleRateHz":30720000,"epoch":"0","epochTick":"38528119","nextTick":"192614711329","samples":"192576183210","blocks":"47130735"},"recovery":{"state":"qualified","qualificationRequiredBlocks":2,"qualificationObservedBlocks":2,"discontinuities":"0","requalifications":"0","consecutiveDiscontinuities":"0","discardedBlocks":"0","discardedSamplesPerChannel":"0","lastDiscontinuity":""},"inputQuality":{"source":"uhd-normalized-fc32","channels":[{"channel":0,"gainDb":40.0,"sampledComponents":"131072","railFraction":0.0,"nearRailFraction":0.0,"p999Fraction":0.43359375,"rmsFraction":0.14189609329267913},{"channel":1,"gainDb":44.0,"sampledComponents":"131072","railFraction":0.0,"nearRailFraction":0.0,"p999Fraction":0.38671875,"rmsFraction":0.1222276239193098}]}}})JSON";
+  const std::string linuxFp = "fnv1a64:6af9f277bf0407db";
+  require(fnv(linuxB210Details + "|2|30720000|551000000") == linuxFp,
+    "Linux B210 provenance fixture digest drifted");
+
+  const ReplayOptions options{"auto", "Usrp", 2, 30720000, 551000000, 0};
+  const std::string valid = envelope(linuxB210Details, linuxFp);
+  save(valid);
+  {
+    RecordingReader reader(path, options);
+    IqBlock recovered;
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid &&
+      reader.provenance().configurationFingerprint == linuxFp &&
+      reader.read(recovered) && recovered == samples,
+      "Portable v2 provenance rejected valid Linux B210 decimal lexemes");
+  }
+
+  // Outer envelope whitespace and escaped top-level key preserve exact pinned bytes.
+  save(" \n" + envelope(linuxB210Details, linuxFp, R"("recei\u0076erDetails")") + "\r\n\t ");
+  {
+    RecordingReader reader(path, options);
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
+      "Portable v2 provenance rejected outer whitespace or escaped receiverDetails key");
+  }
+
+  // Cross-platform lexical divergence guarantee: RapidJSON parse/re-emit always changes
+  // trailing zero and exponent spelling on every OS, yet raw-byte pinning must accept it.
+  const std::string lexicalDetails =
+    R"({"text":"} { \"receiverDetails\": [] \\","gainDb":128.156433105468750,"fraction":1e-7})";
+  rapidjson::Document parsed;
+  parsed.Parse<rapidjson::kParseFullPrecisionFlag>(lexicalDetails.data(), lexicalDetails.size());
+  const std::string reserializedDetails = acquisition::encode(parsed);
+  require(reserializedDetails != lexicalDetails,
+    "Lexical provenance fixture no longer diverges under RapidJSON reserialization");
+  const std::string lexicalFp = fnv(lexicalDetails + "|2|30720000|551000000");
+  const std::string reserializedFp = fnv(reserializedDetails + "|2|30720000|551000000");
+  require(lexicalFp != reserializedFp, "Lexical fixture fingerprints collided");
+  save(envelope(lexicalDetails, lexicalFp));
+  {
+    RecordingReader reader(path, options);
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
+      "Portable v2 provenance failed on cross-platform decimal/exponent spelling");
+  }
+  // No re-serialized fallback: storing the re-serialized hash against raw bytes must fail.
+  save(envelope(lexicalDetails, reserializedFp));
+  rejects([&] { RecordingReader invalid(path, options); },
+    "Provenance accepted reserialized fingerprint fallback instead of pinned bytes");
+  // Conversely, replacing raw bytes with re-serialized spelling under original hash must fail.
+  save(envelope(reserializedDetails, lexicalFp));
+  rejects([&] { RecordingReader invalid(path, options); },
+    "Provenance accepted modified decimal spelling against original fingerprint");
+
+  // Tamper rejection on the real Linux B210 fixture:
+  // 1. Re-serialized Darwin decimal lexeme changes under original Linux hash.
+  {
+    auto darwinRate = linuxB210Details;
+    const auto at = darwinRate.find("30720000.023935355");
+    require(at != std::string::npos, "Missing B210 perChannelSampleRateHz");
+    darwinRate.replace(at, std::strlen("30720000.023935355"), "30720000.023935357");
+    save(envelope(darwinRate, linuxFp));
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted tampered perChannelSampleRateHz decimal spelling");
+  }
+  {
+    auto darwinRms = linuxB210Details;
+    const auto at = darwinRms.find("0.14189609329267913");
+    require(at != std::string::npos, "Missing B210 rmsFraction");
+    darwinRms.replace(at, std::strlen("0.14189609329267913"), "0.14189609329267914");
+    save(envelope(darwinRms, linuxFp));
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted tampered rmsFraction decimal spelling");
+  }
+  // 2. Darwin re-serialized hash stored against unmodified Linux bytes.
+  save(envelope(linuxB210Details, "fnv1a64:f35ece25693b5216"));
+  rejects([&] { RecordingReader invalid(path, options); },
+    "Provenance accepted Darwin reserialized hash against Linux bytes");
+  // 3. Value, field, and internal-whitespace tamper inside receiverDetails.
+  {
+    auto gainTamper = linuxB210Details;
+    const auto at = gainTamper.find(R"("gainDb":40.0)");
+    require(at != std::string::npos, "Missing B210 gainDb");
+    gainTamper.replace(at, std::strlen(R"("gainDb":40.0)"), R"("gainDb":40.1)");
+    save(envelope(gainTamper, linuxFp));
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted tampered receiverDetails gainDb");
+  }
+  {
+    auto spaced = linuxB210Details;
+    spaced.insert(1, " ");
+    save(envelope(spaced, linuxFp));
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted whitespace tamper inside receiverDetails");
+  }
+  // 4. Duplicate keys (top-level literal/escaped and nested fingerprints/receiverDetails).
+  for (const auto& dup : {
+      valid.substr(0, valid.size() - 1) + R"(,"receiverDetails":)" + linuxB210Details + "}",
+      valid.substr(0, valid.size() - 1) + R"(,"recei\u0076erDetails":)" + linuxB210Details + "}",
+      valid.substr(0, valid.size() - 1) + R"(,"fingerprints":{"configuration":")" + linuxFp + R"(","code":"x"}})",
+      envelope(linuxB210Details, linuxFp, R"("receiverDetails")", R"(,"configuration":"fnv1a64:0000000000000000")"),
+      envelope(linuxB210Details.substr(0, linuxB210Details.size() - 1) + R"(,"schema":"dup"})", linuxFp)}) {
+    save(dup);
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted duplicate JSON field");
+  }
+  // 5. Trailing garbage, embedded NUL, and non-object root/details.
+  for (const auto& tail : {std::string("{}"), std::string("junk"), std::string("\0", 1),
+      std::string("\0{}", 3)}) {
+    save(valid + tail);
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted trailing bytes or embedded NUL");
+  }
+  for (const auto& malformed : {valid.substr(0, valid.size() - 1), "[" + valid + "]",
+      envelope("null", linuxFp), envelope("[]", linuxFp)}) {
+    save(malformed);
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted malformed or non-object JSON");
+  }
+
+  // Writer-to-reader round-trip with the exact B210 full-precision details.
+  bool saveFlag = false;
+  BackendFixtureSource writerSource("Usrp", directory.string(), &saveFlag, linuxB210Details);
+  const auto written = writerSource.open_file();
+  writerSource.record_block({{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}}, writerSource.sample_time_position());
+  writerSource.close_file();
+  const ReplayOptions writerOptions{"auto", "Usrp", 2, 2400000, 527000000, 0};
+  {
+    RecordingReader reader(written, writerOptions);
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
+      "Writer-to-reader round-trip failed for exact B210 details");
+  }
+  {
+    const auto writtenSidecar = written + ".provenance.json";
+    std::ifstream in(writtenSidecar, std::ios::binary);
+    std::string text(std::istreambuf_iterator<char>(in), {});
+    const auto at = text.find(R"("motherboardSerial":"197408")");
+    require(at != std::string::npos, "Written provenance omitted motherboardSerial");
+    text.replace(at, std::strlen(R"("motherboardSerial":"197408")"), R"("motherboardSerial":"197409")");
+    std::ofstream out(writtenSidecar, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.close();
+    rejects([&] { RecordingReader invalid(written, writerOptions); },
+      "Writer-to-reader round-trip accepted tampered motherboardSerial");
+  }
+  std::filesystem::remove(written);
+  std::filesystem::remove(written + ".provenance.json");
+  std::filesystem::remove(path);
+  std::filesystem::remove(sidecar);
+}
+
 void sha256_contract_tests() {
   // Independent hashlib SHA-256 vectors cover both padding blocks, binary
   // input, recording-sized writes, empty updates and copy/stream equivalence.
@@ -859,6 +1047,7 @@ int main() try {
     recording_batch_tests(directory);
     acquisition_contract_tests(directory);
     acquisition_manifest_tests(directory);
+    provenance_fingerprint_portable_tests(directory);
     const uint32_t maxSample=std::numeric_limits<uint32_t>::max();
     require(rspduo_sequence::continues(maxSample,maxSample) &&
       rspduo_sequence::next(maxSample,1)==0 &&

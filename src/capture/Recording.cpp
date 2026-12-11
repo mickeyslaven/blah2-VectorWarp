@@ -18,11 +18,10 @@
 #include <mutex>
 #include <rapidjson/document.h>
 #include <rapidjson/memorystream.h>
-#include <rapidjson/stringbuffer.h>
-#include <rapidjson/writer.h>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
 #if __has_include("ReceiverCohort.h")
@@ -132,6 +131,74 @@ uint64_t decimal(const rapidjson::Value& object,const char* name) {
   } catch(const std::exception&) { fail(std::string("Recording provenance has invalid ")+name); }
   return 0;
 }
+// Acquisition and provenance hashes pin original JSON value bytes rather than
+// reserialization: decimal formatting can differ across platforms for equal
+// doubles. SAX offsets follow actual JSON tokens, including escaped strings.
+struct JsonObjectBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonObjectBytes> {
+  static constexpr unsigned flags = rapidjson::kParseFullPrecisionFlag | rapidjson::kParseIterativeFlag;
+  static constexpr size_t maxDepth = 128;
+  const std::string& json;
+  rapidjson::MemoryStream input;
+  const char* missingPrefix;
+  using Span = std::pair<size_t, size_t>;
+  std::map<std::string, Span> fields;
+  std::vector<std::set<std::string>> objectKeys;
+  Span* current = nullptr;
+  size_t depth = 0;
+  explicit JsonObjectBytes(const std::string& value,
+      const char* invalidMessage = "Invalid acquisition JSON or duplicate field",
+      const char* missing = "Acquisition JSON value span missing: ")
+    : json(value), input(value.data(), value.size()), missingPrefix(missing) {
+    rapidjson::Reader reader;
+    if (!reader.Parse<flags>(input, *this) || input.Tell() != json.size())
+      fail(invalidMessage);
+  }
+  bool Key(const char* value, rapidjson::SizeType length, bool) {
+    if (objectKeys.empty()) return false;
+    const std::string key(value, length);
+    if (!objectKeys.back().insert(key).second) return false;
+    if (depth == 1) {
+      current = &fields[key];
+      *current = {std::string::npos, std::string::npos};
+    }
+    return true;
+  }
+  bool StartObject() {
+    if (depth >= maxDepth) return false;
+    // The iterative reader invokes container callbacks before consuming braces.
+    if (depth == 1 && current) current->first = input.Tell();
+    objectKeys.emplace_back();
+    ++depth; return true;
+  }
+  bool EndObject(rapidjson::SizeType) {
+    if (depth == 2 && current) { current->second = input.Tell() + 1; current = nullptr; }
+    if (!objectKeys.empty()) objectKeys.pop_back();
+    --depth; return true;
+  }
+  bool StartArray() {
+    if (depth >= maxDepth) return false;
+    if (depth == 1 && current) current->first = input.Tell();
+    ++depth; return true;
+  }
+  bool EndArray(rapidjson::SizeType) {
+    if (depth == 2 && current) { current->second = input.Tell() + 1; current = nullptr; }
+    --depth; return true;
+  }
+  bool Null() {
+    if (depth == 1 && current && input.Tell() >= 4) {
+      *current = {input.Tell() - 4, input.Tell()}; current = nullptr;
+    }
+    return true;
+  }
+  std::string member(const char* name) const {
+    const auto found = fields.find(name);
+    if (found == fields.end() || found->second.first == std::string::npos ||
+        found->second.second == std::string::npos || found->second.first >= found->second.second ||
+        found->second.second > json.size())
+      fail(std::string(missingPrefix) + name);
+    return json.substr(found->second.first, found->second.second - found->second.first);
+  }
+};
 RecordingProvenance read_provenance(const std::string& path,
     const ReplayOptions& options,const RecordingMetadata& metadata) {
   RecordingProvenance result;
@@ -144,8 +211,12 @@ RecordingProvenance read_provenance(const std::string& path,
   if(sizeError || !size || size>1048576) fail("Recording provenance sidecar is empty or too large");
   std::ifstream input(sidecar,std::ios::binary);
   result.json.assign(std::istreambuf_iterator<char>(input),{});
-  if(input.bad()) fail("Cannot read recording provenance sidecar");
-  rapidjson::Document document; document.Parse(result.json.c_str());
+  if(input.bad() || result.json.empty() || result.json.size()>1048576) fail("Cannot read recording provenance sidecar");
+  const JsonObjectBytes bytes(result.json,
+    "Recording provenance sidecar is invalid JSON or has duplicate field",
+    "Recording provenance JSON value span missing: ");
+  rapidjson::Document document;
+  document.Parse<JsonObjectBytes::flags>(result.json.data(),result.json.size());
   if(document.HasParseError() || !document.IsObject()) fail("Recording provenance sidecar is invalid JSON");
   if(!document.HasMember("schema") || !document["schema"].IsString())
     fail("Recording provenance sidecar has no schema");
@@ -225,10 +296,10 @@ RecordingProvenance read_provenance(const std::string& path,
   const auto& fingerprints=document["fingerprints"];
   result.configurationFingerprint=json_string(fingerprints,"configuration");
   result.codeFingerprint=json_string(fingerprints,"code");
-  rapidjson::StringBuffer detailsBuffer;
-  rapidjson::Writer<rapidjson::StringBuffer> detailsWriter(detailsBuffer);
-  document["receiverDetails"].Accept(detailsWriter);
-  const auto expectedConfiguration=fnv1a64(std::string(detailsBuffer.GetString(),detailsBuffer.GetSize())+
+  const auto detailsJson=bytes.member("receiverDetails");
+  if(detailsJson.empty() || detailsJson.front()!='{' || detailsJson.back()!='}')
+    fail("Recording provenance receiverDetails span is invalid");
+  const auto expectedConfiguration=fnv1a64(detailsJson+
     "|"+std::to_string(metadata.channels)+"|"+std::to_string(metadata.sampleRate)+"|"+
     std::to_string(metadata.frequency));
   if(result.configurationFingerprint!=expectedConfiguration)
@@ -350,50 +421,6 @@ void read_portable_sidecar(const std::string& path,
   result.sourceFirstSample=first;
   result.sourceSampleAvailable=true;
 }
-
-// Acquisition hashes pin the original value bytes, not a JSON reserialization:
-// even full-precision parsing/writing can change a stored decimal spelling.
-// SAX offsets follow actual JSON tokens, including escaped keys and strings.
-struct JsonObjectBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonObjectBytes> {
-  static constexpr unsigned flags = rapidjson::kParseFullPrecisionFlag | rapidjson::kParseIterativeFlag;
-  const std::string& json;
-  rapidjson::MemoryStream input;
-  using Span = std::pair<size_t, size_t>;
-  std::map<std::string, Span> fields;
-  Span* current = nullptr;
-  size_t depth = 0;
-  explicit JsonObjectBytes(const std::string& value) : json(value), input(value.data(), value.size()) {
-    rapidjson::Reader reader;
-    if (!reader.Parse<flags>(input, *this) || input.Tell() != json.size())
-      fail("Invalid acquisition JSON or duplicate field");
-  }
-  bool Key(const char* value, rapidjson::SizeType length, bool) {
-    if (depth != 1) return true;
-    const auto inserted = fields.emplace(std::string(value, length), Span{std::string::npos, std::string::npos});
-    current = &inserted.first->second; return inserted.second;
-  }
-  bool StartObject() {
-    // The iterative reader invokes container callbacks before consuming braces.
-    if (depth == 1 && current) current->first = input.Tell();
-    ++depth; return true;
-  }
-  bool EndObject(rapidjson::SizeType) {
-    if (depth == 2 && current) current->second = input.Tell() + 1;
-    --depth; return true;
-  }
-  bool StartArray() { return StartObject(); }
-  bool EndArray(rapidjson::SizeType count) { return EndObject(count); }
-  bool Null() {
-    if (depth == 1 && current) *current = {input.Tell() - 4, input.Tell()};
-    return true;
-  }
-  std::string member(const char* name) const {
-    const auto found = fields.find(name);
-    if (found == fields.end() || found->second.first == std::string::npos || found->second.second == std::string::npos)
-      fail(std::string("Acquisition JSON value span missing: ") + name);
-    return json.substr(found->second.first, found->second.second - found->second.first);
-  }
-};
 
 std::string read_acquisition_manifest(const std::string& path, RecordingProvenance& result,
     std::string& expectedDataHash) {
