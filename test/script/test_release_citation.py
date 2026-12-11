@@ -13,8 +13,8 @@ SPEC.loader.exec_module(MOD)
 
 class ReleaseCitationTests(unittest.TestCase):
     def test_repository_citation_valid_and_matches_v0142(self):
-        result = MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.51")
-        self.assertEqual(result["version"], "0.1.51")
+        result = MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.52")
+        self.assertEqual(result["version"], "0.1.52")
         self.assertEqual(result["dois"], [])
 
     def test_rejects_tag_version_mismatch(self):
