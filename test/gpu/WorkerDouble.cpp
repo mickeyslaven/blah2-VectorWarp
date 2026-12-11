@@ -1,4 +1,5 @@
 #include "process/ambiguity/GpuProcess.h"
+#include "process/ambiguity/GpuArtifactBinding.h"
 #include "process/ambiguity/GpuWorkerLifetime.h"
 #include <algorithm>
 #include <csignal>
@@ -83,6 +84,26 @@ public:
 };
 int main(int argc, char** argv) {
   const std::string mode = argc > 1 ? argv[1] : "ok";
+  if (mode == "--driver-status-sparse") {
+    try {
+      blah2::gpu_artifact_binding::workerStart();
+      for (int fd = 3; fd < 6; ++fd)
+        if (fcntl(fd, F_GETFD) >= 0 || errno != EBADF)
+          throw std::runtime_error("Driver query worker inherited descriptor " + std::to_string(fd));
+      const char* inherited = std::getenv("BLAH2_TEST_INHERITED_FD");
+      if (inherited && (fcntl(std::atoi(inherited), F_GETFD) >= 0 || errno != EBADF))
+        throw std::runtime_error("Driver query worker inherited parent decoy descriptor");
+      std::cout << "{\"driver\":\"sparse-ok\"}\n";
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+  if (mode == "fd-closed-artifact" && (fcntl(5, F_GETFD) >= 0 || errno != EBADF)) {
+    std::cerr << "GPU worker inherited descriptor 5 under artifact binding\n";
+    return 1;
+  }
   return blah2::runGpuWorker([&](const blah2::GpuGeometry& g, const std::string&) {
     if(mode=="diagnostics-live"||mode=="diagnostics-offline"){
       if(std::getenv(blah2::gpu_offline_diagnostics::profileVariable)||
@@ -95,7 +116,9 @@ int main(int argc, char** argv) {
           (mode == "budget-clear" && actual))
         throw std::runtime_error("GPU worker allocation reservation differs");
     }
-    if (mode == "fd-closed") {
+    if (mode == "fd-closed" || mode == "fd-closed-artifact") {
+      if (mode == "fd-closed-artifact" && !blah2::gpu_artifact_binding::active())
+        throw std::runtime_error("GPU worker did not activate artifact binding channel");
       const char* inherited = std::getenv("BLAH2_TEST_INHERITED_FD");
       if (!inherited || fcntl(std::atoi(inherited), F_GETFD) >= 0 || errno != EBADF)
         throw std::runtime_error("GPU worker inherited a parent descriptor");

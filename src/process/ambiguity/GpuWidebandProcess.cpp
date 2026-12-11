@@ -19,6 +19,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdexcept>
+#include <system_error>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -718,7 +719,7 @@ public:
   posix_spawnattr_destroy(&attributes);attributesReady=false;
 #endif
   close(childSocket);childSocket=-1;close(childMemory);childMemory=-1;close(peer);peer=-1;
-  if(error){child_=-1;throw std::runtime_error("Wideband GPU worker spawn failed");}
+  if(error){child_=-1;throw std::runtime_error("Wideband GPU worker spawn failed (posix_spawn errno "+std::to_string(error)+": "+std::error_code(error,std::generic_category()).message()+")");}
   gpu_artifact_binding::spawned(child_,exe);
   const auto startupDeadline=std::chrono::steady_clock::now()+
     std::chrono::milliseconds(options_.startupMs);
