@@ -19,7 +19,7 @@ class ReleaseCitationTests(unittest.TestCase):
 
     def test_rejects_tag_version_mismatch(self):
         with self.assertRaisesRegex(ValueError, "does not match release tag"):
-            MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.52")
+            MOD.validate_citation(ROOT / "CITATION.cff", ROOT / "README.md", "v0.1.53")
 
     def test_validates_zenodo_doi_and_readme_sync(self):
         base = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
@@ -29,7 +29,7 @@ class ReleaseCitationTests(unittest.TestCase):
             readme = t / "README.md"
             cff.write_text(base + '\ndoi: "10.5281/zenodo.1234567"\n', encoding="utf-8")
             readme.write_text("# VectorWarp\nDOI: 10.5281/zenodo.1234567\n", encoding="utf-8")
-            res = MOD.validate_citation(cff, readme, "v0.1.51")
+            res = MOD.validate_citation(cff, readme, "v0.1.52")
             self.assertEqual(res["dois"], ["10.5281/zenodo.1234567"])
             readme.write_text("# VectorWarp\nNo DOI here\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "README.md must reference"):
