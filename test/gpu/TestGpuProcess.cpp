@@ -1,11 +1,14 @@
 #include "process/ambiguity/GpuProcess.h"
+#include "process/ambiguity/GpuArtifactBinding.h"
 #include "process/ambiguity/Acceleration.h"
 #include "process/ambiguity/GpuMemory.h"
 #include "WorkerIsolationFixture.h"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <map>
 #include <stdexcept>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <cerrno>
 #include <cstdlib>
@@ -69,6 +72,131 @@ void profilePreservation(const blah2::GpuGeometry& geometry) {
   check(fixture.text().find("outcome=-1")!=std::string::npos,
     "Parent failed transaction disappeared from bounded profile");
 }
+void sparseArtifactDescriptorTests(const blah2::GpuGeometry& geometry) {
+  const std::string workerPath = blah2::gpuSiblingPath("testGpuWorkerDouble");
+  for (const bool keepLowDescriptorsOpen : {false, true}) {
+    const pid_t child = fork();
+    check(child >= 0, "Cannot fork sparse-fd artifact test");
+    if (!child) {
+      alarm(15);
+      try {
+        namespace binding = blah2::gpu_artifact_binding;
+        const auto selfImage = binding::inspect(binding::executable());
+        const auto workerImage = binding::inspect(workerPath);
+        const std::string nonce = "0123456789abcdef0123456789abcdef";
+        setenv("VECTORWARP_GPU_ARTIFACT_NONCE", nonce.c_str(), 1);
+        for (const auto& entry : std::map<std::string, std::string>{
+            {"PROCESSOR_PATH", selfImage.path}, {"PROCESSOR_SHA256", selfImage.sha256}, {"PROCESSOR_STAT", selfImage.stat},
+            {"WORKER_PATH", workerImage.path}, {"WORKER_SHA256", workerImage.sha256}, {"WORKER_STAT", workerImage.stat}})
+          setenv(("VECTORWARP_GPU_ARTIFACT_" + entry.first).c_str(), entry.second.c_str(), 1);
+        int pair[2]{-1, -1};
+        check(!socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), "Artifact socketpair failed");
+        const int reader = fcntl(pair[1], F_DUPFD_CLOEXEC, 20);
+        check(reader >= 20, "Cannot isolate artifact receipt reader");
+        close(pair[1]);
+        binding::Config config;
+        config.enabled = true;
+        config.confirmation = binding::confirmation;
+        config.nonce = nonce;
+        config.descriptor = pair[0];
+        binding::configure(config, true, "blah2");
+        const int decoySource = open("/dev/null", O_RDONLY);
+        check(decoySource >= 0, "Cannot open decoy descriptor");
+        const int decoy = fcntl(decoySource, F_DUPFD, 100);
+        close(decoySource);
+        check(decoy >= 100 && !setenv("BLAH2_TEST_INHERITED_FD", std::to_string(decoy).c_str(), 1),
+          "Cannot expose decoy descriptor");
+        for (int fd = 3; fd < 6; ++fd) {
+          close(fd);
+          if (keepLowDescriptorsOpen) {
+            const int opened = open("/dev/null", O_RDONLY);
+            check(opened >= 0 && (opened == fd || dup2(opened, fd) == fd),
+              "Cannot populate low descriptor");
+            if (opened != fd) close(opened);
+          }
+        }
+        const auto drainReceipts = [&](bool expectSpawn, bool expectStart) {
+          std::string combined;
+          char buffer[4096];
+          for (;;) {
+            const auto n = recv(reader, buffer, sizeof(buffer), MSG_DONTWAIT);
+            if (n <= 0) break;
+            combined.append(buffer, size_t(n));
+          }
+          check(!expectSpawn || combined.find("\"event\":\"worker-spawn\"") != std::string::npos,
+            "Missing parent worker-spawn artifact receipt");
+          check(!expectStart || combined.find("\"event\":\"worker-start\"") != std::string::npos,
+            "Missing child worker-start artifact receipt");
+        };
+        const unsigned baselineDescriptors = worker_isolation_fixture::openDescriptors();
+        blah2::GpuProcessOptions queryOptions;
+        queryOptions.executable = workerPath;
+        queryOptions.argument = "--driver-status-sparse";
+        queryOptions.startupMs = 2000;
+        const auto status = blah2::queryGpuDriverStatus(queryOptions);
+        check(status == "{\"driver\":\"sparse-ok\"}\n", "Driver query output differed under artifact binding");
+        drainReceipts(true, true);
+        check(worker_isolation_fixture::openDescriptors() == baselineDescriptors,
+          "Driver query leaked a parent descriptor");
+
+        blah2::GpuProcessOptions workerOptions;
+        workerOptions.executable = workerPath;
+        workerOptions.argument = "fd-closed-artifact";
+        workerOptions.startupMs = 2000;
+        workerOptions.frameMs = 150;
+        {
+          auto worker = blah2::createGpuProcess(geometry, "auto", workerOptions);
+          std::vector<std::complex<float>> ref(128 * 21, {1.5f, -2.0f}), out;
+          worker->process(ref, ref, out);
+          check(out.size() == 21 * 26 && out.front() == ref.front(),
+            "Worker failed under sparse/dense artifact descriptors");
+        }
+        drainReceipts(true, true);
+        check(worker_isolation_fixture::openDescriptors() == baselineDescriptors,
+          "Worker transport leaked a parent descriptor");
+
+        if (!keepLowDescriptorsOpen) {
+          blah2::GpuProcessOptions missingQuery;
+          missingQuery.executable = blah2::gpuSiblingPath("missing-test-worker");
+          missingQuery.argument = "--driver-status";
+          missingQuery.startupMs = 1000;
+          bool sawErrno = false;
+          try { (void)blah2::queryGpuDriverStatus(missingQuery); }
+          catch (const std::runtime_error& error) {
+            const std::string text = error.what();
+            sawErrno = text.find("GPU driver query worker is unavailable") != std::string::npos &&
+              text.find("posix_spawn errno " + std::to_string(ENOENT)) != std::string::npos;
+          }
+          check(sawErrno, "Driver query spawn failure omitted posix_spawn errno");
+
+          blah2::GpuProcessOptions missingWorker = workerOptions;
+          missingWorker.executable = blah2::gpuSiblingPath("missing-test-worker");
+          bool sawWorkerErrno = false;
+          try { (void)blah2::createGpuProcess(geometry, "auto", missingWorker); }
+          catch (const std::runtime_error& error) {
+            const std::string text = error.what();
+            sawWorkerErrno = text.find("GPU worker is unavailable") != std::string::npos &&
+              text.find("posix_spawn errno " + std::to_string(ENOENT)) != std::string::npos;
+          }
+          check(sawWorkerErrno, "Worker spawn failure omitted posix_spawn errno");
+        }
+        close(decoy);
+        close(reader);
+        _exit(0);
+      } catch (const std::exception& error) {
+        std::cerr << "sparse-artifact-fd(keepOpen=" << keepLowDescriptorsOpen << "): " << error.what() << '\n';
+        _exit(1);
+      }
+    }
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    check(waited == child && WIFEXITED(status) && !WEXITSTATUS(status),
+      "Sparse/dense artifact descriptor isolation regression failed");
+  }
+  std::cout << "PASS sparse-artifact-fd\n";
+}
+
 int main() {
   // An inherited recipe must never enable qualification in ordinary callers.
   setenv("BLAH2_REPLAY_GPU_QUALIFICATION", "untrusted-inherited-recipe", 1);
@@ -81,6 +209,7 @@ int main() {
       options.startupMs = 2000; options.frameMs = 150;
       auto worker = blah2::createGpuProcess(geometry, "auto", options);
     });
+    sparseArtifactDescriptorTests(geometry);
     profilePreservation(geometry);
     setenv("BLAH2_GPU_CLUTTER_PROFILE_FRAMES","2",1);
     setenv("VECTORWARP_GPU_OFFLINE_DIAGNOSTICS","untrusted inherited recipe",1);
