@@ -21,17 +21,24 @@ int customWorker(const std::string& mode){Header h;readAll(&h,sizeof(h));std::ve
 }
 
 class Mock final:public blah2::wideband_gpu::Backend,
+  public blah2::wideband_gpu::StageProgressBackend,
   public blah2::wideband_gpu::WakeableBackend
 {
   blah2::wideband_gpu::Config config_;
+  blah2::wideband_gpu::ProgressHook progressHook_=nullptr;
+  void* progressContext_=nullptr;
 public:
   explicit Mock(blah2::wideband_gpu::Config c):config_(std::move(c)){}
   std::string deviceName()const override{return "mock-wideband";}
   void reset()override{}
+  void setProgressHook(blah2::wideband_gpu::ProgressHook hook,void* ctx)noexcept override{
+    progressHook_=hook;progressContext_=ctx;
+  }
   void wake()override{
     if(const char* path=std::getenv("VW_MOCK_WIDEBAND_WAKE_LOG");path&&*path){
       if(FILE* out=std::fopen(path,"a")){std::fputs("WAKE\n",out);std::fclose(out);}
     }
+    if(progressHook_)progressHook_(progressContext_,uint32_t(blah2::wideband_gpu::WorkerStep::gpu_fence_done),0,0);
   }
   std::vector<blah2::wideband_gpu::LaneOutput> process(
     const std::vector<std::vector<std::complex<float>>>& input,uint64_t first)override{
@@ -39,7 +46,11 @@ public:
     if(mode&&std::string(mode)=="hang")std::this_thread::sleep_for(std::chrono::milliseconds(250));
     if(mode&&std::string(mode)=="crash")_exit(7);
     std::vector<blah2::wideband_gpu::LaneOutput> result;
-    for(const auto& lane:config_.lanes){blah2::wideband_gpu::LaneOutput out;out.frequencyHz=lane.frequencyHz;out.inputSamplesPerOutput=lane.decimation;out.channels.resize(input.size());for(size_t sample=0;sample<input.front().size();++sample)if((first+sample)%lane.decimation==0){if(!out.hasFirstInputSample){out.hasFirstInputSample=true;out.firstInputSample=first+sample;}for(size_t channel=0;channel<input.size();++channel)out.channels[channel].push_back(input[channel][sample]);}result.push_back(std::move(out));}return result;
+    size_t totalOut=0;
+    for(const auto& lane:config_.lanes){blah2::wideband_gpu::LaneOutput out;out.frequencyHz=lane.frequencyHz;out.inputSamplesPerOutput=lane.decimation;out.channels.resize(input.size());for(size_t sample=0;sample<input.front().size();++sample)if((first+sample)%lane.decimation==0){if(!out.hasFirstInputSample){out.hasFirstInputSample=true;out.firstInputSample=first+sample;}for(size_t channel=0;channel<input.size();++channel)out.channels[channel].push_back(input[channel][sample]);}totalOut+=out.channels.empty()?0:out.channels.front().size();result.push_back(std::move(out));}
+    if(progressHook_&&!input.empty()&&!input.front().empty()&&totalOut>0)
+      progressHook_(progressContext_,uint32_t(blah2::wideband_gpu::WorkerStep::gpu_fence_done),totalOut,0);
+    return result;
   }
 };
 

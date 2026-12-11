@@ -1129,3 +1129,87 @@ TEST_CASE("small aliased-mapping config encodes two leased output slots unambigu
   lease1.clear();
   process.reset();
 }
+
+TEST_CASE("no-dispatch empty and too-short frames preserve prior GPU idle timestamp")
+{
+  struct WakeLog {
+    std::string path;
+    WakeLog(){
+      char tmpl[]="/tmp/vw-wideband-nodisp-XXXXXX";
+      const int fd=mkstemp(tmpl);
+      REQUIRE(fd>=0);
+      close(fd);
+      path=tmpl;
+    }
+    ~WakeLog(){
+      unsetenv("VW_MOCK_WIDEBAND_WAKE_LOG");
+      if(!path.empty())std::remove(path.c_str());
+    }
+    unsigned count()const{
+      std::ifstream in(path);
+      std::string line;unsigned n=0;
+      while(std::getline(in,line))if(line=="WAKE")++n;
+      return n;
+    }
+  } wakeLog;
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_WAKE_LOG",wakeLog.path.c_str(),1)==0);
+  unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+  unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+
+  // 1 lane decimation=4: real work -> empty frame at ~0.65*idleWakeMs -> real work
+  // at ~1.3*idleWakeMs must still wake before the final real frame; same for a
+  // non-empty 1-sample frame that produces zero output and submits no GPU work.
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,4,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+  options.idleWakeMs=120;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+
+  const FloatChannels realA(2,std::vector<std::complex<float>>(8,{1.0f,-2.0f}));
+  const FloatChannels emptyBlock(2);
+  const FloatChannels shortNoOut(2,std::vector<std::complex<float>>(1,{0.5f,0.5f}));
+  const FloatChannels realB(2,std::vector<std::complex<float>>(8,{3.0f,4.0f}));
+  const FloatChannels realC(2,std::vector<std::complex<float>>(8,{-5.0f,6.0f}));
+
+  // Scenario 1: real work -> empty frame (n=0) before threshold -> real work past threshold.
+  const auto outA=process->process(realA,0);
+  REQUIRE(outA.size()==1);
+  REQUIRE(outA[0].channels[0].size()==2);
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outEmpty=process->process(emptyBlock,8);
+  REQUIRE(outEmpty.size()==1);
+  REQUIRE_FALSE(outEmpty[0].hasFirstInputSample);
+  REQUIRE(outEmpty[0].channels[0].empty());
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outB=process->process(realB,8);
+  REQUIRE(outB.size()==1);
+  REQUIRE(outB[0].firstInputSample==8);
+  REQUIRE(outB[0].channels[0]==std::vector<std::complex<float>>(2,{3.0f,4.0f}));
+  REQUIRE(wakeLog.count()==1);
+
+  // Scenario 2: real work -> non-empty too-short no-dispatch frame (first=17, n=1,
+  // decimation=4 => 0 outputs, no GPU fence) before threshold -> real work past threshold.
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outShort=process->process(shortNoOut,17);
+  REQUIRE(outShort.size()==1);
+  REQUIRE_FALSE(outShort[0].hasFirstInputSample);
+  REQUIRE(outShort[0].channels[0].empty());
+  REQUIRE(wakeLog.count()==1);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outC=process->process(realC,20);
+  REQUIRE(outC.size()==1);
+  REQUIRE(outC[0].firstInputSample==20);
+  REQUIRE(outC[0].channels[0]==std::vector<std::complex<float>>(2,{-5.0f,6.0f}));
+  REQUIRE(wakeLog.count()==2);
+  process.reset();
+}

@@ -54,6 +54,7 @@ struct alignas(64) WorkerProgress{
   std::atomic<uint32_t> currentStep{0};
   std::atomic<uint32_t> lastCompletedStep{0};
   std::atomic<uint32_t> workerPid{0};
+  std::atomic<uint32_t> reportsGpuStages{0};
   std::atomic<uint64_t> detailA{0};
   std::atomic<uint64_t> detailB{0};
   std::atomic<uint64_t> stepNs[uint32_t(WorkerStep::step_count)]{};
@@ -106,6 +107,7 @@ struct WorkerProgressSnapshot{
   uint32_t currentStep=0;
   uint32_t lastCompletedStep=0;
   uint32_t workerPid=0;
+  uint32_t reportsGpuStages=0;
   uint64_t detailA=0;
   uint64_t detailB=0;
   uint64_t stepNs[uint32_t(WorkerStep::step_count)]{};
@@ -124,6 +126,7 @@ static WorkerProgressSnapshot readProgressSnapshot(const WorkerProgress* p)noexc
     out.currentStep=p->currentStep.load(std::memory_order_relaxed);
     out.lastCompletedStep=p->lastCompletedStep.load(std::memory_order_relaxed);
     out.workerPid=p->workerPid.load(std::memory_order_relaxed);
+    out.reportsGpuStages=p->reportsGpuStages.load(std::memory_order_relaxed);
     out.detailA=p->detailA.load(std::memory_order_relaxed);
     out.detailB=p->detailB.load(std::memory_order_relaxed);
     for(uint32_t i=0;i<uint32_t(WorkerStep::step_count);++i)
@@ -529,7 +532,7 @@ class Process final:public Backend,public LeasedOutputBackend{
      lastActivity_=doneAt;
    }catch(...){failed_=true;throw;}
  }
- void beginSubmit(size_t n,uint64_t first,std::shared_ptr<OutputLease> lease){if(pending_)throw std::logic_error("Wideband GPU frame already in flight");wakeIfIdle();pendingDispatch_=plan_.prepare(first,uint32_t(n));Frame f;f.samples=n;f.first=first;f.reserved=lease->slot;f.sequence=++sequence_;pendingBegin_=std::chrono::steady_clock::now();try{io(socket_,&f,sizeof(f),true);}catch(const std::exception& error){failed_=true;throw std::runtime_error(std::string(error.what())+childState());}pendingLease_=std::move(lease);pendingSequence_=f.sequence;pending_=true;}
+ void beginSubmit(size_t n,uint64_t first,std::shared_ptr<OutputLease> lease){if(pending_)throw std::logic_error("Wideband GPU frame already in flight");pendingWakeMs_=0.0;pendingIdleMs_=0.0;if(n)wakeIfIdle();pendingDispatch_=plan_.prepare(first,uint32_t(n));Frame f;f.samples=n;f.first=first;f.reserved=lease->slot;f.sequence=++sequence_;pendingBegin_=std::chrono::steady_clock::now();try{io(socket_,&f,sizeof(f),true);}catch(const std::exception& error){failed_=true;throw std::runtime_error(std::string(error.what())+childState());}pendingLease_=std::move(lease);pendingSequence_=f.sequence;pending_=true;}
  std::vector<LaneOutput> finishSubmitImpl(std::vector<LeasedLaneOutput>* leased){
   const bool trace=traceRemaining_!=0;
   const auto finishBegin=TraceClock::now();
@@ -587,21 +590,29 @@ class Process final:public Backend,public LeasedOutputBackend{
   }
   const auto completed=TraceClock::now();
   // A split-frame caller may drain a completed reply long after the GPU
-  // finished. Stamp lastActivity_ from the sequence-matched worker completion
-  // time (bounded to [pendingBegin_, completed]), falling back conservatively
-  // to pendingBegin_ so a delayed drain cannot mask an idle GPU from wakeIfIdle().
-  auto activityAt=pendingBegin_;
+  // finished, and an empty or too-short frame may return without submitting
+  // GPU work. Stamp lastActivity_ only when actual GPU activity occurred (from
+  // the sequence-matched worker completion time bounded to [pendingBegin_,
+  // completed], falling back conservatively to pendingBegin_), and preserve the
+  // prior timestamp on a proven no-dispatch frame so idle time is never hidden.
   const auto snap=readProgressSnapshot(progressView());
-  if(snap.coherent&&snap.sequence==pendingSequence_){
-    const uint64_t gpuDoneNs=snap.stepNs[uint32_t(WorkerStep::gpu_fence_done)];
-    const uint64_t replyNs=snap.stepNs[uint32_t(WorkerStep::reply_send_begin)];
-    const uint64_t workerDoneNs=gpuDoneNs?gpuDoneNs:replyNs;
-    const uint64_t beginNs=monotonicNs(pendingBegin_);
-    const uint64_t endNs=monotonicNs(completed);
-    if(workerDoneNs>=beginNs&&workerDoneNs<=endNs)
-      activityAt=std::chrono::steady_clock::time_point(std::chrono::nanoseconds(workerDoneNs));
+  const bool matched=snap.coherent&&snap.sequence==pendingSequence_;
+  const bool noDispatch=pendingDispatch_.inputSamples==0||
+    (matched&&snap.reportsGpuStages&&snap.stepNs[uint32_t(WorkerStep::gpu_fence_done)]==0)||
+    (matched&&!snap.reportsGpuStages&&pendingDispatch_.outputElements==0);
+  if(!noDispatch){
+    auto activityAt=pendingBegin_;
+    if(matched){
+      const uint64_t gpuDoneNs=snap.stepNs[uint32_t(WorkerStep::gpu_fence_done)];
+      const uint64_t replyNs=snap.stepNs[uint32_t(WorkerStep::reply_send_begin)];
+      const uint64_t workerDoneNs=snap.reportsGpuStages?gpuDoneNs:(gpuDoneNs?gpuDoneNs:replyNs);
+      const uint64_t beginNs=monotonicNs(pendingBegin_);
+      const uint64_t endNs=monotonicNs(completed);
+      if(workerDoneNs>=beginNs&&workerDoneNs<=endNs)
+        activityAt=std::chrono::steady_clock::time_point(std::chrono::nanoseconds(workerDoneNs));
+    }
+    lastActivity_=activityAt;
   }
-  lastActivity_=activityAt;
   timing_.workerMs=traceMilliseconds(completed,pendingBegin_);
   if(trace){
     --traceRemaining_;
@@ -819,8 +830,10 @@ int runWorker(const Factory&factory)
       reinterpret_cast<unsigned char*>(shared)+progressOffset(plan,outputSlots));
     progress->workerPid.store(uint32_t(getpid()),std::memory_order_release);
     backend=factory(c,h.device);
-    if(auto* reporter=dynamic_cast<StageProgressBackend*>(backend.get()))
+    if(auto* reporter=dynamic_cast<StageProgressBackend*>(backend.get())){
       reporter->setProgressHook(&workerProgressHook,progress);
+      progress->reportsGpuStages.store(1u,std::memory_order_release);
+    }
     Reply ready;ready.lanes=h.lanes;
     std::strncpy(ready.device,backend->deviceName().c_str(),sizeof(ready.device)-1);
     io(3,&ready,sizeof(ready),true);
