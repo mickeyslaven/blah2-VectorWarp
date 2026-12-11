@@ -876,6 +876,8 @@ struct RecordingReader::Impl {
     if (!hasVerifiedStat) return;
     struct stat current{};
     const bool changed = ::fstat(file.fd, &current) ||
+      current.st_dev != verifiedStat.st_dev ||
+      current.st_ino != verifiedStat.st_ino ||
       current.st_size != verifiedStat.st_size ||
 #if defined(__APPLE__)
       current.st_mtimespec.tv_sec != verifiedStat.st_mtimespec.tv_sec ||
@@ -899,9 +901,9 @@ struct RecordingReader::Impl {
     if (!check.expectedRecordingSha256.empty() || !metadata.acquisitionJson.empty() || !manifestDataHash.empty()) {
       if (provenance.recordingSha256.empty()) {
         const auto integrity = acquisition::fileDigest(file.fd);
+        checkUnchangedStat();
         if (integrity.first != fileSize) fail("Recording changed while verifying acquisition integrity");
         provenance.recordingSha256 = integrity.second;
-        recordStat();
       }
       if (!check.expectedRecordingSha256.empty() &&
           (!acquisition::sha256(check.expectedRecordingSha256) ||
@@ -945,7 +947,8 @@ struct RecordingReader::Impl {
       fail("Decision-grade replay requires exact, bounded v2 RF-time provenance");
   }
   Impl(const std::string& path,ReplayOptions o):file(path),options(std::move(o)) {
-    fileSize=file.size(); if(fileSize<8) fail("Replay file is empty or too short");
+    recordStat();
+    fileSize=uint64_t(verifiedStat.st_size); if(fileSize<8) fail("Replay file is empty or too short");
     std::array<uint8_t,8> prefix{}; file.read(prefix.data(),prefix.size()); file.seek(0);
     std::string format=options.format;
     if(format=="auto") {
@@ -1059,7 +1062,6 @@ struct RecordingReader::Impl {
         if (provenance.frames[index].count != segments[index].count)
           fail("Native acquisition lineage frame boundary mismatch");
     }
-    recordStat();
     verifyOptions(options);
     file.seek(start);
   }

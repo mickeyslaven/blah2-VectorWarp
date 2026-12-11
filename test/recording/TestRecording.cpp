@@ -1477,7 +1477,20 @@ int main() try {
       wrongHash.expectedRecordingSha256 = std::string(64, '0');
       rejects([&] { badCheck->validateReplayOptions(wrongHash); }, "Preopened reader accepted wrong SHA-256");
 
-      // Mutating the file on disk after preopen must fail closed in validateReplayOptions.
+      // Same-size in-place mutation (with bumped timestamp) after preopen must fail closed.
+      {
+        const int mutFd = ::open(reusePath.c_str(), O_WRONLY | O_CLOEXEC);
+        require(mutFd >= 0, "Cannot open reuse mutation fixture");
+        const uint8_t flipped = 0x5A;
+        const timespec bumped[2]{{1234567900, 0}, {1234567901, 0}};
+        require(::pwrite(mutFd, &flipped, 1, 80) == 1 && !::futimens(mutFd, bumped),
+          "Cannot apply same-size mutation to reuse fixture");
+        ::close(mutFd);
+      }
+      rejects([&] { badCheck->validateReplayOptions(opts); },
+        "Preopened reader ignored same-size in-place file mutation");
+
+      // Size-changing mutation after preopen must also fail closed.
       {
         std::ofstream mutate(reusePath, std::ios::binary | std::ios::app);
         mutate.put('\0');

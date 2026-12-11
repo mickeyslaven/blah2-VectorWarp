@@ -101,7 +101,7 @@ int main(){
       LaneWire lane;readAll(&lane,sizeof(lane));
       std::vector<double> taps(lane.taps);readAll(taps.data(),taps.size()*sizeof(double));
     }
-    Reply reply;reply.tag=0x42574701;
+    Reply reply;reply.tag=0x42574702;
     return send(3,&reply,sizeof(reply),MSG_NOSIGNAL)==ssize_t(sizeof(reply))?0:14;
   }
   if(mode=="startup-no-read"){

@@ -24374,9 +24374,13 @@
     },
     {
       "changes": {
+        "context_characters:build-integration": [
+          124200,
+          124227
+        ],
         "context_characters:build-integration/contracts": [
           2033331,
-          2052238
+          2052776
         ],
         "context_characters:build-release/contracts": [
           491750,
@@ -24384,15 +24388,15 @@
         ],
         "context_characters:capture-recording": [
           249486,
-          251605
+          251726
         ],
         "context_characters:native-ambiguity": [
           854177,
-          874201
+          874618
         ],
         "context_characters:native-ambiguity/contracts": [
           1234841,
-          1236639
+          1236652
         ],
         "context_characters:native-integration/contracts": [
           215602,
@@ -24416,19 +24420,23 @@
         ],
         "context_characters:production": [
           10418314,
-          10443299
+          10443877
         ],
         "context_characters:qualified-private-gpu": [
           1098832,
-          1101335
+          1101348
         ],
         "context_characters:qualified-private-gpu/contracts": [
           378764,
           381039
         ],
+        "context_lines:build-integration": [
+          2216,
+          2217
+        ],
         "context_lines:build-integration/contracts": [
           40635,
-          41032
+          41040
         ],
         "context_lines:build-release/contracts": [
           10069,
@@ -24436,11 +24444,11 @@
         ],
         "context_lines:capture-recording": [
           5163,
-          5213
+          5215
         ],
         "context_lines:native-ambiguity": [
           16240,
-          16677
+          16683
         ],
         "context_lines:native-ambiguity/contracts": [
           21913,
@@ -24468,7 +24476,7 @@
         ],
         "context_lines:production": [
           193704,
-          194238
+          194247
         ],
         "context_lines:qualified-private-gpu": [
           21090,
@@ -24478,9 +24486,13 @@
           7867,
           7935
         ],
+        "context_tokens:build-integration": [
+          19483,
+          19490
+        ],
         "context_tokens:build-integration/contracts": [
           501248,
-          505926
+          506061
         ],
         "context_tokens:build-release/contracts": [
           117299,
@@ -24488,15 +24500,15 @@
         ],
         "context_tokens:capture-recording": [
           61520,
-          61992
+          62013
         ],
         "context_tokens:native-ambiguity": [
           232060,
-          236917
+          237031
         ],
         "context_tokens:native-ambiguity/contracts": [
           306586,
-          307116
+          307120
         ],
         "context_tokens:native-integration/contracts": [
           54459,
@@ -24520,11 +24532,11 @@
         ],
         "context_tokens:production": [
           2635113,
-          2641087
+          2641233
         ],
         "context_tokens:qualified-private-gpu": [
           317335,
-          317910
+          317914
         ],
         "context_tokens:qualified-private-gpu/contracts": [
           103708,
@@ -24534,9 +24546,13 @@
           21090,
           21133
         ],
+        "lines:root": [
+          710,
+          711
+        ],
         "lines:src": [
           80490,
-          80971
+          80979
         ],
         "oversized_bytes:src/blah2.cpp": [
           240162,
@@ -24555,10 +24571,10 @@
           3452
         ]
       },
-      "cleanup_plan": "Retain split-stage WorkerProgress receipt, Vulkan idle-wake (op=4), single-pass RecordingReader reuse, and live/ordinary-replay residentProductRoute parity permanently; no temporary scaffolding remains.",
-      "owner": "mickeyslaven (Antigravity HP wideband fix)",
-      "purpose": "Fix HP Radeon 500 wideband worker timeout and live/ordinary-replay product-routing parity: coherent split-stage WIDEBAND_FAILURE_RECEIPT diagnostics with distinct delayed/partial/closed/errored reply reporting, zero-write Vulkan idle-wake (op=4) before charging per-frame deadlines after discrete-GPU runtime D3cold suspension, single-pass RecordingReader reuse with TOCTOU stat verification eliminating duplicate 11.5 GB HDD SHA-256 hashing and post-warmup GPU idle gaps, and symmetric residentProductRoute/residentRequired admission across live SDR and ordinary replay.",
-      "rejected_reuse": "Weakening per-frame worker deadlines would hide genuine GPU stalls; opening the replay file twice caused a second ~250s HDD SHA-256 read after GPU warmup that put headless discrete GPUs into runtime D3cold; gating residentProductRoute on !offlineReplay diverged single-CPI ordinary replay from live SDR product handling."
+      "cleanup_plan": "Keep split-stage wideband failure receipts, single-pass RecordingReader reuse with pre-digest stat verification, idle GPU runtime-PM wake with wake/full-wall-time tracing, live-vs-ordinary-replay resident product-routing symmetry, and production capture-FIFO parity coverage minimal and consolidated without duplicate transport or routing logic.",
+      "owner": "mickeyslaven",
+      "purpose": "PR #202: Fix HP Radeon 500 wideband GPU worker failure (split-stage shared-memory diagnostics + failure receipts, single-pass RecordingReader reuse with pre-digest stat check, idle GPU runtime-PM wake with wake/full-wall-time tracing, null-safe deviceOutput_ direct-ring submit), fix live-vs-ordinary-replay resident product-routing parity, add production capture-FIFO SDR vs ordinary paced ReplayPlayer parity tests, and update v3 wideband contract checks.",
+      "rejected_reuse": "Double SHA-256 hashing forced ~200s post-warmup PCI D3cold suspend before CPI 1, v2 wire magic lacked the shared progress trailer and op=4 wake, and direct-SignalBlock tests alone did not exercise the production IqData capture FIFO/staging and ReplayPlayer EOF path."
     }
   ],
   "context_snapshot": {

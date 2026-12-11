@@ -1016,7 +1016,7 @@ private:
    }else stageBarrier(cmds_.command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
    check(vkEndCommandBuffer(cmds_.command),"wideband recording");
    reportStep(wideband_gpu::WorkerStep::gpu_record_done,neededBlocks,uint64_t(fft_)|(uint64_t(useFf_?1u:0u)<<32));
-   submit(cmds_.command,true,outputHost_?uint64_t(d.outputElements)*8:0ULL,uint64_t(output_->bytes));
+   submit(cmds_.command,true,outputHost_?uint64_t(d.outputElements)*8:0ULL,output_?uint64_t(output_->bytes):0ULL);
    if(!deviceOutput_&&d.outputElements)(outputHost_?outputHost_:output_)->invalidate(0,uint64_t(d.outputElements)*8);
    reportStep(wideband_gpu::WorkerStep::readback_done,uint64_t(d.outputElements)*8,outputHost_?1ULL:0ULL);
   }

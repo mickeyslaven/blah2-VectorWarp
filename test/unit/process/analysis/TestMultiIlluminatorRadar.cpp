@@ -13,6 +13,9 @@
 #include "capture/ProcessingTopology.h"
 #include "capture/Recording.h"
 #include "capture/RecordingAcquisitionJson.h"
+#include "capture/Replay.h"
+#include "data/IqData.h"
+#include "process/ambiguity/GpuWidebandProcess.h"
 #include "process/integration/DirectPathCoherentReplay.h"
 #include "process/integration/DirectPathCoherentExperiment.h"
 #include "process/integration/CoherentFamilySelector.h"
@@ -8679,5 +8682,369 @@ TEST_CASE("same-IQ SDR feed and ordinary replay match on physical GPU-resident s
     REQUIRE(replayOuts[i].trackJson == liveOuts[i].trackJson);
     REQUIRE(replayOuts[i].firstSample == liveOuts[i].firstSample);
     REQUIRE(replayOuts[i].endSample == liveOuts[i].endSample);
+  }
+}
+
+namespace {
+struct CaptureFifoCpiRecord {
+  std::string plan, active, reason, widebandDevice;
+  std::string detJson, trackJson;
+  bool hasResidentProducts = false, trackerOnHost = true;
+  bool widebandGpuExecuted = false, clutterGpuExecuted = false, ambiguityGpuExecuted = false;
+  uint64_t firstSample = 0, endSample = 0;
+  std::size_t hostDetectionCount = 0, hostTrackCount = 0;
+  double mapEnergy = 0.0;
+};
+
+struct CaptureFifoRouteSummary {
+  std::vector<CaptureFifoCpiRecord> cpis;
+  uint64_t totalSamplesPushed = 0;
+  uint64_t trailingSamples = 0;
+  uint64_t droppedSamples = 0;
+  std::string replayState;
+};
+
+CaptureFifoRouteSummary runCaptureFifoParityRoute(
+    bool offlineReplay, const std::string& accelMode,
+    const std::string& accelDevice, bool useWidebandGpu) {
+  using namespace blah2;
+  constexpr uint32_t laneRate = 20000, captureRate = 40000;
+  constexpr uint32_t cpiSamples = 4000; // 100 ms per CPI at 40 kHz
+  constexpr uint32_t numCpis = 3;
+  constexpr uint32_t trailingTail = 137;
+  constexpr uint32_t totalSamples = numCpis * cpiSamples + trailingTail;
+  constexpr uint32_t chunkSize = 512;
+  constexpr uint64_t sourceFirstSample = 191854599696ULL;
+  constexpr uint64_t freqHz = 100000000ULL;
+
+  // Deterministic wideband 2-channel IQ stream shared identically across feeds.
+  std::vector<std::vector<std::complex<float>>> sourceIq(
+    2, std::vector<std::complex<float>>(totalSamples));
+  uint32_t rng = 0x12345678u;
+  for (uint32_t i = 0; i < totalSamples; ++i) {
+    rng = 1664525u * rng + 1013904223u;
+    const float r = float(int32_t(rng)) / 2147483648.0f;
+    rng = 1664525u * rng + 1013904223u;
+    const float im = float(int32_t(rng)) / 2147483648.0f;
+    sourceIq[0][i] = {r, im};
+    sourceIq[1][i] = sourceIq[0][i] * 0.25f +
+      (i >= 16 ? sourceIq[0][i - 16] * 0.08f : std::complex<float>{});
+  }
+
+  iq::SignalDefinition def{"rf27-fifo-parity", freqHz, laneRate / 2, laneRate, 16};
+  def.frontendPlan = std::make_shared<const iq::FrontendPlan>(
+    def.frequencyHz, captureRate, 2, def, true,
+    std::vector<uint32_t>{0}, std::vector<uint32_t>{1});
+
+  auto cfg = smallLaneConfig();
+  cfg.offlineReplay = offlineReplay;
+  cfg.accelerationMode = accelMode;
+  cfg.accelerationDevice = accelDevice;
+  cfg.stages.clutter = cfg.stages.detection = true;
+  cfg.stages.tracking = false;
+  if (accelMode == "gpu-resident") cfg.residentProductTemplate.emplace();
+
+  pipeline::RadarBank bank(captureRate, 2, {def}, cfg);
+  bank.prepareStartup();
+
+  std::unique_ptr<channelizer::IlluminatorChannelizerBank> cpuChannelizer;
+  std::unique_ptr<wideband_gpu::Backend> gpuWideband;
+  double gpuGroupDelay = 0.0;
+  std::string widebandDevName = "cpu";
+  if (useWidebandGpu) {
+    wideband_gpu::Config wcfg;
+    wcfg.inputRateHz = captureRate;
+    wcfg.channels = 2;
+    wcfg.maxInputSamples = cpiSamples;
+    auto taps = wideband_gpu::designFilter(
+      captureRate, def.outputRateHz, def.occupiedBandwidthHz, def.tapsPerPhase);
+    gpuGroupDelay = double(taps.size() - 1) / 2.0;
+    wcfg.lanes.push_back({def.frequencyHz, captureRate / def.outputRateHz, 0.0, std::move(taps)});
+    GpuProcessOptions wopts;
+    wopts.offlineTransportTrace = offlineReplay;
+    wopts.startupMs = 15000;
+    wopts.frameMs = 5000;
+    gpuWideband = wideband_gpu::createLeasedProcess(wcfg, accelDevice, wopts);
+    widebandDevName = gpuWideband->deviceName();
+  } else {
+    cpuChannelizer = std::make_unique<channelizer::IlluminatorChannelizerBank>(
+      def.frequencyHz, captureRate, 2, std::vector<iq::SignalDefinition>{def});
+  }
+
+  // Production IqData capture FIFOs with native float capture enabled.
+  IqData fifo0(4 * cpiSamples), fifo1(4 * cpiSamples);
+  fifo0.enable_float_capture(cpiSamples, 2);
+  fifo1.enable_float_capture(cpiSamples, 2);
+  std::vector<IqData*> captureBuffers{&fifo0, &fifo1};
+
+  std::atomic<uint64_t> queuedSamples{0};
+  std::atomic<bool> producerDone{false};
+  std::atomic<bool> processingBusy{false};
+  std::atomic<bool> stopFlag{false};
+  std::string producerError;
+
+  char tmpDir[] = "/tmp/vectorwarp-fifo-parity-XXXXXX";
+  REQUIRE(mkdtemp(tmpDir) != nullptr);
+  const std::filesystem::path dirPath(tmpDir);
+  const std::filesystem::path recPath = dirPath / "capture.blah2iq";
+  ReplayProgress finalProgress;
+  std::mutex progressMutex;
+
+  std::thread producer;
+  if (!offlineReplay) {
+    // SDR-equivalent producer pushing sample-indexed chunks under FIFO lock.
+    producer = std::thread([&] {
+      try {
+        uint32_t offset = 0;
+        while (offset < totalSamples && !stopFlag.load()) {
+          const uint32_t want = std::min(chunkSize, totalSamples - offset);
+          fifo0.lock(); fifo1.lock();
+          const uint32_t avail = std::min(
+            fifo0.get_n() - fifo0.get_length(),
+            fifo1.get_n() - fifo1.get_length());
+          const uint32_t count = std::min(want, avail);
+          if (count) {
+            fifo0.push_back_batch(sourceIq[0].data() + offset, count);
+            fifo1.push_back_batch(sourceIq[1].data() + offset, count);
+            offset += count;
+            queuedSamples.store(offset, std::memory_order_release);
+          }
+          fifo1.unlock(); fifo0.unlock();
+          if (!count) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      } catch (const std::exception& e) { producerError = e.what(); }
+      producerDone.store(true, std::memory_order_release);
+    });
+  } else {
+    // Ordinary paced ReplayPlayer with verified preopened RecordingReader.
+    {
+      RecordingWriter writer(recPath.string(), {2, captureRate, freqHz, 0, "blah2"});
+      for (uint32_t offset = 0; offset < totalSamples; offset += chunkSize) {
+        const uint32_t count = std::min(chunkSize, totalSamples - offset);
+        writer.append_slice(sourceIq, offset, count);
+      }
+      writer.close();
+    }
+    ReplayOptions ropts{"auto", "Usrp", 2, captureRate, freqHz, 0};
+    ropts.expectedRecordingSha256 = acquisition::fileDigest(recPath.string());
+    ropts.unpaced = false; // Ordinary paced replay!
+    auto preopened = std::make_unique<RecordingReader>(recPath.string(), ropts);
+    producer = std::thread([&, ropts, reader = std::move(preopened)]() mutable {
+      try {
+        ReplayPlayer player;
+        player.run(
+          recPath.string(), ropts, captureBuffers, cpiSamples, /*loop=*/false,
+          stopFlag,
+          [&](const ReplayProgress& p) {
+            std::lock_guard<std::mutex> lock(progressMutex);
+            finalProgress = p;
+          },
+          [&] { return processingBusy.load(std::memory_order_acquire); },
+          [] { return ReplayCommand{}; },
+          /*awaitControlsAtEof=*/false,
+          [&](uint64_t pos) { queuedSamples.store(pos, std::memory_order_release); },
+          std::move(reader));
+      } catch (const std::exception& e) { producerError = e.what(); }
+      producerDone.store(true, std::memory_order_release);
+    });
+  }
+
+  // Consumer mirroring production src/blah2.cpp capture FIFO extraction & staging.
+  CaptureFifoRouteSummary summary;
+  std::vector<std::vector<std::complex<float>>> staging(
+    2, std::vector<std::complex<float>>(cpiSamples));
+  std::array<FloatCaptureBlockBatch, 2> pendingLive;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+
+  while (std::chrono::steady_clock::now() < deadline) {
+    bool ready = false;
+    uint64_t firstSample = 0;
+    std::array<FloatCaptureBlockBatch, 2> extractedLive;
+
+    fifo0.lock(); fifo1.lock();
+    const uint64_t qPos = queuedSamples.load(std::memory_order_acquire);
+    if (!offlineReplay) {
+      // Production live path: chunkLiveCapture + nativeFloatGpuCapture + directFloatCapture.
+      const uint64_t backlog0 = pendingLive[0].size() + fifo0.get_length();
+      const uint64_t backlog1 = pendingLive[1].size() + fifo1.get_length();
+      const uint64_t minBacklog = std::min(backlog0, backlog1);
+      if (minBacklog >= cpiSamples) {
+        ready = true;
+        firstSample = sourceFirstSample + (qPos - backlog0);
+        for (size_t ch = 0; ch < 2; ++ch) {
+          const uint64_t pend = pendingLive[ch].size();
+          if (pend < cpiSamples)
+            extractedLive[ch] = captureBuffers[ch]->take_float_blocks(cpiSamples - pend);
+        }
+      }
+    } else {
+      // Production replay path: drain_front_float_into while holding processingBusy.
+      const uint64_t len0 = fifo0.get_length();
+      const uint64_t len1 = fifo1.get_length();
+      if (std::min(len0, len1) >= cpiSamples) {
+        ready = true;
+        processingBusy.store(true, std::memory_order_release);
+        firstSample = sourceFirstSample + (qPos - len0);
+        for (size_t ch = 0; ch < 2; ++ch)
+          captureBuffers[ch]->drain_front_float_into(cpiSamples, staging[ch]);
+      }
+    }
+    const bool done = producerDone.load(std::memory_order_acquire);
+    fifo1.unlock(); fifo0.unlock();
+
+    if (!ready) {
+      if (done) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
+
+    if (!offlineReplay) {
+      for (size_t ch = 0; ch < 2; ++ch) {
+        if (!extractedLive[ch].empty()) pendingLive[ch].push(std::move(extractedLive[ch]));
+        pendingLive[ch].take(cpiSamples, staging[ch]);
+      }
+    }
+
+    std::vector<iq::SignalBlock> blocks;
+    if (gpuWideband) {
+      auto lanes = gpuWideband->process(staging, firstSample);
+      REQUIRE(lanes.size() == 1);
+      auto& lane = lanes.front();
+      iq::SignalBlock blk{def.id, lane.frequencyHz,
+        {std::move(lane.channels), lane.firstInputSample, lane.hasFirstInputSample,
+         lane.inputSamplesPerOutput, gpuGroupDelay},
+        def.frontendPlan};
+      blocks.push_back(std::move(blk));
+    } else {
+      blocks = cpuChannelizer->process(staging, firstSample);
+    }
+    REQUIRE(blocks.size() == 1);
+
+    const uint64_t ts = 1000000ULL + summary.cpis.size() * 100ULL;
+    const auto frames = bank.process(std::move(blocks),
+      pipeline::LiveTemporalIdentity{ts, 0, true, {},
+        uint32_t(summary.cpis.size() + 1), 0,
+        std::array<uint64_t, 2>{firstSample, firstSample + cpiSamples}});
+    if (offlineReplay) processingBusy.store(false, std::memory_order_release);
+    REQUIRE(frames.size() == 1);
+    const auto& r = frames.front();
+    CaptureFifoCpiRecord rec;
+    rec.plan = r.resolvedProductPlan;
+    rec.active = r.acceleration.active;
+    rec.reason = r.acceleration.reason;
+    rec.widebandDevice = widebandDevName;
+    rec.widebandGpuExecuted = bool(gpuWideband);
+    rec.clutterGpuExecuted = r.clutterGpuExecuted;
+    rec.ambiguityGpuExecuted = r.ambiguityGpuExecuted;
+    rec.firstSample = r.firstInputSample;
+    rec.endSample = r.endInputSample;
+    rec.hasResidentProducts = r.residentProducts.has_value();
+    if (r.residentProducts) {
+      rec.trackerOnHost = r.residentProducts->trackerOnHost;
+      rec.detJson = r.residentProducts->detections;
+      rec.trackJson = r.residentProducts->tracks;
+    } else {
+      rec.hostDetectionCount = r.detections ? r.detections->get_nDetections() : 0;
+      rec.hostTrackCount = r.tracks ? r.tracks->get_n() : 0;
+      if (r.map) {
+        double sum = 0.0;
+        for (const auto& row : r.map->data)
+          for (const auto& cell : row) sum += std::norm(cell);
+        rec.mapEnergy = sum;
+      }
+    }
+    summary.cpis.push_back(std::move(rec));
+  }
+
+  producer.join();
+  REQUIRE(producerError.empty());
+  fifo0.lock(); fifo1.lock();
+  summary.droppedSamples = fifo0.get_dropped_samples() + fifo1.get_dropped_samples();
+  if (!offlineReplay) {
+    summary.totalSamplesPushed = queuedSamples.load(std::memory_order_acquire);
+    summary.trailingSamples = pendingLive[0].size() + fifo0.get_length();
+    summary.replayState = "live-eof";
+  } else {
+    std::lock_guard<std::mutex> lock(progressMutex);
+    summary.totalSamplesPushed = finalProgress.samples;
+    summary.trailingSamples = finalProgress.trailingSamples;
+    summary.replayState = finalProgress.state;
+  }
+  fifo1.unlock(); fifo0.unlock();
+  std::filesystem::remove_all(dirPath);
+  return summary;
+}
+} // namespace
+
+TEST_CASE("same-IQ SDR capture FIFO and ordinary paced ReplayPlayer match end-to-end",
+    "[live-replay-capture-fifo-cpu]")
+{
+  const auto live = runCaptureFifoParityRoute(false, "cpu", "cpu", false);
+  const auto replay = runCaptureFifoParityRoute(true, "cpu", "cpu", false);
+
+  REQUIRE(live.droppedSamples == 0);
+  REQUIRE(replay.droppedSamples == 0);
+  REQUIRE(live.totalSamplesPushed == 12137);
+  REQUIRE(replay.totalSamplesPushed == 12137);
+  REQUIRE(live.trailingSamples == 137);
+  REQUIRE(replay.trailingSamples == 137);
+  REQUIRE(replay.replayState == "complete");
+  REQUIRE(live.cpis.size() == 3);
+  REQUIRE(replay.cpis.size() == live.cpis.size());
+  for (size_t i = 0; i < live.cpis.size(); ++i) {
+    CAPTURE(i);
+    REQUIRE(replay.cpis[i].plan == live.cpis[i].plan);
+    REQUIRE(live.cpis[i].active == "cpu");
+    REQUIRE(replay.cpis[i].active == live.cpis[i].active);
+    REQUIRE(replay.cpis[i].reason == live.cpis[i].reason);
+    REQUIRE(live.cpis[i].firstSample == 191854599696ULL + i * 4000ULL);
+    REQUIRE(replay.cpis[i].firstSample == live.cpis[i].firstSample);
+    REQUIRE(replay.cpis[i].endSample == live.cpis[i].endSample);
+    REQUIRE(replay.cpis[i].hostDetectionCount == live.cpis[i].hostDetectionCount);
+    REQUIRE(replay.cpis[i].hostTrackCount == live.cpis[i].hostTrackCount);
+    REQUIRE(replay.cpis[i].mapEnergy == Catch::Approx(live.cpis[i].mapEnergy).epsilon(1e-12));
+  }
+}
+
+TEST_CASE("same-IQ SDR capture FIFO and ordinary paced ReplayPlayer match on physical GPU-resident route",
+    "[.physical][live-replay-capture-fifo-parity]")
+{
+  const char* device = std::getenv("VECTORWARP_TEST_RESIDENT_DEVICE");
+  REQUIRE(device);
+  REQUIRE(std::string(device).size() > 0);
+  const auto live = runCaptureFifoParityRoute(false, "gpu-resident", device, true);
+  const auto replay = runCaptureFifoParityRoute(true, "gpu-resident", device, true);
+
+  REQUIRE(live.droppedSamples == 0);
+  REQUIRE(replay.droppedSamples == 0);
+  REQUIRE(live.totalSamplesPushed == 12137);
+  REQUIRE(replay.totalSamplesPushed == 12137);
+  REQUIRE(live.trailingSamples == 137);
+  REQUIRE(replay.trailingSamples == 137);
+  REQUIRE(replay.replayState == "complete");
+  REQUIRE(live.cpis.size() == 3);
+  REQUIRE(replay.cpis.size() == live.cpis.size());
+  for (size_t i = 0; i < live.cpis.size(); ++i) {
+    CAPTURE(i);
+    REQUIRE(replay.cpis[i].plan == live.cpis[i].plan);
+    REQUIRE(live.cpis[i].active == "vulkan-resident");
+    REQUIRE(replay.cpis[i].active == live.cpis[i].active);
+    REQUIRE(replay.cpis[i].reason == live.cpis[i].reason);
+    REQUIRE(live.cpis[i].widebandGpuExecuted);
+    REQUIRE(replay.cpis[i].widebandGpuExecuted);
+    REQUIRE(replay.cpis[i].widebandDevice == live.cpis[i].widebandDevice);
+    REQUIRE(live.cpis[i].clutterGpuExecuted);
+    REQUIRE(live.cpis[i].ambiguityGpuExecuted);
+    REQUIRE(replay.cpis[i].clutterGpuExecuted);
+    REQUIRE(replay.cpis[i].ambiguityGpuExecuted);
+    REQUIRE(live.cpis[i].hasResidentProducts);
+    REQUIRE(replay.cpis[i].hasResidentProducts);
+    REQUIRE_FALSE(live.cpis[i].trackerOnHost);
+    REQUIRE(replay.cpis[i].trackerOnHost == live.cpis[i].trackerOnHost);
+    REQUIRE(live.cpis[i].firstSample == 191854599696ULL + i * 4000ULL);
+    REQUIRE(replay.cpis[i].firstSample == live.cpis[i].firstSample);
+    REQUIRE(replay.cpis[i].endSample == live.cpis[i].endSample);
+    REQUIRE(replay.cpis[i].detJson == live.cpis[i].detJson);
+    REQUIRE(replay.cpis[i].trackJson == live.cpis[i].trackJson);
   }
 }

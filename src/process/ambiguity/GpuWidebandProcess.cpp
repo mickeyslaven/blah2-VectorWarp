@@ -366,7 +366,7 @@ void copyWorkerOutput(Backend& backend,const Config& config,
 void reap(pid_t child)noexcept{if(child<=0)return;int status=0;pid_t result;const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);do{result=waitpid(child,&status,WNOHANG);if(result==child||(result<0&&errno!=EINTR))return;std::this_thread::sleep_for(std::chrono::milliseconds(1));}while(std::chrono::steady_clock::now()<deadline);kill(child,SIGKILL);try{std::thread([child]{int value;while(waitpid(child,&value,0)<0&&errno==EINTR){}}).detach();}catch(...){}}
 class Process final:public Backend,public LeasedOutputBackend{
  std::shared_ptr<gpu_worker_lifetime::Spawner> spawner_;
- Config config_;Plan plan_;GpuProcessOptions options_;utility::FixedExecutor converter_;Timing timing_;int socket_=-1,memory_=-1;pid_t child_=-1;std::complex<float>*shared_=nullptr;uint64_t bytes_=0,sequence_=0,pendingSequence_=0;bool pending_=false;Dispatch pendingDispatch_;std::chrono::steady_clock::time_point pendingBegin_{},lastActivity_{};std::string device_;
+ Config config_;Plan plan_;GpuProcessOptions options_;utility::FixedExecutor converter_;Timing timing_;int socket_=-1,memory_=-1;pid_t child_=-1;std::complex<float>*shared_=nullptr;uint64_t bytes_=0,sequence_=0,pendingSequence_=0;bool pending_=false;Dispatch pendingDispatch_;std::chrono::steady_clock::time_point pendingBegin_{},lastActivity_{};double pendingWakeMs_=0.0,pendingIdleMs_=0.0;std::string device_;
  unsigned traceRemaining_=0;
  TraceRecords traceRecords_;
  std::shared_ptr<SharedMapping> mapping_;
@@ -511,9 +511,11 @@ class Process final:public Backend,public LeasedOutputBackend{
    return reply(now+std::chrono::milliseconds(timeout),phase,seq,0,0,sendAt,now);
  }
  void wakeIfIdle(){
+   pendingWakeMs_=0.0;pendingIdleMs_=0.0;
    if(!options_.idleWakeMs||!lastActivity_.time_since_epoch().count())return;
    const auto now=std::chrono::steady_clock::now();
-   if(now-lastActivity_<std::chrono::milliseconds(options_.idleWakeMs))return;
+   const auto idle=now-lastActivity_;
+   if(idle<std::chrono::milliseconds(options_.idleWakeMs))return;
    try{
      Frame f;f.op=4;f.sequence=++sequence_;
      const auto sendAt=now;
@@ -521,7 +523,10 @@ class Process final:public Backend,public LeasedOutputBackend{
      const unsigned wakeMs=std::max(options_.frameMs,std::min(options_.startupMs,15000u));
      const auto r=reply(wakeMs,"wake",f.sequence,sendAt);
      if(r.sequence!=f.sequence)throw std::runtime_error("Wideband GPU wake sequence differs");
-     lastActivity_=std::chrono::steady_clock::now();
+     const auto doneAt=std::chrono::steady_clock::now();
+     pendingIdleMs_=std::chrono::duration<double,std::milli>(idle).count();
+     pendingWakeMs_=std::chrono::duration<double,std::milli>(doneAt-sendAt).count();
+     lastActivity_=doneAt;
    }catch(...){failed_=true;throw;}
  }
  void beginSubmit(size_t n,uint64_t first,std::shared_ptr<OutputLease> lease){if(pending_)throw std::logic_error("Wideband GPU frame already in flight");wakeIfIdle();pendingDispatch_=plan_.prepare(first,uint32_t(n));Frame f;f.samples=n;f.first=first;f.reserved=lease->slot;f.sequence=++sequence_;pendingBegin_=std::chrono::steady_clock::now();try{io(socket_,&f,sizeof(f),true);}catch(const std::exception& error){failed_=true;throw std::runtime_error(std::string(error.what())+childState());}pendingLease_=std::move(lease);pendingSequence_=f.sequence;pending_=true;}
@@ -587,14 +592,15 @@ class Process final:public Backend,public LeasedOutputBackend{
     --traceRemaining_;
     // submit_to_finish includes overlapped caller work. finish_wait and import
     // isolate actual completion costs; none of these values is GPU kernel time.
-    traceRecords_.append("WIDEBAND_TRANSPORT role=parent sequence=%llu first=%llu input_samples=%u output_bytes=%llu mode=%s import_bytes=%llu finish_wait_ms=%.6f reply_validate_ms=%.6f import_ms=%.6f submit_to_finish_ms=%.6f\n",
+    traceRecords_.append("WIDEBAND_TRANSPORT role=parent sequence=%llu first=%llu input_samples=%u output_bytes=%llu mode=%s import_bytes=%llu finish_wait_ms=%.6f reply_validate_ms=%.6f import_ms=%.6f submit_to_finish_ms=%.6f idle_ms=%.6f wake_ms=%.6f full_wall_ms=%.6f\n",
       static_cast<unsigned long long>(pendingSequence_),
       static_cast<unsigned long long>(pendingDispatch_.firstInputSample),
       pendingDispatch_.inputSamples,
       static_cast<unsigned long long>(expectedTotal*sizeof(std::complex<float>)),
       leased?"leased":"owned",leased?0ULL:static_cast<unsigned long long>(expectedTotal*sizeof(std::complex<float>)),
       traceMilliseconds(received,finishBegin),traceMilliseconds(importBegin,received),
-      traceMilliseconds(completed,importBegin),timing_.workerMs);
+      traceMilliseconds(completed,importBegin),timing_.workerMs,
+      pendingIdleMs_,pendingWakeMs_,pendingWakeMs_+timing_.workerMs);
   }
   pendingLease_.reset();
   return out;

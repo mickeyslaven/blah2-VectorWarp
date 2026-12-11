@@ -318,15 +318,16 @@ int main() {
     def test_ready_reply_drain_and_resident_control_deadlines(self):
         ambiguity = ROOT / "src/process/ambiguity"
         policy = (ambiguity / "GpuWorkerLifetime.h").read_text()
-        self.assertLess(policy.index("const int ready=poll"), policy.index("if(Clock::now()>=deadline)"))
+        self.assertLess(policy.index("const int ready=poll"), policy.index("if(now>=deadline)"))
         self.assertIn("std::max<int64_t>(0", policy)
         wideband = (ambiguity / "GpuWidebandProcess.cpp").read_text()
         resident = (ambiguity / "GpuResidentProcess.cpp").read_text()
+        self.assertIn("gpu_receive_deadline::waitReadableDetailed(fd,deadline)", wideband)
+        self.assertIn("gpu_receive_deadline::waitReadable(fd,deadline", resident)
         for source in (wideband, resident):
-            self.assertIn("gpu_receive_deadline::waitReadable(fd,deadline", source)
             self.assertIn("MSG_DONTWAIT", source)
-        self.assertIn("r=reply(pendingBegin_+std::chrono::milliseconds(options_.frameMs))", wideband)
-        self.assertIn("const auto ready=reply(startupDeadline)", wideband)
+        self.assertIn("r=reply(pendingBegin_+std::chrono::milliseconds(options_.frameMs),", wideband)
+        self.assertIn("const auto ready=reply(startupDeadline,", wideband)
         self.assertNotIn("1-ms floor", wideband)
         for operation in ("commit", "abort", "published", "restore", "resetInput"):
             start = resident.index(f"auto p=request(Op::{operation})")
@@ -372,8 +373,9 @@ int main() {
 
     def test_wideband_trace_policy_change_has_a_new_private_wire_version(self):
         transport = (ROOT / "src/process/ambiguity/GpuWidebandProcess.cpp").read_text()
-        self.assertIn("constexpr uint32_t magic=0x42574702", transport)
+        self.assertIn("constexpr uint32_t magic=0x42574703", transport)
         self.assertNotIn("0x42574701", transport)
+        self.assertNotIn("0x42574702", transport)
         fixture = (ROOT / "test/unit/process/ambiguity/TestGpuWidebandProcess.cpp").read_text()
         self.assertIn('"legacy-header"', fixture)
         self.assertIn('"legacy-reply"', fixture)
