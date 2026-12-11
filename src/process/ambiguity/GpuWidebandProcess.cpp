@@ -33,7 +33,7 @@ namespace blah2::wideband_gpu
 namespace
 {
 constexpr uint32_t magic=0x42574703; // v3: shared worker progress trailer + explicit trace policy.
-struct Header{uint32_t tag=magic,inputRate=0,channels=0,maxInput=0,lanes=0,traceFrames=0;uint64_t bytes=0;char device[96]{};};
+struct Header{uint32_t tag=magic,inputRate=0,channels=0,maxInput=0,lanes=0,traceFrames=0,outputSlots=1,reserved=0;uint64_t bytes=0;char device[96]{};};
 struct LaneWire{uint64_t frequency=0;uint32_t decimation=0,taps=0;double center=0;};
 struct Frame{uint32_t tag=magic,op=1,samples=0,reserved=0;uint64_t sequence=0,first=0;};
 struct Reply{uint32_t tag=magic,status=0,lanes=0;uint64_t sequence=0;uint32_t samples[maxLanes]{};uint64_t first[maxLanes]{};uint8_t has[maxLanes]{};char reason[256]{},device[256]{};};
@@ -586,7 +586,22 @@ class Process final:public Backend,public LeasedOutputBackend{
     out.push_back(std::move(o));
   }
   const auto completed=TraceClock::now();
-  lastActivity_=completed;
+  // A split-frame caller may drain a completed reply long after the GPU
+  // finished. Stamp lastActivity_ from the sequence-matched worker completion
+  // time (bounded to [pendingBegin_, completed]), falling back conservatively
+  // to pendingBegin_ so a delayed drain cannot mask an idle GPU from wakeIfIdle().
+  auto activityAt=pendingBegin_;
+  const auto snap=readProgressSnapshot(progressView());
+  if(snap.coherent&&snap.sequence==pendingSequence_){
+    const uint64_t gpuDoneNs=snap.stepNs[uint32_t(WorkerStep::gpu_fence_done)];
+    const uint64_t replyNs=snap.stepNs[uint32_t(WorkerStep::reply_send_begin)];
+    const uint64_t workerDoneNs=gpuDoneNs?gpuDoneNs:replyNs;
+    const uint64_t beginNs=monotonicNs(pendingBegin_);
+    const uint64_t endNs=monotonicNs(completed);
+    if(workerDoneNs>=beginNs&&workerDoneNs<=endNs)
+      activityAt=std::chrono::steady_clock::time_point(std::chrono::nanoseconds(workerDoneNs));
+  }
+  lastActivity_=activityAt;
   timing_.workerMs=traceMilliseconds(completed,pendingBegin_);
   if(trace){
     --traceRemaining_;
@@ -713,7 +728,7 @@ public:
     std::chrono::milliseconds(options_.startupMs);
   Header h;h.inputRate=config_.inputRateHz;h.channels=config_.channels;
   h.maxInput=config_.maxInputSamples;h.lanes=config_.lanes.size();
-  h.traceFrames=traceRemaining_;h.bytes=bytes_;
+  h.traceFrames=traceRemaining_;h.outputSlots=outputSlots_;h.reserved=0;h.bytes=bytes_;
   std::memcpy(h.device,device.data(),device.size());
   sendStartup(socket_,&h,sizeof(h),startupDeadline);
   for(const auto& lane:config_.lanes){
@@ -773,7 +788,8 @@ int runWorker(const Factory&factory)
   try{
     gpu_artifact_binding::workerStart();
     Header h;io(3,&h,sizeof(h),false);
-    if(h.tag!=magic||!h.lanes||h.lanes>maxLanes||h.traceFrames>256)
+    if(h.tag!=magic||!h.lanes||h.lanes>maxLanes||h.traceFrames>256||
+        (h.outputSlots!=1&&h.outputSlots!=2)||h.reserved!=0)
       throw std::runtime_error("Wideband GPU worker header invalid");
     Config c;c.inputRateHz=h.inputRate;c.channels=h.channels;
     c.maxInputSamples=h.maxInput;c.lanes.reserve(h.lanes);
@@ -787,9 +803,10 @@ int runWorker(const Factory&factory)
       c.lanes.push_back(std::move(l));
     }
     Plan plan(c);
-    const unsigned outputSlots=h.bytes==totalMappingBytes(plan)?1:
-      (twoOutputSlotsFit(plan)&&h.bytes==totalMappingBytes(plan,2)?2:0);
-    if(!outputSlots)
+    if(h.outputSlots==2&&!twoOutputSlotsFit(plan))
+      throw std::runtime_error("Wideband GPU mapping size differs");
+    const unsigned outputSlots=h.outputSlots;
+    if(h.bytes!=totalMappingBytes(plan,outputSlots))
       throw std::runtime_error("Wideband GPU mapping size differs");
     struct stat sharedStat{};
     if(fstat(4,&sharedStat)||sharedStat.st_size<0||
