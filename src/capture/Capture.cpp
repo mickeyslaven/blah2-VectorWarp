@@ -286,7 +286,7 @@ void Capture::process(const std::vector<IqData *>& buffers,
           return replayControl.snapshot();
         }, true, [&](uint64_t samples) {
           replayQueuedSamples.store(samples, std::memory_order_release);
-        });
+        }, std::move(preopenedReplayReader));
     } else if (device) {
       device->start();
       device->process(buffers);

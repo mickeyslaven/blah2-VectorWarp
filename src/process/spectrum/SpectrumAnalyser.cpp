@@ -74,24 +74,32 @@ SpectrumAnalyser::~SpectrumAnalyser()
   fftw_free(dataX);
 }
 
-void SpectrumAnalyser::process(IqData *x)
+void SpectrumAnalyser::process(IqData *x, uint32_t maxWorkers)
 {
-  processSamples(x->view_data(), x);
+  processSamples(x->view_data(), x, maxWorkers);
 }
 
 void SpectrumAnalyser::process(const std::vector<std::complex<float>>& samples,
-  IqData* output)
+  IqData* output, uint32_t maxWorkers)
 {
-  processSamples(samples, output);
+  processSamples(samples, output, maxWorkers);
 }
 
-void SpectrumAnalyser::process(blah2::iq::SampleView samples,IqData* output)
+void SpectrumAnalyser::process(const std::vector<std::complex<double>>& samples,
+  IqData* output, uint32_t maxWorkers)
 {
-  processSamples(samples,output);
+  processSamples(samples, output, maxWorkers);
+}
+
+void SpectrumAnalyser::process(blah2::iq::SampleView samples, IqData* output,
+  uint32_t maxWorkers)
+{
+  processSamples(samples, output, maxWorkers);
 }
 
 template<class Samples>
-void SpectrumAnalyser::processSamples(const Samples& data, IqData* output)
+void SpectrumAnalyser::processSamples(const Samples& data, IqData* output,
+  uint32_t maxWorkers)
 {
   // load data and FFT
   uint32_t i;
@@ -100,8 +108,10 @@ void SpectrumAnalyser::processSamples(const Samples& data, IqData* output)
   if (folded)
   {
     std::fill(dataX, dataX + nSpectrum, std::complex<double>{});
-    const uint32_t workers = (decimation >= 64 && nfft >= 1000000) ?
+    const uint32_t defaultWorkers = (decimation >= 64 && nfft >= 1000000) ?
       std::min<uint32_t>(4u, std::max<uint32_t>(1u, std::thread::hardware_concurrency())) : 1u;
+    const uint32_t workers = maxWorkers > 0u ?
+      std::min<uint32_t>(defaultWorkers, maxWorkers) : defaultWorkers;
     if (workers > 1u)
     {
       std::vector<std::vector<std::complex<double>>> partials(

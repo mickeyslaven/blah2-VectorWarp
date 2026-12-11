@@ -864,8 +864,98 @@ struct RecordingReader::Impl {
   std::vector<uint8_t> payload;
   HeimdallFrame::Header firstMchq{};
   bool allMchqFramesTimed=false;
+  bool embeddedAcquisition=false;
+  std::string manifestDataHash;
+  struct stat verifiedStat{};
+  bool hasVerifiedStat=false;
+  void recordStat() {
+    if (::fstat(file.fd, &verifiedStat)) fail("Cannot inspect recording stat");
+    hasVerifiedStat = true;
+  }
+  void checkUnchangedStat() const {
+    if (!hasVerifiedStat) return;
+    struct stat current{};
+    const bool changed = ::fstat(file.fd, &current) ||
+      current.st_dev != verifiedStat.st_dev ||
+      current.st_ino != verifiedStat.st_ino ||
+      current.st_size != verifiedStat.st_size ||
+#if defined(__APPLE__)
+      current.st_mtimespec.tv_sec != verifiedStat.st_mtimespec.tv_sec ||
+      current.st_mtimespec.tv_nsec != verifiedStat.st_mtimespec.tv_nsec ||
+      current.st_ctimespec.tv_sec != verifiedStat.st_ctimespec.tv_sec ||
+      current.st_ctimespec.tv_nsec != verifiedStat.st_ctimespec.tv_nsec;
+#else
+      current.st_mtim.tv_sec != verifiedStat.st_mtim.tv_sec ||
+      current.st_mtim.tv_nsec != verifiedStat.st_mtim.tv_nsec ||
+      current.st_ctim.tv_sec != verifiedStat.st_ctim.tv_sec ||
+      current.st_ctim.tv_nsec != verifiedStat.st_ctim.tv_nsec;
+#endif
+    if (changed) fail("Recording changed while verifying acquisition integrity");
+  }
+  void verifyOptions(const ReplayOptions& check) {
+    if(check.format!="auto" && check.format!=metadata.format)
+      fail("Recording format differs from Settings");
+    if(metadata.format=="usrp-blocks" &&
+        (!check.legacyBlockSamples || check.legacyBlockSamples!=options.legacyBlockSamples))
+      fail("Old USRP recording block size differs from established replay geometry");
+    if(metadata.channels!=check.channels) fail("Recording channel count differs from Settings");
+    if(metadata.sampleRate!=check.sampleRate) fail("Recording sample rate differs from Settings");
+    const uint64_t delta=metadata.frequency>check.frequency ? metadata.frequency-check.frequency : check.frequency-metadata.frequency;
+    if(delta>(metadata.format=="mchq" ? 256U : 0U)) fail("Recording frequency differs from Settings");
+    checkUnchangedStat();
+    RecordingProvenance next = provenance;
+    if (!check.expectedRecordingSha256.empty() || !metadata.acquisitionJson.empty() || !manifestDataHash.empty()) {
+      if (next.recordingSha256.empty()) {
+        const auto integrity = acquisition::fileDigest(file.fd);
+        checkUnchangedStat();
+        if (integrity.first != fileSize) fail("Recording changed while verifying acquisition integrity");
+        next.recordingSha256 = integrity.second;
+      }
+      if (!check.expectedRecordingSha256.empty() &&
+          (!acquisition::sha256(check.expectedRecordingSha256) ||
+           check.expectedRecordingSha256 != next.recordingSha256))
+        fail("Recording SHA-256 differs from trusted replay acquisition identity");
+      if (!manifestDataHash.empty() && manifestDataHash != next.recordingSha256)
+        fail("Acquisition manifest is bound to different recording bytes");
+      if (!check.expectedAcquisitionSha256.empty() &&
+          (!acquisition::sha256(check.expectedAcquisitionSha256) ||
+           check.expectedAcquisitionSha256 != next.acquisitionSha256))
+        fail("Acquisition SHA-256 differs from trusted replay metadata identity");
+      next.acquisitionHashTrusted = !check.expectedRecordingSha256.empty() &&
+        (embeddedAcquisition || !check.expectedAcquisitionSha256.empty());
+    }
+    next.geographicSitesAvailable = next.acquisitionIntegrityValid &&
+      next.acquisitionHashTrusted && next.acquisitionContext.geographicSitesJson != "null";
+    if (next.geographicSitesAvailable)
+      next.geographicSitesReason = "Authenticated operator-configured acquisition sites; not surveyed or hardware-attested";
+    else if (next.acquisitionContext.geographicSitesJson != "null")
+      next.geographicSitesReason = "Recorded geographic sites lack externally trusted acquisition hashes; replay geography disabled";
+    if (check.requireExactAcquisition &&
+        (!next.exactAcquisition || !next.acquisitionHashTrusted))
+      fail("Exact acquisition replay requires trusted IQ and acquisition SHA-256 identities, applied sample-aligned gains, topology, geometry and lineage");
+    if (check.requireExactAcquisition && check.validateAcquisitionContext) {
+      const auto& recorded = next.acquisitionContext;
+      const auto& configured = check.expectedAcquisitionContext;
+      if (recorded.referenceMode != configured.referenceMode ||
+          recorded.referenceChannels != configured.referenceChannels ||
+          recorded.surveillanceChannels != configured.surveillanceChannels ||
+          recorded.coherent != configured.coherent ||
+          (!configured.requestedChannelGainDb.empty() &&
+           recorded.requestedChannelGainDb != configured.requestedChannelGainDb) ||
+          recorded.geometryConfirmed != configured.geometryConfirmed ||
+          recorded.geometryJson != configured.geometryJson ||
+          recorded.manifoldSha256 != configured.manifoldSha256)
+        fail("Exact acquisition replay configuration differs from recorded channel roles, requested gains, coherence, geometry or manifold identities");
+    }
+    if(check.provenanceMode!="legacy-unqualified" && check.provenanceMode!="decision-grade")
+      fail("Replay provenance mode must be legacy-unqualified or decision-grade");
+    if(check.provenanceMode=="decision-grade" && !next.decisionGrade)
+      fail("Decision-grade replay requires exact, bounded v2 RF-time provenance");
+    provenance = std::move(next);
+  }
   Impl(const std::string& path,ReplayOptions o):file(path),options(std::move(o)) {
-    fileSize=file.size(); if(fileSize<8) fail("Replay file is empty or too short");
+    recordStat();
+    fileSize=uint64_t(verifiedStat.st_size); if(fileSize<8) fail("Replay file is empty or too short");
     std::array<uint8_t,8> prefix{}; file.read(prefix.data(),prefix.size()); file.seek(0);
     std::string format=options.format;
     if(format=="auto") {
@@ -952,8 +1042,7 @@ struct RecordingReader::Impl {
         provenance.sourceSampleAvailable=true;
       }
     }
-    const bool embeddedAcquisition = !metadata.acquisitionJson.empty();
-    std::string manifestDataHash;
+    embeddedAcquisition = !metadata.acquisitionJson.empty();
     const auto manifestJson = read_acquisition_manifest(path,provenance,manifestDataHash);
     if (!manifestJson.empty()) {
       if (embeddedAcquisition && manifestJson != metadata.acquisitionJson)
@@ -980,56 +1069,7 @@ struct RecordingReader::Impl {
         if (provenance.frames[index].count != segments[index].count)
           fail("Native acquisition lineage frame boundary mismatch");
     }
-    if (!options.expectedRecordingSha256.empty() || !metadata.acquisitionJson.empty() || !manifestDataHash.empty()) {
-      if (provenance.recordingSha256.empty()) {
-        const auto integrity = acquisition::fileDigest(file.fd);
-        if (integrity.first != fileSize) fail("Recording changed while verifying acquisition integrity");
-        provenance.recordingSha256 = integrity.second;
-      }
-      if (!options.expectedRecordingSha256.empty() &&
-          (!acquisition::sha256(options.expectedRecordingSha256) ||
-           options.expectedRecordingSha256 != provenance.recordingSha256))
-        fail("Recording SHA-256 differs from trusted replay acquisition identity");
-      if (!manifestDataHash.empty() && manifestDataHash != provenance.recordingSha256)
-        fail("Acquisition manifest is bound to different recording bytes");
-      if (!options.expectedAcquisitionSha256.empty() &&
-          (!acquisition::sha256(options.expectedAcquisitionSha256) ||
-           options.expectedAcquisitionSha256 != provenance.acquisitionSha256))
-        fail("Acquisition SHA-256 differs from trusted replay metadata identity");
-      provenance.acquisitionHashTrusted = !options.expectedRecordingSha256.empty() &&
-        (embeddedAcquisition || !options.expectedAcquisitionSha256.empty());
-    }
-    provenance.geographicSitesAvailable = provenance.acquisitionIntegrityValid &&
-      provenance.acquisitionHashTrusted && provenance.acquisitionContext.geographicSitesJson != "null";
-    if (provenance.geographicSitesAvailable)
-      provenance.geographicSitesReason = "Authenticated operator-configured acquisition sites; not surveyed or hardware-attested";
-    else if (provenance.acquisitionContext.geographicSitesJson != "null")
-      provenance.geographicSitesReason = "Recorded geographic sites lack externally trusted acquisition hashes; replay geography disabled";
-    if (options.requireExactAcquisition &&
-        (!provenance.exactAcquisition || !provenance.acquisitionHashTrusted))
-      fail("Exact acquisition replay requires trusted IQ and acquisition SHA-256 identities, applied sample-aligned gains, topology, geometry and lineage");
-    if (options.requireExactAcquisition && options.validateAcquisitionContext) {
-      const auto& recorded = provenance.acquisitionContext;
-      const auto& configured = options.expectedAcquisitionContext;
-      // Acquisition identities constrain the explicit replay configuration;
-      // they never select receiver-specific radar algorithms. Full YAML/code
-      // hashes identify the recording, but cannot equal a replay config whose
-      // input path, acceleration selection or qualification controls differ.
-      if (recorded.referenceMode != configured.referenceMode ||
-          recorded.referenceChannels != configured.referenceChannels ||
-          recorded.surveillanceChannels != configured.surveillanceChannels ||
-          recorded.coherent != configured.coherent ||
-          (!configured.requestedChannelGainDb.empty() &&
-           recorded.requestedChannelGainDb != configured.requestedChannelGainDb) ||
-          recorded.geometryConfirmed != configured.geometryConfirmed ||
-          recorded.geometryJson != configured.geometryJson ||
-          recorded.manifoldSha256 != configured.manifoldSha256)
-        fail("Exact acquisition replay configuration differs from recorded channel roles, requested gains, coherence, geometry or manifold identities");
-    }
-    if(options.provenanceMode!="legacy-unqualified" && options.provenanceMode!="decision-grade")
-      fail("Replay provenance mode must be legacy-unqualified or decision-grade");
-    if(options.provenanceMode=="decision-grade" && !provenance.decisionGrade)
-      fail("Decision-grade replay requires exact, bounded v2 RF-time provenance");
+    verifyOptions(options);
     file.seek(start);
   }
   void skip(uint64_t bytes) { const auto p=file.position(); if(p>fileSize || bytes>fileSize-p) fail("Recording is truncated"); file.seek(p+bytes); }
@@ -1053,6 +1093,9 @@ RecordingReader::RecordingReader(const std::string& path,ReplayOptions o):impl_(
 RecordingReader::~RecordingReader()=default;
 const RecordingMetadata& RecordingReader::metadata() const { return impl_->metadata; }
 const RecordingProvenance& RecordingReader::provenance() const { return impl_->provenance; }
+void RecordingReader::validateReplayOptions(const ReplayOptions& options) {
+  impl_->verifyOptions(options);
+}
 void RecordingReader::rewind() { impl_->file.seek(impl_->start); impl_->position=0; impl_->skipSamples=0; }
 void RecordingReader::seek(uint64_t sample) {
   auto& s=*impl_;

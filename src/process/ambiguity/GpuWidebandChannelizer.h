@@ -180,6 +180,74 @@ public:
     uint64_t firstInputSample) = 0;
 };
 
+enum class WorkerStep : uint32_t
+{
+  idle = 0,
+  frame_received = 1,
+  upload_begin = 2,
+  upload_done = 3,
+  gpu_record_done = 4,
+  gpu_submit_begin = 5,
+  gpu_submit_done = 6,
+  gpu_fence_done = 7,
+  gpu_fence_reset_done = 8,
+  readback_done = 9,
+  output_copy_begin = 10,
+  output_copy_done = 11,
+  reply_send_begin = 12,
+  reply_send_done = 13,
+  error_thrown = 14,
+  reset_begin = 15,
+  reset_done = 16,
+  wake_begin = 17,
+  wake_done = 18,
+  step_count = 19
+};
+
+inline const char* workerStepName(uint32_t step) noexcept
+{
+  switch (static_cast<WorkerStep>(step)) {
+    case WorkerStep::idle: return "idle";
+    case WorkerStep::frame_received: return "frame_received";
+    case WorkerStep::upload_begin: return "upload_begin";
+    case WorkerStep::upload_done: return "upload_done";
+    case WorkerStep::gpu_record_done: return "gpu_record_done";
+    case WorkerStep::gpu_submit_begin: return "gpu_submit_begin";
+    case WorkerStep::gpu_submit_done: return "gpu_submit_done";
+    case WorkerStep::gpu_fence_done: return "gpu_fence_done";
+    case WorkerStep::gpu_fence_reset_done: return "gpu_fence_reset_done";
+    case WorkerStep::readback_done: return "readback_done";
+    case WorkerStep::output_copy_begin: return "output_copy_begin";
+    case WorkerStep::output_copy_done: return "output_copy_done";
+    case WorkerStep::reply_send_begin: return "reply_send_begin";
+    case WorkerStep::reply_send_done: return "reply_send_done";
+    case WorkerStep::error_thrown: return "error_thrown";
+    case WorkerStep::reset_begin: return "reset_begin";
+    case WorkerStep::reset_done: return "reset_done";
+    case WorkerStep::wake_begin: return "wake_begin";
+    case WorkerStep::wake_done: return "wake_done";
+    default: return "unknown";
+  }
+}
+
+using ProgressHook = void(*)(void* context, uint32_t step, uint64_t detailA, uint64_t detailB) noexcept;
+
+class StageProgressBackend
+{
+public:
+  virtual ~StageProgressBackend() = default;
+  virtual void setProgressHook(ProgressHook hook, void* context) noexcept = 0;
+};
+
+// Optional worker-local capability: resume an idle GPU and revalidate device
+// buffer residency without mutating DSP history or output buffers.
+class WakeableBackend
+{
+public:
+  virtual ~WakeableBackend() = default;
+  virtual void wake() = 0;
+};
+
 constexpr unsigned moduleAbi = 1;
 using Create = Backend* (*)(unsigned, const Config*, const char*);
 std::vector<double> designFilter(uint32_t inputRateHz,uint32_t outputRateHz,

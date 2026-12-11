@@ -282,6 +282,7 @@ if(BUILD_TESTING)
     test/unit/process/analysis/TestMultiIlluminatorRadar.cpp
     test/unit/process/analysis/TestTemporalEvidence.cpp
     test/unit/process/analysis/TestDirectPathCoherentExperiment.cpp
+    src/capture/Replay.cpp
     src/data/meta/Timing.cpp)
   target_link_libraries(testMultiIlluminatorRadar PRIVATE
     blah2MultiIlluminatorRadar blah2Channelizer blah2DirectPathCoherentReplay Catch2::Catch2WithMain)

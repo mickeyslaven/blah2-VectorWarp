@@ -52,7 +52,7 @@ private:
   std::vector<std::complex<double>> binPhase;
 
   template<class Samples>
-  void processSamples(const Samples& samples, IqData* output);
+  void processSamples(const Samples& samples, IqData* output, uint32_t maxWorkers);
 
 public:
   /// @brief Constructor.
@@ -69,14 +69,18 @@ public:
 
   /// @brief Process spectrum data.
   /// @param x Reference samples.
+  /// @param maxWorkers Optional upper bound on internal folding threads (0 = automatic).
   /// @return Void.
-  void process(IqData *x);
+  void process(IqData *x, uint32_t maxWorkers = 0);
 
   // Borrow the current native capture CPI only for this call. Widen each
   // sample at its existing FP64 arithmetic use, without materializing an
   // entire FP64 CPI. Only output's spectrum/frequency fields are updated.
-  void process(const std::vector<std::complex<float>>& samples, IqData* output);
-  void process(blah2::iq::SampleView samples, IqData* output);
+  void process(const std::vector<std::complex<float>>& samples, IqData* output,
+    uint32_t maxWorkers = 0);
+  void process(const std::vector<std::complex<double>>& samples, IqData* output,
+    uint32_t maxWorkers = 0);
+  void process(blah2::iq::SampleView samples, IqData* output, uint32_t maxWorkers = 0);
 };
 
 #endif

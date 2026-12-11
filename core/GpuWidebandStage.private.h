@@ -372,8 +372,15 @@ private:
 };
 
 class VulkanWideband final:public wideband_gpu::Backend,
-  public wideband_gpu::BorrowedOutputBackend
+  public wideband_gpu::BorrowedOutputBackend,
+  public wideband_gpu::StageProgressBackend,
+  public wideband_gpu::WakeableBackend
 {
+ wideband_gpu::ProgressHook progressHook_=nullptr;
+ void* progressContext_=nullptr;
+ void reportStep(wideband_gpu::WorkerStep step,uint64_t a=0,uint64_t b=0)const noexcept{
+  if(progressHook_)progressHook_(progressContext_,uint32_t(step),a,b);
+ }
  struct BatchPlan {
   uint32_t blocks=0;
   std::unique_ptr<NativePlan> forward,inverse;
@@ -438,7 +445,18 @@ class VulkanWideband final:public wideband_gpu::Backend,
  static bool smooth(uint64_t n){for(uint64_t p:{2,3,5,7})while(n%p==0)n/=p;return n==1;}
  static uint32_t commonDecimation(const wideband_gpu::Config& config){if(config.lanes.empty())return 0;const uint32_t value=config.lanes.front().decimation;for(const auto& lane:config.lanes)if(lane.decimation!=value)return 0;return value;}
  static uint32_t sharedSize(const wideband_gpu::Config& config,uint32_t taps,uint64_t bank,uint64_t target,uint32_t required){uint64_t period=std::max(1u,required);for(const auto& lane:config.lanes){const int64_t center=std::llround(lane.centerOffsetHz);if(std::abs(lane.centerOffsetHz-double(center))>1e-9)return 0;const uint64_t magnitude=center<0?uint64_t(-(center+1))+1:uint64_t(center);const uint64_t needed=config.inputRateHz/std::gcd<uint64_t>(config.inputRateHz,magnitude%config.inputRateHz);const uint64_t divisor=std::gcd(period,needed);if(period>UINT32_MAX/(needed/divisor))return 0;period*=needed/divisor;}if(isPow2(period)){uint64_t n=period;while(n<uint64_t(taps)*2&&n<=UINT32_MAX/2)n*=2;uint64_t bestPow2=0;double bestPow2Cost=0;for(;n<=UINT32_MAX&&n*bank*16<=target;n*=2){const double cost=double(n)*std::log2(double(n))/double(n-(taps-1));if(!bestPow2||cost<bestPow2Cost){bestPow2=n;bestPow2Cost=cost;}}if(bestPow2)return uint32_t(bestPow2);}uint64_t best=0;double bestCost=0;const uint64_t first=(uint64_t(taps)*2+period-1)/period;const uint64_t last=std::min<uint64_t>(UINT32_MAX/period,target/(8*bank)/period);for(uint64_t k=first;k<=last;++k){const uint64_t n=k*period;if(!smooth(n))continue;const double cost=double(n)*std::log2(double(n))/double(n-(taps-1));if(!best||cost<bestCost){best=n;bestCost=cost;}if(best&&n>best*4)break;}return uint32_t(best);}
- void submit(VkCommandBuffer command){ensureContextNotTimedOut(context_,"wideband submit");VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&command;check(vkQueueSubmit(context_.queue,1,&s,context_.fence),"wideband submit");checkFenceWait(context_,context_.fence,waitFenceBounded(context_,context_.fence,"wideband wait"),"wideband wait");check(vkResetFences(context_.device,1,&context_.fence),"wideband fence reset");}
+ void submit(VkCommandBuffer command,bool reportSteps=false,uint64_t detailA=0,uint64_t detailB=0){
+  ensureContextNotTimedOut(context_,"wideband submit");
+  VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};s.commandBufferCount=1;s.pCommandBuffers=&command;
+  if(reportSteps)reportStep(wideband_gpu::WorkerStep::gpu_submit_begin,detailA,detailB);
+  check(vkQueueSubmit(context_.queue,1,&s,context_.fence),"wideband submit");
+  if(reportSteps)reportStep(wideband_gpu::WorkerStep::gpu_submit_done,detailA,detailB);
+  const VkResult waited=waitFenceBounded(context_,context_.fence,"wideband wait");
+  checkFenceWait(context_,context_.fence,waited,"wideband wait");
+  if(reportSteps)reportStep(wideband_gpu::WorkerStep::gpu_fence_done,detailA,uint64_t(waited));
+  check(vkResetFences(context_.device,1,&context_.fence),"wideband fence reset");
+  if(reportSteps)reportStep(wideband_gpu::WorkerStep::gpu_fence_reset_done,detailA,0);
+ }
  BatchPlan createBatchPlan(uint32_t blockCount){
   BatchPlan bp;bp.blocks=blockCount;
   const uint32_t invBatches=uint32_t(uint64_t(plan_.config().lanes.size())*plan_.config().channels*blockCount);
@@ -783,6 +801,26 @@ public:
  }
  const wideband_gpu::Config& config()const{return plan_.config();}
  Context& context()const{return context_;}
+ void setProgressHook(wideband_gpu::ProgressHook hook,void* context)noexcept override{
+  progressHook_=hook;progressContext_=context;
+ }
+ void wake()override{
+  check(vkResetCommandBuffer(cmds_.command,0),"wideband wake command reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmds_.command,&bi),"wideband wake recording");
+  // Zero-count dispatches return immediately on lane 0 with zero buffer writes
+  // while binding every device storage buffer into the CS BO list so runtime-PM
+  // resume revalidates VRAM residency ahead of the real CPI frame deadline.
+  WidePush wp{};
+  if(pack_)dispatchWgs(cmds_.command,*pack_,wp,1u);
+  if(product_)dispatchWgs(cmds_.command,*product_,wp,1u);
+  if(gather_){wideband_gpu::GatherPush gp{};dispatchWgs(cmds_.command,*gather_,gp,1u);}
+  else if(!gatherRings_.empty()){wideband_gpu::GatherRingPush grp{};dispatchWgs(cmds_.command,*gatherRings_[0],grp,1u);}
+  check(vkEndCommandBuffer(cmds_.command),"wideband wake recording");
+  reportStep(wideband_gpu::WorkerStep::gpu_record_done,0ULL,0ULL);
+  submit(cmds_.command,true,0ULL,0ULL);
+ }
  wideband_gpu::BorrowedOutput processBorrowed(const wideband_gpu::Backend::InputView& input,uint64_t first)override{
   if(deviceOutput_)throw std::logic_error("A resident wideband stream requires device output");
   auto geometry=dispatch(input,first);
@@ -927,10 +965,12 @@ private:
    return d;
   }
   auto* raw=static_cast<std::complex<float>*>(upBuf->mapped);
+  reportStep(wideband_gpu::WorkerStep::upload_begin,neededBlocks,blockBatch_);
   // Only initialize history + active capture bytes the shader can consume.
   if(deviceOutput_){
    copyRawRange(input,0,n);
   }else for(uint32_t c=0;c<plan_.config().channels;++c){auto* history=history_.data()+uint64_t(c)*overlap_;auto* destination=raw+uint64_t(c)*stride_;if(d.resetHistory)std::fill_n(destination,overlap_,std::complex<float>{});else std::copy_n(history,overlap_,destination);if(n)std::copy_n(input.channels[c],n,destination+overlap_);if(n>=overlap_)std::copy_n(input.channels[c]+n-overlap_,overlap_,history);else{if(d.resetHistory){std::fill_n(history,overlap_-n,std::complex<float>{});}else std::move(history+n,history+overlap_,history);if(n)std::copy_n(input.channels[c],n,history+overlap_-n);}upBuf->flush(uint64_t(c)*stride_*8,uint64_t(overlap_+n)*8);}
+  reportStep(wideband_gpu::WorkerStep::upload_done,uint64_t(overlap_+n)*plan_.config().channels*8,rawAliased_?1ULL:0ULL);
   if(neededBlocks||deviceHistory_){
    check(vkResetCommandBuffer(cmds_.command,0),"wideband command reset");
    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -974,8 +1014,11 @@ private:
     VkBufferCopy oc{0,0,uint64_t(d.outputElements)*8};vkCmdCopyBuffer(cmds_.command,output_->handle,outputHost_->handle,1,&oc);
     stageBarrier(cmds_.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
    }else stageBarrier(cmds_.command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
-   check(vkEndCommandBuffer(cmds_.command),"wideband recording");submit(cmds_.command);
+   check(vkEndCommandBuffer(cmds_.command),"wideband recording");
+   reportStep(wideband_gpu::WorkerStep::gpu_record_done,neededBlocks,uint64_t(fft_)|(uint64_t(useFf_?1u:0u)<<32));
+   submit(cmds_.command,true,outputHost_?uint64_t(d.outputElements)*8:0ULL,output_?uint64_t(output_->bytes):0ULL);
    if(!deviceOutput_&&d.outputElements)(outputHost_?outputHost_:output_)->invalidate(0,uint64_t(d.outputElements)*8);
+   reportStep(wideband_gpu::WorkerStep::readback_done,uint64_t(d.outputElements)*8,outputHost_?1ULL:0ULL);
   }
   return d;
  }

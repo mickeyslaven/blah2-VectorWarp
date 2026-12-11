@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <sstream>
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -232,13 +234,13 @@ TEST_CASE("wideband legacy transport cannot expose its single output slot")
 TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slots before work")
 {
   // Deliberately construct hostile wire requests, independently of Process's
-  // reservation logic. Module ABI remains unchanged; wire v2 binds trace policy.
-  constexpr uint32_t magic=0x42574702;
-  struct Header{uint32_t tag=magic,inputRate=8000,channels=2,maxInput=8,lanes=1,traceFrames=0;
+  // reservation logic. Module ABI remains unchanged; wire v3 adds progress page.
+  constexpr uint32_t magic=0x42574703;
+  struct Header{uint32_t tag=magic,inputRate=8000,channels=2,maxInput=8,lanes=1,traceFrames=0,outputSlots=1,reserved=0;
     uint64_t bytes=0;char device[96]{};};
   struct LaneWire{uint64_t frequency=100000000;uint32_t decimation=2,taps=9;double center=0;};
   struct Frame{uint32_t tag=magic,op=1,samples=8,reserved=0;uint64_t sequence=1,first=0;};
-  struct Reply{uint32_t tag=magic,status=0,lanes=0;uint64_t sequence=0;
+  struct Reply{uint32_t tag=magic,status=0,lanes=0,reserved=0;uint64_t sequence=0,gpuActivityNs=0;
     uint32_t samples[blah2::wideband_gpu::maxLanes]{};
     uint64_t first[blah2::wideband_gpu::maxLanes]{};
     uint8_t has[blah2::wideband_gpu::maxLanes]{};char reason[256]{},device[256]{};};
@@ -248,7 +250,7 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
     std::vector<blah2::wideband_gpu::LaneOutput> process(const FloatChannels&,uint64_t)override
       {throw std::runtime_error("unexpected backend work");}
   };
-  for(const std::string fault:{"single-slot","double-slot","mapping","file","legacy-header"}){
+  for(const std::string fault:{"single-slot","double-slot","bad-slots","zero-slots","mapping","file","legacy-header"}){
     CAPTURE(fault);
     struct Fixture {
       FILE* file=std::tmpfile();int sockets[2]{-1,-1},childSocket=-1,childMemory=-1;
@@ -260,8 +262,11 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
       }
     } fixture;
     REQUIRE(fixture.file);REQUIRE(socketpair(AF_UNIX,SOCK_STREAM,0,fixture.sockets)==0);
-    Header header;header.bytes=(16+(fault=="double-slot"?2:1)*8)*sizeof(std::complex<float>);
-    if(fault=="legacy-header")header.tag=0x42574701;
+    Header header;
+    header.outputSlots=fault=="double-slot"?2:(fault=="bad-slots"?3:(fault=="zero-slots"?0:1));
+    const uint64_t dataBytes=(16+(fault=="double-slot"?2:1)*8)*sizeof(std::complex<float>);
+    header.bytes=((dataBytes+63ULL)&~63ULL)+4096ULL;
+    if(fault=="legacy-header")header.tag=0x42574702;
     const auto fileBytes=header.bytes-(fault=="file"?1:0);
     if(fault=="mapping")++header.bytes;
     REQUIRE(ftruncate(fileno(fixture.file),off_t(fileBytes))==0);
@@ -290,7 +295,7 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
     };
     LaneWire lane;double taps[9]{};
     exchange(&header,sizeof(header),true);
-    if(fault!="legacy-header"){
+    if(fault!="legacy-header"&&fault!="bad-slots"&&fault!="zero-slots"){
       exchange(&lane,sizeof(lane),true);exchange(taps,sizeof(taps),true);
     }
     Reply reply;exchange(&reply,sizeof(reply),false);
@@ -302,7 +307,8 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
     REQUIRE(reply.status==1);
     const std::string reason=reply.reason;
     REQUIRE(reason.find(fault=="mapping"?"mapping size":fault=="file"?
-      "file size":fault=="legacy-header"?"header invalid":"frame shape")!=std::string::npos);
+      "file size":(fault=="legacy-header"||fault=="bad-slots"||fault=="zero-slots")?
+      "header invalid":"frame shape")!=std::string::npos);
     int status=0;pid_t exited;
     do{exited=waitpid(fixture.child,&status,0);}while(exited<0&&errno==EINTR);
     REQUIRE(exited==fixture.child);fixture.child=-1;
@@ -917,5 +923,379 @@ TEST_CASE("wideband worker survives creator thread exit via persistent spawner")
   const auto output=process->finishFrame();
   REQUIRE(output.size()==1);
   REQUIRE(output.front().firstInputSample==16);
+  process.reset();
+}
+
+TEST_CASE("wideband transport emits distinct failure diagnostics and receipts")
+{
+  struct CapturedStderr{
+    FILE* file=std::tmpfile();
+    int saved=dup(STDERR_FILENO);
+    ~CapturedStderr(){if(saved>=0){std::fflush(stderr);dup2(saved,STDERR_FILENO);close(saved);}if(file)std::fclose(file);}
+    std::string read()const{std::fflush(stderr);std::rewind(file);std::string text;char buf[512];size_t n;while((n=std::fread(buf,1,sizeof(buf),file))>0)text.append(buf,n);return text;}
+  };
+  struct EnvGuard{~EnvGuard(){unsetenv("VW_MOCK_WIDEBAND_FAILURE");}} envGuard;
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,2,0,std::vector<double>(9,1.0/9)}}};
+  const FloatChannels input(2,std::vector<std::complex<float>>(8,{1.0f,-2.0f}));
+  struct Case{const char* mode;const char* expectedErr;const char* expectedKind;};
+  const Case cases[]={
+    {"hang","Wideband GPU worker timed out waiting for reply","failure_kind=timeout"},
+    {"partial","Wideband GPU worker timed out on partial reply","failure_kind=partial_timeout"},
+    {"closed","Wideband GPU worker transport failed (closed before reply)","failure_kind=closed"},
+    {"partial-closed","Wideband GPU worker transport failed (closed mid-reply)","failure_kind=partial_closed"},
+    {"error-reply","Mock wideband backend failed","failure_kind=worker_error"},
+  };
+  for(const auto& tc:cases){
+    CAPTURE(tc.mode);
+    CapturedStderr captured;
+    REQUIRE(captured.file!=nullptr);
+    REQUIRE(captured.saved>=0);
+    REQUIRE(dup2(fileno(captured.file),STDERR_FILENO)>=0);
+    REQUIRE(setenv("VW_MOCK_WIDEBAND_FAILURE",tc.mode,1)==0);
+    blah2::GpuProcessOptions options;options.executable=GPU_WIDEBAND_MOCK;
+    options.argument="--mock";options.warmup=false;options.startupMs=2000;options.frameMs=60;
+    auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+    std::string errMsg;
+    try{
+      (void)process->process(input,32);
+    }catch(const std::exception& e){
+      errMsg=e.what();
+    }
+    REQUIRE(errMsg.find(tc.expectedErr)!=std::string::npos);
+    if(std::string(tc.mode)!="error-reply")
+      REQUIRE(blah2::wideband_gpu::recoverableWorkerFailure(errMsg));
+    const std::string log=captured.read();
+    REQUIRE(log.find("WIDEBAND_FAILURE_RECEIPT ")!=std::string::npos);
+    REQUIRE(log.find(tc.expectedKind)!=std::string::npos);
+    REQUIRE(log.find("sequence=1 first_sample=32 input_samples=8")!=std::string::npos);
+    REQUIRE(log.find("poll_revents=")!=std::string::npos);
+    REQUIRE(log.find("waitpid_result=")!=std::string::npos);
+    REQUIRE(log.find("worker_progress_coherent=")!=std::string::npos);
+    REQUIRE(log.find("worker_submit_ms=")!=std::string::npos);
+    REQUIRE(log.find("worker_fence_wait_ms=")!=std::string::npos);
+    REQUIRE(log.find("worker_fence_reset_ms=")!=std::string::npos);
+    REQUIRE(log.find("worker_last_completed=")!=std::string::npos);
+    process.reset();
+  }
+}
+
+TEST_CASE("wideband transport wakes an idle worker before charging the frame deadline")
+{
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,2,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=true;
+  options.startupMs=2000;
+  options.frameMs=120;
+  options.idleWakeMs=20;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+  const FloatChannels firstBlock(2,std::vector<std::complex<float>>(8,{2.0f,-3.0f}));
+  const FloatChannels secondBlock(2,std::vector<std::complex<float>>(8,{-1.0f,4.0f}));
+  const auto out1=process->process(firstBlock,10);
+  REQUIRE(out1.size()==1);
+  REQUIRE(out1.front().firstInputSample==10);
+  REQUIRE(out1.front().channels.front().size()==4);
+  std::this_thread::sleep_for(std::chrono::milliseconds(35));
+  const auto out2=process->process(secondBlock,18);
+  REQUIRE(out2.size()==1);
+  REQUIRE(out2.front().firstInputSample==18);
+  REQUIRE(out2.front().channels.front().size()==4);
+  // Compare against a control worker with idleWakeMs disabled to prove wake is state-neutral.
+  options.idleWakeMs=0;
+  auto control=blah2::wideband_gpu::createProcess(config,"mock",options);
+  (void)control->process(firstBlock,10);
+  const auto ctrl2=control->process(secondBlock,18);
+  REQUIRE(out2.front().channels==ctrl2.front().channels);
+  process.reset();
+  control.reset();
+}
+
+TEST_CASE("split-frame delayed finish still wakes idle worker before next frame")
+{
+  struct WakeLog {
+    std::string path;
+    WakeLog(){
+      char tmpl[]="/tmp/vw-wideband-wake-XXXXXX";
+      const int fd=mkstemp(tmpl);
+      REQUIRE(fd>=0);
+      close(fd);
+      path=tmpl;
+    }
+    ~WakeLog(){
+      unsetenv("VW_MOCK_WIDEBAND_WAKE_LOG");
+      if(!path.empty())std::remove(path.c_str());
+    }
+    unsigned count()const{
+      std::ifstream in(path);
+      std::string line;unsigned n=0;
+      while(std::getline(in,line))if(line=="WAKE")++n;
+      return n;
+    }
+  } wakeLog;
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_WAKE_LOG",wakeLog.path.c_str(),1)==0);
+  unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+  unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,2,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+  options.idleWakeMs=60;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+  REQUIRE(process->supportsSplitFrame());
+  const FloatChannels block1(2,std::vector<std::complex<float>>(8,{1.5f,-2.5f}));
+  const FloatChannels block2(2,std::vector<std::complex<float>>(8,{-3.0f,4.5f}));
+  const FloatChannels block3(2,std::vector<std::complex<float>>(8,{0.25f,0.75f}));
+
+  // Submit frame 1, then let the worker sit idle longer than idleWakeMs BEFORE
+  // draining the already-completed reply via finishFrame().
+  process->begin(block1,0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(110));
+  const auto out1=process->finishFrame();
+  REQUIRE(out1.size()==1);
+  REQUIRE(out1.front().firstInputSample==0);
+  REQUIRE(wakeLog.count()==0);
+
+  // Immediately submit frame 2 with zero delay after finishFrame(): because
+  // lastActivity_ reflects worker completion rather than delayed parent drain,
+  // wakeIfIdle() must fire op=4 before submitting frame 2.
+  process->begin(block2,8);
+  const auto out2=process->finishFrame();
+  REQUIRE(out2.size()==1);
+  REQUIRE(out2.front().firstInputSample==8);
+  REQUIRE(out2.front().channels[0]==std::vector<std::complex<float>>(4,{-3.0f,4.5f}));
+  REQUIRE(wakeLog.count()==1);
+
+  // An immediate back-to-back frame 3 must not trigger a spurious wake.
+  process->begin(block3,16);
+  const auto out3=process->finishFrame();
+  REQUIRE(out3.size()==1);
+  REQUIRE(out3.front().firstInputSample==16);
+  REQUIRE(wakeLog.count()==1);
+  process.reset();
+}
+
+TEST_CASE("small aliased-mapping config encodes two leased output slots unambiguously")
+{
+  // 2 channels * 8 maxInput = 128 B input; 1 lane decimation=4 => 2 samples * 2 ch = 32 B output.
+  // Both 1-slot (160 B) and 2-slot (192 B) data regions round up to 192 B (+4096 B trailer = 4288 B).
+  // Explicit Header::outputSlots must still admit slot 1 while slot 0 lease is held.
+  unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+  unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,4,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+  auto process=blah2::wideband_gpu::createLeasedProcess(config,"mock",options);
+  auto* leased=dynamic_cast<blah2::wideband_gpu::LeasedOutputBackend*>(process.get());
+  REQUIRE(leased!=nullptr);
+  REQUIRE(leased->supportsLeasedOutput());
+
+  const FloatChannels block0(2,std::vector<std::complex<float>>(8,{1.25f,-2.5f}));
+  const FloatChannels block1(2,std::vector<std::complex<float>>(8,{7.5f,3.25f}));
+  process->begin(block0,0);
+  auto lease0=leased->finishLeasedFrame();
+  REQUIRE(lease0.size()==1);
+  REQUIRE(lease0[0].firstInputSample==0);
+  const auto& ch0A=std::get<blah2::iq::BorrowedSamples::FloatChannels>(lease0[0].samples.channels);
+  REQUIRE(ch0A.size()==2);
+  REQUIRE(ch0A[0].size()==2);
+  REQUIRE(ch0A[0][0]==std::complex<float>(1.25f,-2.5f));
+
+  // Keep lease0 (slot 0) alive while submitting and finishing frame 2 into slot 1.
+  process->begin(block1,8);
+  auto lease1=leased->finishLeasedFrame();
+  REQUIRE(lease1.size()==1);
+  REQUIRE(lease1[0].firstInputSample==8);
+  const auto& ch1A=std::get<blah2::iq::BorrowedSamples::FloatChannels>(lease1[0].samples.channels);
+  REQUIRE(ch1A.size()==2);
+  REQUIRE(ch1A[0].size()==2);
+  REQUIRE(ch1A[0][0]==std::complex<float>(7.5f,3.25f));
+  // Verify slot 0 data remained intact and did not alias slot 1.
+  REQUIRE(ch0A[0][0]==std::complex<float>(1.25f,-2.5f));
+  REQUIRE(ch0A[0].data()!=ch1A[0].data());
+  lease0.clear();
+  lease1.clear();
+  process.reset();
+}
+
+TEST_CASE("no-dispatch empty and too-short frames preserve prior GPU idle timestamp")
+{
+  struct WakeLog {
+    std::string path;
+    WakeLog(){
+      char tmpl[]="/tmp/vw-wideband-nodisp-XXXXXX";
+      const int fd=mkstemp(tmpl);
+      REQUIRE(fd>=0);
+      close(fd);
+      path=tmpl;
+    }
+    ~WakeLog(){
+      unsetenv("VW_MOCK_WIDEBAND_WAKE_LOG");
+      if(!path.empty())std::remove(path.c_str());
+    }
+    unsigned count()const{
+      std::ifstream in(path);
+      std::string line;unsigned n=0;
+      while(std::getline(in,line))if(line=="WAKE")++n;
+      return n;
+    }
+  } wakeLog;
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_WAKE_LOG",wakeLog.path.c_str(),1)==0);
+  unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+  unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+
+  // 1 lane decimation=4: real work -> empty frame at ~0.65*idleWakeMs -> real work
+  // at ~1.3*idleWakeMs must still wake before the final real frame; same for a
+  // non-empty 1-sample frame that produces zero output and submits no GPU work.
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,4,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+  options.idleWakeMs=120;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+
+  const FloatChannels realA(2,std::vector<std::complex<float>>(8,{1.0f,-2.0f}));
+  const FloatChannels emptyBlock(2);
+  const FloatChannels shortNoOut(2,std::vector<std::complex<float>>(1,{0.5f,0.5f}));
+  const FloatChannels realB(2,std::vector<std::complex<float>>(8,{3.0f,4.0f}));
+  const FloatChannels realC(2,std::vector<std::complex<float>>(8,{-5.0f,6.0f}));
+
+  // Scenario 1: real work -> empty frame (n=0) before threshold -> real work past threshold.
+  const auto outA=process->process(realA,0);
+  REQUIRE(outA.size()==1);
+  REQUIRE(outA[0].channels[0].size()==2);
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outEmpty=process->process(emptyBlock,8);
+  REQUIRE(outEmpty.size()==1);
+  REQUIRE_FALSE(outEmpty[0].hasFirstInputSample);
+  REQUIRE(outEmpty[0].channels[0].empty());
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outB=process->process(realB,8);
+  REQUIRE(outB.size()==1);
+  REQUIRE(outB[0].firstInputSample==8);
+  REQUIRE(outB[0].channels[0]==std::vector<std::complex<float>>(2,{3.0f,4.0f}));
+  REQUIRE(wakeLog.count()==1);
+
+  // Scenario 2: real work -> non-empty too-short no-dispatch frame (first=17, n=1,
+  // decimation=4 => 0 outputs, no GPU fence) before threshold -> real work past threshold.
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outShort=process->process(shortNoOut,17);
+  REQUIRE(outShort.size()==1);
+  REQUIRE_FALSE(outShort[0].hasFirstInputSample);
+  REQUIRE(outShort[0].channels[0].empty());
+  REQUIRE(wakeLog.count()==1);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outC=process->process(realC,20);
+  REQUIRE(outC.size()==1);
+  REQUIRE(outC[0].firstInputSample==20);
+  REQUIRE(outC[0].channels[0]==std::vector<std::complex<float>>(2,{-5.0f,6.0f}));
+  REQUIRE(wakeLog.count()==2);
+  process.reset();
+}
+
+TEST_CASE("incoherent WorkerProgress snapshot never masks idle on zero-output or delayed-finish frames")
+{
+  struct WakeLog {
+    std::string path;
+    WakeLog(){
+      char tmpl[]="/tmp/vw-wideband-incoh-XXXXXX";
+      const int fd=mkstemp(tmpl);
+      REQUIRE(fd>=0);
+      close(fd);
+      path=tmpl;
+    }
+    ~WakeLog(){
+      unsetenv("VW_MOCK_WIDEBAND_WAKE_LOG");
+      unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+      if(!path.empty())std::remove(path.c_str());
+    }
+    unsigned count()const{
+      std::ifstream in(path);
+      std::string line;unsigned n=0;
+      while(std::getline(in,line))if(line=="WAKE")++n;
+      return n;
+    }
+  } wakeLog;
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_WAKE_LOG",wakeLog.path.c_str(),1)==0);
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_FAILURE","incoherent-progress",1)==0);
+  unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+
+  // Mock worker holds WorkerProgress writeSeq odd (1) and sequence mismatched
+  // (999999), forcing all 64 parent snapshot reads to be incoherent. Immutable
+  // Reply::gpuActivityNs must still preserve prior lastActivity_ on a nonempty
+  // zero-output frame and reflect worker completion time across a delayed drain.
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,4,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+  options.idleWakeMs=120;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+
+  const FloatChannels realA(2,std::vector<std::complex<float>>(8,{1.0f,-2.0f}));
+  const FloatChannels shortNoOut(2,std::vector<std::complex<float>>(1,{0.5f,0.5f}));
+  const FloatChannels realB(2,std::vector<std::complex<float>>(8,{3.0f,4.0f}));
+  const FloatChannels realC(2,std::vector<std::complex<float>>(8,{-5.0f,6.0f}));
+
+  // 1. Real frame -> nonempty zero-output frame at 75 ms -> real frame at 150 ms
+  //    must wake before realB despite guaranteed-incoherent WorkerProgress.
+  const auto outA=process->process(realA,0);
+  REQUIRE(outA.size()==1);
+  REQUIRE(outA[0].channels[0].size()==2);
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outShort=process->process(shortNoOut,17);
+  REQUIRE(outShort.size()==1);
+  REQUIRE_FALSE(outShort[0].hasFirstInputSample);
+  REQUIRE(outShort[0].channels[0].empty());
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outB=process->process(realB,20);
+  REQUIRE(outB.size()==1);
+  REQUIRE(outB[0].firstInputSample==20);
+  REQUIRE(outB[0].channels[0]==std::vector<std::complex<float>>(2,{3.0f,4.0f}));
+  REQUIRE(wakeLog.count()==1);
+
+  // 2. Delayed split-frame drain under guaranteed-incoherent WorkerProgress:
+  //    submit realB, sleep 150 ms before finishFrame(), immediately submit realC
+  //    => must wake before realC.
+  process->begin(realB,28);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto outB2=process->finishFrame();
+  REQUIRE(outB2.size()==1);
+  REQUIRE(wakeLog.count()==1);
+
+  process->begin(realC,36);
+  const auto outC=process->finishFrame();
+  REQUIRE(outC.size()==1);
+  REQUIRE(outC[0].firstInputSample==36);
+  REQUIRE(outC[0].channels[0]==std::vector<std::complex<float>>(2,{-5.0f,6.0f}));
+  REQUIRE(wakeLog.count()==2);
   process.reset();
 }

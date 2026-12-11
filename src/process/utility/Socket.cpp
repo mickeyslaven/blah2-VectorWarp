@@ -359,28 +359,20 @@ void Socket::writerLoop() {
     closeQuietly(socket);
 }
 
-void Socket::sendData(const std::string& data) {
-    if (!asyncLive) {
-        asio::error_code ec;
-        if (!sendBounded(data, false, ec))
-            throw asio::system_error(ec ? ec : asio::error::broken_pipe);
-        return;
-    }
-
-    if (data.empty())
-        return;
+Socket::EnqueueResult Socket::enqueueAsyncCommitOnly(const std::string& data) noexcept {
+    if (!asyncLive || data.empty())
+        return EnqueueResult::StoppedOrEmpty;
     if (data.size() > maxPayloadBytes_) {
         droppedOversized_.fetch_add(1, std::memory_order_relaxed);
         droppedFrames_.fetch_add(1, std::memory_order_relaxed);
-        logDrop("oversized", "payload exceeds bounded live output limit");
-        return;
+        return EnqueueResult::DroppedOversized;
     }
 
     bool evicted = false;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         if (stop_.load(std::memory_order_acquire))
-            return;
+            return EnqueueResult::StoppedOrEmpty;
         while (!queue_.empty() &&
                (queue_.size() >= maxQueuedFrames_ || (queuedBytes_ + data.size()) > maxQueuedBytes_)) {
             queuedBytes_ -= queue_.front().size();
@@ -390,9 +382,41 @@ void Socket::sendData(const std::string& data) {
             evicted = true;
         }
         queuedBytes_ += data.size();
-        queue_.push_back(data);
+        try {
+            queue_.push_back(data);
+        } catch (...) {
+            queuedBytes_ -= data.size();
+            droppedFrames_.fetch_add(1, std::memory_order_relaxed);
+            return EnqueueResult::StoppedOrEmpty;
+        }
     }
     queueCv_.notify_one();
-    if (evicted)
+    return evicted ? EnqueueResult::EnqueuedWithOverwrite : EnqueueResult::SentOrEnqueued;
+}
+
+void Socket::logEnqueueDrop(EnqueueResult result) {
+    if (result == EnqueueResult::DroppedOversized)
+        logDrop("oversized", "payload exceeds bounded live output limit");
+    else if (result == EnqueueResult::EnqueuedWithOverwrite)
         logDrop("backpressure_overwrite");
+}
+
+void Socket::sendData(const std::string& data) {
+    if (!asyncLive) {
+        asio::error_code ec;
+        if (!sendBounded(data, false, ec))
+            throw asio::system_error(ec ? ec : asio::error::broken_pipe);
+        return;
+    }
+
+    const auto result = enqueueAsyncCommitOnly(data);
+    logEnqueueDrop(result);
+}
+
+void Socket::clearQueued() noexcept {
+    if (!asyncLive)
+        return;
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    queue_.clear();
+    queuedBytes_ = 0;
 }

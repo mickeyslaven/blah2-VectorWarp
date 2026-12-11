@@ -42,6 +42,7 @@
 #include "process/conditioning/FrontendPlan.h"
 #include "process/detection/DopplerRidgeAdmission.h"
 #include "process/spectrum/SpectrumAnalyser.h"
+#include "process/spectrum/AsyncSpectrumPublisher.h"
 #include "process/tracker/Tracker.h"
 #include "process/tracker/TrackerDiagnosticsJson.h"
 #include "process/utility/Socket.h"
@@ -1016,6 +1017,7 @@ try
   if (state) capture->set_replay(loop, replayFile, replayFormat,
     legacyReplayBlockSamples, replayProvenanceMode, replayStartSample, blah2::replay_gpu_qualification::enabled());
   blah2::RecordingProvenance replayIdentityProvenance;
+  std::unique_ptr<blah2::RecordingReader> preopenedReplayReader;
   std::optional<std::array<double,3>> geographicRx, geographicTx;
   const auto coordinates = [](const rapidjson::Value& site) {
     return std::array<double,3>{site["latitude"].GetDouble(), site["longitude"].GetDouble(), site["altitude"].GetDouble()};
@@ -1026,8 +1028,8 @@ try
     options.expectedRecordingSha256 = replayRecordingHash;
     options.expectedAcquisitionSha256 = replayAcquisitionHash;
     try {
-      blah2::RecordingReader identity(replayFile, options);
-      replayIdentityProvenance = identity.provenance();
+      preopenedReplayReader = std::make_unique<blah2::RecordingReader>(replayFile, options);
+      replayIdentityProvenance = preopenedReplayReader->provenance();
     } catch (const std::exception& error) {
       capture->processing_error(error.what());
       if (!capture->publish_status(ip_capture, port_capture))
@@ -1430,6 +1432,7 @@ try
       throw std::invalid_argument("Exact acquisition qualification requires require_exact:true and trusted lowercase SHA-256 identities");
     capture->require_exact_replay_acquisition(recordingHash, acquisitionHash);
   }
+  if (preopenedReplayReader) capture->adopt_replay_reader(std::move(preopenedReplayReader));
   if (!state && tree["capture"].has_child("aircraft_clips")) {
     bool enabled = false;
     double preSeconds = 0, postSeconds = 0;
@@ -2934,6 +2937,39 @@ try
       const uint64_t multiSpectrumStride = std::max<uint64_t>(1,
         static_cast<uint64_t>(std::ceil(10.0 / tCpi)));
       uint64_t multiSpectrumFrame = 0;
+      std::unique_ptr<blah2::spectrum::AsyncSpectrumPublisher> multiSpectrumPublisher;
+      if (multiIlluminatorEnabled && spectrumAnalyser && !fixedSourceEpoch) {
+        const bool floatSpectrumCapture = nativeFloatGpuCapture && !pairedCpiQueue;
+        blah2::spectrum::AsyncSpectrumPublisher::Options spectrumOpts{};
+        spectrumOpts.reserveFloatBuffer = floatSpectrumCapture;
+        spectrumOpts.reserveDoubleBuffer = !floatSpectrumCapture;
+        spectrumOpts.nonBlockingSink = socket_iqdata && socket_iqdata->isAsyncLive();
+        spectrumOpts.maxWorkers = 1u;
+        spectrumOpts.onInvalidate = [&]() {
+          if (socket_iqdata) socket_iqdata->clearQueued();
+        };
+        if (spectrumOpts.nonBlockingSink) {
+          spectrumOpts.commitEnqueue = [&](const std::string& payload) -> int {
+            return socket_iqdata
+              ? static_cast<int>(socket_iqdata->enqueueAsyncCommitOnly(payload))
+              : static_cast<int>(Socket::EnqueueResult::StoppedOrEmpty);
+          };
+        }
+        try {
+          multiSpectrumPublisher = std::make_unique<blah2::spectrum::AsyncSpectrumPublisher>(
+            *spectrumAnalyser, nSamples,
+            [&](const std::string& payload) {
+              if (socket_iqdata) socket_iqdata->sendData(payload);
+            },
+            std::move(spectrumOpts));
+        } catch (const std::exception& error) {
+          std::cerr << "[Spectrum] Optional async spectrum publisher unavailable ("
+                    << error.what() << "); continuing radar without UI spectrum\n";
+          multiSpectrumPublisher.reset();
+        }
+      }
+      bool hasLastSpectrumEpoch = false;
+      uint64_t lastSpectrumEpoch = 0;
       const uint64_t multiFullMapStride = std::max<uint64_t>(1,
         static_cast<uint64_t>(std::ceil(2.0 / tCpi)));
       uint64_t multiMapFrame = 0;
@@ -3432,9 +3468,6 @@ try
               captureHostReceiptDriftPpm, captureHostReceiptAnchors);
           const uint64_t frameTimestampMs = blah2::event_time_milliseconds(
             eventTime, time[0] / 1000);
-          const auto attachEventTime = [&](std::string json) {
-            return blah2::annotate_event_time(std::move(json), eventTime);
-          };
           if (extractedInputGeneration != inputGeneration || qualificationGap)
           {
             if(blah2::replay_gpu_qualification::clutterActive())
@@ -3486,6 +3519,8 @@ try
             multiFallbackInputSample = 0;
             multiSpectrumFrame = 0;
             multiMapFrame = 0;
+            if (multiSpectrumPublisher) multiSpectrumPublisher->invalidateEpoch();
+            hasLastSpectrumEpoch = false;
             blah2::replay_gpu_qualification::event("history-reset");
           }
           // Advance every accepted input frame, including metadata outages
@@ -3564,6 +3599,7 @@ try
             }
             automaticRolesPending = false;
             if (anyRoleChanged) {
+              if (multiSpectrumPublisher) multiSpectrumPublisher->invalidateEpoch();
               std::cout << "[AutomaticInputRoles] rebinding pipeline for dynamically selected reference channels\n";
               std::atomic<bool> rebindDone{false};
               std::thread rebindDrain;
@@ -3645,6 +3681,12 @@ try
             // transient backlog become permanent or fill the input queue.
             const bool recoveringBacklog = maximumCaptureBacklog >
               uint64_t(nSamples) * 2;
+            if (multiSpectrumPublisher && captureSamplePositionAvailable) {
+              if (hasLastSpectrumEpoch && captureEpoch != lastSpectrumEpoch)
+                multiSpectrumPublisher->invalidateEpoch();
+              hasLastSpectrumEpoch = true;
+              lastSpectrumEpoch = captureEpoch;
+            }
             const bool spectrumCadence =
               (multiSpectrumFrame++ % multiSpectrumStride) == 0;
             const bool fullMapCadence =
@@ -3662,15 +3704,18 @@ try
             // Spectrum publication is intentionally slower than radar CPI
             // processing because it is a UI-only product.
             if(profileCycle)profileRecord.time[4]=std::chrono::steady_clock::now();
-            // In directFloatCapture mode, defer spectrum folding to overlap
-            // asynchronously with GPU radar execution so capture_prepare never
-            // takes a 20+ ms synchronous CPU stall every 20 CPIs.
+            // Offload optional UI reference spectrum onto the persistent
+            // AsyncSpectrumPublisher worker so radar CPIs never block on
+            // folding, JSON serialization, or thread teardown. Direct float
+            // capture swaps its owned staging vector after finishCurrent();
+            // FP64 capture submits a bounded owned copy here.
             const bool deferMultiSpectrum = multiIlluminatorEnabled &&
               publishSpectrum && directFloatCapture;
-            if (multiIlluminatorEnabled && publishSpectrum && !deferMultiSpectrum) {
-              spectrumAnalyser->process(captureData[referenceChannel].get());
-              socket_iqdata->sendData(attachEventTime(
-                captureData[referenceChannel]->to_json(frameTimestampMs)));
+            if (multiIlluminatorEnabled && publishSpectrum && !deferMultiSpectrum &&
+                multiSpectrumPublisher) {
+              multiSpectrumPublisher->trySubmitCopy(
+                captureData[referenceChannel]->sample_view(),
+                frameTimestampMs, eventTime, captureEpoch);
             }
             if(profileCycle)profileRecord.time[5]=std::chrono::steady_clock::now();
             std::vector<const std::deque<std::complex<double>>*>
@@ -3696,6 +3741,7 @@ try
                 drainMultiPublications();
                 resetMultiRadar();
                 multiPipelineState.input_epoch_reset();
+                if (multiSpectrumPublisher) multiSpectrumPublisher->invalidateEpoch();
                 multiGpuChannelizer=std::move(replacement);
                 multiGpuQualifier=std::move(qualifier);
                 multiGpuQualified=false;
@@ -3763,7 +3809,13 @@ try
               std::milli>(pipelineStart - residentWholeStart).count();
             const auto channelizerStart = pipelineStart;
             bool splitScheduled=false,splitFinished=false,
-              haveChannelized=false;
+              haveChannelized=false,currentCaptureFaulted=false;
+            const auto submitDeferredSpectrum = [&] {
+              if (!deferMultiSpectrum || currentCaptureFaulted || !multiSpectrumPublisher) return;
+              multiSpectrumPublisher->trySubmitSwap(
+                multiGpuStagingInput[referenceChannel],
+                frameTimestampMs, eventTime, captureEpoch);
+            };
             std::optional<blah2::multi_illuminator::PendingSubmission> splitSubmission;
             std::optional<blah2::multi_illuminator::PublicationContext>
               publication;
@@ -3805,6 +3857,7 @@ try
               multiPipelineState.runtime_fallback(reason,
                 [&] { multiChannelizer->reset(); },
                 [&] { drainMultiPublications(); resetMultiRadar(); });
+              if (multiSpectrumPublisher) multiSpectrumPublisher->invalidateEpoch();
             };
             const auto qualifyGpu = [&](const std::vector<
                 blah2::wideband_gpu::LaneOutput>& gpu,
@@ -3843,6 +3896,7 @@ try
               multiPipelineState.runtime_fallback(reason,
                 [&] { multiChannelizer->reset(); },
                 [&] { drainMultiPublications(); resetMultiRadar(); });
+              if (multiSpectrumPublisher) multiSpectrumPublisher->invalidateEpoch();
               return false;
             };
             if(multiPendingPublication.has_value()){
@@ -3937,6 +3991,7 @@ try
                 queueCurrent(std::move(current),currentPublication(channelizerMs,
                   qualificationFrame,gpuExecuted,cpuExecuted));
               } catch (const blah2::RecoverableCpiFault& fault) {
+                currentCaptureFaulted = true;
                 std::cerr << "[Channelizer] Isolated recoverable CPI fault: " << fault.what() << '\n';
                 if (multiChannelizer) multiChannelizer->reset();
                 if (!haveChannelized) {
@@ -3957,6 +4012,7 @@ try
                 queueCurrent(std::move(current),currentPublication(channelizerMs,
                   false,false,true));
               } catch (const blah2::RecoverableCpiFault& fault) {
+                currentCaptureFaulted = true;
                 std::cerr << "[Channelizer] Isolated recoverable CPI fault: " << fault.what() << '\n';
                 if (multiChannelizer) multiChannelizer->reset();
                 if (!haveChannelized) {
@@ -4006,12 +4062,14 @@ try
                 multiPendingPublication.store(std::move(next),currentPublication(
                   channelizerMs,qualificationFrame,gpuExecuted,cpuExecuted));
               } catch (const blah2::RecoverableCpiFault& fault) {
+                currentCaptureFaulted = true;
                 std::cerr << "[Channelizer] Isolated recoverable CPI fault during split finish: "
                           << fault.what() << '\n';
                 if (multiChannelizer) multiChannelizer->reset();
               }
             };
             if(!haveChannelized){finishCurrent();
+              submitDeferredSpectrum();
               timing->processing_evidence_outcome("warmup");
               time.clear();
               std::fill(consumerClaimedSamples.begin(),
@@ -4026,21 +4084,6 @@ try
             const auto radarStart=PipelineClock::now();
             if(profileCycle){profileRecord.time[8]=radarStart;
               profileRecord.publishedFirst=publication->captureFirst;}
-            struct AsyncSpectrumGuard {
-              std::future<std::string> future;
-              ~AsyncSpectrumGuard() { if (future.valid()) future.wait(); }
-            } asyncSpectrum;
-            if (deferMultiSpectrum) {
-              asyncSpectrum.future = std::async(std::launch::async,
-                [sa = spectrumAnalyser.get(),
-                 &samples = multiGpuStagingInput[referenceChannel],
-                 iq = captureData[referenceChannel].get(),
-                 ts = frameTimestampMs,
-                 &attachEventTime]() -> std::string {
-                  sa->process(samples, iq);
-                  return attachEventTime(iq->to_json(ts));
-                });
-            }
             auto frames = processMultiFrames(std::move(channelized), *publication);
             const auto framePublications = multiProductPublications.snapshotsFor(frames);
             if (profileCycle && !framePublications.empty())
@@ -4080,8 +4123,6 @@ try
               const auto& framePublication = multiProductPublications.at(frame.publicationSequence);
               publishRadarFrame(frame, framePublication, product.map, product.detections, product.tracks);
             }
-            if (asyncSpectrum.future.valid())
-              socket_iqdata->sendData(asyncSpectrum.future.get());
             const auto outputEnd=PipelineClock::now();
             if(profileCycle)profileRecord.time[11]=outputEnd;
             const auto milliseconds=[](auto end,auto start){return std::chrono::duration<double,std::milli>(end-start).count();};
@@ -4124,6 +4165,7 @@ try
             }, finishCurrent);
             const auto pipelineEnd=PipelineClock::now();
             if(profileCycle)profileRecord.time[12]=pipelineEnd;
+            submitDeferredSpectrum();
             time.clear();
             std::fill(consumerClaimedSamples.begin(),
               consumerClaimedSamples.end(), 0);
@@ -4150,6 +4192,10 @@ try
       if (state && timing->completed_processing_cycles() > publishedProcessingCycles) {
         socket_timing->sendData(timing->to_json(true));
         publishedProcessingCycles = timing->completed_processing_cycles();
+      }
+      if (multiSpectrumPublisher) {
+        if (state) multiSpectrumPublisher->drain();
+        multiSpectrumPublisher->stop();
       }
     } catch (const std::exception& error) {
       if(bool(fixedSourceEpoch)||residentMode)fixedPublicationFailed=true;

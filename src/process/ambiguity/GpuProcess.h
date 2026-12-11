@@ -13,6 +13,9 @@ struct GpuProcessOptions {
   std::string argument;
   unsigned startupMs = 30000;
   unsigned frameMs = 5000;
+  // Re-warm/resume idle discrete GPUs before charging the per-frame deadline
+  // (e.g. Linux runtime PM D3cold autosuspend after 5 s idle). Zero disables.
+  unsigned idleWakeMs = 3000;
   // Pre-touch and execute/reset one maximum-size capture; tests may disable it.
   bool warmup = true;
   // Live capture ignores inherited transport/clutter profiler settings.

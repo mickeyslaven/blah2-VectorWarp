@@ -99,6 +99,7 @@ public:
   ~RecordingReader();
   const RecordingMetadata& metadata() const;
   const RecordingProvenance& provenance() const;
+  void validateReplayOptions(const ReplayOptions& options);
   bool read(IqBlock& samples);
   void rewind();
   void seek(uint64_t sample);
