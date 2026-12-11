@@ -240,7 +240,7 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
     uint64_t bytes=0;char device[96]{};};
   struct LaneWire{uint64_t frequency=100000000;uint32_t decimation=2,taps=9;double center=0;};
   struct Frame{uint32_t tag=magic,op=1,samples=8,reserved=0;uint64_t sequence=1,first=0;};
-  struct Reply{uint32_t tag=magic,status=0,lanes=0;uint64_t sequence=0;
+  struct Reply{uint32_t tag=magic,status=0,lanes=0,reserved=0;uint64_t sequence=0,gpuActivityNs=0;
     uint32_t samples[blah2::wideband_gpu::maxLanes]{};
     uint64_t first[blah2::wideband_gpu::maxLanes]{};
     uint8_t has[blah2::wideband_gpu::maxLanes]{};char reason[256]{},device[256]{};};
@@ -1209,6 +1209,92 @@ TEST_CASE("no-dispatch empty and too-short frames preserve prior GPU idle timest
   const auto outC=process->process(realC,20);
   REQUIRE(outC.size()==1);
   REQUIRE(outC[0].firstInputSample==20);
+  REQUIRE(outC[0].channels[0]==std::vector<std::complex<float>>(2,{-5.0f,6.0f}));
+  REQUIRE(wakeLog.count()==2);
+  process.reset();
+}
+
+TEST_CASE("incoherent WorkerProgress snapshot never masks idle on zero-output or delayed-finish frames")
+{
+  struct WakeLog {
+    std::string path;
+    WakeLog(){
+      char tmpl[]="/tmp/vw-wideband-incoh-XXXXXX";
+      const int fd=mkstemp(tmpl);
+      REQUIRE(fd>=0);
+      close(fd);
+      path=tmpl;
+    }
+    ~WakeLog(){
+      unsetenv("VW_MOCK_WIDEBAND_WAKE_LOG");
+      unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+      if(!path.empty())std::remove(path.c_str());
+    }
+    unsigned count()const{
+      std::ifstream in(path);
+      std::string line;unsigned n=0;
+      while(std::getline(in,line))if(line=="WAKE")++n;
+      return n;
+    }
+  } wakeLog;
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_WAKE_LOG",wakeLog.path.c_str(),1)==0);
+  REQUIRE(setenv("VW_MOCK_WIDEBAND_FAILURE","incoherent-progress",1)==0);
+  unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+
+  // Mock worker holds WorkerProgress writeSeq odd (1) and sequence mismatched
+  // (999999), forcing all 64 parent snapshot reads to be incoherent. Immutable
+  // Reply::gpuActivityNs must still preserve prior lastActivity_ on a nonempty
+  // zero-output frame and reflect worker completion time across a delayed drain.
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,4,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+  options.idleWakeMs=120;
+  auto process=blah2::wideband_gpu::createProcess(config,"mock",options);
+
+  const FloatChannels realA(2,std::vector<std::complex<float>>(8,{1.0f,-2.0f}));
+  const FloatChannels shortNoOut(2,std::vector<std::complex<float>>(1,{0.5f,0.5f}));
+  const FloatChannels realB(2,std::vector<std::complex<float>>(8,{3.0f,4.0f}));
+  const FloatChannels realC(2,std::vector<std::complex<float>>(8,{-5.0f,6.0f}));
+
+  // 1. Real frame -> nonempty zero-output frame at 75 ms -> real frame at 150 ms
+  //    must wake before realB despite guaranteed-incoherent WorkerProgress.
+  const auto outA=process->process(realA,0);
+  REQUIRE(outA.size()==1);
+  REQUIRE(outA[0].channels[0].size()==2);
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outShort=process->process(shortNoOut,17);
+  REQUIRE(outShort.size()==1);
+  REQUIRE_FALSE(outShort[0].hasFirstInputSample);
+  REQUIRE(outShort[0].channels[0].empty());
+  REQUIRE(wakeLog.count()==0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const auto outB=process->process(realB,20);
+  REQUIRE(outB.size()==1);
+  REQUIRE(outB[0].firstInputSample==20);
+  REQUIRE(outB[0].channels[0]==std::vector<std::complex<float>>(2,{3.0f,4.0f}));
+  REQUIRE(wakeLog.count()==1);
+
+  // 2. Delayed split-frame drain under guaranteed-incoherent WorkerProgress:
+  //    submit realB, sleep 150 ms before finishFrame(), immediately submit realC
+  //    => must wake before realC.
+  process->begin(realB,28);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto outB2=process->finishFrame();
+  REQUIRE(outB2.size()==1);
+  REQUIRE(wakeLog.count()==1);
+
+  process->begin(realC,36);
+  const auto outC=process->finishFrame();
+  REQUIRE(outC.size()==1);
+  REQUIRE(outC[0].firstInputSample==36);
   REQUIRE(outC[0].channels[0]==std::vector<std::complex<float>>(2,{-5.0f,6.0f}));
   REQUIRE(wakeLog.count()==2);
   process.reset();

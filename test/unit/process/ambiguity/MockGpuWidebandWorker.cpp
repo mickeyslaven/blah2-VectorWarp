@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <thread>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -15,8 +16,61 @@ constexpr uint32_t magic=0x42574703;
 struct Header{uint32_t tag=magic,inputRate=0,channels=0,maxInput=0,lanes=0,traceFrames=0,outputSlots=1,reserved=0;uint64_t bytes=0;char device[96]{};};
 struct LaneWire{uint64_t frequency=0;uint32_t decimation=0,taps=0;double center=0;};
 struct Frame{uint32_t tag=magic,op=1,samples=0,reserved=0;uint64_t sequence=0,first=0;};
-struct Reply{uint32_t tag=magic,status=0,lanes=0;uint64_t sequence=0;uint32_t samples[blah2::wideband_gpu::maxLanes]{};uint64_t first[blah2::wideband_gpu::maxLanes]{};uint8_t has[blah2::wideband_gpu::maxLanes]{};char reason[256]{};char device[256]{};};
+struct Reply{uint32_t tag=magic,status=0,lanes=0,reserved=0;uint64_t sequence=0,gpuActivityNs=0;uint32_t samples[blah2::wideband_gpu::maxLanes]{};uint64_t first[blah2::wideband_gpu::maxLanes]{};uint8_t has[blah2::wideband_gpu::maxLanes]{};char reason[256]{};char device[256]{};};
+uint64_t nowMonotonicNs(){return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+void logMockWake(){if(const char* path=std::getenv("VW_MOCK_WIDEBAND_WAKE_LOG");path&&*path){if(FILE* out=std::fopen(path,"a")){std::fputs("WAKE\n",out);std::fclose(out);}}}
 void readAll(void* data,size_t bytes){auto*p=static_cast<char*>(data);while(bytes){auto n=read(3,p,bytes);if(n<=0)_exit(9);p+=n;bytes-=size_t(n);}}
+int incoherentProgressWorker(){
+  Header h;readAll(&h,sizeof(h));
+  std::vector<uint32_t> decimation;
+  for(uint32_t i=0;i<h.lanes;++i){
+    LaneWire w;readAll(&w,sizeof(w));decimation.push_back(w.decimation);
+    std::vector<double> taps(w.taps);readAll(taps.data(),taps.size()*sizeof(double));
+  }
+  auto* mapped=static_cast<unsigned char*>(mmap(nullptr,h.bytes,PROT_READ|PROT_WRITE,MAP_SHARED,4,0));
+  if(mapped==MAP_FAILED)_exit(15);
+  // Deliberately hold WorkerProgress writeSeq odd (1) and sequence mismatched
+  // (999999) for the entire session so all 64 parent snapshot reads fail.
+  if(h.bytes>=4096){
+    auto* words=reinterpret_cast<uint64_t*>(mapped+(h.bytes-4096));
+    words[0]=1ULL; // odd writeSeq => guaranteed incoherent snapshot
+    words[1]=999999ULL; // mismatched sequence
+  }
+  Reply ready;ready.lanes=h.lanes;std::strcpy(ready.device,"mock-incoherent");
+  send(3,&ready,sizeof(ready),MSG_NOSIGNAL);
+  auto* shared=reinterpret_cast<std::complex<float>*>(mapped);
+  const uint64_t inputEl=uint64_t(h.channels)*h.maxInput;
+  for(;;){
+    Frame frame;
+    if(read(3,&frame,sizeof(frame))!=ssize_t(sizeof(frame)))break;
+    if(frame.op==2)break;
+    if(frame.op==4){
+      logMockWake();
+      Reply r;r.sequence=frame.sequence;r.lanes=h.lanes;r.gpuActivityNs=nowMonotonicNs();
+      send(3,&r,sizeof(r),MSG_NOSIGNAL);
+      continue;
+    }
+    Reply response;response.sequence=frame.sequence;response.lanes=h.lanes;
+    uint64_t totalOut=0;
+    uint64_t outOffset=0;
+    for(uint32_t lane=0;lane<h.lanes;++lane){
+      const uint32_t remainder=uint32_t(frame.first%decimation[lane]),first=remainder?decimation[lane]-remainder:0;
+      const uint32_t count=first<frame.samples?1+(frame.samples-1-first)/decimation[lane]:0;
+      response.samples[lane]=count;response.has[lane]=count!=0;
+      response.first[lane]=count?frame.first+first:0;
+      totalOut+=count;
+      for(uint32_t ch=0;ch<h.channels;++ch){
+        for(uint32_t s=0;s<count;++s)
+          shared[inputEl+outOffset+ch*count+s]=shared[uint64_t(ch)*h.maxInput+first+s*decimation[lane]];
+      }
+      outOffset+=uint64_t(count)*h.channels;
+    }
+    response.gpuActivityNs=(frame.samples>0&&totalOut>0)?nowMonotonicNs():0ULL;
+    send(3,&response,sizeof(response),MSG_NOSIGNAL);
+  }
+  munmap(mapped,h.bytes);
+  return 0;
+}
 int customWorker(const std::string& mode){Header h;readAll(&h,sizeof(h));std::vector<uint32_t> decimation;for(uint32_t i=0;i<h.lanes;++i){LaneWire w;readAll(&w,sizeof(w));decimation.push_back(w.decimation);std::vector<double> taps(w.taps);readAll(taps.data(),taps.size()*sizeof(double));}Reply ready;ready.lanes=h.lanes;std::strcpy(ready.device,"mock-custom");send(3,&ready,sizeof(ready),0);Frame frame;readAll(&frame,sizeof(frame));Reply response;response.sequence=frame.sequence;response.lanes=h.lanes;for(uint32_t lane=0;lane<h.lanes;++lane){const uint32_t remainder=uint32_t(frame.first%decimation[lane]),first=remainder?decimation[lane]-remainder:0;response.samples[lane]=first<frame.samples?1+(frame.samples-1-first)/decimation[lane]:0;response.has[lane]=response.samples[lane]!=0;response.first[lane]=response.has[lane]?frame.first+first:0;}if(mode=="partial"){send(3,&response,sizeof(response)/2,0);std::this_thread::sleep_for(std::chrono::milliseconds(250));return 0;}if(mode=="partial-closed"){send(3,&response,sizeof(response)/2,0);return 0;}if(mode=="closed"){return 0;}if(mode=="error-reply"){response.status=1;std::strcpy(response.reason,"Mock wideband backend failed");send(3,&response,sizeof(response),0);return 0;}if(mode=="malformed-count")++response.samples[0];else if(mode=="malformed-first")++response.first[0];else if(mode=="malformed-has")response.has[0]=2;else if(mode=="malformed-total")response.samples[0]=UINT32_MAX;send(3,&response,sizeof(response),0);return 0;}
 }
 
@@ -112,7 +166,7 @@ int main(){
   }
   if(std::getenv("VW_MOCK_WIDEBAND_CLOSED_STD"))
     for(int fd=0;fd<3;++fd){errno=0;if(fcntl(fd,F_GETFD)!=-1||errno!=EBADF)return 12;}
-  const char* raw=std::getenv("VW_MOCK_WIDEBAND_FAILURE");const std::string mode=raw?raw:"";if(mode=="startup-hang")std::this_thread::sleep_for(std::chrono::milliseconds(250));if(mode=="startup-crash")_exit(8);if(mode=="partial"||mode=="partial-closed"||mode=="closed"||mode=="error-reply"||mode.rfind("malformed-",0)==0)return customWorker(mode);
+  const char* raw=std::getenv("VW_MOCK_WIDEBAND_FAILURE");const std::string mode=raw?raw:"";if(mode=="incoherent-progress")return incoherentProgressWorker();if(mode=="startup-hang")std::this_thread::sleep_for(std::chrono::milliseconds(250));if(mode=="startup-crash")_exit(8);if(mode=="partial"||mode=="partial-closed"||mode=="closed"||mode=="error-reply"||mode.rfind("malformed-",0)==0)return customWorker(mode);
   if(mode=="legacy-reply"){
     Header header;readAll(&header,sizeof(header));
     for(uint32_t i=0;i<header.lanes;++i){

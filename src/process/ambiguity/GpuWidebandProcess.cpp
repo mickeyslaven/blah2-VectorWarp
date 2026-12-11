@@ -36,7 +36,7 @@ constexpr uint32_t magic=0x42574703; // v3: shared worker progress trailer + exp
 struct Header{uint32_t tag=magic,inputRate=0,channels=0,maxInput=0,lanes=0,traceFrames=0,outputSlots=1,reserved=0;uint64_t bytes=0;char device[96]{};};
 struct LaneWire{uint64_t frequency=0;uint32_t decimation=0,taps=0;double center=0;};
 struct Frame{uint32_t tag=magic,op=1,samples=0,reserved=0;uint64_t sequence=0,first=0;};
-struct Reply{uint32_t tag=magic,status=0,lanes=0;uint64_t sequence=0;uint32_t samples[maxLanes]{};uint64_t first[maxLanes]{};uint8_t has[maxLanes]{};char reason[256]{},device[256]{};};
+struct Reply{uint32_t tag=magic,status=0,lanes=0,reserved=0;uint64_t sequence=0,gpuActivityNs=0;uint32_t samples[maxLanes]{};uint64_t first[maxLanes]{};uint8_t has[maxLanes]{};char reason[256]{},device[256]{};};
 constexpr uint64_t progressTrailerBytes=4096;
 inline uint64_t monotonicNs()noexcept{
   return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -54,7 +54,6 @@ struct alignas(64) WorkerProgress{
   std::atomic<uint32_t> currentStep{0};
   std::atomic<uint32_t> lastCompletedStep{0};
   std::atomic<uint32_t> workerPid{0};
-  std::atomic<uint32_t> reportsGpuStages{0};
   std::atomic<uint64_t> detailA{0};
   std::atomic<uint64_t> detailB{0};
   std::atomic<uint64_t> stepNs[uint32_t(WorkerStep::step_count)]{};
@@ -107,7 +106,6 @@ struct WorkerProgressSnapshot{
   uint32_t currentStep=0;
   uint32_t lastCompletedStep=0;
   uint32_t workerPid=0;
-  uint32_t reportsGpuStages=0;
   uint64_t detailA=0;
   uint64_t detailB=0;
   uint64_t stepNs[uint32_t(WorkerStep::step_count)]{};
@@ -126,7 +124,6 @@ static WorkerProgressSnapshot readProgressSnapshot(const WorkerProgress* p)noexc
     out.currentStep=p->currentStep.load(std::memory_order_relaxed);
     out.lastCompletedStep=p->lastCompletedStep.load(std::memory_order_relaxed);
     out.workerPid=p->workerPid.load(std::memory_order_relaxed);
-    out.reportsGpuStages=p->reportsGpuStages.load(std::memory_order_relaxed);
     out.detailA=p->detailA.load(std::memory_order_relaxed);
     out.detailB=p->detailB.load(std::memory_order_relaxed);
     for(uint32_t i=0;i<uint32_t(WorkerStep::step_count);++i)
@@ -589,28 +586,16 @@ class Process final:public Backend,public LeasedOutputBackend{
     out.push_back(std::move(o));
   }
   const auto completed=TraceClock::now();
-  // A split-frame caller may drain a completed reply long after the GPU
-  // finished, and an empty or too-short frame may return without submitting
-  // GPU work. Stamp lastActivity_ only when actual GPU activity occurred (from
-  // the sequence-matched worker completion time bounded to [pendingBegin_,
-  // completed], falling back conservatively to pendingBegin_), and preserve the
-  // prior timestamp on a proven no-dispatch frame so idle time is never hidden.
-  const auto snap=readProgressSnapshot(progressView());
-  const bool matched=snap.coherent&&snap.sequence==pendingSequence_;
-  const bool noDispatch=pendingDispatch_.inputSamples==0||
-    (matched&&snap.reportsGpuStages&&snap.stepNs[uint32_t(WorkerStep::gpu_fence_done)]==0)||
-    (matched&&!snap.reportsGpuStages&&pendingDispatch_.outputElements==0);
-  if(!noDispatch){
+  // Confirmed GPU activity is published immutably in Reply::gpuActivityNs before
+  // the worker sends the reply, so it cannot race with post-send WorkerProgress
+  // updates. Preserve the prior lastActivity_ whenever gpuActivityNs == 0 (empty,
+  // too-short, or proven no-dispatch frames) so idle time is never masked.
+  if(r.gpuActivityNs!=0){
     auto activityAt=pendingBegin_;
-    if(matched){
-      const uint64_t gpuDoneNs=snap.stepNs[uint32_t(WorkerStep::gpu_fence_done)];
-      const uint64_t replyNs=snap.stepNs[uint32_t(WorkerStep::reply_send_begin)];
-      const uint64_t workerDoneNs=snap.reportsGpuStages?gpuDoneNs:(gpuDoneNs?gpuDoneNs:replyNs);
-      const uint64_t beginNs=monotonicNs(pendingBegin_);
-      const uint64_t endNs=monotonicNs(completed);
-      if(workerDoneNs>=beginNs&&workerDoneNs<=endNs)
-        activityAt=std::chrono::steady_clock::time_point(std::chrono::nanoseconds(workerDoneNs));
-    }
+    const uint64_t beginNs=monotonicNs(pendingBegin_);
+    const uint64_t endNs=monotonicNs(completed);
+    if(r.gpuActivityNs>=beginNs&&r.gpuActivityNs<=endNs)
+      activityAt=std::chrono::steady_clock::time_point(std::chrono::nanoseconds(r.gpuActivityNs));
     lastActivity_=activityAt;
   }
   timing_.workerMs=traceMilliseconds(completed,pendingBegin_);
@@ -830,9 +815,10 @@ int runWorker(const Factory&factory)
       reinterpret_cast<unsigned char*>(shared)+progressOffset(plan,outputSlots));
     progress->workerPid.store(uint32_t(getpid()),std::memory_order_release);
     backend=factory(c,h.device);
+    bool reportsStages=false;
     if(auto* reporter=dynamic_cast<StageProgressBackend*>(backend.get())){
       reporter->setProgressHook(&workerProgressHook,progress);
-      progress->reportsGpuStages.store(1u,std::memory_order_release);
+      reportsStages=true;
     }
     Reply ready;ready.lanes=h.lanes;
     std::strncpy(ready.device,backend->deviceName().c_str(),sizeof(ready.device)-1);
@@ -884,6 +870,12 @@ int runWorker(const Factory&factory)
       copyWorkerOutput(*backend,c,view,expected,
         shared+inputElements(c)+f.reserved*plan.layout().outputElements,r,
         (trace||profile)?&traceTiming:nullptr,progress);
+      if(f.samples==0)
+        r.gpuActivityNs=0;
+      else if(reportsStages)
+        r.gpuActivityNs=progress->stepNs[uint32_t(WorkerStep::gpu_fence_done)].load(std::memory_order_relaxed);
+      else
+        r.gpuActivityNs=expected.outputElements?monotonicNs():0ULL;
       progress->record(WorkerStep::reply_send_begin,sizeof(r),0,false);
       io(3,&r,sizeof(r),true);
       progress->record(WorkerStep::reply_send_done,sizeof(r),0,true);
