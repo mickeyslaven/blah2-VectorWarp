@@ -18,6 +18,8 @@
 #include <mutex>
 #include <rapidjson/document.h>
 #include <rapidjson/memorystream.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -131,24 +133,23 @@ uint64_t decimal(const rapidjson::Value& object,const char* name) {
   } catch(const std::exception&) { fail(std::string("Recording provenance has invalid ")+name); }
   return 0;
 }
-// Strip only insignificant JSON whitespace outside strings on already-validated
-// JSON so whitespace-reformatted v2 sidecars preserve original numeric lexemes.
-std::string compact_json_tokens(const std::string& raw) {
-  std::string out;
-  out.reserve(raw.size());
-  bool inString = false, escaped = false;
-  for (unsigned char c : raw) {
-    if (inString) {
-      out.push_back(static_cast<char>(c));
-      if (escaped) escaped = false;
-      else if (c == '\\') escaped = true;
-      else if (c == '"') inString = false;
-    } else if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
-      out.push_back(static_cast<char>(c));
-      if (c == '"') inString = true;
-    }
+// Canonicalize validated JSON strings, keys, and whitespace with RapidJSON's
+// Writer while preserving original numeric lexemes verbatim across platforms.
+struct RawNumberWriter : rapidjson::Writer<rapidjson::StringBuffer> {
+  using rapidjson::Writer<rapidjson::StringBuffer>::Writer;
+  bool RawNumber(const char* text, rapidjson::SizeType length, bool) {
+    return RawValue(text, length, rapidjson::kNumberType);
   }
-  return out;
+};
+std::string canonical_json_preserving_numbers(const std::string& raw) {
+  rapidjson::StringBuffer buffer;
+  RawNumberWriter writer(buffer);
+  rapidjson::MemoryStream input(raw.data(), raw.size());
+  rapidjson::Reader reader;
+  constexpr unsigned flags = rapidjson::kParseNumbersAsStringsFlag | rapidjson::kParseIterativeFlag;
+  if (!reader.Parse<flags>(input, writer) || input.Tell() != raw.size() || !writer.IsComplete())
+    fail("Recording provenance receiverDetails is invalid JSON");
+  return {buffer.GetString(), buffer.GetSize()};
 }
 // Acquisition and provenance hashes pin original JSON value bytes rather than
 // reserialization: decimal formatting can differ across platforms for equal
@@ -315,7 +316,7 @@ RecordingProvenance read_provenance(const std::string& path,
   const auto detailsJson=bytes.member("receiverDetails");
   if(detailsJson.empty() || detailsJson.front()!='{' || detailsJson.back()!='}')
     fail("Recording provenance receiverDetails span is invalid");
-  const auto expectedConfiguration=fnv1a64(compact_json_tokens(detailsJson)+
+  const auto expectedConfiguration=fnv1a64(canonical_json_preserving_numbers(detailsJson)+
     "|"+std::to_string(metadata.channels)+"|"+std::to_string(metadata.sampleRate)+"|"+
     std::to_string(metadata.frequency));
   if(result.configurationFingerprint!=expectedConfiguration)

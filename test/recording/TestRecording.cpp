@@ -946,6 +946,44 @@ void provenance_fingerprint_portable_tests(const std::filesystem::path& director
     require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
       "Portable v2 provenance rejected whitespace-reformatted valid Linux B210 receiverDetails");
   }
+  // Equivalent JSON string and key escapes (e.g. \u0042210 == B210, escaped key
+  // names, escaped space \u0020) decode identically and remain accepted under the
+  // original Linux fingerprint, while escapes decoding to a different value fail.
+  {
+    auto escapedEquiv = linuxB210Details;
+    const auto boardAt = escapedEquiv.find(R"("motherboard":"B210")");
+    require(boardAt != std::string::npos, "Missing B210 motherboard");
+    escapedEquiv.replace(boardAt, std::strlen(R"("motherboard":"B210")"),
+      R"("mother\u0062oard":"\u0042210")");
+    const auto subdevAt = escapedEquiv.find(R"("subdevices":"A:A A:B")");
+    require(subdevAt != std::string::npos, "Missing B210 subdevices");
+    escapedEquiv.replace(subdevAt, std::strlen(R"("subdevices":"A:A A:B")"),
+      R"("subdevices":"A:A\u0020A:B")");
+    save(envelope(escapedEquiv, linuxFp));
+    RecordingReader reader(path, options);
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
+      "Portable v2 provenance rejected equivalent JSON string/key escapes in receiverDetails");
+  }
+  {
+    auto escapedTamper = linuxB210Details;
+    const auto boardAt = escapedTamper.find(R"("motherboard":"B210")");
+    require(boardAt != std::string::npos, "Missing B210 motherboard");
+    escapedTamper.replace(boardAt, std::strlen(R"("motherboard":"B210")"),
+      R"("motherboard":"\u0043210")");
+    save(envelope(escapedTamper, linuxFp));
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted unicode escape decoding to a different receiverDetails value");
+  }
+  {
+    auto escapedSpaceTamper = linuxB210Details;
+    const auto subdevAt = escapedSpaceTamper.find(R"("subdevices":"A:A A:B")");
+    require(subdevAt != std::string::npos, "Missing B210 subdevices");
+    escapedSpaceTamper.replace(subdevAt, std::strlen(R"("subdevices":"A:A A:B")"),
+      R"("subdevices":"A:A\u0020\u0020A:B")");
+    save(envelope(escapedSpaceTamper, linuxFp));
+    rejects([&] { RecordingReader invalid(path, options); },
+      "Provenance accepted unicode-escaped extra space inside receiverDetails string");
+  }
   // 3. Value, field, and in-string whitespace tamper inside receiverDetails.
   {
     auto gainTamper = linuxB210Details;

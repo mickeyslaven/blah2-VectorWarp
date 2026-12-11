@@ -24656,49 +24656,49 @@
       "changes": {
         "context_characters:build-integration/contracts": [
           2058248,
-          2059749
+          2060097
         ],
         "context_characters:capture-recording": [
           252003,
-          253704
+          254052
         ],
         "context_characters:production": [
           10470453,
-          10471907
+          10472255
         ],
         "context_lines:build-integration/contracts": [
           41150,
-          41190
+          41191
         ],
         "context_lines:capture-recording": [
           5221,
-          5265
+          5266
         ],
         "context_lines:production": [
           194996,
-          195029
+          195030
         ],
         "context_tokens:build-integration/contracts": [
           507047,
-          507472
+          507508
         ],
         "context_tokens:capture-recording": [
           62100,
-          62564
+          62600
         ],
         "context_tokens:production": [
           2646739,
-          2647117
+          2647153
         ],
         "lines:src": [
           81728,
-          81761
+          81762
         ]
       },
-      "cleanup_plan": "Keep v2 provenance configuration fingerprint validation on the single shared JsonObjectBytes raw-token extractor plus lexical-only whitespace compaction without introducing any normalized-hash fallback, artificial nesting cap, or duplicate JSON parser.",
+      "cleanup_plan": "Keep v2 provenance configuration fingerprint validation on the single shared JsonObjectBytes raw-token extractor plus RapidJSON RawNumberWriter canonicalization without introducing any normalized-hash fallback, artificial nesting cap, or duplicate JSON lexer.",
       "owner": "mickeyslaven",
-      "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes to hash lexically compacted original receiverDetails JSON tokens, preserving whitespace-reformatted v2 sidecars and deep writer/reader nesting alignment while rejecting nested duplicate keys and real tampering, and using full-precision iterative parsing in Source::recording_provenance_locked.",
-      "rejected_reuse": "Reparsing and re-emitting receiverDetails via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; rejecting insignificant JSON whitespace broke prior v2 readability; adding a re-serialized fallback would weaken raw-byte tamper detection."
+      "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes and canonicalizing validated receiverDetails strings, keys, and whitespace via RapidJSON Reader/Writer with kParseNumbersAsStringsFlag and RawValue so original numeric lexemes survive verbatim, preserving whitespace and equivalent-escape compatibility and deep writer/reader nesting alignment while rejecting duplicate keys and real tampering, and using full-precision iterative parsing in Source::recording_provenance_locked.",
+      "rejected_reuse": "Reparsing and re-emitting receiverDetails doubles via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; stripping whitespace lexically did not canonicalize equivalent JSON string/key escapes such as \\u0042210; adding a re-serialized double fallback would weaken tamper detection."
     }
   ],
   "context_snapshot": {
