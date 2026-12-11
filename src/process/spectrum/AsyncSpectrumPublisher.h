@@ -13,11 +13,13 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace blah2::spectrum {
@@ -29,14 +31,18 @@ namespace blah2::spectrum {
 // Linearizable epoch-invalidation commit boundary:
 //   `commitMutex_` serializes ONLY:
 //     (1) `invalidateEpoch()` (generation increment + non-blocking queue eviction),
-//     (2) atomic generation verification + non-blocking commit into the receiving
-//         queue (directly into a non-blocking sink when `nonBlockingSink == true`,
-//         or into the bounded 1-slot `outbox_` drained asynchronously by `sender_`
-//         when `nonBlockingSink == false`).
-//   Neither spectrum folding/JSON serialization nor slow/blocking socket I/O ever
-//   executes while `commitMutex_` is held, so `invalidateEpoch()` is always O(1)
-//   and never blocks the CPI thread on slow socket I/O. Once `invalidateEpoch()`
-//   returns, no older-epoch payload can be newly committed/enqueued.
+//     (2) atomic generation verification + commit-only receiving queue mutation
+//         (either `commitEnqueue` / `publish_` when `nonBlockingSink == true`, or
+//         bounded 1-slot `outbox_` insertion when `nonBlockingSink == false`).
+//   Neither spectrum folding/JSON serialization, slow/blocking socket I/O, nor
+//   drop logging (`afterCommit`) ever executes while `commitMutex_` is held, so
+//   `invalidateEpoch()` and `stop()` never wait on slow display I/O or stderr.
+//
+// Allocation safety:
+//   Fallible job metadata copies are staged into a heap-allocated `Job` BEFORE
+//   reserving `busy_` or swapping the caller's staging buffer, and handed to the
+//   worker thread by noexcept `std::unique_ptr<Job>` move. Allocation failures
+//   never escape onto the radar CPI thread or terminate a worker thread.
 class AsyncSpectrumPublisher {
 public:
   struct FrameMetadata {
@@ -64,6 +70,13 @@ public:
     std::function<void()> onInvalidate{};
     std::function<void()> beforeCommitHook{};
     std::function<std::thread(std::function<void()>)> threadFactory{};
+    // Optional commit-only enqueue (executed under commitMutex_) and deferred
+    // post-commit action such as drop logging (executed outside commitMutex_).
+    std::function<int(const std::string&)> commitEnqueue{};
+    std::function<void(int)> afterCommit{};
+    // Optional fault-injection hook invoked during fallible job staging before
+    // buffer swap or job reservation.
+    std::function<void()> beforeStageJobHook{};
   };
 
   using PublishFn = std::function<void(const std::string&)>;
@@ -77,9 +90,12 @@ public:
       maxWorkers_(options.maxWorkers),
       onInvalidate_(std::move(options.onInvalidate)),
       beforeCommitHook_(std::move(options.beforeCommitHook)),
+      commitEnqueue_(std::move(options.commitEnqueue)),
+      afterCommit_(std::move(options.afterCommit)),
+      beforeStageJobHook_(std::move(options.beforeStageJobHook)),
       scratchIq_(sampleCount)
   {
-    if (sampleCount_ == 0 || !publish_)
+    if (sampleCount_ == 0 || (!publish_ && !(nonBlockingSink_ && commitEnqueue_)))
       throw std::invalid_argument("Invalid async spectrum publisher configuration");
     const auto spawnThread = [&](std::function<void()> entry) -> std::thread {
       if (options.threadFactory) return options.threadFactory(std::move(entry));
@@ -102,7 +118,7 @@ public:
   AsyncSpectrumPublisher(SpectrumAnalyser& analyser, uint32_t sampleCount,
     PublishFn publish, bool reserveFloatBuffer = false, uint32_t maxWorkers = 1u)
     : AsyncSpectrumPublisher(analyser, sampleCount, std::move(publish),
-        Options{reserveFloatBuffer, false, false, maxWorkers, {}, {}, {}})
+        Options{reserveFloatBuffer, false, false, maxWorkers, {}, {}, {}, {}, {}, {}})
   {}
 
   AsyncSpectrumPublisher(const AsyncSpectrumPublisher&) = delete;
@@ -110,26 +126,45 @@ public:
 
   ~AsyncSpectrumPublisher() { stop(); }
 
-  // O(1) ownership handoff for native float staging: swaps callerBuffer with
-  // the publisher's bounded owned spare buffer when idle. Never mutates or
-  // borrows callerBuffer once returned; skips immediately when busy.
+  // O(1) ownership handoff for native float staging: stages fallible metadata
+  // first, then swaps callerBuffer with the publisher's bounded owned spare
+  // buffer when idle. Allocation failures leave callerBuffer untouched and
+  // return false without throwing onto the radar CPI thread.
   bool trySubmitSwap(std::vector<std::complex<float>>& callerBuffer,
     const FrameMetadata& metadata)
   {
     if (callerBuffer.size() < sampleCount_)
       throw std::invalid_argument("Not enough float samples for async reference spectrum");
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_.load(std::memory_order_acquire) || busy_) {
+        ++skippedBusy_;
+        return false;
+      }
+    }
+
+    auto staged = stageJob(Job::Kind::Float, metadata);
+    if (!staged) return false;
+
     std::unique_lock<std::mutex> lock(mutex_);
     if (stopping_.load(std::memory_order_acquire) || busy_) {
       ++skippedBusy_;
       return false;
     }
     const std::size_t required = callerBuffer.size();
-    if (activeFloat_.size() != required)
-      activeFloat_.resize(required);
+    if (activeFloat_.size() != required) {
+      try {
+        activeFloat_.resize(required);
+      } catch (...) {
+        ++processErrors_;
+        return false;
+      }
+    }
+    // Noexcept installation from here onward.
     callerBuffer.swap(activeFloat_);
-    job_ = Job{Job::Kind::Float, metadata, generation_.load(std::memory_order_acquire)};
+    staged->generation = generation_.load(std::memory_order_acquire);
+    pendingJob_ = std::move(staged);
     busy_ = true;
-    hasJob_ = true;
     ++submitted_;
     lock.unlock();
     cv_.notify_one();
@@ -142,7 +177,17 @@ public:
   {
     if (samples.size() < sampleCount_)
       throw std::invalid_argument("Not enough float samples for async reference spectrum");
-    uint64_t jobGeneration = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_.load(std::memory_order_acquire) || busy_) {
+        ++skippedBusy_;
+        return false;
+      }
+    }
+
+    auto staged = stageJob(Job::Kind::Float, metadata);
+    if (!staged) return false;
+
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (stopping_.load(std::memory_order_acquire) || busy_) {
@@ -150,14 +195,19 @@ public:
         return false;
       }
       busy_ = true;
-      jobGeneration = generation_.load(std::memory_order_acquire);
+      staged->generation = generation_.load(std::memory_order_acquire);
     }
     PrepareGuard guard(*this);
-    if (activeFloat_.size() != sampleCount_)
-      activeFloat_.resize(sampleCount_);
-    std::copy_n(samples.data(), sampleCount_, activeFloat_.data());
-    guard.disarm();
-    return commitPreparedJob(Job::Kind::Float, metadata, jobGeneration);
+    try {
+      if (activeFloat_.size() != sampleCount_)
+        activeFloat_.resize(sampleCount_);
+      std::copy_n(samples.data(), sampleCount_, activeFloat_.data());
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++processErrors_;
+      return false;
+    }
+    return commitPreparedJob(std::move(staged), guard);
   }
 
   // Bounded copy handoff for FP64 capture storage using segmented copy_to().
@@ -165,7 +215,17 @@ public:
   {
     if (samples.size() < sampleCount_)
       throw std::invalid_argument("Not enough FP64 samples for async reference spectrum");
-    uint64_t jobGeneration = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_.load(std::memory_order_acquire) || busy_) {
+        ++skippedBusy_;
+        return false;
+      }
+    }
+
+    auto staged = stageJob(Job::Kind::Double, metadata);
+    if (!staged) return false;
+
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (stopping_.load(std::memory_order_acquire) || busy_) {
@@ -173,19 +233,24 @@ public:
         return false;
       }
       busy_ = true;
-      jobGeneration = generation_.load(std::memory_order_acquire);
+      staged->generation = generation_.load(std::memory_order_acquire);
     }
     PrepareGuard guard(*this);
-    if (activeDouble_.size() != sampleCount_)
-      activeDouble_.resize(sampleCount_);
-    samples.copy_to(activeDouble_.data(), sampleCount_);
-    guard.disarm();
-    return commitPreparedJob(Job::Kind::Double, metadata, jobGeneration);
+    try {
+      if (activeDouble_.size() != sampleCount_)
+        activeDouble_.resize(sampleCount_);
+      samples.copy_to(activeDouble_.data(), sampleCount_);
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++processErrors_;
+      return false;
+    }
+    return commitPreparedJob(std::move(staged), guard);
   }
 
-  // Linearizable, non-blocking epoch invalidation: never waits on analysis or
-  // slow socket I/O. Evicts any un-dispatched payload queued in the commit
-  // boundary so no old-epoch frame can be committed after this call returns.
+  // Linearizable, non-blocking epoch invalidation: never waits on analysis,
+  // slow socket I/O, or drop logging. Evicts any un-dispatched payload queued
+  // in the commit boundary so no old-epoch frame can be committed after return.
   void invalidateEpoch() noexcept
   {
     bool evictedOutbox = false;
@@ -220,7 +285,7 @@ public:
     std::unique_lock<std::mutex> lock(mutex_);
     cvDone_.wait(lock, [this] {
       if (stopping_.load(std::memory_order_acquire)) return true;
-      if (busy_ || hasJob_) return false;
+      if (busy_ || pendingJob_ != nullptr) return false;
       std::lock_guard<std::mutex> commitLock(commitMutex_);
       return !outbox_.has_value() && !sending_;
     });
@@ -291,43 +356,54 @@ private:
     bool armed_ = true;
   };
 
-  bool commitPreparedJob(Job::Kind kind, const FrameMetadata& metadata,
-    uint64_t jobGeneration)
+  std::unique_ptr<Job> stageJob(Job::Kind kind, const FrameMetadata& metadata) noexcept
+  {
+    try {
+      if (beforeStageJobHook_) beforeStageJobHook_();
+      return std::make_unique<Job>(Job{kind, metadata, 0});
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++processErrors_;
+      return nullptr;
+    }
+  }
+
+  bool commitPreparedJob(std::unique_ptr<Job> staged, PrepareGuard& guard) noexcept
   {
     std::unique_lock<std::mutex> lock(mutex_);
     const bool stopping = stopping_.load(std::memory_order_acquire);
-    if (stopping || jobGeneration != generation_.load(std::memory_order_acquire)) {
+    if (stopping || staged->generation != generation_.load(std::memory_order_acquire)) {
       if (!stopping) ++suppressedStale_;
-      busy_ = false;
-      lock.unlock();
-      cvDone_.notify_all();
+      // Leave guard armed so destructor clears busy_ and notifies cvDone_.
       return false;
     }
-    job_ = Job{kind, metadata, jobGeneration};
-    hasJob_ = true;
+    // Noexcept installation; disarm rollback guard only after ownership transfer.
+    pendingJob_ = std::move(staged);
     ++submitted_;
+    guard.disarm();
     lock.unlock();
     cv_.notify_one();
     return true;
   }
 
-  void workerLoop()
+  void workerLoop() noexcept
   {
     while (true) {
-      Job job{};
+      std::unique_ptr<Job> job;
       {
         std::unique_lock<std::mutex> lock(mutex_);
         cv_.wait(lock, [this] {
-          return stopping_.load(std::memory_order_acquire) || hasJob_;
+          return stopping_.load(std::memory_order_acquire) || pendingJob_ != nullptr;
         });
         if (stopping_.load(std::memory_order_acquire)) break;
-        job = job_;
-        hasJob_ = false;
+        // Noexcept unique_ptr move: zero allocation/copy on worker handoff.
+        job = std::move(pendingJob_);
       }
 
+      const uint64_t jobGeneration = job->generation;
       const auto isStaleUnlocked = [&]() noexcept {
         return stopping_.load(std::memory_order_acquire) ||
-          job.generation != generation_.load(std::memory_order_acquire);
+          jobGeneration != generation_.load(std::memory_order_acquire);
       };
 
       bool processed = false;
@@ -336,11 +412,13 @@ private:
       bool publishError = false;
       bool committedToOutbox = false;
       bool replacedOutbox = false;
+      bool runAfterCommit = false;
+      int commitCode = 0;
       std::string payload;
 
       if (!stale) {
         try {
-          if (job.kind == Job::Kind::Float) {
+          if (job->kind == Job::Kind::Float) {
             analyser_.process(activeFloat_, &scratchIq_, maxWorkers_);
           } else {
             analyser_.process(activeDouble_, &scratchIq_, maxWorkers_);
@@ -348,8 +426,10 @@ private:
           processed = true;
         } catch (const std::exception& error) {
           processError = true;
-          std::cerr << "[Spectrum] Background spectrum analysis failed: "
-                    << error.what() << '\n';
+          try {
+            std::cerr << "[Spectrum] Background spectrum analysis failed: "
+                      << error.what() << '\n';
+          } catch (...) {}
         } catch (...) {
           processError = true;
         }
@@ -360,12 +440,14 @@ private:
         if (!stale) {
           try {
             payload = blah2::annotate_event_time(
-              scratchIq_.to_json(job.metadata.timestampMs),
-              job.metadata.eventTime);
+              scratchIq_.to_json(job->metadata.timestampMs),
+              job->metadata.eventTime);
           } catch (const std::exception& error) {
             processError = true;
-            std::cerr << "[Spectrum] Background spectrum formatting failed: "
-                      << error.what() << '\n';
+            try {
+              std::cerr << "[Spectrum] Background spectrum formatting failed: "
+                        << error.what() << '\n';
+            } catch (...) {}
           } catch (...) {
             processError = true;
           }
@@ -383,33 +465,51 @@ private:
       if (processed && !processError && !stale) {
         std::lock_guard<std::mutex> commitLock(commitMutex_);
         if (stopping_.load(std::memory_order_acquire) ||
-            job.generation != generation_.load(std::memory_order_acquire)) {
+            jobGeneration != generation_.load(std::memory_order_acquire)) {
           stale = true;
         } else if (nonBlockingSink_) {
-          // Linearization point for non-blocking receiving queues (e.g. asyncLive Socket):
-          // enqueue executes atomically with the generation check under commitMutex_.
+          // Linearization point for non-blocking receiving queues:
+          // commit-only queue mutation executes atomically with the generation
+          // check under commitMutex_; drop logging runs outside commitMutex_.
           try {
-            publish_(payload);
+            if (commitEnqueue_) {
+              commitCode = commitEnqueue_(payload);
+              runAfterCommit = static_cast<bool>(afterCommit_);
+            } else {
+              publish_(payload);
+            }
           } catch (const std::exception& error) {
             publishError = true;
-            std::cerr << "[Spectrum] Background spectrum publish failed: "
-                      << error.what() << '\n';
+            try {
+              std::cerr << "[Spectrum] Background spectrum publish failed: "
+                        << error.what() << '\n';
+            } catch (...) {}
           } catch (...) {
             publishError = true;
           }
         } else {
-          // Linearization point for blocking transports: atomic enqueue into the
-          // bounded 1-slot outbox under commitMutex_. Slow I/O runs on sender_
-          // outside commitMutex_.
+          // Linearization point for blocking transports: atomic enqueue into
+          // the bounded 1-slot outbox under commitMutex_. Slow I/O runs on
+          // sender_ outside commitMutex_.
           replacedOutbox = outbox_.has_value();
-          outbox_.emplace(CommittedPayload{std::move(payload), job.generation});
+          outbox_.emplace(CommittedPayload{std::move(payload), jobGeneration});
           committedToOutbox = true;
+        }
+      }
+
+      // Deferred post-commit work (e.g. stderr drop logging) runs strictly
+      // outside commitMutex_ so invalidateEpoch() and stop() never wait on it.
+      if (runAfterCommit) {
+        try {
+          afterCommit_(commitCode);
+        } catch (...) {
         }
       }
 
       if (committedToOutbox)
         senderCv_.notify_one();
 
+      job.reset();
       {
         std::lock_guard<std::mutex> lock(mutex_);
         if (replacedOutbox) ++skippedBusy_;
@@ -423,7 +523,7 @@ private:
     }
   }
 
-  void senderLoop()
+  void senderLoop() noexcept
   {
     while (true) {
       std::string payload;
@@ -434,7 +534,7 @@ private:
           return stopping_.load(std::memory_order_acquire) || outbox_.has_value();
         });
         if (stopping_.load(std::memory_order_acquire)) break;
-        auto item = std::move(*outbox_);
+        CommittedPayload item = std::move(*outbox_);
         outbox_.reset();
         if (item.generation != generation_.load(std::memory_order_acquire)) {
           stale = true;
@@ -458,8 +558,10 @@ private:
         publish_(payload);
       } catch (const std::exception& error) {
         publishError = true;
-        std::cerr << "[Spectrum] Background spectrum publish failed: "
-                  << error.what() << '\n';
+        try {
+          std::cerr << "[Spectrum] Background spectrum publish failed: "
+                    << error.what() << '\n';
+        } catch (...) {}
       } catch (...) {
         publishError = true;
       }
@@ -484,6 +586,9 @@ private:
   uint32_t maxWorkers_ = 1u;
   std::function<void()> onInvalidate_;
   std::function<void()> beforeCommitHook_;
+  std::function<int(const std::string&)> commitEnqueue_;
+  std::function<void(int)> afterCommit_;
+  std::function<void()> beforeStageJobHook_;
   IqData scratchIq_;
   std::vector<std::complex<float>> activeFloat_;
   std::vector<std::complex<double>> activeDouble_;
@@ -497,9 +602,8 @@ private:
   std::atomic<uint64_t> generation_{0};
   std::atomic<bool> stopping_{false};
   bool busy_ = false;
-  bool hasJob_ = false;
   bool sending_ = false;
-  Job job_{};
+  std::unique_ptr<Job> pendingJob_;
   std::optional<CommittedPayload> outbox_;
 
   uint64_t submitted_ = 0;

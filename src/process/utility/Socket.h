@@ -97,11 +97,23 @@ public:
     /// @return Void.
     ~Socket();
 
+    enum class EnqueueResult {
+        SentOrEnqueued = 0,
+        EnqueuedWithOverwrite = 1,
+        DroppedOversized = 2,
+        StoppedOrEmpty = 3
+    };
+
     /// @brief Send one complete frame within a single absolute deadline.
     /// In asyncLive mode, enqueues into bounded memory without blocking or throwing.
     /// @param data String of complete data to send.
     /// @return Void.
     void sendData(const std::string& data);
+
+    /// @brief Commit-only non-blocking enqueue for asyncLive mode without stderr logging.
+    /// Safe to invoke inside a brief commit lock; call logEnqueueDrop(result) outside the lock.
+    EnqueueResult enqueueAsyncCommitOnly(const std::string& data) noexcept;
+    void logEnqueueDrop(EnqueueResult result);
 
     bool isAsyncLive() const noexcept { return asyncLive; }
     void clearQueued() noexcept;

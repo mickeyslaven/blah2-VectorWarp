@@ -2948,6 +2948,17 @@ try
         spectrumOpts.onInvalidate = [&]() {
           if (socket_iqdata) socket_iqdata->clearQueued();
         };
+        if (spectrumOpts.nonBlockingSink) {
+          spectrumOpts.commitEnqueue = [&](const std::string& payload) -> int {
+            return socket_iqdata
+              ? static_cast<int>(socket_iqdata->enqueueAsyncCommitOnly(payload))
+              : static_cast<int>(Socket::EnqueueResult::StoppedOrEmpty);
+          };
+          spectrumOpts.afterCommit = [&](int resultCode) {
+            if (socket_iqdata)
+              socket_iqdata->logEnqueueDrop(static_cast<Socket::EnqueueResult>(resultCode));
+          };
+        }
         try {
           multiSpectrumPublisher = std::make_unique<blah2::spectrum::AsyncSpectrumPublisher>(
             *spectrumAnalyser, nSamples,

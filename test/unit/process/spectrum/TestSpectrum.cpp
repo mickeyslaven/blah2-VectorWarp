@@ -578,6 +578,137 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
         std::move(failFirstOpts)),
       std::system_error);
   }
+
+  SECTION("Blocked drop logger outside commit lock never delays invalidateEpoch or queue eviction")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto tone0 = makeTone(8.0);
+    const auto tone1 = makeTone(16.0);
+    const auto event0 = makeEventTime(30, 0, count, 1733800050000000000LL);
+    const auto event1 = makeEventTime(30, count, 2 * count, 1733800050500000000LL);
+
+    std::mutex queueMutex;
+    std::deque<std::string> queue;
+    std::promise<void> dropLogEntered;
+    auto dropLogEnteredFuture = dropLogEntered.get_future();
+    std::promise<void> releaseDropLog;
+    auto releaseDropLogFuture = releaseDropLog.get_future().share();
+    std::atomic<int> dropLogCalls{0};
+
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.nonBlockingSink = true;
+    opts.maxWorkers = 1u;
+    opts.onInvalidate = [&]() {
+      std::lock_guard<std::mutex> lock(queueMutex);
+      queue.clear();
+    };
+    opts.commitEnqueue = [&](const std::string& payload) -> int {
+      std::lock_guard<std::mutex> lock(queueMutex);
+      const bool evicted = !queue.empty();
+      if (evicted) queue.pop_front();
+      queue.push_back(payload);
+      return evicted ? 1 : 0;
+    };
+    opts.afterCommit = [&](int code) {
+      if (code == 1) {
+        dropLogCalls.fetch_add(1, std::memory_order_acq_rel);
+        dropLogEntered.set_value();
+        releaseDropLogFuture.wait();
+      }
+    };
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count, nullptr, std::move(opts));
+
+    auto buf0 = tone0;
+    REQUIRE(publisher.trySubmitSwap(buf0, {1733800050000ULL, event0, event0.epoch}));
+    publisher.drain();
+    {
+      std::lock_guard<std::mutex> lock(queueMutex);
+      REQUIRE(queue.size() == 1);
+    }
+
+    // Second frame overwrites the full 1-slot queue and enters the blocked drop logger.
+    auto buf1 = tone1;
+    REQUIRE(publisher.trySubmitSwap(buf1, {1733800050500ULL, event1, event1.epoch}));
+    dropLogEnteredFuture.wait();
+
+    // While the drop logger is held/blocked, invalidateEpoch() MUST return
+    // immediately and evict the receiving queue cleanly.
+    const auto t0 = std::chrono::steady_clock::now();
+    publisher.invalidateEpoch();
+    const double invMs = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(invMs < 50.0);
+    {
+      std::lock_guard<std::mutex> lock(queueMutex);
+      REQUIRE(queue.empty());
+    }
+
+    releaseDropLog.set_value();
+    publisher.drain();
+    publisher.stop();
+    REQUIRE(dropLogCalls.load(std::memory_order_acquire) == 1);
+    REQUIRE(publisher.stats().published == 2);
+  }
+
+  SECTION("One-shot job staging allocation failure leaves caller buffer intact and subsequent submission succeeds")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto tone0 = makeTone(12.0);
+    const auto tone1 = makeTone(-20.0);
+    const auto event0 = makeEventTime(40, 0, count, 1733800060000000000LL);
+    const auto event1 = makeEventTime(40, count, 2 * count, 1733800060500000000LL);
+
+    std::atomic<int> stageCalls{0};
+    std::vector<std::string> published;
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.reserveDoubleBuffer = true;
+    opts.nonBlockingSink = true;
+    opts.maxWorkers = 1u;
+    opts.beforeStageJobHook = [&]() {
+      const int n = stageCalls.fetch_add(1, std::memory_order_acq_rel);
+      if (n == 0 || n == 2) throw std::bad_alloc();
+    };
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [&](const std::string& payload) { published.push_back(payload); },
+      std::move(opts));
+
+    // Float swap path: first staging throws bad_alloc; must return false without
+    // throwing onto radar thread, preserve callerBuffer, and allow next submit.
+    auto floatBuf = tone0;
+    REQUIRE_FALSE(publisher.trySubmitSwap(floatBuf, {1733800060000ULL, event0, event0.epoch}));
+    REQUIRE(floatBuf == tone0);
+    REQUIRE_FALSE(publisher.stats().busy);
+    REQUIRE(publisher.stats().processErrors == 1);
+
+    auto floatBufNext = tone1;
+    REQUIRE(publisher.trySubmitSwap(floatBufNext, {1733800060500ULL, event1, event1.epoch}));
+    publisher.drain();
+    REQUIRE(publisher.stats().published == 1);
+
+    // FP64 copy path: third staging throws bad_alloc; must return false cleanly
+    // and allow subsequent FP64 submission to succeed.
+    IqData iq(count);
+    for (uint32_t i = 0; i < count; ++i) iq.push_back({double(tone0[i].real()), double(tone0[i].imag())});
+    REQUIRE_FALSE(publisher.trySubmitCopy(iq.sample_view(), {1733800061000ULL, event0, event0.epoch}));
+    REQUIRE_FALSE(publisher.stats().busy);
+    REQUIRE(publisher.stats().processErrors == 2);
+
+    REQUIRE(publisher.trySubmitCopy(iq.sample_view(), {1733800061500ULL, event1, event1.epoch}));
+    publisher.drain();
+    publisher.stop();
+
+    const auto stats = publisher.stats();
+    REQUIRE(stats.published == 2);
+    REQUIRE(stats.processErrors == 2);
+    REQUIRE_FALSE(stats.busy);
+    REQUIRE(published.size() == 2);
+  }
 }
 
 // Explicitly selected, bounded benchmark; excluded from ordinary unit runs.
