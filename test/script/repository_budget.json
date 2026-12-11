@@ -24807,6 +24807,66 @@
       "owner": "mickeyslaven",
       "purpose": "Replace Darwin /tmp mkstemp backing in GpuWidebandProcess.cpp with anonymous POSIX shm_open plus immediate shm_unlink and FD_CLOEXEC, validate Darwin page-rounded fstat(4) backing size in runWorker, and close child descriptor 4 immediately after mmap so wideband input IQ never lands on APFS disk storage while preserving descriptor isolation and existing CPU/GPU processing profiles.",
       "rejected_reuse": "Keeping an unlinked mkstemp file under /tmp on Darwin leaves an APFS disk-backed mapping for raw input IQ throughout replay; reusing GpuWorkerTransport.private.h directly was rejected because GpuWidebandProcess owns leased two-slot output views, WorkerProgress trailer diagnostics, and distinct v3 wire framing."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2061736,
+          2061840
+        ],
+        "context_characters:capture-recording": [
+          254052,
+          254535
+        ],
+        "context_characters:ingress-kraken/contracts": [
+          54090,
+          54573
+        ],
+        "context_characters:production": [
+          10474172,
+          10474655
+        ],
+        "context_lines:build-integration/contracts": [
+          41223,
+          41227
+        ],
+        "context_lines:capture-recording": [
+          5266,
+          5284
+        ],
+        "context_lines:ingress-kraken/contracts": [
+          1235,
+          1253
+        ],
+        "context_lines:production": [
+          195070,
+          195088
+        ],
+        "context_tokens:build-integration/contracts": [
+          507910,
+          507937
+        ],
+        "context_tokens:capture-recording": [
+          62600,
+          62723
+        ],
+        "context_tokens:ingress-kraken/contracts": [
+          12921,
+          13044
+        ],
+        "context_tokens:production": [
+          2647630,
+          2647753
+        ],
+        "lines:src": [
+          81802,
+          81820
+        ]
+      },
+      "cleanup_plan": "Keep Darwin F_NOCACHE strictly scoped to RecordingAcquisitionJson::fileDigest via RecordingFileCacheIo::restore RAII while preserving F_NOCACHE on recording writers and ordinary UBC caching/read-ahead on reused replay descriptors.",
+      "owner": "mickeyslaven",
+      "purpose": "Add RecordingFileCacheIo::restore(int fd) to clear Darwin F_NOCACHE and restore F_RDAHEAD, and invoke it via an RAII scope guard in acquisition::fileDigest(int fd) so whole-file integrity hashing on a preopened replay descriptor never leaves F_NOCACHE=1 sticky across subsequent native BLAH2 block header and per-channel playback reads.",
+      "rejected_reuse": "Removing F_NOCACHE from RecordingFileCacheIo::prepare would regress writer cache isolation and allow large whole-file digest passes to evict RAM on 8 GiB Macs; reopening the path for playback would reintroduce a TOCTOU window between digest verification and playback reads."
     }
   ],
   "context_snapshot": {
