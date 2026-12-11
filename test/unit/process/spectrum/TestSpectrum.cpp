@@ -10,6 +10,7 @@
 #include <future>
 #include <mutex>
 #include <random>
+#include <system_error>
 #include <vector>
 #include <algorithm>
 #include <chrono>
@@ -531,6 +532,51 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     REQUIRE(stats.published == 2);
     REQUIRE(stats.suppressedStale == 1);
     REQUIRE(publishedTimestamps == std::vector<uint64_t>{1733800040000ULL, 1733800041000ULL});
+  }
+
+  SECTION("Partial startup thread failure cleanly signals and joins already-started sender thread")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    std::atomic<int> spawns{0};
+    std::atomic<int> publishCalls{0};
+
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.nonBlockingSink = false; // Starts sender_ first, then worker_.
+    opts.maxWorkers = 1u;
+    opts.threadFactory = [&](std::function<void()> entry) -> std::thread {
+      const int idx = spawns.fetch_add(1, std::memory_order_acq_rel);
+      if (idx == 0) {
+        return std::thread(std::move(entry));
+      }
+      throw std::system_error(
+        std::make_error_code(std::errc::resource_unavailable_try_again),
+        "simulated worker thread exhaustion");
+    };
+
+    REQUIRE_THROWS_AS(
+      blah2::spectrum::AsyncSpectrumPublisher(
+        asyncAnalyser, count,
+        [&](const std::string&) { publishCalls.fetch_add(1, std::memory_order_relaxed); },
+        std::move(opts)),
+      std::system_error);
+    REQUIRE(spawns.load(std::memory_order_acquire) == 2);
+    REQUIRE(publishCalls.load(std::memory_order_acquire) == 0);
+
+    // Also verify clean exception propagation when the very first thread throws.
+    blah2::spectrum::AsyncSpectrumPublisher::Options failFirstOpts{};
+    failFirstOpts.nonBlockingSink = true;
+    failFirstOpts.threadFactory = [](std::function<void()>) -> std::thread {
+      throw std::system_error(
+        std::make_error_code(std::errc::resource_unavailable_try_again),
+        "simulated first thread exhaustion");
+    };
+    REQUIRE_THROWS_AS(
+      blah2::spectrum::AsyncSpectrumPublisher(
+        asyncAnalyser, count,
+        [](const std::string&) {},
+        std::move(failFirstOpts)),
+      std::system_error);
   }
 }
 

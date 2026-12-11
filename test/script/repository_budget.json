@@ -24380,7 +24380,7 @@
         ],
         "context_characters:build-integration/contracts": [
           2033331,
-          2056692
+          2056986
         ],
         "context_characters:build-release/contracts": [
           491750,
@@ -24412,15 +24412,15 @@
         ],
         "context_characters:native-runtime": [
           240162,
-          242175
+          242469
         ],
         "context_characters:native-runtime/contracts": [
           347940,
-          364801
+          365164
         ],
         "context_characters:native-spectrum": [
           8922,
-          25919
+          26282
         ],
         "context_characters:native-spectrum/contracts": [
           17452,
@@ -24432,7 +24432,7 @@
         ],
         "context_characters:production": [
           10418314,
-          10464461
+          10465118
         ],
         "context_characters:qualified-private-gpu": [
           1098832,
@@ -24484,7 +24484,7 @@
         ],
         "context_lines:build-integration/contracts": [
           40635,
-          41117
+          41123
         ],
         "context_lines:build-release/contracts": [
           10069,
@@ -24516,15 +24516,15 @@
         ],
         "context_lines:native-runtime": [
           4295,
-          4328
+          4334
         ],
         "context_lines:native-runtime/contracts": [
           7305,
-          7822
+          7832
         ],
         "context_lines:native-spectrum": [
           266,
-          786
+          796
         ],
         "context_lines:native-spectrum/contracts": [
           468,
@@ -24536,7 +24536,7 @@
         ],
         "context_lines:production": [
           193704,
-          194837
+          194853
         ],
         "context_lines:qualified-private-gpu": [
           21090,
@@ -24552,7 +24552,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           501248,
-          506763
+          506822
         ],
         "context_tokens:build-release/contracts": [
           117299,
@@ -24584,15 +24584,15 @@
         ],
         "context_tokens:native-runtime": [
           48170,
-          48404
+          48463
         ],
         "context_tokens:native-runtime/contracts": [
           87993,
-          91556
+          91658
         ],
         "context_tokens:native-spectrum": [
           2260,
-          5849
+          5951
         ],
         "context_tokens:native-spectrum/contracts": [
           4114,
@@ -24604,7 +24604,7 @@
         ],
         "context_tokens:production": [
           2635113,
-          2645459
+          2645620
         ],
         "context_tokens:qualified-private-gpu": [
           317335,
@@ -24628,11 +24628,11 @@
         ],
         "lines:src": [
           80490,
-          81569
+          81585
         ],
         "oversized_bytes:src/blah2.cpp": [
           240162,
-          242175
+          242469
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           186447,
@@ -24640,7 +24640,7 @@
         ],
         "oversized_lines:src/blah2.cpp": [
           4295,
-          4328
+          4334
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           3450,

@@ -63,6 +63,7 @@ public:
     uint32_t maxWorkers = 1u;
     std::function<void()> onInvalidate{};
     std::function<void()> beforeCommitHook{};
+    std::function<std::thread(std::function<void()>)> threadFactory{};
   };
 
   using PublishFn = std::function<void(const std::string&)>;
@@ -80,19 +81,28 @@ public:
   {
     if (sampleCount_ == 0 || !publish_)
       throw std::invalid_argument("Invalid async spectrum publisher configuration");
-    if (options.reserveFloatBuffer)
-      activeFloat_.resize(sampleCount_);
-    if (options.reserveDoubleBuffer)
-      activeDouble_.resize(sampleCount_);
-    if (!nonBlockingSink_)
-      sender_ = std::thread([this] { senderLoop(); });
-    worker_ = std::thread([this] { workerLoop(); });
+    const auto spawnThread = [&](std::function<void()> entry) -> std::thread {
+      if (options.threadFactory) return options.threadFactory(std::move(entry));
+      return std::thread(std::move(entry));
+    };
+    try {
+      if (options.reserveFloatBuffer)
+        activeFloat_.resize(sampleCount_);
+      if (options.reserveDoubleBuffer)
+        activeDouble_.resize(sampleCount_);
+      if (!nonBlockingSink_)
+        sender_ = spawnThread([this] { senderLoop(); });
+      worker_ = spawnThread([this] { workerLoop(); });
+    } catch (...) {
+      stop();
+      throw;
+    }
   }
 
   AsyncSpectrumPublisher(SpectrumAnalyser& analyser, uint32_t sampleCount,
     PublishFn publish, bool reserveFloatBuffer = false, uint32_t maxWorkers = 1u)
     : AsyncSpectrumPublisher(analyser, sampleCount, std::move(publish),
-        Options{reserveFloatBuffer, false, false, maxWorkers, {}, {}})
+        Options{reserveFloatBuffer, false, false, maxWorkers, {}, {}, {}})
   {}
 
   AsyncSpectrumPublisher(const AsyncSpectrumPublisher&) = delete;

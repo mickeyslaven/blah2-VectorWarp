@@ -2948,12 +2948,18 @@ try
         spectrumOpts.onInvalidate = [&]() {
           if (socket_iqdata) socket_iqdata->clearQueued();
         };
-        multiSpectrumPublisher = std::make_unique<blah2::spectrum::AsyncSpectrumPublisher>(
-          *spectrumAnalyser, nSamples,
-          [&](const std::string& payload) {
-            if (socket_iqdata) socket_iqdata->sendData(payload);
-          },
-          std::move(spectrumOpts));
+        try {
+          multiSpectrumPublisher = std::make_unique<blah2::spectrum::AsyncSpectrumPublisher>(
+            *spectrumAnalyser, nSamples,
+            [&](const std::string& payload) {
+              if (socket_iqdata) socket_iqdata->sendData(payload);
+            },
+            std::move(spectrumOpts));
+        } catch (const std::exception& error) {
+          std::cerr << "[Spectrum] Optional async spectrum publisher unavailable ("
+                    << error.what() << "); continuing radar without UI spectrum\n";
+          multiSpectrumPublisher.reset();
+        }
       }
       bool hasLastSpectrumEpoch = false;
       uint64_t lastSpectrumEpoch = 0;
