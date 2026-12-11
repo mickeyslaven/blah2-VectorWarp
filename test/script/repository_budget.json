@@ -24380,7 +24380,7 @@
         ],
         "context_characters:build-integration/contracts": [
           2033331,
-          2054014
+          2054291
         ],
         "context_characters:build-release/contracts": [
           491750,
@@ -24388,7 +24388,7 @@
         ],
         "context_characters:capture-recording": [
           249486,
-          251726
+          252003
         ],
         "context_characters:native-ambiguity": [
           854177,
@@ -24420,7 +24420,7 @@
         ],
         "context_characters:production": [
           10418314,
-          10445115
+          10445392
         ],
         "context_characters:qualified-private-gpu": [
           1098832,
@@ -24436,7 +24436,7 @@
         ],
         "context_lines:build-integration/contracts": [
           40635,
-          41062
+          41068
         ],
         "context_lines:build-release/contracts": [
           10069,
@@ -24444,7 +24444,7 @@
         ],
         "context_lines:capture-recording": [
           5163,
-          5215
+          5221
         ],
         "context_lines:native-ambiguity": [
           16240,
@@ -24476,7 +24476,7 @@
         ],
         "context_lines:production": [
           193704,
-          194269
+          194275
         ],
         "context_lines:qualified-private-gpu": [
           21090,
@@ -24492,7 +24492,7 @@
         ],
         "context_tokens:build-integration/contracts": [
           501248,
-          506356
+          506443
         ],
         "context_tokens:build-release/contracts": [
           117299,
@@ -24500,7 +24500,7 @@
         ],
         "context_tokens:capture-recording": [
           61520,
-          62013
+          62100
         ],
         "context_tokens:native-ambiguity": [
           232060,
@@ -24532,7 +24532,7 @@
         ],
         "context_tokens:production": [
           2635113,
-          2641528
+          2641615
         ],
         "context_tokens:qualified-private-gpu": [
           317335,
@@ -24552,7 +24552,7 @@
         ],
         "lines:src": [
           80490,
-          81001
+          81007
         ],
         "oversized_bytes:src/blah2.cpp": [
           240162,
@@ -24571,10 +24571,10 @@
           3452
         ]
       },
-      "cleanup_plan": "Keep split-stage wideband failure receipts, single-pass RecordingReader reuse with pre-digest stat verification, immutable Reply::gpuActivityNs idle-wake tracking with no-dispatch preservation, explicit v3 Header::outputSlots encoding, live-vs-ordinary-replay resident product-routing symmetry, and production capture-FIFO parity coverage minimal and consolidated without duplicate transport or routing logic.",
+      "cleanup_plan": "Keep split-stage wideband failure receipts, single-pass RecordingReader reuse with pre-digest stat verification and pinned legacyBlockSamples geometry, immutable Reply::gpuActivityNs idle-wake tracking with no-dispatch preservation, explicit v3 Header::outputSlots encoding, live-vs-ordinary-replay resident product-routing symmetry, and production capture-FIFO parity coverage minimal and consolidated without duplicate transport or routing logic.",
       "owner": "mickeyslaven",
-      "purpose": "PR #202: Fix wideband GPU worker diagnostics/idle-wake (split-stage shared-memory progress trailer + failure receipts, single-pass RecordingReader reuse with pre-digest stat check, immutable Reply::gpuActivityNs idle wake preserving prior timestamp on proven no-dispatch frames even across incoherent progress snapshots, explicit v3 Header::outputSlots encoding, null-safe deviceOutput_ direct-ring submit), fix live-vs-ordinary-replay resident product-routing parity, add production capture-FIFO SDR vs ordinary paced ReplayPlayer parity tests, and update v3 wideband contract checks.",
-      "rejected_reuse": "Double SHA-256 hashing forced ~185-200s post-warmup PCI runtime suspend and VRAM eviction before CPI 1, v2 wire magic lacked the shared progress trailer and op=4 wake, inferring outputSlots from 64-byte-rounded mapping bytes aliased 1- and 2-slot small configs, reading mutable WorkerProgress after reply send raced with odd seqlock writes on no-dispatch frames, and direct-SignalBlock tests alone did not exercise the production IqData capture FIFO/staging and ReplayPlayer EOF path."
+      "purpose": "PR #202: Fix wideband GPU worker diagnostics/idle-wake (split-stage shared-memory progress trailer + failure receipts, single-pass RecordingReader reuse with pre-digest stat check and pinned legacy usrp-blocks geometry, immutable Reply::gpuActivityNs idle wake preserving prior timestamp on proven no-dispatch frames even across incoherent progress snapshots, explicit v3 Header::outputSlots encoding, null-safe deviceOutput_ direct-ring submit), fix live-vs-ordinary-replay resident product-routing parity, add production capture-FIFO SDR vs ordinary paced ReplayPlayer parity tests, and update v3 wideband contract checks.",
+      "rejected_reuse": "Double SHA-256 hashing forced ~185-200s post-warmup PCI runtime suspend and VRAM eviction before CPI 1, v2 wire magic lacked the shared progress trailer and op=4 wake, inferring outputSlots from 64-byte-rounded mapping bytes aliased 1- and 2-slot small configs, reading mutable WorkerProgress after reply send raced with odd seqlock writes on no-dispatch frames, mutating impl_->options on revalidation broke pinned legacy usrp-blocks geometry, and direct-SignalBlock tests alone did not exercise the production IqData capture FIFO/staging and ReplayPlayer EOF path."
     }
   ],
   "context_snapshot": {

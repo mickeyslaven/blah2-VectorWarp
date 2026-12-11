@@ -1498,6 +1498,104 @@ int main() try {
       rejects([&] { badCheck->validateReplayOptions(opts); }, "Preopened reader ignored on-disk file mutation");
       std::filesystem::remove(reusePath);
     }
+
+    // Legacy usrp-blocks preopened reuse: pin open-time legacyBlockSamples,
+    // reject zero or mismatching nonzero block sizes without altering state,
+    // and verify matching-geometry seek/read/ReplayPlayer reuse.
+    {
+      const std::string legacyPath = path.string() + ".legacy-usrp.bin";
+      std::filesystem::remove(legacyPath);
+      constexpr uint32_t blockN = 8, totalN = 16;
+      std::vector<std::complex<float>> ch0Expected(totalN), ch1Expected(totalN);
+      {
+        std::ofstream out(legacyPath, std::ios::binary);
+        for (uint32_t blk = 0; blk < 2; ++blk) {
+          for (uint32_t i = 0; i < blockN; ++i) {
+            const uint32_t idx = blk * blockN + i;
+            ch0Expected[idx] = {float(idx + 1), -float(idx) * 0.25f};
+            out.write(reinterpret_cast<const char*>(&ch0Expected[idx]), sizeof(std::complex<float>));
+          }
+          for (uint32_t i = 0; i < blockN; ++i) {
+            const uint32_t idx = blk * blockN + i;
+            ch1Expected[idx] = {float(idx) * 0.5f, 2.0f + float(blk)};
+            out.write(reinterpret_cast<const char*>(&ch1Expected[idx]), sizeof(std::complex<float>));
+          }
+        }
+      }
+      const std::string legacySha = acquisition::fileDigest(legacyPath);
+      ReplayOptions legacyOpts{"usrp-blocks", "Usrp", 2, 2400000, 527000000, blockN};
+      legacyOpts.expectedRecordingSha256 = legacySha;
+      legacyOpts.unpaced = true;
+      auto preopened = std::make_unique<RecordingReader>(legacyPath, legacyOpts);
+      const bool trustedBefore = preopened->provenance().acquisitionHashTrusted;
+
+      ReplayOptions zeroBlock = legacyOpts;
+      zeroBlock.legacyBlockSamples = 0;
+      zeroBlock.expectedRecordingSha256.clear();
+      rejects([&] { preopened->validateReplayOptions(zeroBlock); },
+        "Legacy usrp-blocks reader accepted zero legacyBlockSamples");
+      require(preopened->provenance().acquisitionHashTrusted == trustedBefore,
+        "Rejected zero legacyBlockSamples mutated provenance");
+
+      ReplayOptions wrongBlock = legacyOpts;
+      wrongBlock.legacyBlockSamples = 4; // Nonzero divisor that changes channel layout.
+      wrongBlock.expectedRecordingSha256.clear();
+      rejects([&] { preopened->validateReplayOptions(wrongBlock); },
+        "Legacy usrp-blocks reader accepted mismatched nonzero legacyBlockSamples");
+      require(preopened->provenance().acquisitionHashTrusted == trustedBefore,
+        "Rejected mismatched legacyBlockSamples mutated provenance");
+
+      ReplayOptions wrongFormat = legacyOpts;
+      wrongFormat.format = "s16-interleaved";
+      rejects([&] { preopened->validateReplayOptions(wrongFormat); },
+        "Legacy usrp-blocks reader accepted mismatched explicit format");
+
+      // Matching-geometry validation (both explicit and auto format) succeeds
+      // and preserves exact seek/read channel layout.
+      ReplayOptions autoMatch = legacyOpts;
+      autoMatch.format = "auto";
+      preopened->validateReplayOptions(autoMatch);
+      preopened->seek(5);
+      IqBlock slice;
+      require(preopened->read(slice) && slice[0].size() == 3 &&
+        slice[0][0] == ch0Expected[5] && slice[1][0] == ch1Expected[5],
+        "Legacy usrp-blocks seek/read after rejected mutations altered channel layout");
+
+      IqData ch0(32), ch1(32);
+      std::vector<IqData*> bufs{&ch0, &ch1};
+      std::atomic<bool> stopFlag{false}, consume{true};
+      std::vector<std::complex<double>> drained0, drained1;
+      std::thread consumer([&] {
+        while (consume.load()) {
+          ch0.lock(); ch1.lock();
+          while (ch0.get_length() >= 8 && ch1.get_length() >= 8) {
+            for (int k = 0; k < 8; ++k) {
+              drained0.push_back(ch0.pop_front());
+              drained1.push_back(ch1.pop_front());
+            }
+          }
+          ch1.unlock(); ch0.unlock();
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      });
+      ReplayProgress prog;
+      ReplayPlayer player;
+      player.run(legacyPath, legacyOpts, bufs, 8, false, stopFlag,
+        [&](const ReplayProgress& p) { prog = p; },
+        [] { return false; }, [] { return ReplayCommand{}; }, false,
+        [](uint64_t) {}, std::move(preopened));
+      consume = false;
+      consumer.join();
+      require(prog.state == "complete" && prog.samples == totalN &&
+        drained0.size() == totalN && drained1.size() == totalN,
+        "Legacy usrp-blocks preopened replay sample count");
+      for (uint32_t i = 0; i < totalN; ++i) {
+        require(drained0[i] == std::complex<double>(ch0Expected[i]) &&
+                drained1[i] == std::complex<double>(ch1Expected[i]),
+          "Legacy usrp-blocks preopened replay channel layout parity");
+      }
+      std::filesystem::remove(legacyPath);
+    }
     cleanup();
     std::cout << "Recording: 2–8 channels, exact samples, EOF/rewind, metadata, malformed files, legacy RSPduo/USRP/HackRF and MCHQ passed\n";
   } catch(...) { cleanup(); throw; }
