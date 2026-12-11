@@ -24759,6 +24759,54 @@
       "owner": "mickeyslaven",
       "purpose": "Fix Darwin posix_spawn EBADF (errno 9) under sparse inherited descriptors with GPU artifact receipts enabled by omitting addclose(3..5) in GpuProcess::queryGpuDriverStatus and addclose(5) in GpuArtifactBinding::spawnActions on Apple (where POSIX_SPAWN_CLOEXEC_DEFAULT already closes all non-allowlisted fds atomically), moving query pipe endpoints above protocol/artifact descriptors (F_DUPFD_CLOEXEC, 10), and including thread-safe posix_spawn errno diagnostics in spawn failure exceptions.",
       "rejected_reuse": "Checking fcntl(fd, F_GETFD) before posix_spawn_file_actions_addclose introduces a multithreaded TOCTOU race and duplicates Darwin's atomic POSIX_SPAWN_CLOEXEC_DEFAULT allowlist; unconditionally calling addclose on closed fds fails posix_spawn with EBADF on XNU."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2060353,
+          2061736
+        ],
+        "context_characters:native-ambiguity": [
+          876390,
+          877773
+        ],
+        "context_characters:production": [
+          10472789,
+          10474172
+        ],
+        "context_lines:build-integration/contracts": [
+          41194,
+          41223
+        ],
+        "context_lines:native-ambiguity": [
+          16716,
+          16745
+        ],
+        "context_lines:production": [
+          195041,
+          195070
+        ],
+        "context_tokens:build-integration/contracts": [
+          507565,
+          507910
+        ],
+        "context_tokens:native-ambiguity": [
+          237458,
+          237803
+        ],
+        "context_tokens:production": [
+          2647285,
+          2647630
+        ],
+        "lines:src": [
+          81773,
+          81802
+        ]
+      },
+      "cleanup_plan": "Keep Darwin wideband worker shared memory aligned with GpuWorkerTransport.private.h (unlinked POSIX shm_open) and CoherentReductionProcess.cpp (page-rounded fstat(4) validation and close(4) after mmap) without reintroducing any filesystem-backed /tmp mapping.",
+      "owner": "mickeyslaven",
+      "purpose": "Replace Darwin /tmp mkstemp backing in GpuWidebandProcess.cpp with anonymous POSIX shm_open plus immediate shm_unlink and FD_CLOEXEC, validate Darwin page-rounded fstat(4) backing size in runWorker, and close child descriptor 4 immediately after mmap so wideband input IQ never lands on APFS disk storage while preserving descriptor isolation and existing CPU/GPU processing profiles.",
+      "rejected_reuse": "Keeping an unlinked mkstemp file under /tmp on Darwin leaves an APFS disk-backed mapping for raw input IQ throughout replay; reusing GpuWorkerTransport.private.h directly was rejected because GpuWidebandProcess owns leased two-slot output views, WorkerProgress trailer diagnostics, and distinct v3 wire framing."
     }
   ],
   "context_snapshot": {
