@@ -253,7 +253,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       std::move(opts));
 
     auto staging = toneA;
-    REQUIRE(publisher.trySubmitSwap(staging, {tsA, eventA, eventA.epoch}));
+    REQUIRE(publisher.trySubmitSwap(staging, tsA, eventA, eventA.epoch));
     REQUIRE(staging.size() == count);
     // Immediately overwrite caller's staging vector with unrelated samples
     // before the background worker publishes.
@@ -262,9 +262,9 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     // While the worker is busy, additional submissions must skip immediately
     // without blocking or modifying the caller buffer.
     auto skippedBuf = toneB;
-    REQUIRE_FALSE(publisher.trySubmitSwap(skippedBuf, {tsA + 500, eventA, eventA.epoch}));
+    REQUIRE_FALSE(publisher.trySubmitSwap(skippedBuf, tsA + 500, eventA, eventA.epoch));
     REQUIRE(skippedBuf == toneB);
-    REQUIRE_FALSE(publisher.trySubmitSwap(skippedBuf, {tsA + 1000, eventA, eventA.epoch}));
+    REQUIRE_FALSE(publisher.trySubmitSwap(skippedBuf, tsA + 1000, eventA, eventA.epoch));
 
     analyzedFuture.wait();
     releasePromise.set_value();
@@ -313,7 +313,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       [&](const std::string& payload) { published.push_back(payload); },
       /*reserveFloatBuffer=*/false, /*maxWorkers=*/1u);
 
-    REQUIRE(publisher.trySubmitCopy(inputIq.sample_view(), {ts, eventMeta, eventMeta.epoch}));
+    REQUIRE(publisher.trySubmitCopy(inputIq.sample_view(), ts, eventMeta, eventMeta.epoch));
     publisher.drain();
     publisher.stop();
 
@@ -356,7 +356,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       std::move(opts));
 
     auto buf0 = tone0;
-    REQUIRE(publisher.trySubmitSwap(buf0, {1733800010000ULL, event0, event0.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf0, 1733800010000ULL, event0, event0.epoch));
     firstAnalyzedFuture.wait();
     publisher.invalidateEpoch();
     releaseFirst.set_value();
@@ -367,7 +367,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     REQUIRE(statsAfterReset.suppressedStale == 1);
 
     auto buf1 = tone1;
-    REQUIRE(publisher.trySubmitSwap(buf1, {1733800010500ULL, event1, event1.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf1, 1733800010500ULL, event1, event1.epoch));
     publisher.drain();
     publisher.stop();
 
@@ -395,7 +395,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       /*reserveFloatBuffer=*/true, /*maxWorkers=*/1u);
 
     auto buf = tone;
-    REQUIRE(publisher.trySubmitSwap(buf, {1733800020000ULL, eventMeta, eventMeta.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf, 1733800020000ULL, eventMeta, eventMeta.epoch));
     publisher.drain();
     publisher.stop();
 
@@ -439,7 +439,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       std::move(opts));
 
     auto buf = tone0;
-    REQUIRE(publisher.trySubmitSwap(buf, {1733800030000ULL, event0, event0.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf, 1733800030000ULL, event0, event0.epoch));
     inEnqueueFuture.wait();
 
     // Start invalidateEpoch() concurrently while worker holds commitMutex_ inside enqueue:
@@ -499,12 +499,12 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
 
     // Frame 0 commits and blocks sender_ inside simulated slow socket write.
     auto buf0 = tone0;
-    REQUIRE(publisher.trySubmitSwap(buf0, {1733800040000ULL, event0, event0.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf0, 1733800040000ULL, event0, event0.epoch));
     firstSendEnteredFuture.wait();
 
     // Frame 1 (same old epoch 20) analyzes and queues in outbox_ while sender_ is blocked.
     auto buf1 = tone1;
-    REQUIRE(publisher.trySubmitSwap(buf1, {1733800040500ULL, event1, event1.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf1, 1733800040500ULL, event1, event1.epoch));
     const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!publisher.stats().outboxQueued && std::chrono::steady_clock::now() < waitDeadline)
       std::this_thread::yield();
@@ -524,7 +524,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
 
     // Subsequent epoch-21 frame 2 must still publish cleanly.
     auto buf2 = tone2;
-    REQUIRE(publisher.trySubmitSwap(buf2, {1733800041000ULL, event2, event2.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf2, 1733800041000ULL, event2, event2.epoch));
     publisher.drain();
     publisher.stop();
 
@@ -579,7 +579,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       std::system_error);
   }
 
-  SECTION("Blocked drop logger outside commit lock never delays invalidateEpoch or queue eviction")
+  SECTION("Commit-only overflow updates drop counters without synchronous stderr logging so reset and stop return immediately")
   {
     SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
     const auto tone0 = makeTone(8.0);
@@ -589,11 +589,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
 
     std::mutex queueMutex;
     std::deque<std::string> queue;
-    std::promise<void> dropLogEntered;
-    auto dropLogEnteredFuture = dropLogEntered.get_future();
-    std::promise<void> releaseDropLog;
-    auto releaseDropLogFuture = releaseDropLog.get_future().share();
-    std::atomic<int> dropLogCalls{0};
+    std::atomic<uint64_t> dropOverwritten{0};
 
     blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
     opts.reserveFloatBuffer = true;
@@ -606,50 +602,40 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     opts.commitEnqueue = [&](const std::string& payload) -> int {
       std::lock_guard<std::mutex> lock(queueMutex);
       const bool evicted = !queue.empty();
-      if (evicted) queue.pop_front();
+      if (evicted) {
+        queue.pop_front();
+        dropOverwritten.fetch_add(1, std::memory_order_relaxed);
+      }
       queue.push_back(payload);
       return evicted ? 1 : 0;
-    };
-    opts.afterCommit = [&](int code) {
-      if (code == 1) {
-        dropLogCalls.fetch_add(1, std::memory_order_acq_rel);
-        dropLogEntered.set_value();
-        releaseDropLogFuture.wait();
-      }
     };
 
     blah2::spectrum::AsyncSpectrumPublisher publisher(
       asyncAnalyser, count, nullptr, std::move(opts));
 
     auto buf0 = tone0;
-    REQUIRE(publisher.trySubmitSwap(buf0, {1733800050000ULL, event0, event0.epoch}));
+    REQUIRE(publisher.trySubmitSwap(buf0, 1733800050000ULL, event0, event0.epoch));
     publisher.drain();
+    auto buf1 = tone1;
+    REQUIRE(publisher.trySubmitSwap(buf1, 1733800050500ULL, event1, event1.epoch));
+    publisher.drain();
+
+    REQUIRE(dropOverwritten.load(std::memory_order_relaxed) == 1);
     {
       std::lock_guard<std::mutex> lock(queueMutex);
       REQUIRE(queue.size() == 1);
     }
 
-    // Second frame overwrites the full 1-slot queue and enters the blocked drop logger.
-    auto buf1 = tone1;
-    REQUIRE(publisher.trySubmitSwap(buf1, {1733800050500ULL, event1, event1.epoch}));
-    dropLogEnteredFuture.wait();
-
-    // While the drop logger is held/blocked, invalidateEpoch() MUST return
-    // immediately and evict the receiving queue cleanly.
     const auto t0 = std::chrono::steady_clock::now();
     publisher.invalidateEpoch();
-    const double invMs = std::chrono::duration<double, std::milli>(
+    publisher.stop();
+    const double closeMs = std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - t0).count();
-    REQUIRE(invMs < 50.0);
+    REQUIRE(closeMs < 50.0);
     {
       std::lock_guard<std::mutex> lock(queueMutex);
       REQUIRE(queue.empty());
     }
-
-    releaseDropLog.set_value();
-    publisher.drain();
-    publisher.stop();
-    REQUIRE(dropLogCalls.load(std::memory_order_acquire) == 1);
     REQUIRE(publisher.stats().published == 2);
   }
 
@@ -678,28 +664,30 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       [&](const std::string& payload) { published.push_back(payload); },
       std::move(opts));
 
-    // Float swap path: first staging throws bad_alloc; must return false without
-    // throwing onto radar thread, preserve callerBuffer, and allow next submit.
+    // Float swap path: first staging throws bad_alloc through the exact
+    // production const-ref entry seam; must return false without throwing onto
+    // radar thread, preserve callerBuffer, and allow next submit.
     auto floatBuf = tone0;
-    REQUIRE_FALSE(publisher.trySubmitSwap(floatBuf, {1733800060000ULL, event0, event0.epoch}));
+    REQUIRE_FALSE(publisher.trySubmitSwap(floatBuf, 1733800060000ULL, event0, event0.epoch));
     REQUIRE(floatBuf == tone0);
     REQUIRE_FALSE(publisher.stats().busy);
     REQUIRE(publisher.stats().processErrors == 1);
 
     auto floatBufNext = tone1;
-    REQUIRE(publisher.trySubmitSwap(floatBufNext, {1733800060500ULL, event1, event1.epoch}));
+    REQUIRE(publisher.trySubmitSwap(floatBufNext, 1733800060500ULL, event1, event1.epoch));
     publisher.drain();
     REQUIRE(publisher.stats().published == 1);
 
-    // FP64 copy path: third staging throws bad_alloc; must return false cleanly
-    // and allow subsequent FP64 submission to succeed.
+    // FP64 copy path: third staging throws bad_alloc through the exact
+    // production const-ref entry seam; must return false cleanly and allow
+    // subsequent FP64 submission to succeed.
     IqData iq(count);
     for (uint32_t i = 0; i < count; ++i) iq.push_back({double(tone0[i].real()), double(tone0[i].imag())});
-    REQUIRE_FALSE(publisher.trySubmitCopy(iq.sample_view(), {1733800061000ULL, event0, event0.epoch}));
+    REQUIRE_FALSE(publisher.trySubmitCopy(iq.sample_view(), 1733800061000ULL, event0, event0.epoch));
     REQUIRE_FALSE(publisher.stats().busy);
     REQUIRE(publisher.stats().processErrors == 2);
 
-    REQUIRE(publisher.trySubmitCopy(iq.sample_view(), {1733800061500ULL, event1, event1.epoch}));
+    REQUIRE(publisher.trySubmitCopy(iq.sample_view(), 1733800061500ULL, event1, event1.epoch));
     publisher.drain();
     publisher.stop();
 

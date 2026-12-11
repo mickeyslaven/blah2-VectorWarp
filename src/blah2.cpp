@@ -2954,10 +2954,6 @@ try
               ? static_cast<int>(socket_iqdata->enqueueAsyncCommitOnly(payload))
               : static_cast<int>(Socket::EnqueueResult::StoppedOrEmpty);
           };
-          spectrumOpts.afterCommit = [&](int resultCode) {
-            if (socket_iqdata)
-              socket_iqdata->logEnqueueDrop(static_cast<Socket::EnqueueResult>(resultCode));
-          };
         }
         try {
           multiSpectrumPublisher = std::make_unique<blah2::spectrum::AsyncSpectrumPublisher>(
@@ -3719,7 +3715,7 @@ try
                 multiSpectrumPublisher) {
               multiSpectrumPublisher->trySubmitCopy(
                 captureData[referenceChannel]->sample_view(),
-                {frameTimestampMs, eventTime, captureEpoch});
+                frameTimestampMs, eventTime, captureEpoch);
             }
             if(profileCycle)profileRecord.time[5]=std::chrono::steady_clock::now();
             std::vector<const std::deque<std::complex<double>>*>
@@ -3818,7 +3814,7 @@ try
               if (!deferMultiSpectrum || currentCaptureFaulted || !multiSpectrumPublisher) return;
               multiSpectrumPublisher->trySubmitSwap(
                 multiGpuStagingInput[referenceChannel],
-                {frameTimestampMs, eventTime, captureEpoch});
+                frameTimestampMs, eventTime, captureEpoch);
             };
             std::optional<blah2::multi_illuminator::PendingSubmission> splitSubmission;
             std::optional<blah2::multi_illuminator::PublicationContext>

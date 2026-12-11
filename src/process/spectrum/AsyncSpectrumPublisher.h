@@ -70,10 +70,9 @@ public:
     std::function<void()> onInvalidate{};
     std::function<void()> beforeCommitHook{};
     std::function<std::thread(std::function<void()>)> threadFactory{};
-    // Optional commit-only enqueue (executed under commitMutex_) and deferred
-    // post-commit action such as drop logging (executed outside commitMutex_).
+    // Optional commit-only enqueue (executed under commitMutex_) that updates
+    // drop telemetry atomically without synchronous stderr logging.
     std::function<int(const std::string&)> commitEnqueue{};
-    std::function<void(int)> afterCommit{};
     // Optional fault-injection hook invoked during fallible job staging before
     // buffer swap or job reservation.
     std::function<void()> beforeStageJobHook{};
@@ -91,7 +90,6 @@ public:
       onInvalidate_(std::move(options.onInvalidate)),
       beforeCommitHook_(std::move(options.beforeCommitHook)),
       commitEnqueue_(std::move(options.commitEnqueue)),
-      afterCommit_(std::move(options.afterCommit)),
       beforeStageJobHook_(std::move(options.beforeStageJobHook)),
       scratchIq_(sampleCount)
   {
@@ -118,7 +116,7 @@ public:
   AsyncSpectrumPublisher(SpectrumAnalyser& analyser, uint32_t sampleCount,
     PublishFn publish, bool reserveFloatBuffer = false, uint32_t maxWorkers = 1u)
     : AsyncSpectrumPublisher(analyser, sampleCount, std::move(publish),
-        Options{reserveFloatBuffer, false, false, maxWorkers, {}, {}, {}, {}, {}, {}})
+        Options{reserveFloatBuffer, false, false, maxWorkers, {}, {}, {}, {}, {}})
   {}
 
   AsyncSpectrumPublisher(const AsyncSpectrumPublisher&) = delete;
@@ -126,12 +124,15 @@ public:
 
   ~AsyncSpectrumPublisher() { stop(); }
 
-  // O(1) ownership handoff for native float staging: stages fallible metadata
-  // first, then swaps callerBuffer with the publisher's bounded owned spare
-  // buffer when idle. Allocation failures leave callerBuffer untouched and
-  // return false without throwing onto the radar CPI thread.
+  // O(1) ownership handoff for native float staging: accepts eventTime by const
+  // reference so zero allocating copies occur at the call site; stages fallible
+  // metadata inside the protected stageJob boundary, then swaps callerBuffer
+  // with the publisher's bounded owned spare buffer when idle. Allocation
+  // failures leave callerBuffer untouched and return false without throwing
+  // onto the radar CPI thread.
   bool trySubmitSwap(std::vector<std::complex<float>>& callerBuffer,
-    const FrameMetadata& metadata)
+    uint64_t timestampMs, const blah2::EventTimeProvenance& eventTime,
+    uint64_t sourceEpoch)
   {
     if (callerBuffer.size() < sampleCount_)
       throw std::invalid_argument("Not enough float samples for async reference spectrum");
@@ -143,7 +144,7 @@ public:
       }
     }
 
-    auto staged = stageJob(Job::Kind::Float, metadata);
+    auto staged = stageJob(Job::Kind::Float, timestampMs, eventTime, sourceEpoch);
     if (!staged) return false;
 
     std::unique_lock<std::mutex> lock(mutex_);
@@ -173,7 +174,8 @@ public:
 
   // Bounded copy handoff for float views when the caller retains its buffer.
   bool trySubmitCopy(const std::vector<std::complex<float>>& samples,
-    const FrameMetadata& metadata)
+    uint64_t timestampMs, const blah2::EventTimeProvenance& eventTime,
+    uint64_t sourceEpoch)
   {
     if (samples.size() < sampleCount_)
       throw std::invalid_argument("Not enough float samples for async reference spectrum");
@@ -185,7 +187,7 @@ public:
       }
     }
 
-    auto staged = stageJob(Job::Kind::Float, metadata);
+    auto staged = stageJob(Job::Kind::Float, timestampMs, eventTime, sourceEpoch);
     if (!staged) return false;
 
     {
@@ -211,7 +213,9 @@ public:
   }
 
   // Bounded copy handoff for FP64 capture storage using segmented copy_to().
-  bool trySubmitCopy(const IqSampleView& samples, const FrameMetadata& metadata)
+  bool trySubmitCopy(const IqSampleView& samples,
+    uint64_t timestampMs, const blah2::EventTimeProvenance& eventTime,
+    uint64_t sourceEpoch)
   {
     if (samples.size() < sampleCount_)
       throw std::invalid_argument("Not enough FP64 samples for async reference spectrum");
@@ -223,7 +227,7 @@ public:
       }
     }
 
-    auto staged = stageJob(Job::Kind::Double, metadata);
+    auto staged = stageJob(Job::Kind::Double, timestampMs, eventTime, sourceEpoch);
     if (!staged) return false;
 
     {
@@ -356,11 +360,13 @@ private:
     bool armed_ = true;
   };
 
-  std::unique_ptr<Job> stageJob(Job::Kind kind, const FrameMetadata& metadata) noexcept
+  std::unique_ptr<Job> stageJob(Job::Kind kind, uint64_t timestampMs,
+    const blah2::EventTimeProvenance& eventTime, uint64_t sourceEpoch) noexcept
   {
     try {
       if (beforeStageJobHook_) beforeStageJobHook_();
-      return std::make_unique<Job>(Job{kind, metadata, 0});
+      return std::make_unique<Job>(Job{
+        kind, FrameMetadata{timestampMs, eventTime, sourceEpoch}, 0});
     } catch (...) {
       std::lock_guard<std::mutex> lock(mutex_);
       ++processErrors_;
@@ -412,8 +418,6 @@ private:
       bool publishError = false;
       bool committedToOutbox = false;
       bool replacedOutbox = false;
-      bool runAfterCommit = false;
-      int commitCode = 0;
       std::string payload;
 
       if (!stale) {
@@ -470,11 +474,10 @@ private:
         } else if (nonBlockingSink_) {
           // Linearization point for non-blocking receiving queues:
           // commit-only queue mutation executes atomically with the generation
-          // check under commitMutex_; drop logging runs outside commitMutex_.
+          // check under commitMutex_ without synchronous stderr drop logging.
           try {
             if (commitEnqueue_) {
-              commitCode = commitEnqueue_(payload);
-              runAfterCommit = static_cast<bool>(afterCommit_);
+              (void)commitEnqueue_(payload);
             } else {
               publish_(payload);
             }
@@ -494,15 +497,6 @@ private:
           replacedOutbox = outbox_.has_value();
           outbox_.emplace(CommittedPayload{std::move(payload), jobGeneration});
           committedToOutbox = true;
-        }
-      }
-
-      // Deferred post-commit work (e.g. stderr drop logging) runs strictly
-      // outside commitMutex_ so invalidateEpoch() and stop() never wait on it.
-      if (runAfterCommit) {
-        try {
-          afterCommit_(commitCode);
-        } catch (...) {
         }
       }
 
@@ -587,7 +581,6 @@ private:
   std::function<void()> onInvalidate_;
   std::function<void()> beforeCommitHook_;
   std::function<int(const std::string&)> commitEnqueue_;
-  std::function<void(int)> afterCommit_;
   std::function<void()> beforeStageJobHook_;
   IqData scratchIq_;
   std::vector<std::complex<float>> activeFloat_;
