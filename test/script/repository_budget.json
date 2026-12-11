@@ -24699,6 +24699,54 @@
       "owner": "mickeyslaven",
       "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes and canonicalizing validated receiverDetails strings, keys, and whitespace via RapidJSON Reader/Writer with kParseNumbersAsStringsFlag and RawValue so original numeric lexemes survive verbatim, preserving whitespace and equivalent-escape compatibility and deep writer/reader nesting alignment while rejecting duplicate keys and real tampering, and using full-precision iterative parsing in Source::recording_provenance_locked.",
       "rejected_reuse": "Reparsing and re-emitting receiverDetails doubles via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; stripping whitespace lexically did not canonicalize equivalent JSON string/key escapes such as \\u0042210; adding a re-serialized double fallback would weaken tamper detection."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2060097,
+          2061480
+        ],
+        "context_characters:native-ambiguity": [
+          875856,
+          877239
+        ],
+        "context_characters:production": [
+          10472255,
+          10473638
+        ],
+        "context_lines:build-integration/contracts": [
+          41191,
+          41220
+        ],
+        "context_lines:native-ambiguity": [
+          16705,
+          16734
+        ],
+        "context_lines:production": [
+          195030,
+          195059
+        ],
+        "context_tokens:build-integration/contracts": [
+          507508,
+          507853
+        ],
+        "context_tokens:native-ambiguity": [
+          237326,
+          237671
+        ],
+        "context_tokens:production": [
+          2647153,
+          2647498
+        ],
+        "lines:src": [
+          81762,
+          81791
+        ]
+      },
+      "cleanup_plan": "Keep Darwin wideband worker shared memory aligned with GpuWorkerTransport.private.h (unlinked POSIX shm_open) and CoherentReductionProcess.cpp (page-rounded fstat(4) validation and close(4) after mmap) without reintroducing any filesystem-backed /tmp mapping.",
+      "owner": "mickeyslaven",
+      "purpose": "Replace Darwin /tmp mkstemp backing in GpuWidebandProcess.cpp with anonymous POSIX shm_open plus immediate shm_unlink and FD_CLOEXEC, validate Darwin page-rounded fstat(4) backing size in runWorker, and close child descriptor 4 immediately after mmap so wideband input IQ never lands on APFS disk storage while preserving descriptor isolation and existing CPU/GPU processing profiles.",
+      "rejected_reuse": "Keeping an unlinked mkstemp file under /tmp on Darwin leaves an APFS disk-backed mapping for raw input IQ throughout replay; reusing GpuWorkerTransport.private.h directly was rejected because GpuWidebandProcess owns leased two-slot output views, WorkerProgress trailer diagnostics, and distinct v3 wire framing."
     }
   ],
   "context_snapshot": {

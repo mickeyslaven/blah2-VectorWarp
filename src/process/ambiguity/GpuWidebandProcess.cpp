@@ -639,13 +639,28 @@ public:
     throw std::invalid_argument("Wideband GPU device identity too long");
   outputSlots_=leased&&twoOutputSlotsFit(plan_)?2:1;
   bytes_=totalMappingBytes(plan_,outputSlots_);
-#ifdef __linux__
+#ifdef __APPLE__
+  // A private POSIX shared-memory object is unlinked before it can escape this
+  // constructor; XNU backs it anonymously in RAM without touching APFS /tmp.
+  for(unsigned attempt=0;attempt<16&&memory_<0;++attempt){
+    char name[32];
+    std::snprintf(name,sizeof(name),"/vw-wb-%08x%08x",arc4random(),arc4random());
+    memory_=shm_open(name,O_RDWR|O_CREAT|O_EXCL,0600);
+    if(memory_>=0&&shm_unlink(name)){
+      close(memory_);memory_=-1;
+      throw std::runtime_error("Wideband GPU shared memory unlink failed");
+    }
+    if(memory_<0&&errno!=EEXIST)break;
+  }
+  if(memory_<0||fcntl(memory_,F_SETFD,FD_CLOEXEC)||ftruncate(memory_,off_t(bytes_)))
+    throw std::runtime_error("Wideband GPU shared memory failed");
+#elif defined(__linux__)
   memory_=int(syscall(SYS_memfd_create,"vectorwarp-wideband",0));
-#else
-  char temporary[]="/tmp/vectorwarp-wideband.XXXXXX";memory_=mkstemp(temporary);if(memory_>=0)unlink(temporary);
-#endif
   if(memory_<0||ftruncate(memory_,off_t(bytes_)))
     throw std::runtime_error("Wideband GPU shared memory failed");
+#else
+  #error "Wideband GPU shared memory requires Linux memfd_create or Darwin POSIX shm_open"
+#endif
   mapping_=std::make_shared<SharedMapping>(memory_,bytes_);shared_=mapping_->data;
   new (progressView()) WorkerProgress{};
   int pair[2];
@@ -805,12 +820,26 @@ int runWorker(const Factory&factory)
     if(h.bytes!=totalMappingBytes(plan,outputSlots))
       throw std::runtime_error("Wideband GPU mapping size differs");
     struct stat sharedStat{};
+    uint64_t backingBytes=h.bytes;
+#ifdef __APPLE__
+    // Darwin POSIX shared-memory objects report their page-rounded size.
+    // Wire bounds, mmap extent, and the handshake keep the original logical size.
+    const long page=sysconf(_SC_PAGESIZE);
+    if(page<=0||h.bytes>UINT64_MAX-uint64_t(page-1))
+      throw std::runtime_error("Wideband GPU shared page size invalid");
+    backingBytes=((h.bytes+uint64_t(page)-1)/uint64_t(page))*uint64_t(page);
+#endif
     if(fstat(4,&sharedStat)||sharedStat.st_size<0||
-        uint64_t(sharedStat.st_size)!=h.bytes)
+        uint64_t(sharedStat.st_size)!=backingBytes)
       throw std::runtime_error("Wideband GPU shared file size differs");
     auto*shared=static_cast<std::complex<float>*>(mmap(nullptr,h.bytes,
       PROT_READ|PROT_WRITE,MAP_SHARED,4,0));
     if(shared==MAP_FAILED)throw std::runtime_error("Wideband GPU worker mapping failed");
+#ifdef __APPLE__
+    // Darwin has no Linux memfd seals. Drop the only child descriptor after
+    // mapping so loaded drivers cannot resize or inspect the shared object.
+    close(4);
+#endif
     progress=reinterpret_cast<WorkerProgress*>(
       reinterpret_cast<unsigned char*>(shared)+progressOffset(plan,outputSlots));
     progress->workerPid.store(uint32_t(getpid()),std::memory_order_release);
