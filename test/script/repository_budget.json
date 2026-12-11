@@ -24656,49 +24656,49 @@
       "changes": {
         "context_characters:build-integration/contracts": [
           2058248,
-          2059156
+          2059749
         ],
         "context_characters:capture-recording": [
           252003,
-          253111
+          253704
         ],
         "context_characters:production": [
           10470453,
-          10471314
+          10471907
         ],
         "context_lines:build-integration/contracts": [
           41150,
-          41174
+          41190
         ],
         "context_lines:capture-recording": [
           5221,
-          5249
+          5265
         ],
         "context_lines:production": [
           194996,
-          195013
+          195029
         ],
         "context_tokens:build-integration/contracts": [
           507047,
-          507294
+          507472
         ],
         "context_tokens:capture-recording": [
           62100,
-          62386
+          62564
         ],
         "context_tokens:production": [
           2646739,
-          2646939
+          2647117
         ],
         "lines:src": [
           81728,
-          81745
+          81761
         ]
       },
-      "cleanup_plan": "Keep v2 provenance configuration fingerprint validation on the single shared JsonObjectBytes raw-token extractor without introducing any normalized-hash fallback or duplicate JSON parser.",
+      "cleanup_plan": "Keep v2 provenance configuration fingerprint validation on the single shared JsonObjectBytes raw-token extractor plus lexical-only whitespace compaction without introducing any normalized-hash fallback, artificial nesting cap, or duplicate JSON parser.",
       "owner": "mickeyslaven",
-      "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes to hash the original receiverDetails JSON token bytes, rejecting nested duplicate keys and bounded nesting depth, and using full-precision iterative parsing in Source::recording_provenance_locked.",
-      "rejected_reuse": "Reparsing and re-emitting receiverDetails via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; adding a re-serialized fallback would weaken raw-byte tamper detection."
+      "purpose": "Fix cross-platform v2 provenance configuration fingerprint validation (Linux-to-macOS decimal spelling divergence) by reusing JsonObjectBytes to hash lexically compacted original receiverDetails JSON tokens, preserving whitespace-reformatted v2 sidecars and deep writer/reader nesting alignment while rejecting nested duplicate keys and real tampering, and using full-precision iterative parsing in Source::recording_provenance_locked.",
+      "rejected_reuse": "Reparsing and re-emitting receiverDetails via rapidjson::Writer changed three decimal lexemes on Darwin for equal IEEE-754 doubles (30720000.023935355->...357, 0.14189609329267913->...914), rejecting valid Linux B210 captures before DSP; rejecting insignificant JSON whitespace broke prior v2 readability; adding a re-serialized fallback would weaken raw-byte tamper detection."
     }
   ],
   "context_snapshot": {

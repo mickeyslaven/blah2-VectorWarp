@@ -876,6 +876,16 @@ void provenance_fingerprint_portable_tests(const std::filesystem::path& director
     require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
       "Portable v2 provenance failed on cross-platform decimal/exponent spelling");
   }
+  // Pretty-printed lexical details with escaped quotes and trailing backslash
+  // inside string values must compact identically without altering string bytes.
+  const std::string prettyLexical =
+    "{\n  \"text\" : \"} { \\\"receiverDetails\\\": [] \\\\\",\n\t\"gainDb\" : 128.156433105468750 ,\r\n  \"fraction\" : 1e-7\n}";
+  save(envelope(prettyLexical, lexicalFp));
+  {
+    RecordingReader reader(path, options);
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
+      "Portable v2 provenance corrupted escaped string or whitespace compaction");
+  }
   // No re-serialized fallback: storing the re-serialized hash against raw bytes must fail.
   save(envelope(lexicalDetails, reserializedFp));
   rejects([&] { RecordingReader invalid(path, options); },
@@ -909,7 +919,34 @@ void provenance_fingerprint_portable_tests(const std::filesystem::path& director
   save(envelope(linuxB210Details, "fnv1a64:f35ece25693b5216"));
   rejects([&] { RecordingReader invalid(path, options); },
     "Provenance accepted Darwin reserialized hash against Linux bytes");
-  // 3. Value, field, and internal-whitespace tamper inside receiverDetails.
+  // Ordinary JSON whitespace reformats inside receiverDetails (pretty-printing,
+  // spaces after colons/commas, indentation/newlines) remain readable as in prior
+  // v2 validation while preserving exact original decimal lexemes and string content.
+  {
+    std::string prettyDetails;
+    prettyDetails.reserve(linuxB210Details.size() + 128);
+    bool inString = false, escaped = false;
+    for (unsigned char c : linuxB210Details) {
+      if (inString) {
+        prettyDetails.push_back(static_cast<char>(c));
+        if (escaped) escaped = false;
+        else if (c == '\\') escaped = true;
+        else if (c == '"') inString = false;
+      } else {
+        if (c == '"') inString = true;
+        if (c == '{' || c == '[') { prettyDetails.push_back(static_cast<char>(c)); prettyDetails += "\n  "; }
+        else if (c == '}' || c == ']') { prettyDetails += "\n"; prettyDetails.push_back(static_cast<char>(c)); }
+        else if (c == ':' || c == ',') { prettyDetails.push_back(static_cast<char>(c)); prettyDetails += " \t"; }
+        else prettyDetails.push_back(static_cast<char>(c));
+      }
+    }
+    require(prettyDetails != linuxB210Details, "Pretty-print fixture did not insert whitespace");
+    save(envelope(prettyDetails, linuxFp));
+    RecordingReader reader(path, options);
+    require(reader.provenance().contractValid && reader.provenance().configurationFingerprintValid,
+      "Portable v2 provenance rejected whitespace-reformatted valid Linux B210 receiverDetails");
+  }
+  // 3. Value, field, and in-string whitespace tamper inside receiverDetails.
   {
     auto gainTamper = linuxB210Details;
     const auto at = gainTamper.find(R"("gainDb":40.0)");
@@ -920,11 +957,13 @@ void provenance_fingerprint_portable_tests(const std::filesystem::path& director
       "Provenance accepted tampered receiverDetails gainDb");
   }
   {
-    auto spaced = linuxB210Details;
-    spaced.insert(1, " ");
-    save(envelope(spaced, linuxFp));
+    auto stringSpaceTamper = linuxB210Details;
+    const auto at = stringSpaceTamper.find(R"("subdevices":"A:A A:B")");
+    require(at != std::string::npos, "Missing B210 subdevices");
+    stringSpaceTamper.replace(at, std::strlen(R"("subdevices":"A:A A:B")"), R"("subdevices":"A:A  A:B")");
+    save(envelope(stringSpaceTamper, linuxFp));
     rejects([&] { RecordingReader invalid(path, options); },
-      "Provenance accepted whitespace tamper inside receiverDetails");
+      "Provenance accepted whitespace tamper inside a receiverDetails string value");
   }
   // 4. Duplicate keys (top-level literal/escaped and nested fingerprints/receiverDetails).
   for (const auto& dup : {
@@ -978,6 +1017,75 @@ void provenance_fingerprint_portable_tests(const std::filesystem::path& director
   }
   std::filesystem::remove(written);
   std::filesystem::remove(written + ".provenance.json");
+
+  // Writer/reader nesting alignment beyond 128 containers: deep valid objects and
+  // arrays written by Source + RecordingAcquisitionJson remain readable on both
+  // provenance and acquisition paths, while leaf tamper and deep duplicate keys fail.
+  {
+    constexpr size_t deepLevels = 140;
+    std::string deepDetails;
+    for (size_t i = 0; i < deepLevels; ++i) deepDetails += R"({"n":)";
+    deepDetails += R"({"v":42,"a":)";
+    deepDetails.append(deepLevels, '[');
+    deepDetails += "1";
+    deepDetails.append(deepLevels, ']');
+    deepDetails += "}";
+    deepDetails.append(deepLevels, '}');
+    BackendFixtureSource deepSource("Usrp", directory.string(), &saveFlag, deepDetails);
+    RecordingContext context;
+    context.referenceMode = "dedicated";
+    context.referenceChannels = {0};
+    context.surveillanceChannels = {1};
+    context.configurationSha256 = std::string(64, 'a');
+    context.codeSha256 = std::string(64, 'b');
+    deepSource.set_recording_context(context);
+    const auto deepPath = deepSource.open_file();
+    deepSource.record_block({{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}}, deepSource.sample_time_position());
+    deepSource.close_file();
+    ReplayOptions deepOptions{"auto", "Usrp", 2, 2400000, 527000000, 0};
+    {
+      RecordingReader initial(deepPath, deepOptions);
+      require(initial.provenance().contractValid && initial.provenance().configurationFingerprintValid &&
+        initial.provenance().acquisitionIntegrityValid,
+        "Deep (>128) writer-produced provenance or acquisition was rejected by reader");
+      deepOptions.requireExactAcquisition = true;
+      deepOptions.expectedRecordingSha256 = initial.provenance().recordingSha256;
+      deepOptions.expectedAcquisitionSha256 = initial.provenance().acquisitionSha256;
+      RecordingReader exact(deepPath, deepOptions);
+      require(exact.provenance().acquisitionHashTrusted && exact.provenance().configurationFingerprintValid,
+        "Deep (>128) exact-acquisition read failed");
+    }
+    const auto deepSidecar = deepPath + ".provenance.json";
+    std::ifstream in(deepSidecar, std::ios::binary);
+    const std::string originalDeep(std::istreambuf_iterator<char>(in), {});
+    in.close();
+    {
+      auto tampered = originalDeep;
+      const auto at = tampered.find(R"("v":42)");
+      require(at != std::string::npos, "Deep provenance omitted leaf value");
+      tampered.replace(at, std::strlen(R"("v":42)"), R"("v":43)");
+      std::ofstream out(deepSidecar, std::ios::binary | std::ios::trunc);
+      out.write(tampered.data(), static_cast<std::streamsize>(tampered.size()));
+      out.close();
+      rejects([&] { RecordingReader invalid(deepPath, deepOptions); },
+        "Deep (>128) provenance accepted tampered leaf value");
+    }
+    {
+      auto deepDup = originalDeep;
+      const auto at = deepDup.find(R"("v":42)");
+      require(at != std::string::npos, "Deep provenance omitted leaf value");
+      deepDup.replace(at, std::strlen(R"("v":42)"), R"("v":42,"v":42)");
+      std::ofstream out(deepSidecar, std::ios::binary | std::ios::trunc);
+      out.write(deepDup.data(), static_cast<std::streamsize>(deepDup.size()));
+      out.close();
+      rejects([&] { RecordingReader invalid(deepPath, deepOptions); },
+        "Deep (>128) provenance accepted duplicate nested key");
+    }
+    std::filesystem::remove(deepPath);
+    std::filesystem::remove(deepSidecar);
+    std::filesystem::remove(deepPath + ".acquisition.json");
+  }
+
   std::filesystem::remove(path);
   std::filesystem::remove(sidecar);
 }

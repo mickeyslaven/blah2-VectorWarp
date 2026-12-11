@@ -131,12 +131,30 @@ uint64_t decimal(const rapidjson::Value& object,const char* name) {
   } catch(const std::exception&) { fail(std::string("Recording provenance has invalid ")+name); }
   return 0;
 }
+// Strip only insignificant JSON whitespace outside strings on already-validated
+// JSON so whitespace-reformatted v2 sidecars preserve original numeric lexemes.
+std::string compact_json_tokens(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  bool inString = false, escaped = false;
+  for (unsigned char c : raw) {
+    if (inString) {
+      out.push_back(static_cast<char>(c));
+      if (escaped) escaped = false;
+      else if (c == '\\') escaped = true;
+      else if (c == '"') inString = false;
+    } else if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+      out.push_back(static_cast<char>(c));
+      if (c == '"') inString = true;
+    }
+  }
+  return out;
+}
 // Acquisition and provenance hashes pin original JSON value bytes rather than
 // reserialization: decimal formatting can differ across platforms for equal
 // doubles. SAX offsets follow actual JSON tokens, including escaped strings.
 struct JsonObjectBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonObjectBytes> {
   static constexpr unsigned flags = rapidjson::kParseFullPrecisionFlag | rapidjson::kParseIterativeFlag;
-  static constexpr size_t maxDepth = 128;
   const std::string& json;
   rapidjson::MemoryStream input;
   const char* missingPrefix;
@@ -164,7 +182,6 @@ struct JsonObjectBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonObj
     return true;
   }
   bool StartObject() {
-    if (depth >= maxDepth) return false;
     // The iterative reader invokes container callbacks before consuming braces.
     if (depth == 1 && current) current->first = input.Tell();
     objectKeys.emplace_back();
@@ -176,7 +193,6 @@ struct JsonObjectBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonObj
     --depth; return true;
   }
   bool StartArray() {
-    if (depth >= maxDepth) return false;
     if (depth == 1 && current) current->first = input.Tell();
     ++depth; return true;
   }
@@ -299,7 +315,7 @@ RecordingProvenance read_provenance(const std::string& path,
   const auto detailsJson=bytes.member("receiverDetails");
   if(detailsJson.empty() || detailsJson.front()!='{' || detailsJson.back()!='}')
     fail("Recording provenance receiverDetails span is invalid");
-  const auto expectedConfiguration=fnv1a64(detailsJson+
+  const auto expectedConfiguration=fnv1a64(compact_json_tokens(detailsJson)+
     "|"+std::to_string(metadata.channels)+"|"+std::to_string(metadata.sampleRate)+"|"+
     std::to_string(metadata.frequency));
   if(result.configurationFingerprint!=expectedConfiguration)
