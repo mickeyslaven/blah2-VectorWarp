@@ -235,17 +235,21 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     std::mutex outMutex;
     std::vector<std::string> published;
 
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.nonBlockingSink = true;
+    opts.maxWorkers = 1u;
+    opts.beforeCommitHook = [&]() {
+      analyzedPromise.set_value();
+      releaseFuture.wait();
+    };
     blah2::spectrum::AsyncSpectrumPublisher publisher(
       asyncAnalyser, count,
       [&](const std::string& payload) {
         std::lock_guard<std::mutex> lock(outMutex);
         published.push_back(payload);
       },
-      /*reserveFloatBuffer=*/true, /*maxWorkers=*/1u,
-      [&]() {
-        analyzedPromise.set_value();
-        releaseFuture.wait();
-      });
+      std::move(opts));
 
     auto staging = toneA;
     REQUIRE(publisher.trySubmitSwap(staging, {tsA, eventA, eventA.epoch}));
@@ -332,19 +336,23 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     std::mutex outMutex;
     std::vector<std::string> published;
 
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.nonBlockingSink = true;
+    opts.maxWorkers = 1u;
+    opts.beforeCommitHook = [&]() {
+      if (callIndex.fetch_add(1) == 0) {
+        firstAnalyzed.set_value();
+        releaseFirstFuture.wait();
+      }
+    };
     blah2::spectrum::AsyncSpectrumPublisher publisher(
       asyncAnalyser, count,
       [&](const std::string& payload) {
         std::lock_guard<std::mutex> lock(outMutex);
         published.push_back(payload);
       },
-      /*reserveFloatBuffer=*/true, /*maxWorkers=*/1u,
-      [&]() {
-        if (callIndex.fetch_add(1) == 0) {
-          firstAnalyzed.set_value();
-          releaseFirstFuture.wait();
-        }
-      });
+      std::move(opts));
 
     auto buf0 = tone0;
     REQUIRE(publisher.trySubmitSwap(buf0, {1733800010000ULL, event0, event0.epoch}));
@@ -395,6 +403,134 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     REQUIRE(stats.published == 0);
     REQUIRE(stats.publishErrors == 1);
     REQUIRE_FALSE(stats.busy);
+  }
+
+  SECTION("Linearizable non-blocking commit boundary prevents post-invalidation stale enqueue")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto tone0 = makeTone(16.0);
+    const auto event0 = makeEventTime(10, 0, count, 1733800030000000000LL);
+
+    std::promise<void> inEnqueue;
+    auto inEnqueueFuture = inEnqueue.get_future();
+    std::promise<void> releaseEnqueue;
+    auto releaseEnqueueFuture = releaseEnqueue.get_future().share();
+    std::atomic<bool> invalidateReturned{false};
+    std::atomic<bool> enqueueFinishedBeforeInvalidateReturn{false};
+    std::vector<std::string> queue;
+
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.nonBlockingSink = true;
+    opts.maxWorkers = 1u;
+    opts.onInvalidate = [&]() { queue.clear(); };
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [&](const std::string& payload) {
+        inEnqueue.set_value();
+        releaseEnqueueFuture.wait();
+        queue.push_back(payload);
+        enqueueFinishedBeforeInvalidateReturn.store(
+          !invalidateReturned.load(std::memory_order_acquire),
+          std::memory_order_release);
+      },
+      std::move(opts));
+
+    auto buf = tone0;
+    REQUIRE(publisher.trySubmitSwap(buf, {1733800030000ULL, event0, event0.epoch}));
+    inEnqueueFuture.wait();
+
+    // Start invalidateEpoch() concurrently while worker holds commitMutex_ inside enqueue:
+    // invalidateEpoch() MUST wait for the atomic enqueue to finish (never return while old
+    // enqueue is still pending), and onInvalidate then clears the stale queued frame.
+    std::thread invalidator([&]() {
+      publisher.invalidateEpoch();
+      invalidateReturned.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    REQUIRE_FALSE(invalidateReturned.load(std::memory_order_acquire));
+    releaseEnqueue.set_value();
+    invalidator.join();
+
+    REQUIRE(enqueueFinishedBeforeInvalidateReturn.load(std::memory_order_acquire));
+    REQUIRE(queue.empty());
+    publisher.drain();
+    publisher.stop();
+  }
+
+  SECTION("Blocking slow socket I/O never blocks invalidateEpoch() and queued stale outbox frames are evicted")
+  {
+    SpectrumAnalyser asyncAnalyser(count, bandwidth, centerHz, sampleRate);
+    const auto tone0 = makeTone(8.0);
+    const auto tone1 = makeTone(16.0);
+    const auto tone2 = makeTone(-24.0);
+    const auto event0 = makeEventTime(20, 0, count, 1733800040000000000LL);
+    const auto event1 = makeEventTime(20, count, 2 * count, 1733800040500000000LL);
+    const auto event2 = makeEventTime(21, 2 * count, 3 * count, 1733800041000000000LL);
+
+    std::atomic<int> sendIndex{0};
+    std::promise<void> firstSendEntered;
+    auto firstSendEnteredFuture = firstSendEntered.get_future();
+    std::promise<void> releaseFirstSend;
+    auto releaseFirstSendFuture = releaseFirstSend.get_future().share();
+    std::mutex outMutex;
+    std::vector<uint64_t> publishedTimestamps;
+
+    blah2::spectrum::AsyncSpectrumPublisher::Options opts{};
+    opts.reserveFloatBuffer = true;
+    opts.nonBlockingSink = false; // Blocking transport path (replay mode)
+    opts.maxWorkers = 1u;
+
+    blah2::spectrum::AsyncSpectrumPublisher publisher(
+      asyncAnalyser, count,
+      [&](const std::string& payload) {
+        if (sendIndex.fetch_add(1) == 0) {
+          firstSendEntered.set_value();
+          releaseFirstSendFuture.wait();
+        }
+        rapidjson::Document doc;
+        doc.Parse(payload.c_str());
+        std::lock_guard<std::mutex> lock(outMutex);
+        publishedTimestamps.push_back(doc["timestamp"].GetUint64());
+      },
+      std::move(opts));
+
+    // Frame 0 commits and blocks sender_ inside simulated slow socket write.
+    auto buf0 = tone0;
+    REQUIRE(publisher.trySubmitSwap(buf0, {1733800040000ULL, event0, event0.epoch}));
+    firstSendEnteredFuture.wait();
+
+    // Frame 1 (same old epoch 20) analyzes and queues in outbox_ while sender_ is blocked.
+    auto buf1 = tone1;
+    REQUIRE(publisher.trySubmitSwap(buf1, {1733800040500ULL, event1, event1.epoch}));
+    const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!publisher.stats().outboxQueued && std::chrono::steady_clock::now() < waitDeadline)
+      std::this_thread::yield();
+    REQUIRE(publisher.stats().outboxQueued);
+
+    // invalidateEpoch() MUST return immediately even while sender_ is blocked in slow I/O,
+    // and MUST evict frame 1 from outbox_.
+    const auto invStart = std::chrono::steady_clock::now();
+    publisher.invalidateEpoch();
+    const auto invMs = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - invStart).count();
+    REQUIRE(invMs < 50.0);
+
+    // Unblock slow frame 0 send; frame 1 must NOT be published.
+    releaseFirstSend.set_value();
+    publisher.drain();
+
+    // Subsequent epoch-21 frame 2 must still publish cleanly.
+    auto buf2 = tone2;
+    REQUIRE(publisher.trySubmitSwap(buf2, {1733800041000ULL, event2, event2.epoch}));
+    publisher.drain();
+    publisher.stop();
+
+    const auto stats = publisher.stats();
+    REQUIRE(stats.published == 2);
+    REQUIRE(stats.suppressedStale == 1);
+    REQUIRE(publishedTimestamps == std::vector<uint64_t>{1733800040000ULL, 1733800041000ULL});
   }
 }
 

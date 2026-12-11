@@ -2939,12 +2939,21 @@ try
       uint64_t multiSpectrumFrame = 0;
       std::unique_ptr<blah2::spectrum::AsyncSpectrumPublisher> multiSpectrumPublisher;
       if (multiIlluminatorEnabled && spectrumAnalyser && !fixedSourceEpoch) {
+        const bool floatSpectrumCapture = nativeFloatGpuCapture && !pairedCpiQueue;
+        blah2::spectrum::AsyncSpectrumPublisher::Options spectrumOpts{};
+        spectrumOpts.reserveFloatBuffer = floatSpectrumCapture;
+        spectrumOpts.reserveDoubleBuffer = !floatSpectrumCapture;
+        spectrumOpts.nonBlockingSink = socket_iqdata && socket_iqdata->isAsyncLive();
+        spectrumOpts.maxWorkers = 1u;
+        spectrumOpts.onInvalidate = [&]() {
+          if (socket_iqdata) socket_iqdata->clearQueued();
+        };
         multiSpectrumPublisher = std::make_unique<blah2::spectrum::AsyncSpectrumPublisher>(
           *spectrumAnalyser, nSamples,
           [&](const std::string& payload) {
             if (socket_iqdata) socket_iqdata->sendData(payload);
           },
-          nativeFloatGpuCapture && !pairedCpiQueue, 1u);
+          std::move(spectrumOpts));
       }
       bool hasLastSpectrumEpoch = false;
       uint64_t lastSpectrumEpoch = 0;

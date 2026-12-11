@@ -396,3 +396,11 @@ void Socket::sendData(const std::string& data) {
     if (evicted)
         logDrop("backpressure_overwrite");
 }
+
+void Socket::clearQueued() noexcept {
+    if (!asyncLive)
+        return;
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    queue_.clear();
+    queuedBytes_ = 0;
+}

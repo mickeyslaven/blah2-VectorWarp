@@ -103,6 +103,9 @@ public:
     /// @return Void.
     void sendData(const std::string& data);
 
+    bool isAsyncLive() const noexcept { return asyncLive; }
+    void clearQueued() noexcept;
+
     const std::string& channelName() const noexcept { return channelName_; }
     uint64_t droppedFrames() const noexcept { return droppedFrames_.load(std::memory_order_relaxed); }
     uint64_t droppedOverwritten() const noexcept { return droppedOverwritten_.load(std::memory_order_relaxed); }
