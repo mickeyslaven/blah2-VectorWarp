@@ -1,8 +1,13 @@
 #pragma once
+#include <system_error>
 // Canonical portable/resident process ownership, independent of either wire ABI.
 // Included after the caller's POSIX platform headers. Wideband keeps its stream
 // protocol/output-lease transport; all routes share GpuWorkerLifetime.
 namespace blah2::gpu_worker_transport {
+inline std::string spawnFailureDetail(int error) {
+  return " (posix_spawn errno " + std::to_string(error) + ": " +
+    std::error_code(error, std::generic_category()).message() + ")";
+}
 struct Policy {
  const char* role;
  const char* memoryName;
@@ -200,7 +205,7 @@ public:
 #endif
         argv, childEnvironmentPointers.data());
       if (error) { process_ = -1;
-      throw failure("GPU worker is unavailable"); }
+      throw failure(("GPU worker is unavailable" + spawnFailureDetail(error)).c_str()); }
       gpu_artifact_binding::spawned(process_,executable,policy_.artifactRole);
       if(replay_gpu_qualification::enabled())replay_gpu_qualification::emit("worker-spawned",policy_.role,options_.qualificationLane,
         replay_gpu_qualification::current(),{},device,0,0,process_);

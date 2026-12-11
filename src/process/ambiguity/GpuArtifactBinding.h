@@ -83,8 +83,11 @@ inline void configure(const Config& config,bool replay,const std::string& format
  close(config.descriptor);state().pins=std::move(pins);state().descriptor=descriptor;
 }
 inline void spawnActions(posix_spawn_file_actions_t& actions,bool qualification=replay_gpu_qualification::enabled()){if(active()){
- if(posix_spawn_file_actions_adddup2(&actions,state().descriptor,workerDescriptor)||
-    (!qualification&&posix_spawn_file_actions_addclose(&actions,5)))
+ if(posix_spawn_file_actions_adddup2(&actions,state().descriptor,workerDescriptor)
+#ifndef __APPLE__
+    ||(!qualification&&posix_spawn_file_actions_addclose(&actions,5))
+#endif
+   )
   throw std::runtime_error("Cannot isolate GPU artifact worker descriptor");
 }}
 inline int closeFrom(){return active()?workerDescriptor+1:replay_gpu_qualification::closeFrom();}

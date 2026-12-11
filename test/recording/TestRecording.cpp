@@ -18,6 +18,9 @@
 #include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/mman.h>
+#endif
 #if defined(__linux__)
 #include <sys/syscall.h>
 // Interpose only in this test executable: exercise the real writer's stall,
@@ -96,9 +99,11 @@ void write(const std::filesystem::path& path,const std::vector<uint8_t>& bytes) 
 struct CacheFixtureIo {
   struct Call { char operation; uint64_t offset, bytes; bool wait; };
   static inline std::vector<Call> calls;
+  static inline std::vector<char> lifecycle;
   static inline bool supported=true, failWriteback=false, failFlush=false;
-  static void reset() { calls.clear(); supported=true; failWriteback=failFlush=false; }
-  static void prepare(int) {}
+  static void reset() { calls.clear(); lifecycle.clear(); supported=true; failWriteback=failFlush=false; }
+  static void prepare(int) { lifecycle.push_back('p'); }
+  static void restore(int) noexcept { lifecycle.push_back('r'); }
   static bool writeback(int, uint64_t offset, uint64_t bytes, bool wait) {
     calls.push_back({'w',offset,bytes,wait});
     if(failWriteback) throw std::runtime_error("injected writeback failure");
@@ -110,12 +115,18 @@ struct CacheFixtureIo {
   }
   static void discard(int, uint64_t offset, uint64_t bytes) {
     calls.push_back({'d',offset,bytes,false});
+    lifecycle.push_back('d');
   }
 };
 
 struct MutatingDigestIo : RecordingFileCacheIo {
   static inline int mutationFd = -1;
   static inline bool mutated = false;
+  static inline unsigned restores = 0;
+  static void restore(int fd) noexcept {
+    ++restores;
+    RecordingFileCacheIo::restore(fd);
+  }
   static void discard(int, uint64_t, uint64_t) {
     if (mutated) return;
     const uint8_t byte = 0;
@@ -193,6 +204,83 @@ void recording_cache_tests(const std::filesystem::path& directory) {
     calls[1].operation=='d' && calls[1].offset==window && calls[1].bytes==window &&
     calls[2].operation=='d' && calls[2].offset==2*window && calls[2].bytes==hashedBytes-2*window,
     "Shared full-file verification failed to evict consumed windows and tail");
+  require(CacheFixtureIo::lifecycle==std::vector<char>({'p','d','d','d','r'}),
+    "Integrity digest failed to scope cache hint preparation and playback restoration");
+#if defined(__APPLE__)
+  {
+    const auto residentPages = [](int fd, size_t bytes) {
+      const long page = ::sysconf(_SC_PAGESIZE);
+      require(page > 0, "Invalid Darwin page size");
+      const size_t pages = bytes / size_t(page);
+      void* mapped = ::mmap(nullptr, pages * size_t(page), PROT_READ, MAP_SHARED, fd, 0);
+      require(mapped != MAP_FAILED, "Cannot map recording for Darwin cache check");
+      std::vector<char> residency(pages, 0);
+      const int rc = ::mincore(mapped, pages * size_t(page), residency.data());
+      ::munmap(mapped, pages * size_t(page));
+      require(rc == 0, "mincore failed for Darwin cache check");
+      size_t count = 0;
+      for (char entry : residency) if (entry & MINCORE_INCORE) ++count;
+      return count;
+    };
+    const auto darwinPath = directory / "darwin-cache-scope.blah2iq";
+    const IqBlock sampleBlock(2, std::vector<std::complex<float>>(2043, {0.25f, -0.75f}));
+    {
+      RecordingWriter darwinWriter(darwinPath, {2, 30720000, 551000000, 0, "blah2"});
+      for (unsigned i = 0; i < 96; ++i) darwinWriter.append(sampleBlock);
+      darwinWriter.close();
+    }
+    const uint64_t darwinBytes = std::filesystem::file_size(darwinPath);
+    const size_t probeBytes = 1024 * 1024;
+    const size_t probePages = probeBytes / size_t(::sysconf(_SC_PAGESIZE));
+    const int probeFd = ::open(darwinPath.c_str(), O_RDONLY | O_CLOEXEC);
+    require(probeFd >= 0, "Cannot open Darwin cache-scope fixture");
+    // Writer F_NOCACHE=1 must leave pages uncached; digest F_NOCACHE=1 must
+    // keep them uncached during hashing, then restore F_NOCACHE=0 for playback.
+    require(residentPages(probeFd, probeBytes) == 0,
+      "RecordingWriter cached pages on Darwin despite F_NOCACHE");
+    const auto darwinDigest = acquisition::fileDigest(probeFd);
+    require(darwinDigest.first == darwinBytes, "Darwin fixture digest length mismatch");
+    require(residentPages(probeFd, probeBytes) == 0,
+      "Integrity digest polluted Darwin page cache instead of scoping F_NOCACHE");
+    std::vector<uint8_t> header(16), channel(2043 * 8);
+    require(::lseek(probeFd, 64, SEEK_SET) == 64, "Cannot seek Darwin fixture");
+    for (unsigned i = 0; i < 40; ++i) {
+      require(::read(probeFd, header.data(), header.size()) == ssize_t(header.size()) &&
+        ::read(probeFd, channel.data(), channel.size()) == ssize_t(channel.size()) &&
+        ::read(probeFd, channel.data(), channel.size()) == ssize_t(channel.size()),
+        "Darwin native-block read failed");
+    }
+    require(residentPages(probeFd, probeBytes) == probePages,
+      "fileDigest left Darwin F_NOCACHE enabled on reused playback descriptor");
+    ::close(probeFd);
+
+    // End-to-end RecordingReader verification with expectedRecordingSha256:
+    // write a fresh uncached file, open through RecordingReader (runs fileDigest
+    // on its preopened fd), and verify playback caches pages and matches samples.
+    const auto replayPath = directory / "darwin-replay-scope.blah2iq";
+    {
+      RecordingWriter darwinWriter(replayPath, {2, 30720000, 551000000, 0, "blah2"});
+      for (unsigned i = 0; i < 96; ++i) darwinWriter.append(sampleBlock);
+      darwinWriter.close();
+    }
+    ReplayOptions darwinOpts{"blah2", "Usrp", 2, 30720000, 551000000, 0};
+    darwinOpts.expectedRecordingSha256 = darwinDigest.second;
+    RecordingReader darwinReader(replayPath, darwinOpts);
+    IqBlock decoded;
+    unsigned blocksRead = 0;
+    while (darwinReader.read(decoded)) {
+      require(decoded == sampleBlock, "Darwin playback sample mismatch after digest");
+      ++blocksRead;
+    }
+    require(blocksRead == 96, "Darwin playback block count mismatch");
+    const int checkFd = ::open(replayPath.c_str(), O_RDONLY | O_CLOEXEC);
+    require(checkFd >= 0, "Cannot inspect Darwin replay cache residency");
+    const size_t afterReplay = residentPages(checkFd, probeBytes);
+    ::close(checkFd);
+    require(afterReplay == probePages,
+      "RecordingReader playback remained uncached on Darwin after integrity digest");
+  }
+#endif
   ReplayOptions options{"blah2","Usrp",2,1000,100000000,0};
   options.expectedRecordingSha256 = expected;
   RecordingReader replay(filename,options);
@@ -207,12 +295,14 @@ void recording_cache_tests(const std::filesystem::path& directory) {
   const timespec before[2]{{1234567890,0}, {1234567890,0}};
   require(!::futimens(mutationFd, before), "Cannot initialize digest mutation timestamp");
   MutatingDigestIo::mutationFd = mutationFd;
+  MutatingDigestIo::mutated = false;
+  MutatingDigestIo::restores = 0;
   bool changed = false;
   try { (void)acquisition::fileDigest<MutatingDigestIo>(filename); }
   catch (const std::runtime_error&) { changed = true; }
   ::close(mutationFd);
-  require(MutatingDigestIo::mutated && changed,
-    "Acquisition digest accepted a same-size overwrite of already hashed bytes");
+  require(MutatingDigestIo::mutated && changed && MutatingDigestIo::restores == 1,
+    "Acquisition digest accepted a same-size overwrite or skipped cache restore on error");
 }
 
 void recording_batch_tests(const std::filesystem::path& directory) {

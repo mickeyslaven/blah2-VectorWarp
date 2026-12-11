@@ -267,7 +267,12 @@ TEST_CASE("wideband worker rejects invalid mapping sizes and selected output slo
     const uint64_t dataBytes=(16+(fault=="double-slot"?2:1)*8)*sizeof(std::complex<float>);
     header.bytes=((dataBytes+63ULL)&~63ULL)+4096ULL;
     if(fault=="legacy-header")header.tag=0x42574702;
-    const auto fileBytes=header.bytes-(fault=="file"?1:0);
+    uint64_t fileBytes=header.bytes;
+#ifdef __APPLE__
+    const uint64_t page=uint64_t(sysconf(_SC_PAGESIZE));
+    fileBytes=((fileBytes+page-1)/page)*page;
+#endif
+    if(fault=="file")--fileBytes;
     if(fault=="mapping")++header.bytes;
     REQUIRE(ftruncate(fileno(fixture.file),off_t(fileBytes))==0);
     fixture.childSocket=fcntl(fixture.sockets[1],F_DUPFD,10);
@@ -1298,4 +1303,92 @@ TEST_CASE("incoherent WorkerProgress snapshot never masks idle on zero-output or
   REQUIRE(outC[0].channels[0]==std::vector<std::complex<float>>(2,{-5.0f,6.0f}));
   REQUIRE(wakeLog.count()==2);
   process.reset();
+}
+
+TEST_CASE("wideband worker shared buffer uses anonymous OS memory with descriptor isolation")
+{
+  struct BackingGuard {
+    int decoy=-1;
+    BackingGuard(){
+      const int raw=open("/dev/null",O_RDONLY);
+      REQUIRE(raw>=0);
+      decoy=fcntl(raw,F_DUPFD,100);
+      close(raw);
+      REQUIRE(decoy>=100);
+      REQUIRE(setenv("VW_MOCK_WIDEBAND_CHECK_BACKING","1",1)==0);
+      REQUIRE(setenv("VW_MOCK_WIDEBAND_INHERITED_FD",std::to_string(decoy).c_str(),1)==0);
+      unsetenv("VW_MOCK_WIDEBAND_FAILURE");
+      unsetenv("VW_MOCK_WIDEBAND_BORROWED");
+      unsetenv("VW_MOCK_WIDEBAND_WAKE_LOG");
+    }
+    ~BackingGuard(){
+      unsetenv("VW_MOCK_WIDEBAND_CHECK_BACKING");
+      unsetenv("VW_MOCK_WIDEBAND_INHERITED_FD");
+      if(decoy>=0)close(decoy);
+    }
+  } guard;
+
+  // Small non-page-multiple mapping (4,288 B < 16 KiB Apple Silicon page size)
+  // verifies both anonymous RAM backing and Darwin page-rounded fstat(4) matching.
+  const blah2::wideband_gpu::Config config{8000,2,8,
+    {{100000000,4,0,std::vector<double>(9,1.0/9)}}};
+  blah2::GpuProcessOptions options;
+  options.executable=GPU_WIDEBAND_MOCK;
+  options.argument="--mock";
+  options.warmup=false;
+  options.startupMs=2000;
+  options.frameMs=500;
+
+  FloatChannels blockA(2,std::vector<std::complex<float>>(8));
+  FloatChannels blockB(2,std::vector<std::complex<float>>(8));
+  for(size_t ch=0;ch<2;++ch){
+    for(size_t i=0;i<8;++i){
+      blockA[ch][i]={float(ch*10+i+1),-float(i+1)*0.5f};
+      blockB[ch][i]={-float(ch*10+i+2),float(i+3)*0.25f};
+    }
+  }
+
+  // 1-slot synchronous and split-frame MAP_SHARED round-trip.
+  {
+    auto proc=blah2::wideband_gpu::createProcess(config,"mock",options);
+    const auto outA=proc->process(blockA,0);
+    REQUIRE(outA.size()==1);
+    REQUIRE(outA[0].firstInputSample==0);
+    REQUIRE(outA[0].channels[0]==std::vector<std::complex<float>>{blockA[0][0],blockA[0][4]});
+    REQUIRE(outA[0].channels[1]==std::vector<std::complex<float>>{blockA[1][0],blockA[1][4]});
+    proc->begin(blockB,8);
+    const auto outB=proc->finishFrame();
+    REQUIRE(outB.size()==1);
+    REQUIRE(outB[0].firstInputSample==8);
+    REQUIRE(outB[0].channels[0]==std::vector<std::complex<float>>{blockB[0][0],blockB[0][4]});
+    REQUIRE(outB[0].channels[1]==std::vector<std::complex<float>>{blockB[1][0],blockB[1][4]});
+  }
+
+  // 2-slot leased MAP_SHARED round-trip (distinct backing size & overlapping slots).
+  {
+    auto leased=blah2::wideband_gpu::createLeasedProcess(config,"mock",options);
+    auto* leases=dynamic_cast<blah2::wideband_gpu::LeasedOutputBackend*>(leased.get());
+    REQUIRE(leases);
+    REQUIRE(leases->supportsLeasedOutput());
+    leased->begin(blockA,0);
+    const auto frameA=leases->finishLeasedFrame();
+    REQUIRE(frameA.size()==1);
+    const auto& chA=std::get<blah2::iq::BorrowedSamples::FloatChannels>(frameA.front().samples.channels);
+    REQUIRE(chA.size()==2);
+    REQUIRE(chA[0].size()==2);
+    REQUIRE(chA[0][0]==blockA[0][0]);
+    REQUIRE(chA[1][1]==blockA[1][4]);
+    leased->begin(blockB,8);
+    const auto frameB=leases->finishLeasedFrame();
+    REQUIRE(frameB.size()==1);
+    const auto& chB=std::get<blah2::iq::BorrowedSamples::FloatChannels>(frameB.front().samples.channels);
+    REQUIRE(chB.size()==2);
+    REQUIRE(chB[0].size()==2);
+    REQUIRE(chB[0].data()!=chA[0].data());
+    REQUIRE(chB[0][0]==blockB[0][0]);
+    REQUIRE(chB[1][1]==blockB[1][4]);
+    // Verify slot 0 remained intact while slot 1 was populated.
+    REQUIRE(chA[0][0]==blockA[0][0]);
+    REQUIRE(chA[1][1]==blockA[1][4]);
+  }
 }

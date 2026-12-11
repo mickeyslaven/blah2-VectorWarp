@@ -276,6 +276,27 @@ int main() {
         self.assertIn("if (fd >= closeFrom) posix_spawn_file_actions_addclose(&actions, fd)", source)
         self.assertIn("posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT)", source)
 
+    def test_darwin_gpu_spawns_omit_addclose_on_sparse_descriptors_and_report_errno(self):
+        gpu_process = (ROOT / "src/process/ambiguity/GpuProcess.cpp").read_text()
+        self.assertIn("output = fcntl(descriptors[0], F_DUPFD_CLOEXEC, 10);", gpu_process)
+        self.assertIn("childOutput = fcntl(descriptors[1], F_DUPFD_CLOEXEC, 10);", gpu_process)
+        self.assertRegex(
+            gpu_process,
+            r"#ifndef __APPLE__\s+if\(gpu_artifact_binding::active\(\)\)for\(int fd=3;fd<6;\+\+fd\)\s+"
+            r"if\(posix_spawn_file_actions_addclose\(&actions,fd\)\)",
+        )
+        self.assertIn("spawnFailureDetail(error)", gpu_process)
+
+        binding = (ROOT / "src/process/ambiguity/GpuArtifactBinding.h").read_text()
+        self.assertRegex(
+            binding,
+            r"#ifndef __APPLE__\s+\|\|\(!qualification&&posix_spawn_file_actions_addclose\(&actions,5\)\)\s+#endif",
+        )
+        transport = (ROOT / "src/process/ambiguity/GpuWorkerTransport.private.h").read_text()
+        self.assertIn("posix_spawn errno ", transport)
+        wideband = (ROOT / "src/process/ambiguity/GpuWidebandProcess.cpp").read_text()
+        self.assertIn("posix_spawn errno ", wideband)
+
     def test_vulkan_resources_are_shared_but_backend_policy_stays_local(self):
         ambiguity = ROOT / "src/process/ambiguity"
         shared = (ambiguity / "VulkanResources.private.h").read_text()
@@ -550,7 +571,13 @@ int main() {
         self.assertIn("posix_spawn_file_actions_addinherit_np(&actions,fd)", source)
         self.assertIn("posix_spawn_file_actions_addclosefrom_np(&actions,gpu_artifact_binding::active()?7:5)", source)
         self.assertIn("gpu_artifact_binding::spawnActions(actions,false)", source)
+        self.assertNotIn("mkstemp(", source)
+        self.assertIn("shm_open(name,O_RDWR|O_CREAT|O_EXCL,0600)", source)
+        self.assertIn("shm_unlink(name)", source)
+        self.assertIn("sysconf(_SC_PAGESIZE)", source)
+        self.assertIn("close(4);", source)
         self.assertIn('opendir("/proc/self/fd")', source)
+        self.assertLess(source.index("const bool standardOpen"), source.index("shm_open("))
         self.assertLess(source.index("const bool standardOpen"), source.index("memory_=int(syscall"))
         self.assertIn("if(attributesReady)posix_spawnattr_destroy", source)
         fixture = (ROOT / "test/unit/process/ambiguity/TestGpuWidebandProcess.cpp").read_text()

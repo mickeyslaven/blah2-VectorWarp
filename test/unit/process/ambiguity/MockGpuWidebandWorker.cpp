@@ -6,7 +6,14 @@
 #include <cstring>
 #include <cerrno>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/mount.h>
+#elif defined(__linux__)
+#include <sys/vfs.h>
+#endif
 #include <thread>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -166,6 +173,23 @@ int main(){
   }
   if(std::getenv("VW_MOCK_WIDEBAND_CLOSED_STD"))
     for(int fd=0;fd<3;++fd){errno=0;if(fcntl(fd,F_GETFD)!=-1||errno!=EBADF)return 12;}
+  const bool checkBacking=std::getenv("VW_MOCK_WIDEBAND_CHECK_BACKING")!=nullptr;
+  if(checkBacking){
+    struct stat st{};
+    if(fstat(4,&st))return 16;
+#ifdef __APPLE__
+    struct statfs sfs{};
+    char path[PATH_MAX]{};
+    // Anonymous POSIX shm objects have no vnode, no filesystem path, st_dev==0,
+    // and are not regular disk files (unlike unlinked /tmp APFS mkstemp files).
+    if(st.st_dev!=0||S_ISREG(st.st_mode)||fstatfs(4,&sfs)==0||fcntl(4,F_GETPATH,path)==0)
+      return 17;
+#elif defined(__linux__)
+    struct statfs sfs{};
+    if(fstatfs(4,&sfs)||static_cast<unsigned long>(sfs.f_type)!=0x01021994UL)
+      return 17;
+#endif
+  }
   const char* raw=std::getenv("VW_MOCK_WIDEBAND_FAILURE");const std::string mode=raw?raw:"";if(mode=="incoherent-progress")return incoherentProgressWorker();if(mode=="startup-hang")std::this_thread::sleep_for(std::chrono::milliseconds(250));if(mode=="startup-crash")_exit(8);if(mode=="partial"||mode=="partial-closed"||mode=="closed"||mode=="error-reply"||mode.rfind("malformed-",0)==0)return customWorker(mode);
   if(mode=="legacy-reply"){
     Header header;readAll(&header,sizeof(header));
@@ -180,8 +204,14 @@ int main(){
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     return 13;
   }
-  return blah2::wideband_gpu::runWorker([](const auto& c,const auto&)
+  return blah2::wideband_gpu::runWorker([checkBacking](const auto& c,const auto&)
     ->std::unique_ptr<blah2::wideband_gpu::Backend>{
+#ifdef __APPLE__
+    if(checkBacking&&(fcntl(4,F_GETFD)>=0||errno!=EBADF))
+      throw std::runtime_error("Wideband GPU worker retained descriptor 4 after mapping");
+#else
+    (void)checkBacking;
+#endif
     if(std::getenv("VW_MOCK_WIDEBAND_BORROWED"))return std::make_unique<BorrowedMock>(c);
     return std::make_unique<Mock>(c);
   });

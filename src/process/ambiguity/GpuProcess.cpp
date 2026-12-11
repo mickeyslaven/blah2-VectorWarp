@@ -327,10 +327,10 @@ std::string queryGpuDriverStatus(const GpuProcessOptions& options) {
   };
   try {
     if (pipe(descriptors)) throw std::runtime_error("Cannot open GPU driver query pipe");
-    // Standard descriptors may be closed. Move both endpoints above them
-    // before preparing dup2/close actions, then retain CLOEXEC on the parent.
-    output = fcntl(descriptors[0], F_DUPFD_CLOEXEC, 3);
-    childOutput = fcntl(descriptors[1], F_DUPFD_CLOEXEC, 3);
+    // Standard descriptors may be closed. Move both endpoints above protocol
+    // and artifact descriptors before preparing dup2/close actions, retaining CLOEXEC.
+    output = fcntl(descriptors[0], F_DUPFD_CLOEXEC, 10);
+    childOutput = fcntl(descriptors[1], F_DUPFD_CLOEXEC, 10);
     if (output < 0 || childOutput < 0)
       throw std::runtime_error("Cannot isolate GPU driver query pipe");
     close(descriptors[0]); close(descriptors[1]);
@@ -341,10 +341,12 @@ std::string queryGpuDriverStatus(const GpuProcessOptions& options) {
     if (posix_spawn_file_actions_adddup2(&actions, childOutput, STDOUT_FILENO) ||
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
       throw std::runtime_error("Cannot prepare GPU driver query descriptors");
-    gpu_artifact_binding::spawnActions(actions,true); // fd 5 is explicitly closed below.
+    gpu_artifact_binding::spawnActions(actions,true); // Darwin closes non-allowlisted fds via POSIX_SPAWN_CLOEXEC_DEFAULT.
+#ifndef __APPLE__
     if(gpu_artifact_binding::active())for(int fd=3;fd<6;++fd)
       if(posix_spawn_file_actions_addclose(&actions,fd))
         throw std::runtime_error("Cannot isolate GPU driver query descriptors");
+#endif
 #ifndef __APPLE__
     const int closeFrom=gpu_artifact_binding::active()?7:3;
 #endif
@@ -389,7 +391,7 @@ std::string queryGpuDriverStatus(const GpuProcessOptions& options) {
       nullptr,
 #endif
       argv, childEnvironmentPointers.data());
-    if (error) { child = -1; throw std::runtime_error("GPU driver query worker is unavailable"); }
+    if (error) { child = -1; throw std::runtime_error("GPU driver query worker is unavailable" + gpu_worker_transport::spawnFailureDetail(error)); }
     gpu_artifact_binding::spawned(child,executable);
     close(childOutput); childOutput = -1;
     std::string result;
