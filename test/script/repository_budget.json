@@ -25159,6 +25159,54 @@
       "owner": "Resident-required auto coherent policy parity, 2026-12-11; native-pipeline",
       "purpose": "Align auto+resident-required (noise_whitened_beam_bank) coherent policy admission and fail-closed rejection with explicit gpu-resident across processing_capabilities.js, blah2.cpp, and CanonicalRadar.h so KrakenSDR multi-channel resident nodes do not misreport Doppler ridge errors or reject explicit fixedHypothesisPublicationV1.",
       "rejected_reuse": "Reusing existing residentRouteRequested/residentMode/requiresResidentProducts predicates avoids duplicating route rules or weakening fail-closed checks on plain auto."
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2063298,
+          2063312
+        ],
+        "context_characters:native-ambiguity": [
+          878713,
+          878718
+        ],
+        "context_characters:native-pipeline/contracts": [
+          536021,
+          536026
+        ],
+        "context_characters:native-runtime": [
+          244222,
+          244236
+        ],
+        "context_characters:native-runtime/contracts": [
+          369389,
+          369394
+        ],
+        "context_tokens:build-integration/contracts": [
+          508142,
+          508146
+        ],
+        "context_tokens:native-ambiguity": [
+          237967,
+          237969
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          134278,
+          134280
+        ],
+        "context_tokens:native-runtime": [
+          48735,
+          48739
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          244222,
+          244236
+        ]
+      },
+      "cleanup_plan": "Retain live resident fixedHypothesisPublicationV1 startup oracle and auto early-admission regressions in TestMultiIlluminatorRadar.cpp.",
+      "owner": "Live resident fixedHypothesisPublicationV1 startup fix, 2026-12-11; native-runtime",
+      "purpose": "Allow auto acceleration through blah2.cpp early coherent pre-check (deferred to strict canonicalResident check at line 1940, while keeping autoCanonicalCandidate power-only so plain auto+noncoherent still refuses live fixedHypothesisPublicationV1) and pass offlineQualification=true to GpuResidentCoordinator's synthetic startup productOracle_.",
+      "rejected_reuse": "Fixing the two existing call sites directly avoids weakening validateCoherentResearchAdmission on CPU/portable live paths."
     }
   ],
   "context_snapshot": {

@@ -8527,6 +8527,19 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   autoWhitenedFixed.advanced.surveillanceFusionMode = "noise_whitened_beam_bank";
   REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoWhitenedFixed));
   REQUIRE(usesFullResidentCanonicalPipeline(autoWhitenedFixed));
+  {
+    Ambiguity shape(0, 4, -8, 8, 20000, 10000);
+    RadarConfig liveFixed = autoWhitenedFixed;
+    liveFixed.advanced.trackBeforeDetect = true;
+    liveFixed.advanced.trackerEnabled = true;
+    liveFixed.advanced.trackerGpuCapacityConfigured = true;
+    liveFixed.trackerM = 3;
+    liveFixed.trackerN = 17;
+    liveFixed.trackerDelete = 7;
+    const auto plan = resolveRadarPlan(liveFixed, shape, 20000, 100000000, 10000, true);
+    REQUIRE_NOTHROW(ProductStages(plan, true));
+    REQUIRE_THROWS_AS(ProductStages(plan, false), std::invalid_argument);
+  }
 
   // Pre-template resolveRadarPlan() (called by blah2.cpp before residentProductTemplate is built)
   // must accept live gpu-resident fixedHypothesisPublicationV1 when trackerGpuCapacityConfigured is set,
