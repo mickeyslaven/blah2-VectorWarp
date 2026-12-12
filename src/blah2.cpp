@@ -1902,7 +1902,7 @@ try
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
-  if (!fixedSourceEpoch && accelerationMode == "gpu-resident" && canonicalResidentShape &&
+  if (!fixedSourceEpoch && residentMode && canonicalResidentShape &&
       coherentResearch.enabled &&
       coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2)
     throw std::invalid_argument(

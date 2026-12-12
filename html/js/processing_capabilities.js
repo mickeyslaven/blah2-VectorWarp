@@ -211,7 +211,7 @@ function residentCanonicalFixedShape(config, topology = processingCapabilities(c
   const replay = config.capture?.replay || {};
   const tbd = process.detection?.track_before_detect || {};
   const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
-  return process.performance?.acceleration === 'gpu-resident' &&
+  return residentRouteRequested(config) &&
     process.clutter?.enable === true &&
     process.detection?.enable === true &&
     process.tracker?.enable === true &&
@@ -230,7 +230,6 @@ function liveCanonicalResident(config, topology = processingCapabilities(config)
   const replay = config.capture?.replay || {};
   const tbd = process.detection?.track_before_detect || {};
   const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
-  const explicitResident = process.performance?.acceleration === 'gpu-resident';
   return replay.state !== true &&
     residentRouteRequested(config) &&
     process.clutter?.enable === true &&
@@ -240,7 +239,7 @@ function liveCanonicalResident(config, topology = processingCapabilities(config)
     depth === 8 &&
     tbd.enable === true &&
     (tbd.phase_coherent !== true ||
-      (explicitResident && tbd.phase_coherent_policy === 'coherent_fixed_hypothesis_publication_research_v1')) &&
+      tbd.phase_coherent_policy === 'coherent_fixed_hypothesis_publication_research_v1') &&
     process.evidence?.causal_funnel?.enabled !== true &&
     replay.resident_snapshot?.enabled !== true &&
     !manifoldRecorderIsActive(config, topology) &&

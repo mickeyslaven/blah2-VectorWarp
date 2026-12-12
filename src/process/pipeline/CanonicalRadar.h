@@ -287,11 +287,10 @@ inline bool residentCanonicalCoreEligible(const RadarConfig& config)
 inline void validateResidentCanonicalCoherentPolicy(const RadarConfig& config)
 {
   const auto& phase = config.advanced.coherentIntegration;
-  if (!config.fixedPublicationSourceEpoch &&
-      config.accelerationMode == "gpu-resident" &&
-      residentCanonicalCoreEligible(config) &&
-      phase.enabled &&
-      phase.policy == detection::CoherentResearchPolicy::causalContinuationV2)
+  const bool resident = config.accelerationMode == "gpu-resident" ||
+    (config.accelerationMode == "auto" && requiresResidentProducts(config.advanced));
+  if (!config.fixedPublicationSourceEpoch && resident && residentCanonicalCoreEligible(config) &&
+      phase.enabled && phase.policy == detection::CoherentResearchPolicy::causalContinuationV2)
     throw std::invalid_argument(
       "Resident full-GPU coherent pipeline implements coherent_fixed_hypothesis_publication_research_v1 "
       "and cannot execute requested coherent_causal_measured_prior_hybrid_research_v2; "

@@ -135,8 +135,8 @@ const response = () => ({statusCode: 200, body: null, status(code) { this.status
     canonicalRidgeProcess.surveillance_fusion = {mode: 'coherent_beam_bank', beams: 12, effective_beam_trials: 12, direct_path_null_db: 0};
     canonicalRidgeProcess.detection.track_before_detect = {
       enable: true, max_cpis: 8, motion_bins: 1, fractional_delay: true,
-      phase_coherent: true, phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2',
-      dyadic_expiry_observation: true
+      phase_coherent: true, phase_coherent_policy: 'coherent_fixed_hypothesis_publication_research_v1',
+      dyadic_expiry_observation: false
     };
     canonicalRidgeProcess.tracker.initiate.M = 3;
     canonicalRidgeProcess.tracker.initiate.N = 17;
