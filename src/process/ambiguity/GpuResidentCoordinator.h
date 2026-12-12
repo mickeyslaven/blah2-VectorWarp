@@ -573,7 +573,7 @@ public:
    ++independentMapChecks_;
    if(temporal&&independentMapChecks_==2*p.integrationCpis)independentMapOracle_.reset();
   }
-  if(!productOracle_)productOracle_=std::make_unique<pipeline::ProductStages>(pipeline::RadarPlan(prototype.config()));
+  if(!productOracle_)productOracle_=std::make_unique<pipeline::ProductStages>(pipeline::RadarPlan(prototype.config()),true);
   wire::require(productOracle_->planIdentity()==prototype.planIdentity(),"Resident product oracle plan changed");
   auto map=std::make_unique<Map<std::complex<double>>>(config().geometry.doppler,config().geometry.delays);
   std::vector<uint32_t> beams;

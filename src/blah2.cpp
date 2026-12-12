@@ -620,7 +620,7 @@ try
       tree["process"]["performance"].has_child("acceleration"))
     tree["process"]["performance"]["acceleration"] >> earlyAccelerationMode;
   blah2::detection::validateCoherentResearchAdmission(coherentResearch, state,
-    earlyAccelerationMode == "gpu-resident");
+    earlyAccelerationMode == "gpu-resident" || earlyAccelerationMode == "auto");
   tree["capture"]["replay"]["loop"] >> loop;
   tree["capture"]["replay"]["file"] >> replayFile;
   if (tree["capture"]["replay"].has_child("format"))
@@ -1922,7 +1922,7 @@ try
     autoCanonicalTopologyCompatible &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
-    canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
+    !coherentResearch.enabled && !coherentResearch.requireGpuReduction &&
     !replayQualificationActive && !replayPrimaryParity &&
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
