@@ -8516,6 +8516,18 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoCausal));
   REQUIRE_FALSE(usesFullResidentCanonicalPipeline(autoCausal));
 
+  // auto + resident-required (noise_whitened_beam_bank) requires resident GPU:
+  // causalContinuationV2 must fail closed, while fixedHypothesisPublicationV1 is admitted.
+  auto autoWhitenedCausal = autoCausal;
+  autoWhitenedCausal.advanced.surveillanceFusionMode = "noise_whitened_beam_bank";
+  REQUIRE_THROWS_AS(validateResidentCanonicalCoherentPolicy(autoWhitenedCausal), std::invalid_argument);
+  auto autoWhitenedFixed = config;
+  autoWhitenedFixed.accelerationMode = "auto";
+  autoWhitenedFixed.offlineReplay = false;
+  autoWhitenedFixed.advanced.surveillanceFusionMode = "noise_whitened_beam_bank";
+  REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoWhitenedFixed));
+  REQUIRE(usesFullResidentCanonicalPipeline(autoWhitenedFixed));
+
   // Pre-template resolveRadarPlan() (called by blah2.cpp before residentProductTemplate is built)
   // must accept live gpu-resident fixedHypothesisPublicationV1 when trackerGpuCapacityConfigured is set,
   // and reject it when trackerGpuCapacityConfigured is false or depth != 8.

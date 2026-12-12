@@ -521,7 +521,9 @@ for (const preset of ['pentagon5', 'square4']) {
     'primary_parity excludes canonical resident');
   assert.doesNotThrow(() => effectiveRadarPlan(parityCausal));
 
-  // auto + residentRouteRequired (noise_whitened_beam_bank) + fixedHypothesisPublicationV1 must NOT claim canonicalResident.
+  // auto + residentRouteRequired (noise_whitened_beam_bank) requires the resident GPU route:
+  // it must admit live fixedHypothesisPublicationV1 (including Doppler ridge birth filtering)
+  // and fail closed on causalContinuationV2 with the explicit policy mismatch error.
   const autoWhitenedFixed = configured();
   autoWhitenedFixed.process.performance.acceleration = 'auto';
   autoWhitenedFixed.process.surveillance_fusion = {
@@ -536,10 +538,33 @@ for (const preset of ['pentagon5', 'square4']) {
   autoWhitenedFixed.process.tracker.initiate.M = 3;
   autoWhitenedFixed.process.tracker.initiate.N = 17;
   autoWhitenedFixed.process.tracker.delete = 7;
-  assert.equal(experimentalSettingSupport(autoWhitenedFixed).canonicalResident, false,
-    'auto + residentRouteRequired must not claim canonicalResident for fixedHypothesisPublicationV1');
-  assert.equal(validateConfig(autoWhitenedFixed).valid, false,
-    'Live auto + fixedHypothesisPublicationV1 must be rejected');
+  autoWhitenedFixed.process.tracker.initiate.doppler_ridge_clutter = {
+    enable: true, persistence_cpis: 12, doppler_tolerance_hz: 3, minimum_delay_separation_km: 1.5
+  };
+  assert.equal(experimentalSettingSupport(autoWhitenedFixed).canonicalResident, true,
+    'auto + residentRouteRequired must select canonicalResident for fixedHypothesisPublicationV1');
+  assert.equal(validateConfig(autoWhitenedFixed).valid, true,
+    `Live auto + noise_whitened_beam_bank + fixedHypothesisPublicationV1 must be valid: ${validateConfig(autoWhitenedFixed).errors.join('; ')}`);
+  assert.doesNotThrow(() => effectiveRadarPlan(autoWhitenedFixed));
+
+  const autoWhitenedCausal = clone(autoWhitenedFixed);
+  autoWhitenedCausal.process.detection.track_before_detect.phase_coherent_policy =
+    'coherent_causal_measured_prior_hybrid_research_v2';
+  const autoWhitenedCausalCheck = validateConfig(autoWhitenedCausal);
+  assert.equal(autoWhitenedCausalCheck.valid, false,
+    'Live auto + noise_whitened_beam_bank must reject causalContinuationV2');
+  assert.ok(autoWhitenedCausalCheck.errors.some(err => err.includes('cannot execute coherent_causal_measured_prior_hybrid_research_v2')),
+    `missing explicit resident policy mismatch error: ${autoWhitenedCausalCheck.errors.join('; ')}`);
+  assert.throws(() => effectiveRadarPlan(autoWhitenedCausal),
+    /cannot execute coherent_causal_measured_prior_hybrid_research_v2/);
+
+  // Plain auto (without residentRouteRequired) + fixedHypothesisPublicationV1 remains forbidden live.
+  const autoNoncoherentFixed = coherentBase('auto', false,
+    'coherent_fixed_hypothesis_publication_research_v1', 8);
+  assert.equal(experimentalSettingSupport(autoNoncoherentFixed).canonicalResident, false,
+    'plain auto must not claim canonicalResident for live fixedHypothesisPublicationV1');
+  assert.equal(validateConfig(autoNoncoherentFixed).valid, false,
+    'Live plain auto + fixedHypothesisPublicationV1 must be rejected');
 
   // CPU live permits causalContinuationV2 and rejects fixedHypothesisPublicationV1.
   const cpuCausal = coherentBase('cpu', false,

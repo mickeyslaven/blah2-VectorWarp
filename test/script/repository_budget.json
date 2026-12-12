@@ -25127,6 +25127,38 @@
       "owner": "Coherent policy parity and CPU capacity exhaustion telemetry, 2026-12-11; native-pipeline",
       "purpose": "Eliminate silent coherent policy substitution in gpu-resident 8-CPI canonical mode (fail closed when causalContinuationV2 is requested instead of substituting fixedHypothesisPublicationV1, while permitting explicit fixedHypothesisPublicationV1 only on the canonical full-GPU route, including pre-template resolveRadarPlan admission and aligned manifold_recorder/primary_parity/gpu_capacity checks across JS and C++), emit requested_coherent_policy/executed_coherent_policy and requested_policy/executed_policy receipts, and surface CPU causal_continuation_v2 work-capacity exhaustion via capacity_exhausted, cumulative exceeded-frame counters, and bounded stderr diagnostics without altering 1<<23/96/384 caps.",
       "rejected_reuse": "Silently demoting five-illuminator live gpu-resident detection to CPU violates 500 ms CPI cadence and memory bounds; implementing stateful track-coupled causalContinuationV2 on-device is a separate shader/wire/qualification effort. Enforcing fail-closed admission and policy receipts in existing processing_capabilities, config-manager, CanonicalRadar, GpuResultJson, and DetectorIntegration owners avoids adding parallel files or dependencies."
+    },
+    {
+      "changes": {
+        "context_characters:native-analysis/contracts": [
+          137134,
+          137238
+        ],
+        "context_characters:native-integration/contracts": [
+          218079,
+          218183
+        ],
+        "context_characters:native-pipeline": [
+          271414,
+          271518
+        ],
+        "context_tokens:native-analysis/contracts": [
+          34100,
+          34126
+        ],
+        "context_tokens:native-integration/contracts": [
+          54949,
+          54975
+        ],
+        "context_tokens:native-pipeline": [
+          55407,
+          55433
+        ]
+      },
+      "cleanup_plan": "Retain auto+resident-required (noise_whitened_beam_bank) coherent policy regressions in config-profiles.test.js and TestMultiIlluminatorRadar.cpp.",
+      "owner": "Resident-required auto coherent policy parity, 2026-12-11; native-pipeline",
+      "purpose": "Align auto+resident-required (noise_whitened_beam_bank) coherent policy admission and fail-closed rejection with explicit gpu-resident across processing_capabilities.js, blah2.cpp, and CanonicalRadar.h so KrakenSDR multi-channel resident nodes do not misreport Doppler ridge errors or reject explicit fixedHypothesisPublicationV1.",
+      "rejected_reuse": "Reusing existing residentRouteRequested/residentMode/requiresResidentProducts predicates avoids duplicating route rules or weakening fail-closed checks on plain auto."
     }
   ],
   "context_snapshot": {
