@@ -27,12 +27,12 @@
 
 // Adjacent, explicitly admitted ABI; never reinterpret an older object/mapping.
 namespace blah2::resident {
-constexpr unsigned moduleAbi=23;
+constexpr unsigned moduleAbi=24;
 inline void validateModuleAbi(unsigned abi){
- if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI23 required for stamped capture and final products");
+ if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI24 required for stamped capture and final products");
 }
 
-constexpr uint32_t protocol=0x42475217,packetBytes=200,configBytes=33216;
+constexpr uint32_t protocol=0x42475218,packetBytes=200,configBytes=33216;
 static_assert(configBytes>=648+(360+127+1)*8*sizeof(std::complex<float>)+152,
  "Resident config cannot carry maximum fusion and bearing manifolds");
 constexpr uint64_t sharedLimit=512ULL<<20;

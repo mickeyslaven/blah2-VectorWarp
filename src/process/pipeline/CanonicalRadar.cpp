@@ -310,6 +310,8 @@ struct RadarBank::Context
   std::unique_ptr<resident::Coordinator> residentFrontend;
   AccelerationStatus residentStatus;
   std::vector<std::complex<double>> residentReferenceWeights;
+  std::array<double, 8> residentWhiteningScales{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+  bool residentWhiteningValid = false;
   std::shared_ptr<qualification_observer::Observer> qualificationObserver;
   std::vector<std::complex<double>> qualificationReference;
   std::optional<qualification_observer::Clutter> qualificationClutter;
@@ -1469,6 +1471,8 @@ struct RadarBank::Context
       residentFrontend->resetInput();residentSourceOffset.reset();residentPilotGroupDelay.reset();
     }
     residentReferenceWeights.clear();
+    residentWhiteningScales.fill(1.0);
+    residentWhiteningValid = false;
     stages->resetReference();
     if (atscPilot) atscPilot->reset();
     if (atscPilotProjector) atscPilotProjector->reset();
@@ -2163,6 +2167,8 @@ struct RadarBank::Context
     if(!residentConfiguration->coherent.enabled){const auto state = resident::referenceState(output.referenceCheckpoint);
     residentReferenceWeights.assign(state.weights.begin(), state.weights.begin() + state.weightCount);
     const auto ready = resident::readyProof(output.readyEvidence);
+    residentWhiteningValid = ready.whitening.present && ready.whitening.valid;
+    residentWhiteningScales = ready.whitening.scales;
     const auto prepared = resident::preparedProof(output.preparedEvidence);
     timing.available = true; timing.referenceGpuMs = ready.gpuMs;
     timing.clutterReferenceGpuMs = prepared.gpuNativeReferenceMs;
@@ -3016,12 +3022,18 @@ struct RadarBank::Context
       if (coherentFusion) {
         const auto& refMetrics = stages->reference().get_metrics();
         const auto& directWeights = residentExecuted ? residentReferenceWeights : refMetrics.directPathWeights;
-        if (!residentFusion && config.advanced.surveillanceFusionMode == "noise_whitened_beam_bank" &&
-            !refMetrics.covariance.empty()) {
-          const auto scales = resident_fusion::whiteningScales(
-            refMetrics.covariance.data(), directWeights.data(),
-            uint32_t(directWeights.size()), config.reference.diagonalLoading, true);
-          coherentFusion->calibrate(directWeights, scales.data());
+        if (config.advanced.surveillanceFusionMode == "noise_whitened_beam_bank") {
+          if (residentExecuted) {
+            if (residentWhiteningValid) coherentFusion->calibrate(directWeights, residentWhiteningScales.data());
+            else coherentFusion->calibrate(directWeights);
+          } else if (!refMetrics.covariance.empty()) {
+            const auto scales = resident_fusion::whiteningScales(
+              refMetrics.covariance.data(), directWeights.data(),
+              uint32_t(directWeights.size()), config.reference.diagonalLoading, true);
+            coherentFusion->calibrate(directWeights, scales.data());
+          } else {
+            coherentFusion->calibrate(directWeights);
+          }
         } else {
           coherentFusion->calibrate(directWeights);
         }

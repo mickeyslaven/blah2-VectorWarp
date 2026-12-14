@@ -225,12 +225,23 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
    !s.intermediateD2HBytes&&!s.intermediateH2DBytes&&c.coherent.sourceLane<16&&
    (s.completedLaneMask&(1u<<c.coherent.sourceLane))&&s.decimationOffset<c.coherent.captureSampleRateHz/c.sampleRate,
    "Shared source receipt differs from non-canonical capture");
+  static_assert(readySourceEvidenceOffset+sourceEvidenceSize<=evidence::ready::whitening);
   readyReader.zeros(readySourceEvidenceOffset+sourceEvidenceSize,
-    evidence::ready::bytes-readySourceEvidenceOffset-sourceEvidenceSize);
+    evidence::ready::whitening-(readySourceEvidenceOffset+sourceEvidenceSize));
  }else{
+  static_assert(evidence::ready::anchor+evidence::ready::anchorBytes<=evidence::ready::whitening);
   readyReader.zeros(evidence::ready::anchor+evidence::ready::anchorBytes,
-    evidence::ready::bytes-evidence::ready::anchor-evidence::ready::anchorBytes);
+    evidence::ready::whitening-(evidence::ready::anchor+evidence::ready::anchorBytes));
  }
+ if(c.fusion.mode==FusionMode::noiseWhitenedRegularPolygon){
+  require(a.whitening.present&&a.whitening.channels==c.geometry.channels,
+   "Resident whitening proof missing for noise_whitened_beam_bank");
+ }else{
+  require(!a.whitening.present,"Resident whitening proof present when not configured");
+  readyReader.zeros(evidence::ready::whitening,evidence::ready::whiteningBytes);
+ }
+ readyReader.zeros(evidence::ready::whitening+evidence::ready::whiteningBytes,
+   evidence::ready::bytes-(evidence::ready::whitening+evidence::ready::whiteningBytes));
  if(c.coherent.enabled) require(a.anchor.computed,"Resident source anchor capability differs");
  if(a.anchor.computed) require(a.anchor.physicalChannel==(c.reference.mode==ReferenceMode::capturedArray?
    c.surveillanceChannels.front():c.reference.channels.front()),"Resident source anchor physical channel differs");

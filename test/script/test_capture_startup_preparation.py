@@ -339,6 +339,8 @@ class StartupPreparation(unittest.TestCase):
         self.assertIn('config.offlineReplay, config.arrayReference)', radar)
         self.assertIn('validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,', source)
         self.assertIn('validateDopplerRidgeAdmission(residentProductRoute&&!fullResidentCanonical,', radar)
+        self.assertIn('if (!fixedSourceEpoch && residentMode && !causalHybridEligible && canonicalResidentShape &&', source)
+        self.assertIn('!(isTracker && integrationBeamTolerance != UINT32_MAX)', source)
 
     def test_preparation_does_not_set_ready_or_skip_the_numerical_oracle(self):
         source = (ROOT / "src/process/ambiguity/Acceleration.cpp").read_text()

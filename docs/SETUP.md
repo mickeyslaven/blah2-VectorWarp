@@ -258,7 +258,7 @@ Key platform and architecture properties:
   package all three Vulkan/MoltenVK modules: portable
   (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`), and
   full-GPU resident (`blah2-gpu-resident-vulkan.so`).
-- **Presentation delay–Doppler maps (ABI23):** in both live operation and
+- **Presentation delay–Doppler maps (ABI24):** in both live operation and
   normal interactive UI file replay, full-GPU coherent and noncoherent runs
   publish bounded GPU-downsampled presentation heatmaps (`<= 100,000` cells,
   `<= 400 KB`) while keeping strict offline `fixedPublicationSourceEpoch`

@@ -327,11 +327,23 @@ inline bool residentCanonicalCoreEligible(const RadarConfig& config)
   return config.residentProductTemplate.has_value() && residentCanonicalShapeEligible(config);
 }
 
+inline bool residentCausalHybridEligible(const RadarConfig& config)
+{
+  const auto& phase = config.advanced.coherentIntegration;
+  return config.accelerationMode == "auto" &&
+    config.advanced.surveillanceFusionMode == "noise_whitened_beam_bank" &&
+    phase.enabled && phase.policy == detection::CoherentResearchPolicy::causalContinuationV2 &&
+    !config.advanced.bearing &&
+    !(config.advanced.trackerEnabled && config.advanced.trackerBeamToleranceConfigured) &&
+    !config.advanced.residentDiagnostics;
+}
+
 inline void validateResidentCanonicalCoherentPolicy(const RadarConfig& config)
 {
   const auto& phase = config.advanced.coherentIntegration;
   const bool resident = config.accelerationMode == "gpu-resident" ||
-    (config.accelerationMode == "auto" && requiresResidentProducts(config.advanced));
+    (config.accelerationMode == "auto" && requiresResidentProducts(config.advanced) &&
+     !residentCausalHybridEligible(config));
   if (!config.fixedPublicationSourceEpoch && resident && residentCanonicalCoreEligible(config) &&
       phase.enabled && phase.policy == detection::CoherentResearchPolicy::causalContinuationV2)
     throw std::invalid_argument(

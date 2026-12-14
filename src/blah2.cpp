@@ -2052,7 +2052,14 @@ try
     !causalEnabled && !residentSnapshotEnabled && !manifoldRecorderEnabled && !bearingEnabled &&
     !saveMapRequested && !complexCutoutRequested &&
     hasTrackerGpuCapacity;
-  if (!fixedSourceEpoch && residentMode && canonicalResidentShape &&
+  const bool causalHybridEligible = accelerationMode == "auto" &&
+    surveillanceFusionMode == "noise_whitened_beam_bank" &&
+    coherentResearch.enabled &&
+    coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2 &&
+    !bearingEnabled &&
+    !(isTracker && integrationBeamTolerance != UINT32_MAX) &&
+    !causalEnabled && !residentSnapshotEnabled;
+  if (!fixedSourceEpoch && residentMode && !causalHybridEligible && canonicalResidentShape &&
       coherentResearch.enabled &&
       coherentResearch.policy == blah2::detection::CoherentResearchPolicy::causalContinuationV2)
     throw std::invalid_argument(

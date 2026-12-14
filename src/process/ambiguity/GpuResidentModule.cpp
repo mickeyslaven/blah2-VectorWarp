@@ -419,6 +419,17 @@ class ResidentModule final:public resident::Backend,public integration::caf_ring
    if(anchor.pilot){w.f64(i+32,anchor.pilot->real());w.f64(i+40,anchor.pilot->imag());}
    if(anchor.gauge){w.f64(i+48,anchor.gauge->real());w.f64(i+56,anchor.gauge->imag());}
  }
+ if(config_.fusion.mode==resident::FusionMode::noiseWhitenedRegularPolygon) {
+   constexpr auto i=re::ready::whitening;
+   const uint32_t channels=config_.geometry.channels;
+   const bool valid=reference_.covarianceValid;
+   const auto scales=blah2::resident_fusion::whiteningScales(
+     reference_.covariance.data(),reference_.weights.data(),channels,
+     private_.reference.diagonalLoading,valid);
+   w.u32(i,0x57485431);w.u32(i+4,uint32_t(re::ready::whiteningBytes));
+   w.u32(i+8,channels);w.u32(i+12,valid?1u:0u);
+   for(size_t c=0;c<8;++c)w.f64(i+16+8*c,scales[c]);
+ }
  }
  void hostEvidence(Bytes bytes){rw::Writer w{bytes};
  pipeline_->hostTiming_.exportData([&](uint64_t generation,uint64_t begin,uint64_t end,const auto& entries,uint32_t n,const auto& submissions,uint32_t ns,const auto& contexts,uint32_t nc,bool configured){

@@ -329,6 +329,7 @@ jobs:
           diff -r "$RUNNER_TEMP/expected-tap" "$RUNNER_TEMP/reviewed-tap"
       - name: Publish with the tap-only credential
         env:
+          GH_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           VECTORWARP_PUBLISH_HOMEBREW: ${{ inputs.publish }}
         run: |
@@ -339,9 +340,11 @@ jobs:
           trap 'rm -rf "$key_dir"' EXIT
           printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$key_dir/key"
           unset HOMEBREW_TAP_DEPLOY_KEY
-          curl --fail --location --proto '=https' --proto-redir '=https' \
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             --connect-timeout 15 --max-time 30 https://api.github.com/meta \
             --output "$key_dir/meta.json"
+          unset GH_TOKEN
           jq -er '.ssh_keys[] | select(startswith("ssh-ed25519 ")) | "github.com " + .' \
             "$key_dir/meta.json" > "$key_dir/known_hosts"
           test -s "$key_dir/known_hosts"
