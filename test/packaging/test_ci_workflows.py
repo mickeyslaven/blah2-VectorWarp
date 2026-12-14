@@ -374,6 +374,13 @@ class WorkflowContracts(unittest.TestCase):
         self.assertLess(source.index("verify-release-soak.py verify"), source.index("gpg --batch --import"))
         self.assertIn("verify-release-soak.py signed", source)
         self.assertIn("release-soak-provenance.json", source)
+        raw_release = (WORKFLOWS / "release-packages.yml").read_text()
+        self.assertNotIn("inputs.soak_receipt", raw_release)
+        self.assertNotIn("VECTORWARP_SOAK_RECEIPT", raw_release)
+        verify_step = next(step for step in signing["steps"]
+                           if "verify-release-soak.py verify" in step.get("run", ""))
+        self.assertNotIn("set -x", verify_step["run"])
+        self.assertNotIn("GITHUB_EVENT_PATH", verify_step["run"])
         publish = signing["steps"][-1]["run"]
         self.assertLess(publish.index('git fetch --no-tags origin "refs/tags/${TAG}"'),
                         publish.index('gh release create'))

@@ -754,7 +754,6 @@ jobs:
       - name: Verify bounded live acceptance against exact candidate package payloads
         env:
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
-          VECTORWARP_SOAK_RECEIPT: ${{ inputs.soak_receipt }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: python3 script/verify-release-soak.py verify
       - name: Fail closed unless repository signing is configured
