@@ -1267,6 +1267,142 @@ assert.notEqual(siteKey(identityConfig), siteKey(geometryEdit),
   scanStats.emitUnmatchedMotionCapture(clock + 5000);
   assert.equal(populationScans, 2, 'Unmatched-motion candidates remain periodically discoverable');
   scanStats.close();
+  // Per-product timestamp alignment within the +-100 ms nearest-frame window
+  // must shift truth predictions to the matched product timestamp instead of
+  // injecting synthetic range/Doppler residuals on error-free measurements.
+  {
+    const baseTime = 1800000000000;
+    const carrier = 563e6;
+    const rateKmS = -.4;
+    const accelHzS = 12;
+    const doppler0 = -rateKmS * 1000 * carrier / 299792458;
+    const truthAt = at => {
+      const dt = (at - baseTime) / 1000;
+      return {
+        delay: 10 + rateKmS * dt - .5 * accelHzS * 299792.458 / carrier * dt ** 2,
+        doppler: doppler0 + accelHzS * dt,
+        timestamp: at / 1000,
+        delay_rate_km_s: rateKmS - accelHzS * 299792.458 / carrier * dt,
+        doppler_rate_hz_s: accelHzS,
+        frequency_hz: carrier
+      };
+    };
+    const alignConfig = {
+      capture: {fs: 2400000, fc: carrier},
+      location: {rx: {latitude: 1, longitude: 2}, tx: {latitude: 3, longitude: 4}},
+      truth: {adsb: {enabled: true}},
+      process: {
+        ambiguity: {delayMin: -10, delayMax: 500, dopplerMin: -900, dopplerMax: 900},
+        clutter: {delayMax: 200}, detection: {minDelay: 5}
+      }
+    };
+    const kmPerBin = limits(alignConfig).kmPerBin;
+    for (const [detOffset, trkOffset, expectDetPairs, expectTrkPairs] of [
+      [0, 0, 1, 1], [40, -60, 1, 1], [100, -100, 1, 1], [-100, 100, 1, 1], [101, -101, 0, 0]
+    ]) {
+      const detTime = baseTime + detOffset, trkTime = baseTime + trkOffset;
+      const detMeas = truthAt(detTime), trkMeas = truthAt(trkTime);
+      const alignStats = new EvidenceStatistics(alignConfig, {
+        async getAt(_kind, at) { return {abc123: truthAt(at)}; }
+      }, {filename: path.join(directory, `align-${detOffset}-${trkOffset}.json`),
+        now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
+      alignStats.acceptDetection({timestamp: detTime, delay: [detMeas.delay], doppler: [detMeas.doppler]});
+      alignStats.acceptTracker({timestamp: trkTime, data: [{id: 'T1', state: 'ACTIVE', measured: true,
+        n: 5, delay: trkMeas.delay / kmPerBin, doppler: trkMeas.doppler}]});
+      await alignStats.sample(baseTime);
+      const acc = alignStats.state.accuracyLedger;
+      assert.equal(acc.detectionRangeM.n, expectDetPairs);
+      assert.equal(acc.trackRangeM.n, expectTrkPairs);
+      if (expectDetPairs) {
+        assert.ok(Math.abs(acc.detectionRangeM.sum) < 1e-6, `det range err ${acc.detectionRangeM.sum}`);
+        assert.ok(Math.abs(acc.detectionDopplerHz.sum) < 1e-9, `det doppler err ${acc.detectionDopplerHz.sum}`);
+      }
+      if (expectTrkPairs) {
+        assert.ok(Math.abs(acc.trackRangeM.sum) < 1e-6, `trk range err ${acc.trackRangeM.sum}`);
+        assert.ok(Math.abs(acc.trackDopplerHz.sum) < 1e-9, `trk doppler err ${acc.trackDopplerHz.sum}`);
+      }
+      alignStats.close();
+    }
+    // Missing kinematic rates keep prediction unshifted and abstain unaligned
+    // coordinates from signed accuracy while preserving association.
+    const noRateStats = new EvidenceStatistics(alignConfig, {
+      async getAt(_kind, at) { return {abc123: {delay: 10, doppler: doppler0, timestamp: at / 1000,
+        frequency_hz: carrier, provenance: {projection_model: 'identity', observation_time_offset_s: 0}}}; }
+    }, {filename: path.join(directory, 'align-no-rate.json'),
+      now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
+    noRateStats.queue = () => {};
+    noRateStats.acceptTiming({timestamp: baseTime, eventTime: {exact: true, uncertaintyBounded: true, uncertaintyNs: 0},
+      captureSamplePositionAvailable: true, captureEpoch: 1, captureFirstEpochSample: 0,
+      captureEndEpochSample: 1200000, captureDroppedSamples: [0, 0]});
+    noRateStats.acceptDetection({timestamp: baseTime + 50, delay: [10], doppler: [doppler0]});
+    await noRateStats.sample(baseTime);
+    assert.equal(noRateStats.state.accuracyLedger.detectionRangeM.n, 0);
+    assert.equal(noRateStats.state.accuracyLedger.detectionDopplerHz.n, 0);
+    assert.equal(noRateStats.state.accuracyLedger.unalignedFrameAbstentions, 1);
+    assert.equal(noRateStats.state.active.abc123.detectedFrames, 1);
+    noRateStats.close();
+
+    // Partial rates: align only the coordinate with a valid derivative, abstain the other.
+    const partialStats = new EvidenceStatistics(alignConfig, {
+      async getAt(_kind, at) { return {abc123: {delay: 10, doppler: doppler0, doppler_rate_hz_s: accelHzS, timestamp: at / 1000, frequency_hz: carrier}}; }
+    }, {filename: path.join(directory, 'align-partial-rate.json'),
+      now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
+    partialStats.acceptDetection({timestamp: baseTime + 100, delay: [10], doppler: [doppler0 + accelHzS * .1]});
+    await partialStats.sample(baseTime);
+    assert.equal(partialStats.state.accuracyLedger.detectionRangeM.n, 0);
+    assert.equal(partialStats.state.accuracyLedger.detectionDopplerHz.n, 1);
+    assert.ok(Math.abs(partialStats.state.accuracyLedger.detectionDopplerHz.sum) < 1e-9);
+    assert.equal(partialStats.state.accuracyLedger.unalignedFrameAbstentions, 1);
+    partialStats.close();
+
+    // Stale prior truth returned for an unmatched aircraft must not be
+    // extrapolated across the nearest-frame offset or fed into signed accuracy.
+    const staleStats = new EvidenceStatistics(alignConfig, {
+      async getAt() { return {abc123: {...truthAt(baseTime), timestamp: baseTime / 1000 - 2}}; }
+    }, {filename: path.join(directory, 'align-stale-truth.json'),
+      now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
+    staleStats.acceptDetection({timestamp: baseTime + 100, delay: [10], doppler: [doppler0]});
+    await staleStats.sample(baseTime);
+    assert.equal(staleStats.state.accuracyLedger.detectionRangeM.n, 0);
+    assert.equal(staleStats.state.accuracyLedger.detectionDopplerHz.n, 0);
+    assert.equal(staleStats.state.accuracyLedger.unalignedFrameAbstentions, 1);
+    staleStats.close();
+
+    // Uncertainty-ellipse gates must preserve original prediction.timestamp and
+    // frameOffsetS covariance expansion (derivative shift never narrows the gate).
+    const {alignPredictionToFrame} = require('./evidence-statistics');
+    const baseTruth = truthAt(baseTime);
+    const aligned = alignPredictionToFrame(baseTruth, baseTime, baseTime + 100, limits(alignConfig));
+    assert.equal(aligned.prediction.timestamp, baseTruth.timestamp);
+    assert.equal(aligned.prediction.aligned_from_timestamp_ms, baseTime);
+    assert.equal(aligned.prediction.aligned_to_timestamp_ms, baseTime + 100);
+    assert.equal(aligned.delayAligned, true);
+    assert.equal(aligned.dopplerAligned, true);
+    const uncConfig = {...alignConfig, truth: {adsb: {enabled: true, uncertainty_association: {enable: true}}}};
+    const uncSpan = limits(uncConfig);
+    const uncPred = {...baseTruth, truth_uncertainty: {
+      schema: 'vectorwarp-truth-uncertainty-v1', valid: true, evaluation_only: true,
+      covariance: [.01, 0, 0, 1], delay_rate_km_s: rateKmS,
+      geometric_doppler_rate_hz_s: accelHzS, doppler_rate_bound_hz_s: Math.abs(accelHzS) + 2}};
+    const zeroOffsetGate = associationGates(uncSpan, uncPred, baseTime, 'detection', 0,
+      {declared: true, model: 'exact', frameOffsetS: 0});
+    const shiftedPred = alignPredictionToFrame(uncPred, baseTime, baseTime + 100, uncSpan).prediction;
+    const offsetGate = associationGates(uncSpan, shiftedPred, baseTime, 'detection', 0,
+      {declared: true, model: 'exact', frameOffsetS: .1});
+    assert.equal(offsetGate.valid, true);
+    assert.ok(offsetGate.areaKmHz > zeroOffsetGate.areaKmHz,
+      'Nearest-frame derivative alignment must retain frameOffsetS in uncertainty covariance');
+
+    // Contract versioning separates new alignment/timestamp semantics from legacy stores.
+    const contractCheck = new EvidenceStatistics(alignConfig, source, {
+      filename: path.join(directory, 'contract-check.json'),
+      now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
+    assert.equal(contractCheck.scoreContract.product_frame_alignment_policy,
+      'kinematic-per-product-abstain-unaligned-accuracy-v1');
+    assert.equal(contractCheck.scoreContract.fallback_host_timestamp_policy,
+      'live-midpoint-continuous-backlog-v1');
+    contractCheck.close();
+  }
   fs.rmSync(directory, {recursive: true, force: true});
   console.log('PASS eligibility-filtered persistent evidence statistics');
 })().catch(error => { console.error(error); process.exitCode = 1; });

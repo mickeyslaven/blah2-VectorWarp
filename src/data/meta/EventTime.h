@@ -185,6 +185,29 @@ inline uint64_t event_time_milliseconds(const EventTimeProvenance& value,
     static_cast<uint64_t>(value.estimateNanoseconds / 1000000LL) : fallback;
 }
 
+// Adjust a live post-dequeue host wall-clock fallback to the CPI midpoint using
+// only known sample-clock geometry (never an invented USB latency or PPS anchor).
+// Replay keeps its existing wall-clock fallback untouched; live callers pass
+// remainingBacklogSamples only from a contemporaneous, continuous queue snapshot.
+inline uint64_t fallback_cpi_midpoint_milliseconds(uint64_t dequeueWallUs,
+  uint64_t cpiSamples, uint64_t remainingBacklogSamples, uint32_t sampleRateHz,
+  bool liveStream)
+{
+  if (!liveStream || !sampleRateHz) return dequeueWallUs / 1000ULL;
+  if (remainingBacklogSamples >
+      (std::numeric_limits<uint64_t>::max() - cpiSamples) / 2ULL)
+    return 0ULL;
+  const uint64_t rateTwice = static_cast<uint64_t>(sampleRateHz) * 2ULL;
+  const uint64_t halfSamples = cpiSamples + remainingBacklogSamples * 2ULL;
+  const uint64_t wholeSeconds = halfSamples / rateTwice;
+  const uint64_t remainder = halfSamples % rateTwice;
+  const uint64_t fracUs = (remainder * 1000000ULL + sampleRateHz) / rateTwice;
+  if (wholeSeconds > (std::numeric_limits<uint64_t>::max() - fracUs) / 1000000ULL)
+    return 0ULL;
+  const uint64_t offsetUs = wholeSeconds * 1000000ULL + fracUs;
+  return dequeueWallUs > offsetUs ? (dequeueWallUs - offsetUs) / 1000ULL : 0ULL;
+}
+
 inline rapidjson::Value event_time_json(const EventTimeProvenance& value,
   rapidjson::Document::AllocatorType& allocator)
 {

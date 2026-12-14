@@ -3525,6 +3525,7 @@ try
                 consumerBoundaryDiscarded[channel] +
                 consumerStopDiscarded[channel]);
             }
+            if (!state) captureStartUs = current_time_us();
             const auto position = capture->live_sample_position();
             if (position.available && !captureBacklogSamples.empty() &&
                 std::all_of(captureBacklogSamples.begin(),
@@ -3847,8 +3848,16 @@ try
               captureHostReceiptResidualNanoseconds,
               captureHostReceiptMaximumResidualNanoseconds,
               captureHostReceiptDriftPpm, captureHostReceiptAnchors);
+          uint64_t fallbackRemainingBacklog = 0;
+          if (!state && !usePairedQueue && captureSamplePositionAvailable &&
+              !captureBacklogSamples.empty() &&
+              captureBacklogSamples.front() >= nSamples &&
+              std::all_of(captureBacklogSamples.begin(), captureBacklogSamples.end(),
+                [&](uint64_t value) { return value == captureBacklogSamples.front(); }))
+            fallbackRemainingBacklog = captureBacklogSamples.front() - nSamples;
           const uint64_t frameTimestampMs = blah2::event_time_milliseconds(
-            eventTime, time[0] / 1000);
+            eventTime, blah2::fallback_cpi_midpoint_milliseconds(
+              time[0], nSamples, fallbackRemainingBacklog, fs, !state));
           if (extractedInputGeneration != inputGeneration || qualificationGap)
           {
             if(blah2::replay_gpu_qualification::clutterActive())

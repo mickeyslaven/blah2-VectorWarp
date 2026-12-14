@@ -27553,6 +27553,158 @@
           31820
         ]
       }
+    },
+    {
+      "owner": "canonical-data, native-runtime, evidence-api",
+      "purpose": "Fix two deterministic timing defects: live-only fallback CPI midpoint plus continuous backlog adjustment in EventTime.h/blah2.cpp (preserving replay and truthful non-UTC provenance) and per-product nearest-frame kinematic alignment with unaligned signed-accuracy abstention and versioned evaluationContract in api/evidence-statistics.js.",
+      "rejected_reuse": "Rejected fitting automatic Doppler/excess-range offsets before fixing provable timing defects or rewriting source prediction timestamps/narrowing uncertainty ellipses; extended existing canonical owners EventTime.h, blah2.cpp, and evidence-statistics.js with zero new production files.",
+      "cleanup_plan": "Maintain exact measured ceilings with sealed chain intact; re-measure residual biases on provenance-bound holdout after these timing fixes before considering any future calibration stage.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2457225,
+          2457873
+        ],
+        "context_characters:canonical-data": [
+          192611,
+          193882
+        ],
+        "context_characters:evidence-api": [
+          370831,
+          374448
+        ],
+        "context_characters:ingress-kraken/contracts": [
+          55715,
+          56986
+        ],
+        "context_characters:native-analysis/contracts": [
+          166636,
+          167907
+        ],
+        "context_characters:native-runtime": [
+          267659,
+          268307
+        ],
+        "context_characters:native-runtime/contracts": [
+          382177,
+          383448
+        ],
+        "context_characters:native-spectrum/contracts": [
+          34648,
+          35919
+        ],
+        "context_characters:production": [
+          12113736,
+          12119272
+        ],
+        "context_characters:runtime-api/contracts": [
+          1079231,
+          1082848
+        ],
+        "context_lines:build-integration/contracts": [
+          49983,
+          49992
+        ],
+        "context_lines:canonical-data": [
+          5040,
+          5063
+        ],
+        "context_lines:evidence-api": [
+          6653,
+          6717
+        ],
+        "context_lines:ingress-kraken/contracts": [
+          1281,
+          1304
+        ],
+        "context_lines:native-analysis/contracts": [
+          3667,
+          3690
+        ],
+        "context_lines:native-runtime": [
+          4740,
+          4749
+        ],
+        "context_lines:native-runtime/contracts": [
+          8282,
+          8305
+        ],
+        "context_lines:native-spectrum/contracts": [
+          842,
+          865
+        ],
+        "context_lines:production": [
+          231800,
+          231896
+        ],
+        "context_lines:runtime-api/contracts": [
+          18970,
+          19034
+        ],
+        "context_tokens:build-integration/contracts": [
+          599998,
+          600106
+        ],
+        "context_tokens:canonical-data": [
+          47285,
+          47515
+        ],
+        "context_tokens:evidence-api": [
+          85244,
+          85902
+        ],
+        "context_tokens:ingress-kraken/contracts": [
+          13255,
+          13485
+        ],
+        "context_tokens:native-analysis/contracts": [
+          39723,
+          39953
+        ],
+        "context_tokens:native-runtime": [
+          52921,
+          53029
+        ],
+        "context_tokens:native-runtime/contracts": [
+          95431,
+          95661
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          7814,
+          8044
+        ],
+        "context_tokens:production": [
+          3037487,
+          3038483
+        ],
+        "context_tokens:runtime-api/contracts": [
+          254771,
+          255429
+        ],
+        "lines:api": [
+          35004,
+          35068
+        ],
+        "lines:src": [
+          103189,
+          103221
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          185394,
+          189011
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          267659,
+          268307
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3259,
+          3323
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4740,
+          4749
+        ]
+      }
     }
   ]
 }

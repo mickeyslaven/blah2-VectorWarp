@@ -109,6 +109,21 @@ int main() {
     assert(std::string(encoded["epoch"].GetString()) == "3");
     assert(std::string(encoded["deviceTimeMidpointTickNumerator"].GetString()) == "80000021");
     assert(encoded["deviceTimeMidpointTickDenominator"].GetInt() == 2);
+    // Fallback host-clock timestamps must target the CPI midpoint (plus live
+    // sample-clock queue age) without inventing USB latency or promoting UTC.
+    // Replay keeps its wall-clock fallback untouched (liveStream == false).
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 15360000ULL, 0ULL, 30720000U, true) == 1800000000250ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 15360000ULL, 7680000ULL, 30720000U, true) == 1800000000000ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 15360000ULL, 0ULL, 30720000U, false) == 1800000000500ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 15360000ULL, 7680000ULL, 30720000U, false) == 1800000000500ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 1000000ULL, 500000ULL, 2000000U, true) == 1800000000000ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 1000000ULL, 0ULL, 0U, true) == 1800000000500ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(100000ULL, 15360000ULL, 0ULL, 30720000U, true) == 0ULL);
+    assert(blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 15360000ULL, std::numeric_limits<uint64_t>::max(), 30720000U, true) == 0ULL);
+    assert(blah2::event_time_milliseconds(event,
+      blah2::fallback_cpi_midpoint_milliseconds(1800000000500000ULL, 15360000ULL, 0ULL, 30720000U, true)) == 1800000000250ULL);
+    const auto krakenMidpoint = blah2::kraken_cpi_midpoint_time(1800000000000000000LL, 1, 0, 1200000, 2400000);
+    assert(blah2::event_time_milliseconds(krakenMidpoint, 999ULL) == 1800000000250ULL);
   }
   struct Time {
     int64_t tick = 0;
