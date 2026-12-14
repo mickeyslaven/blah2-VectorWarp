@@ -11,7 +11,7 @@ Strict mode is the default. It retains the previous parsed-payload equality rule
 ```sh
 python3 replay_gate.py reference.jsonl candidate.jsonl --reports 120 \
   --mode decision --sample-step 15360000 \
-  --lanes KDKA-RF25 WOSC-RF26 WTAE-RF27 WPCB-RF28 WWAT-RF29 \
+  --lanes TX1-RF25 TX2-RF26 TX3-RF27 TX4-RF28 TX5-RF29 \
   --detection-delay .75 --detection-doppler 1.25 \
   --association-delay .75 --association-doppler 1.25 \
   --track-delay .75 --track-doppler 1.25 --track-acceleration 0

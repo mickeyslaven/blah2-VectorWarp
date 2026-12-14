@@ -497,14 +497,36 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
       },
       std::move(opts));
 
+    // Unwind-safe release guard declared AFTER publisher so any failing REQUIRE
+    // unblocks the simulated slow sink before ~AsyncSpectrumPublisher() joins sender_.
+    struct ReleaseGuard {
+      std::promise<void>& promise;
+      bool released = false;
+      void release() noexcept {
+        if (!released) {
+          released = true;
+          promise.set_value();
+        }
+      }
+      ~ReleaseGuard() noexcept { release(); }
+    } releaseGuard{releaseFirstSend};
+
     // Frame 0 commits and blocks sender_ inside simulated slow socket write.
     auto buf0 = tone0;
     REQUIRE(publisher.trySubmitSwap(buf0, 1733800040000ULL, event0, event0.epoch));
-    firstSendEnteredFuture.wait();
+    REQUIRE(firstSendEnteredFuture.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
 
     // Frame 1 (same old epoch 20) analyzes and queues in outbox_ while sender_ is blocked.
+    // firstSendEntered proves sender_ woke, but worker_ may still be clearing busy_ on
+    // contended/ARM schedulers; retry submission cleanly within a bounded window.
     auto buf1 = tone1;
-    REQUIRE(publisher.trySubmitSwap(buf1, 1733800040500ULL, event1, event1.epoch));
+    const auto submitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool frame1Submitted = false;
+    while (!frame1Submitted && std::chrono::steady_clock::now() < submitDeadline) {
+      frame1Submitted = publisher.trySubmitSwap(buf1, 1733800040500ULL, event1, event1.epoch);
+      if (!frame1Submitted) std::this_thread::yield();
+    }
+    REQUIRE(frame1Submitted);
     const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!publisher.stats().outboxQueued && std::chrono::steady_clock::now() < waitDeadline)
       std::this_thread::yield();
@@ -519,7 +541,7 @@ TEST_CASE("AsyncSpectrumPublisher isolates display work with owned input, exact 
     REQUIRE(invMs < 50.0);
 
     // Unblock slow frame 0 send; frame 1 must NOT be published.
-    releaseFirstSend.set_value();
+    releaseGuard.release();
     publisher.drain();
 
     // Subsequent epoch-21 frame 2 must still publish cleanly.

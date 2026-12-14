@@ -27058,7 +27058,7 @@
       "changes": {
         "context_characters:runtime-api": [
           549103,
-          713522
+          722622
         ],
         "context_characters:runtime-api/contracts": [
           1039760,
@@ -27082,7 +27082,7 @@
         ],
         "context_lines:runtime-api": [
           9787,
-          13405
+          13572
         ],
         "context_lines:runtime-api/contracts": [
           18346,
@@ -27090,7 +27090,7 @@
         ],
         "context_tokens:runtime-api": [
           135339,
-          171224
+          173485
         ],
         "context_tokens:runtime-api/contracts": [
           245241,
@@ -27206,7 +27206,7 @@
         ],
         "lines:api": [
           30864,
-          34817
+          34984
         ],
         "oversized_bytes:api/config-manager.js": [
           0,
@@ -27230,11 +27230,11 @@
         ],
         "context_characters:ui-presentation/contracts": [
           833462,
-          835154
+          839385
         ],
         "context_characters:ui-settings": [
           353144,
-          353974
+          358205
         ],
         "context_characters:ui-settings/contracts": [
           61441,
@@ -27246,11 +27246,11 @@
         ],
         "context_lines:ui-presentation/contracts": [
           13264,
-          13289
+          13348
         ],
         "context_lines:ui-settings": [
           5915,
-          5926
+          5985
         ],
         "context_lines:ui-settings/contracts": [
           1029,
@@ -27262,11 +27262,11 @@
         ],
         "context_tokens:ui-presentation/contracts": [
           219821,
-          220242
+          221281
         ],
         "context_tokens:ui-settings": [
           89083,
-          89312
+          90351
         ],
         "context_tokens:ui-settings/contracts": [
           14716,
@@ -27274,15 +27274,15 @@
         ],
         "lines:html": [
           18015,
-          18042
+          18101
         ],
         "oversized_bytes:html/js/config_ui.js": [
           229132,
-          229851
+          234088
         ],
         "oversized_lines:html/js/config_ui.js": [
           4144,
-          4153
+          4212
         ]
       }
     },
@@ -27318,15 +27318,15 @@
         ],
         "context_characters:operational-tools": [
           908423,
-          988637
+          988651
         ],
         "context_characters:operational-tools/contracts": [
           981399,
-          1218363
+          1218370
         ],
         "context_characters:production": [
           10484149,
-          12093753
+          12107105
         ],
         "context_characters:replay-evidence-tools/contracts": [
           193555,
@@ -27438,7 +27438,7 @@
         ],
         "context_lines:production": [
           195234,
-          231456
+          231682
         ],
         "context_lines:replay-evidence-tools/contracts": [
           3841,
@@ -27470,15 +27470,15 @@
         ],
         "context_tokens:operational-tools": [
           223190,
-          242672
+          242680
         ],
         "context_tokens:operational-tools/contracts": [
           239244,
-          290954
+          290958
         ],
         "context_tokens:production": [
           2649265,
-          3032884
+          3036196
         ],
         "context_tokens:replay-evidence-tools/contracts": [
           47747,
@@ -27503,6 +27503,14 @@
         "lines:tools": [
           5245,
           6993
+        ],
+        "context_characters:build-release": [
+          727073,
+          727080
+        ],
+        "context_tokens:build-release": [
+          180601,
+          180605
         ]
       }
     }

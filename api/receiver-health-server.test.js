@@ -389,6 +389,89 @@ async function reservePorts(count) {
     assert.deepEqual(fs.readFileSync(filename), persistedAfterStartup,
       'Receiver telemetry must not mutate RF configuration');
     assert.equal((await (await fetch(`${origin}/capture/request`)).json()).recording, false);
+
+    // End-to-end Dragon Labs CR-8 status/receipt publication (live & replay + 422 rejections).
+    const cr8Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vectorwarp-cr8-api-'));
+    let cr8Child;
+    try {
+      const cr8Cfg = require('./config-store').configurationForReceiver('Cr8');
+      cr8Cfg.network.ip = '127.0.0.1';
+      const cr8Ports = await reservePorts(Object.keys(cr8Cfg.network.ports).length);
+      Object.keys(cr8Cfg.network.ports).forEach((name, idx) => { cr8Cfg.network.ports[name] = cr8Ports[idx]; });
+      const cr8CfgFile = path.join(cr8Dir, 'config.yml');
+      fs.writeFileSync(cr8CfgFile, yaml.dump(cr8Cfg));
+      const cr8Origin = `http://127.0.0.1:${cr8Cfg.network.ports.api}`;
+      let cr8Err = '';
+      cr8Child = spawn(process.execPath, [path.join(__dirname, 'server.js'), cr8CfgFile], {
+        env: {...process.env, BLAH2_PREVIEW: 'true', BLAH2_RECEIVER_TYPES: 'Kraken,Usrp,HackRF,Cr8',
+          BLAH2_CONFIG_RESTART_COMMAND: '', VECTORWARP_VERSION: '9.8.7',
+          VECTORWARP_SOURCE_COMMIT: 'b'.repeat(40), VECTORWARP_PACKAGE: 'test'},
+        stdio: ['ignore', 'ignore', 'pipe']});
+      cr8Child.stderr.on('data', chunk => { cr8Err += chunk; });
+      const cr8Status = async () => {
+        const resp = await fetch(`${cr8Origin}/api/system/status`);
+        assert.equal(resp.status, 200);
+        return resp.json();
+      };
+      const cr8Post = body => fetch(`${cr8Origin}/api/processor/status`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+      let cr8Ready = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        try { await cr8Status(); cr8Ready = true; break; } catch (_) { await delay(30); }
+      }
+      assert.equal(cr8Ready, true, `CR-8 API failed to start: ${cr8Err}`);
+      const cr8StartupReceipt = {
+        schema: 'vectorwarp-cr8-startup-receipt-v1', receiver: 'Cr8', label: 'Dragon Labs CR-8',
+        backend: 'libdlcr',
+        notice: 'Dragon Labs CR-8 (8 channels) \u2014 experimental support. Please contact the VectorWarp developers if you encounter any issues.',
+        experimental: true, hardwareQualified: false, binding: 'cr8-host-preview',
+        serial: 'DLCR00009999', channels: 8, requestedFrequencyHz: 551000000,
+        configuredSampleRateHz: 12500000, headerDeclaredSampleRateHz: 12500000,
+        sampleRateReadbackAvailable: false, clockSource: 'internal',
+        coherentModeRequested: true, calibrationRequested: true, calibrationVerified: false,
+        calibrationCaveat: 'libdlcr calibration unverified', continuityAttested: false,
+        continuityCaveat: 'libdlcr drops hardcoded to zero', gainReadbackAvailable: false,
+        useStageGains: false, gain: 20, callbackBufferSamples: 87040, devInfoAvailable: false};
+      const cr8HealthReceipt = {
+        schema: 'vectorwarp-cr8-health-v1', receiver: 'Cr8', experimental: true,
+        hardwareQualified: false, running: true, callbacksReceived: 4,
+        samplesReceivedPerChannel: 348160, samplesPublishedPerChannel: 348160,
+        driverReportedDrops: 0, ringOverflows: 0, fifoOverflows: 0,
+        malformedCallbacks: 0, callbackExceptions: 0, retuneStaleDropped: 0,
+        discontinuities: 0, retunes: 0, resets: 0, currentEpoch: 1,
+        continuityAttested: false, calibrationVerified: false};
+      const cr8LivePayload = {
+        ...live, receiver: 'Cr8', sampleRate: 12500000, frequency: 551000000,
+        receiverStartup: cr8StartupReceipt, receiverHealth: cr8HealthReceipt};
+      assert.equal((await cr8Post(cr8LivePayload)).status, 204);
+      let cr8Cur = await cr8Status();
+      assert.equal(cr8Cur.processorFresh, true);
+      assert.equal(cr8Cur.processor.receiver, 'Cr8');
+      assert.deepEqual(cr8Cur.processor.receiverStartup, cr8StartupReceipt);
+      assert.deepEqual(cr8Cur.processor.receiverHealth, cr8HealthReceipt);
+
+      const cr8ReplayPayload = {
+        ...live, input: 'replay', receiver: 'Cr8', state: 'playing',
+        file: '/tmp/cr8-sim.blah2iq', sampleRate: 12500000, frequency: 551000000};
+      assert.equal((await cr8Post(cr8ReplayPayload)).status, 204);
+      cr8Cur = await cr8Status();
+      assert.equal(cr8Cur.processorFresh, true);
+      assert.equal(cr8Cur.processor.input, 'replay');
+      assert.equal(cr8Cur.processor.receiver, 'Cr8');
+      assert.equal(Object.hasOwn(cr8Cur.processor, 'receiverStartup'), false);
+      assert.equal(Object.hasOwn(cr8Cur.processor, 'receiverHealth'), false);
+
+      // Replay with CR-8 receipts or malformed live CR-8 receipts must be rejected with HTTP 422.
+      assert.equal((await cr8Post({...cr8ReplayPayload, receiverStartup: cr8StartupReceipt})).status, 422);
+      assert.equal((await cr8Post({...cr8LivePayload, receiverStartup: {...cr8StartupReceipt, hardwareQualified: true}})).status, 422);
+      assert.equal((await cr8Post({...cr8LivePayload, receiverHealth: {...cr8HealthReceipt, unknownField: 1}})).status, 422);
+    } finally {
+      if (cr8Child && cr8Child.exitCode === null) {
+        cr8Child.kill('SIGTERM');
+        await new Promise(resolve => cr8Child.once('exit', resolve));
+      }
+      fs.rmSync(cr8Dir, {recursive: true, force: true});
+    }
     console.log(`Receiver health API ingestion, rejection, freshness and recovery tests passed (${process.platform}).`);
   } finally {
     if (child && child.exitCode === null) {

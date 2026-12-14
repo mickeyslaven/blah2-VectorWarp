@@ -3270,7 +3270,7 @@ function renderEditor() {
       }, ['capture'], false, {groupMeta: {'capture.replay': ['Replay site provenance',
         'Optional trust pins from an independent acquisition ledger. Without verified recorded sites, replay geography, truth association and fusion are unavailable. Live acquisition is unchanged.']}}));
       panel.appendChild(renderReceiverFeatures());
-      if (!recorded && ['RspDuo', 'Usrp', 'HackRF'].includes(activeConfig.capture?.device?.type)) {
+      if (!recorded && ['RspDuo', 'Usrp', 'HackRF', 'Cr8'].includes(activeConfig.capture?.device?.type)) {
         const startup = document.createElement('section');
         startup.id = 'receiver-startup';
         startup.className = 'upstream-status receiver-startup';
@@ -3325,10 +3325,14 @@ function receiverStartupShell(status, target, receiver, messages) {
   const processor = status?.processorFresh && status.processor?.receiver === receiver &&
     status.processor?.input === 'live' ? status.processor : null;
   const receipt = processor?.receiverStartup;
+  const acceptedReceipt = receiver === 'Cr8'
+    ? Boolean(receipt && receipt.schema === 'vectorwarp-cr8-startup-receipt-v1' &&
+        receipt.experimental === true && receipt.hardwareQualified === false)
+    : receipt?.status === 'accepted';
   const text = !processor ? `No current ${messages.name} status. Saved settings apply at startup.` :
     processor.state === 'error' ? `Receiver error: ${processor.error}${messages.errorHelp || ''}` :
     !receipt ? messages.unavailable :
-    receipt.status !== 'accepted' ? `Applying settings through ${messages.sdk}…` :
+    !acceptedReceipt ? `Applying settings through ${messages.sdk}…` :
     messages.qualification && !receipt[messages.qualification] ? messages.unqualified :
     processor.state === 'stopped' ? `Receiver stopped. ${messages.stopped}` :
     `${messages.accepted}; ${isRadarStreaming(status.radar) ? 'receiving' : 'waiting for'} ${messages.frames || 'radar frames'}.`;
@@ -3412,6 +3416,10 @@ function renderReceiverStartup(status, target = typeof document === 'undefined' 
   }
   if (activeConfig.capture?.device?.type === 'Usrp') {
     renderUsrpStartup(status, target);
+    return;
+  }
+  if (activeConfig.capture?.device?.type === 'Cr8') {
+    renderCr8Startup(status, target);
     return;
   }
   const receipt = receiverStartupShell(status, target, 'RspDuo', {
@@ -3520,6 +3528,57 @@ function renderUsrpStartup(status, target = typeof document === 'undefined' ? nu
   receiverStartupDetails(target, {summaryText: 'Startup readback details',
     captionText: 'UHD device-API getter values, not a physical RF measurement', rows,
     noteText: 'These getters do not measure RF performance or map UHD device time to UTC. Exact event-time scoring remains unavailable.'});
+}
+
+function renderCr8Startup(status, target = typeof document === 'undefined' ? null : document.getElementById('receiver-startup')) {
+  if (!target) return;
+  const health = status?.processor?.receiverHealth;
+  const streamNotRunning = health?.schema === 'vectorwarp-cr8-health-v1' &&
+    health.receiver === 'Cr8' && health.running === false;
+  const receipt = receiverStartupShell(status, target, 'Cr8', {
+    name: 'Dragon Labs CR-8', title: 'Dragon Labs CR-8 startup (experimental)', sdk: 'libdlcr',
+    unavailable: 'Dragon Labs CR-8 startup receipt unavailable. Experimental support — please contact the VectorWarp developers if you encounter any issues.',
+    stopped: 'Dragon Labs CR-8 (experimental, not hardware-qualified) reported the last requested startup settings.',
+    accepted: streamNotRunning
+      ? 'Dragon Labs CR-8 (experimental, not hardware-qualified) reported requested settings (stream not running)'
+      : 'Dragon Labs CR-8 (experimental, not hardware-qualified) reported requested settings'});
+  if (!receipt) return;
+  const device = activeConfig.capture?.device || {};
+  const cr8Cfg = device.cr8 || {};
+  const expectedStageGains = ['gain_lna', 'gain_mixer', 'gain_vga'].every(k => Number.isInteger(cr8Cfg[k]));
+  const gainMatches = expectedStageGains
+    ? (receipt.useStageGains === true && receipt.gainLna === cr8Cfg.gain_lna &&
+        receipt.gainMixer === cr8Cfg.gain_mixer && receipt.gainVga === cr8Cfg.gain_vga)
+    : (receipt.useStageGains === false && (cr8Cfg.gain === undefined || receipt.gain === cr8Cfg.gain));
+  const serialMatches = !device.serial || receipt.serial === device.serial;
+  const matches = receipt.requestedFrequencyHz === activeConfig.capture.fc &&
+    receipt.configuredSampleRateHz === activeConfig.capture.fs &&
+    receipt.channels === (device.channel_count || 8) &&
+    receipt.clockSource === (cr8Cfg.clock_source || 'internal') &&
+    serialMatches && gainMatches;
+  receiverStartupMismatch(target, !matches);
+  const devInfo = receipt.devInfoAvailable && receipt.hardwareVersion && receipt.firmwareVersion
+    ? `HW ${receipt.hardwareVersion.major}.${receipt.hardwareVersion.minor} / FW ${receipt.firmwareVersion.major}.${receipt.firmwareVersion.minor}.${receipt.firmwareVersion.build}`
+    : 'Unavailable';
+  const rows = [
+    ['Driver binding', receipt.binding],
+    ['Serial', receipt.serial || 'Not reported'],
+    ['Channels', receipt.channels],
+    ['Frequency', `${receipt.requestedFrequencyHz} Hz`],
+    ['Sample rate (configured / header)', `${receipt.configuredSampleRateHz} / ${receipt.headerDeclaredSampleRateHz} S/s`],
+    ['Clock source', receipt.clockSource],
+    ['Gain index', receipt.useStageGains
+      ? `LNA index ${receipt.gainLna} / Mixer index ${receipt.gainMixer} / VGA index ${receipt.gainVga}`
+      : `overall index ${receipt.gain}`],
+    ['Device info', devInfo],
+    ['Qualification / readback', 'Experimental (not hardware-qualified; unapplied/unverified readback — no calibration, rate, gain, or lossless-continuity attestation)']
+  ];
+  if (health?.schema === 'vectorwarp-cr8-health-v1' && health.receiver === 'Cr8') {
+    rows.push(['Stream telemetry', `running=${health.running ? 'yes' : 'no'}, callbacks=${health.callbacksReceived}, published=${health.samplesPublishedPerChannel}/${health.samplesReceivedPerChannel}, drops=${health.driverReportedDrops}, overflows=${health.ringOverflows + health.fifoOverflows}, discontinuities=${health.discontinuities}, epoch=${health.currentEpoch}`]);
+  }
+  receiverStartupDetails(target, {summaryText: 'Experimental CR-8 startup details',
+    captionText: 'Dragon Labs CR-8 libdlcr reported requested settings (experimental, not hardware-qualified; no hardware readback)', rows,
+    noteText: receipt.notice || 'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.'});
 }
 
 function renderReceiverSetup() {

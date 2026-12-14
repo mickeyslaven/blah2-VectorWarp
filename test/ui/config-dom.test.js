@@ -238,6 +238,87 @@ function change(input, value, event = 'input') {
       assert.ok(target.querySelector('details'), `${type}: accepted receipt recovers after stale status`);
       assert.equal(target.querySelector('details').open, false, `${type}: recreated details start collapsed`);
     }
+    {
+      // End-to-end Dragon Labs CR-8 simulated startup/health UI status check.
+      saved = configurationForReceiver('Cr8');
+      await window.renderConfiguration();
+      const target = window.document.getElementById('receiver-startup');
+      assert.ok(target, 'Cr8: receiver-startup section mounts on live receiver config');
+      const cr8Receipt = {
+        schema: 'vectorwarp-cr8-startup-receipt-v1', receiver: 'Cr8', label: 'Dragon Labs CR-8',
+        backend: 'libdlcr',
+        notice: 'Dragon Labs CR-8 (8 channels) \u2014 experimental support. Please contact the VectorWarp developers if you encounter any issues.',
+        experimental: true, hardwareQualified: false, binding: 'cr8-host-preview',
+        serial: 'DLCR00004242', channels: saved.capture.device.channel_count || 8,
+        requestedFrequencyHz: saved.capture.fc, configuredSampleRateHz: saved.capture.fs,
+        headerDeclaredSampleRateHz: 12500000, sampleRateReadbackAvailable: false,
+        clockSource: saved.capture.device.cr8?.clock_source || 'internal',
+        coherentModeRequested: true, calibrationRequested: true, calibrationVerified: false,
+        calibrationCaveat: 'libdlcr calibration unverified', continuityAttested: false,
+        continuityCaveat: 'libdlcr drops hardcoded to zero', gainReadbackAvailable: false,
+        useStageGains: false, gain: saved.capture.device.cr8?.gain ?? 20,
+        callbackBufferSamples: 87040, devInfoAvailable: true,
+        hardwareVersion: {major: 1, minor: 0}, firmwareVersion: {major: 0, minor: 3, build: 7}};
+      const cr8Health = {
+        schema: 'vectorwarp-cr8-health-v1', receiver: 'Cr8', experimental: true,
+        hardwareQualified: false, running: true, callbacksReceived: 5,
+        samplesReceivedPerChannel: 435200, samplesPublishedPerChannel: 435200,
+        driverReportedDrops: 0, ringOverflows: 0, fifoOverflows: 0,
+        malformedCallbacks: 0, callbackExceptions: 0, retuneStaleDropped: 0,
+        discontinuities: 0, retunes: 0, resets: 0, currentEpoch: 1,
+        continuityAttested: false, calibrationVerified: false};
+      const cr8Status = {radar: 'receiving', processorFresh: true, processor: {
+        receiver: 'Cr8', input: 'live', state: 'live',
+        receiverStartup: cr8Receipt, receiverHealth: cr8Health}};
+      window.renderReceiverStartup(cr8Status, target);
+      assert.equal(target.querySelector('h3').textContent, 'Dragon Labs CR-8 startup (experimental)');
+      const msg = target.querySelector('[data-receiver-startup-message]').textContent;
+      assert.match(msg, /experimental, not hardware-qualified/);
+      assert.match(msg, /reported requested settings/);
+      assert.doesNotMatch(msg, /\baccepted\b/i);
+      assert.match(msg, /receiving radar frames/);
+      assert.equal(target.querySelector('[data-receiver-startup-mismatch]'), null);
+      const tableText = target.querySelector('[data-receiver-startup-table]').textContent;
+      assert.match(tableText, /DLCR00004242/);
+      assert.match(tableText, /HW 1\.0 \/ FW 0\.3\.7/);
+      assert.match(tableText, /Gain index/);
+      assert.match(tableText, /overall index \d+/);
+      assert.doesNotMatch(tableText, /\bdB\b/i);
+      assert.match(tableText, /callbacks=5/);
+      const noteText = target.querySelector('[data-receiver-startup-note]').textContent;
+      assert.match(noteText, /Dragon Labs CR-8 \(8 channels\) — experimental support\./);
+      assert.match(noteText, /Please contact the VectorWarp developers if you encounter any issues\./);
+      // Pre-start status with receiverHealth.running === false and stage gain indices (no dB).
+      const cr8StageReceipt = {
+        ...cr8Receipt, useStageGains: true, gainLna: 10, gainMixer: 8, gainVga: 6};
+      delete cr8StageReceipt.gain;
+      const cr8PreStartStatus = {radar: 'no-data', processorFresh: true, processor: {
+        receiver: 'Cr8', input: 'live', state: 'live',
+        receiverStartup: cr8StageReceipt,
+        receiverHealth: {...cr8Health, running: false, callbacksReceived: 0,
+          samplesReceivedPerChannel: 0, samplesPublishedPerChannel: 0}}};
+      window.renderReceiverStartup(cr8PreStartStatus, target);
+      const preStartMsg = target.querySelector('[data-receiver-startup-message]').textContent;
+      assert.match(preStartMsg, /reported requested settings \(stream not running\)/);
+      assert.match(preStartMsg, /waiting for radar frames/);
+      assert.doesNotMatch(preStartMsg, /\baccepted\b/i);
+      const preStartTable = target.querySelector('[data-receiver-startup-table]').textContent;
+      assert.match(preStartTable, /LNA index 10 \/ Mixer index 8 \/ VGA index 6/);
+      assert.doesNotMatch(preStartTable, /\bdB\b/i);
+      assert.match(preStartTable, /running=no/);
+      // Mismatch detection + absent receipt / replay / error fallback.
+      window.renderReceiverStartup({...cr8Status, processor: {...cr8Status.processor,
+        receiverStartup: {...cr8Receipt, requestedFrequencyHz: saved.capture.fc + 1000}}}, target);
+      assert.ok(target.querySelector('[data-receiver-startup-mismatch]'));
+      window.renderReceiverStartup({...cr8Status, processor: {...cr8Status.processor,
+        receiverStartup: undefined}}, target);
+      assert.match(target.querySelector('[data-receiver-startup-message]').textContent, /experimental support/i);
+      assert.equal(target.querySelector('details'), null);
+      window.renderReceiverStartup({...cr8Status, processor: {...cr8Status.processor,
+        input: 'replay', receiverStartup: undefined}}, target);
+      assert.equal(target.querySelector('[data-receiver-startup-message]').textContent,
+        'No current Dragon Labs CR-8 status. Saved settings apply at startup.');
+    }
     saved = originalSaved;
     await window.renderConfiguration();
     await window.validateActiveConfiguration();

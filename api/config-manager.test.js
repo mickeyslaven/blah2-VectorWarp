@@ -1431,10 +1431,10 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
   usrpMcc.process.multi_illuminator = {
     enabled: true,
     illuminators: [
-      {id: 'wpgh', enabled: true, standard: 'ATSC-1.0', frequency_hz: 509000000,
+      {id: 'txa', enabled: true, standard: 'ATSC-1.0', frequency_hz: 509000000,
         occupied_bandwidth_hz: 5380000, output_sample_rate_hz: 6144000,
         filter_taps_per_phase: 64, atsc_reference_mode: 'atsc_remodulation',
-        transmitter: {name: 'WPGH', latitude: 40.496, longitude: -80.003, altitude: 375}},
+        transmitter: {name: 'TX-Alpha', latitude: 40.496, longitude: -80.003, altitude: 375}},
       {id: 'wpnt', enabled: true, standard: 'ATSC-3.0', frequency_hz: 515000000,
         occupied_bandwidth_hz: 5832844, output_sample_rate_hz: 6144000,
         filter_taps_per_phase: 96, atsc_reference_mode: 'raw',

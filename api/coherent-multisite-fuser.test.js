@@ -1964,7 +1964,7 @@ test('production frame JSON with coherent_detections, coherent_candidates, and s
         illuminators: [
           {id: 'WOSC', enabled: true, frequency_hz: 545000000, output_sample_rate_hz: 6144000, transmitter: TX_SITES.siteA},
           {id: 'KDKA', enabled: true, frequency_hz: 539000000, output_sample_rate_hz: 6144000, transmitter: TX_SITES.siteB},
-          {id: 'WTAE', enabled: true, frequency_hz: 551000000, output_sample_rate_hz: 6144000, transmitter: TX_SITES.siteC}
+          {id: 'TXC', enabled: true, frequency_hz: 551000000, output_sample_rate_hz: 6144000, transmitter: TX_SITES.siteC}
         ]
       }
     }
@@ -1976,7 +1976,7 @@ test('production frame JSON with coherent_detections, coherent_candidates, and s
   const specs = [
     {id: 'WOSC', freq: 545000000, tx: TX_SITES.siteA},
     {id: 'KDKA', freq: 539000000, tx: TX_SITES.siteB},
-    {id: 'WTAE', freq: 551000000, tx: TX_SITES.siteC}
+    {id: 'TXC', freq: 551000000, tx: TX_SITES.siteC}
   ];
 
   // Emit exact vectorwarp-multi-illuminator-frame-v1 JSON with native coherent_detections + searched_cells

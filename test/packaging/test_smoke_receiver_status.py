@@ -28,7 +28,7 @@ def report(compiled: set[str], *, local_buildable: bool = False, rsp_loadable: b
         {"receiver": name, "compiled": name in compiled,
          "moduleLoadable": rsp_loadable if name == "RspDuo" and name in compiled else name in compiled,
          "localBuildable": local_buildable if name == "RspDuo" else False}
-        for name in ("Kraken", "RspDuo", "Usrp", "HackRF")
+        for name in ("Kraken", "RspDuo", "Usrp", "HackRF", "Cr8")
     ]}
 
 

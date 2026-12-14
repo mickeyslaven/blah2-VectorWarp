@@ -18,7 +18,7 @@ import tempfile
 import time
 import urllib.request
 
-RECEIVERS = {'Kraken', 'Usrp', 'HackRF', 'RspDuo'}
+RECEIVERS = {'Kraken', 'Usrp', 'HackRF', 'RspDuo', 'Cr8'}
 HELP = '''Usage: vectorwarp-macos [open|start|stop|restart|restart-processing|start-kraken|stop-kraken|supervise|status|logs|help]
   open (default)     Start web settings only and open the browser.
   start              Start web settings and the configured processor.

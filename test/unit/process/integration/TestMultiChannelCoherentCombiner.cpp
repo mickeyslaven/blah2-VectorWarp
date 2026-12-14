@@ -412,7 +412,7 @@ TEST_CASE("Causal Cross-Channel Phase-Locked Continuation achieves +10log10(K) c
 TEST_CASE("Synthetic-Wideband Coherent Focusing sharpens sub-bin range across adjacent co-located channels",
           "[multichannel-coherent]")
 {
-  const MultiChannelCoherentCombiner::TransmitterSite site{40.495278, -80.004444, 691.8, "wpgh", true};
+  const MultiChannelCoherentCombiner::TransmitterSite site{40.495278, -80.004444, 691.8, "txa", true};
   // Adjacent TV channels: 509 MHz, 515 MHz, 521 MHz (delta_f = 6 MHz, total span 12 MHz)
   const std::vector<uint64_t> freqs{509000000ULL, 515000000ULL, 521000000ULL};
   const uint32_t sampleRate = 6144000u;
@@ -2183,12 +2183,12 @@ TEST_CASE("Prior-weighted Lomax/F sum thresholds calibrate H0 without unequal-la
 TEST_CASE("Hybrid 2x4 and 4x2 coherent-segment continuation recovers scintillating targets where pure 1x8 cancels",
           "[multichannel-coherent][causal-hybrid]")
 {
-  const MultiChannelCoherentCombiner::TransmitterSite site{40.495278, -80.004444, 691.8, "wpgh-wpnt", true};
+  const MultiChannelCoherentCombiner::TransmitterSite site{40.495278, -80.004444, 691.8, "txa-wpnt", true};
   const uint32_t fs = 6144000u;
   const uint64_t cpiSamples = fs / 2; // 0.5 s
   const double binKm = kC / double(fs);
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-    {"WPGH-RF20", 509000000ULL, fs, site, 0.0, 0.0},
+    {"TXA-RF20", 509000000ULL, fs, site, 0.0, 0.0},
     {"WPNT-RF21", 515000000ULL, fs, site, 0.0, 0.0}
   };
 
@@ -2501,7 +2501,7 @@ TEST_CASE("Segmented trajectory interpolation noise normalization calibrates fra
   const uint64_t cpiSamples = fs / 2; // 0.5 s CPI
   const double binKm = kC / double(fs);
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-    {"WTAE-RF27", 551000000ULL, fs, site, 0.0, 0.0}
+    {"TXE-RF27", 551000000ULL, fs, site, 0.0, 0.0}
   };
 
   MultiChannelCoherentCombiner::Config cfg;
@@ -2969,7 +2969,7 @@ TEST_CASE("Physical minimumGuardRangeKm scales guard to 6 bins at 6.144 MSPS and
     const uint64_t cpiSamples = fs6 / 2;
     const double binKm = kC / double(fs6);
     const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-      {"WTAE-6M", 551000000ULL, fs6, site, 0.0, 0.0}
+      {"TXE-6M", 551000000ULL, fs6, site, 0.0, 0.0}
     };
 
     MultiChannelCoherentCombiner::Config cfgNoPhys;
@@ -3027,7 +3027,7 @@ TEST_CASE("Physical minimumGuardRangeKm scales guard to 6 bins at 6.144 MSPS and
     const uint64_t cpiSamples = fs2 / 2;
     const double binKm = kC / double(fs2);
     const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-      {"WTAE-2M", 551000000ULL, fs2, site, 0.0, 0.0}
+      {"TXE-2M", 551000000ULL, fs2, site, 0.0, 0.0}
     };
     MultiChannelCoherentCombiner::Config cfg;
     cfg.maximumCpis = 2;
@@ -3054,7 +3054,7 @@ TEST_CASE("Physical minimumGuardRangeKm scales guard to 6 bins at 6.144 MSPS and
     const uint64_t cpiSamples = fs6 / 2;
     const double binKm = kC / double(fs6);
     const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-      {"WTAE-H0", 551000000ULL, fs6, site, 0.0, 0.0}
+      {"TXE-H0", 551000000ULL, fs6, site, 0.0, 0.0}
     };
     MultiChannelCoherentCombiner::Config cfg;
     cfg.maximumCpis = 8;
@@ -3120,7 +3120,7 @@ TEST_CASE("Bonferroni residual-frequency search in evaluateMultiLaneContinuation
   const uint64_t cpiSamples = fs / 2;
   const double binKm = kC / double(fs);
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-    {"WTAE-RF27", 551000000ULL, fs, site, 0.0, 0.0}
+    {"TXE-RF27", 551000000ULL, fs, site, 0.0, 0.0}
   };
 
   MultiChannelCoherentCombiner::Config cfg;
@@ -3254,7 +3254,7 @@ TEST_CASE("Fine causal 8-CPI and 4-CPI continuation priors eliminate midway Dopp
   const uint64_t freqHz = 551000000ULL;
   const double kmSPerHz = kC / double(freqHz);
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-    {"WTAE-RF27", freqHz, fs, site, 0.0, 0.0}
+    {"TXE-RF27", freqHz, fs, site, 0.0, 0.0}
   };
 
   MultiChannelCoherentCombiner::Config cfg;
@@ -3425,7 +3425,7 @@ TEST_CASE("ProductStages and MultiChannelCoherentCombiner handle mid-stream cond
   // 2) Set up MultiChannelCoherentCombiner with 1 lane covering the exact same CPIs
   const MultiChannelCoherentCombiner::TransmitterSite site{40.446, -79.964, 488.0, "reset-site", true};
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-    {"WTAE-RF27", freqHz, sampleRate, site, 0.0, 0.0}
+    {"TXE-RF27", freqHz, sampleRate, site, 0.0, 0.0}
   };
   MultiChannelCoherentCombiner::Config mcfg;
   mcfg.maximumCpis = 8;
@@ -4162,7 +4162,7 @@ TEST_CASE("AtscClutterReferenceGuard is strictly causal, applies hysteresis, and
     REQUIRE(guard.switchCount() == 0u);
   }
 
-  // (2) Healthy WTAE-like (+2.5 dB) and borderline (-0.10 dB) lanes stay remod without chatter
+  // (2) Healthy TXE-like (+2.5 dB) and borderline (-0.10 dB) lanes stay remod without chatter
   {
     Guard guard;
     for (int i = 0; i < 6; ++i) {
@@ -4222,7 +4222,7 @@ TEST_CASE("AtscClutterReferenceGuard is strictly causal, applies hysteresis, and
 
     const MultiChannelCoherentCombiner::TransmitterSite site{40.446, -79.964, 488.0, "guard-site", true};
     const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-      {"WPGH-RF20", freqHz, sampleRate, site, 0.0, 0.0}
+      {"TXA-RF20", freqHz, sampleRate, site, 0.0, 0.0}
     };
     MultiChannelCoherentCombiner::Config mcfg;
     mcfg.maximumCpis = 8;
@@ -4617,7 +4617,7 @@ TEST_CASE("Calibrated 2D residual chirp search recovers accelerating targets and
   const uint64_t freqHz = 551000000ULL;
   const double kmSPerHz = kC / double(freqHz);
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> lanes{
-    {"WTAE-RF27", freqHz, fs, site, 0.0, 0.0}
+    {"TXE-RF27", freqHz, fs, site, 0.0, 0.0}
   };
 
   MultiChannelCoherentCombiner::Config cfg;
@@ -5457,10 +5457,10 @@ TEST_CASE("Per-CPI quality censoring recovers RFI bursts, tolerates transient co
   const double kmSPerHz1 = kC / double(f1);
 
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> oneLane{
-    {"WPGH-RF20", f1, fs, site, 0.0, 0.0}
+    {"TXA-RF20", f1, fs, site, 0.0, 0.0}
   };
   const std::vector<MultiChannelCoherentCombiner::LaneDescriptor> twoLanes{
-    {"WPGH-RF20", f1, fs, site, 0.0, 0.0},
+    {"TXA-RF20", f1, fs, site, 0.0, 0.0},
     {"WPNT-RF21", f2, fs, site, 0.0, 0.0}
   };
 
@@ -5764,13 +5764,13 @@ TEST_CASE("Per-CPI quality censoring recovers RFI bursts, tolerates transient co
     pSingle.horizonSec = 4.0;
     pSingle.tokenPfa = kTokenPfa;
     pSingle.pinnedDueState = {26.5 * binKm, -40.0 * kmSPerHz1, 0.0};
-    pSingle.activeLaneIds = {"WPGH-RF20"};
+    pSingle.activeLaneIds = {"TXA-RF20"};
     pSingle.priorLaneWeights = {1.0};
     pSingle.priorLaneSnrs = {12.0};
 
     MultiChannelCoherentCombiner::MultiLaneContinuationPrior pCross = pSingle;
     pCross.trackId = "h0-censor-2l";
-    pCross.activeLaneIds = {"WPGH-RF20", "WPNT-RF21"};
+    pCross.activeLaneIds = {"TXA-RF20", "WPNT-RF21"};
     pCross.priorLaneWeights = {1.0, 0.85};
     pCross.priorLaneSnrs = {12.0, 10.5};
     pCross.priorLaneNoise = {1.0, 3.0};
@@ -5815,7 +5815,7 @@ TEST_CASE("Per-CPI quality censoring recovers RFI bursts, tolerates transient co
           const uint64_t eS = fS + cpiSamples;
 
           MultiChannelCoherentCombiner::LaneFrame lf1;
-          lf1.laneId = "WPGH-RF20";
+          lf1.laneId = "TXA-RF20";
           lf1.captureEpoch = 1u;
           lf1.sequence = cpi + 1u;
           lf1.firstSample = fS;

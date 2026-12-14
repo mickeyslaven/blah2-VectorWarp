@@ -11511,11 +11511,11 @@ TEST_CASE("Two-input MCC binds authorized receiver site for cross-tower 3D cuein
   };
 
   std::vector<iq::SignalDefinition> defs{
-    {"wpgh", 509000000ULL, 10000u, 20000u, 16},
-    {"wpnt", 515000000ULL, 10000u, 20000u, 16},
-    {"wosc", 527000000ULL, 10000u, 20000u, 16},
-    {"wwat", 533000000ULL, 10000u, 20000u, 16},
-    {"wtae", 551000000ULL, 10000u, 20000u, 16}
+    {"txa", 509000000ULL, 10000u, 20000u, 16},
+    {"txb", 515000000ULL, 10000u, 20000u, 16},
+    {"txc", 527000000ULL, 10000u, 20000u, 16},
+    {"txd", 533000000ULL, 10000u, 20000u, 16},
+    {"txe", 551000000ULL, 10000u, 20000u, 16}
   };
   defs[0].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
   defs[1].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
@@ -11531,7 +11531,7 @@ TEST_CASE("Two-input MCC binds authorized receiver site for cross-tower 3D cuein
     CHECK_FALSE(bank.crossTower3dCueingActive());
     const std::string receipt = bank.mccConfigReceipt();
     CHECK(receipt.find("eligible=1") != std::string::npos);
-    CHECK(receipt.find("groups=3[wpgh+wpnt,wosc+wwat,wtae]") != std::string::npos);
+    CHECK(receipt.find("groups=3[txa+txb,txc+txd,txe]") != std::string::npos);
     CHECK(receipt.find("cross_tower_3d=1/0") != std::string::npos);
     CHECK(receipt.find("pfa_split=ord:0.750,cont:0.200,coloc:0.050,cue3d:0.000") != std::string::npos);
     CHECK(receipt.find("40.44") == std::string::npos);
@@ -11546,7 +11546,7 @@ TEST_CASE("Two-input MCC binds authorized receiver site for cross-tower 3D cuein
     CHECK(bank.crossTower3dCueingActive());
     const std::string receipt = bank.mccConfigReceipt();
     CHECK(receipt.find("eligible=1") != std::string::npos);
-    CHECK(receipt.find("groups=3[wpgh+wpnt,wosc+wwat,wtae]") != std::string::npos);
+    CHECK(receipt.find("groups=3[txa+txb,txc+txd,txe]") != std::string::npos);
     CHECK(receipt.find("hybrid=1:union_4x2_8x1") != std::string::npos);
     CHECK(receipt.find("prior_depth=8") != std::string::npos);
     CHECK(receipt.find("xcoh_steps=4") != std::string::npos);
