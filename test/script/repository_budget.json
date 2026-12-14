@@ -27062,7 +27062,7 @@
         ],
         "context_characters:runtime-api/contracts": [
           1039760,
-          1079011
+          1079231
         ],
         "context_contract:runtime-api->api/altitude-envelope-fusion.js": [
           0,
@@ -27086,7 +27086,7 @@
         ],
         "context_lines:runtime-api/contracts": [
           18346,
-          18967
+          18970
         ],
         "context_tokens:runtime-api": [
           135339,
@@ -27094,7 +27094,7 @@
         ],
         "context_tokens:runtime-api/contracts": [
           245241,
-          254719
+          254771
         ],
         "oversized_bytes:api/coherent-multisite-fuser.js": [
           0,
@@ -27122,23 +27122,23 @@
       "changes": {
         "context_characters:configuration-policy": [
           251800,
-          279924
+          280144
         ],
         "context_characters:configuration-policy/contracts": [
           159546,
-          159948
+          161271
         ],
         "context_characters:evidence-api/contracts": [
           185604,
-          186466
+          186525
         ],
         "context_characters:receiver-control-api": [
           213937,
-          215936
+          217259
         ],
         "context_characters:receiver-control-api/contracts": [
           48490,
-          49480
+          49564
         ],
         "context_characters:recording-api": [
           162786,
@@ -27146,51 +27146,51 @@
         ],
         "context_characters:recording-api/contracts": [
           57649,
-          59501
+          59644
         ],
         "context_lines:configuration-policy": [
           3693,
-          4010
+          4013
         ],
         "context_lines:configuration-policy/contracts": [
           2776,
-          2781
+          2799
         ],
         "context_lines:evidence-api/contracts": [
           3294,
-          3308
+          3309
         ],
         "context_lines:receiver-control-api": [
           3930,
-          3962
+          3980
         ],
         "context_lines:receiver-control-api/contracts": [
           837,
-          851
+          852
         ],
         "context_lines:recording-api/contracts": [
           958,
-          986
+          988
         ],
         "context_tokens:configuration-policy": [
           60509,
-          66978
+          67030
         ],
         "context_tokens:configuration-policy/contracts": [
           40063,
-          40171
+          40449
         ],
         "context_tokens:evidence-api/contracts": [
           46152,
-          46344
+          46360
         ],
         "context_tokens:receiver-control-api": [
           51663,
-          52163
+          52441
         ],
         "context_tokens:receiver-control-api/contracts": [
           11451,
-          11710
+          11731
         ],
         "context_tokens:recording-api": [
           38762,
@@ -27198,7 +27198,7 @@
         ],
         "context_tokens:recording-api/contracts": [
           13425,
-          13876
+          13913
         ],
         "files:api": [
           94,
@@ -27206,15 +27206,15 @@
         ],
         "lines:api": [
           30864,
-          34984
+          35004
         ],
         "oversized_bytes:api/config-manager.js": [
           0,
-          132362
+          132439
         ],
         "oversized_lines:api/config-manager.js": [
           1880,
-          2117
+          2118
         ]
       }
     },
@@ -27230,7 +27230,7 @@
         ],
         "context_characters:ui-presentation/contracts": [
           833462,
-          839385
+          839444
         ],
         "context_characters:ui-settings": [
           353144,
@@ -27238,7 +27238,7 @@
         ],
         "context_characters:ui-settings/contracts": [
           61441,
-          62303
+          62362
         ],
         "context_lines:ui-presentation": [
           4751,
@@ -27246,7 +27246,7 @@
         ],
         "context_lines:ui-presentation/contracts": [
           13264,
-          13348
+          13349
         ],
         "context_lines:ui-settings": [
           5915,
@@ -27254,7 +27254,7 @@
         ],
         "context_lines:ui-settings/contracts": [
           1029,
-          1043
+          1044
         ],
         "context_tokens:ui-presentation": [
           112308,
@@ -27262,7 +27262,7 @@
         ],
         "context_tokens:ui-presentation/contracts": [
           219821,
-          221281
+          221297
         ],
         "context_tokens:ui-settings": [
           89083,
@@ -27270,11 +27270,11 @@
         ],
         "context_tokens:ui-settings/contracts": [
           14716,
-          14908
+          14924
         ],
         "lines:html": [
           18015,
-          18101
+          18102
         ],
         "oversized_bytes:html/js/config_ui.js": [
           229132,
@@ -27302,11 +27302,11 @@
         ],
         "context_characters:build-release/contracts": [
           491810,
-          496352
+          496436
         ],
         "context_characters:installation/contracts": [
           280291,
-          295192
+          295269
         ],
         "context_characters:native-analysis/contracts": [
           137238,
@@ -27326,7 +27326,7 @@
         ],
         "context_characters:production": [
           10484149,
-          12107105
+          12108648
         ],
         "context_characters:replay-evidence-tools/contracts": [
           193555,
@@ -27414,11 +27414,11 @@
         ],
         "context_lines:build-release/contracts": [
           10070,
-          10166
+          10167
         ],
         "context_lines:installation/contracts": [
           4744,
-          4990
+          4991
         ],
         "context_lines:native-analysis/contracts": [
           2966,
@@ -27438,7 +27438,7 @@
         ],
         "context_lines:production": [
           195234,
-          231682
+          231703
         ],
         "context_lines:replay-evidence-tools/contracts": [
           3841,
@@ -27454,11 +27454,11 @@
         ],
         "context_tokens:build-release/contracts": [
           117308,
-          118356
+          118377
         ],
         "context_tokens:installation/contracts": [
           65864,
-          69030
+          69045
         ],
         "context_tokens:native-analysis/contracts": [
           34126,
@@ -27478,7 +27478,7 @@
         ],
         "context_tokens:production": [
           2649265,
-          3036196
+          3036526
         ],
         "context_tokens:replay-evidence-tools/contracts": [
           47747,

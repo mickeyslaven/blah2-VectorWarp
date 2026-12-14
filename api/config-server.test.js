@@ -892,6 +892,46 @@ function connect(port) {
       const preBounceSummary = (await request('GET', '/api/system/status?summary=1')).body;
       assert.equal(preBounceSummary.restart.state, 'failed');
       assert.equal(preBounceSummary.restart.phase, 'stop-processor');
+
+      // Actual HTTP API entry point (/api/config/validate & PUT /api/config) for legacy
+      // and explicit Kraken/6 replay admission vs live Kraken/6 refusal.
+      const krakenBase = require('./config-store').configurationForReceiver('Kraken');
+      krakenBase.network = JSON.parse(JSON.stringify(currentCfg.body.network));
+      krakenBase.save = JSON.parse(JSON.stringify(currentCfg.body.save));
+      krakenBase.capture.replay = {
+        ...krakenBase.capture.replay, state: true, file: '/tmp/legacy-kraken6.blah2iq'
+      };
+      krakenBase.capture.device.channel_count = 6;
+      krakenBase.capture.device.reference_channel = 0;
+      krakenBase.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 5];
+      krakenBase.process.reference_synthesis = {
+        ...krakenBase.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4, 5]
+      };
+      const valLegacy = await request('POST', '/api/config/validate', krakenBase);
+      assert.equal(valLegacy.status, 200, `Legacy Kraken/6 replay HTTP validate failed: ${JSON.stringify(valLegacy.body)}`);
+      const krakenExplicit = JSON.parse(JSON.stringify(krakenBase));
+      krakenExplicit.capture.device.channel_count = 5;
+      krakenExplicit.capture.device.surveillance_channels = [0, 1, 2, 3, 4];
+      krakenExplicit.capture.replay.channel_count = 6;
+      krakenExplicit.capture.replay.reference_mode = 'array_eigenbeam';
+      krakenExplicit.capture.replay.reference_channels = [0, 1, 2, 3, 4, 5];
+      krakenExplicit.capture.replay.surveillance_channels = [0, 1, 2, 3, 4, 5];
+      const valExplicit = await request('POST', '/api/config/validate', krakenExplicit);
+      assert.equal(valExplicit.status, 200, `Explicit Kraken/6 replay HTTP validate failed: ${JSON.stringify(valExplicit.body)}`);
+      const krakenLive6 = JSON.parse(JSON.stringify(krakenBase));
+      krakenLive6.capture.replay.state = false;
+      const valLive6 = await request('POST', '/api/config/validate', krakenLive6);
+      assert.equal(valLive6.status, 422, 'Live Kraken/6 must fail HTTP validation');
+      assert.ok(valLive6.body.errors.some(e => e.includes('capture.device.channel_count must be at most 5')));
+      // Save legacy Kraken/6 replay config cleanly through PUT /api/config (pending save) and read back.
+      const latestCfg = await request('GET', '/api/config');
+      revision = latestCfg.headers.etag.replace(/^"|"$/g, '');
+      const savedLegacy6 = await request('PUT', '/api/config?restart=false', krakenBase);
+      assert.equal(savedLegacy6.status, 200, `Legacy Kraken/6 replay PUT save failed: ${JSON.stringify(savedLegacy6.body)}`);
+      const readBack6 = await request('GET', '/api/config');
+      assert.equal(readBack6.status, 200);
+      assert.equal(readBack6.body.capture.replay.state, true);
+      assert.equal(readBack6.body.capture.device.channel_count, 6);
     } finally {
       restartedChild.kill('SIGTERM');
       await new Promise(resolve => restartedChild.once('exit', resolve));

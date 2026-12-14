@@ -64,7 +64,8 @@ function processingCapabilities(config) {
     adapter.variableChannels ? device.reference_channel : undefined) ??
     (referenceMode === 'dedicated' && Array.isArray(configuredReferences) &&
       configuredReferences.length === 1 ? configuredReferences[0] : 0);
-  const maxAllowedChannels = recorded ? 8 : (adapter.maxChannels ?? 8);
+  const maxAllowedChannels = replay.state === true && (recorded || adapter.variableChannels) ?
+    8 : (adapter.maxChannels ?? 8);
   const allChannels = Number.isInteger(channelCount) && channelCount >= 2 && channelCount <= maxAllowedChannels ?
     Array.from({length: channelCount}, (_, index) => index) : [];
   const configuredSurveillance = (recorded ? replay.surveillance_channels :

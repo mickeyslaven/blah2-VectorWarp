@@ -862,10 +862,11 @@ function validateConfig(config, baseline = null, options = {}) {
   if (device.type === 'Kraken') {
     const inferredChannelCount = device.channel_count ??
       (Array.isArray(device.gain) ? device.gain.length : undefined);
+    const maxKrakenChannels = replay.state === true ? 8 : KRAKEN_MAX_CHANNELS;
     const channelCount = number(inferredChannelCount,
       device.channel_count === undefined ? 'capture.device.gain channel count' :
         'capture.device.channel_count', {integer: true, min: 2,
-          max: KRAKEN_MAX_CHANNELS});
+          max: maxKrakenChannels});
     if (!(replay.state === true && Number.isInteger(replay.channel_count))) {
       const referenceChannel = number(device.reference_channel,
         'capture.device.reference_channel', {integer: true, min: 0});

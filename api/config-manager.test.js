@@ -1522,3 +1522,150 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
   assert.ok(validateConfig(lcmvResident).errors.some(e =>
     e.includes('lcmv_beam_bank surveillance fusion is not supported in gpu-resident mode')));
 }
+
+{
+  // Preexisting Kraken-origin 6–8 channel replay compatibility (legacy without explicit
+  // replay.channel_count AND explicit replay metadata), while live Kraken stays capped at 5.
+  const {evaluateKrakenArray} = require('./kraken-array');
+  const {readConfig} = require('./config-store');
+  const {processingCapabilities} = require('../html/js/processing_capabilities');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const yaml = require('js-yaml');
+  const makePolygon = count => ({
+    shape: 'regular_polygon', units: 'm', coordinate_frame: 'array_xy_right_handed',
+    mapping_confirmed: true, geometry_confirmed: true, orientation_confirmed: true,
+    x_axis_bearing_deg_true: 0,
+    bearing_channels: Array.from({length: count}, (_, i) => i),
+    elements: Array.from({length: count}, (_, i) => ({
+      id: `ch-${i}`, daq_channel: i, receiver_serial: String(2000 + i),
+      position: [Math.cos(2 * Math.PI * i / count) * 0.25, Math.sin(2 * Math.PI * i / count) * 0.25, 0]
+    }))
+  });
+
+  // 1. Legacy Kraken/6 array replay WITHOUT explicit capture.replay.channel_count.
+  const legacyKraken6Replay = load('Kraken');
+  legacyKraken6Replay.capture.replay = {
+    ...legacyKraken6Replay.capture.replay, state: true, file: '/tmp/legacy-kraken6.blah2iq'
+  };
+  legacyKraken6Replay.capture.device.channel_count = 6;
+  legacyKraken6Replay.capture.device.reference_channel = 0;
+  legacyKraken6Replay.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 5];
+  legacyKraken6Replay.capture.device.array_geometry = makePolygon(6);
+  legacyKraken6Replay.process.reference_synthesis = {
+    ...legacyKraken6Replay.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4, 5]
+  };
+  const legacyCaps = processingCapabilities(legacyKraken6Replay);
+  assert.equal(legacyCaps.validTopology, true, 'Legacy Kraken/6 replay without replay.channel_count must have valid topology');
+  assert.equal(legacyCaps.channelCount, 6);
+  assert.equal(legacyCaps.coherent, true);
+  const legacyVal = validateConfig(legacyKraken6Replay);
+  assert.equal(legacyVal.valid, true, `Legacy Kraken/6 replay must validate: ${legacyVal.errors.join('; ')}`);
+  assert.equal(evaluateKrakenArray(legacyKraken6Replay).valid, true);
+
+  // 2. Legacy Kraken/6 replay WITH explicit capture.replay.channel_count=6.
+  const explicitKraken6Replay = clone(legacyKraken6Replay);
+  explicitKraken6Replay.capture.replay.channel_count = 6;
+  explicitKraken6Replay.capture.replay.reference_mode = 'array_eigenbeam';
+  explicitKraken6Replay.capture.replay.reference_channels = [0, 1, 2, 3, 4, 5];
+  explicitKraken6Replay.capture.replay.surveillance_channels = [0, 1, 2, 3, 4, 5];
+  const explicitVal = validateConfig(explicitKraken6Replay);
+  assert.equal(explicitVal.valid, true, `Explicit Kraken/6 replay must validate: ${explicitVal.errors.join('; ')}`);
+  assert.equal(processingCapabilities(explicitKraken6Replay).channelCount, 6);
+
+  // 3. Normal 5-channel Kraken host loading a 6-channel recorded Kraken bundle (with 6-ch geometry).
+  const host5Playing6 = load('Kraken');
+  host5Playing6.capture.device.channel_count = 5;
+  host5Playing6.capture.device.array_geometry = makePolygon(6);
+  host5Playing6.capture.replay = {
+    ...host5Playing6.capture.replay, state: true, file: '/tmp/recorded-kraken6.blah2iq',
+    channel_count: 6, reference_channel: 0, reference_mode: 'array_eigenbeam',
+    reference_channels: [0, 1, 2, 3, 4, 5], surveillance_channels: [0, 1, 2, 3, 4, 5]
+  };
+  const host5Val = validateConfig(host5Playing6);
+  assert.equal(host5Val.valid, true, `5-ch Kraken host playing 6-ch Kraken recording must validate: ${host5Val.errors.join('; ')}`);
+  assert.equal(evaluateKrakenArray(host5Playing6).valid, true);
+
+  // 3b. Verified BLAH2IQ 6-ch recording with OMITTED replay role lists on a host with STALE
+  // live 5-ch dedicated roles (device.reference_channel=4, device.surveillance_channels=[0,1,2,3])
+  // must derive recorded defaults via processingCapabilities rather than inheriting stale live roles,
+  // while rejecting actually malformed recorded role metadata.
+  const host5StaleRoles = load('Kraken');
+  host5StaleRoles.capture.device.channel_count = 5;
+  host5StaleRoles.capture.device.reference_channel = 4;
+  host5StaleRoles.capture.device.surveillance_channels = [0, 1, 2, 3];
+  host5StaleRoles.capture.device.array_geometry = makePolygon(6);
+  host5StaleRoles.process.reference_synthesis = {
+    ...host5StaleRoles.process.reference_synthesis, mode: 'dedicated', channels: [4]
+  };
+  host5StaleRoles.capture.replay = {
+    ...host5StaleRoles.capture.replay, state: true, file: '/tmp/header-only-kraken6.blah2iq',
+    channel_count: 6, reference_mode: 'array_eigenbeam'
+  };
+  const staleRolesCaps = processingCapabilities(host5StaleRoles);
+  assert.equal(staleRolesCaps.validTopology, true);
+  assert.deepEqual(staleRolesCaps.surveillanceChannels, [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(staleRolesCaps.referenceChannels, [0, 1, 2, 3, 4, 5]);
+  assert.equal(evaluateKrakenArray(host5StaleRoles).valid, true,
+    'Recorded 6-ch topology with omitted replay roles must not inherit stale live 5-ch roles');
+  const staleRolesVal = validateConfig(host5StaleRoles);
+  assert.equal(staleRolesVal.valid, true, `Stale live roles + recorded 6-ch BLAH2IQ must validate: ${staleRolesVal.errors.join('; ')}`);
+
+  // Malformed recorded roles MUST fail closed in both evaluateKrakenArray and validateConfig.
+  for (const badReplayPatch of [
+    {surveillance_channels: [0, 1, 2, 3, 4, 6]},
+    {surveillance_channels: [0, 1, 1, 2, 3, 4]},
+    {reference_mode: 'dedicated', reference_channel: 0, reference_channels: [0], surveillance_channels: [0, 1, 2, 3, 4, 5]},
+    {reference_channels: [0, 6]}
+  ]) {
+    const malformed = clone(host5StaleRoles);
+    Object.assign(malformed.capture.replay, badReplayPatch);
+    assert.equal(evaluateKrakenArray(malformed).valid, false,
+      `evaluateKrakenArray must reject malformed recorded roles: ${JSON.stringify(badReplayPatch)}`);
+    assert.equal(validateConfig(malformed).valid, false,
+      `validateConfig must reject malformed recorded roles: ${JSON.stringify(badReplayPatch)}`);
+  }
+
+  // 4. Dedicated 8-channel legacy Kraken replay (max bound = 8) + config-store normalization defaults.
+  const legacyKraken8 = load('Kraken');
+  legacyKraken8.capture.replay = {...legacyKraken8.capture.replay, state: true, file: '/tmp/legacy-kraken8.blah2iq'};
+  legacyKraken8.capture.device.channel_count = 8;
+  legacyKraken8.capture.device.reference_channel = 0;
+  delete legacyKraken8.capture.device.surveillance_channels;
+  legacyKraken8.process.reference_synthesis = {
+    ...legacyKraken8.process.reference_synthesis, mode: 'dedicated'
+  };
+  delete legacyKraken8.process.reference_synthesis.channels;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-kraken8-replay-'));
+  try {
+    const tmpFile = path.join(tmpDir, 'config.yml');
+    fs.writeFileSync(tmpFile, yaml.dump(legacyKraken8));
+    const normalized8 = readConfig(tmpFile).config;
+    assert.deepEqual(normalized8.capture.device.surveillance_channels, [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(validateConfig(normalized8).valid, true, `Normalized 8-ch Kraken replay must validate: ${validateConfig(normalized8).errors.join('; ')}`);
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+
+  // 5. Live Kraken (replay.state=false) MUST STILL reject 6–8 channels everywhere.
+  const liveKraken6 = clone(legacyKraken6Replay);
+  liveKraken6.capture.replay.state = false;
+  assert.equal(processingCapabilities(liveKraken6).validTopology, false);
+  assert.equal(evaluateKrakenArray(liveKraken6).valid, false);
+  const liveVal = validateConfig(liveKraken6);
+  assert.equal(liveVal.valid, false);
+  assert.ok(liveVal.errors.some(e => e.includes('capture.device.channel_count must be at most 5')),
+    `Expected 5-ch ceiling error, got: ${liveVal.errors.join('; ')}`);
+
+  // 6. Role bounds and >8 channel ceiling MUST STILL fail closed during replay.
+  const replay9 = clone(legacyKraken6Replay);
+  replay9.capture.device.channel_count = 9;
+  assert.equal(validateConfig(replay9).valid, false);
+  const badRoleLegacy = clone(legacyKraken6Replay);
+  badRoleLegacy.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 6];
+  assert.equal(validateConfig(badRoleLegacy).valid, false);
+  const badRoleExplicit = clone(explicitKraken6Replay);
+  badRoleExplicit.capture.replay.reference_channel = 6;
+  assert.equal(validateConfig(badRoleExplicit).valid, false);
+}
