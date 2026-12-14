@@ -460,7 +460,8 @@ public:
   TrackerFrameDiagnostics trackerDiagnostics{};
   uint32_t availableCpis=0;bool detectorReady=false;uint64_t temporalEpoch=0,newestSequence=0;
   std::array<uint64_t,8> supportSequences{};bool trackerOnHost=false;
-  bool clutterEnergyAvailable=false;double clutterRefMean=0,clutterPreMean=0,clutterPostMean=0;};
+  bool clutterEnergyAvailable=false;double clutterRefMean=0,clutterPreMean=0,clutterPostMean=0;
+  bool clutterGuardUsedRaw=false;std::optional<double> clutterGuardDeltaCcrDb;};
  // Copy raw FP64 records, never rounded JSON, into the canonical host tracker.
  // Spatial products retain their existing resident-tracker qualification.
  std::unique_ptr<Detection> hostDetections(bool inputLineageAvailable=true){
@@ -487,6 +488,8 @@ public:
  result.clutterRefMean=v.clutterRefMean;
  result.clutterPreMean=v.clutterPreMean;
  result.clutterPostMean=v.clutterPostMean;
+ result.clutterGuardUsedRaw=v.clutterGuardUsedRaw;
+ if(v.clutterGuardDeltaValid)result.clutterGuardDeltaCcrDb=v.clutterGuardDeltaCcrDb;
  result.detectorReady=config().detector.integrationCpis!=2||v.availableCpis>=2;
  result.temporalEpoch=temporalEpoch_;
  result.newestSequence=temporalSequences_.empty()?0:temporalSequences_.back();

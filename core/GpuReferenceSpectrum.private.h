@@ -35,6 +35,7 @@ struct ReferenceSpectrumConfig {
  bool atscPilotAided=false;
  bool atscRemodulation=false;
  bool atscRemodClutterUseRaw=false;
+ bool atscRemodClutterAuto=false;
  bool atscRemodBlankSyncs=false;
  bool atscRemodWhiten=false;
  double atscRemodWhiteningReg=0.05;
@@ -447,7 +448,7 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  return result;
 }
 inline bool sameConfig(const ReferenceSpectrumConfig& a,const ReferenceSpectrumConfig& b){
- return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
+ return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodClutterAuto==b.atscRemodClutterAuto&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
  a.analysisInterval==b.analysisInterval&&a.powerIterations==b.powerIterations&&a.covarianceSmoothing==b.covarianceSmoothing&&
  a.diagonalLoading==b.diagonalLoading&&a.bandwidthHz==b.bandwidthHz&&a.centreHz==b.centreHz&&a.epoch==b.epoch;
 }
@@ -933,9 +934,11 @@ class Stage {
  }
  Buffer& metadataBuffer(){return *metadata_;}
  bool hasAtscRemod()const{return bool(atscRemod_);}
- VkCommandBuffer executeAtscRemod(bool allowDeferFinal=false){
+ bool lastAtscRemodApplied()const{return atscRemod_&&atscRemod_->lastApplied();}
+ VkCommandBuffer executeAtscRemod(bool allowDeferFinal=false,std::optional<bool> clutterUseRawOverride=std::nullopt,bool saveAltRemod=false){
   VkCommandBuffer deferred=VK_NULL_HANDLE;
-  if(atscRemod_)atscRemod_->execute(true,config_.atscRemodClutterUseRaw,allowDeferFinal?&deferred:nullptr);
+  const bool useRaw=clutterUseRawOverride.value_or(config_.atscRemodClutterUseRaw);
+  if(atscRemod_)atscRemod_->execute(true,useRaw,allowDeferFinal?&deferred:nullptr,saveAltRemod);
   return deferred;
  }
  void completeDeferredAtscRemod(){if(atscRemod_)atscRemod_->completeDeferredSubmit();}
@@ -944,6 +947,8 @@ class Stage {
   return atscRemod_?atscRemod_->lastStage7GpuTimings():AtscRemodStage::Stage7GpuTimings{};
  }
  Buffer& referenceBuffer(){if(atscRemod_)return atscRemod_->clutterOutputBuffer();if(ofdm_)return ofdm_->clutterOutputBuffer();return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
+ Buffer& altClutterBuffer(){return atscRemod_->altClutterBuffer();}
+ Buffer& atscRawF32Buffer(){return atscRemod_->rawF32Buffer();}
  Buffer* atscState(){if(atscRemod_)return &atscRemod_->stateBuffer();return atsc_?&atsc_->stateBuffer():nullptr;}
  Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();if(ofdm_)return ofdm_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
  void copySpectrum(ReferenceOutputs out){
@@ -962,4 +967,60 @@ class Stage {
    <<" cpu_synthesis_calls=0 cpu_spectrum_calls=0 cpu_normalization_calls=0 cpu_log_calls=0\n";
  }
 };
+inline const std::string probeCastSourceStr=std::string(R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer Src { uvec4 src[]; };
+layout(binding=1) writeonly buffer Dst { vec2 dst[]; };
+layout(push_constant) uniform P { uint count; uint samples; uint srcOffset; uint rotation; int unused; } p;
+)glsl")+float_float::bitsGlsl+R"glsl(
+void main(){
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
+ if(i>=p.count)return;
+ uint at=(p.rotation==0u)?i:(i>=p.rotation?i-p.rotation:i+(p.samples-p.rotation));
+ uvec4 b=src[p.srcOffset+at];
+ dst[i]=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));
+})glsl";
+inline const char* probeCastSource=probeCastSourceStr.c_str();
+inline const std::string probeResidualSourceStr=std::string(R"glsl(#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
+layout(binding=1) readonly buffer SurvF32 { vec2 surv[]; };
+layout(binding=2) readonly buffer Baseline { vec2 baseline[]; };
+layout(binding=3) readonly buffer Estimate { vec2 estimate[]; };
+layout(binding=4) writeonly buffer EnergyPartials { float partial[]; };
+layout(push_constant) uniform P { uint count; uint samples; uint survOffset; uint flags; int unused; } p;
+)glsl")+float_float::glsl+R"glsl(
+shared float wgE[128];
+void main(){
+ uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
+ float e=0.0;
+ if(i<p.count){
+  bool useF32=(p.flags&1u)!=0u;
+  bool preOnly=(p.flags&2u)!=0u;
+  if(useF32){
+   vec2 y=surv[i];
+   vec2 v=preOnly?y:(y-baseline[i]-estimate[i]);
+   if(!any(isnan(v))&&!any(isinf(v)))e=dot(v,v);
+  }else{
+   uvec4 b=raw[p.survOffset+i];
+   if(preOnly){
+    vec2 y=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));
+    if(f64_bits_finite(b.xy)&&f64_bits_finite(b.zw)&&!any(isnan(y))&&!any(isinf(y)))e=dot(y,y);
+   }else{
+    vec2 base=baseline[i], est=estimate[i];
+    vec2 rx=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.xy),-base.x),-est.x);
+    vec2 ry=ff_add_f32(ff_add_f32(ff_from_f64_bits(b.zw),-base.y),-est.y);
+    if(ff_finite(rx)&&ff_finite(ry))e=rx.x*rx.x+ry.x*ry.x;
+   }
+  }
+ }
+ uint lane=gl_LocalInvocationID.x;
+ wgE[lane]=e;
+ memoryBarrierShared();barrier();
+ for(uint s=64u;s>0u;s>>=1u){if(lane<s)wgE[lane]+=wgE[lane+s];memoryBarrierShared();barrier();}
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint groups=(p.count+127u)/128u;
+ if(lane==0u&&wg<groups){float t=wgE[0];partial[wg]=(t>0.0&&!isnan(t)&&!isinf(t))?t:0.0;}
+})glsl";
+inline const char* probeResidualSource=probeResidualSourceStr.c_str();
 } // namespace gpu_reference

@@ -151,9 +151,10 @@ function compactFinalizedTrack(track) {
 }
 
 class TrackPopulationStatistics {
-  constructor(state = null, {gapMs = DEFAULT_GAP_MS} = {}) {
+  constructor(state = null, {gapMs = DEFAULT_GAP_MS, siteKey} = {}) {
     this.state = state && typeof state === 'object' ? state : {};
     this.state.schema = 'vectorwarp-track-population-v2';
+    if (siteKey) this.state.siteKey = siteKey;
     this.state.active ||= {};
     this.state.finalized = Array.isArray(this.state.finalized) ? this.state.finalized : [];
     this.state.reference = Array.isArray(this.state.reference) ? this.state.reference : [];
@@ -376,8 +377,9 @@ class TrackPopulationStatistics {
   }
 
   snapshot({since = -Infinity, includeCaptureCandidates = false} = {}) {
-    const tracks = [...this.state.finalized, ...Object.values(this.state.active)]
-      .filter(track => track.last_at >= since && track.observations >= 1).map(publicTrack);
+    const all = [...this.state.finalized, ...Object.values(this.state.active)]
+      .filter(track => track.observations >= 1);
+    const tracks = all.filter(track => track.last_at >= since).map(publicTrack);
     const associated = tracks.filter(track => track.associated_with_adsb);
     const unassociated = tracks.filter(track => !track.associated_with_adsb);
     const referenceTracks = [...new Map([
@@ -404,19 +406,15 @@ class TrackPopulationStatistics {
     const bands = {'high-similarity': 0, 'moderate-similarity': 0,
       'low-similarity': 0, 'insufficient-reference': 0, 'insufficient-evidence': 0};
     for (const track of scored) bands[track.similarity.band] += 1;
-    const includeArchived = since === -Infinity;
-    const archived = includeArchived ?
-      (this.state.archived || {total: 0, associated: 0, unassociated: 0}) :
-      {total: 0, associated: 0, unassociated: 0};
+    const archived = this.state.archived || {};
+    const lifeAssoc = all.filter(t => t.associated_aircraft?.length).length;
     const result = {schema: 'vectorwarp-track-population-summary-v2',
       definition: 'Operational radar-track cohorts retained by this channel.',
       retained_tracks: tracks.length, adsb_associated_tracks: associated.length,
       unassociated_tracks: unassociated.length,
-      lifetime_totals: {
-        total: tracks.length + (archived.total || 0),
-        associated: associated.length + (archived.associated || 0),
-        unassociated: unassociated.length + (archived.unassociated || 0)
-      },
+      lifetime_totals: {total: all.length + (archived.total || 0),
+        associated: lifeAssoc + (archived.associated || 0),
+        unassociated: (all.length - lifeAssoc) + (archived.unassociated || 0)},
       empirical_reference_tracks: referenceTracks.length,
       similarity_bands: bands, feature_comparison: comparison,
       aircraft_like_candidates: scored.filter(track =>

@@ -44,9 +44,9 @@ Config config(){
  return c;
 }
 void packetCases(){
- static_assert(moduleAbi==22&&protocol==0x42475216,"Resident ABI/protocol changed without test review");
- validateModuleAbi(22);
- for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,21u,23u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted ABI22 configuration","Resident module ABI22 required for stamped capture and final products");
+ static_assert(moduleAbi==23&&protocol==0x42475217,"Resident ABI/protocol changed without test review");
+ validateModuleAbi(23);
+ for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,21u,22u,24u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted ABI23 configuration","Resident module ABI23 required for stamped capture and final products");
  for(uint32_t depth:{1u,2u,4u,8u}){
   track_before_detect::validateBeamHistory(depth,UINT32_MAX);
   if(depth==2)reject([&]{track_before_detect::validateBeamHistory(depth,0);},"Two-CPI beam history silently disabled");
@@ -62,7 +62,7 @@ void packetCases(){
  auto withDiagnostic=p;withDiagnostic.op=Op::begin;withDiagnostic.restoreTrackerSlot=0;withDiagnostic.presence|=bit(Section::filtered);withDiagnostic.diagnosticPresence=bit(Section::filtered);
  check(decode(bytes(encode(withDiagnostic))).diagnosticPresence==bit(Section::filtered),"Requested diagnostic mask did not round trip");
  auto bad32=[&](size_t at,uint32_t value){auto b=raw;wire::Writer{{b.data(),b.size()}}.u32(at,value);reject([&]{decode(bytes(b));},"Malformed packet accepted");};
- bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(0,0x42475215);bad32(0,0x42475217);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
+ bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(0,0x42475215);bad32(0,0x42475216);bad32(0,0x42475218);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
  bad32(80,33);bad32(84,6);bad32(128,8);bad32(132,2);bad32(136,1);bad32(140,513);bad32(144,1);bad32(144,uint32_t(bit(Section::filtered)));bad32(152,1);
  auto b=raw;wire::Writer w{{b.data(),b.size()}};w.u64(16,0);w.u64(24,0);reject([&]{decode(bytes(b));},"Zero nonce accepted");
  b=raw;w.u32(8,uint32_t(Op::begin));reject([&]{decode(bytes(b));},"Non-restore input slot accepted");
@@ -299,7 +299,7 @@ void configCases(){
   "Noninteger tracker/merge threshold lost precision or config binding");
  auto mismatch=exact;mismatch.detector.currentCpiPreferenceSnr=9;
  reject([&]{encodeConfig(mismatch);},"Mismatched tracker/merge threshold admitted");
- for(uint32_t badSchema:{7u,9u,11u}){
+ for(uint32_t badSchema:{7u,9u,10u,12u}){
   auto oldConfig=exactBytes;wire::Writer{{oldConfig.data(),oldConfig.size()}}.u32(0,badSchema);
   reject([&]{decodeConfig(bytes(oldConfig),bytes(d),bytes(f));},"Mismatched config schema admitted");
  }
@@ -321,7 +321,7 @@ void configCases(){
   encodeConfig(normalizedDecoded)==normalizedBytes,
   "Normalized tracker gate did not preserve its configuration encoding");
  const wire::Reader normalizedWire{bytes(normalizedBytes)};
- check(moduleAbi==22&&protocol==0x42475216&&normalizedWire.u32(604)==0&&
+ check(moduleAbi==23&&protocol==0x42475217&&normalizedWire.u32(604)==0&&
   normalizedWire.u32(608)==0&&normalizedWire.u32(612)==4,
   "Default merge policy or supported tracker policy offset changed");
  for(const auto offset:{604u,608u,612u})for(const auto flag:{1u,2u}){
@@ -1025,6 +1025,58 @@ void extensionTrailerCases(){
   "Non-canonical ATSC + clutter energy Section::metrics did not round trip");
  ncM.u32(128+5*4,0u);
  reject([&]{views(ncMap,ncRemod,ncP);},"Invalid non-canonical ATSC receipt accepted");
+
+ // 6. Causal GPU-resident auto clutter guard config wire, mutual exclusivity, and Section::metrics 16B trailer.
+ auto autoGuard=ncBase;
+ autoGuard.reference.atscRemodulation=true;
+ autoGuard.reference.atscRemodClutterAuto=true;
+ validateConfig(autoGuard);
+ const auto autoEnc=encodeConfig(autoGuard);
+ check((wire::Reader{bytes(autoEnc)}.u32(configBytes-600+4)&(2u|256u))==(2u|256u),
+  "ATSC auto clutter guard bit not encoded in atscFlags bit 8");
+ const auto autoDec=decodeConfig(bytes(autoEnc),bytes(d),bytes(dop));
+ check(autoDec.reference.atscRemodClutterAuto&&!autoDec.reference.atscRemodClutterUseRaw&&
+  encodeConfig(autoDec)==autoEnc&&wire::configHash(autoGuard)!=wire::configHash(ncRemod),
+  "ATSC auto clutter guard config did not round trip or bind identity");
+ auto badAuto=ncBase;badAuto.reference.atscRemodClutterAuto=true;
+ reject([&]{validateConfig(badAuto);},"ATSC auto clutter guard admitted without remodulation");
+ badAuto=autoGuard;badAuto.reference.atscRemodClutterUseRaw=true;
+ reject([&]{validateConfig(badAuto);},"ATSC auto clutter guard admitted together with static raw clutter");
+ auto canAuto=base;canAuto.reference.atscRemodulation=true;canAuto.reference.atscRemodClutterAuto=true;
+ validateConfig(canAuto);
+ check(decodeConfig(bytes(encodeConfig(canAuto)),bytes(d),bytes(dop)).reference.atscRemodClutterAuto,
+  "Canonical ATSC auto clutter guard did not round trip");
+ const auto autoLayout=makeLayout(autoGuard,4096);
+ check(autoLayout.at(Section::metrics).capacityBytes==128+sizeof(blah2::conditioning::AtscPilotReceipt::Words)+32+16,
+  "ATSC auto clutter guard Section::metrics capacity differs");
+ std::vector<uint8_t> autoStorage(size_t(autoLayout.bytes));
+ Mapping autoMap{autoStorage.data(),autoStorage.size(),autoLayout};
+ initializeMapping(autoMap,autoGuard,{21,22});
+ Packet autoP;autoP.epoch=autoGuard.epoch;autoP.mappedBytes=autoLayout.bytes;autoP.presence=autoGuard.presence;
+ autoP.frame={1,1,1000};autoP.phase=Phase::prepared;
+ wire::Writer autoM{autoMap.bytes(Section::metrics)};
+ autoM.u32(0,1);autoM.u32(4,128);autoM.u64(8,1);autoM.u64(16,1);
+ autoM.u32(80,autoGuard.stages());autoM.u32(84,autoGuard.stages());autoM.u32(104,1);
+ ncAtsc[5]=blah2::conditioning::AtscPilotReceipt::kQualifiedRemodReason;
+ for(size_t i=0;i<ncAtsc.size();++i)autoM.u32(128+i*4,ncAtsc[i]);
+ const size_t autoGuardAt=ncClutterAt+32;
+ autoM.u32(ncClutterAt,1u);autoM.f64(ncClutterAt+8,2.5);autoM.f64(ncClutterAt+16,10.0);autoM.f64(ncClutterAt+24,0.25);
+ autoM.u32(autoGuardAt,3u);autoM.f64(autoGuardAt+8,-0.75);
+ const auto autoViews=views(autoMap,autoGuard,autoP);
+ check(autoViews.clutterGuardUsedRaw&&autoViews.clutterGuardDeltaValid&&autoViews.clutterGuardDeltaCcrDb==-0.75,
+  "ATSC auto clutter guard Section::metrics did not round trip");
+ autoM.u32(autoGuardAt,4u);
+ reject([&]{views(autoMap,autoGuard,autoP);},"Invalid clutter guard flags accepted");
+ autoM.u32(autoGuardAt,3u);autoM.u32(autoGuardAt+4,1u);
+ reject([&]{views(autoMap,autoGuard,autoP);},"Nonzero clutter guard padding accepted");
+ autoM.u32(autoGuardAt+4,0u);autoM.f64(autoGuardAt+8,std::numeric_limits<double>::quiet_NaN());
+ reject([&]{views(autoMap,autoGuard,autoP);},"NaN clutter guard delta CCR accepted");
+ autoM.u32(autoGuardAt,1u);autoM.f64(autoGuardAt+8,-0.5);
+ reject([&]{views(autoMap,autoGuard,autoP);},"Nonzero clutter guard delta CCR accepted when invalid");
+ autoM.f64(autoGuardAt+8,0.0);
+ const auto noDeltaViews=views(autoMap,autoGuard,autoP);
+ check(noDeltaViews.clutterGuardUsedRaw&&!noDeltaViews.clutterGuardDeltaValid,
+  "ATSC auto clutter guard valid usedRaw without delta failed");
 }
 }
 int main()try{packetCases();trackerDiagnosticsCases();temporalProofCases();configCases();mappingCases();topologyCases();selectedOutputCases();outputCases();fixedPublicationCases();fullSubmissionCoverage();extensionTrailerCases();std::cout<<"COMPLETE resident-wire CPU-only checks="<<checked<<" rejected="<<rejected<<" gpu_execution=0\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL resident-wire: "<<e.what()<<'\n';return 1;}

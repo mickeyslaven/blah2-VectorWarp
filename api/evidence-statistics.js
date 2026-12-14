@@ -1510,7 +1510,7 @@ class EvidenceStatistics {
       nextAt: 0, nextScanAt: 0, emitted: new Set()};
     this.passHistoryBytes = 0;
     this.load();
-    this.trackPopulation = new TrackPopulationStatistics(this.state.trackPopulation);
+    this.trackPopulation = new TrackPopulationStatistics(this.state.trackPopulation, {siteKey: this.key});
     this.state.trackPopulation = this.trackPopulation.state;
     this.trackPopulation.resetSeededReference();
     this.trackPopulation.seedAssociatedEvents(
@@ -1596,8 +1596,11 @@ class EvidenceStatistics {
         this.state.rollup = emptyRollup(this.key);
         this.state.radarCoverage = {...radarCoverage, buckets: {}};
       }
-      if (this.state.falseAlarmLedger?.siteKey !== this.key)
+      if (value.falseAlarmLedger?.siteKey !== this.key ||
+          value.trackPopulation?.siteKey !== this.key) {
         this.state.falseAlarmLedger = emptyFalseAlarmLedger(this.key);
+        this.state.trackPopulation = null; this._dirty = true;
+      }
       if (this.state.accuracyLedger?.siteKey !== this.key)
         this.state.accuracyLedger = emptyAccuracyLedger(this.key);
       if (this.state.rfHealthLedger?.siteKey !== this.key)
@@ -1677,16 +1680,15 @@ class EvidenceStatistics {
   acceptTracker(frame) {
     this.latest.tracker = parse(frame); rememberFrame(this.trackerHistory, this.latest.tracker);
     const nativeLimits = limits(this.config, this.latest.tracker);
-    if (nativeLimits) this.trackPopulation.accept(this.latest.tracker, nativeLimits.kmPerBin);
     const ts = this.latest.tracker?.timestamp;
-    if (finite(ts)) {
-      const ledger = this.state.falseAlarmLedger ||= emptyFalseAlarmLedger(this.key);
-      if (ledger.lastTrackerTs !== ts) {
-        ledger.lastTrackerTs = ts;
-        ledger.trackerCpis = (ledger.trackerCpis || 0) + 1;
-        const cpiS = nativeLimits?.cpiSeconds ?? this.limits?.cpiSeconds ?? .5;
-        ledger.observedTrackerSeconds = (ledger.observedTrackerSeconds || 0) + cpiS;
-      }
+    if (!nativeLimits || !finite(ts) || !Array.isArray(this.latest.tracker?.data)) return;
+    this.trackPopulation.accept(this.latest.tracker, nativeLimits.kmPerBin);
+    const ledger = this.state.falseAlarmLedger ||= emptyFalseAlarmLedger(this.key);
+    if (ledger.lastTrackerTs !== ts) {
+      ledger.lastTrackerTs = ts;
+      ledger.trackerCpis = (ledger.trackerCpis || 0) + 1;
+      ledger.observedTrackerSeconds = (ledger.observedTrackerSeconds || 0) +
+        (nativeLimits.cpiSeconds ?? this.limits?.cpiSeconds ?? .5);
     }
   }
   acceptBearing(frame) {
@@ -2897,28 +2899,24 @@ class EvidenceStatistics {
 
   radarMetricsSnapshot(windows, lifetimeWindow, trackPop) {
     const cpiSeconds = this.limits?.cpiSeconds || .5;
-    const falseLedger = this.state.falseAlarmLedger || emptyFalseAlarmLedger(this.key);
-    const lifetimeTotals = trackPop?.lifetime_totals || {
-      total: trackPop?.retained_tracks || 0,
-      associated: trackPop?.adsb_associated_tracks || 0,
-      unassociated: trackPop?.unassociated_tracks || 0
-    };
+    const falseLedger = this.state.falseAlarmLedger || {};
+    const lifetimeTotals = trackPop?.lifetime_totals || {};
     const hasSimilarityModel = (trackPop?.empirical_reference_tracks || 0) >= 5 &&
       (lifetimeTotals.unassociated || 0) === (trackPop?.unassociated_tracks || 0);
     const falseRates = radarMetrics.summarizeFalseRates({
       adsbEnabled: this.config.truth?.adsb?.enabled === true,
       trackerEnabled: this.config.process?.tracker?.enable !== false,
-      trackerCpis: falseLedger.trackerCpis || 0,
-      observedTrackerSeconds: falseLedger.observedTrackerSeconds || 0,
-      unassociatedTracks: lifetimeTotals.unassociated || 0,
-      totalTracks: lifetimeTotals.total || 0,
-      associatedTracks: lifetimeTotals.associated || 0,
-      aircraftLikeUnassociatedTracks: trackPop?.similarity_bands?.['high-similarity'] || 0,
+      trackerCpis: falseLedger.trackerCpis,
+      observedTrackerSeconds: falseLedger.observedTrackerSeconds,
+      unassociatedTracks: lifetimeTotals.unassociated,
+      totalTracks: lifetimeTotals.total,
+      associatedTracks: lifetimeTotals.associated,
+      aircraftLikeUnassociatedTracks: trackPop?.similarity_bands?.['high-similarity'],
       hasSimilarityModel,
-      detectionCpis: falseLedger.detectionCpis || 0,
-      totalDetections: falseLedger.totalDetections || 0,
-      unassociatedDetections: falseLedger.unassociatedDetections || 0,
-      evaluatedCells: falseLedger.evaluatedCells || 0
+      detectionCpis: falseLedger.detectionCpis,
+      totalDetections: falseLedger.totalDetections,
+      unassociatedDetections: falseLedger.unassociatedDetections,
+      evaluatedCells: falseLedger.evaluatedCells
     });
     const accuracy = radarMetrics.summarizeAccuracy(this.state.accuracyLedger || {}, {
       bearingEnabled: this.config.process?.bearing?.enable === true

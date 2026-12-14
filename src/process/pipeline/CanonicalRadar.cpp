@@ -396,6 +396,8 @@ struct RadarBank::Context
   std::optional<conditioning::AtscPilotReceipt> residentAtscReceipt;
   bool residentClutterEnergyAvailable = false;
   double residentClutterRefMean = 0, residentClutterPreMean = 0, residentClutterPostMean = 0;
+  bool residentClutterGuardUsedRaw = false;
+  std::optional<double> residentClutterGuardDeltaCcrDb;
   std::unique_ptr<conditioning::OfdmReferenceConditioner> ofdmConditioner;
   std::optional<conditioning::OfdmReferenceConditioner::Metrics>
     ofdmConditionerMetrics;
@@ -787,7 +789,7 @@ struct RadarBank::Context
     const bool autoClutterGuard = !staticRawClutter &&
       config.atscRemodClutterReference == "auto";
     const bool residentAtscRemod = atscFullRemodulator && !config.arrayReference &&
-      !config.atscRemodCafUseRaw && !autoClutterGuard &&
+      !config.atscRemodCafUseRaw &&
       definition.outputRateHz >= conditioning::kAtscMinimumSampleRateHz;
     const bool residentAtsc = !residentAtscRemod && atscPilotProjector && !config.arrayReference;
     const bool residentOfdm = bool(ofdmConditioner) && !config.arrayReference;
@@ -847,6 +849,7 @@ struct RadarBank::Context
         frontend.reference.atscPilotAided=residentAtsc;
         frontend.reference.atscRemodulation=residentAtscRemod;
         frontend.reference.atscRemodClutterUseRaw=residentAtscRemod && staticRawClutter;
+        frontend.reference.atscRemodClutterAuto=residentAtscRemod && autoClutterGuard;
         frontend.reference.atscRemodBlankSyncs=residentAtscRemod && config.atscRemodBlankSyncs;
         frontend.reference.atscRemodWhiten=residentAtscRemod && config.atscRemodWhiten;
         frontend.reference.atscRemodWhiteningReg=
@@ -1477,6 +1480,8 @@ struct RadarBank::Context
     clutterRefGuard.reset();
     lastClutterGuardUsedRaw = false;
     lastClutterDeltaCcrDb.reset();
+    residentClutterGuardUsedRaw = false;
+    residentClutterGuardDeltaCcrDb.reset();
     lastPreClutterMeanPower = 0.0;
     preCafRfiMonitor.reset();
     if (residentConsumed > residentEvidenceConsumed) {
@@ -1869,7 +1874,10 @@ struct RadarBank::Context
     const bool autoClutterGuard = !staticRawClutter &&
       config.atscRemodClutterReference == "auto";
     const bool effectiveClutRaw = residentExecuted
-      ? (residentConfiguration && residentConfiguration->reference.atscRemodClutterUseRaw)
+      ? (residentConfiguration &&
+         (residentConfiguration->reference.atscRemodClutterUseRaw ||
+          (residentConfiguration->reference.atscRemodClutterAuto &&
+           residentClutterGuardUsedRaw)))
       : lastClutterGuardUsedRaw;
     if (effectiveClutRaw || config.atscRemodClutterUseRaw ||
         config.atscRemodCafUseRaw || autoClutterGuard || staticRawClutter)
@@ -2148,6 +2156,10 @@ struct RadarBank::Context
     residentClutterRefMean = output.clutterRefMean;
     residentClutterPreMean = output.clutterPreMean;
     residentClutterPostMean = output.clutterPostMean;
+    residentClutterGuardUsedRaw = output.clutterGuardUsedRaw;
+    residentClutterGuardDeltaCcrDb = output.clutterGuardDeltaValid
+      ? std::optional<double>(output.clutterGuardDeltaCcrDb)
+      : std::nullopt;
     if(!residentConfiguration->coherent.enabled){const auto state = resident::referenceState(output.referenceCheckpoint);
     residentReferenceWeights.assign(state.weights.begin(), state.weights.begin() + state.weightCount);
     const auto ready = resident::readyProof(output.readyEvidence);
@@ -2330,6 +2342,8 @@ struct RadarBank::Context
     residentDetections.reset();
     residentAtscReceipt.reset();
     residentClutterEnergyAvailable = false;
+    residentClutterGuardUsedRaw = false;
+    residentClutterGuardDeltaCcrDb.reset();
     residentClutterRefMean = residentClutterPreMean = residentClutterPostMean = 0;
     lastPreClutterMeanPower = 0.0;
     bool qualificationResidentRecovery = false;
@@ -2692,7 +2706,7 @@ struct RadarBank::Context
               residentFrontend->format(timestamp).map);
           } else residentFrontend->checkFrontendProducts();
           residentFrontend->commit();
-        }, [&] { stages->resetReference(); });
+        }, [&] { stages->resetReference(); clutterRefGuard.reset(); lastClutterGuardUsedRaw = false; lastClutterDeltaCcrDb.reset(); });
         residentStatus = residentFrontend->status();
         residentStatus.requested = config.accelerationMode;
         residentStatus.reason = residentProductRoute && residentFrontend->config().detector.enabled ?
@@ -2778,6 +2792,8 @@ struct RadarBank::Context
     clutterRefGuard.reset();
     lastClutterGuardUsedRaw = false;
     lastClutterDeltaCcrDb.reset();
+    residentClutterGuardUsedRaw = false;
+    residentClutterGuardDeltaCcrDb.reset();
     lastPreClutterMeanPower = 0.0;
     preCafRfiMonitor.reset();
     reference.clear();
@@ -3338,10 +3354,18 @@ struct RadarBank::Context
         }
       }
       result.atscRemodClutterGuardUsedRaw = residentExecuted
-        ? (residentConfiguration && residentConfiguration->reference.atscRemodClutterUseRaw &&
-           result.atscReferenceEffective == "atsc_remodulation")
+        ? (residentConfiguration &&
+           ((residentConfiguration->reference.atscRemodClutterUseRaw &&
+             result.atscReferenceEffective == "atsc_remodulation") ||
+            (residentConfiguration->reference.atscRemodClutterAuto &&
+             ((residentProducts && residentProducts->clutterGuardUsedRaw) ||
+              residentClutterGuardUsedRaw))))
         : lastClutterGuardUsedRaw;
-      result.atscRemodClutterDeltaCcrDb = lastClutterDeltaCcrDb;
+      result.atscRemodClutterDeltaCcrDb = residentExecuted
+        ? ((residentProducts && residentProducts->clutterGuardDeltaCcrDb)
+             ? residentProducts->clutterGuardDeltaCcrDb
+             : residentClutterGuardDeltaCcrDb)
+        : lastClutterDeltaCcrDb;
       atscRemodulationMetrics.reset();
     }
     else if (atscPilot)

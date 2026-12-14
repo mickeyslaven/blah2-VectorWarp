@@ -73,6 +73,8 @@ struct ResidentFrameOutputs {
   uint32_t traceLane=0;
   struct ClutterEnergy { bool available=false; double refMean=0,preMean=0,postMean=0; };
   ClutterEnergy* clutterEnergy=nullptr;
+  struct ClutterGuard { bool usedRaw=false; bool deltaValid=false; double deltaCcrDb=0; };
+  ClutterGuard* clutterGuard=nullptr;
   conditioning::AtscPilotReceipt::Words* atscPilot=nullptr;
 };
 namespace gpu_resident {
@@ -1274,6 +1276,7 @@ public:
   ProducerReceipt coverage{};
   conditioning::AtscPilotReceipt::Words atscPilot{};
   ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
+  ResidentFrameOutputs::ClutterGuard clutterGuard{};
  };
  struct CanonicalInput {
   Context& context;
@@ -1386,7 +1389,7 @@ private:
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
   std::shared_ptr<Buffer> canonical,fused,fusedReal,presentationBuffer;
-  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,selectedComplexReadback,fusedReadback,status,statusReadback,atscStateReadback,energyPartials,fusionWeights,fusionWeightsUpload,refinementWeights,refinementWeightsUpload,postprocessInlineStaging;
+  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,selectedComplexReadback,fusedReadback,status,statusReadback,atscStateReadback,energyPartials,fusionWeights,fusionWeightsUpload,refinementWeights,refinementWeightsUpload,postprocessInlineStaging,probeStatus,probeReadback;
   gpu_postprocess::Stage::InlineStagingLayout inlineStagingLayout{};
   std::unique_ptr<Buffer> replayRaw,replayReference,replayBank;
   // Stage descriptors/plans die before the canonical and borrowed native storage.
@@ -1402,6 +1405,7 @@ private:
   std::unique_ptr<gpu_sparse_eca_cd::Stage> sparseEcaCd;
   std::unique_ptr<Kernel> referenceCast,referencePack,surveillanceCast,subtract,surveillancePack,subtractPack,energyReduce,fusion,presentationDownsample,guardedAdvance;
   std::unique_ptr<Kernel> subtractToScratch,packScratchToSurv,f64ToScratch,scratchToF64Energy;
+  std::unique_ptr<Kernel> probeCastRaw,probeCastRemod,probeCastSurv0,probeResidual,probeEnergyReduce;
   bool fusionTiled=false,fusionLevelsFused=false;
   std::unique_ptr<gpu_native::Timestamps> timestamps;
   gpu_resident::Commands commands; // Destroy commands before anything they reference.
@@ -1491,6 +1495,23 @@ private:
      std::vector<Buffer*>{&radarInput(),&clutter->residentEstimate(),owner.surveillance_.get(),status.get(),&clutter->residentBaseline(),energyPartials.get()});
    energyReduce=std::make_unique<Kernel>(context,gpu_resident::energyReduceSource,
      std::vector<Buffer*>{energyPartials.get(),status.get()});
+   if(config.reference.atscRemodClutterAuto){
+    if(!referenceStage->hasAtscRemod())
+     throw std::invalid_argument("Resident auto-clutter guard requires active ATSC remodulation stage");
+    probeStatus=std::make_unique<Buffer>(context,32,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    probeReadback=std::make_unique<Buffer>(context,32,host,preferred);
+    probeCastRaw=std::make_unique<Kernel>(context,gpu_reference::probeCastSource,
+     std::vector<Buffer*>{&radarInput(),&clutter->residentReference()});
+    probeCastRemod=std::make_unique<Kernel>(context,gpu_reference::probeCastSource,
+     std::vector<Buffer*>{&referenceStage->altClutterBuffer(),&clutter->residentReference()});
+    probeCastSurv0=std::make_unique<Kernel>(context,gpu_reference::probeCastSource,
+     std::vector<Buffer*>{&radarInput(),&clutter->residentSurveillance()});
+    probeResidual=std::make_unique<Kernel>(context,gpu_reference::probeResidualSource,
+     std::vector<Buffer*>{&radarInput(),&referenceStage->atscRawF32Buffer(),&clutter->residentBaseline(),
+      &clutter->residentEstimate(),energyPartials.get()});
+    probeEnergyReduce=std::make_unique<Kernel>(context,gpu_resident::energyReduceSource,
+     std::vector<Buffer*>{energyPartials.get(),probeStatus.get()});
+   }
    if(config.sparseEcaCd.enabled){
     const uint64_t scratchBytes=uint64_t(g.clutterSamples)*8ull;
     postWhScratch=owner.sharedPool_
@@ -1546,7 +1567,7 @@ private:
    if(config.postprocess.enabled){
     Buffer* scratch=&clutter->borrowedReference();
     const auto required=gpu_postprocess::layout(config.geometry.doppler,config.geometry.delays,config.postprocess.integrationCpis).bytes;
-    if(scratch->bytes<required){
+    if(scratch->bytes<required||(config.replayMaxBytes&&config.reference.atscRemodClutterAuto)){
      constexpr auto device=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
      dedicatedPostprocessScratch=owner.sharedPool_?owner.sharedPool_->getTransientScratch(context,required):std::make_shared<Buffer>(context,required,device);
      scratch=dedicatedPostprocessScratch.get();
@@ -1964,6 +1985,76 @@ private:
  size_t capturedCount_=0;
  std::chrono::steady_clock::time_point frameStart_{};
  gpu_host::Frame hostTiming_;
+ conditioning::AtscClutterReferenceGuard clutterRefGuard_{};
+ std::optional<conditioning::AtscClutterReferenceGuard> stagedClutterGuard_;
+ bool pendingGuardRemodApplied_=false,pendingGuardUsedRaw_=false,pendingGuardWantProbe_=false;
+ std::optional<double> runClutterGuardProbe(bool primaryUsedRaw,bool diagnosticResidual){
+  if(!work_->probeStatus||!work_->probeReadback)return std::nullopt;
+  const auto& g=config_.geometry;const uint32_t n=g.clutterSamples,groups=(n+127u)/128u;
+  const uint32_t survCh0=config_.surveillanceChannels.front(),refCh=config_.reference.referenceChannels.front();
+  const uint32_t f32Flag=diagnosticResidual?1u:0u;
+  int64_t rotation=int64_t(g.clutterDelayMin)%n;if(rotation<0)rotation+=n;
+  const bool multiBatch=g.channels>work_->capacity;
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if(multiBatch){
+   gpu_reference::CommandOwner pre(context_),post(context_);pre.allocate();post.allocate();
+   check(vkBeginCommandBuffer(pre.command,&bi),"probe multi pre");
+   vkCmdFillBuffer(pre.command,work_->probeStatus->handle,0,work_->probeStatus->bytes,0);barrier(pre.command);
+   if(diagnosticResidual){const VkBufferCopy cp{0,0,uint64_t(n)*8u};
+    vkCmdCopyBuffer(pre.command,work_->referenceStage->atscRawF32Buffer().handle,work_->clutter->residentSurveillance().handle,1,&cp);}
+   else work_->probeCastSurv0->append(pre.command,{n,n,survCh0*n,0u,0});
+   barrier(pre.command);check(vkEndCommandBuffer(pre.command),"probe multi pre");
+   check(vkBeginCommandBuffer(post.command,&bi),"probe multi post");barrier(post.command);check(vkEndCommandBuffer(post.command),"probe multi post");
+   work_->clutter->runResidentShadowProbe(pre.command,post.command,*work_->probeStatus,24u,12u,true);
+  }
+  gpu_reference::CommandOwner beforeRef(context_),afterBatch(context_);beforeRef.allocate();afterBatch.allocate();
+  check(vkBeginCommandBuffer(beforeRef.command,&bi),"probe alt before");
+  if(!multiBatch)vkCmdFillBuffer(beforeRef.command,work_->probeStatus->handle,0,work_->probeStatus->bytes,0);
+  barrier(beforeRef.command);
+  work_->probeResidual->append(beforeRef.command,{n,n,survCh0*n,f32Flag|2u,0});computeBarrier(beforeRef.command);
+  work_->probeEnergyReduce->append(beforeRef.command,{128u,groups,0u,0u,0});computeBarrier(beforeRef.command);
+  work_->probeResidual->append(beforeRef.command,{n,n,survCh0*n,f32Flag,0});computeBarrier(beforeRef.command);
+  work_->probeEnergyReduce->append(beforeRef.command,{128u,groups,1u,0u,0});computeBarrier(beforeRef.command);
+  if(primaryUsedRaw)work_->probeCastRemod->append(beforeRef.command,{n,n,0u,uint32_t(rotation),0});
+  else work_->probeCastRaw->append(beforeRef.command,{n,n,refCh*n,uint32_t(rotation),0});
+  if(diagnosticResidual){const VkBufferCopy cp{0,0,uint64_t(n)*8u};
+   vkCmdCopyBuffer(beforeRef.command,work_->referenceStage->atscRawF32Buffer().handle,work_->clutter->residentSurveillance().handle,1,&cp);}
+  else work_->probeCastSurv0->append(beforeRef.command,{n,n,survCh0*n,0u,0});
+  barrier(beforeRef.command);check(vkEndCommandBuffer(beforeRef.command),"probe alt before");
+  check(vkBeginCommandBuffer(afterBatch.command,&bi),"probe alt after");barrier(afterBatch.command);
+  work_->probeResidual->append(afterBatch.command,{n,n,survCh0*n,f32Flag,0});computeBarrier(afterBatch.command);
+  work_->probeEnergyReduce->append(afterBatch.command,{128u,groups,2u,0u,0});barrier(afterBatch.command);
+  const VkBufferCopy rb{0,0,work_->probeStatus->bytes};
+  vkCmdCopyBuffer(afterBatch.command,work_->probeStatus->handle,work_->probeReadback->handle,1,&rb);
+  barrier(afterBatch.command);gpu_resident::hostRead(afterBatch.command);check(vkEndCommandBuffer(afterBatch.command),"probe alt after");
+  work_->clutter->runResidentShadowProbe(beforeRef.command,afterBatch.command,*work_->probeStatus,16u,20u,true);
+  work_->probeReadback->invalidate(0,work_->probeReadback->bytes);
+  std::array<uint32_t,8> w{};std::memcpy(w.data(),work_->probeReadback->mapped,sizeof(w));
+  if(w[3]||w[4]||w[5]||w[6])return std::nullopt;
+  float preF=0,priF=0,altF=0;std::memcpy(&preF,&w[0],4);std::memcpy(&priF,&w[1],4);std::memcpy(&altF,&w[2],4);
+  if(!std::isfinite(preF)||!(preF>1e-30f)||!std::isfinite(priF)||priF<0.0f||!std::isfinite(altF)||altF<0.0f)return std::nullopt;
+  const double preE=double(preF),priE=double(priF),altE=double(altF);
+  const double priCcr=std::min(120.0,10.0*std::log10(preE/std::max(priE,preE*1e-12)));
+  const double altCcr=std::min(120.0,10.0*std::log10(preE/std::max(altE,preE*1e-12)));
+  const double delta=primaryUsedRaw?(altCcr-priCcr):(priCcr-altCcr);
+  return std::isfinite(delta)?std::optional<double>(delta):std::nullopt;
+ }
+ void finishClutterGuard(bool diagnosticResidual,ResidentFrameOutputs::ClutterGuard& outGuard){
+  outGuard={};stagedClutterGuard_.reset();
+  if(!config_.reference.atscRemodClutterAuto)return;
+  auto nextGuard=clutterRefGuard_;
+  outGuard.usedRaw=pendingGuardUsedRaw_;
+  if(pendingGuardRemodApplied_){
+   if(pendingGuardWantProbe_){
+    if(const auto delta=runClutterGuardProbe(pendingGuardUsedRaw_,diagnosticResidual))
+     nextGuard.observeProbe(*delta);
+    else nextGuard.advanceWithoutProbe();
+   }else nextGuard.advanceWithoutProbe();
+  }
+  if(const auto d=nextGuard.lastDeltaCcrDb()){outGuard.deltaValid=true;outGuard.deltaCcrDb=*d;}
+  stagedClutterGuard_=nextGuard;
+ }
  void submit(VkCommandBuffer command,const char* phase){gpu_reference::submitAndWait(context_,command,phase);}
  std::array<uint32_t,gpu_resident::words> status(uint32_t slot=0){
   std::array<uint32_t,gpu_resident::words> value{};
@@ -1976,6 +2067,7 @@ private:
  bool reject(const std::exception& error,const char* phase){
   if(canonical_){canonical_->producer->abort();canonicalResetRequired_=true;retryCanonical_=false;}
   if(tracker_&&tracker_->pending())tracker_->abort(tracker_->preparedToken());
+  stagedClutterGuard_.reset();pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
   context_.hostTiming=nullptr;
   hostTiming_.abandon();
   prepared_=false;
@@ -2172,6 +2264,10 @@ public:
     {gpu_resident::surveillanceSource,4u,sizeof(Push)},{gpu_resident::subtractSource,5u,sizeof(Push)},
     {gpu_resident::surveillancePackSource,3u,sizeof(Push)},{gpu_resident::subtractPackSource,6u,sizeof(Push)},
     {gpu_resident::energyReduceSource,2u,sizeof(Push)}})precompileBatch.push_back(wSpec);
+   if(config_.reference.atscRemodClutterAuto){
+    precompileBatch.push_back({gpu_reference::probeCastSource,2u,sizeof(Push)});
+    precompileBatch.push_back({gpu_reference::probeResidualSource,5u,sizeof(Push)});
+   }
    precompileScope.precompile(precompileBatch);
   }
   // Cache admission is optional: retry the unchanged mapped-input route when
@@ -2266,6 +2362,14 @@ public:
   if(prepared_||poisoned_||(tracker_&&tracker_->pending()))throw std::logic_error("Resident submit probe configuration requires healthy idle state");
   hostTiming_.configureSubmitContextProbe(path);
  }
+ void commitClutterGuard()noexcept{
+  if(stagedClutterGuard_){clutterRefGuard_=*stagedClutterGuard_;stagedClutterGuard_.reset();}
+  pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+ }
+ void abortClutterGuard()noexcept{
+  stagedClutterGuard_.reset();
+  pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+ }
  void commitTracker(TrackerToken token){
   if(!tracker_||prepared_||poisoned_)throw std::logic_error("Resident tracker commit phase invalid");
   try{tracker_->commit(token);}catch(const std::logic_error&){throw;}catch(...){fail();
@@ -2353,7 +2457,9 @@ public:
  void restoreReferenceCheckpoint(const ReferenceCheckpoint& cp){
   requireCaptured(true);
   if(canonical_)throw std::logic_error("Canonical source history requires a new capture");
-  try{work_->referenceStage->restore(cp);work_->calibrateFusion(cp);}
+  try{work_->referenceStage->restore(cp);
+   clutterRefGuard_.reset();stagedClutterGuard_.reset();pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+   work_->calibrateFusion(cp);}
   catch(const std::invalid_argument&){throw;}catch(...){fail();
   throw;}
  }
@@ -2367,6 +2473,7 @@ public:
     submit(command.command,"resident input reset");if(!canonical_)work_->postprocessStage->completeInputReset();}
    if(tracker_)tracker_->resetInput();
    if(canonical_){finalGuard_.reset();guardedEligibility_=VK_NULL_HANDLE;canonical_->producer->reset();retryCanonical_=canonicalResetRequired_=false;canonicalEndpoint_={};}
+   clutterRefGuard_.reset();stagedClutterGuard_.reset();pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
    capturedInput_=nullptr;capturedCount_=0;referenceHostRange_={};
    readyEvidence_={};finalEvidence_={};batchEvidence_={};
    // Fusion calibration has no accumulated state: the next freshly learned
@@ -2434,6 +2541,10 @@ private:
     prepared_=true;return true;
    }
    VkCommandBuffer deferredAtscCmd=VK_NULL_HANDLE;
+   const bool autoGuard=config_.reference.atscRemodClutterAuto;
+   const bool guardUseRaw=autoGuard&&clutterRefGuard_.useRawForCurrentCpi();
+   const bool guardWantProbe=autoGuard&&clutterRefGuard_.shouldProbeAfterCurrentCpi();
+   pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
    if(work_->referenceStage->hasAtscRemod()){
     if(work_->deviceCanonical){
      canonicalCommands("atsc remod canonical upload",[&](VkCommandBuffer cb){
@@ -2441,7 +2552,8 @@ private:
       vkCmdCopyBuffer(cb,work_->canonical->handle,work_->deviceCanonical->handle,1,&up);
      });
     }
-    deferredAtscCmd=work_->referenceStage->executeAtscRemod(true);
+    deferredAtscCmd=work_->referenceStage->executeAtscRemod(
+     true,autoGuard?std::optional<bool>(guardUseRaw):std::nullopt,guardWantProbe&&guardUseRaw);
    }
    const bool traceCaptured=::blah2::vw_trace::enabled();
    const uint64_t tPrep0=traceCaptured?::blah2::vw_trace::nowNs():0u;
@@ -2460,6 +2572,12 @@ private:
     gpu_reference::submitAndWait(context_,&work_->commands.handles[0],1u,"captured reference",
      []{},traceCaptured?&subTiming:nullptr);
    }}
+   if(autoGuard){
+    const bool applied=work_->referenceStage->lastAtscRemodApplied();
+    pendingGuardRemodApplied_=applied;
+    pendingGuardUsedRaw_=applied&&guardUseRaw;
+    pendingGuardWantProbe_=applied&&guardWantProbe;
+   }
    const uint64_t tStatus0=traceCaptured?::blah2::vw_trace::nowNs():0u;
    std::array<uint32_t,gpu_resident::words> s{};
    {gpu_host::Scope timer(context_.hostTiming,"captured.status_outputs");
@@ -2529,6 +2647,7 @@ public:
     bool runStandalonePrepare=false;
     std::function<void(VkCommandBuffer)> promoteFn;
     bool recordDeferredRef=false;
+    uint32_t atscCondWord=0u;
     if(deferredReferencePrepare_){
      deferredReferencePrepare_=false;
      if(work_->referenceStage->hasAtscRemod()){
@@ -2539,7 +2658,20 @@ public:
         vkCmdCopyBuffer(cb,work_->canonical->handle,work_->deviceCanonical->handle,1,&up);
        });
       }
-      work_->referenceStage->executeAtscRemod();
+      const bool autoGuard=config_.reference.atscRemodClutterAuto;
+      const bool guardUseRaw=autoGuard&&clutterRefGuard_.useRawForCurrentCpi();
+      const bool guardWantProbe=autoGuard&&clutterRefGuard_.shouldProbeAfterCurrentCpi();
+      pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+      work_->referenceStage->executeAtscRemod(
+       false,autoGuard?std::optional<bool>(guardUseRaw):std::nullopt,guardWantProbe&&guardUseRaw);
+      const bool applied=work_->referenceStage->lastAtscRemodApplied();
+      const bool effectiveUseRaw=applied&&(autoGuard?guardUseRaw:config_.reference.atscRemodClutterUseRaw);
+      atscCondWord=!applied?1u:(effectiveUseRaw?3u:2u);
+      if(autoGuard){
+       pendingGuardRemodApplied_=applied;
+       pendingGuardUsedRaw_=applied&&guardUseRaw;
+       pendingGuardWantProbe_=applied&&guardWantProbe;
+      }
      }else{
       promoteFn=std::move(deferredPromote_);
      }
@@ -2573,6 +2705,16 @@ public:
         promoteFn(cb);
         barrier(cb);
         check(vkEndCommandBuffer(cb),"deferred promote");
+        radarQueue.push_back(cb);
+       }
+       if(atscCondWord){
+        VkCommandBuffer cb=allocCb("atsc remod conditioning mode");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(cb,&bi),"atsc remod conditioning mode");
+        vkCmdUpdateBuffer(cb,work_->referenceStage->metadataBuffer().handle,30u*4u,4u,&atscCondWord);
+        barrier(cb);
+        check(vkEndCommandBuffer(cb),"atsc remod conditioning mode");
         radarQueue.push_back(cb);
        }
        radarQueue.push_back(work_->commands.handles[0]);
@@ -2650,7 +2792,9 @@ public:
     auto products=prepareCanonicalTracker();
     prepared_=false;work_->clutter->endFrame();
     evidenceHostResultMs_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frameStart_).count();
-    hostTiming_.finish();context_.hostTiming=nullptr;out=std::move(products);return true;
+    hostTiming_.finish();context_.hostTiming=nullptr;
+    finishClutterGuard(false,products.clutterGuard);
+    out=std::move(products);return true;
   }catch(const ClutterRejected& ex){canonicalResetRequired_=true;return reject(ex,"canonical radar");}
    catch(...){fail();throw;}
  }
@@ -2889,6 +3033,16 @@ private:
      checkFenceWait(context_,context_.fence,gpu_host::call(context_.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context_,context_.fence,phase);}),phase);
      check(gpu_host::call(context_.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context_.device,1,&context_.fence);}),"resident combined fence reset");
     };
+    if(diagnosticResidual&&pendingGuardWantProbe_){
+     auto* savedTiming=context_.hostTiming;context_.hostTiming=nullptr;
+     try{canonicalCommands("probe save ch0 f32 opt",[&](VkCommandBuffer cb){
+      work_->probeCastSurv0->append(cb,{n,n,config_.surveillanceChannels.front()*n,0u,0});
+      barrier(cb);
+      const VkBufferCopy cp{0,0,uint64_t(n)*8u};
+      vkCmdCopyBuffer(cb,work_->clutter->residentSurveillance().handle,work_->referenceStage->atscRawF32Buffer().handle,1,&cp);
+     });}catch(...){context_.hostTiming=savedTiming;throw;}
+     context_.hostTiming=savedTiming;
+    }
     try {
      {gpu_host::Scope timer(context_.hostTiming,"radar.ambiguity_postprocess_submit");
      work_->clutter->enqueueResidentDeferredReference(radarQueue,radarOwned);
@@ -3036,6 +3190,14 @@ private:
     submit(work_->commands.handles[2+3*batch],"resident surveillance packing");
     bs=status();
      if(bs[gpu_resident::surveillanceSamples]!=uint64_t(n)*(first+active))throw std::runtime_error("Resident input coverage mismatch");}
+    if(first==0&&diagnosticResidual&&pendingGuardWantProbe_){
+     auto* savedTiming=context_.hostTiming;context_.hostTiming=nullptr;
+     try{canonicalCommands("probe save ch0 f32",[&](VkCommandBuffer cb){
+      const VkBufferCopy cp{0,0,uint64_t(n)*8u};
+      vkCmdCopyBuffer(cb,work_->clutter->residentSurveillance().handle,work_->referenceStage->atscRawF32Buffer().handle,1,&cp);
+     });}catch(...){context_.hostTiming=savedTiming;throw;}
+     context_.hostTiming=savedTiming;
+    }
     bool batchReady=false;
     {gpu_host::Scope timer(context_.hostTiming,"radar.native_batch",first);
     batchReady=work_->clutter->processResident(first,active);}
@@ -3177,6 +3339,7 @@ private:
    evidenceHostResultMs_=wall;
    hostTiming_.finish();
    context_.hostTiming=nullptr;
+   if(out.clutterGuard)finishClutterGuard(diagnosticResidual,*out.clutterGuard);
    return true;
   } catch(const ClutterRejected& e){return reject(e,"radar");}
     catch(const std::domain_error& e){return reject(e,"radar");}

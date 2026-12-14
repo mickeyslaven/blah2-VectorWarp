@@ -550,13 +550,13 @@ class GpuArtifactBinding(unittest.TestCase):
         temporal[3].update(abi=2, factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         temporal[4].update(factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         result = self.validate(resident + temporal)
-        self.assertEqual([item["abi"] for item in result["loaded"]], [22, 2])
+        self.assertEqual([item["abi"] for item in result["loaded"]], [23, 2])
         self.assertEqual(result["loaded"][0]["module"], result["loaded"][1]["module"])
         shared_source = artifact_events(self.binding, worker=987657, role="resident")
-        shared_source[3].update(abi=22, factory="blah2_gpu_create_shared_source", workerMode="--resident-source-v1")
+        shared_source[3].update(abi=23, factory="blah2_gpu_create_shared_source", workerMode="--resident-source-v1")
         shared_source[4].update(factory="blah2_gpu_create_shared_source", workerMode="--resident-source-v1")
         shared_result = self.validate(resident + temporal + shared_source)
-        self.assertEqual([item["abi"] for item in shared_result["loaded"]], [22, 2, 22])
+        self.assertEqual([item["abi"] for item in shared_result["loaded"]], [23, 2, 23])
         for field, value in (("abi", 20), ("factory", "blah2_gpu_create_resident"),
                              ("workerMode", "--resident-v5"), ("factory", None)):
             broken = copy.deepcopy(temporal)
@@ -607,10 +607,10 @@ class GpuArtifactBinding(unittest.TestCase):
 
     def test_stale_resident_and_temporal_module_abis_are_rejected(self):
         for factory, mode, abi in (("blah2_gpu_create_resident", "--resident-v5", 18),
-                                   ("blah2_gpu_create_resident", "--resident-v5", 21),
-                                   ("blah2_gpu_create_resident", "--resident-v5", 23),
-                                   ("blah2_gpu_create_shared_source", "--resident-source-v1", 21),
-                                   ("blah2_gpu_create_shared_source", "--resident-source-v1", 23),
+                                   ("blah2_gpu_create_resident", "--resident-v5", 22),
+                                   ("blah2_gpu_create_resident", "--resident-v5", 24),
+                                   ("blah2_gpu_create_shared_source", "--resident-source-v1", 22),
+                                   ("blah2_gpu_create_shared_source", "--resident-source-v1", 24),
                                    ("blah2_gpu_create_temporal", "--temporal-v1", 1)):
             events = artifact_events(self.binding, role="resident")
             events[3].update(abi=abi, factory=factory, workerMode=mode)
