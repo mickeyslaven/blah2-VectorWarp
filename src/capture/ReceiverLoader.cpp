@@ -56,7 +56,7 @@ const std::array<ModuleSpec, 4> modules{{
     ".so"
 #endif
     , BLAH2_BUILT_CR8,
-    "Dragon Labs CR-8 (8 channels) \xe2\x80\x94 experimental support. Install Dragon Labs libdlcr and rebuild with -DBLAH2_ENABLE_CR8=ON. Please contact the VectorWarp developers if you encounter any issues."}
+    "Dragon Labs CR-8 (8 channels) -- experimental support. Install Dragon Labs libdlcr and rebuild with -DBLAH2_ENABLE_CR8=ON. Please contact the VectorWarp developers if you encounter any issues."}
 }};
 
 std::string executable_directory() {
@@ -87,9 +87,14 @@ struct LoadedModule {
 LoadedModule open_module(const ModuleSpec& module) {
   const bool local = !module.compiled && BLAH2_LOCAL_BUILD_RSPDUO &&
     std::strcmp(module.receiver, "RspDuo") == 0;
-  if (!module.compiled && !local)
+  if (!module.compiled && !local) {
+    if (std::strcmp(module.receiver, "Cr8") == 0 && module.remedy && *module.remedy) {
+      throw std::runtime_error(std::string(module.receiver) +
+        " adapter was not compiled into this build. " + module.remedy);
+    }
     throw std::runtime_error(std::string(module.receiver) +
       " adapter was not compiled into this build. Install the unified VectorWarp package or build with this adapter enabled.");
+  }
   local_receiver::Gate local_gate;
   if (local) local_gate = local_receiver::verify(executable_directory(),
     BLAH2_RSPDUO_KIT_ID, BLAH2_RECEIVER_COHORT);
@@ -106,6 +111,10 @@ LoadedModule open_module(const ModuleSpec& module) {
     open_receiver_library(path, std::strcmp(module.receiver, "RspDuo") == 0 ?
       "/usr/local/lib/libsdrplay_api.so.3.15" : nullptr, "libsdrplay_api.so.3");
   if (!library.handle) {
+    if (std::strcmp(module.receiver, "Cr8") == 0 && module.remedy && *module.remedy) {
+      throw std::runtime_error(std::string(module.remedy) +
+        " Cr8 adapter could not load: " + library.error + ". No other receiver was selected.");
+    }
     throw std::runtime_error(std::string(module.receiver) +
       " adapter could not load: " + library.error +
       ". " + module.remedy + " No other receiver was selected.");

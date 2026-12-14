@@ -26862,7 +26862,7 @@
         ],
         "context_characters:native-runtime": [
           244236,
-          267296
+          267659
         ],
         "context_characters:native-runtime/contracts": [
           369394,
@@ -26906,7 +26906,7 @@
         ],
         "context_lines:native-runtime": [
           4364,
-          4735
+          4740
         ],
         "context_lines:native-runtime/contracts": [
           7948,
@@ -26926,7 +26926,7 @@
         ],
         "context_tokens:native-runtime": [
           48739,
-          52841
+          52921
         ],
         "context_tokens:native-runtime/contracts": [
           92552,
@@ -26938,15 +26938,15 @@
         ],
         "lines:src": [
           81929,
-          103175
+          103189
         ],
         "oversized_bytes:src/blah2.cpp": [
           244236,
-          267296
+          267659
         ],
         "oversized_lines:src/blah2.cpp": [
           4364,
-          4735
+          4740
         ]
       }
     },
@@ -26958,7 +26958,7 @@
       "changes": {
         "context_characters:capture-recording": [
           254535,
-          312853
+          313325
         ],
         "context_characters:capture-recording/contracts": [
           32393,
@@ -26994,7 +26994,7 @@
         ],
         "context_lines:capture-recording": [
           5284,
-          6769
+          6778
         ],
         "context_lines:capture-recording/contracts": [
           908,
@@ -27022,7 +27022,7 @@
         ],
         "context_tokens:capture-recording": [
           62723,
-          75848
+          75982
         ],
         "context_tokens:capture-recording/contracts": [
           7319,
@@ -27294,11 +27294,11 @@
       "changes": {
         "context_characters:build-integration": [
           124227,
-          134636
+          135560
         ],
         "context_characters:build-integration/contracts": [
           2063312,
-          2456390
+          2457225
         ],
         "context_characters:build-release/contracts": [
           491810,
@@ -27318,7 +27318,7 @@
         ],
         "context_characters:operational-tools": [
           908423,
-          988541
+          988637
         ],
         "context_characters:operational-tools/contracts": [
           981399,
@@ -27326,7 +27326,7 @@
         ],
         "context_characters:production": [
           10484149,
-          12091898
+          12093753
         ],
         "context_characters:replay-evidence-tools/contracts": [
           193555,
@@ -27406,11 +27406,11 @@
         ],
         "context_lines:build-integration": [
           2217,
-          2395
+          2408
         ],
         "context_lines:build-integration/contracts": [
           41251,
-          49969
+          49983
         ],
         "context_lines:build-release/contracts": [
           10070,
@@ -27430,7 +27430,7 @@
         ],
         "context_lines:operational-tools": [
           16686,
-          18434
+          18435
         ],
         "context_lines:operational-tools/contracts": [
           17922,
@@ -27438,7 +27438,7 @@
         ],
         "context_lines:production": [
           195234,
-          231428
+          231456
         ],
         "context_lines:replay-evidence-tools/contracts": [
           3841,
@@ -27446,11 +27446,11 @@
         ],
         "context_tokens:build-integration": [
           19490,
-          20998
+          21139
         ],
         "context_tokens:build-integration/contracts": [
           508146,
-          599784
+          599998
         ],
         "context_tokens:build-release/contracts": [
           117308,
@@ -27470,7 +27470,7 @@
         ],
         "context_tokens:operational-tools": [
           223190,
-          242641
+          242672
         ],
         "context_tokens:operational-tools/contracts": [
           239244,
@@ -27478,7 +27478,7 @@
         ],
         "context_tokens:production": [
           2649265,
-          3032498
+          3032884
         ],
         "context_tokens:replay-evidence-tools/contracts": [
           47747,
@@ -27490,11 +27490,15 @@
         ],
         "lines:cmake": [
           1487,
-          1581
+          1594
         ],
         "lines:root": [
           711,
           795
+        ],
+        "lines:script": [
+          31722,
+          31723
         ],
         "lines:tools": [
           5245,

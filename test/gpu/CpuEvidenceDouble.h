@@ -18,13 +18,18 @@ struct CpuEvidenceDouble {
   auto b=m.bytes(section);Writer w{b};w.zero();w.u32(0,1);w.u32(4,b.size);w.u32(8,uint32_t(phase));
   w.u64(16,p.session[0]);w.u64(24,p.session[1]);w.u64(32,p.requestId);w.u64(40,p.frame.logicalId);w.u64(48,c.epoch);
   w.u64(56,p.frame.consumedSequence);w.u64(64,p.frame.signalTimestampMs);w.u64(72,p.frame.logicalId);w.u64(80,p.frame.logicalId);
-  w.u32(88,c.stages());w.u32(92,phase==Phase::referenceReady?48:c.stages());w.u64(96,phase==Phase::referenceReady?127:4095);w.u64(104,outputPresence(c.presence,p.diagnosticPresence));
+  w.u32(88,c.stages());w.u32(92,phase==Phase::referenceReady?48:c.stages());
+  const uint64_t preparedMask=c.tracker.enabled?4095ULL:(4095ULL&~(1ULL<<6));
+  w.u64(96,phase==Phase::referenceReady?127ULL:preparedMask);w.u64(104,outputPresence(c.presence,p.diagnosticPresence));
   w.u32(112,phase==Phase::prepared?1:0);w.u32(116,c.geometry.channels);const auto hash=wire::configHash(c);std::memcpy(b.data+128,hash.data(),32);
   std::fill_n(b.data+160,32,0x11);std::memcpy(b.data+192,evidence::schemaHash,32);std::fill_n(b.data+224,32,0x22);
   const size_t a=256;w.u32(a,1);w.u32(a+4,832);w.u32(a+8,1);w.u32(a+12,1);w.u32(a+16,1);
   w.u64(a+24,1<<20);w.u64(a+32,4096);w.u64(a+40,4096);w.u64(a+48,1);
   w.u64(a+64,4<<20);w.u64(a+72,1<<20);w.u64(a+80,4096);w.u32(a+88,1);w.u32(a+576,6);
-  const uint64_t required=(uint64_t(1)<<31)-1;w.u64(1088,required);w.u64(1104,required);
+  uint64_t required=(uint64_t(1)<<31)-1;
+  if(!c.detector.enabled)required&=~(uint64_t(15)<<14);
+  if(!c.tracker.enabled)required&=~(uint64_t(31)<<18);
+  w.u64(1088,required);w.u64(1104,required);
  }
  void ready(const Packet&p){using namespace blah2::resident;const uint64_t call=readyCalls++;common(Section::readyEvidence,p,Phase::referenceReady);Writer w{m.bytes(Section::readyEvidence)};
   const bool array=c.reference.mode==ReferenceMode::capturedArray;
@@ -48,11 +53,15 @@ struct CpuEvidenceDouble {
   w.u32(1600+116,track_before_detect::motionEcho(motion));w.u32(1600+120,c.detector.integrationBeamTolerance);
   w.u32(1600+124,c.fusion.mode==FusionMode::noncoherent?0:c.fusion.beams);
   w.u32(1600+16,21*(c.detector.integrationCpis>2?track_before_detect::detectorPassCount(c.detector.integrationCpis):1));w.u32(1600+48,21);w.u32(1600+92,1);w.u32(1600+96,1);w.u32(1600+100,21);w.u32(1600+104,1);
-  w.u32(1728+8,2);w.u64(1728+32,17);w.u64(1728+40,p.frame.logicalId);w.u64(1728+48,p.frame.consumedSequence);w.u64(1728+56,c.epoch);w.u64(1728+64,p.frame.signalTimestampMs);w.u32(1728+96,32);
-  w.u32(1728+12,4);w.u32(1728+16,21);w.u64(1728+208,p.frame.logicalId);
-  w.u32(1728+38*4,1);
-  wire::writeTrackerDiagnostics(w,evidence::prepared::trackerDiagnostics,{});
-  w.u64(evidence::prepared::times,16383);for(size_t i=0;i<14;++i)w.f64(evidence::prepared::times+16+8*i,1);
+  if(c.tracker.enabled){
+   w.u32(1728+8,2);w.u64(1728+32,17);w.u64(1728+40,p.frame.logicalId);w.u64(1728+48,p.frame.consumedSequence);w.u64(1728+56,c.epoch);w.u64(1728+64,p.frame.signalTimestampMs);w.u32(1728+96,32);
+   w.u32(1728+12,4);w.u32(1728+16,21);w.u64(1728+208,p.frame.logicalId);
+   w.u32(1728+38*4,1);
+   wire::writeTrackerDiagnostics(w,evidence::prepared::trackerDiagnostics,{});
+  }
+  const uint64_t timeMask=(c.omitDisplay?7ULL:135ULL)|(c.detector.enabled?(15ULL<<3):0)|(c.tracker.enabled?(63ULL<<8):0);
+  w.u64(evidence::prepared::times,timeMask);
+  for(size_t i=0;i<14;++i)w.f64(evidence::prepared::times+16+8*i,(timeMask&(1ULL<<i))?1.0:0.0);
   const size_t a=evidence::prepared::nativeBatches;w.u64(a,p.frame.logicalId);w.u32(a+12,channels);w.u32(a+16,channels);
   const uint32_t native[]={0,0,0,0,0,channels,64*channels,64*channels,2*channels,2*channels,64*channels,channels,0,0,0,0};for(size_t i=0;i<16;++i)w.u32(a+24+4*i,native[i]);
   w.u32(a+88+12,64*channels);w.u32(a+88+16,
@@ -71,6 +80,6 @@ struct CpuEvidenceDouble {
   if(c.tracker.enabled){if(p.op==Op::initialize||p.op==Op::resetInput){if(!c.coherent.enabled){mask|=2;capture=1;}}else if(p.op==Op::restore){mask|=13;capture=1;}else if(p.op==Op::commit&&!duplicate){mask|=25;capture=1;}else if(duplicate)capture=2;}
   if(p.op==Op::resetInput){mask|=64;w.u32(480,3u|(c.tracker.enabled?4u:0u));}
   w.u64(96,mask);w.u64(104,++event);if(mask&1){w.u32(128+12,c.tracker.capacity);w.u32(128+232,1);if(p.op==Op::commit){w.u64(128+32,p.tracker.transaction);w.u64(128+40,p.tracker.generation);w.u64(128+48,p.tracker.consumedSequence);w.u64(128+56,p.tracker.epoch);}}
-  w.u64(416,p.op==Op::quit?0:4096);w.u64(424,4096);w.u64(432,1<<20);w.u64(440,p.op==Op::quit?0:1);w.u32(456,2);w.u32(460,duplicate);w.u32(468,p.op==Op::commit?1:0);w.u32(472,p.op==Op::commit?c.stages():0);w.u32(476,capture);
+  w.u64(416,p.op==Op::quit?0:4096);w.u64(424,4096);w.u64(432,1<<20);w.u64(440,p.op==Op::quit?0:1);w.u32(456,2);w.u32(460,duplicate);w.u32(468,(p.op==Op::commit&&c.tracker.enabled)?1:0);w.u32(472,p.op==Op::commit?c.stages():0);w.u32(476,capture);
  }
 };

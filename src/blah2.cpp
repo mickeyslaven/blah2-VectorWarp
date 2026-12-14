@@ -1032,7 +1032,12 @@ try
     topologyRequest.coherent = topologyRequest.referenceMode == "array_eigenbeam";
   } else {
     topologyRequest.coherent = inputAdapter.coherent;
-    topologyRequest.maxChannels = inputAdapter.maxChannels;
+    // Enforce physical adapter channel ceiling (e.g. 5 for live KrakenSDR) on live
+    // hardware; preserve compatible up-to-8-channel playback for preexisting
+    // variable-channel recordings (e.g. 6-8 ch Kraken-origin BLAH2IQ) while keeping
+    // recording/config channel-count mismatch checks intact.
+    topologyRequest.maxChannels = (state && inputAdapter.variableChannels)
+      ? 8u : inputAdapter.maxChannels;
     if (inputAdapter.variableChannels) {
       auto device = tree["capture"]["device"];
       if (!device.has_child("channel_count"))

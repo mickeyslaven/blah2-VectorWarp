@@ -74,6 +74,8 @@ struct RadarBank {
   std::vector<std::unique_ptr<Context>> contexts_;
   std::unique_ptr<blah2::utility::FixedExecutor> executor_;
   bool inputStarted_ = false, startupPrepared_ = false;
+  struct { struct { bool enabled = false; } multiChannelCoherent; } config_;
+  std::string mccConfigReceipt() const { return ""; }
   explicit RadarBank(unsigned workers): probe(workers),
     executor_(std::make_unique<blah2::utility::FixedExecutor>(workers)) {
     for (unsigned lane = 0; lane < probe.calls.size(); ++lane)
@@ -275,7 +277,7 @@ class StartupPreparation(unittest.TestCase):
         # A successful resident frontend returns before the host clutter path.
         # Both owned and borrowed ingress use this same rejection/publication
         # owner; fallback materialization occurs before host DSP only.
-        self.assertIn('if (residentExecuted) return queue_processed_cpi(first);', shared)
+        self.assertIn('if (residentExecuted) return queue_processed_cpi(first, std::move(residentPhase), std::move(compactResidentPhase));', shared)
         self.assertLess(shared.index('prepareHost();'), shared.index('if (!process_loaded_dsp())'))
         self.assertLess(shared.index('return;'), shared.rindex('queue_processed_cpi'))
         wrappers = source.split('  void process_loaded_cpi', 1)[1].split('  void prepareStartup', 1)[0]
@@ -460,7 +462,7 @@ class StartupPreparation(unittest.TestCase):
         self.assertNotIn("productConfig.integrationCpis = 1", direct)
         self.assertNotIn("startupProducts.process", direct)
         self.assertNotIn("startupProducts.process", lanes)
-        host = lanes.split("  RadarFrame complete_processed_cpi(", 1)[1].split(
+        host = lanes.split("  CompletedProduct complete_processed_cpi(", 1)[1].split(
             "  void queue_processed_cpi(", 1)[0]
         self.assertIn("products->process", host)
         self.assertIn("products->track", host)

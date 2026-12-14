@@ -151,7 +151,7 @@ def config(receiver, channels, recording, api_port, sink_ports, loop=False, mism
         # The fixture writer uses this count; the processor configuration remains correct.
         write_blah2iq(recording, file_channels, sample_rate, frequency)
     device = {"type": receiver}
-    if receiver == "Kraken":
+    if receiver in ("Kraken", "Cr8"):
         device.update(channel_count=channels, reference_channel=0,
                       surveillance_channels=[1])
     elif receiver == "RspDuo":
@@ -174,7 +174,7 @@ def config(receiver, channels, recording, api_port, sink_ports, loop=False, mism
                       "integration_cpis": 1, "integration_motion_bins": 0},
         "tracker": {"enable": True, "initiate": {"M": 1, "N": 1, "maxAcc": 1}, "delete": 1},
     }
-    if receiver == "Kraken":
+    if receiver in ("Kraken", "Cr8"):
         process["reference_synthesis"] = {"mode": "dedicated", "channels": [0]}
     if temporal_lane or multi_lane:
         # The target is at lane delay 8 (80 capture samples / decimation 10).
@@ -517,6 +517,7 @@ def assert_processor_outputs(sinks, receiver, minimum_cpis=1, expected_cpis=None
         raise AssertionError("timing output does not distinguish clutter GPU work from CPU validation")
     sources = {
         "Kraken": "kraken_heimdall_host_arrival_estimate",
+        "Cr8": "cr8_libdlcr_unattested_host_callback_counter",
         "RspDuo": "sdrplay_callback_sample_counter",
         "Usrp": "usrp_uhd_device_time",
         "HackRF": "hackrf_shared_trigger_relative_sample_epoch",
@@ -738,6 +739,27 @@ def invalid_startup_case(binary, field):
         return {"case": f"invalid-{field}", "ok": True, "output_bytes": 0}
 
 
+def invalid_live_kraken_channels_case(binary, channels=6):
+    """Live 5-channel KrakenSDR must reject >5 channels at startup before hardware setup."""
+    with tempfile.TemporaryDirectory(prefix="vectorwarp-invalid-live-kraken-") as temporary:
+        root = Path(temporary)
+        payload = config("Kraken", channels, root / "unused.blah2iq", 3000,
+                         {name: 3100 + index for index, name in enumerate(PORT_NAMES)})
+        payload["capture"]["replay"]["state"] = False
+        config_path = root / "config.json"
+        config_path.write_text(json.dumps(payload))
+        result = subprocess.run([str(binary), "-c", str(config_path)], cwd=root,
+                                env=replay_env(), capture_output=True, text=True,
+                                timeout=10, check=False)
+        output = result.stdout + result.stderr
+        if result.returncode != 1 or "Invalid capture channel configuration" not in output:
+            raise AssertionError(
+                f"Live Kraken/{channels} must be refused at startup (max 5 channels): {output[-4000:]}")
+        if "Setting up device" in output:
+            raise AssertionError(f"Live Kraken/{channels} attempted hardware setup before channel check")
+        return {"case": f"invalid-live-kraken-{channels}ch", "ok": True, "output_bytes": 0}
+
+
 def invalid_tracker_dependency_case(binary, receiver, channelized):
     """Native YAML rejects tracking without detection instead of rewriting it."""
     with tempfile.TemporaryDirectory(prefix="vectorwarp-invalid-multi-") as temporary:
@@ -831,6 +853,8 @@ def main():
     tail_start = len(tasks)
     tasks.extend((run_case, (binary, "Kraken", channels), {})
                  for channels in range(3, 9))
+    tasks.append((run_case, (binary, "Cr8", 8), {}))
+    tasks.append((invalid_live_kraken_channels_case, (binary, 6), {}))
     tasks.extend([
         (run_case, (binary, "RspDuo", 2, "loop"), {}),
         (run_case, (binary, "RspDuo", 2, "missing"), {}),
