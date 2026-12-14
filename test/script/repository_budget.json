@@ -27553,6 +27553,266 @@
           31820
         ]
       }
+    },
+    {
+      "owner": "canonical-data, native-runtime, evidence-api",
+      "purpose": "Fix two deterministic timing defects: live-only fallback CPI midpoint plus continuous backlog adjustment in EventTime.h/blah2.cpp (preserving replay and truthful non-UTC provenance) and per-product nearest-frame kinematic alignment with unaligned signed-accuracy abstention and versioned evaluationContract in api/evidence-statistics.js.",
+      "rejected_reuse": "Rejected fitting automatic Doppler/excess-range offsets before fixing provable timing defects or rewriting source prediction timestamps/narrowing uncertainty ellipses; extended existing canonical owners EventTime.h, blah2.cpp, and evidence-statistics.js with zero new production files.",
+      "cleanup_plan": "Maintain exact measured ceilings with sealed chain intact; re-measure residual biases on provenance-bound holdout after these timing fixes before considering any future calibration stage.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2457225,
+          2457873
+        ],
+        "context_characters:canonical-data": [
+          192611,
+          193882
+        ],
+        "context_characters:evidence-api": [
+          370831,
+          374448
+        ],
+        "context_characters:ingress-kraken/contracts": [
+          55715,
+          56986
+        ],
+        "context_characters:native-analysis/contracts": [
+          166636,
+          167907
+        ],
+        "context_characters:native-runtime": [
+          267659,
+          268307
+        ],
+        "context_characters:native-runtime/contracts": [
+          382177,
+          383448
+        ],
+        "context_characters:native-spectrum/contracts": [
+          34648,
+          35919
+        ],
+        "context_characters:production": [
+          12113736,
+          12119272
+        ],
+        "context_characters:runtime-api/contracts": [
+          1079231,
+          1082848
+        ],
+        "context_lines:build-integration/contracts": [
+          49983,
+          49992
+        ],
+        "context_lines:canonical-data": [
+          5040,
+          5063
+        ],
+        "context_lines:evidence-api": [
+          6653,
+          6717
+        ],
+        "context_lines:ingress-kraken/contracts": [
+          1281,
+          1304
+        ],
+        "context_lines:native-analysis/contracts": [
+          3667,
+          3690
+        ],
+        "context_lines:native-runtime": [
+          4740,
+          4749
+        ],
+        "context_lines:native-runtime/contracts": [
+          8282,
+          8305
+        ],
+        "context_lines:native-spectrum/contracts": [
+          842,
+          865
+        ],
+        "context_lines:production": [
+          231800,
+          231896
+        ],
+        "context_lines:runtime-api/contracts": [
+          18970,
+          19034
+        ],
+        "context_tokens:build-integration/contracts": [
+          599998,
+          600106
+        ],
+        "context_tokens:canonical-data": [
+          47285,
+          47515
+        ],
+        "context_tokens:evidence-api": [
+          85244,
+          85902
+        ],
+        "context_tokens:ingress-kraken/contracts": [
+          13255,
+          13485
+        ],
+        "context_tokens:native-analysis/contracts": [
+          39723,
+          39953
+        ],
+        "context_tokens:native-runtime": [
+          52921,
+          53029
+        ],
+        "context_tokens:native-runtime/contracts": [
+          95431,
+          95661
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          7814,
+          8044
+        ],
+        "context_tokens:production": [
+          3037487,
+          3038483
+        ],
+        "context_tokens:runtime-api/contracts": [
+          254771,
+          255429
+        ],
+        "lines:api": [
+          35004,
+          35068
+        ],
+        "lines:src": [
+          103189,
+          103221
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          185394,
+          189011
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          267659,
+          268307
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3259,
+          3323
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4740,
+          4749
+        ]
+      }
+    },
+    {
+      "owner": "native-ambiguity, qualified-private-gpu",
+      "purpose": "Add parallel Vulkan compute pipeline compilation (longest-source-first scheduling, per-thread seeded VkPipelineCache merge, BLAH2_GPU_COMPILE_THREADS=1 fallback) and constructor-scoped cross-stage PrecompiledKernelScope in VulkanParallelCompile.private.h, wired into GpuNativeRefinement, GpuReferenceSpectrum, GpuPostprocess, GpuCandidateMerge, GpuTracker, and GpuResidentFrame to keep cold-cache FP32/FP64 canonical_live startup inside the unchanged 30 s construct bound with zero SPIR-V/shader math changes.",
+      "rejected_reuse": "Rejected widening the 30 s resident startupMs bound, loosening perf gates, modifying GPU shader math/SPIR-V, or growing VulkanResources.private.h past the 1,500-line cap; extracted shared VulkanParallelCompile.private.h reused across all resident stages with constructor-scoped RAII cleanup.",
+      "cleanup_plan": "Maintain exact measured ceilings with sealed chain intact; zero new oversized files introduced and VulkanResources.private.h reduced from 1,495 to 1,435 lines.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2457873,
+          2457912
+        ],
+        "context_characters:native-ambiguity": [
+          928248,
+          940041
+        ],
+        "context_characters:production": [
+          12119272,
+          12137026
+        ],
+        "context_characters:qualified-private-gpu": [
+          1500018,
+          1505979
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          399147,
+          401742
+        ],
+        "context_files:native-ambiguity": [
+          58,
+          59
+        ],
+        "context_files:production": [
+          698,
+          699
+        ],
+        "context_lines:build-integration/contracts": [
+          49992,
+          49994
+        ],
+        "context_lines:native-ambiguity": [
+          17965,
+          18198
+        ],
+        "context_lines:production": [
+          231896,
+          232226
+        ],
+        "context_lines:qualified-private-gpu": [
+          30175,
+          30272
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8275,
+          8302
+        ],
+        "context_tokens:build-integration/contracts": [
+          600106,
+          600116
+        ],
+        "context_tokens:native-ambiguity": [
+          250685,
+          253812
+        ],
+        "context_tokens:production": [
+          3038483,
+          3043187
+        ],
+        "context_tokens:qualified-private-gpu": [
+          418224,
+          419801
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          108344,
+          108969
+        ],
+        "files:src": [
+          290,
+          291
+        ],
+        "lines:core": [
+          30175,
+          30272
+        ],
+        "lines:src": [
+          103221,
+          103454
+        ],
+        "oversized_bytes:core/GpuPostprocess.private.h": [
+          131860,
+          133744
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          180506,
+          182001
+        ],
+        "oversized_lines:core/GpuNativeRefinement.private.h": [
+          1526,
+          1541
+        ],
+        "oversized_lines:core/GpuPostprocess.private.h": [
+          2414,
+          2443
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3163,
+          3186
+        ]
+      }
     }
   ]
 }

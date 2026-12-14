@@ -33,7 +33,9 @@ gpu_memory::Properties memoryProperties(VkPhysicalDevice physical, VkInstance in
 #endif
   return result;
 }
+#include <algorithm>
 #include <atomic>
+#include <unordered_map>
 #include "CafScratchClock.private.h"
 inline uint64_t nextGpuBufferId() noexcept {
   static std::atomic<uint64_t> sequence{1};
@@ -276,113 +278,137 @@ struct BoundaryBuffer {
 [[maybe_unused]] inline bool ensureVerifiedFma(Context& context);
 struct Push { uint32_t count, range, doppler, delays;
 int32_t delayMin; };
+struct CompiledKernel {
+  VkShaderModule shader = VK_NULL_HANDLE; VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+  VkPipelineLayout layout = VK_NULL_HANDLE; VkPipeline pipeline = VK_NULL_HANDLE; bool fmaEnabled = false;
+};
+struct PrecompileSpec { std::string source; uint32_t bindings = 0; uint32_t pushBytes = sizeof(Push); };
+inline bool takePrecompiledKernel(VkDevice device, const char* code, uint32_t bindings, uint32_t pushBytes, CompiledKernel& out);
+struct KernelSpec {
+  const char* source = nullptr; std::vector<Buffer*> buffers;
+  uint32_t pushBytes = sizeof(Push); const VkSpecializationInfo* specialization = nullptr; uint32_t descriptorSlots = 1u;
+};
 struct Kernel {
+  using Compiled = CompiledKernel;
   Context& context;
-  VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-  VkDescriptorPool pool = VK_NULL_HANDLE;
-  VkDescriptorSet set = VK_NULL_HANDLE;
-  std::vector<VkDescriptorSet> sets;
-  VkPipelineLayout layout = VK_NULL_HANDLE;
-  VkShaderModule shader = VK_NULL_HANDLE;
-  VkPipeline pipeline = VK_NULL_HANDLE;
-  uint32_t pushBytes=sizeof(Push), bindingCount=0;
-  bool fmaEnabled = false;
-  Kernel(Context& ctx, const char* source, const std::vector<Buffer*>& buffers,
-      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr,
-      uint32_t descriptorSlots=1u)
-      : context(ctx),pushBytes(requestedPushBytes),bindingCount(uint32_t(buffers.size())) {
-    if(!pushBytes||pushBytes>128||pushBytes%4||!descriptorSlots)throw std::invalid_argument("GPU push constant shape invalid");
+  VkDescriptorSetLayout setLayout = VK_NULL_HANDLE; VkDescriptorPool pool = VK_NULL_HANDLE;
+  VkDescriptorSet set = VK_NULL_HANDLE; std::vector<VkDescriptorSet> sets;
+  VkPipelineLayout layout = VK_NULL_HANDLE; VkShaderModule shader = VK_NULL_HANDLE; VkPipeline pipeline = VK_NULL_HANDLE;
+  uint32_t pushBytes=sizeof(Push), bindingCount=0; bool fmaEnabled = false;
+  static void destroyCompiled(VkDevice device, Compiled& c) noexcept {
+    if (c.pipeline) vkDestroyPipeline(device, c.pipeline, nullptr);
+    if (c.layout) vkDestroyPipelineLayout(device, c.layout, nullptr);
+    if (c.setLayout) vkDestroyDescriptorSetLayout(device, c.setLayout, nullptr);
+    if (c.shader) vkDestroyShaderModule(device, c.shader, nullptr);
+    c = {};
+  }
+  static bool prepareSource(Context& ctx, const char* source, std::string& effectiveSource) {
+    const bool useFma = float_float::usesFloatFloat(source) && ensureVerifiedFma(ctx);
+    if (!useFma && source && std::strstr(source, "#define FF_USE_FMA") != nullptr)
+      throw std::logic_error("FF_USE_FMA enabled without verified GPU FMA probe");
+    effectiveSource = useFma ? float_float::withFma(source, true, ctx.verifiedFmaExactOps) : std::string();
+    return useFma;
+  }
+  static void compileHandles(Context& ctx, const char* code, bool useFma, uint32_t count,
+      uint32_t pushBytes, const VkSpecializationInfo* specialization,
+      VkPipelineCache cache, std::mutex* glslangMu, Compiled& out) {
+    out = {}; out.fmaEnabled = useFma;
     try {
-      const bool hasFloatFloat = float_float::usesFloatFloat(source);
-      const bool useFma = hasFloatFloat && ensureVerifiedFma(ctx);
-      if (!useFma && source && std::strstr(source, "#define FF_USE_FMA") != nullptr)
-        throw std::logic_error("FF_USE_FMA enabled without verified GPU FMA probe");
-      const bool useExactOps = useFma && ctx.verifiedFmaExactOps;
-      const std::string effectiveSource = useFma ? float_float::withFma(source, true, useExactOps) : std::string();
-      fmaEnabled = useFma;
-      glslang_input_t input{};
-      input.language = GLSLANG_SOURCE_GLSL;
-      input.stage = GLSLANG_STAGE_COMPUTE;
-      input.client = GLSLANG_CLIENT_VULKAN;
-      input.client_version = GLSLANG_TARGET_VULKAN_1_0;
-      input.target_language = GLSLANG_TARGET_SPV;
-      input.target_language_version = GLSLANG_TARGET_SPV_1_0;
-      input.code = useFma ? effectiveSource.c_str() : source;
-      input.default_version = 450;
-      input.default_profile = GLSLANG_NO_PROFILE;
-      input.messages = static_cast<glslang_messages_t>(GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT);
-      input.resource = glslang_default_resource();
-      auto shaderSource = std::unique_ptr<glslang_shader_t, decltype(&glslang_shader_delete)>(
-        glslang_shader_create(&input), glslang_shader_delete);
-      if (!shaderSource || !glslang_shader_preprocess(shaderSource.get(), &input) ||
-          !glslang_shader_parse(shaderSource.get(), &input)) {
-        const char* info = shaderSource ? glslang_shader_get_info_log(shaderSource.get()) : nullptr;
-        const char* debug = shaderSource ? glslang_shader_get_info_debug_log(shaderSource.get()) : nullptr;
-        std::string reason = "GPU shader compilation failed";
-        if (info && *info) reason += std::string(": ") + info;
-        if (debug && *debug) reason += std::string("; ") + debug;
-        throw std::runtime_error(reason);
+      std::vector<uint32_t> spirvWords;
+      {
+        std::unique_lock<std::mutex> lock;
+        if (glslangMu) lock = std::unique_lock<std::mutex>(*glslangMu);
+        glslang_input_t input{};
+        input.language = GLSLANG_SOURCE_GLSL; input.stage = GLSLANG_STAGE_COMPUTE;
+        input.client = GLSLANG_CLIENT_VULKAN; input.client_version = GLSLANG_TARGET_VULKAN_1_0;
+        input.target_language = GLSLANG_TARGET_SPV; input.target_language_version = GLSLANG_TARGET_SPV_1_0;
+        input.code = code; input.default_version = 450; input.default_profile = GLSLANG_NO_PROFILE;
+        input.messages = static_cast<glslang_messages_t>(GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT);
+        input.resource = glslang_default_resource();
+        auto shaderSource = std::unique_ptr<glslang_shader_t, decltype(&glslang_shader_delete)>(
+          glslang_shader_create(&input), glslang_shader_delete);
+        if (!shaderSource || !glslang_shader_preprocess(shaderSource.get(), &input) ||
+            !glslang_shader_parse(shaderSource.get(), &input)) {
+          const char* info = shaderSource ? glslang_shader_get_info_log(shaderSource.get()) : nullptr;
+          const char* debug = shaderSource ? glslang_shader_get_info_debug_log(shaderSource.get()) : nullptr;
+          std::string reason = "GPU shader compilation failed";
+          if (info && *info) reason += std::string(": ") + info;
+          if (debug && *debug) reason += std::string("; ") + debug;
+          throw std::runtime_error(reason);
+        }
+        auto program = std::unique_ptr<glslang_program_t, decltype(&glslang_program_delete)>(
+          glslang_program_create(), glslang_program_delete);
+        if (!program) throw std::runtime_error("GPU shader compiler allocation failed");
+        glslang_program_add_shader(program.get(), shaderSource.get());
+        if (!glslang_program_link(program.get(), input.messages)) {
+          const char* info = glslang_program_get_info_log(program.get());
+          const char* debug = glslang_program_get_info_debug_log(program.get());
+          std::string reason = "GPU shader link failed";
+          if (info && *info) reason += std::string(": ") + info;
+          if (debug && *debug) reason += std::string("; ") + debug;
+          throw std::runtime_error(reason);
+        }
+        glslang_program_SPIRV_generate(program.get(), input.stage);
+        const auto words = glslang_program_SPIRV_get_size(program.get());
+        if (!words) throw std::runtime_error("GPU shader generation failed");
+        const uint32_t* rawCode = glslang_program_SPIRV_get_ptr(program.get());
+        spirvWords.assign(rawCode, rawCode + words);
       }
-      auto program = std::unique_ptr<glslang_program_t, decltype(&glslang_program_delete)>(
-        glslang_program_create(), glslang_program_delete);
-      if (!program) throw std::runtime_error("GPU shader compiler allocation failed");
-      glslang_program_add_shader(program.get(), shaderSource.get());
-      if (!glslang_program_link(program.get(), input.messages)) {
-        const char* info = glslang_program_get_info_log(program.get());
-        const char* debug = glslang_program_get_info_debug_log(program.get());
-        std::string reason = "GPU shader link failed";
-        if (info && *info) reason += std::string(": ") + info;
-        if (debug && *debug) reason += std::string("; ") + debug;
-        throw std::runtime_error(reason);
-      }
-      glslang_program_SPIRV_generate(program.get(), input.stage);
-      const auto words = glslang_program_SPIRV_get_size(program.get());
-      if (!words) throw std::runtime_error("GPU shader generation failed");
-      const uint32_t* rawCode = glslang_program_SPIRV_get_ptr(program.get());
-      const auto patchedCode = float_float::decorateFmaNoContraction(rawCode, words);
+      const auto patchedCode = float_float::decorateFmaNoContraction(spirvWords.data(), spirvWords.size());
       VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-      shaderInfo.codeSize = (patchedCode.empty() ? words : patchedCode.size()) * sizeof(uint32_t);
-      shaderInfo.pCode = patchedCode.empty() ? rawCode : patchedCode.data();
-      check(vkCreateShaderModule(ctx.device, &shaderInfo, nullptr, &shader), "shader creation");
-      std::vector<VkDescriptorSetLayoutBinding> bindings(buffers.size());
-      for (uint32_t i = 0; i < buffers.size(); ++i)
+      shaderInfo.codeSize = (patchedCode.empty() ? spirvWords.size() : patchedCode.size()) * sizeof(uint32_t);
+      shaderInfo.pCode = patchedCode.empty() ? spirvWords.data() : patchedCode.data();
+      check(vkCreateShaderModule(ctx.device, &shaderInfo, nullptr, &out.shader), "shader creation");
+      std::vector<VkDescriptorSetLayoutBinding> bindings(count);
+      for (uint32_t i = 0; i < count; ++i)
         bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
       VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-      setInfo.bindingCount = bindings.size();
-      setInfo.pBindings = bindings.data();
-      check(vkCreateDescriptorSetLayout(ctx.device, &setInfo, nullptr, &setLayout), "descriptor layout");
+      setInfo.bindingCount = bindings.size(); setInfo.pBindings = bindings.data();
+      check(vkCreateDescriptorSetLayout(ctx.device, &setInfo, nullptr, &out.setLayout), "descriptor layout");
       VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes};
       VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-      layoutInfo.setLayoutCount = 1;
-      layoutInfo.pSetLayouts = &setLayout;
-      layoutInfo.pushConstantRangeCount = 1;
-      layoutInfo.pPushConstantRanges = &range;
-      check(vkCreatePipelineLayout(ctx.device, &layoutInfo, nullptr, &layout), "pipeline layout");
+      layoutInfo.setLayoutCount = 1; layoutInfo.pSetLayouts = &out.setLayout;
+      layoutInfo.pushConstantRangeCount = 1; layoutInfo.pPushConstantRanges = &range;
+      check(vkCreatePipelineLayout(ctx.device, &layoutInfo, nullptr, &out.layout), "pipeline layout");
       VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-      pipelineInfo.layout = layout;
-      pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-      pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-      pipelineInfo.stage.module = shader;
-      pipelineInfo.stage.pName = "main";
-      pipelineInfo.stage.pSpecializationInfo = specialization;
-      check(vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
-      VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size()) * descriptorSlots};
-      VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      poolInfo.maxSets = descriptorSlots;
-      poolInfo.poolSizeCount = 1;
-      poolInfo.pPoolSizes = &poolSize;
-      check(vkCreateDescriptorPool(ctx.device, &poolInfo, nullptr, &pool), "descriptor pool");
-      std::vector<VkDescriptorSetLayout> layouts(descriptorSlots, setLayout);
-      sets.resize(descriptorSlots, VK_NULL_HANDLE);
-      VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-      allocation.descriptorPool = pool;
-      allocation.descriptorSetCount = descriptorSlots;
-      allocation.pSetLayouts = layouts.data();
-      check(vkAllocateDescriptorSets(ctx.device, &allocation, sets.data()), "descriptor allocation");
-      set = sets[0];
-      for (uint32_t slot = 0; slot < descriptorSlots; ++slot) bindBuffersSlot(slot, buffers);
-    } catch (...) { release();
-    throw; }
+      pipelineInfo.layout = out.layout;
+      pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+        VK_SHADER_STAGE_COMPUTE_BIT, out.shader, "main", specialization};
+      check(vkCreateComputePipelines(ctx.device, cache, 1, &pipelineInfo, nullptr, &out.pipeline), "compute pipeline");
+    } catch (...) { destroyCompiled(ctx.device, out); throw; }
+  }
+  void initDescriptors(const std::vector<Buffer*>& buffers, uint32_t descriptorSlots) {
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size()) * descriptorSlots};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = descriptorSlots; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &poolSize;
+    check(vkCreateDescriptorPool(context.device, &poolInfo, nullptr, &pool), "descriptor pool");
+    std::vector<VkDescriptorSetLayout> layouts(descriptorSlots, setLayout);
+    sets.resize(descriptorSlots, VK_NULL_HANDLE);
+    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocation.descriptorPool = pool; allocation.descriptorSetCount = descriptorSlots; allocation.pSetLayouts = layouts.data();
+    check(vkAllocateDescriptorSets(context.device, &allocation, sets.data()), "descriptor allocation");
+    set = sets[0];
+    for (uint32_t slot = 0; slot < descriptorSlots; ++slot) bindBuffersSlot(slot, buffers);
+  }
+  Kernel(Context& ctx, Compiled&& c, const std::vector<Buffer*>& buffers, uint32_t reqPush, uint32_t slots)
+      : context(ctx), setLayout(c.setLayout), layout(c.layout), shader(c.shader), pipeline(c.pipeline),
+        pushBytes(reqPush), bindingCount(uint32_t(buffers.size())), fmaEnabled(c.fmaEnabled) {
+    c = {};
+    try { initDescriptors(buffers, slots); } catch (...) { release(); throw; }
+  }
+  Kernel(Context& ctx, const char* source, const std::vector<Buffer*>& buffers,
+      uint32_t requestedPushBytes=sizeof(Push), const VkSpecializationInfo* specialization=nullptr, uint32_t descriptorSlots=1u)
+      : context(ctx), pushBytes(requestedPushBytes), bindingCount(uint32_t(buffers.size())) {
+    if(!pushBytes||pushBytes>128||pushBytes%4||!descriptorSlots)throw std::invalid_argument("GPU push constant shape invalid");
+    try {
+      std::string eff; const bool useFma = prepareSource(ctx, source, eff);
+      const char* effCode = useFma ? eff.c_str() : source;
+      Compiled c{};
+      if (specialization || !takePrecompiledKernel(ctx.device, effCode, uint32_t(buffers.size()), pushBytes, c))
+        compileHandles(ctx, effCode, useFma, uint32_t(buffers.size()), pushBytes, specialization, ctx.pipelineCache, nullptr, c);
+      shader = c.shader; setLayout = c.setLayout; layout = c.layout; pipeline = c.pipeline; fmaEnabled = c.fmaEnabled;
+      initDescriptors(buffers, descriptorSlots);
+    } catch (...) { release(); throw; }
   }
   // Rebind only after prior submissions have completed. The pipeline and shader
   // remain cached when a stateless capability changes its buffer geometry.
@@ -429,6 +455,7 @@ struct Kernel {
     if(groups)vkCmdDispatch(command,x,(groups+x-1)/x,depth);
   }
 };
+#include "VulkanParallelCompile.private.h"
 [[maybe_unused]] inline bool ensureVerifiedFma(Context& context) {
   if (context.verifiedFmaProbed) return context.verifiedFma;
 #ifdef VECTORWARP_RESIDENT_READBACK_GUARD

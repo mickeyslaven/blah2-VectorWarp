@@ -2151,6 +2151,29 @@ public:
   }
   std::string reason="preflight";
   const uint32_t ceiling=config_.clutterBatchLimit?config_.clutterBatchLimit:g.channels;
+  ensureVerifiedFma(context_);
+  PrecompiledKernelScope precompileScope(context_);
+  {
+   std::vector<PrecompileSpec> precompileBatch;
+   const auto appendSpecs=[&](std::vector<PrecompileSpec>&& items){
+    for(auto& item:items)precompileBatch.push_back(std::move(item));
+   };
+   if(config_.tracker.enabled)
+    appendSpecs(gpu_tracker::Stage::precompileSpecs(bool(canonical_),canonical_&&canonical_->trackerPolicy.ridge.enabled));
+   if(canonical_)
+    appendSpecs(gpu_candidate_merge::Stage::precompileSpecs());
+   if(config_.postprocess.enabled)
+    appendSpecs(gpu_postprocess::Stage::precompileSpecs(config_.postprocess,g.doppler,g.delays,bool(canonical_)));
+   const bool zeroCopyRef=bool(canonical_)&&config_.reference.mode==ReferenceMode::capturedDedicated&&
+    !config_.reference.referenceChannels.empty()&&config_.reference.referenceChannels.front()==0u;
+   appendSpecs(gpu_reference::Stage::precompileSpecs(config_.reference,zeroCopyRef,bool(canonical_)));
+   for(const auto& wSpec:std::initializer_list<PrecompileSpec>{
+    {gpu_resident::referenceSource,4u,sizeof(Push)},{gpu_resident::referencePackSource,3u,sizeof(Push)},
+    {gpu_resident::surveillanceSource,4u,sizeof(Push)},{gpu_resident::subtractSource,5u,sizeof(Push)},
+    {gpu_resident::surveillancePackSource,3u,sizeof(Push)},{gpu_resident::subtractPackSource,6u,sizeof(Push)},
+    {gpu_resident::energyReduceSource,2u,sizeof(Push)}})precompileBatch.push_back(wSpec);
+   precompileScope.precompile(precompileBatch);
+  }
   // Cache admission is optional: retry the unchanged mapped-input route when
   // no complete cached workspace fits, without disabling any radar stage.
   for(bool cacheInput:{true,false}){for(uint32_t c=ceiling;c>0;--c){

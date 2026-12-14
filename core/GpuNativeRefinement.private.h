@@ -1157,26 +1157,36 @@ public:
                   << " blocks=" << blocks_ << " tile_blocks=" << tileBlocks_ << '\n';
       }
     }
+    std::vector<std::unique_ptr<Kernel>*> kernelTargets;
+    std::vector<std::string> kernelSources;
+    std::vector<KernelSpec> kernelSpecs;
+    auto queueKernel=[&](std::unique_ptr<Kernel>& target,const std::string& source,std::vector<Buffer*> buffers) {
+      buffers.insert(buffers.begin(),status_.get());
+      if(deviceStatus)for(const auto* binding:buffers)binding->requireDeviceLocal("deferred clutter refinement");
+      kernelSources.push_back(withGeometry(source,fft_,solveMax_,useFma));
+      kernelTargets.push_back(&target);
+      kernelSpecs.push_back(KernelSpec{nullptr,std::move(buffers)});
+    };
     auto kernel=[&](const std::string& source,std::vector<Buffer*> buffers) {
       buffers.insert(buffers.begin(),status_.get());
       if(deviceStatus)for(const auto* binding:buffers)binding->requireDeviceLocal("deferred clutter refinement");
       const auto specialized=withGeometry(source,fft_,solveMax_,useFma);
       return std::make_unique<Kernel>(context,specialized.c_str(),buffers);
     };
-    autoTwiddleInit_=kernel(autoTwiddleInit,{autoTwiddle_.get()});
-    autoPack_=kernel(autoPack,{&reference,work_.get()});
-    autoPackSingle_=kernel(autoPackSingle,{&reference,work_.get()});
-    autoFftPass1_=kernel(autoFftPass1,{work_.get(),autoScratch_.get(),autoTwiddle_.get()});
-    autoFftPass2_=kernel(autoFftPass2,{autoScratch_.get(),work_.get(),autoTwiddle_.get()});
-    autoAccum_=kernel(autoAccum,{work_.get(),autoSpec_.get()});
-    autoAccumShift_=kernel(autoAccumShift,{work_.get(),autoSpec_.get()});
-    autoCollect_=kernel(autoCollect,{work_.get(),autoCorr64_.get()});
-    firstCircPack_=kernel(firstCircPack,{&reference,work_.get()});
-    firstCircSave_=kernel(firstCircSave,{work_.get(),firstCircSpec_.get()});
-    corrPack_=kernel(corrPack,{&surveillance,work_.get()});
-    corrAccum_=kernel(corrAccum,{work_.get(),cache_.get(),firstCircSpec_.get(),autoScratch_.get()});
-    corrCollect_=kernel(corrCollect,{work_.get(),&correlations,corr64_.get()});
-    pack_=kernel(referencePack,{&reference,work_.get(),suffix_.get()});
+    queueKernel(autoTwiddleInit_,autoTwiddleInit,{autoTwiddle_.get()});
+    queueKernel(autoPack_,autoPack,{&reference,work_.get()});
+    queueKernel(autoPackSingle_,autoPackSingle,{&reference,work_.get()});
+    queueKernel(autoFftPass1_,autoFftPass1,{work_.get(),autoScratch_.get(),autoTwiddle_.get()});
+    queueKernel(autoFftPass2_,autoFftPass2,{autoScratch_.get(),work_.get(),autoTwiddle_.get()});
+    queueKernel(autoAccum_,autoAccum,{work_.get(),autoSpec_.get()});
+    queueKernel(autoAccumShift_,autoAccumShift,{work_.get(),autoSpec_.get()});
+    queueKernel(autoCollect_,autoCollect,{work_.get(),autoCorr64_.get()});
+    queueKernel(firstCircPack_,firstCircPack,{&reference,work_.get()});
+    queueKernel(firstCircSave_,firstCircSave,{work_.get(),firstCircSpec_.get()});
+    queueKernel(corrPack_,corrPack,{&surveillance,work_.get()});
+    queueKernel(corrAccum_,corrAccum,{work_.get(),cache_.get(),firstCircSpec_.get(),autoScratch_.get()});
+    queueKernel(corrCollect_,corrCollect,{work_.get(),&correlations,corr64_.get()});
+    queueKernel(pack_,referencePack,{&reference,work_.get(),suffix_.get()});
     if(optEnabled("VW_OPT_WH_DIRECT_CACHE", false)) {
       const uint64_t totalElements = uint64_t(blocks_) * uint64_t(fft_);
       const uint64_t neededCacheBytes = totalElements * 8ull;
@@ -1224,32 +1234,37 @@ public:
                   << " blocks=" << blocks_ << " cache_bytes=" << cache_->bytes << '\n';
       }
     }
-    factor_=kernel(toeplitz_?toeplitzFactor:factor,{autoCorr64_.get(),lower_.get()});
-    solve_=kernel(toeplitz_?toeplitzSolve:solve,{corr64_.get(),lower_.get(),solution_.get(),autoCorr64_.get()});
+    queueKernel(factor_,toeplitz_?toeplitzFactor:factor,{autoCorr64_.get(),lower_.get()});
+    queueKernel(solve_,toeplitz_?toeplitzSolve:solve,{corr64_.get(),lower_.get(),solution_.get(),autoCorr64_.get()});
     if(toeplitz_) {
-      circPack_=kernel(toeplitzCircPack,{autoCorr64_.get(),solution_.get(),work_.get()});
-      circMul_=kernel(toeplitzCircMul,{work_.get()});
-      circRes_=kernel(toeplitzCircRes,{corr64_.get(),work_.get(),autoScratch_.get()});
-      solveResReduce_=kernel(toeplitzResidualReduce,{autoScratch_.get()});
+      queueKernel(circPack_,toeplitzCircPack,{autoCorr64_.get(),solution_.get(),work_.get()});
+      queueKernel(circMul_,toeplitzCircMul,{work_.get()});
+      queueKernel(circRes_,toeplitzCircRes,{corr64_.get(),work_.get(),autoScratch_.get()});
+      queueKernel(solveResReduce_,toeplitzResidualReduce,{autoScratch_.get()});
     }
     baseline_=buffer(uint64_t(samples_)*channels_*8);
     baselineLo_=buffer(uint64_t(samples_)*channels_*8);
     if(directFir_) {
-      residualDirect_=kernel(residualDirect48,{&reference,initial_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
-      mergeDirect_=kernel(mergeDirect48,{&reference,solution_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
+      queueKernel(residualDirect_,residualDirect48,{&reference,initial_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
+      queueKernel(mergeDirect_,mergeDirect48,{&reference,solution_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
     } else {
-      firReferencePass1_=kernel(firPass1(FirInput::reference),{&reference,autoScratch_.get(),autoTwiddle_.get()});
+      queueKernel(firReferencePass1_,firPass1(FirInput::reference),{&reference,autoScratch_.get(),autoTwiddle_.get()});
       const auto bytes=retainedBytes(bins_,uint64_t(blocks_)*fft_);
       if(bytes && bytes<=limits.maxStorageBufferRange) {
         firCache_=buffer(bytes);
-        firCachePass2_=kernel(autoFftPass2,{autoScratch_.get(),firCache_.get(),autoTwiddle_.get()});
+        queueKernel(firCachePass2_,autoFftPass2,{autoScratch_.get(),firCache_.get(),autoTwiddle_.get()});
       }
-      firWeightedPass1_=kernel(firPass1(FirInput::weighted),{firCache_?firCache_.get():work_.get(),autoScratch_.get(),autoTwiddle_.get(),weights_.get()});
-      weightsPack_=kernel(weightPack48,{initial_.get(),work_.get()});
-      residualFromWork_=kernel(residualAndCache48,{work_.get(),initial_.get(),suffix_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
-      mergeBaselineAndWork_=kernel(mergeBaselineAndWork48,{work_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
+      queueKernel(firWeightedPass1_,firPass1(FirInput::weighted),{firCache_?firCache_.get():work_.get(),autoScratch_.get(),autoTwiddle_.get(),weights_.get()});
+      queueKernel(weightsPack_,weightPack48,{initial_.get(),work_.get()});
+      queueKernel(residualFromWork_,residualAndCache48,{work_.get(),initial_.get(),suffix_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
+      queueKernel(mergeBaselineAndWork_,mergeBaselineAndWork48,{work_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
     }
-    cast_=kernel(castCorrection,{solution_.get(),&rounded});
+    queueKernel(cast_,castCorrection,{solution_.get(),&rounded});
+    for(size_t i=0;i<kernelSpecs.size();++i) kernelSpecs[i].source=kernelSources[i].c_str();
+    {
+      auto built=createKernelsParallel(context,kernelSpecs);
+      for(size_t i=0;i<built.size();++i) *kernelTargets[i]=std::move(built[i]);
+    }
     {
       VkCommandBuffer initCmd=VK_NULL_HANDLE;
       VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};

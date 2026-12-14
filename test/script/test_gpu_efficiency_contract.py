@@ -365,6 +365,239 @@ int main() {
         self.assertIn("std::memcmp(staging.mapped,expected.data()", source)
         self.assertIn("for(uint32_t active:{2u,1u})", source)
 
+    @unittest.skipUnless(shutil.which("c++"), "C++ compiler required for parallel kernel compile mock")
+    def test_parallel_kernel_compile_cache_merge_and_failure_cleanup(self):
+        source = (ROOT / "src/process/ambiguity/VulkanResources.private.h").read_text()
+        block = "struct CompiledKernel {" + source.split("struct CompiledKernel {", 1)[1].split(
+            "\n[[maybe_unused]] inline bool ensureVerifiedFma", 1)[0]
+        fixture = r'''
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+using VkDevice = uint64_t;
+using VkShaderModule = uint64_t;
+using VkDescriptorSetLayout = uint64_t;
+using VkDescriptorPool = uint64_t;
+using VkDescriptorSet = uint64_t;
+using VkPipelineLayout = uint64_t;
+using VkPipeline = uint64_t;
+using VkPipelineCache = uint64_t;
+using VkCommandBuffer = uint64_t;
+using VkBuffer = uint64_t;
+using VkResult = int;
+using VkStructureType = int;
+constexpr uint64_t VK_NULL_HANDLE = 0;
+constexpr int VK_SUCCESS = 0, VK_ERROR_OUT_OF_HOST_MEMORY = -1;
+constexpr int VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO = 1;
+constexpr int VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO = 2;
+constexpr int VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO = 3;
+constexpr int VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO = 4;
+constexpr int VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO = 5;
+constexpr int VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO = 6;
+constexpr int VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO = 7;
+constexpr int VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET = 8;
+constexpr int VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 9;
+constexpr int VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 1;
+constexpr int VK_SHADER_STAGE_COMPUTE_BIT = 1;
+constexpr int VK_PIPELINE_BIND_POINT_COMPUTE = 1;
+struct VkSpecializationInfo { uint32_t dummy = 0; };
+struct VkShaderModuleCreateInfo { VkStructureType sType; size_t codeSize; const uint32_t* pCode; };
+struct VkDescriptorSetLayoutBinding { uint32_t binding; int descriptorType; uint32_t descriptorCount; int stageFlags; void* pImmutableSamplers; };
+struct VkDescriptorSetLayoutCreateInfo { VkStructureType sType; size_t bindingCount; const VkDescriptorSetLayoutBinding* pBindings; };
+struct VkPushConstantRange { int stageFlags; uint32_t offset; uint32_t size; };
+struct VkPipelineLayoutCreateInfo { VkStructureType sType; uint32_t setLayoutCount; const VkDescriptorSetLayout* pSetLayouts; uint32_t pushConstantRangeCount; const VkPushConstantRange* pPushConstantRanges; };
+struct VkPipelineShaderStageCreateInfo { VkStructureType sType; const void* pNext; uint32_t flags; int stage; VkShaderModule module; const char* pName; const VkSpecializationInfo* pSpecializationInfo; };
+struct VkComputePipelineCreateInfo { VkStructureType sType; VkPipelineShaderStageCreateInfo stage; VkPipelineLayout layout; };
+struct VkDescriptorPoolSize { int type; uint32_t descriptorCount; };
+struct VkDescriptorPoolCreateInfo { VkStructureType sType; uint32_t maxSets; uint32_t poolSizeCount; const VkDescriptorPoolSize* pPoolSizes; };
+struct VkDescriptorSetAllocateInfo { VkStructureType sType; VkDescriptorPool descriptorPool; uint32_t descriptorSetCount; const VkDescriptorSetLayout* pSetLayouts; };
+struct VkDescriptorBufferInfo { VkBuffer buffer; uint64_t offset; uint64_t range; };
+struct VkWriteDescriptorSet { VkStructureType sType; VkDescriptorSet dstSet; uint32_t dstBinding; uint32_t descriptorCount; int descriptorType; const VkDescriptorBufferInfo* pBufferInfo; };
+struct VkPipelineCacheCreateInfo { VkStructureType sType; size_t initialDataSize; const void* pInitialData; };
+using glslang_messages_t = int;
+constexpr int GLSLANG_SOURCE_GLSL = 1, GLSLANG_STAGE_COMPUTE = 1, GLSLANG_CLIENT_VULKAN = 1, GLSLANG_TARGET_VULKAN_1_0 = 1, GLSLANG_TARGET_SPV = 1, GLSLANG_TARGET_SPV_1_0 = 1, GLSLANG_NO_PROFILE = 0, GLSLANG_MSG_SPV_RULES_BIT = 1, GLSLANG_MSG_VULKAN_RULES_BIT = 2;
+struct glslang_input_t { int language, stage, client, client_version, target_language, target_language_version; const char* code; int default_version, default_profile; glslang_messages_t messages; const void* resource; };
+struct glslang_shader_t { std::string code; };
+struct glslang_program_t { std::vector<uint32_t> spv{1, 2, 3, 4}; };
+const void* glslang_default_resource() { static int x = 0; return &x; }
+glslang_shader_t* glslang_shader_create(const glslang_input_t* in) { return new glslang_shader_t{in->code ? in->code : ""}; }
+void glslang_shader_delete(glslang_shader_t* s) { delete s; }
+int glslang_shader_preprocess(glslang_shader_t* s, const glslang_input_t*) { return s->code.find("BAD_GLSL") == std::string::npos; }
+int glslang_shader_parse(glslang_shader_t*, const glslang_input_t*) { return 1; }
+const char* glslang_shader_get_info_log(glslang_shader_t*) { return "bad glsl"; }
+const char* glslang_shader_get_info_debug_log(glslang_shader_t*) { return ""; }
+glslang_program_t* glslang_program_create() { return new glslang_program_t{}; }
+void glslang_program_delete(glslang_program_t* p) { delete p; }
+void glslang_program_add_shader(glslang_program_t*, glslang_shader_t*) {}
+int glslang_program_link(glslang_program_t*, glslang_messages_t) { return 1; }
+const char* glslang_program_get_info_log(glslang_program_t*) { return ""; }
+const char* glslang_program_get_info_debug_log(glslang_program_t*) { return ""; }
+void glslang_program_SPIRV_generate(glslang_program_t*, int) {}
+size_t glslang_program_SPIRV_get_size(glslang_program_t* p) { return p->spv.size(); }
+const uint32_t* glslang_program_SPIRV_get_ptr(glslang_program_t* p) { return p->spv.data(); }
+namespace float_float {
+bool usesFloatFloat(const char*) { return false; }
+std::string withFma(const char* s, bool, bool) { return s ? s : ""; }
+std::vector<uint32_t> decorateFmaNoContraction(const uint32_t*, size_t) { return {}; }
+}
+struct Buffer { VkBuffer handle = 1; uint64_t bytes = 64; };
+std::atomic<uint64_t> nextHandle{10};
+std::atomic<int> liveShaders{0}, liveSetLayouts{0}, liveLayouts{0}, livePipelines{0}, livePools{0}, liveCaches{0};
+std::atomic<int> inFlightPipelines{0}, maxConcurrentPipelines{0}, mergeCalls{0}, mergedCacheCount{0};
+std::atomic<int> failPipelineAfter{-1}, pipelineCalls{0}, failAllocAfter{-1}, allocCalls{0};
+struct Quarantine {
+  void retireKernel(VkDevice, VkPipeline& p, VkShaderModule& s, VkPipelineLayout& l, VkDescriptorPool& pool, VkDescriptorSetLayout& sl) {
+    if (p) { --livePipelines; p = 0; }
+    if (s) { --liveShaders; s = 0; }
+    if (l) { --liveLayouts; l = 0; }
+    if (pool) { --livePools; pool = 0; }
+    if (sl) { --liveSetLayouts; sl = 0; }
+  }
+};
+struct Context { VkDevice device = 1; VkPipelineCache pipelineCache = 999; bool verifiedFmaExactOps = false; Quarantine quarantine; };
+bool ensureVerifiedFma(Context&) { return false; }
+void check(VkResult r, const char* op) { if (r != VK_SUCCESS) throw std::runtime_error(op); }
+VkResult vkGetPipelineCacheData(VkDevice, VkPipelineCache, size_t* sz, void* data) {
+  static const uint8_t seed[4]{1, 2, 3, 4};
+  if (!data) { *sz = 4; return VK_SUCCESS; }
+  std::memcpy(data, seed, 4); *sz = 4; return VK_SUCCESS;
+}
+VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo* ci, void*, VkPipelineCache* out) {
+  assert(ci->initialDataSize == 4); ++liveCaches; *out = ++nextHandle; return VK_SUCCESS;
+}
+void vkDestroyPipelineCache(VkDevice, VkPipelineCache c, void*) { if (c) --liveCaches; }
+VkResult vkMergePipelineCaches(VkDevice, VkPipelineCache, uint32_t n, const VkPipelineCache*) {
+  ++mergeCalls; mergedCacheCount += int(n); return VK_SUCCESS;
+}
+VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo*, void*, VkShaderModule* out) { ++liveShaders; *out = ++nextHandle; return VK_SUCCESS; }
+void vkDestroyShaderModule(VkDevice, VkShaderModule s, void*) { if (s) --liveShaders; }
+VkResult vkCreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLayoutCreateInfo*, void*, VkDescriptorSetLayout* out) { ++liveSetLayouts; *out = ++nextHandle; return VK_SUCCESS; }
+void vkDestroyDescriptorSetLayout(VkDevice, VkDescriptorSetLayout s, void*) { if (s) --liveSetLayouts; }
+VkResult vkCreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo*, void*, VkPipelineLayout* out) { ++liveLayouts; *out = ++nextHandle; return VK_SUCCESS; }
+void vkDestroyPipelineLayout(VkDevice, VkPipelineLayout l, void*) { if (l) --liveLayouts; }
+VkResult vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t, const VkComputePipelineCreateInfo*, void*, VkPipeline* out) {
+  int cur = ++inFlightPipelines;
+  int prev = maxConcurrentPipelines.load();
+  while (cur > prev && !maxConcurrentPipelines.compare_exchange_weak(prev, cur)) {}
+  std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  --inFlightPipelines;
+  int n = ++pipelineCalls;
+  int lim = failPipelineAfter.load();
+  if (lim > 0 && n >= lim) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  ++livePipelines; *out = ++nextHandle; return VK_SUCCESS;
+}
+void vkDestroyPipeline(VkDevice, VkPipeline p, void*) { if (p) --livePipelines; }
+VkResult vkCreateDescriptorPool(VkDevice, const VkDescriptorPoolCreateInfo*, void*, VkDescriptorPool* out) { ++livePools; *out = ++nextHandle; return VK_SUCCESS; }
+VkResult vkAllocateDescriptorSets(VkDevice, const VkDescriptorSetAllocateInfo* info, VkDescriptorSet* out) {
+  int n = ++allocCalls;
+  int lim = failAllocAfter.load();
+  if (lim > 0 && n >= lim) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  for (uint32_t i = 0; i < info->descriptorSetCount; ++i) out[i] = ++nextHandle;
+  return VK_SUCCESS;
+}
+void vkUpdateDescriptorSets(VkDevice, uint32_t, const VkWriteDescriptorSet*, uint32_t, void*) {}
+void vkCmdBindPipeline(VkCommandBuffer, int, VkPipeline) {}
+void vkCmdBindDescriptorSets(VkCommandBuffer, int, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, void*) {}
+void vkCmdPushConstants(VkCommandBuffer, VkPipelineLayout, int, uint32_t, uint32_t, const void*) {}
+void vkCmdDispatch(VkCommandBuffer, uint32_t, uint32_t, uint32_t) {}
+struct Push { uint32_t count, range, doppler, delays; int32_t delayMin; };
+'''
+        main = r'''
+int main() {
+  Context ctx{}; Buffer buf{}; std::vector<Buffer*> bufs{&buf};
+  setenv("BLAH2_GPU_COMPILE_THREADS", "4", 1);
+  // 1. Parallel compile with sparse nullptr slot + cache merge + clean destruction
+  {
+    std::vector<KernelSpec> specs;
+    for (int i = 0; i < 8; ++i) specs.push_back(KernelSpec{i == 3 ? nullptr : "void main(){}", bufs});
+    auto kernels = createKernelsParallel(ctx, specs);
+    assert(kernels.size() == 8 && kernels[3] == nullptr);
+    for (int i = 0; i < 8; ++i) if (i != 3) assert(kernels[i] && kernels[i]->pipeline != 0);
+    assert(maxConcurrentPipelines.load() >= 2);
+    assert(mergeCalls.load() == 1 && mergedCacheCount.load() == 4 && liveCaches.load() == 0);
+  }
+  assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
+  // 2. Mid-batch pipeline compile failure cleans up ALL handles and thread caches
+  pipelineCalls = 0; failPipelineAfter = 3;
+  {
+    std::vector<KernelSpec> specs(8, KernelSpec{"void main(){}", bufs});
+    bool threw = false;
+    try { (void)createKernelsParallel(ctx, specs); } catch (const std::exception&) { threw = true; }
+    assert(threw);
+  }
+  assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
+  // 3. Mid-adoption descriptor allocation failure cleans up unadopted handles + constructed kernels
+  failPipelineAfter = -1; allocCalls = 0; failAllocAfter = 3;
+  {
+    std::vector<KernelSpec> specs(6, KernelSpec{"void main(){}", bufs});
+    bool threw = false;
+    try { (void)createKernelsParallel(ctx, specs); } catch (const std::exception&) { threw = true; }
+    assert(threw);
+  }
+  assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
+  // 4. Deterministic single-thread fallback (BLAH2_GPU_COMPILE_THREADS=1)
+  failAllocAfter = -1; maxConcurrentPipelines = 0; setenv("BLAH2_GPU_COMPILE_THREADS", "1", 1);
+  {
+    std::vector<KernelSpec> specs(4, KernelSpec{"void main(){}", bufs});
+    auto kernels = createKernelsParallel(ctx, specs);
+    assert(kernels.size() == 4 && maxConcurrentPipelines.load() == 1);
+  }
+  assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
+  // 5. Cross-stage PrecompiledKernelScope: dedup, hit without recompile, mismatch miss, unconsumed cleanup
+  setenv("BLAH2_GPU_COMPILE_THREADS", "4", 1);
+  pipelineCalls = 0; maxConcurrentPipelines = 0;
+  {
+    PrecompiledKernelScope scope(ctx);
+    std::string big(4096, ' '); big = "void main(){/*big*/" + big + "}";
+    std::string small = "void main(){/*small*/}";
+    std::string unused = "void main(){/*unused*/}";
+    scope.precompile({
+      {small, 1u, sizeof(Push)}, {big, 1u, sizeof(Push)},
+      {big, 1u, sizeof(Push)}, // duplicate must compile only once
+      {unused, 1u, sizeof(Push)},
+    });
+    assert(pipelineCalls.load() == 3);
+    assert(livePipelines.load() == 3);
+    // Single-kernel constructor consumes precompiled entry without calling vkCreateComputePipelines again
+    Kernel k1(ctx, big.c_str(), bufs);
+    assert(pipelineCalls.load() == 3);
+    // Parallel creator consumes precompiled entry for small, compiles only the unprecompiled second copy
+    std::vector<KernelSpec> ks{{small.c_str(), bufs}, {big.c_str(), bufs}};
+    auto built = createKernelsParallel(ctx, ks);
+    assert(pipelineCalls.load() == 4);
+    assert(built[0] && built[1]);
+    // Different binding count misses precompiled entry cleanly
+    std::vector<Buffer*> twoBufs{&buf, &buf};
+    Kernel kMismatch(ctx, unused.c_str(), twoBufs);
+    assert(pipelineCalls.load() == 5);
+  }
+  // Scope exit must destroy unconsumed `unused` (1-binding) handle cleanly too!
+  assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
+  return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as temporary:
+            cpp = Path(temporary) / "parallel_kernel_contract.cpp"
+            exe = Path(temporary) / "parallel_kernel_contract"
+            cpp.write_text(fixture + "\n" + block + "\n" + main, encoding="utf-8")
+            subprocess.run(
+                ["c++", "-std=c++20", "-pthread", "-I", str(ROOT / "src/process/ambiguity"), str(cpp), "-o", str(exe)],
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -711,7 +711,9 @@ function evaluationContract(span, timingPolicy = 'exact') {
     association_base_delay_km: span?.matchDelayKm,
     association_base_doppler_hz: span?.matchDopplerHz,
     eligibility_semantics: 'fresh-aircraft-presence-in-detector-searchable-delay-doppler',
-    association_abstention_excludes_presence: false};
+    association_abstention_excludes_presence: false,
+    product_frame_alignment_policy: 'kinematic-per-product-abstain-unaligned-accuracy-v1',
+    fallback_host_timestamp_policy: 'live-midpoint-continuous-backlog-v1'};
 }
 
 function siteDescriptor(config) {
@@ -1316,6 +1318,45 @@ function truthIntegrity(prediction, uncertaintyPolicy = null, timestamp = null, 
   return {valid: true, reason: null};
 }
 
+function alignPredictionToFrame(prediction, requestedTimestampMs, frameTimestampMs, span) {
+  if (!prediction || !finite(requestedTimestampMs) || !finite(frameTimestampMs) ||
+      frameTimestampMs === requestedTimestampMs)
+    return {prediction, delayAligned: true, dopplerAligned: true};
+  const dt = (frameTimestampMs - requestedTimestampMs) / 1000;
+  const freshEpoch = finite(prediction.timestamp) &&
+    Math.abs(requestedTimestampMs / 1000 - prediction.timestamp) <= .001;
+  if (!freshEpoch || !finite(dt) || Math.abs(dt) > .1)
+    return {prediction, delayAligned: false, dopplerAligned: false};
+  const delayRate = finite(prediction.truth_uncertainty?.delay_rate_km_s) ?
+    prediction.truth_uncertainty.delay_rate_km_s :
+    finite(prediction.delay_rate_km_s) ? prediction.delay_rate_km_s : null;
+  const dopplerRate = finite(prediction.truth_uncertainty?.geometric_doppler_rate_hz_s) ?
+    prediction.truth_uncertainty.geometric_doppler_rate_hz_s :
+    finite(prediction.doppler_rate_hz_s) ? prediction.doppler_rate_hz_s : null;
+  const delayAligned = delayRate !== null, dopplerAligned = dopplerRate !== null;
+  if (!delayAligned && !dopplerAligned)
+    return {prediction, delayAligned: false, dopplerAligned: false};
+  const frequency = finite(prediction.frequency_hz) && prediction.frequency_hz > 0 ?
+    prediction.frequency_hz : span?.frequency;
+  const wavelengthKm = finite(frequency) && frequency > 0 ?
+    SPEED_OF_LIGHT_KM_S / frequency : null;
+  const secondOrderDelay = dopplerAligned && wavelengthKm !== null ?
+    -.5 * wavelengthKm * dopplerRate * dt * dt : 0;
+  return {
+    prediction: {
+      ...prediction,
+      delay: delayAligned ? prediction.delay + delayRate * dt + secondOrderDelay : prediction.delay,
+      doppler: dopplerAligned ? prediction.doppler + dopplerRate * dt : prediction.doppler,
+      aligned_from_timestamp_ms: requestedTimestampMs,
+      aligned_to_timestamp_ms: frameTimestampMs,
+      frame_time_shift_s: dt,
+      delay_aligned: delayAligned,
+      doppler_aligned: dopplerAligned
+    },
+    delayAligned, dopplerAligned
+  };
+}
+
 function frameAt(history, timestamp) {
   const exact = history.get(timestamp);
   if (exact) return exact;
@@ -1824,12 +1865,25 @@ class EvidenceStatistics {
       const timingContext = frameTimestamp => ({declared: finite(timingUncertaintyS),
       model: timing?.exact_event_time === true ? 'exact' : 'existing-operational-provisional',
       frameOffsetS: finite(frameTimestamp) ? (frameTimestamp - timestamp) / 1000 : NaN});
+      const alignPredictions = frameTimestamp => {
+        if (!finite(frameTimestamp) || frameTimestamp === timestamp)
+          return {entries: eligiblePredictions, status: null};
+        const status = new Map();
+        const entries = eligiblePredictions.map(([hex, prediction]) => {
+          const result = alignPredictionToFrame(prediction, timestamp, frameTimestamp, span);
+          status.set(hex, result);
+          return [hex, result.prediction];
+        });
+        return {entries, status};
+      };
       const detectionDiagnostics = {}, trackerDiagnostics = {};
-      const detected = assignments(detectionCells, eligiblePredictions, prediction =>
+      const detAligned = alignPredictions(detectionTimestamp);
+      const detected = assignments(detectionCells, detAligned.entries, prediction =>
         associationGates(span, prediction, timestamp, 'detection',
           timingUncertaintyS, timingContext(detectionTimestamp)),
       'detection', detectionTimestamp, detectionDiagnostics);
-      const tracked = assignments(trackerCells, eligiblePredictions, prediction =>
+      const trkAligned = alignPredictions(trackerTimestamp);
+      const tracked = assignments(trackerCells, trkAligned.entries, prediction =>
         associationGates(span, prediction, timestamp, 'tracker',
           timingUncertaintyS, timingContext(trackerTimestamp)),
       'tracker', trackerTimestamp, trackerDiagnostics);
@@ -1851,11 +1905,16 @@ class EvidenceStatistics {
       const accLedger = this.state.accuracyLedger ||= emptyAccuracyLedger(this.key);
       if (detectionFrame && finite(detectionTimestamp) && accLedger.lastDetectionTs !== detectionTimestamp) {
         accLedger.lastDetectionTs = detectionTimestamp;
-        for (const [, detAssoc] of detected) {
-          if (finite(detAssoc.delay_residual_km))
+        for (const [hex, detAssoc] of detected) {
+          const alignment = detAligned.status?.get(hex);
+          const delayOk = !alignment || alignment.delayAligned;
+          const dopplerOk = !alignment || alignment.dopplerAligned;
+          if (delayOk && finite(detAssoc.delay_residual_km))
             radarMetrics.observeLinear(accLedger.detectionRangeM, detAssoc.delay_residual_km * 1000);
-          if (finite(detAssoc.doppler_residual_hz))
+          if (dopplerOk && finite(detAssoc.doppler_residual_hz))
             radarMetrics.observeLinear(accLedger.detectionDopplerHz, detAssoc.doppler_residual_hz);
+          if (!delayOk || !dopplerOk)
+            accLedger.unalignedFrameAbstentions = (accLedger.unalignedFrameAbstentions || 0) + 1;
         }
       }
       const bearingFrame = frameAt(this.bearingHistory, timestamp);
@@ -1872,10 +1931,15 @@ class EvidenceStatistics {
         accLedger.lastTrackerTs = trackerTimestamp;
         const usedGeoIndices = new Set();
         for (const [hex, trkAssoc] of tracked) {
-          if (finite(trkAssoc.delay_residual_km))
+          const alignment = trkAligned.status?.get(hex);
+          const delayOk = !alignment || alignment.delayAligned;
+          const dopplerOk = !alignment || alignment.dopplerAligned;
+          if (delayOk && finite(trkAssoc.delay_residual_km))
             radarMetrics.observeLinear(accLedger.trackRangeM, trkAssoc.delay_residual_km * 1000);
-          if (finite(trkAssoc.doppler_residual_hz))
+          if (dopplerOk && finite(trkAssoc.doppler_residual_hz))
             radarMetrics.observeLinear(accLedger.trackDopplerHz, trkAssoc.doppler_residual_hz);
+          if (!delayOk || !dopplerOk)
+            accLedger.unalignedFrameAbstentions = (accLedger.unalignedFrameAbstentions || 0) + 1;
           const prediction = predictionByHex.get(hex);
           const truthPos = prediction?.position, truthGeom = prediction?.geometry;
           const trackIdStr = trkAssoc.tracker?.id !== null && trkAssoc.tracker?.id !== undefined ?
@@ -3254,6 +3318,6 @@ module.exports = {SPEED_OF_LIGHT_KM_S, MAX_ELIGIBILITY_EVENTS, MAX_EVENT_TRUTH_S
   radarCoverageFromAccumulator, rememberRadarCoverage,
   primaryGeometryBand, standardizedComparison,
   siteKey, siteDescriptor, EvidenceStatistics,
-  provisionalTimingFrame, defaultEvidenceStatisticsPath,
+  provisionalTimingFrame, alignPredictionToFrame, defaultEvidenceStatisticsPath,
   defaultProvisionalEvidenceStatisticsPath,
   createEvidenceStatistics, createEvidenceStatisticsLanes};

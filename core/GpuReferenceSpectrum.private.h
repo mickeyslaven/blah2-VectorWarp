@@ -608,8 +608,19 @@ class Stage {
   cp.covariance=covarianceCache_;
   return cp;
  }
-public:
- const auto& evidenceStatus()const{return evidenceStatus_;}
+ public:
+  static std::vector<PrecompileSpec> precompileSpecs(const ReferenceSpectrumConfig& c,bool dedicatedZeroCopy,bool productsOnly){
+   std::vector<PrecompileSpec> out;
+   const bool arrayMode=c.mode==ReferenceMode::capturedArray;
+   const auto sources=shaderSources();
+   for(size_t idx=0;idx<sources.size();++idx){
+    const bool need=((idx==3u&&!dedicatedZeroCopy)||idx==8u)||(arrayMode&&(idx<=2u||idx==4u||idx==5u))||(!productsOnly&&(idx==6u||idx==7u));
+    if(need)out.push_back(PrecompileSpec{sources[idx].second,6u,sizeof(Push)});
+   }
+   if(c.pilotAnchor!=UINT32_MAX)out.push_back(PrecompileSpec{std::string(common)+anchorPilotBody,6u,sizeof(Push)});
+   return out;
+  }
+  const auto& evidenceStatus()const{return evidenceStatus_;}
  const gpu_native::Timestamps& evidenceTimes()const{return *timestamps_;}
  Stage(Context& context,const ReferenceSpectrumConfig& c,uint32_t n,uint32_t channels,double sampleRate,Buffer& reference,Buffer& work,bool productsOnly=false)
   :context_(context),config_(c),samples_(n),channels_(channels),sampleRate_(sampleRate),shape_(validate(c,n,channels,sampleRate,work.bytes)),productsOnly_(productsOnly),reference_(reference),work_(work),covariance_(covarianceLayout(shape_.observations,uint32_t(c.referenceChannels.size()),work.bytes)),commitCommand_(context){
@@ -691,11 +702,13 @@ public:
   if(productsOnly_)for(const auto* binding:{metadata_.get(),&canonical,&reference_,&work_})binding->requireDeviceLocal("canonical source reference");
   const bool arrayMode=config_.mode==ReferenceMode::capturedArray;
   const auto sources=shaderSources();
-  kernels_.reserve(sources.size());
+  std::vector<KernelSpec> specs;
+  specs.reserve(sources.size());
   for(size_t idx=0;idx<sources.size();++idx){
    const bool need=((idx==3u&&!dedicatedZeroCopy_)||idx==8u)||(arrayMode&&(idx<=2u||idx==4u||idx==5u))||(!productsOnly_&&(idx==6u||idx==7u));
-   kernels_.push_back(need?std::make_unique<Kernel>(context_,sources[idx].second.c_str(),bindings):nullptr);
+   specs.push_back(KernelSpec{need?sources[idx].second.c_str():nullptr,need?bindings:std::vector<Buffer*>{}});
   }
+  kernels_=createKernelsParallel(context_,specs);
   if(config_.atscRemodulation){
    if(config_.mode!=ReferenceMode::capturedDedicated||
       (config_.pilotAnchor!=UINT32_MAX&&config_.pilotAnchor!=config_.referenceChannels.front())||
