@@ -28277,6 +28277,98 @@
           5837
         ]
       }
+    },
+    {
+      "owner": "v0.1.57-evidence-coalesce-and-guard-telemetry",
+      "purpose": "Coalesce detection/tracker frame arrivals in EvidenceStatistics to eliminate provisional TCP-race unscored_seconds holes, and serialize atsc_reference clutter guard decisions in src/blah2.cpp.",
+      "rejected_reuse": "Synchronous sample() on acceptDetection() snapshots undefined trackerFrame whenever detection beats tracker across separate TCP sockets.",
+      "cleanup_plan": "Keep bounded 50 ms unref coalescing and remove only if detection and tracker share one atomic wire frame.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2462983,
+          2463441
+        ],
+        "context_characters:evidence-api": [
+          374448,
+          377829
+        ],
+        "context_characters:native-runtime": [
+          268720,
+          269178
+        ],
+        "context_characters:production": [
+          12165856,
+          12169795
+        ],
+        "context_characters:runtime-api/contracts": [
+          1084078,
+          1087559
+        ],
+        "context_lines:build-integration/contracts": [
+          50091,
+          50103
+        ],
+        "context_lines:evidence-api": [
+          6717,
+          6781
+        ],
+        "context_lines:native-runtime": [
+          4756,
+          4768
+        ],
+        "context_lines:production": [
+          232712,
+          232792
+        ],
+        "context_lines:runtime-api/contracts": [
+          19052,
+          19120
+        ],
+        "context_tokens:build-integration/contracts": [
+          601188,
+          601268
+        ],
+        "context_tokens:evidence-api": [
+          85902,
+          86692
+        ],
+        "context_tokens:native-runtime": [
+          53098,
+          53178
+        ],
+        "context_tokens:production": [
+          3049888,
+          3050765
+        ],
+        "context_tokens:runtime-api/contracts": [
+          255682,
+          256479
+        ],
+        "lines:api": [
+          35068,
+          35132
+        ],
+        "lines:src": [
+          103625,
+          103637
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          189011,
+          192412
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          268720,
+          269178
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3323,
+          3389
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4756,
+          4768
+        ]
+      }
     }
   ]
 }

@@ -419,6 +419,18 @@ std::string multi_illuminator_frame_json(
     writer.Key("removed_power_fraction");
     writer.Double(frame.atscPilotProjection->removedPowerFraction);
   }
+  if (frame.atscReferenceEffective == "atsc_remodulation" ||
+      frame.atscRemodClutterGuardUsedRaw ||
+      frame.atscRemodClutterDeltaCcrDb)
+  {
+    writer.Key("clutter_guard_used_raw");
+    writer.Bool(frame.atscRemodClutterGuardUsedRaw);
+    if (frame.atscRemodClutterDeltaCcrDb && std::isfinite(*frame.atscRemodClutterDeltaCcrDb))
+    {
+      writer.Key("clutter_guard_delta_ccr_db");
+      writer.Double(*frame.atscRemodClutterDeltaCcrDb);
+    }
+  }
   writer.EndObject();
   writer.Key("input_processing"); frame.inputProcessing.writeJson(writer);
   const auto writeAcceleration = [&](const char* key,

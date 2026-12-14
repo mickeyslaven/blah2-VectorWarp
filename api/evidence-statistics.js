@@ -1438,6 +1438,8 @@ function cells(frame, delayScale = 1) {
 class EvidenceStatistics {
   constructor(config, adsbSource, {filename, fileSystem = fs, now = Date.now,
     setIntervalFn = setInterval, clearIntervalFn = clearInterval,
+    setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
+    frameCoalesceMs = (now === Date.now && setIntervalFn === setInterval) ? 50 : 0,
     flushScheduler = sharedFlushScheduler,
     onEligibilityEvent = () => {}, onPeriodicCapture = () => {},
     onTrackCapture = () => {}, onUnmatchedMotionCapture = () => {},
@@ -1477,6 +1479,9 @@ class EvidenceStatistics {
     this.recentTiming = [];
     this.lastDetectionFrameTimestamp = null; this.lastTrackerFrameTimestamp = null;
     this.running = 0; this.pendingBuckets = new Set(); this.completedBuckets = new Set();
+    this.deferredSamples = new Map();
+    this.setTimeout = setTimeoutFn; this.clearTimeout = clearTimeoutFn;
+    this.frameCoalesceMs = finite(frameCoalesceMs) && frameCoalesceMs > 0 ? frameCoalesceMs : 0;
     this.lastPersistAt = 0; this.closed = false;
     this._finalizedVersion = 0; this._dirty = false;
     this._persisting = false; this._persistAgain = false;
@@ -1674,13 +1679,16 @@ class EvidenceStatistics {
   acceptDetection(frame) {
     this.latest.detection = parse(frame);
     rememberFrame(this.detectionHistory, this.latest.detection);
+    const ts = finite(this.latest.detection?.timestamp) ? this.latest.detection.timestamp : null;
+    if (ts !== null) this.flushDeferredFor(ts);
     if (!this.exactTimingRequired)
-      this.queue(finite(this.latest.detection?.timestamp) ? this.latest.detection.timestamp : this.now());
+      this.queue(ts !== null ? ts : this.now());
   }
   acceptTracker(frame) {
     this.latest.tracker = parse(frame); rememberFrame(this.trackerHistory, this.latest.tracker);
-    const nativeLimits = limits(this.config, this.latest.tracker);
     const ts = this.latest.tracker?.timestamp;
+    if (finite(ts)) this.flushDeferredFor(ts);
+    const nativeLimits = limits(this.config, this.latest.tracker);
     if (!nativeLimits || !finite(ts) || !Array.isArray(this.latest.tracker?.data)) return;
     this.trackPopulation.accept(this.latest.tracker, nativeLimits.kmPerBin);
     const ledger = this.state.falseAlarmLedger ||= emptyFalseAlarmLedger(this.key);
@@ -1820,13 +1828,63 @@ class EvidenceStatistics {
     this.queue(item.timestamp_ms);
   }
 
-  queue(timestamp = this.now()) {
+  missingRequiredStream(timestamp) {
+    const needDetection = this.config.process?.detection?.enable !== false;
+    const needTracker = this.config.process?.tracker?.enable !== false;
+    return (needDetection && !frameAt(this.detectionHistory, timestamp)) ||
+      (needTracker && !frameAt(this.trackerHistory, timestamp));
+  }
+
+  flushDeferredFor(timestamp) {
+    if (this.closed || !this.deferredSamples.size || !finite(timestamp)) return;
+    for (const [bucket, entry] of [...this.deferredSamples.entries()]) {
+      if (Math.abs(entry.timestamp - timestamp) <= 100 && !this.missingRequiredStream(entry.timestamp)) {
+        this.clearTimeout(entry.timer);
+        this.deferredSamples.delete(bucket);
+        this.startSample(entry.timestamp, bucket);
+      }
+    }
+  }
+
+  startSample(timestamp, bucket = Math.floor(timestamp / TRUTH_SAMPLE_MS)) {
     if (this.closed || !this.limits || this.config.truth?.adsb?.enabled !== true) return;
-    const bucket = Math.floor(timestamp / TRUTH_SAMPLE_MS);
     if (this.pendingBuckets.has(bucket) || this.completedBuckets.has(bucket) ||
         this.running >= MAX_PENDING_SAMPLES) return;
     this.pendingBuckets.add(bucket);
     void this.sample(timestamp);
+  }
+
+  queue(timestamp = this.now()) {
+    if (this.closed || !this.limits || this.config.truth?.adsb?.enabled !== true) return;
+    const bucket = Math.floor(timestamp / TRUTH_SAMPLE_MS);
+    if (this.pendingBuckets.has(bucket) || this.completedBuckets.has(bucket)) return;
+    if (this.frameCoalesceMs > 0 && this.missingRequiredStream(timestamp)) {
+      if (this.deferredSamples.has(bucket)) return;
+      for (const existing of this.deferredSamples.values())
+        if (Math.abs(existing.timestamp - timestamp) <= 100) return;
+      while (this.deferredSamples.size >= MAX_RADAR_FRAMES) {
+        const oldestKey = this.deferredSamples.keys().next().value;
+        const oldest = this.deferredSamples.get(oldestKey);
+        this.clearTimeout(oldest.timer);
+        this.deferredSamples.delete(oldestKey);
+      }
+      const entry = {timestamp, timer: null};
+      this.deferredSamples.set(bucket, entry);
+      const timer = this.setTimeout(() => {
+        if (this.deferredSamples.get(bucket) !== entry) return;
+        this.deferredSamples.delete(bucket);
+        if (!this.closed) this.startSample(entry.timestamp, bucket);
+      }, this.frameCoalesceMs);
+      if (typeof timer?.unref === 'function') timer.unref();
+      if (this.deferredSamples.get(bucket) === entry) entry.timer = timer;
+      return;
+    }
+    const deferred = this.deferredSamples.get(bucket);
+    if (deferred) {
+      this.clearTimeout(deferred.timer);
+      this.deferredSamples.delete(bucket);
+    }
+    this.startSample(timestamp, bucket);
   }
 
   async sample(timestamp = this.now()) {
@@ -1835,14 +1893,22 @@ class EvidenceStatistics {
     try {
       const geographic = geographicContext(this.config);
       if (!geographic.available) throw new Error(geographic.reason);
-      const detectionFrame = frameAt(this.detectionHistory, timestamp);
-      const trackerFrame = frameAt(this.trackerHistory, timestamp);
+      let detectionFrame = frameAt(this.detectionHistory, timestamp);
+      let trackerFrame = frameAt(this.trackerHistory, timestamp);
       const nativeFrames = [detectionFrame, trackerFrame].filter(Boolean);
-      const span = limits(this.config, nativeFrames);
+      let span = limits(this.config, nativeFrames);
       if (!span) throw new Error('Invalid or contradictory radar observation coordinates; scoring unavailable.');
       const predictions = this.adsbSource.getAt ?
         await this.adsbSource.getAt('delayDoppler', timestamp, nativeFrames) :
         await this.adsbSource.get('delayDoppler');
+      const refreshedDetection = !detectionFrame ? frameAt(this.detectionHistory, timestamp) : null;
+      const refreshedTracker = !trackerFrame ? frameAt(this.trackerHistory, timestamp) : null;
+      if (refreshedDetection || refreshedTracker) {
+        if (refreshedDetection) detectionFrame = refreshedDetection;
+        if (refreshedTracker) trackerFrame = refreshedTracker;
+        span = limits(this.config, [detectionFrame, trackerFrame].filter(Boolean));
+        if (!span) throw new Error('Invalid or contradictory radar observation coordinates; scoring unavailable.');
+      }
       const detectionTimestamp = detectionFrame?.timestamp;
       const detectionCells = detectionFrame ? cells(detectionFrame, 1) : [];
       const trackerTimestamp = trackerFrame?.timestamp;
@@ -3264,6 +3330,8 @@ class EvidenceStatistics {
     this.closed = true;
     if (this.sampler !== null) this.clearInterval(this.sampler);
     this.sampler = null;
+    for (const entry of this.deferredSamples.values()) this.clearTimeout(entry.timer);
+    this.deferredSamples.clear();
     // A service restart is not the end of every aircraft pass. Persist active
     // passes so a brief API restart cannot manufacture a batch of finalized
     // misses. Normal gap expiry, a changed scoring contract, or changed

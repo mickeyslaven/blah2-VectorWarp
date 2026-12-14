@@ -324,3 +324,112 @@ test('node-wide interval union preserves overlap, disjoint, duplicate, empty and
   assert.deepEqual(a.aircraft[0].eligible, [[0, 10.25], [20, 30]], 'Never mutate full local evidence');
   assert.equal(coverage.aggregate([coverage.unionBasis([a, null])]).available, false);
 });
+
+test('provisional detection arriving before tracker coalesces cleanly with zero unscored_seconds', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-coalesce-'));
+  let now = 2000000;
+  const config = {
+    capture: {fc: 509e6, fs: 2.4e6, device: {type: 'Kraken'}},
+    location: {rx: {latitude: 40.44, longitude: -80.0, altitude: 300},
+      tx: {latitude: 40.495, longitude: -80.004, altitude: 691}},
+    process: {data: {cpi: .5}, ambiguity: {delayMin: 0, delayMax: 500, dopplerMin: -600, dopplerMax: 600},
+      detection: {enable: true, minDelay: 2, minDoppler: 15, pfa: 1e-5, nGuard: 2, nTrain: 12},
+      tracker: {enable: true}},
+    truth: {adsb: {enabled: true, delay_tolerance: 2, doppler_tolerance: 5, max_position_age: 5}}
+  };
+  const source = {get: async () => ({abc123: {flight: 'COALESCE1', delay: 10, doppler: 100,
+    timestamp: now / 1000, lat: 40.46, lon: -79.96, alt: 10000,
+    provenance: {observation_time_offset_s: 0, projection_model: 'identity'}}})};
+  const flushAsync = async () => { for (let i = 0; i < 4; ++i) await new Promise(resolve => setImmediate(resolve)); };
+  const eventTime = {exact: false, estimateAvailable: true, firstSample: '0', endSample: '1200000', sampleRateHz: 2400000};
+  const scheduled = [];
+  let nextTimerId = 1;
+  const setTimeoutFn = (fn, delay) => { const item = {id: nextTimerId++, fn, delay, cleared: false}; scheduled.push(item); return item; };
+  const clearTimeoutFn = item => { if (item) item.cleared = true; };
+  const statistics = new EvidenceStatistics(config, source, {
+    filename: path.join(directory, 'stats.json'), now: () => now,
+    setIntervalFn: () => 0, clearIntervalFn: () => {},
+    setTimeoutFn, clearTimeoutFn, frameCoalesceMs: 50, timingPolicy: 'provisional'
+  });
+  try {
+    // 1. Detection arrives first on TCP port 3002; tracker arrives 5 ms later on TCP port 3003.
+    const record = association(0, 1).tracker;
+    const evidence = record.measurement_evidence;
+    statistics.acceptDetection({timestamp: now, eventTime, delay: [10], doppler: [100],
+      evidence_identity: {epoch_exact: evidence.epoch_exact, newest_sequence_exact: evidence.newest_sequence_exact},
+      evidence: [evidence]});
+    assert.equal(scheduled.length, 1, 'Missing tracker frame must defer sampling briefly instead of dropping trackerFrame');
+    assert.equal(scheduled[0].delay, 50);
+    assert.equal(statistics.state.active.abc123, undefined);
+    statistics.acceptTracker({timestamp: now, eventTime, data: [{...record, id: 'T1', n: 5,
+      delay: 10 / statistics.limits.kmPerBin, doppler: 100}]});
+    assert.equal(scheduled[0].cleared, true, 'Arrival of matching tracker frame must cancel coalesce timer and sample immediately');
+    await flushAsync();
+    assert.equal(statistics.state.error, null);
+    const afterPair = statistics.summarize(Infinity, now + 500).measured_track_coverage;
+    assert.equal(afterPair.unscored_seconds, 0, 'Coalesced detection+tracker frame must have zero unscored_seconds');
+    assert.equal(afterPair.complete, true);
+    assert.equal(afterPair.fraction, 1);
+    assert.equal(statistics.state.active.abc123.trackedFrames, 1);
+
+    // 2. If tracker never arrives for a subsequent CPI, fallback timer fires cleanly.
+    now += 500;
+    const evidence2 = association(1, 1).tracker.measurement_evidence;
+    statistics.acceptDetection({timestamp: now, eventTime, delay: [10], doppler: [100],
+      evidence_identity: {epoch_exact: evidence2.epoch_exact, newest_sequence_exact: evidence2.newest_sequence_exact},
+      evidence: [evidence2]});
+    assert.equal(scheduled.length, 2);
+    assert.equal(scheduled[1].cleared, false);
+    scheduled[1].fn();
+    await flushAsync();
+    const afterFallback = statistics.summarize(Infinity, now + 500).measured_track_coverage;
+    assert.equal(afterFallback.eligible_seconds, 1);
+    assert.equal(afterFallback.scored_seconds, 0.5, 'Fallback sample preserves truthful missing-tracker unscored semantics');
+    assert.equal(afterFallback.unscored_seconds, 0.5);
+
+    // 3. close() clears any pending deferred timers cleanly.
+    now += 500;
+    statistics.acceptDetection({timestamp: now, eventTime, delay: [], doppler: []});
+    assert.equal(scheduled.length, 3);
+    assert.equal(scheduled[2].cleared, false);
+    statistics.close();
+    assert.equal(scheduled[2].cleared, true);
+    assert.equal(statistics.deferredSamples.size, 0);
+  } finally {
+    statistics.close(); fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('late tracker frame arriving during async truth lookup re-validates native coordinates', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-late-span-'));
+  const now = 2100000;
+  const config = {
+    capture: {fc: 509e6, fs: 2.4e6, device: {type: 'Kraken'}},
+    location: {rx: {latitude: 40.44, longitude: -80.0, altitude: 300},
+      tx: {latitude: 40.495, longitude: -80.004, altitude: 691}},
+    process: {data: {cpi: .5}, ambiguity: {delayMin: 0, delayMax: 500, dopplerMin: -600, dopplerMax: 600},
+      detection: {enable: true, minDelay: 2, minDoppler: 15, pfa: 1e-5, nGuard: 2, nTrain: 12},
+      tracker: {enable: true}},
+    truth: {adsb: {enabled: true, delay_tolerance: 2, doppler_tolerance: 5, max_position_age: 5}}
+  };
+  let releaseTruth;
+  const source = {get: () => new Promise(resolve => { releaseTruth = resolve; })};
+  const statistics = new EvidenceStatistics(config, source, {
+    filename: path.join(directory, 'stats.json'), now: () => now,
+    setIntervalFn: () => 0, clearIntervalFn: () => {}, frameCoalesceMs: 0, timingPolicy: 'provisional'
+  });
+  try {
+    statistics.acceptDetection({timestamp: now, sample_rate_hz: 2.4e6, frequency_hz: 509e6, delay: [10], doppler: [100]});
+    // Tracker arrives while adsbSource.get() is in flight with contradictory carrier frequency.
+    statistics.acceptTracker({timestamp: now, sample_rate_hz: 2.4e6, frequency_hz: 551e6, data: []});
+    releaseTruth({abc123: {flight: 'LATE1', delay: 10, doppler: 100, timestamp: now / 1000,
+      provenance: {observation_time_offset_s: 0, projection_model: 'identity'}}});
+    for (let i = 0; i < 4; ++i) await new Promise(resolve => setImmediate(resolve));
+    assert.match(statistics.state.error || '', /Invalid or contradictory radar observation coordinates/);
+    assert.equal(statistics.state.active.abc123, undefined);
+  } finally {
+    statistics.close(); fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
