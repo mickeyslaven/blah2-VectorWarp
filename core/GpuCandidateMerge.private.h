@@ -244,6 +244,13 @@ class Stage {
    throw std::invalid_argument("Candidate merge requires same-device resident buffer of admitted extent");
  }
 public:
+ static std::vector<PrecompileSpec> precompileSpecs(){
+  std::vector<PrecompileSpec> out;
+  out.push_back(PrecompileSpec{shaderSource(),9u,sizeof(Push)});
+  for(const char* body:{gpu_postprocess::compactBody,gpu_postprocess::compactPrefixBody,gpu_postprocess::compactScatterBody})
+   out.push_back(PrecompileSpec{std::string(compactDeclarations)+body,3u,sizeof(Push)});
+  return out;
+ }
  Stage(Context& context,gpu_postprocess::Stage& source,uint32_t detectionCapacity,uint32_t familyCapacity,
        std::shared_ptr<Buffer> sharedWork={},std::shared_ptr<Buffer> sharedOutput={})
   :Stage(context,source.ordinaryWinners(),detectionCapacity,familyCapacity,std::move(sharedWork),std::move(sharedOutput)){}

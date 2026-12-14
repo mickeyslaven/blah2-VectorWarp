@@ -1710,6 +1710,33 @@ public:
  }
  const gpu_native::Timestamps& evidenceTimes()const{return *timestamps_;}
  double milliseconds(uint32_t stage){return timestamps_->milliseconds(stage);}
+ static std::vector<PrecompileSpec> precompileSpecs(const PostprocessConfig& config,uint32_t rows,uint32_t columns,bool productsOnly){
+  std::vector<PrecompileSpec> out;
+  if(!rows||!columns)return out;
+  const char* checkCross=std::getenv("VW_DIAG_CROSSMATH");
+  if(checkCross&&std::string(checkCross)=="1"&&!productsOnly&&config.integrationCpis>2&&config.detection)return out;
+  const bool tbd=config.integrationCpis>2;
+  const bool powerHistory32=productsOnly&&tbd&&!config.replaySnapshot;
+  const uint32_t tilesPerRow=(columns+127u)/128u;
+  const bool useTiled32=powerHistory32&&config.detection&&(config.guard+config.train<=254)&&
+   (uint64_t(rows)*tilesPerRow*128ull<=UINT32_MAX);
+  const bool useSharedSumFf=optFlag("VW_OPT_CFAR_SHARED_SUM",true)&&!useTiled32&&!powerHistory32&&
+   !config.replaySnapshot&&config.detection&&(config.guard+config.train<=254)&&
+   (uint64_t(rows)*tilesPerRow*128ull<=UINT32_MAX);
+  const uint32_t offsetWords=tbd?track_before_detect::fractionalDelayTableWords(rows,
+   config.integrationCpis,config.integrationDopplerMotionBins,config.integrationDelayDriftPerHz):0;
+  const uint32_t bindingCount=config.replaySnapshot?11u:10u;
+  const auto sources=shaderSources(config.replaySnapshot,tbdWorkgroupSize(config));
+  for(size_t idx=0;idx<sources.size();++idx){
+   const bool need=useTiled32
+    ?(idx==0u||idx==1u||idx==13u||(idx>=4u&&idx<=9u)||idx==11u||idx==14u||idx==15u||idx==16u||
+      (idx==10u&&offsetWords!=0)||(idx==12u&&config.beamCount))
+    :((idx<=2u||idx==13u)||(config.detection&&((idx==3u&&!useSharedSumFf)||(idx>=4u&&idx<=9u)||(idx==17u&&useSharedSumFf)))||
+      (tbd&&(idx==10u||idx==11u||idx==14u))||(tbd&&config.beamCount&&idx==12u));
+   if(need)out.push_back(PrecompileSpec{sources[idx].second,bindingCount,sizeof(Push)});
+  }
+  return out;
+ }
  Stage(Context& context,const PostprocessConfig& config,uint32_t rows,uint32_t columns,uint32_t fs,Buffer& fused,Buffer& scratch,Buffer& staging,
   Buffer* channelMaps=nullptr,Buffer* refinementWeights=nullptr,uint32_t channels=0,uint32_t refinementBeams=0,bool productsOnly=false,
   std::shared_ptr<Buffer> sharedCurrentPower={},std::shared_ptr<Buffer> sharedTbdBanks={})
@@ -1894,15 +1921,17 @@ public:
     }
   }
   survivorCap_=useTiled32_&&layout_.cells>64u?std::min<uint32_t>(65536u,(layout_.cells-64u)/6u):0u;
-  kernels_.reserve(sources.size());
+  std::vector<KernelSpec> specs;
+  specs.reserve(sources.size());
   for(size_t idx=0;idx<sources.size();++idx){
    const bool need=useTiled32_
     ?(idx==0u||idx==1u||idx==13u||(idx>=4u&&idx<=9u)||idx==11u||idx==14u||idx==15u||idx==16u||
       (idx==10u&&offsetWords!=0)||(idx==12u&&config.beamCount))
     :((idx<=2u||idx==13u)||(config.detection&&((idx==3u&&!useSharedSumFf_)||(idx>=4u&&idx<=9u)||(idx==17u&&useSharedSumFf_)))||
       (tbd&&(idx==10u||idx==11u||idx==14u))||(tbd&&config.beamCount&&idx==12u));
-   kernels_.push_back(need?std::make_unique<Kernel>(context,sources[idx].second.c_str(),bindings):nullptr);
+   specs.push_back(KernelSpec{need?sources[idx].second.c_str():nullptr,need?bindings:std::vector<Buffer*>{}});
   }
+  kernels_=createKernelsParallel(context,specs);
   {
    Buffer initUpload(context,words.size()*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
    std::memcpy(initUpload.mapped,words.data(),words.size()*4);

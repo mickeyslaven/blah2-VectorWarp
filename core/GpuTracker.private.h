@@ -896,6 +896,12 @@ public:
  const gpu_native::Timestamps& evidenceTimes()const{return *timestamps_;}
  double evidenceHostCommitMs()const{return evidenceHostCommitMs_;}
  uint32_t activeBank()const{return active_;}
+ static std::vector<PrecompileSpec> precompileSpecs(bool canonical,bool ridgeEnabled){
+  std::vector<PrecompileSpec> out;
+  const uint32_t bindingCount=canonical?8u:6u;
+  for(const auto& s:shaderSources(canonical,ridgeEnabled))out.push_back(PrecompileSpec{s.second,bindingCount,sizeof(Push)});
+  return out;
+ }
  Stage(Context& context,const TrackerConfig& config,uint32_t cells,Buffer& post,Buffer& scratch,const gpu_postprocess::Layout& layout,uint32_t maximumDepth=1,
        Buffer* canonicalProducts=nullptr,CanonicalPolicy canonicalPolicy={})
   :context_(context),config_(config),maximumDepth_(maximumDepth),admission_(validate(config,cells,maximumDepth)),cells_(cells),layout_(layout),post_(post),scratch_(scratch),
@@ -987,7 +993,11 @@ public:
    putDouble(canonicalHeader.data(),6,canonicalPolicy.maximumNis);
    bindings.push_back(canonicalProducts_);bindings.push_back(canonicalState_.get());
   }
-  for(const auto& source:shaderSources(canonicalProducts_!=nullptr,ridgeCapacity_!=0u))kernels_.push_back(std::make_unique<Kernel>(context,source.second.c_str(),bindings));
+  const auto sources=shaderSources(canonicalProducts_!=nullptr,ridgeCapacity_!=0u);
+  std::vector<KernelSpec> specs;
+  specs.reserve(sources.size());
+  for(const auto& source:sources)specs.push_back(KernelSpec{source.second.c_str(),bindings});
+  kernels_=createKernelsParallel(context,specs);
   setup({},0);
   commands([&](VkCommandBuffer command){
    timestamps_->begin(command,6);

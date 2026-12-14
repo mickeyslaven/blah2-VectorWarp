@@ -26,6 +26,7 @@ extern "C" const glslang_resource_t* glslang_default_resource(void);
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -33,6 +34,7 @@ extern "C" const glslang_resource_t* glslang_default_resource(void);
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #ifdef __APPLE__
