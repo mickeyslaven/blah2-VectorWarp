@@ -309,3 +309,243 @@ test('aggregateFalseRates suppresses clutter-only FTR when an unscored channel h
   assert.equal(agg.non_aircraft_false_tracks, null);
   assert.equal(agg.fleet_non_aircraft_false_tracks_per_hour, null);
 });
+
+function falseRateTestConfig(overrides = {}) {
+  return {
+    capture: {fs: 2400000, fc: 509e6, device: {type: 'kraken', channel_count: 5}},
+    location: {
+      rx: {latitude: 40.0, longitude: -79.0, altitude: 300},
+      tx: {latitude: 40.1, longitude: -79.1, altitude: 400}
+    },
+    process: {
+      data: {cpi: 0.5},
+      clutter: {enable: true, delayMin: -10, delayMax: 100},
+      ambiguity: {delayMin: 0, delayMax: 400, dopplerMin: -300, dopplerMax: 300},
+      detection: {minDelay: 4, minDoppler: 10, ...(overrides.detection || {})},
+      tracker: {enable: true, initiate: {M: 3, N: 6}, ...(overrides.tracker || {})}
+    },
+    truth: {adsb: {enabled: true, sources: ['http://127.0.0.1:8080']}}
+  };
+}
+
+test('false_rates persists scope-matched numerator and denominator across same-siteKey restart including archived tracks', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-false-rates-restart-'));
+  const filename = path.join(dir, 'stats.json');
+  const config = falseRateTestConfig();
+  const kmPerBin = 299792.458 / 2400000;
+  let currentNow = 1700000000000;
+  const adsbSource = {
+    get: async () => ({
+      a1b2c3: {
+        timestamp: currentNow / 1000, hex: 'a1b2c3', flight: 'UAL123', t: 'B77W',
+        delay: 12.5, doppler: 85.0, frequency_hz: 509e6,
+        position: {latitude: 40.25, longitude: -78.7, altitude_geom_ft: 32000, category: 'A5'},
+        geometry: {bearing_deg_true: 45.0, elevation_deg: 12.0, ground_range_km: 38.0,
+          slant_range_km: 39.2, transmitter_range_km: 42.0},
+        provenance: {observation_time_offset_s: 0, projection_model: 'identity'}
+      }
+    })
+  };
+  const makeStats = () => new EvidenceStatistics(config, adsbSource, {
+    filename, now: () => currentNow, timingPolicy: 'provisional',
+    setIntervalFn: () => null, clearIntervalFn: () => {}
+  });
+  let stats = makeStats();
+  try {
+    for (let i = 0; i < 20; ++i) {
+      currentNow += 500;
+      const trackData = [{id: 101, state: 'ACTIVE', measured: true, n: i + 3,
+        delay: 12.5 / kmPerBin, doppler: 85.0}];
+      if (i >= 5 && i < 10) {
+        trackData.push({id: 999, state: 'ACTIVE', measured: true, n: 4,
+          delay: 30.0 / kmPerBin, doppler: -140.0});
+      }
+      stats.acceptTracker({timestamp: currentNow, data: trackData});
+      stats.acceptDetection({timestamp: currentNow, delay: [12.5], doppler: [85.0], snr: [16.5]});
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    // Exercise eviction into archived (> MAX_FINALIZED_TRACKS = 1000) on the same siteKey
+    for (let i = 0; i < 1005; ++i) {
+      currentNow += 4000;
+      stats.acceptTracker({timestamp: currentNow, data: [
+        {id: 2000 + i, state: 'ACTIVE', measured: true, n: 3, delay: 28.0 / kmPerBin, doppler: -120.0}
+      ]});
+    }
+    const beforeStatus = stats.status().false_rates;
+    const beforeLive = stats.liveStatus().false_rates;
+    assert.equal(stats.state.trackPopulation.siteKey, stats.key);
+    assert.ok(stats.state.trackPopulation.archived.unassociated > 0, 'evicted tracks must archive');
+    assert.equal(beforeStatus.observed_tracker_cpis, 1025);
+    assert.equal(beforeStatus.unassociated_tracks, 1006);
+    assert.deepEqual(beforeLive, beforeStatus, 'liveStatus and status must report identical archived-inclusive false_rates');
+    stats.close();
+
+    // Restart on identical config/siteKey after a gap
+    currentNow += 60000;
+    stats = makeStats();
+    const afterStatus = stats.status().false_rates;
+    const afterLive = stats.liveStatus().false_rates;
+    assert.equal(afterStatus.observed_tracker_cpis, beforeStatus.observed_tracker_cpis);
+    assert.equal(afterStatus.unassociated_tracks, beforeStatus.unassociated_tracks);
+    assert.equal(afterStatus.false_tracks_per_100_cpis, beforeStatus.false_tracks_per_100_cpis);
+    assert.equal(afterStatus.false_tracks_per_hour, beforeStatus.false_tracks_per_hour);
+    assert.equal(afterStatus.mtbft_seconds, beforeStatus.mtbft_seconds);
+    assert.deepEqual(afterLive, afterStatus);
+
+    // 25 quiet CPIs after restart smoothly reduce rate without spiking
+    for (let i = 0; i < 25; ++i) {
+      currentNow += 500;
+      stats.acceptTracker({timestamp: currentNow, data: []});
+    }
+    const steady = stats.liveStatus().false_rates;
+    assert.equal(steady.observed_tracker_cpis, 1050);
+    assert.equal(steady.unassociated_tracks, 1006);
+    assert.ok(Math.abs(steady.false_tracks_per_100_cpis - (1006 / 1050) * 100) < 1e-9);
+    assert.ok(Math.abs(steady.mtbft_seconds - (525 / 1006)) < 1e-9);
+  } finally {
+    stats.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('false_rates resets numerator and denominator together on siteKey/config change without spiking', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-false-rates-sitekey-'));
+  const filename = path.join(dir, 'stats.json');
+  const kmPerBin = 299792.458 / 2400000;
+  let currentNow = 1700000000000;
+  const adsbSource = {get: async () => ({})};
+  const open = cfg => new EvidenceStatistics(cfg, adsbSource, {
+    filename, now: () => currentNow, timingPolicy: 'provisional',
+    setIntervalFn: () => null, clearIntervalFn: () => {}
+  });
+  let stats = open(falseRateTestConfig({tracker: {enable: true, initiate: {M: 3, N: 6}}}));
+  try {
+    // Accumulate 25 unassociated tracks over 100 CPIs under siteKey A
+    for (let i = 0; i < 25; ++i) {
+      currentNow += 4000;
+      stats.acceptTracker({timestamp: currentNow, data: [
+        {id: 500 + i, state: 'ACTIVE', measured: true, n: 3, delay: 25.0 / kmPerBin, doppler: -90.0}
+      ]});
+      for (let j = 0; j < 3; ++j) {
+        currentNow += 500;
+        stats.acceptTracker({timestamp: currentNow, data: []});
+      }
+    }
+    const keyA = stats.key;
+    assert.equal(stats.status().false_rates.unassociated_tracks, 25);
+    assert.equal(stats.status().false_rates.observed_tracker_cpis, 100);
+    stats.close();
+
+    // Change tracker M (changes siteKey while keeping scoreContractHash unchanged)
+    currentNow += 10000;
+    stats = open(falseRateTestConfig({tracker: {enable: true, initiate: {M: 4, N: 6}}}));
+    assert.notEqual(stats.key, keyA);
+    assert.equal(stats.state.trackPopulation.siteKey, stats.key);
+    assert.equal(stats.status().false_rates.observed_tracker_cpis, 0);
+    assert.equal(stats.status().false_rates.unassociated_tracks, 0);
+    assert.equal(stats.status().false_rates.false_tracks_per_100_cpis, null);
+    assert.equal(stats.liveStatus().false_rates.false_tracks_per_100_cpis, null);
+
+    // Feed 10 CPIs with 1 unassociated track under siteKey B -> exact 10/100 CPIs, never 260/100 CPIs
+    for (let i = 0; i < 10; ++i) {
+      currentNow += 500;
+      stats.acceptTracker({timestamp: currentNow, data: i === 0 ? [
+        {id: 900, state: 'ACTIVE', measured: true, n: 4, delay: 20.0 / kmPerBin, doppler: 110.0}
+      ] : []});
+    }
+    for (const view of [stats.status().false_rates, stats.liveStatus().false_rates]) {
+      assert.equal(view.observed_tracker_cpis, 10);
+      assert.equal(view.unassociated_tracks, 1);
+      assert.equal(view.false_tracks_per_100_cpis, 10);
+      assert.equal(view.false_tracks_per_hour, 720);
+      assert.equal(view.mtbft_seconds, 5);
+    }
+  } finally {
+    stats.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('false_rates fails safe without spiking on legacy persisted files missing trackPopulation.siteKey or falseAlarmLedger', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-false-rates-legacy-'));
+  const filename = path.join(dir, 'stats.json');
+  const config = falseRateTestConfig();
+  const kmPerBin = 299792.458 / 2400000;
+  let currentNow = 1700000000000;
+  const adsbSource = {get: async () => ({})};
+  const open = () => new EvidenceStatistics(config, adsbSource, {
+    filename, now: () => currentNow, timingPolicy: 'provisional',
+    setIntervalFn: () => null, clearIntervalFn: () => {}
+  });
+  let stats = open();
+  try {
+    for (let i = 0; i < 10; ++i) {
+      currentNow += 4000;
+      stats.acceptTracker({timestamp: currentNow, data: [
+        {id: 100 + i, state: 'ACTIVE', measured: true, n: 3, delay: 22.0 / kmPerBin, doppler: 75.0}
+      ]});
+    }
+    stats.close();
+
+    // Case 1: v0.1.55-style persisted JSON — matching falseAlarmLedger.siteKey with small post-restart CPIs,
+    // but legacy trackPopulation missing siteKey and carrying multi-day archived tracks.
+    const v0155Disk = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    delete v0155Disk.trackPopulation.siteKey;
+    v0155Disk.trackPopulation.archived = {total: 500, associated: 200, unassociated: 300};
+    v0155Disk.falseAlarmLedger.trackerCpis = 20;
+    v0155Disk.falseAlarmLedger.observedTrackerSeconds = 10;
+    fs.writeFileSync(filename, JSON.stringify(v0155Disk));
+
+    stats = open();
+    assert.equal(stats.state.error, null);
+    assert.equal(stats.state.trackPopulation.siteKey, stats.key);
+    assert.equal(stats.status().false_rates.observed_tracker_cpis, 0);
+    assert.equal(stats.status().false_rates.unassociated_tracks, 0);
+    assert.equal(stats.status().false_rates.false_tracks_per_100_cpis, null);
+    for (let i = 0; i < 10; ++i) {
+      currentNow += 500;
+      stats.acceptTracker({timestamp: currentNow, data: i === 0 ? [
+        {id: 777, state: 'ACTIVE', measured: true, n: 3, delay: 18.0 / kmPerBin, doppler: -60.0}
+      ] : []});
+    }
+    assert.equal(stats.status().false_rates.false_tracks_per_100_cpis, 10);
+    assert.equal(stats.liveStatus().false_rates.false_tracks_per_100_cpis, 10);
+    assert.equal(stats.status().false_rates.mtbft_seconds, 5);
+    stats.close();
+
+    // After migrating and persisting, the next restart preserves continuity
+    stats = open();
+    assert.equal(stats.status().false_rates.observed_tracker_cpis, 10);
+    assert.equal(stats.status().false_rates.unassociated_tracks, 1);
+    assert.equal(stats.status().false_rates.false_tracks_per_100_cpis, 10);
+    stats.close();
+
+    // Case 2: Pre-falseAlarmLedger legacy JSON (missing falseAlarmLedger, legacy trackPopulation)
+    const preLedgerDisk = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    delete preLedgerDisk.falseAlarmLedger;
+    delete preLedgerDisk.trackPopulation.siteKey;
+    preLedgerDisk.trackPopulation.archived = {total: 400, associated: 150, unassociated: 250};
+    fs.writeFileSync(filename, JSON.stringify(preLedgerDisk));
+
+    stats = open();
+    assert.equal(stats.state.error, null);
+    assert.equal(stats.status().false_rates.observed_tracker_cpis, 0);
+    assert.equal(stats.status().false_rates.unassociated_tracks, 0);
+    assert.equal(stats.status().false_rates.false_tracks_per_100_cpis, null);
+    stats.close();
+
+    // Case 3: Missing falseAlarmLedger while trackPopulation has matching siteKey -> still resets both together
+    const missingLedgerDisk = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    delete missingLedgerDisk.falseAlarmLedger;
+    missingLedgerDisk.trackPopulation.archived = {total: 100, associated: 20, unassociated: 80};
+    fs.writeFileSync(filename, JSON.stringify(missingLedgerDisk));
+
+    stats = open();
+    assert.equal(stats.state.error, null);
+    assert.equal(stats.status().false_rates.observed_tracker_cpis, 0);
+    assert.equal(stats.status().false_rates.unassociated_tracks, 0);
+  } finally {
+    stats.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
