@@ -27513,6 +27513,46 @@
           180605
         ]
       }
+    },
+    {
+      "owner": "build-release (verify-release-soak.py public-log and provenance redaction)",
+      "purpose": "Read soak_receipt directly from GITHUB_EVENT_PATH without workflow env interpolation, emit a strictly allowlisted digest-only public soakAttestation in release-soak-provenance.json, and enforce a fixed-message no-chaining failure boundary around raw private receipt parsing and validation.",
+      "rejected_reuse": "Rejected passing soak_receipt via workflow step env, embedding raw soakEvidence/bindingJson in public release-soak-provenance.json, or letting stdlib/nested parse exceptions echo private receipt fields.",
+      "cleanup_plan": "Maintain exact measured ceilings with sealed adjustment chain intact; keep raw soakEvidence and raw receipt exceptions permanently excluded from public release logs and assets.",
+      "changes": {
+        "context_characters:build-release": [
+          727080,
+          732168
+        ],
+        "context_characters:production": [
+          12108648,
+          12113736
+        ],
+        "context_dynamic:build-release": [
+          170,
+          174
+        ],
+        "context_lines:build-release": [
+          14216,
+          14313
+        ],
+        "context_lines:production": [
+          231703,
+          231800
+        ],
+        "context_tokens:build-release": [
+          180605,
+          181566
+        ],
+        "context_tokens:production": [
+          3036526,
+          3037487
+        ],
+        "lines:script": [
+          31723,
+          31820
+        ]
+      }
     }
   ]
 }
