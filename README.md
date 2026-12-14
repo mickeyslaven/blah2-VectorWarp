@@ -5,7 +5,9 @@
 > **THIS IS A DEVELOPMENT BUILD. EXPECT BUGS AND REPORT VIA GITHUB ISSUES PLEASE AND THANK YOU!**
 
 VectorWarp is an open-source passive-radar application for Linux and macOS. It
-supports KrakenSDR, Ettus USRP/UHD, HackRF, and SDRplay receivers. Its browser
+supports KrakenSDR (5 channels), Ettus USRP/UHD, HackRF, SDRplay RSPduo, and
+Dragon Labs CR-8 (8 channels) — experimental support. Please contact the
+VectorWarp developers if you encounter any issues. Its browser
 interface provides live range–Doppler maps, radar tracking, bearing estimates,
 recording, replay, receiver setup, and a 3D airspace map.
 
@@ -30,7 +32,7 @@ recording, replay, receiver setup, and a 3D airspace map.
   48-bit float-float emulated precision (`ff_*`) for full-GPU coherent and
   noncoherent 8-CPI pipelines (reference/ATSC remodulation, clutter
   cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded GPU-downsampled
-  presentation delay–Doppler maps under ABI21), with automatic CPU fallback.
+  presentation delay–Doppler maps under ABI22), with automatic CPU fallback.
 - Dedicated ATSC 1.0 station lanes supporting live `pilot_aided` (default under
   `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
   `output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU.
@@ -42,15 +44,16 @@ recording, replay, receiver setup, and a 3D airspace map.
 
 ### Arrays and receivers
 
-- Coherent 2–8 channel array support.
+- Coherent multi-channel array support: five-channel KrakenSDR Suite V2 (2–5 channels) and Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.
 - Visual array designer for circular, linear, cross, dedicated-reference, and
   custom layouts.
 - Clickable antenna roles, channel mapping, measured positions, and ideal
   frequency-based spacing in one view.
 - Automatic gain or automatic gain per channel, with the selected values shown
   in Settings.
-- KrakenSDR Suite V2, Ettus USRP/UHD including B210, dual HackRF, and SDRplay
-  RSPduo support.
+- KrakenSDR Suite V2 (5 channels), Ettus USRP/UHD including B210, dual HackRF,
+  SDRplay RSPduo, and Dragon Labs CR-8 (8 channels) — experimental support.
+  Please contact the VectorWarp developers if you encounter any issues.
 - Receiver discovery and guided setup that saves each step as it is completed.
 
 ### Live aircraft and maps
@@ -95,7 +98,7 @@ recording, replay, receiver setup, and a 3D airspace map.
 
 ## Current development highlights
 
-Current development builds (`v0.1.54` series) include:
+Current development builds (`v0.1.55` series) include:
 
 - **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
@@ -106,7 +109,7 @@ Current development builds (`v0.1.54` series) include:
   (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
   (`blah2-gpu-resident-vulkan.so`).
 - **Full-GPU canonical coherent and noncoherent pipelines with bounded
-  presentation delay–Doppler maps (ABI21):** both coherent
+  presentation delay–Doppler maps (ABI22):** both coherent
   (`phase_coherent: true`) and noncoherent (`phase_coherent: false`) canonical
   8-CPI pipelines (`gpu-resident` or `auto`) run fully GPU-resident in both live
   operation and normal interactive UI file replay through reference/ATSC

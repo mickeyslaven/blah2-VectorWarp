@@ -394,4 +394,205 @@ const sanitizedHackrf = status({...hackrfLive,
     pairing: {...hackrfHealth.pairing, injected: '<script>'}}});
 assert.equal(sanitizedHackrf.valid, true);
 assert.equal(Object.hasOwn(sanitizedHackrf.value.receiverHealth.pairing, 'injected'), false);
+
+// Dragon Labs CR-8 native live/replay status & strict receipt validation.
+const cr8Notice = 'Dragon Labs CR-8 (8 channels) \u2014 experimental support. Please contact the VectorWarp developers if you encounter any issues.';
+const cr8StartupBase = {
+  schema: 'vectorwarp-cr8-startup-receipt-v1',
+  receiver: 'Cr8',
+  label: 'Dragon Labs CR-8',
+  backend: 'libdlcr',
+  notice: cr8Notice,
+  experimental: true,
+  hardwareQualified: false,
+  binding: 'cr8-host-preview',
+  serial: 'DLCR00001234',
+  channels: 8,
+  requestedFrequencyHz: 551000000,
+  configuredSampleRateHz: 12500000,
+  headerDeclaredSampleRateHz: 12500000,
+  sampleRateReadbackAvailable: false,
+  clockSource: 'internal',
+  coherentModeRequested: true,
+  calibrationRequested: true,
+  calibrationVerified: false,
+  calibrationCaveat: 'libdlcr v0.3.0 dlcr_calibrate() contains an unimplemented TODO; driver return code 0 does not verify hardware phase calibration',
+  continuityAttested: false,
+  continuityCaveat: 'libdlcr v0.3.0 callback_worker hardcodes drops=0 and decode_worker ignores packet bid; drops==0 does not attest lossless delivery',
+  gainReadbackAvailable: false,
+  useStageGains: false,
+  gain: 20,
+  callbackBufferSamples: 87040,
+  devInfoAvailable: false
+};
+const cr8StartupStageWithDevInfo = {
+  ...cr8StartupBase,
+  clockSource: 'external',
+  useStageGains: true,
+  gainLna: 10,
+  gainMixer: 8,
+  gainVga: 6,
+  devInfoAvailable: true,
+  hardwareVersion: {major: 1, minor: 2},
+  firmwareVersion: {major: 0, minor: 3, build: 42}
+};
+delete cr8StartupStageWithDevInfo.gain;
+
+const cr8HealthBase = {
+  schema: 'vectorwarp-cr8-health-v1',
+  receiver: 'Cr8',
+  experimental: true,
+  hardwareQualified: false,
+  running: true,
+  callbacksReceived: 12,
+  samplesReceivedPerChannel: 1044480,
+  samplesPublishedPerChannel: 1044480,
+  driverReportedDrops: 0,
+  ringOverflows: 0,
+  fifoOverflows: 0,
+  malformedCallbacks: 0,
+  callbackExceptions: 0,
+  retuneStaleDropped: 0,
+  discontinuities: 0,
+  retunes: 0,
+  resets: 0,
+  currentEpoch: 1,
+  continuityAttested: false,
+  calibrationVerified: false
+};
+const cr8Live = {
+  ...replay,
+  input: 'live',
+  receiver: 'Cr8',
+  state: 'live',
+  file: '',
+  frequency: 551000000,
+  sampleRate: 12500000,
+  receiverStartup: cr8StartupBase,
+  receiverHealth: cr8HealthBase
+};
+const cr8Replay = {
+  ...replay,
+  input: 'replay',
+  receiver: 'Cr8',
+  state: 'playing',
+  frequency: 551000000,
+  sampleRate: 12500000
+};
+assert.deepEqual(status(cr8Live).value.receiverStartup, cr8StartupBase);
+assert.deepEqual(status(cr8Live).value.receiverHealth, cr8HealthBase);
+assert.deepEqual(
+  status({...cr8Live, receiverStartup: cr8StartupStageWithDevInfo}).value.receiverStartup,
+  cr8StartupStageWithDevInfo
+);
+// Retune updates startup receipt requestedFrequencyHz independently of initial Capture::fc,
+// and Cr8::telemetry() reads samplesReceived_/samplesPublished_ with independent relaxed atomics.
+assert.equal(
+  status({...cr8Live, receiverStartup: {...cr8StartupBase, requestedFrequencyHz: 600000000}}).valid,
+  true,
+  'Valid retuned CR-8 startup frequency must be accepted across retune boundary'
+);
+assert.equal(
+  status({...cr8Live, receiverHealth: {...cr8HealthBase, samplesReceivedPerChannel: 100,
+    samplesPublishedPerChannel: 187040}}).valid,
+  true,
+  'Transient relaxed-atomic CR-8 health snapshot with published > received must not 422'
+);
+// Absent optional receipts remain valid for live states (pre-device/stopped/error) and replay.
+for (const liveState of [
+  {...cr8Live, receiverStartup: undefined, receiverHealth: undefined},
+  {...cr8Live, state: 'stopped', receiverStartup: undefined, receiverHealth: undefined},
+  {...cr8Live, state: 'error', error: 'simulated open failure', receiverStartup: undefined, receiverHealth: undefined},
+  {...cr8Live, receiverHealth: undefined},
+  {...cr8Live, receiverStartup: undefined},
+  {...cr8Live, state: 'stopped', receiverHealth: {...cr8HealthBase, running: false, samplesPublishedPerChannel: 870400}}
+]) assert.equal(status(liveState).valid, true, JSON.stringify(liveState));
+for (const replayState of ['loading', 'playing', 'paused', 'draining', 'complete', 'stopped']) {
+  const checked = status({...cr8Replay, state: replayState});
+  assert.equal(checked.valid, true, `Cr8 replay state ${replayState} must be valid`);
+  assert.equal(checked.value.receiver, 'Cr8');
+  assert.equal(Object.hasOwn(checked.value, 'receiverStartup'), false);
+  assert.equal(Object.hasOwn(checked.value, 'receiverHealth'), false);
+}
+assert.equal(status({...cr8Replay, state: 'error', error: 'replay EOF error'}).valid, true);
+// Replay must reject live CR-8 receipts.
+assert.equal(status({...cr8Replay, receiverStartup: cr8StartupBase}).valid, false);
+assert.equal(status({...cr8Replay, receiverHealth: cr8HealthBase}).valid, false);
+// Cross-receiver isolation: RspDuo/Usrp/HackRF receipts rejected under Cr8 and vice versa.
+assert.equal(status({...cr8Live, receiverStartup: startup}).valid, false);
+assert.equal(status({...cr8Live, receiverHealth: health}).valid, false);
+assert.equal(status({...live, receiverStartup: cr8StartupBase}).valid, false);
+assert.equal(status({...live, receiverHealth: cr8HealthBase}).valid, false);
+assert.equal(status({...usrpLive, receiverStartup: cr8StartupBase}).valid, false);
+assert.equal(status({...usrpLive, receiverHealth: cr8HealthBase}).valid, false);
+assert.equal(status({...hackrfLive, receiverStartup: cr8StartupBase}).valid, false);
+assert.equal(status({...hackrfLive, receiverHealth: cr8HealthBase}).valid, false);
+assert.equal(status({...live, receiver: 'Kraken', receiverStartup: cr8StartupBase}).valid, false);
+assert.equal(status({...live, receiver: 'Kraken', receiverHealth: cr8HealthBase}).valid, false);
+// Strict CR-8 startup type/range/invariant/unknown-key rejections.
+for (const badStartup of [
+  null,
+  'not-an-object',
+  {...cr8StartupBase, schema: 'vectorwarp-cr8-startup-receipt-v2'},
+  {...cr8StartupBase, receiver: 'RspDuo'},
+  {...cr8StartupBase, label: 'KrakenSDR'},
+  {...cr8StartupBase, backend: 'heimdall'},
+  {...cr8StartupBase, experimental: false},
+  {...cr8StartupBase, hardwareQualified: true},
+  {...cr8StartupBase, sampleRateReadbackAvailable: true},
+  {...cr8StartupBase, calibrationVerified: true},
+  {...cr8StartupBase, continuityAttested: true},
+  {...cr8StartupBase, gainReadbackAvailable: true},
+  {...cr8StartupBase, notice: 'Production certified'},
+  {...cr8StartupBase, binding: ''},
+  {...cr8StartupBase, serial: '12345678901234567'},
+  {...cr8StartupBase, channels: 1},
+  {...cr8StartupBase, channels: 9},
+  {...cr8StartupBase, channels: 4.5},
+  {...cr8StartupBase, requestedFrequencyHz: 24999999},
+  {...cr8StartupBase, requestedFrequencyHz: 1750000001},
+  {...cr8StartupBase, configuredSampleRateHz: 25000000},
+  {...cr8StartupBase, headerDeclaredSampleRateHz: 2000000},
+  {...cr8StartupBase, clockSource: 'gpsdo'},
+  {...cr8StartupBase, coherentModeRequested: false},
+  {...cr8StartupBase, calibrationRequested: false},
+  {...cr8StartupBase, calibrationCaveat: ''},
+  {...cr8StartupBase, continuityCaveat: ''},
+  {...cr8StartupBase, gain: -1},
+  {...cr8StartupBase, gain: 45},
+  {...cr8StartupBase, gainLna: 5},
+  {...cr8StartupStageWithDevInfo, gain: 20},
+  {...cr8StartupStageWithDevInfo, gainLna: 15},
+  {...cr8StartupStageWithDevInfo, gainMixer: 16},
+  {...cr8StartupStageWithDevInfo, gainVga: -1},
+  {...cr8StartupBase, callbackBufferSamples: 0},
+  {...cr8StartupBase, devInfoAvailable: true},
+  {...cr8StartupBase, hardwareVersion: {major: 1, minor: 0}},
+  {...cr8StartupStageWithDevInfo, hardwareVersion: {major: 1, minor: 0, extra: 2}},
+  {...cr8StartupStageWithDevInfo, hardwareVersion: {major: 256, minor: 0}},
+  {...cr8StartupStageWithDevInfo, firmwareVersion: {major: 0, minor: 3, build: 256}},
+  {...cr8StartupStageWithDevInfo, firmwareVersion: {major: 0, minor: 3, build: -1}},
+  {...cr8StartupBase, unknownField: 123}
+]) assert.equal(status({...cr8Live, receiverStartup: badStartup}).valid, false,
+  `Invalid Cr8 startup must fail: ${JSON.stringify(badStartup)}`);
+// Strict CR-8 health type/range/invariant/unknown-key rejections.
+const missingHealthCounter = {...cr8HealthBase};
+delete missingHealthCounter.currentEpoch;
+for (const badHealth of [
+  null,
+  [],
+  {...cr8HealthBase, schema: 'vectorwarp-cr8-health-v2'},
+  {...cr8HealthBase, receiver: 'RspDuo'},
+  {...cr8HealthBase, experimental: false},
+  {...cr8HealthBase, hardwareQualified: true},
+  {...cr8HealthBase, continuityAttested: true},
+  {...cr8HealthBase, calibrationVerified: true},
+  {...cr8HealthBase, running: 'true'},
+  {...cr8HealthBase, callbacksReceived: -1},
+  {...cr8HealthBase, driverReportedDrops: 1.5},
+  missingHealthCounter,
+  {...cr8HealthBase, unexpectedKey: true}
+]) assert.equal(status({...cr8Live, receiverHealth: badHealth}).valid, false,
+  `Invalid Cr8 health must fail: ${JSON.stringify(badHealth)}`);
+
 console.log('Processor status validation and freshness tests passed.');

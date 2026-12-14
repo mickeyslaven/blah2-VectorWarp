@@ -1,4 +1,5 @@
 #include "FloatFloatShader.h"
+#include "SharedSourceTrace.private.h"
 // Private Vulkan primitives and resident arithmetic shared by the qualified
 // resident and FP32 wideband modules. The portable radar module has its own
 // canonical factory in src/process/ambiguity/VulkanBackend.cpp.
@@ -195,6 +196,7 @@ void checkFft(VkFFTResult result) {
 struct Instance {
   VkInstance handle = VK_NULL_HANDLE;
   bool diagnosticProperties = false;
+  bool hasProperties2 = false;
   explicit Instance(bool diagnostic = false) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "blah2";
@@ -221,6 +223,7 @@ struct Instance {
     const char* properties = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
     if (supports(properties)) {
       enabled.push_back(properties);
+      hasProperties2 = true;
       diagnosticProperties = diagnostic;
     }
 #ifdef VK_KHR_portability_enumeration
@@ -331,6 +334,13 @@ struct Context {
   bool cafRingStrictFloat64=false,cafRingFloat64 = false;
   bool cafRingPortableFloat32 = false;
   bool verifiedFma = false, verifiedFmaExactOps = false, verifiedFmaProbed = false;
+  bool verifiedWidebandFold = false, verifiedWidebandFoldExactOps = false, verifiedWidebandFoldProbed = false;
+  bool conditionalRendering = false;
+  bool pipelineStatisticsQuery = false;
+#ifdef VK_EXT_conditional_rendering
+  PFN_vkCmdBeginConditionalRenderingEXT cmdBeginConditionalRendering = nullptr;
+  PFN_vkCmdEndConditionalRenderingEXT cmdEndConditionalRendering = nullptr;
+#endif
   gpu_memory::Properties memProps{};
   gpu_memory::MemoryTopology topology{};
   blah2_vk_quarantine::ContextQuarantine quarantine;
@@ -355,8 +365,17 @@ struct Context {
       supportedFeatures=supported;
       if (arithmetic == Arithmetic::fp64 && !supported.shaderFloat64)
         throw std::runtime_error("GPU_NATIVE_UNSUPPORTED shaderFloat64=0");
+      auto envEq1 = [](const char* key) {
+        const char* v = std::getenv(key);
+        return v && v[0] == '1' && v[1] == '\0';
+      };
+      [[maybe_unused]] const bool wantEarlySelect = envEq1("VW_OPT_SPARSE_EARLY_SELECT");
+      const bool wantEarlyVerify = envEq1("VW_OPT_SPARSE_EARLY_VERIFY");
       VkPhysicalDeviceFeatures enabled{};
       enabled.shaderFloat64 = arithmetic == Arithmetic::fp64 ? VK_TRUE : VK_FALSE;
+      enabled.pipelineStatisticsQuery =
+        (wantEarlyVerify && supported.pipelineStatisticsQuery) ? VK_TRUE : VK_FALSE;
+      pipelineStatisticsQuery = (enabled.pipelineStatisticsQuery == VK_TRUE);
       residentReductionFloat64Enabled = true;
       info.pEnabledFeatures = &enabled;
       uint32_t families = 0;
@@ -377,7 +396,7 @@ struct Context {
       // The extension name is stable even in SDKs that gate the beta feature
       // structs. We use no optional subset features and need no beta headers.
       const char* portabilityExtension = "VK_KHR_portability_subset";
-      std::array<const char*, 3> selectedExtensions{};
+      std::array<const char*, 4> selectedExtensions{};
       uint32_t selectedCount=0;
       if (std::any_of(extensions.begin(),extensions.end(),[&](const auto& ext){
         return std::strcmp(ext.extensionName,portabilityExtension)==0;
@@ -401,6 +420,37 @@ struct Context {
         if (cafRingPortableFloat32)
           selectedExtensions[selectedCount++]=VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
       }
+#ifdef VK_EXT_conditional_rendering
+      VkPhysicalDeviceConditionalRenderingFeaturesEXT condFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
+      bool enableConditionalRendering = false;
+      uint32_t conditionalExtIndex = UINT32_MAX;
+      if (wantEarlySelect) {
+        auto getFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+          vkGetInstanceProcAddr(instance->handle, "vkGetPhysicalDeviceFeatures2"));
+        if (!getFeats2) getFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+          vkGetInstanceProcAddr(instance->handle, "vkGetPhysicalDeviceFeatures2KHR"));
+        const bool supportsFeats2 = getFeats2 &&
+          (candidate.properties.apiVersion >= VK_API_VERSION_1_1 || instance->hasProperties2);
+        if (supportsFeats2 && selectedCount < selectedExtensions.size() &&
+            std::any_of(extensions.begin(), extensions.end(), [](const auto& ext) {
+              return std::strcmp(ext.extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) == 0;
+            })) {
+          VkPhysicalDeviceFeatures2 feats2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+          feats2.pNext = &condFeatures;
+          getFeats2(candidate.physical, &feats2);
+          if (condFeatures.conditionalRendering == VK_TRUE) {
+            conditionalExtIndex = selectedCount;
+            selectedExtensions[selectedCount++] = VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
+            condFeatures.pNext = const_cast<void*>(info.pNext);
+            condFeatures.conditionalRendering = VK_TRUE;
+            condFeatures.inheritedConditionalRendering = VK_FALSE;
+            info.pNext = &condFeatures;
+            enableConditionalRendering = true;
+          }
+        }
+      }
+#endif
 #ifdef VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME
       VkDeviceQueueGlobalPriorityCreateInfoKHR globalPriorityInfo{
         VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR};
@@ -433,7 +483,37 @@ struct Context {
         createResult = vkCreateDevice(candidate.physical, &info, nullptr, &device);
       }
 #endif
+#ifdef VK_EXT_conditional_rendering
+      if (createResult != VK_SUCCESS && (enableConditionalRendering || pipelineStatisticsQuery)) {
+        // Fall back cleanly to the baseline device feature/extension set.
+        if (enableConditionalRendering) {
+          info.pNext = condFeatures.pNext;
+          if (conditionalExtIndex < selectedCount) {
+            for (uint32_t j = conditionalExtIndex + 1u; j < selectedCount; ++j) {
+              selectedExtensions[j - 1u] = selectedExtensions[j];
+            }
+            --selectedCount;
+            info.enabledExtensionCount = selectedCount;
+            info.ppEnabledExtensionNames = selectedCount ? selectedExtensions.data() : nullptr;
+          }
+          enableConditionalRendering = false;
+        }
+        enabled.pipelineStatisticsQuery = VK_FALSE;
+        pipelineStatisticsQuery = false;
+        createResult = vkCreateDevice(candidate.physical, &info, nullptr, &device);
+      }
+#endif
       check(createResult, "device initialization");
+#ifdef VK_EXT_conditional_rendering
+      if (enableConditionalRendering) {
+        cmdBeginConditionalRendering = reinterpret_cast<PFN_vkCmdBeginConditionalRenderingEXT>(
+          vkGetDeviceProcAddr(device, "vkCmdBeginConditionalRenderingEXT"));
+        cmdEndConditionalRendering = reinterpret_cast<PFN_vkCmdEndConditionalRenderingEXT>(
+          vkGetDeviceProcAddr(device, "vkCmdEndConditionalRenderingEXT"));
+        conditionalRendering = (cmdBeginConditionalRendering != nullptr &&
+                                cmdEndConditionalRendering != nullptr);
+      }
+#endif
       VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
       if (supportsProps2) {
         VkPhysicalDeviceProperties2 identified{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -456,7 +536,9 @@ struct Context {
         <<" shader_float64="<<(supported.shaderFloat64?1:0)
         <<" arithmetic="<<(arithmetic==Arithmetic::fp64?"fp64":"fp32")
         <<" queue="<<candidate.queue<<" timestamp_valid_bits="<<timestampValidBits
-        <<" timestamp_period_ns="<<candidate.properties.limits.timestampPeriod<<'\n';
+        <<" timestamp_period_ns="<<candidate.properties.limits.timestampPeriod
+        <<" conditional_rendering="<<(conditionalRendering?1:0)
+        <<" pipeline_stats="<<(pipelineStatisticsQuery?1:0)<<'\n';
       {
         const auto properties = memoryProperties(candidate.physical, instance->handle, extensions);
         memProps = properties;
@@ -570,7 +652,7 @@ class ClutterPipeline {
   std::shared_ptr<Buffer> surveillance_;
   std::unique_ptr<Buffer> input_, correlations_, weightUpload_, output_;
   std::unique_ptr<gpu_native::Refinement> native_;
-  std::unique_ptr<Buffer> deferredStatus_;
+  std::unique_ptr<Buffer> deferredStatus_, deferredStatusReadback_;
   std::unique_ptr<gpu_native::Timestamps> timestamps_;
   bool frameReady_ = false, frameFailed_ = false, direct_ = false, resident_ = false;
   uint64_t generation_ = 0;
@@ -760,6 +842,8 @@ public:
     if(deferred) {
       if(!resident_)throw std::invalid_argument("Deferred native status requires resident clutter");
       deferredStatus_=std::make_unique<Buffer>(context,9*gpu_native::statusWords*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      deferredStatusReadback_=std::make_unique<Buffer>(context,9*gpu_native::statusWords*4,host,
+        coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     }
     native_=std::make_unique<gpu_native::Refinement>(context,samples_,bins_,channels_,
       *reference_,*correlations_,*estimate_,*surveillance_,*weightUpload_,deferred,lut);
@@ -898,6 +982,109 @@ public:
       throw std::logic_error("Deferred resident clutter batch invalid");
     enqueueDeferred(queue,owned,batch_,completedBatches_+1,active);
     ++completedBatches_;completedChannels_+=active;
+  }
+  bool hasDeferredStatus() const { return bool(deferredStatus_ && deferredStatusReadback_); }
+  void appendDeferredStatusReadback(VkCommandBuffer command) {
+    if(!deferredStatus_||!deferredStatusReadback_)
+      throw std::logic_error("Deferred native status readback unavailable");
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
+    VkBufferCopy copy{0,0,deferredStatus_->bytes};
+    vkCmdCopyBuffer(command,deferredStatus_->handle,deferredStatusReadback_->handle,1,&copy);
+  }
+  std::array<uint32_t,gpu_native::statusWords> readDeferredStatusSlot(uint32_t slot) {
+    if(!deferredStatusReadback_||slot>8)
+      throw std::logic_error("Deferred native status slot invalid");
+    const uint64_t off=uint64_t(slot)*gpu_native::statusWords*4;
+    deferredStatusReadback_->invalidate(off,gpu_native::statusWords*4);
+    std::array<uint32_t,gpu_native::statusWords> values{};
+    std::memcpy(values.data(),static_cast<const uint8_t*>(deferredStatusReadback_->mapped)+off,sizeof(values));
+    if(values[gpu_native::error]) {
+      std::ostringstream why;
+      why<<"GPU native precision guard code="<<values[gpu_native::error]
+        <<" device_phase="<<values[gpu_native::phase]<<" row="<<values[gpu_native::row]
+        <<" channel="<<values[gpu_native::channel];
+      throw ClutterRejected(why.str());
+    }
+    return values;
+  }
+  bool completeResidentDeferredReference() {
+    requireResident();
+    referenceEvidence_={};
+    batchEvidence_={};
+    try {
+      const auto status=readDeferredStatusSlot(0);
+      if(status[gpu_native::referenceBlocks]!=native_->blocks() || status[gpu_native::factorizations]!=1)
+        throw std::runtime_error("GPU-native reference coverage mismatch");
+      referenceEvidence_=status;
+      frameReady_=true;
+      context_.diagnostics.stream()<<std::setprecision(12)<<"GPU_NATIVE_REFERENCE frame="<<generation_
+        <<" samples="<<samples_<<" bins="<<bins_<<" fft="<<gpu_native::fft
+        <<" hop="<<native_->hop()<<" blocks="<<native_->blocks()
+        <<" device_reference_blocks="<<status[gpu_native::referenceBlocks]
+        <<" device_factorizations="<<status[gpu_native::factorizations]
+        <<" cpu_baseline_calls=0 cpu_solve_calls=0 gpu_timestamp_valid_bits="<<context_.timestampValidBits
+        <<" gpu_timestamp_period_ns="<<context_.candidate.properties.limits.timestampPeriod
+        <<" gpu_reference_ms="<<timestamps_->milliseconds(0)
+        <<" gpu_reference_corr_ms="<<timestamps_->milliseconds(1)
+        <<" gpu_factor_ms="<<timestamps_->milliseconds(2)<<'\n';
+      return true;
+    } catch(const ClutterRejected& error) { return rejectFrame(error,"reference",0,0); }
+      catch(const std::domain_error& error) { return rejectFrame(error,"reference",0,0); }
+      catch(...) { frameFailed_=true; endFrame(); throw; }
+  }
+  bool completeResidentDeferredBatch(uint32_t slotIndex,uint32_t firstChannel,uint32_t active,double wallMs) {
+    requireResident();
+    const size_t surveillanceCount=size_t(samples_)*active;
+    try {
+      const auto status=readDeferredStatusSlot(slotIndex+1);
+      if(status[gpu_native::baselineBlocks]!=active*native_->blocks() ||
+          status[gpu_native::residualSamples]!=surveillanceCount ||
+          status[gpu_native::mergeSamples]!=surveillanceCount ||
+          status[gpu_native::inputSamples]!=surveillanceCount ||
+          status[gpu_native::solves]!=2*active || status[gpu_native::weightFfts]!=2*active ||
+          status[gpu_native::activeChannels]!=active) {
+        std::ostringstream message;
+        message << "GPU-native batch coverage mismatch"
+          << " first_channel=" << firstChannel << " active=" << active
+          << " capacity=" << channels_
+          << " baseline_blocks=" << status[gpu_native::baselineBlocks]
+          << "/" << active*native_->blocks()
+          << " residual_samples=" << status[gpu_native::residualSamples]
+          << "/" << surveillanceCount
+          << " merge_samples=" << status[gpu_native::mergeSamples]
+          << "/" << surveillanceCount
+          << " input_samples=" << status[gpu_native::inputSamples]
+          << "/" << surveillanceCount
+          << " solves=" << status[gpu_native::solves] << "/" << 2*active
+          << " weight_ffts=" << status[gpu_native::weightFfts] << "/" << 2*active;
+        throw std::runtime_error(message.str());
+      }
+      context_.diagnostics.stream()<<std::setprecision(12)<<"GPU_NATIVE_BATCH frame="<<generation_
+        <<" first_channel="<<firstChannel<<" active_channels="<<active<<" capacity_channels="<<channels_
+        <<" device_baseline_blocks="<<status[gpu_native::baselineBlocks]
+        <<" device_residual_samples="<<status[gpu_native::residualSamples]
+        <<" device_merge_samples="<<status[gpu_native::mergeSamples]
+        <<" device_solves="<<status[gpu_native::solves]<<" device_weight_ffts="<<status[gpu_native::weightFfts]
+        <<" cpu_baseline_calls=0 cpu_solve_calls=0";
+      const char* names[]={"initial_corr","initial_solve","baseline","residual","residual_corr",
+        "correction_solve","correction_fir","merge","readback"};
+      for(uint32_t i=0;i<9;++i) context_.diagnostics.stream()<<" gpu_"<<names[i]<<"_ms="<<timestamps_->milliseconds(i+3);
+      if(slotIndex>=batchEvidence_.size())throw std::runtime_error("Native batch evidence overflow");
+      auto& evidence=batchEvidence_[slotIndex];
+      evidence.first=firstChannel;
+      evidence.active=active;
+      evidence.status=status;
+      evidence.hostMs=wallMs;
+      for(uint32_t i=0;i<9;++i)evidence.times[i]=timestamps_->observed(i+3);
+      context_.diagnostics.stream()<<" host_batch_ms="<<wallMs<<'\n';
+      return true;
+    } catch(const ClutterRejected& error) { return rejectFrame(error,"channel_batch",firstChannel,active); }
+      catch(const std::domain_error& error) { return rejectFrame(error,"channel_batch",firstChannel,active); }
+      catch(...) { frameFailed_=true; endFrame(); throw; }
   }
   void beginResidentDeferred() {
     requireResident();

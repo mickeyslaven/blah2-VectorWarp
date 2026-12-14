@@ -93,16 +93,47 @@ void main() {
 }
 )glsl";
 const std::string autoFftPass1 = common + R"glsl(
+#if defined(FIR_REFERENCE_INPUT)
+layout(binding=1) readonly buffer Reference { vec2 reference[]; };
+#else
 layout(binding=1) readonly buffer Src { vec4 src[]; };
+#endif
 layout(binding=2) writeonly buffer Dst { vec4 dst[]; };
 layout(binding=3) readonly buffer Twiddle { vec4 twiddle[]; };
+#if defined(FIR_WEIGHTED_INPUT)
+layout(binding=4) readonly buffer Weights { vec4 weights[]; };
+#endif
 shared vec4 tile[AUTO_R1][17];
+
+vec4 loadPass1(uint batch, uint bin) {
+#if defined(FIR_REFERENCE_INPUT)
+  // a=batches, b=first reference sample before history, c=history samples.
+  uint pos = p.b + batch * (CLUTTER_FFT - p.c) + bin;
+  vec2 value = (pos < p.c || pos - p.c >= uint(p.d))
+    ? vec2(0.0) : reference[pos - p.c];
+  return vec4(value.x, 0.0, value.y, 0.0);
+#elif defined(FIR_WEIGHTED_INPUT)
+  // a=batches, b=channel, c=reference spectrum offset.
+  if (p.b >= status[11]) return vec4(0.0);
+  return cff_mul(src[p.c + batch * CLUTTER_FFT + bin],
+                 weights[p.b * CLUTTER_FFT + bin]);
+#else
+  return src[batch * CLUTTER_FFT + bin];
+#endif
+}
+bool forwardPass1() {
+#if defined(FIR_REFERENCE_INPUT)
+  return true;
+#else
+  return p.d < 0;
+#endif
+}
 vec4 loadTw(uint m) {
   vec4 w = twiddle[m];
-  return p.d < 0 ? cff_conj(w) : w;
+  return forwardPass1() ? cff_conj(w) : w;
 }
 vec4 mulDi(vec4 z) {
-  return p.d < 0 ? vec4(z.z, z.w, -z.x, -z.y) : vec4(-z.z, -z.w, z.x, z.y);
+  return forwardPass1() ? vec4(z.z, z.w, -z.x, -z.y) : vec4(-z.z, -z.w, z.x, z.y);
 }
 void radix4Dif(uint i0, uint i1, uint i2, uint i3, uint col, uint twIdx, uint twStep) {
   vec4 x0 = tile[i0][col], x1 = tile[i1][col], x2 = tile[i2][col], x3 = tile[i3][col];
@@ -140,7 +171,7 @@ void main() {
   uint n2 = n2Base + col;
   uint bBase = b * CLUTTER_FFT;
   for (uint r = t; r < AUTO_R1; r += 8u) {
-    tile[r][col] = src[bBase + r * AUTO_R2 + n2];
+    tile[r][col] = loadPass1(b, r * AUTO_R2 + n2);
   }
   memoryBarrierShared(); barrier();
 #if AUTO_R1_VAL == 64
@@ -189,6 +220,14 @@ void main() {
 #endif
 }
 )glsl";
+enum class FirInput { reference, weighted };
+inline std::string firPass1(FirInput input) {
+  std::string source = autoFftPass1;
+  source.insert(source.find('\n') + 1u, input == FirInput::reference
+      ? "#define FIR_REFERENCE_INPUT\n" : "#define FIR_WEIGHTED_INPUT\n");
+  return source;
+}
+// p.b shifts only the output, in complex elements. Other callers pass zero.
 const std::string autoFftPass2 = common + R"glsl(
 layout(binding=1) readonly buffer Src { vec4 src[]; };
 layout(binding=2) writeonly buffer Dst { vec4 dst[]; };
@@ -261,10 +300,10 @@ void main() {
     vec4 is3 = mulDi(s3);
     uint m0 = (bf >> 2u) & 3u, m1 = bf & 3u;
     uint kBase = (m1 << 2u) | m0;
-    dst[bBase + k1 + AUTO_R1 * kBase]         = cff_add_sloppy(s0, s2);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_add_sloppy(s1, is3);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 32u)] = cff_sub_sloppy(s0, s2);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 48u)] = cff_sub_sloppy(s1, is3);
+    dst[p.b + bBase + k1 + AUTO_R1 * kBase]         = cff_add_sloppy(s0, s2);
+    dst[p.b + bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_add_sloppy(s1, is3);
+    dst[p.b + bBase + k1 + AUTO_R1 * (kBase | 32u)] = cff_sub_sloppy(s0, s2);
+    dst[p.b + bBase + k1 + AUTO_R1 * (kBase | 48u)] = cff_sub_sloppy(s1, is3);
   }
 #else
   radix4Dif(t, t + 8u, t + 16u, t + 24u, col, t, CLUTTER_FFT >> 5u);
@@ -280,8 +319,8 @@ void main() {
     vec4 x0 = tile[base][col], x1 = tile[base + 1u][col];
     uint m0 = (bf >> 2u) & 3u, m1 = bf & 3u;
     uint kBase = (m1 << 2u) | m0;
-    dst[bBase + k1 + AUTO_R1 * kBase]         = cff_add_sloppy(x0, x1);
-    dst[bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_sub_sloppy(x0, x1);
+    dst[p.b + bBase + k1 + AUTO_R1 * kBase]         = cff_add_sloppy(x0, x1);
+    dst[p.b + bBase + k1 + AUTO_R1 * (kBase | 16u)] = cff_sub_sloppy(x0, x1);
   }
 #endif
 }
@@ -776,27 +815,6 @@ void main() {
   if(ch<status[11] && j==0u) atomicAdd(status[9],1u);
 }
 )glsl";
-const std::string referencePack48 = common + R"glsl(
-layout(binding=1) readonly buffer Input { vec2 inputData[]; };
-layout(binding=2) writeonly buffer Work { vec4 work[]; };
-// count=valid*CLUTTER_FFT, a=N, b=B, c=hop, d=first block.
-void main() {
-  uint i=index1(); if(i>=p.count) return;
-  uint block=uint(p.d)+i/CLUTTER_FFT, j=i%CLUTTER_FFT;
-  uint pos=block*p.c+j, pad=p.b-1u;
-  vec2 value=(pos<pad || pos-pad>=p.a)?vec2(0.0):inputData[pos-pad];
-  work[i]=vec4(value.x,0.0,value.y,0.0);
-}
-)glsl";
-const std::string multiply48 = common + R"glsl(
-layout(binding=1) readonly buffer Weights { vec4 weights[]; };
-layout(binding=2) buffer Work { vec4 work[]; };
-// count=valid*CLUTTER_FFT, a=channel.
-void main() {
-  uint i=index1(); if(i>=p.count) return;
-  work[i]=(p.a<status[11])?cff_mul(work[i],weights[p.a*CLUTTER_FFT+i%CLUTTER_FFT]):vec4(0.0);
-}
-)glsl";
 const std::string residualAndCache48 = common + R"glsl(
 layout(binding=1) readonly buffer Work { vec4 work[]; };
 layout(binding=2) readonly buffer Initial { vec4 initial[]; };
@@ -972,9 +990,20 @@ class Refinement {
   static constexpr uint32_t directMaxBins = 64u;
   uint32_t samples_, bins_, channels_, fft_, tileBlocks_, solveMax_, hop_, blocks_;
   std::unique_ptr<Buffer> status_, statusReadback_, cache_, work_, autoScratch_, autoTwiddle_, suffix_, firstCircSpec_, lower_, solution_, initial_, weights_, baseline_, baselineLo_, autoCorr64_, autoSpec_, corr64_;
-  std::unique_ptr<NativePlan> workPlan_;
-  std::unique_ptr<Kernel> pack_, pack48_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, multiply_, residualFromWork_, cast_;
+  std::unique_ptr<NativePlan> workPlan_, cachePlan_, tailWorkPlan_;
+  std::unique_ptr<Kernel> pack_, packDirect_, factor_, solve_, solveRes_, solveResReduce_, weightsPack_, residualFromWork_, cast_;
+  static bool optEnabled(const char* name, bool defaultOn = false) {
+    return ::blah2::shippingOptEnabled(name, defaultOn);
+  }
   std::unique_ptr<Kernel> autoTwiddleInit_, autoPack_, autoPackSingle_, autoFftPass1_, autoFftPass2_, autoAccum_, autoAccumShift_, autoCollect_;
+  std::unique_ptr<Kernel> firReferencePass1_, firWeightedPass1_, firCachePass2_;
+  std::unique_ptr<Buffer> firCache_;
+  // This spectrum stays live across the residual solve. The FP32 correlation
+  // cache has another lifetime and cannot supply the float-float FIR.
+  static uint64_t retainedBytes(uint64_t bins, uint64_t elements) {
+    return optEnabled("VW_OPT_WH", false) && bins>directMaxBins && elements<=UINT32_MAX
+        ? elements*16u : 0u;
+  }
   std::unique_ptr<Kernel> firstCircPack_, firstCircSave_, corrPack_, corrAccum_, corrCollect_;
   std::unique_ptr<Kernel> circPack_, circMul_, circRes_, mergeBaselineAndWork_, residualDirect_, mergeDirect_;
   bool toeplitz_ = false, directFir_ = false;
@@ -1001,22 +1030,37 @@ class Refinement {
     VkBufferCopy wCopy{0, 0, uint64_t(channels_) * fft_ * 16};
     vkCmdCopyBuffer(command, work_->handle, weights_->handle, 1, &wCopy);
     transferToComputeBarrier(command);
-    for (uint32_t channel = 0; channel < channels_; ++channel)
-      for (uint32_t first = 0; first < blocks_; first += tileBlocks_) {
-        const uint32_t valid = std::min(tileBlocks_, blocks_ - first), start = first * hop_;
-        const uint32_t samplesValid = std::min(valid * hop_, samples_ - start);
-        pack48_->append(command, {valid * fft_, samples_, bins_, hop_, int32_t(first)});
+    // The reference is identical for every channel. Keep its spectrum in
+    // the upper half of work_ while the inverse uses the lower half. The
+    // two passes use autoScratch_ in between, so a single channel can
+    // overwrite its spectrum and retain the full tile capacity.
+    const uint32_t tile = channels_ == 1u ? tileBlocks_ : tileBlocks_ / 2u;
+    const uint32_t transientOffset = channels_ == 1u ? 0u : tile * fft_;
+    const uint32_t pass1Groups = ((fft_ == 4096u) ? 64u : 32u) / 16u;
+    const uint32_t pass2Groups = ((fft_ == 1024u) ? 32u : 64u) / 16u;
+    for (uint32_t first = 0; first < blocks_; first += tile) {
+      const uint32_t valid = std::min(tile, blocks_ - first), start = first * hop_;
+      const uint32_t samplesValid = std::min(valid * hop_, samples_ - start);
+      const uint32_t referenceOffset = firCache_ ? first * fft_ : transientOffset;
+      if (baselinePass || !firCache_) {
+        firReferencePass1_->append(command, {valid * pass1Groups * 128u, valid, start, bins_ - 1u, int32_t(samples_)});
         computeBarrier(command);
-        appendAutoFft(command, valid, -1);
-        multiply_->append(command, {valid * fft_, channel, 0, 0, 0});
+        auto& forward = firCache_ ? firCachePass2_ : autoFftPass2_;
+        forward->append(command, {valid * pass2Groups * 128u, valid, referenceOffset, 0, -1});
         computeBarrier(command);
-        appendAutoFft(command, valid, 1);
+      }
+      for (uint32_t channel = 0; channel < channels_; ++channel) {
+        firWeightedPass1_->append(command, {valid * pass1Groups * 128u, valid, channel, referenceOffset, 1});
+        computeBarrier(command);
+        autoFftPass2_->append(command, {valid * pass2Groups * 128u, valid, 0, 0, 1});
+        computeBarrier(command);
         if (baselinePass)
           residualFromWork_->append(command, {samplesValid, samples_, bins_, channel, int32_t(start)});
         else
           mergeBaselineAndWork_->append(command, {samplesValid, samples_, bins_, channel | flag, int32_t(start)});
         computeBarrier(command);
       }
+    }
   }
   void appendAutoFft(VkCommandBuffer command, uint32_t batches, int32_t direction) {
     const uint32_t r1 = (fft_ == 1024u) ? 32u : 64u;
@@ -1034,11 +1078,12 @@ public:
     const uint64_t cache=blocks*f;
     if(cache>UINT32_MAX) return UINT64_MAX;
     const uint64_t extraLo=uint64_t(samples)*channels*8;
-    return std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tb)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*8;
+    return retainedBytes(bins,cache)+std::max(cache*8,uint64_t(samples)*16)+extraLo+16*(2u*uint64_t(tb)*f+uint64_t(bins)*bins+uint64_t(bins)*channels*3+uint64_t(f)*channels+2u*f+bins)+8*(uint64_t(bins)+f)+statusWords*8;
   }
   Refinement(Context& context,uint32_t samples,uint32_t bins,uint32_t channels,
       Buffer& reference,Buffer& correlations,Buffer& originalAndEstimate,
-      Buffer& surveillance,Buffer& rounded,bool deviceStatus=false,bool twiddleLut=false)
+      Buffer& surveillance,Buffer& rounded,bool deviceStatus=false,bool twiddleLut=false,
+      bool forceFallbackDirectCache=false,bool forceFallbackTailFft=false)
       :samples_(samples),bins_(bins),channels_(channels),fft_(selectFft(bins)),tileBlocks_(selectTileBlocks(fft_)),solveMax_(selectSolveMax(bins)),
        hop_(fft_-bins+1),blocks_((samples+hop_-1)/hop_),directFir_(bins<=directMaxBins) {
     const char* solver=std::getenv("BLAH2_GPU_TOEPLITZ_SOLVER");
@@ -1081,6 +1126,37 @@ public:
     autoSpec_=buffer(uint64_t(fft_)*16);
     corr64_=buffer(uint64_t(bins)*channels*16);
     workPlan_=std::make_unique<NativePlan>(context,*work_,fft_,tileBlocks_,twiddleLut,false);
+#if defined(VKFFT_BACKEND) && !defined(__APPLE__)
+    const bool defaultWhTailFft = (context.candidate.properties.vendorID != 0x106Bu);
+#else
+    const bool defaultWhTailFft = false;
+#endif
+    if(optEnabled("VW_OPT_WH_TAIL_FFT", defaultWhTailFft)) {
+      const uint32_t rem = blocks_ % tileBlocks_;
+      if (rem > 0u) {
+        try {
+          auto plan = std::make_unique<NativePlan>(
+              context, *work_, fft_, rem, twiddleLut, false, 0u, 0u, 0u, nullptr, true);
+          if (!forceFallbackTailFft && NativePlan::sameSchedule(*plan, *workPlan_)) {
+            tailWorkPlan_ = std::move(plan);
+            std::cerr << "VW_OPT_WH_TAIL_FFT active=1 fft=" << fft_ << " blocks=" << blocks_
+                      << " tile_blocks=" << tileBlocks_ << " tail_blocks=" << rem
+                      << " twiddle_lut=" << (twiddleLut ? 1 : 0) << '\n';
+          } else {
+            std::cerr << "VW_OPT_WH_TAIL_FFT active=0 reason="
+                      << (forceFallbackTailFft ? "forced_fallback" : "divergent_vkfft_schedule")
+                      << " fft=" << fft_
+                      << " blocks=" << blocks_ << " tile_blocks=" << tileBlocks_ << " tail_blocks=" << rem << '\n';
+          }
+        } catch (const std::exception& e) {
+          tailWorkPlan_.reset();
+          std::cerr << "VW_OPT_WH_TAIL_FFT active=0 reason=fallback error=" << e.what() << '\n';
+        }
+      } else {
+        std::cerr << "VW_OPT_WH_TAIL_FFT active=0 reason=no_tail fft=" << fft_
+                  << " blocks=" << blocks_ << " tile_blocks=" << tileBlocks_ << '\n';
+      }
+    }
     auto kernel=[&](const std::string& source,std::vector<Buffer*> buffers) {
       buffers.insert(buffers.begin(),status_.get());
       if(deviceStatus)for(const auto* binding:buffers)binding->requireDeviceLocal("deferred clutter refinement");
@@ -1101,6 +1177,53 @@ public:
     corrAccum_=kernel(corrAccum,{work_.get(),cache_.get(),firstCircSpec_.get(),autoScratch_.get()});
     corrCollect_=kernel(corrCollect,{work_.get(),&correlations,corr64_.get()});
     pack_=kernel(referencePack,{&reference,work_.get(),suffix_.get()});
+    if(optEnabled("VW_OPT_WH_DIRECT_CACHE", false)) {
+      const uint64_t totalElements = uint64_t(blocks_) * uint64_t(fft_);
+      const uint64_t neededCacheBytes = totalElements * 8ull;
+      const uint64_t maxSourceIndex = blocks_ > 0u
+          ? (uint64_t(blocks_ - 1u) * uint64_t(hop_) + uint64_t(fft_ - 1u))
+          : 0ull;
+      const bool countsOk = blocks_ > 0u && fft_ > 0u &&
+          totalElements <= uint64_t(UINT32_MAX - 127u) &&
+          neededCacheBytes <= cache_->bytes &&
+          cache_->bytes <= limits.maxStorageBufferRange &&
+          maxSourceIndex <= uint64_t(INT32_MAX);
+      bool dispatchOk = false;
+      if (countsOk) {
+        const uint32_t groups = uint32_t((totalElements + 127ull) / 128ull);
+        const uint32_t dispX = std::min(groups, 65535u);
+        const uint32_t dispY = (groups + dispX - 1u) / dispX;
+        dispatchOk = groups > 0u &&
+            dispX <= limits.maxComputeWorkGroupCount[0] &&
+            dispY <= limits.maxComputeWorkGroupCount[1] &&
+            uint64_t(dispX) * uint64_t(dispY) * 128ull <= uint64_t(UINT32_MAX);
+      }
+      if (countsOk && dispatchOk) {
+        try {
+          auto plan = std::make_unique<NativePlan>(
+              context, *cache_, fft_, blocks_, twiddleLut, false, 0u, 0u, 0u, nullptr, true);
+          if (!forceFallbackDirectCache && NativePlan::sameSchedule(*plan, *workPlan_)) {
+            packDirect_ = kernel(referencePack, {&reference, cache_.get(), suffix_.get()});
+            cachePlan_ = std::move(plan);
+            std::cerr << "VW_OPT_WH_DIRECT_CACHE active=1 fft=" << fft_ << " blocks=" << blocks_
+                      << " cache_bytes=" << cache_->bytes << " plan_bytes=" << neededCacheBytes
+                      << " twiddle_lut=" << (twiddleLut ? 1 : 0) << '\n';
+          } else {
+            std::cerr << "VW_OPT_WH_DIRECT_CACHE active=0 reason="
+                      << (forceFallbackDirectCache ? "forced_fallback" : "divergent_vkfft_schedule")
+                      << " fft=" << fft_
+                      << " blocks=" << blocks_ << " tile_blocks=" << tileBlocks_ << '\n';
+          }
+        } catch (const std::exception& e) {
+          packDirect_.reset();
+          cachePlan_.reset();
+          std::cerr << "VW_OPT_WH_DIRECT_CACHE active=0 reason=fallback error=" << e.what() << '\n';
+        }
+      } else {
+        std::cerr << "VW_OPT_WH_DIRECT_CACHE active=0 reason=geometry_or_limits fft=" << fft_
+                  << " blocks=" << blocks_ << " cache_bytes=" << cache_->bytes << '\n';
+      }
+    }
     factor_=kernel(toeplitz_?toeplitzFactor:factor,{autoCorr64_.get(),lower_.get()});
     solve_=kernel(toeplitz_?toeplitzSolve:solve,{corr64_.get(),lower_.get(),solution_.get(),autoCorr64_.get()});
     if(toeplitz_) {
@@ -1115,9 +1238,14 @@ public:
       residualDirect_=kernel(residualDirect48,{&reference,initial_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
       mergeDirect_=kernel(mergeDirect48,{&reference,solution_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
     } else {
-      pack48_=kernel(referencePack48,{&reference,work_.get()});
+      firReferencePass1_=kernel(firPass1(FirInput::reference),{&reference,autoScratch_.get(),autoTwiddle_.get()});
+      const auto bytes=retainedBytes(bins_,uint64_t(blocks_)*fft_);
+      if(bytes && bytes<=limits.maxStorageBufferRange) {
+        firCache_=buffer(bytes);
+        firCachePass2_=kernel(autoFftPass2,{autoScratch_.get(),firCache_.get(),autoTwiddle_.get()});
+      }
+      firWeightedPass1_=kernel(firPass1(FirInput::weighted),{firCache_?firCache_.get():work_.get(),autoScratch_.get(),autoTwiddle_.get(),weights_.get()});
       weightsPack_=kernel(weightPack48,{initial_.get(),work_.get()});
-      multiply_=kernel(multiply48,{weights_.get(),work_.get()});
       residualFromWork_=kernel(residualAndCache48,{work_.get(),initial_.get(),suffix_.get(),&surveillance,baseline_.get(),baselineLo_.get()});
       mergeBaselineAndWork_=kernel(mergeBaselineAndWork48,{work_.get(),baseline_.get(),baselineLo_.get(),&originalAndEstimate});
     }
@@ -1142,7 +1270,7 @@ public:
       }catch(...){context.quarantine.retireCommandBuffer(context.device,context.pool,initCmd);throw;}
       context.quarantine.retireCommandBuffer(context.device,context.pool,initCmd);
     }
-    std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft_<<" tile_blocks="<<tileBlocks_
+    std::cerr<<"GPU native storage requested_bytes="<<needed<<" fft="<<fft_<<" tile_blocks="<<tileBlocks_<<" retained_fir="<<(firCache_?firCache_->bytes:0)
       <<" shader_float64=0 arithmetic=fp32_ff verified_fma="<<(useFma?1:0)
       <<" host_dsp_workspace_bytes=0 cpu_baseline_calls=0 cpu_solve_calls=0\n";
   }
@@ -1150,6 +1278,9 @@ public:
   Buffer& borrowedWork() { return *work_; }
   Buffer& baselineBuffer() { return *baseline_; }
   Buffer& statusBuffer() { return *status_; }
+  Buffer& suffixBuffer() { return *suffix_; }
+  bool directCacheEnabled() const { return bool(cachePlan_ && packDirect_); }
+  uint32_t tailWorkBatches() const { return tailWorkPlan_ ? (blocks_ % tileBlocks_) : 0u; }
   void resetStatus(uint32_t active) {
     if(!statusReadback_||!statusReadback_->mapped)throw std::logic_error("Host reset of device-only native status");
     std::array<uint32_t,statusWords> values{};
@@ -1211,11 +1342,20 @@ public:
     computeBarrier(command);
   }
   void appendReference(VkCommandBuffer command) {
+    if(cachePlan_ && packDirect_) {
+      packDirect_->append(command,{blocks_*fft_,samples_,bins_,hop_,0});
+      computeBarrier(command);
+      cachePlan_->append(command,-1);
+      computeBarrier(command);
+      return;
+    }
     for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
       const uint32_t valid=std::min(tileBlocks_,blocks_-first);
-      pack_->append(command,{tileBlocks_*fft_,samples_,bins_,hop_,int32_t(first)});
+      const bool useTail=(valid<tileBlocks_) && bool(tailWorkPlan_);
+      const uint32_t packBlocks=useTail?valid:tileBlocks_;
+      pack_->append(command,{packBlocks*fft_,samples_,bins_,hop_,int32_t(first)});
       computeBarrier(command);
-      workPlan_->append(command,-1);
+      (useTail?*tailWorkPlan_:*workPlan_).append(command,-1);
       computeToTransferBarrier(command);
       VkBufferCopy copy{0,uint64_t(first)*fft_*8,uint64_t(valid)*fft_*8};
       vkCmdCopyBuffer(command,work_->handle,cache_->handle,1,&copy);
@@ -1240,10 +1380,12 @@ public:
     transferToComputeBarrier(command);
     for(uint32_t first=0; first<blocks_; first+=tileBlocks_) {
       const uint32_t valid=std::min(tileBlocks_, blocks_-first);
+      const bool useTail=(valid<tileBlocks_) && bool(tailWorkPlan_);
+      const uint32_t packBlocks=useTail?valid:tileBlocks_;
       for(uint32_t ch=0; ch<channels_; ++ch) {
-        corrPack_->append(command, {tileBlocks_*fft_, samples_, bins_, ch, int32_t(first)});
+        corrPack_->append(command, {packBlocks*fft_, samples_, bins_, ch, int32_t(first)});
         computeBarrier(command);
-        workPlan_->append(command, -1);
+        (useTail?*tailWorkPlan_:*workPlan_).append(command, -1);
         computeBarrier(command);
         corrAccum_->append(command, {fft_, valid, first, ch, 0});
         computeBarrier(command);
@@ -1353,6 +1495,15 @@ public:
   void end(VkCommandBuffer command,uint32_t stage) {
     if (!pool_) return;
     vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,pool_,2*stage+1);
+  }
+  double millisecondsNonBlocking(uint32_t stage) const {
+    if (!pool_ || stage >= observed_.size()) return -1.0;
+    uint64_t ticks[2]{};
+    const VkResult r = vkGetQueryPoolResults(context_.device, pool_, 2 * stage, 2,
+      sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    if (r != VK_SUCCESS) return -1.0;
+    const uint64_t mask = context_.timestampValidBits == 64 ? UINT64_MAX : ((uint64_t(1) << context_.timestampValidBits) - 1);
+    return double((ticks[1] - ticks[0]) & mask) * double(context_.candidate.properties.limits.timestampPeriod) / 1e6;
   }
   double milliseconds(uint32_t stage) {
     if (!pool_) {

@@ -243,8 +243,9 @@ void Tracker::configureMaximumEvidenceDepth(uint32_t depth)
 
 bool Tracker::validEvidence(const Detection::Evidence& value, bool requireCurrentEpoch) const
 {
-  return Detection::valid_evidence(value) &&
-    !(requireCurrentEpoch && evidenceEpochInitialized && value.epoch != evidenceEpoch);
+  if (requireCurrentEpoch && evidenceEpochInitialized && value.epoch != evidenceEpoch)
+    return false;
+  return Detection::valid_evidence(value);
 }
 
 bool Tracker::freshEvidence(const std::string& id, const Detection::Evidence& value) const
@@ -253,10 +254,12 @@ bool Tracker::freshEvidence(const std::string& id, const Detection::Evidence& va
   const auto found = evidenceLedgers.find(id);
   if (found == evidenceLedgers.end() || !found->second.initialized || found->second.epoch != value.epoch)
     return true;
-  if (value.newestSequence<=found->second.highWaterSequence) return false;
-  const uint64_t gap=value.newestSequence-found->second.highWaterSequence;
-  const uint32_t recent=gap<8 ? 1u<<uint32_t(gap-1) : 0;
-  return tracker_confirmation::confirmationDisjoint(value.depth,recent);
+  if (value.newestSequence <= found->second.highWaterSequence) return false;
+  if (value.sequences[value.depth - 1] <= found->second.highWaterSequence) return false;
+  if (value.bank >= 5 && value.bank <= 7) return true;
+  const uint64_t gap = value.newestSequence - found->second.highWaterSequence;
+  const uint32_t recent = gap < 8 ? 1u << uint32_t(gap - 1) : 0;
+  return tracker_confirmation::confirmationDisjoint(value.depth, recent);
 }
 
 bool Tracker::creditEvidence(const std::string& id, const Detection::Evidence* value)
@@ -498,8 +501,11 @@ std::unique_ptr<Track> Tracker::process(Detection *detection, uint64_t currentTi
   }
   // Refuse impossible temporal births before changing any state. The pipeline
   // also validates the deepest enabled bank before its first warm-up frame.
-  for (const auto& item:evidence) if (validEvidence(item,false))
-    tracker_confirmation::validate(m,n,nDelete,item.depth);
+  for (const auto& item:evidence) if (validEvidence(item,false)) {
+    const uint32_t nominalDepth = (item.bank >= 5 && item.bank <= 7)
+      ? (2u << (item.bank - 5u)) : uint32_t(item.depth);
+    tracker_confirmation::validate(m,n,nDelete,nominalDepth);
+  }
   uint64_t epoch=0,sequence=0;
   bool haveEpoch=false;
   for (const auto& item:evidence) if (validEvidence(item,false)) {
@@ -716,7 +722,7 @@ void Tracker::update(Detection *detection, uint64_t current, const Remeasure& re
             support.newestSequence > highWater && alternative.frozenSequence &&
             support.sequences[support.depth - 1] > alternative.frozenSequence &&
             alternative.cohort && alternative.cohort->permitsToken(track.get_id(i), support.epoch,
-              alternative.frozenSequence, support.newestSequence, support.depth,
+              alternative.frozenSequence, support.newestSequence, (2u << (support.bank - 5u)),
               alternative.endpointModel, alternative.cohort->familyPfa) && gate.accepted &&
             std::isfinite(measured.get_snr().front()) &&
             tracker_association::spatialCompatible(spatialForTrack(track.get_id(i)),
@@ -729,9 +735,16 @@ void Tracker::update(Detection *detection, uint64_t current, const Remeasure& re
           auto& measured = continuation->measurement;
           const auto& support = measured.get_evidence().front();
           const double measuredDelay = measured.get_delay().front(), measuredDoppler = measured.get_doppler().front();
-          track.set_acceleration(i, adaptiveAssociation && track.get_missed_seconds(i) > 0 ?
-            acc + (measuredDoppler - dopplerPredict) / accelerationTime :
-            (measuredDoppler - detectionCurrent.get_doppler().front()) / accelerationTime);
+          // Only overwrite acceleration when a genuine identifiable coherent rate fit
+          // occurred; constrained-zero model-0 or inherited priors leave
+          // hasCoherentDopplerRate=false and preserve the ordinary acceleration update.
+          const double updatedAcceleration =
+            (continuation->hasCoherentDopplerRate && std::isfinite(continuation->coherentDopplerRateHzS)) ?
+              std::clamp(continuation->coherentDopplerRateHzS, -25.0, 25.0) :
+              (adaptiveAssociation && track.get_missed_seconds(i) > 0 ?
+                acc + (measuredDoppler - dopplerPredict) / accelerationTime :
+                (measuredDoppler - detectionCurrent.get_doppler().front()) / accelerationTime);
+          track.set_acceleration(i, updatedAcceleration);
           track.set_acceleration_estimated(i, true); track.set_nInactive(i, 0);
           track.set_missed_seconds(i, 0); track.set_state(i, confirmed?"ACTIVE":"ASSOCIATED");
           // The newly measured endpoint must advance the shared high-water.

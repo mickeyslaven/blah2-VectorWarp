@@ -252,7 +252,7 @@ Vulkan GPUs using FP32 + 48-bit float-float emulated precision (`ff_*`):
 reference/ATSC remodulation, clutter cancellation, CAF, fusion, TBD, CFAR,
 tracker, and bounded GPU-downsampled presentation delay–Doppler maps
 (`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, exact
-`Map::to_json_presentation_km` schema; ABI21). Offline
+`Map::to_json_presentation_km` schema; ABI22). Offline
 `fixedPublicationSourceEpoch` replay remains strictly `final_products_only`.
 Explicit CPU, diagnostic, complex-cutout, or legacy bearing modes use host
 stages; capture, startup validation, and result formatting remain host work.
@@ -398,20 +398,26 @@ N>=4/7/13/25 and nDelete>=0/1/3/7. Existing single-CPI 4-of-6 remains valid;
 temporal 4-of-6 is refused, never silently widened. API/browser and native
 admission report the required values; weak-target presets preserve M/N/deletion.
 
-ABI21 extends the resident wire/module contract (building on ABI17/schema5
+ABI22 extends the private coherent-cohort resident wire/module contract
+(superseding ABI21 presentation maps and building on ABI17/schema5
 tracker history, which adds accumulated actual missed time and lifetime
 measured count after the history ring, with header27 selecting
-ordinary/disjoint history encoding) to publish bounded GPU-downsampled
-presentation delay–Doppler maps (`Section::presentationMap`, `<= 100,000`
-cells, `<= 400 KB`, exact `Map::to_json_presentation_km` schema) for live
-canonical coherent and noncoherent runs while keeping offline
-`fixedPublicationSourceEpoch` replay strictly `final_products_only`.
-Legacy schema1/3/4 is refused by JSON, live wire, snapshots and restore because
-irregular elapsed time and lifetime measurement counts cannot be reconstructed.
-Use a cold input reset; temporal tracker-only restore requires the identical
-checkpoint and warm ring. Module, worker and host must be updated together.
-No live migration, receiver recording-format or configuration-default change
-is performed.
+ordinary/disjoint history encoding) to carry OFDM reference conditioning,
+Sparse ECA-CD, ATSC remodulation whitening/sync-blanking/raw-clutter options,
+and opt-in compact shared-source output (`omitDisplay`/`realOnlyFused`) while
+retaining bounded GPU-downsampled presentation delay–Doppler maps
+(`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, exact
+`Map::to_json_presentation_km` schema) for live canonical coherent and
+noncoherent runs and keeping offline `fixedPublicationSourceEpoch` replay
+strictly `final_products_only`. Mixed ABI21/ABI22 resident module, worker, or
+host binaries are refused fail-closed in both directions (ordinary non-receipt
+startup and artifact-receipt mode). Legacy schema1/3/4 is refused by JSON, live
+wire, snapshots and restore because irregular elapsed time and lifetime
+measurement counts cannot be reconstructed. Use a cold input reset; temporal
+tracker-only restore requires the identical checkpoint and warm ring. Module,
+worker and host must be updated together. No live migration, receiver
+recording-format, public receiver ABI, or configuration-default change is
+performed.
 
 `AssociationContract.h` shares acceleration-fit/NIS, circular three-peak gating,
 actual elapsed intervals and stationary quarantine. Quarantine suppresses

@@ -355,3 +355,73 @@ test('compact coverage transport yields exact cross-node union and fails closed 
       assert.equal(unavailable[field], null, `${field} must not fabricate zero or partial coverage`);
   }
 });
+
+test('probeJson promptly destroys partly streamed non-200 and unsupported-encoding responses without starving pooled sockets', async t => {
+  const activeStreamTimers = new Set();
+  const activeStreamSockets = new Set();
+  const server = http.createServer((request, response) => {
+    if (request.url === '/slow-503' || request.url === '/slow-bad-encoding') {
+      const sock = request.socket;
+      activeStreamSockets.add(sock);
+      if (request.url === '/slow-503') {
+        response.writeHead(503, {'Content-Type': 'text/plain', 'Transfer-Encoding': 'chunked'});
+      } else {
+        response.writeHead(200, {'Content-Type': 'application/json', 'Content-Encoding': 'br', 'Transfer-Encoding': 'chunked'});
+      }
+      response.write('partial-chunk-0\n');
+      const timer = setInterval(() => {
+        if (!response.destroyed && !response.writableEnded) {
+          response.write('slow-chunk\n');
+        }
+      }, 40);
+      timer.unref();
+      activeStreamTimers.add(timer);
+      const cleanup = () => {
+        clearInterval(timer);
+        activeStreamTimers.delete(timer);
+        activeStreamSockets.delete(sock);
+      };
+      response.once('close', cleanup);
+      sock.once('close', cleanup);
+      return;
+    }
+    response.writeHead(200, {'Content-Type': 'application/json', 'X-VectorWarp-Node-Id': 'healthy-node'});
+    response.end(JSON.stringify({ok: true, path: request.url}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const timer of activeStreamTimers) clearInterval(timer);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const waitForZeroStreams = async (timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (activeStreamSockets.size === 0) return true;
+      await sleep(15);
+    }
+    return activeStreamSockets.size === 0;
+  };
+
+  // Exceed HTTP_AGENT maxSockets (16) across both non-200 and unsupported-encoding infinite streams.
+  // Before prompt destroy, 16 pinned responses starved the host pool permanently.
+  for (let i = 0; i < 20; i += 1) {
+    const targetPath = i % 2 === 0 ? '/slow-503' : '/slow-bad-encoding';
+    const expected = i % 2 === 0 ? /HTTP 503/ : /unsupported Content-Encoding/;
+    const startedAt = Date.now();
+    await assert.rejects(probeJson(origin, targetPath, 2000), expected);
+    assert.ok(Date.now() - startedAt < 500, `Rejection on ${targetPath} must be prompt`);
+  }
+
+  assert.equal(await waitForZeroStreams(1500), true,
+    `All slowly infinite error stream sockets must close promptly (remaining: ${activeStreamSockets.size})`);
+
+  // Verify pooled-socket availability on the exact same origin immediately serves healthy 200 OK polls.
+  const healthyStart = Date.now();
+  const healthy = await probeJson(origin, '/healthy', 1000);
+  assert.equal(healthy.identity, 'healthy-node');
+  assert.equal(healthy.value.ok, true);
+  assert.ok(Date.now() - healthyStart < 500, 'Healthy probe must succeed immediately on pooled HTTP agent');
+});

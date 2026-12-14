@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
@@ -7,9 +8,11 @@
 namespace blah2::resident {
 // Reservations precede worker creation. Mapped IPC plus every worker's actual
 // Vulkan allocations fit the aggregate ceiling even during startup/failure.
-// Each lane owns its worker/state. The shared execution mutex serializes worker
-// construction/destruction and resident transactions. Portable transactions
-// use worker-local locks and may overlap up to the bounded lane executor size.
+// Each lane owns its worker/state. Exclusive leases serialize worker
+// construction/destruction, startup qualification, and resets; steady-state
+// pre-allocated non-canonical live lanes may overlap under a bounded LiveLease.
+// Portable transactions use worker-local locks and may overlap up to the
+// bounded lane executor size.
 struct LaneBudget {
   std::mutex execution;
   const uint32_t sessions, maximumWorkers;
@@ -22,6 +25,54 @@ struct LaneBudget {
         maximumBytes < (64ULL << 20) || maximumBytes > (8ULL << 30))
       throw std::invalid_argument("Resident lane aggregate budget is invalid");
   }
+  class ExclusiveLease {
+   public:
+    explicit ExclusiveLease(LaneBudget& budget)
+      : budget_(budget), execLock_(budget.execution) {
+      std::unique_lock<std::mutex> lock(budget_.liveGateMutex_);
+      ++budget_.exclusiveWaiting_;
+      budget_.liveGateCv_.wait(lock, [&] {
+        return !budget_.exclusiveHeld_ && budget_.liveActive_ == 0;
+      });
+      --budget_.exclusiveWaiting_;
+      budget_.exclusiveHeld_ = true;
+    }
+    ~ExclusiveLease() {
+      {
+        std::lock_guard<std::mutex> lock(budget_.liveGateMutex_);
+        budget_.exclusiveHeld_ = false;
+      }
+      budget_.liveGateCv_.notify_all();
+    }
+    ExclusiveLease(const ExclusiveLease&) = delete;
+    ExclusiveLease& operator=(const ExclusiveLease&) = delete;
+   private:
+    LaneBudget& budget_;
+    std::unique_lock<std::mutex> execLock_;
+  };
+  class LiveLease {
+   public:
+    LiveLease(LaneBudget& budget, uint32_t maxConcurrent) : budget_(budget) {
+      const uint32_t limit = std::max<uint32_t>(1u, maxConcurrent);
+      std::unique_lock<std::mutex> lock(budget_.liveGateMutex_);
+      budget_.liveGateCv_.wait(lock, [&] {
+        return !budget_.exclusiveHeld_ && budget_.exclusiveWaiting_ == 0 &&
+               budget_.liveActive_ < limit;
+      });
+      ++budget_.liveActive_;
+    }
+    ~LiveLease() {
+      {
+        std::lock_guard<std::mutex> lock(budget_.liveGateMutex_);
+        --budget_.liveActive_;
+      }
+      budget_.liveGateCv_.notify_all();
+    }
+    LiveLease(const LiveLease&) = delete;
+    LiveLease& operator=(const LiveLease&) = delete;
+   private:
+    LaneBudget& budget_;
+  };
   bool additionalWorkerAvailable(uint32_t lane) const {
     return lane < sessions && uint64_t(sessions) + lane < maximumWorkers;
   }
@@ -33,5 +84,11 @@ struct LaneBudget {
       throw std::runtime_error("aggregate-gpu-capacity-exhausted: resident mapping reservation");
     return bytesPerSession - reservedBytes - mappingBytes;
   }
+ private:
+  std::mutex liveGateMutex_;
+  std::condition_variable liveGateCv_;
+  uint32_t liveActive_ = 0;
+  uint32_t exclusiveWaiting_ = 0;
+  bool exclusiveHeld_ = false;
 };
 }

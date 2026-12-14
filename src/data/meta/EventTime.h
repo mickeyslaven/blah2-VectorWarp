@@ -87,6 +87,29 @@ inline EventTimeProvenance rspduo_cpi_sample_epoch(uint64_t epoch,
   return value;
 }
 
+inline EventTimeProvenance cr8_event_time_unavailable(
+  std::string reason = "Dragon Labs CR-8 libdlcr supplies no RF/UTC timestamp and does not attest lossless continuity")
+{
+  EventTimeProvenance value;
+  value.present = true;
+  value.source = "cr8_libdlcr_unattested_host_callback_counter";
+  value.reason = std::move(reason);
+  return value;
+}
+
+inline EventTimeProvenance cr8_cpi_sample_epoch(uint64_t epoch,
+  uint64_t firstSample, uint64_t endSample, uint32_t sampleRate)
+{
+  auto value = cr8_event_time_unavailable();
+  value.epoch = epoch;
+  value.firstSample = firstSample;
+  value.endSample = endSample;
+  value.sampleRate = sampleRate;
+  if (endSample <= firstSample || !sampleRate) return value;
+  value.reason = "Dragon Labs CR-8 callback sample counters are relative only; libdlcr supplies no RF/UTC epoch and does not attest lossless packet continuity";
+  return value;
+}
+
 inline EventTimeProvenance hackrf_cpi_sample_epoch(uint64_t epoch,
   uint64_t firstSample, uint64_t endSample, uint32_t sampleRate)
 {

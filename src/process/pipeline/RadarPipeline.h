@@ -457,7 +457,8 @@ public:
       const std::function<uint32_t(uint32_t, uint32_t)>& spatialAt = {},
       CfarDetector1D::Trials* trials = nullptr,
       utility::FixedExecutor* executor = nullptr,
-      const detection::CoherentIntegrationInput* coherentInput = nullptr) {
+      const detection::CoherentIntegrationInput* coherentInput = nullptr,
+      bool runTracker = true) {
     Products output;
     if (trials) *trials = {};
     if (integration && !integrate)
@@ -471,7 +472,7 @@ public:
       }
       if (temporal_) {
         if (detected) detected();
-        return track(map, position, std::move(output));
+        return runTracker ? track(map, position, std::move(output)) : std::move(output);
       }
     }
     if (integration && integrate)
@@ -515,21 +516,50 @@ public:
         output.integration->window.newestSequence);
     }
     if (detected) detected();
-    return track(map, position, std::move(output));
+    return runTracker ? track(map, position, std::move(output)) : std::move(output);
   }
   // Qualified detector implementations converge here. Ridge births, recovery,
   // grid association and reset policy remain owned by the same host tracker.
   template <typename MapOwner>
-  Products track(MapOwner& map, Position position, Products output) {
+  Products track(MapOwner& map, Position position, Products output,
+      Tracker::Remeasure extraRemeasure = {}) {
     if (config_.stages.tracking) {
       if (!output.detections) throw std::logic_error("Tracking requires detector products");
       tracker.configureGrid(map->delay,map->doppler);
       Tracker::Remeasure remeasure;
-      if (integration && output.integration && config_.coherentIntegration.policy ==
-          detection::CoherentResearchPolicy::causalContinuationV2)
-        remeasure = [&](const std::string& id) {
-          return integration->continuationsFor(id, position.timestampMs, *output.integration);
+      if (extraRemeasure) {
+        remeasure = std::move(extraRemeasure);
+      } else if (integration && output.integration && config_.coherentIntegration.policy ==
+          detection::CoherentResearchPolicy::causalContinuationV2) {
+        // Decorate single-lane continuations inside track() using our owned
+        // output.integration (zero moved-from capture risk), and only mark
+        // hasCoherentDopplerRate=true when a chirp rate was genuinely measured
+        // (nonzero row walk or fitted residual curvature, never constrained-zero).
+        const double dopplerSpacingHz = (map && map->doppler.size() >= 2)
+          ? std::abs(map->doppler[1] - map->doppler[0])
+          : (1.0 / config_.cpiSeconds);
+        remeasure = [&, dopplerSpacingHz](const std::string& id) {
+          auto conts = integration->continuationsFor(id, position.timestampMs, *output.integration);
+          for (auto& c : conts) {
+            if (c.hasCoherentDopplerRate || c.measurement.get_evidence().empty()) continue;
+            const auto& ev = c.measurement.get_evidence().front();
+            if (ev.depth < 2u) continue;
+            const bool measuredChirp = (c.residualDopplerRate != 0.0 || ev.dopplerMotion != 0);
+            if (!measuredChirp) continue;
+            const double hopSec = (c.cohort && c.cohort->hopSamples > 0 && c.cohort->spanSamples > 0)
+              ? (config_.cpiSeconds * (double(c.cohort->hopSamples) / double(c.cohort->spanSamples)))
+              : config_.cpiSeconds;
+            const double coherentRateHzS =
+              (hopSec > 0.0 ? (double(ev.dopplerMotion) * dopplerSpacingHz / hopSec) : 0.0) +
+              c.residualDopplerRate;
+            if (std::isfinite(coherentRateHzS)) {
+              c.hasCoherentDopplerRate = true;
+              c.coherentDopplerRateHzS = coherentRateHzS;
+            }
+          }
+          return conts;
         };
+      }
       output.tracks = detection::trackProducts(*output.detections, tracker,
         position.timestampMs, output.integration, remeasure);
       if (output.integration && output.integration->coherent) {
@@ -615,15 +645,18 @@ template <typename MapOwner>
 void fuseMaps(const std::vector<Map<std::complex<double>>*>& maps,
     Noncoherent& noncoherent, CoherentBeamBank* coherent, MapOwner& output,
     std::vector<uint32_t>* selectedBeams = nullptr,
-    Map<std::complex<double>>* selectedComplex = nullptr) {
+    Map<std::complex<double>>* selectedComplex = nullptr,
+    const CoherentBeamBank::MvdrConfig* mvdr = nullptr) {
   if (maps.empty() || !maps.front())
     throw std::invalid_argument("At least one ambiguity map is required");
   if (!output || output->get_nRows() != maps.front()->get_nRows() ||
       output->get_nCols() != maps.front()->get_nCols())
     output = std::make_unique<Map<std::complex<double>>>(
       maps.front()->get_nRows(), maps.front()->get_nCols());
-  if (coherent) coherent->process_into(maps, *output, selectedBeams, selectedComplex);
-  else noncoherent.process_into(maps, *output);
+  if (coherent) {
+    if (mvdr) coherent->process_mvdr_coherent_into(maps, *mvdr, *output, selectedBeams, selectedComplex, false);
+    else coherent->process_into(maps, *output, selectedBeams, selectedComplex);
+  } else noncoherent.process_into(maps, *output);
   output->set_metrics();
 }
 // Retained frames are immutable snapshots. Only the sole owner can reuse its
@@ -632,7 +665,8 @@ inline void fuseMaps(const std::vector<Map<std::complex<double>>*>& maps,
     Noncoherent& noncoherent, CoherentBeamBank* coherent,
     std::shared_ptr<Map<std::complex<double>>>& output,
     std::vector<uint32_t>* selectedBeams = nullptr,
-    Map<std::complex<double>>* selectedComplex = nullptr) {
+    Map<std::complex<double>>* selectedComplex = nullptr,
+    const CoherentBeamBank::MvdrConfig* mvdr = nullptr) {
   if (maps.empty() || !maps.front())
     throw std::invalid_argument("At least one ambiguity map is required");
   if (!output || output.use_count() != 1 ||
@@ -640,8 +674,10 @@ inline void fuseMaps(const std::vector<Map<std::complex<double>>*>& maps,
       output->get_nCols() != maps.front()->get_nCols())
     output = std::make_shared<Map<std::complex<double>>>(
       maps.front()->get_nRows(), maps.front()->get_nCols());
-  if (coherent) coherent->process_into(maps, *output, selectedBeams, selectedComplex);
-  else noncoherent.process_into(maps, *output);
+  if (coherent) {
+    if (mvdr) coherent->process_mvdr_coherent_into(maps, *mvdr, *output, selectedBeams, selectedComplex, false);
+    else coherent->process_into(maps, *output, selectedBeams, selectedComplex);
+  } else noncoherent.process_into(maps, *output);
   output->set_metrics();
 }
 

@@ -9,6 +9,7 @@
 #include "process/detection/DopplerRidgeAdmission.h"
 #include "process/detection/CoherentCfarScreening.h"
 #include "process/utility/FftwThreads.h"
+#include "process/utility/FixedExecutor.h"
 #include "data/meta/Timing.h"
 #include "capture/ProcessingTopology.h"
 #include "capture/Recording.h"
@@ -30,6 +31,7 @@
 #include <catch2/catch_approx.hpp>
 #include <rapidjson/document.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <condition_variable>
@@ -9185,5 +9187,2385 @@ TEST_CASE("same-IQ SDR capture FIFO and ordinary paced ReplayPlayer match on phy
     REQUIRE(replay.cpis[i].endSample == live.cpis[i].endSample);
     REQUIRE(replay.cpis[i].detJson == live.cpis[i].detJson);
     REQUIRE(replay.cpis[i].trackJson == live.cpis[i].trackJson);
+  }
+}
+
+TEST_CASE("scaleRadarConfigForLane scales sparseEcaCd lag bounds across lane sample rates",
+    "[dsp-wiring][sparse-eca-cd]")
+{
+  using namespace blah2;
+  auto cfg = smallLaneConfig();
+  cfg.delayReferenceRateHz = 2000000u;
+  cfg.sparseEcaCd.enabled = true;
+  cfg.sparseEcaCd.minLag = 10;
+  cfg.sparseEcaCd.maxLag = 200;
+
+  const auto scaledUp = pipeline::scaleRadarConfigForLane(cfg, 6000000u);
+  CHECK(scaledUp.sparseEcaCd.minLag == 30);
+  CHECK(scaledUp.sparseEcaCd.maxLag == 600);
+
+  const auto scaledDown = pipeline::scaleRadarConfigForLane(cfg, 500000u);
+  CHECK(scaledDown.sparseEcaCd.minLag == 2);
+  CHECK(scaledDown.sparseEcaCd.maxLag == 50);
+
+  cfg.sparseEcaCd.enabled = false;
+  cfg.sparseEcaCd.minLag = 9;
+  cfg.sparseEcaCd.maxLag = 400;
+  const auto disabled = pipeline::scaleRadarConfigForLane(cfg, 6000000u);
+  CHECK(disabled.sparseEcaCd.minLag == 9);
+  CHECK(disabled.sparseEcaCd.maxLag == 400);
+}
+
+TEST_CASE("RadarBank CPU Post-WH SparseEcaCd suppresses low-Doppler distant clutter ridge",
+    "[dsp-wiring][sparse-eca-cd]")
+{
+  using namespace blah2;
+  constexpr uint32_t fs = 40000u;
+  constexpr uint32_t samples = 20000u; // 0.5 s CPI -> 2 Hz Doppler bins
+  constexpr int32_t clutterLag = 18;
+  constexpr int32_t targetLag = 24;
+  constexpr double targetDopplerHz = 40.0;
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  std::vector<std::complex<float>> ref(samples), surv(samples);
+  uint64_t rng = 0x9e3779b97f4a7c15ULL;
+  auto nextGauss = [&]() -> double {
+    double s = 0.0;
+    for (int k = 0; k < 6; ++k) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      s += double((rng >> 11) & 0x1fffffULL) / double(0x200000ULL) - 0.5;
+    }
+    return s;
+  };
+  for (uint32_t n = 0; n < samples; ++n) {
+    ref[n] = {float(nextGauss()), float(nextGauss())};
+  }
+  for (uint32_t n = 0; n < samples; ++n) {
+    const double t = double(n) / double(fs);
+    std::complex<double> y = 2.0 * std::complex<double>(ref[n]); // strong direct path
+    if (n >= uint32_t(clutterLag)) {
+      // Broadened low-Doppler distant ridge at +2 Hz (survives static Wiener-Hopf).
+      const double ridgeMod = 0.35 * std::cos(twoPi * 2.0 * t);
+      y += ridgeMod * std::complex<double>(ref[n - uint32_t(clutterLag)]);
+    }
+    if (n >= uint32_t(targetLag)) {
+      y += 0.08 * std::polar(1.0, twoPi * targetDopplerHz * t) * std::complex<double>(ref[n - uint32_t(targetLag)]);
+    }
+    y += std::complex<double>{1e-3 * nextGauss(), 1e-3 * nextGauss()};
+    surv[n] = {float(y.real()), float(y.imag())};
+  }
+
+  auto runWithSparseEcaCd = [&](bool enableSparse) {
+    iq::SignalDefinition def{"lane0", 500000000ULL, fs / 2, fs, 16};
+    auto cfg = smallLaneConfig();
+    cfg.cpiSeconds = 0.5;
+    cfg.delayMin = -2;
+    cfg.delayMax = 35;
+    cfg.dopplerMin = -60;
+    cfg.dopplerMax = 60;
+    cfg.clutterDelayMin = -2;
+    cfg.clutterDelayMax = 36;
+    cfg.stages.clutter = true;
+    cfg.stages.detection = false;
+    cfg.stages.tracking = false;
+    cfg.accelerationMode = "cpu";
+    cfg.sparseEcaCd.enabled = enableSparse;
+    cfg.sparseEcaCd.minLag = 10;
+    cfg.sparseEcaCd.maxLag = 30;
+    cfg.sparseEcaCd.maxLags = 4;
+    cfg.sparseEcaCd.dopplerHalfSpanBins = 2;
+    cfg.sparseEcaCd.minRidgeToMedianRatio = 2.0;
+
+    pipeline::RadarBank bank(fs, 2, {def}, cfg);
+    iq::SignalBlock blk;
+    blk.id = def.id;
+    blk.frequencyHz = def.frequencyHz;
+    blk.samples.firstInputSample = 0;
+    blk.samples.hasFirstInputSample = true;
+    blk.samples.inputSamplesPerOutput = 1;
+    blk.samples.channels = {ref, surv};
+    auto frames = bank.process({std::move(blk)},
+      pipeline::LiveTemporalIdentity{1000, 1, true, {0.0, 0.0}, 1});
+    REQUIRE(frames.size() == 1);
+    return std::move(frames.front());
+  };
+
+  const auto baseline = runWithSparseEcaCd(false);
+  const auto filtered = runWithSparseEcaCd(true);
+
+  const auto colOf = [](const Map<std::complex<double>>& m, int32_t lag) {
+    const auto it = std::find(m.delay.begin(), m.delay.end(), lag);
+    REQUIRE(it != m.delay.end());
+    return uint32_t(it - m.delay.begin());
+  };
+  const auto rowOf = [](const Map<std::complex<double>>& m, double hz) {
+    uint32_t best = 0;
+    double bestDist = 1e9;
+    for (uint32_t r = 0; r < m.rows(); ++r) {
+      const double d = std::abs(m.doppler[r] - hz);
+      if (d < bestDist) { bestDist = d; best = r; }
+    }
+    return best;
+  };
+
+  const uint32_t rRidge = rowOf(*baseline.map, 2.0);
+  const uint32_t cRidge = colOf(*baseline.map, clutterLag);
+  const uint32_t rTgt = rowOf(*baseline.map, targetDopplerHz);
+  const uint32_t cTgt = colOf(*baseline.map, targetLag);
+
+  const double baseRidgePow = std::norm(baseline.map->data[rRidge][cRidge]);
+  const double filtRidgePow = std::norm(filtered.map->data[rRidge][cRidge]);
+  const double ridgeSuppDb = 10.0 * std::log10(baseRidgePow / std::max(filtRidgePow, 1e-30));
+  CHECK(ridgeSuppDb > 15.0);
+
+  const double baseTgtPow = std::norm(baseline.map->data[rTgt][cTgt]);
+  const double filtTgtPow = std::norm(filtered.map->data[rTgt][cTgt]);
+  const double tgtDeltaDb = std::abs(10.0 * std::log10(filtTgtPow / std::max(baseTgtPow, 1e-30)));
+  CHECK(tgtDeltaDb < 0.5);
+  CHECK(filtered.clutterMetrics.ccrDb > baseline.clutterMetrics.ccrDb);
+}
+
+TEST_CASE("RadarBank CPU OfdmReferenceConditioner conditions CAF reference and stamps identity",
+    "[dsp-wiring][ofdm-reference]")
+{
+  using namespace blah2;
+  constexpr uint32_t fs = 40000u;
+  constexpr uint32_t samples = 4096u;
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  // Synthesize broadband reference with strong boosted periodic pilot tones.
+  std::vector<std::complex<float>> ref(samples), surv(samples);
+  uint64_t rng = 0x123456789abcdef0ULL;
+  auto nextU = [&]() -> double {
+    rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+    return double((rng >> 11) & 0x1fffffULL) / double(0x200000ULL) - 0.5;
+  };
+  for (uint32_t n = 0; n < samples; ++n) {
+    const double t = double(n) / double(fs);
+    std::complex<double> pilots{0.0, 0.0};
+    for (int k = 1; k <= 4; ++k)
+      pilots += 2.0 * std::polar(1.0, twoPi * (double(k) * 2500.0) * t);
+    const std::complex<double> r = std::complex<double>{nextU(), nextU()} + pilots;
+    ref[n] = {float(r.real()), float(r.imag())};
+    std::complex<double> y = 1.5 * r + std::complex<double>{0.01 * nextU(), 0.01 * nextU()};
+    if (n >= 12) y += 0.05 * std::polar(1.0, twoPi * 40.0 * t) * std::complex<double>(ref[n - 12]);
+    surv[n] = {float(y.real()), float(y.imag())};
+  }
+
+  auto runOfdm = [&](bool enableOfdm) {
+    iq::SignalDefinition def{"ofdm0", 600000000ULL, 30000u, fs, 16};
+    def.standard = "ATSC-3.0";
+    def.atscReferenceMode = "raw";
+    auto cfg = smallLaneConfig();
+    cfg.cpiSeconds = double(samples) / double(fs);
+    cfg.delayMin = -2;
+    cfg.delayMax = 20;
+    cfg.dopplerMin = -60;
+    cfg.dopplerMax = 60;
+    cfg.clutterDelayMin = -2;
+    cfg.clutterDelayMax = 21;
+    cfg.stages.clutter = true;
+    cfg.stages.detection = false;
+    cfg.stages.tracking = false;
+    cfg.accelerationMode = "cpu";
+    cfg.ofdmReference.enabled = enableOfdm;
+    cfg.ofdmReference.occupiedBandwidthHz = 30000.0;
+    cfg.ofdmReference.blockFftSize = 256u;
+    cfg.ofdmReference.localMedianBandwidthHz = 2000.0;
+    cfg.ofdmReference.equalizeReferenceForEca = false;
+
+    pipeline::RadarBank bank(fs, 2, {def}, cfg);
+    std::string refCondId;
+    bank.setNativeCafObserver([&](const pipeline::NativeCafView& view) {
+      refCondId = view.referenceConditioningIdentity;
+    });
+    iq::SignalBlock blk;
+    blk.id = def.id;
+    blk.frequencyHz = def.frequencyHz;
+    blk.samples.firstInputSample = 0;
+    blk.samples.hasFirstInputSample = true;
+    blk.samples.inputSamplesPerOutput = 1;
+    blk.samples.channels = {ref, surv};
+    auto frames = bank.process({std::move(blk)},
+      pipeline::LiveTemporalIdentity{1000, 1, true, {0.0, 0.0}, 1});
+    REQUIRE(frames.size() == 1);
+    return std::make_pair(std::move(frames.front()), refCondId);
+  };
+
+  const auto [rawFrame, rawId] = runOfdm(false);
+  const auto [condFrame, condId] = runOfdm(true);
+
+  CHECK(rawId.find(":ofdm=1") == std::string::npos);
+  CHECK(condId.find(":ofdm=1") != std::string::npos);
+  // Raw passthrough for ECA keeps Wiener-Hopf CCR bit-for-bit identical!
+  CHECK(condFrame.clutterMetrics.ccrDb == Catch::Approx(rawFrame.clutterMetrics.ccrDb).margin(1e-9));
+  // Conditioned CAF reference must differ from raw CAF map.
+  double maxMapDiff = 0.0;
+  for (uint32_t r = 0; r < rawFrame.map->rows(); ++r)
+    for (uint32_t c = 0; c < rawFrame.map->cols(); ++c)
+      maxMapDiff = std::max(maxMapDiff, std::abs(condFrame.map->data[r][c] - rawFrame.map->data[r][c]));
+  CHECK(maxMapDiff > 1e-4);
+}
+
+TEST_CASE("RadarBank ATSC mismatched CAF flags validate regularization and stamp identity",
+    "[dsp-wiring][atsc-mismatched]")
+{
+  using namespace blah2;
+  constexpr uint32_t fs = 20000u;
+  iq::SignalDefinition def{"atsc0", 509000000ULL, fs / 2, fs, 16};
+  def.standard = "ATSC-1.0";
+  def.atscReferenceMode = "atsc_remodulation";
+
+  {
+    auto bad = smallLaneConfig();
+    bad.atscRemodWhiten = true;
+    bad.atscRemodWhiteningReg = 0.0;
+    REQUIRE_THROWS_AS(pipeline::RadarBank(fs, 2, {def}, bad), std::invalid_argument);
+  }
+
+  auto cfg = smallLaneConfig();
+  cfg.stages.detection = false;
+  cfg.stages.tracking = false;
+  cfg.atscRemodBlankSyncs = true;
+  cfg.atscRemodWhiten = true;
+  cfg.atscRemodWhiteningReg = 0.08;
+  pipeline::RadarBank bank(fs, 2, {def}, cfg);
+  std::string condId;
+  bank.setNativeCafObserver([&](const pipeline::NativeCafView& view) {
+    condId = view.referenceConditioningIdentity;
+  });
+  auto blk = dedicated_signal(2000);
+  blk.id = def.id;
+  blk.frequencyHz = def.frequencyHz;
+  blk.samples.inputSamplesPerOutput = 1;
+  auto frames = bank.process({std::move(blk)},
+    pipeline::LiveTemporalIdentity{1000, 1, true, {0.0, 0.0}, 1});
+  REQUIRE(frames.size() == 1);
+  CHECK(condId.find(":blankSyncs=1:whiten=1:whitenReg=0.08") != std::string::npos);
+}
+
+TEST_CASE("RadarBank multi-channel coherent options disable full-resident bypass and accept mi_xcoh_4x2_chirp",
+    "[dsp-wiring][multi-channel-coherent]")
+{
+  using namespace blah2;
+  auto cfg = smallLaneConfig();
+  cfg.accelerationMode = "gpu-resident";
+  cfg.residentProductTemplate.emplace();
+  cfg.stages.clutter = cfg.stages.detection = cfg.stages.tracking = true;
+  cfg.advanced.detectorIntegrationCpis = 8;
+  cfg.liveCanonicalResidentEligible = true;
+  CHECK(pipeline::usesFullResidentCanonicalPipeline(cfg));
+
+  cfg.multiChannelCoherent.enabled = true;
+  CHECK_FALSE(pipeline::usesFullResidentCanonicalPipeline(cfg));
+
+  // Verify RadarBank constructs and processes cleanly with mi_xcoh_4x2_chirp,
+  // censorDegradedCpis, allowSparseGaps, and crossLanePhaseSteps.
+  cfg.accelerationMode = "cpu";
+  cfg.residentProductTemplate.reset();
+  cfg.advanced.detectorIntegrationCpis = 1;
+  cfg.stages.detection = true;
+  cfg.stages.tracking = true;
+  cfg.multiChannelCoherent.causalContinuationHybrid = true;
+  cfg.multiChannelCoherent.hybridSegmentMode = "mi_xcoh_4x2_chirp";
+  cfg.multiChannelCoherent.crossLaneCoherent = true;
+  cfg.multiChannelCoherent.crossLanePhaseSteps = 4;
+  cfg.multiChannelCoherent.censorDegradedCpis = true;
+  cfg.multiChannelCoherent.allowSparseGaps = true;
+
+  std::vector<iq::SignalDefinition> defs{
+    {"ch1", 509000000ULL, 10000u, 20000u, 16},
+    {"ch2", 521000000ULL, 10000u, 20000u, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{-34.9, 138.6, 500.0};
+  defs[1].transmitterLocation = std::array<double, 3>{-34.9, 138.6, 500.0};
+  pipeline::RadarBank bank(40000u, 2, defs, cfg);
+  std::vector<iq::SignalBlock> blks;
+  for (const auto& d : defs) {
+    auto b = dedicated_signal(2000);
+    b.id = d.id;
+    b.frequencyHz = d.frequencyHz;
+    blks.push_back(std::move(b));
+  }
+  auto frames = bank.process(std::move(blks),
+    pipeline::LiveTemporalIdentity{1000, 1, true, {0.0, 0.0}, 1});
+  REQUIRE(frames.size() == 2);
+  for (const auto& f : frames) {
+    CHECK_FALSE(f.coherentInputSelectedBeamNotExactF);
+  }
+}
+
+TEST_CASE("Multi-illuminator PFA share resolver keeps total declared budget <= 1.0 across all policy combinations",
+    "[dsp-wiring][multi-channel-coherent][astra-14]")
+{
+  using namespace blah2::pipeline;
+  for (const bool causalV2 : {false, true}) {
+    for (const bool hybrid : {false, true}) {
+      for (const bool coloc : {false, true}) {
+        for (const bool cue3d : {false, true}) {
+          for (const double raw3d : {0.0, 0.05, 0.15, 0.25}) {
+            CAPTURE(causalV2, hybrid, coloc, cue3d, raw3d);
+            const auto shares = resolveMultiIlluminatorPfaShares(
+              causalV2, hybrid, coloc, cue3d, raw3d);
+            CHECK(shares.totalDeclaredFraction() <= 1.0 + 1e-12);
+            CHECK(shares.ordinary >= 0.05);
+            CHECK(shares.crossTower3dCue <= 0.15 + 1e-12);
+            const double effectiveOrd = shares.detectorPfaScale * (causalV2 ? 0.75 : 1.0);
+            CHECK(effectiveOrd == Catch::Approx(shares.ordinary).margin(1e-12));
+          }
+        }
+      }
+    }
+  }
+  // Exact Astra #14 counterexample: causalV2 + hybrid + colocated + 3D (0.05) -> 1.00 (never 1.05).
+  const auto combined = resolveMultiIlluminatorPfaShares(true, true, true, true, 0.05);
+  CHECK(combined.ordinary == Catch::Approx(0.70).margin(1e-12));
+  CHECK(combined.primaryContinuation == Catch::Approx(0.20).margin(1e-12));
+  CHECK(combined.colocatedCue == Catch::Approx(0.05).margin(1e-12));
+  CHECK(combined.crossTower3dCue == Catch::Approx(0.05).margin(1e-12));
+  CHECK(combined.detectorPfaScale == Catch::Approx(0.70 / 0.75).margin(1e-12));
+  CHECK(combined.totalDeclaredFraction() == Catch::Approx(1.00).margin(1e-12));
+}
+
+TEST_CASE("Continuation seed planner excludes COASTING and coherent-only tracks and requires age-0 contributing evidence",
+    "[dsp-wiring][multi-channel-coherent][astra-3][astra-4]")
+{
+  using namespace blah2;
+  using Cohort = integration::CausalContinuationCohort;
+
+  // Astra #3: makeContributingEvidence refuses censored endpoints (hasAgeZeroSupport=false)
+  // and preserves exact sparse interior-censored sequences without fabrication.
+  {
+    const std::array<uint64_t, 8> censoredSeqs{15, 14, 13, 12, 11, 10, 9, 0};
+    CHECK_FALSE(pipeline::makeContributingEvidence(1, 16, 8, false, 7, censoredSeqs).has_value());
+    CHECK_FALSE(pipeline::makeContributingEvidence(1, 16, 8, true, 7, censoredSeqs).has_value());
+    CHECK_FALSE(pipeline::makeContributingEvidence(1, 16, 8, true, 0, censoredSeqs).has_value());
+
+    const std::array<uint64_t, 8> sparseSeqs{16, 15, 14, 12, 11, 10, 9, 0};
+    const auto ev = pipeline::makeContributingEvidence(1, 16, 8, true, 7, sparseSeqs);
+    REQUIRE(ev.has_value());
+    CHECK(ev->epoch == 1);
+    CHECK(ev->newestSequence == 16);
+    CHECK(ev->depth == 7);
+    CHECK(ev->bank == 7);
+    CHECK(ev->sequences[0] == 16);
+    CHECK(ev->sequences[3] == 12);
+    CHECK(ev->sequences[6] == 9);
+  }
+
+  // Astra #4: planCausalContinuationCohort uses Tracker::continuationSeeds(),
+  // admitting only fresh ordinary-measured tracks and excluding COASTING & coherent-only tracks.
+  Tracker tracker(1, 17, 16, 0.5, 0.0, 100.0, 1.0, 5.0, false, {}, false);
+  const auto makeOrd = [](uint64_t seq, double delay) {
+    Detection::Evidence ev{};
+    ev.epoch = 1; ev.newestSequence = seq; ev.depth = 1; ev.bank = 0; ev.sequences[0] = seq;
+    Detection d(delay, 20.0, 14.0);
+    d.set_evidence({ev});
+    return d;
+  };
+  // CPI 1: create three confirmed ACTIVE tracks at non-periodic delays & Dopplers.
+  Detection cpi1({10.0, 27.0, 55.0}, {17.0, -23.0, 41.0}, {14.0, 14.0, 14.0});
+  Detection::Evidence ev1{};
+  ev1.epoch = 1; ev1.newestSequence = 1; ev1.depth = 1; ev1.bank = 0; ev1.sequences[0] = 1;
+  cpi1.set_evidence({ev1, ev1, ev1});
+  auto t1 = tracker.process(&cpi1, 1000);
+  REQUIRE(t1->get_n() == 3);
+  std::string idOrdinary, idCoasting, idCoherentOnly;
+  for (uint64_t i = 0; i < t1->get_n(); ++i) {
+    const double d = t1->get_current(i).get_delay().front();
+    if (std::abs(d - 10.0) < 1.0) idOrdinary = t1->get_id(i);
+    else if (std::abs(d - 27.0) < 1.0) idCoasting = t1->get_id(i);
+    else if (std::abs(d - 55.0) < 1.0) idCoherentOnly = t1->get_id(i);
+  }
+  REQUIRE_FALSE(idOrdinary.empty());
+  REQUIRE_FALSE(idCoasting.empty());
+  REQUIRE_FALSE(idCoherentOnly.empty());
+
+  // CPI 2: ordinary miss on all three (so coherent depth-2 frozen at seq 1 matures at seq 3).
+  Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
+  tracker.process(&empty, 1500);
+
+  // CPI 3:
+  //   - idOrdinary gets a fresh ordinary measurement (bank=0) -> ELIGIBLE
+  //   - idCoasting gets NO measurement -> COASTING -> EXCLUDED
+  //   - idCoherentOnly gets ONLY a coherent continuation (bank=5) -> EXCLUDED
+  auto makeOrdDop = [](uint64_t seq, double delay, double doppler) {
+    Detection::Evidence ev{};
+    ev.epoch = 1; ev.newestSequence = seq; ev.depth = 1; ev.bank = 0; ev.sequences[0] = seq;
+    Detection d(delay, doppler, 14.0);
+    d.set_evidence({ev});
+    return d;
+  };
+  (void)makeOrd;
+  auto cpi3Ord = makeOrdDop(3, 10.0 - 1.0 * 17.0 * 1.0 / 100.0, 17.0);
+  auto t3 = tracker.process(&cpi3Ord, 2000, [&](const std::string& id) {
+    std::vector<Tracker::Continuation> out;
+    if (id == idCoherentOnly) {
+      Detection meas(55.0 - 1.0 * 41.0 * 1.0 / 100.0, 41.0, 15.0);
+      Detection::Evidence cohEv{};
+      cohEv.epoch = 1; cohEv.newestSequence = 3; cohEv.depth = 2; cohEv.bank = 5;
+      cohEv.sequences = {3, 2, 0, 0, 0, 0, 0, 0};
+      meas.set_evidence({cohEv});
+      auto cohort = std::make_shared<Cohort>();
+      cohort->epoch = 1; cohort->frozenSequence = 1; cohort->plannedTrackIds = {idCoherentOnly};
+      cohort->spanSamples = cohort->hopSamples = 1000; cohort->familyPfa = 0.001 * 0.25;
+      cohort->reserve();
+      out.push_back({std::move(meas), 1, 2000, 0, 0, 0, cohort});
+    }
+    return out;
+  });
+  REQUIRE(t3->get_n() == 3);
+  REQUIRE(tracker.consumedContinuations().size() == 1);
+  CHECK(tracker.consumedContinuations().front().id == idCoherentOnly);
+
+  const auto plan = pipeline::planCausalContinuationCohort(
+    tracker, 1, 3, 1000, 1000, 0.001 * 0.25);
+  REQUIRE(plan.cohort != nullptr);
+  REQUIRE(plan.cohort->plannedTrackIds.size() == 1);
+  CHECK(plan.cohort->plannedTrackIds.front() == idOrdinary);
+  CHECK(std::find(plan.cohort->plannedTrackIds.begin(), plan.cohort->plannedTrackIds.end(), idCoasting) ==
+    plan.cohort->plannedTrackIds.end());
+  CHECK(std::find(plan.cohort->plannedTrackIds.begin(), plan.cohort->plannedTrackIds.end(), idCoherentOnly) ==
+    plan.cohort->plannedTrackIds.end());
+}
+
+TEST_CASE("ProductStages single-lane causal continuation reaches callback and feeds back measured chirp without moved-from loss",
+    "[dsp-wiring][causal-continuation][astra-2][astra-5]")
+{
+  using namespace blah2;
+  using namespace pipeline;
+
+  ProductConfig cfg;
+  cfg.stages = {false, true, true};
+  cfg.cpiSeconds = 0.5;
+  cfg.pfa = 1e-4;
+  cfg.guard = 1;
+  cfg.train = 12;
+  cfg.minimumDelay = 0;
+  cfg.minimumDoppler = 0.0;
+  cfg.centroidDelay = 1;
+  cfg.centroidDoppler = 1;
+  cfg.integrationCpis = 8;
+  cfg.integrationMotion = track_before_detect::encodeMotionBins(0, 1);
+  cfg.coherentIntegration.enabled = true;
+  cfg.coherentIntegration.policy = detection::CoherentResearchPolicy::causalContinuationV2;
+  cfg.trackerM = 3;
+  cfg.trackerN = 17;
+  cfg.trackerDelete = 16;
+  cfg.maximumAcceleration = 20.0;
+  cfg.rangeResolution = 100000.0;
+  cfg.wavelength = 1.0;
+  cfg.minimumSnr = 6.0;
+  cfg.adaptiveGate = true;
+  cfg.normalizedInnovation = false;
+
+  ProductStages stages{RadarPlan(cfg)};
+  constexpr uint32_t rows = 25, cols = 65;
+  constexpr uint32_t sampleRate = 2000, hopSamples = 1000; // 0.5 s CPI
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  bool consumedAtDue = false;
+  double consumedAcceleration = 0.0;
+  double targetPhaseCycles = 0.0;
+  double prevTargetDopHz = 0.0;
+  for (uint64_t seq = 1; seq <= 16; ++seq) {
+    Map<std::complex<double>> phase(rows, cols);
+    for (uint32_t c = 0; c < cols; ++c) phase.delay.push_back(int(c));
+    for (uint32_t r = 0; r < rows; ++r) phase.doppler.push_back((int(r) - 12) * 2.0); // 2 Hz/bin -> +4 Hz/s for +1 bin/CPI
+    // Non-coherent background across CPIs (NC power ~1.0, coherent-8 residual ~0.04).
+    const std::complex<double> bg = std::polar(0.98, twoPi * (double(seq) * 0.375)) + 0.15;
+    for (auto& row : phase.data) for (auto& v : row) v = bg;
+    const uint32_t targetRow = uint32_t(2u + seq); // seq=1..16 -> row=3..18
+    const double targetDopHz = (int(targetRow) - 12) * 2.0;
+    if (seq > 1) targetPhaseCycles += 0.5 * (prevTargetDopHz + targetDopHz) * cfg.cpiSeconds;
+    prevTargetDopHz = targetDopHz;
+    // Strong on prior CPIs 1..8 so ordinary track confirms and freezes causal cohort at seq=8;
+    // faded on CPIs 9..16 (amp=1.70 -> NC8 ratio ~2.9 << 1e-4 threshold, coherent-8 ratio >> 100)
+    // so at seq=16 all ordinary passes miss and only the single-lane continuation callback recovers the track!
+    const double amp = (seq <= 8) ? 14.0 : 1.70;
+    phase.data[targetRow][32] = std::polar(amp, twoPi * targetPhaseCycles);
+    phase.set_metrics();
+
+    auto map = std::make_unique<Map<std::complex<double>>>(phase);
+    const Position pos{7u, (seq - 1u) * hopSamples, seq * hopSamples, seq * 500u, true};
+    detection::CoherentIntegrationInput cohIn{&phase, nullptr, std::complex<double>{1.0, 0.0}, sampleRate};
+    cohIn.referenceConditioningIdentity = "single-lane-chirp-e2e-v1";
+
+    auto out = stages.process(map, pos, true, {}, nullptr, {}, nullptr, nullptr, &cohIn, true);
+    REQUIRE(out.tracks != nullptr);
+    if (seq == 8) {
+      REQUIRE(out.tracks->get_n() >= 1);
+      bool haveActive = false;
+      for (uint64_t ti = 0; ti < out.tracks->get_n(); ++ti)
+        if (out.tracks->get_state(ti) == "ACTIVE") haveActive = true;
+      REQUIRE(haveActive);
+      REQUIRE(out.integration);
+      REQUIRE(out.integration->coherent);
+      CHECK(out.integration->coherent->causalFrozen > 0);
+    }
+    if (seq == 16) {
+      REQUIRE(out.integration);
+      REQUIRE(out.integration->coherent);
+      REQUIRE(out.integration->coherent->causalAccepted >= 1);
+      REQUIRE(out.integration->coherent->causalConsumed.size() >= 1);
+      const std::string consumedId = out.integration->coherent->causalConsumed.front().id;
+      bool sawConsumedMeas = false;
+      for (const auto& cm : out.integration->coherent->causalMeasurements)
+        if (std::string(cm.fate) == "consumed") sawConsumedMeas = true;
+      CHECK(sawConsumedMeas);
+      for (uint64_t ti = 0; ti < out.tracks->get_n(); ++ti) {
+        if (out.tracks->get_id(ti) == consumedId) {
+          CHECK(out.tracks->get_current_source(ti) == Track::Source::detector);
+          consumedAtDue = true;
+          consumedAcceleration = out.tracks->get_acceleration(ti);
+          break;
+        }
+      }
+    }
+  }
+  REQUIRE(consumedAtDue);
+  // +1 Doppler bin (2 Hz) per 0.5 s CPI => +4.0 Hz/s measured coherent chirp rate.
+  CHECK(consumedAcceleration == Catch::Approx(4.0).margin(1e-6));
+}
+
+TEST_CASE("RadarBank multi-channel coherent produces identical sequences, evidence, and tracks across 1-at-a-time, 2-at-a-time batched, and pipelined delivery",
+    "[dsp-wiring][multi-channel-coherent][astra-1]")
+{
+  using namespace blah2;
+  constexpr uint32_t fs = 20000u;
+  constexpr uint32_t cpiSamples = 2000u; // 0.1 s CPI
+  constexpr std::size_t totalCpis = 12;
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  std::vector<iq::SignalDefinition> defs{
+    {"co0", 509000000ULL, 10000u, fs, 16},
+    {"co1", 521000000ULL, 10000u, fs, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{-34.9, 138.6, 500.0};
+  defs[1].transmitterLocation = std::array<double, 3>{-34.9, 138.6, 500.0};
+
+  // Pre-synthesize identical raw IQ for all CPIs on both lanes (deterministic PRNG).
+  std::vector<std::vector<std::vector<std::complex<float>>>> laneRef(2,
+    std::vector<std::vector<std::complex<float>>>(totalCpis, std::vector<std::complex<float>>(cpiSamples)));
+  std::vector<std::vector<std::vector<std::complex<float>>>> laneSurv(2,
+    std::vector<std::vector<std::complex<float>>>(totalCpis, std::vector<std::complex<float>>(cpiSamples)));
+  uint64_t rng = 0x517cc1b727220a95ULL;
+  auto nextGauss = [&]() -> double {
+    double s = 0.0;
+    for (int k = 0; k < 6; ++k) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      s += double((rng >> 11) & 0x1fffffULL) / double(0x200000ULL) - 0.5;
+    }
+    return s;
+  };
+  for (std::size_t li = 0; li < 2; ++li) {
+    const double freqRatio = double(defs[li].frequencyHz) / double(defs[0].frequencyHz);
+    const double targetDopHz = 30.0 * freqRatio;
+    for (std::size_t c = 0; c < totalCpis; ++c) {
+      // Strong target on CPIs 0..7 to build ordinary track & freeze continuations;
+      // weakened on CPIs 8..11 to exercise continuation evaluation across schedules.
+      const double targetAmp = (c < 8) ? 0.25 : 0.04;
+      for (uint32_t n = 0; n < cpiSamples; ++n) {
+        const uint64_t globalSample = uint64_t(c) * cpiSamples + n;
+        const double t = double(globalSample) / double(fs);
+        const std::complex<double> r{nextGauss(), nextGauss()};
+        laneRef[li][c][n] = {float(r.real()), float(r.imag())};
+        std::complex<double> y = 2.0 * r + std::complex<double>{0.02 * nextGauss(), 0.02 * nextGauss()};
+        if (n >= 8u) {
+          y += targetAmp * std::polar(1.0, twoPi * targetDopHz * t) *
+               std::complex<double>(laneRef[li][c][n - 8u]);
+        }
+        laneSurv[li][c][n] = {float(y.real()), float(y.imag())};
+      }
+    }
+  }
+
+  struct FrameDigest {
+    std::string id;
+    uint64_t firstSample = 0, endSample = 0;
+    std::string detHash, trkHash;
+    uint64_t associations = 0, initiated = 0, independentCredits = 0;
+  };
+
+  auto runSchedule = [&](int mode) {
+    auto cfg = smallLaneConfig();
+    cfg.accelerationMode = "cpu";
+    cfg.stages.clutter = true;
+    cfg.stages.detection = true;
+    cfg.stages.tracking = true;
+    cfg.advanced.detectorIntegrationCpis = 1;
+    cfg.trackerM = 2;
+    cfg.trackerN = 17;
+    cfg.trackerDelete = 16;
+    cfg.multiChannelCoherent.enabled = true;
+    cfg.multiChannelCoherent.causalContinuationHybrid = true;
+    cfg.multiChannelCoherent.hybridSegmentMode = "4x2_fsearch";
+    cfg.multiChannelCoherent.colocatedCueing = true;
+    cfg.multiChannelCoherent.priorDepth = 4;
+
+    pipeline::RadarBank bank(fs, 2, defs, cfg);
+    std::map<std::pair<std::string, uint64_t>, FrameDigest> digests;
+    auto record = [&](const std::vector<pipeline::RadarFrame>& frames) {
+      for (const auto& f : frames) {
+        REQUIRE(f.detections != nullptr);
+        REQUIRE(f.tracks != nullptr);
+        FrameDigest d;
+        d.id = f.illuminatorId;
+        d.firstSample = f.firstInputSample;
+        d.endSample = f.endInputSample;
+        d.detHash = f.detections->primary_sha256();
+        d.trkHash = f.tracks->primary_sha256();
+        d.associations = f.trackerDiagnostics.associations;
+        d.initiated = f.trackerDiagnostics.initiated;
+        d.independentCredits = f.trackerDiagnostics.independentCredits;
+        REQUIRE(digests.emplace(std::make_pair(d.id, d.firstSample), std::move(d)).second);
+      }
+    };
+
+    auto makeBlocks = [&](std::size_t startCpi, std::size_t countCpis) {
+      std::vector<iq::SignalBlock> blks;
+      for (std::size_t li = 0; li < 2; ++li) {
+        iq::SignalBlock b;
+        b.id = defs[li].id;
+        b.frequencyHz = defs[li].frequencyHz;
+        b.samples.firstInputSample = uint64_t(startCpi) * cpiSamples;
+        b.samples.hasFirstInputSample = true;
+        b.samples.inputSamplesPerOutput = 1;
+        std::vector<std::complex<float>> refCat, survCat;
+        refCat.reserve(countCpis * cpiSamples);
+        survCat.reserve(countCpis * cpiSamples);
+        for (std::size_t c = startCpi; c < startCpi + countCpis; ++c) {
+          refCat.insert(refCat.end(), laneRef[li][c].begin(), laneRef[li][c].end());
+          survCat.insert(survCat.end(), laneSurv[li][c].begin(), laneSurv[li][c].end());
+        }
+        b.samples.channels = {std::move(refCat), std::move(survCat)};
+        blks.push_back(std::move(b));
+      }
+      return blks;
+    };
+
+    if (mode == 0) {
+      // (a) 1-at-a-time synchronous
+      for (std::size_t c = 0; c < totalCpis; ++c)
+        record(bank.process(makeBlocks(c, 1)));
+    } else if (mode == 1) {
+      // (b) 2-at-a-time batched
+      for (std::size_t c = 0; c < totalCpis; c += 2)
+        record(bank.process(makeBlocks(c, 2)));
+    } else {
+      // (c) pipelined + drain
+      for (std::size_t c = 0; c < totalCpis; ++c)
+        record(bank.processPipelined(makeBlocks(c, 1)));
+      record(bank.drain());
+    }
+    return digests;
+  };
+
+  const auto sync1 = runSchedule(0);
+  const auto batch2 = runSchedule(1);
+  const auto pipe = runSchedule(2);
+
+  REQUIRE(sync1.size() == totalCpis * 2);
+  REQUIRE(batch2.size() == sync1.size());
+  REQUIRE(pipe.size() == sync1.size());
+  for (const auto& [key, ref] : sync1) {
+    CAPTURE(key.first, key.second);
+    REQUIRE(batch2.count(key) == 1);
+    REQUIRE(pipe.count(key) == 1);
+    const auto& b = batch2.at(key);
+    const auto& p = pipe.at(key);
+    CHECK(b.endSample == ref.endSample);
+    CHECK(p.endSample == ref.endSample);
+    CHECK(b.detHash == ref.detHash);
+    CHECK(p.detHash == ref.detHash);
+    CHECK(b.trkHash == ref.trkHash);
+    CHECK(p.trkHash == ref.trkHash);
+    CHECK(b.associations == ref.associations);
+    CHECK(p.associations == ref.associations);
+    CHECK(b.initiated == ref.initiated);
+    CHECK(p.initiated == ref.initiated);
+    CHECK(b.independentCredits == ref.independentCredits);
+    CHECK(p.independentCredits == ref.independentCredits);
+  }
+}
+
+TEST_CASE("coherentFusion without opt-in refuses uncalibrated per-cell selected beams in MultiChannelCoherentCombiner",
+    "[dsp-wiring][multi-channel-coherent][recheck-6]")
+{
+  using namespace blah2;
+  constexpr uint32_t fs = 40000u;
+  constexpr uint32_t outRate = 20000u;
+  constexpr uint32_t cpiSamples = 2000u;
+
+  std::vector<iq::SignalDefinition> lanes{
+    {"co0", 100000000ULL, 10000u, outRate, 16},
+    {"co1", 101000000ULL, 10000u, outRate, 16}
+  };
+  lanes[0].transmitterLocation = std::array<double, 3>{40.0, -74.9, 150.0};
+  lanes[1].transmitterLocation = std::array<double, 3>{40.0, -74.9, 150.0};
+
+  auto makeCfg = [&](bool allowUncalibrated) {
+    auto cfg = smallLaneConfig();
+    cfg.accelerationMode = "cpu";
+    cfg.dopplerMin = -100;
+    cfg.dopplerMax = 100;
+    cfg.clutterDelayMin = -2;
+    cfg.clutterDelayMax = 4;
+    cfg.arrayReference = true;
+    cfg.referenceChannels = cfg.surveillanceChannels = {0, 1, 2};
+    cfg.reference.analysisSamples = 512;
+    cfg.reference.analysisInterval = 1;
+    cfg.reference.covarianceSmoothing = 0;
+    cfg.laneWorkers = 1;
+    cfg.advanced.surveillanceFusionMode = "coherent_beam_bank";
+    cfg.coherentFusion = CoherentBeamBank::Config{100000000, 12,
+      {{{.2, 0, 0}}, {{-.1, .1732050808, 0}}, {{-.1, -.1732050808, 0}}}, 0, 0, {}, {}};
+    cfg.manifoldIdentity.receiverLocation = {40.0, -75.0, 100.0};
+    cfg.manifoldIdentity.xAxisBearingDeg = 15.0;
+    cfg.multiChannelCoherent.enabled = true;
+    cfg.multiChannelCoherent.integrationDepth = 2;
+    cfg.multiChannelCoherent.allowUncalibratedSelectedBeam = allowUncalibrated;
+    return cfg;
+  };
+
+  auto runWith = [&](bool allowUncalibrated) {
+    pipeline::RadarBank bank(fs, 3, lanes, makeCfg(allowUncalibrated));
+    std::vector<pipeline::RadarFrame> lastFrames;
+    for (uint32_t cpi = 0; cpi < 3; ++cpi) {
+      auto b0 = signal("co0", 100000000, outRate, 2, 3, cpiSamples, 8, 30, 41 + cpi);
+      auto b1 = signal("co1", 101000000, outRate, 2, 3, cpiSamples, 8, 30, 81 + cpi);
+      b0.samples.firstInputSample = uint64_t(cpi) * cpiSamples * 2u;
+      b0.samples.hasFirstInputSample = true;
+      b1.samples.firstInputSample = uint64_t(cpi) * cpiSamples * 2u;
+      b1.samples.hasFirstInputSample = true;
+      lastFrames = bank.process({std::move(b0), std::move(b1)},
+        pipeline::LiveTemporalIdentity{1000u + cpi * 100u, 1u, true, {0.0, 0.0, 0.0}, cpi + 1u});
+      REQUIRE(lastFrames.size() == 2);
+      for (const auto& f : lastFrames) {
+        CHECK(f.coherentInputSelectedBeamNotExactF);
+      }
+    }
+    return std::make_pair(bank.combinerAvailableCpis(), std::move(lastFrames));
+  };
+
+  // Default (allowUncalibratedSelectedBeam == false): must refuse exact-F admission.
+  auto [refusedCpis, refusedFrames] = runWith(false);
+  REQUIRE(refusedCpis.size() == 1);
+  CHECK(refusedCpis[0] == 0u);
+  for (const auto& f : refusedFrames) {
+    CHECK(f.coLocatedCoherentDetections.empty());
+    CHECK(f.coherentSearchSpaceCells == 0u);
+  }
+
+  // Explicit opt-in (allowUncalibratedSelectedBeam == true): admits experimental selected-beam snapshots
+  // (integrationDepth == 2 caps combiner history depth at 2 CPIs).
+  auto [optInCpis, optInFrames] = runWith(true);
+  REQUIRE(optInCpis.size() == 1);
+  CHECK(optInCpis[0] == 2u);
+  (void)optInFrames;
+}
+
+TEST_CASE("Duplicate cue injection leaves existing ordinary detection SNR and evidence unchanged",
+    "[dsp-wiring][multi-channel-coherent][recheck-8]")
+{
+  using namespace blah2;
+  pipeline::RadarFrame frame;
+  auto map = std::make_shared<Map<std::complex<double>>>(5, 64);
+  map->doppler = {-4.0, -2.0, 0.0, 2.0, 4.0};
+  frame.map = map;
+
+  Detection::Evidence ordEv{};
+  ordEv.epoch = 3;
+  ordEv.newestSequence = 12;
+  ordEv.depth = 1;
+  ordEv.bank = 0;
+  ordEv.sequences[0] = 12;
+
+  auto ordDet = std::make_unique<Detection>(
+    std::vector<double>{20.0},
+    std::vector<double>{40.0},
+    std::vector<double>{8.0});
+  ordDet->set_evidence({ordEv});
+  ordDet->set_evidence_identity(3, 12);
+  frame.detections = std::move(ordDet);
+
+  Detection::Evidence sparseCueEv{};
+  sparseCueEv.epoch = 3;
+  sparseCueEv.newestSequence = 12;
+  sparseCueEv.depth = 7;
+  sparseCueEv.bank = 7;
+  sparseCueEv.sequences = {12, 11, 9, 8, 7, 6, 5, 0};
+  REQUIRE(Detection::valid_evidence(sparseCueEv));
+
+  // Cue 0 coincides with ordinary detection (within delay/Doppler tolerance) with higher 14 dB SNR.
+  // Cue 1 is well separated and must be appended additively.
+  std::vector<std::tuple<double, double, double, Detection::Evidence>> cues{
+    {20.5, 41.0, 14.0, sparseCueEv},
+    {45.0, -35.0, 14.0, sparseCueEv}
+  };
+  pipeline::injectCueDetections(frame, 3, 12, cues);
+
+  REQUIRE(frame.detections != nullptr);
+  REQUIRE(frame.detections->get_nDetections() == 2);
+  // Existing ordinary detection must stay completely unchanged (8 dB stays 8 dB, bank 0 stays bank 0).
+  CHECK(frame.detections->get_delay()[0] == Catch::Approx(20.0));
+  CHECK(frame.detections->get_doppler()[0] == Catch::Approx(40.0));
+  CHECK(frame.detections->get_snr()[0] == Catch::Approx(8.0));
+  REQUIRE(frame.detections->get_evidence().size() == 2);
+  CHECK(frame.detections->get_evidence()[0].bank == 0u);
+  CHECK(frame.detections->get_evidence()[0].depth == 1u);
+  // Distinct cue appended with its sparse coherent evidence intact.
+  CHECK(frame.detections->get_delay()[1] == Catch::Approx(45.0));
+  CHECK(frame.detections->get_doppler()[1] == Catch::Approx(-35.0));
+  CHECK(frame.detections->get_snr()[1] == Catch::Approx(14.0));
+  CHECK(frame.detections->get_evidence()[1].bank == 7u);
+  CHECK(frame.detections->get_evidence()[1].depth == 7u);
+  REQUIRE_NOTHROW(frame.detections->to_calibration_evidence_json(12000));
+}
+
+TEST_CASE("Missing auxiliary snapshot in co-located group cannot emit duplicate 3D cue gate batch",
+    "[dsp-wiring][multi-channel-coherent][recheck-7]")
+{
+  using namespace blah2;
+  using CueTracker = integration::ConfirmedMultisiteCueTracker;
+  using Combiner = integration::MultiChannelCoherentCombiner;
+
+  constexpr uint32_t fs = 2000000u;
+  constexpr double cpiSeconds = 0.1; // 100 ms CPI -> 200000 samples, 0.15 km/bin, 10 Hz/bin
+  constexpr uint32_t cpiSamples = 200000u;
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  const std::array<double, 3> rxLoc{-34.9, 138.6, 50.0};
+  // 4 distinct towers: group 0 has 2 co-located lanes (t0a, t0b), groups 1..3 have 1 lane each.
+  std::vector<iq::SignalDefinition> defs{
+    {"t0a", 509000000ULL, 1000000u, fs, 16},
+    {"t0b", 521000000ULL, 1000000u, fs, 16},
+    {"t1",  533000000ULL, 1000000u, fs, 16},
+    {"t2",  545000000ULL, 1000000u, fs, 16},
+    {"t3",  557000000ULL, 1000000u, fs, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{-34.855, 138.600, 500.0};
+  defs[1].transmitterLocation = std::array<double, 3>{-34.855, 138.600, 500.0};
+  defs[2].transmitterLocation = std::array<double, 3>{-34.900, 138.655, 500.0};
+  defs[3].transmitterLocation = std::array<double, 3>{-34.900, 138.545, 500.0};
+  defs[4].transmitterLocation = std::array<double, 3>{-34.945, 138.600, 500.0};
+
+  // Physical 3D target visible to towers 1, 2, 3 (absent on tower 0 so group 0 receives 3D cues).
+  const std::array<double, 3> p0Enu{1.2, 1.5, 2.5};
+  const std::array<double, 3> vEnu{0.08, -0.06, 0.0};
+
+  auto cfg = smallLaneConfig();
+  cfg.accelerationMode = "cpu";
+  cfg.cpiSeconds = cpiSeconds;
+  cfg.delayMin = -2;
+  cfg.delayMax = 70;
+  cfg.dopplerMin = -300;
+  cfg.dopplerMax = 300;
+  cfg.clutterDelayMin = -2;
+  cfg.clutterDelayMax = 3;
+  cfg.stages.clutter = true;
+  cfg.stages.detection = true;
+  cfg.stages.tracking = true;
+  cfg.guardCells = 2;
+  cfg.trainingCells = 8;
+  cfg.minimumDelay = 2;
+  cfg.minimumDopplerHz = 10.0;
+  cfg.centroidRadius = 2;
+  cfg.pfa = 1e-5;
+  cfg.trackerM = 2;
+  cfg.trackerN = 17;
+  cfg.trackerDelete = 16;
+  cfg.trackerMinimumSnrDb = 5.0;
+  cfg.advanced.detectorIntegrationCpis = 1;
+  cfg.manifoldIdentity.receiverLocation = rxLoc;
+  cfg.multiChannelCoherent.enabled = true;
+  cfg.multiChannelCoherent.causalContinuationHybrid = true;
+  cfg.multiChannelCoherent.hybridSegmentMode = "4x2";
+  cfg.multiChannelCoherent.colocatedCueing = true;
+  cfg.multiChannelCoherent.crossTower3dCueing = true;
+  cfg.multiChannelCoherent.crossTower3dCueingPfaFraction = 0.05;
+  cfg.multiChannelCoherent.crossTower3dGateDelayKm = 2.0;
+  cfg.multiChannelCoherent.crossTower3dGateDopplerHz = 20.0;
+  cfg.multiChannelCoherent.priorDepth = 4;
+
+  pipeline::RadarBank bank(fs, 2, defs, cfg);
+
+  uint64_t rng = 0x243f6a8885a308d3ULL;
+  auto nextGauss = [&]() -> double {
+    double s = 0.0;
+    for (int k = 0; k < 6; ++k) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      s += double((rng >> 11) & 0x1fffffULL) / double(0x200000ULL) - 0.5;
+    }
+    return s;
+  };
+
+  auto makeCpiBlocks = [&](uint32_t cpi, bool includeT0b) {
+    const double tMid = (double(cpi) + 0.5) * cpiSeconds;
+    const std::array<double, 3> pNow{
+      p0Enu[0] + vEnu[0] * tMid,
+      p0Enu[1] + vEnu[1] * tMid,
+      p0Enu[2] + vEnu[2] * tMid};
+    std::vector<iq::SignalBlock> blks;
+    for (std::size_t li = 0; li < defs.size(); ++li) {
+      iq::SignalBlock b;
+      b.id = defs[li].id;
+      b.frequencyHz = defs[li].frequencyHz;
+      b.samples.firstInputSample = uint64_t(cpi) * cpiSamples;
+      b.samples.hasFirstInputSample = true;
+      b.samples.inputSamplesPerOutput = 1;
+      std::vector<std::complex<float>> ref(cpiSamples), surv(cpiSamples);
+      if (li == 1 && !includeT0b) {
+        // Zero reference rejects clutter on auxiliary lane t0b -> missing auxiliary snapshot for group 0!
+        b.samples.channels = {std::move(ref), std::move(surv)};
+        blks.push_back(std::move(b));
+        continue;
+      }
+      const bool hasTarget = (li >= 2);
+      const auto txEnu = CueTracker::wgs84ToEnuKm(rxLoc, *defs[li].transmitterLocation);
+      const auto hyp = CueTracker::projectState(pNow, vEnu, txEnu, 0.0);
+      const double binKm = Combiner::kSpeedOfLightKmS / double(fs);
+      const double kmSPerHz = Combiner::kSpeedOfLightKmS / double(defs[li].frequencyHz);
+      const int delayBin = std::max(4, std::min(60, int(std::llround(hyp.excessKm / binKm))));
+      const double dopHz = -hyp.rangeRateKmS / kmSPerHz;
+      for (uint32_t n = 0; n < cpiSamples; ++n) {
+        const std::complex<double> r{nextGauss(), nextGauss()};
+        ref[n] = {float(r.real()), float(r.imag())};
+        std::complex<double> y = 2.0 * r + std::complex<double>{0.05 * nextGauss(), 0.05 * nextGauss()};
+        if (hasTarget && n >= uint32_t(delayBin)) {
+          const double t = double(uint64_t(cpi) * cpiSamples + n) / double(fs);
+          y += 0.03 * std::polar(1.0, twoPi * dopHz * t) *
+               std::complex<double>(ref[n - uint32_t(delayBin)]);
+        }
+        surv[n] = {float(y.real()), float(y.imag())};
+      }
+      b.samples.channels = {std::move(ref), std::move(surv)};
+      blks.push_back(std::move(b));
+    }
+    return blks;
+  };
+
+  // Run initial CPIs with all 5 lanes so towers 1, 2, 3 confirm 3D track and cue group 0.
+  std::size_t scheduledBeforeGap = 0;
+  uint32_t cpi = 0;
+  for (; cpi < 12; ++cpi) {
+    auto frames = bank.process(makeCpiBlocks(cpi, true),
+      pipeline::LiveTemporalIdentity{1000u + uint64_t(cpi) * 100u, 1u, true, {0.0, 0.0}, cpi + 1u});
+    REQUIRE(frames.size() == 5);
+    const auto counts = bank.pending3dCueCounts();
+    REQUIRE(counts.size() == 4);
+    if (counts[0] > 0) {
+      scheduledBeforeGap = counts[0];
+      ++cpi;
+      break;
+    }
+  }
+  REQUIRE(scheduledBeforeGap > 0);
+
+  // Next CPI: zero-reference auxiliary lane t0b in group 0 so its clutter rejects!
+  // Group 0 cannot push a cohort, so groupPushed[0] == false and last3dCueFrozen guard
+  // MUST prevent a duplicate 3D batch even though towers 1..3 advance cleanly.
+  auto gapFrames = bank.process(makeCpiBlocks(cpi, false),
+    pipeline::LiveTemporalIdentity{1000u + uint64_t(cpi) * 100u, 1u, true, {0.0, 0.0}, cpi + 1u});
+  REQUIRE(gapFrames.size() == 4);
+  const auto countsDuringGap = bank.pending3dCueCounts();
+  REQUIRE(countsDuringGap.size() == 4);
+  CHECK(countsDuringGap[0] == scheduledBeforeGap);
+}
+
+TEST_CASE("coherentFusion with allowUncalibratedSelectedBeam=false preserves ordinary and single-lane causalV2 PFA budget",
+    "[dsp-wiring][multi-channel-coherent][recheck-6]")
+{
+  using namespace blah2;
+  constexpr uint32_t fs = 40000u;
+  constexpr uint32_t outRate = 20000u;
+  constexpr uint32_t cpiSamples = 2000u;
+
+  std::vector<iq::SignalDefinition> lanes{
+    {"co0", 100000000ULL, 10000u, outRate, 16},
+    {"co1", 101000000ULL, 10000u, outRate, 16}
+  };
+  lanes[0].transmitterLocation = std::array<double, 3>{40.0, -74.9, 150.0};
+  lanes[1].transmitterLocation = std::array<double, 3>{40.0, -74.9, 150.0};
+
+  auto makeBaseCfg = [&](bool enableMccHybrid, bool enableCausalV2) {
+    auto cfg = smallLaneConfig();
+    cfg.accelerationMode = "cpu";
+    cfg.pfa = 1e-4;
+    cfg.dopplerMin = -100;
+    cfg.dopplerMax = 100;
+    cfg.clutterDelayMin = -2;
+    cfg.clutterDelayMax = 4;
+    cfg.stages.clutter = true;
+    cfg.stages.detection = true;
+    cfg.stages.tracking = true;
+    cfg.arrayReference = true;
+    cfg.referenceChannels = cfg.surveillanceChannels = {0, 1, 2};
+    cfg.reference.analysisSamples = 512;
+    cfg.reference.analysisInterval = 1;
+    cfg.reference.covarianceSmoothing = 0;
+    cfg.laneWorkers = 1;
+    cfg.trackerM = 2;
+    cfg.trackerN = 17;
+    cfg.trackerDelete = 16;
+    cfg.advanced.surveillanceFusionMode = "coherent_beam_bank";
+    cfg.advanced.trackBeforeDetect = enableCausalV2;
+    cfg.advanced.detectorIntegrationCpis = enableCausalV2 ? 8u : 1u;
+    cfg.advanced.coherentIntegration.enabled = enableCausalV2;
+    cfg.advanced.coherentIntegration.policy = detection::CoherentResearchPolicy::causalContinuationV2;
+    cfg.coherentFusion = CoherentBeamBank::Config{100000000, 12,
+      {{{.2, 0, 0}}, {{-.1, .1732050808, 0}}, {{-.1, -.1732050808, 0}}}, 0, 0, {}, {}};
+    cfg.manifoldIdentity.receiverLocation = {40.0, -75.0, 100.0};
+    cfg.manifoldIdentity.xAxisBearingDeg = 15.0;
+    cfg.multiChannelCoherent.enabled = enableMccHybrid;
+    cfg.multiChannelCoherent.causalContinuationHybrid = enableMccHybrid;
+    cfg.multiChannelCoherent.colocatedCueing = enableMccHybrid;
+    cfg.multiChannelCoherent.crossTower3dCueing = enableMccHybrid;
+    cfg.multiChannelCoherent.allowUncalibratedSelectedBeam = false;
+    return cfg;
+  };
+
+  // (1) With causalContinuationV2 + coherentFusion + multiChannelCoherent hybrid
+  //     and allowUncalibratedSelectedBeam=false: combiner stays at 0 CPIs and
+  //     single-lane causalContinuationV2 keeps its exact plan, PFA budget, and outputs.
+  {
+    pipeline::RadarBank baseline(fs, 3, lanes, makeBaseCfg(false, true));
+    pipeline::RadarBank gated(fs, 3, lanes, makeBaseCfg(true, true));
+    for (uint32_t cpi = 0; cpi < 9; ++cpi) {
+      auto b0a = signal("co0", 100000000, outRate, 2, 3, cpiSamples, 8, 30, 41 + cpi);
+      auto b1a = signal("co1", 101000000, outRate, 2, 3, cpiSamples, 8, 30, 81 + cpi);
+      b0a.samples.firstInputSample = uint64_t(cpi) * cpiSamples * 2u;
+      b0a.samples.hasFirstInputSample = true;
+      b1a.samples.firstInputSample = uint64_t(cpi) * cpiSamples * 2u;
+      b1a.samples.hasFirstInputSample = true;
+      auto b0b = b0a;
+      auto b1b = b1a;
+      const pipeline::LiveTemporalIdentity id{1000u + cpi * 100u, 1u, true, {0.0, 0.0, 0.0}, cpi + 1u};
+      auto baseFrames = baseline.process({std::move(b0a), std::move(b1a)}, id);
+      auto gatedFrames = gated.process({std::move(b0b), std::move(b1b)}, id);
+      REQUIRE(baseFrames.size() == 2);
+      REQUIRE(gatedFrames.size() == 2);
+      for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(gatedFrames[i].coherentInputSelectedBeamNotExactF);
+        CHECK(gatedFrames[i].resolvedProductPlan == baseFrames[i].resolvedProductPlan);
+        REQUIRE(baseFrames[i].detectorIntegration.has_value());
+        REQUIRE(gatedFrames[i].detectorIntegration.has_value());
+        REQUIRE(baseFrames[i].detectorIntegration->coherent != nullptr);
+        REQUIRE(gatedFrames[i].detectorIntegration->coherent != nullptr);
+        CHECK(gatedFrames[i].detectorIntegration->coherent->nominalPfa ==
+          Catch::Approx(baseFrames[i].detectorIntegration->coherent->nominalPfa).margin(1e-12));
+        CHECK(gatedFrames[i].detectorIntegration->coherent->causalFrozen ==
+          baseFrames[i].detectorIntegration->coherent->causalFrozen);
+        CHECK(gatedFrames[i].detections->primary_sha256() == baseFrames[i].detections->primary_sha256());
+        CHECK(gatedFrames[i].tracks->primary_sha256() == baseFrames[i].tracks->primary_sha256());
+      }
+    }
+    const auto avail = gated.combinerAvailableCpis();
+    REQUIRE(avail.size() == 1);
+    CHECK(avail[0] == 0u);
+  }
+
+  // (2) Even with causalContinuationV2 OFF, ordinary detector PFA must remain at
+  //     100% of config.pfa (not scaled to 0.75x for an ineligible hybrid combiner).
+  {
+    pipeline::RadarBank baselineOrd(fs, 3, lanes, makeBaseCfg(false, false));
+    pipeline::RadarBank gatedOrd(fs, 3, lanes, makeBaseCfg(true, false));
+    auto b0a = signal("co0", 100000000, outRate, 2, 3, cpiSamples, 8, 30, 41);
+    auto b1a = signal("co1", 101000000, outRate, 2, 3, cpiSamples, 8, 30, 81);
+    b0a.samples.firstInputSample = 0;
+    b0a.samples.hasFirstInputSample = true;
+    b1a.samples.firstInputSample = 0;
+    b1a.samples.hasFirstInputSample = true;
+    auto b0b = b0a;
+    auto b1b = b1a;
+    const pipeline::LiveTemporalIdentity id{1000u, 1u, true, {0.0, 0.0, 0.0}, 1u};
+    auto baseFrames = baselineOrd.process({std::move(b0a), std::move(b1a)}, id);
+    auto gatedFrames = gatedOrd.process({std::move(b0b), std::move(b1b)}, id);
+    REQUIRE(baseFrames.size() == 2);
+    REQUIRE(gatedFrames.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+      CHECK(gatedFrames[i].coherentInputSelectedBeamNotExactF);
+      CHECK(gatedFrames[i].resolvedProductPlan == baseFrames[i].resolvedProductPlan);
+    }
+    const auto avail = gatedOrd.combinerAvailableCpis();
+    REQUIRE(avail.size() == 1);
+    CHECK(avail[0] == 0u);
+  }
+}
+
+TEST_CASE("Prior 2x dropped-CPI gap before 3D cue scheduling does not double leadSec or dueSequence",
+    "[dsp-wiring][multi-channel-coherent][recheck-7]")
+{
+  using namespace blah2;
+  using CueTracker = integration::ConfirmedMultisiteCueTracker;
+  using Combiner = integration::MultiChannelCoherentCombiner;
+
+  // Unit check of resolveFuture3dCueSchedule across 1x nominal vs 2x / 3x dropped-CPI gaps.
+  {
+    constexpr uint32_t fs = 2000000u;
+    constexpr double cpiSeconds = 0.1;
+    constexpr uint64_t span = 200000u;
+    constexpr uint32_t depth = 8u;
+    const auto nominal = pipeline::resolveFuture3dCueSchedule(span, span, fs, cpiSeconds, depth);
+    const auto gap2x = pipeline::resolveFuture3dCueSchedule(span, 2u * span, fs, cpiSeconds, depth);
+    const auto gap3x = pipeline::resolveFuture3dCueSchedule(span, 3u * span, fs, cpiSeconds, depth);
+    CHECK(nominal.nominalHopSamples == span);
+    CHECK(nominal.freshCpis == 1u);
+    CHECK(nominal.dueOffsetCpis == depth);
+    CHECK(nominal.leadSec == Catch::Approx(0.8).margin(1e-12));
+    CHECK(gap2x.nominalHopSamples == nominal.nominalHopSamples);
+    CHECK(gap2x.freshCpis == 1u);
+    CHECK(gap2x.dueOffsetCpis == depth);
+    CHECK(gap2x.leadSec == Catch::Approx(nominal.leadSec).margin(1e-12));
+    CHECK(gap3x.nominalHopSamples == nominal.nominalHopSamples);
+    CHECK(gap3x.freshCpis == 1u);
+    CHECK(gap3x.dueOffsetCpis == depth);
+    CHECK(gap3x.leadSec == Catch::Approx(nominal.leadSec).margin(1e-12));
+  }
+
+  // End-to-end RadarBank verification: a 2x gap on group 0 right before 3D cue
+  // scheduling must produce the exact same dueSequence and nominal leadSec projection.
+  constexpr uint32_t fs = 2000000u;
+  constexpr double cpiSeconds = 0.1;
+  constexpr uint32_t cpiSamples = 200000u;
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  const std::array<double, 3> rxLoc{-34.9, 138.6, 50.0};
+  std::vector<iq::SignalDefinition> defs{
+    {"t0a", 509000000ULL, 1000000u, fs, 16},
+    {"t0b", 521000000ULL, 1000000u, fs, 16},
+    {"t1",  533000000ULL, 1000000u, fs, 16},
+    {"t2",  545000000ULL, 1000000u, fs, 16},
+    {"t3",  557000000ULL, 1000000u, fs, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{-34.855, 138.600, 500.0};
+  defs[1].transmitterLocation = std::array<double, 3>{-34.855, 138.600, 500.0};
+  defs[2].transmitterLocation = std::array<double, 3>{-34.900, 138.655, 500.0};
+  defs[3].transmitterLocation = std::array<double, 3>{-34.900, 138.545, 500.0};
+  defs[4].transmitterLocation = std::array<double, 3>{-34.945, 138.600, 500.0};
+
+  const std::array<double, 3> p0Enu{1.2, 1.5, 2.5};
+  const std::array<double, 3> vEnu{0.12, -0.09, 0.0};
+
+  auto makeCfg = [&]() {
+    auto cfg = smallLaneConfig();
+    cfg.accelerationMode = "cpu";
+    cfg.cpiSeconds = cpiSeconds;
+    cfg.delayMin = -2;
+    cfg.delayMax = 70;
+    cfg.dopplerMin = -300;
+    cfg.dopplerMax = 300;
+    cfg.clutterDelayMin = -2;
+    cfg.clutterDelayMax = 3;
+    cfg.stages.clutter = true;
+    cfg.stages.detection = true;
+    cfg.stages.tracking = true;
+    cfg.guardCells = 2;
+    cfg.trainingCells = 8;
+    cfg.minimumDelay = 2;
+    cfg.minimumDopplerHz = 10.0;
+    cfg.centroidRadius = 2;
+    cfg.pfa = 1e-5;
+    cfg.trackerM = 2;
+    cfg.trackerN = 17;
+    cfg.trackerDelete = 16;
+    cfg.trackerMinimumSnrDb = 5.0;
+    cfg.advanced.detectorIntegrationCpis = 1;
+    cfg.manifoldIdentity.receiverLocation = rxLoc;
+    cfg.multiChannelCoherent.enabled = true;
+    cfg.multiChannelCoherent.causalContinuationHybrid = true;
+    cfg.multiChannelCoherent.hybridSegmentMode = "4x2";
+    cfg.multiChannelCoherent.colocatedCueing = true;
+    cfg.multiChannelCoherent.crossTower3dCueing = true;
+    cfg.multiChannelCoherent.crossTower3dCueingPfaFraction = 0.05;
+    cfg.multiChannelCoherent.crossTower3dGateDelayKm = 2.0;
+    cfg.multiChannelCoherent.crossTower3dGateDopplerHz = 20.0;
+    cfg.multiChannelCoherent.priorDepth = 4;
+    return cfg;
+  };
+
+  auto buildCpi = [&](uint32_t cpi, bool includeT0b) {
+    uint64_t rng = 0x9e3779b97f4a7c15ULL ^ (uint64_t(cpi + 1u) * 0xbf58476d1ce4e5b9ULL);
+    auto nextGauss = [&]() -> double {
+      double s = 0.0;
+      for (int k = 0; k < 6; ++k) {
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        s += double((rng >> 11) & 0x1fffffULL) / double(0x200000ULL) - 0.5;
+      }
+      return s;
+    };
+    const double tMid = (double(cpi) + 0.5) * cpiSeconds;
+    const std::array<double, 3> pNow{
+      p0Enu[0] + vEnu[0] * tMid,
+      p0Enu[1] + vEnu[1] * tMid,
+      p0Enu[2] + vEnu[2] * tMid};
+    std::vector<iq::SignalBlock> blks;
+    for (std::size_t li = 0; li < defs.size(); ++li) {
+      iq::SignalBlock b;
+      b.id = defs[li].id;
+      b.frequencyHz = defs[li].frequencyHz;
+      b.samples.firstInputSample = uint64_t(cpi) * cpiSamples;
+      b.samples.hasFirstInputSample = true;
+      b.samples.inputSamplesPerOutput = 1;
+      std::vector<std::complex<float>> ref(cpiSamples), surv(cpiSamples);
+      if (li == 1 && !includeT0b) {
+        b.samples.channels = {std::move(ref), std::move(surv)};
+        blks.push_back(std::move(b));
+        continue;
+      }
+      const bool hasTarget = (li >= 2);
+      const auto txEnu = CueTracker::wgs84ToEnuKm(rxLoc, *defs[li].transmitterLocation);
+      const auto hyp = CueTracker::projectState(pNow, vEnu, txEnu, 0.0);
+      const double binKm = Combiner::kSpeedOfLightKmS / double(fs);
+      const double kmSPerHz = Combiner::kSpeedOfLightKmS / double(defs[li].frequencyHz);
+      const int delayBin = std::max(4, std::min(60, int(std::llround(hyp.excessKm / binKm))));
+      const double dopHz = -hyp.rangeRateKmS / kmSPerHz;
+      for (uint32_t n = 0; n < cpiSamples; ++n) {
+        const std::complex<double> r{nextGauss(), nextGauss()};
+        ref[n] = {float(r.real()), float(r.imag())};
+        std::complex<double> y = 2.0 * r + std::complex<double>{0.05 * nextGauss(), 0.05 * nextGauss()};
+        if (hasTarget && n >= uint32_t(delayBin)) {
+          const double t = double(uint64_t(cpi) * cpiSamples + n) / double(fs);
+          y += 0.03 * std::polar(1.0, twoPi * dopHz * t) *
+               std::complex<double>(ref[n - uint32_t(delayBin)]);
+        }
+        surv[n] = {float(y.real()), float(y.imag())};
+      }
+      b.samples.channels = {std::move(ref), std::move(surv)};
+      blks.push_back(std::move(b));
+    }
+    return blks;
+  };
+
+  // First run without any gap to find the exact CPI where group 0 schedules its 3D cue.
+  pipeline::RadarBank bankNoGap(fs, 2, defs, makeCfg());
+  uint32_t confirmCpi = 0;
+  std::vector<pipeline::RadarBank::Pending3dCueSummary> noGapCues;
+  for (uint32_t cpi = 0; cpi < 12; ++cpi) {
+    auto frames = bankNoGap.process(buildCpi(cpi, true),
+      pipeline::LiveTemporalIdentity{1000u + uint64_t(cpi) * 100u, 1u, true, {0.0, 0.0}, cpi + 1u});
+    REQUIRE(frames.size() == 5);
+    const auto allCues = bankNoGap.pending3dCues();
+    REQUIRE(allCues.size() == 4);
+    if (!allCues[0].empty()) {
+      confirmCpi = cpi;
+      noGapCues = allCues[0];
+      break;
+    }
+  }
+  REQUIRE(confirmCpi >= 2u);
+  REQUIRE_FALSE(noGapCues.empty());
+
+  // Second run: drop group 0's auxiliary lane t0b at (confirmCpi - 1) so group 0
+  // sees a 2x inter-CPI hop (latestHopSamples == 2 * spanSamples) right on confirmCpi!
+  pipeline::RadarBank bankWithGap(fs, 2, defs, makeCfg());
+  for (uint32_t cpi = 0; cpi <= confirmCpi; ++cpi) {
+    const bool includeT0b = (cpi != confirmCpi - 1u);
+    auto frames = bankWithGap.process(buildCpi(cpi, includeT0b),
+      pipeline::LiveTemporalIdentity{1000u + uint64_t(cpi) * 100u, 1u, true, {0.0, 0.0}, cpi + 1u});
+    REQUIRE(frames.size() == (includeT0b ? 5u : 4u));
+  }
+  const auto gapCuesAll = bankWithGap.pending3dCues();
+  REQUIRE(gapCuesAll.size() == 4);
+  REQUIRE(gapCuesAll[0].size() == noGapCues.size());
+
+  const auto& refCue = noGapCues.front();
+  const auto& gapCue = gapCuesAll[0].front();
+  CHECK(gapCue.dueSequence == refCue.dueSequence);
+  CHECK(gapCue.centerExcessKm == Catch::Approx(refCue.centerExcessKm).margin(1e-9));
+  CHECK(gapCue.centerRangeRateKmS == Catch::Approx(refCue.centerRangeRateKmS).margin(1e-9));
+  CHECK(gapCue.gateDelayHalfKm == Catch::Approx(refCue.gateDelayHalfKm).margin(1e-9));
+  CHECK(gapCue.gateDopplerHalfHz == Catch::Approx(refCue.gateDopplerHalfHz).margin(1e-9));
+}
+
+TEST_CASE("Unified duplicate-cue merge tolerance helper matches injectCueDetections at exact boundaries",
+    "[dsp-wiring][multi-channel-coherent][recheck-8]")
+{
+  using namespace blah2;
+  // Direct helper checks across explicit dopStepHz and default fallback.
+  CHECK(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 22.0, 46.0, 2.0));
+  CHECK_FALSE(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 22.001, 40.0, 2.0));
+  CHECK_FALSE(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 20.0, 46.001, 2.0));
+  CHECK(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 22.0, 55.0, 5.0));
+  CHECK_FALSE(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 22.0, 55.001, 5.0));
+  CHECK(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 22.0, 46.0, 0.0));
+  CHECK_FALSE(pipeline::isCueDuplicateOfDetection(20.0, 40.0, 22.0, 46.001, 0.0));
+
+  Detection::Evidence ordEv{};
+  ordEv.epoch = 1;
+  ordEv.newestSequence = 10;
+  ordEv.depth = 1;
+  ordEv.bank = 0;
+  ordEv.sequences[0] = 10;
+
+  Detection::Evidence cueEv{};
+  cueEv.epoch = 1;
+  cueEv.newestSequence = 10;
+  cueEv.depth = 2;
+  cueEv.bank = 5;
+  cueEv.sequences = {10, 9, 0, 0, 0, 0, 0, 0};
+
+  auto checkBoundary = [&](double dopStepHz, double dDelay, double dDop, bool expectDup) {
+    pipeline::RadarFrame frame;
+    if (dopStepHz > 0.0) {
+      auto map = std::make_shared<Map<std::complex<double>>>(3, 64);
+      map->doppler = {-dopStepHz, 0.0, dopStepHz};
+      frame.map = map;
+    }
+    auto ordDet = std::make_unique<Detection>(
+      std::vector<double>{20.0}, std::vector<double>{40.0}, std::vector<double>{8.0});
+    ordDet->set_evidence({ordEv});
+    ordDet->set_evidence_identity(1, 10);
+    frame.detections = std::move(ordDet);
+
+    std::vector<std::tuple<double, double, double, Detection::Evidence>> cues{
+      {20.0 + dDelay, 40.0 + dDop, 14.0, cueEv}
+    };
+    pipeline::injectCueDetections(frame, 1, 10, cues);
+    REQUIRE(frame.detections != nullptr);
+    const bool helperDup = pipeline::isCueDuplicateOfDetection(
+      20.0, 40.0, 20.0 + dDelay, 40.0 + dDop, dopStepHz);
+    CHECK(helperDup == expectDup);
+    CHECK(frame.detections->get_nDetections() == (expectDup ? 1u : 2u));
+  };
+
+  checkBoundary(2.0, 2.0, 6.0, true);
+  checkBoundary(2.0, 2.001, 0.0, false);
+  checkBoundary(2.0, 0.0, 6.001, false);
+  checkBoundary(5.0, 2.0, 15.0, true);
+  checkBoundary(5.0, 2.0, 15.001, false);
+  checkBoundary(0.0, 2.0, 6.0, true);
+  checkBoundary(0.0, 2.0, 6.001, false);
+}
+
+TEST_CASE("CanonicalRadar populates pre-CAF external RFI flags without reading CAF CUT",
+    "[dsp-wiring][multi-channel-coherent][recheck-7]")
+{
+  using namespace blah2;
+
+  // (1) Unit check of PreCafExternalRfiMonitor (baseline warmup, 6x spike, recovery, ATSC dropout).
+  {
+    pipeline::PreCafExternalRfiMonitor mon;
+    for (int i = 0; i < 3; ++i) {
+      pipeline::PreCafExternalRfiMonitor::Telemetry t;
+      t.hasPrePower = true;
+      t.prePowerLinear = 1.0;
+      const auto d = mon.observe(t);
+      CHECK(d.hasExternalRfiFlag);
+      CHECK_FALSE(d.externalRfiCensored);
+    }
+    // Single 10x burst censored; clean frame immediately un-censored.
+    {
+      pipeline::PreCafExternalRfiMonitor::Telemetry spike;
+      spike.hasPrePower = true;
+      spike.prePowerLinear = 10.0;
+      const auto d = mon.observe(spike);
+      CHECK(d.hasExternalRfiFlag);
+      CHECK(d.externalRfiCensored);
+    }
+    {
+      pipeline::PreCafExternalRfiMonitor::Telemetry clean;
+      clean.hasPrePower = true;
+      clean.prePowerLinear = 1.0;
+      const auto d = mon.observe(clean);
+      CHECK(d.hasExternalRfiFlag);
+      CHECK_FALSE(d.externalRfiCensored);
+    }
+    // Sustained 10x step: censored for 3 CPIs, then admitted on 4th CPI.
+    for (int s = 1; s <= 4; ++s) {
+      pipeline::PreCafExternalRfiMonitor::Telemetry step;
+      step.hasPrePower = true;
+      step.prePowerLinear = 10.0;
+      const auto d = mon.observe(step);
+      CHECK(d.hasExternalRfiFlag);
+      CHECK(d.externalRfiCensored == (s <= 3));
+    }
+    // ATSC remod dropout without pre-CAF surveillance power (e.g. legacy v1 cache):
+    // non-dropout states do not assert complete power-RFI coverage (so fallback
+    // censoring can still catch surveillance bursts), while a locked->unlocked
+    // dropout explicitly flags externalRfiCensored.
+    mon.reset();
+    {
+      pipeline::PreCafExternalRfiMonitor::Telemetry unlocked;
+      unlocked.atscRemodRequested = true;
+      unlocked.atscRemodObserved = true;
+      unlocked.atscRemodApplied = false;
+      unlocked.atscRemodLocked = false;
+      const auto d = mon.observe(unlocked);
+      CHECK_FALSE(d.hasExternalRfiFlag);
+      CHECK_FALSE(d.externalRfiCensored);
+    }
+    {
+      pipeline::PreCafExternalRfiMonitor::Telemetry locked;
+      locked.atscRemodRequested = true;
+      locked.atscRemodObserved = true;
+      locked.atscRemodApplied = true;
+      locked.atscRemodLocked = true;
+      locked.atscRemodMerDb = 18.0;
+      const auto d = mon.observe(locked);
+      CHECK_FALSE(d.hasExternalRfiFlag);
+      CHECK_FALSE(d.externalRfiCensored);
+    }
+    {
+      pipeline::PreCafExternalRfiMonitor::Telemetry dropped;
+      dropped.atscRemodRequested = true;
+      dropped.atscRemodObserved = true;
+      dropped.atscRemodApplied = false;
+      dropped.atscRemodLocked = false;
+      dropped.atscRemodMerDb = 6.0;
+      const auto d = mon.observe(dropped);
+      CHECK(d.hasExternalRfiFlag);
+      CHECK(d.externalRfiCensored);
+    }
+  }
+
+  // (2) End-to-end RadarBank check: pre-CAF surveillance power populates
+  //     hasExternalRfiFlag=true and censors a transient time-domain RFI burst
+  //     without censoring a strong CAF CUT target at normal pre-CAF power.
+  constexpr uint32_t fs = 20000u;
+  constexpr uint32_t cpiSamples = 2000u;
+  constexpr double twoPi = 6.283185307179586476925286766559;
+
+  std::vector<iq::SignalDefinition> defs{
+    {"co0", 509000000ULL, 10000u, fs, 16},
+    {"co1", 521000000ULL, 10000u, fs, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{-34.9, 138.6, 500.0};
+  defs[1].transmitterLocation = std::array<double, 3>{-34.9, 138.6, 500.0};
+
+  auto cfg = smallLaneConfig();
+  cfg.accelerationMode = "cpu";
+  cfg.stages.clutter = true;
+  cfg.stages.detection = true;
+  cfg.stages.tracking = true;
+  cfg.advanced.detectorIntegrationCpis = 1;
+  cfg.multiChannelCoherent.enabled = true;
+  cfg.multiChannelCoherent.causalContinuationHybrid = true;
+  cfg.multiChannelCoherent.censorDegradedCpis = true;
+  cfg.multiChannelCoherent.priorDepth = 4;
+
+  pipeline::RadarBank bank(fs, 2, defs, cfg);
+
+  uint64_t rng = 0x123456789abcdef0ULL;
+  auto nextGauss = [&]() -> double {
+    double s = 0.0;
+    for (int k = 0; k < 6; ++k) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      s += double((rng >> 11) & 0x1fffffULL) / double(0x200000ULL) - 0.5;
+    }
+    return s;
+  };
+
+  auto makeCpi = [&](uint32_t cpi, double rfiNoiseAmpLane0, double targetEchoAmp) {
+    std::vector<iq::SignalBlock> blks;
+    for (std::size_t li = 0; li < 2; ++li) {
+      iq::SignalBlock b;
+      b.id = defs[li].id;
+      b.frequencyHz = defs[li].frequencyHz;
+      b.samples.firstInputSample = uint64_t(cpi) * cpiSamples;
+      b.samples.hasFirstInputSample = true;
+      b.samples.inputSamplesPerOutput = 1;
+      std::vector<std::complex<float>> ref(cpiSamples), surv(cpiSamples);
+      const double extraRfi = (li == 0) ? rfiNoiseAmpLane0 : 0.0;
+      for (uint32_t n = 0; n < cpiSamples; ++n) {
+        const std::complex<double> r{nextGauss(), nextGauss()};
+        ref[n] = {float(r.real()), float(r.imag())};
+        std::complex<double> y = 2.0 * r +
+          std::complex<double>{(0.05 + extraRfi) * nextGauss(), (0.05 + extraRfi) * nextGauss()};
+        if (targetEchoAmp > 0.0 && n >= 10u) {
+          const double t = double(uint64_t(cpi) * cpiSamples + n) / double(fs);
+          y += targetEchoAmp * std::polar(1.0, twoPi * 30.0 * t) *
+               std::complex<double>(ref[n - 10u]);
+        }
+        surv[n] = {float(y.real()), float(y.imag())};
+      }
+      b.samples.channels = {std::move(ref), std::move(surv)};
+      blks.push_back(std::move(b));
+    }
+    return blks;
+  };
+
+  // CPIs 0..2: establish clean pre-CAF power baseline.
+  for (uint32_t cpi = 0; cpi < 3; ++cpi) {
+    auto frames = bank.process(makeCpi(cpi, 0.0, 0.0),
+      pipeline::LiveTemporalIdentity{1000u + cpi * 100u, 1u, true, {0.0, 0.0}, cpi + 1u});
+    REQUIRE(frames.size() == 2);
+    for (const auto& f : frames) {
+      CHECK(f.coherentExternalRfiFlagAvailable);
+      CHECK_FALSE(f.coherentExternalRfiCensored);
+    }
+  }
+
+  // CPI 3: strong pre-CAF RFI burst on lane 0 (~100x power jump) -> lane 0 censored, lane 1 clean.
+  {
+    auto frames = bank.process(makeCpi(3, 20.0, 0.0),
+      pipeline::LiveTemporalIdentity{1300u, 1u, true, {0.0, 0.0}, 4u});
+    REQUIRE(frames.size() == 2);
+    CHECK(frames[0].coherentExternalRfiFlagAvailable);
+    CHECK(frames[0].coherentExternalRfiCensored);
+    CHECK(frames[1].coherentExternalRfiFlagAvailable);
+    CHECK_FALSE(frames[1].coherentExternalRfiCensored);
+  }
+
+  // CPI 4: back to normal pre-CAF power + strong CAF CUT target -> NOT censored,
+  // proving external RFI gate does not read or trigger on CAF CUT power!
+  {
+    auto frames = bank.process(makeCpi(4, 0.0, 0.50),
+      pipeline::LiveTemporalIdentity{1400u, 1u, true, {0.0, 0.0}, 5u});
+    REQUIRE(frames.size() == 2);
+    for (const auto& f : frames) {
+      CHECK(f.coherentExternalRfiFlagAvailable);
+      CHECK_FALSE(f.coherentExternalRfiCensored);
+    }
+  }
+  const auto avail = bank.combinerAvailableCpis();
+  REQUIRE(avail.size() == 1);
+  CHECK(avail[0] == 5u);
+}
+
+TEST_CASE("MCC shared-source routing admits online and portable replay while excluding diagnostic/fixed epochs and preserving non-MCC canonical",
+    "[dsp-wiring][multi-channel-coherent][routing]")
+{
+  using namespace blah2;
+  auto cfg = smallLaneConfig();
+  cfg.accelerationMode = "gpu-resident";
+  cfg.residentProductTemplate.emplace();
+  cfg.advanced.trackerGpuCapacityConfigured = true;
+  cfg.residentMemoryMaximumBytes = 512ULL * 1024ULL * 1024ULL;
+  cfg.stages.clutter = cfg.stages.detection = cfg.stages.tracking = true;
+  cfg.advanced.trackBeforeDetect = true;
+  cfg.advanced.detectorIntegrationCpis = 8;
+  cfg.liveCanonicalResidentEligible = true;
+  cfg.advanced.coherentIntegration.enabled = true;
+  cfg.advanced.coherentIntegration.policy = detection::CoherentResearchPolicy::causalContinuationV2;
+
+  // Non-MCC canonical shape remains untouched: refuses causalV2 and admits fixedHypothesisPublicationV1.
+  CHECK(pipeline::residentCanonicalShapeEligible(cfg));
+  CHECK_THROWS_AS(pipeline::validateResidentCanonicalCoherentPolicy(cfg), std::invalid_argument);
+  {
+    auto fixedCfg = cfg;
+    fixedCfg.advanced.coherentIntegration.policy = detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
+    CHECK_NOTHROW(pipeline::validateResidentCanonicalCoherentPolicy(fixedCfg));
+    CHECK(pipeline::usesFullResidentCanonicalPipeline(fixedCfg));
+  }
+
+  // Enabling MCC with explicit gpu_capacity + 8-CPI + causalV2 exits full-GPU canonical
+  // and admits SharedSource BOTH online and on portable file replay.
+  cfg.multiChannelCoherent.enabled = true;
+  cfg.multiChannelCoherent.causalContinuationHybrid = true;
+  CHECK_FALSE(pipeline::residentCanonicalShapeEligible(cfg));
+  CHECK_FALSE(pipeline::usesFullResidentCanonicalPipeline(cfg));
+  CHECK_NOTHROW(pipeline::validateResidentCanonicalCoherentPolicy(cfg));
+
+  CHECK(pipeline::mccSharedSourceEligible(cfg, /*offlineReplay=*/false, /*replaySamplePositionAvailable=*/false,
+    /*replayQualificationActive=*/false, /*saveMapRequested=*/false, /*complexCutoutRequested=*/false));
+  CHECK(pipeline::mccSharedSourceEligible(cfg, /*offlineReplay=*/true, /*replaySamplePositionAvailable=*/true,
+    /*replayQualificationActive=*/false, /*saveMapRequested=*/false, /*complexCutoutRequested=*/false));
+
+  // Legacy replay without sample-position provenance must not enter SharedSource.
+  CHECK_FALSE(pipeline::mccSharedSourceEligible(cfg, /*offlineReplay=*/true, /*replaySamplePositionAvailable=*/false,
+    false, false, false));
+
+  // Dedicated diagnostic, fixed-epoch, observer, export, zero-memory, and coherent-array modes are excluded.
+  CHECK_FALSE(pipeline::mccSharedSourceEligible(cfg, true, true, /*replayQualificationActive=*/true, false, false));
+  CHECK_FALSE(pipeline::mccSharedSourceEligible(cfg, true, true, false, /*saveMapRequested=*/true, false));
+  CHECK_FALSE(pipeline::mccSharedSourceEligible(cfg, true, true, false, false, /*complexCutoutRequested=*/true));
+  {
+    auto fixedEpoch = cfg;
+    fixedEpoch.fixedPublicationSourceEpoch = 1u;
+    CHECK_FALSE(pipeline::mccSharedSourceEligible(fixedEpoch, true, true, false, false, false));
+  }
+  {
+    auto parity = cfg;
+    parity.replayPrimaryParity = true;
+    CHECK_FALSE(pipeline::mccSharedSourceEligible(parity, true, true, false, false, false));
+  }
+  {
+    auto diag = cfg;
+    diag.advanced.residentDiagnostics = true;
+    CHECK_FALSE(pipeline::mccSharedSourceEligible(diag, false, false, false, false, false));
+  }
+  {
+    auto reqGpu = cfg;
+    reqGpu.advanced.coherentIntegration.requireGpuReduction = true;
+    CHECK_FALSE(pipeline::mccSharedSourceEligible(reqGpu, true, true, false, false, false));
+  }
+  {
+    auto noMem = cfg;
+    noMem.residentMemoryMaximumBytes = 0;
+    CHECK_FALSE(pipeline::mccSharedSourceEligible(noMem, false, false, false, false, false));
+  }
+  {
+    auto lcmv = cfg;
+    lcmv.advanced.surveillanceFusionMode = "lcmv_beam_bank";
+    CHECK_FALSE(pipeline::mccSharedSourceEligible(lcmv, false, false, false, false, false));
+  }
+}
+
+TEST_CASE("Hybrid MCC supersedes single-lane causalV2 without double-spending or bypassing non-V2 coherent policies",
+    "[dsp-wiring][multi-channel-coherent][routing]")
+{
+  using namespace blah2;
+  auto cfg = smallLaneConfig();
+  cfg.accelerationMode = "cpu";
+  cfg.stages.clutter = cfg.stages.detection = cfg.stages.tracking = true;
+  cfg.advanced.trackBeforeDetect = true;
+  cfg.advanced.detectorIntegrationCpis = 8;
+  cfg.advanced.trackerEnabled = true;
+  cfg.trackerM = 2;
+  cfg.trackerN = 9;
+  cfg.trackerDelete = 7;
+  cfg.advanced.coherentIntegration.enabled = true;
+  cfg.advanced.coherentIntegration.policy = detection::CoherentResearchPolicy::causalContinuationV2;
+  cfg.multiChannelCoherent.enabled = true;
+  cfg.multiChannelCoherent.causalContinuationHybrid = true;
+  cfg.multiChannelCoherent.hybridSegmentMode = "union_4x2_8x1";
+
+  // Predicate checks: hybrid MCC supersedes causalV2, never non-V2 observation policies.
+  CHECK(pipeline::mccHybridSupersedesSingleLaneCausalV2(cfg, true));
+  CHECK_FALSE(pipeline::mccHybridSupersedesSingleLaneCausalV2(cfg, false));
+  {
+    auto obsCfg = cfg;
+    obsCfg.offlineReplay = true;
+    obsCfg.advanced.coherentIntegration.policy = detection::CoherentResearchPolicy::integerObservationV4;
+    CHECK_FALSE(pipeline::mccHybridSupersedesSingleLaneCausalV2(obsCfg, true));
+    // Unified gpuOrdinaryForMcc predicate must stay false while coherentIntegration.enabled is true.
+    CHECK_FALSE(pipeline::usesGpuOrdinaryForMcc(obsCfg, false, false));
+  }
+
+  // Incompatible single-lane observers fail closed rather than being silently dropped.
+  std::vector<iq::SignalDefinition> defs{
+    {"ch1", 509000000ULL, 10000u, 20000u, 16},
+    {"ch2", 521000000ULL, 10000u, 20000u, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[1].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  {
+    auto dyadic = cfg;
+    dyadic.advanced.coherentIntegration.dyadicExpiryObservation = true;
+    CHECK_THROWS_AS(pipeline::RadarBank(40000u, 2, defs, dyadic), std::invalid_argument);
+  }
+  {
+    auto pinnedGpu = cfg;
+    pinnedGpu.offlineReplay = true;
+    pinnedGpu.advanced.coherentIntegration.requireGpuReduction = true;
+    CHECK_THROWS_AS(pipeline::RadarBank(40000u, 2, defs, pinnedGpu), std::invalid_argument);
+  }
+
+  // RadarBank with causalV2 + hybrid MCC executes cleanly on CPU without single-lane
+  // causalV2 double-spending (ordinaryPfaFraction==1.0 on pre-scaled 0.75*pfa lane,
+  // and single-lane coherent metrics remain absent because MCC owns the 25% share).
+  pipeline::RadarBank bank(40000u, 2, defs, cfg);
+  std::vector<iq::SignalBlock> blks;
+  for (const auto& d : defs) {
+    auto b = dedicated_signal(2000);
+    b.id = d.id;
+    b.frequencyHz = d.frequencyHz;
+    blks.push_back(std::move(b));
+  }
+  auto frames = bank.process(std::move(blks),
+    pipeline::LiveTemporalIdentity{1000, 1, true, {0.0, 0.0}, 1});
+  REQUIRE(frames.size() == 2);
+  for (const auto& f : frames) {
+    REQUIRE(f.detectorIntegration.has_value());
+    CHECK(f.detectorIntegration->ordinaryPfaFraction == Catch::Approx(1.0).margin(1e-12));
+    CHECK(f.detectorIntegration->coherent == nullptr);
+  }
+}
+
+TEST_CASE("Overlapped prior finalize eligibility enforces every bank and lane safety invariant",
+    "[dsp-wiring][multi-channel-coherent][stream-overlap]")
+{
+  using namespace blah2::pipeline;
+
+  OverlapFinalizeBankState bank;
+  bank.deferProducts = true;
+  bank.multiChannelInputEligible = true;
+  bank.hasCombinerGroups = true;
+  bank.causalContinuationHybrid = true;
+  bank.hasProductExecutor = true;
+  bank.mccExecutorWorkers = 2u;
+  bank.laneCount = 2u;
+
+  OverlapFinalizeLaneState goodLane;
+  goodLane.hasSharedDeviceSource = true;
+  goodLane.fullResidentCanonical = false;
+  goodLane.hasCoherentFusion = false;
+  goodLane.hasNativeObserver = false;
+  goodLane.hasQualificationObserver = false;
+  goodLane.replayPrimaryParity = false;
+  goodLane.residentDiagnostics = false;
+  goodLane.bearingManifoldRecorder = false;
+  goodLane.hasManifoldCalibration = false;
+  goodLane.readyProductsEmpty = true;
+  goodLane.pendingProductValid = true;
+  goodLane.pendingProductReady = true;
+  goodLane.completedProductPresent = true;
+  goodLane.identityCompatible = true;
+  goodLane.contiguousCompleteDeviceInterval = true;
+  goodLane.previousEcaReadyIfRequired = true;
+
+  std::vector<OverlapFinalizeLaneState> lanes{goodLane, goodLane};
+  REQUIRE(canOverlapPriorFinalize(bank, lanes));
+
+  // Every bank-level precondition is mandatory.
+  { auto b = bank; b.deferProducts = false; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.multiChannelInputEligible = false; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.hasCombinerGroups = false; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.causalContinuationHybrid = false; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.hasProductExecutor = false; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.mccExecutorWorkers = 1u; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.mccExecutorWorkers = 0u; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+  { auto b = bank; b.laneCount = 0u; CHECK_FALSE(canOverlapPriorFinalize(b, {})); }
+  { auto b = bank; b.laneCount = 3u; CHECK_FALSE(canOverlapPriorFinalize(b, lanes)); }
+
+  // Every lane-level precondition is mandatory on EVERY lane (test lane 1).
+  auto checkLaneReject = [&](auto mutate) {
+    auto copy = lanes;
+    mutate(copy[1]);
+    CHECK_FALSE(canOverlapPriorFinalize(bank, copy));
+  };
+  checkLaneReject([](auto& l) { l.hasSharedDeviceSource = false; });
+  checkLaneReject([](auto& l) { l.fullResidentCanonical = true; });
+  checkLaneReject([](auto& l) { l.hasCoherentFusion = true; });
+  checkLaneReject([](auto& l) { l.hasNativeObserver = true; });
+  checkLaneReject([](auto& l) { l.hasQualificationObserver = true; });
+  checkLaneReject([](auto& l) { l.replayPrimaryParity = true; });
+  checkLaneReject([](auto& l) { l.residentDiagnostics = true; });
+  checkLaneReject([](auto& l) { l.bearingManifoldRecorder = true; });
+  checkLaneReject([](auto& l) { l.hasManifoldCalibration = true; });
+  checkLaneReject([](auto& l) { l.readyProductsEmpty = false; });
+  checkLaneReject([](auto& l) { l.pendingProductValid = false; });
+  checkLaneReject([](auto& l) { l.pendingProductReady = false; });
+  // Ready pendingProduct whose task threw leaves completedProduct absent: must NOT overlap.
+  checkLaneReject([](auto& l) { l.completedProductPresent = false; });
+  checkLaneReject([](auto& l) { l.identityCompatible = false; });
+  checkLaneReject([](auto& l) { l.contiguousCompleteDeviceInterval = false; });
+  checkLaneReject([](auto& l) { l.previousEcaReadyIfRequired = false; });
+}
+
+TEST_CASE("Hybrid MCC processPipelined and drain preserve exact lag, chronology, diagnostics, and gap/reset parity vs process",
+    "[dsp-wiring][multi-channel-coherent][stream-overlap]")
+{
+  using namespace blah2;
+  auto cfg = smallLaneConfig();
+  cfg.accelerationMode = "cpu";
+  cfg.stages.clutter = true;
+  cfg.stages.detection = true;
+  cfg.stages.tracking = true;
+  cfg.advanced.trackBeforeDetect = true;
+  cfg.advanced.detectorIntegrationCpis = 8;
+  cfg.advanced.trackerEnabled = true;
+  cfg.trackerM = 2;
+  cfg.trackerN = 9;
+  cfg.trackerDelete = 7;
+  cfg.multiChannelCoherent.enabled = true;
+  cfg.multiChannelCoherent.causalContinuationHybrid = true;
+  cfg.multiChannelCoherent.hybridSegmentMode = "union_4x2_8x1";
+  cfg.multiChannelCoherent.colocatedCueing = true;
+  cfg.pfa = 1e-4;
+
+  // 2 co-located lanes (ref + partner) + 1 standalone lane.
+  std::vector<iq::SignalDefinition> defs{
+    {"coloc_ref", 509000000ULL, 10000u, 20000u, 16},
+    {"coloc_partner", 521000000ULL, 10000u, 20000u, 16},
+    {"standalone", 539000000ULL, 10000u, 20000u, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[1].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[2].transmitterLocation = std::array<double, 3>{40.440, -79.960, 360.0};
+
+  constexpr uint32_t kSamples = 2000u;
+  constexpr uint32_t kDecim = 2u;
+  constexpr uint64_t kSpanRaw = uint64_t(kSamples) * kDecim;
+
+  auto makeCpi = [&](uint64_t firstRaw, uint32_t seedBase) {
+    std::vector<iq::SignalBlock> blks;
+    blks.reserve(defs.size());
+    for (std::size_t li = 0; li < defs.size(); ++li) {
+      std::mt19937 rng(seedBase * 1009u + uint32_t(li + 1u) * 37u);
+      std::normal_distribution<double> noise(0.0, 0.05);
+      std::vector<std::complex<float>> ref(kSamples), surv(kSamples);
+      for (uint32_t n = 0; n < kSamples; ++n) {
+        const double phase = 0.13 * double(n) + 0.0007 * double(n) * double(n % 31);
+        ref[n] = std::complex<float>(std::polar(1.0, phase));
+      }
+      const double dopHz = 42.0 * (double(defs[li].frequencyHz) / double(defs[0].frequencyHz));
+      const double twoPi = 6.283185307179586476925286766559;
+      for (uint32_t n = 0; n < kSamples; ++n) {
+        std::complex<double> echo{0.0, 0.0};
+        if (n >= 18u) {
+          const double tSec = (double(firstRaw) / 40000.0) + double(n) / 20000.0;
+          echo = 0.12 * std::complex<double>(ref[n - 18u]) * std::polar(1.0, twoPi * dopHz * tSec);
+        }
+        surv[n] = std::complex<float>(
+          0.4 * std::complex<double>(ref[n]) + echo + std::complex<double>{noise(rng), noise(rng)});
+      }
+      iq::SignalBlock b;
+      b.id = defs[li].id;
+      b.frequencyHz = defs[li].frequencyHz;
+      b.samples.firstInputSample = firstRaw;
+      b.samples.hasFirstInputSample = true;
+      b.samples.inputSamplesPerOutput = kDecim;
+      b.samples.channels = {std::move(ref), std::move(surv)};
+      blks.push_back(std::move(b));
+    }
+    return blks;
+  };
+
+  pipeline::RadarBank serialBank(40000u, 2, defs, cfg);
+  pipeline::RadarBank pipeBank(40000u, 2, defs, cfg);
+
+  std::vector<pipeline::RadarFrame> serialOut;
+  std::vector<pipeline::RadarFrame> pipeOut;
+
+  // CPIs 0..5 steady contiguous, CPI 6..7 after a sample gap, CPI 8..10 after epoch change.
+  struct Step { uint64_t firstRaw; uint64_t epoch; uint64_t pubSeq; };
+  std::vector<Step> steps;
+  for (uint64_t i = 0; i < 6; ++i) steps.push_back({i * kSpanRaw, 1u, i + 1u});
+  // Sample discontinuity gap of 2 CPIs:
+  for (uint64_t i = 0; i < 2; ++i) steps.push_back({(8u + i) * kSpanRaw, 1u, 7u + i});
+  // Capture epoch change:
+  for (uint64_t i = 0; i < 3; ++i) steps.push_back({i * kSpanRaw, 2u, 9u + i});
+
+  for (std::size_t si = 0; si < steps.size(); ++si) {
+    const auto& s = steps[si];
+    pipeline::LiveTemporalIdentity id{1000u + uint64_t(si) * 200u, s.epoch, true, {0.0, 0.0}, s.pubSeq};
+    auto sf = serialBank.process(makeCpi(s.firstRaw, uint32_t(si + 1u)), id);
+    auto pf = pipeBank.processPipelined(makeCpi(s.firstRaw, uint32_t(si + 1u)), id);
+    if (si == 0) {
+      CHECK(pf.empty()); // Exact 1-CPI publication lag on first pipelined step.
+    } else {
+      CHECK(pf.size() == defs.size());
+    }
+    for (auto& f : sf) serialOut.push_back(std::move(f));
+    for (auto& f : pf) pipeOut.push_back(std::move(f));
+  }
+  {
+    auto drained = pipeBank.drain();
+    CHECK(drained.size() == defs.size());
+    for (auto& f : drained) pipeOut.push_back(std::move(f));
+  }
+
+  REQUIRE(pipeOut.size() == serialOut.size());
+  REQUIRE(pipeOut.size() == steps.size() * defs.size());
+  for (std::size_t i = 0; i < serialOut.size(); ++i) {
+    CAPTURE(i);
+    CHECK(pipeOut[i].illuminatorId == serialOut[i].illuminatorId);
+    CHECK(pipeOut[i].publicationSequence == serialOut[i].publicationSequence);
+    CHECK(pipeOut[i].firstInputSample == serialOut[i].firstInputSample);
+    CHECK(pipeOut[i].endInputSample == serialOut[i].endInputSample);
+    REQUIRE(bool(pipeOut[i].detections) == bool(serialOut[i].detections));
+    if (serialOut[i].detections) {
+      CHECK(pipeOut[i].detections->get_delay() == serialOut[i].detections->get_delay());
+      CHECK(pipeOut[i].detections->get_doppler() == serialOut[i].detections->get_doppler());
+      CHECK(pipeOut[i].detections->get_snr() == serialOut[i].detections->get_snr());
+    }
+    REQUIRE(bool(pipeOut[i].tracks) == bool(serialOut[i].tracks));
+    if (serialOut[i].tracks) {
+      CHECK(pipeOut[i].tracks->get_n() == serialOut[i].tracks->get_n());
+    }
+    CHECK(pipeOut[i].trackerDiagnostics.detections == serialOut[i].trackerDiagnostics.detections);
+    CHECK(pipeOut[i].trackerDiagnostics.tracksAfter == serialOut[i].trackerDiagnostics.tracksAfter);
+    CHECK(pipeOut[i].trackerDiagnostics.initiated == serialOut[i].trackerDiagnostics.initiated);
+    CHECK(pipeOut[i].trackerDiagnostics.promotions == serialOut[i].trackerDiagnostics.promotions);
+    CHECK(pipeOut[i].trackerDiagnostics.inactivityDeleted == serialOut[i].trackerDiagnostics.inactivityDeleted);
+    CHECK(pipeOut[i].trackerDiagnostics.associations == serialOut[i].trackerDiagnostics.associations);
+    CHECK(pipeOut[i].trackerDiagnostics.creditedCpis == serialOut[i].trackerDiagnostics.creditedCpis);
+  }
+  CHECK(pipeBank.combinerAvailableCpis() == serialBank.combinerAvailableCpis());
+  CHECK(pipeBank.pendingPublicationSequences().empty());
+
+  // Reset must cleanly zero combiner and pending state on both banks.
+  pipeBank.reset();
+  serialBank.reset();
+  CHECK(pipeBank.combinerAvailableCpis() == serialBank.combinerAvailableCpis());
+  CHECK(pipeBank.pendingPublicationSequences().empty());
+}
+
+TEST_CASE("Overlapped prior-finalize barrier guarantees strict tracker exclusion, no deadlock at 1 or 5 workers, and safe exception cleanup",
+    "[dsp-wiring][multi-channel-coherent][stream-overlap]")
+{
+  using namespace blah2::utility;
+
+  for (const std::size_t productWorkers : {std::size_t(1u), std::size_t(5u)}) {
+    CAPTURE(productWorkers);
+    constexpr std::size_t kLanes = 5u;
+    FixedExecutor frontendExec(kLanes);
+    FixedExecutor productExec(productWorkers);
+    FixedExecutor mccExec(2u);
+
+    // 1. Steady-state overlap: prevFinalize runs concurrently with frontendExec,
+    //    while every lane's nextComplete waits strictly behind priorBarrier
+    //    so prevFinalize and nextComplete NEVER overlap on shared tracker state.
+    {
+      std::atomic<int> trackerOwners{0};
+      std::atomic<bool> raceDetected{false};
+      std::atomic<bool> prevFinalizeDone{false};
+      std::atomic<bool> overlapObserved{false};
+      std::atomic<bool> frontendRunning{false};
+      std::vector<std::shared_future<void>> laneBarriers(kLanes);
+      std::vector<std::future<void>> pendingProducts(kLanes);
+
+      auto barrierPromise = std::make_shared<std::promise<void>>();
+      std::shared_future<void> barrierFuture = barrierPromise->get_future().share();
+      for (auto& b : laneBarriers) b = barrierFuture;
+
+      std::future<void> prevFinalizeFuture = productExec.submit([&] {
+        if (trackerOwners.fetch_add(1, std::memory_order_acq_rel) != 0)
+          raceDetected.store(true, std::memory_order_release);
+        // Simulate MCC work fanning out to mccExec (never touching frontendExec).
+        mccExec.parallel_for(4u, [&](std::size_t) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          if (frontendRunning.load(std::memory_order_acquire))
+            overlapObserved.store(true, std::memory_order_release);
+        });
+        prevFinalizeDone.store(true, std::memory_order_release);
+        if (trackerOwners.fetch_sub(1, std::memory_order_acq_rel) != 1)
+          raceDetected.store(true, std::memory_order_release);
+        barrierPromise->set_value();
+      });
+
+      frontendExec.parallel_for(kLanes, [&](std::size_t lane) {
+        frontendRunning.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        auto priorBarrier = laneBarriers[lane];
+        pendingProducts[lane] = productExec.submit([&, priorBarrier] {
+          if (priorBarrier.valid()) priorBarrier.wait();
+          if (!prevFinalizeDone.load(std::memory_order_acquire))
+            raceDetected.store(true, std::memory_order_release);
+          // Safe concurrent access across distinct lanes' own trackers after prevFinalize.
+          if (trackerOwners.load(std::memory_order_acquire) != 0)
+            raceDetected.store(true, std::memory_order_release);
+        });
+      });
+
+      prevFinalizeFuture.get();
+      for (auto& b : laneBarriers) b = {};
+      for (auto& f : pendingProducts) f.get();
+      CHECK_FALSE(raceDetected.load());
+      CHECK(prevFinalizeDone.load());
+      CHECK(overlapObserved.load());
+    }
+
+    // 2. Exception in prevFinalize: barrierPromise still signals so queued
+    //    nextComplete never deadlocks, and prevFinalizeError propagates cleanly.
+    {
+      std::exception_ptr prevError;
+      std::vector<std::shared_future<void>> laneBarriers(kLanes);
+      std::vector<std::future<void>> pendingProducts(kLanes);
+
+      auto barrierPromise = std::make_shared<std::promise<void>>();
+      std::shared_future<void> barrierFuture = barrierPromise->get_future().share();
+      for (auto& b : laneBarriers) b = barrierFuture;
+
+      std::future<void> prevFinalizeFuture = productExec.submit([&] {
+        try {
+          std::this_thread::sleep_for(std::chrono::milliseconds(4));
+          throw std::runtime_error("injected_prev_finalize_failure");
+        } catch (...) {
+          prevError = std::current_exception();
+        }
+        barrierPromise->set_value();
+      });
+
+      frontendExec.parallel_for(kLanes, [&](std::size_t lane) {
+        auto priorBarrier = laneBarriers[lane];
+        pendingProducts[lane] = productExec.submit([priorBarrier] {
+          if (priorBarrier.valid()) priorBarrier.wait();
+        });
+      });
+
+      prevFinalizeFuture.get();
+      for (auto& b : laneBarriers) b = {};
+      for (auto& f : pendingProducts) f.get();
+      REQUIRE(prevError != nullptr);
+      try {
+        std::rethrow_exception(prevError);
+        FAIL("Expected prevFinalizeError to throw");
+      } catch (const std::runtime_error& err) {
+        CHECK(std::string(err.what()) == "injected_prev_finalize_failure");
+      }
+    }
+
+    // 3. Exception in frontendExec: RAII join guard joins prevFinalize and
+    //    clears every lane barrier BEFORE outer cleanup/reset runs.
+    {
+      std::atomic<bool> prevDone{false};
+      std::atomic<bool> outerResetSawPrevDone{false};
+      std::vector<std::shared_future<void>> laneBarriers(kLanes);
+      bool caughtFrontendError = false;
+
+      try {
+        std::future<void> prevFinalizeFuture;
+        auto joinGuardFn = [&]() noexcept {
+          if (prevFinalizeFuture.valid()) {
+            try { prevFinalizeFuture.get(); } catch (...) {}
+          }
+          for (auto& b : laneBarriers) b = {};
+        };
+        struct Guard {
+          decltype(joinGuardFn)& fn;
+          ~Guard() { fn(); }
+        } guard{joinGuardFn};
+
+        auto barrierPromise = std::make_shared<std::promise<void>>();
+        std::shared_future<void> barrierFuture = barrierPromise->get_future().share();
+        for (auto& b : laneBarriers) b = barrierFuture;
+
+        prevFinalizeFuture = productExec.submit([&] {
+          std::this_thread::sleep_for(std::chrono::milliseconds(6));
+          prevDone.store(true, std::memory_order_release);
+          barrierPromise->set_value();
+        });
+
+        frontendExec.parallel_for(kLanes, [&](std::size_t lane) {
+          if (lane == 2u) throw std::runtime_error("injected_frontend_failure");
+        });
+      } catch (const std::runtime_error&) {
+        caughtFrontendError = true;
+        outerResetSawPrevDone.store(prevDone.load(std::memory_order_acquire), std::memory_order_release);
+      }
+
+      CHECK(caughtFrontendError);
+      CHECK(outerResetSawPrevDone.load());
+      for (const auto& b : laneBarriers) CHECK_FALSE(b.valid());
+    }
+
+    // 4. Uncaught exception escaping prevFinalizeFuture.get() must be captured
+    //    into prevFinalizeError by joinPrevFinalize rather than vanishing.
+    {
+      std::exception_ptr prevError;
+      std::future<void> prevFinalizeFuture = productExec.submit([] {
+        throw std::runtime_error("uncaught_join_error");
+      });
+      auto joinGuardFn = [&]() noexcept {
+        if (prevFinalizeFuture.valid()) {
+          try {
+            prevFinalizeFuture.get();
+          } catch (...) {
+            if (!prevError) prevError = std::current_exception();
+          }
+        }
+      };
+      joinGuardFn();
+      REQUIRE(prevError != nullptr);
+      try {
+        std::rethrow_exception(prevError);
+        FAIL("Expected join error to propagate");
+      } catch (const std::runtime_error& err) {
+        CHECK(std::string(err.what()) == "uncaught_join_error");
+      }
+    }
+  }
+}
+
+TEST_CASE("Hybrid MCC explicit-drain epoch parity, sliding-ECA gap/epoch chronology, and partial-gap isolation",
+    "[dsp-wiring][multi-channel-coherent][stream-overlap]")
+{
+  using namespace blah2;
+  auto makeCfg = [](bool enableSlidingEca) {
+    auto cfg = smallLaneConfig();
+    cfg.accelerationMode = "cpu";
+    cfg.stages.clutter = true;
+    cfg.stages.detection = true;
+    cfg.stages.tracking = true;
+    cfg.advanced.trackBeforeDetect = true;
+    cfg.advanced.detectorIntegrationCpis = 8;
+    cfg.advanced.trackerEnabled = true;
+    cfg.trackerM = 2;
+    cfg.trackerN = 9;
+    cfg.trackerDelete = 7;
+    cfg.multiChannelCoherent.enabled = true;
+    cfg.multiChannelCoherent.causalContinuationHybrid = true;
+    cfg.multiChannelCoherent.hybridSegmentMode = "union_4x2_8x1";
+    cfg.multiChannelCoherent.colocatedCueing = true;
+    cfg.pfa = 1e-4;
+    if (enableSlidingEca) {
+      cfg.slidingEca.enabled = true;
+      cfg.slidingEca.minLag = -2;
+      cfg.slidingEca.maxLag = 2;
+      cfg.slidingEca.windowMs = 25.0;
+      cfg.slidingEca.stepMs = 2.5;
+      cfg.slidingEca.diagonalLoading = 1e-3;
+    }
+    return cfg;
+  };
+
+  std::vector<iq::SignalDefinition> defs{
+    {"coloc_ref", 509000000ULL, 10000u, 20000u, 16},
+    {"coloc_partner", 521000000ULL, 10000u, 20000u, 16},
+    {"standalone", 539000000ULL, 10000u, 20000u, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[1].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[2].transmitterLocation = std::array<double, 3>{40.440, -79.960, 360.0};
+
+  constexpr uint32_t kSamples = 2000u;
+  constexpr uint32_t kDecim = 2u;
+  constexpr uint64_t kSpanRaw = uint64_t(kSamples) * kDecim;
+
+  auto makeCpi = [&](const std::array<uint64_t, 3>& firstRaws, uint32_t seedBase) {
+    std::vector<iq::SignalBlock> blks;
+    blks.reserve(defs.size());
+    for (std::size_t li = 0; li < defs.size(); ++li) {
+      std::mt19937 rng(seedBase * 1009u + uint32_t(li + 1u) * 37u);
+      std::normal_distribution<double> noise(0.0, 0.05);
+      std::vector<std::complex<float>> ref(kSamples), surv(kSamples);
+      for (uint32_t n = 0; n < kSamples; ++n) {
+        const double phase = 0.13 * double(n) + 0.0007 * double(n) * double(n % 31);
+        ref[n] = std::complex<float>(std::polar(1.0, phase));
+      }
+      const double dopHz = 42.0 * (double(defs[li].frequencyHz) / double(defs[0].frequencyHz));
+      const double twoPi = 6.283185307179586476925286766559;
+      for (uint32_t n = 0; n < kSamples; ++n) {
+        std::complex<double> echo{0.0, 0.0};
+        if (n >= 18u) {
+          const double tSec = (double(firstRaws[li]) / 40000.0) + double(n) / 20000.0;
+          echo = 0.12 * std::complex<double>(ref[n - 18u]) * std::polar(1.0, twoPi * dopHz * tSec);
+        }
+        surv[n] = std::complex<float>(
+          0.4 * std::complex<double>(ref[n]) + echo + std::complex<double>{noise(rng), noise(rng)});
+      }
+      iq::SignalBlock b;
+      b.id = defs[li].id;
+      b.frequencyHz = defs[li].frequencyHz;
+      b.samples.firstInputSample = firstRaws[li];
+      b.samples.hasFirstInputSample = true;
+      b.samples.inputSamplesPerOutput = kDecim;
+      b.samples.channels = {std::move(ref), std::move(surv)};
+      blks.push_back(std::move(b));
+    }
+    return blks;
+  };
+
+  auto checkExactFrameParity = [](const std::vector<pipeline::RadarFrame>& pipeOut,
+                                  const std::vector<pipeline::RadarFrame>& serialOut) {
+    REQUIRE(pipeOut.size() == serialOut.size());
+    for (std::size_t i = 0; i < serialOut.size(); ++i) {
+      CAPTURE(i);
+      CHECK(pipeOut[i].illuminatorId == serialOut[i].illuminatorId);
+      CHECK(pipeOut[i].publicationSequence == serialOut[i].publicationSequence);
+      CHECK(pipeOut[i].firstInputSample == serialOut[i].firstInputSample);
+      CHECK(pipeOut[i].endInputSample == serialOut[i].endInputSample);
+      REQUIRE(bool(pipeOut[i].detections) == bool(serialOut[i].detections));
+      if (serialOut[i].detections) {
+        CHECK(pipeOut[i].detections->get_delay() == serialOut[i].detections->get_delay());
+        CHECK(pipeOut[i].detections->get_doppler() == serialOut[i].detections->get_doppler());
+        CHECK(pipeOut[i].detections->get_snr() == serialOut[i].detections->get_snr());
+      }
+      REQUIRE(bool(pipeOut[i].tracks) == bool(serialOut[i].tracks));
+      if (serialOut[i].tracks) {
+        CHECK(pipeOut[i].tracks->get_n() == serialOut[i].tracks->get_n());
+      }
+      CHECK(pipeOut[i].trackerDiagnostics.detections == serialOut[i].trackerDiagnostics.detections);
+      CHECK(pipeOut[i].trackerDiagnostics.tracksAfter == serialOut[i].trackerDiagnostics.tracksAfter);
+      CHECK(pipeOut[i].trackerDiagnostics.initiated == serialOut[i].trackerDiagnostics.initiated);
+      CHECK(pipeOut[i].trackerDiagnostics.promotions == serialOut[i].trackerDiagnostics.promotions);
+      CHECK(pipeOut[i].trackerDiagnostics.inactivityDeleted == serialOut[i].trackerDiagnostics.inactivityDeleted);
+      CHECK(pipeOut[i].trackerDiagnostics.associations == serialOut[i].trackerDiagnostics.associations);
+      CHECK(pipeOut[i].trackerDiagnostics.creditedCpis == serialOut[i].trackerDiagnostics.creditedCpis);
+    }
+  };
+
+  // A. Explicit drain() before epoch boundary matches serial process() bit-for-bit.
+  {
+    const auto cfg = makeCfg(false);
+    pipeline::RadarBank serialBank(40000u, 2, defs, cfg);
+    pipeline::RadarBank pipeBank(40000u, 2, defs, cfg);
+    std::vector<pipeline::RadarFrame> serialOut, pipeOut;
+    for (uint64_t i = 0; i < 6; ++i) {
+      pipeline::LiveTemporalIdentity id{1000u + i * 200u, 1u, true, {0.0, 0.0}, i + 1u};
+      const std::array<uint64_t, 3> raw{i * kSpanRaw, i * kSpanRaw, i * kSpanRaw};
+      for (auto& f : serialBank.process(makeCpi(raw, uint32_t(i + 1u)), id)) serialOut.push_back(std::move(f));
+      auto pf = pipeBank.processPipelined(makeCpi(raw, uint32_t(i + 1u)), id);
+      CHECK(pf.size() == (i == 0 ? 0u : defs.size()));
+      for (auto& f : pf) pipeOut.push_back(std::move(f));
+    }
+    for (auto& f : pipeBank.drain()) pipeOut.push_back(std::move(f));
+    for (uint64_t i = 0; i < 4; ++i) {
+      pipeline::LiveTemporalIdentity id{3000u + i * 200u, 2u, true, {0.0, 0.0}, 7u + i};
+      const std::array<uint64_t, 3> raw{i * kSpanRaw, i * kSpanRaw, i * kSpanRaw};
+      for (auto& f : serialBank.process(makeCpi(raw, uint32_t(20u + i)), id)) serialOut.push_back(std::move(f));
+      auto pf = pipeBank.processPipelined(makeCpi(raw, uint32_t(20u + i)), id);
+      CHECK(pf.size() == (i == 0 ? 0u : defs.size()));
+      for (auto& f : pf) pipeOut.push_back(std::move(f));
+    }
+    for (auto& f : pipeBank.drain()) pipeOut.push_back(std::move(f));
+    checkExactFrameParity(pipeOut, serialOut);
+    CHECK(pipeBank.combinerAvailableCpis() == serialBank.combinerAvailableCpis());
+  }
+
+  // B. Sliding-ECA + hybrid MCC processPipelined across gap + epoch change:
+  //    pending sliding-ECA CPI is flushed with zero new IQ under previous state
+  //    before reset, matching serial process() + drain() bit-for-bit.
+  {
+    const auto cfg = makeCfg(true);
+    pipeline::RadarBank serialBank(40000u, 2, defs, cfg);
+    pipeline::RadarBank pipeBank(40000u, 2, defs, cfg);
+    std::vector<pipeline::RadarFrame> serialOut, pipeOut;
+    struct Step { uint64_t firstRaw; uint64_t epoch; uint64_t pubSeq; };
+    std::vector<Step> steps;
+    for (uint64_t i = 0; i < 6; ++i) steps.push_back({i * kSpanRaw, 1u, i + 1u});
+    for (uint64_t i = 0; i < 2; ++i) steps.push_back({(8u + i) * kSpanRaw, 1u, 7u + i});
+    for (uint64_t i = 0; i < 3; ++i) steps.push_back({i * kSpanRaw, 2u, 9u + i});
+    for (std::size_t si = 0; si < steps.size(); ++si) {
+      const auto& s = steps[si];
+      pipeline::LiveTemporalIdentity id{1000u + uint64_t(si) * 200u, s.epoch, true, {0.0, 0.0}, s.pubSeq};
+      const std::array<uint64_t, 3> raw{s.firstRaw, s.firstRaw, s.firstRaw};
+      for (auto& f : serialBank.process(makeCpi(raw, uint32_t(si + 1u)), id)) serialOut.push_back(std::move(f));
+      for (auto& f : pipeBank.processPipelined(makeCpi(raw, uint32_t(si + 1u)), id)) pipeOut.push_back(std::move(f));
+    }
+    for (auto& f : serialBank.drain()) serialOut.push_back(std::move(f));
+    for (auto& f : pipeBank.drain()) pipeOut.push_back(std::move(f));
+    REQUIRE(serialOut.size() == steps.size() * defs.size());
+    checkExactFrameParity(pipeOut, serialOut);
+    CHECK(pipeBank.combinerAvailableCpis() == serialBank.combinerAvailableCpis());
+    CHECK(pipeBank.pendingPublicationSequences().empty());
+  }
+
+  // C. Partial-lane gap (only lane 0 jumps) must NOT trigger bank-wide pre-reset
+  //    flush of continuous sibling lanes; publication lag stays intact.
+  {
+    const auto cfg = makeCfg(false);
+    pipeline::RadarBank pipeBank(40000u, 2, defs, cfg);
+    for (uint64_t i = 0; i < 3; ++i) {
+      pipeline::LiveTemporalIdentity id{1000u + i * 200u, 1u, true, {0.0, 0.0}, i + 1u};
+      const std::array<uint64_t, 3> raw{i * kSpanRaw, i * kSpanRaw, i * kSpanRaw};
+      auto pf = pipeBank.processPipelined(makeCpi(raw, uint32_t(i + 1u)), id);
+      CHECK(pf.size() == (i == 0 ? 0u : defs.size()));
+    }
+    // Only lane 0 jumps; lanes 1 & 2 remain contiguous at 3 * kSpanRaw.
+    pipeline::LiveTemporalIdentity id{1600u, 1u, true, {0.0, 0.0}, 4u};
+    const std::array<uint64_t, 3> partialGapRaw{6u * kSpanRaw, 3u * kSpanRaw, 3u * kSpanRaw};
+    auto pf = pipeBank.processPipelined(makeCpi(partialGapRaw, 4u), id);
+    CHECK(pf.size() == defs.size());
+    const auto pending = pipeBank.pendingPublicationSequences();
+    REQUIRE(pending.size() == defs.size());
+    for (const auto seq : pending) CHECK(seq == 4u);
+    auto drained = pipeBank.drain();
+    CHECK(drained.size() == defs.size());
+    CHECK(pipeBank.pendingPublicationSequences().empty());
+  }
+}
+
+TEST_CASE("Two-input MCC binds authorized receiver site for cross-tower 3D cueing and emits concise coordinate-free receipt",
+    "[dsp-wiring][multi-channel-coherent][deploy-mcc-site]")
+{
+  using namespace blah2;
+  const std::array<double, 3> authorizedRx{40.4418, -79.9901, 310.0};
+  const std::array<double, 3> arrayRx{39.1234, -78.5678, 250.0};
+
+  // 1. Unit contract of bindAuthorizedMccReceiverLocation:
+  {
+    // Non-MCC remains untouched even when authorizedRx is supplied.
+    auto nonMcc = smallLaneConfig();
+    nonMcc.multiChannelCoherent.enabled = false;
+    pipeline::bindAuthorizedMccReceiverLocation(nonMcc, authorizedRx);
+    CHECK(nonMcc.manifoldIdentity.receiverLocation == std::array<double, 3>{0.0, 0.0, 0.0});
+
+    // Coherent array fusion retains its existing manifoldIdentity unchanged.
+    auto arrayCfg = smallLaneConfig();
+    arrayCfg.multiChannelCoherent.enabled = true;
+    arrayCfg.coherentFusion = CoherentBeamBank::Config{509000000.0, 12u, {{0, 0, 0}, {0.3, 0, 0}, {0, 0.3, 0}}, 0.0, 0.0, {}, {}};
+    arrayCfg.manifoldIdentity.receiverLocation = arrayRx;
+    pipeline::bindAuthorizedMccReceiverLocation(arrayCfg, authorizedRx);
+    CHECK(arrayCfg.manifoldIdentity.receiverLocation == arrayRx);
+
+    // Unauthenticated replay (std::nullopt) keeps receiverLocation unset.
+    auto unauthReplay = smallLaneConfig();
+    unauthReplay.multiChannelCoherent.enabled = true;
+    pipeline::bindAuthorizedMccReceiverLocation(unauthReplay, std::nullopt);
+    CHECK(unauthReplay.manifoldIdentity.receiverLocation == std::array<double, 3>{0.0, 0.0, 0.0});
+
+    // Two-input non-array MCC receives authorized geographicRx.
+    auto usrpMcc = smallLaneConfig();
+    usrpMcc.multiChannelCoherent.enabled = true;
+    pipeline::bindAuthorizedMccReceiverLocation(usrpMcc, authorizedRx);
+    CHECK(usrpMcc.manifoldIdentity.receiverLocation == authorizedRx);
+  }
+
+  // 2. Five-lane USRP-style bank (2 co-located pairs + 1 standalone = 3 geolocated groups).
+  auto makeMccCfg = []() {
+    auto cfg = smallLaneConfig();
+    cfg.accelerationMode = "cpu";
+    cfg.stages.clutter = true;
+    cfg.stages.detection = true;
+    cfg.stages.tracking = true;
+    cfg.advanced.trackBeforeDetect = true;
+    cfg.advanced.detectorIntegrationCpis = 8;
+    cfg.advanced.trackerEnabled = true;
+    cfg.trackerM = 2;
+    cfg.trackerN = 9;
+    cfg.trackerDelete = 7;
+    cfg.multiChannelCoherent.enabled = true;
+    cfg.multiChannelCoherent.causalContinuationHybrid = true;
+    cfg.multiChannelCoherent.hybridSegmentMode = "union_4x2_8x1";
+    cfg.multiChannelCoherent.priorDepth = 8u;
+    cfg.multiChannelCoherent.crossLaneCoherent = true;
+    cfg.multiChannelCoherent.crossLanePhaseSteps = 4u;
+    cfg.multiChannelCoherent.colocatedCueing = true;
+    cfg.multiChannelCoherent.crossTower3dCueing = true;
+    cfg.multiChannelCoherent.crossTower3dCueingPfaFraction = 0.05;
+    return cfg;
+  };
+
+  std::vector<iq::SignalDefinition> defs{
+    {"txa", 509000000ULL, 10000u, 20000u, 16},
+    {"txb", 515000000ULL, 10000u, 20000u, 16},
+    {"txc", 527000000ULL, 10000u, 20000u, 16},
+    {"txd", 533000000ULL, 10000u, 20000u, 16},
+    {"txe", 551000000ULL, 10000u, 20000u, 16}
+  };
+  defs[0].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[1].transmitterLocation = std::array<double, 3>{40.496, -80.003, 375.0};
+  defs[2].transmitterLocation = std::array<double, 3>{40.445, -79.960, 360.0};
+  defs[3].transmitterLocation = std::array<double, 3>{40.445, -79.960, 360.0};
+  defs[4].transmitterLocation = std::array<double, 3>{40.279, -79.814, 385.0};
+
+  // Without authorized rx (e.g. unauthenticated replay), cross-tower 3D remains inactive.
+  {
+    auto cfg = makeMccCfg();
+    pipeline::bindAuthorizedMccReceiverLocation(cfg, std::nullopt);
+    pipeline::RadarBank bank(40000u, 2, defs, cfg);
+    CHECK_FALSE(bank.crossTower3dCueingActive());
+    const std::string receipt = bank.mccConfigReceipt();
+    CHECK(receipt.find("eligible=1") != std::string::npos);
+    CHECK(receipt.find("groups=3[txa+txb,txc+txd,txe]") != std::string::npos);
+    CHECK(receipt.find("cross_tower_3d=1/0") != std::string::npos);
+    CHECK(receipt.find("pfa_split=ord:0.750,cont:0.200,coloc:0.050,cue3d:0.000") != std::string::npos);
+    CHECK(receipt.find("40.44") == std::string::npos);
+    CHECK(receipt.find("-79.99") == std::string::npos);
+  }
+
+  // With authorized rx bound, two-input non-array MCC activates cross-tower 3D cueing.
+  {
+    auto cfg = makeMccCfg();
+    pipeline::bindAuthorizedMccReceiverLocation(cfg, authorizedRx);
+    pipeline::RadarBank bank(40000u, 2, defs, cfg);
+    CHECK(bank.crossTower3dCueingActive());
+    const std::string receipt = bank.mccConfigReceipt();
+    CHECK(receipt.find("eligible=1") != std::string::npos);
+    CHECK(receipt.find("groups=3[txa+txb,txc+txd,txe]") != std::string::npos);
+    CHECK(receipt.find("hybrid=1:union_4x2_8x1") != std::string::npos);
+    CHECK(receipt.find("prior_depth=8") != std::string::npos);
+    CHECK(receipt.find("xcoh_steps=4") != std::string::npos);
+    CHECK(receipt.find("cross_tower_3d=1/1") != std::string::npos);
+    CHECK(receipt.find("pfa_split=ord:0.700,cont:0.200,coloc:0.050,cue3d:0.050") != std::string::npos);
+    // Receipt must never leak receiver or transmitter coordinates.
+    CHECK(receipt.find("40.44") == std::string::npos);
+    CHECK(receipt.find("-79.99") == std::string::npos);
+    CHECK(receipt.find("40.49") == std::string::npos);
+    CHECK(receipt.find("310") == std::string::npos);
+  }
+
+  // Fewer than 3 geolocated groups must NOT activate cross-tower 3D even with authorized rx.
+  {
+    auto cfg = makeMccCfg();
+    pipeline::bindAuthorizedMccReceiverLocation(cfg, authorizedRx);
+    std::vector<iq::SignalDefinition> twoGroups(defs.begin(), defs.begin() + 4);
+    pipeline::RadarBank bank(40000u, 2, twoGroups, cfg);
+    CHECK_FALSE(bank.crossTower3dCueingActive());
+    CHECK(bank.mccConfigReceipt().find("cross_tower_3d=1/0") != std::string::npos);
   }
 }

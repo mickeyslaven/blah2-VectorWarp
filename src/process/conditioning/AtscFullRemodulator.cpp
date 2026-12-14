@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -362,7 +364,7 @@ bool detectFieldSyncs(const std::vector<std::complex<double>>& z,
 
   // Estimate mean DC pilot in z so correlation is strictly zero-mean.
   std::complex<double> zMean{0.0, 0.0};
-  const std::size_t meanCount = std::min<std::size_t>(z.size(), 262144u);
+  const std::size_t meanCount = std::min<std::size_t>(z.size(), 131072u);
   for (std::size_t i = 0; i < meanCount; ++i) zMean += z[i];
   zMean /= static_cast<double>(meanCount);
 
@@ -443,6 +445,15 @@ bool detectFieldSyncs(const std::vector<std::complex<double>>& z,
 
   FieldSyncHit firstHit = buildHit(bestFsIdx, 8u);
   if (firstHit.normCorr < minNormCorr) return false;
+  // Always backstep to Field 0 when the initial peak landed on Field 1+ within the search span.
+  while (firstHit.intStart >= kAtscFieldSymbols) {
+    const FieldSyncHit prevHit = buildHit(firstHit.intStart - kAtscFieldSymbols, 128u);
+    if (prevHit.normCorr >= 0.7 * minNormCorr) {
+      firstHit = prevHit;
+    } else {
+      break;
+    }
+  }
   hits.push_back(firstHit);
 
   // Track all subsequent Field Syncs spaced by kAtscFieldSymbols across the CPI.
@@ -667,6 +678,194 @@ void applyLinearPhasorSegment(std::size_t begin, std::size_t end,
   }
 }
 
+struct WhitenFftCache {
+  static constexpr std::size_t kFft = 8192;
+  static constexpr std::size_t kOverlap = 512;
+  static constexpr std::size_t kStep = kFft - 2u * kOverlap; // 7168
+  std::complex<double>* fftBuf = nullptr;
+  fftw_plan fwdPlan = nullptr;
+  fftw_plan invPlan = nullptr;
+  std::vector<double> hann;
+
+  void ensure() {
+    if (fwdPlan && invPlan && fftBuf) return;
+    hann.resize(kFft);
+    for (std::size_t j = 0; j < kFft; ++j) {
+      hann[j] = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(j) /
+                                      static_cast<double>(kFft - 1u)));
+    }
+    fftBuf = static_cast<std::complex<double>*>(
+        fftw_malloc(sizeof(std::complex<double>) * kFft));
+    if (!fftBuf) throw std::bad_alloc();
+    std::lock_guard<std::mutex> lock(remodFftwMutex());
+    fwdPlan = fftw_plan_dft_1d(static_cast<int>(kFft),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               FFTW_FORWARD, FFTW_ESTIMATE);
+    invPlan = fftw_plan_dft_1d(static_cast<int>(kFft),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               reinterpret_cast<fftw_complex*>(fftBuf),
+                               FFTW_BACKWARD, FFTW_ESTIMATE);
+    if (!fwdPlan || !invPlan) {
+      if (fwdPlan) fftw_destroy_plan(fwdPlan);
+      if (invPlan) fftw_destroy_plan(invPlan);
+      fwdPlan = invPlan = nullptr;
+      fftw_free(fftBuf);
+      fftBuf = nullptr;
+      throw std::runtime_error("FFTW plan creation failed in AtscFullRemodulator whitener");
+    }
+  }
+
+  ~WhitenFftCache() {
+    if (fwdPlan || invPlan) {
+      std::lock_guard<std::mutex> lock(remodFftwMutex());
+      if (fwdPlan) fftw_destroy_plan(fwdPlan);
+      if (invPlan) fftw_destroy_plan(invPlan);
+    }
+    if (fftBuf) fftw_free(fftBuf);
+  }
+};
+
+// Mild zero-phase regularized spectral whitening across the ATSC 1.0 passband
+// ([-2.69 MHz, +2.69 MHz] shifted to `centerFreqHz`, with smooth RRC rolloff taper
+// to strictly zero out-of-band energy), preserving exact phase and RMS energy.
+bool whitenAtscAmbiguityWaveform(std::vector<std::complex<double>>& buf,
+                                 double sampleRateHz,
+                                 double centerFreqHz,
+                                 double symbolRateHz,
+                                 double reg) {
+  const std::size_t n = buf.size();
+  if (n == 0u) return false;
+
+  double inPow = 0.0;
+  for (const auto& v : buf) inPow += v.real() * v.real() + v.imag() * v.imag();
+  if (!(inPow > 0.0) || !std::isfinite(inPow)) return false;
+
+  static thread_local WhitenFftCache cache;
+  cache.ensure();
+  constexpr std::size_t kFft = WhitenFftCache::kFft;
+  constexpr std::size_t kOverlap = WhitenFftCache::kOverlap;
+  constexpr std::size_t kStep = WhitenFftCache::kStep;
+  auto* fftBuf = cache.fftBuf;
+  const auto& hann = cache.hann;
+
+  // Pass 1: Welch 50%-overlapping Hann-windowed PSD estimate across the full CPI.
+  std::vector<double> psd(kFft, 0.0);
+  std::size_t numBlocks = 0;
+  if (n >= kFft) {
+    constexpr std::size_t kHop = kFft / 2u;
+    for (std::size_t start = 0; start + kFft <= n; start += kHop) {
+      for (std::size_t j = 0; j < kFft; ++j) {
+        fftBuf[j] = blah2::math::cscale(buf[start + j], hann[j]);
+      }
+      fftw_execute(cache.fwdPlan);
+      for (std::size_t k = 0; k < kFft; ++k) {
+        psd[k] += fftBuf[k].real() * fftBuf[k].real() + fftBuf[k].imag() * fftBuf[k].imag();
+      }
+      ++numBlocks;
+    }
+  } else {
+    for (std::size_t j = 0; j < kFft; ++j) {
+      if (j < n) {
+        const double w = (n > 1u)
+            ? (0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(j) / static_cast<double>(n - 1u))))
+            : 1.0;
+        fftBuf[j] = blah2::math::cscale(buf[j], w);
+      } else {
+        fftBuf[j] = {0.0, 0.0};
+      }
+    }
+    fftw_execute(cache.fwdPlan);
+    for (std::size_t k = 0; k < kFft; ++k) {
+      psd[k] = fftBuf[k].real() * fftBuf[k].real() + fftBuf[k].imag() * fftBuf[k].imag();
+    }
+    numBlocks = 1u;
+  }
+  if (numBlocks == 0u) return false;
+
+  const double invBlocks = 1.0 / static_cast<double>(numBlocks);
+  for (double& p : psd) p *= invBlocks;
+  if (numBlocks < 16u) {
+    std::vector<double> smoothed(kFft, 0.0);
+    for (std::size_t k = 0; k < kFft; ++k) {
+      const std::size_t km = (k + kFft - 1u) % kFft;
+      const std::size_t kp = (k + 1u) % kFft;
+      smoothed[k] = 0.25 * psd[km] + 0.5 * psd[k] + 0.25 * psd[kp];
+    }
+    psd.swap(smoothed);
+  }
+
+  // Build zero-phase in-band whitening weights W(f) = H_rrc(f - fc) / sqrt(P(f) + reg * meanInBandPow).
+  const double f0 = 0.25 * symbolRateHz; // 2.690559 MHz half-bandwidth
+  const double f1 = (1.0 - kAtscRrcRolloff) * f0;
+  const double f2 = (1.0 + kAtscRrcRolloff) * f0;
+  const double dfBin = sampleRateHz / static_cast<double>(kFft);
+
+  std::vector<double> hRrcMask(kFft, 0.0);
+  double inBandPowSum = 0.0;
+  std::size_t inBandBins = 0;
+  for (std::size_t k = 0; k < kFft; ++k) {
+    const double signedBin = (k <= kFft / 2u)
+        ? static_cast<double>(k)
+        : static_cast<double>(k) - static_cast<double>(kFft);
+    const double f = signedBin * dfBin;
+    const double af = std::abs(std::remainder(f - centerFreqHz, sampleRateHz));
+    if (af <= f0) {
+      inBandPowSum += psd[k];
+      ++inBandBins;
+    }
+    double hRc = 0.0;
+    if (af <= f1) {
+      hRc = 1.0;
+    } else if (af < f2) {
+      hRc = 0.5 * (1.0 + std::cos(kPi * (af - f1) / (f2 - f1)));
+    }
+    hRrcMask[k] = std::sqrt(hRc);
+  }
+  if (inBandBins == 0u) return false;
+  const double meanInBandPow = inBandPowSum / static_cast<double>(inBandBins);
+  if (!(meanInBandPow > 0.0) || !std::isfinite(meanInBandPow)) return false;
+
+  const double regFloor = reg * meanInBandPow;
+  std::vector<double> weights(kFft, 0.0);
+  for (std::size_t k = 0; k < kFft; ++k) {
+    if (hRrcMask[k] > 0.0) {
+      weights[k] = hRrcMask[k] / std::sqrt(psd[k] + regFloor);
+    }
+  }
+
+  // Pass 2: Overlap-save zero-phase spectral whitening.
+  std::vector<std::complex<double>> out(n, {0.0, 0.0});
+  const double invN = 1.0 / static_cast<double>(kFft);
+  double outPow = 0.0;
+  for (std::size_t outPos = 0; outPos < n; outPos += kStep) {
+    const int64_t inStart = static_cast<int64_t>(outPos) - static_cast<int64_t>(kOverlap);
+    for (std::size_t j = 0; j < kFft; ++j) {
+      const int64_t idx = inStart + static_cast<int64_t>(j);
+      fftBuf[j] = (idx >= 0 && idx < static_cast<int64_t>(n))
+          ? buf[static_cast<std::size_t>(idx)]
+          : std::complex<double>{0.0, 0.0};
+    }
+    fftw_execute(cache.fwdPlan);
+    for (std::size_t k = 0; k < kFft; ++k) {
+      fftBuf[k] = blah2::math::cscale(fftBuf[k], weights[k]);
+    }
+    fftw_execute(cache.invPlan);
+    const std::size_t validCount = std::min(kStep, n - outPos);
+    for (std::size_t j = 0; j < validCount; ++j) {
+      const auto v = blah2::math::cscale(fftBuf[kOverlap + j], invN);
+      out[outPos + j] = v;
+      outPow += v.real() * v.real() + v.imag() * v.imag();
+    }
+  }
+
+  if (!(outPow > 0.0) || !std::isfinite(outPow)) return false;
+  const double rmsScale = std::sqrt(inPow / outPow);
+  for (auto& v : out) v = blah2::math::cscale(v, rmsScale);
+  buf.swap(out);
+  return true;
+}
+
 } // namespace
 
 // ============================================================================
@@ -681,9 +880,15 @@ AtscFullRemodulator::AtscFullRemodulator(Config config) : config_(config) {
       config_.precursorTaps + config_.postcursorTaps > 512 ||
       !std::isfinite(config_.minimumDurationSeconds) ||
       !std::isfinite(config_.maximumAbsoluteCfoHz) ||
+      !std::isfinite(config_.ambiguityWhiteningReg) ||
+      !(config_.ambiguityWhiteningReg > 0.0) ||
       !std::isfinite(config_.minimumFieldSyncCorr) ||
       !std::isfinite(config_.minimumMerDb) ||
-      !std::isfinite(config_.minimumRemodCorrelation)) {
+      !std::isfinite(config_.minimumRemodCorrelation) ||
+      !std::isfinite(config_.holdMinimumMerDb) ||
+      !std::isfinite(config_.holdMinimumRemodCorrelation) ||
+      config_.holdMinimumMerDb > config_.minimumMerDb ||
+      config_.holdMinimumRemodCorrelation > config_.minimumRemodCorrelation) {
     throw std::invalid_argument("Invalid AtscFullRemodulator configuration");
   }
 }
@@ -692,6 +897,9 @@ void AtscFullRemodulator::reset() {
   hasTrackedState_ = false;
   trackedCfoHz_ = 0.0;
   trackedScoPpm_ = 0.0;
+  lockHeld_ = false;
+  consecutiveGraceCpis_ = 0u;
+  consecutiveFailCpis_ = 0u;
 }
 
 AtscFullRemodulator::Metrics AtscFullRemodulator::process(
@@ -724,11 +932,22 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     metrics.processingMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
     return metrics;
   };
+  auto finishFail = [&](const std::string& reason) -> Metrics {
+    lockHeld_ = false;
+    consecutiveGraceCpis_ = 0u;
+    ++consecutiveFailCpis_;
+    if (consecutiveFailCpis_ > config_.maxTrackedStateCoastCpis) {
+      hasTrackedState_ = false;
+      trackedCfoHz_ = 0.0;
+      trackedScoPpm_ = 0.0;
+    }
+    return finish(reason);
+  };
 
   // Stage 1: Explicit 6.0 MHz physical bandwidth & duration admission gate (fail-closed).
   if (config_.sampleRateHz < config_.minimumSampleRateHz) {
     metrics.bandwidthSufficient = false;
-    return finish("insufficient_bandwidth_for_8vsb_remod");
+    return finishFail("insufficient_bandwidth_for_8vsb_remod");
   }
   metrics.bandwidthSufficient = true;
 
@@ -736,7 +955,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   const std::size_t minSamples = static_cast<std::size_t>(
       std::ceil(config_.minimumDurationSeconds * fs));
   if (input.size() < std::max<std::size_t>(1024u, minSamples)) {
-    return finish("insufficient_samples");
+    return finishFail("insufficient_samples");
   }
   metrics.available = true;
 
@@ -748,14 +967,14 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   for (std::size_t i = 0; i < input.size(); i += rmsStep) {
     const auto v = input.at(i);
     if (!std::isfinite(v.real()) || !std::isfinite(v.imag())) {
-      return finish("non_finite_input");
+      return finishFail("non_finite_input");
     }
     sumPow += std::norm(v);
     ++rmsCount;
   }
   const double inputRms = std::sqrt(sumPow / static_cast<double>(std::max<std::size_t>(1u, rmsCount)));
   if (!(inputRms > 0.0) || !std::isfinite(inputRms)) {
-    return finish("zero_input_energy");
+    return finishFail("zero_input_energy");
   }
   const double invInputRms = 1.0 / inputRms;
 
@@ -766,7 +985,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   // Stage 2: Coarse + fine pilot CFO estimation.
   double pilotCfoHz = 0.0;
   if (!estimatePilotCfo(input.size(), sampleAt, fs, config_.maximumAbsoluteCfoHz, pilotCfoHz)) {
-    return finish("cfo_estimation_failed");
+    return finishFail("cfo_estimation_failed");
   }
   metrics.cfoHz = pilotCfoHz;
 
@@ -785,7 +1004,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   const std::size_t initNumSyms = static_cast<std::size_t>(
       std::floor(static_cast<double>(r2x.size() - 24u) / initStep2x));
   if (initNumSyms < kAtscFieldSyncKnownSymbols + 1024u) {
-    return finish("insufficient_symbols");
+    return finishFail("insufficient_symbols");
   }
 
   std::vector<FieldSyncHit> hits;
@@ -798,7 +1017,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
 
     std::vector<FieldSyncHit> firstHits;
     if (!detectFieldSyncs(zAcq, config_.minimumFieldSyncCorr, firstHits)) {
-      return finish("field_sync_not_locked");
+      return finishFail("field_sync_not_locked");
     }
     hits.push_back(firstHits.front());
 
@@ -925,7 +1144,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   const std::size_t numSyms = static_cast<std::size_t>(
       std::floor((static_cast<double>(r2x.size() - 24u) - startPos2x) / refinedStep2x));
   if (numSyms < kAtscFieldSyncKnownSymbols + 1024u) {
-    return finish("insufficient_symbols_after_lock");
+    return finishFail("insufficient_symbols_after_lock");
   }
   std::vector<std::complex<double>> z;
   resampleAndShiftToSymbolGrid(
@@ -980,7 +1199,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
         lockedHits.push_back(h);
       }
     }
-    if (lockedHits.empty()) return finish("field_sync_lost_after_refinement");
+    if (lockedHits.empty()) return finishFail("field_sync_lost_after_refinement");
     hits = std::move(lockedHits);
   }
 
@@ -1073,7 +1292,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   for (const auto& h : hits) meanCorr += h.normCorr;
   metrics.fieldSyncCorr = meanCorr / static_cast<double>(hits.size());
   if (metrics.fieldSyncCorr < config_.minimumFieldSyncCorr) {
-    return finish("field_sync_corr_below_threshold");
+    return finishFail("field_sync_corr_below_threshold");
   }
   metrics.locked = true;
 
@@ -1103,7 +1322,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     }
   }
   if (fieldCirs.empty()) {
-    return finish("channel_estimation_failed");
+    return finishFail("channel_estimation_failed");
   }
   meanNoiseVar /= static_cast<double>(fieldCirs.size());
 
@@ -1456,19 +1675,17 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       }
     }
 
-    // Check convergence cheaply before Viterbi: on pass >= 1, if MER already >= 19 dB,
-    // this pass can run final RS(207,187) FEC directly and skip redundant extra IB-DFE passes!
+    // Check convergence cheaply before Viterbi using full-CPI hard-sliced MER (exact GPU parity):
+    // on pass >= 1, if hard-sliced MER already >= 19 dB, run final RS(207,187) FEC directly.
     bool earlyConverged = false;
-    if (pass >= 1 && pass + 1u < totalPasses) {
-      const std::size_t probeCount = std::min<std::size_t>(numSyms, 65536u);
-      const std::size_t probeStart = (numSyms > probeCount) ? (numSyms / 2u - probeCount / 2u) : 0u;
+    if (pass >= 1 && pass + 1u < totalPasses && numSyms > 0u) {
       double pMse = 0.0;
-      for (std::size_t i = 0; i < probeCount; ++i) {
-        const double y = yEq[probeStart + i];
+      for (std::size_t i = 0; i < numSyms; ++i) {
+        const double y = yEq[i];
         const double d = y - hardSlice8Vsb(y);
         pMse += d * d;
       }
-      const double estMer = 10.0 * std::log10(21.0 / std::max(pMse / static_cast<double>(probeCount), 1e-12));
+      const double estMer = 10.0 * std::log10(21.0 / std::max(pMse / static_cast<double>(numSyms), 1e-12));
       if (estMer >= 19.0) earlyConverged = true;
     }
 
@@ -1502,65 +1719,121 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     // Data-Aided CIR Refinement after pass 0 ONLY when Viterbi achieved genuinely clean
     // decisions (rho > 0.96, MER >= 15.5 dB, hard SER < 0.12) so noisy weak-channel
     // Pass-0 decisions never corrupt a clean averaged Field-Sync CIR.
-    // When channelStaticAcrossCpi is true, solve ONCE over a single 65536-symbol interior window
-    // and share across all fields (10x faster on 500 ms CPIs!).
+    // Uses linear 16K overlap-save VSB filtering and exact linear correlation over the
+    // 15360-block-aligned interior window (zero circular wrap-around, exact GPU parity).
     if (pass == 0 && pass + 1u < totalPasses && numSyms >= 16384u && rho > 0.96 &&
         metrics.postEqualizerMerDb >= 15.5 && hardSer < 0.12) {
-      const std::size_t daFft = 65536;
-      std::vector<double> hVsbDa, mRcDa;
-      buildAtscSymbolRateVsbFilter(daFft, hVsbDa, mRcDa);
-      std::vector<std::complex<double>> zDa(daFft), xDa(daFft);
+      constexpr std::size_t kDaWinSyms = 65536u;
       const std::size_t numSolves = channelStaticAcrossCpi ? 1u : fieldCirs.size();
+      std::vector<std::complex<double>> uTxDa;
       bool anySolved = false;
       for (std::size_t fIdx = 0; fIdx < numSolves; ++fIdx) {
         const std::size_t center = channelStaticAcrossCpi
             ? validFsStarts[fieldCirs.size() / 2]
             : validFsStarts[fIdx];
-        const std::size_t winStart = (center + daFft <= numSyms)
-            ? center
-            : ((numSyms > daFft) ? (numSyms - daFft) : 0u);
-        const std::size_t winLen = std::min(daFft, numSyms - winStart);
-        if (winLen < 16384u) continue;
+        const std::size_t winLen = std::min(kDaWinSyms, numSyms);
+        const std::size_t winStart = (center + winLen <= numSyms) ? center : (numSyms - winLen);
+        const std::size_t daBlocks = (winLen + kEqStep - 1u) / kEqStep;
+        const std::size_t firstBlk = winStart / kEqStep;
+        const std::size_t alignedStart = firstBlk * kEqStep;
+        const std::size_t alignedLen = std::min(daBlocks * kEqStep, numSyms - alignedStart);
+        if (alignedLen <= L + 256u) continue;
 
-        for (std::size_t j = 0; j < daFft; ++j) {
-          if (j < winLen) {
-            zDa[j] = z[winStart + j];
-            xDa[j] = {aClean[winStart + j] + kAtscPilotAmplitude, 0.0};
-          } else {
-            zDa[j] = {0.0, 0.0};
-            xDa[j] = {0.0, 0.0};
+        uTxDa.resize(alignedLen);
+        for (std::size_t b = 0; b < daBlocks; ++b) {
+          const std::size_t outPos = (firstBlk + b) * kEqStep;
+          const int64_t inStart = static_cast<int64_t>(outPos) - static_cast<int64_t>(kEqOverlap);
+          for (std::size_t j = 0; j < kEqFft; ++j) {
+            const int64_t idx = inStart + static_cast<int64_t>(j);
+            xBlock[j] = (idx >= 0 && idx < static_cast<int64_t>(numSyms))
+                ? std::complex<double>{aClean[static_cast<std::size_t>(idx)] + kAtscPilotAmplitude, 0.0}
+                : std::complex<double>{0.0, 0.0};
+          }
+          fftw_execute(fwdX);
+          for (std::size_t k = 0; k < kEqFft; ++k) {
+            eqBlock[k] = blah2::math::cscale(xBlock[k], hVsb[k]);
+          }
+          fftw_execute(invEq);
+          const std::size_t validCount = std::min(kEqStep, alignedLen - b * kEqStep);
+          for (std::size_t j = 0; j < validCount; ++j) {
+            uTxDa[b * kEqStep + j] = blah2::math::cscale(eqBlock[kEqOverlap + j], invEqN);
           }
         }
-        executeSingleFft(zDa, false);
-        executeSingleFft(xDa, false);
-        for (std::size_t k = 0; k < daFft; ++k) xDa[k] *= hVsbDa[k];
 
-        // Cross-correlation r_zx[lag] = sum_n z[n] conj(x[n - lag])
-        // Auto-correlation r_xx[lag] = sum_n x[n] conj(x[n - lag])
-        std::vector<std::complex<double>> rzx(daFft), rxx(daFft);
-        for (std::size_t k = 0; k < daFft; ++k) {
-          rzx[k] = zDa[k] * std::conj(xDa[k]);
-          rxx[k] = xDa[k] * std::conj(xDa[k]);
-        }
-        executeSingleFft(rzx, true);
-        executeSingleFft(rxx, true);
+        const std::size_t nStart = std::max<std::size_t>(static_cast<std::size_t>(lPre) + 256u, L);
+        if (alignedLen <= nStart + L) continue;
+        const std::size_t nEnd = alignedLen - L;
 
-        // Exact Hermitian Toeplitz system: (X^H X)[i, j] = sum_n conj(x[n - l_i]) x[n - l_j] = r_xx[l_i - l_j]!
         arma::cx_vec rhs(L);
-        for (std::size_t c = 0; c < L; ++c) {
-          const int32_t lag = static_cast<int32_t>(c) - lPre;
-          const std::size_t idx = (lag >= 0) ? static_cast<std::size_t>(lag)
-                                             : (daFft + static_cast<std::size_t>(lag));
-          rhs(c) = rzx[idx];
+        std::vector<std::complex<double>> rxx(L, {0.0, 0.0});
+        const char* fftDaCirEnv = std::getenv("VW_ATSC_DACIR_FFT");
+        const bool fftDaCirEnabled = !(fftDaCirEnv && std::strcmp(fftDaCirEnv, "0") == 0);
+        const std::size_t leftHalo = (L > 0u) ? (L - 1u) : 0u;
+        const std::size_t rightHalo = static_cast<std::size_t>(lPre);
+        if (fftDaCirEnabled && kEqFft > leftHalo + rightHalo && nEnd > nStart) {
+          // Masked tiled 16384-pt FFT correlation (exact finite-window linear correlation,
+          // zero circular wrap-around aliasing: leftHalo = L-1, rightHalo = lPre,
+          // maxCoreLen = 16384 - (L-1) - lPre -> 16096 for L=241, lPre=48 -> 5 tiles).
+          const std::size_t maxCoreLen = kEqFft - leftHalo - rightHalo;
+          std::vector<std::complex<double>> sZx(kEqFft, {0.0, 0.0});
+          std::vector<std::complex<double>> sXx(kEqFft, {0.0, 0.0});
+          for (std::size_t tileStart = nStart; tileStart < nEnd; tileStart += maxCoreLen) {
+            const std::size_t tileEnd = std::min(tileStart + maxCoreLen, nEnd);
+            const std::size_t coreLen = tileEnd - tileStart;
+            std::copy_n(z.data() + alignedStart + tileStart, coreLen, zBlock);
+            std::fill_n(zBlock + coreLen, kEqFft - coreLen, std::complex<double>{0.0, 0.0});
+            std::copy_n(uTxDa.data() + tileStart, coreLen, hBlock);
+            std::fill_n(hBlock + coreLen, kEqFft - coreLen, std::complex<double>{0.0, 0.0});
+            const std::size_t refPrefix = coreLen + rightHalo;
+            std::copy_n(uTxDa.data() + tileStart, refPrefix, xBlock);
+            std::fill_n(xBlock + refPrefix, kEqFft - leftHalo - refPrefix, std::complex<double>{0.0, 0.0});
+            if (leftHalo > 0u) {
+              std::copy_n(uTxDa.data() + tileStart - leftHalo, leftHalo, xBlock + kEqFft - leftHalo);
+            }
+            fftw_execute(fwdZ);
+            fftw_execute(fwdH);
+            fftw_execute(fwdX);
+            for (std::size_t k = 0; k < kEqFft; ++k) {
+              sZx[k] += blah2::math::cmul_conj(zBlock[k], xBlock[k]);
+              sXx[k] += blah2::math::cmul_conj(hBlock[k], xBlock[k]);
+            }
+          }
+          std::copy_n(sZx.data(), kEqFft, eqBlock);
+          fftw_execute(invEq);
+          for (std::size_t c = 0; c < L; ++c) {
+            const int32_t lagZx = static_cast<int32_t>(c) - lPre;
+            const std::size_t idxZx = (lagZx >= 0)
+                ? static_cast<std::size_t>(lagZx)
+                : (kEqFft - static_cast<std::size_t>(-lagZx));
+            rhs(c) = blah2::math::cscale(eqBlock[idxZx], invEqN);
+          }
+          std::copy_n(sXx.data(), kEqFft, eqBlock);
+          fftw_execute(invEq);
+          for (std::size_t c = 0; c < L; ++c) {
+            rxx[c] = blah2::math::cscale(eqBlock[c], invEqN);
+          }
+          rxx[0] = {rxx[0].real(), 0.0};
+        } else {
+          for (std::size_t c = 0; c < L; ++c) {
+            const int32_t lagZx = static_cast<int32_t>(c) - lPre;
+            const int32_t lagXx = static_cast<int32_t>(c);
+            std::complex<double> accZx{0.0, 0.0}, accXx{0.0, 0.0};
+            for (std::size_t n = nStart; n < nEnd; ++n) {
+              const auto& zn = z[alignedStart + n];
+              const auto& xn = uTxDa[n];
+              accZx += blah2::math::cmul_conj(zn, uTxDa[static_cast<std::size_t>(static_cast<int64_t>(n) - lagZx)]);
+              accXx += blah2::math::cmul_conj(xn, uTxDa[static_cast<std::size_t>(static_cast<int64_t>(n) - lagXx)]);
+            }
+            rhs(c) = accZx;
+            rxx[c] = accXx;
+          }
         }
+
         arma::cx_mat R(L, L);
         const double r0 = std::max(rxx[0].real(), 1e-12);
         for (std::size_t i = 0; i < L; ++i) {
           for (std::size_t j = 0; j < L; ++j) {
-            const int32_t diff = static_cast<int32_t>(i) - static_cast<int32_t>(j);
-            const std::size_t idx = (diff >= 0) ? static_cast<std::size_t>(diff)
-                                                : (daFft + static_cast<std::size_t>(diff));
-            R(i, j) = rxx[idx];
+            R(i, j) = (i >= j) ? rxx[i - j] : std::conj(rxx[j - i]);
           }
           R(i, i) += 2e-4 * r0;
         }
@@ -1585,7 +1858,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   }
 
   // Compute channel-model fit correlation `remodCorrelation = |<z, h*x_clean>| / (||z||*||h*x_clean||)`
-  // across the CPI using the cached thread-local eq FFT buffers.
+  // across the full CPI using the cached thread-local eq FFT buffers.
   {
     std::complex<double> dot{0.0, 0.0};
     double pZ = 0.0, pM = 0.0;
@@ -1647,14 +1920,25 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   metrics.rsUncorrectedSegments = finalFecStats.uncorrectedRsSegments;
   metrics.rsCorrectedBytes = finalFecStats.correctedRsBytes;
 
-  // Fail-closed quality gates BEFORE committing outputs!
-  if (!std::isfinite(metrics.postEqualizerMerDb) ||
-      metrics.postEqualizerMerDb < config_.minimumMerDb) {
-    return finish("mer_below_threshold");
-  }
-  if (!std::isfinite(metrics.remodCorrelation) ||
-      metrics.remodCorrelation < config_.minimumRemodCorrelation) {
-    return finish("remod_correlation_below_threshold");
+  // Fail-closed acquire/hold hysteresis quality gates BEFORE committing outputs!
+  const bool merFinite = std::isfinite(metrics.postEqualizerMerDb);
+  const bool corrFinite = std::isfinite(metrics.remodCorrelation);
+  const bool inAcquire = merFinite && corrFinite &&
+      metrics.postEqualizerMerDb >= config_.minimumMerDb &&
+      metrics.remodCorrelation >= config_.minimumRemodCorrelation;
+  const bool inHold = !inAcquire && lockHeld_ &&
+      (consecutiveGraceCpis_ < config_.maxHoldGraceCpis) &&
+      merFinite && corrFinite &&
+      metrics.postEqualizerMerDb >= config_.holdMinimumMerDb &&
+      metrics.remodCorrelation >= config_.holdMinimumRemodCorrelation;
+  if (!inAcquire && !inHold) {
+    const double merFloor = (lockHeld_ && consecutiveGraceCpis_ < config_.maxHoldGraceCpis)
+        ? config_.holdMinimumMerDb
+        : config_.minimumMerDb;
+    if (!merFinite || metrics.postEqualizerMerDb < merFloor) {
+      return finishFail("mer_below_threshold");
+    }
+    return finishFail("remod_correlation_below_threshold");
   }
 
   // Stage 7: Clean 8-VSB Remodulation & Exact Direct-Path Phase/Gain/Timing Alignment!
@@ -1749,7 +2033,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     }
   }
   if (!(pRefTotal > 0.0) || !(pInTotal > 0.0)) {
-    return finish("remod_energy_zero");
+    return finishFail("remod_energy_zero");
   }
 
   // Fit average residual frequency slope across blocks for accurate CFO telemetry.
@@ -1771,7 +2055,7 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
 
   const double directMag = (magDotSum / pRefTotal) * inputRms;
   if (!std::isfinite(directMag) || !(directMag > 0.0)) {
-    return finish("direct_path_gain_invalid");
+    return finishFail("direct_path_gain_invalid");
   }
   const double phaseAt0 = (numBlocks >= 2)
       ? (blockPhase[0] - (blockPhase[1] - blockPhase[0]) * blockCenter[0] /
@@ -1780,6 +2064,64 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
   metrics.directPathGain = std::polar(directMag, phaseAt0);
   metrics.directPathCorrelation = magDotSum / std::sqrt(pInTotal * pRefTotal);
   metrics.cfoHz = totalCfoHz + finePhaseSlopeRadPerSample * fs / (2.0 * kPi);
+
+  // Optional ATSC 1.0 Mismatched CAF Reference (Palmer, Searle, Kulpa):
+  // Zero-weight Data Segment Syncs (4 symbols/segment) and Data Field Syncs (832 symbols/field)
+  // on a separate `aAmbiguity` symbol stream BEFORE pulse shaping & upsampling so pulse shaping
+  // avoids out-of-band splatter, while keeping `clutterOutput` (ECA reference) 100% untouched!
+  std::vector<std::complex<double>> xUnitAmbigBlanked;
+  const std::vector<std::complex<double>>* ambigSource =
+      config_.suppressPilotInAmbiguityOutput ? &xUnitNoPilot : &xUnitWithPilot;
+  double ambigRmsScale = 1.0;
+  if (config_.blankSyncsInAmbiguityOutput && !validFsStarts.empty()) {
+    std::vector<double> aAmbiguity = aClean;
+    const int64_t fs0 = static_cast<int64_t>(validFsStarts.front());
+    std::size_t blankedCount = 0;
+    // Symmetrically energy-balance the 4 data segments before and 4 after Field Sync segment 0
+    // (+12.5% -> 8 * 828 * 0.125 = 828 data symbols) so zeroing the 832-symbol Field Sync removes
+    // all non-zero-delay Field Sync ghosts WITHOUT inducing a periodic -49.9 dB zero-delay
+    // power-notch ghost at +-41.33 Hz / +-82.66 Hz!
+    constexpr std::size_t kBalanceHalfSegs = 4u;
+    constexpr double kBalanceGain = 1.0 + 1.0 / (2.0 * static_cast<double>(kBalanceHalfSegs));
+    for (std::size_t i = 0; i < numSyms; ++i) {
+      const int64_t rel = static_cast<int64_t>(i) - fs0;
+      const int64_t fieldNum = (rel >= 0)
+          ? (rel / static_cast<int64_t>(kAtscFieldSymbols))
+          : -(((-rel - 1) / static_cast<int64_t>(kAtscFieldSymbols)) + 1);
+      const std::size_t inField = static_cast<std::size_t>(
+          rel - fieldNum * static_cast<int64_t>(kAtscFieldSymbols));
+      const std::size_t segInField = inField / kAtscSegmentSymbols;
+      const std::size_t symInSeg = inField % kAtscSegmentSymbols;
+      if (segInField == 0u || symInSeg < kAtscSegmentSyncSymbols) {
+        aAmbiguity[i] = 0.0;
+        ++blankedCount;
+      } else if (segInField <= kBalanceHalfSegs ||
+                 segInField >= kAtscFieldTotalSegments - kBalanceHalfSegs) {
+        aAmbiguity[i] *= kBalanceGain;
+      }
+    }
+
+    const bool ambigIncludePilot = !config_.suppressPilotInAmbiguityOutput;
+    std::vector<std::complex<double>> uTxAmbig;
+    buildAtscSymbolRateTxWaveform(aAmbiguity, ambigIncludePilot, uTxAmbig);
+    resampleAndModulateAtscTxWaveform(uTxAmbig, input.size(), modParams, xUnitAmbigBlanked);
+
+    double refPow = 0.0;
+    double blkPow = 0.0;
+    const auto& refUnit = *ambigSource;
+    for (std::size_t k = 0; k < input.size(); ++k) {
+      refPow += refUnit[k].real() * refUnit[k].real() + refUnit[k].imag() * refUnit[k].imag();
+      blkPow += xUnitAmbigBlanked[k].real() * xUnitAmbigBlanked[k].real() +
+                xUnitAmbigBlanked[k].imag() * xUnitAmbigBlanked[k].imag();
+    }
+    if (refPow > 0.0 && blkPow > 0.0 && std::isfinite(refPow) && std::isfinite(blkPow)) {
+      ambigRmsScale = std::sqrt(refPow / blkPow);
+      ambigSource = &xUnitAmbigBlanked;
+      metrics.syncsBlankedInAmbiguity = true;
+      metrics.blankedSymbolFraction =
+          (numSyms > 0u) ? (static_cast<double>(blankedCount) / static_cast<double>(numSyms)) : 0.0;
+    }
+  }
 
   // Produce final aligned clutterOutput (with clean pilot) and ambiguityOutput (pilot removed if configured)
   // with smooth piecewise-linear common-mode LO phase tracking restored to original input scale!
@@ -1792,11 +2134,13 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
       ? ((blockPhase[numBlocks - 1] - blockPhase[numBlocks - 2]) /
          std::max(blockCenter[numBlocks - 1] - blockCenter[numBlocks - 2], 1.0))
       : 0.0;
+  const bool useSeparateAmbig = (ambigSource != &xUnitWithPilot);
+  const auto& ambigUnit = *ambigSource;
   auto applyGainAt = [&](std::size_t k, const std::complex<double>& gainK) {
     const auto cOut = blah2::math::cmul(xUnitWithPilot[k], gainK);
     clutterOutput[k] = cOut;
-    ambiguityOutput[k] = config_.suppressPilotInAmbiguityOutput
-        ? blah2::math::cmul(xUnitNoPilot[k], gainK)
+    ambiguityOutput[k] = useSeparateAmbig
+        ? blah2::math::cmul(ambigUnit[k], gainK)
         : cOut;
   };
   if (numBlocks < 2u) {
@@ -1824,6 +2168,13 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     if (cur < totalK) {
       applyLinearPhasorSegment(cur, totalK, directMag, blockCenter[numBlocks - 1], blockPhase[numBlocks - 1], endSlope, applyGainAt);
     }
+  }
+  if (metrics.syncsBlankedInAmbiguity && ambigRmsScale != 1.0) {
+    for (auto& v : ambiguityOutput) v = blah2::math::cscale(v, ambigRmsScale);
+  }
+  if (config_.whitenAmbiguityOutput) {
+    metrics.whitenedInAmbiguity = whitenAtscAmbiguityWaveform(
+        ambiguityOutput, fs, metrics.cfoHz, actualSymRateHz, config_.ambiguityWhiteningReg);
   }
 
   // Measure actual observed multipath ghost suppression directly on the output waveform:
@@ -1888,13 +2239,21 @@ AtscFullRemodulator::Metrics AtscFullRemodulator::process(
     }
   }
 
-  // Update tracked state for faster lock on consecutive CPIs.
+  // Update tracked state & lock-retention hysteresis state.
   hasTrackedState_ = true;
   trackedCfoHz_ = metrics.cfoHz;
   trackedScoPpm_ = metrics.symbolClockOffsetPpm;
+  lockHeld_ = true;
+  consecutiveFailCpis_ = 0u;
+  if (inHold) {
+    ++consecutiveGraceCpis_;
+  } else {
+    consecutiveGraceCpis_ = 0u;
+  }
 
   metrics.applied = true;
-  return finish("qualified_atsc_full_remodulation");
+  return finish(inHold ? "qualified_atsc_full_remodulation_hold"
+                       : "qualified_atsc_full_remodulation");
 }
 
 } // namespace blah2::conditioning

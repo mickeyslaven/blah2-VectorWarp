@@ -44,9 +44,9 @@ Config config(){
  return c;
 }
 void packetCases(){
- static_assert(moduleAbi==21&&protocol==0x42475215,"Selected-complex ABI/protocol changed without test review");
- validateModuleAbi(21);
- for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,22u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted selected complex configuration");
+ static_assert(moduleAbi==22&&protocol==0x42475216,"Resident ABI/protocol changed without test review");
+ validateModuleAbi(22);
+ for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,21u,23u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted ABI22 configuration","Resident module ABI22 required for stamped capture and final products");
  for(uint32_t depth:{1u,2u,4u,8u}){
   track_before_detect::validateBeamHistory(depth,UINT32_MAX);
   if(depth==2)reject([&]{track_before_detect::validateBeamHistory(depth,0);},"Two-CPI beam history silently disabled");
@@ -62,7 +62,7 @@ void packetCases(){
  auto withDiagnostic=p;withDiagnostic.op=Op::begin;withDiagnostic.restoreTrackerSlot=0;withDiagnostic.presence|=bit(Section::filtered);withDiagnostic.diagnosticPresence=bit(Section::filtered);
  check(decode(bytes(encode(withDiagnostic))).diagnosticPresence==bit(Section::filtered),"Requested diagnostic mask did not round trip");
  auto bad32=[&](size_t at,uint32_t value){auto b=raw;wire::Writer{{b.data(),b.size()}}.u32(at,value);reject([&]{decode(bytes(b));},"Malformed packet accepted");};
- bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
+ bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(0,0x42475215);bad32(0,0x42475217);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
  bad32(80,33);bad32(84,6);bad32(128,8);bad32(132,2);bad32(136,1);bad32(140,513);bad32(144,1);bad32(144,uint32_t(bit(Section::filtered)));bad32(152,1);
  auto b=raw;wire::Writer w{{b.data(),b.size()}};w.u64(16,0);w.u64(24,0);reject([&]{decode(bytes(b));},"Zero nonce accepted");
  b=raw;w.u32(8,uint32_t(Op::begin));reject([&]{decode(bytes(b));},"Non-restore input slot accepted");
@@ -299,8 +299,10 @@ void configCases(){
   "Noninteger tracker/merge threshold lost precision or config binding");
  auto mismatch=exact;mismatch.detector.currentCpiPreferenceSnr=9;
  reject([&]{encodeConfig(mismatch);},"Mismatched tracker/merge threshold admitted");
- auto oldConfig=exactBytes;wire::Writer{{oldConfig.data(),oldConfig.size()}}.u32(0,7);
- reject([&]{decodeConfig(bytes(oldConfig),bytes(d),bytes(f));},"Old config schema admitted new merge threshold");
+ for(uint32_t badSchema:{7u,9u,11u}){
+  auto oldConfig=exactBytes;wire::Writer{{oldConfig.data(),oldConfig.size()}}.u32(0,badSchema);
+  reject([&]{decodeConfig(bytes(oldConfig),bytes(d),bytes(f));},"Mismatched config schema admitted");
+ }
  auto clutterAware=adaptive;clutterAware.tracker.stationaryClutter=true;
  clutterAware.tracker.stationaryPersistenceCpis=8;clutterAware.tracker.stationaryMaxDopplerHz=15;
  const auto clutterBytes=encodeConfig(clutterAware);
@@ -319,7 +321,7 @@ void configCases(){
   encodeConfig(normalizedDecoded)==normalizedBytes,
   "Normalized tracker gate did not preserve its configuration encoding");
  const wire::Reader normalizedWire{bytes(normalizedBytes)};
- check(moduleAbi==21&&protocol==0x42475215&&normalizedWire.u32(604)==0&&
+ check(moduleAbi==22&&protocol==0x42475216&&normalizedWire.u32(604)==0&&
   normalizedWire.u32(608)==0&&normalizedWire.u32(612)==4,
   "Default merge policy or supported tracker policy offset changed");
  for(const auto offset:{604u,608u,612u})for(const auto flag:{1u,2u}){
@@ -695,8 +697,47 @@ void fixedPublicationCases(){
  auto badFlag=liveEncoded;wire::Writer{{badFlag.data(),badFlag.size()}}.u32(configBytes-600+4,8u);
  reject([&]{decodeConfig(bytes(badFlag),map.read(Section::delayAxis),map.read(Section::dopplerAxis));},
   "Unused upper bit of atscFlags accepted");
+ badFlag=liveEncoded;wire::Writer{{badFlag.data(),badFlag.size()}}.u32(configBytes-600+4,64u);
+ reject([&]{decodeConfig(bytes(badFlag),map.read(Section::delayAxis),map.read(Section::dopplerAxis));},
+  "Unused bit 6 of atscFlags accepted");
  auto ordPres=config();ordPres.coherent.publishPresentationMap=true;
  reject([&]{validateConfig(ordPres);},"Ordinary config admitted publishPresentationMap");
+ // Shared-source non-canonical wire contract (deviceSource=true, enabled=false):
+ // omits Section::canonical while retaining maps/fused/detections/readyEvidence.
+ {
+  auto ss=config();ss.geometry.channels=1;ss.surveillanceChannels={1};
+  ss.reference.mode=ReferenceMode::capturedDedicated;ss.reference.channels={0};
+  ss.tracker={};ss.detector.integrationCpis=8;
+  ss.coherent.enabled=false;ss.coherent.deviceSource=true;
+  ss.coherent.sourceEpoch=UINT64_MAX;ss.coherent.sourcePlan=0x123456789ULL;
+  ss.coherent.sourceSamplesPerCpi=128;ss.coherent.captureSampleRateHz=256000;
+  ss.coherent.delaySampleRateHz=uint32_t(ss.sampleRate);ss.coherent.sourceLane=2;
+  ss.presence=wire::mandatoryPresence(ss);
+  check(!(ss.presence&bit(Section::canonical))&&(ss.presence&bit(Section::maps))&&
+   (ss.presence&bit(Section::detections))&&(ss.presence&bit(Section::readyEvidence)),
+   "Shared-source non-canonical mandatory presence differs");
+  const auto ssEnc=encodeConfig(ss);
+  check(wire::Reader{bytes(ssEnc)}.u32(configBytes-600)==2u,
+   "Shared-source non-canonical fixedKind marker differs");
+  const auto ssLayout=makeLayout(ss,4096);
+  std::vector<uint8_t> ssStore(ssLayout.bytes);Mapping ssMap{ssStore.data(),ssStore.size(),ssLayout};
+  initializeMapping(ssMap,ss,{11,12});
+  const auto ssDec=decodeConfig(bytes(ssEnc),ssMap.read(Section::delayAxis),ssMap.read(Section::dopplerAxis));
+  check(!ssDec.coherent.enabled&&ssDec.coherent.deviceSource&&
+   ssDec.coherent.sourcePlan==ss.coherent.sourcePlan&&ssDec.coherent.sourceLane==2&&
+   ssDec.coherent.sourceSamplesPerCpi==128&&ssDec.coherent.captureSampleRateHz==256000&&
+   encodeConfig(ssDec)==ssEnc,"Shared-source non-canonical config did not round trip");
+  auto badCanon=ss;badCanon.presence|=bit(Section::canonical);
+  reject([&]{validateConfig(badCanon);},"Shared-source non-canonical admitted canonical host section");
+  auto badPlan=ss;badPlan.coherent.sourcePlan=0;
+  reject([&]{validateConfig(badPlan);},"Shared-source non-canonical admitted zero sourcePlan");
+  auto badPres=ss;badPres.coherent.publishPresentationMap=true;
+  reject([&]{validateConfig(badPres);},"Shared-source non-canonical admitted presentationMap");
+  Frame goodF{1,1,1000,{7,ss.coherent.sourcePlan,0,128,2}};
+  validateSource(ss,goodF);
+  Frame badF=goodF;badF.source.endSample=129;
+  reject([&]{validateSource(ss,badF);},"Shared-source non-canonical admitted wrong interval");
+ }
  auto leakPres=c;leakPres.presence|=bit(Section::presentationMap);
  reject([&]{validateConfig(leakPres);},"Offline fixed publication admitted presentationMap section");
  const auto liveLayout=makeLayout(live,4096);
@@ -794,5 +835,196 @@ void outputCases(){
  bad(8,p.frame.logicalId-1);bad(16,18);bad(40,25);bad(48,4);bad(56,3);bad(64,33);bad(72,2);bad(88,1);bad(92,6);
  auto wrong=p;wrong.tracker.generation--;reject([&]{views(map,c,wrong);},"Stale prepared token accepted");wrong=p;wrong.phase=Phase::idle;reject([&]{views(map,c,wrong);},"Idle exposed outputs");wrong=p;wrong.presence^=bit(Section::canonical);reject([&]{views(map,c,wrong);},"Output presence substitution accepted");
 }
+void extensionTrailerCases(){
+ // Dedicated 6.144 MHz coherent config for ATSC remod + OFDM + Sparse ECA-CD wire tests.
+ auto base=config();
+ base.geometry.channels=1;base.inputChannels=2;base.surveillanceChannels={1};
+ base.reference.mode=ReferenceMode::capturedDedicated;base.reference.channels={0};
+ base.geometry.clutterSamples=7*9;base.correlation=9;base.geometry.doppler=7;
+ base.geometry.delays=3;base.geometry.delayMin=-1;base.geometry.range=12;
+ base.sampleRate=6144000;base.spectrumBins=1+(base.geometry.clutterSamples-1)/uint32_t(std::min<double>(base.geometry.clutterSamples,std::max(1.0,std::ceil(base.reference.bandwidthHz/(base.sampleRate/base.geometry.clutterSamples)))));
+ const double trueCpi=(double(base.correlation)*base.geometry.doppler)/base.sampleRate;
+ const double res=1.0/trueCpi;
+ base.dopplerAxis={-3*res,-2*res,-res,0,res,2*res,3*res};
+ base.detector.integrationCpis=8;base.tracker.n=9;base.tracker.nDelete=7;base.tracker.cpi=trueCpi;
+ auto& f=base.coherent;f.enabled=true;f.sourceEpoch=1;f.sourcePlan=2;f.sourceLane=0;
+ f.sourceSamplesPerCpi=128;f.captureSampleRateHz=6144000;f.delaySampleRateHz=6144000;
+ f.nominalPfa=base.detector.pfa;f.ordinaryPfaFraction=1;f.upstreamSpatialTrials=1;
+ f.familyPfaFraction=.5;f.detectionCapacity=12;f.familyCapacity=12288;f.selectedCandidateLimit=4096;
+ f.minimumPilotCoherence=.25;f.maximumNis=11;f.cpiHopSeconds=0;
+ base.presence=wire::mandatoryPresence(base);
+ validateConfig(base);
+ std::array<uint8_t,12> d{};std::array<uint8_t,56> dop{};
+ for(size_t i=0;i<base.delayAxis.size();++i)wire::Writer{{d.data(),d.size()}}.u32(i*4,uint32_t(base.delayAxis[i]));
+ for(size_t i=0;i<base.dopplerAxis.size();++i)wire::Writer{{dop.data(),dop.size()}}.f64(i*8,base.dopplerAxis[i]);
+ const size_t extOffset=configBytes-768;
+
+ // 1. ATSC remodulation sync-blanking & whitening flags + reg round-trip.
+ auto remod=base;
+ remod.reference.atscRemodulation=true;
+ remod.reference.atscRemodClutterUseRaw=true;
+ remod.reference.atscRemodBlankSyncs=true;
+ remod.reference.atscRemodWhiten=true;
+ remod.reference.atscRemodWhiteningReg=0.125;
+ const auto remodEnc=encodeConfig(remod);
+ check((wire::Reader{bytes(remodEnc)}.u32(configBytes-600+4)&(2u|8u|16u|32u))==(2u|8u|16u|32u),
+  "ATSC remod blank/whiten bits not encoded in bits 4..5");
+ const auto remodDec=decodeConfig(bytes(remodEnc),bytes(d),bytes(dop));
+ check(remodDec.reference.atscRemodBlankSyncs&&remodDec.reference.atscRemodWhiten&&
+  remodDec.reference.atscRemodWhiteningReg==0.125&&encodeConfig(remodDec)==remodEnc&&
+  wire::configHash(remod)!=wire::configHash(base),
+  "ATSC remod blank/whiten config did not round trip or bind identity");
+ auto badRemod=base;badRemod.reference.atscRemodBlankSyncs=true;
+ reject([&]{validateConfig(badRemod);},"ATSC blankSyncs admitted without remodulation");
+ badRemod=base;badRemod.reference.atscRemodWhiten=true;
+ reject([&]{validateConfig(badRemod);},"ATSC whiten admitted without remodulation");
+ badRemod=remod;badRemod.reference.atscRemodWhiteningReg=1e-7;
+ reject([&]{validateConfig(badRemod);},"ATSC whiteningReg below 1e-6 admitted");
+ badRemod=remod;badRemod.reference.atscRemodWhiteningReg=10.5;
+ reject([&]{validateConfig(badRemod);},"ATSC whiteningReg above 10.0 admitted");
+ badRemod=remod;badRemod.reference.atscRemodWhiteningReg=std::numeric_limits<double>::quiet_NaN();
+ reject([&]{validateConfig(badRemod);},"NaN ATSC whiteningReg admitted");
+ {
+  auto rawBase=encodeConfig(base);
+  wire::Writer{{rawBase.data(),rawBase.size()}}.f64(extOffset,0.05);
+  reject([&]{decodeConfig(bytes(rawBase),bytes(d),bytes(dop));},"Nonzero whiteningReg accepted when disabled");
+ }
+
+ // 2. Sparse ECA-CD round-trip and validation.
+ auto sparse=base;
+ sparse.sparseEcaCd.enabled=true;
+ sparse.sparseEcaCd.minLag=12;
+ sparse.sparseEcaCd.maxLag=350;
+ sparse.sparseEcaCd.maxLags=20;
+ sparse.sparseEcaCd.dopplerHalfSpanBins=3;
+ sparse.sparseEcaCd.diagonalLoading=2.5e-3;
+ sparse.sparseEcaCd.minRidgeToMedianRatio=5.5;
+ const auto sparseEnc=encodeConfig(sparse);
+ const auto sparseDec=decodeConfig(bytes(sparseEnc),bytes(d),bytes(dop));
+ check(sparseDec.sparseEcaCd==sparse.sparseEcaCd&&encodeConfig(sparseDec)==sparseEnc&&
+  wire::configHash(sparse)!=wire::configHash(base),
+  "Sparse ECA-CD config did not round trip or bind identity");
+ auto badSparse=sparse;badSparse.sparseEcaCd.explicitLags={12,24};
+ reject([&]{validateConfig(badSparse);},"Sparse ECA-CD explicitLags admitted on resident wire");
+ badSparse=sparse;badSparse.sparseEcaCd.minLag=400;badSparse.sparseEcaCd.maxLag=10;
+ reject([&]{validateConfig(badSparse);},"Sparse ECA-CD inverted lag bounds admitted");
+ badSparse=sparse;badSparse.sparseEcaCd.dopplerHalfSpanBins=0;
+ reject([&]{validateConfig(badSparse);},"Sparse ECA-CD zero Doppler span admitted");
+ auto arrSparse=config();arrSparse.sparseEcaCd.enabled=true;
+ reject([&]{validateConfig(arrSparse);},"Sparse ECA-CD admitted on array reference");
+ {
+  auto corrupt=sparseEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(extOffset+28,1u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero Sparse ECA-CD padding accepted");
+  corrupt=encodeConfig(base);wire::Writer{{corrupt.data(),corrupt.size()}}.u32(extOffset+12,9u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero disabled Sparse ECA-CD payload accepted");
+ }
+
+ // 3. OFDM reference conditioning round-trip, mutual exclusivity, and validation.
+ auto ofdm=base;
+ ofdm.reference.ofdmConditioning.enabled=true;
+ ofdm.reference.ofdmConditioning.equalizeReferenceForEca=true;
+ ofdm.reference.ofdmConditioning.blockFftSize=4096u;
+ ofdm.reference.ofdmConditioning.minMultipathDelayBins=8u;
+ ofdm.reference.ofdmConditioning.maxMultipathDelayBins=96u;
+ ofdm.reference.ofdmConditioning.occupiedBandwidthHz=5400000.0;
+ ofdm.reference.ofdmConditioning.reciprocalRegularization=0.04;
+ ofdm.reference.ofdmConditioning.maxSpectralBoostDb=1.5;
+ ofdm.reference.ofdmConditioning.localMedianBandwidthHz=30000.0;
+ ofdm.reference.ofdmConditioning.ecaDeconvRegularization=0.12;
+ const auto ofdmEnc=encodeConfig(ofdm);
+ const auto ofdmDec=decodeConfig(bytes(ofdmEnc),bytes(d),bytes(dop));
+ check(ofdmDec.reference.ofdmConditioning==ofdm.reference.ofdmConditioning&&
+  encodeConfig(ofdmDec)==ofdmEnc&&wire::configHash(ofdm)!=wire::configHash(base),
+  "OFDM reference conditioning did not round trip or bind identity");
+ auto badOfdm=ofdm;badOfdm.reference.atscPilotAided=true;
+ reject([&]{validateConfig(badOfdm);},"OFDM + ATSC pilot mutually exclusive violation admitted");
+ badOfdm=ofdm;badOfdm.reference.atscRemodulation=true;
+ reject([&]{validateConfig(badOfdm);},"OFDM + ATSC remod mutually exclusive violation admitted");
+ badOfdm=ofdm;badOfdm.reference.ofdmConditioning.blockFftSize=512u;
+ reject([&]{validateConfig(badOfdm);},"OFDM blockFftSize < 1024 admitted");
+ badOfdm=ofdm;badOfdm.reference.ofdmConditioning.blockFftSize=32768u;
+ reject([&]{validateConfig(badOfdm);},"OFDM blockFftSize > 16384 admitted");
+ badOfdm=ofdm;badOfdm.reference.ofdmConditioning.blockFftSize=6000u;
+ reject([&]{validateConfig(badOfdm);},"OFDM non-power-of-2 blockFftSize admitted");
+ auto arrOfdm=config();arrOfdm.reference.ofdmConditioning.enabled=true;
+ reject([&]{validateConfig(arrOfdm);},"OFDM conditioning admitted on array reference");
+ {
+  auto corrupt=ofdmEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(extOffset+68,1u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero OFDM padding accepted");
+  corrupt=ofdmEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(extOffset+112,1u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero OFDM reserved tail accepted");
+  corrupt=ofdmEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(extOffset+120,1u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero extension trailer tail accepted");
+  corrupt=encodeConfig(base);wire::Writer{{corrupt.data(),corrupt.size()}}.u32(extOffset+56,8192u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero disabled OFDM payload accepted");
+ }
+
+ // 4. Combined OFDM + Sparse ECA-CD + Sliding ECA round-trip.
+ auto combo=ofdm;
+ combo.sparseEcaCd=sparse.sparseEcaCd;
+ combo.slidingEca.enabled=true;
+ const auto comboEnc=encodeConfig(combo);
+ const auto comboDec=decodeConfig(bytes(comboEnc),bytes(d),bytes(dop));
+ check(comboDec.reference.ofdmConditioning==combo.reference.ofdmConditioning&&
+  comboDec.sparseEcaCd==combo.sparseEcaCd&&comboDec.slidingEca==combo.slidingEca&&
+  encodeConfig(comboDec)==comboEnc,"Combined OFDM + Sparse ECA-CD + Sliding ECA did not round trip");
+
+ // 5. Non-canonical (!coherent.enabled) ATSC remodulation (+ blankSyncs + whiten + Sparse ECA-CD)
+ //    and ATSC pilot-aided validation, config round-trip, and Section::metrics layout/decoding.
+ auto ncBase=base;
+ ncBase.coherent={};
+ ncBase.detector={};
+ ncBase.tracker={};
+ ncBase.presence=wire::mandatoryPresence(ncBase)|bit(Section::filtered)|bit(Section::fullReference);
+ auto ncRemod=ncBase;
+ ncRemod.reference.atscRemodulation=true;
+ ncRemod.reference.atscRemodBlankSyncs=true;
+ ncRemod.reference.atscRemodWhiten=true;
+ ncRemod.reference.atscRemodWhiteningReg=0.05;
+ ncRemod.sparseEcaCd=sparse.sparseEcaCd;
+ validateConfig(ncRemod);
+ const auto ncEnc=encodeConfig(ncRemod);
+ const auto ncDec=decodeConfig(bytes(ncEnc),bytes(d),bytes(dop));
+ check(!ncDec.coherent.enabled&&ncDec.reference.atscRemodulation&&ncDec.reference.atscRemodBlankSyncs&&
+  ncDec.reference.atscRemodWhiten&&ncDec.reference.atscRemodWhiteningReg==0.05&&
+  ncDec.sparseEcaCd==sparse.sparseEcaCd&&encodeConfig(ncDec)==ncEnc,
+  "Non-canonical ATSC remod + Sparse ECA-CD did not round trip");
+ auto ncPilot=ncBase;
+ ncPilot.reference.atscPilotAided=true;
+ validateConfig(ncPilot);
+ auto ncArr=config();ncArr.reference.atscRemodulation=true;ncArr.sampleRate=6144000;
+ reject([&]{validateConfig(ncArr);},"Non-canonical ATSC remod admitted on array reference");
+ const auto ncLayout=makeLayout(ncRemod,4096);
+ check(ncLayout.at(Section::metrics).capacityBytes==128+sizeof(blah2::conditioning::AtscPilotReceipt::Words)+32,
+  "Non-canonical ATSC Section::metrics capacity differs");
+ std::vector<uint8_t> ncStorage(size_t(ncLayout.bytes));
+ Mapping ncMap{ncStorage.data(),ncStorage.size(),ncLayout};
+ initializeMapping(ncMap,ncRemod,{11,12});
+ Packet ncP;ncP.epoch=ncRemod.epoch;ncP.mappedBytes=ncLayout.bytes;ncP.presence=ncRemod.presence;
+ ncP.frame={1,1,1000};ncP.phase=Phase::prepared;
+ wire::Writer ncM{ncMap.bytes(Section::metrics)};
+ ncM.u32(0,1);ncM.u32(4,128);ncM.u64(8,1);ncM.u64(16,1);
+ ncM.u32(80,ncRemod.stages());ncM.u32(84,ncRemod.stages());ncM.u32(104,1);
+ // Write a valid locked ATSC remodulation receipt at offset 128 and clutter energy right after it.
+ blah2::conditioning::AtscPilotReceipt::Words ncAtsc{};
+ ncAtsc[0]=1u;ncAtsc[1]=1u;ncAtsc[2]=3u;ncAtsc[3]=0u;ncAtsc[4]=1u;
+ ncAtsc[5]=blah2::conditioning::AtscPilotReceipt::kQualifiedRemodReason;
+ ncAtsc[6]=1u;ncAtsc[7]=1u;
+ auto putD=[&](uint32_t at,double v){std::memcpy(&ncAtsc[at],&v,sizeof(double));};
+ putD(8u,12.5);putD(10u,0.25);putD(12u,12.75);putD(14u,0.92);
+ putD(16u,22.0);putD(18u,0.069);putD(20u,22.0);
+ for(size_t i=0;i<ncAtsc.size();++i)ncM.u32(128+i*4,ncAtsc[i]);
+ const size_t ncClutterAt=128+sizeof(ncAtsc);
+ ncM.u32(ncClutterAt,1u);ncM.f64(ncClutterAt+8,2.5);ncM.f64(ncClutterAt+16,10.0);ncM.f64(ncClutterAt+24,0.25);
+ const auto ncViews=views(ncMap,ncRemod,ncP);
+ const auto ncReceipt=blah2::conditioning::AtscPilotReceipt::decode(
+  ncViews.atscPilot,ncRemod.geometry.clutterSamples,uint32_t(ncRemod.sampleRate));
+ check(ncReceipt.projection.applied&&ncReceipt.projection.reason=="qualified_atsc_full_remodulation"&&
+  ncViews.clutterEnergyAvailable&&ncViews.clutterRefMean==2.5&&
+  ncViews.clutterPreMean==10.0&&ncViews.clutterPostMean==0.25,
+  "Non-canonical ATSC + clutter energy Section::metrics did not round trip");
+ ncM.u32(128+5*4,0u);
+ reject([&]{views(ncMap,ncRemod,ncP);},"Invalid non-canonical ATSC receipt accepted");
 }
-int main()try{packetCases();trackerDiagnosticsCases();temporalProofCases();configCases();mappingCases();topologyCases();selectedOutputCases();outputCases();fixedPublicationCases();fullSubmissionCoverage();std::cout<<"COMPLETE resident-wire CPU-only checks="<<checked<<" rejected="<<rejected<<" gpu_execution=0\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL resident-wire: "<<e.what()<<'\n';return 1;}
+}
+int main()try{packetCases();trackerDiagnosticsCases();temporalProofCases();configCases();mappingCases();topologyCases();selectedOutputCases();outputCases();fixedPublicationCases();fullSubmissionCoverage();extensionTrailerCases();std::cout<<"COMPLETE resident-wire CPU-only checks="<<checked<<" rejected="<<rejected<<" gpu_execution=0\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL resident-wire: "<<e.what()<<'\n';return 1;}

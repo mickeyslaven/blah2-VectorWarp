@@ -8,6 +8,7 @@
 #include "process/conditioning/AtscFullRemodulator.h"
 #include "process/conditioning/AtscPilotProjector.h"
 #include "process/conditioning/AtscPilotQuality.h"
+#include "process/conditioning/AtscPilotReceipt.h"
 
 #include <fftw3.h>
 #include <algorithm>
@@ -746,4 +747,762 @@ TEST_CASE("ATSC full remodulation handles real-world OTA low-RMS scaling and LO 
   INFO("OTA low-RMS+chirp corr=" << corr << " purityDb=" << purityDb);
   REQUIRE(corr > 0.998);
   REQUIRE(purityDb > 26.0);
+}
+
+TEST_CASE("ATSC full remodulation acquire/hold hysteresis and warm-start state coasting",
+          "[atsc][remod][hysteresis]") {
+  // 1. Config validation for hysteresis bounds.
+  {
+    AtscFullRemodulator::Config badMer{};
+    badMer.sampleRateHz = 6144000u;
+    badMer.minimumMerDb = 13.5;
+    badMer.holdMinimumMerDb = 14.0;
+    REQUIRE_THROWS_AS(AtscFullRemodulator(badMer), std::invalid_argument);
+
+    AtscFullRemodulator::Config badCorr{};
+    badCorr.sampleRateHz = 6144000u;
+    badCorr.minimumRemodCorrelation = 0.80;
+    badCorr.holdMinimumRemodCorrelation = 0.85;
+    REQUIRE_THROWS_AS(AtscFullRemodulator(badCorr), std::invalid_argument);
+
+    AtscFullRemodulator::Config nanHold{};
+    nanHold.sampleRateHz = 6144000u;
+    nanHold.holdMinimumMerDb = std::numeric_limits<double>::quiet_NaN();
+    REQUIRE_THROWS_AS(AtscFullRemodulator(nanHold), std::invalid_argument);
+  }
+
+  constexpr uint32_t kFs = 6144000u;
+  constexpr std::size_t kSamples = static_cast<std::size_t>(0.05 * kFs); // 50 ms CPI (~2.1 fields)
+  const auto txSymbols = generateAtsc8VsbFields(4, 0xA15C2026ull, false);
+
+  AtscModulationParams txParams{};
+  txParams.sampleRateHz = static_cast<double>(kFs);
+  txParams.startSymbolOffset = 4096.25;
+  txParams.symbolRateHz = kAtscSymbolRateHz * (1.0 + 1.5e-6);
+  txParams.cfoHz = 72.5;
+  txParams.complexGain = std::polar(1.0, 0.35);
+  txParams.includePilot = true;
+
+  std::vector<std::complex<double>> cleanWithPilot;
+  modulateAtscSymbolsToBaseband(txSymbols, kSamples, txParams, cleanWithPilot);
+
+  // Build 3 SNR regimes on clean direct-path waveform:
+  //   - highSnr: post-EQ MER well above acquire floor (13.5 dB)
+  //   - borderlineSnr: post-EQ MER inside hysteresis band [11.5, 13.5) dB (~12.5 dB)
+  //   - belowHoldSnr: post-EQ MER below hold floor (< 11.5 dB)
+  const auto highSnrRx = applyMultipathChannel(
+      cleanWithPilot, static_cast<double>(kFs), {}, 21.0, 1001u);
+  const auto borderlineRx = applyMultipathChannel(
+      cleanWithPilot, static_cast<double>(kFs), {}, 12.2, 1002u);
+  const auto belowHoldRx = applyMultipathChannel(
+      cleanWithPilot, static_cast<double>(kFs), {}, 9.5, 1003u);
+
+  // Pure white noise CPI for forced hard-fail coasting verification.
+  std::vector<std::complex<double>> noiseRx(kSamples);
+  {
+    std::mt19937_64 rng(77777u);
+    std::normal_distribution<double> g(0.0, 1.0);
+    for (auto& v : noiseRx) v = {g(rng), g(rng)};
+  }
+
+  AtscFullRemodulator::Config cfg{};
+  cfg.sampleRateHz = kFs;
+  cfg.ibdfeIterations = 1;
+  cfg.enableRsFec = false; // faster; keeps MER cleanly proportional to SNR
+  cfg.minimumMerDb = 13.5;
+  cfg.holdMinimumMerDb = 11.5;
+  cfg.minimumRemodCorrelation = 0.80;
+  cfg.holdMinimumRemodCorrelation = 0.72;
+  cfg.maxHoldGraceCpis = 3u;
+  cfg.maxTrackedStateCoastCpis = 2u;
+
+  AtscFullRemodulator remod(cfg);
+  std::vector<std::complex<double>> clutterOut, ambigOut;
+
+  // 2. When UNLOCKED, borderline (~12.5 dB MER) MUST fail closed!
+  {
+    const auto m = remod.process(borderlineRx, clutterOut, ambigOut);
+    INFO("unlocked borderline MER=" << m.postEqualizerMerDb << " corr=" << m.remodCorrelation
+         << " reason=" << m.reason);
+    REQUIRE(m.postEqualizerMerDb >= cfg.holdMinimumMerDb);
+    REQUIRE(m.postEqualizerMerDb < cfg.minimumMerDb);
+    REQUIRE(m.remodCorrelation >= cfg.holdMinimumRemodCorrelation);
+    REQUIRE_FALSE(m.applied);
+    REQUIRE(m.reason == "mer_below_threshold");
+    REQUIRE_FALSE(remod.lockHeld());
+    REQUIRE_FALSE(remod.hasTrackedState());
+  }
+
+  // 3. Initial acquisition on high-SNR CPI succeeds and locks!
+  {
+    const auto m = remod.process(highSnrRx, clutterOut, ambigOut);
+    INFO("acquire MER=" << m.postEqualizerMerDb << " corr=" << m.remodCorrelation
+         << " reason=" << m.reason);
+    REQUIRE(m.applied);
+    REQUIRE(m.locked);
+    REQUIRE(m.reason == "qualified_atsc_full_remodulation");
+    REQUIRE(remod.lockHeld());
+    REQUIRE(remod.hasTrackedState());
+    REQUIRE(remod.consecutiveGraceCpis() == 0u);
+    REQUIRE(remod.consecutiveFailCpis() == 0u);
+  }
+
+  // 4. Once locked, hold lock across up to maxHoldGraceCpis (3) consecutive borderline CPIs!
+  for (uint32_t grace = 1u; grace <= 3u; ++grace) {
+    clutterOut.clear();
+    ambigOut.clear();
+    const auto m = remod.process(borderlineRx, clutterOut, ambigOut);
+    INFO("grace=" << grace << " MER=" << m.postEqualizerMerDb << " corr=" << m.remodCorrelation
+         << " reason=" << m.reason);
+    REQUIRE(m.applied);
+    REQUIRE(m.locked);
+    REQUIRE(m.reason == "qualified_atsc_full_remodulation_hold");
+    REQUIRE(remod.lockHeld());
+    REQUIRE(remod.hasTrackedState());
+    REQUIRE(remod.consecutiveGraceCpis() == grace);
+    REQUIRE(remod.consecutiveFailCpis() == 0u);
+    REQUIRE(clutterOut.size() == kSamples);
+    REQUIRE(ambigOut.size() == kSamples);
+  }
+
+  // 5. 4th consecutive borderline CPI MUST fail closed and drop lockHeld, while preserving warm-start!
+  {
+    clutterOut.clear();
+    ambigOut.clear();
+    const auto m = remod.process(borderlineRx, clutterOut, ambigOut);
+    INFO("4th grace MER=" << m.postEqualizerMerDb << " reason=" << m.reason);
+    REQUIRE_FALSE(m.applied);
+    REQUIRE(m.reason == "mer_below_threshold");
+    REQUIRE_FALSE(remod.lockHeld());
+    REQUIRE(remod.consecutiveGraceCpis() == 0u);
+    REQUIRE(remod.consecutiveFailCpis() == 1u);
+    REQUIRE(remod.hasTrackedState()); // warm-start coasting preserved on 1st fail!
+    REQUIRE(clutterOut.empty());
+    REQUIRE(ambigOut.empty());
+  }
+
+  // 6. Re-acquire resets grace/fail counters; a recovery mid-grace resets grace counter to 0.
+  {
+    const auto mAcq = remod.process(highSnrRx, clutterOut, ambigOut);
+    REQUIRE(mAcq.applied);
+    REQUIRE(mAcq.reason == "qualified_atsc_full_remodulation");
+    REQUIRE(remod.consecutiveGraceCpis() == 0u);
+    REQUIRE(remod.consecutiveFailCpis() == 0u);
+
+    const auto mGrace = remod.process(borderlineRx, clutterOut, ambigOut);
+    REQUIRE(mGrace.applied);
+    REQUIRE(mGrace.reason == "qualified_atsc_full_remodulation_hold");
+    REQUIRE(remod.consecutiveGraceCpis() == 1u);
+
+    const auto mRecov = remod.process(highSnrRx, clutterOut, ambigOut);
+    REQUIRE(mRecov.applied);
+    REQUIRE(mRecov.reason == "qualified_atsc_full_remodulation");
+    REQUIRE(remod.consecutiveGraceCpis() == 0u);
+  }
+
+  // 7. Immediate fail-closed below holdMinimumMerDb (< 11.5 dB), warm-start coasts across 2 failed CPIs,
+  //    and cold-resets on the 3rd consecutive failed CPI (> maxTrackedStateCoastCpis).
+  {
+    clutterOut.clear();
+    ambigOut.clear();
+    const auto mBelow = remod.process(belowHoldRx, clutterOut, ambigOut);
+    INFO("belowHold MER=" << mBelow.postEqualizerMerDb << " reason=" << mBelow.reason);
+    REQUIRE_FALSE(mBelow.applied);
+    REQUIRE(mBelow.postEqualizerMerDb < cfg.holdMinimumMerDb);
+    REQUIRE(mBelow.reason == "mer_below_threshold");
+    REQUIRE_FALSE(remod.lockHeld());
+    REQUIRE(remod.consecutiveFailCpis() == 1u);
+    REQUIRE(remod.hasTrackedState()); // 1 <= 2: warm-start preserved
+
+    const auto mFail2 = remod.process(noiseRx, clutterOut, ambigOut);
+    REQUIRE_FALSE(mFail2.applied);
+    REQUIRE_FALSE(remod.lockHeld());
+    REQUIRE(remod.consecutiveFailCpis() == 2u);
+    REQUIRE(remod.hasTrackedState()); // 2 <= 2: warm-start still preserved
+
+    const auto mFail3 = remod.process(noiseRx, clutterOut, ambigOut);
+    REQUIRE_FALSE(mFail3.applied);
+    REQUIRE_FALSE(remod.lockHeld());
+    REQUIRE(remod.consecutiveFailCpis() == 3u);
+    REQUIRE_FALSE(remod.hasTrackedState()); // 3 > 2: cold-reset tracked state!
+    REQUIRE(remod.trackedCfoHz() == 0.0);
+    REQUIRE(remod.trackedScoPpm() == 0.0);
+  }
+}
+
+TEST_CASE("ATSC pilot projector decouples CFO lock from suppression dips with hold hysteresis",
+          "[atsc][pilot][hysteresis]") {
+  constexpr uint32_t kFs = 6144000u;
+  constexpr std::size_t kSamples = 61440u; // 10 ms CPI
+  constexpr double kCfoHz = 215.25;
+
+  // 1. Config validation for new hysteresis & unlock fields.
+  {
+    AtscPilotProjector::Config badMargin{};
+    badMargin.sampleRateHz = kFs;
+    badMargin.holdHeldoutSuppressionMarginDb = -0.5;
+    REQUIRE_THROWS_AS(AtscPilotProjector(badMargin), std::invalid_argument);
+
+    AtscPilotProjector::Config badUnlock{};
+    badUnlock.sampleRateHz = kFs;
+    badUnlock.maxFailedCpisBeforeUnlock = 0u;
+    REQUIRE_THROWS_AS(AtscPilotProjector(badUnlock), std::invalid_argument);
+  }
+
+  // Helper: synthesize CPI with exact first-half/second-half pilot amplitudes so
+  // heldoutSuppressionDb = 20*log10(ampSecond / |ampSecond - ampFirst|) is tightly controlled
+  // while the pilot carrier phase remains continuous for accurate CFO refinement!
+  auto makePilotCpi = [&](double ampFirst, double ampSecond, double bgAmp, double cfoHz) {
+    std::vector<std::complex<double>> iq(kSamples);
+    const double pilotFreq = -kAtscSymbolRateHz / 4.0 + cfoHz;
+    const std::complex<double> pilotStep = std::polar(1.0, 2.0 * kPi * pilotFreq / kFs);
+    const std::complex<double> bgStep = std::polar(1.0, 2.0 * kPi * 303000.0 / kFs);
+    std::complex<double> pilotOsc{1.0, 0.0}, bgOsc{0.0, 1.0};
+    const std::size_t split = kSamples / 2u;
+    for (std::size_t i = 0; i < kSamples; ++i) {
+      const double pAmp = (i < split) ? ampFirst : ampSecond;
+      iq[i] = pAmp * pilotOsc + bgAmp * bgOsc;
+      pilotOsc *= pilotStep;
+      bgOsc *= bgStep;
+      if ((i & 4095u) == 4095u) {
+        pilotOsc /= std::abs(pilotOsc);
+        bgOsc /= std::abs(bgOsc);
+      }
+    }
+    return iq;
+  };
+
+  // Clean steady pilot (~30+ dB heldout suppression, ~4.2% removed power)
+  const auto cleanCpi = makePilotCpi(0.20, 0.20, 0.95, kCfoHz);
+  // Borderline fade: |A2 - A1| / A2 = 0.562 -> ~5.0 dB suppression (inside [4.0, 6.0) hold band)
+  const auto borderlineCpi = makePilotCpi(0.0875, 0.20, 0.95, kCfoHz);
+  // Deep suppression fade: |A2 - A1| / A2 = 0.795 -> ~2.0 dB suppression (below 4.0 dB hold floor)
+  const auto deepFadeCpi = makePilotCpi(0.041, 0.20, 0.95, kCfoHz);
+  // Gross removedPowerFraction violation (pure pilot -> 100% removed > 25%)
+  const auto excessivePowerCpi = makePilotCpi(0.20, 0.20, 0.0, kCfoHz);
+  // Invalid CFO step jump (+60 Hz > maximumCfoStepHz = 5 Hz)
+  const auto cfoJumpCpi = makePilotCpi(0.20, 0.20, 0.95, kCfoHz + 60.0);
+
+  AtscPilotProjector::Config cfg{};
+  cfg.sampleRateHz = kFs;
+  cfg.minimumHeldoutSuppressionDb = 6.0;
+  cfg.holdHeldoutSuppressionMarginDb = 2.0; // hold floor = 4.0 dB
+  cfg.maxHoldGraceCpis = 3u;
+  cfg.qualificationCpis = 3u;
+  cfg.unlockFailures = 3u;
+  cfg.maxFailedCpisBeforeUnlock = 3u;
+
+  std::vector<std::complex<double>> out;
+
+  // 2. Initial acquisition MUST reject borderline [4.0, 6.0) dB CPI when not yet held!
+  {
+    AtscPilotProjector fresh(cfg);
+    REQUIRE(fresh.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true).reason == "cfo_lock_acquiring");
+    REQUIRE(fresh.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true).reason == "cfo_lock_acquiring");
+    const auto m = fresh.process(IqSampleView(borderlineCpi.data(), borderlineCpi.size()), out, kCfoHz, true);
+    INFO("initial borderline supp=" << m.heldoutSuppressionDb << " reason=" << m.reason);
+    REQUIRE(m.heldoutSuppressionDb >= 4.0);
+    REQUIRE(m.heldoutSuppressionDb < 6.0);
+    REQUIRE_FALSE(m.applied);
+    REQUIRE(m.reason == "heldout_suppression_unqualified");
+    REQUIRE(m.cfoLocked); // CFO lock acquired and retained across 1 failure
+    REQUIRE(m.failedCpis == 1u);
+  }
+
+  // 3. Full lock -> hold across 3 grace CPIs -> fail on 4th -> immediate recovery without CFO re-acquire!
+  AtscPilotProjector projector(cfg);
+  REQUIRE_FALSE(projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true).applied);
+  REQUIRE_FALSE(projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true).applied);
+  {
+    const auto mLock = projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true);
+    REQUIRE(mLock.applied);
+    REQUIRE(mLock.cfoLocked);
+    REQUIRE(mLock.reason == "qualified_pilot_projection");
+    REQUIRE(mLock.failedCpis == 0u);
+  }
+
+  // 3 consecutive grace CPIs in [4.0, 6.0) dB HOLD lock and apply projection!
+  for (uint32_t g = 1u; g <= 3u; ++g) {
+    const auto m = projector.process(IqSampleView(borderlineCpi.data(), borderlineCpi.size()), out, kCfoHz, true);
+    INFO("pilot grace=" << g << " supp=" << m.heldoutSuppressionDb << " reason=" << m.reason);
+    REQUIRE(m.applied);
+    REQUIRE(m.qualified);
+    REQUIRE(m.cfoLocked);
+    REQUIRE(m.failedCpis == 0u);
+    REQUIRE(m.reason == "qualified_pilot_projection_hold");
+    REQUIRE(out.size() == kSamples);
+  }
+
+  // 4th consecutive grace CPI fails closed, but CFO lock stays warm (failedCpis == 1 < 3)!
+  {
+    const auto m = projector.process(IqSampleView(borderlineCpi.data(), borderlineCpi.size()), out, kCfoHz, true);
+    REQUIRE_FALSE(m.applied);
+    REQUIRE(m.reason == "heldout_suppression_unqualified");
+    REQUIRE(m.cfoLocked);
+    REQUIRE(m.failedCpis == 1u);
+  }
+
+  // Very next good CPI applies IMMEDIATELY (no cfo_lock_acquiring cascade)!
+  {
+    const auto m = projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true);
+    REQUIRE(m.applied);
+    REQUIRE(m.cfoLocked);
+    REQUIRE(m.reason == "qualified_pilot_projection");
+    REQUIRE(m.failedCpis == 0u);
+  }
+
+  // 4. Transient 1-CPI and 2-CPI deep suppression fade (< 4.0 dB) fails closed WITHOUT wiping CFO lock!
+  {
+    const auto mFade1 = projector.process(IqSampleView(deepFadeCpi.data(), deepFadeCpi.size()), out, kCfoHz, true);
+    INFO("deepFade1 supp=" << mFade1.heldoutSuppressionDb << " reason=" << mFade1.reason);
+    REQUIRE(mFade1.heldoutSuppressionDb < 4.0);
+    REQUIRE_FALSE(mFade1.applied);
+    REQUIRE(mFade1.reason == "heldout_suppression_unqualified");
+    REQUIRE(mFade1.cfoLocked);
+    REQUIRE(mFade1.failedCpis == 1u);
+
+    // Immediate recovery on next good CPI!
+    const auto mRec1 = projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true);
+    REQUIRE(mRec1.applied);
+    REQUIRE(mRec1.cfoLocked);
+    REQUIRE(mRec1.reason == "qualified_pilot_projection");
+    REQUIRE(mRec1.failedCpis == 0u);
+
+    // 2 consecutive deep fades still keep CFO lock warm!
+    const auto mF1 = projector.process(IqSampleView(deepFadeCpi.data(), deepFadeCpi.size()), out, kCfoHz, true);
+    const auto mF2 = projector.process(IqSampleView(deepFadeCpi.data(), deepFadeCpi.size()), out, kCfoHz, true);
+    REQUIRE_FALSE(mF1.applied);
+    REQUIRE_FALSE(mF2.applied);
+    REQUIRE(mF2.cfoLocked);
+    REQUIRE(mF2.failedCpis == 2u);
+
+    const auto mRec2 = projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true);
+    REQUIRE(mRec2.applied);
+    REQUIRE(mRec2.cfoLocked);
+    REQUIRE(mRec2.failedCpis == 0u);
+  }
+
+  // 5. Safety guarantees preserved while held: gross removedPowerFraction & CFO step jump fail closed!
+  {
+    const auto mPow = projector.process(IqSampleView(excessivePowerCpi.data(), excessivePowerCpi.size()), out, kCfoHz, true);
+    REQUIRE_FALSE(mPow.applied);
+    REQUIRE(mPow.reason == "removed_power_unqualified");
+    REQUIRE(mPow.cfoLocked);
+    REQUIRE(mPow.failedCpis == 1u);
+
+    // Recover before testing CFO step jump.
+    REQUIRE(projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true).applied);
+
+    const auto mStep = projector.process(IqSampleView(cfoJumpCpi.data(), cfoJumpCpi.size()), out, kCfoHz + 60.0, true);
+    REQUIRE_FALSE(mStep.applied);
+    REQUIRE(mStep.reason == "cfo_step_unqualified");
+    REQUIRE(mStep.cfoLocked);
+    REQUIRE(mStep.failedCpis == 1u);
+
+    // Recover before testing sustained failure unlock.
+    REQUIRE(projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true).applied);
+  }
+
+  // 6. Sustained failure (3 consecutive deep fades >= maxFailedCpisBeforeUnlock) cleanly drops CFO lock!
+  {
+    const auto m1 = projector.process(IqSampleView(deepFadeCpi.data(), deepFadeCpi.size()), out, kCfoHz, true);
+    const auto m2 = projector.process(IqSampleView(deepFadeCpi.data(), deepFadeCpi.size()), out, kCfoHz, true);
+    const auto m3 = projector.process(IqSampleView(deepFadeCpi.data(), deepFadeCpi.size()), out, kCfoHz, true);
+    REQUIRE(m1.cfoLocked);
+    REQUIRE(m1.failedCpis == 1u);
+    REQUIRE(m2.cfoLocked);
+    REQUIRE(m2.failedCpis == 2u);
+    REQUIRE_FALSE(m3.applied);
+    REQUIRE(m3.reason == "heldout_suppression_unqualified");
+    REQUIRE_FALSE(m3.cfoLocked);
+    REQUIRE(m3.failedCpis == 0u);
+    REQUIRE(m3.qualifiedCpis == 0u);
+    REQUIRE(m3.cfoHz == 0.0);
+
+    // Next clean CPI now must re-acquire CFO lock.
+    const auto mReacq = projector.process(IqSampleView(cleanCpi.data(), cleanCpi.size()), out, kCfoHz, true);
+    REQUIRE_FALSE(mReacq.applied);
+    REQUIRE(mReacq.reason == "cfo_lock_acquiring");
+    REQUIRE_FALSE(mReacq.cfoLocked);
+  }
+}
+
+TEST_CASE("AtscPilotReceipt decodes pilot and remodulation hold reasons with exact suppression floors",
+          "[atsc][pilot][receipt][hysteresis]") {
+  constexpr uint32_t kFs = 6144000u;
+  constexpr uint32_t kSamples = 61513u;
+
+  auto makeAppliedWords = [](uint32_t reasonCode, double heldoutDb, double removedPowerFraction) {
+    AtscPilotReceipt::Words w{};
+    w[0] = 1u; // tracking active
+    w[1] = 1u; // cfoLocked
+    w[2] = 3u; // qualifiedCpis
+    w[3] = 0u; // failedCpis
+    w[4] = 1u; // pilotCandidate
+    w[5] = reasonCode;
+    w[6] = 1u; // applied
+    w[7] = 1u; // quality available
+    const double cfo = 423.375;
+    const double coh = 0.92;
+    const double p2r = 14.0;
+    std::memcpy(&w[8], &cfo, sizeof(double));
+    std::memcpy(&w[12], &cfo, sizeof(double));
+    std::memcpy(&w[14], &coh, sizeof(double));
+    std::memcpy(&w[16], &heldoutDb, sizeof(double));
+    std::memcpy(&w[18], &removedPowerFraction, sizeof(double));
+    std::memcpy(&w[20], &p2r, sizeof(double));
+    return w;
+  };
+
+  REQUIRE(AtscPilotReceipt::encodeReason("qualified_pilot_projection_hold") ==
+          AtscPilotReceipt::kQualifiedPilotHoldReason);
+  REQUIRE(AtscPilotReceipt::encodeReason("qualified_atsc_full_remodulation_hold") ==
+          AtscPilotReceipt::kQualifiedRemodHoldReason);
+
+  // Pilot hold accepts >= 4.0 dB (e.g. 4.5 dB) and rejects < 4.0 dB (e.g. 3.5 dB).
+  {
+    const auto wPass = makeAppliedWords(AtscPilotReceipt::kQualifiedPilotHoldReason, 4.5, 0.069);
+    const auto dec = AtscPilotReceipt::decode(wPass, kSamples, kFs);
+    REQUIRE(dec.projection.available);
+    REQUIRE(dec.projection.qualified);
+    REQUIRE(dec.projection.applied);
+    REQUIRE(dec.projection.cfoLocked);
+    REQUIRE(dec.projection.reason == "qualified_pilot_projection_hold");
+    REQUIRE(dec.projection.heldoutSuppressionDb == 4.5);
+
+    const auto wFail = makeAppliedWords(AtscPilotReceipt::kQualifiedPilotHoldReason, 3.5, 0.069);
+    REQUIRE_THROWS_AS(AtscPilotReceipt::decode(wFail, kSamples, kFs), std::invalid_argument);
+  }
+
+  // Standard pilot acquire still requires >= 6.0 dB (4.5 dB must throw).
+  {
+    const auto wFail = makeAppliedWords(AtscPilotReceipt::kQualifiedPilotReason, 4.5, 0.069);
+    REQUIRE_THROWS_AS(AtscPilotReceipt::decode(wFail, kSamples, kFs), std::invalid_argument);
+  }
+
+  // Remodulation hold decodes cleanly and enforces the >= 6.0 dB floor populated by GpuAtscRemod.
+  {
+    const auto wRemodHold = makeAppliedWords(AtscPilotReceipt::kQualifiedRemodHoldReason, 12.1, 0.069);
+    const auto dec = AtscPilotReceipt::decode(wRemodHold, kSamples, kFs);
+    REQUIRE(dec.projection.available);
+    REQUIRE(dec.projection.qualified);
+    REQUIRE(dec.projection.applied);
+    REQUIRE(dec.projection.cfoLocked);
+    REQUIRE(dec.projection.reason == "qualified_atsc_full_remodulation_hold");
+    REQUIRE(dec.projection.heldoutSuppressionDb == 12.1);
+
+    const auto wRemodHoldBad = makeAppliedWords(AtscPilotReceipt::kQualifiedRemodHoldReason, 5.5, 0.069);
+    REQUIRE_THROWS_AS(AtscPilotReceipt::decode(wRemodHoldBad, kSamples, kFs), std::invalid_argument);
+  }
+}
+
+TEST_CASE("ATSC 1.0 mismatched CAF reference blanks syncs and whitens spectrum without ECA degradation",
+          "[atsc][remod][atsc-mismatched-caf-ref]") {
+  // 1. Config validation for whitening regularization.
+  {
+    AtscFullRemodulator::Config badZero{};
+    badZero.sampleRateHz = 6144000u;
+    badZero.ambiguityWhiteningReg = 0.0;
+    REQUIRE_THROWS_AS(AtscFullRemodulator(badZero), std::invalid_argument);
+
+    AtscFullRemodulator::Config badNeg{};
+    badNeg.sampleRateHz = 6144000u;
+    badNeg.ambiguityWhiteningReg = -0.05;
+    REQUIRE_THROWS_AS(AtscFullRemodulator(badNeg), std::invalid_argument);
+
+    AtscFullRemodulator::Config badNan{};
+    badNan.sampleRateHz = 6144000u;
+    badNan.ambiguityWhiteningReg = std::numeric_limits<double>::quiet_NaN();
+    REQUIRE_THROWS_AS(AtscFullRemodulator(badNan), std::invalid_argument);
+  }
+
+  // 2. Synthesize a realistic 0.5 s ATSC 1.0 8-VSB signal at 6.144 MS/s (~20.66 Data Fields)
+  //    with exact segment syncs (every 832 syms), field syncs (every 313 segments), pilot,
+  //    8-VSB trellis/RS data, CFO, SCO, multipath, and AWGN.
+  constexpr uint32_t kFs = 6144000u;
+  constexpr double kFsD = static_cast<double>(kFs);
+  constexpr std::size_t kSamples = static_cast<std::size_t>(0.5 * kFs); // 3,072,000 samples (0.5 s)
+
+  const auto txSymbols = generateAtsc8VsbFields(22, 0xCAFBEEF1ull, false);
+  AtscModulationParams txParams{};
+  txParams.sampleRateHz = kFsD;
+  txParams.startSymbolOffset = 3456.42;
+  txParams.symbolRateHz = kAtscSymbolRateHz * (1.0 + 1.5e-6);
+  txParams.cfoHz = 125.0;
+  txParams.complexGain = std::polar(1.0, 0.58);
+  txParams.includePilot = true;
+
+  std::vector<std::complex<double>> cleanWithPilot, cleanNoPilot;
+  modulateAtscSymbolsToBaseband(txSymbols, kSamples, txParams, cleanWithPilot);
+  subtractAtscAnalyticalPilot(cleanWithPilot, txParams, cleanNoPilot);
+
+  // Also isolate the exact Field-Sync-only transmitted waveform (zero on data & data-segment syncs)
+  // to directly quantify the deterministic +-20.7 Hz / +-41.3 Hz / +-62.0 Hz Field-Sync CAF peaks
+  // independently of the 0.5 s random-data variance floor (-64.3 dB).
+  std::vector<double> fieldSyncOnlySyms(txSymbols.size(), 0.0);
+  for (std::size_t f = 0; f * kAtscFieldSymbols < txSymbols.size(); ++f) {
+    const std::size_t base = f * kAtscFieldSymbols;
+    const std::size_t len = std::min(kAtscSegmentSymbols, txSymbols.size() - base);
+    std::copy_n(txSymbols.data() + base, len, fieldSyncOnlySyms.data() + base);
+  }
+  AtscModulationParams fsOnlyParams = txParams;
+  fsOnlyParams.includePilot = false;
+  std::vector<std::complex<double>> cleanFieldSyncOnly;
+  modulateAtscSymbolsToBaseband(fieldSyncOnlySyms, kSamples, fsOnlyParams, cleanFieldSyncOnly);
+
+  const std::vector<EchoPath> echoes = {
+      {-14.0, std::polar(0.35, -0.8)},
+      {+32.0, std::polar(0.45, 1.6)},
+      {+110.0, std::polar(0.30, -1.9)},
+  };
+  const auto rx = applyMultipathChannel(cleanWithPilot, kFsD, echoes, 22.0, 0xCAFE2026u);
+
+  // 3. Run standard remodulator vs mismatched CAF remodulator on identical input.
+  AtscFullRemodulator::Config stdCfg{};
+  stdCfg.sampleRateHz = kFs;
+  stdCfg.ibdfeIterations = 2;
+  stdCfg.enableRsFec = true;
+  stdCfg.suppressPilotInAmbiguityOutput = true;
+  stdCfg.blankSyncsInAmbiguityOutput = false;
+  stdCfg.whitenAmbiguityOutput = false;
+
+  AtscFullRemodulator::Config misCfg = stdCfg;
+  misCfg.blankSyncsInAmbiguityOutput = true;
+  misCfg.whitenAmbiguityOutput = true;
+  misCfg.ambiguityWhiteningReg = 0.05;
+
+  std::vector<std::complex<double>> stdClutter, stdAmbig;
+  std::vector<std::complex<double>> misClutter, misAmbig;
+  const auto stdM = AtscFullRemodulator(stdCfg).process(rx, stdClutter, stdAmbig);
+  const auto misM = AtscFullRemodulator(misCfg).process(rx, misClutter, misAmbig);
+
+  REQUIRE(stdM.applied);
+  REQUIRE(misM.applied);
+  REQUIRE_FALSE(stdM.syncsBlankedInAmbiguity);
+  REQUIRE_FALSE(stdM.whitenedInAmbiguity);
+  REQUIRE(stdM.blankedSymbolFraction == 0.0);
+  REQUIRE(misM.syncsBlankedInAmbiguity);
+  REQUIRE(misM.whitenedInAmbiguity);
+  REQUIRE(misM.blankedSymbolFraction > 0.0075);
+  REQUIRE(misM.blankedSymbolFraction < 0.0085);
+
+  // 4. ECA reference (clutterOutput) MUST be 100% bit-for-bit identical!
+  REQUIRE(misClutter.size() == stdClutter.size());
+  REQUIRE(misClutter == stdClutter);
+  REQUIRE(misAmbig.size() == stdAmbig.size());
+
+  // Verify exact RMS preservation on ambiguityOutput.
+  auto calcPower = [](const std::vector<std::complex<double>>& v, std::size_t margin) {
+    double p = 0.0;
+    for (std::size_t k = margin; k + margin < v.size(); ++k) p += std::norm(v[k]);
+    return p;
+  };
+  const double stdAmbigPowFull = calcPower(stdAmbig, 0u);
+  const double misAmbigPowFull = calcPower(misAmbig, 0u);
+  REQUIRE(std::abs(std::sqrt(misAmbigPowFull / stdAmbigPowFull) - 1.0) < 1e-9);
+
+  // 5. Evaluate Mainlobe SNR loss (<= 0.5 dB).
+  constexpr std::size_t kMargin = 1024u;
+  auto mainlobeRho2 = [&](const std::vector<std::complex<double>>& ref) {
+    std::complex<double> dot{0.0, 0.0};
+    double pS = 0.0, pR = 0.0;
+    for (std::size_t k = kMargin; k + kMargin < kSamples; ++k) {
+      dot += cleanNoPilot[k] * std::conj(ref[k]);
+      pS += std::norm(cleanNoPilot[k]);
+      pR += std::norm(ref[k]);
+    }
+    return std::norm(dot) / (pS * pR);
+  };
+  const double rhoStd2 = mainlobeRho2(stdAmbig);
+  const double rhoMis2 = mainlobeRho2(misAmbig);
+  const double snrLossVsStdDb = 10.0 * std::log10(rhoStd2 / rhoMis2);
+  const double snrLossVsIdealDb = -10.0 * std::log10(rhoMis2);
+
+  // Helper: Cross-ambiguity |CAF(sig, ref; delaySamples, dopplerHz)|.
+  // Use Hann window at delay == 0 to suppress mainlobe Doppler sinc skirts, and
+  // full rectangular integration at non-zero delays for true coherent processing gain.
+  auto evalCafMag = [&](const std::vector<std::complex<double>>& sig,
+                        const std::vector<std::complex<double>>& ref,
+                        int64_t delaySamples,
+                        double dopplerHz,
+                        bool applyHann) -> double {
+    const std::size_t kBegin = std::max<std::size_t>(
+        kMargin, (delaySamples > 0) ? static_cast<std::size_t>(delaySamples) + kMargin : kMargin);
+    const std::size_t kEnd = std::min<std::size_t>(
+        kSamples - kMargin,
+        (delaySamples < 0) ? (kSamples - kMargin - static_cast<std::size_t>(-delaySamples))
+                           : (kSamples - kMargin));
+    if (kEnd <= kBegin) return 0.0;
+    const std::size_t len = kEnd - kBegin;
+    const double invSpan = 2.0 * kPi / static_cast<double>(len - 1u);
+    const bool hasDoppler = std::abs(dopplerHz) > 1e-9;
+    const std::complex<double> step = hasDoppler
+        ? std::polar(1.0, -2.0 * kPi * dopplerHz / kFsD)
+        : std::complex<double>{1.0, 0.0};
+    std::complex<double> osc{1.0, 0.0};
+    std::complex<double> acc{0.0, 0.0};
+    for (std::size_t i = 0; i < len; ++i) {
+      const std::size_t k = kBegin + i;
+      const double w = applyHann ? (0.5 * (1.0 - std::cos(invSpan * static_cast<double>(i)))) : 1.0;
+      const std::complex<double> prod = sig[k] * std::conj(ref[static_cast<std::size_t>(
+          static_cast<int64_t>(k) - delaySamples)]);
+      if (hasDoppler) {
+        acc += (w * prod) * osc;
+        osc *= step;
+        if ((i & 4095u) == 4095u) osc /= std::abs(osc);
+      } else {
+        acc += w * prod;
+      }
+    }
+    return std::abs(acc);
+  };
+
+  // Evaluate standard & mismatched CAF at the EXACT same ghost cell (the lag near
+  // `delaySamplesExact` where the standard CAF ghost peaks) to avoid multi-lag max-selection
+  // noise bias on the suppressed mismatched floor.
+  auto evalGhostCellPairDb = [&](const std::vector<std::complex<double>>& sig,
+                                 double mainStd,
+                                 double mainMis,
+                                 double delaySamplesExact,
+                                 int radius,
+                                 double dopplerHz,
+                                 bool applyHann,
+                                 double& outStdDb,
+                                 double& outMisDb) {
+    const int64_t center = static_cast<int64_t>(std::llround(delaySamplesExact));
+    int64_t bestLag = center;
+    double bestStd = -1.0;
+    for (int d = -radius; d <= radius; ++d) {
+      const double v = evalCafMag(sig, stdAmbig, center + d, dopplerHz, applyHann);
+      if (v > bestStd) {
+        bestStd = v;
+        bestLag = center + d;
+      }
+    }
+    const double misVal = evalCafMag(sig, misAmbig, bestLag, dopplerHz, applyHann);
+    outStdDb = 20.0 * std::log10(std::max(bestStd, 1e-30) / std::max(mainStd, 1e-30));
+    outMisDb = 20.0 * std::log10(std::max(misVal, 1e-30) / std::max(mainMis, 1e-30));
+  };
+
+  const double mainStdRect = evalCafMag(cleanNoPilot, stdAmbig, 0, 0.0, false);
+  const double mainMisRect = evalCafMag(cleanNoPilot, misAmbig, 0, 0.0, false);
+  const double mainStdHann = evalCafMag(cleanNoPilot, stdAmbig, 0, 0.0, true);
+  const double mainMisHann = evalCafMag(cleanNoPilot, misAmbig, 0, 0.0, true);
+
+  // 6. 23.18 km Segment-Sync range ghost (delay = 832 symbols = 77.307 us, fd = 0 Hz).
+  const double segDelaySamples = static_cast<double>(kAtscSegmentSymbols) * kFsD / txParams.symbolRateHz;
+  double segGhostStdDb = 0.0, segGhostMisDb = 0.0;
+  evalGhostCellPairDb(cleanNoPilot, mainStdRect, mainMisRect, segDelaySamples, 2, 0.0, false,
+                      segGhostStdDb, segGhostMisDb);
+  const double segGhostSuppDb = segGhostStdDb - segGhostMisDb;
+
+  // 7. Field-Sync Doppler ghosts (+-20.66 Hz, +-41.33 Hz, +-61.99 Hz):
+  //    (a) Full-signal +-41.33 Hz Field-Sync Doppler ghosts at 2-field (48.4 ms) delay
+  //        (exact in-phase PN511 + all 3xPN63 alignment) and 1-field (24.2 ms) delay:
+  const double fieldDelaySamples = static_cast<double>(kAtscFieldSymbols) * kFsD / txParams.symbolRateHz;
+  const double frameDelaySamples = 2.0 * fieldDelaySamples;
+  const double fFieldHz = txParams.symbolRateHz / static_cast<double>(kAtscFieldSymbols); // 41.328 Hz
+  const double fFrameHz = 0.5 * fFieldHz;                                                 // 20.664 Hz
+  double fs41PosStdDb = 0.0, fs41PosMisDb = 0.0;
+  double fs41NegStdDb = 0.0, fs41NegMisDb = 0.0;
+  evalGhostCellPairDb(cleanNoPilot, mainStdRect, mainMisRect, frameDelaySamples, 1, +fFieldHz, false,
+                      fs41PosStdDb, fs41PosMisDb);
+  evalGhostCellPairDb(cleanNoPilot, mainStdRect, mainMisRect, frameDelaySamples, 1, -fFieldHz, false,
+                      fs41NegStdDb, fs41NegMisDb);
+  const double fs41MeanStdPow = 0.5 * (std::pow(10.0, fs41PosStdDb / 10.0) + std::pow(10.0, fs41NegStdDb / 10.0));
+  const double fs41MeanMisPow = 0.5 * (std::pow(10.0, fs41PosMisDb / 10.0) + std::pow(10.0, fs41NegMisDb / 10.0));
+  const double fs41FullSuppDb = 10.0 * std::log10(fs41MeanStdPow / std::max(fs41MeanMisPow, 1e-30));
+
+  //    (b) Zero-delay +-41.33 Hz / +-82.66 Hz Doppler axis (Hann-windowed): verify adjacent-segment
+  //        energy balance prevents the -49.9 dB periodic blanking notch!
+  const double zeroDelay41MisDb =
+      20.0 * std::log10(std::max(evalCafMag(cleanNoPilot, misAmbig, 0, +fFieldHz, true), 1e-30) /
+                        std::max(mainMisHann, 1e-30));
+  const double zeroDelay82MisDb =
+      20.0 * std::log10(std::max(evalCafMag(cleanNoPilot, misAmbig, 0, +2.0 * fFieldHz, true), 1e-30) /
+                        std::max(mainMisHann, 1e-30));
+
+  //    (c) Deterministic Field-Sync CAF peaks at +-20.66 Hz (PN63 lag 63 syms = 5.85 us)
+  //        and +-41.33 Hz (lag 0 & 1 field) and +-61.99 Hz (lag 63 syms):
+  const double pn63DelaySamples = 63.0 * kFsD / txParams.symbolRateHz;
+  double fs20PosStdDb = 0.0, fs20PosMisDb = 0.0;
+  double fs20NegStdDb = 0.0, fs20NegMisDb = 0.0;
+  evalGhostCellPairDb(cleanFieldSyncOnly, mainStdRect, mainMisRect, pn63DelaySamples, 1, +fFrameHz, false,
+                      fs20PosStdDb, fs20PosMisDb);
+  evalGhostCellPairDb(cleanFieldSyncOnly, mainStdRect, mainMisRect, pn63DelaySamples, 1, -fFrameHz, false,
+                      fs20NegStdDb, fs20NegMisDb);
+  const double fs20SuppDb = std::min(fs20PosStdDb - fs20PosMisDb, fs20NegStdDb - fs20NegMisDb);
+
+  double fs41DetStdDb = 0.0, fs41DetMisDb = 0.0;
+  evalGhostCellPairDb(cleanFieldSyncOnly, mainStdHann, mainMisHann, 0.0, 0, +fFieldHz, true,
+                      fs41DetStdDb, fs41DetMisDb);
+  const double fs41DetSuppDb = fs41DetStdDb - fs41DetMisDb;
+
+  double fs62DetStdDb = 0.0, fs62DetMisDb = 0.0;
+  evalGhostCellPairDb(cleanFieldSyncOnly, mainStdRect, mainMisRect, pn63DelaySamples, 1, +3.0 * fFrameHz, false,
+                      fs62DetStdDb, fs62DetMisDb);
+  const double fs62DetSuppDb = fs62DetStdDb - fs62DetMisDb;
+
+  std::cout << std::fixed << std::setprecision(2)
+            << "\n=== ATSC 1.0 Mismatched CAF Reference Benchmark (0.5 s CPI @ 6.144 MS/s) ===\n"
+            << "  Blanked symbol fraction: " << std::setprecision(5) << misM.blankedSymbolFraction
+            << " (syncsBlanked=" << misM.syncsBlankedInAmbiguity
+            << ", whitened=" << misM.whitenedInAmbiguity << ")\n"
+            << std::setprecision(3)
+            << "  Mainlobe SNR loss: " << snrLossVsStdDb << " dB vs std ("
+            << snrLossVsIdealDb << " dB vs ideal)\n"
+            << std::setprecision(2)
+            << "  23.18 km Segment-Sync range ghost (77.3 us): std=" << segGhostStdDb
+            << " dB -> mis=" << segGhostMisDb << " dB (suppression: +" << segGhostSuppDb << " dB)\n"
+            << "  Full-signal +-41.3 Hz Field-Sync ghost (48.4 ms): std=" << fs41PosStdDb
+            << "/" << fs41NegStdDb << " dB -> mis=" << fs41PosMisDb << "/" << fs41NegMisDb
+            << " dB (mean suppression: +" << fs41FullSuppDb << " dB)\n"
+            << "  Zero-delay +-41.3 / +-82.7 Hz check (energy-balanced): "
+            << zeroDelay41MisDb << " dB / " << zeroDelay82MisDb << " dB\n"
+            << "  Det. Field-Sync +-20.7 Hz ghost (PN63 5.85 us): std=" << fs20PosStdDb
+            << "/" << fs20NegStdDb << " dB -> mis=" << fs20PosMisDb << "/" << fs20NegMisDb
+            << " dB (min suppression: +" << fs20SuppDb << " dB)\n"
+            << "  Det. Field-Sync +41.3 Hz / +62.0 Hz suppression: +" << fs41DetSuppDb
+            << " dB / +" << fs62DetSuppDb << " dB\n";
+
+  REQUIRE(snrLossVsStdDb <= 0.5);
+  REQUIRE(snrLossVsIdealDb <= 0.5);
+  REQUIRE(segGhostSuppDb >= 12.0);
+  REQUIRE(fs41FullSuppDb >= 10.0);
+  REQUIRE(fs20SuppDb >= 10.0);
+  REQUIRE(fs41DetSuppDb >= 10.0);
+  REQUIRE(fs62DetSuppDb >= 10.0);
+  REQUIRE(zeroDelay41MisDb < -57.0);
+  REQUIRE(zeroDelay82MisDb < -57.0);
+}
+
+TEST_CASE("ATSC CPU DA-CIR handles postcursorTaps > 256 without lag index underflow",
+          "[atsc][remod][dacir]") {
+  constexpr uint32_t kFs = 6144000u;
+  constexpr std::size_t kSamples = 491520u; // 80 ms CPI (~860K symbols)
+  const auto syms = generateAtsc8VsbFields(4, 0xDAC1257ull);
+  AtscModulationParams txParams{};
+  txParams.sampleRateHz = double(kFs);
+  txParams.symbolRateHz = kAtscSymbolRateHz;
+  txParams.startSymbolOffset = 14000.5;
+  txParams.cfoHz = 45.0;
+  txParams.includePilot = true;
+
+  std::vector<std::complex<double>> tx;
+  modulateAtscSymbolsToBaseband(syms, kSamples, txParams, tx);
+
+  AtscFullRemodulator::Config cfg{};
+  cfg.sampleRateHz = kFs;
+  cfg.precursorTaps = 48;
+  cfg.postcursorTaps = 257; // L = 306 > lPre + 256 = 304 (previously underflowed n - lagXx!)
+  cfg.ibdfeIterations = 2;
+
+  AtscFullRemodulator remod(cfg);
+  std::vector<std::complex<double>> clutterOut, ambigOut;
+  const auto m = remod.process(IqSampleView(tx.data(), tx.size()), clutterOut, ambigOut);
+  REQUIRE(m.applied);
+  REQUIRE(m.locked);
+  REQUIRE(m.postEqualizerMerDb > 22.0);
+  REQUIRE(clutterOut.size() == kSamples);
+  REQUIRE(ambigOut.size() == kSamples);
 }

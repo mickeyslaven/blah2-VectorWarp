@@ -4,7 +4,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <limits>
+#include <random>
 
 namespace
 {
@@ -352,4 +354,417 @@ TEST_CASE("CoherentBeamBank automatically guards against rooftop direct-path mul
   for (std::size_t b = 0; b < w0.size(); ++b)
     for (std::size_t c = 0; c < w0[b].size(); ++c)
       REQUIRE(std::abs(w1[b][c] - std::conj(rot) * w0[b][c]) < 1e-12);
+}
+
+TEST_CASE("Frozen spatial weights eliminate beam-boundary phase steps across 8 CPIs",
+          "[frozen-window-spatial-weights]")
+{
+  // 5-element Kraken UCA geometry referenced to CH0 so adjacent beams have distinct
+  // spatial phase transfers at their midpoint (matching physical Kraken array phase center).
+  CoherentBeamBank::Config config;
+  config.frequencyHz = 539000000.0;
+  config.beams = 12;
+  config.directPathAzimuthRad = 0.0;
+  config.directPathNullDb = 20.0;
+  const double radius = 0.2;
+  for (int c = 0; c < 5; ++c)
+  {
+    const double angle = -2.0 * PI * double(c) / 5.0;
+    config.positionsM.push_back({radius * std::cos(angle) - radius,
+                                 radius * std::sin(angle), 0.0});
+  }
+  const double kWave = 2.0 * PI * config.frequencyHz / C;
+  auto steeringForAz = [&](double azRad) {
+    std::vector<std::complex<double>> a(5);
+    const double ux = std::cos(azRad), uy = std::sin(azRad);
+    for (int c = 0; c < 5; ++c)
+      a[c] = std::polar(1.0, -kWave * (config.positionsM[c][0] * ux +
+                                       config.positionsM[c][1] * uy));
+    return a;
+  };
+
+  const auto aDirect = steeringForAz(config.directPathAzimuthRad);
+  std::vector<std::complex<double>> directWeights(5);
+  for (int c = 0; c < 5; ++c) directWeights[c] = aDirect[c] / std::sqrt(5.0);
+
+  CoherentBeamBank bank(config);
+  bank.calibrate(directWeights);
+
+  // Locate the exact equal-power boundary between adjacent beams b=2 (60 deg) and b+1=3 (90 deg).
+  const uint32_t beamA = 2;
+  const uint32_t beamB = 3;
+  double lo = 2.0 * PI * double(beamA) / double(config.beams);
+  double hi = 2.0 * PI * double(beamB) / double(config.beams);
+  for (int iter = 0; iter < 60; ++iter)
+  {
+    const double mid = 0.5 * (lo + hi);
+    const auto powers = bank.powerBank(steeringForAz(mid));
+    if (powers[beamA] > powers[beamB]) lo = mid;
+    else hi = mid;
+  }
+  const double boundaryAz = 0.5 * (lo + hi);
+  const auto aTarget = steeringForAz(boundaryAz);
+  const auto aBeamA = steeringForAz(2.0 * PI * double(beamA) / double(config.beams));
+  const auto aBeamB = steeringForAz(2.0 * PI * double(beamB) / double(config.beams));
+
+  // Verify the target sits squarely on the beamA/beamB crossover with a real inter-beam phase step.
+  const auto boundaryBank = bank.complexBank(aTarget);
+  REQUIRE(std::norm(boundaryBank[beamA]) == Catch::Approx(std::norm(boundaryBank[beamB])).epsilon(1e-9));
+  const double interBeamPhaseStepRad = std::abs(std::arg(boundaryBank[beamB] * std::conj(boundaryBank[beamA])));
+  REQUIRE(interBeamPhaseStepRad > 0.5); // substantial phase jump (>28 deg) across adjacent beams
+
+  // Build 8 CPIs where a tiny per-CPI perturbation nudges naive max-beam selection to alternate
+  // between beamA and beamB while the true target phase remains constant across the window.
+  constexpr std::size_t nCpis = 8;
+  const double targetAmp = 100.0;
+  const double targetPhase = 0.42;
+  const std::complex<double> targetSignal = std::polar(targetAmp, targetPhase);
+  const double eps = 0.015 * targetAmp; // small perturbation (< -36 dB) to flip the tie
+
+  std::vector<std::vector<Map<std::complex<double>>>> cpiStorage(nCpis);
+  std::vector<std::vector<Map<std::complex<double>>*>> cpiPtrs(nCpis);
+  for (std::size_t t = 0; t < nCpis; ++t)
+  {
+    const auto& nudge = (t % 2 == 0) ? aBeamA : aBeamB;
+    cpiStorage[t].reserve(5);
+    for (int c = 0; c < 5; ++c)
+    {
+      cpiStorage[t].emplace_back(1, 1);
+      cpiStorage[t].back().data[0][0] = targetSignal * aTarget[c] + eps * std::polar(1.0, targetPhase) * nudge[c];
+    }
+    for (auto& m : cpiStorage[t]) cpiPtrs[t].push_back(&m);
+  }
+
+  // Naive per-CPI max-beam coherent projection alternates beams and suffers phase-step loss.
+  std::vector<std::complex<double>> naiveSeries(nCpis);
+  std::vector<uint32_t> naiveBeams(nCpis);
+  for (std::size_t t = 0; t < nCpis; ++t)
+  {
+    Map<std::complex<double>> coh(1, 1);
+    std::vector<uint32_t> sel;
+    bank.process_coherent_into(cpiPtrs[t], coh, &sel);
+    naiveSeries[t] = coh.data[0][0];
+    naiveBeams[t] = sel[0];
+  }
+  for (std::size_t t = 0; t < nCpis; ++t)
+    REQUIRE(naiveBeams[t] == ((t % 2 == 0) ? (beamA + 1) : (beamB + 1)));
+
+  // Freeze conventional spatial weights on CPI 0 and apply across all 8 CPIs.
+  const auto frozen = bank.freezeBeamWeightsAt(cpiPtrs[0], 0, 0, nullptr);
+  REQUIRE(frozen.valid);
+  REQUIRE(!frozen.usedLcmv);
+  REQUIRE(frozen.beamIndex == beamA + 1);
+  REQUIRE(frozen.weights == bank.calibratedWeights()[beamA]);
+  double expectedWng = 0.0;
+  for (const auto& w : frozen.weights) expectedWng += std::norm(w);
+  REQUIRE(frozen.whiteNoiseGain == Catch::Approx(expectedWng).epsilon(1e-12));
+
+  std::vector<std::complex<double>> frozenSeries(nCpis);
+  for (std::size_t t = 0; t < nCpis; ++t)
+  {
+    const auto z = bank.projectCellWithFrozenWeights(cpiPtrs[t], 0, 0, frozen);
+    REQUIRE(z.has_value());
+    frozenSeries[t] = *z;
+  }
+  // Exact match to conventional coherent projection on the seed CPI.
+  REQUIRE(std::abs(frozenSeries[0] - naiveSeries[0]) < 1e-12);
+
+  auto computeMetrics = [](const std::vector<std::complex<double>>& series) {
+    std::complex<double> cohSum{0.0, 0.0};
+    double ampSum = 0.0;
+    double powSum = 0.0;
+    for (const auto& z : series)
+    {
+      cohSum += z;
+      ampSum += std::abs(z);
+      powSum += std::norm(z);
+    }
+    const double coherence = std::abs(cohSum) / ampSum;
+    const double gainDb = 10.0 * std::log10(std::norm(cohSum) / powSum);
+    return std::pair<double, double>{coherence, gainDb};
+  };
+
+  const auto [naiveCoherence, naiveGainDb] = computeMetrics(naiveSeries);
+  const auto [frozenCoherence, frozenGainDb] = computeMetrics(frozenSeries);
+
+  // Naive switching degrades coherence and loses coherent gain; frozen weights preserve full +9.03 dB.
+  REQUIRE(naiveCoherence < 0.90);
+  REQUIRE(naiveGainDb < 8.2);
+  REQUIRE(frozenCoherence > 0.999);
+  REQUIRE(frozenGainDb == Catch::Approx(10.0 * std::log10(double(nCpis))).margin(0.02));
+  REQUIRE(frozenGainDb > naiveGainDb + 0.8);
+}
+
+TEST_CASE("Frozen LCMV spatial weights preserve 20 dB direct-path null and 0 deg phase step under changing interference",
+          "[frozen-window-spatial-weights]")
+{
+  CoherentBeamBank::Config baseCfg;
+  baseCfg.frequencyHz = 539000000.0;
+  baseCfg.beams = 12;
+  baseCfg.directPathAzimuthRad = 0.0;
+  baseCfg.directPathNullDb = 0.0;
+  const double radius = 0.2;
+  for (int c = 0; c < 5; ++c)
+  {
+    const double angle = -2.0 * PI * double(c) / 5.0;
+    baseCfg.positionsM.push_back({radius * std::cos(angle), radius * std::sin(angle), 0.0});
+  }
+  CoherentBeamBank::Config nullCfg = baseCfg;
+  nullCfg.directPathNullDb = 20.0;
+
+  const double kWave = 2.0 * PI * baseCfg.frequencyHz / C;
+  auto steeringForAz = [&](double azRad) {
+    std::vector<std::complex<double>> a(5);
+    const double ux = std::cos(azRad), uy = std::sin(azRad);
+    for (int c = 0; c < 5; ++c)
+      a[c] = std::polar(1.0, -kWave * (baseCfg.positionsM[c][0] * ux +
+                                       baseCfg.positionsM[c][1] * uy));
+    return a;
+  };
+
+  const auto aDirect = steeringForAz(0.0);
+  std::vector<std::complex<double>> directWeights(5);
+  for (int c = 0; c < 5; ++c) directWeights[c] = aDirect[c] / std::sqrt(5.0);
+
+  CoherentBeamBank unnulledBank(baseCfg);
+  unnulledBank.calibrate(directWeights);
+  CoherentBeamBank nulledBank(nullCfg);
+  nulledBank.calibrate(directWeights);
+
+  const uint32_t rows = 15, cols = 15;
+  const uint32_t tRow = 7, tCol = 7;
+  CoherentBeamBank::MvdrConfig mvdr;
+  mvdr.guardRadius = 1;
+  mvdr.trainingRadius = 5;
+  mvdr.diagonalLoading = 0.05;
+
+  // Off-grid target (82 deg, near beam 4 = 90 deg) with constant complex phase,
+  // while a strong off-axis interferer moves and changes power across all 8 CPIs.
+  constexpr std::size_t nCpis = 8;
+  const double targetAz = 82.0 * PI / 180.0;
+  const auto aTarget = steeringForAz(targetAz);
+  const double truePhase = 0.73;
+  const std::complex<double> targetSignal = std::polar(50.0, truePhase);
+  const std::array<double, nCpis> jamAzDeg{{150.0, 180.0, 210.0, 240.0, 270.0, 300.0, 330.0, 125.0}};
+  const std::array<double, nCpis> jamAmps{{12.0, 35.0, 60.0, 20.0, 45.0, 15.0, 55.0, 30.0}};
+
+  std::mt19937_64 rng(20261213ULL);
+  std::normal_distribution<double> whiteNoise(0.0, 0.05 / std::sqrt(2.0));
+
+  auto buildCpiMaps = [&](std::size_t cpi, const std::vector<std::complex<double>>& cutVec) {
+    const auto aJam = steeringForAz(jamAzDeg[cpi] * PI / 180.0);
+    std::normal_distribution<double> jamDist(0.0, jamAmps[cpi] / std::sqrt(2.0));
+    std::vector<Map<std::complex<double>>> storage(5, Map<std::complex<double>>(rows, cols));
+    for (int c = 0; c < 5; ++c)
+    {
+      storage[c].delay = {0, int(cols - 1)};
+      storage[c].doppler.resize(rows);
+      for (uint32_t r = 0; r < rows; ++r) storage[c].doppler[r] = double(r) - 7.0;
+    }
+    for (uint32_t r = 0; r < rows; ++r)
+    {
+      for (uint32_t col = 0; col < cols; ++col)
+      {
+        const std::complex<double> jam{jamDist(rng), jamDist(rng)};
+        for (int c = 0; c < 5; ++c)
+          storage[c].data[r][col] = std::complex<double>{whiteNoise(rng), whiteNoise(rng)} + jam * aJam[c];
+      }
+    }
+    for (int c = 0; c < 5; ++c) storage[c].data[tRow][tCol] = cutVec[c];
+    return storage;
+  };
+
+  std::vector<std::complex<double>> targetCut(5), dpCut(5);
+  for (int c = 0; c < 5; ++c)
+  {
+    targetCut[c] = targetSignal * aTarget[c];
+    dpCut[c] = 100.0 * aDirect[c];
+  }
+
+  // Seed CPI (CPI 0): freeze LCMV weights on target CUT and verify exact parity with process_mvdr_coherent_into.
+  auto seedTargetMaps = buildCpiMaps(0, targetCut);
+  std::vector<Map<std::complex<double>>*> seedTargetPtrs(5);
+  for (int c = 0; c < 5; ++c) seedTargetPtrs[c] = &seedTargetMaps[c];
+
+  Map<std::complex<double>> seedFused(rows, cols), seedComplex(rows, cols);
+  std::vector<uint32_t> seedBeams;
+  nulledBank.process_mvdr_coherent_into(seedTargetPtrs, mvdr, seedFused, &seedBeams, &seedComplex, false);
+
+  const auto frozenLcmv = nulledBank.freezeBeamWeightsAt(seedTargetPtrs, tRow, tCol, &mvdr);
+  REQUIRE(frozenLcmv.valid);
+  REQUIRE(frozenLcmv.usedLcmv);
+  REQUIRE(frozenLcmv.beamIndex == seedBeams[tRow * cols + tCol]);
+  REQUIRE(frozenLcmv.weights.size() == 5);
+  REQUIRE(frozenLcmv.whiteNoiseGain > 0.0);
+
+  const auto seedFrozenProj = nulledBank.projectCellWithFrozenWeights(seedTargetPtrs, tRow, tCol, frozenLcmv);
+  REQUIRE(seedFrozenProj.has_value());
+  REQUIRE(std::abs(*seedFrozenProj - seedComplex.data[tRow][tCol]) < 1e-12);
+
+  // Measure unnulled bank reference direct-path response on the seed covariance.
+  auto seedDpMaps = seedTargetMaps;
+  std::vector<Map<std::complex<double>>*> seedDpPtrs(5);
+  for (int c = 0; c < 5; ++c)
+  {
+    seedDpMaps[c].data[tRow][tCol] = dpCut[c];
+    seedDpPtrs[c] = &seedDpMaps[c];
+  }
+  Map<std::complex<double>> unnulledDpFused(rows, cols);
+  std::vector<uint32_t> unnulledDpBeams;
+  unnulledBank.process_mvdr_coherent_into(seedDpPtrs, mvdr, unnulledDpFused, &unnulledDpBeams);
+  const double unnulledDpAmp = std::abs(unnulledDpFused.data[tRow][tCol]);
+  REQUIRE(unnulledDpAmp > 0.0);
+
+  // Also freeze LCMV weights directly on a direct-path-dominated CUT to verify worst-case nulling.
+  const auto frozenDpLcmv = nulledBank.freezeBeamWeightsAt(seedDpPtrs, tRow, tCol, &mvdr);
+  REQUIRE(frozenDpLcmv.valid);
+  REQUIRE(frozenDpLcmv.usedLcmv);
+
+  // Across all 8 CPIs with moving/changing colored interference, frozen LCMV weights maintain:
+  // (1) 0.0 deg phase step on the target (100% phase stability / coherence = 1.0, +9.03 dB gain), AND
+  // (2) >= 20.0 dB direct-path attenuation on every CPI!
+  std::complex<double> targetSum{0.0, 0.0};
+  double targetAmpSum = 0.0;
+  double targetPowSum = 0.0;
+  const double refPhase = std::arg(*seedFrozenProj);
+
+  for (std::size_t cpi = 0; cpi < nCpis; ++cpi)
+  {
+    auto targetMaps = (cpi == 0) ? seedTargetMaps : buildCpiMaps(cpi, targetCut);
+    std::vector<Map<std::complex<double>>*> tPtrs(5);
+    for (int c = 0; c < 5; ++c) tPtrs[c] = &targetMaps[c];
+
+    const auto zTarget = nulledBank.projectCellWithFrozenWeights(tPtrs, tRow, tCol, frozenLcmv);
+    REQUIRE(zTarget.has_value());
+
+    const double phaseStepRad = std::abs(std::arg(*zTarget * std::polar(1.0, -refPhase)));
+    const double phaseStepDeg = phaseStepRad * (180.0 / PI);
+    REQUIRE(phaseStepDeg < 1e-9); // exact 0.0 deg phase step across all 8 CPIs
+
+    targetSum += *zTarget;
+    targetAmpSum += std::abs(*zTarget);
+    targetPowSum += std::norm(*zTarget);
+
+    // Inject direct-path probe at CUT on this CPI and verify >= 20 dB attenuation under both frozen vectors.
+    auto dpMaps = targetMaps;
+    std::vector<Map<std::complex<double>>*> dPtrs(5);
+    for (int c = 0; c < 5; ++c)
+    {
+      dpMaps[c].data[tRow][tCol] = dpCut[c];
+      dPtrs[c] = &dpMaps[c];
+    }
+    const auto zDpOnTargetWeights = nulledBank.projectCellWithFrozenWeights(dPtrs, tRow, tCol, frozenLcmv);
+    const auto zDpOnDpWeights = nulledBank.projectCellWithFrozenWeights(dPtrs, tRow, tCol, frozenDpLcmv);
+    REQUIRE(zDpOnTargetWeights.has_value());
+    REQUIRE(zDpOnDpWeights.has_value());
+
+    const double attenTargetWeightsDb = 20.0 * std::log10(unnulledDpAmp / std::abs(*zDpOnTargetWeights));
+    const double attenDpWeightsDb = 20.0 * std::log10(unnulledDpAmp / std::abs(*zDpOnDpWeights));
+    REQUIRE(attenTargetWeightsDb >= 19.999);
+    REQUIRE(attenDpWeightsDb >= 19.999);
+  }
+
+  const double coherence = std::abs(targetSum) / targetAmpSum;
+  const double gainDb = 10.0 * std::log10(std::norm(targetSum) / targetPowSum);
+  REQUIRE(coherence == Catch::Approx(1.0).epsilon(1e-12));
+  REQUIRE(gainDb == Catch::Approx(10.0 * std::log10(double(nCpis))).margin(1e-9));
+
+  // Verify clean fallback to calibrated conventional weights when MVDR config is ill-conditioned.
+  CoherentBeamBank::MvdrConfig invalidMvdr;
+  invalidMvdr.guardRadius = 5;
+  invalidMvdr.trainingRadius = 5; // trainingRadius <= guardRadius triggers fallback
+  invalidMvdr.diagonalLoading = 1.0;
+  const auto fallbackFrozen = nulledBank.freezeBeamWeightsAt(seedDpPtrs, tRow, tCol, &invalidMvdr);
+  REQUIRE(fallbackFrozen.valid);
+  REQUIRE(!fallbackFrozen.usedLcmv);
+  const auto fallbackDpVal = nulledBank.projectCellWithFrozenWeights(seedDpPtrs, tRow, tCol, fallbackFrozen);
+  REQUIRE(fallbackDpVal.has_value());
+  const double whiteUnnulledDpAmp = std::abs(unnulledBank.process(seedDpPtrs)->data[tRow][tCol]);
+  REQUIRE(20.0 * std::log10(whiteUnnulledDpAmp / std::abs(*fallbackDpVal)) ==
+          Catch::Approx(20.0).margin(1e-9));
+}
+
+TEST_CASE("Frozen spatial weight map projection matches cell projection and preserves axis metadata",
+          "[frozen-window-spatial-weights]")
+{
+  CoherentBeamBank::Config config;
+  config.frequencyHz = 539000000.0;
+  config.beams = 12;
+  config.directPathAzimuthRad = 0.3;
+  config.directPathNullDb = 20.0;
+  const double radius = 0.2;
+  for (int c = 0; c < 5; ++c)
+  {
+    const double angle = -2.0 * PI * double(c) / 5.0;
+    config.positionsM.push_back({radius * std::cos(angle), radius * std::sin(angle), 0.0});
+  }
+  const double kWave = 2.0 * PI * config.frequencyHz / C;
+  std::vector<std::complex<double>> direct(5);
+  for (int c = 0; c < 5; ++c)
+  {
+    const double ph = -kWave * (config.positionsM[c][0] * std::cos(config.directPathAzimuthRad) +
+                                config.positionsM[c][1] * std::sin(config.directPathAzimuthRad));
+    direct[c] = std::polar(1.0 / std::sqrt(5.0), ph);
+  }
+  CoherentBeamBank bank(config);
+  bank.calibrate(direct);
+
+  const uint32_t rows = 13, cols = 15;
+  std::mt19937_64 rng(424242ULL);
+  std::normal_distribution<double> dist(0.0, 1.0);
+  std::vector<Map<std::complex<double>>> storage(5, Map<std::complex<double>>(rows, cols));
+  std::vector<Map<std::complex<double>>*> ptrs(5);
+  const std::deque<int> expectedDelay{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
+  std::deque<double> expectedDoppler(rows);
+  for (uint32_t r = 0; r < rows; ++r) expectedDoppler[r] = -60.0 + 10.0 * double(r);
+
+  for (int c = 0; c < 5; ++c)
+  {
+    storage[c].delay = expectedDelay;
+    storage[c].doppler = expectedDoppler;
+    for (uint32_t r = 0; r < rows; ++r)
+      for (uint32_t col = 0; col < cols; ++col)
+        storage[c].data[r][col] = {dist(rng), dist(rng)};
+    ptrs[c] = &storage[c];
+  }
+
+  CoherentBeamBank::MvdrConfig mvdr;
+  mvdr.guardRadius = 1;
+  mvdr.trainingRadius = 4;
+  mvdr.diagonalLoading = 0.5;
+
+  for (const bool useMvdr : {false, true})
+  {
+    const auto frozen = bank.freezeBeamWeightsAt(ptrs, 6, 7, useMvdr ? &mvdr : nullptr);
+    REQUIRE(frozen.valid);
+    REQUIRE(frozen.usedLcmv == useMvdr);
+
+    Map<std::complex<double>> projected(rows, cols);
+    bank.projectMapWithFrozenWeights(ptrs, frozen, projected);
+
+    REQUIRE(projected.delay == expectedDelay);
+    REQUIRE(projected.doppler == expectedDoppler);
+
+    for (uint32_t r = 0; r < rows; ++r)
+    {
+      for (uint32_t col = 0; col < cols; ++col)
+      {
+        const auto cell = bank.projectCellWithFrozenWeights(ptrs, r, col, frozen);
+        REQUIRE(cell.has_value());
+        REQUIRE(std::abs(projected.data[r][col] - *cell) < 1e-13);
+      }
+    }
+  }
+
+  // Error handling checks
+  CoherentBeamBank::FrozenWindowWeights invalidFrozen;
+  REQUIRE(!bank.projectCellWithFrozenWeights(ptrs, 0, 0, invalidFrozen).has_value());
+  Map<std::complex<double>> out(rows, cols);
+  REQUIRE_THROWS_AS(bank.projectMapWithFrozenWeights(ptrs, invalidFrozen, out), std::invalid_argument);
+
+  const auto validFrozen = bank.freezeBeamWeightsAt(ptrs, 6, 7, nullptr);
+  REQUIRE(!bank.projectCellWithFrozenWeights(ptrs, rows, 0, validFrozen).has_value());
+  REQUIRE(!bank.projectCellWithFrozenWeights(ptrs, 0, cols, validFrozen).has_value());
+  Map<std::complex<double>> wrongOut(rows - 1, cols);
+  REQUIRE_THROWS_AS(bank.projectMapWithFrozenWeights(ptrs, validFrozen, wrongOut), std::invalid_argument);
 }

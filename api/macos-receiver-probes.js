@@ -69,7 +69,7 @@ function createMacReceiverProbes(options = {}) {
       return usbFromSystemProfiler(await run('/usr/sbin/system_profiler', ['SPUSBDataType', '-json'], context));
     },
     async dependencyInventory() {
-      const result = Object.fromEntries(['Kraken', 'RspDuo', 'Usrp', 'HackRF'].map(type => [type, {state: 'unknown'}]));
+      const result = Object.fromEntries(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF'].map(type => [type, {state: 'unknown'}]));
       // A standalone bundle must not infer readiness from an unrelated Homebrew
       // installation. Its actual native module-load probe is authoritative.
       if (!standalone) for (const prefix of ['/opt/homebrew', '/usr/local']) {

@@ -476,11 +476,223 @@ void coherentPolicyRegression() {
     std::cout << names[policy] << ',' << nulls[policy] << ',' << positives[policy] << ',' << falling[policy]
       << ',' << correlated[policy] << '\n';
 }
+void compareTrialsExact(const CfarDetector1D::Trials& a, const CfarDetector1D::Trials& b) {
+  require(a.evaluated == b.evaluated && a.accepted == b.accepted &&
+    a.nonfinite == b.nonfinite && a.observationEligible == b.observationEligible &&
+    std::memcmp(&a.maximumCutToThreshold, &b.maximumCutToThreshold, sizeof(double)) == 0 &&
+    a.strongest.size() == b.strongest.size(),
+    "CFAR Trials aggregate statistics diverged");
+  for (size_t k = 0; k < a.strongest.size(); ++k) {
+    const auto& x = a.strongest[k];
+    const auto& y = b.strongest[k];
+    require(x.row == y.row && x.column == y.column &&
+      std::memcmp(&x.power, &y.power, sizeof(double)) == 0 &&
+      std::memcmp(&x.threshold, &y.threshold, sizeof(double)) == 0 &&
+      std::memcmp(&x.ratio, &y.ratio, sizeof(double)) == 0,
+      "CFAR Observation threshold/ratio bits diverged");
+  }
+}
+
+void sharedRejectionBitwiseEquivalence() {
+  uint64_t totalCutsVerified = 0;
+
+  const auto verifyCase = [&](Map<std::complex<double>>& map,
+      double pfa, int8_t guard, int8_t train, int32_t minDelay, double minDoppler,
+      uint32_t cpis, bool withTrials, uint32_t maxObs,
+      const std::vector<uint8_t>* obsMask,
+      const std::vector<double>* detPower,
+      const std::vector<double>* trainPower,
+      const std::vector<std::vector<double>>* bgPower,
+      std::size_t maxDet,
+      std::initializer_list<uint32_t> blockWidths) {
+    CfarDetector1D ref(pfa, guard, train, minDelay, minDoppler, cpis);
+    ref.setTrainingMode(CfarDetector1D::TrainingMode::orderedReference);
+    CfarDetector1D::Trials refTrials{};
+    refTrials.maximumObservations = maxObs;
+    refTrials.observationCells = obsMask;
+    uint64_t refTrunc = 0;
+    auto expected = ref.process(&map, bgPower, nullptr, maxDet, &refTrunc,
+      withTrials ? &refTrials : nullptr, detPower, trainPower);
+
+    const auto checkMode = [&](CfarDetector1D::TrainingMode mode, uint32_t B) {
+      CfarDetector1D cand(pfa, guard, train, minDelay, minDoppler, cpis);
+      cand.setTrainingMode(mode, B);
+      CfarDetector1D::Trials candTrials{};
+      candTrials.maximumObservations = maxObs;
+      candTrials.observationCells = obsMask;
+      CfarDetector1D::Diagnostics diag{};
+      cand.setDiagnostics(&diag);
+      uint64_t candTrunc = 0;
+      auto actual = cand.process(&map, bgPower, nullptr, maxDet, &candTrunc,
+        withTrials ? &candTrials : nullptr, detPower, trainPower);
+      compare(*actual, *expected);
+      require(candTrunc == refTrunc, "CFAR truncated detection count diverged");
+      if (withTrials) compareTrialsExact(candTrials, refTrials);
+      totalCutsVerified += diag.cutsEvaluated;
+    };
+
+    checkMode(CfarDetector1D::TrainingMode::autoSelect, 0);
+    for (uint32_t B : blockWidths)
+      checkMode(CfarDetector1D::TrainingMode::sharedRejection, B);
+  };
+
+  // 1. Large-scale 37-cell-per-side maps (>1,500,000 CUTs across modes & regimes):
+  //    exponential noise, 8-CPI Gamma noise, radar targets + clutter ridge,
+  //    dense targets, nearly-constant (low & high PFA), with & without Trials.
+  const auto buildSynthetic = [](uint32_t rows, uint32_t cols, uint32_t cpis,
+      int kind, unsigned seed, std::vector<double>& powerOut) {
+    Map<std::complex<double>> m(rows, cols);
+    m.delay.resize(cols);
+    for (uint32_t c = 0; c < cols; ++c) m.delay[c] = int(c) - 4;
+    m.doppler.resize(rows);
+    for (uint32_t r = 0; r < rows; ++r) m.doppler[r] = (int(r) - int(rows / 2)) * 2.0;
+    m.noisePower = 0.75;
+    powerOut.resize(uint64_t(rows) * cols);
+    std::mt19937_64 rng(seed);
+    std::normal_distribution<double> nd(0.0, std::sqrt(0.5));
+    for (uint32_t r = 0; r < rows; ++r) {
+      for (uint32_t c = 0; c < cols; ++c) {
+        double p = 0;
+        if (kind == 0 || kind == 1) {
+          for (uint32_t l = 0; l < cpis; ++l) {
+            const double re = nd(rng), im = nd(rng);
+            p += re * re + im * im;
+          }
+          p /= cpis;
+          if (kind == 1) {
+            if (c < 14) p *= 18.0; // near-zero-delay clutter ridge
+            if ((r % 29 == 3 && c % 71 == 19) || (r == 0 && c == 0) ||
+                (r == rows - 1 && c == cols - 1)) p += 250.0;
+          }
+        } else if (kind == 2) {
+          // Dense targets (60% elevated)
+          p = ((r * 7 + c * 13) % 5 < 3) ? 25.0 : 1.0;
+        } else {
+          // Nearly-constant map
+          p = 1.0 + 1e-12 * double((r * 17 + c * 31) % 7);
+        }
+        powerOut[uint64_t(r) * cols + c] = p;
+        m.data[r][c] = {std::sqrt(p), 0.0};
+      }
+    }
+    return m;
+  };
+
+  {
+    std::vector<double> power;
+    // 256 x 512 = 131,072 CUTs per map x 4 modes (auto + B=4,8,16) = 524,288 CUTs
+    auto noise1 = buildSynthetic(256, 512, 1, 0, 1001, power);
+    verifyCase(noise1, 1e-6, 2, 37, -4, 0.0, 1, false, 0, nullptr, &power, nullptr, nullptr,
+      std::numeric_limits<std::size_t>::max(), {4, 8, 16});
+    verifyCase(noise1, 1e-4, 2, 37, 0, 2.0, 1, true, 64, nullptr, &power, nullptr, nullptr,
+      std::numeric_limits<std::size_t>::max(), {8, 16});
+
+    // 8-CPI Gamma noise + radar clutter + targets: 256 x 512 x 3 modes = 393,216 CUTs
+    auto radar8 = buildSynthetic(256, 512, 8, 1, 2002, power);
+    std::vector<uint8_t> obsMask(256u * 512u, 0);
+    for (size_t k = 0; k < obsMask.size(); ++k) obsMask[k] = (k % 3 == 0) ? 1 : 0;
+    verifyCase(radar8, 1e-6, 2, 37, -4, 0.0, 8, true, 32, &obsMask, &power, nullptr, nullptr,
+      500, {4, 8, 16});
+
+    // Dense targets with separate trainingPower: 128 x 512 x 3 modes = 196,608 CUTs
+    auto dense = buildSynthetic(128, 512, 1, 2, 3003, power);
+    std::vector<double> sepTrain(128u * 512u, 1.0);
+    for (size_t k = 0; k < sepTrain.size(); ++k) sepTrain[k] = 1.0 + 0.05 * double(k % 7);
+    verifyCase(dense, 1e-6, 2, 37, -4, 0.0, 1, true, 32, nullptr, &power, &sepTrain, nullptr,
+      std::numeric_limits<std::size_t>::max(), {4, 16});
+
+    // Nearly-constant map (both low PFA and high PFA=0.5): 128 x 512 x 2 x 3 = 393,216 CUTs
+    auto nearlyConst = buildSynthetic(128, 512, 1, 3, 4004, power);
+    verifyCase(nearlyConst, 1e-6, 2, 37, -4, 0.0, 1, true, 16, nullptr, &power, nullptr, nullptr,
+      std::numeric_limits<std::size_t>::max(), {8, 16});
+    verifyCase(nearlyConst, 0.5, 2, 37, -4, 0.0, 1, true, 16, nullptr, &power, nullptr, nullptr,
+      std::numeric_limits<std::size_t>::max(), {4, 16});
+
+    // Complex IQ + cellBackgroundPower subtraction: 128 x 256 x 3 = 98,304 CUTs
+    Map<std::complex<double>> iq(128, 256);
+    fill(iq, 5005);
+    std::vector<std::vector<double>> bg(128, std::vector<double>(256, 0.25));
+    verifyCase(iq, 1e-5, 2, 37, -10, 0.0, 1, true, 32, nullptr, nullptr, nullptr, &bg,
+      std::numeric_limits<std::size_t>::max(), {2, 8});
+  }
+
+  // 2. Adversarial IEEE-754 edge cases: NaN, +Inf, -0.0, subnormals, 1e200,
+  //    boundary-only small widths (columns < 2*(guard+train)), and exact ULP thresholds.
+  for (uint32_t cols : {2u, 5u, 15u, 37u, 64u, 90u}) {
+    Map<std::complex<double>> edge(4, cols);
+    edge.delay.resize(cols);
+    for (uint32_t c = 0; c < cols; ++c) edge.delay[c] = int(c);
+    edge.doppler = {-10.0, -5.0, 5.0, 10.0};
+    edge.noisePower = 0.0;
+    const double vals[] = {
+      0.0, -0.0, std::numeric_limits<double>::denorm_min(), 1e-315, 1e-150,
+      1.0, 1.0 + 1e-15, 1e150, 1e200,
+      std::numeric_limits<double>::infinity(),
+      std::numeric_limits<double>::quiet_NaN()
+    };
+    for (uint32_t r = 0; r < 4; ++r)
+      for (uint32_t c = 0; c < cols; ++c) {
+        if (r == 0) edge.data[r][c] = {vals[(c * 3 + r) % 9], 0.0}; // finite extremes
+        else if (r == 1) edge.data[r][c] = {vals[c % 11], 0.0};     // includes Inf/NaN
+        else if (r == 2) edge.data[r][c] = {1.0, (c % 2) ? -0.0 : 0.0};
+        else edge.data[r][c] = {std::numeric_limits<double>::denorm_min() * double(c + 1), 0.0};
+      }
+    for (int8_t guard : {int8_t(0), int8_t(2)})
+      for (int8_t train : {int8_t(4), int8_t(16), int8_t(37)})
+        for (uint32_t cpis : {1u, 4u}) {
+          verifyCase(edge, 1e-4, guard, train, 0, 0.0, cpis, false, 0, nullptr,
+            nullptr, nullptr, nullptr, std::numeric_limits<std::size_t>::max(), {2, 4, 8});
+          verifyCase(edge, 1e-4, guard, train, 0, 0.0, cpis, true, 16, nullptr,
+            nullptr, nullptr, nullptr, std::numeric_limits<std::size_t>::max(), {2, 8});
+        }
+  }
+
+  // 3. Exact 1-ULP threshold boundary test with 37-cell-per-side training window
+  //    and non-trivial floating-point summation values that stress IEEE-754 rounding.
+  {
+    constexpr uint32_t cols = 128;
+    Map<std::complex<double>> ulp(1, cols);
+    ulp.delay.resize(cols);
+    for (uint32_t c = 0; c < cols; ++c) ulp.delay[c] = int(c);
+    ulp.doppler = {10.0};
+    ulp.noisePower = 0.0;
+    std::vector<double> power(cols);
+    for (uint32_t c = 0; c < cols; ++c) {
+      // Mix magnitudes across binades so left-to-right rounding is nontrivial.
+      power[c] = (c % 17 == 0) ? 1.0 : (c % 3 == 0 ? 1e-15 : 0.1 + 1e-16 * double(c));
+      ulp.data[0][c] = {std::sqrt(power[c]), 0.0};
+    }
+    const int8_t guard = 2, train = 37;
+    const double pfa = 1e-4;
+    const double alpha = 74.0 * (std::pow(pfa, -1.0 / 74.0) - 1.0);
+    for (uint32_t cut : {39u, 55u, 64u, 88u}) {
+      double exactSum = 0.0;
+      for (int k = int(cut) - guard - train; k < int(cut) - guard; ++k) exactSum += power[k];
+      for (int k = int(cut) + guard + 1; k < int(cut) + guard + train + 1; ++k) exactSum += power[k];
+      const double exactThreshold = alpha * (exactSum / 74.0);
+      const double saved = power[cut];
+      for (double probe : {std::nextafter(exactThreshold, 0.0), exactThreshold,
+          std::nextafter(exactThreshold, std::numeric_limits<double>::infinity())}) {
+        power[cut] = probe;
+        ulp.data[0][cut] = {std::sqrt(probe), 0.0};
+        verifyCase(ulp, pfa, guard, train, 0, 0.0, 1, true, 16, nullptr,
+          &power, nullptr, nullptr, std::numeric_limits<std::size_t>::max(), {2, 4, 8, 12, 16});
+      }
+      power[cut] = saved;
+      ulp.data[0][cut] = {std::sqrt(saved), 0.0};
+    }
+  }
+
+  require(totalCutsVerified > 1500000, "Shared CFAR equivalence test must verify >1,500,000 CUTs");
+  std::cout << "Shared CFAR bitwise-equivalence CUTs verified: " << totalCutsVerified << '\n';
+}
+
 void regression() {
   matchedSingleCutRegression();
   observationRegression();
   apertureTrainingRegression();
   coherentPolicyRegression();
+  sharedRejectionBitwiseEquivalence();
   size_t cases = 0;
   for (const unsigned columns : {1, 2, 3, 7, 32, 256}) {
     Map<std::complex<double>> map(7, columns);
@@ -553,10 +765,101 @@ void benchmark() {
     std::cout << rows << ",256," << legacyMs / 8 << ',' << optimizedMs / 8 << '\n';
   }
 }
+void benchmarkShared() {
+  using Clock = std::chrono::steady_clock;
+  std::cout << "scenario,mode,block_width,ref_ms,opt_ms,speedup,adds_reduction_pct,fallback_pct,detections\n";
+  const auto runScenario = [](const char* name, uint32_t rows, uint32_t cols, double pfa,
+      int8_t guard, int8_t train, uint32_t cpis, int kind) {
+    Map<std::complex<double>> m(rows, cols);
+    m.delay.resize(cols);
+    for (uint32_t c = 0; c < cols; ++c) m.delay[c] = int(c);
+    m.doppler.resize(rows);
+    for (uint32_t r = 0; r < rows; ++r) m.doppler[r] = (int(r) - int(rows / 2)) * 1.0 + 10.0;
+    m.noisePower = 0.0;
+    std::vector<double> power(uint64_t(rows) * cols), sepTrain;
+    const bool useSep = (kind == 2);
+    if (useSep) sepTrain.resize(uint64_t(rows) * cols, 1.0);
+    std::mt19937_64 rng(777);
+    std::normal_distribution<double> nd(0.0, std::sqrt(0.5));
+    for (uint32_t r = 0; r < rows; ++r)
+      for (uint32_t c = 0; c < cols; ++c) {
+        double p = 0;
+        if (kind == 0 || kind == 1) {
+          for (uint32_t l = 0; l < cpis; ++l) {
+            const double re = nd(rng), im = nd(rng);
+            p += re * re + im * im;
+          }
+          p /= cpis;
+          if (kind == 1) {
+            if (c < 12) p *= 20.0;
+            if ((r % 37 == 5 && c % 83 == 41) || (r == rows / 2 && c == cols / 2)) p += 200.0;
+          }
+        } else if (kind == 2) {
+          p = ((r * 7 + c * 13) % 5 < 3) ? 25.0 : 1.0;
+          sepTrain[uint64_t(r) * cols + c] = 1.0 + 0.05 * double((r + c) % 5);
+        } else {
+          p = 1.0 + 1e-6 * double((r * 7 + c * 13) % 11);
+        }
+        power[uint64_t(r) * cols + c] = p;
+        m.data[r][c] = {std::sqrt(p), 0.0};
+      }
+    const std::vector<double>* tPtr = useSep ? &sepTrain : nullptr;
+    CfarDetector1D refDet(pfa, guard, train, 0, 0.0, cpis);
+    refDet.setTrainingMode(CfarDetector1D::TrainingMode::orderedReference);
+    CfarDetector1D::Diagnostics refDiag{};
+    refDet.setDiagnostics(&refDiag);
+    auto refOut = refDet.process(&m, nullptr, nullptr, std::numeric_limits<std::size_t>::max(),
+      nullptr, nullptr, &power, tPtr);
+    refDet.setDiagnostics(nullptr);
+    double refMs = 0;
+    for (int rep = 0; rep < 8; ++rep) {
+      const auto t0 = Clock::now();
+      auto o = refDet.process(&m, nullptr, nullptr, std::numeric_limits<std::size_t>::max(),
+        nullptr, nullptr, &power, tPtr);
+      refMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    }
+    refMs /= 8.0;
+    const auto benchMode = [&](const char* modeName, CfarDetector1D::TrainingMode mode, uint32_t B) {
+      CfarDetector1D det(pfa, guard, train, 0, 0.0, cpis);
+      det.setTrainingMode(mode, B);
+      CfarDetector1D::Diagnostics diag{};
+      det.setDiagnostics(&diag);
+      auto out = det.process(&m, nullptr, nullptr, std::numeric_limits<std::size_t>::max(),
+        nullptr, nullptr, &power, tPtr);
+      compare(*out, *refOut);
+      det.setDiagnostics(nullptr);
+      double optMs = 0;
+      for (int rep = 0; rep < 8; ++rep) {
+        const auto t0 = Clock::now();
+        auto o = det.process(&m, nullptr, nullptr, std::numeric_limits<std::size_t>::max(),
+          nullptr, nullptr, &power, tPtr);
+        optMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+      }
+      optMs /= 8.0;
+      const double red = 100.0 * (1.0 - double(diag.trainingAdditions) / double(refDiag.trainingAdditions));
+      const double fb = diag.cutsEvaluated ? 100.0 * double(diag.cutsFallbackExact) / double(diag.cutsEvaluated) : 0.0;
+      std::cout << name << ',' << modeName << ',' << diag.blockWidth << ','
+                << refMs << ',' << optMs << ',' << (refMs / optMs) << ','
+                << red << ',' << fb << ',' << refOut->get_nDetections() << '\n';
+    };
+    benchMode("shared_B4", CfarDetector1D::TrainingMode::sharedRejection, 4);
+    benchMode("shared_B8", CfarDetector1D::TrainingMode::sharedRejection, 8);
+    benchMode("shared_B16", CfarDetector1D::TrainingMode::sharedRejection, 16);
+    benchMode("autoSelect", CfarDetector1D::TrainingMode::autoSelect, 0);
+  };
+  runScenario("noise_37_L1_1e-6", 512, 512, 1e-6, 2, 37, 1, 0);
+  runScenario("noise_37_L8_1e-6", 512, 512, 1e-6, 2, 37, 8, 0);
+  runScenario("noise_37_L8_1e-3", 512, 512, 1e-3, 2, 37, 8, 0);
+  runScenario("radar_37_L1_1e-6", 512, 512, 1e-6, 2, 37, 1, 1);
+  runScenario("dense60_37_L1_1e-6", 512, 512, 1e-6, 2, 37, 1, 2);
+  runScenario("const_37_L1_1e-6", 512, 512, 1e-6, 2, 37, 1, 3);
+  runScenario("const_37_L1_0.5", 512, 512, 0.5, 2, 37, 1, 3);
+}
 }
 int main(int argc, char** argv) {
   try {
     if (argc == 2 && std::string(argv[1]) == "--benchmark") benchmark();
+    else if (argc == 2 && std::string(argv[1]) == "--benchmark-shared") benchmarkShared();
     else regression();
     return 0;
   } catch (const std::exception& error) {

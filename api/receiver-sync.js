@@ -3,7 +3,7 @@
 const net = require('net');
 const {normalizeAdcHeadroom} = require('./kraken-adc-headroom');
 
-const RECEIVER_TYPES = Object.freeze(['Kraken', 'RspDuo', 'Usrp', 'HackRF']);
+const RECEIVER_TYPES = Object.freeze(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF']);
 const MAX_FRAME_BYTES = 65536;
 const DEFAULT_STATUS_TIMEOUT_MS = 2200;
 const DEFAULT_READBACK_TIMEOUT_MS = 15000;
@@ -643,6 +643,14 @@ function receiverAcceptanceBoundary(config) {
     acknowledgement: 'processor startup receipt confirms exact serial resolution and successful open/set/start return codes',
     positiveAppliedAcknowledgement: true,
     readbackBoundary: 'Setter acceptance is preserved in fresh radar status, but no post-set frequency, rate, gain, amplifier, clock, or synchronization readback is available.',
+    hardwareReadback: false, physicalReceiverVerified: false};
+  if (receiverType === 'Cr8') return {receiverType, mode: 'live',
+    experimental: true,
+    configurationAuthority: 'VectorWarp startup configuration',
+    writePath: 'processor startup through Dragon Labs libdlcr',
+    acknowledgement: 'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.',
+    positiveAppliedAcknowledgement: false,
+    readbackBoundary: 'Setter return codes are checked on startup; no independent hardware frequency, rate, or per-channel gain readback is verified.',
     hardwareReadback: false, physicalReceiverVerified: false};
   return {receiverType, mode: 'unknown', configurationAuthority: 'none',
     writePath: 'unsupported', acknowledgement: 'none', hardwareReadback: false,

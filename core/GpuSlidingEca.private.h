@@ -5,6 +5,9 @@
 
 #include "process/clutter/SlidingEca.h"
 
+#include <array>
+#include <cstring>
+
 namespace gpu_sliding_eca {
 
 inline std::string ringHelperGlsl() {
@@ -13,8 +16,8 @@ vec2 readRing(uint ch, int rel, uint head, uint capacity, int minRel, int maxRel
   if (rel < minRel || rel >= maxRel) return vec2(0.0);
   int idx = int(head) + rel;
   int cap = int(capacity);
-  if (idx < 0) idx += cap;
-  else if (idx >= cap) idx -= cap;
+  while (idx < 0) idx += cap;
+  while (idx >= cap) idx -= cap;
   uvec2 bits = samples[ch * capacity + uint(idx)];
   return vec2(uintBitsToFloat(bits.x), uintBitsToFloat(bits.y));
 }
@@ -26,14 +29,25 @@ vec4 cff_mul_conj_f32(vec2 a, vec2 b) {
 uint triIndex(uint n, uint r, uint c) {
   return r * n - ((r * (r - 1u)) >> 1u) + (c - r);
 }
+void triUnpack(uint n, uint idx, out uint r, out uint c) {
+  uint row = 0u;
+  uint rem = idx;
+  while (rem >= (n - row)) {
+    rem -= (n - row);
+    row += 1u;
+  }
+  r = row;
+  c = row + rem;
+}
 )glsl";
 }
 
-inline std::string statsSource(uint32_t numTaps) {
+inline std::string statsSource(uint32_t numTaps, bool sparse = false) {
   const std::string header =
     "#version 450\n"
     "#define ECA_TAPS " + std::to_string(numTaps) + "u\n" +
     "#define ECA_TRI " + std::to_string((numTaps * (numTaps + 1u)) / 2u) + "u\n" +
+    "#define ECA_SPARSE " + std::string(sparse ? "1" : "0") + "\n" +
     "layout(local_size_x=128) in;\n" +
     std::string(float_float::glsl) + R"glsl(
 layout(binding=0) readonly buffer Ring { uvec2 samples[]; };
@@ -52,23 +66,72 @@ layout(push_constant) uniform P {
   uint survPack;
   uint survCount;
   int minLag;
+  ivec4 lags[4];
 } p;
+int lagAt(uint k) {
+  ivec4 v = p.lags[k >> 2u];
+  uint lane = k & 3u;
+  if (lane == 0u) return v.x;
+  if (lane == 1u) return v.y;
+  if (lane == 2u) return v.z;
+  return v.w;
+}
 )glsl" + ringHelperGlsl() + R"glsl(
-shared vec4 shAcc[128];
+#if !ECA_SPARSE
+shared vec4 shAcc[4][128];
+#else
+shared vec4 shAcc[2][128];
+shared vec2 shR[32u * ECA_TAPS];
+#endif
 
-void reduceAndStore(uint lid, vec4 val, out vec4 total) {
-  shAcc[lid] = val;
+void reduce1(uint lid, vec4 v0) {
+  shAcc[0][lid] = v0;
   memoryBarrierShared();
   barrier();
   for (uint stride = 64u; stride > 0u; stride >>= 1u) {
     if (lid < stride) {
-      shAcc[lid] = cff_add(shAcc[lid], shAcc[lid + stride]);
+      shAcc[0][lid] = cff_add(shAcc[0][lid], shAcc[0][lid + stride]);
     }
     memoryBarrierShared();
     barrier();
   }
-  total = shAcc[0];
 }
+
+void reduce2(uint lid, vec4 v0, vec4 v1) {
+  shAcc[0][lid] = v0;
+  shAcc[1][lid] = v1;
+  memoryBarrierShared();
+  barrier();
+  for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+    if (lid < stride) {
+      shAcc[0][lid] = cff_add(shAcc[0][lid], shAcc[0][lid + stride]);
+      shAcc[1][lid] = cff_add(shAcc[1][lid], shAcc[1][lid + stride]);
+    }
+    memoryBarrierShared();
+    barrier();
+  }
+}
+
+#if !ECA_SPARSE
+void reduce4(uint lid, vec4 v0, vec4 v1, vec4 v2, vec4 v3) {
+  shAcc[0][lid] = v0;
+  shAcc[1][lid] = v1;
+  shAcc[2][lid] = v2;
+  shAcc[3][lid] = v3;
+  memoryBarrierShared();
+  barrier();
+  for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+    if (lid < stride) {
+      shAcc[0][lid] = cff_add(shAcc[0][lid], shAcc[0][lid + stride]);
+      shAcc[1][lid] = cff_add(shAcc[1][lid], shAcc[1][lid + stride]);
+      shAcc[2][lid] = cff_add(shAcc[2][lid], shAcc[2][lid + stride]);
+      shAcc[3][lid] = cff_add(shAcc[3][lid], shAcc[3][lid + stride]);
+    }
+    memoryBarrierShared();
+    barrier();
+  }
+}
+#endif
 
 void main() {
   uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -84,6 +147,8 @@ void main() {
   int a = (int(h) - int(p.leftHalves)) * int(p.halfStep);
   int b = min(a + int(p.halfStep), maxRel);
 
+  bool doGram = (survIdx == 0u);
+#if !ECA_SPARSE
   vec4 row0[ECA_TAPS];
   vec4 crossAcc[ECA_TAPS];
   for (uint k = 0u; k < ECA_TAPS; ++k) {
@@ -91,7 +156,6 @@ void main() {
     crossAcc[k] = cff_zero();
   }
 
-  bool doGram = (survIdx == 0u);
   for (int n = a + int(lid); n < b; n += 128) {
     vec2 r0 = readRing(p.refCh, n - p.minLag, p.head, p.capacity, minRel, maxRel);
     vec2 s = readRing(survCh, n, p.head, p.capacity, minRel, maxRel);
@@ -104,24 +168,56 @@ void main() {
     }
   }
 
-  vec4 row0Sum[ECA_TAPS];
-  for (uint k = 0u; k < ECA_TAPS; ++k) {
-    vec4 crossTotal;
-    reduceAndStore(lid, crossAcc[k], crossTotal);
-    if (lid == 0u) {
-      halfCross[(survIdx * p.totalHalves + h) * ECA_TAPS + k] = crossTotal;
+  uint crossBase = (survIdx * p.totalHalves + h) * ECA_TAPS;
+  if (doGram) {
+    uint k = 0u;
+    for (; k + 1u < ECA_TAPS; k += 2u) {
+      reduce4(lid, crossAcc[k], row0[k], crossAcc[k + 1u], row0[k + 1u]);
+      if (lid == 0u) {
+        halfCross[crossBase + k] = shAcc[0][0];
+        row0[k] = shAcc[1][0];
+        halfCross[crossBase + k + 1u] = shAcc[2][0];
+        row0[k + 1u] = shAcc[3][0];
+      }
     }
-    if (doGram) {
-      vec4 rowTotal;
-      reduceAndStore(lid, row0[k], rowTotal);
-      row0Sum[k] = rowTotal;
+    if (k < ECA_TAPS) {
+      reduce2(lid, crossAcc[k], row0[k]);
+      if (lid == 0u) {
+        halfCross[crossBase + k] = shAcc[0][0];
+        row0[k] = shAcc[1][0];
+      }
+    }
+  } else {
+    uint k = 0u;
+    for (; k + 3u < ECA_TAPS; k += 4u) {
+      reduce4(lid, crossAcc[k], crossAcc[k + 1u], crossAcc[k + 2u], crossAcc[k + 3u]);
+      if (lid == 0u) {
+        halfCross[crossBase + k] = shAcc[0][0];
+        halfCross[crossBase + k + 1u] = shAcc[1][0];
+        halfCross[crossBase + k + 2u] = shAcc[2][0];
+        halfCross[crossBase + k + 3u] = shAcc[3][0];
+      }
+    }
+    if (k + 1u < ECA_TAPS) {
+      reduce2(lid, crossAcc[k], crossAcc[k + 1u]);
+      if (lid == 0u) {
+        halfCross[crossBase + k] = shAcc[0][0];
+        halfCross[crossBase + k + 1u] = shAcc[1][0];
+      }
+      k += 2u;
+    }
+    if (k < ECA_TAPS) {
+      reduce1(lid, crossAcc[k]);
+      if (lid == 0u) {
+        halfCross[crossBase + k] = shAcc[0][0];
+      }
     }
   }
 
   if (doGram && lid == 0u) {
     uint gBase = h * ECA_TRI;
     for (uint q = 0u; q < ECA_TAPS; ++q) {
-      vec4 val = row0Sum[q];
+      vec4 val = row0[q];
       halfGram[gBase + triIndex(ECA_TAPS, 0u, q)] = val;
       for (uint row = 0u; row + 1u < ECA_TAPS && q + row + 1u < ECA_TAPS; ++row) {
         int lp = p.minLag + int(row);
@@ -137,6 +233,75 @@ void main() {
       }
     }
   }
+#else
+  vec4 crossAcc[ECA_TAPS];
+  for (uint k = 0u; k < ECA_TAPS; ++k) {
+    crossAcc[k] = cff_zero();
+  }
+
+  for (int n = a + int(lid); n < b; n += 128) {
+    vec2 s = readRing(survCh, n, p.head, p.capacity, minRel, maxRel);
+    for (uint k = 0u; k < ECA_TAPS; ++k) {
+      vec2 rk = readRing(p.refCh, n - lagAt(k), p.head, p.capacity, minRel, maxRel);
+      crossAcc[k] = cff_add_sloppy(crossAcc[k], cff_mul_conj_f32(rk, s));
+    }
+  }
+
+  uint crossBase = (survIdx * p.totalHalves + h) * ECA_TAPS;
+  uint k = 0u;
+  for (; k + 1u < ECA_TAPS; k += 2u) {
+    reduce2(lid, crossAcc[k], crossAcc[k + 1u]);
+    if (lid == 0u) {
+      halfCross[crossBase + k] = shAcc[0][0];
+      halfCross[crossBase + k + 1u] = shAcc[1][0];
+    }
+  }
+  if (k < ECA_TAPS) {
+    reduce1(lid, crossAcc[k]);
+    if (lid == 0u) {
+      halfCross[crossBase + k] = shAcc[0][0];
+    }
+  }
+
+  if (doGram) {
+    uint r0 = 0u, c0 = 0u;
+    uint r1 = 0u, c1 = 0u;
+    if (lid < ECA_TRI) triUnpack(ECA_TAPS, lid, r0, c0);
+    if (lid + 128u < ECA_TRI) triUnpack(ECA_TAPS, lid + 128u, r1, c1);
+    vec4 acc0 = cff_zero();
+    vec4 acc1 = cff_zero();
+
+    for (int base = a; base < b; base += 32) {
+      int cnt = min(32, b - base);
+      uint totalLoads = uint(cnt) * ECA_TAPS;
+      for (uint t = lid; t < totalLoads; t += 128u) {
+        uint sOff = t / ECA_TAPS;
+        uint k = t - sOff * ECA_TAPS;
+        shR[t] = readRing(p.refCh, base + int(sOff) - lagAt(k), p.head, p.capacity, minRel, maxRel);
+      }
+      memoryBarrierShared();
+      barrier();
+      if (lid < ECA_TRI) {
+        for (int sOff = 0; sOff < cnt; ++sOff) {
+          uint rowBase = uint(sOff) * ECA_TAPS;
+          acc0 = cff_add_sloppy(acc0, cff_mul_conj_f32(shR[rowBase + r0], shR[rowBase + c0]));
+        }
+      }
+      if (lid + 128u < ECA_TRI) {
+        for (int sOff = 0; sOff < cnt; ++sOff) {
+          uint rowBase = uint(sOff) * ECA_TAPS;
+          acc1 = cff_add_sloppy(acc1, cff_mul_conj_f32(shR[rowBase + r1], shR[rowBase + c1]));
+        }
+      }
+      memoryBarrierShared();
+      barrier();
+    }
+
+    uint gBase = h * ECA_TRI;
+    if (lid < ECA_TRI) halfGram[gBase + lid] = acc0;
+    if (lid + 128u < ECA_TRI) halfGram[gBase + lid + 128u] = acc1;
+  }
+#endif
 }
 )glsl";
   return header;
@@ -274,10 +439,11 @@ void main() {
   return header;
 }
 
-inline std::string promoteSubtractSource(uint32_t numTaps) {
+inline std::string promoteSubtractSource(uint32_t numTaps, bool sparse = false) {
   const std::string header =
     "#version 450\n"
     "#define ECA_TAPS " + std::to_string(numTaps) + "u\n" +
+    "#define ECA_SPARSE " + std::string(sparse ? "1" : "0") + "\n" +
     "layout(local_size_x=128) in;\n" + R"glsl(
 layout(binding=0) readonly buffer Ring { uvec2 samples[]; };
 layout(binding=1) readonly buffer Coeffs { vec2 coeffs[]; };
@@ -295,7 +461,17 @@ layout(push_constant) uniform P {
   uint leftAvail;
   uint rightAvail;
   int minLag;
+  ivec4 lags[4];
 } p;
+
+int lagAt(uint k) {
+  ivec4 v = p.lags[k >> 2u];
+  uint lane = k & 3u;
+  if (lane == 0u) return v.x;
+  if (lane == 1u) return v.y;
+  if (lane == 2u) return v.z;
+  return v.w;
+}
 
 uvec2 f64_bits_from_f32_bits(uint u) {
   uint sign = u & 0x80000000u, ex = (u >> 23u) & 0xffu, mx = u & 0x007fffffu;
@@ -313,8 +489,8 @@ vec2 readRefRing(int rel, int minRel, int maxRel) {
   if (rel < minRel || rel >= maxRel) return vec2(0.0);
   int idx = int(p.head) + rel;
   int cap = int(p.capacity);
-  if (idx < 0) idx += cap;
-  else if (idx >= cap) idx -= cap;
+  while (idx < 0) idx += cap;
+  while (idx >= cap) idx -= cap;
   uvec2 bits = samples[p.refCh * p.capacity + uint(idx)];
   return vec2(uintBitsToFloat(bits.x), uintBitsToFloat(bits.y));
 }
@@ -346,7 +522,12 @@ void main() {
   int maxRel = int(p.window + p.rightAvail);
   vec2 pred = vec2(0.0);
   for (uint k = 0u; k < ECA_TAPS; ++k) {
-    vec2 rv = readRefRing(int(laneSample) - (p.minLag + int(k)), minRel, maxRel);
+#if !ECA_SPARSE
+    int lag = p.minLag + int(k);
+#else
+    int lag = lagAt(k);
+#endif
+    vec2 rv = readRefRing(int(laneSample) - lag, minRel, maxRel);
     vec2 w = coeffs[cBase + k];
     pred += vec2(rv.x * w.x - rv.y * w.y, rv.x * w.y + rv.y * w.x);
   }
@@ -365,7 +546,9 @@ struct StatsPush {
   uint32_t totalHalves, leftHalves, leftAvail, rightAvail;
   uint32_t refCh, survPack, survCount;
   int32_t minLag;
+  int32_t lags[clutter::SlidingEcaConfig::kMaxTaps];
 };
+static_assert(sizeof(StatsPush) == 112, "StatsPush must match GLSL push_constant layout (112 bytes)");
 struct SolvePush {
   uint32_t fragmentCount, totalHalves, leftHalves, fittedHalves, survCount;
   float diagonalLoading;
@@ -374,7 +557,9 @@ struct PromotePush {
   uint32_t count, window, capacity, head;
   uint32_t stepSamples, fragmentCount, refCh, survPack, survCount, leftAvail, rightAvail;
   int32_t minLag;
+  int32_t lags[clutter::SlidingEcaConfig::kMaxTaps];
 };
+static_assert(sizeof(PromotePush) == 112, "PromotePush must match GLSL push_constant layout (112 bytes)");
 
 class Stage {
   Context& context_;
@@ -384,6 +569,8 @@ class Stage {
   uint32_t survPack_ = 0;
   uint32_t survCount_ = 0;
   uint32_t maxTotalHalves_ = 0;
+  std::array<int32_t, clutter::SlidingEcaConfig::kMaxTaps> lags_{};
+  Buffer* ring_ = nullptr;
   std::unique_ptr<Buffer> halfGram_;
   std::unique_ptr<Buffer> halfCross_;
   std::unique_ptr<Buffer> coeffs_;
@@ -391,20 +578,14 @@ class Stage {
   std::unique_ptr<Kernel> solveKernel_;
   std::unique_ptr<Kernel> promoteKernel_;
   Buffer* boundDest_ = nullptr;
-public:
-  Stage(Context& context, const clutter::SlidingEcaConfig& config,
-        uint32_t sampleRateHz, uint32_t cpiSamples,
-        uint32_t refChannel, const std::vector<uint32_t>& survChannels,
-        Buffer& ring)
-    : context_(context),
-      config_(config),
-      geom_(clutter::SlidingEcaGeometry::resolve(config, sampleRateHz, cpiSamples)),
-      refChannel_(refChannel),
-      survCount_(uint32_t(survChannels.size())) {
-    if (!survCount_ || survCount_ > 7u)
-      throw std::invalid_argument("GPU Sliding ECA requires 1 to 7 surveillance channels");
-    for (uint32_t i = 0; i < survCount_; ++i)
-      survPack_ |= (survChannels[i] & 0xfu) << (4u * i);
+
+  void syncLagArray() {
+    lags_.fill(0);
+    for (uint32_t k = 0; k < geom_.numTaps; ++k)
+      lags_[k] = geom_.activeLags[k];
+  }
+
+  void allocateStageResources() {
     const uint32_t triSize = (geom_.numTaps * (geom_.numTaps + 1u)) / 2u;
     maxTotalHalves_ = geom_.cpiHalves + 2u * geom_.marginHalves;
     constexpr auto dev = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -414,13 +595,50 @@ public:
     halfGram_->requireDeviceLocal("sliding ECA half-step Gram");
     halfCross_->requireDeviceLocal("sliding ECA half-step cross");
     coeffs_->requireDeviceLocal("sliding ECA fragment coefficients");
-    statsKernel_ = std::make_unique<Kernel>(context_, statsSource(geom_.numTaps).c_str(),
-      std::vector<Buffer*>{&ring, halfGram_.get(), halfCross_.get()}, sizeof(StatsPush));
+    const bool sparse = !geom_.isContiguous;
+    statsKernel_ = std::make_unique<Kernel>(context_, statsSource(geom_.numTaps, sparse).c_str(),
+      std::vector<Buffer*>{ring_, halfGram_.get(), halfCross_.get()}, sizeof(StatsPush));
     solveKernel_ = std::make_unique<Kernel>(context_, solveSource(geom_.numTaps).c_str(),
       std::vector<Buffer*>{halfGram_.get(), halfCross_.get(), coeffs_.get()}, sizeof(SolvePush));
+    promoteKernel_.reset();
+    boundDest_ = nullptr;
   }
 
+public:
+  Stage(Context& context, const clutter::SlidingEcaConfig& config,
+        uint32_t sampleRateHz, uint32_t cpiSamples,
+        uint32_t refChannel, const std::vector<uint32_t>& survChannels,
+        Buffer& ring)
+    : context_(context),
+      config_(config),
+      geom_(clutter::SlidingEcaGeometry::resolve(config, sampleRateHz, cpiSamples)),
+      refChannel_(refChannel),
+      survCount_(uint32_t(survChannels.size())),
+      ring_(&ring) {
+    if (!survCount_ || survCount_ > 7u)
+      throw std::invalid_argument("GPU Sliding ECA requires 1 to 7 surveillance channels");
+    for (uint32_t i = 0; i < survCount_; ++i)
+      survPack_ |= (survChannels[i] & 0xfu) << (4u * i);
+    syncLagArray();
+    allocateStageResources();
+  }
+
+  const clutter::SlidingEcaConfig& config() const { return config_; }
   const clutter::SlidingEcaGeometry& geometry() const { return geom_; }
+
+  void setSparseLags(const std::vector<int32_t>& lags) {
+    clutter::SlidingEcaConfig updated = config_;
+    updated.setSparseLags(lags);
+    clutter::SlidingEcaGeometry resolved = clutter::SlidingEcaGeometry::resolve(
+      updated, geom_.sampleRateHz, geom_.cpiSamples);
+    const bool needRebuild = (resolved.numTaps != geom_.numTaps) ||
+      (resolved.isContiguous != geom_.isContiguous) ||
+      (resolved.marginHalves != geom_.marginHalves);
+    config_ = std::move(updated);
+    geom_ = std::move(resolved);
+    syncLagArray();
+    if (needRebuild) allocateStageResources();
+  }
 
   void record(VkCommandBuffer cb, Buffer& ring, Buffer& dest,
               uint32_t channels, uint32_t capacity, uint32_t head,
@@ -428,7 +646,8 @@ public:
     if (dest.bytes != uint64_t(channels) * geom_.cpiSamples * 16ull)
       throw std::logic_error("GPU Sliding ECA destination size mismatch");
     if (!promoteKernel_) {
-      promoteKernel_ = std::make_unique<Kernel>(context_, promoteSubtractSource(geom_.numTaps).c_str(),
+      promoteKernel_ = std::make_unique<Kernel>(context_,
+        promoteSubtractSource(geom_.numTaps, !geom_.isContiguous).c_str(),
         std::vector<Buffer*>{&ring, coeffs_.get(), &dest}, sizeof(PromotePush));
       boundDest_ = &dest;
     } else if (boundDest_ != &dest) {
@@ -441,10 +660,20 @@ public:
     const uint32_t rightHalves = std::min(geom_.marginHalves, rightAvail / geom_.halfStepSamples);
     const uint32_t totalHalves = leftHalves + geom_.cpiHalves + rightHalves;
 
-    const StatsPush sp{
-      geom_.cpiSamples, capacity, head, geom_.halfStepSamples,
-      totalHalves, leftHalves, leftAvail, rightAvail,
-      refChannel_, survPack_, survCount_, geom_.minLag};
+    StatsPush sp{};
+    sp.window = geom_.cpiSamples;
+    sp.capacity = capacity;
+    sp.head = head;
+    sp.halfStep = geom_.halfStepSamples;
+    sp.totalHalves = totalHalves;
+    sp.leftHalves = leftHalves;
+    sp.leftAvail = leftAvail;
+    sp.rightAvail = rightAvail;
+    sp.refCh = refChannel_;
+    sp.survPack = survPack_;
+    sp.survCount = survCount_;
+    sp.minLag = geom_.minLag;
+    std::memcpy(sp.lags, lags_.data(), sizeof(sp.lags));
     statsKernel_->appendWide(cb, sp, totalHalves * survCount_ * 128u);
     computeBarrier(cb);
 
@@ -455,10 +684,20 @@ public:
     computeBarrier(cb);
 
     const uint32_t totalOut = channels * geom_.cpiSamples;
-    const PromotePush pp{
-      totalOut, geom_.cpiSamples, capacity, head,
-      geom_.stepSamples, geom_.fragmentCount, refChannel_, survPack_, survCount_,
-      leftAvail, rightAvail, geom_.minLag};
+    PromotePush pp{};
+    pp.count = totalOut;
+    pp.window = geom_.cpiSamples;
+    pp.capacity = capacity;
+    pp.head = head;
+    pp.stepSamples = geom_.stepSamples;
+    pp.fragmentCount = geom_.fragmentCount;
+    pp.refCh = refChannel_;
+    pp.survPack = survPack_;
+    pp.survCount = survCount_;
+    pp.leftAvail = leftAvail;
+    pp.rightAvail = rightAvail;
+    pp.minLag = geom_.minLag;
+    std::memcpy(pp.lags, lags_.data(), sizeof(pp.lags));
     promoteKernel_->appendWide(cb, pp, totalOut);
     computeBarrier(cb);
   }

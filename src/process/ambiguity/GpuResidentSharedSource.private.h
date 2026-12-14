@@ -164,41 +164,160 @@ class Group final:public SharedSource{
  wideband_gpu::Plan plan_;GpuProcessOptions options_;
  std::unique_ptr<gpu_worker_transport::Child> child_;
  CopyPool copyPool_;
+ std::mutex opMutex_;
+ std::shared_ptr<RawSlotControl> leaseControl_;
+ uint8_t* mappingBase_=nullptr;
  size_t joined_=0;uint64_t sequence_=0;
- bool started_=false;uint64_t epoch_=0,next_=0;
- void exchange(Message m,const Fds* fds=nullptr){
+ bool started_=false,rawAckPending_=false;uint64_t epoch_=0,next_=0;
+ void invalidateLease(bool close){
+  if(!leaseControl_)return;
+  std::lock_guard<std::mutex> lock(leaseControl_->mutex);
+  leaseControl_->active=false;
+  ++leaseControl_->token;
+  leaseControl_->samples=0;
+  leaseControl_->channels=0;
+  if(close){leaseControl_->closed=true;leaseControl_->base=nullptr;}
+ }
+ void releaseMappingIfIdle(){
+  if(!leaseControl_)return;
+  std::lock_guard<std::mutex> lock(leaseControl_->mutex);
+  if(!leaseControl_->active){
+   leaseControl_->base=nullptr;
+   leaseControl_->mappingKeepAlive.reset();
+  }
+ }
+ bool hasActiveLease()const{
+  if(!leaseControl_)return false;
+  std::lock_guard<std::mutex> lock(leaseControl_->mutex);
+  return leaseControl_->active;
+ }
+ void exchange(Message m,const Fds* fds=nullptr,uint64_t* sendNsOut=nullptr,uint64_t* ackWaitNsOut=nullptr,uint64_t* seqOut=nullptr){
   wire::require(child_&&sequence_<UINT64_MAX,"Shared source session unavailable");
   try{
-   m.sequence=++sequence_;send(child_->fd(),m,fds);
+   m.sequence=++sequence_;
+   if(seqOut)*seqOut=m.sequence;
+   const bool timed=sendNsOut||ackWaitNsOut;
+   const uint64_t tSend0=timed?vw_trace::nowNs():0u;
+   send(child_->fd(),m,fds);
+   const uint64_t tSend1=timed?vw_trace::nowNs():0u;
    const auto ack=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.frameMs));
+   const uint64_t tAck1=timed?vw_trace::nowNs():0u;
+   if(sendNsOut)*sendNsOut=tSend1-tSend0;
+   if(ackWaitNsOut)*ackWaitNsOut=tAck1-tSend1;
    wire::require(std::memcmp(&m,&ack,sizeof(m))==0,"Shared source response differs");
-  }catch(...){child_->stop();child_.reset();throw;}
+  }catch(...){invalidateLease(true);child_->stop();child_.reset();mappingBase_=nullptr;releaseMappingIfIdle();throw;}
  }
 public:
  Group(wideband_gpu::Config config,const std::string& device,GpuProcessOptions options)
-  :plan_(std::move(config)),options_(std::move(options)){
+  :plan_(std::move(config)),options_(std::move(options)),
+   leaseControl_(std::make_shared<RawSlotControl>()){
   options_.argument="--resident-source-v1";
   const auto& c=plan_.config();const auto bytes=mappingSize(c);
   child_=std::make_unique<gpu_worker_transport::Child>(gpu_worker_transport::resident,bytes,options_,
    [&](uint8_t* data,uint64_t size){initialize({data,size_t(size)},c,device);},device);
   const auto hello=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.startupMs));
   wire::require(hello.command==Command::ready&&!hello.sequence,"Shared source initialization failed");
+  mappingBase_=child_->data();
+  leaseControl_->mappingKeepAlive=child_->detachMapping();
+  leaseControl_->base=reinterpret_cast<std::complex<float>*>(mappingBase_+rawOffset(c));
  }
- ~Group()override{if(child_)try{shutdown();}catch(...){}}
+ ~Group()override{
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  invalidateLease(true);
+  if(child_){
+   try{
+    Message m;m.command=Command::quit;exchange(m);
+    if(child_)child_->stop(true);
+   }catch(...){
+    if(child_)child_->stop();
+   }
+   child_.reset();
+   mappingBase_=nullptr;
+   vw_trace::flush("shared_source_parent");
+  }
+  releaseMappingIfIdle();
+ }
  std::unique_ptr<Session> createLane(const Config& c,const GpuProcessOptions& options)override{
-  wire::require(!started_&&joined_<plan_.config().lanes.size()&&c.coherent.enabled&&c.coherent.deviceSource&&
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  wire::require(!hasActiveLease(),"Shared source raw slot currently reserved");
+  wire::require(!started_&&joined_<plan_.config().lanes.size()&&c.coherent.deviceSource&&
    c.coherent.sourceLane==joined_,"Shared source lane configuration/order mismatch");
   auto session=std::make_unique<Process>(c,options,[&](int socket,int memory){
    Message m;m.command=Command::join;m.lane=uint32_t(joined_);
    const Fds fds{socket,memory};exchange(m,&fds);});
   ++joined_;return session;
  }
+ RawSlotLease acquireRawSlot(uint32_t samples,uint32_t channels)override{
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  const auto& c=plan_.config();
+  wire::require(child_&&sequence_<UINT64_MAX,"Shared source session unavailable");
+  wire::require(joined_==c.lanes.size(),"Shared source lanes not attached");
+  wire::require(!rawAckPending_,"Shared source raw push ACK pending");
+  wire::require(channels==c.channels&&samples&&samples<=c.maxInputSamples,
+   "Shared source raw slot dimensions invalid");
+  std::lock_guard<std::mutex> lock(leaseControl_->mutex);
+  wire::require(!leaseControl_->closed,"Shared source session closed");
+  wire::require(!leaseControl_->active,"Shared source raw slot already reserved");
+  auto* base=reinterpret_cast<std::complex<float>*>(mappingBase_+rawOffset(c));
+  leaseControl_->active=true;
+  const uint64_t tok=++leaseControl_->token;
+  leaseControl_->samples=samples;
+  leaseControl_->channels=channels;
+  leaseControl_->base=base;
+  return makeRawSlotLease(leaseControl_,leaseControl_->mappingKeepAlive,tok,base,samples,channels);
+ }
+ wideband_gpu::Dispatch commitRawSlot(RawSlotLease&& lease,uint64_t first,uint64_t epoch)override{
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  const bool traceOn=vw_trace::enabled();
+  const uint64_t tStart=traceOn?vw_trace::nowNs():0u;
+  wire::require(rawSlotLeaseControl(lease)==leaseControl_,"Shared source raw slot ownership mismatch");
+  uint32_t expectedSamples=0,expectedChannels=0;
+  std::complex<float>* expectedBase=nullptr;
+  {
+   std::lock_guard<std::mutex> lock(leaseControl_->mutex);
+   wire::require(!leaseControl_->closed&&leaseControl_->active&&
+    rawSlotLeaseToken(lease)==leaseControl_->token,
+    "Shared source raw slot lease invalid or expired");
+   expectedSamples=leaseControl_->samples;
+   expectedChannels=leaseControl_->channels;
+   expectedBase=leaseControl_->base;
+  }
+  RawSlotLease consumed(std::move(lease));
+  wire::require(consumed.maxSamples==expectedSamples&&consumed.channels==expectedChannels&&
+   rawSlotLeaseBase(consumed)==expectedBase,"Shared source raw slot lease metadata mismatch");
+  const auto& c=plan_.config();
+  wire::require(child_&&joined_==c.lanes.size()&&expectedChannels==c.channels&&
+   expectedSamples&&expectedSamples<=c.maxInputSamples&&first<=UINT64_MAX-expectedSamples&&
+   (!started_||(first==next_&&epoch==epoch_)),"Shared source raw interval invalid");
+  auto output=plan_.prepare(first,expectedSamples);
+  Message m;m.command=Command::push;m.first=first;m.epoch=epoch;m.count=expectedSamples;
+  rawAckPending_=true;
+  struct AckReset{bool& flag;~AckReset(){flag=false;}} ackGuard{rawAckPending_};
+  uint64_t sendNs=0,ackWaitNs=0,seq=0;
+  if(traceOn)exchange(m,nullptr,&sendNs,&ackWaitNs,&seq);
+  else exchange(m);
+  if(traceOn){
+   const uint64_t tEnd=vw_trace::nowNs();
+   vw_trace::recordParentPushRaw(seq,first,expectedSamples,expectedChannels,
+    uint64_t(expectedSamples)*8u*uint64_t(expectedChannels),tStart,0u,sendNs,ackWaitNs,tEnd);
+  }
+  started_=true;next_=first+expectedSamples;epoch_=epoch;
+  consumed.release();
+  return output;
+ }
  wideband_gpu::Dispatch pushRaw(const wideband_gpu::Backend::InputView& input,uint64_t first,uint64_t epoch)override{
-  const auto& c=plan_.config();wire::require(child_&&joined_==c.lanes.size()&&input.channels.size()==c.channels&&
-   input.samples&&input.samples<=c.maxInputSamples&&(!started_||(first==next_&&epoch==epoch_)),"Shared source raw interval invalid");
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  const bool traceOn=vw_trace::enabled();
+  const uint64_t tStart=traceOn?vw_trace::nowNs():0u;
+  const auto& c=plan_.config();
+  wire::require(!hasActiveLease()&&!rawAckPending_,"Shared source raw slot currently reserved");
+  wire::require(child_&&joined_==c.lanes.size()&&input.channels.size()==c.channels&&
+   input.samples&&input.samples<=c.maxInputSamples&&first<=UINT64_MAX-input.samples&&
+   (!started_||(first==next_&&epoch==epoch_)),"Shared source raw interval invalid");
   auto output=plan_.prepare(first,uint32_t(input.samples));
-  auto* dst=child_->data()+rawOffset(c);const size_t bytes=input.samples*8;
+  auto* dst=mappingBase_+rawOffset(c);const size_t bytes=input.samples*8;
   for(const auto* ch:input.channels)wire::require(ch,"Shared source raw channel missing");
+  const uint64_t tFill0=traceOn?vw_trace::nowNs():0u;
   if(bytes*input.channels.size()>=(2u<<20)){
    const size_t totalCh=input.channels.size();
    const size_t slicesPerCh=totalCh==1?4u:(totalCh<=2?2u:1u);
@@ -213,11 +332,38 @@ public:
   }else{
    for(const auto* ch:input.channels){std::memcpy(dst,ch,bytes);dst+=bytes;}
   }
-  Message m;m.command=Command::push;m.first=first;m.epoch=epoch;m.count=uint32_t(input.samples);exchange(m);
+  const uint64_t fillNs=traceOn?(vw_trace::nowNs()-tFill0):0u;
+  Message m;m.command=Command::push;m.first=first;m.epoch=epoch;m.count=uint32_t(input.samples);
+  rawAckPending_=true;
+  struct AckReset{bool& flag;~AckReset(){flag=false;}} ackGuard{rawAckPending_};
+  uint64_t sendNs=0,ackWaitNs=0,seq=0;
+  if(traceOn)exchange(m,nullptr,&sendNs,&ackWaitNs,&seq);
+  else exchange(m);
+  if(traceOn){
+   const uint64_t tEnd=vw_trace::nowNs();
+   vw_trace::recordParentPushRaw(seq,first,uint32_t(input.samples),uint32_t(input.channels.size()),
+    uint64_t(bytes)*uint64_t(input.channels.size()),tStart,fillNs,sendNs,ackWaitNs,tEnd);
+  }
   started_=true;next_=first+input.samples;epoch_=epoch;return output;
  }
- void reset()override{Message m;m.command=Command::reset;exchange(m);plan_.reset();started_=false;}
- void shutdown()override{if(!child_)return;Message m;m.command=Command::quit;exchange(m);child_->stop(true);child_.reset();}
+ void reset()override{
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  wire::require(!hasActiveLease()&&!rawAckPending_,
+   "Shared source raw slot lease active; release before reset");
+  invalidateLease(false);
+  Message m;m.command=Command::reset;exchange(m);plan_.reset();started_=false;
+ }
+ void shutdown()override{
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  wire::require(!hasActiveLease()&&!rawAckPending_,
+   "Shared source raw slot lease active; release before shutdown");
+  invalidateLease(true);
+  if(!child_){releaseMappingIfIdle();return;}
+  Message m;m.command=Command::quit;exchange(m);child_->stop(true);child_.reset();
+  mappingBase_=nullptr;
+  releaseMappingIfIdle();
+  vw_trace::flush("shared_source_parent");
+ }
 };
 }
 std::shared_ptr<SharedSource> createSharedSource(const wideband_gpu::Config& c,const std::string& device,const GpuProcessOptions& o){
@@ -250,9 +396,13 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
   send(3,Message{});uint64_t sequence=0,epoch=0,next=0;bool started=false;
   result.assign(c.lanes.size(),-1);lanes.reserve(c.lanes.size());
   for(;;){
+   const bool traceOn=vw_trace::enabled();
    Fds rights{-1,-1};const auto m=receive(3,Clock::now()+std::chrono::hours(24),&rights);
+   const uint64_t tRecv=traceOn?vw_trace::nowNs():0u;
    struct Close {Fds& fds;~Close(){for(int fd:fds)if(fd>=0)close(fd);}} guard{rights};
    wire::require(m.sequence==++sequence,"Shared source command order mismatch");
+   uint64_t tLock=0,tUnlock=0,pushRawNs=0;
+   bool traceOp=false;
    if(m.command==Command::join){
     const size_t i=lanes.size();
     wire::require(!started&&i<c.lanes.size()&&m.lane==i&&!m.count&&!m.first&&!m.epoch&&rights[0]>=0&&rights[1]>=0,"Shared source lane attachment invalid");
@@ -260,7 +410,7 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
     lanes.push_back({{},cancel});
     lanes.back().thread=std::thread([&,i,sock=rights[0],mem=rights[1]]{
      result[i]=runLaneWorker([&,i](const Config& cfg,const Mapping& mapping){
-      wire::require(cfg.coherent.enabled&&cfg.coherent.deviceSource&&cfg.coherent.sourceLane==i&&
+      wire::require(cfg.coherent.deviceSource&&cfg.coherent.sourceLane==i&&
        cfg.coherent.captureSampleRateHz==c.inputRateHz&&cfg.inputChannels==c.channels&&
        uint64_t(cfg.sampleRate)*c.lanes[i].decimation==c.inputRateHz&&cfg.reference.centreHz==c.lanes[i].frequencyHz,
        "Shared source lane identity differs from filter plan");
@@ -272,28 +422,48 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
     if(m.command==Command::quit){
      wire::require(!m.first&&!m.epoch&&!m.count,"Malformed shared source shutdown");
      cleanup(false);for(int code:result)wire::require(code==0,"Shared lane shutdown failed");
-     backend->shutdown();backend.reset();send(3,m);break;
+     backend->shutdown();
+     send(3,m);
+     // Destroy module strictly AFTER sending quit ACK so module-side trace
+     // flush inside ~SharedSourceModule() never blocks before ACK.
+     backend.reset();
+     break;
     }
-    std::lock_guard<std::mutex> lock(submission);
-    wire::require(!failed.load(),"Shared source failed; raw capture is closed");
-    if(m.command==Command::reset){
-     wire::require(!m.first&&!m.epoch&&!m.count,"Malformed shared source reset");
-     backend->reset();started=false;
-    }else{
-     wire::require(m.command==Command::push&&lanes.size()==c.lanes.size()&&
-      m.count&&m.count<=c.maxInputSamples&&m.first<=UINT64_MAX-m.count&&(!started||(m.first==next&&m.epoch==epoch)),
-      "Shared source raw command interval differs");
-     wideband_gpu::Backend::InputView input;input.samples=m.count;
-     const auto* raw=reinterpret_cast<const std::complex<float>*>(data+rawOffset(c));
-     for(uint32_t ch=0;ch<c.channels;++ch)input.channels.push_back(raw+uint64_t(ch)*m.count);
-     backend->pushRaw(input,m.first,m.epoch);started=true;next=m.first+m.count;epoch=m.epoch;
+    traceOp=traceOn;
+    {
+     std::unique_lock<std::mutex> lock(submission);
+     if(traceOp)tLock=vw_trace::nowNs();
+     wire::require(!failed.load(),"Shared source failed; raw capture is closed");
+     if(m.command==Command::reset){
+      wire::require(!m.first&&!m.epoch&&!m.count,"Malformed shared source reset");
+      backend->reset();started=false;
+     }else{
+      wire::require(m.command==Command::push&&lanes.size()==c.lanes.size()&&
+       m.count&&m.count<=c.maxInputSamples&&m.first<=UINT64_MAX-m.count&&(!started||(m.first==next&&m.epoch==epoch)),
+       "Shared source raw command interval differs");
+      wideband_gpu::Backend::InputView input;input.samples=m.count;
+      const auto* raw=reinterpret_cast<const std::complex<float>*>(data+rawOffset(c));
+      for(uint32_t ch=0;ch<c.channels;++ch)input.channels.push_back(raw+uint64_t(ch)*m.count);
+      const uint64_t tPush0=traceOp?vw_trace::nowNs():0u;
+      backend->pushRaw(input,m.first,m.epoch);
+      if(traceOp)pushRawNs=vw_trace::nowNs()-tPush0;
+      started=true;next=m.first+m.count;epoch=m.epoch;
+     }
+     lock.unlock();
+     if(traceOp)tUnlock=vw_trace::nowNs();
     }
    }
+   const uint64_t tAck0=traceOp?vw_trace::nowNs():0u;
    send(3,m);
+   if(traceOp){
+    const uint64_t tAck1=vw_trace::nowNs();
+    vw_trace::recordWorkerSourceOp(uint32_t(m.command),m.sequence,m.first,m.count,
+     tRecv,tLock,tUnlock,pushRawNs,tAck1-tAck0,tAck1);
+   }
   }
-  munmap(address,bytes);return 0;
+  munmap(address,bytes);vw_trace::flush("shared_source_worker");return 0;
  }catch(const std::exception& e){
   std::fprintf(stderr,"Shared source worker failed: %s\n",e.what());
-  cleanup(true);if(address!=MAP_FAILED)munmap(address,bytes);return 1;
+  cleanup(true);if(address!=MAP_FAILED)munmap(address,bytes);vw_trace::flush("shared_source_worker_err");return 1;
  }
 }

@@ -6,7 +6,7 @@ const net = require('net');
 // manager imports. Host observation is supplied by a narrow read-only adapter;
 // setup is a plan only.
 
-const RECEIVER_TYPES = Object.freeze(['Kraken', 'RspDuo', 'Usrp', 'HackRF']);
+const RECEIVER_TYPES = Object.freeze(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF']);
 const MAX_DOCUMENT_BYTES = 262144;
 const MAX_USB_DEVICES = 64;
 const MAX_TEXT = 160;
@@ -14,11 +14,19 @@ const DEFAULT_TIMEOUT_MS = 1000;
 
 const DEFINITIONS = Object.freeze({
   Kraken: Object.freeze({
-    label: 'KrakenSDR Suite V2',
+    label: 'KrakenSDR Suite V2 (5 channels)',
     dependency: 'kraken-suite-v2',
     sourceSupported: true,
     direct: false,
     service: 'kraken-suite-v2'
+  }),
+  Cr8: Object.freeze({
+    label: 'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.',
+    dependency: 'libdlcr',
+    sourceSupported: true,
+    direct: true,
+    experimental: true,
+    service: null
   }),
   RspDuo: Object.freeze({
     label: 'SDRplay RSPduo',
@@ -93,6 +101,14 @@ const SETTINGS_SYNC = Object.freeze({
     'capture.device.amp_enable'
   ].map(configField => Object.freeze({configField, authority: 'vectorwarp',
     direction: 'direct-tuning', confirmation: 'processor-startup-setter-acceptance',
+    hardwareReadback: false, physicalRfVerified: false}))),
+  Cr8: Object.freeze([
+    'capture.fc', 'capture.fs', 'capture.device.serial',
+    'capture.device.cr8.clock_source', 'capture.device.cr8.gain',
+    'capture.device.channel_count', 'capture.device.reference_channel',
+    'capture.device.surveillance_channels'
+  ].map(configField => Object.freeze({configField, authority: 'vectorwarp',
+    direction: 'direct-tuning', confirmation: 'experimental-unqualified-libdlcr',
     hardwareReadback: false, physicalRfVerified: false})))
 });
 
@@ -351,6 +367,7 @@ function normalizeNativeReceiverStatus(value) {
   const result = {};
   for (const type of RECEIVER_TYPES) {
     const item = value[type];
+    if (item === undefined && type === 'Cr8') continue;
     if (!plainObject(item)) throw new Error(`Native receiver status for ${type} is invalid.`);
     exactKeys(item, ['builtIn', 'compiled', 'moduleLoadable', 'localBuildable', 'error'], `nativeStatus.${type}`);
     if (typeof item.builtIn !== 'boolean' || typeof item.compiled !== 'boolean' ||
@@ -390,7 +407,7 @@ function planReceiverSetup(request, discovery) {
   const locality = request.locality || receiver.locality;
   if (!['local', 'remote'].includes(locality))
     throw inputError('request.locality is required when discovery locality is unknown.');
-  if (locality === 'remote' && ['RspDuo', 'HackRF'].includes(request.receiverType))
+  if (locality === 'remote' && ['RspDuo', 'HackRF', 'Cr8'].includes(request.receiverType))
     throw inputError(`${request.receiverType} remote capture is not supported.`);
   const actions = [];
   const errors = [];

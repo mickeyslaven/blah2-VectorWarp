@@ -289,8 +289,23 @@ function readConfig(filename, {requiredPlanFile} = {}) {
     if (profile.type === 'Kraken') {
       // Missing gain policy meant fixed tuner gains, not a fresh-install probe.
       defaults.capture.device.heimdall.gain_control = 'fixed';
+      const maxChannels = parsed.capture?.replay?.state === true ? 8 : 5;
       const count = Number.isInteger(parsed.capture.device.channel_count) ?
-        Math.max(2, Math.min(8, parsed.capture.device.channel_count)) : 5;
+        Math.max(2, Math.min(maxChannels, parsed.capture.device.channel_count)) : 5;
+      const reference = parsed.capture.device.reference_channel ?? 0;
+      const mode = parsed.process?.reference_synthesis?.mode ?? 'dedicated';
+      const channels = Array.from({length: count}, (_, i) => i);
+      defaults.process.reference_synthesis.mode = 'dedicated';
+      defaults.process.reference_synthesis.channels = mode === 'array_eigenbeam' ? channels : [reference];
+      defaults.capture.device.surveillance_channels = channels.filter(channel =>
+        mode === 'array_eigenbeam' || channel !== reference);
+    } else if (profile.type === 'Cr8') {
+      const cr8 = parsed.capture.device.cr8;
+      if (cr8 && typeof cr8 === 'object' && !Array.isArray(cr8) && cr8.gain === undefined &&
+          ['gain_lna', 'gain_mixer', 'gain_vga'].some(key => cr8[key] !== undefined))
+        delete defaults.capture.device.cr8.gain;
+      const count = Number.isInteger(parsed.capture.device.channel_count) ?
+        Math.max(2, Math.min(8, parsed.capture.device.channel_count)) : 8;
       const reference = parsed.capture.device.reference_channel ?? 0;
       const mode = parsed.process?.reference_synthesis?.mode ?? 'dedicated';
       const channels = Array.from({length: count}, (_, i) => i);

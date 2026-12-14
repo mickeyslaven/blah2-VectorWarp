@@ -67,6 +67,7 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.replayMaxBytes=c.replay.maxBytes;
  v.selectedComplex=(c.presence&resident::bit(Section::selectedComplex))!=0||
   (c.coherent.enabled&&c.fusion.mode!=resident::FusionMode::noncoherent);
+ v.realOnlyFused=c.realOnlyFused;
  v.publishPresentationMap=c.coherent.enabled&&c.coherent.publishPresentationMap;
  v.fusion={uint32_t(c.fusion.mode),c.fusion.beams,c.fusion.frequencyHz,
   c.fusion.radiusM,c.fusion.element0Rad,c.fusion.elementStepRad,
@@ -77,12 +78,35 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.reference={ReferenceMode(uint32_t(r.mode)),r.channels,r.analysisSamples,r.analysisInterval,r.powerIterations,r.covarianceSmoothing,r.diagonalLoading,r.bandwidthHz,r.centreHz,c.epoch};
  v.reference.atscPilotAided=r.atscPilotAided;
  v.reference.atscRemodulation=r.atscRemodulation;
- if(c.coherent.enabled) v.reference.pilotAnchor=r.mode==resident::ReferenceMode::capturedArray
+ v.reference.atscRemodClutterUseRaw=r.atscRemodClutterUseRaw;
+ v.reference.atscRemodBlankSyncs=r.atscRemodBlankSyncs;
+ v.reference.atscRemodWhiten=r.atscRemodWhiten;
+ v.reference.atscRemodWhiteningReg=r.atscRemodWhiteningReg;
+ v.reference.ofdmConditioning.enabled=r.ofdmConditioning.enabled;
+ v.reference.ofdmConditioning.occupiedBandwidthHz=r.ofdmConditioning.occupiedBandwidthHz;
+ v.reference.ofdmConditioning.blockFftSize=r.ofdmConditioning.blockFftSize;
+ v.reference.ofdmConditioning.reciprocalRegularization=r.ofdmConditioning.reciprocalRegularization;
+ v.reference.ofdmConditioning.equalizeReferenceForEca=r.ofdmConditioning.equalizeReferenceForEca;
+ v.reference.ofdmConditioning.ecaDeconvRegularization=r.ofdmConditioning.ecaDeconvRegularization;
+ v.reference.ofdmConditioning.minMultipathDelayBins=r.ofdmConditioning.minMultipathDelayBins;
+ v.reference.ofdmConditioning.maxMultipathDelayBins=r.ofdmConditioning.maxMultipathDelayBins;
+ v.reference.ofdmConditioning.maxSpectralBoostDb=r.ofdmConditioning.maxSpectralBoostDb;
+ v.reference.ofdmConditioning.localMedianBandwidthHz=r.ofdmConditioning.localMedianBandwidthHz;
+ v.sparseEcaCd.enabled=c.sparseEcaCd.enabled;
+ v.sparseEcaCd.minLag=c.sparseEcaCd.minLag;
+ v.sparseEcaCd.maxLag=c.sparseEcaCd.maxLag;
+ v.sparseEcaCd.maxLags=c.sparseEcaCd.maxLags;
+ v.sparseEcaCd.dopplerHalfSpanBins=c.sparseEcaCd.dopplerHalfSpanBins;
+ v.sparseEcaCd.diagonalLoading=c.sparseEcaCd.diagonalLoading;
+ v.sparseEcaCd.minRidgeToMedianRatio=c.sparseEcaCd.minRidgeToMedianRatio;
+ v.sparseEcaCd.explicitLags=c.sparseEcaCd.explicitLags;
+ v.reference.pilotAnchor=r.mode==resident::ReferenceMode::capturedArray
    ? c.surveillanceChannels.front():r.channels.front();
  const auto& d=c.detector;
  auto& p=v.postprocess;
  p=detectorConfig(d);
  p.replaySnapshot=bool(c.replay.maxBytes);
+ p.omitFinalDisplay=c.omitDisplay;
  const auto motion=track_before_detect::decodeMotionBins(d.integrationMotionBins);
  if(motion.fractionalDelay)p.integrationDelayDriftPerHz=
   track_before_detect::delayDriftPerHz(c.geometry.clutterSamples,c.temporalCarrierHz());
@@ -132,10 +156,8 @@ struct SharedInputSession {
  SharedInputSession(std::shared_ptr<Context> c,wideband_gpu::Config f)
   :context(std::move(c)),acquisition(std::move(f)),lanes(acquisition.lanes.size()),detached(lanes.size()),
    sharedPool(std::make_shared<SharedLanePool>()),sharedCoherent(std::make_shared<SharedCoherentScratch>()){
+  sharedPool->minTransientScratchBytes=wideband_stage::VulkanWideband::rawStorageBytes(acquisition,*context);
   context->releaseEvidence=&released;
-  uint32_t taps=0;for(const auto& lane:acquisition.lanes)taps=std::max(taps,uint32_t(lane.taps.size()));
-  const uint64_t stride=uint64_t(taps?taps-1:0)+acquisition.maxInputSamples;
-  sharedPool->minTransientScratchBytes=stride*acquisition.channels*8;
  }
  ~SharedInputSession(){if(context)context->releaseEvidence=nullptr;}
  ResidentWidebandIngress& initialize(){
@@ -430,14 +452,14 @@ class ResidentModule final:public resident::Backend,public integration::caf_ring
  words(w,re::prepared::postprocessStatus,pipeline_->work_->postprocessStage->evidenceStatus());
  if(config_.tracker.enabled){words(w,re::prepared::trackerPreparedStatus,pipeline_->tracker_->evidencePrepared());
   rw::writeTrackerDiagnostics(w,re::prepared::trackerDiagnostics,trackerResult_.diagnostics);}
-  uint64_t mask=3|(uint64_t(1)<<2)|(uint64_t(1)<<7);
+  uint64_t mask=3|(uint64_t(1)<<2)|(config_.omitDisplay?0ULL:(uint64_t(1)<<7));
   if(config_.detector.enabled)mask|=uint64_t(15)<<3;
   if(config_.tracker.enabled)mask|=uint64_t(63)<<8;
   w.u64(re::prepared::times,mask);
   times(w,re::prepared::times+16,*pipeline_->work_->timestamps,3,2);
   const auto& post=pipeline_->work_->postprocessStage->evidenceTimes();
   w.f64(re::prepared::times+32,post.observed(0));
-  w.f64(re::prepared::times+72,post.observed(5));
+  if(!config_.omitDisplay)w.f64(re::prepared::times+72,post.observed(5));
   if(config_.detector.enabled)times(w,re::prepared::times+40,post,1,4);
   if(config_.tracker.enabled)times(w,re::prepared::times+80,pipeline_->tracker_->evidenceTimes(),0,6);
   for(uint32_t i=0;i<c.completedBatches_;++i){const auto& b=c.batchEvidence_[i];
@@ -525,8 +547,29 @@ public:
  trackerResult_={};
  if(source_){
   checkSource(p.frame);
-  ready_=source_->initialize().prepareLane(config_.coherent.sourceLane,*pipeline_,sourceStamp(p.frame));
-  return ready_;
+  if(config_.coherent.enabled){
+   ready_=source_->initialize().prepareLane(config_.coherent.sourceLane,*pipeline_,sourceStamp(p.frame));
+   return ready_;
+  }
+  const bool wantFullReference=(p.diagnosticPresence&resident::bit(Section::fullReference))!=0;
+  ReferenceOutputs out{&reference_,pointer<std::complex<double>>(Section::spectrum),config_.spectrumBins,pointer<double>(Section::spectrumDb),config_.spectrumBins,
+   wantFullReference?pointer<std::complex<double>>(Section::fullReference):nullptr,
+   wantFullReference?count<std::complex<double>>(Section::fullReference):0};
+  if(!source_->initialize().prepareNonCanonicalLane(config_.coherent.sourceLane,*pipeline_,sourceStamp(p.frame),out))return false;
+  referenceCheckpoint(p);
+  readyEvidence(p);
+  {
+   const auto& front=*source_->ingress;
+   resident::SourceFrontendReceipt proof{};
+   proof.channelCount=front.config().channels;proof.rateHz=front.config().inputRateHz;
+   proof.epoch=p.frame.source.epoch;proof.firstSample=p.frame.source.firstSample;proof.endSample=p.frame.source.endSample;
+   proof.rawUploadedBytes=front.rawUploadedBytes();proof.rawBlockCount=front.rawBlockCount();
+   proof.sourceLastEnd=front.sourceLastEnd();proof.completedLaneMask=front.completedLaneMask();
+   proof.decimationOffset=front.decimationOffset(config_.coherent.sourceLane,proof.firstSample);
+   resident::writeSourceFrontendAt(map_.bytes(Section::readyEvidence),resident::readySourceEvidenceOffset,proof);
+  }
+  ready_=true;
+  return true;
  }
  const auto* samples=pointer<std::complex<double>>(Section::canonical);
  const auto sampleCount=count<std::complex<double>>(Section::canonical);
@@ -535,7 +578,10 @@ public:
   ready_=pipeline_->prepareCanonicalCaptured(samples,sampleCount,sourceStamp(p.frame));
   return ready_;
  }
- ReferenceOutputs out{&reference_,pointer<std::complex<double>>(Section::spectrum),config_.spectrumBins,pointer<double>(Section::spectrumDb),config_.spectrumBins,pointer<std::complex<double>>(Section::fullReference),count<std::complex<double>>(Section::fullReference)};
+ const bool wantFullReference=(p.diagnosticPresence&resident::bit(Section::fullReference))!=0;
+ ReferenceOutputs out{&reference_,pointer<std::complex<double>>(Section::spectrum),config_.spectrumBins,pointer<double>(Section::spectrumDb),config_.spectrumBins,
+  wantFullReference?pointer<std::complex<double>>(Section::fullReference):nullptr,
+  wantFullReference?count<std::complex<double>>(Section::fullReference):0};
  if(!pipeline_->prepareCaptured(samples,sampleCount,out))return false;
  referenceCheckpoint(p);
  readyEvidence(p);
@@ -543,11 +589,22 @@ public:
  return true;}
  bool finishRadar(const Packet& p)override{rw::require(ready_&&!prepared_,"Resident module radar phase invalid");
  ResidentFrameOutputs out;
+ out.traceSequence=p.frame.consumedSequence;out.traceLane=p.frame.source.lane;
+ out.traceFirst=p.frame.source.firstSample;out.traceEpoch=p.frame.source.epoch;
  const auto requested=[&](Section section){return (p.diagnosticPresence&resident::bit(section))!=0;};
  out.maps=pointer<std::complex<float>>(Section::maps);
  out.mapCount=count<std::complex<float>>(Section::maps);
- out.fused=pointer<std::complex<double>>(Section::fused);
- out.fusedCount=count<std::complex<double>>(Section::fused);
+ if(config_.realOnlyFused){
+  out.fused=nullptr;
+  out.fusedCount=0;
+  out.fusedReal=pointer<double>(Section::fused);
+  out.fusedRealCount=count<double>(Section::fused);
+ }else{
+  out.fused=pointer<std::complex<double>>(Section::fused);
+  out.fusedCount=count<std::complex<double>>(Section::fused);
+  out.fusedReal=nullptr;
+  out.fusedRealCount=0;
+ }
  out.selectedComplex=pointer<std::complex<double>>(Section::selectedComplex);
  out.selectedComplexCount=count<std::complex<double>>(Section::selectedComplex);
  out.filtered=requested(Section::filtered)?pointer<std::complex<double>>(Section::filtered):nullptr;
@@ -556,8 +613,13 @@ public:
  out.tailCount=out.tail?count<std::complex<double>>(Section::tail):0;
  auto& o=out.postprocess;
  o.metrics=&metrics_;
- o.display=pointer<double>(Section::display);
- o.displayCount=count<double>(Section::display);
+ if(config_.omitDisplay){
+  o.display=nullptr;
+  o.displayCount=0;
+ }else{
+  o.display=pointer<double>(Section::display);
+  o.displayCount=count<double>(Section::display);
+ }
  o.detections=pointer<PostprocessDetection>(Section::detections);
  o.detectionCapacity=count<PostprocessDetection>(Section::detections);
  o.levels=requested(Section::levels)?pointer<double>(Section::levels):nullptr;
@@ -598,7 +660,11 @@ public:
     writeWords(Section::presentationMap,products.presentationMap);
    finalDetectionCount=products.detections.at(canonical_gpu_detections::count);
    metrics_={};metrics_.availableCpis=sourceCount_;
-  }else if(!pipeline_->finishResidentRadar(out)){return false;}
+  }else{
+   if(source_)acceptSource(p.frame);
+   if(config_.reference.hasAtscConditioning())out.atscPilot=&atscPilot;
+   if(!pipeline_->finishResidentRadar(out))return false;
+  }
   if(config_.presence&resident::bit(Section::causalTrace)){
    pipeline_->tracker_->copyCausalTrace(pointer<uint32_t>(Section::causalTrace),count<uint32_t>(Section::causalTrace));
   }
@@ -623,14 +689,15 @@ public:
     for(size_t i=0;i<accounting.size();++i)w.u32(128+i*4,accounting[i]);
     const size_t at=128+sizeof(accounting);
     w.u32(at,coverage.eligibleMask);w.u32(at+4,coverage.rankedMask);w.u32(at+8,coverage.excludedMask);
-    w.u32(at+12,uint32_t(coverage.exclusionReason));w.u32(at+16,coverage.selectionCapacity);
-    if(config_.reference.hasAtscConditioning())for(size_t i=0;i<atscPilot.size();++i)w.u32(at+20+i*4,atscPilot[i]);}
+    w.u32(at+12,uint32_t(coverage.exclusionReason));w.u32(at+16,coverage.selectionCapacity);}
+   const size_t atscAt=128+(config_.coherent.enabled?sizeof(accounting)+20:0);
+   if(config_.reference.hasAtscConditioning())for(size_t i=0;i<atscPilot.size();++i)w.u32(atscAt+i*4,atscPilot[i]);
    w.u32(96,metrics_.cfarDiagnosticCount);
    w.u32(100,metrics_.centroidDiagnosticCount);
    w.u32(104,metrics_.availableCpis);
    w.u32(108,metrics_.detectorObserved?1u:0u);
    w.u64(112,metrics_.evaluatedCells);
-   const size_t clutterAt=128+(config_.coherent.enabled?sizeof(accounting)+20+(config_.reference.hasAtscConditioning()?sizeof(atscPilot):0):0);
+   const size_t clutterAt=atscAt+(config_.reference.hasAtscConditioning()?sizeof(atscPilot):0);
    if(clutterEnergy.available){
     w.u32(clutterAt,1);
     w.f64(clutterAt+8,clutterEnergy.refMean);
@@ -638,7 +705,7 @@ public:
     w.f64(clutterAt+24,clutterEnergy.postMean);
    }
    preparedEvidence(p);
-   if(source_){
+   if(source_&&config_.coherent.enabled){
     const auto& front=*source_->ingress;
     resident::SourceFrontendReceipt proof{};
     proof.channelCount=front.config().channels;proof.rateHz=front.config().inputRateHz;
@@ -793,7 +860,7 @@ public:
  std::unique_ptr<resident::Backend> createLane(size_t index,const resident::Config& config,const resident::Mapping& map)override{
   resident::validateConfig(config);
   if(!source_->context||source_->ingress||index>=source_->lanes.size()||source_->lanes[index]||
-     !config.coherent.enabled||!config.coherent.deviceSource||config.coherent.sourceLane!=index||
+     !config.coherent.deviceSource||config.coherent.sourceLane!=index||
      config.device!=source_->context->candidate.info.id)
    throw std::invalid_argument("Shared resident radar configuration differs from source device or lane");
   auto lane=std::make_unique<ResidentModule>(source_->context->instance,source_->context->candidate,config,map,source_);
@@ -812,6 +879,9 @@ public:
   const auto& exit=source_->released;
   if(!quarantined)
    rw::require(exit.valid&&!exit.used&&!exit.live,"Shared resident source cleanup incomplete");
+ }
+ ~SharedSourceModule() override {
+  ::blah2::vw_trace::flush("shared_source_module");
  }
 };
 

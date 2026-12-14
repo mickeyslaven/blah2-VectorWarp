@@ -323,6 +323,8 @@ struct CoherentIntegrationMetrics {
   bool causalCapacityExhausted = false;
   uint64_t causalWorkCapacityExceededFrames = 0, causalPriorWorkCapacityExceededFrames = 0;
   double nominalPfa = 0, upstreamSpatialTrials = 1;
+  bool coherentHistoryReset = false;
+  const char* coherentResetReason = "none";
   const char* reason = "phase_unavailable";
   CoherentResearchPolicy policy = CoherentResearchPolicy::integerObservationV4;
 };
@@ -428,6 +430,7 @@ class DetectorIntegration {
   std::unique_ptr<integration::CoherentPathEvidence> coherent_;
   std::unique_ptr<CoherentCfarUnion> publication_;
   std::string coherentConditioningIdentity_;
+  bool coherentConditioningBound_ = false;
   struct CausalCandidate {
     std::string trackId;
     integration::CoherentPathEvidence::FrozenHypothesis frozen;
@@ -518,6 +521,7 @@ public:
     firstSamples_.clear();
     if (coherent_) coherent_->reset();
     coherentConditioningIdentity_.clear();
+    coherentConditioningBound_ = false;
     if (!retainPendingDispositions) causalCandidates_.clear();
     causalTimingEpoch_ = causalSpan_ = causalHop_ = 0; causalTimingFault_ = false;
     causalWorkCapacityExceededFrames_ = causalPriorWorkCapacityExceededFrames_ = 0;
@@ -1118,10 +1122,14 @@ public:
       result->declaredNoncoherentTrials += paths;
     }
     if (metrics.historyReset) {
+      result->coherentHistoryReset = true;
+      result->coherentResetReason = "causal_history_reset";
       coherent_->reset();cancelContinuations(*result,metrics.window.epoch,
         metrics.window.newestSequence,"causal_history_reset");
     }
     const auto fail = [&](const char* reason) {
+      result->coherentHistoryReset = true;
+      result->coherentResetReason = reason;
       coherent_->reset();cancelContinuations(*result,metrics.window.epoch,metrics.window.newestSequence,reason);
       result->causalMeasurements.clear(); result->reason = reason;
       if (dyadic) result->dyadicReason = reason;
@@ -1141,10 +1149,20 @@ public:
         input->complex->delay != powerMap.delay || input->complex->doppler != powerMap.doppler) {
       fail("phase_power_geometry_mismatch"); return;
     }
-    if (coherentConditioningIdentity_ != input->referenceConditioningIdentity) {
+    if (!coherentConditioningBound_) {
+      coherent_->reset();
+      coherentConditioningIdentity_ = input->referenceConditioningIdentity;
+      coherentConditioningBound_ = true;
+      if (!result->coherentHistoryReset) {
+        result->coherentHistoryReset = false;
+        result->coherentResetReason = "initial_conditioning_bind";
+      }
+    } else if (coherentConditioningIdentity_ != input->referenceConditioningIdentity) {
       // A valid pilot measures today's reference phase, but cannot certify
       // that a changed conditioning transfer function shares yesterday's CAF.
       // Keep NC history and admit this measured CPI as the new phase warmup.
+      result->coherentHistoryReset = true;
+      result->coherentResetReason = "causal_conditioning_identity_changed";
       coherent_->reset();
       cancelContinuations(*result,metrics.window.epoch,metrics.window.newestSequence,
         "causal_conditioning_identity_changed");
@@ -2170,6 +2188,8 @@ void writeIntegration(Writer& writer, const IntegrationMetrics& metrics) {
     writer.Key("production_qualified"); writer.Bool(false);
     writer.Key("available"); writer.Bool(coherentReady);
     writer.Key("reason"); writer.String(metrics.coherent->reason);
+    writer.Key("coherent_history_reset"); writer.Bool(metrics.coherent->coherentHistoryReset);
+    writer.Key("coherent_reset_reason"); writer.String(metrics.coherent->coherentResetReason);
     writer.Key("calibrated"); writer.Bool(false);
     writer.Key("processing_ms"); writer.Double(metrics.coherent->processingMs);
     writer.Key("pilot_coherence"); writer.Double(metrics.coherent->pilotCoherence);

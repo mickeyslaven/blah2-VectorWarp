@@ -62,10 +62,12 @@ function dependenciesFromCache(cache) {
   if (typeof cache !== 'string' || Buffer.byteLength(cache) > 262144)
     throw new Error('Invalid runtime-library inventory.');
   const result = {
-    Kraken: {state: 'unknown'}, RspDuo: {state: 'unknown'},
+    Kraken: {state: 'unknown'}, Cr8: {state: 'unknown'}, RspDuo: {state: 'unknown'},
     Usrp: {state: 'unknown'}, HackRF: {state: 'unknown'}
   };
   // The linker cache proves presence, not successful hardware initialization.
+  if (/^\s*libdlcr\.so(?:\.[\d.]+)?\s/m.test(cache))
+    result.Cr8 = {state: 'installed'};
   if (/^\s*libhackrf\.so(?:\.[\d.]+)?\s/m.test(cache))
     result.HackRF = {state: 'installed'};
   const sdrplay = /^\s*libsdrplay_api\.so\.(3\.15(?:\.\d+)?)\s/m.exec(cache);
@@ -93,12 +95,14 @@ function receiverStatusFromJson(text) {
   let report;
   try { report = JSON.parse(text); }
   catch (_) { throw new Error('Invalid receiver capability report.'); }
+  const required = ['Kraken', 'RspDuo', 'Usrp', 'HackRF'];
+  const allowed = new Set([...required, 'Cr8']);
   if (!report || typeof report !== 'object' || Array.isArray(report) ||
       Object.keys(report).some(key => !['schema', 'hardwareProbed', 'receivers'].includes(key)) || report.schema !== 1 ||
-      !Array.isArray(report.receivers) || report.receivers.length !== 4 ||
+      !Array.isArray(report.receivers) || report.receivers.length < required.length ||
+      report.receivers.length > allowed.size ||
       report.hardwareProbed !== false)
     throw new Error('Invalid receiver capability report.');
-  const allowed = new Set(['Kraken', 'RspDuo', 'Usrp', 'HackRF']);
   const receivers = {};
   for (const item of report.receivers) {
     if (!item || typeof item !== 'object' || Array.isArray(item) ||
@@ -115,7 +119,7 @@ function receiverStatusFromJson(text) {
       moduleLoadable: item.moduleLoadable, localBuildable: item.localBuildable === true,
       error: item.error};
   }
-  if (Object.keys(receivers).length !== allowed.size)
+  if (!required.every(type => Object.hasOwn(receivers, type)))
     throw new Error('Invalid receiver capability report.');
   return receivers;
 }

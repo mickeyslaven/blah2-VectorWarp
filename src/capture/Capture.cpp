@@ -14,7 +14,7 @@
 extern volatile sig_atomic_t STOP_SIGNAL;
 
 // constants
-const std::string Capture::VALID_TYPE[4] = {"RspDuo", "Usrp", "HackRF", "Kraken"};
+const std::string Capture::VALID_TYPE[5] = {"RspDuo", "Usrp", "HackRF", "Kraken", "Cr8"};
 
 // constructor
 Capture::Capture(std::string _type, uint32_t _fs, uint32_t _fc, std::string _path)
@@ -457,7 +457,7 @@ std::string Capture::status_json() const {
     document.AddMember("pairedCpiDropped", queue.discardedSamples, a);
     document.AddMember("pairedCpiTrailingSamples", queue.trailingSamples, a);
   }
-  if ((type == "RspDuo" || type == "Usrp" || type == "HackRF") &&
+  if ((type == "RspDuo" || type == "Usrp" || type == "HackRF" || type == "Cr8") &&
       receiverReady && device) {
     const auto receiptJson = blah2::receiver_startup_receipt(device);
     rapidjson::Document receipt;
@@ -504,6 +504,7 @@ blah2::ReceiverSource Capture::factory_source(const std::string& type,
     settings.saveIq = &saveIq;
     // Adapter constructors copy these strings during the synchronous call.
     std::string address, subdev, timingSource = "internal", antenna[2], serial[2], rspduoSerial;
+    std::string cr8Serial, cr8ClockSource = "internal";
     if (type == VALID_TYPE[0])
     {
         if (config.has_child("serial")) config["serial"] >> rspduoSerial;
@@ -544,6 +545,29 @@ blah2::ReceiverSource Capture::factory_source(const std::string& type,
         config["amp_enable"][i] >> ampEnable;
         settings.ampEnable[i] = ampEnable;
       }
+    }
+    else if (type == VALID_TYPE[4])
+    {
+      if (config.has_child("serial")) config["serial"] >> cr8Serial;
+      if (config.has_child("cr8")) {
+        const auto cr8 = config["cr8"];
+        if (cr8.has_child("clock_source")) cr8["clock_source"] >> cr8ClockSource;
+        if (cr8.has_child("gain_lna") && cr8.has_child("gain_mixer") &&
+            cr8.has_child("gain_vga")) {
+          settings.cr8UseStageGains = 1;
+          cr8["gain_lna"] >> settings.cr8GainLna;
+          cr8["gain_mixer"] >> settings.cr8GainMixer;
+          cr8["gain_vga"] >> settings.cr8GainVga;
+        } else if (cr8.has_child("gain")) {
+          settings.cr8UseStageGains = 0;
+          cr8["gain"] >> settings.cr8Gain;
+        }
+        if (cr8.has_child("callback_buffer_samples")) {
+          cr8["callback_buffer_samples"] >> settings.cr8CallbackSamples;
+        }
+      }
+      settings.cr8Serial = cr8Serial.c_str();
+      settings.cr8ClockSource = cr8ClockSource.c_str();
     }
     return blah2::load_receiver(type, settings);
 }

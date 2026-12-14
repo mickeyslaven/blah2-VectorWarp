@@ -9,8 +9,9 @@ const {evaluateKrakenArray} = require('./kraken-array');
 const geometry = require('../html/js/kraken_geometry');
 const {applyDeviceProfile, normalizeKrakenChannels} = require('../html/js/config_ui');
 const clone = value => JSON.parse(JSON.stringify(value));
-function fixture(count = 5, reference = 2) {
-  const config = applyDeviceProfile(setupDefaults(), getDeviceProfiles()[0]);
+function fixture(count = 5, reference = 2, receiverType = 'Kraken') {
+  const profile = getDeviceProfiles().find(item => item.type === receiverType);
+  const config = applyDeviceProfile(setupDefaults(), profile);
   const device = config.capture.device;
   device.channel_count = count; device.reference_channel = reference;
   device.surveillance_channels = Array.from({length: count}, (_, i) => i).filter(i => i !== reference);
@@ -39,13 +40,25 @@ for (const shape of ['cross', 'regular_polygon', 'ula', 'custom']) {
 }
 for (let count = 2; count <= 8; count++) {
   for (let reference = 0; reference < count; reference++) {
-    const config = fixture(count, reference);
-    assert.equal(validateConfig(config).valid, true, `${count} inputs, reference ${reference}`);
-    assert.equal(evaluateKrakenArray(config).bearingImplemented, false);
-    delete config.capture.device.array_geometry;
-    assert.equal(validateConfig(config).valid, true, 'Legacy geometry omission');
-    config.capture.device.array_geometry = geometry.emptyRecord(count);
-    assert.equal(validateConfig(config).valid, true, 'Incomplete metadata must allow passive radar');
+    if (count <= 5) {
+      const config = fixture(count, reference, 'Kraken');
+      assert.equal(validateConfig(config).valid, true, `Kraken ${count} inputs, reference ${reference}`);
+      assert.equal(evaluateKrakenArray(config).bearingImplemented, false);
+      delete config.capture.device.array_geometry;
+      assert.equal(validateConfig(config).valid, true, 'Legacy geometry omission');
+      config.capture.device.array_geometry = geometry.emptyRecord(count);
+      assert.equal(validateConfig(config).valid, true, 'Incomplete metadata must allow passive radar');
+    } else if (reference === 0) {
+      assert.equal(validateConfig(fixture(count, reference, 'Kraken')).valid, false,
+        `Kraken ${count} inputs must be rejected`);
+    }
+    const cr8Config = fixture(count, reference, 'Cr8');
+    assert.equal(validateConfig(cr8Config).valid, true, `CR-8 ${count} inputs, reference ${reference}`);
+    assert.equal(evaluateKrakenArray(cr8Config).bearingImplemented, false);
+    delete cr8Config.capture.device.array_geometry;
+    assert.equal(validateConfig(cr8Config).valid, true, 'CR-8 legacy geometry omission');
+    cr8Config.capture.device.array_geometry = geometry.emptyRecord(count);
+    assert.equal(validateConfig(cr8Config).valid, true, 'CR-8 incomplete metadata must allow passive radar');
   }
 }
 for (const mutate of [

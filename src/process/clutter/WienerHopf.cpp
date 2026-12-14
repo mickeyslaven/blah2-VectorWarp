@@ -596,3 +596,8 @@ bool WienerHopf::process(const PreparedReference& reference, IqData* surveillanc
 }
 WienerHopf::FilteredView WienerHopf::filtered_view() const { return impl_->filtered_view(); }
 WienerHopf::ClutterMetrics WienerHopf::last_metrics() const { return impl_->lastMetrics; }
+std::vector<std::complex<double>> WienerHopf::last_weights() const {
+  std::vector<std::complex<double>> out(impl_->weights.n_elem);
+  std::copy_n(impl_->weights.memptr(), out.size(), out.data());
+  return out;
+}

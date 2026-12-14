@@ -46,6 +46,7 @@ const {buildArrayCalibrationStatus} = require('./array-calibration-status.js');
 const {diagnoseUpstreamArrayChannels} = require('./array-channel-health.js');
 const {createTrackerForwarder} = require('./tracker-forward.js');
 const {buildObservationBundle} = require('./radar-observation-bundle.js');
+const {buildCoherentCandidatesBundle} = require('./coherent-multisite-fuser.js');
 const {createEvidenceStatisticsLanes, provisionalTimingFrame,
   defaultProvisionalEvidenceStatisticsPath, compactAssociationPass,
   federationAssociationPassTransport} =
@@ -772,7 +773,7 @@ app.use((req, res, next) => {
   if (!localRadar && ['/api/association/passes', '/api/live-scorecard',
     '/api/live-scorecard/provisional', '/api/live-scorecard/association-basis',
     '/api/live-aircraft-associations', '/api/suspicious-track-ledger',
-    '/api/radar/coverage', '/api/processor/status', '/capture/request',
+    '/api/radar/coverage', '/api/radar/coherent-candidates', '/api/processor/status', '/capture/request',
     '/capture/toggle', '/capture/pause'].includes(req.path))
     return res.status(409).json({available: false, node_role: 'coordinator',
       reason: 'This node coordinates radar nodes; select a connected radar node.',
@@ -783,7 +784,7 @@ app.use((req, res, next) => {
     return res.status(503).json({available: false, data: [],
       reason: presentationUnavailableReason});
   if ((gainPublicationBlocked || retiredPublicationError) && ['/api/map', '/api/radar/frame', '/api/detection', '/api/tracker',
-    '/api/radar/observations',
+    '/api/radar/observations', '/api/radar/coherent-candidates',
     '/api/illuminators/live',
     '/api/tracker/native', '/api/bearing', '/api/locations', '/api/iqdata'].includes(req.path))
     return res.status(503).json({available: false, data: [],
@@ -795,6 +796,13 @@ app.get('/api/radar/observations', (_req, res) => {
     nodeId: federationNodeId, serverSessionId: serverId,
     configRevision: startupDocument.revision, config, illuminatorFrames,
     primaryTracks: radarSession.products.tracker}));
+});
+app.get('/api/radar/coherent-candidates', (_req, res) => {
+  res.set('X-VectorWarp-Node-Id', federationNodeId).json(buildCoherentCandidatesBundle({
+    nodeId: federationNodeId, serverSessionId: serverId,
+    configRevision: startupDocument.revision, config, illuminatorFrames,
+    primaryDetections: radarSession.products.detection,
+    primaryBearing: radarSession.products.bearing}));
 });
 
 function configFileWritable() {
@@ -2830,6 +2838,7 @@ async function shutdownServer(signalName) {
   provisionalEvidenceStatistics?.close();
   multiIlluminatorEvidence?.close();
   oprsEventRecorder.close();
+  nodeFederation?.stop?.();
   gainMonitor.stop();
   try { adsbSource?.stop?.(); } catch (_) {}
   try { remoteIdSource?.stop?.(); } catch (_) {}

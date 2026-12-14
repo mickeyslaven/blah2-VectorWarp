@@ -17,14 +17,14 @@ MAX_RECEIPTS = 1024
 WORKERS = {"worker": ("blah2-gpu-worker",)}
 MODULES = {"portable": ("blah2-gpu-vulkan.so", 4),
            "wideband": ("blah2-gpu-wideband-vulkan.so", 1),
-           "resident": ("blah2-gpu-resident-vulkan.so", 21)}
+           "resident": ("blah2-gpu-resident-vulkan.so", 22)}
 FACTORIES = {
     "portable": {"blah2_gpu_create": (4, ""),
                  "blah2_gpu_driver_status": (4, "--driver-status"),
                  "blah2_gpu_create_coherent": (7, "--coherent-v1")},
     "wideband": {"blah2_gpu_create_wideband": (1, "--wideband-v1")},
-    "resident": {"blah2_gpu_create_resident": (21, "--resident-v5"),
-                 "blah2_gpu_create_shared_source": (21, "--resident-source-v1"),
+    "resident": {"blah2_gpu_create_resident": (22, "--resident-v5"),
+                 "blah2_gpu_create_shared_source": (22, "--resident-source-v1"),
                  "blah2_gpu_create_temporal": (2, "--temporal-v1")},
 }
 

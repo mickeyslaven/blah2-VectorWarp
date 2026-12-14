@@ -34,7 +34,7 @@ function cleanupReplayProfileDependents(profile, {cleanupDisabledFeatureDependen
     const clutter = proc.clutter && typeof proc.clutter === 'object' ? proc.clutter : null;
     const clutterEnabled = clutter?.enable !== false;
     const fusionMode = proc.surveillance_fusion?.mode ?? 'noncoherent';
-    const coherentFusion = fusionMode === 'coherent_beam_bank' || fusionMode === 'noise_whitened_beam_bank';
+    const coherentFusion = fusionMode === 'coherent_beam_bank' || fusionMode === 'noise_whitened_beam_bank' || fusionMode === 'lcmv_beam_bank';
     const detectionEnabled = detection?.enable === true;
     if (!detectionEnabled) {
       if (tracker && tracker.enable === true) tracker.enable = false;

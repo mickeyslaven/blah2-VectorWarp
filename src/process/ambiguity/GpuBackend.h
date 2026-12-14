@@ -2,6 +2,8 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
@@ -115,4 +117,75 @@ inline std::string gpuDiagnosticString(const std::string& value) {
   return result + '"';
 }
 using GpuDriverStatus = std::string (*)(unsigned);
+
+// Central shipping-default helper for portable GPU/transport optimizations.
+// Explicit "=0" always disables and "=1" always enables (for paired A/B/B/A
+// verification); unset/empty uses `defaultOn`.
+inline bool shippingOptEnabled(const char* envName, bool defaultOn) noexcept {
+  if (!envName || !*envName) return defaultOn;
+  const char* v = std::getenv(envName);
+  if (!v || !*v) return defaultOn;
+  if (v[0] == '0' && v[1] == '\0') return false;
+  if (v[0] == '1' && v[1] == '\0') return true;
+  return defaultOn;
+}
+
+enum class ViterbiCertMode : uint8_t {
+  Disabled = 0,
+  Adaptive = 1,
+  Force = 2,
+};
+
+inline ViterbiCertMode shippingViterbiCertMode() noexcept {
+  const char* v = std::getenv("VW_OPT_VITERBI_CERT");
+  if (!v || !*v) return ViterbiCertMode::Adaptive;
+  if (v[0] == '0' && v[1] == '\0') return ViterbiCertMode::Disabled;
+  if (v[0] == '1' && v[1] == '\0') return ViterbiCertMode::Adaptive;
+  if (std::strcmp(v, "force") == 0) return ViterbiCertMode::Force;
+  return ViterbiCertMode::Adaptive;
+}
+
+// Causal per-lane adaptive selector for certified 2-pass Viterbi vs direct full
+// Viterbi, driven purely by prior-CPI fallback fraction with hysteresis (no MER
+// threshold). Resets cleanly on unlock / discontinuity / reset().
+struct ViterbiAdaptiveGate {
+  static constexpr uint32_t kReprobeInterval = 8u;
+  ViterbiCertMode mode = ViterbiCertMode::Adaptive;
+  bool bypassed = false;
+  uint32_t bypassStreak = 0u;
+  uint32_t certifiedCpis = 0u;
+  uint32_t bypassedCpis = 0u;
+
+  bool shouldUseCert() const noexcept {
+    if (mode == ViterbiCertMode::Disabled) return false;
+    if (mode == ViterbiCertMode::Force) return true;
+    return !bypassed || (bypassStreak >= kReprobeInterval);
+  }
+
+  void recordCertifiedCpi(uint64_t fallbackTiles, uint64_t totalTiles) noexcept {
+    ++certifiedCpis;
+    if (mode != ViterbiCertMode::Adaptive || totalTiles == 0u) return;
+    if (!bypassed) {
+      if (fallbackTiles * 10u > totalTiles) {
+        bypassed = true;
+        bypassStreak = 0u;
+      }
+    } else {
+      if (fallbackTiles * 20u <= totalTiles) {
+        bypassed = false;
+      }
+      bypassStreak = 0u;
+    }
+  }
+
+  void recordBypassedCpi() noexcept {
+    ++bypassedCpis;
+    ++bypassStreak;
+  }
+
+  void resetSelector() noexcept {
+    bypassed = false;
+    bypassStreak = 0u;
+  }
+};
 }

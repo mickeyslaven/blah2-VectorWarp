@@ -69,7 +69,7 @@ public:
   directRings.reserve(radar.size());
   for(size_t index=0;index<radar.size();++index){
    const auto& r=radar[index];const auto& source=config.lanes[index];
-   if(!r.coherent.enabled||!r.coherent.deviceSource||r.inputChannels!=config.channels||
+   if(!r.coherent.deviceSource||r.inputChannels!=config.channels||
       !source.decimation||!r.coherent.sourcePlan||r.coherent.sourceLane!=index||
       r.geometry.clutterSamples==0||r.coherent.captureSampleRateHz!=config.inputRateHz||
       r.sampleRate!=config.inputRateHz/source.decimation||r.reference.centreHz!=double(source.frequencyHz)||
@@ -219,5 +219,16 @@ public:
    if(!pipeline.prepareCapturedBound(nullptr,dest.bytes/16,{},&stamp)){pipeline.deferredPromote_={};pipeline.canonicalResetRequired_=true;return false;}
    pipeline.canonicalEndpoint_.stamp=stamp;return true;
   }catch(...){pipeline.deferredPromote_={};poisoned_=true;throw;}
+ }
+ bool prepareNonCanonicalLane(size_t index,ResidentFramePipeline& pipeline,const Stamp& stamp,ReferenceOutputs out){
+  if(&pipeline.context_!=context_.get()||!pipeline.deviceIngress_||pipeline.canonical_)
+   throw std::invalid_argument("Wideband non-canonical device lane owner differs");
+  pipeline.requireCaptured(true);
+  auto& dest=pipeline.work_->radarInput();
+  if(!covers(index,stamp))throw std::invalid_argument("Wideband device lane does not cover stamped CPI");
+  promoteWindow(index,dest,stamp);
+  try{
+   return pipeline.prepareCapturedBound(nullptr,dest.bytes/16,out,nullptr);
+  }catch(...){poisoned_=true;throw;}
  }
 };

@@ -238,6 +238,87 @@ function change(input, value, event = 'input') {
       assert.ok(target.querySelector('details'), `${type}: accepted receipt recovers after stale status`);
       assert.equal(target.querySelector('details').open, false, `${type}: recreated details start collapsed`);
     }
+    {
+      // End-to-end Dragon Labs CR-8 simulated startup/health UI status check.
+      saved = configurationForReceiver('Cr8');
+      await window.renderConfiguration();
+      const target = window.document.getElementById('receiver-startup');
+      assert.ok(target, 'Cr8: receiver-startup section mounts on live receiver config');
+      const cr8Receipt = {
+        schema: 'vectorwarp-cr8-startup-receipt-v1', receiver: 'Cr8', label: 'Dragon Labs CR-8',
+        backend: 'libdlcr',
+        notice: 'Dragon Labs CR-8 (8 channels) \u2014 experimental support. Please contact the VectorWarp developers if you encounter any issues.',
+        experimental: true, hardwareQualified: false, binding: 'cr8-host-preview',
+        serial: 'DLCR00004242', channels: saved.capture.device.channel_count || 8,
+        requestedFrequencyHz: saved.capture.fc, configuredSampleRateHz: saved.capture.fs,
+        headerDeclaredSampleRateHz: 12500000, sampleRateReadbackAvailable: false,
+        clockSource: saved.capture.device.cr8?.clock_source || 'internal',
+        coherentModeRequested: true, calibrationRequested: true, calibrationVerified: false,
+        calibrationCaveat: 'libdlcr calibration unverified', continuityAttested: false,
+        continuityCaveat: 'libdlcr drops hardcoded to zero', gainReadbackAvailable: false,
+        useStageGains: false, gain: saved.capture.device.cr8?.gain ?? 20,
+        callbackBufferSamples: 87040, devInfoAvailable: true,
+        hardwareVersion: {major: 1, minor: 0}, firmwareVersion: {major: 0, minor: 3, build: 7}};
+      const cr8Health = {
+        schema: 'vectorwarp-cr8-health-v1', receiver: 'Cr8', experimental: true,
+        hardwareQualified: false, running: true, callbacksReceived: 5,
+        samplesReceivedPerChannel: 435200, samplesPublishedPerChannel: 435200,
+        driverReportedDrops: 0, ringOverflows: 0, fifoOverflows: 0,
+        malformedCallbacks: 0, callbackExceptions: 0, retuneStaleDropped: 0,
+        discontinuities: 0, retunes: 0, resets: 0, currentEpoch: 1,
+        continuityAttested: false, calibrationVerified: false};
+      const cr8Status = {radar: 'receiving', processorFresh: true, processor: {
+        receiver: 'Cr8', input: 'live', state: 'live',
+        receiverStartup: cr8Receipt, receiverHealth: cr8Health}};
+      window.renderReceiverStartup(cr8Status, target);
+      assert.equal(target.querySelector('h3').textContent, 'Dragon Labs CR-8 startup (experimental)');
+      const msg = target.querySelector('[data-receiver-startup-message]').textContent;
+      assert.match(msg, /experimental, not hardware-qualified/);
+      assert.match(msg, /reported requested settings/);
+      assert.doesNotMatch(msg, /\baccepted\b/i);
+      assert.match(msg, /receiving radar frames/);
+      assert.equal(target.querySelector('[data-receiver-startup-mismatch]'), null);
+      const tableText = target.querySelector('[data-receiver-startup-table]').textContent;
+      assert.match(tableText, /DLCR00004242/);
+      assert.match(tableText, /HW 1\.0 \/ FW 0\.3\.7/);
+      assert.match(tableText, /Gain index/);
+      assert.match(tableText, /overall index \d+/);
+      assert.doesNotMatch(tableText, /\bdB\b/i);
+      assert.match(tableText, /callbacks=5/);
+      const noteText = target.querySelector('[data-receiver-startup-note]').textContent;
+      assert.match(noteText, /Dragon Labs CR-8 \(8 channels\) — experimental support\./);
+      assert.match(noteText, /Please contact the VectorWarp developers if you encounter any issues\./);
+      // Pre-start status with receiverHealth.running === false and stage gain indices (no dB).
+      const cr8StageReceipt = {
+        ...cr8Receipt, useStageGains: true, gainLna: 10, gainMixer: 8, gainVga: 6};
+      delete cr8StageReceipt.gain;
+      const cr8PreStartStatus = {radar: 'no-data', processorFresh: true, processor: {
+        receiver: 'Cr8', input: 'live', state: 'live',
+        receiverStartup: cr8StageReceipt,
+        receiverHealth: {...cr8Health, running: false, callbacksReceived: 0,
+          samplesReceivedPerChannel: 0, samplesPublishedPerChannel: 0}}};
+      window.renderReceiverStartup(cr8PreStartStatus, target);
+      const preStartMsg = target.querySelector('[data-receiver-startup-message]').textContent;
+      assert.match(preStartMsg, /reported requested settings \(stream not running\)/);
+      assert.match(preStartMsg, /waiting for radar frames/);
+      assert.doesNotMatch(preStartMsg, /\baccepted\b/i);
+      const preStartTable = target.querySelector('[data-receiver-startup-table]').textContent;
+      assert.match(preStartTable, /LNA index 10 \/ Mixer index 8 \/ VGA index 6/);
+      assert.doesNotMatch(preStartTable, /\bdB\b/i);
+      assert.match(preStartTable, /running=no/);
+      // Mismatch detection + absent receipt / replay / error fallback.
+      window.renderReceiverStartup({...cr8Status, processor: {...cr8Status.processor,
+        receiverStartup: {...cr8Receipt, requestedFrequencyHz: saved.capture.fc + 1000}}}, target);
+      assert.ok(target.querySelector('[data-receiver-startup-mismatch]'));
+      window.renderReceiverStartup({...cr8Status, processor: {...cr8Status.processor,
+        receiverStartup: undefined}}, target);
+      assert.match(target.querySelector('[data-receiver-startup-message]').textContent, /experimental support/i);
+      assert.equal(target.querySelector('details'), null);
+      window.renderReceiverStartup({...cr8Status, processor: {...cr8Status.processor,
+        input: 'replay', receiverStartup: undefined}}, target);
+      assert.equal(target.querySelector('[data-receiver-startup-message]').textContent,
+        'No current Dragon Labs CR-8 status. Saved settings apply at startup.');
+    }
     saved = originalSaved;
     await window.renderConfiguration();
     await window.validateActiveConfiguration();
@@ -445,10 +526,16 @@ function change(input, value, event = 'input') {
     change(window.document.querySelector('.geometry-preset-counts select'), '8', 'change');
     window.document.querySelector('.geometry-preset-grid button').click();
     assert.equal(window.document.querySelectorAll('.geometry-channel-map button').length, 8);
+    assert.equal(await window.validateActiveConfiguration(), false,
+      'KrakenSDR must reject an 8-channel layout');
+    assert.match(window.document.getElementById('config-message').textContent, /at most 5/);
+    change(window.document.querySelector('.geometry-preset-counts select'), '4', 'change');
+    window.document.querySelector('.geometry-preset-grid button').click();
+    assert.equal(window.document.querySelectorAll('.geometry-channel-map button').length, 4);
     assert.equal(await window.validateActiveConfiguration(), true,
       window.document.getElementById('config-message').textContent);
     await window.saveConfiguration();
-    assert.equal(saved.capture.device.channel_count, 8);
+    assert.equal(saved.capture.device.channel_count, 4);
     assert.equal(saved.process.data.cpi, .25, 'The one frame setting writes the processor CPI');
     change(query('process.performance.fft_threads').querySelector('select'), '2', 'change');
     assert.equal(await window.validateActiveConfiguration(), true);
@@ -462,6 +549,18 @@ function change(input, value, event = 'input') {
       assert.deepEqual(key.split('.').reduce((item, part) => item?.[part], saved), value,
         `Hidden compatibility setting ${key} must survive browser saves`);
     assert.equal(saved.capture.device.heimdall.control_port, 8092);
+    const savedKraken = clone(saved);
+    window.switchDevice('Cr8');
+    change(window.document.querySelector('.geometry-preset-counts select'), '8', 'change');
+    window.document.querySelector('.geometry-preset-grid button').click();
+    assert.equal(window.document.querySelectorAll('.geometry-channel-map button').length, 8);
+    assert.equal(await window.validateActiveConfiguration(), true,
+      'Dragon Labs CR-8 accepts 8-channel array layouts: ' +
+      window.document.getElementById('config-message').textContent);
+    await window.saveConfiguration();
+    assert.equal(saved.capture.device.type, 'Cr8');
+    assert.equal(saved.capture.device.channel_count, 8);
+    saved = savedKraken;
     window.switchDevice('RspDuo');
     assert.equal(query('capture.device.type').querySelector('select').selectedOptions[0].textContent,
       'SDRplay RSPduo');
@@ -521,12 +620,12 @@ function change(input, value, event = 'input') {
       for (const key of ['gain', 'gainReduction', 'gain_lna', 'gain_vga', 'serial', 'antenna', 'amp_enable']) {
         const field = query(`capture.device.${key}`);
         if (!field) continue;
-        if (profile.type === 'RspDuo' && key === 'serial') {
+        if ((profile.type === 'RspDuo' || profile.type === 'Cr8') && key === 'serial') {
           const serial = field.querySelector('input');
-          assert.equal(serial.value, '', 'An unselected RSPduo has no serial restriction');
-          assert.equal(serial.required, false, 'The serial is optional when one RSPduo is connected');
+          assert.equal(serial.value, '', `An unselected ${profile.type} has no serial restriction`);
+          assert.equal(serial.required, false, `The serial is optional when one ${profile.type} is connected`);
           assert.equal(field.querySelector('.array-inputs'), null,
-            'One RSPduo serial identifies the device containing both tuner roles');
+            `One ${profile.type} serial identifies the receiver unit`);
           continue;
         }
         assert.deepEqual([...field.querySelectorAll('.array-inputs label > span')].map(label => label.textContent),
@@ -535,7 +634,7 @@ function change(input, value, event = 'input') {
       }
       assert.equal(window.document.querySelectorAll('#settings-panel-capture .site-settings select').length, 2);
       assert.equal(window.document.querySelectorAll('#settings-panel-capture [data-site-action=add]').length, 2);
-      if (profile.type !== 'Kraken') assert.ok(query('process.reference_synthesis.mode'),
+      if (!['Kraken', 'Cr8'].includes(profile.type)) assert.ok(query('process.reference_synthesis.mode'),
         'Incompatible saved intent remains editable for explicit repair');
     }
       // A background revision check must not recreate a clean editor while an

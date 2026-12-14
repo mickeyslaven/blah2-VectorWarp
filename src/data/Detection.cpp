@@ -66,11 +66,24 @@ size_t Detection::get_nDetections()
 
 bool Detection::valid_evidence(const Evidence& value)
 {
-  if (!value.newestSequence || (value.depth != 1 && value.depth != 2 &&
-      value.depth != 4 && value.depth != 8) || value.newestSequence != value.sequences[0]) return false;
+  if (!value.newestSequence || value.newestSequence != value.sequences[0]) return false;
+  if (value.bank >= 5 && value.bank <= 7) {
+    // Phase-coherent continuation/cue evidence (banks 5..7 -> nominal depth 2/4/8)
+    // carries only the genuinely active contributing sequences (newest-first,
+    // strictly descending) and may have sparse interior gaps when CPIs were censored.
+    const uint8_t nominalDepth = uint8_t(2u << (value.bank - 5u));
+    if (value.depth < 1 || value.depth > nominalDepth) return false;
+    for (uint8_t i = 1; i < value.depth; ++i)
+      if (!value.sequences[i] || value.sequences[i] >= value.sequences[i - 1])
+        return false;
+    for (uint8_t i = value.depth; i < value.sequences.size(); ++i)
+      if (value.sequences[i] != 0) return false;
+    return true;
+  }
+  if (value.depth != 1 && value.depth != 2 && value.depth != 4 && value.depth != 8) return false;
   for (uint8_t i = 1; i < value.depth; ++i)
-    if (!value.sequences[i] || value.sequences[i]>=value.sequences[i-1] ||
-        value.sequences[i-1] - value.sequences[i] != 1) return false;
+    if (!value.sequences[i] || value.sequences[i] >= value.sequences[i - 1] ||
+        value.sequences[i - 1] - value.sequences[i] != 1) return false;
   return true;
 }
 

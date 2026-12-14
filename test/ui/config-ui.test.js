@@ -81,10 +81,10 @@ for (const profile of getDeviceProfiles()) {
   assert.equal(changed.capture.device.type, profile.type);
   assert.equal(changed.capture.fs, profile.sampleRate);
   assert.deepEqual(changed.process, base.process, 'Receiver selection preserves radar intent');
-  assert.equal(validateConfig(changed, base).valid, profile.type === 'Kraken',
+  assert.equal(validateConfig(changed, base).valid, profile.type === 'Kraken' || profile.type === 'Cr8',
     'Incompatible existing array input roles must remain visible for repair: ' + profile.type);
   const features = receiverFeatureCapabilities(profile.type, getDeviceProfiles());
-  assert.equal(Boolean(features.coherentArray), profile.type === 'Kraken');
+  assert.equal(Boolean(features.coherentArray), profile.type === 'Kraken' || profile.type === 'Cr8');
   if (['Usrp', 'RspDuo', 'HackRF'].includes(profile.type))
     assert.equal(features.residentIntegration, true,
       `${profile.type} must not inherit the Kraken-only beamforming gate for two-CPI integration`);
@@ -199,7 +199,7 @@ assert.doesNotMatch(synchronizedMessage, /Radar restarted/);
 const synchronizedDetails = receiverSaveDetails({receiverSync: {receiverType: 'Kraken', status: 'synchronized'}});
 assert.match(synchronizedDetails, /accepted the command.*reported matching settings/);
 assert.match(synchronizedDetails, /serial order.*calibration.*not independently checked/);
-for (const receiverType of ['Kraken', 'Usrp', 'RspDuo', 'HackRF']) {
+for (const receiverType of ['Kraken', 'Cr8', 'Usrp', 'RspDuo', 'HackRF']) {
   const result = {receiverSync: {receiverType, status: 'not-required'}};
   const message = receiverSaveMessage(result, true);
   assert.equal(message, 'Settings saved. Radar restarted; new frames received.');

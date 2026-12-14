@@ -1,4 +1,5 @@
 #include "Map.h"
+#include <utility>
 #include "JsonArrayFile.h"
 #include "data/meta/Constants.h"
 #include <iostream>
@@ -30,7 +31,18 @@ Map<T>::Map(uint32_t _nRows, uint32_t _nCols)
   maxPower = 0;
   // Fused maps are created for every lane on every CPI. Move the complete row
   // allocation into place instead of copy-allocating every row and cell twice.
-  data = std::vector<std::vector<T>>(nRows, std::vector<T>(nCols, {1}));
+  data = Rows(nRows, std::vector<T>(nCols, {1}));
+}
+
+template <class T>
+Map<T>::Map(const Map& model, Rows&& rows)
+  : nRows(model.nRows), nCols(model.nCols), data(std::move(rows)),
+    delay(model.delay), doppler(model.doppler),
+    noisePower(model.noisePower), maxPower(model.maxPower)
+{
+  if (data.size() != nRows || std::any_of(data.begin(), data.end(),
+        [this](const auto& row) { return row.size() != nCols; }))
+    throw std::invalid_argument("Adopted map geometry differs");
 }
 
 template <class T>
@@ -440,12 +452,29 @@ void Map<T>::set_metrics(const std::vector<uint8_t>& validCells)
   if (!validCells.empty() && validCells.size() != uint64_t(nRows) * nCols)
     throw std::invalid_argument("Radar map validity dimensions differ");
   MetricAccumulator metrics;
-  for (uint32_t i = 0; i < nRows; i++)
+  if (validCells.empty())
   {
-    for (uint32_t j = 0; j < nCols; j++)
+    for (uint32_t i = 0; i < nRows; i++)
     {
-      if (!validCells.empty() && !validCells[uint64_t(i) * nCols + j]) continue;
-      metrics.add(data[i][j]);
+      const T* row = data[i].data();
+      for (uint32_t j = 0; j < nCols; j++)
+      {
+        metrics.add(row[j]);
+      }
+    }
+  }
+  else
+  {
+    const uint8_t* mask = validCells.data();
+    for (uint32_t i = 0; i < nRows; i++)
+    {
+      const T* row = data[i].data();
+      const uint8_t* maskRow = mask + uint64_t(i) * nCols;
+      for (uint32_t j = 0; j < nCols; j++)
+      {
+        if (!maskRow[j]) continue;
+        metrics.add(row[j]);
+      }
     }
   }
   // An unavailable bank has no noise estimate, not a measured zero-power

@@ -2062,4 +2062,193 @@ TEST_CASE("normalized innovation gate controls probability and gate volume")
   REQUIRE_FALSE(singular.valid); REQUIRE_FALSE(singular.accepted);
 }
 
+TEST_CASE("temporal evidence host optimization preserves bitwise-identical banks, amplitudes, motion, and lineage",
+    "[temporal][bitwise]")
+{
+  using Engine = blah2::integration::TemporalEvidence;
+  using Metrics = Map<std::complex<double>>::MetricAccumulator;
+  const auto sameBits = [](double a, double b) {
+    return std::memcmp(&a, &b, sizeof(double)) == 0;
+  };
+  const auto sameComplexBits = [&](std::complex<double> a, std::complex<double> b) {
+    return sameBits(a.real(), b.real()) && sameBits(a.imag(), b.imag());
+  };
+
+  blah2::utility::FixedExecutor executor(4);
+  const blah2::integration::EvidenceWorkBudget parallelBudget{
+    std::chrono::steady_clock::time_point::max(), nullptr, &executor};
+
+  uint64_t verifiedCells = 0;
+  for (uint32_t maxCpis : {2u, 4u, 8u})
+  for (bool beamGated : {false, true})
+  for (double drift : {0.0, -0.15})
+  for (bool domainEnabled : {false, true})
+  for (bool realPower : {false, true})
+  {
+    Engine::Config cfg;
+    cfg.maximumCpis = maxCpis;
+    cfg.delayMotionBins = 2;
+    cfg.dopplerMotionBins = 3;
+    cfg.delayDriftPerHz = drift;
+    if (beamGated) { cfg.beamCount = 6; cfg.beamTolerance = 1; }
+    if (domainEnabled) { cfg.sourceDomain = {true, 2, 1.5}; }
+
+    Engine serialEngine(cfg), parallelEngine(cfg);
+    constexpr uint32_t rows = 11, cols = 21;
+    std::mt19937_64 rng(9001ULL + maxCpis * 101ULL + (beamGated ? 17 : 0) +
+      (drift != 0 ? 31 : 0) + (domainEnabled ? 53 : 0) + (realPower ? 71 : 0));
+    std::normal_distribution<double> nd(0.0, 1.0);
+
+    for (uint64_t seq = 1; seq <= maxCpis + 1; ++seq)
+    {
+      auto frame = map(rows, cols);
+      std::vector<uint32_t> beams(uint64_t(rows) * cols, 0);
+      for (uint32_t r = 0; r < rows; ++r)
+        for (uint32_t c = 0; c < cols; ++c) {
+          if (realPower) {
+            double p = 0.0;
+            if ((r + c + seq) % 19 == 0) p = -0.0;
+            else if ((r + c + seq) % 23 == 0) p = 1e-315;
+            else if ((r + c + seq) % 29 == 0) p = 1.0; // create ties across paths
+            else { const double x = nd(rng); p = x * x; }
+            frame.data[r][c] = {p, 0.0};
+          } else {
+            if ((r + c + seq) % 29 == 0) frame.data[r][c] = {1.0, 0.0};
+            else frame.data[r][c] = {nd(rng), nd(rng)};
+          }
+          // Include 0 (unknown) and wrap-around beams 1..6.
+          beams[uint64_t(r) * cols + c] = uint32_t((seq + r * 2 + c) % 7);
+        }
+
+      const auto inputMode = realPower ? Engine::Input::realPower : Engine::Input::complexAmplitude;
+      const auto actual = serialEngine.process(frame, 42, seq, nullptr,
+        beamGated ? &beams : nullptr, inputMode);
+      const auto parActual = parallelEngine.process(frame, 42, seq, &parallelBudget,
+        beamGated ? &beams : nullptr, inputMode);
+
+      // Parallel and serial must be 100% bitwise identical.
+      REQUIRE(sameBits(actual.map->noisePower, parActual.map->noisePower));
+      REQUIRE(sameBits(actual.map->maxPower, parActual.map->maxPower));
+      REQUIRE(actual.selectedBank == parActual.selectedBank);
+      for (uint32_t r = 0; r < rows; ++r)
+        for (uint32_t c = 0; c < cols; ++c)
+          REQUIRE(sameComplexBits(actual.map->data[r][c], parActual.map->data[r][c]));
+
+      // Independently compute the scalar oracle via auditPath for every cell & bank.
+      Metrics expectedSelectedMetrics;
+      std::array<Metrics, 4> expectedBankMetrics{};
+      for (uint32_t r = 0; r < rows; ++r)
+      {
+        for (uint32_t c = 0; c < cols; ++c)
+        {
+          const uint64_t cell = uint64_t(r) * cols + c;
+          const double curPower = realPower ? frame.data[r][c].real() : std::norm(frame.data[r][c]);
+          double expectedSelected = curPower;
+          uint8_t expectedBank = 0;
+          std::array<double, 4> bankLevels{};
+
+          // Bank 0: baseline2
+          if (actual.banks[0].ready)
+          {
+            const auto& b0 = actual.banks[0];
+            const auto& pb0 = parActual.banks[0];
+            const auto audit = serialEngine.auditPath(cell, 2, 0, 0, true);
+            // Note: baseline2 checks compatible(cell, 1, cell) — age 0 is not domain-gated in baseline2
+            // when sourceDomain checks older cell (which is also cell), so audit matches exactly.
+            const bool expectedValid = audit.valid;
+            const double expectedPower = expectedValid ?
+              0.5 * (audit.samples[0] + audit.samples[1]) : 0.0;
+            const std::complex<double> expectedAmp{std::sqrt(std::max(0.0, expectedPower)), 0.0};
+            const bool actualValid = b0.validCells.empty() || b0.validCells[cell] != 0;
+            REQUIRE(actualValid == expectedValid);
+            REQUIRE(sameBits(b0.detectorPower[cell], expectedPower));
+            REQUIRE(sameComplexBits(b0.map->data[r][c], expectedAmp));
+            REQUIRE(b0.motion[cell].delay == 0);
+            REQUIRE(b0.motion[cell].doppler == 0);
+            REQUIRE(sameBits(pb0.detectorPower[cell], expectedPower));
+            REQUIRE(sameComplexBits(pb0.map->data[r][c], expectedAmp));
+            bankLevels[0] = Metrics::level(expectedAmp);
+            if (expectedValid) expectedBankMetrics[0].addLevel(bankLevels[0]);
+            expectedSelected = std::max(0.0, expectedPower);
+            expectedBank = 1;
+          }
+
+          // Banks 1..3: motion2, motion4, motion8
+          for (size_t bIdx = 1; bIdx < actual.banks.size(); ++bIdx)
+          {
+            const auto& bank = actual.banks[bIdx];
+            const auto& pbank = parActual.banks[bIdx];
+            REQUIRE(bank.ready == pbank.ready);
+            if (!bank.ready) continue;
+            double bestMean = -1.0;
+            blah2::integration::EvidenceMotion bestMotion{};
+            for (int dr = -int(cfg.dopplerMotionBins); dr <= int(cfg.dopplerMotionBins); ++dr)
+              for (int dc = -int(cfg.delayMotionBins); dc <= int(cfg.delayMotionBins); ++dc) {
+                const auto audit = serialEngine.auditPath(cell, bank.depth, dr, dc, false);
+                if (audit.valid && track_before_detect::temporalPathBetter(audit.mean, bestMean, false)) {
+                  bestMean = audit.mean;
+                  bestMotion = {int8_t(dc), int8_t(dr)};
+                }
+              }
+            const bool expectedValid = bestMean >= 0.0;
+            const double expectedPower = expectedValid ? bestMean : 0.0;
+            const std::complex<double> expectedAmp{std::sqrt(std::max(0.0, expectedPower)), 0.0};
+            const bool actualValid = bank.validCells.empty() || bank.validCells[cell] != 0;
+            REQUIRE(actualValid == expectedValid);
+            REQUIRE(sameBits(bank.detectorPower[cell], expectedPower));
+            REQUIRE(sameComplexBits(bank.map->data[r][c], expectedAmp));
+            REQUIRE(bank.motion[cell].delay == bestMotion.delay);
+            REQUIRE(bank.motion[cell].doppler == bestMotion.doppler);
+            REQUIRE(sameBits(pbank.detectorPower[cell], expectedPower));
+            REQUIRE(sameComplexBits(pbank.map->data[r][c], expectedAmp));
+            REQUIRE(pbank.motion[cell].delay == bestMotion.delay);
+            REQUIRE(pbank.motion[cell].doppler == bestMotion.doppler);
+            const auto lin = bank.lineageAt(cell);
+            if (expectedValid) {
+              REQUIRE(lin.epoch == 42);
+              REQUIRE(lin.newestSequence == seq);
+              REQUIRE(lin.depth == bank.depth);
+              REQUIRE(lin.delayMotion == bestMotion.delay);
+              REQUIRE(lin.dopplerMotion == bestMotion.doppler);
+              for (uint32_t age = 0; age < bank.depth; ++age)
+                REQUIRE(lin.sequences[age] == seq - age);
+              bankLevels[bIdx] = Metrics::level(expectedAmp);
+              expectedBankMetrics[bIdx].addLevel(bankLevels[bIdx]);
+            } else {
+              REQUIRE(lin.depth == 0);
+            }
+            if (expectedPower > expectedSelected) {
+              expectedSelected = expectedPower;
+              expectedBank = uint8_t(bIdx + 1);
+            }
+          }
+
+          const std::complex<double> expectedSelectedAmp{
+            std::sqrt(std::max(0.0, expectedSelected)), 0.0};
+          REQUIRE(actual.selectedBank[cell] == expectedBank);
+          REQUIRE(sameComplexBits(actual.map->data[r][c], expectedSelectedAmp));
+          const double selLevel = expectedBank ? bankLevels[expectedBank - 1] :
+            Metrics::level(expectedSelectedAmp);
+          expectedSelectedMetrics.addLevel(selLevel);
+          ++verifiedCells;
+        }
+      }
+
+      Map<std::complex<double>> metricScratch(1, 1);
+      expectedSelectedMetrics.apply(metricScratch);
+      REQUIRE(sameBits(actual.map->noisePower, metricScratch.noisePower));
+      REQUIRE(sameBits(actual.map->maxPower, metricScratch.maxPower));
+      for (size_t bIdx = 0; bIdx < actual.banks.size(); ++bIdx) {
+        if (!actual.banks[bIdx].ready) continue;
+        expectedBankMetrics[bIdx].apply(metricScratch);
+        REQUIRE(sameBits(actual.banks[bIdx].map->noisePower, metricScratch.noisePower));
+        REQUIRE(sameBits(actual.banks[bIdx].map->maxPower, metricScratch.maxPower));
+        REQUIRE(sameBits(parActual.banks[bIdx].map->noisePower, metricScratch.noisePower));
+        REQUIRE(sameBits(parActual.banks[bIdx].map->maxPower, metricScratch.maxPower));
+      }
+    }
+  }
+  REQUIRE(verifiedCells > 40000);
+}
+
 } // namespace

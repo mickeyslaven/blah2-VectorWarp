@@ -372,19 +372,21 @@
       });
       panel.append(title, makeLabel('Role', role, 'Array antennas participate in bearing; surveillance-only channels do not.'),
         makeLabel('Antenna label', labelInput), coordinates);
-      const gains = config.capture.device.heimdall?.channel_gains;
-      const automatic = config.capture.device.heimdall?.gain_control !== 'fixed';
-      const gain = document.createElement('input'); gain.type = 'number'; gain.min = '0'; gain.max = '50'; gain.step = '.1';
-      gain.value = Array.isArray(gains) && Number.isFinite(gains[selected]) ? gains[selected] : '';
-      gain.disabled = automatic || !canEdit();
-      gain.dataset.originalDisabled = String(gain.disabled);
-      gain.addEventListener('input', () => {
-        const vector = Array.isArray(config.capture.device.heimdall.channel_gains) ?
-          [...config.capture.device.heimdall.channel_gains] : Array.from({length: device.channel_count}, () => 0);
-        vector[selected] = Number(gain.value); config.capture.device.heimdall.channel_gains = vector; changed(false);
-      });
-      panel.appendChild(makeLabel(automatic ? 'Gain selected automatically' : 'Manual gain (dB)', gain,
-        automatic ? 'Change Gain to Manual to edit this channel.' : 'Applied to this tuner after save and restart.'));
+      if (config.capture?.device?.type === 'Kraken') {
+        const gains = config.capture.device.heimdall?.channel_gains;
+        const automatic = config.capture.device.heimdall?.gain_control !== 'fixed';
+        const gain = document.createElement('input'); gain.type = 'number'; gain.min = '0'; gain.max = '50'; gain.step = '.1';
+        gain.value = Array.isArray(gains) && Number.isFinite(gains[selected]) ? gains[selected] : '';
+        gain.disabled = automatic || !canEdit();
+        gain.dataset.originalDisabled = String(gain.disabled);
+        gain.addEventListener('input', () => {
+          const vector = Array.isArray(config.capture.device.heimdall.channel_gains) ?
+            [...config.capture.device.heimdall.channel_gains] : Array.from({length: device.channel_count}, () => 0);
+          vector[selected] = Number(gain.value); config.capture.device.heimdall.channel_gains = vector; changed(false);
+        });
+        panel.appendChild(makeLabel(automatic ? 'Gain selected automatically' : 'Manual gain (dB)', gain,
+          automatic ? 'Change Gain to Manual to edit this channel.' : 'Applied to this tuner after save and restart.'));
+      }
     };
     positioned.forEach(element => {
       const channel = element.daq_channel;
@@ -560,7 +562,7 @@
       reference_synthesis:{...config.process?.reference_synthesis, mode:topology.referenceMode,
         channels:topology.referenceChannels}}};
     const device = config.capture.device;
-    const arrayEditable = topology.liveMchq || topology.coherentSurveillance;
+    const arrayEditable = topology.liveMchq || topology.liveArray || topology.coherentSurveillance;
     const section = document.createElement('details');
     section.className = 'config-group kraken-geometry';
     section.dataset.configGroup = prefix;

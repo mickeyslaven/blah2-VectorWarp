@@ -35,8 +35,16 @@ uint ceilDiv(uint v,uint by){return v/by+uint(v%by!=0u);}
 uint tilesPerBlock(){return ceilDiv(p.block,tile);}
 uint blocks(){return ceilDiv(p.n,p.block);}
 uint refineTiles(){return tilesPerBlock()*blocks();}
+void resetEstimator(){
+ for(uint j=0u;j<4u;++j)s[j]=0u;
+ wr(12u,vec2(0.0));
+ s[30]=0u;s[31]=0u;
+}
+void failCpiWithLimit(uint limit){
+ if(++s[3]>=limit)resetEstimator();
+}
 void failCpi(){
- if(++s[3]>=uint(cfgY(20u).x)){for(uint j=0u;j<4u;++j)s[j]=0u;wr(12u,vec2(0.0));}
+ failCpiWithLimit(uint(cfgY(20u).x));
 }
 shared vec4 shA[128], shB[128];
 shared vec2 shE[128];
@@ -110,6 +118,7 @@ void qualityFinal(){
   wr(8u,cfo);wr(14u,coh);
   if(ff_ge(coh,vec2(0.7,0.0))){s[4]=1u;s[5]=2u;wz(22u,stepAt(cfo));return;}
  }
+ s[30]=0u;s[31]=0u;
  failCpi();
 }
 void refineTile(uint tileIdx){
@@ -175,16 +184,16 @@ void refineFinal(){
  if(lane!=0u)return;
  vec4 correlation=shA[0];
  vec2 residual=ff_div(ff_mul(angle(correlation),cfgX(17u)),ff_mul(FF_TAU,ff_from_u32(p.block)));
- if(shOk[0]==0u||!(cff_norm2(correlation).x>0.0)||!ff_finite(residual)||ff_ge(ff_abs(residual),cfgX(20u))){failCpi();return;}
+ if(shOk[0]==0u||!(cff_norm2(correlation).x>0.0)||!ff_finite(residual)||ff_ge(ff_abs(residual),cfgX(20u))){s[30]=0u;s[31]=0u;failCpi();return;}
  wr(10u,residual);vec2 value=ff_add(rd(8u),residual),estimate=rd(12u);
  if(s[0]==0u){estimate=value;s[0]=1u;s[2]=1u;}
  else if(ff_le(ff_abs(ff_sub(value,estimate)),cfgX(21u))){estimate=ff_add(ff_mul_f32(estimate,0.75),ff_mul_f32(value,0.25));++s[2];}
- else if(s[1]!=0u){s[5]=4u;failCpi();return;}
+ else if(s[1]!=0u){s[5]=4u;s[30]=0u;s[31]=0u;failCpi();return;}
  else {estimate=value;s[2]=1u;}
  wr(12u,estimate);if(s[2]>=uint(cfgY(21u).x))s[1]=1u;
- if(s[1]==0u){s[5]=3u;return;}
- if(p.n<uint(cfgX(18u).x)){s[5]=5u;failCpi();return;}
- if(ff_gt(ff_abs(estimate),cfgY(18u))){s[5]=6u;failCpi();return;}
+ if(s[1]==0u){s[5]=3u;s[30]=0u;s[31]=0u;return;}
+ if(p.n<uint(cfgX(18u).x)){s[5]=5u;s[30]=0u;s[31]=0u;failCpi();return;}
+ if(!ff_finite(estimate)||ff_gt(ff_abs(estimate),cfgY(18u))){s[5]=6u;s[30]=0u;s[31]=0u;failCpi();return;}
  s[5]=7u;wz(22u,stepAt(estimate));
 }
 void projectTile(uint tileIdx){
@@ -285,16 +294,20 @@ void projectFinal(){
   barrier();
  }
  if(lane!=0u)return;
- if(shOk[0]==0u){failCpi();return;}
+ if(shOk[0]==0u){s[30]=0u;s[31]=0u;failCpi();return;}
  a=shA[0]; b=shB[0]; energy=shE[0];
  uint split=p.n/2u;a=cff_div_real(a,ff_from_u32(split));b=cff_div_real(b,ff_from_u32(p.n-split));
  vec2 ratio=ff_div(ff_max(cff_norm2(b),vec2(1e-30,0.0)),ff_max(cff_norm2(cff_sub(b,a)),vec2(1e-30,0.0)));
  vec2 fraction=ff_div(cff_norm2(a),ff_max(ff_div(energy,ff_from_u32(p.n)),vec2(1e-30,0.0)));
  vec2 suppression=(ratio.x>0.0&&ff_finite(ratio))?ff_mul_f32(ff_log10(ratio),10.0):vec2(0.0);
  wr(16u,suppression);wr(18u,fraction);
- if(!ff_finite(ratio)||!ff_finite(fraction)||!(ratio.x>0.0)||ff_lt(suppression,cfgX(19u))){s[5]=8u;failCpi();return;}
- if(ff_le(fraction,vec2(2.220446e-16,0.0))||ff_gt(fraction,cfgY(19u))){s[5]=9u;failCpi();return;}
- s[5]=10u;s[6]=1u;s[3]=0u;wz(26u,a);
+ bool finiteMetrics=ff_finite(ratio)&&ff_finite(fraction)&&(ratio.x>0.0)&&ff_finite(suppression);
+ bool allowHold=(s[1]!=0u)&&(s[30]!=0u)&&(s[31]<uint(cfgY(22u).x));
+ bool inAcquire=finiteMetrics&&ff_ge(suppression,cfgX(19u));
+ bool inHold=!inAcquire&&allowHold&&finiteMetrics&&ff_ge(suppression,cfgX(22u));
+ if(!inAcquire&&!inHold){s[5]=8u;s[30]=0u;s[31]=0u;failCpiWithLimit(uint(cfgX(23u).x));return;}
+ if(ff_le(fraction,vec2(2.220446e-16,0.0))||ff_gt(fraction,cfgY(19u))){s[5]=9u;s[30]=0u;s[31]=0u;failCpi();return;}
+ s[5]=inHold?27u:10u;s[6]=1u;s[3]=0u;s[30]=1u;s[31]=inHold?(s[31]+1u):0u;wz(26u,a);
 }
 void emitTile(uint tileIdx){
  uint lane=gl_LocalInvocationID.x;

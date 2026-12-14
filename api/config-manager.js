@@ -51,7 +51,11 @@ function temporalBudgetError(rows, columns, detection) {
     `temporal detector native map ${rows}x${columns} requires ${workingBytes} bytes and ${pathSamples} path samples; limits are 1048576 cells, 268435456 bytes and 268435456 path samples` : null;
 }
 
-const KRAKEN_MAX_CHANNELS = 8;
+const KRAKEN_MAX_CHANNELS = 5;
+const CR8_MAX_CHANNELS = 8;
+const CR8_SAMPLE_RATE_HZ = 12500000;
+const CR8_EXPERIMENTAL_NOTICE =
+  'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.';
 const UINT32_MAX = 4294967295;
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
@@ -70,7 +74,7 @@ const DEVICE_PROFILES = [
   {
     type: 'Kraken',
     label: 'KrakenSDR Suite V2',
-    description: '2–8 coherent channels streamed by HeIMDALL',
+    description: '2–5 coherent channels streamed by HeIMDALL (five-channel KrakenSDR)',
     features: {
       coherentArray: true,
       residentIntegration: true,
@@ -78,7 +82,7 @@ const DEVICE_PROFILES = [
       manifold: true
     },
     sampleRate: 2400000,
-    sampleRates: {values: [2400000], channels: {min: 2, max: 8}},
+    sampleRates: {values: [2400000], channels: {min: 2, max: 5}},
     device: {
       type: 'Kraken',
       heimdall: {host: '127.0.0.1', port: 8091, control_port: 8092,
@@ -92,6 +96,48 @@ const DEVICE_PROFILES = [
       reference_synthesis: {
         mode: 'array_eigenbeam',
         channels: [0, 1, 2, 3, 4],
+        analysis_samples: 32768,
+        analysis_interval: 10,
+        power_iterations: 12,
+        covariance_smoothing: 0.8,
+        diagonal_loading: 0.001,
+        target_protection_enabled: false, target_protection_beams: 12,
+        target_protection_beam_index: 0
+      },
+      surveillance_fusion: {
+        mode: 'noncoherent', beams: 12, effective_beam_trials: 12,
+        direct_path_null_db: 0
+      }
+    }
+  },
+  {
+    type: 'Cr8',
+    label: 'Dragon Labs CR-8',
+    description: CR8_EXPERIMENTAL_NOTICE,
+    experimental: true,
+    hardwareQualified: false,
+    features: {
+      coherentArray: true,
+      residentIntegration: true,
+      bearing: true,
+      manifold: true,
+      experimental: true
+    },
+    sampleRate: CR8_SAMPLE_RATE_HZ,
+    sampleRates: {values: [CR8_SAMPLE_RATE_HZ], channels: {min: 2, max: 8}, requiresReadback: false},
+    device: {
+      type: 'Cr8',
+      serial: '',
+      cr8: {clock_source: 'internal', gain: 20},
+      channel_count: 8,
+      reference_channel: 0,
+      surveillance_channels: [1, 2, 3, 4, 5, 6, 7]
+    },
+    process: {
+      performance: {surveillance_workers: 0, fft_threads: 0},
+      reference_synthesis: {
+        mode: 'dedicated',
+        channels: [0],
         analysis_samples: 32768,
         analysis_interval: 10,
         power_iterations: 12,
@@ -219,11 +265,16 @@ function effectiveRadarPlan(config) {
       doppler_motion_bins: features.doppler_motion_bins, fractional_delay: features.fractional_delay,
       phase_coherent: features.phase_coherent};
     const dyadicObservation = tbd.dyadic_expiry_observation === true;
+    const mccHybridActive = multi &&
+      p.multi_illuminator?.multi_channel_coherent?.enable === true &&
+      p.multi_illuminator?.multi_channel_coherent?.causal_continuation_hybrid === true;
     if (dyadicObservation &&
         (!features.phase_coherent ||
          tbd.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2' ||
          depth !== 8 || !features.tracking))
       throw new Error('dyadic_expiry_observation requires eight-CPI causal coherent detection and tracking');
+    if (dyadicObservation && mccHybridActive)
+      throw new Error('dyadic_expiry_observation is incompatible with multi_channel_coherent.causal_continuation_hybrid');
     if (tbd.phase_coherent === true) {
       const policyRule = FIELD_RULES['process.detection.track_before_detect.phase_coherent_policy'];
       const residentCanonicalFixed = residentCanonicalFixedShape(config, topology);
@@ -286,8 +337,34 @@ function effectiveRadarPlan(config) {
         trackerM: process.tracker.initiate.M, trackerN: process.tracker.initiate.N,
         trackerDelete: process.tracker.delete}};
   });
+  const mcc = p.multi_illuminator?.multi_channel_coherent;
+  const mccActive = multi && mcc?.enable === true;
   const semantic = {schema: 'vectorwarp-configured-radar-plan-v1',
-    lanes: plans.map(lane => canonicalPlanJson(lane.semantic)).sort().map(value => JSON.parse(value))};
+    lanes: plans.map(lane => canonicalPlanJson(lane.semantic)).sort().map(value => JSON.parse(value)),
+    ...(mccActive ? {multi_channel_coherent: {
+      enable: true,
+      feed_tracker: mcc.feed_tracker ?? false,
+      causal_continuation_hybrid: mcc.causal_continuation_hybrid ?? false,
+      cross_lane_coherent: mcc.cross_lane_coherent ?? false,
+      cross_lane_phase_steps: mcc.cross_lane_phase_steps ?? 1,
+      hybrid_segment_mode: mcc.hybrid_segment_mode ?? '4x2_fsearch',
+      censor_degraded_cpis: mcc.censor_degraded_cpis ?? true,
+      allow_sparse_gaps: mcc.allow_sparse_gaps ?? true,
+      per_segment_studentized: mcc.per_segment_studentized ?? false,
+      prior_depth: mcc.prior_depth ?? 8,
+      colocated_cueing: mcc.colocated_cueing ?? true,
+      cross_tower_3d_cueing: mcc.cross_tower_3d_cueing ?? false,
+      cross_tower_3d_pfa_fraction: mcc.cross_tower_3d_pfa_fraction ?? 0.05,
+      cross_tower_3d_gate_delay_km: mcc.cross_tower_3d_gate_delay_km ?? 0.5,
+      cross_tower_3d_gate_doppler_hz: mcc.cross_tower_3d_gate_doppler_hz ?? 6.0,
+      integration_depth: mcc.integration_depth ?? 2,
+      co_location_radius_m: mcc.co_location_radius_m ?? 100.0,
+      minimum_pilot_coherence: mcc.minimum_pilot_coherence ?? 0.25,
+      minimum_prior_lane_snr_linear: mcc.minimum_prior_lane_snr_linear ?? 3.0,
+      maximum_subthreshold_candidates: mcc.maximum_subthreshold_candidates ?? 32,
+      minimum_subthreshold_snr_linear: mcc.minimum_subthreshold_snr_linear ?? 3.0,
+      max_scan_cells: mcc.max_scan_cells ?? 65536
+    }} : {})};
   const frontend = {schema: 'vectorwarp-configured-frontends-v1',
     lanes: plans.map(lane => ({id: lane.id, plan: lane.frontend})).sort((a, b) => a.id.localeCompare(b.id))};
   return {schema: 'vectorwarp-radar-plan-report-v1',
@@ -688,21 +765,22 @@ function validateConfig(config, baseline = null, options = {}) {
   } else {
     const allowed = new Set(Object.keys(profile.device));
     Object.keys(device).forEach(key => {
-      // Keep a dormant Kraken record when switching receiver profiles.
+      // Keep a dormant Kraken/array record when switching receiver profiles.
       if (!allowed.has(key) && key !== 'array_geometry')
         errors.push(`capture.device.${key} is not valid for ${device.type}`);
     });
     allowed.forEach(key => {
       if (!Object.prototype.hasOwnProperty.call(device, key) &&
           !(device.type === 'RspDuo' && key === 'serial') &&
-          !(device.type === 'Usrp' && key === 'timing_source'))
+          !(device.type === 'Usrp' && key === 'timing_source') &&
+          !(device.type === 'Cr8' && key === 'serial'))
         errors.push(`capture.device.${key} is required for ${device.type}`);
     });
   }
   const geometryErrors = recordErrors(device.array_geometry);
   errors.push(...geometryErrors);
   let arrayGeometry = null;
-  if (device.type === 'Kraken' && device.array_geometry !== undefined && !geometryErrors.length) {
+  if ((device.type === 'Kraken' || device.type === 'Cr8') && device.array_geometry !== undefined && !geometryErrors.length) {
     const assessment = evaluateKrakenArray(root);
     arrayGeometry = assessment;
     advise('capture.device.array_geometry', assessment.valid ?
@@ -784,10 +862,11 @@ function validateConfig(config, baseline = null, options = {}) {
   if (device.type === 'Kraken') {
     const inferredChannelCount = device.channel_count ??
       (Array.isArray(device.gain) ? device.gain.length : undefined);
+    const maxKrakenChannels = replay.state === true ? 8 : KRAKEN_MAX_CHANNELS;
     const channelCount = number(inferredChannelCount,
       device.channel_count === undefined ? 'capture.device.gain channel count' :
         'capture.device.channel_count', {integer: true, min: 2,
-          max: KRAKEN_MAX_CHANNELS});
+          max: maxKrakenChannels});
     if (!(replay.state === true && Number.isInteger(replay.channel_count))) {
       const referenceChannel = number(device.reference_channel,
         'capture.device.reference_channel', {integer: true, min: 0});
@@ -846,6 +925,65 @@ function validateConfig(config, baseline = null, options = {}) {
     if (typeof heimdall.host === 'string' &&
         !net.isIP(heimdall.host) && !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(heimdall.host))
       errors.push('capture.device.heimdall.host must be an IP address or hostname, without a URL or port');
+  } else if (device.type === 'Cr8') {
+    advise('capture.device.type', CR8_EXPERIMENTAL_NOTICE);
+    const channelCount = number(device.channel_count, 'capture.device.channel_count',
+      {integer: true, min: 2, max: CR8_MAX_CHANNELS});
+    if (!(replay.state === true && Number.isInteger(replay.channel_count))) {
+      const referenceChannel = number(device.reference_channel,
+        'capture.device.reference_channel', {integer: true, min: 0});
+      const surveillance = integerArray(device.surveillance_channels,
+        'capture.device.surveillance_channels');
+      const synthesis = requireObject(processConfig.reference_synthesis,
+        'process.reference_synthesis');
+      if (!['dedicated', 'array_eigenbeam'].includes(synthesis.mode))
+        errors.push('process.reference_synthesis.mode must be dedicated or array_eigenbeam');
+      const referenceChannels = synthesis.channels === undefined ? [] :
+        integerArray(synthesis.channels, 'process.reference_synthesis.channels');
+      if (channelCount !== null) {
+        if (referenceChannel !== null && referenceChannel >= channelCount)
+          errors.push('capture.device.reference_channel is outside channel_count');
+        [...surveillance, ...referenceChannels].forEach(channel => {
+          if (Number.isInteger(channel) && channel >= channelCount)
+            errors.push(`capture.device.channel_count: input ${channel} is outside the configured channel count`);
+        });
+        if (synthesis.mode === 'dedicated' &&
+            surveillance.includes(referenceChannel))
+          errors.push('capture.device.reference_channel cannot also be a surveillance channel in dedicated mode');
+        if (synthesis.mode === 'array_eigenbeam' && referenceChannels.length === 1)
+          errors.push('process.reference_synthesis.channels requires at least two reference channels in array_eigenbeam mode');
+      }
+    }
+    if (replay.state !== true && capture.fs !== CR8_SAMPLE_RATE_HZ)
+      errors.push('Dragon Labs CR-8 requires capture.fs to be 12500000 Hz (12.5 MS/s complex IQ per cr8-host-preview/dlcr.h; libdlcr v0.3.0 25e6 is rejected without rate readback)');
+    if (replay.state !== true && (capture.fc < 25000000 || capture.fc > 1750000000))
+      errors.push('capture.fc must be between 25 MHz and 1750 MHz for Dragon Labs CR-8');
+    if (device.serial !== undefined &&
+        (typeof device.serial !== 'string' || device.serial.length > 16 || !/^[\x20-\x7e]*$/.test(device.serial)))
+      errors.push('capture.device.serial must be an optional CR-8 serial string (up to 16 ASCII characters)');
+    const cr8 = requireObject(device.cr8, 'capture.device.cr8');
+    const cr8Allowed = new Set(['clock_source', 'gain', 'gain_lna', 'gain_mixer', 'gain_vga', 'callback_buffer_samples']);
+    Object.keys(cr8).forEach(key => {
+      if (!cr8Allowed.has(key)) errors.push(`capture.device.cr8.${key} is not valid for Cr8`);
+    });
+    if (cr8.clock_source !== undefined && !['internal', 'external'].includes(cr8.clock_source))
+      errors.push('capture.device.cr8.clock_source must be internal or external for Dragon Labs CR-8');
+    const stageKeys = ['gain_lna', 'gain_mixer', 'gain_vga'];
+    const hasAnyStage = stageKeys.some(k => cr8[k] !== undefined);
+    if (hasAnyStage) {
+      if (!stageKeys.every(k => cr8[k] !== undefined))
+        errors.push('capture.device.cr8.gain_lna, gain_mixer, and gain_vga must all be specified together for Dragon Labs CR-8');
+      else {
+        number(cr8.gain_lna, 'capture.device.cr8.gain_lna', {integer: true, min: 0, max: 14});
+        number(cr8.gain_mixer, 'capture.device.cr8.gain_mixer', {integer: true, min: 0, max: 15});
+        number(cr8.gain_vga, 'capture.device.cr8.gain_vga', {integer: true, min: 0, max: 15});
+      }
+    } else if (cr8.gain !== undefined) {
+      number(cr8.gain, 'capture.device.cr8.gain', {integer: true, min: 0, max: 44});
+    }
+    if (cr8.callback_buffer_samples !== undefined)
+      number(cr8.callback_buffer_samples, 'capture.device.cr8.callback_buffer_samples',
+        {integer: true, min: 1024, max: 1048576});
   } else if (device.type === 'Usrp') {
     string(device.address, 'capture.device.address');
     if (typeof device.address === 'string' && device.address.trim()) {
@@ -956,7 +1094,7 @@ function validateConfig(config, baseline = null, options = {}) {
   const sampleRate = replay.state === true && Number.isFinite(replay.sample_rate_hz) ?
     replay.sample_rate_hz : Number.isFinite(capture.fs) ? capture.fs : null;
   const topologyInputCount = replay.state === true && Number.isInteger(replay.channel_count) ?
-    replay.channel_count : device.type === 'Kraken' && Number.isInteger(device.channel_count) ?
+    replay.channel_count : (device.type === 'Kraken' || device.type === 'Cr8') && Number.isInteger(device.channel_count) ?
       device.channel_count : 2;
   if (processConfig.delay_reference_sample_rate_hz !== undefined) try {
     const effective = effectiveDelayConfig(root, sampleRate,
@@ -1117,6 +1255,30 @@ function validateConfig(config, baseline = null, options = {}) {
       if (multiIlluminator.enabled === true && enabled < 1)
         errors.push('process.multi_illuminator requires at least one enabled illuminator');
     }
+    if (multiIlluminator.multi_channel_coherent !== undefined) {
+      const mcc = requireObject(multiIlluminator.multi_channel_coherent,
+        'process.multi_illuminator.multi_channel_coherent');
+      const mccPrefix = 'process.multi_illuminator.multi_channel_coherent';
+      for (const flag of [
+        'enable', 'feed_tracker', 'causal_continuation_hybrid',
+        'cross_lane_coherent', 'censor_degraded_cpis', 'allow_sparse_gaps',
+        'per_segment_studentized', 'colocated_cueing', 'cross_tower_3d_cueing'
+      ]) {
+        if (mcc[flag] !== undefined) boolean(mcc[flag], `${mccPrefix}.${flag}`);
+      }
+      for (const field of [
+        'cross_lane_phase_steps', 'prior_depth', 'cross_tower_3d_pfa_fraction',
+        'cross_tower_3d_gate_delay_km', 'cross_tower_3d_gate_doppler_hz',
+        'integration_depth', 'co_location_radius_m', 'minimum_pilot_coherence',
+        'minimum_prior_lane_snr_linear', 'maximum_subthreshold_candidates',
+        'minimum_subthreshold_snr_linear', 'max_scan_cells'
+      ]) {
+        if (mcc[field] !== undefined) number(mcc[field], `${mccPrefix}.${field}`);
+      }
+      for (const choiceField of ['hybrid_segment_mode', 'prior_depth', 'integration_depth']) {
+        if (mcc[choiceField] !== undefined) oneOf(mcc[choiceField], `${mccPrefix}.${choiceField}`);
+      }
+    }
     if (multiIlluminator.enabled === true)
       number(ports.illuminator, 'network.ports.illuminator');
   }
@@ -1196,6 +1358,18 @@ function validateConfig(config, baseline = null, options = {}) {
     if (clutterMax - clutterMin + cpiSamples + 1 > INT32_MAX)
       errors.push('process.clutter.delayMax: filter FFT exceeds the processor limit');
   }
+  if (clutter.atsc_remod_clutter_reference !== undefined) {
+    oneOf(clutter.atsc_remod_clutter_reference, 'process.clutter.atsc_remod_clutter_reference');
+  }
+  if (clutter.atsc_remod_blank_syncs !== undefined) {
+    boolean(clutter.atsc_remod_blank_syncs, 'process.clutter.atsc_remod_blank_syncs');
+  }
+  if (clutter.atsc_remod_whiten !== undefined) {
+    boolean(clutter.atsc_remod_whiten, 'process.clutter.atsc_remod_whiten');
+  }
+  if (clutter.atsc_remod_whitening_reg !== undefined) {
+    number(clutter.atsc_remod_whitening_reg, 'process.clutter.atsc_remod_whitening_reg');
+  }
   if (clutter.sliding_eca !== undefined) {
     if (typeof clutter.sliding_eca !== 'object' || clutter.sliding_eca === null || Array.isArray(clutter.sliding_eca)) {
       errors.push('process.clutter.sliding_eca must be an object');
@@ -1221,6 +1395,61 @@ function validateConfig(config, baseline = null, options = {}) {
         if (loading !== null && (loading < 0 || loading > 1))
           errors.push('process.clutter.sliding_eca.diagonal_loading must be in [0, 1]');
       }
+    }
+  }
+  if (clutter.sparse_eca_cd !== undefined) {
+    if (typeof clutter.sparse_eca_cd !== 'object' || clutter.sparse_eca_cd === null || Array.isArray(clutter.sparse_eca_cd)) {
+      errors.push('process.clutter.sparse_eca_cd must be an object');
+    } else {
+      const cd = clutter.sparse_eca_cd;
+      if (cd.enable !== undefined) boolean(cd.enable, 'process.clutter.sparse_eca_cd.enable');
+      const minLag = cd.min_lag === undefined ? 9 : number(cd.min_lag, 'process.clutter.sparse_eca_cd.min_lag');
+      const maxLag = cd.max_lag === undefined ? 400 : number(cd.max_lag, 'process.clutter.sparse_eca_cd.max_lag');
+      if (minLag !== null && maxLag !== null && Number.isInteger(minLag) && Number.isInteger(maxLag)) {
+        if (minLag > maxLag || Math.abs(minLag) > 65536 || Math.abs(maxLag) > 65536)
+          errors.push('process.clutter.sparse_eca_cd min_lag must not exceed max_lag within ±65536 samples');
+      }
+      if (cd.max_lags !== undefined) number(cd.max_lags, 'process.clutter.sparse_eca_cd.max_lags');
+      if (cd.doppler_half_span_bins !== undefined)
+        number(cd.doppler_half_span_bins, 'process.clutter.sparse_eca_cd.doppler_half_span_bins');
+      if (cd.diagonal_loading !== undefined)
+        number(cd.diagonal_loading, 'process.clutter.sparse_eca_cd.diagonal_loading');
+      if (cd.min_ridge_to_median_ratio !== undefined)
+        number(cd.min_ridge_to_median_ratio, 'process.clutter.sparse_eca_cd.min_ridge_to_median_ratio');
+    }
+  }
+  if (clutter.ofdm_reference !== undefined) {
+    if (typeof clutter.ofdm_reference !== 'object' || clutter.ofdm_reference === null || Array.isArray(clutter.ofdm_reference)) {
+      errors.push('process.clutter.ofdm_reference must be an object');
+    } else {
+      const ofdm = clutter.ofdm_reference;
+      if (ofdm.enable !== undefined) boolean(ofdm.enable, 'process.clutter.ofdm_reference.enable');
+      if (ofdm.occupied_bandwidth_hz !== undefined)
+        number(ofdm.occupied_bandwidth_hz, 'process.clutter.ofdm_reference.occupied_bandwidth_hz');
+      const fftSize = ofdm.block_fft_size === undefined ? 8192 :
+        number(ofdm.block_fft_size, 'process.clutter.ofdm_reference.block_fft_size');
+      if (ofdm.block_fft_size !== undefined)
+        oneOf(ofdm.block_fft_size, 'process.clutter.ofdm_reference.block_fft_size');
+      if (ofdm.reciprocal_regularization !== undefined)
+        number(ofdm.reciprocal_regularization, 'process.clutter.ofdm_reference.reciprocal_regularization');
+      if (ofdm.max_spectral_boost_db !== undefined)
+        number(ofdm.max_spectral_boost_db, 'process.clutter.ofdm_reference.max_spectral_boost_db');
+      if (ofdm.local_median_bandwidth_hz !== undefined)
+        number(ofdm.local_median_bandwidth_hz, 'process.clutter.ofdm_reference.local_median_bandwidth_hz');
+      if (ofdm.equalize_reference_for_eca !== undefined)
+        boolean(ofdm.equalize_reference_for_eca, 'process.clutter.ofdm_reference.equalize_reference_for_eca');
+      const minMp = ofdm.min_multipath_delay_bins === undefined ? 6 :
+        number(ofdm.min_multipath_delay_bins, 'process.clutter.ofdm_reference.min_multipath_delay_bins');
+      const maxMp = ofdm.max_multipath_delay_bins === undefined ? 64 :
+        number(ofdm.max_multipath_delay_bins, 'process.clutter.ofdm_reference.max_multipath_delay_bins');
+      if (minMp !== null && maxMp !== null && Number.isInteger(minMp) && Number.isInteger(maxMp) &&
+          maxMp > 0 && maxMp < minMp)
+        errors.push('process.clutter.ofdm_reference max_multipath_delay_bins must be 0 or at least min_multipath_delay_bins');
+      if (fftSize !== null && maxMp !== null && Number.isInteger(fftSize) && Number.isInteger(maxMp) &&
+          maxMp >= fftSize / 2)
+        errors.push('process.clutter.ofdm_reference max_multipath_delay_bins must be smaller than block_fft_size / 2');
+      if (ofdm.eca_deconv_regularization !== undefined)
+        number(ofdm.eca_deconv_regularization, 'process.clutter.ofdm_reference.eca_deconv_regularization');
     }
   }
   // Once the physical receiver is bypassed, validate processing against the
@@ -1301,6 +1530,11 @@ function validateConfig(config, baseline = null, options = {}) {
          trackBeforeDetect.phase_coherent_policy !== 'coherent_causal_measured_prior_hybrid_research_v2' ||
          trackBeforeDetect.max_cpis !== 8 || detection.enable !== true || tracker.enable !== true))
       errors.push('process.detection.track_before_detect.dyadic_expiry_observation requires eight-CPI causal coherent detection and tracking');
+    if (trackBeforeDetect.dyadic_expiry_observation === true &&
+        multiIlluminator?.enabled === true &&
+        multiIlluminator?.multi_channel_coherent?.enable === true &&
+        multiIlluminator?.multi_channel_coherent?.causal_continuation_hybrid === true)
+      errors.push('process.detection.track_before_detect.dyadic_expiry_observation is incompatible with multi_channel_coherent.causal_continuation_hybrid');
     number(trackBeforeDetect.max_cpis, 'process.detection.track_before_detect.max_cpis');
     if (Number.isInteger(trackBeforeDetect.max_cpis) &&
         ![4, 8].includes(trackBeforeDetect.max_cpis))
@@ -1416,7 +1650,7 @@ function validateConfig(config, baseline = null, options = {}) {
   if (processConfig.surveillance_fusion !== undefined) {
     const fusion = requireObject(processConfig.surveillance_fusion,
       'process.surveillance_fusion');
-    if (!['noncoherent', 'coherent_beam_bank', 'noise_whitened_beam_bank'].includes(fusion.mode))
+    if (!['noncoherent', 'coherent_beam_bank', 'noise_whitened_beam_bank', 'lcmv_beam_bank'].includes(fusion.mode))
       errors.push('process.surveillance_fusion.mode is not supported');
     if (fusion.effective_beam_trials !== undefined) {
       const configuredBeams = fusion.beams ?? 12;
@@ -1432,9 +1666,9 @@ function validateConfig(config, baseline = null, options = {}) {
         (typeof fusion.manifold_file !== 'string' || !fusion.manifold_file.trim()))
       errors.push('process.surveillance_fusion.manifold_file must be a non-empty path');
     if (fusion.manifold_file !== undefined &&
-        !['coherent_beam_bank', 'noise_whitened_beam_bank'].includes(fusion.mode))
+        !['coherent_beam_bank', 'noise_whitened_beam_bank', 'lcmv_beam_bank'].includes(fusion.mode))
       errors.push('process.surveillance_fusion.manifold_file requires coherent surveillance fusion');
-    if (fusion.mode === 'coherent_beam_bank' || fusion.mode === 'noise_whitened_beam_bank') {
+    if (fusion.mode === 'coherent_beam_bank' || fusion.mode === 'noise_whitened_beam_bank' || fusion.mode === 'lcmv_beam_bank') {
       const label = fusion.mode;
       if (!capabilities.coherentSurveillance)
         errors.push(`${label} surveillance fusion unavailable: ${capabilities.spatialProcessing.reason}`);
@@ -1460,6 +1694,9 @@ function validateConfig(config, baseline = null, options = {}) {
       if (fusion.mode === 'noise_whitened_beam_bank' &&
           !residentMode)
         errors.push('noise_whitened_beam_bank fusion requires auto or gpu-resident acceleration');
+      if (fusion.mode === 'lcmv_beam_bank' &&
+          processConfig.performance?.acceleration === 'gpu-resident')
+        errors.push('lcmv_beam_bank surveillance fusion is not supported in gpu-resident mode; use auto or cpu');
       const reference = {mode: capabilities.referenceMode,
         channels: capabilities.referenceChannels};
       const surveillance = processingDevice.surveillance_channels || [];
@@ -1875,6 +2112,7 @@ function writeConfigAtomically(filename, config) {
   }
 }
 
-module.exports = {KRAKEN_MAX_CHANNELS, getDeviceProfiles, validateConfig,
+module.exports = {KRAKEN_MAX_CHANNELS, CR8_MAX_CHANNELS, CR8_SAMPLE_RATE_HZ,
+  CR8_EXPERIMENTAL_NOTICE, getDeviceProfiles, validateConfig,
   linuxServicePathPolicy, FIELD_RULES, RETIRED_FIXED_SETTINGS, publicationPolicyError,
   writeConfigAtomically, effectiveRadarPlan, radarPlanErrors, assessResolvedRadarPlans};

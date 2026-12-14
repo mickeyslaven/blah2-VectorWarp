@@ -118,6 +118,30 @@ async function expectReject(promise, pattern) {
     item.direction === 'direct-tuning' &&
     item.confirmation === 'processor-startup-setter-acceptance' &&
     item.hardwareReadback === false && item.physicalRfVerified === false));
+  assert.ok(getSettingsMapping('Cr8').every(item =>
+    item.direction === 'direct-tuning' &&
+    item.confirmation === 'experimental-unqualified-libdlcr' &&
+    item.hardwareReadback === false && item.physicalRfVerified === false));
+  assert.equal(byType.Cr8.label,
+    'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.');
+  assert.throws(() => planReceiverSetup({receiverType: 'Cr8', locality: 'remote'}, result),
+    /remote capture is not supported/);
+  const cr8NativeDiscovery = await createReceiverManager({timeoutMs: 100, probes: {
+    usbInventory: async () => [],
+    dependencyInventory: async () => ({Cr8: {state: 'installed'}}),
+    nativeReceiverStatus: async () => ({
+      Kraken: {builtIn: true, compiled: true, moduleLoadable: true, error: ''},
+      Cr8: {builtIn: false, compiled: true, moduleLoadable: true, error: ''},
+      RspDuo: {builtIn: false, compiled: false, moduleLoadable: false, error: 'Not built.'},
+      Usrp: {builtIn: false, compiled: false, moduleLoadable: false, error: 'Not built.'},
+      HackRF: {builtIn: false, compiled: false, moduleLoadable: false, error: 'Not built.'}
+    })
+  }}).discover({config: {capture: {device: {type: 'Cr8'}}}, compiledLiveTypes: ['Kraken', 'Cr8']});
+  const discoveredCr8 = cr8NativeDiscovery.receivers.find(item => item.type === 'Cr8');
+  assert.equal(discoveredCr8.capabilities.liveCompiled, true);
+  assert.equal(discoveredCr8.capabilities.runtimeLoadable, true);
+  assert.equal(discoveredCr8.capabilities.possible, true);
+  assert.equal(cr8NativeDiscovery.errors.length, 0);
 
   const readyPlan = manager.plan({receiverType: 'Kraken'}, result);
   assert.equal(readyPlan.executable, false);

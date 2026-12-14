@@ -37,6 +37,7 @@ std::string fnv1a64(const std::string& value) {
 }
 std::string backend_name(const std::string& type) {
   if(type=="Kraken") return "heimdall-v2";
+  if(type=="Cr8") return "libdlcr";
   if(type=="RspDuo") return "sdrplay-api-v3";
   if(type=="Usrp") return "uhd";
   if(type=="HackRF") return "libhackrf";
@@ -44,6 +45,7 @@ std::string backend_name(const std::string& type) {
 }
 std::string time_source(const std::string& type) {
   if(type=="Kraken") return "kraken_heimdall_host_arrival_estimate";
+  if(type=="Cr8") return "cr8_libdlcr_unattested_host_callback_counter";
   if(type=="RspDuo") return "sdrplay_callback_sample_counter";
   if(type=="Usrp") return "usrp_uhd_device_time";
   if(type=="HackRF") return "hackrf_shared_trigger_relative_sample_epoch";
@@ -293,7 +295,7 @@ void Source::close_file()
       if (!pending.empty()) throw std::runtime_error("Recording ended with unpaired input samples");
     recordingWriter->close(); recordedSamples = recordingWriter->samples();
     write_recording_provenance_locked(true);
-    const bool supportedAcquisition = type == "Kraken" || type == "Usrp" || type == "RspDuo" || type == "HackRF";
+    const bool supportedAcquisition = type == "Kraken" || type == "Cr8" || type == "Usrp" || type == "RspDuo" || type == "HackRF";
     std::string acquisitionJson, acquisitionReason;
     if (manualRecordingMetadata && manualRecordingBounded && !manualRecordingFrames.empty() && supportedAcquisition) {
       const auto first = manualRecordingFrames.front().sourceFirst;
@@ -563,7 +565,7 @@ void Source::kill()
   if (type == "RspDuo")
   {
     stop();
-  } else if (type == "HackRF" || type == "Kraken")
+  } else if (type == "HackRF" || type == "Kraken" || type == "Cr8")
   {
     stop();
   }

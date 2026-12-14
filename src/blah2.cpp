@@ -505,6 +505,51 @@ std::string multi_illuminator_frame_json(
   writer.Key("map"); writer.RawValue(map.c_str(), map.size(), rapidjson::kObjectType);
   writer.Key("detections"); writer.RawValue(detections.c_str(), detections.size(), rapidjson::kObjectType);
   writer.Key("tracks"); writer.RawValue(tracks.c_str(), tracks.size(), rapidjson::kObjectType);
+  const auto writeCoherentList = [&](const char* key,
+      const std::vector<blah2::integration::MultiChannelCoherentCombiner::SubthresholdCandidate>& items) {
+    if (items.empty()) return;
+    writer.Key(key); writer.StartArray();
+    for (const auto& item : items) {
+      writer.StartObject();
+      writer.Key("excess_km"); writer.Double(item.excessKm);
+      writer.Key("delay_km"); writer.Double(item.excessKm);
+      writer.Key("range_rate_km_s"); writer.Double(item.rangeRateKmS);
+      writer.Key("range_accel_km_s2"); writer.Double(item.rangeAccelKmS2);
+      writer.Key("doppler_hz"); writer.Double(item.dopplerHz);
+      writer.Key("snr_db"); writer.Double(item.snrDb);
+      writer.Key("snr_linear"); writer.Double(item.snrLinear);
+      writer.Key("coherent_depth"); writer.Uint(item.coherentDepth);
+      writer.Key("coherence"); writer.Double(item.coherence);
+      writer.Key("contributing_lanes"); writer.Uint(item.contributingLanes);
+      writer.Key("motion_search_trials"); writer.Uint64(item.motionSearchTrials);
+      writer.Key("statistic_kind"); writer.String(item.statisticKind.c_str());
+      if (item.usedNoncoherentFallback) {
+        writer.Key("used_noncoherent_fallback"); writer.Bool(true);
+      }
+      if (!item.laneIds.empty()) {
+        writer.Key("lane_ids"); writer.StartArray();
+        for (const auto& lid : item.laneIds) writer.String(lid.c_str());
+        writer.EndArray();
+      }
+      if (!item.laneTrainingCells.empty()) {
+        const uint32_t minTrain = *std::min_element(
+          item.laneTrainingCells.begin(), item.laneTrainingCells.end());
+        writer.Key("training_cells"); writer.Uint(minTrain);
+        writer.Key("lane_training_cells"); writer.StartArray();
+        for (const uint32_t m : item.laneTrainingCells) writer.Uint(m);
+        writer.EndArray();
+      }
+      writer.Key("delay_bin"); writer.Double(item.delayBin);
+      writer.Key("doppler_bin"); writer.Double(item.dopplerBin);
+      writer.EndObject();
+    }
+    writer.EndArray();
+  };
+  writeCoherentList("coherent_detections", frame.coLocatedCoherentDetections);
+  writeCoherentList("coherent_candidates", frame.subthresholdCoherentCandidates);
+  if (frame.coherentSearchSpaceCells > 0) {
+    writer.Key("searched_cells"); writer.Uint64(frame.coherentSearchSpaceCells);
+  }
   if (frame.residentProducts && !frame.residentProducts->bearing.empty()) {
     const auto bearing = blah2::analysis::annotate_native_product(
       resident_product_timestamp(frame.residentProducts->bearing, timestamp),
@@ -953,7 +998,7 @@ try
   // Input adapters establish coherence and metadata support; radar features
   // below are gated by those facts and the validated channel topology.
   const auto inputAdapter = (state && type == "Unconfigured") ?
-    blah2::capture_topology::Adapter{true, true, false} :
+    blah2::capture_topology::Adapter{true, true, false, 8} :
     blah2::capture_topology::adapter(type);
   blah2::capture_topology::Request topologyRequest;
   const auto readChannels = [](ryml::NodeRef node) {
@@ -987,6 +1032,12 @@ try
     topologyRequest.coherent = topologyRequest.referenceMode == "array_eigenbeam";
   } else {
     topologyRequest.coherent = inputAdapter.coherent;
+    // Enforce physical adapter channel ceiling (e.g. 5 for live KrakenSDR) on live
+    // hardware; preserve compatible up-to-8-channel playback for preexisting
+    // variable-channel recordings (e.g. 6-8 ch Kraken-origin BLAH2IQ) while keeping
+    // recording/config channel-count mismatch checks intact.
+    topologyRequest.maxChannels = (state && inputAdapter.variableChannels)
+      ? 8u : inputAdapter.maxChannels;
     if (inputAdapter.variableChannels) {
       auto device = tree["capture"]["device"];
       if (!device.has_child("channel_count"))
@@ -1243,6 +1294,7 @@ try
   }
 
   std::string surveillanceFusionMode = "noncoherent";
+  CoherentBeamBank::MvdrConfig lcmvConfig;
   uint32_t coherentBeamCount = 12;
   double effectiveBeamTrials = 0;
   double directPathNullDb = 0;
@@ -1263,6 +1315,12 @@ try
       fusion["effective_beam_trials"] >> effectiveBeamTrials;
     if (fusion.has_child("direct_path_null_db"))
       fusion["direct_path_null_db"] >> directPathNullDb;
+    if (fusion.has_child("guard_radius"))
+      fusion["guard_radius"] >> lcmvConfig.guardRadius;
+    if (fusion.has_child("training_radius"))
+      fusion["training_radius"] >> lcmvConfig.trainingRadius;
+    if (fusion.has_child("diagonal_loading"))
+      fusion["diagonal_loading"] >> lcmvConfig.diagonalLoading;
     if (fusion.has_child("manifold_file")) {
       surveillanceManifoldConfigured = true;
       fusion["manifold_file"] >> surveillanceManifoldFile;
@@ -1270,7 +1328,8 @@ try
   }
   if (surveillanceFusionMode != "noncoherent" &&
       surveillanceFusionMode != "coherent_beam_bank" &&
-      surveillanceFusionMode != "noise_whitened_beam_bank")
+      surveillanceFusionMode != "noise_whitened_beam_bank" &&
+      surveillanceFusionMode != "lcmv_beam_bank")
     throw std::invalid_argument("Unknown surveillance-fusion mode");
   const bool coherentFusion = surveillanceFusionMode != "noncoherent";
   if (!effectiveBeamTrials)
@@ -1567,6 +1626,87 @@ try
       ecaNode["diagonal_loading"] >> slidingEcaConfig.diagonalLoading;
     if (slidingEcaConfig.enabled) slidingEcaConfig.validate();
   }
+  std::string atscRemodClutterReference = "remod";
+  if (clutterConfig.has_child("atsc_remod_clutter_reference")) {
+    clutterConfig["atsc_remod_clutter_reference"] >> atscRemodClutterReference;
+    if (atscRemodClutterReference != "remod" &&
+        atscRemodClutterReference != "raw" &&
+        atscRemodClutterReference != "auto")
+      throw std::invalid_argument(
+        "process.clutter.atsc_remod_clutter_reference must be remod, raw, or auto");
+  }
+  bool atscRemodBlankSyncs = false;
+  bool atscRemodWhiten = false;
+  double atscRemodWhiteningReg = 0.05;
+  if (clutterConfig.has_child("atsc_remod_blank_syncs"))
+    clutterConfig["atsc_remod_blank_syncs"] >> atscRemodBlankSyncs;
+  if (clutterConfig.has_child("atsc_remod_whiten"))
+    clutterConfig["atsc_remod_whiten"] >> atscRemodWhiten;
+  if (clutterConfig.has_child("atsc_remod_whitening_reg")) {
+    clutterConfig["atsc_remod_whitening_reg"] >> atscRemodWhiteningReg;
+    if (!std::isfinite(atscRemodWhiteningReg) ||
+        atscRemodWhiteningReg < 1e-4 || atscRemodWhiteningReg > 1.0)
+      throw std::invalid_argument(
+        "process.clutter.atsc_remod_whitening_reg must be finite in [1e-4, 1.0]");
+  }
+  blah2::clutter::SparseEcaCdConfig sparseEcaCdConfig;
+  if (clutterConfig.has_child("sparse_eca_cd")) {
+    const auto& cdNode = clutterConfig["sparse_eca_cd"];
+    if (cdNode.has_child("enable")) cdNode["enable"] >> sparseEcaCdConfig.enabled;
+    if (cdNode.has_child("min_lag")) cdNode["min_lag"] >> sparseEcaCdConfig.minLag;
+    if (cdNode.has_child("max_lag")) cdNode["max_lag"] >> sparseEcaCdConfig.maxLag;
+    if (cdNode.has_child("max_lags")) cdNode["max_lags"] >> sparseEcaCdConfig.maxLags;
+    if (cdNode.has_child("doppler_half_span_bins"))
+      cdNode["doppler_half_span_bins"] >> sparseEcaCdConfig.dopplerHalfSpanBins;
+    if (cdNode.has_child("diagonal_loading"))
+      cdNode["diagonal_loading"] >> sparseEcaCdConfig.diagonalLoading;
+    if (cdNode.has_child("min_ridge_to_median_ratio"))
+      cdNode["min_ridge_to_median_ratio"] >> sparseEcaCdConfig.minRidgeToMedianRatio;
+    if (sparseEcaCdConfig.enabled) sparseEcaCdConfig.validate();
+  }
+  blah2::resident::OfdmReferenceConfig ofdmReferenceConfig;
+  if (clutterConfig.has_child("ofdm_reference")) {
+    const auto& ofdmNode = clutterConfig["ofdm_reference"];
+    if (ofdmNode.has_child("enable")) ofdmNode["enable"] >> ofdmReferenceConfig.enabled;
+    if (ofdmNode.has_child("occupied_bandwidth_hz"))
+      ofdmNode["occupied_bandwidth_hz"] >> ofdmReferenceConfig.occupiedBandwidthHz;
+    if (ofdmNode.has_child("block_fft_size"))
+      ofdmNode["block_fft_size"] >> ofdmReferenceConfig.blockFftSize;
+    if (ofdmNode.has_child("reciprocal_regularization"))
+      ofdmNode["reciprocal_regularization"] >> ofdmReferenceConfig.reciprocalRegularization;
+    if (ofdmNode.has_child("max_spectral_boost_db"))
+      ofdmNode["max_spectral_boost_db"] >> ofdmReferenceConfig.maxSpectralBoostDb;
+    if (ofdmNode.has_child("local_median_bandwidth_hz"))
+      ofdmNode["local_median_bandwidth_hz"] >> ofdmReferenceConfig.localMedianBandwidthHz;
+    if (ofdmNode.has_child("equalize_reference_for_eca"))
+      ofdmNode["equalize_reference_for_eca"] >> ofdmReferenceConfig.equalizeReferenceForEca;
+    if (ofdmNode.has_child("min_multipath_delay_bins"))
+      ofdmNode["min_multipath_delay_bins"] >> ofdmReferenceConfig.minMultipathDelayBins;
+    if (ofdmNode.has_child("max_multipath_delay_bins"))
+      ofdmNode["max_multipath_delay_bins"] >> ofdmReferenceConfig.maxMultipathDelayBins;
+    if (ofdmNode.has_child("eca_deconv_regularization"))
+      ofdmNode["eca_deconv_regularization"] >> ofdmReferenceConfig.ecaDeconvRegularization;
+    if (ofdmReferenceConfig.enabled) {
+      const uint32_t fft = ofdmReferenceConfig.blockFftSize;
+      if (!std::isfinite(ofdmReferenceConfig.occupiedBandwidthHz) ||
+          ofdmReferenceConfig.occupiedBandwidthHz <= 0.0 ||
+          fft < 64u || fft > 65536u || (fft & (fft - 1u)) != 0u ||
+          !std::isfinite(ofdmReferenceConfig.reciprocalRegularization) ||
+          ofdmReferenceConfig.reciprocalRegularization < 0.0 ||
+          !std::isfinite(ofdmReferenceConfig.ecaDeconvRegularization) ||
+          ofdmReferenceConfig.ecaDeconvRegularization < 0.0 ||
+          !std::isfinite(ofdmReferenceConfig.maxSpectralBoostDb) ||
+          ofdmReferenceConfig.maxSpectralBoostDb < 0.0 ||
+          ofdmReferenceConfig.maxSpectralBoostDb > 20.0 ||
+          !std::isfinite(ofdmReferenceConfig.localMedianBandwidthHz) ||
+          ofdmReferenceConfig.localMedianBandwidthHz <= 0.0 ||
+          ofdmReferenceConfig.minMultipathDelayBins < 1u ||
+          (ofdmReferenceConfig.maxMultipathDelayBins > 0u &&
+           (ofdmReferenceConfig.maxMultipathDelayBins < ofdmReferenceConfig.minMultipathDelayBins ||
+            ofdmReferenceConfig.maxMultipathDelayBins >= fft / 2u)))
+        throw std::invalid_argument("process.clutter.ofdm_reference configuration is invalid");
+    }
+  }
   const int64_t clutterBins = int64_t(delayMaxClutter) - delayMinClutter;
   if (isClutter && (clutterBins <= 0 || clutterBins > compatibilitySamples || clutterBins > UINT32_MAX))
     throw std::invalid_argument("Clutter delay range must be a non-empty half-open interval no longer than the CPI");
@@ -1645,10 +1785,13 @@ try
     throw std::invalid_argument("Measured surveillance manifold_file must be a non-empty path");
   if (surveillanceManifoldConfigured &&
       surveillanceFusionMode != "coherent_beam_bank" &&
-      surveillanceFusionMode != "noise_whitened_beam_bank")
+      surveillanceFusionMode != "noise_whitened_beam_bank" &&
+      surveillanceFusionMode != "lcmv_beam_bank")
     throw std::invalid_argument("Measured surveillance manifold requires coherent surveillance fusion");
   if (surveillanceFusionMode == "noise_whitened_beam_bank" && !residentMode)
     throw std::invalid_argument("Noise-whitened surveillance fusion requires gpu-resident acceleration");
+  if (surveillanceFusionMode == "lcmv_beam_bank" && accelerationMode == "gpu-resident")
+    throw std::invalid_argument("LCMV surveillance fusion executes on CPU/auto host fusion and is not yet supported in gpu-resident mode");
 #ifndef VECTORWARP_RESIDENT_GPU
   if(residentMode)throw std::invalid_argument("This cohort does not provide the current resident GPU route");
 #endif
@@ -1893,9 +2036,16 @@ try
     tree["process"]["tracker"]["gpu_capacity"] >> configuredCapacity;
     hasTrackerGpuCapacity = configuredCapacity > 0;
   }
+  bool multiChannelCoherentEnabled = false;
+  if (multiIlluminatorEnabled && tree["process"].has_child("multi_illuminator") &&
+      tree["process"]["multi_illuminator"].has_child("multi_channel_coherent") &&
+      tree["process"]["multi_illuminator"]["multi_channel_coherent"].has_child("enable"))
+    tree["process"]["multi_illuminator"]["multi_channel_coherent"]["enable"] >> multiChannelCoherentEnabled;
   const bool canonicalPhaseCompatible = !coherentResearch.enabled ||
     coherentResearch.policy == blah2::detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
   const bool canonicalResidentShape = isClutter && isDetection && isTracker &&
+    !multiChannelCoherentEnabled &&
+    surveillanceFusionMode != "lcmv_beam_bank" &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     !coherentResearch.requireGpuReduction &&
     !blah2::replay_gpu_qualification::enabled() && !replayPrimaryParity &&
@@ -1920,6 +2070,8 @@ try
   const bool replayQualificationActive = blah2::replay_gpu_qualification::enabled();
   const bool autoCanonicalCandidate = !residentMode && accelerationMode == "auto" &&
     autoCanonicalTopologyCompatible &&
+    !multiChannelCoherentEnabled &&
+    surveillanceFusionMode != "lcmv_beam_bank" &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     !coherentResearch.enabled && !coherentResearch.requireGpuReduction &&
@@ -1929,6 +2081,8 @@ try
     hasTrackerGpuCapacity;
   const bool residentTemplateNeeded = residentMode || autoCanonicalCandidate;
   const bool liveCanonicalResident = residentTemplateNeeded &&
+    !multiChannelCoherentEnabled &&
+    surveillanceFusionMode != "lcmv_beam_bank" &&
     isClutter && isDetection && isTracker &&
     (trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis) == 8 &&
     canonicalPhaseCompatible && !coherentResearch.requireGpuReduction &&
@@ -1940,7 +2094,8 @@ try
   blah2::detection::validateCoherentResearchAdmission(coherentResearch, state, canonicalResident);
   const bool residentHostProducts = residentMode && !coherentFusion &&
     (replayQualificationActive || saveMapRequested || complexCutoutRequested ||
-     accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity) && !canonicalResident;
+     accelerationMode != "gpu-resident" || !hasTrackerGpuCapacity ||
+     multiChannelCoherentEnabled) && !canonicalResident;
   blah2::detection::validateDopplerRidgeAdmission(residentMode && !residentHostProducts && !canonicalResident,
     dopplerRidge.enabled);
   if (dopplerRidge.enabled && (!isDetection || !isTracker))
@@ -2100,6 +2255,12 @@ try
   radarIntent.clutterDelayMax = configuredDelayMaxClutter;
   radarIntent.clutterFollowsAmbiguity = followAmbiguity;
   radarIntent.slidingEca = slidingEcaConfig;
+  radarIntent.sparseEcaCd = sparseEcaCdConfig;
+  radarIntent.ofdmReference = ofdmReferenceConfig;
+  radarIntent.atscRemodClutterReference = atscRemodClutterReference;
+  radarIntent.atscRemodBlankSyncs = atscRemodBlankSyncs;
+  radarIntent.atscRemodWhiten = atscRemodWhiten;
+  radarIntent.atscRemodWhiteningReg = atscRemodWhiteningReg;
   radarIntent.pfa = detectorPfa;
   radarIntent.guardCells = configuredNGuard;
   radarIntent.trainingCells = configuredNTrain;
@@ -2127,6 +2288,123 @@ try
   radarIntent.reference = referenceConfig;
   radarIntent.advanced = multiAdvanced;
   radarIntent.advanced.surveillanceFusionMode = surveillanceFusionMode;
+  radarIntent.advanced.lcmv = lcmvConfig;
+  if (multiIlluminatorEnabled && tree["process"].has_child("multi_illuminator") &&
+      tree["process"]["multi_illuminator"].has_child("multi_channel_coherent")) {
+    const auto mc = tree["process"]["multi_illuminator"]["multi_channel_coherent"];
+    if (mc.has_child("enable")) mc["enable"] >> radarIntent.multiChannelCoherent.enabled;
+    if (mc.has_child("feed_tracker")) mc["feed_tracker"] >> radarIntent.multiChannelCoherent.feedTracker;
+    if (mc.has_child("causal_continuation_hybrid")) mc["causal_continuation_hybrid"] >> radarIntent.multiChannelCoherent.causalContinuationHybrid;
+    if (mc.has_child("cross_lane_coherent")) mc["cross_lane_coherent"] >> radarIntent.multiChannelCoherent.crossLaneCoherent;
+    if (mc.has_child("cross_lane_phase_steps")) {
+      mc["cross_lane_phase_steps"] >> radarIntent.multiChannelCoherent.crossLanePhaseSteps;
+      if (radarIntent.multiChannelCoherent.crossLanePhaseSteps < 1u ||
+          radarIntent.multiChannelCoherent.crossLanePhaseSteps > 16u)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_lane_phase_steps must be between 1 and 16");
+    }
+    if (mc.has_child("censor_degraded_cpis")) mc["censor_degraded_cpis"] >> radarIntent.multiChannelCoherent.censorDegradedCpis;
+    if (mc.has_child("allow_sparse_gaps")) mc["allow_sparse_gaps"] >> radarIntent.multiChannelCoherent.allowSparseGaps;
+    if (mc.has_child("per_segment_studentized")) mc["per_segment_studentized"] >> radarIntent.multiChannelCoherent.perSegmentStudentized;
+    if (mc.has_child("hybrid_segment_mode")) {
+      mc["hybrid_segment_mode"] >> radarIntent.multiChannelCoherent.hybridSegmentMode;
+      const auto& hm = radarIntent.multiChannelCoherent.hybridSegmentMode;
+      if (hm != "1x8" && hm != "2x4" && hm != "4x2" && hm != "8x1" &&
+          hm != "4x2_fsearch" && hm != "2x4_fsearch" &&
+          hm != "adaptive_coh" && hm != "4x2_chirp" &&
+          hm != "2x4_chirp" && hm != "union_4x2_8x1" &&
+          hm != "mi_xcoh_4x2_chirp")
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.hybrid_segment_mode is unsupported: " + hm);
+    }
+    if (mc.has_child("prior_depth")) {
+      mc["prior_depth"] >> radarIntent.multiChannelCoherent.priorDepth;
+      if (radarIntent.multiChannelCoherent.priorDepth != 4u &&
+          radarIntent.multiChannelCoherent.priorDepth != 8u)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.prior_depth must be 4 or 8");
+    }
+    if (mc.has_child("colocated_cueing")) mc["colocated_cueing"] >> radarIntent.multiChannelCoherent.colocatedCueing;
+    if (mc.has_child("cross_tower_3d_cueing")) mc["cross_tower_3d_cueing"] >> radarIntent.multiChannelCoherent.crossTower3dCueing;
+    if (mc.has_child("cross_tower_3d_pfa_fraction")) {
+      mc["cross_tower_3d_pfa_fraction"] >> radarIntent.multiChannelCoherent.crossTower3dCueingPfaFraction;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.crossTower3dCueingPfaFraction) ||
+          radarIntent.multiChannelCoherent.crossTower3dCueingPfaFraction < 0.01 ||
+          radarIntent.multiChannelCoherent.crossTower3dCueingPfaFraction > 0.20)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_tower_3d_pfa_fraction must be between 0.01 and 0.20");
+    }
+    if (mc.has_child("cross_tower_3d_gate_delay_km")) {
+      mc["cross_tower_3d_gate_delay_km"] >> radarIntent.multiChannelCoherent.crossTower3dGateDelayKm;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.crossTower3dGateDelayKm) ||
+          radarIntent.multiChannelCoherent.crossTower3dGateDelayKm < 0.05 ||
+          radarIntent.multiChannelCoherent.crossTower3dGateDelayKm > 2.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_delay_km must be between 0.05 and 2.0");
+    }
+    if (mc.has_child("cross_tower_3d_gate_doppler_hz")) {
+      mc["cross_tower_3d_gate_doppler_hz"] >> radarIntent.multiChannelCoherent.crossTower3dGateDopplerHz;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.crossTower3dGateDopplerHz) ||
+          radarIntent.multiChannelCoherent.crossTower3dGateDopplerHz < 0.5 ||
+          radarIntent.multiChannelCoherent.crossTower3dGateDopplerHz > 20.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_doppler_hz must be between 0.5 and 20.0");
+    }
+    if (mc.has_child("integration_depth")) {
+      mc["integration_depth"] >> radarIntent.multiChannelCoherent.integrationDepth;
+      if (radarIntent.multiChannelCoherent.integrationDepth != 2u &&
+          radarIntent.multiChannelCoherent.integrationDepth != 4u &&
+          radarIntent.multiChannelCoherent.integrationDepth != 8u)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.integration_depth must be 2, 4, or 8");
+    }
+    if (mc.has_child("co_location_radius_m")) {
+      mc["co_location_radius_m"] >> radarIntent.multiChannelCoherent.coLocationRadiusM;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.coLocationRadiusM) ||
+          radarIntent.multiChannelCoherent.coLocationRadiusM < 0.0 ||
+          radarIntent.multiChannelCoherent.coLocationRadiusM > 10000.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.co_location_radius_m must be between 0 and 10000");
+    }
+    if (mc.has_child("minimum_pilot_coherence")) {
+      mc["minimum_pilot_coherence"] >> radarIntent.multiChannelCoherent.minimumPilotCoherence;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.minimumPilotCoherence) ||
+          radarIntent.multiChannelCoherent.minimumPilotCoherence < 0.0 ||
+          radarIntent.multiChannelCoherent.minimumPilotCoherence > 1.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.minimum_pilot_coherence must be between 0 and 1");
+    }
+    if (mc.has_child("minimum_prior_lane_snr_linear")) {
+      mc["minimum_prior_lane_snr_linear"] >> radarIntent.multiChannelCoherent.minimumPriorLaneSnrLinear;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.minimumPriorLaneSnrLinear) ||
+          radarIntent.multiChannelCoherent.minimumPriorLaneSnrLinear < 0.5 ||
+          radarIntent.multiChannelCoherent.minimumPriorLaneSnrLinear > 100.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.minimum_prior_lane_snr_linear must be between 0.5 and 100");
+    }
+    if (mc.has_child("maximum_subthreshold_candidates")) {
+      mc["maximum_subthreshold_candidates"] >> radarIntent.multiChannelCoherent.maximumSubthresholdCandidates;
+      if (radarIntent.multiChannelCoherent.maximumSubthresholdCandidates < 1u ||
+          radarIntent.multiChannelCoherent.maximumSubthresholdCandidates > 256u)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.maximum_subthreshold_candidates must be between 1 and 256");
+    }
+    if (mc.has_child("minimum_subthreshold_snr_linear")) {
+      mc["minimum_subthreshold_snr_linear"] >> radarIntent.multiChannelCoherent.minimumSubthresholdSnrLinear;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.minimumSubthresholdSnrLinear) ||
+          radarIntent.multiChannelCoherent.minimumSubthresholdSnrLinear < 0.5 ||
+          radarIntent.multiChannelCoherent.minimumSubthresholdSnrLinear > 100.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.minimum_subthreshold_snr_linear must be between 0.5 and 100");
+    }
+    if (mc.has_child("max_scan_cells")) {
+      mc["max_scan_cells"] >> radarIntent.multiChannelCoherent.maxScanCells;
+      if (radarIntent.multiChannelCoherent.maxScanCells < 256u ||
+          radarIntent.multiChannelCoherent.maxScanCells > 1048576u)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.max_scan_cells must be between 256 and 1048576");
+    }
+  }
   radarIntent.advanced.detectorIntegrationCpis = trackBeforeDetect ? trackBeforeDetectCpis : integrationCpis;
   radarIntent.advanced.detectorIntegrationMotionBins = trackBeforeDetect ?
     track_before_detect::encodeMotionBins(trackBeforeDetectDelayMotionBins,
@@ -2179,6 +2457,7 @@ try
       stationaryClutter?stationaryPersistenceCpis:0u,
       stationaryClutter?stationaryMaxDopplerHz:0.0};
   }
+  blah2::pipeline::bindAuthorizedMccReceiverLocation(radarIntent, geographicRx);
   auto directIntent = radarIntent;
   const auto radarPlan = blah2::pipeline::resolveRadarPlan(
     blah2::pipeline::scaleRadarConfigForLane(std::move(directIntent), compatibilitySampleRateHz),
@@ -2370,8 +2649,20 @@ try
             double(int64_t(definition.frequencyHz)-int64_t(fc)),
             std::move(taps)});}
         multiGpuConfig = gpuConfig;
-        const bool strictCanonical = bool(fixedSourceEpoch) || (canonicalResident && accelerationMode == "gpu-resident");
-        if(!strictCanonical)multiGpuQualifier = std::make_unique<
+        const bool strictCanonical = bool(fixedSourceEpoch) ||
+          (canonicalResident && accelerationMode == "gpu-resident" &&
+           !multiConfig.multiChannelCoherent.enabled);
+        const bool replaySamplePositionAvailable =
+          replayIdentityProvenance.contractValid || replayIdentityProvenance.sourceSampleAvailable;
+        const bool sharedSourceEligible = strictCanonical ||
+          blah2::pipeline::mccSharedSourceEligible(
+            multiConfig,
+            state,
+            replaySamplePositionAvailable,
+            replayQualificationActive,
+            saveMapRequested,
+            complexCutoutRequested);
+        if(!sharedSourceEligible)multiGpuQualifier = std::make_unique<
           blah2::wideband_gpu::SelectedOutputQualifier>(*multiGpuConfig);
         // CPI timing is diagnostic. A transient scheduling delay must not
         // permanently select the slower CPU channelizer; retain the bounded
@@ -2382,13 +2673,13 @@ try
         if(!state)multiGpuOptions.frameMs=blah2::gpuCpiFrameDeadlineMs(
           tCpi*1000.0,multiGpuOptions.frameMs);
         multiGpuDevice=gpuDevice?gpuDevice:"auto";
-        if((strictCanonical||accelerationMode=="gpu-resident")&&!residentDevice.empty())
+        if((sharedSourceEligible||accelerationMode=="gpu-resident")&&!residentDevice.empty())
           multiGpuDevice=residentDevice;
         if (multiGpuStagingInput.size() != captureChannelCount ||
             multiGpuStagingInput.front().size() != nSamples)
           multiGpuStagingInput.assign(captureChannelCount,
             std::vector<std::complex<float>>(nSamples));
-        if(strictCanonical){
+        if(sharedSourceEligible){
           multiGpuOptions.startupMs=std::max(multiGpuOptions.startupMs,30000u);
           if(!multiConfig.residentMemoryMaximumBytes)
             throw std::invalid_argument("Shared source requires bounded resident memory");
@@ -2397,7 +2688,7 @@ try
           multiSharedSource=blah2::resident::createSharedSource(*multiGpuConfig,multiGpuDevice,multiGpuOptions);
           multiConfig.sharedCaptureSource=multiSharedSource;
           std::cout<<"[MultiIlluminator] channelizer=vulkan-shared-source device="
-            <<multiGpuDevice<<"\n";
+            <<multiGpuDevice<<(strictCanonical?" mode=canonical\n":" mode=shared-source-mcc\n");
         }else{
         multiGpuChannelizer=blah2::wideband_gpu::createLeasedProcess(
           *multiGpuConfig,multiGpuDevice,multiGpuOptions);
@@ -3097,6 +3388,13 @@ try
         // ownership protocol cannot see them.
         const bool chunkLiveCapture = !state && !usePairedQueue;
         const bool directFloatCapture = !usePairedQueue && nativeFloatGpuCapture;
+        const bool sharedLeaseBaseEligible = blah2::resident::sharedInputLeaseEnabled() &&
+          multiIlluminatorEnabled && bool(multiSharedSource) && directFloatCapture &&
+          nativeFloatGpuCapture && !automaticRolesPending &&
+          !blah2::replay_gpu_qualification::enabled() &&
+          !(spectrumAnalyser && !fixedSourceEpoch && multiSpectrumPublisher &&
+            ((multiSpectrumFrame % multiSpectrumStride) == 0));
+        std::optional<blah2::resident::SharedSource::RawSlotLease> sharedInputLease;
         completeCycleEvidence();
         const auto residentWholeStart=std::chrono::steady_clock::now();
         if (residentWholeStart - lastWatchdogNotify >= std::chrono::seconds(5)) {
@@ -3260,9 +3558,36 @@ try
               // one CPI while processingBusy is held and leave all later CPIs
               // and the terminal sub-CPI tail in the producer FIFOs.
               if (directFloatCapture) {
-                for (std::size_t channel = 0; channel < captureChannelCount; channel++)
-                  captureBuffers[channel]->drain_front_float_into(nSamples,
-                    multiGpuStagingInput[channel]);
+                const bool canLeaseThisCpi = sharedLeaseBaseEligible &&
+                  !(haveInputGeneration && observedGeneration != inputGeneration);
+                bool allIntact = true;
+                if (canLeaseThisCpi) {
+                  for (std::size_t channel = 0; channel < captureChannelCount; ++channel) {
+                    if (!captureBuffers[channel]->front_float_is_intact(nSamples)) {
+                      allIntact = false;
+                      break;
+                    }
+                  }
+                }
+                if (canLeaseThisCpi && !allIntact) {
+                  sharedInputLease.emplace(multiSharedSource->acquireRawSlot(
+                    nSamples, static_cast<uint32_t>(captureChannelCount)));
+                  std::vector<std::complex<float>*> leasePtrs(captureChannelCount);
+                  for (std::size_t channel = 0; channel < captureChannelCount; ++channel)
+                    leasePtrs[channel] = sharedInputLease->channel(static_cast<uint32_t>(channel));
+                  if (multiGpuSubmissionExecutor && captureChannelCount > 1 && nSamples >= 65536) {
+                    multiGpuSubmissionExecutor->parallel_for(captureChannelCount, [&](std::size_t channel) {
+                      captureBuffers[channel]->drain_front_float_into(nSamples, leasePtrs[channel]);
+                    });
+                  } else {
+                    for (std::size_t channel = 0; channel < captureChannelCount; ++channel)
+                      captureBuffers[channel]->drain_front_float_into(nSamples, leasePtrs[channel]);
+                  }
+                } else {
+                  for (std::size_t channel = 0; channel < captureChannelCount; channel++)
+                    captureBuffers[channel]->drain_front_float_into(nSamples,
+                      multiGpuStagingInput[channel]);
+                }
               } else if (multiGpuSubmissionExecutor && captureChannelCount > 1 && nSamples >= 65536) {
                 multiGpuSubmissionExecutor->parallel_for(captureChannelCount, [&](std::size_t channel) {
                   captureBuffers[channel]->drain_front_into(nSamples, *captureData[channel]);
@@ -3354,30 +3679,57 @@ try
                   std::move(extractedCapture[channel]));
           }
           if (ready && chunkLiveCapture) {
-            const auto prepareCapture = [&](std::size_t channel) {
-              if (nativeFloatGpuCapture) {
-                if (directFloatCapture)
-                  pendingFloatCapture[channel].take(nSamples,
-                    multiGpuStagingInput[channel]);
-                else {
-                  std::vector<std::complex<float>> converted;
-                  pendingFloatCapture[channel].take(nSamples, converted);
-                  extractedCapture[channel] = {converted.begin(), converted.end()};
+            const bool canLeaseThisCpi = sharedLeaseBaseEligible &&
+              !(haveInputGeneration && extractedInputGeneration != inputGeneration);
+            bool allIntact = true;
+            if (canLeaseThisCpi) {
+              for (std::size_t channel = 0; channel < captureChannelCount; ++channel) {
+                if (!pendingFloatCapture[channel].front_is_intact_block(nSamples)) {
+                  allIntact = false;
+                  break;
                 }
-              } else {
-                auto& pending = pendingCapture[channel];
-                if (directFloatCapture)
-                  pending.take_float(nSamples, multiGpuStagingInput[channel]);
-                else
-                  extractedCapture[channel] = pending.take(nSamples);
               }
-            };
-            if (multiGpuSubmissionExecutor)
-              multiGpuSubmissionExecutor->parallel_for(captureChannelCount,
-                prepareCapture);
-            else
-              for (std::size_t channel = 0; channel < captureChannelCount; channel++)
-                prepareCapture(channel);
+            }
+            if (canLeaseThisCpi && !allIntact) {
+              sharedInputLease.emplace(multiSharedSource->acquireRawSlot(
+                nSamples, static_cast<uint32_t>(captureChannelCount)));
+              std::vector<std::complex<float>*> leasePtrs(captureChannelCount);
+              for (std::size_t channel = 0; channel < captureChannelCount; ++channel)
+                leasePtrs[channel] = sharedInputLease->channel(static_cast<uint32_t>(channel));
+              const auto assembleCapture = [&](std::size_t channel) {
+                pendingFloatCapture[channel].take_into(nSamples, leasePtrs[channel]);
+              };
+              if (multiGpuSubmissionExecutor)
+                multiGpuSubmissionExecutor->parallel_for(captureChannelCount, assembleCapture);
+              else
+                for (std::size_t channel = 0; channel < captureChannelCount; ++channel)
+                  assembleCapture(channel);
+            } else {
+              const auto prepareCapture = [&](std::size_t channel) {
+                if (nativeFloatGpuCapture) {
+                  if (directFloatCapture)
+                    pendingFloatCapture[channel].take(nSamples,
+                      multiGpuStagingInput[channel]);
+                  else {
+                    std::vector<std::complex<float>> converted;
+                    pendingFloatCapture[channel].take(nSamples, converted);
+                    extractedCapture[channel] = {converted.begin(), converted.end()};
+                  }
+                } else {
+                  auto& pending = pendingCapture[channel];
+                  if (directFloatCapture)
+                    pending.take_float(nSamples, multiGpuStagingInput[channel]);
+                  else
+                    extractedCapture[channel] = pending.take(nSamples);
+                }
+              };
+              if (multiGpuSubmissionExecutor)
+                multiGpuSubmissionExecutor->parallel_for(captureChannelCount,
+                  prepareCapture);
+              else
+                for (std::size_t channel = 0; channel < captureChannelCount; channel++)
+                  prepareCapture(channel);
+            }
           }
           if (ready && !directFloatCapture && chunkLiveCapture) {
             const auto installCapture = [&](std::size_t channel) {
@@ -3461,6 +3813,8 @@ try
           time.push_back(captureStartUs ? captureStartUs : current_time_us());
           auto eventTime = capture->requires_kraken_time_provenance() ?
             blah2::kraken_event_time_unavailable() :
+            capture->requires_cr8_time_provenance() ?
+              blah2::cr8_event_time_unavailable() :
             capture->requires_usrp_time_provenance() ?
               blah2::usrp_event_time_unavailable() :
             capture->requires_hackrf_time_provenance() ?
@@ -3481,6 +3835,10 @@ try
           else if (captureSamplePositionAvailable &&
                    capture->requires_rspduo_time_provenance())
             eventTime = blah2::rspduo_cpi_sample_epoch(captureEpoch,
+              captureFirstEpochSample, captureEndEpochSample, fs);
+          else if (captureSamplePositionAvailable &&
+                   capture->requires_cr8_time_provenance())
+            eventTime = blah2::cr8_cpi_sample_epoch(captureEpoch,
               captureFirstEpochSample, captureEndEpochSample, fs);
           else if (captureSamplePositionAvailable)
             eventTime = blah2::kraken_cpi_midpoint_time(
@@ -3508,6 +3866,19 @@ try
                   captureFirstEpochSample, captureEndEpochSample}, true,
                 socket_causal->dropped() + causalFormatDrops, causalConfigHash, causalModuleHash));
             } catch (...) { ++causalFormatDrops; }
+            if (sharedInputLease && sharedInputLease->active()) {
+              // Preserve already-drained new-epoch samples before releasing the
+              // raw slot lease prior to multiSharedSource->reset().
+              multiGpuStagingInput.resize(captureChannelCount);
+              for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                multiGpuStagingInput[ch].resize(sharedInputLease->maxSamples);
+                std::memcpy(multiGpuStagingInput[ch].data(),
+                            sharedInputLease->channel(static_cast<uint32_t>(ch)),
+                            size_t(sharedInputLease->maxSamples) * sizeof(std::complex<float>));
+              }
+              sharedInputLease->release();
+              sharedInputLease.reset();
+            }
             if (multiSharedSource) multiSharedSource->reset();
             if (multiChannelizer) multiChannelizer->reset();
             if (multiGpuChannelizer) {
@@ -3833,8 +4204,9 @@ try
             const auto channelizerStart = pipelineStart;
             bool splitScheduled=false,splitFinished=false,
               haveChannelized=false,currentCaptureFaulted=false;
+            const bool usedSharedInputLease = sharedInputLease && sharedInputLease->active();
             const auto submitDeferredSpectrum = [&] {
-              if (!deferMultiSpectrum || currentCaptureFaulted || !multiSpectrumPublisher) return;
+              if (!deferMultiSpectrum || currentCaptureFaulted || !multiSpectrumPublisher || usedSharedInputLease) return;
               multiSpectrumPublisher->trySubmitSwap(
                 multiGpuStagingInput[referenceChannel],
                 frameTimestampMs, eventTime, captureEpoch);
@@ -3966,9 +4338,13 @@ try
                  (fixedSourceEpoch&&captureEpoch!=*fixedSourceEpoch)||
                  captureEndEpochSample<=firstInputSample||captureEndEpochSample-firstInputSample!=nSamples)
                 throw std::runtime_error("Wideband source identity differs from configured acquisition");
-              blah2::wideband_gpu::Backend::InputView raw;raw.samples=nSamples;
-              for(const auto& channel:multiGpuStagingInput)raw.channels.push_back(channel.data());
-              const auto dispatch=multiSharedSource->pushRaw(raw,firstInputSample,captureEpoch);
+              const auto dispatch = (sharedInputLease && sharedInputLease->active())
+                ? multiSharedSource->commitRawSlot(std::move(*sharedInputLease), firstInputSample, captureEpoch)
+                : [&] {
+                    blah2::wideband_gpu::Backend::InputView raw; raw.samples = nSamples;
+                    for (const auto& channel : multiGpuStagingInput) raw.channels.push_back(channel.data());
+                    return multiSharedSource->pushRaw(raw, firstInputSample, captureEpoch);
+                  }();
               std::vector<blah2::iq::SignalBlock> current;
               for(size_t i=0;i<dispatch.lanes.size();++i){
                 const auto& lane=dispatch.lanes[i];const auto& definition=illuminatorDefinitions.at(i);
@@ -3976,7 +4352,7 @@ try
                 samples.hasFirstInputSample=lane.outputSamples>0;samples.inputSamplesPerOutput=lane.decimation;
                 samples.groupDelayInputSamples=multiGroupDelays.at(i);
                 samples.deviceRange=blah2::iq::CoherentSamples::DeviceRange{multiSharedSource,captureEpoch,
-                  firstInputSample,uint32_t(i),uint32_t(raw.channels.size()),lane.outputSamples};
+                  firstInputSample,uint32_t(i),uint32_t(captureChannelCount),lane.outputSamples};
                 current.push_back({definition.id,definition.frequencyHz,std::move(samples),definition.frontendPlan});
               }
               const auto elapsed=std::chrono::duration<double,std::milli>(PipelineClock::now()-channelizerStart).count();

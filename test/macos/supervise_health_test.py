@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
@@ -325,6 +326,47 @@ class SuperviseHealthTests(unittest.TestCase):
             cfg_path.write_text("capture:\n  replay:\n    state: true\n", encoding="utf-8")
             lc.config_data = lambda _path=None: {"capture": {"replay": {"state": True}}}
             self.assertTrue(lc.replay_configured())
+
+    def test_receiver_types_preserves_compiled_cr8_and_filters_uncompiled(self):
+        lc = MOD.Lifecycle.__new__(MOD.Lifecycle)
+        lc.env = {}
+        lc.processor = Path("/nonexistent/blah2")
+        lc.runtime_env = lambda: {}
+        payloads = [
+            (
+                {
+                    "schema": 1,
+                    "hardwareProbed": False,
+                    "receivers": [
+                        {"receiver": "Kraken", "compiled": True},
+                        {"receiver": "Usrp", "compiled": True},
+                        {"receiver": "HackRF", "compiled": True},
+                        {"receiver": "RspDuo", "compiled": False},
+                        {"receiver": "Cr8", "compiled": False},
+                    ],
+                },
+                "Kraken,Usrp,HackRF",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "hardwareProbed": False,
+                    "receivers": [
+                        {"receiver": "Kraken", "compiled": True},
+                        {"receiver": "Usrp", "compiled": True},
+                        {"receiver": "HackRF", "compiled": True},
+                        {"receiver": "RspDuo", "compiled": False},
+                        {"receiver": "Cr8", "compiled": True},
+                        {"receiver": "UnknownSdr", "compiled": True},
+                    ],
+                },
+                "Kraken,Usrp,HackRF,Cr8",
+            ),
+        ]
+        for payload, expected in payloads:
+            encoded = json.dumps(payload).encode("utf-8")
+            with mock.patch.object(MOD.subprocess, "check_output", return_value=encoded):
+                self.assertEqual(lc.receiver_types(), expected)
 
 
 if __name__ == "__main__":

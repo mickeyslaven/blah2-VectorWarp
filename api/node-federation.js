@@ -7,8 +7,10 @@ const os = require('os');
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
+const {setMaxListeners} = require('events');
 const {geometryCatalog, CooperativeDetectionTracker} = require('./cooperative-detection-tracker');
 const {FederatedGeographicFusion} = require('./federated-geographic-fusion');
+const {CoherentMultisiteFuser} = require('./coherent-multisite-fuser');
 const {compactAssociationPass, expandFederationAssociationPassTransport} =
   require('./evidence-statistics');
 const measuredCoverage = require('../html/js/measured_track_coverage');
@@ -32,7 +34,8 @@ const READS = new Set(['/api/federation/capabilities', '/api/system/status', '/a
   '/api/adsb/delay-doppler', '/api/remote-id', '/api/remote-id/status',
   '/api/remote-id/delay-doppler', '/api/radar/coverage', '/api/federation/cooperative',
   '/api/federation/statistics-summary', '/api/federation/geographic-fusion',
-  '/api/radar/observations', '/api/live-aircraft-associations',
+  '/api/federation/coherent-multisite',
+  '/api/radar/observations', '/api/radar/coherent-candidates', '/api/live-aircraft-associations',
   '/stash/map', '/stash/detection',
   '/stash/iqdata', '/stash/timing']);
 const MAX_BYTES = 16 * 1024 * 1024;
@@ -40,6 +43,50 @@ const FEDERATION_ASSOCIATION_MAX_BYTES = 8 * 1024 * 1024;
 const FEDERATION_PASSES_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_ACTIVE = 8;
 const MAX_LIVE_ASSOCIATIONS = 1024;
+const COHERENT_SELECTION_STAGES = new Set(['pre_threshold', 'mixed', 'post_cfar', 'none']);
+
+function normalizeProxiedCoherentSnapshot(peerSnapshot) {
+  const validStage = value =>
+    typeof value === 'string' && COHERENT_SELECTION_STAGES.has(value.trim().toLowerCase()) ?
+      value.trim().toLowerCase() : null;
+  const combineStages = stages => {
+    let hasPre = false;
+    let hasPost = false;
+    for (const stage of stages) {
+      if (stage === 'pre_threshold') hasPre = true;
+      else if (stage === 'post_cfar') hasPost = true;
+      else if (stage === 'mixed') { hasPre = true; hasPost = true; }
+    }
+    if (hasPre && hasPost) return 'mixed';
+    if (hasPre) return 'pre_threshold';
+    if (hasPost) return 'post_cfar';
+    return null;
+  };
+  const explicitStage = validStage(peerSnapshot?.selection_stage);
+  const childStages = [
+    ...(Array.isArray(peerSnapshot?.tracks) ? peerSnapshot.tracks.map(t => validStage(t?.selection_stage)) : []),
+    ...(Array.isArray(peerSnapshot?.hypotheses) ? peerSnapshot.hypotheses.map(h => validStage(h?.selection_stage)) : [])
+  ].filter(Boolean);
+  const derivedStage = childStages.length ? combineStages(childStages) : null;
+  const rawPreCfar = peerSnapshot?.pre_cfar_coherent_fusion === true;
+
+  if (explicitStage !== null) {
+    return {
+      selection_stage: explicitStage,
+      pre_cfar_coherent_fusion: rawPreCfar && (explicitStage === 'pre_threshold' || explicitStage === 'mixed')
+    };
+  }
+  if (derivedStage !== null) {
+    return {
+      selection_stage: derivedStage,
+      pre_cfar_coherent_fusion: rawPreCfar && (derivedStage === 'pre_threshold' || derivedStage === 'mixed')
+    };
+  }
+  if (rawPreCfar) {
+    return {selection_stage: 'pre_threshold', pre_cfar_coherent_fusion: true};
+  }
+  return {selection_stage: 'none', pre_cfar_coherent_fusion: false};
+}
 
 function hasVerifiedSingleNodeTracks(value) {
   return value?.available === true && value?.capture_epoch_verified === true &&
@@ -170,29 +217,45 @@ function localNodeOrigin(host, port) {
 }
 
 function probeJson(origin, pathname, timeoutMs = 2500, maxBytes = 2 * 1024 * 1024,
-    headers = {}) {
+    headers = {}, signal = null) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BYTES)
     return Promise.reject(new Error('Node probe byte limit is invalid'));
+  if (signal?.aborted) return Promise.reject(new Error('Node probe aborted'));
   return new Promise((resolve, reject) => {
-    let settled = false, size = 0, deadline; const chunks = [];
+    let settled = false, size = 0, deadline, request = null, activeResponse = null; const chunks = [];
+    const destroyTransport = () => {
+      if (activeResponse && !activeResponse.destroyed) activeResponse.destroy();
+      if (request && !request.destroyed) request.destroy();
+    };
+    const onAbort = () => {
+      const error = new Error('Node probe aborted');
+      destroyTransport();
+      finish(error);
+    };
     const finish = (error, value) => { if (settled) return; settled = true;
       clearTimeout(deadline);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (error) destroyTransport();
       error ? reject(error) : resolve(value); };
     const target = new URL(pathname, origin);
-    const request = (target.protocol === 'https:' ? https : http).get(target, {timeout: timeoutMs,
+    request = (target.protocol === 'https:' ? https : http).get(target, {timeout: timeoutMs,
       agent: target.protocol === 'https:' ? HTTPS_AGENT : HTTP_AGENT,
       headers: {Accept: 'application/json', 'Accept-Encoding': 'gzip, identity', ...headers}}, response => {
-      if (response.statusCode !== 200) { response.resume();
-        return finish(new Error(`Node probe returned HTTP ${response.statusCode}`)); }
+      activeResponse = response;
+      response.on('error', finish);
+      if (settled) { destroyTransport(); return; }
+      if (response.statusCode !== 200) {
+        return finish(new Error(`Node probe returned HTTP ${response.statusCode}`));
+      }
       const encoding = String(response.headers['content-encoding'] || '').trim().toLowerCase();
       if (encoding && !['identity', 'gzip', 'x-gzip'].includes(encoding)) {
-        response.resume();
         return finish(new Error(`Node probe returned unsupported Content-Encoding: ${encoding}`));
       }
       response.on('data', chunk => { size += chunk.length;
-        if (size > maxBytes) request.destroy(new Error('Node probe response is too large'));
+        if (size > maxBytes) finish(new Error('Node probe response is too large'));
         else chunks.push(chunk); });
       response.on('end', () => {
+        if (settled) return;
         const raw = Buffer.concat(chunks);
         const identity = response.headers['x-vectorwarp-node-id'] || null;
         const parseBody = buffer => {
@@ -209,11 +272,11 @@ function probeJson(origin, pathname, timeoutMs = 2500, maxBytes = 2 * 1024 * 102
         }
         parseBody(raw);
       });
-      response.on('error', finish);
     });
-    request.on('timeout', () => request.destroy(new Error('Node probe timed out')));
+    request.on('timeout', () => finish(new Error('Node probe timed out')));
     request.on('error', finish);
-    deadline = setTimeout(() => request.destroy(new Error('Node probe deadline exceeded')),
+    if (signal) signal.addEventListener('abort', onAbort, {once: true});
+    deadline = setTimeout(() => finish(new Error('Node probe deadline exceeded')),
       timeoutMs);
   });
 }
@@ -629,7 +692,19 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   });
   const geographicFusion = new FederatedGeographicFusion(config, {
     coLocationRadiusM: Number(process.env.VECTORWARP_GEOGRAPHIC_COLOCATION_M) || 5});
+  // Kiosk-safe coordinator rule: coordinators never run CoherentMultisiteFuser locally;
+  // they proxy/select the freshest result from peer radar nodes instead.
+  const coherentMultisiteFuser = localRole === 'radar' ? new CoherentMultisiteFuser(config, {
+    coLocationRadiusM: Number(process.env.VECTORWARP_COOPERATIVE_COLOCATION_M) || 100}) : null;
+  let registryGeneration = 0;
+  let stopped = false;
+  const shutdownController = new AbortController();
+  if (typeof setMaxListeners === 'function') setMaxListeners(0, shutdownController.signal);
   let verifiedPeerFused = null;
+  let peerCoherentMultisite = null;
+  let peerCoherentMultisitePromise = null;
+  let coherentBusy = false;
+  let coherentPromise = null;
   const cooperativeConfigCache = new Map([[identity, {value: config, updatedAt: Date.now()}]]);
   let cooperativeBusy = false, cooperativeLastPollAt = null, cooperativeLastError = null;
   let networkStatisticsCache = null, networkStatisticsCacheAt = 0;
@@ -640,6 +715,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   let cooperativeTotalSourceCount = 0, cooperativeSourceCount = 0, cooperativeAvailableSources = 0;
   function replaceNodes(updated) {
     saveRegistry(filename, updated);
+    registryGeneration += 1;
     nodes = updated;
     cooperativeConfigCache.clear();
     cooperativeConfigCache.set(identity, {value: config, updatedAt: Date.now()});
@@ -648,7 +724,12 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
     networkStatisticsPromise = liveAssociationPromise = null;
     cooperativeTracker = new CooperativeDetectionTracker(cooperativeTracker.options);
     geographicFusion.reset();
+    coherentMultisiteFuser?.reset();
     verifiedPeerFused = null;
+    peerCoherentMultisite = null;
+    peerCoherentMultisitePromise = null;
+    coherentPromise = null;
+    coherentBusy = false;
     cooperativeLastPollAt = cooperativeLastError = null;
     cooperativeTotalSourceCount = cooperativeSourceCount = cooperativeAvailableSources = 0;
   }
@@ -663,7 +744,8 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   async function cooperativeRead(entry, pathname, timeoutMs = 900,
       maxBytes = 2 * 1024 * 1024) {
     const result = await probeJson(entry.origin, pathname, timeoutMs, maxBytes,
-      entry.token ? {Authorization: `Bearer ${entry.token}`} : {});
+      entry.token ? {Authorization: `Bearer ${entry.token}`} : {},
+      shutdownController.signal);
     if (result.identity !== entry.expectedIdentity) throw new Error(`Node identity mismatch: ${entry.id}`);
     return result.value;
   }
@@ -671,21 +753,122 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
     const cached = cooperativeConfigCache.get(entry.id);
     if (cached && (entry.local || Date.now() - cached.updatedAt < 60000)) return cached.value;
     const membership = nodes;
+    const generation = registryGeneration;
     const value = await cooperativeRead(entry, '/api/runtime/config', 1500);
-    if (membership === nodes) cooperativeConfigCache.set(entry.id, {value, updatedAt: Date.now()});
+    if (!stopped && generation === registryGeneration && membership === nodes)
+      cooperativeConfigCache.set(entry.id, {value, updatedAt: Date.now()});
     return value;
   }
+  async function fetchPeerCoherentMultisite(membership, generation, remotePeers = null) {
+    const peers = remotePeers ||
+      cooperativeEntries().filter(entry => !entry.local && entry.role !== 'coordinator');
+    const peerResults = (await Promise.all(peers.map(async entry => {
+      try {
+        const value = await cooperativeRead(entry, '/api/federation/coherent-multisite', 1200);
+        if (value?.schema === 'vectorwarp-coherent-multisite-fusion-v1')
+          return {node: entry.id, value, receivedAt: Date.now()};
+      } catch (_) {}
+      return null;
+    }))).filter(Boolean);
+    if (stopped || generation !== registryGeneration || membership !== nodes)
+      return {staleRegistry: true, result: null};
+    const activeCount = item => (Array.isArray(item.value.tracks) ? item.value.tracks : [])
+      .filter(track => track?.state === 'COHERENT_MULTISITE_ACTIVE').length;
+    peerResults.sort((left, right) =>
+      Number(right.value.available === true) - Number(left.value.available === true) ||
+      activeCount(right) - activeCount(left) ||
+      (right.value.tracks?.length || 0) - (left.value.tracks?.length || 0) ||
+      (Number(right.value.timestamp) || 0) - (Number(left.value.timestamp) || 0) ||
+      right.receivedAt - left.receivedAt);
+    if (!peerResults.length) return {staleRegistry: false, result: null};
+    const best = peerResults[0];
+    const provenance = normalizeProxiedCoherentSnapshot(best.value);
+    return {
+      staleRegistry: false,
+      result: {
+        receivedAt: best.receivedAt,
+        value: {
+          ...best.value,
+          node_role: 'coordinator',
+          local_fusion_executed: false,
+          federation_proxied: true,
+          federation_source_node: best.node,
+          adsb_used_by_solver: false,
+          ...provenance
+        }
+      }
+    };
+  }
+  function startPeerCoherentMultisiteFetch(membership, generation, remotePeers = null) {
+    if (stopped || generation !== registryGeneration || membership !== nodes)
+      return Promise.resolve({staleRegistry: true, result: null});
+    if (peerCoherentMultisitePromise) return peerCoherentMultisitePromise;
+    coherentBusy = true;
+    const task = (async () => {
+      try {
+        const fetched = await fetchPeerCoherentMultisite(membership, generation, remotePeers);
+        if (stopped || fetched.staleRegistry || generation !== registryGeneration || membership !== nodes)
+          return {staleRegistry: true, result: null};
+        if (fetched.result) peerCoherentMultisite = fetched.result;
+        return fetched;
+      } catch (_) {
+        return {staleRegistry: stopped || generation !== registryGeneration || membership !== nodes,
+          result: null};
+      } finally {
+        if (peerCoherentMultisitePromise === task) {
+          peerCoherentMultisitePromise = null;
+          coherentBusy = false;
+        }
+      }
+    })();
+    peerCoherentMultisitePromise = task;
+    return task;
+  }
+  function triggerCoherentRefresh(entries, membership, generation) {
+    if (stopped || generation !== registryGeneration || membership !== nodes) return;
+    if (localRole === 'coordinator') {
+      if (coherentBusy || peerCoherentMultisitePromise) return;
+      const remotePeers = entries.filter(entry => !entry.local);
+      startPeerCoherentMultisiteFetch(membership, generation, remotePeers);
+      return;
+    }
+    if (!coherentMultisiteFuser || coherentBusy || coherentPromise) return;
+    coherentBusy = true;
+    const task = (async () => {
+      try {
+        const coherentBundles = (await Promise.all(entries.map(async entry => {
+          try {
+            const value = await cooperativeRead(entry, '/api/radar/coherent-candidates', 1500);
+            return value?.schema === 'vectorwarp-coherent-candidates-v1' &&
+              value?.node_id === entry.expectedIdentity ?
+              {...value, federation_peer_id: entry.expectedIdentity} : null;
+          } catch (_) { return null; }
+        }))).filter(Boolean);
+        if (stopped || generation !== registryGeneration || membership !== nodes) return;
+        if (coherentBundles.length) coherentMultisiteFuser.update(coherentBundles);
+      } catch (_) {
+        // Coherent candidate refresh is fault-isolated from legacy federation polling.
+      } finally {
+        if (coherentPromise === task) {
+          coherentPromise = null;
+          coherentBusy = false;
+        }
+      }
+    })();
+    coherentPromise = task;
+  }
   async function cooperativeTick() {
-    if (cooperativeBusy) return;
+    if (stopped || cooperativeBusy) return;
     cooperativeBusy = true;
     const membership = nodes;
+    const generation = registryGeneration;
     try {
       const entries = cooperativeEntries().filter(entry => entry.role !== 'coordinator');
       const configurations = await Promise.all(entries.map(async entry => {
         try { return {entry, config: await cooperativeConfig(entry)}; }
         catch (_) { return {entry, config: null}; }
       }));
-      if (membership !== nodes) return;
+      if (stopped || generation !== registryGeneration || membership !== nodes) return;
       const observationBundles = (await Promise.all(entries.map(async entry => {
         try {
           const requestStartedAt = Date.now();
@@ -697,7 +880,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
         }
         catch (_) { return null; }
       }))).filter(Boolean);
-      if (membership !== nodes) return;
+      if (stopped || generation !== registryGeneration || membership !== nodes) return;
       const fedGeo = geographicFusion.update(observationBundles);
       if (typeof onGeolocation === 'function' && fedGeo?.available && Array.isArray(fedGeo.tracks) && fedGeo.tracks.length) {
         onGeolocation({timestamp: fedGeo.timestamp || Date.now(), source: 'federated_3d', tracks: fedGeo.tracks});
@@ -712,7 +895,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           } catch (_) {}
           return null;
         }))).filter(Boolean);
-        if (membership !== nodes) return;
+        if (stopped || generation !== registryGeneration || membership !== nodes) return;
         peerResults.sort((left, right) =>
           Number(right.value.operational_localization === true) -
             Number(left.value.operational_localization === true) ||
@@ -723,6 +906,9 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           verifiedPeerFused = {receivedAt: best.receivedAt,
             value: {...best.value, federation_source_node: best.node}};
         }
+        triggerCoherentRefresh(entries, membership, generation);
+      } else if (coherentMultisiteFuser) {
+        triggerCoherentRefresh(entries, membership, generation);
       }
       const configuredSources = configurations.flatMap(({entry, config: value}) => value ?
         cooperativeSources(entry, value).map(source => ({...source, origin: entry.origin,
@@ -750,12 +936,14 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           return {source: source.key, frame: value};
         } catch (_) { return null; }
       }))).filter(Boolean);
-      if (membership !== nodes) return;
+      if (stopped || generation !== registryGeneration || membership !== nodes) return;
       cooperativeAvailableSources = frames.length;
       if (frames.length) cooperativeTracker.update(sources, frames);
       cooperativeLastPollAt = Date.now(); cooperativeLastError = null;
     } catch (error) {
-      cooperativeLastPollAt = Date.now(); cooperativeLastError = error.message;
+      if (!stopped && generation === registryGeneration && membership === nodes) {
+        cooperativeLastPollAt = Date.now(); cooperativeLastError = error.message;
+      }
     } finally { cooperativeBusy = false; }
   }
   app.use((_req, res, next) => { if (identity) res.set('X-VectorWarp-Node-Id', identity); next(); });
@@ -771,11 +959,48 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   app.get('/api/federation/cooperative', (_req, res) => res.json({
     ...cooperativeTracker.snapshot(), coordinator: identity,
     polling: {last_poll_at: cooperativeLastPollAt, busy: cooperativeBusy,
+      coherent_busy: coherentBusy,
       total_sources: cooperativeTotalSourceCount, shared_geometry_sources: cooperativeSourceCount,
       available_sources: cooperativeAvailableSources,
       error: cooperativeLastError}}));
   app.get('/api/federation/geographic-fusion', (_req, res) =>
     res.json(geographicFusion.snapshot()));
+  app.get('/api/federation/coherent-multisite', async (_req, res) => {
+    if (localRole === 'radar') {
+      return res.json({
+        ...coherentMultisiteFuser.snapshot(),
+        node_role: 'radar',
+        local_fusion_executed: true,
+        federation_proxied: false
+      });
+    }
+    const membership = nodes;
+    const generation = registryGeneration;
+    if (peerCoherentMultisite && Date.now() - peerCoherentMultisite.receivedAt < 750) {
+      return res.json(peerCoherentMultisite.value);
+    }
+    const fetched = await startPeerCoherentMultisiteFetch(membership, generation);
+    if (fetched.staleRegistry || generation !== registryGeneration || membership !== nodes) {
+      return res.status(409).json({error: 'Node registry changed; retry the request'});
+    }
+    if (fetched.result) {
+      return res.json(fetched.result.value);
+    }
+    return res.json({
+      schema: 'vectorwarp-coherent-multisite-fusion-v1',
+      available: false,
+      node_role: 'coordinator',
+      local_fusion_executed: false,
+      federation_proxied: true,
+      adsb_used_by_solver: false,
+      selection_stage: 'none',
+      pre_cfar_coherent_fusion: false,
+      reason: 'No peer radar node returned a coherent multi-site fusion snapshot.',
+      distinct_transmitter_sites: 0,
+      tracks: [],
+      hypotheses: []
+    });
+  });
   app.get('/api/federation/live-aircraft-associations', async (_req, res) => {
     const membership = nodes;
     let pending;
@@ -913,10 +1138,14 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       const finish = value => { if (!done) { done = true; clearTimeout(deadline);
         if (request) pending.delete(request); resolve(value); } };
       request = http.get({host, port, path: target, timeout: 2500}, response => {
-        if (response.statusCode !== 200) { response.resume(); return finish(null); }
-        response.on('data', chunk => { size += chunk.length; if (size > 512 * 1024) response.destroy(); else chunks.push(chunk); });
-        response.on('end', () => { try { finish(JSON.parse(Buffer.concat(chunks))); } catch (_) { finish(null); } });
         response.on('error', () => finish(null));
+        if (response.statusCode !== 200) {
+          response.destroy();
+          request.destroy();
+          return finish(null);
+        }
+        response.on('data', chunk => { size += chunk.length; if (size > 512 * 1024) { response.destroy(); request.destroy(); finish(null); } else chunks.push(chunk); });
+        response.on('end', () => { try { finish(JSON.parse(Buffer.concat(chunks))); } catch (_) { finish(null); } });
       });
       pending.add(request);
       const deadline = setTimeout(() => { request.destroy(); finish(null); }, 2500);
@@ -1037,14 +1266,54 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   cooperativeInterval.unref();
   const cooperativeInitial = setTimeout(cooperativeTick, 1000);
   cooperativeInitial.unref();
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    registryGeneration += 1;
+    clearInterval(cooperativeInterval);
+    clearTimeout(cooperativeInitial);
+    coherentPromise = null;
+    coherentBusy = false;
+    peerCoherentMultisitePromise = null;
+    shutdownController.abort();
+  }
   const verifiedPeerFusedSnapshot = (now = Date.now()) => {
     if (!verifiedPeerFused) return null;
     const staleAfterMs = Math.max(1500, 4 * (Number(config?.process?.data?.cpi) || .5) * 1000);
     if (now - verifiedPeerFused.receivedAt > staleAfterMs) return null;
     return verifiedPeerFused.value;
   };
+  const coherentMultisiteSnapshot = (now = Date.now()) => {
+    if (localRole === 'radar') {
+      return {
+        ...coherentMultisiteFuser.snapshot(now),
+        node_role: 'radar',
+        local_fusion_executed: true,
+        federation_proxied: false
+      };
+    }
+    const staleAfterMs = Math.max(1500, 4 * (Number(config?.process?.data?.cpi) || .5) * 1000);
+    if (peerCoherentMultisite && now - peerCoherentMultisite.receivedAt <= staleAfterMs) {
+      return peerCoherentMultisite.value;
+    }
+    return {
+      schema: 'vectorwarp-coherent-multisite-fusion-v1',
+      available: false,
+      node_role: 'coordinator',
+      local_fusion_executed: false,
+      federation_proxied: true,
+      adsb_used_by_solver: false,
+      selection_stage: 'none',
+      pre_cfar_coherent_fusion: false,
+      reason: 'No peer radar node returned a coherent multi-site fusion snapshot.',
+      distinct_transmitter_sites: 0,
+      tracks: [],
+      hypotheses: []
+    };
+  };
   return {geographicFusionSnapshot: () => geographicFusion.snapshot(),
-    verifiedPeerFusedSnapshot};
+    verifiedPeerFusedSnapshot, coherentMultisiteSnapshot,
+    stop, close: stop};
 }
 module.exports = {installNodeFederation, registry, safeConfig, nodeCapabilities, nodeRole, READS,
   localNodeOrigin, probeJson, discoverLocalNode, cooperativeSources, compactNodeStatistics,

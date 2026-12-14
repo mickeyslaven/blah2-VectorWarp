@@ -118,6 +118,60 @@ if(TARGET blah2GpuResidentVulkan)
     target_compile_options(testVulkanNativeRefinementTimeout PRIVATE -Wno-return-type-c-linkage)
   endif()
   blah2_isolate_vkfft_vendor_warnings(testVulkanNativeRefinementTimeout)
+  add_executable(testWhFftOptParity ${PROJECT_ROOT}/test/gpu/TestWhFftOptParity.cpp)
+  target_compile_features(testWhFftOptParity PRIVATE cxx_std_17)
+  target_compile_definitions(testWhFftOptParity PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testWhFftOptParity PRIVATE
+    ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/core)
+  target_include_directories(testWhFftOptParity SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testWhFftOptParity PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads blah2RapidJson
+    blah2RadarData blah2FixedExecutor blah2Detection blah2Fusion)
+  target_compile_options(testWhFftOptParity PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testWhFftOptParity PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testWhFftOptParity)
+  set_target_properties(testWhFftOptParity PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_DIR}")
+  add_executable(testSparseEcaOptParity ${PROJECT_ROOT}/test/gpu/TestSparseEcaOptParity.cpp)
+  target_compile_features(testSparseEcaOptParity PRIVATE cxx_std_17)
+  target_compile_definitions(testSparseEcaOptParity PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testSparseEcaOptParity PRIVATE
+    ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/core)
+  target_include_directories(testSparseEcaOptParity SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testSparseEcaOptParity PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads blah2RapidJson
+    blah2RadarData blah2FixedExecutor blah2Detection blah2Fusion)
+  target_compile_options(testSparseEcaOptParity PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testSparseEcaOptParity PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testSparseEcaOptParity)
+  set_target_properties(testSparseEcaOptParity PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_DIR}")
+  add_executable(testCfarSharedSumParity ${PROJECT_ROOT}/test/gpu/TestCfarSharedSumParity.cpp)
+  target_compile_features(testCfarSharedSumParity PRIVATE cxx_std_17)
+  target_compile_definitions(testCfarSharedSumParity PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testCfarSharedSumParity PRIVATE
+    ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/core)
+  target_include_directories(testCfarSharedSumParity SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testCfarSharedSumParity PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads blah2RapidJson
+    blah2RadarData blah2FixedExecutor blah2Detection blah2Fusion)
+  target_compile_options(testCfarSharedSumParity PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testCfarSharedSumParity PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testCfarSharedSumParity)
+  set_target_properties(testCfarSharedSumParity PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_DIR}")
   if(BLAH2_TEST_SOFTWARE_VULKAN)
     add_test(NAME vulkanNativeRefinementTimeoutRecovery COMMAND testVulkanNativeRefinementTimeout --software)
     set_tests_properties(vulkanNativeRefinementTimeoutRecovery PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE

@@ -6,10 +6,12 @@ const {createReceiverProbes, dependenciesFromCache, serviceFromProperties,
 
 async function main() {
   const libraries = dependenciesFromCache([
+    ' libdlcr.so.0 (libc6,x86-64) => /lib/libdlcr.so.0',
     ' libhackrf.so.0 (libc6,x86-64) => /lib/libhackrf.so.0',
     ' libsdrplay_api.so.3.15 (libc6,x86-64) => /lib/libsdrplay_api.so.3.15',
     ' libuhd.so.4.8.0 (libc6,x86-64) => /lib/libuhd.so.4.8.0'
   ].join('\n'));
+  assert.equal(libraries.Cr8.state, 'installed');
   assert.equal(libraries.HackRF.state, 'installed');
   assert.equal(libraries.RspDuo.version, '3.15');
   assert.equal(libraries.Usrp.version, '4.8.0');
@@ -34,6 +36,12 @@ async function main() {
   assert.equal(localKit.RspDuo.compiled, false);
   assert.equal(localKit.RspDuo.localBuildable, true,
     'A local source kit is preserved without claiming a compiled adapter.');
+  const withCr8 = receiverStatusFromJson(JSON.stringify({schema: 1, hardwareProbed: false,
+    receivers: ['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF'].map(receiver => ({receiver,
+      builtIn: receiver === 'Kraken', compiled: receiver !== 'Cr8',
+      moduleLoadable: receiver !== 'Cr8', error: receiver === 'Cr8' ? 'Optional CR-8 not built.' : ''}))}));
+  assert.equal(withCr8.Cr8.compiled, false);
+  assert.equal(withCr8.Cr8.moduleLoadable, false);
   assert.throws(() => receiverStatusFromJson(JSON.stringify({schema: 1, hardwareProbed: true,
     receivers: []})), /capability/);
 

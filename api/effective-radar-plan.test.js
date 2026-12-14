@@ -483,3 +483,141 @@ test('pin-preview preserves existing matching resolved_products and drops stale 
   assert.equal(JSON.parse(stale.stdout).resolved_products, undefined,
     'Changed lane configured_sha256 never inherits stale native resolved_products');
 }));
+
+test('effectiveRadarPlan binds active MCC settings without altering legacy hashes or frontend extraction', () => {
+  const base = configured(8);
+  base.capture.fs = 30720000;
+  base.capture.fc = 520000000;
+  base.process.data.cpi = 0.5;
+  base.process.delay_reference_sample_rate_hz = 2000000;
+  base.process.ambiguity = {delayMin: -10, delayMax: 400, dopplerMin: -600, dopplerMax: 600};
+  base.process.clutter.followAmbiguity = true;
+  base.process.multi_illuminator = {
+    enabled: true,
+    illuminators: [
+      {id: 'txa', enabled: true, standard: 'ATSC-1.0', frequency_hz: 509000000,
+        occupied_bandwidth_hz: 5380000, output_sample_rate_hz: 6144000,
+        filter_taps_per_phase: 64, atsc_reference_mode: 'atsc_remodulation',
+        transmitter: {name: 'TX-Alpha', latitude: 40.496, longitude: -80.003, altitude: 375}},
+      {id: 'wpnt', enabled: true, standard: 'ATSC-3.0', frequency_hz: 515000000,
+        occupied_bandwidth_hz: 5832844, output_sample_rate_hz: 6144000,
+        filter_taps_per_phase: 96, atsc_reference_mode: 'raw',
+        transmitter: {name: 'WPNT', latitude: 40.496, longitude: -80.003, altitude: 375}}
+    ]
+  };
+  const legacyPlan = effectiveRadarPlan(base);
+  assert.equal(Object.hasOwn(legacyPlan.semantic, 'multi_channel_coherent'), false);
+
+  // Disabled MCC preserves the exact legacy semantic and frontend hashes.
+  const disabledMcc = clone(base);
+  disabledMcc.process.multi_illuminator.multi_channel_coherent = {
+    enable: false,
+    causal_continuation_hybrid: true,
+    hybrid_segment_mode: 'union_4x2_8x1',
+    cross_lane_coherent: true
+  };
+  const disabledPlan = effectiveRadarPlan(disabledMcc);
+  assert.equal(disabledPlan.semantic_sha256, legacyPlan.semantic_sha256,
+    'disabled MCC must preserve exact legacy semantic hash');
+  assert.equal(disabledPlan.frontend_sha256, legacyPlan.frontend_sha256);
+  assert.equal(Object.hasOwn(disabledPlan.semantic, 'multi_channel_coherent'), false);
+
+  // Dormant MCC under multi_illuminator.enabled=false preserves exact legacy hash.
+  const dormantBase = configured(8);
+  const dormantLegacy = effectiveRadarPlan(dormantBase);
+  const dormantWithMcc = clone(dormantBase);
+  dormantWithMcc.process.multi_illuminator = {
+    enabled: false,
+    illuminators: base.process.multi_illuminator.illuminators,
+    multi_channel_coherent: {enable: true, hybrid_segment_mode: 'union_4x2_8x1'}
+  };
+  assert.equal(effectiveRadarPlan(dormantWithMcc).semantic_sha256, dormantLegacy.semantic_sha256,
+    'dormant MCC when multi_illuminator is disabled must preserve exact legacy hash');
+
+  // Active MCC binds into semantic plan and changes semantic_sha256 without touching frontend_sha256.
+  const active = clone(base);
+  active.process.multi_illuminator.multi_channel_coherent = {
+    enable: true,
+    feed_tracker: true,
+    causal_continuation_hybrid: true,
+    hybrid_segment_mode: 'union_4x2_8x1',
+    cross_lane_coherent: true,
+    cross_lane_phase_steps: 4,
+    prior_depth: 8,
+    censor_degraded_cpis: true,
+    allow_sparse_gaps: true
+  };
+  const activePlan = effectiveRadarPlan(active);
+  assert.equal(Object.hasOwn(activePlan.semantic, 'multi_channel_coherent'), true);
+  assert.notEqual(activePlan.semantic_sha256, legacyPlan.semantic_sha256);
+  assert.equal(activePlan.frontend_sha256, legacyPlan.frontend_sha256,
+    'MCC settings must not alter frontend extraction hash');
+
+  // Explicit native defaults normalize identically to omitted defaults.
+  const explicitDefaults = clone(active);
+  Object.assign(explicitDefaults.process.multi_illuminator.multi_channel_coherent, {
+    per_segment_studentized: false,
+    colocated_cueing: true,
+    cross_tower_3d_cueing: false,
+    cross_tower_3d_pfa_fraction: 0.05,
+    cross_tower_3d_gate_delay_km: 0.5,
+    cross_tower_3d_gate_doppler_hz: 6.0,
+    integration_depth: 2,
+    co_location_radius_m: 100.0,
+    minimum_pilot_coherence: 0.25,
+    minimum_prior_lane_snr_linear: 3.0,
+    maximum_subthreshold_candidates: 32,
+    minimum_subthreshold_snr_linear: 3.0,
+    max_scan_cells: 65536
+  });
+  assert.equal(effectiveRadarPlan(explicitDefaults).semantic_sha256, activePlan.semantic_sha256,
+    'explicit MCC defaults must normalize to the same semantic hash as omitted defaults');
+
+  // Meaningful MCC parameter changes must change semantic_sha256 while leaving frontend_sha256 identical.
+  for (const [label, mutate] of [
+    ['feed_tracker', m => { m.feed_tracker = false; }],
+    ['causal_continuation_hybrid', m => { m.causal_continuation_hybrid = false; }],
+    ['hybrid_segment_mode', m => { m.hybrid_segment_mode = '4x2_chirp'; }],
+    ['cross_lane_coherent', m => { m.cross_lane_coherent = false; }],
+    ['cross_lane_phase_steps', m => { m.cross_lane_phase_steps = 1; }],
+    ['prior_depth', m => { m.prior_depth = 4; }],
+    ['censor_degraded_cpis', m => { m.censor_degraded_cpis = false; }],
+    ['allow_sparse_gaps', m => { m.allow_sparse_gaps = false; }],
+    ['per_segment_studentized', m => { m.per_segment_studentized = true; }],
+    ['colocated_cueing', m => { m.colocated_cueing = false; }],
+    ['cross_tower_3d_cueing', m => { m.cross_tower_3d_cueing = true; }],
+    ['cross_tower_3d_pfa_fraction', m => { m.cross_tower_3d_pfa_fraction = 0.08; }],
+    ['cross_tower_3d_gate_delay_km', m => { m.cross_tower_3d_gate_delay_km = 0.8; }],
+    ['cross_tower_3d_gate_doppler_hz', m => { m.cross_tower_3d_gate_doppler_hz = 8.0; }],
+    ['integration_depth', m => { m.integration_depth = 8; }],
+    ['co_location_radius_m', m => { m.co_location_radius_m = 250; }],
+    ['minimum_pilot_coherence', m => { m.minimum_pilot_coherence = 0.4; }],
+    ['minimum_prior_lane_snr_linear', m => { m.minimum_prior_lane_snr_linear = 5.0; }],
+    ['maximum_subthreshold_candidates', m => { m.maximum_subthreshold_candidates = 64; }],
+    ['minimum_subthreshold_snr_linear', m => { m.minimum_subthreshold_snr_linear = 4.5; }],
+    ['max_scan_cells', m => { m.max_scan_cells = 32768; }]
+  ]) {
+    const mutated = clone(active);
+    mutate(mutated.process.multi_illuminator.multi_channel_coherent);
+    const mutatedPlan = effectiveRadarPlan(mutated);
+    assert.notEqual(mutatedPlan.semantic_sha256, activePlan.semantic_sha256,
+      `changing MCC ${label} must change semantic_sha256`);
+    assert.equal(mutatedPlan.frontend_sha256, activePlan.frontend_sha256,
+      `changing MCC ${label} must not change frontend_sha256`);
+  }
+
+  // Confirm no ADS-B or presentation metadata leaks into semantic plan or alters its hash.
+  const semanticJson = JSON.stringify(activePlan.semantic);
+  for (const forbidden of ['adsb', 'tar1090', 'remote_id', 'display', 'max_hold', 'TX-Alpha', 'WPNT', 'gpu_capacity']) {
+    assert.equal(semanticJson.includes(forbidden), false,
+      `semantic plan must not include ADS-B or presentation metadata (${forbidden})`);
+  }
+  const withPresentationChanges = clone(active);
+  withPresentationChanges.truth.adsb.enabled = !withPresentationChanges.truth.adsb.enabled;
+  withPresentationChanges.truth.adsb.tar1090 = 'http://127.0.0.1:18080/data/aircraft.json';
+  withPresentationChanges.display = {...withPresentationChanges.display, max_hold_decay_db_per_second: 0.5};
+  withPresentationChanges.process.multi_illuminator.illuminators[0].transmitter.name = 'Renamed Label';
+  withPresentationChanges.process.tracker.gpu_capacity = 1024;
+  assert.equal(effectiveRadarPlan(withPresentationChanges).semantic_sha256, activePlan.semantic_sha256,
+    'ADS-B and presentation metadata changes must not alter semantic_sha256');
+});

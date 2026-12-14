@@ -1,6 +1,29 @@
 #pragma once
 // Private GPU-only captured reference/spectrum stage; no public/wire ABI.
 enum class ReferenceMode : uint32_t { capturedArray=1, capturedDedicated=2 };
+struct OfdmReferenceConfig {
+ bool enabled=false;
+ double occupiedBandwidthHz=5500000.0;
+ uint32_t blockFftSize=8192u;
+ double reciprocalRegularization=0.05;
+ bool equalizeReferenceForEca=false;
+ double ecaDeconvRegularization=0.10;
+ uint32_t minMultipathDelayBins=6u;
+ uint32_t maxMultipathDelayBins=64u;
+ double maxSpectralBoostDb=1.0;
+ double localMedianBandwidthHz=25000.0;
+ bool operator==(const OfdmReferenceConfig& o)const{
+  return enabled==o.enabled&&occupiedBandwidthHz==o.occupiedBandwidthHz&&
+   blockFftSize==o.blockFftSize&&reciprocalRegularization==o.reciprocalRegularization&&
+   equalizeReferenceForEca==o.equalizeReferenceForEca&&
+   ecaDeconvRegularization==o.ecaDeconvRegularization&&
+   minMultipathDelayBins==o.minMultipathDelayBins&&
+   maxMultipathDelayBins==o.maxMultipathDelayBins&&
+   maxSpectralBoostDb==o.maxSpectralBoostDb&&
+   localMedianBandwidthHz==o.localMedianBandwidthHz;
+ }
+ bool operator!=(const OfdmReferenceConfig& o)const{return !(*this==o);}
+};
 struct ReferenceSpectrumConfig {
  ReferenceMode mode=ReferenceMode::capturedArray;
  std::vector<uint32_t> referenceChannels;
@@ -11,6 +34,11 @@ struct ReferenceSpectrumConfig {
  uint32_t pilotAnchor=UINT32_MAX;
  bool atscPilotAided=false;
  bool atscRemodulation=false;
+ bool atscRemodClutterUseRaw=false;
+ bool atscRemodBlankSyncs=false;
+ bool atscRemodWhiten=false;
+ double atscRemodWhiteningReg=0.05;
+ OfdmReferenceConfig ofdmConditioning{};
 };
 struct ReferenceCheckpoint {
  ReferenceSpectrumConfig config;
@@ -419,7 +447,7 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  return result;
 }
 inline bool sameConfig(const ReferenceSpectrumConfig& a,const ReferenceSpectrumConfig& b){
- return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
+ return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
  a.analysisInterval==b.analysisInterval&&a.powerIterations==b.powerIterations&&a.covarianceSmoothing==b.covarianceSmoothing&&
  a.diagonalLoading==b.diagonalLoading&&a.bandwidthHz==b.bandwidthHz&&a.centreHz==b.centreHz&&a.epoch==b.epoch;
 }
@@ -483,22 +511,39 @@ inline Shape validate(const ReferenceSpectrumConfig& c,uint32_t n,uint32_t chann
   throw std::invalid_argument("GPU reference/spectrum borrowed workspace capacity unsupported");
  return s;
 }
-template<class Completed> inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase,Completed&& completed){
+struct SubmitTiming {
+ uint64_t submitNs = 0u;
+ uint64_t waitNs = 0u;
+ uint64_t completeResetNs = 0u;
+};
+template<class Completed> inline void submitAndWait(Context& context,const VkCommandBuffer* commands,uint32_t count,const char* phase,Completed&& completed,SubmitTiming* timing=nullptr){
  ensureContextNotTimedOut(context,phase);
  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
- submit.commandBufferCount=1;submit.pCommandBuffers=&command;
+ submit.commandBufferCount=count;submit.pCommandBuffers=commands;
+ const uint64_t tSub0=timing?::blah2::vw_trace::nowNs():0u;
  check(gpu_host::call(context.hostTiming,"vkQueueSubmit",0,[&]{return vkQueueSubmit(context.queue,1,&submit,context.fence);}),phase);
+ const uint64_t tWait0=timing?::blah2::vw_trace::nowNs():0u;
  checkFenceWait(context, context.fence, gpu_host::call(context.hostTiming,"vkWaitForFences",0,[&]{return waitFenceBounded(context, context.fence, phase);}),phase);
+ const uint64_t tComp0=timing?::blah2::vw_trace::nowNs():0u;
  // Stage leases retire only while this completed submission fence is signaled.
  // Always return the fence to the ordinary reusable state, including when a
  // completion invariant rejects the transaction.
  std::exception_ptr completionError;
  try{completed();}catch(...){completionError=std::current_exception();}
  check(gpu_host::call(context.hostTiming,"vkResetFences",0,[&]{return vkResetFences(context.device,1,&context.fence);}),phase);
+ if(timing){
+  const uint64_t tEnd=::blah2::vw_trace::nowNs();
+  timing->submitNs=(tWait0>=tSub0)?(tWait0-tSub0):0u;
+  timing->waitNs=(tComp0>=tWait0)?(tComp0-tWait0):0u;
+  timing->completeResetNs=(tEnd>=tComp0)?(tEnd-tComp0):0u;
+ }
  if(completionError)std::rethrow_exception(completionError);
 }
+template<class Completed> inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase,Completed&& completed){
+ submitAndWait(context,&command,1u,phase,std::forward<Completed>(completed));
+}
 inline void submitAndWait(Context& context,VkCommandBuffer command,const char* phase){
- submitAndWait(context,command,phase,[]{});
+ submitAndWait(context,&command,1u,phase,[]{});
 }
 struct CommandOwner {
  Context& context;
@@ -513,6 +558,7 @@ struct CommandOwner {
 };
 #include "GpuAtscPilot.private.h"
 #include "GpuAtscRemod.private.h"
+#include "GpuOfdmReference.private.h"
 class Stage {
  std::array<uint32_t,16> evidenceStatus_{};
  Context& context_;
@@ -531,6 +577,7 @@ class Stage {
  std::vector<std::unique_ptr<Kernel>> kernels_;
  std::unique_ptr<AtscPilotStage> atsc_;
  std::unique_ptr<AtscRemodStage> atscRemod_;
+ std::unique_ptr<OfdmReferenceStage> ofdm_;
  std::unique_ptr<Kernel> anchorPilot_;
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  CommandOwner commitCommand_; // Freed before kernels/borrowed storage.
@@ -657,6 +704,9 @@ public:
     throw std::invalid_argument("ATSC full remodulation requires a bound dedicated source at >= 6.0 MHz");
    ::blah2::conditioning::AtscFullRemodulator::Config remodCfg{};
    remodCfg.sampleRateHz=uint32_t(sampleRate_);
+   remodCfg.blankSyncsInAmbiguityOutput=config_.atscRemodBlankSyncs;
+   remodCfg.whitenAmbiguityOutput=config_.atscRemodWhiten;
+   remodCfg.ambiguityWhiteningReg=config_.atscRemodWhiteningReg;
    const uint32_t refChanOff=config_.referenceChannels.front()*samples_;
    if(dedicatedZeroCopy_){
     // Read raw channel 0 straight from canonical; write pilot-free ambiguity output into borrowed reference_,
@@ -676,6 +726,20 @@ public:
     atsc_=std::make_unique<AtscPilotStage>(context_,*canonical_,*metadata_,samples_,uint32_t(sampleRate_),std::shared_ptr<Buffer>{},&reference_);
    }else{
     atsc_=std::make_unique<AtscPilotStage>(context_,reference_,*metadata_,samples_,uint32_t(sampleRate_),std::move(sharedAtscResult));
+   }
+  }else if(config_.ofdmConditioning.enabled){
+   if(config_.mode!=ReferenceMode::capturedDedicated||
+      sampleRate_!=std::floor(sampleRate_)||
+      sampleRate_<=0.0||sampleRate_>UINT32_MAX)
+    throw std::invalid_argument("OFDM reference conditioning requires a bound dedicated source");
+   if(dedicatedZeroCopy_){
+    ofdm_=std::make_unique<OfdmReferenceStage>(
+     context_,*canonical_,samples_,uint32_t(sampleRate_),
+     config_.ofdmConditioning,0u,std::shared_ptr<Buffer>{},&reference_);
+   }else{
+    ofdm_=std::make_unique<OfdmReferenceStage>(
+     context_,reference_,samples_,uint32_t(sampleRate_),
+     config_.ofdmConditioning,0u,std::move(sharedAtscResult),nullptr);
    }
   }
   if(config_.pilotAnchor!=UINT32_MAX) {
@@ -736,6 +800,7 @@ public:
    computeBarrier(command);
   }
   if(atsc_)atsc_->append(command);
+  if(ofdm_)ofdm_->append(command);
   if(anchorPilot_) {
    const uint32_t groups=samples_<=4096?1u:std::min<uint32_t>(1024u,
      std::min<uint32_t>((samples_+2047u)/2048u,std::max<uint32_t>(1u,uint32_t(work_.bytes/32u))));
@@ -855,10 +920,19 @@ public:
  }
  Buffer& metadataBuffer(){return *metadata_;}
  bool hasAtscRemod()const{return bool(atscRemod_);}
- void executeAtscRemod(){if(atscRemod_)atscRemod_->execute(true);}
- Buffer& referenceBuffer(){if(atscRemod_)return atscRemod_->clutterOutputBuffer();return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
+ VkCommandBuffer executeAtscRemod(bool allowDeferFinal=false){
+  VkCommandBuffer deferred=VK_NULL_HANDLE;
+  if(atscRemod_)atscRemod_->execute(true,config_.atscRemodClutterUseRaw,allowDeferFinal?&deferred:nullptr);
+  return deferred;
+ }
+ void completeDeferredAtscRemod(){if(atscRemod_)atscRemod_->completeDeferredSubmit();}
+ void cancelDeferredAtscRemod()noexcept{if(atscRemod_)atscRemod_->cancelDeferredSubmit();}
+ AtscRemodStage::Stage7GpuTimings lastAtscStage7GpuTimings()const{
+  return atscRemod_?atscRemod_->lastStage7GpuTimings():AtscRemodStage::Stage7GpuTimings{};
+ }
+ Buffer& referenceBuffer(){if(atscRemod_)return atscRemod_->clutterOutputBuffer();if(ofdm_)return ofdm_->clutterOutputBuffer();return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
  Buffer* atscState(){if(atscRemod_)return &atscRemod_->stateBuffer();return atsc_?&atsc_->stateBuffer():nullptr;}
- Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
+ Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();if(ofdm_)return ofdm_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
  void copySpectrum(ReferenceOutputs out){
   if(productsOnly_)throw std::logic_error("Spectrum output requires the diagnostic reference route");
   outputHost_->invalidate(0,outputHost_->bytes);

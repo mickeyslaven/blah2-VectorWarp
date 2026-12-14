@@ -8,10 +8,11 @@
 // resulting topology, never a receiver name. Synchronized HackRF inputs do
 // not establish the stable inter-channel phase required by coherent fusion.
 const ADAPTERS = Object.freeze({
-  Kraken: {coherent: true, variableChannels: true, appliedGains: true, mchq: true},
-  Usrp: {coherent: true},
-  RspDuo: {coherent: true},
-  HackRF: {coherent: false}
+  Kraken: {coherent: true, variableChannels: true, appliedGains: true, mchq: true, maxChannels: 5},
+  Cr8: {coherent: true, variableChannels: true, appliedGains: false, mchq: false, maxChannels: 8, experimental: true},
+  Usrp: {coherent: true, maxChannels: 2},
+  RspDuo: {coherent: true, maxChannels: 2},
+  HackRF: {coherent: false, maxChannels: 2}
 });
 
 // Shared API admission and UI availability predicates. Native qualification
@@ -63,7 +64,9 @@ function processingCapabilities(config) {
     adapter.variableChannels ? device.reference_channel : undefined) ??
     (referenceMode === 'dedicated' && Array.isArray(configuredReferences) &&
       configuredReferences.length === 1 ? configuredReferences[0] : 0);
-  const allChannels = Number.isInteger(channelCount) && channelCount >= 2 && channelCount <= 8 ?
+  const maxAllowedChannels = replay.state === true && (recorded || adapter.variableChannels) ?
+    8 : (adapter.maxChannels ?? 8);
+  const allChannels = Number.isInteger(channelCount) && channelCount >= 2 && channelCount <= maxAllowedChannels ?
     Array.from({length: channelCount}, (_, index) => index) : [];
   const configuredSurveillance = (recorded ? replay.surveillance_channels :
     adapter.variableChannels ? device.surveillance_channels : undefined) ??
@@ -150,6 +153,10 @@ function processingCapabilities(config) {
       return commonFixed || vectorFixed ? {available: true, reason: ''} :
         {available: false, reason: 'set fixed numeric gain or per-channel gains for every input'};
     }
+    if (device.type === 'Cr8') {
+      return {available: false,
+        reason: 'Dragon Labs CR-8 (libdlcr) does not provide per-channel applied gain readback'};
+    }
     if (device.type === 'Usrp') {
       const ok = Array.isArray(device.gain) && device.gain.length === 2 &&
         device.gain.every(value => typeof value === 'number' && Number.isFinite(value) &&
@@ -173,6 +180,7 @@ function processingCapabilities(config) {
     surveillanceGeometry, referenceGeometry,
     referenceConstruction, spatialProcessing, physicalChannelGains, temporalCoherence,
     appliedGainMetadata, appliedGainReason,
+    liveArray: replay.state !== true && adapter.coherent === true && adapter.variableChannels === true,
     liveMchq: replay.state !== true && adapter.mchq === true &&
       typeof heimdall.host === 'string' && heimdall.host.length > 0 &&
       Number.isInteger(heimdall.port) && heimdall.port > 0 && heimdall.port <= 65535};
@@ -211,7 +219,11 @@ function residentCanonicalFixedShape(config, topology = processingCapabilities(c
   const replay = config.capture?.replay || {};
   const tbd = process.detection?.track_before_detect || {};
   const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
+  const mccEnabled = process.multi_illuminator?.enabled === true &&
+    process.multi_illuminator?.multi_channel_coherent?.enable === true;
   return residentRouteRequested(config) &&
+    !mccEnabled &&
+    process.surveillance_fusion?.mode !== 'lcmv_beam_bank' &&
     process.clutter?.enable === true &&
     process.detection?.enable === true &&
     process.tracker?.enable === true &&
@@ -230,8 +242,12 @@ function liveCanonicalResident(config, topology = processingCapabilities(config)
   const replay = config.capture?.replay || {};
   const tbd = process.detection?.track_before_detect || {};
   const depth = tbd.enable === true ? (tbd.max_cpis ?? 8) : (process.detection?.integration_cpis ?? 1);
+  const mccEnabled = process.multi_illuminator?.enabled === true &&
+    process.multi_illuminator?.multi_channel_coherent?.enable === true;
   return replay.state !== true &&
     residentRouteRequested(config) &&
+    !mccEnabled &&
+    process.surveillance_fusion?.mode !== 'lcmv_beam_bank' &&
     process.clutter?.enable === true &&
     process.detection?.enable === true &&
     process.tracker?.enable === true &&

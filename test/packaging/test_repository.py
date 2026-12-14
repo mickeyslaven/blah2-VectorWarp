@@ -347,12 +347,15 @@ class HomepageTests(unittest.TestCase):
         self.assertIn('https://mickeyslaven.github.io/blah2-VectorWarp/#install', readme)
         self.assert_download_links_are_current(readme)
         for claim in ('open-source passive-radar application',
-                      'Coherent 2–8 channel array support',
+                      'five-channel KrakenSDR Suite V2 (2–5 channels)',
+                      'Dragon Labs CR-8 (8 channels) — experimental support. '
+                      'Please contact the VectorWarp developers if you encounter any issues.',
                       'Fused local and online ADS-B and MLAT feeds',
                       'Portable recording bundles', 'Hardware-independent replay',
                       'docs/media/vectorwarp-bistatic-range-doppler.gif',
                       'docs/media/vectorwarp-3d-live-airspace.gif'):
             self.assertIn(claim, readme)
+        self.assertNotIn('Coherent 2–8 channel array support', readme)
         self.assertNotIn('GPU_BENCHMARK_20260911.md', readme)
         self.assertTrue((ROOT / 'html/favicon/vectorwarp-vw.svg').is_file())
         for name in ('README.md', 'docs/INSTALL.md', 'docs/SETUP.md', 'packaging/README.md'):

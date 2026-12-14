@@ -143,11 +143,11 @@ function evaluateKrakenArray(config, liveStatus = null) {
   const device = config?.capture?.device || {};
   const geometry = device.array_geometry;
   const base = {
-    supported: device.type === 'Kraken', configured: geometry !== undefined,
+    supported: device.type === 'Kraken' || device.type === 'Cr8', configured: geometry !== undefined,
     experimental: true, trackerAllowed: false, bearingImplemented: false,
     relativeBearingEligible: false, worldBearingEligible: false,
     verification: {
-      channelCount: {authority: 'heimdall', state: 'unreported'},
+      channelCount: {authority: device.type === 'Cr8' ? 'libdlcr' : 'heimdall', state: 'unreported'},
       physicalAgreement: {authority: 'physical-survey-and-runtime-mapping', state: 'unverified'},
       statusFreshness: {state: 'unverified'},
       receiverSerials: {authority: 'operator', state: 'unverified'},
@@ -171,17 +171,24 @@ function evaluateKrakenArray(config, liveStatus = null) {
       worldBearingEligible: false, mapping: []};
   }
 
-  const count = device.channel_count;
+  const replay = config?.capture?.replay || {};
+  const replayActive = replay.state === true;
+  const recorded = replayActive && Number.isInteger(replay.channel_count);
+  const count = recorded ? replay.channel_count : device.channel_count;
+  const maxForReceiver = device.type === 'Kraken' && !replayActive ?
+    5 : ARRAY_CONTRACT.channelCount.max;
   if (!Number.isInteger(count) || count < ARRAY_CONTRACT.channelCount.min ||
-      count > ARRAY_CONTRACT.channelCount.max) {
-    issue('channel-count', 'error', 'Kraken channel_count must be an integer from 2 through 8.');
+      count > maxForReceiver) {
+    issue('channel-count', 'error', device.type === 'Kraken' && !replayActive ?
+      'KrakenSDR channel_count must be an integer from 2 through 5 (use Dragon Labs CR-8 for 8-channel arrays).' :
+      `${device.type === 'Cr8' ? 'Dragon Labs CR-8' : 'Recorded KrakenSDR replay'} channel_count must be an integer from 2 through 8.`);
     return {...base, valid: false, state: 'invalid', mapping: []};
   }
   // Reject oversized containers before any traversal, copying, or allocation.
   // In particular, Array#every/some skip holes and cannot validate sparse input.
   for (const [name, values] of [
-    ['surveillance_channels', device.surveillance_channels],
-    ['reference_synthesis.channels', config?.process?.reference_synthesis?.channels],
+    ['surveillance_channels', recorded ? replay.surveillance_channels : device.surveillance_channels],
+    ['reference_synthesis.channels', recorded ? replay.reference_channels : config?.process?.reference_synthesis?.channels],
     ['bearing_channels', geometry.bearing_channels], ['elements', geometry.elements]
   ]) {
     if (Array.isArray(values) && values.length > ARRAY_CONTRACT.channelCount.max) {
@@ -189,32 +196,46 @@ function evaluateKrakenArray(config, liveStatus = null) {
       return {...base, valid: false, state: 'invalid', mapping: []};
     }
   }
-  const reference = device.reference_channel;
-  const surveillance = Array.isArray(device.surveillance_channels) ?
-    [...device.surveillance_channels] : [];
+  const synthesis = config?.process?.reference_synthesis || {};
+  const allRecorded = recorded ? Array.from({length: count}, (_, i) => i) : null;
+  const synthesisMode = recorded ?
+    (replay.reference_mode !== undefined ? replay.reference_mode : (synthesis.mode ?? 'dedicated')) :
+    synthesis.mode;
+  const reference = recorded ?
+    (replay.reference_channel !== undefined ? replay.reference_channel :
+      (synthesisMode === 'dedicated' && Array.isArray(replay.reference_channels) &&
+        replay.reference_channels.length === 1 ? replay.reference_channels[0] : 0)) :
+    device.reference_channel;
+  const rawSurveillance = recorded ?
+    (replay.surveillance_channels !== undefined ? replay.surveillance_channels :
+      allRecorded.filter(ch => synthesisMode === 'array_eigenbeam' || ch !== reference)) :
+    device.surveillance_channels;
+  const synthesisChannels = recorded ?
+    (replay.reference_channels !== undefined ? replay.reference_channels :
+      (synthesisMode === 'array_eigenbeam' ? allRecorded : [reference])) :
+    synthesis.channels;
+  const surveillance = Array.isArray(rawSurveillance) ? [...rawSurveillance] : [];
   if (!Number.isInteger(reference) || reference < 0 || reference >= count)
     issue('reference-channel', 'error', 'reference_channel must identify an active DAQ channel.');
-  if (!Array.isArray(device.surveillance_channels))
+  if (!Array.isArray(rawSurveillance) || (recorded && surveillance.length === 0))
     issue('surveillance-type', 'error', 'surveillance_channels must be an array.');
   if (new Set(surveillance).size !== surveillance.length ||
       surveillance.some(channel => !Number.isInteger(channel) || channel < 0 || channel >= count))
     issue('surveillance-channels', 'error', 'Surveillance channels must be unique active DAQ channels.');
-
-  const synthesis = config?.process?.reference_synthesis || {};
-  if (!['dedicated', 'array_eigenbeam'].includes(synthesis.mode))
+  if (!['dedicated', 'array_eigenbeam'].includes(synthesisMode))
     issue('synthesis-mode', 'error', 'Reference synthesis mode must be dedicated or array_eigenbeam.');
-  if (synthesis.mode === 'array_eigenbeam' && synthesis.channels !== undefined) {
-    const selected = Array.isArray(synthesis.channels) ? [...synthesis.channels] : null;
+  if (synthesisMode === 'array_eigenbeam' && synthesisChannels !== undefined) {
+    const selected = Array.isArray(synthesisChannels) ? [...synthesisChannels] : null;
     if (!selected || selected.length === 1 || new Set(selected).size !== selected.length ||
         selected.some(channel => !Number.isInteger(channel) || channel < 0 || channel >= count))
       issue('synthesis-channels', 'error',
         'Array-reference channels must be unique active channels; an omitted or empty list uses all channels.');
   }
-  if (synthesis.mode === 'dedicated') {
+  if (synthesisMode === 'dedicated') {
     if (surveillance.includes(reference))
       issue('dedicated-role-overlap', 'error', 'A dedicated reference cannot also be a surveillance channel.');
-    if (!Array.isArray(synthesis.channels) || synthesis.channels.length !== 1 ||
-        synthesis.channels[0] !== reference)
+    if (!Array.isArray(synthesisChannels) || synthesisChannels.length !== 1 ||
+        synthesisChannels[0] !== reference)
       issue('dedicated-synthesis-mismatch', 'error',
         'Dedicated synthesis channels must contain exactly reference_channel.');
   }
@@ -252,7 +273,7 @@ function evaluateKrakenArray(config, liveStatus = null) {
       'bearing_channels must contain at least two unique active DAQ channels.');
   if (bearingChannels.some(channel => !surveillance.includes(channel)))
     issue('bearing-role', 'error', 'Every bearing channel must also be a surveillance channel.');
-  if (synthesis.mode === 'dedicated' && bearingChannels.includes(reference))
+  if (synthesisMode === 'dedicated' && bearingChannels.includes(reference))
     issue('bearing-reference-overlap', 'error',
       'The dedicated reference must be excluded from bearing_channels.');
 

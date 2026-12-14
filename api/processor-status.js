@@ -1,7 +1,7 @@
 'use strict';
 const {validRecordedSites} = require('./replay-geographic-sites');
 
-const RECEIVERS = new Set(['Kraken', 'RspDuo', 'Usrp', 'HackRF']);
+const RECEIVERS = new Set(['Kraken', 'RspDuo', 'Usrp', 'HackRF', 'Cr8']);
 const STATES = new Set(['loading', 'playing', 'paused', 'draining', 'complete', 'stopped', 'error', 'live']);
 const MAX_TEXT = 4096;
 const MAX_ERROR_TEXT = 512;
@@ -704,6 +704,169 @@ function hackrfHealth(payload, outer, errors) {
       qualificationRequiredPairs, qualificationObservedPairs,
       drainRequired: pairing.drainRequired, drainSeen, discardedSamples, reason}};
 }
+const CR8_STARTUP_BASE_KEYS = new Set([
+  'schema', 'receiver', 'label', 'backend', 'notice', 'experimental', 'hardwareQualified',
+  'binding', 'serial', 'channels', 'requestedFrequencyHz', 'configuredSampleRateHz',
+  'headerDeclaredSampleRateHz', 'sampleRateReadbackAvailable', 'clockSource',
+  'coherentModeRequested', 'calibrationRequested', 'calibrationVerified', 'calibrationCaveat',
+  'continuityAttested', 'continuityCaveat', 'gainReadbackAvailable', 'useStageGains',
+  'callbackBufferSamples', 'devInfoAvailable'
+]);
+const CR8_HEALTH_COUNTERS = [
+  'callbacksReceived', 'samplesReceivedPerChannel', 'samplesPublishedPerChannel',
+  'driverReportedDrops', 'ringOverflows', 'fifoOverflows', 'malformedCallbacks',
+  'callbackExceptions', 'retuneStaleDropped', 'discontinuities', 'retunes', 'resets', 'currentEpoch'
+];
+const CR8_HEALTH_KEYS = new Set([
+  'schema', 'receiver', 'experimental', 'hardwareQualified', 'running',
+  ...CR8_HEALTH_COUNTERS, 'continuityAttested', 'calibrationVerified'
+]);
+
+function cr8Version(value, fields, name, errors) {
+  if (!object(value)) { errors.push(`${name} must be an object`); return null; }
+  const allowed = new Set(fields);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) errors.push(`${name}.${key} is unsupported`);
+  }
+  const result = {};
+  for (const field of fields) {
+    const num = value[field];
+    if (!Number.isInteger(num) || num < 0 || num > 255)
+      errors.push(`${name}.${field} must be an integer between 0 and 255`);
+    result[field] = Number.isInteger(num) && num >= 0 ? num : 0;
+  }
+  return result;
+}
+
+function cr8Startup(payload, outer, errors) {
+  const name = 'receiverStartup';
+  if (outer.input !== 'live' || outer.receiver !== 'Cr8' || !object(payload) ||
+      payload.schema !== 'vectorwarp-cr8-startup-receipt-v1' ||
+      payload.receiver !== 'Cr8' || payload.label !== 'Dragon Labs CR-8' ||
+      payload.backend !== 'libdlcr') {
+    errors.push(`${name} has an invalid live Cr8 schema`); return null;
+  }
+  if (payload.experimental !== true || payload.hardwareQualified !== false ||
+      payload.sampleRateReadbackAvailable !== false ||
+      payload.calibrationVerified !== false || payload.continuityAttested !== false ||
+      payload.gainReadbackAvailable !== false) {
+    errors.push(`${name} has invalid Cr8 experimental/qualification/readback boundaries`);
+  }
+  if (typeof payload.useStageGains !== 'boolean' || typeof payload.devInfoAvailable !== 'boolean' ||
+      typeof payload.coherentModeRequested !== 'boolean' ||
+      typeof payload.calibrationRequested !== 'boolean') {
+    errors.push(`${name} has invalid Cr8 boolean flags`);
+  }
+  const allowed = new Set(CR8_STARTUP_BASE_KEYS);
+  if (payload.useStageGains === true) {
+    allowed.add('gainLna'); allowed.add('gainMixer'); allowed.add('gainVga');
+  } else if (payload.useStageGains === false) {
+    allowed.add('gain');
+  }
+  if (payload.devInfoAvailable === true) {
+    allowed.add('hardwareVersion'); allowed.add('firmwareVersion');
+  }
+  for (const key of Object.keys(payload)) {
+    if (!allowed.has(key)) errors.push(`${name}.${key} is unsupported for Cr8`);
+  }
+  const notice = text(payload.notice, `${name}.notice`, errors);
+  if (!notice.includes('Dragon Labs CR-8 (8 channels)') ||
+      !notice.includes('experimental support') ||
+      !notice.includes('contact the VectorWarp developers'))
+    errors.push(`${name}.notice must carry truthful Dragon Labs CR-8 experimental guidance`);
+  const binding = text(payload.binding, `${name}.binding`, errors);
+  if (!binding) errors.push(`${name}.binding is required`);
+  const serial = text(payload.serial, `${name}.serial`, errors);
+  if (serial.length > 16) errors.push(`${name}.serial exceeds 16 characters`);
+  const channels = payload.channels;
+  if (!Number.isInteger(channels) || channels < 2 || channels > 8)
+    errors.push(`${name}.channels must be an integer between 2 and 8`);
+  const requestedFrequencyHz = positive32(payload.requestedFrequencyHz, `${name}.requestedFrequencyHz`, errors);
+  if (requestedFrequencyHz < 25000000 || requestedFrequencyHz > 1750000000)
+    errors.push(`${name}.requestedFrequencyHz must be between 25000000 and 1750000000`);
+  const configuredSampleRateHz = positive32(payload.configuredSampleRateHz, `${name}.configuredSampleRateHz`, errors);
+  if (configuredSampleRateHz !== 12500000)
+    errors.push(`${name}.configuredSampleRateHz must be 12500000`);
+  if (outer.state !== 'error' && configuredSampleRateHz !== outer.sampleRate)
+    errors.push(`${name}.configuredSampleRateHz must match processor status sampleRate`);
+  const headerDeclaredSampleRateHz = payload.headerDeclaredSampleRateHz;
+  if (typeof headerDeclaredSampleRateHz !== 'number' || !Number.isFinite(headerDeclaredSampleRateHz) ||
+      (headerDeclaredSampleRateHz !== 12500000 && headerDeclaredSampleRateHz !== 25000000))
+    errors.push(`${name}.headerDeclaredSampleRateHz must be 12500000 or 25000000`);
+  const clockSource = text(payload.clockSource, `${name}.clockSource`, errors);
+  if (clockSource !== 'internal' && clockSource !== 'external')
+    errors.push(`${name}.clockSource must be internal or external`);
+  if (payload.coherentModeRequested !== true || payload.calibrationRequested !== true)
+    errors.push(`${name}.coherentModeRequested and calibrationRequested must be true`);
+  const calibrationCaveat = text(payload.calibrationCaveat, `${name}.calibrationCaveat`, errors);
+  if (!calibrationCaveat) errors.push(`${name}.calibrationCaveat is required`);
+  const continuityCaveat = text(payload.continuityCaveat, `${name}.continuityCaveat`, errors);
+  if (!continuityCaveat) errors.push(`${name}.continuityCaveat is required`);
+  const callbackBufferSamples = positive32(payload.callbackBufferSamples, `${name}.callbackBufferSamples`, errors);
+  const result = {
+    schema: 'vectorwarp-cr8-startup-receipt-v1', receiver: 'Cr8', label: 'Dragon Labs CR-8',
+    backend: 'libdlcr', notice, experimental: true, hardwareQualified: false, binding, serial,
+    channels: Number.isInteger(channels) ? channels : 0, requestedFrequencyHz,
+    configuredSampleRateHz, headerDeclaredSampleRateHz,
+    sampleRateReadbackAvailable: false, clockSource,
+    coherentModeRequested: payload.coherentModeRequested === true,
+    calibrationRequested: payload.calibrationRequested === true,
+    calibrationVerified: false, calibrationCaveat,
+    continuityAttested: false, continuityCaveat, gainReadbackAvailable: false,
+    useStageGains: payload.useStageGains === true
+  };
+  if (payload.useStageGains === true) {
+    const checkGain = (field, max) => {
+      const value = payload[field];
+      if (!Number.isInteger(value) || value < 0 || value > max)
+        errors.push(`${name}.${field} must be an integer between 0 and ${max}`);
+      return Number.isInteger(value) && value >= 0 ? value : 0;
+    };
+    result.gainLna = checkGain('gainLna', 14);
+    result.gainMixer = checkGain('gainMixer', 15);
+    result.gainVga = checkGain('gainVga', 15);
+  } else if (payload.useStageGains === false) {
+    const value = payload.gain;
+    if (!Number.isInteger(value) || value < 0 || value > 44)
+      errors.push(`${name}.gain must be an integer between 0 and 44`);
+    result.gain = Number.isInteger(value) && value >= 0 ? value : 0;
+  }
+  result.callbackBufferSamples = callbackBufferSamples;
+  result.devInfoAvailable = payload.devInfoAvailable === true;
+  if (payload.devInfoAvailable === true) {
+    result.hardwareVersion = cr8Version(payload.hardwareVersion, ['major', 'minor'],
+      `${name}.hardwareVersion`, errors);
+    result.firmwareVersion = cr8Version(payload.firmwareVersion, ['major', 'minor', 'build'],
+      `${name}.firmwareVersion`, errors);
+  }
+  return result;
+}
+
+function cr8Health(payload, outer, errors) {
+  const name = 'receiverHealth';
+  if (outer.input !== 'live' || outer.receiver !== 'Cr8' || !object(payload) ||
+      payload.schema !== 'vectorwarp-cr8-health-v1' || payload.receiver !== 'Cr8') {
+    errors.push(`${name} has an invalid live Cr8 schema`); return null;
+  }
+  for (const key of Object.keys(payload)) {
+    if (!CR8_HEALTH_KEYS.has(key)) errors.push(`${name}.${key} is unsupported for Cr8`);
+  }
+  if (payload.experimental !== true || payload.hardwareQualified !== false ||
+      payload.continuityAttested !== false || payload.calibrationVerified !== false)
+    errors.push(`${name} has invalid Cr8 experimental/qualification/caveat boundaries`);
+  if (typeof payload.running !== 'boolean') errors.push(`${name}.running must be boolean`);
+  const result = {
+    schema: 'vectorwarp-cr8-health-v1', receiver: 'Cr8',
+    experimental: true, hardwareQualified: false, running: payload.running === true
+  };
+  for (const field of CR8_HEALTH_COUNTERS) {
+    result[field] = count(payload[field], `${name}.${field}`, errors);
+  }
+  result.continuityAttested = false;
+  result.calibrationVerified = false;
+  return result;
+}
+
 function status(payload) {
   const errors = [];
   if (!payload || typeof payload !== 'object' || Array.isArray(payload))
@@ -783,12 +946,16 @@ function status(payload) {
       usrpStartup(payload.receiverStartup, value, errors) :
       value.receiver === 'HackRF' ?
         hackrfStartup(payload.receiverStartup, value, errors) :
+      value.receiver === 'Cr8' ?
+        cr8Startup(payload.receiverStartup, value, errors) :
       rspStartup(payload.receiverStartup, value, errors);
   if (payload.receiverHealth !== undefined)
     value.receiverHealth = value.receiver === 'Usrp' ?
       usrpHealth(payload.receiverHealth, value, errors) :
       value.receiver === 'HackRF' ?
         hackrfHealth(payload.receiverHealth, value, errors) :
+      value.receiver === 'Cr8' ?
+        cr8Health(payload.receiverHealth, value, errors) :
       rspHealth(payload.receiverHealth, value, errors);
   return errors.length ? {valid: false, errors} : {valid: true, value};
 }

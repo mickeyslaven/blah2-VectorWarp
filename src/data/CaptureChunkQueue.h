@@ -108,9 +108,17 @@ public:
     chunks.push(std::move(chunk));
   }
   auto last_transfer() const { return lastTransfer; }
+  bool front_is_intact_block(std::size_t count) const noexcept
+  {
+    return chunks.front_is_intact_block(count);
+  }
   void take(std::size_t count, std::vector<std::complex<float>>& result)
   {
     lastTransfer = chunks.take(count, result);
+  }
+  void take_into(std::size_t count, std::complex<float>* destination)
+  {
+    lastTransfer = chunks.take_into(count, destination);
   }
 };
 

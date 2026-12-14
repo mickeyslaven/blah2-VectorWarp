@@ -144,13 +144,13 @@ struct Buffer {
   VkMemoryPropertyFlags properties = 0;
   uint32_t heap = UINT32_MAX, memoryType = UINT32_MAX;
   Buffer(Context& ctx, uint64_t size, VkMemoryPropertyFlags required,
-      VkMemoryPropertyFlags preferred = 0) : context(ctx), bytes(size) {
+      VkMemoryPropertyFlags preferred = 0, VkBufferUsageFlags extraUsage = 0) : context(ctx), bytes(size) {
     caf_scratch_clock::Event timing(true,allocationBytes);
     try {
       VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
       info.size = size;
       info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | extraUsage;
       check(vkCreateBuffer(ctx.device, &info, nullptr, &handle), "buffer allocation");
       VkMemoryRequirements requirements{};
       vkGetBufferMemoryRequirements(ctx.device, handle, &requirements);
@@ -418,14 +418,15 @@ struct Kernel {
     const uint32_t x = std::min(groups, 65535u);
     vkCmdDispatch(command, x, (groups + x - 1) / x, 1);
   }
-  template<class T>void appendWide(VkCommandBuffer command,const T& push,uint32_t count){
+  template<class T>void appendWide(VkCommandBuffer command,const T& push,uint32_t count,uint32_t depth=1,uint32_t slot=0){
     static_assert(std::is_trivially_copyable<T>::value,"GPU push constants must be trivial");
     if(sizeof(T)!=pushBytes)throw std::logic_error("GPU push constant ABI differs");
+    const auto selected=descriptorSet(slot);
     vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
-    vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
+    vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&selected,0,nullptr);
     vkCmdPushConstants(command,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(T),&push);
     const uint32_t groups=(count+127)/128,x=std::min(groups,65535u);
-    if(groups)vkCmdDispatch(command,x,(groups+x-1)/x,1);
+    if(groups)vkCmdDispatch(command,x,(groups+x-1)/x,depth);
   }
 };
 [[maybe_unused]] inline bool ensureVerifiedFma(Context& context) {
@@ -1004,10 +1005,17 @@ void main() {
 })glsl";
 
 struct NativePlan {
+  struct OverlapInput {
+    Buffer* raw;
+    uint32_t blocks, channels, hop, stride;
+  };
+  Buffer* raw_ = nullptr;
+  uint32_t hop_ = 0, lastStart_ = 0;
   Context& context_;
   VkFFTApplication app{};
   Buffer& buffer_;
   uint64_t planBytes_ = 0;
+  bool forwardOnly_ = false;
   template <class Ctx>
   static auto retireApp(Ctx& ctx, VkFFTApplication& handle, int)
       -> decltype(ctx.quarantine.isTimedOut(), void()) {
@@ -1029,20 +1037,54 @@ struct NativePlan {
   }
   NativePlan(Context& context, Buffer& buffer, uint32_t length, uint32_t batches,
       bool twiddleLut = false, bool fp64 = false,
-      uint32_t zeroPadLeft = 0, uint32_t zeroPadRight = 0)
-    : context_(context), buffer_(buffer), planBytes_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)) {
+      uint32_t zeroPadLeft = 0, uint32_t zeroPadRight = 0, uint32_t groupedBatch = 0,
+      const OverlapInput* input = nullptr, bool forwardOnly = false)
+    : context_(context), buffer_(buffer), planBytes_(uint64_t(length) * batches * (fp64 ? 16ull : 8ull)),
+      forwardOnly_(forwardOnly || input != nullptr) {
     VkFFTConfiguration config{};
     config.FFTdim = 1; config.size[0] = length; config.numberBatches = batches;
     config.doublePrecision = fp64 ? 1 : 0;
     if (twiddleLut) config.useLUT = 1;
 #ifdef VKFFT_BACKEND
+    if (forwardOnly) config.makeForwardPlanOnly = 1;
+    config.groupedBatch[0] = groupedBatch;
+    if (input) {
+      const auto& a = *input;
+      if (!a.raw || a.raw == &buffer || !a.channels || !a.blocks || !a.hop ||
+          a.hop > length || uint64_t(a.blocks) * a.channels != batches ||
+          uint64_t(a.blocks - 1) * a.hop + length > a.stride ||
+          a.stride > a.raw->bytes / 8 / a.channels || planBytes_ > buffer.bytes ||
+          fp64 || zeroPadRight || zeroPadLeft)
+        throw std::invalid_argument("Invalid overlapped FFT input");
+      raw_ = a.raw;
+      hop_ = a.hop;
+      lastStart_ = a.stride - length - (a.blocks - 1) * a.hop;
+      // Window b is a batch, channel c is an untransformed axis.
+      // Read c*stride + b*hop + j, write (c*blocks + b)*length + j.
+      // Putting blocks on an omitted FFT axis can change VkFFT's choice
+      // of twiddles for some batch counts. Only channels belong there.
+      // Strides count complex elements, launch offsets count bytes.
+      config.FFTdim = 2;
+      config.size[1] = a.channels;
+      config.omitDimension[1] = 1;
+      config.numberBatches = a.blocks;
+      config.makeForwardPlanOnly = 1;
+      config.isInputFormatted = 1;
+      config.inputBufferSize = &raw_->bytes;
+      config.inputBufferStride[0] = a.stride;
+      config.inputBufferStride[1] = a.hop;
+      config.bufferStride[0] = uint64_t(length) * a.blocks;
+      config.bufferStride[1] = length;
+      config.specifyOffsetsAtLaunch = 1;
+    }
     if (zeroPadRight > zeroPadLeft && zeroPadRight <= length) {
       config.performZeropadding[0] = 1;
       config.fft_zeropad_left[0] = zeroPadLeft;
       config.fft_zeropad_right[0] = zeroPadRight;
     }
 #else
-    (void)zeroPadLeft; (void)zeroPadRight;
+    if (input) throw std::invalid_argument("Overlapped input requires VkFFT");
+    (void)groupedBatch; (void)zeroPadLeft; (void)zeroPadRight;
 #endif
     config.device = &context.device; config.queue = &context.queue;
     config.fence = &context.fence; config.commandPool = &context.pool;
@@ -1054,8 +1096,60 @@ struct NativePlan {
     startupTrace(("VkFFT plan complete result=" + std::to_string(result)).c_str());
     if (result != VKFFT_SUCCESS) { deleteVkFFT(&app); checkFft(result); }
   }
+#ifdef VKFFT_BACKEND
+  void appendOverlap(VkCommandBuffer command, uint32_t firstBlock) {
+    const uint64_t start = uint64_t(firstBlock) * hop_;
+    if (!raw_ || start > lastStart_) throw std::invalid_argument("Overlapped FFT exceeds channel");
+    VkFFTLaunchParams params{};
+    params.commandBuffer = &command;
+    params.buffer = &buffer_.handle;
+    params.inputBuffer = &raw_->handle;
+    params.inputBufferOffset = start * 8;
+    checkFft(VkFFTAppend(&app, -1, &params));
+  }
+#endif
   ~NativePlan() { retireApp(context_, app, 0); }
+  static bool sameSchedule(const NativePlan& a, const NativePlan& b, bool checkInverse = false) {
+#ifdef VKFFT_BACKEND
+    const auto& cfgA = a.app.configuration;
+    const auto& cfgB = b.app.configuration;
+    if (cfgA.FFTdim != cfgB.FFTdim || cfgA.size[0] != cfgB.size[0] ||
+        cfgA.doublePrecision != cfgB.doublePrecision ||
+        cfgA.normalize != cfgB.normalize ||
+        cfgA.useLUT != cfgB.useLUT || cfgA.useLUT_4step != cfgB.useLUT_4step ||
+        cfgA.allocateTempBuffer != cfgB.allocateTempBuffer ||
+        a.app.useBluesteinFFT[0] != b.app.useBluesteinFFT[0]) {
+      return false;
+    }
+    const auto samePlan = [](const VkFFTPlan* pA, const VkFFTPlan* pB) -> bool {
+      if (!pA || !pB) return false;
+      if (pA->numAxisUploads[0] != pB->numAxisUploads[0] || pA->numAxisUploads[0] > 4u) return false;
+      for (uint64_t u = 0; u < pA->numAxisUploads[0]; ++u) {
+        if (pA->axisSplit[0][u] != pB->axisSplit[0][u]) return false;
+        const auto& scA = pA->axes[0][u].specializationConstants;
+        const auto& scB = pB->axes[0][u].specializationConstants;
+        if (scA.LUT != scB.LUT || scA.LUT_4step != scB.LUT_4step ||
+            scA.normalize != scB.normalize ||
+            scA.numStages != scB.numStages || scA.numStages < 0 || scA.numStages > 33) {
+          return false;
+        }
+        for (int s = 0; s < scA.numStages; ++s) {
+          if (scA.stageRadix[s] != scB.stageRadix[s]) return false;
+        }
+      }
+      return true;
+    };
+    if (!samePlan(a.app.localFFTPlan, b.app.localFFTPlan)) return false;
+    if (checkInverse && !samePlan(a.app.localFFTPlan_inverse, b.app.localFFTPlan_inverse)) return false;
+    return true;
+#else
+    (void)a; (void)b; (void)checkInverse;
+    return true;
+#endif
+  }
   void append(VkCommandBuffer command, Buffer& target, int direction) {
+    if (raw_) throw std::logic_error("Overlapped FFT needs an explicit window offset");
+    if (forwardOnly_ && direction > 0) throw std::logic_error("Inverse FFT requested on forward-only NativePlan");
     if (target.bytes < planBytes_) throw std::invalid_argument("VkFFT target buffer smaller than plan");
     VkFFTLaunchParams params{}; params.commandBuffer = &command;
     params.buffer = &target.handle;
@@ -1251,6 +1345,9 @@ struct Plan {
       }
     }
     native_=std::make_unique<NativePlan>(context,buffer,length,batches,twiddleLut,false,zeroPadLeft,zeroPadRight);
+  }
+  static bool sameSchedule(const Plan& a, const Plan& b, bool checkInverse = false) {
+    return a.native_ && b.native_ && NativePlan::sameSchedule(*a.native_, *b.native_, checkInverse);
   }
   void append(VkCommandBuffer command,Buffer& target,int direction) {
     if (portable_) { portable_->append(command,direction); return; }

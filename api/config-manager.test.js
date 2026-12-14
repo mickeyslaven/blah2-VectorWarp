@@ -270,17 +270,43 @@ for (const [field, mutate] of [
     `multi-illuminator mode must reject unsupported ${field}`);
 }
 
-const sixChannel = load('Kraken');
-sixChannel.capture.device.channel_count = 6;
-sixChannel.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 5];
-sixChannel.process.reference_synthesis.channels = [0, 1, 2, 3, 4, 5];
+const fiveChannel = load('Kraken');
+fiveChannel.capture.device.channel_count = 5;
+fiveChannel.capture.device.surveillance_channels = [0, 1, 2, 3, 4];
+fiveChannel.process.reference_synthesis.channels = [0, 1, 2, 3, 4];
 // Shipped examples intentionally use neutral sites. This fixture exercises the
 // ordinary no-advice path, so make its sites explicitly distinct.
-sixChannel.location.rx = {name: 'Test receiver', latitude: 40, longitude: -75, altitude: 100};
-sixChannel.location.tx = {name: 'Test transmitter', latitude: 41, longitude: -74, altitude: 120};
-assert.equal(validateConfig(sixChannel).valid, true);
+fiveChannel.location.rx = {name: 'Test receiver', latitude: 40, longitude: -75, altitude: 100};
+fiveChannel.location.tx = {name: 'Test transmitter', latitude: 41, longitude: -74, altitude: 120};
+assert.equal(validateConfig(fiveChannel).valid, true);
+for (const invalidKrakenCount of [6, 7, 8]) {
+  const overKraken = clone(fiveChannel);
+  overKraken.capture.device.channel_count = invalidKrakenCount;
+  overKraken.capture.device.surveillance_channels = Array.from({length: invalidKrakenCount}, (_, i) => i);
+  overKraken.process.reference_synthesis.channels = [...overKraken.capture.device.surveillance_channels];
+  assert.equal(validateConfig(overKraken).valid, false,
+    `KrakenSDR must strictly reject ${invalidKrakenCount} channels (use Dragon Labs CR-8 for >5)`);
+}
 
-const automaticClutter = clone(sixChannel);
+const cr8Fixture = configurationForReceiver('Cr8');
+cr8Fixture.location.rx = clone(fiveChannel.location.rx);
+cr8Fixture.location.tx = clone(fiveChannel.location.tx);
+{
+  const cr8Result = validateConfig(cr8Fixture);
+  assert.equal(cr8Result.valid, true, `Dragon Labs CR-8 8-channel fixture valid: ${cr8Result.errors.join('; ')}`);
+  assert.ok(cr8Result.notices.some(n => n.field === 'capture.device.type' &&
+    n.message === 'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.'),
+    'Dragon Labs CR-8 must emit exact experimental support notice');
+  for (const mode of ['cpu', 'auto', 'gpu', 'gpu-resident']) {
+    const cr8Accel = clone(cr8Fixture);
+    cr8Accel.process.performance = {...cr8Accel.process.performance, acceleration: mode};
+    if (mode === 'gpu-resident') cr8Accel.process.tracker.gpu_capacity = 256;
+    const res = validateConfig(cr8Accel);
+    assert.equal(res.valid, true, `Dragon Labs CR-8 acceleration=${mode}: ${res.errors.join('; ')}`);
+  }
+}
+
+const automaticClutter = clone(fiveChannel);
 automaticClutter.process.ambiguity.delayMin = -8;
 automaticClutter.process.ambiguity.delayMax = 47;
 automaticClutter.process.clutter.followAmbiguity = true;
@@ -670,19 +696,19 @@ for (const [name, accepted] of [['Usrp', true],
 for (const source of ['auto', 'local:readsb', 'local:dump1090-fa',
   'local:dump1090', 'local:dump1090-mutability', '192.0.2.10:8080',
   'https://adsb.example/tar1090', '[2001:db8::1]:8080/tar1090']) {
-  const value = clone(sixChannel);
+  const value = clone(fiveChannel);
   value.truth.adsb.tar1090 = source;
   assert.equal(validateConfig(value).valid, true, `ADS-B source: ${source}`);
   assert.equal(value.truth.adsb.tar1090, source, 'Validation must not replace the selected source');
 }
 for (const source of ['local:/etc/passwd', 'local:unknown', 'auto ',
   'file:///run/readsb/aircraft.json', 'https://user:pass@adsb.example']) {
-  const value = clone(sixChannel);
+  const value = clone(fiveChannel);
   value.truth.adsb.tar1090 = source;
   assert.equal(validateConfig(value).valid, false, `Reject ADS-B source: ${source}`);
 }
 {
-  const value = clone(sixChannel);
+  const value = clone(fiveChannel);
   value.truth.adsb.sources = ['local:readsb', 'https://adsb-backup.example/tar1090'];
   value.truth.adsb.source_timeout = .75;
   assert.equal(validateConfig(value).valid, true, 'Accept bounded multi-source ADS-B configuration');
@@ -698,12 +724,12 @@ for (const sources of [[], Array(9).fill('local:readsb'),
   ['local:readsb', 'local:readsb'], ['auto', 'https://adsb.example'],
   ['receiver.example:8080', 'http://receiver.example:8080/'],
   ['local:readsb', 'file:///etc/passwd'], ['local:readsb', 7]]) {
-  const value = clone(sixChannel); value.truth.adsb.sources = sources;
+  const value = clone(fiveChannel); value.truth.adsb.sources = sources;
   assert.equal(validateConfig(value).valid, false,
     `Reject ADS-B sources: ${JSON.stringify(sources)}`);
 }
 for (const timeout of [0, 10.1, '1']) {
-  const value = clone(sixChannel); value.truth.adsb.source_timeout = timeout;
+  const value = clone(fiveChannel); value.truth.adsb.source_timeout = timeout;
   assert.equal(validateConfig(value).valid, false, `Reject ADS-B source timeout: ${timeout}`);
 }
 for (const name of ['config.yml', 'HackRF', 'Usrp', 'Kraken']) {
@@ -717,7 +743,12 @@ for (const name of ['config.yml', 'HackRF', 'Usrp', 'Kraken']) {
 }
 const profiles = getDeviceProfiles();
 assert.deepEqual(profiles.map(profile => profile.type).sort(),
-  ['HackRF', 'Kraken', 'RspDuo', 'Usrp']);
+  ['Cr8', 'HackRF', 'Kraken', 'RspDuo', 'Usrp']);
+const cr8Profile = profiles.find(profile => profile.type === 'Cr8');
+assert.equal(cr8Profile.experimental, true);
+assert.equal(cr8Profile.hardwareQualified, false);
+assert.equal(cr8Profile.description,
+  'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.');
 const usrpProfile = profiles.find(profile => profile.type === 'Usrp');
 assert.equal(usrpProfile.device.address, 'type=b200',
   'The B210 profile must use a UHD USB selector, not a hostname-like bare token');
@@ -759,7 +790,7 @@ residentHackRfOutOfRange.process.reference_synthesis.channels = [8];
 assert.equal(validateConfig(residentHackRfOutOfRange).valid, false,
   'HackRF rejects a dedicated reference outside its two captured inputs');
 
-const residentPartialArray = clone(sixChannel);
+const residentPartialArray = clone(fiveChannel);
 residentPartialArray.process.performance.acceleration = 'gpu-resident';
 residentPartialArray.process.tracker.gpu_capacity = 256;
 residentPartialArray.process.reference_synthesis.channels = [0, 1];
@@ -782,7 +813,7 @@ for (const address of ['type=b200', 'serial=31ABC42', 'addr=192.0.2.1',
 }
 
 for (const profile of profiles) {
-  const switched = clone(sixChannel);
+  const switched = clone(fiveChannel);
   switched.capture.fs = profile.sampleRate;
   switched.capture.device = clone(profile.device);
   if (profile.type === 'HackRF') switched.capture.device.serial = ['0001', '0002'];
@@ -792,7 +823,7 @@ for (const profile of profiles) {
     else
       delete switched.process[key];
   }
-  const result = validateConfig(switched, sixChannel);
+  const result = validateConfig(switched, fiveChannel);
   assert.equal(result.valid, true,
     `${profile.type} switch: ${result.errors.join('; ')}`);
   assert.deepEqual(switched.process.performance, {surveillance_workers: 0, fft_threads: 0});
@@ -818,37 +849,40 @@ rspDuoKrakenReplay.capture.replay = {...rspDuoKrakenReplay.capture.replay, state
 assert.equal(validateConfig(rspDuoKrakenReplay).valid, true,
   `Kraken replay on an RSPduo host: ${validateConfig(rspDuoKrakenReplay).errors.join('; ')}`);
 
-const tooManyChannels = clone(sixChannel);
-tooManyChannels.capture.device.channel_count = 9;
+const tooManyChannels = clone(fiveChannel);
+tooManyChannels.capture.device.channel_count = 6;
 assert.equal(validateConfig(tooManyChannels).valid, false);
+const tooManyCr8Channels = clone(cr8Fixture);
+tooManyCr8Channels.capture.device.channel_count = 9;
+assert.equal(validateConfig(tooManyCr8Channels).valid, false);
 
-const duplicateChannel = clone(sixChannel);
+const duplicateChannel = clone(fiveChannel);
 duplicateChannel.capture.device.surveillance_channels = [0, 1, 1];
 assert.equal(validateConfig(duplicateChannel).valid, false);
 
-const invalidTiming = clone(sixChannel);
+const invalidTiming = clone(fiveChannel);
 invalidTiming.process.data.buffer = 0.9;
 assert.equal(validateConfig(invalidTiming).valid, false);
 
-const missingSetting = clone(sixChannel);
+const missingSetting = clone(fiveChannel);
 delete missingSetting.network.ports.map;
-assert.equal(validateConfig(missingSetting, sixChannel).valid, false);
+assert.equal(validateConfig(missingSetting, fiveChannel).valid, false);
 
-const wrongType = clone(sixChannel);
+const wrongType = clone(fiveChannel);
 wrongType.process.data.cpi = '0.5';
-assert.equal(validateConfig(wrongType, sixChannel).valid, false);
+assert.equal(validateConfig(wrongType, fiveChannel).valid, false);
 
-const unsupportedDevice = clone(sixChannel);
+const unsupportedDevice = clone(fiveChannel);
 unsupportedDevice.capture.device.type = 'RTL-SDR';
-assert.equal(validateConfig(unsupportedDevice, sixChannel).valid, false);
+assert.equal(validateConfig(unsupportedDevice, fiveChannel).valid, false);
 
-const extraDeviceSetting = clone(sixChannel);
+const extraDeviceSetting = clone(fiveChannel);
 extraDeviceSetting.capture.device.unused = true;
-assert.equal(validateConfig(extraDeviceSetting, sixChannel).valid, false);
+assert.equal(validateConfig(extraDeviceSetting, fiveChannel).valid, false);
 
 function switchedTo(type) {
   const profile = profiles.find(item => item.type === type);
-  const config = clone(sixChannel);
+  const config = clone(fiveChannel);
   config.capture.fs = profile.sampleRate;
   config.capture.device = clone(profile.device);
   if (type === 'HackRF') config.capture.device.serial = ['0001', '0002'];
@@ -922,8 +956,8 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blah2-config-test-'));
 const filename = path.join(directory, 'config.yml');
 try {
   fs.writeFileSync(filename, 'original: true\n');
-  writeConfigAtomically(filename, sixChannel);
-  assert.deepEqual(yaml.load(fs.readFileSync(filename, 'utf8')), sixChannel);
+  writeConfigAtomically(filename, fiveChannel);
+  assert.deepEqual(yaml.load(fs.readFileSync(filename, 'utf8')), fiveChannel);
   assert.equal(fs.readFileSync(`${filename}.bak`, 'utf8'), 'original: true\n');
 } finally {
   fs.rmSync(directory, {recursive: true});
@@ -948,22 +982,22 @@ try {
     }
     return originalChownSync(target, originalGetuid(), gid);
   };
-  writeConfigAtomically(ownershipFilename, sixChannel);
+  writeConfigAtomically(ownershipFilename, fiveChannel);
   assert.deepEqual(calls.map(([, uid, gid]) => [uid, gid]),
     [[0, original.gid], [12345, original.gid]],
     'EPERM retaining root ownership must fall back to the service owner in the same group');
   const replaced = originalStatSync(ownershipFilename);
   assert.equal(replaced.gid, original.gid);
   assert.equal(replaced.mode & 0o777, original.mode & 0o777);
-  assert.deepEqual(yaml.load(fs.readFileSync(ownershipFilename, 'utf8')), sixChannel);
+  assert.deepEqual(yaml.load(fs.readFileSync(ownershipFilename, 'utf8')), fiveChannel);
 
   fs.chownSync = () => {
     const error = new Error('permission denied'); error.code = 'EACCES'; throw error;
   };
-  const rejectedOwnerChange = clone(sixChannel); rejectedOwnerChange.save.map = true;
+  const rejectedOwnerChange = clone(fiveChannel); rejectedOwnerChange.save.map = true;
   assert.throws(() => writeConfigAtomically(ownershipFilename, rejectedOwnerChange),
     error => error.code === 'EACCES', 'Unrelated ownership errors must fail closed');
-  assert.equal(yaml.load(fs.readFileSync(ownershipFilename, 'utf8')).save.map, sixChannel.save.map);
+  assert.equal(yaml.load(fs.readFileSync(ownershipFilename, 'utf8')).save.map, fiveChannel.save.map);
 } finally {
   fs.statSync = originalStatSync;
   fs.chownSync = originalChownSync;
@@ -972,11 +1006,11 @@ try {
 }
 
 console.log('Configuration validation tests passed.');
-const ordinary = validateConfig(sixChannel);
+const ordinary = validateConfig(fiveChannel);
 assert.ok(ordinary.estimatedMemoryBytes > 512 * 1048576);
 assert.deepEqual(ordinary.warnings, [], 'Normal memory use must not produce warnings');
 assert.deepEqual(ordinary.notices, []);
-const sameSites = clone(sixChannel);
+const sameSites = clone(fiveChannel);
 sameSites.location.tx = clone(sameSites.location.rx);
 const siteAdvice = validateConfig(sameSites);
 assert.equal(siteAdvice.valid, true);
@@ -985,7 +1019,7 @@ assert.equal(siteAdvice.notices[0].field, 'location');
 const previousBudget = process.env.BLAH2_CONFIG_MEMORY_LIMIT_MB;
 try {
   process.env.BLAH2_CONFIG_MEMORY_LIMIT_MB = '16';
-  assert.equal(validateConfig(sixChannel).valid, false, 'Configured memory-budget violations still block saving');
+  assert.equal(validateConfig(fiveChannel).valid, false, 'Configured memory-budget violations still block saving');
 } finally {
   if (previousBudget === undefined) delete process.env.BLAH2_CONFIG_MEMORY_LIMIT_MB;
   else process.env.BLAH2_CONFIG_MEMORY_LIMIT_MB = previousBudget;
@@ -1027,17 +1061,17 @@ for (const [key, value] of [
   ['truth.adsb.tar1090', 'file:///etc/passwd'], ['save.path', '/tmp/no-slash'],
   ['capture.replay.format', 'unsupported'], ['process.reference_synthesis.diagonal_loading', -1]
 ]) {
-  const invalid = clone(sixChannel);
+  const invalid = clone(fiveChannel);
   if (key.startsWith('process.clutter.delay'))
     invalid.process.clutter.followAmbiguity = false;
   set(invalid, key.split('.'), value);
   assert.equal(validateConfig(invalid).valid, false, `${key}=${value}`);
 }
-const narrow = clone(sixChannel);
+const narrow = clone(fiveChannel);
 narrow.process.ambiguity.dopplerMin = -1;
 narrow.process.ambiguity.dopplerMax = 1;
 assert.equal(validateConfig(narrow).valid, false, 'Correlation FFT uint16 overflow');
-const wide = clone(sixChannel);
+const wide = clone(fiveChannel);
 wide.process.data.cpi = .2;
 wide.process.ambiguity.dopplerMin = -10000;
 wide.process.ambiguity.dopplerMax = 10000;
@@ -1047,7 +1081,7 @@ const wideResult = validateConfig(wide);
 assert.equal(wideResult.valid, true, `Independent Doppler buffer: ${wideResult.errors.join('; ')}`);
 for (const [minimum, maximum, valid] of [[-198, 198, true], [-199, 198, false],
   [-198, 199, false], [-10, 245, false]]) {
-  const boundary = clone(sixChannel);
+  const boundary = clone(fiveChannel);
   boundary.capture.fs = 2400000;
   // This test's signed-lag limits are native 2.4 MHz samples, not the
   // independently configured physical coordinates of a fresh profile.
@@ -1059,20 +1093,36 @@ for (const [minimum, maximum, valid] of [[-198, 198, true], [-199, 198, false],
   assert.equal(result.valid, valid, `Signed lag ${minimum}..${maximum}: ${result.errors.join('; ')}`);
   if (!valid) assert(result.errors.some(error => error.includes('delay limits must be within -198 to 198')));
 }
-const guardZero = clone(sixChannel);
+const guardZero = clone(fiveChannel);
 guardZero.process.detection.nGuard = 0;
 guardZero.process.reference_synthesis.diagonal_loading = 0;
 assert.equal(validateConfig(guardZero).valid, true);
-const twoSeconds = clone(sixChannel);
+const twoSeconds = clone(fiveChannel);
 twoSeconds.process.data.cpi = 2;
 twoSeconds.process.data.buffer = 1;
 assert.equal(validateConfig(twoSeconds).valid, true, 'Buffer is an interval count, not seconds');
-for (let count = 2; count <= 8; count++) {
-  const changed = clone(sixChannel);
+for (let count = 2; count <= 5; count++) {
+  const changed = clone(fiveChannel);
   changed.capture.device.channel_count = count;
   changed.capture.device.surveillance_channels = Array.from({length: count}, (_, i) => i);
   changed.process.reference_synthesis.channels = [...changed.capture.device.surveillance_channels];
-  assert.equal(validateConfig(changed).valid, true, `${count} channels`);
+  assert.equal(validateConfig(changed).valid, true, `Kraken ${count} channels`);
+}
+for (let count = 6; count <= 8; count++) {
+  const changed = clone(fiveChannel);
+  changed.capture.device.channel_count = count;
+  changed.capture.device.surveillance_channels = Array.from({length: count}, (_, i) => i);
+  changed.process.reference_synthesis.channels = [...changed.capture.device.surveillance_channels];
+  assert.equal(validateConfig(changed).valid, false, `Kraken rejects ${count} channels`);
+}
+for (let count = 2; count <= 8; count++) {
+  const changed = clone(cr8Fixture);
+  changed.capture.device.channel_count = count;
+  changed.process.reference_synthesis.mode = 'array_eigenbeam';
+  changed.capture.device.surveillance_channels = Array.from({length: count}, (_, i) => i);
+  changed.process.reference_synthesis.channels = [...changed.capture.device.surveillance_channels];
+  const res = validateConfig(changed);
+  assert.equal(res.valid, true, `Dragon Labs CR-8 ${count} channels: ${res.errors.join('; ')}`);
 }
 for (const profile of profiles) {
   const replay = switchedTo(profile.type);
@@ -1087,10 +1137,10 @@ assert.equal(validateConfig(legacyUsrp).valid, true, 'USRP legacy replay block s
 delete legacyUsrp.capture.replay.legacy_block_samples;
 assert.equal(validateConfig(legacyUsrp).valid, false, 'USRP legacy replay requires block size');
 for (const provenance of ['legacy-unqualified', 'decision-grade']) {
-  const replay = clone(sixChannel); replay.capture.replay.provenance = provenance;
+  const replay = clone(fiveChannel); replay.capture.replay.provenance = provenance;
   assert.equal(validateConfig(replay).valid, true, provenance);
 }
-const invalidProvenance = clone(sixChannel);
+const invalidProvenance = clone(fiveChannel);
 invalidProvenance.capture.replay.provenance = 'best-effort';
 assert.equal(validateConfig(invalidProvenance).valid, false,
   'Replay must not silently invent an unqualified provenance mode');
@@ -1123,7 +1173,7 @@ for (const mutate of [
   assert.equal(validateConfig(invalid).valid, false,
     'Resident snapshot export fails closed outside its replay/provenance bounds');
 }
-const excessiveAircraftClip = clone(sixChannel);
+const excessiveAircraftClip = clone(fiveChannel);
 excessiveAircraftClip.capture.aircraft_clips = {enabled: true, pre_seconds: 6, post_seconds: 5};
 assert.equal(validateConfig(excessiveAircraftClip).valid, false,
   'Automatic aircraft IQ clips must fit the bounded ten-second recorder');
@@ -1153,4 +1203,469 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
   candidate.process.tracker.initiate.doppler_ridge_clutter.enable = true;
   assert.ok(validateConfig(candidate).errors.includes(
     'Doppler ridge birth filter is unavailable in resident products'));
+}
+
+{
+  const mcValid = clone(twoFmIlluminators);
+  mcValid.process.multi_illuminator.multi_channel_coherent = {
+    enable: true,
+    feed_tracker: true,
+    causal_continuation_hybrid: true,
+    cross_lane_coherent: true,
+    cross_lane_phase_steps: 4,
+    hybrid_segment_mode: '4x2',
+    censor_degraded_cpis: true,
+    allow_sparse_gaps: true,
+    per_segment_studentized: false,
+    colocated_cueing: true,
+    cross_tower_3d_cueing: true,
+    cross_tower_3d_pfa_fraction: 0.05,
+    cross_tower_3d_gate_delay_km: 0.5,
+    cross_tower_3d_gate_doppler_hz: 6.0,
+    integration_depth: 8,
+    co_location_radius_m: 100,
+    minimum_pilot_coherence: 0.25,
+    minimum_prior_lane_snr_linear: 3.0,
+    maximum_subthreshold_candidates: 32,
+    minimum_subthreshold_snr_linear: 3.0,
+    max_scan_cells: 65536
+  };
+  const before = JSON.stringify(mcValid);
+  const result = validateConfig(mcValid);
+  assert.equal(result.valid, true, `multi_channel_coherent valid config: ${result.errors.join('; ')}`);
+  assert.equal(JSON.stringify(mcValid), before, 'multi_channel_coherent validation must not mutate intent');
+
+  for (const mode of ['1x8', '2x4', '4x2', '8x1', '4x2_fsearch', '2x4_fsearch', 'adaptive_coh', '4x2_chirp', '2x4_chirp', 'union_4x2_8x1', 'mi_xcoh_4x2_chirp']) {
+    const candidate = clone(mcValid);
+    candidate.process.multi_illuminator.multi_channel_coherent.hybrid_segment_mode = mode;
+    const snap = JSON.stringify(candidate);
+    const res = validateConfig(candidate);
+    assert.equal(res.valid, true, `hybrid_segment_mode=${mode}: ${res.errors.join('; ')}`);
+    assert.equal(JSON.stringify(candidate), snap, `hybrid_segment_mode=${mode} must not mutate config`);
+  }
+  for (const phaseSteps of [1, 4, 8, 16]) {
+    const candidate = clone(mcValid);
+    candidate.process.multi_illuminator.multi_channel_coherent.cross_lane_phase_steps = phaseSteps;
+    assert.equal(validateConfig(candidate).valid, true, `cross_lane_phase_steps=${phaseSteps}`);
+  }
+  for (const boolVal of [false, true]) {
+    const candidate = clone(mcValid);
+    candidate.process.multi_illuminator.multi_channel_coherent.cross_lane_coherent = boolVal;
+    candidate.process.multi_illuminator.multi_channel_coherent.censor_degraded_cpis = boolVal;
+    candidate.process.multi_illuminator.multi_channel_coherent.allow_sparse_gaps = boolVal;
+    candidate.process.multi_illuminator.multi_channel_coherent.per_segment_studentized = boolVal;
+    assert.equal(validateConfig(candidate).valid, true, `mcc boolean flags=${boolVal}`);
+  }
+  for (const priorDepth of [4, 8]) {
+    const candidate = clone(mcValid);
+    candidate.process.multi_illuminator.multi_channel_coherent.prior_depth = priorDepth;
+    const snap = JSON.stringify(candidate);
+    const res = validateConfig(candidate);
+    assert.equal(res.valid, true, `prior_depth=${priorDepth}: ${res.errors.join('; ')}`);
+    assert.equal(JSON.stringify(candidate), snap, `prior_depth=${priorDepth} must not mutate config`);
+  }
+  for (const depth of [2, 4, 8]) {
+    const candidate = clone(mcValid);
+    candidate.process.multi_illuminator.multi_channel_coherent.integration_depth = depth;
+    assert.equal(validateConfig(candidate).valid, true, `integration_depth=${depth}`);
+  }
+  for (const refMode of ['remod', 'raw', 'auto']) {
+    const candidate = clone(mcValid);
+    candidate.process.clutter.atsc_remod_clutter_reference = refMode;
+    const snap = JSON.stringify(candidate);
+    const res = validateConfig(candidate);
+    assert.equal(res.valid, true, `atsc_remod_clutter_reference=${refMode}: ${res.errors.join('; ')}`);
+    assert.equal(JSON.stringify(candidate), snap, `atsc_remod_clutter_reference=${refMode} must not mutate config`);
+  }
+  for (const invalidRef of ['pilot', 123, '', null, true]) {
+    const candidate = clone(mcValid);
+    candidate.process.clutter.atsc_remod_clutter_reference = invalidRef;
+    const snap = JSON.stringify(candidate);
+    const res = validateConfig(candidate);
+    assert.equal(res.valid, false, `atsc_remod_clutter_reference=${JSON.stringify(invalidRef)} must fail closed`);
+    assert.equal(JSON.stringify(candidate), snap, 'invalid atsc_remod_clutter_reference must not mutate config');
+  }
+  {
+    const dspValid = clone(mcValid);
+    dspValid.process.clutter.atsc_remod_blank_syncs = true;
+    dspValid.process.clutter.atsc_remod_whiten = true;
+    dspValid.process.clutter.atsc_remod_whitening_reg = 0.05;
+    dspValid.process.clutter.sparse_eca_cd = {
+      enable: true,
+      min_lag: 9,
+      max_lag: 400,
+      max_lags: 16,
+      doppler_half_span_bins: 2,
+      diagonal_loading: 0.001,
+      min_ridge_to_median_ratio: 4.0
+    };
+    dspValid.process.clutter.ofdm_reference = {
+      enable: true,
+      occupied_bandwidth_hz: 5500000,
+      block_fft_size: 8192,
+      reciprocal_regularization: 0.05,
+      max_spectral_boost_db: 1.0,
+      local_median_bandwidth_hz: 25000,
+      equalize_reference_for_eca: false,
+      min_multipath_delay_bins: 6,
+      max_multipath_delay_bins: 64,
+      eca_deconv_regularization: 0.1
+    };
+    const snap = JSON.stringify(dspValid);
+    const res = validateConfig(dspValid);
+    assert.equal(res.valid, true, `DSP clutter/reference config: ${res.errors.join('; ')}`);
+    assert.equal(JSON.stringify(dspValid), snap, 'DSP clutter/reference validation must not mutate config');
+
+    for (const mutate of [
+      v => { v.process.clutter.atsc_remod_blank_syncs = 'yes'; },
+      v => { v.process.clutter.atsc_remod_whiten = 1; },
+      v => { v.process.clutter.atsc_remod_whitening_reg = 0; },
+      v => { v.process.clutter.atsc_remod_whitening_reg = 1.5; },
+      v => { v.process.clutter.sparse_eca_cd = 'bad'; },
+      v => { v.process.clutter.sparse_eca_cd.enable = 1; },
+      v => { v.process.clutter.sparse_eca_cd.min_lag = 500; v.process.clutter.sparse_eca_cd.max_lag = 100; },
+      v => { v.process.clutter.sparse_eca_cd.max_lags = 0; },
+      v => { v.process.clutter.sparse_eca_cd.max_lags = 33; },
+      v => { v.process.clutter.sparse_eca_cd.doppler_half_span_bins = 0; },
+      v => { v.process.clutter.sparse_eca_cd.doppler_half_span_bins = 5; },
+      v => { v.process.clutter.sparse_eca_cd.diagonal_loading = -0.1; },
+      v => { v.process.clutter.sparse_eca_cd.diagonal_loading = 1.1; },
+      v => { v.process.clutter.sparse_eca_cd.min_ridge_to_median_ratio = -1; },
+      v => { v.process.clutter.sparse_eca_cd.unknown = true; },
+      v => { v.process.clutter.ofdm_reference = []; },
+      v => { v.process.clutter.ofdm_reference.enable = 'true'; },
+      v => { v.process.clutter.ofdm_reference.occupied_bandwidth_hz = 0; },
+      v => { v.process.clutter.ofdm_reference.block_fft_size = 1000; },
+      v => { v.process.clutter.ofdm_reference.block_fft_size = 32; },
+      v => { v.process.clutter.ofdm_reference.reciprocal_regularization = -0.01; },
+      v => { v.process.clutter.ofdm_reference.max_spectral_boost_db = -1; },
+      v => { v.process.clutter.ofdm_reference.max_spectral_boost_db = 25; },
+      v => { v.process.clutter.ofdm_reference.local_median_bandwidth_hz = 0; },
+      v => { v.process.clutter.ofdm_reference.equalize_reference_for_eca = 0; },
+      v => { v.process.clutter.ofdm_reference.min_multipath_delay_bins = 0; },
+      v => { v.process.clutter.ofdm_reference.min_multipath_delay_bins = 80; v.process.clutter.ofdm_reference.max_multipath_delay_bins = 64; },
+      v => { v.process.clutter.ofdm_reference.block_fft_size = 64; v.process.clutter.ofdm_reference.max_multipath_delay_bins = 32; },
+      v => { v.process.clutter.ofdm_reference.eca_deconv_regularization = -0.1; },
+      v => { v.process.clutter.ofdm_reference.unknown = true; }
+    ]) {
+      const invalid = clone(dspValid);
+      mutate(invalid);
+      assert.equal(validateConfig(invalid).valid, false, 'invalid DSP clutter/reference config must fail closed');
+    }
+  }
+  for (const mutate of [
+    v => { v.process.multi_illuminator.multi_channel_coherent = 'bad'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.enable = 'true'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.feed_tracker = 1; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.causal_continuation_hybrid = 0; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_lane_coherent = 'yes'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_lane_phase_steps = 0; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_lane_phase_steps = 17; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_lane_phase_steps = 2.5; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.censor_degraded_cpis = 1; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.allow_sparse_gaps = 'no'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.per_segment_studentized = 'yes'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.hybrid_segment_mode = '3x3'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.prior_depth = 2; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.prior_depth = 6; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.prior_depth = '8'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.colocated_cueing = 'yes'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_cueing = 'no'; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_pfa_fraction = 0.009; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_pfa_fraction = 0.21; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_delay_km = 0.04; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_delay_km = 2.1; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_doppler_hz = 0.4; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_doppler_hz = 20.5; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.integration_depth = 3; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.integration_depth = 16; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.co_location_radius_m = -1; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.co_location_radius_m = 10001; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.minimum_pilot_coherence = -0.1; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.minimum_pilot_coherence = 1.1; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.minimum_prior_lane_snr_linear = 0.4; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.minimum_prior_lane_snr_linear = 101; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.maximum_subthreshold_candidates = 0; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.maximum_subthreshold_candidates = 257; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.maximum_subthreshold_candidates = 12.5; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.minimum_subthreshold_snr_linear = 0.4; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.minimum_subthreshold_snr_linear = 101; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.max_scan_cells = 255; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.max_scan_cells = 1048577; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.max_scan_cells = 512.5; },
+    v => { v.process.multi_illuminator.multi_channel_coherent.unknown_flag = true; }
+  ]) {
+    const invalid = clone(mcValid);
+    mutate(invalid);
+    assert.equal(validateConfig(invalid).valid, false, 'multi_channel_coherent invalid value must fail closed');
+  }
+}
+
+{
+  // USRP 5-lane gpu-resident with explicit gpu_capacity, 8-CPI phase_coherent
+  // causal measured-prior v2, and hybrid MCC must be accepted BOTH online and
+  // on portable file replay without dropping gpu_capacity or breaking non-MCC
+  // canonical refusal/acceptance.
+  const usrpMcc = load('Usrp');
+  usrpMcc.capture.fs = 30720000;
+  usrpMcc.capture.fc = 520000000;
+  usrpMcc.process.performance.acceleration = 'gpu-resident';
+  usrpMcc.process.data.cpi = 0.5;
+  usrpMcc.process.delay_reference_sample_rate_hz = 2000000;
+  usrpMcc.process.ambiguity = {delayMin: -10, delayMax: 400, dopplerMin: -600, dopplerMax: 600};
+  usrpMcc.process.clutter.enable = true;
+  usrpMcc.process.clutter.followAmbiguity = true;
+  usrpMcc.process.detection.enable = true;
+  usrpMcc.process.detection.track_before_detect = {
+    enable: true,
+    max_cpis: 8,
+    motion_bins: 1,
+    phase_coherent: true,
+    phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2'
+  };
+  usrpMcc.process.tracker.enable = true;
+  usrpMcc.process.tracker.gpu_capacity = 512;
+  Object.assign(usrpMcc.process.tracker.initiate, {M: 2, N: 9});
+  usrpMcc.process.tracker.delete = 7;
+  usrpMcc.network.ports.illuminator = 3007;
+  usrpMcc.process.multi_illuminator = {
+    enabled: true,
+    illuminators: [
+      {id: 'txa', enabled: true, standard: 'ATSC-1.0', frequency_hz: 509000000,
+        occupied_bandwidth_hz: 5380000, output_sample_rate_hz: 6144000,
+        filter_taps_per_phase: 64, atsc_reference_mode: 'atsc_remodulation',
+        transmitter: {name: 'TX-Alpha', latitude: 40.496, longitude: -80.003, altitude: 375}},
+      {id: 'wpnt', enabled: true, standard: 'ATSC-3.0', frequency_hz: 515000000,
+        occupied_bandwidth_hz: 5832844, output_sample_rate_hz: 6144000,
+        filter_taps_per_phase: 96, atsc_reference_mode: 'raw',
+        transmitter: {name: 'WPNT', latitude: 40.496, longitude: -80.003, altitude: 375}}
+    ],
+    multi_channel_coherent: {
+      enable: true,
+      feed_tracker: true,
+      causal_continuation_hybrid: true,
+      hybrid_segment_mode: 'union_4x2_8x1',
+      cross_lane_coherent: true,
+      cross_lane_phase_steps: 4,
+      prior_depth: 8,
+      censor_degraded_cpis: true,
+      allow_sparse_gaps: true
+    }
+  };
+  for (const replayState of [false, true]) {
+    const candidate = clone(usrpMcc);
+    candidate.capture.replay.state = replayState;
+    if (replayState) {
+      candidate.capture.replay.sample_rate_hz = 30720000;
+      candidate.capture.replay.frequency_hz = 520000000;
+    }
+    const before = JSON.stringify(candidate);
+    const res = validateConfig(candidate);
+    assert.equal(res.valid, true, `USRP gpu-resident causalV2+MCC (replay=${replayState}): ${res.errors.join('; ')}`);
+    assert.equal(JSON.stringify(candidate), before, 'USRP MCC routing admission must preserve gpu_capacity and config');
+    assert.equal(candidate.process.tracker.gpu_capacity, 512);
+  }
+  // Live fixed-hypothesis policy must be refused when MCC disables full-GPU canonical.
+  const liveFixedWithMcc = clone(usrpMcc);
+  liveFixedWithMcc.capture.replay.state = false;
+  liveFixedWithMcc.process.detection.track_before_detect.phase_coherent_policy =
+    'coherent_fixed_hypothesis_publication_research_v1';
+  assert.equal(validateConfig(liveFixedWithMcc).valid, false,
+    'live fixed_hypothesis_publication must be refused when MCC disables full-GPU canonical');
+
+  // dyadic_expiry_observation cannot silently drop behind hybrid MCC.
+  const dyadicWithMcc = clone(usrpMcc);
+  dyadicWithMcc.process.detection.track_before_detect.dyadic_expiry_observation = true;
+  assert.ok(validateConfig(dyadicWithMcc).errors.some(e =>
+    e.includes('dyadic_expiry_observation is incompatible with multi_channel_coherent.causal_continuation_hybrid')));
+
+  // Existing non-MCC canonical USRP route stays untouched:
+  // causalV2 is still refused with gpu-resident + gpu_capacity + 8-CPI,
+  // while fixed_hypothesis_publication_research_v1 is still accepted live.
+  const canonicalNonMcc = clone(usrpMcc);
+  canonicalNonMcc.process.multi_illuminator.multi_channel_coherent.enable = false;
+  assert.ok(validateConfig(canonicalNonMcc).errors.some(e =>
+    e.includes('Resident full-GPU coherent pipeline implements coherent_fixed_hypothesis_publication_research_v1')));
+  canonicalNonMcc.process.detection.track_before_detect.phase_coherent_policy =
+    'coherent_fixed_hypothesis_publication_research_v1';
+  const canonicalOk = validateConfig(canonicalNonMcc);
+  assert.equal(canonicalOk.valid, true, `non-MCC canonical live fixed_hypothesis: ${canonicalOk.errors.join('; ')}`);
+
+  // Kraken lcmv_beam_bank: accepted on auto with explicit gpu_capacity + causalV2,
+  // refused on gpu-resident (no unsupported Kraken gpu-resident LCMV mode).
+  const krakenLcmv = load('Kraken');
+  krakenLcmv.process.performance.acceleration = 'auto';
+  krakenLcmv.process.tracker.gpu_capacity = 256;
+  krakenLcmv.process.surveillance_fusion = {
+    mode: 'lcmv_beam_bank', beams: 12, guard_radius: 2, training_radius: 5, diagonal_loading: 1.0
+  };
+  krakenLcmv.capture.device.array_geometry = {
+    shape: 'regular_polygon', units: 'm', coordinate_frame: 'array_xy_right_handed',
+    mapping_confirmed: true, geometry_confirmed: true, orientation_confirmed: true,
+    x_axis_bearing_deg_true: 0,
+    bearing_channels: [...krakenLcmv.capture.device.surveillance_channels],
+    elements: krakenLcmv.capture.device.surveillance_channels.map((daq_channel, index) => ({
+      id: `channel-${daq_channel}`, daq_channel, receiver_serial: String(1000 + daq_channel),
+      position: [Math.cos(2 * Math.PI * index / 5) * 0.2, Math.sin(2 * Math.PI * index / 5) * 0.2, 0]
+    }))
+  };
+  krakenLcmv.process.detection.track_before_detect = {
+    enable: true, max_cpis: 8, motion_bins: 1, phase_coherent: true,
+    phase_coherent_policy: 'coherent_causal_measured_prior_hybrid_research_v2'
+  };
+  Object.assign(krakenLcmv.process.tracker.initiate, {M: 2, N: 9});
+  krakenLcmv.process.tracker.delete = 7;
+  const lcmvAutoRes = validateConfig(krakenLcmv);
+  assert.equal(lcmvAutoRes.valid, true, `Kraken auto lcmv_beam_bank + causalV2: ${lcmvAutoRes.errors.join('; ')}`);
+  const lcmvResident = clone(krakenLcmv);
+  lcmvResident.process.performance.acceleration = 'gpu-resident';
+  assert.ok(validateConfig(lcmvResident).errors.some(e =>
+    e.includes('lcmv_beam_bank surveillance fusion is not supported in gpu-resident mode')));
+}
+
+{
+  // Preexisting Kraken-origin 6–8 channel replay compatibility (legacy without explicit
+  // replay.channel_count AND explicit replay metadata), while live Kraken stays capped at 5.
+  const {evaluateKrakenArray} = require('./kraken-array');
+  const {readConfig} = require('./config-store');
+  const {processingCapabilities} = require('../html/js/processing_capabilities');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const yaml = require('js-yaml');
+  const makePolygon = count => ({
+    shape: 'regular_polygon', units: 'm', coordinate_frame: 'array_xy_right_handed',
+    mapping_confirmed: true, geometry_confirmed: true, orientation_confirmed: true,
+    x_axis_bearing_deg_true: 0,
+    bearing_channels: Array.from({length: count}, (_, i) => i),
+    elements: Array.from({length: count}, (_, i) => ({
+      id: `ch-${i}`, daq_channel: i, receiver_serial: String(2000 + i),
+      position: [Math.cos(2 * Math.PI * i / count) * 0.25, Math.sin(2 * Math.PI * i / count) * 0.25, 0]
+    }))
+  });
+
+  // 1. Legacy Kraken/6 array replay WITHOUT explicit capture.replay.channel_count.
+  const legacyKraken6Replay = load('Kraken');
+  legacyKraken6Replay.capture.replay = {
+    ...legacyKraken6Replay.capture.replay, state: true, file: '/tmp/legacy-kraken6.blah2iq'
+  };
+  legacyKraken6Replay.capture.device.channel_count = 6;
+  legacyKraken6Replay.capture.device.reference_channel = 0;
+  legacyKraken6Replay.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 5];
+  legacyKraken6Replay.capture.device.array_geometry = makePolygon(6);
+  legacyKraken6Replay.process.reference_synthesis = {
+    ...legacyKraken6Replay.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4, 5]
+  };
+  const legacyCaps = processingCapabilities(legacyKraken6Replay);
+  assert.equal(legacyCaps.validTopology, true, 'Legacy Kraken/6 replay without replay.channel_count must have valid topology');
+  assert.equal(legacyCaps.channelCount, 6);
+  assert.equal(legacyCaps.coherent, true);
+  const legacyVal = validateConfig(legacyKraken6Replay);
+  assert.equal(legacyVal.valid, true, `Legacy Kraken/6 replay must validate: ${legacyVal.errors.join('; ')}`);
+  assert.equal(evaluateKrakenArray(legacyKraken6Replay).valid, true);
+
+  // 2. Legacy Kraken/6 replay WITH explicit capture.replay.channel_count=6.
+  const explicitKraken6Replay = clone(legacyKraken6Replay);
+  explicitKraken6Replay.capture.replay.channel_count = 6;
+  explicitKraken6Replay.capture.replay.reference_mode = 'array_eigenbeam';
+  explicitKraken6Replay.capture.replay.reference_channels = [0, 1, 2, 3, 4, 5];
+  explicitKraken6Replay.capture.replay.surveillance_channels = [0, 1, 2, 3, 4, 5];
+  const explicitVal = validateConfig(explicitKraken6Replay);
+  assert.equal(explicitVal.valid, true, `Explicit Kraken/6 replay must validate: ${explicitVal.errors.join('; ')}`);
+  assert.equal(processingCapabilities(explicitKraken6Replay).channelCount, 6);
+
+  // 3. Normal 5-channel Kraken host loading a 6-channel recorded Kraken bundle (with 6-ch geometry).
+  const host5Playing6 = load('Kraken');
+  host5Playing6.capture.device.channel_count = 5;
+  host5Playing6.capture.device.array_geometry = makePolygon(6);
+  host5Playing6.capture.replay = {
+    ...host5Playing6.capture.replay, state: true, file: '/tmp/recorded-kraken6.blah2iq',
+    channel_count: 6, reference_channel: 0, reference_mode: 'array_eigenbeam',
+    reference_channels: [0, 1, 2, 3, 4, 5], surveillance_channels: [0, 1, 2, 3, 4, 5]
+  };
+  const host5Val = validateConfig(host5Playing6);
+  assert.equal(host5Val.valid, true, `5-ch Kraken host playing 6-ch Kraken recording must validate: ${host5Val.errors.join('; ')}`);
+  assert.equal(evaluateKrakenArray(host5Playing6).valid, true);
+
+  // 3b. Verified BLAH2IQ 6-ch recording with OMITTED replay role lists on a host with STALE
+  // live 5-ch dedicated roles (device.reference_channel=4, device.surveillance_channels=[0,1,2,3])
+  // must derive recorded defaults via processingCapabilities rather than inheriting stale live roles,
+  // while rejecting actually malformed recorded role metadata.
+  const host5StaleRoles = load('Kraken');
+  host5StaleRoles.capture.device.channel_count = 5;
+  host5StaleRoles.capture.device.reference_channel = 4;
+  host5StaleRoles.capture.device.surveillance_channels = [0, 1, 2, 3];
+  host5StaleRoles.capture.device.array_geometry = makePolygon(6);
+  host5StaleRoles.process.reference_synthesis = {
+    ...host5StaleRoles.process.reference_synthesis, mode: 'dedicated', channels: [4]
+  };
+  host5StaleRoles.capture.replay = {
+    ...host5StaleRoles.capture.replay, state: true, file: '/tmp/header-only-kraken6.blah2iq',
+    channel_count: 6, reference_mode: 'array_eigenbeam'
+  };
+  const staleRolesCaps = processingCapabilities(host5StaleRoles);
+  assert.equal(staleRolesCaps.validTopology, true);
+  assert.deepEqual(staleRolesCaps.surveillanceChannels, [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(staleRolesCaps.referenceChannels, [0, 1, 2, 3, 4, 5]);
+  assert.equal(evaluateKrakenArray(host5StaleRoles).valid, true,
+    'Recorded 6-ch topology with omitted replay roles must not inherit stale live 5-ch roles');
+  const staleRolesVal = validateConfig(host5StaleRoles);
+  assert.equal(staleRolesVal.valid, true, `Stale live roles + recorded 6-ch BLAH2IQ must validate: ${staleRolesVal.errors.join('; ')}`);
+
+  // Malformed recorded roles MUST fail closed in both evaluateKrakenArray and validateConfig.
+  for (const badReplayPatch of [
+    {surveillance_channels: [0, 1, 2, 3, 4, 6]},
+    {surveillance_channels: [0, 1, 1, 2, 3, 4]},
+    {reference_mode: 'dedicated', reference_channel: 0, reference_channels: [0], surveillance_channels: [0, 1, 2, 3, 4, 5]},
+    {reference_channels: [0, 6]}
+  ]) {
+    const malformed = clone(host5StaleRoles);
+    Object.assign(malformed.capture.replay, badReplayPatch);
+    assert.equal(evaluateKrakenArray(malformed).valid, false,
+      `evaluateKrakenArray must reject malformed recorded roles: ${JSON.stringify(badReplayPatch)}`);
+    assert.equal(validateConfig(malformed).valid, false,
+      `validateConfig must reject malformed recorded roles: ${JSON.stringify(badReplayPatch)}`);
+  }
+
+  // 4. Dedicated 8-channel legacy Kraken replay (max bound = 8) + config-store normalization defaults.
+  const legacyKraken8 = load('Kraken');
+  legacyKraken8.capture.replay = {...legacyKraken8.capture.replay, state: true, file: '/tmp/legacy-kraken8.blah2iq'};
+  legacyKraken8.capture.device.channel_count = 8;
+  legacyKraken8.capture.device.reference_channel = 0;
+  delete legacyKraken8.capture.device.surveillance_channels;
+  legacyKraken8.process.reference_synthesis = {
+    ...legacyKraken8.process.reference_synthesis, mode: 'dedicated'
+  };
+  delete legacyKraken8.process.reference_synthesis.channels;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-kraken8-replay-'));
+  try {
+    const tmpFile = path.join(tmpDir, 'config.yml');
+    fs.writeFileSync(tmpFile, yaml.dump(legacyKraken8));
+    const normalized8 = readConfig(tmpFile).config;
+    assert.deepEqual(normalized8.capture.device.surveillance_channels, [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(validateConfig(normalized8).valid, true, `Normalized 8-ch Kraken replay must validate: ${validateConfig(normalized8).errors.join('; ')}`);
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+
+  // 5. Live Kraken (replay.state=false) MUST STILL reject 6–8 channels everywhere.
+  const liveKraken6 = clone(legacyKraken6Replay);
+  liveKraken6.capture.replay.state = false;
+  assert.equal(processingCapabilities(liveKraken6).validTopology, false);
+  assert.equal(evaluateKrakenArray(liveKraken6).valid, false);
+  const liveVal = validateConfig(liveKraken6);
+  assert.equal(liveVal.valid, false);
+  assert.ok(liveVal.errors.some(e => e.includes('capture.device.channel_count must be at most 5')),
+    `Expected 5-ch ceiling error, got: ${liveVal.errors.join('; ')}`);
+
+  // 6. Role bounds and >8 channel ceiling MUST STILL fail closed during replay.
+  const replay9 = clone(legacyKraken6Replay);
+  replay9.capture.device.channel_count = 9;
+  assert.equal(validateConfig(replay9).valid, false);
+  const badRoleLegacy = clone(legacyKraken6Replay);
+  badRoleLegacy.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 6];
+  assert.equal(validateConfig(badRoleLegacy).valid, false);
+  const badRoleExplicit = clone(explicitKraken6Replay);
+  badRoleExplicit.capture.replay.reference_channel = 6;
+  assert.equal(validateConfig(badRoleExplicit).valid, false);
 }

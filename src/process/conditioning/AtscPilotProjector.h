@@ -22,6 +22,9 @@ public:
     double maximumCfoStepHz = 5;
     uint32_t qualificationCpis = 3;
     uint32_t unlockFailures = 3;
+    double holdHeldoutSuppressionMarginDb = 2.0;
+    uint32_t maxHoldGraceCpis = 3u;
+    uint32_t maxFailedCpisBeforeUnlock = 3u;
   };
   struct Metrics {
     bool available = false, qualified = false, applied = false;
@@ -50,9 +53,9 @@ private:
   Metrics process_samples(std::size_t samples, Sample sample, Output& output,
     double cfoHz, bool pilotCandidate);
   Config config_;
-  bool haveCfo_ = false, locked_ = false;
+  bool haveCfo_ = false, locked_ = false, projectionHeld_ = false;
   double cfoHz_ = 0;
-  uint32_t qualifiedCpis_ = 0, failedCpis_ = 0;
+  uint32_t qualifiedCpis_ = 0, failedCpis_ = 0, consecutiveGraceCpis_ = 0;
   bool acceptCfo(double cfoHz, Metrics& metrics);
   void fail();
 };

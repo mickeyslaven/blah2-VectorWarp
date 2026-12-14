@@ -21,7 +21,9 @@ template <typename Sample, typename Output>
 AtscPilotProjector::Metrics project(const AtscPilotProjector::Config& config,
   std::size_t samples, Sample sampleAt,
   Output& output, double cfoHz,
-  bool pilotCandidate) {
+  bool pilotCandidate,
+  bool allowHold,
+  double holdFloorDb) {
   AtscPilotProjector::Metrics result; result.cfoHz = cfoHz;
   result.samples = samples;
   const std::size_t minimum = std::size_t(std::ceil(
@@ -58,9 +60,13 @@ AtscPilotProjector::Metrics project(const AtscPilotProjector::Config& config,
     std::max(residualPilot, 1e-30));
   result.removedPowerFraction = std::norm(trainingAmplitude) /
     std::max(power / samples, 1e-30);
-  if (!std::isfinite(result.heldoutSuppressionDb) ||
-      !std::isfinite(result.removedPowerFraction) ||
-      result.heldoutSuppressionDb < config.minimumHeldoutSuppressionDb) {
+  const bool finiteMetrics = std::isfinite(result.heldoutSuppressionDb) &&
+      std::isfinite(result.removedPowerFraction);
+  const bool inAcquire = finiteMetrics &&
+      result.heldoutSuppressionDb >= config.minimumHeldoutSuppressionDb;
+  const bool inHold = !inAcquire && allowHold && finiteMetrics &&
+      result.heldoutSuppressionDb >= holdFloorDb;
+  if (!inAcquire && !inHold) {
     result.reason = "heldout_suppression_unqualified"; return result;
   }
   if (result.removedPowerFraction <= std::numeric_limits<double>::epsilon() ||
@@ -75,7 +81,8 @@ AtscPilotProjector::Metrics project(const AtscPilotProjector::Config& config,
     oscillator = blah2::math::cmul(oscillator, step);
     if ((i & 4095) == 4095) renormalize(oscillator);
   }
-  result.applied = true; result.reason = "qualified_pilot_projection";
+  result.applied = true;
+  result.reason = inHold ? "qualified_pilot_projection_hold" : "qualified_pilot_projection";
   return result;
 }
 
@@ -122,7 +129,10 @@ AtscPilotProjector::AtscPilotProjector(Config config): config_(config) {
       !(config_.cfoBlockSeconds > 0) ||
       !(config_.maximumCfoStepHz > 0) ||
       !config_.qualificationCpis || !config_.unlockFailures ||
+      !config_.maxFailedCpisBeforeUnlock ||
+      !(config_.holdHeldoutSuppressionMarginDb >= 0) ||
       !std::isfinite(config_.minimumHeldoutSuppressionDb) ||
+      !std::isfinite(config_.holdHeldoutSuppressionMarginDb) ||
       !std::isfinite(config_.maximumRemovedPowerFraction) ||
       !std::isfinite(config_.maximumAbsoluteCfoHz) ||
       !std::isfinite(config_.minimumDurationSeconds) ||
@@ -133,8 +143,8 @@ AtscPilotProjector::AtscPilotProjector(Config config): config_(config) {
 }
 
 void AtscPilotProjector::reset() {
-  haveCfo_ = false; locked_ = false; cfoHz_ = 0;
-  qualifiedCpis_ = 0; failedCpis_ = 0;
+  haveCfo_ = false; locked_ = false; projectionHeld_ = false; cfoHz_ = 0;
+  qualifiedCpis_ = 0; failedCpis_ = 0; consecutiveGraceCpis_ = 0;
 }
 
 void AtscPilotProjector::fail() {
@@ -171,21 +181,45 @@ AtscPilotProjector::Metrics AtscPilotProjector::process_samples(
     return metrics;
   };
   if (!pilotCandidate) {
+    projectionHeld_ = false; consecutiveGraceCpis_ = 0;
     fail(); state.reason = "pilot_unqualified"; return snapshot(state);
   }
   const auto refined = refineCfo(config_, samples, sample, cfoHz);
   if (!refined) {
+    projectionHeld_ = false; consecutiveGraceCpis_ = 0;
     fail(); state.reason = "cfo_refinement_unqualified"; return snapshot(state);
   }
   state.residualCfoHz = *refined - cfoHz;
   if (!acceptCfo(*refined, state)) {
+    projectionHeld_ = false; consecutiveGraceCpis_ = 0;
     if (state.reason == "cfo_step_unqualified") fail();
     else state.reason = "cfo_lock_acquiring";
     return snapshot(state);
   }
-  auto result = project(config_, samples, sample, output, cfoHz_, true);
+  const bool allowHold = locked_ && projectionHeld_ &&
+      (consecutiveGraceCpis_ < config_.maxHoldGraceCpis);
+  const double holdFloorDb = std::min(
+      config_.minimumHeldoutSuppressionDb,
+      std::max(1.0, config_.minimumHeldoutSuppressionDb - config_.holdHeldoutSuppressionMarginDb));
+  auto result = project(config_, samples, sample, output, cfoHz_, true, allowHold, holdFloorDb);
   result.coarseCfoHz = cfoHz; result.residualCfoHz = *refined - cfoHz;
-  if (!result.applied) fail(); else failedCpis_ = 0;
+  if (!result.applied) {
+    projectionHeld_ = false;
+    consecutiveGraceCpis_ = 0;
+    if (result.reason == "heldout_suppression_unqualified") {
+      if (++failedCpis_ >= config_.maxFailedCpisBeforeUnlock) reset();
+    } else {
+      fail();
+    }
+  } else {
+    projectionHeld_ = true;
+    failedCpis_ = 0;
+    if (result.reason == "qualified_pilot_projection_hold") {
+      ++consecutiveGraceCpis_;
+    } else {
+      consecutiveGraceCpis_ = 0;
+    }
+  }
   return snapshot(result);
 }
 

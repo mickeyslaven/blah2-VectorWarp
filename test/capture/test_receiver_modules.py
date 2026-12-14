@@ -10,7 +10,8 @@ import tempfile
 
 
 def main():
-    binary, core, fixtures = map(Path, sys.argv[1:])
+    binary, core, fixtures = map(Path, sys.argv[1:4])
+    cr8_compiled_binary = Path(sys.argv[4]) if len(sys.argv) > 4 else None
     fixtures = fixtures.resolve()
     cases = 0
     with tempfile.TemporaryDirectory(prefix="vectorwarp-receiver-modules-") as temporary:
@@ -74,20 +75,24 @@ def main():
         text, events = run("unknown", mode="unknown", module="valid")
         assert "Unknown receiver type" in text and not events
         text, events = run("invalid-config", mode="invalid-config", module="valid")
-        assert "Invalid two-channel" in text and not events
+        assert "Invalid receiver module configuration" in text and not events
         text, events = run("status", mode="status", module="valid", expected=0)
         status = json.loads(text)
         assert status["schema"] == 1 and status["hardwareProbed"] is False
         receivers = {item["receiver"]: item for item in status["receivers"]}
-        assert set(receivers) == {"Kraken", "Usrp", "HackRF", "RspDuo"}
+        assert set(receivers) == {"Kraken", "Usrp", "HackRF", "RspDuo", "Cr8"}
         assert receivers["Kraken"] == dict(receiver="Kraken", compiled=True, builtIn=True,
                                           moduleLoadable=True, localBuildable=False, error="")
         assert receivers["Usrp"]["moduleLoadable"] and receivers["HackRF"]["moduleLoadable"]
         assert not receivers["RspDuo"]["moduleLoadable"] and receivers["RspDuo"]["compiled"]
+        assert not receivers["Cr8"]["moduleLoadable"] and not receivers["Cr8"]["compiled"]
+        assert "Cr8 adapter was not compiled into this build." in receivers["Cr8"]["error"]
+        assert "Dragon Labs CR-8 (8 channels) -- experimental support." in receivers["Cr8"]["error"]
+        assert "Please contact the VectorWarp developers if you encounter any issues." in receivers["Cr8"]["error"]
         # This fixture contains only compiled sibling modules; no local source
         # kit is staged. Keep every receiver's false capability explicit.
         assert all(receivers[name]["localBuildable"] is False
-                   for name in ("Kraken", "Usrp", "HackRF", "RspDuo"))
+                   for name in ("Kraken", "Usrp", "HackRF", "RspDuo", "Cr8"))
         assert all(len(item["error"]) <= 240 and all(32 <= ord(c) <= 126 for c in item["error"])
                    for item in status["receivers"])
         assert all(event.endswith((":loaded", ":unloaded")) for event in events), events
@@ -132,6 +137,37 @@ def main():
         assert "trusted owner" in text and not events
         text, events = local_runtime("no-fallback", mode="no-fallback")
         assert "receiver-fixture-runtime" in text and not events
+
+        if cr8_compiled_binary is not None:
+            for case_name, stage_missing_dep in (
+                ("cr8-compiled-missing-module", False),
+                ("cr8-compiled-missing-dependency", True),
+            ):
+                long_dir = root / case_name / "/".join(["long-relocated-prefix"] * 8)
+                long_dir.mkdir(parents=True)
+                assert len(str(long_dir)) > 200, len(str(long_dir))
+                executable = long_dir / "testReceiverModuleCr8Compiled"
+                shutil.copy2(cr8_compiled_binary, executable)
+                shutil.copy2(core, long_dir / "libblah2-capture-core.so.1")
+                if stage_missing_dep:
+                    shutil.copy2(fixtures / "missingRuntime.so", long_dir / "blah2-receiver-cr8.so")
+                event_file = long_dir / "events"
+                env = dict(os.environ, BLAH2_RECEIVER_TEST_EVENTS=str(event_file))
+                env.pop("LD_LIBRARY_PATH", None)
+                result = subprocess.run([str(executable), "status"], cwd=long_dir,
+                                        env=env, text=True, capture_output=True, timeout=10)
+                assert result.returncode == 0, (case_name, result.returncode, result.stdout, result.stderr)
+                events = event_file.read_text().splitlines() if event_file.exists() else []
+                assert not events, (case_name, events)
+                status = json.loads(result.stdout)
+                assert status["schema"] == 1 and status["hardwareProbed"] is False
+                receivers = {item["receiver"]: item for item in status["receivers"]}
+                assert receivers["Cr8"]["compiled"] is True and not receivers["Cr8"]["moduleLoadable"]
+                assert "Dragon Labs CR-8 (8 channels) -- experimental support." in receivers["Cr8"]["error"], receivers["Cr8"]
+                assert "Please contact the VectorWarp developers if you encounter any issues." in receivers["Cr8"]["error"], receivers["Cr8"]
+                assert all(len(item["error"]) <= 240 and all(32 <= ord(c) <= 126 for c in item["error"])
+                           for item in status["receivers"])
+                cases += 1
     print(f"Receiver module isolation: {cases} relocated ABI/runtime/lifetime/read-only cases passed; no hardware opened.")
 
 
