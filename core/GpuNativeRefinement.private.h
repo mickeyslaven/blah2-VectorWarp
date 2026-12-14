@@ -1293,6 +1293,7 @@ public:
   Buffer& borrowedWork() { return *work_; }
   Buffer& baselineBuffer() { return *baseline_; }
   Buffer& statusBuffer() { return *status_; }
+  Buffer* statusReadbackBuffer() { return statusReadback_.get(); }
   Buffer& suffixBuffer() { return *suffix_; }
   bool directCacheEnabled() const { return bool(cachePlan_ && packDirect_); }
   uint32_t tailWorkBatches() const { return tailWorkPlan_ ? (blocks_ % tileBlocks_) : 0u; }

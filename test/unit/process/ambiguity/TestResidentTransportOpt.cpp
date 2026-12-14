@@ -12,6 +12,7 @@
 #include "process/ambiguity/ReplayGpuQualification.h"
 #include "process/ambiguity/GpuWorkerLifetime.h"
 #include "process/pipeline/CanonicalRadar.h"
+#include "process/conditioning/Atsc8VsbCodec.h"
 #include "data/CaptureChunkQueue.h"
 #include "data/FloatCaptureBlocks.h"
 #include "data/IqData.h"
@@ -996,4 +997,521 @@ TEST_CASE("SharedSource VW_OPT_QUEUE rejection-safe history non-advancement", "[
     REQUIRE(optBoth.fenceWaits[i] == 3u);
     REQUIRE(base.fenceWaits[i] - optQ.fenceWaits[i] >= 5u);
   }
+}
+
+TEST_CASE("GPU-resident ATSC auto clutter reference guard causal flip and stay-remod", "[atsc-auto-clutter-gpu]") {
+  const std::string gpuDev = selectResidentGpuDevice(queryGpuDriverStatus(), "auto");
+  if (gpuDev.empty()) {
+    SKIP("No selectable resident GPU device available on this host");
+  }
+
+  constexpr uint32_t fs = 6144000u;
+  constexpr uint32_t cpiSamples = 491520u; // 80 ms @ 6.144 MS/s (>= 3 ATSC field syncs)
+  constexpr double cpiSeconds = double(cpiSamples) / double(fs);
+  constexpr uint32_t chCount = 2u;
+
+  const auto syms = conditioning::generateAtsc8VsbFields(5u, 0xA75C2026ULL);
+  conditioning::AtscModulationParams txParams{};
+  txParams.sampleRateHz = double(fs);
+  txParams.symbolRateHz = conditioning::kAtscSymbolRateHz;
+  txParams.startSymbolOffset = 12345.25;
+  txParams.cfoHz = 45.0;
+  txParams.complexGain = std::polar(1.0, 0.3);
+  txParams.includePilot = true;
+  std::vector<std::complex<double>> cleanAtsc;
+  conditioning::modulateAtscSymbolsToBaseband(syms, cpiSamples, txParams, cleanAtsc);
+
+  auto runScenario = [&](bool rawBeatsRemod, bool optQueue, uint32_t totalCpis,
+                         uint32_t switchToCleanAtCpi = 999u) {
+    ScopedEnv eQueue("VW_OPT_QUEUE", optQueue ? "1" : "0");
+    ScopedEnv eOut("VW_OPT_OUTPUT", optQueue ? "1" : "0");
+    wideband_gpu::Config gcfg{};
+    gcfg.inputRateHz = fs;
+    gcfg.channels = chCount;
+    gcfg.maxInputSamples = cpiSamples;
+    wideband_gpu::LaneConfig lcfg{};
+    lcfg.frequencyHz = 539000000ULL;
+    lcfg.decimation = 1u;
+    lcfg.centerOffsetHz = 0.0;
+    lcfg.taps = {1.0};
+    gcfg.lanes = {lcfg};
+
+    iq::SignalDefinition def{};
+    def.id = rawBeatsRemod ? "ATSC-AUTO-RAW" : "ATSC-AUTO-REMOD";
+    def.standard = "ATSC";
+    def.atscReferenceMode = "atsc_remodulation";
+    def.frequencyHz = lcfg.frequencyHz;
+    def.outputRateHz = fs;
+    def.occupiedBandwidthHz = 5500000;
+    def.tapsPerPhase = 1;
+    def.hasInputRoles = true;
+    def.referenceChannel = 0;
+    def.surveillanceChannels = {1};
+
+    GpuProcessOptions opts{};
+    opts.startupMs = 60000u;
+    opts.frameMs = 30000u;
+    opts.allocationLimitBytes = 2ULL << 30;
+    auto shSource = resident::createSharedSource(gcfg, gpuDev, opts);
+
+    pipeline::RadarConfig cfg{};
+    cfg.cpiSeconds = cpiSeconds;
+    cfg.delayMin = -4;
+    cfg.delayMax = 60;
+    cfg.dopplerMin = -120;
+    cfg.dopplerMax = 120;
+    cfg.clutterFollowsAmbiguity = true;
+    cfg.clutterDelayMin = -4;
+    cfg.clutterDelayMax = 61;
+    cfg.delayReferenceRateHz = fs;
+    cfg.pfa = 1e-5;
+    cfg.guardCells = 2;
+    cfg.trainingCells = 8;
+    cfg.minimumDelay = 3;
+    cfg.minimumDopplerHz = 12.0;
+    cfg.centroidRadius = 3;
+    cfg.referenceChannel = 0;
+    cfg.surveillanceChannels = {1};
+    cfg.accelerationMode = "gpu-resident";
+    cfg.accelerationDevice = gpuDev;
+    cfg.workers = 1;
+    cfg.laneWorkers = 1;
+    cfg.offlineReplay = true;
+    cfg.liveCanonicalResidentEligible = false;
+    cfg.sharedCaptureSource = shSource;
+    cfg.stages.clutter = true;
+    cfg.stages.detection = true;
+    cfg.stages.tracking = false;
+    cfg.atscRemodClutterReference = "auto";
+    cfg.atscRemodBlankSyncs = true;
+    cfg.atscRemodWhiten = true;
+    cfg.atscRemodWhiteningReg = 0.05;
+    cfg.sparseEcaCd.enabled = true;
+    cfg.sparseEcaCd.minLag = 8;
+    cfg.sparseEcaCd.maxLag = 48;
+    cfg.sparseEcaCd.maxLags = 4;
+
+    pipeline::RadarBank bank(fs, chCount, {def}, cfg);
+    bank.prepareStartup();
+
+    std::mt19937 rng(rawBeatsRemod ? 1111u : 2222u);
+    std::normal_distribution<float> norm(0.0f, 1.0f);
+    std::vector<std::complex<float>> refBuf(cpiSamples), survBuf(cpiSamples);
+    std::vector<pipeline::RadarFrame> outFrames;
+    const double twoPi = 2.0 * std::acos(-1.0);
+
+    for (uint32_t cpi = 0; cpi < totalCpis; ++cpi) {
+      const bool rawCase = rawBeatsRemod && (cpi < switchToCleanAtCpi);
+      for (uint32_t i = 0; i < cpiSamples; ++i) {
+        const auto tx = std::complex<float>(float(cleanAtsc[i].real()), float(cleanAtsc[i].imag()));
+        if (rawCase) {
+          // Strong out-of-band / non-ATSC CW+noise component present in BOTH ref and surv:
+          // ATSC remod locks cleanly (>15 dB MER) but strips the interferer, so raw WH beats remod WH.
+          const double ph = twoPi * 2900000.0 * double(i) / double(fs);
+          const std::complex<float> oob = 0.30f * std::complex<float>(float(std::cos(ph)), float(std::sin(ph)));
+          refBuf[i] = tx + oob + 0.01f * std::complex<float>(norm(rng), norm(rng));
+          survBuf[i] = 0.8f * (tx + oob) + 0.005f * std::complex<float>(norm(rng), norm(rng));
+        } else {
+          // Noisy ref channel vs clean direct-path ATSC clutter in surv:
+          // Clean remodulated reference cancels direct-path clutter much better than noisy raw ref.
+          refBuf[i] = tx + 0.14f * std::complex<float>(norm(rng), norm(rng));
+          survBuf[i] = 0.8f * tx + 0.005f * std::complex<float>(norm(rng), norm(rng));
+        }
+      }
+      const uint64_t baseSample = uint64_t(cpi) * cpiSamples;
+      wideband_gpu::Backend::InputView raw{};
+      raw.samples = cpiSamples;
+      raw.channels = {refBuf.data(), survBuf.data()};
+      auto dispatch = shSource->pushRaw(raw, baseSample, 1u);
+      const auto& lane = dispatch.lanes.at(0);
+      iq::CoherentSamples cs;
+      cs.firstInputSample = baseSample + lane.firstRemainder;
+      cs.hasFirstInputSample = lane.outputSamples > 0;
+      cs.inputSamplesPerOutput = lane.decimation;
+      cs.groupDelayInputSamples = 0.0;
+      cs.deviceRange = iq::CoherentSamples::DeviceRange{
+        shSource, 1u, baseSample, 0u, chCount, lane.outputSamples};
+      std::vector<iq::SignalBlock> sigBlocks;
+      sigBlocks.push_back({def.id, def.frequencyHz, std::move(cs), def.frontendPlan});
+      pipeline::LiveTemporalIdentity live{};
+      live.captureEpoch = 1u;
+      live.timestampMs = 1700000000000ULL + uint64_t(cpi) * 80ULL;
+      live.samplePositionAvailable = true;
+      live.publicationSequence = cpi + 1u;
+      live.captureSamples = std::array<uint64_t, 2>{baseSample, baseSample + cpiSamples};
+      auto frames = bank.process(std::move(sigBlocks), live);
+      REQUIRE(frames.size() == 1u);
+      outFrames.push_back(std::move(frames[0]));
+    }
+    return outFrames;
+  };
+
+  // Scenario A (VW_OPT_QUEUE=1): Raw beats remod -> CPI 0 & 1 stay causal (remod), CPI 2 flips to raw,
+  // and CPI 18 periodic probe with primaryUsedRaw=1 exercises saveAltRemod + probeCastRemod on clean signal!
+  {
+    const auto frames = runScenario(true, true, 19u, 18u);
+    REQUIRE(frames.size() == 19u);
+    for (size_t i = 0; i < 3u; ++i) {
+      REQUIRE(frames[i].acceleration.gpuExecutionBackend == "vulkan-resident");
+      REQUIRE(frames[i].clutterGpuExecuted);
+      REQUIRE_FALSE(frames[i].clutterCpuExecuted);
+      REQUIRE(frames[i].atscReferenceEffective == "atsc_remodulation");
+      REQUIRE(frames[i].atscRemodClutterDeltaCcrDb.has_value());
+      REQUIRE(*frames[i].atscRemodClutterDeltaCcrDb < -1.0);
+    }
+    REQUIRE_FALSE(frames[0].atscRemodClutterGuardUsedRaw);
+    REQUIRE_FALSE(frames[1].atscRemodClutterGuardUsedRaw);
+    REQUIRE(frames[2].atscRemodClutterGuardUsedRaw);
+    REQUIRE(frames[2].clutterMetrics.available);
+    REQUIRE(frames[0].clutterMetrics.available);
+    REQUIRE(frames[2].clutterMetrics.ccrDb > frames[0].clutterMetrics.ccrDb + 5.0);
+    // CPI 18 executes with primaryUsedRaw=1 and probes alternate clean remod -> positive deltaCcrDb!
+    REQUIRE(frames[18].atscRemodClutterGuardUsedRaw);
+    REQUIRE(frames[18].atscRemodClutterDeltaCcrDb.has_value());
+    REQUIRE(*frames[18].atscRemodClutterDeltaCcrDb > 0.5);
+  }
+
+  // Scenario B (legacy VW_OPT_QUEUE=0): Remod beats raw -> stays remod across all 3 CPIs with positive deltaCcrDb!
+  {
+    const auto frames = runScenario(false, false, 3u);
+    REQUIRE(frames.size() == 3u);
+    for (size_t i = 0; i < 3u; ++i) {
+      REQUIRE(frames[i].acceleration.gpuExecutionBackend == "vulkan-resident");
+      REQUIRE(frames[i].clutterGpuExecuted);
+      REQUIRE_FALSE(frames[i].clutterCpuExecuted);
+      REQUIRE(frames[i].atscReferenceEffective == "atsc_remodulation");
+      REQUIRE_FALSE(frames[i].atscRemodClutterGuardUsedRaw);
+      REQUIRE(frames[i].atscRemodClutterDeltaCcrDb.has_value());
+      REQUIRE(*frames[i].atscRemodClutterDeltaCcrDb > 0.5);
+    }
+  }
+}
+
+TEST_CASE("Canonical 8-CPI GPU-resident ATSC auto clutter guard triggers conditioningReset on clutRaw flip",
+          "[atsc-auto-clutter-canonical-gpu]") {
+  const std::string gpuDev = selectResidentGpuDevice(queryGpuDriverStatus(), "auto");
+  if (gpuDev.empty()) {
+    SKIP("No selectable resident GPU device available on this host");
+  }
+
+  constexpr uint32_t fs = 6144000u;
+  constexpr uint32_t cpiSamples = 491520u; // 80 ms @ 6.144 MS/s
+  constexpr double cpiSeconds = double(cpiSamples) / double(fs);
+  constexpr uint32_t chCount = 2u;
+
+  const auto syms = conditioning::generateAtsc8VsbFields(5u, 0xC0A15001ULL);
+  conditioning::AtscModulationParams txParams{};
+  txParams.sampleRateHz = double(fs);
+  txParams.symbolRateHz = conditioning::kAtscSymbolRateHz;
+  txParams.startSymbolOffset = 12345.25;
+  txParams.cfoHz = 45.0;
+  txParams.complexGain = std::polar(1.0, 0.3);
+  txParams.includePilot = true;
+  std::vector<std::complex<double>> cleanAtsc;
+  conditioning::modulateAtscSymbolsToBaseband(syms, cpiSamples, txParams, cleanAtsc);
+
+  wideband_gpu::Config gcfg{};
+  gcfg.inputRateHz = fs;
+  gcfg.channels = chCount;
+  gcfg.maxInputSamples = cpiSamples;
+  wideband_gpu::LaneConfig lcfg{};
+  lcfg.frequencyHz = 539000000ULL;
+  lcfg.decimation = 1u;
+  lcfg.centerOffsetHz = 0.0;
+  lcfg.taps = {1.0};
+  gcfg.lanes = {lcfg};
+
+  iq::SignalDefinition def{};
+  def.id = "ATSC-CANONICAL-AUTO";
+  def.standard = "ATSC";
+  def.atscReferenceMode = "atsc_remodulation";
+  def.frequencyHz = lcfg.frequencyHz;
+  def.outputRateHz = fs;
+  def.occupiedBandwidthHz = 5500000;
+  def.tapsPerPhase = 1;
+  def.hasInputRoles = true;
+  def.referenceChannel = 0;
+  def.surveillanceChannels = {1};
+
+  GpuProcessOptions opts{};
+  opts.startupMs = 60000u;
+  opts.frameMs = 30000u;
+  opts.allocationLimitBytes = 2ULL << 30;
+  auto shSource = resident::createSharedSource(gcfg, gpuDev, opts);
+
+  pipeline::RadarConfig cfg{};
+  cfg.cpiSeconds = cpiSeconds;
+  cfg.delayMin = -4;
+  cfg.delayMax = 1020;
+  cfg.dopplerMin = -400;
+  cfg.dopplerMax = 400;
+  cfg.clutterFollowsAmbiguity = false;
+  cfg.clutterDelayMin = -4;
+  cfg.clutterDelayMax = 61;
+  cfg.delayReferenceRateHz = fs;
+  cfg.pfa = 1e-5;
+  cfg.guardCells = 2;
+  cfg.trainingCells = 8;
+  cfg.minimumDelay = 3;
+  cfg.minimumDopplerHz = 12.0;
+  cfg.centroidRadius = 3;
+  cfg.trackerM = 3;
+  cfg.trackerN = 25;
+  cfg.trackerDelete = 10;
+  cfg.trackerMaximumAcceleration = 20.0;
+  cfg.trackerMinimumSnrDb = 5.0;
+  cfg.trackerNormalizedInnovationGate = true;
+  cfg.trackerRecovery.stationaryClutter = false;
+  cfg.trackerRecovery.persistenceCpis = 0u;
+  cfg.trackerRecovery.maximumDopplerHz = 0.0;
+  cfg.referenceChannel = 0;
+  cfg.surveillanceChannels = {1};
+  cfg.accelerationMode = "gpu-resident";
+  cfg.accelerationDevice = gpuDev;
+  cfg.workers = 1;
+  cfg.laneWorkers = 1;
+  cfg.offlineReplay = true;
+  cfg.fixedPublicationSourceEpoch = 1u;
+  cfg.liveCanonicalResidentEligible = true;
+  cfg.sharedCaptureSource = shSource;
+  cfg.stages.clutter = true;
+  cfg.stages.detection = true;
+  cfg.stages.tracking = true;
+  cfg.advanced.trackBeforeDetect = true;
+  cfg.advanced.detectorIntegrationCpis = 8u;
+  cfg.advanced.detectorIntegrationMotionBins = track_before_detect::encodeMotionBins(1u, 1u, true);
+  cfg.advanced.trackerGpuCapacityConfigured = true;
+  cfg.residentProductTemplate.emplace();
+  cfg.residentProductTemplate->tracker.capacity = 64u;
+  cfg.advanced.coherentIntegration.enabled = true;
+  cfg.advanced.coherentIntegration.policy = detection::CoherentResearchPolicy::fixedHypothesisPublicationV1;
+  cfg.multiChannelCoherent.enabled = false;
+  cfg.atscRemodClutterReference = "auto";
+  cfg.atscRemodBlankSyncs = true;
+  cfg.atscRemodWhiten = true;
+  cfg.atscRemodWhiteningReg = 0.05;
+
+  pipeline::RadarBank bank(fs, chCount, {def}, cfg);
+  bank.prepareStartup();
+
+  std::mt19937 rng(3333u);
+  std::normal_distribution<float> norm(0.0f, 1.0f);
+  std::vector<std::complex<float>> refBuf(cpiSamples), survBuf(cpiSamples);
+  std::vector<pipeline::RadarFrame> frames;
+  const double twoPi = 2.0 * std::acos(-1.0);
+
+  for (uint32_t cpi = 0; cpi < 4u; ++cpi) {
+    for (uint32_t i = 0; i < cpiSamples; ++i) {
+      const auto tx = std::complex<float>(float(cleanAtsc[i].real()), float(cleanAtsc[i].imag()));
+      const double ph = twoPi * 2900000.0 * double(i) / double(fs);
+      const std::complex<float> oob = 0.30f * std::complex<float>(float(std::cos(ph)), float(std::sin(ph)));
+      refBuf[i] = tx + oob + 0.01f * std::complex<float>(norm(rng), norm(rng));
+      survBuf[i] = 0.8f * (tx + oob) + 0.005f * std::complex<float>(norm(rng), norm(rng));
+    }
+    const uint64_t baseSample = uint64_t(cpi) * cpiSamples;
+    wideband_gpu::Backend::InputView raw{};
+    raw.samples = cpiSamples;
+    raw.channels = {refBuf.data(), survBuf.data()};
+    auto dispatch = shSource->pushRaw(raw, baseSample, 1u);
+    const auto& lane = dispatch.lanes.at(0);
+    iq::CoherentSamples cs;
+    cs.firstInputSample = baseSample + lane.firstRemainder;
+    cs.hasFirstInputSample = lane.outputSamples > 0;
+    cs.inputSamplesPerOutput = lane.decimation;
+    cs.groupDelayInputSamples = 0.0;
+    cs.deviceRange = iq::CoherentSamples::DeviceRange{
+      shSource, 1u, baseSample, 0u, chCount, lane.outputSamples};
+    std::vector<iq::SignalBlock> sigBlocks;
+    sigBlocks.push_back({def.id, def.frequencyHz, std::move(cs), def.frontendPlan});
+    pipeline::LiveTemporalIdentity live{};
+    live.captureEpoch = 1u;
+    live.timestampMs = 1700000000000ULL + uint64_t(cpi) * 80ULL;
+    live.samplePositionAvailable = true;
+    live.publicationSequence = cpi + 1u;
+    live.captureSamples = std::array<uint64_t, 2>{baseSample, baseSample + cpiSamples};
+    auto out = bank.process(std::move(sigBlocks), live);
+    REQUIRE(out.size() == 1u);
+    frames.push_back(std::move(out[0]));
+  }
+
+  REQUIRE(frames.size() == 4u);
+  for (size_t i = 0; i < 4u; ++i) {
+    REQUIRE(frames[i].acceleration.gpuExecutionBackend == "vulkan-resident");
+    REQUIRE(frames[i].atscReferenceEffective == "atsc_remodulation");
+    REQUIRE(frames[i].residentProducts.has_value());
+    REQUIRE(frames[i].residentProducts->fixedPublication);
+    REQUIRE(frames[i].atscRemodClutterDeltaCcrDb.has_value());
+    REQUIRE(*frames[i].atscRemodClutterDeltaCcrDb < -1.0);
+  }
+  // CPI 0 & 1 execute with remod (clutRaw=0): streak builds 1 -> 2 (2-CPI bank eligible on CPI 1)
+  REQUIRE_FALSE(frames[0].atscRemodClutterGuardUsedRaw);
+  REQUIRE(frames[0].residentProducts->fixedCoverage.eligibleMask == 0u);
+  REQUIRE_FALSE(frames[1].atscRemodClutterGuardUsedRaw);
+  REQUIRE(frames[1].residentProducts->fixedCoverage.eligibleMask == 1u);
+  // CPI 2 flips causally to raw (clutRaw=1): canonical metadata_[30] changes 2 -> 3,
+  // resetting coherent streak back to 1 (eligibleMask=0) with ExclusionReason::conditioningReset!
+  REQUIRE(frames[2].atscRemodClutterGuardUsedRaw);
+  REQUIRE(frames[2].residentProducts->fixedCoverage.eligibleMask == 0u);
+  REQUIRE(frames[2].residentProducts->fixedCoverage.exclusionReason ==
+          canonical_gpu_detections::ExclusionReason::conditioningReset);
+  // CPI 3 stays raw (metadata_[30]=3 unchanged): coherent streak rebuilds to 2 (eligibleMask=1)!
+  REQUIRE(frames[3].atscRemodClutterGuardUsedRaw);
+  REQUIRE(frames[3].residentProducts->fixedCoverage.eligibleMask == 1u);
+}
+
+TEST_CASE("Resident ATSC auto clutter guard commit idempotency, checkpoint restore reset, and Op::abort",
+          "[atsc-auto-clutter-abort-gpu]") {
+  const std::string gpuDev = selectResidentGpuDevice(queryGpuDriverStatus(), "auto");
+  if (gpuDev.empty()) {
+    SKIP("No selectable resident GPU device available on this host");
+  }
+  constexpr uint32_t fs = 6144000u;
+  constexpr uint32_t cpiSamples = 491520u;
+  constexpr uint32_t chCount = 2u;
+
+  const auto syms = conditioning::generateAtsc8VsbFields(5u, 0xAB047001ULL);
+  conditioning::AtscModulationParams txParams{};
+  txParams.sampleRateHz = double(fs);
+  txParams.symbolRateHz = conditioning::kAtscSymbolRateHz;
+  txParams.startSymbolOffset = 12345.25;
+  txParams.cfoHz = 45.0;
+  txParams.complexGain = std::polar(1.0, 0.3);
+  txParams.includePilot = true;
+  std::vector<std::complex<double>> cleanAtsc;
+  conditioning::modulateAtscSymbolsToBaseband(syms, cpiSamples, txParams, cleanAtsc);
+
+  wideband_gpu::Config gcfg{};
+  gcfg.inputRateHz = fs;
+  gcfg.channels = chCount;
+  gcfg.maxInputSamples = cpiSamples;
+  gcfg.lanes.push_back({539000000ULL, 1u, 0.0, {1.0}});
+
+  GpuProcessOptions opts{};
+  opts.startupMs = 60000u;
+  opts.frameMs = 30000u;
+  opts.allocationLimitBytes = 2ULL << 30;
+  auto shSource = resident::createSharedSource(gcfg, gpuDev, opts);
+
+  Config c{};
+  c.sampleRate = double(fs);
+  c.inputChannels = chCount;
+  c.geometry.kind = GpuWorkKind::radar;
+  c.geometry.clutterSamples = cpiSamples;
+  c.geometry.channels = 1u;
+  c.geometry.doppler = 19u;
+  c.correlation = cpiSamples / c.geometry.doppler;
+  c.geometry.delayMin = -4;
+  c.geometry.delays = 65u;
+  c.geometry.clutterDelayMin = -4;
+  c.geometry.clutterBins = 65u;
+  c.geometry.range = gpu_memory::nextSmooth(c.correlation + 60u + 1u);
+  c.surveillanceChannels = {1u};
+  c.delayAxis.resize(c.geometry.delays);
+  for (uint32_t i = 0; i < c.geometry.delays; ++i) c.delayAxis[i] = c.geometry.delayMin + int32_t(i);
+  const double trueCpi = double(c.correlation) * c.geometry.doppler / c.sampleRate;
+  const double res = 1.0 / trueCpi;
+  c.dopplerAxis.resize(c.geometry.doppler);
+  for (uint32_t i = 0; i < c.geometry.doppler; ++i) {
+    const int64_t rel = int64_t(i) - c.geometry.doppler / 2;
+    c.dopplerAxis[i] = rel < 0 ? -double(-rel) * res : double(rel) * res;
+  }
+  c.reference.mode = ReferenceMode::capturedDedicated;
+  c.reference.channels = {0u};
+  c.reference.bandwidthHz = 2000.0;
+  c.reference.centreHz = 539000000.0;
+  c.reference.atscRemodulation = true;
+  c.reference.atscRemodClutterAuto = true;
+  const double specRes = c.sampleRate / c.geometry.clutterSamples;
+  const uint32_t dec = uint32_t(std::min<double>(
+    c.geometry.clutterSamples, std::max(1.0, std::ceil(c.reference.bandwidthHz / specRes))));
+  c.spectrumBins = 1u + (c.geometry.clutterSamples - 1u) / dec;
+  c.epoch = 1u;
+  c.device = gpuDev;
+  c.coherent.enabled = false;
+  c.coherent.deviceSource = true;
+  c.coherent.sourceEpoch = 1u;
+  c.coherent.sourcePlan = 0x11223344ULL;
+  c.coherent.sourceLane = 0u;
+  c.coherent.sourceSamplesPerCpi = cpiSamples;
+  c.coherent.captureSampleRateHz = fs;
+  c.coherent.delaySampleRateHz = fs;
+  c.coherent.cpiHopSeconds = double(cpiSamples) / double(fs);
+  c.presence = wire::mandatoryPresence(c);
+
+  auto session = shSource->createLane(c, opts);
+  std::mt19937 rng(4444u);
+  std::normal_distribution<float> norm(0.0f, 1.0f);
+  std::vector<std::complex<float>> refBuf(cpiSamples), survBuf(cpiSamples);
+  const double twoPi = 2.0 * std::acos(-1.0);
+  uint64_t logicalId = 0u, seq = 0u;
+
+  std::array<uint8_t, 256> savedRefCp{};
+  bool haveSavedRefCp = false;
+
+  auto runFrame = [&](uint32_t cpiIdx, bool doCommit, bool duplicateCommit = false, bool captureCp = false) {
+    for (uint32_t i = 0; i < cpiSamples; ++i) {
+      const auto tx = std::complex<float>(float(cleanAtsc[i].real()), float(cleanAtsc[i].imag()));
+      const double ph = twoPi * 2900000.0 * double(i) / double(fs);
+      const std::complex<float> oob = 0.30f * std::complex<float>(float(std::cos(ph)), float(std::sin(ph)));
+      refBuf[i] = tx + oob + 0.01f * std::complex<float>(norm(rng), norm(rng));
+      survBuf[i] = 0.8f * (tx + oob) + 0.005f * std::complex<float>(norm(rng), norm(rng));
+    }
+    const uint64_t baseSample = uint64_t(cpiIdx) * cpiSamples;
+    wideband_gpu::Backend::InputView raw{};
+    raw.samples = cpiSamples;
+    raw.channels = {refBuf.data(), survBuf.data()};
+    (void)shSource->pushRaw(raw, baseSample, 1u);
+    Frame f{++logicalId, ++seq, 1700000000000ULL + uint64_t(cpiIdx) * 80ULL,
+            {1u, c.coherent.sourcePlan, baseSample, baseSample + cpiSamples, 0u}};
+    session->begin(f);
+    const auto refOut = session->receiveReferenceReady();
+    if (captureCp && refOut.referenceCheckpoint.data && refOut.referenceCheckpoint.size == 256u) {
+      std::memcpy(savedRefCp.data(), refOut.referenceCheckpoint.data, 256u);
+      haveSavedRefCp = true;
+    }
+    const auto out = session->receivePrepared();
+    const bool usedRaw = out.clutterGuardUsedRaw;
+    const bool hasDelta = out.clutterGuardDeltaValid;
+    const double delta = out.clutterGuardDeltaCcrDb;
+    if (doCommit) {
+      session->commit(out.trackerToken);
+      if (duplicateCommit) {
+        session->commit(out.trackerToken);
+      }
+      session->published();
+    } else {
+      session->abort(out.trackerToken);
+    }
+    return std::tuple<bool, bool, double>{usedRaw, hasDelta, delta};
+  };
+
+  // CPI 0: commit 1st degraded probe twice (duplicate Op::commit MUST be idempotent and NOT double-count!)
+  const auto [u0, d0v, d0] = runFrame(0u, true, true, true);
+  REQUIRE_FALSE(u0); REQUIRE(d0v); REQUIRE(d0 < -1.0);
+  REQUIRE(haveSavedRefCp);
+  // CPI 1: MUST still use remod (only 1 committed probe despite duplicate commit), then commit 2nd probe
+  const auto [u1, d1v, d1] = runFrame(1u, true);
+  REQUIRE_FALSE(u1); REQUIRE(d1v); REQUIRE(d1 < -1.0);
+  // CPI 2: flips causally to raw after 2 committed probes
+  const auto [u2, d2v, d2] = runFrame(2u, true);
+  REQUIRE(u2); REQUIRE(d2v); REQUIRE(d2 < -1.0);
+
+  // Restore reference checkpoint: MUST reset clutterRefGuard_ alongside atscRemod_!
+  session->restore({savedRefCp.data(), savedRefCp.size()}, {});
+  // CPI 3 (1st frame after restore): back on remod!
+  const auto [u3, d3v, d3] = runFrame(3u, true);
+  REQUIRE_FALSE(u3); REQUIRE(d3v); REQUIRE(d3 < -1.0);
+  // CPI 4 (2nd frame after restore): still remod (needs 2 fresh consecutive degraded probes)
+  const auto [u4, d4v, d4] = runFrame(4u, true);
+  REQUIRE_FALSE(u4); REQUIRE(d4v); REQUIRE(d4 < -1.0);
+  // CPI 5 (3rd frame after restore): flips to raw again!
+  const auto [u5, d5v, d5] = runFrame(5u, true);
+  REQUIRE(u5); REQUIRE(d5v); REQUIRE(d5 < -1.0);
+  // CPI 6: Op::abort on prepared frame cleanly discards staged guard state and transitions to Phase::rejected
+  const auto [u6, d6v, d6] = runFrame(6u, false);
+  REQUIRE(u6); REQUIRE(d6v); REQUIRE(d6 < -1.0);
+  REQUIRE(session->phase() == Phase::rejected);
+  session->stop();
+  session.reset();
+  shSource.reset();
 }

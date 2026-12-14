@@ -66,6 +66,10 @@ void validateConfig(const Config& c){
   "Resident ATSC pilot projection and full remodulation are mutually exclusive");
  require(!r.atscRemodClutterUseRaw||r.atscRemodulation,
   "Resident raw-clutter remod split requires ATSC remodulation");
+ require(!r.atscRemodClutterAuto||r.atscRemodulation,
+  "Resident auto-clutter guard requires ATSC remodulation");
+ require(!(r.atscRemodClutterAuto&&r.atscRemodClutterUseRaw),
+  "Resident auto-clutter guard and raw-clutter split are mutually exclusive");
  require(!r.atscRemodBlankSyncs||r.atscRemodulation,
   "Resident ATSC sync blanking requires ATSC remodulation");
  require(!r.atscRemodWhiten||r.atscRemodulation,
@@ -289,7 +293,7 @@ const uint64_t m=mul(g.doppler,g.delays),n=g.clutterSamples,k=c.spectrumBins,s=g
  put(Section::maps,4,8,mul(mul(m,s),8),2);
  put(Section::fused,c.realOnlyFused?5:6,c.realOnlyFused?8:16,mul(m,c.realOnlyFused?8:16),2);
  put(Section::display,5,8,mul(m,8),2);
- put(Section::metrics,1,1,128+(c.coherent.enabled?sizeof(canonical_gpu_detections::Accounting)+20:0)+(c.reference.hasAtscConditioning()?sizeof(conditioning::AtscPilotReceipt::Words):0)+32,2);
+ put(Section::metrics,1,1,128+(c.coherent.enabled?sizeof(canonical_gpu_detections::Accounting)+20:0)+(c.reference.hasAtscConditioning()?sizeof(conditioning::AtscPilotReceipt::Words):0)+32+(c.reference.atscRemodClutterAuto?16:0),2);
  put(Section::spectrum,6,16,mul(k,16),2);
  put(Section::spectrumDb,5,8,mul(k,8),2);
  put(Section::frequencies,5,8,mul(k,8),3);
@@ -385,7 +389,7 @@ const auto&g=c.geometry;
 const auto&r=c.reference;
 const auto&d=c.detector;
 const auto&t=c.tracker;
- w.u32(0,10);
+ w.u32(0,11);
  w.u32(4,configBytes);
  w.u64(8,c.epoch);
  w.u32(16,c.stages());
@@ -522,7 +526,8 @@ const auto&t=c.tracker;
     (r.atscRemodBlankSyncs?16u:0u)|
     (r.atscRemodWhiten?32u:0u)|
     (c.omitDisplay?64u:0u)|
-    (c.realOnlyFused?128u:0u);
+    (c.realOnlyFused?128u:0u)|
+    (r.atscRemodClutterAuto?256u:0u);
   const uint32_t fixedKind=c.coherent.enabled?1u:(c.coherent.deviceSource?2u:0u);
   w.u32(x,fixedKind);w.u32(x+4,atscFlags);
  }
@@ -584,7 +589,7 @@ const auto&t=c.tracker;
  return b;}
 Config decodeConfig(ConstBytes b,ConstBytes delays,ConstBytes doppler){require(b.size==configBytes,"Resident config size differs");
 Reader r{b};
-require(r.u32(0)==10&&r.u32(4)==configBytes,"Resident config schema differs");
+require(r.u32(0)==11&&r.u32(4)==configBytes,"Resident config schema differs");
 Config c;
 c.reference.mode=ReferenceMode(r.u32(112));
 c.epoch=r.u64(8);
@@ -630,7 +635,7 @@ for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r
  require(at<=extOffset,"Manifold overlaps extension trailer, Sliding ECA or fixed publication plan");
  r.zeros(at,extOffset-at);at=extOffset;
  const uint32_t fixedKind=r.u32(fixedOffset),atscFlags=r.u32(fixedOffset+4);
- const uint32_t allowedFlags=fixedKind==1u?63u:(fixedKind==2u?(59u|64u|128u):59u);
+ const uint32_t allowedFlags=(fixedKind==1u?63u:(fixedKind==2u?(59u|64u|128u):59u))|256u;
  require((atscFlags&~allowedFlags)==0u&&(fixedKind==1u||(atscFlags&4u)==0u),"Resident ATSC projection flag invalid");
  c.reference.atscPilotAided=(atscFlags&1u)!=0u;
  c.reference.atscRemodulation=(atscFlags&2u)!=0u;
@@ -639,6 +644,7 @@ for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r
  c.reference.atscRemodWhiten=(atscFlags&32u)!=0u;
  c.omitDisplay=(atscFlags&64u)!=0u;
  c.realOnlyFused=(atscFlags&128u)!=0u;
+ c.reference.atscRemodClutterAuto=(atscFlags&256u)!=0u;
  if(c.reference.atscRemodWhiten){
   c.reference.atscRemodWhiteningReg=r.f64(at);
  }else{
@@ -1042,6 +1048,20 @@ v.reference=sectionView<std::complex<double>>(map,visible,Section::fullReference
   v.clutterEnergyAvailable=true;
  }else{
   r.zeros(clutterAt+8,24);
+ }
+ if(c.reference.atscRemodClutterAuto){
+  const size_t guardAt=clutterAt+32;
+  const uint32_t guardFlags=r.u32(guardAt);
+  require(guardFlags<=3u,"Resident clutter guard flags invalid");
+  r.zeros(guardAt+4,4);
+  v.clutterGuardUsedRaw=(guardFlags&1u)!=0u;
+  if(guardFlags&2u){
+   v.clutterGuardDeltaCcrDb=r.f64(guardAt+8);
+   require(std::isfinite(v.clutterGuardDeltaCcrDb),"Resident clutter guard delta CCR invalid");
+   v.clutterGuardDeltaValid=true;
+  }else{
+   r.zeros(guardAt+8,8);
+  }
  }
  return v;}
 }

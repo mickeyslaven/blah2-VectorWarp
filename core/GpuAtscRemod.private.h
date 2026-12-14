@@ -2057,7 +2057,10 @@ public:
 
   Buffer& clutterOutputBuffer() { return *clutterOut_; }
   Buffer& ambiguityOutputBuffer() { return *ambigOut_; }
+  Buffer& altClutterBuffer() { return *r2x_; }
+  Buffer& rawF32Buffer() { return *rawF32_; }
   Buffer& stateBuffer() { return *state_; }
+  bool lastApplied() const { return deferredFinal_.pending ? deferredFinal_.metrics.applied : lastMetrics_.applied; }
   const Metrics& lastMetrics() const { return lastMetrics_; }
   const StageTimings& lastTimings() const { return lastTimings_; }
   const Stage7GpuTimings& lastStage7GpuTimings() const { return lastStage7Gpu_; }
@@ -2166,7 +2169,7 @@ public:
   // directly from device-local `raw_` into device-local `clutterOut_` (with clean pilot) and
   // `ambiguityOut_` (pilot-free). Fail-closed: if quality gates fail, copies raw pass-through!
   Metrics execute(bool copyRawOnFallback = true, bool clutterUseRaw = false,
-                  VkCommandBuffer* outDeferredCmd = nullptr) {
+                  VkCommandBuffer* outDeferredCmd = nullptr, bool saveAltRemod = false) {
     using namespace ::blah2::conditioning;
     if (outDeferredCmd) *outDeferredCmd = VK_NULL_HANDLE;
     const bool optDeferFinal = offlineOption("VW_OPT_ATSC_DEFER_FINAL");
@@ -3927,20 +3930,29 @@ public:
       }
       h2d(*alignBlocksHost_, *alignBlocks_, uint64_t(numBlocks + 1u) * 16u);
       const uint32_t suppressPilotU = config_.suppressPilotInAmbiguityOutput ? 1u : 0u;
+      auto saveClutterToAlt = [&]() {
+        memBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferCopy cp{0u, 0u, uint64_t(samples_) * 16u};
+        vkCmdCopyBuffer(cmd_, clutterOut_->handle, r2x_->handle, 1u, &cp);
+        memBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+      };
       if (!doBlankSyncs && !doWhiten) {
         // Default fast path: ZERO extra dispatches or barriers!
         AlignPush ap2{samples_, 2u, samples_, numBlocks, suppressPilotU, 0u,
                       float(directMag), startCycFrac, 0u, 0u, startSlope, endSlope};
         dispatch1D(cmd_, *alignK_, ap2, (samples_ + 127u) / 128u);
         if (clutterUseRaw && clutterOut_ != raw_) {
-          scopedComputeBarrier(cmd_);
+          if (saveAltRemod) saveClutterToAlt();
+          else scopedComputeBarrier(cmd_);
           UnpackPush upRaw{samples_, 2u, samples_, 0u, 0u, 0u, srcOffset_, 1u};
           dispatch1D(cmd_, *unpackK_, upRaw, (samples_ + 127u) / 128u);
         }
       } else {
         if (doBlankSyncs) {
           // 1. Finalize clutterOut_ first (100% bit-for-bit untouched by sync blanking!).
-          if (!clutterUseRaw) {
+          if (!clutterUseRaw || saveAltRemod) {
             AlignPush apClutt{samples_, 2u, samples_, numBlocks, suppressPilotU, 1u /*clutter only*/,
                               float(directMag), startCycFrac, 0u, 0u, startSlope, endSlope};
             dispatch1D(cmd_, *alignK_, apClutt, (samples_ + 127u) / 128u);
@@ -3994,13 +4006,19 @@ public:
           AlignPush apAmbig{samples_, 2u, samples_, numBlocks, suppressPilotU, 6u /*ambig only + scale*/,
                             float(directMag), startCycFrac, 0u, 0u, startSlope, endSlope};
           dispatch1D(cmd_, *alignK_, apAmbig, (samples_ + 127u) / 128u);
+          if (clutterUseRaw && saveAltRemod && clutterOut_ != raw_) {
+            saveClutterToAlt();
+            UnpackPush upRaw{samples_, 2u, samples_, 0u, 0u, 0u, srcOffset_, 1u};
+            dispatch1D(cmd_, *unpackK_, upRaw, (samples_ + 127u) / 128u);
+          }
         } else {
           // Whitening only (no sync blanking): write both clutterOut_ and ambigOut_ first.
           AlignPush ap2{samples_, 2u, samples_, numBlocks, suppressPilotU, 0u,
                         float(directMag), startCycFrac, 0u, 0u, startSlope, endSlope};
           dispatch1D(cmd_, *alignK_, ap2, (samples_ + 127u) / 128u);
           if (clutterUseRaw && clutterOut_ != raw_) {
-            scopedComputeBarrier(cmd_);
+            if (saveAltRemod) saveClutterToAlt();
+            else scopedComputeBarrier(cmd_);
             UnpackPush upRaw{samples_, 2u, samples_, 0u, 0u, 0u, srcOffset_, 1u};
             dispatch1D(cmd_, *unpackK_, upRaw, (samples_ + 127u) / 128u);
           }

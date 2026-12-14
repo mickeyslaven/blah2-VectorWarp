@@ -79,6 +79,7 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.reference.atscPilotAided=r.atscPilotAided;
  v.reference.atscRemodulation=r.atscRemodulation;
  v.reference.atscRemodClutterUseRaw=r.atscRemodClutterUseRaw;
+ v.reference.atscRemodClutterAuto=r.atscRemodClutterAuto;
  v.reference.atscRemodBlankSyncs=r.atscRemodBlankSyncs;
  v.reference.atscRemodWhiten=r.atscRemodWhiten;
  v.reference.atscRemodWhiteningReg=r.atscRemodWhiteningReg;
@@ -645,6 +646,8 @@ public:
   canonical_gpu_detections::ProducerReceipt coverage{};conditioning::AtscPilotReceipt::Words atscPilot{};
   ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
   out.clutterEnergy=&clutterEnergy;
+  ResidentFrameOutputs::ClutterGuard clutterGuard{};
+  out.clutterGuard=&clutterGuard;
   if(config_.coherent.enabled){
    acceptSource(p.frame);
    ResidentFramePipeline::CanonicalEndpoint endpoint{sourceStamp(p.frame),sourceSequences_,sourceCount_,
@@ -653,6 +656,7 @@ public:
    if(!pipeline_->finishCanonicalRadar(endpoint,products))return false;
    atscPilot=products.atscPilot;coverage=products.coverage;accounting=products.accounting;trackerResult_=products.tracker;
    clutterEnergy=products.clutterEnergy;
+   clutterGuard=products.clutterGuard;
    writeWords(preparedSlot_?Section::tracker1:Section::tracker0,products.checkpoint);
    writeWords(Section::canonicalDetections,products.detections);
    writeWords(Section::canonicalMeasurements,products.measurements);
@@ -704,6 +708,12 @@ public:
     w.f64(clutterAt+16,clutterEnergy.preMean);
     w.f64(clutterAt+24,clutterEnergy.postMean);
    }
+   if(config_.reference.atscRemodClutterAuto){
+    const size_t guardAt=clutterAt+32;
+    const uint32_t guardFlags=(clutterGuard.usedRaw?1u:0u)|(clutterGuard.deltaValid?2u:0u);
+    w.u32(guardAt,guardFlags);
+    if(clutterGuard.deltaValid)w.f64(guardAt+8,clutterGuard.deltaCcrDb);
+   }
    preparedEvidence(p);
    if(source_&&config_.coherent.enabled){
     const auto& front=*source_->ingress;
@@ -723,11 +733,13 @@ public:
  void commit(const Packet& p)override{rw::require(prepared_&&rw::same(p.tracker,token_),"Resident module commit mismatch");
  const bool duplicate=committed_;
  if(config_.tracker.enabled)pipeline_->commitTracker({token_.epoch,token_.transaction,token_.generation,token_.consumedSequence});
+ if(!duplicate)pipeline_->commitClutterGuard();
  committed_=true;
  if(config_.tracker.enabled)committedSlot_=preparedSlot_;
  control(p,resident::Phase::committed,config_.tracker.enabled&&!duplicate?25:0,duplicate?2:(config_.tracker.enabled?1:0),duplicate);}
  void abort(const Packet& p)override{rw::require(prepared_&&!committed_&&rw::same(p.tracker,token_),"Resident module abort mismatch");
  if(config_.tracker.enabled)pipeline_->abortTracker({token_.epoch,token_.transaction,token_.generation,token_.consumedSequence});
+ pipeline_->abortClutterGuard();
  prepared_=ready_=false;
  trackerResult_={};rw::Writer{map_.bytes(Section::preparedEvidence)}.zero();
  control(p,resident::Phase::rejected);}

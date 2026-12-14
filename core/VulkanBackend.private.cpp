@@ -22,6 +22,7 @@
 #include "process/conditioning/AtscPilotReceipt.h"
 #include "process/conditioning/Atsc8VsbCodec.h"
 #include "process/conditioning/AtscFullRemodulator.h"
+#include "process/conditioning/AtscClutterReferenceGuard.h"
 #include "GpuAtscRemodShader.h"
 #include "process/ambiguity/GpuClutterRefinement.h"
 #include "process/analysis/ResidentReplaySnapshot.h"
@@ -30,6 +31,7 @@
 #include "process/conditioning/AtscPilotReceipt.h"
 #include "process/conditioning/Atsc8VsbCodec.h"
 #include "process/conditioning/AtscFullRemodulator.h"
+#include "process/conditioning/AtscClutterReferenceGuard.h"
 #include "GpuAtscRemodShader.h"
 #endif
 #endif
@@ -1100,6 +1102,60 @@ public:
   bool beginFrameResident() {
     requireResident();
     return prepareFrame(nullptr, samples_);
+  }
+  void runResidentShadowProbe(VkCommandBuffer beforeRef, VkCommandBuffer afterBatch,
+      Buffer& errDst, uint64_t prepErrOff, uint64_t batchErrOff, bool runPrepare = true) {
+    requireResident();
+    auto& status = native_->statusBuffer();
+    CommandBuffers preBuf(context_), postBuf(context_);
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = context_.pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = runPrepare ? 2u : 1u;
+    check(vkAllocateCommandBuffers(context_.device, &ai, preBuf.handles), "shadow probe pre cmds");
+    ai.commandBufferCount = 1u;
+    check(vkAllocateCommandBuffers(context_.device, &ai, postBuf.handles), "shadow probe post cmd");
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    std::array<uint32_t, gpu_native::statusWords> initRef{}, initBatch{};
+    initBatch[gpu_native::activeChannels] = 1u;
+    std::vector<VkCommandBuffer> seq;
+    seq.reserve(7);
+    if (beforeRef != VK_NULL_HANDLE) seq.push_back(beforeRef);
+    const VkCommandBuffer mid = runPrepare ? preBuf.handles[1] : preBuf.handles[0];
+    if (runPrepare) {
+      check(vkBeginCommandBuffer(preBuf.handles[0], &bi), "shadow probe ref reset");
+      barrier(preBuf.handles[0]);
+      vkCmdUpdateBuffer(preBuf.handles[0], status.handle, 0, sizeof(initRef), initRef.data());
+      barrier(preBuf.handles[0]);
+      check(vkEndCommandBuffer(preBuf.handles[0]), "shadow probe ref reset");
+      seq.push_back(preBuf.handles[0]);
+      seq.push_back(prepare_);
+    }
+    check(vkBeginCommandBuffer(mid, &bi), "shadow probe batch reset");
+    barrier(mid);
+    if (runPrepare) {
+      const VkBufferCopy cp{0, prepErrOff, 4};
+      vkCmdCopyBuffer(mid, status.handle, errDst.handle, 1, &cp);
+      barrier(mid);
+    }
+    vkCmdUpdateBuffer(mid, status.handle, 0, sizeof(initBatch), initBatch.data());
+    if (auto* rb = native_->statusReadbackBuffer()) {
+      vkCmdUpdateBuffer(mid, rb->handle, 0, sizeof(initBatch), initBatch.data());
+    }
+    barrier(mid);
+    check(vkEndCommandBuffer(mid), "shadow probe batch reset");
+    check(vkBeginCommandBuffer(postBuf.handles[0], &bi), "shadow probe batch err copy");
+    barrier(postBuf.handles[0]);
+    const VkBufferCopy cp{0, batchErrOff, 4};
+    vkCmdCopyBuffer(postBuf.handles[0], status.handle, errDst.handle, 1, &cp);
+    barrier(postBuf.handles[0]);
+    check(vkEndCommandBuffer(postBuf.handles[0]), "shadow probe batch err copy");
+    seq.push_back(mid);
+    seq.push_back(batch_);
+    seq.push_back(postBuf.handles[0]);
+    if (afterBatch != VK_NULL_HANDLE) seq.push_back(afterBatch);
+    submitCommands(seq.data(), uint32_t(seq.size()), "resident clutter shadow probe");
   }
   bool beginFrame(const std::complex<float>* reference,size_t count) {
     if (resident_) throw std::logic_error("Host upload forbidden in resident clutter");

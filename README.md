@@ -32,7 +32,7 @@ recording, replay, receiver setup, and a 3D airspace map.
   48-bit float-float emulated precision (`ff_*`) for full-GPU coherent and
   noncoherent 8-CPI pipelines (reference/ATSC remodulation, clutter
   cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded GPU-downsampled
-  presentation delay–Doppler maps under ABI22), with automatic CPU fallback.
+  presentation delay–Doppler maps under ABI23), with automatic CPU fallback.
 - Dedicated ATSC 1.0 station lanes supporting live `pilot_aided` (default under
   `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
   `output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU.
@@ -109,7 +109,7 @@ Current development builds (`v0.1.55` series) include:
   (`blah2-gpu-wideband-vulkan.so`), and full-GPU resident
   (`blah2-gpu-resident-vulkan.so`).
 - **Full-GPU canonical coherent and noncoherent pipelines with bounded
-  presentation delay–Doppler maps (ABI22):** both coherent
+  presentation delay–Doppler maps (ABI23):** both coherent
   (`phase_coherent: true`) and noncoherent (`phase_coherent: false`) canonical
   8-CPI pipelines (`gpu-resident` or `auto`) run fully GPU-resident in both live
   operation and normal interactive UI file replay through reference/ATSC

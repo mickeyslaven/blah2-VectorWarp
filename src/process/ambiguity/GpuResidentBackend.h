@@ -27,12 +27,12 @@
 
 // Adjacent, explicitly admitted ABI; never reinterpret an older object/mapping.
 namespace blah2::resident {
-constexpr unsigned moduleAbi=22;
+constexpr unsigned moduleAbi=23;
 inline void validateModuleAbi(unsigned abi){
- if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI22 required for stamped capture and final products");
+ if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI23 required for stamped capture and final products");
 }
 
-constexpr uint32_t protocol=0x42475216,packetBytes=200,configBytes=33216;
+constexpr uint32_t protocol=0x42475217,packetBytes=200,configBytes=33216;
 static_assert(configBytes>=648+(360+127+1)*8*sizeof(std::complex<float>)+152,
  "Resident config cannot carry maximum fusion and bearing manifolds");
 constexpr uint64_t sharedLimit=512ULL<<20;
@@ -114,6 +114,7 @@ struct ReferenceConfig {
  bool atscPilotAided=false;
  bool atscRemodulation=false;
  bool atscRemodClutterUseRaw=false;
+ bool atscRemodClutterAuto=false;
  bool atscRemodBlankSyncs=false;
  bool atscRemodWhiten=false;
  double atscRemodWhiteningReg=0.05;
@@ -298,6 +299,8 @@ struct OutputViews {
  uint32_t availableCpis=0;
  bool clutterEnergyAvailable=false;
  double clutterRefMean=0,clutterPreMean=0,clutterPostMean=0;
+ bool clutterGuardUsedRaw=false,clutterGuardDeltaValid=false;
+ double clutterGuardDeltaCcrDb=0;
  Token trackerToken{};
  bool trackerNoOp=false;
  TrackerFrameDiagnostics trackerDiagnostics{};

@@ -27813,6 +27813,198 @@
           3186
         ]
       }
+    },
+    {
+      "owner": "native-ambiguity, native-pipeline, qualified-private-gpu",
+      "purpose": "Add native causal GPU-resident ATSC clutter reference auto guard (private ABI 23, conditional 16B metrics guard trailer, zero-VRAM-overhead shadow clutter probe in GpuResidentFrame/GpuAtscRemod/GpuNativeRefinement, canonical 8-CPI metadata_[30] conditioningReset signaling on clutRaw/remod flips, transactional commit/abort/restore guard lifecycle, and multiBatch shadow prepare safety).",
+      "rejected_reuse": "Rejected host fallback for atsc_remod_clutter_reference: auto under acceleration: gpu-resident, duplicating hysteresis policy inside core/ instead of reusing AtscClutterReferenceGuard.h, mutating ABI-22 struct layouts in place, or allocating persistent shadow buffers when auto is disabled.",
+      "cleanup_plan": "Keep remod/raw paths 100% bit-exact with zero extra VRAM or dispatches when auto is disabled; maintain exact measured ceilings with the append-only adjustment chain intact.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2457912,
+          2460613
+        ],
+        "context_characters:native-ambiguity": [
+          940041,
+          941797
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1347887,
+          1350812
+        ],
+        "context_characters:native-analysis/contracts": [
+          167907,
+          168037
+        ],
+        "context_characters:native-integration/contracts": [
+          250672,
+          250802
+        ],
+        "context_characters:native-pipeline": [
+          414405,
+          415664
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1080496,
+          1080810
+        ],
+        "context_characters:native-runtime/contracts": [
+          383448,
+          383663
+        ],
+        "context_characters:production": [
+          12137026,
+          12158550
+        ],
+        "context_characters:qualified-private-gpu": [
+          1505979,
+          1524488
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          401742,
+          405631
+        ],
+        "context_contract:qualified-private-gpu->src/process/conditioning/AtscClutterReferenceGuard.h": [
+          0,
+          1
+        ],
+        "context_dynamic:native-ambiguity": [
+          489,
+          491
+        ],
+        "context_files:qualified-private-gpu/contracts": [
+          30,
+          31
+        ],
+        "context_imports:qualified-private-gpu": [
+          34,
+          35
+        ],
+        "context_lines:build-integration/contracts": [
+          49994,
+          50050
+        ],
+        "context_lines:native-ambiguity": [
+          18198,
+          18236
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24446,
+          24502
+        ],
+        "context_lines:native-analysis/contracts": [
+          3690,
+          3693
+        ],
+        "context_lines:native-integration/contracts": [
+          5216,
+          5219
+        ],
+        "context_lines:native-pipeline": [
+          7956,
+          7980
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22471,
+          22477
+        ],
+        "context_lines:native-runtime/contracts": [
+          8305,
+          8308
+        ],
+        "context_lines:production": [
+          232226,
+          232587
+        ],
+        "context_lines:qualified-private-gpu": [
+          30272,
+          30571
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8302,
+          8440
+        ],
+        "context_tokens:build-integration/contracts": [
+          600116,
+          600627
+        ],
+        "context_tokens:native-ambiguity": [
+          253812,
+          254211
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          334670,
+          335342
+        ],
+        "context_tokens:native-analysis/contracts": [
+          39953,
+          39972
+        ],
+        "context_tokens:native-integration/contracts": [
+          61855,
+          61874
+        ],
+        "context_tokens:native-pipeline": [
+          83385,
+          83548
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          265714,
+          265765
+        ],
+        "context_tokens:native-runtime/contracts": [
+          95661,
+          95697
+        ],
+        "context_tokens:production": [
+          3043187,
+          3048312
+        ],
+        "context_tokens:qualified-private-gpu": [
+          419801,
+          424364
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          108969,
+          109644
+        ],
+        "lines:core": [
+          30272,
+          30571
+        ],
+        "lines:src": [
+          103454,
+          103516
+        ],
+        "oversized_bytes:core/GpuAtscRemod.private.h": [
+          211124,
+          212371
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          182001,
+          193240
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          306797,
+          308056
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          4302,
+          4320
+        ],
+        "oversized_lines:core/GpuNativeRefinement.private.h": [
+          1541,
+          1542
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3186,
+          3349
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5801,
+          5825
+        ]
+      }
     }
   ]
 }

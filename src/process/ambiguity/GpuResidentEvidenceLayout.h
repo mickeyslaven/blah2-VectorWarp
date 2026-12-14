@@ -41,6 +41,6 @@ constexpr size_t bytes=512;
 }
 inline constexpr const char* labels[]={nullptr,"captured.upload","captured.submit","captured.status_outputs","captured.commit","captured.query_log","supplied.prepare","radar.upload","radar.native_reference","radar.pack","radar.native_batch","radar.subtract_pack","radar.filtered_tail_copy","radar.batch_query_log","radar.ambiguity_postprocess_submit","radar.map_status_copy","radar.tracker_prepare","radar.tracker_copy","radar.postprocess_copy","radar.postprocess_query_log","radar.end_frame","radar.result_query_log","vkQueueSubmit","vkWaitForFences","vkResetFences","query.read"};
 // SHA-256 of the following exact UTF-8 layout identity without a newline.
-// VectorWarp resident evidence ABI22; predecessor=c4bc7534e1eedbf8930f16098ed89e6562843bc0d860f5dc672ea28ef1e9a97f; configSchema=10; readySourceFrontendAt1728=88B; compactOutput=omitDisplay+realOnlyFused
-inline constexpr uint8_t schemaHash[]={0xfb,0xa1,0x3c,0x05,0x47,0xf4,0x1f,0xcb,0xbb,0x7d,0xe4,0x2f,0xa5,0xa1,0x93,0x77,0x62,0xdf,0x4e,0x0a,0xf6,0x76,0xa3,0x61,0x5b,0xed,0x89,0x68,0xaf,0x08,0x78,0x2a};
+// VectorWarp resident evidence ABI23; predecessor=fba13c0547f41fcbbb7de42fa5a1937762df4e0af676a3615bed8968af08782a; configSchema=11; atscRemodClutterAuto=flag256+metrics16B
+inline constexpr uint8_t schemaHash[]={0xb3,0xfa,0x61,0x8b,0xe5,0xee,0x8c,0x39,0xcd,0x20,0x3b,0x23,0xed,0xcf,0x42,0xa3,0x10,0x48,0x3f,0xa3,0x29,0x86,0x42,0xdb,0xb9,0xa3,0xa9,0xfa,0xb4,0x5d,0x93,0x8b};
 }
