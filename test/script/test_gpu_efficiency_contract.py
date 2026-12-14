@@ -23,32 +23,69 @@ class GpuEfficiencyContract(unittest.TestCase):
     def test_shared_fft_plan_precision_binding_and_failure_cleanup(self):
         source = (ROOT / "src/process/ambiguity/VulkanResources.private.h").read_text()
         plan = "struct NativePlan {" + source.split("struct NativePlan {", 1)[1].split(
-            "#ifdef __APPLE__", 1)[0]
+            "\n};", 1)[0] + "\n};\n"
         fixture = r'''
 #include <cassert>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#define VKFFT_BACKEND 0
+using VkDevice = uint64_t;
 using VkCommandBuffer = uint64_t;
 using VkFFTResult = int;
 constexpr int VKFFT_SUCCESS = 0;
-struct VkFFTApplication {};
+struct VkFFTSpecializationConstantsLayout {
+  int LUT = 0, LUT_4step = 0, normalize = 0, numStages = 1;
+  uint64_t stageRadix[33]{4};
+};
+struct VkFFTAxis { VkFFTSpecializationConstantsLayout specializationConstants{}; };
+struct VkFFTPlan {
+  uint64_t numAxisUploads[3]{1, 0, 0};
+  uint64_t axisSplit[3][4]{{1}};
+  VkFFTAxis axes[3][4]{};
+};
 struct VkFFTConfiguration {
-  uint64_t FFTdim = 0, size[1]{}, numberBatches = 0, doublePrecision = 0, useLUT = 0;
+  uint64_t FFTdim = 0, size[3]{}, numberBatches = 0, doublePrecision = 0, normalize = 0, useLUT = 0;
+  uint64_t useLUT_4step = 0, allocateTempBuffer = 0;
   uint64_t *device = nullptr, *queue = nullptr, *fence = nullptr, *commandPool = nullptr;
   uint64_t *physicalDevice = nullptr, *bufferSize = nullptr, *buffer = nullptr;
-  int isCompilerInitialized = 0;
+  uint64_t *inputBufferSize = nullptr;
+  uint64_t omitDimension[3]{}, inputBufferStride[3]{}, bufferStride[3]{}, groupedBatch[3]{};
+  uint64_t performZeropadding[3]{}, fft_zeropad_left[3]{}, fft_zeropad_right[3]{};
+  int isCompilerInitialized = 0, makeForwardPlanOnly = 0;
+  int isInputFormatted = 0, specifyOffsetsAtLaunch = 0;
 };
-struct VkFFTLaunchParams { VkCommandBuffer* commandBuffer = nullptr; uint64_t* buffer = nullptr; };
+struct VkFFTApplication {
+  VkFFTConfiguration configuration{};
+  int useBluesteinFFT[3]{};
+  VkFFTPlan* localFFTPlan = nullptr;
+  VkFFTPlan* localFFTPlan_inverse = nullptr;
+};
+struct VkFFTLaunchParams {
+  VkCommandBuffer* commandBuffer = nullptr;
+  uint64_t *buffer = nullptr, *inputBuffer = nullptr, inputBufferOffset = 0;
+};
 struct Context { uint64_t device = 1, queue = 2, fence = 3, pool = 4;
   struct { uint64_t physical = 5; } candidate; };
 struct Buffer { uint64_t bytes = 4096, handle = 6; };
 VkFFTConfiguration captured;
+VkFFTPlan mockPlanA{}, mockPlanB{};
 int initResult = 0, appendResult = 0, releases = 0, appendedDirection = 0;
 uint64_t appendedBuffer = 0, appendedCommand = 0;
-int initializeVkFFT(VkFFTApplication*, VkFFTConfiguration config) { captured = config; return initResult; }
+uint64_t inputHandle = 0, inputOffset = 0;
+int initializeVkFFT(VkFFTApplication* app, VkFFTConfiguration config) {
+  captured = config;
+  if (app) {
+    app->configuration = config;
+    app->localFFTPlan = &mockPlanA;
+    app->localFFTPlan_inverse = config.makeForwardPlanOnly ? nullptr : &mockPlanA;
+  }
+  return initResult;
+}
 void deleteVkFFT(VkFFTApplication*) { ++releases; }
 int VkFFTAppend(VkFFTApplication*, int direction, VkFFTLaunchParams* params) {
+  inputHandle = params->inputBuffer ? *params->inputBuffer : 0;
+  inputOffset = params->inputBufferOffset;
   appendedDirection = direction; appendedBuffer = *params->buffer;
   appendedCommand = *params->commandBuffer; return appendResult;
 }
@@ -81,6 +118,49 @@ int main() {
   try { NativePlan failed(context, buffer, 29, 3); failed.append(17, -1); assert(false); }
   catch (const std::runtime_error&) {}
   assert(releases == 6);
+  appendResult = 0;
+  Buffer raw{2 * 4760 * 8, 41}, spectra{2 * 3 * 1280 * 8, 42};
+  NativePlan::OverlapInput layout{&raw, 3, 2, 1160, 4760};
+  {
+    NativePlan forward(context, spectra, 1280, 6, false, false, 0, 0, 0, &layout);
+    assert(captured.FFTdim == 2 && captured.size[0] == 1280 && captured.size[1] == 2);
+    assert(captured.numberBatches == 3 && captured.makeForwardPlanOnly);
+    assert(!captured.omitDimension[0] && captured.omitDimension[1]);
+    assert(captured.inputBufferStride[0] == 4760 && captured.inputBufferStride[1] == 1160);
+    assert(captured.bufferStride[0] == 3840 && captured.bufferStride[1] == 1280);
+    assert(captured.inputBufferSize == &raw.bytes);
+    assert(captured.isInputFormatted && captured.specifyOffsetsAtLaunch);
+    forward.appendOverlap(19, 1);
+    assert(appendedDirection == -1 && appendedCommand == 19 && inputOffset == 1160 * 8);
+    assert(inputHandle == raw.handle && appendedBuffer == spectra.handle);
+    forward.appendOverlap(19, 0);
+    assert(inputOffset == 0);
+    try { forward.appendOverlap(19, 2); assert(false); }
+    catch (const std::invalid_argument&) {}
+    try { forward.append(19, 1); assert(false); }
+    catch (const std::logic_error&) {}
+  }
+  assert(releases == 7);
+  --raw.bytes;
+  try { NativePlan shortInput(context, spectra, 1280, 6, false, false, 0, 0, 0, &layout); assert(false); }
+  catch (const std::invalid_argument&) {}
+  {
+    NativePlan base(context, buffer, 29, 3, false, false, 0, 0, 0, nullptr, false);
+    NativePlan tail(context, buffer, 29, 2, false, false, 0, 0, 0, nullptr, true);
+    NativePlan invPeer(context, buffer, 29, 2, false, false, 0, 0, 0, nullptr, false);
+    assert(NativePlan::sameSchedule(base, tail));
+    assert(!NativePlan::sameSchedule(base, tail, true));
+    assert(NativePlan::sameSchedule(base, invPeer, true));
+    tail.append(19, -1);
+    try { tail.append(19, 1); assert(false); } catch (const std::logic_error&) {}
+    mockPlanB = mockPlanA;
+    mockPlanB.axes[0][0].specializationConstants.stageRadix[0] = 8;
+    invPeer.app.localFFTPlan_inverse = &mockPlanB;
+    assert(NativePlan::sameSchedule(base, invPeer, false));
+    assert(!NativePlan::sameSchedule(base, invPeer, true));
+    tail.app.localFFTPlan = &mockPlanB;
+    assert(!NativePlan::sameSchedule(base, tail));
+  }
 }
 '''
         with tempfile.TemporaryDirectory(prefix="vectorwarp-fft-plan-") as directory:
@@ -119,8 +199,10 @@ int main() {
         trajectory = source.split("if(p.a==1u)", 1)[1].split("return;", 1)[0]
         self.assertNotIn("fractionalDelayOffset(", trajectory)
         self.assertNotIn("readD(94u)", trajectory)
-        self.assertIn("path/delayWidth)*m[74]+age", trajectory)
-        constructor, append = source.split(" void append(VkCommandBuffer command)", 1)
+        self.assertIn("uint dpIdx=path/delayWidth;", trajectory)
+        self.assertIn("uint offBase=offTable+(row*dopplerWidth+dpIdx)*ring;", trajectory)
+        self.assertIn("m[offBase+age]", trajectory)
+        constructor, append = source.split(" void append(VkCommandBuffer command,bool levelsFused=false,bool deferAdvance=false)", 1)
         self.assertIn("{offsetWords,3,0,0,0},tbdLocalSize_", constructor)
         self.assertNotIn("{offsetWords,3,0,0,0}", append)
         self.assertIn("maxStorageBufferRange", constructor)
@@ -128,20 +210,18 @@ int main() {
     def test_tbd_uses_selected_portable_chunks_and_exact_dispatch_geometry(self):
         source = (ROOT / "core/GpuPostprocess.private.h").read_text()
         resources = (ROOT / "src/process/ambiguity/VulkanResources.private.h").read_text()
-        self.assertIn("inline constexpr uint32_t tbdLocalSize=32u", source)
-        self.assertIn("trajectories<=tbdLocalSize?tbdLocalSize:64u", source)
-        self.assertIn("pathBest2[TBD_LOCAL_SIZE]", source)
-        self.assertIn("for(uint stride=TBD_LOCAL_SIZE/2u;stride>0u;stride>>=1u)", source)
+        self.assertIn("inline constexpr uint32_t tbdLocalSize=64u;", source)
+        self.assertIn("return tbdLocalSize;", source)
         self.assertIn("shaderSources(config.replaySnapshot,tbdLocalSize_)", source)
-        self.assertIn("UINT32_MAX/tbdWorkgroupSize(c)", source)
-        self.assertIn("first+=tbdLocalSize_", source)
-        self.assertIn("{pathWork,1,first,0,0},tbdLocalSize_", source)
+        self.assertIn("kernels_[10]->append(command,{layout_.cells,0,0,0,0},tbdLocalSize_);", source)
+        self.assertIn("kernels_[10]->append(command,{layout_.cells,1,0,0,0},tbdLocalSize_);", source)
+        self.assertIn("kernels_[10]->append(command,{layout_.cells,2,0,0,0},tbdLocalSize_);", source)
         self.assertIn("append(VkCommandBuffer command, Push push, uint32_t workgroupSize=128u)", resources)
         self.assertIn("(push.count + workgroupSize - 1u) / workgroupSize", resources)
         parity = (ROOT / "test/gpu/TestGpuTbdFractional.cpp").read_text()
-        self.assertIn("first+=gpu_postprocess::tbdLocalSize", parity)
-        self.assertIn("Live-profile 15-trajectory lattice", parity)
-        self.assertIn("165 trajectories: six 32-lane chunks", parity)
+        self.assertIn('restoreGeometry("layout(local_size_x=64)","layout(local_size_x=32)",1);', parity)
+        self.assertIn('restoreGeometry("#define TBD_LOCAL_SIZE 64u\\n","#define TBD_LOCAL_SIZE 32u\\n",1);', parity)
+        self.assertIn("paths->append(command.command,{cells,1,0,0,0},localSize);", parity)
 
     @unittest.skipUnless(shutil.which("c++"), "C++ compiler required for the bounded dispatch mock")
     def test_tbd_selected_sizes_and_two_dimensional_dispatch(self):
@@ -173,9 +253,8 @@ void vkCmdDispatch(VkCommandBuffer, uint32_t x, uint32_t y, uint32_t z) {
 int main() {
  Kernel kernel;
  for(uint32_t delay=0;delay<=2;++delay)for(uint32_t doppler=0;doppler<=16;++doppler){
-  PostprocessConfig config{delay,doppler};const uint32_t paths=(2*delay+1)*(2*doppler+1);
-  assert(tbdWorkgroupSize(config)==(paths<=32?32u:64u));
-  assert((paths+tbdWorkgroupSize(config)-1)/tbdWorkgroupSize(config)==(paths+63)/64);
+  PostprocessConfig config{delay,doppler};
+  assert(tbdWorkgroupSize(config)==64u);
  }
  for(uint32_t size:{32u,64u,128u})for(uint32_t groups:{1u,65534u,65535u,65536u,757861u}){
   // Counts on either side of a workgroup boundary, including dispatch row two.
@@ -221,28 +300,32 @@ int main() {
 
     def test_resident_only_alias_and_lifetime_order(self):
         source = (ROOT / "core/VulkanBackend.private.cpp").read_text()
-        self.assertIn("if(resident_)weights_=surveillance_;", source)
-        self.assertIn("(resident_?lc:nc)*8", source)
-        self.assertIn("elements -= n + 3*n*c", source)
+        self.assertIn("uint64_t elements = n + 2*n*c + b*c + b*(1+c);", source)
+        self.assertIn("if (!resident) elements += n + 2*n*c;", source)
         batch = source.split('check(vkBeginCommandBuffer(batch_,&begin)', 1)[1].split('check(vkEndCommandBuffer(batch_)', 1)[0]
         self.assertEqual(batch.count("appendCorrelations(batch_)"), 2)
-        self.assertLess(batch.rindex("appendCorrelations(batch_)"), batch.index("appendCorrection(batch_)"))
-        self.assertNotIn("appendCorrelations", batch.split("appendCorrection(batch_)", 1)[1])
+        self.assertLess(batch.rindex("appendCorrelations(batch_)"), batch.index("appendCorrectionAndMerge(batch_,"))
+        self.assertNotIn("appendCorrelations", batch.split("appendCorrectionAndMerge(batch_,", 1)[1])
 
     def test_native_baseline_is_tile_consumed_and_recomputed(self):
         source = (ROOT / "core/GpuNativeRefinement.private.h").read_text()
         members = source.split("class Refinement", 1)[1].split("public:", 1)[0]
         constructor = source.split("Refinement(Context&", 1)[1].split(
             "Buffer& borrowedReference", 1)[0]
+        overlap = source.split("void appendOverlapSave48(", 1)[1].split(
+            "void appendAutoFft(", 1)[0]
         baseline = source.split("void appendBaseline(", 1)[1].split(
             "void appendResidual", 1)[0]
-        merge = source.split("void appendMerge(", 1)[1].split("};", 1)[0]
-        self.assertNotIn("baseline_", members)
+        merge = source.split("void appendCorrectionAndMerge(", 1)[1].split("\n};", 1)[0]
+        self.assertIn("baseline_=buffer(uint64_t(samples_)*channels_*8);", constructor)
+        self.assertIn("baselineLo_=buffer(uint64_t(samples_)*channels_*8);", constructor)
         self.assertNotIn("uint64_t(samples)*channels*16", constructor)
-        self.assertIn("residualFromWork_->append", baseline)
-        self.assertIn("weightsPack_->append", merge)
-        self.assertIn("weightPlan_->append", merge)
-        self.assertIn("mergeFromWork_->append", merge)
+        self.assertIn("appendOverlapSave48(command, true)", baseline)
+        self.assertIn("appendOverlapSave48(command, false, flag)", merge)
+        self.assertIn("weightsPack_->append", overlap)
+        self.assertIn("appendAutoFft(command, channels_, -1)", overlap)
+        self.assertIn("residualFromWork_->append", overlap)
+        self.assertIn("mergeBaselineAndWork_->append", overlap)
         self.assertIn("Buffer& borrowedReference() { return *cache_; }", source)
 
     def test_recomputed_weight_fft_coverage_is_consistent(self):
@@ -256,7 +339,7 @@ int main() {
         attempts = source.split("for(uint32_t c=ceiling;c>0;--c)", 1)[1].split("if(!work_)", 1)[0]
         self.assertNotIn("if(required>budget-ambiguityBytes)", attempts)
         self.assertLess(attempts.index("make_unique<gpu_tracker::Stage>"), attempts.index("break;"))
-        self.assertIn("tracker_.reset();work_.reset();", attempts)
+        self.assertIn("tracker_.reset();candidateMerge_.reset();detectionReadback_.reset();work_.reset();", attempts)
         self.assertIn("clearRejection()", attempts)
         self.assertIn("required_total_at_least_bytes=", attempts)
         self.assertIn("heap_used_at_rejection=", attempts)
@@ -275,7 +358,7 @@ int main() {
         self.assertIn("legacyTbd=std::make_unique<Kernel>", source)
         self.assertIn("std::memcmp(first.data(),observed.data()", source)
         self.assertIn("std::memcmp(expectedScratch.data(),scratch.mapped", source)
-        self.assertIn("first+=64u", source)
+        self.assertIn('restoreGeometry("layout(local_size_x=64)","layout(local_size_x=32)",1);', source)
         self.assertIn("boundary:{31u,63u}", source)
         self.assertIn("firstFlags==flags&&firstMotion==motion", source)
         self.assertIn("fixture.parity(h,-.566,8,8,16)", source)

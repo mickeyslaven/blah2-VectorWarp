@@ -607,3 +607,52 @@ TEST_CASE("Raw-IQ library preserves clutter rejection and recovery") {
   actual.reference.replace(actual.channels.front()->get_data());
   REQUIRE(extracted.clutter(actual.reference, actual.channels));
 }
+
+TEST_CASE("Resident map import preserves the shifted phase, beam separation and ownership")
+{
+  using namespace blah2::resident;
+  using ResidentMap = Map<std::complex<double>>;
+  for (uint32_t rows : {1u, 2u, 3u, 4u, 7u, 8u, 15u, 16u, 17u, 31u, 97u}) {
+    const uint32_t cols = 19;
+    ResidentMap model(rows, cols);
+    model.delay = {-4, 0, 4};
+    model.doppler = {-1.5, 0, 1.5};
+    model.noisePower = 9.5;
+    model.maxPower = 7.5;
+    std::vector<std::complex<float>> bins(rows * cols);
+    std::vector<std::complex<double>> beams(rows * cols);
+    for (size_t i = 0; i < bins.size(); ++i) {
+      bins[i] = {float(i), -float(i)};
+      beams[i] = {-double(i), double(1+i%13)};
+    }
+    REQUIRE_THROWS_AS(importPhaseMap(model, {bins.data(), bins.size()-1}), std::invalid_argument);
+    REQUIRE_THROWS_AS(importFusedMap(model, {nullptr, beams.size()}), std::runtime_error);
+    auto phase = importPhaseMap(model, {bins.data(), bins.size()});
+    auto fused = importFusedMap(model, {beams.data(), beams.size()});
+    std::fill(bins.begin(), bins.end(), std::complex<float>{});
+    std::fill(beams.begin(), beams.end(), std::complex<double>{});
+    auto reference = model;
+    bool exact = true;
+    for (uint32_t r = 0; r < rows; ++r) {
+      for (uint32_t c = 0; c < cols; ++c) {
+        const double index = c * rows + (r + rows / 2 + 1) % rows;
+        const std::complex<double> expected{index, -index};
+        reference.data[r][c] = {-double(r * cols + c), 0.0};
+        exact &= std::memcmp(&expected, &phase->data[r][c], sizeof(expected)) == 0 &&
+          std::memcmp(&reference.data[r][c], &fused->data[r][c], sizeof(expected)) == 0;
+      }
+    }
+    REQUIRE(exact);
+    for (const auto* map : {phase.get(), fused.get()}) {
+      REQUIRE(map->delay == model.delay);
+      REQUIRE(map->doppler == model.doppler);
+      REQUIRE(map->noisePower == model.noisePower);
+      REQUIRE(map->maxPower == model.maxPower);
+    }
+    reference.set_metrics();
+    fused->set_metrics();
+    REQUIRE(reference.noisePower == fused->noisePower);
+    REQUIRE(reference.maxPower == fused->maxPower);
+    REQUIRE_THROWS_AS(ResidentMap(model, {{}}), std::invalid_argument);
+  }
+}

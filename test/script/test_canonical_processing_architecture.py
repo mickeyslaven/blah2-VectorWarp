@@ -53,6 +53,7 @@ JS_FUSION_OWNERS = {
     'api/multi-illuminator-track-fusion.js',
     'api/cooperative-detection-tracker.js',
     'api/altitude-envelope-fusion.js',
+    'api/coherent-multisite-fuser.js',
 }
 OFFLINE_NUMERICAL_EXPORTS = {
     'fitManifold', 'fitDetectionManifold', 'evaluateManifoldCandidate',
@@ -370,10 +371,10 @@ class CanonicalProcessingArchitecture(unittest.TestCase):
         self.assertEqual(bank.count("std::future<void> pendingProduct;"), 1)
         self.assertNotIn("std::async", bank)
         queue = bank.split("  void queue_processed_cpi(", 1)[1].split("  void reject(", 1)[0]
-        self.assertLess(queue.index("stage_processed_cpi(first)"), queue.index("collectPending();"))
+        self.assertLess(queue.index("stage_processed_cpi(first,"), queue.index("collectPending();"))
         self.assertLess(queue.index("collectPending();"), queue.index("productExecutor->submit("))
         self.assertIn("complete_processed_cpi(std::move(*staged))", queue)
-        complete = bank.split("  RadarFrame complete_processed_cpi(", 1)[1].split(
+        complete = bank.split("  CompletedProduct complete_processed_cpi(", 1)[1].split(
             "  void queue_processed_cpi(", 1)[0]
         self.assertEqual(complete.count("products->process("), 1)
         for mutable_frontend in ("residentFrontend->", "acceleration->", "atscPilot->",
@@ -411,7 +412,7 @@ class CanonicalProcessingArchitecture(unittest.TestCase):
         self.assertIn("std::shared_ptr<const void> owner", storage)
         self.assertIn("std::complex<double>* destination", storage)
         source = code_only((ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text())
-        ingest = source.split("std::vector<RadarFrame> consume(", 1)[1].split(
+        ingest = source.split("std::vector<CompletedProduct> consume(", 1)[1].split(
             "qualification_observer::Frame qualificationFrame", 1)[0]
         self.assertIn("directFloatBorrowed && !input.isDouble()", ingest)
         self.assertNotIn("Canonical FP64 input requires CPU acceleration", ingest)

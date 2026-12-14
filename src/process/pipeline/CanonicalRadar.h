@@ -16,6 +16,7 @@
 #include "process/detection/DetectorIntegration.h"
 #include "process/fusion/Noncoherent.h"
 #include "process/fusion/CoherentBeamBank.h"
+#include "process/integration/MultiChannelCoherentCombiner.h"
 #include "process/ambiguity/GpuResidentCoordinator.h"
 #include "process/ambiguity/GpuResidentEvidenceLayout.h"
 #include "process/analysis/ReplayCoherentObserver.h"
@@ -28,12 +29,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -73,6 +76,7 @@ inline uint32_t resolveReferenceSpectrumBins(uint32_t samples,
 struct AdvancedFeatureConfig
 {
   std::string surveillanceFusionMode = "noncoherent";
+  CoherentBeamBank::MvdrConfig lcmv;
   uint32_t detectorIntegrationCpis = 1;
   uint32_t detectorIntegrationMotionBins = 0;
   bool trackBeforeDetect = false;
@@ -186,6 +190,8 @@ struct RadarConfig
   int32_t dopplerMin = -200, dopplerMax = 200;
   int32_t clutterDelayMin = -10, clutterDelayMax = 101;
   clutter::SlidingEcaConfig slidingEca;
+  clutter::SparseEcaCdConfig sparseEcaCd{};
+  resident::OfdmReferenceConfig ofdmReference{};
   // When present, saved delay bins describe this reference rate and are
   // projected independently into each lane's output sample rate.
   std::optional<uint32_t> delayReferenceRateHz;
@@ -233,6 +239,16 @@ struct RadarConfig
   // Experimental sample masking changes radar sensitivity. Never infer it
   // from a waveform label; explicit admission is identical live and replay.
   bool experimentalFmReferenceQualityFilter = false;
+  // ATSC remodulation clutter-vs-CAF reference control:
+  // "remod" (default production: remod conditionedReference -> Wiener-Hopf ECA),
+  // "raw" (raw reference -> Wiener-Hopf ECA, remod -> CAF), or
+  // "auto" (strictly causal per-lane whCCR hysteresis guard selecting remod vs raw ECA).
+  std::string atscRemodClutterReference = "remod";
+  bool atscRemodClutterUseRaw = false;
+  bool atscRemodCafUseRaw = false;
+  bool atscRemodBlankSyncs = false;
+  bool atscRemodWhiten = false;
+  double atscRemodWhiteningReg = 0.05;
   bool offlineReplay = false;
   bool replayPrimaryParity = false;
   // Offline coherent-evidence adapter only.  It permits a resident selected
@@ -259,6 +275,31 @@ struct RadarConfig
   std::optional<double> referenceSpectrumBandwidthHz;
   resident::BearingConfig manifoldEvidence;
   AdvancedFeatureConfig advanced;
+  struct MultiChannelCoherentConfig {
+    bool enabled = false;
+    bool feedTracker = false;
+    bool causalContinuationHybrid = false;
+    bool crossLaneCoherent = false;
+    uint32_t crossLanePhaseSteps = 1; // 1 = 0-DOF causal prior phasing, 4 = calibrated 4-phase search
+    std::string hybridSegmentMode = "4x2_fsearch"; // "1x8", "2x4", "4x2", "8x1", "4x2_fsearch", "2x4_fsearch", "adaptive_coh", "4x2_chirp", "2x4_chirp", "union_4x2_8x1", or "mi_xcoh_4x2_chirp"
+    bool censorDegradedCpis = true;
+    bool allowSparseGaps = true;
+    bool perSegmentStudentized = false;
+    bool allowUncalibratedSelectedBeam = false;
+    uint32_t priorDepth = 8; // 4 or 8 CPIs for measured-prior fitting
+    bool colocatedCueing = true;
+    bool crossTower3dCueing = false;
+    double crossTower3dCueingPfaFraction = 0.05;
+    double crossTower3dGateDelayKm = 0.5;
+    double crossTower3dGateDopplerHz = 6.0;
+    uint32_t integrationDepth = 2; // 2, 4, or 8 CPIs
+    double coLocationRadiusM = 100.0;
+    double minimumPilotCoherence = 0.25;
+    double minimumPriorLaneSnrLinear = 3.0;
+    uint32_t maximumSubthresholdCandidates = 32;
+    double minimumSubthresholdSnrLinear = 3.0;
+    uint32_t maxScanCells = 65536;
+  } multiChannelCoherent;
 };
 
 // Live and interactive UI file-replay gpu-resident/auto runs use the exact same
@@ -271,11 +312,13 @@ inline bool residentCanonicalShapeEligible(const RadarConfig& config)
   const auto& phase = config.advanced.coherentIntegration;
   return config.liveCanonicalResidentEligible &&
     (config.residentProductTemplate.has_value() || config.advanced.trackerGpuCapacityConfigured) &&
+    config.advanced.surveillanceFusionMode != "lcmv_beam_bank" &&
     config.stages.clutter && config.stages.detection && config.stages.tracking &&
     config.advanced.detectorIntegrationCpis == 8 &&
     !phase.requireGpuReduction &&
     !config.replayPrimaryParity && !config.advanced.residentDiagnostics &&
     !config.nativeCafSelectedProjectionOnly &&
+    !config.multiChannelCoherent.enabled &&
     !config.advanced.bearingManifoldRecorder && !config.advanced.bearing;
 }
 
@@ -313,6 +356,158 @@ inline bool usesFullResidentCanonicalPipeline(const RadarConfig& config)
 {
   if (config.fixedPublicationSourceEpoch) return true;
   return config.residentProductTemplate.has_value() && canUseFullResidentCanonicalPipeline(config);
+}
+
+// Portable shared-source ingress eligibility for non-canonical MCC gpu-resident
+// runs: enabled both online and on portable file replay with exact sample
+// provenance, while excluding fixed-epoch, diagnostic, qualification, parity,
+// observer, export, and coherent-array routes.
+inline bool mccSharedSourceEligible(
+  const RadarConfig& config,
+  bool offlineReplay,
+  bool replaySamplePositionAvailable,
+  bool replayQualificationActive,
+  bool saveMapRequested,
+  bool complexCutoutRequested) noexcept
+{
+  const auto& phase = config.advanced.coherentIntegration;
+  return config.accelerationMode == "gpu-resident" &&
+    config.multiChannelCoherent.enabled &&
+    (!offlineReplay || replaySamplePositionAvailable) &&
+    !config.fixedPublicationSourceEpoch &&
+    !config.coherentFusion.has_value() &&
+    config.advanced.surveillanceFusionMode == "noncoherent" &&
+    !phase.requireGpuReduction &&
+    !replayQualificationActive &&
+    !config.replayPrimaryParity &&
+    !config.advanced.residentDiagnostics &&
+    !config.nativeCafSelectedProjectionOnly &&
+    !config.advanced.bearingManifoldRecorder &&
+    !config.advanced.bearing &&
+    !saveMapRequested &&
+    !complexCutoutRequested &&
+    bool(config.residentMemoryMaximumBytes);
+}
+
+// When hybrid MCC is active and eligible alongside single-lane causalV2
+// (without dyadic observation or pinned GPU reduction), MCC owns the single
+// 25% continuation share across every lane (co-located and standalone).
+// Superseding single-lane causalV2 on laneConfig avoids double-spending the
+// continuation budget on CPU/non-shortcut paths and aligns GPU/CPU parity.
+inline bool mccHybridSupersedesSingleLaneCausalV2(
+  const RadarConfig& config,
+  bool multiChannelInputEligible) noexcept
+{
+  const auto& phase = config.advanced.coherentIntegration;
+  return multiChannelInputEligible &&
+    config.multiChannelCoherent.causalContinuationHybrid &&
+    phase.enabled &&
+    phase.policy == detection::CoherentResearchPolicy::causalContinuationV2 &&
+    !phase.dyadicExpiryObservation &&
+    !phase.requireGpuReduction;
+}
+
+// Unified predicate shared by both GPU ordinary-CFAR shortcut sites in
+// CanonicalRadar.cpp. Requires laneConfig.advanced.coherentIntegration.enabled
+// to be false (either unrequested or already explicitly superseded by hybrid
+// MCC) so replay-only or non-delegable coherent policies are never bypassed.
+inline bool usesGpuOrdinaryForMcc(
+  const RadarConfig& config,
+  bool hasCoherentFusion,
+  bool hasQualificationObserver) noexcept
+{
+  return bool(config.sharedCaptureSource) &&
+    config.multiChannelCoherent.enabled &&
+    config.multiChannelCoherent.causalContinuationHybrid &&
+    !hasCoherentFusion &&
+    config.stages.detection &&
+    !config.replayPrimaryParity &&
+    !hasQualificationObserver &&
+    !config.advanced.coherentIntegration.enabled;
+}
+
+// Steady-state eligibility for overlapping the previous CPI's immutable
+// completed products' finalizeCompletedProducts (MCC + host tracker) with the
+// current CPI's shared-GPU frontend within the same processImpl call.
+// Preserves exact publication lag, zero extra buffering, and exact chronology.
+struct OverlapFinalizeBankState {
+  bool deferProducts = false;
+  bool multiChannelInputEligible = false;
+  bool hasCombinerGroups = false;
+  bool causalContinuationHybrid = false;
+  bool hasProductExecutor = false;
+  std::size_t mccExecutorWorkers = 0;
+  std::size_t laneCount = 0;
+};
+
+struct OverlapFinalizeLaneState {
+  bool hasSharedDeviceSource = false;
+  bool fullResidentCanonical = false;
+  bool hasCoherentFusion = false;
+  bool hasNativeObserver = false;
+  bool hasQualificationObserver = false;
+  bool replayPrimaryParity = false;
+  bool residentDiagnostics = false;
+  bool bearingManifoldRecorder = false;
+  bool hasManifoldCalibration = false;
+  bool readyProductsEmpty = false;
+  bool pendingProductValid = false;
+  bool pendingProductReady = false;
+  bool completedProductPresent = false;
+  bool identityCompatible = false;
+  bool contiguousCompleteDeviceInterval = false;
+  bool previousEcaReadyIfRequired = false;
+};
+
+inline bool canOverlapPriorFinalize(
+  const OverlapFinalizeBankState& bank,
+  const std::vector<OverlapFinalizeLaneState>& lanes) noexcept
+{
+  if (!bank.deferProducts ||
+      !bank.multiChannelInputEligible ||
+      !bank.hasCombinerGroups ||
+      !bank.causalContinuationHybrid ||
+      !bank.hasProductExecutor ||
+      bank.mccExecutorWorkers < 2u ||
+      bank.laneCount == 0u ||
+      lanes.size() != bank.laneCount) {
+    return false;
+  }
+  for (const auto& lane : lanes) {
+    if (!lane.hasSharedDeviceSource ||
+        lane.fullResidentCanonical ||
+        lane.hasCoherentFusion ||
+        lane.hasNativeObserver ||
+        lane.hasQualificationObserver ||
+        lane.replayPrimaryParity ||
+        lane.residentDiagnostics ||
+        lane.bearingManifoldRecorder ||
+        lane.hasManifoldCalibration ||
+        !lane.readyProductsEmpty ||
+        !lane.pendingProductValid ||
+        !lane.pendingProductReady ||
+        !lane.completedProductPresent ||
+        !lane.identityCompatible ||
+        !lane.contiguousCompleteDeviceInterval ||
+        !lane.previousEcaReadyIfRequired) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Supply an already-authorized receiver site (live location.rx or externally
+// authenticated replay sites.rx) to non-array MCC independently of array fusion.
+// Never overwrites coherentFusion manifold identity and leaves non-MCC untouched.
+inline void bindAuthorizedMccReceiverLocation(
+  RadarConfig& config,
+  const std::optional<std::array<double, 3>>& authorizedGeographicRx) noexcept
+{
+  if (!config.coherentFusion.has_value() &&
+      config.multiChannelCoherent.enabled &&
+      authorizedGeographicRx.has_value()) {
+    config.manifoldIdentity.receiverLocation = *authorizedGeographicRx;
+  }
 }
 
 // Public for deterministic native contract tests and replay tooling. Throws
@@ -458,6 +653,8 @@ struct RadarFrame
   std::optional<conditioning::AtscPilotQuality::Metrics> atscPilot;
   std::optional<conditioning::AtscPilotProjector::Metrics> atscPilotProjection;
   std::optional<conditioning::AtscFullRemodulator::Metrics> atscRemodulation;
+  bool atscRemodClutterGuardUsedRaw = false;
+  std::optional<double> atscRemodClutterDeltaCcrDb;
   std::optional<DetectorIntegrationMetrics> detectorIntegration;
   InputProcessingMetrics inputProcessing;
   std::string primaryParityJson;
@@ -513,6 +710,17 @@ struct RadarFrame
   bool clutterCpuExecuted = true;
   bool ambiguityGpuExecuted = false;
   bool ambiguityCpuExecuted = true;
+  std::vector<integration::MultiChannelCoherentCombiner::SubthresholdCandidate> coLocatedCoherentDetections;
+  std::vector<integration::MultiChannelCoherentCombiner::SubthresholdCandidate> subthresholdCoherentCandidates;
+  uint64_t coherentSearchSpaceCells = 0;
+  // True when multi-channel coherent snapshots came from per-cell max-power
+  // spatial beam selection rather than a fixed physical beam projection.
+  // Exact F-distribution null calibration does not apply to per-cell winner
+  // selected beams (Astra #11).
+  bool coherentInputSelectedBeamNotExactF = false;
+  // Pre-CAF external RFI gate telemetry forwarded into MultiChannelCoherentCombiner::LaneFrame.
+  bool coherentExternalRfiFlagAvailable = false;
+  bool coherentExternalRfiCensored = false;
 };
 
 // Resident publication can own private detector/tracker bytes without host
@@ -537,6 +745,7 @@ struct NativeCafView : NativeCafIdentity {
   const Map<std::complex<double>>* selectedComplex = nullptr;
   std::vector<uint32_t> beamIds; // Actual canonical selected beams, 1-based; empty for noncoherent fusion.
   std::vector<std::complex<double>> referenceWeights;
+  std::vector<std::complex<double>> referenceCovariance;
   // Set only by the offline resident selected-beam adapter.  In this one
   // route maps is intentionally empty: selectedComplex, beamIds and fused
   // are the exact winner/fallback inputs and the reader must not recover or
@@ -559,6 +768,259 @@ struct LiveTemporalIdentity {
   std::optional<std::array<uint64_t, 2>> captureSamples;
   std::shared_ptr<const LiveAcquisitionIdentity> liveAcquisition;
 };
+
+// Resolved PFA budget shares across ordinary per-cell detection, continuation
+// cohorts, co-located partner cues, and cross-tower 3D search-gate cues.
+//
+// Scope note: `ordinary` scales the per-cell ordinary CFAR PFA (applied via
+// `detectorPfaScale`), whereas `primaryContinuation`, `colocatedCue`, and
+// `crossTower3dCue` are per-cohort / per-reference-group family allocations
+// (each Bonferroni/union-bound divided across its planned trials). All shares
+// are resolved once so their declared sum never exceeds 1.0.
+struct MultiIlluminatorPfaShares {
+  double ordinary = 1.0;
+  double continuationTotal = 0.0;
+  double primaryContinuation = 0.0;
+  double colocatedCue = 0.0;
+  double crossTower3dCue = 0.0;
+  // Multiplier applied to nominal config.pfa when configuring the lane detector.
+  // When causalV2Enabled is true, the underlying detector internally multiplies
+  // its configured PFA by ordinaryFraction (0.75), so detectorPfaScale pre-scales
+  // by ordinary / 0.75 to achieve effective ordinary cell PFA == ordinary * pfa.
+  double detectorPfaScale = 1.0;
+
+  double totalDeclaredFraction() const noexcept {
+    const double singleLaneCont =
+      (primaryContinuation == 0.0 && colocatedCue == 0.0) ? continuationTotal : 0.0;
+    return ordinary + primaryContinuation + colocatedCue + singleLaneCont + crossTower3dCue;
+  }
+};
+
+inline MultiIlluminatorPfaShares resolveMultiIlluminatorPfaShares(
+  bool causalV2Enabled,
+  bool hybridEnabled,
+  bool hasColocatedCueing,
+  bool has3dCueing,
+  double configured3dFraction) noexcept
+{
+  MultiIlluminatorPfaShares s;
+  const double raw3d = std::isfinite(configured3dFraction) ? configured3dFraction : 0.0;
+  s.crossTower3dCue = has3dCueing ? std::clamp(raw3d, 0.0, 0.15) : 0.0;
+  s.continuationTotal = (hybridEnabled || causalV2Enabled)
+    ? integration::CausalContinuationCohort::continuationFraction
+    : 0.0;
+  s.primaryContinuation = hybridEnabled
+    ? (hasColocatedCueing ? 0.20 : integration::CausalContinuationCohort::continuationFraction)
+    : 0.0;
+  s.colocatedCue = (hybridEnabled && hasColocatedCueing) ? 0.05 : 0.0;
+  s.ordinary = std::max(0.05, 1.0 - s.continuationTotal - s.crossTower3dCue);
+  s.detectorPfaScale = causalV2Enabled
+    ? (s.ordinary / integration::CausalContinuationCohort::ordinaryFraction)
+    : s.ordinary;
+  return s;
+}
+
+// Build canonical multi-CPI evidence for a cue detection covering [seq - totalDepth + 1 .. seq].
+Detection::Evidence makeCueEvidence(uint64_t epoch, uint64_t seq, uint32_t totalDepth);
+
+// Build truthful multi-CPI evidence strictly from actual active contributing
+// sequences (newest-first, strictly descending). Requires hasAgeZeroSupport==true
+// and contributingDepth>=1 with contributingSequences[0]==curSeq; never fabricates
+// censored frames or grants fresh measurement credit when age 0 was censored.
+std::optional<Detection::Evidence> makeContributingEvidence(
+  uint64_t epoch, uint64_t curSeq, uint32_t nominalDepth,
+  bool hasAgeZeroSupport, uint32_t contributingDepth,
+  const std::array<uint64_t, 8>& contributingSequences);
+
+// Shared causal continuation seed selection & cohort reservation matching replay
+// and single-lane CausalContinuationCohort (credited, measured, ordinary-source
+// tracks with current-epoch/sequence freshness; excludes COASTING & coherent-only).
+struct ContinuationSeedPlan {
+  std::vector<Tracker::ContinuationSeed> seeds;
+  std::shared_ptr<integration::CausalContinuationCohort> cohort;
+};
+
+ContinuationSeedPlan planCausalContinuationCohort(
+  Tracker& tracker,
+  uint64_t curEpoch,
+  uint64_t curSeq,
+  uint64_t spanSamples,
+  uint64_t hopSamples,
+  double familyPfa);
+
+// Shared duplicate-cue merge tolerances between live RadarBank::injectCueDetections
+// and offline MultiIlluminatorCausalHybridEval replay.
+inline constexpr double kCueDuplicateDelayTolBins = 2.0;
+inline constexpr double kCueDuplicateDopplerTolBins = 3.0;
+inline constexpr double kCueDuplicateDefaultDopplerTolHz = 6.0;
+
+inline double resolveCueDuplicateDopplerTolHz(double dopStepHz) noexcept
+{
+  return (std::isfinite(dopStepHz) && dopStepHz > 0.0)
+    ? (kCueDuplicateDopplerTolBins * dopStepHz)
+    : kCueDuplicateDefaultDopplerTolHz;
+}
+
+inline bool isCueDuplicateOfDetection(
+  double existingDelayBins, double existingDopplerHz,
+  double cueDelayBins, double cueDopplerHz,
+  double dopStepHz = 0.0) noexcept
+{
+  const double dopTolHz = resolveCueDuplicateDopplerTolHz(dopStepHz);
+  return std::abs(existingDelayBins - cueDelayBins) <= kCueDuplicateDelayTolBins &&
+         std::abs(existingDopplerHz - cueDopplerHz) <= dopTolHz;
+}
+
+// Nominal future 3D cue scheduling cadence. Never treats a transient dropped-CPI
+// inter-frame gap (latestHopSamples > spanSamples) as the future CPI cadence.
+struct Future3dCueSchedule {
+  uint64_t nominalHopSamples = 0;
+  uint64_t freshCpis = 1;
+  uint64_t dueOffsetCpis = 0;
+  double leadSec = 0.0;
+};
+
+inline Future3dCueSchedule resolveFuture3dCueSchedule(
+  uint64_t spanSamples,
+  uint64_t latestHopSamples,
+  uint32_t captureRateHz,
+  double cpiSeconds,
+  uint32_t hybTotalDepth) noexcept
+{
+  Future3dCueSchedule out;
+  const double rawCfg = (std::isfinite(cpiSeconds) && cpiSeconds > 0.0 && captureRateHz > 0u)
+    ? (cpiSeconds * double(captureRateHz)) : 0.0;
+  const uint64_t configuredHop = (std::isfinite(rawCfg) && rawCfg >= 1.0)
+    ? uint64_t(std::llround(rawCfg)) : 0u;
+  const uint64_t nominalCadence = (configuredHop > 0u && configuredHop <= spanSamples)
+    ? configuredHop : spanSamples;
+  out.nominalHopSamples =
+    (latestHopSamples > 0u && latestHopSamples <= spanSamples)
+      ? latestHopSamples : nominalCadence;
+  out.freshCpis = out.nominalHopSamples
+    ? (spanSamples / out.nominalHopSamples + uint64_t((spanSamples % out.nominalHopSamples) != 0u))
+    : 1u;
+  out.dueOffsetCpis = out.freshCpis + uint64_t(hybTotalDepth) - 1u;
+  const double hopSec = (captureRateHz > 0u)
+    ? (double(out.nominalHopSamples) / double(captureRateHz)) : 0.0;
+  out.leadSec = double(out.dueOffsetCpis) * hopSec;
+  return out;
+}
+
+// Strictly pre-CAF, non-CUT external RFI / quality monitor for multi-channel
+// coherent CPI censoring. Consumes ONLY time-domain pre-CAF surveillance input
+// power and pre-CAF ATSC remodulation lock/MER telemetry (zero CAF CUT or
+// training-cell reads).
+class PreCafExternalRfiMonitor
+{
+public:
+  static constexpr std::size_t kHistoryCapacity = 8u;
+  static constexpr std::size_t kMinimumBaselineCpis = 3u;
+  static constexpr double kDefaultPowerSpikeRatio = 6.0;
+  static constexpr uint32_t kSustainedStepConfirmCpis = 3u;
+  static constexpr double kAtscMinHoldMerDb = 11.5;
+
+  struct Telemetry
+  {
+    bool hasPrePower = false;
+    double prePowerLinear = 0.0;
+    bool atscRemodRequested = false;
+    bool atscRemodObserved = false;
+    bool atscRemodApplied = false;
+    bool atscRemodLocked = false;
+    double atscRemodMerDb = 0.0;
+  };
+
+  struct Decision
+  {
+    bool hasExternalRfiFlag = false;
+    bool externalRfiCensored = false;
+  };
+
+  void reset() noexcept
+  {
+    cleanPrePowerHistory_.clear();
+    consecutivePowerSpikes_ = 0u;
+    everAtscRemodLocked_ = false;
+  }
+
+  Decision observe(const Telemetry& t, double spikeRatio = kDefaultPowerSpikeRatio)
+  {
+    Decision out;
+    const bool validPower = t.hasPrePower && std::isfinite(t.prePowerLinear) && t.prePowerLinear > 1e-30;
+    const bool validAtsc = t.atscRemodRequested && t.atscRemodObserved;
+    if (!validPower && !validAtsc) return out;
+
+    bool powerCensored = false;
+    if (validPower) {
+      if (cleanPrePowerHistory_.size() >= kMinimumBaselineCpis &&
+          std::isfinite(spikeRatio) && spikeRatio > 1.0) {
+        std::array<double, kHistoryCapacity> sorted{};
+        const std::size_t n = cleanPrePowerHistory_.size();
+        for (std::size_t i = 0; i < n; ++i) sorted[i] = cleanPrePowerHistory_[i];
+        const auto mid = sorted.begin() + std::ptrdiff_t(n / 2u);
+        std::nth_element(sorted.begin(), mid, sorted.begin() + std::ptrdiff_t(n));
+        const double baselineMed = *mid;
+        if (baselineMed > 1e-30 && t.prePowerLinear > baselineMed * spikeRatio) {
+          ++consecutivePowerSpikes_;
+          if (consecutivePowerSpikes_ > kSustainedStepConfirmCpis) {
+            // Sustained gain/power shift confirmed: admit new regime and reset
+            // baseline so the monitor never censors indefinitely.
+            cleanPrePowerHistory_.clear();
+            consecutivePowerSpikes_ = 0u;
+            powerCensored = false;
+          } else {
+            powerCensored = true;
+          }
+        } else {
+          consecutivePowerSpikes_ = 0u;
+        }
+      } else {
+        consecutivePowerSpikes_ = 0u;
+      }
+
+      if (!powerCensored) {
+        if (cleanPrePowerHistory_.size() >= kHistoryCapacity)
+          cleanPrePowerHistory_.pop_front();
+        cleanPrePowerHistory_.push_back(t.prePowerLinear);
+      }
+    }
+
+    bool atscDropout = false;
+    if (validAtsc) {
+      if (t.atscRemodApplied && t.atscRemodLocked) {
+        everAtscRemodLocked_ = true;
+      } else if (everAtscRemodLocked_) {
+        const bool lowMer = std::isfinite(t.atscRemodMerDb) &&
+          t.atscRemodMerDb > 0.0 && t.atscRemodMerDb < kAtscMinHoldMerDb;
+        if (!t.atscRemodApplied || lowMer) {
+          atscDropout = true;
+        }
+      }
+    }
+
+    // Only assert complete external RFI monitoring when pre-CAF surveillance power
+    // telemetry is actually present OR an ATSC remodulation dropout triggered.
+    // Without pre-CAF power (e.g., legacy v1 cafcache), a still-locked ATSC demod
+    // cannot observe surveillance-channel RFI bursts on its own.
+    if (validPower || atscDropout) {
+      out.hasExternalRfiFlag = true;
+      out.externalRfiCensored = powerCensored || atscDropout;
+    }
+    return out;
+  }
+
+private:
+  std::deque<double> cleanPrePowerHistory_;
+  uint32_t consecutivePowerSpikes_ = 0u;
+  bool everAtscRemodLocked_ = false;
+};
+
+// Additively inject accepted cue detections into a RadarFrame before tracking,
+// preserving exact per-detection evidence lineage even when ordinary detections are empty.
+void injectCueDetections(
+  RadarFrame& frame, uint64_t curEpoch, uint64_t curSeq,
+  const std::vector<std::tuple<double, double, double, Detection::Evidence>>& cues);
 
 // One adaptive context per canonical signal. Ingress adapters assemble exact
 // coherent blocks; normal processing uses RadarPipeline regardless of origin.
@@ -594,6 +1056,24 @@ public:
   std::vector<LaneHealthStatus> laneHealth() const;
   // Exact host-owned renewed qualification attempts; survives input resets.
   uint64_t requalificationCount() const noexcept;
+  // Wall-clock duration (ms) of the most recent multi-channel coherent (MCC) step.
+  double lastMccMs() const noexcept { return lastMccMs_; }
+  // Read-only diagnostics for multi-channel coherent combiner groups.
+  struct Pending3dCueSummary {
+    uint64_t captureEpoch = 0;
+    uint64_t frozenEndSample = 0;
+    uint64_t dueSequence = 0;
+    double centerExcessKm = 0.0;
+    double centerRangeRateKmS = 0.0;
+    double gateDelayHalfKm = 0.0;
+    double gateDopplerHalfHz = 0.0;
+  };
+  std::vector<uint32_t> combinerAvailableCpis() const;
+  std::vector<std::size_t> pending3dCueCounts() const;
+  std::vector<std::vector<Pending3dCueSummary>> pending3dCues() const;
+  bool crossTower3dCueingActive() const noexcept { return crossTower3dCueingActive_; }
+  // Concise single-line MCC configuration receipt (no coordinates). Empty when MCC is disabled.
+  std::string mccConfigReceipt() const;
   // Live ingress may retain the receiver's native FP32 representation when
   // every direct consumer has a qualified resident frontend. Receiver and OS
   // identity are deliberately absent from this capability query.
@@ -601,9 +1081,12 @@ public:
   void reset();
 
 private:
+  struct Context;
+  struct CompletedProduct;
   std::vector<RadarFrame> processImpl(std::vector<iq::SignalBlock> input,
     std::optional<LiveTemporalIdentity> liveIdentity, bool deferProducts);
-  struct Context;
+  std::vector<RadarFrame> finalizeCompletedProducts(
+    std::vector<std::vector<CompletedProduct>>& perContext);
   uint32_t captureRateHz_ = 0;
   std::size_t channelCount_ = 0;
   const RadarConfig config_;
@@ -611,9 +1094,19 @@ private:
   // shut down cleanly via Op::quit before worker threads exit (Linux PDEATHSIG).
   std::unique_ptr<utility::FixedExecutor> executor_;
   std::unique_ptr<utility::FixedExecutor> productExecutor_;
+  std::unique_ptr<utility::FixedExecutor> mccExecutor_;
   std::vector<std::unique_ptr<Context>> contexts_;
+  struct CoLocatedCombinerGroup;
+  std::vector<CoLocatedCombinerGroup> coLocatedCombiners_;
+  integration::ConfirmedMultisiteCueTracker multisiteCueTracker_;
+  bool multiChannelInputEligible_ = false;
+  bool crossTower3dCueingActive_ = false;
+  double crossTower3dPfaFraction_ = 0.0;
+  uint64_t lastMultisiteTimestampMs_ = 0;
   bool startupPrepared_ = false;
+  bool overlapLogged_ = false;
   bool inputStarted_ = false;
+  double lastMccMs_ = 0.0;
 };
 
 } // namespace blah2::pipeline

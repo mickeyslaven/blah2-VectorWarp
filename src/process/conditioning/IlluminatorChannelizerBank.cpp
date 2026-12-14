@@ -364,18 +364,18 @@ struct IlluminatorChannelizerBank::SharedRasterState
             for (std::size_t shortBin = 0; shortBin < firstLen; ++shortBin)
             {
               const auto& kernel = laneKernel[shortBin];
-              const double real = fwd[source + shortBin][0];
-              const double imaginary = fwd[source + shortBin][1];
-              dst[shortBin][0] += real * kernel.real() - imaginary * kernel.imag();
-              dst[shortBin][1] += real * kernel.imag() + imaginary * kernel.real();
+              const auto prod = blah2::math::cmul(
+                {fwd[source + shortBin][0], fwd[source + shortBin][1]}, kernel);
+              dst[shortBin][0] += prod.real();
+              dst[shortBin][1] += prod.imag();
             }
             for (std::size_t shortBin = firstLen; shortBin < foldedLength; ++shortBin)
             {
               const auto& kernel = laneKernel[shortBin];
-              const double real = fwd[shortBin - firstLen][0];
-              const double imaginary = fwd[shortBin - firstLen][1];
-              dst[shortBin][0] += real * kernel.real() - imaginary * kernel.imag();
-              dst[shortBin][1] += real * kernel.imag() + imaginary * kernel.real();
+              const auto prod = blah2::math::cmul(
+                {fwd[shortBin - firstLen][0], fwd[shortBin - firstLen][1]}, kernel);
+              dst[shortBin][0] += prod.real();
+              dst[shortBin][1] += prod.imag();
             }
           }
         });

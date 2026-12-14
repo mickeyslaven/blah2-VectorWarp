@@ -25,7 +25,7 @@ const diskAtCommand = [];
 const sockets = new Set();
 let suiteConnections = 0;
 const suiteState = {frequency: original.capture.fc, sampleRate: original.capture.fs,
-  channels: original.capture.device.channel_count, maximum: 8,
+  channels: original.capture.device.channel_count, maximum: 5,
   reconfiguring: false, mode: 'coherent', gain: 20};
 let suiteBehavior = 'confirm';
 
@@ -169,11 +169,11 @@ async function waitForApi(apiPort) {
   throw new Error(`Isolated API did not start: ${childError}`);
 }
 
-function withSixChannels(config) {
+function withFourChannels(config) {
   const value = clone(config);
-  value.capture.device.channel_count = 6;
-  value.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 5];
-  value.process.reference_synthesis.channels = [0, 1, 2, 3, 4, 5];
+  value.capture.device.channel_count = 4;
+  value.capture.device.surveillance_channels = [0, 1, 2, 3];
+  value.process.reference_synthesis.channels = [0, 1, 2, 3];
   return value;
 }
 
@@ -202,7 +202,17 @@ function withSixChannels(config) {
     const intent = {Origin: `http://127.0.0.1:${apiPort}`,
       'X-VectorWarp-Receiver-Sync': 'synchronize-v1'};
 
-    const changed = withSixChannels(original);
+    const tooManyChannels = clone(original);
+    tooManyChannels.capture.device.channel_count = 6;
+    tooManyChannels.capture.device.surveillance_channels = [0, 1, 2, 3, 4, 5];
+    tooManyChannels.process.reference_synthesis.channels = [0, 1, 2, 3, 4, 5];
+    const rejectedSix = await request(apiPort, 'PUT', '/api/config?restart=false',
+      tooManyChannels, revision, intent);
+    assert.equal(rejectedSix.status, 422, JSON.stringify(rejectedSix.body));
+    assert.ok(rejectedSix.body.errors.some(error => error.includes('capture.device.channel_count must be at most 5')));
+    assert.equal(commands.length, 0, 'Invalid 6-channel Kraken config must be rejected before Suite commands');
+
+    const changed = withFourChannels(original);
     changed.capture.fc += 1000000;
     const accepted = await request(apiPort, 'PUT', '/api/config?restart=false',
       changed, revision, intent);
@@ -213,7 +223,7 @@ function withSixChannels(config) {
       ['set_frequency', 'set_num_elements']);
     assert.deepEqual(commands, [
       {command: 'set_frequency', frequency: changed.capture.fc},
-      {command: 'set_num_elements', num_elements: 6}
+      {command: 'set_num_elements', num_elements: 4}
     ]);
     assert.ok(diskAtCommand.every(value => value.capture.fc === original.capture.fc &&
       value.capture.device.channel_count === original.capture.device.channel_count),
@@ -247,10 +257,10 @@ function withSixChannels(config) {
     const rejectedSecond = await request(apiPort, 'PUT', '/api/config?restart=false', failedNext, revision, intent);
     assert.equal(rejectedSecond.status, 409);
     assert.equal(rejectedSecond.body.receiverSync.status, 'partial');
-    assert.equal(suiteState.channels, 6);
+    assert.equal(suiteState.channels, 4);
     assert.equal(suiteState.frequency, failedNext.capture.fc);
     let unchanged = yaml.load(fs.readFileSync(filename, 'utf8'));
-    assert.equal(unchanged.capture.device.channel_count, 6);
+    assert.equal(unchanged.capture.device.channel_count, 4);
     assert.equal(unchanged.capture.device.array_geometry.mapping_confirmed, true, 'Failed receiver transaction must not rewrite YAML');
     const uncertain = await request(apiPort, 'GET', '/api/system/status');
     assert.equal(uncertain.body.receiverSynchronization.reconciliationRequired, true);
@@ -262,7 +272,7 @@ function withSixChannels(config) {
     assert.equal(suiteConnections, beforePending, 'Blocked pending save opens no receiver connection');
     assert.deepEqual((await request(apiPort, 'GET', '/api/system/status')).body.receiverSynchronization,
       uncertain.body.receiverSynchronization, 'Pending save must preserve the exact unresolved receipt');
-    assert.equal(yaml.load(fs.readFileSync(filename, 'utf8')).capture.device.channel_count, 6);
+    assert.equal(yaml.load(fs.readFileSync(filename, 'utf8')).capture.device.channel_count, 4);
     suiteState.sampleRate = 2000000;
     const stillUncertain = await request(apiPort, 'PUT', '/api/config?restart=false', unchanged, revision, intent);
     assert.equal(stillUncertain.status, 409);

@@ -18,7 +18,8 @@ restarting the radar. Completed steps can be opened again from the step list.
 
 Choose the receiver connected to the radar computer:
 
-- **KrakenSDR Suite V2**
+- **KrakenSDR Suite V2** (5 channels)
+- **Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.**
 - **SDRplay RSPduo**
 - **Ettus USRP B210** (the currently qualified two-input UHD adapter)
 - **Dual HackRF**
@@ -128,8 +129,20 @@ count to the Suite configuration.
 
 Use the visual array editor under **Settings → Array** to select the layout,
 assign reference and surveillance roles, map channels to physical antennas, and
-enter the measured antenna positions. Kraken supports coherent arrays with two
-through eight active channels.
+enter the measured antenna positions. KrakenSDR supports coherent arrays with
+two through five active channels.
+
+### Dragon Labs CR-8 (`libdlcr`)
+
+Dragon Labs CR-8 (8 channels) — experimental support. Please contact the
+VectorWarp developers if you encounter any issues.
+
+Dragon Labs CR-8 is a separate 8-input phase-coherent receiver powered by
+`libdlcr` (not KrakenSDR Suite / HeIMDALL). Live capture requires building with
+`-DBLAH2_ENABLE_CR8=ON` against `cr8-host-preview` (`12.5 MS/s` complex IQ);
+the adapter fails closed on incompatible driver rate contracts (such as
+`libdlcr v0.3.0`'s `25e6` header macro) and unimplemented `dlcr_enable_channel`
+calls. CR-8 support is host-tested only and is not yet hardware-qualified.
 
 ### SDRplay RSPduo
 
@@ -167,8 +180,11 @@ and VGA (`0`–`62` dB in 2 dB steps) gains are under **Settings → Receiver**.
 ## Array setup, surveillance fusion, and adaptive bearing
 
 Open **Settings → Array** (or **Settings → Receiver** on two-input receivers)
-to configure coherent multi-channel arrays such as KrakenSDR. Start by choosing
-the number of active antennas (`2`–`8`), then select a visual layout:
+to configure coherent multi-channel arrays such as five-channel KrakenSDR
+(`2`–`5` channels) or Dragon Labs CR-8 (8 channels) — experimental support.
+Please contact the VectorWarp developers if you encounter any issues. Start by
+choosing the number of active antennas (`2`–`5` on KrakenSDR, `2`–`8` on Dragon
+Labs CR-8), then select a visual layout:
 
 - Uniform linear array
 - Circular array
@@ -242,7 +258,7 @@ Key platform and architecture properties:
   package all three Vulkan/MoltenVK modules: portable
   (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`), and
   full-GPU resident (`blah2-gpu-resident-vulkan.so`).
-- **Presentation delay–Doppler maps (ABI21):** in both live operation and
+- **Presentation delay–Doppler maps (ABI22):** in both live operation and
   normal interactive UI file replay, full-GPU coherent and noncoherent runs
   publish bounded GPU-downsampled presentation heatmaps (`<= 100,000` cells,
   `<= 400 KB`) while keeping strict offline `fixedPublicationSourceEpoch`

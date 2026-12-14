@@ -27,12 +27,12 @@
 
 // Adjacent, explicitly admitted ABI; never reinterpret an older object/mapping.
 namespace blah2::resident {
-constexpr unsigned moduleAbi=21;
+constexpr unsigned moduleAbi=22;
 inline void validateModuleAbi(unsigned abi){
- if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI21 required for stamped capture and final products");
+ if(abi!=moduleAbi)throw std::invalid_argument("Resident module ABI22 required for stamped capture and final products");
 }
 
-constexpr uint32_t protocol=0x42475215,packetBytes=200,configBytes=33216;
+constexpr uint32_t protocol=0x42475216,packetBytes=200,configBytes=33216;
 static_assert(configBytes>=648+(360+127+1)*8*sizeof(std::complex<float>)+152,
  "Resident config cannot carry maximum fusion and bearing manifolds");
 constexpr uint64_t sharedLimit=512ULL<<20;
@@ -83,6 +83,29 @@ inline uint64_t outputPresence(uint64_t capacity,uint64_t requested){
  // including on frames which do not request expensive numeric diagnostics.
  return (capacity&(~diagnosticMask|bit(Section::flags)|bit(Section::detectionCells)))|requested;}
 enum class ReferenceMode:uint32_t {capturedArray=1,capturedDedicated=2};
+struct OfdmReferenceConfig {
+ bool enabled=false;
+ double occupiedBandwidthHz=5500000.0;
+ uint32_t blockFftSize=8192u;
+ double reciprocalRegularization=0.05;
+ bool equalizeReferenceForEca=false;
+ double ecaDeconvRegularization=0.10;
+ uint32_t minMultipathDelayBins=6u;
+ uint32_t maxMultipathDelayBins=64u;
+ double maxSpectralBoostDb=1.0;
+ double localMedianBandwidthHz=25000.0;
+ bool operator==(const OfdmReferenceConfig& o)const{
+  return enabled==o.enabled&&occupiedBandwidthHz==o.occupiedBandwidthHz&&
+   blockFftSize==o.blockFftSize&&reciprocalRegularization==o.reciprocalRegularization&&
+   equalizeReferenceForEca==o.equalizeReferenceForEca&&
+   ecaDeconvRegularization==o.ecaDeconvRegularization&&
+   minMultipathDelayBins==o.minMultipathDelayBins&&
+   maxMultipathDelayBins==o.maxMultipathDelayBins&&
+   maxSpectralBoostDb==o.maxSpectralBoostDb&&
+   localMedianBandwidthHz==o.localMedianBandwidthHz;
+ }
+ bool operator!=(const OfdmReferenceConfig& o)const{return !(*this==o);}
+};
 struct ReferenceConfig {
  std::vector<uint32_t> channels;
  uint32_t analysisSamples=32768,analysisInterval=10,powerIterations=12;
@@ -90,6 +113,11 @@ struct ReferenceConfig {
  ReferenceMode mode=ReferenceMode::capturedArray;
  bool atscPilotAided=false;
  bool atscRemodulation=false;
+ bool atscRemodClutterUseRaw=false;
+ bool atscRemodBlankSyncs=false;
+ bool atscRemodWhiten=false;
+ double atscRemodWhiteningReg=0.05;
+ OfdmReferenceConfig ofdmConditioning{};
  bool hasAtscConditioning()const{return atscPilotAided||atscRemodulation;}
 };
 enum class FusionMode:uint32_t {noncoherent=0,coherentRegularPolygon=1,
@@ -188,6 +216,11 @@ struct Config {
  std::string device;
  FixedPublication coherent{};
  clutter::SlidingEcaConfig slidingEca{};
+ clutter::SparseEcaCdConfig sparseEcaCd{};
+ // Opt-in transport reductions for eligible 1-surveillance SharedSource
+ // non-canonical lanes (VW_OPT_OUTPUT=1). Default false preserves legacy wire.
+ bool omitDisplay=false;
+ bool realOnlyFused=false;
  // Noncoherent fusion has no steering frequency; motion still follows the
  // actual canonical lane's carrier, not the capture center or another lane.
  double temporalCarrierHz()const{return fusion.mode==FusionMode::noncoherent?
@@ -205,11 +238,11 @@ struct SourceInterval {
 struct Frame {uint64_t logicalId=0,consumedSequence=0,signalTimestampMs=0;SourceInterval source{};};
 inline void validateSource(const Config& c,const Frame& f){
  const auto& s=f.source;const auto& plan=c.coherent;
- if(!plan.enabled){if(!(s==SourceInterval{}))throw std::invalid_argument("Ordinary frame carries source plan");return;}
+ if(!plan.enabled&&!plan.deviceSource){if(!(s==SourceInterval{}))throw std::invalid_argument("Ordinary frame carries source plan");return;}
  if(!f.logicalId||!f.consumedSequence||s.epoch==UINT64_MAX||
     (plan.sourceEpoch!=UINT64_MAX&&s.epoch!=plan.sourceEpoch)||s.plan!=plan.sourcePlan||
     s.lane!=plan.sourceLane||s.endSample<=s.firstSample||s.endSample-s.firstSample!=plan.sourceSamplesPerCpi)
-  throw std::invalid_argument("Fixed publication capture interval differs from configured source");
+  throw std::invalid_argument("Capture interval differs from configured resident source");
 }
 struct Packet {
  Op op=Op::initialize;
@@ -245,6 +278,7 @@ struct DetectionRecord {double delay=0,doppler=0,snr=0,delayKm=0;};
 struct OutputViews {
  Span<const std::complex<float>> maps;
  Span<const std::complex<double>> fused,spectrum,filtered,tail,reference;
+ Span<const double> fusedReal;
  Span<const double> display,spectrumDb,frequencies,levels,unflooredSnr;
  // Parent Session-owned immutable setup metadata; no new wire/GPU allocation.
  Span<const double> delayKm,doppler;

@@ -270,7 +270,7 @@ observations. This mode permits at most 256 frames, 16,777,216 samples/channel,
 sample snapshots. Live full-GPU canonical coherent and noncoherent runs publish
 bounded GPU-downsampled presentation delay–Doppler maps
 (`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, exact
-`Map::to_json_presentation_km` schema; ABI21), whereas offline
+`Map::to_json_presentation_km` schema; ABI22), whereas offline
 `fixedPublicationSourceEpoch` replay remains strictly `final_products_only`.
 Public maps can therefore be pooled/quantized presentation rasters or
 metadata-only updates; they are not native numerical-map evidence. The runner

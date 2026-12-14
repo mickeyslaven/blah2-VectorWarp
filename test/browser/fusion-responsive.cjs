@@ -26,7 +26,8 @@ const remoteConfig = {capture: {fc: 533e6, fs: 2.4e6, device: {type: 'RspDuo'}},
   location: {rx: {name: 'Peer RX', latitude: 40.28, longitude: -80.25}, tx: {name: 'TX-Peer', latitude: 40.32, longitude: -80.02}},
   truth: {adsb: {enabled: false}}, save: {}};
 let radarAvailable = true, associationsAvailable = true, plainVisible = true, envelopeRadius = 4, envelopeOperational = false;
-let federatedNodesEnabled = false;
+let federatedNodesEnabled = false, rangeSweep = null;
+const sweepExtentsKm = [55.2, 55.8, 56.4, 57.0, 57.6, 58.2, 58.8, 58.3, 57.7, 57.1, 56.5, 55.9];
 const server = http.createServer((request, response) => {
   const parsed = new URL(request.url, 'http://127.0.0.1');
   const pathname = parsed.pathname;
@@ -65,11 +66,23 @@ const server = http.createServer((request, response) => {
           matches:[{candidate_id:'F1',adsb_hex:'matched',adsb_flight:'RADAR123'}]},
         cross_frequency_support: {tracks: [{id: 'X6010690', state: 'SUPPORT_ACTIVE',
           diagnostic_only: true, supporting_cpis: 2}]}},
-      '/api/adsb': {aircraft: [
-        {hex:'plain',flight:'PLAIN123',lat:40.2,lon:-80.1,gs:140,track:45,alt_baro:30000},
-        {hex:'detected',flight:'DETECT123',lat:40.1,lon:-79.9,track:90},
-        {hex:'tracked',flight:'TRACK123',lat:40.3,lon:-79.8,track:180},
-        {hex:'matched',flight:'RADAR123',lat:40.15,lon:-79.9,track:15}].filter(item=>plainVisible||item.hex!=='plain')},
+      '/api/adsb': {aircraft: (() => {
+        if (rangeSweep) {
+          const step = rangeSweep.paused ? rangeSweep.step : rangeSweep.step++;
+          const extentKm = sweepExtentsKm[step % sweepExtentsKm.length];
+          return [
+            {hex:'plain',flight:'PLAIN123',lat:40+extentKm/111.32,lon:-80.01,gs:140,track:45,alt_baro:30000},
+            {hex:'detected',flight:'DETECT123',lat:40-59.4/111.32,lon:-80.01,track:90},
+            {hex:'tracked',flight:'TRACK123',lat:40.2+Math.min(step,20)*0.0012,lon:-79.85,track:180},
+            {hex:'matched',flight:'RADAR123',lat:40.15,lon:-79.9,track:15}
+          ].filter(item=>plainVisible||item.hex!=='plain');
+        }
+        return [
+          {hex:'plain',flight:'PLAIN123',lat:40.2,lon:-80.1,gs:140,track:45,alt_baro:30000},
+          {hex:'detected',flight:'DETECT123',lat:40.1,lon:-79.9,track:90},
+          {hex:'tracked',flight:'TRACK123',lat:40.3,lon:-79.8,track:180},
+          {hex:'matched',flight:'RADAR123',lat:40.15,lon:-79.9,track:15}].filter(item=>plainVisible||item.hex!=='plain');
+      })()},
       '/api/live-aircraft-associations': {associations: associationsAvailable ? [
         {hex:'detected',detected:true,channels:['channel-0','channel-1']},
         {hex:'tracked',tracked:true,channels:['channel-0']}] : []},
@@ -140,13 +153,25 @@ async function connect(endpoint) {
     });
     const targets = await (await fetch(`http://${new URL(endpoint).host}/json/list`)).json();
     client = await connect(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+    const consoleErrors = [];
+    client.on('Runtime.consoleAPICalled', params => {
+      if (params.type === 'error') consoleErrors.push((params.args || []).map(arg => arg.value ?? arg.description ?? '').join(' '));
+    });
+    client.on('Runtime.exceptionThrown', params => {
+      consoleErrors.push(params.exceptionDetails?.text || 'Uncaught exception');
+    });
+    client.on('Log.entryAdded', params => {
+      if (params.entry?.level === 'error') consoleErrors.push(params.entry.text || 'Log error');
+    });
+    await client.send('Runtime.enable');
+    await client.send('Log.enable');
     const evaluate = async expression => {
       const result = await client.send('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
       assert.ok(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
       return result.result.value;
     };
-    const viewport = (width, height) => client.send('Emulation.setDeviceMetricsOverride',
-      {width, height, deviceScaleFactor: 1, mobile: false});
+    const viewport = (width, height, deviceScaleFactor = 1) => client.send('Emulation.setDeviceMetricsOverride',
+      {width, height, deviceScaleFactor, mobile: false});
     const base = `http://127.0.0.1:${server.address().port}`;
     const ready = () => evaluate(`new Promise((resolve, reject) => {
       const started = Date.now();
@@ -185,7 +210,10 @@ async function connect(endpoint) {
         rows:document.querySelectorAll('.fusion-aircraft-row').length,
         paragraphs:document.querySelectorAll('.fusion-evidence-note').length,
         support:document.querySelector('.fusion-glance-board').textContent,
-        transition:plot.layout.transition.duration};
+        hasTransition:Object.hasOwn(plot.layout,'transition'),
+        glyphSizes:[...plot.querySelectorAll('.imagelayer image')].map(el=>{
+          const rect=el.getBoundingClientRect();return Math.max(rect.width,rect.height);
+        })};
     })()`);
     function assertGlyphContract(contract) {
       assert.equal(contract.aircraft.length,4);
@@ -204,7 +232,8 @@ async function connect(endpoint) {
       assert.match(contract.images.find(value=>value.name==='radar:F1').svg,/fusion-evidence fused/);
       assert.ok(contract.images.every(value=>value.svg.includes('fill-opacity="1"')),'altitude fill stays consistent across evidence states');
       assert.ok(contract.images.every(value=>!value.svg.includes('aircraft-3d-depth')),'no duplicate depth silhouette');
-      assert.equal(contract.transition,0);
+      assert.equal(contract.hasTransition,false,'Fusion skips Plotly axis transitions, including duration zero');
+      assert.ok(contract.glyphSizes.every(size=>size>0&&size<64),'each aircraft fits the unzoomed scope');
     }
     for (const width of [320, 390, 768]) {
       await viewport(width, 844);
@@ -339,6 +368,210 @@ async function connect(endpoint) {
       'true no-evidence state retains ADS-B positions without inventing radar evidence');
     associationsAvailable = true;
     radarAvailable = true;
+    // Regression: changing 90th-percentile extent (55-59 km) across desktop
+    // (details closed/open) and portrait kiosk (960x1700 @ 0.8 scale) must
+    // never emit NaN/infinite SVG transforms, Plotly default fallback ranges
+    // ([-1,6]/[-1,4]), or oversized aircraft glyphs on intermediate frames.
+    const changingRangeScenarios = [
+      {name: 'desktop details closed', width: 1440, height: 900, scale: 1, detailsOpen: false, distanceView: false,
+        url: `${base}/?radar_view=fusion&fusion_details=closed`},
+      {name: 'desktop details open', width: 1440, height: 900, scale: 1, detailsOpen: true, distanceView: false,
+        url: `${base}/?radar_view=fusion&fusion_details=open`},
+      {name: 'portrait kiosk 960x1700@0.8', width: 960, height: 1700, scale: 0.8, detailsOpen: false, distanceView: true,
+        url: `${base}/?radar_view=fusion&scope=all&fusion_details=closed&distance_view=1`}
+    ];
+    for (const scenario of changingRangeScenarios) {
+      rangeSweep = {step: 0};
+      consoleErrors.length = 0;
+      await viewport(scenario.width, scenario.height, scenario.scale);
+      await client.send('Page.navigate', {url: scenario.url});
+      await ready();
+      const report = await evaluate(`new Promise((resolve, reject) => {
+        const plot = document.getElementById('fusion-scope');
+        const invalidTransforms = [];
+        const fallbackRanges = [];
+        const oversizedImages = [];
+        const extents = [];
+        let maxImagePx = 0, maxAttrPx = 0, mutationEvents = 0, rafSamples = 0, stopped = false;
+        const isInvalidNum = value => !Number.isFinite(value);
+        const isFallbackAxis = range => !Array.isArray(range) || range.length !== 2 ||
+          range.some(v => !Number.isFinite(Number(v))) ||
+          (Math.abs(range[0] + 1) < 0.05 && (Math.abs(range[1] - 6) < 0.05 || Math.abs(range[1] - 4) < 0.05)) ||
+          Math.abs(range[1] - range[0]) < 40;
+        const inspect = (records = []) => {
+          for (const record of records) {
+            if (record.attributeName === 'transform') {
+              const curr = record.target.getAttribute('transform') || '';
+              const prev = record.oldValue || '';
+              if (/NaN|Infinity/i.test(curr) || /NaN|Infinity/i.test(prev)) {
+                invalidTransforms.push({tag: record.target.localName, cls: record.target.getAttribute('class') || '', curr, prev});
+              }
+            }
+            if (record.target.localName === 'image' && (record.attributeName === 'width' || record.attributeName === 'height')) {
+              const curr = Number(record.target.getAttribute(record.attributeName));
+              const prev = record.oldValue === null ? 0 : Number(record.oldValue);
+              if (Number.isFinite(curr)) maxAttrPx = Math.max(maxAttrPx, curr);
+              if (Number.isFinite(prev)) maxAttrPx = Math.max(maxAttrPx, prev);
+              if (isInvalidNum(curr) || curr > 64 || prev > 64) {
+                oversizedImages.push({source: 'attr', attr: record.attributeName, curr, prev});
+              }
+            }
+          }
+          for (const el of plot.querySelectorAll('[transform]')) {
+            const value = el.getAttribute('transform') || '';
+            if (/NaN|Infinity/i.test(value)) invalidTransforms.push({tag: el.localName, cls: el.getAttribute('class') || '', value});
+          }
+          for (const img of plot.querySelectorAll('.imagelayer image')) {
+            const rect = img.getBoundingClientRect();
+            const wAttr = Number(img.getAttribute('width')), hAttr = Number(img.getAttribute('height'));
+            if (Number.isFinite(wAttr) && Number.isFinite(hAttr)) maxAttrPx = Math.max(maxAttrPx, wAttr, hAttr);
+            const size = Math.max(rect.width, rect.height);
+            if (Number.isFinite(size)) maxImagePx = Math.max(maxImagePx, size);
+            if (isInvalidNum(wAttr) || isInvalidNum(hAttr) || isInvalidNum(size) || wAttr > 64 || hAttr > 64 || size > 64) {
+              oversizedImages.push({source: 'dom', id: img.dataset.aircraftId || '', wAttr, hAttr, width: rect.width, height: rect.height});
+            }
+          }
+          const xr = plot._fullLayout?.xaxis?.range;
+          const yr = plot._fullLayout?.yaxis?.range;
+          if (xr && isFallbackAxis(xr)) fallbackRanges.push({axis: 'x', range: xr.slice()});
+          if (yr && isFallbackAxis(yr)) fallbackRanges.push({axis: 'y', range: yr.slice()});
+          if (xr && Number.isFinite(xr[1])) {
+            const rounded = Math.round(xr[1] * 100) / 100;
+            if (!extents.length || Math.abs(extents[extents.length - 1] - rounded) > 0.05) extents.push(rounded);
+          }
+        };
+        const observer = new MutationObserver(records => { mutationEvents += records.length; inspect(records); });
+        observer.observe(plot, {subtree: true, childList: true, attributes: true, attributeOldValue: true,
+          attributeFilter: ['width', 'height', 'transform', 'x', 'y']});
+        const started = Date.now();
+        const tick = () => {
+          if (stopped) return;
+          rafSamples++;
+          inspect();
+          const uniqueExtents = new Set(extents.map(v => v.toFixed(1)));
+          if (uniqueExtents.size >= 5 && Date.now() - started >= 4200) {
+            stopped = true;
+            observer.disconnect();
+            const board = document.querySelector('.fusion-glance-board');
+            const xtitle = plot.querySelector('.xtitle');
+            const details = document.getElementById('fusion-diagnostics');
+            const aircraftTraces = (plot.data || []).filter(t => t.meta?.kind === 'aircraft');
+            resolve({
+              mutationEvents, rafSamples, extents, uniqueCount: uniqueExtents.size,
+              invalidTransforms, fallbackRanges, oversizedImages, maxImagePx, maxAttrPx,
+              hasTransition: Object.hasOwn(plot.layout, 'transition'),
+              axesRatio: Math.abs(plot._fullLayout.xaxis._m / plot._fullLayout.yaxis._m),
+              rings: (plot.layout.annotations || []).filter(a => / km$/.test(a.text)).map(a => a.text),
+              circleShapes: (plot.layout.shapes || []).filter(s => s.type === 'circle').length,
+              labels: aircraftTraces.map(t => ({id: t.meta.aircraftId, mode: t.mode, text: t.text?.[0] || ''})),
+              trailStatus: window.vectorwarpFusionTrailStatus,
+              trailTraceCount: (plot.data || []).filter(t => t.meta?.kind === 'aircraft-trail' && t.mode === 'lines').length,
+              detailsVisible: !details.hidden && details.getBoundingClientRect().width > 0,
+              xtitleClearPx: xtitle && board ? board.getBoundingClientRect().top - xtitle.getBoundingClientRect().bottom : null
+            });
+            return;
+          }
+          if (Date.now() - started > 15000) {
+            stopped = true;
+            observer.disconnect();
+            reject(new Error('Changing-range sweep did not observe 5 distinct extents: ' + JSON.stringify(extents)));
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      })`);
+      assert.equal(report.hasTransition, false, `${scenario.name}: layout must not contain transition key`);
+      assert.ok(report.uniqueCount >= 5, `${scenario.name}: expected >=5 distinct extents, saw ${JSON.stringify(report.extents)}`);
+      assert.ok(Math.max(...report.extents) - Math.min(...report.extents) >= 2.0,
+        `${scenario.name}: axis range must actively change across 55-59 km extent sweep: ${JSON.stringify(report.extents)}`);
+      assert.ok(report.mutationEvents > 0 && report.rafSamples > 0, `${scenario.name}: intermediate frame observer ran`);
+      assert.equal(report.invalidTransforms.length, 0,
+        `${scenario.name}: zero NaN/infinite SVG transforms: ${JSON.stringify(report.invalidTransforms.slice(0, 5))}`);
+      assert.equal(report.fallbackRanges.length, 0,
+        `${scenario.name}: zero transient fallback axis ranges: ${JSON.stringify(report.fallbackRanges.slice(0, 5))}`);
+      assert.equal(report.oversizedImages.length, 0,
+        `${scenario.name}: zero oversized aircraft images: ${JSON.stringify(report.oversizedImages.slice(0, 5))}`);
+      assert.ok(report.maxImagePx > 0 && report.maxImagePx < 64 && report.maxAttrPx > 0 && report.maxAttrPx < 64,
+        `${scenario.name}: aircraft glyph size bounded (${report.maxImagePx.toFixed(1)}px / attr ${report.maxAttrPx.toFixed(1)}px)`);
+      assert.equal(consoleErrors.filter(msg => /NaN|Infinity|transform|SVG/i.test(msg)).length, 0,
+        `${scenario.name}: zero console SVG/NaN errors: ${JSON.stringify(consoleErrors)}`);
+      assert.ok(Math.abs(report.axesRatio - 1) < 0.001, `${scenario.name}: circular range rings preserved (${report.axesRatio})`);
+      assert.deepEqual(report.rings, ['20 km', '40 km', '60 km'], `${scenario.name}: range ring labels preserved`);
+      assert.ok(report.circleShapes >= 3, `${scenario.name}: circular range ring shapes preserved`);
+      assert.ok(report.labels.every(item => item.mode === 'text') &&
+        report.labels.some(item => item.text.length > 0), `${scenario.name}: aircraft text labels preserved`);
+      assert.ok(report.trailStatus?.trails >= 1 && report.trailStatus?.trailPoints >= 2 && report.trailTraceCount >= 1,
+        `${scenario.name}: aircraft trails preserved: ${JSON.stringify(report.trailStatus)}`);
+      assert.equal(report.detailsVisible, scenario.detailsOpen, `${scenario.name}: details pane open/closed state`);
+      if (!scenario.distanceView) {
+        assert.ok(report.xtitleClearPx !== null && report.xtitleClearPx >= -1,
+          `${scenario.name}: x-axis title clears cards (${report.xtitleClearPx}px)`);
+      }
+      // Verify SVG image click selection and real drag-zoom preservation across live refreshes.
+      rangeSweep.paused = true;
+      await evaluate(`new Promise(resolve => setTimeout(resolve, 1100))`);
+      const selection = await evaluate(`(() => {
+        const plot = document.getElementById('fusion-scope');
+        const img = plot.querySelector('.imagelayer image[data-aircraft-id="adsb:tracked"]');
+        if (!img) throw new Error('tracked aircraft image missing');
+        img.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        const drag = plot.querySelector('.nsewdrag')?.getBoundingClientRect();
+        return {
+          selectedHeading: document.querySelector('#fusion-diagnostics h2')?.textContent || '',
+          selectedPressed: document.querySelector('button[data-aircraft-id="adsb:tracked"]')?.getAttribute('aria-pressed'),
+          drag: drag ? {x: drag.x, y: drag.y, width: drag.width, height: drag.height} : null,
+          beforeX: plot._fullLayout.xaxis.range.slice(),
+          beforeY: plot._fullLayout.yaxis.range.slice()
+        };
+      })()`);
+      assert.equal(selection.selectedHeading, 'TRACK123', `${scenario.name}: clicking aircraft selects it in inspector`);
+      assert.equal(selection.selectedPressed, 'true', `${scenario.name}: clicking aircraft updates list selection state`);
+      assert.ok(selection.drag && selection.drag.width > 100 && selection.drag.height > 100, `${scenario.name}: plot drag layer ready`);
+      const x1 = selection.drag.x + selection.drag.width * 0.3;
+      const y1 = selection.drag.y + selection.drag.height * 0.3;
+      const x2 = selection.drag.x + selection.drag.width * 0.7;
+      const y2 = selection.drag.y + selection.drag.height * 0.7;
+      await client.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: x1, y: y1, button: 'none', buttons: 0});
+      await client.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1});
+      await client.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: x2, y: y2, button: 'left', buttons: 1});
+      await client.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1});
+      const interactive = await evaluate(`(async () => {
+        const plot = document.getElementById('fusion-scope');
+        await new Promise(resolve => setTimeout(resolve, 120));
+        const zoomedX = plot._fullLayout.xaxis.range.slice();
+        const zoomedY = plot._fullLayout.yaxis.range.slice();
+        let zoomInvalid = 0;
+        const zoomObserver = new MutationObserver(() => {
+          if (plot.querySelector('[transform*="NaN"],[transform*="Infinity"]')) zoomInvalid++;
+        });
+        zoomObserver.observe(plot, {subtree: true, attributes: true, attributeFilter: ['transform']});
+        await new Promise(resolve => setTimeout(resolve, 1400));
+        zoomObserver.disconnect();
+        return {
+          zoomedX, zoomedY,
+          afterX: plot._fullLayout.xaxis.range.slice(),
+          afterY: plot._fullLayout.yaxis.range.slice(),
+          axesRatio: Math.abs(plot._fullLayout.xaxis._m / plot._fullLayout.yaxis._m),
+          zoomInvalid
+        };
+      })()`);
+      const beforeSpanX = selection.beforeX[1] - selection.beforeX[0];
+      const beforeSpanY = selection.beforeY[1] - selection.beforeY[0];
+      assert.ok((interactive.zoomedX[1] - interactive.zoomedX[0]) < beforeSpanX * 0.75 &&
+        (interactive.zoomedY[1] - interactive.zoomedY[0]) < beforeSpanY * 0.75,
+        `${scenario.name}: drag zoom narrowed axis range (${JSON.stringify({beforeX: selection.beforeX, zoomedX: interactive.zoomedX})})`);
+      assert.ok(Math.abs(interactive.afterX[0] - interactive.zoomedX[0]) < 0.05 &&
+        Math.abs(interactive.afterX[1] - interactive.zoomedX[1]) < 0.05 &&
+        Math.abs(interactive.afterY[0] - interactive.zoomedY[0]) < 0.05 &&
+        Math.abs(interactive.afterY[1] - interactive.zoomedY[1]) < 0.05,
+        `${scenario.name}: uirevision preserves user zoom across live changing-range refresh (${JSON.stringify({zoomedX: interactive.zoomedX, afterX: interactive.afterX})})`);
+      assert.ok(Math.abs(interactive.axesRatio - 1) < 0.001, `${scenario.name}: zoom preserves circular ring geometry`);
+      assert.equal(interactive.zoomInvalid, 0, `${scenario.name}: zero NaN transforms during zoomed refresh`);
+      assert.equal(consoleErrors.filter(msg => /NaN|Infinity|transform|SVG/i.test(msg)).length, 0,
+        `${scenario.name}: zero console errors during interactive selection/zoom`);
+    }
+    rangeSweep = null;
     // Exercise the actual geographic Map and its existing 3D aircraft renderer.
     client.on('Fetch.requestPaused', event => {
       const json=event.request.url.endsWith('tilejson.json');

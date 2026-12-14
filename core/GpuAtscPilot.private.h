@@ -30,18 +30,22 @@ public:
   const uint64_t work=std::max({uint64_t(16),count+refineBlocks_,uint64_t(2)*tiles_});
   if(work>limit/32 || count>UINT32_MAX)throw std::invalid_argument("ATSC resident partial allocation exceeds device bound");
   refineTiles_=uint32_t(count);
-  std::array<Complex,22> constants{};
+  std::array<Complex,24> constants{};
   const Complex step=std::polar(1.0,-2*pi*pilot/rate);
   Complex oscillator{1,0};
   for(uint32_t block=0;block<16;++block){
    constants[block]=oscillator;
    for(uint32_t j=0;j<qualityBlock_;++j)oscillator*=step;
   }
+  const double holdFloorDb=std::min(policy.minimumHeldoutSuppressionDb,
+    std::max(1.0,policy.minimumHeldoutSuppressionDb-policy.holdHeldoutSuppressionMarginDb));
   constants[16]=step;constants[17]={double(rate),pilot};
   constants[18]={std::max(2.0,std::ceil(policy.minimumDurationSeconds*rate)),policy.maximumAbsoluteCfoHz};
   constants[19]={policy.minimumHeldoutSuppressionDb,policy.maximumRemovedPowerFraction};
   constants[20]={.45/policy.cfoBlockSeconds,double(policy.unlockFailures)};
   constants[21]={policy.maximumCfoStepHz,double(policy.qualificationCpis)};
+  constants[22]={holdFloorDb,double(policy.maxHoldGraceCpis)};
+  constants[23]={double(policy.maxFailedCpisBeforeUnlock),0.0};
   const auto local=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
   config_=std::make_unique<Buffer>(context,sizeof(constants),local);
   state_=std::make_unique<Buffer>(context,32*4,local);

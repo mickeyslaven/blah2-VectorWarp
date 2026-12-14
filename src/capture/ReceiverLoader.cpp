@@ -24,7 +24,7 @@ struct ModuleSpec {
   bool compiled;
   const char* remedy;
 };
-const std::array<ModuleSpec, 3> modules{{
+const std::array<ModuleSpec, 4> modules{{
   {"Usrp", "blah2-receiver-usrp"
 #if defined(__APPLE__)
     ".dylib"
@@ -48,7 +48,15 @@ const std::array<ModuleSpec, 3> modules{{
     ".so"
 #endif
     , BLAH2_BUILT_RSPDUO,
-    "Install SDRplay API 3.15 locally after reviewing its vendor license; see Receiver setup."}
+    "Install SDRplay API 3.15 locally after reviewing its vendor license; see Receiver setup."},
+  {"Cr8", "blah2-receiver-cr8"
+#if defined(__APPLE__)
+    ".dylib"
+#else
+    ".so"
+#endif
+    , BLAH2_BUILT_CR8,
+    "Dragon Labs CR-8 (8 channels) \xe2\x80\x94 experimental support. Install Dragon Labs libdlcr and rebuild with -DBLAH2_ENABLE_CR8=ON. Please contact the VectorWarp developers if you encounter any issues."}
 }};
 
 std::string executable_directory() {
@@ -139,9 +147,11 @@ std::string receiver_health(const ReceiverSource& source) {
 
 ReceiverSource load_receiver(const std::string& receiver,
     const Blah2ReceiverConfig& config) {
+  const bool validChannels = receiver == "Cr8" ?
+    (config.channels >= 2 && config.channels <= 8) : (config.channels == 2);
   if (config.abi != BLAH2_RECEIVER_ABI || config.size != sizeof(config) ||
-      config.channels != 2 || !config.recordingPath || !config.saveIq)
-    throw std::invalid_argument("Invalid two-channel receiver module configuration");
+      !validChannels || !config.recordingPath || !config.saveIq)
+    throw std::invalid_argument("Invalid receiver module configuration");
   for (const auto& module : modules) if (receiver == module.receiver) {
     auto loaded = open_module(module);
     std::array<char, 2048> error{};
@@ -153,14 +163,17 @@ ReceiverSource load_receiver(const std::string& receiver,
     }
     const char* (*startupReceipt)(const Source*) noexcept = nullptr;
     const char* (*health)(const Source*) noexcept = nullptr;
-    if (receiver == "RspDuo" || receiver == "Usrp" || receiver == "HackRF") {
+    if (receiver == "RspDuo" || receiver == "Usrp" || receiver == "HackRF" || receiver == "Cr8") {
       const char* startupSymbol = receiver == "RspDuo" ?
         "blah2_rspduo_startup_receipt_json_v1" : receiver == "Usrp" ?
-        "blah2_usrp_startup_receipt_json_v1" :
-        "blah2_hackrf_startup_receipt_json_v1";
+        "blah2_usrp_startup_receipt_json_v1" : receiver == "HackRF" ?
+        "blah2_hackrf_startup_receipt_json_v1" :
+        "blah2_cr8_startup_receipt_json_v1";
       const char* healthSymbol = receiver == "RspDuo" ?
         "blah2_rspduo_health_json_v1" : receiver == "Usrp" ?
-        "blah2_usrp_health_json_v1" : "blah2_hackrf_health_json_v1";
+        "blah2_usrp_health_json_v1" : receiver == "HackRF" ?
+        "blah2_hackrf_health_json_v1" :
+        "blah2_cr8_health_json_v1";
       dlerror();
       startupReceipt = reinterpret_cast<decltype(startupReceipt)>(
         dlsym(loaded.library.get(), startupSymbol));

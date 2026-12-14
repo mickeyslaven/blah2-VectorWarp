@@ -41,6 +41,6 @@ constexpr size_t bytes=512;
 }
 inline constexpr const char* labels[]={nullptr,"captured.upload","captured.submit","captured.status_outputs","captured.commit","captured.query_log","supplied.prepare","radar.upload","radar.native_reference","radar.pack","radar.native_batch","radar.subtract_pack","radar.filtered_tail_copy","radar.batch_query_log","radar.ambiguity_postprocess_submit","radar.map_status_copy","radar.tracker_prepare","radar.tracker_copy","radar.postprocess_copy","radar.postprocess_query_log","radar.end_frame","radar.result_query_log","vkQueueSubmit","vkWaitForFences","vkResetFences","query.read"};
 // SHA-256 of the following exact UTF-8 layout identity without a newline.
-// VectorWarp resident evidence ABI21; predecessor=14d826d37fb8ac084fa6ff71b7ac311c9b156d74d88f86972911912a450ab4f1; sharedSourceControl=VWS1; laneInput=optionalDeviceOnly; sourceFrontendAt1424=88B; rawCounters=completedSharedSource
-inline constexpr uint8_t schemaHash[]={0xc4,0xbc,0x75,0x34,0xe1,0xee,0xdb,0xf8,0x93,0x0f,0x16,0x09,0x8e,0xd8,0x9e,0x65,0x62,0x84,0x3b,0xc0,0xd8,0x60,0xf5,0xdc,0x67,0x2e,0xa2,0x8e,0xf1,0xe9,0xa9,0x7f};
+// VectorWarp resident evidence ABI22; predecessor=c4bc7534e1eedbf8930f16098ed89e6562843bc0d860f5dc672ea28ef1e9a97f; configSchema=10; readySourceFrontendAt1728=88B; compactOutput=omitDisplay+realOnlyFused
+inline constexpr uint8_t schemaHash[]={0xfb,0xa1,0x3c,0x05,0x47,0xf4,0x1f,0xcb,0xbb,0x7d,0xe4,0x2f,0xa5,0xa1,0x93,0x77,0x62,0xdf,0x4e,0x0a,0xf6,0x76,0xa3,0x61,0x5b,0xed,0x89,0x68,0xaf,0x08,0x78,0x2a};
 }

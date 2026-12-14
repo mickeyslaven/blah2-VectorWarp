@@ -216,9 +216,22 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  readyReader.zeros(1376,32);
  readyReader.zeros(1544,8);
  readyReader.zeros(1584,16);
- readyReader.zeros(evidence::ready::anchor+evidence::ready::anchorBytes,
-   evidence::ready::bytes-evidence::ready::anchor-evidence::ready::anchorBytes);
- require(a.anchor.computed==c.coherent.enabled,"Resident source anchor capability differs");
+ if(c.coherent.deviceSource){
+  validateSource(c,p.frame);
+  const auto s=readSourceFrontendAt(ready,readySourceEvidenceOffset);
+  require(s.channelCount==c.inputChannels&&s.rateHz==c.coherent.captureSampleRateHz&&s.epoch==p.frame.source.epoch&&
+   s.firstSample==p.frame.source.firstSample&&s.endSample==p.frame.source.endSample&&s.sourceLastEnd>=s.endSample&&
+   s.rawBlockCount&&s.rawUploadedBytes>=wire::mul(wire::mul(s.endSample-s.firstSample,s.channelCount),8)&&
+   !s.intermediateD2HBytes&&!s.intermediateH2DBytes&&c.coherent.sourceLane<16&&
+   (s.completedLaneMask&(1u<<c.coherent.sourceLane))&&s.decimationOffset<c.coherent.captureSampleRateHz/c.sampleRate,
+   "Shared source receipt differs from non-canonical capture");
+  readyReader.zeros(readySourceEvidenceOffset+sourceEvidenceSize,
+    evidence::ready::bytes-readySourceEvidenceOffset-sourceEvidenceSize);
+ }else{
+  readyReader.zeros(evidence::ready::anchor+evidence::ready::anchorBytes,
+    evidence::ready::bytes-evidence::ready::anchor-evidence::ready::anchorBytes);
+ }
+ if(c.coherent.enabled) require(a.anchor.computed,"Resident source anchor capability differs");
  if(a.anchor.computed) require(a.anchor.physicalChannel==(c.reference.mode==ReferenceMode::capturedArray?
    c.surveillanceChannels.front():c.reference.channels.front()),"Resident source anchor physical channel differs");
  identity(ready,c,p,Phase::referenceReady,48);
@@ -266,7 +279,8 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  require(!x.residentStatus[0]&&x.residentStatus[3]==next*g.clutterSamples&&x.residentStatus[4]==next*(diagnosticResidual?g.clutterSamples:c.correlation*g.doppler)&&x.residentStatus[5]==next*c.correlation*g.doppler,"Resident batch packing coverage differs");}const uint64_t cells=uint64_t(g.doppler)*g.delays;
  require(next==g.channels&&!b.residentStatus[0]&&b.residentStatus[6]==cells*g.channels&&b.residentStatus[7]==cells,"Resident map coverage differs");
  const auto& post=b.postprocessStatus;
- require(!post[0]&&post[1]==cells&&post[2]==cells&&post[3]==cells&&post[18]==uint32_t(c.epoch)&&post[19]==uint32_t(c.epoch>>32)&&post[20]==uint32_t(c.detector.enabled)&&post[21]==g.doppler&&post[22]==g.delays&&post[27]==c.detector.integrationCpis,"Resident postprocess coverage differs");
+ const uint64_t expectedDisplay=c.omitDisplay?0:cells;
+ require(!post[0]&&post[1]==cells&&post[2]==cells&&post[3]==expectedDisplay&&post[18]==uint32_t(c.epoch)&&post[19]==uint32_t(c.epoch>>32)&&post[20]==uint32_t(c.detector.enabled)&&post[21]==g.doppler&&post[22]==g.delays&&post[27]==c.detector.integrationCpis,"Resident postprocess coverage differs");
  if(c.detector.enabled){const uint32_t detectorPasses=c.detector.integrationCpis>2?track_before_detect::detectorPassCount(c.detector.integrationCpis):1u;
  const bool temporal=c.detector.integrationCpis>2;
  const bool refined=temporal&&c.fusion.mode!=FusionMode::noncoherent&&c.fusion.beams;
@@ -283,7 +297,7 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
   post[31]==(c.fusion.mode==FusionMode::noncoherent?0:c.fusion.beams),
   "Resident postprocess spatial integration echo differs");
  verifyFinalTracker(c,p,b,cells,post[11],preparedReader);
- const uint64_t expectedTimes=135ULL|(c.detector.enabled?(15ULL<<3):0)|(c.tracker.enabled?(63ULL<<8):0);
+ const uint64_t expectedTimes=(c.omitDisplay?7ULL:135ULL)|(c.detector.enabled?(15ULL<<3):0)|(c.tracker.enabled?(63ULL<<8):0);
  require(b.gpuTimeMask==expectedTimes,"Resident stage timing mask differs");
  for(size_t i=0;i<b.gpuMs.size();++i)if(!(expectedTimes&(1ULL<<i)))require(b.gpuMs[i]==0,"Resident disabled stage time is nonzero");
  HostTimingSnapshot host;

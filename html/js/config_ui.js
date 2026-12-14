@@ -21,6 +21,7 @@ const CONFIG_GROUP_META = {
   'capture.aircraft_clips.unmatched_motion': ["Unmatched aircraft-like motion", "Bounded full-passband clips for operational tracks whose measured motion resembles ADS-B-associated aircraft but remains unassociated."],
   'capture.device': ["Receiver hardware", "Radio, channels, and array"],
   'capture.device.array_geometry': ["Array setup", "Layout, channel map, and measurements"],
+  'capture.device.cr8': ["CR-8 receiver", "Dragon Labs CR-8 clock and gain settings"],
   'capture.device.heimdall': ["Radio connection & gain", "Suite connection and tuner gain"],
   'capture.replay': ["Replay", "Use a recording instead of live radio."],
   'process.performance': ["Performance", "CPU and GPU settings"],
@@ -696,10 +697,14 @@ function metadata(path, receiverType = activeConfig?.capture?.device?.type, fiel
   if (key === 'capture.fs') {
     if (receiverType === 'Kraken')
       return ['Sample rate', 'Kraken Suite currently streams at a fixed 2.4 MS/s.'];
+    if (receiverType === 'Cr8')
+      return ['Sample rate', 'Dragon Labs CR-8 currently streams at a fixed 12.5 MS/s.'];
     if (receiverType === 'RspDuo')
       return ['Sample rate', 'RSPduo dual-tuner output rate, from 62.5 kS/s to 2 MS/s.'];
     return ['Sample rate', 'Radio samples per second for the selected receiver.'];
   }
+  if (key === 'capture.device.serial' && receiverType === 'Cr8')
+    return ['CR-8 serial', 'Optional exact selection (up to 16 ASCII characters); blank uses first unit.'];
   if (key === 'capture.device.serial' && receiverType === 'RspDuo')
     return ['RSPduo serial', 'Optional exact selection; blank only with one matching receiver.'];
   if (key === 'capture.device.serial' && receiverType === 'HackRF')
@@ -796,7 +801,7 @@ function setValue(path, value) {
 }
 
 function normalizeKrakenChannels(config, previousCount = null) {
-  if (config.capture?.device?.type !== 'Kraken') return config;
+  if (!['Kraken', 'Cr8'].includes(config.capture?.device?.type)) return config;
   const device = config.capture.device;
   geometryEditor?.invalidate(device.array_geometry);
   const synthesis = config.process?.reference_synthesis;
@@ -888,7 +893,7 @@ function processingControlCapabilities(config = activeConfig, backends = capabil
       lanes.every(lane => lane.detection_manifold_file === undefined && lane.bearing_manifold_file === undefined) &&
       process.surveillance_fusion?.mode === 'coherent_beam_bank' &&
       (process.surveillance_fusion?.direct_path_null_db ?? 0) === 0,
-    arrayEditor: topology.liveMchq || topology.coherentSurveillance ||
+    arrayEditor: topology.liveMchq || topology.liveArray || topology.coherentSurveillance ||
       recorded && config.capture?.device?.array_geometry !== undefined,
     integration: topology.validTopology && detection &&
       (tracker.beam_tolerance === undefined || residentArray && coherentFusion),
@@ -2064,12 +2069,15 @@ function typedInput(value, path) {
     input.type = 'text';
     const optionalRspSerial = key === 'capture.device.serial' &&
       activeConfig.capture?.device?.type === 'RspDuo';
+    const optionalCr8Serial = key === 'capture.device.serial' &&
+      activeConfig.capture?.device?.type === 'Cr8';
     const conditionalExperimentText = key === 'save.complex_cutout.path';
     const optionalReplayPin = /^capture\.replay\.(recording|acquisition)_sha256$/.test(key);
     // Empty experiment selectors/paths are valid while disabled. The API
     // enforces the exact lane/path requirements when the experiment is enabled.
-    input.required = !optionalRspSerial && !conditionalExperimentText && !optionalReplayPin;
+    input.required = !optionalRspSerial && !optionalCr8Serial && !conditionalExperimentText && !optionalReplayPin;
     if (optionalRspSerial) input.maxLength = 160;
+    if (optionalCr8Serial) input.maxLength = 16;
     if (optionalReplayPin) { input.maxLength = 64; input.pattern = '[a-f0-9]{64}'; }
     input.value = value ?? '';
     input.addEventListener('input', () => setValue(path, optionalReplayPin && input.value === '' ? undefined : input.value));
@@ -2201,13 +2209,14 @@ function group(key, value, path, topLevel = false, options = {}) {
   const currentPath = [...path, key];
   const dotted = currentPath.join('.');
   const kraken = activeConfig.capture?.device?.type === 'Kraken';
+  const arrayDevice = ['Kraken', 'Cr8'].includes(activeConfig.capture?.device?.type);
   const processing = processingControlCapabilities();
   let [title, description] = metadata(currentPath);
   if (options.groupMeta?.[dotted]) [title, description] = options.groupMeta[dotted];
   if (dotted === 'capture.device') {
     const profile = capabilities.deviceProfiles?.find(item => item.type === value.type);
     title = profile ? profile.label : value.type || title;
-    description = kraken ? 'Tuning and receiver controls' : 'Connection and controls';
+    description = arrayDevice ? 'Tuning and receiver controls' : 'Connection and controls';
   }
   if (kraken && dotted === 'capture.device.heimdall') {
     title = 'Radio connection & gain';
@@ -2264,11 +2273,11 @@ function group(key, value, path, topLevel = false, options = {}) {
     if (dotted === 'capture.device' && childKey === 'array_geometry') return;
     if (processing.recorded && dotted === 'capture.device') return;
     if (processing.recorded && dotted === 'capture' && ['fc', 'fs'].includes(childKey)) return;
-    if (kraken && dotted === 'capture.device' && ['channel_count', 'reference_channel',
+    if (arrayDevice && dotted === 'capture.device' && ['channel_count', 'reference_channel',
       'surveillance_channels'].includes(childKey)) return;
     if (kraken && dotted === 'capture.device.heimdall' && ['gain', 'channel_gains'].includes(childKey)) return;
-    if (kraken && dotted === 'process' && childKey === 'reference_synthesis') return;
-    if (kraken && dotted === 'process.reference_synthesis' && !['mode', 'channels'].includes(childKey)) {
+    if (arrayDevice && dotted === 'process' && childKey === 'reference_synthesis') return;
+    if (arrayDevice && dotted === 'process.reference_synthesis' && !['mode', 'channels'].includes(childKey)) {
       advancedFields.appendChild(field(childValue, [...currentPath, childKey]));
       return;
     }
@@ -2280,7 +2289,7 @@ function group(key, value, path, topLevel = false, options = {}) {
       }
     else
       content.appendChild(field(childValue, [...currentPath, childKey]));
-    if (kraken && dotted === 'process.reference_synthesis' && childKey === 'mode')
+    if (arrayDevice && dotted === 'process.reference_synthesis' && childKey === 'mode')
       content.appendChild(field(activeConfig.capture.device.reference_channel,
         ['capture', 'device', 'reference_channel']));
   });

@@ -73,8 +73,19 @@ for (let count = 2; count <= 8; count++) {
     bearing_channels: Array.from({length: count}, (_, i) => i),
     elements: Array.from({length: count}, (_, i) => element(`element-${i}`, i,
       [i, i % 2 ? .1 : 0, 0]))});
-  assert.equal(evaluateKrakenArray(config, {num_channels: count}).valid, true,
-    `General ${count}-channel explicit geometry is accepted`);
+  if (count <= 5) {
+    assert.equal(evaluateKrakenArray(config, {num_channels: count}).valid, true,
+      `Kraken ${count}-channel explicit geometry is accepted`);
+  } else {
+    const rejected = evaluateKrakenArray(config, {num_channels: count});
+    assert.equal(rejected.valid, false,
+      `Kraken ${count}-channel geometry is rejected above 5 channels`);
+    assert.ok(codes(rejected).includes('channel-count'));
+  }
+  const cr8Config = clone(config);
+  cr8Config.capture.device.type = 'Cr8';
+  assert.equal(evaluateKrakenArray(cr8Config, {num_channels: count}).valid, true,
+    `CR-8 ${count}-channel explicit geometry is accepted`);
 }
 
 // A five-position physical pentagon may dedicate one vertex as reference. Its
@@ -93,6 +104,7 @@ assert.equal(evaluateKrakenArray(pentagonWithReference, {num_channels: 5}).valid
   true, 'Five physical pentagon positions can include one dedicated reference');
 
 const fiveBearingPlusReference = clone(pentagonWithReference);
+fiveBearingPlusReference.capture.device.type = 'Cr8';
 fiveBearingPlusReference.capture.device.channel_count = 6;
 fiveBearingPlusReference.capture.device.surveillance_channels = [1, 2, 3, 4, 5];
 Object.assign(fiveBearingPlusReference.capture.device.array_geometry, {
@@ -103,7 +115,12 @@ Object.assign(fiveBearingPlusReference.capture.device.array_geometry, {
 });
 assert.equal(evaluateKrakenArray(fiveBearingPlusReference,
   {num_channels: 6}).valid, true,
-'Five bearing elements plus a distinct dedicated reference requires and accepts six channels');
+'Five bearing elements plus a distinct dedicated reference requires and accepts six channels on CR-8');
+const krakenSixBearingPlusReference = clone(fiveBearingPlusReference);
+krakenSixBearingPlusReference.capture.device.type = 'Kraken';
+assert.equal(evaluateKrakenArray(krakenSixBearingPlusReference,
+  {num_channels: 6}).valid, false,
+'Six-channel layout is rejected on 5-channel KrakenSDR');
 const impossibleFive = clone(fiveBearingPlusReference);
 impossibleFive.capture.device.channel_count = 5;
 assert.equal(evaluateKrakenArray(impossibleFive, {num_channels: 5}).valid, false);

@@ -40,6 +40,33 @@ private:
   uint32_t integrationCpis;
 
 public:
+  /// @brief Select training-window evaluation strategy for unmasked rows.
+  enum class TrainingMode {
+    /// Automatically choose exact shared rejection when profitable, else orderedTrainingSums.
+    autoSelect,
+    /// Always use the original full orderedTrainingSums reference path.
+    orderedReference,
+    /// Force exact shared-block lower-bound rejection (for testing/benchmarking).
+    sharedRejection
+  };
+
+  /// @brief Optional per-call work counters for benchmarking and verification.
+  struct Diagnostics {
+    uint64_t trainingAdditions = 0;
+    uint64_t cutsEvaluated = 0;
+    uint64_t cutsRejectedByBound = 0;
+    uint64_t cutsFallbackExact = 0;
+    uint64_t rowsUsedShared = 0;
+    uint64_t rowsUsedReference = 0;
+    uint32_t blockWidth = 0;
+  };
+
+private:
+  TrainingMode trainingMode = TrainingMode::autoSelect;
+  uint32_t sharedBlockWidth = 0;
+  Diagnostics* diagnostics = nullptr;
+
+public:
   struct Training { double sum = 0; uint32_t count = 0; };
   struct FixedTraining {
     std::vector<double> power;
@@ -97,10 +124,19 @@ public:
   double falseAlarmProbability() const { return pfa; }
   int32_t minimumDelay() const { return minDelay; }
   double minimumAbsDoppler() const { return minDoppler; }
+  void setTrainingMode(TrainingMode mode, uint32_t blockWidth = 0) {
+    trainingMode = mode;
+    sharedBlockWidth = blockWidth;
+  }
+  TrainingMode trainingModeSetting() const { return trainingMode; }
+  uint32_t sharedBlockWidthSetting() const { return sharedBlockWidth; }
+  void setDiagnostics(Diagnostics* value) { diagnostics = value; }
   std::unique_ptr<CfarDetector1D> forIntegration(uint32_t cpis,
       double trials = 1) const {
-    return std::make_unique<CfarDetector1D>(pfa / trials, nGuard, nTrain,
+    auto detector = std::make_unique<CfarDetector1D>(pfa / trials, nGuard, nTrain,
       minDelay, minDoppler, cpis);
+    detector->setTrainingMode(trainingMode, sharedBlockWidth);
+    return detector;
   }
   /// @brief Implement the 1D CFAR detector.
   /// @param x Ambiguity map data of IQ samples.

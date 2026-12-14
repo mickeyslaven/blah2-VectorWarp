@@ -445,10 +445,16 @@ function change(input, value, event = 'input') {
     change(window.document.querySelector('.geometry-preset-counts select'), '8', 'change');
     window.document.querySelector('.geometry-preset-grid button').click();
     assert.equal(window.document.querySelectorAll('.geometry-channel-map button').length, 8);
+    assert.equal(await window.validateActiveConfiguration(), false,
+      'KrakenSDR must reject an 8-channel layout');
+    assert.match(window.document.getElementById('config-message').textContent, /at most 5/);
+    change(window.document.querySelector('.geometry-preset-counts select'), '4', 'change');
+    window.document.querySelector('.geometry-preset-grid button').click();
+    assert.equal(window.document.querySelectorAll('.geometry-channel-map button').length, 4);
     assert.equal(await window.validateActiveConfiguration(), true,
       window.document.getElementById('config-message').textContent);
     await window.saveConfiguration();
-    assert.equal(saved.capture.device.channel_count, 8);
+    assert.equal(saved.capture.device.channel_count, 4);
     assert.equal(saved.process.data.cpi, .25, 'The one frame setting writes the processor CPI');
     change(query('process.performance.fft_threads').querySelector('select'), '2', 'change');
     assert.equal(await window.validateActiveConfiguration(), true);
@@ -462,6 +468,18 @@ function change(input, value, event = 'input') {
       assert.deepEqual(key.split('.').reduce((item, part) => item?.[part], saved), value,
         `Hidden compatibility setting ${key} must survive browser saves`);
     assert.equal(saved.capture.device.heimdall.control_port, 8092);
+    const savedKraken = clone(saved);
+    window.switchDevice('Cr8');
+    change(window.document.querySelector('.geometry-preset-counts select'), '8', 'change');
+    window.document.querySelector('.geometry-preset-grid button').click();
+    assert.equal(window.document.querySelectorAll('.geometry-channel-map button').length, 8);
+    assert.equal(await window.validateActiveConfiguration(), true,
+      'Dragon Labs CR-8 accepts 8-channel array layouts: ' +
+      window.document.getElementById('config-message').textContent);
+    await window.saveConfiguration();
+    assert.equal(saved.capture.device.type, 'Cr8');
+    assert.equal(saved.capture.device.channel_count, 8);
+    saved = savedKraken;
     window.switchDevice('RspDuo');
     assert.equal(query('capture.device.type').querySelector('select').selectedOptions[0].textContent,
       'SDRplay RSPduo');
@@ -521,12 +539,12 @@ function change(input, value, event = 'input') {
       for (const key of ['gain', 'gainReduction', 'gain_lna', 'gain_vga', 'serial', 'antenna', 'amp_enable']) {
         const field = query(`capture.device.${key}`);
         if (!field) continue;
-        if (profile.type === 'RspDuo' && key === 'serial') {
+        if ((profile.type === 'RspDuo' || profile.type === 'Cr8') && key === 'serial') {
           const serial = field.querySelector('input');
-          assert.equal(serial.value, '', 'An unselected RSPduo has no serial restriction');
-          assert.equal(serial.required, false, 'The serial is optional when one RSPduo is connected');
+          assert.equal(serial.value, '', `An unselected ${profile.type} has no serial restriction`);
+          assert.equal(serial.required, false, `The serial is optional when one ${profile.type} is connected`);
           assert.equal(field.querySelector('.array-inputs'), null,
-            'One RSPduo serial identifies the device containing both tuner roles');
+            `One ${profile.type} serial identifies the receiver unit`);
           continue;
         }
         assert.deepEqual([...field.querySelectorAll('.array-inputs label > span')].map(label => label.textContent),
@@ -535,7 +553,7 @@ function change(input, value, event = 'input') {
       }
       assert.equal(window.document.querySelectorAll('#settings-panel-capture .site-settings select').length, 2);
       assert.equal(window.document.querySelectorAll('#settings-panel-capture [data-site-action=add]').length, 2);
-      if (profile.type !== 'Kraken') assert.ok(query('process.reference_synthesis.mode'),
+      if (!['Kraken', 'Cr8'].includes(profile.type)) assert.ok(query('process.reference_synthesis.mode'),
         'Incompatible saved intent remains editable for explicit repair');
     }
       // A background revision check must not recreate a clean editor while an

@@ -265,7 +265,9 @@
       const annotations=[...orientationAnnotations,...(emptyMode?[{xref:'paper',yref:'paper',x:.5,y:.58,showarrow:false,align:'center',
         text:'<b>No aircraft positions available</b>',
         font:{size:distanceView?21:15,color:'#f3eee9'}}]:[])];
-      await Plotly.react('fusion-scope',traces,{uirevision:'vectorwarp-fusion-view',transition:{duration:0},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{color:'#f3eee9',size:distanceView?24:12},margin:plotMargins,...layout,annotations,showlegend:false},{responsive:true,displayModeBar:false});
+      // Omit transition. Plotly 2.20 can divide 0 ms by 0 ms on a range change
+      // and briefly redraw every aircraft against its default axes.
+      await Plotly.react('fusion-scope',traces,{uirevision:'vectorwarp-fusion-view',paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{color:'#f3eee9',size:distanceView?24:12},margin:plotMargins,...layout,annotations,showlegend:false},{responsive:true,displayModeBar:false});
       fusionPlot.querySelectorAll('.imagelayer image').forEach((image,index)=>{
         const value=displayedAircraft[index]; if(!value)return;
         image.style.pointerEvents='all';image.style.cursor='pointer';

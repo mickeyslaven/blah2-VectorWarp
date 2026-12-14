@@ -297,25 +297,40 @@ public:
     samples_ += values.size();
   }
 
+  bool front_is_intact_block(std::size_t count) const noexcept
+  {
+    return count != 0 && !blocks_.empty() &&
+      blocks_.front().first == 0 &&
+      blocks_.front().count == count &&
+      blocks_.front().data.size() == count;
+  }
+
   Transfer take(std::size_t count, std::vector<std::complex<float>>& result)
   {
     if (count > samples_)
       throw std::runtime_error("Pending float capture is shorter than one CPI");
-    if (count && blocks_.front().first == 0 &&
-        blocks_.front().count == count &&
-        blocks_.front().data.size() == count) {
+    if (front_is_intact_block(count)) {
       result.swap(blocks_.front().data);
       blocks_.pop_front();
       samples_ -= count;
       return {count, 0};
     }
     result.resize(count);
+    return take_into(count, result.data());
+  }
+
+  Transfer take_into(std::size_t count, std::complex<float>* destination)
+  {
+    if (count > samples_)
+      throw std::runtime_error("Pending float capture is shorter than one CPI");
+    if (count && !destination)
+      throw std::invalid_argument("Null destination for float capture assembly");
     std::size_t written = 0;
     while (written < count) {
       auto& block = blocks_.front();
       const auto copied = std::min(count - written, block.count);
       std::copy_n(block.data.data() + block.first, copied,
-        result.data() + written);
+        destination + written);
       block.first += copied;
       block.count -= copied;
       samples_ -= copied;
@@ -378,8 +393,12 @@ public:
   void prepare_reserve() { pool_->prepare_reserve(); }
   auto reserve_stats() const { return pool_->reserve_stats(); }
   void discard(std::size_t count) { queued_.discard(count); }
+  bool front_is_intact_block(std::size_t count) const noexcept
+  { return queued_.front_is_intact_block(count); }
   FloatCaptureBlockBatch::Transfer take(std::size_t count, std::vector<std::complex<float>>& result)
   { return queued_.take(count, result); }
+  FloatCaptureBlockBatch::Transfer take_into(std::size_t count, std::complex<float>* destination)
+  { return queued_.take_into(count, destination); }
 
   template<class Complex = std::complex<double>>
   std::deque<Complex> copy(std::size_t count) const

@@ -491,9 +491,9 @@ bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& re
     if (!doc.HasMember(item.first) || !doc[item.first].IsUint() || doc[item.first].GetUint() != item.second)
       fail("Recording acquisition RF dimensions differ from IQ header");
   const auto receiver = json_string(doc, "receiver");
-  if (receiver != "Kraken" && receiver != "Usrp" && receiver != "HackRF" && receiver != "RspDuo")
+  if (receiver != "Kraken" && receiver != "Cr8" && receiver != "Usrp" && receiver != "HackRF" && receiver != "RspDuo")
     fail("Recording acquisition receiver is unsupported");
-  if (receiver != "Kraken" && metadata.channels != 2)
+  if (receiver != "Kraken" && receiver != "Cr8" && metadata.channels != 2)
     fail("Recording acquisition receiver topology requires two input channels");
   const auto epoch = decimal(doc, "epoch"), first = decimal(doc, "firstSample"), end = decimal(doc, "endSample");
   if (end <= first || end - first != metadata.samples)

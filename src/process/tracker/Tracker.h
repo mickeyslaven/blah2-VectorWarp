@@ -265,7 +265,14 @@ public:
     uint64_t cell = 0;
     uint32_t endpointModel = 0;
     std::shared_ptr<const blah2::integration::CausalContinuationCohort> cohort;
+    // Fitted chirp-rate increment relative to prior (Hz/s), NOT the absolute rate.
     double residualDopplerRate = 0, residualFrequencyShift = 0;
+    // True ONLY when a genuine, identifiable coherent Doppler-rate fit occurred
+    // (never for constrained-zero model-0 or inherited/unidentifiable priors).
+    bool hasCoherentDopplerRate = false;
+    // Absolute fitted coherent Doppler rate on the reference lane (Hz/s),
+    // valid iff hasCoherentDopplerRate is true.
+    double coherentDopplerRateHzS = 0.0;
   };
   struct ContinuationSeed {
     std::string id;

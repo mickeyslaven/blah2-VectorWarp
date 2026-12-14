@@ -79,4 +79,5 @@ public:
   bool process(const PreparedReference& reference, IqData* surveillance);
   FilteredView filtered_view() const;
   ClutterMetrics last_metrics() const;
+  std::vector<std::complex<double>> last_weights() const;
 };

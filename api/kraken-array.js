@@ -143,11 +143,11 @@ function evaluateKrakenArray(config, liveStatus = null) {
   const device = config?.capture?.device || {};
   const geometry = device.array_geometry;
   const base = {
-    supported: device.type === 'Kraken', configured: geometry !== undefined,
+    supported: device.type === 'Kraken' || device.type === 'Cr8', configured: geometry !== undefined,
     experimental: true, trackerAllowed: false, bearingImplemented: false,
     relativeBearingEligible: false, worldBearingEligible: false,
     verification: {
-      channelCount: {authority: 'heimdall', state: 'unreported'},
+      channelCount: {authority: device.type === 'Cr8' ? 'libdlcr' : 'heimdall', state: 'unreported'},
       physicalAgreement: {authority: 'physical-survey-and-runtime-mapping', state: 'unverified'},
       statusFreshness: {state: 'unverified'},
       receiverSerials: {authority: 'operator', state: 'unverified'},
@@ -172,9 +172,12 @@ function evaluateKrakenArray(config, liveStatus = null) {
   }
 
   const count = device.channel_count;
+  const maxForReceiver = device.type === 'Kraken' ? 5 : ARRAY_CONTRACT.channelCount.max;
   if (!Number.isInteger(count) || count < ARRAY_CONTRACT.channelCount.min ||
-      count > ARRAY_CONTRACT.channelCount.max) {
-    issue('channel-count', 'error', 'Kraken channel_count must be an integer from 2 through 8.');
+      count > maxForReceiver) {
+    issue('channel-count', 'error', device.type === 'Kraken' ?
+      'KrakenSDR channel_count must be an integer from 2 through 5 (use Dragon Labs CR-8 for 8-channel arrays).' :
+      'Dragon Labs CR-8 channel_count must be an integer from 2 through 8.');
     return {...base, valid: false, state: 'invalid', mapping: []};
   }
   // Reject oversized containers before any traversal, copying, or allocation.

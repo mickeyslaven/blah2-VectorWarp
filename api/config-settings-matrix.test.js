@@ -184,12 +184,27 @@ try {
     'capture.replay.reference_mode', 'capture.replay.surveillance_channels',
     'capture.replay.reference_channels']);
   const krakenBase = receiverConfig('Kraken'); const kraken = clone(krakenBase);
-  kraken.capture.device.channel_count = 6; kraken.capture.device.reference_channel = 1;
-  kraken.capture.device.surveillance_channels = [0,2,3,4,5];
+  kraken.capture.device.channel_count = 4; kraken.capture.device.reference_channel = 1;
+  kraken.capture.device.surveillance_channels = [0,2,3];
   kraken.process.reference_synthesis = {...kraken.process.reference_synthesis, mode: 'dedicated', channels: [1]};
   kraken.process.performance = {...kraken.process.performance, acceleration: 'cpu', surveillance_workers: 2, fft_threads: 2};
   Object.assign(kraken.network.ports, {api: 3100, map: 3101, detection: 3102, track: 3103, timestamp: 3104, timing: 3105, iqdata: 3106});
   persistGroup('kraken-coherent-edit', krakenBase, kraken, ['capture.device.channel_count','capture.device.reference_channel','capture.device.surveillance_channels','process.reference_synthesis.mode','process.reference_synthesis.channels','process.performance.acceleration','process.performance.surveillance_workers','process.performance.fft_threads','network.ports.api','network.ports.map','network.ports.detection','network.ports.track','network.ports.timestamp','network.ports.timing','network.ports.iqdata']);
+  const krakenSix = clone(krakenBase);
+  krakenSix.capture.device.channel_count = 6;
+  krakenSix.capture.device.surveillance_channels = [0,1,2,3,4,5];
+  krakenSix.process.reference_synthesis = {...krakenSix.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0,1,2,3,4,5]};
+  assert.equal(validateConfig(krakenSix).valid, false, 'KrakenSDR must reject 6 channels');
+  rejected++;
+  const cr8Base = receiverConfig('Cr8'); const cr8 = clone(cr8Base);
+  cr8.capture.device.channel_count = 6; cr8.capture.device.reference_channel = 1;
+  cr8.capture.device.surveillance_channels = [0,2,3,4,5];
+  cr8.process.reference_synthesis = {...cr8.process.reference_synthesis, mode: 'dedicated', channels: [1]};
+  cr8.capture.device.cr8 = {clock_source: 'external', gain: 32, callback_buffer_samples: 65536};
+  persistGroup('cr8-coherent-edit', cr8Base, cr8, ['capture.device.channel_count','capture.device.reference_channel','capture.device.surveillance_channels','process.reference_synthesis.channels','capture.device.cr8.clock_source','capture.device.cr8.gain','capture.device.cr8.callback_buffer_samples']);
+  const cr8Stages = clone(cr8Base);
+  cr8Stages.capture.device.cr8 = {clock_source: 'internal', gain_lna: 8, gain_mixer: 9, gain_vga: 10};
+  persistGroup('cr8-stage-gains', cr8Base, cr8Stages, ['capture.device.cr8.gain_lna','capture.device.cr8.gain_mixer','capture.device.cr8.gain_vga']);
   const channelGains = clone(krakenBase);
   channelGains.capture.device.heimdall.gain = 18;
   channelGains.capture.device.heimdall.gain_control = 'fixed';
@@ -496,6 +511,81 @@ try {
     'process.detection.track_before_detect.phase_coherent_policy',
     'process.detection.track_before_detect.dyadic_expiry_observation'
   ]);
+  const lcmvBase = clone(measuredBaseline);
+  lcmvBase.process.performance.acceleration = 'cpu';
+  delete lcmvBase.process.tracker.beam_tolerance;
+  lcmvBase.process.detection.integration_cpis = 1;
+  lcmvBase.process.detection.integration_motion_bins = 0;
+  lcmvBase.process.detection.track_before_detect = {...lcmvBase.process.detection.track_before_detect,
+    enable: false, max_cpis: 8, motion_bins: 1};
+  const lcmv = clone(lcmvBase);
+  lcmv.process.surveillance_fusion.mode = 'lcmv_beam_bank';
+  lcmv.process.surveillance_fusion.guard_radius = 2;
+  lcmv.process.surveillance_fusion.training_radius = 4;
+  lcmv.process.surveillance_fusion.diagonal_loading = 0.05;
+  persistGroup('lcmv-beam-bank-tuning', lcmvBase, lcmv, [
+    'process.surveillance_fusion.guard_radius',
+    'process.surveillance_fusion.training_radius',
+    'process.surveillance_fusion.diagonal_loading'
+  ]);
+  const clutterBase = clone(krakenBase);
+  clutterBase.process.performance.acceleration = 'auto';
+  const clutterEdited = clone(clutterBase);
+  clutterEdited.process.clutter.atsc_remod_clutter_reference = 'auto';
+  clutterEdited.process.clutter.atsc_remod_blank_syncs = true;
+  clutterEdited.process.clutter.atsc_remod_whiten = true;
+  clutterEdited.process.clutter.atsc_remod_whitening_reg = 0.05;
+  clutterEdited.process.clutter.sparse_eca_cd = {
+    enable: true, min_lag: -10, max_lag: 200, max_lags: 8,
+    doppler_half_span_bins: 2, diagonal_loading: 0.02, min_ridge_to_median_ratio: 5
+  };
+  clutterEdited.process.clutter.ofdm_reference = {
+    enable: true, occupied_bandwidth_hz: 1500000, block_fft_size: 2048,
+    reciprocal_regularization: 0.05, max_spectral_boost_db: 6,
+    local_median_bandwidth_hz: 50000, equalize_reference_for_eca: true,
+    min_multipath_delay_bins: 4, max_multipath_delay_bins: 64,
+    eca_deconv_regularization: 0.05
+  };
+  persistGroup('clutter-conditioners', clutterBase, clutterEdited, [
+    'process.clutter.atsc_remod_clutter_reference',
+    'process.clutter.atsc_remod_blank_syncs',
+    'process.clutter.atsc_remod_whiten',
+    'process.clutter.atsc_remod_whitening_reg',
+    'process.clutter.sparse_eca_cd.enable',
+    'process.clutter.sparse_eca_cd.min_lag',
+    'process.clutter.sparse_eca_cd.max_lag',
+    'process.clutter.sparse_eca_cd.max_lags',
+    'process.clutter.sparse_eca_cd.doppler_half_span_bins',
+    'process.clutter.sparse_eca_cd.diagonal_loading',
+    'process.clutter.sparse_eca_cd.min_ridge_to_median_ratio',
+    'process.clutter.ofdm_reference.enable',
+    'process.clutter.ofdm_reference.occupied_bandwidth_hz',
+    'process.clutter.ofdm_reference.block_fft_size',
+    'process.clutter.ofdm_reference.reciprocal_regularization',
+    'process.clutter.ofdm_reference.max_spectral_boost_db',
+    'process.clutter.ofdm_reference.local_median_bandwidth_hz',
+    'process.clutter.ofdm_reference.equalize_reference_for_eca',
+    'process.clutter.ofdm_reference.min_multipath_delay_bins',
+    'process.clutter.ofdm_reference.max_multipath_delay_bins',
+    'process.clutter.ofdm_reference.eca_deconv_regularization'
+  ]);
+  const mccBase = clone(multiIlluminator);
+  const mccEdited = clone(mccBase);
+  mccEdited.process.multi_illuminator.multi_channel_coherent = {
+    enable: true, feed_tracker: true, causal_continuation_hybrid: true,
+    cross_lane_coherent: true, cross_lane_phase_steps: 4,
+    hybrid_segment_mode: '4x2_chirp', censor_degraded_cpis: false,
+    allow_sparse_gaps: false, per_segment_studentized: true,
+    prior_depth: 8, colocated_cueing: true, cross_tower_3d_cueing: true,
+    cross_tower_3d_pfa_fraction: 0.1, cross_tower_3d_gate_delay_km: 0.5,
+    cross_tower_3d_gate_doppler_hz: 5, integration_depth: 4,
+    co_location_radius_m: 150, minimum_pilot_coherence: 0.5,
+    minimum_prior_lane_snr_linear: 3, maximum_subthreshold_candidates: 64,
+    minimum_subthreshold_snr_linear: 2, max_scan_cells: 4096
+  };
+  persistGroup('multi-channel-coherent', mccBase, mccEdited,
+    Object.keys(mccEdited.process.multi_illuminator.multi_channel_coherent)
+      .map(key => `process.multi_illuminator.multi_channel_coherent.${key}`));
   const remaining = Object.keys(FIELD_RULES).filter(key => !FIELD_RULES[key].readOnly && !edited.has(key));
   assert.deepEqual(remaining, [], `editable fields lack a persisted valid non-default case: ${remaining.join(', ')}`);
   console.log(`Configuration inventory covered ${covered.size}/${Object.keys(FIELD_RULES).length}; validated ${rejected} invalid values; persisted non-default edits for all ${edited.size} editable fields (${changed} scalar plus grouped cases).`);

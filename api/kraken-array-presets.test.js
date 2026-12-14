@@ -41,8 +41,9 @@ for (const depth of [2, 4, 8]) {
   }
 }
 
+const cr8Base = require('./config-store').configurationForReceiver('Cr8');
 for (const preset of geometryUi.layoutPresets()) {
-  const config = clone(base);
+  const config = clone(preset.channels > 5 ? cr8Base : base);
   config.capture.device.channel_count = preset.channels;
   assert.equal(geometryUi.applyPreset(config, preset.id), true,
     `${preset.id} must materialize a real configuration`);

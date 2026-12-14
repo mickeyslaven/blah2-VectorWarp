@@ -13,16 +13,19 @@ namespace blah2::capture_topology {
 // algorithms consume these facts and an explicit physical-channel mapping.
 struct Adapter {
   bool coherent = false, variableChannels = false, appliedGains = false;
+  uint32_t maxChannels = 2;
 };
 inline Adapter adapter(const std::string& type) {
-  if (type == "Kraken") return {true, true, true};
-  if (type == "Usrp" || type == "RspDuo") return {true, false, false};
-  if (type == "HackRF") return {};
+  if (type == "Kraken") return {true, true, true, 5};
+  if (type == "Cr8") return {true, true, false, 8};
+  if (type == "Usrp" || type == "RspDuo") return {true, false, false, 2};
+  if (type == "HackRF") return {false, false, false, 2};
   throw std::invalid_argument("Unknown capture adapter topology");
 }
 
 struct Request {
   uint32_t channelCount = 2;
+  uint32_t maxChannels = 8;
   std::string referenceMode = "dedicated";
   std::optional<uint32_t> referenceChannel;
   std::optional<std::vector<uint32_t>> referenceChannels, surveillanceChannels;
@@ -35,7 +38,8 @@ struct Topology {
 };
 
 inline Topology resolve(const Request& request) {
-  if (request.channelCount < 2 || request.channelCount > 8 ||
+  const uint32_t ceiling = std::min<uint32_t>(8u, request.maxChannels);
+  if (request.channelCount < 2 || request.channelCount > ceiling ||
       (request.referenceMode != "dedicated" &&
        request.referenceMode != "array_eigenbeam"))
     throw std::invalid_argument("Invalid capture channel configuration");

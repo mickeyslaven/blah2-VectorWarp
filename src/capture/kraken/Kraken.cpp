@@ -39,7 +39,8 @@ Kraken::Kraken(std::string type, uint32_t fc, uint32_t fs,
     heimdallHost(heimdallHost), heimdallPort(heimdallPort)
 {
   if (channelCount == 0 || channelCount > MAX_CHANNELS)
-    throw std::invalid_argument("Kraken requires between one and eight channels");
+    throw std::invalid_argument(
+      "KrakenSDR requires between one and five channels (use Dragon Labs CR-8 for 8-channel capture)");
   if (fs != SUITE_SAMPLE_RATE)
     throw std::invalid_argument(
       "KrakenSDR Suite V2 requires capture.fs to be 2400000");

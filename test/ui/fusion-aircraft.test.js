@@ -71,7 +71,7 @@ assert.match(source,/Independent radar position/,'Fusion legend distinguishes in
 assert.match(source,/noRadarEvidence = unavailable && counts\.detected \+ counts\.tracked \+ counts\.radar === 0/,
   'A missing independent position solve cannot hide live detection and tracking evidence');
 assert.match(source,/hypothesesToggle\.checked \? envelopeCandidates\.map/,'diagnostics require explicit opt-in');
-assert.match(source,/transition:\{duration:0\}/);
+assert.doesNotMatch(source,/\btransition\s*:/,'omit Plotly axis interpolation on live Fusion refreshes');
 assert.match(fs.readFileSync(path.join(__dirname,'../../html/lib/blah2.css'),'utf8'),/prefers-reduced-motion:reduce/);
 const index = fs.readFileSync(path.join(__dirname,'../../html/index.html'),'utf8');
 assert.match(index, /Detection<\/span>.*Radar track<\/span>.*Coasting<\/span>.*ADS-B position<\/span>.*Remote ID<\/span>/,

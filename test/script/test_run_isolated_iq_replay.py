@@ -550,8 +550,13 @@ class GpuArtifactBinding(unittest.TestCase):
         temporal[3].update(abi=2, factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         temporal[4].update(factory="blah2_gpu_create_temporal", workerMode="--temporal-v1")
         result = self.validate(resident + temporal)
-        self.assertEqual([item["abi"] for item in result["loaded"]], [21, 2])
+        self.assertEqual([item["abi"] for item in result["loaded"]], [22, 2])
         self.assertEqual(result["loaded"][0]["module"], result["loaded"][1]["module"])
+        shared_source = artifact_events(self.binding, worker=987657, role="resident")
+        shared_source[3].update(abi=22, factory="blah2_gpu_create_shared_source", workerMode="--resident-source-v1")
+        shared_source[4].update(factory="blah2_gpu_create_shared_source", workerMode="--resident-source-v1")
+        shared_result = self.validate(resident + temporal + shared_source)
+        self.assertEqual([item["abi"] for item in shared_result["loaded"]], [22, 2, 22])
         for field, value in (("abi", 20), ("factory", "blah2_gpu_create_resident"),
                              ("workerMode", "--resident-v5"), ("factory", None)):
             broken = copy.deepcopy(temporal)
@@ -582,8 +587,9 @@ class GpuArtifactBinding(unittest.TestCase):
     def test_resident_binding_matches_native_module_abi(self):
         header = (Path(__file__).parents[2] / "src/process/ambiguity/GpuResidentBackend.h").read_text()
         for namespace, factory in (("resident", "blah2_gpu_create_resident"),
+                                   ("resident", "blah2_gpu_create_shared_source"),
                                    ("temporal_gpu", "blah2_gpu_create_temporal")):
-            with self.subTest(namespace=namespace):
+            with self.subTest(namespace=namespace, factory=factory):
                 match = re.search(rf"namespace blah2::{namespace}\s*\{{.*?constexpr unsigned moduleAbi\s*=\s*(\d+)\s*;",
                                   header, re.DOTALL)
                 self.assertIsNotNone(match)
@@ -601,11 +607,15 @@ class GpuArtifactBinding(unittest.TestCase):
 
     def test_stale_resident_and_temporal_module_abis_are_rejected(self):
         for factory, mode, abi in (("blah2_gpu_create_resident", "--resident-v5", 18),
+                                   ("blah2_gpu_create_resident", "--resident-v5", 21),
+                                   ("blah2_gpu_create_resident", "--resident-v5", 23),
+                                   ("blah2_gpu_create_shared_source", "--resident-source-v1", 21),
+                                   ("blah2_gpu_create_shared_source", "--resident-source-v1", 23),
                                    ("blah2_gpu_create_temporal", "--temporal-v1", 1)):
             events = artifact_events(self.binding, role="resident")
             events[3].update(abi=abi, factory=factory, workerMode=mode)
             events[4].update(factory=factory, workerMode=mode)
-            with self.subTest(factory=factory), self.assertRaisesRegex(ValueError, "unexpected module"):
+            with self.subTest(factory=factory, abi=abi), self.assertRaisesRegex(ValueError, "unexpected module"):
                 self.validate(events)
 
     def test_module_and_worker_replacement_are_rejected(self):

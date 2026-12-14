@@ -1538,3 +1538,345 @@ TEST_CASE("Coasting predictions do not become measured associations", "[tracker]
   CHECK(tracks->get_nAssociated(0) == 1);
   CHECK(tracks->get_nUpdates(0) == 3);
 }
+
+TEST_CASE("Coherent continuation fine Doppler and chirp feedback locks turning track acceleration",
+  "[tracker][causal-continuation][coherent-feedback]")
+{
+  using Cohort = blah2::integration::CausalContinuationCohort;
+  constexpr double cpi = 0.5;
+  constexpr double rangeRes = 299792458.0 / 6144000.0;
+  constexpr double lambda = 299792458.0 / 509000000.0;
+  constexpr double d0 = 100.0;
+  constexpr double f0 = 100.0;
+  constexpr double trueChirpHzS = -1.85;
+  constexpr double coarseBiasHz = 1.2;
+
+  const auto trueDopplerAt = [&](double tSec) {
+    return f0 + trueChirpHzS * tSec;
+  };
+  const auto trueDelayAt = [&](double tSec) {
+    return d0 - lambda * (f0 * tSec + 0.5 * trueChirpHzS * tSec * tSec) / rangeRes;
+  };
+  const auto makeOrdinary = [&](uint64_t seq, double delay, double doppler) {
+    Detection det(delay, doppler, 12.0);
+    auto ev = sourceEvidence(9, seq, 1);
+    ev.bank = 0;
+    det.set_evidence({ev});
+    return det;
+  };
+  const auto makeContinuation = [&](const std::string& id, double delay, double doppler,
+                                    bool hasChirp, double chirpHzS) {
+    Detection measured(delay, doppler, 14.0);
+    auto ev = sourceEvidence(9, 4, 2);
+    ev.bank = 5;
+    measured.set_evidence({ev});
+    auto cohort = std::make_shared<Cohort>();
+    cohort->epoch = 9;
+    cohort->frozenSequence = 2;
+    cohort->plannedTrackIds = {id};
+    cohort->spanSamples = cohort->hopSamples = 10;
+    cohort->familyPfa = 0.01 / 4.0;
+    cohort->reserve();
+    Tracker::Continuation cont{measured, 2, 2500, 0, 0, 1, cohort,
+      chirpHzS, 0.0, hasChirp, chirpHzS};
+    return cont;
+  };
+
+  Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
+
+  const auto runScenario = [&](bool hasChirp, double chirpHzS) {
+    Tracker tracker(2, 17, 16, cpi, 10.0, rangeRes, lambda, 7.0, true);
+    auto det1 = makeOrdinary(1, trueDelayAt(0.0), trueDopplerAt(0.0));
+    REQUIRE(tracker.process(&det1, 1000)->get_n() == 1);
+    // CPI 2 coarse 2 Hz bin centroid is biased by +1.2 Hz relative to true Doppler.
+    auto det2 = makeOrdinary(2, trueDelayAt(0.5), trueDopplerAt(0.5) + coarseBiasHz);
+    auto confirmed = tracker.process(&det2, 1500);
+    REQUIRE(confirmed->get_n() == 1);
+    REQUIRE(confirmed->get_state(0) == "ACTIVE");
+    REQUIRE(tracker.continuationSeeds().size() == 1);
+
+    // CPI 3 misses ordinary detection -> track coasts.
+    REQUIRE(tracker.process(&empty, 2000)->get_state(0) == "COASTING");
+
+    // CPI 4 consumes disjoint depth-2 continuation at exact fine Doppler/delay.
+    auto recovered = tracker.process(&empty, 2500, [&](const std::string& id) {
+      return std::vector<Tracker::Continuation>{
+        makeContinuation(id, trueDelayAt(1.5), trueDopplerAt(1.5), hasChirp, chirpHzS)};
+    });
+    REQUIRE(recovered->get_n() == 1);
+    REQUIRE(recovered->get_state(0) == "ACTIVE");
+    REQUIRE(recovered->get_current_source(0) == Track::Source::detector);
+    REQUIRE(tracker.consumedContinuations().size() == 1);
+    return std::make_pair(std::move(tracker), std::move(recovered));
+  };
+
+  const double expectedNextDoppler = trueDopplerAt(2.0); // 96.30 Hz
+  // Legacy finite difference against biased CPI 2 centroid over 1.0 s elapsed time:
+  // (f_true(1.5) - (f_true(0.5) + 1.2)) / 1.0 = -1.85 - 1.2 = -3.05 Hz/s.
+  const double expectedLegacyAcc = (trueDopplerAt(1.5) - (trueDopplerAt(0.5) + coarseBiasHz)) / 1.0;
+
+  SECTION("Legacy continuation without coherent chirp flag preserves finite-difference acceleration") {
+    auto [tracker, recovered] = runScenario(false, trueChirpHzS);
+    CHECK_THAT(recovered->get_acceleration(0), Catch::Matchers::WithinAbs(expectedLegacyAcc, 1e-9));
+    auto predicted = tracker.predict(recovered->get_current(0), recovered->get_acceleration(0), cpi);
+    CHECK(std::abs(predicted.get_doppler().front() - expectedNextDoppler) > 0.5);
+
+    auto coasted = tracker.process(&empty, 3000);
+    REQUIRE(coasted->get_n() == 1);
+    CHECK(std::abs(coasted->get_current(0).get_doppler().front() - expectedNextDoppler) > 0.5);
+  }
+
+  SECTION("Coherent chirp feedback locks exact chirp rate and predicts next CPI within 0.02 Hz") {
+    auto [tracker, recovered] = runScenario(true, trueChirpHzS);
+    CHECK_THAT(recovered->get_acceleration(0), Catch::Matchers::WithinAbs(trueChirpHzS, 1e-9));
+    CHECK_THAT(recovered->get_current(0).get_doppler().front(),
+      Catch::Matchers::WithinAbs(trueDopplerAt(1.5), 1e-9));
+
+    auto predicted = tracker.predict(recovered->get_current(0), recovered->get_acceleration(0), cpi);
+    CHECK(std::abs(predicted.get_doppler().front() - expectedNextDoppler) < 0.02);
+
+    // Subsequent ordinary refresh at CPI 5 keeps fine-Doppler continuity into continuationSeeds().
+    auto det5 = makeOrdinary(5, trueDelayAt(2.0), expectedNextDoppler);
+    auto refreshed = tracker.process(&det5, 3000);
+    REQUIRE(refreshed->get_n() == 1);
+    const auto seeds = tracker.continuationSeeds();
+    REQUIRE(seeds.size() == 1);
+    CHECK_THAT(seeds.front().doppler, Catch::Matchers::WithinAbs(expectedNextDoppler, 1e-9));
+    CHECK_THAT(seeds.front().acceleration, Catch::Matchers::WithinAbs(trueChirpHzS, 1e-9));
+    const double predictedCpi6Doppler = seeds.front().doppler + seeds.front().acceleration * cpi;
+    CHECK(std::abs(predictedCpi6Doppler - trueDopplerAt(2.5)) < 0.02);
+  }
+
+  SECTION("Coherent chirp feedback clamps extreme values and falls back on non-finite input") {
+    auto [clampedPosTracker, clampedPos] = runScenario(true, 42.0);
+    (void)clampedPosTracker;
+    CHECK_THAT(clampedPos->get_acceleration(0), Catch::Matchers::WithinAbs(25.0, 1e-9));
+
+    auto [clampedNegTracker, clampedNeg] = runScenario(true, -42.0);
+    (void)clampedNegTracker;
+    CHECK_THAT(clampedNeg->get_acceleration(0), Catch::Matchers::WithinAbs(-25.0, 1e-9));
+
+    auto [nanTracker, nanRec] = runScenario(true, std::numeric_limits<double>::quiet_NaN());
+    (void)nanTracker;
+    CHECK_THAT(nanRec->get_acceleration(0), Catch::Matchers::WithinAbs(expectedLegacyAcc, 1e-9));
+  }
+}
+
+TEST_CASE("Model-0 constant-frequency continuation never overwrites track acceleration with zero",
+  "[tracker][causal-continuation][rate-provenance]")
+{
+  using Cohort = blah2::integration::CausalContinuationCohort;
+  constexpr double cpi = 0.5;
+  constexpr double rangeRes = 299792458.0 / 6144000.0;
+  constexpr double lambda = 299792458.0 / 509000000.0;
+  constexpr double d0 = 100.0;
+  // Exact Astra #5 counterexample: previous acceleration +4 Hz/s, 0.5 s CPI,
+  // Doppler moves 38 -> 40 -> 42 Hz, next prediction must be 44 Hz (NOT 42 Hz).
+  const auto delayAt = [&](double tSec) {
+    return d0 - lambda * (38.0 * tSec + 0.5 * 4.0 * tSec * tSec) / rangeRes;
+  };
+  const auto makeOrdinary = [&](uint64_t seq, double delay, double doppler) {
+    Detection det(delay, doppler, 12.0);
+    auto ev = sourceEvidence(7, seq, 1);
+    ev.bank = 0;
+    det.set_evidence({ev});
+    return det;
+  };
+
+  auto setupTracker = [&]() {
+    Tracker tracker(2, 17, 16, cpi, 10.0, rangeRes, lambda, 7.0, true);
+    auto det1 = makeOrdinary(1, delayAt(0.0), 38.0);
+    REQUIRE(tracker.process(&det1, 1000)->get_n() == 1);
+    auto det2 = makeOrdinary(2, delayAt(0.5), 40.0);
+    auto confirmed = tracker.process(&det2, 1500);
+    REQUIRE(confirmed->get_n() == 1);
+    REQUIRE(confirmed->get_state(0) == "ACTIVE");
+    REQUIRE_THAT(confirmed->get_acceleration(0), Catch::Matchers::WithinAbs(4.0, 1e-9));
+    return tracker;
+  };
+
+  Detection empty(std::vector<double>{}, std::vector<double>{}, std::vector<double>{});
+
+  SECTION("Admitted model-0 constant-frequency token preserves +4 Hz/s and predicts 44 Hz") {
+    auto tracker = setupTracker();
+    auto recovered = tracker.process(&empty, 2000, [&](const std::string& id) {
+      Detection meas(delayAt(1.0), 42.0, 14.0);
+      auto ev = sourceEvidence(7, 3, 2);
+      ev.bank = 5;
+      meas.set_evidence({ev});
+      auto cohort = std::make_shared<Cohort>();
+      cohort->epoch = 7;
+      cohort->frozenSequence = 1;
+      cohort->plannedTrackIds = {id};
+      cohort->spanSamples = cohort->hopSamples = 10;
+      cohort->familyPfa = 0.01 / 4.0;
+      cohort->reserve();
+      // Model 0 constrained-zero: residualDopplerRate=0, hasCoherentDopplerRate=false, coherentDopplerRateHzS=0.
+      Tracker::Continuation cont{meas, 1, 2000, 0, 0, 0, cohort, 0.0, 0.0, false, 0.0};
+      return std::vector<Tracker::Continuation>{cont};
+    });
+    REQUIRE(recovered->get_n() == 1);
+    REQUIRE(tracker.consumedContinuations().size() == 1);
+    CHECK_THAT(recovered->get_acceleration(0), Catch::Matchers::WithinAbs(4.0, 1e-9));
+    auto nextPred = tracker.predict(recovered->get_current(0), recovered->get_acceleration(0), cpi);
+    CHECK_THAT(nextPred.get_doppler().front(), Catch::Matchers::WithinAbs(44.0, 1e-9));
+  }
+
+  SECTION("Genuine MeasuredFit token separates +0.25 Hz/s residual increment from +4.25 Hz/s absolute rate") {
+    auto tracker = setupTracker();
+    auto recovered = tracker.process(&empty, 2000, [&](const std::string& id) {
+      Detection meas(delayAt(1.0), 42.0, 14.0);
+      auto ev = sourceEvidence(7, 3, 2);
+      ev.bank = 5;
+      meas.set_evidence({ev});
+      auto cohort = std::make_shared<Cohort>();
+      cohort->epoch = 7;
+      cohort->frozenSequence = 1;
+      cohort->plannedTrackIds = {id};
+      cohort->spanSamples = cohort->hopSamples = 10;
+      cohort->familyPfa = 0.01 / 4.0;
+      cohort->reserve();
+      // Residual increment +0.25 Hz/s, absolute fitted rate +4.25 Hz/s.
+      Tracker::Continuation cont{meas, 1, 2000, 0, 0, 1, cohort, 0.25, 0.0, true, 4.25};
+      return std::vector<Tracker::Continuation>{cont};
+    });
+    REQUIRE(recovered->get_n() == 1);
+    REQUIRE(tracker.consumedContinuations().size() == 1);
+    CHECK_THAT(tracker.consumedContinuations().front().residualDopplerRate,
+      Catch::Matchers::WithinAbs(0.25, 1e-9));
+    CHECK_THAT(recovered->get_acceleration(0), Catch::Matchers::WithinAbs(4.25, 1e-9));
+    auto nextPred = tracker.predict(recovered->get_current(0), recovered->get_acceleration(0), cpi);
+    CHECK_THAT(nextPred.get_doppler().front(), Catch::Matchers::WithinAbs(44.125, 1e-9));
+  }
+
+  SECTION("Sparse interior-censored coherent continuation support is admitted while non-descending support is rejected") {
+    Tracker tracker(1, 17, 16, 1.0, 0.0, 100.0, 2.0);
+    auto seed = Detection(10.0, 0.0, 20.0);
+    auto seedEv = sourceEvidence(9, 8, 1);
+    seedEv.bank = 0;
+    seed.set_evidence({seedEv});
+    auto t0 = tracker.process(&seed, 8000);
+    REQUIRE(t0->get_n() == 1);
+    const std::string tid = t0->get_id(0);
+
+    // Nominal depth-8 (bank=7) token frozen at 8, due at 16, with CPI 13 censored:
+    // contributing sequences = {16, 15, 14, 12, 11, 10, 9} (depth=7, strictly descending, age 0 present).
+    Detection::Evidence sparseEv{};
+    sparseEv.epoch = 9;
+    sparseEv.newestSequence = 16;
+    sparseEv.depth = 7;
+    sparseEv.bank = 7;
+    sparseEv.sequences = {16, 15, 14, 12, 11, 10, 9, 0};
+
+    auto cohort = std::make_shared<Cohort>();
+    cohort->epoch = 9;
+    cohort->frozenSequence = 8;
+    cohort->plannedTrackIds = {tid};
+    cohort->spanSamples = cohort->hopSamples = 10;
+    cohort->familyPfa = 0.01 / 4.0;
+    cohort->reserve();
+
+    // First verify non-descending / fabricated duplicate sequences are rejected.
+    auto badEv = sparseEv;
+    badEv.sequences[3] = 14; // non-descending duplicate
+    Detection badMeas(10.0, 0.0, 20.0);
+    badMeas.set_evidence({badEv});
+    Tracker::Continuation badCont{badMeas, 8, 16000, 0, 0, 0, cohort};
+    auto rejected = tracker.process(&empty, 16000, [&](const std::string&) {
+      return std::vector<Tracker::Continuation>{badCont};
+    });
+    CHECK(tracker.consumedContinuations().empty());
+    CHECK(rejected->get_current_source(0) == Track::Source::prediction);
+
+    // Now admit genuine sparse support with age-0 active at seq 16.
+    Detection goodMeas(10.0, 0.0, 20.0);
+    goodMeas.set_evidence({sparseEv});
+    Tracker::Continuation goodCont{goodMeas, 8, 17000, 0, 0, 0, cohort};
+    auto admitted = tracker.process(&empty, 17000, [&](const std::string&) {
+      return std::vector<Tracker::Continuation>{goodCont};
+    });
+    REQUIRE(tracker.consumedContinuations().size() == 1);
+    CHECK(tracker.consumedContinuations().front().evidence.depth == 7);
+    CHECK(tracker.consumedContinuations().front().evidence.sequences[6] == 9);
+    CHECK(tracker.frame_diagnostics().independentCredits == 1);
+    CHECK(admitted->get_current_source(0) == Track::Source::detector);
+  }
+}
+
+TEST_CASE("Bank-aware sparse evidence validator is shared across Detection, Tracker, and JSON serialization",
+  "[tracker][lineage][recheck-4]")
+{
+  // Bank-7 sparse [18,17,15,14,13,12,11] (CPI 16 censored, depth=7, trailing slot zero).
+  Detection::Evidence sparse{};
+  sparse.epoch = 5;
+  sparse.newestSequence = 18;
+  sparse.depth = 7;
+  sparse.bank = 7;
+  sparse.sequences = {18, 17, 15, 14, 13, 12, 11, 0};
+
+  REQUIRE(Detection::valid_evidence(sparse));
+
+  // Verify to_json and to_json_km emit non-null JSON with exact 7 sparse support sequences.
+  Detection det(42.0, 15.0, 14.5);
+  det.set_evidence({sparse});
+  det.set_evidence_identity(5, 18);
+
+  const std::string jsonStr = det.to_json(18000);
+  rapidjson::Document doc;
+  doc.Parse(jsonStr.c_str());
+  REQUIRE_FALSE(doc.HasParseError());
+  REQUIRE(doc.HasMember("evidence"));
+  REQUIRE(doc["evidence"].IsArray());
+  REQUIRE(doc["evidence"].Size() == 1);
+  REQUIRE(doc["evidence"][0].IsObject());
+  CHECK(std::string(doc["evidence"][0]["kind"].GetString()) == "phase_coherent");
+  CHECK(doc["evidence"][0]["cpis"].GetUint() == 7u);
+  CHECK(doc["evidence"][0]["bank"].GetUint() == 7u);
+  REQUIRE(doc["evidence"][0]["support_sequences_exact"].IsArray());
+  REQUIRE(doc["evidence"][0]["support_sequences_exact"].Size() == 7);
+  const std::array<const char*, 7> expectedSeqs{"18", "17", "15", "14", "13", "12", "11"};
+  for (rapidjson::SizeType i = 0; i < 7; ++i)
+    CHECK(std::string(doc["evidence"][0]["support_sequences_exact"][i].GetString()) == expectedSeqs[i]);
+
+  const std::string kmStr = det.to_json_km(18000, 1000000u);
+  rapidjson::Document kmDoc;
+  kmDoc.Parse(kmStr.c_str());
+  REQUIRE_FALSE(kmDoc.HasParseError());
+  REQUIRE(kmDoc["evidence"][0].IsObject());
+  CHECK(kmDoc["evidence"][0]["cpis"].GetUint() == 7u);
+
+  // Verify to_calibration_evidence_json does NOT throw and preserves exact sparse lineage.
+  std::string calStr;
+  REQUIRE_NOTHROW(calStr = det.to_calibration_evidence_json(18000));
+  rapidjson::Document calDoc;
+  calDoc.Parse(calStr.c_str());
+  REQUIRE_FALSE(calDoc.HasParseError());
+  REQUIRE(calDoc["candidates"][0]["depth"].GetUint() == 7u);
+  REQUIRE(calDoc["candidates"][0]["support_sequences_exact"].Size() == 7);
+  for (rapidjson::SizeType i = 0; i < 7; ++i)
+    CHECK(std::string(calDoc["candidates"][0]["support_sequences_exact"][i].GetString()) == expectedSeqs[i]);
+
+  // Trailing non-zero element after depth must be rejected.
+  auto badTrailing = sparse;
+  badTrailing.sequences[7] = 10;
+  CHECK_FALSE(Detection::valid_evidence(badTrailing));
+  Detection badDet(42.0, 15.0, 14.5);
+  badDet.set_evidence({badTrailing});
+  CHECK_THROWS_AS(badDet.to_calibration_evidence_json(18000), std::invalid_argument);
+
+  // Bank < 5 (ordinary / temporal power TBD) must STILL reject interior gaps and non-power-of-two depth.
+  auto badPowerGap = sparse;
+  badPowerGap.bank = 2;
+  badPowerGap.depth = 4;
+  badPowerGap.sequences = {18, 17, 15, 14, 0, 0, 0, 0};
+  CHECK_FALSE(Detection::valid_evidence(badPowerGap));
+
+  auto badPowerDepth = sparse;
+  badPowerDepth.bank = 2;
+  CHECK_FALSE(Detection::valid_evidence(badPowerDepth));
+
+  // Coherent reinforcement remains strict (requires full nominal depth 8 for bank 7).
+  auto primary = sourceEvidence(5, 18, 1);
+  primary.bank = 0;
+  CHECK_FALSE(Detection::reinforce_current(primary, sparse, 2.0, 1, 2, 0, 0));
+}

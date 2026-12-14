@@ -1,4 +1,1294 @@
 {
+  "schema_version": 2,
+  "snapshot": {
+    "exclusions": {
+      "api/package-lock.json": {
+        "kind": "generated_lockfile",
+        "purpose": "npm generated dependency resolution; package.json dependencies are inventoried separately"
+      },
+      "html/lib/maplibre-gl-6.16.0/maplibre-gl-worker.mjs": {
+        "kind": "third_party_minified",
+        "purpose": "MapLibre GL JS 6.16.0 worker; sibling LICENSE.txt and embedded upstream license URL",
+        "sha256": "0bf06492bdb7ba3d4132b78e435621bfba60d5250967991c02b1a73affea8cd5"
+      },
+      "html/lib/maplibre-gl-6.16.0/maplibre-gl.css": {
+        "kind": "third_party_minified",
+        "purpose": "MapLibre GL JS 6.16.0 upstream browser styles; sibling LICENSE.txt",
+        "sha256": "a90798a1953017790e590f7e1bd35ff103a8a4263972cb47290b78adf86f8c20"
+      },
+      "html/lib/maplibre-gl-6.16.0/maplibre-gl.mjs": {
+        "kind": "third_party_minified",
+        "purpose": "MapLibre GL JS 6.16.0; sibling LICENSE.txt and embedded upstream license URL",
+        "sha256": "fbbdf8ddd9a48e49059a4be6795a4f214a711314bb5809f72d3730b48e7897e3"
+      },
+      "html/lib/plotly-2.20.0.min.js": {
+        "kind": "third_party_minified",
+        "purpose": "html/lib/README.md; Plotly 2.20.0 licensed upstream browser bundle",
+        "sha256": "d908ccb86ab3c39f41a0196ca0d59ed4e54e76885bb32904a8c937aec963f394"
+      },
+      "test/browser/package-lock.json": {
+        "kind": "generated_lockfile",
+        "purpose": "npm generated dependency resolution; package.json dependencies are inventoried separately"
+      }
+    },
+    "metrics": {
+      "configuration:config/config.yml": 1,
+      "configuration:config/kraken-macos-sources.json": 1,
+      "configuration:config/receiver-software.json": 1,
+      "dependency:api/package.json:dependencies:express": 1,
+      "dependency:api/package.json:dependencies:js-yaml": 1,
+      "dependency:api/package.json:devDependencies:jsdom": 1,
+      "dependency:lib/vcpkg-kraken.json:dependencies:asio": 1,
+      "dependency:lib/vcpkg-kraken.json:dependencies:catch2": 1,
+      "dependency:lib/vcpkg-kraken.json:dependencies:cpp-httplib": 1,
+      "dependency:lib/vcpkg-kraken.json:dependencies:rapidjson": 1,
+      "dependency:lib/vcpkg-kraken.json:dependencies:ryml": 1,
+      "dependency:lib/vcpkg.json:dependencies:asio": 1,
+      "dependency:lib/vcpkg.json:dependencies:catch2": 1,
+      "dependency:lib/vcpkg.json:dependencies:cpp-httplib": 1,
+      "dependency:lib/vcpkg.json:dependencies:rapidjson": 1,
+      "dependency:lib/vcpkg.json:dependencies:ryml": 1,
+      "dependency:test/browser/package.json:devDependencies:playwright": 1,
+      "files:.github": 11,
+      "files:Formula": 2,
+      "files:api": 107,
+      "files:cmake": 13,
+      "files:config": 3,
+      "files:contrib": 20,
+      "files:core": 12,
+      "files:html": 47,
+      "files:lib": 2,
+      "files:oprs": 7,
+      "files:packaging": 18,
+      "files:root": 2,
+      "files:schemas": 5,
+      "files:script": 108,
+      "files:services": 5,
+      "files:src": 218,
+      "files:tools": 11,
+      "lines:.github": 2669,
+      "lines:Formula": 170,
+      "lines:api": 28204,
+      "lines:cmake": 1225,
+      "lines:config": 357,
+      "lines:contrib": 344,
+      "lines:core": 6857,
+      "lines:html": 14198,
+      "lines:lib": 38,
+      "lines:oprs": 776,
+      "lines:packaging": 1579,
+      "lines:root": 704,
+      "lines:schemas": 5,
+      "lines:script": 26768,
+      "lines:services": 667,
+      "lines:src": 43578,
+      "lines:tools": 1889,
+      "manifest:api/package.json": 1,
+      "manifest:lib/vcpkg-kraken.json": 1,
+      "manifest:lib/vcpkg.json": 1,
+      "manifest:services/report-relay/package.json": 1,
+      "manifest:test/browser/package.json": 1,
+      "oversized_bytes:api/server.js": 158908,
+      "oversized_bytes:html/js/config_ui.js": 243201,
+      "oversized_bytes:html/js/insights.js": 199664,
+      "oversized_bytes:html/lib/blah2.css": 159490,
+      "oversized_bytes:script/patches/heimdall-v2-macos.patch": 156292,
+      "oversized_bytes:src/blah2.cpp": 238691,
+      "oversized_lines:api/config-manager.js": 1970,
+      "oversized_lines:api/evidence-statistics.js": 2075,
+      "oversized_lines:api/server.js": 2867,
+      "oversized_lines:core/VulkanBackend.private.cpp": 1651,
+      "oversized_lines:html/js/common.js": 1964,
+      "oversized_lines:html/js/config_ui.js": 4061,
+      "oversized_lines:html/js/insights.js": 2645,
+      "oversized_lines:script/patches/heimdall-v2-macos.patch": 3081,
+      "oversized_lines:src/blah2.cpp": 4321,
+      "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": 1711,
+      "processing_directory:src/process/ambiguity": 1,
+      "processing_directory:src/process/analysis": 1,
+      "processing_directory:src/process/clutter": 1,
+      "processing_directory:src/process/clutter/gpu": 1,
+      "processing_directory:src/process/conditioning": 1,
+      "processing_directory:src/process/detection": 1,
+      "processing_directory:src/process/fusion": 1,
+      "processing_directory:src/process/integration": 1,
+      "processing_directory:src/process/meta": 1,
+      "processing_directory:src/process/pipeline": 1,
+      "processing_directory:src/process/spectrum": 1,
+      "processing_directory:src/process/tracker": 1,
+      "processing_directory:src/process/utility": 1
+    },
+    "purpose": "Initial current-tree production debt, 2026-11-17. Tests, qualification/evidence, documentation and examples do not offset production size. Append exact reviewed adjustments; do not regenerate this snapshot."
+  },
+  "context_snapshot": {
+    "metrics": {
+      "context_characters:build-integration": 104284,
+      "context_characters:build-integration/contracts": 1392484,
+      "context_characters:build-release": 703664,
+      "context_characters:build-release/contracts": 441726,
+      "context_characters:canonical-data": 145100,
+      "context_characters:canonical-data/contracts": 1064,
+      "context_characters:capture-recording": 222794,
+      "context_characters:capture-recording/contracts": 30701,
+      "context_characters:configuration-data": 20617,
+      "context_characters:configuration-data/contracts": 0,
+      "context_characters:configuration-policy": 184810,
+      "context_characters:configuration-policy/contracts": 151861,
+      "context_characters:evidence-api": 325976,
+      "context_characters:evidence-api/contracts": 107866,
+      "context_characters:geolocation-api": 257729,
+      "context_characters:geolocation-api/contracts": 135999,
+      "context_characters:ingress-hackrf": 25278,
+      "context_characters:ingress-hackrf/contracts": 14173,
+      "context_characters:ingress-kraken": 71858,
+      "context_characters:ingress-kraken/contracts": 30990,
+      "context_characters:ingress-rspduo": 59496,
+      "context_characters:ingress-rspduo/contracts": 20358,
+      "context_characters:ingress-usrp": 50545,
+      "context_characters:ingress-usrp/contracts": 28707,
+      "context_characters:installation": 180431,
+      "context_characters:installation/contracts": 262566,
+      "context_characters:native-ambiguity": 600508,
+      "context_characters:native-ambiguity/contracts": 136186,
+      "context_characters:native-analysis": 103704,
+      "context_characters:native-analysis/contracts": 81336,
+      "context_characters:native-clutter": 45027,
+      "context_characters:native-clutter/contracts": 9507,
+      "context_characters:native-conditioning": 81464,
+      "context_characters:native-conditioning/contracts": 23963,
+      "context_characters:native-detection": 69605,
+      "context_characters:native-detection/contracts": 35944,
+      "context_characters:native-fusion": 14033,
+      "context_characters:native-fusion/contracts": 7850,
+      "context_characters:native-integration": 113716,
+      "context_characters:native-integration/contracts": 70758,
+      "context_characters:native-meta": 2747,
+      "context_characters:native-meta/contracts": 0,
+      "context_characters:native-pipeline": 124930,
+      "context_characters:native-pipeline/contracts": 228645,
+      "context_characters:native-runtime": 236898,
+      "context_characters:native-runtime/contracts": 282734,
+      "context_characters:native-spectrum": 6545,
+      "context_characters:native-spectrum/contracts": 7642,
+      "context_characters:native-tracker": 56680,
+      "context_characters:native-tracker/contracts": 9727,
+      "context_characters:native-utility": 16432,
+      "context_characters:native-utility/contracts": 0,
+      "context_characters:operational-tools": 520162,
+      "context_characters:operational-tools/contracts": 397583,
+      "context_characters:production": 6927739,
+      "context_characters:qualified-private-gpu": 374698,
+      "context_characters:qualified-private-gpu/contracts": 40172,
+      "context_characters:receiver-control-api": 209365,
+      "context_characters:receiver-control-api/contracts": 25651,
+      "context_characters:recording-api": 96948,
+      "context_characters:recording-api/contracts": 157,
+      "context_characters:release-ci": 142621,
+      "context_characters:release-ci/contracts": 408935,
+      "context_characters:replay-evidence-tools": 255477,
+      "context_characters:replay-evidence-tools/contracts": 88364,
+      "context_characters:repository-governance": 17889,
+      "context_characters:repository-governance/contracts": 0,
+      "context_characters:runtime-api": 537413,
+      "context_characters:runtime-api/contracts": 810522,
+      "context_characters:ui-insights": 221029,
+      "context_characters:ui-insights/contracts": 102063,
+      "context_characters:ui-presentation": 281795,
+      "context_characters:ui-presentation/contracts": 696052,
+      "context_characters:ui-recordings": 18614,
+      "context_characters:ui-recordings/contracts": 0,
+      "context_characters:ui-settings": 320225,
+      "context_characters:ui-settings/contracts": 29552,
+      "context_characters:ui-shared": 106632,
+      "context_characters:ui-shared/contracts": 21883,
+      "context_contract:build-integration->src/blah2.cpp": 1,
+      "context_contract:build-integration->src/capture/Capture.cpp": 1,
+      "context_contract:build-integration->src/capture/Capture.h": 1,
+      "context_contract:build-integration->src/capture/IqClip.h": 1,
+      "context_contract:build-integration->src/capture/PairedCpiQueue.h": 1,
+      "context_contract:build-integration->src/capture/PairedCpiSource.h": 1,
+      "context_contract:build-integration->src/capture/PortableClipRecorder.cpp": 1,
+      "context_contract:build-integration->src/capture/PortableClipRecorder.h": 1,
+      "context_contract:build-integration->src/capture/ReceiverFactory.cpp": 1,
+      "context_contract:build-integration->src/capture/ReceiverLoader.cpp": 1,
+      "context_contract:build-integration->src/capture/ReceiverModule.h": 1,
+      "context_contract:build-integration->src/capture/Recording.cpp": 1,
+      "context_contract:build-integration->src/capture/Recording.h": 1,
+      "context_contract:build-integration->src/capture/RecordingAcquisition.h": 1,
+      "context_contract:build-integration->src/capture/RecordingAcquisitionJson.h": 1,
+      "context_contract:build-integration->src/capture/RecordingAcquisitionManifest.h": 1,
+      "context_contract:build-integration->src/capture/RecordingContextConfig.h": 1,
+      "context_contract:build-integration->src/capture/Replay.cpp": 1,
+      "context_contract:build-integration->src/capture/Sha256.h": 1,
+      "context_contract:build-integration->src/capture/Source.cpp": 1,
+      "context_contract:build-integration->src/capture/Source.h": 1,
+      "context_contract:build-integration->src/capture/hackrf/HackRf.cpp": 1,
+      "context_contract:build-integration->src/capture/kraken/HeimdallFrame.cpp": 1,
+      "context_contract:build-integration->src/capture/kraken/HeimdallFrame.h": 1,
+      "context_contract:build-integration->src/capture/kraken/Kraken.cpp": 1,
+      "context_contract:build-integration->src/capture/kraken/KrakenClipRecorder.cpp": 1,
+      "context_contract:build-integration->src/capture/kraken/KrakenClipRecorder.h": 1,
+      "context_contract:build-integration->src/capture/rspduo/OverloadStatus.h": 1,
+      "context_contract:build-integration->src/capture/rspduo/RspDuo.cpp": 1,
+      "context_contract:build-integration->src/capture/rspduo/RspDuo.h": 1,
+      "context_contract:build-integration->src/capture/rspduo/SampleSequence.h": 1,
+      "context_contract:build-integration->src/capture/rspduo/SdkSampleClock.h": 1,
+      "context_contract:build-integration->src/capture/rspduo/UsbMode.h": 1,
+      "context_contract:build-integration->src/capture/usrp/Usrp.cpp": 1,
+      "context_contract:build-integration->src/data/Detection.cpp": 1,
+      "context_contract:build-integration->src/data/FloatCaptureBlocks.h": 1,
+      "context_contract:build-integration->src/data/IqData.cpp": 1,
+      "context_contract:build-integration->src/data/IqData.h": 1,
+      "context_contract:build-integration->src/data/IqSampleView.h": 1,
+      "context_contract:build-integration->src/data/Map.cpp": 1,
+      "context_contract:build-integration->src/data/Track.cpp": 1,
+      "context_contract:build-integration->src/data/meta/Timing.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/Acceleration.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/Ambiguity.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuProcess.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuResidentModule.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuResidentProcess.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuResidentProof.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuResidentWire.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuWidebandChannelizer.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuWidebandModule.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuWidebandProcess.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/GpuWorker.cpp": 1,
+      "context_contract:build-integration->src/process/ambiguity/MacGpuCompatibility.mm": 1,
+      "context_contract:build-integration->src/process/ambiguity/VulkanBackend.cpp": 1,
+      "context_contract:build-integration->src/process/analysis/ComplexCutoutRecorder.cpp": 1,
+      "context_contract:build-integration->src/process/analysis/DetectionManifoldGridReplay.cpp": 1,
+      "context_contract:build-integration->src/process/analysis/ReplayEchoInjector.cpp": 1,
+      "context_contract:build-integration->src/process/analysis/ResidentReplayInspector.cpp": 1,
+      "context_contract:build-integration->src/process/analysis/ResidentReplaySnapshot.cpp": 1,
+      "context_contract:build-integration->src/process/clutter/WienerHopf.cpp": 1,
+      "context_contract:build-integration->src/process/conditioning/ArrayReferenceSynthesizer.cpp": 1,
+      "context_contract:build-integration->src/process/conditioning/AtscPilotProjector.cpp": 1,
+      "context_contract:build-integration->src/process/conditioning/IlluminatorChannelizerBank.cpp": 1,
+      "context_contract:build-integration->src/process/conditioning/SubbandChannelizer.cpp": 1,
+      "context_contract:build-integration->src/process/detection/Centroid.cpp": 1,
+      "context_contract:build-integration->src/process/detection/CfarDetector1D.cpp": 1,
+      "context_contract:build-integration->src/process/detection/DopplerRidgeScrubber.cpp": 1,
+      "context_contract:build-integration->src/process/detection/Interpolate.cpp": 1,
+      "context_contract:build-integration->src/process/fusion/CoherentBeamBank.cpp": 1,
+      "context_contract:build-integration->src/process/fusion/Noncoherent.cpp": 1,
+      "context_contract:build-integration->src/process/integration/DirectPathCoherentReplay.cpp": 1,
+      "context_contract:build-integration->src/process/meta/HammingNumber.cpp": 1,
+      "context_contract:build-integration->src/process/pipeline/CanonicalRadar.cpp": 1,
+      "context_contract:build-integration->src/process/pipeline/RawIqStages.cpp": 1,
+      "context_contract:build-integration->src/process/spectrum/SpectrumAnalyser.cpp": 1,
+      "context_contract:build-integration->src/process/tracker/Tracker.cpp": 1,
+      "context_contract:build-integration->src/process/utility/FixedExecutor.cpp": 1,
+      "context_contract:build-integration->src/process/utility/ProcessingThreads.cpp": 1,
+      "context_contract:build-integration->src/process/utility/Socket.cpp": 1,
+      "context_contract:build-integration->tools/DirectPathCoherentReplayInspect.cpp": 1,
+      "context_contract:build-integration->tools/ResidentReplayInspect.cpp": 1,
+      "context_contract:build-integration->tools/ResidentSnapshotGeometry.cpp": 1,
+      "context_contract:build-integration->tools/ResidentWeakEvidenceScore.cpp": 1,
+      "context_contract:build-integration->tools/WienerHopfReplayInspect.cpp": 1,
+      "context_contract:build-release->api/config-store.js": 1,
+      "context_contract:build-release->api/package.json": 1,
+      "context_contract:build-release->api/server.js": 1,
+      "context_contract:build-release->config/config.yml": 1,
+      "context_contract:build-release->config/kraken-macos-sources.json": 1,
+      "context_contract:build-release->html/index.html": 1,
+      "context_contract:build-release->packaging/homebrew/vectorwarp-uhd.rb": 1,
+      "context_contract:build-release->packaging/macos/launcher.c": 1,
+      "context_contract:build-release->packaging/node-runtime.env": 1,
+      "context_contract:build-release->packaging/pi/release.json": 1,
+      "context_contract:build-release->packaging/rpm/vectorwarp.spec.in": 1,
+      "context_contract:build-release->script/artifact-source-commit.sh": 1,
+      "context_contract:build-release->script/check-node-version.js": 1,
+      "context_contract:build-release->script/evaluate-bearing-calibration.js": 1,
+      "context_contract:build-release->script/finalize-rspduo-kit.py": 1,
+      "context_contract:build-release->script/vectorwarp-build-kraken.py": 1,
+      "context_contract:build-release->script/vectorwarp-config-guard.js": 1,
+      "context_contract:build-release->script/vectorwarp-health-watchdog.js": 1,
+      "context_contract:build-release->script/vectorwarp-heimdall.py": 1,
+      "context_contract:build-release->script/vectorwarp-receiver-apt.py": 1,
+      "context_contract:build-release->script/vectorwarp-receiver-dnf.py": 1,
+      "context_contract:build-release->script/vectorwarp-receiver-helper.py": 1,
+      "context_contract:build-release->script/vectorwarp-sudoers-migrate.py": 1,
+      "context_contract:build-release->script/vectorwarp-wait-api.js": 1,
+      "context_contract:build-release->src/capture/IqClip.h": 1,
+      "context_contract:build-release->src/capture/PairedCpiQueue.h": 1,
+      "context_contract:build-release->src/capture/PairedCpiSource.h": 1,
+      "context_contract:build-release->src/capture/PortableClipRecorder.h": 1,
+      "context_contract:build-release->src/capture/ReceiverFactory.cpp": 1,
+      "context_contract:build-release->src/capture/ReceiverModule.h": 1,
+      "context_contract:build-release->src/capture/Recording.h": 1,
+      "context_contract:build-release->src/capture/Source.h": 1,
+      "context_contract:build-release->src/capture/kraken/HeimdallFrame.h": 1,
+      "context_contract:build-release->src/capture/rspduo/OverloadStatus.h": 1,
+      "context_contract:build-release->src/capture/rspduo/RspDuo.cpp": 1,
+      "context_contract:build-release->src/capture/rspduo/RspDuo.h": 1,
+      "context_contract:build-release->src/capture/rspduo/SampleSequence.h": 1,
+      "context_contract:build-release->src/capture/rspduo/SdkSampleClock.h": 1,
+      "context_contract:build-release->src/capture/rspduo/UsbMode.h": 1,
+      "context_contract:build-release->src/data/IqData.h": 1,
+      "context_contract:build-release->tools/vectorwarp_soak_identity.py": 1,
+      "context_contract:build-release->tools/vectorwarp_two_node_soak.py": 1,
+      "context_contract:canonical-data->src/process/ambiguity/AccelerationStatus.h": 1,
+      "context_contract:canonical-data->src/process/analysis/MultiIlluminatorHealth.h": 1,
+      "context_contract:capture-recording->src/capture/hackrf/HackRf.h": 1,
+      "context_contract:capture-recording->src/capture/kraken/HeimdallFrame.h": 1,
+      "context_contract:capture-recording->src/capture/kraken/Kraken.h": 1,
+      "context_contract:capture-recording->src/capture/rspduo/RspDuo.h": 1,
+      "context_contract:capture-recording->src/capture/usrp/Usrp.h": 1,
+      "context_contract:capture-recording->src/data/IqData.h": 1,
+      "context_contract:capture-recording->src/data/Yaml.h": 1,
+      "context_contract:configuration-policy->api/adsb-discovery.js": 1,
+      "context_contract:configuration-policy->api/adsb-source.js": 1,
+      "context_contract:configuration-policy->api/kraken-array.js": 1,
+      "context_contract:configuration-policy->api/manifold-recorder.js": 1,
+      "context_contract:configuration-policy->api/processing-capabilities.js": 1,
+      "context_contract:configuration-policy->api/truth-uncertainty.js": 1,
+      "context_contract:configuration-policy->html/js/kraken_geometry.js": 1,
+      "context_contract:evidence-api->api/adsb-geometry.js": 1,
+      "context_contract:evidence-api->api/bearing-diagnostic.js": 1,
+      "context_contract:evidence-api->api/capture-admission.js": 1,
+      "context_contract:evidence-api->api/observation-coordinates.js": 1,
+      "context_contract:evidence-api->api/processing-capabilities.js": 1,
+      "context_contract:evidence-api->api/replay-geographic-sites.js": 1,
+      "context_contract:evidence-api->api/suspicious-track-ledger.js": 1,
+      "context_contract:evidence-api->api/truth-uncertainty.js": 1,
+      "context_contract:evidence-api->html/js/config_profiles.js": 1,
+      "context_contract:geolocation-api->api/cooperative-detection-tracker.js": 1,
+      "context_contract:geolocation-api->api/evidence-statistics.js": 1,
+      "context_contract:geolocation-api->api/manifold-experiment-limits.js": 1,
+      "context_contract:ingress-hackrf->src/capture/Source.h": 1,
+      "context_contract:ingress-hackrf->src/data/IqData.h": 1,
+      "context_contract:ingress-kraken->src/capture/IqClip.h": 1,
+      "context_contract:ingress-kraken->src/capture/RecordingAcquisition.h": 1,
+      "context_contract:ingress-kraken->src/capture/RecordingAcquisitionManifest.h": 1,
+      "context_contract:ingress-kraken->src/capture/Source.h": 1,
+      "context_contract:ingress-kraken->src/data/IqData.h": 1,
+      "context_contract:ingress-kraken->src/data/meta/EventTime.h": 1,
+      "context_contract:ingress-rspduo->src/capture/PairedCpiQueue.h": 1,
+      "context_contract:ingress-rspduo->src/capture/PairedCpiSource.h": 1,
+      "context_contract:ingress-rspduo->src/capture/Source.h": 1,
+      "context_contract:ingress-rspduo->src/data/IqData.h": 1,
+      "context_contract:ingress-usrp->src/capture/Source.h": 1,
+      "context_contract:ingress-usrp->src/data/IqData.h": 1,
+      "context_contract:ingress-usrp->src/data/meta/StreamProfile.h": 1,
+      "context_contract:installation->api/config-manager.js": 1,
+      "context_contract:installation->api/server.js": 1,
+      "context_contract:installation->html/index.html": 1,
+      "context_contract:native-ambiguity->core/GpuTrackerAdmission.private.h": 1,
+      "context_contract:native-ambiguity->core/TrackBeforeDetect.private.h": 1,
+      "context_contract:native-ambiguity->core/VulkanBackend.private.cpp": 1,
+      "context_contract:native-ambiguity->src/data/CanonicalSignal.h": 1,
+      "context_contract:native-ambiguity->src/data/Detection.h": 1,
+      "context_contract:native-ambiguity->src/data/IqData.h": 1,
+      "context_contract:native-ambiguity->src/data/IqSampleView.h": 1,
+      "context_contract:native-ambiguity->src/data/Map.h": 1,
+      "context_contract:native-ambiguity->src/data/meta/Constants.h": 1,
+      "context_contract:native-ambiguity->src/data/meta/StreamProfile.h": 1,
+      "context_contract:native-ambiguity->src/process/analysis/ProductionReplayContract.h": 1,
+      "context_contract:native-ambiguity->src/process/analysis/ResidentReplaySnapshot.h": 1,
+      "context_contract:native-ambiguity->src/process/conditioning/ArrayReferenceSynthesizer.h": 1,
+      "context_contract:native-ambiguity->src/process/conditioning/SamplePhase.h": 1,
+      "context_contract:native-ambiguity->src/process/meta/HammingNumber.h": 1,
+      "context_contract:native-ambiguity->src/process/tracker/CausalTraceLayout.h": 1,
+      "context_contract:native-ambiguity->src/process/utility/FftwThreads.h": 1,
+      "context_contract:native-ambiguity->src/process/utility/FixedExecutor.h": 1,
+      "context_contract:native-analysis->core/TrackBeforeDetect.private.h": 1,
+      "context_contract:native-analysis->src/data/IqData.h": 1,
+      "context_contract:native-analysis->src/data/Map.h": 1,
+      "context_contract:native-analysis->src/data/meta/Constants.h": 1,
+      "context_contract:native-analysis->src/data/meta/EventTime.h": 1,
+      "context_contract:native-analysis->src/data/meta/StageExecution.h": 1,
+      "context_contract:native-analysis->src/process/ambiguity/AccelerationStatus.h": 1,
+      "context_contract:native-analysis->src/process/ambiguity/GpuResidentBackend.h": 1,
+      "context_contract:native-analysis->src/process/ambiguity/GpuResidentHash.h": 1,
+      "context_contract:native-analysis->src/process/ambiguity/GpuResidentProof.h": 1,
+      "context_contract:native-analysis->src/process/ambiguity/GpuResidentWire.h": 1,
+      "context_contract:native-analysis->src/process/ambiguity/ResidentLaneBudget.h": 1,
+      "context_contract:native-analysis->src/process/conditioning/IlluminatorChannelizerBank.h": 1,
+      "context_contract:native-analysis->src/process/conditioning/SamplePhase.h": 1,
+      "context_contract:native-analysis->src/process/fusion/CoherentBeamBank.h": 1,
+      "context_contract:native-analysis->src/process/pipeline/CanonicalRadar.h": 1,
+      "context_contract:native-analysis->src/process/pipeline/RawIqStages.h": 1,
+      "context_contract:native-clutter->src/data/IqData.h": 1,
+      "context_contract:native-clutter->src/process/meta/FftLength.h": 1,
+      "context_contract:native-clutter->src/process/utility/FftwThreads.h": 1,
+      "context_contract:native-conditioning->src/data/CanonicalIqLineage.h": 1,
+      "context_contract:native-conditioning->src/data/CanonicalSignal.h": 1,
+      "context_contract:native-conditioning->src/data/IqData.h": 1,
+      "context_contract:native-conditioning->src/data/IqSampleView.h": 1,
+      "context_contract:native-conditioning->src/process/utility/FftwThreads.h": 1,
+      "context_contract:native-conditioning->src/process/utility/FixedExecutor.h": 1,
+      "context_contract:native-conditioning->src/process/utility/ProcessingThreads.h": 1,
+      "context_contract:native-detection->core/TrackGuidedShadow.private.h": 1,
+      "context_contract:native-detection->src/data/Detection.h": 1,
+      "context_contract:native-detection->src/data/Map.h": 1,
+      "context_contract:native-detection->src/process/integration/EvidenceWorkBudget.h": 1,
+      "context_contract:native-detection->src/process/integration/TemporalEvidence.h": 1,
+      "context_contract:native-detection->src/process/tracker/SignalProgressClock.h": 1,
+      "context_contract:native-detection->src/process/tracker/Tracker.h": 1,
+      "context_contract:native-fusion->src/data/Map.h": 1,
+      "context_contract:native-fusion->src/process/ambiguity/ResidentFusionWeights.h": 1,
+      "context_contract:native-integration->core/TrackBeforeDetect.private.h": 1,
+      "context_contract:native-integration->src/data/Detection.h": 1,
+      "context_contract:native-integration->src/data/Map.h": 1,
+      "context_contract:native-integration->src/data/Track.h": 1,
+      "context_contract:native-integration->src/process/ambiguity/GpuResidentBackend.h": 1,
+      "context_contract:native-integration->src/process/ambiguity/GpuResidentHash.h": 1,
+      "context_contract:native-integration->src/process/ambiguity/GpuResidentWire.h": 1,
+      "context_contract:native-integration->src/process/analysis/ResidentReplaySnapshot.h": 1,
+      "context_contract:native-integration->src/process/detection/CfarDetector1D.h": 1,
+      "context_contract:native-integration->src/process/detection/IntegratedCfar.h": 1,
+      "context_contract:native-integration->src/process/detection/PostClutterBootstrap.h": 1,
+      "context_contract:native-integration->src/process/tracker/Tracker.h": 1,
+      "context_contract:native-pipeline->src/data/CanonicalSignal.h": 1,
+      "context_contract:native-pipeline->src/data/meta/StreamProfile.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/Acceleration.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/Ambiguity.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/BearingManifold.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/GpuDeviceSelection.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/GpuLaneLease.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/GpuResidentCoordinator.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/GpuWorkerLifetime.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/ReplayGpuQualification.h": 1,
+      "context_contract:native-pipeline->src/process/ambiguity/ResidentLaneBudget.h": 1,
+      "context_contract:native-pipeline->src/process/analysis/ExperimentalRouteAdmission.h": 1,
+      "context_contract:native-pipeline->src/process/analysis/MultiIlluminatorHealth.h": 1,
+      "context_contract:native-pipeline->src/process/analysis/ReplayCoherentObserver.h": 1,
+      "context_contract:native-pipeline->src/process/analysis/ReplayCoherentObserverViews.h": 1,
+      "context_contract:native-pipeline->src/process/analysis/StartupIq.h": 1,
+      "context_contract:native-pipeline->src/process/clutter/WienerHopf.h": 1,
+      "context_contract:native-pipeline->src/process/conditioning/ArrayReferenceSynthesizer.h": 1,
+      "context_contract:native-pipeline->src/process/conditioning/AtscPilotProjector.h": 1,
+      "context_contract:native-pipeline->src/process/conditioning/AtscPilotQuality.h": 1,
+      "context_contract:native-pipeline->src/process/conditioning/FmReferenceQualityFilter.h": 1,
+      "context_contract:native-pipeline->src/process/detection/Centroid.h": 1,
+      "context_contract:native-pipeline->src/process/detection/CfarDetector1D.h": 1,
+      "context_contract:native-pipeline->src/process/detection/DetectorIntegration.h": 1,
+      "context_contract:native-pipeline->src/process/detection/DopplerRidgeAdmission.h": 1,
+      "context_contract:native-pipeline->src/process/detection/DopplerRidgeScrubber.h": 1,
+      "context_contract:native-pipeline->src/process/detection/DopplerRidgeShadowWindow.h": 1,
+      "context_contract:native-pipeline->src/process/detection/Interpolate.h": 1,
+      "context_contract:native-pipeline->src/process/detection/PostClutterBootstrap.h": 1,
+      "context_contract:native-pipeline->src/process/fusion/CoherentBeamBank.h": 1,
+      "context_contract:native-pipeline->src/process/fusion/Noncoherent.h": 1,
+      "context_contract:native-pipeline->src/process/integration/LiveTemporalShadow.h": 1,
+      "context_contract:native-pipeline->src/process/integration/TemporalEvidence.h": 1,
+      "context_contract:native-pipeline->src/process/integration/TemporalEvidenceArtifact.h": 1,
+      "context_contract:native-pipeline->src/process/tracker/Tracker.h": 1,
+      "context_contract:native-pipeline->src/process/utility/FixedExecutor.h": 1,
+      "context_contract:native-pipeline->src/process/utility/ProcessingThreads.h": 1,
+      "context_contract:native-runtime->core/TrackBeforeDetect.private.h": 1,
+      "context_contract:native-runtime->src/capture/Capture.h": 1,
+      "context_contract:native-runtime->src/capture/PairedCpiQueue.h": 1,
+      "context_contract:native-runtime->src/capture/ProcessingTopology.h": 1,
+      "context_contract:native-runtime->src/capture/RecordingContextConfig.h": 1,
+      "context_contract:native-runtime->src/capture/Sha256.h": 1,
+      "context_contract:native-runtime->src/data/CaptureChunkQueue.h": 1,
+      "context_contract:native-runtime->src/data/Detection.h": 1,
+      "context_contract:native-runtime->src/data/IqData.h": 1,
+      "context_contract:native-runtime->src/data/Map.h": 1,
+      "context_contract:native-runtime->src/data/Track.h": 1,
+      "context_contract:native-runtime->src/data/Yaml.h": 1,
+      "context_contract:native-runtime->src/data/meta/Constants.h": 1,
+      "context_contract:native-runtime->src/data/meta/EventTime.h": 1,
+      "context_contract:native-runtime->src/data/meta/StreamProfile.h": 1,
+      "context_contract:native-runtime->src/data/meta/Timing.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/Acceleration.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/Ambiguity.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/BearingManifold.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/GpuArtifactBinding.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/GpuDeviceSelection.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/GpuResidentCoordinator.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/GpuWidebandFallback.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/GpuWidebandProcess.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/ManifoldEvidence.h": 1,
+      "context_contract:native-runtime->src/process/ambiguity/ReplayGpuQualification.h": 1,
+      "context_contract:native-runtime->src/process/analysis/ComplexCutoutRecorder.h": 1,
+      "context_contract:native-runtime->src/process/analysis/ExperimentalRouteAdmission.h": 1,
+      "context_contract:native-runtime->src/process/analysis/MultiIlluminatorPipelineState.h": 1,
+      "context_contract:native-runtime->src/process/analysis/MultiIlluminatorRadar.h": 1,
+      "context_contract:native-runtime->src/process/analysis/MultiIlluminatorStatus.h": 1,
+      "context_contract:native-runtime->src/process/analysis/RadarAlgorithmContract.h": 1,
+      "context_contract:native-runtime->src/process/analysis/ReplayCoherentObserverViews.h": 1,
+      "context_contract:native-runtime->src/process/analysis/ReplayEchoInjector.h": 1,
+      "context_contract:native-runtime->src/process/analysis/StartupIq.h": 1,
+      "context_contract:native-runtime->src/process/clutter/WienerHopf.h": 1,
+      "context_contract:native-runtime->src/process/conditioning/ArrayReferenceSynthesizer.h": 1,
+      "context_contract:native-runtime->src/process/conditioning/IlluminatorChannelizerBank.h": 1,
+      "context_contract:native-runtime->src/process/detection/Centroid.h": 1,
+      "context_contract:native-runtime->src/process/detection/CfarDetector1D.h": 1,
+      "context_contract:native-runtime->src/process/detection/DopplerRidgeAdmission.h": 1,
+      "context_contract:native-runtime->src/process/detection/Interpolate.h": 1,
+      "context_contract:native-runtime->src/process/fusion/CoherentBeamBank.h": 1,
+      "context_contract:native-runtime->src/process/fusion/Noncoherent.h": 1,
+      "context_contract:native-runtime->src/process/integration/DirectPathCoherentReplay.h": 1,
+      "context_contract:native-runtime->src/process/integration/LiveTemporalShadow.h": 1,
+      "context_contract:native-runtime->src/process/pipeline/RawIqStages.h": 1,
+      "context_contract:native-runtime->src/process/spectrum/SpectrumAnalyser.h": 1,
+      "context_contract:native-runtime->src/process/tracker/CausalTraceJson.h": 1,
+      "context_contract:native-runtime->src/process/tracker/Tracker.h": 1,
+      "context_contract:native-runtime->src/process/tracker/TrackerDiagnosticsJson.h": 1,
+      "context_contract:native-runtime->src/process/utility/BestEffortSocket.h": 1,
+      "context_contract:native-runtime->src/process/utility/FftwThreads.h": 1,
+      "context_contract:native-runtime->src/process/utility/ProcessingThreads.h": 1,
+      "context_contract:native-runtime->src/process/utility/Socket.h": 1,
+      "context_contract:native-spectrum->src/data/IqData.h": 1,
+      "context_contract:native-tracker->src/data/Detection.h": 1,
+      "context_contract:native-tracker->src/data/Track.h": 1,
+      "context_contract:operational-tools->api/bearing-diagnostic.js": 1,
+      "context_contract:operational-tools->api/config-store.js": 1,
+      "context_contract:operational-tools->api/frequency-resolved-shadow.js": 1,
+      "context_contract:operational-tools->api/server.js": 1,
+      "context_contract:operational-tools->config/kraken-macos-sources.json": 1,
+      "context_contract:operational-tools->config/receiver-software.json": 1,
+      "context_contract:operational-tools->html/display/configuration/index.html": 1,
+      "context_contract:operational-tools->html/js/common.js": 1,
+      "context_contract:operational-tools->script/build-kraken.py": 1,
+      "context_contract:operational-tools->script/build-native.sh": 1,
+      "context_contract:operational-tools->script/vectorwarp-build-sdrplay.py": 1,
+      "context_contract:operational-tools->src/process/ambiguity/GpuResidentHash.h": 1,
+      "context_contract:operational-tools->src/process/ambiguity/GpuResidentWire.h": 1,
+      "context_contract:operational-tools->src/process/analysis/ResidentReplayInspector.h": 1,
+      "context_contract:operational-tools->src/process/clutter/WienerHopf.h": 1,
+      "context_contract:operational-tools->src/process/detection/PostClutterBootstrap.h": 1,
+      "context_contract:operational-tools->src/process/integration/DirectPathCoherentReplay.h": 1,
+      "context_contract:operational-tools->src/process/tracker/Tracker.h": 1,
+      "context_contract:operational-tools->src/process/utility/FftwThreads.h": 1,
+      "context_contract:qualified-private-gpu->src/process/ambiguity/BearingSteering.h": 1,
+      "context_contract:qualified-private-gpu->src/process/ambiguity/GpuClutterRefinement.h": 1,
+      "context_contract:qualified-private-gpu->src/process/ambiguity/GpuDeferredDiagnostics.h": 1,
+      "context_contract:qualified-private-gpu->src/process/ambiguity/ReplayGpuQualification.h": 1,
+      "context_contract:qualified-private-gpu->src/process/ambiguity/ResidentFusionWeights.h": 1,
+      "context_contract:qualified-private-gpu->src/process/analysis/ResidentReplaySnapshot.h": 1,
+      "context_contract:qualified-private-gpu->src/process/detection/IntegratedCfar.h": 1,
+      "context_contract:receiver-control-api->api/config-store.js": 1,
+      "context_contract:receiver-control-api->api/heimdall-timing.js": 1,
+      "context_contract:receiver-control-api->api/upstream-status.js": 1,
+      "context_contract:recording-api->api/processing-capabilities.js": 1,
+      "context_contract:release-ci->config/receiver-software.json": 1,
+      "context_contract:release-ci->packaging/homebrew/vectorwarp-uhd.rb": 1,
+      "context_contract:release-ci->packaging/keys/vectorwarp.asc": 1,
+      "context_contract:release-ci->packaging/node-runtime.env": 1,
+      "context_contract:release-ci->packaging/pi/build-pi4-image.sh": 1,
+      "context_contract:release-ci->packaging/pi/generate-imager-manifest.py": 1,
+      "context_contract:release-ci->packaging/pi/verify-pi4-image.sh": 1,
+      "context_contract:release-ci->script/build-kraken-macos.py": 1,
+      "context_contract:release-ci->script/build-kraken.py": 1,
+      "context_contract:release-ci->script/build-macos.sh": 1,
+      "context_contract:release-ci->script/build-native.sh": 1,
+      "context_contract:release-ci->script/build-package-repository.py": 1,
+      "context_contract:release-ci->script/check-node-version.js": 1,
+      "context_contract:release-ci->script/check-receiver-updates.py": 1,
+      "context_contract:release-ci->script/collect-macos-standalone-provenance.py": 1,
+      "context_contract:release-ci->script/download-previous-package.sh": 1,
+      "context_contract:release-ci->script/export-homebrew-formula-inputs.rb": 1,
+      "context_contract:release-ci->script/export-macos-source-closure.py": 1,
+      "context_contract:release-ci->script/install-native.sh": 1,
+      "context_contract:release-ci->script/install-release.sh": 1,
+      "context_contract:release-ci->script/package-homebrew-local.sh": 1,
+      "context_contract:release-ci->script/package-homebrew-release.py": 1,
+      "context_contract:release-ci->script/package-macos-standalone.py": 1,
+      "context_contract:release-ci->script/package-native.sh": 1,
+      "context_contract:release-ci->script/prepare-receiver-build.sh": 1,
+      "context_contract:release-ci->script/publish-homebrew-tap.py": 1,
+      "context_contract:release-ci->script/repair-macos-homebrew-python-links.sh": 1,
+      "context_contract:release-ci->script/smoke-native-package.sh": 1,
+      "context_contract:release-ci->script/test-installed-package.sh": 1,
+      "context_contract:release-ci->script/test-package-upgrade.sh": 1,
+      "context_contract:release-ci->script/transfer-macos-runtime.py": 1,
+      "context_contract:release-ci->script/upstream-diff.py": 1,
+      "context_contract:release-ci->script/vectorwarp-build-sdrplay.py": 1,
+      "context_contract:release-ci->script/verify-release-ci.py": 1,
+      "context_contract:release-ci->script/verify-release-soak.py": 1,
+      "context_contract:replay-evidence-tools->api/manifold-fitter.js": 1,
+      "context_contract:replay-evidence-tools->src/data/Detection.cpp": 1,
+      "context_contract:replay-evidence-tools->src/data/Detection.h": 1,
+      "context_contract:replay-evidence-tools->src/data/Track.cpp": 1,
+      "context_contract:replay-evidence-tools->src/data/Track.h": 1,
+      "context_contract:replay-evidence-tools->src/process/tracker/NormalizedInnovationGate.h": 1,
+      "context_contract:replay-evidence-tools->src/process/tracker/Tracker.cpp": 1,
+      "context_contract:replay-evidence-tools->src/process/tracker/Tracker.h": 1,
+      "context_contract:replay-evidence-tools->tools/TemporalEndpointReplay.cpp": 1,
+      "context_contract:runtime-api->api/adsb-geometry.js": 1,
+      "context_contract:runtime-api->api/adsb-source.js": 1,
+      "context_contract:runtime-api->api/aircraft-photo.js": 1,
+      "context_contract:runtime-api->api/automatic-gain.js": 1,
+      "context_contract:runtime-api->api/bearing-diagnostic-cache.js": 1,
+      "context_contract:runtime-api->api/bistatic-geolocation.js": 1,
+      "context_contract:runtime-api->api/bistatic-map-sampling.js": 1,
+      "context_contract:runtime-api->api/capture-admission.js": 1,
+      "context_contract:runtime-api->api/capture-trigger-queue.js": 1,
+      "context_contract:runtime-api->api/causal-funnel-producer.js": 1,
+      "context_contract:runtime-api->api/causal-funnel-recorder.js": 1,
+      "context_contract:runtime-api->api/config-manager.js": 1,
+      "context_contract:runtime-api->api/config-store.js": 1,
+      "context_contract:runtime-api->api/detection-manifold-automation.js": 1,
+      "context_contract:runtime-api->api/direct-gain.js": 1,
+      "context_contract:runtime-api->api/evidence-statistics.js": 1,
+      "context_contract:runtime-api->api/federated-geographic-fusion.js": 1,
+      "context_contract:runtime-api->api/gain-monitor.js": 1,
+      "context_contract:runtime-api->api/gain-restart.js": 1,
+      "context_contract:runtime-api->api/kraken-adc-headroom.js": 1,
+      "context_contract:runtime-api->api/kraken-gain-probe.js": 1,
+      "context_contract:runtime-api->api/manifold-automation.js": 1,
+      "context_contract:runtime-api->api/manifold-recorder.js": 1,
+      "context_contract:runtime-api->api/multi-illuminator-evidence.js": 1,
+      "context_contract:runtime-api->api/multi-illuminator-track-fusion.js": 1,
+      "context_contract:runtime-api->api/receiver-helper-client.js": 1,
+      "context_contract:runtime-api->api/receiver-journal.js": 1,
+      "context_contract:runtime-api->api/receiver-routes.js": 1,
+      "context_contract:runtime-api->api/receiver-sync.js": 1,
+      "context_contract:runtime-api->api/recording-library-routes.js": 1,
+      "context_contract:runtime-api->api/recording-library.js": 1,
+      "context_contract:runtime-api->api/recording-rate.js": 1,
+      "context_contract:runtime-api->api/recording-replay-topology.js": 1,
+      "context_contract:runtime-api->api/recording-timeline.js": 1,
+      "context_contract:runtime-api->api/replay-geographic-sites.js": 1,
+      "context_contract:runtime-api->api/sdrplay-build.js": 1,
+      "context_contract:runtime-api->api/sdrplay-startup.js": 1,
+      "context_contract:runtime-api->html/js/kraken_geometry.js": 1,
+      "context_contract:runtime-api->html/js/processing_capabilities.js": 1,
+      "context_contract:ui-insights->html/js/common.js": 1,
+      "context_contract:ui-presentation->html/js/common.js": 1,
+      "context_contract:ui-presentation->html/js/config_profiles.js": 1,
+      "context_contract:ui-presentation->html/js/config_ui.js": 1,
+      "context_contract:ui-presentation->html/js/fusion_aircraft.js": 1,
+      "context_contract:ui-presentation->html/js/insights.js": 1,
+      "context_contract:ui-presentation->html/js/kraken_geometry.js": 1,
+      "context_contract:ui-presentation->html/js/local_nodes.js": 1,
+      "context_contract:ui-presentation->html/js/locations-map-layers.js": 1,
+      "context_contract:ui-presentation->html/js/map-3d-models.js": 1,
+      "context_contract:ui-presentation->html/js/processing_capabilities.js": 1,
+      "context_contract:ui-presentation->html/js/recordings.js": 1,
+      "context_contract:ui-presentation->html/js/setup_assistant.js": 1,
+      "context_contract:ui-presentation->html/lib/kraken_geometry.css": 1,
+      "context_contract:ui-settings->html/js/config_profiles.js": 1,
+      "context_contract:ui-settings->html/js/processing_capabilities.js": 1,
+      "context_contract:ui-shared->html/js/config_profiles.js": 1,
+      "context_dynamic:build-integration": 0,
+      "context_dynamic:build-release": 145,
+      "context_dynamic:canonical-data": 0,
+      "context_dynamic:capture-recording": 0,
+      "context_dynamic:configuration-data": 0,
+      "context_dynamic:configuration-policy": 0,
+      "context_dynamic:evidence-api": 0,
+      "context_dynamic:geolocation-api": 0,
+      "context_dynamic:ingress-hackrf": 0,
+      "context_dynamic:ingress-kraken": 0,
+      "context_dynamic:ingress-rspduo": 0,
+      "context_dynamic:ingress-usrp": 0,
+      "context_dynamic:installation": 78,
+      "context_dynamic:native-ambiguity": 315,
+      "context_dynamic:native-analysis": 83,
+      "context_dynamic:native-clutter": 0,
+      "context_dynamic:native-conditioning": 0,
+      "context_dynamic:native-detection": 0,
+      "context_dynamic:native-fusion": 0,
+      "context_dynamic:native-integration": 28,
+      "context_dynamic:native-meta": 0,
+      "context_dynamic:native-pipeline": 0,
+      "context_dynamic:native-runtime": 0,
+      "context_dynamic:native-spectrum": 0,
+      "context_dynamic:native-tracker": 10,
+      "context_dynamic:native-utility": 0,
+      "context_dynamic:operational-tools": 298,
+      "context_dynamic:qualified-private-gpu": 0,
+      "context_dynamic:receiver-control-api": 0,
+      "context_dynamic:recording-api": 0,
+      "context_dynamic:release-ci": 0,
+      "context_dynamic:replay-evidence-tools": 19,
+      "context_dynamic:repository-governance": 0,
+      "context_dynamic:runtime-api": 0,
+      "context_dynamic:ui-insights": 0,
+      "context_dynamic:ui-presentation": 0,
+      "context_dynamic:ui-recordings": 0,
+      "context_dynamic:ui-settings": 0,
+      "context_dynamic:ui-shared": 0,
+      "context_files:build-integration": 16,
+      "context_files:build-integration/contracts": 85,
+      "context_files:build-release": 43,
+      "context_files:build-release/contracts": 42,
+      "context_files:canonical-data": 21,
+      "context_files:canonical-data/contracts": 2,
+      "context_files:capture-recording": 25,
+      "context_files:capture-recording/contracts": 7,
+      "context_files:configuration-data": 8,
+      "context_files:configuration-data/contracts": 0,
+      "context_files:configuration-policy": 7,
+      "context_files:configuration-policy/contracts": 7,
+      "context_files:evidence-api": 16,
+      "context_files:evidence-api/contracts": 9,
+      "context_files:geolocation-api": 17,
+      "context_files:geolocation-api/contracts": 3,
+      "context_files:ingress-hackrf": 2,
+      "context_files:ingress-hackrf/contracts": 2,
+      "context_files:ingress-kraken": 7,
+      "context_files:ingress-kraken/contracts": 6,
+      "context_files:ingress-rspduo": 6,
+      "context_files:ingress-rspduo/contracts": 4,
+      "context_files:ingress-usrp": 9,
+      "context_files:ingress-usrp/contracts": 3,
+      "context_files:installation": 52,
+      "context_files:installation/contracts": 3,
+      "context_files:native-ambiguity": 55,
+      "context_files:native-ambiguity/contracts": 18,
+      "context_files:native-analysis": 21,
+      "context_files:native-analysis/contracts": 17,
+      "context_files:native-clutter": 5,
+      "context_files:native-clutter/contracts": 3,
+      "context_files:native-conditioning": 12,
+      "context_files:native-conditioning/contracts": 7,
+      "context_files:native-detection": 14,
+      "context_files:native-detection/contracts": 7,
+      "context_files:native-fusion": 4,
+      "context_files:native-fusion/contracts": 2,
+      "context_files:native-integration": 10,
+      "context_files:native-integration/contracts": 12,
+      "context_files:native-meta": 3,
+      "context_files:native-meta/contracts": 0,
+      "context_files:native-pipeline": 5,
+      "context_files:native-pipeline/contracts": 37,
+      "context_files:native-runtime": 1,
+      "context_files:native-runtime/contracts": 55,
+      "context_files:native-spectrum": 2,
+      "context_files:native-spectrum/contracts": 1,
+      "context_files:native-tracker": 7,
+      "context_files:native-tracker/contracts": 2,
+      "context_files:native-utility": 9,
+      "context_files:native-utility/contracts": 0,
+      "context_files:operational-tools": 54,
+      "context_files:operational-tools/contracts": 19,
+      "context_files:production": 590,
+      "context_files:qualified-private-gpu": 12,
+      "context_files:qualified-private-gpu/contracts": 7,
+      "context_files:receiver-control-api": 18,
+      "context_files:receiver-control-api/contracts": 3,
+      "context_files:recording-api": 9,
+      "context_files:recording-api/contracts": 1,
+      "context_files:release-ci": 11,
+      "context_files:release-ci/contracts": 35,
+      "context_files:replay-evidence-tools": 19,
+      "context_files:replay-evidence-tools/contracts": 9,
+      "context_files:repository-governance": 1,
+      "context_files:repository-governance/contracts": 0,
+      "context_files:runtime-api": 43,
+      "context_files:runtime-api/contracts": 39,
+      "context_files:ui-insights": 4,
+      "context_files:ui-insights/contracts": 1,
+      "context_files:ui-presentation": 35,
+      "context_files:ui-presentation/contracts": 13,
+      "context_files:ui-recordings": 1,
+      "context_files:ui-recordings/contracts": 0,
+      "context_files:ui-settings": 4,
+      "context_files:ui-settings/contracts": 2,
+      "context_files:ui-shared": 2,
+      "context_files:ui-shared/contracts": 1,
+      "context_imports:build-integration": 164,
+      "context_imports:build-release": 70,
+      "context_imports:canonical-data": 3,
+      "context_imports:capture-recording": 10,
+      "context_imports:configuration-data": 0,
+      "context_imports:configuration-policy": 9,
+      "context_imports:evidence-api": 11,
+      "context_imports:geolocation-api": 3,
+      "context_imports:ingress-hackrf": 2,
+      "context_imports:ingress-kraken": 6,
+      "context_imports:ingress-rspduo": 4,
+      "context_imports:ingress-usrp": 4,
+      "context_imports:installation": 3,
+      "context_imports:native-ambiguity": 27,
+      "context_imports:native-analysis": 25,
+      "context_imports:native-clutter": 3,
+      "context_imports:native-conditioning": 9,
+      "context_imports:native-detection": 14,
+      "context_imports:native-fusion": 3,
+      "context_imports:native-integration": 14,
+      "context_imports:native-meta": 0,
+      "context_imports:native-pipeline": 46,
+      "context_imports:native-runtime": 55,
+      "context_imports:native-spectrum": 1,
+      "context_imports:native-tracker": 2,
+      "context_imports:native-utility": 0,
+      "context_imports:operational-tools": 24,
+      "context_imports:qualified-private-gpu": 7,
+      "context_imports:receiver-control-api": 3,
+      "context_imports:recording-api": 1,
+      "context_imports:release-ci": 52,
+      "context_imports:replay-evidence-tools": 9,
+      "context_imports:repository-governance": 0,
+      "context_imports:runtime-api": 48,
+      "context_imports:ui-insights": 1,
+      "context_imports:ui-presentation": 34,
+      "context_imports:ui-recordings": 0,
+      "context_imports:ui-settings": 4,
+      "context_imports:ui-shared": 1,
+      "context_lines:build-integration": 1948,
+      "context_lines:build-integration/contracts": 28495,
+      "context_lines:build-release": 13498,
+      "context_lines:build-release/contracts": 8929,
+      "context_lines:canonical-data": 4024,
+      "context_lines:canonical-data/contracts": 39,
+      "context_lines:capture-recording": 4600,
+      "context_lines:capture-recording/contracts": 867,
+      "context_lines:configuration-data": 362,
+      "context_lines:configuration-data/contracts": 0,
+      "context_lines:configuration-policy": 3025,
+      "context_lines:configuration-policy/contracts": 2653,
+      "context_lines:evidence-api": 5751,
+      "context_lines:evidence-api/contracts": 1852,
+      "context_lines:geolocation-api": 4400,
+      "context_lines:geolocation-api/contracts": 2403,
+      "context_lines:ingress-hackrf": 607,
+      "context_lines:ingress-hackrf/contracts": 394,
+      "context_lines:ingress-kraken": 1796,
+      "context_lines:ingress-kraken/contracts": 783,
+      "context_lines:ingress-rspduo": 1483,
+      "context_lines:ingress-rspduo/contracts": 505,
+      "context_lines:ingress-usrp": 1157,
+      "context_lines:ingress-usrp/contracts": 691,
+      "context_lines:installation": 3536,
+      "context_lines:installation/contracts": 4535,
+      "context_lines:native-ambiguity": 11293,
+      "context_lines:native-ambiguity/contracts": 2991,
+      "context_lines:native-analysis": 2067,
+      "context_lines:native-analysis/contracts": 1940,
+      "context_lines:native-clutter": 1025,
+      "context_lines:native-clutter/contracts": 268,
+      "context_lines:native-conditioning": 2018,
+      "context_lines:native-conditioning/contracts": 614,
+      "context_lines:native-detection": 1716,
+      "context_lines:native-detection/contracts": 1004,
+      "context_lines:native-fusion": 340,
+      "context_lines:native-fusion/contracts": 210,
+      "context_lines:native-integration": 2493,
+      "context_lines:native-integration/contracts": 1769,
+      "context_lines:native-meta": 108,
+      "context_lines:native-meta/contracts": 0,
+      "context_lines:native-pipeline": 2586,
+      "context_lines:native-pipeline/contracts": 5063,
+      "context_lines:native-runtime": 4282,
+      "context_lines:native-runtime/contracts": 6364,
+      "context_lines:native-spectrum": 205,
+      "context_lines:native-spectrum/contracts": 213,
+      "context_lines:native-tracker": 1304,
+      "context_lines:native-tracker/contracts": 295,
+      "context_lines:native-utility": 481,
+      "context_lines:native-utility/contracts": 0,
+      "context_lines:operational-tools": 9838,
+      "context_lines:operational-tools/contracts": 7530,
+      "context_lines:production": 129409,
+      "context_lines:qualified-private-gpu": 6509,
+      "context_lines:qualified-private-gpu/contracts": 826,
+      "context_lines:receiver-control-api": 3838,
+      "context_lines:receiver-control-api/contracts": 506,
+      "context_lines:recording-api": 1807,
+      "context_lines:recording-api/contracts": 4,
+      "context_lines:release-ci": 2667,
+      "context_lines:release-ci/contracts": 7678,
+      "context_lines:replay-evidence-tools": 4964,
+      "context_lines:replay-evidence-tools/contracts": 2256,
+      "context_lines:repository-governance": 339,
+      "context_lines:repository-governance/contracts": 0,
+      "context_lines:runtime-api": 9761,
+      "context_lines:runtime-api/contracts": 14004,
+      "context_lines:ui-insights": 3023,
+      "context_lines:ui-insights/contracts": 1896,
+      "context_lines:ui-presentation": 3188,
+      "context_lines:ui-presentation/contracts": 10920,
+      "context_lines:ui-recordings": 255,
+      "context_lines:ui-recordings/contracts": 0,
+      "context_lines:ui-settings": 5132,
+      "context_lines:ui-settings/contracts": 527,
+      "context_lines:ui-shared": 1983,
+      "context_lines:ui-shared/contracts": 406,
+      "context_tokens:build-integration": 17294,
+      "context_tokens:build-integration/contracts": 340988,
+      "context_tokens:build-release": 174129,
+      "context_tokens:build-release/contracts": 104928,
+      "context_tokens:canonical-data": 35715,
+      "context_tokens:canonical-data/contracts": 217,
+      "context_tokens:capture-recording": 55606,
+      "context_tokens:capture-recording/contracts": 6967,
+      "context_tokens:configuration-data": 5942,
+      "context_tokens:configuration-data/contracts": 0,
+      "context_tokens:configuration-policy": 44825,
+      "context_tokens:configuration-policy/contracts": 38225,
+      "context_tokens:evidence-api": 75315,
+      "context_tokens:evidence-api/contracts": 26882,
+      "context_tokens:geolocation-api": 64466,
+      "context_tokens:geolocation-api/contracts": 30303,
+      "context_tokens:ingress-hackrf": 6158,
+      "context_tokens:ingress-hackrf/contracts": 3145,
+      "context_tokens:ingress-kraken": 16568,
+      "context_tokens:ingress-kraken/contracts": 6867,
+      "context_tokens:ingress-rspduo": 13997,
+      "context_tokens:ingress-rspduo/contracts": 4682,
+      "context_tokens:ingress-usrp": 11440,
+      "context_tokens:ingress-usrp/contracts": 7514,
+      "context_tokens:installation": 46657,
+      "context_tokens:installation/contracts": 61719,
+      "context_tokens:native-ambiguity": 164119,
+      "context_tokens:native-ambiguity/contracts": 32713,
+      "context_tokens:native-analysis": 27721,
+      "context_tokens:native-analysis/contracts": 19722,
+      "context_tokens:native-clutter": 10539,
+      "context_tokens:native-clutter/contracts": 2201,
+      "context_tokens:native-conditioning": 19214,
+      "context_tokens:native-conditioning/contracts": 5334,
+      "context_tokens:native-detection": 16748,
+      "context_tokens:native-detection/contracts": 8525,
+      "context_tokens:native-fusion": 3650,
+      "context_tokens:native-fusion/contracts": 2118,
+      "context_tokens:native-integration": 26671,
+      "context_tokens:native-integration/contracts": 17311,
+      "context_tokens:native-meta": 758,
+      "context_tokens:native-meta/contracts": 0,
+      "context_tokens:native-pipeline": 24749,
+      "context_tokens:native-pipeline/contracts": 56505,
+      "context_tokens:native-runtime": 48093,
+      "context_tokens:native-runtime/contracts": 69775,
+      "context_tokens:native-spectrum": 1610,
+      "context_tokens:native-spectrum/contracts": 1755,
+      "context_tokens:native-tracker": 13834,
+      "context_tokens:native-tracker/contracts": 2361,
+      "context_tokens:native-utility": 4552,
+      "context_tokens:native-utility/contracts": 0,
+      "context_tokens:operational-tools": 126360,
+      "context_tokens:operational-tools/contracts": 97723,
+      "context_tokens:production": 1730114,
+      "context_tokens:qualified-private-gpu": 108360,
+      "context_tokens:qualified-private-gpu/contracts": 11178,
+      "context_tokens:receiver-control-api": 50523,
+      "context_tokens:receiver-control-api/contracts": 6151,
+      "context_tokens:recording-api": 24260,
+      "context_tokens:recording-api/contracts": 38,
+      "context_tokens:release-ci": 32100,
+      "context_tokens:release-ci/contracts": 107545,
+      "context_tokens:replay-evidence-tools": 56762,
+      "context_tokens:replay-evidence-tools/contracts": 21649,
+      "context_tokens:repository-governance": 4692,
+      "context_tokens:repository-governance/contracts": 0,
+      "context_tokens:runtime-api": 134177,
+      "context_tokens:runtime-api/contracts": 192525,
+      "context_tokens:ui-insights": 61764,
+      "context_tokens:ui-insights/contracts": 26639,
+      "context_tokens:ui-presentation": 87175,
+      "context_tokens:ui-presentation/contracts": 182231,
+      "context_tokens:ui-recordings": 5275,
+      "context_tokens:ui-recordings/contracts": 0,
+      "context_tokens:ui-settings": 80444,
+      "context_tokens:ui-settings/contracts": 6896,
+      "context_tokens:ui-shared": 27852,
+      "context_tokens:ui-shared/contracts": 5075
+    },
+    "policy": {
+      "description": "Ordered canonical responsibility selectors; first match wins, source paths are never excluded by ownership. Direct foreign files are measured in full as contracts. These conservative literal dependencies are not a complete dynamic call graph; source/behavioral review remains required.",
+      "owners": [
+        {
+          "owner": "repository-governance",
+          "patterns": [
+            "script/check_repository_budget.py"
+          ]
+        },
+        {
+          "owner": "native-runtime",
+          "patterns": [
+            "src/blah2.cpp"
+          ]
+        },
+        {
+          "owner": "native-conditioning",
+          "patterns": [
+            "src/process/conditioning/*"
+          ]
+        },
+        {
+          "owner": "native-clutter",
+          "patterns": [
+            "src/process/clutter/*"
+          ]
+        },
+        {
+          "owner": "native-ambiguity",
+          "patterns": [
+            "src/process/ambiguity/*"
+          ]
+        },
+        {
+          "owner": "native-fusion",
+          "patterns": [
+            "src/process/fusion/*"
+          ]
+        },
+        {
+          "owner": "native-integration",
+          "patterns": [
+            "src/process/integration/*"
+          ]
+        },
+        {
+          "owner": "native-detection",
+          "patterns": [
+            "src/process/detection/*"
+          ]
+        },
+        {
+          "owner": "native-tracker",
+          "patterns": [
+            "src/process/tracker/*"
+          ]
+        },
+        {
+          "owner": "native-meta",
+          "patterns": [
+            "src/process/meta/*"
+          ]
+        },
+        {
+          "owner": "native-utility",
+          "patterns": [
+            "src/process/utility/*"
+          ]
+        },
+        {
+          "owner": "native-pipeline",
+          "patterns": [
+            "src/process/pipeline/*"
+          ]
+        },
+        {
+          "owner": "native-analysis",
+          "patterns": [
+            "src/process/analysis/*"
+          ]
+        },
+        {
+          "owner": "native-spectrum",
+          "patterns": [
+            "src/process/spectrum/*"
+          ]
+        },
+        {
+          "owner": "ingress-kraken",
+          "patterns": [
+            "src/capture/kraken/*"
+          ]
+        },
+        {
+          "owner": "ingress-hackrf",
+          "patterns": [
+            "src/capture/hackrf/*"
+          ]
+        },
+        {
+          "owner": "ingress-rspduo",
+          "patterns": [
+            "src/capture/rspduo/*"
+          ]
+        },
+        {
+          "owner": "ingress-usrp",
+          "patterns": [
+            "src/capture/usrp/*"
+          ]
+        },
+        {
+          "owner": "capture-recording",
+          "patterns": [
+            "src/capture/*"
+          ]
+        },
+        {
+          "owner": "canonical-data",
+          "patterns": [
+            "src/data/*"
+          ]
+        },
+        {
+          "owner": "native-support",
+          "patterns": [
+            "src/*"
+          ]
+        },
+        {
+          "owner": "qualified-private-gpu",
+          "patterns": [
+            "core/*"
+          ]
+        },
+        {
+          "owner": "configuration-policy",
+          "patterns": [
+            "api/config-*.js",
+            "api/resident-config.js",
+            "html/js/config_profiles.js",
+            "html/js/processing_capabilities.js"
+          ]
+        },
+        {
+          "owner": "recording-api",
+          "patterns": [
+            "api/recording-*.js",
+            "api/capture-*.js"
+          ]
+        },
+        {
+          "owner": "evidence-api",
+          "patterns": [
+            "api/*evidence*.js",
+            "api/*manifold*.js",
+            "api/*statistics*.js",
+            "api/causal-funnel*.js",
+            "api/*experiment*.js"
+          ]
+        },
+        {
+          "owner": "geolocation-api",
+          "patterns": [
+            "api/adsb*.js",
+            "api/*fusion*.js",
+            "api/*bearing*.js",
+            "api/*bistatic*.js",
+            "api/*geographic*.js",
+            "api/*coordinates*.js",
+            "api/*motion*.js",
+            "api/*aircraft*.js",
+            "api/truth-*.js"
+          ]
+        },
+        {
+          "owner": "receiver-control-api",
+          "patterns": [
+            "api/*receiver*.js",
+            "api/*kraken*.js",
+            "api/*sdrplay*.js",
+            "api/*gain*.js"
+          ]
+        },
+        {
+          "owner": "runtime-api",
+          "patterns": [
+            "api/*"
+          ]
+        },
+        {
+          "owner": "ui-settings",
+          "patterns": [
+            "html/js/config_ui.js",
+            "html/js/setup_assistant.js",
+            "html/js/kraken_geometry.js",
+            "html/lib/kraken_geometry.css"
+          ]
+        },
+        {
+          "owner": "ui-insights",
+          "patterns": [
+            "html/js/insights.js",
+            "html/js/locations-map-layers.js",
+            "html/js/fusion_aircraft.js",
+            "html/js/map-*.js"
+          ]
+        },
+        {
+          "owner": "ui-recordings",
+          "patterns": [
+            "html/js/recordings.js"
+          ]
+        },
+        {
+          "owner": "ui-shared",
+          "patterns": [
+            "html/js/common.js",
+            "html/js/local_nodes.js"
+          ]
+        },
+        {
+          "owner": "ui-presentation",
+          "patterns": [
+            "html/*"
+          ]
+        },
+        {
+          "owner": "build-release",
+          "patterns": [
+            "script/build-*",
+            "script/package-*",
+            "script/install-*",
+            "script/stage-*",
+            "script/verify-release-*",
+            "script/download-*",
+            "script/*sdrplay*",
+            "script/patches/*",
+            "script/*macos*",
+            "script/*homebrew*"
+          ]
+        },
+        {
+          "owner": "replay-evidence-tools",
+          "patterns": [
+            "script/*replay*",
+            "script/*cohort*",
+            "script/*evidence*",
+            "script/*temporal*",
+            "script/*score*",
+            "script/*iq-*",
+            "script/*manifold*",
+            "script/*capture*",
+            "script/*associated*",
+            "script/*spatial*"
+          ]
+        },
+        {
+          "owner": "operational-tools",
+          "patterns": [
+            "script/*",
+            "tools/*"
+          ]
+        },
+        {
+          "owner": "build-integration",
+          "patterns": [
+            "CMakeLists.txt",
+            "CMakePresets.json",
+            "cmake/*",
+            "lib/*"
+          ]
+        },
+        {
+          "owner": "release-ci",
+          "patterns": [
+            ".github/*"
+          ]
+        },
+        {
+          "owner": "installation",
+          "patterns": [
+            "packaging/*",
+            "Formula/*",
+            "contrib/*",
+            "services/*",
+            "runtime/*",
+            "oprs/*"
+          ]
+        },
+        {
+          "owner": "configuration-data",
+          "patterns": [
+            "config/*",
+            "schemas/*"
+          ]
+        }
+      ],
+      "preferred_owner_characters": 128000,
+      "preferred_packet_characters": 192000,
+      "review_contract": "Review each changed owner with --review-owner, its changed regressions and actual ABI/behavior evidence. Cross-owner changes require one packet per owner. Existing oversized packets are explicitly legacy debt; neither splitting nor contract relocation grants growth.",
+      "token_measure": "Deterministic lexical token count using Unicode words or individual non-whitespace punctuation. Not model BPE tokens and not a promise of fitting any AI context; no tokenizer dependency is added."
+    },
+    "sealed_adjustments": {
+      "count": 43,
+      "sha256": "ff1454fe8d74eb0c0030f309b5c7cebd4662e174f115d41c54baa27a5cb28d18"
+    }
+  },
   "adjustments": [
     {
       "cleanup_plan": "This exact ceiling is enforced in architecture CI. No removed headroom may be reused; further changes require a separately reviewed chained adjustment.",
@@ -25207,1296 +26497,1010 @@
       "owner": "Live resident fixedHypothesisPublicationV1 startup fix, 2026-12-11; native-runtime",
       "purpose": "Allow auto acceleration through blah2.cpp early coherent pre-check (deferred to strict canonicalResident check at line 1940, while keeping autoCanonicalCandidate power-only so plain auto+noncoherent still refuses live fixedHypothesisPublicationV1) and pass offlineQualification=true to GpuResidentCoordinator's synthetic startup productOracle_.",
       "rejected_reuse": "Fixing the two existing call sites directly avoids weakening validateCoherentResearchAdmission on CPU/portable live paths."
-    }
-  ],
-  "context_snapshot": {
-    "metrics": {
-      "context_characters:build-integration": 104284,
-      "context_characters:build-integration/contracts": 1392484,
-      "context_characters:build-release": 703664,
-      "context_characters:build-release/contracts": 441726,
-      "context_characters:canonical-data": 145100,
-      "context_characters:canonical-data/contracts": 1064,
-      "context_characters:capture-recording": 222794,
-      "context_characters:capture-recording/contracts": 30701,
-      "context_characters:configuration-data": 20617,
-      "context_characters:configuration-data/contracts": 0,
-      "context_characters:configuration-policy": 184810,
-      "context_characters:configuration-policy/contracts": 151861,
-      "context_characters:evidence-api": 325976,
-      "context_characters:evidence-api/contracts": 107866,
-      "context_characters:geolocation-api": 257729,
-      "context_characters:geolocation-api/contracts": 135999,
-      "context_characters:ingress-hackrf": 25278,
-      "context_characters:ingress-hackrf/contracts": 14173,
-      "context_characters:ingress-kraken": 71858,
-      "context_characters:ingress-kraken/contracts": 30990,
-      "context_characters:ingress-rspduo": 59496,
-      "context_characters:ingress-rspduo/contracts": 20358,
-      "context_characters:ingress-usrp": 50545,
-      "context_characters:ingress-usrp/contracts": 28707,
-      "context_characters:installation": 180431,
-      "context_characters:installation/contracts": 262566,
-      "context_characters:native-ambiguity": 600508,
-      "context_characters:native-ambiguity/contracts": 136186,
-      "context_characters:native-analysis": 103704,
-      "context_characters:native-analysis/contracts": 81336,
-      "context_characters:native-clutter": 45027,
-      "context_characters:native-clutter/contracts": 9507,
-      "context_characters:native-conditioning": 81464,
-      "context_characters:native-conditioning/contracts": 23963,
-      "context_characters:native-detection": 69605,
-      "context_characters:native-detection/contracts": 35944,
-      "context_characters:native-fusion": 14033,
-      "context_characters:native-fusion/contracts": 7850,
-      "context_characters:native-integration": 113716,
-      "context_characters:native-integration/contracts": 70758,
-      "context_characters:native-meta": 2747,
-      "context_characters:native-meta/contracts": 0,
-      "context_characters:native-pipeline": 124930,
-      "context_characters:native-pipeline/contracts": 228645,
-      "context_characters:native-runtime": 236898,
-      "context_characters:native-runtime/contracts": 282734,
-      "context_characters:native-spectrum": 6545,
-      "context_characters:native-spectrum/contracts": 7642,
-      "context_characters:native-tracker": 56680,
-      "context_characters:native-tracker/contracts": 9727,
-      "context_characters:native-utility": 16432,
-      "context_characters:native-utility/contracts": 0,
-      "context_characters:operational-tools": 520162,
-      "context_characters:operational-tools/contracts": 397583,
-      "context_characters:production": 6927739,
-      "context_characters:qualified-private-gpu": 374698,
-      "context_characters:qualified-private-gpu/contracts": 40172,
-      "context_characters:receiver-control-api": 209365,
-      "context_characters:receiver-control-api/contracts": 25651,
-      "context_characters:recording-api": 96948,
-      "context_characters:recording-api/contracts": 157,
-      "context_characters:release-ci": 142621,
-      "context_characters:release-ci/contracts": 408935,
-      "context_characters:replay-evidence-tools": 255477,
-      "context_characters:replay-evidence-tools/contracts": 88364,
-      "context_characters:repository-governance": 17889,
-      "context_characters:repository-governance/contracts": 0,
-      "context_characters:runtime-api": 537413,
-      "context_characters:runtime-api/contracts": 810522,
-      "context_characters:ui-insights": 221029,
-      "context_characters:ui-insights/contracts": 102063,
-      "context_characters:ui-presentation": 281795,
-      "context_characters:ui-presentation/contracts": 696052,
-      "context_characters:ui-recordings": 18614,
-      "context_characters:ui-recordings/contracts": 0,
-      "context_characters:ui-settings": 320225,
-      "context_characters:ui-settings/contracts": 29552,
-      "context_characters:ui-shared": 106632,
-      "context_characters:ui-shared/contracts": 21883,
-      "context_contract:build-integration->src/blah2.cpp": 1,
-      "context_contract:build-integration->src/capture/Capture.cpp": 1,
-      "context_contract:build-integration->src/capture/Capture.h": 1,
-      "context_contract:build-integration->src/capture/IqClip.h": 1,
-      "context_contract:build-integration->src/capture/PairedCpiQueue.h": 1,
-      "context_contract:build-integration->src/capture/PairedCpiSource.h": 1,
-      "context_contract:build-integration->src/capture/PortableClipRecorder.cpp": 1,
-      "context_contract:build-integration->src/capture/PortableClipRecorder.h": 1,
-      "context_contract:build-integration->src/capture/ReceiverFactory.cpp": 1,
-      "context_contract:build-integration->src/capture/ReceiverLoader.cpp": 1,
-      "context_contract:build-integration->src/capture/ReceiverModule.h": 1,
-      "context_contract:build-integration->src/capture/Recording.cpp": 1,
-      "context_contract:build-integration->src/capture/Recording.h": 1,
-      "context_contract:build-integration->src/capture/RecordingAcquisition.h": 1,
-      "context_contract:build-integration->src/capture/RecordingAcquisitionJson.h": 1,
-      "context_contract:build-integration->src/capture/RecordingAcquisitionManifest.h": 1,
-      "context_contract:build-integration->src/capture/RecordingContextConfig.h": 1,
-      "context_contract:build-integration->src/capture/Replay.cpp": 1,
-      "context_contract:build-integration->src/capture/Sha256.h": 1,
-      "context_contract:build-integration->src/capture/Source.cpp": 1,
-      "context_contract:build-integration->src/capture/Source.h": 1,
-      "context_contract:build-integration->src/capture/hackrf/HackRf.cpp": 1,
-      "context_contract:build-integration->src/capture/kraken/HeimdallFrame.cpp": 1,
-      "context_contract:build-integration->src/capture/kraken/HeimdallFrame.h": 1,
-      "context_contract:build-integration->src/capture/kraken/Kraken.cpp": 1,
-      "context_contract:build-integration->src/capture/kraken/KrakenClipRecorder.cpp": 1,
-      "context_contract:build-integration->src/capture/kraken/KrakenClipRecorder.h": 1,
-      "context_contract:build-integration->src/capture/rspduo/OverloadStatus.h": 1,
-      "context_contract:build-integration->src/capture/rspduo/RspDuo.cpp": 1,
-      "context_contract:build-integration->src/capture/rspduo/RspDuo.h": 1,
-      "context_contract:build-integration->src/capture/rspduo/SampleSequence.h": 1,
-      "context_contract:build-integration->src/capture/rspduo/SdkSampleClock.h": 1,
-      "context_contract:build-integration->src/capture/rspduo/UsbMode.h": 1,
-      "context_contract:build-integration->src/capture/usrp/Usrp.cpp": 1,
-      "context_contract:build-integration->src/data/Detection.cpp": 1,
-      "context_contract:build-integration->src/data/FloatCaptureBlocks.h": 1,
-      "context_contract:build-integration->src/data/IqData.cpp": 1,
-      "context_contract:build-integration->src/data/IqData.h": 1,
-      "context_contract:build-integration->src/data/IqSampleView.h": 1,
-      "context_contract:build-integration->src/data/Map.cpp": 1,
-      "context_contract:build-integration->src/data/Track.cpp": 1,
-      "context_contract:build-integration->src/data/meta/Timing.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/Acceleration.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/Ambiguity.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuProcess.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuResidentModule.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuResidentProcess.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuResidentProof.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuResidentWire.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuWidebandChannelizer.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuWidebandModule.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuWidebandProcess.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/GpuWorker.cpp": 1,
-      "context_contract:build-integration->src/process/ambiguity/MacGpuCompatibility.mm": 1,
-      "context_contract:build-integration->src/process/ambiguity/VulkanBackend.cpp": 1,
-      "context_contract:build-integration->src/process/analysis/ComplexCutoutRecorder.cpp": 1,
-      "context_contract:build-integration->src/process/analysis/DetectionManifoldGridReplay.cpp": 1,
-      "context_contract:build-integration->src/process/analysis/ReplayEchoInjector.cpp": 1,
-      "context_contract:build-integration->src/process/analysis/ResidentReplayInspector.cpp": 1,
-      "context_contract:build-integration->src/process/analysis/ResidentReplaySnapshot.cpp": 1,
-      "context_contract:build-integration->src/process/clutter/WienerHopf.cpp": 1,
-      "context_contract:build-integration->src/process/conditioning/ArrayReferenceSynthesizer.cpp": 1,
-      "context_contract:build-integration->src/process/conditioning/AtscPilotProjector.cpp": 1,
-      "context_contract:build-integration->src/process/conditioning/IlluminatorChannelizerBank.cpp": 1,
-      "context_contract:build-integration->src/process/conditioning/SubbandChannelizer.cpp": 1,
-      "context_contract:build-integration->src/process/detection/Centroid.cpp": 1,
-      "context_contract:build-integration->src/process/detection/CfarDetector1D.cpp": 1,
-      "context_contract:build-integration->src/process/detection/DopplerRidgeScrubber.cpp": 1,
-      "context_contract:build-integration->src/process/detection/Interpolate.cpp": 1,
-      "context_contract:build-integration->src/process/fusion/CoherentBeamBank.cpp": 1,
-      "context_contract:build-integration->src/process/fusion/Noncoherent.cpp": 1,
-      "context_contract:build-integration->src/process/integration/DirectPathCoherentReplay.cpp": 1,
-      "context_contract:build-integration->src/process/meta/HammingNumber.cpp": 1,
-      "context_contract:build-integration->src/process/pipeline/CanonicalRadar.cpp": 1,
-      "context_contract:build-integration->src/process/pipeline/RawIqStages.cpp": 1,
-      "context_contract:build-integration->src/process/spectrum/SpectrumAnalyser.cpp": 1,
-      "context_contract:build-integration->src/process/tracker/Tracker.cpp": 1,
-      "context_contract:build-integration->src/process/utility/FixedExecutor.cpp": 1,
-      "context_contract:build-integration->src/process/utility/ProcessingThreads.cpp": 1,
-      "context_contract:build-integration->src/process/utility/Socket.cpp": 1,
-      "context_contract:build-integration->tools/DirectPathCoherentReplayInspect.cpp": 1,
-      "context_contract:build-integration->tools/ResidentReplayInspect.cpp": 1,
-      "context_contract:build-integration->tools/ResidentSnapshotGeometry.cpp": 1,
-      "context_contract:build-integration->tools/ResidentWeakEvidenceScore.cpp": 1,
-      "context_contract:build-integration->tools/WienerHopfReplayInspect.cpp": 1,
-      "context_contract:build-release->api/config-store.js": 1,
-      "context_contract:build-release->api/package.json": 1,
-      "context_contract:build-release->api/server.js": 1,
-      "context_contract:build-release->config/config.yml": 1,
-      "context_contract:build-release->config/kraken-macos-sources.json": 1,
-      "context_contract:build-release->html/index.html": 1,
-      "context_contract:build-release->packaging/homebrew/vectorwarp-uhd.rb": 1,
-      "context_contract:build-release->packaging/macos/launcher.c": 1,
-      "context_contract:build-release->packaging/node-runtime.env": 1,
-      "context_contract:build-release->packaging/pi/release.json": 1,
-      "context_contract:build-release->packaging/rpm/vectorwarp.spec.in": 1,
-      "context_contract:build-release->script/artifact-source-commit.sh": 1,
-      "context_contract:build-release->script/check-node-version.js": 1,
-      "context_contract:build-release->script/evaluate-bearing-calibration.js": 1,
-      "context_contract:build-release->script/finalize-rspduo-kit.py": 1,
-      "context_contract:build-release->script/vectorwarp-build-kraken.py": 1,
-      "context_contract:build-release->script/vectorwarp-config-guard.js": 1,
-      "context_contract:build-release->script/vectorwarp-health-watchdog.js": 1,
-      "context_contract:build-release->script/vectorwarp-heimdall.py": 1,
-      "context_contract:build-release->script/vectorwarp-receiver-apt.py": 1,
-      "context_contract:build-release->script/vectorwarp-receiver-dnf.py": 1,
-      "context_contract:build-release->script/vectorwarp-receiver-helper.py": 1,
-      "context_contract:build-release->script/vectorwarp-sudoers-migrate.py": 1,
-      "context_contract:build-release->script/vectorwarp-wait-api.js": 1,
-      "context_contract:build-release->src/capture/IqClip.h": 1,
-      "context_contract:build-release->src/capture/PairedCpiQueue.h": 1,
-      "context_contract:build-release->src/capture/PairedCpiSource.h": 1,
-      "context_contract:build-release->src/capture/PortableClipRecorder.h": 1,
-      "context_contract:build-release->src/capture/ReceiverFactory.cpp": 1,
-      "context_contract:build-release->src/capture/ReceiverModule.h": 1,
-      "context_contract:build-release->src/capture/Recording.h": 1,
-      "context_contract:build-release->src/capture/Source.h": 1,
-      "context_contract:build-release->src/capture/kraken/HeimdallFrame.h": 1,
-      "context_contract:build-release->src/capture/rspduo/OverloadStatus.h": 1,
-      "context_contract:build-release->src/capture/rspduo/RspDuo.cpp": 1,
-      "context_contract:build-release->src/capture/rspduo/RspDuo.h": 1,
-      "context_contract:build-release->src/capture/rspduo/SampleSequence.h": 1,
-      "context_contract:build-release->src/capture/rspduo/SdkSampleClock.h": 1,
-      "context_contract:build-release->src/capture/rspduo/UsbMode.h": 1,
-      "context_contract:build-release->src/data/IqData.h": 1,
-      "context_contract:build-release->tools/vectorwarp_soak_identity.py": 1,
-      "context_contract:build-release->tools/vectorwarp_two_node_soak.py": 1,
-      "context_contract:canonical-data->src/process/ambiguity/AccelerationStatus.h": 1,
-      "context_contract:canonical-data->src/process/analysis/MultiIlluminatorHealth.h": 1,
-      "context_contract:capture-recording->src/capture/hackrf/HackRf.h": 1,
-      "context_contract:capture-recording->src/capture/kraken/HeimdallFrame.h": 1,
-      "context_contract:capture-recording->src/capture/kraken/Kraken.h": 1,
-      "context_contract:capture-recording->src/capture/rspduo/RspDuo.h": 1,
-      "context_contract:capture-recording->src/capture/usrp/Usrp.h": 1,
-      "context_contract:capture-recording->src/data/IqData.h": 1,
-      "context_contract:capture-recording->src/data/Yaml.h": 1,
-      "context_contract:configuration-policy->api/adsb-discovery.js": 1,
-      "context_contract:configuration-policy->api/adsb-source.js": 1,
-      "context_contract:configuration-policy->api/kraken-array.js": 1,
-      "context_contract:configuration-policy->api/manifold-recorder.js": 1,
-      "context_contract:configuration-policy->api/processing-capabilities.js": 1,
-      "context_contract:configuration-policy->api/truth-uncertainty.js": 1,
-      "context_contract:configuration-policy->html/js/kraken_geometry.js": 1,
-      "context_contract:evidence-api->api/adsb-geometry.js": 1,
-      "context_contract:evidence-api->api/bearing-diagnostic.js": 1,
-      "context_contract:evidence-api->api/capture-admission.js": 1,
-      "context_contract:evidence-api->api/observation-coordinates.js": 1,
-      "context_contract:evidence-api->api/processing-capabilities.js": 1,
-      "context_contract:evidence-api->api/replay-geographic-sites.js": 1,
-      "context_contract:evidence-api->api/suspicious-track-ledger.js": 1,
-      "context_contract:evidence-api->api/truth-uncertainty.js": 1,
-      "context_contract:evidence-api->html/js/config_profiles.js": 1,
-      "context_contract:geolocation-api->api/cooperative-detection-tracker.js": 1,
-      "context_contract:geolocation-api->api/evidence-statistics.js": 1,
-      "context_contract:geolocation-api->api/manifold-experiment-limits.js": 1,
-      "context_contract:ingress-hackrf->src/capture/Source.h": 1,
-      "context_contract:ingress-hackrf->src/data/IqData.h": 1,
-      "context_contract:ingress-kraken->src/capture/IqClip.h": 1,
-      "context_contract:ingress-kraken->src/capture/RecordingAcquisition.h": 1,
-      "context_contract:ingress-kraken->src/capture/RecordingAcquisitionManifest.h": 1,
-      "context_contract:ingress-kraken->src/capture/Source.h": 1,
-      "context_contract:ingress-kraken->src/data/IqData.h": 1,
-      "context_contract:ingress-kraken->src/data/meta/EventTime.h": 1,
-      "context_contract:ingress-rspduo->src/capture/PairedCpiQueue.h": 1,
-      "context_contract:ingress-rspduo->src/capture/PairedCpiSource.h": 1,
-      "context_contract:ingress-rspduo->src/capture/Source.h": 1,
-      "context_contract:ingress-rspduo->src/data/IqData.h": 1,
-      "context_contract:ingress-usrp->src/capture/Source.h": 1,
-      "context_contract:ingress-usrp->src/data/IqData.h": 1,
-      "context_contract:ingress-usrp->src/data/meta/StreamProfile.h": 1,
-      "context_contract:installation->api/config-manager.js": 1,
-      "context_contract:installation->api/server.js": 1,
-      "context_contract:installation->html/index.html": 1,
-      "context_contract:native-ambiguity->core/GpuTrackerAdmission.private.h": 1,
-      "context_contract:native-ambiguity->core/TrackBeforeDetect.private.h": 1,
-      "context_contract:native-ambiguity->core/VulkanBackend.private.cpp": 1,
-      "context_contract:native-ambiguity->src/data/CanonicalSignal.h": 1,
-      "context_contract:native-ambiguity->src/data/Detection.h": 1,
-      "context_contract:native-ambiguity->src/data/IqData.h": 1,
-      "context_contract:native-ambiguity->src/data/IqSampleView.h": 1,
-      "context_contract:native-ambiguity->src/data/Map.h": 1,
-      "context_contract:native-ambiguity->src/data/meta/Constants.h": 1,
-      "context_contract:native-ambiguity->src/data/meta/StreamProfile.h": 1,
-      "context_contract:native-ambiguity->src/process/analysis/ProductionReplayContract.h": 1,
-      "context_contract:native-ambiguity->src/process/analysis/ResidentReplaySnapshot.h": 1,
-      "context_contract:native-ambiguity->src/process/conditioning/ArrayReferenceSynthesizer.h": 1,
-      "context_contract:native-ambiguity->src/process/conditioning/SamplePhase.h": 1,
-      "context_contract:native-ambiguity->src/process/meta/HammingNumber.h": 1,
-      "context_contract:native-ambiguity->src/process/tracker/CausalTraceLayout.h": 1,
-      "context_contract:native-ambiguity->src/process/utility/FftwThreads.h": 1,
-      "context_contract:native-ambiguity->src/process/utility/FixedExecutor.h": 1,
-      "context_contract:native-analysis->core/TrackBeforeDetect.private.h": 1,
-      "context_contract:native-analysis->src/data/IqData.h": 1,
-      "context_contract:native-analysis->src/data/Map.h": 1,
-      "context_contract:native-analysis->src/data/meta/Constants.h": 1,
-      "context_contract:native-analysis->src/data/meta/EventTime.h": 1,
-      "context_contract:native-analysis->src/data/meta/StageExecution.h": 1,
-      "context_contract:native-analysis->src/process/ambiguity/AccelerationStatus.h": 1,
-      "context_contract:native-analysis->src/process/ambiguity/GpuResidentBackend.h": 1,
-      "context_contract:native-analysis->src/process/ambiguity/GpuResidentHash.h": 1,
-      "context_contract:native-analysis->src/process/ambiguity/GpuResidentProof.h": 1,
-      "context_contract:native-analysis->src/process/ambiguity/GpuResidentWire.h": 1,
-      "context_contract:native-analysis->src/process/ambiguity/ResidentLaneBudget.h": 1,
-      "context_contract:native-analysis->src/process/conditioning/IlluminatorChannelizerBank.h": 1,
-      "context_contract:native-analysis->src/process/conditioning/SamplePhase.h": 1,
-      "context_contract:native-analysis->src/process/fusion/CoherentBeamBank.h": 1,
-      "context_contract:native-analysis->src/process/pipeline/CanonicalRadar.h": 1,
-      "context_contract:native-analysis->src/process/pipeline/RawIqStages.h": 1,
-      "context_contract:native-clutter->src/data/IqData.h": 1,
-      "context_contract:native-clutter->src/process/meta/FftLength.h": 1,
-      "context_contract:native-clutter->src/process/utility/FftwThreads.h": 1,
-      "context_contract:native-conditioning->src/data/CanonicalIqLineage.h": 1,
-      "context_contract:native-conditioning->src/data/CanonicalSignal.h": 1,
-      "context_contract:native-conditioning->src/data/IqData.h": 1,
-      "context_contract:native-conditioning->src/data/IqSampleView.h": 1,
-      "context_contract:native-conditioning->src/process/utility/FftwThreads.h": 1,
-      "context_contract:native-conditioning->src/process/utility/FixedExecutor.h": 1,
-      "context_contract:native-conditioning->src/process/utility/ProcessingThreads.h": 1,
-      "context_contract:native-detection->core/TrackGuidedShadow.private.h": 1,
-      "context_contract:native-detection->src/data/Detection.h": 1,
-      "context_contract:native-detection->src/data/Map.h": 1,
-      "context_contract:native-detection->src/process/integration/EvidenceWorkBudget.h": 1,
-      "context_contract:native-detection->src/process/integration/TemporalEvidence.h": 1,
-      "context_contract:native-detection->src/process/tracker/SignalProgressClock.h": 1,
-      "context_contract:native-detection->src/process/tracker/Tracker.h": 1,
-      "context_contract:native-fusion->src/data/Map.h": 1,
-      "context_contract:native-fusion->src/process/ambiguity/ResidentFusionWeights.h": 1,
-      "context_contract:native-integration->core/TrackBeforeDetect.private.h": 1,
-      "context_contract:native-integration->src/data/Detection.h": 1,
-      "context_contract:native-integration->src/data/Map.h": 1,
-      "context_contract:native-integration->src/data/Track.h": 1,
-      "context_contract:native-integration->src/process/ambiguity/GpuResidentBackend.h": 1,
-      "context_contract:native-integration->src/process/ambiguity/GpuResidentHash.h": 1,
-      "context_contract:native-integration->src/process/ambiguity/GpuResidentWire.h": 1,
-      "context_contract:native-integration->src/process/analysis/ResidentReplaySnapshot.h": 1,
-      "context_contract:native-integration->src/process/detection/CfarDetector1D.h": 1,
-      "context_contract:native-integration->src/process/detection/IntegratedCfar.h": 1,
-      "context_contract:native-integration->src/process/detection/PostClutterBootstrap.h": 1,
-      "context_contract:native-integration->src/process/tracker/Tracker.h": 1,
-      "context_contract:native-pipeline->src/data/CanonicalSignal.h": 1,
-      "context_contract:native-pipeline->src/data/meta/StreamProfile.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/Acceleration.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/Ambiguity.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/BearingManifold.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/GpuDeviceSelection.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/GpuLaneLease.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/GpuResidentCoordinator.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/GpuWorkerLifetime.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/ReplayGpuQualification.h": 1,
-      "context_contract:native-pipeline->src/process/ambiguity/ResidentLaneBudget.h": 1,
-      "context_contract:native-pipeline->src/process/analysis/ExperimentalRouteAdmission.h": 1,
-      "context_contract:native-pipeline->src/process/analysis/MultiIlluminatorHealth.h": 1,
-      "context_contract:native-pipeline->src/process/analysis/ReplayCoherentObserver.h": 1,
-      "context_contract:native-pipeline->src/process/analysis/ReplayCoherentObserverViews.h": 1,
-      "context_contract:native-pipeline->src/process/analysis/StartupIq.h": 1,
-      "context_contract:native-pipeline->src/process/clutter/WienerHopf.h": 1,
-      "context_contract:native-pipeline->src/process/conditioning/ArrayReferenceSynthesizer.h": 1,
-      "context_contract:native-pipeline->src/process/conditioning/AtscPilotProjector.h": 1,
-      "context_contract:native-pipeline->src/process/conditioning/AtscPilotQuality.h": 1,
-      "context_contract:native-pipeline->src/process/conditioning/FmReferenceQualityFilter.h": 1,
-      "context_contract:native-pipeline->src/process/detection/Centroid.h": 1,
-      "context_contract:native-pipeline->src/process/detection/CfarDetector1D.h": 1,
-      "context_contract:native-pipeline->src/process/detection/DetectorIntegration.h": 1,
-      "context_contract:native-pipeline->src/process/detection/DopplerRidgeAdmission.h": 1,
-      "context_contract:native-pipeline->src/process/detection/DopplerRidgeScrubber.h": 1,
-      "context_contract:native-pipeline->src/process/detection/DopplerRidgeShadowWindow.h": 1,
-      "context_contract:native-pipeline->src/process/detection/Interpolate.h": 1,
-      "context_contract:native-pipeline->src/process/detection/PostClutterBootstrap.h": 1,
-      "context_contract:native-pipeline->src/process/fusion/CoherentBeamBank.h": 1,
-      "context_contract:native-pipeline->src/process/fusion/Noncoherent.h": 1,
-      "context_contract:native-pipeline->src/process/integration/LiveTemporalShadow.h": 1,
-      "context_contract:native-pipeline->src/process/integration/TemporalEvidence.h": 1,
-      "context_contract:native-pipeline->src/process/integration/TemporalEvidenceArtifact.h": 1,
-      "context_contract:native-pipeline->src/process/tracker/Tracker.h": 1,
-      "context_contract:native-pipeline->src/process/utility/FixedExecutor.h": 1,
-      "context_contract:native-pipeline->src/process/utility/ProcessingThreads.h": 1,
-      "context_contract:native-runtime->core/TrackBeforeDetect.private.h": 1,
-      "context_contract:native-runtime->src/capture/Capture.h": 1,
-      "context_contract:native-runtime->src/capture/PairedCpiQueue.h": 1,
-      "context_contract:native-runtime->src/capture/ProcessingTopology.h": 1,
-      "context_contract:native-runtime->src/capture/RecordingContextConfig.h": 1,
-      "context_contract:native-runtime->src/capture/Sha256.h": 1,
-      "context_contract:native-runtime->src/data/CaptureChunkQueue.h": 1,
-      "context_contract:native-runtime->src/data/Detection.h": 1,
-      "context_contract:native-runtime->src/data/IqData.h": 1,
-      "context_contract:native-runtime->src/data/Map.h": 1,
-      "context_contract:native-runtime->src/data/Track.h": 1,
-      "context_contract:native-runtime->src/data/Yaml.h": 1,
-      "context_contract:native-runtime->src/data/meta/Constants.h": 1,
-      "context_contract:native-runtime->src/data/meta/EventTime.h": 1,
-      "context_contract:native-runtime->src/data/meta/StreamProfile.h": 1,
-      "context_contract:native-runtime->src/data/meta/Timing.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/Acceleration.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/Ambiguity.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/BearingManifold.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/GpuArtifactBinding.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/GpuDeviceSelection.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/GpuResidentCoordinator.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/GpuWidebandFallback.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/GpuWidebandProcess.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/ManifoldEvidence.h": 1,
-      "context_contract:native-runtime->src/process/ambiguity/ReplayGpuQualification.h": 1,
-      "context_contract:native-runtime->src/process/analysis/ComplexCutoutRecorder.h": 1,
-      "context_contract:native-runtime->src/process/analysis/ExperimentalRouteAdmission.h": 1,
-      "context_contract:native-runtime->src/process/analysis/MultiIlluminatorPipelineState.h": 1,
-      "context_contract:native-runtime->src/process/analysis/MultiIlluminatorRadar.h": 1,
-      "context_contract:native-runtime->src/process/analysis/MultiIlluminatorStatus.h": 1,
-      "context_contract:native-runtime->src/process/analysis/RadarAlgorithmContract.h": 1,
-      "context_contract:native-runtime->src/process/analysis/ReplayCoherentObserverViews.h": 1,
-      "context_contract:native-runtime->src/process/analysis/ReplayEchoInjector.h": 1,
-      "context_contract:native-runtime->src/process/analysis/StartupIq.h": 1,
-      "context_contract:native-runtime->src/process/clutter/WienerHopf.h": 1,
-      "context_contract:native-runtime->src/process/conditioning/ArrayReferenceSynthesizer.h": 1,
-      "context_contract:native-runtime->src/process/conditioning/IlluminatorChannelizerBank.h": 1,
-      "context_contract:native-runtime->src/process/detection/Centroid.h": 1,
-      "context_contract:native-runtime->src/process/detection/CfarDetector1D.h": 1,
-      "context_contract:native-runtime->src/process/detection/DopplerRidgeAdmission.h": 1,
-      "context_contract:native-runtime->src/process/detection/Interpolate.h": 1,
-      "context_contract:native-runtime->src/process/fusion/CoherentBeamBank.h": 1,
-      "context_contract:native-runtime->src/process/fusion/Noncoherent.h": 1,
-      "context_contract:native-runtime->src/process/integration/DirectPathCoherentReplay.h": 1,
-      "context_contract:native-runtime->src/process/integration/LiveTemporalShadow.h": 1,
-      "context_contract:native-runtime->src/process/pipeline/RawIqStages.h": 1,
-      "context_contract:native-runtime->src/process/spectrum/SpectrumAnalyser.h": 1,
-      "context_contract:native-runtime->src/process/tracker/CausalTraceJson.h": 1,
-      "context_contract:native-runtime->src/process/tracker/Tracker.h": 1,
-      "context_contract:native-runtime->src/process/tracker/TrackerDiagnosticsJson.h": 1,
-      "context_contract:native-runtime->src/process/utility/BestEffortSocket.h": 1,
-      "context_contract:native-runtime->src/process/utility/FftwThreads.h": 1,
-      "context_contract:native-runtime->src/process/utility/ProcessingThreads.h": 1,
-      "context_contract:native-runtime->src/process/utility/Socket.h": 1,
-      "context_contract:native-spectrum->src/data/IqData.h": 1,
-      "context_contract:native-tracker->src/data/Detection.h": 1,
-      "context_contract:native-tracker->src/data/Track.h": 1,
-      "context_contract:operational-tools->api/bearing-diagnostic.js": 1,
-      "context_contract:operational-tools->api/config-store.js": 1,
-      "context_contract:operational-tools->api/frequency-resolved-shadow.js": 1,
-      "context_contract:operational-tools->api/server.js": 1,
-      "context_contract:operational-tools->config/kraken-macos-sources.json": 1,
-      "context_contract:operational-tools->config/receiver-software.json": 1,
-      "context_contract:operational-tools->html/display/configuration/index.html": 1,
-      "context_contract:operational-tools->html/js/common.js": 1,
-      "context_contract:operational-tools->script/build-kraken.py": 1,
-      "context_contract:operational-tools->script/build-native.sh": 1,
-      "context_contract:operational-tools->script/vectorwarp-build-sdrplay.py": 1,
-      "context_contract:operational-tools->src/process/ambiguity/GpuResidentHash.h": 1,
-      "context_contract:operational-tools->src/process/ambiguity/GpuResidentWire.h": 1,
-      "context_contract:operational-tools->src/process/analysis/ResidentReplayInspector.h": 1,
-      "context_contract:operational-tools->src/process/clutter/WienerHopf.h": 1,
-      "context_contract:operational-tools->src/process/detection/PostClutterBootstrap.h": 1,
-      "context_contract:operational-tools->src/process/integration/DirectPathCoherentReplay.h": 1,
-      "context_contract:operational-tools->src/process/tracker/Tracker.h": 1,
-      "context_contract:operational-tools->src/process/utility/FftwThreads.h": 1,
-      "context_contract:qualified-private-gpu->src/process/ambiguity/BearingSteering.h": 1,
-      "context_contract:qualified-private-gpu->src/process/ambiguity/GpuClutterRefinement.h": 1,
-      "context_contract:qualified-private-gpu->src/process/ambiguity/GpuDeferredDiagnostics.h": 1,
-      "context_contract:qualified-private-gpu->src/process/ambiguity/ReplayGpuQualification.h": 1,
-      "context_contract:qualified-private-gpu->src/process/ambiguity/ResidentFusionWeights.h": 1,
-      "context_contract:qualified-private-gpu->src/process/analysis/ResidentReplaySnapshot.h": 1,
-      "context_contract:qualified-private-gpu->src/process/detection/IntegratedCfar.h": 1,
-      "context_contract:receiver-control-api->api/config-store.js": 1,
-      "context_contract:receiver-control-api->api/heimdall-timing.js": 1,
-      "context_contract:receiver-control-api->api/upstream-status.js": 1,
-      "context_contract:recording-api->api/processing-capabilities.js": 1,
-      "context_contract:release-ci->config/receiver-software.json": 1,
-      "context_contract:release-ci->packaging/homebrew/vectorwarp-uhd.rb": 1,
-      "context_contract:release-ci->packaging/keys/vectorwarp.asc": 1,
-      "context_contract:release-ci->packaging/node-runtime.env": 1,
-      "context_contract:release-ci->packaging/pi/build-pi4-image.sh": 1,
-      "context_contract:release-ci->packaging/pi/generate-imager-manifest.py": 1,
-      "context_contract:release-ci->packaging/pi/verify-pi4-image.sh": 1,
-      "context_contract:release-ci->script/build-kraken-macos.py": 1,
-      "context_contract:release-ci->script/build-kraken.py": 1,
-      "context_contract:release-ci->script/build-macos.sh": 1,
-      "context_contract:release-ci->script/build-native.sh": 1,
-      "context_contract:release-ci->script/build-package-repository.py": 1,
-      "context_contract:release-ci->script/check-node-version.js": 1,
-      "context_contract:release-ci->script/check-receiver-updates.py": 1,
-      "context_contract:release-ci->script/collect-macos-standalone-provenance.py": 1,
-      "context_contract:release-ci->script/download-previous-package.sh": 1,
-      "context_contract:release-ci->script/export-homebrew-formula-inputs.rb": 1,
-      "context_contract:release-ci->script/export-macos-source-closure.py": 1,
-      "context_contract:release-ci->script/install-native.sh": 1,
-      "context_contract:release-ci->script/install-release.sh": 1,
-      "context_contract:release-ci->script/package-homebrew-local.sh": 1,
-      "context_contract:release-ci->script/package-homebrew-release.py": 1,
-      "context_contract:release-ci->script/package-macos-standalone.py": 1,
-      "context_contract:release-ci->script/package-native.sh": 1,
-      "context_contract:release-ci->script/prepare-receiver-build.sh": 1,
-      "context_contract:release-ci->script/publish-homebrew-tap.py": 1,
-      "context_contract:release-ci->script/repair-macos-homebrew-python-links.sh": 1,
-      "context_contract:release-ci->script/smoke-native-package.sh": 1,
-      "context_contract:release-ci->script/test-installed-package.sh": 1,
-      "context_contract:release-ci->script/test-package-upgrade.sh": 1,
-      "context_contract:release-ci->script/transfer-macos-runtime.py": 1,
-      "context_contract:release-ci->script/upstream-diff.py": 1,
-      "context_contract:release-ci->script/vectorwarp-build-sdrplay.py": 1,
-      "context_contract:release-ci->script/verify-release-ci.py": 1,
-      "context_contract:release-ci->script/verify-release-soak.py": 1,
-      "context_contract:replay-evidence-tools->api/manifold-fitter.js": 1,
-      "context_contract:replay-evidence-tools->src/data/Detection.cpp": 1,
-      "context_contract:replay-evidence-tools->src/data/Detection.h": 1,
-      "context_contract:replay-evidence-tools->src/data/Track.cpp": 1,
-      "context_contract:replay-evidence-tools->src/data/Track.h": 1,
-      "context_contract:replay-evidence-tools->src/process/tracker/NormalizedInnovationGate.h": 1,
-      "context_contract:replay-evidence-tools->src/process/tracker/Tracker.cpp": 1,
-      "context_contract:replay-evidence-tools->src/process/tracker/Tracker.h": 1,
-      "context_contract:replay-evidence-tools->tools/TemporalEndpointReplay.cpp": 1,
-      "context_contract:runtime-api->api/adsb-geometry.js": 1,
-      "context_contract:runtime-api->api/adsb-source.js": 1,
-      "context_contract:runtime-api->api/aircraft-photo.js": 1,
-      "context_contract:runtime-api->api/automatic-gain.js": 1,
-      "context_contract:runtime-api->api/bearing-diagnostic-cache.js": 1,
-      "context_contract:runtime-api->api/bistatic-geolocation.js": 1,
-      "context_contract:runtime-api->api/bistatic-map-sampling.js": 1,
-      "context_contract:runtime-api->api/capture-admission.js": 1,
-      "context_contract:runtime-api->api/capture-trigger-queue.js": 1,
-      "context_contract:runtime-api->api/causal-funnel-producer.js": 1,
-      "context_contract:runtime-api->api/causal-funnel-recorder.js": 1,
-      "context_contract:runtime-api->api/config-manager.js": 1,
-      "context_contract:runtime-api->api/config-store.js": 1,
-      "context_contract:runtime-api->api/detection-manifold-automation.js": 1,
-      "context_contract:runtime-api->api/direct-gain.js": 1,
-      "context_contract:runtime-api->api/evidence-statistics.js": 1,
-      "context_contract:runtime-api->api/federated-geographic-fusion.js": 1,
-      "context_contract:runtime-api->api/gain-monitor.js": 1,
-      "context_contract:runtime-api->api/gain-restart.js": 1,
-      "context_contract:runtime-api->api/kraken-adc-headroom.js": 1,
-      "context_contract:runtime-api->api/kraken-gain-probe.js": 1,
-      "context_contract:runtime-api->api/manifold-automation.js": 1,
-      "context_contract:runtime-api->api/manifold-recorder.js": 1,
-      "context_contract:runtime-api->api/multi-illuminator-evidence.js": 1,
-      "context_contract:runtime-api->api/multi-illuminator-track-fusion.js": 1,
-      "context_contract:runtime-api->api/receiver-helper-client.js": 1,
-      "context_contract:runtime-api->api/receiver-journal.js": 1,
-      "context_contract:runtime-api->api/receiver-routes.js": 1,
-      "context_contract:runtime-api->api/receiver-sync.js": 1,
-      "context_contract:runtime-api->api/recording-library-routes.js": 1,
-      "context_contract:runtime-api->api/recording-library.js": 1,
-      "context_contract:runtime-api->api/recording-rate.js": 1,
-      "context_contract:runtime-api->api/recording-replay-topology.js": 1,
-      "context_contract:runtime-api->api/recording-timeline.js": 1,
-      "context_contract:runtime-api->api/replay-geographic-sites.js": 1,
-      "context_contract:runtime-api->api/sdrplay-build.js": 1,
-      "context_contract:runtime-api->api/sdrplay-startup.js": 1,
-      "context_contract:runtime-api->html/js/kraken_geometry.js": 1,
-      "context_contract:runtime-api->html/js/processing_capabilities.js": 1,
-      "context_contract:ui-insights->html/js/common.js": 1,
-      "context_contract:ui-presentation->html/js/common.js": 1,
-      "context_contract:ui-presentation->html/js/config_profiles.js": 1,
-      "context_contract:ui-presentation->html/js/config_ui.js": 1,
-      "context_contract:ui-presentation->html/js/fusion_aircraft.js": 1,
-      "context_contract:ui-presentation->html/js/insights.js": 1,
-      "context_contract:ui-presentation->html/js/kraken_geometry.js": 1,
-      "context_contract:ui-presentation->html/js/local_nodes.js": 1,
-      "context_contract:ui-presentation->html/js/locations-map-layers.js": 1,
-      "context_contract:ui-presentation->html/js/map-3d-models.js": 1,
-      "context_contract:ui-presentation->html/js/processing_capabilities.js": 1,
-      "context_contract:ui-presentation->html/js/recordings.js": 1,
-      "context_contract:ui-presentation->html/js/setup_assistant.js": 1,
-      "context_contract:ui-presentation->html/lib/kraken_geometry.css": 1,
-      "context_contract:ui-settings->html/js/config_profiles.js": 1,
-      "context_contract:ui-settings->html/js/processing_capabilities.js": 1,
-      "context_contract:ui-shared->html/js/config_profiles.js": 1,
-      "context_dynamic:build-integration": 0,
-      "context_dynamic:build-release": 145,
-      "context_dynamic:canonical-data": 0,
-      "context_dynamic:capture-recording": 0,
-      "context_dynamic:configuration-data": 0,
-      "context_dynamic:configuration-policy": 0,
-      "context_dynamic:evidence-api": 0,
-      "context_dynamic:geolocation-api": 0,
-      "context_dynamic:ingress-hackrf": 0,
-      "context_dynamic:ingress-kraken": 0,
-      "context_dynamic:ingress-rspduo": 0,
-      "context_dynamic:ingress-usrp": 0,
-      "context_dynamic:installation": 78,
-      "context_dynamic:native-ambiguity": 315,
-      "context_dynamic:native-analysis": 83,
-      "context_dynamic:native-clutter": 0,
-      "context_dynamic:native-conditioning": 0,
-      "context_dynamic:native-detection": 0,
-      "context_dynamic:native-fusion": 0,
-      "context_dynamic:native-integration": 28,
-      "context_dynamic:native-meta": 0,
-      "context_dynamic:native-pipeline": 0,
-      "context_dynamic:native-runtime": 0,
-      "context_dynamic:native-spectrum": 0,
-      "context_dynamic:native-tracker": 10,
-      "context_dynamic:native-utility": 0,
-      "context_dynamic:operational-tools": 298,
-      "context_dynamic:qualified-private-gpu": 0,
-      "context_dynamic:receiver-control-api": 0,
-      "context_dynamic:recording-api": 0,
-      "context_dynamic:release-ci": 0,
-      "context_dynamic:replay-evidence-tools": 19,
-      "context_dynamic:repository-governance": 0,
-      "context_dynamic:runtime-api": 0,
-      "context_dynamic:ui-insights": 0,
-      "context_dynamic:ui-presentation": 0,
-      "context_dynamic:ui-recordings": 0,
-      "context_dynamic:ui-settings": 0,
-      "context_dynamic:ui-shared": 0,
-      "context_files:build-integration": 16,
-      "context_files:build-integration/contracts": 85,
-      "context_files:build-release": 43,
-      "context_files:build-release/contracts": 42,
-      "context_files:canonical-data": 21,
-      "context_files:canonical-data/contracts": 2,
-      "context_files:capture-recording": 25,
-      "context_files:capture-recording/contracts": 7,
-      "context_files:configuration-data": 8,
-      "context_files:configuration-data/contracts": 0,
-      "context_files:configuration-policy": 7,
-      "context_files:configuration-policy/contracts": 7,
-      "context_files:evidence-api": 16,
-      "context_files:evidence-api/contracts": 9,
-      "context_files:geolocation-api": 17,
-      "context_files:geolocation-api/contracts": 3,
-      "context_files:ingress-hackrf": 2,
-      "context_files:ingress-hackrf/contracts": 2,
-      "context_files:ingress-kraken": 7,
-      "context_files:ingress-kraken/contracts": 6,
-      "context_files:ingress-rspduo": 6,
-      "context_files:ingress-rspduo/contracts": 4,
-      "context_files:ingress-usrp": 9,
-      "context_files:ingress-usrp/contracts": 3,
-      "context_files:installation": 52,
-      "context_files:installation/contracts": 3,
-      "context_files:native-ambiguity": 55,
-      "context_files:native-ambiguity/contracts": 18,
-      "context_files:native-analysis": 21,
-      "context_files:native-analysis/contracts": 17,
-      "context_files:native-clutter": 5,
-      "context_files:native-clutter/contracts": 3,
-      "context_files:native-conditioning": 12,
-      "context_files:native-conditioning/contracts": 7,
-      "context_files:native-detection": 14,
-      "context_files:native-detection/contracts": 7,
-      "context_files:native-fusion": 4,
-      "context_files:native-fusion/contracts": 2,
-      "context_files:native-integration": 10,
-      "context_files:native-integration/contracts": 12,
-      "context_files:native-meta": 3,
-      "context_files:native-meta/contracts": 0,
-      "context_files:native-pipeline": 5,
-      "context_files:native-pipeline/contracts": 37,
-      "context_files:native-runtime": 1,
-      "context_files:native-runtime/contracts": 55,
-      "context_files:native-spectrum": 2,
-      "context_files:native-spectrum/contracts": 1,
-      "context_files:native-tracker": 7,
-      "context_files:native-tracker/contracts": 2,
-      "context_files:native-utility": 9,
-      "context_files:native-utility/contracts": 0,
-      "context_files:operational-tools": 54,
-      "context_files:operational-tools/contracts": 19,
-      "context_files:production": 590,
-      "context_files:qualified-private-gpu": 12,
-      "context_files:qualified-private-gpu/contracts": 7,
-      "context_files:receiver-control-api": 18,
-      "context_files:receiver-control-api/contracts": 3,
-      "context_files:recording-api": 9,
-      "context_files:recording-api/contracts": 1,
-      "context_files:release-ci": 11,
-      "context_files:release-ci/contracts": 35,
-      "context_files:replay-evidence-tools": 19,
-      "context_files:replay-evidence-tools/contracts": 9,
-      "context_files:repository-governance": 1,
-      "context_files:repository-governance/contracts": 0,
-      "context_files:runtime-api": 43,
-      "context_files:runtime-api/contracts": 39,
-      "context_files:ui-insights": 4,
-      "context_files:ui-insights/contracts": 1,
-      "context_files:ui-presentation": 35,
-      "context_files:ui-presentation/contracts": 13,
-      "context_files:ui-recordings": 1,
-      "context_files:ui-recordings/contracts": 0,
-      "context_files:ui-settings": 4,
-      "context_files:ui-settings/contracts": 2,
-      "context_files:ui-shared": 2,
-      "context_files:ui-shared/contracts": 1,
-      "context_imports:build-integration": 164,
-      "context_imports:build-release": 70,
-      "context_imports:canonical-data": 3,
-      "context_imports:capture-recording": 10,
-      "context_imports:configuration-data": 0,
-      "context_imports:configuration-policy": 9,
-      "context_imports:evidence-api": 11,
-      "context_imports:geolocation-api": 3,
-      "context_imports:ingress-hackrf": 2,
-      "context_imports:ingress-kraken": 6,
-      "context_imports:ingress-rspduo": 4,
-      "context_imports:ingress-usrp": 4,
-      "context_imports:installation": 3,
-      "context_imports:native-ambiguity": 27,
-      "context_imports:native-analysis": 25,
-      "context_imports:native-clutter": 3,
-      "context_imports:native-conditioning": 9,
-      "context_imports:native-detection": 14,
-      "context_imports:native-fusion": 3,
-      "context_imports:native-integration": 14,
-      "context_imports:native-meta": 0,
-      "context_imports:native-pipeline": 46,
-      "context_imports:native-runtime": 55,
-      "context_imports:native-spectrum": 1,
-      "context_imports:native-tracker": 2,
-      "context_imports:native-utility": 0,
-      "context_imports:operational-tools": 24,
-      "context_imports:qualified-private-gpu": 7,
-      "context_imports:receiver-control-api": 3,
-      "context_imports:recording-api": 1,
-      "context_imports:release-ci": 52,
-      "context_imports:replay-evidence-tools": 9,
-      "context_imports:repository-governance": 0,
-      "context_imports:runtime-api": 48,
-      "context_imports:ui-insights": 1,
-      "context_imports:ui-presentation": 34,
-      "context_imports:ui-recordings": 0,
-      "context_imports:ui-settings": 4,
-      "context_imports:ui-shared": 1,
-      "context_lines:build-integration": 1948,
-      "context_lines:build-integration/contracts": 28495,
-      "context_lines:build-release": 13498,
-      "context_lines:build-release/contracts": 8929,
-      "context_lines:canonical-data": 4024,
-      "context_lines:canonical-data/contracts": 39,
-      "context_lines:capture-recording": 4600,
-      "context_lines:capture-recording/contracts": 867,
-      "context_lines:configuration-data": 362,
-      "context_lines:configuration-data/contracts": 0,
-      "context_lines:configuration-policy": 3025,
-      "context_lines:configuration-policy/contracts": 2653,
-      "context_lines:evidence-api": 5751,
-      "context_lines:evidence-api/contracts": 1852,
-      "context_lines:geolocation-api": 4400,
-      "context_lines:geolocation-api/contracts": 2403,
-      "context_lines:ingress-hackrf": 607,
-      "context_lines:ingress-hackrf/contracts": 394,
-      "context_lines:ingress-kraken": 1796,
-      "context_lines:ingress-kraken/contracts": 783,
-      "context_lines:ingress-rspduo": 1483,
-      "context_lines:ingress-rspduo/contracts": 505,
-      "context_lines:ingress-usrp": 1157,
-      "context_lines:ingress-usrp/contracts": 691,
-      "context_lines:installation": 3536,
-      "context_lines:installation/contracts": 4535,
-      "context_lines:native-ambiguity": 11293,
-      "context_lines:native-ambiguity/contracts": 2991,
-      "context_lines:native-analysis": 2067,
-      "context_lines:native-analysis/contracts": 1940,
-      "context_lines:native-clutter": 1025,
-      "context_lines:native-clutter/contracts": 268,
-      "context_lines:native-conditioning": 2018,
-      "context_lines:native-conditioning/contracts": 614,
-      "context_lines:native-detection": 1716,
-      "context_lines:native-detection/contracts": 1004,
-      "context_lines:native-fusion": 340,
-      "context_lines:native-fusion/contracts": 210,
-      "context_lines:native-integration": 2493,
-      "context_lines:native-integration/contracts": 1769,
-      "context_lines:native-meta": 108,
-      "context_lines:native-meta/contracts": 0,
-      "context_lines:native-pipeline": 2586,
-      "context_lines:native-pipeline/contracts": 5063,
-      "context_lines:native-runtime": 4282,
-      "context_lines:native-runtime/contracts": 6364,
-      "context_lines:native-spectrum": 205,
-      "context_lines:native-spectrum/contracts": 213,
-      "context_lines:native-tracker": 1304,
-      "context_lines:native-tracker/contracts": 295,
-      "context_lines:native-utility": 481,
-      "context_lines:native-utility/contracts": 0,
-      "context_lines:operational-tools": 9838,
-      "context_lines:operational-tools/contracts": 7530,
-      "context_lines:production": 129409,
-      "context_lines:qualified-private-gpu": 6509,
-      "context_lines:qualified-private-gpu/contracts": 826,
-      "context_lines:receiver-control-api": 3838,
-      "context_lines:receiver-control-api/contracts": 506,
-      "context_lines:recording-api": 1807,
-      "context_lines:recording-api/contracts": 4,
-      "context_lines:release-ci": 2667,
-      "context_lines:release-ci/contracts": 7678,
-      "context_lines:replay-evidence-tools": 4964,
-      "context_lines:replay-evidence-tools/contracts": 2256,
-      "context_lines:repository-governance": 339,
-      "context_lines:repository-governance/contracts": 0,
-      "context_lines:runtime-api": 9761,
-      "context_lines:runtime-api/contracts": 14004,
-      "context_lines:ui-insights": 3023,
-      "context_lines:ui-insights/contracts": 1896,
-      "context_lines:ui-presentation": 3188,
-      "context_lines:ui-presentation/contracts": 10920,
-      "context_lines:ui-recordings": 255,
-      "context_lines:ui-recordings/contracts": 0,
-      "context_lines:ui-settings": 5132,
-      "context_lines:ui-settings/contracts": 527,
-      "context_lines:ui-shared": 1983,
-      "context_lines:ui-shared/contracts": 406,
-      "context_tokens:build-integration": 17294,
-      "context_tokens:build-integration/contracts": 340988,
-      "context_tokens:build-release": 174129,
-      "context_tokens:build-release/contracts": 104928,
-      "context_tokens:canonical-data": 35715,
-      "context_tokens:canonical-data/contracts": 217,
-      "context_tokens:capture-recording": 55606,
-      "context_tokens:capture-recording/contracts": 6967,
-      "context_tokens:configuration-data": 5942,
-      "context_tokens:configuration-data/contracts": 0,
-      "context_tokens:configuration-policy": 44825,
-      "context_tokens:configuration-policy/contracts": 38225,
-      "context_tokens:evidence-api": 75315,
-      "context_tokens:evidence-api/contracts": 26882,
-      "context_tokens:geolocation-api": 64466,
-      "context_tokens:geolocation-api/contracts": 30303,
-      "context_tokens:ingress-hackrf": 6158,
-      "context_tokens:ingress-hackrf/contracts": 3145,
-      "context_tokens:ingress-kraken": 16568,
-      "context_tokens:ingress-kraken/contracts": 6867,
-      "context_tokens:ingress-rspduo": 13997,
-      "context_tokens:ingress-rspduo/contracts": 4682,
-      "context_tokens:ingress-usrp": 11440,
-      "context_tokens:ingress-usrp/contracts": 7514,
-      "context_tokens:installation": 46657,
-      "context_tokens:installation/contracts": 61719,
-      "context_tokens:native-ambiguity": 164119,
-      "context_tokens:native-ambiguity/contracts": 32713,
-      "context_tokens:native-analysis": 27721,
-      "context_tokens:native-analysis/contracts": 19722,
-      "context_tokens:native-clutter": 10539,
-      "context_tokens:native-clutter/contracts": 2201,
-      "context_tokens:native-conditioning": 19214,
-      "context_tokens:native-conditioning/contracts": 5334,
-      "context_tokens:native-detection": 16748,
-      "context_tokens:native-detection/contracts": 8525,
-      "context_tokens:native-fusion": 3650,
-      "context_tokens:native-fusion/contracts": 2118,
-      "context_tokens:native-integration": 26671,
-      "context_tokens:native-integration/contracts": 17311,
-      "context_tokens:native-meta": 758,
-      "context_tokens:native-meta/contracts": 0,
-      "context_tokens:native-pipeline": 24749,
-      "context_tokens:native-pipeline/contracts": 56505,
-      "context_tokens:native-runtime": 48093,
-      "context_tokens:native-runtime/contracts": 69775,
-      "context_tokens:native-spectrum": 1610,
-      "context_tokens:native-spectrum/contracts": 1755,
-      "context_tokens:native-tracker": 13834,
-      "context_tokens:native-tracker/contracts": 2361,
-      "context_tokens:native-utility": 4552,
-      "context_tokens:native-utility/contracts": 0,
-      "context_tokens:operational-tools": 126360,
-      "context_tokens:operational-tools/contracts": 97723,
-      "context_tokens:production": 1730114,
-      "context_tokens:qualified-private-gpu": 108360,
-      "context_tokens:qualified-private-gpu/contracts": 11178,
-      "context_tokens:receiver-control-api": 50523,
-      "context_tokens:receiver-control-api/contracts": 6151,
-      "context_tokens:recording-api": 24260,
-      "context_tokens:recording-api/contracts": 38,
-      "context_tokens:release-ci": 32100,
-      "context_tokens:release-ci/contracts": 107545,
-      "context_tokens:replay-evidence-tools": 56762,
-      "context_tokens:replay-evidence-tools/contracts": 21649,
-      "context_tokens:repository-governance": 4692,
-      "context_tokens:repository-governance/contracts": 0,
-      "context_tokens:runtime-api": 134177,
-      "context_tokens:runtime-api/contracts": 192525,
-      "context_tokens:ui-insights": 61764,
-      "context_tokens:ui-insights/contracts": 26639,
-      "context_tokens:ui-presentation": 87175,
-      "context_tokens:ui-presentation/contracts": 182231,
-      "context_tokens:ui-recordings": 5275,
-      "context_tokens:ui-recordings/contracts": 0,
-      "context_tokens:ui-settings": 80444,
-      "context_tokens:ui-settings/contracts": 6896,
-      "context_tokens:ui-shared": 27852,
-      "context_tokens:ui-shared/contracts": 5075
     },
-    "policy": {
-      "description": "Ordered canonical responsibility selectors; first match wins, source paths are never excluded by ownership. Direct foreign files are measured in full as contracts. These conservative literal dependencies are not a complete dynamic call graph; source/behavioral review remains required.",
-      "owners": [
-        {
-          "owner": "repository-governance",
-          "patterns": [
-            "script/check_repository_budget.py"
-          ]
-        },
-        {
-          "owner": "native-runtime",
-          "patterns": [
-            "src/blah2.cpp"
-          ]
-        },
-        {
-          "owner": "native-conditioning",
-          "patterns": [
-            "src/process/conditioning/*"
-          ]
-        },
-        {
-          "owner": "native-clutter",
-          "patterns": [
-            "src/process/clutter/*"
-          ]
-        },
-        {
-          "owner": "native-ambiguity",
-          "patterns": [
-            "src/process/ambiguity/*"
-          ]
-        },
-        {
-          "owner": "native-fusion",
-          "patterns": [
-            "src/process/fusion/*"
-          ]
-        },
-        {
-          "owner": "native-integration",
-          "patterns": [
-            "src/process/integration/*"
-          ]
-        },
-        {
-          "owner": "native-detection",
-          "patterns": [
-            "src/process/detection/*"
-          ]
-        },
-        {
-          "owner": "native-tracker",
-          "patterns": [
-            "src/process/tracker/*"
-          ]
-        },
-        {
-          "owner": "native-meta",
-          "patterns": [
-            "src/process/meta/*"
-          ]
-        },
-        {
-          "owner": "native-utility",
-          "patterns": [
-            "src/process/utility/*"
-          ]
-        },
-        {
-          "owner": "native-pipeline",
-          "patterns": [
-            "src/process/pipeline/*"
-          ]
-        },
-        {
-          "owner": "native-analysis",
-          "patterns": [
-            "src/process/analysis/*"
-          ]
-        },
-        {
-          "owner": "native-spectrum",
-          "patterns": [
-            "src/process/spectrum/*"
-          ]
-        },
-        {
-          "owner": "ingress-kraken",
-          "patterns": [
-            "src/capture/kraken/*"
-          ]
-        },
-        {
-          "owner": "ingress-hackrf",
-          "patterns": [
-            "src/capture/hackrf/*"
-          ]
-        },
-        {
-          "owner": "ingress-rspduo",
-          "patterns": [
-            "src/capture/rspduo/*"
-          ]
-        },
-        {
-          "owner": "ingress-usrp",
-          "patterns": [
-            "src/capture/usrp/*"
-          ]
-        },
-        {
-          "owner": "capture-recording",
-          "patterns": [
-            "src/capture/*"
-          ]
-        },
-        {
-          "owner": "canonical-data",
-          "patterns": [
-            "src/data/*"
-          ]
-        },
-        {
-          "owner": "native-support",
-          "patterns": [
-            "src/*"
-          ]
-        },
-        {
-          "owner": "qualified-private-gpu",
-          "patterns": [
-            "core/*"
-          ]
-        },
-        {
-          "owner": "configuration-policy",
-          "patterns": [
-            "api/config-*.js",
-            "api/resident-config.js",
-            "html/js/config_profiles.js",
-            "html/js/processing_capabilities.js"
-          ]
-        },
-        {
-          "owner": "recording-api",
-          "patterns": [
-            "api/recording-*.js",
-            "api/capture-*.js"
-          ]
-        },
-        {
-          "owner": "evidence-api",
-          "patterns": [
-            "api/*evidence*.js",
-            "api/*manifold*.js",
-            "api/*statistics*.js",
-            "api/causal-funnel*.js",
-            "api/*experiment*.js"
-          ]
-        },
-        {
-          "owner": "geolocation-api",
-          "patterns": [
-            "api/adsb*.js",
-            "api/*fusion*.js",
-            "api/*bearing*.js",
-            "api/*bistatic*.js",
-            "api/*geographic*.js",
-            "api/*coordinates*.js",
-            "api/*motion*.js",
-            "api/*aircraft*.js",
-            "api/truth-*.js"
-          ]
-        },
-        {
-          "owner": "receiver-control-api",
-          "patterns": [
-            "api/*receiver*.js",
-            "api/*kraken*.js",
-            "api/*sdrplay*.js",
-            "api/*gain*.js"
-          ]
-        },
-        {
-          "owner": "runtime-api",
-          "patterns": [
-            "api/*"
-          ]
-        },
-        {
-          "owner": "ui-settings",
-          "patterns": [
-            "html/js/config_ui.js",
-            "html/js/setup_assistant.js",
-            "html/js/kraken_geometry.js",
-            "html/lib/kraken_geometry.css"
-          ]
-        },
-        {
-          "owner": "ui-insights",
-          "patterns": [
-            "html/js/insights.js",
-            "html/js/locations-map-layers.js",
-            "html/js/fusion_aircraft.js",
-            "html/js/map-*.js"
-          ]
-        },
-        {
-          "owner": "ui-recordings",
-          "patterns": [
-            "html/js/recordings.js"
-          ]
-        },
-        {
-          "owner": "ui-shared",
-          "patterns": [
-            "html/js/common.js",
-            "html/js/local_nodes.js"
-          ]
-        },
-        {
-          "owner": "ui-presentation",
-          "patterns": [
-            "html/*"
-          ]
-        },
-        {
-          "owner": "build-release",
-          "patterns": [
-            "script/build-*",
-            "script/package-*",
-            "script/install-*",
-            "script/stage-*",
-            "script/verify-release-*",
-            "script/download-*",
-            "script/*sdrplay*",
-            "script/patches/*",
-            "script/*macos*",
-            "script/*homebrew*"
-          ]
-        },
-        {
-          "owner": "replay-evidence-tools",
-          "patterns": [
-            "script/*replay*",
-            "script/*cohort*",
-            "script/*evidence*",
-            "script/*temporal*",
-            "script/*score*",
-            "script/*iq-*",
-            "script/*manifold*",
-            "script/*capture*",
-            "script/*associated*",
-            "script/*spatial*"
-          ]
-        },
-        {
-          "owner": "operational-tools",
-          "patterns": [
-            "script/*",
-            "tools/*"
-          ]
-        },
-        {
-          "owner": "build-integration",
-          "patterns": [
-            "CMakeLists.txt",
-            "CMakePresets.json",
-            "cmake/*",
-            "lib/*"
-          ]
-        },
-        {
-          "owner": "release-ci",
-          "patterns": [
-            ".github/*"
-          ]
-        },
-        {
-          "owner": "installation",
-          "patterns": [
-            "packaging/*",
-            "Formula/*",
-            "contrib/*",
-            "services/*",
-            "runtime/*",
-            "oprs/*"
-          ]
-        },
-        {
-          "owner": "configuration-data",
-          "patterns": [
-            "config/*",
-            "schemas/*"
-          ]
-        }
-      ],
-      "preferred_owner_characters": 128000,
-      "preferred_packet_characters": 192000,
-      "review_contract": "Review each changed owner with --review-owner, its changed regressions and actual ABI/behavior evidence. Cross-owner changes require one packet per owner. Existing oversized packets are explicitly legacy debt; neither splitting nor contract relocation grants growth.",
-      "token_measure": "Deterministic lexical token count using Unicode words or individual non-whitespace punctuation. Not model BPE tokens and not a promise of fitting any AI context; no tokenizer dependency is added."
-    },
-    "sealed_adjustments": {
-      "count": 43,
-      "sha256": "ff1454fe8d74eb0c0030f309b5c7cebd4662e174f115d41c54baa27a5cb28d18"
-    }
-  },
-  "schema_version": 2,
-  "snapshot": {
-    "exclusions": {
-      "api/package-lock.json": {
-        "kind": "generated_lockfile",
-        "purpose": "npm generated dependency resolution; package.json dependencies are inventoried separately"
-      },
-      "html/lib/maplibre-gl-6.16.0/maplibre-gl-worker.mjs": {
-        "kind": "third_party_minified",
-        "purpose": "MapLibre GL JS 6.16.0 worker; sibling LICENSE.txt and embedded upstream license URL",
-        "sha256": "0bf06492bdb7ba3d4132b78e435621bfba60d5250967991c02b1a73affea8cd5"
-      },
-      "html/lib/maplibre-gl-6.16.0/maplibre-gl.css": {
-        "kind": "third_party_minified",
-        "purpose": "MapLibre GL JS 6.16.0 upstream browser styles; sibling LICENSE.txt",
-        "sha256": "a90798a1953017790e590f7e1bd35ff103a8a4263972cb47290b78adf86f8c20"
-      },
-      "html/lib/maplibre-gl-6.16.0/maplibre-gl.mjs": {
-        "kind": "third_party_minified",
-        "purpose": "MapLibre GL JS 6.16.0; sibling LICENSE.txt and embedded upstream license URL",
-        "sha256": "fbbdf8ddd9a48e49059a4be6795a4f214a711314bb5809f72d3730b48e7897e3"
-      },
-      "html/lib/plotly-2.20.0.min.js": {
-        "kind": "third_party_minified",
-        "purpose": "html/lib/README.md; Plotly 2.20.0 licensed upstream browser bundle",
-        "sha256": "d908ccb86ab3c39f41a0196ca0d59ed4e54e76885bb32904a8c937aec963f394"
-      },
-      "test/browser/package-lock.json": {
-        "kind": "generated_lockfile",
-        "purpose": "npm generated dependency resolution; package.json dependencies are inventoried separately"
+    {
+      "owner": "qualified-private-gpu (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Add portable Vulkan GPU optimizations and parity fixes across core/ (wideband block-cycle phase table & fold contract, ATSC shared-forward FFT, exact-tail VkFFT plans, Viterbi LDS + prior-CPI adaptive certified gate, float-float positive-sum shared CFAR with ordered repair, Sparse ECA-CD batching/tail + opt-in VK_EXT_conditional_rendering early selection with transactional init rollback and quarantine-aware RAII query pools, OFDM reference conditioner, and owned-file SharedSourceTrace); non-parity dev runtime toggles stripped from shipping binaries.",
+      "rejected_reuse": "Rejected vendor-specific driver intrinsics, pooled host direct mapping, stale K=0 lag bypass, SHARE_ROTATION non-bitwise shortcut, and unsafe raw-push lock splitting (VW_OPT_LANE_OVERLAP excluded).",
+      "cleanup_plan": "Maintain exact measured ceilings; evaluate opt-in flags (VW_OPT_SPARSE_EARLY_SELECT, VW_OPT_SPARSE_BATCH_BC/TAIL) on matched RTX 4050m hardware before any default change; split large private shader headers only under reviewed follow-up.",
+      "changes": {
+        "context_characters:qualified-private-gpu": [
+          1101348,
+          1500018
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          381039,
+          399147
+        ],
+        "context_files:qualified-private-gpu": [
+          37,
+          40
+        ],
+        "context_lines:qualified-private-gpu": [
+          21133,
+          30175
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          7935,
+          8275
+        ],
+        "context_tokens:qualified-private-gpu": [
+          317914,
+          418224
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          104138,
+          108344
+        ],
+        "files:core": [
+          37,
+          40
+        ],
+        "lines:core": [
+          21133,
+          30175
+        ],
+        "oversized_bytes:core/GpuAtscRemod.private.h": [
+          139905,
+          211124
+        ],
+        "oversized_bytes:core/GpuPostprocess.private.h": [
+          0,
+          131860
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          141231,
+          180506
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          2940,
+          4302
+        ],
+        "oversized_lines:core/GpuAtscRemodShader.h": [
+          1627,
+          2407
+        ],
+        "oversized_lines:core/GpuNativeRefinement.private.h": [
+          0,
+          1526
+        ],
+        "oversized_lines:core/GpuPostprocess.private.h": [
+          1843,
+          2414
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          2442,
+          3163
+        ],
+        "oversized_lines:core/GpuSparseEcaCd.private.h": [
+          0,
+          2255
+        ],
+        "oversized_lines:core/GpuWidebandStage.private.h": [
+          0,
+          1901
+        ]
       }
     },
-    "metrics": {
-      "configuration:config/config.yml": 1,
-      "configuration:config/kraken-macos-sources.json": 1,
-      "configuration:config/receiver-software.json": 1,
-      "dependency:api/package.json:dependencies:express": 1,
-      "dependency:api/package.json:dependencies:js-yaml": 1,
-      "dependency:api/package.json:devDependencies:jsdom": 1,
-      "dependency:lib/vcpkg-kraken.json:dependencies:asio": 1,
-      "dependency:lib/vcpkg-kraken.json:dependencies:catch2": 1,
-      "dependency:lib/vcpkg-kraken.json:dependencies:cpp-httplib": 1,
-      "dependency:lib/vcpkg-kraken.json:dependencies:rapidjson": 1,
-      "dependency:lib/vcpkg-kraken.json:dependencies:ryml": 1,
-      "dependency:lib/vcpkg.json:dependencies:asio": 1,
-      "dependency:lib/vcpkg.json:dependencies:catch2": 1,
-      "dependency:lib/vcpkg.json:dependencies:cpp-httplib": 1,
-      "dependency:lib/vcpkg.json:dependencies:rapidjson": 1,
-      "dependency:lib/vcpkg.json:dependencies:ryml": 1,
-      "dependency:test/browser/package.json:devDependencies:playwright": 1,
-      "files:.github": 11,
-      "files:Formula": 2,
-      "files:api": 107,
-      "files:cmake": 13,
-      "files:config": 3,
-      "files:contrib": 20,
-      "files:core": 12,
-      "files:html": 47,
-      "files:lib": 2,
-      "files:oprs": 7,
-      "files:packaging": 18,
-      "files:root": 2,
-      "files:schemas": 5,
-      "files:script": 108,
-      "files:services": 5,
-      "files:src": 218,
-      "files:tools": 11,
-      "lines:.github": 2669,
-      "lines:Formula": 170,
-      "lines:api": 28204,
-      "lines:cmake": 1225,
-      "lines:config": 357,
-      "lines:contrib": 344,
-      "lines:core": 6857,
-      "lines:html": 14198,
-      "lines:lib": 38,
-      "lines:oprs": 776,
-      "lines:packaging": 1579,
-      "lines:root": 704,
-      "lines:schemas": 5,
-      "lines:script": 26768,
-      "lines:services": 667,
-      "lines:src": 43578,
-      "lines:tools": 1889,
-      "manifest:api/package.json": 1,
-      "manifest:lib/vcpkg-kraken.json": 1,
-      "manifest:lib/vcpkg.json": 1,
-      "manifest:services/report-relay/package.json": 1,
-      "manifest:test/browser/package.json": 1,
-      "oversized_bytes:api/server.js": 158908,
-      "oversized_bytes:html/js/config_ui.js": 243201,
-      "oversized_bytes:html/js/insights.js": 199664,
-      "oversized_bytes:html/lib/blah2.css": 159490,
-      "oversized_bytes:script/patches/heimdall-v2-macos.patch": 156292,
-      "oversized_bytes:src/blah2.cpp": 238691,
-      "oversized_lines:api/config-manager.js": 1970,
-      "oversized_lines:api/evidence-statistics.js": 2075,
-      "oversized_lines:api/server.js": 2867,
-      "oversized_lines:core/VulkanBackend.private.cpp": 1651,
-      "oversized_lines:html/js/common.js": 1964,
-      "oversized_lines:html/js/config_ui.js": 4061,
-      "oversized_lines:html/js/insights.js": 2645,
-      "oversized_lines:script/patches/heimdall-v2-macos.patch": 3081,
-      "oversized_lines:src/blah2.cpp": 4321,
-      "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": 1711,
-      "processing_directory:src/process/ambiguity": 1,
-      "processing_directory:src/process/analysis": 1,
-      "processing_directory:src/process/clutter": 1,
-      "processing_directory:src/process/clutter/gpu": 1,
-      "processing_directory:src/process/conditioning": 1,
-      "processing_directory:src/process/detection": 1,
-      "processing_directory:src/process/fusion": 1,
-      "processing_directory:src/process/integration": 1,
-      "processing_directory:src/process/meta": 1,
-      "processing_directory:src/process/pipeline": 1,
-      "processing_directory:src/process/spectrum": 1,
-      "processing_directory:src/process/tracker": 1,
-      "processing_directory:src/process/utility": 1
+    {
+      "owner": "native-integration & native-pipeline (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Add full depth-8 4x2 multi-channel coherent combiner (MultiChannelCoherentCombiner.h), cross-tower 3D cueing, closed-loop chirp feedback, KrakenSDR 5-ch CoherentBeamBank frozen spatial weights & 5x5 causal prior-seed, and CanonicalRadar deferred MCC chronology/pipelined finalization.",
+      "rejected_reuse": "Rejected silent GPU ordinary shortcuts bypassing causal V2/PFA share, lane-major multi-interval publication reordering, and standalone offline experiment drivers (11 experiment drivers / 12,698 lines trimmed from tools/).",
+      "cleanup_plan": "Maintain exact measured ceilings; keep MultiChannelCoherentCombiner.h self-contained under native-integration and CanonicalRadar.cpp under native-pipeline with zero duplicate combiner/scheduler owners.",
+      "changes": {
+        "context_characters:native-detection": [
+          311776,
+          328658
+        ],
+        "context_characters:native-detection/contracts": [
+          375457,
+          386769
+        ],
+        "context_characters:native-fusion": [
+          38037,
+          82513
+        ],
+        "context_characters:native-integration": [
+          1063983,
+          1528573
+        ],
+        "context_characters:native-integration/contracts": [
+          218183,
+          250672
+        ],
+        "context_characters:native-pipeline": [
+          271518,
+          414405
+        ],
+        "context_characters:native-pipeline/contracts": [
+          536026,
+          1080496
+        ],
+        "context_characters:native-tracker": [
+          103108,
+          104407
+        ],
+        "context_contract:native-integration->src/data/PhaseSnapshot.h": [
+          0,
+          1
+        ],
+        "context_contract:native-integration->src/process/detection/IntegratedCfar.h": [
+          0,
+          1
+        ],
+        "context_contract:native-pipeline->core/SharedSourceTrace.private.h": [
+          0,
+          1
+        ],
+        "context_contract:native-pipeline->src/process/conditioning/AtscClutterReferenceGuard.h": [
+          0,
+          1
+        ],
+        "context_contract:native-pipeline->src/process/conditioning/OfdmReferenceConditioner.h": [
+          0,
+          1
+        ],
+        "context_contract:native-pipeline->src/process/integration/MultiChannelCoherentCombiner.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/process/detection/DetectorIntegration.h": [
+          0,
+          1
+        ],
+        "context_files:native-integration": [
+          55,
+          56
+        ],
+        "context_files:native-integration/contracts": [
+          17,
+          19
+        ],
+        "context_files:native-pipeline/contracts": [
+          43,
+          47
+        ],
+        "context_imports:native-integration": [
+          31,
+          34
+        ],
+        "context_imports:native-pipeline": [
+          51,
+          55
+        ],
+        "context_lines:native-detection": [
+          5354,
+          5747
+        ],
+        "context_lines:native-detection/contracts": [
+          6721,
+          6923
+        ],
+        "context_lines:native-fusion": [
+          816,
+          2003
+        ],
+        "context_lines:native-integration": [
+          19251,
+          29919
+        ],
+        "context_lines:native-integration/contracts": [
+          4425,
+          5216
+        ],
+        "context_lines:native-pipeline": [
+          5080,
+          7956
+        ],
+        "context_lines:native-pipeline/contracts": [
+          9711,
+          22471
+        ],
+        "context_lines:native-tracker": [
+          2020,
+          2040
+        ],
+        "context_tokens:native-detection": [
+          70641,
+          74271
+        ],
+        "context_tokens:native-detection/contracts": [
+          87882,
+          90005
+        ],
+        "context_tokens:native-fusion": [
+          10045,
+          23069
+        ],
+        "context_tokens:native-integration": [
+          273134,
+          385140
+        ],
+        "context_tokens:native-integration/contracts": [
+          54975,
+          61855
+        ],
+        "context_tokens:native-pipeline": [
+          55433,
+          83385
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          134280,
+          265714
+        ],
+        "context_tokens:native-tracker": [
+          25868,
+          26139
+        ],
+        "oversized_bytes:src/process/detection/DetectorIntegration.h": [
+          176962,
+          177978
+        ],
+        "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
+          0,
+          454046
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          186572,
+          306797
+        ],
+        "oversized_lines:src/process/detection/DetectorIntegration.h": [
+          2763,
+          2783
+        ],
+        "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
+          0,
+          10476
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          3453,
+          5801
+        ]
+      }
     },
-    "purpose": "Initial current-tree production debt, 2026-11-17. Tests, qualification/evidence, documentation and examples do not offset production size. Append exact reviewed adjustments; do not regenerate this snapshot."
-  }
+    {
+      "owner": "native-clutter & native-conditioning (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Add SlidingEca, TimeDomainClean, whitened/sync-blanked ATSC 1.0 remodulator CPU/GPU parity & drift-padded tracking, AtscClutterReferenceGuard, and OfdmReferenceConditioner.",
+      "rejected_reuse": "Rejected full-CPI center-only correlation shortcut and MER-threshold Viterbi gating; preserved original full-span correlation and exact CPU/GPU parity contracts.",
+      "cleanup_plan": "Maintain exact measured ceilings; keep CPU and GPU remodulator/clutter algorithms synchronized via TestGpuAtscRemodVulkan and TestAtscFullRemodulation.",
+      "changes": {
+        "context_characters:native-clutter": [
+          72178,
+          140249
+        ],
+        "context_characters:native-clutter/contracts": [
+          13408,
+          19176
+        ],
+        "context_characters:native-conditioning": [
+          273149,
+          321496
+        ],
+        "context_characters:native-conditioning/contracts": [
+          31555,
+          31808
+        ],
+        "context_contract:native-clutter->src/data/Map.h": [
+          0,
+          1
+        ],
+        "context_files:native-clutter": [
+          7,
+          8
+        ],
+        "context_files:native-clutter/contracts": [
+          5,
+          6
+        ],
+        "context_files:native-conditioning": [
+          20,
+          22
+        ],
+        "context_imports:native-clutter": [
+          5,
+          8
+        ],
+        "context_imports:native-conditioning": [
+          23,
+          25
+        ],
+        "context_lines:native-clutter": [
+          1674,
+          3379
+        ],
+        "context_lines:native-clutter/contracts": [
+          373,
+          544
+        ],
+        "context_lines:native-conditioning": [
+          6465,
+          7651
+        ],
+        "context_lines:native-conditioning/contracts": [
+          772,
+          777
+        ],
+        "context_tokens:native-clutter": [
+          18168,
+          37337
+        ],
+        "context_tokens:native-clutter/contracts": [
+          3190,
+          4690
+        ],
+        "context_tokens:native-conditioning": [
+          70491,
+          82067
+        ],
+        "context_tokens:native-conditioning/contracts": [
+          7191,
+          7238
+        ],
+        "oversized_lines:src/process/conditioning/AtscFullRemodulator.cpp": [
+          1900,
+          2259
+        ]
+      }
+    },
+    {
+      "owner": "native-ambiguity, native-runtime & canonical-data (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Advance private resident coherent-cohort ABI to ABI22 (protocol 0x42475216, config schema 10) for shifted ReferenceConfig/Config/OutputViews while keeping public numerical/receiver ABIs unchanged, eliminate duplicate munmap on shared_ptr control-block bad_alloc, and support shared-source lease and fused-real output transport.",
+      "rejected_reuse": "Rejected breaking ABI-21 virtual table changes (flushTrace removed from vtable), rejected inferring ADS-B or altering sensor/plan semantics, and rejected bypassing hardware memory reserves.",
+      "cleanup_plan": "Maintain exact measured ceilings; keep ABI-21 compatibility and centralized shippingOptEnabled() toggles for independent A/B verification.",
+      "changes": {
+        "context_characters:canonical-data": [
+          187590,
+          192611
+        ],
+        "context_characters:native-ambiguity": [
+          878718,
+          928248
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1239682,
+          1347887
+        ],
+        "context_characters:native-runtime": [
+          244236,
+          267296
+        ],
+        "context_characters:native-runtime/contracts": [
+          369394,
+          382177
+        ],
+        "context_contract:native-ambiguity->core/SharedSourceTrace.private.h": [
+          0,
+          1
+        ],
+        "context_contract:native-ambiguity->src/data/PhaseSnapshot.h": [
+          0,
+          1
+        ],
+        "context_dynamic:native-ambiguity": [
+          470,
+          489
+        ],
+        "context_files:canonical-data": [
+          22,
+          23
+        ],
+        "context_files:native-ambiguity/contracts": [
+          60,
+          62
+        ],
+        "context_imports:native-ambiguity": [
+          85,
+          87
+        ],
+        "context_lines:canonical-data": [
+          4899,
+          5040
+        ],
+        "context_lines:native-ambiguity": [
+          16757,
+          17965
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          21972,
+          24446
+        ],
+        "context_lines:native-runtime": [
+          4364,
+          4735
+        ],
+        "context_lines:native-runtime/contracts": [
+          7948,
+          8282
+        ],
+        "context_tokens:canonical-data": [
+          46089,
+          47285
+        ],
+        "context_tokens:native-ambiguity": [
+          237969,
+          250685
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          307569,
+          334670
+        ],
+        "context_tokens:native-runtime": [
+          48739,
+          52841
+        ],
+        "context_tokens:native-runtime/contracts": [
+          92552,
+          95431
+        ],
+        "files:src": [
+          281,
+          290
+        ],
+        "lines:src": [
+          81929,
+          103175
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          244236,
+          267296
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4364,
+          4735
+        ]
+      }
+    },
+    {
+      "owner": "capture-recording & ingress-kraken (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Add experimental Dragon Labs CR-8 (libdlcr, 2-8 ch, 12.5 MS/s) capture ingress strictly separate from 5-channel KrakenSDR HeIMDALL, with fully serialized start/stop lifecycle transitions and monotonic sequential restart epoch/discontinuity lineage.",
+      "rejected_reuse": "Rejected conflating 8-channel Dragon Labs CR-8 with 5-channel KrakenSDR HeIMDALL or assuming libdlcr hardware continuity/calibration; fail-closed on unsupported 25 MS/s v0.3.0 header and remote CR-8 routes.",
+      "cleanup_plan": "Maintain exact measured ceilings; retain experimental notice on CR-8 until external physical hardware qualification completes.",
+      "changes": {
+        "context_characters:capture-recording": [
+          254535,
+          312853
+        ],
+        "context_characters:capture-recording/contracts": [
+          32393,
+          32646
+        ],
+        "context_characters:ingress-hackrf/contracts": [
+          15754,
+          16007
+        ],
+        "context_characters:ingress-kraken": [
+          72113,
+          72167
+        ],
+        "context_characters:ingress-kraken/contracts": [
+          54573,
+          55715
+        ],
+        "context_characters:ingress-rspduo/contracts": [
+          21939,
+          22192
+        ],
+        "context_characters:ingress-usrp/contracts": [
+          30781,
+          31034
+        ],
+        "context_files:capture-recording": [
+          25,
+          29
+        ],
+        "context_imports:capture-recording": [
+          10,
+          11
+        ],
+        "context_lines:capture-recording": [
+          5284,
+          6769
+        ],
+        "context_lines:capture-recording/contracts": [
+          908,
+          913
+        ],
+        "context_lines:ingress-hackrf/contracts": [
+          426,
+          431
+        ],
+        "context_lines:ingress-kraken": [
+          1810,
+          1811
+        ],
+        "context_lines:ingress-kraken/contracts": [
+          1253,
+          1281
+        ],
+        "context_lines:ingress-rspduo/contracts": [
+          537,
+          542
+        ],
+        "context_lines:ingress-usrp/contracts": [
+          730,
+          735
+        ],
+        "context_tokens:capture-recording": [
+          62723,
+          75848
+        ],
+        "context_tokens:capture-recording/contracts": [
+          7319,
+          7366
+        ],
+        "context_tokens:ingress-hackrf/contracts": [
+          3450,
+          3497
+        ],
+        "context_tokens:ingress-kraken": [
+          16390,
+          16403
+        ],
+        "context_tokens:ingress-kraken/contracts": [
+          13044,
+          13255
+        ],
+        "context_tokens:ingress-rspduo/contracts": [
+          4987,
+          5034
+        ],
+        "context_tokens:ingress-usrp/contracts": [
+          7978,
+          8025
+        ]
+      }
+    },
+    {
+      "owner": "runtime-api \u2014 coherent multisite solver & federation fault isolation (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Add coherent multi-site fusion solver and decoupled non-blocking federation fault isolation with truthful pre_cfar_coherent_fusion/selection_stage provenance across normal and coordinator proxy paths, validated peer/source/session/revision watermark recovery, and immediate socket teardown on non-200 or unsupported-encoding HTTP responses.",
+      "rejected_reuse": "Rejected duplicating geodesy/transport primitives inside the coherent solver, rejected running coherent fusion on coordinator nodes, and rejected awaiting hung coherent peers inside cooperativeBusy ahead of legacy cooperative/geographic updates.",
+      "cleanup_plan": "Maintain exact measured ceilings; keep api/coherent-multisite-fuser.js strictly isolated as the sole pre-CFAR multi-site solver owner and api/node-federation.js as the sole federation transport owner.",
+      "changes": {
+        "context_characters:runtime-api": [
+          549103,
+          713522
+        ],
+        "context_characters:runtime-api/contracts": [
+          1039760,
+          1079011
+        ],
+        "context_contract:runtime-api->api/altitude-envelope-fusion.js": [
+          0,
+          1
+        ],
+        "context_files:runtime-api": [
+          35,
+          36
+        ],
+        "context_files:runtime-api/contracts": [
+          40,
+          41
+        ],
+        "context_imports:runtime-api": [
+          50,
+          54
+        ],
+        "context_lines:runtime-api": [
+          9787,
+          13405
+        ],
+        "context_lines:runtime-api/contracts": [
+          18346,
+          18967
+        ],
+        "context_tokens:runtime-api": [
+          135339,
+          171224
+        ],
+        "context_tokens:runtime-api/contracts": [
+          245241,
+          254719
+        ],
+        "oversized_bytes:api/coherent-multisite-fuser.js": [
+          0,
+          152390
+        ],
+        "oversized_bytes:api/server.js": [
+          159489,
+          160059
+        ],
+        "oversized_lines:api/coherent-multisite-fuser.js": [
+          0,
+          3340
+        ],
+        "oversized_lines:api/server.js": [
+          2842,
+          2851
+        ]
+      }
+    },
+    {
+      "owner": "configuration-policy, receiver-control-api, recording-api & evidence-api (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Bind explicitly enabled active multi_illuminator MCC settings into effectiveRadarPlan while preserving exact legacy plan hashes when disabled, enforce strict 5-channel Kraken limits alongside 2-8 channel experimental CR-8 profiles/probes/sync, and keep ADS-B/presentation metadata out of semantic plans.",
+      "rejected_reuse": "Rejected dropping MCC keys from pinned semantic plans, rejected mutating legacy non-MCC plan hashes, and rejected silently allowing 6-8 channel Kraken configurations.",
+      "cleanup_plan": "Maintain exact measured ceilings; enforce semantic plan hash stability and Kraken/CR-8 receiver contracts via Node API CI tests.",
+      "changes": {
+        "context_characters:configuration-policy": [
+          251800,
+          279924
+        ],
+        "context_characters:configuration-policy/contracts": [
+          159546,
+          159948
+        ],
+        "context_characters:evidence-api/contracts": [
+          185604,
+          186466
+        ],
+        "context_characters:receiver-control-api": [
+          213937,
+          215936
+        ],
+        "context_characters:receiver-control-api/contracts": [
+          48490,
+          49480
+        ],
+        "context_characters:recording-api": [
+          162786,
+          162821
+        ],
+        "context_characters:recording-api/contracts": [
+          57649,
+          59501
+        ],
+        "context_lines:configuration-policy": [
+          3693,
+          4010
+        ],
+        "context_lines:configuration-policy/contracts": [
+          2776,
+          2781
+        ],
+        "context_lines:evidence-api/contracts": [
+          3294,
+          3308
+        ],
+        "context_lines:receiver-control-api": [
+          3930,
+          3962
+        ],
+        "context_lines:receiver-control-api/contracts": [
+          837,
+          851
+        ],
+        "context_lines:recording-api/contracts": [
+          958,
+          986
+        ],
+        "context_tokens:configuration-policy": [
+          60509,
+          66978
+        ],
+        "context_tokens:configuration-policy/contracts": [
+          40063,
+          40171
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46152,
+          46344
+        ],
+        "context_tokens:receiver-control-api": [
+          51663,
+          52163
+        ],
+        "context_tokens:receiver-control-api/contracts": [
+          11451,
+          11710
+        ],
+        "context_tokens:recording-api": [
+          38762,
+          38771
+        ],
+        "context_tokens:recording-api/contracts": [
+          13425,
+          13876
+        ],
+        "files:api": [
+          94,
+          95
+        ],
+        "lines:api": [
+          30864,
+          34817
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          0,
+          132362
+        ],
+        "oversized_lines:api/config-manager.js": [
+          1880,
+          2117
+        ]
+      }
+    },
+    {
+      "owner": "ui-settings & ui-presentation (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Add Dragon Labs CR-8 experimental label, optional serial input, and liveArray editor support in config_ui.js/kraken_geometry.js/processing_capabilities.js, and fix Plotly 2.20 NaN transform regression in html/js/fusion_scope.js.",
+      "rejected_reuse": "Rejected conflating CR-8 liveArray with Kraken Heimdall gain/mchq controls or leaving broken Plotly 2.20 transition duration in fusion_scope.js.",
+      "cleanup_plan": "Maintain exact measured ceilings; keep Kraken-only Heimdall editors strictly gated to type === 'Kraken'.",
+      "changes": {
+        "context_characters:ui-presentation": [
+          377078,
+          377203
+        ],
+        "context_characters:ui-presentation/contracts": [
+          833462,
+          835154
+        ],
+        "context_characters:ui-settings": [
+          353144,
+          353974
+        ],
+        "context_characters:ui-settings/contracts": [
+          61441,
+          62303
+        ],
+        "context_lines:ui-presentation": [
+          4751,
+          4753
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13264,
+          13289
+        ],
+        "context_lines:ui-settings": [
+          5915,
+          5926
+        ],
+        "context_lines:ui-settings/contracts": [
+          1029,
+          1043
+        ],
+        "context_tokens:ui-presentation": [
+          112308,
+          112332
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          219821,
+          220242
+        ],
+        "context_tokens:ui-settings": [
+          89083,
+          89312
+        ],
+        "context_tokens:ui-settings/contracts": [
+          14716,
+          14908
+        ],
+        "lines:html": [
+          18015,
+          18042
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          229132,
+          229851
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4144,
+          4153
+        ]
+      }
+    },
+    {
+      "owner": "build-integration, operational-tools, release pins & cross-owner contracts (VectorWarp v0.1.55 release-neon)",
+      "purpose": "Wire shipping CMake/CR-8/GPU parity test targets, retain canonical tools/GpuVsCpuParityCheck.cpp and tools/replay_parity/ after trimming 11 non-shipping experiment drivers (-12,698 lines), sync v0.1.55 CITATION.cff / README.md / homebrew.yml pins, and account for derived cross-owner contract packet rollups.",
+      "rejected_reuse": "Rejected keeping 11 standalone offline experiment drivers and operator-specific RTX scripts in the shipping tree; rejected rewriting or weakening the sealed repository_budget.json baseline.",
+      "cleanup_plan": "Maintain exact measured ceilings with sealed chain intact; any future owner growth requires a separately reviewed exact chained adjustment.",
+      "changes": {
+        "context_characters:build-integration": [
+          124227,
+          134636
+        ],
+        "context_characters:build-integration/contracts": [
+          2063312,
+          2456390
+        ],
+        "context_characters:build-release/contracts": [
+          491810,
+          496352
+        ],
+        "context_characters:installation/contracts": [
+          280291,
+          295192
+        ],
+        "context_characters:native-analysis/contracts": [
+          137238,
+          166636
+        ],
+        "context_characters:native-spectrum/contracts": [
+          33506,
+          34648
+        ],
+        "context_characters:operational-tools": [
+          908423,
+          988541
+        ],
+        "context_characters:operational-tools/contracts": [
+          981399,
+          1218363
+        ],
+        "context_characters:production": [
+          10484149,
+          12091898
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          193555,
+          195584
+        ],
+        "context_contract:build-integration->src/capture/cr8/Cr8.cpp": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->src/capture/cr8/Cr8.h": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->src/capture/cr8/Cr8Api.h": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->src/capture/cr8/Cr8NativeDriver.cpp": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->tools/GpuVsCpuParityCheck.cpp": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/data/Detection.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/data/Track.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/process/ambiguity/Acceleration.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/process/ambiguity/GpuResidentSharedSource.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/process/ambiguity/GpuWidebandChannelizer.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/process/ambiguity/GpuWidebandProcess.h": [
+          0,
+          1
+        ],
+        "context_contract:operational-tools->src/process/conditioning/AutomaticInputRoles.h": [
+          0,
+          1
+        ],
+        "context_files:build-integration/contracts": [
+          92,
+          97
+        ],
+        "context_files:operational-tools": [
+          66,
+          68
+        ],
+        "context_files:operational-tools/contracts": [
+          58,
+          65
+        ],
+        "context_files:production": [
+          683,
+          698
+        ],
+        "context_imports:build-integration": [
+          144,
+          149
+        ],
+        "context_imports:operational-tools": [
+          75,
+          86
+        ],
+        "context_lines:build-integration": [
+          2217,
+          2395
+        ],
+        "context_lines:build-integration/contracts": [
+          41251,
+          49969
+        ],
+        "context_lines:build-release/contracts": [
+          10070,
+          10166
+        ],
+        "context_lines:installation/contracts": [
+          4744,
+          4990
+        ],
+        "context_lines:native-analysis/contracts": [
+          2966,
+          3667
+        ],
+        "context_lines:native-spectrum/contracts": [
+          814,
+          842
+        ],
+        "context_lines:operational-tools": [
+          16686,
+          18434
+        ],
+        "context_lines:operational-tools/contracts": [
+          17922,
+          22199
+        ],
+        "context_lines:production": [
+          195234,
+          231428
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          3841,
+          3874
+        ],
+        "context_tokens:build-integration": [
+          19490,
+          20998
+        ],
+        "context_tokens:build-integration/contracts": [
+          508146,
+          599784
+        ],
+        "context_tokens:build-release/contracts": [
+          117308,
+          118356
+        ],
+        "context_tokens:installation/contracts": [
+          65864,
+          69030
+        ],
+        "context_tokens:native-analysis/contracts": [
+          34126,
+          39723
+        ],
+        "context_tokens:native-spectrum/contracts": [
+          7603,
+          7814
+        ],
+        "context_tokens:operational-tools": [
+          223190,
+          242641
+        ],
+        "context_tokens:operational-tools/contracts": [
+          239244,
+          290954
+        ],
+        "context_tokens:production": [
+          2649265,
+          3032498
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          47747,
+          48219
+        ],
+        "files:tools": [
+          14,
+          16
+        ],
+        "lines:cmake": [
+          1487,
+          1581
+        ],
+        "lines:root": [
+          711,
+          795
+        ],
+        "lines:tools": [
+          5245,
+          6993
+        ]
+      }
+    }
+  ]
 }

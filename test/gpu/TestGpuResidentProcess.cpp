@@ -5,13 +5,19 @@
 #include "CpuEvidenceDouble.h"
 #include "ResidentReplayFixture.h"
 #include "WorkerIsolationFixture.h"
+#include "../../core/SharedSourceTrace.private.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <fstream>
 #include <iostream>
+#include <poll.h>
 #include <stdexcept>
 #include <string>
 #include <sys/socket.h>
@@ -74,16 +80,41 @@ public:
    std::this_thread::sleep_for(std::chrono::seconds(5));
   }
   if(c_.coherent.enabled)return true;
-  proof_.ready(p);return true;
+  proof_.ready(p);
+  if(c_.coherent.deviceSource){
+   SourceFrontendReceipt receipt{};
+   receipt.channelCount=c_.inputChannels;
+   receipt.rateHz=c_.coherent.captureSampleRateHz;
+   receipt.epoch=p.frame.source.epoch;
+   receipt.firstSample=p.frame.source.firstSample;
+   receipt.endSample=p.frame.source.endSample;
+   receipt.rawUploadedBytes=uint64_t(p.frame.source.endSample-p.frame.source.firstSample)*c_.inputChannels*8;
+   receipt.rawBlockCount=1;
+   receipt.sourceLastEnd=p.frame.source.endSample;
+   receipt.completedLaneMask=1u<<c_.coherent.sourceLane;
+   receipt.decimationOffset=0;
+   writeSourceFrontendAt(m_.bytes(Section::readyEvidence),readySourceEvidenceOffset,receipt);
+  }
+  return true;
  }
  bool finishRadar(const Packet&p)override{
   if(mode_=="radar-exit")_exit(7);
   if(mode_=="frame-timeout")std::this_thread::sleep_for(std::chrono::seconds(5));
-  token_={c_.epoch,17,p.frame.logicalId,p.frame.consumedSequence};auto bytes=m_.bytes(Section::metrics);wire::Writer w{bytes};w.zero();
-  w.u32(0,1);w.u32(4,128);w.u64(8,p.frame.logicalId);w.u64(16,p.frame.consumedSequence);w.u64(64,32);w.u32(72,1);w.u32(80,c_.stages());w.u32(84,c_.stages());
+  if(c_.tracker.enabled){
+   token_={c_.epoch,17,p.frame.logicalId,p.frame.consumedSequence};
+  }else{
+   token_={};
+  }
+  auto bytes=m_.bytes(Section::metrics);wire::Writer w{bytes};w.zero();
+  w.u32(0,1);w.u32(4,128);w.u64(8,p.frame.logicalId);w.u64(16,p.frame.consumedSequence);
+  w.u64(64,c_.tracker.enabled?32u:0u);w.u32(72,c_.tracker.enabled?1u:0u);
+  w.u32(80,c_.stages());w.u32(84,c_.stages());
   w.u32(104,1);
-  auto bank=m_.bytes(Section::tracker1);wire::Writer t{bank};t.zero();t.u32(0,5);t.u32(108,uint32_t(c_.detector.integrationCpis>1));t.u32(4,trackerRecordWords(c_.tracker)*4);t.u32(8,c_.tracker.capacity);t.u32(12,trackerHistoryCapacity(c_.tracker));t.u64(40,c_.epoch);t.u64(48,p.frame.logicalId);t.u64(56,p.frame.consumedSequence);
+  if(c_.tracker.enabled){
+   auto bank=m_.bytes(Section::tracker1);wire::Writer t{bank};t.zero();t.u32(0,5);t.u32(108,uint32_t(c_.detector.integrationCpis>1));t.u32(4,trackerRecordWords(c_.tracker)*4);t.u32(8,c_.tracker.capacity);t.u32(12,trackerHistoryCapacity(c_.tracker));t.u64(40,c_.epoch);t.u64(48,p.frame.logicalId);t.u64(56,p.frame.consumedSequence);
+  }
   if(c_.coherent.enabled){
+   auto bank=m_.bytes(Section::tracker1);wire::Writer t{bank};
    const uint32_t detCount=1,tracksAfter=1;
    const uint32_t recWords=trackerRecordWords(c_.tracker);
    w.u64(64,trackerHeaderWords+recWords);w.u32(88,detCount);
@@ -570,6 +601,278 @@ Config groupedConfig(const blah2::wideband_gpu::Config& source,size_t lane){
  f.detectionCapacity=12;f.familyCapacity=12288;f.selectedCandidateLimit=4096;f.ridge={true,12,3,.25};
  f.minimumPilotCoherence=.25;f.maximumNis=11;f.cpiHopSeconds=.00025;c.presence=wire::mandatoryPresence(c);return c;
 }
+void sharedRawLeaseChecks(const std::string& exe){
+ ++cases;
+ blah2::wideband_gpu::Config capture{256000,2,128,{{500000,2,0,{.25,.5,.25}},{520000,2,20000,{.25,.5,.25}}}};
+ blah2::GpuProcessOptions o;o.executable=exe;o.startupMs=2000;o.frameMs=500;o.offlineFixedPublication=true;
+ std::vector<std::complex<float>> a(128),b(128);
+ for(size_t i=0;i<a.size();++i){a[i]={1,float(i)};b[i]={2,float(i)};}
+ blah2::wideband_gpu::Backend::InputView raw{{a.data(),b.data()},128};
+ auto c0=groupedConfig(capture,0),c1=groupedConfig(capture,1);
+
+ auto src=createSharedSource(capture,"cpu-test-double",o);
+ // Reject reservation before all lanes are attached.
+ reject([&]{(void)src->acquireRawSlot(128,2);},"Raw slot acquired before lane attachment");
+ auto l=src->createLane(c0,o);auto r=src->createLane(c1,o);
+
+ // Reject invalid dimensions cleanly.
+ reject([&]{(void)src->acquireRawSlot(0,2);},"Zero-sample raw slot accepted");
+ reject([&]{(void)src->acquireRawSlot(129,2);},"Oversized raw slot accepted");
+ reject([&]{(void)src->acquireRawSlot(128,0);},"Zero-channel raw slot accepted");
+ reject([&]{(void)src->acquireRawSlot(128,1);},"Mismatched channel-count raw slot accepted");
+ reject([&]{(void)src->acquireRawSlot(128,3);},"Excess channel-count raw slot accepted");
+
+ // RAII abort-without-commit recycling + disjoint plane spacing check.
+ {
+  auto sub=src->acquireRawSlot(64,2);
+  check(sub.active()&&sub.maxSamples==64&&sub.channels==2,"Sub-max raw slot metadata differs");
+  auto* p0=sub.channel(0);auto* p1=sub.channel(1);
+  check(p0&&p1&&p1-p0==64,"Sub-max raw slot planes are not disjoint with exact stride");
+  reject([&]{(void)sub.channel(2);},"Out-of-range raw slot channel accepted");
+  // Double reservation rejected without invalidating active lease.
+  reject([&]{(void)src->acquireRawSlot(64,2);},"Double raw slot reservation accepted");
+  // pushRaw rejected while active lease is outstanding.
+  reject([&]{src->pushRaw(raw,1,0);},"pushRaw accepted while raw slot lease active");
+  check(sub.active()&&sub.channel(0)==p0,"Rejected double reservation or pushRaw corrupted active lease");
+  std::fill_n(p0,64,std::complex<float>{9.f,-9.f});
+  std::fill_n(p1,64,std::complex<float>{-9.f,9.f});
+ }
+ // Destroying sub without committing must recycle immediately.
+ {
+  auto movedFrom=src->acquireRawSlot(128,2);
+  auto movedTo=std::move(movedFrom);
+  check(!movedFrom.active()&&movedTo.active(),"Move construction failed to transfer raw slot lease");
+  reject([&]{(void)movedFrom.channel(0);},"Moved-from raw slot lease remained writable");
+  movedTo.release();
+  check(!movedTo.active(),"Explicit release left raw slot lease active");
+  reject([&]{(void)movedTo.channel(0);},"Released raw slot lease remained writable");
+ }
+
+ // Bit-for-bit Dispatch & payload equivalence: acquireRawSlot + commitRawSlot vs pushRaw.
+ auto refSrc=createSharedSource(capture,"cpu-test-double",o);
+ auto rl=refSrc->createLane(c0,o);auto rr=refSrc->createLane(c1,o);
+ const auto refD0=refSrc->pushRaw(raw,1,0);
+ const auto refD1=refSrc->pushRaw(raw,129,0);
+ {
+  auto lease0=src->acquireRawSlot(128,2);
+  std::copy_n(a.data(),128,lease0.channel(0));
+  std::copy_n(b.data(),128,lease0.channel(1));
+  // Cross-source ownership mismatch must be rejected without corrupting either source.
+  reject([&]{refSrc->commitRawSlot(std::move(lease0),257,0);},"Cross-source raw slot commit accepted");
+  check(lease0.active(),"Cross-source rejection corrupted source lease");
+  const auto d0=src->commitRawSlot(std::move(lease0),1,0);
+  check(!lease0.active(),"Committed raw slot lease remained active");
+  check(d0.lanes.size()==refD0.lanes.size()&&d0.resetHistory==refD0.resetHistory,
+   "Leased commit dispatch shape differs from pushRaw");
+  for(size_t i=0;i<d0.lanes.size();++i){
+   check(d0.lanes[i].firstRemainder==refD0.lanes[i].firstRemainder&&
+    d0.lanes[i].outputSamples==refD0.lanes[i].outputSamples&&
+    d0.lanes[i].decimation==refD0.lanes[i].decimation,
+    "Leased commit lane dispatch differs from pushRaw");
+  }
+ }
+ // Reject tampered metadata and verify reservation is recycled cleanly.
+ {
+  auto tampered=src->acquireRawSlot(128,2);
+  tampered.maxSamples=64;
+  reject([&]{src->commitRawSlot(std::move(tampered),129,0);},"Tampered raw slot maxSamples accepted");
+ }
+ // Reject discontinuous first/epoch on commitRawSlot and verify clean recycle.
+ {
+  auto gap=src->acquireRawSlot(128,2);
+  std::copy_n(a.data(),128,gap.channel(0));
+  std::copy_n(b.data(),128,gap.channel(1));
+  reject([&]{src->commitRawSlot(std::move(gap),132,0);},"Discontinuous leased first sample accepted");
+ }
+ {
+  auto badEpoch=src->acquireRawSlot(128,2);
+  std::copy_n(a.data(),128,badEpoch.channel(0));
+  std::copy_n(b.data(),128,badEpoch.channel(1));
+  reject([&]{src->commitRawSlot(std::move(badEpoch),129,1);},"Discontinuous leased epoch accepted");
+ }
+ // Valid commit succeeds immediately after rejected commits, matching pushRaw exactly.
+ {
+  auto lease1=src->acquireRawSlot(128,2);
+  std::copy_n(a.data(),128,lease1.channel(0));
+  std::copy_n(b.data(),128,lease1.channel(1));
+  const auto d1=src->commitRawSlot(std::move(lease1),129,0);
+  check(d1.lanes.size()==refD1.lanes.size()&&d1.resetHistory==refD1.resetHistory&&
+   d1.lanes[0].firstRemainder==refD1.lanes[0].firstRemainder&&
+   d1.lanes[0].outputSamples==refD1.lanes[0].outputSamples&&
+   d1.lanes[1].outputSamples==refD1.lanes[1].outputSamples,
+   "Second leased commit dispatch differs from pushRaw");
+ }
+ // Interleaving pushRaw after committed lease works seamlessly.
+ src->pushRaw(raw,257,0);
+
+ // F5 caller serialization contract: reset() and shutdown() MUST fail closed
+ // while any RawSlotLease is active (including when another thread is actively
+ // writing into lease.channel()), and succeed cleanly once released.
+ {
+  auto activeLease=src->acquireRawSlot(128,2);
+  auto* ch0=activeLease.channel(0);
+  auto* ch1=activeLease.channel(1);
+  std::atomic<bool> writerStarted{false},stopWriter{false};
+  std::thread writer([&]{
+   writerStarted.store(true,std::memory_order_release);
+   uint32_t iter=0;
+   while(!stopWriter.load(std::memory_order_acquire)){
+    for(size_t i=0;i<128;++i){
+     ch0[i]={float(iter&15u),float(i)};
+     ch1[i]={float((iter+1u)&15u),float(i)};
+    }
+    ++iter;
+   }
+  });
+  while(!writerStarted.load(std::memory_order_acquire))std::this_thread::yield();
+  reject([&]{src->reset();},"reset() succeeded while RawSlotLease was active");
+  reject([&]{src->shutdown();},"shutdown() succeeded while RawSlotLease was active");
+  check(activeLease.active(),"Rejected reset/shutdown corrupted active RawSlotLease");
+  stopWriter.store(true,std::memory_order_release);
+  writer.join();
+  activeLease.release();
+  l->resetInput();r->resetInput();src->reset();
+  auto fresh=src->acquireRawSlot(128,2);
+  std::copy_n(a.data(),128,fresh.channel(0));
+  std::copy_n(b.data(),128,fresh.channel(1));
+  src->commitRawSlot(std::move(fresh),901,0);
+ }
+
+ // Abnormal Group destruction while a RawSlotLease AND an escaped channel()
+ // pointer outlive SharedSource: ~Group() must not deadlock, must invalidate
+ // future channel()/commitRawSlot(), AND must keep the underlying mmap alive
+ // until the last RawSlotLease releases (zero UAF / SIGSEGV).
+ SharedSource::RawSlotLease outlivingLease;
+ std::complex<float>* escapedCh0=nullptr;
+ {
+  outlivingLease=src->acquireRawSlot(128,2);
+  escapedCh0=outlivingLease.channel(0);
+  escapedCh0[0]={42.0f,-7.0f};
+  escapedCh0[127]={13.0f,9.0f};
+  reject([&]{src->shutdown();},"shutdown() succeeded while outliving RawSlotLease was active");
+  l.reset();r.reset();
+  src.reset(); // Abnormal destruction with live lease on same thread (no deadlock!)
+ }
+ check(!outlivingLease.active(),"Abnormal Group destruction left outliving RawSlotLease active");
+ reject([&]{(void)outlivingLease.channel(0);},"Invalidated outliving RawSlotLease allowed new channel()");
+ // Escaped pointer remains safely mapped and readable/writable until release()!
+ check(escapedCh0[0]==std::complex<float>(42.0f,-7.0f)&&escapedCh0[127]==std::complex<float>(13.0f,9.0f),
+  "Outliving RawSlotLease mapping lost contents after abnormal Group destruction");
+ escapedCh0[64]={99.0f,1.0f};
+ check(escapedCh0[64]==std::complex<float>(99.0f,1.0f),
+  "Outliving RawSlotLease mapping not writable prior to release");
+ outlivingLease.release();
+
+ // Clean shutdown after releasing lease rejects post-shutdown acquireRawSlot.
+ {
+  auto cleanSrc=createSharedSource(capture,"cpu-test-double",o);
+  auto cl=cleanSrc->createLane(c0,o);auto cr=cleanSrc->createLane(c1,o);
+  auto l0=cleanSrc->acquireRawSlot(128,2);
+  std::copy_n(a.data(),128,l0.channel(0));
+  std::copy_n(b.data(),128,l0.channel(1));
+  cleanSrc->commitRawSlot(std::move(l0),1,0);
+  cl.reset();cr.reset();cleanSrc->shutdown();
+  reject([&]{(void)cleanSrc->acquireRawSlot(128,2);},"Post-shutdown raw slot acquisition accepted");
+  cleanSrc.reset();
+ }
+ rl.reset();rr.reset();refSrc->shutdown();refSrc.reset();
+ reaped();
+}
+
+void tracePipeChildHelper(const char* mode){
+ // Child runs with VW_TRACE_SHARED_SOURCE=1 and stderr redirected to an undrained pipe.
+ // Must NEVER hang on either an initially empty pipe with >1 MiB trace payload OR a pre-filled full pipe.
+ const auto t0=std::chrono::steady_clock::now();
+ for(uint32_t i=0;i<6000u;++i){
+  blah2::vw_trace::recordAtscHostPhase("pipe_stress_phase_long_name_for_1mib_payload",
+   3072000u,(i&1u)!=0u,uint64_t(i)*1000u,uint64_t(i)*1000u+500u,uint64_t(i)*64u);
+ }
+ blah2::vw_trace::flush(mode);
+ const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(
+  std::chrono::steady_clock::now()-t0).count();
+ const uint64_t skipped=blah2::vw_trace::registry().skippedOnPipeCount();
+ if(ms>1000||skipped==0)_exit(3);
+ // Signal ACK byte on fd 3 (parent verifies ACK arrives without draining stderr pipe).
+ const char ack='A';
+ if(::write(3,&ack,1)!=1)_exit(4);
+ _exit(0);
+}
+
+void tracePipeSafetyChecks(const std::string& exe){
+ ++cases;
+ // 1. Test BOTH initially writable EMPTY pipe (>1 MiB trace payload) AND pre-filled FULL pipe.
+ for(bool prefill:{false,true}){
+  int errPipe[2]{-1,-1},ackPipe[2]{-1,-1};
+  check(::pipe(errPipe)==0&&::pipe(ackPipe)==0,"pipe creation failed");
+  if(prefill){
+   const int fl=::fcntl(errPipe[1],F_GETFL,0);
+   ::fcntl(errPipe[1],F_SETFL,fl|O_NONBLOCK);
+   std::array<char,4096> fill{};fill.fill('L');
+   for(size_t sz:{size_t(4096),size_t(256),size_t(1)}){
+    while(::write(errPipe[1],fill.data(),sz)>0){}
+   }
+   ::fcntl(errPipe[1],F_SETFL,fl);
+  }
+  const pid_t pid=::fork();
+  check(pid>=0,"fork failed for trace pipe test");
+  if(pid==0){
+   ::close(errPipe[0]);::close(ackPipe[0]);
+   ::dup2(errPipe[1],STDERR_FILENO);::close(errPipe[1]);
+   ::dup2(ackPipe[1],3);::close(ackPipe[1]);
+   setenv("VW_TRACE_SHARED_SOURCE","1",1);
+   unsetenv("VW_TRACE_FILE");
+   const char* arg=prefill?"--trace-pipe-full":"--trace-pipe-empty";
+   char* argv[]={const_cast<char*>(exe.c_str()),const_cast<char*>(arg),nullptr};
+   ::execv(exe.c_str(),argv);
+   _exit(99);
+  }
+  ::close(errPipe[1]);::close(ackPipe[1]);
+  // Wait for ACK WITHOUT draining errPipe[0] — proves zero blocking on both empty-1MiB & full pipes!
+  pollfd pfd{ackPipe[0],POLLIN,0};
+  const int pr=::poll(&pfd,1,2000);
+  char ack=0;
+  const ssize_t got=(pr>0)?::read(ackPipe[0],&ack,1):0;
+  // Now drain errPipe[0] and reap child. On the empty pipe, assert ZERO bytes written!
+  const int rfl=::fcntl(errPipe[0],F_GETFL,0);
+  ::fcntl(errPipe[0],F_SETFL,rfl|O_NONBLOCK);
+  std::array<char,4096> drain{};
+  size_t drainedBytes=0;
+  for(ssize_t r=0;(r=::read(errPipe[0],drain.data(),drain.size()))>0;)drainedBytes+=size_t(r);
+  ::close(errPipe[0]);::close(ackPipe[0]);
+  int status=0;
+  check(::waitpid(pid,&status,0)==pid,"waitpid failed for trace pipe child");
+  if(!prefill)check(drainedBytes==0,"VW_TRACE wrote bytes to untrusted pipe without VW_TRACE_FILE");
+  check(pr>0&&got==1&&ack=='A'&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+   prefill?"VW_TRACE hung or failed on pre-filled full pipe":"VW_TRACE hung or failed on initially empty 1MiB pipe");
+ }
+
+ // 2. Test VW_TRACE_FILE regular file capture with full SharedSource worker shutdown!
+ {
+  const std::string tracePath="/tmp/vw_t4_trace_unit_"+std::to_string(long(getpid()))+".trace";
+  std::remove(tracePath.c_str());
+  setenv("VW_TRACE_SHARED_SOURCE","1",1);
+  setenv("VW_TRACE_FILE",tracePath.c_str(),1);
+  blah2::wideband_gpu::Config capture{256000,2,128,{{500000,2,0,{.25,.5,.25}},{520000,2,20000,{.25,.5,.25}}}};
+  blah2::GpuProcessOptions o;o.executable=exe;o.startupMs=2000;o.frameMs=500;o.offlineFixedPublication=true;
+  std::vector<std::complex<float>> a(128),b(128);
+  for(size_t i=0;i<a.size();++i){a[i]={1,float(i)};b[i]={2,float(i)};}
+  blah2::wideband_gpu::Backend::InputView raw{{a.data(),b.data()},128};
+  auto c0=groupedConfig(capture,0),c1=groupedConfig(capture,1);
+  auto src=createSharedSource(capture,"cpu-test-double",o);
+  auto l=src->createLane(c0,o);auto r=src->createLane(c1,o);
+  src->pushRaw(raw,0,0);
+  l.reset();r.reset();src->shutdown();src.reset();
+  unsetenv("VW_TRACE_FILE");
+  unsetenv("VW_TRACE_SHARED_SOURCE");
+  reaped();
+  std::ifstream in(tracePath);
+  const std::string content((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+  std::remove(tracePath.c_str());
+  check(content.find("kind=worker_source")!=std::string::npos&&
+        content.find("dropped=0")!=std::string::npos,
+   "VW_TRACE_FILE missed worker_source records or dropped records");
+ }
+}
 void sharedChecks(const std::string& exe){
  blah2::wideband_gpu::Config capture{256000,2,128,{{500000,2,0,{.25,.5,.25}},{520000,2,20000,{.25,.5,.25}}}};
  blah2::GpuProcessOptions o;o.executable=exe;o.startupMs=2000;o.frameMs=500;o.offlineFixedPublication=true;
@@ -622,6 +925,34 @@ void sharedChecks(const std::string& exe){
   if(workerError)std::rethrow_exception(workerError);
   reaped();
  }
+ {
+  // Shared-source non-canonical (host tracker / MCC) mode: deviceSource=true,
+  // coherent.enabled=false, maps+detections present, canonical host IQ absent.
+  auto nc=[&](size_t lane){
+   auto c=configuration();c.geometry.channels=1;c.surveillanceChannels={1};
+   c.reference.mode=ReferenceMode::capturedDedicated;c.reference.channels={0};
+   c.reference.centreHz=capture.lanes.at(lane).frequencyHz;
+   c.detector.integrationCpis=8;c.tracker={};
+   auto& f=c.coherent;f.enabled=false;f.deviceSource=true;f.sourceEpoch=UINT64_MAX;
+   f.sourcePlan=200+lane;f.sourceLane=uint32_t(lane);f.sourceSamplesPerCpi=128;
+   f.captureSampleRateHz=256000;f.delaySampleRateHz=128000;
+   c.presence=wire::mandatoryPresence(c);return c;
+  };
+  auto ncOpt=o;ncOpt.offlineFixedPublication=false;
+  auto nc0=nc(0),nc1=nc(1);
+  auto grp=createSharedSource(capture,"cpu-test-double",ncOpt);
+  auto nl=grp->createLane(nc0,ncOpt);auto nr=grp->createLane(nc1,ncOpt);
+  reject([&]{nl->input();},"Non-canonical shared-source session exposed host IQ input");
+  grp->pushRaw(raw,0,1);
+  Frame f0{1,1,1000,{1,nc0.coherent.sourcePlan,0,128,0}};
+  nl->begin(f0,0);
+  auto rdy=nl->receiveReferenceReady();
+  check(rdy.readyEvidence.size==evidence::ready::bytes,"Non-canonical shared-source readyEvidence missing");
+  auto prep=nl->receivePrepared();
+  check(prep.maps.size==21&&prep.fused.size==21,"Non-canonical shared-source maps/fused missing");
+  nl->commit(prep.trackerToken);nl->published();
+  nl.reset();nr.reset();grp->shutdown();grp.reset();reaped();
+ }
  setenv("VECTORWARP_TEST_RESIDENT_MODE","reference-error",1);
  auto failed=createSharedSource(capture,"cpu-test-double",o);l=failed->createLane(c0,o);r=failed->createLane(c1,o);
  failed->pushRaw(raw,0,0);
@@ -638,12 +969,16 @@ void sharedChecks(const std::string& exe){
   reject([&]{interrupted->pushRaw(raw,128,0);},"Poisoned raw source resumed");
   check(std::chrono::steady_clock::now()-start<std::chrono::seconds(2),"Shared worker fault exceeded bound");
  }
- std::cout<<"COMPLETE grouped raw transport, two lane attachments, epoch zero, reset, source refusal and sticky lane failure; gpu_execution=0\n";
+ sharedRawLeaseChecks(exe);
+ std::cout<<"COMPLETE grouped raw transport, raw slot lease, two lane attachments, epoch zero, reset, source refusal and sticky lane failure; gpu_execution=0\n";
 }
 }
 int main(int argc,char**argv)try{
+ if(argc==2&&std::strcmp(argv[1],"--trace-pipe-empty")==0){tracePipeChildHelper("pipe_empty_1mb");return 0;}
+ if(argc==2&&std::strcmp(argv[1],"--trace-pipe-full")==0){tracePipeChildHelper("pipe_full");return 0;}
  if(argc==2&&std::strcmp(argv[1],"--resident-source-v1")==0)return runSharedSourceWorker([](const auto&,const auto& device){if(device=="fp64-unavailable")throw std::runtime_error("FP64 unavailable");return std::make_unique<SharedDouble>(device);});
  if(argc==2&&std::strcmp(argv[1],"--shared-source-only")==0){sharedChecks(argv[0]);return 0;}
+ if(argc==2&&std::strcmp(argv[1],"--shared-raw-lease-only")==0){sharedRawLeaseChecks(argv[0]);std::cout<<"COMPLETE shared-raw-lease CPU-only cases="<<cases<<" checks="<<checks<<" gpu_execution=0\n";return 0;}
  if(argc==2&&std::strcmp(argv[1],"--temporal-v1")==0){
   class TemporalDouble final:public blah2::temporal_gpu::Backend {
    uint32_t count_,depth_,available_=0;
@@ -685,7 +1020,7 @@ int main(int argc,char**argv)try{
   options.startupMs=2000;options.frameMs=150;
   auto worker=createProcess(configuration(),options);
  });
- normal(exe);deadlineCases(exe);dedicated(exe);snapshots(exe);inputResets(exe);startupQualification(exe);canonicalPresentationCases(exe);
+ normal(exe);deadlineCases(exe);dedicated(exe);snapshots(exe);inputResets(exe);startupQualification(exe);canonicalPresentationCases(exe);sharedRawLeaseChecks(exe);tracePipeSafetyChecks(exe);
  for(const char*mode:{"init-error","init-timeout","reference-error","radar-exit","frame-timeout","commit-exit","commit-timeout","published-timeout","mask-substitution"})failure(exe,mode);
  unsetenv("VECTORWARP_TEST_RESIDENT_MODE");std::cout<<"COMPLETE resident-process CPU-only cases="<<cases<<" checks="<<checks<<" gpu_execution=0\n";return 0;
 }catch(const std::exception&e){std::cerr<<"FAIL resident-process: "<<e.what()<<'\n';return 1;}

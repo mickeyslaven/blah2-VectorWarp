@@ -54,6 +54,12 @@ inline void reap(pid_t process,bool retainReservation,bool offlineDrain=false,bo
   } catch (...) {} // Keep the reservation unavailable if its reaper cannot start.
 }
 
+// shared_ptr frees on bad_alloc.
+template<class D,class A=std::allocator<uint8_t>>
+std::shared_ptr<void> adoptMappedSharedOwner(void* p,size_t n,D d,A a={}){
+ return {p,[n,d](void* m)noexcept{if(m)d(m,n);},a};
+}
+
 class Child {
  std::shared_ptr<gpu_worker_lifetime::Spawner> spawner_;
  Policy policy_;
@@ -63,12 +69,14 @@ class Child {
  int socket_=-1,memory_=-1;
  pid_t process_=-1;
  uint8_t* shared_=nullptr;
+ std::shared_ptr<void> sharedOwner_;
 public:
  void stop(bool offlineDrain=false)noexcept{if(socket_>=0){close(socket_);
  socket_=-1;}reap(process_,policy_.retainReservation,offlineDrain,profileDrain_);
  process_=-1;
- if(shared_){munmap(shared_,size_t(bytes_));
- shared_=nullptr;}if(memory_>=0){close(memory_);
+ sharedOwner_.reset();
+ shared_=nullptr;
+ if(memory_>=0){close(memory_);
  memory_=-1;}spawner_.reset();}
  Child(const Child&)=delete;
  Child&operator=(const Child&)=delete;
@@ -135,6 +143,7 @@ public:
         throw failure("Cannot allocate GPU shared memory");
       void* mapping = mmap(nullptr, bytes_, PROT_READ | PROT_WRITE, MAP_SHARED, memory_, 0);
       if (mapping == MAP_FAILED) throw failure("Cannot map GPU shared memory");
+      sharedOwner_ = adoptMappedSharedOwner(mapping, size_t(bytes_), munmap);
       shared_ = static_cast<uint8_t*>(mapping);
       prepare(shared_,bytes_);
       if(attach){
@@ -231,6 +240,11 @@ public:
     }
   }
  ~Child(){stop();}
+ // Transfer mmap owner.
+ std::shared_ptr<void> detachMapping() noexcept {
+  shared_=nullptr;
+  return std::move(sharedOwner_);
+ }
  int fd()const{return socket_;}uint8_t* data()const{return shared_;}
  pid_t pid()const{return process_;}
 };

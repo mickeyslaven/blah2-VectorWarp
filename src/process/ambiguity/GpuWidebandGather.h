@@ -32,89 +32,71 @@ inline GatherRange gatherRange(const LaneDispatch& lane, uint32_t firstBlock,
   return {first, end - first};
 }
 
+// Prepared once per lane and batch. Z selects the channel, so a sample
+// needs only one quotient to skip the discarded prefix of each FFT block.
 struct GatherPush
 {
-  uint32_t count, channels, fft, hop, overlap, blocks, firstBlock, activeBlocks;
-  uint32_t decimation, inverse, lane, firstOutput;
+  uint32_t samples, sourceBase, sourceStride, first, step, hop, discarded;
+  uint32_t destinationBase, destinationStride, ringCapacity, circularPrevious;
 };
-static_assert(sizeof(GatherPush) == 48, "Internal gather push layout changed");
+static_assert(sizeof(GatherPush) == 44, "Internal gather push layout changed");
 
-inline std::string gatherShaderSource(bool folded)
+inline GatherPush prepareGather(const LaneDispatch& lane, uint32_t laneIndex,
+  uint32_t channels, uint32_t fft, uint32_t overlap, uint32_t blocks,
+  uint32_t firstBlock, uint32_t activeBlocks, bool folded,
+  uint32_t ringCapacity = 0, uint32_t ringHead = 0)
 {
-  std::string source = R"glsl(#version 450
-layout(local_size_x=128) in;
-layout(binding=0) readonly buffer Work{vec2 work[];};
-layout(binding=1) readonly buffer Lanes{uvec4 words[];};
-layout(binding=2) writeonly buffer Output{vec2 outputData[];};
-layout(push_constant) uniform P{
- uint count;uint channels;uint fft;uint hop;uint overlap;uint blocks;
- uint firstBlock;uint activeBlocks;uint decimation;uint inverse;
- uint lane;uint firstOutput;
-}p;
-void main(){
- uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
- if(i>=p.count)return;
- uvec4 a=words[p.lane*4u];
- uint samples=p.count/p.channels,channel=i/samples;
- uint outIndex=p.firstOutput+i-channel*samples;
- uint currentIndex=a.z+outIndex*a.w,block=currentIndex/p.hop;
- if(block<p.firstBlock||block>=p.firstBlock+p.activeBlocks)return;
- uint slot=block-p.firstBlock,batch=(p.lane*p.channels+channel)*p.blocks+slot;
- uint outputIndex=a.x+channel*a.y+outIndex;
-)glsl";
-  if (folded)
-    source += R"glsl( uint phaseOffset=a.z==0u?p.decimation:a.z;
- uint small=(p.overlap+(currentIndex-block*p.hop)-phaseOffset)/p.decimation;
- outputData[outputIndex]=work[batch*p.inverse+small];
-})glsl";
-  else
-    source += R"glsl( uint j=p.overlap+(currentIndex-block*p.hop);
- outputData[outputIndex]=work[batch*p.fft+j];
-})glsl";
-  return source;
+  const auto d = lane.decimation;
+  if (!d || !channels || !blocks || lane.firstRemainder >= d || overlap >= fft || activeBlocks > blocks ||
+      (folded && (fft % d || overlap % d)) ||
+      (ringCapacity && (lane.outputSamples > ringCapacity || ringHead >= ringCapacity)))
+    throw std::invalid_argument("Invalid wideband gather geometry");
+  const uint32_t hop = fft - overlap;
+  const auto range = gatherRange(lane, firstBlock, activeBlocks, hop);
+  if (!range.outputSamples) return {};
+  const uint32_t scale = folded ? d : 1u;
+  const uint32_t discarded = overlap / scale;
+  const uint32_t stride = blocks * (fft / scale);
+  // In folded mode the block starts on a decimation boundary. The fold
+  // advances a zero-remainder lane by d samples, so select one bin earlier.
+  // With no overlap that bin wraps WITHIN its inverse FFT, never to a prior block.
+  const bool previous = folded && !lane.firstRemainder;
+  const uint32_t trim = discarded - uint32_t(previous && discarded);
+  const uint32_t first = folded ? 0u : uint32_t(uint64_t(lane.firstRemainder) +
+    uint64_t(range.firstOutput) * d - uint64_t(firstBlock) * hop);
+  const uint32_t base = ringCapacity ?
+    uint32_t((uint64_t(ringHead) + range.firstOutput) % ringCapacity) :
+    lane.outputOffset + range.firstOutput;
+  return {range.outputSamples, laneIndex * channels * stride + trim, stride,
+    first, folded ? 1u : d, hop / scale, discarded, base,
+    ringCapacity ? ringCapacity : lane.outputSamples, ringCapacity, uint32_t(previous && !discarded)};
 }
 
-struct GatherRingPush
+// Stockham leaves hi/lo components in its final ping-pong buffer. Narrow
+// only the retained samples, using the same component sums as the old pass.
+inline std::string gatherShaderSource(bool narrow = false)
 {
-  uint32_t count, channels, fft, hop, overlap, blocks, firstBlock, activeBlocks;
-  uint32_t decimation, inverse, lane, firstOutput, ringCapacity, ringHead;
-};
-static_assert(sizeof(GatherRingPush) == 56, "Internal gather ring push layout changed");
-
-inline std::string gatherRingShaderSource(bool folded)
-{
-  std::string source = R"glsl(#version 450
-layout(local_size_x=128) in;
-layout(binding=0) readonly buffer Work{vec2 work[];};
-layout(binding=1) readonly buffer Lanes{uvec4 words[];};
-layout(binding=2) writeonly buffer Output{vec2 outputData[];};
+  return std::string("#version 450\nlayout(local_size_x=128) in;\n") +
+    (narrow ? "layout(binding=0) readonly buffer Work{vec4 work[];};\n" :
+              "layout(binding=0) readonly buffer Work{vec2 work[];};\n") +
+    R"glsl(layout(binding=1) writeonly buffer Output{vec2 outputData[];};
 layout(push_constant) uniform P{
- uint count;uint channels;uint fft;uint hop;uint overlap;uint blocks;
- uint firstBlock;uint activeBlocks;uint decimation;uint inverse;
- uint lane;uint firstOutput;uint ringCapacity;uint ringHead;
+ uint samples,sourceBase,sourceStride,first,step,hop,discarded;
+ uint destinationBase,destinationStride,ringCapacity,circularPrevious;
 }p;
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
- if(i>=p.count)return;
- uvec4 a=words[p.lane*4u];
- uint samples=p.count/p.channels,channel=i/samples;
- uint outIndex=p.firstOutput+i-channel*samples;
- uint currentIndex=a.z+outIndex*a.w,block=currentIndex/p.hop;
- if(block<p.firstBlock||block>=p.firstBlock+p.activeBlocks)return;
- uint slot=block-p.firstBlock,batch=(p.lane*p.channels+channel)*p.blocks+slot;
- uint ringSlot=p.ringHead+outIndex;
- if(ringSlot>=p.ringCapacity){ringSlot-=p.ringCapacity;if(ringSlot>=p.ringCapacity)ringSlot%=p.ringCapacity;}
- uint outputIndex=channel*p.ringCapacity+ringSlot;
-)glsl";
-  if (folded)
-    source += R"glsl( uint phaseOffset=a.z==0u?p.decimation:a.z;
- uint small=(p.overlap+(currentIndex-block*p.hop)-phaseOffset)/p.decimation;
- outputData[outputIndex]=work[batch*p.inverse+small];
-})glsl";
-  else
-    source += R"glsl( uint j=p.overlap+(currentIndex-block*p.hop);
- outputData[outputIndex]=work[batch*p.fft+j];
-})glsl";
-  return source;
+ if(i>=p.samples)return;
+ uint channel=gl_GlobalInvocationID.z;
+ uint pos=p.first+i*p.step;
+ uint block=pos/p.hop;
+ uint source=p.sourceBase+channel*p.sourceStride+pos+block*p.discarded;
+ if(p.circularPrevious!=0u)source=(pos==block*p.hop)?source+p.hop-1u:source-1u;
+ uint dst=p.destinationBase+i;
+ if(p.ringCapacity!=0u && dst>=p.ringCapacity)dst-=p.ringCapacity;
+ dst+=channel*p.destinationStride;
+)glsl" + (narrow ?
+    " vec4 v=work[source];outputData[dst]=vec2(v.x+v.y,v.z+v.w);\n}" :
+    " outputData[dst]=work[source];\n}");
 }
 } // namespace blah2::wideband_gpu

@@ -31,7 +31,7 @@ for (const depth of [2, 4, 8]) {
     assert.deepStrictEqual(selected.process.reference_synthesis, requested.process.reference_synthesis,
       `${type}: receiver selection silently rewrote the requested array reference`);
     const validation = validateConfig(selected);
-    if (type === 'Kraken') assert.equal(validation.valid, true, validation.errors.join('; '));
+    if (type === 'Kraken' || type === 'Cr8') assert.equal(validation.valid, true, validation.errors.join('; '));
     else {
       assert.equal(validation.valid, false, 'five-channel reference intent requires explicit role repair');
       assert.ok(validation.errors.includes('capture channel roles must be unique, in range, and identify one disjoint dedicated reference or a valid array reference'));
@@ -47,6 +47,7 @@ for (const {type} of getDeviceProfiles()) {
 }
 const acquisitionDefaults = {
   Kraken: {rate: 2400000, host: '127.0.0.1', port: 8091, controlPort: 8092},
+  Cr8: {rate: 12500000, clock_source: 'internal', gain: 20},
   Usrp: {rate: 2000000, address: 'type=b200', subdev: 'A:A A:B', antenna: ['RX2', 'RX2'], gain: [20, 20]},
   RspDuo: {rate: 2000000, agcSetPoint: -20, bandwidthNumber: 5, gainReduction: [50, 45], lnaState: 1},
   HackRF: {rate: 2000000, gain_lna: [32, 32], gain_vga: [30, 30], amp_enable: [false, false]}
@@ -55,7 +56,8 @@ for (const [type, expected] of Object.entries(acquisitionDefaults)) {
   const capture = load(type).capture;
   assert.equal(capture.fs, expected.rate, `${type}: acquisition sample rate`);
   const device = type === 'Kraken' ? {...capture.device.heimdall,
-    controlPort: capture.device.heimdall.control_port} : capture.device;
+    controlPort: capture.device.heimdall.control_port} :
+    type === 'Cr8' ? capture.device.cr8 : capture.device;
   for (const [key, value] of Object.entries(expected))
     if (key !== 'rate') assert.deepStrictEqual(device[key], value, `${type}: ${key}`);
 }
@@ -93,6 +95,7 @@ try {
 // adapters use a dedicated reference. This is a topology declaration, not an
 // excuse for receiver-dependent clutter, detector, temporal or tracker code.
 const referenceTopology = {
+  Cr8: 'dedicated',
   HackRF: 'dedicated',
   Kraken: 'array_eigenbeam',
   RspDuo: 'dedicated',

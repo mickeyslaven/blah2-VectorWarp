@@ -473,80 +473,269 @@ public:
     const bool pathMajor = result.banks[1].ready &&
       uint64_t(columns) * (sizeof(double) + (beamGated ? sizeof(uint8_t) : 0)) <=
         temporalTileScratchBytes / 8;
-    std::vector<double> pathSums(pathMajor ? columns : 0);
-    std::vector<uint8_t> pathValid(pathMajor && beamGated ? columns : 0);
+    const bool hasDrift = config_.delayDriftPerHz != 0;
+    std::vector<double> pathSums(pathMajor && readyDepth > 2 ? columns : 0);
+    std::vector<uint8_t> pathValid(pathMajor && beamGated && readyDepth > 2 ? columns : 0);
+    std::vector<double> age0Normalized;
+    std::array<std::array<int, 8>, 33> delayOffsets;
+    const int first0 = std::max(0, firstSourceColumn);
     for (uint32_t row = begin; row < end; ++row)
     {
       // The Q16 displacement depends on row/path/age, not delay column or
       // residual delay motion. Compute it once with the scalar oracle. Keep
       // this row-local and bounded (33 paths * 8 ages), with no cached epoch
       // state and no change to power summation order or path tie-breaking.
-      std::array<std::array<int, 8>, 33> delayOffsets{};
-      if (result.banks[1].ready)
-        for (int dr = -int(config_.dopplerMotionBins);
-             dr <= int(config_.dopplerMotionBins); ++dr)
-          for (uint32_t age = 0; age < readyDepth; ++age) {
-            const int rr = int(row) - dr * int(age);
-            if (rr < 0 || rr >= int(rows)) break;
-            delayOffsets[dr + int(config_.dopplerMotionBins)][age] =
-              track_before_detect::delayPathColumn(0, 0, age,
-                config_.delayDriftPerHz, doppler_[row], doppler_[rr]);
+      if (result.banks[1].ready) {
+        if (!hasDrift) {
+          if (!std::isfinite(doppler_[row]))
+            throw std::invalid_argument("Fractional delay path invalid");
+          for (int dr = -int(config_.dopplerMotionBins);
+               dr <= int(config_.dopplerMotionBins); ++dr)
+            for (uint32_t age = 1; age < readyDepth; ++age) {
+              const int rr = int(row) - dr * int(age);
+              if (rr < 0 || rr >= int(rows)) break;
+              if (!std::isfinite(doppler_[rr]))
+                throw std::invalid_argument("Fractional delay path invalid");
+            }
+        } else {
+          // Validate age-0 once per row; its displacement is always zero.
+          (void)track_before_detect::delayPathColumn(0, 0, 0,
+            config_.delayDriftPerHz, doppler_[row], doppler_[row]);
+          for (int dr = -int(config_.dopplerMotionBins);
+               dr <= int(config_.dopplerMotionBins); ++dr) {
+            const int drIdx = dr + int(config_.dopplerMotionBins);
+            delayOffsets[drIdx][0] = 0;
+            for (uint32_t age = 1; age < readyDepth; ++age) {
+              const int rr = int(row) - dr * int(age);
+              if (rr < 0 || rr >= int(rows)) break;
+              delayOffsets[drIdx][age] =
+                track_before_detect::delayPathColumn(0, 0, age,
+                  config_.delayDriftPerHz, doppler_[row], doppler_[rr]);
+            }
           }
+        }
+      }
       if (pathMajor) {
         const uint64_t rowCell = uint64_t(row) * columns;
         for (std::size_t bank = 1; bank < result.banks.size(); ++bank)
           if (result.banks[bank].ready)
             std::fill_n(result.banks[bank].detectorPower.data() + rowCell, columns, -1.);
-        for (int dr = -int(config_.dopplerMotionBins);
-             dr <= int(config_.dopplerMotionBins); ++dr)
-          for (int dc = -int(config_.delayMotionBins);
-               dc <= int(config_.delayMotionBins); ++dc) {
-            std::fill(pathSums.begin(), pathSums.end(), 0.);
-            std::fill(pathValid.begin(), pathValid.end(), 1);
-            int first = 0, last = int(columns);
-            for (uint32_t age = 0; age < readyDepth; ++age) {
-              if (budget) budget->check();
+        const bool rowAllowed = config_.sourceDomain.allowsDoppler(doppler_[row]) &&
+          first0 < int(columns);
+        if (!rowAllowed) {
+          if (budget) budget->check();
+        } else {
+          // Reuse the identical age-0 row contribution across every (dr, dc)
+          // motion hypothesis instead of zeroing scratch buffers and re-adding
+          // age-0 for each path. Normalize -0.0 once per row only if present so
+          // age0[c] + age1[...] matches (0.0 + age0[c]) + age1[...] bit-for-bit.
+          const double* age0 = powerByAge[0] + rowCell;
+          bool hasNegativeZero = false;
+          for (int column = first0; column < int(columns); ++column) {
+            if (std::signbit(age0[column])) { hasNegativeZero = true; break; }
+          }
+          if (hasNegativeZero) {
+            age0Normalized.resize(columns);
+            for (int column = first0; column < int(columns); ++column)
+              age0Normalized[column] = 0.0 + age0[column];
+            age0 = age0Normalized.data();
+          }
+          auto* best2 = result.banks[1].detectorPower.data() + rowCell;
+          auto* motion2 = result.banks[1].motion.data() + rowCell;
+          auto* best4 = readyDepth >= 4 ? result.banks[2].detectorPower.data() + rowCell : nullptr;
+          auto* motion4 = readyDepth >= 4 ? result.banks[2].motion.data() + rowCell : nullptr;
+          auto* best8 = readyDepth >= 8 ? result.banks[3].detectorPower.data() + rowCell : nullptr;
+          auto* motion8 = readyDepth >= 8 ? result.banks[3].motion.data() + rowCell : nullptr;
+          const auto* newestBeams = beamGated ? beamByAge[0] + rowCell : nullptr;
+          for (int dr = -int(config_.dopplerMotionBins);
+               dr <= int(config_.dopplerMotionBins); ++dr) {
+            const int drIdx = dr + int(config_.dopplerMotionBins);
+            uint32_t validAges = 1;
+            std::array<const double*, 8> sourceByAge{};
+            std::array<const uint32_t*, 8> beamsByAge{};
+            for (uint32_t age = 1; age < readyDepth; ++age) {
               const int rr = int(row) - dr * int(age);
               if (rr < 0 || rr >= int(rows)) break;
               if (!config_.sourceDomain.allowsDoppler(doppler_[rr])) break;
-              const int shift = -dc * int(age) +
-                delayOffsets[dr + int(config_.dopplerMotionBins)][age];
-              first = std::max(first, firstSourceColumn - shift);
-              last = std::min(last, int(columns) - shift);
-              if (first >= last) break;
-              const auto* source = powerByAge[age] + uint64_t(rr) * columns;
+              const uint64_t srcRow = uint64_t(rr) * columns;
+              sourceByAge[age] = powerByAge[age] + srcRow;
+              if (beamGated) beamsByAge[age] = beamByAge[age] + srcRow;
+              validAges = age + 1;
+            }
+            const uint32_t maxDepth = validAges >= 8 ? 8u : validAges >= 4 ? 4u : validAges >= 2 ? 2u : 0u;
+            if (!maxDepth) continue;
+            const auto* source1 = sourceByAge[1];
+            const auto* beams1 = beamsByAge[1];
+            const int drift1 = hasDrift ? delayOffsets[drIdx][1] : 0;
+            for (int dc = -int(config_.delayMotionBins);
+                 dc <= int(config_.delayMotionBins); ++dc) {
+              if (budget) budget->check();
+              const int shift1 = -dc + drift1;
+              int first = std::max(first0, firstSourceColumn - shift1);
+              int last = std::min(int(columns), int(columns) - shift1);
+              if (first >= last) continue;
+              const EvidenceMotion candidateMotion{int8_t(dc), int8_t(dr)};
+              // Age 1 (depth 2): initialize directly from age0 + age1, avoiding
+              // per-path scratch zero-fill and fusing the depth-2 max update.
               if (beamGated) {
-                const auto* newestBeams = beamByAge[0] + rowCell;
-                const auto* sourceBeams = beamByAge[age] + uint64_t(rr) * columns;
-                for (int column = first; column < last; ++column) {
-                  if (!pathValid[column]) continue;
-                  const uint32_t left = newestBeams[column], right = sourceBeams[column + shift];
-                  const uint32_t delta = left > right ? left - right : right - left;
-                  if (left && right && std::min(delta, config_.beamCount - delta) >
-                      config_.beamTolerance) pathValid[column] = 0;
-                  else pathSums[column] += source[column + shift];
-                }
-              } else for (int column = first; column < last; ++column)
-                  pathSums[column] += source[column + shift];
-              const uint32_t depth = age + 1;
-              if (depth == 2 || depth == 4 || depth == 8) {
-                auto& output = result.banks[depth == 2 ? 1 : depth == 4 ? 2 : 3];
-                auto* best = output.detectorPower.data() + rowCell;
-                auto* motion = output.motion.data() + rowCell;
-                // These binary reciprocals are exact: preserve division's
-                // rounding, including subnormals, outside the column loop.
-                const double inverseDepth = 1.0 / depth;
-                for (int column = first; column < last; ++column) {
-                  if (beamGated && !pathValid[column]) continue;
-                  const double mean = pathSums[column] * inverseDepth;
-                  if (track_before_detect::temporalPathBetter(mean, best[column], false)) {
-                    best[column] = mean;
-                    motion[column] = {int8_t(dc), int8_t(dr)};
+                if (maxDepth == 2) {
+                  for (int column = first; column < last; ++column) {
+                    const uint32_t left = newestBeams[column], right = beams1[column + shift1];
+                    const uint32_t delta = left > right ? left - right : right - left;
+                    if (left && right && std::min(delta, config_.beamCount - delta) >
+                        config_.beamTolerance) continue;
+                    const double mean = (age0[column] + source1[column + shift1]) * 0.5;
+                    if (track_before_detect::temporalPathBetter(mean, best2[column], false)) {
+                      best2[column] = mean;
+                      motion2[column] = candidateMotion;
+                    }
                   }
+                } else {
+                  for (int column = first; column < last; ++column) {
+                    const uint32_t left = newestBeams[column], right = beams1[column + shift1];
+                    const uint32_t delta = left > right ? left - right : right - left;
+                    if (left && right && std::min(delta, config_.beamCount - delta) >
+                        config_.beamTolerance) {
+                      pathValid[column] = 0;
+                    } else {
+                      pathValid[column] = 1;
+                      const double sum = age0[column] + source1[column + shift1];
+                      pathSums[column] = sum;
+                      const double mean = sum * 0.5;
+                      if (track_before_detect::temporalPathBetter(mean, best2[column], false)) {
+                        best2[column] = mean;
+                        motion2[column] = candidateMotion;
+                      }
+                    }
+                  }
+                }
+              } else {
+                if (maxDepth == 2) {
+                  for (int column = first; column < last; ++column) {
+                    const double mean = (age0[column] + source1[column + shift1]) * 0.5;
+                    if (track_before_detect::temporalPathBetter(mean, best2[column], false)) {
+                      best2[column] = mean;
+                      motion2[column] = candidateMotion;
+                    }
+                  }
+                } else {
+                  for (int column = first; column < last; ++column) {
+                    const double sum = age0[column] + source1[column + shift1];
+                    pathSums[column] = sum;
+                    const double mean = sum * 0.5;
+                    if (track_before_detect::temporalPathBetter(mean, best2[column], false)) {
+                      best2[column] = mean;
+                      motion2[column] = candidateMotion;
+                    }
+                  }
+                }
+              }
+              for (uint32_t age = 2; age < maxDepth; ++age) {
+                if (budget) budget->check();
+                const int shift = -dc * int(age) + (hasDrift ? delayOffsets[drIdx][age] : 0);
+                first = std::max(first, firstSourceColumn - shift);
+                last = std::min(last, int(columns) - shift);
+                if (first >= last) break;
+                const auto* source = sourceByAge[age];
+                if (age == 3) {
+                  // Depth 4: fuse accumulation and bank update; skip writing
+                  // scratch back when depth 8 is unreachable for this dr.
+                  if (beamGated) {
+                    const auto* sourceBeams = beamsByAge[3];
+                    if (maxDepth == 4) {
+                      for (int column = first; column < last; ++column) {
+                        if (!pathValid[column]) continue;
+                        const uint32_t left = newestBeams[column], right = sourceBeams[column + shift];
+                        const uint32_t delta = left > right ? left - right : right - left;
+                        if (left && right && std::min(delta, config_.beamCount - delta) >
+                            config_.beamTolerance) continue;
+                        const double mean = (pathSums[column] + source[column + shift]) * 0.25;
+                        if (track_before_detect::temporalPathBetter(mean, best4[column], false)) {
+                          best4[column] = mean;
+                          motion4[column] = candidateMotion;
+                        }
+                      }
+                    } else {
+                      for (int column = first; column < last; ++column) {
+                        if (!pathValid[column]) continue;
+                        const uint32_t left = newestBeams[column], right = sourceBeams[column + shift];
+                        const uint32_t delta = left > right ? left - right : right - left;
+                        if (left && right && std::min(delta, config_.beamCount - delta) >
+                            config_.beamTolerance) {
+                          pathValid[column] = 0;
+                        } else {
+                          const double sum = pathSums[column] + source[column + shift];
+                          pathSums[column] = sum;
+                          const double mean = sum * 0.25;
+                          if (track_before_detect::temporalPathBetter(mean, best4[column], false)) {
+                            best4[column] = mean;
+                            motion4[column] = candidateMotion;
+                          }
+                        }
+                      }
+                    }
+                  } else if (maxDepth == 4) {
+                    for (int column = first; column < last; ++column) {
+                      const double mean = (pathSums[column] + source[column + shift]) * 0.25;
+                      if (track_before_detect::temporalPathBetter(mean, best4[column], false)) {
+                        best4[column] = mean;
+                        motion4[column] = candidateMotion;
+                      }
+                    }
+                  } else {
+                    for (int column = first; column < last; ++column) {
+                      const double sum = pathSums[column] + source[column + shift];
+                      pathSums[column] = sum;
+                      const double mean = sum * 0.25;
+                      if (track_before_detect::temporalPathBetter(mean, best4[column], false)) {
+                        best4[column] = mean;
+                        motion4[column] = candidateMotion;
+                      }
+                    }
+                  }
+                } else if (age == 7) {
+                  // Depth 8: final age, no need to write pathSums/pathValid back.
+                  if (beamGated) {
+                    const auto* sourceBeams = beamsByAge[7];
+                    for (int column = first; column < last; ++column) {
+                      if (!pathValid[column]) continue;
+                      const uint32_t left = newestBeams[column], right = sourceBeams[column + shift];
+                      const uint32_t delta = left > right ? left - right : right - left;
+                      if (left && right && std::min(delta, config_.beamCount - delta) >
+                          config_.beamTolerance) continue;
+                      const double mean = (pathSums[column] + source[column + shift]) * 0.125;
+                      if (track_before_detect::temporalPathBetter(mean, best8[column], false)) {
+                        best8[column] = mean;
+                        motion8[column] = candidateMotion;
+                      }
+                    }
+                  } else {
+                    for (int column = first; column < last; ++column) {
+                      const double mean = (pathSums[column] + source[column + shift]) * 0.125;
+                      if (track_before_detect::temporalPathBetter(mean, best8[column], false)) {
+                        best8[column] = mean;
+                        motion8[column] = candidateMotion;
+                      }
+                    }
+                  }
+                } else if (beamGated) {
+                  const auto* sourceBeams = beamsByAge[age];
+                  for (int column = first; column < last; ++column) {
+                    if (!pathValid[column]) continue;
+                    const uint32_t left = newestBeams[column], right = sourceBeams[column + shift];
+                    const uint32_t delta = left > right ? left - right : right - left;
+                    if (left && right && std::min(delta, config_.beamCount - delta) >
+                        config_.beamTolerance) pathValid[column] = 0;
+                    else pathSums[column] += source[column + shift];
+                  }
+                } else {
+                  for (int column = first; column < last; ++column)
+                    pathSums[column] += source[column + shift];
                 }
               }
             }
           }
+        }
       }
       for (uint32_t column = 0; column < columns; ++column)
       {
@@ -554,6 +743,7 @@ public:
         if (budget && column % 32 == 0) budget->check();
         double selected = powerByAge[0][cell];
         uint8_t selectedBank = 0;
+        std::complex<double> selectedAmplitude{};
         std::array<double, 4> bankLevels{};
         if (result.banks[0].ready)
         {
@@ -561,9 +751,10 @@ public:
           const double baseline = valid ? .5 * (powerByAge[0][cell] + powerByAge[1][cell]) : 0;
           if (!std::isfinite(baseline))
             throw std::logic_error("Temporal evidence bank is not finite");
-          write(result.banks[0], cell, row, column, baseline,
-            {});
-          bankLevels[0] = Metrics::level(result.banks[0].map->data[row][column]);
+          const std::complex<double> baselineAmp{std::sqrt(std::max(0.0, baseline)), 0};
+          result.banks[0].map->data[row][column] = baselineAmp;
+          result.banks[0].detectorPower[cell] = baseline;
+          bankLevels[0] = Metrics::level(baselineAmp);
           if (valid) { if (!levels) bankMetrics[0].addLevel(bankLevels[0]); }
           else {
             auto& validity = result.banks[0].validCells;
@@ -571,6 +762,7 @@ public:
             validity[cell] = 0;
           }
           selected = std::max(0.0, baseline);
+          selectedAmplitude = baselineAmp;
           selectedBank = 1;
         }
         // A path's 2/4/8-CPI statistics share the same newest-to-oldest
@@ -579,25 +771,21 @@ public:
         // that would change rounding and strict-threshold decisions.
         std::array<double, 3> bestPower{-1, -1, -1};
         std::array<EvidenceMotion, 3> bestMotion{};
-        if (pathMajor) {
-          for (std::size_t bank = 1; bank < result.banks.size(); ++bank)
-            if (result.banks[bank].ready) {
-              bestPower[bank - 1] = result.banks[bank].detectorPower[cell];
-              bestMotion[bank - 1] = result.banks[bank].motion[cell];
-            }
-        } else if (result.banks[1].ready)
+        if (!pathMajor && result.banks[1].ready && compatible(cell, 0, cell)) {
+          const double age0 = 0.0 + powerByAge[0][cell];
           for (int dr = -int(config_.dopplerMotionBins);
-               dr <= int(config_.dopplerMotionBins); ++dr)
+               dr <= int(config_.dopplerMotionBins); ++dr) {
+            const int drIdx = dr + int(config_.dopplerMotionBins);
             for (int dc = -int(config_.delayMotionBins);
                  dc <= int(config_.delayMotionBins); ++dc)
             {
-              double sum = 0;
-              for (uint32_t age = 0; age < readyDepth; ++age)
+              double sum = age0;
+              for (uint32_t age = 1; age < readyDepth; ++age)
               {
                 const int rr = int(row) - dr * int(age);
                 if (rr < 0 || rr >= int(rows)) break;
                 const int cc = int(column) - dc * int(age) +
-                  delayOffsets[dr + int(config_.dopplerMotionBins)][age];
+                  (hasDrift ? delayOffsets[drIdx][age] : 0);
                 if (cc < 0 || cc >= int(columns)) break;
                 if (!compatible(cell, age, uint64_t(rr) * columns + uint32_t(cc))) break;
                 sum += powerByAge[age][uint64_t(rr) * columns + uint32_t(cc)];
@@ -612,11 +800,13 @@ public:
                 }
               }
             }
+          }
+        }
         for (std::size_t bank = 1; bank < result.banks.size(); ++bank)
         {
           auto& output = result.banks[bank];
           if (!output.ready) continue;
-          double best = bestPower[bank - 1];
+          double best = pathMajor ? output.detectorPower[cell] : bestPower[bank - 1];
           // Fractional drift can leave every complete path outside the map.
           // Retain a finite placeholder, but exclude it from metrics, CFAR,
           // and lineage rather than treating it as measured background.
@@ -625,22 +815,29 @@ public:
               output.validCells.resize(uint64_t(rows) * columns, 1);
             output.validCells[cell] = 0;
             best = 0;
+            if (pathMajor) output.detectorPower[cell] = 0;
           }
           if (!std::isfinite(best))
             throw std::logic_error("Temporal evidence bank is not finite");
-          write(output, cell, row, column, best, bestMotion[bank - 1]);
+          const std::complex<double> bankAmp{std::sqrt(std::max(0.0, best)), 0};
+          output.map->data[row][column] = bankAmp;
+          if (!pathMajor) {
+            output.detectorPower[cell] = best;
+            output.motion[cell] = bestMotion[bank - 1];
+          }
           if (output.validCells.empty() || output.validCells[cell]) {
-            bankLevels[bank] = Metrics::level(output.map->data[row][column]);
+            bankLevels[bank] = Metrics::level(bankAmp);
             if (!levels) bankMetrics[bank].addLevel(bankLevels[bank]);
           }
           if (best > selected)
           {
             selected = best;
+            selectedAmplitude = bankAmp;
             selectedBank = static_cast<uint8_t>(bank + 1);
           }
         }
-        result.map->data[row][column] =
-          {std::sqrt(std::max(0.0, selected)), 0};
+        result.map->data[row][column] = selectedBank ? selectedAmplitude :
+          std::complex<double>{std::sqrt(std::max(0.0, selected)), 0};
         result.selectedBank[cell] = selectedBank;
         // Selection copies one complete bank cell, so its level is exactly
         // that bank's level. Each map still reduces in row-major order.

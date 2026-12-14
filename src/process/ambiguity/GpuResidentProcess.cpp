@@ -1,4 +1,5 @@
 #include <iostream>
+#include "../../../core/SharedSourceTrace.private.h"
 #include "process/integration/CafRingLocalWire.h"
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -324,6 +325,8 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
   uint64_t frameDiagnostics=0;
   const auto forever=[](){return Clock::now()+std::chrono::hours(24);};
   uint64_t ordinaryWorkBeginNs=0;
+  uint64_t* activeReplyNs=nullptr;
+  const bool traceSharedSource=vw_trace::enabled();
   auto read=[&](){auto p=transport::receive(connection,forever());
   ordinaryWorkBeginNs=integration::caf_ring_trial::queueTraceNs();
   current=p;
@@ -342,7 +345,9 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
   p.status=Status::success;
   p.errorCode=p.reasonLength=0;
   const auto replyBeginNs=integration::caf_ring_trial::queueTraceNs();
+  const uint64_t traceReply0=traceSharedSource?vw_trace::nowNs():0u;
   transport::sendPacket(connection,p);
+  if (traceSharedSource&&activeReplyNs)*activeReplyNs+=vw_trace::nowNs()-traceReply0;
   if (ordinaryWorkBeginNs) std::fprintf(stderr,
       "caf_queue_ordinary pid=%ld seq=%llu request=%llu op=%u reply_op=%u work_begin=%llu reply_begin=%llu\n",
       long(getpid()),(unsigned long long)p.frame.consumedSequence,(unsigned long long)p.requestId,unsigned(originalOp),
@@ -369,7 +374,33 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
     if(service)service->serveUntilControlReadable(connection);
    }
    auto p=read();
+   struct LaneOpTrace {
+    uint64_t*& replySlot;
+    bool active=false;
+    uint32_t op=0,lane=0;
+    uint64_t reqId=0,logicalId=0;
+    uint64_t tRead=0,tLock=0;
+    uint64_t prepNs=0,finishNs=0,replyNs=0;
+    explicit LaneOpTrace(uint64_t*& slot):replySlot(slot){}
+    ~LaneOpTrace(){
+     replySlot=nullptr;
+     if(active){
+      const uint64_t tUnlock=vw_trace::nowNs();
+      vw_trace::recordWorkerLaneOp(op,lane,reqId,logicalId,tRead,tLock,tUnlock,prepNs,finishNs,replyNs);
+     }
+    }
+   } opTrace{activeReplyNs};
+   if(traceSharedSource){
+    opTrace.active=true;
+    opTrace.op=uint32_t(p.op);
+    opTrace.lane=config.coherent.sourceLane;
+    opTrace.reqId=p.requestId;
+    opTrace.logicalId=p.frame.logicalId;
+    opTrace.tRead=vw_trace::nowNs();
+    activeReplyNs=&opTrace.replyNs;
+   }
    auto currentLock=lockDevice();
+   if(traceSharedSource)opTrace.tLock=vw_trace::nowNs();
    require(!groupFailed||!groupFailed->load()||p.op==Op::quit,"Shared source lane group failed");
    if(p.op==Op::quit){require(phase==Phase::idle||phase==Phase::settled,"Resident Quit while frame owned");
    backend->shutdown(p);
@@ -397,13 +428,19 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
    frameDiagnostics=p.diagnosticPresence;
    phase=Phase::begun;
     qualification.beforeFrame(frame.logicalId,frame.consumedSequence);
-    if(!backend->prepareReference(p))throw StageRejected("Resident GPU reference rejected the frame",backend->rejectionStatus());
+    const uint64_t tPrep0=traceSharedSource?vw_trace::nowNs():0u;
+    const bool prepOk=backend->prepareReference(p);
+    if(traceSharedSource)opTrace.prepNs=vw_trace::nowNs()-tPrep0;
+    if(!prepOk)throw StageRejected("Resident GPU reference rejected the frame",backend->rejectionStatus());
     if(qualification.hit("prepare",frame.logicalId,frame.consumedSequence))
      throw std::runtime_error("Replay qualification resident prepare rejection");
     if(!config.coherent.enabled)reply(p,Op::referenceReady,Phase::referenceReady);
     // Ready bytes are immutable after its acknowledgment. Radar may now write
     // only Prepared/output storage; the canonical parent input stays owned.
-    if(!backend->finishRadar(p))throw StageRejected("Resident GPU radar rejected the frame",backend->rejectionStatus());
+    const uint64_t tFin0=traceSharedSource?vw_trace::nowNs():0u;
+    const bool finOk=backend->finishRadar(p);
+    if(traceSharedSource)opTrace.finishNs=vw_trace::nowNs()-tFin0;
+    if(!finOk)throw StageRejected("Resident GPU radar rejected the frame",backend->rejectionStatus());
     if(qualification.hit("numeric-rejection",frame.logicalId,frame.consumedSequence))
      wire::Writer{map.bytes(Section::metrics)}.f64(24,std::numeric_limits<double>::quiet_NaN());
     token=backend->preparedToken();
@@ -469,7 +506,9 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
 int runWorker(Factory create){
  if(!create||!gpu_worker_lifetime::protectWorker())return 2;
  gpu_artifact_binding::workerStart();
- return runLaneWorker(std::move(create),3,4);
+ const int rc=runLaneWorker(std::move(create),3,4);
+ vw_trace::flush("resident_lane_worker");
+ return rc;
 }
 #include "GpuResidentSharedSource.private.h"
 } // namespace blah2::resident

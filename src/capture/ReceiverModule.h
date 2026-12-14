@@ -28,6 +28,13 @@ struct Blah2ReceiverConfig {
   int32_t agcSetPoint = 0, bandwidthNumber = 0;
   int32_t gainReduction[2]{}, lnaState = 0;
   uint8_t dabNotch = 0, rfNotch = 0;
+  // Dragon Labs CR-8 (libdlcr) experimental 2..8 channel configuration fields.
+  const char* cr8Serial = nullptr;
+  const char* cr8ClockSource = nullptr;
+  int32_t cr8Gain = 20;
+  uint8_t cr8UseStageGains = 0;
+  int32_t cr8GainLna = 8, cr8GainMixer = 6, cr8GainVga = 6;
+  uint32_t cr8CallbackSamples = 87040;
 };
 
 struct Blah2ReceiverApi {

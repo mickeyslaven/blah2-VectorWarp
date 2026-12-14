@@ -56,8 +56,8 @@ public:
     }
   };
 
-  /// @brief Map data to store.
-  std::vector<std::vector<T>> data;
+  using Rows = std::vector<std::vector<T>>;
+  Rows data;
 
   /// @brief Delay units of map data (bins).
   std::deque<int> delay;
@@ -71,11 +71,9 @@ public:
   /// @brief Dynamic range of map (dB).
   double maxPower;
 
-  /// @brief Constructor.
-  /// @param nRows Number of rows.
-  /// @param nCols Number of columns.
-  /// @return The object.
   Map(uint32_t nRows, uint32_t nCols);
+  /// Adopt rows with the model's geometry and metrics.
+  Map(const Map& model, Rows&& rows);
 
   /// @brief Update a row in the 2D map.
   /// @param i Index of row to update.

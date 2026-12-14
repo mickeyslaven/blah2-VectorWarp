@@ -233,10 +233,12 @@ function connect(port) {
       assert.equal((await request('PUT', '/api/config?restart=true', config)).status, 503);
     } finally { fs.chmodSync(filename, fileMode); }
     assert.deepEqual(capabilities.body.deviceProfiles.map(item => item.type).sort(),
-      ['HackRF', 'Kraken', 'RspDuo', 'Usrp']);
+      ['Cr8', 'HackRF', 'Kraken', 'RspDuo', 'Usrp']);
     assert.deepEqual(capabilities.body.compiledLiveTypes, ['Kraken']);
     assert.equal(capabilities.body.deviceProfiles.find(item => item.type === 'Kraken').liveAvailable, true);
-    for (const type of ['RspDuo', 'Usrp', 'HackRF'])
+    assert.equal(capabilities.body.deviceProfiles.find(item => item.type === 'Cr8').description,
+      'Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.');
+    for (const type of ['Cr8', 'RspDuo', 'Usrp', 'HackRF'])
       assert.equal(capabilities.body.deviceProfiles.find(item => item.type === type).liveAvailable, false);
     const folders = await request('GET', '/api/recordings/directories');
     assert.equal(folders.status, 200);

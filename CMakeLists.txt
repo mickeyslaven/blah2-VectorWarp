@@ -37,6 +37,9 @@ option(BLAH2_ENABLE_USRP "Build the Ettus USRP live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
 option(BLAH2_ENABLE_HACKRF "Build the HackRF live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
+option(BLAH2_ENABLE_CR8 "Build the experimental Dragon Labs CR-8 (libdlcr) capture backend" OFF)
+set(BLAH2_CR8_INCLUDE_DIR "" CACHE PATH "Optional directory containing Dragon Labs dlcr.h")
+set(BLAH2_CR8_LIBRARY_DIR "" CACHE PATH "Optional directory containing libdlcr")
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -ffp-contract=off")
 set(BLAH2_SANITIZE "" CACHE STRING
@@ -97,6 +100,33 @@ if(BLAH2_ENABLE_HACKRF)
   else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(HACKRF REQUIRED IMPORTED_TARGET libhackrf)
+  endif()
+endif()
+
+if(BLAH2_ENABLE_CR8 OR BLAH2_CR8_INCLUDE_DIR)
+  find_path(DLCR_INCLUDE_DIR NAMES dlcr.h
+    HINTS ${BLAH2_CR8_INCLUDE_DIR}
+    NO_DEFAULT_PATH)
+  if(NOT DLCR_INCLUDE_DIR)
+    find_path(DLCR_INCLUDE_DIR NAMES dlcr.h)
+  endif()
+  find_library(DLCR_LIBRARY NAMES dlcr
+    HINTS ${BLAH2_CR8_LIBRARY_DIR}
+    NO_DEFAULT_PATH)
+  if(NOT DLCR_LIBRARY)
+    find_library(DLCR_LIBRARY NAMES dlcr)
+  endif()
+  if(BLAH2_ENABLE_CR8 AND NOT DLCR_INCLUDE_DIR)
+    message(FATAL_ERROR
+      "BLAH2_ENABLE_CR8=ON requires dlcr.h (set -DBLAH2_CR8_INCLUDE_DIR=/path/to/dlcr_headers)")
+  endif()
+  if(DLCR_INCLUDE_DIR)
+    message(STATUS "Dragon Labs CR-8 header: ${DLCR_INCLUDE_DIR}/dlcr.h")
+  endif()
+  if(DLCR_LIBRARY)
+    message(STATUS "Dragon Labs CR-8 runtime library: ${DLCR_LIBRARY}")
+  elseif(BLAH2_ENABLE_CR8)
+    message(STATUS "Dragon Labs CR-8: header-only adapter build (libdlcr library not found; runtime module disabled)")
   endif()
 endif()
 
@@ -193,7 +223,7 @@ target_link_libraries(blah2 PRIVATE
 )
 set_target_properties(blah2 PROPERTIES BUILD_RPATH "${BLAH2_RUNTIME_RPATH}" INSTALL_RPATH "${BLAH2_RUNTIME_RPATH}"
   BUILD_WITH_INSTALL_RPATH TRUE)
-foreach(receiver blah2ReceiverUsrp blah2ReceiverHackrf blah2ReceiverRspduo)
+foreach(receiver blah2ReceiverUsrp blah2ReceiverHackrf blah2ReceiverRspduo blah2ReceiverCr8)
   if(TARGET ${receiver})
     add_dependencies(blah2 ${receiver})
   endif()
@@ -298,6 +328,22 @@ if(BUILD_TESTING)
   add_test(NAME canonicalDyadicObservation COMMAND testMultiIlluminatorRadar "[dyadic-live]")
   set_tests_properties(canonicalDyadicObservation PROPERTIES TIMEOUT 20
     ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+  add_executable(testResidentTransportOpt
+    test/unit/process/ambiguity/TestResidentTransportOpt.cpp)
+  target_link_libraries(testResidentTransportOpt PRIVATE
+    blah2MultiIlluminatorRadar blah2GpuWidebandProcess Catch2::Catch2WithMain)
+  add_test(NAME residentTransportOpt COMMAND testResidentTransportOpt "[transport-wire]")
+  set_tests_properties(residentTransportOpt PROPERTIES TIMEOUT 120
+    ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+  add_executable(testMultiChannelCoherentCombiner
+    test/unit/process/integration/TestMultiChannelCoherentCombiner.cpp)
+  target_link_libraries(testMultiChannelCoherentCombiner PRIVATE
+    blah2MultiIlluminatorRadar Catch2::Catch2WithMain)
+  set_target_properties(testMultiChannelCoherentCombiner PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+  add_test(NAME multiChannelCoherentCombiner COMMAND testMultiChannelCoherentCombiner)
+  set_tests_properties(multiChannelCoherentCombiner PROPERTIES TIMEOUT 180
+    ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
   # This regression deliberately uses JavaScript's canonical numeric JSON
   # serialization; substituting Python formatting would weaken its contract.
   find_program(BLAH2_TEST_NODE_EXECUTABLE NAMES node)
@@ -311,7 +357,7 @@ if(BUILD_TESTING)
   include(cmake/RecordingTests.cmake)
 endif()
 if(BLAH2_KRAKEN_ONLY AND NOT BLAH2_ENABLE_RSPDUO AND
-    NOT BLAH2_ENABLE_USRP AND NOT BLAH2_ENABLE_HACKRF)
+    NOT BLAH2_ENABLE_USRP AND NOT BLAH2_ENABLE_HACKRF AND NOT BLAH2_BUILT_CR8)
   target_compile_definitions(blah2 PRIVATE BLAH2_KRAKEN_ONLY=1)
 endif()
 
@@ -340,7 +386,7 @@ endif()
 # the capture-core SONAME and symlinks as well as every built adapter/module.
 foreach(runtime_target blah2 blah2CaptureCore blah2GpuWorker blah2GpuVulkan
     blah2GpuWidebandVulkan blah2GpuResidentVulkan blah2ReceiverUsrp
-    blah2ReceiverHackrf blah2ReceiverRspduo)
+    blah2ReceiverHackrf blah2ReceiverRspduo blah2ReceiverCr8)
   if(TARGET ${runtime_target})
     install(TARGETS ${runtime_target}
       RUNTIME DESTINATION bin COMPONENT NativeRuntime
@@ -414,6 +460,15 @@ if(APPLE)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
   include(cmake/GpuProcessTests.cmake)
+  if(TARGET testResidentTransportOpt AND TARGET blah2GpuWorker AND TARGET blah2GpuVulkan
+      AND TARGET blah2GpuResidentVulkan AND TARGET blah2GpuWidebandVulkan)
+    add_dependencies(testResidentTransportOpt blah2GpuWorker blah2GpuVulkan blah2GpuResidentVulkan blah2GpuWidebandVulkan)
+    if(BLAH2_TEST_PHYSICAL_GPU)
+      add_test(NAME residentTransportPhysical COMMAND testResidentTransportOpt "[transport-gpu],[transport-gpu-reject]")
+      set_tests_properties(residentTransportPhysical PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE
+        ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+    endif()
+  endif()
 endif()
 add_executable(testProcessingThreads
   test/unit/process/utility/TestProcessingThreads.cpp
@@ -438,6 +493,16 @@ set_target_properties(testAtscFullRemodulation PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
 add_test(NAME atscFullRemodulation COMMAND testAtscFullRemodulation)
 set_tests_properties(atscFullRemodulation PROPERTIES TIMEOUT 120)
+
+add_executable(testOfdmAndClean
+  test/unit/process/conditioning/TestOfdmAndClean.cpp
+)
+target_link_libraries(testOfdmAndClean PRIVATE Catch2::Catch2WithMain blah2RadarDsp)
+set_target_properties(testOfdmAndClean PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME ofdmAndClean COMMAND testOfdmAndClean)
+set_tests_properties(ofdmAndClean PROPERTIES TIMEOUT 120
+  ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
 
 add_executable(testAtscRemodReplay
   test/unit/process/conditioning/TestAtscRemodReplay.cpp
@@ -561,6 +626,25 @@ set_target_properties(testInterpolationSnr PROPERTIES
 add_test(NAME testInterpolationSnr COMMAND testInterpolationSnr)
 add_test(NAME testHammingNumber COMMAND testHammingNumber)
 add_test(NAME testKrakenMultiChannel COMMAND testKrakenMultiChannel)
+add_executable(testCr8Ingress
+  test/unit/capture/cr8/TestCr8Ingress.cpp
+)
+target_link_libraries(testCr8Ingress PRIVATE
+  Catch2::Catch2WithMain blah2Cr8Adapter blah2RadarDsp blah2Fusion blah2MultiIlluminatorRadar blah2RapidJson
+)
+set_target_properties(testCr8Ingress PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}"
+)
+if(TARGET blah2Cr8NativeHeaderVerify)
+  add_dependencies(testCr8Ingress blah2Cr8NativeHeaderVerify)
+endif()
+add_test(NAME cr8IngressContract COMMAND testCr8Ingress)
+set_tests_properties(cr8IngressContract PROPERTIES TIMEOUT 60
+  ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
 add_test(NAME pilotAnchorPerformance COMMAND testKrakenMultiChannel "[pilot-anchor-performance]")
 set_tests_properties(pilotAnchorPerformance PROPERTIES TIMEOUT 30 LABELS "performance")
 endif()
+add_executable(gpuVsCpuParityCheck EXCLUDE_FROM_ALL
+  tools/GpuVsCpuParityCheck.cpp)
+target_link_libraries(gpuVsCpuParityCheck PRIVATE
+  blah2MultiIlluminatorRadar blah2Channelizer blah2CaptureCore blah2RapidJson)

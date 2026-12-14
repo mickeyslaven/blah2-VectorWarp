@@ -21,7 +21,9 @@ foreach(source src/capture/Source.cpp src/capture/Source.h src/capture/Recording
     src/capture/kraken/HeimdallFrame.cpp src/capture/kraken/HeimdallFrame.h
     src/capture/IqClip.h src/capture/Sha256.h
     src/capture/kraken/Kraken.cpp src/capture/rspduo/RspDuo.cpp
-    src/capture/usrp/Usrp.cpp src/capture/hackrf/HackRf.cpp)
+    src/capture/usrp/Usrp.cpp src/capture/hackrf/HackRf.cpp
+    src/capture/cr8/Cr8Api.h src/capture/cr8/Cr8.h
+    src/capture/cr8/Cr8.cpp src/capture/cr8/Cr8NativeDriver.cpp)
   file(SHA256 "${PROJECT_ROOT}/${source}" source_hash)
   string(APPEND BLAH2_RECEIVER_CODE_INPUT "|${source_hash}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_ROOT}/${source}")
@@ -30,6 +32,10 @@ string(SHA256 BLAH2_RECEIVER_CODE_FINGERPRINT "${BLAH2_RECEIVER_CODE_INPUT}")
 set(BLAH2_BUILT_USRP ${BLAH2_ENABLE_USRP})
 set(BLAH2_BUILT_HACKRF ${BLAH2_ENABLE_HACKRF})
 set(BLAH2_BUILT_RSPDUO ${BLAH2_ENABLE_RSPDUO})
+set(BLAH2_BUILT_CR8 OFF)
+if(BLAH2_ENABLE_CR8 AND DLCR_INCLUDE_DIR AND DLCR_LIBRARY)
+  set(BLAH2_BUILT_CR8 ON)
+endif()
 include(${PROJECT_ROOT}/cmake/RspduoLocalKit.cmake)
 configure_file("${PROJECT_ROOT}/cmake/ReceiverCohort.h.in"
   "${PROJECT_BINARY_DIR}/receiver-generated/ReceiverCohort.h" @ONLY)
@@ -102,6 +108,39 @@ if(BLAH2_ENABLE_RSPDUO)
     set_property(TARGET blah2ReceiverRspduo APPEND PROPERTY INSTALL_RPATH "/usr/local/lib")
   endif()
   # Linux vendor-local lookup remains scoped to the RSPduo loader.
+endif()
+if(BLAH2_ENABLE_CR8 OR BUILD_TESTING)
+  add_library(blah2Cr8Adapter STATIC
+    ${PROJECT_ROOT}/src/capture/cr8/Cr8.cpp
+    ${PROJECT_ROOT}/src/capture/cr8/Cr8NativeDriver.cpp)
+  target_compile_features(blah2Cr8Adapter PUBLIC cxx_std_17)
+  set_target_properties(blah2Cr8Adapter PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(blah2Cr8Adapter PUBLIC blah2CaptureCore PRIVATE blah2RapidJson Threads::Threads)
+  if(DLCR_INCLUDE_DIR)
+    target_include_directories(blah2Cr8Adapter SYSTEM PUBLIC "${DLCR_INCLUDE_DIR}")
+    target_compile_definitions(blah2Cr8Adapter PUBLIC BLAH2_HAVE_DLCR_HEADER=1)
+    # Compile-verify every real <dlcr.h> C symbol signature even on header-only hosts.
+    add_library(blah2Cr8NativeHeaderVerify OBJECT
+      ${PROJECT_ROOT}/src/capture/cr8/Cr8NativeDriver.cpp)
+    target_compile_features(blah2Cr8NativeHeaderVerify PRIVATE cxx_std_17)
+    target_include_directories(blah2Cr8NativeHeaderVerify PRIVATE "${PROJECT_ROOT}/src")
+    target_include_directories(blah2Cr8NativeHeaderVerify SYSTEM PRIVATE "${DLCR_INCLUDE_DIR}")
+    target_compile_definitions(blah2Cr8NativeHeaderVerify PRIVATE
+      BLAH2_HAVE_DLCR_HEADER=1 BLAH2_HAVE_LIBDLCR_LIBRARY=1)
+  endif()
+  if(BLAH2_BUILT_CR8)
+    target_compile_definitions(blah2Cr8Adapter PRIVATE BLAH2_HAVE_LIBDLCR_LIBRARY=1)
+    target_link_libraries(blah2Cr8Adapter PRIVATE "${DLCR_LIBRARY}")
+  endif()
+endif()
+if(BLAH2_BUILT_CR8)
+  blah2_add_receiver(blah2ReceiverCr8 cr8 BLAH2_MODULE_CR8
+    ${PROJECT_ROOT}/src/capture/cr8/Cr8.cpp "${DLCR_LIBRARY}")
+  target_sources(blah2ReceiverCr8 PRIVATE ${PROJECT_ROOT}/src/capture/cr8/Cr8NativeDriver.cpp)
+  target_include_directories(blah2ReceiverCr8 SYSTEM PRIVATE "${DLCR_INCLUDE_DIR}")
+  target_compile_definitions(blah2ReceiverCr8 PRIVATE
+    BLAH2_HAVE_DLCR_HEADER=1 BLAH2_HAVE_LIBDLCR_LIBRARY=1)
+  target_link_libraries(blah2ReceiverCr8 PRIVATE blah2RapidJson)
 endif()
 
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")

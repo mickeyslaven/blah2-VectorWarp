@@ -1,9 +1,11 @@
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 // Shared GLSL 450 float-float (vec2 hi/lo, ~48-bit mantissa) and IEEE-754
 // binary64 bit-interchange library. Requires ZERO GL_ARB_gpu_shader_fp64 so one
@@ -20,16 +22,23 @@ float f32_from_f64_bits(uvec2 b) {
   if (exp64 == 0) return uintBitsToFloat(sign);
   int e = exp64 - 1023;
   if (e > 127) return uintBitsToFloat(sign | 0x7f800000u);
-  if (e < -149) return uintBitsToFloat(sign);
+  if (e < -150) return uintBitsToFloat(sign);
   uint top23 = (mh << 3u) | (ml >> 29u);
+  uint rem29 = ml & 0x1fffffffu;
   if (e >= -126) {
-    uint rem29 = ml & 0x1fffffffu;
     bool up = (rem29 > 0x10000000u) || (rem29 == 0x10000000u && (top23 & 1u) != 0u);
     uint packed = ((uint(e + 127) << 23u) | top23) + (up ? 1u : 0u);
     return uintBitsToFloat(sign | packed);
   }
-  float mag = ldexp(1.0 + float(top23) * exp2(-23.0), e);
-  return sign != 0u ? -mag : mag;
+  // Round to subnormal spacing, using the low 29 source bits as sticky.
+  uint shift = uint(-126 - e);
+  uint sig24 = 0x00800000u | top23;
+  uint kept = sig24 >> shift;
+  uint discarded = sig24 & ((1u << shift) - 1u);
+  uint halfBit = 1u << (shift - 1u);
+  bool up = discarded > halfBit ||
+            (discarded == halfBit && (rem29 != 0u || (kept & 1u) != 0u));
+  return uintBitsToFloat(sign | (kept + (up ? 1u : 0u)));
 }
 bool f64_bits_finite(uvec2 b) { return ((b.y >> 20u) & 0x7ffu) != 0x7ffu; }
 )glsl";
@@ -75,8 +84,9 @@ vec2 ff_two_prod(float a, float b) {
   return vec2(p, e);
 }
 #else
-// Exact Veltkamp-Dekker split & TwoProd: uses ONLY NoContraction fmul/fadd/fsub
-// (never Fma, which glslang does not mark NoContraction and GCN4 can lower to non-fused MAD).
+// Veltkamp-Dekker split and TwoProd use NoContraction fmul/fadd/fsub.
+// This fallback avoids the non-fused MAD lowering possible with Fma on GCN4.
+// The error-free transform requires representable intermediates, including 4097*a and 4097*b.
 vec2 ff_split(float a) {
   float t = ff_op_mul(4097.0, a);
   float d = ff_op_sub(t, a);
@@ -99,10 +109,28 @@ vec2 ff_two_prod(float a, float b) {
   return vec2(p, e);
 }
 #endif
+// Same Dekker residual as ff_two_prod(a,a), with one split and one cross
+// product. Keep the two ordered additions separate to preserve rounding.
+vec2 ff_square_f32(float a) {
+#ifdef FF_USE_FMA
+  return ff_two_prod(a, a);
+#else
+  float p = ff_op_mul(a, a);
+  vec2 s = ff_split(a);
+  float e = ff_op_sub(ff_op_mul(s.x, s.x), p);
+  float crossTerm = ff_op_mul(s.x, s.y);
+  e = ff_op_add(e, crossTerm);
+  e = ff_op_add(e, crossTerm);
+  return vec2(p, ff_op_add(e, ff_op_mul(s.y, s.y)));
+#endif
+}
 vec2 ff_from_f32(float a) { return vec2(a, 0.0); }
 vec2 ff_from_u32(uint u) {
   uint hi16 = u >> 16u, lo16 = u & 0xffffu;
   return ff_two_sum(float(hi16) * 65536.0, float(lo16));
+}
+vec2 ff_from_u32_exact24(uint u) {
+  return (u <= 16777216u) ? vec2(float(u), 0.0) : ff_from_u32(u);
 }
 vec2 ff_from_i32(int v) {
   int hi16 = v >> 16, lo16 = v - (hi16 << 16);
@@ -111,7 +139,7 @@ vec2 ff_from_i32(int v) {
 vec2 ff_neg(vec2 a) { return vec2(-a.x, -a.y); }
 vec2 ff_abs(vec2 a) { return a.x < 0.0 ? vec2(-a.x, -a.y) : a; }
 bool ff_finite(vec2 a) { return !isnan(a.x) && !isinf(a.x) && !isnan(a.y) && !isinf(a.y); }
-// IEEE-accurate 20-op addition (Joldes-Muller-Popescu Alg 6).
+// Accurate 20-op double-word addition for normalized inputs (Joldes-Muller-Popescu Alg 6).
 vec2 ff_add(vec2 a, vec2 b) {
   vec2 s = ff_two_sum(a.x, b.x);
   vec2 t = ff_two_sum(a.y, b.y);
@@ -227,7 +255,7 @@ vec2 ff_div_f32(vec2 a, float b) {
 vec2 ff_sqrt(vec2 a) {
   if (a.x <= 0.0) return vec2(0.0);
   float x = sqrt(a.x);
-  vec2 p = ff_two_prod(x, x);
+  vec2 p = ff_square_f32(x);
   float dh = ff_op_sub(a.x, p.x);
   float dt = ff_op_sub(dh, p.y);
   float rem = ff_op_add(dt, a.y);
@@ -235,10 +263,14 @@ vec2 ff_sqrt(vec2 a) {
   return ff_quick_two_sum(x, dx);
 }
 #endif
+vec2 ff_mul_u32(vec2 a, uint u) {
+  if (u <= 16777216u) return ff_mul_f32(a, float(u));
+  return ff_mul(a, ff_from_u32(u));
+}
 vec2 ff_rsqrt(vec2 a) {
   if (a.x <= 0.0) return vec2(0.0);
   float y = 1.0 / sqrt(a.x);
-  vec2 y2 = ff_two_prod(y, y);
+  vec2 y2 = ff_square_f32(y);
   vec2 ay2 = ff_mul(a, y2);
   float dh = ff_op_sub(1.0, ay2.x);
   float d = ff_op_sub(dh, ay2.y);
@@ -246,8 +278,8 @@ vec2 ff_rsqrt(vec2 a) {
   return ff_quick_two_sum(y, dy);
 }
 vec2 ff_norm2_f32(vec2 v) {
-  vec2 p1 = ff_two_prod(v.x, v.x);
-  vec2 p2 = ff_two_prod(v.y, v.y);
+  vec2 p1 = ff_square_f32(v.x);
+  vec2 p2 = ff_square_f32(v.y);
   vec2 s = ff_two_sum(p1.x, p2.x);
   float lo = ff_op_add(s.y, ff_op_add(p1.y, p2.y));
   return ff_quick_two_sum(s.x, lo);
@@ -270,8 +302,7 @@ vec2 ff_ceil(vec2 a) {
   return cx == a.x ? ff_two_sum(cx, ceil(a.y)) : vec2(cx, 0.0);
 }
 vec2 ff_trunc(vec2 a) {
-  float tx = trunc(a.x);
-  return tx == a.x ? ff_two_sum(tx, trunc(a.y)) : vec2(tx, 0.0);
+  return (a.x < 0.0 || (a.x == 0.0 && a.y < 0.0)) ? ff_ceil(a) : ff_floor(a);
 }
 vec2 ff_from_u64(uvec2 u) {
   return ff_add(ff_mul_f32(ff_from_u32(u.y), 4294967296.0), ff_from_u32(u.x));
@@ -287,7 +318,8 @@ vec2 cff_to_vec2(vec4 z) { return vec2(z.x, z.z); }
 bool cff_finite(vec4 z) { return ff_finite(z.xy) && ff_finite(z.zw); }
 vec4 cff_conj(vec4 z) { return vec4(z.x, z.y, -z.z, -z.w); }
 vec4 cff_neg(vec4 z) { return -z; }
-vec4 cff_renorm(vec4 z) { return vec4(ff_quick_two_sum(z.x, z.y), ff_quick_two_sum(z.z, z.w)); }
+// A deferred accumulator's residual may be larger than its leading component.
+vec4 cff_renorm(vec4 z) { return vec4(ff_two_sum(z.x, z.y), ff_two_sum(z.z, z.w)); }
 vec4 cff_add(vec4 a, vec4 b) { return vec4(ff_add(a.xy, b.xy), ff_add(a.zw, b.zw)); }
 vec4 cff_sub(vec4 a, vec4 b) { return vec4(ff_sub(a.xy, b.xy), ff_sub(a.zw, b.zw)); }
 vec4 cff_add_sloppy(vec4 a, vec4 b) { return vec4(ff_add_sloppy(a.xy, b.xy), ff_add_sloppy(a.zw, b.zw)); }
@@ -299,16 +331,16 @@ vec4 cff_mul(vec4 a, vec4 b) {
   float p2 = ff_op_mul(a.z, b.z);
   FF_FMA_PRECISE float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
   vec2 sr = ff_two_sum(p1, -p2); vec2 tr = ff_two_sum(e1, -e2);
-  float cr = ff_op_add(sr.y, tr.x); vec2 vr = ff_quick_two_sum(sr.x, cr);
-  float wr = ff_op_add(tr.y, vr.y); vec2 re = ff_quick_two_sum(vr.x, wr);
+  float cr = ff_op_add(sr.y, tr.x); vec2 vr = ff_two_sum(sr.x, cr);
+  float wr = ff_op_add(tr.y, vr.y); vec2 re = ff_two_sum(vr.x, wr);
 
   float p3 = ff_op_mul(a.x, b.z);
   FF_FMA_PRECISE float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
   float p4 = ff_op_mul(a.z, b.x);
   FF_FMA_PRECISE float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
   vec2 si = ff_two_sum(p3, p4); vec2 ti = ff_two_sum(e3, e4);
-  float ci = ff_op_add(si.y, ti.x); vec2 vi = ff_quick_two_sum(si.x, ci);
-  float wi = ff_op_add(ti.y, vi.y); vec2 im = ff_quick_two_sum(vi.x, wi);
+  float ci = ff_op_add(si.y, ti.x); vec2 vi = ff_two_sum(si.x, ci);
+  float wi = ff_op_add(ti.y, vi.y); vec2 im = ff_two_sum(vi.x, wi);
   return vec4(re, im);
 }
 vec4 cff_mul_sloppy(vec4 a, vec4 b) {
@@ -347,7 +379,7 @@ vec4 cff_madd(vec4 acc, vec4 a, vec4 b) {
   FF_FMA_PRECISE float e2 = fma(a.w, b.z, fma(a.z, b.w, fma(a.z, b.z, -p2)));
   vec2 sp = ff_two_sum(p1, -p2); vec2 sr = ff_two_sum(acc.x, sp.x);
   float lor = ff_op_add(ff_op_add(acc.y, sr.y), ff_op_add(sp.y, ff_op_sub(e1, e2)));
-  vec2 re = ff_quick_two_sum(sr.x, lor);
+  vec2 re = ff_two_sum(sr.x, lor);
 
   float p3 = ff_op_mul(a.x, b.z);
   FF_FMA_PRECISE float e3 = fma(a.y, b.z, fma(a.x, b.w, fma(a.x, b.z, -p3)));
@@ -355,7 +387,7 @@ vec4 cff_madd(vec4 acc, vec4 a, vec4 b) {
   FF_FMA_PRECISE float e4 = fma(a.w, b.x, fma(a.z, b.y, fma(a.z, b.x, -p4)));
   vec2 sq = ff_two_sum(p3, p4); vec2 si = ff_two_sum(acc.z, sq.x);
   float loi = ff_op_add(ff_op_add(acc.w, si.y), ff_op_add(sq.y, ff_op_add(e3, e4)));
-  vec2 im = ff_quick_two_sum(si.x, loi);
+  vec2 im = ff_two_sum(si.x, loi);
   return vec4(re, im);
 }
 vec4 cff_madd_f32_def(vec4 acc, vec4 w, vec2 x) {
@@ -387,11 +419,11 @@ vec4 cff_mul_sloppy(vec4 a, vec4 b) {
   return vec4(re, im);
 }
 vec2 cff_norm2(vec4 z) { return ff_add_sloppy(ff_mul(z.xy, z.xy), ff_mul(z.zw, z.zw)); }
-vec4 cff_madd(vec4 acc, vec4 a, vec4 b) { return cff_add_sloppy(acc, cff_mul_sloppy(a, b)); }
+vec4 cff_madd(vec4 acc, vec4 a, vec4 b) { return cff_add(acc, cff_mul(a, b)); }
 vec4 cff_madd_f32(vec4 acc, vec4 w, vec2 x) {
-  vec2 re = ff_sub_sloppy(ff_mul_f32(w.xy, x.x), ff_mul_f32(w.zw, x.y));
-  vec2 im = ff_add_sloppy(ff_mul_f32(w.xy, x.y), ff_mul_f32(w.zw, x.x));
-  return cff_add_sloppy(acc, vec4(re, im));
+  vec2 re = ff_sub(ff_mul_f32(w.xy, x.x), ff_mul_f32(w.zw, x.y));
+  vec2 im = ff_add(ff_mul_f32(w.xy, x.y), ff_mul_f32(w.zw, x.x));
+  return cff_add(acc, vec4(re, im));
 }
 vec4 cff_madd_f32_def(vec4 acc, vec4 w, vec2 x) { return cff_madd_f32(acc, w, x); }
 #endif
@@ -438,7 +470,7 @@ vec2 cff_mag(vec4 x) {
   return ff_mul(hi, ff_sqrt(ff_add(vec2(1.0, 0.0), ff_mul(r, r))));
 }
 
-// --- Exact IEEE-754 binary64 (uvec2(lo32, hi32)) <-> float-float / float32 ---
+// --- IEEE-754 binary64 bit interchange (uvec2(lo32, hi32)) with float-float / float32 ---
 uvec2 f64_bits_from_f32_bits(uint u) {
   uint sign = u & 0x80000000u;
   uint ex = (u >> 23u) & 0xffu;
@@ -463,16 +495,23 @@ float f32_from_f64_bits(uvec2 b) {
   if (exp64 == 0) return uintBitsToFloat(sign);
   int e = exp64 - 1023;
   if (e > 127) return uintBitsToFloat(sign | 0x7f800000u);
-  if (e < -149) return uintBitsToFloat(sign);
+  if (e < -150) return uintBitsToFloat(sign);
   uint top23 = (mh << 3u) | (ml >> 29u);
+  uint rem29 = ml & 0x1fffffffu;
   if (e >= -126) {
-    uint rem29 = ml & 0x1fffffffu;
     bool up = (rem29 > 0x10000000u) || (rem29 == 0x10000000u && (top23 & 1u) != 0u);
     uint packed = ((uint(e + 127) << 23u) | top23) + (up ? 1u : 0u);
     return uintBitsToFloat(sign | packed);
   }
-  float mag = ldexp(1.0 + float(top23) * exp2(-23.0), e);
-  return sign != 0u ? -mag : mag;
+  // Round to subnormal spacing, using the low 29 source bits as sticky.
+  uint shift = uint(-126 - e);
+  uint sig24 = 0x00800000u | top23;
+  uint kept = sig24 >> shift;
+  uint discarded = sig24 & ((1u << shift) - 1u);
+  uint halfBit = 1u << (shift - 1u);
+  bool up = discarded > halfBit ||
+            (discarded == halfBit && (rem29 != 0u || (kept & 1u) != 0u));
+  return uintBitsToFloat(sign | (kept + (up ? 1u : 0u)));
 }
 
 vec2 ff_from_f64_bits(uvec2 b) {
@@ -483,12 +522,8 @@ vec2 ff_from_f64_bits(uvec2 b) {
   if (exp64 == 0) return vec2(uintBitsToFloat(sign), 0.0);
   int e = exp64 - 1023;
   if (e > 127) return vec2(uintBitsToFloat(sign | 0x7f800000u), 0.0);
-  if (e < -149) return vec2(uintBitsToFloat(sign), 0.0);
+  if (e < -126) return vec2(f32_from_f64_bits(b), 0.0);
   uint top23 = (mh << 3u) | (ml >> 29u);
-  if (e < -126) {
-    float mag = ldexp(1.0 + float(top23) * exp2(-23.0), e);
-    return vec2(sign != 0u ? -mag : mag, 0.0);
-  }
   float hi = uintBitsToFloat(sign | (uint(e + 127) << 23u) | top23);
   uint rem29 = ml & 0x1fffffffu;
   float loMag = (e < -74) ? ldexp(ldexp(float(rem29), -52), e) : ldexp(float(rem29), e - 52);
@@ -497,6 +532,9 @@ vec2 ff_from_f64_bits(uvec2 b) {
 }
 
 uvec2 f64_bits_from_ff(vec2 a) {
+  if ((floatBitsToUint(a.x) & 0x7fffffffu) == 0u &&
+      (floatBitsToUint(a.y) & 0x7fffffffu) == 0u)
+    return f64_bits_from_f32(a.x);
   a = ff_two_sum(a.x, a.y);
   uint ux = floatBitsToUint(a.x);
   uint sign = ux & 0x80000000u;
@@ -508,6 +546,12 @@ uvec2 f64_bits_from_ff(vec2 a) {
   uint lo32 = mx << 29u;
   float sy = sign != 0u ? -a.y : a.y;
   float scaled = (e < -75) ? ldexp(ldexp(sy, 64), -12 - e) : ldexp(sy, 52 - e);
+  // The binary64 spacing immediately below a power of two is half its spacing above.
+  if (mx == 0u && sy < 0.0) {
+    uint decrement = uint(roundEven(-2.0 * scaled));
+    uint upper = uint(e + 1023) << 20u;
+    return uvec2(0u - decrement, sign | (upper - (decrement != 0u ? 1u : 0u)));
+  }
   int delta = int(roundEven(scaled));
   if (delta > 0) {
     uint u = uint(delta);
@@ -523,11 +567,6 @@ uvec2 f64_bits_from_ff(vec2 a) {
     uint u = uint(-delta);
     if (lo32 < u) hi20 -= 1u;
     lo32 -= u;
-    if (hi20 < 0x00100000u) {
-      hi20 = (hi20 << 1u) | (lo32 >> 31u);
-      lo32 <<= 1u;
-      e -= 1;
-    }
   }
   return uvec2(lo32, sign | (uint(e + 1023) << 20u) | (hi20 & 0x000fffffu));
 }
@@ -766,5 +805,86 @@ vec2 ff_atan2(vec2 zy, vec2 zx) {
   return zy.x < 0.0 ? ff_neg(sum) : sum;
 }
 )glsl";
+
+// Bit-exact host mirror of GLSL f32_from_f64_bits and ff_from_f64_bits.
+// Mirrors truncated 24-bit hi, 29-bit remainder float conversion, quick_two_sum,
+// signed zero, subnormals, overflow, and Inf/NaN branches bit-for-bit.
+inline float uintBitsToFloatHost(uint32_t u) noexcept {
+  float f = 0.0f;
+  std::memcpy(&f, &u, sizeof(f));
+  return f;
+}
+
+inline uint32_t floatBitsToUintHost(float f) noexcept {
+  uint32_t u = 0u;
+  std::memcpy(&u, &f, sizeof(u));
+  return u;
+}
+
+inline float f32FromF64BitsExact(uint32_t bx, uint32_t by) noexcept {
+  const uint32_t sign = by & 0x80000000u;
+  const int exp64 = static_cast<int>((by >> 20u) & 0x7ffu);
+  const uint32_t mh = by & 0x000fffffu;
+  const uint32_t ml = bx;
+  if (exp64 == 0x7ff) {
+    return uintBitsToFloatHost(sign | 0x7f800000u | ((mh | ml) != 0u ? 0x00400000u : 0u));
+  }
+  if (exp64 == 0) return uintBitsToFloatHost(sign);
+  const int e = exp64 - 1023;
+  if (e > 127) return uintBitsToFloatHost(sign | 0x7f800000u);
+  if (e < -150) return uintBitsToFloatHost(sign);
+  const uint32_t top23 = (mh << 3u) | (ml >> 29u);
+  const uint32_t rem29 = ml & 0x1fffffffu;
+  if (e >= -126) {
+    const bool up = (rem29 > 0x10000000u) || (rem29 == 0x10000000u && (top23 & 1u) != 0u);
+    const uint32_t packed = ((static_cast<uint32_t>(e + 127) << 23u) | top23) + (up ? 1u : 0u);
+    return uintBitsToFloatHost(sign | packed);
+  }
+  const uint32_t shift = static_cast<uint32_t>(-126 - e);
+  const uint32_t sig24 = 0x00800000u | top23;
+  const uint32_t kept = sig24 >> shift;
+  const uint32_t discarded = sig24 & ((1u << shift) - 1u);
+  const uint32_t halfBit = 1u << (shift - 1u);
+  const bool up = discarded > halfBit ||
+                  (discarded == halfBit && (rem29 != 0u || (kept & 1u) != 0u));
+  return uintBitsToFloatHost(sign | (kept + (up ? 1u : 0u)));
+}
+
+inline std::pair<float, float> ffFromF64BitsExact(uint32_t bx, uint32_t by) noexcept {
+  const uint32_t sign = by & 0x80000000u;
+  const int exp64 = static_cast<int>((by >> 20u) & 0x7ffu);
+  const uint32_t mh = by & 0x000fffffu;
+  const uint32_t ml = bx;
+  if (exp64 == 0x7ff) {
+    return {uintBitsToFloatHost(sign | 0x7f800000u | ((mh | ml) != 0u ? 0x00400000u : 0u)), 0.0f};
+  }
+  if (exp64 == 0) return {uintBitsToFloatHost(sign), 0.0f};
+  const int e = exp64 - 1023;
+  if (e > 127) return {uintBitsToFloatHost(sign | 0x7f800000u), 0.0f};
+  if (e < -126) return {f32FromF64BitsExact(bx, by), 0.0f};
+  const uint32_t top23 = (mh << 3u) | (ml >> 29u);
+  const float hi = uintBitsToFloatHost(sign | (static_cast<uint32_t>(e + 127) << 23u) | top23);
+  const uint32_t rem29 = ml & 0x1fffffffu;
+  const float loMag = (e < -74)
+      ? std::ldexp(std::ldexp(static_cast<float>(rem29), -52), e)
+      : std::ldexp(static_cast<float>(rem29), e - 52);
+  const float lo = sign != 0u ? -loMag : loMag;
+  const float s = hi + lo;
+  const float d = s - hi;
+  const float err = lo - d;
+  return {s, err};
+}
+
+inline std::pair<float, float> fromDouble(double v) noexcept {
+  uint64_t u = 0u;
+  std::memcpy(&u, &v, sizeof(u));
+  return ffFromF64BitsExact(static_cast<uint32_t>(u & 0xffffffffull),
+                            static_cast<uint32_t>(u >> 32u));
+}
+
+inline std::pair<uint32_t, uint32_t> packDoubleAsFfBits(double v) noexcept {
+  const auto [hi, lo] = fromDouble(v);
+  return {floatBitsToUintHost(hi), floatBitsToUintHost(lo)};
+}
 
 } // namespace float_float

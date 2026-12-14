@@ -257,12 +257,25 @@ void IqData::drain_front_into(uint32_t count, IqData& destination)
   data->erase(data->begin(), end);
 }
 
+bool IqData::front_float_is_intact(uint32_t count) const
+{
+  return floatCapture && floatCaptureData && floatCaptureData->front_is_intact_block(count);
+}
+
 FloatCaptureBlockBatch::Transfer IqData::drain_front_float_into(uint32_t count,
   std::vector<std::complex<float>>& destination)
 {
   if (!floatCapture)
     throw std::logic_error("Native float capture is not enabled for this queue");
   return floatCaptureData->take(count, destination);
+}
+
+FloatCaptureBlockBatch::Transfer IqData::drain_front_float_into(uint32_t count,
+  std::complex<float>* destination)
+{
+  if (!floatCapture)
+    throw std::logic_error("Native float capture is not enabled for this queue");
+  return floatCaptureData->take_into(count, destination);
 }
 
 std::deque<std::complex<double>> IqData::drain_front(uint32_t count)

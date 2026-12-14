@@ -23,6 +23,7 @@ struct PostprocessConfig {
  bool replaySnapshot=false;
  bool amplitudeOutput=false; // Map-only adapter returns canonical amplitudes, not display dB.
  bool deviceHistory=false; // Map-only reset initializes the ring on device.
+ bool omitFinalDisplay=false; // Opt-in (VW_OPT_OUTPUT=1): skip unused final display pass/copy.
 };
 struct PostprocessDetection { double delay=0,doppler=0,snr=0,delayKm=0; };
 static_assert(sizeof(PostprocessDetection)==32,"Postprocess record layout changed");
@@ -199,7 +200,7 @@ uint levelsCell(){uint i=indexOf();if(i>=m[34])return 0u;
  else currentPower[i]=f64_bits_from_ff(current);
  s[m[39]+i]=(m[75]==0u?0u:(beam+1u)<<8u)|(m[74]==2u?130u<<17u:0u);
  if(m[86]!=0u)s[m[86]+i]=0u;
- if(m[78]!=0u){uint historyAt=(m[79]%m[74])*m[34]+i;if((m[78]&2u)==0u)history[historyAt]=f64_bits_from_ff(current);history32[historyAt]=current.x;
+ if(m[78]!=0u){uint historyAt=(m[79]%m[74])*m[34]+i;if((m[78]&2u)==0u)history[historyAt]=f64_bits_from_ff(current);else history32[historyAt]=current.x;
   if(m[77]!=0xffffffffu)angleHistory[historyAt]=m[75]==0u?0u:beam+1u;}
  vec2 prior=m[74]==2u?ff_from_f64_bits(history[i]):vec2(0.0);
  bool historyReady=m[74]==2u&&f64_bits_finite(history[0]);
@@ -232,7 +233,8 @@ int fractionalDelayOffset(vec2 scale,uint row,uint olderRow,uint age){
  vec2 rate=ff_mul(scale,meanHz);
  vec2 displacement=ff_mul(rate,ff_from_u32(age));
  vec2 scaled=ff_add_f32(ff_mul_f32(ff_abs(displacement),65536.0),0.5);
- int fixedPoint=int(ff_floor(scaled).x);
+ vec2 floored=ff_floor(scaled);
+ int fixedPoint=int(floored.x)+int(floored.y);
  int nearest=(fixedPoint+32768)/65536;
  return displacement.x<0.0?-nearest:nearest;
 }
@@ -1171,9 +1173,271 @@ void main(){
  }
 }
 )glsl";
+const char* cfarSharedFfBody=R"glsl(
+// Positive power-of-two shared training sum tree with two-sided strict
+// separation bounds and exact ordered float-float repair (VW_OPT_CFAR_SHARED_SUM).
+//
+// Conditional roundoff derivation (per CFAR.md):
+// 1. Tile safety & operand conversion: every cell in the zero-padded tile
+//    [colBase - H, colBase + 128 + H) is converted with the exact original
+//    ff_from_f64_bits(rawBits) and tested with the exact original FF validity
+//    predicate (finiteD(v) && !(v.x < 0.0)), never relying on f32_from_f64_bits
+//    validity equivalence (e.g., 0x1.fffffefffffffp+127 is finite in f32 but
+//    (inf, -inf) in ff). Nonzero valid powers must satisfy 2^-48 <= v.x <= 2^48
+//    with no negative-zero sign anomaly; invalid/negative cells on p.a == 0u
+//    also mark the tile unsafe and force ordered FF repair.
+// 2. Positive power-of-two sum tree (spans 1, 2, 4, ..., 64; zero subtractions,
+//    hence zero prefix cancellation): sums high words v.x across disjoint
+//    power-of-two blocks matching the clipped wings, while accumulating exact
+//    valid count nValid in uint32 arithmetic.
+// 3. Conditional error bound (under binary32 round-to-nearest, exact TwoSum /
+//    QuickTwoSum / TwoProd in FMA or validated Dekker mode, and division error
+//    <= 8u where u = 2^-24):
+//    For nonzero inputs in [2^-48, 2^48], 1 <= alpha.x <= 1024, 2 <= nValid <= 74,
+//    and wingSum > 0, all nonzero partial sums, means, and thresholds stay far
+//    from FP32 subnormal/overflow and Dekker 4097*x limits (any residual flush
+//    < 2^-126 is < 2^-69 of the smallest positive mean).
+//    - Ordered FF sum high word is within (1 +- 12u)^74 of S = sum(v_j.x);
+//      ff_div and ff_mul add at most 32u and 16u, putting the ordered FF
+//      threshold high word within 0.000057 relative of V = S * alpha.x / n.
+//    - The tree estimate P = wingSum * (alpha.x / float(nValid)) adds <= 24u
+//      relative error versus V, and exact binary64 comparison in the
+//      train == (1.0, 0.0) branch differs from high words by <= 2u.
+//    - Strict two-sided tests cut.x < (1 - 2^-10) * P and
+//      cut.x > (1 + 2^-10) * P (margin 0.0009765625) strictly dominate all
+//      preceding errors.
+// 4. Because cfarBody writes only binary pass/fail flags and bankSnr (which
+//    depends only on bankPower and bank noise floor, not trainSum/train/threshold),
+//    both strict reject and strict accept preserve bit-identical flags, records,
+//    SNR, counters, and compaction order. All uncertain cells, exact/near ties,
+//    nValid <= 1 or > 74, wingSum == 0, unsafe tiles, alpha outside [1, 1024],
+//    and VW_OPT_CFAR_FORCE_REPAIR / VW_OPT_CFAR_SHADOW execute cfarExactRepair.
+uvec2 detectorPowerBits(uint i){return p.a==0u?uvec2(s[m[37]+2u*i],s[m[37]+2u*i+1u]):bankPowerBits(p.a,i);}
+vec2 detectorPower(uint i){return ff_from_f64_bits(detectorPowerBits(i));}
+shared float shValA[640], shValB[640];
+shared uint shCntA[640], shCntB[640];
+shared uvec4 shCfarCounts[128];
+shared uvec3 shCfarStats[128];
+shared uint shTileAbort;
+shared uint shTileUnsafe;
+
+void cfarExactRepair(uint i,uint row,uint column,uint pass,uint at,inout uvec4 counts,bool shadowCheck,uint certDecision){
+ uint n=m[at+4u];
+ uvec2 cutBits=detectorPowerBits(i);vec2 cut=ff_from_f64_bits(cutBits);
+ if(!finiteD(cut)||(p.a!=0u&&cut.x<0.0)){
+  if(shadowCheck&&certDecision!=0u)reject(219u);
+  return;
+ }
+ vec2 trainSum=vec2(0.0);
+ for(uint j=m[at];j<m[at+1u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
+ for(uint j=m[at+2u];j<m[at+3u];++j){vec2 value=detectorPower(row*m[33]+j);if(p.a!=0u&&(!finiteD(value)||value.x<0.0)){--n;continue;}trainSum=ff_add(trainSum,value);}
+ if(n==0u){
+  if(shadowCheck&&(certDecision==1u||certDecision==2u))reject(219u);
+  return;
+ }
+ if(shadowCheck&&certDecision==3u)reject(219u);
+ vec2 train=ff_div(trainSum,ff_from_u32(n));uint alphaIndex=p.a==0u?0u:p.a-1u;
+ uint alphaWord=at+6u+2u*alphaIndex;
+ if(n!=m[at+4u]){if(m[54]==0u||n>=m[55]){if(shadowCheck&&certDecision!=0u)reject(219u);reject(205u);return;}alphaWord=m[54]+2u*(alphaIndex*m[55]+n);}
+ uvec2 alphaBits=uvec2(m[alphaWord],m[alphaWord+1u]);vec2 alpha=ff_from_f64_bits(alphaBits);
+ vec2 threshold=ff_mul(alpha,train);
+ if(!finiteD(train)||!finiteD(threshold)){if(shadowCheck&&certDecision!=0u)reject(219u);reject(205u);return;}
+ if(p.a==0u&&m[74]==2u&&m[28]==0u)return;
+ if(m[59]!=0u)counts.z=1u;
+ bool cfarPassed=(train.x==1.0&&train.y==0.0&&(cutBits.y&0x80000000u)==0u&&(alphaBits.y&0x80000000u)==0u)?(cutBits.y>alphaBits.y||(cutBits.y==alphaBits.y&&cutBits.x>alphaBits.x)):ff_gt(cut,threshold);
+ if(shadowCheck){
+  if((certDecision==1u&&cfarPassed)||(certDecision==2u&&!cfarPassed))reject(219u);
+ }
+ if(cfarPassed){uint previous=atomicOr(s[bankFlags(pass,i)],1u|(p.a==0u?(m[74]==2u?(m[76]!=0u||m[93]!=0u?16u:8u):0u):bankFlag(p.a)));if((previous&1u)==0u)counts.w=1u;
+  uint record=bankRecord(pass,i);writeS(record,delayAt(column));writeS(record+2u,dopplerAt(row));writeS(record+4u,bankSnr(pass,i));}
+}
+
+void main(){
+ uint lane=gl_LocalInvocationID.x;
+ if(lane==0u){shTileAbort=atomicOr(m[0],0u);shTileUnsafe=0u;}
+ barrier();
+ if(shTileAbort!=0u)return;
+ uint wg=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+ uint tilesPerRow=p.b;
+ uint row=wg/tilesPerRow,tileCol=wg%tilesPerRow;
+ if(row>=m[32])return;
+ uint cols=m[33],colBase=tileCol*128u,col=colBase+lane;
+ uint guard=p.c&0xffu;
+ uint train=(p.c>>8u)&0xffu;
+ uint H=guard+train;
+ bool resetFlags=(p.c&0x10000u)!=0u;
+ uint pass=(p.c&0x20000u)!=0u?p.a:0u;
+ bool forceRepair=(p.c&0x40000u)!=0u;
+ bool shadowMode=(p.c&0x80000u)!=0u;
+ bool recordStats=(p.c&0x100000u)!=0u;
+ uint rowBase=row*cols,i=rowBase+col;
+ bool inRow=col<cols;
+ uvec4 counts=uvec4(0u);
+ uvec3 stat=uvec3(0u);
+ if(inRow){
+  if(resetFlags){s[bankFlags(pass,i)]=pass==0u?s[m[39]+i]&0xffffff00u:0u;s[bankKeep(pass,i)]=0u;}
+  counts.x=1u;
+ }
+ bool rowActive=!ff_lt(ff_abs(dopplerAt(row)),readD(52u));
+ uint lastCol=min(colBase+127u,cols-1u);
+ bool tileActive=rowActive&&!ff_lt(delayAt(lastCol),ff_from_i32(int(m[51])));
+ uint tileUnsafeFlag=0u;
+ if(tileActive){
+  uint tileN=128u+2u*H;
+  int tileStart=int(colBase)-int(H);
+  uint localUnsafe=0u;
+  for(uint k=lane;k<tileN;k+=128u){
+   int cj=tileStart+int(k);
+   if(cj<0||cj>=int(cols)){
+    shValA[k]=0.0;shCntA[k]=0u;
+   }else{
+    uvec2 rawBits=detectorPowerBits(rowBase+uint(cj));
+    vec2 v=ff_from_f64_bits(rawBits);
+    if(finiteD(v)&&!(v.x<0.0)){
+     float clean=v.x==0.0?0.0:v.x;
+     shValA[k]=clean;shCntA[k]=1u;
+     if((rawBits.y&0x80000000u)!=0u){
+      localUnsafe=1u;
+     }else if(clean!=0.0){
+      if(clean<uintBitsToFloat(0x27800000u)||clean>uintBitsToFloat(0x57800000u))localUnsafe=1u;
+     }
+    }else{
+     shValA[k]=0.0;shCntA[k]=0u;
+     if(p.a==0u)localUnsafe=1u;
+    }
+   }
+  }
+  if(localUnsafe!=0u)atomicOr(shTileUnsafe,localUnsafe);
+  barrier();
+  bool tileSafe=(shTileUnsafe==0u);
+  tileUnsafeFlag=tileSafe?0u:1u;
+  float cutHi=inRow?shValA[lane+H]:0.0;
+  uint cutValidBit=inRow?shCntA[lane+H]:0u;
+  float wingSum=0.0;
+  uint nValid=0u;
+  if(tileSafe){
+   uint curBuf=0u;
+   uint lCur=lane;
+   uint rCur=lane+H+guard+1u;
+   for(uint bit=0u;bit<7u;++bit){
+    uint span=1u<<bit;
+    if(span>train)break;
+    if((train&span)!=0u){
+     if(inRow){
+      if(curBuf==0u){
+       wingSum+=shValA[lCur]+shValA[rCur];
+       nValid+=shCntA[lCur]+shCntA[rCur];
+      }else{
+       wingSum+=shValB[lCur]+shValB[rCur];
+       nValid+=shCntB[lCur]+shCntB[rCur];
+      }
+      lCur+=span;
+      rCur+=span;
+     }
+    }
+    uint nextSpan=span<<1u;
+    if(nextSpan>train)break;
+    uint nextN=tileN-nextSpan+1u;
+    if(curBuf==0u){
+     for(uint k=lane;k<nextN;k+=128u){
+      shValB[k]=shValA[k]+shValA[k+span];
+      shCntB[k]=shCntA[k]+shCntA[k+span];
+     }
+    }else{
+     for(uint k=lane;k<nextN;k+=128u){
+      shValA[k]=shValB[k]+shValB[k+span];
+      shCntA[k]=shCntB[k]+shCntB[k+span];
+     }
+    }
+    barrier();
+    curBuf^=1u;
+   }
+  }
+  if(inRow&&!ff_lt(delayAt(col),ff_from_i32(int(m[51])))){
+   uint at=m[46]+m[84]*col,nNom=m[at+4u];
+   if(nNom!=0u){
+    counts.y=nNom;
+    if(cutValidBit==0u&&p.a!=0u&&!forceRepair){
+     // Invalid or negative CUT under exact original FF predicate on p.a != 0u:
+     // returns immediately after counts.y = nNom. Under forceRepair, route through
+     // cfarExactRepair so even invalid-CUT paths are exercised end-to-end.
+    }else{
+     // certDecision: 0 = uncertain (must repair), 1 = certReject, 2 = certAccept, 3 = exactZeroValid
+     uint certDecision=0u;
+     if(tileSafe&&cutValidBit!=0u){
+      if(nValid==0u){
+       certDecision=3u;
+      }else if(nValid>=2u&&nValid<=74u&&wingSum>0.0&&!isinf(wingSum)&&!isnan(wingSum)){
+       uint alphaIndex=p.a==0u?0u:p.a-1u;
+       uint alphaWord=at+6u+2u*alphaIndex;
+       bool alphaOk=true;
+       if(nValid!=nNom){
+        if(m[54]==0u||nValid>=m[55])alphaOk=false;
+        else alphaWord=m[54]+2u*(alphaIndex*m[55]+nValid);
+       }
+       if(alphaOk){
+        uvec2 alphaBits=uvec2(m[alphaWord],m[alphaWord+1u]);
+        vec2 alphaFf=ff_from_f64_bits(alphaBits);
+        if(finiteD(alphaFf)&&(alphaBits.y&0x80000000u)==0u&&alphaFf.x>=1.0&&alphaFf.x<=1024.0){
+         float threshEst=wingSum*(alphaFf.x/float(nValid));
+         float threshLo=threshEst*0.9990234375;
+         float threshHi=threshEst*1.0009765625;
+         if(!isnan(threshLo)&&!isinf(threshLo)&&!isnan(threshHi)&&!isinf(threshHi)){
+          if(cutHi<threshLo)certDecision=1u;
+          else if(cutHi>threshHi)certDecision=2u;
+         }
+        }
+       }
+      }
+     }
+     if(certDecision!=0u&&!forceRepair&&!shadowMode){
+      if(certDecision==3u){
+       stat.x=1u;
+      }else if(certDecision==1u){
+       stat.x=1u;
+       if(!(p.a==0u&&m[74]==2u&&m[28]==0u)){
+        if(m[59]!=0u)counts.z=1u;
+       }
+      }else{
+       stat.y=1u;
+       if(!(p.a==0u&&m[74]==2u&&m[28]==0u)){
+        if(m[59]!=0u)counts.z=1u;
+        uint previous=atomicOr(s[bankFlags(pass,i)],1u|(p.a==0u?(m[74]==2u?(m[76]!=0u||m[93]!=0u?16u:8u):0u):bankFlag(p.a)));
+        if((previous&1u)==0u)counts.w=1u;
+        uint record=bankRecord(pass,i);writeS(record,delayAt(col));writeS(record+2u,dopplerAt(row));writeS(record+4u,bankSnr(pass,i));
+       }
+      }
+     }else{
+      stat.z=1u;
+      cfarExactRepair(i,row,col,pass,at,counts,shadowMode,certDecision);
+     }
+    }
+   }
+  }
+ }
+ shCfarCounts[lane]=counts;
+ shCfarStats[lane]=stat;
+ barrier();
+ for(uint stride=64u;stride>0u;stride>>=1u){
+  if(lane<stride){shCfarCounts[lane]+=shCfarCounts[lane+stride];shCfarStats[lane]+=shCfarStats[lane+stride];}
+  barrier();
+ }
+ if(lane==0u){
+  uvec4 ids=uvec4(4u,5u,63u,6u);
+  for(uint field=0u;field<4u;++field)if(shCfarCounts[0][field]!=0u)atomicAdd(m[ids[field]],shCfarCounts[0][field]);
+  if(recordStats){
+   uint sb=uint(p.d);
+   if(shCfarStats[0].x!=0u)atomicAdd(m[sb],shCfarStats[0].x);
+   if(shCfarStats[0].y!=0u)atomicAdd(m[sb+1u],shCfarStats[0].y);
+   if(shCfarStats[0].z!=0u)atomicAdd(m[sb+2u],shCfarStats[0].z);
+   if(tileUnsafeFlag!=0u)atomicAdd(m[sb+3u],1u);
+  }
+ }
+}
+)glsl";
 inline std::vector<std::pair<std::string,std::string>> shaderSources(bool replaySnapshot=false,uint32_t localSize=tbdLocalSize){
  if(localSize!=32u&&localSize!=64u)throw std::invalid_argument("TBD workgroup size unsupported");
- const std::pair<const char*,const char*> bodies[]={{"levels",levelsBody},{"metrics",metricsBody},{"display",displayBody},{"cfar",cfarBody},{"centroid",centroidBody},{"interpolation",interpolationBody},{"compact",compactBody},{"records",recordsBody},{"compact_prefix",compactPrefixBody},{"compact_scatter",compactScatterBody},{"tbd",tbdBody},{"advance",advanceBody},{"refine",refineBody},{"metrics_finish",metricsFinishBody},{"temporal_merge",temporalMergeBody},{"cfar_tiled",cfarTiledBody},{"tbd_fused32",tbdFused32Body}};
+ const std::pair<const char*,const char*> bodies[]={{"levels",levelsBody},{"metrics",metricsBody},{"display",displayBody},{"cfar",cfarBody},{"centroid",centroidBody},{"interpolation",interpolationBody},{"compact",compactBody},{"records",recordsBody},{"compact_prefix",compactPrefixBody},{"compact_scatter",compactScatterBody},{"tbd",tbdBody},{"advance",advanceBody},{"refine",refineBody},{"metrics_finish",metricsFinishBody},{"temporal_merge",temporalMergeBody},{"cfar_tiled",cfarTiledBody},{"tbd_fused32",tbdFused32Body},{"cfar_shared_ff",cfarSharedFfBody}};
  std::vector<std::pair<std::string,std::string>> result;
  for(const auto& b:bodies){std::string prefix=common;
   prefix+=track_before_detect::pathRankingShaderSource;
@@ -1208,6 +1472,9 @@ inline void appendStableCompaction(VkCommandBuffer command,Kernel& count,Kernel&
 inline void appendStableCompaction(VkCommandBuffer command,const std::vector<std::unique_ptr<Kernel>>& kernels,uint32_t cells,uint32_t kind){
  appendStableCompaction(command,*kernels[6],*kernels[8],*kernels[9],cells,kind);
 }
+struct CfarSharedStats {
+ uint32_t certifiedRejected=0,certifiedAccepted=0,repaired=0,unsafeTiles=0;
+};
 struct OrdinaryWinners { Buffer& metadata; Buffer& scratch; const Layout& layout; };
 class Stage {
  std::array<uint32_t,32> evidenceStatus_{};
@@ -1221,6 +1488,15 @@ class Stage {
  Buffer& scratch_;
  Buffer& staging_;
  static constexpr uint32_t hostMetaWords=80u,hostObserveWord=80u;
+ static constexpr uint32_t traceCells=35u, traceWords=7u*traceCells;
+ static constexpr uint32_t cfarStatsWords=4u;
+ bool trace_=false;
+ uint32_t traceColumn_=0,traceRow_=0;
+ uint32_t cfarStatsWord_=0;
+ bool useSharedSumFf_=false;
+ bool cfarForceRepair_=false;
+ bool cfarShadow_=false;
+ bool cfarLogStats_=false;
  std::unique_ptr<Buffer> metadata_,metadataHost_;
  std::unique_ptr<Buffer> integration_,integration32_;
  std::shared_ptr<Buffer> currentPower_,tbdBanks_;
@@ -1233,6 +1509,25 @@ class Stage {
  bool productsOnly_=false;
  bool powerHistory32_=false;
  bool useTiled32_=false;
+ static bool optFlag(const char* name,bool defaultOn=false)noexcept{
+  return ::blah2::shippingOptEnabled(name,defaultOn);
+ }
+ void appendCfar(VkCommandBuffer command,uint32_t passArg,uint32_t resetFlags,uint32_t tbdPassMode){
+  if(useSharedSumFf_){
+   const uint32_t tilesPerRow=(columns_+127u)/128u;
+   const uint32_t tiledCells=rows_*tilesPerRow*128u;
+   const uint32_t packed=(uint32_t(config_.guard)&0xffu)|
+    ((uint32_t(config_.train)&0xffu)<<8u)|
+    (resetFlags?0x10000u:0u)|
+    (tbdPassMode?0x20000u:0u)|
+    (cfarForceRepair_?0x40000u:0u)|
+    (cfarShadow_?0x80000u:0u)|
+    0x100000u;
+   kernels_[17]->append(command,{tiledCells,passArg,tilesPerRow,packed,int32_t(cfarStatsWord_)});
+  }else{
+   kernels_[3]->append(command,{layout_.cells,passArg,resetFlags,tbdPassMode,0});
+  }
+ }
  static void putD(uint32_t* words,uint32_t at,double value){std::memcpy(words+at,&value,8);}
  static double getD(const uint32_t* words,uint32_t at){double value;
  std::memcpy(&value,words+at,8);
@@ -1289,9 +1584,121 @@ class Stage {
  void downloadMetadataHeader(VkCommandBuffer command){
   VkBufferCopy metaRead{0,0,uint64_t(hostMetaWords)*4};
   vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&metaRead);
+  if(trace_){
+   VkBufferCopy diagnostic{metadata_->bytes-traceWords*4u,4u*(hostObserveWord+1u),traceWords*4u};
+   vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&diagnostic);
+  }
+  if(useSharedSumFf_){
+   VkBufferCopy statsRead{uint64_t(cfarStatsWord_)*4u,uint64_t(hostObserveWord+1u)*4u,cfarStatsWords*4u};
+   vkCmdCopyBuffer(command,metadata_->handle,metadataHost_->handle,1,&statsRead);
+  }
  }
 public:
  const auto& evidenceStatus()const{return evidenceStatus_;}
+ // Qualify the actual current-CPI kernel and its uploaded threshold table.
+ // Only use idle scratch before the first frame. Never advance the integration ring.
+ void qualifyCurrentCfar(){
+  if(productsOnly_||!config_.detection||config_.integrationCpis<=2)return;
+  const auto started=std::chrono::steady_clock::now();
+  const uint32_t pass=track_before_detect::detectorPassCount(config_.integrationCpis);
+  const long double p=track_before_detect::passPfa(config_.pfa,config_.integrationCpis,
+   config_.integrationDelayMotionBins,config_.integrationDopplerMotionBins,pass-1);
+  uint32_t row=0;
+  while(row<rows_&&std::abs(config_.dopplerAxis[row])<config_.minDoppler)++row;
+  int col=-1,n=0;
+  const auto span=config_.train+config_.guard;
+  for(int j=0;j<int(columns_);++j)if(config_.delayAxis[j]>=config_.minDelay){
+   const int count=std::min(config_.train,std::max(0,j-config_.guard))+
+    std::min(config_.train,std::max(0,int(columns_)-1-j-config_.guard));
+   if(count>n){col=j;n=count;if(n==2*config_.train)break;}
+  }
+  if(!n||row==rows_)throw std::runtime_error("CPU parity: empty CFAR support");
+  const int left=std::max(0,col-span),right=std::min(int(columns_)-1,col+span);
+  std::vector<double> v(size_t(right-left+1),0.);
+  long double sum=0;
+  for(int j=left;j<=right;++j)if(std::abs(j-col)>config_.guard)
+   sum+=(v[j-left]=.5+double((j*7u)%13u)/16.);
+  const long double threshold=sum*std::expm1(-std::log(p)/n);
+  if(!(threshold>0)||!std::isfinite(threshold))throw std::runtime_error("CPU parity: invalid threshold");
+  if(v.size()>65536/sizeof(double)||staging_.bytes<8)throw std::logic_error("CPU parity: invalid staging size");
+  for(const auto margin:{0x1p-17L,0x1p-25L})for(int side:{-1,1}){
+   v[col-left]=double(threshold*(1+side*margin));
+   gpu_reference::CommandOwner cmd(context_);cmd.allocate();const auto cb=cmd.command;
+   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+   check(vkBeginCommandBuffer(cb,&bi),"CPU CFAR parity begin");
+   appendPrepare(cb);
+   vkCmdFillBuffer(cb,currentPower_->handle,0,currentPower_->bytes,0);
+   barrier(cb);
+   vkCmdUpdateBuffer(cb,currentPower_->handle,8ull*(row*columns_+left),8*v.size(),v.data());
+   barrier(cb);
+   appendCfar(cb,pass,1,1);barrier(cb);
+   VkBufferCopy flag{4ull*(layout_.flags+row*columns_+col),0,4},status{0,4,4};
+   vkCmdCopyBuffer(cb,scratch_.handle,staging_.handle,1,&flag);
+   vkCmdCopyBuffer(cb,metadata_->handle,staging_.handle,1,&status);
+   hostRead(cb);
+   check(vkEndCommandBuffer(cb),"CPU CFAR parity end");
+   gpu_reference::submitAndWait(context_,cb,"CPU CFAR parity");
+   staging_.invalidate(0,8);
+   const auto* words=static_cast<const uint32_t*>(staging_.mapped);
+   if(words[1]||bool(words[0]&1u)!=(side>0))throw std::runtime_error("CPU parity: current CFAR decision mismatch");
+  }
+  // Also qualify depth-2 baseline2 CFAR (pass=1) and its uploaded alpha table without touching history.
+  const long double p2=track_before_detect::passPfa(config_.pfa,config_.integrationCpis,
+   config_.integrationDelayMotionBins,config_.integrationDopplerMotionBins,0);
+  const long double alpha2=detection::integrated_cfar::alpha(double(p2),size_t(n),2u);
+  const long double threshold2=(sum/n)*alpha2;
+  if(!(threshold2>0)||!std::isfinite(threshold2))throw std::runtime_error("CPU parity: invalid baseline2 threshold");
+  if(!tbdBanks_)throw std::logic_error("CPU parity: missing tbdBanks buffer");
+  for(const auto margin:{0x1p-17L,0x1p-25L})for(int side:{-1,1}){
+   v[col-left]=double(threshold2*(1+side*margin));
+   gpu_reference::CommandOwner cmd(context_);cmd.allocate();const auto cb=cmd.command;
+   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+   check(vkBeginCommandBuffer(cb,&bi),"CPU baseline2 CFAR parity begin");
+   appendPrepare(cb);
+   vkCmdFillBuffer(cb,tbdBanks_->handle,0,uint64_t(layout_.cells)*8u,0);
+   barrier(cb);
+   vkCmdUpdateBuffer(cb,tbdBanks_->handle,8ull*(row*columns_+left),8*v.size(),v.data());
+   barrier(cb);
+   appendCfar(cb,1u,1,1);barrier(cb);
+   VkBufferCopy flag{4ull*(layout_.bankCandidates+row*columns_+col),0,4},status{0,4,4};
+   vkCmdCopyBuffer(cb,scratch_.handle,staging_.handle,1,&flag);
+   vkCmdCopyBuffer(cb,metadata_->handle,staging_.handle,1,&status);
+   vkCmdFillBuffer(cb,tbdBanks_->handle,0,uint64_t(layout_.cells)*8u,0);
+   hostRead(cb);
+   check(vkEndCommandBuffer(cb),"CPU baseline2 CFAR parity end");
+   gpu_reference::submitAndWait(context_,cb,"CPU baseline2 CFAR parity");
+   staging_.invalidate(0,8);
+   const auto* words=static_cast<const uint32_t*>(staging_.mapped);
+   if(words[1]||bool(words[0]&1u)!=(side>0))throw std::runtime_error("CPU parity: baseline2 CFAR decision mismatch");
+  }
+  std::fprintf(stderr,"VW_CPU_CFAR tests=8 n=%d pass=%u threshold=%.12Lg b2_threshold=%.12Lg ms=%.3f\n",n,pass,threshold,threshold2,
+   std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());
+ }
+ bool tracing() const{return trace_;}
+ void logCross(uint64_t seq,uint64_t epoch,uint64_t first,uint32_t lane,double ccr,const std::complex<double>* map,const double* real){
+  if(!trace_ || (!map&&!real) || (seq!=1 && seq!=19))return;
+  metadataHost_->invalidate(0,metadataHost_->bytes);
+  const auto* src=static_cast<const uint32_t*>(metadataHost_->mapped)+hostObserveWord+1u;
+  for(unsigned k=0;k<traceCells;k++){
+   float vals[6]{};std::memcpy(vals,src+7*k,sizeof(vals));
+   const auto r=traceRow_+k/7; const auto c=int(traceColumn_+k%7);
+   const auto power=[&](int j){const long double x=real?real[r*columns_+j]:map[r*columns_+j].real();return x*x;};
+   long double sum=0;int n=0;
+   for(int dc=config_.guard+1;dc<=config_.guard+config_.train;++dc)for(int j:{c-dc,c+dc})
+    if(j>=0&&j<int(columns_)){sum+=power(j);++n;}
+   const auto pp=track_before_detect::detectorPassCount(config_.integrationCpis)-1u;
+   const long double p=track_before_detect::passPfa(config_.pfa,config_.integrationCpis,
+    config_.integrationDelayMotionBins,config_.integrationDopplerMotionBins,pp);
+   if(!n||src[7*k+6]>1u){
+    std::fprintf(stderr,"VW_CROSS_MISSING lane=%u index=%u\n",lane,k);continue;
+   }
+   const long double limit=sum*std::expm1(-std::log(p)/n);
+   std::fprintf(stderr,"VW_CROSS seq=%llu epoch=%llu first=%llu lane=%u ccr=%.9g d=%d f=%.5f cut=%.17g threshold=%.17g train=%.17g flags=%u tiled=%d cpu_cut=%.17Lg cpu_limit=%.17Lg cpu_pass=%d\n",
+    static_cast<unsigned long long>(seq),static_cast<unsigned long long>(epoch),static_cast<unsigned long long>(first),lane,
+    ccr,int(config_.delayAxis[traceColumn_+k%7]),double(config_.dopplerAxis[traceRow_+k/7]),
+    vals[0]+double(vals[3]),vals[1]+double(vals[4]),vals[2]+double(vals[5]),src[7*k+6],int(useTiled32_),power(c),limit,int(power(c)>limit));
+  }
+ }
  // Called at a fenced frame boundary. Resident commands are recorded once,
  // so this per-frame request must live in metadata, not a baked push constant.
  // CUT counting remains inside the dispatched CFAR kernel after exclusions.
@@ -1420,17 +1827,39 @@ public:
   }
   if(tbd&&config.detection)appendTemporalAlphas(words,config.pfa,config.integrationCpis,
     config.integrationDelayMotionBins,config.integrationDopplerMotionBins,uint32_t(config.train));
+  const char* checkCross=std::getenv("VW_DIAG_CROSSMATH");
+  if (checkCross && std::string(checkCross)=="1" && !productsOnly && tbd && config.detection) {
+   for(uint32_t r=2;r+2<rows;++r)if(std::abs(config.dopplerAxis[r]+390.)<.5)
+    for(uint32_t c=3;c+3<columns;++c)if(config.delayAxis[c]==234){
+      trace_=true; traceRow_=r-2;traceColumn_=c-3;
+    }
+   if(trace_)words.resize(words.size()+traceWords,0u);
+  }
+  const uint32_t tilesPerRow=(columns+127u)/128u;
+  useTiled32_=powerHistory32_&&config.detection&&(config.guard+config.train<=254)&&
+   (uint64_t(rows)*tilesPerRow*128ull<=UINT32_MAX);
+  cfarForceRepair_=optFlag("VW_OPT_CFAR_FORCE_REPAIR",false);
+  cfarShadow_=optFlag("VW_OPT_CFAR_SHADOW",false);
+  cfarLogStats_=optFlag("VW_OPT_CFAR_STATS",false);
+  useSharedSumFf_=optFlag("VW_OPT_CFAR_SHARED_SUM",true)&&!useTiled32_&&!powerHistory32_&&
+   !config.replaySnapshot&&!trace_&&config.detection&&(config.guard+config.train<=254)&&
+   (uint64_t(rows)*tilesPerRow*128ull<=UINT32_MAX);
+  if(useSharedSumFf_){
+   cfarStatsWord_=uint32_t(words.size());
+   words.resize(words.size()+cfarStatsWords,0u);
+  }
   if(uint64_t(words.size())*4>context.candidate.properties.limits.maxStorageBufferRange)
    throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED metadata storage range");
   metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  metadataHost_=std::make_unique<Buffer>(context,uint64_t(hostMetaWords+1u)*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+  const uint32_t extraHostWords=(trace_?traceWords:0u)+(useSharedSumFf_?cfarStatsWords:0u);
+  metadataHost_=std::make_unique<Buffer>(context,uint64_t(hostMetaWords+1u+extraHostWords)*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
   std::memset(metadataHost_->mapped,0,size_t(metadataHost_->bytes));
   std::memcpy(metadataHost_->mapped,words.data(),uint64_t(hostMetaWords)*4);
   metadataHost_->flush(0,metadataHost_->bytes);
   integration_=std::make_unique<Buffer>(context,powerHistory32_?16ull:uint64_t(layout_.cells)*(tbd?config.integrationCpis:1u)*8,
    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  integration32_=std::make_unique<Buffer>(context,uint64_t(layout_.cells)*(tbd?config.integrationCpis:1u)*4,
+  integration32_=std::make_unique<Buffer>(context,powerHistory32_?uint64_t(layout_.cells)*(tbd?config.integrationCpis:1u)*4:16ull,
    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   currentPower_=(sharedCurrentPower&&sharedCurrentPower->bytes==uint64_t(layout_.cells)*8)?std::move(sharedCurrentPower):std::make_shared<Buffer>(context,uint64_t(layout_.cells)*8,
    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -1450,17 +1879,27 @@ public:
   if(replayStatistics_)bindings.push_back(replayStatistics_.get());
   if(productsOnly)for(const Buffer* buffer:bindings)
    buffer->requireDeviceLocal("ordinary detection and temporal history");
-  const auto sources=shaderSources(config.replaySnapshot,tbdLocalSize_);
-  const uint32_t tilesPerRow=(columns+127u)/128u;
-  useTiled32_=powerHistory32_&&config.detection&&(config.guard+config.train<=254)&&
-   (uint64_t(rows)*tilesPerRow*128ull<=UINT32_MAX);
+  auto sources=shaderSources(config.replaySnapshot,tbdLocalSize_);
+  if(trace_) {
+    const std::string traceStart="if(currentPass(pass) && uint(row)-"+std::to_string(traceRow_)+"u<5u && uint(@COL@)-"+std::to_string(traceColumn_)+"u<7u){uint t=uint(m.length())-245u+7u*((uint(row)-"+std::to_string(traceRow_)+"u)*7u+uint(@COL@)-"+std::to_string(traceColumn_)+"u);";
+    for(auto idx:{3u,15u}){
+      std::string t=traceStart;
+      while(t.find("@COL@")!=std::string::npos)t.replace(t.find("@COL@"),5,idx==3?"column":"col");
+      auto& src=sources.at(idx).second;
+      const auto where=src.find(idx==3?"if(cfarPassed){":"if(cutF>threshold){");
+      if(where==std::string::npos)throw std::logic_error("CFAR trace predicate missing");
+      src.insert(where,t+(idx==3?
+        "m[t]=floatBitsToUint(cut.x);m[t+1u]=floatBitsToUint(threshold.x);m[t+2u]=floatBitsToUint(train.x);m[t+3u]=floatBitsToUint(cut.y);m[t+4u]=floatBitsToUint(threshold.y);m[t+5u]=floatBitsToUint(train.y);m[t+6u]=uint(cfarPassed);}" :
+        "m[t]=floatBitsToUint(cutF);m[t+1u]=floatBitsToUint(threshold);m[t+2u]=floatBitsToUint(train);m[t+3u]=0u;m[t+4u]=0u;m[t+5u]=0u;m[t+6u]=uint(cutF>threshold);}"));
+    }
+  }
   survivorCap_=useTiled32_&&layout_.cells>64u?std::min<uint32_t>(65536u,(layout_.cells-64u)/6u):0u;
   kernels_.reserve(sources.size());
   for(size_t idx=0;idx<sources.size();++idx){
    const bool need=useTiled32_
     ?(idx==0u||idx==1u||idx==13u||(idx>=4u&&idx<=9u)||idx==11u||idx==14u||idx==15u||idx==16u||
       (idx==10u&&offsetWords!=0)||(idx==12u&&config.beamCount))
-    :((idx<=2u||idx==13u)||(config.detection&&idx>=3u&&idx<=9u)||
+    :((idx<=2u||idx==13u)||(config.detection&&((idx==3u&&!useSharedSumFf_)||(idx>=4u&&idx<=9u)||(idx==17u&&useSharedSumFf_)))||
       (tbd&&(idx==10u||idx==11u||idx==14u))||(tbd&&config.beamCount&&idx==12u));
    kernels_.push_back(need?std::make_unique<Kernel>(context,sources[idx].second.c_str(),bindings):nullptr);
   }
@@ -1500,6 +1939,18 @@ public:
  Buffer& integration32Buffer(){return *integration32_;}
  bool powerHistoryFloat32()const{return powerHistory32_;}
  bool fastProductsOnly()const{return useTiled32_;}
+ bool cfarSharedSumEnabled()const{return useSharedSumFf_;}
+ CfarSharedStats cfarSharedStats()const{
+  CfarSharedStats out{};
+  if(!useSharedSumFf_)return out;
+  metadataHost_->invalidate(uint64_t(hostObserveWord+1u)*4u,cfarStatsWords*4u);
+  const auto* src=static_cast<const uint32_t*>(metadataHost_->mapped)+(hostObserveWord+1u);
+  out.certifiedRejected=src[0];
+  out.certifiedAccepted=src[1];
+  out.repaired=src[2];
+  out.unsafeTiles=src[3];
+  return out;
+ }
  Buffer& currentPowerBuffer(){return *currentPower_;} // Current CPI power map; remains device resident.
  Buffer& angleHistoryBuffer(){return *angleHistory_;}
  Buffer* temporalBanksBuffer(){return tbdBanks_.get();}
@@ -1526,6 +1977,7 @@ public:
   evidenceStatus_={};
  }
  void appendPrepare(VkCommandBuffer command){
+  if(trace_)vkCmdFillBuffer(command,metadata_->handle,metadata_->bytes-traceWords*4u,traceWords*4u,UINT32_MAX);
   if(!productsOnly_){
    VkMemoryBarrier observation{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
    observation.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;observation.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
@@ -1537,6 +1989,7 @@ public:
   vkCmdFillBuffer(command,metadata_->handle,0,statusWords*4,0);
   vkCmdFillBuffer(command,metadata_->handle,61*4,2*4,0);
   vkCmdFillBuffer(command,metadata_->handle,63*4,4,0);
+  if(useSharedSumFf_)vkCmdFillBuffer(command,metadata_->handle,uint64_t(cfarStatsWord_)*4u,cfarStatsWords*4u,0);
   if(useTiled32_){
    vkCmdFillBuffer(command,scratch_.handle,uint64_t(layout_.indices)*4,uint64_t(layout_.cells)*4,0);
    vkCmdFillBuffer(command,scratch_.handle,uint64_t(5u*layout_.cells)*4,16u*4,0);
@@ -1547,7 +2000,7 @@ public:
   vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
    0,1,&ready,0,nullptr,0,nullptr);
  }
- void append(VkCommandBuffer command,bool levelsFused=false){
+ void append(VkCommandBuffer command,bool levelsFused=false,bool deferAdvance=false){
   const bool tbd=config_.integrationCpis>2;
   const uint32_t banks=tbd?track_before_detect::bankCount(config_.integrationCpis):0;
   if(!levelsFused){
@@ -1591,7 +2044,7 @@ public:
    timestamps_->end(command,4);
    timestamps_->begin(command,5);
    timestamps_->end(command,5);
-   kernels_[11]->append(command,{1,0,0,0,0});computeBarrier(command);
+   if(!deferAdvance){kernels_[11]->append(command,{1,0,0,0,0});computeBarrier(command);}
    return;
   }
   kernels_[0]->append(command,{layout_.cells,0,0,0,0});
@@ -1611,11 +2064,23 @@ public:
   barrier(command);}timestamps_->end(command,0);
   if(config_.detection){
    timestamps_->begin(command,1);
-   if(tbd)for(uint32_t pass=1;pass<=banks+2u;++pass){
-    kernels_[1]->append(command,{layout_.cells,pass,0,0,0});barrier(command);
-    kernels_[13]->append(command,{1,pass,0,0,0});barrier(command);
-    kernels_[3]->append(command,{layout_.cells,pass,1,1,0});barrier(command);}
-   else {kernels_[3]->append(command,{layout_.cells,0,1,0,0});barrier(command);}
+   if(tbd){
+    timestamps_->begin(command,6);
+    for(uint32_t pass=1;pass<=banks+2u;++pass){
+     kernels_[1]->append(command,{layout_.cells,pass,0,0,0});barrier(command);
+     kernels_[13]->append(command,{1,pass,0,0,0});barrier(command);}
+    timestamps_->end(command,6);
+    timestamps_->begin(command,7);
+    for(uint32_t pass=1;pass<=banks+2u;++pass){
+     appendCfar(command,pass,1,1);barrier(command);}
+    timestamps_->end(command,7);
+   }else{
+    timestamps_->begin(command,6);
+    timestamps_->end(command,6);
+    timestamps_->begin(command,7);
+    appendCfar(command,0,1,0);barrier(command);
+    timestamps_->end(command,7);
+   }
    timestamps_->end(command,1);
    for(uint32_t stage=2;stage<=3;++stage){timestamps_->begin(command,stage);
     if(tbd)for(uint32_t pass=1;pass<=banks+2u;++pass){kernels_[stage+2]->append(command,{layout_.cells,0,pass,0,0});barrier(command);}
@@ -1633,12 +2098,96 @@ public:
    barrier(command);
    timestamps_->end(command,4);
   }
-  timestamps_->begin(command,5);
-  kernels_[2]->append(command,{layout_.cells,config_.amplitudeOutput?3u:1u,0,0,0});
-  barrier(command);
-  timestamps_->end(command,5);
-  if(tbd){kernels_[11]->append(command,{1,0,0,0,0});barrier(command);}
-  if(!productsOnly_){downloadMetadataHeader(command);barrier(command);hostRead(command);}
+  if(!config_.omitFinalDisplay){
+   timestamps_->begin(command,5);
+   kernels_[2]->append(command,{layout_.cells,config_.amplitudeOutput?3u:1u,0,0,0});
+   barrier(command);
+   timestamps_->end(command,5);
+  }
+  if(!deferAdvance){
+   if(tbd){kernels_[11]->append(command,{1,0,0,0,0});barrier(command);}
+   if(!productsOnly_){downloadMetadataHeader(command);barrier(command);hostRead(command);}
+  }
+ }
+ struct InlineStagingLayout {
+  uint32_t detCap=0;
+  bool includeDisplay=false,includeFlags=false,includeDetCells=false;
+  uint64_t displayOffset=0,displayBytes=0;
+  uint64_t flagsOffset=0,flagsBytes=0;
+  uint64_t detectionsOffset=0,detectionsBytes=0;
+  uint64_t detCellsOffset=0,detCellsBytes=0;
+  uint64_t totalBytes=0;
+ };
+ InlineStagingLayout inlineStagingLayout(uint32_t requestedDetCap)const{
+  InlineStagingLayout il{};
+  il.detCap=config_.detection?std::min<uint32_t>(layout_.cells,requestedDetCap):0u;
+  il.includeDisplay=!config_.omitFinalDisplay;
+  il.includeFlags=config_.detection&&config_.integrationCpis>1u;
+  il.includeDetCells=config_.detection&&config_.integrationCpis>1u;
+  auto alloc=[&](uint64_t bytes)->uint64_t{
+   il.totalBytes=(il.totalBytes+15u)&~uint64_t(15u);
+   const uint64_t off=il.totalBytes;
+   il.totalBytes+=bytes;
+   return off;
+  };
+  if(il.includeDisplay){il.displayBytes=uint64_t(layout_.cells)*8u;il.displayOffset=alloc(il.displayBytes);}
+  if(il.includeFlags){il.flagsBytes=uint64_t(layout_.cells)*4u;il.flagsOffset=alloc(il.flagsBytes);}
+  if(il.detCap){il.detectionsBytes=uint64_t(il.detCap)*32u;il.detectionsOffset=alloc(il.detectionsBytes);}
+  if(il.includeDetCells&&il.detCap){il.detCellsBytes=uint64_t(il.detCap)*4u;il.detCellsOffset=alloc(il.detCellsBytes);}
+  return il;
+ }
+ void appendMetadataDownload(VkCommandBuffer command){
+  if(!productsOnly_)downloadMetadataHeader(command);
+ }
+ void appendInlineStaging(VkCommandBuffer command,Buffer& staging,const InlineStagingLayout& il){
+  if(!il.totalBytes)return;
+  if(staging.bytes<il.totalBytes)throw std::invalid_argument("Inline postprocess staging too small");
+  std::vector<VkBufferCopy> regions;
+  regions.reserve(4);
+  if(il.displayBytes)regions.push_back({uint64_t(layout_.powers)*4u,il.displayOffset,il.displayBytes});
+  if(il.flagsBytes)regions.push_back({uint64_t(layout_.flags)*4u,il.flagsOffset,il.flagsBytes});
+  if(il.detectionsBytes)regions.push_back({uint64_t(layout_.records)*4u,il.detectionsOffset,il.detectionsBytes});
+  if(il.detCellsBytes)regions.push_back({uint64_t(layout_.indices)*4u,il.detCellsOffset,il.detCellsBytes});
+  if(!regions.empty())vkCmdCopyBuffer(command,scratch_.handle,staging.handle,uint32_t(regions.size()),regions.data());
+ }
+ bool copyStagedOutputs(PostprocessOutputs out,Buffer& staging,const InlineStagingLayout& il){
+  validateOutputs(out);
+  const auto s=checkStatus();
+  if(out.levels||out.unflooredSnr||out.cfar||out.centroid)return false;
+  if(s[detectionCount]>il.detCap||staging.bytes<il.totalBytes)return false;
+  if((out.display!=nullptr)!=il.includeDisplay)return false;
+  if((out.decisionFlags!=nullptr)!=il.includeFlags)return false;
+  if((out.detectionCells!=nullptr)!=il.includeDetCells)return false;
+  if(il.totalBytes)staging.invalidate(0,il.totalBytes);
+  const auto* base=static_cast<const unsigned char*>(staging.mapped);
+  if(il.displayBytes)std::memcpy(out.display,base+il.displayOffset,size_t(il.displayBytes));
+  if(il.flagsBytes)std::memcpy(out.decisionFlags,base+il.flagsOffset,size_t(il.flagsBytes));
+  const uint64_t detBytes=uint64_t(s[detectionCount])*32u;
+  if(detBytes)std::memcpy(out.detections,base+il.detectionsOffset,size_t(detBytes));
+  const uint64_t cellBytes=uint64_t(s[detectionCount])*4u;
+  if(il.includeDetCells&&cellBytes)std::memcpy(out.detectionCells,base+il.detCellsOffset,size_t(cellBytes));
+  const auto* words=static_cast<const uint32_t*>(metadataHost_->mapped);
+  const uint32_t cfarDiagnostic=config_.integrationCpis>2?words[61]:s[cfarAccepted],
+   centroidDiagnostic=config_.integrationCpis>2?words[62]:s[centroidKept];
+  out.metrics->noisePower=getD(words,64);
+  out.metrics->maxPower=getD(words,66);
+  out.metrics->cfarCount=s[cfarAccepted];
+  out.metrics->centroidCount=s[centroidKept];
+  out.metrics->detectionCount=s[detectionCount];
+  out.metrics->cfarDiagnosticCount=cfarDiagnostic;
+  out.metrics->centroidDiagnosticCount=centroidDiagnostic;
+  out.metrics->availableCpis=config_.integrationCpis>2?std::min(words[79],config_.integrationCpis):
+   config_.integrationCpis==2?(s[28]?2u:1u):1u;
+  out.metrics->detectorObserved=observeDetector_&&config_.detection;
+  out.metrics->evaluatedCells=words[63];
+  if((!out.metrics->detectorObserved&&words[63])||
+     (out.metrics->detectorObserved&&(words[63]>s[cfarCells]||s[cfarAccepted]>words[63])))
+   throw std::runtime_error("GPU observed CFAR population differs from executed tests evaluatedCells="+
+    std::to_string(words[63])+" cfarCells="+std::to_string(s[cfarCells])+
+    " cfarAccepted="+std::to_string(s[cfarAccepted])+" detectorPasses="+
+    std::to_string(config_.integrationCpis>2?track_before_detect::detectorPassCount(config_.integrationCpis):1u)+
+    " observed="+std::to_string(out.metrics->detectorObserved));
+  return true;
  }
  std::array<uint32_t,statusWords> checkStatus(){
   metadataHost_->invalidate(0,uint64_t(hostMetaWords)*4);
@@ -1649,7 +2198,7 @@ public:
   const uint32_t motionEcho=track_before_detect::motionEcho({config_.integrationDelayMotionBins,
     config_.integrationDopplerMotionBins,config_.integrationDelayDriftPerHz!=0});
   if(s[18]!=uint32_t(config_.epoch)||s[19]!=uint32_t(config_.epoch>>32)||s[20]!=(config_.detection?1u:0u)||s[21]!=rows_||s[22]!=columns_||s[27]!=config_.integrationCpis||s[29]!=motionEcho||s[30]!=config_.integrationBeamTolerance||s[31]!=config_.beamCount)throw std::runtime_error("GPU postprocess configuration echo mismatch");
-  if(s[levelCells]!=layout_.cells||s[metricCells]!=layout_.cells||s[displayCells]!=layout_.cells)
+  if(s[levelCells]!=layout_.cells||s[metricCells]!=layout_.cells||s[displayCells]!=(config_.omitFinalDisplay?0u:layout_.cells))
    throw std::runtime_error("GPU postprocess map coverage mismatch");
   const bool tbd=config_.integrationCpis>2;
   const uint32_t detectorPasses=tbd?track_before_detect::detectorPassCount(config_.integrationCpis):1u;
@@ -1676,7 +2225,8 @@ public:
      !optional(out.cfar,out.cfarCapacity)||!optional(out.centroid,out.centroidCapacity)||
      !optional(out.decisionFlags,out.decisionFlagCount)||!optional(out.detectionCells,out.detectionCellCapacity)||
      (!config_.detection&&(out.unflooredSnr||out.cfar||out.centroid||out.decisionFlags||out.detectionCells))||
-     !out.metrics||!out.display||out.displayCount!=layout_.cells||
+     !out.metrics||
+     (config_.omitFinalDisplay?(out.display!=nullptr||out.displayCount!=0):(!out.display||out.displayCount!=layout_.cells))||
      (config_.detection?(!out.detections||out.detectionCapacity!=layout_.cells):(out.detections||out.detectionCapacity)))
    throw std::invalid_argument("GPU postprocess output dimensions changed");
   std::vector<std::pair<uintptr_t,uintptr_t>> ranges;
@@ -1711,9 +2261,10 @@ public:
   // already-complete regions in one command whenever they fit the existing
   // bounded staging allocation; extreme all-cell detection output retains the
   // exact chunked fallback below.
-  std::vector<ReadbackCopy> copies{
-   {uint64_t(layout_.powers)*4,0,uint64_t(layout_.cells)*8,out.display},
-   {uint64_t(layout_.records)*4,0,uint64_t(s[detectionCount])*32,out.detections}};
+  std::vector<ReadbackCopy> copies;
+  if(!config_.omitFinalDisplay)
+   copies.push_back({uint64_t(layout_.powers)*4,0,uint64_t(layout_.cells)*8,out.display});
+  copies.push_back({uint64_t(layout_.records)*4,0,uint64_t(s[detectionCount])*32,out.detections});
   if(out.levels)copies.push_back({uint64_t(layout_.levels)*4,0,uint64_t(layout_.cells)*8,out.levels});
   if(out.unflooredSnr)copies.push_back({uint64_t(layout_.snr)*4,0,uint64_t(layout_.cells)*8,out.unflooredSnr});
   if(out.decisionFlags)copies.push_back({uint64_t(layout_.flags)*4,0,uint64_t(layout_.cells)*4,out.decisionFlags});
@@ -1786,8 +2337,25 @@ public:
   <<" bearing_exclusion_bins="<<config_.bearingExclusionBins
   <<" coherent_refined_candidates="<<s[refinedCandidates]<<" scratch_bytes="<<layout_.bytes
   <<" fractional_offset_table_bytes="<<(config_.integrationCpis>2?uint64_t(track_before_detect::fractionalDelayTableWords(rows_,config_.integrationCpis,config_.integrationDopplerMotionBins,config_.integrationDelayDriftPerHz))*4:0)
-  <<" gpu_map_ms="<<timestamps_->milliseconds(0)<<" gpu_display_ms="<<timestamps_->milliseconds(5);
-  if(config_.detection)context_.diagnostics.stream()<<" gpu_cfar_ms="<<timestamps_->milliseconds(1)<<" gpu_centroid_ms="<<timestamps_->milliseconds(2)<<" gpu_interpolation_ms="<<timestamps_->milliseconds(3)<<" gpu_compact_ms="<<timestamps_->milliseconds(4);
+  <<" gpu_map_ms="<<timestamps_->milliseconds(0)<<" gpu_display_ms="<<(config_.omitFinalDisplay?0.0:timestamps_->milliseconds(5));
+  if(config_.detection){
+   const double cfarStageMs=timestamps_->milliseconds(1);
+   context_.diagnostics.stream()<<" gpu_cfar_ms="<<cfarStageMs;
+   double bankMetricsMs=0.0,cfarOnlyMs=0.0;
+   if(!useTiled32_){
+    bankMetricsMs=timestamps_->milliseconds(6);
+    cfarOnlyMs=timestamps_->milliseconds(7);
+    context_.diagnostics.stream()<<" gpu_bank_metrics_ms="<<bankMetricsMs<<" gpu_cfar_only_ms="<<cfarOnlyMs;
+   }
+   context_.diagnostics.stream()<<" gpu_centroid_ms="<<timestamps_->milliseconds(2)<<" gpu_interpolation_ms="<<timestamps_->milliseconds(3)<<" gpu_compact_ms="<<timestamps_->milliseconds(4);
+   if(cfarLogStats_&&!useTiled32_){
+    const auto st=cfarSharedStats();
+    const char* mode=useSharedSumFf_?(cfarShadow_?"shadow":(cfarForceRepair_?"force_repair":"shared_sum")):"baseline";
+    std::fprintf(stderr,"VW_CFAR_STATS frame=%llu mode=%s cfar_stage_ms=%.6f bank_metrics_ms=%.6f cfar_only_ms=%.6f cert_reject=%u cert_accept=%u repaired=%u unsafe_tiles=%u accepted=%u\n",
+     static_cast<unsigned long long>(frame),mode,cfarStageMs,bankMetricsMs,cfarOnlyMs,
+     st.certifiedRejected,st.certifiedAccepted,st.repaired,st.unsafeTiles,s[cfarAccepted]);
+   }
+  }
   context_.diagnostics.stream()<<" cpu_map_calls=0 cpu_cfar_calls=0 cpu_centroid_calls=0 cpu_interpolation_calls=0 cpu_conversion_calls=0\n";
  }
 };
@@ -1839,5 +2407,8 @@ public:
  void execute(){submit(frame_.command);}
  void readback(PostprocessOutputs output){stage_.copyOutputs(output);}
  double milliseconds(uint32_t stage){return stage_.milliseconds(stage);}
+ bool cfarSharedSumEnabled()const{return stage_.cfarSharedSumEnabled();}
+ CfarSharedStats cfarSharedStats()const{return stage_.cfarSharedStats();}
+ const std::array<uint32_t,32>& evidenceStatus()const{return stage_.evidenceStatus();}
 };
 } // namespace gpu_postprocess
