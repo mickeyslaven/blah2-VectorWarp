@@ -12,6 +12,7 @@ constexpr size_t residentStatus=1472;
 constexpr size_t times=1536;
 constexpr size_t shape=1600;
 constexpr size_t anchor=1664,anchorBytes=64;
+constexpr size_t whitening=1824,whiteningBytes=80;
 }
 namespace prepared {
 constexpr size_t bytes=86800;
@@ -41,6 +42,6 @@ constexpr size_t bytes=512;
 }
 inline constexpr const char* labels[]={nullptr,"captured.upload","captured.submit","captured.status_outputs","captured.commit","captured.query_log","supplied.prepare","radar.upload","radar.native_reference","radar.pack","radar.native_batch","radar.subtract_pack","radar.filtered_tail_copy","radar.batch_query_log","radar.ambiguity_postprocess_submit","radar.map_status_copy","radar.tracker_prepare","radar.tracker_copy","radar.postprocess_copy","radar.postprocess_query_log","radar.end_frame","radar.result_query_log","vkQueueSubmit","vkWaitForFences","vkResetFences","query.read"};
 // SHA-256 of the following exact UTF-8 layout identity without a newline.
-// VectorWarp resident evidence ABI23; predecessor=fba13c0547f41fcbbb7de42fa5a1937762df4e0af676a3615bed8968af08782a; configSchema=11; atscRemodClutterAuto=flag256+metrics16B
-inline constexpr uint8_t schemaHash[]={0xb3,0xfa,0x61,0x8b,0xe5,0xee,0x8c,0x39,0xcd,0x20,0x3b,0x23,0xed,0xcf,0x42,0xa3,0x10,0x48,0x3f,0xa3,0x29,0x86,0x42,0xdb,0xb9,0xa3,0xa9,0xfa,0xb4,0x5d,0x93,0x8b};
+// VectorWarp resident evidence ABI24; predecessor=b3fa618be5ee8c39cd203b23edcf42a310483fa3298642dbb9a3a9fab45d938b; configSchema=11; readyWhitening=1824+80B
+inline constexpr uint8_t schemaHash[]={0xce,0xd8,0x07,0x64,0x2d,0xf3,0xbd,0x7f,0x99,0x60,0x8f,0xa7,0x94,0x9c,0x77,0xe8,0x41,0x91,0xc5,0xcf,0x51,0x14,0x4c,0xe2,0xeb,0xc2,0xfb,0x9d,0x32,0x1d,0x62,0x09};
 }

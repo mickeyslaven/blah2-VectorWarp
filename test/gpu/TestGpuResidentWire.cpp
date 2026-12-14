@@ -44,9 +44,9 @@ Config config(){
  return c;
 }
 void packetCases(){
- static_assert(moduleAbi==23&&protocol==0x42475217,"Resident ABI/protocol changed without test review");
- validateModuleAbi(23);
- for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,21u,22u,24u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted ABI23 configuration","Resident module ABI23 required for stamped capture and final products");
+ static_assert(moduleAbi==24&&protocol==0x42475218,"Resident ABI/protocol changed without test review");
+ validateModuleAbi(24);
+ for(unsigned abi:{0u,14u,15u,16u,17u,18u,19u,20u,21u,22u,23u,25u})reject([&]{validateModuleAbi(abi);},"Legacy/unknown module ABI accepted ABI24 configuration","Resident module ABI24 required for stamped capture and final products");
  for(uint32_t depth:{1u,2u,4u,8u}){
   track_before_detect::validateBeamHistory(depth,UINT32_MAX);
   if(depth==2)reject([&]{track_before_detect::validateBeamHistory(depth,0);},"Two-CPI beam history silently disabled");
@@ -62,7 +62,7 @@ void packetCases(){
  auto withDiagnostic=p;withDiagnostic.op=Op::begin;withDiagnostic.restoreTrackerSlot=0;withDiagnostic.presence|=bit(Section::filtered);withDiagnostic.diagnosticPresence=bit(Section::filtered);
  check(decode(bytes(encode(withDiagnostic))).diagnosticPresence==bit(Section::filtered),"Requested diagnostic mask did not round trip");
  auto bad32=[&](size_t at,uint32_t value){auto b=raw;wire::Writer{{b.data(),b.size()}}.u32(at,value);reject([&]{decode(bytes(b));},"Malformed packet accepted");};
- bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(0,0x42475215);bad32(0,0x42475216);bad32(0,0x42475218);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
+ bad32(0,0x42475004);bad32(0,0x4247520c);bad32(0,0x4247520e);bad32(0,0x4247520f);bad32(0,0x42475213);bad32(0,0x42475215);bad32(0,0x42475216);bad32(0,0x42475217);bad32(0,0x42475219);bad32(4,159);bad32(8,0);bad32(8,21);bad32(12,1);
  bad32(80,33);bad32(84,6);bad32(128,8);bad32(132,2);bad32(136,1);bad32(140,513);bad32(144,1);bad32(144,uint32_t(bit(Section::filtered)));bad32(152,1);
  auto b=raw;wire::Writer w{{b.data(),b.size()}};w.u64(16,0);w.u64(24,0);reject([&]{decode(bytes(b));},"Zero nonce accepted");
  b=raw;w.u32(8,uint32_t(Op::begin));reject([&]{decode(bytes(b));},"Non-restore input slot accepted");
@@ -321,7 +321,7 @@ void configCases(){
   encodeConfig(normalizedDecoded)==normalizedBytes,
   "Normalized tracker gate did not preserve its configuration encoding");
  const wire::Reader normalizedWire{bytes(normalizedBytes)};
- check(moduleAbi==23&&protocol==0x42475217&&normalizedWire.u32(604)==0&&
+ check(moduleAbi==24&&protocol==0x42475218&&normalizedWire.u32(604)==0&&
   normalizedWire.u32(608)==0&&normalizedWire.u32(612)==4,
   "Default merge policy or supported tracker policy offset changed");
  for(const auto offset:{604u,608u,612u})for(const auto flag:{1u,2u}){
@@ -344,6 +344,26 @@ void configCases(){
  check(encodeConfig(decodeConfig(bytes(selectedBytes),bytes(d),bytes(f)))==selectedBytes&&
   wire::configHash(selected)!=wire::configHash(whitened),
   "Selected complex product was not bound to the resident configuration");
+ {
+  std::array<uint8_t,readyEvidenceBytes> readyBuf{};
+  const auto absent=referenceWhiteningProof(bytes(readyBuf));
+  check(!absent.present&&!absent.valid,"Zeroed whitening section reported present");
+  wire::Writer w{{readyBuf.data(),readyBuf.size()}};
+  constexpr size_t at=evidence::ready::whitening;
+  w.u32(at,0x57485431);w.u32(at+4,uint32_t(evidence::ready::whiteningBytes));
+  w.u32(at+8,5);w.u32(at+12,1);
+  const double expected[8]={0.575,1.263,0.5,1.0,2.0,1.0,1.0,1.0};
+  for(size_t i=0;i<8;++i)w.f64(at+16+8*i,expected[i]);
+  const auto parsed=referenceWhiteningProof(bytes(readyBuf));
+  check(parsed.present&&parsed.valid&&parsed.channels==5,"Valid whitening proof failed to decode");
+  for(size_t i=0;i<8;++i)check(parsed.scales[i]==expected[i],"Whitening scale mismatch");
+  auto badScale=readyBuf;wire::Writer{{badScale.data(),badScale.size()}}.f64(at+16,2.5);
+  reject([&]{(void)referenceWhiteningProof(bytes(badScale));},"Out-of-range whitening scale accepted");
+  auto badUnused=readyBuf;wire::Writer{{badUnused.data(),badUnused.size()}}.f64(at+16+8*5,0.75);
+  reject([&]{(void)referenceWhiteningProof(bytes(badUnused));},"Non-unit unused whitening channel accepted");
+  auto badInactive=readyBuf;wire::Writer{{badInactive.data(),badInactive.size()}}.u32(at+12,0);
+  reject([&]{(void)referenceWhiteningProof(bytes(badInactive));},"Non-unit inactive whitening scale accepted");
+ }
  const auto selectedLayout=makeLayout(selected,4096);
  check(selectedLayout.at(Section::selectedComplex).capacityBytes==21*16&&
   selectedLayout.at(Section::selectedComplex).elementBytes==16,

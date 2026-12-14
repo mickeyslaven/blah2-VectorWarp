@@ -28005,6 +28005,278 @@
           5825
         ]
       }
+    },
+    {
+      "owner": "v0.1.57-causal-multich-and-homebrew-auth",
+      "purpose": "Scale multi-channel causal work capacities, export ABI-24 GPU whitening scales for auto noise_whitened_beam_bank + causalContinuationV2 hybrid routing, and authenticate GitHub API meta lookup in homebrew.yml.",
+      "rejected_reuse": "Reusing the hardcoded 1-channel 8,388,608 cap aborts 5-channel Kraken causal frames; omitting GPU whitening proof breaks GPU-to-host beam weight parity.",
+      "cleanup_plan": "Keep ABI-24 fixed-size readyEvidence slot zero-allocation and remove temporary hybrid route only if full-GPU causal continuation ships.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2460613,
+          2462983
+        ],
+        "context_characters:configuration-policy": [
+          280144,
+          281454
+        ],
+        "context_characters:evidence-api/contracts": [
+          186525,
+          187725
+        ],
+        "context_characters:installation/contracts": [
+          295269,
+          295379
+        ],
+        "context_characters:native-ambiguity": [
+          941797,
+          944234
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1350812,
+          1352892
+        ],
+        "context_characters:native-analysis/contracts": [
+          168037,
+          169669
+        ],
+        "context_characters:native-detection": [
+          328658,
+          330738
+        ],
+        "context_characters:native-integration/contracts": [
+          250802,
+          251363
+        ],
+        "context_characters:native-pipeline": [
+          415664,
+          416851
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1080810,
+          1082925
+        ],
+        "context_characters:native-runtime": [
+          268307,
+          268720
+        ],
+        "context_characters:operational-tools/contracts": [
+          1218370,
+          1221011
+        ],
+        "context_characters:production": [
+          12158550,
+          12165856
+        ],
+        "context_characters:recording-api/contracts": [
+          59644,
+          60374
+        ],
+        "context_characters:runtime-api/contracts": [
+          1082848,
+          1084078
+        ],
+        "context_characters:ui-presentation/contracts": [
+          839444,
+          840623
+        ],
+        "context_characters:ui-settings/contracts": [
+          62362,
+          63562
+        ],
+        "context_characters:ui-shared/contracts": [
+          29474,
+          29944
+        ],
+        "context_dynamic:native-ambiguity": [
+          491,
+          495
+        ],
+        "context_lines:build-integration/contracts": [
+          50050,
+          50091
+        ],
+        "context_lines:configuration-policy": [
+          4013,
+          4033
+        ],
+        "context_lines:evidence-api/contracts": [
+          3309,
+          3329
+        ],
+        "context_lines:native-ambiguity": [
+          18236,
+          18282
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24502,
+          24534
+        ],
+        "context_lines:native-analysis/contracts": [
+          3693,
+          3728
+        ],
+        "context_lines:native-detection": [
+          5747,
+          5779
+        ],
+        "context_lines:native-integration/contracts": [
+          5219,
+          5231
+        ],
+        "context_lines:native-pipeline": [
+          7980,
+          8004
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22477,
+          22510
+        ],
+        "context_lines:native-runtime": [
+          4749,
+          4756
+        ],
+        "context_lines:operational-tools/contracts": [
+          22199,
+          22243
+        ],
+        "context_lines:production": [
+          232587,
+          232712
+        ],
+        "context_lines:recording-api/contracts": [
+          988,
+          1001
+        ],
+        "context_lines:runtime-api/contracts": [
+          19034,
+          19052
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13349,
+          13369
+        ],
+        "context_lines:ui-settings/contracts": [
+          1044,
+          1064
+        ],
+        "context_lines:ui-shared/contracts": [
+          524,
+          531
+        ],
+        "context_tokens:build-integration/contracts": [
+          600627,
+          601188
+        ],
+        "context_tokens:configuration-policy": [
+          67030,
+          67297
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46360,
+          46611
+        ],
+        "context_tokens:installation/contracts": [
+          69045,
+          69061
+        ],
+        "context_tokens:native-ambiguity": [
+          254211,
+          254957
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          335342,
+          335620
+        ],
+        "context_tokens:native-analysis/contracts": [
+          39972,
+          40448
+        ],
+        "context_tokens:native-detection": [
+          74271,
+          74549
+        ],
+        "context_tokens:native-integration/contracts": [
+          61874,
+          61977
+        ],
+        "context_tokens:native-pipeline": [
+          83548,
+          83780
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          265765,
+          266053
+        ],
+        "context_tokens:native-runtime": [
+          53029,
+          53098
+        ],
+        "context_tokens:operational-tools/contracts": [
+          290958,
+          291339
+        ],
+        "context_tokens:production": [
+          3048312,
+          3049888
+        ],
+        "context_tokens:recording-api/contracts": [
+          13913,
+          14075
+        ],
+        "context_tokens:runtime-api/contracts": [
+          255429,
+          255682
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          221297,
+          221539
+        ],
+        "context_tokens:ui-settings/contracts": [
+          14924,
+          15175
+        ],
+        "context_tokens:ui-shared/contracts": [
+          6972,
+          7061
+        ],
+        "lines:html": [
+          18102,
+          18122
+        ],
+        "lines:src": [
+          103516,
+          103625
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          132439,
+          132549
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          268307,
+          268720
+        ],
+        "oversized_bytes:src/process/detection/DetectorIntegration.h": [
+          177978,
+          180058
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          308056,
+          308682
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4749,
+          4756
+        ],
+        "oversized_lines:src/process/detection/DetectorIntegration.h": [
+          2783,
+          2815
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5825,
+          5837
+        ]
+      }
     }
   ]
 }

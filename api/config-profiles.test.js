@@ -547,15 +547,48 @@ for (const preset of ['pentagon5', 'square4']) {
     `Live auto + noise_whitened_beam_bank + fixedHypothesisPublicationV1 must be valid: ${validateConfig(autoWhitenedFixed).errors.join('; ')}`);
   assert.doesNotThrow(() => effectiveRadarPlan(autoWhitenedFixed));
 
+  // auto + noise_whitened_beam_bank + causalContinuationV2 is admitted on the
+  // resident whitened GPU frontend + canonical host products route (without
+  // Doppler ridge birth filtering), while explicit gpu-resident still fails closed.
   const autoWhitenedCausal = clone(autoWhitenedFixed);
   autoWhitenedCausal.process.detection.track_before_detect.phase_coherent_policy =
     'coherent_causal_measured_prior_hybrid_research_v2';
+  autoWhitenedCausal.process.tracker.initiate.doppler_ridge_clutter = {enable: false};
+  assert.equal(experimentalSettingSupport(autoWhitenedCausal).canonicalResident, false,
+    'auto + noise_whitened_beam_bank + causalContinuationV2 uses hybrid host products, not canonicalResident');
   const autoWhitenedCausalCheck = validateConfig(autoWhitenedCausal);
-  assert.equal(autoWhitenedCausalCheck.valid, false,
-    'Live auto + noise_whitened_beam_bank must reject causalContinuationV2');
-  assert.ok(autoWhitenedCausalCheck.errors.some(err => err.includes('cannot execute coherent_causal_measured_prior_hybrid_research_v2')),
-    `missing explicit resident policy mismatch error: ${autoWhitenedCausalCheck.errors.join('; ')}`);
-  assert.throws(() => effectiveRadarPlan(autoWhitenedCausal),
+  assert.equal(autoWhitenedCausalCheck.valid, true,
+    `Live auto + noise_whitened_beam_bank + causalContinuationV2 must be valid: ${autoWhitenedCausalCheck.errors.join('; ')}`);
+  assert.doesNotThrow(() => effectiveRadarPlan(autoWhitenedCausal));
+
+  const autoWhitenedCausalRidge = clone(autoWhitenedCausal);
+  autoWhitenedCausalRidge.process.tracker.initiate.doppler_ridge_clutter = {
+    enable: true, persistence_cpis: 12, doppler_tolerance_hz: 3, minimum_delay_separation_km: 1.5
+  };
+  assert.equal(validateConfig(autoWhitenedCausalRidge).valid, false,
+    'Live auto + noise_whitened_beam_bank + causalContinuationV2 must still reject Doppler ridge birth filter');
+  const cleanedHybrid = clone(autoWhitenedCausalRidge);
+  profiles.cleanupDisabledFeatureDependents(cleanedHybrid.process, {replay: false});
+  assert.equal(cleanedHybrid.process.tracker.initiate.doppler_ridge_clutter.enable, false,
+    'cleanupDisabledFeatureDependents must clear doppler_ridge_clutter on causal hybrid route');
+  const appliedHybrid = clone(autoWhitenedCausal);
+  delete appliedHybrid.process.tracker.gpu_capacity;
+  profiles.applyProcessingMode(appliedHybrid, 'automatic');
+  assert.equal(appliedHybrid.process.performance.acceleration, 'auto',
+    'applyProcessingMode(automatic) must preserve auto for noise_whitened_beam_bank + causalContinuationV2');
+  assert.equal(appliedHybrid.process.tracker.gpu_capacity, 256,
+    'applyProcessingMode(automatic) must still initialize tracker.gpu_capacity for causal hybrid route');
+  assert.equal(validateConfig(appliedHybrid).valid, true,
+    `applyProcessingMode result for causal hybrid must validate: ${validateConfig(appliedHybrid).errors.join('; ')}`);
+
+  const gpuResidentWhitenedCausal = clone(autoWhitenedCausal);
+  gpuResidentWhitenedCausal.process.performance.acceleration = 'gpu-resident';
+  const gpuResidentWhitenedCausalCheck = validateConfig(gpuResidentWhitenedCausal);
+  assert.equal(gpuResidentWhitenedCausalCheck.valid, false,
+    'Explicit gpu-resident + noise_whitened_beam_bank must still reject causalContinuationV2');
+  assert.ok(gpuResidentWhitenedCausalCheck.errors.some(err => err.includes('cannot execute coherent_causal_measured_prior_hybrid_research_v2')),
+    `missing explicit resident policy mismatch error: ${gpuResidentWhitenedCausalCheck.errors.join('; ')}`);
+  assert.throws(() => effectiveRadarPlan(gpuResidentWhitenedCausal),
     /cannot execute coherent_causal_measured_prior_hybrid_research_v2/);
 
   // Plain auto (without residentRouteRequired) + fixedHypothesisPublicationV1 remains forbidden live.

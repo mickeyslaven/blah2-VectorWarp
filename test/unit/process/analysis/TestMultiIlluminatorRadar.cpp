@@ -3987,18 +3987,21 @@ TEST_CASE("recorded 601 row freeze previews admit all depths with full work and 
 TEST_CASE("causal endpoint models share prior scores but retain separate feasibility and full charges", "[causal-continuation][causal-prior-reuse]")
 {
   using namespace blah2;
-  constexpr uint32_t rows = 65, columns = 97, channels = 5, motions = 45;
-  constexpr uint64_t axes = 32 * rows + 4 * columns;
+  constexpr uint32_t rows = 65, channels = 5, motions = 45;
   constexpr uint64_t geometry = 112 + 8 * 16, preview = 128 + 8 * 16;
   constexpr uint64_t point = channels + 4 + channels * 15, fit = point + 128;
   constexpr uint64_t phase = 5 * point + 3 * 64;
   constexpr uint64_t shared = motions * (14 * (geometry + fit + 2 * preview) + 168 * phase);
   constexpr uint64_t duplicated = 2 * motions * (14 * (geometry + fit + preview) + 168 * phase);
-  STATIC_REQUIRE(axes + duplicated > (uint64_t(1) << 23));
-  STATIC_REQUIRE(axes + shared < (uint64_t(1) << 23));
-  STATIC_REQUIRE(axes + 2 * shared > (uint64_t(1) << 23));
-  for (uint32_t identities : {1u, 2u}) {
+  constexpr uint64_t priorCap5ch = detection::CoherentIntegrationMetrics::causalPriorWorkCapacityForChannels(channels);
+  STATIC_REQUIRE(32 * rows + 4 * 97 + duplicated > (uint64_t(1) << 23));
+  STATIC_REQUIRE(32 * rows + 4 * 97 + shared < (uint64_t(1) << 23));
+  STATIC_REQUIRE(32 * rows + 4 * 97 + 2 * shared <= priorCap5ch);
+  STATIC_REQUIRE(32 * rows + 4 * 385 + 5 * shared > priorCap5ch);
+  for (uint32_t identities : {1u, 5u}) {
     CAPTURE(identities);
+    const uint32_t columns = identities == 1u ? 97u : 385u;
+    const uint64_t axes = 32 * rows + 4 * columns;
     detection::CoherentIntegrationConfig config;
     config.enabled = true; config.policy = detection::CoherentResearchPolicy::causalContinuationV2;
     detection::DetectorIntegration integration(8, track_before_detect::encodeMotionBins(2, 4, true),
@@ -4013,10 +4016,12 @@ TEST_CASE("causal endpoint models share prior scores but retain separate feasibi
       for (uint32_t column = 0; column < columns; ++column) source->delay.push_back(int(column));
       for (uint32_t row = 0; row < rows; ++row) source->doppler.push_back((int(row) - 32) * 10.);
       for (auto& row : source->data) for (auto& value : row) value = {1, 0};
+      constexpr std::array<uint32_t, 5> seedCols{64, 140, 200, 260, 290};
+      constexpr std::array<uint32_t, 5> seedRows{32, 36, 28, 40, 24};
       for (uint32_t at = 0; at < identities; ++at) {
-        const uint32_t column = 64 - 32 * at;
-        source->data[32][column] = {10, 0};
-        source->data[32][column - 2 * (8 - sequence)] = {30, 0};
+        const uint32_t column = seedCols[at], r = seedRows[at];
+        source->data[r][column] = {10, 0};
+        source->data[r][column - 2 * (8 - sequence)] = {30, 0};
       }
       std::vector<std::shared_ptr<Map<std::complex<double>>>> maps;
       for (uint32_t channel = 0; channel < channels; ++channel)
@@ -4030,10 +4035,15 @@ TEST_CASE("causal endpoint models share prior scores but retain separate feasibi
       input.spatialBeams = 1; input.spatialChannels = channels;
       integration.qualifyCoherent(metrics, &input, first, *source, &detector);
       if (sequence >= 7) {
-        std::vector<double> delays;
-        for (uint32_t at = 0; at < identities; ++at) delays.push_back(64 - 32 * at);
-        Detection ordinary(delays, std::vector<double>(identities, sequence == 7 ? 6.25 : 0.),
-          std::vector<double>(identities, 20));
+        std::vector<double> delays, dopplers;
+        for (uint32_t at = 0; at < identities; ++at) {
+          const double d8 = (int(seedRows[at]) - 32) * 10.;
+          const double d7 = d8 + 6.25;
+          const double r7 = at == 0 ? double(seedCols[at]) : double(seedCols[at]) + 0.5 * (d7 + d8) * 0.1;
+          delays.push_back(sequence == 7 ? r7 : double(seedCols[at]));
+          dopplers.push_back(sequence == 7 ? d7 : d8);
+        }
+        Detection ordinary(delays, dopplers, std::vector<double>(identities, 20));
         ordinary.set_spatial(std::vector<uint32_t>(identities, 1));
         ordinary.set_evidence(std::vector<Detection::Evidence>(identities,
           Detection::Evidence{metrics.window.epoch, sequence, 1, 0, 0, 0, {sequence}, {}}));
@@ -4052,7 +4062,7 @@ TEST_CASE("causal endpoint models share prior scores but retain separate feasibi
       CHECK(result.causalPriorMotionTrials == identities * 3 * motions);
       CHECK(result.causalPriorPhaseTrials == identities * 28 * motions);
       CHECK(result.causalPriorEndpointPreviewTrials == identities * 6 * motions);
-      if (identities == 2) {
+      if (identities == 5) {
         CHECK(std::string(result.reason) == "causal_prior_work_capacity_exceeded");
         CHECK(result.causalIssuances.empty()); CHECK(result.causalPriorEvaluatedMotions == 0);
         CHECK(result.causalPriorEvaluatedEndpointPreviews == 0);
@@ -4793,6 +4803,110 @@ TEST_CASE("native 601 row due projections admit bounded depth eight batches and 
       CHECK(causal["work_capacity"].GetUint64() == Metrics::causalProjectionWorkCapacity);
       CHECK(causal["projection_workers"].GetUint() == 2);
       CHECK_FALSE(causal["refused_trials_refunded"].GetBool());
+    }
+  }
+}
+
+TEST_CASE("causal projection and prior work capacity scale linearly with spatial channel count", "[causal-continuation][causal-capacity-multichannel]")
+{
+  using namespace blah2;
+  using Metrics = detection::CoherentIntegrationMetrics;
+  STATIC_REQUIRE(Metrics::causalProjectionWorkCapacityForChannels(0) == Metrics::causalProjectionWorkCapacity);
+  STATIC_REQUIRE(Metrics::causalProjectionWorkCapacityForChannels(1) == Metrics::causalProjectionWorkCapacity);
+  STATIC_REQUIRE(Metrics::causalProjectionWorkCapacityForChannels(5) == 3 * Metrics::causalProjectionWorkCapacity);
+  STATIC_REQUIRE(Metrics::causalProjectionWorkCapacityForChannels(8) == (Metrics::causalProjectionWorkCapacity * 9) / 2);
+  STATIC_REQUIRE(Metrics::causalProjectionWorkCapacityForChannels(16) == Metrics::causalProjectionWorkCapacityForChannels(8));
+  STATIC_REQUIRE(Metrics::causalPriorWorkCapacityForChannels(0) == Metrics::causalPriorWorkCapacity);
+  STATIC_REQUIRE(Metrics::causalPriorWorkCapacityForChannels(1) == Metrics::causalPriorWorkCapacity);
+  STATIC_REQUIRE(Metrics::causalPriorWorkCapacityForChannels(5) == 3 * Metrics::causalPriorWorkCapacity);
+  STATIC_REQUIRE(Metrics::causalPriorWorkCapacityForChannels(8) == (Metrics::causalPriorWorkCapacity * 9) / 2);
+  STATIC_REQUIRE(Metrics::causalPriorWorkCapacityForChannels(16) == Metrics::causalPriorWorkCapacityForChannels(8));
+
+  // Verify live 5-channel array admits co-maturing depth-8 hypotheses that exceed
+  // the 1-channel baseline (8,388,608) while remaining within the 5-channel ceiling (25,165,824).
+  constexpr uint32_t rows = 601, columns = 65, channels = 5, beams = 2, rate = rows * 1996;
+  constexpr uint64_t perDepthWork5ch = (13 + 3 * 15) * rows * (channels + 1) + 13 * (16 + channels + 8) + 3 * rows * 40 + 3 * 128;
+  // 5 identities at depth 8: exceeds 1-ch cap (>8.39M) yet fits cleanly inside 5-ch cap (<=25.17M).
+  STATIC_REQUIRE(5 * 8 * perDepthWork5ch > Metrics::causalProjectionWorkCapacity);
+  STATIC_REQUIRE(5 * 8 * perDepthWork5ch <= Metrics::causalProjectionWorkCapacityForChannels(channels));
+  constexpr std::array<uint32_t, 5> trackColumns{18, 24, 30, 36, 42};
+  detection::CoherentIntegrationConfig config;
+  config.enabled = true; config.policy = detection::CoherentResearchPolicy::causalContinuationV2;
+  detection::DetectorIntegration integration(8, track_before_detect::encodeMotionBins(0, 0, true),
+    -.01, beams, UINT32_MAX, config, {}, {}, 0, rate, (rows - 1) * 1996);
+  Tracker tracker(1, 17, 16, 1, 0, 10000, 1e-6, 0, false, {}, false);
+  tracker.configureSpatialAssociation(beams, 1, 0);
+  CfarDetector1D detector(.01, 1, 4, 0, 0);
+  std::vector<std::complex<double>> spatialWeights(beams * channels, std::complex<double>(1.0 / std::sqrt(double(channels)), 0.0));
+  for (uint64_t sequence = 1; sequence <= 16; ++sequence) {
+    Map<std::complex<double>> phase(rows, columns);
+    for (uint32_t column = 0; column < columns; ++column) phase.delay.push_back(int(column));
+    for (uint32_t row = 0; row < rows; ++row) phase.doppler.push_back(int(row) - 300);
+    constexpr double origin = double((rows - 1) * 1996) / (2 * rate);
+    const double time = sequence - 1;
+    for (uint32_t row = 0; row < rows; ++row) {
+      const double frequency = phase.doppler[row];
+      const auto value = std::polar(1., 2 * std::acos(-1.) * ((frequency + .25) * time - frequency * origin));
+      for (auto& cell : phase.data[row]) cell = value;
+    }
+    for (uint32_t at = 0; at < 5; ++at) {
+      const double frequency = -30. + 15 * at;
+      phase.data[270 + 15 * at][trackColumns[at]] = std::polar(30.,
+        2 * std::acos(-1.) * ((frequency + .25) * time - frequency * origin));
+    }
+    auto map = std::make_unique<Map<std::complex<double>>>(phase);
+    std::vector<uint32_t> observedBeams(size_t(rows) * columns, 1u);
+    const uint64_t first = (sequence - 1) * rate;
+    auto metrics = integration.process(map, 7, first, first + rate, true, &observedBeams);
+    std::vector<std::shared_ptr<Map<std::complex<double>>>> chanMaps;
+    auto sharedChan = std::make_shared<Map<std::complex<double>>>(phase);
+    for (uint32_t c = 0; c < channels; ++c) chanMaps.push_back(sharedChan);
+    detection::CoherentIntegrationInput input{&phase, &observedBeams, std::complex<double>{1, 0}, rate};
+    input.referenceConditioningIdentity = "native-5ch-capacity-v1";
+    input.channelMaps = &chanMaps;
+    input.spatialWeights = &spatialWeights;
+    input.spatialBeams = beams;
+    input.spatialChannels = channels;
+    integration.qualifyCoherent(metrics, &input, first, phase, &detector);
+    REQUIRE(metrics.coherent != nullptr);
+    CHECK(metrics.coherent->causalWorkCapacity == Metrics::causalProjectionWorkCapacityForChannels(channels));
+    CHECK(metrics.coherent->causalPriorSelectionWorkCapacity == Metrics::causalPriorWorkCapacityForChannels(channels));
+    if (sequence <= 8) {
+      std::vector<double> delay, doppler;
+      for (uint32_t at = 0; at < 5; ++at) {
+        delay.push_back(trackColumns[at]); doppler.push_back(-30. + 15 * at);
+      }
+      Detection ordinary(delay, doppler, std::vector<double>(5, 20));
+      ordinary.set_spatial(std::vector<uint32_t>(5, 1u));
+      ordinary.set_evidence(std::vector<Detection::Evidence>(5,
+        Detection::Evidence{metrics.window.epoch, metrics.window.newestSequence,
+          1, 0, 0, 0, {metrics.window.newestSequence}, {}}));
+      tracker.process(&ordinary, sequence * 1000);
+    }
+    if (sequence == 8) {
+      REQUIRE(tracker.continuationSeeds().size() == 5);
+      integration.freezeContinuations(tracker, metrics);
+      for (const auto& refusal : metrics.coherent->causalPriorRefusals) {
+        UNSCOPED_INFO("refusal track=" << refusal.trackId << " depth=" << refusal.depth <<
+          " reason=" << refusal.reason << " detail=" << refusal.detail);
+      }
+      REQUIRE(metrics.coherent->causalPriorRefusals.empty());
+      CHECK(metrics.coherent->causalPriorSelectionWorkCapacity == Metrics::causalPriorWorkCapacityForChannels(channels));
+    }
+    if (sequence == 16) {
+      const auto& result = *metrics.coherent;
+      CHECK(result.causalWorkBound == 5 * 8 * perDepthWork5ch);
+      CHECK(result.causalWorkBound > Metrics::causalProjectionWorkCapacity);
+      CHECK(result.causalWorkCapacity == Metrics::causalProjectionWorkCapacityForChannels(channels));
+      CHECK(result.causalEvaluated == 5);
+      CHECK(result.causalRefused == 0);
+      CHECK(result.causalObservations.size() == 5);
+      rapidjson::StringBuffer serialized; rapidjson::Writer<rapidjson::StringBuffer> writer(serialized);
+      detection::writeIntegration(writer, metrics);
+      rapidjson::Document receipt; receipt.Parse(serialized.GetString());
+      const auto& causal = receipt["coherent_qualification"]["causal_continuation"];
+      CHECK(causal["work_capacity"].GetUint64() == Metrics::causalProjectionWorkCapacityForChannels(channels));
+      CHECK(causal["prior_selection_work_capacity"].GetUint64() == Metrics::causalPriorWorkCapacityForChannels(channels));
     }
   }
 }
@@ -8518,11 +8632,22 @@ TEST_CASE("interactive offline file replay enables full-GPU resident canonical p
   REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoCausal));
   REQUIRE_FALSE(usesFullResidentCanonicalPipeline(autoCausal));
 
-  // auto + resident-required (noise_whitened_beam_bank) requires resident GPU:
-  // causalContinuationV2 must fail closed, while fixedHypothesisPublicationV1 is admitted.
+  // auto + noise_whitened_beam_bank admits both:
+  // - fixedHypothesisPublicationV1 on full-GPU canonical (stages=510), and
+  // - causalContinuationV2 on resident whitened GPU frontend + canonical host products.
+  // Explicit gpu-resident or bearing+causalContinuationV2 must still fail closed.
   auto autoWhitenedCausal = autoCausal;
   autoWhitenedCausal.advanced.surveillanceFusionMode = "noise_whitened_beam_bank";
-  REQUIRE_THROWS_AS(validateResidentCanonicalCoherentPolicy(autoWhitenedCausal), std::invalid_argument);
+  REQUIRE(residentCausalHybridEligible(autoWhitenedCausal));
+  REQUIRE_NOTHROW(validateResidentCanonicalCoherentPolicy(autoWhitenedCausal));
+  REQUIRE_FALSE(usesFullResidentCanonicalPipeline(autoWhitenedCausal));
+  auto gpuResidentWhitenedCausal = autoWhitenedCausal;
+  gpuResidentWhitenedCausal.accelerationMode = "gpu-resident";
+  REQUIRE_FALSE(residentCausalHybridEligible(gpuResidentWhitenedCausal));
+  REQUIRE_THROWS_AS(validateResidentCanonicalCoherentPolicy(gpuResidentWhitenedCausal), std::invalid_argument);
+  auto autoWhitenedBearingCausal = autoWhitenedCausal;
+  autoWhitenedBearingCausal.advanced.bearing = true;
+  REQUIRE_FALSE(residentCausalHybridEligible(autoWhitenedBearingCausal));
   auto autoWhitenedFixed = config;
   autoWhitenedFixed.accelerationMode = "auto";
   autoWhitenedFixed.offlineReplay = false;

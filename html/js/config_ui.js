@@ -759,7 +759,7 @@ function setValue(path, value) {
       (dotted === 'process.tracker.enable' && value === false) ||
       (dotted === 'process.detection.track_before_detect.enable' && value === false) ||
       (dotted === 'process.detection.track_before_detect.max_cpis' && value !== 8) ||
-      (dotted === 'process.detection.track_before_detect.phase_coherent' && value === false) ||
+      dotted === 'process.detection.track_before_detect.phase_coherent' ||
       dotted === 'process.detection.track_before_detect.phase_coherent_policy' ||
       dotted === 'process.surveillance_fusion.mode' ||
       dotted === 'process.performance.acceleration' ||

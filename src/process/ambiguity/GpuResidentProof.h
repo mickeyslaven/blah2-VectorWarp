@@ -26,8 +26,15 @@ struct ReferenceAnchorProof {
  uint32_t physicalChannel=UINT32_MAX;
  std::optional<std::complex<double>> pilot,gauge;
 };
+struct ReferenceWhiteningProof {
+ bool present=false;
+ bool valid=false;
+ uint32_t channels=0;
+ std::array<double,8> scales{1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0};
+};
 struct ReadyProof {
  ReferenceAnchorProof anchor;
+ ReferenceWhiteningProof whitening;
  uint64_t frame=0,consumed=0,referenceGeneration=0;
  uint32_t stages=0,batchCapacity=0;
  std::array<uint32_t,16> referenceStatus{},residentStatus{},shape{};
@@ -113,6 +120,21 @@ inline ReferenceAnchorProof referenceAnchorProof(ConstBytes b,uint64_t frame,uin
  }else r.zeros(i+48,16);
  return out;
 }
+inline ReferenceWhiteningProof referenceWhiteningProof(ConstBytes b) {
+ wire::Reader r{b}; constexpr size_t i=evidence::ready::whitening; ReferenceWhiteningProof out;
+ if(!r.u32(i)){r.zeros(i,evidence::ready::whiteningBytes);return out;}
+ const uint32_t channels=r.u32(i+8),flags=r.u32(i+12);
+ wire::require(r.u32(i)==0x57485431 && r.u32(i+4)==evidence::ready::whiteningBytes &&
+   channels>=1 && channels<=8 && !(flags&~1u),"Resident whitening proof shape invalid");
+ out.present=true; out.channels=channels; out.valid=(flags&1u)!=0;
+ for(uint32_t c=0;c<8;++c){
+   const double s=r.f64(i+16+8*c);
+   wire::require(std::isfinite(s)&&s>=0.5&&s<=2.0,"Resident whitening scale out of bounds");
+   if(c>=channels||!out.valid) wire::require(s==1.0,"Resident whitening unused/inactive scale differs");
+   out.scales[c]=s;
+ }
+ return out;
+}
 inline ReadyProof readyProof(ConstBytes b){proof_detail::common(b,readyEvidenceBytes,Phase::referenceReady);
 wire::Reader r{b};
 ReadyProof p;
@@ -120,6 +142,7 @@ p.frame=r.u64(40);
 p.consumed=r.u64(56);
 p.referenceGeneration=r.u64(80);
 p.anchor=referenceAnchorProof(b,p.frame,p.consumed);
+p.whitening=referenceWhiteningProof(b);
 p.stages=r.u32(92);
 p.batchCapacity=r.u32(116);
 proof_detail::words(r,evidence::ready::referenceStatus,p.referenceStatus);

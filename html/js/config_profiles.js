@@ -337,7 +337,10 @@
       const residentProducts = (accel === 'gpu-resident' || (accel === 'auto' && residentRequired)) &&
         fusionMode !== 'noncoherent';
       const nonCanonical = replay || processConfig.clutter?.enable !== true || tbd?.enable !== true ||
-        (tbd.max_cpis ?? 8) !== 8 || bearing?.enable === true ||
+        (tbd.max_cpis ?? 8) !== 8 ||
+        (tbd?.phase_coherent === true &&
+          tbd?.phase_coherent_policy !== 'coherent_fixed_hypothesis_publication_research_v1') ||
+        bearing?.enable === true ||
         processConfig.evidence?.causal_funnel?.enabled === true;
       if (residentProducts && nonCanonical) initiate.doppler_ridge_clutter.enable = false;
     }
@@ -488,14 +491,18 @@
     const performance = ensure(pipeline, 'performance');
     // Execution policy never substitutes a statistic, topology or stage.
     // The shared capability validator refuses an unavailable implementation.
+    const tbd = pipeline.detection?.track_before_detect;
+    const causalWhitenedHybrid = pipeline.surveillance_fusion?.mode === 'noise_whitened_beam_bank' &&
+      tbd?.phase_coherent === true &&
+      tbd?.phase_coherent_policy === 'coherent_causal_measured_prior_hybrid_research_v2';
     const needsResident = pipeline.bearing?.enable === true ||
-      pipeline.surveillance_fusion?.mode === 'noise_whitened_beam_bank' ||
+      (pipeline.surveillance_fusion?.mode === 'noise_whitened_beam_bank' && !causalWhitenedHybrid) ||
       (pipeline.tracker?.beam_tolerance !== undefined &&
         ((pipeline.detection?.integration_cpis ?? 1) > 1 ||
-          pipeline.detection?.track_before_detect?.enable === true));
+          tbd?.enable === true));
     performance.acceleration = mode === 'cpu' ? 'cpu' : needsResident ? 'gpu-resident' : 'auto';
-    if (performance.acceleration === 'gpu-resident' && pipeline.tracker &&
-        pipeline.tracker.gpu_capacity === undefined)
+    if ((performance.acceleration === 'gpu-resident' || (mode !== 'cpu' && causalWhitenedHybrid)) &&
+        pipeline.tracker && pipeline.tracker.gpu_capacity === undefined)
       pipeline.tracker.gpu_capacity = 256;
     return config;
   }

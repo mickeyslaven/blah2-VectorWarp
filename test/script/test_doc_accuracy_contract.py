@@ -8,7 +8,7 @@ Prevents stale architectural claims from re-entering active living documentation
 - Missing Historical snapshot banners on dated docs/*_2026*.md files
 - Offline-only claims for live ATSC 1.0 pilot_aided / atsc_remodulation
 - Stale v0.1.38/v0.1.39 release/Zenodo prose
-- Missing positive documentation of current wide-GPU, ABI23 presentation map,
+- Missing positive documentation of current wide-GPU, ABI24 presentation map,
   and Map Fusion / All defaults
 """
 from __future__ import annotations
@@ -201,7 +201,7 @@ class DocAccuracyContractTest(unittest.TestCase):
         for required in (
             "shaderFloat64",
             "48-bit float-float",
-            "ABI23",
+            "ABI24",
             "Fusion / All",
             "pilot_aided",
             "atsc_remodulation",
@@ -215,7 +215,7 @@ class DocAccuracyContractTest(unittest.TestCase):
         for required in (
             "zero `shaderFloat64` requirement",
             "48-bit float-float",
-            "ABI23",
+            "ABI24",
             "Section::presentationMap",
             "Map::to_json_presentation_km",
             "<= 100,000",

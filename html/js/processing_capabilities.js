@@ -200,6 +200,19 @@ function residentRouteRequested(config) {
   const mode = config.process?.performance?.acceleration ?? 'auto';
   return mode === 'gpu-resident' || (mode === 'auto' && residentRouteRequired(config));
 }
+function residentCausalHybridEligible(config) {
+  const process = config.process || {};
+  const mode = process.performance?.acceleration ?? 'auto';
+  const tbd = process.detection?.track_before_detect || {};
+  return mode === 'auto' &&
+    process.surveillance_fusion?.mode === 'noise_whitened_beam_bank' &&
+    tbd.phase_coherent === true &&
+    tbd.phase_coherent_policy === 'coherent_causal_measured_prior_hybrid_research_v2' &&
+    process.bearing?.enable !== true &&
+    (process.tracker?.beam_tolerance === undefined || process.tracker.beam_tolerance === 4294967295) &&
+    process.evidence?.causal_funnel?.enabled !== true &&
+    config.capture?.replay?.resident_snapshot?.enabled !== true;
+}
 function manifoldRecorderIsActive(config, topology = processingCapabilities(config)) {
   const process = config.process || {};
   const replay = config.capture?.replay || {};
@@ -308,6 +321,6 @@ function waveformReferenceCapability({standard, referenceMethod = 'dedicated',
 }
 
 return {processingCapabilities, residentReferenceCompatible, regularSurveillancePolygon,
-  residentRouteRequired, residentRouteRequested, residentCanonicalFixedShape,
-  experimentalSettingSupport, waveformReferenceCapability};
+  residentRouteRequired, residentRouteRequested, residentCausalHybridEligible,
+  residentCanonicalFixedShape, experimentalSettingSupport, waveformReferenceCapability};
 });
