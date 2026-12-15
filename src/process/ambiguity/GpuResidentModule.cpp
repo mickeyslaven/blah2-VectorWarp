@@ -80,6 +80,8 @@ static ResidentFrameConfig privateConfig(const resident::Config& c){
  v.reference.atscRemodulation=r.atscRemodulation;
  v.reference.atscRemodClutterUseRaw=r.atscRemodClutterUseRaw;
  v.reference.atscRemodClutterAuto=r.atscRemodClutterAuto;
+ v.reference.atscRemodClutterProbePhaseOffset=
+  conditioning::AtscClutterReferenceGuard::steadyPhaseOffsetForLane(c.coherent.sourceLane);
  v.reference.atscRemodBlankSyncs=r.atscRemodBlankSyncs;
  v.reference.atscRemodWhiten=r.atscRemodWhiten;
  v.reference.atscRemodWhiteningReg=r.atscRemodWhiteningReg;

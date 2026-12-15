@@ -36,6 +36,7 @@ struct ReferenceSpectrumConfig {
  bool atscRemodulation=false;
  bool atscRemodClutterUseRaw=false;
  bool atscRemodClutterAuto=false;
+ uint32_t atscRemodClutterProbePhaseOffset=0;
  bool atscRemodBlankSyncs=false;
  bool atscRemodWhiten=false;
  double atscRemodWhiteningReg=0.05;
@@ -448,7 +449,7 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  return result;
 }
 inline bool sameConfig(const ReferenceSpectrumConfig& a,const ReferenceSpectrumConfig& b){
- return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodClutterAuto==b.atscRemodClutterAuto&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
+ return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodClutterAuto==b.atscRemodClutterAuto&&a.atscRemodClutterProbePhaseOffset==b.atscRemodClutterProbePhaseOffset&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
  a.analysisInterval==b.analysisInterval&&a.powerIterations==b.powerIterations&&a.covarianceSmoothing==b.covarianceSmoothing&&
  a.diagonalLoading==b.diagonalLoading&&a.bandwidthHz==b.bandwidthHz&&a.centreHz==b.centreHz&&a.epoch==b.epoch;
 }

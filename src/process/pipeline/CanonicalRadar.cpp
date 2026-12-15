@@ -543,6 +543,12 @@ struct RadarBank::Context
     residentBudget = std::move(budget);
     portableBackendFactory = backendFactory;
     qualificationLaneIndex = laneIndex;
+    {
+      conditioning::AtscClutterReferenceGuard::Config guardCfg;
+      guardCfg.probePhaseOffsetCpis =
+        conditioning::AtscClutterReferenceGuard::steadyPhaseOffsetForLane(laneIndex, guardCfg.probeIntervalCpis);
+      clutterRefGuard = conditioning::AtscClutterReferenceGuard(guardCfg);
+    }
     residentRequired = requiresResidentProducts(config.advanced)||
       (fullResidentCanonical&&(config.accelerationMode=="gpu-resident"||bool(config.fixedPublicationSourceEpoch)))||
       (config.accelerationMode=="gpu-resident"&&config.residentProductTemplate.has_value());

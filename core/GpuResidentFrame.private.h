@@ -2192,6 +2192,9 @@ public:
    context_(*contextOwner_),deviceIngress_(bool(sourceContext)),canonical_(std::move(canonical)),
    optQueueEligible_(computeOptQueueEligible(config_,deviceIngress_,bool(canonical_))),
    sharedPool_(std::move(sharedPool)){
+  {conditioning::AtscClutterReferenceGuard::Config guardCfg;
+   guardCfg.probePhaseOffsetCpis=config_.reference.atscRemodClutterProbePhaseOffset;
+   clutterRefGuard_=conditioning::AtscClutterReferenceGuard(guardCfg);}
   const auto& g=config_.geometry;
   const uint64_t r=uint64_t(g.range)*g.doppler,m=uint64_t(g.doppler)*g.delays;
   const uint64_t ambiguityBytes=(r*(1+g.channels)+2*m*g.channels)*8;
