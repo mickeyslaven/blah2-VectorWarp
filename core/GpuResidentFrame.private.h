@@ -1990,40 +1990,41 @@ private:
  bool pendingGuardRemodApplied_=false,pendingGuardUsedRaw_=false,pendingGuardWantProbe_=false;
  std::optional<double> runClutterGuardProbe(bool primaryUsedRaw,bool diagnosticResidual){
   if(!work_->probeStatus||!work_->probeReadback)return std::nullopt;
-  const auto& g=config_.geometry;const uint32_t n=g.clutterSamples,groups=(n+127u)/128u;
+  const auto& g=config_.geometry;const uint32_t n=g.clutterSamples;
+  const uint32_t probeN=work_->clutter->shadowProbeSamples(),groups=(probeN+127u)/128u;
   const uint32_t survCh0=config_.surveillanceChannels.front(),refCh=config_.reference.referenceChannels.front();
   const uint32_t f32Flag=diagnosticResidual?1u:0u;
   int64_t rotation=int64_t(g.clutterDelayMin)%n;if(rotation<0)rotation+=n;
-  const bool multiBatch=g.channels>work_->capacity;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if(multiBatch){
+  // Always solve primary on the exact same 1-tile single-pass probe slice as alt
+  // so priCcr and altCcr are strictly symmetric and unbiased under channel drift.
+  {
    gpu_reference::CommandOwner pre(context_),post(context_);pre.allocate();post.allocate();
-   check(vkBeginCommandBuffer(pre.command,&bi),"probe multi pre");
+   check(vkBeginCommandBuffer(pre.command,&bi),"probe pri pre");
    vkCmdFillBuffer(pre.command,work_->probeStatus->handle,0,work_->probeStatus->bytes,0);barrier(pre.command);
-   if(diagnosticResidual){const VkBufferCopy cp{0,0,uint64_t(n)*8u};
+   if(diagnosticResidual){const VkBufferCopy cp{0,0,uint64_t(probeN)*8u};
     vkCmdCopyBuffer(pre.command,work_->referenceStage->atscRawF32Buffer().handle,work_->clutter->residentSurveillance().handle,1,&cp);}
-   else work_->probeCastSurv0->append(pre.command,{n,n,survCh0*n,0u,0});
-   barrier(pre.command);check(vkEndCommandBuffer(pre.command),"probe multi pre");
-   check(vkBeginCommandBuffer(post.command,&bi),"probe multi post");barrier(post.command);check(vkEndCommandBuffer(post.command),"probe multi post");
+   else work_->probeCastSurv0->append(pre.command,{probeN,n,survCh0*n,0u,0});
+   barrier(pre.command);check(vkEndCommandBuffer(pre.command),"probe pri pre");
+   check(vkBeginCommandBuffer(post.command,&bi),"probe pri post");barrier(post.command);check(vkEndCommandBuffer(post.command),"probe pri post");
    work_->clutter->runResidentShadowProbe(pre.command,post.command,*work_->probeStatus,24u,12u,true);
   }
   gpu_reference::CommandOwner beforeRef(context_),afterBatch(context_);beforeRef.allocate();afterBatch.allocate();
   check(vkBeginCommandBuffer(beforeRef.command,&bi),"probe alt before");
-  if(!multiBatch)vkCmdFillBuffer(beforeRef.command,work_->probeStatus->handle,0,work_->probeStatus->bytes,0);
   barrier(beforeRef.command);
-  work_->probeResidual->append(beforeRef.command,{n,n,survCh0*n,f32Flag|2u,0});computeBarrier(beforeRef.command);
+  work_->probeResidual->append(beforeRef.command,{probeN,n,survCh0*n,f32Flag|2u,0});computeBarrier(beforeRef.command);
   work_->probeEnergyReduce->append(beforeRef.command,{128u,groups,0u,0u,0});computeBarrier(beforeRef.command);
-  work_->probeResidual->append(beforeRef.command,{n,n,survCh0*n,f32Flag,0});computeBarrier(beforeRef.command);
+  work_->probeResidual->append(beforeRef.command,{probeN,n,survCh0*n,f32Flag,0});computeBarrier(beforeRef.command);
   work_->probeEnergyReduce->append(beforeRef.command,{128u,groups,1u,0u,0});computeBarrier(beforeRef.command);
-  if(primaryUsedRaw)work_->probeCastRemod->append(beforeRef.command,{n,n,0u,uint32_t(rotation),0});
-  else work_->probeCastRaw->append(beforeRef.command,{n,n,refCh*n,uint32_t(rotation),0});
-  if(diagnosticResidual){const VkBufferCopy cp{0,0,uint64_t(n)*8u};
+  if(primaryUsedRaw)work_->probeCastRemod->append(beforeRef.command,{probeN,n,0u,uint32_t(rotation),0});
+  else work_->probeCastRaw->append(beforeRef.command,{probeN,n,refCh*n,uint32_t(rotation),0});
+  if(diagnosticResidual){const VkBufferCopy cp{0,0,uint64_t(probeN)*8u};
    vkCmdCopyBuffer(beforeRef.command,work_->referenceStage->atscRawF32Buffer().handle,work_->clutter->residentSurveillance().handle,1,&cp);}
-  else work_->probeCastSurv0->append(beforeRef.command,{n,n,survCh0*n,0u,0});
+  else work_->probeCastSurv0->append(beforeRef.command,{probeN,n,survCh0*n,0u,0});
   barrier(beforeRef.command);check(vkEndCommandBuffer(beforeRef.command),"probe alt before");
   check(vkBeginCommandBuffer(afterBatch.command,&bi),"probe alt after");barrier(afterBatch.command);
-  work_->probeResidual->append(afterBatch.command,{n,n,survCh0*n,f32Flag,0});computeBarrier(afterBatch.command);
+  work_->probeResidual->append(afterBatch.command,{probeN,n,survCh0*n,f32Flag,0});computeBarrier(afterBatch.command);
   work_->probeEnergyReduce->append(afterBatch.command,{128u,groups,2u,0u,0});barrier(afterBatch.command);
   const VkBufferCopy rb{0,0,work_->probeStatus->bytes};
   vkCmdCopyBuffer(afterBatch.command,work_->probeStatus->handle,work_->probeReadback->handle,1,&rb);
