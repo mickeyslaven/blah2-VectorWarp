@@ -28369,6 +28369,134 @@
           4768
         ]
       }
+    },
+    {
+      "owner": "v0.1.57-stagger-atsc-auto-guard",
+      "purpose": "Phase-stagger per-lane steady-state AtscClutterReferenceGuard shadow probes by lane index so 5-lane ATSC auto-guard deployments never spike a single CPI in lockstep.",
+      "rejected_reuse": "Keeping cpisSinceProbe_=0 on every lane after startup causes all 5 wideband ATSC lanes to execute shadow ECA probes on the exact same 17th CPI, adding >110 ms lockstep bursts.",
+      "cleanup_plan": "Retain deterministic per-lane steady-state phase offset; zero ABI/wire change.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2463441,
+          2463883
+        ],
+        "context_characters:native-ambiguity": [
+          944234,
+          944373
+        ],
+        "context_characters:native-conditioning": [
+          321496,
+          321864
+        ],
+        "context_characters:native-pipeline": [
+          416851,
+          417154
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1082925,
+          1083293
+        ],
+        "context_characters:production": [
+          12169795,
+          12170941
+        ],
+        "context_characters:qualified-private-gpu": [
+          1524488,
+          1524824
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          405631,
+          405999
+        ],
+        "context_lines:build-integration/contracts": [
+          50103,
+          50111
+        ],
+        "context_lines:native-ambiguity": [
+          18282,
+          18284
+        ],
+        "context_lines:native-conditioning": [
+          7651,
+          7659
+        ],
+        "context_lines:native-pipeline": [
+          8004,
+          8010
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22510,
+          22518
+        ],
+        "context_lines:production": [
+          232792,
+          232812
+        ],
+        "context_lines:qualified-private-gpu": [
+          30571,
+          30575
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8440,
+          8448
+        ],
+        "context_tokens:build-integration/contracts": [
+          601268,
+          601329
+        ],
+        "context_tokens:native-ambiguity": [
+          254957,
+          254978
+        ],
+        "context_tokens:native-conditioning": [
+          82067,
+          82131
+        ],
+        "context_tokens:native-pipeline": [
+          83780,
+          83820
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          266053,
+          266117
+        ],
+        "context_tokens:production": [
+          3050765,
+          3050936
+        ],
+        "context_tokens:qualified-private-gpu": [
+          424364,
+          424410
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          109644,
+          109708
+        ],
+        "lines:core": [
+          30571,
+          30575
+        ],
+        "lines:src": [
+          103637,
+          103653
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          193240,
+          193458
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          308682,
+          308985
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3349,
+          3352
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5837,
+          5843
+        ]
+      }
     }
   ]
 }

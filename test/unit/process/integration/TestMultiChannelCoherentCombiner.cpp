@@ -4314,6 +4314,70 @@ TEST_CASE("AtscClutterReferenceGuard is strictly causal, applies hysteresis, and
       }
     }
   }
+
+  // (4) Multi-lane steady-state shadow probes are phase-staggered across lanes
+  //     so 5 concurrent ATSC auto-guard lanes never spike a single CPI in lockstep,
+  //     while lane 0 preserves exact single-lane cadence and reset() retains offset.
+  {
+    constexpr uint32_t kNumLanes = 5u;
+    std::vector<Guard> lanes;
+    lanes.reserve(kNumLanes);
+    for (uint32_t lane = 0; lane < kNumLanes; ++lane) {
+      Guard::Config cfg;
+      cfg.probePhaseOffsetCpis = Guard::steadyPhaseOffsetForLane(lane, cfg.probeIntervalCpis);
+      lanes.emplace_back(cfg);
+    }
+    REQUIRE(lanes[0].config().probePhaseOffsetCpis == 0u);
+    REQUIRE(lanes[1].config().probePhaseOffsetCpis == 3u);
+    REQUIRE(lanes[2].config().probePhaseOffsetCpis == 6u);
+    REQUIRE(lanes[3].config().probePhaseOffsetCpis == 9u);
+    REQUIRE(lanes[4].config().probePhaseOffsetCpis == 12u);
+
+    auto runStaggerCheck = [&]() {
+      std::vector<uint32_t> lane0Probes;
+      std::vector<uint32_t> steadyProbesPerLane(kNumLanes, 0u);
+      int lastSteadyProbeCpi = -100;
+      uint32_t maxConcurrentSteady = 0u;
+      for (uint32_t cpi = 0; cpi < 200u; ++cpi) {
+        uint32_t probingThisCpi = 0u;
+        for (uint32_t lane = 0; lane < kNumLanes; ++lane) {
+          if (lanes[lane].shouldProbeAfterCurrentCpi()) {
+            ++probingThisCpi;
+            if (lane == 0u) lane0Probes.push_back(cpi);
+            if (cpi >= 2u) ++steadyProbesPerLane[lane];
+            lanes[lane].observeProbe(0.5);
+          } else {
+            lanes[lane].advanceWithoutProbe();
+          }
+        }
+        if (cpi < 2u) {
+          REQUIRE(probingThisCpi == kNumLanes);
+        } else {
+          maxConcurrentSteady = std::max(maxConcurrentSteady, probingThisCpi);
+          if (probingThisCpi > 0u) {
+            if (lastSteadyProbeCpi >= 0) {
+              REQUIRE(int(cpi) - lastSteadyProbeCpi >= 3);
+            }
+            lastSteadyProbeCpi = int(cpi);
+          }
+        }
+      }
+      REQUIRE(maxConcurrentSteady == 1u);
+      REQUIRE(lane0Probes.size() >= 5u);
+      REQUIRE(lane0Probes[0] == 0u);
+      REQUIRE(lane0Probes[1] == 1u);
+      REQUIRE(lane0Probes[2] == 18u);
+      REQUIRE(lane0Probes[3] == 35u);
+      REQUIRE(lane0Probes[4] == 52u);
+      for (uint32_t lane = 0; lane < kNumLanes; ++lane) {
+        REQUIRE(steadyProbesPerLane[lane] >= 11u);
+      }
+    };
+
+    runStaggerCheck();
+    for (auto& g : lanes) g.reset();
+    runStaggerCheck();
+  }
 }
 
 TEST_CASE("Production RadarBank with 4x2_fsearch hybrid continuation and priorDepth=8 constructs and runs end-to-end",

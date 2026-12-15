@@ -25,8 +25,14 @@ public:
     uint32_t confirmProbes = 2u;
     uint32_t startupProbes = 2u;
     uint32_t probeIntervalCpis = 16u;
+    uint32_t probePhaseOffsetCpis = 0u;
     double emaAlpha = 0.5;
   };
+
+  static constexpr uint32_t steadyPhaseOffsetForLane(uint32_t laneIndex, uint32_t interval = 16u) noexcept
+  {
+    return interval > 0u ? ((laneIndex * 3u) % interval) : 0u;
+  }
 
   AtscClutterReferenceGuard() = default;
   explicit AtscClutterReferenceGuard(Config cfg) : config_(cfg) {}
@@ -67,8 +73,10 @@ public:
       ? (alpha * deltaCcrDb + (1.0 - alpha) * emaDeltaCcrDb_)
       : deltaCcrDb;
     hasEma_ = true;
-    cpisSinceProbe_ = 0u;
     ++totalProbes_;
+    cpisSinceProbe_ = (totalProbes_ == config_.startupProbes && config_.probeIntervalCpis > 0u)
+      ? (config_.probePhaseOffsetCpis % config_.probeIntervalCpis)
+      : 0u;
 
     const uint32_t confirmNeeded = std::max<uint32_t>(1u, config_.confirmProbes);
     if (!useRawNextCpi_)
