@@ -28497,6 +28497,66 @@
           5843
         ]
       }
+    },
+    {
+      "owner": "v0.1.57-fast-gpu-shadow-probe",
+      "purpose": "Run the GPU-resident ATSC clutter-guard shadow probe symmetrically on a 1-tile (~261k-sample) single-pass Wiener-Hopf slice for both primary and alternative references with throw-safe command-buffer recording, eliminating +40-70 ms probe CPI spikes with zero extra VRAM or ABI change.",
+      "rejected_reuse": "Invoking full double-pass iterative-refinement prepare_/batch_ over all 3.07M samples for a scalar 0.35 dB deltaCcrDb shadow probe added +40-70 ms on 5-lane GPUs, breaching the 500 ms CPI budget.",
+      "cleanup_plan": "Retain symmetric 1-tile single-pass shadow probe command buffers; zero extra GPU buffers.",
+      "changes": {
+        "context_characters:native-ambiguity/contracts": [
+          1352892,
+          1354980
+        ],
+        "context_characters:production": [
+          12170941,
+          12175832
+        ],
+        "context_characters:qualified-private-gpu": [
+          1524824,
+          1529715
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24534,
+          24576
+        ],
+        "context_lines:production": [
+          232812,
+          232891
+        ],
+        "context_lines:qualified-private-gpu": [
+          30575,
+          30654
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          335620,
+          336028
+        ],
+        "context_tokens:production": [
+          3050936,
+          3051859
+        ],
+        "context_tokens:qualified-private-gpu": [
+          424410,
+          425333
+        ],
+        "lines:core": [
+          30575,
+          30654
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          193458,
+          193551
+        ],
+        "oversized_lines:core/GpuNativeRefinement.private.h": [
+          1542,
+          1578
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3352,
+          3353
+        ]
+      }
     }
   ]
 }

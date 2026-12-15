@@ -1022,42 +1022,46 @@ class Refinement {
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
   }
-  void appendOverlapSave48(VkCommandBuffer command, bool baselinePass, uint32_t flag = 0u) {
-    weightsPack_->append(command, {fft_ * channels_, bins_, 0, 0, 0});
+  void appendOverlapSave48(VkCommandBuffer command, bool baselinePass, uint32_t flag = 0u, uint32_t sampleLimit = 0u) {
+    const bool limited = (sampleLimit >= bins_ && sampleLimit < samples_);
+    const uint32_t effSamples = limited ? sampleLimit : samples_;
+    const uint32_t effBlocks = (effSamples + hop_ - 1u) / hop_;
+    const uint32_t effChannels = limited ? 1u : channels_; // Shadow probe sets activeChannels = 1 (ch 0 only).
+    weightsPack_->append(command, {fft_ * effChannels, bins_, 0, 0, 0});
     computeBarrier(command);
-    appendAutoFft(command, channels_, -1);
+    appendAutoFft(command, effChannels, -1);
     computeToTransferBarrier(command);
-    VkBufferCopy wCopy{0, 0, uint64_t(channels_) * fft_ * 16};
+    VkBufferCopy wCopy{0, 0, uint64_t(effChannels) * fft_ * 16};
     vkCmdCopyBuffer(command, work_->handle, weights_->handle, 1, &wCopy);
     transferToComputeBarrier(command);
     // The reference is identical for every channel. Keep its spectrum in
     // the upper half of work_ while the inverse uses the lower half. The
     // two passes use autoScratch_ in between, so a single channel can
     // overwrite its spectrum and retain the full tile capacity.
-    const uint32_t tile = channels_ == 1u ? tileBlocks_ : tileBlocks_ / 2u;
-    const uint32_t transientOffset = channels_ == 1u ? 0u : tile * fft_;
+    const uint32_t tile = effChannels == 1u ? tileBlocks_ : tileBlocks_ / 2u;
+    const uint32_t transientOffset = effChannels == 1u ? 0u : tile * fft_;
     const uint32_t pass1Groups = ((fft_ == 4096u) ? 64u : 32u) / 16u;
     const uint32_t pass2Groups = ((fft_ == 1024u) ? 32u : 64u) / 16u;
-    for (uint32_t first = 0; first < blocks_; first += tile) {
-      const uint32_t valid = std::min(tile, blocks_ - first), start = first * hop_;
-      const uint32_t samplesValid = std::min(valid * hop_, samples_ - start);
+    for (uint32_t first = 0; first < effBlocks; first += tile) {
+      const uint32_t valid = std::min(tile, effBlocks - first), start = first * hop_;
+      const uint32_t samplesValid = std::min(valid * hop_, effSamples - start);
       const uint32_t referenceOffset = firCache_ ? first * fft_ : transientOffset;
       if (baselinePass || !firCache_) {
-        firReferencePass1_->append(command, {valid * pass1Groups * 128u, valid, start, bins_ - 1u, int32_t(samples_)});
+        firReferencePass1_->append(command, {valid * pass1Groups * 128u, valid, start, bins_ - 1u, int32_t(effSamples)});
         computeBarrier(command);
         auto& forward = firCache_ ? firCachePass2_ : autoFftPass2_;
         forward->append(command, {valid * pass2Groups * 128u, valid, referenceOffset, 0, -1});
         computeBarrier(command);
       }
-      for (uint32_t channel = 0; channel < channels_; ++channel) {
+      for (uint32_t channel = 0; channel < effChannels; ++channel) {
         firWeightedPass1_->append(command, {valid * pass1Groups * 128u, valid, channel, referenceOffset, 1});
         computeBarrier(command);
         autoFftPass2_->append(command, {valid * pass2Groups * 128u, valid, 0, 0, 1});
         computeBarrier(command);
         if (baselinePass)
-          residualFromWork_->append(command, {samplesValid, samples_, bins_, channel, int32_t(start)});
+          residualFromWork_->append(command, {samplesValid, effSamples, bins_, channel, int32_t(start)});
         else
-          mergeBaselineAndWork_->append(command, {samplesValid, samples_, bins_, channel | flag, int32_t(start)});
+          mergeBaselineAndWork_->append(command, {samplesValid, effSamples, bins_, channel | flag, int32_t(start)});
         computeBarrier(command);
       }
     }
@@ -1320,18 +1324,34 @@ public:
   uint32_t blocks() const { return blocks_; }
   uint32_t fft() const { return fft_; }
   uint32_t hop() const { return hop_; }
-  void appendAutoCorrelation(VkCommandBuffer command) {
+  void clearBatchStatusUploadedCmd(VkCommandBuffer command) noexcept {
+    if (batchStatusUploadedCmd_ == command) batchStatusUploadedCmd_ = VK_NULL_HANDLE;
+  }
+  uint32_t shadowProbeSamples() const {
     const uint32_t autoHop = fft_ / 2u;
-    const uint32_t autoBlocks = (samples_ + autoHop - 1u) / autoHop;
+    const uint32_t oneStepAuto = (tileBlocks_ > 1u ? (tileBlocks_ - 1u) : 1u) * autoHop;
+    const uint32_t oneTileFir = tileBlocks_ * hop_;
+    const uint32_t cap = std::min(oneStepAuto, oneTileFir);
+    const uint32_t aligned = (cap / autoHop) * autoHop;
+    if (aligned >= samples_ || aligned < std::max<uint32_t>(fft_, bins_ * 16u))
+      return samples_;
+    return aligned;
+  }
+  // Optional sampleLimit in [bins_, samples_) restricts work to a prefix slice
+  // for single-channel (activeChannels == 1, ch 0) shadow-probe solves.
+  void appendAutoCorrelation(VkCommandBuffer command, uint32_t sampleLimit = 0u) {
+    const uint32_t effSamples = (sampleLimit >= bins_ && sampleLimit < samples_) ? sampleLimit : samples_;
+    const uint32_t autoHop = fft_ / 2u;
+    const uint32_t autoBlocks = (effSamples + autoHop - 1u) / autoHop;
     vkCmdFillBuffer(command, autoSpec_->handle, 0, autoSpec_->bytes, 0);
     if(statusReadback_) vkCmdFillBuffer(command, status_->handle, 0, status_->bytes, 0);
     barrier(command);
-    if((samples_ % autoHop) == 0u && autoBlocks >= 1u) {
+    if((effSamples % autoHop) == 0u && autoBlocks >= 1u) {
       const uint32_t stepBatch = tileBlocks_ - 1u;
       for(uint32_t first=0; first<autoBlocks; first+=stepBatch) {
         const uint32_t valid = std::min(stepBatch, autoBlocks - first);
         const uint32_t batches = valid + 1u;
-        autoPackSingle_->append(command, {batches*fft_, samples_, autoHop, autoBlocks, int32_t(first)});
+        autoPackSingle_->append(command, {batches*fft_, effSamples, autoHop, autoBlocks, int32_t(first)});
         computeBarrier(command);
         appendAutoFft(command, batches, -1);
         autoAccumShift_->append(command, {fft_, valid, 0, 0, 0});
@@ -1342,7 +1362,7 @@ public:
       for(uint32_t first=0; first<autoBlocks; first+=pairBatch) {
         const uint32_t valid = std::min(pairBatch, autoBlocks - first);
         const uint32_t batches = 2u * valid;
-        autoPack_->append(command, {batches*fft_, samples_, autoHop, valid, int32_t(first)});
+        autoPack_->append(command, {batches*fft_, effSamples, autoHop, valid, int32_t(first)});
         computeBarrier(command);
         appendAutoFft(command, batches, -1);
         autoAccum_->append(command, {fft_, valid, 0, 0, 0});
@@ -1357,19 +1377,22 @@ public:
     autoCollect_->append(command, {bins_, 0, 0, 0, 0});
     computeBarrier(command);
   }
-  void appendReference(VkCommandBuffer command) {
-    if(cachePlan_ && packDirect_) {
+  void appendReference(VkCommandBuffer command, uint32_t sampleLimit = 0u) {
+    const bool limited = (sampleLimit >= bins_ && sampleLimit < samples_);
+    const uint32_t effSamples = limited ? sampleLimit : samples_;
+    const uint32_t effBlocks = (effSamples + hop_ - 1u) / hop_;
+    if(!limited && cachePlan_ && packDirect_) {
       packDirect_->append(command,{blocks_*fft_,samples_,bins_,hop_,0});
       computeBarrier(command);
       cachePlan_->append(command,-1);
       computeBarrier(command);
       return;
     }
-    for(uint32_t first=0;first<blocks_;first+=tileBlocks_) {
-      const uint32_t valid=std::min(tileBlocks_,blocks_-first);
-      const bool useTail=(valid<tileBlocks_) && bool(tailWorkPlan_);
+    for(uint32_t first=0;first<effBlocks;first+=tileBlocks_) {
+      const uint32_t valid=std::min(tileBlocks_,effBlocks-first);
+      const bool useTail=(!limited) && (valid<tileBlocks_) && bool(tailWorkPlan_);
       const uint32_t packBlocks=useTail?valid:tileBlocks_;
-      pack_->append(command,{packBlocks*fft_,samples_,bins_,hop_,int32_t(first)});
+      pack_->append(command,{packBlocks*fft_,effSamples,bins_,hop_,int32_t(first)});
       computeBarrier(command);
       (useTail?*tailWorkPlan_:*workPlan_).append(command,-1);
       computeToTransferBarrier(command);
@@ -1378,28 +1401,33 @@ public:
       transferToComputeBarrier(command);
     }
   }
-  void appendReferenceCirc(VkCommandBuffer command) {
-    firstCircPack_->append(command,{fft_,samples_,bins_,0,0});
+  void appendReferenceCirc(VkCommandBuffer command, uint32_t sampleLimit = 0u) {
+    const uint32_t effSamples = (sampleLimit >= bins_ && sampleLimit < samples_) ? sampleLimit : samples_;
+    firstCircPack_->append(command,{fft_,effSamples,bins_,0,0});
     computeBarrier(command);
     appendAutoFft(command, 1, -1);
     firstCircSave_->append(command,{fft_,0,0,0,0});
     computeBarrier(command);
   }
-  void appendCrossCorrelations(VkCommandBuffer command) {
+  void appendCrossCorrelations(VkCommandBuffer command, uint32_t sampleLimit = 0u) {
+    const bool limited = (sampleLimit >= bins_ && sampleLimit < samples_);
+    const uint32_t effSamples = limited ? sampleLimit : samples_;
+    const uint32_t effBlocks = (effSamples + hop_ - 1u) / hop_;
+    const uint32_t effChannels = limited ? 1u : channels_;
     computeToTransferBarrier(command);
     if(statusReadback_ && batchStatusUploadedCmd_!=command) {
       batchStatusUploadedCmd_=command;
       VkBufferCopy statusCopy{0, 0, status_->bytes};
       vkCmdCopyBuffer(command, statusReadback_->handle, status_->handle, 1, &statusCopy);
     }
-    vkCmdFillBuffer(command, autoScratch_->handle, 0, uint64_t(channels_) * fft_ * 16, 0);
+    vkCmdFillBuffer(command, autoScratch_->handle, 0, uint64_t(effChannels) * fft_ * 16, 0);
     transferToComputeBarrier(command);
-    for(uint32_t first=0; first<blocks_; first+=tileBlocks_) {
-      const uint32_t valid=std::min(tileBlocks_, blocks_-first);
-      const bool useTail=(valid<tileBlocks_) && bool(tailWorkPlan_);
+    for(uint32_t first=0; first<effBlocks; first+=tileBlocks_) {
+      const uint32_t valid=std::min(tileBlocks_, effBlocks-first);
+      const bool useTail=(!limited) && (valid<tileBlocks_) && bool(tailWorkPlan_);
       const uint32_t packBlocks=useTail?valid:tileBlocks_;
-      for(uint32_t ch=0; ch<channels_; ++ch) {
-        corrPack_->append(command, {packBlocks*fft_, samples_, bins_, ch, int32_t(first)});
+      for(uint32_t ch=0; ch<effChannels; ++ch) {
+        corrPack_->append(command, {packBlocks*fft_, effSamples, bins_, ch, int32_t(first)});
         computeBarrier(command);
         (useTail?*tailWorkPlan_:*workPlan_).append(command, -1);
         computeBarrier(command);
@@ -1408,15 +1436,16 @@ public:
       }
     }
     computeToTransferBarrier(command);
-    VkBufferCopy copy{0, 0, uint64_t(channels_) * fft_ * 16};
+    VkBufferCopy copy{0, 0, uint64_t(effChannels) * fft_ * 16};
     vkCmdCopyBuffer(command, autoScratch_->handle, work_->handle, 1, &copy);
     transferToComputeBarrier(command);
-    appendAutoFft(command, channels_, 1);
-    corrCollect_->append(command, {bins_*channels_, samples_, bins_, 0, 0});
+    appendAutoFft(command, effChannels, 1);
+    corrCollect_->append(command, {bins_*effChannels, effSamples, bins_, 0, 0});
     computeBarrier(command);
   }
-  void appendFactor(VkCommandBuffer command) {
-    factor_->append(command,{128,samples_,bins_,0,0});
+  void appendFactor(VkCommandBuffer command, uint32_t sampleLimit = 0u) {
+    const uint32_t effSamples = (sampleLimit >= bins_ && sampleLimit < samples_) ? sampleLimit : samples_;
+    factor_->append(command,{128,effSamples,bins_,0,0});
     computeBarrier(command);
     if(statusReadback_) {
       computeToTransferBarrier(command);
@@ -1424,21 +1453,24 @@ public:
       vkCmdCopyBuffer(command,status_->handle,statusReadback_->handle,1,&copy);
     }
   }
-  void appendSolve(VkCommandBuffer command,bool initial) {
+  void appendSolve(VkCommandBuffer command,bool initial, uint32_t sampleLimit = 0u) {
+    const bool limited = (sampleLimit >= bins_ && sampleLimit < samples_);
+    const uint32_t effSamples = limited ? sampleLimit : samples_;
+    const uint32_t effChannels = limited ? 1u : channels_;
     const uint32_t phase=initial?3u:4u;
-    solve_->append(command,{128*channels_,samples_,bins_,phase,0});
+    solve_->append(command,{128*effChannels,effSamples,bins_,phase,0});
     computeBarrier(command);
     if(toeplitz_) {
-      const uint32_t batches=1u+channels_;
-      circPack_->append(command,{batches*fft_,samples_,bins_,phase,0});
+      const uint32_t batches=1u+effChannels;
+      circPack_->append(command,{batches*fft_,effSamples,bins_,phase,0});
       computeBarrier(command);
       appendAutoFft(command, batches, -1);
-      circMul_->append(command,{channels_*fft_,0,0,0,0});
+      circMul_->append(command,{effChannels*fft_,0,0,0,0});
       computeBarrier(command);
       appendAutoFft(command, batches, 1);
-      circRes_->append(command,{bins_*channels_,samples_,bins_,phase,0});
+      circRes_->append(command,{bins_*effChannels,effSamples,bins_,phase,0});
       computeBarrier(command);
-      solveResReduce_->append(command,{128*channels_,samples_,bins_,phase,0});
+      solveResReduce_->append(command,{128*effChannels,effSamples,bins_,phase,0});
       computeBarrier(command);
     }
     if(initial) {
@@ -1447,18 +1479,22 @@ public:
       vkCmdCopyBuffer(command,solution_->handle,initial_->handle,1,&copy);
       barrier(command);
     } else {
-      cast_->append(command,{bins_*channels_,bins_,0,0,0});
+      cast_->append(command,{bins_*effChannels,bins_,0,0,0});
       computeBarrier(command);
     }
   }
-  void appendBaseline(VkCommandBuffer command) {
+  void appendBaseline(VkCommandBuffer command, uint32_t sampleLimit = 0u) {
+    const bool limited = (sampleLimit >= bins_ && sampleLimit < samples_);
+    const uint32_t effSamples = limited ? sampleLimit : samples_;
+    const uint32_t effBlocks = (effSamples + hop_ - 1u) / hop_;
+    const uint32_t effChannels = limited ? 1u : channels_;
     if(directFir_) {
-      for(uint32_t channel=0;channel<channels_;++channel)
-        residualDirect_->append(command,{samples_,samples_,bins_,channel,int32_t(blocks_)});
+      for(uint32_t channel=0;channel<effChannels;++channel)
+        residualDirect_->append(command,{effSamples,effSamples,bins_,channel,int32_t(effBlocks)});
       computeBarrier(command);
       return;
     }
-    appendOverlapSave48(command, true);
+    appendOverlapSave48(command, true, 0u, sampleLimit);
   }
   void appendResidual(VkCommandBuffer command) {
     computeBarrier(command);

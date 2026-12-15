@@ -675,10 +675,50 @@ class ClutterPipeline {
       for (auto& command : handles)
         context.quarantine.retireCommandBuffer(context.device, context.pool, command);
     }
-  } commands_;
+  } commands_, probeCommands_;
   // Destroy command buffers before their referenced GPU resources, even if
   // construction throws during an actual allocation-budget retry.
   VkCommandBuffer prepare_ = VK_NULL_HANDLE, batch_ = VK_NULL_HANDLE;
+  VkCommandBuffer probePrepare_ = VK_NULL_HANDLE, probeBatch_ = VK_NULL_HANDLE;
+  void ensureShadowProbeRecorded() {
+    if (probePrepare_ != VK_NULL_HANDLE && probeBatch_ != VK_NULL_HANDLE) return;
+    const uint32_t probeN = shadowProbeSamples();
+    CommandBuffers tmp(context_);
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool = context_.pool;
+    allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocation.commandBufferCount = 2;
+    check(vkAllocateCommandBuffers(context_.device, &allocation, tmp.handles), "clutter shadow probe command buffers");
+    VkCommandBuffer pp = tmp.handles[0], pb = tmp.handles[1];
+    try {
+      VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      check(vkBeginCommandBuffer(pp, &begin), "clutter shadow probe prepare recording");
+      barrier(pp);
+      native_->appendAutoCorrelation(pp, probeN);
+      native_->appendReference(pp, probeN);
+      native_->appendReferenceCirc(pp, probeN);
+      native_->appendFactor(pp, probeN);
+      check(vkEndCommandBuffer(pp), "clutter shadow probe prepare recording");
+      check(vkBeginCommandBuffer(pb, &begin), "clutter shadow probe batch recording");
+      barrier(pb);
+      native_->appendCrossCorrelations(pb, probeN);
+      native_->appendSolve(pb, true, probeN);
+      native_->appendBaseline(pb, probeN);
+      barrier(pb);
+      vkCmdFillBuffer(pb, estimate_->handle, 0, uint64_t(probeN) * 8u, 0);
+      barrier(pb);
+      check(vkEndCommandBuffer(pb), "clutter shadow probe batch recording");
+    } catch (...) {
+      native_->clearBatchStatusUploadedCmd(pb);
+      throw;
+    }
+    probeCommands_.handles[0] = tmp.handles[0];
+    probeCommands_.handles[1] = tmp.handles[1];
+    tmp.handles[0] = VK_NULL_HANDLE;
+    tmp.handles[1] = VK_NULL_HANDLE;
+    probePrepare_ = pp;
+    probeBatch_ = pb;
+  }
   void factorReference() = delete;
   void solveWeights() = delete;
   void submitCommands(const VkCommandBuffer* commands,uint32_t count,const char* phase) {
@@ -787,7 +827,7 @@ public:
   ClutterPipeline(Context& context, const GpuGeometry& g,
       bool allowDirect, bool forceDirect, bool resident = false,bool deferred=false,bool separateBaseline=false)
     : context_(context), samples_(g.clutterSamples), bins_(g.clutterBins),
-      channels_(g.channels), resident_(resident), commands_(context) {
+      channels_(g.channels), resident_(resident), commands_(context), probeCommands_(context) {
     const uint64_t n = samples_, nc = uint64_t(samples_) * channels_;
     const uint64_t l = filterLength(g), lc = l * channels_;
     const auto& limit = context.candidate.properties.limits;
@@ -1103,9 +1143,11 @@ public:
     requireResident();
     return prepareFrame(nullptr, samples_);
   }
+  uint32_t shadowProbeSamples() const { return native_ ? native_->shadowProbeSamples() : samples_; }
   void runResidentShadowProbe(VkCommandBuffer beforeRef, VkCommandBuffer afterBatch,
       Buffer& errDst, uint64_t prepErrOff, uint64_t batchErrOff, bool runPrepare = true) {
     requireResident();
+    ensureShadowProbeRecorded();
     auto& status = native_->statusBuffer();
     CommandBuffers preBuf(context_), postBuf(context_);
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -1130,7 +1172,7 @@ public:
       barrier(preBuf.handles[0]);
       check(vkEndCommandBuffer(preBuf.handles[0]), "shadow probe ref reset");
       seq.push_back(preBuf.handles[0]);
-      seq.push_back(prepare_);
+      seq.push_back(probePrepare_);
     }
     check(vkBeginCommandBuffer(mid, &bi), "shadow probe batch reset");
     barrier(mid);
@@ -1152,7 +1194,7 @@ public:
     barrier(postBuf.handles[0]);
     check(vkEndCommandBuffer(postBuf.handles[0]), "shadow probe batch err copy");
     seq.push_back(mid);
-    seq.push_back(batch_);
+    seq.push_back(probeBatch_);
     seq.push_back(postBuf.handles[0]);
     if (afterBatch != VK_NULL_HANDLE) seq.push_back(afterBatch);
     submitCommands(seq.data(), uint32_t(seq.size()), "resident clutter shadow probe");
