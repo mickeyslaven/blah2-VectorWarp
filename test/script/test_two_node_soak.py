@@ -600,16 +600,16 @@ class SoakEvaluation(unittest.TestCase):
         stat = status()
         stat.update(
             radar="degraded",
-            degradationReasons=["WTAE-RF27 sustained 30 candidates for 2 operational tracks."],
+            degradationReasons=["primary sustained 30 candidates for 2 operational tracks."],
             rfInputQuality={"safe": True},
-            laneHealth=[{"id": "WTAE-RF27", "healthState": "nominal", "hasLastCpi": True, "lastAccepted": True}],
+            laneHealth=[{"id": "primary", "healthState": "nominal", "hasLastCpi": True, "lastAccepted": True}],
             featureDiagnostics={
                 "recording": {"active": False, "requested": False, "errorPresent": False},
                 "evidenceStatistics": {"status": "healthy"},
                 "trackingPerformance": {
                     "status": "degraded",
-                    "reasons": ["WTAE-RF27 sustained 30 candidates for 2 operational tracks."],
-                    "channels": [{"channel": "WTAE-RF27", "excessive": True,
+                    "reasons": ["primary sustained 30 candidates for 2 operational tracks."],
+                    "channels": [{"channel": "primary", "excessive": True,
                         "input": {"status": "healthy", "rejected": 0},
                         "candidateBurden": {"status": "degraded", "excessive": True}}],
                 },
