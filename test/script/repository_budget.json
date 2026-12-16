@@ -28560,10 +28560,14 @@
     },
     {
       "owner": "Capture storage, processing threads, native conditioning, resident pipeline, timing, federation and operational acceptance",
-      "purpose": "Release surplus capture blocks on the existing helper after a queue burst. Check limited overlap-save spans, the shared allocation ceiling and serial override. Anchor automatic clutter probes to accepted inputs across raw fallback. Share one CPU budget across concurrent coherent finalization and ATSC decoding, bound worker completion and Reed-Solomon work, overlap independent imports and carry cumulative cycle overruns with replay publication identities and measured source support.",
+      "purpose": "Release surplus capture blocks on the existing helper after a queue burst. Link embedded Vulkan tests to the common CPU scheduler. Check limited overlap-save spans, the shared allocation ceiling and serial override. Anchor automatic clutter probes to accepted inputs across raw fallback. Share one CPU budget across concurrent coherent finalization and ATSC decoding, bound worker completion and Reed-Solomon work, overlap independent imports and carry cumulative cycle overruns with replay publication identities and measured source support.",
       "rejected_reuse": "The pool retained the full peak queue and synchronous frees could stall the producer. An interval measured since the last comparison loses lane phase on unavailable input. Separate executor limits can oversubscribe the process mask, and the fixed worker barrier waits for idle threads. A sampled CPI and a lifetime high-water mark cannot distinguish a fresh miss below a warm-up spike. Reuse the CPU quota helper, lane executor and existing timing publication.",
       "cleanup_plan": "Keep reserve allocation and retirement on the same worker. Keep one CPU policy and one cycle accumulator. Remove replay sidecar accounting once the native ledger exposes matching submitted and returned publication identifiers. Recheck contract sizes on consolidation.",
       "changes": {
+        "context_characters:build-integration": [
+          135560,
+          135669
+        ],
         "context_characters:build-integration/contracts": [
           2463883,
           2466467
@@ -28610,7 +28614,7 @@
         ],
         "context_characters:production": [
           12175832,
-          12180522
+          12180631
         ],
         "context_characters:qualified-private-gpu": [
           1529715,
@@ -28635,6 +28639,10 @@
         "context_imports:qualified-private-gpu": [
           35,
           36
+        ],
+        "context_lines:build-integration": [
+          2408,
+          2410
         ],
         "context_lines:build-integration/contracts": [
           50111,
@@ -28682,7 +28690,7 @@
         ],
         "context_lines:production": [
           232891,
-          232973
+          232975
         ],
         "context_lines:qualified-private-gpu": [
           30654,
@@ -28695,6 +28703,10 @@
         "context_lines:runtime-api": [
           13572,
           13584
+        ],
+        "context_tokens:build-integration": [
+          21139,
+          21154
         ],
         "context_tokens:build-integration/contracts": [
           601329,
@@ -28742,7 +28754,7 @@
         ],
         "context_tokens:production": [
           3051859,
-          3052704
+          3052719
         ],
         "context_tokens:qualified-private-gpu": [
           425333,
@@ -28759,6 +28771,10 @@
         "lines:api": [
           35132,
           35144
+        ],
+        "lines:cmake": [
+          1594,
+          1596
         ],
         "lines:core": [
           30654,

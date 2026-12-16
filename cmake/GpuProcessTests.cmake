@@ -395,7 +395,9 @@ if(TARGET blah2GpuResidentVulkan)
       ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity)
     target_include_directories(test${name} SYSTEM PRIVATE
       ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
-    target_link_libraries(test${name} PRIVATE ${ARGN} blah2Atsc8VsbCodec blah2RapidJson Vulkan::Vulkan
+    # The embedded resident backend uses the common CPU allowance for ATSC workers.
+    target_link_libraries(test${name} PRIVATE ${ARGN} blah2FixedExecutor
+      blah2Atsc8VsbCodec blah2RapidJson Vulkan::Vulkan
       glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits Threads::Threads)
   endfunction()
   # Explicitly invoked only: this small numerical test requires a physical GPU.
