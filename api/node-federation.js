@@ -493,6 +493,15 @@ function compactNodeStatistics(entry, status, timing, scorecard, associationPass
     statistics_window: associationPasses?.statistics_window || null,
     timing_policy: associationPasses?.timing_policy || scorecard?.timing_policy || null,
     tracking_status: tracking.status || 'unknown',
+    // Preserve the failed lane on the same status read as the aggregate verdict.
+    // Input faults and candidate pressure are independent reasons for rejection.
+    tracking_failures: (Array.isArray(tracking.channels) ? tracking.channels : [])
+      .filter(lane => lane?.excessive === true).map(lane => ({
+        channel: lane.channel, timestamp: lane.latest?.timestamp ?? null, samples: lane.samples,
+        input: lane.input?.status, rejected: lane.input?.rejected,
+        burden: lane.candidateBurden?.status, candidates: lane.rollingMedian?.candidates,
+        operational: lane.rollingMedian?.operational
+      })),
     evidence_status: evidence.status || 'unknown',
     evidence_errors: (evidence.channels || []).flatMap(channel => channel.errors || []),
     ...(scorecard?.measured_track_basis === undefined ? {} :
@@ -500,6 +509,10 @@ function compactNodeStatistics(entry, status, timing, scorecard, associationPass
     channels: channels.map(row => ({...row,
       node: entry.id, key: `${entry.id}:${row.id}`})), association, passes,
     timing: {cpi_ms: Number(timing?.cpi) || null,
+      cycle_anchor_ns: capture ? timing.cycleEvidence.anchorMonoNs : null,
+      completed_cycles: timing?.processingCycle?.processing?.samples ?? null,
+      completed_timestamp_ms: timing?.processingCycle?.lastCompletedTimestamp ?? null,
+      cycles_over_500_ms: timing?.processingCycle?.processingOver500Ms ?? null,
       maximum_completed_cycle_ms: timing?.processingCycle?.processing?.maximumMs ?? null,
       maximum_completion_interval_ms: timing?.processingCycle?.completion_interval?.maximumMs ?? null,
       cadence_ms: cadenceMs,

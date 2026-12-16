@@ -107,6 +107,9 @@ void Timing::complete_processing_cycle(CycleClock::time_point end) noexcept
   processingCycleMetrics[2].observe(milliseconds(pendingCycle[3], pendingCycle[2]));
   processingCycleMetrics[3].observe(milliseconds(end, pendingCycle[3]));
   processingCycleMetrics[4].observe(milliseconds(end, pendingCycle[0]));
+  // Count before presentation rounding. A lifetime maximum cannot distinguish
+  // an old warm-up overrun from a smaller overrun between two observations.
+  if (end - pendingCycle[0] > std::chrono::milliseconds(500)) ++processingOver500Ms;
   if (havePreviousCycleEnd)
     processingCycleMetrics[5].observe(milliseconds(end, previousCycleEnd));
   previousCycleEnd = end; havePreviousCycleEnd = true;
@@ -189,6 +192,7 @@ std::string Timing::to_json(bool evidenceOnly)
   if (processingCycleMetrics[4].samples) {
     rapidjson::Value cycles(rapidjson::kObjectType);
     cycles.AddMember("scope", "completed_multi_consumer_cycles", allocator);
+    cycles.AddMember("processingOver500Ms", processingOver500Ms, allocator);
     cycles.AddMember("lastCompletedNCpi", completedCycleNCpi, allocator);
     cycles.AddMember("lastCompletedTimestamp", completedCycleTimestamp, allocator);
     // No stage summation: completion_interval includes capture waits, while

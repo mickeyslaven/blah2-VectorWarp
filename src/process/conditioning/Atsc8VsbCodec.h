@@ -67,7 +67,7 @@ private:
   uint16_t lfsr_ = 0xF180u;
 };
 
-// A/53 Part 2 Shortened Reed-Solomon RS(207,187, t=10) over GF(2^8), p(x)=0x11D, roots alpha^1..alpha^20.
+// A/53 Part 2 Shortened Reed-Solomon RS(207,187, t=10) over GF(2^8), p(x)=0x11D, roots alpha^0..alpha^19.
 class AtscReedSolomon {
 public:
   AtscReedSolomon();
@@ -78,6 +78,8 @@ public:
   bool verify(const uint8_t codeword[kAtscRsCodewordBytes]) const;
 
 private:
+  using Syndromes = std::array<uint8_t, kAtscRsParityBytes>;
+  Syndromes syndromes(const uint8_t* codeword) const;
   uint8_t gfMul(uint8_t a, uint8_t b) const;
   uint8_t gfDiv(uint8_t a, uint8_t b) const;
   uint8_t gfInv(uint8_t a) const;
@@ -85,7 +87,7 @@ private:
   std::array<uint8_t, 512> exp_{};
   std::array<uint8_t, 256> log_{};
   std::array<uint8_t, kAtscRsParityBytes + 1> gen_{}; // gen_[0] = coeff of x^20 = 1
-  std::array<std::array<uint8_t, 256>, kAtscRsParityBytes> mulAlpha_{}; // L1-cached fast syndrome LUT
+  std::array<std::array<uint8_t, 256>, kAtscRsParityBytes> mulAlpha_{}; // multiplication by successive powers of alpha
 };
 
 // A/53 Part 2 52-branch convolutional byte interleaver (B=52, M=4).

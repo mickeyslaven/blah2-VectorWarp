@@ -522,6 +522,24 @@ Detection temporalDetection(uint64_t epoch, uint64_t newest, uint8_t depth)
 }
 }
 
+TEST_CASE("Four independent returns confirm across eight evidence-bearing misses",
+          "[tracker][temporal][birth]")
+{
+  Tracker tracker(4, 25, 10, .5, 24, 50, .55, 7, true);
+  tracker.configureMaximumEvidenceDepth(8);
+  // Integration depth bounds shared source samples. The configured deletion
+  // interval independently permits a longer gap between physical returns.
+  for (uint64_t sequence = 1; sequence <= 12; ++sequence) {
+    const bool hit = sequence == 1 || sequence >= 10;
+    Detection input = hit ? Detection(100, 0, 15) : Detection(1100, -500, 0);
+    input.set_evidence({sourceEvidence(1, sequence, 1)});
+    const auto tracks = tracker.process(&input, sequence * 500);
+    REQUIRE(tracks->get_n() == 1);
+    CHECK(tracks->get_nState("ACTIVE") == (sequence == 12 ? 1 : 0));
+    if (sequence == 12) CHECK(tracks->get_nAssociated(0) == 4);
+  }
+}
+
 TEST_CASE("Deep temporal products require accumulated support for weak births", "[tracker][temporal][birth]")
 {
   CHECK_FALSE(tracker_weak_birth::weakBirthSupportEligible(6.99, 8, 2));

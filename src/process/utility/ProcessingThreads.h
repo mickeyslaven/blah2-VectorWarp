@@ -14,6 +14,9 @@ struct ProcessingThreads {
 };
 
 std::size_t available_cpu_threads();
+// Includes the caller. A shared-source worker runs one remodulator at a time.
+unsigned atsc_remod_workers(std::size_t availableCpus) noexcept;
+std::size_t coherent_finalize_workers(std::size_t availableCpus, bool overlapRemod);
 ProcessingThreads choose_processing_threads(std::size_t paths,
   std::size_t configuredWorkers, std::size_t configuredFft,
   std::size_t availableCpus);

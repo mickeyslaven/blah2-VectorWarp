@@ -2097,7 +2097,8 @@ struct RadarBank::Context
         process_borrowed_ambiguity(
           ambiguityReference == selectedReference ? nullptr : ambiguityReference);
       }) : std::function<void()>{}, nullptr, prepareAmbiguityReference);
-    if (accepted && remodApplied && autoClutterGuard && config.stages.clutter) {
+    if (accepted && autoClutterGuard && config.stages.clutter) {
+      std::optional<double> probeDelta;
       if (savedShadowSurv && clutterMetrics.available && ch0PreEnergy > 1e-30 && shadowSurv) {
         if (!shadowClutterProbe) {
           shadowClutterProbe = std::make_unique<WienerHopf>(
@@ -2118,11 +2119,14 @@ struct RadarBank::Context
             const double deltaCcrDb = useRawClutter
               ? (altMetrics.ccrDb - primaryMetrics.ccrDb)
               : (primaryMetrics.ccrDb - altMetrics.ccrDb);
-            lastClutterDeltaCcrDb = deltaCcrDb;
-            clutterRefGuard.observeProbe(deltaCcrDb);
+            if (std::isfinite(deltaCcrDb)) probeDelta = deltaCcrDb;
           }
         }
-      } else if (!savedShadowSurv) {
+      }
+      if (probeDelta) {
+        lastClutterDeltaCcrDb = *probeDelta;
+        clutterRefGuard.observeProbe(*probeDelta);
+      } else {
         clutterRefGuard.advanceWithoutProbe();
       }
     }
@@ -2225,6 +2229,19 @@ struct RadarBank::Context
     if (model.rows() != shape.doppler || model.cols() != shape.delays ||
         !output.maps.data || output.maps.size != cells * shape.channels)
       throw std::runtime_error("Resident channel map geometry differs");
+    auto importFusion = [&] {
+      const bool fuseMetrics = !nativeObserver && !qualificationObserver;
+      if (output.fusedReal.data) {
+        residentFused = resident::importFusedRealMap(
+          model, output.fusedReal, fuseMetrics ? &residentFusedMetricsReady : nullptr,
+          traceImport ? &fusedTiming : nullptr, tiledImport);
+      } else {
+        residentFused = resident::importFusedMap(
+          model, output.fused, fuseMetrics ? &residentFusedMetricsReady : nullptr,
+          traceImport ? &fusedTiming : nullptr, tiledImport);
+      }
+    };
+    std::future<void> pendingFusion;
     // The single-channel temporal consumer can take the finished map directly.
     // Keep distinct mutable channel storage for observers and host fusion.
     const uint64_t tPhase0Ns = traceImport ? vw_trace::nowNs() : 0u;
@@ -2232,15 +2249,23 @@ struct RadarBank::Context
         !qualificationObserver && !config.advanced.residentDiagnostics &&
         !config.advanced.bearingManifoldRecorder && (config.advanced.coherentIntegration.enabled ||
                                                     config.multiChannelCoherent.enabled)) {
-      readbackInputBytes += cells * sizeof(std::complex<float>);
-      if (compactHistoryEnabled && !fullResidentCanonical &&
-          config.multiChannelCoherent.enabled && !config.advanced.coherentIntegration.enabled) {
-        compactPhase = resident::importCompactPhaseMap(model, output.maps, tiledImport);
-        timing.mapImportBytes = cells * sizeof(std::complex<float>);
-        expandedDestBytes += cells * sizeof(std::complex<float>);
-      } else {
-        phase = resident::importPhaseMap(model, output.maps, tiledImport);
-        expandedDestBytes += cells * sizeof(std::complex<double>);
+      // Independent, immutable views of one prepared transaction. Use the
+      // existing lane executor, and join before either view can be released.
+      pendingFusion = stages->executor().submit(importFusion);
+      try {
+        readbackInputBytes += cells * sizeof(std::complex<float>);
+        if (compactHistoryEnabled && !fullResidentCanonical &&
+            config.multiChannelCoherent.enabled && !config.advanced.coherentIntegration.enabled) {
+          compactPhase = resident::importCompactPhaseMap(model, output.maps, tiledImport);
+          timing.mapImportBytes = cells * sizeof(std::complex<float>);
+          expandedDestBytes += cells * sizeof(std::complex<float>);
+        } else {
+          phase = resident::importPhaseMap(model, output.maps, tiledImport);
+          expandedDestBytes += cells * sizeof(std::complex<double>);
+        }
+      } catch (...) {
+        pendingFusion.wait();
+        throw;
       }
     } else if (importChannels) {
       readbackInputBytes += cells * shape.channels * sizeof(std::complex<float>);
@@ -2270,23 +2295,13 @@ struct RadarBank::Context
         shape.channels, shape.doppler, shape.delays,
         output.maps.data, output.maps.size, channelMaps);
     }
+    if (pendingFusion.valid()) pendingFusion.get();
+    else if (fusedProduct) importFusion();
     if (fusedProduct) {
-      const bool fuseMetrics = !nativeObserver && !qualificationObserver;
-      if (output.fusedReal.data) {
-        readbackInputBytes += cells * sizeof(double);
-        expandedDestBytes += cells * sizeof(std::complex<double>);
-        residentFused = resident::importFusedRealMap(
-          model, output.fusedReal, fuseMetrics ? &residentFusedMetricsReady : nullptr,
-          traceImport ? &fusedTiming : nullptr, tiledImport);
-        timing.mapImportBytes += cells * sizeof(double);
-      } else {
-        readbackInputBytes += cells * sizeof(std::complex<double>);
-        expandedDestBytes += cells * sizeof(std::complex<double>);
-        residentFused = resident::importFusedMap(
-          model, output.fused, fuseMetrics ? &residentFusedMetricsReady : nullptr,
-          traceImport ? &fusedTiming : nullptr, tiledImport);
-        timing.mapImportBytes += cells * sizeof(std::complex<double>);
-      }
+      const auto bytes = cells * (output.fusedReal.data ? sizeof(double) : sizeof(std::complex<double>));
+      readbackInputBytes += bytes;
+      expandedDestBytes += cells * sizeof(std::complex<double>);
+      timing.mapImportBytes += bytes;
     }
     timing.mapImportMs += elapsedMs(importStart);
     if (traceImport) {
@@ -3994,8 +4009,13 @@ RadarBank::RadarBank(uint32_t captureRateHz,
   executor_ = std::make_unique<utility::FixedExecutor>(outerWorkers);
   productExecutor_ = std::make_unique<utility::FixedExecutor>(outerWorkers);
   if (multiChannelInputEligible && !mcGroups.empty()) {
-    const std::size_t mccWorkers = std::max<std::size_t>(
-      1u, std::min<std::size_t>(std::max<std::size_t>(1u, available - 1u), 8u));
+    const bool overlapsRemod = config_.sharedCaptureSource &&
+      config_.multiChannelCoherent.causalContinuationHybrid &&
+      std::any_of(contexts_.begin(), contexts_.end(), [](const auto& lane) {
+        const auto& cfg = lane->residentConfiguration;
+        return cfg && cfg->coherent.deviceSource && cfg->reference.hasAtscConditioning();
+      });
+    const auto mccWorkers = coherent_finalize_workers(available, overlapsRemod);
     mccExecutor_ = std::make_unique<utility::FixedExecutor>(mccWorkers);
   }
   for (auto& context : contexts_) {

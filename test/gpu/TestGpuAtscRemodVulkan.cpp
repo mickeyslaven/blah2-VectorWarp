@@ -10,6 +10,7 @@
 #include "process/conditioning/Atsc8VsbCodec.h"
 #include "process/conditioning/AtscFullRemodulator.h"
 
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -902,10 +903,35 @@ void main() {
   std::cout << "[PASS] Direct GPU Certified Viterbi kernel suite passed with ZERO mismatches!\n";
 }
 
+void testWorkerPool() {
+  using Pool = blah2::AtscRemodStage::WorkerPool;
+  for (unsigned width : {1u, 2u, 5u, 6u}) {
+    Pool pool(width);
+    for (unsigned pass = 0; pass < 100; ++pass) {
+      for (unsigned n : {0u, 1u, 2u, 24u, 3u, 12u}) {
+        std::array<std::atomic<unsigned>, 24> seen{};
+        pool.parallelFor(n, [&](unsigned i) { ++seen.at(i); });
+        for (unsigned i = 0; i < seen.size(); ++i)
+          require(seen[i] == (i < n ? 1u : 0u), "worker batch lost or repeated a task");
+      }
+    }
+    bool caught = false;
+    try {
+      pool.parallelFor(24, [](unsigned i) { if (i == 2) throw std::range_error("test"); });
+    } catch (const std::range_error&) { caught = true; }
+    require(caught, "worker error was lost");
+    std::atomic<unsigned> count{0};
+    pool.parallelFor(8, [&](unsigned) { ++count; });
+    require(count == 8, "worker pool failed to recover after a task error");
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
   try {
+    testWorkerPool();
+    if (argc == 2 && std::string(argv[1]) == "--workers-only") return 0;
     bool softwareOnly = false;
     bool skip500ms = false;
     for (int i = 1; i < argc; ++i) {
@@ -1007,6 +1033,22 @@ int main(int argc, char** argv) {
       const auto gpuClutt = downloadBuffer(ctx, gpuStage.clutterOutputBuffer(), nSamples);
       const auto gpuAmbig = downloadBuffer(ctx, gpuStage.ambiguityOutputBuffer(), nSamples);
       const auto stateWords = downloadState(ctx, gpuStage.stateBuffer());
+      // A second operation must not corrupt a recorded command before its fence.
+      if (::blah2::shippingOptEnabled("VW_OPT_ATSC_DEFER_FINAL", true)) {
+        blah2::AtscRemodStage deferred(ctx, rawDev, nSamples, cfg);
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        require(deferred.execute(true, false, &cmd).applied && cmd, "missing deferred command");
+        const auto original = cmd;
+        bool resetRejected = false, executeRejected = false;
+        try { deferred.reset(); } catch (const std::logic_error&) { resetRejected = true; }
+        try { deferred.execute(true, false, &cmd); } catch (const std::logic_error&) { executeRejected = true; }
+        require(resetRejected && executeRejected && cmd == original, "pending command overwritten");
+        deferred.cancelDeferredSubmit();
+        deferred.reset();
+        require(deferred.execute().applied, "cancelled stage could not resume");
+        require(downloadBuffer(ctx, deferred.ambiguityOutputBuffer(), nSamples) == gpuAmbig,
+                "cancel/reset changed remodulation");
+      }
 
       const double corrClutt = complexCorrelation(gpuClutt, cpuClutt, 1024u);
       const double corrAmbig = complexCorrelation(gpuAmbig, cpuAmbig, 1024u);

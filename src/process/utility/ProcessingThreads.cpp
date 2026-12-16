@@ -110,6 +110,19 @@ std::size_t available_cpu_threads() {
   return cpus;
 }
 
+unsigned atsc_remod_workers(std::size_t availableCpus) noexcept {
+  if (availableCpus < 2) return 1;
+  return static_cast<unsigned>(std::clamp<std::size_t>(availableCpus / 2, 2, 6));
+}
+
+std::size_t coherent_finalize_workers(std::size_t availableCpus, bool overlapRemod) {
+  // All groups share one flat executor. Reserve capacity for the concurrent
+  // remodulator and leave one logical CPU for capture whenever possible.
+  if (overlapRemod)
+    return cap_temporal_threads_for_overlap(8, 1, atsc_remod_workers(availableCpus), availableCpus);
+  return cap_fft_threads_for_lanes(8, 1, availableCpus);
+}
+
 ProcessingThreads choose_processing_threads(std::size_t paths,
     std::size_t configuredWorkers, std::size_t configuredFft, std::size_t availableCpus) {
   if (paths == 0 || configuredWorkers > 8 || configuredFft > 256)

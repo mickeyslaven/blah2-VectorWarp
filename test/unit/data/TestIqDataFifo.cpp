@@ -480,6 +480,41 @@ struct RetireGate {
 
 void deterministic_reserve_contracts() {
   using Pool=FloatCaptureBlockPool;
+  // Fill the configured backlog twice. Draining a burst must return storage
+  // without making a producer wait behind a large free or losing held data.
+  {
+    RetireGate retirement;
+    Pool pool(8, 96, 2);
+    FloatCaptureBlockPoolTestAccess::retirer(pool, RetireGate::retire, &retirement);
+    pool.prepare_reserve();
+    const auto bound = pool.stats().limit;
+    for (unsigned burst = 0; burst < 2; ++burst) {
+      std::vector<Pool::Buffer> blocks;
+      for (std::size_t i = 0; i < bound; ++i) blocks.push_back(pool.acquire());
+      blocks.back()[0] = {12.f, -34.f};
+      for (std::size_t i = 0; i + 1 < bound; ++i) pool.recycle(std::move(blocks[i]));
+      retirement.wait(1 + burst * unsigned(bound - 4));
+      auto take = std::async(std::launch::async, [&] { return pool.acquire(); });
+      if (take.wait_for(std::chrono::seconds(5)) != std::future_status::ready) std::abort();
+      auto borrowed = take.get();
+      require(pool.stats().allocated == bound && pool.reserve_stats().pending == 1 &&
+        borrowed.size() == 8, "Surplus retirement lost its charge or blocked a producer");
+      pool.recycle(std::move(borrowed));
+      for (std::size_t i = 0; i < bound - 5; ++i) retirement.release();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (pool.stats().allocated != 5 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+      require(pool.stats().allocated == 5 && pool.reserve_stats().available == 4 &&
+        !pool.reserve_stats().pending && blocks.back()[0] == Pool::Sample(12.f, -34.f),
+        "Drained capture backlog stayed resident or altered an outstanding sample");
+      pool.recycle(std::move(blocks.back()));
+      retirement.release();
+      const auto drained = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (pool.stats().allocated != 4 && std::chrono::steady_clock::now() < drained)
+        std::this_thread::yield();
+      require(pool.stats().allocated == 4, "Pool did not return the final burst allocation");
+    }
+  }
   // limit=4, warm=2+1: the helper owns the last slot and acquire must wait
   // rather than exhaust or allocate a fifth block.
   {

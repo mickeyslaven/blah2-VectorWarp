@@ -1987,7 +1987,7 @@ private:
  gpu_host::Frame hostTiming_;
  conditioning::AtscClutterReferenceGuard clutterRefGuard_{};
  std::optional<conditioning::AtscClutterReferenceGuard> stagedClutterGuard_;
- bool pendingGuardRemodApplied_=false,pendingGuardUsedRaw_=false,pendingGuardWantProbe_=false;
+ bool pendingGuardUsedRaw_=false,pendingGuardWantProbe_=false;
  std::optional<double> runClutterGuardProbe(bool primaryUsedRaw,bool diagnosticResidual){
   if(!work_->probeStatus||!work_->probeReadback)return std::nullopt;
   const auto& g=config_.geometry;const uint32_t n=g.clutterSamples;
@@ -2046,13 +2046,10 @@ private:
   if(!config_.reference.atscRemodClutterAuto)return;
   auto nextGuard=clutterRefGuard_;
   outGuard.usedRaw=pendingGuardUsedRaw_;
-  if(pendingGuardRemodApplied_){
-   if(pendingGuardWantProbe_){
-    if(const auto delta=runClutterGuardProbe(pendingGuardUsedRaw_,diagnosticResidual))
-     nextGuard.observeProbe(*delta);
-    else nextGuard.advanceWithoutProbe();
-   }else nextGuard.advanceWithoutProbe();
-  }
+  const auto delta=pendingGuardWantProbe_
+    ?runClutterGuardProbe(pendingGuardUsedRaw_,diagnosticResidual):std::nullopt;
+  if(delta)nextGuard.observeProbe(*delta);
+  else nextGuard.advanceWithoutProbe();
   if(const auto d=nextGuard.lastDeltaCcrDb()){outGuard.deltaValid=true;outGuard.deltaCcrDb=*d;}
   stagedClutterGuard_=nextGuard;
  }
@@ -2068,7 +2065,7 @@ private:
  bool reject(const std::exception& error,const char* phase){
   if(canonical_){canonical_->producer->abort();canonicalResetRequired_=true;retryCanonical_=false;}
   if(tracker_&&tracker_->pending())tracker_->abort(tracker_->preparedToken());
-  stagedClutterGuard_.reset();pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+  stagedClutterGuard_.reset();pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
   context_.hostTiming=nullptr;
   hostTiming_.abandon();
   prepared_=false;
@@ -2368,11 +2365,11 @@ public:
  }
  void commitClutterGuard()noexcept{
   if(stagedClutterGuard_){clutterRefGuard_=*stagedClutterGuard_;stagedClutterGuard_.reset();}
-  pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+  pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
  }
  void abortClutterGuard()noexcept{
   stagedClutterGuard_.reset();
-  pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+  pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
  }
  void commitTracker(TrackerToken token){
   if(!tracker_||prepared_||poisoned_)throw std::logic_error("Resident tracker commit phase invalid");
@@ -2462,7 +2459,7 @@ public:
   requireCaptured(true);
   if(canonical_)throw std::logic_error("Canonical source history requires a new capture");
   try{work_->referenceStage->restore(cp);
-   clutterRefGuard_.reset();stagedClutterGuard_.reset();pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+   clutterRefGuard_.reset();stagedClutterGuard_.reset();pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
    work_->calibrateFusion(cp);}
   catch(const std::invalid_argument&){throw;}catch(...){fail();
   throw;}
@@ -2477,7 +2474,7 @@ public:
     submit(command.command,"resident input reset");if(!canonical_)work_->postprocessStage->completeInputReset();}
    if(tracker_)tracker_->resetInput();
    if(canonical_){finalGuard_.reset();guardedEligibility_=VK_NULL_HANDLE;canonical_->producer->reset();retryCanonical_=canonicalResetRequired_=false;canonicalEndpoint_={};}
-   clutterRefGuard_.reset();stagedClutterGuard_.reset();pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+   clutterRefGuard_.reset();stagedClutterGuard_.reset();pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
    capturedInput_=nullptr;capturedCount_=0;referenceHostRange_={};
    readyEvidence_={};finalEvidence_={};batchEvidence_={};
    // Fusion calibration has no accumulated state: the next freshly learned
@@ -2548,7 +2545,7 @@ private:
    const bool autoGuard=config_.reference.atscRemodClutterAuto;
    const bool guardUseRaw=autoGuard&&clutterRefGuard_.useRawForCurrentCpi();
    const bool guardWantProbe=autoGuard&&clutterRefGuard_.shouldProbeAfterCurrentCpi();
-   pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+   pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
    if(work_->referenceStage->hasAtscRemod()){
     if(work_->deviceCanonical){
      canonicalCommands("atsc remod canonical upload",[&](VkCommandBuffer cb){
@@ -2578,7 +2575,6 @@ private:
    }}
    if(autoGuard){
     const bool applied=work_->referenceStage->lastAtscRemodApplied();
-    pendingGuardRemodApplied_=applied;
     pendingGuardUsedRaw_=applied&&guardUseRaw;
     pendingGuardWantProbe_=applied&&guardWantProbe;
    }
@@ -2665,14 +2661,13 @@ public:
       const bool autoGuard=config_.reference.atscRemodClutterAuto;
       const bool guardUseRaw=autoGuard&&clutterRefGuard_.useRawForCurrentCpi();
       const bool guardWantProbe=autoGuard&&clutterRefGuard_.shouldProbeAfterCurrentCpi();
-      pendingGuardRemodApplied_=pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
+      pendingGuardUsedRaw_=pendingGuardWantProbe_=false;
       work_->referenceStage->executeAtscRemod(
        false,autoGuard?std::optional<bool>(guardUseRaw):std::nullopt,guardWantProbe&&guardUseRaw);
       const bool applied=work_->referenceStage->lastAtscRemodApplied();
       const bool effectiveUseRaw=applied&&(autoGuard?guardUseRaw:config_.reference.atscRemodClutterUseRaw);
       atscCondWord=!applied?1u:(effectiveUseRaw?3u:2u);
       if(autoGuard){
-       pendingGuardRemodApplied_=applied;
        pendingGuardUsedRaw_=applied&&guardUseRaw;
        pendingGuardWantProbe_=applied&&guardWantProbe;
       }

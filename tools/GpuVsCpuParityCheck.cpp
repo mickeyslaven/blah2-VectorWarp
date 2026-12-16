@@ -408,10 +408,11 @@ int main(int argc, char** argv)
       std::exception_ptr workerError;
 
       StreamingIqSource(std::string p, ReplayOptions o, uint32_t ch, uint64_t sc, uint64_t cs,
-                        bool prefetch = false, bool leasePrefetch = false)
+                        bool prefetch = false, bool leasePrefetch = false,
+                        std::unique_ptr<FlexibleIqReader> verified = {})
         : path(std::move(p)), opts(std::move(o)), chCount(ch), startCpi(sc), cpiSamples(cs),
           usePrefetch(prefetch), useLeasePrefetch(leasePrefetch), pending(ch) {
-        reopen();
+        reopen(std::move(verified));
       }
       ~StreamingIqSource() { stopPrefetch(); }
       void stopPrefetch() {
@@ -484,11 +485,19 @@ int main(int argc, char** argv)
         }
         return written == cpiSamples;
       }
-      void reopen() {
+      void reopen(std::unique_ptr<FlexibleIqReader> verified = {}) {
         stopPrefetch();
         for (auto& c : pending) c.clear();
         chunk.clear();
-        reader = std::make_unique<FlexibleIqReader>(path, opts);
+        if (verified) {
+          // Keep the probe's verified file descriptor. Recheck identity and
+          // replay options before rewinding, then start prefetch from scratch.
+          verified->stdReader->validateReplayOptions(opts);
+          verified->stdReader->rewind();
+          reader = std::move(verified);
+        } else {
+          reader = std::make_unique<FlexibleIqReader>(path, opts);
+        }
         if (startCpi > 0) reader->seek(startCpi * cpiSamples);
         if (usePrefetch) {
           worker = std::thread([this]() {
@@ -587,6 +596,9 @@ int main(int argc, char** argv)
       }
     };
 
+    // Only reuse the standard reader that verified the acquisition. Legacy
+    // packed IQ, later backends and new epochs keep their independent opens.
+    std::unique_ptr<FlexibleIqReader> verifiedProbe;
     // Resolve AutomaticInputRoles identically on CPI 0
     {
       StreamingIqSource probeSrc(iqPath, ropts, chCount, startCpi, cpiSamples);
@@ -611,6 +623,7 @@ int main(int argc, char** argv)
                     << " gain_norm=" << (dec.gainNormalized ? 1 : 0) << "\n";
         }
       }
+      if (probeSrc.reader->stdReader) verifiedProbe = std::move(probeSrc.reader);
     }
 
     auto runBackend = [&](const std::string& accelMode) -> std::map<std::string, BackendSummary> {
@@ -769,9 +782,12 @@ int main(int argc, char** argv)
         chBank = std::make_unique<channelizer::IlluminatorChannelizerBank>(fc, fs, chCount, defs);
       }
 
-      std::ofstream jsonlOut;
+      std::ofstream jsonlOut, timingOut;
       if (!outJsonlPrefix.empty()) {
         jsonlOut.open(outJsonlPrefix + "_" + accelMode + ".jsonl");
+        timingOut.open(outJsonlPrefix + "_" + accelMode + ".timing.csv");
+        if (!jsonlOut || !timingOut) throw std::runtime_error("Cannot open replay outputs");
+        timingOut << "epoch,submitted,first_sample,channelizer_ms,bank_ms,total_ms,completed_first,completed_last,returned_lanes,event,completions,interval_ms\n";
       }
 
       auto bank = std::make_unique<pipeline::RadarBank>(fs, chCount, defs, cfg);
@@ -806,8 +822,34 @@ int main(int argc, char** argv)
       std::chrono::steady_clock::time_point lastCompletionTime{};
       uint64_t lastCompletionEpoch = 0;
 
+      // Associate the cadence calculation with the exact publications completed
+      // by each call. The first publication of an epoch has no prior interval.
+      std::vector<std::pair<uint64_t, double>> completed;
+      auto writeTiming = [&](const char* event, uint64_t submitted, uint64_t first,
+          double channelizerMs, double bankMs, double totalMs,
+          const std::vector<pipeline::RadarFrame>& frames) {
+        if (!timingOut.is_open()) return;
+        timingOut << currentEpoch << ',';
+        if (submitted) timingOut << submitted << ',' << first;
+        else timingOut << ',';
+        timingOut << ',' << channelizerMs << ',' << bankMs << ',' << totalMs
+                  << ',' << (frames.empty() ? 0 : frames.front().publicationSequence)
+                  << ',' << (frames.empty() ? 0 : frames.back().publicationSequence)
+                  << ',' << frames.size() << ',' << event << ',';
+        for (std::size_t i = 0; i < completed.size(); ++i) {
+          if (i) timingOut << '|';
+          timingOut << completed[i].first;
+        }
+        timingOut << ',';
+        for (std::size_t i = 0; i < completed.size(); ++i) {
+          if (i) timingOut << '|';
+          if (completed[i].second >= 0) timingOut << completed[i].second;
+        }
+        timingOut << '\n';
+      };
       auto ingestFrames = [&](const std::vector<pipeline::RadarFrame>& frames, uint64_t epochTag) {
         const auto emitNow = std::chrono::steady_clock::now();
+        completed.clear();
         for (const auto& fr : frames) {
           auto& s = summaries[fr.illuminatorId];
           s.requestedBackend = accelMode;
@@ -965,11 +1007,14 @@ int main(int argc, char** argv)
                 e2eLatencyMs.push_back(std::chrono::duration<double, std::milli>(emitNow - it->second).count());
                 submitTimes.erase(it);
               }
+              double intervalMs = -1.0;
               if (haveLastCompletion && lastCompletionEpoch == epochTag) {
                 const double cad = std::chrono::duration<double, std::milli>(emitNow - lastCompletionTime).count();
+                intervalMs = cad;
                 cadenceMs.push_back(cad);
                 if (cad > deadlineMs) ++cadenceMisses;
               }
+              if (timingOut.is_open()) completed.emplace_back(fr.publicationSequence, intervalMs);
               haveLastCompletion = true;
               lastCompletionTime = emitNow;
               lastCompletionEpoch = epochTag;
@@ -991,6 +1036,15 @@ int main(int argc, char** argv)
                      << ",\"coh_resets\":" << frameCohResets
                      << ",\"coh_cancels\":" << frameCohCancels
                      << ",\"dets\":[";
+            const auto writeEvidence = [&](const Detection::Evidence& ev) {
+              jsonlOut << ",\"ev\":{\"e\":" << ev.epoch << ",\"n\":" << ev.newestSequence
+                       << ",\"dp\":" << unsigned(ev.depth) << ",\"b\":" << unsigned(ev.bank) << ",\"sq\":[";
+              for (uint32_t si = 0; si < ev.depth && si < ev.sequences.size(); ++si) {
+                if (si) jsonlOut << ",";
+                jsonlOut << ev.sequences[si];
+              }
+              jsonlOut << "]}";
+            };
             if (fr.detections && !(fr.residentProducts && fr.residentProducts->fixedPublication)) {
               const auto& dly = fr.detections->get_delay();
               const auto& dop = fr.detections->get_doppler();
@@ -1000,14 +1054,7 @@ int main(int argc, char** argv)
                 if (di) jsonlOut << ",";
                 jsonlOut << "{\"d\":" << dly[di] << ",\"f\":" << dop[di] << ",\"s\":" << snr[di];
                 if (di < evs.size()) {
-                  const auto& ev = evs[di];
-                  jsonlOut << ",\"ev\":{\"e\":" << ev.epoch << ",\"n\":" << ev.newestSequence
-                           << ",\"dp\":" << unsigned(ev.depth) << ",\"b\":" << unsigned(ev.bank) << ",\"sq\":[";
-                  for (uint32_t si = 0; si < ev.depth && si < ev.sequences.size(); ++si) {
-                    if (si) jsonlOut << ",";
-                    jsonlOut << ev.sequences[si];
-                  }
-                  jsonlOut << "]}";
+                  writeEvidence(evs[di]);
                 }
                 jsonlOut << "}";
               }
@@ -1028,7 +1075,13 @@ int main(int argc, char** argv)
                          << ",\"f\":" << tf
                          << ",\"acc\":" << fr.tracks->get_acceleration(ti)
                          << ",\"acc_est\":" << (fr.tracks->get_acceleration_estimated(ti) ? 1 : 0)
-                         << ",\"n_assoc\":" << fr.tracks->get_nAssociated(ti) << "}";
+                         << ",\"n_assoc\":" << fr.tracks->get_nAssociated(ti);
+                // A coherent continuation may have no ordinary detector row.
+                // Preserve its actual source support in the same publication.
+                if (fr.tracks->get_current_source(ti) == Track::Source::detector &&
+                    cur.get_evidence().size() == 1)
+                  writeEvidence(cur.get_evidence().front());
+                jsonlOut << "}";
               }
             }
             jsonlOut << "]}\n";
@@ -1038,7 +1091,7 @@ int main(int argc, char** argv)
 
       const bool useSharedLease = shSource && resident::sharedInputLeaseEnabled();
       StreamingIqSource iqSource(iqPath, ropts, chCount, startCpi, cpiSamples,
-                                 !useSharedLease, useSharedLease);
+                                 !useSharedLease, useSharedLease, std::move(verifiedProbe));
       IqBlock curBlock;
       resident::SharedSource::RawSlotLease curLease;
       bool leasePrefillInFlight = false;
@@ -1047,6 +1100,18 @@ int main(int argc, char** argv)
         leasePrefillInFlight = true;
       }
       double totalDrainMs = 0.0;
+      auto drainAndReport = [&](const char* event) {
+        const auto begin = std::chrono::steady_clock::now();
+        const auto frames = bank->drain();
+        const auto returned = std::chrono::steady_clock::now();
+        totalMccMs += bank->lastMccMs();
+        ingestFrames(frames, currentEpoch);
+        const double elapsed = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - begin).count();
+        totalDrainMs += elapsed;
+        writeTiming(event, 0, 0, 0.0,
+          std::chrono::duration<double, std::milli>(returned - begin).count(), elapsed, frames);
+      };
       const auto tSteady0 = std::chrono::steady_clock::now();
       while (submittedCount < targetCpis) {
         bool gotCpi = false;
@@ -1068,12 +1133,7 @@ int main(int argc, char** argv)
           // Explicit recording boundary handling for persistent-process soak:
           // drain all in-flight CPIs, reset temporal/ECA/MCC/ingress state, and
           // advance captureEpoch so zero false temporal continuity crosses wrap.
-          const auto tWrapDrain0 = std::chrono::steady_clock::now();
-          const auto wrapDrained = bank->drain();
-          totalMccMs += bank->lastMccMs();
-          ingestFrames(wrapDrained, currentEpoch);
-          totalDrainMs += std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - tWrapDrain0).count();
+          drainAndReport("wrap_drain");
           bank->reset();
           if (shSource) shSource->reset();
           if (gpuChBank) gpuChBank->reset();
@@ -1179,6 +1239,9 @@ int main(int argc, char** argv)
         ingestFrames(frames, currentEpoch);
         const double iterMs = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - tIter0).count();
+        writeTiming("submit", pubSeq, firstSample,
+          std::chrono::duration<double, std::milli>(tCh1 - tCh0).count(),
+          std::chrono::duration<double, std::milli>(tBk1 - tBk0).count(), iterMs, frames);
         perCpiMs.push_back(iterMs);
         if (iterMs > deadlineMs) ++deadlineMisses;
         backlogMs = std::max(0.0, backlogMs + (iterMs - deadlineMs));
@@ -1189,12 +1252,9 @@ int main(int argc, char** argv)
       }
       const double steadyTotalMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - tSteady0).count();
-      const auto tDrain0 = std::chrono::steady_clock::now();
-      const auto drained = bank->drain();
-      totalMccMs += bank->lastMccMs();
-      ingestFrames(drained, currentEpoch);
-      totalDrainMs += std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - tDrain0).count();
+      drainAndReport("final_drain");
+      if (timingOut.is_open() && (!timingOut.flush() || !jsonlOut.flush()))
+        throw std::runtime_error("Incomplete replay output");
       const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
       auto pct = [](std::vector<double> v, double q) -> double {

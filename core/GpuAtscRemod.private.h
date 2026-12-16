@@ -29,21 +29,15 @@ public:
   public:
     explicit WorkerPool(unsigned threads) : numWorkers_(threads > 1u ? (threads - 1u) : 0u) {
       workers_.reserve(numWorkers_);
-      for (unsigned i = 0; i < numWorkers_; ++i) {
-        workers_.emplace_back([this, tid = i + 1u]() { workerLoop(tid); });
+      try {
+        for (unsigned i = 0; i < numWorkers_; ++i)
+          workers_.emplace_back([this] { workerLoop(); });
+      } catch (...) {
+        stopWorkers();
+        throw;
       }
     }
-    ~WorkerPool() {
-      {
-        std::lock_guard<std::mutex> lk(mu_);
-        stop_ = true;
-        ++gen_;
-      }
-      cv_.notify_all();
-      for (auto& th : workers_) {
-        if (th.joinable()) th.join();
-      }
-    }
+    ~WorkerPool() { stopWorkers(); }
     WorkerPool(const WorkerPool&) = delete;
     WorkerPool& operator=(const WorkerPool&) = delete;
 
@@ -56,73 +50,64 @@ public:
         for (unsigned i = 0u; i < nTasks; ++i) fn(i);
         return;
       }
-      const unsigned activeWorkers = std::min(numWorkers_, nTasks - 1u);
-      nextTask_.store(0u, std::memory_order_relaxed);
-      taskCount_ = nTasks;
+      std::unique_lock<std::mutex> lock(mu_);
+      if (activeFn_) throw std::logic_error("Overlapping ATSC worker batches");
       activeFn_ = [&](unsigned idx) { fn(idx); };
-      doneCount_.store(0u, std::memory_order_relaxed);
-      {
-        std::lock_guard<std::mutex> lk(mu_);
-        activeWorkers_ = activeWorkers;
-        ++gen_;
-      }
+      nextTask_ = 0u;
+      taskCount_ = remaining_ = nTasks;
+      batchError_ = nullptr;
       cv_.notify_all();
-
-      // Calling thread participates in dynamic work stealing.
-      for (;;) {
-        const unsigned idx = nextTask_.fetch_add(1u, std::memory_order_relaxed);
-        if (idx >= nTasks) break;
-        activeFn_(idx);
-      }
-
-      // Wait for dispatched workers to finish.
-      if (doneCount_.load(std::memory_order_acquire) < activeWorkers) {
-        std::unique_lock<std::mutex> lk(doneMu_);
-        doneCv_.wait(lk, [&]() { return doneCount_.load(std::memory_order_acquire) >= activeWorkers; });
-      }
+      runTasks(lock);
+      // A sleeping worker owns no task and cannot delay the batch.
+      doneCv_.wait(lock, [&] { return remaining_ == 0u; });
       activeFn_ = nullptr;
+      if (batchError_) std::rethrow_exception(batchError_);
     }
 
   private:
-    void workerLoop(unsigned tid) {
-      uint64_t myGen = 0u;
+    void stopWorkers() {
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        stop_ = true;
+      }
+      cv_.notify_all();
+      for (auto& worker : workers_) worker.join();
+    }
+
+    void runTasks(std::unique_lock<std::mutex>& lock) {
+      while (nextTask_ < taskCount_) {
+        const unsigned idx = nextTask_++;
+        lock.unlock();
+        std::exception_ptr error;
+        try { activeFn_(idx); }
+        catch (...) { error = std::current_exception(); }
+        lock.lock();
+        if (error) {
+          if (!batchError_) batchError_ = error;
+          remaining_ -= taskCount_ - nextTask_;
+          nextTask_ = taskCount_;
+        }
+        if (--remaining_ == 0u) doneCv_.notify_one();
+      }
+    }
+
+    void workerLoop() {
+      std::unique_lock<std::mutex> lock(mu_);
       for (;;) {
-        unsigned active = 0u;
-        {
-          std::unique_lock<std::mutex> lk(mu_);
-          cv_.wait(lk, [&]() { return gen_ != myGen; });
-          myGen = gen_;
-          if (stop_) return;
-          active = activeWorkers_;
-        }
-        if (tid <= active) {
-          const unsigned n = taskCount_;
-          for (;;) {
-            const unsigned idx = nextTask_.fetch_add(1u, std::memory_order_relaxed);
-            if (idx >= n) break;
-            activeFn_(idx);
-          }
-          if (doneCount_.fetch_add(1u, std::memory_order_release) + 1u == active) {
-            std::lock_guard<std::mutex> dlk(doneMu_);
-            doneCv_.notify_one();
-          }
-        }
+        cv_.wait(lock, [&] { return stop_ || nextTask_ < taskCount_; });
+        if (stop_) return;
+        runTasks(lock);
       }
     }
 
     unsigned numWorkers_ = 0u;
     std::vector<std::thread> workers_;
     std::mutex mu_;
-    std::condition_variable cv_;
-    uint64_t gen_ = 0u;
+    std::condition_variable cv_, doneCv_;
     bool stop_ = false;
-    unsigned activeWorkers_ = 0u;
-    unsigned taskCount_ = 0u;
-    std::atomic<unsigned> nextTask_{0u};
+    unsigned taskCount_ = 0u, nextTask_ = 0u, remaining_ = 0u;
     std::function<void(unsigned)> activeFn_;
-    std::mutex doneMu_;
-    std::condition_variable doneCv_;
-    std::atomic<unsigned> doneCount_{0u};
+    std::exception_ptr batchError_;
   };
 
 #if defined(VKFFT_BACKEND) && !defined(__APPLE__)
@@ -532,8 +517,7 @@ private:
   // Reusable command buffer (reset & re-recorded per phase, zero alloc/free per CPI!)
   VkCommandBuffer cmd_ = VK_NULL_HANDLE;
 
-  // Deferred final Stage 7 state (active ONLY when resident noncanonical caller
-  // requests deferral AND VW_OPT_ATSC_DEFER_FINAL=1).
+  // Only a caller that can submit Stage 7 and retire its fence may defer it.
   struct DeferredFinalState {
     bool pending = false;
     bool inHold = false;
@@ -648,10 +632,14 @@ private:
   void syncHostRead(Buffer& buf, uint64_t bytes) const { syncHost(buf, bytes, false); }
   void syncHostWrite(Buffer& buf, uint64_t bytes) const { syncHost(buf, bytes, true); }
 
-  void beginCmd() {
+  void requireIdle() const {
     if (deferredFinal_.pending) {
       throw std::logic_error("ATSC remod deferred final command buffer not yet completed");
     }
+  }
+
+  void beginCmd() {
+    requireIdle();
     ensureContextNotTimedOut(context_, "ATSC remod cmd reset");
     check(vkResetCommandBuffer(cmd_, 0), "ATSC remod cmd reset");
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1336,10 +1324,13 @@ private:
     }
     const auto& branchAirIdx = cachedBranchAirIdx_;
 
-    // Parallelize airBytes extraction by contiguous q-chunks across all 12 branches!
-    // Each thread writes to a completely disjoint ~100 KB region of airBytes -> ZERO false sharing!
-    const unsigned nExtChunks = (minAvailBytes >= 4096u && workerPool_)
-        ? std::min<unsigned>(workerPool_->totalThreads(), 12u) : 1u;
+    // Split contiguous branch ranges so a late worker holds only one chunk.
+    constexpr unsigned kMaxWorkers = 12, kChunksPerWorker = 4;
+    const unsigned nExtWorkers = (minAvailBytes >= 4096u && workerPool_)
+        ? std::min<unsigned>(workerPool_->totalThreads(), kMaxWorkers) : 1u;
+    const unsigned nExtChunks = (nExtWorkers > 1u)
+        ? std::min<unsigned>(static_cast<unsigned>(minAvailBytes / 1024u), nExtWorkers * kChunksPerWorker)
+        : 1u;
     auto extChunk = [&](unsigned cid) {
       const std::size_t q0 = (minAvailBytes * cid) / nExtChunks;
       const std::size_t q1 = (minAvailBytes * (cid + 1u)) / nExtChunks;
@@ -1397,20 +1388,20 @@ private:
     const std::size_t numSegs = numRsSegs - firstSeg;
     stats.totalRsSegments = numSegs;
 
-    // Parallel RS(207,187) check & correction across persistent worker pool (ZERO % 52 divisions!).
+    // Each codeword owns disjoint interleaved bytes and one task owns its counters.
     static const AtscReedSolomon kRs;
     const unsigned nWorkers = (numSegs >= 128u && workerPool_)
-        ? std::min<unsigned>(workerPool_->totalThreads(), 12u) : 1u;
+        ? std::min<unsigned>(workerPool_->totalThreads(), kMaxWorkers) : 1u;
+    const unsigned nTasks = nWorkers > 1u ? nWorkers * kChunksPerWorker : 1u;
     if (rsAirModified_.size() < totalAirBytes) rsAirModified_.resize(totalAirBytes);
     std::memset(rsAirModified_.data(), 0, totalAirBytes);
     uint8_t* airModified = rsAirModified_.data();
-    std::array<std::size_t, 16> corrSegs{}, uncorrSegs{}, corrBytes{};
+    std::array<std::size_t, kMaxWorkers * kChunksPerWorker> corrSegs{}, uncorrSegs{}, corrBytes{};
 
     auto workerFn = [&](unsigned tid) {
-      const std::size_t s0 = firstSeg + (numSegs * tid) / nWorkers;
-      const std::size_t s1 = firstSeg + (numSegs * (tid + 1u)) / nWorkers;
+      const std::size_t s0 = firstSeg + (numSegs * tid) / nTasks;
+      const std::size_t s1 = firstSeg + (numSegs * (tid + 1u)) / nTasks;
       std::array<uint8_t, kAtscRsCodewordBytes> cw{};
-      std::array<uint8_t, kAtscRsCodewordBytes> cwOrig{};
       std::size_t cSeg = 0u, uSeg = 0u, cByt = 0u;
       for (std::size_t seg = s0; seg < s1; ++seg) {
         const std::size_t basePos = seg * kAtscRsCodewordBytes;
@@ -1419,16 +1410,14 @@ private:
           cw[j] = airBytes[basePos + j + 208u * br];
           if (++br == kAtscInterleaverBranches) br = 0u;
         }
-        if (kRs.verify(cw.data())) continue; // Fast 6-way parallel Horner zero-syndrome path!
-        cwOrig = cw;
         const int corrected = kRs.decode(cw.data());
         if (corrected > 0) {
           ++cSeg;
           cByt += static_cast<std::size_t>(corrected);
           std::size_t brW = basePos % kAtscInterleaverBranches;
           for (std::size_t j = 0; j < kAtscRsCodewordBytes; ++j) {
-            if (cw[j] != cwOrig[j]) {
-              const std::size_t airIdx = basePos + j + 208u * brW;
+            const std::size_t airIdx = basePos + j + 208u * brW;
+            if (cw[j] != airBytes[airIdx]) {
               airBytes[airIdx] = cw[j];
               airModified[airIdx] = 1u;
             }
@@ -1443,13 +1432,13 @@ private:
       corrBytes[tid] = cByt;
     };
 
-    if (nWorkers == 1u) {
+    if (nTasks == 1u) {
       workerFn(0u);
     } else {
-      workerPool_->parallelFor(nWorkers, workerFn);
+      workerPool_->parallelFor(nTasks, workerFn);
     }
 
-    for (unsigned t = 0; t < nWorkers; ++t) {
+    for (unsigned t = 0; t < nTasks; ++t) {
       stats.correctedRsSegments += corrSegs[t];
       stats.uncorrectedRsSegments += uncorrSegs[t];
       stats.correctedRsBytes += corrBytes[t];
@@ -1794,7 +1783,7 @@ public:
     aClean_ = reuseOrAlloc(sharedScratch ? &sharedScratch->aClean : nullptr, uint64_t(maxSyms_) * 4u, devLocal);
 
     // Persistent worker pool & VkFFT plans (shared across sequential lanes via SharedScratch!)
-    const unsigned poolThreads = std::max(1u, std::min(12u, std::thread::hardware_concurrency()));
+    const unsigned poolThreads = ::blah2::atsc_remod_workers(::blah2::available_cpu_threads());
     if (sharedScratch) {
       if (!sharedScratch->workerPool) {
         sharedScratch->workerPool = std::make_shared<WorkerPool>(poolThreads);
@@ -2076,6 +2065,7 @@ public:
   }
 
   void reset() {
+    requireIdle();
     hasTrackedState_ = false;
     trackedCfoHz_ = 0.0;
     trackedScoPpm_ = 0.0;
@@ -2171,8 +2161,9 @@ public:
   Metrics execute(bool copyRawOnFallback = true, bool clutterUseRaw = false,
                   VkCommandBuffer* outDeferredCmd = nullptr, bool saveAltRemod = false) {
     using namespace ::blah2::conditioning;
+    requireIdle();
     if (outDeferredCmd) *outDeferredCmd = VK_NULL_HANDLE;
-    const bool optDeferFinal = offlineOption("VW_OPT_ATSC_DEFER_FINAL");
+    const bool optDeferFinal = offlineOption("VW_OPT_ATSC_DEFER_FINAL", true);
     const bool deferFinal = optDeferFinal && (outDeferredCmd != nullptr);
     const auto tTotal0 = std::chrono::steady_clock::now();
     const bool traceOn = ::blah2::vw_trace::enabled();
@@ -4125,7 +4116,6 @@ public:
               "ATSC remod Stage 7 dual FP64 finalize (deferred)", execAtscWaits_, totalAtscWaits_,
               samples_, true, hostGapNs, 0u, 0u, tNow);
         }
-        deferredFinal_.pending = true;
         deferredFinal_.inHold = inHold;
         deferredFinal_.sharedFwdBlocks = useSharedFwd ? eqBlocks : 0u;
         deferredFinal_.sharedFwdPairs = useSharedFwd ? totalSharedPairs : 0u;
@@ -4136,6 +4126,7 @@ public:
         deferredFinal_.tP6 = tP6;
         deferredFinal_.metrics = metrics;
         deferredFinal_.timings = tm;
+        deferredFinal_.pending = true;
         *outDeferredCmd = cmd_;
         return metrics;
       }
