@@ -596,5 +596,44 @@ class SoakEvaluation(unittest.TestCase):
             self.assertIn("hp:disk-reserve", SOAK.verify_binding("hp", stat, process, binding))
 
 
+    def test_steady_state_transient_burden_only_is_fail_closed(self):
+        stat = status()
+        stat.update(
+            radar="degraded",
+            degradationReasons=["primary sustained 30 candidates for 2 operational tracks."],
+            rfInputQuality={"safe": True},
+            laneHealth=[{"id": "primary", "healthState": "nominal", "hasLastCpi": True, "lastAccepted": True}],
+            featureDiagnostics={
+                "recording": {"active": False, "requested": False, "errorPresent": False},
+                "evidenceStatistics": {"status": "healthy"},
+                "trackingPerformance": {
+                    "status": "degraded",
+                    "reasons": ["primary sustained 30 candidates for 2 operational tracks."],
+                    "channels": [{"channel": "primary", "excessive": True,
+                        "input": {"status": "healthy", "rejected": 0},
+                        "candidateBurden": {"status": "degraded", "excessive": True}}],
+                },
+            },
+        )
+        # Non-steady-state mode must still reject radar=degraded.
+        f_default, _ = SOAK.evaluate("site", stat, timing(), {"release": "/release", "units": {}}, None, "vulkan", "cpu", ignore_preexisting_capture_loss=False)
+        self.assertIn("site:radar-not-receiving", f_default)
+        # Steady-state mode tolerates pure candidate-burden degradation.
+        f_ss, _ = SOAK.evaluate("site", stat, timing(), {"release": "/release", "units": {}}, None, "vulkan", "cpu", ignore_preexisting_capture_loss=True)
+        self.assertNotIn("site:radar-not-receiving", f_ss)
+        # Any co-occurring RF, lane, evidence, input, or extra reason fails closed.
+        for mutate in (
+            lambda s: s["rfInputQuality"].update(safe=False),
+            lambda s: s["laneHealth"][0].update(healthState="isolated"),
+            lambda s: s["featureDiagnostics"]["evidenceStatistics"].update(status="degraded"),
+            lambda s: s["featureDiagnostics"]["trackingPerformance"]["channels"][0]["input"].update(status="degraded"),
+            lambda s: s["degradationReasons"].append("RF input clipping detected"),
+        ):
+            bad = json.loads(json.dumps(stat))
+            mutate(bad)
+            f_bad, _ = SOAK.evaluate("site", bad, timing(), {"release": "/release", "units": {}}, None, "vulkan", "cpu", ignore_preexisting_capture_loss=True)
+            self.assertIn("site:radar-not-receiving", f_bad)
+
+
 if __name__ == "__main__":
     unittest.main()

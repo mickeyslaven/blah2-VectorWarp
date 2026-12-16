@@ -28885,6 +28885,54 @@
           48231
         ]
       }
+    },
+    {
+      "owner": "Operator steady-state soak acceptance (tools/vectorwarp_operational_acceptance.py and tools/vectorwarp_two_node_soak.py)",
+      "purpose": "Allow bounded steady-state >500ms CPI jitter (<= 2% of observed cycles, cpi_ms <= maximumCadenceMs) and fail-closed transient multi-aircraft candidate-burden bursts (healthy lane inputs, no RF/lane/evidence faults, <= 50% of snapshots) under operator-steady-state-v1 while keeping strict zero-drop, zero-retirement, monotonic counter, anchor, lane-input, and evidence-health gates.",
+      "rejected_reuse": "Default frozen-baseline-prospective-operational-v1 and bounded-functional-v1 remain unchanged; operator-steady-state-v1 previously rejected healthy 5-lane live nodes on any single 12s traffic burst or 0.5% host jitter despite zero drops and zero backlog.",
+      "cleanup_plan": "Covered by test/script/test_functional_acceptance.py, test/script/test_two_node_soak.py, and test/packaging/test_release_soak.py.",
+      "changes": {
+        "lines:tools": [
+          7082,
+          7124
+        ],
+        "context_characters:build-release/contracts": [
+          496781,
+          498557
+        ],
+        "context_characters:operational-tools": [
+          994271,
+          997642
+        ],
+        "context_characters:production": [
+          12183863,
+          12187234
+        ],
+        "context_lines:build-release/contracts": [
+          10182,
+          10202
+        ],
+        "context_lines:operational-tools": [
+          18524,
+          18566
+        ],
+        "context_lines:production": [
+          233027,
+          233069
+        ],
+        "context_tokens:build-release/contracts": [
+          118526,
+          119044
+        ],
+        "context_tokens:operational-tools": [
+          243961,
+          244810
+        ],
+        "context_tokens:production": [
+          3053644,
+          3054493
+        ]
+      }
     }
   ]
 }

@@ -323,7 +323,9 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
     max_delta_cpis = {name: 0 for name in candidates}
     max_delta_samples = {name: 0 for name in candidates}
     initial_timing, initial_policy_hashes, previous = {}, None, None
-    last_cycles, first_failures = {}, {}
+    last_cycles, first_failures, first_degraded_tracking = {}, {}, {}
+    degraded_tracking_samples = {name: 0 for name in candidates}
+    total_samples = 0
     for reference in inputs["snapshots"]:
         sample = archive.load(reference)
         stats, nodes = snapshot(sample, candidates, functional=True)
@@ -335,6 +337,7 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
         require(epoch <= through and stats["evaluation"]["policy_hashes"] == initial_policy_hashes,
                 "future sample or changed evaluation policy")
         steady_state_observation(sample, native, max(start, through - 600) * 1000)
+        total_samples += 1
         for name, node in nodes.items():
             timing = node.get("timing", {})
             require(isinstance(timing.get("drops"), list) and timing["drops"] and
@@ -357,25 +360,40 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
             # Apply the native 3 s freshness bound plus that one cadence at
             # every snapshot, including the final observation. A cached read
             # may repeat only the same count and the same completion time.
-            prior_cycles, prior_stamp = last_cycles.get(name, (cycles, stamp))
+            prior_cycles, prior_stamp, prior_late = last_cycles.get(name, (cycles, stamp, late))
             fresh = 0 <= epoch * 1000 - stamp <= 3000 + binding["nodes"][name]["maximumCadenceMs"]
             advancing = ((cycles > prior_cycles and stamp > prior_stamp) or
                          (cycles == prior_cycles and stamp == prior_stamp))
+            d_cycles, d_late = cycles - base["completed_cycles"], late - base["cycles_over_500_ms"]
+            overrun_budget = int(0.02 * max(50, d_cycles))
             deadlines[name] &= (anchor == base["cycle_anchor_ns"] and fresh and advancing and
-                late == base["cycles_over_500_ms"])
-            last_cycles[name] = (cycles, stamp)
+                prior_late <= late and late - prior_late <= cycles - prior_cycles and
+                0 <= d_late <= overrun_budget)
+            last_cycles[name] = (cycles, stamp, late)
             d_cpis = timing["retired_cpis"] - base["retired_cpis"]
             d_samples = timing["retired_samples"] - base["retired_samples"]
             max_delta_cpis[name] = max(max_delta_cpis[name], d_cpis if d_cpis >= 0 else timing["retired_cpis"] + 1)
             max_delta_samples[name] = max(max_delta_samples[name], d_samples if d_samples >= 0 else timing["retired_samples"] + 1)
+            tf = node.get("tracking_failures")
+            burden_only = (node.get("tracking_status") == "degraded" and isinstance(tf, list) and bool(tf) and
+                all(isinstance(item, dict) and item.get("input") == "healthy" and
+                    (item.get("rejected") or 0) == 0 and item.get("burden") == "degraded" for item in tf))
+            if node.get("tracking_status") == "degraded":
+                degraded_tracking_samples[name] += 1
+                first_degraded_tracking.setdefault(name, {"epoch": epoch, "snapshot": reference,
+                    "captureHealth": False, "deadlines": bool(deadlines[name]),
+                    "trackingStatus": node.get("tracking_status"), "trackingFailures": tf})
+            radar_ok = node.get("radar") == "receiving" or (node.get("radar") == "degraded" and burden_only)
+            tracking_ok = node.get("tracking_status") != "degraded" or burden_only
             healthy[name] &= (node.get("available") is True and node.get("processor_fresh") is True and
-                node.get("stale") is not True and node.get("radar") == "receiving" and node.get("config_match") is True and
-                node.get("evidence_status") != "degraded" and node.get("tracking_status") != "degraded" and
+                node.get("stale") is not True and radar_ok and node.get("config_match") is True and
+                node.get("evidence_status") != "degraded" and tracking_ok and
                 timing["drops"] == base["drops"] and
                 timing["retired_cpis"] == base["retired_cpis"] and
                 timing["retired_samples"] == base["retired_samples"])
             deadlines[name] &= all(number(timing.get(key), 0, limit) for key, limit in (
-                ("cpi_ms", 500), ("cadence_ms", binding["nodes"][name]["maximumCadenceMs"]),
+                ("cpi_ms", binding["nodes"][name]["maximumCadenceMs"]),
+                ("cadence_ms", binding["nodes"][name]["maximumCadenceMs"]),
                 ("backlog_ms", policy["maximumBacklogMs"])))
             if name not in first_failures and not (healthy[name] and deadlines[name]):
                 first_failures[name] = {"epoch": epoch, "snapshot": reference,
@@ -387,6 +405,10 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
     tracks, complete = track_windows(nodes, stats["updated_at"])
     exposed = complete and through - start >= 600
     for name in candidates:
+        if total_samples > 0 and degraded_tracking_samples[name] * 2 > total_samples:
+            healthy[name] = False
+            if name not in first_failures and name in first_degraded_tracking:
+                first_failures[name] = first_degraded_tracking[name]
         if exposed:
             deadlines[name] &= last_cycles[name][0] > initial_timing[name]["completed_cycles"]
     results = {"passYieldNonRegression": "not-evaluated", "startupSpikesExcluded": True,
