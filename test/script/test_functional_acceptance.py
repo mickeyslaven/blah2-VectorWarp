@@ -247,6 +247,7 @@ class SteadyStateAcceptance(unittest.TestCase):
             for node in sample["statistics"]["nodes"]:
                 # Preexisting cold-startup spike/drop frozen before steady-state window.
                 node["timing"].update(cpi_ms=320.0, cadence_ms=500.0, backlog_ms=5.0,
+                    cycle_anchor_ns="38000000", cycles_over_500_ms=2, completed_cycles=2 * sample["epoch"],
                     maximum_completed_cycle_ms=680.0, maximum_completion_interval_ms=865.0,
                     drops=[168960000, 168960000], retired_cpis=1, retired_samples=30720000)
         for index, sample in enumerate(self.samples):
@@ -299,6 +300,36 @@ class SteadyStateAcceptance(unittest.TestCase):
         self.setUp()
         self.samples[2]["statistics"]["nodes"][0]["timing"]["cpi_ms"] = 501.0
         self.assertEqual(self.checks()["cpi-deadlines"], "rejected")
+
+    def test_steady_state_checks_unsampled_overruns_and_session_continuity(self):
+        for change in ({"cycles_over_500_ms": 3}, {"cycles_over_500_ms": 1},
+                       {"cycle_anchor_ns": "38000001"}, {"completed_cycles": 100}):
+            with self.subTest(change=change):
+                timing = self.samples[3]["statistics"]["nodes"][0]["timing"]
+                original = timing.copy()
+                timing.update(change)
+                self.assertEqual(self.checks()["cpi-deadlines"], "rejected")
+                timing.update(original)
+        del self.samples[4]["statistics"]["nodes"][0]["timing"]["cycles_over_500_ms"]
+        with self.assertRaisesRegex(ValueError, "completed-cycle counters"):
+            self.evaluate()
+
+    def test_first_failed_lane_survives_later_samples_and_an_independent_overrun(self):
+        lanes = [{"channel": "secondary", "candidates": 32, "operational": 1,
+                  "input": "healthy", "burden": "degraded"}]
+        first = self.samples[2]
+        first["statistics"]["nodes"][0].update(tracking_status="degraded", tracking_failures=lanes)
+        for sample in self.samples[4:]:
+            sample["statistics"]["nodes"][0]["timing"]["cycles_over_500_ms"] += 1
+        receipt = self.evaluate()
+        checks = receipt["nodes"]["site"]["checks"]
+        self.assertFalse(checks["capture-health"]["accepted"])
+        self.assertFalse(checks["cpi-deadlines"]["accepted"])
+        evidence = self.archive.load(checks["capture-health"]["evidenceSha256"])
+        self.assertEqual(evidence["results"]["firstFailures"], {"site": {
+            "epoch": first["epoch"], "snapshot": self.inputs["snapshots"][2],
+            "captureHealth": False, "deadlines": True, "trackingStatus": "degraded",
+            "trackingFailures": lanes}})
 
     def test_steady_state_requires_exact_authorization_and_rejects_substitution(self):
         receipt = self.evaluate()

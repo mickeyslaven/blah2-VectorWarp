@@ -14,6 +14,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
@@ -9026,5 +9027,42 @@ TEST_CASE("Part A Perf #1-#5: Bitwise parity and latency verification across hot
       REQUIRE(scan.subthresholdCandidates[i].delayBin == scan.detections[i].delayBin);
       REQUIRE(scan.subthresholdCandidates[i].dopplerBin == scan.detections[i].dopplerBin);
     }
+  }
+}
+
+TEST_CASE("Auto clutter probes keep their assigned slots through raw fallback and missing evidence",
+          "[atsc][guard-phase]")
+{
+  using Guard = blah2::conditioning::AtscClutterReferenceGuard;
+  Guard startup;
+  startup.advanceWithoutProbe();
+  startup.advanceWithoutProbe();
+  REQUIRE(startup.shouldProbeAfterCurrentCpi());
+  REQUIRE_FALSE(startup.observeProbe(-1.));
+  REQUIRE(startup.shouldProbeAfterCurrentCpi());
+  REQUIRE(startup.observeProbe(-1.));
+  REQUIRE(startup.useRawForCurrentCpi());
+  REQUIRE_FALSE(startup.shouldProbeAfterCurrentCpi());
+
+  for (unsigned lost : {1u, 3u, 17u}) {
+    Guard::Config cfg;
+    cfg.probePhaseOffsetCpis = Guard::steadyPhaseOffsetForLane(1);
+    Guard guard(cfg);
+    for (unsigned step = 0; step < 90; ++step) {
+      CAPTURE(lost, step);
+      const bool due = step < 2 || step % 17 == 15;
+      REQUIRE(guard.shouldProbeAfterCurrentCpi() == due);
+      const bool remod = step < 14 || step >= 14 + lost;
+      const auto before = guard.totalProbes();
+      if (!remod || !due) guard.advanceWithoutProbe();
+      else if (step == 49) guard.observeProbe(std::numeric_limits<double>::quiet_NaN());
+      else guard.observeProbe(-1.);
+      const bool measured = remod && due && step != 49;
+      REQUIRE(guard.totalProbes() == before + (measured ? 1 : 0));
+      REQUIRE(guard.useRawForCurrentCpi() == (step >= 1));
+    }
+    guard.reset();
+    REQUIRE(guard.shouldProbeAfterCurrentCpi());
+    REQUIRE_FALSE(guard.useRawForCurrentCpi());
   }
 }

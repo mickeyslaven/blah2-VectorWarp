@@ -44,7 +44,7 @@ public:
     emaDeltaCcrDb_ = 0.0;
     lastDeltaCcrDb_.reset();
     totalProbes_ = 0u;
-    cpisSinceProbe_ = 0u;
+    acceptedCpis_ = 0u;
     consecutiveToRaw_ = 0u;
     consecutiveToRemod_ = 0u;
     switchCount_ = 0u;
@@ -55,16 +55,22 @@ public:
 
   bool shouldProbeAfterCurrentCpi() const noexcept
   {
-    return totalProbes_ < config_.startupProbes ||
-           cpisSinceProbe_ >= config_.probeIntervalCpis;
+    // The schedule follows accepted input, including raw fallback. Missing
+    // evidence must not move this lane into another lane's probe slot.
+    // Startup still needs the configured number of valid comparisons.
+    if (totalProbes_ < config_.startupProbes) return true;
+    const uint64_t interval = config_.probeIntervalCpis;
+    const uint64_t offset = interval ? config_.probePhaseOffsetCpis % interval : 0;
+    return (acceptedCpis_ - config_.startupProbes) % (interval + 1) == interval - offset;
   }
 
-  void advanceWithoutProbe() noexcept { ++cpisSinceProbe_; }
+  void advanceWithoutProbe() noexcept { ++acceptedCpis_; }
 
   // Observes a completed CPI's shadow probe deltaCcrDb = whCCR_remod - whCCR_raw
   // and updates the decision for NEXT CPI. Returns true iff useRawNextCpi changed.
   bool observeProbe(double deltaCcrDb) noexcept
   {
+    ++acceptedCpis_;
     if (!std::isfinite(deltaCcrDb)) return false;
 
     const double alpha = std::clamp(config_.emaAlpha, 0.0, 1.0);
@@ -74,9 +80,6 @@ public:
       : deltaCcrDb;
     hasEma_ = true;
     ++totalProbes_;
-    cpisSinceProbe_ = (totalProbes_ == config_.startupProbes && config_.probeIntervalCpis > 0u)
-      ? (config_.probePhaseOffsetCpis % config_.probeIntervalCpis)
-      : 0u;
 
     const uint32_t confirmNeeded = std::max<uint32_t>(1u, config_.confirmProbes);
     if (!useRawNextCpi_)
@@ -135,7 +138,7 @@ private:
   double emaDeltaCcrDb_ = 0.0;
   std::optional<double> lastDeltaCcrDb_;
   uint64_t totalProbes_ = 0u;
-  uint64_t cpisSinceProbe_ = 0u;
+  uint64_t acceptedCpis_ = 0u;
   uint32_t consecutiveToRaw_ = 0u;
   uint32_t consecutiveToRemod_ = 0u;
   uint64_t switchCount_ = 0u;

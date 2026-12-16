@@ -67,10 +67,10 @@ int main(){check<Mock<>>(false,false);check<Mock<Frames>>(true,false);
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([executable], check=True, capture_output=True, timeout=5)
 
-    def test_host_work_overlap_is_explicit_and_default_precedes_submission(self):
+    def test_host_work_overlaps_by_default_and_serial_override_precedes_submission(self):
         source = (ROOT / "src/process/ambiguity/GpuProcess.cpp").read_text()
         self.assertIn('std::getenv("BLAH2_GPU_CLUTTER_HOST_WORK_OVERLAP")', source)
-        self.assertIn('return value && std::strcmp(value, "1") == 0;', source)
+        self.assertIn('return !value || std::strcmp(value, "0") != 0;', source)
         self.assertIn("const bool clutterHostWorkOverlap_", source)
         process = source.split("bool processClutterFrameWithHostWork(", 1)[1]
         process = process.split("\n  void process(", 1)[0]
@@ -87,9 +87,16 @@ int main(){check<Mock<>>(false,false);check<Mock<Frames>>(true,false);
             with self.subTest(backend=relative):
                 source = (ROOT / relative).read_text()
                 self.assertRegex(source, re.compile(
-                    r"const auto policy = gpu_memory::allocationPolicy\("
+                    r"auto policy = gpu_memory::allocationPolicy\("
                     r"properties,\s*"
                     r'std::getenv\("BLAH2_GPU_ALLOCATION_LIMIT_BYTES"\)\);'))
+                if relative.startswith("src/"):
+                    clamp = source.index("if (aggregateCeiling && policy.aggregateIncludesHostHeaps) "
+                                         "policy.bytes = std::min(policy.bytes, aggregateCeiling);")
+                    self.assertLess(source.index("auto policy = gpu_memory::allocationPolicy("), clamp)
+                    self.assertLess(clamp, source.index("deviceAllocations.try_emplace(device, policy,"))
+                else:
+                    self.assertIn("const auto policy = gpu_memory::allocationPolicy(", source)
                 self.assertRegex(source, re.compile(
                     r"deviceAllocations\.try_emplace\(device, policy,\s*properties\);"))
                 self.assertIn("memoryProperties(candidate.physical, instance->handle, extensions)", source)
@@ -107,11 +114,23 @@ int main(){check<Mock<>>(false,false);check<Mock<Frames>>(true,false);
         source = (ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text()
         self.assertNotIn("!residentFrontend && !residentAttempted", source)
         self.assertIn("shouldAttemptPortableFrontend(config.accelerationMode", source)
-        self.assertEqual(source.count("initializePortableAcceleration();"), 3)
+        # Initial setup plus process failure and both qualification failures.
+        call = "initializePortableAcceleration();"
+        self.assertEqual(source.count(call), 4)
+        self.assertIn("if (acceleration || !shouldAttemptPortableFrontend(", source)
+        for reason in ('resetAdaptiveState("resident_frontend_failure")',
+                       "Resident canonical qualification failed:", "Resident lane qualification failed:"):
+            recovery = source.split(reason, 1)[1].split(call, 1)
+            self.assertEqual(len(recovery), 2)
+            self.assertNotIn("void ", recovery[0])
         self.assertIn("gpu_worker_lifetime::replacementAvailable()", source)
         self.assertIn("laneIndex = qualificationLaneIndex", source)
         self.assertIn("shouldAttemptResidentFrontend(", source)
-        self.assertIn("!fmReferenceFilter && !atscPilotProjector", source)
+        compatibility = source.split("const bool residentReferenceCompatible =", 1)[1].split(";", 1)[0]
+        for condition in ("!fmReferenceFilter &&", "(!atscFullRemodulator || residentAtscRemod)",
+                          "(!atscPilotProjector || residentAtsc || residentAtscRemod)"):
+            self.assertIn(condition, compatibility)
+        self.assertIn("if (!residentReferenceCompatible)\n      residentProductRoute = false;", source)
         self.assertIn("config.stages.clutter && residentRequired", source)
         self.assertIn("use auto or gpu", source)
         self.assertRegex(source, re.compile(

@@ -100,6 +100,7 @@ private:
     }
   };
   std::array<CycleMetric, 6> processingCycleMetrics{};
+  uint64_t processingOver500Ms = 0;
   std::array<CycleClock::time_point, 4> pendingCycle{};
   CycleClock::time_point previousCycleEnd{};
   bool processingCyclePending = false, havePreviousCycleEnd = false;

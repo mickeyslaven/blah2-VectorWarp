@@ -24,6 +24,19 @@ int main() {
             if (!workers && !fft)
               check(plan.workers * plan.fftThreads <= std::max<std::size_t>(1, cpus - 1), "Auto oversubscribed available CPU budget");
           }
+    check(blah2::atsc_remod_workers(1) == 1 && blah2::atsc_remod_workers(2) == 2 &&
+          blah2::atsc_remod_workers(3) == 2 && blah2::atsc_remod_workers(10) == 5 &&
+          blah2::atsc_remod_workers(64) == 6, "Remodulator budget includes its caller");
+    for (std::size_t cpus = 1; cpus <= 256; ++cpus) {
+      const auto front = blah2::atsc_remod_workers(cpus);
+      const auto combined = blah2::coherent_finalize_workers(cpus, true);
+      check(combined >= 1 && combined <= 8, "Finalizer width bounds");
+      check(blah2::coherent_finalize_workers(cpus, false) ==
+          std::clamp<std::size_t>(cpus - 1, 1, 8), "Preserve non-overlapping width");
+      if (cpus >= 4) check(front + combined < cpus, "Reserve acquisition CPU");
+      if (cpus < 5) check(combined == 1, "Disable overlap when both teams cannot fit");
+    }
+    check(blah2::coherent_finalize_workers(10, true) == 4, "Shared executor budget");
     const auto roomy = blah2::choose_processing_threads(5, 0, 0, 32);
     check(roomy.workers == 5 && roomy.fftThreads == 4, "Use capacity across workers and FFT teams");
     const auto small = blah2::choose_processing_threads(8, 0, 0, 4);

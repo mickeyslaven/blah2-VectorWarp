@@ -35,6 +35,7 @@
 #include "GpuAtscRemodShader.h"
 #endif
 #endif
+#include "process/utility/ProcessingThreads.h"
 #include "GpuMemory.h"
 #include "process/ambiguity/ReplayGpuQualification.h"
 #include "GpuFrameDiagnostics.private.h"

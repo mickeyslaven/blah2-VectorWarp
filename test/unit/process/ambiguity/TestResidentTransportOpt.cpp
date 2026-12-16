@@ -625,6 +625,13 @@ TEST_CASE("SharedSource raw-input lease toggle and fragmented capture assembly c
     REQUIRE(sharedInputLeaseEnabled());
   }
 
+  {
+    ScopedEnv unsetTiled("VW_OPT_HOST_IMPORT_TILED", nullptr);
+    REQUIRE_FALSE(hostImportTiledEnabled());
+    ScopedEnv onTiled("VW_OPT_HOST_IMPORT_TILED", "1");
+    REQUIRE(hostImportTiledEnabled());
+  }
+
   // Central shippingOptEnabled and shippingViterbiCertMode contract.
   {
     ScopedEnv unsetFlag("VW_OPT_TEST_FLAG", nullptr);

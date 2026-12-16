@@ -323,6 +323,7 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
     max_delta_cpis = {name: 0 for name in candidates}
     max_delta_samples = {name: 0 for name in candidates}
     initial_timing, initial_policy_hashes, previous = {}, None, None
+    last_cycles, first_failures = {}, {}
     for reference in inputs["snapshots"]:
         sample = archive.load(reference)
         stats, nodes = snapshot(sample, candidates, functional=True)
@@ -339,10 +340,19 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
             require(isinstance(timing.get("drops"), list) and timing["drops"] and
                     all(count(value) for value in timing["drops"]) and
                     all(count(timing.get(key)) for key in ("retired_cpis", "retired_samples")), "missing capture counters")
+            anchor = timing.get("cycle_anchor_ns")
+            cycles, late = timing.get("completed_cycles"), timing.get("cycles_over_500_ms")
+            require(isinstance(anchor, str) and re.fullmatch(r"[1-9][0-9]{0,19}", anchor) and
+                    count(int(anchor)) and count(cycles) and 0 < cycles < 2**53 and
+                    count(late) and late <= cycles, "missing or invalid completed-cycle counters")
             if name not in initial_timing:
-                initial_timing[name] = {"drops": list(timing["drops"]),
+                initial_timing[name] = {"cycle_anchor_ns": anchor, "completed_cycles": cycles,
+                    "cycles_over_500_ms": late, "drops": list(timing["drops"]),
                     "retired_cpis": timing["retired_cpis"], "retired_samples": timing["retired_samples"]}
             base = initial_timing[name]
+            deadlines[name] &= (anchor == base["cycle_anchor_ns"] and
+                cycles >= last_cycles.get(name, 0) and late == base["cycles_over_500_ms"])
+            last_cycles[name] = cycles
             d_cpis = timing["retired_cpis"] - base["retired_cpis"]
             d_samples = timing["retired_samples"] - base["retired_samples"]
             max_delta_cpis[name] = max(max_delta_cpis[name], d_cpis if d_cpis >= 0 else timing["retired_cpis"] + 1)
@@ -356,12 +366,20 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
             deadlines[name] &= all(number(timing.get(key), 0, limit) for key, limit in (
                 ("cpi_ms", 500), ("cadence_ms", binding["nodes"][name]["maximumCadenceMs"]),
                 ("backlog_ms", policy["maximumBacklogMs"])))
+            if name not in first_failures and not (healthy[name] and deadlines[name]):
+                first_failures[name] = {"epoch": epoch, "snapshot": reference,
+                    "captureHealth": bool(healthy[name]), "deadlines": bool(deadlines[name]),
+                    "trackingStatus": node.get("tracking_status"),
+                    "trackingFailures": node.get("tracking_failures")}
         previous = epoch
     require(previous == through, "last snapshot differs from evaluated-through time")
     tracks, complete = track_windows(nodes, stats["updated_at"])
     exposed = complete and through - start >= 600
+    for name in candidates:
+        if exposed:
+            deadlines[name] &= last_cycles[name] > initial_timing[name]["completed_cycles"]
     results = {"passYieldNonRegression": "not-evaluated", "startupSpikesExcluded": True,
-        "initialTiming": initial_timing, "native": native,
+        "initialTiming": initial_timing, "native": native, "firstFailures": first_failures,
         "trackProxy": "complete 600s track-window integrity bound; startup high-water spikes excluded"}
     for name, node in nodes.items():
         checks = {

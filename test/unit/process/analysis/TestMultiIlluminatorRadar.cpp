@@ -5800,6 +5800,7 @@ TEST_CASE("consumer cycle timing includes omitted phases and retains explicit co
   REQUIRE(second["processing"]["totalMs"].GetDouble() == 900);
   REQUIRE(second["processing"]["meanMs"].GetDouble() == 450);
   REQUIRE(second["processing"]["maximumMs"].GetDouble() == 500);
+  REQUIRE(second["processingOver500Ms"].GetUint64() == 0);
   REQUIRE(second["pipeline"]["totalMs"].GetDouble() == 600);
   REQUIRE(second["completion_interval"]["samples"].GetUint64() == 1);
   REQUIRE(second["completion_interval"]["latestMs"].GetDouble() == 1100);
@@ -5814,6 +5815,18 @@ TEST_CASE("consumer cycle timing includes omitted phases and retains explicit co
   REQUIRE(json["processingCycle"]["lastCompletedNCpi"].GetUint64() == 3);
   REQUIRE(json["processingCycle"]["processing"]["samples"].GetUint64() == 3);
   REQUIRE(json["processingCycle"]["processing"]["latestMs"].GetDouble() == 200);
+  int start = 3000;
+  for (int duration : {800, 501, 400}) {
+    timing.update(start, {300}, {"cpi"});
+    timing.record_processing_cycle(at(start), at(start+10), at(start+300), at(start+310));
+    timing.complete_processing_cycle(at(start+duration));
+    timing.complete_processing_cycle(at(start+duration));
+    start += 1000;
+  }
+  json.Parse(timing.to_json().c_str());
+  REQUIRE(json["processingCycle"]["processing"]["maximumMs"].GetDouble() == 800);
+  REQUIRE(json["processingCycle"]["processing"]["latestMs"].GetDouble() == 400);
+  REQUIRE(json["processingCycle"]["processingOver500Ms"].GetUint64() == 2);
 }
 
 TEST_CASE("cycle evidence retains consecutive outcomes and lossless capture counters")

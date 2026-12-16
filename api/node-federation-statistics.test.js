@@ -124,14 +124,37 @@ test('compacts single-node scorecard with provenance', () => {
   assert.equal(combineNodeStatistics([{...value, passes: []}]).health.status, 'degraded');
 });
 
+test('retains degraded tracker lanes and separates input rejection from candidate burden', () => {
+  const {RadarPerformanceHealth} = require('./radar-performance-health');
+  const health = new RadarPerformanceHealth();
+  const plan = JSON.stringify({schema: 'vectorwarp-resolved-products-v1', trackerN: 25});
+  for (const [channel, candidates] of [['busy', 32], ['bad', 1], ['clear', 2]]) {
+    const frame = {n: candidates + 1, nTentative: candidates, nAssociated: 0,
+      nActive: 1, nCoasting: 0, resolved_product_plan: plan};
+    for (let timestamp = 1; timestamp <= 25; ++timestamp)
+      assert.equal(health.accept({...frame, timestamp}, {channel}), true);
+    if (channel === 'bad') assert.equal(health.accept({...frame, timestamp: 25}, {channel}), false);
+  }
+  const summary = compactNodeStatistics({id: 'site'}, {trackingPerformance: health.snapshot()}, {}, {});
+  assert.equal(summary.tracking_status, 'degraded');
+  assert.deepEqual(summary.tracking_failures, [
+    {channel: 'bad', timestamp: 25, samples: 25, input: 'degraded', rejected: 1,
+      burden: 'healthy', candidates: 1, operational: 1},
+    {channel: 'busy', timestamp: 25, samples: 25, input: 'healthy', rejected: 0,
+      burden: 'degraded', candidates: 32, operational: 1}
+  ]);
+});
+
 test('operational release evidence preserves canonical population windows and cycle maxima', () => {
   const window = {schema: 'vectorwarp-operational-track-window-v1', complete: false,
     unmatched_tracks: 0};
   const value = compactNodeStatistics({id: 'site'},
     {configRevision: 'digest', loadedRevision: 'digest'},
-    {processingCycle: {processing: {maximumMs: 501}, completion_interval: {maximumMs: 550}}},
+    {processingCycle: {processingOver500Ms: 2, processing: {samples: 8, maximumMs: 501}, completion_interval: {maximumMs: 550}}},
     {channels: [{identity: {illuminator: 'a'}, operational_track_window: window}]});
   assert.deepEqual(value.channels[0].operational_track_window, window);
+  assert.equal(value.timing.completed_cycles, 8);
+  assert.equal(value.timing.cycles_over_500_ms, 2);
   assert.equal(value.timing.maximum_completed_cycle_ms, 501);
   assert.equal(value.timing.maximum_completion_interval_ms, 550);
   const many = Array.from({length: 101}, (_, index) => ({hex: `id${index}`, started_at: index,
@@ -163,6 +186,7 @@ test('retired work comes from canonical exact capture counters, never absent leg
     fault: '', records: [{sequence: '1', startMonoNs: '2', endMonoNs: '3', drainBatches: '0',
       outcome: 'completed', captureBefore: capture,
       captureAfter: {...capture, retiredCpis: '2', retiredSamples: '2400000'}}]};
+  assert.equal(summarize(evidence).cycle_anchor_ns, '1');
   assert.equal(summarize(evidence).retired_cpis, 2);
   assert.equal(summarize(evidence).retired_samples, 2400000);
   for (const bad of [undefined, {...evidence, fault: 'counter-overflow'}, {...evidence, records: []},

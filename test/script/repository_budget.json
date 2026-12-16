@@ -28557,6 +28557,246 @@
           3353
         ]
       }
+    },
+    {
+      "owner": "Capture storage, processing threads, native conditioning, resident pipeline, timing, federation and operational acceptance",
+      "purpose": "Release surplus capture blocks on the existing helper after a queue burst. Check limited overlap-save spans, the shared allocation ceiling and serial override. Anchor automatic clutter probes to accepted inputs across raw fallback. Share one CPU budget across concurrent coherent finalization and ATSC decoding, bound worker completion and Reed-Solomon work, overlap independent imports and carry cumulative cycle overruns with replay publication identities and measured source support.",
+      "rejected_reuse": "The pool retained the full peak queue and synchronous frees could stall the producer. An interval measured since the last comparison loses lane phase on unavailable input. Separate executor limits can oversubscribe the process mask, and the fixed worker barrier waits for idle threads. A sampled CPI and a lifetime high-water mark cannot distinguish a fresh miss below a warm-up spike. Reuse the CPU quota helper, lane executor and existing timing publication.",
+      "cleanup_plan": "Keep reserve allocation and retirement on the same worker. Keep one CPU policy and one cycle accumulator. Remove replay sidecar accounting once the native ledger exposes matching submitted and returned publication identifiers. Recheck contract sizes on consolidation.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2463883,
+          2466467
+        ],
+        "context_characters:build-release/contracts": [
+          496436,
+          496781
+        ],
+        "context_characters:canonical-data": [
+          193882,
+          194581
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1354980,
+          1355027
+        ],
+        "context_characters:native-conditioning": [
+          321864,
+          320414
+        ],
+        "context_characters:native-conditioning/contracts": [
+          31808,
+          32037
+        ],
+        "context_characters:native-pipeline": [
+          417154,
+          417901
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1083293,
+          1083763
+        ],
+        "context_characters:native-runtime/contracts": [
+          383663,
+          383928
+        ],
+        "context_characters:native-utility": [
+          46148,
+          46981
+        ],
+        "context_characters:operational-tools": [
+          988651,
+          992379
+        ],
+        "context_characters:production": [
+          12175832,
+          12180522
+        ],
+        "context_characters:qualified-private-gpu": [
+          1529715,
+          1528987
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          405999,
+          408678
+        ],
+        "context_characters:runtime-api": [
+          722622,
+          723483
+        ],
+        "context_contract:qualified-private-gpu->src/process/utility/ProcessingThreads.h": [
+          0,
+          1
+        ],
+        "context_files:qualified-private-gpu/contracts": [
+          31,
+          32
+        ],
+        "context_imports:qualified-private-gpu": [
+          35,
+          36
+        ],
+        "context_lines:build-integration/contracts": [
+          50111,
+          50167
+        ],
+        "context_lines:build-release/contracts": [
+          10167,
+          10182
+        ],
+        "context_lines:canonical-data": [
+          5063,
+          5083
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24576,
+          24577
+        ],
+        "context_lines:native-conditioning": [
+          7659,
+          7632
+        ],
+        "context_lines:native-conditioning/contracts": [
+          777,
+          780
+        ],
+        "context_lines:native-pipeline": [
+          8010,
+          8030
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22518,
+          22524
+        ],
+        "context_lines:native-runtime/contracts": [
+          8308,
+          8312
+        ],
+        "context_lines:native-utility": [
+          1223,
+          1239
+        ],
+        "context_lines:operational-tools": [
+          18435,
+          18489
+        ],
+        "context_lines:production": [
+          232891,
+          232973
+        ],
+        "context_lines:qualified-private-gpu": [
+          30654,
+          30641
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8448,
+          8505
+        ],
+        "context_lines:runtime-api": [
+          13572,
+          13584
+        ],
+        "context_tokens:build-integration/contracts": [
+          601329,
+          601705
+        ],
+        "context_tokens:build-release/contracts": [
+          118377,
+          118526
+        ],
+        "context_tokens:canonical-data": [
+          47515,
+          47734
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          336028,
+          336039
+        ],
+        "context_tokens:native-conditioning": [
+          82131,
+          81564
+        ],
+        "context_tokens:native-conditioning/contracts": [
+          7238,
+          7283
+        ],
+        "context_tokens:native-pipeline": [
+          83820,
+          83949
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          266117,
+          266215
+        ],
+        "context_tokens:native-runtime/contracts": [
+          95697,
+          95747
+        ],
+        "context_tokens:native-utility": [
+          11265,
+          11431
+        ],
+        "context_tokens:operational-tools": [
+          242680,
+          243536
+        ],
+        "context_tokens:production": [
+          3051859,
+          3052704
+        ],
+        "context_tokens:qualified-private-gpu": [
+          425333,
+          425191
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          109708,
+          110267
+        ],
+        "context_tokens:runtime-api": [
+          173485,
+          173669
+        ],
+        "lines:api": [
+          35132,
+          35144
+        ],
+        "lines:core": [
+          30654,
+          30641
+        ],
+        "lines:src": [
+          103653,
+          103682
+        ],
+        "lines:tools": [
+          6993,
+          7047
+        ],
+        "oversized_bytes:core/GpuAtscRemod.private.h": [
+          212371,
+          211961
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          193551,
+          193186
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          308985,
+          309732
+        ],
+        "oversized_lines:core/GpuAtscRemod.private.h": [
+          4320,
+          4311
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3353,
+          3348
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5843,
+          5863
+        ]
+      }
     }
   ]
 }

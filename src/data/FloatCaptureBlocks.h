@@ -49,18 +49,47 @@ private:
     reserveWaits_ = 0;
   bool stopping_ = false, requested_ = false;
 
+  // The two queue boundaries can straddle blocks and a zero-copy take can
+  // return a staging vector. Keep that slack plus the warmed reserve, never
+  // the entire high-water backlog. No change to the live sample budget.
+  bool surplus() const noexcept { return free_.size() > reserveTarget_ + 3; }
+
   void requestReserve() noexcept {
-    if (reserveTarget_ && free_.size() < reserveTarget_ && allocated_ < limit_) {
+    if (reserveTarget_ && (surplus() ||
+        (free_.size() < reserveTarget_ && allocated_ < limit_))) {
       requested_ = true;
       reserveChanged_.notify_one();
     }
   }
+  // The helper alone destroys whole blocks. A retiring block occupies a slot
+  // until destruction is complete, including when a producer races the trim.
+  void retire(std::unique_lock<std::mutex>& lock, Buffer&& buffer) noexcept {
+    lock.unlock();
+    if (reserveRetirer_) reserveRetirer_(std::move(buffer), reserveRetirerContext_);
+    else { Buffer retired(std::move(buffer)); }
+    lock.lock();
+    --allocated_; --pending_;
+    requestReserve();
+    reserveChanged_.notify_all();
+  }
+
+  void trimOne(std::unique_lock<std::mutex>& lock) noexcept {
+    Buffer buffer = std::move(free_.back());
+    free_.pop_back();
+    ++pending_;
+    retire(lock, std::move(buffer));
+  }
+
   void replenish() noexcept {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
       reserveChanged_.wait(lock, [&] { return stopping_ || requested_; });
       if (stopping_) return;
       requested_ = false;
+      if (surplus()) {
+        trimOne(lock);
+        continue;
+      }
       if (free_.size() >= reserveTarget_ || allocated_ == limit_) continue;
       ++allocated_; ++pending_; // In-flight storage also consumes the bound.
       lock.unlock();
@@ -74,28 +103,14 @@ private:
           --pending_;
           free_.push_back(std::move(buffer));
         } else {
-          // A concurrently recycled block already filled the reserve. Keep the
-          // redundant allocation charged against both allocated_ and pending_
-          // until its potentially expensive destruction has completed outside
-          // the pool mutex. This prevents receiver acquisition from blocking on
-          // a full-CPI free without transiently exceeding the memory ceiling.
-          lock.unlock();
-          if (reserveRetirer_)
-            reserveRetirer_(std::move(buffer), reserveRetirerContext_);
-          else {
-            Buffer retired(std::move(buffer));
-          }
-          lock.lock();
-          --allocated_; --pending_;
-          // Acquisition may have consumed the recycled reserve while the
-          // redundant block was retiring. Re-evaluate demand so the helper
-          // cannot strand the pool without a reserve.
-          requestReserve();
+          // A concurrent recycle filled the reserve during first touch.
+          retire(lock, std::move(buffer));
         }
       } catch (...) {
         lock.lock();
         --allocated_; --pending_; ++asyncFailures_;
         requested_ = false; // Retry only on subsequent demand, never spin on OOM.
+        if (surplus()) requestReserve();
       }
       reserveChanged_.notify_all();
     }

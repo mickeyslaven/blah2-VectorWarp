@@ -126,6 +126,29 @@ double residualSuppressionDb(const std::vector<std::complex<double>>& truth,
 
 } // namespace
 
+TEST_CASE("RS corrects every shortened position and nonzero error magnitude", "[atsc][fec]") {
+  AtscReedSolomon rs;
+  std::array<uint8_t, kAtscRsPayloadBytes> payload{};
+  for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<uint8_t>(i * 73);
+  std::array<uint8_t, kAtscRsCodewordBytes> encoded{};
+  rs.encode(payload.data(), encoded.data());
+  for (unsigned magnitude = 1; magnitude <= 255; ++magnitude) {
+    auto word = encoded;
+    word[(magnitude - 1) % word.size()] ^= static_cast<uint8_t>(magnitude);
+    REQUIRE_FALSE(rs.verify(word.data()));
+    REQUIRE(rs.decode(word.data()) == 1);
+    REQUIRE(word == encoded);
+  }
+  // Paired errors cancel at alpha^0. Other roots must still reject them.
+  for (unsigned count = 2; count <= 10; ++count) {
+    auto word = encoded;
+    for (unsigned i = 0; i < count; ++i) word[i * (word.size() - 1) / (count - 1)] ^= 0xff;
+    REQUIRE_FALSE(rs.verify(word.data()));
+    REQUIRE(rs.decode(word.data()) == static_cast<int>(count));
+    REQUIRE(word == encoded);
+  }
+}
+
 TEST_CASE("ATSC A/53 sync, RS(207,187), interleaver, and 12-way trellis FEC primitives",
           "[atsc][remod][fec]") {
   // 1. Verify exact A/53 PN511 first 16 bits: 0000 0001 0111 1111
