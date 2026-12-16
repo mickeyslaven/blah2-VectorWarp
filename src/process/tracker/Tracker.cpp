@@ -879,7 +879,7 @@ void Tracker::initiate(Detection *detection)
     if(!policy.dopplerRidgeHasBirthCapacity(uint32_t(i))||!policy.combBirthEligible(uint32_t(i),false)) {
       ++diagnostics.birthDopplerCombRejected;continue;
     }
-    if(!policy.combBirthEligible(uint32_t(i),true)) {++diagnostics.birthRangeCombRejected;continue;}
+    if(!policy.rangeCombHasBirthCapacity(uint32_t(i))||!policy.combBirthEligible(uint32_t(i),true)) {++diagnostics.birthRangeCombRejected;continue;}
     if (stationary(delay[i],doppler[i])) {
       ++diagnostics.stationaryBirthRejected; continue;
     }

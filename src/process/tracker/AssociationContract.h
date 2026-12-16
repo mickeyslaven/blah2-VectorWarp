@@ -217,7 +217,15 @@ bool weakBirthSupportEligible(vec2 snr,uint maximumDepth,uint supportDepth) {
  Q bool dopplerRidgeHasBirthCapacity(uint i) {uint siblings=0u; \
    for(uint j=0u;j<policyTracks();++j) {if(!policyAlive(j)){continue;} \
      if(abs(policyTrackRow(j)-policyRow(i))<=3.0&& \
-        abs(policyTrackDelay(j)-policyDelay(i))>=4.0&&++siblings>=2u){return false;}}return true;}
+        abs(policyTrackDelay(j)-policyDelay(i))>=4.0&&++siblings>=2u){return false;}}return true;} \
+ Q bool rangeCombHasBirthCapacity(uint i) {bool amb=false; \
+   for(uint j=0u;j<policyCount();++j) {if(i==j){continue;} \
+     if(abs(policyDelay(j)-policyDelay(i))<=1.0&& \
+        abs(policyRow(j)-policyRow(i))>=4.0){amb=true;break;}} \
+   uint siblings=0u;const double limit=amb?1.5:1.0;const uint cap=amb?2u:3u; \
+   for(uint j=0u;j<policyTracks();++j) {if(!policyAlive(j)){continue;} \
+     if(abs(policyTrackDelay(j)-policyDelay(i))<=limit&& \
+        abs(policyTrackRow(j)-policyRow(i))>=4.0&&++siblings>=cap){return false;}}return true;}
 
 #define BLAH2_STATIONARY_FUNCTIONS(Q) \
  Q bool clockAfter(uint low,uint high,uint previousLow,uint previousHigh) { \
@@ -243,7 +251,7 @@ bool weakBirthSupportEligible(vec2 snr,uint maximumDepth,uint supportDepth) {
 namespace tracker_policy {
 using uint=uint32_t;using std::abs;using std::min;using std::ceil;using std::clamp;
 inline constexpr uint32_t residentStationaryCapacity=65536;
-inline constexpr const char* identity="comb-v1-weak-depth4-stationary-u64-ordered-capacity-transaction-v4";
+inline constexpr const char* identity="comb-v1-weak-depth4-stationary-u64-ordered-capacity-transaction-v5";
 struct Candidate {double delay=0,row=0,snr=0;bool unmatched=true;};
 struct View {
  const std::vector<Candidate>& candidates;
@@ -291,6 +299,14 @@ bool dopplerRidgeHasBirthCapacity(uint i) {uint siblings=0u;
   for(uint j=0u;j<policyTracks();++j) {if(!policyAlive(j)){continue;}
     if(ff_le(ff_abs(ff_sub(policyTrackRow(j),policyRow(i))),vec2(3.0,0.0))&&
        ff_ge(ff_abs(ff_sub(policyTrackDelay(j),policyDelay(i))),vec2(4.0,0.0))&&++siblings>=2u){return false;}}return true;}
+bool rangeCombHasBirthCapacity(uint i) {bool amb=false;
+  for(uint j=0u;j<policyCount();++j) {if(i==j){continue;}
+    if(ff_le(ff_abs(ff_sub(policyDelay(j),policyDelay(i))),vec2(1.0,0.0))&&
+       ff_ge(ff_abs(ff_sub(policyRow(j),policyRow(i))),vec2(4.0,0.0))){amb=true;break;}}
+  uint siblings=0u;vec2 limit=amb?vec2(1.5,0.0):vec2(1.0,0.0);uint cap=amb?2u:3u;
+  for(uint j=0u;j<policyTracks();++j) {if(!policyAlive(j)){continue;}
+    if(ff_le(ff_abs(ff_sub(policyTrackDelay(j),policyDelay(i))),limit)&&
+       ff_ge(ff_abs(ff_sub(policyTrackRow(j),policyRow(i))),vec2(4.0,0.0))&&++siblings>=cap){return false;}}return true;}
 )glsl";
 inline constexpr const char* stationaryShaderSource = R"glsl(
 bool clockAfter(uint low,uint high,uint previousLow,uint previousHigh) {
