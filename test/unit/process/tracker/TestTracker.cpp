@@ -134,17 +134,17 @@ TEST_CASE("T02b range-comb birth capacity caps persistent same-delay candidates 
   CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 2);
   CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
   // Frame 3: an isolated non-comb detection within +-1.0 bin is allowed as a 3rd sibling.
-  Detection isolatedOnly({20.5}, {-80.0}, {10.0});
+  Detection isolatedOnly(20.5, -80.0, 10.0);
   CHECK(tracker.process(&isolatedOnly, 2000)->get_n() == 3);
   CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 0);
   CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
   // Frame 4: a 4th isolated detection within +-1.0 bin is capped.
-  Detection isolatedFourth({20.4}, {100.0}, {10.0});
+  Detection isolatedFourth(20.4, 100.0, 10.0);
   CHECK(tracker.process(&isolatedFourth, 2500)->get_n() == 3);
   CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 1);
   CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
   // Frame 5: an isolated detection strictly in (1.0, 1.5] from the column is not blocked by the 1.0-bin isolated radius.
-  Detection isolatedOuter({21.4}, {120.0}, {10.0});
+  Detection isolatedOuter(21.4, 120.0, 10.0);
   CHECK(tracker.process(&isolatedOuter, 3000)->get_n() == 4);
   CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 0);
   CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
