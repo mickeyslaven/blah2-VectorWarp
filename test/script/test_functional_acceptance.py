@@ -248,6 +248,7 @@ class SteadyStateAcceptance(unittest.TestCase):
                 # Preexisting cold-startup spike/drop frozen before steady-state window.
                 node["timing"].update(cpi_ms=320.0, cadence_ms=500.0, backlog_ms=5.0,
                     cycle_anchor_ns="38000000", cycles_over_500_ms=2, completed_cycles=2 * sample["epoch"],
+                    completed_timestamp_ms=sample["epoch"] * 1000 - 500,
                     maximum_completed_cycle_ms=680.0, maximum_completion_interval_ms=865.0,
                     drops=[168960000, 168960000], retired_cpis=1, retired_samples=30720000)
         for index, sample in enumerate(self.samples):
@@ -313,6 +314,31 @@ class SteadyStateAcceptance(unittest.TestCase):
         del self.samples[4]["statistics"]["nodes"][0]["timing"]["cycles_over_500_ms"]
         with self.assertRaisesRegex(ValueError, "completed-cycle counters"):
             self.evaluate()
+
+    def test_advancing_native_frames_cannot_cover_a_stalled_timing_stream(self):
+        # The stream advances once, then remains cached through the final
+        # observation while the independent native evidence keeps advancing.
+        timings = [sample["statistics"]["nodes"][0]["timing"] for sample in self.samples]
+        original = copy.deepcopy(timings)
+        for field in ("both", "count", "timestamp", "stale_final", "future", "missing"):
+            with self.subTest(field=field):
+                for row, saved in zip(timings, original):
+                    row.update(saved)
+                if field in ("both", "count", "timestamp"):
+                    for row in timings[2:]:
+                        if field != "timestamp":
+                            row["completed_cycles"] = timings[1]["completed_cycles"]
+                        if field != "count":
+                            row["completed_timestamp_ms"] = timings[1]["completed_timestamp_ms"]
+                elif field == "missing":
+                    del timings[-1]["completed_timestamp_ms"]
+                    with self.assertRaisesRegex(ValueError, "completed-cycle counters"):
+                        self.evaluate()
+                    continue
+                else:
+                    offset = -5000 if field == "stale_final" else 1
+                    timings[-1]["completed_timestamp_ms"] = self.samples[-1]["epoch"] * 1000 + offset
+                self.assertEqual(self.checks()["cpi-deadlines"], "rejected")
 
     def test_first_failed_lane_survives_later_samples_and_an_independent_overrun(self):
         lanes = [{"channel": "secondary", "candidates": 32, "operational": 1,

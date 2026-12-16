@@ -511,6 +511,7 @@ function compactNodeStatistics(entry, status, timing, scorecard, associationPass
     timing: {cpi_ms: Number(timing?.cpi) || null,
       cycle_anchor_ns: capture ? timing.cycleEvidence.anchorMonoNs : null,
       completed_cycles: timing?.processingCycle?.processing?.samples ?? null,
+      completed_timestamp_ms: timing?.processingCycle?.lastCompletedTimestamp ?? null,
       cycles_over_500_ms: timing?.processingCycle?.processingOver500Ms ?? null,
       maximum_completed_cycle_ms: timing?.processingCycle?.processing?.maximumMs ?? null,
       maximum_completion_interval_ms: timing?.processingCycle?.completion_interval?.maximumMs ?? null,

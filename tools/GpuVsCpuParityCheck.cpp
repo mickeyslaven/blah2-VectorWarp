@@ -787,7 +787,7 @@ int main(int argc, char** argv)
         jsonlOut.open(outJsonlPrefix + "_" + accelMode + ".jsonl");
         timingOut.open(outJsonlPrefix + "_" + accelMode + ".timing.csv");
         if (!jsonlOut || !timingOut) throw std::runtime_error("Cannot open replay outputs");
-        timingOut << "epoch,submitted,first_sample,channelizer_ms,bank_ms,total_ms,completed_first,completed_last,returned_lanes\n";
+        timingOut << "epoch,submitted,first_sample,channelizer_ms,bank_ms,total_ms,completed_first,completed_last,returned_lanes,event,completions,interval_ms\n";
       }
 
       auto bank = std::make_unique<pipeline::RadarBank>(fs, chCount, defs, cfg);
@@ -822,8 +822,34 @@ int main(int argc, char** argv)
       std::chrono::steady_clock::time_point lastCompletionTime{};
       uint64_t lastCompletionEpoch = 0;
 
+      // Associate the cadence calculation with the exact publications completed
+      // by each call. The first publication of an epoch has no prior interval.
+      std::vector<std::pair<uint64_t, double>> completed;
+      auto writeTiming = [&](const char* event, uint64_t submitted, uint64_t first,
+          double channelizerMs, double bankMs, double totalMs,
+          const std::vector<pipeline::RadarFrame>& frames) {
+        if (!timingOut.is_open()) return;
+        timingOut << currentEpoch << ',';
+        if (submitted) timingOut << submitted << ',' << first;
+        else timingOut << ',';
+        timingOut << ',' << channelizerMs << ',' << bankMs << ',' << totalMs
+                  << ',' << (frames.empty() ? 0 : frames.front().publicationSequence)
+                  << ',' << (frames.empty() ? 0 : frames.back().publicationSequence)
+                  << ',' << frames.size() << ',' << event << ',';
+        for (std::size_t i = 0; i < completed.size(); ++i) {
+          if (i) timingOut << '|';
+          timingOut << completed[i].first;
+        }
+        timingOut << ',';
+        for (std::size_t i = 0; i < completed.size(); ++i) {
+          if (i) timingOut << '|';
+          if (completed[i].second >= 0) timingOut << completed[i].second;
+        }
+        timingOut << '\n';
+      };
       auto ingestFrames = [&](const std::vector<pipeline::RadarFrame>& frames, uint64_t epochTag) {
         const auto emitNow = std::chrono::steady_clock::now();
+        completed.clear();
         for (const auto& fr : frames) {
           auto& s = summaries[fr.illuminatorId];
           s.requestedBackend = accelMode;
@@ -981,11 +1007,14 @@ int main(int argc, char** argv)
                 e2eLatencyMs.push_back(std::chrono::duration<double, std::milli>(emitNow - it->second).count());
                 submitTimes.erase(it);
               }
+              double intervalMs = -1.0;
               if (haveLastCompletion && lastCompletionEpoch == epochTag) {
                 const double cad = std::chrono::duration<double, std::milli>(emitNow - lastCompletionTime).count();
+                intervalMs = cad;
                 cadenceMs.push_back(cad);
                 if (cad > deadlineMs) ++cadenceMisses;
               }
+              if (timingOut.is_open()) completed.emplace_back(fr.publicationSequence, intervalMs);
               haveLastCompletion = true;
               lastCompletionTime = emitNow;
               lastCompletionEpoch = epochTag;
@@ -1071,6 +1100,18 @@ int main(int argc, char** argv)
         leasePrefillInFlight = true;
       }
       double totalDrainMs = 0.0;
+      auto drainAndReport = [&](const char* event) {
+        const auto begin = std::chrono::steady_clock::now();
+        const auto frames = bank->drain();
+        const auto returned = std::chrono::steady_clock::now();
+        totalMccMs += bank->lastMccMs();
+        ingestFrames(frames, currentEpoch);
+        const double elapsed = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - begin).count();
+        totalDrainMs += elapsed;
+        writeTiming(event, 0, 0, 0.0,
+          std::chrono::duration<double, std::milli>(returned - begin).count(), elapsed, frames);
+      };
       const auto tSteady0 = std::chrono::steady_clock::now();
       while (submittedCount < targetCpis) {
         bool gotCpi = false;
@@ -1092,12 +1133,7 @@ int main(int argc, char** argv)
           // Explicit recording boundary handling for persistent-process soak:
           // drain all in-flight CPIs, reset temporal/ECA/MCC/ingress state, and
           // advance captureEpoch so zero false temporal continuity crosses wrap.
-          const auto tWrapDrain0 = std::chrono::steady_clock::now();
-          const auto wrapDrained = bank->drain();
-          totalMccMs += bank->lastMccMs();
-          ingestFrames(wrapDrained, currentEpoch);
-          totalDrainMs += std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - tWrapDrain0).count();
+          drainAndReport("wrap_drain");
           bank->reset();
           if (shSource) shSource->reset();
           if (gpuChBank) gpuChBank->reset();
@@ -1203,16 +1239,9 @@ int main(int argc, char** argv)
         ingestFrames(frames, currentEpoch);
         const double iterMs = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - tIter0).count();
-        if (timingOut.is_open()) {
-          // A pipelined call returns earlier publications. Keep both
-          // identities so callers never attribute a stall to the wrong CPI.
-          timingOut << currentEpoch << ',' << pubSeq << ',' << firstSample << ','
-                    << std::chrono::duration<double, std::milli>(tCh1 - tCh0).count() << ','
-                    << std::chrono::duration<double, std::milli>(tBk1 - tBk0).count() << ','
-                    << iterMs << ',' << (frames.empty() ? 0 : frames.front().publicationSequence)
-                    << ',' << (frames.empty() ? 0 : frames.back().publicationSequence)
-                    << ',' << frames.size() << '\n';
-        }
+        writeTiming("submit", pubSeq, firstSample,
+          std::chrono::duration<double, std::milli>(tCh1 - tCh0).count(),
+          std::chrono::duration<double, std::milli>(tBk1 - tBk0).count(), iterMs, frames);
         perCpiMs.push_back(iterMs);
         if (iterMs > deadlineMs) ++deadlineMisses;
         backlogMs = std::max(0.0, backlogMs + (iterMs - deadlineMs));
@@ -1223,12 +1252,7 @@ int main(int argc, char** argv)
       }
       const double steadyTotalMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - tSteady0).count();
-      const auto tDrain0 = std::chrono::steady_clock::now();
-      const auto drained = bank->drain();
-      totalMccMs += bank->lastMccMs();
-      ingestFrames(drained, currentEpoch);
-      totalDrainMs += std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - tDrain0).count();
+      drainAndReport("final_drain");
       if (timingOut.is_open() && (!timingOut.flush() || !jsonlOut.flush()))
         throw std::runtime_error("Incomplete replay output");
       const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

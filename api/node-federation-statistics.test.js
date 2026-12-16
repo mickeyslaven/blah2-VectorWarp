@@ -150,10 +150,11 @@ test('operational release evidence preserves canonical population windows and cy
     unmatched_tracks: 0};
   const value = compactNodeStatistics({id: 'site'},
     {configRevision: 'digest', loadedRevision: 'digest'},
-    {processingCycle: {processingOver500Ms: 2, processing: {samples: 8, maximumMs: 501}, completion_interval: {maximumMs: 550}}},
+    {processingCycle: {lastCompletedTimestamp: 7654, processingOver500Ms: 2, processing: {samples: 8, maximumMs: 501}, completion_interval: {maximumMs: 550}}},
     {channels: [{identity: {illuminator: 'a'}, operational_track_window: window}]});
   assert.deepEqual(value.channels[0].operational_track_window, window);
   assert.equal(value.timing.completed_cycles, 8);
+  assert.equal(value.timing.completed_timestamp_ms, 7654);
   assert.equal(value.timing.cycles_over_500_ms, 2);
   assert.equal(value.timing.maximum_completed_cycle_ms, 501);
   assert.equal(value.timing.maximum_completion_interval_ms, 550);

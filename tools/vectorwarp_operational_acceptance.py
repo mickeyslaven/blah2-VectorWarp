@@ -341,18 +341,29 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
                     all(count(value) for value in timing["drops"]) and
                     all(count(timing.get(key)) for key in ("retired_cpis", "retired_samples")), "missing capture counters")
             anchor = timing.get("cycle_anchor_ns")
+            stamp = timing.get("completed_timestamp_ms")
             cycles, late = timing.get("completed_cycles"), timing.get("cycles_over_500_ms")
             require(isinstance(anchor, str) and re.fullmatch(r"[1-9][0-9]{0,19}", anchor) and
                     count(int(anchor)) and count(cycles) and 0 < cycles < 2**53 and
-                    count(late) and late <= cycles, "missing or invalid completed-cycle counters")
+                    count(stamp) and 0 < stamp < 2**53 and count(late) and late <= cycles,
+                    "missing or invalid completed-cycle counters")
             if name not in initial_timing:
                 initial_timing[name] = {"cycle_anchor_ns": anchor, "completed_cycles": cycles,
-                    "cycles_over_500_ms": late, "drops": list(timing["drops"]),
+                    "completed_timestamp_ms": stamp, "cycles_over_500_ms": late,
+                    "drops": list(timing["drops"]),
                     "retired_cpis": timing["retired_cpis"], "retired_samples": timing["retired_samples"]}
             base = initial_timing[name]
-            deadlines[name] &= (anchor == base["cycle_anchor_ns"] and
-                cycles >= last_cycles.get(name, 0) and late == base["cycles_over_500_ms"])
-            last_cycles[name] = cycles
+            # Timing is published one completed cycle behind the live frame.
+            # Apply the native 3 s freshness bound plus that one cadence at
+            # every snapshot, including the final observation. A cached read
+            # may repeat only the same count and the same completion time.
+            prior_cycles, prior_stamp = last_cycles.get(name, (cycles, stamp))
+            fresh = 0 <= epoch * 1000 - stamp <= 3000 + binding["nodes"][name]["maximumCadenceMs"]
+            advancing = ((cycles > prior_cycles and stamp > prior_stamp) or
+                         (cycles == prior_cycles and stamp == prior_stamp))
+            deadlines[name] &= (anchor == base["cycle_anchor_ns"] and fresh and advancing and
+                late == base["cycles_over_500_ms"])
+            last_cycles[name] = (cycles, stamp)
             d_cpis = timing["retired_cpis"] - base["retired_cpis"]
             d_samples = timing["retired_samples"] - base["retired_samples"]
             max_delta_cpis[name] = max(max_delta_cpis[name], d_cpis if d_cpis >= 0 else timing["retired_cpis"] + 1)
@@ -377,7 +388,7 @@ def evaluate_steady_state(binding, binding_sha, policy, policy_sha, inputs, arch
     exposed = complete and through - start >= 600
     for name in candidates:
         if exposed:
-            deadlines[name] &= last_cycles[name] > initial_timing[name]["completed_cycles"]
+            deadlines[name] &= last_cycles[name][0] > initial_timing[name]["completed_cycles"]
     results = {"passYieldNonRegression": "not-evaluated", "startupSpikesExcluded": True,
         "initialTiming": initial_timing, "native": native, "firstFailures": first_failures,
         "trackProxy": "complete 600s track-window integrity bound; startup high-water spikes excluded"}
