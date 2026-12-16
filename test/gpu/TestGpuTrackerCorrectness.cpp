@@ -762,6 +762,18 @@ void admissionBackendParity(Context& context,uint32_t depth,bool adaptive,uint32
   for(unsigned permutation=0;permutation<3;++permutation){reset();advance(points);std::rotate(points.begin(),points.begin()+1,points.end());}
  }
  reset();advance({{-8,0,10},{8,2,10}});advance({{-8,0,10},{8,2,10},{24,0,10}});
+ reset();advance({{8,-16,10},{8,16,10}});advance({{8,-16,10},{8,16,10},{9.2,40,10},{8.5,-40,10}});
+ require(portable.frame_diagnostics().birthRangeCombRejected==2&&portable.frame_diagnostics().birthDopplerCombRejected==0,
+  "T02b ambiguous range-comb capacity did not reject both excess peaks");
+ if(adaptive){reset();advance({{8,-16,10},{8,16,10}});advance({{8.5,40,10}});
+  require(portable.frame_diagnostics().birthRangeCombRejected==0&&portable.frame_diagnostics().initiated==1,
+   "T02b isolated 3rd sibling was unexpectedly rejected");
+  if(config.n>=4){advance({{8.5,-40,10}});
+   require(portable.frame_diagnostics().birthRangeCombRejected==1&&portable.frame_diagnostics().birthDopplerCombRejected==0,
+    "T02b isolated 4th sibling was not capped");
+   advance({{9.25,20,10}});
+   require(portable.frame_diagnostics().birthRangeCombRejected==0&&portable.frame_diagnostics().initiated==1,
+    "T02b isolated detection outside 1.0-bin radius was unexpectedly blocked");}}
  reset();for(uint32_t i=0;i<config.n;++i)advance({{8,-8,10},{8,8,10}});
  reset();for(uint32_t i=1;i<config.n;++i)advance({{8,-8,10},{8,8,10}});
  advance({{8,-8,10}});for(uint32_t i=0;i<=config.nDelete;++i)advance({});

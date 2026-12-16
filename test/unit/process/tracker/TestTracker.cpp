@@ -121,6 +121,35 @@ TEST_CASE("T02 range ambiguity retains measured votes without premature promotio
   }
 }
 
+TEST_CASE("T02b range-comb birth capacity caps persistent same-delay candidates without dropping pairs", "[tracker][admission]")
+{
+  Tracker tracker(4, 25, 10, .5, 0, 100000, 1, 5, true);
+  // Frame 1: a 2-peak range pair still seeds both tracks (preserves T02).
+  Detection pair({20.0, 20.1}, {-40.0, 40.0}, {10.0, 10.0});
+  REQUIRE(tracker.process(&pair, 1000)->get_n() == 2);
+  // Frame 2: with 2 live siblings in (1.0, 1.5] bins, ambiguous comb peaks (dd=1.35 and dd=0.7) are rejected.
+  Detection comb({20.0, 20.1, 21.35, 20.7}, {-40.0, 40.0, 120.0, -80.0}, {10.0, 10.0, 10.0, 10.0});
+  auto afterComb = tracker.process(&comb, 1500);
+  CHECK(afterComb->get_n() == 2);
+  CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 2);
+  CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
+  // Frame 3: an isolated non-comb detection within +-1.0 bin is allowed as a 3rd sibling.
+  Detection isolatedOnly({20.5}, {-80.0}, {10.0});
+  CHECK(tracker.process(&isolatedOnly, 2000)->get_n() == 3);
+  CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 0);
+  CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
+  // Frame 4: a 4th isolated detection within +-1.0 bin is capped.
+  Detection isolatedFourth({20.4}, {100.0}, {10.0});
+  CHECK(tracker.process(&isolatedFourth, 2500)->get_n() == 3);
+  CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 1);
+  CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
+  // Frame 5: an isolated detection strictly in (1.0, 1.5] from the column is not blocked by the 1.0-bin isolated radius.
+  Detection isolatedOuter({21.4}, {120.0}, {10.0});
+  CHECK(tracker.process(&isolatedOuter, 3000)->get_n() == 4);
+  CHECK(tracker.frame_diagnostics().birthRangeCombRejected == 0);
+  CHECK(tracker.frame_diagnostics().birthDopplerCombRejected == 0);
+}
+
 TEST_CASE("T03 canonical tracker accepts first interior and final signed-grid columns", "[tracker][admission]")
 {
   for(double delay:{-4.,0.,4.})for(double doppler:{-2.,0.,2.}) {

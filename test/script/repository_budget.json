@@ -28813,6 +28813,78 @@
           5863
         ]
       }
+    },
+    {
+      "owner": "Canonical tracker admission contract (CPU and Vulkan GPU resident)",
+      "purpose": "Add symmetric rangeCombHasBirthCapacity to BLAH2_TRACKER_ADMISSION and admissionShaderSource (policy transaction-v5) so persistent vertical range combs and same-delay multipath columns cannot accumulate unbounded tentative candidates on CPU or GPU while preserving 2-peak pair admission (T02) and isolated targets.",
+      "rejected_reuse": "Existing combBirthEligible only considers unmatched detections in a single CPI and admits 1-2 new tracks every CPI on persistent range combs without bounding live same-delay siblings; dopplerRidgeHasBirthCapacity already guards horizontal Doppler ridges symmetrically but lacked a vertical range-comb counterpart.",
+      "cleanup_plan": "Keep CPU C++ and GLSL admission functions in AssociationContract.h in lockstep with TestGpuTrackerAdmission and TestGpuTrackerCorrectness --policy-parity.",
+      "changes": {
+        "lines:src": [
+          103682,
+          103698
+        ],
+        "context_characters:build-integration/contracts": [
+          2467558,
+          2467606
+        ],
+        "context_characters:native-tracker": [
+          104407,
+          105629
+        ],
+        "context_characters:production": [
+          12182610,
+          12183863
+        ],
+        "context_characters:qualified-private-gpu": [
+          1528987,
+          1529018
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          408678,
+          409852
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          195584,
+          195632
+        ],
+        "context_lines:native-tracker": [
+          2040,
+          2056
+        ],
+        "context_lines:production": [
+          233011,
+          233027
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8505,
+          8521
+        ],
+        "context_tokens:build-integration/contracts": [
+          601982,
+          601994
+        ],
+        "context_tokens:native-tracker": [
+          26139,
+          26619
+        ],
+        "context_tokens:production": [
+          3053157,
+          3053644
+        ],
+        "context_tokens:qualified-private-gpu": [
+          425191,
+          425198
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          110267,
+          110735
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          48219,
+          48231
+        ]
+      }
     }
   ]
 }

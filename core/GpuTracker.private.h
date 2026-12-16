@@ -258,7 +258,7 @@ uint initiationDisposition(uint i){uint claimed=s[m[6]+i];if(claimed!=0u)return 
  if(cs[1]!=0u&&learnedRidge(i))return 10u;
 #endif
  if(!dopplerRidgeHasBirthCapacity(i)||!combBirthEligible(i,false))return 3u;
- if(!combBirthEligible(i,true))return 4u;
+ if(!rangeCombHasBirthCapacity(i)||!combBirthEligible(i,true))return 4u;
  if(!clutterAware()||!stationaryEligible(i))return 0u;uint cell=policyCell(i);
  if(cell>=m[4]||post[33]==0u){reject(320u);return 5u;}
  if(clutterRidgeStreak(cell)>=clutterPersistence[1])return 5u;

@@ -76,6 +76,8 @@ int main()try{
  using gpu_tracker::validQuarantineCoverage;
  const auto dopplerRidgeHasBirthCapacity=[&](const DopplerCombBirth* p,uint32_t n,const DopplerCombBirth& c){
   const auto tracks=view(p,n);return tracker_policy::View{{c},tracks}.dopplerRidgeHasBirthCapacity(0);};
+ const auto rangeCombHasBirthCapacity=[&](const DopplerCombBirth* dets,uint32_t nd,uint32_t i,const DopplerCombBirth* p,uint32_t n){
+  const auto candidates=view(dets,nd),tracks=view(p,n);return tracker_policy::View{candidates,tracks}.rangeCombHasBirthCapacity(i);};
  using tracker_policy::advancePersistentStreak;
  using gpu_tracker::persistentCell;
  using tracker_policy::persistentEvidence;
@@ -139,6 +141,23 @@ int main()try{
   dopplerRidgeHasBirthCapacity(ridge,2,{34,120,10,true})&&
   dopplerRidgeHasBirthCapacity(ridge,2,{10,99,10,true}),
   "Doppler-ridge birth capacity did not isolate distant same-Doppler siblings");
+ const DopplerCombBirth rangeCol[]={{20.0,80,10,true},{20.0,92,10,true}};
+ const DopplerCombBirth rangeCol3[]={{20.0,80,10,true},{20.0,92,10,true},{20.0,104,10,true}};
+ const DopplerCombBirth rangeColDead[]={{20.0,80,10,false},{20.0,92,10,true},{20.0,104,10,false}};
+ const DopplerCombBirth rangeColNarrowDr[]={{20.0,63,10,true},{20.0,57,10,true},{20.0,61,10,true}};
+ const DopplerCombBirth rangeAmbOuter[]={{21.5,60,10,true},{20.5,64,10,true}};
+ const DopplerCombBirth rangeAmbOutside[]={{21.6,60,10,true},{20.6,64,10,true}};
+ const DopplerCombBirth rangeIsoInner[]={{21.0,60,10,true}};
+ const DopplerCombBirth rangeIsoOuter[]={{21.25,60,10,true}};
+ require(!rangeCombHasBirthCapacity(rangeAmbOuter,2,0,rangeCol,2)&&
+  rangeCombHasBirthCapacity(rangeAmbOuter,2,0,rangeCol,1)&&
+  rangeCombHasBirthCapacity(rangeAmbOutside,2,0,rangeCol,2)&&
+  rangeCombHasBirthCapacity(rangeIsoInner,1,0,rangeCol,2)&&
+  !rangeCombHasBirthCapacity(rangeIsoInner,1,0,rangeCol3,3)&&
+  rangeCombHasBirthCapacity(rangeIsoOuter,1,0,rangeCol3,3)&&
+  rangeCombHasBirthCapacity(rangeAmbOuter,2,0,rangeColDead,3)&&
+  rangeCombHasBirthCapacity(rangeIsoInner,1,0,rangeColNarrowDr,3),
+  "Range-comb birth capacity did not enforce ambiguous/isolated radius, liveness, and Doppler bounds");
  require(adaptiveCompatible(delayedDelay,delayedDoppler,span,gap,delayScale,dopplerMargin),
   "adaptive gate did not retain a weak target across missed CPIs");
  a=boundInitiations(4,4,9,1);
