@@ -444,7 +444,27 @@ def evaluate(name: str, status: dict, timing: dict, process: dict,
         failures.append(f"{name}:stale-timing")
     if status.get("errors"):
         failures.append(f"{name}:api-errors")
-    if status.get("radar") != "receiving":
+    fd = status.get("featureDiagnostics") if isinstance(status.get("featureDiagnostics"), dict) else {}
+    tp = fd.get("trackingPerformance") if isinstance(fd.get("trackingPerformance"), dict) else {}
+    ev = fd.get("evidenceStatistics") if isinstance(fd.get("evidenceStatistics"), dict) else {}
+    rf = status.get("rfInputQuality") if isinstance(status.get("rfInputQuality"), dict) else {}
+    lanes = status.get("laneHealth") if isinstance(status.get("laneHealth"), list) else []
+    chs = tp.get("channels") if isinstance(tp.get("channels"), list) else []
+    reasons, tp_reasons = status.get("degradationReasons"), tp.get("reasons")
+    reasons_ok = (reasons is None or (isinstance(reasons, list) and bool(reasons) and
+        isinstance(tp_reasons, list) and set(reasons) <= set(tp_reasons)))
+    burden_only = (ignore_preexisting_capture_loss and status.get("radar") == "degraded" and
+        status.get("processorFresh") is True and not status.get("errors") and
+        tp.get("status") == "degraded" and ev.get("status") != "degraded" and
+        rf.get("safe") is not False and reasons_ok and bool(chs) and
+        not any(isinstance(l, dict) and (l.get("healthState") in ("degraded", "isolated") or
+            (l.get("hasLastCpi") and not l.get("lastAccepted"))) for l in lanes) and
+        all(isinstance(c, dict) and isinstance(c.get("input"), dict) and
+            c["input"].get("status") == "healthy" and (c["input"].get("rejected") or 0) == 0 and
+            (not c.get("excessive") or (isinstance(c.get("candidateBurden"), dict) and
+                c["candidateBurden"].get("excessive") is True)) for c in chs) and
+        any(isinstance(c.get("candidateBurden"), dict) and c["candidateBurden"].get("excessive") is True for c in chs))
+    if status.get("radar") != "receiving" and not burden_only:
         failures.append(f"{name}:radar-not-receiving")
     if status.get("acceleration", {}).get("active") != acceleration:
         failures.append(f"{name}:acceleration")

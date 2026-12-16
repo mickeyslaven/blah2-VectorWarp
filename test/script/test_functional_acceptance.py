@@ -299,11 +299,18 @@ class SteadyStateAcceptance(unittest.TestCase):
         self.assertEqual(receipt["nodes"]["site"]["retiredCpis"], 1)
         self.assertEqual(receipt["nodes"]["site"]["checks"]["capture-health"]["status"], "rejected")
         self.setUp()
-        self.samples[2]["statistics"]["nodes"][0]["timing"]["cpi_ms"] = 501.0
+        self.samples[2]["statistics"]["nodes"][0]["timing"]["cpi_ms"] = 601.0
         self.assertEqual(self.checks()["cpi-deadlines"], "rejected")
 
     def test_steady_state_checks_unsampled_overruns_and_session_continuity(self):
-        for change in ({"cycles_over_500_ms": 3}, {"cycles_over_500_ms": 1},
+        # Within-budget steady-state jitter (<= 2%) and cpi_ms <= maximumCadenceMs are accepted.
+        self.binding["nodes"]["site"]["maximumCadenceMs"] = 600
+        self.samples[3]["statistics"]["nodes"][0]["timing"].update(cpi_ms=540.0, cycles_over_500_ms=3)
+        for sample in self.samples[4:]:
+            sample["statistics"]["nodes"][0]["timing"]["cycles_over_500_ms"] = 3
+        self.assertEqual(self.checks()["cpi-deadlines"], "accepted")
+        self.setUp()
+        for change in ({"cycles_over_500_ms": 30}, {"cycles_over_500_ms": 1},
                        {"cycle_anchor_ns": "38000001"}, {"completed_cycles": 100}):
             with self.subTest(change=change):
                 timing = self.samples[3]["statistics"]["nodes"][0]["timing"]
@@ -341,12 +348,31 @@ class SteadyStateAcceptance(unittest.TestCase):
                 self.assertEqual(self.checks()["cpi-deadlines"], "rejected")
 
     def test_first_failed_lane_survives_later_samples_and_an_independent_overrun(self):
+        burst = [{"channel": "secondary", "candidates": 32, "operational": 1,
+                  "input": "healthy", "rejected": 0, "burden": "degraded"}]
+        # Transient single-snapshot burden burst is tolerated; empty/non-burden or >50% sustained rejects.
+        self.samples[2]["statistics"]["nodes"][0].update(radar="degraded", tracking_status="degraded", tracking_failures=burst)
+        self.assertEqual(self.checks()["capture-health"], "accepted")
+        for bad_tf in ([], [{"channel": "secondary", "input": None, "burden": "degraded"}],
+                       [{"channel": "secondary", "input": "healthy", "burden": "healthy"}]):
+            self.setUp()
+            self.samples[2]["statistics"]["nodes"][0].update(radar="degraded", tracking_status="degraded", tracking_failures=bad_tf)
+            self.assertEqual(self.checks()["capture-health"], "rejected")
+        self.setUp()
+        for sample in self.samples[:len(self.samples) // 2 + 1]:
+            sample["statistics"]["nodes"][0].update(radar="degraded", tracking_status="degraded", tracking_failures=burst)
+        sustained = self.evaluate()
+        self.assertFalse(sustained["nodes"]["site"]["checks"]["capture-health"]["accepted"])
+        sustained_ev = self.archive.load(sustained["nodes"]["site"]["checks"]["capture-health"]["evidenceSha256"])
+        self.assertEqual(sustained_ev["results"]["firstFailures"]["site"]["trackingFailures"], burst)
+        # Lane input fault + excessive overruns fail closed and preserve firstFailures.
+        self.setUp()
         lanes = [{"channel": "secondary", "candidates": 32, "operational": 1,
-                  "input": "healthy", "burden": "degraded"}]
+                  "input": "degraded", "rejected": 1, "burden": "degraded"}]
         first = self.samples[2]
         first["statistics"]["nodes"][0].update(tracking_status="degraded", tracking_failures=lanes)
         for sample in self.samples[4:]:
-            sample["statistics"]["nodes"][0]["timing"]["cycles_over_500_ms"] += 1
+            sample["statistics"]["nodes"][0]["timing"]["cycles_over_500_ms"] += 30
         receipt = self.evaluate()
         checks = receipt["nodes"]["site"]["checks"]
         self.assertFalse(checks["capture-health"]["accepted"])
