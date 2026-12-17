@@ -1127,30 +1127,40 @@ void overlappedBatchCafResidentParity(Context& device){
   require(!devPool->canonicals.empty()&&devPool->canonicals.front()&&!devPool->canonicals.front()->mapped,
    "device-ingress canonical buffer must be allocated unmapped");
   // Populate device-local canonical IQ deterministically before prepareCaptured (no uninitialized device read).
+  // Uses exception-safe RAII ownership and bounded fence wait with context quarantine on timeout/error.
   {
+   struct OwnedUpload {
+    Context& ctx;
+    VkCommandBuffer cmd=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    ~OwnedUpload(){
+     if(cmd!=VK_NULL_HANDLE)ctx.quarantine.retireCommandBuffer(ctx.device,ctx.pool,cmd);
+     if(fence!=VK_NULL_HANDLE){
+      if(ctx.quarantine.isTimedOut())ctx.quarantine.fences.push_back(fence);
+      else vkDestroyFence(ctx.device,fence,nullptr);
+     }
+    }
+   } upload{*sharedCtx};
    Buffer staging(*sharedCtx,iq.size()*16,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
    std::memcpy(staging.mapped,iq.data(),iq.size()*16);
    staging.flush(0,iq.size()*16);
-   VkCommandBuffer cmd=VK_NULL_HANDLE;
    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
    ai.commandPool=sharedCtx->pool; ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY; ai.commandBufferCount=1;
-   check(vkAllocateCommandBuffers(sharedCtx->device,&ai,&cmd),"device-ingress test upload alloc");
+   check(vkAllocateCommandBuffers(sharedCtx->device,&ai,&upload.cmd),"device-ingress test upload alloc");
    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
    bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-   check(vkBeginCommandBuffer(cmd,&bi),"device-ingress test upload begin");
+   check(vkBeginCommandBuffer(upload.cmd,&bi),"device-ingress test upload begin");
    const VkBufferCopy region{0,0,iq.size()*16};
-   vkCmdCopyBuffer(cmd,staging.handle,devPool->canonicals.front()->handle,1,&region);
-   barrier(cmd);
-   check(vkEndCommandBuffer(cmd),"device-ingress test upload end");
-   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&cmd;
-   VkFence uploadFence=VK_NULL_HANDLE;
+   vkCmdCopyBuffer(upload.cmd,staging.handle,devPool->canonicals.front()->handle,1,&region);
+   barrier(upload.cmd);
+   check(vkEndCommandBuffer(upload.cmd),"device-ingress test upload end");
    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-   check(vkCreateFence(sharedCtx->device,&fi,nullptr,&uploadFence),"device-ingress test upload fence create");
-   check(vkQueueSubmit(sharedCtx->queue,1,&si,uploadFence),"device-ingress test upload submit");
-   check(vkWaitForFences(sharedCtx->device,1,&uploadFence,VK_TRUE,UINT64_MAX),"device-ingress test upload wait");
-   vkDestroyFence(sharedCtx->device,uploadFence,nullptr);
-   vkFreeCommandBuffers(sharedCtx->device,sharedCtx->pool,1,&cmd);
+   check(vkCreateFence(sharedCtx->device,&fi,nullptr,&upload.fence),"device-ingress test upload fence create");
+   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&upload.cmd;
+   check(vkQueueSubmit(sharedCtx->queue,1,&si,upload.fence),"device-ingress test upload submit");
+   checkFenceWait(*sharedCtx,upload.fence,
+    waitFenceBounded(*sharedCtx,upload.fence,"device-ingress test upload"),"device-ingress test upload");
   }
   std::vector<std::complex<double>> dsp(devPipe.spectrumCount());
   std::vector<double> dspDb(devPipe.spectrumCount());
