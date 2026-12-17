@@ -29129,6 +29129,50 @@
           90922
         ]
       }
+    },
+    {
+      "owner": "mickeyslaven",
+      "purpose": "Reject unmapped device-ingress filtered/tail readback before GPU dispatch in ResidentFramePipeline::validateOutputs.",
+      "rejected_reuse": "No existing output-dimension check verifies whether canonical host mapping exists for device-ingress callers.",
+      "cleanup_plan": "Fold into dedicated diagnostic-readback validation helper when GpuResidentFrame.private.h is modularized.",
+      "changes": {
+        "lines:core": [
+          30671,
+          30673
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          195018,
+          195227
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3378,
+          3380
+        ],
+        "context_characters:production": [
+          12197816,
+          12198025
+        ],
+        "context_characters:qualified-private-gpu": [
+          1530850,
+          1531059
+        ],
+        "context_lines:production": [
+          233227,
+          233229
+        ],
+        "context_lines:qualified-private-gpu": [
+          30671,
+          30673
+        ],
+        "context_tokens:production": [
+          3057433,
+          3057489
+        ],
+        "context_tokens:qualified-private-gpu": [
+          425841,
+          425897
+        ]
+      }
     }
   ]
 }

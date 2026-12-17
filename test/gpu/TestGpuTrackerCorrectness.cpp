@@ -1118,6 +1118,30 @@ void overlappedBatchCafResidentParity(Context& device){
  require(std::isfinite(rel)&&rel<1e-4,"overlapped resident GPU CAF disagrees with direct time-domain oracle");
  std::cout<<"PASS overlapped-batch-caf-resident-vulkan range="<<g.range<<" M="<<M<<" H="<<H
   <<" delays="<<delays<<" rel_err="<<rel<<std::endl;
+ // Negative regression: device-ingress (unmapped canonical) must refuse filtered/tail readback before dispatch.
+ {
+  auto sharedCtx=std::make_shared<Context>(device.instance,device.candidate);
+  auto devPool=std::make_shared<SharedLanePool>();
+  ResidentFramePipeline devPipe(device.instance,device.candidate,cfg,nullptr,sharedCtx,devPool);
+  std::vector<std::complex<double>> dsp(devPipe.spectrumCount());
+  std::vector<double> dspDb(devPipe.spectrumCount());
+  ReferenceCheckpoint dcp{}; ReferenceOutputs dref{};
+  dref.checkpoint=&dcp; dref.spectrum=dsp.data(); dref.spectrumCount=dsp.size();
+  dref.spectrumDb=dspDb.data(); dref.spectrumDbCount=dspDb.size();
+  require(devPipe.prepareCaptured(iq.data(),iq.size(),dref),"device-ingress prepareCaptured failed");
+  std::vector<std::complex<double>> tailBuf(n-M*H);
+  for(bool askTail:{false,true}){
+   ResidentFrameOutputs bad{};
+   bad.maps=gpuMaps.data(); bad.mapCount=gpuMaps.size();
+   bad.fused=gpuFused.data(); bad.fusedCount=gpuFused.size();
+   if(askTail){bad.tail=tailBuf.data(); bad.tailCount=tailBuf.size();}
+   else{bad.filtered=filtered.data(); bad.filteredCount=filtered.size();}
+   bool refused=false;
+   try{devPipe.finishResidentRadar(bad);}
+   catch(const std::invalid_argument&){refused=true;}
+   require(refused,"device-ingress pipeline must refuse unmapped filtered/tail readback before dispatch");
+  }
+ }
 }
 
 void canonicalWarmupRoute(Context& device){
