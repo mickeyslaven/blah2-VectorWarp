@@ -14,14 +14,14 @@ function load(name) {
 }
 const clone = value => JSON.parse(JSON.stringify(value));
 
-// Native 601x1261 lane geometry; display downsampling cannot admit more work.
-for (const fractional of [false, true]) for (const [delay, doppler, accepted] of
-    [[1, 1, true], [2, 2, true], [2, 4, false]]) {
+// Native lane geometry admits wide Doppler/delay spans without legacy 256-MiB CPU caps.
+for (const fractional of [false, true]) for (const [delay, doppler, maxDoppler] of
+    [[1, 1, 600], [2, 2, 600], [2, 4, 600], [1, 2, 1200], [1, 2, 2400]]) {
   const config = load('Usrp');
   config.capture.fs = 24576000; config.capture.fc = 548000000;
   config.process.data.cpi = 0.5;
   config.process.delay_reference_sample_rate_hz = 2000000;
-  config.process.ambiguity = {delayMin: -10, delayMax: 400, dopplerMin: -600, dopplerMax: 600};
+  config.process.ambiguity = {delayMin: -10, delayMax: 400, dopplerMin: -maxDoppler, dopplerMax: maxDoppler};
   config.process.clutter.followAmbiguity = true;
   config.process.detection.track_before_detect = {enable: true, max_cpis: 8,
     motion_bins: 1, delay_motion_bins: delay, doppler_motion_bins: doppler,
@@ -35,27 +35,20 @@ for (const fractional of [false, true]) for (const [delay, doppler, accepted] of
     filter_taps_per_phase: 64, atsc_reference_mode: 'pilot_aided',
     transmitter: {name: 'test', latitude: 40, longitude: -80, altitude: 300}}]};
   const before = JSON.stringify(config), result = validateConfig(config);
-  assert.equal(result.valid, accepted, result.errors.join('; '));
+  assert.equal(result.valid, true, result.errors.join('; '));
   assert.equal(JSON.stringify(config), before, 'budget admission must not rewrite intent');
-  if (!accepted) assert.ok(result.errors.some(error =>
-    error.includes('601x1261') && error.includes('477452430 path samples')));
-  config.process.detection.track_before_detect.max_cpis = 4;
-  assert.equal(validateConfig(config).valid, true, 'same motion fits four-CPI path budget');
 }
 const arrayTemporalBudget = load('Kraken');
 arrayTemporalBudget.process.data.cpi = 0.5;
 arrayTemporalBudget.process.delay_reference_sample_rate_hz = 2400000;
-arrayTemporalBudget.process.ambiguity = {delayMin: -10, delayMax: 500, dopplerMin: -600, dopplerMax: 600};
+arrayTemporalBudget.process.ambiguity = {delayMin: -10, delayMax: 500, dopplerMin: -1200, dopplerMax: 1200};
 arrayTemporalBudget.process.clutter.followAmbiguity = true;
 arrayTemporalBudget.process.detection.track_before_detect = {enable: true, max_cpis: 8,
-  motion_bins: 1, delay_motion_bins: 2, doppler_motion_bins: 4, fractional_delay: true};
+  motion_bins: 1, delay_motion_bins: 2, doppler_motion_bins: 16, fractional_delay: true};
 Object.assign(arrayTemporalBudget.process.tracker.initiate, {M: 4, N: 25});
 arrayTemporalBudget.process.tracker.delete = 7;
 assert.equal(validateConfig(arrayTemporalBudget).valid, true,
   validateConfig(arrayTemporalBudget).errors.join('; '));
-arrayTemporalBudget.process.detection.track_before_detect.doppler_motion_bins = 16;
-assert.ok(validateConfig(arrayTemporalBudget).errors.some(error =>
-  error.includes('601x511') && error.includes('path samples')));
 
 const firstRun = validateConfig(load('config.yml'));
 assert.equal(firstRun.valid, false);

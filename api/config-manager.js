@@ -31,8 +31,7 @@ function publicationPolicyError(config) {
   return 'process.tracker.publication is retired: external/hybrid tracks are not qualified. Remove the publication block to explicitly select canonical native tracking; no replacement stream has been activated.';
 }
 
-// Admission mirror of detection::temporalIntegrationBudget. These dimensions
-// are the native lane map, not capture-wide or presentation-decimated geometry.
+// Admission mirror of detection::temporalIntegrationBudget (32-bit cell index bound).
 function temporalBudgetError(rows, columns, detection) {
   const tbd = detection.track_before_detect, temporal = tbd?.enable === true;
   const depth = temporal ? (tbd.max_cpis ?? 8) : (detection.integration_cpis ?? 1);
@@ -44,11 +43,11 @@ function temporalBudgetError(rows, columns, detection) {
       rows < 1 || columns < 1 || ![2, 4, 8].includes(depth) || delay < 0 || doppler < 0)
     return null; // The field/geometry validators report malformed intent.
   const cells = rows * columns;
-  const workingBytes = cells * (depth * 8 + 192 + (depth === 8 ? 4 : depth === 4 ? 3 : 2) * 8);
+  const workingBytes = cells * (depth * 8 + 192 + (depth === 8 ? 4 : depth === 4 ? 3 : 2) * 8 + (depth > 2 ? 16 : 0));
   const pathSamples = cells * (2 * delay + 1) * (2 * doppler + 1) *
     (depth === 8 ? 14 : depth === 4 ? 6 : 2);
-  return cells > 1048576 || workingBytes > 268435456 || pathSamples > 268435456 ?
-    `temporal detector native map ${rows}x${columns} requires ${workingBytes} bytes and ${pathSamples} path samples; limits are 1048576 cells, 268435456 bytes and 268435456 path samples` : null;
+  return cells > UINT32_MAX || !Number.isSafeInteger(workingBytes) || !Number.isSafeInteger(pathSamples) ?
+    `temporal detector native map ${rows}x${columns} exceeds 32-bit cell index capacity` : null;
 }
 
 const KRAKEN_MAX_CHANNELS = 5;

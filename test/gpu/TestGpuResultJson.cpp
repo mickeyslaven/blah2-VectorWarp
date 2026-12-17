@@ -83,7 +83,7 @@ void diagnosticCases(){
  lifetime.retain(true,true,8,&sample,1);lifetime.clear();
  check(lifetime.maps().empty(),"Reset/stop retained diagnostic maps");
  rejects([&]{lifetime.retain(true,true,9,&sample,1);});
- rejects([&]{lifetime.retain(true,true,8,&sample,(1u<<20)+1);});
+ rejects([&]{lifetime.retain(true,true,8,&sample,size_t(UINT32_MAX/62u)+1);});
  constexpr unsigned rows=17,columns=65,cell=8*columns+32;
  for(unsigned depth:{2u,4u,8u})for(double drift:{0.0,-.75}){
   TemporalEvidence evidence({depth,1,1,drift});QualificationHistory<double> history;
