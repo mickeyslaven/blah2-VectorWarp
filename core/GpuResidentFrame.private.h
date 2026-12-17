@@ -2126,6 +2126,8 @@ private:
     ((out.filtered!=nullptr || out.filteredCount!=0) && (!out.filtered || out.filteredCount!=size_t(g.clutterSamples)*g.channels)) ||
     ((out.tail!=nullptr || out.tailCount!=0) && (!out.tail || out.tailCount!=tail || !tail)))
    throw std::invalid_argument("Resident output dimensions changed");
+  if((out.filtered || out.tail) && (deviceIngress_ || !work_->canonical || !work_->canonical->mapped))
+   throw std::invalid_argument("Resident filtered/tail diagnostics require host-mapped canonical input");
   std::vector<gpu_resident::HostRange> ranges;
   if(!deviceIngress_)ranges.push_back(gpu_resident::hostRange(input,count,16));
   ranges.push_back(gpu_resident::hostRange(out.maps,out.mapCount,8));
