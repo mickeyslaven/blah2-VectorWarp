@@ -1080,8 +1080,11 @@ void overlappedBatchCafResidentParity(Context& device){
   iq[j]={std::sin(.17*j+.3),std::cos(.29*j-.5)};
   iq[n+j]={std::cos(.23*j+.7),std::sin(.31*j-.2)};
  }
+ ReferenceCheckpoint checkpoint{};
  std::vector<std::complex<double>> sp(n); std::vector<double> spDb(n);
- ReferenceOutputs refOut{}; refOut.spectrum=sp.data(); refOut.spectrumDb=spDb.data();
+ ReferenceOutputs refOut{}; refOut.checkpoint=&checkpoint;
+ refOut.spectrum=sp.data(); refOut.spectrumCount=sp.size();
+ refOut.spectrumDb=spDb.data(); refOut.spectrumDbCount=spDb.size();
  require(pipe.prepareCaptured(iq.data(),iq.size(),refOut),"overlapped resident prepareCaptured failed");
  std::vector<std::complex<float>> gpuMaps(M*delays);
  std::vector<std::complex<double>> gpuFused(M*delays), filtered(n);

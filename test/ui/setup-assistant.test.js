@@ -695,14 +695,51 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
   wide2m.process.ambiguity = {delayMin: -10, delayMax: 900, dopplerMin: -1200, dopplerMax: 1200};
   assert.equal(ambiguityNeedsAdaptation(wide2m), false, 'Valid 2 MHz overlapped ±1200 Hz delayMax=900 must not adapt');
   assert.equal(validateConfig(wide2m).valid, true, validateConfig(wide2m).errors.join('; '));
-  // IEEE-754 boundary CPIs (0.41s +/-1200 Hz -> M=985, H=832; 0.29s +/-1000 Hz -> M=581, H=998).
-  for (const [cpi, doppler, dMax] of [[0.41, 1200, 833], [0.29, 1000, 500]]) {
+  // IEEE-754 boundary CPIs: directly verify dopplerBins & correlationSamples match native Ambiguity.
+  for (const [cpi, doppler, dMax, wantM, wantH] of [[0.41, 1200, 833, 985, 832], [0.29, 1000, 500, 581, 998]]) {
     const edge = configurationForReceiver('Usrp');
-    edge.capture.fs = 2_000_000; edge.process.delay_reference_sample_rate_hz = 2_000_000;
+    edge.capture.fc = 500_000_000; edge.capture.fs = 2_000_000;
+    edge.process.delay_reference_sample_rate_hz = 2_000_000;
     edge.process.data.cpi = cpi;
     edge.process.ambiguity = {delayMin: -10, delayMax: dMax, dopplerMin: -doppler, dopplerMax: doppler};
+    const speedMps = doppler * 299792458 / (2 * edge.capture.fc);
+    const lim = searchWindowLimits(edge, speedMps, cpi);
+    assert.equal(lim.dopplerBins, wantM, `CPI ${cpi}s dopplerBins`);
+    assert.equal(lim.correlationSamples, wantH, `CPI ${cpi}s correlationSamples`);
     assert.equal(ambiguityNeedsAdaptation(edge), false, `CPI ${cpi}s +/-${doppler} Hz must agree with native`);
     assert.equal(validateConfig(edge).valid, true, validateConfig(edge).errors.join('; '));
+  }
+  // Recovery on Step 1 tuning with unrelated invalid minDoppler=1201 must preserve valid overlapped delayMax=900.
+  {
+    const recDom = new JSDOM('<div id="assistant"></div>');
+    const recTarget = recDom.window.document.getElementById('assistant');
+    const recCfg = configurationForReceiver('Usrp');
+    recCfg.capture.fc = 500_000_000; recCfg.capture.fs = 2_000_000;
+    recCfg.process.delay_reference_sample_rate_hz = 2_000_000;
+    recCfg.process.data.cpi = 0.5;
+    recCfg.process.ambiguity = {delayMin: -10, delayMax: 900, dopplerMin: -1200, dopplerMax: 1200};
+    recCfg.process.detection.minDoppler = 1201;
+    recCfg.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    const recProfiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+    const recApi = {
+      getConfig: () => recCfg, receiverProfiles: () => recProfiles,
+      set: (p, v) => { let cur = recCfg; for (const k of p.slice(0, -1)) cur = cur[k]; cur[p.at(-1)] = v; },
+      switchReceiver() {}, discoverReceivers: async () => [],
+      saveStep: async () => validateConfig(recCfg).valid,
+      saveError: () => validateConfig(recCfg).errors.join('; '),
+      save: async () => true, refresh: () => render(recTarget, recApi)
+    };
+    render(recTarget, recApi);
+    recTarget.querySelector('[data-start-setup]').click();
+    await new Promise(r => setImmediate(r));
+    recTarget.querySelector('[data-wizard-step="1"]').click();
+    recTarget.querySelector('[data-wizard-next]').click();
+    await new Promise(r => setImmediate(r));
+    assert.equal(recCfg.process.detection.minDoppler, 1200, 'Recovery clamps invalid minDoppler');
+    assert.equal(recCfg.process.ambiguity.delayMax, 900, 'Recovery preserves valid overlapped delayMax=900');
+    assert.equal(validateConfig(recCfg).valid, true, validateConfig(recCfg).errors.join('; '));
+    recDom.window.close();
   }
 
   // Multi-illuminator wide-rate lane tightens physical maxDelayBins (hits 64800 FFT ceiling sooner).

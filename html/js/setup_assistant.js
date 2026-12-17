@@ -304,11 +304,18 @@
       Number(config.process.delay_reference_sample_rate_hz) : null;
     const minMaxRaw = () => rateEntries.reduce((limit, entry) => {
       const cpiSamples = Math.round(cpi * entry.rate);
-      const positiveSteps = Math.max(0, Math.floor(nextDoppler * (cpiSamples / entry.rate)));
+      const positiveSteps = Number.isSafeInteger(nextDoppler) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(entry.rate) ?
+        Number((BigInt(nextDoppler) * BigInt(cpiSamples)) / BigInt(entry.rate)) :
+        Math.max(0, Math.floor((nextDoppler * cpiSamples) / entry.rate));
       const dopplerBins = 1 + 2 * positiveSteps;
       const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-      const maxDelay = Math.max(2 * nGuard + 4, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+      const totalSamples = correlationSamples * dopplerBins;
       const localRef = refRate ?? entry.rate;
+      const curMinRaw = Number(config.process.ambiguity.delayMin ?? 0);
+      const effNeg = Number.isFinite(curMinRaw) && curMinRaw < 0 ?
+        Math.max(0, -(localRef === entry.rate ? curMinRaw : configProfiles.scaleDelayBin(curMinRaw, entry.rate, localRef, false))) : 0;
+      const maxDelay = Math.max(2 * nGuard + 4, Math.min(
+        totalSamples - 1, 64799 - correlationSamples - effNeg, 65533 - effNeg));
       const effGuard = entry.scaleNeighborhoods && localRef !== entry.rate ?
         Math.ceil(nGuard * entry.rate / localRef) : nGuard;
       const minSpanRaw = localRef === entry.rate ? (2 * effGuard + 4) :
