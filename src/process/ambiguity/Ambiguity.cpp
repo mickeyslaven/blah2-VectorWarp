@@ -57,20 +57,14 @@ Ambiguity::Ambiguity(int32_t _delayMin, int32_t _delayMax,
   nDelayBins = static_cast<uint16_t>(delayBins);
   dopplerMiddle = (static_cast<int64_t>(_dopplerMin) + _dopplerMax) / 2.0;
   
-  // doppler calculations
-  std::deque<double> doppler;
-  double resolutionDoppler = 1.0 / (static_cast<double>(_n) / static_cast<double>(_fs));
-  doppler.push_back(dopplerMiddle);
-  int i = 1;
-  while (dopplerMiddle + (i * resolutionDoppler) <= dopplerMax)
-  {
-    if (doppler.size() + 2 > std::numeric_limits<uint16_t>::max())
-      throw std::invalid_argument("Doppler bin count exceeds the processor limit");
-    doppler.push_back(dopplerMiddle + (i * resolutionDoppler));
-    doppler.push_front(dopplerMiddle - (i * resolutionDoppler));
-    i++;
-  }
-  nDopplerBins = doppler.size();
+  // Exact integer Doppler step count: floor((dopplerMax - dopplerMin) * N / (2 * Fs)).
+  const uint64_t dopplerSpan = static_cast<uint64_t>(
+    static_cast<int64_t>(_dopplerMax) - static_cast<int64_t>(_dopplerMin));
+  const uint64_t positiveSteps = static_cast<uint64_t>(
+    (static_cast<unsigned __int128>(dopplerSpan) * _n) / (static_cast<unsigned __int128>(2) * _fs));
+  if (positiveSteps > (std::numeric_limits<uint16_t>::max() - 1u) / 2u)
+    throw std::invalid_argument("Doppler bin count exceeds the processor limit");
+  nDopplerBins = static_cast<uint16_t>(1u + 2u * positiveSteps);
   if (const char* setting = std::getenv("VECTORWARP_BENCH_RANGE_WORKERS")) {
     const std::string mode(setting);
     if (mode == "0") rangeWorkers = 0;
@@ -114,7 +108,7 @@ Ambiguity::Ambiguity(int32_t _delayMin, int32_t _delayMax,
     rangeWorkers = 2;
 
   // update doppler bins to true cpi time
-  resolutionDoppler = 1.0 / cpi;
+  const double resolutionDoppler = 1.0 / cpi;
 
   // create ambiguity map
   map = std::make_unique<Map<Complex>>(nDopplerBins, nDelayBins);
@@ -124,7 +118,7 @@ Ambiguity::Ambiguity(int32_t _delayMin, int32_t _delayMax,
   std::iota(map->delay.begin(), map->delay.end(), delayMin);
 
   map->doppler.push_front(dopplerMiddle);
-  i = 1;
+  int i = 1;
   while (map->doppler.size() < nDopplerBins)
   {
     map->doppler.push_back(dopplerMiddle + (i * resolutionDoppler));

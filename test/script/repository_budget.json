@@ -28942,7 +28942,7 @@
       "changes": {
         "lines:api": [
           35145,
-          35150
+          35154
         ],
         "lines:core": [
           30641,
@@ -28950,15 +28950,15 @@
         ],
         "lines:html": [
           18122,
-          18135
+          18139
         ],
         "lines:src": [
           103698,
-          103785
+          103779
         ],
         "oversized_bytes:api/config-manager.js": [
           132549,
-          132777
+          133021
         ],
         "oversized_bytes:core/GpuResidentFrame.private.h": [
           193186,
@@ -28966,7 +28966,7 @@
         ],
         "oversized_lines:api/config-manager.js": [
           2118,
-          2123
+          2127
         ],
         "oversized_lines:core/GpuResidentFrame.private.h": [
           3348,
@@ -28974,19 +28974,19 @@
         ],
         "context_characters:build-integration/contracts": [
           2467606,
-          2471416
+          2471439
         ],
         "context_characters:configuration-policy": [
           281454,
-          281682
+          281926
         ],
         "context_characters:installation/contracts": [
           295379,
-          295607
+          295851
         ],
         "context_characters:native-ambiguity": [
           944373,
-          949909
+          949932
         ],
         "context_characters:native-ambiguity/contracts": [
           1355027,
@@ -29006,7 +29006,7 @@
         ],
         "context_characters:production": [
           12187234,
-          12195739
+          12196348
         ],
         "context_characters:qualified-private-gpu": [
           1529018,
@@ -29014,31 +29014,31 @@
         ],
         "context_characters:runtime-api/contracts": [
           1087559,
-          1087787
+          1088031
         ],
         "context_characters:ui-presentation/contracts": [
           840623,
-          841342
+          841684
         ],
         "context_characters:ui-settings": [
           358205,
-          358903
+          359245
         ],
         "context_lines:build-integration/contracts": [
           50191,
-          50246
+          50240
         ],
         "context_lines:configuration-policy": [
           4033,
-          4038
+          4042
         ],
         "context_lines:installation/contracts": [
           4991,
-          4996
+          5000
         ],
         "context_lines:native-ambiguity": [
           18284,
-          18365
+          18359
         ],
         "context_lines:native-ambiguity/contracts": [
           24577,
@@ -29058,7 +29058,7 @@
         ],
         "context_lines:production": [
           233069,
-          233204
+          233206
         ],
         "context_lines:qualified-private-gpu": [
           30641,
@@ -29066,31 +29066,31 @@
         ],
         "context_lines:runtime-api/contracts": [
           19120,
-          19125
+          19129
         ],
         "context_lines:ui-presentation/contracts": [
           13369,
-          13382
+          13386
         ],
         "context_lines:ui-settings": [
           5985,
-          5998
+          6002
         ],
         "context_tokens:build-integration/contracts": [
           601994,
-          602937
+          602938
         ],
         "context_tokens:configuration-policy": [
           67297,
-          67379
+          67449
         ],
         "context_tokens:installation/contracts": [
           69061,
-          69143
+          69213
         ],
         "context_tokens:native-ambiguity": [
           254978,
-          256410
+          256411
         ],
         "context_tokens:native-ambiguity/contracts": [
           336039,
@@ -29110,7 +29110,7 @@
         ],
         "context_tokens:production": [
           3054493,
-          3056949
+          3057106
         ],
         "context_tokens:qualified-private-gpu": [
           425198,
@@ -29118,15 +29118,15 @@
         ],
         "context_tokens:runtime-api/contracts": [
           256479,
-          256561
+          256631
         ],
         "context_tokens:ui-presentation/contracts": [
           221539,
-          221721
+          221807
         ],
         "context_tokens:ui-settings": [
           90351,
-          90524
+          90610
         ]
       }
     }

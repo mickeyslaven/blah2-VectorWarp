@@ -60,7 +60,9 @@
     if (!(refRate > 0)) return {valid: false, rate, localRef: refRate, dopplerBins: 0,
       correlationSamples: 0, maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
     const cpiSamples = Math.round(cpiSeconds * rate);
-    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / rate)));
+    const positiveSteps = Number.isSafeInteger(dopplerMax) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(rate) ?
+      Number((BigInt(dopplerMax) * BigInt(cpiSamples)) / BigInt(rate)) :
+      Math.max(0, Math.floor((dopplerMax * cpiSamples) / rate));
     const dopplerBins = 1 + 2 * positiveSteps;
     if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
       return {valid: false, rate, localRef: refRate, dopplerBins, correlationSamples: 0,
@@ -222,8 +224,10 @@
     const dMin = Number(effective.ambiguity?.delayMin), dMax = Number(effective.ambiguity?.delayMax);
     const fMin = Number(effective.ambiguity?.dopplerMin), fMax = Number(effective.ambiguity?.dopplerMax);
     if (!finite(dMin) || !finite(dMax) || !finite(fMin) || !finite(fMax) || dMin >= dMax || fMin >= fMax) return true;
-    const middle = (fMin + fMax) / 2;
-    const positiveSteps = Math.max(0, Math.floor((fMax - middle) * (cpiSamples / rate)));
+    const span = fMax - fMin;
+    const positiveSteps = Number.isSafeInteger(span) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(rate) ?
+      Number((BigInt(span) * BigInt(cpiSamples)) / (2n * BigInt(rate))) :
+      Math.max(0, Math.floor((span * cpiSamples) / (2 * rate)));
     const dopplerBins = 1 + 2 * positiveSteps;
     if (dopplerBins > cpiSamples || dopplerBins > 65535) return true;
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);

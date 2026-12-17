@@ -1072,8 +1072,9 @@ void overlappedBatchCafResidentParity(Context& device){
  cfg.reference.mode=ReferenceMode::capturedDedicated;cfg.reference.referenceChannels={0};
  cfg.reference.analysisSamples=n;cfg.reference.epoch=1;
  cfg.stages=residentCapturedSupportedStages;
+ auto sharedCtx=std::make_shared<Context>(device.instance,device.candidate);
  auto pool=std::make_shared<SharedLanePool>();
- ResidentFramePipeline pipe(device.instance,device.candidate,cfg,nullptr,nullptr,pool);
+ ResidentFramePipeline pipe(device.instance,device.candidate,cfg,nullptr,sharedCtx,pool);
  std::vector<std::complex<double>> iq(2*n);
  for(uint32_t j=0;j<n;++j){
   iq[j]={std::sin(.17*j+.3),std::cos(.29*j-.5)};
@@ -1110,7 +1111,7 @@ void overlappedBatchCafResidentParity(Context& device){
  const double rel=maxErr/maxRef;
  require(std::isfinite(rel)&&rel<1e-4,"overlapped resident GPU CAF disagrees with direct time-domain oracle");
  std::cout<<"PASS overlapped-batch-caf-resident-vulkan range="<<g.range<<" M="<<M<<" H="<<H
-  <<" delays="<<delays<<" rel_err="<<rel<<"\n";
+  <<" delays="<<delays<<" rel_err="<<rel<<std::endl;
 }
 
 void canonicalWarmupRoute(Context& device){

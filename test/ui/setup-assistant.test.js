@@ -695,6 +695,15 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
   wide2m.process.ambiguity = {delayMin: -10, delayMax: 900, dopplerMin: -1200, dopplerMax: 1200};
   assert.equal(ambiguityNeedsAdaptation(wide2m), false, 'Valid 2 MHz overlapped ±1200 Hz delayMax=900 must not adapt');
   assert.equal(validateConfig(wide2m).valid, true, validateConfig(wide2m).errors.join('; '));
+  // IEEE-754 boundary CPIs (0.41s +/-1200 Hz -> M=985, H=832; 0.29s +/-1000 Hz -> M=581, H=998).
+  for (const [cpi, doppler, dMax] of [[0.41, 1200, 833], [0.29, 1000, 500]]) {
+    const edge = configurationForReceiver('Usrp');
+    edge.capture.fs = 2_000_000; edge.process.delay_reference_sample_rate_hz = 2_000_000;
+    edge.process.data.cpi = cpi;
+    edge.process.ambiguity = {delayMin: -10, delayMax: dMax, dopplerMin: -doppler, dopplerMax: doppler};
+    assert.equal(ambiguityNeedsAdaptation(edge), false, `CPI ${cpi}s +/-${doppler} Hz must agree with native`);
+    assert.equal(validateConfig(edge).valid, true, validateConfig(edge).errors.join('; '));
+  }
 
   // Multi-illuminator wide-rate lane tightens physical maxDelayBins (hits 64800 FFT ceiling sooner).
   config.capture.fs = 6_000_000;

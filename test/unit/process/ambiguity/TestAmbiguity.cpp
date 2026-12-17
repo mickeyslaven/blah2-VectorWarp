@@ -271,6 +271,12 @@ TEST_CASE("Overlapped batch-CAF supports delays exceeding the single-batch hop",
     REQUIRE(wide4000.get_n_corr() == 299);
     REQUIRE(wide4000.get_nfft() >= 299u + 10u + 1080u);
     REQUIRE_NOTHROW(Ambiguity(-198, 198, -6000, 6000, 2400000, 480000, rounded));
+    // Exact integer Doppler step count matches JS/wizard on IEEE-754 boundary CPIs (0.41s and 0.29s).
+    const Ambiguity cpi041(-10, 833, -1200, 1200, 2000000, 820000, rounded);
+    REQUIRE(cpi041.get_n_doppler_bins() == 985); REQUIRE(cpi041.get_n_corr() == 832);
+    REQUIRE(cpi041.get_nfft() >= 832u + 10u + 833u);
+    const Ambiguity cpi029(-10, 500, -1000, 1000, 2000000, 580000, rounded);
+    REQUIRE(cpi029.get_n_doppler_bins() == 581); REQUIRE(cpi029.get_n_corr() == 998);
     // Delays exceeding the entire CPI length (M * H) must still throw.
     REQUIRE_NOTHROW(Ambiguity(-10, 98, -50, 50, 1000, 100, rounded));
     REQUIRE_THROWS_AS(Ambiguity(-10, 99, -50, 50, 1000, 100, rounded), std::invalid_argument);
