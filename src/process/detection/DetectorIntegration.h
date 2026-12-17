@@ -353,15 +353,12 @@ inline IntegrationBudget temporalIntegrationBudget(uint32_t rows, uint32_t colum
   if (maximumCpis == 2 && motionBins > 1)
     throw std::invalid_argument("Two-CPI integration motion must be zero or one bin");
   const uint64_t cells = uint64_t(rows) * columns;
-  if (!cells || cells > (1ULL << 20))
-    throw std::invalid_argument("Temporal detector exceeds the 1048576-cell CPU contract");
+  if (!cells || cells > UINT32_MAX)
+    throw std::invalid_argument("Temporal detector map dimensions exceed index capacity");
   const uint64_t powerBanks = maximumCpis == 8 ? 4 : maximumCpis == 4 ? 3 : 2;
   const uint64_t depths = maximumCpis == 8 ? 14 : maximumCpis == 4 ? 6 : 2;
-  const IntegrationBudget budget{cells * (maximumCpis * 8 + 192 + powerBanks * 8 + (maximumCpis > 2 ? 16 : 0)),
+  return {cells * (maximumCpis * 8 + 192 + powerBanks * 8 + (maximumCpis > 2 ? 16 : 0)),
     cells * (2 * motion.delay + 1) * (2 * motion.doppler + 1) * depths};
-  if (budget.workingBytes > (256ULL << 20) || budget.pathSamples > (256ULL << 20))
-    throw std::invalid_argument("Temporal detector exceeds its 256-MiB/268435456-path-sample contract; reduce explicit geometry or motion bounds");
-  return budget;
 }
 
 struct IntegrationMetrics {
@@ -1348,7 +1345,7 @@ public:
     if (!bank.ready || !bank.map) return;
     const uint32_t rows = bank.map->rows(), columns = bank.map->cols();
     const uint64_t cells = uint64_t(rows) * columns;
-    if (cells > (1u << 20)) { result.dyadicSupportReason = "support_capacity_refused"; return; }
+    if (cells > UINT32_MAX) { result.dyadicSupportReason = "support_capacity_refused"; return; }
     result.dyadicObservationMask.assign(cells, 0);
     if (!result.banks[2].ready || result.dyadicConditioningIdentity.empty() || !input) {
       result.dyadicSupportReason = result.dyadicReason; return;

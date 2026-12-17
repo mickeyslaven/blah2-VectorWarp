@@ -315,17 +315,20 @@ TEST_CASE("temporal preflight budgets use complete native lane geometry")
     REQUIRE(narrow.workingBytes == 230389744);
     REQUIRE(narrow.pathSamples == 95490486);
     REQUIRE(temporalIntegrationBudget(601, 1261, 8, motion(2, 2)).pathSamples == 265251350);
-    REQUIRE_THROWS_AS(temporalIntegrationBudget(601, 1261, 8, motion(2, 4)), std::invalid_argument);
+    REQUIRE(temporalIntegrationBudget(601, 1261, 8, motion(2, 4)).pathSamples == 477452430);
     REQUIRE(temporalIntegrationBudget(601, 1261, 4, motion(2, 4)).pathSamples == 204622470);
     REQUIRE(temporalIntegrationBudget(601, 511, 8, motion(2, 4)).pathSamples == 193479930);
-    REQUIRE_THROWS_AS(temporalIntegrationBudget(601, 511, 8, motion(2, 16)), std::invalid_argument);
-    REQUIRE_NOTHROW(temporalIntegrationBudget(1, 426088, 8, motion(2, 4)));
-    REQUIRE_THROWS_AS(temporalIntegrationBudget(1, 426089, 8, motion(2, 4)), std::invalid_argument);
+    REQUIRE(temporalIntegrationBudget(601, 511, 8, motion(2, 16)).pathSamples == 709426410);
+    const auto wide = temporalIntegrationBudget(1201, 1261, 8, motion(1, 2));
+    REQUIRE(wide.workingBytes == uint64_t(1201) * 1261 * 304);
+    REQUIRE(wide.pathSamples == uint64_t(1201) * 1261 * 3 * 5 * 14);
+    REQUIRE(temporalIntegrationBudget(2401, 1261, 8, motion(1, 2)).workingBytes ==
+      uint64_t(2401) * 1261 * 304);
   }
   REQUIRE_THROWS_AS(temporalIntegrationBudget(0, 1, 8, 0), std::invalid_argument);
-  REQUIRE_THROWS_AS(temporalIntegrationBudget(1024, 1025, 2, 0), std::invalid_argument);
-  REQUIRE_NOTHROW(temporalIntegrationBudget(1, 883011, 8, 0));
-  REQUIRE_THROWS_AS(temporalIntegrationBudget(1, 883012, 8, 0), std::invalid_argument);
+  REQUIRE_THROWS_AS(temporalIntegrationBudget(65536, 65536, 2, 0), std::invalid_argument);
+  REQUIRE(temporalIntegrationBudget(1024, 1025, 2, 0).workingBytes == uint64_t(1024) * 1025 * 224);
+  REQUIRE_NOTHROW(temporalIntegrationBudget(1, 883012, 8, 0));
 }
 
 TEST_CASE("immutable radar plans preserve physical intent across backends and temporal depths")
@@ -904,6 +907,12 @@ TEST_CASE("temporal memory reservation follows geometry without increasing aggre
   REQUIRE_THROWS(temporal_gpu::memoryReservation(invalid,4096));
   REQUIRE(temporal_gpu::memoryReservation(temporalBudgetConfig(1,1,8),4096).bytes()<reservation.bytes());
   REQUIRE(temporal_gpu::memoryReservation(temporalBudgetConfig(1024,1024,8),4096).bytes()>reservation.bytes());
+  REQUIRE(temporal_gpu::layout(1201,1261).count==1201u*1261u);
+  REQUIRE(temporal_gpu::memoryReservation(temporalBudgetConfig(1201,1261,8),4096).bytes()>reservation.bytes());
+  resident::QualificationHistory<uint8_t> wideStartup;
+  std::vector<uint8_t> wideMap(1201u*1261u,1);
+  REQUIRE_NOTHROW(wideStartup.retain(true,true,8,wideMap.data(),wideMap.size()));
+  REQUIRE_THROWS_AS(wideStartup.retain(true,true,8,wideMap.data(),size_t(UINT32_MAX/62u)+1),std::invalid_argument);
 }
 
 namespace {
@@ -2583,8 +2592,9 @@ TEST_CASE("canonical dyadic observation admits only bounded eight-CPI history", 
   REQUIRE(live.planIdentity() == replay.planIdentity());
   REQUIRE_NOTHROW(live.preflightCoherent(3, 81));
   REQUIRE_NOTHROW(live.preflightCoherent(3, 81, 2));
-  REQUIRE_THROWS_AS(live.preflightCoherent(1024, 4096, 8), std::invalid_argument);
-  REQUIRE_THROWS_AS(live.preflightCoherent(3, 4097), std::invalid_argument);
+  REQUIRE_NOTHROW(live.preflightCoherent(1201, 1261));
+  REQUIRE_THROWS_AS(live.preflightCoherent(65535, 2048, 1), std::invalid_argument);
+  REQUIRE_THROWS_AS(live.preflightCoherent(3, 65536), std::invalid_argument);
   REQUIRE_FALSE(shouldAttemptCoherentReduction("gpu", config.coherentIntegration));
   config.coherentIntegration.requireGpuReduction = true;
   REQUIRE_THROWS_AS(ProductStages(RadarPlan(config), true), std::invalid_argument);
@@ -3371,8 +3381,11 @@ TEST_CASE("causal sparse history admits bounded array geometry without dense pha
   const auto admitted = engine.historyAdmission(601, 511, 5);
   CHECK(admitted.cpu); CHECK_FALSE(admitted.gpu); CHECK(admitted.cpuWork == 0);
   CHECK(admitted.cpuBytes > 200000000);
-  CHECK(admitted.cpuBytes <= (uint64_t(256) << 20));
-  CHECK_THROWS_AS(engine.historyAdmission(1024, 1024, 8), std::invalid_argument);
+  const auto wideHistory = engine.historyAdmission(1201, 1261, 1);
+  CHECK(wideHistory.cpu); CHECK(wideHistory.cpuBytes > 200000000);
+  const auto veryWideHistory = engine.historyAdmission(2401, 1261, 1);
+  CHECK(veryWideHistory.cpu); CHECK(veryWideHistory.cpuBytes > (uint64_t(256) << 20));
+  CHECK_THROWS_AS(engine.historyAdmission(65536, 511, 1), std::invalid_argument);
   CHECK_THROWS_AS(engine.historyAdmission(601, 511, 9), std::invalid_argument);
   blah2::detection::CoherentIntegrationConfig causal;
   causal.enabled = true; causal.policy = blah2::detection::CoherentResearchPolicy::causalContinuationV2;

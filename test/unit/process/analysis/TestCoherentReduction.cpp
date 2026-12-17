@@ -1468,7 +1468,9 @@ void causalFractionalAdmissionContract() {
     Access::causalWork(33, 49, 2, 3) > Access::causalWork(33, 49, 1, 3),
     "Finite-DFT admission did not charge native geometry or spatial work");
   check(Access::excessiveCausalWorkRefused(), "Finite-DFT work ceiling did not refuse before source sampling");
-  rejects([&] { Access::causalWork(1025, 511, 1, 3); });
+  check(Access::causalWork(1201, 1261, 1, 14) < (uint64_t(1) << 24),
+    "Wide native Doppler span should fit finite-DFT causal projection work");
+  rejects([&] { Access::causalWork(65536, 511, 1, 3); });
   rejects([&] { Access::causalWork(33, 49, 0, 255); });
   for (uint32_t fault = 0; fault < 5; ++fault) {
     Engine::Config config; config.minimumCoherence = 0; config.refineDopplerPhase = true;

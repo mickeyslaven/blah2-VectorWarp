@@ -279,8 +279,8 @@ public:
   // Count shared channel owners conservatively as retained private FP64 maps.
   ExecutionAdmission historyAdmission(uint32_t rows, uint32_t columns,
       uint32_t spatialChannels = 0) const {
-    if (!rows || !columns || columns > 4096 ||
-        uint64_t(rows) * columns > CoherentReduction::maximumCells || spatialChannels > 8)
+    if (!rows || !columns || rows > 65535 || columns > 65535 ||
+        uint64_t(rows) * columns > UINT32_MAX / 62u || spatialChannels > 8)
       throw std::invalid_argument("Causal coherent history exceeds native geometry capacity");
     if (config_.requireGpuReduction)
       throw std::invalid_argument("Causal sparse projections have no qualified GPU execution contract");
@@ -292,8 +292,6 @@ public:
         (config_.beamCount ? sizeof(uint32_t) : 0)) +
        channels * (uint64_t(rows) * 64 + uint64_t(columns) * 16) +
        uint64_t(config_.beamCount) * channels * sizeof(std::complex<double>) + 4096);
-    if (result.cpuBytes > CoherentReduction::maximumBytes)
-      throw std::invalid_argument("Causal coherent history exceeds 256-MiB retained storage bound");
     return result;
   }
   ExecutionAdmission executionAdmission(uint32_t rows, uint32_t columns,
@@ -414,11 +412,9 @@ private:
       throw std::invalid_argument("Coherent temporal evidence lineage changed");
     validateHistoryGeometry(rows,columns,map.delay,map.doppler,epoch,sequence,firstSample,sampleRateHz);
     if (config_.interpolateDelay) {
-      const bool boundedDense = retainHistoryOnly || config_.offlineCpuWorkers ||
-        (reduction_ && reduction_->exactFloat64Available());
-      if (columns > 4096 || (!spatial && uint64_t(rows) * columns >
-          (terminals || boundedDense ? CoherentReduction::maximumCells : 65536u)) ||
-          map.delay.size() != columns)
+      const bool bounded = config_.offlineCpuWorkers || (reduction_ && reduction_->exactFloat64Available());
+      if (map.delay.size() != columns || (!retainHistoryOnly && (columns > 4096 ||
+          (!spatial && uint64_t(rows) * columns > (terminals || bounded ? CoherentReduction::maximumCells : 65536u)))))
         throw std::invalid_argument("Coherent interpolation requires bounded explicit range coordinates");
       for (uint32_t column = 1; column < columns; ++column)
         if (int64_t(map.delay[column]) != int64_t(map.delay[0]) + column)
@@ -1126,7 +1122,7 @@ public:
   // never a hypothesis/PFA discount. Caller sums this before batch admission.
   uint64_t causalProjectionWorkBound(uint32_t depth, uint32_t radius) const {
     if ((depth != 2 && depth != 4 && depth != 8) || depth > config_.maximumCpis ||
-        !radius || radius > 254 || frames_.empty() || !rows_ || rows_ > 1023)
+        !radius || radius > 254 || frames_.empty() || !rows_ || rows_ > 65535)
       throw std::invalid_argument("Causal projection work geometry invalid");
     const uint64_t channels = std::max(1u, frames_.back().spatialChannels);
     const uint64_t points = std::min(uint64_t(columns_), uint64_t(2) * radius + 1) + 2;
@@ -2119,7 +2115,8 @@ private:
     fixedAxisRefusal_ = nullptr;
     trajectoryAxisRefusal_ = nullptr; nativeDftAxisRefusal_ = nullptr;
     firstSourceColumn_ = config_.sourceDomain.firstColumn(delay_);
-    if (!rows_ || !columns_ || uint64_t(rows_) * columns_ > (1u << 20) || columns_ > 4096 ||
+    if (!rows_ || !columns_ || rows_ > 65535 || columns_ > 65535 ||
+        uint64_t(rows_) * columns_ > UINT32_MAX / 62u ||
         delay_.size() != columns_ || doppler_.size() != rows_) {
       fixedAxisRefusal_ = "fixed_projection_geometry_exceeds_offline_capacity";
       trajectoryAxisRefusal_ = "Causal continuous trajectory geometry invalid";
@@ -2135,7 +2132,7 @@ private:
     trajectorySpacing_ = rows_ > 1 ? (doppler_.back() - doppler_.front()) / (rows_ - 1) : 0;
     if (!trajectoryAxisRefusal_ && (!(trajectorySpacing_ > 0) || !std::isfinite(trajectorySpacing_)))
       trajectoryAxisRefusal_ = "Causal continuous trajectory spacing invalid";
-    if (frames_.empty() || rows_ < 3 || rows_ > 1023 || rows_ % 2 != 1 ||
+    if (frames_.empty() || rows_ < 3 || rows_ > 65535 || rows_ % 2 != 1 ||
         !config_.localDftPhaseOriginTwiceSamples ||
         config_.localDftPhaseOriginTwiceSamples % (rows_ - 1) ||
         (!config_.interpolateDelay && config_.delayDriftPerHz != 0))

@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace blah2::resident {
-// Diagnostic copies only: never retain a public/steady frame. Drop the oldest
+// Diagnostic copies only: never retain steady frames. Drop the oldest
 // before allocating its replacement so even transient ownership is <=8 maps.
 template<class T> class QualificationHistory {
  std::vector<std::vector<T>> maps_;
@@ -15,7 +15,7 @@ public:
  const auto& maps()const noexcept{return maps_;} // Newest first.
  void retain(bool privateStartup,bool pending,uint32_t maximum,const T* data,size_t cells){
   if(!privateStartup||!pending){clear();return;}
-  if((maximum!=2&&maximum!=4&&maximum!=8)||!data||!cells||cells>(1u<<20))
+  if((maximum!=2&&maximum!=4&&maximum!=8)||!data||!cells||cells>UINT32_MAX/62u)
    throw std::invalid_argument("Qualification diagnostic history exceeds bounds");
   if(!maps_.empty()&&maps_.front().size()!=cells)
    throw std::invalid_argument("Qualification diagnostic history geometry changed");

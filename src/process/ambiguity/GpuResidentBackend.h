@@ -422,14 +422,14 @@ struct Layout {
  uint32_t count=0;
 };
 inline Layout layout(uint32_t rows,uint32_t columns){
- if(!rows||!columns||rows>65535||columns>65535||uint64_t(rows)*columns>(1u<<20))
+ if(!rows||!columns||rows>65535||columns>65535||uint64_t(rows)*columns>UINT32_MAX/62u)
   throw std::invalid_argument("Temporal GPU map dimensions exceed canonical bound");
- const auto aligned=[](uint64_t n){return (n+63u)&~uint64_t(63u);};
- Layout l;l.count=rows*columns;l.delay=aligned(sizeof(Header));
- l.doppler=aligned(l.delay+4*columns);l.input=aligned(l.doppler+8*rows);
- l.display=l.input+16*l.count;l.records=l.display+8*l.count;
- l.flags=l.records+sizeof(Record)*l.count;l.cells=l.flags+4*l.count;
- l.bytes=aligned(l.cells+4*l.count);
+ const auto aligned=[](uint64_t v){return (v+63)&~uint64_t(63);};
+ Layout l;l.count=rows*columns;uint64_t n=l.count;l.delay=aligned(sizeof(Header));
+ l.doppler=aligned(l.delay+4ull*columns);l.input=aligned(l.doppler+8ull*rows);
+ l.display=l.input+16*n;l.records=l.display+8*n;
+ l.flags=l.records+sizeof(Record)*n;l.cells=l.flags+4*n;
+ l.bytes=aligned(l.cells+4*n);
 #ifdef __APPLE__
  // Match Darwin's reported POSIX shared-memory length in both processes.
  const long page=sysconf(_SC_PAGESIZE);
