@@ -66,9 +66,14 @@
       return {valid: false, rate, localRef: refRate, dopplerBins, correlationSamples: 0,
         maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    const maxEffectiveDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    const totalSamples = correlationSamples * dopplerBins;
     const scaleBin = (bin, up) => refRate === rate ? bin :
       configProfiles.scaleDelayBin(bin, rate, refRate, up);
+    const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
+    const effNegLag = Number.isFinite(rawDelayMin) && rawDelayMin < 0 ?
+      Math.max(0, -scaleBin(rawDelayMin, false)) : 0;
+    const maxEffectiveDelayBins = Math.max(0, Math.min(
+      totalSamples - 1, 64799 - correlationSamples - effNegLag, 65533 - effNegLag));
     let maxDelayBins = refRate === rate ? maxEffectiveDelayBins :
       Math.max(0, Math.floor(maxEffectiveDelayBins * refRate / rate));
     while (maxDelayBins > 0 && scaleBin(maxDelayBins, true) > maxEffectiveDelayBins) maxDelayBins -= 1;
@@ -222,11 +227,19 @@
     const dopplerBins = 1 + 2 * positiveSteps;
     if (dopplerBins > cpiSamples || dopplerBins > 65535) return true;
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    if (dMin <= -correlationSamples || dMax >= correlationSamples) return true;
+    const totalSamples = correlationSamples * dopplerBins;
+    const negLag = dMin < 0 ? -dMin : 0, posLag = dMax > 0 ? dMax : 0;
+    if (negLag >= totalSamples || posLag >= totalSamples) return true;
     const delayBins = dMax - dMin + 1;
     if (delayBins < 2 || delayBins > 65534) return true;
-    const required = correlationSamples + Math.max(Math.abs(dMin), Math.abs(dMax));
-    if (required > 64800 || delayBins >= 64800) return true;
+    const ov = dMin <= -correlationSamples || dMax >= correlationSamples;
+    const required = correlationSamples + (ov ? negLag + posLag : Math.max(negLag, posLag));
+    let fft = Infinity;
+    for (let a = 1; a <= 65535; a *= 2)
+      for (let b = a; b <= 65535; b *= 3)
+        for (let n = b; n <= 65535; n *= 5)
+          if (n > required) fft = Math.min(fft, n);
+    if (!Number.isFinite(fft) || delayBins >= fft) return true;
     const nGuard = Number(effective.detection?.nGuard ?? 0);
     if (Number.isInteger(nGuard) && 2 * nGuard + 2 >= delayBins) return true;
     const minDelay = Number(effective.detection?.minDelay);
@@ -972,5 +985,5 @@
     gpuActive, receiverHardwareReady, wizardChecks};
   if (typeof module !== 'undefined' && module.exports)
     module.exports = {render, recordingEstimate, searchWindow, searchWindowLimits, gpuActive,
-      receiverHardwareReady, wizardChecks};
+      receiverHardwareReady, wizardChecks, ambiguityNeedsAdaptation};
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1071,7 +1071,7 @@ void overlappedBatchCafResidentParity(Context& device){
  cfg.inputChannels=2;cfg.surveillanceChannels={1};cfg.correlation=H;cfg.sampleRate=fs;
  cfg.reference.mode=ReferenceMode::capturedDedicated;cfg.reference.referenceChannels={0};
  cfg.reference.analysisSamples=n;cfg.reference.epoch=1;
- cfg.stages=0; // pure CAF (no clutter) for exact oracle parity
+ cfg.stages=residentCapturedSupportedStages;
  auto pool=std::make_shared<SharedLanePool>();
  ResidentFramePipeline pipe(device.instance,device.candidate,cfg,nullptr,nullptr,pool);
  std::vector<std::complex<double>> iq(2*n);
@@ -1079,13 +1079,15 @@ void overlappedBatchCafResidentParity(Context& device){
   iq[j]={std::sin(.17*j+.3),std::cos(.29*j-.5)};
   iq[n+j]={std::cos(.23*j+.7),std::sin(.31*j-.2)};
  }
- std::complex<double> sp[1]{}; double spDb[1]{}; ReferenceOutputs refOut{}; refOut.spectrum=sp; refOut.spectrumDb=spDb;
+ std::vector<std::complex<double>> sp(n); std::vector<double> spDb(n);
+ ReferenceOutputs refOut{}; refOut.spectrum=sp.data(); refOut.spectrumDb=spDb.data();
  require(pipe.prepareCaptured(iq.data(),iq.size(),refOut),"overlapped resident prepareCaptured failed");
  std::vector<std::complex<float>> gpuMaps(M*delays);
- std::vector<std::complex<double>> gpuFused(M*delays);
+ std::vector<std::complex<double>> gpuFused(M*delays), filtered(n);
  ResidentFrameOutputs out{};
  out.maps=gpuMaps.data();out.mapCount=gpuMaps.size();
  out.fused=gpuFused.data();out.fusedCount=gpuFused.size();
+ out.filtered=filtered.data();out.filteredCount=filtered.size();
  require(pipe.finishResidentRadar(out),"overlapped resident GPU executeRadar failed");
  const double twoPi=2.0*std::acos(-1.0);
  double maxErr=0,maxRef=0;
@@ -1094,7 +1096,7 @@ void overlappedBatchCafResidentParity(Context& device){
   std::vector<std::complex<double>> rowCorr(M,{0,0});
   for(uint32_t b=0;b<M;++b)for(uint32_t r=0;r<H;++r){
    const int64_t rIdx=int64_t(b*H+r)-lag;
-   if(rIdx>=0&&rIdx<int64_t(M*H))rowCorr[b]+=iq[n+b*H+r]*std::conj(iq[size_t(rIdx)]);
+   if(rIdx>=0&&rIdx<int64_t(M*H))rowCorr[b]+=filtered[b*H+r]*std::conj(iq[size_t(rIdx)]);
   }
   for(uint32_t k=0;k<M;++k){
    std::complex<double> expected{};

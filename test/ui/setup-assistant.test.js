@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {JSDOM} = require('./jsdom');
 const {render, recordingEstimate, searchWindow, searchWindowLimits, gpuActive, receiverHardwareReady,
-  wizardChecks} = require('../../html/js/setup_assistant.js');
+  wizardChecks, ambiguityNeedsAdaptation} = require('../../html/js/setup_assistant.js');
 const {configurationForReceiver, setupDefaults} = require('../../api/config-store');
 const {getDeviceProfiles, validateConfig} = require('../../api/config-manager');
 
@@ -305,8 +305,9 @@ test('high-carrier S-band B210 Step 3 defaults to feasible km range, validates c
   const limits = searchWindowLimits(config, 300, 0.75);
   assert.equal(limits.valid, true);
   assert.equal(limits.dopplerMax, 4670);
-  assert.equal(limits.maxDelayBins, 213);
-  assert.equal(limits.maxRangeKm, 15);
+  // Overlapped batch-CAF unblocks S-band beyond H-1 (213) up to the 64800-point FFT ceiling.
+  assert.ok(limits.maxDelayBins > 60000, `expected overlapped maxDelayBins > 60000, got ${limits.maxDelayBins}`);
+  assert.equal(ambiguityNeedsAdaptation(config), false, 'Valid overlapped S-band config must not flag adaptation');
   const profiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
   const api = {
     getConfig: () => config,
@@ -329,31 +330,24 @@ test('high-carrier S-band B210 Step 3 defaults to feasible km range, validates c
   target.querySelector('[data-wizard-step="3"]').click();
   const rangeInput = target.querySelector('[data-wizard-range]');
   const speedInput = target.querySelector('[data-wizard-speed]');
-  assert.equal(rangeInput.value, '15', 'S-band Step 3 must default to a feasible km range instead of invalid 50 km');
-  assert.equal(rangeInput.max, '15');
-  assert.match(target.querySelector('[data-wizard-search-hint]').textContent, /Max 15 km \(213 samples\)/);
-  rangeInput.value = '50';
+  assert.equal(rangeInput.max, String(limits.maxRangeKm));
+  rangeInput.value = String(limits.maxRangeKm + 500);
   rangeInput.dispatchEvent(new dom.window.Event('input'));
   assert.ok(target.querySelector('[data-wizard-search-hint]').classList.contains('warning'));
   target.querySelector('[data-wizard-next]').click();
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(target.querySelector('.setup-wizard-error').textContent, /15 km \(213-sample\) limit/);
-  assert.equal(target.querySelector('[data-wizard-range]').value, '50',
+  assert.match(target.querySelector('.setup-wizard-error').textContent, /sample\) limit/);
+  assert.equal(target.querySelector('[data-wizard-range]').value, String(limits.maxRangeKm + 500),
     'Validation failure must preserve user input instead of resetting to defaults');
-  const liveSpeedInput = target.querySelector('[data-wizard-speed]');
-  liveSpeedInput.value = '100';
-  liveSpeedInput.dispatchEvent(new dom.window.Event('input'));
-  assert.ok(Number(target.querySelector('[data-wizard-range]').max) > 15,
-    'Lowering max speed dynamically expands feasible range');
-  target.querySelector('[data-wizard-range]').value = '15';
+  target.querySelector('[data-wizard-range]').value = '50';
   target.querySelector('[data-wizard-speed]').value = '300';
   target.querySelector('[data-wizard-range]').dispatchEvent(new dom.window.Event('input'));
   target.querySelector('[data-wizard-next]').click();
   await new Promise(resolve => setImmediate(resolve));
   const checked = validateConfig(config);
   assert.equal(checked.valid, true, checked.errors.join('; '));
-  assert.ok(config.process.ambiguity.delayMax <= 213);
-  assert.ok(config.process.ambiguity.delayMin > -214);
+  assert.ok(config.process.ambiguity.delayMax > 213, '50 km S-band overlapped delayMax must exceed H-1');
+  assert.equal(ambiguityNeedsAdaptation(config), false, 'Reopened overlapped config stays valid without adaptation');
   assert.ok(config.process.detection.minDelay <= config.process.ambiguity.delayMax);
   assert.match(target.querySelector('.setup-wizard-content').textContent, /review storage/i);
   dom.window.close();
@@ -694,12 +688,20 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
     'Change-only Step 3 edit applies cleanly instead of skipping save as untouchedValid');
   target.querySelector('[data-wizard-close]').click();
 
-  // Multi-illuminator lane bottleneck tightens searchWindowLimits.
+  // Overlapped 2 MHz / 0.5s / ±1200 Hz (H=832) admits delayMax=900 cleanly in wizard and on reopen.
+  const wide2m = configurationForReceiver('Usrp');
+  wide2m.capture.fs = 2_000_000; wide2m.process.delay_reference_sample_rate_hz = 2_000_000;
+  wide2m.process.data.cpi = 0.5;
+  wide2m.process.ambiguity = {delayMin: -10, delayMax: 900, dopplerMin: -1200, dopplerMax: 1200};
+  assert.equal(ambiguityNeedsAdaptation(wide2m), false, 'Valid 2 MHz overlapped ±1200 Hz delayMax=900 must not adapt');
+  assert.equal(validateConfig(wide2m).valid, true, validateConfig(wide2m).errors.join('; '));
+
+  // Multi-illuminator wide-rate lane tightens physical maxDelayBins (hits 64800 FFT ceiling sooner).
   config.capture.fs = 6_000_000;
   config.process.delay_reference_sample_rate_hz = 2_000_000;
   config.process.multi_illuminator = {enabled: true, illuminators: [{
-    id: 'narrow-lane', enabled: true, frequency_hz: 550_000_000,
-    occupied_bandwidth_hz: 200_000, output_sample_rate_hz: 250_000, filter_taps_per_phase: 24,
+    id: 'wide-lane', enabled: true, frequency_hz: 550_000_000,
+    occupied_bandwidth_hz: 5_380_000, output_sample_rate_hz: 12_000_000, filter_taps_per_phase: 24,
     transmitter: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}
   }]};
   const singleConfig = JSON.parse(JSON.stringify(config));
@@ -708,7 +710,7 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
   const multiLimits = searchWindowLimits(config, 300, 0.5);
   assert.ok(multiLimits.valid && singleLimits.valid);
   assert.ok(multiLimits.maxDelayBins < singleLimits.maxDelayBins,
-    `Narrow lane (250 kS/s) must tighten maxDelayBins (${multiLimits.maxDelayBins} < ${singleLimits.maxDelayBins})`);
+    `Wider lane (12 MS/s) must tighten maxDelayBins (${multiLimits.maxDelayBins} < ${singleLimits.maxDelayBins})`);
   dom.window.close();
 });
 

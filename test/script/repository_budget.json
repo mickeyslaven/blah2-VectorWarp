@@ -28936,9 +28936,9 @@
     },
     {
       "owner": "Overlap-save batch-CAF across CPU, portable GPU, resident GPU, and config admission",
-      "purpose": "Support reference-only overlap-save batch-CAF when delayMin <= -H or delayMax >= H so wide Doppler/delay spans (e.g. > +/-1,111 Hz at 135 km on 2.4 MS/s or > +/-2,496 Hz at 60 km on 6.144 MS/s) compute exact linear batched cross-correlation without ABI/wire changes across Ambiguity, RangeRowWorker, Acceleration, GpuResidentWire, GpuResidentFrame, StartupIq, GpuResidentCoordinator, and api/config-manager.js.",
+      "purpose": "Support reference-only overlap-save batch-CAF when delayMin <= -H or delayMax >= H across CPU (Ambiguity, RangeRowWorker), portable GPU (Acceleration), resident GPU (GpuResidentWire, GpuResidentFrame, StartupIq, GpuResidentCoordinator), API config admission (api/config-manager.js), and Setup Wizard (html/js/setup_assistant.js) with zero ABI/wire bump.",
       "rejected_reuse": "Non-overlapping batch-CAF hard-caps signed lags at |delay| < H = floor(N/M) and naive overlapped correlation windows L > H would place sinc(f*L/Fs) nulls inside the configured Doppler span; reference-only overlap-save keeps surveillance batches non-overlapping of length H so clutter subtraction, post-clutter energy, live-sample counters, Doppler spacing, and localDftPhaseOriginTwiceSamples stay exact with zero ABI/wire bump.",
-      "cleanup_plan": "Covered by TestAmbiguity (worker modes 0/1/2, nonzero middle, borrowed rotation, direct time-domain oracle), TestAccelerationFallback, TestGpuResidentWire, TestStartupIqCalibration, TestGpuTrackerCorrectness (--canonical-products/--software Vulkan parity), api/config-manager.test.js, and api/delay-reference.test.js.",
+      "cleanup_plan": "Covered by TestAmbiguity (worker modes 0/1/2, nonzero middle, borrowed rotation, direct time-domain oracle), TestAccelerationFallback, TestGpuResidentWire, TestStartupIqCalibration, TestGpuTrackerCorrectness (--canonical-products/--software Vulkan parity), api/config-manager.test.js, api/delay-reference.test.js, and test/ui/setup-assistant.test.js.",
       "changes": {
         "lines:api": [
           35145,
@@ -28947,6 +28947,10 @@
         "lines:core": [
           30641,
           30671
+        ],
+        "lines:html": [
+          18122,
+          18135
         ],
         "lines:src": [
           103698,
@@ -28982,7 +28986,7 @@
         ],
         "context_characters:native-ambiguity": [
           944373,
-          949883
+          949909
         ],
         "context_characters:native-ambiguity/contracts": [
           1355027,
@@ -29002,7 +29006,7 @@
         ],
         "context_characters:production": [
           12187234,
-          12194994
+          12195739
         ],
         "context_characters:qualified-private-gpu": [
           1529018,
@@ -29011,6 +29015,14 @@
         "context_characters:runtime-api/contracts": [
           1087559,
           1087787
+        ],
+        "context_characters:ui-presentation/contracts": [
+          840623,
+          841342
+        ],
+        "context_characters:ui-settings": [
+          358205,
+          358903
         ],
         "context_lines:build-integration/contracts": [
           50191,
@@ -29046,7 +29058,7 @@
         ],
         "context_lines:production": [
           233069,
-          233191
+          233204
         ],
         "context_lines:qualified-private-gpu": [
           30641,
@@ -29055,6 +29067,14 @@
         "context_lines:runtime-api/contracts": [
           19120,
           19125
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13369,
+          13382
+        ],
+        "context_lines:ui-settings": [
+          5985,
+          5998
         ],
         "context_tokens:build-integration/contracts": [
           601994,
@@ -29070,7 +29090,7 @@
         ],
         "context_tokens:native-ambiguity": [
           254978,
-          256401
+          256410
         ],
         "context_tokens:native-ambiguity/contracts": [
           336039,
@@ -29090,7 +29110,7 @@
         ],
         "context_tokens:production": [
           3054493,
-          3056758
+          3056949
         ],
         "context_tokens:qualified-private-gpu": [
           425198,
@@ -29099,6 +29119,14 @@
         "context_tokens:runtime-api/contracts": [
           256479,
           256561
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          221539,
+          221721
+        ],
+        "context_tokens:ui-settings": [
+          90351,
+          90524
         ]
       }
     }

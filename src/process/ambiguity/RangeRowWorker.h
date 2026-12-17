@@ -53,7 +53,7 @@ private:
         !job.corr || !job.delays ||
         job.first >= job.last || job.corr > job.fft || !job.fs ||
         job.delayMin <= -int64_t(job.fft) || delayMax >= int64_t(job.fft) ||
-        (overlapped && uint64_t(job.corr) + negLag + posLag > job.fft) ||
+        uint64_t(job.corr) + (overlapped ? negLag + posLag : std::max(negLag, posLag)) > job.fft ||
         total < uint64_t(job.last) * job.corr ||
         (!job.rotatedX && total > job.x.size()) ||
         (!job.filteredY && job.last * uint64_t(job.corr) > job.y.size()) ||
