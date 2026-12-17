@@ -1159,8 +1159,9 @@ void overlappedBatchCafResidentParity(Context& device){
    check(vkCreateFence(sharedCtx->device,&fi,nullptr,&upload.fence),"device-ingress test upload fence create");
    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&upload.cmd;
    check(vkQueueSubmit(sharedCtx->queue,1,&si,upload.fence),"device-ingress test upload submit");
-   checkFenceWait(*sharedCtx,upload.fence,
-    waitFenceBounded(*sharedCtx,upload.fence,"device-ingress test upload"),"device-ingress test upload");
+   const VkResult waitRes=waitFenceBounded(*sharedCtx,upload.fence,"device-ingress test upload");
+   if(waitRes!=VK_SUCCESS&&waitRes!=VK_TIMEOUT)sharedCtx->quarantine.markTimedOut(upload.fence);
+   checkFenceWait(*sharedCtx,upload.fence,waitRes,"device-ingress test upload");
   }
   std::vector<std::complex<double>> dsp(devPipe.spectrumCount());
   std::vector<double> dspDb(devPipe.spectrumCount());
