@@ -3,7 +3,7 @@
 // only; Vulkan resources stay in this one process and logical device.
 namespace shared_source {
 constexpr uint32_t magic=0x56575331;
-constexpr size_t header=640;
+constexpr size_t header=sharedSourceHeaderBytes;
 enum class Command:uint32_t{ready=1,join=2,push=3,reset=4,quit=5};
 struct Message {
  uint32_t tag=magic; Command command=Command::ready;

@@ -29178,7 +29178,7 @@
       "owner": "Wide-Doppler and large-delay GPU headroom with Vulkan/budget/parity safety guards",
       "purpose": "Lift resident/portable GPU device/aggregate/shared-memory ceilings for large unified-memory GPUs with unconditional device-aware aggregate clamping (protecting 6-8 GiB and unknown-VRAM GPUs) and exact shared-source raw+lane mapping deduction inside AllocationBudget aggregate limit_ (preserving immutable hardware deviceLimit_) and proof verification, enforce pre-creation descriptor-count and atomic maxStorageBufferRange bounds, classify canonical detection/tracker capacity codes (307/327/405) with clean shared-source lane detachment and continued multi-lane sibling survival, unify [2048, 4 GiB] replay byteLimit across native/API/script, share 1 GiB temporal mapping ceiling, fix Ambiguity.cpp 32-bit products, bind replay minDelay metadata, widen GpuProcess clutter intermediates and off_t checks, and fix setup_assistant.js asymmetric/guard/INT32_MAX/replay-rate/sub-0.1km parity.",
       "rejected_reuse": "Legacy 6 GiB/8 GiB/512 MiB ceilings and unbounded detectionCapacity=doppler*delays blocked wide-Doppler large-delay maps on 128 GiB GPUs, while lifting them without pre-creation Vulkan storage/descriptor guards, exact shared-source mapping deduction inside worker AllocationBudget aggregate limit_, unconditional unknown-VRAM clamping, clean lane detachment and persistent sibling isolation on capacity rejection, unified replay/temporal limits, and wizard parity would expose VUID 00333, aggregate oversubscription, shutdown/bank-reset failures, and silent asymmetric delay truncation.",
-      "cleanup_plan": "Covered by TestGpuResidentWire, TestResidentReplaySnapshot, TestGpuProcess, TestMultiIlluminatorRadar, TestAmbiguity, api/config-manager.test.js, test/ui/setup-assistant.test.js, test_gpu_efficiency_contract.py, test_gpu_lane_budget_contract.py, test_gpu_platform_contract.py, and test_run_iq_protection_replay.py.",
+      "cleanup_plan": "Covered by TestGpuResidentWire, TestResidentReplaySnapshot, TestGpuProcess, TestGpuResidentProcess, TestMultiIlluminatorRadar, TestAmbiguity, api/config-manager.test.js, test/ui/setup-assistant.test.js, test_gpu_efficiency_contract.py, test_gpu_lane_budget_contract.py, test_gpu_platform_contract.py, and test_run_iq_protection_replay.py.",
       "changes": {
         "lines:core": [
           30673,
@@ -29190,7 +29190,7 @@
         ],
         "lines:src": [
           103779,
-          103937
+          103938
         ],
         "oversized_bytes:api/config-manager.js": [
           133021,
@@ -29242,7 +29242,7 @@
         ],
         "context_characters:native-ambiguity": [
           949990,
-          955913
+          955999
         ],
         "context_characters:native-analysis": [
           126607,
@@ -29262,7 +29262,7 @@
         ],
         "context_characters:native-pipeline/contracts": [
           1084244,
-          1086601
+          1086667
         ],
         "context_characters:native-runtime": [
           269178,
@@ -29270,15 +29270,15 @@
         ],
         "context_characters:native-runtime/contracts": [
           384073,
-          385560
+          385626
         ],
         "context_characters:operational-tools/contracts": [
           1221011,
-          1222229
+          1222295
         ],
         "context_characters:production": [
           12198025,
-          12212503
+          12212589
         ],
         "context_characters:qualified-private-gpu": [
           1531059,
@@ -29306,7 +29306,7 @@
         ],
         "context_lines:native-ambiguity": [
           18359,
-          18454
+          18455
         ],
         "context_lines:native-analysis/contracts": [
           3728,
@@ -29322,7 +29322,7 @@
         ],
         "context_lines:native-pipeline/contracts": [
           22535,
-          22576
+          22577
         ],
         "context_lines:native-runtime": [
           4768,
@@ -29330,15 +29330,15 @@
         ],
         "context_lines:native-runtime/contracts": [
           8314,
-          8339
+          8340
         ],
         "context_lines:operational-tools/contracts": [
           22243,
-          22265
+          22266
         ],
         "context_lines:production": [
           233229,
-          233453
+          233454
         ],
         "context_lines:qualified-private-gpu": [
           30673,
@@ -29362,7 +29362,7 @@
         ],
         "context_tokens:native-ambiguity": [
           256426,
-          257785
+          257791
         ],
         "context_tokens:native-analysis": [
           34657,
@@ -29382,7 +29382,7 @@
         ],
         "context_tokens:native-pipeline/contracts": [
           266393,
-          266952
+          266958
         ],
         "context_tokens:native-runtime": [
           53178,
@@ -29390,15 +29390,15 @@
         ],
         "context_tokens:native-runtime/contracts": [
           95794,
-          96174
+          96180
         ],
         "context_tokens:operational-tools/contracts": [
           291339,
-          291646
+          291652
         ],
         "context_tokens:production": [
           3057489,
-          3060532
+          3060538
         ],
         "context_tokens:qualified-private-gpu": [
           425897,

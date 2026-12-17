@@ -9,9 +9,10 @@
 #include <unistd.h>
 
 namespace blah2::resident {
+constexpr size_t sharedSourceHeaderBytes=640;
 inline size_t sharedSourceRawOffset(const wideband_gpu::Config& c){
  size_t taps=0;for(const auto& l:c.lanes)taps=wire::add(taps,l.taps.size());
- return size_t(wire::align(wire::add(256,wire::mul(taps,8)),64));
+ return size_t(wire::align(wire::add(sharedSourceHeaderBytes,wire::mul(taps,8)),64));
 }
 inline size_t sharedSourceMappingBytes(const wideband_gpu::Config& c){
  const long page=sysconf(_SC_PAGESIZE);wire::require(page>0,"Shared source page size invalid");
