@@ -709,16 +709,21 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
     assert.equal(ambiguityNeedsAdaptation(edge), false, `CPI ${cpi}s +/-${doppler} Hz must agree with native`);
     assert.equal(validateConfig(edge).valid, true, validateConfig(edge).errors.join('; '));
   }
-  // Recovery on Step 1 tuning with unrelated invalid minDoppler=1201 must preserve valid overlapped delayMax=900.
-  {
+  // Recovery on Step 1 tuning with unrelated invalid minDoppler must preserve valid ambiguity geometry
+  // across overlapped, asymmetric Doppler, and large non-overlapped symmetric delay cases.
+  for (const [label, amb, badMinDoppler, wantMinDoppler] of [
+    ['overlapped +900', {delayMin: -10, delayMax: 900, dopplerMin: -1200, dopplerMax: 1200}, 1201, 1200],
+    ['asymmetric Doppler', {delayMin: -10, delayMax: 900, dopplerMin: -100, dopplerMax: 1200}, 1201, 1200],
+    ['non-overlapped ±13000', {delayMin: -13000, delayMax: 13000, dopplerMin: -24, dopplerMax: 24}, 25, 24]
+  ]) {
     const recDom = new JSDOM('<div id="assistant"></div>');
     const recTarget = recDom.window.document.getElementById('assistant');
     const recCfg = configurationForReceiver('Usrp');
     recCfg.capture.fc = 500_000_000; recCfg.capture.fs = 2_000_000;
     recCfg.process.delay_reference_sample_rate_hz = 2_000_000;
     recCfg.process.data.cpi = 0.5;
-    recCfg.process.ambiguity = {delayMin: -10, delayMax: 900, dopplerMin: -1200, dopplerMax: 1200};
-    recCfg.process.detection.minDoppler = 1201;
+    recCfg.process.ambiguity = {...amb};
+    recCfg.process.detection.minDoppler = badMinDoppler;
     recCfg.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
       tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
     const recProfiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
@@ -736,9 +741,9 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
     recTarget.querySelector('[data-wizard-step="1"]').click();
     recTarget.querySelector('[data-wizard-next]').click();
     await new Promise(r => setImmediate(r));
-    assert.equal(recCfg.process.detection.minDoppler, 1200, 'Recovery clamps invalid minDoppler');
-    assert.equal(recCfg.process.ambiguity.delayMax, 900, 'Recovery preserves valid overlapped delayMax=900');
-    assert.equal(validateConfig(recCfg).valid, true, validateConfig(recCfg).errors.join('; '));
+    assert.equal(recCfg.process.detection.minDoppler, wantMinDoppler, `${label}: clamps minDoppler`);
+    assert.deepEqual(recCfg.process.ambiguity, amb, `${label}: preserves valid ambiguity geometry`);
+    assert.equal(validateConfig(recCfg).valid, true, `${label}: ` + validateConfig(recCfg).errors.join('; '));
     recDom.window.close();
   }
 

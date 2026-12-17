@@ -209,7 +209,7 @@
     return {cpi, rangeKm, speedMps};
   }
 
-  function rateAmbiguityNeedsAdaptation(config, rate, scaleNeighborhoods) {
+  function rateAmbiguityNeedsAdaptation(config, rate, scaleNeighborhoods, includeDetection = true) {
     const cpi = Number(config.process?.data?.cpi);
     if (!(rate > 0) || !(cpi > 0)) return false;
     let effective = config.process;
@@ -246,25 +246,51 @@
     if (!Number.isFinite(fft) || delayBins >= fft) return true;
     const nGuard = Number(effective.detection?.nGuard ?? 0);
     if (Number.isInteger(nGuard) && 2 * nGuard + 2 >= delayBins) return true;
-    const minDelay = Number(effective.detection?.minDelay);
-    if (finite(minDelay) && (minDelay < dMin || minDelay > dMax)) return true;
-    const minDoppler = Number(effective.detection?.minDoppler);
-    if (finite(minDoppler) && minDoppler > Math.max(Math.abs(fMin), Math.abs(fMax))) return true;
+    if (includeDetection) {
+      const minDelay = Number(effective.detection?.minDelay);
+      if (finite(minDelay) && (minDelay < dMin || minDelay > dMax)) return true;
+      const minDoppler = Number(effective.detection?.minDoppler);
+      if (finite(minDoppler) && minDoppler > Math.max(Math.abs(fMin), Math.abs(fMax))) return true;
+    }
     return false;
   }
 
-  function ambiguityNeedsAdaptation(config) {
+  function ambiguityNeedsAdaptation(config, includeDetection = true) {
     const fs = Number(config.capture?.fs), cpi = Number(config.process?.data?.cpi);
     const amb = config.process?.ambiguity;
     if (!(fs > 0) || !(cpi > 0) || !amb) return false;
     const multi = config.process?.multi_illuminator?.enabled === true;
-    if (rateAmbiguityNeedsAdaptation(config, fs, !multi)) return true;
-    return enabledLaneRates(config).some(rate => rateAmbiguityNeedsAdaptation(config, rate, true));
+    if (rateAmbiguityNeedsAdaptation(config, fs, !multi, includeDetection)) return true;
+    return enabledLaneRates(config).some(rate => rateAmbiguityNeedsAdaptation(config, rate, true, includeDetection));
   }
 
   function adaptProvisionalAmbiguity(config, api) {
     const fs = Number(config.capture?.fs);
     if (!(fs > 0) || !config.process?.ambiguity) return;
+    const repairAuxBounds = (dMin, dMax, maxDoppler) => {
+      if (config.process.detection) {
+        const md = Number(config.process.detection.minDelay ?? 0);
+        if (md < dMin || md > dMax)
+          api.set(['process', 'detection', 'minDelay'], Math.max(dMin, Math.min(dMax, md)));
+        const mf = Number(config.process.detection.minDoppler ?? 0);
+        if (mf > maxDoppler) api.set(['process', 'detection', 'minDoppler'], maxDoppler);
+      }
+      if (config.process.clutter && config.process.clutter.followAmbiguity === false) {
+        const cMin = Number(config.process.clutter.delayMin ?? 0);
+        const cMax = Number(config.process.clutter.delayMax ?? 0);
+        if (cMin < dMin || cMax > dMax + 1 || cMin >= cMax) {
+          api.set(['process', 'clutter', 'delayMin'], dMin);
+          api.set(['process', 'clutter', 'delayMax'], dMax + 1);
+        }
+      }
+    };
+    if (!ambiguityNeedsAdaptation(config, false)) {
+      const curMin = Number(config.process.ambiguity.delayMin), curMax = Number(config.process.ambiguity.delayMax);
+      const maxDop = Math.max(Math.abs(Number(config.process.ambiguity.dopplerMin) || 0),
+        Math.abs(Number(config.process.ambiguity.dopplerMax) || 0));
+      repairAuxBounds(curMin, curMax, maxDop);
+      return;
+    }
     const multi = config.process?.multi_illuminator?.enabled === true;
     const rateEntries = [{rate: fs, scaleNeighborhoods: !multi},
       ...enabledLaneRates(config).map(rate => ({rate, scaleNeighborhoods: true}))];
@@ -314,8 +340,10 @@
       const curMinRaw = Number(config.process.ambiguity.delayMin ?? 0);
       const effNeg = Number.isFinite(curMinRaw) && curMinRaw < 0 ?
         Math.max(0, -(localRef === entry.rate ? curMinRaw : configProfiles.scaleDelayBin(curMinRaw, entry.rate, localRef, false))) : 0;
-      const maxDelay = Math.max(2 * nGuard + 4, Math.min(
-        totalSamples - 1, 64799 - correlationSamples - effNeg, 65533 - effNeg));
+      const nonOverlapMax = effNeg < correlationSamples && effNeg <= 64799 - correlationSamples ?
+        Math.min(correlationSamples - 1, 64799 - correlationSamples, 65533 - effNeg) : -1;
+      const overlapMax = Math.min(totalSamples - 1, 64799 - correlationSamples - effNeg, 65533 - effNeg);
+      const maxDelay = Math.max(2 * nGuard + 4, Math.max(nonOverlapMax, overlapMax));
       const effGuard = entry.scaleNeighborhoods && localRef !== entry.rate ?
         Math.ceil(nGuard * entry.rate / localRef) : nGuard;
       const minSpanRaw = localRef === entry.rate ? (2 * effGuard + 4) :
@@ -341,21 +369,7 @@
     api.set(['process', 'ambiguity', 'delayMax'], nextDelayMax);
     api.set(['process', 'ambiguity', 'dopplerMin'], -nextDoppler);
     api.set(['process', 'ambiguity', 'dopplerMax'], nextDoppler);
-    if (config.process.detection) {
-      const md = Number(config.process.detection.minDelay ?? 0);
-      if (md < nextDelayMin || md > nextDelayMax)
-        api.set(['process', 'detection', 'minDelay'], Math.max(nextDelayMin, Math.min(nextDelayMax, md)));
-      const mf = Number(config.process.detection.minDoppler ?? 0);
-      if (mf > nextDoppler) api.set(['process', 'detection', 'minDoppler'], nextDoppler);
-    }
-    if (config.process.clutter && config.process.clutter.followAmbiguity === false) {
-      const cMin = Number(config.process.clutter.delayMin ?? 0);
-      const cMax = Number(config.process.clutter.delayMax ?? 0);
-      if (cMin < nextDelayMin || cMax > nextDelayMax + 1 || cMin >= cMax) {
-        api.set(['process', 'clutter', 'delayMin'], nextDelayMin);
-        api.set(['process', 'clutter', 'delayMax'], nextDelayMax + 1);
-      }
-    }
+    repairAuxBounds(nextDelayMin, nextDelayMax, nextDoppler);
   }
 
   function receiverTransitionConflicts(config) {

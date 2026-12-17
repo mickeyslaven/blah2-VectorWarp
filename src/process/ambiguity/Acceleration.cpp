@@ -36,8 +36,8 @@ Acceleration::Acceleration(std::string mode, GpuGeometry geometry,
   const uint64_t posLag = delayMax > 0 ? uint64_t(delayMax) : 0;
   const uint64_t total = uint64_t(std::max<uint32_t>(1u, geometry.doppler)) * correlation;
   const bool overlapped = geometry.delayMin <= -int64_t(correlation) || delayMax >= int64_t(correlation);
-  if (!correlation || !geometry.delays || negLag >= total || posLag >= total ||
-      (overlapped && uint64_t(correlation) + negLag + posLag > geometry.range))
+  const uint64_t required = uint64_t(correlation) + (overlapped ? negLag + posLag : std::max(negLag, posLag));
+  if (!correlation || !geometry.delays || negLag >= total || posLag >= total || required > geometry.range)
     throw std::invalid_argument("Delay limits exceed the correlation FFT or CPI length; reduce the delay range");
   status_.requested = mode;
   clutterStatus_.requested = mode;

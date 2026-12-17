@@ -1080,8 +1080,9 @@ void overlappedBatchCafResidentParity(Context& device){
   iq[j]={std::sin(.17*j+.3),std::cos(.29*j-.5)};
   iq[n+j]={std::cos(.23*j+.7),std::sin(.31*j-.2)};
  }
+ const size_t bins=pipe.spectrumCount();
  ReferenceCheckpoint checkpoint{};
- std::vector<std::complex<double>> sp(n); std::vector<double> spDb(n);
+ std::vector<std::complex<double>> sp(bins); std::vector<double> spDb(bins);
  ReferenceOutputs refOut{}; refOut.checkpoint=&checkpoint;
  refOut.spectrum=sp.data(); refOut.spectrumCount=sp.size();
  refOut.spectrumDb=spDb.data(); refOut.spectrumDbCount=spDb.size();
