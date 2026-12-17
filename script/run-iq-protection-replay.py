@@ -35,7 +35,7 @@ file_sha256 = SCORE.file_sha256
 
 # Match ResidentReplaySnapshot.h. max_bytes bounds EACH snapshot, not the run.
 RESIDENT_SNAPSHOT_FRAME_LIMIT = 128
-RESIDENT_SNAPSHOT_BYTE_LIMIT = 512 << 20
+RESIDENT_SNAPSHOT_BYTE_LIMIT = 4 << 30
 RESIDENT_SNAPSHOT_HEADER_BYTES = 2048
 RESIDENT_LINEAGE_BYTES = 512
 
@@ -187,7 +187,7 @@ def validate_resident_snapshot(snapshot):
     if type(frames) is not int or not 1 <= frames <= RESIDENT_SNAPSHOT_FRAME_LIMIT:
         raise ValueError("resident snapshot max_frames must be 1..128")
     if type(size) is not int or not RESIDENT_SNAPSHOT_HEADER_BYTES <= size <= RESIDENT_SNAPSHOT_BYTE_LIMIT:
-        raise ValueError("resident snapshot max_bytes must be 2048..536870912 per frame")
+        raise ValueError("resident snapshot max_bytes must be 2048..4294967296 per frame")
     for key in ("source_sha256", "rf_profile_sha256"):
         value = snapshot[key]
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) or value == "0"*64:
@@ -530,7 +530,7 @@ def parse_args(argv=None):
     parser.add_argument("--resident-snapshot-max-frames", type=int,
                         help="explicit first-frame prefix bound, 1..128")
     parser.add_argument("--resident-snapshot-max-bytes", type=int,
-                        help="explicit bytes PER snapshot, 2048..536870912, plus 512-byte lineage per frame")
+                        help="explicit bytes PER snapshot, 2048..4294967296, plus 512-byte lineage per frame")
     parser.add_argument("--resident-snapshot-rf-profile", type=Path,
                         help="existing absolute file byte-identical to --profile")
     parser.add_argument("--resident-snapshot-rf-profile-sha256",

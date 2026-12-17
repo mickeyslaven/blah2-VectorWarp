@@ -506,9 +506,9 @@ int main() {
         !discrete.reserve(2, 1),
         "Separate host heap was charged against the device allocation ceiling");
       check(heapBudget(2ULL << 30) == (512ULL << 20) &&
-        heapBudget(64ULL << 30) == maximumDeviceBytes,
+        heapBudget(64ULL << 30) == (16ULL << 30) && heapBudget(256ULL << 30) == maximumDeviceBytes,
         "GPU allocation allowance did not scale with device capacity");
-      const Properties largeHeap{{{deviceLocal,0}},{{64ULL<<30,true}}};
+      const Properties largeHeap{{{deviceLocal,0}},{{256ULL<<30,true}}};
       const Properties smallHeap{{{deviceLocal,0}},{{100,true}}};
       const auto unrestricted = allocationPolicy(largeHeap, nullptr);
       const auto bounded = allocationPolicy(largeHeap, "40");
@@ -521,12 +521,12 @@ int main() {
       check(allocationPolicy(smallHeap, "40").bytes == 40 &&
         allocationPolicy(smallHeap, "40").deviceBytes == 25 &&
         allocationPolicy(largeHeap, "2147483648").bytes == (2ULL << 30) &&
-        allocationPolicy(largeHeap, "6442450944").bytes == maximumDeviceBytes &&
+        allocationPolicy(largeHeap, "68719476736").bytes == maximumDeviceBytes &&
         allocationPolicy(largeHeap, "3221225472").bytes == (3ULL << 30) &&
         allocationPolicy(largeHeap, "3221225472").deviceBytes == maximumDeviceBytes,
         "Allocation override lost aggregate/device policy boundaries");
       for (const char* invalid : {"", "0", "-1", "+1", " 40", "40 ", "4x", "1.0",
-          "8589934593", "18446744073709551615", "18446744073709551616",
+          "103079215105", "18446744073709551615", "18446744073709551616",
           "000000000000000000000000000000000000000000000000001"}) {
         bool rejected = false;
         try { (void)allocationPolicy(largeHeap, invalid); }
@@ -564,6 +564,14 @@ int main() {
         tightHp.deviceUsed() == 312105248ULL,
         "Independent heap accounting weakened the supervisor aggregate quota");
       AllocationBudget large(unrestricted, largeHeap);
+      {
+        const Properties eightGb{{{deviceLocal,0}},{{8ULL<<30,true,8ULL<<30}}};
+        AllocationBudget shared(allocationPolicy(eightGb, "6442450944"), eightGb);
+        check(shared.tightenLimit(128ULL<<20) && shared.tightenLimit(256ULL<<20) && shared.tightenLimit(512ULL<<20),
+          "Shared mapping deduction failed");
+        check(shared.deviceLimit() == (6ULL<<30) && shared.limit() == (5248ULL<<20) && !shared.reserve(0, 5632ULL<<20) && shared.reserve(0, 5248ULL<<20),
+          "Tightened shared aggregate ceiling failed to preserve deviceLimit or block 5632 MiB oversubscription");
+      }
       check(large.reserve(0, maximumDeviceBytes) && !large.reserve(0, 1),
         "Large-device GPU allocation ceiling was not enforced");
       check(autoDirect(true, 0, 1ULL << 30, properties),

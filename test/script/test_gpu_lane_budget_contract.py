@@ -158,7 +158,7 @@ int main(){check<Mock<>>(false,false);check<Mock<Frames>>(true,false);
         self.assertIn("if(retainReservation)++gpu_worker_lifetime::pendingReaps()", transport)
         self.assertIn("if(retainReservation&&(result==process||(result<0&&errno==ECHILD)))--gpu_worker_lifetime::pendingReaps()", transport)
         source = (ROOT / "src/process/pipeline/CanonicalRadar.cpp").read_text()
-        self.assertIn("residentDevice = selectResidentGpuDevice", source)
+        self.assertIn("selectResidentGpuDeviceInfo(queryGpuDriverStatus()", source)
         self.assertNotIn("config_.accelerationDevice = selectResidentGpuDevice", source)
         self.assertIn('(config_.accelerationMode == "auto" || config_.accelerationMode == "gpu") && !backendFactory && residentBuilt', source)
         cmake = (ROOT / "cmake/GpuAcceleration.cmake").read_text()

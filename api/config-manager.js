@@ -840,7 +840,7 @@ function validateConfig(config, baseline = null, options = {}) {
         errors.push('capture.replay.resident_snapshot.output_directory must be a full absolute path');
       number(residentSnapshot.max_frames, 'capture.replay.resident_snapshot.max_frames');
       number(residentSnapshot.max_bytes, 'capture.replay.resident_snapshot.max_bytes',
-        {integer: true, min: 1, max: 268435456});
+        {integer: true, min: 2048, max: 4294967296});
       for (const field of ['source_sha256', 'rf_profile_sha256']) {
         string(residentSnapshot[field], `capture.replay.resident_snapshot.${field}`);
         if (typeof residentSnapshot[field] === 'string' &&

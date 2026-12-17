@@ -15,8 +15,8 @@ constexpr uint32_t hostVisible = 0x2;
 constexpr uint32_t hostCoherent = 0x4;
 constexpr uint32_t hostCached = 0x8;
 constexpr uint32_t noType = std::numeric_limits<uint32_t>::max();
-constexpr uint64_t maximumDeviceBytes = 6ULL << 30;
-constexpr uint64_t maximumAggregateBytes = 8ULL << 30;
+constexpr uint64_t maximumDeviceBytes = 64ULL << 30;
+constexpr uint64_t maximumAggregateBytes = 96ULL << 30;
 inline uint64_t heapBudget(uint64_t heapBytes) {
   return std::min(maximumDeviceBytes, heapBytes / 4);
 }
@@ -128,6 +128,11 @@ public:
       deviceUsed_ += bytes;
       devicePeak_ = std::max(devicePeak_, deviceUsed_);
     }
+    return true;
+  }
+  bool tightenLimit(uint64_t deductBytes) {
+    if (deductBytes >= limit_ || limit_ - deductBytes < peak_) return false;
+    limit_ -= deductBytes;
     return true;
   }
   void release(uint32_t type, uint64_t bytes) {

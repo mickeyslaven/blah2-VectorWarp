@@ -1154,6 +1154,10 @@ residentSnapshotReplay.capture.replay.resident_snapshot = {enabled: true,
   rf_profile_sha256: 'B'.repeat(64), rf_profile_file: '/var/tmp/replay.json'};
 assert.equal(validateConfig(residentSnapshotReplay).valid, true,
   'Bounded resident snapshot export is accepted for offline GPU-resident replay');
+const maxReplayBytesCfg = clone(residentSnapshotReplay);
+maxReplayBytesCfg.capture.replay.resident_snapshot.max_bytes = 4294967296;
+assert.equal(validateConfig(maxReplayBytesCfg).valid, true,
+  'Exact 4 GiB resident snapshot max_bytes boundary is accepted');
 const automaticSnapshotReplay = clone(residentSnapshotReplay);
 automaticSnapshotReplay.process.performance.acceleration = 'auto';
 assert.equal(validateConfig(automaticSnapshotReplay).valid, true,
@@ -1165,7 +1169,8 @@ for (const mutate of [
   value => { value.capture.replay.resident_snapshot.source_sha256 = 'abc'; },
   value => { value.capture.replay.resident_snapshot.rf_profile_file = 'relative'; },
   value => { value.capture.replay.resident_snapshot.max_frames = 129; },
-  value => { value.capture.replay.resident_snapshot.max_bytes = 536870913; },
+  value => { value.capture.replay.resident_snapshot.max_bytes = 2047; },
+  value => { value.capture.replay.resident_snapshot.max_bytes = 4294967297; },
   value => { value.process.surveillance_fusion.mode = 'noncoherent'; },
   value => { value.process.multi_illuminator.enabled = true; }
 ]) {

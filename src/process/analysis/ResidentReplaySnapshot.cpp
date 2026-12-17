@@ -111,7 +111,7 @@ void validate(const ResidentReplaySnapshot& s,const resident::Config& c){
   m.u32(34*4)==cells&&m.u32(72*4)==uint32_t(c.epoch)&&m.u32(73*4)==uint32_t(c.epoch>>32)&&
   m.u32(74*4)==d.integrationCpis&&m.u32(75*4)==c.fusion.beams&&
   m.u32(76*4)==motion.delay&&m.u32(93*4)==motion.doppler&&
-  m.u32(77*4)==d.integrationBeamTolerance&&m.u32(11*4)<=cells,
+  m.u32(77*4)==d.integrationBeamTolerance&&int32_t(m.u32(51*4))==d.minDelay&&m.u32(11*4)<=cells,
  "Replay snapshot temporal/detector metadata differs");
  const double delayScale=motion.fractionalDelay?track_before_detect::delayDriftPerHz(
   c.geometry.clutterSamples,c.temporalCarrierHz()):0;

@@ -22,6 +22,7 @@
 #include "process/integration/CoherentFamilySelector.h"
 #include "process/analysis/NativeProductIdentity.h"
 #include "process/ambiguity/ResidentLaneBudget.h"
+#include "process/ambiguity/GpuDeviceSelection.h"
 #include "process/ambiguity/GpuLaneLease.h"
 #include "process/spectrum/SpectrumAnalyser.h"
 
@@ -847,8 +848,8 @@ TEST_CASE("temporal memory reservation follows geometry without increasing aggre
 {
   using namespace blah2;
   const resident::LaneBudget budget(3);
-  REQUIRE(budget.totalBytes==(6ULL<<30));
-  REQUIRE(budget.bytesPerSession==(2ULL<<30));
+  REQUIRE(budget.totalBytes==(64ULL<<30));
+  REQUIRE(budget.bytesPerSession==(64ULL<<30)/3);
   const std::array<uint64_t,3> expectedWorking{121418004,266968756,297283468};
   const std::array<uint64_t,3> previousWorking{121417996,266958388,297273100};
   uint64_t previous=0;size_t index=0;
@@ -896,7 +897,8 @@ TEST_CASE("temporal memory reservation follows geometry without increasing aggre
   const auto temporalLimit=budget.allocationLimit(0,reservation.mappingBytes,
     budget.bytesPerSession-reservation.bytes());
   REQUIRE(temporalLimit==reservation.workingBytes+reservation.headroomBytes);
-  REQUIRE(3*(portableMapping+portableLimit+reservation.mappingBytes+temporalLimit)==budget.totalBytes);
+  REQUIRE(3*(portableMapping+portableLimit+reservation.mappingBytes+temporalLimit)==3*budget.bytesPerSession);
+  REQUIRE(3*budget.bytesPerSession<=budget.totalBytes);
   const resident::LaneBudget small(3,8,192ULL<<20);
   REQUIRE_THROWS(small.allocationLimit(0,portableMapping,reservation.bytes()));
   REQUIRE_THROWS(temporal_gpu::memoryReservation(config,0));
@@ -908,6 +910,16 @@ TEST_CASE("temporal memory reservation follows geometry without increasing aggre
   REQUIRE(temporal_gpu::memoryReservation(temporalBudgetConfig(1,1,8),4096).bytes()<reservation.bytes());
   REQUIRE(temporal_gpu::memoryReservation(temporalBudgetConfig(1024,1024,8),4096).bytes()>reservation.bytes());
   REQUIRE(temporal_gpu::layout(1201,1261).count==1201u*1261u);
+  REQUIRE_THROWS(temporal_gpu::layout(4096,4097));
+  const std::string smallGpuJson = R"({"version":1,"available":true,"qualification":"not-run","devices":[{"id":"gpu0","name":"RTX4050m","deviceType":"discrete","shaderFloat64":true,"memoryBytes":6442450944}]})";
+  const auto selSmall = selectResidentGpuDeviceInfo(smallGpuJson, "auto");
+  REQUIRE(selSmall.id == "gpu0");
+  REQUIRE(selSmall.memoryBytes == (6ULL << 30));
+  REQUIRE(selSmall.memoryBytes - selSmall.memoryBytes / 4 == (9ULL << 29));
+  REQUIRE(clampResidentAggregateBytes(64ULL << 30, 6ULL << 30) == (9ULL << 29));
+  REQUIRE(clampResidentAggregateBytes(64ULL << 30, 8ULL << 30) == (6ULL << 30));
+  REQUIRE(clampResidentAggregateBytes(64ULL << 30, 0) == (6ULL << 30));
+  REQUIRE(clampResidentAggregateBytes(64ULL << 30, 128ULL << 30) == (64ULL << 30));
   REQUIRE(temporal_gpu::memoryReservation(temporalBudgetConfig(1201,1261,8),4096).bytes()>reservation.bytes());
   resident::QualificationHistory<uint8_t> wideStartup;
   std::vector<uint8_t> wideMap(1201u*1261u,1);
@@ -5949,9 +5961,9 @@ TEST_CASE("resident lane reservations cap all sessions before worker allocation"
 TEST_CASE("single resident lane respects the universal Vulkan worker ceiling")
 {
   const blah2::resident::LaneBudget budget(1);
-  REQUIRE(budget.bytesPerSession == (6ULL << 30));
+  REQUIRE(budget.bytesPerSession == (64ULL << 30));
   REQUIRE(budget.allocationLimit(0, 16ULL << 20) ==
-    (6ULL << 30) - (16ULL << 20));
+    (64ULL << 30) - (16ULL << 20));
 }
 
 TEST_CASE("portable lane lease holds only device calls and preserves optional interfaces")

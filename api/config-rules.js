@@ -74,7 +74,7 @@ const rules = {
   'capture.replay.resident_snapshot.enabled': {type: 'boolean', optional: true},
   'capture.replay.resident_snapshot.output_directory': {type: 'string', optional: true},
   'capture.replay.resident_snapshot.max_frames': {...integer(1, 128), optional: true},
-  'capture.replay.resident_snapshot.max_bytes': {...integer(1, 536870912), optional: true},
+  'capture.replay.resident_snapshot.max_bytes': {...integer(2048, 4294967296), optional: true},
   'capture.replay.resident_snapshot.source_sha256': {type: 'string', optional: true},
   'capture.replay.resident_snapshot.rf_profile_sha256': {type: 'string', optional: true},
   'capture.replay.resident_snapshot.rf_profile_file': {type: 'string', optional: true},

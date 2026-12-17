@@ -232,7 +232,7 @@ struct RadarConfig
   uint32_t residentMaximumSessions = 8;
   // Shared lane ceiling; each worker still clamps allocations to the selected
   // device and heap policy (retaining the 25% physical VRAM reserve).
-  uint64_t residentMemoryMaximumBytes = 6ULL << 30;
+  uint64_t residentMemoryMaximumBytes = 64ULL << 30;
   // Empty selects the production topology policy. Tests may force either
   // mathematically equivalent full-quality Wiener-Hopf workspace.
   std::optional<bool> borrowedClutter;

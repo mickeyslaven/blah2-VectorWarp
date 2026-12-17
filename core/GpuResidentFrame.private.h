@@ -2235,17 +2235,23 @@ public:
   {std::lock_guard<std::mutex> lock(allocationsMutex);
    budget=deviceAllocations.at(context_.device).budget.deviceLimit();}
   const auto& limit=context_.candidate.properties.limits;
+  uint64_t postMaxBuffer=0;
+  if(config_.stages&(residentMapDisplay|residentDetection)){
+   const auto pl=gpu_postprocess::layout(g.doppler,g.delays,config_.postprocess.integrationCpis);
+   const uint64_t depth=config_.postprocess.integrationCpis>2?config_.postprocess.integrationCpis:1u;
+   postMaxBuffer=std::max({pl.bytes,m*depth*8});
+  }
   if(config_.replayMaxBytes){
    const uint64_t passes=config_.postprocess.integrationCpis>2?
     track_before_detect::detectorPassCount(config_.postprocess.integrationCpis):1;
    const uint64_t bank=m*std::max(1u,config_.fusion.beams)*8,statistics=m*passes*40;
    if(bank>limit.maxStorageBufferRange||statistics>limit.maxStorageBufferRange||
-      limit.maxPerStageDescriptorStorageBuffers<10||limit.maxDescriptorSetStorageBuffers<10||
+      limit.maxPerStageDescriptorStorageBuffers<11||limit.maxDescriptorSetStorageBuffers<11||
       bank>config_.replayMaxBytes||statistics>config_.replayMaxBytes-bank)
     throw std::runtime_error("GPU_RESIDENT_UNAVAILABLE replay observer capacity");
   }
   if(ambiguityBytes>budget || lateBytes>budget-ambiguityBytes ||
-    std::max({r*g.channels*8,m*g.channels*8,uint64_t(g.clutterSamples)*config_.inputChannels*16,m*16})>limit.maxStorageBufferRange ||
+    std::max({r*g.channels*8,m*g.channels*8,uint64_t(g.clutterSamples)*config_.inputChannels*16,m*16,postMaxBuffer})>limit.maxStorageBufferRange ||
     limit.maxComputeWorkGroupInvocations<128 || limit.maxComputeWorkGroupSize[0]<128 || limit.maxComputeWorkGroupCount[0]<65535)
    throw std::runtime_error("GPU_RESIDENT_UNAVAILABLE capacity");
   constexpr auto device=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -2944,8 +2950,9 @@ private:
       <<" refBlocks="<<nw[4]<<" expectBlocks="<<work_->clutter->residentBlockCount()
       <<" activeCh="<<nw[11]<<" fact="<<nw[12]<<" cap="<<work_->capacity<<"\n";std::cerr.flush();
    }
-   std::cerr<<"GPU_CANONICAL_TRACKER_REJECT lane="<<e.stamp.lane<<" seq="<<e.stamp.sequence<<" avail="<<e.available<<" gen="<<generation_<<"\n";std::cerr.flush();
-   throw ClutterRejected("Resident canonical tracking rejected final detections");}
+   const uint32_t trackerErr=tracker_->evidencePrepared()[0];
+   std::cerr<<"GPU_CANONICAL_TRACKER_REJECT lane="<<e.stamp.lane<<" seq="<<e.stamp.sequence<<" avail="<<e.available<<" gen="<<generation_<<" err="<<trackerErr<<"\n";std::cerr.flush();
+   throw ClutterRejected(trackerErr==405u?"Resident canonical detection capacity exceeded":(trackerErr==327u?"Resident canonical tracker capacity exceeded":"Resident canonical tracking rejected final detections"));}
   CanonicalProducts products;
   static_assert(accountingBytes==sizeof(products.accounting));
   tracker_->copyPreparedCompact(products.checkpoint,&products.tracker);

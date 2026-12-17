@@ -747,6 +747,177 @@ test('Step 3 hydrates 22 km / 440 m/s cleanly across Back+Continue and Review se
     recDom.window.close();
   }
 
+  // Exact non-overlapped boundary: 2.4 MS/s, 0.55 s, +/-30 Hz -> M=33, H=40000, delayMin=-13000 -> exact maxDelayBins=24799.
+  {
+    const nonOv = configurationForReceiver('Usrp');
+    nonOv.capture.fc = 500_000_000; nonOv.capture.fs = 2_400_000;
+    nonOv.process.delay_reference_sample_rate_hz = 2_400_000;
+    nonOv.process.data.cpi = 0.55;
+    nonOv.process.ambiguity = {delayMin: -13000, delayMax: 24799, dopplerMin: -30, dopplerMax: 30};
+    const lim = searchWindowLimits(nonOv, 30 * 299792458 / (2 * 500_000_000), 0.55);
+    assert.equal(lim.valid, true);
+    assert.equal(lim.dopplerBins, 33);
+    assert.equal(lim.correlationSamples, 40000);
+    assert.equal(lim.maxDelayBins, 24799);
+    assert.equal(validateConfig(nonOv).valid, true);
+    const over = structuredClone(nonOv); over.process.ambiguity.delayMax = 24800;
+    assert.equal(validateConfig(over).valid, false, '24800 must be rejected above 64800 FFT ceiling');
+  }
+  // M5a: INT32_MAX sample count ceiling must reject 100 MS/s * 25 s = 2.5e9 samples.
+  {
+    const giant = configurationForReceiver('Usrp');
+    giant.capture.fc = 500_000_000; giant.capture.fs = 100_000_000;
+    giant.process.delay_reference_sample_rate_hz = 100_000_000;
+    giant.process.data.cpi = 25;
+    const lim = searchWindowLimits(giant, 1000 * 299792458 / (2 * 500_000_000), 25);
+    assert.equal(lim.valid, false, 'CPI sample count above INT32_MAX must be rejected');
+  }
+  // M5b: Guard-window span must include negative lags (delayMin=-3, delayMax=+3, guard=1 -> 7 bins >= 5).
+  {
+    const narrow = configurationForReceiver('Usrp');
+    narrow.capture.fc = 500_000_000; narrow.capture.fs = 2_721_432;
+    narrow.process.delay_reference_sample_rate_hz = 2_721_432;
+    narrow.process.data.cpi = 0.5;
+    narrow.process.detection.nGuard = 1;
+    narrow.process.ambiguity = {delayMin: -3, delayMax: 3, dopplerMin: -20, dopplerMax: 20};
+    const lim = searchWindowLimits(narrow, 20 * 299792458 / (2 * 500_000_000), 0.5);
+    assert.equal(lim.valid, true, 'Symmetric -3..+3 span (7 bins) must satisfy guard=1 (5 bins)');
+  }
+  // M4: Asymmetric negative delay (-40000..+100 @ 2 MHz, 0.5 s, +/-1000 Hz -> H=999, FFT=41472 <= 64800) must not be silently truncated.
+  {
+    const asymDom = new JSDOM('<div id="assistant"></div>');
+    const asymTarget = asymDom.window.document.getElementById('assistant');
+    const asym = configurationForReceiver('Usrp');
+    asym.capture.fc = 500_000_000; asym.capture.fs = 2_000_000;
+    asym.process.delay_reference_sample_rate_hz = 2_000_000;
+    asym.process.data.cpi = 0.5;
+    asym.process.ambiguity = {delayMin: -40000, delayMax: 100, dopplerMin: -1000, dopplerMax: 1000};
+    asym.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    const asymProfiles = getDeviceProfiles().map(p => ({...p, liveAvailable: true}));
+    const asymApi = {
+      getConfig: () => asym, receiverProfiles: () => asymProfiles,
+      set: (pt, v) => { let cur = asym; for (const k of pt.slice(0, -1)) cur = cur[k]; cur[pt.at(-1)] = v; },
+      switchReceiver() {}, discoverReceivers: async () => [],
+      saveStep: async () => validateConfig(asym).valid,
+      saveError: () => validateConfig(asym).errors.join('; '),
+      save: async () => true, refresh: () => render(asymTarget, asymApi)
+    };
+    render(asymTarget, asymApi);
+    asymTarget.querySelector('[data-start-setup]').click();
+    await new Promise(r => setImmediate(r));
+    asymTarget.querySelector('[data-wizard-step="3"]').click();
+    const rIn = asymTarget.querySelector('[data-wizard-range]');
+    const sIn = asymTarget.querySelector('[data-wizard-speed]');
+    rIn.value = '7.5'; rIn.dispatchEvent(new asymDom.window.Event('input', {bubbles: true}));
+    sIn.value = '299'; sIn.dispatchEvent(new asymDom.window.Event('input', {bubbles: true}));
+    asymTarget.querySelector('[data-wizard-next]').click();
+    await new Promise(r => setImmediate(r));
+    assert.equal(asym.process.ambiguity.delayMin, -40000, 'Asymmetric negative delay -40000 must be preserved');
+    assert.equal(asym.process.ambiguity.delayMax, 101, 'Step 3 input edit actually wrote delayMax');
+    assert.equal(validateConfig(asym).valid, true, validateConfig(asym).errors.join('; '));
+    asymDom.window.close();
+  }
+  // M4b: Provisional adaptation on Step 1 rate change (1 MS/s -> 2 MS/s, -40000..24000 -> -40000..23800) preserves negative delay.
+  {
+    const provDom = new JSDOM('<div id="assistant"></div>');
+    const provTarget = provDom.window.document.getElementById('assistant');
+    const prov = configurationForReceiver('Usrp');
+    prov.capture.fc = 500_000_000; prov.capture.fs = 1_000_000;
+    prov.process.delay_reference_sample_rate_hz = 2_000_000;
+    prov.process.data.cpi = 0.5;
+    prov.process.ambiguity = {delayMin: -40000, delayMax: 24000, dopplerMin: -1000, dopplerMax: 1000};
+    prov.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    const provProfiles = getDeviceProfiles().map(pr => ({...pr, liveAvailable: true}));
+    const provApi = {
+      getConfig: () => prov, receiverProfiles: () => provProfiles,
+      set: (pt, v) => { let cur = prov; for (const k of pt.slice(0, -1)) cur = cur[k]; cur[pt.at(-1)] = v; },
+      switchReceiver() {}, discoverReceivers: async () => [],
+      saveStep: async () => validateConfig(prov).valid,
+      saveError: () => validateConfig(prov).errors.join('; '),
+      save: async () => true, refresh: () => render(provTarget, provApi)
+    };
+    render(provTarget, provApi);
+    provTarget.querySelector('[data-start-setup]').click();
+    await new Promise(r => setImmediate(r));
+    provTarget.querySelector('[data-wizard-step="1"]').click();
+    provTarget.querySelector("[data-wizard-fs]").value = "2";
+    provTarget.querySelector('[data-wizard-next]').click();
+    await new Promise(r => setImmediate(r));
+    assert.equal(prov.process.ambiguity.delayMin, -40000, 'Provisional adaptation must preserve valid asymmetric delayMin -40000');
+    assert.equal(prov.process.ambiguity.delayMax, 23800, 'Provisional adaptation must tighten delayMax to 23800');
+    assert.equal(validateConfig(prov).valid, true, provApi.saveError());
+    provDom.window.close();
+  }
+  // M5c: Replay sample rate takes precedence in BOTH searchWindowLimits and searchWindow even without delay_reference_sample_rate_hz.
+  {
+    const rep = configurationForReceiver('Usrp');
+    rep.capture.fc = 500_000_000; rep.capture.fs = 2_000_000;
+    rep.capture.replay.state = true; rep.capture.replay.sample_rate_hz = 6_000_000;
+    delete rep.process.delay_reference_sample_rate_hz;
+    const lim = searchWindowLimits(rep, 200, 0.5);
+    assert.equal(lim.captureRate, 6_000_000);
+    assert.equal(searchWindow(rep, 10, 200).delayMax, 401, 'searchWindow must use replay.sample_rate_hz');
+  }
+  // M5d: Narrow symmetric -1..+1 (1,425,556 Hz, 0.5 s, +/-10 Hz, guard=0 -> H=64798, FFT=64800, span=3) must be valid.
+  {
+    const tiny = configurationForReceiver('Usrp');
+    tiny.capture.fc = 500_000_000; tiny.capture.fs = 1_425_556;
+    tiny.process.delay_reference_sample_rate_hz = 1_425_556;
+    tiny.process.data.cpi = 0.5;
+    tiny.process.detection.nGuard = 0; tiny.process.detection.minDelay = 0; tiny.process.detection.minDoppler = 0;
+    tiny.process.ambiguity = {delayMin: -1, delayMax: 1, dopplerMin: -10, dopplerMax: 10};
+    const lim = searchWindowLimits(tiny, 10 * 299792458 / (2 * 500_000_000), 0.5);
+    assert.equal(lim.valid, true, 'Valid -1..+1 span with H=64798 must be accepted');
+    assert.equal(validateConfig(tiny).valid, true);
+  }
+  // M4c: Provisional adaptation with guard=1 and -63799..100 preserves -63799 and tightens delayMax to 1 (span=63801>=6).
+  {
+    const p2Dom = new JSDOM('<div id="assistant"></div>');
+    const p2Target = p2Dom.window.document.getElementById('assistant');
+    const p2 = configurationForReceiver('Usrp');
+    p2.capture.fc = 500_000_000; p2.capture.fs = 1_000_000;
+    p2.process.delay_reference_sample_rate_hz = 2_000_000;
+    p2.process.data.cpi = 0.5; p2.process.detection.nGuard = 1;
+    p2.process.detection.minDelay = 0; p2.process.detection.minDoppler = 0;
+    p2.process.ambiguity = {delayMin: -63799, delayMax: 100, dopplerMin: -1000, dopplerMax: 1000};
+    p2.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    const p2Profiles = getDeviceProfiles().map(pr => ({...pr, liveAvailable: true}));
+    const p2Api = {
+      getConfig: () => p2, receiverProfiles: () => p2Profiles,
+      set: (pt, v) => { let cur = p2; for (const k of pt.slice(0, -1)) cur = cur[k]; cur[pt.at(-1)] = v; },
+      switchReceiver() {}, discoverReceivers: async () => [],
+      saveStep: async () => validateConfig(p2).valid,
+      saveError: () => validateConfig(p2).errors.join('; '),
+      save: async () => true, refresh: () => render(p2Target, p2Api)
+    };
+    render(p2Target, p2Api);
+    p2Target.querySelector('[data-start-setup]').click();
+    await new Promise(r => setImmediate(r));
+    p2Target.querySelector('[data-wizard-step="1"]').click();
+    p2Target.querySelector('[data-wizard-fs]').value = '2';
+    p2Target.querySelector('[data-wizard-next]').click();
+    await new Promise(r => setImmediate(r));
+    assert.equal(p2.process.ambiguity.delayMin, -63799);
+    assert.equal(p2.process.ambiguity.delayMax, 1);
+    assert.equal(validateConfig(p2).valid, true, p2Api.saveError());
+    p2Dom.window.close();
+  }
+  // M5e: Sub-0.1 km valid window (2,721,516 Hz, 0.5 s, 200 MHz, +/-20 Hz, guard=0, -1..1 -> exactKm=0.055) stays valid.
+  {
+    const sub = configurationForReceiver('Usrp');
+    sub.capture.fc = 200_000_000; sub.capture.fs = 2_721_516;
+    sub.process.delay_reference_sample_rate_hz = 2_721_516;
+    sub.process.data.cpi = 0.5; sub.process.detection.nGuard = 0;
+    sub.process.detection.minDelay = 0; sub.process.detection.minDoppler = 0;
+    sub.process.ambiguity = {delayMin: -1, delayMax: 1, dopplerMin: -20, dopplerMax: 20};
+    const lim = searchWindowLimits(sub, 20 * 299792458 / (2 * 200_000_000), 0.5);
+    assert.equal(lim.valid, true);
+    assert.ok(lim.maxRangeKm >= 0.05 && lim.maxRangeKm <= 0.056, `expected ~0.055 km, got ${lim.maxRangeKm}`);
+    assert.equal(validateConfig(sub).valid, true);
+  }
   // Multi-illuminator wide-rate lane tightens physical maxDelayBins (hits 64800 FFT ceiling sooner).
   config.capture.fs = 6_000_000;
   config.process.delay_reference_sample_rate_hz = 2_000_000;

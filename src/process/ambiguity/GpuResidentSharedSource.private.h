@@ -49,15 +49,8 @@ Message receive(int fd,Clock::time_point deadline,Fds* rights=nullptr){
   return m;
  }catch(...){for(int x:received)if(x>=0)close(x);throw;}
 }
-size_t rawOffset(const wideband_gpu::Config& c){
- size_t taps=0;for(const auto& l:c.lanes)taps=wire::add(taps,l.taps.size());
- return size_t(wire::align(wire::add(header,wire::mul(taps,8)),64));
-}
-size_t mappingSize(const wideband_gpu::Config& c){
- const long page=sysconf(_SC_PAGESIZE);wire::require(page>0,"Shared source page size invalid");
- const auto n=wire::align(wire::add(rawOffset(c),wire::mul(wire::mul(c.channels,c.maxInputSamples),8)),uint64_t(page));
- wire::require(n<=replaySharedLimit,"Shared raw capture exceeds transport capacity");return size_t(n);
-}
+size_t rawOffset(const wideband_gpu::Config& c){return sharedSourceRawOffset(c);}
+size_t mappingSize(const wideband_gpu::Config& c){return sharedSourceMappingBytes(c);}
 void initialize(Bytes bytes,const wideband_gpu::Config& c,const std::string& device){
  wire::require(device.size()<216&&!device.empty()&&c.lanes.size()<=wideband_gpu::maxLanes,"Invalid shared source setup");
  wire::Writer w{bytes};w.u32(0,magic);w.u32(4,c.inputRateHz);w.u32(8,c.channels);
@@ -364,6 +357,8 @@ public:
   releaseMappingIfIdle();
   vw_trace::flush("shared_source_parent");
  }
+ uint64_t allocationLimitBytes()const override{return options_.allocationLimitBytes;}
+ uint64_t mappingBytes()const override{return mappingSize(plan_.config());}
 };
 }
 std::shared_ptr<SharedSource> createSharedSource(const wideband_gpu::Config& c,const std::string& device,const GpuProcessOptions& o){
@@ -421,7 +416,7 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
     wire::require(rights[0]<0&&!m.lane,"Unexpected shared source lane attachment");
     if(m.command==Command::quit){
      wire::require(!m.first&&!m.epoch&&!m.count,"Malformed shared source shutdown");
-     cleanup(false);for(int code:result)wire::require(code==0,"Shared lane shutdown failed");
+     cleanup(false);for(int code:result)wire::require(code==0||code==2,"Shared lane shutdown failed");
      backend->shutdown();
      send(3,m);
      // Destroy module strictly AFTER sending quit ACK so module-side trace

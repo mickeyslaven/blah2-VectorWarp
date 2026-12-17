@@ -136,7 +136,7 @@ inline Layout validate(const PostprocessConfig& c,uint32_t rows,uint32_t columns
     (!c.bearingManifoldResponses.empty()&&c.bearingManifoldResponses.size()!=uint64_t(c.bearingScanBeams)*c.bearingChannelMapping.size())||
     (c.integrationBeamTolerance!=UINT32_MAX&&(!c.beamCount||c.integrationBeamTolerance>c.beamCount/2))||
     (c.detection&&(!std::isfinite(c.pfa)||c.pfa<=0||c.pfa>=1||c.guard<0||c.guard>127||
-    c.train<=0||c.train>127||c.minDelay<INT8_MIN||c.minDelay>INT8_MAX||
+    c.train<=0||c.train>127||c.minDelay<-65535||c.minDelay>65535||
     !std::isfinite(c.minDoppler)||c.minDoppler<0||!std::isfinite(c.centroidDopplerResolution)||c.centroidDopplerResolution<=0||
     !std::isfinite(double(c.centroidDoppler)*c.centroidDopplerResolution))))
   throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED detector configuration");
@@ -1875,8 +1875,13 @@ public:
    cfarStatsWord_=uint32_t(words.size());
    words.resize(words.size()+cfarStatsWords,0u);
   }
-  if(uint64_t(words.size())*4>context.candidate.properties.limits.maxStorageBufferRange)
-   throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED metadata storage range");
+  const auto& limits=context.candidate.properties.limits;
+  const uint32_t neededStorage=config.replaySnapshot?11u:10u;
+  if(limits.maxPerStageDescriptorStorageBuffers<neededStorage||limits.maxDescriptorSetStorageBuffers<neededStorage)
+   throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED storage descriptor limit");
+  if(uint64_t(words.size())*4>limits.maxStorageBufferRange||layout_.bytes>limits.maxStorageBufferRange||
+     scratch.bytes>limits.maxStorageBufferRange||fused.bytes>limits.maxStorageBufferRange)
+   throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED storage buffer exceeds device range");
   metadata_=std::make_unique<Buffer>(context,words.size()*4,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   const uint32_t extraHostWords=(trace_?traceWords:0u)+(useSharedSumFf_?cfarStatsWords:0u);
   metadataHost_=std::make_unique<Buffer>(context,uint64_t(hostMetaWords+1u+extraHostWords)*4,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
@@ -1904,6 +1909,9 @@ public:
   Buffer* weightBinding=tbd&&config.beamCount?refinementWeights:currentPower_.get();
   std::vector<Buffer*> bindings{metadata_.get(),&fused_,&scratch_,integration_.get(),currentPower_.get(),bankBinding,mapBinding,weightBinding,angleHistory_.get(),integration32_.get()};
   if(replayStatistics_)bindings.push_back(replayStatistics_.get());
+  for(const Buffer* buffer:bindings)
+   if(!buffer||buffer->bytes>limits.maxStorageBufferRange)
+    throw std::invalid_argument("GPU_POSTPROCESS_UNSUPPORTED bound buffer exceeds storage range");
   if(productsOnly)for(const Buffer* buffer:bindings)
    buffer->requireDeviceLocal("ordinary detection and temporal history");
   auto sources=shaderSources(config.replaySnapshot,tbdLocalSize_);

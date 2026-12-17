@@ -39,8 +39,12 @@
       manualHour: manualPerSecond * 3600, clip: clipPerSecond * clipSeconds,
       clipLabel: compact ? 'Compact native 8-bit Kraken IQ' : 'Portable float32 IQ'};
   }
+  function effectiveCaptureRate(config) {
+    return config.capture?.replay?.state === true && Number(config.capture?.replay?.sample_rate_hz) > 0 ?
+      Number(config.capture.replay.sample_rate_hz) : Number(config.capture?.fs);
+  }
   function searchWindow(config, rangeKm, speedMps) {
-    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? config.capture?.fs),
+    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? effectiveCaptureRate(config)),
       frequency = Number(config.capture?.fc);
     if (!(sampleRate > 0) || !(frequency > 0) || !(rangeKm > 0) || !(speedMps > 0)) return null;
     const kmPerBin = c / sampleRate / 1000;
@@ -64,7 +68,7 @@
       Number((BigInt(dopplerMax) * BigInt(cpiSamples)) / BigInt(rate)) :
       Math.max(0, Math.floor((dopplerMax * cpiSamples) / rate));
     const dopplerBins = 1 + 2 * positiveSteps;
-    if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
+    if (cpiSamples < 2000 || cpiSamples > 2147483647 || dopplerBins > cpiSamples || dopplerBins > 65535)
       return {valid: false, rate, localRef: refRate, dopplerBins, correlationSamples: 0,
         maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
@@ -74,23 +78,33 @@
     const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
     const effNegLag = Number.isFinite(rawDelayMin) && rawDelayMin < 0 ?
       Math.max(0, -scaleBin(rawDelayMin, false)) : 0;
-    const maxEffectiveDelayBins = Math.max(0, Math.min(
-      totalSamples - 1, 64799 - correlationSamples - effNegLag, 65533 - effNegLag));
+    const nonOverlapMax = effNegLag < correlationSamples && effNegLag <= 64799 - correlationSamples ?
+      Math.min(correlationSamples - 1, 64799 - correlationSamples, 65533 - effNegLag) : -1;
+    const overlapMax = Math.min(totalSamples - 1, 64799 - correlationSamples - effNegLag, 65533 - effNegLag);
+    const maxEffectiveDelayBins = Math.max(0, Math.max(nonOverlapMax, overlapMax));
     let maxDelayBins = refRate === rate ? maxEffectiveDelayBins :
       Math.max(0, Math.floor(maxEffectiveDelayBins * refRate / rate));
     while (maxDelayBins > 0 && scaleBin(maxDelayBins, true) > maxEffectiveDelayBins) maxDelayBins -= 1;
     while (scaleBin(maxDelayBins + 1, true) <= maxEffectiveDelayBins) maxDelayBins += 1;
+    const maxEffectiveSpan = maxEffectiveDelayBins + effNegLag + 1;
     const rawGuard = config.process?.detection?.nGuard;
     const effGuard = Number.isInteger(rawGuard) ?
       (scaleNeighborhoods && refRate !== rate ? Math.ceil(rawGuard * rate / refRate) : rawGuard) : 0;
     const minDelaySpan = Number.isInteger(rawGuard) ? 2 * effGuard + 3 : 2;
-    return {valid: maxDelayBins >= 2 && maxEffectiveDelayBins + 1 >= minDelaySpan,
+    const maxNegForPos = effPos => {
+      const pLag = Math.max(0, effPos);
+      const nonOv = pLag < correlationSamples && pLag <= 64799 - correlationSamples ?
+        Math.min(correlationSamples - 1, 64799 - correlationSamples, 65533 - pLag) : -1;
+      const ov = Math.min(totalSamples - 1, 64799 - correlationSamples - pLag, 65533 - pLag);
+      return Math.max(0, Math.max(nonOv, ov));
+    };
+    return {valid: maxDelayBins >= 1 && maxEffectiveSpan >= Math.max(2, minDelaySpan),
       tooLargeCorrelation: correlationSamples >= 64800,
       rate, localRef: refRate, dopplerBins, correlationSamples, maxEffectiveDelayBins,
-      maxDelayBins, minDelaySpan, scaleBin};
+      maxDelayBins, minDelaySpan, scaleBin, maxNegForPos};
   }
   function searchWindowLimits(config, speedMps, cpi = config.process?.data?.cpi) {
-    const captureRate = Number(config.capture?.fs),
+    const captureRate = effectiveCaptureRate(config),
       refRate = Number(config.process?.delay_reference_sample_rate_hz ?? captureRate),
       frequency = Number(config.capture?.fc),
       cpiSeconds = Number(cpi);
@@ -115,19 +129,23 @@
     const maxDelayBins = bottleneck.maxDelayBins;
     const minDelaySpan = Math.max(...rateLimits.map(entry => entry.minDelaySpan));
     let maxRangeKm = 0;
-    if (maxDelayBins >= 2) {
+    if (maxDelayBins >= 1) {
       const exactKm = maxDelayBins * kmPerBin / 2;
       if (exactKm >= 1) {
         maxRangeKm = Math.floor(exactKm);
         while (maxRangeKm > 1 && Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm -= 1;
-      } else {
+      } else if (exactKm >= 0.1) {
         maxRangeKm = Math.floor(exactKm * 10) / 10;
         while (maxRangeKm > 0.1 && Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins)
           maxRangeKm = Math.round((maxRangeKm - 0.1) * 10) / 10;
+      } else {
+        maxRangeKm = Math.floor(exactKm * 1000) / 1000;
+        while (maxRangeKm > 0.001 && Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins)
+          maxRangeKm = Math.round((maxRangeKm - 0.001) * 1000) / 1000;
       }
       if (Math.ceil(2 * maxRangeKm / kmPerBin) > maxDelayBins) maxRangeKm = 0;
     }
-    return {valid: maxDelayBins >= 2 && maxRangeKm > 0,
+    return {valid: maxDelayBins >= 1 && maxRangeKm > 0,
       tooLargeCorrelation: rateLimits.some(entry => entry.tooLargeCorrelation),
       captureRate, sampleRate: refRate, frequency, cpiSeconds, kmPerBin, dopplerMax,
       dopplerBins: bottleneck.dopplerBins, correlationSamples: bottleneck.correlationSamples,
@@ -188,7 +206,7 @@
 
   function hydratedSearchValues(config) {
     const amb = config.process?.ambiguity;
-    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? config.capture?.fs);
+    const sampleRate = Number(config.process?.delay_reference_sample_rate_hz ?? effectiveCaptureRate(config));
     const frequency = Number(config.capture?.fc);
     const cpi = config.process?.data?.cpi;
     if (!amb || !(sampleRate > 0) || !(frequency > 0) || ambiguityNeedsAdaptation(config)) return null;
@@ -220,7 +238,7 @@
       if ((effective.detection?.nGuard ?? 0) > 32 || (effective.detection?.nTrain ?? 0) > 127) return true;
     }
     const cpiSamples = Math.round(cpi * rate);
-    if (cpiSamples < 2000) return true;
+    if (cpiSamples < 2000 || cpiSamples > 2147483647) return true;
     const dMin = Number(effective.ambiguity?.delayMin), dMax = Number(effective.ambiguity?.delayMax);
     const fMin = Number(effective.ambiguity?.dopplerMin), fMax = Number(effective.ambiguity?.dopplerMax);
     if (!finite(dMin) || !finite(dMax) || !finite(fMin) || !finite(fMax) || dMin >= dMax || fMin >= fMax) return true;
@@ -256,7 +274,7 @@
   }
 
   function ambiguityNeedsAdaptation(config, includeDetection = true) {
-    const fs = Number(config.capture?.fs), cpi = Number(config.process?.data?.cpi);
+    const fs = effectiveCaptureRate(config), cpi = Number(config.process?.data?.cpi);
     const amb = config.process?.ambiguity;
     if (!(fs > 0) || !(cpi > 0) || !amb) return false;
     const multi = config.process?.multi_illuminator?.enabled === true;
@@ -265,7 +283,7 @@
   }
 
   function adaptProvisionalAmbiguity(config, api) {
-    const fs = Number(config.capture?.fs);
+    const fs = effectiveCaptureRate(config);
     if (!(fs > 0) || !config.process?.ambiguity) return;
     const repairAuxBounds = (dMin, dMax, maxDoppler) => {
       if (config.process.detection) {
@@ -343,7 +361,7 @@
       const nonOverlapMax = effNeg < correlationSamples && effNeg <= 64799 - correlationSamples ?
         Math.min(correlationSamples - 1, 64799 - correlationSamples, 65533 - effNeg) : -1;
       const overlapMax = Math.min(totalSamples - 1, 64799 - correlationSamples - effNeg, 65533 - effNeg);
-      const maxDelay = Math.max(2 * nGuard + 4, Math.max(nonOverlapMax, overlapMax));
+      const maxDelay = Math.max(1, Math.max(nonOverlapMax, overlapMax));
       const effGuard = entry.scaleNeighborhoods && localRef !== entry.rate ?
         Math.ceil(nGuard * entry.rate / localRef) : nGuard;
       const minSpanRaw = localRef === entry.rate ? (2 * effGuard + 4) :
@@ -359,12 +377,30 @@
       refRate = fs;
       bounds = minMaxRaw();
     }
-    const maxRawDelay = Math.max(bounds.minSpan, bounds.maxRaw);
+    const maxRawDelay = Math.max(1, bounds.maxRaw);
     const curMin = Number(config.process.ambiguity.delayMin ?? 0);
     const curMax = Number(config.process.ambiguity.delayMax ?? 100);
-    const nextDelayMin = Math.max(-maxRawDelay, Math.min(0, finite(curMin) ? curMin : 0));
-    const nextDelayMax = Math.max(Math.min(maxRawDelay, Math.max(bounds.minSpan, nextDelayMin + bounds.minSpan - 1)),
-      Math.min(maxRawDelay, finite(curMax) && curMax > 0 ? curMax : Math.min(maxRawDelay, 100)));
+    const nextDelayMax = Math.max(1, Math.min(maxRawDelay, finite(curMax) && curMax > 0 ? curMax : Math.min(maxRawDelay, 100)));
+    const maxNegRaw = rateEntries.reduce((best, entry) => {
+      const cpiSamples = Math.round(cpi * entry.rate);
+      const positiveSteps = Number.isSafeInteger(nextDoppler) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(entry.rate) ?
+        Number((BigInt(nextDoppler) * BigInt(cpiSamples)) / BigInt(entry.rate)) :
+        Math.max(0, Math.floor((nextDoppler * cpiSamples) / entry.rate));
+      const dopplerBins = 1 + 2 * positiveSteps;
+      const correlationSamples = Math.floor(cpiSamples / dopplerBins);
+      const totalSamples = correlationSamples * dopplerBins;
+      const localRef = refRate ?? entry.rate;
+      const effPos = localRef === entry.rate ? nextDelayMax : configProfiles.scaleDelayBin(nextDelayMax, entry.rate, localRef, true);
+      const nonOvNeg = effPos < correlationSamples && effPos <= 64799 - correlationSamples ?
+        Math.min(correlationSamples - 1, 64799 - correlationSamples, 65533 - effPos) : -1;
+      const ovNeg = Math.min(totalSamples - 1, 64799 - correlationSamples - effPos, 65533 - effPos);
+      const effMaxNeg = Math.max(0, Math.max(nonOvNeg, ovNeg));
+      let rawNeg = localRef === entry.rate ? effMaxNeg : Math.max(0, Math.floor(effMaxNeg * localRef / entry.rate));
+      while (rawNeg > 0 && -configProfiles.scaleDelayBin(-rawNeg, entry.rate, localRef, false) > effMaxNeg) rawNeg -= 1;
+      while (-configProfiles.scaleDelayBin(-(rawNeg + 1), entry.rate, localRef, false) <= effMaxNeg) rawNeg += 1;
+      return Math.min(best, rawNeg);
+    }, 65533);
+    const nextDelayMin = Math.max(-maxNegRaw, Math.min(0, finite(curMin) ? curMin : 0));
     api.set(['process', 'ambiguity', 'delayMin'], nextDelayMin);
     api.set(['process', 'ambiguity', 'delayMax'], nextDelayMax);
     api.set(['process', 'ambiguity', 'dopplerMin'], -nextDoppler);
@@ -814,12 +850,27 @@
           if (limits && result && result.delayMax > limits.maxDelayBins)
             throw new Error(`Maximum range ${rangeKm} km (${result.delayMax} samples) exceeds the ${limits.maxRangeKm} km (${limits.maxDelayBins}-sample) limit for this frequency, sample rate, and speed. Enter ${limits.maxRangeKm} km or less, lower max speed, or raise sample rate.`);
           const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
-          const maxNegBin = limits ? -limits.maxDelayBins : rawDelayMin;
           const scaleBin = (bin, up) => !limits || limits.sampleRate === limits.captureRate ? bin :
             configProfiles.scaleDelayBin(bin, limits.captureRate, limits.sampleRate, up);
-          const negLimitEntries = limits?.rateLimits || (limits ? [{scaleBin, maxEffectiveDelayBins: limits.maxEffectiveDelayBins}] : []);
-          const exceedsNegLimit = negLimitEntries.some(entry =>
-            Math.abs(entry.scaleBin(rawDelayMin, false)) > entry.maxEffectiveDelayBins);
+          const negLimitEntries = limits?.rateLimits || (limits ? [{localRef: limits.sampleRate, rate: limits.captureRate,
+            scaleBin, maxEffectiveDelayBins: limits.maxEffectiveDelayBins, maxNegForPos: limits.maxNegForPos}] : []);
+          let maxAllowedNegRef = limits ? limits.maxDelayBins : Math.abs(rawDelayMin);
+          if (limits && result) {
+            maxAllowedNegRef = negLimitEntries.reduce((best, entry) => {
+              const effPos = entry.scaleBin(result.delayMax, true);
+              const effMaxNeg = entry.maxNegForPos ? entry.maxNegForPos(effPos) : entry.maxEffectiveDelayBins;
+              let refMaxNeg = entry.localRef === entry.rate ? effMaxNeg : Math.max(0, Math.floor(effMaxNeg * entry.localRef / entry.rate));
+              while (refMaxNeg > 0 && -entry.scaleBin(-refMaxNeg, false) > effMaxNeg) refMaxNeg -= 1;
+              while (-entry.scaleBin(-(refMaxNeg + 1), false) <= effMaxNeg) refMaxNeg += 1;
+              return Math.min(best, refMaxNeg);
+            }, 65533);
+          }
+          const maxNegBin = -maxAllowedNegRef;
+          const exceedsNegLimit = limits && result ? negLimitEntries.some(entry => {
+            const effPos = entry.scaleBin(result.delayMax, true);
+            const effMaxNeg = entry.maxNegForPos ? entry.maxNegForPos(effPos) : entry.maxEffectiveDelayBins;
+            return Math.abs(entry.scaleBin(rawDelayMin, false)) > effMaxNeg;
+          }) : false;
           const nextDelayMin = limits && result && (exceedsNegLimit || rawDelayMin >= result.delayMax) ?
             Math.min(0, Math.max(maxNegBin, rawDelayMin)) : rawDelayMin;
           if (limits && result) {

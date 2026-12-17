@@ -355,6 +355,10 @@ struct Kernel {
         spirvWords.assign(rawCode, rawCode + words);
       }
       const auto patchedCode = float_float::decorateFmaNoContraction(spirvWords.data(), spirvWords.size());
+      const auto& limits = ctx.candidate.properties.limits;
+      if (count > limits.maxPerStageDescriptorStorageBuffers ||
+          count > limits.maxDescriptorSetStorageBuffers)
+        throw std::runtime_error("GPU_RESIDENT_UNAVAILABLE storage descriptor count exceeds device limit");
       VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
       shaderInfo.codeSize = (patchedCode.empty() ? spirvWords.size() : patchedCode.size()) * sizeof(uint32_t);
       shaderInfo.pCode = patchedCode.empty() ? spirvWords.data() : patchedCode.data();
@@ -378,6 +382,10 @@ struct Kernel {
     } catch (...) { destroyCompiled(ctx.device, out); throw; }
   }
   void initDescriptors(const std::vector<Buffer*>& buffers, uint32_t descriptorSlots) {
+    const auto& limits = context.candidate.properties.limits;
+    if (buffers.size() > limits.maxPerStageDescriptorStorageBuffers ||
+        buffers.size() > limits.maxDescriptorSetStorageBuffers)
+      throw std::runtime_error("GPU_RESIDENT_UNAVAILABLE storage descriptor count exceeds device limit");
     VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(buffers.size()) * descriptorSlots};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = descriptorSlots; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &poolSize;
@@ -415,6 +423,10 @@ struct Kernel {
   void bindBuffersSlot(uint32_t slot, const std::vector<Buffer*>& buffers) {
     if (slot >= sets.size()) throw std::out_of_range("GPU descriptor slot out of range");
     if (buffers.size() != bindingCount) throw std::invalid_argument("GPU descriptor count differs");
+    const uint64_t maxRange = context.candidate.properties.limits.maxStorageBufferRange;
+    for (uint32_t i = 0; i < buffers.size(); ++i)
+      if (!buffers[i] || buffers[i]->bytes > maxRange)
+        throw std::runtime_error("GPU_RESIDENT_UNAVAILABLE storage buffer exceeds maxStorageBufferRange");
     for (uint32_t i = 0; i < buffers.size(); ++i) {
       VkDescriptorBufferInfo bufferInfo{buffers[i]->handle, 0, buffers[i]->bytes};
       VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};

@@ -741,7 +741,7 @@ public:
    prepared_=true;
    return true;
  }
- resident::Status rejectionStatus()const override{return config_.tracker.enabled&&pipeline_->tracker_->evidencePrepared()[0]==307?resident::Status::capacity:resident::Status::numeric;}
+ resident::Status rejectionStatus()const override{const uint32_t err=config_.tracker.enabled?pipeline_->tracker_->evidencePrepared()[0]:0u;return (err==307u||err==327u||err==405u)?resident::Status::capacity:resident::Status::numeric;}
  resident::Token preparedToken()const override{return token_;}
  void commit(const Packet& p)override{rw::require(prepared_&&rw::same(p.tracker,token_),"Resident module commit mismatch");
  const bool duplicate=committed_;
@@ -876,18 +876,38 @@ public:
   }
  }else if(!quarantined) rw::require(exit_.valid&&!exit_.used&&!exit_.live,"Resident module cleanup incomplete");
  control(p,resident::Phase::settled);}
+ ~ResidentModule()override{
+  if(source_&&!source_->detached.at(config_.coherent.sourceLane)){
+#if defined(__linux__)
+   cafService_.reset();
+#endif
+   cafRing_.reset();
+   pipeline_.reset();
+   source_->detached.at(config_.coherent.sourceLane)=true;
+  }
+ }
 };
 class SharedSourceModule final:public resident::SharedSourceBackend {
  std::shared_ptr<SharedInputSession> source_;
 public:
+ static void deductSharedMapping(VkDevice device,uint64_t bytes,const char* role){
+  if(!device||!bytes)return;
+  std::lock_guard<std::mutex> lock(allocationsMutex);
+  auto it=deviceAllocations.find(device);
+  if(it!=deviceAllocations.end()&&!it->second.budget.tightenLimit(bytes))
+   throw std::runtime_error(std::string("Shared resident allocation ceiling exceeded by ")+role);
+ }
  SharedSourceModule(std::shared_ptr<Context> context,const wideband_gpu::Config& config)
-  :source_(std::make_shared<SharedInputSession>(std::move(context),config)){}
+  :source_(std::make_shared<SharedInputSession>(std::move(context),config)){
+  if(source_->context)deductSharedMapping(source_->context->device,resident::sharedSourceMappingBytes(config),"raw shared mapping");
+ }
  std::unique_ptr<resident::Backend> createLane(size_t index,const resident::Config& config,const resident::Mapping& map)override{
   resident::validateConfig(config);
   if(!source_->context||source_->ingress||index>=source_->lanes.size()||source_->lanes[index]||
      !config.coherent.deviceSource||config.coherent.sourceLane!=index||
      config.device!=source_->context->candidate.info.id)
    throw std::invalid_argument("Shared resident radar configuration differs from source device or lane");
+  deductSharedMapping(source_->context->device,map.size,"lane shared mapping");
   auto lane=std::make_unique<ResidentModule>(source_->context->instance,source_->context->candidate,config,map,source_);
   source_->lanes[index]=config;return lane;
  }

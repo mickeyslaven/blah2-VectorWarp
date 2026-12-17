@@ -133,11 +133,13 @@ public:
         }
         if (memory_ < 0 && errno != EEXIST) break;
       }
-      if (childSocket < 0 || memory_ < 0 || fcntl(memory_, F_SETFD, FD_CLOEXEC) ||
-          ftruncate(memory_, bytes_))
+      if (bytes_ > uint64_t(std::numeric_limits<off_t>::max()) || bytes_ > std::numeric_limits<size_t>::max() ||
+          childSocket < 0 || memory_ < 0 || fcntl(memory_, F_SETFD, FD_CLOEXEC) ||
+          ftruncate(memory_, off_t(bytes_)))
 #else
       memory_ = memfd_create(policy_.memoryName, MFD_CLOEXEC | MFD_ALLOW_SEALING);
-      if (childSocket < 0 || memory_ < 0 || ftruncate(memory_, bytes_) ||
+      if (bytes_ > uint64_t(std::numeric_limits<off_t>::max()) || bytes_ > std::numeric_limits<size_t>::max() ||
+          childSocket < 0 || memory_ < 0 || ftruncate(memory_, off_t(bytes_)) ||
           fcntl(memory_, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) < 0)
 #endif
         throw failure("Cannot allocate GPU shared memory");

@@ -18,11 +18,11 @@ struct LaneBudget {
   const uint32_t sessions, maximumWorkers;
   const uint64_t totalBytes, bytesPerSession;
   LaneBudget(uint32_t lanes, uint32_t maximumSessions = 8,
-      uint64_t maximumBytes = 6ULL << 30)
+      uint64_t maximumBytes = 64ULL << 30)
     : sessions(std::min(lanes, maximumSessions)), maximumWorkers(maximumSessions), totalBytes(maximumBytes),
       bytesPerSession(sessions ? maximumBytes / sessions : 0) {
     if (!lanes || !maximumSessions || maximumSessions > 8 ||
-        maximumBytes < (64ULL << 20) || maximumBytes > (8ULL << 30))
+        maximumBytes < (64ULL << 20) || maximumBytes > (96ULL << 30))
       throw std::invalid_argument("Resident lane aggregate budget is invalid");
   }
   class ExclusiveLease {
@@ -84,11 +84,23 @@ struct LaneBudget {
       throw std::runtime_error("aggregate-gpu-capacity-exhausted: resident mapping reservation");
     return bytesPerSession - reservedBytes - mappingBytes;
   }
+  void reserveSharedMapping(uint64_t mappingBytes) {
+    std::lock_guard<std::mutex> lock(liveGateMutex_);
+    if (mappingBytes >= totalBytes || sharedMappingsBytes_ >= totalBytes - mappingBytes ||
+        totalBytes - sharedMappingsBytes_ - mappingBytes < (16ULL << 20))
+      throw std::runtime_error("aggregate-gpu-capacity-exhausted: resident mapping reservation");
+    sharedMappingsBytes_ += mappingBytes;
+  }
+  uint64_t sharedMappingsBytes() const {
+    std::lock_guard<std::mutex> lock(liveGateMutex_);
+    return sharedMappingsBytes_;
+  }
  private:
-  std::mutex liveGateMutex_;
+  mutable std::mutex liveGateMutex_;
   std::condition_variable liveGateCv_;
   uint32_t liveActive_ = 0;
   uint32_t exclusiveWaiting_ = 0;
   bool exclusiveHeld_ = false;
+  uint64_t sharedMappingsBytes_ = 0;
 };
 }

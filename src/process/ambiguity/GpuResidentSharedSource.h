@@ -6,8 +6,18 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <unistd.h>
 
 namespace blah2::resident {
+inline size_t sharedSourceRawOffset(const wideband_gpu::Config& c){
+ size_t taps=0;for(const auto& l:c.lanes)taps=wire::add(taps,l.taps.size());
+ return size_t(wire::align(wire::add(256,wire::mul(taps,8)),64));
+}
+inline size_t sharedSourceMappingBytes(const wideband_gpu::Config& c){
+ const long page=sysconf(_SC_PAGESIZE);wire::require(page>0,"Shared source page size invalid");
+ const auto n=wire::align(wire::add(sharedSourceRawOffset(c),wire::mul(wire::mul(c.channels,c.maxInputSamples),8)),uint64_t(page));
+ wire::require(n<=replaySharedLimit,"Shared raw capture exceeds transport capacity");return size_t(n);
+}
 inline bool sharedInputLeaseEnabled() noexcept {
  return ::blah2::shippingOptEnabled("VW_OPT_SHARED_LEASE", true);
 }
@@ -169,6 +179,8 @@ public:
  virtual wideband_gpu::Dispatch commitRawSlot(RawSlotLease&& lease,uint64_t first,uint64_t epoch)=0;
  virtual void reset()=0;
  virtual void shutdown()=0;
+ virtual uint64_t allocationLimitBytes()const{return 0;}
+ virtual uint64_t mappingBytes()const{return 0;}
 
 protected:
  using RawSlotControl=RawSlotLease::Control;

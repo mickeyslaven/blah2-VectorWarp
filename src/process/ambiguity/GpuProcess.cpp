@@ -65,31 +65,45 @@ struct Layout {
     const uint64_t r = uint64_t(g.range) * g.doppler;
     const uint64_t s = r * g.channels, o = uint64_t(g.doppler) * g.delays * g.channels;
     uint64_t totalElements = r + s + o;
-    clutterOffset = totalElements;
+    const uint64_t clutterOff = totalElements;
+    uint64_t clutterRef = 0, clutterSurv = 0, clutterOut = 0;
     if (g.clutterSamples) {
       if (!g.clutterBins || g.clutterBins > g.clutterSamples ||
           g.clutterDelayMin <= -int64_t(g.clutterSamples) ||
           int64_t(g.clutterDelayMin) + g.clutterBins > g.clutterSamples)
         throw std::runtime_error("GPU clutter dimensions are unsupported; using CPU");
-      clutterReference = g.clutterSamples;
-      clutterSurveillance = uint64_t(g.clutterSamples) * g.channels;
-      clutterOutput = clutterSurveillance;
-      totalElements += clutterReference + clutterSurveillance + clutterOutput;
+      clutterRef = g.clutterSamples;
+      clutterSurv = uint64_t(g.clutterSamples) * g.channels;
+      clutterOut = clutterSurv;
+      totalElements += clutterRef + clutterSurv + clutterOut;
     }
-    const uint64_t total = totalElements * sizeof(Complex);
-    if (total > (512ULL << 20))
+    if (totalElements > std::numeric_limits<uint64_t>::max() / sizeof(Complex))
       throw std::runtime_error("GPU shared-memory budget exceeded; using CPU");
-    reference = r;
-    surveillance = s;
-    output = o;
-    bytes = total;
+    const uint64_t total = totalElements * sizeof(Complex);
+    const uint64_t maxOff = uint64_t(std::numeric_limits<off_t>::max());
+    if (total > (4ULL << 30) || total > std::numeric_limits<size_t>::max() || total > maxOff)
+      throw std::runtime_error("GPU shared-memory budget exceeded; using CPU");
+    uint64_t mappedBytes = total;
 #ifdef __APPLE__
     // Darwin reports POSIX shared-memory lengths rounded to a VM page. Use the
     // same explicit size in both processes so the exact fstat check stays useful.
     const long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) throw std::runtime_error("Cannot size GPU shared memory; using CPU");
-    bytes = ((bytes + size_t(page) - 1) / size_t(page)) * size_t(page);
+    const uint64_t pageBytes = uint64_t(page);
+    if (mappedBytes > std::numeric_limits<uint64_t>::max() - (pageBytes - 1))
+      throw std::runtime_error("GPU shared-memory page rounding overflow; using CPU");
+    mappedBytes = ((mappedBytes + pageBytes - 1) / pageBytes) * pageBytes;
+    if (mappedBytes > std::numeric_limits<size_t>::max() || mappedBytes > maxOff)
+      throw std::runtime_error("GPU shared-memory budget exceeded; using CPU");
 #endif
+    reference = size_t(r);
+    surveillance = size_t(s);
+    output = size_t(o);
+    clutterOffset = size_t(clutterOff);
+    clutterReference = size_t(clutterRef);
+    clutterSurveillance = size_t(clutterSurv);
+    clutterOutput = size_t(clutterOut);
+    bytes = size_t(mappedBytes);
   }
 };
 void sendMessage(int fd, const Message& message) {

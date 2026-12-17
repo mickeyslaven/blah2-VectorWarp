@@ -329,6 +329,7 @@ struct RadarBank::Context
   bool residentProductRoute = false;
   bool residentRequired = false;
   bool residentFailClosed = false;
+  bool residentCapacityIsolated = false;
   bool fullResidentCanonical = false;
   std::optional<resident::Coordinator::Publication> residentProducts;
   std::shared_ptr<const resident::Config> residentConfiguration;
@@ -937,7 +938,7 @@ struct RadarBank::Context
           f.beamCount=policy.beamCount;
           f.selectedCandidateLimit=phaseCoherent?4096:0;
           f.familyCapacity=phaseCoherent?3*4096:0;
-          f.detectionCapacity=uint32_t(frontend.geometry.doppler)*frontend.geometry.delays;
+          f.detectionCapacity=uint32_t(std::min<uint64_t>(uint64_t(frontend.geometry.doppler)*frontend.geometry.delays,65536u));
           f.refineDopplerPhase=phaseCoherent&&phase.refineDopplerPhase;f.interpolateDelay=motion.fractionalDelay;
           f.sourceDomainEnabled=true;f.minimumDelay=policy.minimumDelay;f.minimumAbsDopplerHz=policy.minimumDoppler;
           f.delayDriftPerHz=motion.fractionalDelay?policy.delayDriftPerHz:0;
@@ -998,10 +999,13 @@ struct RadarBank::Context
           frontend.presence |= config.residentProductTemplate->presence &
             resident::bit(resident::Section::causalTrace);
         if(frontend.coherent.enabled)frontend.presence=resident::wire::mandatoryPresence(frontend);
-        residentAllocationLimit = residentBudget->allocationLimit(laneIndex,
-          resident::makeLayout(frontend, uint64_t(sysconf(_SC_PAGESIZE))).bytes);
-        if (config.sharedCaptureSource)
-          residentAllocationLimit = residentBudget->totalBytes;
+        const uint64_t laneMappingBytes = resident::makeLayout(frontend, uint64_t(sysconf(_SC_PAGESIZE))).bytes;
+        residentAllocationLimit = residentBudget->allocationLimit(laneIndex, laneMappingBytes);
+        if (config.sharedCaptureSource) {
+          residentBudget->reserveSharedMapping(laneMappingBytes);
+          const uint64_t sharedLimit = config.sharedCaptureSource->allocationLimitBytes();
+          residentAllocationLimit = sharedLimit ? sharedLimit : residentBudget->totalBytes;
+        }
         GpuProcessOptions options;
         options.offlineTransportTrace = config.offlineReplay;
         options.offlineFixedPublication=bool(config.fixedPublicationSourceEpoch);
@@ -1593,8 +1597,11 @@ struct RadarBank::Context
         residentPilotGroupDelay=input.groupDelayInputSamples;
       }
       if(input.deviceRange){
-        if(!residentFrontend||!residentConfiguration||!residentConfiguration->coherent.deviceSource)
+        if(!residentFrontend||!residentConfiguration||!residentConfiguration->coherent.deviceSource){
+          if(residentCapacityIsolated)
+            throw resident::CapacityRejected("Resident lane isolated after capacity rejection");
           throw std::runtime_error("Device-resident input lost its lane owner");
+        }
         if(!residentSourceOffset)residentSourceOffset=input.firstInputSample-input.deviceRange->rawFirst;
         pendingCount+=observed;offset+=observed;
         if(pendingCount==samples){
@@ -2161,7 +2168,11 @@ struct RadarBank::Context
     // Prepared acknowledges completed GPU work even if later admission fails.
     residentGpuCompleted = true;
     const auto proof = resident::allocationProof({output.preparedEvidence.data + 256, 832});
-    if (proof.limit > residentAllocationLimit)
+    const uint64_t effectiveCeiling = config.sharedCaptureSource
+      ? (residentBudget->totalBytes > residentBudget->sharedMappingsBytes()
+          ? residentBudget->totalBytes - residentBudget->sharedMappingsBytes() : 0)
+      : residentAllocationLimit;
+    if (proof.limit > effectiveCeiling)
       throw std::runtime_error("Resident lane exceeded its reserved allocation ceiling");
     if (residentConfiguration->reference.hasAtscConditioning())
       residentAtscReceipt = conditioning::AtscPilotReceipt::decode(
@@ -2502,6 +2513,25 @@ struct RadarBank::Context
         resetAdaptiveState("recoverable_cpi_fault");
         reject(first, error.what());
         return;
+      } catch (const resident::CapacityRejected& error) {
+        if (config.sharedCaptureSource) residentCapacityIsolated = true;
+        {
+          resident::LaneBudget::ExclusiveLease lease(*residentBudget);
+          residentFrontend->stop();
+          residentFrontend.reset();
+        }
+        residentStatus.active = "cpu";
+        residentStatus.state = "fallback";
+        residentStatus.reason = std::string("Resident lane capacity rejected; state reset: ") + error.what();
+        std::cerr << "GPU resident capacity fallback lane=" << gpuDiagnosticString(definition.id)
+          << " phase=live reason=" << gpuDiagnosticString(residentStatus.reason) << '\n';
+        if (residentFailClosed) throw;
+        residentProductRoute = false;
+        residentProducts.reset();
+        residentDetections.reset();
+        residentFusedMetricsReady = false;
+        resetAdaptiveState("resident_capacity_rejected");
+        if (residentRequalifications != UINT64_MAX) ++residentRequalifications;
       } catch (const std::exception& error) {
         // Canonical host IQ is unchanged by the worker. Reset all host temporal
         // state before retrying this CPI; never splice two reference histories.
@@ -3983,23 +4013,43 @@ RadarBank::RadarBank(uint32_t captureRateHz,
 #endif
   if (residentRequired && !residentBuilt)
     throw std::invalid_argument("Selected radar features require a qualified resident backend; this cohort does not provide it");
-  if (config_.accelerationMode != "cpu")
-    residentBudget = std::make_shared<resident::LaneBudget>(uint32_t(illuminators.size()),
-      config_.residentMaximumSessions, config_.residentMemoryMaximumBytes);
+  uint64_t effectiveAggregateBytes = config_.residentMemoryMaximumBytes;
+  uint64_t queriedDeviceMemoryBytes = 0;
   if (config_.accelerationMode == "gpu-resident" ||
       ((config_.accelerationMode == "auto" || config_.accelerationMode == "gpu") && !backendFactory && residentBuilt)) {
     try {
-      // The native caller may already have pinned the exact resident ID. AUTO
-      // uses the same isolated enumeration and strict selector, never a vendor.
-      if (config_.accelerationMode != "gpu-resident")
-        residentDevice = selectResidentGpuDevice(queryGpuDriverStatus(),
+      // Query the selected GPU before sizing the aggregate lane budget so 6-8 GiB
+      // GPUs retain their physical 25% reserve (and unknown VRAM fails closed to
+      // 6 GiB) while 128 GiB unified-memory GPUs unlock up to 64 GiB.
+      if (config_.accelerationMode != "gpu-resident") {
+        const auto selected = selectResidentGpuDeviceInfo(queryGpuDriverStatus(),
           config_.accelerationDevice);
+        residentDevice = selected.id;
+        queriedDeviceMemoryBytes = selected.memoryBytes;
+      } else if (!backendFactory && residentBuilt) {
+        try {
+          queriedDeviceMemoryBytes = selectResidentGpuDeviceInfo(queryGpuDriverStatus(),
+            config_.accelerationDevice).memoryBytes;
+        } catch (const std::exception&) {
+          queriedDeviceMemoryBytes = 0;
+        }
+      }
       residentSelectable = true;
     } catch (const std::exception& error) {
       if (config_.accelerationMode == "gpu-resident" || residentRequired) throw;
       std::cerr << "GPU resident capability unavailable reason=" << gpuDiagnosticString(error.what()) << '\n';
       // Portable-stage AUTO retains its own precise device/fallback receipt.
     }
+  }
+  if (!backendFactory)
+    effectiveAggregateBytes = clampResidentAggregateBytes(effectiveAggregateBytes, queriedDeviceMemoryBytes);
+  if (config_.sharedCaptureSource && config_.sharedCaptureSource->allocationLimitBytes() > 0)
+    effectiveAggregateBytes = std::min(effectiveAggregateBytes, config_.sharedCaptureSource->allocationLimitBytes());
+  if (config_.accelerationMode != "cpu") {
+    residentBudget = std::make_shared<resident::LaneBudget>(uint32_t(illuminators.size()),
+      config_.residentMaximumSessions, effectiveAggregateBytes);
+    if (config_.sharedCaptureSource && config_.sharedCaptureSource->mappingBytes() > 0)
+      residentBudget->reserveSharedMapping(config_.sharedCaptureSource->mappingBytes());
   }
   for (std::size_t lane = 0; lane < illuminators.size(); ++lane)
     contexts_.push_back(std::make_unique<Context>(captureRateHz_,
@@ -4661,6 +4711,10 @@ std::vector<RadarFrame> RadarBank::processImpl(
         if (context.nativeObserverFailed) throw;
         laneFaults[index].error = std::current_exception();
         laneFaults[index].recoverable = true;
+        laneFaults[index].message = error.what();
+      } catch (const resident::CapacityRejected& error) {
+        if (contexts_.size() <= 1 || context.nativeObserverFailed) throw;
+        laneFaults[index].error = std::current_exception();
         laneFaults[index].message = error.what();
       } catch (const std::runtime_error& error) {
         if (!isolateArbitraryRuntimeFaults || context.nativeObserverFailed) throw;
