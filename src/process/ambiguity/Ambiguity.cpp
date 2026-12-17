@@ -85,19 +85,17 @@ Ambiguity::Ambiguity(int32_t _delayMin, int32_t _delayMax,
   const uint32_t correlationSamples = _n / nDopplerBins;
   if (!correlationSamples || correlationSamples > std::numeric_limits<uint16_t>::max())
     throw std::invalid_argument("Correlation length exceeds the processor limit");
-  // A zero-padded block correlation represents only -(N-1)..+(N-1).
-  // A lag can fit in the FFT allocation yet alias the opposite signed lag.
-  if (static_cast<int64_t>(delayMin) <= -static_cast<int64_t>(correlationSamples) ||
-      static_cast<int64_t>(delayMax) >= correlationSamples)
-    throw std::invalid_argument("Delay limits exceed the correlation block; reduce the delay range or narrow the Doppler span");
+  const uint64_t totalSamples = uint64_t(nDopplerBins) * correlationSamples;
+  const uint64_t negLag = delayMin < 0 ? uint64_t(-int64_t(delayMin)) : 0;
+  const uint64_t posLag = delayMax > 0 ? uint64_t(delayMax) : 0;
+  if (negLag >= totalSamples || posLag >= totalSamples)
+    throw std::invalid_argument("Delay limits exceed the CPI length; reduce the delay range");
   nCorr = correlationSamples;
-  // Only the requested signed-lag window must be free of circular aliasing.
-  // This is the minimum zero-padded transform length for those lags and is
-  // also the geometry reported to the GPU path.
-  const uint32_t maxLag = static_cast<uint32_t>(std::max(
-    std::abs(static_cast<int64_t>(delayMin)),
-    std::abs(static_cast<int64_t>(delayMax))));
-  nfft = nCorr + maxLag;
+  const bool overlapped = int64_t(delayMin) <= -int64_t(nCorr) || int64_t(delayMax) >= int64_t(nCorr);
+  const uint64_t minFft = uint64_t(nCorr) + (overlapped ? negLag + posLag : std::max(negLag, posLag));
+  if (minFft > std::numeric_limits<uint16_t>::max())
+    throw std::invalid_argument("Correlation FFT exceeds the processor limit; widen the Doppler span");
+  nfft = static_cast<uint32_t>(minFft);
   if (_roundHamming) nfft = next_hamming(nfft);
   nfft = blah2::selectedRangeFftLength(nfft);
   // The qualified two-channel, 500 ms profile uses the same 4096-point
@@ -281,7 +279,7 @@ Map<std::complex<double>> *Ambiguity::process_impl(
     RangeRowWorker::Job job{x,surveillanceData,&rangeRows,0,split,nCorr,nfft,
       nDelayBins,fs,delayMin,dopplerMiddle};
     job.rotatedX=rotatedReference; job.filteredY=filteredSurveillance;
-    job.fullSamples=fullSamples; job.rotation=clutterDelayMin;
+    job.fullSamples=fullSamples; job.rotation=clutterDelayMin; job.totalSamples=nSamples;
     bool started = false;
     if (rangeThread) {
       auto second = job; second.first = split; second.last = nDopplerBins;
@@ -317,40 +315,63 @@ Map<std::complex<double>> *Ambiguity::process_impl(
       ? std::polar(1.0, dopplerStep) : std::complex<double>{1.0, 0.0};
     const bool pow2Fft = (nfft & (nfft - 1)) == 0;
     const double invNfft = 1.0 / double(nfft);
+    const int64_t delayMax = int64_t(delayMin) + nDelayBins - 1;
+    const uint32_t negLag = delayMin < 0 ? uint32_t(-int64_t(delayMin)) : 0u;
+    const uint32_t posLag = delayMax > 0 ? uint32_t(delayMax) : 0u;
+    const bool overlapped = int64_t(delayMin) <= -int64_t(nCorr) || delayMax >= int64_t(nCorr);
+    const auto refAt = [&](uint64_t idx) -> std::complex<double> {
+      std::complex<double> v = rotatedReference ? rotatedReference[uint32_t(
+        ((int64_t(idx) + clutterDelayMin) % int64_t(fullSamples) + int64_t(fullSamples)) % int64_t(fullSamples))] : x[idx];
+      return hasDopplerShift ? blah2::math::cmul(v, std::polar(1.0, dopplerStep * double(idx))) : v;
+    };
     for (uint16_t i = 0; i < nDopplerBins; i++)
     {
-      uint32_t rotatedIndex = 0;
-      if (rotatedReference) {
-        const int64_t at = (int64_t(referenceIndex) + clutterDelayMin) % fullSamples;
-        rotatedIndex = uint32_t(at < 0 ? at + fullSamples : at);
-      }
-      if (!hasDopplerShift) {
-        for (uint16_t j = 0; j < nCorr; j++)
-        {
-          dataXi[j] = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
-          if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
-          referenceIndex++;
-          dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
+      if (overlapped) {
+        const uint64_t base = uint64_t(i) * nCorr;
+        for (uint32_t j = 0; j < nCorr; j++)
+          dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[base + j] : *surveillanceIt++;
+        for (uint32_t j = nCorr; j < nfft; j++) dataXi[nfft + j] = {0, 0};
+        for (uint32_t u = 0; u < uint32_t(nCorr) + negLag; u++)
+          dataXi[u] = base + u < nSamples ? refAt(base + u) : std::complex<double>{0, 0};
+        for (uint32_t u = uint32_t(nCorr) + negLag; u < nfft - posLag; u++) dataXi[u] = {0, 0};
+        for (uint32_t u = nfft - posLag; u < nfft; u++) {
+          const uint64_t d = nfft - u;
+          dataXi[u] = base >= d ? refAt(base - d) : std::complex<double>{0, 0};
         }
+        referenceIndex += nCorr;
       } else {
-        std::complex<double> osc = std::polar(1.0, dopplerStep * static_cast<double>(referenceIndex));
-        for (uint16_t j = 0; j < nCorr; j++)
-        {
-          if (j && (j & 4095u) == 0u)
-            osc = std::polar(1.0, dopplerStep * static_cast<double>(referenceIndex));
-          const std::complex<double> ref = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
-          if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
-          dataXi[j] = blah2::math::cmul(ref, osc);
-          osc = blah2::math::cmul(osc, dopplerRotStep);
-          referenceIndex++;
-          dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
+        uint32_t rotatedIndex = 0;
+        if (rotatedReference) {
+          const int64_t at = (int64_t(referenceIndex) + clutterDelayMin) % fullSamples;
+          rotatedIndex = uint32_t(at < 0 ? at + fullSamples : at);
         }
-      }
-
-      for (uint16_t j = nCorr; j < nfft; j++)
-      {
-        dataXi[j] = {0, 0};
-        dataXi[nfft + j] = {0, 0};
+        if (!hasDopplerShift) {
+          for (uint16_t j = 0; j < nCorr; j++)
+          {
+            dataXi[j] = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
+            if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
+            referenceIndex++;
+            dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
+          }
+        } else {
+          std::complex<double> osc = std::polar(1.0, dopplerStep * static_cast<double>(referenceIndex));
+          for (uint16_t j = 0; j < nCorr; j++)
+          {
+            if (j && (j & 4095u) == 0u)
+              osc = std::polar(1.0, dopplerStep * static_cast<double>(referenceIndex));
+            const std::complex<double> ref = rotatedReference ? rotatedReference[rotatedIndex] : x[referenceIndex];
+            if (rotatedReference && ++rotatedIndex == fullSamples) rotatedIndex = 0;
+            dataXi[j] = blah2::math::cmul(ref, osc);
+            osc = blah2::math::cmul(osc, dopplerRotStep);
+            referenceIndex++;
+            dataXi[nfft + j] = filteredSurveillance ? filteredSurveillance[referenceIndex-1] : *surveillanceIt++;
+          }
+        }
+        for (uint32_t j = nCorr; j < nfft; j++)
+        {
+          dataXi[j] = {0, 0};
+          dataXi[nfft + j] = {0, 0};
+        }
       }
 
       fftw_execute(fftXi);

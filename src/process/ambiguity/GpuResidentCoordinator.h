@@ -294,11 +294,13 @@ public:
   if(privateStartup_&&!privatePositive_&&startupTarget_&&privateMature_){
    const auto weights=c.reference.mode==ReferenceMode::capturedDedicated?
     std::vector<std::complex<double>>{{1,0}}:metrics.weights;
+   const bool ov=c.geometry.delayMin<=-int64_t(c.correlation)||
+    int64_t(c.geometry.delayMin)+c.geometry.delays-1>=int64_t(c.correlation);
    startupUnitEchoPower_=startup::TargetCalibration::unitEchoPower(*startupTarget_,
     c.correlation,c.geometry.doppler,c.middle,c.reference.channels,weights,c.surveillanceChannels,
     [&](const auto& values){
      if(coherent){const auto powers=coherent->powerBank(values);return *std::max_element(powers.begin(),powers.end());}
-     double power=0;for(auto value:values)power+=std::norm(value);return power/values.size();});
+     double power=0;for(auto value:values)power+=std::norm(value);return power/values.size();},ov);
   }
   if(!coherent)return result;
   std::shared_ptr<fusion::BearingRefinement> refinement;

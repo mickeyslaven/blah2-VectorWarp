@@ -252,17 +252,90 @@ TEST_CASE("Doppler buffer can exceed range FFT", "[process][regression]")
       }
 }
 
-TEST_CASE("Signed delays must fit the correlation block", "[process][regression]")
+TEST_CASE("Overlapped batch-CAF supports delays exceeding the single-batch hop", "[process][regression]")
 {
     const bool rounded = GENERATE(false, true);
-    // The 400-point rounded FFT has room for index 245, but its 199-sample
-    // blocks cannot distinguish that label from a real negative delay of -155.
-    REQUIRE_THROWS_AS(Ambiguity(-10, 245, -6000, 6000, 2400000, 480000, rounded),
-      std::invalid_argument);
-    REQUIRE_THROWS_AS(Ambiguity(-199, 10, -6000, 6000, 2400000, 480000, rounded),
-      std::invalid_argument);
+    // Overlap-save allows delays beyond the single-batch hop H (199 samples) while
+    // keeping circular aliasing impossible (nfft >= H + negLag + posLag).
+    const Ambiguity ovPos(-10, 245, -6000, 6000, 2400000, 480000, rounded);
+    REQUIRE(ovPos.get_n_corr() == 199);
+    REQUIRE(ovPos.get_nfft() >= 199u + 10u + 245u);
+    const Ambiguity ovNeg(-199, 10, -6000, 6000, 2400000, 480000, rounded);
+    REQUIRE(ovNeg.get_n_corr() == 199);
+    REQUIRE(ovNeg.get_nfft() >= 199u + 199u + 10u);
+    // 135 km (1080 bins @ 2.4 MHz) at ±2,400 Hz and ±4,000 Hz (beyond ±1,111 Hz non-overlap wall).
+    const Ambiguity wide2400(-10, 1080, -2400, 2400, 2400000, 1200000, rounded);
+    REQUIRE(wide2400.get_n_corr() == 499);
+    REQUIRE(wide2400.get_nfft() >= 499u + 10u + 1080u);
+    const Ambiguity wide4000(-10, 1080, -4000, 4000, 2400000, 1200000, rounded);
+    REQUIRE(wide4000.get_n_corr() == 299);
+    REQUIRE(wide4000.get_nfft() >= 299u + 10u + 1080u);
     REQUIRE_NOTHROW(Ambiguity(-198, 198, -6000, 6000, 2400000, 480000, rounded));
-    REQUIRE_NOTHROW(Ambiguity(-10, 245, -4000, 4000, 2400000, 480000, rounded));
+    // Delays exceeding the entire CPI length (M * H) must still throw.
+    REQUIRE_NOTHROW(Ambiguity(-10, 98, -50, 50, 1000, 100, rounded));
+    REQUIRE_THROWS_AS(Ambiguity(-10, 99, -50, 50, 1000, 100, rounded), std::invalid_argument);
+}
+
+TEST_CASE("Overlapped batch-CAF matches direct time-domain cross-correlation and DFT oracle", "[process][regression]")
+{
+    const bool rounded = GENERATE(false, true);
+    const int middle = GENERATE(0, 13);
+    const int workers = GENERATE(0, 1, 2);
+    const std::string workersVal = std::to_string(workers);
+    setenv("VECTORWARP_BENCH_RANGE_WORKERS", workersVal.c_str(), 1);
+    struct EnvGuard { ~EnvGuard() { unsetenv("VECTORWARP_BENCH_RANGE_WORKERS"); } } envGuard;
+    constexpr uint32_t fs = 1000, n = 100; // M = 11 (+/-50 Hz), H = 9, total = 99
+    constexpr int32_t delayMin = -12, delayMax = 20; // Both |delayMin| > H and delayMax > H
+    Ambiguity ambiguity(delayMin, delayMax, middle - 50, middle + 50, fs, n, rounded);
+    const uint32_t M = ambiguity.get_n_doppler_bins(), H = ambiguity.get_n_corr();
+    const uint32_t total = M * H;
+    REQUIRE(M == 11); REQUIRE(H == 9);
+    REQUIRE(ambiguity.get_nfft() >= H + 12u + 20u);
+    std::deque<std::complex<double>> ref(n);
+    IqData surv(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      ref[i] = {std::sin(0.17 * i + 0.3), std::cos(0.29 * i - 0.5)};
+      surv.push_back({std::cos(0.23 * i + 0.7), std::sin(0.31 * i - 0.2)});
+    }
+    const auto survVec = surv.view_data();
+    const auto* out = ambiguity.process(ref, &surv);
+    const uint32_t shift = M / 2 + 1;
+    const double twoPi = 2.0 * std::acos(-1.0);
+    for (uint32_t d = 0; d < out->delay.size(); ++d) {
+      const int32_t lag = out->delay[d];
+      std::vector<std::complex<double>> rowCorr(M, {0, 0});
+      for (uint32_t b = 0; b < M; ++b) {
+        const uint32_t base = b * H;
+        for (uint32_t r = 0; r < H; ++r) {
+          const int64_t rIdx = int64_t(base + r) - lag;
+          if (rIdx >= 0 && rIdx < int64_t(total)) {
+            const auto xVal = ref[size_t(rIdx)] *
+              std::polar(1.0, twoPi * double(middle) * double(rIdx) / double(fs));
+            rowCorr[b] += survVec[base + r] * std::conj(xVal);
+          }
+        }
+      }
+      for (uint32_t k = 0; k < M; ++k) {
+        std::complex<double> dft{};
+        for (uint32_t b = 0; b < M; ++b)
+          dft += rowCorr[b] * std::polar(1.0, -twoPi * double((b * k) % M) / double(M));
+        const uint32_t outRow = (k + M - shift) % M;
+        CHECK_THAT(std::abs(out->data[outRow][d] - dft), Catch::Matchers::WithinAbs(0, 1e-10));
+      }
+    }
+    // Verify borrowed rotated reference + filtered surveillance matches direct path bit-for-bit.
+    const int32_t rot = -7;
+    std::vector<std::complex<double>> rotRef(n), filtSurv(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      const int64_t dst = ((int64_t(i) + rot) % int64_t(n) + int64_t(n)) % int64_t(n);
+      rotRef[size_t(dst)] = ref[i];
+      filtSurv[i] = survVec[i];
+    }
+    const auto directData = out->data;
+    const auto* borrowed = ambiguity.process_borrowed(ref, nullptr, rotRef.data(), filtSurv.data(), n, rot, true);
+    for (uint32_t r = 0; r < M; ++r)
+      for (uint32_t d = 0; d < directData[r].size(); ++d)
+        CHECK_THAT(std::abs(borrowed->data[r][d] - directData[r][d]), Catch::Matchers::WithinAbs(0, 1e-12));
 }
 
 TEST_CASE("Impulse correlation preserves signed boundary lags", "[process][regression]")

@@ -166,15 +166,29 @@ layout(local_size_x=128) in;
 layout(binding=0) readonly buffer Canonical { uvec4 raw[]; };
 layout(binding=1) writeonly buffer Reference { vec2 ref[]; };
 layout(binding=2) buffer Status { uint s[]; };
-layout(push_constant) uniform P { uint count; uint range; uint correlation; uint unused; int ignored; } p;
+layout(push_constant) uniform P { uint count; uint range; uint correlation; uint samples; int lags; } p;
 )glsl")+float_float::bitsGlsl+R"glsl(
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
  if(i>=p.count)return;
- uint row=i/p.correlation, r=i-row*p.correlation;
- uvec4 b=raw[i];
- ref[row*p.range+r]=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));
- if((i&127u)==0u)atomicAdd(s[2],min(128u,p.count-i));
+ if(p.samples==0u){
+  uint row=i/p.correlation, r=i-row*p.correlation;
+  uvec4 b=raw[i];
+  ref[row*p.range+r]=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));
+  if((i&127u)==0u)atomicAdd(s[2],min(128u,p.count-i));
+  return;
+ }
+ uint row=i/p.range, u=i-row*p.range, neg=uint(p.lags)&65535u, pos=uint(p.lags)>>16u, base=row*p.correlation;
+ vec2 v=vec2(0.0);
+ if(u<p.correlation+neg){
+  uint idx=base+u;
+  if(idx<p.samples){uvec4 b=raw[idx];v=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));}
+ }else if(u>=p.range-pos){
+  uint d=p.range-u;
+  if(base>=d){uvec4 b=raw[base-d];v=vec2(f32_from_f64_bits(b.xy),f32_from_f64_bits(b.zw));}
+ }
+ ref[i]=v;
+ if(u==0u)atomicAdd(s[2],p.correlation);
 })glsl";
 const char* referencePackSource=referencePackSourceStr.c_str();
 inline const std::string surveillanceSourceStr=std::string(R"glsl(#version 450
@@ -936,8 +950,14 @@ inline ResidentFrameConfig validate(ResidentFrameConfig config){
     !g.channels || g.channels>8 || !g.clutterSamples || g.clutterSamples>INT32_MAX ||
     !g.clutterBins || g.clutterBins>gpu_native::maxBins || g.clutterBins>g.clutterSamples ||
     !config.correlation || config.correlation>g.range ||
-    uint64_t(config.correlation)*g.doppler>g.clutterSamples ||
-    g.delayMin<=-int64_t(config.correlation) || int64_t(g.delayMin)+g.delays-1>=config.correlation)
+    uint64_t(config.correlation)*g.doppler>g.clutterSamples)
+  throw std::invalid_argument("GPU_RESIDENT_UNSUPPORTED geometry");
+ const int64_t delayMax=int64_t(g.delayMin)+g.delays-1;
+ const uint64_t negLag=g.delayMin<0?uint64_t(-int64_t(g.delayMin)):0, posLag=delayMax>0?uint64_t(delayMax):0;
+ const uint64_t liveSamples=uint64_t(config.correlation)*g.doppler;
+ const bool ov=g.delayMin<=-int64_t(config.correlation)||delayMax>=int64_t(config.correlation);
+ if(negLag>=liveSamples || posLag>=liveSamples ||
+    uint64_t(config.correlation)+(ov?negLag+posLag:std::max(negLag,posLag))>g.range)
   throw std::invalid_argument("GPU_RESIDENT_UNSUPPORTED geometry");
  const uint64_t nc=uint64_t(g.clutterSamples)*config.inputChannels;
  const uint64_t rc=uint64_t(g.range)*g.doppler*g.channels;
@@ -1141,8 +1161,10 @@ void main(){
  static void qualifyAmbiguity(Context& ctx,SharedAmbiguity& item,const GpuGeometry& g,uint32_t correlation){
   using C=std::complex<double>;
   const auto started=std::chrono::steady_clock::now();
-  const int64_t lo=std::max<int64_t>(g.delayMin,1-int64_t(correlation));
-  const int64_t hi=std::min<int64_t>(int64_t(g.delayMin)+g.delays-1,int64_t(correlation)-1);
+  const int64_t dmax=int64_t(g.delayMin)+g.delays-1;
+  const bool ov=g.delayMin<=-int64_t(correlation)||dmax>=int64_t(correlation);
+  const int64_t lo=ov?int64_t(g.delayMin):std::max<int64_t>(g.delayMin,1-int64_t(correlation));
+  const int64_t hi=ov?dmax:std::min<int64_t>(dmax,int64_t(correlation)-1);
   if(item.output->bytes<item.doppler->bytes)throw std::logic_error("CPU parity: short CAF readback");
   if(lo>hi||!g.doppler||!g.channels)throw std::runtime_error("CPU parity: no observable ambiguity cell");
   gpu_reference::CommandOwner cmd(ctx);cmd.allocate();const auto cb=cmd.command;
@@ -1164,10 +1186,11 @@ void main(){
   };
   for(size_t ti=0;ti<tapCount;++ti){
    const auto& t=tapsArr[ti];
-   const auto start=uint64_t(std::max<int64_t>(0,-t.lag));
-   put(*item.reference,uint64_t(t.b)*g.range+start,t.ref);
+   const uint64_t refIdx=ov?(t.lag>0?uint64_t(g.range)-uint64_t(t.lag):uint64_t(-t.lag)):uint64_t(std::max<int64_t>(0,-t.lag));
+   const uint64_t survIdx=ov?0ull:uint64_t(int64_t(refIdx)+t.lag);
+   put(*item.reference,uint64_t(t.b)*g.range+refIdx,t.ref);
    for(uint32_t ch=0;ch<g.channels;++ch)
-    put(*item.surveillance,(uint64_t(ch)*g.doppler+t.b)*g.range+uint64_t(int64_t(start)+t.lag),pulse(ch,t.b));
+    put(*item.surveillance,(uint64_t(ch)*g.doppler+t.b)*g.range+survIdx,pulse(ch,t.b));
   }
   barrier(cb);
   item.referencePlan->append(cb,-1);item.rangePlan->append(cb,-1);computeBarrier(cb);
@@ -1222,9 +1245,10 @@ void main(){
   item.doppler=std::make_shared<Buffer>(ctx,m*g.channels*8,device);
   item.output=std::make_shared<Buffer>(ctx,canonical?64ull:(m*g.channels*8),host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
   const bool ambLut=ClutterPipeline::twiddleLut(ctx.candidate.properties.vendorID);
+  const bool ov=g.delayMin<=-int64_t(correlation)||int64_t(g.delayMin)+g.delays-1>=int64_t(correlation);
   const uint32_t fwdPadL=correlation<g.range?correlation:0u, fwdPadR=correlation<g.range?g.range:0u;
   const auto [invPadL,invPadR]=inverseRangeZeroPad(g.range,g.delayMin,g.delays);
-  item.referencePlan=std::make_shared<Plan>(ctx,*item.reference,g.range,g.doppler,ambLut,fwdPadL,fwdPadR);
+  item.referencePlan=std::make_shared<Plan>(ctx,*item.reference,g.range,g.doppler,ambLut,ov?0u:fwdPadL,ov?0u:fwdPadR);
   item.rangePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels,ambLut,fwdPadL,fwdPadR);
   item.rangeInversePlan=std::make_shared<Plan>(ctx,*item.surveillance,g.range,g.doppler*g.channels,ambLut,invPadL,invPadR);
   item.dopplerPlan=std::make_shared<Plan>(ctx,*item.doppler,g.doppler,g.delays*g.channels,ambLut);
@@ -1669,7 +1693,12 @@ private:
    computeBarrier(command);
    timestamps->end(command,5);
    timestamps->begin(command,6);
-   referencePack->append(command,{config.correlation*g.doppler,g.range,config.correlation,0,0});
+   const int64_t dmax=int64_t(g.delayMin)+g.delays-1;
+   const bool ov=g.delayMin<=-int64_t(config.correlation)||dmax>=int64_t(config.correlation);
+   if(ov){
+    const uint32_t neg=g.delayMin<0?uint32_t(-int64_t(g.delayMin)):0u, pos=dmax>0?uint32_t(dmax):0u;
+    referencePack->append(command,{g.range*g.doppler,g.range,config.correlation,config.correlation*g.doppler,int32_t(neg|(pos<<16))});
+   }else referencePack->append(command,{config.correlation*g.doppler,g.range,config.correlation,0,0});
    barrier(command);
    timestamps->end(command,6);
    if(replayRaw){VkBufferCopy rawCopy{0,0,replayRaw->bytes},referenceCopy{0,0,replayReference->bytes};
@@ -2232,9 +2261,10 @@ public:
    doppler_=std::make_shared<Buffer>(context_,m*g.channels*8,device);
    output_=std::make_shared<Buffer>(context_,canonical_?64ull:(m*g.channels*8),host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
    const bool ambLut=ClutterPipeline::twiddleLut(context_.candidate.properties.vendorID);
+   const bool ov=g.delayMin<=-int64_t(config_.correlation)||int64_t(g.delayMin)+g.delays-1>=int64_t(config_.correlation);
    const uint32_t fwdPadL=config_.correlation<g.range?config_.correlation:0u, fwdPadR=config_.correlation<g.range?g.range:0u;
    const auto [invPadL,invPadR]=SharedLanePool::inverseRangeZeroPad(g.range,g.delayMin,g.delays);
-   referencePlan_=std::make_shared<Plan>(context_,*reference_,g.range,g.doppler,ambLut,fwdPadL,fwdPadR);
+   referencePlan_=std::make_shared<Plan>(context_,*reference_,g.range,g.doppler,ambLut,ov?0u:fwdPadL,ov?0u:fwdPadR);
    rangePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels,ambLut,fwdPadL,fwdPadR);
    rangeInversePlan_=std::make_shared<Plan>(context_,*surveillance_,g.range,g.doppler*g.channels,ambLut,invPadL,invPadR);
    dopplerPlan_=std::make_shared<Plan>(context_,*doppler_,g.doppler,g.delays*g.channels,ambLut);

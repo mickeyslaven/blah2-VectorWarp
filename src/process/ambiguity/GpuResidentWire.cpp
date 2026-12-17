@@ -37,10 +37,14 @@ void validateConfig(const Config& c){
  require(g.range&&g.range<=65535&&g.doppler&&g.doppler<=65535&&g.delays&&g.delays<=65535&&g.channels&&g.channels<=8,"Resident geometry unsupported");
  require(c.inputChannels&&c.inputChannels<=8&&g.channels<=c.inputChannels,"Resident input channel count invalid");
  require(g.clutterSamples&&g.clutterSamples<=INT32_MAX&&g.clutterBins&&g.clutterBins<=2048&&g.clutterBins<=g.clutterSamples,"Resident clutter geometry unsupported");
- require(c.correlation&&c.correlation<=g.range&&mul(c.correlation,g.doppler)<=g.clutterSamples&&g.delayMin>-int64_t(c.correlation)&&int64_t(g.delayMin)+g.delays-1<c.correlation,"Resident correlation/delay bounds differ");
+ const int64_t delayMax=int64_t(g.delayMin)+g.delays-1;
+ const uint64_t negLag=g.delayMin<0?uint64_t(-int64_t(g.delayMin)):0, posLag=delayMax>0?uint64_t(delayMax):0;
+ const uint64_t live=mul(c.correlation,g.doppler);
+ const bool overlapped=g.delayMin<=-int64_t(c.correlation)||delayMax>=int64_t(c.correlation);
+ const uint64_t minFft=wire::add(c.correlation,overlapped?wire::add(negLag,posLag):std::max(negLag,posLag));
+ require(c.correlation&&c.correlation<=g.range&&live<=g.clutterSamples&&negLag<live&&posLag<live&&minFft<=g.range,"Resident correlation/delay bounds differ");
  require((g.doppler&1u)&&c.correlation==g.clutterSamples/g.doppler,"Resident correlation must use the original complete blocks");
- const uint64_t maxLag=uint64_t(std::max(std::abs(int64_t(g.delayMin)),std::abs(int64_t(g.delayMin)+g.delays-1)));
- uint32_t expectedRange=gpu_memory::nextSmooth(wire::add(wire::add(c.correlation,maxLag),1));
+ uint32_t expectedRange=gpu_memory::nextSmooth(wire::add(minFft,1));
  // Preserve the existing explicit legacy range override; otherwise the first
  // resident route admits the original rounded 2/3/5 FFT geometry only.
  if(c.sampleRate==2000000&&g.clutterSamples==1000000&&g.doppler==301&&c.correlation==3322&&g.delayMin==-10&&g.delays==411)expectedRange=4096;

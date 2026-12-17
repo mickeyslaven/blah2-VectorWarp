@@ -138,21 +138,33 @@ public:
  // The Doppler FFT is coherent across blocks; its within-block phase ramp is
  // the finite geometric sum below, not an assumed requested-sample count.
  static double coherentPairs(const Target& target,unsigned correlation,
-   unsigned blocks,double middle){
-  if(!blocks||correlation<=target.delay||!std::isfinite(target.sampleRate)||
-     !(target.sampleRate>0)||!std::isfinite(target.dopplerHz)||!std::isfinite(middle))
+   unsigned blocks,double middle,bool overlapped=false){
+  if(!blocks||!correlation||(overlapped?target.delay>=uint64_t(blocks)*correlation:correlation<=target.delay)||
+     !std::isfinite(target.sampleRate)||!(target.sampleRate>0)||
+     !std::isfinite(target.dopplerHz)||!std::isfinite(middle))
    throw std::invalid_argument("Private target calibration CAF geometry invalid");
-  const double count=correlation-target.delay;
   const double x=std::acos(-1.)*(target.dopplerHz-middle)/target.sampleRate;
   const auto sinc=[](double v){return v==0?1.:std::sin(v)/v;};
-  const double pairs=blocks*count*std::abs(sinc(count*x)/sinc(x));
+  double pairs=0;
+  if(!overlapped){
+   const double count=correlation-target.delay;
+   pairs=blocks*count*std::abs(sinc(count*x)/sinc(x));
+  }else{
+   const unsigned skip=target.delay/correlation, rem=target.delay%correlation;
+   const unsigned full=blocks-skip-(rem?1u:0u);
+   std::complex<double> sum{};
+   if(full)sum+=double(full)*double(correlation)*(sinc(correlation*x)/sinc(x))*std::polar(1.,double(correlation-1)*x);
+   if(rem&&skip<blocks){const double p=double(correlation-rem);
+    sum+=p*(sinc(p*x)/sinc(x))*std::polar(1.,double(rem+correlation-1)*x);}
+   pairs=std::abs(sum);
+  }
   positive(pairs);return pairs;
  }
  template<class FusionPower>
  static double unitEchoPower(const Target& target,unsigned correlation,unsigned blocks,double middle,
    const std::vector<uint32_t>& referenceChannels,
    const std::vector<std::complex<double>>& referenceWeights,
-   const std::vector<uint32_t>& surveillanceChannels,FusionPower&& fusionPower){
+   const std::vector<uint32_t>& surveillanceChannels,FusionPower&& fusionPower,bool overlapped=false){
   if(referenceChannels.empty()||
      referenceChannels.size()!=referenceWeights.size()||surveillanceChannels.empty())
    throw std::invalid_argument("Private target calibration exceeds bounded geometry");
@@ -165,7 +177,7 @@ public:
   // Clutter removes the target component shared with the synthesized reference.
   const auto commonEcho=echo/reference;
   const double gain=directAmplitude*std::abs(reference)*commonVariance*
-   coherentPairs(target,correlation,blocks,middle);
+   coherentPairs(target,correlation,blocks,middle,overlapped);
   std::vector<std::complex<double>> unit;
   for(auto channel:surveillanceChannels)unit.push_back(gain*(target.response.at(channel)-commonEcho));
   const double power=fusionPower(unit);positive(power);return power;

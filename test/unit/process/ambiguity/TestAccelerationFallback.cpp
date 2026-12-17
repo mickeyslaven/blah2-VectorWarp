@@ -513,7 +513,7 @@ int main(int argc, char**) {
       try {
         blah2::Acceleration invalid(mode, {400, 2401, 256, 1, -10}, 199, 2400000, 0);
       } catch (const std::invalid_argument& error) {
-        rejected = std::string(error.what()).find("Delay limits exceed the correlation block") != std::string::npos;
+        rejected = std::string(error.what()).find("Delay limits exceed the correlation FFT or CPI length") != std::string::npos;
       }
       check(rejected, "Acceleration accepted a signed delay outside its correlation block");
     }

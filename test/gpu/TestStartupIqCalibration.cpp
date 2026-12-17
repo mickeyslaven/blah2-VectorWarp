@@ -25,6 +25,14 @@ void contracts(){
   sum+=std::polar(1.,2*std::acos(-1.)*rotating.dopplerHz*sample/rotating.sampleRate);
  check(std::abs(TargetCalibration::coherentPairs(rotating,100,10,0)-10*std::abs(sum))<1e-10,
   "Private gain omitted intra-block Doppler attenuation");
+ Target ovTarget{150,0,1000,1,{{0,0},{1,0}}};
+ check(TargetCalibration::coherentPairs(ovTarget,100,10,0,true)==850,"Overlapped CAF DC pair count wrong");
+ rejects([&]{TargetCalibration::coherentPairs(ovTarget,100,10,0,false);});
+ Target ovRot=ovTarget;ovRot.dopplerHz=7;
+ std::complex<double> ovSum{};
+ for(unsigned n=150;n<1000;++n)ovSum+=std::polar(1.,2*std::acos(-1.)*ovRot.dopplerHz*double(n%100)/ovRot.sampleRate);
+ check(std::abs(TargetCalibration::coherentPairs(ovRot,100,10,0,true)-std::abs(ovSum))<1e-10,
+  "Overlapped CAF Doppler attenuation disagrees with direct block sum");
  const auto observe=[&](TargetCalibration& c,const auto& m){c.observeNegative(target,m,1,2,unitPower,1);};
  TargetCalibration calibration;observe(calibration,map);const double expected=calibration.amplitude(1,4);
  // CUT and both guard cells are deliberately enormous: none calibrates noise.
