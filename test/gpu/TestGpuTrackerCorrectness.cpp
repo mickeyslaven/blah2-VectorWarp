@@ -1072,9 +1072,11 @@ void overlappedBatchCafResidentParity(Context& device){
  cfg.reference.mode=ReferenceMode::capturedDedicated;cfg.reference.referenceChannels={0};
  cfg.reference.analysisSamples=n;cfg.reference.epoch=1;
  cfg.stages=residentCapturedSupportedStages;
- auto sharedCtx=std::make_shared<Context>(device.instance,device.candidate);
- auto pool=std::make_shared<SharedLanePool>();
- ResidentFramePipeline pipe(device.instance,device.candidate,cfg,nullptr,sharedCtx,pool);
+ {
+  SharedLanePool pool;
+  pool.getAmbiguity(device,g,H,false);
+ }
+ ResidentFramePipeline pipe(device.instance,device.candidate,cfg);
  std::vector<std::complex<double>> iq(2*n);
  for(uint32_t j=0;j<n;++j){
   iq[j]={std::sin(.17*j+.3),std::cos(.29*j-.5)};
