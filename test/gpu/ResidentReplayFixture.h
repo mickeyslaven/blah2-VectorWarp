@@ -59,7 +59,7 @@ inline ResidentReplaySnapshot fixture(const resident::Config& c,uint32_t availab
  cp.u64(24,c.geometry.clutterSamples);cp.u64(32,ch);cp.u64(40,available);cp.u64(48,1);cp.u64(56,c.reference.channels.size());cp.f64(208,1);
  for(size_t i=0;i<c.reference.channels.size();++i)cp.f64(64+i*16,1/std::sqrt(double(c.reference.channels.size())));
  auto metadata=writer(BlockKind::postprocessMetadata);
- metadata.u32(32*4,rows);metadata.u32(33*4,cols);metadata.u32(34*4,cells);metadata.u32(46*4,windows);
+ metadata.u32(32*4,rows);metadata.u32(33*4,cols);metadata.u32(34*4,cells);metadata.u32(46*4,windows);metadata.u32(51*4,uint32_t(c.detector.minDelay));
  metadata.u32(35*4,offsetWords?offsetBase:0);
  if(tbd){metadata.u32(54*4,alphaBase);metadata.u32(55*4,alphaStride);
   metadata.u32(56*4,alphaBase+2*passes*alphaStride);

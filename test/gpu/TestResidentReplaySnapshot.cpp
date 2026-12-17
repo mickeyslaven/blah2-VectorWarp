@@ -150,5 +150,14 @@ int main(){try{
  reject([&]{rr::encode(fractionalSnapshot,fractional);});
  const auto layout=makeLayout(off,4096);check(std::none_of(layout.sections.begin(),layout.sections.begin()+layout.count,[](const auto& d){return d.id==uint32_t(Section::replaySnapshot);}),"Disabled snapshot mapped storage");
  reject([&]{rr::encode(rr::test::fixture(off),off);});
+ {
+  auto wideMin=configuration(1,false);wideMin.detector.minDelay=1000;validateConfig(wideMin);
+  auto wideSnap=rr::test::fixture(wideMin,1);
+  const auto wideBytes=rr::encode(wideSnap,wideMin);
+  check(rr::encode(rr::decode(wideBytes.data(),wideBytes.size(),wideMin,wideSnap.identity),wideMin)==wideBytes,
+   "Wide minDelay replay round trip differs");
+  wire::Writer{{wideSnap.blocks[4].bytes.data(),wideSnap.blocks[4].bytes.size()}}.u32(51*4,0u);
+  reject([&]{rr::encode(wideSnap,wideMin);});
+ }
  std::cout<<"COMPLETE replay-snapshot CPU contract checks="<<checks<<" gpu_execution=0\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL replay-snapshot: "<<e.what()<<'\n';return 1;}}

@@ -122,7 +122,9 @@ class Process final:public Session {
  sameIdentity(result,p);
  if(result.op==Op::failure||result.op==Op::rejected){auto reason=map_.read(Section::reason);
  require(result.reasonLength<=reason.size,"Resident reason bounds");
- throw std::runtime_error(std::string(reinterpret_cast<const char*>(reason.data),result.reasonLength));}require(result.op==expected&&result.status==Status::success&&result.phase==state,"Resident response phase mismatch");
+ std::string message(reinterpret_cast<const char*>(reason.data),result.reasonLength);
+ if(result.op==Op::rejected&&result.status==Status::capacity)throw CapacityRejected(message);
+ throw std::runtime_error(message);}require(result.op==expected&&result.status==Status::success&&result.phase==state,"Resident response phase mismatch");
  validateMapping(map_,config_,nonce_);
  if(expected!=Op::referenceReady&&expected!=Op::framePrepared)controlEvent_=validateControl(config_,p,result,map_.read(Section::controlEvidence),map_.read(Section::device),controlEvent_);
  return result;}
@@ -297,7 +299,7 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
   // size and fixed setup prefix have been checked. The complete table is then
   // compared with the locally derived layout, including all unused bytes.
   struct stat info{};
-  require(fstat(memory,&info)==0&&info.st_size>=1280+configBytes&&uint64_t(info.st_size)<=replaySharedLimit,"Resident shared descriptor size invalid");
+  require(fstat(memory,&info)==0&&info.st_size>=1280+configBytes&&uint64_t(info.st_size)<=replaySharedLimit&&uint64_t(info.st_size)<=std::numeric_limits<size_t>::max(),"Resident shared descriptor size invalid");
 #ifndef __APPLE__
   const int seals=fcntl(memory,F_GET_SEALS);
   require(seals>=0&&(seals&(F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL))==(F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL),"Resident memory descriptor is not size sealed");
@@ -440,7 +442,7 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
     const uint64_t tFin0=traceSharedSource?vw_trace::nowNs():0u;
     const bool finOk=backend->finishRadar(p);
     if(traceSharedSource)opTrace.finishNs=vw_trace::nowNs()-tFin0;
-    if(!finOk)throw StageRejected("Resident GPU radar rejected the frame",backend->rejectionStatus());
+    if(!finOk){const auto st=backend->rejectionStatus();throw StageRejected(st==Status::capacity?"Resident GPU radar capacity exceeded":"Resident GPU radar rejected the frame",st);}
     if(qualification.hit("numeric-rejection",frame.logicalId,frame.consumedSequence))
      wire::Writer{map.bytes(Section::metrics)}.f64(24,std::numeric_limits<double>::quiet_NaN());
     token=backend->preparedToken();
@@ -477,13 +479,14 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
   return 0;
  }catch(const std::exception& error){
   std::cerr<<"GPU_RESIDENT_WORKER_ERROR: "<<error.what()<<'\n';std::cerr.flush();
-  if(groupFailed)groupFailed->store(true);
+  const auto* rejected=dynamic_cast<const StageRejected*>(&error);
+  const bool laneCapacityOnly=rejected&&rejected->status==Status::capacity;
+  if(groupFailed&&!laneCapacityOnly)groupFailed->store(true);
   if(havePacket&&map.data)try{auto reason=map.bytes(Section::reason);
   const size_t length=std::min(reason.size,std::strlen(error.what()));
   std::memset(reason.data,0,reason.size);
   std::memcpy(reason.data,error.what(),length);
   current.op=dynamic_cast<const std::domain_error*>(&error)?Op::rejected:Op::failure;
-  const auto* rejected=dynamic_cast<const StageRejected*>(&error);
   current.status=rejected?rejected->status:(current.op==Op::rejected?Status::numeric:Status::runtime);
   current.phase=Phase::poisoned;
   current.errorCode=1;
@@ -494,7 +497,7 @@ static int runLaneWorker(Factory create,int connection,int memory,std::mutex* su
   if(address!=MAP_FAILED)munmap(address,bytes);
   close(connection);
   if(memory>=0){close(memory);memory=-1;}
-  return 1;
+  return laneCapacityOnly?2:1;
  }catch(...){
  if(groupFailed)groupFailed->store(true);
  {std::unique_lock<std::mutex> guard;if(submission)guard=std::unique_lock<std::mutex>(*submission);backend.reset();}
@@ -603,7 +606,7 @@ int runWorker(const Factory& factory){
  std::unique_ptr<Backend> backend;
  try{
   gpu_artifact_binding::workerStart();struct stat info{};
-  if(fstat(4,&info)||info.st_size<int64_t(sizeof(Header))||uint64_t(info.st_size)>(128ULL<<20))
+  if(fstat(4,&info)||info.st_size<int64_t(sizeof(Header))||uint64_t(info.st_size)>sharedLimit||uint64_t(info.st_size)>std::numeric_limits<size_t>::max())
    throw std::runtime_error("Temporal GPU shared size invalid");
 #ifndef __APPLE__
   const int seals=fcntl(4,F_GET_SEALS),required=F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL;

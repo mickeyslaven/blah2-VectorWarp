@@ -1305,12 +1305,12 @@ class ResidentSnapshotConfiguration(unittest.TestCase):
     def test_native_frame_and_per_frame_byte_limits(self):
         for key, values in {
             'max_frames': (None, False, 0, -1, 129, 2.0),
-            'max_bytes': (None, True, 0, 2047, (512 << 20)+1, 2048.0),
+            'max_bytes': (None, True, 0, 2047, (4 << 30)+1, 2048.0),
         }.items():
             for value in values:
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     module.validate_resident_snapshot(dict(self.snapshot, **{key: value}))
-        for frames, size in ((1, 2048), (128, 512 << 20)):
+        for frames, size in ((1, 2048), (128, 4 << 30)):
             module.validate_resident_snapshot(dict(self.snapshot, max_frames=frames, max_bytes=size))
 
     def write_snapshot_pair(self, frame, *, version=1, size=512,

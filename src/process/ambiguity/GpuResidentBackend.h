@@ -35,11 +35,11 @@ inline void validateModuleAbi(unsigned abi){
 constexpr uint32_t protocol=0x42475218,packetBytes=200,configBytes=33216;
 static_assert(configBytes>=648+(360+127+1)*8*sizeof(std::complex<float>)+152,
  "Resident config cannot carry maximum fusion and bearing manifolds");
-constexpr uint64_t sharedLimit=512ULL<<20;
+constexpr uint64_t sharedLimit=4ULL<<30;
 // Exact replay snapshots duplicate the complete resident state in the sealed
 // mapping.  Keep the ordinary live ceiling unchanged; only an explicitly
 // configured replay export may use the larger bounded mapping.
-constexpr uint64_t replaySharedLimit=1ULL<<30;
+constexpr uint64_t replaySharedLimit=8ULL<<30;
 constexpr uint32_t readyEvidenceBytes=4096,preparedEvidenceBytes=86800,
  deviceEvidenceBytes=512,controlEvidenceBytes=512;
 template<class T> struct Span {T* data=nullptr;
@@ -54,6 +54,7 @@ enum class Op:uint32_t {initialize=1,initialized=2,restore=3,restored=4,
  snapshot=17,snapshotted=18,resetInput=19,inputReset=20};
 enum class Phase:uint32_t {idle=0,begun=1,referenceReady=2,prepared=3,
  committed=4,settled=5,rejected=6,poisoned=7};
+struct CapacityRejected : std::runtime_error { using std::runtime_error::runtime_error; };
 enum class Status:uint32_t {success=0,numeric=1,capacity=2,unsupported=3,
  protocolError=4,runtime=5};
 enum class Section:uint32_t {config=1,delayAxis=2,dopplerAxis=3,canonical=4,
@@ -421,6 +422,7 @@ struct Layout {
  uint64_t delay=0,doppler=0,input=0,display=0,records=0,flags=0,cells=0,bytes=0;
  uint32_t count=0;
 };
+constexpr uint64_t sharedLimit=1ULL<<30;
 inline Layout layout(uint32_t rows,uint32_t columns){
  if(!rows||!columns||rows>65535||columns>65535||uint64_t(rows)*columns>UINT32_MAX/62u)
   throw std::invalid_argument("Temporal GPU map dimensions exceed canonical bound");
@@ -436,6 +438,8 @@ inline Layout layout(uint32_t rows,uint32_t columns){
  if(page<=0)throw std::runtime_error("Temporal GPU shared-memory page size unavailable");
  l.bytes=((l.bytes+uint64_t(page)-1)/uint64_t(page))*uint64_t(page);
 #endif
+ if(l.bytes>sharedLimit||l.bytes>std::numeric_limits<size_t>::max())
+  throw std::invalid_argument("Temporal GPU shared mapping exceeds bound");
  return l;
 }
 inline void validate(const Config& c){

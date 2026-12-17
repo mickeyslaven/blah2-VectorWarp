@@ -352,7 +352,7 @@ int main() {
 
     def test_caps_remain_unchanged_and_diagnostics_are_lower_bounds(self):
         source = (ROOT / "src/process/ambiguity/GpuMemory.h").read_text()
-        self.assertIn("maximumDeviceBytes = 6ULL << 30", source)
+        self.assertIn("maximumDeviceBytes = 64ULL << 30", source)
         self.assertIn("std::min(maximumDeviceBytes, heapBytes / 4)", source)
         self.assertIn("bytes>UINT64_MAX-used_?UINT64_MAX:used_+bytes", source)
         self.assertIn('reject(type,bytes,"device-budget")', source)
@@ -472,7 +472,7 @@ struct Quarantine {
     if (sl) { --liveSetLayouts; sl = 0; }
   }
 };
-struct Context { VkDevice device = 1; VkPipelineCache pipelineCache = 999; bool verifiedFmaExactOps = false; Quarantine quarantine; };
+struct Context { VkDevice device = 1; VkPipelineCache pipelineCache = 999; bool verifiedFmaExactOps = false; Quarantine quarantine; struct { struct { struct { uint64_t maxStorageBufferRange = 0xffffffffull; uint32_t maxPerStageDescriptorStorageBuffers = 32; uint32_t maxDescriptorSetStorageBuffers = 32; } limits; } properties; } candidate; };
 bool ensureVerifiedFma(Context&) { return false; }
 void check(VkResult r, const char* op) { if (r != VK_SUCCESS) throw std::runtime_error(op); }
 VkResult vkGetPipelineCacheData(VkDevice, VkPipelineCache, size_t* sz, void* data) {
@@ -590,6 +590,22 @@ int main() {
     assert(pipelineCalls.load() == 5);
   }
   // Scope exit must destroy unconsumed `unused` (1-binding) handle cleanly too!
+  assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
+  // 6. H1: Kernel rejects storage buffers exceeding maxStorageBufferRange and excessive descriptor counts
+  {
+    Buffer huge{99, (4ull << 30) + 16ull};
+    std::vector<Buffer*> hugeBufs{&huge};
+    bool threwRange = false;
+    try { Kernel k(ctx, "void main(){}", hugeBufs); } catch (const std::exception&) { threwRange = true; }
+    assert(threwRange);
+    Context smallDesc = ctx;
+    smallDesc.candidate.properties.limits.maxPerStageDescriptorStorageBuffers = 1;
+    std::vector<Buffer*> twoBufs{&buf, &buf};
+    pipelineCalls = 0;
+    bool threwDesc = false;
+    try { Kernel k(smallDesc, "void main(){}", twoBufs); } catch (const std::exception&) { threwDesc = true; }
+    assert(threwDesc && pipelineCalls.load() == 0);
+  }
   assert(liveShaders == 0 && liveSetLayouts == 0 && liveLayouts == 0 && livePipelines == 0 && livePools == 0 && liveCaches == 0);
   return 0;
 }

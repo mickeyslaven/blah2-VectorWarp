@@ -10,7 +10,8 @@ namespace blah2 {
 // Enumeration establishes feature eligibility, not arithmetic qualification.
 // Keep these rules aligned with api/native-processing-capabilities.js: exact
 // selectors are never silently replaced and automatic selection is ID-sorted.
-inline std::string selectResidentGpuDevice(const std::string& json,
+struct SelectedGpuDevice { std::string id; uint64_t memoryBytes = 0; };
+inline SelectedGpuDevice selectResidentGpuDeviceInfo(const std::string& json,
     const std::string& requested = "auto") {
   const auto invalid = []() -> void {
     throw std::runtime_error("Invalid GPU driver status; resident route stopped");
@@ -57,12 +58,24 @@ inline std::string selectResidentGpuDevice(const std::string& json,
     return a.id < b.id;
   });
   if (!requested.empty() && requested != "auto") {
-    if (std::none_of(eligible.begin(), eligible.end(), [&](const Entry& e) { return e.id == requested; }))
+    auto it = std::find_if(eligible.begin(), eligible.end(), [&](const Entry& e) { return e.id == requested; });
+    if (it == eligible.end())
       throw std::runtime_error("Selected resident GPU device is unavailable: " + requested);
-    return requested;
+    return {it->id, it->memory};
   }
   if (eligible.empty())
     throw std::runtime_error("No GPU devices available; resident route stopped");
-  return eligible.front().id;
+  return {eligible.front().id, eligible.front().memory};
+}
+inline std::string selectResidentGpuDevice(const std::string& json,
+    const std::string& requested = "auto") {
+  return selectResidentGpuDeviceInfo(json, requested).id;
+}
+inline uint64_t clampResidentAggregateBytes(uint64_t configuredMaxBytes, uint64_t deviceMemoryBytes) {
+  constexpr uint64_t conservativeUnknownCap = 6ULL << 30;
+  if (deviceMemoryBytes == 0)
+    return std::min(configuredMaxBytes, conservativeUnknownCap);
+  const uint64_t deviceSafe = std::max<uint64_t>(64ULL << 20, deviceMemoryBytes - deviceMemoryBytes / 4);
+  return std::min(configuredMaxBytes, deviceSafe);
 }
 }

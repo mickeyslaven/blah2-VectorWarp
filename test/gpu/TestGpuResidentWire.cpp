@@ -438,7 +438,7 @@ void mappingCases(){
  noTail.dopplerAxis={-6000,-4000,-2000,0,2000,4000,6000};
  const auto zero=makeLayout(noTail,4096).at(Section::tail);check(zero.capacityBytes==0&&zero.offset==0,"Empty tail not canonical");
  auto large=[&](uint32_t channels,uint32_t doppler){auto v=c;v.geometry.range=3072;
-  v.geometry.doppler=doppler;v.geometry.clutterSamples=2048*doppler;v.correlation=2048;
+  v.geometry.doppler=doppler;v.geometry.clutterSamples=2048*doppler;v.geometry.clutterBins=1025;v.correlation=2048;
   v.geometry.delays=1024;v.geometry.delayMin=0;v.geometry.channels=channels;v.inputChannels=channels;
   v.surveillanceChannels.resize(channels);for(uint32_t i=0;i<channels;++i)v.surveillanceChannels[i]=i;
   v.reference.channels=v.surveillanceChannels;v.delayAxis.resize(1024);v.dopplerAxis.resize(doppler);
@@ -446,22 +446,27 @@ void mappingCases(){
   for(uint32_t i=0;i<doppler;++i)v.dopplerAxis[i]=(int64_t(i)-int64_t(doppler/2))*2.0;
   v.sampleRate=4096*doppler;v.spectrumBins=1+(v.geometry.clutterSamples-1)/1000;v.tracker.cpi=.5;
   return v;};
- auto huge=large(8,1025);validateConfig(huge);
+ // Wide signed minDelay [-65535, 65535] must be admitted cleanly; outside must still reject.
+ {
+  for(int32_t ok:{-65535,-1000,1000,65535}){auto wideDelay=c;wideDelay.detector.minDelay=ok;validateConfig(wideDelay);}
+  for(int32_t bad:{-65536,65536}){auto wideDelay=c;wideDelay.detector.minDelay=bad;reject([&]{validateConfig(wideDelay);},"minDelay outside [-65535,65535] accepted");}
+ }
+ auto huge=large(8,8201);validateConfig(huge);
  reject([&]{makeLayout(huge,4096);},"Oversize shared mapping admitted");
- auto replayMiddle=large(4,1131);validateConfig(replayMiddle);
- reject([&]{makeLayout(replayMiddle,4096);},"Ordinary mapping above 512 MiB admitted");
+ auto replayMiddle=large(4,9125);validateConfig(replayMiddle);
+ reject([&]{makeLayout(replayMiddle,4096);},"Ordinary mapping above 4 GiB admitted");
  blah2::resident_replay::test::enable(replayMiddle);
  for(unsigned i=16;i<=24;++i)replayMiddle.presence|=uint64_t(1)<<i;
  validateConfig(replayMiddle);
  const auto middle=makeLayout(replayMiddle,4096);
  check(middle.bytes>sharedLimit&&middle.bytes<=replaySharedLimit,
-  "Explicit replay mapping did not occupy the admitted 512 MiB--1 GiB interval");
- auto replayOver=large(4,1167);blah2::resident_replay::test::enable(replayOver);
+  "Explicit replay mapping did not occupy the admitted 4 GiB--8 GiB interval");
+ auto replayOver=large(4,9337);blah2::resident_replay::test::enable(replayOver);
  for(unsigned i=16;i<=24;++i)replayOver.presence|=uint64_t(1)<<i;
  check(blah2::resident_replay::requiredBytes(replayOver)<=blah2::resident_replay::byteLimit,
   "Replay-over-limit fixture exceeded the independent snapshot byte limit");
  validateConfig(replayOver);
- reject([&]{makeLayout(replayOver,4096);},"Replay mapping above 1 GiB admitted");
+ reject([&]{makeLayout(replayOver,4096);},"Replay mapping above 8 GiB admitted");
  reject([&]{wire::add(UINT64_MAX,1);},"Addition wrapped");reject([&]{wire::mul(UINT64_MAX,2);},"Multiply wrapped");reject([&]{makeLayout(c,0);},"Zero page size accepted");
 }
 void topologyCases(){

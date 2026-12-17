@@ -2702,6 +2702,15 @@ try
           multiGpuOptions.startupMs=std::max(multiGpuOptions.startupMs,30000u);
           if(!multiConfig.residentMemoryMaximumBytes)
             throw std::invalid_argument("Shared source requires bounded resident memory");
+          uint64_t sharedDeviceMemory=0;
+          try {
+            sharedDeviceMemory=blah2::selectResidentGpuDeviceInfo(
+              blah2::queryGpuDriverStatus(),multiGpuDevice).memoryBytes;
+          } catch (const std::exception&) {
+            sharedDeviceMemory=0;
+          }
+          multiConfig.residentMemoryMaximumBytes=blah2::clampResidentAggregateBytes(
+            multiConfig.residentMemoryMaximumBytes,sharedDeviceMemory);
           multiGpuOptions.allocationLimitBytes=multiConfig.residentMemoryMaximumBytes;
           multiGpuOptions.offlineFixedPublication=bool(fixedSourceEpoch);
           multiSharedSource=blah2::resident::createSharedSource(*multiGpuConfig,multiGpuDevice,multiGpuOptions);

@@ -254,11 +254,14 @@ Map<std::complex<double>> *Ambiguity::process_impl(
   const Complex* rotatedReference, const Complex* filteredSurveillance,
   uint32_t fullSamples, int32_t clutterDelayMin, bool preserveSurveillance)
 {
-  if (!rotatedReference && x.size() < nDopplerBins * nCorr)
+  const uint64_t requiredSamples = uint64_t(nDopplerBins) * uint64_t(nCorr);
+  if (requiredSamples > std::numeric_limits<uint32_t>::max())
+    throw std::overflow_error("Ambiguity sample count exceeds uint32_t");
+  if (!rotatedReference && x.size() < requiredSamples)
     throw std::runtime_error("Reference CPI is shorter than ambiguity input");
 
   // range processing
-  nSamples = nDopplerBins * nCorr;
+  nSamples = uint32_t(requiredSamples);
   if (!filteredSurveillance &&
       (!y || y->sample_view().size() < nSamples))
     throw std::runtime_error("Surveillance CPI is shorter than ambiguity input");
@@ -471,7 +474,7 @@ uint32_t Ambiguity::get_n_samples() const {
 Map<Ambiguity::Complex>* Ambiguity::import_gpu(const std::complex<float>* output) {
   for (uint16_t delay = 0; delay < nDelayBins; ++delay) {
     for (uint16_t d = 0; d < nDopplerBins; ++d)
-      map->data[d][delay] = output[delay * nDopplerBins +
+      map->data[d][delay] = output[size_t(delay) * nDopplerBins +
         (d + nDopplerBins / 2 + 1) % nDopplerBins];
   }
   // O(nDelayBins) DFT-row finiteness BIST: any NaN/Inf in any column cell
