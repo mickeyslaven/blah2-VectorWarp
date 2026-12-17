@@ -1118,11 +1118,37 @@ void overlappedBatchCafResidentParity(Context& device){
  require(std::isfinite(rel)&&rel<1e-4,"overlapped resident GPU CAF disagrees with direct time-domain oracle");
  std::cout<<"PASS overlapped-batch-caf-resident-vulkan range="<<g.range<<" M="<<M<<" H="<<H
   <<" delays="<<delays<<" rel_err="<<rel<<std::endl;
- // Negative regression: device-ingress (unmapped canonical) must refuse filtered/tail readback before dispatch.
+ // Negative regression: device-ingress (unmapped canonical) must refuse filtered/tail readback before dispatch
+ // while remaining usable for an ordinary valid frame afterwards.
  {
   auto sharedCtx=std::make_shared<Context>(device.instance,device.candidate);
   auto devPool=std::make_shared<SharedLanePool>();
   ResidentFramePipeline devPipe(device.instance,device.candidate,cfg,nullptr,sharedCtx,devPool);
+  require(!devPool->canonicals.empty()&&devPool->canonicals.front()&&!devPool->canonicals.front()->mapped,
+   "device-ingress canonical buffer must be allocated unmapped");
+  // Populate device-local canonical IQ deterministically before prepareCaptured (no uninitialized device read).
+  {
+   Buffer staging(*sharedCtx,iq.size()*16,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+   std::memcpy(staging.mapped,iq.data(),iq.size()*16);
+   staging.flush(0,iq.size()*16);
+   VkCommandBuffer cmd=VK_NULL_HANDLE;
+   VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+   ai.commandPool=sharedCtx->pool; ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY; ai.commandBufferCount=1;
+   check(vkAllocateCommandBuffers(sharedCtx->device,&ai,&cmd),"device-ingress test upload alloc");
+   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+   bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+   check(vkBeginCommandBuffer(cmd,&bi),"device-ingress test upload begin");
+   const VkBufferCopy region{0,0,iq.size()*16};
+   vkCmdCopyBuffer(cmd,staging.handle,devPool->canonicals.front()->handle,1,&region);
+   barrier(cmd);
+   check(vkEndCommandBuffer(cmd),"device-ingress test upload end");
+   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&cmd;
+   check(vkResetFences(sharedCtx->device,1,&sharedCtx->fence),"device-ingress test upload reset fence");
+   check(vkQueueSubmit(sharedCtx->queue,1,&si,sharedCtx->fence),"device-ingress test upload submit");
+   check(vkWaitForFences(sharedCtx->device,1,&sharedCtx->fence,VK_TRUE,UINT64_MAX),"device-ingress test upload wait");
+   vkFreeCommandBuffers(sharedCtx->device,sharedCtx->pool,1,&cmd);
+  }
   std::vector<std::complex<double>> dsp(devPipe.spectrumCount());
   std::vector<double> dspDb(devPipe.spectrumCount());
   ReferenceCheckpoint dcp{}; ReferenceOutputs dref{};
@@ -1130,17 +1156,31 @@ void overlappedBatchCafResidentParity(Context& device){
   dref.spectrumDb=dspDb.data(); dref.spectrumDbCount=dspDb.size();
   require(devPipe.prepareCaptured(iq.data(),iq.size(),dref),"device-ingress prepareCaptured failed");
   std::vector<std::complex<double>> tailBuf(n-M*H);
+  std::vector<std::complex<float>> devMaps(gpuMaps.size());
+  std::vector<std::complex<double>> devFused(gpuFused.size());
   for(bool askTail:{false,true}){
    ResidentFrameOutputs bad{};
-   bad.maps=gpuMaps.data(); bad.mapCount=gpuMaps.size();
-   bad.fused=gpuFused.data(); bad.fusedCount=gpuFused.size();
+   bad.maps=devMaps.data(); bad.mapCount=devMaps.size();
+   bad.fused=devFused.data(); bad.fusedCount=devFused.size();
    if(askTail){bad.tail=tailBuf.data(); bad.tailCount=tailBuf.size();}
    else{bad.filtered=filtered.data(); bad.filteredCount=filtered.size();}
    bool refused=false;
    try{devPipe.finishResidentRadar(bad);}
-   catch(const std::invalid_argument&){refused=true;}
-   require(refused,"device-ingress pipeline must refuse unmapped filtered/tail readback before dispatch");
+   catch(const std::invalid_argument& e){
+    refused=std::string(e.what()).find("host-mapped canonical input")!=std::string::npos;
+   }
+   require(refused,"device-ingress pipeline must refuse unmapped filtered/tail readback with specific error");
   }
+  ResidentFrameOutputs ok{};
+  ok.maps=devMaps.data(); ok.mapCount=devMaps.size();
+  ok.fused=devFused.data(); ok.fusedCount=devFused.size();
+  require(devPipe.finishResidentRadar(ok),"device-ingress pipeline must remain usable after refusal");
+  double devErr=0;
+  for(size_t i=0;i<devMaps.size();++i){
+   require(std::isfinite(devMaps[i].real())&&std::isfinite(devMaps[i].imag()),"device-ingress map nonfinite");
+   devErr=std::max(devErr,std::abs(std::complex<double>(devMaps[i])-std::complex<double>(gpuMaps[i])));
+  }
+  require(devErr/maxRef<1e-4,"device-ingress frame output disagreed with host-ingress reference after refusal");
  }
 }
 
