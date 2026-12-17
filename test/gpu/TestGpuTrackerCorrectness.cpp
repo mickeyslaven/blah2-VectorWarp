@@ -1060,6 +1060,66 @@ void strictFinalGate(Context& context){
  d[1]=719;q[3]=1;verify(719); // merge's first failure stays sticky
 }
 
+void overlappedBatchCafResidentParity(Context& device){
+ // End-to-end production ResidentFramePipeline + SharedLanePool::qualifyAmbiguity
+ // on an overlapped geometry (|delayMin| > H and delayMax > H) vs direct time-domain oracle.
+ constexpr uint32_t fs=1000, n=100, M=11, H=9, delays=33, range=45;
+ constexpr int32_t delayMin=-12;
+ ResidentFrameConfig cfg;auto& g=cfg.geometry;g.kind=GpuWorkKind::radar;
+ g.range=range;g.doppler=M;g.delays=delays;g.channels=1;g.delayMin=delayMin;
+ g.clutterSamples=n;g.clutterBins=1;
+ cfg.inputChannels=2;cfg.surveillanceChannels={1};cfg.correlation=H;cfg.sampleRate=fs;
+ cfg.reference.mode=ReferenceMode::capturedDedicated;cfg.reference.referenceChannels={0};
+ cfg.reference.analysisSamples=n;cfg.reference.epoch=1;
+ cfg.stages=residentCapturedSupportedStages;
+ {
+  SharedLanePool pool;
+  pool.getAmbiguity(device,g,H,false);
+ }
+ ResidentFramePipeline pipe(device.instance,device.candidate,cfg);
+ std::vector<std::complex<double>> iq(2*n);
+ for(uint32_t j=0;j<n;++j){
+  iq[j]={std::sin(.17*j+.3),std::cos(.29*j-.5)};
+  iq[n+j]={std::cos(.23*j+.7),std::sin(.31*j-.2)};
+ }
+ const size_t bins=pipe.spectrumCount();
+ ReferenceCheckpoint checkpoint{};
+ std::vector<std::complex<double>> sp(bins); std::vector<double> spDb(bins);
+ ReferenceOutputs refOut{}; refOut.checkpoint=&checkpoint;
+ refOut.spectrum=sp.data(); refOut.spectrumCount=sp.size();
+ refOut.spectrumDb=spDb.data(); refOut.spectrumDbCount=spDb.size();
+ require(pipe.prepareCaptured(iq.data(),iq.size(),refOut),"overlapped resident prepareCaptured failed");
+ std::vector<std::complex<float>> gpuMaps(M*delays);
+ std::vector<std::complex<double>> gpuFused(M*delays), filtered(n);
+ ResidentFrameOutputs out{};
+ out.maps=gpuMaps.data();out.mapCount=gpuMaps.size();
+ out.fused=gpuFused.data();out.fusedCount=gpuFused.size();
+ out.filtered=filtered.data();out.filteredCount=filtered.size();
+ require(pipe.finishResidentRadar(out),"overlapped resident GPU executeRadar failed");
+ const double twoPi=2.0*std::acos(-1.0);
+ double maxErr=0,maxRef=0;
+ for(uint32_t d=0;d<delays;++d){
+  const int32_t lag=delayMin+int32_t(d);
+  std::vector<std::complex<double>> rowCorr(M,{0,0});
+  for(uint32_t b=0;b<M;++b)for(uint32_t r=0;r<H;++r){
+   const int64_t rIdx=int64_t(b*H+r)-lag;
+   if(rIdx>=0&&rIdx<int64_t(M*H))rowCorr[b]+=filtered[b*H+r]*std::conj(iq[size_t(rIdx)]);
+  }
+  for(uint32_t k=0;k<M;++k){
+   std::complex<double> expected{};
+   for(uint32_t b=0;b<M;++b)expected+=rowCorr[b]*std::polar(1.,-twoPi*double((b*k)%M)/double(M));
+   const std::complex<double> actual{gpuMaps[d*M+k].real(),gpuMaps[d*M+k].imag()};
+   require(std::isfinite(actual.real())&&std::isfinite(actual.imag()),"nonfinite GPU overlapped CAF cell");
+   maxErr=std::max(maxErr,std::abs(actual-expected));
+   maxRef=std::max(maxRef,std::abs(expected));
+  }
+ }
+ const double rel=maxErr/maxRef;
+ require(std::isfinite(rel)&&rel<1e-4,"overlapped resident GPU CAF disagrees with direct time-domain oracle");
+ std::cout<<"PASS overlapped-batch-caf-resident-vulkan range="<<g.range<<" M="<<M<<" H="<<H
+  <<" delays="<<delays<<" rel_err="<<rel<<std::endl;
+}
+
 void canonicalWarmupRoute(Context& device){
  using Pipeline=ResidentFramePipeline;
  struct Warmup final:Pipeline::CanonicalProducer {
@@ -1298,7 +1358,7 @@ int main(int argc,char** argv){try{
   candidateMergeParity(context);residentCafHistoryParity(context);residentNativeGuidedParity(context);if(std::string(argv[1])=="--candidate-merge")return 0;
  }
  if(std::string(argv[1])=="--canonical-products"||std::string(argv[1])=="--software"){
-  canonicalProductParity(context);if(std::string(argv[1])=="--canonical-products")return 0;
+  canonicalProductParity(context);overlappedBatchCafResidentParity(context);if(std::string(argv[1])=="--canonical-products")return 0;
  }
  if(std::string(argv[1])=="--policy-parity"||std::string(argv[1])=="--software"){
   for(uint32_t depth:{1u,2u,4u,8u})for(bool adaptive:{false,true})for(uint32_t minimum:{1u,2u})

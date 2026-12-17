@@ -217,8 +217,10 @@ try {
     occupied_bandwidth_hz: rate - 100000, output_sample_rate_hz: rate,
     filter_taps_per_phase: 24, transmitter: config.location.tx}));
   assert.equal(validateConfig(mixed).valid, true, validateConfig(mixed).errors.join('; '));
-  const invalid = clone(mixed); invalid.process.ambiguity.delayMax = 1000;
-  assert.equal(validateConfig(invalid).valid, false, 'reject invalid effective lane correlation geometry');
+  const overlappedMixed = clone(mixed); overlappedMixed.process.ambiguity.delayMax = 1000;
+  assert.equal(validateConfig(overlappedMixed).valid, true, 'overlapped lane correlation geometry admitted');
+  const invalid = clone(mixed); invalid.process.ambiguity.delayMax = 25000;
+  assert.equal(validateConfig(invalid).valid, false, 'reject lane correlation FFT exceeding 65535');
   const description = delaySampleDescription(mixed);
   assert.match(description, /limits scale automatically/);
   assert.match(description, /lane-1: -512–1024 bins/);
@@ -255,17 +257,14 @@ try {
   const nonSmoothResult = validateConfig(nonSmoothLane);
   assert.equal(nonSmoothResult.valid, false, 'non-smooth correlation FFT (>64800 -> >65535) must fail');
 
-  // Negative control 2: per-lane bins >= fft.
-  const binsOverflowLane = clone(narrowMulti);
-  binsOverflowLane.capture.fs = 6144000;
-  binsOverflowLane.process.data.cpi = 0.25;
-  binsOverflowLane.process.delay_reference_sample_rate_hz = 6144000;
-  binsOverflowLane.process.ambiguity = {delayMin: -2000, delayMax: 2100, dopplerMin: -375, dopplerMax: 375};
-  binsOverflowLane.process.detection.minDelay = 0;
-  // samples=1536000, dopplers=189, corr=8126? Let's use smaller corr: doppler -1600..1600 -> 801 bins -> corr=1917 -> required=4017 -> fft=4050, bins=4101 >= 4050!
-  binsOverflowLane.process.ambiguity = {delayMin: -2000, delayMax: 2100, dopplerMin: -1600, dopplerMax: 1600};
-  const binsOverflowResult = validateConfig(binsOverflowLane);
-  assert.equal(binsOverflowResult.valid, false, 'bins >= smooth correlation FFT must fail');
+  // Overlapped wide-Doppler lane (delayMax > correlation) now expands FFT cleanly to avoid aliasing.
+  const overlappedWideLane = clone(narrowMulti);
+  overlappedWideLane.capture.fs = 6144000;
+  overlappedWideLane.process.data.cpi = 0.25;
+  overlappedWideLane.process.delay_reference_sample_rate_hz = 6144000;
+  overlappedWideLane.process.detection.minDelay = 0;
+  overlappedWideLane.process.ambiguity = {delayMin: -2000, delayMax: 2100, dopplerMin: -1600, dopplerMax: 1600};
+  assert.equal(validateConfig(overlappedWideLane).valid, true, 'overlapped lane widens FFT beyond delay bins');
 
   // Negative control 3: per-lane maxAcc * laneCpi * laneCpi > 65535.
   const maxAccLane = clone(narrowMulti);

@@ -61,6 +61,13 @@ const INT32_MAX = 2147483647;
 
 // Match native next_hamming (2-3-5 smooth lengths) up to 65535 without
 // unbounded user-sized iteration.
+function exactDopplerSteps(fMin, fMax, samples, rate) {
+  const span = fMax - fMin;
+  if (!(span > 0) || !(samples > 0) || !(rate > 0)) return 0;
+  return Number.isSafeInteger(span) && Number.isSafeInteger(samples) && Number.isSafeInteger(rate) ?
+    Number((BigInt(span) * BigInt(samples)) / (2n * BigInt(rate))) :
+    Math.max(0, Math.floor((span * samples) / (2 * rate)));
+}
 function nextHamming65535(required) {
   let fft = Infinity;
   for (let a = 1; a <= 65535; a *= 2)
@@ -1309,23 +1316,25 @@ function validateConfig(config, baseline = null, options = {}) {
       errors.push('process.ambiguity.delayMax must be -1 or larger');
     if (cpi !== null && cpiSamples !== null && cpiSamples > 0 &&
         dopplerMin !== null && dopplerMax !== null && dopplerMin < dopplerMax) {
-      const middle = (dopplerMin + dopplerMax) / 2;
       if (dopplerMin + dopplerMax < INT32_MIN || dopplerMin + dopplerMax > INT32_MAX)
         errors.push('process.ambiguity.dopplerMax: combined Doppler limits overflow the processor');
-      const positiveSteps = Math.max(0,
-        Math.floor((dopplerMax - middle) * (cpiSamples / sampleRate)));
+      const positiveSteps = exactDopplerSteps(dopplerMin, dopplerMax, cpiSamples, sampleRate);
       const dopplerBins = 1 + 2 * positiveSteps;
       ambiguityDopplerBins = dopplerBins;
       if (dopplerBins > cpiSamples || dopplerBins > 65535)
         errors.push('process.ambiguity.dopplerMax: Doppler span creates too many bins for this CPI');
       else {
         const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-        if (delayMin !== null && delayMax !== null &&
-            (delayMin <= -correlationSamples || delayMax >= correlationSamples))
-          errors.push(`process.ambiguity.delayMax: delay limits must be within ${1 - correlationSamples} to ${correlationSamples - 1} samples; reduce the delay range or narrow the Doppler span`);
-        ambiguityCpi = correlationSamples * dopplerBins / sampleRate;
-        const required = correlationSamples + Math.max(Math.abs(delayMin || 0), Math.abs(delayMax || 0));
-        const fft = nextHamming65535(required);
+        const total = correlationSamples * dopplerBins;
+        const negLag = delayMin !== null && delayMin < 0 ? -delayMin : 0;
+        const posLag = delayMax !== null && delayMax > 0 ? delayMax : 0;
+        if (delayMin !== null && delayMax !== null && (negLag >= total || posLag >= total))
+          errors.push(`process.ambiguity.delayMax: delay limits must fit within ${total - 1} CPI samples`);
+        ambiguityCpi = total / sampleRate;
+        const ov = delayMin !== null && delayMax !== null &&
+          (delayMin <= -correlationSamples || delayMax >= correlationSamples);
+        const required = correlationSamples + (ov ? negLag + posLag : Math.max(negLag, posLag));
+        const fft = nextHamming65535(required + 1);
         if (!Number.isFinite(fft))
           errors.push('process.ambiguity.dopplerMax: widen the Doppler span; correlation FFT exceeds the processor limit');
         if (delayBins !== null && delayBins >= fft)
@@ -2033,21 +2042,22 @@ function validateConfig(config, baseline = null, options = {}) {
         const effective = effectiveDelayConfig(root, rate, {scaleNeighborhoods: true}).process;
         const a = effective.ambiguity, d = effective.detection, c = effective.clutter;
         const samples = Math.round(cpi * rate), bins = a.delayMax - a.delayMin + 1;
-        const middle = (a.dopplerMin + a.dopplerMax) / 2;
-        const dopplers = 1 + 2 * Math.max(0, Math.floor((a.dopplerMax - middle) * (samples / rate)));
+        const dopplers = 1 + 2 * exactDopplerSteps(a.dopplerMin, a.dopplerMax, samples, rate);
         const budgetError = temporalBudgetError(dopplers, bins, d);
         if (budgetError) errors.push(`process.multi_illuminator.${lane.id}: ${budgetError}`);
         const correlation = Math.floor(samples / dopplers);
-        const laneCpi = correlation * dopplers / rate;
+        const total = correlation * dopplers, laneCpi = total / rate;
+        const negLag = a.delayMin < 0 ? -a.delayMin : 0, posLag = a.delayMax > 0 ? a.delayMax : 0;
+        const ov = a.delayMin <= -correlation || a.delayMax >= correlation;
         const fft = Number.isInteger(a.delayMin) && Number.isInteger(a.delayMax) ?
-          nextHamming65535(correlation + Math.max(Math.abs(a.delayMin), Math.abs(a.delayMax))) : Infinity;
+          nextHamming65535(correlation + (ov ? negLag + posLag : Math.max(negLag, posLag)) + 1) : Infinity;
         const cmin = c.followAmbiguity ? a.delayMin : c.delayMin;
         const cmax = c.followAmbiguity ? a.delayMax + 1 : c.delayMax;
         if (a.dopplerMin + a.dopplerMax < INT32_MIN || a.dopplerMin + a.dopplerMax > INT32_MAX ||
             !Number.isSafeInteger(samples) || samples < 2000 || samples > INT32_MAX ||
             !Number.isInteger(dopplers) || dopplers < 1 || dopplers > samples || dopplers > 65535 ||
             bins < 2 || bins > 65534 || a.delayMin > 1 || a.delayMax < -1 ||
-            a.delayMin <= -correlation || a.delayMax >= correlation ||
+            negLag >= total || posLag >= total ||
             !Number.isFinite(fft) || bins >= fft ||
             d.minDelay < a.delayMin || d.minDelay > a.delayMax || 2 * d.nGuard + 2 >= bins ||
             (Number.isFinite(d.minDoppler) &&

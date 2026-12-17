@@ -29,6 +29,7 @@ public:
     const Complex* filteredY = nullptr;
     uint32_t fullSamples = 0;
     int32_t rotation = 0;
+    uint32_t totalSamples = 0;
   };
 private:
   const uint32_t fftLength_;
@@ -43,15 +44,20 @@ private:
   bool pending_ = false, busy_ = false, done_ = false, stopping_ = false;
 
   void execute(const Job& job) {
+    const int64_t delayMax = int64_t(job.delayMin) + job.delays - 1;
+    const uint32_t negLag = job.delayMin < 0 ? uint32_t(-int64_t(job.delayMin)) : 0u;
+    const uint32_t posLag = delayMax > 0 ? uint32_t(delayMax) : 0u;
+    const bool overlapped = job.delayMin <= -int64_t(job.corr) || delayMax >= int64_t(job.corr);
+    const uint64_t total = job.totalSamples ? uint64_t(job.totalSamples) : uint64_t(job.last) * job.corr;
     if (!job.rows || job.fft != fftLength_ ||
         !job.corr || !job.delays ||
         job.first >= job.last || job.corr > job.fft || !job.fs ||
-        job.delayMin <= -int64_t(job.fft) ||
-        int64_t(job.delayMin)+job.delays-1 >= job.fft ||
-        (!job.rotatedX && job.last * uint64_t(job.corr) > job.x.size()) ||
+        job.delayMin <= -int64_t(job.fft) || delayMax >= int64_t(job.fft) ||
+        uint64_t(job.corr) + (overlapped ? negLag + posLag : std::max(negLag, posLag)) > job.fft ||
+        total < uint64_t(job.last) * job.corr ||
+        (!job.rotatedX && total > job.x.size()) ||
         (!job.filteredY && job.last * uint64_t(job.corr) > job.y.size()) ||
-        ((job.rotatedX || job.filteredY) &&
-          (!job.fullSamples || job.last * uint64_t(job.corr) > job.fullSamples)) ||
+        ((job.rotatedX || job.filteredY) && (!job.fullSamples || total > job.fullSamples)) ||
         job.last * uint64_t(job.delays) > job.rows->size())
       throw std::invalid_argument("Invalid ambiguity range-row job");
     const bool hasDopplerShift = job.dopplerMiddle != 0;
@@ -59,33 +65,51 @@ private:
     const Complex dopplerRotStep = hasDopplerShift ? std::polar(1.0, dopplerStep) : Complex{1.0, 0.0};
     const bool pow2Fft = (job.fft & (job.fft - 1)) == 0;
     const double invFft = 1.0 / double(job.fft);
+    const auto refAt = [&](uint64_t idx) -> Complex {
+      Complex v = job.rotatedX ? job.rotatedX[uint32_t(
+        ((int64_t(idx) + job.rotation) % int64_t(job.fullSamples) + int64_t(job.fullSamples)) % int64_t(job.fullSamples))] : job.x[idx];
+      return hasDopplerShift ? blah2::math::cmul(v, std::polar(1.0, dopplerStep * double(idx))) : v;
+    };
     for (uint32_t row = job.first; row < job.last; ++row) {
       const uint64_t base = uint64_t(row) * job.corr;
-      uint32_t rotatedIndex = 0;
-      if (job.rotatedX) {
-        const int64_t at = (int64_t(base) + job.rotation) % job.fullSamples;
-        rotatedIndex = uint32_t(at < 0 ? at + job.fullSamples : at);
-      }
-      if (!hasDopplerShift) {
-        for (uint32_t j = 0; j < job.corr; ++j) {
-          input_[j] = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
-          if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
+      if (overlapped) {
+        for (uint32_t j = 0; j < job.corr; ++j)
           input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+        std::fill(input_.begin()+job.fft+job.corr, input_.end(), Complex{});
+        for (uint32_t u = 0; u < job.corr + negLag; ++u)
+          input_[u] = base + u < total ? refAt(base + u) : Complex{};
+        std::fill(input_.begin()+job.corr+negLag, input_.begin()+job.fft-posLag, Complex{});
+        for (uint32_t u = job.fft - posLag; u < job.fft; ++u) {
+          const uint64_t d = job.fft - u;
+          input_[u] = base >= d ? refAt(base - d) : Complex{};
         }
       } else {
-        Complex osc = std::polar(1.0, dopplerStep * static_cast<double>(base));
-        for (uint32_t j = 0; j < job.corr; ++j) {
-          if (j && (j & 4095u) == 0u)
-            osc = std::polar(1.0, dopplerStep * static_cast<double>(base + j));
-          const Complex ref = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
-          if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
-          input_[j] = blah2::math::cmul(ref, osc);
-          osc = blah2::math::cmul(osc, dopplerRotStep);
-          input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+        uint32_t rotatedIndex = 0;
+        if (job.rotatedX) {
+          const int64_t at = (int64_t(base) + job.rotation) % job.fullSamples;
+          rotatedIndex = uint32_t(at < 0 ? at + job.fullSamples : at);
         }
+        if (!hasDopplerShift) {
+          for (uint32_t j = 0; j < job.corr; ++j) {
+            input_[j] = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
+            if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
+            input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+          }
+        } else {
+          Complex osc = std::polar(1.0, dopplerStep * static_cast<double>(base));
+          for (uint32_t j = 0; j < job.corr; ++j) {
+            if (j && (j & 4095u) == 0u)
+              osc = std::polar(1.0, dopplerStep * static_cast<double>(base + j));
+            const Complex ref = job.rotatedX ? job.rotatedX[rotatedIndex] : job.x[base+j];
+            if (job.rotatedX && ++rotatedIndex == job.fullSamples) rotatedIndex = 0;
+            input_[j] = blah2::math::cmul(ref, osc);
+            osc = blah2::math::cmul(osc, dopplerRotStep);
+            input_[job.fft+j] = job.filteredY ? job.filteredY[base+j] : job.y[base+j];
+          }
+        }
+        std::fill(input_.begin()+job.corr, input_.begin()+job.fft, Complex{});
+        std::fill(input_.begin()+job.fft+job.corr, input_.end(), Complex{});
       }
-      std::fill(input_.begin()+job.corr, input_.begin()+job.fft, Complex{});
-      std::fill(input_.begin()+job.fft+job.corr, input_.end(), Complex{});
       fftw_execute(forward_);
       if (pow2Fft) {
         for (uint32_t j = 0; j < job.fft; ++j)

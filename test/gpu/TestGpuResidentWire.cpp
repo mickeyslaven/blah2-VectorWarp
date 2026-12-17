@@ -1097,6 +1097,30 @@ void extensionTrailerCases(){
  const auto noDeltaViews=views(autoMap,autoGuard,autoP);
  check(noDeltaViews.clutterGuardUsedRaw&&!noDeltaViews.clutterGuardDeltaValid,
   "ATSC auto clutter guard valid usedRaw without delta failed");
+ // Overlapped batch-CAF wire contract: H=10, M=25, delayMin=-4, delayMax=20 -> range=nextSmooth(35)=36.
+ auto ov=config();
+ ov.geometry.doppler=25;ov.geometry.clutterSamples=250;ov.correlation=10;ov.reference.analysisSamples=250;
+ const uint32_t ovDec=uint32_t(std::min<double>(250,std::max(1.0,std::ceil(ov.reference.bandwidthHz/(ov.sampleRate/250.0)))));
+ ov.spectrumBins=1+(250-1)/ovDec;
+ ov.geometry.delayMin=-4;ov.geometry.delays=25;ov.geometry.range=36;
+ ov.delayAxis.resize(25);for(int i=0;i<25;++i)ov.delayAxis[i]=-4+i;
+ const double ovCpi=(double(ov.correlation)*ov.geometry.doppler)/ov.sampleRate;
+ ov.dopplerAxis.resize(25);
+ for(uint32_t i=0;i<25;++i){const int64_t rel=int64_t(i)-12;ov.dopplerAxis[i]=rel<0?-double(-rel)/ovCpi:double(rel)/ovCpi;}
+ ov.tracker.cpi=ovCpi;
+ validateConfig(ov);
+ const auto ovEncoded=encodeConfig(ov);
+ const ConstBytes ovDel{reinterpret_cast<const uint8_t*>(ov.delayAxis.data()),ov.delayAxis.size()*sizeof(int32_t)};
+ const ConstBytes ovDop{reinterpret_cast<const uint8_t*>(ov.dopplerAxis.data()),ov.dopplerAxis.size()*sizeof(double)};
+ const auto ovDecoded=decodeConfig(bytes(ovEncoded),ovDel,ovDop);
+ check(ovDecoded.geometry.range==36&&ovDecoded.correlation==10&&ovDecoded.geometry.delays==25,
+  "Overlapped batch-CAF resident config did not round trip");
+ auto ovBadRange=ov;ovBadRange.geometry.range=32;
+ reject([&]{validateConfig(ovBadRange);},"Under-sized overlapped range FFT accepted");
+ auto ovBadDelay=ov;ovBadDelay.geometry.delays=255;ovBadDelay.delayAxis.resize(255);
+ for(int i=0;i<255;++i)ovBadDelay.delayAxis[i]=-4+i;
+ ovBadDelay.geometry.range=270;
+ reject([&]{validateConfig(ovBadDelay);},"Delay >= CPI length accepted on overlapped resident config");
 }
 }
 int main()try{packetCases();trackerDiagnosticsCases();temporalProofCases();configCases();mappingCases();topologyCases();selectedOutputCases();outputCases();fixedPublicationCases();fullSubmissionCoverage();extensionTrailerCases();std::cout<<"COMPLETE resident-wire CPU-only checks="<<checked<<" rejected="<<rejected<<" gpu_execution=0\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL resident-wire: "<<e.what()<<'\n';return 1;}

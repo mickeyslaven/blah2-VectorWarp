@@ -127,7 +127,15 @@ void testClutterHostWork() {
       return processClutterFrame();
     }
   };
-  const blah2::GpuGeometry geometry{8, 4, 3, 1, 0, 32, 1, 0};
+  {
+    bool rejected = false;
+    try {
+      const blah2::GpuGeometry undersized{8, 3, 3, 1, -1, 0, 0, 0};
+      blah2::Acceleration bad("cpu", undersized, 8, 64, 0, "auto");
+    } catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected, "Undersized non-overlapped Acceleration FFT must be rejected");
+  }
+  const blah2::GpuGeometry geometry{12, 4, 3, 1, 0, 32, 1, 0};
   for (const std::string fault : {"", "cpu", "legacy", "before-host", "clutter-reject",
       "clutter-throw", "host-throw"}) {
     auto state = std::make_shared<State>(); state->fault = fault;
@@ -513,7 +521,7 @@ int main(int argc, char**) {
       try {
         blah2::Acceleration invalid(mode, {400, 2401, 256, 1, -10}, 199, 2400000, 0);
       } catch (const std::invalid_argument& error) {
-        rejected = std::string(error.what()).find("Delay limits exceed the correlation block") != std::string::npos;
+        rejected = std::string(error.what()).find("Delay limits exceed the correlation FFT or CPI length") != std::string::npos;
       }
       check(rejected, "Acceleration accepted a signed delay outside its correlation block");
     }

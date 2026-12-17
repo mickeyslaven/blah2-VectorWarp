@@ -1072,19 +1072,26 @@ wide.process.ambiguity.delayMin = -2;
 wide.process.ambiguity.delayMax = 20;
 const wideResult = validateConfig(wide);
 assert.equal(wideResult.valid, true, `Independent Doppler buffer: ${wideResult.errors.join('; ')}`);
-for (const [minimum, maximum, valid] of [[-198, 198, true], [-199, 198, false],
-  [-198, 199, false], [-10, 245, false]]) {
+for (const [minimum, maximum, valid] of [[-198, 198, true], [-199, 198, true],
+  [-198, 199, true], [-10, 245, true]]) {
   const boundary = clone(fiveChannel);
   boundary.capture.fs = 2400000;
-  // This test's signed-lag limits are native 2.4 MHz samples, not the
-  // independently configured physical coordinates of a fresh profile.
   boundary.process.delay_reference_sample_rate_hz = boundary.capture.fs;
   boundary.process.data.cpi = .2;
   Object.assign(boundary.process.ambiguity, {delayMin: minimum, delayMax: maximum,
     dopplerMin: -6000, dopplerMax: 6000});
   const result = validateConfig(boundary);
   assert.equal(result.valid, valid, `Signed lag ${minimum}..${maximum}: ${result.errors.join('; ')}`);
-  if (!valid) assert(result.errors.some(error => error.includes('delay limits must be within -198 to 198')));
+}
+// 135 km (1080 bins @ 2.4 MHz) at ±2,400 Hz and ±5,000 Hz succeeds via overlapped batch-CAF.
+for (const span of [2400, 5000]) {
+  const wide135 = clone(fiveChannel);
+  wide135.capture.fs = 2400000;
+  wide135.process.delay_reference_sample_rate_hz = 2400000;
+  wide135.process.data.cpi = 0.5;
+  Object.assign(wide135.process.ambiguity, {delayMin: -10, delayMax: 1080, dopplerMin: -span, dopplerMax: span});
+  const res = validateConfig(wide135);
+  assert.equal(res.valid, true, `135 km ±${span} Hz: ${res.errors.join('; ')}`);
 }
 const guardZero = clone(fiveChannel);
 guardZero.process.detection.nGuard = 0;

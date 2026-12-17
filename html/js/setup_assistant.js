@@ -60,15 +60,22 @@
     if (!(refRate > 0)) return {valid: false, rate, localRef: refRate, dopplerBins: 0,
       correlationSamples: 0, maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
     const cpiSamples = Math.round(cpiSeconds * rate);
-    const positiveSteps = Math.max(0, Math.floor(dopplerMax * (cpiSamples / rate)));
+    const positiveSteps = Number.isSafeInteger(dopplerMax) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(rate) ?
+      Number((BigInt(dopplerMax) * BigInt(cpiSamples)) / BigInt(rate)) :
+      Math.max(0, Math.floor((dopplerMax * cpiSamples) / rate));
     const dopplerBins = 1 + 2 * positiveSteps;
     if (cpiSamples < 2000 || dopplerBins > cpiSamples || dopplerBins > 65535)
       return {valid: false, rate, localRef: refRate, dopplerBins, correlationSamples: 0,
         maxEffectiveDelayBins: 0, maxDelayBins: 0, minDelaySpan: 2};
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    const maxEffectiveDelayBins = Math.max(0, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+    const totalSamples = correlationSamples * dopplerBins;
     const scaleBin = (bin, up) => refRate === rate ? bin :
       configProfiles.scaleDelayBin(bin, rate, refRate, up);
+    const rawDelayMin = Number(config.process?.ambiguity?.delayMin ?? 0);
+    const effNegLag = Number.isFinite(rawDelayMin) && rawDelayMin < 0 ?
+      Math.max(0, -scaleBin(rawDelayMin, false)) : 0;
+    const maxEffectiveDelayBins = Math.max(0, Math.min(
+      totalSamples - 1, 64799 - correlationSamples - effNegLag, 65533 - effNegLag));
     let maxDelayBins = refRate === rate ? maxEffectiveDelayBins :
       Math.max(0, Math.floor(maxEffectiveDelayBins * refRate / rate));
     while (maxDelayBins > 0 && scaleBin(maxDelayBins, true) > maxEffectiveDelayBins) maxDelayBins -= 1;
@@ -202,7 +209,7 @@
     return {cpi, rangeKm, speedMps};
   }
 
-  function rateAmbiguityNeedsAdaptation(config, rate, scaleNeighborhoods) {
+  function rateAmbiguityNeedsAdaptation(config, rate, scaleNeighborhoods, includeDetection = true) {
     const cpi = Number(config.process?.data?.cpi);
     if (!(rate > 0) || !(cpi > 0)) return false;
     let effective = config.process;
@@ -217,37 +224,73 @@
     const dMin = Number(effective.ambiguity?.delayMin), dMax = Number(effective.ambiguity?.delayMax);
     const fMin = Number(effective.ambiguity?.dopplerMin), fMax = Number(effective.ambiguity?.dopplerMax);
     if (!finite(dMin) || !finite(dMax) || !finite(fMin) || !finite(fMax) || dMin >= dMax || fMin >= fMax) return true;
-    const middle = (fMin + fMax) / 2;
-    const positiveSteps = Math.max(0, Math.floor((fMax - middle) * (cpiSamples / rate)));
+    const span = fMax - fMin;
+    const positiveSteps = Number.isSafeInteger(span) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(rate) ?
+      Number((BigInt(span) * BigInt(cpiSamples)) / (2n * BigInt(rate))) :
+      Math.max(0, Math.floor((span * cpiSamples) / (2 * rate)));
     const dopplerBins = 1 + 2 * positiveSteps;
     if (dopplerBins > cpiSamples || dopplerBins > 65535) return true;
     const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-    if (dMin <= -correlationSamples || dMax >= correlationSamples) return true;
+    const totalSamples = correlationSamples * dopplerBins;
+    const negLag = dMin < 0 ? -dMin : 0, posLag = dMax > 0 ? dMax : 0;
+    if (negLag >= totalSamples || posLag >= totalSamples) return true;
     const delayBins = dMax - dMin + 1;
     if (delayBins < 2 || delayBins > 65534) return true;
-    const required = correlationSamples + Math.max(Math.abs(dMin), Math.abs(dMax));
-    if (required > 64800 || delayBins >= 64800) return true;
+    const ov = dMin <= -correlationSamples || dMax >= correlationSamples;
+    const required = correlationSamples + (ov ? negLag + posLag : Math.max(negLag, posLag));
+    let fft = Infinity;
+    for (let a = 1; a <= 65535; a *= 2)
+      for (let b = a; b <= 65535; b *= 3)
+        for (let n = b; n <= 65535; n *= 5)
+          if (n > required) fft = Math.min(fft, n);
+    if (!Number.isFinite(fft) || delayBins >= fft) return true;
     const nGuard = Number(effective.detection?.nGuard ?? 0);
     if (Number.isInteger(nGuard) && 2 * nGuard + 2 >= delayBins) return true;
-    const minDelay = Number(effective.detection?.minDelay);
-    if (finite(minDelay) && (minDelay < dMin || minDelay > dMax)) return true;
-    const minDoppler = Number(effective.detection?.minDoppler);
-    if (finite(minDoppler) && minDoppler > Math.max(Math.abs(fMin), Math.abs(fMax))) return true;
+    if (includeDetection) {
+      const minDelay = Number(effective.detection?.minDelay);
+      if (finite(minDelay) && (minDelay < dMin || minDelay > dMax)) return true;
+      const minDoppler = Number(effective.detection?.minDoppler);
+      if (finite(minDoppler) && minDoppler > Math.max(Math.abs(fMin), Math.abs(fMax))) return true;
+    }
     return false;
   }
 
-  function ambiguityNeedsAdaptation(config) {
+  function ambiguityNeedsAdaptation(config, includeDetection = true) {
     const fs = Number(config.capture?.fs), cpi = Number(config.process?.data?.cpi);
     const amb = config.process?.ambiguity;
     if (!(fs > 0) || !(cpi > 0) || !amb) return false;
     const multi = config.process?.multi_illuminator?.enabled === true;
-    if (rateAmbiguityNeedsAdaptation(config, fs, !multi)) return true;
-    return enabledLaneRates(config).some(rate => rateAmbiguityNeedsAdaptation(config, rate, true));
+    if (rateAmbiguityNeedsAdaptation(config, fs, !multi, includeDetection)) return true;
+    return enabledLaneRates(config).some(rate => rateAmbiguityNeedsAdaptation(config, rate, true, includeDetection));
   }
 
   function adaptProvisionalAmbiguity(config, api) {
     const fs = Number(config.capture?.fs);
     if (!(fs > 0) || !config.process?.ambiguity) return;
+    const repairAuxBounds = (dMin, dMax, maxDoppler) => {
+      if (config.process.detection) {
+        const md = Number(config.process.detection.minDelay ?? 0);
+        if (md < dMin || md > dMax)
+          api.set(['process', 'detection', 'minDelay'], Math.max(dMin, Math.min(dMax, md)));
+        const mf = Number(config.process.detection.minDoppler ?? 0);
+        if (mf > maxDoppler) api.set(['process', 'detection', 'minDoppler'], maxDoppler);
+      }
+      if (config.process.clutter && config.process.clutter.followAmbiguity === false) {
+        const cMin = Number(config.process.clutter.delayMin ?? 0);
+        const cMax = Number(config.process.clutter.delayMax ?? 0);
+        if (cMin < dMin || cMax > dMax + 1 || cMin >= cMax) {
+          api.set(['process', 'clutter', 'delayMin'], dMin);
+          api.set(['process', 'clutter', 'delayMax'], dMax + 1);
+        }
+      }
+    };
+    if (!ambiguityNeedsAdaptation(config, false)) {
+      const curMin = Number(config.process.ambiguity.delayMin), curMax = Number(config.process.ambiguity.delayMax);
+      const maxDop = Math.max(Math.abs(Number(config.process.ambiguity.dopplerMin) || 0),
+        Math.abs(Number(config.process.ambiguity.dopplerMax) || 0));
+      repairAuxBounds(curMin, curMax, maxDop);
+      return;
+    }
     const multi = config.process?.multi_illuminator?.enabled === true;
     const rateEntries = [{rate: fs, scaleNeighborhoods: !multi},
       ...enabledLaneRates(config).map(rate => ({rate, scaleNeighborhoods: true}))];
@@ -287,11 +330,20 @@
       Number(config.process.delay_reference_sample_rate_hz) : null;
     const minMaxRaw = () => rateEntries.reduce((limit, entry) => {
       const cpiSamples = Math.round(cpi * entry.rate);
-      const positiveSteps = Math.max(0, Math.floor(nextDoppler * (cpiSamples / entry.rate)));
+      const positiveSteps = Number.isSafeInteger(nextDoppler) && Number.isSafeInteger(cpiSamples) && Number.isSafeInteger(entry.rate) ?
+        Number((BigInt(nextDoppler) * BigInt(cpiSamples)) / BigInt(entry.rate)) :
+        Math.max(0, Math.floor((nextDoppler * cpiSamples) / entry.rate));
       const dopplerBins = 1 + 2 * positiveSteps;
       const correlationSamples = Math.floor(cpiSamples / dopplerBins);
-      const maxDelay = Math.max(2 * nGuard + 4, Math.min(correlationSamples - 1, 64800 - correlationSamples, 65533));
+      const totalSamples = correlationSamples * dopplerBins;
       const localRef = refRate ?? entry.rate;
+      const curMinRaw = Number(config.process.ambiguity.delayMin ?? 0);
+      const effNeg = Number.isFinite(curMinRaw) && curMinRaw < 0 ?
+        Math.max(0, -(localRef === entry.rate ? curMinRaw : configProfiles.scaleDelayBin(curMinRaw, entry.rate, localRef, false))) : 0;
+      const nonOverlapMax = effNeg < correlationSamples && effNeg <= 64799 - correlationSamples ?
+        Math.min(correlationSamples - 1, 64799 - correlationSamples, 65533 - effNeg) : -1;
+      const overlapMax = Math.min(totalSamples - 1, 64799 - correlationSamples - effNeg, 65533 - effNeg);
+      const maxDelay = Math.max(2 * nGuard + 4, Math.max(nonOverlapMax, overlapMax));
       const effGuard = entry.scaleNeighborhoods && localRef !== entry.rate ?
         Math.ceil(nGuard * entry.rate / localRef) : nGuard;
       const minSpanRaw = localRef === entry.rate ? (2 * effGuard + 4) :
@@ -317,21 +369,7 @@
     api.set(['process', 'ambiguity', 'delayMax'], nextDelayMax);
     api.set(['process', 'ambiguity', 'dopplerMin'], -nextDoppler);
     api.set(['process', 'ambiguity', 'dopplerMax'], nextDoppler);
-    if (config.process.detection) {
-      const md = Number(config.process.detection.minDelay ?? 0);
-      if (md < nextDelayMin || md > nextDelayMax)
-        api.set(['process', 'detection', 'minDelay'], Math.max(nextDelayMin, Math.min(nextDelayMax, md)));
-      const mf = Number(config.process.detection.minDoppler ?? 0);
-      if (mf > nextDoppler) api.set(['process', 'detection', 'minDoppler'], nextDoppler);
-    }
-    if (config.process.clutter && config.process.clutter.followAmbiguity === false) {
-      const cMin = Number(config.process.clutter.delayMin ?? 0);
-      const cMax = Number(config.process.clutter.delayMax ?? 0);
-      if (cMin < nextDelayMin || cMax > nextDelayMax + 1 || cMin >= cMax) {
-        api.set(['process', 'clutter', 'delayMin'], nextDelayMin);
-        api.set(['process', 'clutter', 'delayMax'], nextDelayMax + 1);
-      }
-    }
+    repairAuxBounds(nextDelayMin, nextDelayMax, nextDoppler);
   }
 
   function receiverTransitionConflicts(config) {
@@ -972,5 +1010,5 @@
     gpuActive, receiverHardwareReady, wizardChecks};
   if (typeof module !== 'undefined' && module.exports)
     module.exports = {render, recordingEstimate, searchWindow, searchWindowLimits, gpuActive,
-      receiverHardwareReady, wizardChecks};
+      receiverHardwareReady, wizardChecks, ambiguityNeedsAdaptation};
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -210,9 +210,16 @@ def main():
                         eventually(receiving, 'process resume did not restore frames')
                         assert pids() == owned, 'pause/resume unexpectedly replaced processes'
                         samples, sample_times, frame_updates, last_frame = [], [], 0, None
+                        full_warmup = args.endurance_seconds >= 360
                         started = time.monotonic()
                         deadline = started + args.endurance_seconds
-                        while time.monotonic() < deadline:
+                        max_deadline = deadline + (30 if full_warmup else 0)
+                        next_tick = started
+                        steady_count = 0
+                        while True:
+                            now = time.monotonic()
+                            if now >= deadline and (not full_warmup or steady_count >= 40 or now >= max_deadline):
+                                break
                             status = request('/api/system/status')
                             assert status['radar'] == 'receiving', 'replay stalled during endurance'
                             assert pids() == owned and supervisor.poll() is None
@@ -221,17 +228,28 @@ def main():
                             last_frame = frame
                             samples.append([int(subprocess.check_output(
                                 ['ps', '-p', str(pid), '-o', 'rss='], text=True).strip()) for pid in owned])
-                            sample_times.append(time.monotonic() - started)
-                            time.sleep(1)
+                            elapsed = time.monotonic() - started
+                            sample_times.append(elapsed)
+                            if full_warmup and elapsed >= 300:
+                                steady_count += 1
+                            after = time.monotonic()
+                            next_tick += 1.0
+                            if next_tick <= after:
+                                next_tick = after + 1.0 - ((after - started) % 1.0)
+                            target_end = deadline if (not full_warmup or steady_count >= 40) else max_deadline
+                            if after < target_end:
+                                time.sleep(max(0.0, min(next_tick, target_end) - after))
+                        max_gap = max((b - a for a, b in zip(sample_times, sample_times[1:])), default=0.0)
                         assert frame_updates >= args.endurance_seconds * .8, 'too few fresh frames'
                         # The required five-minute detection window fills during
                         # startup. Compare steady-state medians after that full
                         # warmup; startup-to-final RSS confounds retained history
                         # with a leak, and a single endpoint confounds V8 GC.
-                        full_warmup = args.endurance_seconds >= 360
                         steady = [sample for elapsed, sample in zip(sample_times, samples) if elapsed >= 300] if full_warmup else []
                         if full_warmup:
-                            assert len(steady) >= 40, 'insufficient post-history-warmup memory samples'
+                            assert len(steady) >= 40, (
+                                f'insufficient post-history-warmup memory samples: '
+                                f'steady={len(steady)} total={len(samples)} maxGap={max_gap:.2f}s')
                             initial = [statistics.median(row[i] for row in steady[:20]) for i in (0, 1)]
                             final = [statistics.median(row[i] for row in steady[-20:]) for i in (0, 1)]
                         else:
@@ -243,6 +261,7 @@ def main():
                             'rssKiBPeak': [max(row[i] for row in samples) for i in (0, 1)],
                             'rssKiBAt30Samples': samples[::30],
                             'memoryWarmupSeconds': 300 if full_warmup else 0, 'steadyStateSamples': len(steady),
+                            'sampleCount': len(samples), 'maxSampleGapSeconds': round(max_gap, 3),
                             'rssKiBSteadyInitialMedian': initial, 'rssKiBSteadyFinalMedian': final,
                             'crashRecovery': ['api', 'processor'], 'processPauseResume': True,
                             'physicalSleepWake': False}), flush=True)

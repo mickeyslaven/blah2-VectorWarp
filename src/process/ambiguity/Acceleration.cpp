@@ -31,10 +31,14 @@ Acceleration::Acceleration(std::string mode, GpuGeometry geometry,
     throw std::invalid_argument("Acceleration must be auto, cpu or gpu");
   if (correlation > geometry.range)
     throw std::invalid_argument("Correlation input exceeds the GPU FFT length");
-  if (!correlation || !geometry.delays ||
-      geometry.delayMin <= -static_cast<int64_t>(correlation) ||
-      static_cast<int64_t>(geometry.delayMin) + geometry.delays - 1 >= correlation)
-    throw std::invalid_argument("Delay limits exceed the correlation block; reduce the delay range or narrow the Doppler span");
+  const int64_t delayMax = static_cast<int64_t>(geometry.delayMin) + geometry.delays - 1;
+  const uint64_t negLag = geometry.delayMin < 0 ? uint64_t(-int64_t(geometry.delayMin)) : 0;
+  const uint64_t posLag = delayMax > 0 ? uint64_t(delayMax) : 0;
+  const uint64_t total = uint64_t(std::max<uint32_t>(1u, geometry.doppler)) * correlation;
+  const bool overlapped = geometry.delayMin <= -int64_t(correlation) || delayMax >= int64_t(correlation);
+  const uint64_t required = uint64_t(correlation) + (overlapped ? negLag + posLag : std::max(negLag, posLag));
+  if (!correlation || !geometry.delays || negLag >= total || posLag >= total || required > geometry.range)
+    throw std::invalid_argument("Delay limits exceed the correlation FFT or CPI length; reduce the delay range");
   status_.requested = mode;
   clutterStatus_.requested = mode;
   if (!geometry_.clutterSamples) {
@@ -656,6 +660,32 @@ void Acceleration::processInput(
     // the host-to-GPU critical path without changing sample order or values.
     const auto pack = [&](size_t job) {
       if (job == 0) {
+        const int64_t delayMax = int64_t(geometry_.delayMin) + geometry_.delays - 1;
+        const uint32_t negLag = geometry_.delayMin < 0 ? uint32_t(-int64_t(geometry_.delayMin)) : 0u;
+        const uint32_t posLag = delayMax > 0 ? uint32_t(delayMax) : 0u;
+        const bool overlapped = geometry_.delayMin <= -int64_t(correlation_) || delayMax >= int64_t(correlation_);
+        if (overlapped) {
+          const auto refAt = [&](size_t idx) -> std::complex<float> {
+            auto value = borrowed ? borrowedReference[uint32_t(
+              ((int64_t(idx) + borrowedRotation) % int64_t(borrowedSamples) + int64_t(borrowedSamples)) % int64_t(borrowedSamples))] :
+              reference[idx];
+            if (middle_ != 0)
+              value *= std::polar(1.0, 2 * std::acos(-1.0) * middle_ * idx / sampleRate_);
+            return std::complex<float>(value);
+          };
+          for (uint32_t d = 0; d < geometry_.doppler; ++d) {
+            const size_t offset = size_t(d) * geometry_.range, base = size_t(d) * correlation_;
+            for (uint32_t u = 0; u < correlation_ + negLag; ++u)
+              referenceData[offset + u] = base + u < samples ? refAt(base + u) : std::complex<float>{};
+            std::fill(referenceData + offset + correlation_ + negLag,
+              referenceData + offset + geometry_.range - posLag, std::complex<float>{});
+            for (uint32_t u = geometry_.range - posLag; u < geometry_.range; ++u) {
+              const size_t lag = geometry_.range - u;
+              referenceData[offset + u] = base >= lag ? refAt(base - lag) : std::complex<float>{};
+            }
+          }
+          return;
+        }
         auto referenceSample = reference.begin();
         uint32_t borrowedReferenceIndex = 0;
         if (borrowed) {

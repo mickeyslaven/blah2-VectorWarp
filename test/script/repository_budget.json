@@ -28933,6 +28933,202 @@
           3054493
         ]
       }
+    },
+    {
+      "owner": "Overlap-save batch-CAF across CPU, portable GPU, resident GPU, and config admission",
+      "purpose": "Support reference-only overlap-save batch-CAF when delayMin <= -H or delayMax >= H across CPU (Ambiguity, RangeRowWorker), portable GPU (Acceleration), resident GPU (GpuResidentWire, GpuResidentFrame, StartupIq, GpuResidentCoordinator), API config admission (api/config-manager.js), and Setup Wizard (html/js/setup_assistant.js) with zero ABI/wire bump.",
+      "rejected_reuse": "Non-overlapping batch-CAF hard-caps signed lags at |delay| < H = floor(N/M) and naive overlapped correlation windows L > H would place sinc(f*L/Fs) nulls inside the configured Doppler span; reference-only overlap-save keeps surveillance batches non-overlapping of length H so clutter subtraction, post-clutter energy, live-sample counters, Doppler spacing, and localDftPhaseOriginTwiceSamples stay exact with zero ABI/wire bump.",
+      "cleanup_plan": "Covered by TestAmbiguity (worker modes 0/1/2, nonzero middle, borrowed rotation, direct time-domain oracle), TestAccelerationFallback, TestGpuResidentWire, TestStartupIqCalibration, TestGpuTrackerCorrectness (--canonical-products/--software Vulkan parity), api/config-manager.test.js, api/delay-reference.test.js, and test/ui/setup-assistant.test.js.",
+      "changes": {
+        "lines:api": [
+          35145,
+          35154
+        ],
+        "lines:core": [
+          30641,
+          30671
+        ],
+        "lines:html": [
+          18122,
+          18160
+        ],
+        "lines:src": [
+          103698,
+          103779
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          132549,
+          133021
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          193186,
+          195018
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2118,
+          2127
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3348,
+          3378
+        ],
+        "context_characters:build-integration/contracts": [
+          2467606,
+          2471497
+        ],
+        "context_characters:configuration-policy": [
+          281454,
+          281926
+        ],
+        "context_characters:installation/contracts": [
+          295379,
+          295851
+        ],
+        "context_characters:native-ambiguity": [
+          944373,
+          949990
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1355027,
+          1355217
+        ],
+        "context_characters:native-analysis": [
+          125996,
+          126607
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1083763,
+          1084244
+        ],
+        "context_characters:native-runtime/contracts": [
+          383928,
+          384073
+        ],
+        "context_characters:production": [
+          12187234,
+          12197816
+        ],
+        "context_characters:qualified-private-gpu": [
+          1529018,
+          1530850
+        ],
+        "context_characters:runtime-api/contracts": [
+          1087559,
+          1088031
+        ],
+        "context_characters:ui-presentation/contracts": [
+          840623,
+          843094
+        ],
+        "context_characters:ui-settings": [
+          358205,
+          360655
+        ],
+        "context_lines:build-integration/contracts": [
+          50191,
+          50240
+        ],
+        "context_lines:configuration-policy": [
+          4033,
+          4042
+        ],
+        "context_lines:installation/contracts": [
+          4991,
+          5000
+        ],
+        "context_lines:native-ambiguity": [
+          18284,
+          18359
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24577,
+          24583
+        ],
+        "context_lines:native-analysis": [
+          2434,
+          2446
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22524,
+          22535
+        ],
+        "context_lines:native-runtime/contracts": [
+          8312,
+          8314
+        ],
+        "context_lines:production": [
+          233069,
+          233227
+        ],
+        "context_lines:qualified-private-gpu": [
+          30641,
+          30671
+        ],
+        "context_lines:runtime-api/contracts": [
+          19120,
+          19129
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13369,
+          13407
+        ],
+        "context_lines:ui-settings": [
+          5985,
+          6023
+        ],
+        "context_tokens:build-integration/contracts": [
+          601994,
+          602953
+        ],
+        "context_tokens:configuration-policy": [
+          67297,
+          67449
+        ],
+        "context_tokens:installation/contracts": [
+          69061,
+          69213
+        ],
+        "context_tokens:native-ambiguity": [
+          254978,
+          256426
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          336039,
+          336156
+        ],
+        "context_tokens:native-analysis": [
+          34447,
+          34657
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          266215,
+          266393
+        ],
+        "context_tokens:native-runtime/contracts": [
+          95747,
+          95794
+        ],
+        "context_tokens:production": [
+          3054493,
+          3057433
+        ],
+        "context_tokens:qualified-private-gpu": [
+          425198,
+          425841
+        ],
+        "context_tokens:runtime-api/contracts": [
+          256479,
+          256631
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          221539,
+          222119
+        ],
+        "context_tokens:ui-settings": [
+          90351,
+          90922
+        ]
+      }
     }
   ]
 }
