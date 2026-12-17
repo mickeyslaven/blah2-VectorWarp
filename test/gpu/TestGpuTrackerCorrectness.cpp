@@ -1144,9 +1144,12 @@ void overlappedBatchCafResidentParity(Context& device){
    barrier(cmd);
    check(vkEndCommandBuffer(cmd),"device-ingress test upload end");
    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&cmd;
-   check(vkResetFences(sharedCtx->device,1,&sharedCtx->fence),"device-ingress test upload reset fence");
-   check(vkQueueSubmit(sharedCtx->queue,1,&si,sharedCtx->fence),"device-ingress test upload submit");
-   check(vkWaitForFences(sharedCtx->device,1,&sharedCtx->fence,VK_TRUE,UINT64_MAX),"device-ingress test upload wait");
+   VkFence uploadFence=VK_NULL_HANDLE;
+   VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+   check(vkCreateFence(sharedCtx->device,&fi,nullptr,&uploadFence),"device-ingress test upload fence create");
+   check(vkQueueSubmit(sharedCtx->queue,1,&si,uploadFence),"device-ingress test upload submit");
+   check(vkWaitForFences(sharedCtx->device,1,&uploadFence,VK_TRUE,UINT64_MAX),"device-ingress test upload wait");
+   vkDestroyFence(sharedCtx->device,uploadFence,nullptr);
    vkFreeCommandBuffers(sharedCtx->device,sharedCtx->pool,1,&cmd);
   }
   std::vector<std::complex<double>> dsp(devPipe.spectrumCount());
