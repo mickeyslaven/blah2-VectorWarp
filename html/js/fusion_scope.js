@@ -95,7 +95,8 @@
     return channels.length ? `${channels.length > 1 ? window.VectorWarpVisualSemantics.labels.multiChannel : 'Channel support'} · ${channels.join(', ')}` : 'No channel support reported';
   }
   function recordDescription(value) {
-    return `${model.sourceLabel(value.source)} · ${model.stateLabel(value.state)}${value.coasting ? ' · ADS-B coasting' : ''}`;
+    const coastLabel = value.source === 'radar' ? ' · Radar coasting' : ' · ADS-B coasting';
+    return `${model.sourceLabel(value.source)} · ${model.stateLabel(value.state)}${value.coasting ? coastLabel : ''}`;
   }
   function selectAircraft(id) {
     selectedTargetId = id;
@@ -136,7 +137,7 @@
       ['Radar evidence', model.stateLabel(selected.state)],
       ['Supporting channels', supportText(selected)],
       ['Receiver range', `${Math.hypot(...selected.point).toFixed(1)} km`],
-      ...(selected.coasting ? [['Position freshness', `ADS-B coasting · ${selected.ageSeconds.toFixed(0)} s`]] : []),
+      ...(selected.coasting ? [['Position freshness', `${selected.source === 'radar' ? 'Radar' : 'ADS-B'} coasting · ${(finite(selected.ageSeconds) ? Number(selected.ageSeconds) : 0).toFixed(0)} s`]] : []),
       ...(selected.match ? [['Identity association', 'ADS-B match']] : []),
       ...(selected.radar?.uncertainty ? [['Position uncertainty', `Horizontal σ ${finite(selected.radar.uncertainty.horizontal_sigma_km) ? Number(selected.radar.uncertainty.horizontal_sigma_km).toFixed(2) + ' km' : 'not reported'} · estimated`]] : [])
     ] : [];
@@ -160,7 +161,7 @@
       const fusedTracks = model.operationalTracks(result, receiver);
       const supportTracks = (result?.cross_frequency_support?.tracks || []).filter(item =>
         ['SUPPORT_ACTIVE','SUPPORT_COASTING'].includes(item.state) && Number(item.misses || 0) <= 2);
-      const envelopeCandidates = (result.position_candidates || []).filter(item => item.operational_position === false);
+      const envelopeCandidates = (result?.position_candidates || []).filter(item => item.operational_position === false);
       const tracks = [...fusedTracks,...supportTracks,...envelopeCandidates];
       updateNetworkDisplayHistory(bundle, {model, project: local, fusedTracks});
       const {adsbAircraft, trackPoints} = bundle;

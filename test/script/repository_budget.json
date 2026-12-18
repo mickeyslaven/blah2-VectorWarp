@@ -29417,6 +29417,286 @@
           91747
         ]
       }
+    },
+    {
+      "owner": "Cross-channel map plotting, N-channel/N-node localization, and dual-review math/state-machine fixes",
+      "purpose": "Fix N-channel (3..16+) multi-illuminator localization and map rendering (negative-discriminant fallback, LM covariance-relative duplicate consolidation, conservative horizontal envelope bisection, honest horizontal-only altitude/velocity/geom_rate publication, bounded coast display, and pre-solve cohort dedup), harden motion and Doppler history feasibility (Cauchy-Schwarz compensating-mean boundary bound, 3-interval triangular kernel check, signed reversal integration, consecutive range-rate reachability, and native independent/sliding evidence tracking), harden N-node federation and coherent/cooperative tracking (candidate alignment target maximization, transient diagnostic isolation, replay/live domain separation, chronological watermark admission before mutation, producer truncation propagation, eligibility before state refresh, extreme Lomax CFAR threshold saturation, all-member cooperative geometry registry, unexpired corroboration, and per-geometry miss accounting), and enforce native ConfirmedMultisiteCueTracker WGS84 altitude, all-site mirror disambiguation, and consecutive CPI confirmation.",
+      "rejected_reuse": "Legacy 3-site-only solver assumptions, 10 cm LM dedup, greedy newest-source alignment, late watermark checks, single-representative geometry bridging, and unvalidated coplanar native mirrors caused valid multi-channel aircraft to disappear from the radar map while permitting false confirmations from impossible Doppler reversals, repeated evidence, replay contamination, and mirror duplicates.",
+      "cleanup_plan": "Covered by api/cross-channel-fusion-regressions.test.js (wired into npm run test:federation), api/multi-illuminator-track-fusion.test.js, api/bounded-motion-feasibility.test.js, api/altitude-envelope-fusion.test.js, api/federated-geographic-fusion.test.js, api/coherent-multisite-fuser.test.js, api/cooperative-detection-tracker.test.js, api/presentation-history.test.js, api/node-federation-statistics.test.js, test/ui/fusion-aircraft.test.js, test/unit/process/integration/TestMultiChannelCoherentCombiner.cpp, and test/unit/process/analysis/TestMultiIlluminatorRadar.cpp.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2477555,
+          2477752
+        ],
+        "context_characters:build-release/contracts": [
+          498557,
+          499536
+        ],
+        "context_characters:geolocation-api": [
+          256565,
+          350248
+        ],
+        "context_characters:geolocation-api/contracts": [
+          15039,
+          30203
+        ],
+        "context_characters:installation/contracts": [
+          295855,
+          296785
+        ],
+        "context_characters:native-integration": [
+          1528573,
+          1548787
+        ],
+        "context_characters:native-pipeline": [
+          420991,
+          421188
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1086667,
+          1107028
+        ],
+        "context_characters:operational-tools/contracts": [
+          1222295,
+          1223394
+        ],
+        "context_characters:production": [
+          12212589,
+          12392390
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          195632,
+          195681
+        ],
+        "context_characters:runtime-api": [
+          723570,
+          785070
+        ],
+        "context_characters:runtime-api/contracts": [
+          1088035,
+          1164349
+        ],
+        "context_characters:ui-insights": [
+          259658,
+          263375
+        ],
+        "context_characters:ui-insights/contracts": [
+          141511,
+          141680
+        ],
+        "context_characters:ui-presentation": [
+          377203,
+          377377
+        ],
+        "context_characters:ui-presentation/contracts": [
+          846870,
+          850756
+        ],
+        "context_characters:ui-shared": [
+          146080,
+          146249
+        ],
+        "context_lines:build-integration/contracts": [
+          50343,
+          50348
+        ],
+        "context_lines:build-release/contracts": [
+          10202,
+          10214
+        ],
+        "context_lines:geolocation-api": [
+          4311,
+          6037
+        ],
+        "context_lines:geolocation-api/contracts": [
+          253,
+          517
+        ],
+        "context_lines:installation/contracts": [
+          5000,
+          5012
+        ],
+        "context_lines:native-integration": [
+          29919,
+          30335
+        ],
+        "context_lines:native-pipeline": [
+          8084,
+          8089
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22577,
+          22996
+        ],
+        "context_lines:operational-tools/contracts": [
+          22266,
+          22281
+        ],
+        "context_lines:production": [
+          233454,
+          236787
+        ],
+        "context_lines:runtime-api": [
+          13585,
+          14711
+        ],
+        "context_lines:runtime-api/contracts": [
+          19129,
+          20464
+        ],
+        "context_lines:ui-insights": [
+          3446,
+          3499
+        ],
+        "context_lines:ui-insights/contracts": [
+          2610,
+          2613
+        ],
+        "context_lines:ui-presentation": [
+          4753,
+          4754
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13458,
+          13514
+        ],
+        "context_lines:ui-shared": [
+          2697,
+          2700
+        ],
+        "context_tokens:build-integration/contracts": [
+          604200,
+          604221
+        ],
+        "context_tokens:build-release/contracts": [
+          119044,
+          119227
+        ],
+        "context_tokens:geolocation-api": [
+          63854,
+          89532
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          3653,
+          7260
+        ],
+        "context_tokens:installation/contracts": [
+          69213,
+          69382
+        ],
+        "context_tokens:native-integration": [
+          385140,
+          389983
+        ],
+        "context_tokens:native-pipeline": [
+          84478,
+          84499
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          266958,
+          271821
+        ],
+        "context_tokens:operational-tools/contracts": [
+          291652,
+          291860
+        ],
+        "context_tokens:production": [
+          3060538,
+          3106740
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          48231,
+          48245
+        ],
+        "context_tokens:runtime-api": [
+          173682,
+          188325
+        ],
+        "context_tokens:runtime-api/contracts": [
+          256631,
+          276193
+        ],
+        "context_tokens:ui-insights": [
+          74188,
+          75091
+        ],
+        "context_tokens:ui-insights/contracts": [
+          36748,
+          36787
+        ],
+        "context_tokens:ui-presentation": [
+          112332,
+          112387
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          222944,
+          223886
+        ],
+        "context_tokens:ui-shared": [
+          37961,
+          38000
+        ],
+        "lines:api": [
+          35154,
+          38006
+        ],
+        "lines:html": [
+          18211,
+          18268
+        ],
+        "lines:src": [
+          103938,
+          104362
+        ],
+        "oversized_bytes:api/coherent-multisite-fuser.js": [
+          152390,
+          178537
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          0,
+          140364
+        ],
+        "oversized_bytes:api/server.js": [
+          160059,
+          160989
+        ],
+        "oversized_bytes:html/js/common.js": [
+          141647,
+          141816
+        ],
+        "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
+          454046,
+          474407
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          312821,
+          313018
+        ],
+        "oversized_lines:api/coherent-multisite-fuser.js": [
+          3340,
+          3838
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          0,
+          2279
+        ],
+        "oversized_lines:api/server.js": [
+          2851,
+          2863
+        ],
+        "oversized_lines:html/js/common.js": [
+          2610,
+          2613
+        ],
+        "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
+          10476,
+          10895
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5917,
+          5922
+        ]
+      }
     }
   ]
 }

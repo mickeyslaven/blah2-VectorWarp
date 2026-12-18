@@ -90,9 +90,10 @@ function circularRuns(samples) {
 }
 
 const source = m => ({illuminator:m.lane, track_id:m.trackId, transmitter_site:m.transmitterSite,
-  carrier_frequency_hz:m.carrierHz, sample_rate_hz:m.sampleRateHz,
+  transmitter_enu:m.transmitter, carrier_frequency_hz:m.carrierHz, sample_rate_hz:m.sampleRateHz,
   excess_path_km:m.excessKm, bistatic_range_rate_km_s:m.rangeRateKmS,
-  range_sigma_km:m.sigmaKm, provenance:m.provenance, source_false_alarm:m.falseAlarm});
+  range_sigma_km:m.sigmaKm, provenance:m.provenance, source_false_alarm:m.falseAlarm,
+  ...(m.measurementEvidence ? {measurement_evidence: m.measurementEvidence} : {})});
 
 function rateGate(a,b,cpi) { return Math.max(C/a.carrierHz,C/b.carrierHz)/cpi; }
 
@@ -112,15 +113,19 @@ function siteObservations(group,cpi) {
 }
 
 function envelopeCandidates(groups, receiver, geometry, cohort, toGeographic, {cpiSeconds=.5,
-  pairLimit=32, candidateLimit=32, totalSampleLimit=8192}={}) {
+  pairLimit=32, candidateLimit=32, totalSampleLimit=8192, claimedKeys=null}={}) {
   const output={position_candidates:[], envelope_computation:{pair_evaluations:0,sampled_points:0,truncated:false},
     position_candidate_semantics:{model:'two-site-range-intersection-altitude-envelope',
       unique_3d_position:false, altitude_inferred:false, operational_position:false,
       adsb_used_by_solver:false, terrain_constraint_used:false, bearing_constraint_used:false,
       qualification:'diagnostic; nominal-range contour with uncalibrated local noise tube; live false-association qualification required'}};
-  if (groups.length!==2 || !(geometry.maximumAltitudeM>geometry.minimumAltitudeM)) return output;
+  if (groups.length<2 || !(geometry.maximumAltitudeM>geometry.minimumAltitudeM)) return output;
   const cpi=Math.max(.001,cpiSeconds), sites=groups.map(g=>siteObservations(g,cpi));
-  outer: for (const first of sites[0]) for (const second of sites[1]) {
+  outer: for (let gA=0; gA<sites.length; gA+=1) for (let gB=gA+1; gB<sites.length; gB+=1)
+    for (const first of sites[gA]) for (const second of sites[gB]) {
+    if (claimedKeys && claimedKeys.size &&
+        first.sources.every(m=>claimedKeys.has(`${m.lane}:${m.trackId}`)) &&
+        second.sources.every(m=>claimedKeys.has(`${m.lane}:${m.trackId}`))) continue;
     const computation=output.envelope_computation;
     if (computation.pair_evaluations>=pairLimit || output.position_candidates.length>=candidateLimit) {
       computation.truncated=true; break outer;
@@ -155,7 +160,8 @@ function envelopeCandidates(groups, receiver, geometry, cohort, toGeographic, {c
       const normalSigma=Math.max(...run.map(p=>p.normal_sigma_km));
       const radius=Math.max(...run.map(p=>norm(sub(p.point,representative.point))))+3*normalSigma+cover;
       const corroborating=[];
-      for (let siteIndex=0;siteIndex<2;siteIndex++) for (const measurement of groups[siteIndex].measurements) {
+      const pairGroups=[groups[gA],groups[gB]];
+      for (let siteIndex=0;siteIndex<2;siteIndex++) for (const measurement of pairGroups[siteIndex].measurements) {
         const selected=pair[siteIndex];
         // Same-site RF evidence must agree in path and wavelength-normalized
         // Doppler. It adds provenance, never geometric rank or sqrt(N) gain.
@@ -241,7 +247,7 @@ function constrainWithBearing(candidates,constraints,receiver,cohort,geometry,en
     });
     // The original altitude-clipped arc need not be closed. Adding a null gap
     // prevents falsely joining its end points when the bearing splits it.
-    const runs=circularRuns([...kept,null]);
+    const runs=circularRuns(envelope.closed===true?kept:[...kept,null]);
     status.accepted_constraints++;
     for(const vertices of runs) {
       const representative=vertices[Math.floor(vertices.length/2)];
@@ -283,34 +289,141 @@ class EnvelopePersistence {
   constructor({required=3,maxSpeedKmS=.45,maxAccelerationKmS2=.08,maximumGapSeconds=10,cpiSeconds=.5}={}) {
     Object.assign(this,{required,maxSpeedKmS,maxAccelerationKmS2,maximumGapSeconds,cpiSeconds}); this.reset();
   }
-  reset() { this.previous=[]; this.timestamp=null; this.nextId=1; }
+  reset() { this.previous=[]; this.timestamp=null; this.nextId=1; this.globalObservedLedger=new Map(); }
   update(candidates,timestamp,eligible) {
     const dt=(timestamp-this.timestamp)/1000, old=this.previous;
+    const parseUint64 = v => {
+      if (typeof v === 'bigint') return v >= 0n && v < (1n << 64n) ? v : null;
+      if (Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+      if (typeof v === 'string') {
+        const t = v.trim();
+        if (/^\d+$/.test(t)) {
+          const b = BigInt(t);
+          if (b >= 0n && b < (1n << 64n)) return b;
+        }
+      }
+      return null;
+    };
+    const ledgerHas = (map, entry) => {
+      if (!map || !entry || entry.invalid) return true;
+      const rec = map.get(entry.key);
+      if (!rec) return false;
+      if (entry.seqBig !== undefined) return (rec.floor !== null && entry.seqBig <= rec.floor) || rec.set.has(entry.seqBig);
+      return rec.opaque.has(entry.opaque);
+    };
+    const ledgerMutateAdd = (map, entries, cap = 128, maxScopes = 128) => {
+      for (const entry of entries) {
+        if (!entry || entry.invalid) continue;
+        let rec = map.get(entry.key);
+        if (!rec) {
+          rec = {set: new Set(), floor: null, opaque: new Set()};
+          map.set(entry.key, rec);
+          while (map.size > maxScopes) map.delete(map.keys().next().value);
+        } else {
+          // Refresh LRU order
+          map.delete(entry.key);
+          map.set(entry.key, rec);
+        }
+        if (entry.seqBig !== undefined) {
+          if (rec.floor !== null && entry.seqBig <= rec.floor) continue;
+          rec.set.add(entry.seqBig);
+          while (rec.set.size > cap) {
+            let minVal = null;
+            for (const val of rec.set) if (minVal === null || val < minVal) minVal = val;
+            rec.set.delete(minVal);
+            if (rec.floor === null || minVal > rec.floor) rec.floor = minVal;
+          }
+        }
+      }
+    };
+    const ledgerCloneAdd = (map, entries, cap = 128, maxScopes = 128) => {
+      const out = new Map();
+      for (const [k, rec] of map.entries()) out.set(k, {set: new Set(rec.set), floor: rec.floor, opaque: new Set(rec.opaque)});
+      ledgerMutateAdd(out, entries, cap, maxScopes);
+      while (out.size > maxScopes) out.delete(out.keys().next().value);
+      return out;
+    };
+    const pendingGlobalEntries = [];
     const next=candidates.map(candidate=>{
       const matches=eligible && dt>0 && dt<=this.maximumGapSeconds ? old.filter(prior=>{
+        const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
+        const minRx = rows => Math.max(0.15, rows.reduce((m, v) =>
+          Math.min(m, Math.hypot(v.local_east_km, v.local_north_km, v.local_up_km || 0)), Infinity));
+        const rRxMin = Math.min(minRx(a), minRx(b));
+        const vMax = this.maxSpeedKmS;
+        const rxRateGeom = Math.min(2 * vMax, (vMax * vMax / rRxMin) * dt);
         if (!candidate.contributors.every(current=>{
           const previous=prior.contributors.find(m=>m.transmitter_site===current.transmitter_site);
           if (!previous) return false;
+          const tx = current.transmitter_enu || previous.transmitter_enu || null;
+          let txRateGeom = 0;
+          if (tx) {
+            const minTx = rows => Math.max(0.15, rows.reduce((m, v) =>
+              Math.min(m, Math.hypot(v.local_east_km - tx[0], v.local_north_km - tx[1], (v.local_up_km || 0) - tx[2])), Infinity));
+            const rTxMin = Math.min(minTx(a), minTx(b));
+            txRateGeom = Math.min(2 * vMax, (vMax * vMax / rTxMin) * dt);
+          }
+          const rateGeomMargin = rxRateGeom + txRateGeom;
+          const rangeGeomMargin = 0.5 * rateGeomMargin * dt;
           const sigma=3*Math.hypot(current.range_sigma_km,previous.range_sigma_km);
           const rangeError=Math.abs(current.excess_path_km-previous.excess_path_km-
             .5*(current.bistatic_range_rate_km_s+previous.bistatic_range_rate_km_s)*dt);
           const rateError=Math.abs(current.bistatic_range_rate_km_s-previous.bistatic_range_rate_km_s);
           const rateResolution=Math.max(C/current.carrier_frequency_hz,C/previous.carrier_frequency_hz)/this.cpiSeconds;
-          return rangeError<=sigma+this.maxAccelerationKmS2*dt*dt &&
-            rateError<=rateResolution+2*this.maxAccelerationKmS2*dt;
+          return rangeError<=sigma+this.maxAccelerationKmS2*dt*dt+rangeGeomMargin &&
+            rateError<=rateResolution+2*this.maxAccelerationKmS2*dt+rateGeomMargin;
         })) return false;
         // Enclosing balls yield a conservative necessary speed check. Their
         // overlap cannot establish a unique correspondence or target identity.
-        const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
         const center=rows=>rows[Math.floor(rows.length/2)];
         const p=center(a),q=center(b);
-        return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km,p.local_up_km-q.local_up_km)<=
+        return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km)<=
           candidate.position_envelope.horizontal_radius_km+prior.position_envelope.horizontal_radius_km+this.maxSpeedKmS*dt;
       }) : [];
-      const supporting=matches.length===1 ? matches[0].supporting_cpis+1 : 1;
-      const supported=eligible && supporting>=this.required;
+      const seqEntriesOf = c => {
+        const out = [];
+        for (const m of c.contributors || []) {
+          const ev = m.measurement_evidence;
+          const raw = Array.isArray(ev?.support_sequences_exact) && ev.support_sequences_exact.length ? ev.support_sequences_exact :
+            (Array.isArray(ev?.sequences) && ev.sequences.length ? ev.sequences : null);
+          if (!raw) continue;
+          const rawEp = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? '';
+          const epBig = parseUint64(rawEp);
+          const ep = epBig !== null ? epBig.toString() : String(rawEp);
+          const key = `${m.illuminator}:${m.track_id ?? ''}:${ep}`;
+          for (const s of raw) {
+            const sb = parseUint64(s);
+            if (sb !== null) out.push({key, seqBig: sb});
+            else out.push({key, invalid: true});
+          }
+        }
+        return out;
+      };
+      const curEntries = seqEntriesOf(candidate);
+      const hasInvalidSeq = curEntries.some(e => e.invalid === true);
+      const priorObs = matches.length === 1 ? (matches[0]._observedLedger || new Map()) : new Map();
+      const priorCred = matches.length === 1 ? (matches[0]._creditedLedger || new Map()) : new Map();
+      const priorSlide = matches.length === 1 ? (matches[0]._slidingCount || 0) : 0;
+      const hasNewSeq = !hasInvalidSeq && (curEntries.length === 0 ||
+        curEntries.some(e => !ledgerHas(priorObs, e) && !ledgerHas(this.globalObservedLedger, e)));
+      const disjointFromCred = !hasInvalidSeq && (curEntries.length === 0 || curEntries.every(e => !ledgerHas(priorCred, e)));
+      const evClass = hasInvalidSeq ? 'duplicate' :
+        (!hasNewSeq ? 'duplicate' :
+          (matches.length !== 1 ? 'independent' :
+            (disjointFromCred ? 'independent' : (priorSlide < 8 ? 'sliding' : 'duplicate'))));
+      const nextObs = ledgerCloneAdd(priorObs, curEntries, 128, 128);
+      if (eligible && !hasInvalidSeq && curEntries.length > 0) {
+        pendingGlobalEntries.push(...curEntries);
+      }
+      const nextCred = evClass === 'independent' ? ledgerCloneAdd(priorCred, curEntries, 128, 128) : ledgerCloneAdd(priorCred, [], 128, 128);
+      const nextSlide = evClass === 'independent' ? 0 : priorSlide + 1;
+      const supporting = matches.length === 1 ?
+        (evClass === 'independent' ? matches[0].supporting_cpis + 1 : matches[0].supporting_cpis) :
+        (evClass === 'independent' ? 1 : 0);
+      const supported = eligible && evClass !== 'duplicate' && supporting >= this.required;
       return {...candidate,id:matches.length===1?matches[0].id:`E${String(this.nextId++).padStart(4,'0')}`,
         timestamp,state:supported?'ENVELOPE_SUPPORTED':'ENVELOPE_CANDIDATE',supporting_cpis:supporting,
+        _observedLedger: nextObs, _creditedLedger: nextCred, _slidingCount: nextSlide,
         temporal_support:{causal:true,independent_cpi_votes:supporting,required_cpis:this.required,
           branch_resolved:false,unique_predecessor:matches.length===1,
           method:'range-rate-consistency-and-conservative-maximum-speed-envelope',
@@ -322,7 +435,11 @@ class EnvelopePersistence {
     for (const c of next) if (counts.get(c.id)>1) { c.id=`E${String(this.nextId++).padStart(4,'0')}`;
       c.supporting_cpis=1;c.state='ENVELOPE_CANDIDATE';c.temporal_support.independent_cpi_votes=1;
       c.temporal_support.unique_predecessor=false; }
-    this.previous=eligible?next:[];this.timestamp=timestamp;return next;
+    if (pendingGlobalEntries.length > 0) {
+      ledgerMutateAdd(this.globalObservedLedger, pendingGlobalEntries, 128, 128);
+    }
+    this.previous=eligible?next:[];this.timestamp=timestamp;
+    return next.map(({_observedLedger,_creditedLedger,_slidingCount,...rest})=>rest);
   }
 }
 

@@ -4106,6 +4106,11 @@ RadarBank::RadarBank(uint32_t captureRateHz,
       CoLocatedCombinerGroup grp;
       grp.laneIndices = std::move(groupIdx);
       grp.combiner = std::make_unique<Combiner>(mc, std::move(groupLanes));
+      if (rxLocValid) {
+        multisiteCueTracker_.config.receiverOriginLatLonAltM = rxLoc;
+        multisiteCueTracker_.config.hasReceiverOrigin = true;
+        multisiteCueTracker_.config.receiverAltitudeKm = rxLoc[2] / 1000.0;
+      }
       if (rxLocValid && !grp.laneIndices.empty() &&
           illuminators[grp.laneIndices.front()].transmitterLocation.has_value()) {
         grp.hasTxEnu = true;
@@ -5400,7 +5405,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               if (frame.tracks) {
                 for (uint64_t rti = 0; rti < frame.tracks->get_n(); ++rti) {
                   const auto rst = frame.tracks->get_state(rti);
-                  if (rst != "ACTIVE" && rst != "ASSOCIATED" && rst != "COASTING" && rst != "TENTATIVE")
+                  if (rst != "ACTIVE" && rst != "ASSOCIATED")
                     continue;
                   auto rDet = frame.tracks->get_current(rti);
                   if (rDet.get_nDetections() == 0) continue;

@@ -42,7 +42,8 @@
       for (const item of rows) {
         const properties = {track: String(item.id ?? ''),
           uncertainty: finite(item.uncertainty_deg), state: String(item.state || '')};
-        const corridor = array(item.uncertainty_corridor).map(point =>
+        const rawCorridor = array(item.uncertainty_corridor).length ? item.uncertainty_corridor : item.diagnostic_surface_corridor;
+        const corridor = array(rawCorridor).map(point =>
           [finite(point.longitude), finite(point.latitude)])
           .filter(point => point.every(Number.isFinite));
         if (corridor.length > 1) features.push({type: 'Feature',
@@ -91,7 +92,8 @@
       const sourceId = 'vectorwarp-fusion-envelopes';
       syncGeoJsonSource(map, sourceId, data);
       addLayerOnce(map, {id: 'vectorwarp-fusion-envelope-fill', type: 'fill',
-        source: sourceId, paint: {'fill-color': '#b6aca6', 'fill-opacity': .08}});
+        source: sourceId, filter: ['==', ['geometry-type'], 'Polygon'],
+        paint: {'fill-color': '#b6aca6', 'fill-opacity': .08}});
       addLayerOnce(map, {id: 'vectorwarp-fusion-envelope-outline', type: 'line',
         source: sourceId,
         paint: {'line-color': '#b6aca6', 'line-width': 2, 'line-dasharray': [3, 2]}});

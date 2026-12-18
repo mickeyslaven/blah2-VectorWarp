@@ -61,17 +61,50 @@
     return finite(altitude) || altitude === 'ground' ?
       semantics.aircraftColor({...item, alt_geom: altitude}) : colors.adsb;
   }
+  function wgs84EnuHorizontalKm(receiver, position) {
+    const a = 6378137.0, e2 = 6.6943799901413165e-3, deg = Math.PI / 180;
+    const lat0 = Number(receiver.latitude) * deg, lon0 = Number(receiver.longitude) * deg;
+    const alt0 = finite(receiver.altitude) ? Number(receiver.altitude) : 0;
+    const lat1 = Number(position.latitude) * deg, lon1 = Number(position.longitude) * deg;
+    const alt1 = finite(position.altitude) ? Number(position.altitude) : alt0;
+    const sLat0 = Math.sin(lat0), cLat0 = Math.cos(lat0), sLon0 = Math.sin(lon0), cLon0 = Math.cos(lon0);
+    const sLat1 = Math.sin(lat1), cLat1 = Math.cos(lat1), sLon1 = Math.sin(lon1), cLon1 = Math.cos(lon1);
+    const n0 = a / Math.sqrt(1 - e2 * sLat0 * sLat0), n1 = a / Math.sqrt(1 - e2 * sLat1 * sLat1);
+    const dx = (n1 + alt1) * cLat1 * cLon1 - (n0 + alt0) * cLat0 * cLon0;
+    const dy = (n1 + alt1) * cLat1 * sLon1 - (n0 + alt0) * cLat0 * sLon0;
+    const dz = (n1 * (1 - e2) + alt1) * sLat1 - (n0 * (1 - e2) + alt0) * sLat0;
+    const eastM = -sLon0 * dx + cLon0 * dy;
+    const northM = -sLat0 * cLon0 * dx - sLat0 * sLon0 * dy + cLat0 * dz;
+    return [eastM / 1000, northM / 1000];
+  }
   function radarPoint(item, receiver) {
+    const position = item.position_hypothesis || item;
+    // Prefer exact WGS84 reprojection into the display receiver ENU frame so remote peer
+    // tracks always align with the geographic map regardless of producer origin (Astra H13).
+    if ([position.latitude, position.longitude, receiver?.latitude, receiver?.longitude].every(finite))
+      return wgs84EnuHorizontalKm(receiver, position);
     if (finite(item.local_east_km) && finite(item.local_north_km))
       return [Number(item.local_east_km), Number(item.local_north_km)];
-    const position = item.position_hypothesis || item;
-    if (![position.latitude, position.longitude, receiver?.latitude, receiver?.longitude].every(finite)) return null;
-    return [(Number(position.longitude) - Number(receiver.longitude)) * 111.32 * Math.cos(Number(receiver.latitude) * Math.PI / 180),
-      (Number(position.latitude) - Number(receiver.latitude)) * 111.32];
+    return null;
+  }
+  const DISPLAYABLE_ACTIVE_STATES = new Set(['FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE']);
+  const DISPLAYABLE_COAST_STATES = new Set(['FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING']);
+  function isDisplayableTrack(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (DISPLAYABLE_ACTIVE_STATES.has(item.state)) return true;
+    if (DISPLAYABLE_COAST_STATES.has(item.state) && item.bounded_coast === true &&
+        typeof item.coast_age_seconds === 'number' && Number.isFinite(item.coast_age_seconds) &&
+        item.coast_age_seconds >= 0 && item.coast_age_seconds <= 5) return true;
+    return false;
   }
   function operationalTracks(result, receiver) {
     if (result?.available !== true || result.adsb_used_by_solver === true) return [];
-    const tracks = (result.tracks || []).filter(item => item.state === 'FUSED_ACTIVE');
+    // Fail closed when provenance explicitly marks the snapshot unverified (F59).
+    if (result.capture_epoch_verified === false && result.alignment_qualified !== true) return [];
+    if (result.operational_localization === false && result.horizontal_localization !== true &&
+        !(result.tracks || []).some(item => DISPLAYABLE_COAST_STATES.has(item?.state) && item?.bounded_coast === true))
+      return [];
+    const tracks = (result.tracks || []).filter(isDisplayableTrack);
     const fixes = (result.position_candidates || []).filter(item => item.operational_position === true &&
       item.representative_is_fix !== false && item.resolved !== false);
     return [...tracks, ...fixes].filter(item =>
@@ -107,9 +140,18 @@
       const original = records.get(identity);
       if (original) records.delete(identity);
       const channels = unique((item.contributors || []).map(value => value.illuminator || value.illuminator_id || value.channel));
-      records.set(`radar:${item.id}`, {id: `radar:${item.id}`, key: identity || item.id, source: 'radar', state:item.state==='FUSED_ACTIVE'?'tracked':'detected',
+      const isCoasting = DISPLAYABLE_COAST_STATES.has(item.state);
+      const isHorizontalOnly = item.localization_mode === 'horizontal-only' ||
+        item.state === 'FUSED_HORIZONTAL_ACTIVE' || item.state === 'FUSED_HORIZONTAL_COASTING';
+      const producerOrigin = result?.federation_source_node || 'local';
+      const trailKey = `${producerOrigin}:${item.track_key || item.id}`;
+      records.set(`radar:${item.id}`, {id: `radar:${item.id}`, key: identity || item.id, source: 'radar',
+        state: (DISPLAYABLE_ACTIVE_STATES.has(item.state) || isCoasting) ? 'tracked' : 'detected',
         name: String(match?.adsb_flight || original?.item.flight || match?.adsb_hex || item.id).trim(), point: radarPoint(item, receiver),
-        item: original?.item || {}, trail: histories.get(item.id) || [], channels, radar: item, match, coasting: false});
+        item: original?.item || {}, trail: histories.get(trailKey) || histories.get(item.id) || [],
+        channels, radar: item, match, coasting: isCoasting,
+        ageSeconds: finite(item.coast_age_seconds) ? Math.max(0, Number(item.coast_age_seconds)) : 0,
+        horizontalOnly: isHorizontalOnly});
     }
     return [...records.values()];
   }
@@ -131,11 +173,13 @@
       const radar=value.radar, velocityKnown=finite(radar.velocity_east_km_s)&&finite(radar.velocity_north_km_s);
       return {...metadata,...position,hex:value.match?.adsb_hex || '',id:value.match?.adsb_hex || value.id,
         flight:value.name,position_source:'RADAR',seen_pos:finite(radar.measurement_timestamp)?Math.max(0,(Date.now()-Number(radar.measurement_timestamp))/1000):null,
-        alt_geom:finite(radar.altitude)?Number(radar.altitude)/.3048:null,
+        alt_geom:(radar.altitude_resolved !== false && finite(radar.altitude))?Number(radar.altitude)/.3048:null,
+        coasting:Boolean(value.coasting),
+        localization_mode:radar.localization_mode || (value.horizontalOnly ? 'horizontal-only' : '3d'),
         gs:velocityKnown?Math.hypot(radar.velocity_east_km_s,radar.velocity_north_km_s)*3600/1.852:null,
         track:velocityKnown?(Math.atan2(radar.velocity_east_km_s,radar.velocity_north_km_s)*180/Math.PI+360)%360:null,
-        geom_rate:finite(radar.velocity_up_km_s)?Number(radar.velocity_up_km_s)*1000*60/.3048:null,
-        radar_track_id:radar.state==='FUSED_ACTIVE'?radar.id:null,radar_track_state:radar.state,
+        geom_rate:(radar.altitude_resolved !== false && finite(radar.velocity_up_km_s))?Number(radar.velocity_up_km_s)*1000*60/.3048:null,
+        radar_track_id:(DISPLAYABLE_ACTIVE_STATES.has(radar.state) || value.coasting)?radar.id:null,radar_track_state:radar.state,
         _radar_position:{id:radar.id,state:value.state,channels:value.channels,uncertainty:radar.uncertainty || null,
           identityMatched:Boolean(value.match)}};
     }).filter(Boolean);
@@ -147,6 +191,13 @@
       const center=geographicPosition(item,receiver),radius=item.position_envelope?.horizontal_radius_km;
       const vertices=Array.isArray(item.position_envelope?.vertices) ?
         item.position_envelope.vertices.map(v => geographicPosition(v, receiver)).filter(Boolean) : [];
+      const isClosed = item.position_envelope?.closed !== false;
+      if (!isClosed && vertices.length >= 2) {
+        features.push({type:'Feature',id:item.id || `envelope-${index}`,properties:{state:item.state,
+          diagnostic:true,operational_position:false,closed:false,radius_km:finite(radius)?Number(radius):null},
+          geometry:{type:'LineString',coordinates:vertices.map(p=>[p.lon,p.lat])}});
+        continue;
+      }
       let ring=null;
       if(vertices.length>=3) {
         ring=vertices.map(p=>[p.lon,p.lat]);
@@ -160,7 +211,7 @@
       }
       if(!ring)continue;
       features.push({type:'Feature',id:item.id || `envelope-${index}`,properties:{state:item.state,
-        diagnostic:true,operational_position:false,radius_km:finite(radius)?Number(radius):null},geometry:{type:'Polygon',coordinates:[ring]}});
+        diagnostic:true,operational_position:false,closed:true,radius_km:finite(radius)?Number(radius):null},geometry:{type:'Polygon',coordinates:[ring]}});
     }
     return {type:'FeatureCollection',features};
   }

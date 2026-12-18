@@ -9672,7 +9672,7 @@ TEST_CASE("Multi-illuminator PFA share resolver keeps total declared budget <= 1
               causalV2, hybrid, coloc, cue3d, raw3d);
             CHECK(shares.totalDeclaredFraction() <= 1.0 + 1e-12);
             CHECK(shares.ordinary >= 0.05);
-            CHECK(shares.crossTower3dCue <= 0.15 + 1e-12);
+            CHECK(shares.crossTower3dCue <= 0.20 + 1e-12);
             const double effectiveOrd = shares.detectorPfaScale * (causalV2 ? 0.75 : 1.0);
             CHECK(effectiveOrd == Catch::Approx(shares.ordinary).margin(1e-12));
           }

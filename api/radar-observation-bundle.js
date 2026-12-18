@@ -21,24 +21,117 @@ function compactTrack(track) {
     ...(track.false_alarm_probability !== undefined ?
       {false_alarm_probability: clone(track.false_alarm_probability)} : {}),
     ...(track.pfa !== undefined ? {pfa: clone(track.pfa)} : {}),
+    ...(track.measured !== undefined ? {measured: Boolean(track.measured)} : {}),
+    ...(typeof track.source === 'string' ? {source: track.source} : {}),
+    ...(track.measurement_evidence !== undefined ?
+      {measurement_evidence: clone(track.measurement_evidence)} : {}),
     ...(track.provenance !== undefined ? {provenance: clone(track.provenance)} : {})};
 }
 
 function lineage(frame, timestamp) {
   const event = frame?.tracks?.eventTime || frame?.eventTime || null;
-  const native = frame?.tracks?.input_lineage || frame?.input_lineage;
+  const topNative = frame?.input_lineage;
+  const trkNative = frame?.tracks?.input_lineage;
   const exact = value => typeof value === 'string' && /^\d+$/.test(value) &&
     BigInt(value) < 2n ** 64n ? value :
     Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
-  // Native exact strings take precedence over rounded compatibility fields.
-  // Never manufacture an exact sample identity from an unsafe JS integer.
+  const parseNative = nat => {
+    if (!nat || nat.available !== true) return {present: false};
+    const ep = exact(nat.captureEpochExact), st = exact(nat.firstInputSampleExact), en = exact(nat.endInputSampleExact);
+    if (!ep || !st || !en || BigInt(en) <= BigInt(st)) return {present: true, valid: false};
+    return {present: true, valid: true, epoch: ep, first: st, end: en};
+  };
+  const pTop = parseNative(topNative), pTrk = parseNative(trkNative);
+  if ((pTop.present && !pTop.valid) || (pTrk.present && !pTrk.valid) ||
+      (pTop.present && pTrk.present && (pTop.epoch !== pTrk.epoch || pTop.first !== pTrk.first || pTop.end !== pTrk.end))) {
+    return {epoch: null, first_sample: null, end_sample: null, frame_timestamp: timestamp, event_time: clone(event)};
+  }
+  const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
+  if (nat) {
+    const nullLineage = {epoch: null, first_sample: null, end_sample: null, frame_timestamp: timestamp, event_time: clone(event)};
+    const natEp = BigInt(nat.epoch), natFirst = BigInt(nat.first), natEnd = BigInt(nat.end);
+    const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+    const rawDecim = topNative?.input_samples_per_output ?? trkNative?.input_samples_per_output ??
+      frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+    const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
+    const validSamplePairAgainstNat = (rawSt, rawEn) => {
+      if (natEnd <= MAX_SAFE_BIG || typeof rawSt === 'string' || typeof rawEn === 'string') {
+        const capSt = exact(rawSt), capEn = exact(rawEn);
+        if (!capSt || !capEn || BigInt(capEn) <= BigInt(capSt)) return false;
+        const cSt = BigInt(capSt), cEn = BigInt(capEn);
+        return (natEnd - natFirst) === (cEn - cSt) && natFirst >= cSt && (natFirst - cSt) < decim;
+      }
+      if (typeof rawSt !== 'number' || typeof rawEn !== 'number' ||
+          !Number.isFinite(rawSt) || !Number.isFinite(rawEn) ||
+          !Number.isInteger(rawSt) || !Number.isInteger(rawEn) ||
+          rawSt < 0 || rawEn <= rawSt) return false;
+      const len = natEnd - natFirst;
+      const lo = natFirst >= (decim - 1n) ? natFirst - (decim - 1n) : 0n;
+      const hi = natFirst;
+      if (rawSt < Number(lo) || rawSt > Number(hi) ||
+          rawEn < Number(lo + len) || rawEn > Number(hi + len)) return false;
+      const lb = (fn, target) => {
+        let l = lo, r = hi + 1n;
+        while (l < r) { const m = (l + r) >> 1n; if (fn(m) < target) l = m + 1n; else r = m; }
+        return l;
+      };
+      const ub = (fn, target) => {
+        let l = lo, r = hi + 1n;
+        while (l < r) { const m = (l + r) >> 1n; if (fn(m) <= target) l = m + 1n; else r = m; }
+        return l - 1n;
+      };
+      const a1 = lb(x => Number(x), rawSt), b1 = ub(x => Number(x), rawSt);
+      if (a1 > b1) return false;
+      const a2 = lb(x => Number(x + len), rawEn), b2 = ub(x => Number(x + len), rawEn);
+      return a2 <= b2 && (a1 > a2 ? a1 : a2) <= (b1 < b2 ? b1 : b2);
+    };
+    if (event?.epoch !== undefined && event?.epoch !== null) {
+      if (natEp <= MAX_SAFE_BIG || typeof event.epoch === 'string') {
+        const evEp = exact(event.epoch);
+        if (!evEp || BigInt(evEp) !== natEp) return nullLineage;
+      } else if (typeof event.epoch === 'number' && event.epoch !== Number(natEp)) {
+        return nullLineage;
+      }
+    }
+    if (event?.firstSample !== undefined || event?.endSample !== undefined) {
+      if (!validSamplePairAgainstNat(event?.firstSample, event?.endSample)) return nullLineage;
+    }
+    if (frame?.capture_sample_position_available === true) {
+      if (frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
+        if (natEp <= MAX_SAFE_BIG || typeof frame.capture_epoch === 'string') {
+          const capEp = exact(frame.capture_epoch);
+          if (!capEp || BigInt(capEp) !== natEp) return nullLineage;
+        } else if (typeof frame.capture_epoch === 'number' && frame.capture_epoch !== Number(natEp)) {
+          return nullLineage;
+        }
+      }
+      if (frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined) {
+        if (!validSamplePairAgainstNat(frame.capture_first_input_sample, frame.capture_end_input_sample))
+          return nullLineage;
+      }
+    }
+    return {epoch: natEp.toString(), first_sample: natFirst.toString(), end_sample: natEnd.toString(),
+      frame_timestamp: timestamp, event_time: clone(event)};
+  }
   const positioned = frame?.capture_sample_position_available === true;
-  const epoch = native ? native.available === true ? native.captureEpochExact : null :
-    event?.epoch ?? (positioned ? frame.capture_epoch : null);
-  const first = native ? native.available === true ? native.firstInputSampleExact : null :
-    event?.firstSample ?? (positioned ? frame.capture_first_input_sample : null);
-  const end = native ? native.available === true ? native.endInputSampleExact : null :
-    event?.endSample ?? (positioned ? frame.capture_end_input_sample : null);
+  const emptyCompat = {epoch: null, first_sample: null, end_sample: null,
+    frame_timestamp: timestamp, event_time: clone(event)};
+  if (positioned && event) {
+    if (event.epoch !== undefined && event.epoch !== null &&
+        frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
+      const eEp = exact(event.epoch), cEp = exact(frame.capture_epoch);
+      if (!eEp || !cEp || eEp !== cEp) return emptyCompat;
+    }
+    if ((event.firstSample !== undefined || event.endSample !== undefined) &&
+        (frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined)) {
+      const eSt = exact(event.firstSample), eEn = exact(event.endSample);
+      const cSt = exact(frame.capture_first_input_sample), cEn = exact(frame.capture_end_input_sample);
+      if (!eSt || !eEn || !cSt || !cEn || eSt !== cSt || eEn !== cEn) return emptyCompat;
+    }
+  }
+  const epoch = event?.epoch ?? (positioned ? frame.capture_epoch : null);
+  const first = event?.firstSample ?? (positioned ? frame.capture_first_input_sample : null);
+  const end = event?.endSample ?? (positioned ? frame.capture_end_input_sample : null);
   return {epoch: exact(epoch), first_sample: exact(first), end_sample: exact(end),
     frame_timestamp: timestamp,
     event_time: clone(event)};
@@ -94,6 +187,9 @@ function channelObservation({nodeId, serverSessionId, configRevision, id, receiv
   // convention and cannot label published tracker measurements.
   sampleRateHz = tracks?.sample_rate_hz ?? frame?.sample_rate_hz ?? sampleRateHz;
   frequencyHz = tracks?.frequency_hz ?? frame?.frequency_hz ?? frequencyHz;
+  if (tracks?.timestamp !== undefined && frame?.timestamp !== undefined &&
+      (!finite(tracks.timestamp) || !finite(frame.timestamp) ||
+       Number(tracks.timestamp) !== Number(frame.timestamp))) return null;
   const rawTimestamp = tracks?.timestamp ?? frame?.timestamp;
   const timestamp = Number(rawTimestamp);
   if (!nodeId || !serverSessionId || !configRevision || !id || !finite(rawTimestamp) || timestamp <= 0 ||
