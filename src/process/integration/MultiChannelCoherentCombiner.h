@@ -10174,7 +10174,10 @@ struct ConfirmedMultisiteCueTracker
           (cand.rangeRmsKm / std::max(1e-6, config.maxRangeRmsKm)) +
           (cand.velRmsKmS / std::max(1e-6, config.maxVelRmsKmS)) *
           (cand.velRmsKmS / std::max(1e-6, config.maxVelRmsKmS));
-        if (cand.rangeRmsKm > base3Copy.rangeRmsKm + 5e-3) {
+        // Preserve the clean base-3 hypothesis whenever 4-site absorption could steal a
+        // neighboring target's observation (even with < 5 m residual, Astra R6 CRITICAL-1)
+        // or when higher-order absorption degrades RMS.
+        if (nMatched == 4u || cand.rangeRmsKm > base3Copy.rangeRmsKm + 1e-4) {
           preservedBase3.push_back(base3Copy);
         }
       }
@@ -10270,15 +10273,15 @@ struct ConfirmedMultisiteCueTracker
           return deduped[x].supportCount > deduped[y].supportCount;
         return deduped[x].score < deduped[y].score;
       });
-      // Pre-prune strictly dominated lower-support mixed ghosts when disjoint strictly-higher-support
-      // tight-fit candidates cover all of their observations (keeps 8..16+ site multi-target exact
-      // branch-and-bound tiny without ever pruning equal-support or partial-visibility rivals).
+      // Pre-prune strictly dominated lower-support mixed ghosts when disjoint tight-fit >= 4-site
+      // targets form a boundary-uncontested cover (Astra R6 HIGH-2, preserving CRITICAL-1 safety).
       if (comp.size() > 12u) {
+        std::vector<std::size_t> domSet;
         std::vector<const SiteTrackObs*> domCovered;
         std::size_t domMinSupport = 0u;
         for (std::size_t idxC : comp) {
           const auto& c = deduped[idxC];
-          if (c.supportCount < 5u || c.rangeRmsKm > rmsTol || c.score > 0.02) continue;
+          if (c.supportCount < 4u || c.rangeRmsKm > rmsTol || c.score > 0.02) continue;
           bool overlaps = false;
           for (const SiteTrackObs* oa : c.contributors) {
             if (std::find(domCovered.begin(), domCovered.end(), oa) != domCovered.end()) {
@@ -10287,28 +10290,88 @@ struct ConfirmedMultisiteCueTracker
             }
           }
           if (!overlaps) {
+            domSet.push_back(idxC);
             for (const SiteTrackObs* oa : c.contributors) domCovered.push_back(oa);
             domMinSupport = (domMinSupport == 0u) ? c.supportCount : std::min(domMinSupport, c.supportCount);
           }
         }
-        if (domMinSupport >= 5u && !domCovered.empty()) {
-          std::vector<std::size_t> filtered;
-          filtered.reserve(comp.size());
+        if (domMinSupport >= 4u && !domCovered.empty()) {
+          // Identify boundary-contested observations shared with any candidate using outside obs.
+          std::vector<const SiteTrackObs*> contestedObs;
           for (std::size_t idxC : comp) {
             const auto& c = deduped[idxC];
-            if (c.supportCount < domMinSupport) {
-              bool allCovered = true;
+            bool hasIn = false, hasOut = false;
+            for (const SiteTrackObs* oa : c.contributors) {
+              if (std::find(domCovered.begin(), domCovered.end(), oa) != domCovered.end()) hasIn = true;
+              else hasOut = true;
+            }
+            if (hasIn && hasOut) {
               for (const SiteTrackObs* oa : c.contributors) {
-                if (std::find(domCovered.begin(), domCovered.end(), oa) == domCovered.end()) {
-                  allCovered = false;
-                  break;
+                if (std::find(domCovered.begin(), domCovered.end(), oa) != domCovered.end() &&
+                    std::find(contestedObs.begin(), contestedObs.end(), oa) == contestedObs.end()) {
+                  contestedObs.push_back(oa);
                 }
               }
-              if (allCovered) continue;
             }
-            filtered.push_back(idxC);
           }
-          comp.swap(filtered);
+          // Retain only dominant targets whose observations are completely uncontested at the boundary.
+          std::vector<std::size_t> safeDomSet;
+          std::vector<const SiteTrackObs*> safeDomCovered;
+          std::size_t safeDomMin = 0u;
+          double safeDomTotalRms = 0.0, safeDomTotalScore = 0.0;
+          for (std::size_t idxD : domSet) {
+            const auto& d = deduped[idxD];
+            bool touchesContested = false;
+            for (const SiteTrackObs* oa : d.contributors) {
+              if (std::find(contestedObs.begin(), contestedObs.end(), oa) != contestedObs.end()) {
+                touchesContested = true;
+                break;
+              }
+            }
+            if (!touchesContested) {
+              safeDomSet.push_back(idxD);
+              safeDomTotalRms += d.rangeRmsKm;
+              safeDomTotalScore += d.score;
+              for (const SiteTrackObs* oa : d.contributors) safeDomCovered.push_back(oa);
+              safeDomMin = (safeDomMin == 0u) ? d.supportCount : std::min(safeDomMin, d.supportCount);
+            }
+          }
+          std::vector<const SiteTrackObs*> compUniqueObs;
+          for (std::size_t idxC : comp) {
+            for (const SiteTrackObs* oa : deduped[idxC].contributors) {
+              if (std::find(compUniqueObs.begin(), compUniqueObs.end(), oa) == compUniqueObs.end())
+                compUniqueObs.push_back(oa);
+            }
+          }
+          const bool completeTightCover =
+            !safeDomSet.empty() && safeDomCovered.size() == compUniqueObs.size();
+          const double maxNearRms = safeDomTotalRms + rmsTol * double(std::max<std::size_t>(1u, compUniqueObs.size() / 3u));
+          const double maxNearScore = safeDomTotalScore + 0.02 * double(std::max<std::size_t>(1u, compUniqueObs.size() / 3u));
+          if (safeDomMin >= 4u && !safeDomCovered.empty()) {
+            std::vector<std::size_t> filtered;
+            filtered.reserve(comp.size());
+            for (std::size_t idxC : comp) {
+              const auto& c = deduped[idxC];
+              const bool isSafeDom =
+                std::find(safeDomSet.begin(), safeDomSet.end(), idxC) != safeDomSet.end();
+              if (!isSafeDom) {
+                bool allCovered = true;
+                for (const SiteTrackObs* oa : c.contributors) {
+                  if (std::find(safeDomCovered.begin(), safeDomCovered.end(), oa) == safeDomCovered.end()) {
+                    allCovered = false;
+                    break;
+                  }
+                }
+                if (allCovered &&
+                    (c.supportCount < safeDomMin ||
+                     (completeTightCover && (c.rangeRmsKm > maxNearRms || c.score > maxNearScore)))) {
+                  continue;
+                }
+              }
+              filtered.push_back(idxC);
+            }
+            comp.swap(filtered);
+          }
         }
       }
       // Bound exact branch-and-bound component size; fail closed on oversized ambiguous cliques.
@@ -10340,6 +10403,7 @@ struct ConfirmedMultisiteCueTracker
       std::size_t statesVisited = 0u;
       constexpr std::size_t kMaxStates = 16384u;
       bool searchTruncated = false;
+      bool bestOverflowed = false;
 
       auto dfs = [&](auto& self, std::size_t idx, uint64_t chosen, uint64_t avail,
                      std::size_t curObs, std::size_t curCount, double curRms, double curScore) -> void {
@@ -10350,11 +10414,16 @@ struct ConfirmedMultisiteCueTracker
         if (idx >= K) {
           if (curObs > bestObs) {
             bestObs = curObs;
+            bestOverflowed = false;
             bestAssigns.clear();
             bestAssigns.push_back({chosen, curObs, curCount, curRms, curScore});
           } else if (curObs == bestObs && curObs > 0u) {
-            if (bestAssigns.size() < 256u)
+            // Fail closed if tied optimal assignments overflow the buffer (Astra R6 HIGH-1 / SubR6 #2).
+            if (bestAssigns.size() >= 256u) {
+              bestOverflowed = true;
+            } else {
               bestAssigns.push_back({chosen, curObs, curCount, curRms, curScore});
+            }
           }
           return;
         }
@@ -10370,7 +10439,7 @@ struct ConfirmedMultisiteCueTracker
 
       const uint64_t allMask = (K == 64u) ? ~0ULL : ((1ULL << K) - 1ULL);
       dfs(dfs, 0u, 0ULL, allMask, 0u, 0u, 0.0, 0.0);
-      if (searchTruncated || bestAssigns.empty()) continue;
+      if (searchTruncated || bestOverflowed || bestAssigns.empty()) continue;
 
       double bestRms = bestAssigns[0].totalRms;
       double bestScore = bestAssigns[0].totalScore;

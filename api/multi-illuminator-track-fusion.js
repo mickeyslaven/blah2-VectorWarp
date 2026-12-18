@@ -322,11 +322,11 @@ function cohortIdentity(frames) {
             const a2 = lb(x => Number(x + len), capEn), b2 = ub(x => Number(x + len), capEn);
             const loInt = a1 > a2 ? a1 : a2, hiInt = b1 < b2 ? b1 : b2;
             if (loInt > hiInt) return null;
-            // Align decimated lanes > 2^53 to canonical capture interval (Astra R5-H6).
+            // Align decimated lanes > 2^53 to exact preimage capture interval (R5-H6 / SubR6 #3).
             if (decim > 1n) {
               const capStBig = BigInt(capSt);
-              alignStBig = capStBig;
-              alignEnBig = capStBig + len;
+              alignStBig = (capStBig >= loInt && capStBig <= hiInt) ? capStBig : loInt;
+              alignEnBig = alignStBig + len;
             }
           }
         }
@@ -822,17 +822,17 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
   };
   let tripleEvaluations = 0, prunedTriples = 0, activeHypCount = 0, deadDiagCount = 0;
   const maxDiagCount = limits.hypotheses > 4 ? Math.min(32, Math.floor(limits.hypotheses / 4)) : 0;
-  const strongSupportFloor = Math.max(6, Math.ceil(groups.length * 0.75));
+  const strongSupportFloor = 4;
   const strongCoverMap = new Map();
   const strongDomMeta = new Map();
   let strongDomId = 0;
   const registerStrongDominant = h => {
-    if (groups.length < 6 || limits.hypotheses <= 4) return;
+    if (groups.length < 4 || limits.hypotheses <= 4) return;
     if (!h.physically_admissible || !h._bounded || h.doppler_kinematics?.consistent === false) return;
     if (h.support < strongSupportFloor || (finite(h.normalized_range_score) && h.normalized_range_score > 3.0 * Math.max(1, h.support - 3))) return;
     for (const k of h._keySet) if (strongCoverMap.has(k)) return;
     strongDomId += 1;
-    strongDomMeta.set(strongDomId, {full: h.support >= groups.length, pureChecked: 0});
+    strongDomMeta.set(strongDomId, {full: h.support >= 4, pureChecked: 0});
     for (const k of h._keySet) strongCoverMap.set(k, strongDomId);
   };
   tripleLoop: for (let left = 0; left < groups.length; left += 1) for (let middle = left + 1; middle < groups.length; middle += 1)
@@ -994,25 +994,36 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
       }
     }
   }
-  const disjointStrongCover = (() => {
+  const {covered: disjointStrongCover, domHyps: disjointStrongHyps} = (() => {
     const strong = hypotheses.filter(h =>
-      h.physically_admissible && h._bounded && h.doppler_kinematics?.consistent !== false && h.support >= 5)
+      h.physically_admissible && h._bounded && h.doppler_kinematics?.consistent !== false &&
+      h.support >= 4 && (!finite(h.normalized_range_score) || h.normalized_range_score <= 0.5 * Math.max(1, h.support - 3)))
       .sort((a, b) => b.support - a.support || a.normalized_range_score - b.normalized_range_score);
     const covered = new Map();
+    const domHyps = new Set();
     for (const h of strong) {
       if ([...h._keySet].some(k => covered.has(k))) continue;
+      domHyps.add(h);
       for (const k of h._keySet) covered.set(k, h.support);
     }
-    return covered;
+    return {covered, domHyps};
   })();
   for (const item of hypotheses) {
     const contributorKeys = new Set(item.contributors.map(value => `${value.illuminator}:${value.track_id}`));
     const competing = hypotheses.filter(other => {
-      if (other !== item && item.physically_admissible && item._bounded &&
-          other.contributors.every(v => {
-            const covSupp = disjointStrongCover.get(`${v.illuminator}:${v.track_id}`);
-            return covSupp !== undefined && covSupp >= other.support + 2;
-          })) return false;
+      if (other !== item && item.physically_admissible && item._bounded && !disjointStrongHyps.has(other) &&
+          other.contributors.every(v => disjointStrongCover.has(`${v.illuminator}:${v.track_id}`))) {
+        const minCov = Math.min(...other.contributors.map(v => disjointStrongCover.get(`${v.illuminator}:${v.track_id}`)));
+        // Lower-support mixed ghosts OR worse-fitting (>=0.5) mixed ghosts covered by disjoint
+        // tight-fit >=4-site targets cannot veto exact targets (while equal-score mirrors still veto).
+        const crossesDisjointTargets = disjointStrongHyps.size >= 2 &&
+          !other.contributors.every(v => contributorKeys.has(`${v.illuminator}:${v.track_id}`));
+        const strictSupportDominated = disjointStrongHyps.has(item) &&
+          (minCov >= other.support + 2 || (crossesDisjointTargets && minCov >= other.support + 1));
+        const mixedFitDominated = disjointStrongHyps.has(item) && finite(other.normalized_range_score) &&
+          other.normalized_range_score > Math.max(0.5, (item.normalized_range_score || 0) + 0.5);
+        if (strictSupportDominated || mixedFitDominated) return false;
+      }
       if (other === item || !other.uncertainty_overlaps_aircraft_envelope) return false;
       if (other.doppler_kinematics?.consistent === false) return false;
       if (!other.contributors.some(value => contributorKeys.has(`${value.illuminator}:${value.track_id}`))) return false;
@@ -1606,8 +1617,8 @@ class MultiIlluminatorTrackFuser {
     const prevIds = [...prevIll.keys()];
     const sitePartitionChanged = prevIds.some((id1, i) =>
       prevIds.slice(i + 1).some(id2 =>
-        (prevSites.get(id1)?.site === prevSites.get(id2)?.site) !==
-        (nextSites.get(id1)?.site === nextSites.get(id2)?.site)));
+        (prevSites.get(id1)?.identity === prevSites.get(id2)?.identity) !==
+        (nextSites.get(id1)?.identity === nextSites.get(id2)?.identity)));
     const existingIllChanged = prevGrouping !== nextGrouping || Math.abs(prevSep - nextSep) > 1e-9 ||
       sitePartitionChanged ||
       [...prevIll.entries()].some(([id, a]) => {

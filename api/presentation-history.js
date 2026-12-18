@@ -228,8 +228,8 @@ class IlluminatorFrameHistory {
             if (loInt > hiInt) return null;
             if (decim > 1n) {
               const capStBig = BigInt(capSt);
-              alignFirst = capStBig;
-              alignEnd = capStBig + len;
+              alignFirst = (capStBig >= loInt && capStBig <= hiInt) ? capStBig : loInt;
+              alignEnd = alignFirst + len;
             }
           }
         }

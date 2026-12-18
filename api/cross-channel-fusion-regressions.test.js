@@ -1629,3 +1629,125 @@ test("Round6/AstraR5: R5-C2..C4, R5-H2..H12, SubR5 #1..#3, bounded scopes, compa
     }
   }
 });
+
+test("Round7/Operational: multi-target track fusion (HIGH-3), multi-target envelope (SubR6 #1), odd >2^53 alignment (SubR6 #3), partition bridge (HIGH-8), cooperative recovery (HIGH-9), and singleton session guard (HIGH-6)", () => {
+  const mkRing = n => Array.from({length: n}, (_, i) => {
+    const a = (2 * Math.PI * i) / n;
+    const g = geographicPoint3d(RX, [20 * Math.cos(a), 20 * Math.sin(a), 0.1 * (i % 3)]);
+    return {id: `TX${i}`, enabled: true, frequency_hz: 500e6 + i * 2e6, output_sample_rate_hz: 6.144e6,
+      transmitter: {latitude: g.latitude, longitude: g.longitude, altitude: g.altitude}};
+  });
+  const ex = (tx, pos) => excessPath3d(pos, localPoint3d(RX, tx));
+
+  // HIGH-3: 4/5-site full visibility & 8/12-site partial visibility confirm 2/2 exact targets
+  for (const n of [4, 5]) {
+    const defs = mkRing(n), P = [10, 12, 6], Q = [13, 8, 7];
+    const f = new MultiIlluminatorTrackFuser({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs}}});
+    let res;
+    for (let k = 0; k < 4; k += 1) {
+      const ts = 1000 + k * 500;
+      res = f.update(defs.map(d => ({id: d.id, timestamp: ts, capture_sample_position_available: true, capture_epoch: 1,
+        capture_first_input_sample: k * 1000, capture_end_input_sample: (k + 1) * 1000,
+        tracks: {timestamp: ts, data: [
+          {id: 1, state: "ACTIVE", delay: ex(d.transmitter, P) * d.output_sample_rate_hz / C, doppler: 0},
+          {id: 2, state: "ACTIVE", delay: ex(d.transmitter, Q) * d.output_sample_rate_hz / C, doppler: 0}
+        ]}})), ts);
+    }
+    assert.equal(res.tracks.filter(t => t.state === "FUSED_ACTIVE").length, 2, `HIGH-3 ${n}-site`);
+  }
+  for (const n of [8, 12]) {
+    const defs = mkRing(n), P = [10, 12, 6], Q = [-9, 8, 5];
+    const f = new MultiIlluminatorTrackFuser({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs}}});
+    let res;
+    for (let k = 0; k < 4; k += 1) {
+      const ts = 1000 + k * 500;
+      res = f.update(defs.map((d, i) => ({id: d.id, timestamp: ts, capture_sample_position_available: true, capture_epoch: 1,
+        capture_first_input_sample: k * 1000, capture_end_input_sample: (k + 1) * 1000,
+        tracks: {timestamp: ts, data: [
+          {id: 1, state: "ACTIVE", delay: ex(d.transmitter, P) * d.output_sample_rate_hz / C, doppler: 0},
+          ...(i < 4 ? [{id: 2, state: "ACTIVE", delay: ex(d.transmitter, Q) * d.output_sample_rate_hz / C, doppler: 0}] : [])
+        ]}})), ts);
+    }
+    assert.equal(res.tracks.filter(t => t.state === "FUSED_ACTIVE").length, 2, `HIGH-3 partial ${n}-site`);
+    assert.equal(res.computation.truncated, false);
+  }
+
+  // SubR6 #1: multi-target EnvelopePersistence on shared illuminators
+  const ep = new EnvelopePersistence({required: 3, cpiSeconds: 0.5});
+  const mkEnv = (tid, ex0, ex1, pos, seq) => ({
+    position_envelope: {horizontal_radius_km: 1.0, vertices: [{local_east_km: pos[0], local_north_km: pos[1], local_up_km: pos[2]}]},
+    contributors: [
+      {illuminator: "ch0", track_id: tid, transmitter_site: "S0", excess_path_km: ex0, bistatic_range_rate_km_s: 0, range_sigma_km: 0.1, carrier_frequency_hz: 500e6, measurement_evidence: {epoch_exact: "1", support_sequences_exact: [String(seq)]}},
+      {illuminator: "ch1", track_id: tid, transmitter_site: "S1", excess_path_km: ex1, bistatic_range_rate_km_s: 0, range_sigma_km: 0.1, carrier_frequency_hz: 500e6, measurement_evidence: {epoch_exact: "1", support_sequences_exact: [String(seq)]}}
+    ]
+  });
+  let envOut;
+  for (let s = 1; s <= 4; s += 1) {
+    envOut = ep.update([mkEnv(1, 15, 18, [10, 12, 6], 10 + s), mkEnv(2, 25, 22, [-8, -6, 5], 10 + s)], 1000 + s * 500, true);
+  }
+  assert.equal(envOut.filter(c => c.state === "ENVELOPE_SUPPORTED").length, 2, "SubR6 #1 2 targets confirmed");
+
+  // SubR6 #3: >2^53 odd-start decim=1 / decim=2 alignment
+  const oddB = (1n << 53n) + 1n;
+  const fOdd0 = {id: "c0", timestamp: 10000, capture_sample_position_available: true, capture_epoch: 1,
+    capture_first_input_sample: Number(oddB), capture_end_input_sample: Number(oddB + 1024n), input_samples_per_output: 1,
+    input_lineage: {available: true, captureEpochExact: "1", firstInputSampleExact: oddB.toString(), endInputSampleExact: (oddB + 1024n).toString(), input_samples_per_output: 1},
+    tracks: {timestamp: 10000, data: []}};
+  const fOdd1 = {id: "c1", timestamp: 10000, capture_sample_position_available: true, capture_epoch: 1,
+    capture_first_input_sample: Number(oddB), capture_end_input_sample: Number(oddB + 1024n), input_samples_per_output: 2,
+    input_lineage: {available: true, captureEpochExact: "1", firstInputSampleExact: (oddB + 1n).toString(), endInputSampleExact: (oddB + 1025n).toString(), input_samples_per_output: 2},
+    tracks: {timestamp: 10000, data: []}};
+  assert.ok(cohortIdentity([fOdd0, fOdd1]) !== null, "SubR6 #3 cohortIdentity");
+  const hOdd = new IlluminatorFrameHistory({maxFramesPerLane: 8});
+  hOdd.add(fOdd0); hOdd.add(fOdd1);
+  assert.equal(hOdd.latestCohort(["c0", "c1"])?.length, 2, "SubR6 #3 latestCohort");
+
+  // HIGH-8: bridge illuminator collapsing TX0 and D invalidates updateConfig
+  const defs4 = mkRing(4), gD = geographicPoint3d(RX, [20.15, 0, 0]), gE = geographicPoint3d(RX, [20.075, 0, 0]);
+  const txD = {id: "TXD", enabled: true, frequency_hz: 520e6, output_sample_rate_hz: 6.144e6, transmitter: {latitude: gD.latitude, longitude: gD.longitude, altitude: gD.altitude}};
+  const txE = {id: "TXE", enabled: true, frequency_hz: 522e6, output_sample_rate_hz: 6.144e6, transmitter: {latitude: gE.latitude, longitude: gE.longitude, altitude: gE.altitude}};
+  const f8 = new MultiIlluminatorTrackFuser({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: [...defs4, txD]}}});
+  for (let k = 0; k < 4; k += 1) {
+    const ts = 1000 + k * 500;
+    f8.update([...defs4, txD].map(d => ({id: d.id, timestamp: ts, capture_sample_position_available: true, capture_epoch: 1,
+      capture_first_input_sample: k * 1000, capture_end_input_sample: (k + 1) * 1000,
+      tracks: {timestamp: ts, data: [{id: 1, state: "ACTIVE", delay: ex(d.transmitter, [10, 12, 6]) * d.output_sample_rate_hz / C, doppler: 0}]}})), ts);
+  }
+  assert.equal(f8.snapshot(2500).tracks.filter(t => t.state === "FUSED_ACTIVE").length, 1);
+  f8.updateConfig({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: [...defs4, txD, txE]}}});
+  assert.equal(f8.snapshot(2600), null, "HIGH-8 bridge invalidates tracks");
+
+  // HIGH-9: stray future timestamp on unrelated geometry does not block healthy recovery
+  const txA = mkRing(2)[0].transmitter, txB = mkRing(2)[1].transmitter;
+  const coop = new CooperativeDetectionTracker({m: 2, n: 4, maximumCoastSeconds: 10});
+  const sA = {key: "nA:c0", node: "nA", channel: "c0", receiver: RX, transmitter: txA, frequency_hz: 500e6, sample_rate_hz: 2e6};
+  const sB = {key: "nB:c0", node: "nB", channel: "c0", receiver: RX, transmitter: txA, frequency_hz: 500e6, sample_rate_hz: 2e6};
+  const sC = {key: "nC:c0", node: "nC", channel: "c0", receiver: RX, transmitter: txB, frequency_hz: 500e6, sample_rate_hz: 2e6};
+  const df = ts => ({timestamp: ts, delay: [10], doppler: [10], snr: [15]});
+  coop.update([sA, sB, sC], [{source: sA.key, frame: df(1000)}], 3000);
+  coop.update([sA, sB, sC], [{source: sB.key, frame: df(1500)}], 3500);
+  coop.update([sA, sB, sC], [{source: sC.key, frame: df(25000)}], 4000);
+  let lastCoop;
+  for (let i = 0; i < 6; i += 1) {
+    const t = 5000 + i * 1000;
+    coop.update([sA, sB, sC], [{source: sA.key, frame: df(t)}], t);
+    lastCoop = coop.update([sA, sB, sC], [{source: sB.key, frame: df(t + 500)}], t + 500);
+  }
+  assert.equal(lastCoop.operational_track_claim, true, "HIGH-9 healthy recovery after stray future timestamp");
+
+  // HIGH-6: stray session-changing singleton does not retire healthy session A or delete tracks
+  const defs3 = mkRing(3), P = [10, 12, 6];
+  const fCoh = new CoherentMultisiteFuser({receiver: RX, defaultTrainingCells: 32, birthPolicy: "3site-any"});
+  const mkCoh = (d, ts, k) => ({source_key: `n:${d.id}`, node_id: "n", receiver: RX, transmitter: {...d.transmitter, site_id: d.id},
+    frequency_hz: d.frequency_hz, sample_rate_hz: 2e6, cpi_seconds: 0.5, timestamp: ts,
+    lineage: {epoch: 1, first_sample: k * 1000, end_sample: (k + 1) * 1000}, searched_cells: 1000,
+    candidates: [{excess_km: ex(d.transmitter, P), range_rate_km_s: 0, snr_linear: 20, training_cells: 32, selection_stage: "post_cfar"}]});
+  for (let k = 0; k < 4; k += 1) {
+    const ts = 10000 + k * 500;
+    fCoh.update({schema: "vectorwarp-coherent-candidates-v1", node_id: "n", server_session_id: "sess-A", config_revision: "r1", channels: defs3.map(d => mkCoh(d, ts, k))}, ts);
+  }
+  fCoh.update({schema: "vectorwarp-coherent-candidates-v1", node_id: "n", server_session_id: "sess-B", config_revision: "r1", channels: [mkCoh(defs3[0], 12000, 4)]}, 12000);
+  const afterSing = fCoh.update({schema: "vectorwarp-coherent-candidates-v1", node_id: "n", server_session_id: "sess-A", config_revision: "r1", channels: defs3.map(d => mkCoh(d, 12500, 5))}, 12500);
+  assert.equal(afterSing.rejected_channels.length, 0, "HIGH-6 session A preserved");
+  assert.equal(afterSing.tracks.filter(t => t.state === "COHERENT_MULTISITE_ACTIVE").length, 1, "HIGH-6 active track preserved");
+});

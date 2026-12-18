@@ -343,6 +343,7 @@ class EnvelopePersistence {
       while (out.size > maxScopes) out.delete(out.keys().next().value);
       return out;
     };
+    const pendingGlobalEntries = [];
     const next=candidates.map(candidate=>{
       const matches=eligible && dt>0 && dt<=this.maximumGapSeconds ? old.filter(prior=>{
         const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
@@ -389,7 +390,7 @@ class EnvelopePersistence {
           const rawEp = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? '';
           const epBig = parseUint64(rawEp);
           const ep = epBig !== null ? epBig.toString() : String(rawEp);
-          const key = `${m.illuminator}:${ep}`;
+          const key = `${m.illuminator}:${m.track_id ?? ''}:${ep}`;
           for (const s of raw) {
             const sb = parseUint64(s);
             if (sb !== null) out.push({key, seqBig: sb});
@@ -412,7 +413,7 @@ class EnvelopePersistence {
             (disjointFromCred ? 'independent' : (priorSlide < 8 ? 'sliding' : 'duplicate'))));
       const nextObs = ledgerCloneAdd(priorObs, curEntries, 128, 128);
       if (eligible && !hasInvalidSeq && curEntries.length > 0) {
-        ledgerMutateAdd(this.globalObservedLedger, curEntries, 128, 128);
+        pendingGlobalEntries.push(...curEntries);
       }
       const nextCred = evClass === 'independent' ? ledgerCloneAdd(priorCred, curEntries, 128, 128) : ledgerCloneAdd(priorCred, [], 128, 128);
       const nextSlide = evClass === 'independent' ? 0 : priorSlide + 1;
@@ -434,6 +435,9 @@ class EnvelopePersistence {
     for (const c of next) if (counts.get(c.id)>1) { c.id=`E${String(this.nextId++).padStart(4,'0')}`;
       c.supporting_cpis=1;c.state='ENVELOPE_CANDIDATE';c.temporal_support.independent_cpi_votes=1;
       c.temporal_support.unique_predecessor=false; }
+    if (pendingGlobalEntries.length > 0) {
+      ledgerMutateAdd(this.globalObservedLedger, pendingGlobalEntries, 128, 128);
+    }
     this.previous=eligible?next:[];this.timestamp=timestamp;
     return next.map(({_observedLedger,_creditedLedger,_slidingCount,...rest})=>rest);
   }

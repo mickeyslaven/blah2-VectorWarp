@@ -2191,16 +2191,14 @@ class CoherentMultisiteFuser {
       return base;
     }
 
-    // Establish receiver reference origin
-    if (!this.receiverOrigin) {
-      this.receiverOrigin = clone(candidateChannels[0].channel.receiver);
-    }
+    // Candidate receiver reference origin (committed only after >= 2-site qualification, Astra R6 HIGH-6).
+    const effectiveReceiverOrigin = this.receiverOrigin || clone(candidateChannels[0].channel.receiver);
 
     // Verify receiver co-location and deduplicate by source_key within this update
     const acceptedBySource = new Map();
     for (const item of candidateChannels) {
-      const rxDistHorizontal = inverse(this.receiverOrigin, item.channel.receiver).distanceM;
-      const rxDistAlt = Math.abs(Number(this.receiverOrigin.altitude) - Number(item.channel.receiver.altitude));
+      const rxDistHorizontal = inverse(effectiveReceiverOrigin, item.channel.receiver).distanceM;
+      const rxDistAlt = Math.abs(Number(effectiveReceiverOrigin.altitude) - Number(item.channel.receiver.altitude));
       const rxDistM = Math.hypot(rxDistHorizontal, rxDistAlt);
       if (rxDistM > this.options.receiverCoLocationRadiusM) {
         rejectedChannels.push({source_key: item.check.sourceKey, reason: 'non-colocated-receiver'});
@@ -2368,6 +2366,61 @@ class CoherentMultisiteFuser {
       };
     }
 
+    const channels = alignedEntries.map(({channel, check}) => ({
+      ...channel,
+      peer_id: check.peerId,
+      server_session_id: check.serverSessionId,
+      config_revision: check.configRevision
+    }));
+
+    // Step 1: Co-located Tx combining BEFORE mutating persistent watermarks or clocks (Astra R5-H8).
+    // A single-site / singleton delivery must never advance sourceWatermarks, poison a healthy
+    // source's clock, jump published timestamps, or expire active multisite tracks.
+    const sites = combineColocatedSites(channels, effectiveReceiverOrigin, this.options, referenceTimestamp);
+    if (sites.length < 2) {
+      const allSiteCandidates = sites.flatMap(site => site.candidates);
+      const frameUpstreamCalibrated = channels.length > 0 && sites.length > 0 &&
+        sites.every(site => site.upstream_selection_known === true);
+      const inputSelectionStage = combineSelectionStages(allSiteCandidates.map(c => c.selection_stage));
+      const preservedTracks = this.lastResult?.tracks || [];
+      const outcomeStages = preservedTracks.map(t => t.selection_stage).filter(Boolean);
+      const resultSelectionStage = outcomeStages.length > 0 ?
+        combineSelectionStages(outcomeStages) :
+        inputSelectionStage;
+      const pubTs = finite(this.lastAcceptedReferenceTimestamp) ? this.lastAcceptedReferenceTimestamp :
+        (finite(this.lastResult?.timestamp) ? this.lastResult.timestamp : referenceTimestamp);
+      return {
+        schema: 'vectorwarp-coherent-multisite-fusion-v1',
+        available: true,
+        adsb_used_by_solver: false,
+        selection_stage: resultSelectionStage,
+        input_selection_stage: inputSelectionStage,
+        pre_cfar_coherent_fusion: hasPreThresholdSupport(resultSelectionStage),
+        timestamp: pubTs,
+        reference_timestamp: finite(this.lastAcceptedReferenceTimestamp) ? this.lastAcceptedReferenceTimestamp : referenceTimestamp,
+        upstream_selection_calibrated: frameUpstreamCalibrated,
+        calibration_basis: frameUpstreamCalibrated ? 'upstream-search-space' : 'retained-candidates-only-uncalibrated',
+        distinct_transmitter_sites: sites.length,
+        active_transmitter_sites: sites.length,
+        accepted_channels: channels.map(ch => ch.source_key).sort(),
+        rejected_channels: rejectedChannels,
+        session_transitions: [],
+        site_candidates: allSiteCandidates.map(({tx_enu, ...rest}) => rest),
+        hypotheses: [],
+        tracks: preservedTracks,
+        computation: {
+          triple_evaluations: 0,
+          pair_evaluations: 0,
+          search_truncated: sites.some(st => st.candidates_truncated === true)
+        },
+        reason: 'At least two distinct physical transmitter sites are required for multisite tracking.'
+      };
+    }
+
+    if (!this.receiverOrigin) {
+      this.receiverOrigin = effectiveReceiverOrigin;
+    }
+
     // Identify verified session / config_revision transitions and retire former sessions/domains
     const transitionedPeers = new Set();
     const transitionedSources = new Set();
@@ -2435,57 +2488,6 @@ class CoherentMultisiteFuser {
       this.lastChannels = this.lastChannels.filter(ch =>
         !transitionedPeers.has(ch?.peer_id || ch?.node_id) &&
         !transitionedSources.has(ch?.source_key));
-    }
-
-    const channels = alignedEntries.map(({channel, check}) => ({
-      ...channel,
-      peer_id: check.peerId,
-      server_session_id: check.serverSessionId,
-      config_revision: check.configRevision
-    }));
-
-    // Step 1: Co-located Tx combining BEFORE mutating persistent watermarks or clocks (Astra R5-H8).
-    // A single-site / singleton delivery must never advance sourceWatermarks, poison a healthy
-    // source's clock, jump published timestamps, or expire active multisite tracks.
-    const sites = combineColocatedSites(channels, this.receiverOrigin, this.options, referenceTimestamp);
-    if (sites.length < 2) {
-      const allSiteCandidates = sites.flatMap(site => site.candidates);
-      const frameUpstreamCalibrated = channels.length > 0 && sites.length > 0 &&
-        sites.every(site => site.upstream_selection_known === true);
-      const inputSelectionStage = combineSelectionStages(allSiteCandidates.map(c => c.selection_stage));
-      const preservedTracks = this.lastResult?.tracks || [];
-      const outcomeStages = preservedTracks.map(t => t.selection_stage).filter(Boolean);
-      const resultSelectionStage = outcomeStages.length > 0 ?
-        combineSelectionStages(outcomeStages) :
-        inputSelectionStage;
-      const pubTs = finite(this.lastAcceptedReferenceTimestamp) ? this.lastAcceptedReferenceTimestamp :
-        (finite(this.lastResult?.timestamp) ? this.lastResult.timestamp : referenceTimestamp);
-      return {
-        schema: 'vectorwarp-coherent-multisite-fusion-v1',
-        available: true,
-        adsb_used_by_solver: false,
-        selection_stage: resultSelectionStage,
-        input_selection_stage: inputSelectionStage,
-        pre_cfar_coherent_fusion: hasPreThresholdSupport(resultSelectionStage),
-        timestamp: pubTs,
-        reference_timestamp: finite(this.lastAcceptedReferenceTimestamp) ? this.lastAcceptedReferenceTimestamp : referenceTimestamp,
-        upstream_selection_calibrated: frameUpstreamCalibrated,
-        calibration_basis: frameUpstreamCalibrated ? 'upstream-search-space' : 'retained-candidates-only-uncalibrated',
-        distinct_transmitter_sites: sites.length,
-        active_transmitter_sites: sites.length,
-        accepted_channels: channels.map(ch => ch.source_key).sort(),
-        rejected_channels: rejectedChannels,
-        session_transitions: [],
-        site_candidates: allSiteCandidates.map(({tx_enu, ...rest}) => rest),
-        hypotheses: [],
-        tracks: preservedTracks,
-        computation: {
-          triple_evaluations: 0,
-          pair_evaluations: 0,
-          search_truncated: sites.some(st => st.candidates_truncated === true)
-        },
-        reason: 'At least two distinct physical transmitter sites are required for multisite tracking.'
-      };
     }
 
     // Commit watermarks and active session bindings only for qualified >= 2-site cohorts (Astra R5-H8).
@@ -2932,7 +2934,7 @@ class CoherentMultisiteFuser {
       }
       const suffixObs = new Array(K + 1).fill(0);
       for (let a = K - 1; a >= 0; a -= 1) suffixObs[a] = suffixObs[a + 1] + allNodes[comp[a]].hyp.distinct_sites;
-      let bestObs = 0, states = 0, truncatedComp = false;
+      let bestObs = 0, states = 0, truncatedComp = false, bestOverflowed = false;
       const bestAssigns = [];
       const dfs = (idx, chosen, avail, curObs, curCnt, curScore) => {
         if (truncatedComp) return;
@@ -2942,10 +2944,12 @@ class CoherentMultisiteFuser {
         if (idx >= K) {
           if (curObs > bestObs) {
             bestObs = curObs;
+            bestOverflowed = false;
             bestAssigns.length = 0;
             bestAssigns.push({mask: chosen, obs: curObs, count: curCnt, score: curScore});
-          } else if (curObs === bestObs && curObs > 0 && bestAssigns.length < 256) {
-            bestAssigns.push({mask: chosen, obs: curObs, count: curCnt, score: curScore});
+          } else if (curObs === bestObs && curObs > 0) {
+            if (bestAssigns.length >= 256) bestOverflowed = true;
+            else bestAssigns.push({mask: chosen, obs: curObs, count: curCnt, score: curScore});
           }
           return;
         }
@@ -2958,7 +2962,10 @@ class CoherentMultisiteFuser {
         }
       };
       dfs(0, 0n, (1n << BigInt(K)) - 1n, 0, 0, 0);
-      if (truncatedComp || !bestAssigns.length) continue;
+      if (truncatedComp || bestOverflowed || !bestAssigns.length) {
+        if (truncatedComp || bestOverflowed) searchTruncated = true;
+        continue;
+      }
       const minScore = Math.min(...bestAssigns.map(a => a.score));
       let commonMask = (1n << BigInt(K)) - 1n;
       let nearCnt = 0;

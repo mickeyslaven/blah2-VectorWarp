@@ -127,7 +127,6 @@ class CooperativeDetectionTracker {
     this.options.deleteAfter = Math.max(1, Math.floor(Number(this.options.deleteAfter) || DEFAULTS.deleteAfter));
     this.tracks = new Map(); this.nextId = 1; this.lastSourceTimestamp = new Map();
     this.lastGeometryTimestamp = new Map(); this.lastPublishedTimestamp = -Infinity;
-    this.effectiveObsClock = null;
     this.geometryGroups = []; this.nextGeomId = 1; this.geomUseSeq = 0;
     this.lastResult = null; this.lastUpdateAt = null;
   }
@@ -231,13 +230,7 @@ class CooperativeDetectionTracker {
     const timestamp = Math.max(...normalized.map(item => item.timestamp));
     const publishedTimestamp = Math.max(timestamp, this.lastPublishedTimestamp);
     this.lastPublishedTimestamp = publishedTimestamp;
-    // Monotonic observation-equivalent expiry clock combining published observation time
-    // and elapsed receipt time so delayed unrelated inputs cannot resurrect expired tracks (Astra R5-H10).
-    const elapsedReceiptMs = this.lastUpdateAt === null ? 0 : Math.max(0, receivedAt - this.lastUpdateAt);
-    const monotonicClock = this.effectiveObsClock === null ?
-      publishedTimestamp :
-      Math.max(publishedTimestamp, this.effectiveObsClock + elapsedReceiptMs);
-    this.effectiveObsClock = monotonicClock;
+
     const observations = [];
     const updatedGeometries = new Set();
     for (const frame of normalized) {
@@ -300,11 +293,19 @@ class CooperativeDetectionTracker {
     pairs.sort((a, b) => a.score - b.score || a.track.id.localeCompare(b.track.id));
     const usedTracks = new Set(), usedObservations = new Set();
     const sameCpiWindowMs = cpiMs * 0.9;
-    const recentDistinctNodes = (track, nowMs) => {
+    const nodeAliveAt = (seen, obsClockMs, rcptClockMs) => {
+      const obsTs = typeof seen === 'number' ? seen : seen.obsTs;
+      const rcptTs = typeof seen === 'number' ? null : seen.receivedAt;
+      if ((obsClockMs - obsTs) / 1000 > this.options.maximumCoastSeconds) return false;
+      if (rcptTs !== null && Number.isFinite(rcptClockMs) &&
+          (rcptClockMs - rcptTs) / 1000 > this.options.maximumCoastSeconds) return false;
+      return true;
+    };
+    const recentDistinctNodes = (track, obsClockMs, rcptClockMs = receivedAt) => {
       if (!track.nodeLastSeen) return 0;
       let count = 0;
-      for (const ts of track.nodeLastSeen.values())
-        if ((nowMs - ts) / 1000 <= this.options.maximumCoastSeconds) count += 1;
+      for (const seen of track.nodeLastSeen.values())
+        if (nodeAliveAt(seen, obsClockMs, rcptClockMs)) count += 1;
       return count;
     };
     const apply = (track, observation) => {
@@ -317,16 +318,18 @@ class CooperativeDetectionTracker {
       track.excessKm = observation.excessKm; track.rangeRateKmS = observation.rangeRateKmS;
       track.delayResolutionKm = observation.delayResolutionKm;
       track.rangeRateResolutionKmS = observation.rangeRateResolutionKmS;
-      track.timestamp = obsTs; track.misses = 0;
+      track.timestamp = obsTs; track.lastReceivedAt = receivedAt; track.misses = 0;
       if (!track.nodeLastSeen) track.nodeLastSeen = new Map();
-      for (const n of observation.nodes) track.nodeLastSeen.set(n, obsTs);
-      // Prune expired and excess per-track nodeLastSeen entries (Astra R5 Medium).
-      const pruneClock = Math.max(obsTs, monotonicClock);
-      for (const [nKey, seenTs] of track.nodeLastSeen) {
-        if ((pruneClock - seenTs) / 1000 > this.options.maximumCoastSeconds) track.nodeLastSeen.delete(nKey);
+      for (const n of observation.nodes) track.nodeLastSeen.set(n, {obsTs, receivedAt});
+      // Prune expired and excess per-track nodeLastSeen entries (Astra R5 Medium / R6 HIGH-9).
+      const geomClock = Math.max(obsTs, this.lastGeometryTimestamp.get(track.geometry) ?? obsTs);
+      for (const [nKey, seen] of track.nodeLastSeen) {
+        if (!nodeAliveAt(seen, geomClock, receivedAt)) track.nodeLastSeen.delete(nKey);
       }
       if (track.nodeLastSeen.size > 64) {
-        const sortedNodes = [...track.nodeLastSeen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 64);
+        const sortedNodes = [...track.nodeLastSeen.entries()]
+          .sort((a, b) => (b[1].obsTs - a[1].obsTs) || (b[1].receivedAt - a[1].receivedAt))
+          .slice(0, 64);
         track.nodeLastSeen = new Map(sortedNodes);
       }
       if (sameCpiHit) {
@@ -355,13 +358,13 @@ class CooperativeDetectionTracker {
       }
       // Require two unexpired independently observed nodes for BOTH initial confirmation
       // and continuing qualification (Astra #20).
-      const evalClock = Math.max(obsTs, monotonicClock);
-      const recentNodes = recentDistinctNodes(track, evalClock);
+      const evalObsClock = Math.max(obsTs, this.lastGeometryTimestamp.get(track.geometry) ?? obsTs);
+      const recentNodes = recentDistinctNodes(track, evalObsClock, receivedAt);
       if (track.hits.filter(Boolean).length >= this.options.m && recentNodes >= 2) {
         track.confirmed = true;
         const liveNodes = [...(track.nodeLastSeen?.entries() || [])]
-          .filter(([, seenAt]) => (evalClock - seenAt) / 1000 <= this.options.maximumCoastSeconds)
-          .sort((a, b) => b[1] - a[1])
+          .filter(([, seen]) => nodeAliveAt(seen, evalObsClock, receivedAt))
+          .sort((a, b) => (b[1].obsTs - a[1].obsTs) || (b[1].receivedAt - a[1].receivedAt))
           .map(([node]) => node);
         const mergedQual = [...new Set([...liveNodes, ...(track.qualificationNodes || [])])].slice(0, 64);
         track.qualificationNodes = mergedQual.sort();
@@ -395,16 +398,21 @@ class CooperativeDetectionTracker {
         nodeHistory: [], misses: 0, confirmed: false, qualificationNodes: [], contributors: []};
       apply(track, observation); this.tracks.set(id, track);
     }
-    // Re-evaluate corroboration and coast expiry at monotonic clock across ALL geometries (Astra H11 / R5-H10).
+    // Re-evaluate corroboration and coast expiry using per-geometry observation clock
+    // AND receipt wall-clock elapsed time so delayed inputs cannot resurrect expired tracks
+    // AND a stray future timestamp on one geometry cannot poison another (Astra R5-H10 / R6 HIGH-9).
     for (const [id, track] of this.tracks) {
+      const geomClock = Math.max(track.timestamp, this.lastGeometryTimestamp.get(track.geometry) ?? track.timestamp);
       if (track.nodeLastSeen) {
-        for (const [nKey, seenTs] of track.nodeLastSeen) {
-          if ((monotonicClock - seenTs) / 1000 > this.options.maximumCoastSeconds) track.nodeLastSeen.delete(nKey);
+        for (const [nKey, seen] of track.nodeLastSeen) {
+          if (!nodeAliveAt(seen, geomClock, receivedAt)) track.nodeLastSeen.delete(nKey);
         }
       }
-      if (recentDistinctNodes(track, monotonicClock) < 2) track.confirmed = false;
-      if (track.misses > this.options.deleteAfter ||
-          (monotonicClock - track.timestamp) / 1000 > this.options.maximumCoastSeconds)
+      if (recentDistinctNodes(track, geomClock, receivedAt) < 2) track.confirmed = false;
+      const obsExpired = (geomClock - track.timestamp) / 1000 > this.options.maximumCoastSeconds;
+      const rcptExpired = Number.isFinite(track.lastReceivedAt) &&
+        (receivedAt - track.lastReceivedAt) / 1000 > this.options.maximumCoastSeconds;
+      if (track.misses > this.options.deleteAfter || obsExpired || rcptExpired)
         this.tracks.delete(id);
     }
     this.lastUpdateAt = receivedAt;
@@ -449,23 +457,28 @@ class CooperativeDetectionTracker {
     if (age > this.options.maximumCoastSeconds) return {...this.lastResult, available: false,
       operational_track_claim: false,
       reason: 'Cooperative detection input is stale.', tracks: []};
-    // Map elapsed receipt time onto monotonic observation clock to expire stale corroboration (Astra R4-H12 / R5-H10).
-    const effectiveObsNow = this.effectiveObsClock !== null ?
-      this.effectiveObsClock + elapsedMs :
-      (Number.isFinite(this.lastPublishedTimestamp) ?
-        this.lastPublishedTimestamp + elapsedMs : this.lastResult.timestamp);
-    const recentNodesAt = (track, obsNow) => {
+    // Expire stale corroboration and tracks via per-geometry observation clock + receipt clock (Astra R4-H12 / R5-H10 / R6 HIGH-9).
+    const recentNodesAt = (track, geomClockMs) => {
       if (!track.nodeLastSeen) return 0;
       let count = 0;
-      for (const ts of track.nodeLastSeen.values())
-        if ((obsNow - ts) / 1000 <= this.options.maximumCoastSeconds) count += 1;
+      for (const seen of track.nodeLastSeen.values()) {
+        const obsTs = typeof seen === 'number' ? seen : seen.obsTs;
+        const rcptTs = typeof seen === 'number' ? null : seen.receivedAt;
+        if ((geomClockMs - obsTs) / 1000 > this.options.maximumCoastSeconds) continue;
+        if (rcptTs !== null && (now - rcptTs) / 1000 > this.options.maximumCoastSeconds) continue;
+        count += 1;
+      }
       return count;
     };
     const allTracks = [];
     for (const track of this.tracks.values()) {
+      const geomClock = Math.max(track.timestamp, this.lastGeometryTimestamp.get(track.geometry) ?? track.timestamp);
+      const rcptExpired = Number.isFinite(track.lastReceivedAt) &&
+        (now - track.lastReceivedAt) / 1000 > this.options.maximumCoastSeconds;
       if (track.misses > this.options.deleteAfter ||
-          (effectiveObsNow - track.timestamp) / 1000 > this.options.maximumCoastSeconds) continue;
-      const confirmedNow = track.confirmed && recentNodesAt(track, effectiveObsNow) >= 2;
+          (geomClock - track.timestamp) / 1000 > this.options.maximumCoastSeconds ||
+          rcptExpired) continue;
+      const confirmedNow = track.confirmed && recentNodesAt(track, geomClock) >= 2;
       const nodes = [...new Set(track.nodeHistory.flat())].sort();
       const currentNodes = [...new Set(track.contributors.map(item => item.node))].sort();
       allTracks.push({

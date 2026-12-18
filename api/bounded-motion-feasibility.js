@@ -111,6 +111,195 @@ function continuousTripleReachable(v0, v1, v2, dt0, dt1, dt2, maxAccel, tol = 1e
 // Subsumes all weighted overlapping triangular-kernel inequalities of any order and arbitrary
 // unequal intervals by propagating the exact feasible knot-velocity interval [lo_k, hi_k]
 // under |v'(t)| <= A and |v(t)| <= V across the entire sequence simultaneously.
+function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, subSteps = 8, maxIter = 500) {
+  const K = secants.length;
+  if (K < 1) return true;
+  const vLim = maxSpeed * (1 + tol) + 1e-12;
+  const aLim = maxAccel * (1 + tol) + 1e-12;
+  for (let k = 0; k < K; k += 1) {
+    if (!(dts[k] > 0) || norm(secants[k]) > vLim) return false;
+  }
+  const S = subSteps;
+  const M = K * S;
+  const N = M + 1;
+  const h = new Float64Array(M);
+  let meanH = 0;
+  for (let k = 0; k < K; k += 1) {
+    const hk = dts[k] / S;
+    for (let s = 0; s < S; s += 1) { h[k * S + s] = hk; meanH += hk; }
+  }
+  meanH /= M;
+  const rhoV = 1.0, rhoA = 1.0;
+  const wScale = new Float64Array(M);
+  for (let j = 0; j < M; j += 1) wScale[j] = meanH / h[j];
+
+  const diag = new Float64Array(N);
+  const off = new Float64Array(M);
+  diag.fill(rhoV);
+  for (let j = 0; j < M; j += 1) {
+    const c = rhoA * wScale[j] * wScale[j];
+    diag[j] += c; diag[j + 1] += c; off[j] = -c;
+  }
+  const lDiag = new Float64Array(N);
+  const lSub = new Float64Array(M);
+  lDiag[0] = Math.sqrt(diag[0]);
+  for (let i = 0; i < M; i += 1) {
+    lSub[i] = off[i] / lDiag[i];
+    lDiag[i + 1] = Math.sqrt(Math.max(1e-18, diag[i + 1] - lSub[i] * lSub[i]));
+  }
+  const solveH = rhs => {
+    const y = new Float64Array(N);
+    y[0] = rhs[0] / lDiag[0];
+    for (let i = 1; i < N; i += 1) y[i] = (rhs[i] - lSub[i - 1] * y[i - 1]) / lDiag[i];
+    const x = new Float64Array(N);
+    x[N - 1] = y[N - 1] / lDiag[N - 1];
+    for (let i = N - 2; i >= 0; i -= 1) x[i] = (y[i] - lSub[i] * x[i + 1]) / lDiag[i];
+    return x;
+  };
+  const applyE = x => {
+    const out = new Float64Array(K);
+    for (let k = 0; k < K; k += 1) {
+      const base = k * S;
+      let sum = 0.5 * (x[base] + x[base + S]);
+      for (let s = 1; s < S; s += 1) sum += x[base + s];
+      out[k] = sum / S;
+    }
+    return out;
+  };
+  const Y = Array.from({length: K}, (_, k) => {
+    const e = new Float64Array(N);
+    const base = k * S;
+    e[base] = 0.5 / S;
+    for (let s = 1; s < S; s += 1) e[base + s] = 1.0 / S;
+    e[base + S] = 0.5 / S;
+    return solveH(e);
+  });
+  const G = Array.from({length: K}, () => new Float64Array(K));
+  for (let k = 0; k < K; k += 1) {
+    const col = applyE(Y[k]);
+    for (let r = 0; r < K; r += 1) G[r][k] = col[r];
+  }
+  const LG = Array.from({length: K}, () => new Float64Array(K));
+  for (let i = 0; i < K; i += 1) {
+    for (let j = 0; j <= i; j += 1) {
+      let sum = G[i][j];
+      for (let p = 0; p < j; p += 1) sum -= LG[i][p] * LG[j][p];
+      LG[i][j] = i === j ? Math.sqrt(Math.max(1e-18, sum)) : sum / LG[j][j];
+    }
+  }
+  const solveG = b => {
+    const y = new Float64Array(K);
+    for (let i = 0; i < K; i += 1) {
+      let sum = b[i];
+      for (let p = 0; p < i; p += 1) sum -= LG[i][p] * y[p];
+      y[i] = sum / LG[i][i];
+    }
+    const x = new Float64Array(K);
+    for (let i = K - 1; i >= 0; i -= 1) {
+      let sum = y[i];
+      for (let p = i + 1; p < K; p += 1) sum -= LG[p][i] * x[p];
+      x[i] = sum / LG[i][i];
+    }
+    return x;
+  };
+
+  const w = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+  const zV = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+  const uV = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+  const zA = [new Float64Array(M), new Float64Array(M), new Float64Array(M)];
+  const uA = [new Float64Array(M), new Float64Array(M), new Float64Array(M)];
+  for (let ax = 0; ax < 3; ax += 1) {
+    for (let k = 0; k < K; k += 1) {
+      const vk = secants[k][ax];
+      const base = k * S;
+      for (let s = 1; s < S; s += 1) w[ax][base + s] = vk;
+      w[ax][base] = k === 0 ? vk : 0.5 * (secants[k - 1][ax] + vk);
+      if (k === K - 1) w[ax][base + S] = vk;
+    }
+    zV[ax].set(w[ax]);
+    for (let j = 0; j < M; j += 1) zA[ax][j] = wScale[j] * (w[ax][j + 1] - w[ax][j]);
+  }
+
+  // Constructive continuous-time C^{1,1} witness certificate:
+  // Piecewise-linear velocity v(t) on each sub-step implies ||v(t)||_2 <= max_j ||w_j||_2
+  // and ||v'(t)||_2 = ||w_{j+1}-w_j||_2 / h_j identically for ALL continuous t in [t_0, t_K].
+  const checkWitness = () => {
+    for (let j = 0; j < N; j += 1) {
+      if (Math.hypot(w[0][j], w[1][j], w[2][j]) > vLim) return false;
+    }
+    for (let j = 0; j < M; j += 1) {
+      const aNorm = Math.hypot(w[0][j + 1] - w[0][j], w[1][j + 1] - w[1][j], w[2][j + 1] - w[2][j]) / h[j];
+      if (aNorm > aLim) return false;
+    }
+    const dispTol = 1e-7 * Math.max(1, maxSpeed);
+    for (let k = 0; k < K; k += 1) {
+      const base = k * S;
+      for (let ax = 0; ax < 3; ax += 1) {
+        let sum = 0.5 * (w[ax][base] + w[ax][base + S]);
+        for (let s = 1; s < S; s += 1) sum += w[ax][base + s];
+        if (Math.abs(sum / S - secants[k][ax]) > dispTol) return false;
+      }
+    }
+    return true;
+  };
+
+  const rhs = new Float64Array(N);
+  const diffB = new Float64Array(K);
+  const aRad = maxAccel * meanH;
+  const alpha = 1.6;
+  for (let it = 0; it < maxIter; it += 1) {
+    for (let ax = 0; ax < 3; ax += 1) {
+      const zv = zV[ax], uv = uV[ax], za = zA[ax], ua = uA[ax];
+      for (let i = 0; i < N; i += 1) rhs[i] = rhoV * (zv[i] - uv[i]);
+      for (let j = 0; j < M; j += 1) {
+        const term = rhoA * wScale[j] * (za[j] - ua[j]);
+        rhs[j] -= term; rhs[j + 1] += term;
+      }
+      const w0 = solveH(rhs);
+      const ew0 = applyE(w0);
+      for (let k = 0; k < K; k += 1) diffB[k] = ew0[k] - secants[k][ax];
+      const lam = solveG(diffB);
+      const wax = w[ax];
+      for (let i = 0; i < N; i += 1) {
+        let val = w0[i];
+        for (let k = 0; k < K; k += 1) val -= Y[k][i] * lam[k];
+        wax[i] = val;
+      }
+    }
+    if ((it < 24 || (it & 7) === 7) && checkWitness()) return true;
+
+    for (let i = 0; i < N; i += 1) {
+      const r0 = alpha * w[0][i] + (1 - alpha) * zV[0][i] + uV[0][i];
+      const r1 = alpha * w[1][i] + (1 - alpha) * zV[1][i] + uV[1][i];
+      const r2 = alpha * w[2][i] + (1 - alpha) * zV[2][i] + uV[2][i];
+      const nm = Math.hypot(r0, r1, r2);
+      const sc = nm > maxSpeed ? maxSpeed / nm : 1.0;
+      const n0 = r0 * sc, n1 = r1 * sc, n2 = r2 * sc;
+      uV[0][i] = r0 - n0; uV[1][i] = r1 - n1; uV[2][i] = r2 - n2;
+      zV[0][i] = n0; zV[1][i] = n1; zV[2][i] = n2;
+    }
+    for (let j = 0; j < M; j += 1) {
+      const ws = wScale[j];
+      const d0 = ws * (w[0][j + 1] - w[0][j]);
+      const d1 = ws * (w[1][j + 1] - w[1][j]);
+      const d2 = ws * (w[2][j + 1] - w[2][j]);
+      const r0 = alpha * d0 + (1 - alpha) * zA[0][j] + uA[0][j];
+      const r1 = alpha * d1 + (1 - alpha) * zA[1][j] + uA[1][j];
+      const r2 = alpha * d2 + (1 - alpha) * zA[2][j] + uA[2][j];
+      const nm = Math.hypot(r0, r1, r2);
+      const sc = nm > aRad ? aRad / nm : 1.0;
+      const n0 = r0 * sc, n1 = r1 * sc, n2 = r2 * sc;
+      uA[0][j] = r0 - n0; uA[1][j] = r1 - n1; uA[2][j] = r2 - n2;
+      zA[0][j] = n0; zA[1][j] = n1; zA[2][j] = n2;
+    }
+  }
+  return checkWitness();
+}
+
+// Certified continuous-time bounded speed & Euclidean acceleration feasibility (Astra R5-C4 / R6 CRITICAL-4):
+// Fast 1D necessary screen rejects obvious violations in O(K), then constructive 2-block ADMM
+// certifies feasibility ONLY when an explicit continuous C^{1,1} velocity/acceleration witness
+// satisfying ||v(t)||_2 <= V and ||a(t)||_2 <= A at every instant t is independently verified.
 function continuousSequenceFeasible(secants, dts, maxSpeed, maxAccel, tol = 1e-6) {
   if (!Array.isArray(secants) || secants.length < 2) return true;
   const vLim = maxSpeed * (1 + tol) + tol;
@@ -150,160 +339,7 @@ function continuousSequenceFeasible(secants, dts, maxSpeed, maxAccel, tol = 1e-6
       hi = nextHi;
     }
   }
-  // Exact 3D Euclidean bounded-acceleration convex-dual check (Astra R4-H4):
-  // For any dual weights w_0..w_{m-2} in R^3, sum(w_k . d_k) <= A * int ||sum w_k K_k(t)||_2 dt.
-  // Because the dual ratio is concave over w, projected gradient ascent certifies whether ANY
-  // continuous 3D acceleration with ||a(t)||_2 <= A exists for arbitrary vector turning sequences.
-  const mDiff = secants.length - 1;
-  const diffs = Array.from({length: mDiff}, (_, k) => subtract(secants[k + 1], secants[k]));
-  // 5-point Gauss-Legendre nodes/weights on [0, 1] (exact to < 1e-8 for piecewise smooth norms).
-  const GL_U = [0.04691007703066802, 0.23076534494715845, 0.5, 0.7692346550528415, 0.9530899229693319];
-  const GL_W = [0.11846344252809454, 0.23931433524968324, 0.28444444444444444, 0.23931433524968324, 0.11846344252809454];
-  const evalDual = W => {
-    let lhs = 0;
-    for (let k = 0; k < mDiff; k += 1)
-      lhs += W[k][0] * diffs[k][0] + W[k][1] * diffs[k][1] + W[k][2] * diffs[k][2];
-    let rhsInt = 0;
-    const gRhs = Array.from({length: mDiff}, () => [0, 0, 0]);
-    for (let j = 0; j < secants.length; j += 1) {
-      const dtJ = dts[j];
-      const wL = j > 0 ? W[j - 1] : null;
-      const wR = j < mDiff ? W[j] : null;
-      if (!wL && !wR) continue;
-      if (!wL) {
-        const nm = norm(wR);
-        rhsInt += 0.5 * dtJ * nm;
-        if (nm > 1e-15) {
-          const s = 0.5 * dtJ / nm;
-          gRhs[j][0] += s * wR[0]; gRhs[j][1] += s * wR[1]; gRhs[j][2] += s * wR[2];
-        }
-        continue;
-      }
-      if (!wR) {
-        const nm = norm(wL);
-        rhsInt += 0.5 * dtJ * nm;
-        if (nm > 1e-15) {
-          const s = 0.5 * dtJ / nm;
-          gRhs[j - 1][0] += s * wL[0]; gRhs[j - 1][1] += s * wL[1]; gRhs[j - 1][2] += s * wL[2];
-        }
-        continue;
-      }
-      // Exact elementary closed-form integral of int_0^1 ||(1-u) wL + u wR||_2 du
-      // (eliminates Gauss-Legendre V-kink underestimation when wL and wR are anti-parallel).
-      const dx = wR[0] - wL[0], dy = wR[1] - wL[1], dz = wR[2] - wL[2];
-      const a = dx * dx + dy * dy + dz * dz;
-      const b = wL[0] * dx + wL[1] * dy + wL[2] * dz;
-      const c = wL[0] * wL[0] + wL[1] * wL[1] + wL[2] * wL[2];
-      if (a <= 1e-24 * Math.max(1, c)) {
-        const nm = Math.sqrt(c);
-        rhsInt += dtJ * nm;
-        if (nm > 1e-15) {
-          const s = 0.5 * dtJ / nm;
-          gRhs[j - 1][0] += s * wL[0]; gRhs[j - 1][1] += s * wL[1]; gRhs[j - 1][2] += s * wL[2];
-          gRhs[j][0] += s * wL[0]; gRhs[j][1] += s * wL[1]; gRhs[j][2] += s * wL[2];
-        }
-      } else {
-        const sqrtA = Math.sqrt(a);
-        const s0 = b / a, s1 = (a + b) / a;
-        const cx = wL[1] * dz - wL[2] * dy, cy = wL[2] * dx - wL[0] * dz, cz = wL[0] * dy - wL[1] * dx;
-        const d2 = (cx * cx + cy * cy + cz * cz) / (a * a);
-        const d = Math.sqrt(Math.max(0, d2));
-        const r0 = Math.sqrt(s0 * s0 + d2), r1 = Math.sqrt(s1 * s1 + d2);
-        const logTerm = d > 1e-15 ? d2 * (Math.asinh(s1 / d) - Math.asinh(s0 / d)) : 0;
-        rhsInt += dtJ * 0.5 * sqrtA * (s1 * r1 - s0 * r0 + logTerm);
-        // Split quadrature at u* = clamp(-b/a, 0, 1) so gradient is smooth on each half.
-        const uSplit = Math.max(0, Math.min(1, -b / a));
-        const segs = (uSplit > 1e-6 && uSplit < 1 - 1e-6) ? [[0, uSplit], [uSplit, 1]] : [[0, 1]];
-        for (const [loU, hiU] of segs) {
-          const span = hiU - loU;
-          for (let q = 0; q < 5; q += 1) {
-            const u = loU + span * GL_U[q], v = 1 - u, wt = dtJ * span * GL_W[q];
-            const px = v * wL[0] + u * wR[0], py = v * wL[1] + u * wR[1], pz = v * wL[2] + u * wR[2];
-            const nm = Math.hypot(px, py, pz);
-            if (nm > 1e-15) {
-              const inv = wt / nm;
-              gRhs[j - 1][0] += inv * v * px; gRhs[j - 1][1] += inv * v * py; gRhs[j - 1][2] += inv * v * pz;
-              gRhs[j][0] += inv * u * px; gRhs[j][1] += inv * u * py; gRhs[j][2] += inv * u * pz;
-            }
-          }
-        }
-      }
-    }
-    return {lhs, rhs: aTol * rhsInt, gRhs};
-  };
-  const unitVec = v => { const m = norm(v); return m > 1e-15 ? [v[0] / m, v[1] / m, v[2] / m] : [0, 0, 0]; };
-  const seedsW = [
-    diffs.map(d => unitVec(d)),
-    diffs.map(d => [...d]),
-    diffs.map((d, k) => { const u = unitVec(d); return k % 2 ? [-u[0], -u[1], -u[2]] : u; })
-  ];
-  // Orthogonalized adjacent-pair seeds capture out-of-plane / curved turning dual certificates (Astra R5-C4).
-  for (let k = 0; k + 1 < mDiff; k += 1) {
-    const u0 = unitVec(diffs[k]), u1 = unitVec(diffs[k + 1]);
-    const proj01 = u1[0] * u0[0] + u1[1] * u0[1] + u1[2] * u0[2];
-    const perp1 = unitVec([u1[0] - proj01 * u0[0], u1[1] - proj01 * u0[1], u1[2] - proj01 * u0[2]]);
-    const proj10 = u0[0] * u1[0] + u0[1] * u1[1] + u0[2] * u1[2];
-    const perp0 = unitVec([u0[0] - proj10 * u1[0], u0[1] - proj10 * u1[1], u0[2] - proj10 * u1[2]]);
-    const sA = diffs.map(() => [0, 0, 0]);
-    sA[k] = u0; sA[k + 1] = [0.35 * perp1[0], 0.35 * perp1[1], 0.35 * perp1[2]];
-    seedsW.push(sA);
-    const sB = diffs.map(() => [0, 0, 0]);
-    sB[k] = [0.35 * perp0[0], 0.35 * perp0[1], 0.35 * perp0[2]]; sB[k + 1] = u1;
-    seedsW.push(sB);
-  }
-  const normalizeW = W => {
-    let nSq = 0;
-    for (let k = 0; k < mDiff; k += 1) nSq += W[k][0] * W[k][0] + W[k][1] * W[k][1] + W[k][2] * W[k][2];
-    if (!(nSq > 1e-24)) return null;
-    const inv = 1 / Math.sqrt(nSq);
-    return W.map(w => [w[0] * inv, w[1] * inv, w[2] * inv]);
-  };
-  for (const initW of seedsW) {
-    let W = normalizeW(initW);
-    if (!W) continue;
-    let cur = evalDual(W);
-    let curVal = cur.lhs - cur.rhs;
-    if (curVal > eps) return false;
-    let step = 0.5;
-    for (let iter = 0; iter < 120; iter += 1) {
-      let gDotW = 0;
-      const G = W.map((w, k) => {
-        const g = [diffs[k][0] - aTol * cur.gRhs[k][0], diffs[k][1] - aTol * cur.gRhs[k][1], diffs[k][2] - aTol * cur.gRhs[k][2]];
-        gDotW += g[0] * w[0] + g[1] * w[1] + g[2] * w[2];
-        return g;
-      });
-      let tanNormSq = 0;
-      const tan = G.map((g, k) => {
-        const t = [g[0] - gDotW * W[k][0], g[1] - gDotW * W[k][1], g[2] - gDotW * W[k][2]];
-        tanNormSq += t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
-        return t;
-      });
-      if (!(tanNormSq > 1e-20)) break;
-      const invTan = 1 / Math.sqrt(tanNormSq);
-      let improved = false;
-      let tryStep = step;
-      for (let ls = 0; ls < 16; ls += 1) {
-        const candW = normalizeW(W.map((w, k) => [
-          w[0] + tryStep * tan[k][0] * invTan,
-          w[1] + tryStep * tan[k][1] * invTan,
-          w[2] + tryStep * tan[k][2] * invTan
-        ]));
-        if (!candW) break;
-        const next = evalDual(candW);
-        const nextVal = next.lhs - next.rhs;
-        if (nextVal > eps) return false;
-        if (nextVal > curVal + 1e-12) {
-          W = candW; cur = next; curVal = nextVal;
-          step = Math.min(1.0, tryStep * 1.4);
-          improved = true;
-          break;
-        }
-        tryStep *= 0.5;
-      }
-      if (!improved) break;
-    }
-  }
-  return true;
+  return primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol);
 }
 
 // Weighted linear-trend warm start inside the covariance ellipsoids avoids the
