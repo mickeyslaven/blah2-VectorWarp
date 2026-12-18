@@ -97,8 +97,8 @@ function isDisplayableLocalizedTrack(item) {
       item.diagnostic_only === true) return false;
   if (ACTIVE_TRACK_STATES.has(item.state)) return true;
   if (COAST_TRACK_STATES.has(item.state) && item.bounded_coast === true) {
-    const age = Number(item.coast_age_seconds);
-    return !Number.isFinite(age) || (age >= 0 && age <= 5);
+    return typeof item.coast_age_seconds === 'number' && Number.isFinite(item.coast_age_seconds) &&
+      item.coast_age_seconds >= 0 && item.coast_age_seconds <= 5;
   }
   return false;
 }
@@ -109,14 +109,14 @@ function isDisplayableActiveTrack(item) {
 
 function hasActiveTracks(value) {
   if (value?.available !== true) return false;
-  if (Array.isArray(value.tracks) && value.tracks.length > 0)
+  if (Array.isArray(value.tracks))
     return value.tracks.some(isDisplayableActiveTrack);
   return value?.operational_localization === true || value?.horizontal_localization === true;
 }
 
 function hasOperationalTracks(value) {
   if (value?.available !== true) return false;
-  if (Array.isArray(value.tracks) && value.tracks.length > 0)
+  if (Array.isArray(value.tracks))
     return value.tracks.some(isDisplayableLocalizedTrack);
   return value?.operational_localization === true || value?.horizontal_localization === true;
 }

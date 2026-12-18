@@ -29434,11 +29434,11 @@
         ],
         "context_characters:geolocation-api": [
           256565,
-          310344
+          325138
         ],
         "context_characters:geolocation-api/contracts": [
           15039,
-          22786
+          23742
         ],
         "context_characters:installation/contracts": [
           295855,
@@ -29446,7 +29446,7 @@
         ],
         "context_characters:native-integration": [
           1528573,
-          1536310
+          1539619
         ],
         "context_characters:native-pipeline": [
           420991,
@@ -29454,15 +29454,15 @@
         ],
         "context_characters:native-pipeline/contracts": [
           1086667,
-          1094551
+          1097860
         ],
         "context_characters:operational-tools/contracts": [
           1222295,
-          1223292
+          1223406
         ],
         "context_characters:production": [
           12212589,
-          12305405
+          12330309
         ],
         "context_characters:replay-evidence-tools/contracts": [
           195632,
@@ -29470,19 +29470,19 @@
         ],
         "context_characters:runtime-api": [
           723570,
-          751948
+          757255
         ],
         "context_characters:runtime-api/contracts": [
           1088035,
-          1134040
+          1146608
         ],
         "context_characters:ui-insights": [
           259658,
-          261995
+          263375
         ],
         "context_characters:ui-insights/contracts": [
           141511,
-          141578
+          141692
         ],
         "context_characters:ui-presentation": [
           377203,
@@ -29490,11 +29490,11 @@
         ],
         "context_characters:ui-presentation/contracts": [
           846870,
-          849274
+          850768
         ],
         "context_characters:ui-shared": [
           146080,
-          146147
+          146261
         ],
         "context_lines:build-integration/contracts": [
           50343,
@@ -29506,11 +29506,11 @@
         ],
         "context_lines:geolocation-api": [
           4311,
-          5261
+          5532
         ],
         "context_lines:geolocation-api/contracts": [
           253,
-          390
+          408
         ],
         "context_lines:installation/contracts": [
           5000,
@@ -29518,7 +29518,7 @@
         ],
         "context_lines:native-integration": [
           29919,
-          30076
+          30139
         ],
         "context_lines:native-pipeline": [
           8084,
@@ -29526,31 +29526,31 @@
         ],
         "context_lines:native-pipeline/contracts": [
           22577,
-          22737
+          22800
         ],
         "context_lines:operational-tools/contracts": [
           22266,
-          22279
+          22280
         ],
         "context_lines:production": [
           233454,
-          235127
+          235588
         ],
         "context_lines:runtime-api": [
           13585,
-          14108
+          14214
         ],
         "context_lines:runtime-api/contracts": [
           19129,
-          19924
+          20148
         ],
         "context_lines:ui-insights": [
           3446,
-          3479
+          3499
         ],
         "context_lines:ui-insights/contracts": [
           2610,
-          2611
+          2612
         ],
         "context_lines:ui-presentation": [
           4753,
@@ -29558,11 +29558,11 @@
         ],
         "context_lines:ui-presentation/contracts": [
           13458,
-          13492
+          13513
         ],
         "context_lines:ui-shared": [
           2697,
-          2698
+          2699
         ],
         "context_tokens:build-integration/contracts": [
           604200,
@@ -29574,11 +29574,11 @@
         ],
         "context_tokens:geolocation-api": [
           63854,
-          78276
+          82160
         ],
         "context_tokens:geolocation-api/contracts": [
           3653,
-          5577
+          5786
         ],
         "context_tokens:installation/contracts": [
           69213,
@@ -29586,7 +29586,7 @@
         ],
         "context_tokens:native-integration": [
           385140,
-          387076
+          387892
         ],
         "context_tokens:native-pipeline": [
           84478,
@@ -29594,15 +29594,15 @@
         ],
         "context_tokens:native-pipeline/contracts": [
           266958,
-          268914
+          269730
         ],
         "context_tokens:operational-tools/contracts": [
           291652,
-          291836
+          291869
         ],
         "context_tokens:production": [
           3060538,
-          3084209
+          3090638
         ],
         "context_tokens:replay-evidence-tools/contracts": [
           48231,
@@ -29610,19 +29610,19 @@
         ],
         "context_tokens:runtime-api": [
           173682,
-          180344
+          181677
         ],
         "context_tokens:runtime-api/contracts": [
           256631,
-          268603
+          271739
         ],
         "context_tokens:ui-insights": [
           74188,
-          74728
+          75091
         ],
         "context_tokens:ui-insights/contracts": [
           36748,
-          36763
+          36796
         ],
         "context_tokens:ui-presentation": [
           112332,
@@ -29630,27 +29630,27 @@
         ],
         "context_tokens:ui-presentation/contracts": [
           222944,
-          223499
+          223895
         ],
         "context_tokens:ui-shared": [
           37961,
-          37976
+          38009
         ],
         "lines:api": [
           35154,
-          36627
+          37004
         ],
         "lines:html": [
           18211,
-          18246
+          18267
         ],
         "lines:src": [
           103938,
-          104103
+          104166
         ],
         "oversized_bytes:api/coherent-multisite-fuser.js": [
           152390,
-          163249
+          165476
         ],
         "oversized_bytes:api/server.js": [
           160059,
@@ -29658,11 +29658,11 @@
         ],
         "oversized_bytes:html/js/common.js": [
           141647,
-          141714
+          141828
         ],
         "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
           454046,
-          461930
+          465239
         ],
         "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
           312821,
@@ -29670,11 +29670,11 @@
         ],
         "oversized_lines:api/coherent-multisite-fuser.js": [
           3340,
-          3548
+          3595
         ],
         "oversized_lines:api/multi-illuminator-track-fusion.js": [
           0,
-          1892
+          2058
         ],
         "oversized_lines:api/server.js": [
           2851,
@@ -29682,11 +29682,11 @@
         ],
         "oversized_lines:html/js/common.js": [
           2610,
-          2611
+          2612
         ],
         "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
           10476,
-          10636
+          10699
         ],
         "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
           5917,

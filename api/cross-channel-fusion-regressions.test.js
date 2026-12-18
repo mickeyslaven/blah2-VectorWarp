@@ -68,7 +68,7 @@ function makeCohort(defs, targets, index = 0, rx = RX, epoch = 1, cpiSec = 0.5) 
 
 test("F01/F05/Astra#3,#5: arbitrary 3..8 channel monotonicity, honest horizontal-only motion, and bistatic Doppler ceiling", () => {
   const highTarget = geographicPoint3d(RX, [0, 10, 4 - RX.altitude / 1000]);
-  for (const n of [3, 4, 5, 6, 8]) {
+  for (const n of [3, 4, 5, 6, 7, 8]) {
     const defs = MULTI_TX.slice(0, n);
     const cfg = {location: {rx: RX}, process: {multi_illuminator: {enabled: true, illuminators: defs}}};
     const res = fuseTrackCohort(makeCohort(defs, [{point: highTarget}]), cfg);
@@ -701,5 +701,281 @@ test("Round3/Astra#3,#12-#17,#19-#24: replay isolation, outlier cohort, coherent
     const rUnrel = coop21.update([nFar], [{source: "C:1", frame: {timestamp: 2500, delay: [], doppler: [], snr: []}}], 2500);
     assert.equal(rUnrel.tracks.filter(t => t.state === "COOPERATIVE_ACTIVE").length, 1,
       "Astra #21: empty frames from unrelated geometry 2 km away must not charge misses or delete active track");
+  }
+});
+
+
+test("Round4/AstraC2,C3,H1-H13,M1-M5: full N=3..16 generalization, 16ch 2-target, exact motion/Doppler/lineage/replay/federation/coherent/cooperative/scope/CFAR regressions", () => {
+  const mkRing = n => Array.from({length: n}, (_, j) => ({
+    id: `R${j}`, enabled: true, frequency_hz: 500e6 + j * 6e6, output_sample_rate_hz: 6.144e6,
+    transmitter: geographicPoint3d(RX, [20 * Math.cos(2.4 * j), 20 * Math.sin(2.4 * j), 0.1 * j])
+  }));
+  const mkRingCoh = (defs, tgts, idx = 0, cpi = 0.5) => defs.map(d => {
+    const tx = localPoint3d(RX, d.transmitter);
+    const ts = 100000 + Math.round(idx * cpi * 1000);
+    return {
+      id: d.id, sample_rate_hz: d.output_sample_rate_hz,
+      capture_sample_position_available: true, capture_epoch: 1,
+      capture_first_input_sample: 1000 + idx * 1000, capture_end_input_sample: 2000 + idx * 1000,
+      timestamp: ts,
+      tracks: {timestamp: ts, data: tgts.map((t, i) => {
+        const pt = t.pt, v = t.vel || [0, 0, 0], rRx = Math.hypot(...pt);
+        const dTx = pt.map((x, k) => x - tx[k]), rTx = Math.hypot(...dTx);
+        const rr = (pt[0] / rRx + dTx[0] / rTx) * v[0] +
+          (pt[1] / rRx + dTx[1] / rTx) * v[1] + (pt[2] / rRx + dTx[2] / rTx) * v[2];
+        return {
+          id: `${d.id}-t${i}`, state: "ACTIVE",
+          delay: excessPath3d(pt, tx) / (C / d.output_sample_rate_hz),
+          doppler: -rr * d.frequency_hz / C, measured: true, source: "radar",
+          ...(t.ev ? {measurement_evidence: typeof t.ev === "function" ? t.ev(d.id) : t.ev} : {})
+        };
+      })}
+    };
+  });
+
+  // H2 & M5: every channel count N = 3..16 resolves the ring target cleanly
+  for (let n = 3; n <= 16; n += 1) {
+    const defs = mkRing(n);
+    const r = fuseTrackCohort(mkRingCoh(defs, [{pt: [10, 12, 6]}]),
+      {location: {rx: RX}, process: {multi_illuminator: {enabled: true, illuminators: defs}}});
+    assert.equal(r.operational_localization, true, `H2: N=${n} ring must resolve`);
+  }
+
+  // M1 & M5: 16-channel duplicate fast-path + 16-channel fresh 2-target without truncation
+  {
+    const defs16 = mkRing(16);
+    const cfg16 = {location: {rx: RX}, process: {data: {cpi: 0.25}, multi_illuminator: {enabled: true, illuminators: defs16}}};
+    const f16 = new MultiIlluminatorTrackFuser(cfg16);
+    const c16 = mkRingCoh(defs16, [{pt: [10, 12, 6]}], 0, 0.25);
+    const first = f16.update(c16);
+    assert.equal(first.available, true);
+    assert.equal(first.hypotheses.filter(h => h.resolved).length, 1);
+    const tDup0 = Date.now();
+    for (let k = 0; k < 15; k += 1) assert.equal(f16.update(c16), first);
+    assert.ok(Date.now() - tDup0 < 100, "M1/M5: 15 repeated 16ch cohorts must short-circuit before solve");
+
+    const r16Two = fuseTrackCohort(mkRingCoh(defs16, [{pt: [10, 12, 6]}, {pt: [13, 8, 7]}]), cfg16);
+    assert.equal(r16Two.computation.truncated, false, "M1: 16ch 2-target must not exhaust hypothesis budget");
+    assert.equal(r16Two.hypotheses.filter(h => h.resolved).length, 2, "M1: both 16ch targets must resolve");
+  }
+
+  // H1: near-receiver constant-velocity motion (high geometric curvature, zero aircraft acceleration)
+  {
+    const defs4 = MULTI_TX.slice(0, 4);
+    const fH1 = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi: 0.25}, multi_illuminator: {enabled: true, illuminators: defs4}}
+    });
+    let rH1;
+    for (let i = 0; i < 4; i += 1) {
+      rH1 = fH1.update(mkRingCoh(defs4, [{pt: [-0.1 + 0.1 * i, 0, 0.6], vel: [0.4, 0, 0]}], i, 0.25));
+    }
+    assert.ok(rH1.tracks.some(t => t.state === "FUSED_ACTIVE" || t.state === "FUSED_HORIZONTAL_ACTIVE"),
+      "H1: constant-velocity near-receiver motion must not be rejected by fixed curvature allowance");
+  }
+
+  // C2 + Subagent #1: repeated [4,3] expires, 2-site envelope repeat never promotes, mixed cohort confirms
+  {
+    const defs3 = MULTI_TX.slice(0, 3);
+    const fC2 = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}, tracker: {initiate: {M: 3, N: 6}, delete: 3}}
+    });
+    const seqs = [["1"], ["2"], ["3"], ["4", "3"], ["4", "3"], ["4", "3"], ["4", "3"], ["4", "3"], ["4", "3"]];
+    let rC2;
+    for (let i = 0; i < seqs.length; i += 1) {
+      rC2 = fC2.update(mkRingCoh(defs3, [{pt: [10, 12, 6], ev: {epoch_exact: "1", support_sequences_exact: seqs[i]}}], i));
+    }
+    assert.equal(rC2.tracks.length, 0, "C2: repeated [4,3] sliding window must expire and not rebirth");
+
+    const defs2 = MULTI_TX.slice(0, 2);
+    const fEnv = new MultiIlluminatorTrackFuser({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs2}}});
+    let rEnv;
+    for (let i = 0; i < 10; i += 1) {
+      rEnv = fEnv.update(mkRingCoh(defs2, [{pt: [10, 12, 6], ev: {epoch_exact: "1", support_sequences_exact: ["1"]}}], i));
+    }
+    assert.equal(rEnv.position_candidates.filter(c => c.state === "ENVELOPE_SUPPORTED").length, 0,
+      "C2/M5: repeated native evidence must not promote 2-site envelope to ENVELOPE_SUPPORTED");
+
+    const fMix = new MultiIlluminatorTrackFuser({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}}});
+    let rMix;
+    for (let i = 0; i < 3; i += 1) {
+      rMix = fMix.update(mkRingCoh(defs3, [{
+        pt: [10 + 0.1 * i, 12, 6], vel: [0.2, 0, 0],
+        ev: id => id === "TX3" ? undefined : {epoch_exact: "1", support_sequences_exact: [String(i + 1)]}
+      }], i));
+    }
+    assert.equal(rMix.tracks.filter(t => t.state === "FUSED_ACTIVE").length, 1,
+      "Subagent #1: mixed cohort (with/without measurement_evidence) must confirm normally");
+  }
+
+  // H3, H4: exact clipped-linear variance turn bound + full sequence knot propagation
+  {
+    const s = 0.4498;
+    assert.equal(continuousReachable([s, 0, 0], [s * Math.cos(0.137), s * Math.sin(0.137), 0], 1, 1, 0.45, 0.08), false,
+      "H3: 0.137-radian impossible turn must be rejected");
+    assert.equal(boundedMotionTrajectory([
+      {center: [0, 0, 5], timestamp: 0, covariance: [[1e-10, 0, 0], [0, 1e-10, 0], [0, 0, 1e-10]]},
+      {center: [0, 0, 5], timestamp: 1000, covariance: [[1e-10, 0, 0], [0, 1e-10, 0], [0, 0, 1e-10]]},
+      {center: [0.079, 0, 5], timestamp: 2000, covariance: [[1e-10, 0, 0], [0, 1e-10, 0], [0, 0, 1e-10]]},
+      {center: [0.119, 0, 5], timestamp: 3000, covariance: [[1e-10, 0, 0], [0, 1e-10, 0], [0, 0, 1e-10]]}
+    ], {maxSpeedKmS: 0.45, maxAccelerationKmS2: 0.08}), null,
+      "H4: asymmetric [0,0,0.079,0.119] sequence must be rejected");
+  }
+
+  // H5: tightening maximumAltitudeM invalidates active snapshot immediately
+  {
+    const defs3 = MULTI_TX.slice(0, 3);
+    const fH5 = new MultiIlluminatorTrackFuser({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}}});
+    for (let i = 0; i < 3; i += 1) fH5.update(mkRingCoh(defs3, [{pt: [10, 12, 6]}], i));
+    assert.equal(fH5.snapshot().tracks.filter(t => t.state === "FUSED_ACTIVE").length, 1);
+    fH5.updateConfig({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3, localization: {maximumAltitudeM: 1000}}}});
+    assert.equal(fH5.snapshot(), null, "H5: tightening maximumAltitudeM must invalidate stale active snapshot");
+  }
+
+  // H6: malformed exact lineage & contradictory frame/tracks lineage rejected
+  {
+    const defs3 = MULTI_TX.slice(0, 3);
+    const badExact = mkRingCoh(defs3, [{pt: [10, 12, 6]}], 0).map(f => ({
+      ...f, input_lineage: {available: true, captureEpochExact: "1", firstInputSampleExact: "x", endInputSampleExact: "2000"}
+    }));
+    assert.equal(cohortIdentity(badExact), null, "H6a: malformed exact lineage must fail closed without compatibility fallback");
+    const conflictExact = mkRingCoh(defs3, [{pt: [10, 12, 6]}], 0).map(f => ({
+      ...f,
+      input_lineage: {available: true, captureEpochExact: "1", firstInputSampleExact: "2000", endInputSampleExact: "3000"},
+      tracks: {...f.tracks, input_lineage: {available: true, captureEpochExact: "1", firstInputSampleExact: "1000", endInputSampleExact: "2000"}}
+    }));
+    assert.equal(cohortIdentity(conflictExact), null, "H6b: conflicting frame vs tracks exact lineage must fail closed");
+  }
+
+  // C3, H7, H8: geographic federation replay isolation, advancing anchor preference, and unbounded session isolation
+  {
+    const cfg = {location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: []}}};
+    const tgt = [10, 12, 6];
+    const mkCh = (node, def, ts, idx, opts = {}) => {
+      const dKm = excessPath3d(tgt, localPoint3d(RX, def.transmitter));
+      return {
+        source_key: `${node}:${def.id}`, node_id: node, receiver: RX, transmitter: def.transmitter,
+        frequency_hz: def.frequency_hz, delay_reference_sample_rate_hz: def.output_sample_rate_hz,
+        cpi_seconds: 0.5, timestamp: ts,
+        measurement_time: opts.unbounded ? {basis: "producer-unbounded-event-time", uncertainty_ms: null} :
+          {basis: "producer-bounded-event-time", uncertainty_ms: 5},
+        altitude_datum: "WGS84-ellipsoid", delay_units: "bins-at-delay-reference-sample-rate", doppler_units: "hz-positive-closing",
+        lineage: {epoch: "1", first_sample: String(1000 + idx * 1000), end_sample: String(2000 + idx * 1000)},
+        ...(opts.chReplay !== undefined ? {replay: opts.chReplay} : {}),
+        tracks: {timestamp: ts, data: [{id: `${def.id}-0`, state: "ACTIVE",
+          delay: dKm / (C / def.output_sample_rate_hz), doppler: 0, measured: true, source: "radar"}]}
+      };
+    };
+    const fedC3 = new FederatedGeographicFusion(cfg);
+    const repRes = fedC3.update([{
+      schema: "vectorwarp-radar-observation-bundle-v1", node_id: "n1", server_session_id: "s1", config_revision: "r1",
+      generated_at: 100000, replay: true, federation_transport: {request_started_at: 99998, received_at: 100000},
+      channels: MULTI_TX.slice(0, 3).map(d => mkCh("n1", d, 100000, 0))
+    }], 100000);
+    assert.equal(repRes.available, false, "C3: top-level replay:true federated bundle must be rejected in live mode");
+
+    // H8: unbounded new-session diagnostic must NOT retire healthy session s1
+    const fedH8 = new FederatedGeographicFusion(cfg);
+    for (let i = 0; i < 2; i += 1) {
+      const ts = 100000 + i * 500;
+      const ok = fedH8.update([{
+        schema: "vectorwarp-radar-observation-bundle-v1", node_id: "n1", server_session_id: "s1", config_revision: "r1",
+        generated_at: ts, federation_transport: {request_started_at: ts - 2, received_at: ts},
+        channels: MULTI_TX.slice(0, 3).map(d => mkCh("n1", d, ts, i))
+      }], ts);
+      assert.equal(ok.available, true);
+    }
+    const diagH8 = fedH8.update([{
+      schema: "vectorwarp-radar-observation-bundle-v1", node_id: "n1", server_session_id: "s2", config_revision: "r1",
+      generated_at: 101000, federation_transport: {request_started_at: 100998, received_at: 101000},
+      channels: MULTI_TX.slice(0, 3).map(d => mkCh("n1", d, 101000, 0, {unbounded: true}))
+    }], 101000);
+    assert.deepEqual(diagH8.tracks, []);
+    const recH8 = fedH8.update([{
+      schema: "vectorwarp-radar-observation-bundle-v1", node_id: "n1", server_session_id: "s1", config_revision: "r1",
+      generated_at: 101500, federation_transport: {request_started_at: 101498, received_at: 101500},
+      channels: MULTI_TX.slice(0, 3).map(d => mkCh("n1", d, 101500, 2))
+    }], 101500);
+    assert.equal(recH8.available, true, "H8: returning healthy session s1 must not be retired by transient unbounded s2");
+  }
+
+  // H7 (coherent outlier), H12 (array bearing contradiction), M4 (multichannel 1e-308 CFAR), M5 (ineligible continuation)
+  {
+    for (const k of [3, 4, 8, 16]) {
+      const thr = independentCfarSumThreshold(1e-308, Array(k).fill(32));
+      assert.ok(Number.isFinite(thr) && thr > 1e10 && thr < 1e14, `M4: K=${k} at 1e-308 must be finite`);
+    }
+    const cf = new CoherentMultisiteFuser({}, {receiver: RX, m: 3, n: 5, deleteAfter: 2, requireUpstreamCalibration: true});
+    const pt0 = [10, 12, 6], vel = [0.2, 0.05, 0];
+    const mkCoher = (ts, idx, opts = {}) => ({
+      schema: "vectorwarp-coherent-candidates-v1", node_id: opts.node || "n1",
+      channels: MULTI_TX.slice(0, 3).map(d => {
+        const p = pt0.map((x, k) => x + vel[k] * idx * 0.5);
+        const tx = localPoint3d(RX, d.transmitter), rRx = Math.hypot(...p);
+        const dTx = p.map((x, k) => x - tx[k]), rTx = Math.hypot(...dTx);
+        const rr = (p[0] / rRx + dTx[0] / rTx) * vel[0] + (p[1] / rRx + dTx[1] / rTx) * vel[1];
+        return {
+          source_key: `${opts.node || "n1"}:${d.id}`, node_id: opts.node || "n1", receiver: RX, transmitter: d.transmitter,
+          frequency_hz: d.frequency_hz, sample_rate_hz: d.output_sample_rate_hz, cpi_seconds: 0.5,
+          timestamp: ts, ...(opts.calibrated !== false ? {searched_cells: 1000} : {}),
+          lineage: {epoch: "1", first_sample: String(idx * 1000000), end_sample: String((idx + 1) * 1000000)},
+          candidates: [{excess_km: excessPath3d(p, tx), range_rate_km_s: rr, snr_linear: 40, training_cells: 32}]
+        };
+      })
+    });
+    let rC;
+    for (let i = 0; i < 3; i += 1) rC = cf.update([mkCoher(50000 + i * 500, i)], 50000 + i * 500);
+    assert.equal(rC.tracks.filter(t => t.state === "COHERENT_MULTISITE_ACTIVE").length, 1);
+    // H7: 1 outlier channel at 53100 alongside 3 healthy channels at 51500 must NOT displace healthy channels
+    const outlierBundle = {
+      schema: "vectorwarp-coherent-candidates-v1", node_id: "n2",
+      channels: [{...mkCoher(53100, 3, {node: "n2"}).channels[0], timestamp: 53100}]
+    };
+    const rOut = cf.update([mkCoher(51500, 3), outlierBundle], 53100);
+    assert.equal(rOut.accepted_channels.length, 3, "H7: 3 healthy coherent channels at 51500 must beat 1 outlier at 53100");
+    // M5/Astra #17: uncalibrated continuation must coast (misses > 0), never refresh misses = 0
+    const rUncal = cf.update([mkCoher(52000, 4, {calibrated: false})], 52000);
+    assert.ok(rUncal.tracks.every(t => t.misses >= 1), "M5/#17: uncalibrated continuation must coast rather than refresh active state");
+
+    // H12: array bearing_lobes with contradictory resolved:false / bearing_resolved:false must be rejected
+    const cfBear = new CoherentMultisiteFuser({}, {receiver: RX, m: 3, n: 5});
+    const trueBearing = ((Math.atan2(pt0[0], pt0[1]) * 180 / Math.PI) + 360) % 360;
+    let rBear;
+    for (let i = 0; i < 3; i += 1) {
+      const b = mkCoher(60000 + i * 500, i);
+      b.channels = b.channels.slice(0, 2);
+      b.channels[0].candidates[0].resolved = false;
+      b.channels[0].candidates[0].bearing_lobes = [{
+        bearing_deg_true: trueBearing, half_width_deg: 1, resolved: true, bearing_resolved: false, publishable: true
+      }];
+      rBear = cfBear.update([b], 60000 + i * 500);
+    }
+    assert.equal(rBear.tracks.filter(t => t.state === "COHERENT_MULTISITE_ACTIVE").length, 0,
+      "H12: contradictory array bearing_lobes must not confirm 2-site track");
+  }
+
+  // H10, H11, H13, M2, M3
+  {
+    const tx0 = {latitude: 40.3, longitude: -79.8, altitude: 500};
+    const coop = new CooperativeDetectionTracker({m: 2, n: 4, coLocationRadiusM: 100, maximumCoastSeconds: 10, maximumSkewMs: 500, cpiSeconds: 0.5});
+    const s0 = {node: "A", key: "A:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: tx0};
+    const sX = {node: "B", key: "B:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: {...tx0, site_id: "X"}};
+    const sY = {node: "C", key: "C:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: {...tx0, site_id: "Y"}};
+    coop.update([s0], [{source: "A:1", frame: {timestamp: 1000, delay: [], doppler: [], snr: []}}], 1000);
+    coop.update([sX], [{source: "B:1", frame: {timestamp: 1500, delay: [12], doppler: [0], snr: [15]}}], 1500);
+    const rNest = coop.update([sY], [{source: "C:1", frame: {timestamp: 2000, delay: [12], doppler: [0], snr: [15]}}], 2000);
+    assert.equal(rNest.tracks.filter(t => t.state === "COOPERATIVE_ACTIVE").length, 0, "H10: nested site_id must not bridge");
+
+    const peerRx = geographicPoint3d(RX, [40, 0, 0]);
+    const trackGeo = geographicPoint3d(peerRx, [1, 2, 5]);
+    const pt = fusionAircraft.radarPoint({local_east_km: 1, local_north_km: 2, latitude: trackGeo.latitude, longitude: trackGeo.longitude, altitude: trackGeo.altitude}, RX);
+    assert.ok(Math.abs(pt[0] - 41.0) < 0.15 && Math.abs(pt[1] - 2.0) < 0.15, "H13: remote peer coordinates must reproject to local scope ENU");
+
+    const emptyFed = {available: true, alignment_qualified: true, operational_localization: true, federation: {external_source_contributing: true}, tracks: []};
+    const validLoc = {available: true, capture_epoch_verified: true, operational_localization: true, tracks: [{id: "L1", state: "FUSED_ACTIVE"}]};
+    assert.equal(selectFusedTrackerSnapshot({federated: emptyFed, localFused: validLoc}), validLoc, "M3: empty tracks:[] must not outrank local active");
+    assert.equal(fusionAircraft.operationalTracks({available: true, capture_epoch_verified: true, tracks: [{id: "C1", state: "FUSED_COASTING", bounded_coast: true, coast_age_seconds: -1, local_east_km: 1, local_north_km: 1}]}, RX).length, 0, "M3: negative coast age rejected");
+    assert.equal(fusionAircraft.operationalTracks({available: true, capture_epoch_verified: true, tracks: [{id: "C2", state: "FUSED_COASTING", bounded_coast: true, local_east_km: 1, local_north_km: 1}]}, RX).length, 0, "M3: missing coast age rejected");
   }
 });

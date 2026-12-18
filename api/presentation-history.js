@@ -132,22 +132,42 @@ class IlluminatorFrameHistory {
     this.epochOrder.clear(); this.epochCounter = 0; this.highWaterCohort = null;
   }
   extractPosition(frame, registerEpoch = false) {
-    const lineage = frame?.input_lineage || frame?.tracks?.input_lineage;
-    if (lineage?.available === true) {
-      if (typeof lineage.captureEpochExact === 'string' && /^\d+$/.test(lineage.captureEpochExact) &&
-          typeof lineage.firstInputSampleExact === 'string' && /^\d+$/.test(lineage.firstInputSampleExact) &&
-          typeof lineage.endInputSampleExact === 'string' && /^\d+$/.test(lineage.endInputSampleExact)) {
-        const epochStr = lineage.captureEpochExact;
-        const first = BigInt(lineage.firstInputSampleExact);
-        const end = BigInt(lineage.endInputSampleExact);
-        if (end > first) {
-          if (registerEpoch && !this.epochOrder.has(epochStr))
-            this.epochOrder.set(epochStr, ++this.epochCounter);
-          const epochRank = this.epochOrder.get(epochStr) ?? 0;
-          return {epochStr, epochRank, first, end, key: `${epochStr}:${first}:${end}`};
+    const parseUint64 = v => {
+      if (typeof v !== 'string' || !/^\d+$/.test(v)) return null;
+      const bi = BigInt(v);
+      return bi >= 0n && bi < (1n << 64n) ? bi : null;
+    };
+    const parseNat = nat => {
+      if (!nat || nat.available !== true) return {present: false};
+      const ep = parseUint64(nat.captureEpochExact);
+      const first = parseUint64(nat.firstInputSampleExact);
+      const end = parseUint64(nat.endInputSampleExact);
+      if (ep === null || first === null || end === null || end <= first) return {present: true, valid: false};
+      return {present: true, valid: true, epochStr: ep.toString(), first, end};
+    };
+    const pTop = parseNat(frame?.input_lineage), pTrk = parseNat(frame?.tracks?.input_lineage);
+    if ((pTop.present && !pTop.valid) || (pTrk.present && !pTrk.valid)) return null;
+    if (pTop.present && pTrk.present &&
+        (pTop.epochStr !== pTrk.epochStr || pTop.first !== pTrk.first || pTop.end !== pTrk.end)) return null;
+    const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
+    if (nat) {
+      if (registerEpoch && !this.epochOrder.has(nat.epochStr)) {
+        this.epochOrder.set(nat.epochStr, ++this.epochCounter);
+        if (this.epochOrder.size > 256) {
+          const retained = new Set();
+          for (const lane of this.frames.values()) for (const it of lane) {
+            const ep = it.frame?.input_lineage?.captureEpochExact ?? it.frame?.tracks?.input_lineage?.captureEpochExact ??
+              (it.frame?.capture_sample_position_available ? String(it.frame.capture_epoch) : null);
+            if (ep !== null) retained.add(String(ep));
+          }
+          for (const key of this.epochOrder.keys()) {
+            if (this.epochOrder.size <= 256) break;
+            if (!retained.has(key) && key !== nat.epochStr) this.epochOrder.delete(key);
+          }
         }
       }
-      return null;
+      const epochRank = this.epochOrder.get(nat.epochStr) ?? 0;
+      return {epochStr: nat.epochStr, epochRank, first: nat.first, end: nat.end, key: `${nat.epochStr}:${nat.first}:${nat.end}`};
     }
     if (frame?.capture_sample_position_available === true &&
         Number.isSafeInteger(frame.capture_epoch) && frame.capture_epoch >= 0 &&
@@ -180,21 +200,29 @@ class IlluminatorFrameHistory {
       return map;
     });
     const activeLaneCount = laneMaps.filter(m => m.size > 0).length;
-    // Compute partial availability from progressing/fresh lanes (within 1 interval of the
-    // leading edge in the current epoch) so a permanently stopped lane does not wedge the
-    // surviving lanes forever (Astra #22).
-    const allPosMap = new Map();
-    for (const m of laneMaps) for (const [k, v] of m) if (!allPosMap.has(k)) allPosMap.set(k, v.pos);
-    const allPos = [...allPosMap.values()].sort(cmpPos);
-    const posIndex = new Map(allPos.map((p, i) => [p.key, i]));
-    const leadEpoch = allPos.length ? allPos[0].epochRank : null;
+    // Determine advancing membership within each epoch (highest viable epoch first) so a single
+    // isolated lane jumping to a newer epoch cannot stall surviving lanes in the active epoch (Astra M2).
+    const epochsByRank = new Map();
+    for (const m of laneMaps) for (const [k, v] of m) {
+      let bucket = epochsByRank.get(v.pos.epochRank);
+      if (!bucket) { bucket = new Map(); epochsByRank.set(v.pos.epochRank, bucket); }
+      if (!bucket.has(k)) bucket.set(k, v.pos);
+    }
+    const sortedEpochs = [...epochsByRank.keys()].sort((a, b) => b - a);
     let freshLaneCount = 0;
-    for (const m of laneMaps) {
-      if (!m.size) continue;
-      let newest = null;
-      for (const v of m.values()) if (!newest || cmpPos(v.pos, newest) < 0) newest = v.pos;
-      if (newest && newest.epochRank === leadEpoch && (posIndex.get(newest.key) ?? Infinity) < 2)
-        freshLaneCount += 1;
+    for (const epRank of sortedEpochs) {
+      const epPos = [...epochsByRank.get(epRank).values()].sort(cmpPos);
+      const epIdx = new Map(epPos.map((p, i) => [p.key, i]));
+      let count = 0;
+      for (const m of laneMaps) {
+        let newestInEp = null;
+        for (const v of m.values()) {
+          if (v.pos.epochRank !== epRank) continue;
+          if (!newestInEp || cmpPos(v.pos, newestInEp) < 0) newestInEp = v.pos;
+        }
+        if (newestInEp && (epIdx.get(newestInEp.key) ?? Infinity) < 2) count += 1;
+      }
+      if (count >= 2) { freshLaneCount = count; break; }
     }
     const effectiveActiveLanes = freshLaneCount >= 2 ? freshLaneCount : activeLaneCount;
     const requiredPartial = minLanes !== null ? Math.max(2, minLanes) :
@@ -382,15 +410,16 @@ class RadarSessionStore extends IlluminatorFrameHistory {
         !Number.isSafeInteger(value.sample_rate_hz) || value.sample_rate_hz < 1 ||
         (value.doppler_window !== undefined &&
           !['rectangular', 'hann', 'tukey25'].includes(value.doppler_window)) ||
-        !Number.isSafeInteger(value.first_input_sample) || value.first_input_sample < 0 ||
-        !Number.isSafeInteger(value.end_input_sample) ||
-        value.end_input_sample < value.first_input_sample ||
-        (value.capture_sample_position_available === true &&
-          (!Number.isSafeInteger(value.capture_epoch) || value.capture_epoch < 0 ||
-           !Number.isSafeInteger(value.capture_first_input_sample) ||
-           value.capture_first_input_sample < 0 ||
-           !Number.isSafeInteger(value.capture_end_input_sample) ||
-           value.capture_end_input_sample <= value.capture_first_input_sample)) ||
+        (!this.extractPosition(value, false) && (
+          !Number.isSafeInteger(value.first_input_sample) || value.first_input_sample < 0 ||
+          !Number.isSafeInteger(value.end_input_sample) ||
+          value.end_input_sample < value.first_input_sample ||
+          (value.capture_sample_position_available === true &&
+            (!Number.isSafeInteger(value.capture_epoch) || value.capture_epoch < 0 ||
+             !Number.isSafeInteger(value.capture_first_input_sample) ||
+             value.capture_first_input_sample < 0 ||
+             !Number.isSafeInteger(value.capture_end_input_sample) ||
+             value.capture_end_input_sample <= value.capture_first_input_sample)))) ||
         !Number.isSafeInteger(value.timestamp) || value.timestamp < 0 ||
         !value.map || typeof value.map !== 'object' ||
         !value.detections || typeof value.detections !== 'object' ||

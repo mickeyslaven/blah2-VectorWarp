@@ -154,8 +154,8 @@ class CooperativeDetectionTracker {
         Math.round(Number(source.transmitter.latitude) * 1e6),
         Math.round(Number(source.transmitter.longitude) * 1e6),
         Math.round(Number(source.transmitter.altitude)),
-        source.receiver_site_id || null,
-        source.transmitter_site_id || null
+        String(source.receiver?.site_id ?? source.receiver_site_id ?? '').trim() || null,
+        String(source.transmitter?.site_id ?? source.transmitter_site_id ?? '').trim() || null
       ]);
       if (!group.memberSigs.has(sig) && group.members.length < 32) {
         group.memberSigs.add(sig);
@@ -191,21 +191,31 @@ class CooperativeDetectionTracker {
       this.lastSourceTimestamp.set(source.key, frame.timestamp); normalized.push(frame);
     }
     if (!normalized.length) return this.snapshot(receivedAt);
-    const timestamp = Math.max(...normalized.map(item => item.timestamp));
+    // Use per-geometry observation clocks so an unrelated geometry poll at a different
+    // timestamp never skew-excludes detections or charges false misses (Astra H11).
+    const geomTimestamps = new Map();
     for (const frame of normalized) {
       const geom = catalog.get(frame.source.key);
-      if (geom) {
-        const prev = this.lastGeometryTimestamp.get(geom) ?? -Infinity;
-        if (frame.timestamp > prev) this.lastGeometryTimestamp.set(geom, frame.timestamp);
-      }
+      if (!geom) continue;
+      const prevGeom = geomTimestamps.get(geom) ?? -Infinity;
+      if (frame.timestamp > prevGeom) geomTimestamps.set(geom, frame.timestamp);
     }
+    for (const [geom, gTs] of geomTimestamps) {
+      const prev = this.lastGeometryTimestamp.get(geom) ?? -Infinity;
+      if (gTs > prev) this.lastGeometryTimestamp.set(geom, gTs);
+    }
+    const timestamp = Math.max(...normalized.map(item => item.timestamp));
     const publishedTimestamp = Math.max(timestamp, this.lastPublishedTimestamp);
     this.lastPublishedTimestamp = publishedTimestamp;
     const observations = [];
+    const updatedGeometries = new Set();
     for (const frame of normalized) {
       const geometry = catalog.get(frame.source.key);
-      if (!geometry || timestamp - frame.timestamp > this.options.maximumSkewMs) continue;
-      const dtCluster = (timestamp - frame.timestamp) / 1000;
+      if (!geometry) continue;
+      const geomTs = geomTimestamps.get(geometry);
+      if (geomTs - frame.timestamp > this.options.maximumSkewMs) continue;
+      updatedGeometries.add(geometry);
+      const dtCluster = (geomTs - frame.timestamp) / 1000;
       for (const rawRow of frame.rows) {
         // Propagate bistatic excess path to the common cohort timestamp before clustering (F48).
         const accelKmS2 = C_KM_S / rawRow.carrierHz * this.options.maximumAccelerationHzS;
@@ -225,7 +235,7 @@ class CooperativeDetectionTracker {
             Math.abs(representative.rangeRateKmS - row.rangeRateKmS) <= rateGate;
         });
         if (cluster) cluster.contributors.push(row);
-        else observations.push({geometry, representative: row, contributors: [row]});
+        else observations.push({geometry, timestamp: geomTs, representative: row, contributors: [row]});
       }
     }
     for (const observation of observations) {
@@ -240,7 +250,8 @@ class CooperativeDetectionTracker {
     for (const track of this.tracks.values()) for (let index = 0; index < observations.length; index += 1) {
       const observation = observations[index];
       if (track.geometry !== observation.geometry) continue;
-      const dt = (timestamp - track.timestamp) / 1000;
+      const obsTs = observation.timestamp ?? timestamp;
+      const dt = (obsTs - track.timestamp) / 1000;
       if (dt < 0 || dt > this.options.maximumCoastSeconds) continue;
       const predicted = track.excessKm + track.rangeRateKmS * dt;
       const acceleration = C_KM_S / Math.min(...observation.contributors.map(item => item.carrierHz)) *
@@ -266,17 +277,18 @@ class CooperativeDetectionTracker {
       return count;
     };
     const apply = (track, observation) => {
+      const obsTs = observation.timestamp ?? timestamp;
       const sameCpiHit = track.hits.length > 0 && track.lastHitTimestamp !== undefined &&
-        (timestamp - track.lastHitTimestamp) < sameCpiWindowMs;
+        (obsTs - track.lastHitTimestamp) < sameCpiWindowMs;
       const replacingProvisionalMiss = !sameCpiHit && track.hits.length > 0 &&
         track.hits.at(-1) === false && track.lastMissTimestamp !== undefined &&
-        (timestamp - track.lastMissTimestamp) < sameCpiWindowMs;
+        (obsTs - track.lastMissTimestamp) < sameCpiWindowMs;
       track.excessKm = observation.excessKm; track.rangeRateKmS = observation.rangeRateKmS;
       track.delayResolutionKm = observation.delayResolutionKm;
       track.rangeRateResolutionKmS = observation.rangeRateResolutionKmS;
-      track.timestamp = timestamp; track.misses = 0;
+      track.timestamp = obsTs; track.misses = 0;
       if (!track.nodeLastSeen) track.nodeLastSeen = new Map();
-      for (const n of observation.nodes) track.nodeLastSeen.set(n, timestamp);
+      for (const n of observation.nodes) track.nodeLastSeen.set(n, obsTs);
       if (sameCpiHit) {
         // One CPI vote per geometry per CPI across staggered 3+ node polls (F47 / Subagent #14).
         const lastIdx = track.nodeHistory.length - 1;
@@ -289,12 +301,12 @@ class CooperativeDetectionTracker {
         const lastIdx = track.hits.length - 1;
         track.hits[lastIdx] = true;
         track.nodeHistory[lastIdx] = [...observation.nodes];
-        track.lastHitTimestamp = timestamp;
-        track.lastCpiTimestamp = timestamp;
+        track.lastHitTimestamp = obsTs;
+        track.lastCpiTimestamp = obsTs;
         track.contributors = observation.contributors.map(item => item.provenance);
       } else {
-        track.lastHitTimestamp = timestamp;
-        track.lastCpiTimestamp = timestamp;
+        track.lastHitTimestamp = obsTs;
+        track.lastCpiTimestamp = obsTs;
         track.hits.push(true);
         track.nodeHistory.push(observation.nodes);
         track.hits = track.hits.slice(-this.options.n);
@@ -303,11 +315,11 @@ class CooperativeDetectionTracker {
       }
       // Require two unexpired independently observed nodes for BOTH initial confirmation
       // and continuing qualification (Astra #20).
-      const recentNodes = recentDistinctNodes(track, timestamp);
+      const recentNodes = recentDistinctNodes(track, obsTs);
       if (track.hits.filter(Boolean).length >= this.options.m && recentNodes >= 2) {
         track.confirmed = true;
         const liveNodes = [...(track.nodeLastSeen?.entries() || [])]
-          .filter(([, seenAt]) => (timestamp - seenAt) / 1000 <= this.options.maximumCoastSeconds)
+          .filter(([, seenAt]) => (obsTs - seenAt) / 1000 <= this.options.maximumCoastSeconds)
           .map(([node]) => node);
         track.qualificationNodes = [...new Set([...(track.qualificationNodes || []), ...liveNodes])].sort();
       } else if (recentNodes < 2) {
@@ -318,29 +330,35 @@ class CooperativeDetectionTracker {
       if (usedTracks.has(pair.track.id) || usedObservations.has(pair.index)) continue;
       usedTracks.add(pair.track.id); usedObservations.add(pair.index); apply(pair.track, pair.observation);
     }
-    const updatedGeometries = new Set(normalized.map(f => catalog.get(f.source.key)).filter(Boolean));
     for (const track of this.tracks.values()) if (!usedTracks.has(track.id)) {
       const lastCpi = track.lastCpiTimestamp ?? track.timestamp;
       // Charge misses ONLY when the track's own geometry had an observation opportunity (Astra #21).
       if (!updatedGeometries.has(track.geometry)) continue;
-      if ((timestamp - lastCpi) < sameCpiWindowMs) continue;
-      track.lastCpiTimestamp = timestamp;
-      track.lastMissTimestamp = timestamp;
+      const geomTs = geomTimestamps.get(track.geometry) ?? timestamp;
+      if ((geomTs - lastCpi) < sameCpiWindowMs) continue;
+      track.lastCpiTimestamp = geomTs;
+      track.lastMissTimestamp = geomTs;
       track.hits.push(false); track.nodeHistory.push([]); track.hits = track.hits.slice(-this.options.n);
       track.nodeHistory = track.nodeHistory.slice(-this.options.n); track.misses += 1; track.contributors = [];
-      if (recentDistinctNodes(track, timestamp) < 2) track.confirmed = false;
+      if (recentDistinctNodes(track, geomTs) < 2) track.confirmed = false;
     }
     for (let index = 0; index < observations.length; index += 1) if (!usedObservations.has(index)) {
       if (this.tracks.size >= this.options.maximumTracks) break;
       const observation = observations[index], id = `C${String(this.nextId++).padStart(4, '0')}`;
+      const obsTs = observation.timestamp ?? timestamp;
       const track = {id, geometry: observation.geometry, excessKm: observation.excessKm,
         rangeRateKmS: observation.rangeRateKmS, delayResolutionKm: observation.delayResolutionKm,
-        rangeRateResolutionKmS: observation.rangeRateResolutionKmS, timestamp, hits: [],
+        rangeRateResolutionKmS: observation.rangeRateResolutionKmS, timestamp: obsTs, hits: [],
         nodeHistory: [], misses: 0, confirmed: false, qualificationNodes: [], contributors: []};
       apply(track, observation); this.tracks.set(id, track);
     }
-    for (const [id, track] of this.tracks) if (track.misses > this.options.deleteAfter ||
-        (timestamp - track.timestamp) / 1000 > this.options.maximumCoastSeconds) this.tracks.delete(id);
+    // Re-evaluate corroboration and coast expiry at publication clock across ALL geometries (Astra H11).
+    for (const [id, track] of this.tracks) {
+      if (recentDistinctNodes(track, publishedTimestamp) < 2) track.confirmed = false;
+      if (track.misses > this.options.deleteAfter ||
+          (publishedTimestamp - track.timestamp) / 1000 > this.options.maximumCoastSeconds)
+        this.tracks.delete(id);
+    }
     this.lastUpdateAt = receivedAt;
     const allTracks = [...this.tracks.values()].map(track => {
       const nodes = [...new Set(track.nodeHistory.flat())].sort();

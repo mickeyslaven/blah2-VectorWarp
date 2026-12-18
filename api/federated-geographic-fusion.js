@@ -2,7 +2,7 @@
 
 const crypto = require('crypto');
 const {distanceM} = require('./cooperative-detection-tracker');
-const {MultiIlluminatorTrackFuser} = require('./multi-illuminator-track-fusion');
+const {MultiIlluminatorTrackFuser, fuseTrackCohort} = require('./multi-illuminator-track-fusion');
 
 const C_KM_S = 299792.458;
 const finite = value => typeof value !== 'boolean' && value !== null && value !== '' && value !== undefined &&
@@ -10,8 +10,25 @@ const finite = value => typeof value !== 'boolean' && value !== null && value !=
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const validLocation = value => [value?.latitude, value?.longitude, value?.altitude].every(finite) &&
   Math.abs(Number(value.latitude)) <= 90 && Math.abs(Number(value.longitude)) <= 180;
-const provenanceMode = bundle => bundle?.geographic_provenance?.replay === true ||
-  bundle?.geographic_provenance?.mode === 'replay' ? 'replay' : 'live';
+const provenanceMode = (bundle, channel = null) => {
+  const flags = [];
+  const inspect = obj => {
+    if (!obj || typeof obj !== 'object') return;
+    if (obj.replay === true) flags.push('replay');
+    else if (obj.replay === false) flags.push('live');
+    const gp = obj.geographic_provenance;
+    if (gp && typeof gp === 'object') {
+      if (gp.replay === true || gp.mode === 'replay') flags.push('replay');
+      else if (gp.replay === false || gp.mode === 'live') flags.push('live');
+    }
+  };
+  inspect(bundle);
+  inspect(channel);
+  const hasReplay = flags.includes('replay');
+  const hasLive = flags.includes('live');
+  if (hasReplay && hasLive) return 'conflict';
+  return hasReplay ? 'replay' : 'live';
+};
 const domainKey = item => `${item.provenance_mode || 'live'}:${item.server_session_id}:${item.config_revision}:${item.lineage.epoch}`;
 const coClocked = (a, b) => a === b || (
   a.node_id === b.node_id &&
@@ -97,9 +114,10 @@ class FederatedGeographicFusion {
             BigInt(lineage.end_sample) <= BigInt(lineage.first_sample)) {
           rejected.push({source: key, reason: 'missing-source-lineage'}); continue;
         }
-        const bundleMode = provenanceMode(bundle);
+        const bundleMode = provenanceMode(bundle, channel);
         const coordinatorReplay = this.baseConfig?.capture?.replay?.state === true;
-        if ((coordinatorReplay && bundleMode !== 'replay') ||
+        if (bundleMode === 'conflict' ||
+            (coordinatorReplay && bundleMode !== 'replay') ||
             (!coordinatorReplay && bundleMode === 'replay')) {
           rejected.push({source: key, reason: 'mixed-live-and-replay-provenance'}); continue;
         }
@@ -162,9 +180,13 @@ class FederatedGeographicFusion {
         rejected.push({source: item.source_key, reason: 'unbounded-timing-excluded-to-preserve-qualified-cohort'});
       pool = boundedPool;
     }
-    // Evaluate every candidate alignment target so a single advancing timing outlier
-    // cannot displace a larger mutually aligned cohort (Astra #12).
+    // Evaluate every chronologically advancing candidate alignment target so neither a single
+    // advancing timing outlier (Astra #12) nor a larger non-advancing lagged group (Astra H7)
+    // can displace a valid advancing cohort.
+    const minAdvancingTs = this.lastResult && finite(this.lastResult.timestamp) ?
+      Number(this.lastResult.timestamp) : -Infinity;
     let bestCohort = null;
+    let hadNonAdvancingCohort = false;
     for (const anchor of pool) {
       const anchorTs = Number(anchor.effective_timestamp);
       let subset = pool.filter(item => Number(item.effective_timestamp) <= anchorTs);
@@ -177,6 +199,10 @@ class FederatedGeographicFusion {
         if (subset.length < 2) break;
       }
       if (subset.length < 2 || !subset.includes(anchor)) continue;
+      if (anchorTs <= minAdvancingTs) {
+        hadNonAdvancingCohort = true;
+        continue;
+      }
       const boundedCount = subset.filter(item => item.timing_bounded === true).length;
       const cand = {anchor, subset, limit, boundedCount, targetTs: anchorTs};
       if (!bestCohort ||
@@ -188,6 +214,8 @@ class FederatedGeographicFusion {
       }
     }
     if (!bestCohort) {
+      if (hadNonAdvancingCohort)
+        return this.unavailable('New source intervals have non-advancing observation time.');
       for (const item of pool) rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
       return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
     }
@@ -200,57 +228,64 @@ class FederatedGeographicFusion {
     const targetTimingUncertaintyMs = Number(consumedTarget.receipt_uncertainty_ms) +
       Number(consumedTarget.measurement_uncertainty_ms);
     const effectiveMaximumSkewMs = bestCohort.limit;
-    if (this.lastResult && finite(this.lastResult.timestamp) &&
-        targetTimestamp <= Number(this.lastResult.timestamp))
-      return this.unavailable('New source intervals have non-advancing observation time.');
-    // Only evidence that survived alignment, replay and overlap checks may
-    // change persistent source-domain state. Diagnostic or rejected arrivals
-    // must not reset healthy temporal support.
-    for (const item of advancing) this.sourceCatalog.set(item.source_key, item);
-    const catalog = [...this.sourceCatalog.values()].sort((a, b) =>
-      a.source_key.localeCompare(b.source_key));
     const batchMode = advancing[0]?.provenance_mode || 'live';
+    const cohortAlignmentQualified = consumedTarget.timing_bounded === true &&
+      advancing.every(item => item.timing_bounded === true);
     const metaFor = item => digest({receiver: item.receiver, transmitter: item.transmitter,
       frequency_hz: item.frequency_hz, sample_rate_hz: item.delay_reference_sample_rate_hz});
-    const existingDomainChanged = advancing.some(item => {
-      const prevDom = this.sourceDomains.get(item.source_key);
-      return prevDom !== undefined && prevDom !== domainKey(item);
-    });
-    const sourceFingerprint = digest({mode: batchMode, sources: catalog.map(item => [item.source_key, metaFor(item)])});
-    if (sourceFingerprint !== this.fingerprint || existingDomainChanged) {
-      const fusionConfig = JSON.parse(JSON.stringify(this.baseConfig));
-      fusionConfig.location = {...fusionConfig.location, rx: receiver};
-      fusionConfig.process = fusionConfig.process || {};
-      fusionConfig.process.multi_illuminator = {
-        ...(fusionConfig.process.multi_illuminator || {}), enabled: true,
-        illuminators: catalog.map(item => ({id: item.source_key, enabled: true,
+    const buildFusionConfig = cat => {
+      const cfg = JSON.parse(JSON.stringify(this.baseConfig));
+      cfg.location = {...cfg.location, rx: receiver};
+      cfg.process = cfg.process || {};
+      cfg.process.multi_illuminator = {
+        ...(cfg.process.multi_illuminator || {}), enabled: true,
+        illuminators: cat.map(item => ({id: item.source_key, enabled: true,
           frequency_hz: Number(item.frequency_hz),
           output_sample_rate_hz: Number(item.delay_reference_sample_rate_hz),
           transmitter: item.transmitter}))};
-      const existingMetaChanged = this.activeProvenanceMode !== batchMode ||
-        [...this.catalogMeta.entries()].some(([k, h]) => {
-          const cur = this.sourceCatalog.get(k);
-          return !cur || metaFor(cur) !== h;
-        });
-      if (!this.fuser || existingMetaChanged || existingDomainChanged) {
-        this.fuser = new MultiIlluminatorTrackFuser(fusionConfig);
-        this.lineageGeneration += 1;
-        if (existingMetaChanged) this.lastTokens.clear();
-      } else {
-        this.fuser.updateConfig(fusionConfig);
+      return cfg;
+    };
+    let diagFusionConfig = null;
+    if (cohortAlignmentQualified) {
+      // Only alignment-qualified evidence may mutate persistent catalog, domains, or watermarks (Astra H8).
+      for (const item of advancing) this.sourceCatalog.set(item.source_key, item);
+      const catalog = [...this.sourceCatalog.values()].sort((a, b) =>
+        a.source_key.localeCompare(b.source_key));
+      const existingDomainChanged = advancing.some(item => {
+        const prevDom = this.sourceDomains.get(item.source_key);
+        return prevDom !== undefined && prevDom !== domainKey(item);
+      });
+      const sourceFingerprint = digest({mode: batchMode, sources: catalog.map(item => [item.source_key, metaFor(item)])});
+      if (sourceFingerprint !== this.fingerprint || existingDomainChanged) {
+        const fusionConfig = buildFusionConfig(catalog);
+        const existingMetaChanged = this.activeProvenanceMode !== batchMode ||
+          [...this.catalogMeta.entries()].some(([k, h]) => {
+            const cur = this.sourceCatalog.get(k);
+            return !cur || metaFor(cur) !== h;
+          });
+        if (!this.fuser || existingMetaChanged || existingDomainChanged) {
+          this.fuser = new MultiIlluminatorTrackFuser(fusionConfig);
+          this.lineageGeneration += 1;
+          if (existingMetaChanged) this.lastTokens.clear();
+        } else {
+          this.fuser.updateConfig(fusionConfig);
+        }
+        this.catalogMeta = new Map(catalog.map(item => [item.source_key, metaFor(item)]));
+        this.activeProvenanceMode = batchMode;
+        this.fingerprint = sourceFingerprint;
       }
-      this.catalogMeta = new Map(catalog.map(item => [item.source_key, metaFor(item)]));
-      this.activeProvenanceMode = batchMode;
-      this.fingerprint = sourceFingerprint;
+      for (const item of advancing) this.sourceDomains.set(item.source_key, domainKey(item));
+    } else {
+      const diagMap = new Map(this.sourceCatalog);
+      for (const item of advancing) diagMap.set(item.source_key, item);
+      const diagCatalog = [...diagMap.values()].sort((a, b) => a.source_key.localeCompare(b.source_key));
+      diagFusionConfig = buildFusionConfig(diagCatalog);
     }
-    for (const item of advancing) this.sourceDomains.set(item.source_key, domainKey(item));
     const cpiSeconds = Math.max(.05, Number(this.baseConfig?.process?.data?.cpi) || .5);
     const maximumAccelerationHzS = Math.max(0,
       Number(this.baseConfig?.process?.tracker?.initiate?.maxAcc) || 10);
     const lineageEpoch = digest({mode: batchMode, generation: this.lineageGeneration});
     const cohortKey = digest(advancing.map(item => tokenBySource.get(item.source_key)));
-    const cohortAlignmentQualified = consumedTarget.timing_bounded === true &&
-      advancing.every(item => item.timing_bounded === true);
     const frames = advancing.map(item => {
       const carrier = Number(item.frequency_hz), sampleRate = Number(item.delay_reference_sample_rate_hz);
       const resolutionKm = C_KM_S / sampleRate;
@@ -287,7 +322,15 @@ class FederatedGeographicFusion {
             'receipt-relative-source-age-with-bounded-rtt-and-doppler-propagation' :
             'diagnostic-receipt-relative-unbounded-producer-time'}};
     });
-    this.lastResult = this.fuser.update(frames);
+    if (!cohortAlignmentQualified) {
+      const diag = fuseTrackCohort(frames, diagFusionConfig);
+      this.lastResult = {...diag, operational_localization: false, horizontal_localization: false,
+        alignment_qualified: false, tracks: [],
+        replay: batchMode === 'replay',
+        geographic_provenance: {mode: batchMode, replay: batchMode === 'replay'}};
+    } else {
+      this.lastResult = this.fuser.update(frames);
+    }
     const contributingSources = new Set([
       ...(this.lastResult?.hypotheses || []), ...(this.lastResult?.tracks || []),
       ...(this.lastResult?.position_candidates || [])
@@ -301,7 +344,7 @@ class FederatedGeographicFusion {
       external_source_contributing: advancing.some(item =>
         item.federation_local !== true && contributingSources.has(item.source_key)),
       rejected_sources: rejected, adsb_used_by_solver: false}};
-    if (this.lastResult?.available !== false) for (const item of advancing) {
+    if (cohortAlignmentQualified && this.lastResult?.available !== false) for (const item of advancing) {
       const prior = this.sourceWatermarks.get(item.source_key);
       const priorDomain = prior && `${prior.mode || 'live'}:${prior.session}:${prior.revision}:${prior.epoch}`;
       if (priorDomain && priorDomain !== domainKey(item)) {
@@ -340,7 +383,8 @@ class FederatedGeographicFusion {
       reason: 'Federated radar observations are stale; local fusion remains authoritative.',
       tracks: [], hypotheses: [], position_candidates: [],
       federation: {...this.lastResult.federation, input_age_seconds: inputAgeSeconds}};
-    const value = this.fuser.snapshot(now) || this.lastResult;
+    const value = this.lastResult.alignment_qualified === false ? this.lastResult :
+      (this.fuser.snapshot(now) || this.lastResult);
     return {...value, federation: {...this.lastResult.federation,
       input_age_seconds: inputAgeSeconds}};
   }

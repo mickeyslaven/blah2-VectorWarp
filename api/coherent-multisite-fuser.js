@@ -124,15 +124,17 @@ function normalizeTrainingCellsList(trainingCellsList) {
   return normalized;
 }
 
-const lomaxSurvival = (r, m) => (r <= 0 ? 1 : Math.exp(-m * Math.log1p(r / m)));
-const lomaxPdf = (r, m) => Math.exp(-(m + 1) * Math.log1p(r / m));
+const lomaxLogSurvival = (r, m) => (r <= 0 ? 0 : -m * Math.log1p(r / m));
+const lomaxLogPdf = (r, m) => -(m + 1) * Math.log1p(r / m);
+const lomaxSurvival = (r, m) => Math.exp(lomaxLogSurvival(r, m));
 
-// Exact non-negative survival recursion step:
-// P(U + R_m > x) = S_m(x) + integral_0^x f_m(v) * S_U(x - v) dv.
-// Every integrand term is strictly positive, avoiding catastrophic cancellation down to 1e-12+.
-function convolveLomaxSurvivalStep(x, m, evalPrevSurvival) {
-  if (x <= 0) return 1;
-  const sm = lomaxSurvival(x, m);
+// Exact log-space non-negative survival recursion step (Astra M4):
+// log P(U + R_m > x) = log(S_m(x) + integral_0^x f_m(v) * S_U(x - v) dv)
+// evaluated via log-sum-exp so extreme tail probabilities (e.g. 1e-308 across K=3..16)
+// never underflow or clamp at DOUBLE_MIN.
+function convolveLomaxLogSurvivalStep(x, m, evalPrevLogSurvival) {
+  if (x <= 0) return 0;
+  const logTerms = [lomaxLogSurvival(x, m)];
   const half = 0.5 * x;
   const step = Math.min(half, Math.max(0.25, 1.5 / Math.sqrt(m)));
   const cuts = [];
@@ -147,24 +149,30 @@ function convolveLomaxSurvivalStep(x, m, evalPrevSurvival) {
   const pts = [...left];
   for (let i = left.length - 2; i >= 0; i -= 1) pts.push(x - left[i]);
 
-  let integral = 0;
   for (let pIdx = 0; pIdx < pts.length - 1; pIdx += 1) {
     const a = pts[pIdx];
     const b = pts[pIdx + 1];
     const mid = 0.5 * (a + b);
     const rad = 0.5 * (b - a);
-    let sub = 0;
+    if (!(rad > 0)) continue;
+    const logRad = Math.log(rad);
     for (let q = 0; q < 16; q += 1) {
       const v = mid + rad * GL16_NODES[q];
-      sub += GL16_WEIGHTS[q] * lomaxPdf(v, m) * evalPrevSurvival(x - v);
+      const lp = evalPrevLogSurvival(x - v);
+      if (Number.isFinite(lp)) {
+        logTerms.push(logRad + Math.log(GL16_WEIGHTS[q]) + lomaxLogPdf(v, m) + lp);
+      }
     }
-    integral += rad * sub;
   }
-  return Math.min(1, sm + integral);
+  let maxLog = -Infinity;
+  for (let i = 0; i < logTerms.length; i += 1) if (logTerms[i] > maxLog) maxLog = logTerms[i];
+  if (!Number.isFinite(maxLog)) return -Infinity;
+  let sumExp = 0;
+  for (let i = 0; i < logTerms.length; i += 1) sumExp += Math.exp(logTerms[i] - maxLog);
+  return Math.min(0, maxLog + Math.log(sumExp));
 }
 
-// Clamped cubic spline on uniform s = log1p(u) grid for log S(u).
-// Exact left slope d/ds log S^(m)(0) = 0 for all m >= 2 since S^(m)(u) = 1 - O(u^m).
+// Clamped cubic spline on uniform s = log1p(u) grid returning log S(u) directly.
 function makeClampedCubicLogSurvival(sMax, nGrid, y) {
   const h = sMax / nGrid;
   const invH = 1 / h;
@@ -200,54 +208,58 @@ function makeClampedCubicLogSurvival(sMax, nGrid, y) {
     d[i] = (c[i + 1] - c[i]) / (3 * h);
   }
   return u => {
-    if (u <= 0) return 1;
+    if (u <= 0) return 0;
     const s = Math.min(sMax, Math.log1p(u));
     const pos = s * invH;
     const idx = Math.min(nGrid - 1, Math.max(0, Math.floor(pos)));
     const dx = s - idx * h;
     const logVal = y[idx] + dx * (b[idx] + dx * (c[idx] + dx * d[idx]));
-    return Math.exp(Math.min(0, logVal));
+    return Math.min(0, logVal);
   };
 }
 
-function buildIndependentLomaxEvaluator(sortedM, tMax, nGrid = 192) {
+function buildIndependentLomaxLogEvaluator(sortedM, tMax, nGrid = 192) {
   const k = sortedM.length;
-  if (k === 1) return x => lomaxSurvival(x, sortedM[0]);
-  if (k === 2) return x => convolveLomaxSurvivalStep(x, sortedM[1], u => lomaxSurvival(u, sortedM[0]));
+  if (k === 1) return x => lomaxLogSurvival(x, sortedM[0]);
+  if (k === 2) return x => convolveLomaxLogSurvivalStep(x, sortedM[1], u => lomaxLogSurvival(u, sortedM[0]));
 
   const sMax = Math.log1p(Math.max(tMax, 1e-6));
   const xs = new Float64Array(nGrid + 1);
   for (let i = 0; i <= nGrid; i += 1) {
     xs[i] = Math.expm1((sMax * i) / nGrid);
   }
-  let evalPrev = u => lomaxSurvival(u, sortedM[0]);
+  let evalPrevLog = u => lomaxLogSurvival(u, sortedM[0]);
   for (let stage = 1; stage < k - 1; stage += 1) {
     const m = sortedM[stage];
     const logVals = new Float64Array(nGrid + 1);
     logVals[0] = 0;
     for (let i = 1; i <= nGrid; i += 1) {
-      logVals[i] = Math.log(Math.max(DOUBLE_MIN, convolveLomaxSurvivalStep(xs[i], m, evalPrev)));
+      logVals[i] = convolveLomaxLogSurvivalStep(xs[i], m, evalPrevLog);
     }
-    evalPrev = makeClampedCubicLogSurvival(sMax, nGrid, logVals);
+    evalPrevLog = makeClampedCubicLogSurvival(sMax, nGrid, logVals);
   }
   const mLast = sortedM[k - 1];
-  return x => convolveLomaxSurvivalStep(x, mLast, evalPrev);
+  return x => convolveLomaxLogSurvivalStep(x, mLast, evalPrevLog);
 }
 
-// Exact survival P(sum_{i=1}^K R_i > sumValue) for independent per-channel CA-CFAR ratios
-// R_i ~ F(2, 2 M_i) = Lomax(shape=M_i, scale=M_i) under H0.
-function lomaxMaxTail(val, sortedM) {
-  let logComplement = 0;
-  let linearSum = 0;
-  let allTiny = true;
+// Exact log-survival lower bound log(1 - prod(1 - S_i(val))) without linear underflow.
+function lomaxMaxLogTail(val, sortedM) {
+  let maxLogS = -Infinity;
+  const logS = new Float64Array(sortedM.length);
   for (let i = 0; i < sortedM.length; i += 1) {
-    const s = lomaxSurvival(val, sortedM[i]);
-    linearSum += s;
-    if (s >= 1e-10) allTiny = false;
-    if (s >= 1) return 1;
-    logComplement += Math.log1p(-s);
+    const ls = lomaxLogSurvival(val, sortedM[i]);
+    logS[i] = ls;
+    if (ls > maxLogS) maxLogS = ls;
   }
-  return allTiny ? Math.min(1, linearSum) : -Math.expm1(logComplement);
+  if (maxLogS >= 0) return 0;
+  if (maxLogS < -25) {
+    let sumExp = 0;
+    for (let i = 0; i < sortedM.length; i += 1) sumExp += Math.exp(logS[i] - maxLogS);
+    return Math.min(0, maxLogS + Math.log(sumExp));
+  }
+  let logComplement = 0;
+  for (let i = 0; i < sortedM.length; i += 1) logComplement += Math.log1p(-Math.exp(logS[i]));
+  return Math.log(-Math.expm1(logComplement));
 }
 
 function independentCfarSumSurvival(sumValue, trainingCellsList) {
@@ -257,13 +269,12 @@ function independentCfarSumSurvival(sumValue, trainingCellsList) {
   const sortedM = normalizeTrainingCellsList(trainingCellsList);
   if (sumValue === 0) return 1;
   if (sortedM.length === 1) return lomaxSurvival(sumValue, sortedM[0]);
-  // Exact closed-form convolution for K=2, M=[1,1] avoids extreme-tail quadrature loss (Astra #29).
   if (sortedM.length === 2 && sortedM[0] === 1 && sortedM[1] === 1) {
     const denom = sumValue + 2;
-    return Math.min(1, Math.max(0, 2 / denom + (2 * Math.log1p(sumValue)) / (denom * denom)));
+    return Math.min(1, Math.max(0, 2 / denom + (2 * Math.log1p(sumValue) / denom) / denom));
   }
-  const evaluator = buildIndependentLomaxEvaluator(sortedM, sumValue);
-  return Math.min(1, Math.max(evaluator(sumValue), lomaxMaxTail(sumValue, sortedM)));
+  const logEval = buildIndependentLomaxLogEvaluator(sortedM, sumValue);
+  return Math.min(1, Math.exp(Math.max(logEval(sumValue), lomaxMaxLogTail(sumValue, sortedM))));
 }
 
 // Exact inverse threshold t such that P(sum_{i=1}^K R_i > t) = pfa for independent R_i ~ F(2, 2 M_i).
@@ -286,7 +297,6 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
   const cached = INDEPENDENT_CFAR_THRESHOLD_CACHE.get(cacheKey);
   if (cached !== undefined) return cached;
 
-  // Exact analytical bracket using log(pfa) - log(k) so pfa = Number.MIN_VALUE never underflows pfa/k (Subagent #8).
   const logK = Math.log(k);
   let low = 0;
   let high = 0;
@@ -302,17 +312,22 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
   }
   if (!Number.isFinite(high)) high = Number.MAX_VALUE;
 
-  const evaluator = (k === 2 && sortedM[0] === 1 && sortedM[1] === 1) ?
-    (val => { const d = val + 2; return 2 / d + (2 * Math.log1p(val) / d) / d; }) :
-    buildIndependentLomaxEvaluator(sortedM, high);
-  if (Math.max(evaluator(high), lomaxMaxTail(high, sortedM)) > pfa) {
+  const logEvaluator = (k === 2 && sortedM[0] === 1 && sortedM[1] === 1) ?
+    (val => {
+      const d = val + 2;
+      const log2OverD = Math.log(2) - Math.log(d);
+      const ratio = Math.log1p(val) / d;
+      return log2OverD + Math.log1p(ratio);
+    }) :
+    buildIndependentLomaxLogEvaluator(sortedM, high);
+  if (Math.max(logEvaluator(high), lomaxMaxLogTail(high, sortedM)) > logPfa) {
     throw new RangeError('Independent CFAR threshold is not representable');
   }
   for (let iteration = 0; iteration < 64; iteration += 1) {
     const middle = low + (high - low) * 0.5;
     if (middle === low || middle === high) break;
-    const survival = Math.max(evaluator(middle), lomaxMaxTail(middle, sortedM));
-    if (survival > pfa) low = middle;
+    const logSurv = Math.max(logEvaluator(middle), lomaxMaxLogTail(middle, sortedM));
+    if (logSurv > logPfa) low = middle;
     else high = middle;
   }
 
@@ -615,7 +630,9 @@ function bistaticExcessKm(point, txEnu, rxEnu = [0, 0, 0]) {
 
 function normalizeBearingLobe(raw, sourceKey = null) {
   if (!raw || typeof raw !== 'object') return null;
-  if (raw.resolved === false || raw.publishable === false || raw.stationary_clutter === true) return null;
+  if (raw.resolved === false || raw.bearing_resolved === false ||
+      raw.publishable === false || raw.bearing_publishable === false ||
+      raw.stationary_clutter === true || raw.bearing_stationary_clutter === true) return null;
   const bearingRaw = raw.bearing_deg_true ?? raw.bearing_deg ?? raw.azimuth_deg ?? raw.bearing;
   const halfWidthRaw = raw.half_width_deg ?? raw.uncertainty_deg ?? raw.sigma_deg;
   if (!numeric(bearingRaw)) return null;
@@ -673,7 +690,7 @@ function resolveOptions(configOrOptions = {}, extraOptions = {}) {
   const isConfig = configOrOptions && typeof configOrOptions === 'object' &&
     ('location' in configOrOptions || 'process' in configOrOptions || 'capture' in configOrOptions);
   const config = isConfig ? configOrOptions : {};
-  const rawOptions = isConfig ? extraOptions : (configOrOptions || {});
+  const rawOptions = isConfig ? extraOptions : {...(configOrOptions || {}), ...(extraOptions || {})};
   const loc = config?.process?.multi_illuminator?.localization || {};
   const tracker = config?.process?.tracker || {};
   const multi = config?.process?.multi_illuminator || {};
@@ -975,10 +992,15 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
           Math.min(8, Math.floor(Number(raw.coherent_depth))) : 1;
         const coherence = numeric(raw.coherence) ? Math.max(0, Math.min(1, Number(raw.coherence))) : null;
         const candLobes = [];
+        const candBearingVetoed = raw.resolved === false || raw.bearing_resolved === false ||
+          raw.publishable === false || raw.bearing_publishable === false ||
+          raw.stationary_clutter === true || raw.bearing_stationary_clutter === true;
         if (Array.isArray(raw.bearing_lobes)) {
-          for (const lobe of raw.bearing_lobes) {
-            const parsed = normalizeBearingLobe(lobe, channel.source_key);
-            if (parsed) candLobes.push(parsed);
+          if (!candBearingVetoed) {
+            for (const lobe of raw.bearing_lobes) {
+              const parsed = normalizeBearingLobe(lobe, channel.source_key);
+              if (parsed) candLobes.push(parsed);
+            }
           }
         } else if (numeric(raw.bearing_deg_true ?? raw.bearing_deg)) {
           const parsed = normalizeBearingLobe({
@@ -2211,14 +2233,39 @@ class CoherentMultisiteFuser {
       };
     }
 
-    const latestTimestamp = Math.max(...acceptedEntries.map(item => item.check.timestamp));
-    let alignedEntries = acceptedEntries.filter(item => {
-      if (latestTimestamp - item.check.timestamp > this.options.maximumSkewMs) {
-        rejectedChannels.push({source_key: item.check.sourceKey, reason: 'outside-alignment-window'});
-        return false;
+    // Select largest mutually aligned advancing cohort so one timing outlier cannot
+    // displace healthy channels or advance lastAcceptedReferenceTimestamp (Astra H7).
+    const minAdvancingTs = finite(this.lastAcceptedReferenceTimestamp) ?
+      this.lastAcceptedReferenceTimestamp : -Infinity;
+    let bestAligned = null;
+    for (const anchor of acceptedEntries) {
+      const anchorTs = anchor.check.timestamp;
+      if (anchorTs <= minAdvancingTs) continue;
+      const subset = acceptedEntries.filter(item =>
+        item.check.timestamp <= anchorTs && (anchorTs - item.check.timestamp) <= this.options.maximumSkewMs);
+      if (!bestAligned ||
+          subset.length > bestAligned.subset.length ||
+          (subset.length === bestAligned.subset.length && anchorTs > bestAligned.anchorTs)) {
+        bestAligned = {anchorTs, subset};
       }
-      return true;
-    });
+    }
+    let alignedEntries;
+    if (bestAligned) {
+      const bestSet = new Set(bestAligned.subset);
+      alignedEntries = bestAligned.subset;
+      for (const item of acceptedEntries) if (!bestSet.has(item)) {
+        rejectedChannels.push({source_key: item.check.sourceKey, reason: 'outside-alignment-window'});
+      }
+    } else {
+      const latestTimestamp = Math.max(...acceptedEntries.map(item => item.check.timestamp));
+      alignedEntries = acceptedEntries.filter(item => {
+        if (latestTimestamp - item.check.timestamp > this.options.maximumSkewMs) {
+          rejectedChannels.push({source_key: item.check.sourceKey, reason: 'outside-alignment-window'});
+          return false;
+        }
+        return true;
+      });
+    }
 
     if (!alignedEntries.length) {
       return {

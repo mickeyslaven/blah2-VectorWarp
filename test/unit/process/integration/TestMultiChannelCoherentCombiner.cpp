@@ -9126,3 +9126,80 @@ TEST_CASE("ConfirmedMultisiteCueTracker suppresses coplanar mirrors, disambiguat
     REQUIRE(seqCheck.confirmedTracks().size() == 1u);
   }
 }
+
+
+TEST_CASE("ConfirmedMultisiteCueTracker eliminates 2-target combinatorial ghosts across 4..16 sites, +/-0.25 km mirrors, and 100-sequence gaps",
+          "[multichannel-coherent][causal-hybrid][3d-gate][mirror][multi-target]")
+{
+  using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
+
+  // 1) Astra H9a: +/-0.25 km coplanar mirrors (0.5 km apart, < 1 km dedupPosKm) must NOT confirm!
+  {
+    const std::array<double, 3> pClose{3.0, 4.0, -0.25};
+    const std::array<double, 3> vZero{0.0, 0.0, 0.0};
+    const std::array<std::array<double, 3>, 3> txs{{{10.0, 0.0, 0.0}, {0.0, 10.0, 0.0}, {-10.0, 0.0, 0.0}}};
+    CueTracker coplanarClose;
+    coplanarClose.config.receiverAltitudeKm = 1.5;
+    std::vector<CueTracker::SiteTrackObs> obs;
+    for (int i = 0; i < 3; ++i) {
+      const auto h = CueTracker::projectState(pClose, vZero, txs[std::size_t(i)], 0.0);
+      obs.push_back({i, txs[std::size_t(i)], h.excessKm, h.rangeRateKmS, h.rangeAccelKmS2, "c" + std::to_string(i)});
+    }
+    coplanarClose.update(1u, 0.5, obs);
+    coplanarClose.update(2u, 0.5, obs);
+    REQUIRE(coplanarClose.confirmedTracks().empty());
+  }
+
+  // 2) Astra H9b: confirmed track must expire across a 100-sequence gap (1, 2 -> 102)
+  {
+    const std::array<double, 3> pTrue{3.0, 4.0, -1.0};
+    const std::array<double, 3> vZero{0.0, 0.0, 0.0};
+    const std::array<std::array<double, 3>, 4> txs{{
+      {10.0, 0.0, 0.0}, {0.0, 10.0, 0.0}, {-10.0, 0.0, 0.0}, {0.0, -10.0, 2.0}}};
+    CueTracker gapTracker;
+    gapTracker.config.receiverAltitudeKm = 1.5;
+    std::vector<CueTracker::SiteTrackObs> obs;
+    for (int i = 0; i < 4; ++i) {
+      const auto h = CueTracker::projectState(pTrue, vZero, txs[std::size_t(i)], 0.0);
+      obs.push_back({i, txs[std::size_t(i)], h.excessKm, h.rangeRateKmS, h.rangeAccelKmS2, "g" + std::to_string(i)});
+    }
+    gapTracker.update(1u, 0.5, obs);
+    gapTracker.update(2u, 0.5, obs);
+    REQUIRE(gapTracker.confirmedTracks().size() == 1u);
+    const uint64_t oldId = gapTracker.confirmedTracks().front().id;
+    gapTracker.update(102u, 50.0, obs);
+    REQUIRE(gapTracker.confirmedTracks().empty());
+    REQUIRE(gapTracker.tracks().size() == 1u);
+    REQUIRE(gapTracker.tracks().front().id != oldId);
+  }
+
+  // 3) Astra C1: Two moving targets across 4, 8, and 16 sites confirm EXACTLY 2 tracks (zero ghosts!)
+  for (int nSites : {4, 8, 16}) {
+    std::vector<std::array<double, 3>> txs;
+    for (int j = 0; j < nSites; ++j) {
+      txs.push_back({20.0 * std::cos(2.4 * j), 20.0 * std::sin(2.4 * j), 0.1 * j});
+    }
+    const std::array<double, 3> p0{10.0, 12.0, 6.0};
+    const std::array<double, 3> q0{13.0, 8.0, 7.0};
+    const std::array<double, 3> vel{0.15, -0.05, 0.0};
+    const double dt = 0.5;
+    auto buildObs = [&](double t) {
+      std::vector<CueTracker::SiteTrackObs> out;
+      const std::array<double, 3> pt{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2] + vel[2] * t};
+      const std::array<double, 3> qt{q0[0] + vel[0] * t, q0[1] + vel[1] * t, q0[2] + vel[2] * t};
+      for (int j = 0; j < nSites; ++j) {
+        const auto hp = CueTracker::projectState(pt, vel, txs[std::size_t(j)], 0.0);
+        const auto hq = CueTracker::projectState(qt, vel, txs[std::size_t(j)], 0.0);
+        out.push_back({j, txs[std::size_t(j)], hp.excessKm, hp.rangeRateKmS, hp.rangeAccelKmS2, "p-" + std::to_string(j)});
+        out.push_back({j, txs[std::size_t(j)], hq.excessKm, hq.rangeRateKmS, hq.rangeAccelKmS2, "q-" + std::to_string(j)});
+      }
+      return out;
+    };
+    CueTracker multi;
+    multi.update(1u, dt, buildObs(0.0));
+    multi.update(2u, dt, buildObs(dt));
+    const auto confirmed = multi.confirmedTracks();
+    INFO("nSites=" << nSites << " confirmed=" << confirmed.size());
+    REQUIRE(confirmed.size() == 2u);
+  }
+}

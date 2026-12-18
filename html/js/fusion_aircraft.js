@@ -61,13 +61,31 @@
     return finite(altitude) || altitude === 'ground' ?
       semantics.aircraftColor({...item, alt_geom: altitude}) : colors.adsb;
   }
+  function wgs84EnuHorizontalKm(receiver, position) {
+    const a = 6378137.0, e2 = 6.6943799901413165e-3, deg = Math.PI / 180;
+    const lat0 = Number(receiver.latitude) * deg, lon0 = Number(receiver.longitude) * deg;
+    const alt0 = finite(receiver.altitude) ? Number(receiver.altitude) : 0;
+    const lat1 = Number(position.latitude) * deg, lon1 = Number(position.longitude) * deg;
+    const alt1 = finite(position.altitude) ? Number(position.altitude) : alt0;
+    const sLat0 = Math.sin(lat0), cLat0 = Math.cos(lat0), sLon0 = Math.sin(lon0), cLon0 = Math.cos(lon0);
+    const sLat1 = Math.sin(lat1), cLat1 = Math.cos(lat1), sLon1 = Math.sin(lon1), cLon1 = Math.cos(lon1);
+    const n0 = a / Math.sqrt(1 - e2 * sLat0 * sLat0), n1 = a / Math.sqrt(1 - e2 * sLat1 * sLat1);
+    const dx = (n1 + alt1) * cLat1 * cLon1 - (n0 + alt0) * cLat0 * cLon0;
+    const dy = (n1 + alt1) * cLat1 * sLon1 - (n0 + alt0) * cLat0 * sLon0;
+    const dz = (n1 * (1 - e2) + alt1) * sLat1 - (n0 * (1 - e2) + alt0) * sLat0;
+    const eastM = -sLon0 * dx + cLon0 * dy;
+    const northM = -sLat0 * cLon0 * dx - sLat0 * sLon0 * dy + cLat0 * dz;
+    return [eastM / 1000, northM / 1000];
+  }
   function radarPoint(item, receiver) {
+    const position = item.position_hypothesis || item;
+    // Prefer exact WGS84 reprojection into the display receiver ENU frame so remote peer
+    // tracks always align with the geographic map regardless of producer origin (Astra H13).
+    if ([position.latitude, position.longitude, receiver?.latitude, receiver?.longitude].every(finite))
+      return wgs84EnuHorizontalKm(receiver, position);
     if (finite(item.local_east_km) && finite(item.local_north_km))
       return [Number(item.local_east_km), Number(item.local_north_km)];
-    const position = item.position_hypothesis || item;
-    if (![position.latitude, position.longitude, receiver?.latitude, receiver?.longitude].every(finite)) return null;
-    return [(Number(position.longitude) - Number(receiver.longitude)) * 111.32 * Math.cos(Number(receiver.latitude) * Math.PI / 180),
-      (Number(position.latitude) - Number(receiver.latitude)) * 111.32];
+    return null;
   }
   const DISPLAYABLE_ACTIVE_STATES = new Set(['FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE']);
   const DISPLAYABLE_COAST_STATES = new Set(['FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING']);
@@ -75,7 +93,8 @@
     if (!item || typeof item !== 'object') return false;
     if (DISPLAYABLE_ACTIVE_STATES.has(item.state)) return true;
     if (DISPLAYABLE_COAST_STATES.has(item.state) && item.bounded_coast === true &&
-        (!finite(item.coast_age_seconds) || Number(item.coast_age_seconds) <= 5)) return true;
+        typeof item.coast_age_seconds === 'number' && Number.isFinite(item.coast_age_seconds) &&
+        item.coast_age_seconds >= 0 && item.coast_age_seconds <= 5) return true;
     return false;
   }
   function operationalTracks(result, receiver) {
@@ -124,7 +143,8 @@
       const isCoasting = DISPLAYABLE_COAST_STATES.has(item.state);
       const isHorizontalOnly = item.localization_mode === 'horizontal-only' ||
         item.state === 'FUSED_HORIZONTAL_ACTIVE' || item.state === 'FUSED_HORIZONTAL_COASTING';
-      const trailKey = item.track_key || item.id;
+      const producerOrigin = result?.federation_source_node || 'local';
+      const trailKey = `${producerOrigin}:${item.track_key || item.id}`;
       records.set(`radar:${item.id}`, {id: `radar:${item.id}`, key: identity || item.id, source: 'radar',
         state: (DISPLAYABLE_ACTIVE_STATES.has(item.state) || isCoasting) ? 'tracked' : 'detected',
         name: String(match?.adsb_flight || original?.item.flight || match?.adsb_hex || item.id).trim(), point: radarPoint(item, receiver),

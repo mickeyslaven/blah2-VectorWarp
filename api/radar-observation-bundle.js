@@ -30,19 +30,31 @@ function compactTrack(track) {
 
 function lineage(frame, timestamp) {
   const event = frame?.tracks?.eventTime || frame?.eventTime || null;
-  const native = frame?.tracks?.input_lineage || frame?.input_lineage;
+  const topNative = frame?.input_lineage;
+  const trkNative = frame?.tracks?.input_lineage;
   const exact = value => typeof value === 'string' && /^\d+$/.test(value) &&
     BigInt(value) < 2n ** 64n ? value :
     Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
-  // Native exact strings take precedence over rounded compatibility fields.
-  // Never manufacture an exact sample identity from an unsafe JS integer.
+  const parseNative = nat => {
+    if (!nat || nat.available !== true) return {present: false};
+    const ep = exact(nat.captureEpochExact), st = exact(nat.firstInputSampleExact), en = exact(nat.endInputSampleExact);
+    if (!ep || !st || !en || BigInt(en) <= BigInt(st)) return {present: true, valid: false};
+    return {present: true, valid: true, epoch: ep, first: st, end: en};
+  };
+  const pTop = parseNative(topNative), pTrk = parseNative(trkNative);
+  if ((pTop.present && !pTop.valid) || (pTrk.present && !pTrk.valid) ||
+      (pTop.present && pTrk.present && (pTop.epoch !== pTrk.epoch || pTop.first !== pTrk.first || pTop.end !== pTrk.end))) {
+    return {epoch: null, first_sample: null, end_sample: null, frame_timestamp: timestamp, event_time: clone(event)};
+  }
+  const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
+  if (nat) {
+    return {epoch: nat.epoch, first_sample: nat.first, end_sample: nat.end,
+      frame_timestamp: timestamp, event_time: clone(event)};
+  }
   const positioned = frame?.capture_sample_position_available === true;
-  const epoch = native ? native.available === true ? native.captureEpochExact : null :
-    event?.epoch ?? (positioned ? frame.capture_epoch : null);
-  const first = native ? native.available === true ? native.firstInputSampleExact : null :
-    event?.firstSample ?? (positioned ? frame.capture_first_input_sample : null);
-  const end = native ? native.available === true ? native.endInputSampleExact : null :
-    event?.endSample ?? (positioned ? frame.capture_end_input_sample : null);
+  const epoch = event?.epoch ?? (positioned ? frame.capture_epoch : null);
+  const first = event?.firstSample ?? (positioned ? frame.capture_first_input_sample : null);
+  const end = event?.endSample ?? (positioned ? frame.capture_end_input_sample : null);
   return {epoch: exact(epoch), first_sample: exact(first), end_sample: exact(end),
     frame_timestamp: timestamp,
     event_time: clone(event)};

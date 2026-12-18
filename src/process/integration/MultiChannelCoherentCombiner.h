@@ -10072,6 +10072,13 @@ struct ConfirmedMultisiteCueTracker
     const uint64_t seqDelta = hasLastCpiSeq_ ? (cpiSequence - lastCpiSeq_) : 1u;
     hasLastCpiSeq_ = true;
     lastCpiSeq_ = cpiSequence;
+    // Expire tracks whose missed-sequence gap already exceeded maxCoastCpis BEFORE association (Astra H9).
+    if (seqDelta > 1u) {
+      const uint64_t missedBeforeNow = seqDelta - 1u;
+      tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(), [&](const Track3D& trk) {
+        return uint64_t(trk.coasted) + missedBeforeNow > uint64_t(config.maxCoastCpis);
+      }), tracks_.end());
+    }
     const double safeDt = (std::isfinite(dtSec) && dtSec > 0.0) ? dtSec : 0.0;
 
     // Group observations by distinct siteIndex, bounded to config.maxTracksPerSite per site.
@@ -10090,6 +10097,7 @@ struct ConfirmedMultisiteCueTracker
       for (const auto& kv : bySite) siteIds.push_back(kv.first);
 
       const std::size_t nSites = siteIds.size();
+      uint32_t nextTripleId = 0;
       for (std::size_t s0 = 0; s0 < nSites; ++s0) {
         const auto& v0 = bySite[siteIds[s0]];
         for (std::size_t s1 = s0 + 1; s1 < nSites; ++s1) {
@@ -10099,7 +10107,7 @@ struct ConfirmedMultisiteCueTracker
             for (const SiteTrackObs* o0 : v0) {
               for (const SiteTrackObs* o1 : v1) {
                 for (const SiteTrackObs* o2 : v2) {
-                  solveTriple(*o0, *o1, *o2, rawSolutions);
+                  solveTriple(*o0, *o1, *o2, ++nextTripleId, rawSolutions);
                 }
               }
             }
@@ -10164,8 +10172,9 @@ struct ConfirmedMultisiteCueTracker
       }
     }
 
-    // Deduplicate solutions within dedupPosKm and dedupVelKmS, keeping highest site support
-    // then lowest residual, and merging contributor identities.
+    // Deduplicate solutions: keep highest site support then lowest residual, and NEVER merge
+    // two distinct physical mirror roots from the same triple (e.g. +/-0.25 km, 0.5 km apart)
+    // before mirror ambiguity resolution (Astra H9).
     std::sort(rawSolutions.begin(), rawSolutions.end(),
       [](const Candidate3D& a, const Candidate3D& b) {
         if (a.supportCount != b.supportCount) return a.supportCount > b.supportCount;
@@ -10176,8 +10185,10 @@ struct ConfirmedMultisiteCueTracker
     for (const auto& cand : rawSolutions) {
       bool dup = false;
       for (const auto& kept : deduped) {
-        if (dist3(cand.pos, kept.pos) <= config.dedupPosKm &&
-            dist3(cand.vel, kept.vel) <= config.dedupVelKmS) {
+        const bool sameTriple = (cand.tripleId == kept.tripleId);
+        const double posTol = sameTriple ? 0.05 : config.dedupPosKm;
+        const double velTol = sameTriple ? 0.01 : config.dedupVelKmS;
+        if (dist3(cand.pos, kept.pos) <= posTol && dist3(cand.vel, kept.vel) <= velTol) {
           dup = true;
           break;
         }
@@ -10185,10 +10196,8 @@ struct ConfirmedMultisiteCueTracker
       if (!dup) deduped.push_back(cand);
     }
 
-    // Resolve mutually-exclusive mirror branches sharing >= 3 contributor observations:
-    // higher site support (or strictly better multi-site fit) eliminates its mirror;
-    // genuinely indistinguishable mirrors (e.g. coplanar 3-site symmetry) are suppressed
-    // so neither branch can independently confirm duplicate tracks (Astra #18).
+    // Step A: Resolve mutually-exclusive mirror branches sharing >= 3 contributor observations
+    // (higher support or strictly better fit wins; indistinguishable mirrors suppress both, Astra #18/H9).
     std::vector<bool> eliminated(deduped.size(), false);
     for (std::size_t i = 0; i < deduped.size(); ++i) {
       for (std::size_t j = i + 1; j < deduped.size(); ++j) {
@@ -10219,10 +10228,48 @@ struct ConfirmedMultisiteCueTracker
         }
       }
     }
+
+    // Step B: Global exclusive observation ownership ranked by (supportCount DESC, score ASC)
+    // eliminates combinatorial mixed-target triples (e.g. 2 targets across 4..16 sites, Astra C1).
+    // Equal-rank competing solutions sharing an observation with fewer than 3 disjoint sites
+    // are left unresolved rather than confirming mutually exclusive hypotheses.
+    std::vector<const SiteTrackObs*> claimedObs;
     std::vector<Candidate3D> solutions;
-    solutions.reserve(deduped.size());
+    constexpr std::size_t kMaxSolutionsPerCpi = 64u;
+    solutions.reserve(std::min(deduped.size(), kMaxSolutionsPerCpi));
     for (std::size_t i = 0; i < deduped.size(); ++i) {
-      if (!eliminated[i]) solutions.push_back(std::move(deduped[i]));
+      if (eliminated[i]) continue;
+      if (solutions.size() >= kMaxSolutionsPerCpi) break;
+      const auto& cand = deduped[i];
+      std::size_t unclaimed = 0;
+      for (const SiteTrackObs* obs : cand.contributors) {
+        if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end()) ++unclaimed;
+      }
+      if (unclaimed < 3u) continue;
+      // Check if an uneliminated equal-rank rival shares observations and cannot coexist exclusively.
+      bool equalRankConflict = false;
+      for (std::size_t j = i + 1; j < deduped.size(); ++j) {
+        if (eliminated[j]) continue;
+        if (deduped[j].supportCount != cand.supportCount) break;
+        const double scoreDiff = std::abs(deduped[j].score - cand.score);
+        const double rmsDiff = std::abs(deduped[j].rangeRmsKm - cand.rangeRmsKm);
+        if (scoreDiff > 0.02 || rmsDiff > 2.0 * config.nominalRangeSigmaKm) continue;
+        std::size_t shared = 0;
+        for (const SiteTrackObs* oa : cand.contributors) {
+          if (std::find(deduped[j].contributors.begin(), deduped[j].contributors.end(), oa) !=
+              deduped[j].contributors.end()) ++shared;
+        }
+        if (shared > 0u && (cand.contributors.size() - shared) < 3u) {
+          equalRankConflict = true;
+          eliminated[j] = true;
+        }
+      }
+      if (equalRankConflict) continue;
+      for (const SiteTrackObs* obs : cand.contributors) {
+        if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end())
+          claimedObs.push_back(obs);
+      }
+      solutions.push_back(std::move(deduped[i]));
     }
 
     // Predict existing 3D tracks forward by p + v * dtSec.
@@ -10374,6 +10421,7 @@ private:
     double score = 0.0;
     std::vector<const SiteTrackObs*> contributors{};
     std::size_t supportCount = 3;
+    uint32_t tripleId = 0;
   };
 
   static double dot3(const std::array<double, 3>& a, const std::array<double, 3>& b) noexcept
@@ -10428,6 +10476,7 @@ private:
   }
 
   void solveTriple(const SiteTrackObs& o0, const SiteTrackObs& o1, const SiteTrackObs& o2,
+                   uint32_t tripleId,
                    std::vector<Candidate3D>& out) const
   {
     const std::array<const SiteTrackObs*, 3> obs{&o0, &o1, &o2};
@@ -10621,7 +10670,21 @@ private:
         (rangeRms / std::max(1e-6, config.maxRangeRmsKm)) +
         (velRms / std::max(1e-6, config.maxVelRmsKmS)) *
         (velRms / std::max(1e-6, config.maxVelRmsKmS));
-      out.push_back(Candidate3D{p, vel, posCov, velCov, rangeRms, velRms, score, {&o0, &o1, &o2}, 3u});
+      // Deduplicate numerically identical seeds from the SAME triple tightly (20 m) while
+      // preserving distinct mirror roots separated by >= 50 m (e.g. +/-0.25 km, Astra H9).
+      bool dupSameTriple = false;
+      for (auto it = out.rbegin(); it != out.rend() && it->tripleId == tripleId; ++it) {
+        if (dist3(p, it->pos) <= 0.02 && dist3(vel, it->vel) <= 0.005) {
+          if (score < it->score) {
+            *it = Candidate3D{p, vel, posCov, velCov, rangeRms, velRms, score, {&o0, &o1, &o2}, 3u, tripleId};
+          }
+          dupSameTriple = true;
+          break;
+        }
+      }
+      if (!dupSameTriple) {
+        out.push_back(Candidate3D{p, vel, posCov, velCov, rangeRms, velRms, score, {&o0, &o1, &o2}, 3u, tripleId});
+      }
     }
   }
 

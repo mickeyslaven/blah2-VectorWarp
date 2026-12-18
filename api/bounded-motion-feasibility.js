@@ -73,20 +73,23 @@ function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-6) {
     return slow + tol * Math.max(1, maxSpeed) >= minNextAvg;
   };
   if (!checkScalar(s0, s1, dt0, dt1) || !checkScalar(s1, s0, dt1, dt0)) return false;
-  // Exact zero-mean + Cauchy-Schwarz variance lower bound for boundary velocity deviation d (Astra #6):
-  // Var(v) >= d^3 / (3 * A * T) + d^4 / (4 * A^2 * T * (T - d / A)) <= V^2 - ||vbar||^2.
+  // Exact acceleration-constrained minimum variance for zero-mean deviation with boundary value d (Astra H3):
+  // Optimal w(t) = max(d - A*t, -b) with b = A*T - d - sqrt(A*T*(A*T - 2*d)),
+  // Var(w) = (d^3 + b^3) / (3*A*T) + b^2 * (1 - (d + b) / (A*T)) <= V^2 - ||vbar||^2.
   const boundaryRadius = (s, dt) => {
     const varBound = Math.max(0, vLim * vLim - s * s);
-    const hiMax = .5 * aTol * dt;
+    const aT = aTol * dt;
+    const hiMax = .5 * aT;
     const minVar = d => {
       if (d <= 0) return 0;
-      const rem = dt - d / aTol;
-      if (rem <= 1e-12) return Infinity;
-      return (d * d * d) / (3 * aTol * dt) + (d * d * d * d) / (4 * aTol * aTol * dt * rem);
+      if (d > hiMax) return Infinity;
+      const b = Math.max(0, aT - d - Math.sqrt(Math.max(0, aT * (aT - 2 * d))));
+      const frac = Math.min(1, (d + b) / aT);
+      return (d * d * d + b * b * b) / (3 * aT) + b * b * (1 - frac);
     };
     if (minVar(hiMax) <= varBound) return hiMax;
     let lo = 0, hi = hiMax;
-    for (let it = 0; it < 24; it += 1) {
+    for (let it = 0; it < 32; it += 1) {
       const mid = .5 * (lo + hi);
       if (minVar(mid) <= varBound) lo = mid; else hi = mid;
     }
@@ -102,6 +105,52 @@ function continuousTripleReachable(v0, v1, v2, dt0, dt1, dt2, maxAccel, tol = 1e
   const aTol = maxAccel * (1 + tol);
   const diff = [v2[0] - 2 * v1[0] + v0[0], v2[1] - 2 * v1[1] + v0[1], v2[2] - 2 * v1[2] + v0[2]];
   return norm(diff) <= .5 * aTol * (dt0 + dt1 + dt2) + tol * aTol * (dt0 + dt1 + dt2);
+}
+
+// Exact multi-interval 1D knot-velocity propagation along candidate unit directions (Astra H4):
+// Subsumes all weighted overlapping triangular-kernel inequalities of any order and arbitrary
+// unequal intervals by propagating the exact feasible knot-velocity interval [lo_k, hi_k]
+// under |v'(t)| <= A and |v(t)| <= V across the entire sequence simultaneously.
+function continuousSequenceFeasible(secants, dts, maxSpeed, maxAccel, tol = 1e-6) {
+  if (!Array.isArray(secants) || secants.length < 2) return true;
+  const vLim = maxSpeed * (1 + tol) + tol;
+  const aTol = maxAccel * (1 + tol);
+  const eps = tol * Math.max(1, maxSpeed, maxAccel);
+  const dirs = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const addDir = v => {
+    const m = norm(v);
+    if (m > 1e-12) dirs.push([v[0] / m, v[1] / m, v[2] / m]);
+  };
+  for (let i = 0; i < secants.length; i += 1) {
+    addDir(secants[i]);
+    if (i + 1 < secants.length) addDir(subtract(secants[i + 1], secants[i]));
+    if (i + 2 < secants.length) {
+      addDir([
+        secants[i + 2][0] - 2 * secants[i + 1][0] + secants[i][0],
+        secants[i + 2][1] - 2 * secants[i + 1][1] + secants[i][1],
+        secants[i + 2][2] - 2 * secants[i + 1][2] + secants[i][2]
+      ]);
+    }
+  }
+  for (const dir of dirs) {
+    let lo = -vLim, hi = vLim;
+    for (let k = 0; k < secants.length; k += 1) {
+      const s = secants[k][0] * dir[0] + secants[k][1] * dir[1] + secants[k][2] * dir[2];
+      const aT = aTol * dts[k];
+      if (!(aT > 0)) return false;
+      const uMin = Math.max(lo, s - 0.5 * aT);
+      const uMax = Math.min(hi, s + 0.5 * aT);
+      if (uMin > uMax + eps) return false;
+      const radLo = Math.max(0, aT * (uMax + 0.5 * aT - s));
+      const radHi = Math.max(0, aT * (s + 0.5 * aT - uMin));
+      const nextLo = Math.max(-vLim, lo - aT, uMax + aT - 2 * Math.sqrt(radLo));
+      const nextHi = Math.min(vLim, hi + aT, uMin - aT + 2 * Math.sqrt(radHi));
+      if (nextLo > nextHi + eps) return false;
+      lo = nextLo;
+      hi = nextHi;
+    }
+  }
+  return true;
 }
 
 // Weighted linear-trend warm start inside the covariance ellipsoids avoids the
@@ -200,17 +249,15 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
       const val = [0, 1, 2].map(ax => c.indices.reduce((s, idx, k) => s + c.coefficients[k] * pts[idx][ax], 0));
       if (norm(val) > c.limit * (1 + 1e-4)) return false;
     }
-    for (let i = 1; i < intervals.length; i += 1) {
-      const v0 = subtract(pts[i], pts[i - 1]).map(x => x / intervals[i - 1]);
-      const v1 = subtract(pts[i + 1], pts[i]).map(x => x / intervals[i]);
-      if (!continuousReachable(v0, v1, intervals[i - 1], intervals[i], maxSpeedKmS, maxAccelerationKmS2, 1e-4))
+    const secants = intervals.map((dt, i) => subtract(pts[i + 1], pts[i]).map(x => x / dt));
+    for (let i = 1; i < secants.length; i += 1) {
+      if (!continuousReachable(secants[i - 1], secants[i], intervals[i - 1], intervals[i], maxSpeedKmS, maxAccelerationKmS2, 1e-4))
         return false;
-      if (i >= 2) {
-        const vPrev = subtract(pts[i - 1], pts[i - 2]).map(x => x / intervals[i - 2]);
-        if (!continuousTripleReachable(vPrev, v0, v1, intervals[i - 2], intervals[i - 1], intervals[i], maxAccelerationKmS2, 1e-4))
-          return false;
-      }
+      if (i >= 2 && !continuousTripleReachable(secants[i - 2], secants[i - 1], secants[i],
+          intervals[i - 2], intervals[i - 1], intervals[i], maxAccelerationKmS2, 1e-4))
+        return false;
     }
+    if (!continuousSequenceFeasible(secants, intervals, maxSpeedKmS, maxAccelerationKmS2, 1e-4)) return false;
     return true;
   };
   const runSolver = (initialPoints, budget) => {
@@ -270,4 +317,4 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
     velocity, speedKmS: norm(velocity)};
 }
 
-module.exports = {ellipsoid, boundedMotionTrajectory, continuousReachable, continuousTripleReachable};
+module.exports = {ellipsoid, boundedMotionTrajectory, continuousReachable, continuousTripleReachable, continuousSequenceFeasible};

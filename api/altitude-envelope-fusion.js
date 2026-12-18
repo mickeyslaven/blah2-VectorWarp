@@ -92,7 +92,8 @@ function circularRuns(samples) {
 const source = m => ({illuminator:m.lane, track_id:m.trackId, transmitter_site:m.transmitterSite,
   carrier_frequency_hz:m.carrierHz, sample_rate_hz:m.sampleRateHz,
   excess_path_km:m.excessKm, bistatic_range_rate_km_s:m.rangeRateKmS,
-  range_sigma_km:m.sigmaKm, provenance:m.provenance, source_false_alarm:m.falseAlarm});
+  range_sigma_km:m.sigmaKm, provenance:m.provenance, source_false_alarm:m.falseAlarm,
+  ...(m.measurementEvidence ? {measurement_evidence: m.measurementEvidence} : {})});
 
 function rateGate(a,b,cpi) { return Math.max(C/a.carrierHz,C/b.carrierHz)/cpi; }
 
@@ -324,16 +325,28 @@ class EnvelopePersistence {
         }
         return out;
       };
+      const boundSet = (set, cap = 128) => {
+        while (set.size > cap) set.delete(set.values().next().value);
+        return set;
+      };
       const curSeqs = seqSetOf(candidate);
-      const priorSeqs = matches.length === 1 ? (matches[0]._consumedSeqs || new Set()) : new Set();
-      const repeatedEvidence = curSeqs.size > 0 && [...curSeqs].every(s => priorSeqs.has(s));
-      const mergedSeqs = new Set([...priorSeqs, ...curSeqs]);
+      const priorObs = matches.length === 1 ? (matches[0]._observedSeqs || new Set()) : new Set();
+      const priorCred = matches.length === 1 ? (matches[0]._creditedSeqs || new Set()) : new Set();
+      const priorSlide = matches.length === 1 ? (matches[0]._slidingCount || 0) : 0;
+      const hasNewSeq = curSeqs.size === 0 || [...curSeqs].some(s => !priorObs.has(s));
+      const disjointFromCred = curSeqs.size === 0 || [...curSeqs].every(s => !priorCred.has(s));
+      const evClass = matches.length !== 1 ? 'independent' :
+        (!hasNewSeq ? 'duplicate' :
+          (disjointFromCred ? 'independent' : (priorSlide < 8 ? 'sliding' : 'duplicate')));
+      const nextObs = boundSet(new Set([...priorObs, ...curSeqs]));
+      const nextCred = evClass === 'independent' ? boundSet(new Set([...priorCred, ...curSeqs])) : new Set(priorCred);
+      const nextSlide = evClass === 'independent' ? 0 : priorSlide + 1;
       const supporting = matches.length === 1 ?
-        (repeatedEvidence ? matches[0].supporting_cpis : matches[0].supporting_cpis + 1) : 1;
-      const supported = eligible && !repeatedEvidence && supporting >= this.required;
+        (evClass === 'independent' ? matches[0].supporting_cpis + 1 : matches[0].supporting_cpis) : 1;
+      const supported = eligible && evClass !== 'duplicate' && supporting >= this.required;
       return {...candidate,id:matches.length===1?matches[0].id:`E${String(this.nextId++).padStart(4,'0')}`,
         timestamp,state:supported?'ENVELOPE_SUPPORTED':'ENVELOPE_CANDIDATE',supporting_cpis:supporting,
-        _consumedSeqs: mergedSeqs,
+        _observedSeqs: nextObs, _creditedSeqs: nextCred, _slidingCount: nextSlide,
         temporal_support:{causal:true,independent_cpi_votes:supporting,required_cpis:this.required,
           branch_resolved:false,unique_predecessor:matches.length===1,
           method:'range-rate-consistency-and-conservative-maximum-speed-envelope',
@@ -345,7 +358,8 @@ class EnvelopePersistence {
     for (const c of next) if (counts.get(c.id)>1) { c.id=`E${String(this.nextId++).padStart(4,'0')}`;
       c.supporting_cpis=1;c.state='ENVELOPE_CANDIDATE';c.temporal_support.independent_cpi_votes=1;
       c.temporal_support.unique_predecessor=false; }
-    this.previous=eligible?next:[];this.timestamp=timestamp;return next.map(({_consumedSeqs,...rest})=>rest);
+    this.previous=eligible?next:[];this.timestamp=timestamp;
+    return next.map(({_observedSeqs,_creditedSeqs,_slidingCount,...rest})=>rest);
   }
 }
 
