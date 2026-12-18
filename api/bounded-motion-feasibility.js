@@ -188,44 +188,120 @@ function continuousSequenceFeasible(secants, dts, maxSpeed, maxAccel, tol = 1e-6
         }
         continue;
       }
-      for (let q = 0; q < 5; q += 1) {
-        const u = GL_U[q], v = 1 - u, wt = dtJ * GL_W[q];
-        const px = v * wL[0] + u * wR[0], py = v * wL[1] + u * wR[1], pz = v * wL[2] + u * wR[2];
-        const nm = Math.hypot(px, py, pz);
-        rhsInt += wt * nm;
+      // Exact elementary closed-form integral of int_0^1 ||(1-u) wL + u wR||_2 du
+      // (eliminates Gauss-Legendre V-kink underestimation when wL and wR are anti-parallel).
+      const dx = wR[0] - wL[0], dy = wR[1] - wL[1], dz = wR[2] - wL[2];
+      const a = dx * dx + dy * dy + dz * dz;
+      const b = wL[0] * dx + wL[1] * dy + wL[2] * dz;
+      const c = wL[0] * wL[0] + wL[1] * wL[1] + wL[2] * wL[2];
+      if (a <= 1e-24 * Math.max(1, c)) {
+        const nm = Math.sqrt(c);
+        rhsInt += dtJ * nm;
         if (nm > 1e-15) {
-          const inv = wt / nm;
-          gRhs[j - 1][0] += inv * v * px; gRhs[j - 1][1] += inv * v * py; gRhs[j - 1][2] += inv * v * pz;
-          gRhs[j][0] += inv * u * px; gRhs[j][1] += inv * u * py; gRhs[j][2] += inv * u * pz;
+          const s = 0.5 * dtJ / nm;
+          gRhs[j - 1][0] += s * wL[0]; gRhs[j - 1][1] += s * wL[1]; gRhs[j - 1][2] += s * wL[2];
+          gRhs[j][0] += s * wL[0]; gRhs[j][1] += s * wL[1]; gRhs[j][2] += s * wL[2];
+        }
+      } else {
+        const sqrtA = Math.sqrt(a);
+        const s0 = b / a, s1 = (a + b) / a;
+        const cx = wL[1] * dz - wL[2] * dy, cy = wL[2] * dx - wL[0] * dz, cz = wL[0] * dy - wL[1] * dx;
+        const d2 = (cx * cx + cy * cy + cz * cz) / (a * a);
+        const d = Math.sqrt(Math.max(0, d2));
+        const r0 = Math.sqrt(s0 * s0 + d2), r1 = Math.sqrt(s1 * s1 + d2);
+        const logTerm = d > 1e-15 ? d2 * (Math.asinh(s1 / d) - Math.asinh(s0 / d)) : 0;
+        rhsInt += dtJ * 0.5 * sqrtA * (s1 * r1 - s0 * r0 + logTerm);
+        // Split quadrature at u* = clamp(-b/a, 0, 1) so gradient is smooth on each half.
+        const uSplit = Math.max(0, Math.min(1, -b / a));
+        const segs = (uSplit > 1e-6 && uSplit < 1 - 1e-6) ? [[0, uSplit], [uSplit, 1]] : [[0, 1]];
+        for (const [loU, hiU] of segs) {
+          const span = hiU - loU;
+          for (let q = 0; q < 5; q += 1) {
+            const u = loU + span * GL_U[q], v = 1 - u, wt = dtJ * span * GL_W[q];
+            const px = v * wL[0] + u * wR[0], py = v * wL[1] + u * wR[1], pz = v * wL[2] + u * wR[2];
+            const nm = Math.hypot(px, py, pz);
+            if (nm > 1e-15) {
+              const inv = wt / nm;
+              gRhs[j - 1][0] += inv * v * px; gRhs[j - 1][1] += inv * v * py; gRhs[j - 1][2] += inv * v * pz;
+              gRhs[j][0] += inv * u * px; gRhs[j][1] += inv * u * py; gRhs[j][2] += inv * u * pz;
+            }
+          }
         }
       }
     }
     return {lhs, rhs: aTol * rhsInt, gRhs};
   };
+  const unitVec = v => { const m = norm(v); return m > 1e-15 ? [v[0] / m, v[1] / m, v[2] / m] : [0, 0, 0]; };
   const seedsW = [
-    diffs.map(d => { const m = norm(d); return m > 1e-15 ? [d[0] / m, d[1] / m, d[2] / m] : [0, 0, 0]; }),
-    diffs.map(d => [...d])
+    diffs.map(d => unitVec(d)),
+    diffs.map(d => [...d]),
+    diffs.map((d, k) => { const u = unitVec(d); return k % 2 ? [-u[0], -u[1], -u[2]] : u; })
   ];
+  // Orthogonalized adjacent-pair seeds capture out-of-plane / curved turning dual certificates (Astra R5-C4).
+  for (let k = 0; k + 1 < mDiff; k += 1) {
+    const u0 = unitVec(diffs[k]), u1 = unitVec(diffs[k + 1]);
+    const proj01 = u1[0] * u0[0] + u1[1] * u0[1] + u1[2] * u0[2];
+    const perp1 = unitVec([u1[0] - proj01 * u0[0], u1[1] - proj01 * u0[1], u1[2] - proj01 * u0[2]]);
+    const proj10 = u0[0] * u1[0] + u0[1] * u1[1] + u0[2] * u1[2];
+    const perp0 = unitVec([u0[0] - proj10 * u1[0], u0[1] - proj10 * u1[1], u0[2] - proj10 * u1[2]]);
+    const sA = diffs.map(() => [0, 0, 0]);
+    sA[k] = u0; sA[k + 1] = [0.35 * perp1[0], 0.35 * perp1[1], 0.35 * perp1[2]];
+    seedsW.push(sA);
+    const sB = diffs.map(() => [0, 0, 0]);
+    sB[k] = [0.35 * perp0[0], 0.35 * perp0[1], 0.35 * perp0[2]]; sB[k + 1] = u1;
+    seedsW.push(sB);
+  }
+  const normalizeW = W => {
+    let nSq = 0;
+    for (let k = 0; k < mDiff; k += 1) nSq += W[k][0] * W[k][0] + W[k][1] * W[k][1] + W[k][2] * W[k][2];
+    if (!(nSq > 1e-24)) return null;
+    const inv = 1 / Math.sqrt(nSq);
+    return W.map(w => [w[0] * inv, w[1] * inv, w[2] * inv]);
+  };
   for (const initW of seedsW) {
-    let W = initW.map(w => [...w]);
-    const wNorm0 = Math.sqrt(W.reduce((s, w) => s + w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 0));
-    if (!(wNorm0 > 1e-15)) continue;
-    W = W.map(w => [w[0] / wNorm0, w[1] / wNorm0, w[2] / wNorm0]);
-    for (let iter = 0; iter < 24; iter += 1) {
-      const {lhs, rhs, gRhs} = evalDual(W);
-      if (lhs > rhs + eps) return false;
-      const step = 0.4 / (1 + 0.15 * iter);
-      const nextW = W.map((w, k) => [
-        w[0] + step * (diffs[k][0] - aTol * gRhs[k][0]),
-        w[1] + step * (diffs[k][1] - aTol * gRhs[k][1]),
-        w[2] + step * (diffs[k][2] - aTol * gRhs[k][2])
-      ]);
-      const wn = Math.sqrt(nextW.reduce((s, w) => s + w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 0));
-      if (!(wn > 1e-15)) break;
-      W = nextW.map(w => [w[0] / wn, w[1] / wn, w[2] / wn]);
+    let W = normalizeW(initW);
+    if (!W) continue;
+    let cur = evalDual(W);
+    let curVal = cur.lhs - cur.rhs;
+    if (curVal > eps) return false;
+    let step = 0.5;
+    for (let iter = 0; iter < 120; iter += 1) {
+      let gDotW = 0;
+      const G = W.map((w, k) => {
+        const g = [diffs[k][0] - aTol * cur.gRhs[k][0], diffs[k][1] - aTol * cur.gRhs[k][1], diffs[k][2] - aTol * cur.gRhs[k][2]];
+        gDotW += g[0] * w[0] + g[1] * w[1] + g[2] * w[2];
+        return g;
+      });
+      let tanNormSq = 0;
+      const tan = G.map((g, k) => {
+        const t = [g[0] - gDotW * W[k][0], g[1] - gDotW * W[k][1], g[2] - gDotW * W[k][2]];
+        tanNormSq += t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+        return t;
+      });
+      if (!(tanNormSq > 1e-20)) break;
+      const invTan = 1 / Math.sqrt(tanNormSq);
+      let improved = false;
+      let tryStep = step;
+      for (let ls = 0; ls < 16; ls += 1) {
+        const candW = normalizeW(W.map((w, k) => [
+          w[0] + tryStep * tan[k][0] * invTan,
+          w[1] + tryStep * tan[k][1] * invTan,
+          w[2] + tryStep * tan[k][2] * invTan
+        ]));
+        if (!candW) break;
+        const next = evalDual(candW);
+        const nextVal = next.lhs - next.rhs;
+        if (nextVal > eps) return false;
+        if (nextVal > curVal + 1e-12) {
+          W = candW; cur = next; curVal = nextVal;
+          step = Math.min(1.0, tryStep * 1.4);
+          improved = true;
+          break;
+        }
+        tryStep *= 0.5;
+      }
+      if (!improved) break;
     }
-    const {lhs, rhs} = evalDual(W);
-    if (lhs > rhs + eps) return false;
   }
   return true;
 }

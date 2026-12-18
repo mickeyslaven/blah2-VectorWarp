@@ -289,7 +289,7 @@ class EnvelopePersistence {
   constructor({required=3,maxSpeedKmS=.45,maxAccelerationKmS2=.08,maximumGapSeconds=10,cpiSeconds=.5}={}) {
     Object.assign(this,{required,maxSpeedKmS,maxAccelerationKmS2,maximumGapSeconds,cpiSeconds}); this.reset();
   }
-  reset() { this.previous=[]; this.timestamp=null; this.nextId=1; }
+  reset() { this.previous=[]; this.timestamp=null; this.nextId=1; this.globalObservedLedger=new Map(); }
   update(candidates,timestamp,eligible) {
     const dt=(timestamp-this.timestamp)/1000, old=this.previous;
     const parseUint64 = v => {
@@ -305,17 +305,25 @@ class EnvelopePersistence {
       return null;
     };
     const ledgerHas = (map, entry) => {
+      if (!map || !entry || entry.invalid) return true;
       const rec = map.get(entry.key);
       if (!rec) return false;
       if (entry.seqBig !== undefined) return (rec.floor !== null && entry.seqBig <= rec.floor) || rec.set.has(entry.seqBig);
       return rec.opaque.has(entry.opaque);
     };
-    const ledgerCloneAdd = (map, entries, cap = 128) => {
-      const out = new Map();
-      for (const [k, rec] of map.entries()) out.set(k, {set: new Set(rec.set), floor: rec.floor, opaque: new Set(rec.opaque)});
+    const ledgerMutateAdd = (map, entries, cap = 128, maxScopes = 128) => {
       for (const entry of entries) {
-        let rec = out.get(entry.key);
-        if (!rec) { rec = {set: new Set(), floor: null, opaque: new Set()}; out.set(entry.key, rec); }
+        if (!entry || entry.invalid) continue;
+        let rec = map.get(entry.key);
+        if (!rec) {
+          rec = {set: new Set(), floor: null, opaque: new Set()};
+          map.set(entry.key, rec);
+          while (map.size > maxScopes) map.delete(map.keys().next().value);
+        } else {
+          // Refresh LRU order
+          map.delete(entry.key);
+          map.set(entry.key, rec);
+        }
         if (entry.seqBig !== undefined) {
           if (rec.floor !== null && entry.seqBig <= rec.floor) continue;
           rec.set.add(entry.seqBig);
@@ -325,11 +333,14 @@ class EnvelopePersistence {
             rec.set.delete(minVal);
             if (rec.floor === null || minVal > rec.floor) rec.floor = minVal;
           }
-        } else {
-          rec.opaque.add(entry.opaque);
-          while (rec.opaque.size > cap) rec.opaque.delete(rec.opaque.values().next().value);
         }
       }
+    };
+    const ledgerCloneAdd = (map, entries, cap = 128, maxScopes = 128) => {
+      const out = new Map();
+      for (const [k, rec] of map.entries()) out.set(k, {set: new Set(rec.set), floor: rec.floor, opaque: new Set(rec.opaque)});
+      ledgerMutateAdd(out, entries, cap, maxScopes);
+      while (out.size > maxScopes) out.delete(out.keys().next().value);
       return out;
     };
     const next=candidates.map(candidate=>{
@@ -382,25 +393,32 @@ class EnvelopePersistence {
           for (const s of raw) {
             const sb = parseUint64(s);
             if (sb !== null) out.push({key, seqBig: sb});
-            else out.push({key, opaque: String(s)});
+            else out.push({key, invalid: true});
           }
         }
         return out;
       };
       const curEntries = seqEntriesOf(candidate);
+      const hasInvalidSeq = curEntries.some(e => e.invalid === true);
       const priorObs = matches.length === 1 ? (matches[0]._observedLedger || new Map()) : new Map();
       const priorCred = matches.length === 1 ? (matches[0]._creditedLedger || new Map()) : new Map();
       const priorSlide = matches.length === 1 ? (matches[0]._slidingCount || 0) : 0;
-      const hasNewSeq = curEntries.length === 0 || curEntries.some(e => !ledgerHas(priorObs, e));
-      const disjointFromCred = curEntries.length === 0 || curEntries.every(e => !ledgerHas(priorCred, e));
-      const evClass = matches.length !== 1 ? 'independent' :
+      const hasNewSeq = !hasInvalidSeq && (curEntries.length === 0 ||
+        curEntries.some(e => !ledgerHas(priorObs, e) && !ledgerHas(this.globalObservedLedger, e)));
+      const disjointFromCred = !hasInvalidSeq && (curEntries.length === 0 || curEntries.every(e => !ledgerHas(priorCred, e)));
+      const evClass = hasInvalidSeq ? 'duplicate' :
         (!hasNewSeq ? 'duplicate' :
-          (disjointFromCred ? 'independent' : (priorSlide < 8 ? 'sliding' : 'duplicate')));
-      const nextObs = ledgerCloneAdd(priorObs, curEntries);
-      const nextCred = evClass === 'independent' ? ledgerCloneAdd(priorCred, curEntries) : ledgerCloneAdd(priorCred, []);
+          (matches.length !== 1 ? 'independent' :
+            (disjointFromCred ? 'independent' : (priorSlide < 8 ? 'sliding' : 'duplicate'))));
+      const nextObs = ledgerCloneAdd(priorObs, curEntries, 128, 128);
+      if (eligible && !hasInvalidSeq && curEntries.length > 0) {
+        ledgerMutateAdd(this.globalObservedLedger, curEntries, 128, 128);
+      }
+      const nextCred = evClass === 'independent' ? ledgerCloneAdd(priorCred, curEntries, 128, 128) : ledgerCloneAdd(priorCred, [], 128, 128);
       const nextSlide = evClass === 'independent' ? 0 : priorSlide + 1;
       const supporting = matches.length === 1 ?
-        (evClass === 'independent' ? matches[0].supporting_cpis + 1 : matches[0].supporting_cpis) : 1;
+        (evClass === 'independent' ? matches[0].supporting_cpis + 1 : matches[0].supporting_cpis) :
+        (evClass === 'independent' ? 1 : 0);
       const supported = eligible && evClass !== 'duplicate' && supporting >= this.required;
       return {...candidate,id:matches.length===1?matches[0].id:`E${String(this.nextId++).padStart(4,'0')}`,
         timestamp,state:supported?'ENVELOPE_SUPPORTED':'ENVELOPE_CANDIDATE',supporting_cpis:supporting,
@@ -417,7 +435,7 @@ class EnvelopePersistence {
       c.supporting_cpis=1;c.state='ENVELOPE_CANDIDATE';c.temporal_support.independent_cpi_votes=1;
       c.temporal_support.unique_predecessor=false; }
     this.previous=eligible?next:[];this.timestamp=timestamp;
-    return next.map(({_observedSeqs,_creditedSeqs,_slidingCount,...rest})=>rest);
+    return next.map(({_observedLedger,_creditedLedger,_slidingCount,...rest})=>rest);
   }
 }
 

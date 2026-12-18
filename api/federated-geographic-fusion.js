@@ -107,8 +107,12 @@ class FederatedGeographicFusion {
         }
         const lineage = channel.lineage || {};
         const UINT64_LIMIT = 1n << 64n;
+        const unsafeNumericLineage =
+          (typeof lineage.epoch === 'number' && (!Number.isSafeInteger(lineage.epoch) || lineage.epoch < 0)) ||
+          (typeof lineage.first_sample === 'number' && (!Number.isSafeInteger(lineage.first_sample) || lineage.first_sample < 0)) ||
+          (typeof lineage.end_sample === 'number' && (!Number.isSafeInteger(lineage.end_sample) || lineage.end_sample < 0));
         const epochStr = lineage.epoch === undefined || lineage.epoch === null ? '' : String(lineage.epoch).trim();
-        const epochValid = epochStr.length > 0 && (!/^\d+$/.test(epochStr) || BigInt(epochStr) < UINT64_LIMIT);
+        const epochValid = !unsafeNumericLineage && epochStr.length > 0 && (!/^\d+$/.test(epochStr) || BigInt(epochStr) < UINT64_LIMIT);
         if (!epochValid ||
             lineage.first_sample === undefined || lineage.first_sample === null ||
             lineage.end_sample === undefined || lineage.end_sample === null ||

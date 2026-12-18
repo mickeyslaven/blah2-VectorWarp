@@ -50,12 +50,53 @@ function lineage(frame, timestamp) {
   if (nat) {
     const nullLineage = {epoch: null, first_sample: null, end_sample: null, frame_timestamp: timestamp, event_time: clone(event)};
     const natEp = BigInt(nat.epoch), natFirst = BigInt(nat.first), natEnd = BigInt(nat.end);
+    const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+    const rawDecim = topNative?.input_samples_per_output ?? trkNative?.input_samples_per_output ??
+      frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+    const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
+    const validSamplePairAgainstNat = (rawSt, rawEn) => {
+      if (natEnd <= MAX_SAFE_BIG || typeof rawSt === 'string' || typeof rawEn === 'string') {
+        const capSt = exact(rawSt), capEn = exact(rawEn);
+        if (!capSt || !capEn || BigInt(capEn) <= BigInt(capSt)) return false;
+        const cSt = BigInt(capSt), cEn = BigInt(capEn);
+        return (natEnd - natFirst) === (cEn - cSt) && natFirst >= cSt && (natFirst - cSt) < decim;
+      }
+      if (typeof rawSt !== 'number' || typeof rawEn !== 'number' ||
+          !Number.isFinite(rawSt) || !Number.isFinite(rawEn) ||
+          !Number.isInteger(rawSt) || !Number.isInteger(rawEn) ||
+          rawSt < 0 || rawEn <= rawSt) return false;
+      const len = natEnd - natFirst;
+      const lo = natFirst >= (decim - 1n) ? natFirst - (decim - 1n) : 0n;
+      const hi = natFirst;
+      if (rawSt < Number(lo) || rawSt > Number(hi) ||
+          rawEn < Number(lo + len) || rawEn > Number(hi + len)) return false;
+      const lb = (fn, target) => {
+        let l = lo, r = hi + 1n;
+        while (l < r) { const m = (l + r) >> 1n; if (fn(m) < target) l = m + 1n; else r = m; }
+        return l;
+      };
+      const ub = (fn, target) => {
+        let l = lo, r = hi + 1n;
+        while (l < r) { const m = (l + r) >> 1n; if (fn(m) <= target) l = m + 1n; else r = m; }
+        return l - 1n;
+      };
+      const a1 = lb(x => Number(x), rawSt), b1 = ub(x => Number(x), rawSt);
+      if (a1 > b1) return false;
+      const a2 = lb(x => Number(x + len), rawEn), b2 = ub(x => Number(x + len), rawEn);
+      return a2 <= b2 && (a1 > a2 ? a1 : a2) <= (b1 < b2 ? b1 : b2);
+    };
     if (event?.epoch !== undefined && event?.epoch !== null) {
-      const evEp = exact(event.epoch);
-      if (!evEp || BigInt(evEp) !== natEp) return nullLineage;
+      if (natEp <= MAX_SAFE_BIG || typeof event.epoch === 'string') {
+        const evEp = exact(event.epoch);
+        if (!evEp || BigInt(evEp) !== natEp) return nullLineage;
+      } else if (typeof event.epoch === 'number' && event.epoch !== Number(natEp)) {
+        return nullLineage;
+      }
+    }
+    if (event?.firstSample !== undefined || event?.endSample !== undefined) {
+      if (!validSamplePairAgainstNat(event?.firstSample, event?.endSample)) return nullLineage;
     }
     if (frame?.capture_sample_position_available === true) {
-      const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
       if (frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
         if (natEp <= MAX_SAFE_BIG || typeof frame.capture_epoch === 'string') {
           const capEp = exact(frame.capture_epoch);
@@ -65,30 +106,29 @@ function lineage(frame, timestamp) {
         }
       }
       if (frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined) {
-        if (natEnd <= MAX_SAFE_BIG ||
-            typeof frame.capture_first_input_sample === 'string' || typeof frame.capture_end_input_sample === 'string') {
-          const capSt = exact(frame.capture_first_input_sample), capEn = exact(frame.capture_end_input_sample);
-          if (!capSt || !capEn || BigInt(capEn) <= BigInt(capSt)) return nullLineage;
-          const rawDecim = topNative?.input_samples_per_output ?? trkNative?.input_samples_per_output ??
-            frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
-          const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
-          const cSt = BigInt(capSt), cEn = BigInt(capEn);
-          if ((natEnd - natFirst) !== (cEn - cSt) || natFirst < cSt || (natFirst - cSt) >= decim)
-            return nullLineage;
-        } else if (typeof frame.capture_first_input_sample === 'number' && typeof frame.capture_end_input_sample === 'number') {
-          const rawDecim = topNative?.input_samples_per_output ?? trkNative?.input_samples_per_output ??
-            frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
-          const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? rawDecim : 1;
-          const tol = Math.max(decim, Math.abs(Number(natEnd)) * 1e-14);
-          if (Math.abs(Number(natFirst) - frame.capture_first_input_sample) > tol ||
-              Math.abs(Number(natEnd) - frame.capture_end_input_sample) > tol) return nullLineage;
-        }
+        if (!validSamplePairAgainstNat(frame.capture_first_input_sample, frame.capture_end_input_sample))
+          return nullLineage;
       }
     }
     return {epoch: natEp.toString(), first_sample: natFirst.toString(), end_sample: natEnd.toString(),
       frame_timestamp: timestamp, event_time: clone(event)};
   }
   const positioned = frame?.capture_sample_position_available === true;
+  const emptyCompat = {epoch: null, first_sample: null, end_sample: null,
+    frame_timestamp: timestamp, event_time: clone(event)};
+  if (positioned && event) {
+    if (event.epoch !== undefined && event.epoch !== null &&
+        frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
+      const eEp = exact(event.epoch), cEp = exact(frame.capture_epoch);
+      if (!eEp || !cEp || eEp !== cEp) return emptyCompat;
+    }
+    if ((event.firstSample !== undefined || event.endSample !== undefined) &&
+        (frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined)) {
+      const eSt = exact(event.firstSample), eEn = exact(event.endSample);
+      const cSt = exact(frame.capture_first_input_sample), cEn = exact(frame.capture_end_input_sample);
+      if (!eSt || !eEn || !cSt || !cEn || eSt !== cSt || eEn !== cEn) return emptyCompat;
+    }
+  }
   const epoch = event?.epoch ?? (positioned ? frame.capture_epoch : null);
   const first = event?.firstSample ?? (positioned ? frame.capture_first_input_sample : null);
   const end = event?.endSample ?? (positioned ? frame.capture_end_input_sample : null);

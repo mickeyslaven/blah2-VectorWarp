@@ -294,12 +294,40 @@ function cohortIdentity(frames) {
             alignStBig = capSt;
             alignEnBig = capEn;
           } else if (typeof frame.capture_first_input_sample === 'number' && typeof frame.capture_end_input_sample === 'number') {
+            const capSt = frame.capture_first_input_sample;
+            const capEn = frame.capture_end_input_sample;
+            if (!Number.isFinite(capSt) || !Number.isFinite(capEn) ||
+                !Number.isInteger(capSt) || !Number.isInteger(capEn) ||
+                capSt < 0 || capEn <= capSt) return null;
             const rawDecim = topNat?.input_samples_per_output ?? trkNat?.input_samples_per_output ??
               frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
-            const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? rawDecim : 1;
-            const tol = Math.max(decim, Math.abs(Number(nat.endBig)) * 1e-14);
-            if (Math.abs(Number(nat.startBig) - frame.capture_first_input_sample) > tol ||
-                Math.abs(Number(nat.endBig) - frame.capture_end_input_sample) > tol) return null;
+            const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
+            const len = nat.endBig - nat.startBig;
+            const lo = nat.startBig >= (decim - 1n) ? nat.startBig - (decim - 1n) : 0n;
+            const hi = nat.startBig;
+            if (capSt < Number(lo) || capSt > Number(hi) ||
+                capEn < Number(lo + len) || capEn > Number(hi + len)) return null;
+            const lb = (fn, target) => {
+              let l = lo, r = hi + 1n;
+              while (l < r) { const m = (l + r) >> 1n; if (fn(m) < target) l = m + 1n; else r = m; }
+              return l;
+            };
+            const ub = (fn, target) => {
+              let l = lo, r = hi + 1n;
+              while (l < r) { const m = (l + r) >> 1n; if (fn(m) <= target) l = m + 1n; else r = m; }
+              return l - 1n;
+            };
+            const a1 = lb(x => Number(x), capSt), b1 = ub(x => Number(x), capSt);
+            if (a1 > b1) return null;
+            const a2 = lb(x => Number(x + len), capEn), b2 = ub(x => Number(x + len), capEn);
+            const loInt = a1 > a2 ? a1 : a2, hiInt = b1 < b2 ? b1 : b2;
+            if (loInt > hiInt) return null;
+            // Align decimated lanes > 2^53 to canonical capture interval (Astra R5-H6).
+            if (decim > 1n) {
+              const capStBig = BigInt(capSt);
+              alignStBig = capStBig;
+              alignEnBig = capStBig + len;
+            }
           }
         }
       }
@@ -801,7 +829,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
   const registerStrongDominant = h => {
     if (groups.length < 6 || limits.hypotheses <= 4) return;
     if (!h.physically_admissible || !h._bounded || h.doppler_kinematics?.consistent === false) return;
-    if (h.support < strongSupportFloor || (finite(h.normalized_range_score) && h.normalized_range_score > 3.0)) return;
+    if (h.support < strongSupportFloor || (finite(h.normalized_range_score) && h.normalized_range_score > 3.0 * Math.max(1, h.support - 3))) return;
     for (const k of h._keySet) if (strongCoverMap.has(k)) return;
     strongDomId += 1;
     strongDomMeta.set(strongDomId, {full: h.support >= groups.length, pureChecked: 0});
@@ -832,13 +860,24 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
           }
           tripleEvaluations += 1;
           const seedTuple = [first, second, third];
-          for (const seed of tripleRoots(seedTuple)) {
+          const seeds = tripleRoots(seedTuple);
+          let minRootSep = Infinity;
+          for (let si = 0; si < seeds.length; si += 1) for (let sj = si + 1; sj < seeds.length; sj += 1)
+            minRootSep = Math.min(minRootSep, norm(sub(seeds[si], seeds[sj])));
+          const preTupleCount = hypotheses.length;
+          const explainTol = Math.min(0.25, 0.25 * minRootSep);
+          for (const seed of seeds) {
             if (norm(seed) > geometry.maximumReceiverRangeKm * 2) continue;
-            // Skip redundant LM solves on a seed already converged by an existing hypothesis containing these 3 contributors (Astra M1/R4-M2).
-            const alreadyExplained = hypotheses.some(h =>
-              h._keySet && h._keySet.has(k0) && h._keySet.has(k1) && h._keySet.has(k2) &&
-              norm(sub(seed, [h.local_east_km, h.local_north_km, h.local_up_km])) <=
-                Math.max(0.5, 2 * h.uncertainty.horizontal_sigma_km));
+            // Never suppress sibling mirror roots from the current triple, and bound cross-triple
+            // seed skipping strictly below root separation (Subagent R5 #2).
+            let alreadyExplained = false;
+            for (let hi = 0; hi < preTupleCount; hi += 1) {
+              const h = hypotheses[hi];
+              if (h._keySet && h._keySet.has(k0) && h._keySet.has(k1) && h._keySet.has(k2) &&
+                  norm(sub(seed, [h.local_east_km, h.local_north_km, h.local_up_km])) <= explainTol) {
+                alreadyExplained = true; break;
+              }
+            }
             if (alreadyExplained) continue;
             let seedConvergedAll = false;
             for (const acquisitionGateSigma of [3, 12]) {
@@ -1567,19 +1606,22 @@ class MultiIlluminatorTrackFuser {
     const prevIds = [...prevIll.keys()];
     const sitePartitionChanged = prevIds.some((id1, i) =>
       prevIds.slice(i + 1).some(id2 =>
-        (prevSites.get(id1) === prevSites.get(id2)) !== (nextSites.get(id1) === nextSites.get(id2))));
+        (prevSites.get(id1)?.site === prevSites.get(id2)?.site) !==
+        (nextSites.get(id1)?.site === nextSites.get(id2)?.site)));
     const existingIllChanged = prevGrouping !== nextGrouping || Math.abs(prevSep - nextSep) > 1e-9 ||
       sitePartitionChanged ||
       [...prevIll.entries()].some(([id, a]) => {
         const b = nextIll.get(id);
         if (!b) return true; // Removing an active illuminator invalidates prior geometry (Astra R4-M3).
         const ta = a.transmitter || {}, tb = b.transmitter || {};
+        const aSiteId = a.transmitter_site_id ?? a.site_id ?? ta.transmitter_site_id ?? ta.site_id ?? '';
+        const bSiteId = b.transmitter_site_id ?? b.site_id ?? tb.transmitter_site_id ?? tb.site_id ?? '';
         return Math.abs(Number(ta.latitude) - Number(tb.latitude)) >= 1e-7 ||
           Math.abs(Number(ta.longitude) - Number(tb.longitude)) >= 1e-7 ||
           Math.abs(Number(ta.altitude) - Number(tb.altitude)) >= 1e-3 ||
           Number(a.frequency_hz) !== Number(b.frequency_hz) ||
           Number(a.output_sample_rate_hz) !== Number(b.output_sample_rate_hz) ||
-          (a.site_id ?? ta.site_id ?? '') !== (b.site_id ?? tb.site_id ?? '');
+          String(aSiteId) !== String(bSiteId);
       });
     const cfgSpeed = config?.process?.multi_illuminator?.localization?.maximumSpeedMps;
     const nextMaxSpeedKmS = (numeric(cfgSpeed) && Number(cfgSpeed) > 0 ?
@@ -1831,10 +1873,13 @@ class MultiIlluminatorTrackFuser {
       const rawEp = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? result.capture_epoch_exact ?? result.capture_epoch ?? '';
       const epBig = parseSeqUint64(rawEp);
       const ep = epBig !== null ? epBig.toString() : String(rawEp);
-      return raw.map(sq => {
+      const parsed = [];
+      for (const sq of raw) {
         const sb = parseSeqUint64(sq);
-        return sb !== null ? {ep, seqBig: sb} : {ep, opaque: String(sq)};
-      });
+        if (sb === null) return {invalid: true};
+        parsed.push({ep, seqBig: sb});
+      }
+      return parsed;
     };
     const classifyEvidence = (track, hypothesis) => {
       const credited = track.creditedSequences;
@@ -1852,6 +1897,7 @@ class MultiIlluminatorTrackFuser {
           advancingSites.add(site);
           continue;
         }
+        if (seqs.invalid === true) return 'duplicate';
         explicitCount += 1;
         const hasUnseen = seqs.some(sq => !ledgerHasEntry(observed, c.illuminator, sq));
         const disjointFromCred = seqs.every(sq => !ledgerHasEntry(credited, c.illuminator, sq));
@@ -1873,7 +1919,7 @@ class MultiIlluminatorTrackFuser {
       if (!track.creditedSequences) track.creditedSequences = new Map();
       for (const c of hypothesis.contributors || []) {
         const seqs = extractSupportSeqs(c);
-        if (!seqs) continue;
+        if (!seqs || seqs.invalid === true) continue;
         const measKey = `${c.illuminator}:${c.track_id}`;
         for (const sq of seqs) {
           ledgerAddEntry(track.observedSequences, c.illuminator, sq, 128, 256);
@@ -2136,6 +2182,7 @@ class MultiIlluminatorTrackFuser {
     }
     for (const hypothesis of promotable) if (!hypothesis.motion_rejected && !usedHypotheses.has(hypothesis.index)) {
       const birthExplicit = (hypothesis.contributors || []).map(c => ({key: `${c.illuminator}:${c.track_id}`, seqs: extractSupportSeqs(c)})).filter(x => x.seqs);
+      if (birthExplicit.some(x => x.seqs.invalid === true)) continue;
       if (birthExplicit.length && birthExplicit.every(x =>
         x.seqs.every(sq => ledgerHasEntry(this.observedSupportSeqs, x.key, sq))
       )) continue;

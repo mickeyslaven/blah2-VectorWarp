@@ -168,9 +168,75 @@ class IlluminatorFrameHistory {
     };
     const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
     if (nat) {
+      let alignFirst = nat.first, alignEnd = nat.end;
+      if (frame?.capture_sample_position_available === true) {
+        const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+        const parseCompat = v => {
+          if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+            const bi = BigInt(v.trim()); return bi >= 0n && bi < (1n << 64n) ? bi : null;
+          }
+          if (Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+          return null;
+        };
+        if (frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
+          if (BigInt(nat.epochStr) <= MAX_SAFE_BIG || typeof frame.capture_epoch === 'string') {
+            const capEp = parseCompat(frame.capture_epoch);
+            if (capEp === null || capEp.toString() !== nat.epochStr) return null;
+          } else if (typeof frame.capture_epoch === 'number' && frame.capture_epoch !== Number(BigInt(nat.epochStr))) {
+            return null;
+          }
+        }
+        const hasCapBounds = frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined;
+        if (hasCapBounds) {
+          const rawDecim = frame?.input_lineage?.input_samples_per_output ??
+            frame?.tracks?.input_lineage?.input_samples_per_output ??
+            frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+          const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
+          if (nat.end <= MAX_SAFE_BIG ||
+              typeof frame.capture_first_input_sample === 'string' || typeof frame.capture_end_input_sample === 'string') {
+            const capSt = parseCompat(frame.capture_first_input_sample);
+            const capEn = parseCompat(frame.capture_end_input_sample);
+            if (capSt === null || capEn === null || capEn <= capSt) return null;
+            if ((nat.end - nat.first) !== (capEn - capSt) ||
+                nat.first < capSt || (nat.first - capSt) >= decim) return null;
+            alignFirst = capSt;
+            alignEnd = capEn;
+          } else if (typeof frame.capture_first_input_sample === 'number' && typeof frame.capture_end_input_sample === 'number') {
+            const capSt = frame.capture_first_input_sample, capEn = frame.capture_end_input_sample;
+            if (!Number.isFinite(capSt) || !Number.isFinite(capEn) ||
+                !Number.isInteger(capSt) || !Number.isInteger(capEn) ||
+                capSt < 0 || capEn <= capSt) return null;
+            const len = nat.end - nat.first;
+            const lo = nat.first >= (decim - 1n) ? nat.first - (decim - 1n) : 0n;
+            const hi = nat.first;
+            if (capSt < Number(lo) || capSt > Number(hi) ||
+                capEn < Number(lo + len) || capEn > Number(hi + len)) return null;
+            const lb = (fn, target) => {
+              let l = lo, r = hi + 1n;
+              while (l < r) { const m = (l + r) >> 1n; if (fn(m) < target) l = m + 1n; else r = m; }
+              return l;
+            };
+            const ub = (fn, target) => {
+              let l = lo, r = hi + 1n;
+              while (l < r) { const m = (l + r) >> 1n; if (fn(m) <= target) l = m + 1n; else r = m; }
+              return l - 1n;
+            };
+            const a1 = lb(x => Number(x), capSt), b1 = ub(x => Number(x), capSt);
+            if (a1 > b1) return null;
+            const a2 = lb(x => Number(x + len), capEn), b2 = ub(x => Number(x + len), capEn);
+            const loInt = a1 > a2 ? a1 : a2, hiInt = b1 < b2 ? b1 : b2;
+            if (loInt > hiInt) return null;
+            if (decim > 1n) {
+              const capStBig = BigInt(capSt);
+              alignFirst = capStBig;
+              alignEnd = capStBig + len;
+            }
+          }
+        }
+      }
       registerEpochKey(nat.epochStr);
       const epochRank = this.epochOrder.get(nat.epochStr) ?? 0;
-      return {epochStr: nat.epochStr, epochRank, first: nat.first, end: nat.end, key: `${nat.epochStr}:${nat.first}:${nat.end}`};
+      return {epochStr: nat.epochStr, epochRank, first: alignFirst, end: alignEnd, key: `${nat.epochStr}:${alignFirst}:${alignEnd}`};
     }
     if (frame?.capture_sample_position_available === true &&
         Number.isSafeInteger(frame.capture_epoch) && frame.capture_epoch >= 0 &&

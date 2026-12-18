@@ -9296,4 +9296,58 @@ TEST_CASE("ConfirmedMultisiteCueTracker rejects partial-visibility 4-site ghosts
     REQUIRE(matchedP);
     REQUIRE(matchedQ);
   }
+
+  // 4) Astra R5-C1: Partial-visibility (10,12,6) + (16,0,5) on non-coplanar ring, stationary & moving east 10 m/s
+  for (double vx : {0.0, 0.01}) {
+    for (double dt : {0.25, 0.5, 1.0, 2.0}) {
+      std::vector<std::array<double, 3>> txs;
+      for (int j = 0; j < 4; ++j)
+        txs.push_back({20.0 * std::cos(2.4 * j), 20.0 * std::sin(2.4 * j), 0.1 * j});
+      const std::array<double, 3> p0{10.0, 12.0, 6.0}, q0{16.0, 0.0, 5.0}, vel{vx, 0.0, 0.0};
+      auto buildPartialR5 = [&](double t) {
+        const std::array<double, 3> pt{p0[0] + vel[0] * t, p0[1], p0[2]};
+        const std::array<double, 3> qt{q0[0] + vel[0] * t, q0[1], q0[2]};
+        std::vector<CueTracker::SiteTrackObs> obs;
+        for (int j : {0, 1, 2}) {
+          const auto h = CueTracker::projectState(pt, vel, txs[std::size_t(j)], 0.0);
+          obs.push_back({j, txs[std::size_t(j)], h.excessKm, h.rangeRateKmS, h.rangeAccelKmS2, "p-" + std::to_string(j)});
+        }
+        for (int j : {0, 1, 3}) {
+          const auto h = CueTracker::projectState(qt, vel, txs[std::size_t(j)], 0.0);
+          obs.push_back({j, txs[std::size_t(j)], h.excessKm, h.rangeRateKmS, h.rangeAccelKmS2, "q-" + std::to_string(j)});
+        }
+        return obs;
+      };
+      CueTracker trkR5;
+      trkR5.update(1u, dt, buildPartialR5(0.0));
+      trkR5.update(2u, dt, buildPartialR5(dt));
+      const std::array<double, 3> p1{p0[0] + vel[0] * dt, p0[1], p0[2]};
+      const std::array<double, 3> q1{q0[0] + vel[0] * dt, q0[1], q0[2]};
+      for (const auto& trk : trkR5.confirmedTracks()) {
+        const double errP = std::hypot(trk.posEnuKm[0] - p1[0], trk.posEnuKm[1] - p1[1], trk.posEnuKm[2] - p1[2]);
+        const double errQ = std::hypot(trk.posEnuKm[0] - q1[0], trk.posEnuKm[1] - q1[1], trk.posEnuKm[2] - q1[2]);
+        REQUIRE(std::min(errP, errQ) < 0.05);
+      }
+    }
+  }
+
+  // 5) Astra R5-H1: 150 m receiver altitude coplanar mirror (3, 4, -0.020) across 3..16 sites & 0.25..2 s CPIs
+  for (int nSites : {3, 4, 5, 8, 12, 16}) {
+    for (double dt : {0.25, 0.5, 1.0, 2.0}) {
+      std::vector<std::array<double, 3>> txs;
+      for (int j = 0; j < nSites; ++j)
+        txs.push_back({20.0 * std::cos(2.4 * j), 20.0 * std::sin(2.4 * j), 0.0});
+      const std::array<double, 3> pClose{3.0, 4.0, -0.020}, vZero{0.0, 0.0, 0.0};
+      CueTracker close150;
+      close150.config.receiverAltitudeKm = 0.15;
+      std::vector<CueTracker::SiteTrackObs> obs;
+      for (int j = 0; j < nSites; ++j) {
+        const auto h = CueTracker::projectState(pClose, vZero, txs[std::size_t(j)], 0.0);
+        obs.push_back({j, txs[std::size_t(j)], h.excessKm, h.rangeRateKmS, h.rangeAccelKmS2, "cm150-" + std::to_string(j)});
+      }
+      close150.update(1u, dt, obs);
+      close150.update(2u, dt, obs);
+      REQUIRE(close150.confirmedTracks().empty());
+    }
+  }
 }

@@ -507,10 +507,18 @@ function parseExactUint64(value) {
 
 function parseEpoch(value) {
   if (value === null || value === undefined) return null;
-  if (typeof value === 'bigint') return value >= 0n ? value.toString() : null;
-  if (Number.isSafeInteger(value) && value >= 0) return String(value);
-  if (typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128)
-    return value.trim();
+  const UINT64_LIMIT = 1n << 64n;
+  if (typeof value === 'bigint') return value >= 0n && value < UINT64_LIMIT ? value.toString() : null;
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.length || trimmed.length > 128) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const bi = BigInt(trimmed);
+      return bi >= 0n && bi < UINT64_LIMIT ? bi.toString() : null;
+    }
+    return trimmed;
+  }
   return null;
 }
 
@@ -1363,7 +1371,8 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
           lane_ids: item.contributor_lane_ids,
           lane_training_cells: item.contributor_training_cells,
           training_cells: item.training_cells,
-          single_channel_cfar_passed: item.single_channel_cfar_passed
+          single_channel_cfar_passed: item.single_channel_cfar_passed,
+          bearing_vetoed: item.bearing_vetoed === true
         }))
       });
     }
@@ -2428,7 +2437,58 @@ class CoherentMultisiteFuser {
         !transitionedSources.has(ch?.source_key));
     }
 
-    // Commit watermarks and active session bindings for accepted aligned channels
+    const channels = alignedEntries.map(({channel, check}) => ({
+      ...channel,
+      peer_id: check.peerId,
+      server_session_id: check.serverSessionId,
+      config_revision: check.configRevision
+    }));
+
+    // Step 1: Co-located Tx combining BEFORE mutating persistent watermarks or clocks (Astra R5-H8).
+    // A single-site / singleton delivery must never advance sourceWatermarks, poison a healthy
+    // source's clock, jump published timestamps, or expire active multisite tracks.
+    const sites = combineColocatedSites(channels, this.receiverOrigin, this.options, referenceTimestamp);
+    if (sites.length < 2) {
+      const allSiteCandidates = sites.flatMap(site => site.candidates);
+      const frameUpstreamCalibrated = channels.length > 0 && sites.length > 0 &&
+        sites.every(site => site.upstream_selection_known === true);
+      const inputSelectionStage = combineSelectionStages(allSiteCandidates.map(c => c.selection_stage));
+      const preservedTracks = this.lastResult?.tracks || [];
+      const outcomeStages = preservedTracks.map(t => t.selection_stage).filter(Boolean);
+      const resultSelectionStage = outcomeStages.length > 0 ?
+        combineSelectionStages(outcomeStages) :
+        inputSelectionStage;
+      const pubTs = finite(this.lastAcceptedReferenceTimestamp) ? this.lastAcceptedReferenceTimestamp :
+        (finite(this.lastResult?.timestamp) ? this.lastResult.timestamp : referenceTimestamp);
+      return {
+        schema: 'vectorwarp-coherent-multisite-fusion-v1',
+        available: true,
+        adsb_used_by_solver: false,
+        selection_stage: resultSelectionStage,
+        input_selection_stage: inputSelectionStage,
+        pre_cfar_coherent_fusion: hasPreThresholdSupport(resultSelectionStage),
+        timestamp: pubTs,
+        reference_timestamp: finite(this.lastAcceptedReferenceTimestamp) ? this.lastAcceptedReferenceTimestamp : referenceTimestamp,
+        upstream_selection_calibrated: frameUpstreamCalibrated,
+        calibration_basis: frameUpstreamCalibrated ? 'upstream-search-space' : 'retained-candidates-only-uncalibrated',
+        distinct_transmitter_sites: sites.length,
+        active_transmitter_sites: sites.length,
+        accepted_channels: channels.map(ch => ch.source_key).sort(),
+        rejected_channels: rejectedChannels,
+        session_transitions: [],
+        site_candidates: allSiteCandidates.map(({tx_enu, ...rest}) => rest),
+        hypotheses: [],
+        tracks: preservedTracks,
+        computation: {
+          triple_evaluations: 0,
+          pair_evaluations: 0,
+          search_truncated: sites.some(st => st.candidates_truncated === true)
+        },
+        reason: 'At least two distinct physical transmitter sites are required for multisite tracking.'
+      };
+    }
+
+    // Commit watermarks and active session bindings only for qualified >= 2-site cohorts (Astra R5-H8).
     for (const {check} of alignedEntries) {
       const prior = this.sourceWatermarks.get(check.sourceKey);
       if (prior && prior.session_key === check.sessionKey && prior.epoch !== check.epoch) {
@@ -2454,20 +2514,14 @@ class CoherentMultisiteFuser {
         updated_at: check.timestamp
       });
     }
+    while (this.sourceWatermarks.size > 256)
+      this.sourceWatermarks.delete(this.sourceWatermarks.keys().next().value);
+    while (this.peerSessions.size > 256)
+      this.peerSessions.delete(this.peerSessions.keys().next().value);
 
-    const channels = alignedEntries.map(({channel, check}) => ({
-      ...channel,
-      peer_id: check.peerId,
-      server_session_id: check.serverSessionId,
-      config_revision: check.configRevision
-    }));
     this.lastChannels = channels;
+    this.lastAcceptedReferenceTimestamp = referenceTimestamp;
     const timestamp = referenceTimestamp;
-
-    // Step 1: Co-located Tx combining with time propagation to referenceTimestamp
-    const sites = combineColocatedSites(channels, this.receiverOrigin, this.options, referenceTimestamp);
-    // Advance qualified reference clock ONLY when >= 2 distinct physical sites align (Astra R4-H8).
-    if (sites.length >= 2) this.lastAcceptedReferenceTimestamp = referenceTimestamp;
     const activeSites = sites.filter(site => site.candidates.length > 0);
     const allSiteCandidates = activeSites.flatMap(site => site.candidates);
     const frameUpstreamCalibrated = channels.length > 0 && sites.length > 0 &&
@@ -2558,15 +2612,17 @@ class CoherentMultisiteFuser {
     let searchTruncated = sites.some(s => s.candidates_truncated === true);
 
     // Path A: >= 3 distinct physical Tx sites
-    // Incremental disjoint strong-dominant pruning avoids combinatorial mixed-triple blowup
-    // on 8..16+ site arrays while preserving coplanar mirror discovery (Astra R4-H9).
-    const strongSupportFloor = Math.max(6, Math.ceil(activeSites.length * 0.75));
+    // Track range+Doppler-consistent non-promotable solutions (e.g. valid low-altitude / high-GDOP
+    // aircraft) so mixed 3-site ghosts cannot steal their candidates unopposed (Astra R5-C2).
+    const competingEvidence = [];
+    // Register disjoint well-explained >= 4-site targets (both full-visibility and partial-visibility
+    // 4-site targets on 12..16-site arrays) so mixed cross-target triples are pruned cleanly (Astra R5-H9).
     const strongCoverMap = new Map();
     const strongDomMeta = new Map();
     let strongDomId = 0;
     const registerStrongDominant = hyp => {
       if (activeSites.length < 6) return;
-      if (hyp.distinct_sites < strongSupportFloor || (finite(hyp.score) && hyp.score > 3.0)) return;
+      if (hyp.distinct_sites < 4 || (finite(hyp.score) && hyp.score > 3.0 * Math.max(1, hyp.distinct_sites - 3))) return;
       const ids = (hyp._candIds || []);
       if (!ids.length || ids.some(id => strongCoverMap.has(id))) return;
       strongDomId += 1;
@@ -2603,33 +2659,63 @@ class CoherentMultisiteFuser {
                   {transmitter: cB.tx_enu, excessKm: cB.excess_km},
                   {transmitter: cC.tx_enu, excessKm: cC.excess_km}
                 ]);
+                let minRootSep = Infinity;
+                for (let si = 0; si < seeds.length; si += 1) for (let sj = si + 1; sj < seeds.length; sj += 1)
+                  minRootSep = Math.min(minRootSep, norm(sub(seeds[si], seeds[sj])));
+                const preTripleCount = hypotheses.length;
+                const explainTol = Math.min(0.25, 0.25 * minRootSep);
                 for (const seed of seeds) {
                   if (norm(seed) > this.options.maximumReceiverRangeKm * 2) continue;
-                  const alreadyExplained = hypotheses.some(existing =>
-                    existing._candIdSet && existing._candIdSet.has(cA.id) &&
-                    existing._candIdSet.has(cB.id) && existing._candIdSet.has(cC.id) &&
-                    norm(sub(seed, existing.point)) <= Math.max(0.5, 2 * (existing.uncertainty?.horizontal_sigma_km || 0.25)));
+                  let alreadyExplained = false;
+                  for (let hi = 0; hi < preTripleCount; hi += 1) {
+                    const existing = hypotheses[hi];
+                    if (existing._candIdSet && existing._candIdSet.has(cA.id) &&
+                        existing._candIdSet.has(cB.id) && existing._candIdSet.has(cC.id) &&
+                        norm(sub(seed, existing.point)) <= explainTol) {
+                      alreadyExplained = true; break;
+                    }
+                  }
                   if (alreadyExplained) continue;
                   const refined = refinePoint3d(seed, activeSites, 3);
                   if (!refined) continue;
                   const {point, selected, info, uncertainty} = refined;
                   const geo = geographicPoint3d(this.receiverOrigin, point);
-                  if (geo.altitude < this.options.minimumAltitudeM ||
-                      geo.altitude > this.options.maximumAltitudeM ||
-                      norm(point) > this.options.maximumReceiverRangeKm) continue;
-                  if (uncertainty.horizontal_sigma_km > this.options.maximumHorizontalSigmaKm ||
-                      uncertainty.vertical_sigma_km > this.options.maximumVerticalSigmaKm ||
-                      uncertainty.jacobian_condition > this.options.maximumCondition) continue;
+                  const siteCands = selected.map(item => item.candidate);
                   const doppler = solveDopplerVelocity3d(point, selected, this.options.maximumSpeedMps);
                   if (!doppler.available || !doppler.consistent) continue;
-                  const siteCands = selected.map(item => item.candidate);
                   const gamma = jointGammaTest(siteCands, this.options.multisitePfa, frameEffectiveTrials);
                   if (!gamma.passed) continue;
+                  const altOk = geo.altitude >= this.options.minimumAltitudeM &&
+                    geo.altitude <= this.options.maximumAltitudeM &&
+                    norm(point) <= this.options.maximumReceiverRangeKm;
+                  const uncOk = uncertainty.horizontal_sigma_km <= this.options.maximumHorizontalSigmaKm &&
+                    uncertainty.vertical_sigma_km <= this.options.maximumVerticalSigmaKm &&
+                    uncertainty.jacobian_condition <= this.options.maximumCondition;
+                  if (!altOk || !uncOk) {
+                    // Preserve above-ground range+Doppler-consistent non-promotable targets as competing
+                    // ownership evidence so 3-site mixed ghosts cannot claim their candidates (Astra R5-C2).
+                    if (geo.altitude >= 0 && geo.altitude <= this.options.maximumAltitudeM * 1.5 &&
+                        norm(point) <= this.options.maximumReceiverRangeKm && competingEvidence.length < 128) {
+                      const evSig = siteCands.map(item => item.id).sort().join('|');
+                      if (!competingEvidence.some(e => e.signature === evSig && norm(sub(e.point, point)) < 1e-3)) {
+                        competingEvidence.push({
+                          point,
+                          score: info.score,
+                          signature: evSig,
+                          distinct_sites: gamma.site_count,
+                          contributors: siteCands,
+                          nonPromotable: true
+                        });
+                      }
+                    }
+                    continue;
+                  }
 
                   const signature = siteCands.map(item => item.id).sort().join('|');
+                  // Preserve distinct same-signature coplanar mirror roots (> 1 m apart) for ambiguity refusal (Subagent R5 #3).
                   const duplicate = hypotheses.find(existing =>
-                    (existing.signature === signature && norm(sub(existing.point, point)) < 0.25) ||
-                    norm(sub(existing.point, point)) < 0.05);
+                    (existing.signature === signature && norm(sub(existing.point, point)) < 1e-3) ||
+                    (existing.signature !== signature && norm(sub(existing.point, point)) < 0.05));
                   const hypSelectionStage = combineSelectionStages(siteCands.map(item => item.selection_stage));
                   const hypPreThresholdSupport = hasPreThresholdSupport(hypSelectionStage);
                   const hypothesis = {
@@ -2779,47 +2865,119 @@ class CoherentMultisiteFuser {
       b.joint_snr_linear - a.joint_snr_linear || a.score - b.score ||
       a.signature.localeCompare(b.signature));
 
-    // Tiered symmetric exclusivity and ambiguity refusal (Astra R4-C2):
-    // Higher distinct_sites tiers dominate lower tiers; within the same distinct_sites tier,
-    // distinct hypotheses sharing any site-candidate are mutually ambiguous (cannot birth or confirm
-    // a ghost by arbitrary signature ordering) unless an overdetermined fit strictly dominates.
-    const exclusiveHypotheses = [];
-    const claimedSiteCandidates = new Set();
+    // Connected-component global maximum-explained-candidate disjoint assignment with symmetric
+    // ambiguity intersection (Astra R4-C2 / R5-C2). Includes range+Doppler-consistent non-promotable
+    // competing evidence in ownership conflict resolution and removes all proximity exemptions for
+    // distinct contributor signatures so mixed ghosts cannot slip through on 3-site or 4-site arrays.
     const keyListOf = hyp => hyp.contributors.map(c =>
       `${c.site_id}:${Math.round(c.excess_km * 1000)}:${Math.round(c.range_rate_km_s * 10000)}`);
-    const tiers = [...new Set(hypotheses.map(h => h.distinct_sites))].sort((a, b) => b - a);
-    for (const tierSites of tiers) {
-      const tierHyps = hypotheses.filter(h => h.distinct_sites === tierSites)
-        .map(h => ({hyp: h, keys: keyListOf(h), keySet: new Set(keyListOf(h))}))
-        .filter(item => !item.keys.some(k => claimedSiteCandidates.has(k)));
-      const ambiguousIdx = new Set();
-      for (let a = 0; a < tierHyps.length; a += 1) {
-        for (let b = a + 1; b < tierHyps.length; b += 1) {
-          const ha = tierHyps[a], hb = tierHyps[b];
-          if (norm(sub(ha.hyp.point, hb.hyp.point)) <= 0.25) continue;
-          const sharesCand = ha.keys.some(k => hb.keySet.has(k));
-          if (!sharesCand) continue;
-          const aStrictlyBetter = tierSites >= 4 && finite(ha.hyp.score) && finite(hb.hyp.score) &&
-            ha.hyp.score + 1.0 < hb.hyp.score && hb.hyp.score > 2.0;
-          const bStrictlyBetter = tierSites >= 4 && finite(ha.hyp.score) && finite(hb.hyp.score) &&
-            hb.hyp.score + 1.0 < ha.hyp.score && ha.hyp.score > 2.0;
-          if (aStrictlyBetter) { ambiguousIdx.add(b); continue; }
-          if (bStrictlyBetter) { ambiguousIdx.add(a); continue; }
-          ambiguousIdx.add(a);
-          ambiguousIdx.add(b);
+    const allNodes = [
+      ...hypotheses.map(h => ({hyp: h, keys: keyListOf(h), keySet: new Set(keyListOf(h)), promotable: true})),
+      ...competingEvidence.map(e => ({hyp: e, keys: keyListOf(e), keySet: new Set(keyListOf(e)), promotable: false}))
+    ];
+    const nNodes = allNodes.length;
+    const adj = Array.from({length: nNodes}, () => []);
+    for (let a = 0; a < nNodes; a += 1) {
+      for (let b = a + 1; b < nNodes; b += 1) {
+        const ha = allNodes[a], hb = allNodes[b];
+        if (ha.hyp.signature === hb.hyp.signature && norm(sub(ha.hyp.point, hb.hyp.point)) <= 1e-3) continue;
+        if (ha.keys.some(k => hb.keySet.has(k))) {
+          adj[a].push(b);
+          adj[b].push(a);
         }
-      }
-      for (let idx = 0; idx < tierHyps.length; idx += 1) {
-        if (ambiguousIdx.has(idx)) {
-          tierHyps[idx].hyp.ambiguous_branch = true;
-          continue;
-        }
-        const item = tierHyps[idx];
-        if (item.keys.some(k => claimedSiteCandidates.has(k))) continue;
-        for (const k of item.keys) claimedSiteCandidates.add(k);
-        exclusiveHypotheses.push(item.hyp);
       }
     }
+    const exclusiveHypotheses = [];
+    const visited = new Uint8Array(nNodes);
+    for (let start = 0; start < nNodes; start += 1) {
+      if (visited[start]) continue;
+      let comp = [start];
+      visited[start] = 1;
+      for (let q = 0; q < comp.length; q += 1) {
+        for (const nb of adj[comp[q]]) {
+          if (!visited[nb]) { visited[nb] = 1; comp.push(nb); }
+        }
+      }
+      if (comp.length === 1) {
+        if (allNodes[comp[0]].promotable) exclusiveHypotheses.push(allNodes[comp[0]].hyp);
+        continue;
+      }
+      comp.sort((x, y) => allNodes[y].hyp.distinct_sites - allNodes[x].hyp.distinct_sites ||
+        (allNodes[x].hyp.score || 0) - (allNodes[y].hyp.score || 0));
+      // Pre-prune strictly dominated lower-support ghosts when disjoint tight-fit >= 4-site targets cover them.
+      if (comp.length > 16) {
+        const domCov = new Set();
+        let domMin = 0;
+        for (const id of comp) {
+          const nd = allNodes[id];
+          if (!nd.promotable || nd.hyp.distinct_sites < 4 || (nd.hyp.score || 0) > 0.5) continue;
+          if (!nd.keys.some(k => domCov.has(k))) {
+            for (const k of nd.keys) domCov.add(k);
+            domMin = domMin === 0 ? nd.hyp.distinct_sites : Math.min(domMin, nd.hyp.distinct_sites);
+          }
+        }
+        if (domMin >= 4 && domCov.size) {
+          comp = comp.filter(id => !(allNodes[id].hyp.distinct_sites < domMin && allNodes[id].keys.every(k => domCov.has(k))));
+        }
+      }
+      if (comp.length > 50) continue; // fail closed on oversized ambiguous clique
+      const K = comp.length;
+      const compPos = new Map(comp.map((id, idx) => [id, idx]));
+      const adjMask = Array.from({length: K}, () => 0n);
+      for (let a = 0; a < K; a += 1) {
+        for (const nb of adj[comp[a]]) {
+          const b = compPos.get(nb);
+          if (b !== undefined && b !== a) adjMask[a] |= (1n << BigInt(b));
+        }
+      }
+      const suffixObs = new Array(K + 1).fill(0);
+      for (let a = K - 1; a >= 0; a -= 1) suffixObs[a] = suffixObs[a + 1] + allNodes[comp[a]].hyp.distinct_sites;
+      let bestObs = 0, states = 0, truncatedComp = false;
+      const bestAssigns = [];
+      const dfs = (idx, chosen, avail, curObs, curCnt, curScore) => {
+        if (truncatedComp) return;
+        if (++states > 16384) { truncatedComp = true; return; }
+        if (curObs + suffixObs[idx] < bestObs) return;
+        while (idx < K && ((avail & (1n << BigInt(idx))) === 0n)) idx += 1;
+        if (idx >= K) {
+          if (curObs > bestObs) {
+            bestObs = curObs;
+            bestAssigns.length = 0;
+            bestAssigns.push({mask: chosen, obs: curObs, count: curCnt, score: curScore});
+          } else if (curObs === bestObs && curObs > 0 && bestAssigns.length < 256) {
+            bestAssigns.push({mask: chosen, obs: curObs, count: curCnt, score: curScore});
+          }
+          return;
+        }
+        const bit = 1n << BigInt(idx);
+        const nd = allNodes[comp[idx]];
+        dfs(idx + 1, chosen | bit, avail & ~(bit | adjMask[idx]),
+          curObs + nd.hyp.distinct_sites, curCnt + 1, curScore + (nd.hyp.score || 0));
+        if ((avail & adjMask[idx]) !== 0n) {
+          dfs(idx + 1, chosen, avail & ~bit, curObs, curCnt, curScore);
+        }
+      };
+      dfs(0, 0n, (1n << BigInt(K)) - 1n, 0, 0, 0);
+      if (truncatedComp || !bestAssigns.length) continue;
+      const minScore = Math.min(...bestAssigns.map(a => a.score));
+      let commonMask = (1n << BigInt(K)) - 1n;
+      let nearCnt = 0;
+      for (const a of bestAssigns) {
+        if (a.score <= minScore + 0.5 * Math.max(1, a.count)) {
+          commonMask &= a.mask;
+          nearCnt += 1;
+        }
+      }
+      if (!nearCnt || commonMask === 0n) continue;
+      for (let a = 0; a < K; a += 1) {
+        if ((commonMask & (1n << BigInt(a))) !== 0n && allNodes[comp[a]].promotable) {
+          exclusiveHypotheses.push(allNodes[comp[a]].hyp);
+        }
+      }
+    }
+    exclusiveHypotheses.sort((a, b) => b.distinct_sites - a.distinct_sites ||
+      b.joint_snr_linear - a.joint_snr_linear || a.score - b.score ||
+      a.signature.localeCompare(b.signature));
     hypotheses.length = 0;
     hypotheses.push(...exclusiveHypotheses);
 

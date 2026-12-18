@@ -10117,8 +10117,13 @@ struct ConfirmedMultisiteCueTracker
     }
 
     // Validate every triple solution against ALL available sites (N >= 3) so a 4th+ site
-    // breaks geometric mirror ambiguity (Astra #18).
+    // breaks geometric mirror ambiguity (Astra #18). If absorbing an extra site degrades the
+    // exact 3-site fit above rmsTol (e.g., accidentally brushing another target's observation
+    // in partial visibility), retain the clean 3-site hypothesis alongside the absorbed one
+    // so Step B's global assignment can evaluate both cleanly (Astra R5-C1).
+    std::vector<Candidate3D> preservedBase3;
     for (auto& cand : rawSolutions) {
+      const Candidate3D base3Copy = cand;
       const double rangeGateKm = std::min(
         config.maxRangeRmsKm,
         3.0 * std::max(config.nominalRangeSigmaKm, cand.rangeRmsKm));
@@ -10169,8 +10174,12 @@ struct ConfirmedMultisiteCueTracker
           (cand.rangeRmsKm / std::max(1e-6, config.maxRangeRmsKm)) +
           (cand.velRmsKmS / std::max(1e-6, config.maxVelRmsKmS)) *
           (cand.velRmsKmS / std::max(1e-6, config.maxVelRmsKmS));
+        if (cand.rangeRmsKm > base3Copy.rangeRmsKm + 5e-3) {
+          preservedBase3.push_back(base3Copy);
+        }
       }
     }
+    for (auto& b3 : preservedBase3) rawSolutions.push_back(std::move(b3));
 
     // Sort by (supportCount DESC, score ASC).
     std::sort(rawSolutions.begin(), rawSolutions.end(),
@@ -10179,134 +10188,213 @@ struct ConfirmedMultisiteCueTracker
         return a.score < b.score;
       });
 
-    // Step 0: Resolve mirror ambiguity BEFORE spatial deduplication (Astra R4-M4) so close
-    // physical mirror roots (e.g. +/-20 m, 40 m apart) from the same triple or sharing >= 3
-    // observations are never collapsed into one branch before ambiguity suppression.
-    std::vector<bool> rawElim(rawSolutions.size(), false);
-    const double rmsTol = 2.0 * config.nominalRangeSigmaKm;
-    for (std::size_t i = 0; i < rawSolutions.size(); ++i) {
-      for (std::size_t j = i + 1; j < rawSolutions.size(); ++j) {
-        // Same-triple distinct roots (> 1 m apart) are genuine mirror pairs (Astra R4-M4);
-        // cross-triple convergences within dedupPosKm/dedupVelKmS represent the same physical target.
-        const bool sameTriple = (rawSolutions[i].tripleId == rawSolutions[j].tripleId);
-        const double samePosTol = sameTriple ? 1e-3 : config.dedupPosKm;
-        const double sameVelTol = sameTriple ? 1e-3 : config.dedupVelKmS;
-        if (dist3(rawSolutions[i].pos, rawSolutions[j].pos) <= samePosTol &&
-            dist3(rawSolutions[i].vel, rawSolutions[j].vel) <= sameVelTol) {
-          continue;
-        }
-        std::size_t shared = 0;
-        for (const SiteTrackObs* oa : rawSolutions[i].contributors) {
-          if (std::find(rawSolutions[j].contributors.begin(), rawSolutions[j].contributors.end(), oa) !=
-              rawSolutions[j].contributors.end()) {
-            ++shared;
-          }
-        }
-        if (shared < 3u) continue;
-        if (rawSolutions[i].supportCount > rawSolutions[j].supportCount) {
-          rawElim[j] = true;
-        } else if (rawSolutions[j].supportCount > rawSolutions[i].supportCount) {
-          rawElim[i] = true;
-        } else {
-          const double scoreDiff = rawSolutions[j].score - rawSolutions[i].score;
-          const double rmsDiff = rawSolutions[j].rangeRmsKm - rawSolutions[i].rangeRmsKm;
-          if (scoreDiff > 0.02 || rmsDiff > rmsTol) {
-            rawElim[j] = true;
-          } else if (-scoreDiff > 0.02 || -rmsDiff > rmsTol) {
-            rawElim[i] = true;
-          } else {
-            rawElim[i] = true;
-            rawElim[j] = true;
-          }
-        }
-      }
-    }
-
-    // Step A: Deduplicate surviving cross-triple convergences within dedupPosKm & dedupVelKmS.
+    // Step A: Deduplicate identical numerical convergences on the exact same observation set
+    // while preserving distinct mirror roots (> 1 m apart) and distinct observation assignments
+    // so Step B resolves BOTH mirror ambiguity and multi-target ownership globally (Astra R4-M4 / R5-C1).
+    const double rmsTol = std::max(5e-3, 0.25 * config.nominalRangeSigmaKm);
     std::vector<Candidate3D> deduped;
     deduped.reserve(rawSolutions.size());
     for (std::size_t i = 0; i < rawSolutions.size(); ++i) {
-      if (rawElim[i]) continue;
       const auto& cand = rawSolutions[i];
       bool dup = false;
       for (const auto& kept : deduped) {
-        if (cand.tripleId == kept.tripleId) continue;
-        if (dist3(cand.pos, kept.pos) <= config.dedupPosKm &&
-            dist3(cand.vel, kept.vel) <= config.dedupVelKmS) {
-          dup = true;
-          break;
+        if (cand.contributors.size() != kept.contributors.size()) continue;
+        const bool sameTriple = (cand.tripleId == kept.tripleId);
+        const double posTol = sameTriple ? 1e-3 : config.dedupPosKm;
+        const double velTol = sameTriple ? 1e-3 : config.dedupVelKmS;
+        if (dist3(cand.pos, kept.pos) <= posTol && dist3(cand.vel, kept.vel) <= velTol) {
+          bool exactSameObs = true;
+          for (const SiteTrackObs* oa : cand.contributors) {
+            if (std::find(kept.contributors.begin(), kept.contributors.end(), oa) == kept.contributors.end()) {
+              exactSameObs = false;
+              break;
+            }
+          }
+          if (exactSameObs) {
+            dup = true;
+            break;
+          }
         }
       }
       if (!dup) deduped.push_back(cand);
     }
 
-    // Step B: Tiered, order-independent symmetric exclusive observation ownership (Astra R4-C1).
-    // Process support tiers from highest supportCount down to 3. Within each tier, build the
-    // symmetric conflict relation across ALL active candidates in the tier simultaneously:
-    // any candidate that conflicts with an equal-rank rival (sharing >= 1 observation with
-    // fewer than 3 disjoint observations) is symmetrically marked ambiguous (neither confirms
-    // and neither mutates the conflict graph for third candidates). Only unambiguous winners
-    // claim their observations before descending to lower support tiers.
-    std::vector<const SiteTrackObs*> claimedObs;
+    // Step B: Connected-component global maximum-explained-observation disjoint assignment
+    // with symmetric ambiguity intersection (Astra R4-C1 / R5-C1, Subagent R5 #4).
+    // Two candidates conflict iff they share any SiteTrackObs*. Within each connected conflict
+    // component, we find all mutually disjoint candidate assignments maximizing total explained
+    // observations, filter to near-optimal fit quality (RMS/score), and accept ONLY candidates
+    // present in EVERY near-optimal global assignment (strictly order-independent & fail-closed).
     std::vector<Candidate3D> solutions;
     constexpr std::size_t kMaxSolutionsPerCpi = 64u;
-    solutions.reserve(std::min(deduped.size(), kMaxSolutionsPerCpi));
-    std::size_t tierStart = 0;
-    while (tierStart < deduped.size() && solutions.size() < kMaxSolutionsPerCpi) {
-      const std::size_t tierSupport = deduped[tierStart].supportCount;
-      std::size_t tierEnd = tierStart + 1;
-      while (tierEnd < deduped.size() && deduped[tierEnd].supportCount == tierSupport) ++tierEnd;
-
-      // Filter tier to candidates with >= 3 observations still unclaimed by strictly higher tiers.
-      std::vector<std::size_t> tierActive;
-      for (std::size_t i = tierStart; i < tierEnd; ++i) {
-        std::size_t unclaimed = 0;
-        for (const SiteTrackObs* obs : deduped[i].contributors) {
-          if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end()) ++unclaimed;
-        }
-        if (unclaimed >= 3u) tierActive.push_back(i);
-      }
-
-      // Compute symmetric pairwise conflicts within the tier WITHOUT mutating candidate visibility.
-      std::vector<bool> tierBlocked(tierActive.size(), false);
-      for (std::size_t a = 0; a < tierActive.size(); ++a) {
-        const auto& ca = deduped[tierActive[a]];
-        for (std::size_t b = a + 1; b < tierActive.size(); ++b) {
-          const auto& cb = deduped[tierActive[b]];
-          std::size_t shared = 0;
-          for (const SiteTrackObs* oa : ca.contributors) {
-            if (std::find(cb.contributors.begin(), cb.contributors.end(), oa) != cb.contributors.end()) ++shared;
+    const std::size_t nDedup = deduped.size();
+    solutions.reserve(std::min(nDedup, kMaxSolutionsPerCpi));
+    std::vector<std::vector<std::size_t>> conflictAdj(nDedup);
+    for (std::size_t a = 0; a < nDedup; ++a) {
+      for (std::size_t b = a + 1; b < nDedup; ++b) {
+        bool shares = false;
+        for (const SiteTrackObs* oa : deduped[a].contributors) {
+          if (std::find(deduped[b].contributors.begin(), deduped[b].contributors.end(), oa) !=
+              deduped[b].contributors.end()) {
+            shares = true;
+            break;
           }
-          if (shared == 0u) continue;
-          const bool aCanCoexist = (ca.contributors.size() - shared) >= 3u;
-          const bool bCanCoexist = (cb.contributors.size() - shared) >= 3u;
-          if (aCanCoexist && bCanCoexist) continue;
-          const double scoreDiff = cb.score - ca.score;
-          const double rmsDiff = cb.rangeRmsKm - ca.rangeRmsKm;
-          if (scoreDiff > 0.02 || rmsDiff > rmsTol) {
-            tierBlocked[b] = true;
-          } else if (-scoreDiff > 0.02 || -rmsDiff > rmsTol) {
-            tierBlocked[a] = true;
-          } else {
-            // Indistinguishable equal-rank conflict: block BOTH symmetrically so no
-            // partial-visibility combinatorial ghost can survive (Astra R4-C1).
-            tierBlocked[a] = true;
-            tierBlocked[b] = true;
+        }
+        if (shares) {
+          conflictAdj[a].push_back(b);
+          conflictAdj[b].push_back(a);
+        }
+      }
+    }
+    std::vector<bool> visitedComp(nDedup, false);
+    for (std::size_t start = 0; start < nDedup && solutions.size() < kMaxSolutionsPerCpi; ++start) {
+      if (visitedComp[start]) continue;
+      std::vector<std::size_t> comp;
+      comp.push_back(start);
+      visitedComp[start] = true;
+      for (std::size_t q = 0; q < comp.size(); ++q) {
+        for (std::size_t nb : conflictAdj[comp[q]]) {
+          if (!visitedComp[nb]) {
+            visitedComp[nb] = true;
+            comp.push_back(nb);
           }
         }
       }
-
-      // Accept only unblocked candidates in this tier and claim their observations.
-      for (std::size_t a = 0; a < tierActive.size() && solutions.size() < kMaxSolutionsPerCpi; ++a) {
-        if (tierBlocked[a]) continue;
-        const auto& cand = deduped[tierActive[a]];
-        for (const SiteTrackObs* obs : cand.contributors) {
-          if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end())
-            claimedObs.push_back(obs);
-        }
-        solutions.push_back(std::move(deduped[tierActive[a]]));
+      if (comp.size() == 1u) {
+        solutions.push_back(std::move(deduped[comp[0]]));
+        continue;
       }
-      tierStart = tierEnd;
+      // Sort component nodes by (supportCount DESC, score ASC) for tight branch-and-bound pruning.
+      std::sort(comp.begin(), comp.end(), [&](std::size_t x, std::size_t y) {
+        if (deduped[x].supportCount != deduped[y].supportCount)
+          return deduped[x].supportCount > deduped[y].supportCount;
+        return deduped[x].score < deduped[y].score;
+      });
+      // Pre-prune strictly dominated lower-support mixed ghosts when disjoint strictly-higher-support
+      // tight-fit candidates cover all of their observations (keeps 8..16+ site multi-target exact
+      // branch-and-bound tiny without ever pruning equal-support or partial-visibility rivals).
+      if (comp.size() > 12u) {
+        std::vector<const SiteTrackObs*> domCovered;
+        std::size_t domMinSupport = 0u;
+        for (std::size_t idxC : comp) {
+          const auto& c = deduped[idxC];
+          if (c.supportCount < 5u || c.rangeRmsKm > rmsTol || c.score > 0.02) continue;
+          bool overlaps = false;
+          for (const SiteTrackObs* oa : c.contributors) {
+            if (std::find(domCovered.begin(), domCovered.end(), oa) != domCovered.end()) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (!overlaps) {
+            for (const SiteTrackObs* oa : c.contributors) domCovered.push_back(oa);
+            domMinSupport = (domMinSupport == 0u) ? c.supportCount : std::min(domMinSupport, c.supportCount);
+          }
+        }
+        if (domMinSupport >= 5u && !domCovered.empty()) {
+          std::vector<std::size_t> filtered;
+          filtered.reserve(comp.size());
+          for (std::size_t idxC : comp) {
+            const auto& c = deduped[idxC];
+            if (c.supportCount < domMinSupport) {
+              bool allCovered = true;
+              for (const SiteTrackObs* oa : c.contributors) {
+                if (std::find(domCovered.begin(), domCovered.end(), oa) == domCovered.end()) {
+                  allCovered = false;
+                  break;
+                }
+              }
+              if (allCovered) continue;
+            }
+            filtered.push_back(idxC);
+          }
+          comp.swap(filtered);
+        }
+      }
+      // Bound exact branch-and-bound component size; fail closed on oversized ambiguous cliques.
+      if (comp.size() > 64u) continue;
+      const std::size_t K = comp.size();
+      std::vector<uint64_t> compAdjMask(K, 0ULL);
+      for (std::size_t a = 0; a < K; ++a) {
+        for (std::size_t b = a + 1; b < K; ++b) {
+          if (std::find(conflictAdj[comp[a]].begin(), conflictAdj[comp[a]].end(), comp[b]) !=
+              conflictAdj[comp[a]].end()) {
+            compAdjMask[a] |= (1ULL << b);
+            compAdjMask[b] |= (1ULL << a);
+          }
+        }
+      }
+      std::vector<std::size_t> suffixObs(K + 1, 0u);
+      for (std::size_t a = K; a > 0; --a)
+        suffixObs[a - 1] = suffixObs[a] + deduped[comp[a - 1]].supportCount;
+
+      struct AssignRec {
+        uint64_t mask;
+        std::size_t obs;
+        std::size_t count;
+        double totalRms;
+        double totalScore;
+      };
+      std::size_t bestObs = 0u;
+      std::vector<AssignRec> bestAssigns;
+      std::size_t statesVisited = 0u;
+      constexpr std::size_t kMaxStates = 16384u;
+      bool searchTruncated = false;
+
+      auto dfs = [&](auto& self, std::size_t idx, uint64_t chosen, uint64_t avail,
+                     std::size_t curObs, std::size_t curCount, double curRms, double curScore) -> void {
+        if (searchTruncated) return;
+        if (++statesVisited > kMaxStates) { searchTruncated = true; return; }
+        if (curObs + suffixObs[idx] < bestObs) return;
+        while (idx < K && ((avail & (1ULL << idx)) == 0ULL)) ++idx;
+        if (idx >= K) {
+          if (curObs > bestObs) {
+            bestObs = curObs;
+            bestAssigns.clear();
+            bestAssigns.push_back({chosen, curObs, curCount, curRms, curScore});
+          } else if (curObs == bestObs && curObs > 0u) {
+            if (bestAssigns.size() < 256u)
+              bestAssigns.push_back({chosen, curObs, curCount, curRms, curScore});
+          }
+          return;
+        }
+        const auto& c = deduped[comp[idx]];
+        const uint64_t nextAvail = avail & ~((1ULL << idx) | compAdjMask[idx]);
+        self(self, idx + 1, chosen | (1ULL << idx), nextAvail,
+             curObs + c.supportCount, curCount + 1, curRms + c.rangeRmsKm, curScore + c.score);
+        if ((avail & compAdjMask[idx]) != 0ULL) {
+          self(self, idx + 1, chosen, avail & ~(1ULL << idx),
+               curObs, curCount, curRms, curScore);
+        }
+      };
+
+      const uint64_t allMask = (K == 64u) ? ~0ULL : ((1ULL << K) - 1ULL);
+      dfs(dfs, 0u, 0ULL, allMask, 0u, 0u, 0.0, 0.0);
+      if (searchTruncated || bestAssigns.empty()) continue;
+
+      double bestRms = bestAssigns[0].totalRms;
+      double bestScore = bestAssigns[0].totalScore;
+      for (const auto& ar : bestAssigns) {
+        if (ar.totalRms < bestRms) bestRms = ar.totalRms;
+        if (ar.totalScore < bestScore) bestScore = ar.totalScore;
+      }
+      uint64_t commonMask = ~0ULL;
+      std::size_t nearOptCount = 0u;
+      for (const auto& ar : bestAssigns) {
+        const double scaleCnt = double(std::max<std::size_t>(1u, ar.count));
+        const bool rmsNear = (ar.totalRms - bestRms) <= rmsTol * scaleCnt;
+        const bool scoreNear = (ar.totalScore - bestScore) <= 0.02 * scaleCnt;
+        if (rmsNear && scoreNear) {
+          commonMask &= ar.mask;
+          ++nearOptCount;
+        }
+      }
+      if (nearOptCount == 0u || commonMask == 0ULL) continue;
+      for (std::size_t a = 0; a < K && solutions.size() < kMaxSolutionsPerCpi; ++a) {
+        if ((commonMask & (1ULL << a)) != 0ULL) {
+          solutions.push_back(std::move(deduped[comp[a]]));
+        }
+      }
     }
 
     // Predict existing 3D tracks forward by p + v * dtSec.
@@ -10544,8 +10632,10 @@ private:
         const double zSeed = std::clamp(std::sqrt(std::max(0.25, zSq)), 0.5, 14.0);
         seeds.push_back({xyr[0], xyr[1], zSeed});
         seeds.push_back({xyr[0], xyr[1], 4.0});
-        if ((config.hasReceiverOrigin ? config.receiverOriginLatLonAltM[2] * 1e-3 : config.receiverAltitudeKm) > 0.2)
-          seeds.push_back({xyr[0], xyr[1], -0.5});
+        // Always evaluate negative-Z mirror seed so admissible low-altitude mirrors are never
+        // hidden at any receiver elevation (Astra R5-H1); exact WGS84 altitude filtering decides.
+        seeds.push_back({xyr[0], xyr[1], -std::min(zSeed, 0.5)});
+        if (zSeed > 0.5) seeds.push_back({xyr[0], xyr[1], -zSeed});
       }
     }
     constexpr double kPi = MultiChannelCoherentCombiner::kPi;
