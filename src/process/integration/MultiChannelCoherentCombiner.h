@@ -10172,23 +10172,67 @@ struct ConfirmedMultisiteCueTracker
       }
     }
 
-    // Deduplicate solutions: keep highest site support then lowest residual, and NEVER merge
-    // two distinct physical mirror roots from the same triple (e.g. +/-0.25 km, 0.5 km apart)
-    // before mirror ambiguity resolution (Astra H9).
+    // Sort by (supportCount DESC, score ASC).
     std::sort(rawSolutions.begin(), rawSolutions.end(),
       [](const Candidate3D& a, const Candidate3D& b) {
         if (a.supportCount != b.supportCount) return a.supportCount > b.supportCount;
         return a.score < b.score;
       });
+
+    // Step 0: Resolve mirror ambiguity BEFORE spatial deduplication (Astra R4-M4) so close
+    // physical mirror roots (e.g. +/-20 m, 40 m apart) from the same triple or sharing >= 3
+    // observations are never collapsed into one branch before ambiguity suppression.
+    std::vector<bool> rawElim(rawSolutions.size(), false);
+    const double rmsTol = 2.0 * config.nominalRangeSigmaKm;
+    for (std::size_t i = 0; i < rawSolutions.size(); ++i) {
+      for (std::size_t j = i + 1; j < rawSolutions.size(); ++j) {
+        // Same-triple distinct roots (> 1 m apart) are genuine mirror pairs (Astra R4-M4);
+        // cross-triple convergences within dedupPosKm/dedupVelKmS represent the same physical target.
+        const bool sameTriple = (rawSolutions[i].tripleId == rawSolutions[j].tripleId);
+        const double samePosTol = sameTriple ? 1e-3 : config.dedupPosKm;
+        const double sameVelTol = sameTriple ? 1e-3 : config.dedupVelKmS;
+        if (dist3(rawSolutions[i].pos, rawSolutions[j].pos) <= samePosTol &&
+            dist3(rawSolutions[i].vel, rawSolutions[j].vel) <= sameVelTol) {
+          continue;
+        }
+        std::size_t shared = 0;
+        for (const SiteTrackObs* oa : rawSolutions[i].contributors) {
+          if (std::find(rawSolutions[j].contributors.begin(), rawSolutions[j].contributors.end(), oa) !=
+              rawSolutions[j].contributors.end()) {
+            ++shared;
+          }
+        }
+        if (shared < 3u) continue;
+        if (rawSolutions[i].supportCount > rawSolutions[j].supportCount) {
+          rawElim[j] = true;
+        } else if (rawSolutions[j].supportCount > rawSolutions[i].supportCount) {
+          rawElim[i] = true;
+        } else {
+          const double scoreDiff = rawSolutions[j].score - rawSolutions[i].score;
+          const double rmsDiff = rawSolutions[j].rangeRmsKm - rawSolutions[i].rangeRmsKm;
+          if (scoreDiff > 0.02 || rmsDiff > rmsTol) {
+            rawElim[j] = true;
+          } else if (-scoreDiff > 0.02 || -rmsDiff > rmsTol) {
+            rawElim[i] = true;
+          } else {
+            rawElim[i] = true;
+            rawElim[j] = true;
+          }
+        }
+      }
+    }
+
+    // Step A: Deduplicate surviving cross-triple convergences within dedupPosKm & dedupVelKmS.
     std::vector<Candidate3D> deduped;
     deduped.reserve(rawSolutions.size());
-    for (const auto& cand : rawSolutions) {
+    for (std::size_t i = 0; i < rawSolutions.size(); ++i) {
+      if (rawElim[i]) continue;
+      const auto& cand = rawSolutions[i];
       bool dup = false;
       for (const auto& kept : deduped) {
-        const bool sameTriple = (cand.tripleId == kept.tripleId);
-        const double posTol = sameTriple ? 0.05 : config.dedupPosKm;
-        const double velTol = sameTriple ? 0.01 : config.dedupVelKmS;
-        if (dist3(cand.pos, kept.pos) <= posTol && dist3(cand.vel, kept.vel) <= velTol) {
+        if (cand.tripleId == kept.tripleId) continue;
+        if (dist3(cand.pos, kept.pos) <= config.dedupPosKm &&
+            dist3(cand.vel, kept.vel) <= config.dedupVelKmS) {
           dup = true;
           break;
         }
@@ -10196,80 +10240,73 @@ struct ConfirmedMultisiteCueTracker
       if (!dup) deduped.push_back(cand);
     }
 
-    // Step A: Resolve mutually-exclusive mirror branches sharing >= 3 contributor observations
-    // (higher support or strictly better fit wins; indistinguishable mirrors suppress both, Astra #18/H9).
-    std::vector<bool> eliminated(deduped.size(), false);
-    for (std::size_t i = 0; i < deduped.size(); ++i) {
-      for (std::size_t j = i + 1; j < deduped.size(); ++j) {
-        std::size_t shared = 0;
-        for (const SiteTrackObs* oa : deduped[i].contributors) {
-          if (std::find(deduped[j].contributors.begin(), deduped[j].contributors.end(), oa) !=
-              deduped[j].contributors.end()) {
-            ++shared;
-          }
-        }
-        if (shared < 3u) continue;
-        if (deduped[i].supportCount > deduped[j].supportCount) {
-          eliminated[j] = true;
-        } else if (deduped[j].supportCount > deduped[i].supportCount) {
-          eliminated[i] = true;
-        } else {
-          const double scoreDiff = deduped[j].score - deduped[i].score;
-          const double rmsDiff = deduped[j].rangeRmsKm - deduped[i].rangeRmsKm;
-          const double rmsTol = 2.0 * config.nominalRangeSigmaKm;
-          if (scoreDiff > 0.02 || rmsDiff > rmsTol) {
-            eliminated[j] = true;
-          } else if (-scoreDiff > 0.02 || -rmsDiff > rmsTol) {
-            eliminated[i] = true;
-          } else {
-            eliminated[i] = true;
-            eliminated[j] = true;
-          }
-        }
-      }
-    }
-
-    // Step B: Global exclusive observation ownership ranked by (supportCount DESC, score ASC)
-    // eliminates combinatorial mixed-target triples (e.g. 2 targets across 4..16 sites, Astra C1).
-    // Equal-rank competing solutions sharing an observation with fewer than 3 disjoint sites
-    // are left unresolved rather than confirming mutually exclusive hypotheses.
+    // Step B: Tiered, order-independent symmetric exclusive observation ownership (Astra R4-C1).
+    // Process support tiers from highest supportCount down to 3. Within each tier, build the
+    // symmetric conflict relation across ALL active candidates in the tier simultaneously:
+    // any candidate that conflicts with an equal-rank rival (sharing >= 1 observation with
+    // fewer than 3 disjoint observations) is symmetrically marked ambiguous (neither confirms
+    // and neither mutates the conflict graph for third candidates). Only unambiguous winners
+    // claim their observations before descending to lower support tiers.
     std::vector<const SiteTrackObs*> claimedObs;
     std::vector<Candidate3D> solutions;
     constexpr std::size_t kMaxSolutionsPerCpi = 64u;
     solutions.reserve(std::min(deduped.size(), kMaxSolutionsPerCpi));
-    for (std::size_t i = 0; i < deduped.size(); ++i) {
-      if (eliminated[i]) continue;
-      if (solutions.size() >= kMaxSolutionsPerCpi) break;
-      const auto& cand = deduped[i];
-      std::size_t unclaimed = 0;
-      for (const SiteTrackObs* obs : cand.contributors) {
-        if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end()) ++unclaimed;
-      }
-      if (unclaimed < 3u) continue;
-      // Check if an uneliminated equal-rank rival shares observations and cannot coexist exclusively.
-      bool equalRankConflict = false;
-      for (std::size_t j = i + 1; j < deduped.size(); ++j) {
-        if (eliminated[j]) continue;
-        if (deduped[j].supportCount != cand.supportCount) break;
-        const double scoreDiff = std::abs(deduped[j].score - cand.score);
-        const double rmsDiff = std::abs(deduped[j].rangeRmsKm - cand.rangeRmsKm);
-        if (scoreDiff > 0.02 || rmsDiff > 2.0 * config.nominalRangeSigmaKm) continue;
-        std::size_t shared = 0;
-        for (const SiteTrackObs* oa : cand.contributors) {
-          if (std::find(deduped[j].contributors.begin(), deduped[j].contributors.end(), oa) !=
-              deduped[j].contributors.end()) ++shared;
+    std::size_t tierStart = 0;
+    while (tierStart < deduped.size() && solutions.size() < kMaxSolutionsPerCpi) {
+      const std::size_t tierSupport = deduped[tierStart].supportCount;
+      std::size_t tierEnd = tierStart + 1;
+      while (tierEnd < deduped.size() && deduped[tierEnd].supportCount == tierSupport) ++tierEnd;
+
+      // Filter tier to candidates with >= 3 observations still unclaimed by strictly higher tiers.
+      std::vector<std::size_t> tierActive;
+      for (std::size_t i = tierStart; i < tierEnd; ++i) {
+        std::size_t unclaimed = 0;
+        for (const SiteTrackObs* obs : deduped[i].contributors) {
+          if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end()) ++unclaimed;
         }
-        if (shared > 0u && (cand.contributors.size() - shared) < 3u) {
-          equalRankConflict = true;
-          eliminated[j] = true;
+        if (unclaimed >= 3u) tierActive.push_back(i);
+      }
+
+      // Compute symmetric pairwise conflicts within the tier WITHOUT mutating candidate visibility.
+      std::vector<bool> tierBlocked(tierActive.size(), false);
+      for (std::size_t a = 0; a < tierActive.size(); ++a) {
+        const auto& ca = deduped[tierActive[a]];
+        for (std::size_t b = a + 1; b < tierActive.size(); ++b) {
+          const auto& cb = deduped[tierActive[b]];
+          std::size_t shared = 0;
+          for (const SiteTrackObs* oa : ca.contributors) {
+            if (std::find(cb.contributors.begin(), cb.contributors.end(), oa) != cb.contributors.end()) ++shared;
+          }
+          if (shared == 0u) continue;
+          const bool aCanCoexist = (ca.contributors.size() - shared) >= 3u;
+          const bool bCanCoexist = (cb.contributors.size() - shared) >= 3u;
+          if (aCanCoexist && bCanCoexist) continue;
+          const double scoreDiff = cb.score - ca.score;
+          const double rmsDiff = cb.rangeRmsKm - ca.rangeRmsKm;
+          if (scoreDiff > 0.02 || rmsDiff > rmsTol) {
+            tierBlocked[b] = true;
+          } else if (-scoreDiff > 0.02 || -rmsDiff > rmsTol) {
+            tierBlocked[a] = true;
+          } else {
+            // Indistinguishable equal-rank conflict: block BOTH symmetrically so no
+            // partial-visibility combinatorial ghost can survive (Astra R4-C1).
+            tierBlocked[a] = true;
+            tierBlocked[b] = true;
+          }
         }
       }
-      if (equalRankConflict) continue;
-      for (const SiteTrackObs* obs : cand.contributors) {
-        if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end())
-          claimedObs.push_back(obs);
+
+      // Accept only unblocked candidates in this tier and claim their observations.
+      for (std::size_t a = 0; a < tierActive.size() && solutions.size() < kMaxSolutionsPerCpi; ++a) {
+        if (tierBlocked[a]) continue;
+        const auto& cand = deduped[tierActive[a]];
+        for (const SiteTrackObs* obs : cand.contributors) {
+          if (std::find(claimedObs.begin(), claimedObs.end(), obs) == claimedObs.end())
+            claimedObs.push_back(obs);
+        }
+        solutions.push_back(std::move(deduped[tierActive[a]]));
       }
-      solutions.push_back(std::move(deduped[i]));
+      tierStart = tierEnd;
     }
 
     // Predict existing 3D tracks forward by p + v * dtSec.
@@ -10670,11 +10707,11 @@ private:
         (rangeRms / std::max(1e-6, config.maxRangeRmsKm)) +
         (velRms / std::max(1e-6, config.maxVelRmsKmS)) *
         (velRms / std::max(1e-6, config.maxVelRmsKmS));
-      // Deduplicate numerically identical seeds from the SAME triple tightly (20 m) while
-      // preserving distinct mirror roots separated by >= 50 m (e.g. +/-0.25 km, Astra H9).
+      // Deduplicate numerically identical seeds from the SAME triple at 1 m (1e-3 km) while
+      // preserving close physical mirror roots (e.g. +/-20 m, 40 m apart, Astra R4-M4).
       bool dupSameTriple = false;
       for (auto it = out.rbegin(); it != out.rend() && it->tripleId == tripleId; ++it) {
-        if (dist3(p, it->pos) <= 0.02 && dist3(vel, it->vel) <= 0.005) {
+        if (dist3(p, it->pos) <= 1e-3 && dist3(vel, it->vel) <= 1e-3) {
           if (score < it->score) {
             *it = Candidate3D{p, vel, posCov, velCov, rangeRms, velRms, score, {&o0, &o1, &o2}, 3u, tripleId};
           }

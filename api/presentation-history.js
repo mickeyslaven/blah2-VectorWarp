@@ -149,23 +149,26 @@ class IlluminatorFrameHistory {
     if ((pTop.present && !pTop.valid) || (pTrk.present && !pTrk.valid)) return null;
     if (pTop.present && pTrk.present &&
         (pTop.epochStr !== pTrk.epochStr || pTop.first !== pTrk.first || pTop.end !== pTrk.end)) return null;
+    const registerEpochKey = epochStr => {
+      if (!registerEpoch || this.epochOrder.has(epochStr)) return;
+      this.epochOrder.set(epochStr, ++this.epochCounter);
+      if (this.epochOrder.size > 256) {
+        const retained = new Set();
+        for (const lane of this.frames.values()) for (const it of lane) {
+          const ep = it.frame?.input_lineage?.captureEpochExact ?? it.frame?.tracks?.input_lineage?.captureEpochExact ??
+            (it.frame?.capture_sample_position_available ? String(it.frame.capture_epoch) : null);
+          if (ep !== null) retained.add(String(ep));
+        }
+        for (const key of this.epochOrder.keys()) {
+          if (this.epochOrder.size <= 256) break;
+          if (!retained.has(key) && key !== epochStr) this.epochOrder.delete(key);
+        }
+        while (this.epochOrder.size > 256) this.epochOrder.delete(this.epochOrder.keys().next().value);
+      }
+    };
     const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
     if (nat) {
-      if (registerEpoch && !this.epochOrder.has(nat.epochStr)) {
-        this.epochOrder.set(nat.epochStr, ++this.epochCounter);
-        if (this.epochOrder.size > 256) {
-          const retained = new Set();
-          for (const lane of this.frames.values()) for (const it of lane) {
-            const ep = it.frame?.input_lineage?.captureEpochExact ?? it.frame?.tracks?.input_lineage?.captureEpochExact ??
-              (it.frame?.capture_sample_position_available ? String(it.frame.capture_epoch) : null);
-            if (ep !== null) retained.add(String(ep));
-          }
-          for (const key of this.epochOrder.keys()) {
-            if (this.epochOrder.size <= 256) break;
-            if (!retained.has(key) && key !== nat.epochStr) this.epochOrder.delete(key);
-          }
-        }
-      }
+      registerEpochKey(nat.epochStr);
       const epochRank = this.epochOrder.get(nat.epochStr) ?? 0;
       return {epochStr: nat.epochStr, epochRank, first: nat.first, end: nat.end, key: `${nat.epochStr}:${nat.first}:${nat.end}`};
     }
@@ -177,8 +180,7 @@ class IlluminatorFrameHistory {
       const epochStr = String(frame.capture_epoch);
       const first = BigInt(frame.capture_first_input_sample);
       const end = BigInt(frame.capture_end_input_sample);
-      if (registerEpoch && !this.epochOrder.has(epochStr))
-        this.epochOrder.set(epochStr, ++this.epochCounter);
+      registerEpochKey(epochStr);
       const epochRank = this.epochOrder.get(epochStr) ?? 0;
       return {epochStr, epochRank, first, end, key: `${epochStr}:${first}:${end}`};
     }

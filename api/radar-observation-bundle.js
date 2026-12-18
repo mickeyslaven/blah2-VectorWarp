@@ -48,7 +48,44 @@ function lineage(frame, timestamp) {
   }
   const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
   if (nat) {
-    return {epoch: nat.epoch, first_sample: nat.first, end_sample: nat.end,
+    const nullLineage = {epoch: null, first_sample: null, end_sample: null, frame_timestamp: timestamp, event_time: clone(event)};
+    const natEp = BigInt(nat.epoch), natFirst = BigInt(nat.first), natEnd = BigInt(nat.end);
+    if (event?.epoch !== undefined && event?.epoch !== null) {
+      const evEp = exact(event.epoch);
+      if (!evEp || BigInt(evEp) !== natEp) return nullLineage;
+    }
+    if (frame?.capture_sample_position_available === true) {
+      const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+      if (frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
+        if (natEp <= MAX_SAFE_BIG || typeof frame.capture_epoch === 'string') {
+          const capEp = exact(frame.capture_epoch);
+          if (!capEp || BigInt(capEp) !== natEp) return nullLineage;
+        } else if (typeof frame.capture_epoch === 'number' && frame.capture_epoch !== Number(natEp)) {
+          return nullLineage;
+        }
+      }
+      if (frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined) {
+        if (natEnd <= MAX_SAFE_BIG ||
+            typeof frame.capture_first_input_sample === 'string' || typeof frame.capture_end_input_sample === 'string') {
+          const capSt = exact(frame.capture_first_input_sample), capEn = exact(frame.capture_end_input_sample);
+          if (!capSt || !capEn || BigInt(capEn) <= BigInt(capSt)) return nullLineage;
+          const rawDecim = topNative?.input_samples_per_output ?? trkNative?.input_samples_per_output ??
+            frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+          const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
+          const cSt = BigInt(capSt), cEn = BigInt(capEn);
+          if ((natEnd - natFirst) !== (cEn - cSt) || natFirst < cSt || (natFirst - cSt) >= decim)
+            return nullLineage;
+        } else if (typeof frame.capture_first_input_sample === 'number' && typeof frame.capture_end_input_sample === 'number') {
+          const rawDecim = topNative?.input_samples_per_output ?? trkNative?.input_samples_per_output ??
+            frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+          const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? rawDecim : 1;
+          const tol = Math.max(decim, Math.abs(Number(natEnd)) * 1e-14);
+          if (Math.abs(Number(natFirst) - frame.capture_first_input_sample) > tol ||
+              Math.abs(Number(natEnd) - frame.capture_end_input_sample) > tol) return nullLineage;
+        }
+      }
+    }
+    return {epoch: natEp.toString(), first_sample: natFirst.toString(), end_sample: natEnd.toString(),
       frame_timestamp: timestamp, event_time: clone(event)};
   }
   const positioned = frame?.capture_sample_position_available === true;

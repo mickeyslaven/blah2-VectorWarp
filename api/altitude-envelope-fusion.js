@@ -90,7 +90,7 @@ function circularRuns(samples) {
 }
 
 const source = m => ({illuminator:m.lane, track_id:m.trackId, transmitter_site:m.transmitterSite,
-  carrier_frequency_hz:m.carrierHz, sample_rate_hz:m.sampleRateHz,
+  transmitter_enu:m.transmitter, carrier_frequency_hz:m.carrierHz, sample_rate_hz:m.sampleRateHz,
   excess_path_km:m.excessKm, bistatic_range_rate_km_s:m.rangeRateKmS,
   range_sigma_km:m.sigmaKm, provenance:m.provenance, source_false_alarm:m.falseAlarm,
   ...(m.measurementEvidence ? {measurement_evidence: m.measurementEvidence} : {})});
@@ -292,61 +292,119 @@ class EnvelopePersistence {
   reset() { this.previous=[]; this.timestamp=null; this.nextId=1; }
   update(candidates,timestamp,eligible) {
     const dt=(timestamp-this.timestamp)/1000, old=this.previous;
+    const parseUint64 = v => {
+      if (typeof v === 'bigint') return v >= 0n && v < (1n << 64n) ? v : null;
+      if (Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+      if (typeof v === 'string') {
+        const t = v.trim();
+        if (/^\d+$/.test(t)) {
+          const b = BigInt(t);
+          if (b >= 0n && b < (1n << 64n)) return b;
+        }
+      }
+      return null;
+    };
+    const ledgerHas = (map, entry) => {
+      const rec = map.get(entry.key);
+      if (!rec) return false;
+      if (entry.seqBig !== undefined) return (rec.floor !== null && entry.seqBig <= rec.floor) || rec.set.has(entry.seqBig);
+      return rec.opaque.has(entry.opaque);
+    };
+    const ledgerCloneAdd = (map, entries, cap = 128) => {
+      const out = new Map();
+      for (const [k, rec] of map.entries()) out.set(k, {set: new Set(rec.set), floor: rec.floor, opaque: new Set(rec.opaque)});
+      for (const entry of entries) {
+        let rec = out.get(entry.key);
+        if (!rec) { rec = {set: new Set(), floor: null, opaque: new Set()}; out.set(entry.key, rec); }
+        if (entry.seqBig !== undefined) {
+          if (rec.floor !== null && entry.seqBig <= rec.floor) continue;
+          rec.set.add(entry.seqBig);
+          while (rec.set.size > cap) {
+            let minVal = null;
+            for (const val of rec.set) if (minVal === null || val < minVal) minVal = val;
+            rec.set.delete(minVal);
+            if (rec.floor === null || minVal > rec.floor) rec.floor = minVal;
+          }
+        } else {
+          rec.opaque.add(entry.opaque);
+          while (rec.opaque.size > cap) rec.opaque.delete(rec.opaque.values().next().value);
+        }
+      }
+      return out;
+    };
     const next=candidates.map(candidate=>{
       const matches=eligible && dt>0 && dt<=this.maximumGapSeconds ? old.filter(prior=>{
+        const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
+        const minRx = rows => Math.max(0.15, rows.reduce((m, v) =>
+          Math.min(m, Math.hypot(v.local_east_km, v.local_north_km, v.local_up_km || 0)), Infinity));
+        const rRxMin = Math.min(minRx(a), minRx(b));
+        const vMax = this.maxSpeedKmS;
+        const rxRateGeom = Math.min(2 * vMax, (vMax * vMax / rRxMin) * dt);
         if (!candidate.contributors.every(current=>{
           const previous=prior.contributors.find(m=>m.transmitter_site===current.transmitter_site);
           if (!previous) return false;
+          const tx = current.transmitter_enu || previous.transmitter_enu || null;
+          let txRateGeom = 0;
+          if (tx) {
+            const minTx = rows => Math.max(0.15, rows.reduce((m, v) =>
+              Math.min(m, Math.hypot(v.local_east_km - tx[0], v.local_north_km - tx[1], (v.local_up_km || 0) - tx[2])), Infinity));
+            const rTxMin = Math.min(minTx(a), minTx(b));
+            txRateGeom = Math.min(2 * vMax, (vMax * vMax / rTxMin) * dt);
+          }
+          const rateGeomMargin = rxRateGeom + txRateGeom;
+          const rangeGeomMargin = 0.5 * rateGeomMargin * dt;
           const sigma=3*Math.hypot(current.range_sigma_km,previous.range_sigma_km);
           const rangeError=Math.abs(current.excess_path_km-previous.excess_path_km-
             .5*(current.bistatic_range_rate_km_s+previous.bistatic_range_rate_km_s)*dt);
           const rateError=Math.abs(current.bistatic_range_rate_km_s-previous.bistatic_range_rate_km_s);
           const rateResolution=Math.max(C/current.carrier_frequency_hz,C/previous.carrier_frequency_hz)/this.cpiSeconds;
-          return rangeError<=sigma+this.maxAccelerationKmS2*dt*dt &&
-            rateError<=rateResolution+2*this.maxAccelerationKmS2*dt;
+          return rangeError<=sigma+this.maxAccelerationKmS2*dt*dt+rangeGeomMargin &&
+            rateError<=rateResolution+2*this.maxAccelerationKmS2*dt+rateGeomMargin;
         })) return false;
         // Enclosing balls yield a conservative necessary speed check. Their
         // overlap cannot establish a unique correspondence or target identity.
-        const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
         const center=rows=>rows[Math.floor(rows.length/2)];
         const p=center(a),q=center(b);
         return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km)<=
           candidate.position_envelope.horizontal_radius_km+prior.position_envelope.horizontal_radius_km+this.maxSpeedKmS*dt;
       }) : [];
-      const seqSetOf = c => {
-        const out = new Set();
+      const seqEntriesOf = c => {
+        const out = [];
         for (const m of c.contributors || []) {
           const ev = m.measurement_evidence;
           const raw = Array.isArray(ev?.support_sequences_exact) && ev.support_sequences_exact.length ? ev.support_sequences_exact :
             (Array.isArray(ev?.sequences) && ev.sequences.length ? ev.sequences : null);
           if (!raw) continue;
-          const ep = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? '';
-          for (const s of raw) out.add(`${m.illuminator}:${ep}:${String(s)}`);
+          const rawEp = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? '';
+          const epBig = parseUint64(rawEp);
+          const ep = epBig !== null ? epBig.toString() : String(rawEp);
+          const key = `${m.illuminator}:${ep}`;
+          for (const s of raw) {
+            const sb = parseUint64(s);
+            if (sb !== null) out.push({key, seqBig: sb});
+            else out.push({key, opaque: String(s)});
+          }
         }
         return out;
       };
-      const boundSet = (set, cap = 128) => {
-        while (set.size > cap) set.delete(set.values().next().value);
-        return set;
-      };
-      const curSeqs = seqSetOf(candidate);
-      const priorObs = matches.length === 1 ? (matches[0]._observedSeqs || new Set()) : new Set();
-      const priorCred = matches.length === 1 ? (matches[0]._creditedSeqs || new Set()) : new Set();
+      const curEntries = seqEntriesOf(candidate);
+      const priorObs = matches.length === 1 ? (matches[0]._observedLedger || new Map()) : new Map();
+      const priorCred = matches.length === 1 ? (matches[0]._creditedLedger || new Map()) : new Map();
       const priorSlide = matches.length === 1 ? (matches[0]._slidingCount || 0) : 0;
-      const hasNewSeq = curSeqs.size === 0 || [...curSeqs].some(s => !priorObs.has(s));
-      const disjointFromCred = curSeqs.size === 0 || [...curSeqs].every(s => !priorCred.has(s));
+      const hasNewSeq = curEntries.length === 0 || curEntries.some(e => !ledgerHas(priorObs, e));
+      const disjointFromCred = curEntries.length === 0 || curEntries.every(e => !ledgerHas(priorCred, e));
       const evClass = matches.length !== 1 ? 'independent' :
         (!hasNewSeq ? 'duplicate' :
           (disjointFromCred ? 'independent' : (priorSlide < 8 ? 'sliding' : 'duplicate')));
-      const nextObs = boundSet(new Set([...priorObs, ...curSeqs]));
-      const nextCred = evClass === 'independent' ? boundSet(new Set([...priorCred, ...curSeqs])) : new Set(priorCred);
+      const nextObs = ledgerCloneAdd(priorObs, curEntries);
+      const nextCred = evClass === 'independent' ? ledgerCloneAdd(priorCred, curEntries) : ledgerCloneAdd(priorCred, []);
       const nextSlide = evClass === 'independent' ? 0 : priorSlide + 1;
       const supporting = matches.length === 1 ?
         (evClass === 'independent' ? matches[0].supporting_cpis + 1 : matches[0].supporting_cpis) : 1;
       const supported = eligible && evClass !== 'duplicate' && supporting >= this.required;
       return {...candidate,id:matches.length===1?matches[0].id:`E${String(this.nextId++).padStart(4,'0')}`,
         timestamp,state:supported?'ENVELOPE_SUPPORTED':'ENVELOPE_CANDIDATE',supporting_cpis:supporting,
-        _observedSeqs: nextObs, _creditedSeqs: nextCred, _slidingCount: nextSlide,
+        _observedLedger: nextObs, _creditedLedger: nextCred, _slidingCount: nextSlide,
         temporal_support:{causal:true,independent_cpi_votes:supporting,required_cpis:this.required,
           branch_resolved:false,unique_predecessor:matches.length===1,
           method:'range-rate-consistency-and-conservative-maximum-speed-envelope',

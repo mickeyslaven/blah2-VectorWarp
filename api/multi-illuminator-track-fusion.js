@@ -237,11 +237,16 @@ function cohortIdentity(frames) {
   }
   if (federated.some(Boolean)) return null;
   const parseExactUint64 = value => {
+    if (typeof value === 'bigint') return value >= 0n && value < (1n << 64n) ? value : null;
     if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
     try {
       const bi = BigInt(value);
       return bi >= 0n && bi < (1n << 64n) ? bi : null;
     } catch (_) { return null; }
+  };
+  const parseCompatUint64 = value => {
+    if (Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+    return parseExactUint64(value);
   };
   const extractFrameLineage = frame => {
     const topNat = frame?.input_lineage;
@@ -252,7 +257,8 @@ function cohortIdentity(frames) {
       const st = parseExactUint64(nat.firstInputSampleExact);
       const en = parseExactUint64(nat.endInputSampleExact);
       if (ep === null || st === null || en === null || en <= st) return {present: true, valid: false};
-      return {present: true, valid: true, epochExact: ep.toString(), startExact: st.toString(), endExact: en.toString(), startBig: st, endBig: en};
+      return {present: true, valid: true, epochBig: ep, epochExact: ep.toString(),
+        startExact: st.toString(), endExact: en.toString(), startBig: st, endBig: en};
     };
     const pTop = parseNat(topNat), pTrk = parseNat(trkNat);
     if ((pTop.present && !pTop.valid) || (pTrk.present && !pTrk.valid)) return null;
@@ -261,25 +267,60 @@ function cohortIdentity(frames) {
       return null;
     const nat = pTop.present ? pTop : (pTrk.present ? pTrk : null);
     if (nat) {
+      let alignStBig = nat.startBig, alignEnBig = nat.endBig;
       if (frame.capture_sample_position_available === true) {
-        if (Number.isSafeInteger(frame.capture_epoch) && String(frame.capture_epoch) !== nat.epochExact) return null;
-        if (Number.isSafeInteger(frame.capture_first_input_sample) && String(frame.capture_first_input_sample) !== nat.startExact) return null;
-        if (Number.isSafeInteger(frame.capture_end_input_sample) && String(frame.capture_end_input_sample) !== nat.endExact) return null;
+        const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+        if (frame.capture_epoch !== undefined && frame.capture_epoch !== null) {
+          if (nat.epochBig <= MAX_SAFE_BIG || typeof frame.capture_epoch === 'string') {
+            const capEp = parseCompatUint64(frame.capture_epoch);
+            if (capEp === null || capEp.toString() !== nat.epochExact) return null;
+          } else if (typeof frame.capture_epoch === 'number' && frame.capture_epoch !== Number(nat.epochBig)) {
+            return null;
+          }
+        }
+        const hasCapBounds = frame.capture_first_input_sample !== undefined || frame.capture_end_input_sample !== undefined;
+        if (hasCapBounds) {
+          if (nat.endBig <= MAX_SAFE_BIG ||
+              typeof frame.capture_first_input_sample === 'string' || typeof frame.capture_end_input_sample === 'string') {
+            const capSt = parseCompatUint64(frame.capture_first_input_sample);
+            const capEn = parseCompatUint64(frame.capture_end_input_sample);
+            if (capSt === null || capEn === null || capEn <= capSt) return null;
+            const rawDecim = topNat?.input_samples_per_output ?? trkNat?.input_samples_per_output ??
+              frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+            const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? BigInt(rawDecim) : 1n;
+            // ReplayCoherentObserver.h:278-279 decimation offset contract (R4-H6).
+            if ((nat.endBig - nat.startBig) !== (capEn - capSt) ||
+                nat.startBig < capSt || (nat.startBig - capSt) >= decim) return null;
+            alignStBig = capSt;
+            alignEnBig = capEn;
+          } else if (typeof frame.capture_first_input_sample === 'number' && typeof frame.capture_end_input_sample === 'number') {
+            const rawDecim = topNat?.input_samples_per_output ?? trkNat?.input_samples_per_output ??
+              frame?.input_samples_per_output ?? frame?.tracks?.input_samples_per_output;
+            const decim = (Number.isSafeInteger(rawDecim) && rawDecim >= 1) ? rawDecim : 1;
+            const tol = Math.max(decim, Math.abs(Number(nat.endBig)) * 1e-14);
+            if (Math.abs(Number(nat.startBig) - frame.capture_first_input_sample) > tol ||
+                Math.abs(Number(nat.endBig) - frame.capture_end_input_sample) > tol) return null;
+          }
+        }
       }
-      return {captureAvailable: true, epoch: nat.epochExact,
-        start: nat.startBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(nat.startBig) : nat.startExact,
-        end: nat.endBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(nat.endBig) : nat.endExact,
-        startExact: nat.startExact, endExact: nat.endExact, epochExact: nat.epochExact};
+      const epochOut = nat.epochBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(nat.epochBig) : nat.epochExact;
+      return {captureAvailable: true, epoch: epochOut,
+        start: alignStBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(alignStBig) : alignStBig.toString(),
+        end: alignEnBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(alignEnBig) : alignEnBig.toString(),
+        startExact: alignStBig.toString(), endExact: alignEnBig.toString(), epochExact: nat.epochExact};
     }
     const captureAvailable = frame.capture_sample_position_available === true;
-    const epoch = captureAvailable ? frame.capture_epoch : null;
+    const rawEpoch = captureAvailable ? frame.capture_epoch : null;
     const start = captureAvailable ? frame.capture_first_input_sample : frame.first_input_sample;
     const end = captureAvailable ? frame.capture_end_input_sample : frame.end_input_sample;
     if (![start, end].every(Number.isSafeInteger) || start < 0 || end <= start) return null;
-    if (captureAvailable && !(Number.isSafeInteger(epoch) && epoch >= 0 ||
-        typeof epoch === 'string' && epoch.trim().length)) return null;
+    if (captureAvailable && !(Number.isSafeInteger(rawEpoch) && rawEpoch >= 0 ||
+        typeof rawEpoch === 'string' && rawEpoch.trim().length)) return null;
+    const epBig = captureAvailable ? parseCompatUint64(rawEpoch) : null;
+    const epochExact = rawEpoch === null ? 'legacy' : (epBig !== null ? epBig.toString() : String(rawEpoch));
+    const epoch = epBig !== null && epBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(epBig) : rawEpoch;
     return {captureAvailable, epoch, start, end,
-      startExact: String(start), endExact: String(end), epochExact: epoch === null ? 'legacy' : String(epoch)};
+      startExact: String(start), endExact: String(end), epochExact};
   };
   const lineages = frames.map(extractFrameLineage);
   if (lineages.some(l => !l)) return null;
@@ -297,7 +338,8 @@ function cohortIdentity(frames) {
       Number(frame.timestamp) === timestamp &&
       Number(frame.tracks?.timestamp ?? frame.timestamp) === trackTimestamp;
   })) return null;
-  return {capture_epoch: firstLin.epoch, capture_first_input_sample: firstLin.start,
+  return {capture_epoch: firstLin.epoch, capture_epoch_exact: firstLin.epochExact,
+    capture_first_input_sample: firstLin.start,
     capture_end_input_sample: firstLin.end,
     capture_first_input_sample_exact: firstLin.startExact,
     capture_end_input_sample_exact: firstLin.endExact,
@@ -751,29 +793,56 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
     return rSumDiff <= txDist + 6 * (a.sigmaKm + b.sigmaKm) + .5;
   };
   let tripleEvaluations = 0, prunedTriples = 0, activeHypCount = 0, deadDiagCount = 0;
+  const maxDiagCount = limits.hypotheses > 4 ? Math.min(32, Math.floor(limits.hypotheses / 4)) : 0;
+  const strongSupportFloor = Math.max(6, Math.ceil(groups.length * 0.75));
+  const strongCoverMap = new Map();
+  const strongDomMeta = new Map();
+  let strongDomId = 0;
+  const registerStrongDominant = h => {
+    if (groups.length < 6 || limits.hypotheses <= 4) return;
+    if (!h.physically_admissible || !h._bounded || h.doppler_kinematics?.consistent === false) return;
+    if (h.support < strongSupportFloor || (finite(h.normalized_range_score) && h.normalized_range_score > 3.0)) return;
+    for (const k of h._keySet) if (strongCoverMap.has(k)) return;
+    strongDomId += 1;
+    strongDomMeta.set(strongDomId, {full: h.support >= groups.length, pureChecked: 0});
+    for (const k of h._keySet) strongCoverMap.set(k, strongDomId);
+  };
   tripleLoop: for (let left = 0; left < groups.length; left += 1) for (let middle = left + 1; middle < groups.length; middle += 1)
     for (let right = middle + 1; right < groups.length; right += 1)
       for (const first of groups[left].measurements) for (const second of groups[middle].measurements) {
         if (!pairCompatible(first, second)) { prunedTriples += groups[right].measurements.length; continue; }
+        const k0 = `${first.lane}:${first.trackId}`, k1 = `${second.lane}:${second.trackId}`;
+        const d0 = strongCoverMap.get(k0), d1 = strongCoverMap.get(k1);
         for (const third of groups[right].measurements) {
           if (!pairCompatible(first, third) || !pairCompatible(second, third)) { prunedTriples += 1; continue; }
+          const k2 = `${third.lane}:${third.trackId}`;
+          if (d0 && d1) {
+            const d2 = strongCoverMap.get(k2);
+            if (d2) {
+              if (d0 !== d1 || d0 !== d2) { prunedTriples += 1; continue; }
+              const meta = strongDomMeta.get(d0);
+              if (meta?.full) {
+                if (meta.pureChecked >= 4) { prunedTriples += 1; continue; }
+                meta.pureChecked += 1;
+              }
+            }
+          }
           if (tripleEvaluations >= limits.pairEvaluations || activeHypCount >= limits.hypotheses) {
             truncated = true; break tripleLoop;
           }
           tripleEvaluations += 1;
           const seedTuple = [first, second, third];
-          const k0 = `${first.lane}:${first.trackId}`, k1 = `${second.lane}:${second.trackId}`, k2 = `${third.lane}:${third.trackId}`;
           for (const seed of tripleRoots(seedTuple)) {
             if (norm(seed) > geometry.maximumReceiverRangeKm * 2) continue;
-            // Skip redundant LM solves on a seed already converged by an existing hypothesis containing these 3 contributors (Astra M1).
+            // Skip redundant LM solves on a seed already converged by an existing hypothesis containing these 3 contributors (Astra M1/R4-M2).
             const alreadyExplained = hypotheses.some(h =>
               h._keySet && h._keySet.has(k0) && h._keySet.has(k1) && h._keySet.has(k2) &&
               norm(sub(seed, [h.local_east_km, h.local_north_km, h.local_up_km])) <=
                 Math.max(0.5, 2 * h.uncertainty.horizontal_sigma_km));
             if (alreadyExplained) continue;
-            let seedConverged = false;
+            let seedConvergedAll = false;
             for (const acquisitionGateSigma of [3, 12]) {
-              if (acquisitionGateSigma === 12 && seedConverged) continue;
+              if (acquisitionGateSigma === 12 && seedConvergedAll) continue;
               const refined = refinePoint(seed, groups, acquisitionGateSigma, seedTuple, cpiSeconds);
             if (!refined) continue;
             const {point, selected, info, uncertainty} = refined;
@@ -812,7 +881,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
             if (!cohort.capture_epoch_verified &&
                 !(cohort.evidence_lineage_verified && cohort.alignment_qualified))
               reasons.push('unverified-evidence-lineage');
-              seedConverged = true;
+              if (support >= groups.length) seedConvergedAll = true;
               const keySet = new Set(contributors.map(item => `${item.illuminator}:${item.track_id}`));
               const candidate = {...geographic, local_east_km: point[0], local_north_km: point[1], local_up_km: point[2],
                 contributors, support, geometric_support: support, lane_support: contributors.length,
@@ -833,7 +902,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
               });
               if (!duplicate) {
                 const isActiveCand = mayBeAdmissible && dopplerKinematics.consistent !== false;
-                const coveredByDisjointDominants = candidate.support <= 4 && limits.hypotheses > 4 && (() => {
+                const coveredByDisjointDominants = candidate.support <= Math.max(4, strongSupportFloor - 2) && limits.hypotheses > 4 && (() => {
                   const strong = hypotheses.filter(h =>
                     h.physically_admissible && h._bounded && h.doppler_kinematics?.consistent !== false &&
                     h.support >= candidate.support + 2);
@@ -847,9 +916,8 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                 })();
                 if (coveredByDisjointDominants) continue;
                 if (!isActiveCand && limits.hypotheses > 4) {
-                  // Never let non-overlapping underground/inconsistent diagnostic junk fill
-                  // the operational hypothesis budget on large N-channel arrays (Astra M1).
-                  if (deadDiagCount >= 32) continue;
+                  // Enforce total retained hypothesis bound on EVERY insertion (Astra R4-M1).
+                  if (deadDiagCount >= maxDiagCount || hypotheses.length >= limits.hypotheses) continue;
                   deadDiagCount += 1;
                 } else {
                   if (hypotheses.length >= limits.hypotheses) {
@@ -865,6 +933,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                   if (isActiveCand) activeHypCount += 1;
                 }
                 hypotheses.push(candidate);
+                registerStrongDominant(candidate);
               }
               else if (candidate.normalized_range_score < duplicate.normalized_range_score) Object.assign(duplicate, candidate);
             }
@@ -1232,12 +1301,14 @@ class CrossFrequencySupportTracker {
     this.deleteAfter = Math.max(1, Math.floor(Number(options.deleteAfter) ||
       Number(config?.process?.tracker?.delete) || 3));
     this.tracks = new Map(); this.nextId = 1; this.lastKey = null;
-    this.lastTimestamp = null; this.lastEpoch = null; this.lastCaptureEnd = null;
+    this.lastTimestamp = null; this.lastEpoch = null; this.lastEpochBig = null;
+    this.lastCaptureEnd = null; this.lastCaptureEndBig = null;
     this.seenCpis = new Set(); this.lastResult = null; this.lastReceiptAt = null;
   }
   reset() {
     this.tracks.clear(); this.nextId = 1; this.lastKey = null;
-    this.lastTimestamp = null; this.lastEpoch = null; this.lastCaptureEnd = null;
+    this.lastTimestamp = null; this.lastEpoch = null; this.lastEpochBig = null;
+    this.lastCaptureEnd = null; this.lastCaptureEndBig = null;
     this.seenCpis.clear(); this.lastResult = null; this.lastReceiptAt = null;
   }
   invalid(reason, cohort = null) {
@@ -1268,8 +1339,17 @@ class CrossFrequencySupportTracker {
     if (!geographic.available) { this.reset(); return this.invalid(geographic.reason); }
     this.config = geographicConfig(this.config);
     const cohort = cohortIdentity(frames);
-    if (!cohort || !cohort.capture_epoch_verified ||
-        !Number.isSafeInteger(cohort.capture_epoch) || cohort.capture_epoch < 0)
+    const parseEpochBig = v => {
+      if (typeof v === 'bigint') return v >= 0n && v < (1n << 64n) ? v : null;
+      if (Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+      if (typeof v === 'string' && /^\d+$/.test(v)) {
+        const b = BigInt(v);
+        return b >= 0n && b < (1n << 64n) ? b : null;
+      }
+      return null;
+    };
+    const epochBig = cohort ? parseEpochBig(cohort.capture_epoch_exact ?? cohort.capture_epoch) : null;
+    if (!cohort || !cohort.capture_epoch_verified || epochBig === null)
       return this.invalid('Verified aligned capture-CPI provenance is required.', cohort);
     const enabled = (this.config?.process?.multi_illuminator?.illuminators || [])
       .filter(item => item?.enabled === true);
@@ -1291,19 +1371,21 @@ class CrossFrequencySupportTracker {
       if (!rows) return this.invalid('Detection units, carrier, sample rate, or transmitter-site provenance is invalid.', cohort);
       measurements.push(...rows);
     }
-    const cpiKey = `${typeof cohort.capture_epoch}:${cohort.capture_epoch}:` +
-      `${cohort.capture_first_input_sample}:${cohort.capture_end_input_sample}`;
+    const firstExact = cohort.capture_first_input_sample_exact ?? String(cohort.capture_first_input_sample);
+    const endExact = cohort.capture_end_input_sample_exact ?? String(cohort.capture_end_input_sample);
+    const firstBig = BigInt(firstExact), endBig = BigInt(endExact);
+    const cpiKey = `${epochBig.toString()}:${firstExact}:${endExact}`;
     if (cpiKey === this.lastKey || this.seenCpis.has(cpiKey))
       return this.lastResult || this.invalid('Capture CPI was already consumed.', cohort);
-    if (this.lastTimestamp !== null && cohort.capture_epoch === this.lastEpoch &&
+    if (this.lastTimestamp !== null && this.lastEpochBig !== null && epochBig === this.lastEpochBig &&
         (cohort.timestamp <= this.lastTimestamp ||
-         cohort.capture_first_input_sample < this.lastCaptureEnd))
+         (this.lastCaptureEndBig !== null && firstBig < this.lastCaptureEndBig)))
       return this.invalid('Out-of-order or replayed capture CPI was rejected.', cohort);
-    if (this.lastEpoch !== null && cohort.capture_epoch !== this.lastEpoch) {
-      if (cohort.capture_epoch <= this.lastEpoch)
+    if (this.lastEpochBig !== null && epochBig !== this.lastEpochBig) {
+      if (epochBig <= this.lastEpochBig)
         return this.invalid('A previously consumed capture epoch cannot be replayed.', cohort);
       this.tracks.clear(); this.seenCpis.clear(); this.lastTimestamp = null;
-      this.lastCaptureEnd = null;
+      this.lastCaptureEnd = null; this.lastCaptureEndBig = null;
     }
     const bySite = new Map();
     for (const measurement of measurements) {
@@ -1410,8 +1492,8 @@ class CrossFrequencySupportTracker {
       this.tracks.delete(id);
     this.lastKey = cpiKey; this.seenCpis.add(cpiKey);
     while (this.seenCpis.size > 128) this.seenCpis.delete(this.seenCpis.values().next().value);
-    this.lastTimestamp = cohort.timestamp; this.lastEpoch = cohort.capture_epoch;
-    this.lastCaptureEnd = cohort.capture_end_input_sample; this.lastReceiptAt = Date.now();
+    this.lastTimestamp = cohort.timestamp; this.lastEpoch = cohort.capture_epoch; this.lastEpochBig = epochBig;
+    this.lastCaptureEnd = cohort.capture_end_input_sample; this.lastCaptureEndBig = endBig; this.lastReceiptAt = Date.now();
     const tracks = [...this.tracks.values()].map(track => this.publicTrack(track, cohort.timestamp))
       .sort((left, right) => left.id.localeCompare(right.id));
     this.lastResult = {schema: 'vectorwarp-cross-frequency-support-v1', available: true,
@@ -1466,20 +1548,39 @@ class MultiIlluminatorTrackFuser {
       Math.abs(Number(prevRx.latitude) - Number(nextRx.latitude)) < 1e-7 &&
       Math.abs(Number(prevRx.longitude) - Number(nextRx.longitude)) < 1e-7 &&
       Math.abs(Number(prevRx.altitude) - Number(nextRx.altitude)) < 1e-3;
-    const prevIll = new Map((this.config?.process?.multi_illuminator?.illuminators || [])
-      .filter(x => x?.enabled === true).map(x => [x.id, x]));
-    const nextIll = new Map((config?.process?.multi_illuminator?.illuminators || [])
-      .filter(x => x?.enabled === true).map(x => [x.id, x]));
-    const existingIllChanged = [...prevIll.entries()].some(([id, a]) => {
-      const b = nextIll.get(id);
-      if (!b) return false;
-      const ta = a.transmitter || {}, tb = b.transmitter || {};
-      return Math.abs(Number(ta.latitude) - Number(tb.latitude)) >= 1e-7 ||
-        Math.abs(Number(ta.longitude) - Number(tb.longitude)) >= 1e-7 ||
-        Math.abs(Number(ta.altitude) - Number(tb.altitude)) >= 1e-3 ||
-        Number(a.frequency_hz) !== Number(b.frequency_hz) ||
-        Number(a.output_sample_rate_hz) !== Number(b.output_sample_rate_hz);
-    });
+    const prevMI = this.config?.process?.multi_illuminator || {};
+    const nextMI = config?.process?.multi_illuminator || {};
+    const prevEnabled = (prevMI.illuminators || []).filter(x => x?.enabled === true);
+    const nextEnabled = (nextMI.illuminators || []).filter(x => x?.enabled === true);
+    const prevIll = new Map(prevEnabled.map(x => [x.id, x]));
+    const nextIll = new Map(nextEnabled.map(x => [x.id, x]));
+    const siteSepOf = mi => {
+      const r = mi.co_location_radius_m, s = mi.localization?.siteSeparationKm;
+      return numeric(r) && Number(r) >= 0 ? Number(r) / 1000 :
+        numeric(s) && Number(s) > 0 ? Number(s) : DEFAULT_GEOMETRY.siteSeparationKm;
+    };
+    const prevGrouping = prevMI.transmitter_site_grouping || 'automatic';
+    const nextGrouping = nextMI.transmitter_site_grouping || 'automatic';
+    const prevSep = siteSepOf(prevMI), nextSep = siteSepOf(nextMI);
+    const prevSites = validLocation(prevRx) ? siteCatalog(prevEnabled, prevRx, prevSep, prevGrouping) : new Map();
+    const nextSites = validLocation(nextRx) ? siteCatalog(nextEnabled, nextRx, nextSep, nextGrouping) : new Map();
+    const prevIds = [...prevIll.keys()];
+    const sitePartitionChanged = prevIds.some((id1, i) =>
+      prevIds.slice(i + 1).some(id2 =>
+        (prevSites.get(id1) === prevSites.get(id2)) !== (nextSites.get(id1) === nextSites.get(id2))));
+    const existingIllChanged = prevGrouping !== nextGrouping || Math.abs(prevSep - nextSep) > 1e-9 ||
+      sitePartitionChanged ||
+      [...prevIll.entries()].some(([id, a]) => {
+        const b = nextIll.get(id);
+        if (!b) return true; // Removing an active illuminator invalidates prior geometry (Astra R4-M3).
+        const ta = a.transmitter || {}, tb = b.transmitter || {};
+        return Math.abs(Number(ta.latitude) - Number(tb.latitude)) >= 1e-7 ||
+          Math.abs(Number(ta.longitude) - Number(tb.longitude)) >= 1e-7 ||
+          Math.abs(Number(ta.altitude) - Number(tb.altitude)) >= 1e-3 ||
+          Number(a.frequency_hz) !== Number(b.frequency_hz) ||
+          Number(a.output_sample_rate_hz) !== Number(b.output_sample_rate_hz) ||
+          (a.site_id ?? ta.site_id ?? '') !== (b.site_id ?? tb.site_id ?? '');
+      });
     const cfgSpeed = config?.process?.multi_illuminator?.localization?.maximumSpeedMps;
     const nextMaxSpeedKmS = (numeric(cfgSpeed) && Number(cfgSpeed) > 0 ?
       Number(cfgSpeed) : DEFAULT_GEOMETRY.maximumSpeedMps) / 1000;
@@ -1620,8 +1721,17 @@ class MultiIlluminatorTrackFuser {
     if (result.key === this.lastKey && result.timestamp === this.lastResult?.timestamp)
       return this.snapshot();
     const timestamp = result.timestamp;
-    if (this.lastResult && this.lastResult.capture_epoch !== result.capture_epoch) {
-      if (this.seenEpochs.has(result.capture_epoch))
+    const canonicalEpochOf = (exact, raw) => {
+      const v = exact !== undefined && exact !== null ? exact : raw;
+      if (typeof v === 'bigint') return v.toString();
+      if (Number.isSafeInteger(v) && v >= 0) return String(v);
+      if (typeof v === 'string' && /^\d+$/.test(v.trim())) return BigInt(v.trim()).toString();
+      return String(v);
+    };
+    const currEpochKey = canonicalEpochOf(result.capture_epoch_exact, result.capture_epoch);
+    const prevEpochKey = this.lastResult ? canonicalEpochOf(this.lastResult.capture_epoch_exact, this.lastResult.capture_epoch) : null;
+    if (this.lastResult && prevEpochKey !== currEpochKey) {
+      if (this.seenEpochs.has(currEpochKey))
         return this.unavailable('Previously consumed capture epoch was replayed.');
       this.tracks.clear(); this.lastResult = null;
       this.envelopePersistence.reset();
@@ -1656,7 +1766,7 @@ class MultiIlluminatorTrackFuser {
         this.seenCaptureIntervals.delete(this.seenCaptureIntervals.keys().next().value);
       this.lastCaptureEnd = endExact;
     }
-    this.seenEpochs.add(result.capture_epoch);
+    this.seenEpochs.add(currEpochKey);
     while (this.seenEpochs.size > 256) this.seenEpochs.delete(this.seenEpochs.values().next().value);
     for (const [id, track] of this.tracks) if ((timestamp - track.timestamp) / 1000 > this.maximumCoastSeconds)
       this.tracks.delete(id);
@@ -1671,6 +1781,46 @@ class MultiIlluminatorTrackFuser {
         transmitter_enu: c.transmitter_enu || null}]))});
     const pairs = [], motionRejectedHypotheses = new Set();
     let covarianceAttempts = 0, covarianceAttemptBudgetExhausted = false;
+    const parseSeqUint64 = v => {
+      if (typeof v === 'bigint') return v >= 0n && v < (1n << 64n) ? v : null;
+      if (Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+      if (typeof v === 'string') {
+        const t = v.trim();
+        if (/^\d+$/.test(t)) {
+          const b = BigInt(t);
+          if (b >= 0n && b < (1n << 64n)) return b;
+        }
+      }
+      return null;
+    };
+    const ledgerHasEntry = (ledgerMap, scopeKey, entry) => {
+      const rec = ledgerMap?.get(`${scopeKey}:${entry.ep}`);
+      if (!rec) return false;
+      if (entry.seqBig !== undefined) return (rec.floor !== null && entry.seqBig <= rec.floor) || rec.set.has(entry.seqBig);
+      return rec.opaque.has(entry.opaque);
+    };
+    const ledgerAddEntry = (ledgerMap, scopeKey, entry, cap = 128, maxScopes = 512) => {
+      const fullKey = `${scopeKey}:${entry.ep}`;
+      let rec = ledgerMap.get(fullKey);
+      if (!rec) {
+        rec = {set: new Set(), floor: null, opaque: new Set()};
+        ledgerMap.set(fullKey, rec);
+        while (ledgerMap.size > maxScopes) ledgerMap.delete(ledgerMap.keys().next().value);
+      }
+      if (entry.seqBig !== undefined) {
+        if (rec.floor !== null && entry.seqBig <= rec.floor) return;
+        rec.set.add(entry.seqBig);
+        while (rec.set.size > cap) {
+          let minVal = null;
+          for (const val of rec.set) if (minVal === null || val < minVal) minVal = val;
+          rec.set.delete(minVal);
+          if (rec.floor === null || minVal > rec.floor) rec.floor = minVal;
+        }
+      } else {
+        rec.opaque.add(entry.opaque);
+        while (rec.opaque.size > cap) rec.opaque.delete(rec.opaque.values().next().value);
+      }
+    };
     const extractSupportSeqs = c => {
       const ev = c?.measurement_evidence;
       if (!ev || typeof ev !== 'object') return null;
@@ -1678,8 +1828,13 @@ class MultiIlluminatorTrackFuser {
         ev.support_sequences_exact :
         (Array.isArray(ev.sequences) && ev.sequences.length ? ev.sequences : null);
       if (!raw) return null;
-      const ep = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? result.capture_epoch ?? '';
-      return raw.map(sq => `${ep}:${String(sq)}`);
+      const rawEp = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? result.capture_epoch_exact ?? result.capture_epoch ?? '';
+      const epBig = parseSeqUint64(rawEp);
+      const ep = epBig !== null ? epBig.toString() : String(rawEp);
+      return raw.map(sq => {
+        const sb = parseSeqUint64(sq);
+        return sb !== null ? {ep, seqBig: sb} : {ep, opaque: String(sq)};
+      });
     };
     const classifyEvidence = (track, hypothesis) => {
       const credited = track.creditedSequences;
@@ -1698,10 +1853,8 @@ class MultiIlluminatorTrackFuser {
           continue;
         }
         explicitCount += 1;
-        const prevCred = credited?.get(c.illuminator);
-        const prevObs = observed?.get(c.illuminator);
-        const hasUnseen = !prevObs || seqs.some(sq => !prevObs.has(sq));
-        const disjointFromCred = !prevCred || seqs.every(sq => !prevCred.has(sq));
+        const hasUnseen = seqs.some(sq => !ledgerHasEntry(observed, c.illuminator, sq));
+        const disjointFromCred = seqs.every(sq => !ledgerHasEntry(credited, c.illuminator, sq));
         if (hasUnseen && disjointFromCred) {
           disjointSites.add(site);
           advancingSites.add(site);
@@ -1721,19 +1874,11 @@ class MultiIlluminatorTrackFuser {
       for (const c of hypothesis.contributors || []) {
         const seqs = extractSupportSeqs(c);
         if (!seqs) continue;
-        let obsSet = track.observedSequences.get(c.illuminator);
-        if (!obsSet) { obsSet = new Set(); track.observedSequences.set(c.illuminator, obsSet); }
-        for (const sq of seqs) obsSet.add(sq);
-        while (obsSet.size > 128) obsSet.delete(obsSet.values().next().value);
-        let globalObs = this.observedSupportSeqs.get(c.illuminator);
-        if (!globalObs) { globalObs = new Set(); this.observedSupportSeqs.set(c.illuminator, globalObs); }
-        for (const sq of seqs) globalObs.add(sq);
-        while (globalObs.size > 256) globalObs.delete(globalObs.values().next().value);
-        if (credit) {
-          let credSet = track.creditedSequences.get(c.illuminator);
-          if (!credSet) { credSet = new Set(); track.creditedSequences.set(c.illuminator, credSet); }
-          for (const sq of seqs) credSet.add(sq);
-          while (credSet.size > 128) credSet.delete(credSet.values().next().value);
+        const measKey = `${c.illuminator}:${c.track_id}`;
+        for (const sq of seqs) {
+          ledgerAddEntry(track.observedSequences, c.illuminator, sq, 128, 256);
+          ledgerAddEntry(this.observedSupportSeqs, measKey, sq, 256, 1024);
+          if (credit) ledgerAddEntry(track.creditedSequences, c.illuminator, sq, 128, 256);
         }
       }
     };
@@ -1749,7 +1894,7 @@ class MultiIlluminatorTrackFuser {
       if (!inv) return norm(delta);
       return Math.sqrt(Math.max(0, dot(delta, inv.matrix.map(row => dot(row, delta)))));
     };
-    const dopplerConsistentWithHistory = (track, point, hypothesis, nowMs) => {
+    const dopplerConsistentWithHistory = (track, point, hypothesis, nowMs, isHorizPair = false) => {
       const firstObs = track.motionHistory[0];
       if (!firstObs) return true;
       const spanS = (nowMs - firstObs.timestamp) / 1000;
@@ -1771,8 +1916,11 @@ class MultiIlluminatorTrackFuser {
       const stepDtLast = (nowMs - lastPrev.timestamp) / 1000;
       if (stepDtLast > 0 && lastPrev.contributors && Array.isArray(hypothesis.contributors)) {
         const prevCenter = lastPrev.center || lastPrev.point;
-        const vSec = prevCenter ? sub(point, prevCenter).map(x => x / stepDtLast) : [0, 0, 0];
-        const vSecNorm = Math.min(this.maxSpeedKmS, norm(vSec));
+        const rawVSec = prevCenter ? sub(point, prevCenter).map(x => x / stepDtLast) : [0, 0, 0];
+        if (isHorizPair) rawVSec[2] = 0;
+        const rawNorm = norm(rawVSec);
+        const vSec = rawNorm > this.maxSpeedKmS ? rawVSec.map(x => x * (this.maxSpeedKmS / rawNorm)) : rawVSec;
+        const vSecNorm = Math.min(this.maxSpeedKmS, rawNorm);
         const posCov = hypothesis.uncertainty?.covariance_enu_km2;
         const posSigKm = posCov ? Math.sqrt(Math.max(0, posCov[0][0] + posCov[1][1] + posCov[2][2])) : 0.2;
         let ratePairs = 0, rateViolations = 0;
@@ -1873,6 +2021,7 @@ class MultiIlluminatorTrackFuser {
       const acceleration = track.velocityKnown ?
         (isHorizPair ? Math.hypot(velocity[0] - track.velocity[0], velocity[1] - track.velocity[1]) :
           norm(sub(velocity, track.velocity))) / velocitySeparation : 0;
+      const history = [...track.motionHistory, observation(hypothesis)];
       const vPrev = isHorizPair ? [track.velocity[0], track.velocity[1], 0] : track.velocity;
       let reachOk = !track.velocityKnown || continuousReachable(
         vPrev, velocity, track.velocityIntervalSeconds, dt, this.maxSpeedKmS, this.maxAccelerationKmS2);
@@ -1881,11 +2030,26 @@ class MultiIlluminatorTrackFuser {
         reachOk = continuousTripleReachable(vPrev2, vPrev, velocity,
           track.prevVelocityIntervalSeconds, track.velocityIntervalSeconds, dt, this.maxAccelerationKmS2);
       }
+      if (reachOk && history.length >= 3) {
+        const rawPts = history.map(item => {
+          const p = item.point ?? item.center;
+          return isHorizPair ? [p[0], p[1], 0] : p;
+        });
+        const rawSecants = [], rawDts = [];
+        for (let k = 0; k + 1 < rawPts.length; k += 1) {
+          const segDt = (history[k + 1].timestamp - history[k].timestamp) / 1000;
+          if (!(segDt > 0)) { reachOk = false; break; }
+          rawDts.push(segDt);
+          rawSecants.push(sub(rawPts[k + 1], rawPts[k]).map(x => x / segDt));
+        }
+        if (reachOk) {
+          reachOk = continuousSequenceFeasible(rawSecants, rawDts, this.maxSpeedKmS, this.maxAccelerationKmS2);
+        }
+      }
       let motionValid = dt > 0 && speed <= this.maxSpeedKmS && acceleration <= this.maxAccelerationKmS2 && reachOk;
       const horizDeltaKm = Math.hypot(point[0] - predicted[0], point[1] - predicted[1]);
       const nearPredicted = dt > 0 && horizDeltaKm <= this.maxSpeedKmS * dt + 3 * Math.max(
         hypothesis.uncertainty.horizontal_sigma_km, track.hypothesis?.uncertainty?.horizontal_sigma_km || .5);
-      const history = [...track.motionHistory, observation(hypothesis)];
       let witness = null;
       if (!motionValid && (sharedContributor || nearPredicted) && covarianceAttempts < 64) {
         covarianceAttempts += 1;
@@ -1909,7 +2073,7 @@ class MultiIlluminatorTrackFuser {
           motionValid = true;
         }
       } else if (!motionValid && sharedContributor) covarianceAttemptBudgetExhausted = true;
-      if (motionValid && !dopplerConsistentWithHistory(track, point, hypothesis, timestamp)) {
+      if (motionValid && !dopplerConsistentWithHistory(track, point, hypothesis, timestamp, isHorizPair)) {
         motionValid = false;
         motionRejectedHypotheses.add(hypothesis);
       }
@@ -1971,11 +2135,10 @@ class MultiIlluminatorTrackFuser {
       track.hits.push(false); track.hits = track.hits.slice(-this.n); track.misses += 1;
     }
     for (const hypothesis of promotable) if (!hypothesis.motion_rejected && !usedHypotheses.has(hypothesis.index)) {
-      const birthExplicit = (hypothesis.contributors || []).map(c => ({id: c.illuminator, seqs: extractSupportSeqs(c)})).filter(x => x.seqs);
-      if (birthExplicit.length && birthExplicit.every(x => {
-        const g = this.observedSupportSeqs.get(x.id);
-        return g && x.seqs.every(sq => g.has(sq));
-      })) continue;
+      const birthExplicit = (hypothesis.contributors || []).map(c => ({key: `${c.illuminator}:${c.track_id}`, seqs: extractSupportSeqs(c)})).filter(x => x.seqs);
+      if (birthExplicit.length && birthExplicit.every(x =>
+        x.seqs.every(sq => ledgerHasEntry(this.observedSupportSeqs, x.key, sq))
+      )) continue;
       const id = `F${String(this.nextId++).padStart(4, '0')}`;
       const newTrack = {id, point: [hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km],
         velocity: [0, 0, 0], velocityKnown: false, velocityIntervalSeconds: null,

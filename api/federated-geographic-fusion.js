@@ -45,7 +45,7 @@ class FederatedGeographicFusion {
     this.maximumSkewMs = maximumSkewMs; this.fuser = null; this.fingerprint = null;
     this.catalogMeta = new Map(); this.sourceDomains = new Map();
     this.activeProvenanceMode = null; this.lineageGeneration = 0;
-    this.lastTokens = new Map(); this.lastResult = null; this.lastError = null;
+    this.lastTokens = new Map(); this.lastResult = null; this.lastQualifiedTimestamp = null; this.lastError = null;
     this.sourceWatermarks = new Map();
     this.retiredDomains = new Map(); this.sourceCatalog = new Map();
     this.lastUpdateAt = null; this.sourceStatus = {accepted: [], rejected: []};
@@ -53,7 +53,7 @@ class FederatedGeographicFusion {
   reset() {
     this.fuser = null; this.fingerprint = null; this.catalogMeta.clear();
     this.sourceDomains.clear(); this.activeProvenanceMode = null; this.lastTokens.clear();
-    this.lastResult = null; this.lastError = null; this.lastUpdateAt = null;
+    this.lastResult = null; this.lastQualifiedTimestamp = null; this.lastError = null; this.lastUpdateAt = null;
     this.sourceWatermarks.clear();
     this.retiredDomains.clear(); this.sourceCatalog.clear();
   }
@@ -106,11 +106,16 @@ class FederatedGeographicFusion {
           rejected.push({source: key, reason: 'distinct-receiver-geographic-solver-not-qualified'}); continue;
         }
         const lineage = channel.lineage || {};
-        if (lineage.epoch === undefined || lineage.epoch === null ||
+        const UINT64_LIMIT = 1n << 64n;
+        const epochStr = lineage.epoch === undefined || lineage.epoch === null ? '' : String(lineage.epoch).trim();
+        const epochValid = epochStr.length > 0 && (!/^\d+$/.test(epochStr) || BigInt(epochStr) < UINT64_LIMIT);
+        if (!epochValid ||
             lineage.first_sample === undefined || lineage.first_sample === null ||
             lineage.end_sample === undefined || lineage.end_sample === null ||
             !/^\d+$/.test(String(lineage.first_sample)) ||
             !/^\d+$/.test(String(lineage.end_sample)) ||
+            BigInt(lineage.first_sample) >= UINT64_LIMIT ||
+            BigInt(lineage.end_sample) >= UINT64_LIMIT ||
             BigInt(lineage.end_sample) <= BigInt(lineage.first_sample)) {
           rejected.push({source: key, reason: 'missing-source-lineage'}); continue;
         }
@@ -183,8 +188,8 @@ class FederatedGeographicFusion {
     // Evaluate every chronologically advancing candidate alignment target so neither a single
     // advancing timing outlier (Astra #12) nor a larger non-advancing lagged group (Astra H7)
     // can displace a valid advancing cohort.
-    const minAdvancingTs = this.lastResult && finite(this.lastResult.timestamp) ?
-      Number(this.lastResult.timestamp) : -Infinity;
+    const minAdvancingTs = finite(this.lastQualifiedTimestamp) ?
+      Number(this.lastQualifiedTimestamp) : -Infinity;
     let bestCohort = null;
     let hadNonAdvancingCohort = false;
     for (const anchor of pool) {
@@ -344,20 +349,26 @@ class FederatedGeographicFusion {
       external_source_contributing: advancing.some(item =>
         item.federation_local !== true && contributingSources.has(item.source_key)),
       rejected_sources: rejected, adsb_used_by_solver: false}};
-    if (cohortAlignmentQualified && this.lastResult?.available !== false) for (const item of advancing) {
-      const prior = this.sourceWatermarks.get(item.source_key);
-      const priorDomain = prior && `${prior.mode || 'live'}:${prior.session}:${prior.revision}:${prior.epoch}`;
-      if (priorDomain && priorDomain !== domainKey(item)) {
-        if (!this.retiredDomains.has(item.source_key)) this.retiredDomains.set(item.source_key, new Set());
-        const retired = this.retiredDomains.get(item.source_key);
-        retired.add(priorDomain);
-        while (retired.size > 32) retired.delete(retired.values().next().value);
+    if (cohortAlignmentQualified && this.lastResult?.available !== false) {
+      if (finite(this.lastResult?.timestamp)) this.lastQualifiedTimestamp = Number(this.lastResult.timestamp);
+      const capMap = (map, cap = 256) => { while (map.size > cap) map.delete(map.keys().next().value); };
+      for (const item of advancing) {
+        const prior = this.sourceWatermarks.get(item.source_key);
+        const priorDomain = prior && `${prior.mode || 'live'}:${prior.session}:${prior.revision}:${prior.epoch}`;
+        if (priorDomain && priorDomain !== domainKey(item)) {
+          if (!this.retiredDomains.has(item.source_key)) this.retiredDomains.set(item.source_key, new Set());
+          const retired = this.retiredDomains.get(item.source_key);
+          retired.add(priorDomain);
+          while (retired.size > 32) retired.delete(retired.values().next().value);
+        }
+        this.lastTokens.set(item.source_key, tokenBySource.get(item.source_key));
+        this.sourceWatermarks.set(item.source_key, {mode: item.provenance_mode || 'live',
+          session: item.server_session_id,
+          revision: item.config_revision, epoch: String(item.lineage.epoch),
+          end_sample: String(item.lineage.end_sample)});
       }
-      this.lastTokens.set(item.source_key, tokenBySource.get(item.source_key));
-      this.sourceWatermarks.set(item.source_key, {mode: item.provenance_mode || 'live',
-        session: item.server_session_id,
-        revision: item.config_revision, epoch: String(item.lineage.epoch),
-        end_sample: String(item.lineage.end_sample)});
+      capMap(this.sourceCatalog); capMap(this.sourceDomains); capMap(this.sourceWatermarks);
+      capMap(this.retiredDomains); capMap(this.lastTokens); capMap(this.catalogMeta);
     }
     this.lastUpdateAt = now; this.lastError = null;
     return this.lastResult;

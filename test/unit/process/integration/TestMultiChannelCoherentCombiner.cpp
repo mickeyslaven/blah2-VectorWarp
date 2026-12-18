@@ -9203,3 +9203,97 @@ TEST_CASE("ConfirmedMultisiteCueTracker eliminates 2-target combinatorial ghosts
     REQUIRE(confirmed.size() == 2u);
   }
 }
+
+
+TEST_CASE("ConfirmedMultisiteCueTracker rejects partial-visibility 4-site ghosts (R4-C1), +/-20 m close mirrors (R4-M4), and recovers exact 2-target positions",
+          "[multichannel-coherent][causal-hybrid][3d-gate][mirror][multi-target]")
+{
+  using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
+
+  // 1) Astra R4-C1: Partial visibility (Sites 0,1 see P+Q; Site 2 sees P; Site 3 sees Q) must confirm 0 ghosts!
+  for (double dt : {0.25, 0.5, 1.0, 2.0}) {
+    std::array<std::array<double, 3>, 4> txs;
+    for (int j = 0; j < 4; ++j)
+      txs[std::size_t(j)] = {20.0 * std::cos(2.4 * j), 20.0 * std::sin(2.4 * j), 0.1 * j};
+    const std::array<double, 3> p0{10.0, 12.0, 6.0}, q0{10.0, 5.0, 7.0}, vel{0.15, -0.05, 0.0};
+    auto buildPartial = [&](double t) {
+      const std::array<double, 3> pt{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2] + vel[2] * t};
+      const std::array<double, 3> qt{q0[0] + vel[0] * t, q0[1] + vel[1] * t, q0[2] + vel[2] * t};
+      std::vector<CueTracker::SiteTrackObs> obs;
+      for (int j : {0, 1, 2}) {
+        const auto hp = CueTracker::projectState(pt, vel, txs[std::size_t(j)], 0.0);
+        obs.push_back({j, txs[std::size_t(j)], hp.excessKm, hp.rangeRateKmS, hp.rangeAccelKmS2, "p-" + std::to_string(j)});
+      }
+      for (int j : {0, 1, 3}) {
+        const auto hq = CueTracker::projectState(qt, vel, txs[std::size_t(j)], 0.0);
+        obs.push_back({j, txs[std::size_t(j)], hq.excessKm, hq.rangeRateKmS, hq.rangeAccelKmS2, "q-" + std::to_string(j)});
+      }
+      return obs;
+    };
+    CueTracker partial;
+    partial.update(1u, dt, buildPartial(0.0));
+    partial.update(2u, dt, buildPartial(dt));
+    // Must never confirm any combinatorial ghost (e.g. (9.2, 13.1, 2.5))!
+    for (const auto& trk : partial.confirmedTracks()) {
+      const std::array<double, 3> p1{p0[0] + vel[0] * dt, p0[1] + vel[1] * dt, p0[2] + vel[2] * dt};
+      const std::array<double, 3> q1{q0[0] + vel[0] * dt, q0[1] + vel[1] * dt, q0[2] + vel[2] * dt};
+      const double errP = std::hypot(trk.posEnuKm[0] - p1[0], trk.posEnuKm[1] - p1[1], trk.posEnuKm[2] - p1[2]);
+      const double errQ = std::hypot(trk.posEnuKm[0] - q1[0], trk.posEnuKm[1] - q1[1], trk.posEnuKm[2] - q1[2]);
+      REQUIRE(std::min(errP, errQ) < 0.1);
+    }
+    REQUIRE(partial.confirmedTracks().empty());
+  }
+
+  // 2) Astra R4-M4: Coplanar +/-20 m close mirrors (40 m apart) must confirm 0 tracks across 3, 4, 8 sites!
+  for (int nSites : {3, 4, 8}) {
+    std::vector<std::array<double, 3>> txs;
+    for (int j = 0; j < nSites; ++j)
+      txs.push_back({20.0 * std::cos(2.4 * j), 20.0 * std::sin(2.4 * j), 0.0});
+    const std::array<double, 3> pClose{3.0, 4.0, -0.020}, vZero{0.0, 0.0, 0.0};
+    CueTracker closeM;
+    closeM.config.receiverAltitudeKm = 1.5;
+    std::vector<CueTracker::SiteTrackObs> obs;
+    for (int j = 0; j < nSites; ++j) {
+      const auto h = CueTracker::projectState(pClose, vZero, txs[std::size_t(j)], 0.0);
+      obs.push_back({j, txs[std::size_t(j)], h.excessKm, h.rangeRateKmS, h.rangeAccelKmS2, "cm-" + std::to_string(j)});
+    }
+    closeM.update(1u, 0.5, obs);
+    closeM.update(2u, 0.5, obs);
+    REQUIRE(closeM.confirmedTracks().empty());
+  }
+
+  // 3) Verify exact recovered 3D positions for 2 fully observed targets at 16 sites (R4-M5)
+  {
+    std::vector<std::array<double, 3>> txs;
+    for (int j = 0; j < 16; ++j)
+      txs.push_back({20.0 * std::cos(2.4 * j), 20.0 * std::sin(2.4 * j), 0.1 * j});
+    const std::array<double, 3> p0{10.0, 12.0, 6.0}, q0{13.0, 8.0, 7.0}, vel{0.15, -0.05, 0.0};
+    const double dt = 0.5;
+    auto buildFull = [&](double t) {
+      const std::array<double, 3> pt{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2] + vel[2] * t};
+      const std::array<double, 3> qt{q0[0] + vel[0] * t, q0[1] + vel[1] * t, q0[2] + vel[2] * t};
+      std::vector<CueTracker::SiteTrackObs> obs;
+      for (int j = 0; j < 16; ++j) {
+        const auto hp = CueTracker::projectState(pt, vel, txs[std::size_t(j)], 0.0);
+        const auto hq = CueTracker::projectState(qt, vel, txs[std::size_t(j)], 0.0);
+        obs.push_back({j, txs[std::size_t(j)], hp.excessKm, hp.rangeRateKmS, hp.rangeAccelKmS2, "p-" + std::to_string(j)});
+        obs.push_back({j, txs[std::size_t(j)], hq.excessKm, hq.rangeRateKmS, hq.rangeAccelKmS2, "q-" + std::to_string(j)});
+      }
+      return obs;
+    };
+    CueTracker full16;
+    full16.update(1u, dt, buildFull(0.0));
+    full16.update(2u, dt, buildFull(dt));
+    const auto confirmed = full16.confirmedTracks();
+    REQUIRE(confirmed.size() == 2u);
+    const std::array<double, 3> p1{p0[0] + vel[0] * dt, p0[1] + vel[1] * dt, p0[2] + vel[2] * dt};
+    const std::array<double, 3> q1{q0[0] + vel[0] * dt, q0[1] + vel[1] * dt, q0[2] + vel[2] * dt};
+    bool matchedP = false, matchedQ = false;
+    for (const auto& trk : confirmed) {
+      if (std::hypot(trk.posEnuKm[0] - p1[0], trk.posEnuKm[1] - p1[1], trk.posEnuKm[2] - p1[2]) < 0.05) matchedP = true;
+      if (std::hypot(trk.posEnuKm[0] - q1[0], trk.posEnuKm[1] - q1[1], trk.posEnuKm[2] - q1[2]) < 0.05) matchedQ = true;
+    }
+    REQUIRE(matchedP);
+    REQUIRE(matchedQ);
+  }
+}

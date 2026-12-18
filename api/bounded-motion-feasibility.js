@@ -58,9 +58,9 @@ function ellipsoid(covariance) {
 // bounded speed and acceleration: if average speed over dt0 approaches vmax,
 // minimum possible velocity at the boundary limits how fast the object can
 // decelerate over dt1 (and symmetrically in reverse).
-function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-6) {
+function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-7) {
   const s0 = norm(v0), s1 = norm(v1);
-  const vLim = maxSpeed + tol * Math.max(1, maxSpeed);
+  const vLim = maxSpeed * (1 + tol);
   if (s0 > vLim || s1 > vLim) return false;
   const aTol = maxAccel * (1 + tol);
   // Exact scalar braking lower bound on vector average magnitude ||vbar_next|| allowing
@@ -70,7 +70,7 @@ function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-6) {
     const deficit = Math.max(0, maxSpeed - fast);
     const minExit = Math.max(0, maxSpeed - Math.sqrt(2 * aTol * dtFast * deficit));
     const minNextAvg = Math.max(0, minExit - .5 * aTol * dtSlow);
-    return slow + tol * Math.max(1, maxSpeed) >= minNextAvg;
+    return slow + tol * maxSpeed >= minNextAvg;
   };
   if (!checkScalar(s0, s1, dt0, dt1) || !checkScalar(s1, s0, dt1, dt0)) return false;
   // Exact acceleration-constrained minimum variance for zero-mean deviation with boundary value d (Astra H3):
@@ -96,7 +96,7 @@ function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-6) {
     return hi;
   };
   const r0 = boundaryRadius(s0, dt0), r1 = boundaryRadius(s1, dt1);
-  return norm(subtract(v1, v0)) <= r0 + r1 + tol * Math.max(1, maxSpeed);
+  return norm(subtract(v1, v0)) <= r0 + r1 + tol * maxSpeed;
 }
 
 // Exact overlapping triangular-kernel inequality for three consecutive secants (Astra #7):
@@ -149,6 +149,83 @@ function continuousSequenceFeasible(secants, dts, maxSpeed, maxAccel, tol = 1e-6
       lo = nextLo;
       hi = nextHi;
     }
+  }
+  // Exact 3D Euclidean bounded-acceleration convex-dual check (Astra R4-H4):
+  // For any dual weights w_0..w_{m-2} in R^3, sum(w_k . d_k) <= A * int ||sum w_k K_k(t)||_2 dt.
+  // Because the dual ratio is concave over w, projected gradient ascent certifies whether ANY
+  // continuous 3D acceleration with ||a(t)||_2 <= A exists for arbitrary vector turning sequences.
+  const mDiff = secants.length - 1;
+  const diffs = Array.from({length: mDiff}, (_, k) => subtract(secants[k + 1], secants[k]));
+  // 5-point Gauss-Legendre nodes/weights on [0, 1] (exact to < 1e-8 for piecewise smooth norms).
+  const GL_U = [0.04691007703066802, 0.23076534494715845, 0.5, 0.7692346550528415, 0.9530899229693319];
+  const GL_W = [0.11846344252809454, 0.23931433524968324, 0.28444444444444444, 0.23931433524968324, 0.11846344252809454];
+  const evalDual = W => {
+    let lhs = 0;
+    for (let k = 0; k < mDiff; k += 1)
+      lhs += W[k][0] * diffs[k][0] + W[k][1] * diffs[k][1] + W[k][2] * diffs[k][2];
+    let rhsInt = 0;
+    const gRhs = Array.from({length: mDiff}, () => [0, 0, 0]);
+    for (let j = 0; j < secants.length; j += 1) {
+      const dtJ = dts[j];
+      const wL = j > 0 ? W[j - 1] : null;
+      const wR = j < mDiff ? W[j] : null;
+      if (!wL && !wR) continue;
+      if (!wL) {
+        const nm = norm(wR);
+        rhsInt += 0.5 * dtJ * nm;
+        if (nm > 1e-15) {
+          const s = 0.5 * dtJ / nm;
+          gRhs[j][0] += s * wR[0]; gRhs[j][1] += s * wR[1]; gRhs[j][2] += s * wR[2];
+        }
+        continue;
+      }
+      if (!wR) {
+        const nm = norm(wL);
+        rhsInt += 0.5 * dtJ * nm;
+        if (nm > 1e-15) {
+          const s = 0.5 * dtJ / nm;
+          gRhs[j - 1][0] += s * wL[0]; gRhs[j - 1][1] += s * wL[1]; gRhs[j - 1][2] += s * wL[2];
+        }
+        continue;
+      }
+      for (let q = 0; q < 5; q += 1) {
+        const u = GL_U[q], v = 1 - u, wt = dtJ * GL_W[q];
+        const px = v * wL[0] + u * wR[0], py = v * wL[1] + u * wR[1], pz = v * wL[2] + u * wR[2];
+        const nm = Math.hypot(px, py, pz);
+        rhsInt += wt * nm;
+        if (nm > 1e-15) {
+          const inv = wt / nm;
+          gRhs[j - 1][0] += inv * v * px; gRhs[j - 1][1] += inv * v * py; gRhs[j - 1][2] += inv * v * pz;
+          gRhs[j][0] += inv * u * px; gRhs[j][1] += inv * u * py; gRhs[j][2] += inv * u * pz;
+        }
+      }
+    }
+    return {lhs, rhs: aTol * rhsInt, gRhs};
+  };
+  const seedsW = [
+    diffs.map(d => { const m = norm(d); return m > 1e-15 ? [d[0] / m, d[1] / m, d[2] / m] : [0, 0, 0]; }),
+    diffs.map(d => [...d])
+  ];
+  for (const initW of seedsW) {
+    let W = initW.map(w => [...w]);
+    const wNorm0 = Math.sqrt(W.reduce((s, w) => s + w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 0));
+    if (!(wNorm0 > 1e-15)) continue;
+    W = W.map(w => [w[0] / wNorm0, w[1] / wNorm0, w[2] / wNorm0]);
+    for (let iter = 0; iter < 24; iter += 1) {
+      const {lhs, rhs, gRhs} = evalDual(W);
+      if (lhs > rhs + eps) return false;
+      const step = 0.4 / (1 + 0.15 * iter);
+      const nextW = W.map((w, k) => [
+        w[0] + step * (diffs[k][0] - aTol * gRhs[k][0]),
+        w[1] + step * (diffs[k][1] - aTol * gRhs[k][1]),
+        w[2] + step * (diffs[k][2] - aTol * gRhs[k][2])
+      ]);
+      const wn = Math.sqrt(nextW.reduce((s, w) => s + w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 0));
+      if (!(wn > 1e-15)) break;
+      W = nextW.map(w => [w[0] / wn, w[1] / wn, w[2] / wn]);
+    }
+    const {lhs, rhs} = evalDual(W);
+    if (lhs > rhs + eps) return false;
   }
   return true;
 }
@@ -251,13 +328,13 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
     }
     const secants = intervals.map((dt, i) => subtract(pts[i + 1], pts[i]).map(x => x / dt));
     for (let i = 1; i < secants.length; i += 1) {
-      if (!continuousReachable(secants[i - 1], secants[i], intervals[i - 1], intervals[i], maxSpeedKmS, maxAccelerationKmS2, 1e-4))
+      if (!continuousReachable(secants[i - 1], secants[i], intervals[i - 1], intervals[i], maxSpeedKmS, maxAccelerationKmS2, 1e-7))
         return false;
       if (i >= 2 && !continuousTripleReachable(secants[i - 2], secants[i - 1], secants[i],
-          intervals[i - 2], intervals[i - 1], intervals[i], maxAccelerationKmS2, 1e-4))
+          intervals[i - 2], intervals[i - 1], intervals[i], maxAccelerationKmS2, 1e-7))
         return false;
     }
-    if (!continuousSequenceFeasible(secants, intervals, maxSpeedKmS, maxAccelerationKmS2, 1e-4)) return false;
+    if (!continuousSequenceFeasible(secants, intervals, maxSpeedKmS, maxAccelerationKmS2, 1e-7)) return false;
     return true;
   };
   const runSolver = (initialPoints, budget) => {
