@@ -1832,13 +1832,14 @@ function updateNetworkDisplayHistory(bundle, {project, model, fusedTracks = mode
   }
   bundle.fusedTracks = fusedTracks;
   bundle.trackPoints = bundle.fusedTracks.map(item => model.radarPoint(item, receiver));
-  const producerOrigin = result?.federation_source_node || 'local';
-  const active = new Set(bundle.fusedTracks.map(item => `${producerOrigin}:${item.track_key || item.id}`));
+  const trailKeyOf = item => result?.federation_source_node ?
+    `${result.federation_source_node}:${item.track_key || item.id}` :
+    (item.track_key || item.id);
+  const active = new Set(bundle.fusedTracks.map(trailKeyOf));
   if (result?.available !== true) fused.clear();
   for (const id of fused.keys()) if (!active.has(id)) fused.delete(id);
   bundle.fusedTracks.forEach((item, index) => {
-    const trailKey = `${producerOrigin}:${item.track_key || item.id}`;
-    if (bundle.trackPoints[index]) appendRadarTrail(fused, trailKey,
+    if (bundle.trackPoints[index]) appendRadarTrail(fused, trailKeyOf(item),
       {point: bundle.trackPoints[index], stamp: Number(item.measurement_timestamp ?? item.timestamp ?? result.timestamp)},
       {gap: 3, slack: .25, speed: .55, count: 20, replace: true});
   });
