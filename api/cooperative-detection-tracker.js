@@ -126,27 +126,53 @@ class CooperativeDetectionTracker {
     this.options.n = Math.max(this.options.m, Math.floor(Number(this.options.n) || DEFAULTS.n));
     this.options.deleteAfter = Math.max(1, Math.floor(Number(this.options.deleteAfter) || DEFAULTS.deleteAfter));
     this.tracks = new Map(); this.nextId = 1; this.lastSourceTimestamp = new Map();
-    this.geometryGroups = []; this.nextGeomId = 1;
+    this.lastGeometryTimestamp = new Map(); this.lastPublishedTimestamp = -Infinity;
+    this.geometryGroups = []; this.nextGeomId = 1; this.geomUseSeq = 0;
     this.lastResult = null; this.lastUpdateAt = null;
   }
 
   resolvePersistentCatalog(sources) {
-    // Persistent physical-geometry registry: matches incoming sources by physical coordinates +
-    // explicit IDs via compatibleGeometry against stored group representatives, preventing
-    // antimeridian/quantization ID flips (Subagent #9) and contradictory site_id reuse across
-    // updates (Astra #30).
+    // Persistent physical-geometry registry: every incoming member must satisfy
+    // compatibleGeometry against ALL recorded members of the group so an unlabelled
+    // midpoint cannot bridge incompatible sources or conflicting explicit site IDs
+    // (Astra #19 / Subagent #4).
     const output = new Map();
     const ordered = sources.filter(item => validLocation(item?.receiver) &&
       validLocation(item?.transmitter)).sort((a, b) => String(a.key || '').localeCompare(String(b.key || '')));
     for (const source of ordered) {
-      let group = this.geometryGroups.find(g => compatibleGeometry(g.representative, source, this.options.coLocationRadiusM));
+      let group = this.geometryGroups.find(g =>
+        g.members.every(member => compatibleGeometry(member, source, this.options.coLocationRadiusM)));
       if (!group) {
-        group = {id: `geometry-${this.nextGeomId++}`, representative: {
-          receiver: {...source.receiver}, transmitter: {...source.transmitter},
-          receiver_site_id: source.receiver_site_id, transmitter_site_id: source.transmitter_site_id}};
+        group = {id: `geometry-${this.nextGeomId++}`, members: [], memberSigs: new Set(), lastUsedAt: 0};
         this.geometryGroups.push(group);
       }
+      group.lastUsedAt = ++this.geomUseSeq;
+      const sig = JSON.stringify([
+        Math.round(Number(source.receiver.latitude) * 1e6),
+        Math.round(Number(source.receiver.longitude) * 1e6),
+        Math.round(Number(source.receiver.altitude)),
+        Math.round(Number(source.transmitter.latitude) * 1e6),
+        Math.round(Number(source.transmitter.longitude) * 1e6),
+        Math.round(Number(source.transmitter.altitude)),
+        source.receiver_site_id || null,
+        source.transmitter_site_id || null
+      ]);
+      if (!group.memberSigs.has(sig) && group.members.length < 32) {
+        group.memberSigs.add(sig);
+        group.members.push({
+          receiver: {...source.receiver}, transmitter: {...source.transmitter},
+          receiver_site_id: source.receiver_site_id, transmitter_site_id: source.transmitter_site_id
+        });
+      }
       output.set(source.key, group.id);
+    }
+    const MAX_GEOM_GROUPS = 256;
+    if (this.geometryGroups.length > MAX_GEOM_GROUPS) {
+      const activeGeoms = new Set([...this.tracks.values()].map(t => t.geometry));
+      this.geometryGroups.sort((a, b) =>
+        Number(activeGeoms.has(b.id)) - Number(activeGeoms.has(a.id)) ||
+        (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+      this.geometryGroups.length = MAX_GEOM_GROUPS;
     }
     return output;
   }
@@ -159,10 +185,22 @@ class CooperativeDetectionTracker {
       const source = sourceByKey.get(entry?.source);
       const frame = normalizeFrame(source, entry?.frame, this.options);
       if (!frame || frame.timestamp <= (this.lastSourceTimestamp.get(source.key) ?? -Infinity)) continue;
+      const geom = catalog.get(source.key);
+      // Enforce monotonic event time per geometry (Astra #21).
+      if (geom && frame.timestamp < (this.lastGeometryTimestamp.get(geom) ?? -Infinity)) continue;
       this.lastSourceTimestamp.set(source.key, frame.timestamp); normalized.push(frame);
     }
     if (!normalized.length) return this.snapshot(receivedAt);
     const timestamp = Math.max(...normalized.map(item => item.timestamp));
+    for (const frame of normalized) {
+      const geom = catalog.get(frame.source.key);
+      if (geom) {
+        const prev = this.lastGeometryTimestamp.get(geom) ?? -Infinity;
+        if (frame.timestamp > prev) this.lastGeometryTimestamp.set(geom, frame.timestamp);
+      }
+    }
+    const publishedTimestamp = Math.max(timestamp, this.lastPublishedTimestamp);
+    this.lastPublishedTimestamp = publishedTimestamp;
     const observations = [];
     for (const frame of normalized) {
       const geometry = catalog.get(frame.source.key);
@@ -263,12 +301,16 @@ class CooperativeDetectionTracker {
         track.nodeHistory = track.nodeHistory.slice(-this.options.n);
         track.contributors = observation.contributors.map(item => item.provenance);
       }
-      const nodes = new Set(track.nodeHistory.flat());
-      if (track.hits.filter(Boolean).length >= this.options.m && nodes.size >= 2) {
+      // Require two unexpired independently observed nodes for BOTH initial confirmation
+      // and continuing qualification (Astra #20).
+      const recentNodes = recentDistinctNodes(track, timestamp);
+      if (track.hits.filter(Boolean).length >= this.options.m && recentNodes >= 2) {
         track.confirmed = true;
-        track.qualificationNodes = [...new Set([...(track.qualificationNodes || []), ...nodes])].sort();
-      } else if (recentDistinctNodes(track, timestamp) < 2) {
-        // Corroboration expires strictly at maximumCoastSeconds after second-newest node's actual observation (Astra #32).
+        const liveNodes = [...(track.nodeLastSeen?.entries() || [])]
+          .filter(([, seenAt]) => (timestamp - seenAt) / 1000 <= this.options.maximumCoastSeconds)
+          .map(([node]) => node);
+        track.qualificationNodes = [...new Set([...(track.qualificationNodes || []), ...liveNodes])].sort();
+      } else if (recentNodes < 2) {
         track.confirmed = false;
       }
     };
@@ -279,9 +321,9 @@ class CooperativeDetectionTracker {
     const updatedGeometries = new Set(normalized.map(f => catalog.get(f.source.key)).filter(Boolean));
     for (const track of this.tracks.values()) if (!usedTracks.has(track.id)) {
       const lastCpi = track.lastCpiTimestamp ?? track.timestamp;
-      // Deduplicate misses within one CPI and don't charge unrelated geometry frames (Astra #31 / Subagent #14).
+      // Charge misses ONLY when the track's own geometry had an observation opportunity (Astra #21).
+      if (!updatedGeometries.has(track.geometry)) continue;
       if ((timestamp - lastCpi) < sameCpiWindowMs) continue;
-      if (!updatedGeometries.has(track.geometry) && (timestamp - lastCpi) < cpiMs) continue;
       track.lastCpiTimestamp = timestamp;
       track.lastMissTimestamp = timestamp;
       track.hits.push(false); track.nodeHistory.push([]); track.hits = track.hits.slice(-this.options.n);
@@ -321,7 +363,7 @@ class CooperativeDetectionTracker {
     const tracks = allTracks.slice(0, this.options.maximumPublishedTracks);
     const operational = allTracks.some(track => track.state === 'COOPERATIVE_ACTIVE');
     this.lastResult = {schema: 'vectorwarp-cooperative-detection-tracks-v1', available: true,
-      timestamp, definition: 'Same-geometry detections from local VectorWarp nodes tracked in canonical excess-path and bistatic-range-rate coordinates.',
+      timestamp: publishedTimestamp, definition: 'Same-geometry detections from local VectorWarp nodes tracked in canonical excess-path and bistatic-range-rate coordinates.',
       operational_track_claim: operational, aircraft_claim: false,
       geometry_policy: {receiver_colocation_radius_m: this.options.coLocationRadiusM,
         transmitter_colocation_radius_m: this.options.coLocationRadiusM,

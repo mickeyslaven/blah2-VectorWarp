@@ -63,28 +63,45 @@ function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-6) {
   const vLim = maxSpeed + tol * Math.max(1, maxSpeed);
   if (s0 > vLim || s1 > vLim) return false;
   const aTol = maxAccel * (1 + tol);
-  // Exact scalar minimum-exit braking bound: cruising at V then braking at -A gives
-  // v_exit_min = V - sqrt(2 * A * T * (V - s)) (fixes Astra #12 / Subagent #4).
+  // Exact scalar braking lower bound on vector average magnitude ||vbar_next|| allowing
+  // signed deceleration through zero (fixes Astra #8 / Subagent #3).
   const checkScalar = (fast, slow, dtFast, dtSlow) => {
     if (fast <= maxSpeed - .5 * aTol * dtFast) return true;
     const deficit = Math.max(0, maxSpeed - fast);
     const minExit = Math.max(0, maxSpeed - Math.sqrt(2 * aTol * dtFast * deficit));
-    const minNextAvg = minExit >= aTol * dtSlow ?
-      minExit - .5 * aTol * dtSlow :
-      (minExit * minExit) / Math.max(1e-12, 2 * aTol * dtSlow);
+    const minNextAvg = Math.max(0, minExit - .5 * aTol * dtSlow);
     return slow + tol * Math.max(1, maxSpeed) >= minNextAvg;
   };
   if (!checkScalar(s0, s1, dt0, dt1) || !checkScalar(s1, s0, dt1, dt0)) return false;
-  // Exact 3D vector boundary-velocity ball intersection (fixes Astra #13):
-  // Since E[||v(t) - vbar||^2] <= V^2 - ||vbar||^2 and ||v(t) - vbar|| >= max(0, delta - A*(T-t)),
-  // integrating over [0, T] gives delta <= min(0.5*A*T, (3*A*T*max(0, V^2 - ||vbar||^2))^(1/3)).
+  // Exact zero-mean + Cauchy-Schwarz variance lower bound for boundary velocity deviation d (Astra #6):
+  // Var(v) >= d^3 / (3 * A * T) + d^4 / (4 * A^2 * T * (T - d / A)) <= V^2 - ||vbar||^2.
   const boundaryRadius = (s, dt) => {
     const varBound = Math.max(0, vLim * vLim - s * s);
-    const rSat = Math.cbrt(3 * aTol * dt * varBound);
-    return Math.min(.5 * aTol * dt, rSat);
+    const hiMax = .5 * aTol * dt;
+    const minVar = d => {
+      if (d <= 0) return 0;
+      const rem = dt - d / aTol;
+      if (rem <= 1e-12) return Infinity;
+      return (d * d * d) / (3 * aTol * dt) + (d * d * d * d) / (4 * aTol * aTol * dt * rem);
+    };
+    if (minVar(hiMax) <= varBound) return hiMax;
+    let lo = 0, hi = hiMax;
+    for (let it = 0; it < 24; it += 1) {
+      const mid = .5 * (lo + hi);
+      if (minVar(mid) <= varBound) lo = mid; else hi = mid;
+    }
+    return hi;
   };
   const r0 = boundaryRadius(s0, dt0), r1 = boundaryRadius(s1, dt1);
   return norm(subtract(v1, v0)) <= r0 + r1 + tol * Math.max(1, maxSpeed);
+}
+
+// Exact overlapping triangular-kernel inequality for three consecutive secants (Astra #7):
+// ||v2 - 2*v1 + v0|| <= 0.5 * A * (dt0 + dt1 + dt2) (gives 1.5*A*T for equal intervals).
+function continuousTripleReachable(v0, v1, v2, dt0, dt1, dt2, maxAccel, tol = 1e-6) {
+  const aTol = maxAccel * (1 + tol);
+  const diff = [v2[0] - 2 * v1[0] + v0[0], v2[1] - 2 * v1[1] + v0[1], v2[2] - 2 * v1[2] + v0[2]];
+  return norm(diff) <= .5 * aTol * (dt0 + dt1 + dt2) + tol * aTol * (dt0 + dt1 + dt2);
 }
 
 // Weighted linear-trend warm start inside the covariance ellipsoids avoids the
@@ -188,6 +205,11 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
       const v1 = subtract(pts[i + 1], pts[i]).map(x => x / intervals[i]);
       if (!continuousReachable(v0, v1, intervals[i - 1], intervals[i], maxSpeedKmS, maxAccelerationKmS2, 1e-4))
         return false;
+      if (i >= 2) {
+        const vPrev = subtract(pts[i - 1], pts[i - 2]).map(x => x / intervals[i - 2]);
+        if (!continuousTripleReachable(vPrev, v0, v1, intervals[i - 2], intervals[i - 1], intervals[i], maxAccelerationKmS2, 1e-4))
+          return false;
+      }
     }
     return true;
   };
@@ -248,4 +270,4 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
     velocity, speedKmS: norm(velocity)};
 }
 
-module.exports = {ellipsoid, boundedMotionTrajectory, continuousReachable};
+module.exports = {ellipsoid, boundedMotionTrajectory, continuousReachable, continuousTripleReachable};

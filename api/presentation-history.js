@@ -104,6 +104,8 @@ class IlluminatorFrameHistory {
     const retainedMap = frame.presentation_frame?.map_json;
     const retainedBytes = retainedMap && retainedMap !== frame.map_json ? Buffer.byteLength(retainedMap) : 0;
     const accountedBytes = bytes + retainedBytes;
+    // Register capture epoch order at accepted ingestion time (Astra #22 / Subagent #5).
+    this.extractPosition(frame, true);
     const lane = this.frames.get(frame.id) || [];
     const duplicate = lane.findIndex(item => item.frame.timestamp === frame.timestamp &&
       item.frame.first_input_sample === frame.first_input_sample &&
@@ -129,51 +131,74 @@ class IlluminatorFrameHistory {
     this.frames.clear(); this.bytes = 0; this.sequence = 0;
     this.epochOrder.clear(); this.epochCounter = 0; this.highWaterCohort = null;
   }
-  latestCohort(ids, {allowPartialWhenLagged = false, minLanes = null} = {}) {
-    const requested = [...new Set((ids || []).map(String))];
-    if (requested.length < 2) return null;
-    const extractPosition = frame => {
-      const lineage = frame?.input_lineage || frame?.tracks?.input_lineage;
-      if (lineage?.available === true &&
-          typeof lineage.captureEpochExact === 'string' && /^\d+$/.test(lineage.captureEpochExact) &&
+  extractPosition(frame, registerEpoch = false) {
+    const lineage = frame?.input_lineage || frame?.tracks?.input_lineage;
+    if (lineage?.available === true) {
+      if (typeof lineage.captureEpochExact === 'string' && /^\d+$/.test(lineage.captureEpochExact) &&
           typeof lineage.firstInputSampleExact === 'string' && /^\d+$/.test(lineage.firstInputSampleExact) &&
           typeof lineage.endInputSampleExact === 'string' && /^\d+$/.test(lineage.endInputSampleExact)) {
         const epochStr = lineage.captureEpochExact;
         const first = BigInt(lineage.firstInputSampleExact);
         const end = BigInt(lineage.endInputSampleExact);
         if (end > first) {
-          if (!this.epochOrder.has(epochStr)) this.epochOrder.set(epochStr, ++this.epochCounter);
-          return {epochStr, epochRank: this.epochOrder.get(epochStr), first, end, key: `${epochStr}:${first}:${end}`};
+          if (registerEpoch && !this.epochOrder.has(epochStr))
+            this.epochOrder.set(epochStr, ++this.epochCounter);
+          const epochRank = this.epochOrder.get(epochStr) ?? 0;
+          return {epochStr, epochRank, first, end, key: `${epochStr}:${first}:${end}`};
         }
       }
-      if (frame.capture_sample_position_available === true &&
-          Number.isSafeInteger(frame.capture_epoch) && frame.capture_epoch >= 0 &&
-          Number.isSafeInteger(frame.capture_first_input_sample) && frame.capture_first_input_sample >= 0 &&
-          Number.isSafeInteger(frame.capture_end_input_sample) &&
-          frame.capture_end_input_sample > frame.capture_first_input_sample) {
-        const epochStr = String(frame.capture_epoch);
-        const first = BigInt(frame.capture_first_input_sample);
-        const end = BigInt(frame.capture_end_input_sample);
-        if (!this.epochOrder.has(epochStr)) this.epochOrder.set(epochStr, ++this.epochCounter);
-        return {epochStr, epochRank: this.epochOrder.get(epochStr), first, end, key: `${epochStr}:${first}:${end}`};
-      }
       return null;
-    };
-    // Order epochs by accepted generation rank (Astra #21) and numerically by sample position within an epoch.
+    }
+    if (frame?.capture_sample_position_available === true &&
+        Number.isSafeInteger(frame.capture_epoch) && frame.capture_epoch >= 0 &&
+        Number.isSafeInteger(frame.capture_first_input_sample) && frame.capture_first_input_sample >= 0 &&
+        Number.isSafeInteger(frame.capture_end_input_sample) &&
+        frame.capture_end_input_sample > frame.capture_first_input_sample) {
+      const epochStr = String(frame.capture_epoch);
+      const first = BigInt(frame.capture_first_input_sample);
+      const end = BigInt(frame.capture_end_input_sample);
+      if (registerEpoch && !this.epochOrder.has(epochStr))
+        this.epochOrder.set(epochStr, ++this.epochCounter);
+      const epochRank = this.epochOrder.get(epochStr) ?? 0;
+      return {epochStr, epochRank, first, end, key: `${epochStr}:${first}:${end}`};
+    }
+    return null;
+  }
+  latestCohort(ids, {allowPartialWhenLagged = false, minLanes = null} = {}) {
+    const requested = [...new Set((ids || []).map(String))];
+    if (requested.length < 2) return null;
+    // Order epochs by accepted ingestion rank (Astra #21/#22) and numerically by sample position.
     const cmpPos = (a, b) => a.epochRank !== b.epochRank ? (a.epochRank > b.epochRank ? -1 : 1) :
       a.end !== b.end ? (a.end > b.end ? -1 : 1) :
       a.first !== b.first ? (a.first > b.first ? -1 : 1) : 0;
     const laneMaps = requested.map(id => {
       const map = new Map();
       for (const item of this.frames.get(id) || []) {
-        const pos = extractPosition(item.frame);
+        const pos = this.extractPosition(item.frame, true);
         if (pos) map.set(pos.key, {item, pos});
       }
       return map;
     });
     const activeLaneCount = laneMaps.filter(m => m.size > 0).length;
+    // Compute partial availability from progressing/fresh lanes (within 1 interval of the
+    // leading edge in the current epoch) so a permanently stopped lane does not wedge the
+    // surviving lanes forever (Astra #22).
+    const allPosMap = new Map();
+    for (const m of laneMaps) for (const [k, v] of m) if (!allPosMap.has(k)) allPosMap.set(k, v.pos);
+    const allPos = [...allPosMap.values()].sort(cmpPos);
+    const posIndex = new Map(allPos.map((p, i) => [p.key, i]));
+    const leadEpoch = allPos.length ? allPos[0].epochRank : null;
+    let freshLaneCount = 0;
+    for (const m of laneMaps) {
+      if (!m.size) continue;
+      let newest = null;
+      for (const v of m.values()) if (!newest || cmpPos(v.pos, newest) < 0) newest = v.pos;
+      if (newest && newest.epochRank === leadEpoch && (posIndex.get(newest.key) ?? Infinity) < 2)
+        freshLaneCount += 1;
+    }
+    const effectiveActiveLanes = freshLaneCount >= 2 ? freshLaneCount : activeLaneCount;
     const requiredPartial = minLanes !== null ? Math.max(2, minLanes) :
-      Math.max(2, Math.min(3, activeLaneCount));
+      Math.max(2, Math.min(3, effectiveActiveLanes));
     const fullAvailable = activeLaneCount === requested.length;
     let chosenPos = null, chosenFrames = null;
     if (fullAvailable) {

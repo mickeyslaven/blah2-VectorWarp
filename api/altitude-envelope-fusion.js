@@ -312,10 +312,28 @@ class EnvelopePersistence {
         return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km)<=
           candidate.position_envelope.horizontal_radius_km+prior.position_envelope.horizontal_radius_km+this.maxSpeedKmS*dt;
       }) : [];
-      const supporting=matches.length===1 ? matches[0].supporting_cpis+1 : 1;
-      const supported=eligible && supporting>=this.required;
+      const seqSetOf = c => {
+        const out = new Set();
+        for (const m of c.contributors || []) {
+          const ev = m.measurement_evidence;
+          const raw = Array.isArray(ev?.support_sequences_exact) && ev.support_sequences_exact.length ? ev.support_sequences_exact :
+            (Array.isArray(ev?.sequences) && ev.sequences.length ? ev.sequences : null);
+          if (!raw) continue;
+          const ep = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? '';
+          for (const s of raw) out.add(`${m.illuminator}:${ep}:${String(s)}`);
+        }
+        return out;
+      };
+      const curSeqs = seqSetOf(candidate);
+      const priorSeqs = matches.length === 1 ? (matches[0]._consumedSeqs || new Set()) : new Set();
+      const repeatedEvidence = curSeqs.size > 0 && [...curSeqs].every(s => priorSeqs.has(s));
+      const mergedSeqs = new Set([...priorSeqs, ...curSeqs]);
+      const supporting = matches.length === 1 ?
+        (repeatedEvidence ? matches[0].supporting_cpis : matches[0].supporting_cpis + 1) : 1;
+      const supported = eligible && !repeatedEvidence && supporting >= this.required;
       return {...candidate,id:matches.length===1?matches[0].id:`E${String(this.nextId++).padStart(4,'0')}`,
         timestamp,state:supported?'ENVELOPE_SUPPORTED':'ENVELOPE_CANDIDATE',supporting_cpis:supporting,
+        _consumedSeqs: mergedSeqs,
         temporal_support:{causal:true,independent_cpi_votes:supporting,required_cpis:this.required,
           branch_resolved:false,unique_predecessor:matches.length===1,
           method:'range-rate-consistency-and-conservative-maximum-speed-envelope',
@@ -327,7 +345,7 @@ class EnvelopePersistence {
     for (const c of next) if (counts.get(c.id)>1) { c.id=`E${String(this.nextId++).padStart(4,'0')}`;
       c.supporting_cpis=1;c.state='ENVELOPE_CANDIDATE';c.temporal_support.independent_cpi_votes=1;
       c.temporal_support.unique_predecessor=false; }
-    this.previous=eligible?next:[];this.timestamp=timestamp;return next;
+    this.previous=eligible?next:[];this.timestamp=timestamp;return next.map(({_consumedSeqs,...rest})=>rest);
   }
 }
 

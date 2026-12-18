@@ -13,7 +13,8 @@ const {selectFusedTrackerSnapshot} = require("./node-federation");
 const {channelObservation} = require("./radar-observation-bundle");
 const {IlluminatorFrameHistory} = require("./presentation-history");
 const {
-  independentCfarSumThreshold, independentCfarSumSurvival, sidakCalibratedPfa, CoherentMultisiteFuser
+  independentCfarSumThreshold, independentCfarSumSurvival, sidakCalibratedPfa,
+  CoherentMultisiteFuser, buildCoherentCandidatesBundle
 } = require("./coherent-multisite-fuser");
 const {
   compatibleGeometry, CooperativeDetectionTracker
@@ -122,14 +123,22 @@ test("F04/F06/Astra#1,#2,#9,#33: verified negative-discriminant fallback, seed-l
   const cfg4 = {location: {rx: RX}, process: {multi_illuminator: {enabled: true, illuminators: defs4}}};
   const tgt2 = geographicPoint3d(RX, [15, 10, 6]);
   const frames2 = makeCohort(defs4, [{point: tgt2}]);
-  frames2[0].tracks.data = [];
-  frames2[1].tracks.data = [];
+  // Keep TX1 & TX2 active on a disjoint far-away target so groups.length === 4 and TX3+TX4
+  // genuinely exercise pairGroups[siteIndex] indexing without borrowing TX1/TX2 corroboration.
+  const farTgt = geographicPoint3d(RX, [-55, -50, 9]);
+  const farFrames = makeCohort(defs4.slice(0, 2), [{point: farTgt}]);
+  frames2[0].tracks.data = farFrames[0].tracks.data;
+  frames2[1].tracks.data = farFrames[1].tracks.data;
   const envRes = fuseTrackCohort(frames2, cfg4);
-  assert.ok(envRes.position_candidates.length >= 1);
-  for (const cand of envRes.position_candidates) {
-    const corrIds = new Set(cand.corroborating_contributors.map(c => c.illuminator));
+  const tx34Cands = envRes.position_candidates.filter(cand => {
+    const ids = new Set((cand.contributors || []).map(c => c.illuminator));
+    return ids.has("TX3") && ids.has("TX4");
+  });
+  assert.ok(tx34Cands.length >= 1, "Astra #33: TX3+TX4 pair must produce an envelope candidate");
+  for (const cand of tx34Cands) {
+    const corrIds = new Set((cand.corroborating_contributors || []).map(c => c.illuminator));
     assert.ok(!corrIds.has("TX1") && !corrIds.has("TX2"),
-      "Astra #33: TX3+TX4 envelope must never borrow corroboration from TX1/TX2");
+      "Astra #33: TX3+TX4 envelope must never borrow corroboration from unrelated TX1/TX2");
   }
 });
 
@@ -360,4 +369,337 @@ test("Astra#11,#34/Subagent#2,#16: global min-cost bipartite ADS-B matching and 
   assert.equal(mapped.find(a => a.id === "radar:F0002").radar_track_id, "F0002", "Subagent #16: bounded coast sets radar_track_id");
   assert.equal(mapped.find(a => a.id === "radar:F0003").radar_track_id, "F0003", "Subagent #16: horizontal-only sets radar_track_id");
   assert.equal(mapped.find(a => a.id === "radar:F0003").geom_rate, null, "Astra #5 / Subagent #7: horizontal-only geom_rate must be null");
+});
+
+
+test("Round3/Astra#1-#11: Doppler reversal, duplicate expiry, depth-4 sliding, 5ch LM dedup, envelope bisection, motion bounds, updateConfig, exact lineage, 16ch fast-path", () => {
+  const defs3 = MULTI_TX.slice(0, 3);
+  const statPt = geographicPoint3d(RX, [10, 12, 6]);
+
+  // Astra #1: alternating +0.22 / -0.22 km/s velocity reversal must NOT confirm
+  for (const cpi of [0.25, 0.5, 1.0, 2.0]) {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi}, multi_illuminator: {enabled: true, illuminators: defs3}, tracker: {initiate: {M: 3, N: 6}, delete: 3}}
+    });
+    let res;
+    for (let i = 0; i < 4; i += 1) {
+      const sign = i % 2 === 0 ? 1 : -1;
+      res = fuser.update(makeCohort(defs3, [{point: statPt, vel: [sign * 0.22, sign * 0.22, 0]}], i, RX, 1, cpi));
+    }
+    assert.equal(res.tracks.filter(t => t.state === "FUSED_ACTIVE").length, 0,
+      `Astra #1: alternating Doppler reversal at CPI=${cpi}s must not confirm`);
+  }
+
+  // Astra #2: repeated evidence after confirmation must age and expire track (not sustain forever)
+  {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}, tracker: {initiate: {M: 3, N: 6}, delete: 3}}
+    });
+    let res;
+    for (let i = 0; i < 3; i += 1) {
+      res = fuser.update(makeCohort(defs3, [{
+        point: statPt, vel: [0, 0, 0],
+        measurementEvidence: {epoch_exact: "1", support_sequences_exact: [String(i + 1)]}
+      }], i, RX, 1, 0.5));
+    }
+    assert.equal(res.tracks.filter(t => t.state === "FUSED_ACTIVE").length, 1);
+    for (let i = 3; i < 12; i += 1) {
+      res = fuser.update(makeCohort(defs3, [{
+        point: statPt, vel: [0, 0, 0],
+        measurementEvidence: {epoch_exact: "1", support_sequences_exact: ["3"]}
+      }], i, RX, 1, 0.5));
+    }
+    assert.equal(res.tracks.length, 0, "Astra #2: 9 repeated sequences must age out and delete active track");
+  }
+
+  // Subagent #2: depth-4 sliding support_sequences_exact ([4..1], [5..2], ..., [12..9]) MUST confirm
+  {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}, tracker: {initiate: {M: 3, N: 6}, delete: 3}}
+    });
+    let res;
+    for (let i = 0; i < 9; i += 1) {
+      const seqs = [String(i + 4), String(i + 3), String(i + 2), String(i + 1)];
+      res = fuser.update(makeCohort(defs3, [{
+        point: statPt, vel: [0, 0, 0],
+        measurementEvidence: {epoch_exact: "1", support_sequences_exact: seqs}
+      }], i, RX, 1, 0.5));
+    }
+    assert.equal(res.tracks.filter(t => t.state === "FUSED_ACTIVE").length, 1,
+      "Subagent #2: depth-4 sliding native sequences must confirm once 3 disjoint windows elapse");
+  }
+
+  // Astra #4: 5-transmitter numerical LM self-competition must consolidate and qualify
+  {
+    const tx9 = {id: "TX9", enabled: true, frequency_hz: 563e6, output_sample_rate_hz: 6.144e6,
+      transmitter: geographicPoint3d(RX, [20, 0, 0.25])};
+    const tx13 = {id: "TX13", enabled: true, frequency_hz: 569e6, output_sample_rate_hz: 6.144e6,
+      transmitter: geographicPoint3d(RX, [20 * Math.cos(3), 20 * Math.sin(3), 0.25])};
+    const defs5 = [MULTI_TX[2], MULTI_TX[3], MULTI_TX[4], tx9, tx13];
+    const cfg5 = {location: {rx: RX}, process: {multi_illuminator: {enabled: true, illuminators: defs5}}};
+    const res5 = fuseTrackCohort(makeCohort(defs5, [{point: statPt}]), cfg5);
+    assert.equal(res5.operational_localization, true,
+      "Astra #4: 5-tx equivalent LM minima must consolidate instead of self-competing");
+    assert.equal(res5.hypotheses.filter(h => h.resolved).length, 1);
+  }
+
+  // Astra #5: horizontal profiling must NOT certify an underestimated envelope exceeding 2.0 km
+  {
+    const defs4 = MULTI_TX.slice(0, 4);
+    const cfg4 = {location: {rx: RX}, process: {multi_illuminator: {enabled: true, illuminators: defs4}}};
+    const edgePt = geographicPoint3d(RX, [-42.056, -37.334, 1.494]);
+    const res = fuseTrackCohort(makeCohort(defs4, [{point: edgePt}]), cfg4);
+    for (const h of res.hypotheses) {
+      if (h.horizontal_qualified) {
+        assert.ok(h.horizontal_profile_radius_km <= 2.0,
+          "Astra #5: qualified horizontal hypothesis must have conservative profile radius <= 2.0 km");
+      }
+    }
+    const nonResolved = res.hypotheses.filter(h => !h.resolved);
+    assert.equal(nonResolved.filter(h => h.horizontal_qualified).length, 0,
+      "Astra #5: [-42.056,-37.334,1.494] exceeds 2.0 km true profile radius and must not certify horizontally");
+  }
+
+  // Astra #6, #7, #8 / Subagent #3: Cauchy-Schwarz turn, 3-interval kernel, and valid direction reversal
+  {
+    const s = 0.4498;
+    const v0 = [s, 0, 0];
+    const v1 = [s * Math.cos(0.154), s * Math.sin(0.154), 0];
+    assert.equal(continuousReachable(v0, v1, 1, 1, 0.45, 0.08), false,
+      "Astra #6: impossible high-speed turn must be rejected by Cauchy-Schwarz compensating-mean bound");
+    const osc = boundedMotionTrajectory([
+      {center: [0, 0, 5], timestamp: 0, covariance: [[1e-10,0,0],[0,1e-10,0],[0,0,1e-10]]},
+      {center: [0.037, 0, 5], timestamp: 1000, covariance: [[1e-10,0,0],[0,1e-10,0],[0,0,1e-10]]},
+      {center: [0, 0, 5], timestamp: 2000, covariance: [[1e-10,0,0],[0,1e-10,0],[0,0,1e-10]]},
+      {center: [0.037, 0, 5], timestamp: 3000, covariance: [[1e-10,0,0],[0,1e-10,0],[0,0,1e-10]]}
+    ], {maxSpeedKmS: 0.45, maxAccelerationKmS2: 0.08});
+    assert.equal(osc, null, "Astra #7: globally impossible [0, 0.037, 0, 0.037] oscillation rejected");
+    assert.equal(continuousReachable([0.1, 0, 0], [0.02, 0, 0], 0.5, 2, 0.1, 0.08), true,
+      "Astra #8 / Subagent #3: valid deceleration through zero to negative final velocity must be accepted");
+  }
+
+  // Astra #9: updateConfig refreshes dependent trackers and resets when existing transmitter moves
+  {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}, tracker: {initiate: {M: 3, N: 6}}}
+    });
+    for (let i = 0; i < 3; i += 1) fuser.update(makeCohort(defs3, [{point: statPt}], i));
+    assert.equal(fuser.snapshot().tracks.filter(t => t.state === "FUSED_ACTIVE").length, 1);
+    const movedDefs = defs3.map((d, i) => i === 0 ?
+      {...d, transmitter: {...d.transmitter, latitude: d.transmitter.latitude + 1.0}} : d);
+    fuser.updateConfig({
+      location: {rx: RX},
+      process: {data: {cpi: 2.0}, multi_illuminator: {enabled: true, illuminators: movedDefs}, tracker: {initiate: {M: 6, N: 8}}}
+    });
+    assert.equal(fuser.m, 6);
+    assert.equal(fuser.crossFrequencySupport.m, 6);
+    assert.equal(fuser.envelopePersistence.required, 6);
+    assert.equal(fuser.envelopePersistence.cpiSeconds, 2.0);
+    assert.equal(fuser.snapshot(), null, "Astra #9: moving an existing transmitter must reset stale active tracks");
+  }
+
+  // Astra #10: identical input_lineage exact identity must NOT confirm even if compatibility fields advance
+  {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs3}, tracker: {initiate: {M: 3, N: 6}}}
+    });
+    let res;
+    for (let i = 0; i < 3; i += 1) {
+      const cohort = makeCohort(defs3, [{point: statPt}], i).map(f => ({
+        ...f,
+        input_lineage: {available: true, captureEpochExact: "1", firstInputSampleExact: "1000", endInputSampleExact: "2000"}
+      }));
+      res = fuser.update(cohort);
+    }
+    assert.equal((res.tracks || []).filter(t => t.state === "FUSED_ACTIVE").length, 0,
+      "Astra #10: identical exact input_lineage must not advance confirmation when legacy fields advance");
+  }
+});
+
+test("Round3/Astra#3,#12-#17,#19-#24: replay isolation, outlier cohort, coherent reset/equal-time/truncation/eligibility/CFAR, cooperative registry/expiry/misses, history stall, display eligibility", () => {
+  const target = geographicPoint3d(RX, [10, 12, 6]);
+
+  // Astra #12: 1 advancing timing outlier 1,500 ms ahead must NOT wipe 3 mutually aligned healthy sources
+  {
+    const cfg = {location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: []}}};
+    const fed = new FederatedGeographicFusion(cfg, {maximumSkewMs: 1250});
+    const mkCh = (node, def, ts) => {
+      const dKm = excessPath3d(localPoint3d(RX, target), localPoint3d(RX, def.transmitter));
+      return {
+        source_key: `${node}:${def.id}`, node_id: node, receiver: RX, transmitter: def.transmitter,
+        frequency_hz: def.frequency_hz, delay_reference_sample_rate_hz: def.output_sample_rate_hz,
+        cpi_seconds: 0.5, timestamp: ts,
+        measurement_time: {basis: "producer-bounded-event-time", uncertainty_ms: 5},
+        altitude_datum: "WGS84-ellipsoid", delay_units: "bins-at-delay-reference-sample-rate", doppler_units: "hz-positive-closing",
+        lineage: {epoch: "1", first_sample: "1000", end_sample: "2000"},
+        tracks: {timestamp: ts, data: [{id: `${def.id}-t0`, state: "ACTIVE",
+          delay: dKm / (C / def.output_sample_rate_hz), doppler: 0, measured: true, source: "radar"}]}
+      };
+    };
+    const res = fed.update([
+      {schema: "vectorwarp-radar-observation-bundle-v1", node_id: "n1", server_session_id: "s1", config_revision: "r1",
+        generated_at: 100000, federation_transport: {request_started_at: 99998, received_at: 100000},
+        channels: [mkCh("n1", MULTI_TX[0], 100000), mkCh("n1", MULTI_TX[1], 100000), mkCh("n1", MULTI_TX[2], 100000)]},
+      {schema: "vectorwarp-radar-observation-bundle-v1", node_id: "n2", server_session_id: "s2", config_revision: "r1",
+        generated_at: 101500, federation_transport: {request_started_at: 101498, received_at: 101500},
+        channels: [mkCh("n2", MULTI_TX[3], 101500)]}
+    ], 101500);
+    assert.equal(res.available, true, "Astra #12: 3 aligned channels must survive 1 timing outlier 1,500 ms ahead");
+    assert.equal(res.hypotheses.filter(h => h.resolved).length, 1);
+  }
+
+  // Astra #22 / Subagent #5: stalled lane C drops requiredPartial 3->2 and ingestion-order epoch ranking works
+  {
+    const hist = new IlluminatorFrameHistory({maxFramesPerIlluminator: 8});
+    const mkF = (id, epoch, first, end) => ({
+      id, timestamp: 100000 + end,
+      capture_sample_position_available: true, capture_epoch: epoch,
+      capture_first_input_sample: first, capture_end_input_sample: end
+    });
+    for (const id of ["a", "b", "c"]) hist.add(mkF(id, 1, 0, 1000));
+    assert.equal(hist.latestCohort(["a", "b", "c"], {allowPartialWhenLagged: true}).length, 3);
+    // Channel c stops; a and b advance two more intervals
+    for (const id of ["a", "b"]) hist.add(mkF(id, 1, 1000, 2000));
+    for (const id of ["a", "b"]) hist.add(mkF(id, 1, 2000, 3000));
+    const partial = hist.latestCohort(["a", "b", "c"], {allowPartialWhenLagged: true});
+    assert.ok(partial && partial.length === 2 && partial[0].capture_first_input_sample === 1000,
+      "Astra #22: surviving lanes a+b must advance once lane c stops");
+
+    // Epoch ranking registered at ingestion time
+    const hist2 = new IlluminatorFrameHistory({maxFramesPerIlluminator: 8});
+    for (const id of ["b", "c", "d"]) hist2.add(mkF(id, 10, 0, 1000));
+    for (const id of ["b", "c", "d"]) hist2.add(mkF(id, 10, 1000, 2000));
+    for (const id of ["a", "b", "c", "d"]) hist2.add(mkF(id, 20, 0, 1000));
+    const latest = hist2.latestCohort(["a", "b", "c", "d"], {allowPartialWhenLagged: true});
+    assert.equal(latest.length, 4);
+    assert.equal(latest[0].capture_epoch, 20, "Subagent #5: newer ingestion epoch 20 must win over older epoch 10");
+  }
+
+  // Astra #23: selection and ADS-B validation eligibility
+  {
+    const localCand = {available: true, capture_epoch_verified: true, tracks: [{id: "L1", state: "FUSED_CANDIDATE"}]};
+    const peerCoast = {available: true, capture_epoch_verified: true, tracks: [{id: "P1", state: "FUSED_COASTING", bounded_coast: true, coast_age_seconds: 2}]};
+    assert.equal(selectFusedTrackerSnapshot({localFused: localCand, peerFused: peerCoast}), peerCoast,
+      "Astra #23a: verified displayable peer coast must beat local candidate-only snapshot");
+    const disqFed = {available: true, alignment_qualified: true, operational_localization: true,
+      federation: {external_source_contributing: true},
+      tracks: [{id: "F1", state: "FUSED_ACTIVE", qualification: {qualified: false}}]};
+    const validLocal = {available: true, capture_epoch_verified: true, operational_localization: true,
+      tracks: [{id: "L2", state: "FUSED_ACTIVE", qualification: {qualified: true}}]};
+    assert.equal(selectFusedTrackerSnapshot({federated: disqFed, localFused: validLocal}), validLocal,
+      "Astra #23b: disqualified federated track must not override valid local active track");
+    const valExpired = validateFusionAgainstAdsb({
+      available: true, timestamp: 10000,
+      tracks: [
+        {id: "EXP", state: "FUSED_COASTING", bounded_coast: true, coast_age_seconds: 6.0, latitude: 0, longitude: 0, altitude: 5000},
+        {id: "ACT", state: "FUSED_ACTIVE", latitude: 0, longitude: 0.001, altitude: 5000}
+      ]
+    }, {aircraft: [{hex: "abc123", lat: 0, lon: 0, alt_geom: 5000 / 0.3048}]});
+    assert.equal(valExpired.matches.length, 1);
+    assert.equal(valExpired.matches[0].candidate_id, "ACT",
+      "Astra #23c: expired 6s coast must not steal ADS-B match from active track");
+  }
+
+  // Astra #3, #14, #15, #16, #24 / Subagent #1: CoherentMultisiteFuser fixes
+  {
+    const cf = new CoherentMultisiteFuser({}, {receiver: RX});
+    const mkBundle = (ts, f, e, extra = {}) => ({
+      schema: "vectorwarp-coherent-candidates-v1", node_id: "n1", ...extra,
+      channels: MULTI_TX.slice(0, 3).map(d => ({
+        source_key: `n1:${d.id}`, node_id: "n1", receiver: RX, transmitter: d.transmitter,
+        frequency_hz: d.frequency_hz, sample_rate_hz: d.output_sample_rate_hz, cpi_seconds: 0.5,
+        timestamp: ts, lineage: {epoch: "1", first_sample: String(f), end_sample: String(e)},
+        candidates: [{excess_km: 15, range_rate_km_s: 0.1, snr_linear: 20, training_cells: 32}]
+      }))
+    });
+    // Astra #3: replay bundle rejected in live mode
+    const repRej = cf.update([mkBundle(100000, 0, 1000000, {replay: true})], 100000);
+    assert.equal(repRej.accepted_channels.length, 0);
+    assert.ok(repRej.rejected_channels.some(r => r.reason === "replay-bundle-rejected-in-live-mode"),
+      "Astra #3: replay-marked coherent bundle must be rejected in live mode");
+    // Astra #14 / Subagent #1: reset() clears lastAcceptedReferenceTimestamp without throwing emptyResult
+    cf.update([mkBundle(101500, 0, 1000000)], 101500);
+    cf.reset();
+    const afterReset = cf.update([mkBundle(100500, 0, 1000000)], 102000);
+    assert.equal(afterReset.accepted_channels.length, 3,
+      "Astra #14 / Subagent #1: post-reset update at earlier timestamp must succeed without TypeError");
+    // Astra #15: equal-time cohort from a new node population rejected cleanly without charging misses
+    const mkNodeBundle = (nodeId, ts, f, e) => ({
+      schema: "vectorwarp-coherent-candidates-v1", node_id: nodeId,
+      channels: MULTI_TX.slice(0, 3).map(d => ({
+        source_key: `${nodeId}:${d.id}`, node_id: nodeId, receiver: RX, transmitter: d.transmitter,
+        frequency_hz: d.frequency_hz, sample_rate_hz: d.output_sample_rate_hz, cpi_seconds: 0.5,
+        timestamp: ts, lineage: {epoch: "1", first_sample: String(f), end_sample: String(e)},
+        candidates: [{excess_km: 15, range_rate_km_s: 0.1, snr_linear: 20, training_cells: 32}]
+      }))
+    });
+    const eqRes = cf.update([mkNodeBundle("n2", 100500, 0, 1000000)], 102100);
+    assert.equal(eqRes.accepted_channels.length, 0);
+    assert.ok(eqRes.rejected_channels.some(r => r.reason === "non-advancing-event-timestamp"),
+      "Astra #15: equal-time coherent cohort rejected cleanly without advancing misses");
+    // Astra #16: buildCoherentCandidatesBundle reports candidates_truncated when raw > cap
+    const manyDets = {
+      timestamp: 100000,
+      delay: Array.from({length: 33}, (_, i) => 10 + i * 0.01),
+      doppler: Array.from({length: 33}, () => 50),
+      snr: Array.from({length: 33}, (_, i) => 15 + i * 0.1)
+    };
+    const bCfg = {location: {rx: RX, tx: MULTI_TX[0].transmitter}, capture: {fc: 551e6, fs: 6.144e6},
+      process: {data: {cpi: 0.5}, detection: {ntrain: 16}}};
+    const bundle = buildCoherentCandidatesBundle({
+      nodeId: "n1", serverSessionId: "s1", configRevision: "r1",
+      config: bCfg, primaryDetections: manyDets, maxCandidatesPerChannel: 32
+    });
+    assert.equal(bundle.channels[0].candidates.length, 32);
+    assert.equal(bundle.channels[0].raw_candidate_count, 33);
+    assert.equal(bundle.channels[0].candidates_truncated, true,
+      "Astra #16: producer truncation beyond maxCandidatesPerChannel must be flagged");
+    // Astra #24: extreme representable CFAR threshold succeeds
+    const thr = independentCfarSumThreshold(1.5e-308, [1, 1]);
+    assert.ok(Number.isFinite(thr) && thr > 1e308 && thr < 1.5e308,
+      `Astra #24: independentCfarSumThreshold(1.5e-308, [1,1]) should be ~1.333e308, got ${thr}`);
+  }
+
+  // Astra #19, #20, #21 / Subagent #4: CooperativeDetectionTracker fixes
+  {
+    // #19: unlabelled midpoint A cannot bridge conflicting explicit site IDs B(X) and C(Y)
+    const coop19 = new CooperativeDetectionTracker({m: 2, n: 4, coLocationRadiusM: 100, cpiSeconds: 0.5});
+    const txMid = {latitude: 40.3, longitude: -79.8, altitude: 500};
+    const txN = {latitude: 40.3 + 80 / 111320, longitude: -79.8, altitude: 500};
+    const txS = {latitude: 40.3 - 80 / 111320, longitude: -79.8, altitude: 500};
+    const sA = {node: "A", key: "A:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: txMid};
+    const sB = {node: "B", key: "B:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: txN, transmitter_site_id: "X"};
+    const sC = {node: "C", key: "C:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: txS, transmitter_site_id: "Y"};
+    coop19.update([sA], [{source: "A:1", frame: {timestamp: 1000, delay: [], doppler: [], snr: []}}], 1000);
+    coop19.update([sB], [{source: "B:1", frame: {timestamp: 1500, delay: [12], doppler: [50], snr: [15]}}], 1500);
+    const rC = coop19.update([sC], [{source: "C:1", frame: {timestamp: 2000, delay: [12], doppler: [50], snr: [15]}}], 2000);
+    assert.equal(rC.tracks.filter(t => t.state === "COOPERATIVE_ACTIVE").length, 0,
+      "Astra #19 / Subagent #4: unlabelled midpoint must not bridge incompatible B(X) and C(Y)");
+
+    // #20: expired corroboration must NOT confirm
+    const coop20 = new CooperativeDetectionTracker({m: 3, n: 6, maximumCoastSeconds: 10, cpiSeconds: 0.5});
+    const nA = {node: "A", key: "A:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: txMid};
+    const nB = {node: "B", key: "B:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: txMid};
+    coop20.update([nA, nB], [{source: "A:1", frame: {timestamp: 1000, delay: [12], doppler: [0], snr: [15]}}], 1000);
+    coop20.update([nA, nB], [{source: "B:1", frame: {timestamp: 7000, delay: [12], doppler: [0], snr: [15]}}], 7000);
+    const rExp = coop20.update([nA, nB], [{source: "B:1", frame: {timestamp: 13000, delay: [12], doppler: [0], snr: [15]}}], 13000);
+    assert.equal(rExp.tracks.filter(t => t.state === "COOPERATIVE_ACTIVE").length, 0,
+      "Astra #20: expired node A corroboration (>10s old) must not confirm COOPERATIVE_ACTIVE");
+
+    // #21: empty frames from unrelated geometry 2 km away must NOT charge misses
+    const coop21 = new CooperativeDetectionTracker({m: 2, n: 4, deleteAfter: 1, cpiSeconds: 0.5});
+    const farTx = {latitude: 40.3 + 2000 / 111320, longitude: -79.8, altitude: 500};
+    const nFar = {node: "C", key: "C:1", channel: "1", frequency_hz: 500e6, sample_rate_hz: 2e6, receiver: RX, transmitter: farTx};
+    coop21.update([nA, nB], [{source: "A:1", frame: {timestamp: 1000, delay: [12], doppler: [0], snr: [15]}}], 1000);
+    coop21.update([nA, nB], [{source: "B:1", frame: {timestamp: 1500, delay: [12], doppler: [0], snr: [15]}}], 1500);
+    coop21.update([nFar], [{source: "C:1", frame: {timestamp: 2000, delay: [], doppler: [], snr: []}}], 2000);
+    const rUnrel = coop21.update([nFar], [{source: "C:1", frame: {timestamp: 2500, delay: [], doppler: [], snr: []}}], 2500);
+    assert.equal(rUnrel.tracks.filter(t => t.state === "COOPERATIVE_ACTIVE").length, 1,
+      "Astra #21: empty frames from unrelated geometry 2 km away must not charge misses or delete active track");
+  }
 });

@@ -162,24 +162,44 @@ class FederatedGeographicFusion {
         rejected.push({source: item.source_key, reason: 'unbounded-timing-excluded-to-preserve-qualified-cohort'});
       pool = boundedPool;
     }
-    let advancing = pool;
-    let consumedTarget, targetTimestamp, targetTimingUncertaintyMs, effectiveMaximumSkewMs;
-    for (;;) {
-      effectiveMaximumSkewMs = skewLimitFor(advancing);
-      consumedTarget = advancing.reduce((latest, item) =>
-        Number(item.effective_timestamp) > Number(latest.effective_timestamp) ? item : latest);
-      targetTimestamp = Number(consumedTarget.effective_timestamp);
-      targetTimingUncertaintyMs = Number(consumedTarget.receipt_uncertainty_ms) +
-        Number(consumedTarget.measurement_uncertainty_ms);
-      const requalified = advancing.filter(item =>
-        relativeAlignmentBoundMs(consumedTarget, item) <= effectiveMaximumSkewMs);
-      for (const item of advancing) if (!requalified.includes(item))
-        rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
-      if (requalified.length === advancing.length) break;
-      advancing = requalified;
-      if (advancing.length < 2)
-        return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
+    // Evaluate every candidate alignment target so a single advancing timing outlier
+    // cannot displace a larger mutually aligned cohort (Astra #12).
+    let bestCohort = null;
+    for (const anchor of pool) {
+      const anchorTs = Number(anchor.effective_timestamp);
+      let subset = pool.filter(item => Number(item.effective_timestamp) <= anchorTs);
+      let limit = skewLimitFor(subset);
+      for (;;) {
+        limit = skewLimitFor(subset);
+        const next = subset.filter(item => relativeAlignmentBoundMs(anchor, item) <= limit);
+        if (next.length === subset.length) break;
+        subset = next;
+        if (subset.length < 2) break;
+      }
+      if (subset.length < 2 || !subset.includes(anchor)) continue;
+      const boundedCount = subset.filter(item => item.timing_bounded === true).length;
+      const cand = {anchor, subset, limit, boundedCount, targetTs: anchorTs};
+      if (!bestCohort ||
+          cand.subset.length > bestCohort.subset.length ||
+          (cand.subset.length === bestCohort.subset.length && cand.boundedCount > bestCohort.boundedCount) ||
+          (cand.subset.length === bestCohort.subset.length && cand.boundedCount === bestCohort.boundedCount &&
+            cand.targetTs > bestCohort.targetTs)) {
+        bestCohort = cand;
+      }
     }
+    if (!bestCohort) {
+      for (const item of pool) rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
+      return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
+    }
+    const advancing = bestCohort.subset;
+    const advancingSet = new Set(advancing);
+    for (const item of pool) if (!advancingSet.has(item))
+      rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
+    const consumedTarget = bestCohort.anchor;
+    const targetTimestamp = bestCohort.targetTs;
+    const targetTimingUncertaintyMs = Number(consumedTarget.receipt_uncertainty_ms) +
+      Number(consumedTarget.measurement_uncertainty_ms);
+    const effectiveMaximumSkewMs = bestCohort.limit;
     if (this.lastResult && finite(this.lastResult.timestamp) &&
         targetTimestamp <= Number(this.lastResult.timestamp))
       return this.unavailable('New source intervals have non-advancing observation time.');
@@ -273,7 +293,9 @@ class FederatedGeographicFusion {
       ...(this.lastResult?.position_candidates || [])
     ].flatMap(item => [...(item?.contributors || []),
       ...(item?.corroborating_contributors || [])]).map(item => item.illuminator));
-    this.lastResult = {...this.lastResult, federation: {coordinator_receiver: receiver,
+    this.lastResult = {...this.lastResult, replay: batchMode === 'replay',
+      geographic_provenance: {mode: batchMode, replay: batchMode === 'replay'},
+      federation: {coordinator_receiver: receiver,
       source_count: eligible.length, sources: eligible.map(item => item.source_key),
       maximum_source_skew_ms: targetTimestamp - Math.min(...advancing.map(item => Number(item.effective_timestamp))),
       external_source_contributing: advancing.some(item =>
@@ -300,7 +322,8 @@ class FederatedGeographicFusion {
   unavailable(reason) {
     this.lastError = reason;
     this.lastResult = {...(this.lastResult || {}), schema: 'vectorwarp-multi-illuminator-track-fusion-v1',
-      available: false, operational_localization: false, reason, hypotheses: [], tracks: [],
+      available: false, operational_localization: false, horizontal_localization: false,
+      reason, hypotheses: [], tracks: [],
       position_candidates: [], federation: {...this.sourceStatus, adsb_used_by_solver: false}};
     return this.lastResult;
   }
@@ -313,7 +336,7 @@ class FederatedGeographicFusion {
     const inputAgeSeconds = this.lastUpdateAt === null ? Infinity :
       Math.max(0, (now - this.lastUpdateAt) / 1000);
     if (inputAgeSeconds > staleAfterSeconds) return {...this.lastResult,
-      available: false, operational_localization: false,
+      available: false, operational_localization: false, horizontal_localization: false,
       reason: 'Federated radar observations are stale; local fusion remains authoritative.',
       tracks: [], hypotheses: [], position_candidates: [],
       federation: {...this.lastResult.federation, input_age_seconds: inputAgeSeconds}};

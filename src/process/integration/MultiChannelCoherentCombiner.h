@@ -9898,6 +9898,8 @@ struct ConfirmedMultisiteCueTracker
   {
     tracks_.clear();
     nextTrackId_ = 0;
+    hasLastCpiSeq_ = false;
+    lastCpiSeq_ = 0;
   }
 
   // Convert WGS84 geodetic (latDeg, lonDeg, altM) to local receiver-centered ENU (km).
@@ -10065,6 +10067,11 @@ struct ConfirmedMultisiteCueTracker
 
   void update(uint64_t cpiSequence, double dtSec, const std::vector<SiteTrackObs>& confirmedSiteTracks)
   {
+    // Reject duplicate or regressing CPI sequence numbers without mutating track state.
+    if (hasLastCpiSeq_ && cpiSequence <= lastCpiSeq_) return;
+    const uint64_t seqDelta = hasLastCpiSeq_ ? (cpiSequence - lastCpiSeq_) : 1u;
+    hasLastCpiSeq_ = true;
+    lastCpiSeq_ = cpiSequence;
     const double safeDt = (std::isfinite(dtSec) && dtSec > 0.0) ? dtSec : 0.0;
 
     // Group observations by distinct siteIndex, bounded to config.maxTracksPerSite per site.
@@ -10101,21 +10108,121 @@ struct ConfirmedMultisiteCueTracker
       }
     }
 
-    // Deduplicate solutions within dedupPosKm and dedupVelKmS, keeping lowest residual.
+    // Validate every triple solution against ALL available sites (N >= 3) so a 4th+ site
+    // breaks geometric mirror ambiguity (Astra #18).
+    for (auto& cand : rawSolutions) {
+      const double rangeGateKm = std::min(
+        config.maxRangeRmsKm,
+        3.0 * std::max(config.nominalRangeSigmaKm, cand.rangeRmsKm));
+      const double velGateKmS = std::min(
+        config.maxVelRmsKmS,
+        3.0 * std::max(config.nominalRangeRateSigmaKmS, cand.velRmsKmS));
+      double sumRangeSq = 3.0 * cand.rangeRmsKm * cand.rangeRmsKm;
+      double sumVelSq = 3.0 * cand.velRmsKmS * cand.velRmsKmS;
+      std::size_t nMatched = cand.contributors.size();
+      for (const auto& kv : bySite) {
+        bool alreadyUsed = false;
+        for (const SiteTrackObs* used : cand.contributors) {
+          if (used->siteIndex == kv.first) { alreadyUsed = true; break; }
+        }
+        if (alreadyUsed) continue;
+        const SiteTrackObs* bestObs = nullptr;
+        double bestErrSq = 0.0;
+        double bestDr = 0.0, bestDv = 0.0;
+        for (const SiteTrackObs* obs : kv.second) {
+          const auto pred = projectState(cand.pos, cand.vel, obs->txEnuKm, 0.0);
+          const double dr = std::abs(pred.excessKm - obs->excessKm);
+          const double dv = std::abs(pred.rangeRateKmS - obs->rangeRateKmS);
+          if (dr <= rangeGateKm && dv <= velGateKmS) {
+            const double nr = dr / std::max(1e-6, config.maxRangeRmsKm);
+            const double nv = dv / std::max(1e-6, config.maxVelRmsKmS);
+            const double errSq = nr * nr + nv * nv;
+            if (!bestObs || errSq < bestErrSq) {
+              bestObs = obs;
+              bestErrSq = errSq;
+              bestDr = dr;
+              bestDv = dv;
+            }
+          }
+        }
+        if (bestObs) {
+          cand.contributors.push_back(bestObs);
+          sumRangeSq += bestDr * bestDr;
+          sumVelSq += bestDv * bestDv;
+          ++nMatched;
+        }
+      }
+      cand.supportCount = nMatched;
+      if (nMatched > 3u) {
+        cand.rangeRmsKm = std::sqrt(sumRangeSq / double(nMatched));
+        cand.velRmsKmS = std::sqrt(sumVelSq / double(nMatched));
+        cand.score =
+          (cand.rangeRmsKm / std::max(1e-6, config.maxRangeRmsKm)) *
+          (cand.rangeRmsKm / std::max(1e-6, config.maxRangeRmsKm)) +
+          (cand.velRmsKmS / std::max(1e-6, config.maxVelRmsKmS)) *
+          (cand.velRmsKmS / std::max(1e-6, config.maxVelRmsKmS));
+      }
+    }
+
+    // Deduplicate solutions within dedupPosKm and dedupVelKmS, keeping highest site support
+    // then lowest residual, and merging contributor identities.
     std::sort(rawSolutions.begin(), rawSolutions.end(),
-      [](const Candidate3D& a, const Candidate3D& b) { return a.score < b.score; });
-    std::vector<Candidate3D> solutions;
-    solutions.reserve(rawSolutions.size());
+      [](const Candidate3D& a, const Candidate3D& b) {
+        if (a.supportCount != b.supportCount) return a.supportCount > b.supportCount;
+        return a.score < b.score;
+      });
+    std::vector<Candidate3D> deduped;
+    deduped.reserve(rawSolutions.size());
     for (const auto& cand : rawSolutions) {
       bool dup = false;
-      for (const auto& kept : solutions) {
+      for (const auto& kept : deduped) {
         if (dist3(cand.pos, kept.pos) <= config.dedupPosKm &&
             dist3(cand.vel, kept.vel) <= config.dedupVelKmS) {
           dup = true;
           break;
         }
       }
-      if (!dup) solutions.push_back(cand);
+      if (!dup) deduped.push_back(cand);
+    }
+
+    // Resolve mutually-exclusive mirror branches sharing >= 3 contributor observations:
+    // higher site support (or strictly better multi-site fit) eliminates its mirror;
+    // genuinely indistinguishable mirrors (e.g. coplanar 3-site symmetry) are suppressed
+    // so neither branch can independently confirm duplicate tracks (Astra #18).
+    std::vector<bool> eliminated(deduped.size(), false);
+    for (std::size_t i = 0; i < deduped.size(); ++i) {
+      for (std::size_t j = i + 1; j < deduped.size(); ++j) {
+        std::size_t shared = 0;
+        for (const SiteTrackObs* oa : deduped[i].contributors) {
+          if (std::find(deduped[j].contributors.begin(), deduped[j].contributors.end(), oa) !=
+              deduped[j].contributors.end()) {
+            ++shared;
+          }
+        }
+        if (shared < 3u) continue;
+        if (deduped[i].supportCount > deduped[j].supportCount) {
+          eliminated[j] = true;
+        } else if (deduped[j].supportCount > deduped[i].supportCount) {
+          eliminated[i] = true;
+        } else {
+          const double scoreDiff = deduped[j].score - deduped[i].score;
+          const double rmsDiff = deduped[j].rangeRmsKm - deduped[i].rangeRmsKm;
+          const double rmsTol = 2.0 * config.nominalRangeSigmaKm;
+          if (scoreDiff > 0.02 || rmsDiff > rmsTol) {
+            eliminated[j] = true;
+          } else if (-scoreDiff > 0.02 || -rmsDiff > rmsTol) {
+            eliminated[i] = true;
+          } else {
+            eliminated[i] = true;
+            eliminated[j] = true;
+          }
+        }
+      }
+    }
+    std::vector<Candidate3D> solutions;
+    solutions.reserve(deduped.size());
+    for (std::size_t i = 0; i < deduped.size(); ++i) {
+      if (!eliminated[i]) solutions.push_back(std::move(deduped[i]));
     }
 
     // Predict existing 3D tracks forward by p + v * dtSec.
@@ -10163,7 +10270,14 @@ struct ConfirmedMultisiteCueTracker
       trk.velCovKm2S2 = sol.velCovKm2S2;
       trk.rangeRmsKm = sol.rangeRmsKm;
       trk.velRmsKmS = sol.velRmsKmS;
-      ++trk.hits;
+      // Enforce documented consecutive-CPI confirmation contract (Astra native continuity note):
+      // a sequence gap (e.g. 1, missing, 3) or coast interval resets tentative hit accumulation.
+      const bool consecutive = (cpiSequence == trk.lastUpdateSeq + 1u) && (trk.coasted == 0u);
+      if (consecutive) {
+        ++trk.hits;
+      } else if (!trk.confirmed) {
+        trk.hits = 1u;
+      }
       trk.coasted = 0;
       if (trk.hits >= config.confirmationCpis) trk.confirmed = true;
       trk.lastUpdateSeq = cpiSequence;
@@ -10187,7 +10301,7 @@ struct ConfirmedMultisiteCueTracker
           trk.posCovKm2[r][r] += ap * ap;
           trk.velCovKm2S2[r][r] += av * av;
         }
-        ++trk.coasted;
+        trk.coasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
         if (trk.coasted <= config.maxCoastCpis) nextTracks.push_back(trk);
       }
     }
@@ -10258,6 +10372,8 @@ private:
     double rangeRmsKm = 0.0;
     double velRmsKmS = 0.0;
     double score = 0.0;
+    std::vector<const SiteTrackObs*> contributors{};
+    std::size_t supportCount = 3;
   };
 
   static double dot3(const std::array<double, 3>& a, const std::array<double, 3>& b) noexcept
@@ -10505,12 +10621,14 @@ private:
         (rangeRms / std::max(1e-6, config.maxRangeRmsKm)) +
         (velRms / std::max(1e-6, config.maxVelRmsKmS)) *
         (velRms / std::max(1e-6, config.maxVelRmsKmS));
-      out.push_back(Candidate3D{p, vel, posCov, velCov, rangeRms, velRms, score});
+      out.push_back(Candidate3D{p, vel, posCov, velCov, rangeRms, velRms, score, {&o0, &o1, &o2}, 3u});
     }
   }
 
   std::vector<Track3D> tracks_;
   uint64_t nextTrackId_ = 0;
+  bool hasLastCpiSeq_ = false;
+  uint64_t lastCpiSeq_ = 0;
 };
 
 } // namespace blah2::integration

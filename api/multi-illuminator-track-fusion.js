@@ -3,7 +3,7 @@ const {geographicContext, geographicConfig} = require('./replay-geographic-sites
 
 const {inverse} = require('./bistatic-geolocation');
 const {envelopeCandidates, constrainWithBearing, EnvelopePersistence} = require('./altitude-envelope-fusion');
-const {boundedMotionTrajectory, continuousReachable} = require('./bounded-motion-feasibility');
+const {boundedMotionTrajectory, continuousReachable, continuousTripleReachable} = require('./bounded-motion-feasibility');
 
 const C_KM_S = 299792.458;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -236,35 +236,58 @@ function cohortIdentity(frames) {
       key: `federated:${firstLineage.cohort_key}`};
   }
   if (federated.some(Boolean)) return null;
-  const first = frames[0];
-  const captureAvailable = first.capture_sample_position_available === true;
-  const epoch = captureAvailable ? first.capture_epoch : null;
-  const start = first.capture_sample_position_available === true ?
-    first.capture_first_input_sample : first.first_input_sample;
-  const end = first.capture_sample_position_available === true ?
-    first.capture_end_input_sample : first.end_input_sample;
-  if (![start, end].every(Number.isSafeInteger) || start < 0 || end <= start) return null;
-  if (captureAvailable && !(Number.isSafeInteger(epoch) && epoch >= 0 ||
-      typeof epoch === 'string' && epoch.trim().length)) return null;
+  const extractFrameLineage = frame => {
+    const nat = frame?.input_lineage || frame?.tracks?.input_lineage;
+    const hasExact = nat?.available === true &&
+      typeof nat.captureEpochExact === 'string' && /^\d+$/.test(nat.captureEpochExact) &&
+      typeof nat.firstInputSampleExact === 'string' && /^\d+$/.test(nat.firstInputSampleExact) &&
+      typeof nat.endInputSampleExact === 'string' && /^\d+$/.test(nat.endInputSampleExact);
+    if (hasExact) {
+      const startBig = BigInt(nat.firstInputSampleExact), endBig = BigInt(nat.endInputSampleExact);
+      if (endBig <= startBig) return null;
+      if (frame.capture_sample_position_available === true) {
+        if (Number.isSafeInteger(frame.capture_epoch) && String(frame.capture_epoch) !== nat.captureEpochExact) return null;
+        if (Number.isSafeInteger(frame.capture_first_input_sample) && String(frame.capture_first_input_sample) !== nat.firstInputSampleExact) return null;
+        if (Number.isSafeInteger(frame.capture_end_input_sample) && String(frame.capture_end_input_sample) !== nat.endInputSampleExact) return null;
+      }
+      return {captureAvailable: true, epoch: nat.captureEpochExact,
+        start: Number(startBig) <= Number.MAX_SAFE_INTEGER ? Number(startBig) : nat.firstInputSampleExact,
+        end: Number(endBig) <= Number.MAX_SAFE_INTEGER ? Number(endBig) : nat.endInputSampleExact,
+        startExact: nat.firstInputSampleExact, endExact: nat.endInputSampleExact, epochExact: nat.captureEpochExact};
+    }
+    const captureAvailable = frame.capture_sample_position_available === true;
+    const epoch = captureAvailable ? frame.capture_epoch : null;
+    const start = captureAvailable ? frame.capture_first_input_sample : frame.first_input_sample;
+    const end = captureAvailable ? frame.capture_end_input_sample : frame.end_input_sample;
+    if (![start, end].every(Number.isSafeInteger) || start < 0 || end <= start) return null;
+    if (captureAvailable && !(Number.isSafeInteger(epoch) && epoch >= 0 ||
+        typeof epoch === 'string' && epoch.trim().length)) return null;
+    return {captureAvailable, epoch, start, end,
+      startExact: String(start), endExact: String(end), epochExact: epoch === null ? 'legacy' : String(epoch)};
+  };
+  const lineages = frames.map(extractFrameLineage);
+  if (lineages.some(l => !l)) return null;
+  const first = frames[0], firstLin = lineages[0];
   const timestamp = Number(first.timestamp);
   const trackTimestamp = Number(first.tracks?.timestamp ?? first.timestamp);
   if (![first.timestamp, first.tracks?.timestamp ?? first.timestamp].every(numeric) ||
       ![timestamp, trackTimestamp].every(value => finite(value) && value >= 0)) return null;
-  if (!frames.every(frame => {
-    const frameEpoch = frame.capture_sample_position_available === true ? frame.capture_epoch : null;
-    const frameStart = frame.capture_sample_position_available === true ?
-      frame.capture_first_input_sample : frame.first_input_sample;
-    const frameEnd = frame.capture_sample_position_available === true ?
-      frame.capture_end_input_sample : frame.end_input_sample;
-    return (frame.capture_sample_position_available === true) === captureAvailable &&
-      frameEpoch === epoch && frameStart === start && frameEnd === end &&
+  if (!frames.every((frame, idx) => {
+    const lin = lineages[idx];
+    return lin.captureAvailable === firstLin.captureAvailable &&
+      lin.epochExact === firstLin.epochExact &&
+      lin.startExact === firstLin.startExact &&
+      lin.endExact === firstLin.endExact &&
       Number(frame.timestamp) === timestamp &&
       Number(frame.tracks?.timestamp ?? frame.timestamp) === trackTimestamp;
   })) return null;
-  return {capture_epoch: epoch, capture_first_input_sample: start,
-    capture_end_input_sample: end, timestamp: trackTimestamp,
-    capture_epoch_verified: captureAvailable,
-    key: `${typeof epoch}:${epoch ?? 'legacy'}:${start}:${end}`};
+  return {capture_epoch: firstLin.epoch, capture_first_input_sample: firstLin.start,
+    capture_end_input_sample: firstLin.end,
+    capture_first_input_sample_exact: firstLin.startExact,
+    capture_end_input_sample_exact: firstLin.endExact,
+    timestamp: trackTimestamp,
+    capture_epoch_verified: firstLin.captureAvailable,
+    key: `${firstLin.captureAvailable ? 'exact' : 'legacy'}:${firstLin.epochExact}:${firstLin.startExact}:${firstLin.endExact}`};
 }
 
 function selectMeasurements(point, groups, gateSigma = 3, lockedBySite = null, refVelocity = null, cpiSeconds = .5) {
@@ -544,14 +567,27 @@ function profileHorizontalEnvelope(point, receiver, selected, geometry, horizont
   };
   const results = grid.map(evalAlt);
   const feasiblePts = results.filter(r => r.ok).map(r => r.point);
-  // Refine every feasible/infeasible transition via 4 bisection steps so intermediate peaks cannot be missed.
+  let maxStepMargin = 0;
   for (let i = 0; i < results.length - 1; i += 1) {
+    if (results[i].ok && results[i + 1].ok) {
+      const stepJump = Math.hypot(results[i + 1].point[0] - results[i].point[0],
+        results[i + 1].point[1] - results[i].point[1]);
+      if (0.5 * stepJump > maxStepMargin) maxStepMargin = 0.5 * stepJump;
+      continue;
+    }
     if (results[i].ok === results[i + 1].ok) continue;
     let a = results[i], b = results[i + 1];
-    for (let step = 0; step < 4; step += 1) {
+    for (let step = 0; step < 8; step += 1) {
       const mid = evalAlt(0.5 * (a.altM + b.altM));
       if (mid.ok) feasiblePts.push(mid.point);
       if (mid.ok === a.ok) a = mid; else b = mid;
+    }
+    const okEnd = a.ok ? a : b;
+    const badEnd = a.ok ? b : a;
+    const solvedBad = solveAtFixedAltitude(point, receiver, selected, badEnd.altM);
+    if (solvedBad) {
+      const boundaryJump = Math.hypot(solvedBad.point[0] - okEnd.point[0], solvedBad.point[1] - okEnd.point[1]);
+      if (boundaryJump > maxStepMargin) maxStepMargin = boundaryJump;
     }
   }
   if (!feasiblePts.length) return {qualified: false, radiusKm: Infinity};
@@ -560,7 +596,7 @@ function profileHorizontalEnvelope(point, receiver, selected, geometry, horizont
     const d = Math.hypot(fp[0] - point[0], fp[1] - point[1]);
     if (d > maxSpread) maxSpread = d;
   }
-  const totalRadius = maxSpread + horizontalSigmaKm;
+  const totalRadius = maxSpread + maxStepMargin + horizontalSigmaKm;
   return {qualified: totalRadius <= geometry.maximumHorizontalSigmaKm, radiusKm: totalRadius, feasibleCount: feasiblePts.length};
 }
 
@@ -743,8 +779,16 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
               signature, uncertainty, doppler_kinematics: dopplerKinematics,
               physically_admissible: admissible, uncertainty_overlaps_aircraft_envelope: mayBeAdmissible,
               diagnostic_reasons: reasons, resolved: false, _bounded: bounded, _selected: selected};
-            const duplicate = hypotheses.find(existing => existing.signature === signature &&
-              norm(sub([existing.local_east_km, existing.local_north_km, existing.local_up_km], point)) < 1e-4);
+            const duplicate = hypotheses.find(existing => {
+              if (existing.signature !== signature) return false;
+              const diff = sub([existing.local_east_km, existing.local_north_km, existing.local_up_km], point);
+              if (norm(diff) < 1e-3) return true;
+              const dH = Math.hypot(diff[0], diff[1]);
+              const dV = Math.abs(diff[2]);
+              const sigH = Math.max(1e-3, Math.min(existing.uncertainty?.horizontal_sigma_km || 0.05, uncertainty.horizontal_sigma_km));
+              const sigV = Math.max(1e-3, Math.min(existing.uncertainty?.vertical_sigma_km || 0.05, uncertainty.vertical_sigma_km));
+              return dH <= 0.1 * sigH && dV <= 0.1 * sigV;
+            });
             if (!duplicate) {
               if (!mayBeAdmissible && hypotheses.length >= 64) continue;
               if (hypotheses.length >= limits.hypotheses) { truncated = true; break tripleLoop; }
@@ -864,6 +908,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
   envelopes.bearing_constraint_status = bearing.status;
   envelopes.position_candidate_semantics.bearing_constraint_used = bearing.status.accepted_constraints > 0;
   return {schema: 'vectorwarp-multi-illuminator-track-fusion-v1', available: true,
+    replay: Boolean(geographic.replay), geographic_provenance: geographic,
     ...envelopes,
     ...cohort, lanes: frames.map(frame => frame.id), independent_transmitter_sites: siteCount,
     definition: 'Independent bistatic ranges solved in three dimensions using receiver and transmitter WGS84 coordinates.',
@@ -904,9 +949,16 @@ function validateFusionAgainstAdsb(result, value, {maximumErrorKm = 5} = {}) {
       altitude: numeric(item?.alt_geom) ? Number(item.alt_geom) * .3048 :
         numeric(item?.altitude) ? Number(item.altitude) : null}))
     .filter(item => [item.latitude, item.longitude].every(finite));
-  const operational = (result?.tracks || []).filter(item =>
-    ['FUSED_ACTIVE', 'FUSED_COASTING', 'FUSED_HORIZONTAL_ACTIVE', 'FUSED_HORIZONTAL_COASTING']
-      .includes(String(item?.state || '').toUpperCase()));
+  const operational = (result?.tracks || []).filter(item => {
+    if (!item || item.operational_position === false || item.diagnostic_only === true ||
+        item.qualification?.qualified === false) return false;
+    const st = String(item.state || '').toUpperCase();
+    if (st === 'FUSED_ACTIVE' || st === 'FUSED_HORIZONTAL_ACTIVE') return true;
+    if ((st === 'FUSED_COASTING' || st === 'FUSED_HORIZONTAL_COASTING') && item.bounded_coast === true) {
+      return !finite(item.coast_age_seconds) || Number(item.coast_age_seconds) <= 5;
+    }
+    return false;
+  });
   const candidates = operational.length ? operational : (result?.hypotheses || []);
   const adj = Array.from({length: candidates.length}, () => []);
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
@@ -989,7 +1041,7 @@ function validateFusionAgainstAdsb(result, value, {maximumErrorKm = 5} = {}) {
     Math.max(0, Math.ceil(errors.length * fraction) - 1))] : null;
   return {schema: 'vectorwarp-multi-illuminator-fusion-adsb-validation-v1',
     held_out_truth: true, adsb_used_by_solver: false,
-    timestamp: result?.timestamp ?? null,
+    timestamp: result?.validation_timestamp ?? result?.timestamp ?? null,
     target_kind: operational.length ? 'operational-fused-tracks' : 'fusion-hypotheses',
     candidate_count: candidates.length, adsb_aircraft_count: aircraft.length,
     maximum_match_error_km: maximumErrorKm, matched_candidates: matches.length,
@@ -1305,22 +1357,43 @@ class MultiIlluminatorTrackFuser {
       Math.abs(Number(prevRx.latitude) - Number(nextRx.latitude)) < 1e-7 &&
       Math.abs(Number(prevRx.longitude) - Number(nextRx.longitude)) < 1e-7 &&
       Math.abs(Number(prevRx.altitude) - Number(nextRx.altitude)) < 1e-3;
+    const prevIll = new Map((this.config?.process?.multi_illuminator?.illuminators || [])
+      .filter(x => x?.enabled === true).map(x => [x.id, x]));
+    const nextIll = new Map((config?.process?.multi_illuminator?.illuminators || [])
+      .filter(x => x?.enabled === true).map(x => [x.id, x]));
+    const existingIllChanged = [...prevIll.entries()].some(([id, a]) => {
+      const b = nextIll.get(id);
+      if (!b) return false;
+      const ta = a.transmitter || {}, tb = b.transmitter || {};
+      return Math.abs(Number(ta.latitude) - Number(tb.latitude)) >= 1e-7 ||
+        Math.abs(Number(ta.longitude) - Number(tb.longitude)) >= 1e-7 ||
+        Math.abs(Number(ta.altitude) - Number(tb.altitude)) >= 1e-3 ||
+        Number(a.frequency_hz) !== Number(b.frequency_hz) ||
+        Number(a.output_sample_rate_hz) !== Number(b.output_sample_rate_hz);
+    });
     const cfgSpeed = config?.process?.multi_illuminator?.localization?.maximumSpeedMps;
     const nextMaxSpeedKmS = (numeric(cfgSpeed) && Number(cfgSpeed) > 0 ?
       Number(cfgSpeed) : DEFAULT_GEOMETRY.maximumSpeedMps) / 1000;
     const nextM = Math.max(2, Number(config?.process?.tracker?.initiate?.M) || 3);
     const nextN = Math.max(nextM, Number(config?.process?.tracker?.initiate?.N) || 6);
     const nextDelete = Math.max(1, Number(config?.process?.tracker?.delete) || 3);
+    const nextCpi = Number(config?.process?.data?.cpi) || .5;
+    const prevCpi = Number(this.config?.process?.data?.cpi) || .5;
     const paramsChanged = Math.abs(nextMaxSpeedKmS - this.maxSpeedKmS) > 1e-9 ||
-      nextM !== this.m || nextN !== this.n || nextDelete !== this.deleteAfter;
+      nextM !== this.m || nextN !== this.n || nextDelete !== this.deleteAfter ||
+      Math.abs(nextCpi - prevCpi) > 1e-9;
     this.config = config;
     this.maxSpeedKmS = nextMaxSpeedKmS;
     this.m = nextM; this.n = nextN; this.deleteAfter = nextDelete;
-    if (this.crossFrequencySupport) this.crossFrequencySupport.config = config;
     if (prevGeo.available && nextGeo.available && Boolean(prevGeo.replay) === Boolean(nextGeo.replay) &&
-        sameRx && !paramsChanged) {
+        sameRx && !existingIllChanged && !paramsChanged) {
+      if (this.crossFrequencySupport) this.crossFrequencySupport.config = config;
       this.geographicIdentity = JSON.stringify(nextGeo);
     } else {
+      this.crossFrequencySupport = new CrossFrequencySupportTracker(config);
+      this.envelopePersistence = new EnvelopePersistence({required: this.m, maxSpeedKmS: this.maxSpeedKmS,
+        maxAccelerationKmS2: this.maxAccelerationKmS2, maximumGapSeconds: this.maximumCoastSeconds,
+        cpiSeconds: nextCpi});
       this.reset();
       this.geographicIdentity = JSON.stringify(nextGeo);
     }
@@ -1350,7 +1423,10 @@ class MultiIlluminatorTrackFuser {
       hypotheses: this.lastResult.hypotheses.map(item => ({...item, resolved: false, horizontal_qualified: false,
         diagnostic_reasons: [...new Set([...(item.diagnostic_reasons || []), 'stale-input-cohort'])]}))};
     const receiver = this.config?.location?.rx;
+    const validationTs = finite(this.lastResult.timestamp) ?
+      Number(this.lastResult.timestamp) + Math.round(ageSeconds * 1000) : now;
     return {...this.lastResult, operational_localization: false, horizontal_localization: false,
+      validation_timestamp: validationTs,
       reason: 'Fused input cohorts are stale; last tracks are propagated bounded coasts.',
       hypotheses: (this.lastResult.hypotheses || []).map(item => ({...item, resolved: false, horizontal_qualified: false,
         diagnostic_reasons: [...new Set([...(item.diagnostic_reasons || []), 'stale-input-cohort'])]})),
@@ -1411,11 +1487,13 @@ class MultiIlluminatorTrackFuser {
       ['delay_sigma_bins', 'federated_propagation_sigma_km'].some(field =>
         track?.[field] !== undefined && (!numeric(track[field]) || Number(track[field]) < 0)))))
       return this.unavailable('Invalid source measurement uncertainty.');
+    const preCohort = cohortIdentity(frames);
+    if (preCohort && preCohort.key === this.lastKey && preCohort.timestamp === this.lastResult?.timestamp)
+      return this.snapshot();
     const result = fuseTrackCohort(frames, this.config, {}, {bearingConstraints});
     if (result.available && result.evidence_lineage_verified && !result.alignment_qualified) {
-      this.tracks.clear(); this.envelopePersistence.reset();
-      const diagnostic = {...result, operational_localization: false,
-        hypotheses: (result.hypotheses || []).map(item => ({...item, resolved: false,
+      const diagnostic = {...result, operational_localization: false, horizontal_localization: false,
+        hypotheses: (result.hypotheses || []).map(item => ({...item, resolved: false, horizontal_qualified: false,
           diagnostic_reasons: [...new Set([...(item.diagnostic_reasons || []),
             'unbounded-cross-node-acquisition-alignment'])]})), tracks: [],
         position_candidates: (result.position_candidates || []).map(item => ({...item,
@@ -1437,7 +1515,9 @@ class MultiIlluminatorTrackFuser {
       this.envelopePersistence.reset();
       this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.lastCaptureEnd = null;
     }
-    const interval = `${result.capture_first_input_sample}:${result.capture_end_input_sample}`;
+    const firstExact = result.capture_first_input_sample_exact ?? String(result.capture_first_input_sample);
+    const endExact = result.capture_end_input_sample_exact ?? String(result.capture_end_input_sample);
+    const interval = `${firstExact}:${endExact}`;
     // Re-delivery of an accepted observation is a no-op, including an older
     // CPI. Keep receipt age unchanged so replay cannot revive stale support.
     if (this.seenCaptureIntervals.get(interval) === timestamp) return this.snapshot();
@@ -1455,13 +1535,14 @@ class MultiIlluminatorTrackFuser {
       // Raw capture evidence can vote only once, regardless of later presentation
       // timestamps. The end watermark also rejects old intervals after eviction
       // from the bounded ledger and prevents overlapping windows reusing samples.
+      const firstBig = BigInt(firstExact), endBig = BigInt(endExact);
       if (this.seenCaptureIntervals.has(interval) || this.lastCaptureEnd !== null &&
-          result.capture_first_input_sample < this.lastCaptureEnd)
+          firstBig < BigInt(this.lastCaptureEnd))
         return this.unavailable('Fusion source intervals overlap previously consumed evidence.');
       this.seenCaptureIntervals.set(interval, timestamp);
       if (this.seenCaptureIntervals.size > 128)
         this.seenCaptureIntervals.delete(this.seenCaptureIntervals.keys().next().value);
-      this.lastCaptureEnd = result.capture_end_input_sample;
+      this.lastCaptureEnd = endExact;
     }
     this.seenEpochs.add(result.capture_epoch);
     for (const [id, track] of this.tracks) if ((timestamp - track.timestamp) / 1000 > this.maximumCoastSeconds)
@@ -1473,7 +1554,7 @@ class MultiIlluminatorTrackFuser {
       covariance: hypothesis.uncertainty.covariance_enu_km2,
       contributors: new Map((hypothesis.contributors || []).map(c => [c.illuminator, {
         excess_path_km: c.excess_path_km, bistatic_range_rate_km_s: c.bistatic_range_rate_km_s,
-        range_sigma_km: c.range_sigma_km}]))});
+        range_sigma_km: c.range_sigma_km, carrier_frequency_hz: c.carrier_frequency_hz}]))});
     const pairs = [], motionRejectedHypotheses = new Set();
     let covarianceAttempts = 0, covarianceAttemptBudgetExhausted = false;
     const extractSupportSeqs = c => {
@@ -1483,21 +1564,32 @@ class MultiIlluminatorTrackFuser {
         ev.support_sequences_exact :
         (Array.isArray(ev.sequences) && ev.sequences.length ? ev.sequences : null);
       if (!raw) return null;
-      const ep = ev.capture_epoch_exact ?? ev.capture_epoch ?? result.capture_epoch ?? '';
+      const ep = ev.epoch_exact ?? ev.capture_epoch_exact ?? ev.capture_epoch ?? result.capture_epoch ?? '';
       return raw.map(sq => `${ep}:${String(sq)}`);
     };
-    const evidenceIndependent = (track, hypothesis) => {
+    const classifyEvidence = (track, hypothesis) => {
       const seen = track.consumedSequences;
-      if (!seen) return true;
-      let hasExplicitSeq = false, anyFresh = false;
+      if (!seen) return 'independent';
+      let explicitCount = 0;
+      const disjointSites = new Set(), advancingSites = new Set();
       for (const c of hypothesis.contributors || []) {
         const seqs = extractSupportSeqs(c);
         if (!seqs) continue;
-        hasExplicitSeq = true;
+        explicitCount += 1;
         const prev = seen.get(c.illuminator);
-        if (!prev || seqs.every(sq => !prev.has(sq))) anyFresh = true;
+        const site = c.transmitter_site || c.illuminator;
+        if (!prev || seqs.every(sq => !prev.has(sq))) {
+          disjointSites.add(site);
+          advancingSites.add(site);
+        } else if (seqs.some(sq => !prev.has(sq))) {
+          advancingSites.add(site);
+        }
       }
-      return !hasExplicitSeq || anyFresh;
+      if (!explicitCount) return 'independent';
+      const requiredSites = Math.min(3, new Set((hypothesis.contributors || []).map(c => c.transmitter_site || c.illuminator)).size);
+      if (disjointSites.size >= requiredSites) return 'independent';
+      if (advancingSites.size >= requiredSites) return 'sliding';
+      return 'duplicate';
     };
     const recordSequences = (track, hypothesis) => {
       if (!track.consumedSequences) track.consumedSequences = new Map();
@@ -1527,35 +1619,54 @@ class MultiIlluminatorTrackFuser {
       if (!firstObs) return true;
       const spanS = (nowMs - firstObs.timestamp) / 1000;
       if (!(spanS > 0)) return true;
-      // Bidirectional per-lane bistatic range-change vs integrated Doppler check (Astra #4):
-      // runs from scan 3 onward (motionHistory.length >= 2) across all CPIs (0.25s..2s) and catches
-      // BOTH stationary high-Doppler ghosts AND high-speed zero-Doppler ghosts.
-      if (track.motionHistory.length >= 2 && firstObs.contributors && Array.isArray(hypothesis.contributors)) {
-        const chain = [...track.motionHistory, {timestamp: nowMs,
-          contributors: new Map(hypothesis.contributors.map(c => [c.illuminator, c]))}];
+      const cpiS = Math.max(0.05, Number(this.config?.process?.data?.cpi) || 0.5);
+      const dopSigHz = Math.hypot(Math.max(2.0, 1.0 / Math.max(0.1, cpiS)), 1.5);
+      const chain = [...track.motionHistory, {timestamp: nowMs,
+        contributors: new Map((hypothesis.contributors || []).map(c => [c.illuminator, c]))}];
+      const lastPrev = chain[chain.length - 2];
+      const stepDtLast = (nowMs - lastPrev.timestamp) / 1000;
+      if (stepDtLast > 0 && lastPrev.contributors && Array.isArray(hypothesis.contributors)) {
+        let ratePairs = 0, rateViolations = 0;
+        for (const c of hypothesis.contributors) {
+          const prev = lastPrev.contributors.get(c.illuminator);
+          if (!prev || !finite(c.bistatic_range_rate_km_s) || !finite(prev.bistatic_range_rate_km_s)) continue;
+          const carrier = finite(c.carrier_frequency_hz) && c.carrier_frequency_hz > 0 ? c.carrier_frequency_hz : 500e6;
+          const rateSig = (C_KM_S / carrier) * dopSigHz;
+          const maxRateDelta = (2 * this.maxAccelerationKmS2 + 0.02) * stepDtLast + 4 * Math.SQRT2 * rateSig;
+          ratePairs += 1;
+          if (Math.abs(c.bistatic_range_rate_km_s - prev.bistatic_range_rate_km_s) > maxRateDelta)
+            rateViolations += 1;
+        }
+        if (ratePairs >= 2 && rateViolations >= Math.ceil(ratePairs / 2)) return false;
+      }
+      if (chain.length >= 3 && Array.isArray(hypothesis.contributors)) {
         let compared = 0, inconsistent = 0;
         for (const c of hypothesis.contributors) {
-          const b = firstObs.contributors.get(c.illuminator);
-          if (!b || !finite(c.excess_path_km) || !finite(b.excess_path_km)) continue;
-          // Integrate trapezoidal Doppler across every consecutive step in history:
-          // acceleration error bound is 0.25 * a_max * sum(dt_j^2) (linear in span, not quadratic!).
+          if (!finite(c.excess_path_km) || !finite(c.bistatic_range_rate_km_s)) continue;
+          let startIdx = chain.length - 1;
+          while (startIdx > 0 && chain[startIdx - 1].contributors?.has(c.illuminator)) startIdx -= 1;
+          if (chain.length - 1 - startIdx < 2) continue;
+          const b = chain[startIdx].contributors.get(c.illuminator);
+          if (!b || !finite(b.excess_path_km)) continue;
+          const carrier = finite(c.carrier_frequency_hz) && c.carrier_frequency_hz > 0 ? c.carrier_frequency_hz : 500e6;
+          const rateSig = (C_KM_S / carrier) * dopSigHz;
           let expDelta = 0, accelMargin = 0, coveredSpan = 0, validChain = true;
-          for (let s = 0; s < chain.length - 1; s += 1) {
-            const p0 = chain[s].contributors?.get(c.illuminator);
-            const p1 = chain[s + 1].contributors?.get(c.illuminator);
+          for (let s = startIdx; s < chain.length - 1; s += 1) {
+            const p0 = chain[s].contributors.get(c.illuminator);
+            const p1 = chain[s + 1].contributors.get(c.illuminator);
             const stepDt = (chain[s + 1].timestamp - chain[s].timestamp) / 1000;
             if (!p0 || !p1 || !(stepDt > 0) ||
                 !finite(p0.bistatic_range_rate_km_s) || !finite(p1.bistatic_range_rate_km_s)) {
               validChain = false; break;
             }
             expDelta += 0.5 * (p0.bistatic_range_rate_km_s + p1.bistatic_range_rate_km_s) * stepDt;
-            accelMargin += 0.25 * this.maxAccelerationKmS2 * stepDt * stepDt;
+            accelMargin += 0.5 * this.maxAccelerationKmS2 * stepDt * stepDt;
             coveredSpan += stepDt;
           }
           if (!validChain || !(coveredSpan > 0)) continue;
           const obsDelta = c.excess_path_km - b.excess_path_km;
           const rangeNoise = 3 * Math.hypot(c.range_sigma_km || 0.06, b.range_sigma_km || 0.06);
-          const rateTol = 0.025 * coveredSpan;
+          const rateTol = Math.max(0.025, 3 * rateSig) * coveredSpan;
           const tol = rangeNoise + rateTol + accelMargin;
           compared += 1;
           if (Math.abs(obsDelta - expDelta) > tol) inconsistent += 1;
@@ -1606,8 +1717,13 @@ class MultiIlluminatorTrackFuser {
         (isHorizPair ? Math.hypot(velocity[0] - track.velocity[0], velocity[1] - track.velocity[1]) :
           norm(sub(velocity, track.velocity))) / velocitySeparation : 0;
       const vPrev = isHorizPair ? [track.velocity[0], track.velocity[1], 0] : track.velocity;
-      const reachOk = !track.velocityKnown || continuousReachable(
+      let reachOk = !track.velocityKnown || continuousReachable(
         vPrev, velocity, track.velocityIntervalSeconds, dt, this.maxSpeedKmS, this.maxAccelerationKmS2);
+      if (reachOk && track.velocityKnown && track.prevVelocity && track.prevVelocityIntervalSeconds > 0) {
+        const vPrev2 = isHorizPair ? [track.prevVelocity[0], track.prevVelocity[1], 0] : track.prevVelocity;
+        reachOk = continuousTripleReachable(vPrev2, vPrev, velocity,
+          track.prevVelocityIntervalSeconds, track.velocityIntervalSeconds, dt, this.maxAccelerationKmS2);
+      }
       let motionValid = dt > 0 && speed <= this.maxSpeedKmS && acceleration <= this.maxAccelerationKmS2 && reachOk;
       const horizDeltaKm = Math.hypot(point[0] - predicted[0], point[1] - predicted[1]);
       const nearPredicted = dt > 0 && horizDeltaKm <= this.maxSpeedKmS * dt + 3 * Math.max(
@@ -1651,20 +1767,24 @@ class MultiIlluminatorTrackFuser {
     for (const pair of pairs) {
       if (usedTracks.has(pair.track.id) || usedHypotheses.has(pair.hypothesis.index)) continue;
       usedTracks.add(pair.track.id); usedHypotheses.add(pair.hypothesis.index);
-      const independentVote = evidenceIndependent(pair.track, pair.hypothesis);
+      const evClass = classifyEvidence(pair.track, pair.hypothesis);
+      if (evClass === 'duplicate') {
+        pair.track.hits.push(false);
+        pair.track.hits = pair.track.hits.slice(-this.n);
+        pair.track.misses += 1;
+        continue;
+      }
+      pair.track.prevVelocity = pair.track.velocityKnown ? [...pair.track.velocity] : null;
+      pair.track.prevVelocityIntervalSeconds = pair.track.velocityIntervalSeconds;
       pair.track.velocity = pair.velocity; pair.track.velocityKnown = true;
       pair.track.velocityIntervalSeconds = pair.dt;
       pair.track.point = pair.point;
       pair.track.timestamp = timestamp; pair.track.misses = 0;
-      if (independentVote) {
+      if (evClass === 'independent') {
         pair.track.independentTimestamp = timestamp;
         pair.track.hits.push(true);
         pair.track.hits = pair.track.hits.slice(-this.n);
         recordSequences(pair.track, pair.hypothesis);
-      } else {
-        // Advance M-of-N window on duplicate evidence so duplicates cannot freeze confirmation (Astra #7).
-        pair.track.hits.push(false);
-        pair.track.hits = pair.track.hits.slice(-this.n);
       }
       pair.track.hypothesis = pair.hypothesis;
       pair.track.motionHistory = pair.history.map((item, index) => ({...item,

@@ -93,32 +93,39 @@ const COAST_TRACK_STATES = new Set(['FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING
 
 function isDisplayableLocalizedTrack(item) {
   if (!item || typeof item !== 'object') return false;
+  if (item.qualification?.qualified === false || item.operational_position === false ||
+      item.diagnostic_only === true) return false;
   if (ACTIVE_TRACK_STATES.has(item.state)) return true;
   if (COAST_TRACK_STATES.has(item.state) && item.bounded_coast === true) {
     const age = Number(item.coast_age_seconds);
-    return !Number.isFinite(age) || age <= 5;
+    return !Number.isFinite(age) || (age >= 0 && age <= 5);
   }
   return false;
 }
 
+function isDisplayableActiveTrack(item) {
+  return isDisplayableLocalizedTrack(item) && ACTIVE_TRACK_STATES.has(item.state);
+}
+
 function hasActiveTracks(value) {
-  return value?.available === true &&
-    (value?.operational_localization === true || value?.horizontal_localization === true ||
-      Array.isArray(value?.tracks) && value.tracks.some(item => ACTIVE_TRACK_STATES.has(item?.state)));
+  if (value?.available !== true) return false;
+  if (Array.isArray(value.tracks) && value.tracks.length > 0)
+    return value.tracks.some(isDisplayableActiveTrack);
+  return value?.operational_localization === true || value?.horizontal_localization === true;
 }
 
 function hasOperationalTracks(value) {
-  return value?.available === true &&
-    (value?.operational_localization === true || value?.horizontal_localization === true ||
-      Array.isArray(value?.tracks) && value.tracks.some(isDisplayableLocalizedTrack));
+  if (value?.available !== true) return false;
+  if (Array.isArray(value.tracks) && value.tracks.length > 0)
+    return value.tracks.some(isDisplayableLocalizedTrack);
+  return value?.operational_localization === true || value?.horizontal_localization === true;
 }
 
 function hasVerifiedSingleNodeTracks(value) {
   return value?.available === true &&
     (value?.capture_epoch_verified === true || value?.alignment_qualified === true) &&
-    (value?.operational_localization === true || value?.horizontal_localization === true ||
-      Array.isArray(value?.tracks) && value.tracks.some(item =>
-        isDisplayableLocalizedTrack(item) || item?.state === 'FUSED_CANDIDATE'));
+    (hasOperationalTracks(value) ||
+      Array.isArray(value?.tracks) && value.tracks.some(item => item?.state === 'FUSED_CANDIDATE'));
 }
 
 function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFused = null} = {}) {
@@ -129,6 +136,8 @@ function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFu
   if (hasVerifiedSingleNodeTracks(localFused) && hasActiveTracks(localFused)) return localFused;
   if (hasVerifiedSingleNodeTracks(peerFused) && hasActiveTracks(peerFused)) return peerFused;
   if (fedQualified && hasOperationalTracks(federated)) return federated;
+  if (hasVerifiedSingleNodeTracks(localFused) && hasOperationalTracks(localFused)) return localFused;
+  if (hasVerifiedSingleNodeTracks(peerFused) && hasOperationalTracks(peerFused)) return peerFused;
   if (hasVerifiedSingleNodeTracks(localFused)) return localFused;
   if (hasVerifiedSingleNodeTracks(peerFused)) return peerFused;
   if (fedQualified) return federated;
@@ -935,9 +944,12 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           try {
             const value = await cooperativeRead(entry, '/api/tracker/fused', 1200);
             const coordinatorReplay = config?.capture?.replay?.state === true;
+            const hasExplicitProvenance = typeof value?.replay === 'boolean' ||
+              typeof value?.geographic_provenance?.replay === 'boolean' ||
+              typeof value?.geographic_provenance?.mode === 'string';
             const peerReplay = value?.replay === true || value?.geographic_provenance?.replay === true ||
               value?.geographic_provenance?.mode === 'replay';
-            if (value?.available === true && peerReplay === coordinatorReplay &&
+            if (value?.available === true && hasExplicitProvenance && peerReplay === coordinatorReplay &&
                 (value?.capture_epoch_verified === true || value?.alignment_qualified === true))
               return {node: entry.id, value, receivedAt: Date.now()};
           } catch (_) {}
@@ -945,11 +957,14 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
         }))).filter(Boolean);
         if (stopped || generation !== registryGeneration || membership !== nodes) return;
         peerResults.sort((left, right) =>
+          Number(hasActiveTracks(right.value)) - Number(hasActiveTracks(left.value)) ||
+          Number(hasOperationalTracks(right.value)) - Number(hasOperationalTracks(left.value)) ||
           Number(right.value.operational_localization === true) -
             Number(left.value.operational_localization === true) ||
           Number(right.value.horizontal_localization === true) -
             Number(left.value.horizontal_localization === true) ||
-          (right.value.tracks?.length || 0) - (left.value.tracks?.length || 0) ||
+          ((right.value.tracks || []).filter(isDisplayableLocalizedTrack).length) -
+            ((left.value.tracks || []).filter(isDisplayableLocalizedTrack).length) ||
           (Number(right.value.timestamp) || 0) - (Number(left.value.timestamp) || 0));
         if (peerResults.length) {
           const best = peerResults[0];

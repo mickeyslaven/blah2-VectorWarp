@@ -965,8 +965,12 @@ app.get(route, async (req, res, next) => {
 });
 app.get('/api/tracker/fused', async (req, res) => {
   const geographic = geographicContext(config);
+  const localReplay = geographic.replay === true;
+  const localProvenance = {mode: localReplay ? 'replay' : 'live', replay: localReplay};
   if (!geographic.available) return res.json({available: false,
-    operational_localization: false, reason: geographic.reason, hypotheses: [], tracks: []});
+    operational_localization: false, horizontal_localization: false,
+    replay: localReplay, geographic_provenance: localProvenance,
+    reason: geographic.reason, hypotheses: [], tracks: []});
   const ids = (config.process?.multi_illuminator?.illuminators || [])
     .filter(item => item?.enabled === true).map(item => item.id);
   const federated = nodeFederation?.geographicFusionSnapshot?.() || null;
@@ -977,16 +981,24 @@ app.get('/api/tracker/fused', async (req, res) => {
   const fused = selectFusedTrackerSnapshot({federated, localFused, peerFused});
   if (!fused && !localEnabled)
     return res.json({schema: 'vectorwarp-multi-illuminator-track-fusion-v1',
-      available: false, reason: 'Multi-illuminator tracking is not enabled.', hypotheses: []});
+      available: false, replay: localReplay, geographic_provenance: localProvenance,
+      reason: 'Multi-illuminator tracking is not enabled.', hypotheses: []});
   if (!fused)
     return res.json({schema: 'vectorwarp-multi-illuminator-track-fusion-v1',
-      available: false, reason: 'Waiting for an aligned raw-capture cohort.', hypotheses: []});
+      available: false, replay: localReplay, geographic_provenance: localProvenance,
+      reason: 'Waiting for an aligned raw-capture cohort.', hypotheses: []});
+  const fusedReplay = typeof fused.replay === 'boolean' ? fused.replay :
+    (fused.geographic_provenance?.replay === true || fused.geographic_provenance?.mode === 'replay' || localReplay);
+  const fusedProvenance = fused.geographic_provenance ||
+    {mode: fusedReplay ? 'replay' : 'live', replay: fusedReplay};
   // Fusion advances with captured cohorts, never with browser polling.
   let validation = null;
-  if (fused.available && Number.isFinite(fused.timestamp) &&
+  const validationTimestamp = Number.isFinite(fused.validation_timestamp) ?
+    fused.validation_timestamp : fused.timestamp;
+  if (fused.available && Number.isFinite(validationTimestamp) &&
       config.truth?.adsb?.enabled === true) try {
     const truth = typeof adsbSource.getPresentationAt === 'function' ?
-      await adsbSource.getPresentationAt('aircraft', fused.timestamp) :
+      await adsbSource.getPresentationAt('aircraft', validationTimestamp) :
       await adsbSource.get('aircraft');
     validation = validateFusionAgainstAdsb(fused, truth);
   } catch (error) {
@@ -994,7 +1006,7 @@ app.get('/api/tracker/fused', async (req, res) => {
       held_out_truth: true, adsb_used_by_solver: false, available: false,
       error: error.message};
   }
-  res.json({...fused, validation});
+  res.json({...fused, replay: fusedReplay, geographic_provenance: fusedProvenance, validation});
 });
 app.get('/api/tracker/native', (req, res) => {
   if (req.query.illuminator) {

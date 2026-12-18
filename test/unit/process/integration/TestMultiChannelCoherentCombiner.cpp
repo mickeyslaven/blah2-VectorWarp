@@ -9066,3 +9066,63 @@ TEST_CASE("Auto clutter probes keep their assigned slots through raw fallback an
     REQUIRE_FALSE(guard.useRawForCurrentCpi());
   }
 }
+
+
+TEST_CASE("ConfirmedMultisiteCueTracker suppresses coplanar mirrors, disambiguates with 4th site, and enforces consecutive CPI sequences",
+          "[multichannel-coherent][causal-hybrid][3d-gate][mirror]")
+{
+  using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
+  const std::array<double, 3> pTrue{3.0, 4.0, -1.0};
+  const std::array<double, 3> vTrue{0.0, 0.0, 0.0};
+  const std::array<std::array<double, 3>, 4> txs{{
+    { 10.0,   0.0, 0.0},
+    {  0.0,  10.0, 0.0},
+    {-10.0,   0.0, 0.0},
+    {  0.0, -10.0, 2.0}
+  }};
+  auto makeObs = [&](int siteIdx) {
+    const auto hyp = CueTracker::projectState(pTrue, vTrue, txs[std::size_t(siteIdx)], 0.0);
+    return CueTracker::SiteTrackObs{
+      siteIdx, txs[std::size_t(siteIdx)],
+      hyp.excessKm, hyp.rangeRateKmS, hyp.rangeAccelKmS2, "t" + std::to_string(siteIdx)};
+  };
+
+  // 1) Coplanar 3-site symmetry with receiver at 1500 m: [3,4,+1] and [3,4,-1] are indistinguishable.
+  //    Must NOT confirm two duplicate mirror tracks!
+  {
+    CueTracker coplanar;
+    coplanar.config.receiverAltitudeKm = 1.5;
+    std::vector<CueTracker::SiteTrackObs> obs3{makeObs(0), makeObs(1), makeObs(2)};
+    coplanar.update(1u, 0.5, obs3);
+    coplanar.update(2u, 0.5, obs3);
+    REQUIRE(coplanar.confirmedTracks().empty());
+  }
+
+  // 2) Adding 4th non-coplanar site at [0,-10,2] distinguishes mirrors by ~276 m -> only [3,4,-1] confirms!
+  {
+    CueTracker fourSite;
+    fourSite.config.receiverAltitudeKm = 1.5;
+    std::vector<CueTracker::SiteTrackObs> obs4{makeObs(0), makeObs(1), makeObs(2), makeObs(3)};
+    fourSite.update(1u, 0.5, obs4);
+    fourSite.update(2u, 0.5, obs4);
+    const auto confirmed = fourSite.confirmedTracks();
+    REQUIRE(confirmed.size() == 1u);
+    REQUIRE(std::abs(confirmed.front().posEnuKm[0] - 3.0) < 0.05);
+    REQUIRE(std::abs(confirmed.front().posEnuKm[1] - 4.0) < 0.05);
+    REQUIRE(std::abs(confirmed.front().posEnuKm[2] - (-1.0)) < 0.05);
+  }
+
+  // 3) Consecutive CPI sequence continuity: duplicate (1, 1) and gap (1, missing, 3) must NOT confirm!
+  {
+    CueTracker seqCheck;
+    seqCheck.config.receiverAltitudeKm = 1.5;
+    std::vector<CueTracker::SiteTrackObs> obs4{makeObs(0), makeObs(1), makeObs(2), makeObs(3)};
+    seqCheck.update(1u, 0.5, obs4);
+    seqCheck.update(1u, 0.5, obs4);
+    REQUIRE(seqCheck.confirmedTracks().empty());
+    seqCheck.update(3u, 1.0, obs4);
+    REQUIRE(seqCheck.confirmedTracks().empty());
+    seqCheck.update(4u, 0.5, obs4);
+    REQUIRE(seqCheck.confirmedTracks().size() == 1u);
+  }
+}

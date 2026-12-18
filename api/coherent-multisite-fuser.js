@@ -297,13 +297,17 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
     if (singleLo > low) low = singleLo;
     if (unionHi > high) high = unionHi;
   }
-  if (!Number.isFinite(low) || !Number.isFinite(high)) {
+  if (!Number.isFinite(low)) {
     throw new RangeError('Independent CFAR threshold is not representable');
   }
+  if (!Number.isFinite(high)) high = Number.MAX_VALUE;
 
   const evaluator = (k === 2 && sortedM[0] === 1 && sortedM[1] === 1) ?
-    (val => { const d = val + 2; return 2 / d + (2 * Math.log1p(val)) / (d * d); }) :
+    (val => { const d = val + 2; return 2 / d + (2 * Math.log1p(val) / d) / d; }) :
     buildIndependentLomaxEvaluator(sortedM, high);
+  if (Math.max(evaluator(high), lomaxMaxTail(high, sortedM)) > pfa) {
+    throw new RangeError('Independent CFAR threshold is not representable');
+  }
   for (let iteration = 0; iteration < 64; iteration += 1) {
     const middle = low + (high - low) * 0.5;
     if (middle === low || middle === high) break;
@@ -980,9 +984,12 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
           const parsed = normalizeBearingLobe({
             bearing_deg_true: raw.bearing_deg_true ?? raw.bearing_deg,
             half_width_deg: raw.bearing_half_width_deg ?? raw.half_width_deg,
-            resolved: raw.resolved ?? raw.bearing_resolved,
-            publishable: raw.publishable ?? raw.bearing_publishable,
-            stationary_clutter: raw.stationary_clutter ?? raw.bearing_stationary_clutter
+            resolved: (raw.bearing_resolved === false || raw.resolved === false) ? false :
+              (raw.bearing_resolved ?? raw.resolved),
+            publishable: (raw.bearing_publishable === false || raw.publishable === false) ? false :
+              (raw.bearing_publishable ?? raw.publishable),
+            stationary_clutter: (raw.bearing_stationary_clutter === true || raw.stationary_clutter === true) ? true :
+              (raw.bearing_stationary_clutter ?? raw.stationary_clutter)
           }, channel.source_key);
           if (parsed) candLobes.push(parsed);
         }
@@ -1079,7 +1086,12 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
       }
       channelCands.sort((a, b) => b.snr_linear - a.snr_linear || a.excess_km - b.excess_km ||
         a.range_rate_km_s - b.range_rate_km_s);
-      if (channelCands.length > options.maxCandidatesPerChannel) siteCandidatesTruncated = true;
+      if (channel.candidates_truncated === true ||
+          (Number.isInteger(channel.raw_candidate_count) && Array.isArray(channel.candidates) &&
+            channel.raw_candidate_count > channel.candidates.length) ||
+          channelCands.length > options.maxCandidatesPerChannel) {
+        siteCandidatesTruncated = true;
+      }
       normalizedCandidates.push(...channelCands.slice(0, options.maxCandidatesPerChannel));
     }
 
@@ -1855,6 +1867,7 @@ class CoherentMultisiteFuser {
     this.lastResult = null;
     this.lastUpdateAt = null;
     this.lastTimestamp = null;
+    this.lastAcceptedReferenceTimestamp = null;
   }
 
   validateChannel(channel, bundleMeta = {}) {
@@ -2070,11 +2083,23 @@ class CoherentMultisiteFuser {
     const preservedInputStage = this.lastResult?.input_selection_stage || preservedResultStage;
     const preservedPreCfar = hasPreThresholdSupport(preservedResultStage);
 
+    const expectedReplay = this.config?.capture?.replay?.state === true;
+    const isReplayMarked = obj => obj?.replay === true ||
+      obj?.geographic_provenance?.replay === true ||
+      obj?.geographic_provenance?.mode === 'replay';
     for (const bundle of bundles) {
       if (!bundle || typeof bundle !== 'object' ||
           bundle.schema !== 'vectorwarp-coherent-candidates-v1' ||
           !Array.isArray(bundle.channels)) {
         rejectedChannels.push({source_key: bundle?.node_id || null, reason: 'invalid-bundle-schema'});
+        continue;
+      }
+      const bundleReplay = isReplayMarked(bundle);
+      if (bundleReplay !== expectedReplay) {
+        rejectedChannels.push({
+          source_key: bundle.node_id || null,
+          reason: expectedReplay ? 'live-bundle-rejected-in-replay-mode' : 'replay-bundle-rejected-in-live-mode'
+        });
         continue;
       }
       const bundleMeta = {
@@ -2084,6 +2109,15 @@ class CoherentMultisiteFuser {
         config_revision: bundle.config_revision ?? null
       };
       for (const channel of bundle.channels) {
+        if (channel && typeof channel === 'object' &&
+            (channel.replay !== undefined || channel.geographic_provenance !== undefined) &&
+            isReplayMarked(channel) !== expectedReplay) {
+          rejectedChannels.push({
+            source_key: channel.source_key || null,
+            reason: expectedReplay ? 'live-channel-rejected-in-replay-mode' : 'replay-channel-rejected-in-live-mode'
+          });
+          continue;
+        }
         const check = this.validateChannel(channel, bundleMeta);
         if (!check.ok) {
           rejectedChannels.push({source_key: channel?.source_key || null, reason: check.reason});
@@ -2224,6 +2258,59 @@ class CoherentMultisiteFuser {
       return true;
     });
 
+    if (!alignedEntries.length) {
+      return {
+        ...(this.lastResult || {}),
+        schema: 'vectorwarp-coherent-multisite-fusion-v1',
+        available: Boolean(this.lastResult?.available),
+        adsb_used_by_solver: false,
+        selection_stage: preservedResultStage,
+        input_selection_stage: preservedInputStage,
+        pre_cfar_coherent_fusion: preservedPreCfar,
+        accepted_channels: [],
+        rejected_channels: rejectedChannels
+      };
+    }
+
+    // Chronological admission BEFORE any persistent watermark, session, or channel mutation (Astra #14/#15, Subagent #1).
+    const referenceTimestamp = Math.max(...alignedEntries.map(item => item.check.timestamp));
+    if (finite(this.lastAcceptedReferenceTimestamp) && referenceTimestamp <= this.lastAcceptedReferenceTimestamp) {
+      const isRegression = referenceTimestamp < this.lastAcceptedReferenceTimestamp;
+      const reasonCode = isRegression ? 'regressing-event-timestamp' : 'non-advancing-event-timestamp';
+      const tsRejected = [
+        ...rejectedChannels,
+        ...alignedEntries.map(({check}) => ({source_key: check.sourceKey, reason: reasonCode}))
+      ];
+      return this.lastResult ? {
+        ...this.lastResult,
+        accepted_channels: [],
+        rejected_channels: tsRejected,
+        adsb_used_by_solver: false,
+        selection_stage: preservedResultStage,
+        input_selection_stage: preservedInputStage,
+        pre_cfar_coherent_fusion: preservedPreCfar
+      } : {
+        schema: 'vectorwarp-coherent-multisite-fusion-v1',
+        available: false,
+        adsb_used_by_solver: false,
+        selection_stage: 'none',
+        input_selection_stage: 'none',
+        pre_cfar_coherent_fusion: false,
+        timestamp: this.lastTimestamp,
+        upstream_selection_calibrated: false,
+        calibration_basis: 'retained-candidates-only-uncalibrated',
+        distinct_transmitter_sites: 0,
+        accepted_channels: [],
+        rejected_channels: tsRejected,
+        site_candidates: [],
+        hypotheses: [],
+        tracks: [],
+        reason: isRegression ?
+          'Regressing cohort reference timestamp rejected.' :
+          'Non-advancing cohort reference timestamp rejected.'
+      };
+    }
+
     // Identify verified session / config_revision transitions and retire former sessions/domains
     const transitionedPeers = new Set();
     const transitionedSources = new Set();
@@ -2327,12 +2414,6 @@ class CoherentMultisiteFuser {
       config_revision: check.configRevision
     }));
     this.lastChannels = channels;
-    const referenceTimestamp = latestTimestamp;
-    if (finite(this.lastAcceptedReferenceTimestamp) && referenceTimestamp < this.lastAcceptedReferenceTimestamp) {
-      return this.lastResult || this.emptyResult('Regressing cohort reference timestamp rejected.', {
-        rejected_channels: alignedEntries.map(({check}) => ({source_key: check.sourceKey, reason: 'regressing-event-timestamp'}))
-      });
-    }
     this.lastAcceptedReferenceTimestamp = referenceTimestamp;
     const timestamp = referenceTimestamp;
 
@@ -2682,9 +2763,16 @@ class CoherentMultisiteFuser {
 
     for (const pair of assocPairs) {
       if (usedTracks.has(pair.track.id) || usedHypotheses.has(pair.hIndex)) continue;
+      const {track, hyp, secantVel} = pair;
+      // Apply eligibility BEFORE committing measured state, timestamps and misses (Astra #17).
+      const calOk = !this.options.requireUpstreamCalibration || hyp.upstream_selection_calibrated === true;
+      const voteEligible = !searchTruncated && calOk;
+      if (!voteEligible) {
+        usedHypotheses.add(pair.hIndex);
+        continue;
+      }
       usedTracks.add(pair.track.id);
       usedHypotheses.add(pair.hIndex);
-      const {track, hyp, secantVel} = pair;
       track.point = [...hyp.point];
       // Blend 3D Doppler velocity with secant velocity when 3D Doppler is available
       track.velocity = hyp.velocity_3d_known ?
@@ -2705,9 +2793,7 @@ class CoherentMultisiteFuser {
         track.epochBySource.clear();
       }
       for (const sk of contribSources) track.epochBySource.set(sk, epochBySource.get(sk) ?? '');
-      const calOk = !this.options.requireUpstreamCalibration || hyp.upstream_selection_calibrated === true;
-      const voteEligible = !searchTruncated && calOk;
-      track.hits.push(voteEligible);
+      track.hits.push(true);
       track.hits = track.hits.slice(-this.options.n);
       const horizSpeedMps = Math.hypot(track.velocity[0], track.velocity[1]) * 1000;
       const netDispKm = track.birthPoint ? norm(sub(track.point, track.birthPoint)) : Infinity;
@@ -2818,7 +2904,9 @@ class CoherentMultisiteFuser {
             const updatedVel = regularizedVelocityUpdate(updatedPos.point, track.velocity, matchedSites, priorVelSigma);
             const updatedHorizMps = Math.hypot(updatedVel[0], updatedVel[1]) * 1000;
             const updatedVertMps = Math.abs(updatedVel[2]) * 1000;
-            if (norm(updatedVel) <= this.maxSpeedKmS && updatedVertMps <= 80) {
+            const calOk4 = !this.options.requireUpstreamCalibration || cueUpstreamCalibrated === true;
+            const voteEligible4 = !searchTruncated && calOk4;
+            if (voteEligible4 && norm(updatedVel) <= this.maxSpeedKmS && updatedVertMps <= 80) {
               usedTracks.add(track.id);
               for (const {candidate} of matchedSites)
                 consumedCueKeys.add(cueCandKey(candidate.site_id, candidate));
@@ -2841,9 +2929,7 @@ class CoherentMultisiteFuser {
                 track.epochBySource.clear();
               }
               for (const sk of s4Sources) track.epochBySource.set(sk, epochBySource4.get(sk) ?? '');
-              const calOk4 = !this.options.requireUpstreamCalibration || cueUpstreamCalibrated === true;
-              const voteEligible4 = !searchTruncated && calOk4;
-              track.hits.push(voteEligible4);
+              track.hits.push(true);
               track.hits = track.hits.slice(-this.options.n);
               const netDispKm = track.birthPoint ? norm(sub(track.point, track.birthPoint)) : Infinity;
               if (!track.confirmed && voteEligible4 &&
@@ -3293,7 +3379,10 @@ function extractChannelCandidates(frame, frequencyHz, sampleRateHz, defaultTrain
     }
   }
   candidates.sort((a, b) => b.snr_linear - a.snr_linear || a.excess_km - b.excess_km);
-  return candidates.slice(0, maxCandidates);
+  const retained = candidates.slice(0, maxCandidates);
+  retained.rawCount = candidates.length;
+  retained.truncated = candidates.length > maxCandidates;
+  return retained;
 }
 
 function extractUpstreamSearchedCells(frame, candidateCount = 0) {
@@ -3370,12 +3459,15 @@ function buildCoherentCandidatesBundle({
     const ts = Number(parsed.timestamp ?? parsed.detections?.timestamp);
     if (!finite(freq) || !(freq > 0) || !finite(fs) || !(fs > 0) || !finite(ts) || ts <= 0) return null;
     const sourceKey = `${nodeId}:${id}`;
-    const candidates = extractChannelCandidates(parsed, freq, fs, defaultTrainingCells, maxCandidatesPerChannel, {
+    const extracted = extractChannelCandidates(parsed, freq, fs, defaultTrainingCells, maxCandidatesPerChannel, {
       nodeId,
       channelId: id,
       sourceKey
     });
-    const searchedCells = extractUpstreamSearchedCells(parsed, candidates.length);
+    const rawCandidateCount = Number.isInteger(extracted.rawCount) ? extracted.rawCount : extracted.length;
+    const candidatesTruncated = extracted.truncated === true || rawCandidateCount > extracted.length;
+    const candidates = [...extracted];
+    const searchedCells = extractUpstreamSearchedCells(parsed, rawCandidateCount);
     const channelSelectionStage = combineSelectionStages(candidates.map(c => c.selection_stage));
     return {
       source_key: sourceKey,
@@ -3387,6 +3479,8 @@ function buildCoherentCandidatesBundle({
       cpi_seconds: cpiSeconds,
       timestamp: ts,
       searched_cells: searchedCells,
+      raw_candidate_count: rawCandidateCount,
+      candidates_truncated: candidatesTruncated,
       selection_stage: channelSelectionStage,
       lineage: extractExactLineage(parsed, ts),
       ...(bearingLobes.length ? {bearing_lobes: bearingLobes} : {}),
@@ -3429,6 +3523,7 @@ function buildCoherentCandidatesBundle({
     generated_at: Date.now(),
     adsb_used_by_solver: false,
     selection_stage: combineSelectionStages(validChannels.map(ch => ch.selection_stage)),
+    replay: geographic?.replay === true,
     geographic_provenance: geographic,
     channels: validChannels
   };
