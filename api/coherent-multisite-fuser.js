@@ -236,6 +236,20 @@ function buildIndependentLomaxEvaluator(sortedM, tMax, nGrid = 192) {
 
 // Exact survival P(sum_{i=1}^K R_i > sumValue) for independent per-channel CA-CFAR ratios
 // R_i ~ F(2, 2 M_i) = Lomax(shape=M_i, scale=M_i) under H0.
+function lomaxMaxTail(val, sortedM) {
+  let logComplement = 0;
+  let linearSum = 0;
+  let allTiny = true;
+  for (let i = 0; i < sortedM.length; i += 1) {
+    const s = lomaxSurvival(val, sortedM[i]);
+    linearSum += s;
+    if (s >= 1e-10) allTiny = false;
+    if (s >= 1) return 1;
+    logComplement += Math.log1p(-s);
+  }
+  return allTiny ? Math.min(1, linearSum) : -Math.expm1(logComplement);
+}
+
 function independentCfarSumSurvival(sumValue, trainingCellsList) {
   if (typeof sumValue !== 'number' || !Number.isFinite(sumValue) || sumValue < 0) {
     throw new RangeError('Independent CFAR sumValue must be a non-negative finite number');
@@ -243,8 +257,13 @@ function independentCfarSumSurvival(sumValue, trainingCellsList) {
   const sortedM = normalizeTrainingCellsList(trainingCellsList);
   if (sumValue === 0) return 1;
   if (sortedM.length === 1) return lomaxSurvival(sumValue, sortedM[0]);
+  // Exact closed-form convolution for K=2, M=[1,1] avoids extreme-tail quadrature loss (Astra #29).
+  if (sortedM.length === 2 && sortedM[0] === 1 && sortedM[1] === 1) {
+    const denom = sumValue + 2;
+    return Math.min(1, Math.max(0, 2 / denom + (2 * Math.log1p(sumValue)) / (denom * denom)));
+  }
   const evaluator = buildIndependentLomaxEvaluator(sortedM, sumValue);
-  return evaluator(sumValue);
+  return Math.min(1, Math.max(evaluator(sumValue), lomaxMaxTail(sumValue, sortedM)));
 }
 
 // Exact inverse threshold t such that P(sum_{i=1}^K R_i > t) = pfa for independent R_i ~ F(2, 2 M_i).
@@ -254,9 +273,10 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
   }
   const sortedM = normalizeTrainingCellsList(trainingCellsList);
   const k = sortedM.length;
+  const logPfa = Math.log(pfa);
   if (k === 1) {
     const m = sortedM[0];
-    const threshold = m * Math.expm1(-Math.log(pfa) / m);
+    const threshold = m * Math.expm1(-logPfa / m);
     if (!Number.isFinite(threshold)) {
       throw new RangeError('Independent CFAR threshold is not representable');
     }
@@ -266,15 +286,14 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
   const cached = INDEPENDENT_CFAR_THRESHOLD_CACHE.get(cacheKey);
   if (cached !== undefined) return cached;
 
-  // Exact analytical bracket:
-  // Lower bound: max_i R_i <= sum R_i => t >= max_i M_i * (pfa^(-1/M_i) - 1)
-  // Upper bound (union bound): P(sum R_i > t) <= sum_i P(R_i > t/K) <= pfa
+  // Exact analytical bracket using log(pfa) - log(k) so pfa = Number.MIN_VALUE never underflows pfa/k (Subagent #8).
+  const logK = Math.log(k);
   let low = 0;
   let high = 0;
   for (let i = 0; i < k; i += 1) {
     const m = sortedM[i];
-    const singleLo = m * Math.expm1(-Math.log(pfa) / m);
-    const unionHi = k * m * Math.expm1(-Math.log(pfa / k) / m);
+    const singleLo = m * Math.expm1(-logPfa / m);
+    const unionHi = k * m * Math.expm1(-(logPfa - logK) / m);
     if (singleLo > low) low = singleLo;
     if (unionHi > high) high = unionHi;
   }
@@ -282,26 +301,13 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
     throw new RangeError('Independent CFAR threshold is not representable');
   }
 
-  // Exact analytical lower bound: P(sum R_i > t) >= P(max_i R_i > t) = 1 - prod_i (1 - (1 + t/M_i)^(-M_i)).
-  // Prevents numerical quadrature underflow in extreme tails from returning a threshold below P(max_i R_i > t) = pfa (F36).
-  const exactMaxTail = val => {
-    let logComplement = 0;
-    let linearSum = 0;
-    let allTiny = true;
-    for (let i = 0; i < k; i += 1) {
-      const s = lomaxSurvival(val, sortedM[i]);
-      linearSum += s;
-      if (s >= 1e-10) allTiny = false;
-      if (s >= 1) return 1;
-      logComplement += Math.log1p(-s);
-    }
-    return allTiny ? Math.min(1, linearSum) : -Math.expm1(logComplement);
-  };
-  const evaluator = buildIndependentLomaxEvaluator(sortedM, high);
+  const evaluator = (k === 2 && sortedM[0] === 1 && sortedM[1] === 1) ?
+    (val => { const d = val + 2; return 2 / d + (2 * Math.log1p(val)) / (d * d); }) :
+    buildIndependentLomaxEvaluator(sortedM, high);
   for (let iteration = 0; iteration < 64; iteration += 1) {
     const middle = low + (high - low) * 0.5;
     if (middle === low || middle === high) break;
-    const survival = Math.max(evaluator(middle), exactMaxTail(middle));
+    const survival = Math.max(evaluator(middle), lomaxMaxTail(middle, sortedM));
     if (survival > pfa) low = middle;
     else high = middle;
   }
@@ -890,6 +896,7 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
   const combinedSites = [];
   for (const site of sites) {
     const normalizedCandidates = [];
+    let siteCandidatesTruncated = false;
     const channelSearchMeta = [];
     for (const channel of site.channels) {
       const freqHz = Number(channel.frequency_hz);
@@ -972,7 +979,10 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
         } else if (numeric(raw.bearing_deg_true ?? raw.bearing_deg)) {
           const parsed = normalizeBearingLobe({
             bearing_deg_true: raw.bearing_deg_true ?? raw.bearing_deg,
-            half_width_deg: raw.bearing_half_width_deg ?? raw.half_width_deg
+            half_width_deg: raw.bearing_half_width_deg ?? raw.half_width_deg,
+            resolved: raw.resolved ?? raw.bearing_resolved,
+            publishable: raw.publishable ?? raw.bearing_publishable,
+            stationary_clutter: raw.stationary_clutter ?? raw.bearing_stationary_clutter
           }, channel.source_key);
           if (parsed) candLobes.push(parsed);
         }
@@ -1069,6 +1079,7 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
       }
       channelCands.sort((a, b) => b.snr_linear - a.snr_linear || a.excess_km - b.excess_km ||
         a.range_rate_km_s - b.range_rate_km_s);
+      if (channelCands.length > options.maxCandidatesPerChannel) siteCandidatesTruncated = true;
       normalizedCandidates.push(...channelCands.slice(0, options.maxCandidatesPerChannel));
     }
 
@@ -1341,6 +1352,7 @@ function combineColocatedSites(channels, receiverOrigin, options, referenceTimes
       in_gate_selection_known: siteInGateKnown,
       in_gate_upstream_trials: siteInGateUpstreamTrials,
       calibration_basis: siteCalibrationBasis,
+      candidates_truncated: siteCandidatesTruncated || siteCandidates.length > options.maxCandidatesPerSite,
       candidates: siteCandidates.slice(0, options.maxCandidatesPerSite)
     });
   }
@@ -1948,7 +1960,7 @@ class CoherentMultisiteFuser {
         return {ok: false, reason: 'mismatched-source-peer'};
       }
       if (prior.session_key === sessionKey) {
-        if (finite(prior.timestamp) && timestamp < prior.timestamp) {
+        if (finite(prior.timestamp) && timestamp <= prior.timestamp) {
           return {ok: false, reason: 'regressing-event-timestamp'};
         }
         if (epoch === prior.epoch) {
@@ -1959,7 +1971,7 @@ class CoherentMultisiteFuser {
             return {ok: false, reason: 'non-advancing-first-sample'};
           }
           const prevLen = prior.end_sample - prior.first_sample;
-          const minAdvance = prevLen >= 4n ? prevLen / 4n : 1n;
+          const minAdvance = (prevLen + 3n) / 4n;
           if ((firstSample - prior.first_sample) < minAdvance) {
             return {ok: false, reason: 'insufficient-sample-advance'};
           }
@@ -2316,6 +2328,12 @@ class CoherentMultisiteFuser {
     }));
     this.lastChannels = channels;
     const referenceTimestamp = latestTimestamp;
+    if (finite(this.lastAcceptedReferenceTimestamp) && referenceTimestamp < this.lastAcceptedReferenceTimestamp) {
+      return this.lastResult || this.emptyResult('Regressing cohort reference timestamp rejected.', {
+        rejected_channels: alignedEntries.map(({check}) => ({source_key: check.sourceKey, reason: 'regressing-event-timestamp'}))
+      });
+    }
+    this.lastAcceptedReferenceTimestamp = referenceTimestamp;
     const timestamp = referenceTimestamp;
 
     // Step 1: Co-located Tx combining with time propagation to referenceTimestamp
@@ -2398,7 +2416,7 @@ class CoherentMultisiteFuser {
     const hypotheses = [];
     let tripleEvaluations = 0;
     let pairEvaluations = 0;
-    let searchTruncated = false;
+    let searchTruncated = sites.some(s => s.candidates_truncated === true);
 
     // Path A: >= 3 distinct physical Tx sites
     tripleLoop: for (let i = 0; i < activeSites.length; i += 1) {
@@ -2675,20 +2693,25 @@ class CoherentMultisiteFuser {
       track.velocityKnown = true;
       track.timestamp = timestamp;
       track.misses = 0;
-      track.hits.push(true);
-      track.hits = track.hits.slice(-this.options.n);
       const epochBySource = new Map(channels.map(ch => [ch.source_key, String(ch.lineage?.epoch ?? '')]));
-      const contribSources = [...collectTrackProvenance(hyp.contributors).sources].sort();
-      const epochSig = contribSources.map(sk => `${sk}:${epochBySource.get(sk) ?? ''}`).join('|');
-      if (track.epochSignature && track.epochSignature !== epochSig && !track.confirmed) {
-        track.hits = [true];
+      const contribSources = [...collectTrackProvenance(hyp.contributors).sources];
+      if (!track.epochBySource) track.epochBySource = new Map();
+      const sharedEpochChanged = contribSources.some(sk =>
+        track.epochBySource.has(sk) && track.epochBySource.get(sk) !== epochBySource.get(sk));
+      if (sharedEpochChanged) {
+        track.hits = [];
+        track.confirmed = false;
         track.birthPoint = [...track.point];
+        track.epochBySource.clear();
       }
-      track.epochSignature = epochSig;
+      for (const sk of contribSources) track.epochBySource.set(sk, epochBySource.get(sk) ?? '');
+      const calOk = !this.options.requireUpstreamCalibration || hyp.upstream_selection_calibrated === true;
+      const voteEligible = !searchTruncated && calOk;
+      track.hits.push(voteEligible);
+      track.hits = track.hits.slice(-this.options.n);
       const horizSpeedMps = Math.hypot(track.velocity[0], track.velocity[1]) * 1000;
       const netDispKm = track.birthPoint ? norm(sub(track.point, track.birthPoint)) : Infinity;
-      const calOk = !this.options.requireUpstreamCalibration || hyp.upstream_selection_calibrated === true;
-      if (!searchTruncated && calOk &&
+      if (voteEligible &&
           track.hits.filter(Boolean).length >= this.options.m &&
           horizSpeedMps >= this.options.minimumHorizontalSpeedMps &&
           netDispKm >= this.options.minimumPromotionDisplacementKm) {
@@ -2805,12 +2828,25 @@ class CoherentMultisiteFuser {
               track.velocityKnown = true;
               track.timestamp = timestamp;
               track.misses = 0;
-              track.hits.push(true);
+              const epochBySource4 = new Map(channels.map(ch => [ch.source_key, String(ch.lineage?.epoch ?? '')]));
+              const s4Sources = [...new Set(matchedSites.flatMap(({candidate}) =>
+                (candidate.contributors || []).map(ch => ch.source_key).filter(Boolean)))];
+              if (!track.epochBySource) track.epochBySource = new Map();
+              const s4EpochChanged = s4Sources.some(sk =>
+                track.epochBySource.has(sk) && track.epochBySource.get(sk) !== epochBySource4.get(sk));
+              if (s4EpochChanged) {
+                track.hits = [];
+                track.confirmed = false;
+                track.birthPoint = [...track.point];
+                track.epochBySource.clear();
+              }
+              for (const sk of s4Sources) track.epochBySource.set(sk, epochBySource4.get(sk) ?? '');
+              const calOk4 = !this.options.requireUpstreamCalibration || cueUpstreamCalibrated === true;
+              const voteEligible4 = !searchTruncated && calOk4;
+              track.hits.push(voteEligible4);
               track.hits = track.hits.slice(-this.options.n);
               const netDispKm = track.birthPoint ? norm(sub(track.point, track.birthPoint)) : Infinity;
-              // Require >=3 distinct sites (or already-confirmed track) plus physical motion for promotion
-              const calOk4 = !this.options.requireUpstreamCalibration || cueUpstreamCalibrated === true;
-              if (!track.confirmed && !searchTruncated && calOk4 &&
+              if (!track.confirmed && voteEligible4 &&
                   matchedSites.length >= 3 &&
                   track.hits.filter(Boolean).length >= this.options.m &&
                   updatedHorizMps >= this.options.minimumHorizontalSpeedMps &&
@@ -2870,6 +2906,9 @@ class CoherentMultisiteFuser {
       if (usedHypotheses.has(hIndex)) continue;
       if (this.tracks.size >= this.options.maxTracks) break;
       const hyp = hypotheses[hIndex];
+      if (this.options.requireUpstreamCalibration && hyp.upstream_selection_calibrated !== true) continue;
+      // Unified exclusivity ledger: measurements claimed in Step 3 or Step 4 cannot birth another track (Astra #23).
+      if ((hyp.contributors || []).some(c => consumedCueKeys.has(cueCandKey(c.site_id, c)))) continue;
       const horizSpeedMps = hyp.velocity ? Math.hypot(hyp.velocity[0], hyp.velocity[1]) * 1000 : 0;
       if (hyp.velocity_3d_known && horizSpeedMps < this.options.minimumHorizontalSpeedMps) continue;
       if (this.options.birthPolicy === '4site-only' && hyp.distinct_sites < 4) continue;
@@ -2918,10 +2957,11 @@ class CoherentMultisiteFuser {
         bearingLobe: hyp.bearing_lobe,
         uncertainty: hyp.uncertainty,
         contributors: hyp.contributors,
-        epochSignature: [...prov.sources].sort().map(sk => `${sk}:${birthEpochBySource.get(sk) ?? ''}`).join('|'),
+        epochBySource: new Map([...prov.sources].map(sk => [sk, birthEpochBySource.get(sk) ?? ''])),
         contributingPeers: prov.peers,
         contributingSources: prov.sources
       });
+      for (const c of hyp.contributors || []) consumedCueKeys.add(cueCandKey(c.site_id, c));
     }
 
     // Step 7: Delete expired tracks

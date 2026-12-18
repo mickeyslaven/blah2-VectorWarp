@@ -98,6 +98,9 @@ function channelObservation({nodeId, serverSessionId, configRevision, id, receiv
   // convention and cannot label published tracker measurements.
   sampleRateHz = tracks?.sample_rate_hz ?? frame?.sample_rate_hz ?? sampleRateHz;
   frequencyHz = tracks?.frequency_hz ?? frame?.frequency_hz ?? frequencyHz;
+  if (tracks?.timestamp !== undefined && frame?.timestamp !== undefined &&
+      (!finite(tracks.timestamp) || !finite(frame.timestamp) ||
+       Number(tracks.timestamp) !== Number(frame.timestamp))) return null;
   const rawTimestamp = tracks?.timestamp ?? frame?.timestamp;
   const timestamp = Number(rawTimestamp);
   if (!nodeId || !serverSessionId || !configRevision || !id || !finite(rawTimestamp) || timestamp <= 0 ||

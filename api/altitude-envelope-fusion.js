@@ -159,7 +159,8 @@ function envelopeCandidates(groups, receiver, geometry, cohort, toGeographic, {c
       const normalSigma=Math.max(...run.map(p=>p.normal_sigma_km));
       const radius=Math.max(...run.map(p=>norm(sub(p.point,representative.point))))+3*normalSigma+cover;
       const corroborating=[];
-      for (let siteIndex=0;siteIndex<2;siteIndex++) for (const measurement of groups[siteIndex].measurements) {
+      const pairGroups=[groups[gA],groups[gB]];
+      for (let siteIndex=0;siteIndex<2;siteIndex++) for (const measurement of pairGroups[siteIndex].measurements) {
         const selected=pair[siteIndex];
         // Same-site RF evidence must agree in path and wavelength-normalized
         // Doppler. It adds provenance, never geometric rank or sqrt(N) gain.

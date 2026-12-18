@@ -126,11 +126,33 @@ class CooperativeDetectionTracker {
     this.options.n = Math.max(this.options.m, Math.floor(Number(this.options.n) || DEFAULTS.n));
     this.options.deleteAfter = Math.max(1, Math.floor(Number(this.options.deleteAfter) || DEFAULTS.deleteAfter));
     this.tracks = new Map(); this.nextId = 1; this.lastSourceTimestamp = new Map();
+    this.geometryGroups = []; this.nextGeomId = 1;
     this.lastResult = null; this.lastUpdateAt = null;
   }
 
+  resolvePersistentCatalog(sources) {
+    // Persistent physical-geometry registry: matches incoming sources by physical coordinates +
+    // explicit IDs via compatibleGeometry against stored group representatives, preventing
+    // antimeridian/quantization ID flips (Subagent #9) and contradictory site_id reuse across
+    // updates (Astra #30).
+    const output = new Map();
+    const ordered = sources.filter(item => validLocation(item?.receiver) &&
+      validLocation(item?.transmitter)).sort((a, b) => String(a.key || '').localeCompare(String(b.key || '')));
+    for (const source of ordered) {
+      let group = this.geometryGroups.find(g => compatibleGeometry(g.representative, source, this.options.coLocationRadiusM));
+      if (!group) {
+        group = {id: `geometry-${this.nextGeomId++}`, representative: {
+          receiver: {...source.receiver}, transmitter: {...source.transmitter},
+          receiver_site_id: source.receiver_site_id, transmitter_site_id: source.transmitter_site_id}};
+        this.geometryGroups.push(group);
+      }
+      output.set(source.key, group.id);
+    }
+    return output;
+  }
+
   update(sources, frames, receivedAt = Date.now()) {
-    const catalog = geometryCatalog(sources, this.options.coLocationRadiusM);
+    const catalog = this.resolvePersistentCatalog(sources);
     const sourceByKey = new Map(sources.map(item => [item.key, item]));
     const normalized = [];
     for (const entry of frames) {
@@ -197,22 +219,44 @@ class CooperativeDetectionTracker {
     }
     pairs.sort((a, b) => a.score - b.score || a.track.id.localeCompare(b.track.id));
     const usedTracks = new Set(), usedObservations = new Set();
+    const sameCpiWindowMs = cpiMs * 0.9;
+    const recentDistinctNodes = (track, nowMs) => {
+      if (!track.nodeLastSeen) return 0;
+      let count = 0;
+      for (const ts of track.nodeLastSeen.values())
+        if ((nowMs - ts) / 1000 <= this.options.maximumCoastSeconds) count += 1;
+      return count;
+    };
     const apply = (track, observation) => {
-      const sameCpi = track.hits.length > 0 && track.lastHitTimestamp !== undefined &&
-        (timestamp - track.lastHitTimestamp) < cpiMs * 0.5;
+      const sameCpiHit = track.hits.length > 0 && track.lastHitTimestamp !== undefined &&
+        (timestamp - track.lastHitTimestamp) < sameCpiWindowMs;
+      const replacingProvisionalMiss = !sameCpiHit && track.hits.length > 0 &&
+        track.hits.at(-1) === false && track.lastMissTimestamp !== undefined &&
+        (timestamp - track.lastMissTimestamp) < sameCpiWindowMs;
       track.excessKm = observation.excessKm; track.rangeRateKmS = observation.rangeRateKmS;
       track.delayResolutionKm = observation.delayResolutionKm;
       track.rangeRateResolutionKmS = observation.rangeRateResolutionKmS;
       track.timestamp = timestamp; track.misses = 0;
-      if (sameCpi) {
-        // One CPI vote per geometry per CPI across staggered polls (F47).
+      if (!track.nodeLastSeen) track.nodeLastSeen = new Map();
+      for (const n of observation.nodes) track.nodeLastSeen.set(n, timestamp);
+      if (sameCpiHit) {
+        // One CPI vote per geometry per CPI across staggered 3+ node polls (F47 / Subagent #14).
         const lastIdx = track.nodeHistory.length - 1;
         track.nodeHistory[lastIdx] = [...new Set([...(track.nodeHistory[lastIdx] || []), ...observation.nodes])].sort();
         const existingProv = new Map((track.contributors || []).map(p => [`${p.node}:${p.channel}`, p]));
         for (const c of observation.contributors) existingProv.set(`${c.provenance.node}:${c.provenance.channel}`, c.provenance);
         track.contributors = [...existingProv.values()];
+      } else if (replacingProvisionalMiss) {
+        // Late hit in same CPI replaces earlier provisional miss (Astra #31).
+        const lastIdx = track.hits.length - 1;
+        track.hits[lastIdx] = true;
+        track.nodeHistory[lastIdx] = [...observation.nodes];
+        track.lastHitTimestamp = timestamp;
+        track.lastCpiTimestamp = timestamp;
+        track.contributors = observation.contributors.map(item => item.provenance);
       } else {
         track.lastHitTimestamp = timestamp;
+        track.lastCpiTimestamp = timestamp;
         track.hits.push(true);
         track.nodeHistory.push(observation.nodes);
         track.hits = track.hits.slice(-this.options.n);
@@ -220,14 +264,11 @@ class CooperativeDetectionTracker {
         track.contributors = observation.contributors.map(item => item.provenance);
       }
       const nodes = new Set(track.nodeHistory.flat());
-      if (nodes.size >= 2) track.lastMultiNodeTimestamp = timestamp;
       if (track.hits.filter(Boolean).length >= this.options.m && nodes.size >= 2) {
         track.confirmed = true;
         track.qualificationNodes = [...new Set([...(track.qualificationNodes || []), ...nodes])].sort();
-      } else if (nodes.size < 2 && track.lastMultiNodeTimestamp !== undefined &&
-          (timestamp - track.lastMultiNodeTimestamp) / 1000 > this.options.maximumCoastSeconds) {
-        // Brief one-node coverage bridges are allowed up to maximumCoastSeconds; indefinite
-        // single-node continuation without multi-node re-corroboration demotes cooperative status (F49).
+      } else if (recentDistinctNodes(track, timestamp) < 2) {
+        // Corroboration expires strictly at maximumCoastSeconds after second-newest node's actual observation (Astra #32).
         track.confirmed = false;
       }
     };
@@ -235,13 +276,17 @@ class CooperativeDetectionTracker {
       if (usedTracks.has(pair.track.id) || usedObservations.has(pair.index)) continue;
       usedTracks.add(pair.track.id); usedObservations.add(pair.index); apply(pair.track, pair.observation);
     }
+    const updatedGeometries = new Set(normalized.map(f => catalog.get(f.source.key)).filter(Boolean));
     for (const track of this.tracks.values()) if (!usedTracks.has(track.id)) {
-      if (track.lastHitTimestamp !== undefined && (timestamp - track.lastHitTimestamp) < cpiMs * 0.5) continue;
+      const lastCpi = track.lastCpiTimestamp ?? track.timestamp;
+      // Deduplicate misses within one CPI and don't charge unrelated geometry frames (Astra #31 / Subagent #14).
+      if ((timestamp - lastCpi) < sameCpiWindowMs) continue;
+      if (!updatedGeometries.has(track.geometry) && (timestamp - lastCpi) < cpiMs) continue;
+      track.lastCpiTimestamp = timestamp;
+      track.lastMissTimestamp = timestamp;
       track.hits.push(false); track.nodeHistory.push([]); track.hits = track.hits.slice(-this.options.n);
       track.nodeHistory = track.nodeHistory.slice(-this.options.n); track.misses += 1; track.contributors = [];
-      if (new Set(track.nodeHistory.flat()).size < 2 && track.lastMultiNodeTimestamp !== undefined &&
-          (timestamp - track.lastMultiNodeTimestamp) / 1000 > this.options.maximumCoastSeconds)
-        track.confirmed = false;
+      if (recentDistinctNodes(track, timestamp) < 2) track.confirmed = false;
     }
     for (let index = 0; index < observations.length; index += 1) if (!usedObservations.has(index)) {
       if (this.tracks.size >= this.options.maximumTracks) break;

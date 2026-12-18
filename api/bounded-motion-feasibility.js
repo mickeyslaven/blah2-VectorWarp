@@ -58,17 +58,33 @@ function ellipsoid(covariance) {
 // bounded speed and acceleration: if average speed over dt0 approaches vmax,
 // minimum possible velocity at the boundary limits how fast the object can
 // decelerate over dt1 (and symmetrically in reverse).
-function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol) {
+function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol = 1e-6) {
   const s0 = norm(v0), s1 = norm(v1);
-  if (s0 > maxSpeed + tol || s1 > maxSpeed + tol) return false;
+  const vLim = maxSpeed + tol * Math.max(1, maxSpeed);
+  if (s0 > vLim || s1 > vLim) return false;
   const aTol = maxAccel * (1 + tol);
-  const check = (fast, slow, dtFast, dtSlow) => {
+  // Exact scalar minimum-exit braking bound: cruising at V then braking at -A gives
+  // v_exit_min = V - sqrt(2 * A * T * (V - s)) (fixes Astra #12 / Subagent #4).
+  const checkScalar = (fast, slow, dtFast, dtSlow) => {
     if (fast <= maxSpeed - .5 * aTol * dtFast) return true;
-    const minExit = Math.max(0, 2 * fast - maxSpeed);
-    const minNextAvg = Math.max(0, minExit - .5 * aTol * dtSlow);
-    return slow + tol * maxSpeed >= minNextAvg;
+    const deficit = Math.max(0, maxSpeed - fast);
+    const minExit = Math.max(0, maxSpeed - Math.sqrt(2 * aTol * dtFast * deficit));
+    const minNextAvg = minExit >= aTol * dtSlow ?
+      minExit - .5 * aTol * dtSlow :
+      (minExit * minExit) / Math.max(1e-12, 2 * aTol * dtSlow);
+    return slow + tol * Math.max(1, maxSpeed) >= minNextAvg;
   };
-  return check(s0, s1, dt0, dt1) && check(s1, s0, dt1, dt0);
+  if (!checkScalar(s0, s1, dt0, dt1) || !checkScalar(s1, s0, dt1, dt0)) return false;
+  // Exact 3D vector boundary-velocity ball intersection (fixes Astra #13):
+  // Since E[||v(t) - vbar||^2] <= V^2 - ||vbar||^2 and ||v(t) - vbar|| >= max(0, delta - A*(T-t)),
+  // integrating over [0, T] gives delta <= min(0.5*A*T, (3*A*T*max(0, V^2 - ||vbar||^2))^(1/3)).
+  const boundaryRadius = (s, dt) => {
+    const varBound = Math.max(0, vLim * vLim - s * s);
+    const rSat = Math.cbrt(3 * aTol * dt * varBound);
+    return Math.min(.5 * aTol * dt, rSat);
+  };
+  const r0 = boundaryRadius(s0, dt0), r1 = boundaryRadius(s1, dt1);
+  return norm(subtract(v1, v0)) <= r0 + r1 + tol * Math.max(1, maxSpeed);
 }
 
 // Weighted linear-trend warm start inside the covariance ellipsoids avoids the
@@ -232,4 +248,4 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
     velocity, speedKmS: norm(velocity)};
 }
 
-module.exports = {ellipsoid, boundedMotionTrajectory};
+module.exports = {ellipsoid, boundedMotionTrajectory, continuousReachable};

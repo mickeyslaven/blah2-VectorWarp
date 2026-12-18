@@ -89,6 +89,7 @@ class IlluminatorFrameHistory {
       throw new Error('Invalid illuminator history limits');
     this.maxFrames = maxFramesPerIlluminator; this.maxBytes = maxBytes;
     this.frames = new Map(); this.bytes = 0; this.sequence = 0;
+    this.epochOrder = new Map(); this.epochCounter = 0; this.highWaterCohort = null;
   }
   add(frame, bytes = Buffer.byteLength(JSON.stringify(frame))) {
     const previous = this.latest(frame.id);
@@ -126,8 +127,9 @@ class IlluminatorFrameHistory {
   latest(id) { return this.frames.get(id)?.at(-1)?.frame || null; }
   clear() {
     this.frames.clear(); this.bytes = 0; this.sequence = 0;
+    this.epochOrder.clear(); this.epochCounter = 0; this.highWaterCohort = null;
   }
-  latestCohort(ids, {allowPartialWhenLagged = false, minLanes = 2} = {}) {
+  latestCohort(ids, {allowPartialWhenLagged = false, minLanes = null} = {}) {
     const requested = [...new Set((ids || []).map(String))];
     if (requested.length < 2) return null;
     const extractPosition = frame => {
@@ -136,24 +138,29 @@ class IlluminatorFrameHistory {
           typeof lineage.captureEpochExact === 'string' && /^\d+$/.test(lineage.captureEpochExact) &&
           typeof lineage.firstInputSampleExact === 'string' && /^\d+$/.test(lineage.firstInputSampleExact) &&
           typeof lineage.endInputSampleExact === 'string' && /^\d+$/.test(lineage.endInputSampleExact)) {
-        const epoch = BigInt(lineage.captureEpochExact);
+        const epochStr = lineage.captureEpochExact;
         const first = BigInt(lineage.firstInputSampleExact);
         const end = BigInt(lineage.endInputSampleExact);
-        if (end > first) return {epoch, first, end, key: `${epoch}:${first}:${end}`};
+        if (end > first) {
+          if (!this.epochOrder.has(epochStr)) this.epochOrder.set(epochStr, ++this.epochCounter);
+          return {epochStr, epochRank: this.epochOrder.get(epochStr), first, end, key: `${epochStr}:${first}:${end}`};
+        }
       }
       if (frame.capture_sample_position_available === true &&
           Number.isSafeInteger(frame.capture_epoch) && frame.capture_epoch >= 0 &&
           Number.isSafeInteger(frame.capture_first_input_sample) && frame.capture_first_input_sample >= 0 &&
           Number.isSafeInteger(frame.capture_end_input_sample) &&
           frame.capture_end_input_sample > frame.capture_first_input_sample) {
-        const epoch = BigInt(frame.capture_epoch);
+        const epochStr = String(frame.capture_epoch);
         const first = BigInt(frame.capture_first_input_sample);
         const end = BigInt(frame.capture_end_input_sample);
-        return {epoch, first, end, key: `${epoch}:${first}:${end}`};
+        if (!this.epochOrder.has(epochStr)) this.epochOrder.set(epochStr, ++this.epochCounter);
+        return {epochStr, epochRank: this.epochOrder.get(epochStr), first, end, key: `${epochStr}:${first}:${end}`};
       }
       return null;
     };
-    const cmpPos = (a, b) => a.epoch !== b.epoch ? (a.epoch > b.epoch ? -1 : 1) :
+    // Order epochs by accepted generation rank (Astra #21) and numerically by sample position within an epoch.
+    const cmpPos = (a, b) => a.epochRank !== b.epochRank ? (a.epochRank > b.epochRank ? -1 : 1) :
       a.end !== b.end ? (a.end > b.end ? -1 : 1) :
       a.first !== b.first ? (a.first > b.first ? -1 : 1) : 0;
     const laneMaps = requested.map(id => {
@@ -164,7 +171,11 @@ class IlluminatorFrameHistory {
       }
       return map;
     });
-    const fullAvailable = laneMaps.every(m => m.size > 0);
+    const activeLaneCount = laneMaps.filter(m => m.size > 0).length;
+    const requiredPartial = minLanes !== null ? Math.max(2, minLanes) :
+      Math.max(2, Math.min(3, activeLaneCount));
+    const fullAvailable = activeLaneCount === requested.length;
+    let chosenPos = null, chosenFrames = null;
     if (fullAvailable) {
       const common = [...laneMaps[0].entries()]
         .filter(([key]) => laneMaps.every(m => m.has(key)))
@@ -172,34 +183,47 @@ class IlluminatorFrameHistory {
           Math.min(...laneMaps.map(m => m.get(b[0]).item.sequence)) -
           Math.min(...laneMaps.map(m => m.get(a[0]).item.sequence)));
       if (common.length) {
-        const fullBestKey = common[0][0], fullBestPos = common[0][1].pos;
-        if (!allowPartialWhenLagged || requested.length <= 2)
-          return laneMaps.map(m => m.get(fullBestKey).item.frame);
-        const byKey = new Map();
-        for (const m of laneMaps) for (const [k, v] of m) {
-          if (cmpPos(v.pos, fullBestPos) < 0) {
-            if (!byKey.has(k)) byKey.set(k, {pos: v.pos, frames: []});
-            byKey.get(k).frames.push(v.item.frame);
+        chosenPos = common[0][1].pos;
+        chosenFrames = laneMaps.map(m => m.get(common[0][0]).item.frame);
+        if (allowPartialWhenLagged && requested.length >= 3) {
+          const byKey = new Map();
+          for (const m of laneMaps) for (const [k, v] of m) {
+            if (cmpPos(v.pos, chosenPos) < 0) {
+              if (!byKey.has(k)) byKey.set(k, {pos: v.pos, frames: []});
+              byKey.get(k).frames.push(v.item.frame);
+            }
+          }
+          const newerMulti = [...byKey.values()].filter(g => g.frames.length >= requiredPartial)
+            .sort((a, b) => cmpPos(a.pos, b.pos));
+          if (newerMulti.length >= 2) {
+            chosenPos = newerMulti[1].pos;
+            chosenFrames = newerMulti[1].frames;
           }
         }
-        const newerMulti = [...byKey.values()].filter(g => g.frames.length >= minLanes)
-          .sort((a, b) => cmpPos(a.pos, b.pos));
-        if (newerMulti.length >= 2) return newerMulti[1].frames;
-        return laneMaps.map(m => m.get(fullBestKey).item.frame);
       }
     }
-    if (!allowPartialWhenLagged) return null;
-    const byKey = new Map();
-    for (const m of laneMaps) for (const [k, v] of m) {
-      if (!byKey.has(k)) byKey.set(k, {pos: v.pos, frames: []});
-      byKey.get(k).frames.push(v.item.frame);
+    if (!chosenFrames && allowPartialWhenLagged) {
+      // Never emit the newest partial interval prematurely (even when a configured lane is offline
+      // from startup): wait until a newer CPI arrives on >= requiredPartial healthy lanes so all
+      // healthy lanes finish arriving for the settled interval first (Astra #17 / Subagent #1).
+      const byKey = new Map();
+      for (const m of laneMaps) for (const [k, v] of m) {
+        if (!byKey.has(k)) byKey.set(k, {pos: v.pos, frames: []});
+        byKey.get(k).frames.push(v.item.frame);
+      }
+      const candidates = [...byKey.values()].filter(g => g.frames.length >= requiredPartial)
+        .sort((a, b) => cmpPos(a.pos, b.pos));
+      if (candidates.length >= 2) {
+        chosenPos = candidates[1].pos;
+        chosenFrames = candidates[1].frames;
+      }
     }
-    const candidates = [...byKey.values()].filter(g => g.frames.length >= minLanes)
-      .sort((a, b) => cmpPos(a.pos, b.pos));
-    if (!candidates.length) return null;
-    const anyEmptyLane = laneMaps.some(m => m.size === 0);
-    if (anyEmptyLane) return candidates[0].frames;
-    return candidates.length >= 2 ? candidates[1].frames : null;
+    if (!chosenFrames) return null;
+    if (allowPartialWhenLagged) {
+      if (this.highWaterCohort && cmpPos(chosenPos, this.highWaterCohort) > 0) return null;
+      this.highWaterCohort = chosenPos;
+    }
+    return chosenFrames;
   }
   exact(id, {timestamp, firstInputSample, endInputSample} = {}) {
     const values = this.frames.get(id) || [];

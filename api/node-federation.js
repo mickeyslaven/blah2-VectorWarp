@@ -88,37 +88,50 @@ function normalizeProxiedCoherentSnapshot(peerSnapshot) {
   return {selection_stage: 'none', pre_cfar_coherent_fusion: false};
 }
 
-const LOCALIZED_TRACK_STATES = new Set([
-  'FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE',
-  'FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING', 'FUSED_CANDIDATE'
-]);
-const OPERATIONAL_TRACK_STATES = new Set([
-  'FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE',
-  'FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING'
-]);
+const ACTIVE_TRACK_STATES = new Set(['FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE']);
+const COAST_TRACK_STATES = new Set(['FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING']);
+
+function isDisplayableLocalizedTrack(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (ACTIVE_TRACK_STATES.has(item.state)) return true;
+  if (COAST_TRACK_STATES.has(item.state) && item.bounded_coast === true) {
+    const age = Number(item.coast_age_seconds);
+    return !Number.isFinite(age) || age <= 5;
+  }
+  return false;
+}
+
+function hasActiveTracks(value) {
+  return value?.available === true &&
+    (value?.operational_localization === true || value?.horizontal_localization === true ||
+      Array.isArray(value?.tracks) && value.tracks.some(item => ACTIVE_TRACK_STATES.has(item?.state)));
+}
 
 function hasOperationalTracks(value) {
   return value?.available === true &&
     (value?.operational_localization === true || value?.horizontal_localization === true ||
-      Array.isArray(value?.tracks) && value.tracks.some(item => OPERATIONAL_TRACK_STATES.has(item?.state)));
+      Array.isArray(value?.tracks) && value.tracks.some(isDisplayableLocalizedTrack));
 }
 
 function hasVerifiedSingleNodeTracks(value) {
   return value?.available === true &&
     (value?.capture_epoch_verified === true || value?.alignment_qualified === true) &&
     (value?.operational_localization === true || value?.horizontal_localization === true ||
-      Array.isArray(value?.tracks) && value.tracks.some(item => LOCALIZED_TRACK_STATES.has(item?.state)));
+      Array.isArray(value?.tracks) && value.tracks.some(item =>
+        isDisplayableLocalizedTrack(item) || item?.state === 'FUSED_CANDIDATE'));
 }
 
 function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFused = null} = {}) {
   const federatedContributing = federated?.available === true &&
     federated?.federation?.external_source_contributing === true;
-  const federatedOperational = federatedContributing && federated?.alignment_qualified === true &&
-    hasOperationalTracks(federated);
-  if (federatedOperational) return federated;
+  const fedQualified = federatedContributing && federated?.alignment_qualified === true;
+  if (fedQualified && hasActiveTracks(federated)) return federated;
+  if (hasVerifiedSingleNodeTracks(localFused) && hasActiveTracks(localFused)) return localFused;
+  if (hasVerifiedSingleNodeTracks(peerFused) && hasActiveTracks(peerFused)) return peerFused;
+  if (fedQualified && hasOperationalTracks(federated)) return federated;
   if (hasVerifiedSingleNodeTracks(localFused)) return localFused;
   if (hasVerifiedSingleNodeTracks(peerFused)) return peerFused;
-  if (federatedContributing && federated?.alignment_qualified === true) return federated;
+  if (fedQualified) return federated;
   if (federatedContributing) return federated;
   return localFused || peerFused || (federated?.available === true ? federated : null);
 }
@@ -921,7 +934,10 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
         const peerResults = (await Promise.all(remotePeers.map(async entry => {
           try {
             const value = await cooperativeRead(entry, '/api/tracker/fused', 1200);
-            if (value?.available === true &&
+            const coordinatorReplay = config?.capture?.replay?.state === true;
+            const peerReplay = value?.replay === true || value?.geographic_provenance?.replay === true ||
+              value?.geographic_provenance?.mode === 'replay';
+            if (value?.available === true && peerReplay === coordinatorReplay &&
                 (value?.capture_epoch_verified === true || value?.alignment_qualified === true))
               return {node: entry.id, value, receivedAt: Date.now()};
           } catch (_) {}

@@ -129,7 +129,9 @@
         state: (DISPLAYABLE_ACTIVE_STATES.has(item.state) || isCoasting) ? 'tracked' : 'detected',
         name: String(match?.adsb_flight || original?.item.flight || match?.adsb_hex || item.id).trim(), point: radarPoint(item, receiver),
         item: original?.item || {}, trail: histories.get(trailKey) || histories.get(item.id) || [],
-        channels, radar: item, match, coasting: isCoasting, horizontalOnly: isHorizontalOnly});
+        channels, radar: item, match, coasting: isCoasting,
+        ageSeconds: finite(item.coast_age_seconds) ? Math.max(0, Number(item.coast_age_seconds)) : 0,
+        horizontalOnly: isHorizontalOnly});
     }
     return [...records.values()];
   }
@@ -156,8 +158,8 @@
         localization_mode:radar.localization_mode || (value.horizontalOnly ? 'horizontal-only' : '3d'),
         gs:velocityKnown?Math.hypot(radar.velocity_east_km_s,radar.velocity_north_km_s)*3600/1.852:null,
         track:velocityKnown?(Math.atan2(radar.velocity_east_km_s,radar.velocity_north_km_s)*180/Math.PI+360)%360:null,
-        geom_rate:finite(radar.velocity_up_km_s)?Number(radar.velocity_up_km_s)*1000*60/.3048:null,
-        radar_track_id:radar.state==='FUSED_ACTIVE'?radar.id:null,radar_track_state:radar.state,
+        geom_rate:(radar.altitude_resolved !== false && finite(radar.velocity_up_km_s))?Number(radar.velocity_up_km_s)*1000*60/.3048:null,
+        radar_track_id:(DISPLAYABLE_ACTIVE_STATES.has(radar.state) || value.coasting)?radar.id:null,radar_track_state:radar.state,
         _radar_position:{id:radar.id,state:value.state,channels:value.channels,uncertainty:radar.uncertainty || null,
           identityMatched:Boolean(value.match)}};
     }).filter(Boolean);

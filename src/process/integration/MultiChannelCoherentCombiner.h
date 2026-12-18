@@ -9886,9 +9886,10 @@ struct ConfirmedMultisiteCueTracker
     // Covariance model for uncertainty-derived target search gates:
     double nominalRangeSigmaKm = 0.05;
     double nominalRangeRateSigmaKmS = 0.0004;
+    std::array<double, 3> receiverOriginLatLonAltM{0.0, 0.0, 0.0};
+    bool hasReceiverOrigin = false;
     double receiverAltitudeKm = 0.0;
     double propagationAccelSigmaKmS2 = 0.00015;
-    double covarianceRegLambda = 1e-4;
   };
 
   Config config{};
@@ -9930,6 +9931,38 @@ struct ConfirmedMultisiteCueTracker
     const double northM = -sinLat * cosLon * dx - sinLat * sinLon * dy + cosLat * dz;
     const double upM = cosLat * cosLon * dx + cosLat * sinLon * dy + sinLat * dz;
     return {eastM * 1e-3, northM * 1e-3, upM * 1e-3};
+  }
+
+  // Exact WGS84 ellipsoid altitude (km) from local receiver-centered ENU (km) (Astra #36).
+  static double enuKmToWgs84AltKm(
+    const std::array<double, 3>& originLatLonAltM,
+    const std::array<double, 3>& enuKm)
+  {
+    constexpr double kPi = MultiChannelCoherentCombiner::kPi;
+    constexpr double kA = 6378137.0;
+    constexpr double kE2 = 6.6943799901413165e-3;
+    const double lat0 = originLatLonAltM[0] * kPi / 180.0;
+    const double lon0 = originLatLonAltM[1] * kPi / 180.0;
+    const double sinLat0 = std::sin(lat0), cosLat0 = std::cos(lat0);
+    const double sinLon0 = std::sin(lon0), cosLon0 = std::cos(lon0);
+    const double n0 = kA / std::sqrt(1.0 - kE2 * sinLat0 * sinLat0);
+    const double x0 = (n0 + originLatLonAltM[2]) * cosLat0 * cosLon0;
+    const double y0 = (n0 + originLatLonAltM[2]) * cosLat0 * sinLon0;
+    const double z0 = (n0 * (1.0 - kE2) + originLatLonAltM[2]) * sinLat0;
+    const double eM = enuKm[0] * 1e3, nM = enuKm[1] * 1e3, uM = enuKm[2] * 1e3;
+    const double x = x0 - sinLon0 * eM - sinLat0 * cosLon0 * nM + cosLat0 * cosLon0 * uM;
+    const double y = y0 + cosLon0 * eM - sinLat0 * sinLon0 * nM + cosLat0 * sinLon0 * uM;
+    const double z = z0 + cosLat0 * nM + sinLat0 * uM;
+    const double p = std::hypot(x, y);
+    double lat = std::atan2(z, p * (1.0 - kE2));
+    double altM = 0.0;
+    for (int it = 0; it < 6; ++it) {
+      const double sinL = std::sin(lat), cosL = std::cos(lat);
+      const double nu = kA / std::sqrt(1.0 - kE2 * sinL * sinL);
+      altM = (std::abs(cosL) > 1e-10) ? (p / cosL - nu) : (std::abs(z) / std::abs(sinL) - nu * (1.0 - kE2));
+      lat = std::atan2(z, p * (1.0 - kE2 * nu / (nu + altM)));
+    }
+    return altM * 1e-3;
   }
 
   // Project a 3D constant-velocity ENU state (posEnuKm, velEnuKmS) at t + leadSec
@@ -10309,6 +10342,8 @@ private:
         const double zSeed = std::clamp(std::sqrt(std::max(0.25, zSq)), 0.5, 14.0);
         seeds.push_back({xyr[0], xyr[1], zSeed});
         seeds.push_back({xyr[0], xyr[1], 4.0});
+        if ((config.hasReceiverOrigin ? config.receiverOriginLatLonAltM[2] * 1e-3 : config.receiverAltitudeKm) > 0.2)
+          seeds.push_back({xyr[0], xyr[1], -0.5});
       }
     }
     constexpr double kPi = MultiChannelCoherentCombiner::kPi;
@@ -10375,7 +10410,6 @@ private:
           dp[2] *= scale;
         }
         std::array<double, 3> pNew{p[0] + dp[0], p[1] + dp[1], p[2] + dp[2]};
-        if (pNew[2] < 0.05) pNew[2] = std::max(0.05, std::abs(pNew[2]));
 
         std::array<double, 3> fNew{};
         std::array<std::array<double, 3>, 3> jNew{};
@@ -10398,8 +10432,11 @@ private:
       if (!(rangeRms <= config.maxRangeRmsKm)) continue;
       const double horizSq = p[0] * p[0] + p[1] * p[1];
       if (!(std::sqrt(horizSq) <= config.maxHorizRangeKm)) continue;
-      // Convert local ENU up to WGS84 ellipsoid altitude (km) including receiver elevation and Earth curvature (F51).
-      const double wgs84AltKm = config.receiverAltitudeKm + p[2] + horizSq / (2.0 * 6371.0088);
+      // Exact WGS84 ellipsoid altitude (km) using receiver geodetic origin (F51 / Astra #36).
+      const std::array<double, 3> origin = config.hasReceiverOrigin
+        ? config.receiverOriginLatLonAltM
+        : std::array<double, 3>{0.0, 0.0, config.receiverAltitudeKm * 1e3};
+      const double wgs84AltKm = enuKmToWgs84AltKm(origin, p);
       if (!(wgs84AltKm >= config.minAltKm && wgs84AltKm <= config.maxAltKm)) continue;
 
       // Velocity linear least-squares: H_vel * v = rangeRateKmS, where H_vel == J at solved p.
@@ -10427,8 +10464,8 @@ private:
       const double velRms = std::sqrt(velResSq / 3.0);
       if (!(velRms <= config.maxVelRmsKmS)) continue;
 
-      // Compute 3D position and velocity covariance from (J^T J + lambda I)^-1
-      // scaled by measured/nominal range & range-rate variance.
+      // Compute 3D position and velocity covariance from unregularized (J^T J)^-1
+      // scaled by measured/nominal range & range-rate variance (rank-deficient triples rejected).
       std::array<std::array<double, 3>, 3> covH{};
       for (int i = 0; i < 3; ++i) {
         for (int r = 0; r < 3; ++r)

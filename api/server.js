@@ -984,7 +984,7 @@ app.get('/api/tracker/fused', async (req, res) => {
   // Fusion advances with captured cohorts, never with browser polling.
   let validation = null;
   if (fused.available && Number.isFinite(fused.timestamp) &&
-      (config.truth?.adsb?.enabled === true || nodeRole() === 'coordinator')) try {
+      config.truth?.adsb?.enabled === true) try {
     const truth = typeof adsbSource.getPresentationAt === 'function' ?
       await adsbSource.getPresentationAt('aircraft', fused.timestamp) :
       await adsbSource.get('aircraft');

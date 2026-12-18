@@ -26,7 +26,8 @@ class FederatedGeographicFusion {
   constructor(config, {coLocationRadiusM = 5, maximumSkewMs = 1250} = {}) {
     this.baseConfig = config; this.coLocationRadiusM = coLocationRadiusM;
     this.maximumSkewMs = maximumSkewMs; this.fuser = null; this.fingerprint = null;
-    this.catalogMeta = new Map(); this.activeProvenanceMode = null; this.lineageGeneration = 0;
+    this.catalogMeta = new Map(); this.sourceDomains = new Map();
+    this.activeProvenanceMode = null; this.lineageGeneration = 0;
     this.lastTokens = new Map(); this.lastResult = null; this.lastError = null;
     this.sourceWatermarks = new Map();
     this.retiredDomains = new Map(); this.sourceCatalog = new Map();
@@ -34,7 +35,7 @@ class FederatedGeographicFusion {
   }
   reset() {
     this.fuser = null; this.fingerprint = null; this.catalogMeta.clear();
-    this.activeProvenanceMode = null; this.lastTokens.clear();
+    this.sourceDomains.clear(); this.activeProvenanceMode = null; this.lastTokens.clear();
     this.lastResult = null; this.lastError = null; this.lastUpdateAt = null;
     this.sourceWatermarks.clear();
     this.retiredDomains.clear(); this.sourceCatalog.clear();
@@ -128,29 +129,21 @@ class FederatedGeographicFusion {
     });
     this.sourceStatus = {accepted: eligible.map(item => item.source_key), rejected};
     if (eligible.length < 3) return this.unavailable('At least three co-located-receiver radar sources are required.');
-    const maxCpiMs = Math.max(...eligible.map(item => Number(item.cpi_seconds) * 1000));
-    const effectiveMaximumSkewMs = Math.max(this.maximumSkewMs, 2.5 * maxCpiMs);
     const relativeAlignmentBoundMs = (ref, item) => {
       if (coClocked(ref, item)) return 0;
       const refUnc = Number(ref.receipt_uncertainty_ms) + Number(ref.measurement_uncertainty_ms);
       const itemUnc = Number(item.receipt_uncertainty_ms) + Number(item.measurement_uncertainty_ms);
       return Math.abs(Number(ref.effective_timestamp) - Number(item.effective_timestamp)) + refUnc + itemUnc;
     };
-    const targetItem = eligible.reduce((latest, item) =>
-      Number(item.effective_timestamp) > Number(latest.effective_timestamp) ? item : latest);
-    let aligned = eligible.filter(item =>
-      relativeAlignmentBoundMs(targetItem, item) <= effectiveMaximumSkewMs);
-    for (const item of eligible) if (!aligned.includes(item))
-      rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
-    if (aligned.length < 2)
-      return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
+    const skewLimitFor = list => Math.max(this.maximumSkewMs,
+      2.5 * Math.max(...list.map(item => Number(item.cpi_seconds) * 1000)));
     const tokens = eligible.map(item => `${item.source_key}:${item.server_session_id}:` +
       `${item.config_revision}:${item.lineage.epoch}:${item.lineage.first_sample}:` +
       `${item.lineage.end_sample}`);
     const tokenBySource = new Map(eligible.map((item, index) => [item.source_key, tokens[index]]));
-    let advancing = aligned.filter(item => this.lastTokens.get(item.source_key) !==
-      tokenBySource.get(item.source_key));
-    advancing = advancing.filter(item => {
+    // Establish non-replayed advancing eligibility BEFORE choosing alignment target or CPI skew window (Astra #16).
+    let pool = eligible.filter(item => {
+      if (this.lastTokens.get(item.source_key) === tokenBySource.get(item.source_key)) return false;
       const lineage = item.lineage, prior = this.sourceWatermarks.get(item.source_key);
       const sameSession = prior && prior.session === item.server_session_id &&
         prior.revision === item.config_revision && prior.epoch === String(lineage.epoch);
@@ -159,20 +152,20 @@ class FederatedGeographicFusion {
       }
       return true;
     });
-    if (advancing.length < 2)
+    if (pool.length < 2)
       return rejected.some(item => item.reason === 'overlapping-or-replayed-source-interval') ?
         this.unavailable('New observations overlap or replay already consumed source intervals.') : this.snapshot(now);
-    const boundedAdvancing = advancing.filter(item => item.timing_bounded === true);
-    if (boundedAdvancing.length >= 2 && boundedAdvancing.length < advancing.length) {
-      const excludedUnbounded = advancing.filter(item => item.timing_bounded !== true);
-      if (boundedAdvancing.length >= 3 || boundedAdvancing.length >= 2 && excludedUnbounded.length === 1) {
-        for (const item of excludedUnbounded)
-          rejected.push({source: item.source_key, reason: 'unbounded-timing-excluded-to-preserve-qualified-cohort'});
-        advancing = boundedAdvancing;
-      }
+    // Only drop unbounded sources when >= 3 timing-bounded advancing sources survive (Astra #16 / Subagent #13).
+    const boundedPool = pool.filter(item => item.timing_bounded === true);
+    if (boundedPool.length >= 3 && boundedPool.length < pool.length) {
+      for (const item of pool) if (item.timing_bounded !== true)
+        rejected.push({source: item.source_key, reason: 'unbounded-timing-excluded-to-preserve-qualified-cohort'});
+      pool = boundedPool;
     }
-    let consumedTarget, targetTimestamp, targetTimingUncertaintyMs;
+    let advancing = pool;
+    let consumedTarget, targetTimestamp, targetTimingUncertaintyMs, effectiveMaximumSkewMs;
     for (;;) {
+      effectiveMaximumSkewMs = skewLimitFor(advancing);
       consumedTarget = advancing.reduce((latest, item) =>
         Number(item.effective_timestamp) > Number(latest.effective_timestamp) ? item : latest);
       targetTimestamp = Number(consumedTarget.effective_timestamp);
@@ -180,9 +173,12 @@ class FederatedGeographicFusion {
         Number(consumedTarget.measurement_uncertainty_ms);
       const requalified = advancing.filter(item =>
         relativeAlignmentBoundMs(consumedTarget, item) <= effectiveMaximumSkewMs);
+      for (const item of advancing) if (!requalified.includes(item))
+        rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
       if (requalified.length === advancing.length) break;
       advancing = requalified;
-      if (advancing.length < 2) return this.snapshot(now);
+      if (advancing.length < 2)
+        return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
     }
     if (this.lastResult && finite(this.lastResult.timestamp) &&
         targetTimestamp <= Number(this.lastResult.timestamp))
@@ -196,8 +192,12 @@ class FederatedGeographicFusion {
     const batchMode = advancing[0]?.provenance_mode || 'live';
     const metaFor = item => digest({receiver: item.receiver, transmitter: item.transmitter,
       frequency_hz: item.frequency_hz, sample_rate_hz: item.delay_reference_sample_rate_hz});
+    const existingDomainChanged = advancing.some(item => {
+      const prevDom = this.sourceDomains.get(item.source_key);
+      return prevDom !== undefined && prevDom !== domainKey(item);
+    });
     const sourceFingerprint = digest({mode: batchMode, sources: catalog.map(item => [item.source_key, metaFor(item)])});
-    if (sourceFingerprint !== this.fingerprint) {
+    if (sourceFingerprint !== this.fingerprint || existingDomainChanged) {
       const fusionConfig = JSON.parse(JSON.stringify(this.baseConfig));
       fusionConfig.location = {...fusionConfig.location, rx: receiver};
       fusionConfig.process = fusionConfig.process || {};
@@ -207,15 +207,15 @@ class FederatedGeographicFusion {
           frequency_hz: Number(item.frequency_hz),
           output_sample_rate_hz: Number(item.delay_reference_sample_rate_hz),
           transmitter: item.transmitter}))};
-      const existingChanged = this.activeProvenanceMode !== batchMode ||
+      const existingMetaChanged = this.activeProvenanceMode !== batchMode ||
         [...this.catalogMeta.entries()].some(([k, h]) => {
           const cur = this.sourceCatalog.get(k);
           return !cur || metaFor(cur) !== h;
         });
-      if (!this.fuser || existingChanged) {
+      if (!this.fuser || existingMetaChanged || existingDomainChanged) {
         this.fuser = new MultiIlluminatorTrackFuser(fusionConfig);
         this.lineageGeneration += 1;
-        this.lastTokens.clear();
+        if (existingMetaChanged) this.lastTokens.clear();
       } else {
         this.fuser.updateConfig(fusionConfig);
       }
@@ -223,6 +223,7 @@ class FederatedGeographicFusion {
       this.activeProvenanceMode = batchMode;
       this.fingerprint = sourceFingerprint;
     }
+    for (const item of advancing) this.sourceDomains.set(item.source_key, domainKey(item));
     const cpiSeconds = Math.max(.05, Number(this.baseConfig?.process?.data?.cpi) || .5);
     const maximumAccelerationHzS = Math.max(0,
       Number(this.baseConfig?.process?.tracker?.initiate?.maxAcc) || 10);
