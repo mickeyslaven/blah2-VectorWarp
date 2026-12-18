@@ -282,11 +282,27 @@ function independentCfarSumThreshold(pfa, trainingCellsList) {
     throw new RangeError('Independent CFAR threshold is not representable');
   }
 
+  // Exact analytical lower bound: P(sum R_i > t) >= P(max_i R_i > t) = 1 - prod_i (1 - (1 + t/M_i)^(-M_i)).
+  // Prevents numerical quadrature underflow in extreme tails from returning a threshold below P(max_i R_i > t) = pfa (F36).
+  const exactMaxTail = val => {
+    let logComplement = 0;
+    let linearSum = 0;
+    let allTiny = true;
+    for (let i = 0; i < k; i += 1) {
+      const s = lomaxSurvival(val, sortedM[i]);
+      linearSum += s;
+      if (s >= 1e-10) allTiny = false;
+      if (s >= 1) return 1;
+      logComplement += Math.log1p(-s);
+    }
+    return allTiny ? Math.min(1, linearSum) : -Math.expm1(logComplement);
+  };
   const evaluator = buildIndependentLomaxEvaluator(sortedM, high);
   for (let iteration = 0; iteration < 64; iteration += 1) {
     const middle = low + (high - low) * 0.5;
     if (middle === low || middle === high) break;
-    if (evaluator(middle) > pfa) low = middle;
+    const survival = Math.max(evaluator(middle), exactMaxTail(middle));
+    if (survival > pfa) low = middle;
     else high = middle;
   }
 
@@ -305,9 +321,10 @@ function sidakCalibratedPfa(familyPfa, effectiveTrials = 1) {
   if (!numeric(effectiveTrials) || Number(effectiveTrials) < 1) {
     throw new RangeError('Effective trial count must be >= 1');
   }
-  const trials = Math.max(1, Math.floor(Number(effectiveTrials)));
+  const trials = Math.max(1, Number(effectiveTrials));
   if (trials === 1) return familyPfa;
-  const pTrial = -Math.expm1(Math.log1p(-familyPfa) / trials);
+  const logRate = Math.log(-Math.log1p(-familyPfa)) - Math.log(trials);
+  const pTrial = logRate < -30 ? Math.exp(logRate) : -Math.expm1(-Math.exp(logRate));
   return Math.max(Number.MIN_VALUE, Math.min(familyPfa, pTrial));
 }
 
@@ -588,6 +605,7 @@ function bistaticExcessKm(point, txEnu, rxEnu = [0, 0, 0]) {
 
 function normalizeBearingLobe(raw, sourceKey = null) {
   if (!raw || typeof raw !== 'object') return null;
+  if (raw.resolved === false || raw.publishable === false || raw.stationary_clutter === true) return null;
   const bearingRaw = raw.bearing_deg_true ?? raw.bearing_deg ?? raw.azimuth_deg ?? raw.bearing;
   const halfWidthRaw = raw.half_width_deg ?? raw.uncertainty_deg ?? raw.sigma_deg;
   if (!numeric(bearingRaw)) return null;
@@ -766,8 +784,8 @@ function combineTrialCounts(values, gridAligned = false) {
   if (gridAligned) return Math.max(1, ...values);
   let product = 1;
   for (const val of values) {
-    const next = product * Math.max(1, val);
-    product = Number.isFinite(next) ? Math.min(Number.MAX_SAFE_INTEGER, next) : Number.MAX_SAFE_INTEGER;
+    const next = product * Math.max(1, Number(val));
+    product = Number.isFinite(next) ? next : Number.MAX_VALUE;
   }
   return product;
 }
@@ -1705,18 +1723,26 @@ function jointGammaTest(siteCandidates, pfa, effectiveTrials = 1) {
   };
 }
 
-function regularizedPositionUpdate(priorPoint, matchedSites, priorSigmaKm = 0.5) {
+function regularizedPositionUpdate(priorPoint, matchedSites, priorSigmaKm = 0.5, priorCovKm2 = null) {
   let point = [...priorPoint];
+  let priorInfo = null;
+  if (Array.isArray(priorCovKm2) && priorCovKm2.length === 3) {
+    const invP = inverse3(priorCovKm2);
+    if (invP) priorInfo = invP.matrix;
+  }
   const priorWeight = 1 / (priorSigmaKm * priorSigmaKm);
-  const compute = p => {
-    const matrix = [
+  if (!priorInfo) {
+    priorInfo = [
       [priorWeight, 0, 0],
       [0, priorWeight, 0],
       [0, 0, priorWeight]
     ];
+  }
+  const compute = p => {
+    const matrix = priorInfo.map(row => [...row]);
     const diff = sub(p, priorPoint);
-    const gradient = scale(diff, priorWeight);
-    let score = dot(diff, diff) * priorWeight;
+    const gradient = priorInfo.map(row => dot(row, diff));
+    let score = dot(diff, gradient);
     for (const {candidate} of matchedSites) {
       const g = rangeGradient(p, candidate.tx_enu);
       if (!g) return null;
@@ -1751,7 +1777,7 @@ function regularizedPositionUpdate(priorPoint, matchedSites, priorSigmaKm = 0.5)
   }
   const finalInfo = compute(point);
   const inv = finalInfo && inverse3(finalInfo.matrix);
-  const cov = inv ? inv.matrix : [[priorSigmaKm ** 2, 0, 0], [0, priorSigmaKm ** 2, 0], [0, 0, priorSigmaKm ** 2]];
+  const cov = inv ? inv.matrix : (priorCovKm2 || [[priorSigmaKm ** 2, 0, 0], [0, priorSigmaKm ** 2, 0], [0, 0, priorSigmaKm ** 2]]);
   return {
     point,
     uncertainty: {
@@ -1922,12 +1948,20 @@ class CoherentMultisiteFuser {
         return {ok: false, reason: 'mismatched-source-peer'};
       }
       if (prior.session_key === sessionKey) {
+        if (finite(prior.timestamp) && timestamp < prior.timestamp) {
+          return {ok: false, reason: 'regressing-event-timestamp'};
+        }
         if (epoch === prior.epoch) {
           if (endSample <= prior.end_sample) {
             return {ok: false, reason: 'replayed-or-non-advancing-sample-interval'};
           }
           if (firstSample <= prior.first_sample) {
             return {ok: false, reason: 'non-advancing-first-sample'};
+          }
+          const prevLen = prior.end_sample - prior.first_sample;
+          const minAdvance = prevLen >= 4n ? prevLen / 4n : 1n;
+          if ((firstSample - prior.first_sample) < minAdvance) {
+            return {ok: false, reason: 'insufficient-sample-advance'};
           }
         } else {
           const retired = this.retiredEpochs.get(epochScopeKey);
@@ -2330,7 +2364,7 @@ class CoherentMultisiteFuser {
         for (let k = j + 1; k < activeSites.length; k += 1) {
           const uK = siteEffectiveTrials(activeSites[k]);
           const next = tripleTrialCount + uI * uJ * uK;
-          tripleTrialCount = Number.isFinite(next) ? Math.min(Number.MAX_SAFE_INTEGER, next) : Number.MAX_SAFE_INTEGER;
+          tripleTrialCount = Number.isFinite(next) ? next : Number.MAX_VALUE;
         }
       }
     }
@@ -2353,7 +2387,7 @@ class CoherentMultisiteFuser {
             Math.max(retainedPairLobes, uI * uJ * maxPairLobes) :
             retainedPairLobes;
           const next = pairTrialCount + pairContribution;
-          pairTrialCount = Number.isFinite(next) ? Math.min(Number.MAX_SAFE_INTEGER, next) : Number.MAX_SAFE_INTEGER;
+          pairTrialCount = Number.isFinite(next) ? next : Number.MAX_VALUE;
         }
       }
     }
@@ -2364,6 +2398,7 @@ class CoherentMultisiteFuser {
     const hypotheses = [];
     let tripleEvaluations = 0;
     let pairEvaluations = 0;
+    let searchTruncated = false;
 
     // Path A: >= 3 distinct physical Tx sites
     tripleLoop: for (let i = 0; i < activeSites.length; i += 1) {
@@ -2374,6 +2409,7 @@ class CoherentMultisiteFuser {
               for (const cC of activeSites[k].candidates) {
                 if (tripleEvaluations >= this.options.maxTripleEvaluations ||
                     hypotheses.length >= this.options.maxHypotheses) {
+                  searchTruncated = true;
                   break tripleLoop;
                 }
                 tripleEvaluations += 1;
@@ -2477,6 +2513,7 @@ class CoherentMultisiteFuser {
             for (const lobe of uniqueLobes) {
               if (pairEvaluations >= this.options.maxPairEvaluations ||
                   hypotheses.length >= this.options.maxHypotheses) {
+                searchTruncated = true;
                 break pairLoop;
               }
               pairEvaluations += 1;
@@ -2640,9 +2677,19 @@ class CoherentMultisiteFuser {
       track.misses = 0;
       track.hits.push(true);
       track.hits = track.hits.slice(-this.options.n);
+      const epochBySource = new Map(channels.map(ch => [ch.source_key, String(ch.lineage?.epoch ?? '')]));
+      const contribSources = [...collectTrackProvenance(hyp.contributors).sources].sort();
+      const epochSig = contribSources.map(sk => `${sk}:${epochBySource.get(sk) ?? ''}`).join('|');
+      if (track.epochSignature && track.epochSignature !== epochSig && !track.confirmed) {
+        track.hits = [true];
+        track.birthPoint = [...track.point];
+      }
+      track.epochSignature = epochSig;
       const horizSpeedMps = Math.hypot(track.velocity[0], track.velocity[1]) * 1000;
       const netDispKm = track.birthPoint ? norm(sub(track.point, track.birthPoint)) : Infinity;
-      if (track.hits.filter(Boolean).length >= this.options.m &&
+      const calOk = !this.options.requireUpstreamCalibration || hyp.upstream_selection_calibrated === true;
+      if (!searchTruncated && calOk &&
+          track.hits.filter(Boolean).length >= this.options.m &&
           horizSpeedMps >= this.options.minimumHorizontalSpeedMps &&
           netDispKm >= this.options.minimumPromotionDisplacementKm) {
         track.confirmed = true;
@@ -2669,7 +2716,13 @@ class CoherentMultisiteFuser {
       collectTrackProvenance(hyp.contributors, track.contributingPeers, track.contributingSources);
     }
 
-    // Step 4: Trajectory-cued fade continuation for unmatched existing tracks
+    // Step 4: Trajectory-cued fade continuation for unmatched existing tracks (with candidate exclusivity F40)
+    const consumedCueKeys = new Set();
+    const cueCandKey = (siteId, cand) => `${siteId}:${Math.round(cand.excess_km * 1e4)}:${Math.round(cand.range_rate_km_s * 1e5)}`;
+    for (const hIdx of usedHypotheses) {
+      const h = hypotheses[hIdx];
+      for (const c of h?.contributors || []) consumedCueKeys.add(cueCandKey(c.site_id, c));
+    }
     for (const track of this.tracks.values()) {
       if (usedTracks.has(track.id)) continue;
       if (!track.confirmed && !track.velocityKnown) continue;
@@ -2685,6 +2738,7 @@ class CoherentMultisiteFuser {
         let best = null;
         let inGateCount = 0;
         for (const candidate of site.candidates) {
+          if (consumedCueKeys.has(cueCandKey(site.site_id, candidate))) continue;
           const delayGate = Math.max(candidate.delay_resolution_km * 1.5, 3 * candidate.sigma_km) +
             0.5 * this.maxAccelerationKmS2 * dt * dt;
           const rateGate = Math.max(candidate.range_rate_resolution_km_s * 1.5, 0.005) +
@@ -2716,15 +2770,23 @@ class CoherentMultisiteFuser {
         const siteCands = matchedSites.map(item => item.candidate);
         const cueEffectiveTrials = Math.max(1, matchedSites.reduce((prod, item) => {
           const next = prod * item.cueTrials;
-          return Number.isFinite(next) ? Math.min(Number.MAX_SAFE_INTEGER, next) : Number.MAX_SAFE_INTEGER;
+          return Number.isFinite(next) ? next : Number.MAX_VALUE;
         }, 1));
         const cueUpstreamCalibrated = matchedSites.every(item => item.cueCalibrated === true);
         const cueCalibrationBasis = cueUpstreamCalibrated ?
           'upstream-search-space' : 'retained-candidates-only-uncalibrated';
         const gamma = jointGammaTest(siteCands, this.options.continuationPfa, cueEffectiveTrials);
         if (gamma.passed) {
-          const priorSigmaKm = Math.max(0.25, 0.5 * this.maxAccelerationKmS2 * dt * dt + 0.1);
-          const updatedPos = regularizedPositionUpdate(predicted, matchedSites, priorSigmaKm);
+          const processNoiseKm = 0.5 * this.maxAccelerationKmS2 * dt * dt + 0.05;
+          const qVar = processNoiseKm * processNoiseKm;
+          const baseCov = track.uncertainty?.covariance_enu_km2;
+          const priorCov = Array.isArray(baseCov) && baseCov.length === 3 ?
+            baseCov.map((row, r) => row.map((val, c) => val + (r === c ? qVar : 0))) : null;
+          const priorSigmaKm = Math.max(
+            track.uncertainty?.horizontal_sigma_km || 0.25,
+            track.uncertainty?.vertical_sigma_km || 0.25,
+            processNoiseKm);
+          const updatedPos = regularizedPositionUpdate(predicted, matchedSites, priorSigmaKm, priorCov);
           const geo = geographicPoint3d(this.receiverOrigin, updatedPos.point);
           if (geo.altitude >= this.options.minimumAltitudeM &&
               geo.altitude <= this.options.maximumAltitudeM &&
@@ -2735,6 +2797,9 @@ class CoherentMultisiteFuser {
             const updatedVertMps = Math.abs(updatedVel[2]) * 1000;
             if (norm(updatedVel) <= this.maxSpeedKmS && updatedVertMps <= 80) {
               usedTracks.add(track.id);
+              for (const {candidate} of matchedSites)
+                consumedCueKeys.add(cueCandKey(candidate.site_id, candidate));
+              track.geometryMode = matchedSites.length >= 3 ? 'three-plus-sites' : 'two-site-continuation';
               track.point = updatedPos.point;
               track.velocity = updatedVel;
               track.velocityKnown = true;
@@ -2744,7 +2809,8 @@ class CoherentMultisiteFuser {
               track.hits = track.hits.slice(-this.options.n);
               const netDispKm = track.birthPoint ? norm(sub(track.point, track.birthPoint)) : Infinity;
               // Require >=3 distinct sites (or already-confirmed track) plus physical motion for promotion
-              if (!track.confirmed &&
+              const calOk4 = !this.options.requireUpstreamCalibration || cueUpstreamCalibrated === true;
+              if (!track.confirmed && !searchTruncated && calOk4 &&
                   matchedSites.length >= 3 &&
                   track.hits.filter(Boolean).length >= this.options.m &&
                   updatedHorizMps >= this.options.minimumHorizontalSpeedMps &&
@@ -2798,7 +2864,9 @@ class CoherentMultisiteFuser {
     }
 
     // Step 6: Birth new candidate tracks from unmatched 3D hypotheses
+    const birthEpochBySource = new Map(channels.map(ch => [ch.source_key, String(ch.lineage?.epoch ?? '')]));
     for (let hIndex = 0; hIndex < hypotheses.length; hIndex += 1) {
+      if (searchTruncated) break;
       if (usedHypotheses.has(hIndex)) continue;
       if (this.tracks.size >= this.options.maxTracks) break;
       const hyp = hypotheses[hIndex];
@@ -2808,7 +2876,7 @@ class CoherentMultisiteFuser {
       if (this.options.birthPolicy === 'seeded-or-4site') {
         const overdetermined = hyp.distinct_sites >= 4;
         const seeded = (hyp.seeded_site_count || 0) >= 1;
-        const bearingAnchored = hyp.geometry_mode === 'two-sites-with-bearing';
+        const bearingAnchored = hyp.geometry_mode === 'two-site-plus-bearing';
         if (!overdetermined && !seeded && !bearingAnchored) continue;
       }
       // Prevent spawning duplicate tracks on top of an existing track
@@ -2850,6 +2918,7 @@ class CoherentMultisiteFuser {
         bearingLobe: hyp.bearing_lobe,
         uncertainty: hyp.uncertainty,
         contributors: hyp.contributors,
+        epochSignature: [...prov.sources].sort().map(sk => `${sk}:${birthEpochBySource.get(sk) ?? ''}`).join('|'),
         contributingPeers: prov.peers,
         contributingSources: prov.sources
       });
@@ -2936,6 +3005,7 @@ class CoherentMultisiteFuser {
       computation: {
         triple_evaluations: tripleEvaluations,
         pair_evaluations: pairEvaluations,
+        search_truncated: searchTruncated,
         triple_trials: tripleTrialCount,
         pair_trials: pairTrialCount,
         effective_trials: frameEffectiveTrials,
@@ -3174,6 +3244,7 @@ function extractChannelCandidates(frame, frequencyHz, sampleRateHz, defaultTrain
         contributing_lanes: 1,
         statistic_kind: 'single_lane_cfar',
         selection_stage: 'post_cfar',
+        display_snr_fallback: true,
         motion_search_trials: 1,
         lane_training_cells: [defaultTrainingCells]
       };
@@ -3247,7 +3318,9 @@ function buildCoherentCandidatesBundle({
   };
   const bearingParsed = parseFrame(primaryBearing);
   const primaryBearingLobes = Array.isArray(bearingParsed?.data) ?
-    bearingParsed.data.map(item => normalizeBearingLobe(item, `${nodeId}:primary`)).filter(Boolean) : [];
+    bearingParsed.data.filter(item => item && item.resolved === true && item.publishable === true &&
+      item.stationary_clutter !== true)
+      .map(item => normalizeBearingLobe(item, `${nodeId}:primary`)).filter(Boolean) : [];
 
   const makeChannel = ({id, receiver, transmitter, frequencyHz, sampleRateHz, frame, bearingLobes = []}) => {
     const parsed = parseFrame(frame);

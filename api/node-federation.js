@@ -88,19 +88,37 @@ function normalizeProxiedCoherentSnapshot(peerSnapshot) {
   return {selection_stage: 'none', pre_cfar_coherent_fusion: false};
 }
 
+const LOCALIZED_TRACK_STATES = new Set([
+  'FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE',
+  'FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING', 'FUSED_CANDIDATE'
+]);
+const OPERATIONAL_TRACK_STATES = new Set([
+  'FUSED_ACTIVE', 'FUSED_HORIZONTAL_ACTIVE',
+  'FUSED_COASTING', 'FUSED_HORIZONTAL_COASTING'
+]);
+
+function hasOperationalTracks(value) {
+  return value?.available === true &&
+    (value?.operational_localization === true || value?.horizontal_localization === true ||
+      Array.isArray(value?.tracks) && value.tracks.some(item => OPERATIONAL_TRACK_STATES.has(item?.state)));
+}
+
 function hasVerifiedSingleNodeTracks(value) {
-  return value?.available === true && value?.capture_epoch_verified === true &&
-    (value?.operational_localization === true ||
-      Array.isArray(value?.tracks) && value.tracks.some(item =>
-        ['FUSED_ACTIVE', 'FUSED_COASTING', 'FUSED_CANDIDATE'].includes(item?.state)));
+  return value?.available === true &&
+    (value?.capture_epoch_verified === true || value?.alignment_qualified === true) &&
+    (value?.operational_localization === true || value?.horizontal_localization === true ||
+      Array.isArray(value?.tracks) && value.tracks.some(item => LOCALIZED_TRACK_STATES.has(item?.state)));
 }
 
 function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFused = null} = {}) {
   const federatedContributing = federated?.available === true &&
     federated?.federation?.external_source_contributing === true;
-  if (federatedContributing && federated?.alignment_qualified === true) return federated;
+  const federatedOperational = federatedContributing && federated?.alignment_qualified === true &&
+    hasOperationalTracks(federated);
+  if (federatedOperational) return federated;
   if (hasVerifiedSingleNodeTracks(localFused)) return localFused;
   if (hasVerifiedSingleNodeTracks(peerFused)) return peerFused;
+  if (federatedContributing && federated?.alignment_qualified === true) return federated;
   if (federatedContributing) return federated;
   return localFused || peerFused || (federated?.available === true ? federated : null);
 }
@@ -903,7 +921,8 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
         const peerResults = (await Promise.all(remotePeers.map(async entry => {
           try {
             const value = await cooperativeRead(entry, '/api/tracker/fused', 1200);
-            if (value?.available === true && value?.capture_epoch_verified === true)
+            if (value?.available === true &&
+                (value?.capture_epoch_verified === true || value?.alignment_qualified === true))
               return {node: entry.id, value, receivedAt: Date.now()};
           } catch (_) {}
           return null;
@@ -912,6 +931,8 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
         peerResults.sort((left, right) =>
           Number(right.value.operational_localization === true) -
             Number(left.value.operational_localization === true) ||
+          Number(right.value.horizontal_localization === true) -
+            Number(left.value.horizontal_localization === true) ||
           (right.value.tracks?.length || 0) - (left.value.tracks?.length || 0) ||
           (Number(right.value.timestamp) || 0) - (Number(left.value.timestamp) || 0));
         if (peerResults.length) {

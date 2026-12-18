@@ -21,6 +21,10 @@ function compactTrack(track) {
     ...(track.false_alarm_probability !== undefined ?
       {false_alarm_probability: clone(track.false_alarm_probability)} : {}),
     ...(track.pfa !== undefined ? {pfa: clone(track.pfa)} : {}),
+    ...(track.measured !== undefined ? {measured: Boolean(track.measured)} : {}),
+    ...(typeof track.source === 'string' ? {source: track.source} : {}),
+    ...(track.measurement_evidence !== undefined ?
+      {measurement_evidence: clone(track.measurement_evidence)} : {}),
     ...(track.provenance !== undefined ? {provenance: clone(track.provenance)} : {})};
 }
 

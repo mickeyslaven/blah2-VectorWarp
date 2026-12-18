@@ -9886,6 +9886,7 @@ struct ConfirmedMultisiteCueTracker
     // Covariance model for uncertainty-derived target search gates:
     double nominalRangeSigmaKm = 0.05;
     double nominalRangeRateSigmaKmS = 0.0004;
+    double receiverAltitudeKm = 0.0;
     double propagationAccelSigmaKmS2 = 0.00015;
     double covarianceRegLambda = 1e-4;
   };
@@ -10395,8 +10396,11 @@ private:
 
       const double rangeRms = std::sqrt(dot3(f, f) / 3.0);
       if (!(rangeRms <= config.maxRangeRmsKm)) continue;
-      if (!(std::hypot(p[0], p[1]) <= config.maxHorizRangeKm)) continue;
-      if (!(p[2] >= config.minAltKm && p[2] <= config.maxAltKm)) continue;
+      const double horizSq = p[0] * p[0] + p[1] * p[1];
+      if (!(std::sqrt(horizSq) <= config.maxHorizRangeKm)) continue;
+      // Convert local ENU up to WGS84 ellipsoid altitude (km) including receiver elevation and Earth curvature (F51).
+      const double wgs84AltKm = config.receiverAltitudeKm + p[2] + horizSq / (2.0 * 6371.0088);
+      if (!(wgs84AltKm >= config.minAltKm && wgs84AltKm <= config.maxAltKm)) continue;
 
       // Velocity linear least-squares: H_vel * v = rangeRateKmS, where H_vel == J at solved p.
       std::array<std::array<double, 3>, 3> HtH{};
@@ -10430,7 +10434,8 @@ private:
         for (int r = 0; r < 3; ++r)
           for (int c = 0; c < 3; ++c) covH[r][c] += J[i][r] * J[i][c];
       }
-      for (int r = 0; r < 3; ++r) covH[r][r] += config.covarianceRegLambda;
+      // Invert unregularized J^T J so rank-deficient geometries are rejected instead of
+      // receiving artificially shrunk Tikhonov-biased gate covariances (F53).
       std::array<std::array<double, 3>, 3> hInv{};
       bool invOk = true;
       for (int col = 0; col < 3; ++col) {
@@ -10443,7 +10448,7 @@ private:
         }
         for (int r = 0; r < 3; ++r) hInv[r][col] = invCol[r];
       }
-      if (!invOk) continue;
+      if (!invOk || !(hInv[0][0] > 0.0) || !(hInv[1][1] > 0.0) || !(hInv[2][2] > 0.0)) continue;
 
       const double sigmaR = std::max(config.nominalRangeSigmaKm, rangeRms);
       const double sigmaV = std::max(config.nominalRangeRateSigmaKmS, velRms);

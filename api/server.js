@@ -984,7 +984,7 @@ app.get('/api/tracker/fused', async (req, res) => {
   // Fusion advances with captured cohorts, never with browser polling.
   let validation = null;
   if (fused.available && Number.isFinite(fused.timestamp) &&
-      config.truth?.adsb?.enabled === true) try {
+      (config.truth?.adsb?.enabled === true || nodeRole() === 'coordinator')) try {
     const truth = typeof adsbSource.getPresentationAt === 'function' ?
       await adsbSource.getPresentationAt('aircraft', fused.timestamp) :
       await adsbSource.get('aircraft');
@@ -2729,7 +2729,7 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
   const fusionIds = (config.process?.multi_illuminator?.illuminators || [])
     .filter(item => item?.enabled === true).map(item => item.id);
   if (fusionIds.length >= 2) {
-    const cohort = illuminatorFrames.latestCohort(fusionIds);
+    const cohort = illuminatorFrames.latestCohort(fusionIds, {allowPartialWhenLagged: fusionIds.length >= 3});
     if (cohort) {
       const fused = multiIlluminatorTrackFuser.update(cohort);
       if (fused?.available && Array.isArray(fused.tracks) && fused.tracks.length) {

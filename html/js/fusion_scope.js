@@ -160,7 +160,7 @@
       const fusedTracks = model.operationalTracks(result, receiver);
       const supportTracks = (result?.cross_frequency_support?.tracks || []).filter(item =>
         ['SUPPORT_ACTIVE','SUPPORT_COASTING'].includes(item.state) && Number(item.misses || 0) <= 2);
-      const envelopeCandidates = (result.position_candidates || []).filter(item => item.operational_position === false);
+      const envelopeCandidates = (result?.position_candidates || []).filter(item => item.operational_position === false);
       const tracks = [...fusedTracks,...supportTracks,...envelopeCandidates];
       updateNetworkDisplayHistory(bundle, {model, project: local, fusedTracks});
       const {adsbAircraft, trackPoints} = bundle;

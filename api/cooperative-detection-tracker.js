@@ -35,30 +35,44 @@ function compatibleGeometry(left, right, radiusM) {
   const otherTx = String(rightTx.site_id ?? right.transmitter_site_id ?? '').trim();
   if (explicitRx && otherRx && explicitRx !== otherRx || explicitTx && otherTx && explicitTx !== otherTx)
     return false;
-  return (explicitRx && explicitRx === otherRx || distanceM(leftRx, rightRx) <= radiusM) &&
-    (explicitTx && explicitTx === otherTx || distanceM(leftTx, rightTx) <= radiusM);
+  // Physical coordinates must ALWAYS agree within co-location radius even when explicit IDs match (F46).
+  return distanceM(leftRx, rightRx) <= radiusM && distanceM(leftTx, rightTx) <= radiusM;
+}
+
+function stableGeometryId(group, radiusM) {
+  const rxLat = group.sources.reduce((s, x) => s + Number(x.receiver.latitude), 0) / group.sources.length;
+  const rxLon = group.sources.reduce((s, x) => s + Number(x.receiver.longitude), 0) / group.sources.length;
+  const txLat = group.sources.reduce((s, x) => s + Number(x.transmitter.latitude), 0) / group.sources.length;
+  const txLon = group.sources.reduce((s, x) => s + Number(x.transmitter.longitude), 0) / group.sources.length;
+  const rxId = group.sources.map(x => String(x.receiver?.site_id ?? x.receiver_site_id ?? '').trim()).find(Boolean) || '';
+  const txId = group.sources.map(x => String(x.transmitter?.site_id ?? x.transmitter_site_id ?? '').trim()).find(Boolean) || '';
+  const degStep = Math.max(1e-4, (radiusM / 111000) * 2);
+  const q = v => Math.round(v / degStep);
+  return `geom:${rxId || `${q(rxLat)},${q(rxLon)}`}:${txId || `${q(txLat)},${q(txLon)}`}`;
 }
 
 function geometryCatalog(sources, radiusM = DEFAULTS.coLocationRadiusM) {
   const groups = [];
-  for (const source of sources.filter(item => validLocation(item?.receiver) &&
-      validLocation(item?.transmitter))) {
-    // Geometry groups must remain pairwise compatible. A source without an
-    // explicit site ID may be spatially compatible with either of two sources
-    // whose explicit IDs conflict; comparing only with the first source would
-    // let that incomplete source bridge the conflicting geometries and make
-    // grouping depend on input order.
+  const ordered = sources.filter(item => validLocation(item?.receiver) &&
+    validLocation(item?.transmitter)).sort((a, b) => String(a.key || '').localeCompare(String(b.key || '')));
+  for (const source of ordered) {
     let group = groups.find(item => item.sources.every(member =>
       compatibleGeometry(member, source, radiusM)));
     if (!group) {
-      group = {id: `geometry-${groups.length + 1}`, representative: source, sources: []};
+      group = {representative: source, sources: []};
       groups.push(group);
     }
     group.sources.push(source);
   }
   const output = new Map();
-  for (const group of groups) for (const source of group.sources)
-    output.set(source.key, group.id);
+  const usedIds = new Map();
+  for (const group of groups) {
+    const base = stableGeometryId(group, radiusM);
+    const seq = (usedIds.get(base) || 0) + 1;
+    usedIds.set(base, seq);
+    const id = seq === 1 ? base : `${base}#${seq}`;
+    for (const source of group.sources) output.set(source.key, id);
+  }
   return output;
 }
 
@@ -131,7 +145,17 @@ class CooperativeDetectionTracker {
     for (const frame of normalized) {
       const geometry = catalog.get(frame.source.key);
       if (!geometry || timestamp - frame.timestamp > this.options.maximumSkewMs) continue;
-      for (const row of frame.rows) {
+      const dtCluster = (timestamp - frame.timestamp) / 1000;
+      for (const rawRow of frame.rows) {
+        // Propagate bistatic excess path to the common cohort timestamp before clustering (F48).
+        const accelKmS2 = C_KM_S / rawRow.carrierHz * this.options.maximumAccelerationHzS;
+        const propExcessKm = rawRow.excessKm + rawRow.rangeRateKmS * dtCluster;
+        const propDelayGateExtra = Math.abs(rawRow.rangeRateResolutionKmS * dtCluster) +
+          .5 * accelKmS2 * dtCluster * dtCluster;
+        const propRateGateExtra = accelKmS2 * Math.abs(dtCluster);
+        const row = {...rawRow, excessKm: propExcessKm,
+          delayResolutionKm: rawRow.delayResolutionKm + propDelayGateExtra,
+          rangeRateResolutionKmS: rawRow.rangeRateResolutionKmS + propRateGateExtra};
         let cluster = observations.find(item => {
           if (item.geometry !== geometry) return false;
           const representative = item.representative;
@@ -151,12 +175,13 @@ class CooperativeDetectionTracker {
       observation.delayResolutionKm = Math.max(...observation.contributors.map(item => item.delayResolutionKm));
       observation.rangeRateResolutionKmS = Math.max(...observation.contributors.map(item => item.rangeRateResolutionKmS));
     }
+    const cpiMs = Math.max(50, (Number(this.options.cpiSeconds) || DEFAULTS.cpiSeconds) * 1000);
     const pairs = [];
     for (const track of this.tracks.values()) for (let index = 0; index < observations.length; index += 1) {
       const observation = observations[index];
       if (track.geometry !== observation.geometry) continue;
       const dt = (timestamp - track.timestamp) / 1000;
-      if (!(dt > 0) || dt > this.options.maximumCoastSeconds) continue;
+      if (dt < 0 || dt > this.options.maximumCoastSeconds) continue;
       const predicted = track.excessKm + track.rangeRateKmS * dt;
       const acceleration = C_KM_S / Math.min(...observation.contributors.map(item => item.carrierHz)) *
         this.options.maximumAccelerationHzS;
@@ -173,17 +198,37 @@ class CooperativeDetectionTracker {
     pairs.sort((a, b) => a.score - b.score || a.track.id.localeCompare(b.track.id));
     const usedTracks = new Set(), usedObservations = new Set();
     const apply = (track, observation) => {
+      const sameCpi = track.hits.length > 0 && track.lastHitTimestamp !== undefined &&
+        (timestamp - track.lastHitTimestamp) < cpiMs * 0.5;
       track.excessKm = observation.excessKm; track.rangeRateKmS = observation.rangeRateKmS;
       track.delayResolutionKm = observation.delayResolutionKm;
       track.rangeRateResolutionKmS = observation.rangeRateResolutionKmS;
-      track.timestamp = timestamp; track.misses = 0; track.hits.push(true);
-      track.nodeHistory.push(observation.nodes); track.hits = track.hits.slice(-this.options.n);
-      track.nodeHistory = track.nodeHistory.slice(-this.options.n);
-      track.contributors = observation.contributors.map(item => item.provenance);
+      track.timestamp = timestamp; track.misses = 0;
+      if (sameCpi) {
+        // One CPI vote per geometry per CPI across staggered polls (F47).
+        const lastIdx = track.nodeHistory.length - 1;
+        track.nodeHistory[lastIdx] = [...new Set([...(track.nodeHistory[lastIdx] || []), ...observation.nodes])].sort();
+        const existingProv = new Map((track.contributors || []).map(p => [`${p.node}:${p.channel}`, p]));
+        for (const c of observation.contributors) existingProv.set(`${c.provenance.node}:${c.provenance.channel}`, c.provenance);
+        track.contributors = [...existingProv.values()];
+      } else {
+        track.lastHitTimestamp = timestamp;
+        track.hits.push(true);
+        track.nodeHistory.push(observation.nodes);
+        track.hits = track.hits.slice(-this.options.n);
+        track.nodeHistory = track.nodeHistory.slice(-this.options.n);
+        track.contributors = observation.contributors.map(item => item.provenance);
+      }
       const nodes = new Set(track.nodeHistory.flat());
+      if (nodes.size >= 2) track.lastMultiNodeTimestamp = timestamp;
       if (track.hits.filter(Boolean).length >= this.options.m && nodes.size >= 2) {
         track.confirmed = true;
         track.qualificationNodes = [...new Set([...(track.qualificationNodes || []), ...nodes])].sort();
+      } else if (nodes.size < 2 && track.lastMultiNodeTimestamp !== undefined &&
+          (timestamp - track.lastMultiNodeTimestamp) / 1000 > this.options.maximumCoastSeconds) {
+        // Brief one-node coverage bridges are allowed up to maximumCoastSeconds; indefinite
+        // single-node continuation without multi-node re-corroboration demotes cooperative status (F49).
+        track.confirmed = false;
       }
     };
     for (const pair of pairs) {
@@ -191,8 +236,12 @@ class CooperativeDetectionTracker {
       usedTracks.add(pair.track.id); usedObservations.add(pair.index); apply(pair.track, pair.observation);
     }
     for (const track of this.tracks.values()) if (!usedTracks.has(track.id)) {
+      if (track.lastHitTimestamp !== undefined && (timestamp - track.lastHitTimestamp) < cpiMs * 0.5) continue;
       track.hits.push(false); track.nodeHistory.push([]); track.hits = track.hits.slice(-this.options.n);
       track.nodeHistory = track.nodeHistory.slice(-this.options.n); track.misses += 1; track.contributors = [];
+      if (new Set(track.nodeHistory.flat()).size < 2 && track.lastMultiNodeTimestamp !== undefined &&
+          (timestamp - track.lastMultiNodeTimestamp) / 1000 > this.options.maximumCoastSeconds)
+        track.confirmed = false;
     }
     for (let index = 0; index < observations.length; index += 1) if (!usedObservations.has(index)) {
       if (this.tracks.size >= this.options.maximumTracks) break;
@@ -244,6 +293,7 @@ class CooperativeDetectionTracker {
       available: false, reason: 'Waiting for node detection frames.', tracks: []};
     const age = this.lastUpdateAt === null ? Infinity : Math.max(0, (now - this.lastUpdateAt) / 1000);
     if (age > this.options.maximumCoastSeconds) return {...this.lastResult, available: false,
+      operational_track_claim: false,
       reason: 'Cooperative detection input is stale.', tracks: []};
     return {...this.lastResult, age_seconds: age};
   }

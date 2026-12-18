@@ -54,10 +54,92 @@ function ellipsoid(covariance) {
   }};
 }
 
+// Necessary continuous-time reachability check for consecutive secants under
+// bounded speed and acceleration: if average speed over dt0 approaches vmax,
+// minimum possible velocity at the boundary limits how fast the object can
+// decelerate over dt1 (and symmetrically in reverse).
+function continuousReachable(v0, v1, dt0, dt1, maxSpeed, maxAccel, tol) {
+  const s0 = norm(v0), s1 = norm(v1);
+  if (s0 > maxSpeed + tol || s1 > maxSpeed + tol) return false;
+  const aTol = maxAccel * (1 + tol);
+  const check = (fast, slow, dtFast, dtSlow) => {
+    if (fast <= maxSpeed - .5 * aTol * dtFast) return true;
+    const minExit = Math.max(0, 2 * fast - maxSpeed);
+    const minNextAvg = Math.max(0, minExit - .5 * aTol * dtSlow);
+    return slow + tol * maxSpeed >= minNextAvg;
+  };
+  return check(s0, s1, dt0, dt1) && check(s1, s0, dt1, dt0);
+}
+
+// Weighted linear-trend warm start inside the covariance ellipsoids avoids the
+// O(N^4) convergence stall of cyclic POCS on noisy coplanar vertical coordinates
+// and keeps interior witnesses centered rather than pinned on the speed/accel wall.
+function linearWarmStart(observations, shapes, sigma, maxAccel) {
+  const n = observations.length;
+  const t0 = observations[0].timestamp;
+  const ts = observations.map(item => (item.timestamp - t0) / 1000);
+  const fixedIdx = [];
+  for (let i = 0; i < n; i += 1) if (observations[i].fixed) fixedIdx.push(i);
+  const fit = Array.from({length: n}, (_, i) => [...(observations[i].point ?? observations[i].center)]);
+  if (fixedIdx.length >= 2) {
+    const i0 = fixedIdx[0], i1 = fixedIdx[1], dt = ts[i1] - ts[i0];
+    if (dt > 0) {
+      const p0 = observations[i0].point ?? observations[i0].center;
+      const p1 = observations[i1].point ?? observations[i1].center;
+      const v = subtract(p1, p0).map(x => x / dt);
+      // Fit constant acceleration anchored at fixed (p0, p1): p(t) = p0 + v*(t-t0) + 0.5*a*(t-t0)*(t-t1)
+      const acc = [0, 0, 0];
+      for (let ax = 0; ax < 3; ax += 1) {
+        let num = 0, den = 0;
+        for (let i = 0; i < n; i += 1) {
+          if (observations[i].fixed) continue;
+          const phi = 0.5 * (ts[i] - ts[i0]) * (ts[i] - ts[i1]);
+          const w = 1 / Math.max(1e-9, observations[i].covariance[ax][ax]);
+          const res = observations[i].center[ax] - (p0[ax] + v[ax] * (ts[i] - ts[i0]));
+          num += w * phi * res;
+          den += w * phi * phi;
+        }
+        if (den > 1e-12) acc[ax] = num / den;
+      }
+      const aNorm = norm(acc);
+      if (aNorm > maxAccel * 0.95) for (let ax = 0; ax < 3; ax += 1) acc[ax] *= (maxAccel * 0.95) / aNorm;
+      for (let i = 0; i < n; i += 1) {
+        if (observations[i].fixed) continue;
+        const phi = 0.5 * (ts[i] - ts[i0]) * (ts[i] - ts[i1]);
+        const pred = p0.map((x, ax) => x + v[ax] * (ts[i] - ts[i0]) + acc[ax] * phi);
+        const delta = shapes[i].project(subtract(pred, observations[i].center), sigma);
+        fit[i] = observations[i].center.map((x, ax) => x + delta[ax]);
+      }
+      return fit;
+    }
+  }
+  for (let ax = 0; ax < 3; ax += 1) {
+    let sw = 0, st = 0, stt = 0, sy = 0, sty = 0;
+    for (let i = 0; i < n; i += 1) {
+      const varAx = Math.max(1e-9, observations[i].covariance[ax][ax]);
+      const w = observations[i].fixed ? 1e6 / varAx : 1 / varAx;
+      const y = (observations[i].point ?? observations[i].center)[ax];
+      sw += w; st += w * ts[i]; stt += w * ts[i] * ts[i]; sy += w * y; sty += w * ts[i] * y;
+    }
+    const det = sw * stt - st * st;
+    if (det > 1e-12) {
+      const a = (stt * sy - st * sty) / det;
+      const b = (sw * sty - st * sy) / det;
+      for (let i = 0; i < n; i += 1) if (!observations[i].fixed) fit[i][ax] = a + b * ts[i];
+    }
+  }
+  for (let i = 0; i < n; i += 1) {
+    if (observations[i].fixed) continue;
+    const delta = shapes[i].project(subtract(fit[i], observations[i].center), sigma);
+    fit[i] = observations[i].center.map((x, ax) => x + delta[ax]);
+  }
+  return fit;
+}
+
 // Find an explicit trajectory witness inside the measured covariance ellipsoids.
-// Cyclic Euclidean projections intersect convex constraints; the finite iteration
-// budget can cause false rejections, never acceptance without a checked witness.
-// Acceleration uses the same secant-midpoint convention as the existing tracker.
+// Combines a smooth linear-trend warm start with over-relaxed convex projections
+// and checks discrete speed, secant-midpoint acceleration, and continuous-time
+// braking reachability before accepting any witness.
 function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerationKmS2 = .08,
   sigma = 3, maxIterations = 128} = {}) {
   if (!Array.isArray(observations) || observations.length < 2 || observations.length > 9 ||
@@ -65,54 +147,89 @@ function boundedMotionTrajectory(observations, {maxSpeedKmS = .45, maxAccelerati
   const shapes = observations.map(item => ellipsoid(item.covariance));
   if (shapes.some(item => !item) || observations.some(item => !vector(item.center) ||
       !vector(item.point ?? item.center) || !Number.isFinite(item.timestamp))) return null;
-  const points = observations.map(item => [...(item.point ?? item.center)]);
   const intervals = observations.slice(1).map((item, index) => (item.timestamp - observations[index].timestamp) / 1000);
   if (intervals.some(value => !(value > 0))) return null;
   const constraints = [];
   intervals.forEach((dt, index) => {
     constraints.push({indices: [index, index + 1], coefficients: [-1 / dt, 1 / dt], limit: maxSpeedKmS});
     if (index > 0) {
-      const prior = intervals[index - 1];
+      const previous = intervals[index - 1], separation = (previous + dt) / 2;
       constraints.push({indices: [index - 1, index, index + 1],
-        coefficients: [1 / prior, -1 / prior - 1 / dt, 1 / dt],
-        limit: maxAccelerationKmS2 * (prior + dt) / 2});
+        coefficients: [1 / (previous * separation), -(1 / previous + 1 / dt) / separation, 1 / (dt * separation)],
+        limit: maxAccelerationKmS2});
     }
   });
-  const combination = constraint => [0, 1, 2].map(axis => constraint.indices.reduce((sum, index, i) =>
-    sum + constraint.coefficients[i] * points[index][axis], 0));
-  const witness = iterations => {
-    const distances = points.map((point, index) =>
-      Math.sqrt(shapes[index].distanceSquared(subtract(point, observations[index].center))));
-    if (distances.some(value => !Number.isFinite(value) || value > sigma + 1e-9) ||
-        constraints.some(constraint => norm(combination(constraint)) > constraint.limit)) return null;
-    const last = points.length - 1, dt = intervals.at(-1);
-    const velocity = subtract(points[last], points[last - 1]).map(value => value / dt);
-    return {points, velocity, intervalSeconds: dt, iterations,
-      maximumMahalanobisDistance: Math.max(...distances), currentMahalanobisDistance: distances.at(-1)};
+  const feasible = pts => {
+    for (let i = 0; i < observations.length; i += 1)
+      if (Math.sqrt(shapes[i].distanceSquared(subtract(pts[i], observations[i].center))) > sigma * (1 + 1e-4))
+        return false;
+    for (const c of constraints) {
+      const val = [0, 1, 2].map(ax => c.indices.reduce((s, idx, k) => s + c.coefficients[k] * pts[idx][ax], 0));
+      if (norm(val) > c.limit * (1 + 1e-4)) return false;
+    }
+    for (let i = 1; i < intervals.length; i += 1) {
+      const v0 = subtract(pts[i], pts[i - 1]).map(x => x / intervals[i - 1]);
+      const v1 = subtract(pts[i + 1], pts[i]).map(x => x / intervals[i]);
+      if (!continuousReachable(v0, v1, intervals[i - 1], intervals[i], maxSpeedKmS, maxAccelerationKmS2, 1e-4))
+        return false;
+    }
+    return true;
   };
-  const initial = witness(0);
-  if (initial) return initial;
-  for (let iteration = 1; iteration <= maxIterations; iteration += 1) {
-    for (let index = 0; index < points.length; index += 1) if (!observations[index].fixed) {
-      const delta = shapes[index].project(subtract(points[index], observations[index].center), sigma * (1 - 1e-10));
-      points[index] = observations[index].center.map((value, axis) => value + delta[axis]);
+  const runSolver = (initialPoints, budget) => {
+    const points = initialPoints.map(p => [...p]);
+    for (let iteration = 0; iteration < budget; iteration += 1) {
+      let violation = 0;
+      const relax = iteration < budget * 0.7 ? 1.35 : 1.0;
+      for (const constraint of constraints) {
+        const value = [0, 1, 2].map(axis => constraint.indices.reduce((sum, pointIndex, k) =>
+          sum + constraint.coefficients[k] * points[pointIndex][axis], 0));
+        const magnitude = norm(value);
+        if (magnitude > constraint.limit) {
+          violation = Math.max(violation, (magnitude - constraint.limit) / constraint.limit);
+          const denom = constraint.indices.reduce((sum, pointIndex, k) =>
+            observations[pointIndex].fixed ? sum : sum + constraint.coefficients[k] ** 2, 0);
+          if (!(denom > 0)) return null;
+          const factor = relax * (magnitude - constraint.limit) / (magnitude * denom);
+          constraint.indices.forEach((pointIndex, k) => {
+            if (!observations[pointIndex].fixed)
+              for (let axis = 0; axis < 3; axis += 1) points[pointIndex][axis] -= factor * constraint.coefficients[k] * value[axis];
+          });
+        }
+      }
+      for (let index = 0; index < observations.length; index += 1) {
+        if (observations[index].fixed) continue;
+        const offset = subtract(points[index], observations[index].center);
+        const distance = Math.sqrt(shapes[index].distanceSquared(offset));
+        if (distance > sigma) {
+          violation = Math.max(violation, (distance - sigma) / sigma);
+          const projected = shapes[index].project(offset, sigma);
+          points[index] = observations[index].center.map((value, axis) => value + projected[axis]);
+        }
+      }
+      if (violation <= 1e-4 && feasible(points)) return {points, iterations: iteration + 1};
     }
-    for (const constraint of constraints) {
-      const value = combination(constraint), magnitude = norm(value);
-      if (magnitude <= constraint.limit) continue;
-      const denominator = constraint.indices.reduce((sum, index, i) =>
-        sum + (observations[index].fixed ? 0 : constraint.coefficients[i] ** 2), 0);
-      if (!denominator) return null;
-      const scale = (1 - constraint.limit * (1 - 1e-9) / magnitude) / denominator;
-      constraint.indices.forEach((index, i) => {
-        if (!observations[index].fixed) points[index] = points[index].map((component, axis) =>
-          component - constraint.coefficients[i] * scale * value[axis]);
-      });
-    }
-    const result = witness(iteration);
-    if (result) return result;
+    return feasible(points) ? {points, iterations: budget} : null;
+  };
+
+  // Try smooth linear-trend warm start first (fast convergence + interior witness),
+  // falling back to raw-center initialization if fixed boundary constraints prefer it.
+  let solved = null;
+  if (maxIterations >= 2) {
+    const warm = linearWarmStart(observations, shapes, sigma, maxAccelerationKmS2);
+    solved = feasible(warm) ? {points: warm, iterations: 1} : runSolver(warm, maxIterations);
   }
-  return null;
+  if (!solved) {
+    const raw = observations.map(item => [...(item.point ?? item.center)]);
+    solved = runSolver(raw, maxIterations);
+  }
+  if (!solved) return null;
+  const {points, iterations} = solved;
+  const distances = points.map((point, index) => Math.sqrt(shapes[index].distanceSquared(subtract(point, observations[index].center))));
+  const last = points.length - 1, dt = intervals[last - 1];
+  const velocity = subtract(points[last], points[last - 1]).map(value => value / dt);
+  return {points, iterations, mahalanobisDistances: distances,
+    maximumMahalanobisDistance: Math.max(...distances), currentMahalanobisDistance: distances[last],
+    velocity, speedKmS: norm(velocity)};
 }
 
-module.exports = {boundedMotionTrajectory};
+module.exports = {ellipsoid, boundedMotionTrajectory};

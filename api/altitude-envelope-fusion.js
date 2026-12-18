@@ -112,15 +112,19 @@ function siteObservations(group,cpi) {
 }
 
 function envelopeCandidates(groups, receiver, geometry, cohort, toGeographic, {cpiSeconds=.5,
-  pairLimit=32, candidateLimit=32, totalSampleLimit=8192}={}) {
+  pairLimit=32, candidateLimit=32, totalSampleLimit=8192, claimedKeys=null}={}) {
   const output={position_candidates:[], envelope_computation:{pair_evaluations:0,sampled_points:0,truncated:false},
     position_candidate_semantics:{model:'two-site-range-intersection-altitude-envelope',
       unique_3d_position:false, altitude_inferred:false, operational_position:false,
       adsb_used_by_solver:false, terrain_constraint_used:false, bearing_constraint_used:false,
       qualification:'diagnostic; nominal-range contour with uncalibrated local noise tube; live false-association qualification required'}};
-  if (groups.length!==2 || !(geometry.maximumAltitudeM>geometry.minimumAltitudeM)) return output;
+  if (groups.length<2 || !(geometry.maximumAltitudeM>geometry.minimumAltitudeM)) return output;
   const cpi=Math.max(.001,cpiSeconds), sites=groups.map(g=>siteObservations(g,cpi));
-  outer: for (const first of sites[0]) for (const second of sites[1]) {
+  outer: for (let gA=0; gA<sites.length; gA+=1) for (let gB=gA+1; gB<sites.length; gB+=1)
+    for (const first of sites[gA]) for (const second of sites[gB]) {
+    if (claimedKeys && claimedKeys.size &&
+        first.sources.every(m=>claimedKeys.has(`${m.lane}:${m.trackId}`)) &&
+        second.sources.every(m=>claimedKeys.has(`${m.lane}:${m.trackId}`))) continue;
     const computation=output.envelope_computation;
     if (computation.pair_evaluations>=pairLimit || output.position_candidates.length>=candidateLimit) {
       computation.truncated=true; break outer;
@@ -241,7 +245,7 @@ function constrainWithBearing(candidates,constraints,receiver,cohort,geometry,en
     });
     // The original altitude-clipped arc need not be closed. Adding a null gap
     // prevents falsely joining its end points when the bearing splits it.
-    const runs=circularRuns([...kept,null]);
+    const runs=circularRuns(envelope.closed===true?kept:[...kept,null]);
     status.accepted_constraints++;
     for(const vertices of runs) {
       const representative=vertices[Math.floor(vertices.length/2)];
@@ -304,7 +308,7 @@ class EnvelopePersistence {
         const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
         const center=rows=>rows[Math.floor(rows.length/2)];
         const p=center(a),q=center(b);
-        return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km,p.local_up_km-q.local_up_km)<=
+        return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km)<=
           candidate.position_envelope.horizontal_radius_km+prior.position_envelope.horizontal_radius_km+this.maxSpeedKmS*dt;
       }) : [];
       const supporting=matches.length===1 ? matches[0].supporting_cpis+1 : 1;

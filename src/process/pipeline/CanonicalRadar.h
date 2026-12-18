@@ -817,7 +817,7 @@ inline MultiIlluminatorPfaShares resolveMultiIlluminatorPfaShares(
 {
   MultiIlluminatorPfaShares s;
   const double raw3d = std::isfinite(configured3dFraction) ? configured3dFraction : 0.0;
-  s.crossTower3dCue = has3dCueing ? std::clamp(raw3d, 0.0, 0.15) : 0.0;
+  s.crossTower3dCue = has3dCueing ? std::clamp(raw3d, 0.0, 0.20) : 0.0;
   s.continuationTotal = (hybridEnabled || causalV2Enabled)
     ? integration::CausalContinuationCohort::continuationFraction
     : 0.0;

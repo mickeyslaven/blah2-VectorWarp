@@ -127,21 +127,79 @@ class IlluminatorFrameHistory {
   clear() {
     this.frames.clear(); this.bytes = 0; this.sequence = 0;
   }
-  latestCohort(ids) {
+  latestCohort(ids, {allowPartialWhenLagged = false, minLanes = 2} = {}) {
     const requested = [...new Set((ids || []).map(String))];
     if (requested.length < 2) return null;
-    const laneKeys = requested.map(id => new Map((this.frames.get(id) || [])
-      .filter(item => item.frame.capture_sample_position_available === true &&
-        Number.isSafeInteger(item.frame.capture_epoch) &&
-        Number.isSafeInteger(item.frame.capture_first_input_sample) &&
-        Number.isSafeInteger(item.frame.capture_end_input_sample))
-      .map(item => [`${item.frame.capture_epoch}:${item.frame.capture_first_input_sample}:` +
-        `${item.frame.capture_end_input_sample}`, item])));
-    if (laneKeys.some(values => !values.size)) return null;
-    const common = [...laneKeys[0].keys()].filter(key => laneKeys.every(values => values.has(key)))
-      .sort((left, right) => Math.min(...laneKeys.map(values => values.get(right).sequence)) -
-        Math.min(...laneKeys.map(values => values.get(left).sequence)))[0];
-    return common ? laneKeys.map(values => values.get(common).frame) : null;
+    const extractPosition = frame => {
+      const lineage = frame?.input_lineage || frame?.tracks?.input_lineage;
+      if (lineage?.available === true &&
+          typeof lineage.captureEpochExact === 'string' && /^\d+$/.test(lineage.captureEpochExact) &&
+          typeof lineage.firstInputSampleExact === 'string' && /^\d+$/.test(lineage.firstInputSampleExact) &&
+          typeof lineage.endInputSampleExact === 'string' && /^\d+$/.test(lineage.endInputSampleExact)) {
+        const epoch = BigInt(lineage.captureEpochExact);
+        const first = BigInt(lineage.firstInputSampleExact);
+        const end = BigInt(lineage.endInputSampleExact);
+        if (end > first) return {epoch, first, end, key: `${epoch}:${first}:${end}`};
+      }
+      if (frame.capture_sample_position_available === true &&
+          Number.isSafeInteger(frame.capture_epoch) && frame.capture_epoch >= 0 &&
+          Number.isSafeInteger(frame.capture_first_input_sample) && frame.capture_first_input_sample >= 0 &&
+          Number.isSafeInteger(frame.capture_end_input_sample) &&
+          frame.capture_end_input_sample > frame.capture_first_input_sample) {
+        const epoch = BigInt(frame.capture_epoch);
+        const first = BigInt(frame.capture_first_input_sample);
+        const end = BigInt(frame.capture_end_input_sample);
+        return {epoch, first, end, key: `${epoch}:${first}:${end}`};
+      }
+      return null;
+    };
+    const cmpPos = (a, b) => a.epoch !== b.epoch ? (a.epoch > b.epoch ? -1 : 1) :
+      a.end !== b.end ? (a.end > b.end ? -1 : 1) :
+      a.first !== b.first ? (a.first > b.first ? -1 : 1) : 0;
+    const laneMaps = requested.map(id => {
+      const map = new Map();
+      for (const item of this.frames.get(id) || []) {
+        const pos = extractPosition(item.frame);
+        if (pos) map.set(pos.key, {item, pos});
+      }
+      return map;
+    });
+    const fullAvailable = laneMaps.every(m => m.size > 0);
+    if (fullAvailable) {
+      const common = [...laneMaps[0].entries()]
+        .filter(([key]) => laneMaps.every(m => m.has(key)))
+        .sort((a, b) => cmpPos(a[1].pos, b[1].pos) ||
+          Math.min(...laneMaps.map(m => m.get(b[0]).item.sequence)) -
+          Math.min(...laneMaps.map(m => m.get(a[0]).item.sequence)));
+      if (common.length) {
+        const fullBestKey = common[0][0], fullBestPos = common[0][1].pos;
+        if (!allowPartialWhenLagged || requested.length <= 2)
+          return laneMaps.map(m => m.get(fullBestKey).item.frame);
+        const byKey = new Map();
+        for (const m of laneMaps) for (const [k, v] of m) {
+          if (cmpPos(v.pos, fullBestPos) < 0) {
+            if (!byKey.has(k)) byKey.set(k, {pos: v.pos, frames: []});
+            byKey.get(k).frames.push(v.item.frame);
+          }
+        }
+        const newerMulti = [...byKey.values()].filter(g => g.frames.length >= minLanes)
+          .sort((a, b) => cmpPos(a.pos, b.pos));
+        if (newerMulti.length >= 2) return newerMulti[1].frames;
+        return laneMaps.map(m => m.get(fullBestKey).item.frame);
+      }
+    }
+    if (!allowPartialWhenLagged) return null;
+    const byKey = new Map();
+    for (const m of laneMaps) for (const [k, v] of m) {
+      if (!byKey.has(k)) byKey.set(k, {pos: v.pos, frames: []});
+      byKey.get(k).frames.push(v.item.frame);
+    }
+    const candidates = [...byKey.values()].filter(g => g.frames.length >= minLanes)
+      .sort((a, b) => cmpPos(a.pos, b.pos));
+    if (!candidates.length) return null;
+    const anyEmptyLane = laneMaps.some(m => m.size === 0);
+    if (anyEmptyLane) return candidates[0].frames;
+    return candidates.length >= 2 ? candidates[1].frames : null;
   }
   exact(id, {timestamp, firstInputSample, endInputSample} = {}) {
     const values = this.frames.get(id) || [];
@@ -299,7 +357,7 @@ class RadarSessionStore extends IlluminatorFrameHistory {
     if (connection.firstFrame === true && previous &&
         (value.first_input_sample < previous.first_input_sample ||
          value.timestamp > previous.timestamp &&
-         value.first_input_sample <= previous.end_input_sample)) {
+         value.first_input_sample < previous.end_input_sample)) {
       this.clear();
       this.onReset();
     }
