@@ -9360,11 +9360,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower + KrakenSDR bearing localizes cl
   using Combiner = blah2::integration::MultiChannelCoherentCombiner;
   constexpr double kPi = Combiner::kPi;
 
-  // Real Pittsburgh non-colocated geometry: WTAE, WPCB -> cueing WOSC
-  const std::array<double, 3> txWtae{21.58, -17.95, 0.18};
-  const std::array<double, 3> txWpcb{23.36, -5.45, 0.18};
-  const std::array<double, 3> txWosc{7.86, 0.45, 0.13};
-  const std::array<double, 3> rxHpOff{0.15, -0.08, 0.01}; // slightly offset peer KrakenSDR RX
+  // Non-colocated 3-tower geometry: TX_A, TX_B -> cueing TX_C
+  const std::array<double, 3> txA{21.58, -17.95, 0.18};
+  const std::array<double, 3> txB{23.36, -5.45, 0.18};
+  const std::array<double, 3> txC{7.86, 0.45, 0.13};
+  const std::array<double, 3> rxPeerOff{0.15, -0.08, 0.01}; // slightly offset peer KrakenSDR RX
   const std::array<double, 3> p0{-20.0, 8.0, 8.0};
   const std::array<double, 3> vel{0.20, 0.05, 0.0};
   const double dt = 0.5;
@@ -9384,17 +9384,17 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower + KrakenSDR bearing localizes cl
   for (int k = 0; k < 5; ++k) {
     const double t = k * dt;
     const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-    const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-    const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+    const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+    const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
     std::vector<CueTracker::SiteTrackObs> obs{
-      {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "WTAE_A"},
-      {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "WPCB_A"},
+      {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "TXA_T1"},
+      {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "TXB_T1"},
     };
     const double lagSec = 1.0;
-    double bDeg = trueBearingAt(t - lagSec, rxHpOff);
+    double bDeg = trueBearingAt(t - lagSec, rxPeerOff);
     // Inject an +85 deg KrakenSDR sidelobe jump on CPI k == 3: temporal bearing-rate gate must reject it!
     if (k == 3) bDeg = std::fmod(bDeg + 85.0, 360.0);
-    std::vector<CueTracker::BearingObs> brg{{rxHpOff, bDeg, 2.0, lagSec, -1, "HP_01", "HP_01:" + std::to_string(k)}};
+    std::vector<CueTracker::BearingObs> brg{{rxPeerOff, bDeg, 2.0, lagSec, -1, "PEER_01", "PEER_01:" + std::to_string(k)}};
     trk.update(uint64_t(k + 1), dt, obs, brg);
   }
   const auto conf = trk.confirmedTracks();
@@ -9405,9 +9405,9 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower + KrakenSDR bearing localizes cl
   const double posErrKm = std::hypot(conf[0].posEnuKm[0] - pEnd[0], conf[0].posEnuKm[1] - pEnd[1]);
   REQUIRE(posErrKm < 0.8);
 
-  const auto cue3 = CueTracker::projectStateWithUncertainty(conf[0], txWosc, 545000000ULL, 4.0);
+  const auto cue3 = CueTracker::projectStateWithUncertainty(conf[0], txC, 545000000ULL, 4.0);
   REQUIRE(cue3.valid);
-  const auto trueDue = CueTracker::projectState(pEnd, vel, txWosc, 4.0);
+  const auto trueDue = CueTracker::projectState(pEnd, vel, txC, 4.0);
   REQUIRE(std::abs(cue3.hyp.excessKm - trueDue.excessKm) < 0.5);
   const uint64_t ellCells = Combiner::cuedGateCellCount(
     2.5 * cue3.sigmaDelayKm, 2.5 * cue3.sigmaDopplerHz, 0.10, 2.0, cue3.corrDelayDoppler, true);
@@ -9424,11 +9424,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower + KrakenSDR bearing localizes cl
     for (int k = 0; k < 4; ++k) {
       const double t = k * dt;
       const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-      const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
       std::vector<CueTracker::SiteTrackObs> obs{
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "WTAE_A"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "WPCB_A"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "TXA_T1"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "TXB_T1"},
       };
       const double bDeg = std::fmod(trueBearingAt(t, {0, 0, 0}) + std::get<0>(bad), 360.0);
       badTrk.update(uint64_t(k + 1), dt, obs, {{{0, 0, 0}, bDeg, std::get<1>(bad), std::get<2>(bad), -1, "B", "B:" + std::to_string(k)}});
@@ -9443,9 +9443,9 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower multi-CPI TMA over 4-6 s narrows
   using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
   using Combiner = blah2::integration::MultiChannelCoherentCombiner;
 
-  const std::array<double, 3> txWtae{21.58, -17.95, 0.18};
-  const std::array<double, 3> txWpcb{23.36, -5.45, 0.18};
-  const std::array<double, 3> txWosc{7.86, 0.45, 0.13};
+  const std::array<double, 3> txA{21.58, -17.95, 0.18};
+  const std::array<double, 3> txB{23.36, -5.45, 0.18};
+  const std::array<double, 3> txC{7.86, 0.45, 0.13};
   const std::array<double, 3> p0{-20.0, 8.0, 8.0};
   const std::array<double, 3> vel{0.20, 0.05, 0.0};
   const double dt = 0.5;
@@ -9457,11 +9457,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower multi-CPI TMA over 4-6 s narrows
   for (int k = 0; k < 11; ++k) {
     const double t = k * dt;
     const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-    const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-    const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+    const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+    const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
     tma.update(uint64_t(k + 1), dt, {
-      {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "T_WTAE"},
-      {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "T_WPCB"},
+      {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "T_TXA"},
+      {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "T_TXB"},
     });
     if (k < 8) {
       // Must NOT confirm before tmaMinSpanSec (4.0 s)
@@ -9474,9 +9474,9 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower multi-CPI TMA over 4-6 s narrows
   REQUIRE(conf[0].source == CueTracker::CueSource::TwoTowerTma);
   REQUIRE(conf[0].hasStateCov6);
   const std::array<double, 3> pEnd{p0[0] + vel[0] * 5.0, p0[1] + vel[1] * 5.0, p0[2]};
-  const auto cue3 = CueTracker::projectStateWithUncertainty(conf[0], txWosc, 545000000ULL, 4.0);
+  const auto cue3 = CueTracker::projectStateWithUncertainty(conf[0], txC, 545000000ULL, 4.0);
   REQUIRE(cue3.valid);
-  const auto trueDue = CueTracker::projectState(pEnd, vel, txWosc, 4.0);
+  const auto trueDue = CueTracker::projectState(pEnd, vel, txC, 4.0);
   REQUIRE(std::abs(cue3.hyp.excessKm - trueDue.excessKm) < 0.8);
   REQUIRE(std::abs(cue3.hyp.rangeRateKmS - trueDue.rangeRateKmS) < 0.01);
   const uint64_t rectCells = Combiner::cuedGateCellCount(
@@ -9487,7 +9487,7 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower multi-CPI TMA over 4-6 s narrows
   REQUIRE(ellCells < rectCells);
   REQUIRE(ellCells <= 256u);
 
-  // (b) Adversarial mixed-aircraft pair (Plane A on WTAE + Plane B flying opposite direction on WPCB) -> 0 confirmations
+  // (b) Adversarial mixed-aircraft pair (Plane A on TX_A + Plane B flying opposite direction on TX_B) -> 0 confirmations
   CueTracker mixed;
   mixed.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};
   mixed.config.hasReceiverOrigin = true;
@@ -9497,16 +9497,16 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower multi-CPI TMA over 4-6 s narrows
     const double t = k * dt;
     const std::array<double, 3> pA{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
     const std::array<double, 3> pB{pB0[0] + vB[0] * t, pB0[1] + vB[1] * t, pB0[2]};
-    const auto h0 = CueTracker::projectState(pA, vel, txWtae, 0.0);
-    const auto h1 = CueTracker::projectState(pB, vB, txWpcb, 0.0);
+    const auto h0 = CueTracker::projectState(pA, vel, txA, 0.0);
+    const auto h1 = CueTracker::projectState(pB, vB, txB, 0.0);
     mixed.update(uint64_t(k + 1), dt, {
-      {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "MIX_0"},
-      {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "MIX_1"},
+      {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "MIX_0"},
+      {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "MIX_1"},
     });
   }
   REQUIRE(mixed.confirmedTracks().empty());
 
-  // (c) Co-located pair (< 0.5 km separation, e.g. WPGH + WPNT) must NOT produce TMA cues
+  // (c) Co-located pair (< 0.5 km separation, e.g. TX_C0 + TX_C1) must NOT produce TMA cues
   CueTracker coloc;
   coloc.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};
   coloc.config.hasReceiverOrigin = true;
@@ -9546,8 +9546,8 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R1 regressions: Kraken bias vs TMA
   using Combiner = blah2::integration::MultiChannelCoherentCombiner;
   constexpr double kPi = Combiner::kPi;
 
-  const std::array<double, 3> txWtae{21.58, -17.95, 0.18};
-  const std::array<double, 3> txWpcb{23.36, -5.45, 0.18};
+  const std::array<double, 3> txA{21.58, -17.95, 0.18};
+  const std::array<double, 3> txB{23.36, -5.45, 0.18};
 
   // C1: Persistent +5/+10/+15 deg KrakenSDR bias MUST NEVER override or corrupt RF TMA once 4-6 s span exists!
   {
@@ -9562,17 +9562,17 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R1 regressions: Kraken bias vs TMA
       for (int k = 0; k < 14; ++k) {
         const double t = k * dt;
         const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-        const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-        const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+        const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+        const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
         std::vector<CueTracker::BearingObs> brgs;
         if (k >= 10) {
           double bDeg = std::atan2(p[0], p[1]) * 180.0 / kPi + biasDeg;
           bDeg = std::fmod(bDeg + 360.0, 360.0);
-          brgs.push_back({{0.0, 0.0, 0.0}, bDeg, 2.0, 0.0, -1, "HP_BIAS", "HP_BIAS:" + std::to_string(k)});
+          brgs.push_back({{0.0, 0.0, 0.0}, bDeg, 2.0, 0.0, -1, "PEER_BIAS", "PEER_BIAS:" + std::to_string(k)});
         }
         trk.update(uint64_t(k + 1), dt, {
-          {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "A0"},
-          {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "A1"},
+          {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "A0"},
+          {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "A1"},
         }, brgs);
       }
       const auto conf = trk.confirmedTracks();
@@ -9600,17 +9600,17 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R1 regressions: Kraken bias vs TMA
     for (int k = 0; k < 5; ++k) {
       const double t = k * 0.5;
       const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-      const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
       trk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "D0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "D1"},
-      }, {{{0.0, 0.0, 0.0}, bOnce, 2.0, 0.5 * k, -1, "HP_DUP", "hp:lane0:HP_DUP:1700000000000"}});
+        {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "D0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "D1"},
+      }, {{{0.0, 0.0, 0.0}, bOnce, 2.0, 0.5 * k, -1, "PEER_DUP", "peer:lane0:PEER_DUP:1700000000000"}});
     }
     REQUIRE(trk.confirmedTracks().empty());
   }
 
-  // C3: High-altitude aircraft p0=(10,0,12), v=(0.10,-0.12,0) on WTAE+WPCB -> multi-altitude TMA finds true basin!
+  // C3: High-altitude aircraft p0=(10,0,12), v=(0.10,-0.12,0) on TX_A+TX_B -> multi-altitude TMA finds true basin!
   {
     CueTracker trk;
     trk.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};
@@ -9621,11 +9621,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R1 regressions: Kraken bias vs TMA
     for (int k = 0; k < 14; ++k) {
       const double t = k * 0.5;
       const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-      const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
       trk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "H0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "H1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "H0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "H1"},
       });
     }
     const auto conf = trk.confirmedTracks();
@@ -9651,19 +9651,19 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R1 regressions: Kraken bias vs TMA
     for (int k = 0; k < 5; ++k) {
       const double t = k * 0.5;
       const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-      const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
       const double bDeg = std::fmod(std::atan2(p[0], p[1]) * 180.0 / kPi + 360.0, 360.0);
       trk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "E0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "E1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "E0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "E1"},
       }, {{{0.0, 0.0, 0.0}, bDeg, 2.0, 0.0, -1, "EB", "EB:" + std::to_string(k)}});
     }
     REQUIRE(trk.confirmedTracks().size() == 1u);
     for (int k = 5; k < 15; ++k) {
       trk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, 45.0 + 3.0 * (k - 5), -0.45, 0.0, "E0"},
-        {1, txWpcb, 8.0, 0.35, 0.0, "E1"},
+        {0, txA, 45.0 + 3.0 * (k - 5), -0.45, 0.0, "E0"},
+        {1, txB, 8.0, 0.35, 0.0, "E1"},
       });
     }
     REQUIRE(trk.confirmedTracks().empty());
@@ -9707,11 +9707,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R1 regressions: Kraken bias vs TMA
     for (int k = 0; k < 22; ++k) {
       const double t = k * 0.25;
       const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
-      const auto h0 = CueTracker::projectState(p, vel, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, vel, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
       trk.update(uint64_t(k + 1), 0.25, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "F0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "F1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "F0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "F1"},
       });
     }
     REQUIRE(trk.confirmedTracks().size() >= 1u);
@@ -9725,8 +9725,8 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
   using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
   using Combiner = blah2::integration::MultiChannelCoherentCombiner;
   constexpr double kPi = Combiner::kPi;
-  const std::array<double, 3> txWtae{21.58, -17.95, 0.18};
-  const std::array<double, 3> txWpcb{23.36, -5.45, 0.18};
+  const std::array<double, 3> txA{21.58, -17.95, 0.18};
+  const std::array<double, 3> txB{23.36, -5.45, 0.18};
   const double kmSPerHz = Combiner::kSpeedOfLightKmS / 545000000.0;
 
   // R2 HIGH-1: +5/+10/+15 deg biased 18 deg bearings MUST NOT bloat RF TMA Doppler gate past 20 Hz!
@@ -9738,16 +9738,16 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
       trk.config.hasReceiverOrigin = true;
       for (int k = 0; k < 9; ++k) {
         const std::array<double, 3> p{p0[0] + v[0] * 0.5 * k, p0[1] + v[1] * 0.5 * k, p0[2]};
-        const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-        const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+        const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+        const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
         std::vector<CueTracker::BearingObs> brgs;
         if (k >= 7) {
           const double bDeg = std::fmod(std::atan2(p[0], p[1]) * 180.0 / kPi + bias + 360.0, 360.0);
           brgs.push_back({{0, 0, 0}, bDeg, 18.0, 0.0, -1, "B1", "B1:" + std::to_string(k)});
         }
         trk.update(uint64_t(k + 1), 0.5, {
-          {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "A0"},
-          {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "A1"},
+          {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "A0"},
+          {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "A1"},
         }, brgs);
       }
       const auto conf = trk.confirmedTracks();
@@ -9766,11 +9766,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     const std::array<double, 3> p0{10.0, 0.0, 12.0}, v{0.10, -0.12, 0.0};
     for (int k = 0; k < 14; ++k) {
       const std::array<double, 3> p{p0[0] + v[0] * 0.5 * k, p0[1] + v[1] * 0.5 * k, p0[2]};
-      const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
       trk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "C0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "C1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "C0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "C1"},
       });
     }
     const auto conf = trk.confirmedTracks();
@@ -9790,11 +9790,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     const std::array<double, 3> p0{10.0, 2.0, 12.0}, v{-0.20, -0.01, 0.0}, tx3{27.0, -34.0, 0.15};
     for (int k = 0; k < 9; ++k) {
       const std::array<double, 3> p{p0[0] + v[0] * 0.5 * k, p0[1] + v[1] * 0.5 * k, p0[2]};
-      const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
       trk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "F0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "F1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "F0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "F1"},
       });
     }
     const auto conf = trk.confirmedTracks();
@@ -9856,11 +9856,11 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     const std::array<double, 3> p0{-20.0, 8.0, 8.0}, v{0.20, 0.05, 0.0};
     for (int k = 0; k < 90; ++k) {
       const std::array<double, 3> p{p0[0] + v[0] * 0.05 * k, p0[1] + v[1] * 0.05 * k, p0[2]};
-      const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
       trk.update(uint64_t(k + 1), 0.05, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "F50_0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "F50_1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "F50_0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "F50_1"},
       });
     }
     REQUIRE(trk.confirmedTracks().size() >= 1u);
@@ -9875,12 +9875,12 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     const std::array<double, 3> p0{-20.0, 8.0, 8.0}, v{0.20, 0.05, 0.0};
     for (const int step : {0, 20}) {
       const std::array<double, 3> p{p0[0] + v[0] * 0.5 * step, p0[1] + v[1] * 0.5 * step, p0[2]};
-      const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
       const double bDeg = std::fmod(std::atan2(p[0], p[1]) * 180.0 / kPi + 360.0, 360.0);
       gapTrk.update(uint64_t(step + 1), step == 0 ? 0.5 : 10.0, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "G0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "G1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "G0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "G1"},
       }, {{{0, 0, 0}, bDeg, 2.0, 0.0, -1, "BG", "BG:" + std::to_string(step)}});
     }
     REQUIRE(gapTrk.confirmedTracks().empty());
@@ -9891,12 +9891,12 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     swTrk.config.hasReceiverOrigin = true;
     for (int k = 0; k < 2; ++k) {
       const std::array<double, 3> p{p0[0] + v[0] * 0.5 * k, p0[1] + v[1] * 0.5 * k, p0[2]};
-      const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
       const double bDeg = std::fmod(std::atan2(p[0], p[1]) * 180.0 / kPi + 360.0, 360.0);
       swTrk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "T0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "T1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "T0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "T1"},
       }, {{{0, 0, 0}, bDeg, 2.0, 0.0, -1, k == 0 ? "REM_A" : "REM_B", "REM:" + std::to_string(k)}});
     }
     REQUIRE(swTrk.confirmedTracks().empty());
@@ -9909,14 +9909,14 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     for (int k = 0; k < 4; ++k) {
       const std::array<double, 3> p{p0[0] + v[0] * 0.5 * k, p0[1] + v[1] * 0.5 * k, p0[2]};
       const std::array<double, 3> pB{-30.0 + v[0] * 0.5 * k, 12.0 + v[1] * 0.5 * k, 8.0};
-      const auto h0 = CueTracker::projectState(p, v, txWtae, 0.0);
-      const auto h1 = CueTracker::projectState(p, v, txWpcb, 0.0);
+      const auto h0 = CueTracker::projectState(p, v, txA, 0.0);
+      const auto h1 = CueTracker::projectState(p, v, txB, 0.0);
       const auto h2 = CueTracker::projectState(pB, v, tx2, 0.0);
       const auto h3 = CueTracker::projectState(pB, v, tx3, 0.0);
       const double bDeg = std::fmod(std::atan2(p[0], p[1]) * 180.0 / kPi + 360.0, 360.0);
       exclTrk.update(uint64_t(k + 1), 0.5, {
-        {0, txWtae, h0.excessKm, h0.rangeRateKmS, 0.0, "P0"},
-        {1, txWpcb, h1.excessKm, h1.rangeRateKmS, 0.0, "P1"},
+        {0, txA, h0.excessKm, h0.rangeRateKmS, 0.0, "P0"},
+        {1, txB, h1.excessKm, h1.rangeRateKmS, 0.0, "P1"},
         {2, tx2, h2.excessKm, h2.rangeRateKmS, 0.0, "Q2"},
         {3, tx3, h3.excessKm, h3.rangeRateKmS, 0.0, "Q3"},
       }, {{{0, 0, 0}, bDeg, 2.0, 0.0, -1, "SHARED_B", "SHARED_B:" + std::to_string(k)}});
@@ -9935,7 +9935,7 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     trk.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};
     trk.config.hasReceiverOrigin = true;
     const std::array<std::array<double, 3>, 5> txs{{
-      txWtae, txWpcb, {7.86, 0.45, 0.13}, {-15.0, -12.0, 0.15}, {-18.0, 14.0, 0.15}
+      txA, txB, {7.86, 0.45, 0.13}, {-15.0, -12.0, 0.15}, {-18.0, 14.0, 0.15}
     }};
     const std::array<double, 3> pReal{-20.0, 8.0, 8.0}, vReal{0.20, 0.05, 0.0};
     for (int k = 0; k < 11; ++k) {
