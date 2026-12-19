@@ -1329,3 +1329,50 @@ test('Astra R2 #1..#7: permutation-invariant root S-D, 40m symmetric C1, 3-site/
     assert.ok(ms < 150, `R2 #7: known measurement overload must short-circuit quickly (<150ms, got ${ms.toFixed(1)}ms)`);
   }
 });
+
+
+test('Federated KrakenSDR bearing bundle filter admits calibrated single-lobe bearings, uses instantaneous azimuth, rejects COASTING/noisy/multi-lobe/uncalibrated rows, and exports lane bearings (H1/C4)', () => {
+  const {compactCalibratedBearings, buildObservationBundle} = require('./radar-observation-bundle');
+  const cfg = {process: {bearing: {enable: true, manifold_file: '/etc/vw/kraken-manifold.json'}}};
+  const frame = {
+    available: true, calibrated: true, timestamp: 1700000000000,
+    data: [
+      {id: 'OK', state: 'CONFIRMED', bearing_deg_true: 356.0, current_bearing_deg_true: 4.0, uncertainty_deg: 2.8, temporal_consistency: 0.88, consistent_samples: 5, peak_separation_db: 7, current_peak_separation_db: 6.5, resolved: true, publishable: true, stationary_clutter: false, candidates: [{bearing_deg_true: 4.0, support: 0.9}, {bearing_deg_true: 184.0, support: 0.1}]},
+      {id: 'APERTURE_UCA', state: 'ACTIVE', bearing_deg_true: 140.0, current_bearing_deg_true: 140.0, uncertainty_deg: 18.0, temporal_consistency: 0.90, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
+      {id: 'COASTING_ROW', state: 'COASTING', bearing_deg_true: 210.0, current_bearing_deg_true: 210.0, uncertainty_deg: 2.0, temporal_consistency: 0.95, consistent_samples: 8, peak_separation_db: 10, resolved: true, publishable: true, stationary_clutter: false},
+      {id: 'LOW_CURR_SEP', state: 'ACTIVE', bearing_deg_true: 110.0, current_bearing_deg_true: 110.0, uncertainty_deg: 2.5, temporal_consistency: 0.90, consistent_samples: 6, peak_separation_db: 8, current_peak_separation_db: 2.1, resolved: true, publishable: true, stationary_clutter: false},
+      {id: 'MULTILOBE', state: 'ACTIVE', bearing_deg_true: 120.0, uncertainty_deg: 2.5, temporal_consistency: 0.85, consistent_samples: 5, peak_separation_db: 5, resolved: true, publishable: true, stationary_clutter: false, candidates: [{bearing_deg_true: 120, support: 0.55}, {bearing_deg_true: 300, support: 0.40}]},
+      {id: 'LOWCONS', state: 'ACTIVE', bearing_deg_true: 40.0, uncertainty_deg: 3.0, temporal_consistency: 0.60, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
+      {id: 'CLUTTER', state: 'ACTIVE', bearing_deg_true: 90.0, uncertainty_deg: 2.0, temporal_consistency: 0.95, consistent_samples: 8, peak_separation_db: 12, resolved: true, publishable: true, stationary_clutter: true},
+      {id: 'TOO_WIDE', state: 'ACTIVE', bearing_deg_true: 10.0, uncertainty_deg: 40.0, temporal_consistency: 0.90, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
+    ],
+  };
+  const kept = compactCalibratedBearings(frame, RX, cfg);
+  assert.equal(kept.length, 2);
+  assert.equal(kept[0].track_id, 'OK');
+  assert.equal(kept[0].bearing_deg_true, 4.0);
+  assert.ok(Math.abs(kept[0].uncertainty_deg - Math.hypot(2.8, 4.0)) < 1e-6);
+  assert.equal(kept[0].calibrated, true);
+  assert.equal(kept[1].track_id, 'APERTURE_UCA');
+  assert.equal(compactCalibratedBearings({...frame, calibrated: false}, RX, cfg).length, 0);
+  assert.equal(compactCalibratedBearings({...frame, calibrated: undefined}, RX, {process: {bearing: {enable: true}}}).length, 0);
+
+  const multiCfg = {
+    location: {rx: RX, tx: {latitude: 40.28, longitude: -79.80, altitude: 360}},
+    capture: {fs: 2400000},
+    process: {
+      data: {cpi: 0.5},
+      bearing: {enable: false},
+      multi_illuminator: {
+        enabled: true,
+        illuminators: [{id: 'lane_wpnt', enabled: true, fc: 515000000, bearing_manifold_file: '/etc/vw/wpnt-manifold.json', tx: {latitude: 40.49, longitude: -80.00, altitude: 340}}],
+      },
+    },
+  };
+  const bundle = buildObservationBundle({
+    nodeId: 'hp', serverSessionId: 's1', configRevision: 1, config: multiCfg,
+    illuminatorFrames: {latest: (id) => id === 'lane_wpnt' ? {bearing: frame, tracker: {timestamp: 1700000000000, data: []}} : null},
+  });
+  assert.ok(Array.isArray(bundle.bearings) && bundle.bearings.length === 2);
+  assert.equal(bundle.bearings[0].lane_id, 'lane_wpnt');
+});

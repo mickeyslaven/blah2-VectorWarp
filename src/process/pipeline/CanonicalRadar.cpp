@@ -40,8 +40,12 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#include <set>
 #include <unordered_map>
 #include <utility>
+#include <filesystem>
+#include <fstream>
+#include <rapidjson/document.h>
 #include <unistd.h>
 
 namespace blah2::pipeline
@@ -3253,7 +3257,10 @@ struct RadarBank::Context
       if (selectedBeamInput) {
         staged.frame.coherentInputSelectedBeamNotExactF = true;
       }
-      if (!selectedBeamInput || config.multiChannelCoherent.allowUncalibratedSelectedBeam) {
+      const bool calibratedBearingOptIn =
+        config.multiChannelCoherent.crossTowerTwoTowerBearingCueing &&
+        (!config.bearingManifoldFile.empty() || !definition.bearingManifoldFile.empty());
+      if (!selectedBeamInput || config.multiChannelCoherent.allowUncalibratedSelectedBeam || calibratedBearingOptIn) {
         std::shared_ptr<const Map<std::complex<double>>> snapshotCaf = staged.coherentComplex;
         if (!snapshotCaf && selectedComplex) snapshotCaf = std::move(selectedComplex);
         if (snapshotCaf || compactPhase) {
@@ -3816,6 +3823,8 @@ struct RadarBank::CoLocatedCombinerGroup {
     double dopplerStepHz = 2.0;
     double gateFamilyPfa = 0.0;
     integration::MultiChannelCoherentCombiner::KinematicHypothesis centerDueHyp{};
+    double corrDelayDoppler = 0.0;
+    bool useMahalanobisEllipse = false;
   };
   std::vector<std::size_t> laneIndices;
   std::unique_ptr<integration::MultiChannelCoherentCombiner> combiner;
@@ -3893,10 +3902,17 @@ RadarBank::RadarBank(uint32_t captureRateHz,
   // hybrid MCC / 3D processing state or PFA budget shares. When coherentFusion
   // is configured without allowUncalibratedSelectedBeam, no exact-F snapshot
   // can enter the combiner, so ordinary + single-lane causalV2 must remain intact.
+  bool anyLaneBearingManifold = !config_.bearingManifoldFile.empty();
+  for (const auto& ill : illuminators) {
+    if (!ill.bearingManifoldFile.empty()) { anyLaneBearingManifold = true; break; }
+  }
+  const bool calibratedLocalBearingCueOptIn =
+    config_.multiChannelCoherent.crossTowerTwoTowerBearingCueing && anyLaneBearingManifold;
   const bool multiChannelInputEligible =
     config_.multiChannelCoherent.enabled &&
     (!config_.coherentFusion.has_value() ||
-     config_.multiChannelCoherent.allowUncalibratedSelectedBeam);
+     config_.multiChannelCoherent.allowUncalibratedSelectedBeam ||
+     calibratedLocalBearingCueOptIn);
   multiChannelInputEligible_ = multiChannelInputEligible;
 
   using Combiner = integration::MultiChannelCoherentCombiner;
@@ -4111,6 +4127,10 @@ RadarBank::RadarBank(uint32_t captureRateHz,
         multisiteCueTracker_.config.hasReceiverOrigin = true;
         multisiteCueTracker_.config.receiverAltitudeKm = rxLoc[2] / 1000.0;
       }
+      multisiteCueTracker_.config.enableTwoTowerBearingCue =
+        config_.multiChannelCoherent.crossTowerTwoTowerBearingCueing;
+      multisiteCueTracker_.config.enableTwoTowerTmaCue =
+        config_.multiChannelCoherent.crossTowerTwoTowerTmaCueing;
       if (rxLocValid && !grp.laneIndices.empty() &&
           illuminators[grp.laneIndices.front()].transmitterLocation.has_value()) {
         grp.hasTxEnu = true;
@@ -5146,6 +5166,8 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
           gcfg.gateFamilyPfa = pend.gateFamilyPfa;
           gcfg.plannedCueCount = pend.plannedCueCount;
           gcfg.totalSearchedHypotheses = pend.totalSearchedHypotheses;
+          gcfg.corrDelayDoppler = pend.corrDelayDoppler;
+          gcfg.useMahalanobisEllipse = pend.useMahalanobisEllipse;
           cue3dResults[k] = group.combiner->evaluateCuedSearchGate(
             pend.centerDueHyp, pend.frozenEndSample, gcfg, /*enforceSourceDomain=*/true);
         } else {
@@ -5568,12 +5590,180 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
           for (auto& o : grpObs) siteObs.push_back(std::move(o));
         }
 
+        std::vector<CueTracker::BearingObs> bearingObs;
+        // (1) Extract calibrated local bearing estimates from any lane with loaded bearing calibration
+        for (std::size_t gi = 0; gi < coLocatedCombiners_.size(); ++gi) {
+          for (const std::size_t idx : coLocatedCombiners_[gi].laneIndices) {
+            const auto& laneCtx = *contexts_[idx];
+            const bool laneCalibrated =
+              !laneCtx.definition.bearingManifoldFile.empty() || !config_.bearingManifoldFile.empty();
+            if (!laneCalibrated) continue;
+            const auto it = laneByKey[idx].find(intervalKey);
+            if (it == laneByKey[idx].end() || !it->second->frame.residentProducts ||
+                it->second->frame.residentProducts->bearing.empty()) continue;
+            rapidjson::Document bdoc;
+            bdoc.Parse(it->second->frame.residentProducts->bearing.c_str());
+            if (bdoc.HasParseError() || !bdoc.IsObject()) continue;
+            if (bdoc.HasMember("available") && bdoc["available"].IsBool() && !bdoc["available"].GetBool()) continue;
+            if (bdoc.HasMember("calibrated") && bdoc["calibrated"].IsBool() && !bdoc["calibrated"].GetBool()) continue;
+            if (!bdoc.HasMember("data") || !bdoc["data"].IsArray()) continue;
+            const uint64_t frameTsMs = (bdoc.HasMember("timestamp") && bdoc["timestamp"].IsNumber())
+              ? uint64_t(std::max(0.0, bdoc["timestamp"].GetDouble())) : intervalTimestampMs;
+            for (const auto& row : bdoc["data"].GetArray()) {
+              if (!row.IsObject()) continue;
+              if (!row.HasMember("state") || !row["state"].IsString()) continue;
+              const std::string stStr = row["state"].GetString();
+              if (stStr != "ACTIVE" && stStr != "CONFIRMED") continue;
+              if (!row.HasMember("resolved") || !row["resolved"].IsBool() || !row["resolved"].GetBool()) continue;
+              if (row.HasMember("publishable") && row["publishable"].IsBool() && !row["publishable"].GetBool()) continue;
+              if (row.HasMember("stationary_clutter") && row["stationary_clutter"].IsBool() && row["stationary_clutter"].GetBool()) continue;
+              if (row.HasMember("temporal_consistency") && row["temporal_consistency"].IsNumber() &&
+                  row["temporal_consistency"].GetDouble() < 0.75) continue;
+              if (row.HasMember("consistent_samples") && row["consistent_samples"].IsNumber() &&
+                  row["consistent_samples"].GetDouble() < 3.0) continue;
+              if (row.HasMember("current_peak_separation_db") && row["current_peak_separation_db"].IsNumber() &&
+                  row["current_peak_separation_db"].GetDouble() < 4.0) continue;
+              if (row.HasMember("peak_separation_db") && row["peak_separation_db"].IsNumber() &&
+                  row["peak_separation_db"].GetDouble() < 4.0) continue;
+              if (row.HasMember("candidates") && row["candidates"].IsArray() && row["candidates"].Size() > 1) {
+                const auto& cands = row["candidates"].GetArray();
+                if (cands[0].IsObject() && cands[1].IsObject() &&
+                    cands[0].HasMember("support") && cands[0]["support"].IsNumber() &&
+                    cands[1].HasMember("support") && cands[1]["support"].IsNumber() &&
+                    cands[0]["support"].GetDouble() > 0.0 &&
+                    cands[1]["support"].GetDouble() >= 0.35 * cands[0]["support"].GetDouble())
+                  continue;
+              }
+              // Prefer instantaneous current_bearing_deg_true over 100-CPI historical circular mean (H1)
+              const bool hasCurr = row.HasMember("current_bearing_deg_true") && row["current_bearing_deg_true"].IsNumber();
+              const bool hasMean = row.HasMember("bearing_deg_true") && row["bearing_deg_true"].IsNumber();
+              if (!hasCurr && !hasMean) continue;
+              if (!row.HasMember("uncertainty_deg") || !row["uncertainty_deg"].IsNumber()) continue;
+              const double bDeg = hasCurr ? row["current_bearing_deg_true"].GetDouble() : row["bearing_deg_true"].GetDouble();
+              double uDeg = row["uncertainty_deg"].GetDouble();
+              if (hasCurr && hasMean) {
+                double diff = std::fmod(bDeg - row["bearing_deg_true"].GetDouble() + 540.0, 360.0) - 180.0;
+                uDeg = std::hypot(uDeg, 0.5 * std::abs(diff));
+              }
+              if (!std::isfinite(bDeg) || !std::isfinite(uDeg) || !(uDeg > 0.0)) continue;
+              CueTracker::BearingObs bo;
+              bo.bearingDegTrue = bDeg;
+              bo.sigmaDeg = uDeg;
+              bo.ageSec = 0.0;
+              bo.sourceSiteIndex = int(gi);
+              if (row.HasMember("id") && row["id"].IsString()) bo.trackId = row["id"].GetString();
+              else if (row.HasMember("track_id") && row["track_id"].IsString()) bo.trackId = row["track_id"].GetString();
+              bo.acquisitionKey = "local:" + laneCtx.definition.id + ":" + bo.trackId + ":" + std::to_string(frameTsMs);
+              bearingObs.push_back(std::move(bo));
+            }
+          }
+        }
+        // (2) Poll external/federated calibrated KrakenSDR bearing snapshot file safely (C2 / M3 / Subagent #1,#3,#7)
+        if (!config_.multiChannelCoherent.externalBearingCueFile.empty() &&
+            !config_.offlineReplay && multisiteCueTracker_.config.hasReceiverOrigin) {
+          std::error_code ec;
+          const std::filesystem::path bPath(config_.multiChannelCoherent.externalBearingCueFile);
+          const auto st = std::filesystem::symlink_status(bPath, ec);
+          if (ec || !std::filesystem::is_regular_file(st)) {
+            cachedExternalBearings_.clear();
+            lastExternalBearingMtimeNs_ = 0;
+          } else {
+            const auto fsize = std::filesystem::file_size(bPath, ec);
+            const auto ftime = std::filesystem::last_write_time(bPath, ec);
+            if (!ec && fsize <= 262144u) {
+              const int64_t mtimeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                ftime.time_since_epoch()).count();
+              if (mtimeNs != lastExternalBearingMtimeNs_) {
+                std::ifstream bfs(bPath, std::ios::binary);
+                if (bfs) {
+                  std::string content(std::size_t(fsize), '\0');
+                  bfs.read(content.data(), std::streamsize(fsize));
+                  rapidjson::Document edoc;
+                  edoc.Parse(content.c_str());
+                  if (!edoc.HasParseError() && edoc.IsObject()) {
+                    std::vector<CachedExternalBearing> parsed;
+                    const uint64_t docTsMs = (edoc.HasMember("timestamp_ms") && edoc["timestamp_ms"].IsNumber())
+                      ? uint64_t(std::max(0.0, edoc["timestamp_ms"].GetDouble())) : 0u;
+                    if (edoc.HasMember("bearings") && edoc["bearings"].IsArray()) {
+                      for (const auto& row : edoc["bearings"].GetArray()) {
+                        if (!row.IsObject()) continue;
+                        if (!row.HasMember("calibrated") || !row["calibrated"].IsBool() || !row["calibrated"].GetBool()) continue;
+                        if (!row.HasMember("resolved") || !row["resolved"].IsBool() || !row["resolved"].GetBool()) continue;
+                        if (row.HasMember("stationary_clutter") && row["stationary_clutter"].IsBool() && row["stationary_clutter"].GetBool()) continue;
+                        if (row.HasMember("temporal_consistency") && row["temporal_consistency"].IsNumber() &&
+                            row["temporal_consistency"].GetDouble() < 0.75) continue;
+                        if (row.HasMember("consistent_samples") && row["consistent_samples"].IsNumber() &&
+                            row["consistent_samples"].GetDouble() < 3.0) continue;
+                        if (row.HasMember("peak_separation_db") && row["peak_separation_db"].IsNumber() &&
+                            row["peak_separation_db"].GetDouble() < 4.0) continue;
+                        if (!row.HasMember("bearing_deg_true") || !row["bearing_deg_true"].IsNumber()) continue;
+                        if (!row.HasMember("uncertainty_deg") || !row["uncertainty_deg"].IsNumber()) continue;
+                        // Require valid remote receiver coordinates (never default missing RX to local origin, M3/Subagent #7)
+                        if (!row.HasMember("receiver") || !row["receiver"].IsObject()) continue;
+                        const auto& rxObj = row["receiver"];
+                        if (!rxObj.HasMember("latitude") || !rxObj["latitude"].IsNumber() ||
+                            !rxObj.HasMember("longitude") || !rxObj["longitude"].IsNumber() ||
+                            !rxObj.HasMember("altitude") || !rxObj["altitude"].IsNumber()) continue;
+                        const double lat = rxObj["latitude"].GetDouble();
+                        const double lon = rxObj["longitude"].GetDouble();
+                        const double alt = rxObj["altitude"].GetDouble();
+                        if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt) ||
+                            std::abs(lat) > 90.0 || std::abs(lon) > 180.0) continue;
+                        // Require valid per-row or document acquisition timestamp (C2)
+                        const uint64_t rowTsMs = (row.HasMember("timestamp_ms") && row["timestamp_ms"].IsNumber() &&
+                            row["timestamp_ms"].GetDouble() > 0.0)
+                          ? uint64_t(row["timestamp_ms"].GetDouble()) : docTsMs;
+                        if (rowTsMs == 0u) continue;
+                        const double bDeg = row["bearing_deg_true"].GetDouble();
+                        const double uDeg = row["uncertainty_deg"].GetDouble();
+                        if (!std::isfinite(bDeg) || !std::isfinite(uDeg) || !(uDeg > 0.0)) continue;
+                        CueTracker::BearingObs bo;
+                        bo.bearingDegTrue = bDeg;
+                        bo.sigmaDeg = uDeg;
+                        bo.rxEnuKm = CueTracker::wgs84ToEnuKm(
+                          multisiteCueTracker_.config.receiverOriginLatLonAltM, {lat, lon, alt});
+                        if (row.HasMember("track_id") && row["track_id"].IsString())
+                          bo.trackId = row["track_id"].GetString();
+                        const std::string nodeIdStr = (row.HasMember("node_id") && row["node_id"].IsString())
+                          ? std::string(row["node_id"].GetString()) : std::string("ext");
+                        const uint64_t acqIdTs = (row.HasMember("source_timestamp_ms") && row["source_timestamp_ms"].IsNumber() &&
+                            row["source_timestamp_ms"].GetDouble() > 0.0)
+                          ? uint64_t(row["source_timestamp_ms"].GetDouble()) : rowTsMs;
+                        const std::string laneIdStr = (row.HasMember("lane_id") && row["lane_id"].IsString())
+                          ? std::string(row["lane_id"].GetString()) : std::string();
+                        bo.acquisitionKey = nodeIdStr + ":" + laneIdStr + ":" + bo.trackId + ":" + std::to_string(acqIdTs);
+                        parsed.push_back({std::move(bo), rowTsMs});
+                      }
+                    }
+                    // Commit cache and mtime ONLY after valid JSON parse (M3)
+                    cachedExternalBearings_ = std::move(parsed);
+                    lastExternalBearingMtimeNs_ = mtimeNs;
+                  }
+                }
+              }
+            }
+            // Recompute ageSec on EVERY CPI against wall-clock Unix epoch ms (same clock domain as
+            // node-federation.js localTs, immune to sample-progress vs Unix epoch mismatch)!
+            const int64_t nowEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count();
+            for (const auto& entry : cachedExternalBearings_) {
+              if (entry.acquisitionTimestampMs == 0u) continue;
+              const double ageSec = (double(nowEpochMs) - double(entry.acquisitionTimestampMs)) * 1e-3;
+              if (ageSec >= -0.25 && ageSec <= multisiteCueTracker_.config.bearingMaxAgeSec) {
+                auto bo = entry.obs;
+                bo.ageSec = ageSec;
+                bearingObs.push_back(std::move(bo));
+              }
+            }
+          }
+        }
+
         double dtSec = config_.cpiSeconds;
         if (lastMultisiteTimestampMs_ > 0 && intervalTimestampMs > lastMultisiteTimestampMs_) {
           dtSec = double(intervalTimestampMs - lastMultisiteTimestampMs_) * 1e-3;
         }
         if (intervalTimestampMs > 0) lastMultisiteTimestampMs_ = intervalTimestampMs;
-        multisiteCueTracker_.update(intervalMaxGroupSequence, dtSec, siteObs);
+        multisiteCueTracker_.update(intervalMaxGroupSequence, dtSec, siteObs, bearingObs);
 
         const auto confirmed3d = multisiteCueTracker_.confirmedTracks();
         if (!confirmed3d.empty()) {
@@ -5623,12 +5813,20 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               Combiner::KinematicHypothesis dueHyp;
               double gateDelayHalfKm;
               double gateDopplerHalfHz;
+              double corrDelayDoppler;
+              bool useMahalanobisEllipse;
               uint64_t cells;
             };
             std::vector<Planned3dGate> plannedGates;
+            std::set<uint64_t> admittedPrimaryIds;
             uint64_t totalSearchedHyps = 0;
+            // Two-pass gate planning: evaluate primary tracks first so a higher-chi2 mirror altTrack
+            // is NEVER scheduled alone when its primary branch is already covered or fails strip caps (R2 HIGH-2)!
+            for (int pass = 0; pass < 2; ++pass) {
             for (const auto& trk3d : confirmed3d) {
               if (plannedGates.size() >= kMax3dCuesPerGroup) break;
+              if ((pass == 0) == trk3d.isMirrorAlt) continue;
+              if (trk3d.isMirrorAlt && !admittedPrimaryIds.count(trk3d.mirrorPrimaryId)) continue;
               const auto nowHyp = CueTracker::projectState(
                 trk3d.posEnuKm, trk3d.velEnuKmS, grp.txEnuKm, 0.0);
               const double nowDopHz = -nowHyp.rangeRateKmS / kmSPerHz;
@@ -5657,14 +5855,26 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               if (!proj.valid) continue;
               const double reqDelayKm = kSigmaGate * proj.sigmaDelayKm;
               const double reqDopHz = kSigmaGate * proj.sigmaDopplerHz;
+              const bool isTwoTowerAssisted = (trk3d.source != CueTracker::CueSource::Triple3D);
+              const double effMaxDelayKm = isTwoTowerAssisted
+                ? config_.multiChannelCoherent.crossTowerStripGateDelayKm
+                : maxGateDelayKm;
+              const double effMaxDopHz = isTwoTowerAssisted
+                ? config_.multiChannelCoherent.crossTowerStripGateDopplerHz
+                : maxGateDopHz;
               if (!std::isfinite(reqDelayKm) || !std::isfinite(reqDopHz) ||
-                  reqDelayKm > maxGateDelayKm || reqDopHz > maxGateDopHz)
+                  reqDelayKm > effMaxDelayKm || reqDopHz > effMaxDopHz)
                 continue;
+              const bool useEllipse = isTwoTowerAssisted || std::abs(proj.corrDelayDoppler) >= 0.15;
               const uint64_t cells = Combiner::cuedGateCellCount(
-                reqDelayKm, reqDopHz, delayStepKm, dopStepHz);
+                reqDelayKm, reqDopHz, delayStepKm, dopStepHz, proj.corrDelayDoppler, useEllipse);
               if (cells == 0) continue;
-              plannedGates.push_back({proj.hyp, reqDelayKm, reqDopHz, cells});
+              if (isTwoTowerAssisted && cells > uint64_t(config_.multiChannelCoherent.crossTowerStripMaxCells))
+                continue;
+              if (!trk3d.isMirrorAlt) admittedPrimaryIds.insert(trk3d.id);
+              plannedGates.push_back({proj.hyp, reqDelayKm, reqDopHz, proj.corrDelayDoppler, useEllipse, cells});
               totalSearchedHyps += cells;
+            }
             }
             if (!plannedGates.empty() && totalSearchedHyps > 0) {
               const uint32_t plannedCount = uint32_t(plannedGates.size());
@@ -5684,7 +5894,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
                     grp.latestEpoch, grp.latestEndSample, dueSeq,
                     hybSlot.first, hybSlot.second, plannedCount, totalSearchedHyps,
                     pg.gateDelayHalfKm, pg.gateDopplerHalfHz, delayStepKm, dopStepHz,
-                    gateFamilyPfa, pg.dueHyp});
+                    gateFamilyPfa, pg.dueHyp, pg.corrDelayDoppler, pg.useMahalanobisEllipse});
                 }
               }
             }
@@ -5916,6 +6126,8 @@ void RadarBank::reset()
   }
   multisiteCueTracker_.reset();
   lastMultisiteTimestampMs_ = 0;
+  lastExternalBearingMtimeNs_ = 0;
+  cachedExternalBearings_.clear();
   lastMccMs_ = 0.0;
 }
 

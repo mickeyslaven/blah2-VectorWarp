@@ -210,8 +210,63 @@ function channelObservation({nodeId, serverSessionId, configRevision, id, receiv
       .map(compactTrack).filter(Boolean)}};
 }
 
+function compactCalibratedBearings(bearingFrame, receiver, config, manifoldConfigured = false) {
+  if (!bearingFrame) return [];
+  let frame = bearingFrame;
+  if (typeof frame === 'string') { try { frame = JSON.parse(frame); } catch (_) { return []; } }
+  if (!frame || typeof frame !== 'object') return [];
+  if (frame.available === false || frame.calibrated === false) return [];
+  const calibrated = frame.calibrated === true || manifoldConfigured || Boolean(config?.process?.bearing?.manifold_file);
+  if (!calibrated) return [];
+  if (!receiver || !finite(receiver.latitude) || !finite(receiver.longitude) || !finite(receiver.altitude) ||
+      Math.abs(Number(receiver.latitude)) > 90 || Math.abs(Number(receiver.longitude)) > 180) return [];
+  const rows = Array.isArray(frame.data) ? frame.data : [];
+  const frameTs = finite(frame.timestamp) && Number(frame.timestamp) > 0 ? Number(frame.timestamp) : null;
+  if (frameTs === null) return [];
+  const out = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    // Reject COASTING / non-measured bearings so stale predictions never masquerade as fresh evidence (H1)
+    const st = String(row.state || '').toUpperCase();
+    if (st && st !== 'ACTIVE' && st !== 'CONFIRMED') continue;
+    if (row.resolved !== true || row.publishable === false || row.stationary_clutter === true) continue;
+    const hasCurr = finite(row.current_bearing_deg_true);
+    const hasMean = finite(row.bearing_deg_true);
+    if ((!hasCurr && !hasMean) || !finite(row.uncertainty_deg)) continue;
+    let bDeg = ((Number(hasCurr ? row.current_bearing_deg_true : row.bearing_deg_true) % 360) + 360) % 360;
+    let uDeg = Number(row.uncertainty_deg);
+    if (hasCurr && hasMean) {
+      const diff = ((((bDeg - Number(row.bearing_deg_true) + 180) % 360) + 360) % 360) - 180;
+      uDeg = Math.hypot(uDeg, 0.5 * Math.abs(diff));
+    }
+    // Admit physical 4/5-element UCA/ULA aperture floors up to 35 deg; downstream 6x6 covariance & cell budget gate cues (C4)
+    if (!(uDeg > 0) || uDeg > 35) continue;
+    if (finite(row.temporal_consistency) && Number(row.temporal_consistency) < 0.75) continue;
+    if (finite(row.consistent_samples) && Number(row.consistent_samples) < 3) continue;
+    if (finite(row.current_peak_separation_db) && Number(row.current_peak_separation_db) < 4) continue;
+    if (finite(row.peak_separation_db) && Number(row.peak_separation_db) < 4) continue;
+    if (Array.isArray(row.candidates) && row.candidates.length > 1) {
+      const s0 = Number(row.candidates[0]?.support), s1 = Number(row.candidates[1]?.support);
+      if (Number.isFinite(s0) && s0 > 0 && Number.isFinite(s1) && s1 >= 0.35 * s0) continue;
+    }
+    out.push({
+      track_id: row.id !== undefined ? String(row.id) : (row.track_id !== undefined ? String(row.track_id) : ''),
+      bearing_deg_true: bDeg,
+      uncertainty_deg: uDeg,
+      temporal_consistency: finite(row.temporal_consistency) ? Number(row.temporal_consistency) : null,
+      consistent_samples: finite(row.consistent_samples) ? Number(row.consistent_samples) : null,
+      peak_separation_db: finite(row.peak_separation_db) ? Number(row.peak_separation_db) : null,
+      calibrated: true,
+      resolved: true,
+      timestamp_ms: frameTs,
+      receiver: clone(receiver),
+    });
+  }
+  return out;
+}
+
 function buildObservationBundle({nodeId, serverSessionId, configRevision, config,
-    illuminatorFrames, primaryTracks}) {
+    illuminatorFrames, primaryTracks, primaryBearing = null}) {
   const geographic = geographicContext(config);
   config = geographicConfig(config);
   const multi = config?.process?.multi_illuminator;
@@ -231,10 +286,28 @@ function buildObservationBundle({nodeId, serverSessionId, configRevision, config
       config.capture.replay.sample_rate_hz : config?.capture?.fs,
     cpiSeconds,
     frame: primaryTracks})];
+  const bearings = config?.process?.bearing?.enable === true
+    ? compactCalibratedBearings(primaryBearing, config?.location?.rx, config)
+    : [];
+  if (multi?.enabled === true && illuminatorFrames?.latest) {
+    for (const item of (multi.illuminators || [])) {
+      if (item?.enabled !== true) continue;
+      const lf = illuminatorFrames.latest(item.id);
+      let parsedLf = lf;
+      if (typeof parsedLf === 'string') { try { parsedLf = JSON.parse(parsedLf); } catch (_) { parsedLf = null; } }
+      if (parsedLf?.bearing) {
+        const laneManifold = Boolean(item.bearing_manifold_file || config?.process?.bearing?.manifold_file);
+        for (const brow of compactCalibratedBearings(parsedLf.bearing, config?.location?.rx, config, laneManifold)) {
+          bearings.push({...brow, lane_id: item.id});
+        }
+      }
+    }
+  }
   return {schema: 'vectorwarp-radar-observation-bundle-v1', node_id: nodeId,
     server_session_id: serverSessionId, config_revision: configRevision,
     generated_at: Date.now(), geographic_provenance: geographic,
-    channels: channels.filter(Boolean)};
+    channels: channels.filter(Boolean),
+    ...(bearings.length ? {bearings} : {})};
 }
 
-module.exports = {compactTrack, channelObservation, buildObservationBundle};
+module.exports = {compactTrack, compactCalibratedBearings, channelObservation, buildObservationBundle};

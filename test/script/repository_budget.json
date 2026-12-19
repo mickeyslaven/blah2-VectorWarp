@@ -30093,6 +30093,230 @@
           2918
         ]
       }
+    },
+    {
+      "owner": "VectorWarp maintainers",
+      "purpose": "Add 2-tower + calibrated KrakenSDR azimuth bearing and 2-tower 4-6 s multi-CPI TMA elliptical strip cueing with systematic Kraken bias marginalization, tilted ellipse-center seeding, two-pass mirror gating, and Astra Round 1+2 oppositional hardening.",
+      "rejected_reuse": "Existing 3-tower ConfirmedMultisiteCueTracker and rectangular gate evaluation cannot localize 2-tower arcs or prune diagonal delay-Doppler ellipses under a shared Bonferroni PFA budget without extending MultiChannelCoherentCombiner, CanonicalRadar, and federated bearing transport.",
+      "cleanup_plan": "Split ConfirmedMultisiteCueTracker two-tower bearing/TMA solver into a dedicated header under src/process/integration/ when refactoring MultiChannelCoherentCombiner.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2477752,
+          2495753
+        ],
+        "context_characters:build-release/contracts": [
+          501904,
+          501955
+        ],
+        "context_characters:configuration-policy": [
+          281934,
+          285134
+        ],
+        "context_characters:installation/contracts": [
+          299056,
+          300738
+        ],
+        "context_characters:native-analysis/contracts": [
+          170539,
+          171061
+        ],
+        "context_characters:native-integration": [
+          1548787,
+          1617523
+        ],
+        "context_characters:native-integration/contracts": [
+          251876,
+          252398
+        ],
+        "context_characters:native-pipeline": [
+          421188,
+          436777
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1107028,
+          1175764
+        ],
+        "context_characters:native-runtime": [
+          269622,
+          272556
+        ],
+        "context_characters:operational-tools/contracts": [
+          1225665,
+          1227807
+        ],
+        "context_characters:production": [
+          12565976,
+          12664154
+        ],
+        "context_characters:runtime-api": [
+          855061,
+          862780
+        ],
+        "context_characters:runtime-api/contracts": [
+          1288650,
+          1290281
+        ],
+        "context_lines:build-integration/contracts": [
+          50348,
+          50601
+        ],
+        "context_lines:build-release/contracts": [
+          10251,
+          10252
+        ],
+        "context_lines:configuration-policy": [
+          4042,
+          4068
+        ],
+        "context_lines:installation/contracts": [
+          5049,
+          5070
+        ],
+        "context_lines:native-analysis/contracts": [
+          3744,
+          3757
+        ],
+        "context_lines:native-integration": [
+          30335,
+          31707
+        ],
+        "context_lines:native-integration/contracts": [
+          5237,
+          5250
+        ],
+        "context_lines:native-pipeline": [
+          8089,
+          8314
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22996,
+          24368
+        ],
+        "context_lines:native-runtime": [
+          4777,
+          4818
+        ],
+        "context_lines:operational-tools/contracts": [
+          22318,
+          22338
+        ],
+        "context_lines:production": [
+          240089,
+          241881
+        ],
+        "context_lines:runtime-api": [
+          16028,
+          16156
+        ],
+        "context_lines:runtime-api/contracts": [
+          22900,
+          22920
+        ],
+        "context_tokens:build-integration/contracts": [
+          604221,
+          608152
+        ],
+        "context_tokens:build-release/contracts": [
+          119711,
+          119719
+        ],
+        "context_tokens:configuration-policy": [
+          67449,
+          68154
+        ],
+        "context_tokens:installation/contracts": [
+          69836,
+          70191
+        ],
+        "context_tokens:native-analysis/contracts": [
+          40621,
+          40689
+        ],
+        "context_tokens:native-integration": [
+          389983,
+          408639
+        ],
+        "context_tokens:native-integration/contracts": [
+          62117,
+          62185
+        ],
+        "context_tokens:native-pipeline": [
+          84499,
+          87934
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          271821,
+          290477
+        ],
+        "context_tokens:native-runtime": [
+          53236,
+          53800
+        ],
+        "context_tokens:operational-tools/contracts": [
+          292314,
+          292748
+        ],
+        "context_tokens:production": [
+          3149269,
+          3174544
+        ],
+        "context_tokens:runtime-api": [
+          205569,
+          207484
+        ],
+        "context_tokens:runtime-api/contracts": [
+          308776,
+          309123
+        ],
+        "lines:api": [
+          41250,
+          41404
+        ],
+        "lines:src": [
+          104362,
+          106000
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          133025,
+          134656
+        ],
+        "oversized_bytes:api/server.js": [
+          163260,
+          163311
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          269622,
+          272556
+        ],
+        "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
+          474407,
+          543145
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          313018,
+          328085
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2127,
+          2147
+        ],
+        "oversized_lines:api/server.js": [
+          2900,
+          2901
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4777,
+          4818
+        ],
+        "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
+          10895,
+          12267
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5922,
+          6134
+        ]
+      }
     }
   ]
 }
