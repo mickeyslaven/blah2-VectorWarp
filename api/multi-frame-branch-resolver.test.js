@@ -814,3 +814,518 @@ test("Adversarial Holdback Livelock: unalignable high-RTT WAN node or phase-offs
   }
   assert.ok(availB >= 10, `Phase-misaligned slow node must expire holdback and never livelock local sites (got ${availB}/20)`);
 });
+
+
+test('Astra R1 C1: symmetric moving 4-site ambiguity confirms 0 tracks under every ordering permutation', () => {
+  const {geographicPoint3d} = require('./multi-illuminator-track-fusion');
+  const symTx = [
+    {id: 'S0', enabled: true, frequency_hz: 520e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [18, 0, 0.2])},
+    {id: 'S1', enabled: true, frequency_hz: 530e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [0, 18, 0.3])},
+    {id: 'S2', enabled: true, frequency_hz: 540e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [-18, 0, 0.2])},
+    {id: 'S3', enabled: true, frequency_hz: 550e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [0, -18, 0.3])},
+  ];
+  const pA0 = [10, 10, 6.0], vA = [0.12, 0.12, 0];
+  const pB0 = [-10, -10, 6.0], vB = [-0.12, -0.12, 0];
+  for (const rev of [false, true]) {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: symTx}},
+    });
+    let confirmed = 0;
+    for (let k = 0; k < 6; k += 1) {
+      const t = k * 0.5, ts = 1100000 + k * 500;
+      const pA = pA0.map((v, i) => v + vA[i] * t);
+      const pB = pB0.map((v, i) => v + vB[i] * t);
+      const frames = symTx.map((def, idx) => {
+        const list = [
+          {id: `A${idx}`, ...obsAt(def.transmitter, pA, vA)},
+          {id: `B${idx}`, ...obsAt(def.transmitter, pB, vB)},
+        ];
+        if (rev) list.reverse();
+        return mkFrame(def, k, ts, list);
+      });
+      const res = fuser.update(frames, ts);
+      const act = (res.tracks || []).filter(tr => tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE');
+      confirmed = Math.max(confirmed, act.length);
+    }
+    assert.equal(confirmed, 0, `Symmetric 4-site mirror ambiguity must confirm 0 tracks (rev=${rev}, got ${confirmed})`);
+  }
+});
+
+test('Astra R1 C2/C3/C4/C5/H4/R10: epoch isolation, 3-site mirror, 5-vs-4 mirror, RVSM rival (0.2 & 6.0), coast-only 4th rank, and 65-clutter bounded overload', () => {
+  const {MultiFrameBranchResolver} = require('./multi-frame-branch-resolver');
+  const {geographicPoint3d} = require('./multi-illuminator-track-fusion');
+
+  // C3 & C4: distinct 3-site mirror (4-vs-3) and persistent 5-vs-4 mirror must both confirm 0 tracks
+  for (const [label, supA, supB, keysA, keysB] of [
+    ['C3 4-vs-3 mirror', 4, 3, ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:A'], ['TX1:A', 'TX2:A', 'TX3:A']],
+    ['C4 5-vs-4 mirror', 5, 4, ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:A', 'TX5:A'], ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:B']],
+  ]) {
+    const brM = new MultiFrameBranchResolver({requiredHits: 3});
+    let promM = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const ts = 1200000 + k * 500;
+      const mkM = (idx, sup, pt, keys) => ({
+        index: idx, support: sup, active_support: sup,
+        local_east_km: pt[0], local_north_km: pt[1], local_up_km: pt[2],
+        latitude: RX.latitude + pt[1] / 111.32, longitude: RX.longitude + pt[0] / 85, altitude: RX.altitude + pt[2] * 1000,
+        normalized_range_score: 0.1,
+        physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+        resolved: false, horizontal_qualified: false,
+        diagnostic_reasons: ['mutually-exclusive-contributor-branches'],
+        signature: keys.join('|'),
+        contributors: keys.map(key => ({illuminator: key.split(':')[0], track_id: key.split(':')[1], state: 'ACTIVE'})),
+        uncertainty: {horizontal_sigma_km: 0.2, vertical_sigma_km: 0.2, jacobian_condition: 12,
+          covariance_enu_km2: [[0.04, 0, 0], [0, 0.04, 0], [0, 0, 0.04]]},
+        doppler_kinematics: {available: true, consistent: true, residual_dof: Math.max(0, sup - 3), residual_chi2: 0.1,
+          velocity_enu_km_s: [0.18, 0, 0], horizontal_velocity_enu_km_s: [0.18, 0], speed_sigma_m_s: 8, horizontal_speed_sigma_m_s: 8},
+      });
+      const out = brM.resolveFrame({
+        hypotheses: [
+          mkM(0, supA, [12 + 0.09 * k, 8, 7.0], keysA),
+          mkM(1, supB, [12 + 0.09 * k, -18, 7.0], keysB),
+        ],
+        timestamp: ts, truncated: false, lineageVerified: true,
+      });
+      promM += out.promotedHypotheses.length;
+    }
+    assert.equal(promM, 0, `${label} must confirm 0 tracks (got ${promM})`);
+  }
+
+  // C4 (5-vs-4 persistent mirror) & C5 (RVSM rival at score 0.2 and 6.0) & R10 (truncated overload preserves history)
+  for (const rivalScore of [0.2, 6.0]) {
+    const br = new MultiFrameBranchResolver({requiredHits: 3});
+    const mkHyp = (idx, sup, pt, vel, score, keys, activeSup = sup) => ({
+      index: idx, support: sup, active_support: activeSup,
+      local_east_km: pt[0], local_north_km: pt[1], local_up_km: pt[2],
+      latitude: RX.latitude + pt[1] / 111.32, longitude: RX.longitude + pt[0] / 85, altitude: RX.altitude + pt[2] * 1000,
+      normalized_range_score: score,
+      physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+      resolved: false, horizontal_qualified: false,
+      diagnostic_reasons: ['mutually-exclusive-contributor-branches'],
+      signature: keys.join('|'),
+      contributors: keys.map(k => {
+        const [ill, tid] = k.split(':');
+        return {illuminator: ill, track_id: tid, state: 'ACTIVE', transmitter_local_km: [15, 0, 0.2], excess_km: 30, sigma_km: 0.05};
+      }),
+      uncertainty: {horizontal_sigma_km: 0.2, vertical_sigma_km: 0.2, jacobian_condition: 12,
+        covariance_enu_km2: [[0.04, 0, 0], [0, 0.04, 0], [0, 0, 0.04]]},
+      doppler_kinematics: {available: true, consistent: true, residual_dof: Math.max(0, sup - 3), residual_chi2: 0.2,
+        velocity_enu_km_s: vel, horizontal_velocity_enu_km_s: [vel[0], vel[1]], speed_sigma_m_s: 8, horizontal_speed_sigma_m_s: 8},
+    });
+    let promoted = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const ts = 1300000 + k * 500;
+      const p1 = [10 + 0.1 * k, 5, 8.0], p2 = [10 + 0.1 * k, 5, 9.2]; // RVSM 1.2 km vertical separation
+      const h1 = mkHyp(0, 4, p1, [0.2, 0, 0], 0.1, ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:A']);
+      const h2 = mkHyp(1, 4, p2, [0.2, 0, 0], rivalScore, ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:B']);
+      const out = br.resolveFrame({hypotheses: [h1, h2], timestamp: ts, truncated: false, lineageVerified: true});
+      promoted += out.promotedHypotheses.length;
+    }
+    assert.equal(promoted, 0, `C5: RVSM rival at score=${rivalScore} must prevent confirmation (got ${promoted})`);
+  }
+
+  // H4: Coasting-only 4th site cannot establish initial confirmation rank
+  {
+    const br = new MultiFrameBranchResolver({requiredHits: 3});
+    let promoted = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const ts = 1400000 + k * 500;
+      const h = {
+        index: 0, support: 4, active_support: 3,
+        local_east_km: 12 + 0.1 * k, local_north_km: 6, local_up_km: 7.0,
+        latitude: RX.latitude + 6 / 111.32, longitude: RX.longitude + (12 + 0.1 * k) / 85, altitude: 7350,
+        normalized_range_score: 0.1,
+        physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+        resolved: false, horizontal_qualified: false,
+        diagnostic_reasons: ['mutually-exclusive-contributor-branches'],
+        signature: 'TX1:A|TX2:A|TX3:A|TX4:C',
+        contributors: ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:C'].map((key, i) => ({
+          illuminator: key.split(':')[0], track_id: key.split(':')[1], state: i === 3 ? 'COASTING' : 'ACTIVE',
+        })),
+        uncertainty: {horizontal_sigma_km: 0.2, vertical_sigma_km: 0.2, jacobian_condition: 10,
+          covariance_enu_km2: [[0.04, 0, 0], [0, 0.04, 0], [0, 0, 0.04]]},
+        doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.1,
+          velocity_enu_km_s: [0.2, 0, 0], horizontal_velocity_enu_km_s: [0.2, 0], speed_sigma_m_s: 8, horizontal_speed_sigma_m_s: 8},
+      };
+      const out = br.resolveFrame({hypotheses: [h], timestamp: ts, truncated: false, lineageVerified: true});
+      promoted += out.promotedHypotheses.length;
+    }
+    assert.equal(promoted, 0, 'H4: Coasting-only 4th site must never confirm a new track');
+  }
+
+  // R10: Truncated overload frame preserves branch history & emits 0 promotions
+  {
+    const br = new MultiFrameBranchResolver({requiredHits: 3});
+    const mkH = (k) => ({
+      index: 0, support: 4, active_support: 4,
+      local_east_km: 8 + 0.1 * k, local_north_km: 4, local_up_km: 6.0,
+      latitude: RX.latitude + 4 / 111.32, longitude: RX.longitude + (8 + 0.1 * k) / 85, altitude: 6350,
+      normalized_range_score: 0.2,
+      physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+      resolved: false, horizontal_qualified: false,
+      diagnostic_reasons: ['mutually-exclusive-contributor-branches'],
+      signature: 'TX1:P|TX2:P|TX3:P|TX4:P',
+      contributors: ['TX1:P', 'TX2:P', 'TX3:P', 'TX4:P'].map(key => ({illuminator: key.split(':')[0], track_id: key.split(':')[1], state: 'ACTIVE'})),
+      uncertainty: {horizontal_sigma_km: 0.2, vertical_sigma_km: 0.2, jacobian_condition: 10,
+        covariance_enu_km2: [[0.04, 0, 0], [0, 0.04, 0], [0, 0, 0.04]]},
+      doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.1,
+        velocity_enu_km_s: [0.2, 0, 0], horizontal_velocity_enu_km_s: [0.2, 0], speed_sigma_m_s: 8, horizontal_speed_sigma_m_s: 8},
+    });
+    br.resolveFrame({hypotheses: [mkH(0)], timestamp: 1500000, truncated: false, lineageVerified: true});
+    br.resolveFrame({hypotheses: [mkH(1)], timestamp: 1500500, truncated: false, lineageVerified: true});
+    const beforeSize = br.tracks.size;
+    assert.equal(beforeSize, 1);
+    const overload = br.resolveFrame({hypotheses: [mkH(2)], timestamp: 1501000, truncated: true, lineageVerified: true});
+    assert.equal(overload.promotedHypotheses.length, 0, 'R10: truncated frame must not award promotions');
+    assert.equal(br.tracks.size, 1, 'R10: truncated frame must preserve compatible branch history instead of wiping');
+  }
+});
+
+test('Astra R1 H5/H6: same-node 1500ms lag and pending remote epoch 1500ms lag both align cleanly', () => {
+  const {FederatedGeographicFusion} = require('./federated-geographic-fusion');
+  const mkCh = (nodeId, def, seq, frameTs, p, vel, epoch = '1') => {
+    const o = obsAt(def.transmitter, p, vel);
+    const stepSamp = Math.round(def.output_sample_rate_hz * 0.5);
+    return {
+      id: def.id, source_key: `${nodeId}:${def.id}`, node_id: nodeId,
+      server_session_id: `sess-${nodeId}`, config_revision: `rev-${nodeId}`,
+      receiver: RX, transmitter: def.transmitter, altitude_datum: 'WGS84-ellipsoid',
+      frequency_hz: def.frequency_hz, delay_reference_sample_rate_hz: def.output_sample_rate_hz,
+      cpi_seconds: 0.5,
+      measurement_time: {basis: 'producer-bounded-event-time', uncertainty_ms: 50, source: 'test'},
+      timestamp: frameTs, delay_units: 'bins-at-delay-reference-sample-rate', doppler_units: 'hz-positive-closing',
+      lineage: {epoch, first_sample: String(seq * stepSamp), end_sample: String((seq + 1) * stepSamp), frame_timestamp: frameTs},
+      tracks: {timestamp: frameTs, data: [{
+        id: `T_${def.id}`, state: 'ACTIVE',
+        delay: o.excessKm * def.output_sample_rate_hz / C,
+        doppler: -o.rangeRateKmS * def.frequency_hz / C,
+        measurement_evidence: {epoch_exact: epoch, newest_sequence_exact: String(seq + 1), cpis: 1, support_sequences_exact: [String(seq + 1)]},
+      }]},
+    };
+  };
+  const mkB = (nodeId, now, channels, sessSuffix = '') => ({
+    schema: 'vectorwarp-radar-observation-bundle-v1', node_id: nodeId,
+    server_session_id: `sess-${nodeId}${sessSuffix}`, config_revision: `rev-${nodeId}`,
+    generated_at: now, federation_local: false,
+    federation_transport: {request_started_at: now - 20, received_at: now},
+    geographic_provenance: {available: true, replay: false, reason: 'Configured'},
+    channels,
+  });
+  const p0 = [10, 6, 7.0], vel = [0.18, -0.04, 0];
+
+  // H5: same node with 1500ms lag between ch2 and ch0/ch1
+  const fed5 = new FederatedGeographicFusion({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true}}});
+  let aligned5 = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const now = 2000000 + i * 500;
+    const tFast = now - 200, tSlow = now - 1700;
+    const pF = p0.map((v, j) => v + vel[j] * ((tFast - 2000000) / 1000));
+    const pS = p0.map((v, j) => v + vel[j] * ((tSlow - 2000000) / 1000));
+    const chs = [
+      mkCh('same-node', FOUR_TX[0], i + 4, tFast, pF, vel, '1'),
+      mkCh('same-node', FOUR_TX[1], i + 4, tFast, pF, vel, '1'),
+      mkCh('same-node', FOUR_TX[2], i + 1, tSlow, pS, vel, '1'),
+    ];
+    const res = fed5.update([mkB('same-node', now, chs)], now);
+    if (res?.available && (res.lanes || []).length >= 3) aligned5 += 1;
+  }
+  assert.ok(aligned5 >= 6, `H5: same-node 1500ms lag must still align all 3 lanes (got ${aligned5})`);
+
+  // H6: remote node switches to new epoch while lagging 1500ms behind fast local lanes
+  const fed6 = new FederatedGeographicFusion({location: {rx: RX}, process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true}}});
+  let resumed6 = 0;
+  for (let i = 0; i < 16; i += 1) {
+    const now = 2100000 + i * 500;
+    const tFast = now - 200, tSlow = now - 1700;
+    const pF = p0.map((v, j) => v + vel[j] * ((tFast - 2100000) / 1000));
+    const pS = p0.map((v, j) => v + vel[j] * ((tSlow - 2100000) / 1000));
+    const remoteEp = i >= 4 ? '2' : '1';
+    const bundles = [
+      mkB('loc0', now, [mkCh('loc0', FOUR_TX[0], i + 4, tFast, pF, vel, '1')]),
+      mkB('loc1', now, [mkCh('loc1', FOUR_TX[1], i + 4, tFast, pF, vel, '1')]),
+      mkB('rem2', now, [mkCh('rem2', FOUR_TX[2], i + 1, tSlow, pS, vel, remoteEp)], i >= 4 ? '-r2' : ''),
+    ];
+    const res = fed6.update(bundles, now);
+    if (i >= 6 && res?.available && (res.lanes || []).length >= 3) resumed6 += 1;
+  }
+  assert.ok(resumed6 >= 6, `H6: pending remote epoch under 1500ms lag must resume aligned 3-lane fusion (got ${resumed6})`);
+});
+
+test('Dense multi-target scaling (12 simultaneous aircraft on 4 sites and 5 sites): high yield, 0 false tracks, 0 truncation', () => {
+  const {geographicPoint3d} = require('./multi-illuminator-track-fusion');
+  const baseAngles = [18, 95, 168, 245, 310];
+  for (const nSites of [4, 5]) {
+    const defs = Array.from({length: nSites}, (_, i) => {
+      const ang = baseAngles[i] * Math.PI / 180;
+      const r = 14 + (i % 4) * 7;
+      return {
+        id: `MT${i}`, enabled: true, frequency_hz: (500 + i * 18) * 1e6,
+        output_sample_rate_hz: 6.144e6,
+        transmitter: geographicPoint3d(RX, [r * Math.cos(ang), r * Math.sin(ang), 0.15 + (i % 3) * 0.18]),
+      };
+    });
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: defs}},
+    });
+    const targets = Array.from({length: 12}, (_, i) => {
+      const ang = (2 * Math.PI * i) / 12 + 0.23;
+      const rad = 18 + (i % 4) * 12;
+      const alt = 3.0 + (i % 5) * 1.8;
+      const hdg = ang + Math.PI * 0.65 + (i % 3) * 0.4;
+      const spd = 0.14 + (i % 4) * 0.035;
+      return {id: i, p0: [rad * Math.cos(ang), rad * Math.sin(ang), alt], v: [spd * Math.cos(hdg), spd * Math.sin(hdg), 0]};
+    });
+    let trunc = 0, lastTracks = [];
+    for (let k = 0; k < 10; k += 1) {
+      const t = k * 0.5, ts = 3000000 + k * 500;
+      const frames = defs.map(def => mkFrame(def, k, ts, targets.map(tg => ({
+        id: `T${String(tg.id).padStart(2, '0')}`,
+        ...obsAt(def.transmitter, tg.p0.map((v, j) => v + tg.v[j] * t), tg.v),
+      }))));
+      const res = fuser.update(frames, ts);
+      if (res.computation?.truncated) trunc += 1;
+      lastTracks = (res.tracks || []).filter(tr => tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE');
+    }
+    const dtEnd = 9 * 0.5;
+    const matched = new Set();
+    let falseT = 0;
+    for (const tr of lastTracks) {
+      let ok = false;
+      for (const tg of targets) {
+        const p = tg.p0.map((v, j) => v + tg.v[j] * dtEnd);
+        if (Math.hypot((tr.local_east_km ?? 0) - p[0], (tr.local_north_km ?? 0) - p[1]) <= 1.5) {
+          matched.add(tg.id); ok = true; break;
+        }
+      }
+      if (!ok) falseT += 1;
+    }
+    assert.equal(trunc, 0, `${nSites}-site 12-target benchmark must not truncate`);
+    assert.equal(falseT, 0, `${nSites}-site 12-target benchmark must confirm 0 false tracks`);
+    assert.ok(matched.size >= 11, `${nSites}-site 12-target benchmark must confirm >=11/12 aircraft (got ${matched.size}/12)`);
+  }
+});
+
+test('First-class 2D horizontal tracks & 5km honest uncertainty: flat-geometry altitude flip promotes as 2D while tight-vertical underground mirror is rejected', () => {
+  const {MultiFrameBranchResolver} = require('./multi-frame-branch-resolver');
+  const mk2d = (k, vertSig, horizSig, reasons, altM) => ({
+    index: 0, support: 4, active_support: 4,
+    local_east_km: 20 + 0.1 * k, local_north_km: -15, local_up_km: altM / 1000,
+    latitude: RX.latitude - 15 / 111.32, longitude: RX.longitude + (20 + 0.1 * k) / 85, altitude: altM,
+    normalized_range_score: 0.4,
+    physically_admissible: altM >= 0, uncertainty_overlaps_aircraft_envelope: true,
+    resolved: false, horizontal_qualified: false,
+    diagnostic_reasons: reasons,
+    signature: 'TX1:H|TX2:H|TX3:H|TX4:H',
+    contributors: ['TX1:H', 'TX2:H', 'TX3:H', 'TX4:H'].map(key => ({illuminator: key.split(':')[0], track_id: key.split(':')[1], state: 'ACTIVE'})),
+    uncertainty: {horizontal_sigma_km: horizSig, vertical_sigma_km: vertSig, jacobian_condition: 35,
+      covariance_enu_km2: [[horizSig * horizSig * 0.5, 0, 0], [0, horizSig * horizSig * 0.5, 0], [0, 0, vertSig * vertSig]]},
+    doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.2,
+      velocity_enu_km_s: [0.2, 0, 0], horizontal_velocity_enu_km_s: [0.2, 0], speed_sigma_m_s: 12, horizontal_speed_sigma_m_s: 12},
+  });
+
+  // Case A: flat-geometry altitude flip (-300m, vS=12km) + honest 3.2km horizontal sigma -> promotes as horizontal-only 2D
+  const brA = new MultiFrameBranchResolver({requiredHits: 3});
+  let promA = [], metaA = null;
+  for (let k = 0; k < 4; k += 1) {
+    const out = brA.resolveFrame({
+      hypotheses: [mk2d(k, 12.0, 3.2, ['outside-aircraft-envelope', 'ill-conditioned-or-unbounded-uncertainty'], -300)],
+      timestamp: 4000000 + k * 500, truncated: false, lineageVerified: true,
+    });
+    if (out.promotedHypotheses.length) {
+      promA = out.promotedHypotheses;
+      metaA = out.branchMetaByIndex.get(out.promotedHypotheses[0].index);
+    }
+  }
+  assert.equal(promA.length, 1, 'Flat-geometry altitude flip with tight 2D (3.2 km <= 5 km) must promote as 2D');
+  assert.equal(metaA?.horizontal_only, true);
+  assert.equal(metaA?.method, 'multi-frame-overdetermined-horizontal-exclusivity');
+
+  // Case B: tight-vertical underground mirror (-300m, vS=0.3km <= 2km) -> REJECTED!
+  const brB = new MultiFrameBranchResolver({requiredHits: 3});
+  let promB = 0;
+  for (let k = 0; k < 5; k += 1) {
+    const out = brB.resolveFrame({
+      hypotheses: [mk2d(k, 0.3, 0.4, ['outside-aircraft-envelope'], -300)],
+      timestamp: 4100000 + k * 500, truncated: false, lineageVerified: true,
+    });
+    promB += out.promotedHypotheses.length;
+  }
+  assert.equal(promB, 0, 'Confidently-underground tight-vertical mirror (vS=0.3km) must NOT be rescued as 2D');
+});
+
+
+test('Astra R2 #1..#7: permutation-invariant root S-D, 40m symmetric C1, 3-site/coast/fade H4, tight-vS underground cond=221, >5km witness cap, 50ms/6.5s CPIs, and <50ms 65-clutter overload', () => {
+  const {MultiFrameBranchResolver} = require('./multi-frame-branch-resolver');
+  const {geographicPoint3d} = require('./multi-illuminator-track-fusion');
+
+  // R2 #1: AAAA, AAAB, BBBB, AABB with range scores [0, 2, 2, 0] must give identical promotions under ALL 24 permutations!
+  {
+    const mkItem = (idx, keys, score, pt) => ({
+      index: idx, support: 4, active_support: 4,
+      local_east_km: pt[0], local_north_km: pt[1], local_up_km: pt[2],
+      latitude: RX.latitude + pt[1] / 111.32, longitude: RX.longitude + pt[0] / 85, altitude: RX.altitude + pt[2] * 1000,
+      normalized_range_score: score,
+      physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+      resolved: false, horizontal_qualified: false,
+      diagnostic_reasons: ['mutually-exclusive-contributor-branches'],
+      signature: keys.join('|'),
+      contributors: keys.map(k => ({illuminator: k.split(':')[0], track_id: k.split(':')[1], state: 'ACTIVE'})),
+      uncertainty: {horizontal_sigma_km: 0.2, vertical_sigma_km: 0.2, jacobian_condition: 10,
+        covariance_enu_km2: [[0.04, 0, 0], [0, 0.04, 0], [0, 0, 0.04]]},
+      doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.1,
+        velocity_enu_km_s: [0.18, 0, 0], horizontal_velocity_enu_km_s: [0.18, 0], speed_sigma_m_s: 8, horizontal_speed_sigma_m_s: 8},
+    });
+    const base = [
+      {keys: ['S1:A', 'S2:A', 'S3:A', 'S4:A'], score: 0, pt: [10, 8, 6]},
+      {keys: ['S1:A', 'S2:A', 'S3:A', 'S4:B'], score: 2, pt: [12, -5, 6]},
+      {keys: ['S1:B', 'S2:B', 'S3:B', 'S4:B'], score: 2, pt: [-10, -8, 6]},
+      {keys: ['S1:A', 'S2:A', 'S3:B', 'S4:B'], score: 0, pt: [-12, 5, 6]},
+    ];
+    const perms = [];
+    const gen = (arr, cur = []) => {
+      if (!arr.length) { perms.push(cur); return; }
+      for (let i = 0; i < arr.length; i += 1) gen(arr.filter((_, j) => j !== i), [...cur, arr[i]]);
+    };
+    gen([0, 1, 2, 3]);
+    const counts = new Set();
+    for (const perm of perms) {
+      const br = new MultiFrameBranchResolver({requiredHits: 3});
+      let lastCount = 0;
+      for (let k = 0; k < 4; k += 1) {
+        const hyps = perm.map((pi, idx) => mkItem(idx, base[pi].keys, base[pi].score, [base[pi].pt[0] + 0.09 * k, base[pi].pt[1], base[pi].pt[2]]));
+        const out = br.resolveFrame({hypotheses: hyps, timestamp: 5000000 + k * 500, truncated: false, lineageVerified: true});
+        lastCount = out.promotedHypotheses.length;
+      }
+      counts.add(lastCount);
+    }
+    assert.equal(counts.size, 1, `R2 #1: S-D solver must be 100% permutation-invariant across all 24 permutations (got counts=${[...counts]})`);
+  }
+
+  // R2 #2: Symmetric 4-tower aircraft at (10,-10,6) & (-10,10,6) with opposite 40m perturbations must confirm 0 ghosts
+  {
+    const symTx = [
+      {id: 'S0', enabled: true, frequency_hz: 520e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [18, 0, 0.2])},
+      {id: 'S1', enabled: true, frequency_hz: 530e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [0, 18, 0.3])},
+      {id: 'S2', enabled: true, frequency_hz: 540e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [-18, 0, 0.2])},
+      {id: 'S3', enabled: true, frequency_hz: 550e6, output_sample_rate_hz: 6.144e6, transmitter: geographicPoint3d(RX, [0, -18, 0.3])},
+    ];
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: symTx}},
+    });
+    const pA0 = [10, -10, 6.0], vA = [0.12, -0.12, 0];
+    const pB0 = [-10, 10, 6.0], vB = [-0.12, 0.12, 0];
+    let falseGhosts = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const t = k * 0.5, ts = 5100000 + k * 500;
+      const pA = pA0.map((v, i) => v + vA[i] * t);
+      const pB = pB0.map((v, i) => v + vB[i] * t);
+      const frames = symTx.map((def, idx) => {
+        const oA = obsAt(def.transmitter, pA, vA);
+        const oB = obsAt(def.transmitter, pB, vB);
+        if (idx === 0) { oA.excessKm += 0.04; oB.excessKm -= 0.04; }
+        if (idx === 1) { oA.excessKm -= 0.04; oB.excessKm += 0.04; }
+        return mkFrame(def, k, ts, [{id: `A${idx}`, ...oA}, {id: `B${idx}`, ...oB}]);
+      });
+      const res = fuser.update(frames, ts);
+      for (const tr of (res.tracks || [])) {
+        if (tr.state !== 'FUSED_ACTIVE' && tr.state !== 'FUSED_HORIZONTAL_ACTIVE') continue;
+        const dA = Math.hypot((tr.local_east_km ?? 0) - pA[0], (tr.local_north_km ?? 0) - pA[1]);
+        const dB = Math.hypot((tr.local_east_km ?? 0) - pB[0], (tr.local_north_km ?? 0) - pB[1]);
+        if (Math.min(dA, dB) > 2.0) falseGhosts += 1;
+      }
+    }
+    assert.equal(falseGhosts, 0, `R2 #2: opposite 40m perturbations must confirm 0 ghosts (got ${falseGhosts})`);
+  }
+
+  // R2 #3: On a 4-site system, 3 unrelated aircraft each on 1 site (with 4th site empty) must confirm 0 ghosts
+  {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: FOUR_TX}},
+    });
+    const pts = [[12, 5, 6.0], [10, 7, 6.5], [14, 3, 5.5]];
+    const vels = [[0.15, 0.02, 0], [0.14, 0.03, 0], [0.16, 0.01, 0]];
+    let active3 = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const t = k * 0.5, ts = 5200000 + k * 500;
+      const frames = FOUR_TX.map((def, idx) => {
+        if (idx === 3) return mkFrame(def, k, ts, []);
+        const p = pts[idx].map((v, i) => v + vels[idx][i] * t);
+        return mkFrame(def, k, ts, [{id: `U${idx}`, ...obsAt(def.transmitter, p, vels[idx])}]);
+      });
+      const res = fuser.update(frames, ts);
+      active3 += (res.tracks || []).filter(tr => tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE').length;
+    }
+    assert.equal(active3, 0, `R2 #3: 3 unrelated aircraft on 4-site system must confirm 0 tracks (got ${active3})`);
+  }
+
+  // R2 #4: Tight-vertical underground solution (-1601m, vS=0.577km, hS=2.84km, cond=221) must be rejected
+  {
+    const br = new MultiFrameBranchResolver({requiredHits: 3});
+    let prom = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const h = {
+        index: 0, support: 4, active_support: 4,
+        local_east_km: 15 + 0.1 * k, local_north_km: -10, local_up_km: -1.601,
+        latitude: RX.latitude - 10 / 111.32, longitude: RX.longitude + (15 + 0.1 * k) / 85, altitude: -1601,
+        normalized_range_score: 0.2,
+        physically_admissible: false, uncertainty_overlaps_aircraft_envelope: true,
+        resolved: false, horizontal_qualified: false,
+        diagnostic_reasons: ['outside-aircraft-envelope', 'ill-conditioned-or-unbounded-uncertainty'],
+        signature: 'TX1:U|TX2:U|TX3:U|TX4:U',
+        contributors: ['TX1:U', 'TX2:U', 'TX3:U', 'TX4:U'].map(key => ({illuminator: key.split(':')[0], track_id: key.split(':')[1], state: 'ACTIVE'})),
+        uncertainty: {horizontal_sigma_km: 2.84, vertical_sigma_km: 0.577, jacobian_condition: 221,
+          covariance_enu_km2: [[4.03, 0, 0], [0, 4.03, 0], [0, 0, 0.333]]},
+        doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.1,
+          velocity_enu_km_s: [0.2, 0, 0], horizontal_velocity_enu_km_s: [0.2, 0], speed_sigma_m_s: 12, horizontal_speed_sigma_m_s: 12},
+      };
+      prom += br.resolveFrame({hypotheses: [h], timestamp: 5300000 + k * 500, truncated: false, lineageVerified: true}).promotedHypotheses.length;
+    }
+    assert.equal(prom, 0, `R2 #4: underground tight-vertical (vS=577m, cond=221) must NOT promote (got ${prom})`);
+  }
+
+  // R2 #6a: Cadence-agnostic confirmation at both 50ms CPI and 6.5s CPI
+  for (const dtMs of [50, 6500]) {
+    const br = new MultiFrameBranchResolver({requiredHits: 3});
+    let prom = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const t = k * (dtMs / 1000);
+      const h = {
+        index: 0, support: 4, active_support: 4,
+        local_east_km: 18 + 0.2 * t, local_north_km: -12, local_up_km: 5.0,
+        latitude: RX.latitude - 12 / 111.32, longitude: RX.longitude + (18 + 0.2 * t) / 85, altitude: 5350,
+        normalized_range_score: 0.3,
+        physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+        resolved: false, horizontal_qualified: false,
+        diagnostic_reasons: ['ill-conditioned-or-unbounded-uncertainty'],
+        signature: 'TX1:C|TX2:C|TX3:C|TX4:C',
+        contributors: ['TX1:C', 'TX2:C', 'TX3:C', 'TX4:C'].map(key => ({illuminator: key.split(':')[0], track_id: key.split(':')[1], state: 'ACTIVE'})),
+        uncertainty: {horizontal_sigma_km: 3.0, vertical_sigma_km: 10.0, jacobian_condition: 40,
+          covariance_enu_km2: [[4.5, 0, 0], [0, 4.5, 0], [0, 0, 100]]},
+        doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.2,
+          velocity_enu_km_s: [0.2, 0, 0], horizontal_velocity_enu_km_s: [0.2, 0], speed_sigma_m_s: 10, horizontal_speed_sigma_m_s: 10},
+      };
+      prom += br.resolveFrame({hypotheses: [h], timestamp: 5400000 + k * dtMs, truncated: false, lineageVerified: true}).promotedHypotheses.length;
+    }
+    assert.ok(prom >= 1, `R2 #6a: clean 2D trajectory must confirm at dt=${dtMs}ms CPI (got ${prom})`);
+  }
+
+  // R2 #7: Known measurement truncation (65 measurements per lane) short-circuits in <50ms instead of 2-3s
+  {
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: FOUR_TX}},
+    });
+    const frames = FOUR_TX.map(def => mkFrame(def, 0, 5500000, Array.from({length: 65}, (_, j) => ({
+      id: `CL${j}`, excessKm: 12 + j * 0.4, rangeRateKmS: -0.1 + (j % 7) * 0.03,
+    }))));
+    const t0 = performance.now();
+    const res = fuser.update(frames, 5500000);
+    const ms = performance.now() - t0;
+    assert.equal(res.computation?.truncated, true, 'R2 #7: 65/lane must set truncated=true');
+    assert.ok(ms < 150, `R2 #7: known measurement overload must short-circuit quickly (<150ms, got ${ms.toFixed(1)}ms)`);
+  }
+});

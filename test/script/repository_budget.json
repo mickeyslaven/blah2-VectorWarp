@@ -29977,6 +29977,122 @@
           2771
         ]
       }
+    },
+    {
+      "owner": "Multi-target S-D assignment, Astra Round 1 & 2 safety/performance fixes, first-class 2D tracks (5 km display sigma), and map uncertainty ring/badge",
+      "purpose": "Add exact permutation-invariant connected-component S-D assignment (multi-frame-branch-resolver.js), Astra Round 1 & Round 2 safety and performance fixes (scalar 3x4 solver, time-grid factor cache, closed-form witness, fast bounded degraded overload, exact root optimization, measured 4-site birth on >=4-site systems, strict post-witness 5 km display ceiling, cadence-agnostic 10ms-15s Doppler checks, same-interval federation alignment), first-class 2D horizontal tracks, and subtle radar uncertainty ring + channel badge in fusion_aircraft.js / locations-map-layers.js / insights.js.",
+      "rejected_reuse": "All solver, kinematic feasibility, federation alignment, and map layer updates reside directly inside their canonical owner modules without adding parallel files or dependencies.",
+      "cleanup_plan": "Covered by 45 deterministic tests across multi-frame-branch-resolver.test.js (including Astra R1 C1-C5/H4-H6/R10, Astra R2 #1-#7, 12-target 4/5-site scaling, and 2D/5km regressions), multi-illuminator-track-fusion.test.js, federated-geographic-fusion.test.js, cross-channel-fusion-regressions.test.js, fusion-aircraft.test.js, and map-fusion.test.js.",
+      "changes": {
+        "context_characters:geolocation-api": [
+          392986,
+          425625
+        ],
+        "context_characters:geolocation-api/contracts": [
+          69965,
+          95964
+        ],
+        "context_characters:production": [
+          12504038,
+          12565976
+        ],
+        "context_characters:runtime-api": [
+          829062,
+          855061
+        ],
+        "context_characters:runtime-api/contracts": [
+          1256011,
+          1288650
+        ],
+        "context_characters:ui-insights": [
+          263375,
+          266675
+        ],
+        "context_characters:ui-presentation/contracts": [
+          850756,
+          854056
+        ],
+        "context_lines:geolocation-api": [
+          6715,
+          7361
+        ],
+        "context_lines:geolocation-api/contracts": [
+          1276,
+          1769
+        ],
+        "context_lines:production": [
+          238892,
+          240089
+        ],
+        "context_lines:runtime-api": [
+          15535,
+          16028
+        ],
+        "context_lines:runtime-api/contracts": [
+          22254,
+          22900
+        ],
+        "context_lines:ui-insights": [
+          3499,
+          3557
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13514,
+          13572
+        ],
+        "context_tokens:geolocation-api": [
+          99372,
+          108095
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          16839,
+          23626
+        ],
+        "context_tokens:production": [
+          3132870,
+          3149269
+        ],
+        "context_tokens:runtime-api": [
+          198782,
+          205569
+        ],
+        "context_tokens:runtime-api/contracts": [
+          300053,
+          308776
+        ],
+        "context_tokens:ui-insights": [
+          75091,
+          75980
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          223886,
+          224775
+        ],
+        "lines:api": [
+          40111,
+          41250
+        ],
+        "lines:html": [
+          18268,
+          18326
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          172878,
+          201548
+        ],
+        "oversized_bytes:html/js/insights.js": [
+          229600,
+          230870
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          2771,
+          3334
+        ],
+        "oversized_lines:html/js/insights.js": [
+          2903,
+          2918
+        ]
+      }
     }
   ]
 }

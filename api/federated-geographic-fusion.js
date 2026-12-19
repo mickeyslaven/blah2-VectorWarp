@@ -38,6 +38,14 @@ const coClocked = (a, b) => a === b || (
   String(a.lineage?.first_sample) === String(b.lineage?.first_sample) &&
   String(a.lineage?.end_sample) === String(b.lineage?.end_sample) &&
   Number(a.timestamp) === Number(b.timestamp));
+const sameSampleInterval = (a, b) => a === b || (
+  a.node_id === b.node_id &&
+  a.server_session_id === b.server_session_id &&
+  a.config_revision === b.config_revision &&
+  String(a.lineage?.epoch) === String(b.lineage?.epoch) &&
+  a.lineage?.first_sample != null && a.lineage?.end_sample != null &&
+  String(a.lineage.first_sample) === String(b.lineage?.first_sample) &&
+  String(a.lineage.end_sample) === String(b.lineage?.end_sample));
 
 class FederatedGeographicFusion {
   constructor(config, {coLocationRadiusM = 5, maximumSkewMs = 1250} = {}) {
@@ -146,7 +154,7 @@ class FederatedGeographicFusion {
         accepted.push({...channel, server_session_id: bundle.server_session_id,
           config_revision: bundle.config_revision, federation_local: bundle.federation_local === true,
           provenance_mode: bundleMode,
-          effective_timestamp: effectiveTimestamp, receipt_uncertainty_ms: receiptUncertaintyMs,
+          effective_timestamp: effectiveTimestamp, receipt_uncertainty_ms: receiptUncertaintyMs, transport_received_at: receivedAt,
           timing_bounded: channel.measurement_time.basis === 'producer-bounded-event-time',
           measurement_uncertainty_ms: channel.measurement_time.basis === 'producer-bounded-event-time' ?
             Number(channel.measurement_time.uncertainty_ms) : Number(channel.cpi_seconds) * 500,
@@ -371,6 +379,10 @@ class FederatedGeographicFusion {
         if (!latestEntry || latestEntry.timing_bounded !== true) continue;
         const latestTs = Number(latestEntry.effective_timestamp);
         if (!(latestTs < bestCohort.targetTs)) continue;
+        // Skip if transport delivery itself is stale (not a fresh live poll) or if this source already delivered the same co-clocked sample interval.
+        const transportAgeMs = Math.max(0, now - Number(latestEntry.transport_received_at ?? now));
+        if (transportAgeMs > Math.max(500, bufferCpiMs)) continue;
+        if (bestCohort.subset.some(sItem => sameSampleInterval(sItem, latestEntry))) continue;
         // Skip sources that can never align with anchor even at zero timestamp skew (e.g. high WAN RTT).
         const slowUncMs = Number(latestEntry.receipt_uncertainty_ms) +
           Number(latestEntry.measurement_uncertainty_ms);

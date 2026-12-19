@@ -885,7 +885,10 @@
     const info = aircraftInfo(item);
     const independentPosition = item._radar_position;
     const positionLabel = independentPosition ? radarVisualSemantics.labels.independent : info.positionSource;
-    const fusionStatusMarkup = independentPosition ? `<div class="aircraft-fusion-status"><strong>${radarVisualSemantics.labels.independent}</strong> · ${window.vectorwarpFusionAircraft.stateLabel(independentPosition.state)}<small>${independentPosition.channels.length > 1 ? radarVisualSemantics.labels.multiChannel : 'Channel support'}: ${independentPosition.channels.map(escapeHtml).join(', ') || 'Not reported'}</small></div>` : '';
+    const radarUncKm = finite(independentPosition?.uncertainty?.horizontal_sigma_km);
+    const radarModeLabel = item.localization_mode === 'horizontal-only' ? '2D horizontal (altitude unknown)' : '3D';
+    const radarUncNote = radarUncKm !== null ? ` · ±${radarUncKm.toFixed(2)} km (${radarModeLabel})` : ` · ${radarModeLabel}`;
+    const fusionStatusMarkup = independentPosition ? `<div class="aircraft-fusion-status"><strong>${radarVisualSemantics.labels.independent}</strong> · ${window.vectorwarpFusionAircraft.stateLabel(independentPosition.state)}${escapeHtml(radarUncNote)}<small>${independentPosition.channels.length > 1 ? radarVisualSemantics.labels.multiChannel : 'Channel support'} (${independentPosition.channels.length} ch): ${independentPosition.channels.map(escapeHtml).join(', ') || 'Not reported'}</small></div>` : '';
     const remoteId = item.remote_id && typeof item.remote_id === 'object' ? item.remote_id : null;
     const photoMarkup = independentPosition && !independentPosition.identityMatched ? '' : !remoteId && photo?.available ?
       `<figure class="aircraft-photo"><img src="${escapeHtml(photo.thumbnail)}" alt="${escapeHtml(info.label)} aircraft" loading="lazy" referrerpolicy="no-referrer"><figcaption>Photo by ${escapeHtml(photo.photographer || 'contributor')} · <a href="${escapeHtml(photo.link)}" target="_blank" rel="noopener noreferrer">Planespotters.net</a></figcaption></figure>` :
@@ -1256,11 +1259,21 @@
         marker.dataset.positionSource = item._radar_position ? 'radar' : 'adsb';
         marker.classList?.toggle('radar-active', radarTracked &&
           ['ACTIVE', 'CONFIRMED'].includes(String(item.radar_track_state).toUpperCase()));
-        const signature = [aircraftKind(item), color, heading, info.label,
+        const rpBadge = item._radar_position ? (() => {
+          const chN = Array.isArray(item._radar_position.channels) ? item._radar_position.channels.length : 0;
+          const sigH = finite(item._radar_position.uncertainty?.horizontal_sigma_km);
+          const parts = [];
+          if (chN > 0) parts.push(`${chN}ch`);
+          if (item.localization_mode === 'horizontal-only') parts.push('2D');
+          if (sigH !== null && sigH >= 0.5) parts.push(`±${sigH.toFixed(1)}km`);
+          return parts.length ? ` · ${parts.join(' · ')}` : '';
+        })() : '';
+        const displayLabel = `${info.label}${rpBadge}`;
+        const signature = [aircraftKind(item), color, heading, displayLabel,
           info.positionSource, radarTracked].join('|');
         if (signature !== record.signature) {
           record.icon.replaceChildren();
-          record.label.textContent = info.label;
+          record.label.textContent = displayLabel;
           record.label.style.borderColor = color;
           record.icon.setAttribute('aria-label', `${info.label}. ${item._radar_position ? radarVisualSemantics.labels.independent + '. ' : ''}Select for aircraft details.`);
           record.signature = signature;
@@ -1885,6 +1898,8 @@
     renderDetail('');
     const map = await ensureLocationMap(locationMapViewport);
     locationMapLayers.syncBearingOverlayLayers(map, bearingRows);
+    const radarUncertaintyRings = window.vectorwarpFusionAircraft?.uncertaintyGeoJson?.(independentPositions) || {type:'FeatureCollection',features:[]};
+    locationMapLayers.syncRadarUncertaintyLayers?.(map, radarUncertaintyRings);
     locationMapLayers.syncFusionEnvelopeLayers(map, fusionEnvelopes);
     renderSelectedAircraftCard(mapAircraft);
     renderAircraftOverlays(mapAircraft, siteList, radarTrackOverlays, showRadarCoverageOnMap ? coverage : null);

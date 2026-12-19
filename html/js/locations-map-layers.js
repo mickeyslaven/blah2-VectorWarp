@@ -99,6 +99,18 @@
         paint: {'line-color': '#b6aca6', 'line-width': 2, 'line-dasharray': [3, 2]}});
     }
 
+    function syncRadarUncertaintyLayers(map, data) {
+      if (!map?.addSource || !map?.getSource || !map?.addLayer || !map?.getLayer) return;
+      const sourceId = 'vectorwarp-radar-uncertainty';
+      syncGeoJsonSource(map, sourceId, data);
+      addLayerOnce(map, {id: 'vectorwarp-radar-uncertainty-fill', type: 'fill',
+        source: sourceId, filter: ['==', ['geometry-type'], 'Polygon'],
+        paint: {'fill-color': '#20dddc', 'fill-opacity': .06}});
+      addLayerOnce(map, {id: 'vectorwarp-radar-uncertainty-outline', type: 'line',
+        source: sourceId,
+        paint: {'line-color': '#20dddc', 'line-opacity': .48, 'line-width': 1.5, 'line-dasharray': [3, 2]}});
+    }
+
     function radarCoverageGeoJson(coverage, receiver) {
       const runs = contiguousCoverageRuns(coverage,
         point => [Number(point.longitude), Number(point.latitude)],
@@ -138,7 +150,7 @@
       }
     }
 
-    return {contiguousCoverageRuns, syncBearingOverlayLayers, syncFusionEnvelopeLayers,
+    return {contiguousCoverageRuns, syncBearingOverlayLayers, syncFusionEnvelopeLayers, syncRadarUncertaintyLayers,
       syncRadarCoverageLayer};
   }
 

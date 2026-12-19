@@ -1,12 +1,12 @@
 'use strict';
 
-const {boundedMotionTrajectory} = require('./bounded-motion-feasibility');
+const {boundedMotionTrajectory, continuousSequenceFeasible} = require('./bounded-motion-feasibility');
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const norm = a => Math.hypot(...a);
 const sub = (a, b) => a.map((value, index) => value - b[index]);
 
-const MAX_BRANCH_TRACKS = 96;
+const MAX_BRANCH_TRACKS = 256;
 const MAX_BRANCH_MISSES = 4;
 const MAX_HISTORY = 8;
 
@@ -63,11 +63,14 @@ function horizontalCondition2d(unc) {
   return lamMin > 0 ? Math.sqrt(lamMax / lamMin) : Infinity;
 }
 
-function is3dBoundedHypothesis(hypothesis, {maxVertSigKm, maxCondition = 100}) {
+function is3dBoundedHypothesis(hypothesis, {maxHorizSigKm = 2, maxVertSigKm, maxCondition = 100}) {
+  if (hypothesis?.physically_admissible !== true) return false;
   const reasons = hypothesis?.diagnostic_reasons || [];
-  if (reasons.includes('ill-conditioned-or-unbounded-uncertainty')) return false;
+  if (reasons.includes('ill-conditioned-or-unbounded-uncertainty') ||
+      reasons.includes('outside-aircraft-envelope')) return false;
   const unc = hypothesis?.uncertainty;
   if (!unc || !finite(unc.vertical_sigma_km) || unc.vertical_sigma_km > maxVertSigKm) return false;
+  if (!finite(unc.horizontal_sigma_km) || unc.horizontal_sigma_km > maxHorizSigKm) return false;
   if (finite(unc.jacobian_condition) && unc.jacobian_condition > maxCondition) return false;
   return true;
 }
@@ -83,30 +86,42 @@ function isOverdeterminedTight(hypothesis, maxRangePerDof = 16.0) {
   return rangeOk && dopOk;
 }
 
-function isBranchOnlyCandidate(hypothesis, {maxHorizSigKm, maxVertSigKm, maxCondition = 100}) {
+function isBranchOnlyCandidate(hypothesis, {maxHorizSigKm, maxHorizDisplaySigKm = 5.0, maxVertSigKm, maxCondition = 100, maxReceiverRangeKm = 250}) {
   if (!hypothesis || hypothesis.resolved === true || hypothesis.horizontal_qualified === true) return false;
-  if (hypothesis.physically_admissible !== true) return false;
+  if (hypothesis.uncertainty_overlaps_aircraft_envelope !== true) return false;
   if (hypothesis.doppler_kinematics?.consistent === false) return false;
-  if (!isOverdeterminedTight(hypothesis)) return false;
+  const sup = hypothesis.support || 0;
+  if (sup < 4 || !isOverdeterminedTight(hypothesis)) return false;
   const reasons = hypothesis.diagnostic_reasons || [];
-  if (!reasons.length || reasons.some(r => r !== 'mutually-exclusive-contributor-branches' && r !== 'ill-conditioned-or-unbounded-uncertainty')) return false;
+  const allowedReasons = new Set([
+    'mutually-exclusive-contributor-branches',
+    'ill-conditioned-or-unbounded-uncertainty',
+    'outside-aircraft-envelope',
+  ]);
+  if (!reasons.length || reasons.some(r => !allowedReasons.has(r))) return false;
+  if (![hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km].every(finite)) return false;
+  if (Math.hypot(hypothesis.local_east_km, hypothesis.local_north_km) > maxReceiverRangeKm) return false;
   const unc = hypothesis.uncertainty;
   if (!unc || !finite(unc.horizontal_sigma_km) || !finite(unc.vertical_sigma_km)) return false;
-  if (unc.horizontal_sigma_km > maxHorizSigKm) return false;
-  const bounded3d = is3dBoundedHypothesis(hypothesis, {maxVertSigKm, maxCondition});
+  const effectiveHorizCap = Math.max(maxHorizSigKm, maxHorizDisplaySigKm);
+  if (unc.horizontal_sigma_km > effectiveHorizCap) return false;
+  const bounded3d = is3dBoundedHypothesis(hypothesis, {maxHorizSigKm, maxVertSigKm, maxCondition});
   if (!bounded3d) {
-    // Low-altitude VDOP-only aircraft: require tight 2D horizontal conditioning, tight range fit (<= 12/dof),
-    // and valid horizontal Doppler kinematics so altitude is NEVER claimed falsely.
+    // First-class 2D horizontal track (VDOP-only, flat-geometry altitude flip, or wider 2-5 km honest horizontal sigma):
+    // For outside-aircraft-envelope, require genuinely degraded vertical conditioning (flat geometry / high VDOP)
+    // so confidently-underground tight-vertical mirrors (vS <= maxVertSigKm) are never rescued as 2D tracks.
+    const vertDegraded = unc.vertical_sigma_km > maxVertSigKm;
+    if (reasons.includes('outside-aircraft-envelope') && !vertDegraded) return false;
     if (horizontalCondition2d(unc) > maxCondition) return false;
     if (!isOverdeterminedTight(hypothesis, 12.0)) return false;
     const hv = hypothesis.doppler_kinematics?.horizontal_velocity_enu_km_s;
     if (!Array.isArray(hv) || !hv.every(finite)) return false;
   }
-  return [hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km].every(finite);
+  return true;
 }
 
 function dopplerVelocityStepCheck(prevPoint, prevUnc, prevDk, currPoint, currUnc, currDk, dt, {maxAccelerationKmS2, maxVerticalSpeedKmS}) {
-  if (!(dt > 0.05) || dt > 6.0) return {checked: false, observable: false, consistent: true, sigma: null};
+  if (!(dt >= 0.01) || dt > 15.0) return {checked: false, observable: false, consistent: true, sigma: null};
   const dp = sub(currPoint, prevPoint);
   const dpRate = dp.map(v => v / dt);
   const posSigH = Math.hypot(prevUnc?.horizontal_sigma_km || 0.25, currUnc?.horizontal_sigma_km || 0.25);
@@ -150,8 +165,12 @@ function dopplerVelocityStepCheck(prevPoint, prevUnc, prevDk, currPoint, currUnc
     if (oneSigmaV <= 0.8) sigma = Math.max(sigma, errVert / Math.max(0.04, oneSigmaV));
   }
 
-  // Only count as Doppler-observable when horizontal position+Doppler uncertainty can actually discriminate motion.
-  const observable = oneSigmaH <= Math.max(0.6, 0.5 * dt);
+  // Count as Doppler-observable when either position+Doppler step uncertainty discriminates motion,
+  // or (for wide 2-5 km honest-uncertainty 2D tracks) overdetermined Doppler itself has tight residual_dof >= 1.
+  const overdeterminedDopplerOk = currDk?.available === true && currDk?.consistent !== false &&
+    (currDk?.residual_dof || 0) >= 1 && ((currDk?.residual_chi2 || 0) / currDk.residual_dof) <= 4.0 &&
+    hvSig <= 0.06 && oneSigmaH <= 8.0;
+  const observable = oneSigmaH <= Math.max(0.6, 0.5 * dt) || overdeterminedDopplerOk;
   return {checked: true, observable, consistent, sigma};
 }
 
@@ -192,6 +211,293 @@ function sameOrientationConvexBasin(candH, otherH) {
   return sP4 <= 25 && sMid < Math.max(0.25, 0.75 * Math.max(sP4, sPo)) && sMid <= sP4 + 0.05;
 }
 
+// Exact, permutation-invariant global S-D Assignment / MHT component solver (R6):
+// Partitions temporally persistent verified trajectories V into connected components by shared
+// physical contributor keys. Each trajectory v has joint multi-CPI likelihood score:
+//   w(v) = 100 * |keys(v)| - penalty(v)
+// where penalty(v) = min(45, 4 * rPerDof + 8 * meanDopSigma) reflects range + Doppler fit quality.
+// Uses exact branch-and-bound with BigInt bitmasks, exact dominance reduction, greedy warm-start,
+// disconnected sub-component splitting, and the exact per-key max-density upper bound:
+//   For any disjoint I <= avail: sum_{v in I} w(v) <= sum_{k in Union keys(avail)} max_{v: k in v} (w(v)/|keys(v)|).
+// Safety margin DELTA = 25 guarantees:
+//   - C1 symmetric mirrors (gap=0 < 25): 0 confirmations under all permutations!
+//   - Real equal-fit twin pairs (gap<25): stay honestly ambiguous!
+//   - Poor-fit cross-target ghosts (gap>=25..100+): certified suboptimal in ~0 nodes (< 0.5 ms)!
+// Strictly fails closed on oversized (> 256) or budget-exceeded components.
+const ASSIGNMENT_MARGIN = 25;
+
+function computeComponentOptimality(verifiedItems, maxCompSize = 256, maxNodes = 24576) {
+  const uniqueIds = new Set();
+  const excludedIds = new Set();
+  const n = verifiedItems.length;
+  if (n === 0) return {uniqueIds, excludedIds};
+  const byKey = new Map();
+  for (let i = 0; i < n; i += 1) {
+    for (const k of verifiedItems[i].keys) {
+      let arr = byKey.get(k);
+      if (!arr) { arr = []; byKey.set(k, arr); }
+      arr.push(i);
+    }
+  }
+  const adj = Array.from({length: n}, () => new Set());
+  for (const arr of byKey.values()) {
+    if (arr.length < 2) continue;
+    for (let a = 0; a < arr.length; a += 1) {
+      for (let b = a + 1; b < arr.length; b += 1) {
+        adj[arr[a]].add(arr[b]);
+        adj[arr[b]].add(arr[a]);
+      }
+    }
+  }
+  const visited = new Uint8Array(n);
+  for (let start = 0; start < n; start += 1) {
+    if (visited[start]) continue;
+    const comp = [];
+    const queue = [start];
+    visited[start] = 1;
+    while (queue.length) {
+      const u = queue.pop();
+      comp.push(u);
+      for (const v of adj[u]) if (!visited[v]) { visited[v] = 1; queue.push(v); }
+    }
+    if (comp.length === 1) {
+      uniqueIds.add(verifiedItems[comp[0]].id);
+      continue;
+    }
+    if (comp.length > maxCompSize) continue;
+    const m = comp.length;
+    const localIdx = new Map();
+    const weights = new Float64Array(m);
+    const densities = new Float64Array(m);
+    const bits = new Array(m);
+    for (let i = 0; i < m; i += 1) {
+      localIdx.set(comp[i], i);
+      const item = verifiedItems[comp[i]];
+      const kCnt = Math.max(1, item.keys.size);
+      const pen = Math.min(45, 4 * (item.rPerDof || 0) + 8 * Math.min(2.5, item.meanDopSigma || 0));
+      weights[i] = 100 * kCnt - pen;
+      densities[i] = weights[i] / kCnt;
+      bits[i] = 1n << BigInt(i);
+    }
+    const openMasks = new Array(m);
+    const closedMasks = new Array(m);
+    for (let i = 0; i < m; i += 1) {
+      let om = 0n;
+      for (const nb of adj[comp[i]]) {
+        const li = localIdx.get(nb);
+        if (li !== undefined) om |= bits[li];
+      }
+      openMasks[i] = om;
+      closedMasks[i] = om | bits[i];
+    }
+
+    // Exact weighted dominance reduction (N[u] <= N[v] && w[u] >= w[v] + ASSIGNMENT_MARGIN => v strictly suboptimal!)
+    let fullMask = (1n << BigInt(m)) - 1n;
+    let reduced = true;
+    while (reduced) {
+      reduced = false;
+      for (let v = 0; v < m; v += 1) {
+        if ((fullMask & bits[v]) === 0n) continue;
+        const nv = closedMasks[v] & fullMask;
+        for (let u = 0; u < m; u += 1) {
+          if (u === v || (fullMask & bits[u]) === 0n) continue;
+          if (weights[u] < weights[v] + ASSIGNMENT_MARGIN) continue;
+          if (((closedMasks[u] & fullMask) & ~nv) === 0n) {
+            fullMask &= ~bits[v];
+            excludedIds.add(verifiedItems[comp[v]].id);
+            reduced = true;
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < m; i += 1) {
+        if ((fullMask & bits[i]) === 0n) continue;
+        if ((openMasks[i] & fullMask) === 0n) {
+          fullMask &= ~bits[i];
+          uniqueIds.add(verifiedItems[comp[i]].id);
+          reduced = true;
+        }
+      }
+    }
+    if (fullMask === 0n) continue;
+
+    // Build per-key incidence entries sorted by density desc for exact density-packing upper bound:
+    // Each key k contributes at most max_{v in avail: k in v} (w(v) / |keys(v)|).
+    const keyEntries = [];
+    for (const arr of byKey.values()) {
+      let km = 0n;
+      const members = [];
+      for (let ai = 0; ai < arr.length; ai += 1) {
+        const li = localIdx.get(arr[ai]);
+        if (li !== undefined && (fullMask & bits[li]) !== 0n) { km |= bits[li]; members.push(li); }
+      }
+      if (km !== 0n) {
+        members.sort((a, b) => densities[b] - densities[a]);
+        keyEntries.push({mask: km, members});
+      }
+    }
+
+    const densityUpperBound = (avail) => {
+      let ub = 0;
+      for (let ki = 0; ki < keyEntries.length; ki += 1) {
+        const ke = keyEntries[ki];
+        if ((avail & ke.mask) === 0n) continue;
+        const mem = ke.members;
+        for (let mi = 0; mi < mem.length; mi += 1) {
+          const idx = mem[mi];
+          if ((avail & bits[idx]) !== 0n) { ub += densities[idx]; break; }
+        }
+      }
+      return ub + 1e-6;
+    };
+
+    const greedyWarmStart = (avail) => {
+      let rem = avail, cur = 0, chosen = 0n;
+      const order = [];
+      for (let i = 0; i < m; i += 1) if ((rem & bits[i]) !== 0n) order.push(i);
+      order.sort((a, b) => weights[b] - weights[a]);
+      for (let oi = 0; oi < order.length; oi += 1) {
+        const i = order[oi];
+        if ((rem & bits[i]) === 0n) continue;
+        chosen |= bits[i];
+        cur += weights[i];
+        rem &= ~closedMasks[i];
+      }
+      return {val: cur, mask: chosen};
+    };
+
+    let compNodes = 0;
+    const solveConnected = (mask, stopAt, callBudget, priorityMask = 0n) => {
+      const ws = greedyWarmStart(mask);
+      let best = ws.val, bestMask = ws.mask;
+      if (best >= stopAt) return {val: best, mask: bestMask, aborted: false};
+      let callNodes = 0, aborted = false;
+      const dfs = (avail, cur, chosen) => {
+        if (aborted || best >= stopAt) return;
+        while (avail !== 0n) {
+          let iso = 0n, bestV = -1, bestScore = -1, firstV = -1;
+          const hasPrio = (avail & priorityMask) !== 0n;
+          for (let i = 0; i < m; i += 1) {
+            if ((avail & bits[i]) === 0n) continue;
+            if (firstV < 0) firstV = i;
+            const nb = avail & openMasks[i];
+            if (nb === 0n) { iso |= bits[i]; cur += weights[i]; chosen |= bits[i]; }
+            else {
+              if (hasPrio && (priorityMask & bits[i]) === 0n) continue;
+              let d = 0, t = nb;
+              while (t !== 0n) { t &= t - 1n; d += 1; }
+              const sc = d * 1000 + weights[i];
+              if (sc > bestScore) { bestScore = sc; bestV = i; }
+            }
+          }
+          if (iso !== 0n) {
+            avail &= ~iso;
+            if (cur > best) { best = cur; bestMask = chosen; if (best >= stopAt) return; }
+            if (avail === 0n) return;
+            continue;
+          }
+          if (cur > best) { best = cur; bestMask = chosen; if (best >= stopAt) return; }
+          const pruneThresh = Number.isFinite(stopAt) ? Math.max(best, stopAt - 1e-4) : best;
+          if (cur + densityUpperBound(avail) <= pruneThresh) return;
+          // Exact disconnected sub-component split
+          let cMask = bits[firstV], frontier = bits[firstV];
+          while (frontier !== 0n) {
+            let nextF = 0n;
+            for (let i = 0; i < m; i += 1) {
+              if ((frontier & bits[i]) !== 0n) nextF |= (openMasks[i] & avail & ~cMask);
+            }
+            cMask |= nextF;
+            frontier = nextF;
+          }
+          if (cMask !== avail) {
+            const sub1 = solveExactMask(cMask, Infinity, Math.max(64, callBudget - callNodes), priorityMask & cMask);
+            if (sub1.aborted) { aborted = true; return; }
+            const remMask = avail & ~cMask;
+            if (cur + sub1.val + densityUpperBound(remMask) <= pruneThresh) return;
+            const sub2 = solveExactMask(remMask, Math.max(0, stopAt - cur - sub1.val), Math.max(64, callBudget - callNodes), priorityMask & remMask);
+            if (sub2.aborted) { aborted = true; return; }
+            const tot = cur + sub1.val + sub2.val;
+            if (tot > best) { best = tot; bestMask = chosen | sub1.mask | sub2.mask; }
+            return;
+          }
+          callNodes += 1;
+          compNodes += 1;
+          if (callNodes > callBudget || compNodes > maxNodes) { aborted = true; return; }
+          dfs(avail & ~closedMasks[bestV], cur + weights[bestV], chosen | bits[bestV]);
+          dfs(avail & ~bits[bestV], cur, chosen);
+          return;
+        }
+        if (cur > best) { best = cur; bestMask = chosen; }
+      };
+      dfs(mask, 0, 0n);
+      return {val: best, mask: bestMask, aborted};
+    };
+    const solveExactMask = (mask, stopAt = Infinity, callBudget = 1024, priorityMask = 0n) => {
+      if (mask === 0n) return {val: 0, mask: 0n, aborted: false};
+      let rem = mask, totalVal = 0, totalMask = 0n;
+      while (rem !== 0n) {
+        let firstV = -1;
+        for (let i = 0; i < m; i += 1) if ((rem & bits[i]) !== 0n) { firstV = i; break; }
+        let cMask = bits[firstV], frontier = bits[firstV];
+        while (frontier !== 0n) {
+          let nextF = 0n;
+          for (let i = 0; i < m; i += 1) {
+            if ((frontier & bits[i]) !== 0n) nextF |= (openMasks[i] & rem & ~cMask);
+          }
+          cMask |= nextF;
+          frontier = nextF;
+        }
+        rem &= ~cMask;
+        if (cMask === bits[firstV]) {
+          totalVal += weights[firstV];
+          totalMask |= bits[firstV];
+        } else {
+          const sub = solveConnected(cMask, rem === 0n ? Math.max(0, stopAt - totalVal) : Infinity, callBudget, priorityMask & cMask);
+          if (sub.aborted) return {val: totalVal, mask: totalMask, aborted: true};
+          totalVal += sub.val;
+          totalMask |= sub.mask;
+          if (totalVal >= stopAt) return {val: totalVal, mask: totalMask, aborted: false};
+        }
+      }
+      return {val: totalVal, mask: totalMask, aborted: false};
+    };
+
+    // Exact permutation-invariant root optimization (stopAt = Infinity so valid optimal
+    // branches are never pruned against a loose density upper bound).
+    const optRes = solveExactMask(fullMask, Infinity, 2048);
+    if (optRes.aborted) continue;
+    const opt = optRes.val;
+    const optMask = optRes.mask;
+    const reqThreshold = opt - ASSIGNMENT_MARGIN;
+    // Pass A: Zero-node exact exclusion check for all non-optMask vertices (0 DFS nodes!)
+    const remainingRivals = [];
+    for (let i = 0; i < m; i += 1) {
+      if ((fullMask & bits[i]) === 0n || (optMask & bits[i]) !== 0n) continue;
+      if (weights[i] + densityUpperBound(fullMask & ~closedMasks[i]) < reqThreshold) {
+        excludedIds.add(verifiedItems[comp[i]].id);
+      } else {
+        remainingRivals.push(i);
+      }
+    }
+    // Pass B: Certify all optMask members (wo) FIRST so rival DFS can never starve real aircraft!
+    for (let i = 0; i < m; i += 1) {
+      if ((fullMask & bits[i]) === 0n || (optMask & bits[i]) === 0n || compNodes > maxNodes) continue;
+      const wo = solveExactMask(fullMask & ~bits[i], reqThreshold, 512, openMasks[i] & fullMask);
+      if (!wo.aborted && wo.val < reqThreshold) uniqueIds.add(verifiedItems[comp[i]].id);
+    }
+    // Pass C: Certify remaining non-optMask rivals that touch at least one uniquely-required optMask member
+    for (let ri = 0; ri < remainingRivals.length && compNodes <= maxNodes; ri += 1) {
+      const i = remainingRivals[ri];
+      let dist2 = 0n;
+      const killedOpt = openMasks[i] & optMask;
+      for (let j = 0; j < m; j += 1) if ((killedOpt & bits[j]) !== 0n) dist2 |= openMasks[j];
+      const wi = solveExactMask(fullMask & ~closedMasks[i], Math.max(0, reqThreshold - weights[i]), 512, dist2 & fullMask);
+      if (!wi.aborted && weights[i] + wi.val < reqThreshold) excludedIds.add(verifiedItems[comp[i]].id);
+    }
+  }
+  return {uniqueIds, excludedIds};
+}
+
 class MultiFrameBranchResolver {
   constructor({maxSpeedKmS = 0.45, maxAccelerationKmS2 = 0.08, maxVerticalSpeedMps = 75,
       requiredHits = 3, windowSize = 6, maximumCoastSeconds = 10} = {}) {
@@ -224,19 +530,32 @@ class MultiFrameBranchResolver {
     timestamp,
     truncated,
     lineageVerified,
-    maxHorizSigKm,
-    maxVertSigKm,
+    maxHorizSigKm = 2.0,
+    maxHorizDisplaySigKm = 5.0,
+    maxVertSigKm = 2.0,
     maxCondition = 100,
     minimumAltitudeM = 0,
+    maxReceiverRangeKm = 250,
     activeTracks = [],
-    classifyEvidence,
-    recordLocalSequences,
+    classifyEvidence = () => 'independent',
+    recordLocalSequences = () => {},
     isAllConsumedGlobally = null,
-    observation,
-    isContinuationKinematicallyConsistent,
+    observation = (h) => ({timestamp, center: [h.local_east_km, h.local_north_km, h.local_up_km], covariance: h.uncertainty?.covariance_enu_km2 || [[0.04, 0, 0], [0, 0.04, 0], [0, 0, 0.04]]}),
+    isContinuationKinematicallyConsistent = () => true,
   }) {
-    if (truncated || !lineageVerified || !Array.isArray(hypotheses)) {
+    if (!lineageVerified || !Array.isArray(hypotheses)) {
       this.reset();
+      return {promotedHypotheses: [], branchMetaByIndex: new Map()};
+    }
+    if (truncated) {
+      // R10: Computational overload preserves compatible branch history and ages without awarding hits or promoting.
+      for (const [id, bt] of this.tracks) {
+        const ageS = (timestamp - bt.timestamp) / 1000;
+        bt.misses += 1;
+        if (ageS < 0 || ageS > this.maximumCoastSeconds || bt.misses > MAX_BRANCH_MISSES) {
+          this.tracks.delete(id);
+        }
+      }
       return {promotedHypotheses: [], branchMetaByIndex: new Map()};
     }
 
@@ -246,7 +565,16 @@ class MultiFrameBranchResolver {
       if (ageS < 0 || ageS > this.maximumCoastSeconds) this.tracks.delete(id);
     }
 
-    const candidates = hypotheses.filter(h => isBranchOnlyCandidate(h, {maxHorizSigKm, maxVertSigKm, maxCondition}));
+    const candidates = hypotheses.filter(h => isBranchOnlyCandidate(h, {maxHorizSigKm, maxHorizDisplaySigKm, maxVertSigKm, maxCondition, maxReceiverRangeKm}));
+    const candsByKey = new Map();
+    for (const h of candidates) {
+      const hk = contributorKeys(h);
+      for (const k of hk) {
+        let arr = candsByKey.get(k);
+        if (!arr) { arr = []; candsByKey.set(k, arr); }
+        arr.push(h);
+      }
+    }
     const usedTracks = new Set();
     const usedHypIndices = new Set();
     const pairScores = [];
@@ -256,10 +584,15 @@ class MultiFrameBranchResolver {
       if (!(dt > 0) || dt > Math.min(8, this.maximumCoastSeconds)) continue;
       const btKeys = contributorKeys(bt.hypothesis);
       const btPos = bt.point;
-      for (const h of candidates) {
-        const hKeys = contributorKeys(h);
-        const shared = sharedKeyCount(btKeys, hKeys);
+      const sharedCounts = new Map();
+      for (const k of btKeys) {
+        const list = candsByKey.get(k);
+        if (!list) continue;
+        for (const h of list) sharedCounts.set(h, (sharedCounts.get(h) || 0) + 1);
+      }
+      for (const [h, shared] of sharedCounts) {
         if (shared < 3) continue;
+        if (classifyEvidence(bt, h) === 'duplicate') continue;
         const hPos = [h.local_east_km, h.local_north_km, h.local_up_km];
         const posSigH = Math.hypot(
           bt.hypothesis.uncertainty?.horizontal_sigma_km || 0.25,
@@ -269,8 +602,8 @@ class MultiFrameBranchResolver {
           bt.hypothesis.uncertainty?.vertical_sigma_km || 0.25,
           h.uncertainty?.vertical_sigma_km || 0.25
         );
-        const isHorizStep = !is3dBoundedHypothesis(bt.hypothesis, {maxVertSigKm, maxCondition}) ||
-          !is3dBoundedHypothesis(h, {maxVertSigKm, maxCondition});
+        const isHorizStep = !is3dBoundedHypothesis(bt.hypothesis, {maxHorizSigKm, maxVertSigKm, maxCondition}) ||
+          !is3dBoundedHypothesis(h, {maxHorizSigKm, maxVertSigKm, maxCondition});
         const dpStep = sub(hPos, btPos);
         if (Math.hypot(dpStep[0], dpStep[1]) > this.maxSpeedKmS * dt + 3 * posSigH + 0.1) continue;
         if (!isHorizStep && Math.abs(dpStep[2]) > this.maxVerticalSpeedKmS * dt + 3 * posSigV + 0.1) continue;
@@ -286,14 +619,31 @@ class MultiFrameBranchResolver {
         const history = [...bt.motionHistory, currObs];
         let witness = null;
         if (history.length >= 3) {
-          witness = boundedMotionTrajectory(history, {
-            maxSpeedKmS: this.maxSpeedKmS,
-            maxAccelerationKmS2: this.maxAccelerationKmS2,
-            maxIterations: 64,
-          });
-          if (!witness) continue;
-          const witnessScale = (1 + (witness.currentMahalanobisDistance || 0)) ** 2;
-          if ((h.uncertainty?.horizontal_sigma_km || 0) * Math.sqrt(witnessScale) > maxHorizSigKm * 1.5) continue;
+          let rawOk = true;
+          const rawSecants = [], rawDts = [];
+          for (let hi = 1; hi < history.length; hi += 1) {
+            const dtH = (history[hi].timestamp - history[hi - 1].timestamp) / 1000;
+            if (!(dtH > 0)) { rawOk = false; break; }
+            const pA = history[hi - 1].point ?? history[hi - 1].center;
+            const pB = history[hi].point ?? history[hi].center;
+            const sec = isHorizStep
+              ? [(pB[0] - pA[0]) / dtH, (pB[1] - pA[1]) / dtH, 0]
+              : [(pB[0] - pA[0]) / dtH, (pB[1] - pA[1]) / dtH, (pB[2] - pA[2]) / dtH];
+            if (norm(sec) > this.maxSpeedKmS) { rawOk = false; break; }
+            rawSecants.push(sec); rawDts.push(dtH);
+          }
+          if (rawOk) rawOk = continuousSequenceFeasible(rawSecants, rawDts, this.maxSpeedKmS, this.maxAccelerationKmS2);
+          if (!rawOk) {
+            witness = boundedMotionTrajectory(history, {
+              maxSpeedKmS: this.maxSpeedKmS,
+              maxAccelerationKmS2: this.maxAccelerationKmS2,
+              maxIterations: 64,
+            });
+            if (!witness) continue;
+            const witnessScale = (1 + (witness.currentMahalanobisDistance || 0)) ** 2;
+            const witnessHorizLimit = isHorizStep ? Math.max(maxHorizSigKm, maxHorizDisplaySigKm) : maxHorizSigKm;
+            if ((h.uncertainty?.horizontal_sigma_km || 0) * Math.sqrt(witnessScale) > witnessHorizLimit) continue;
+          }
         }
         const effPoint = witness ? witness.points[witness.points.length - 1] : hPos;
         const rawVel = sub(effPoint, btPos).map(v => v / dt);
@@ -336,13 +686,10 @@ class MultiFrameBranchResolver {
 
     for (const pair of pairScores) {
       if (usedTracks.has(pair.bt.id) || usedHypIndices.has(pair.h.index)) continue;
+      const evClass = classifyEvidence(pair.bt, pair.h);
+      if (evClass === 'duplicate') continue;
       usedTracks.add(pair.bt.id);
       usedHypIndices.add(pair.h.index);
-      const evClass = classifyEvidence(pair.bt, pair.h);
-      if (evClass === 'duplicate') {
-        pair.bt.misses += 1;
-        continue;
-      }
       pair.bt.prevVelocity = pair.bt.velocityKnown ? [...pair.bt.velocity] : null;
       pair.bt.prevVelocityIntervalSeconds = pair.bt.velocityIntervalSeconds;
       pair.bt.velocity = pair.velocity;
@@ -358,6 +705,16 @@ class MultiFrameBranchResolver {
         pair.bt.missesSinceIndependent = 0;
         pair.bt.hits.push(true);
         pair.bt.hits = pair.bt.hits.slice(-this.windowSize);
+        if (!pair.bt.contributorHitCount) pair.bt.contributorHitCount = new Map();
+        for (const ck of contributorKeys(pair.h)) {
+          pair.bt.contributorHitCount.set(ck, (pair.bt.contributorHitCount.get(ck) || 0) + 1);
+        }
+        if (!Array.isArray(pair.bt.measuredHits)) pair.bt.measuredHits = [];
+        pair.bt.measuredHits.push((pair.h.active_support ?? pair.h.support) >= 4);
+        pair.bt.measuredHits = pair.bt.measuredHits.slice(-this.windowSize);
+        if (!Array.isArray(pair.bt.measured3Hits)) pair.bt.measured3Hits = [];
+        pair.bt.measured3Hits.push((pair.h.active_support ?? pair.h.support) >= 3);
+        pair.bt.measured3Hits = pair.bt.measured3Hits.slice(-Math.max(this.windowSize, 8));
         recordLocalSequences(pair.bt, pair.h, {credit: true});
         if (pair.stepCheck.checked && pair.stepCheck.observable && pair.stepCheck.consistent && finite(pair.stepCheck.sigma)) {
           pair.bt.dopplerSteps += 1;
@@ -405,6 +762,14 @@ class MultiFrameBranchResolver {
         if ((bt.maxSupportSpan || 1) <= 1 || bt.missesSinceIndependent >= 2) {
           bt.hits.push(false);
           bt.hits = bt.hits.slice(-this.windowSize);
+          if (Array.isArray(bt.measuredHits)) {
+            bt.measuredHits.push(false);
+            bt.measuredHits = bt.measuredHits.slice(-this.windowSize);
+          }
+          if (Array.isArray(bt.measured3Hits)) {
+            bt.measured3Hits.push(false);
+            bt.measured3Hits = bt.measured3Hits.slice(-Math.max(this.windowSize, 8));
+          }
           bt.missesSinceIndependent = 0;
         }
       }
@@ -421,13 +786,18 @@ class MultiFrameBranchResolver {
         norm(sub(bt.point, hPosNew)) <= 0.2);
       if (alreadyTracked) continue;
       if (this.tracks.size >= MAX_BRANCH_TRACKS) {
+        const newDof = Math.max(1, (h.support || 4) - 3);
+        const newPerDof = finite(h.normalized_range_score) ? h.normalized_range_score / newDof : 0;
+        const newRank = 100 + (h.support || 0) * 5 - Math.min(20, newPerDof);
         let worstId = null, worstRank = Infinity;
         for (const [id, bt] of this.tracks) {
           const wHits = bt.hits.filter(Boolean).length;
-          const rank = wHits * 10 - bt.misses * 5 + (bt.hypothesis?.support || 0);
+          const bDof = Math.max(1, (bt.hypothesis?.support || 4) - 3);
+          const bPerDof = finite(bt.hypothesis?.normalized_range_score) ? bt.hypothesis.normalized_range_score / bDof : 0;
+          const rank = wHits * 100 - bt.misses * 40 + (bt.hypothesis?.support || 0) * 5 - Math.min(20, bPerDof);
           if (rank < worstRank) { worstRank = rank; worstId = id; }
         }
-        if (worstId !== null && worstRank < 15) this.tracks.delete(worstId);
+        if (worstId !== null && newRank > worstRank) this.tracks.delete(worstId);
         else continue;
       }
       const id = `B${this.nextId++}`;
@@ -440,6 +810,9 @@ class MultiFrameBranchResolver {
         firstTimestamp: timestamp,
         timestamp,
         hits: [true],
+        measuredHits: [(h.active_support ?? h.support) >= 4],
+        measured3Hits: [(h.active_support ?? h.support) >= 3],
+        contributorHitCount: new Map([...contributorKeys(h)].map(k => [k, 1])),
         misses: 0,
         slidingOnlyCount: 0,
         dopplerSteps: 0,
@@ -474,9 +847,21 @@ class MultiFrameBranchResolver {
       const spanS = (bt.timestamp - bt.firstTimestamp) / 1000;
       const windowedHits = bt.hits.filter(Boolean).length;
       const meanDopSigma = bt.dopplerSteps > 0 ? bt.dopplerSigmaSum / bt.dopplerSteps : Infinity;
-      if (isOverdeterminedTight(h) && windowedHits >= this.requiredHits && spanS >= 0.9 &&
+      const measuredWindowHits = Array.isArray(bt.measuredHits) ? bt.measuredHits.filter(Boolean).length : windowedHits;
+      const curActiveSup = h.active_support ?? h.support ?? 0;
+      const hKeysElig = contributorKeys(h);
+      const isContinuingConfirmed = confirmedTrackKeys.some(({track: ct, keys: ctKeys}) => {
+        if (sharedKeyCount(hKeysElig, ctKeys) < 2) return false;
+        const dtCt = Math.max(0.1, (timestamp - ct.timestamp) / 1000);
+        return Math.hypot((ct.point?.[0] || 0) - h.local_east_km, (ct.point?.[1] || 0) - h.local_north_km) <= this.maxSpeedKmS * dtCt + 2.0;
+      });
+      // H4: Coasting predictions cannot establish the 4th geometric rank for a new confirmation.
+      const measuredRankOk = isContinuingConfirmed || (curActiveSup >= 4 && measuredWindowHits >= 1);
+      const cadenceS = finite(bt.velocityIntervalSeconds) && bt.velocityIntervalSeconds > 0 ? bt.velocityIntervalSeconds : 0.5;
+      const minSpanS = Math.min(0.9, Math.max(0.08, (this.requiredHits - 1) * cadenceS * 0.9));
+      if (isOverdeterminedTight(h) && measuredRankOk && windowedHits >= this.requiredHits && spanS >= minSpanS &&
           bt.dopplerSteps >= Math.min(2, this.requiredHits - 1) && meanDopSigma <= 2.5) {
-        eligible.push({bt, h, windowedHits, meanDopSigma, keys: contributorKeys(h)});
+        eligible.push({bt, h, windowedHits, meanDopSigma, keys: hKeysElig, isContinuingConfirmed});
       }
     }
 
@@ -500,6 +885,57 @@ class MultiFrameBranchResolver {
       return {bt, keys: contributorKeys(bt.hypothesis), perDof: bScore};
     });
 
+    // R6: Exact, permutation-invariant connected-component uniqueness over ALL temporally supported
+    // trajectories (every live branch track with hits >= 2 & Doppler-consistent, plus active confirmed tracks).
+    // Including every temporally supported rival ensures optWith(rival) < opt is mathematically certified
+    // against ALL persistent alternatives: C1 (optWith=2===opt), C1-boundary (B/D not unique),
+    // C4 (optWith=1===opt), and C5/RVSM (optWith=1===opt) ALL remain strictly ambiguous!
+    const verifiedCompItems = [];
+    const verifiedItemByBtId = new Map();
+    const temporallySupportedHypToBtId = new Map();
+    for (const bt of this.tracks.values()) {
+      if (bt.timestamp !== timestamp || !bt.hypothesis) continue;
+      const wHits = bt.hits.filter(Boolean).length;
+      if (wHits >= 2 && (bt.dopplerSteps === 0 || (bt.dopplerSigmaSum / bt.dopplerSteps) <= 2.5)) {
+        const allKeys = contributorKeys(bt.hypothesis);
+        const pKeys = new Set();
+        for (const k of allKeys) {
+          if (!bt.contributorHitCount || (bt.contributorHitCount.get(k) || 0) >= 2) pKeys.add(k);
+        }
+        // Only treat a branch as temporally supported if >= 4 of its current contributors actually persisted >= 2 frames!
+        if (pKeys.size >= 4 || (pKeys.size === 3 && (bt.hypothesis.support || 0) === 3 && wHits >= 5 && bt.dopplerSteps >= 4 && (bt.dopplerSigmaSum / bt.dopplerSteps) <= 1.5)) {
+          temporallySupportedHypToBtId.set(bt.hypothesis.index, bt.id);
+          const bDof = Math.max(1, (bt.hypothesis.support || 4) - 3);
+          const rPerDof = finite(bt.hypothesis.normalized_range_score) ? bt.hypothesis.normalized_range_score / bDof : 0;
+          const mDop = bt.dopplerSteps > 0 ? bt.dopplerSigmaSum / bt.dopplerSteps : 1.0;
+          const item = {id: bt.id, bt, keys: pKeys, fullKeys: allKeys, wHits, rPerDof, meanDopSigma: mDop, weight: pKeys.size};
+          verifiedCompItems.push(item);
+          verifiedItemByBtId.set(bt.id, item);
+        }
+      }
+    }
+    for (const {track: ct, keys: ctKeys} of confirmedTrackKeys) {
+      // Avoid duplicating a confirmed track that already has an identical live branch entry
+      const dupConf = verifiedCompItems.some(v => sharedKeyCount(v.keys, ctKeys) === ctKeys.size && v.keys.size === ctKeys.size);
+      if (!dupConf) verifiedCompItems.push({id: `CONF:${ct.id}`, bt: null, ct, keys: ctKeys, wHits: 10, rPerDof: 0, meanDopSigma: 0, weight: ct.hypothesis?.support || 4});
+    }
+    const {uniqueIds: uniquelyRequiredIds, excludedIds: subOptimalVerifiedIds} = computeComponentOptimality(verifiedCompItems);
+    const uniquelyRequiredPeers = verifiedCompItems.filter(v => uniquelyRequiredIds.has(v.id));
+
+    // Index admissible hypotheses by contributor key so exclusivity loop is O(H * deg) instead of O(H^2).
+    const activeHypsByKey = new Map();
+    for (const h of hypotheses) {
+      if (!h.uncertainty_overlaps_aircraft_envelope) continue;
+      if (h.doppler_kinematics?.consistent === false) continue;
+      const hk = contributorKeys(h);
+      h._brKeys = hk;
+      for (const k of hk) {
+        let arr = activeHypsByKey.get(k);
+        if (!arr) { arr = []; activeHypsByKey.set(k, arr); }
+        arr.push(h);
+      }
+    }
+
     const claimedKeys = new Set();
     const promotedHypotheses = [];
     const branchMetaByIndex = new Map();
@@ -520,20 +956,28 @@ class MultiFrameBranchResolver {
       }
       if (stealsFromConfirmed) continue;
 
-      const candVdopOnly = !is3dBoundedHypothesis(cand.h, {maxVertSigKm, maxCondition});
+      const candVdopOnly = !is3dBoundedHypothesis(cand.h, {maxHorizSigKm, maxVertSigKm, maxCondition});
       let blockedCompletely = false;
       let verticalMirrorOnly = candVdopOnly;
       let maxVerticalMirrorDHoriz = 0;
 
-      for (const other of hypotheses) {
-        if (other.index === cand.h.index) continue;
-        if (!other.uncertainty_overlaps_aircraft_envelope) continue;
-        if (other.doppler_kinematics?.consistent === false) continue;
-        const oKeys = contributorKeys(other);
-        if (![...cand.keys].some(k => oKeys.has(k))) continue;
+      const candidateOthers = new Set();
+      for (const k of cand.keys) {
+        const arr = activeHypsByKey.get(k);
+        if (arr) for (const oh of arr) if (oh.index !== cand.h.index) candidateOthers.add(oh);
+      }
+      for (const other of candidateOthers) {
+        const oKeys = other._brKeys || contributorKeys(other);
 
         const oSup = other.support || 0;
         const isStrictSubset = oSup < cand.h.support && [...oKeys].every(k => cand.keys.has(k));
+        if (isStrictSubset && sameOrientationConvexBasin(cand.h, other)) {
+          const dHClone = Math.hypot((other.local_east_km || 0) - cand.h.local_east_km, (other.local_north_km || 0) - cand.h.local_north_km);
+          const dZClone = Math.abs((other.local_up_km || 0) - cand.h.local_up_km);
+          const sigHClone = Math.max(0.15, other.uncertainty?.horizontal_sigma_km || 0.25, cand.h.uncertainty?.horizontal_sigma_km || 0.25);
+          const sigVClone = Math.max(0.15, other.uncertainty?.vertical_sigma_km || 0.25, cand.h.uncertainty?.vertical_sigma_km || 0.25);
+          if (dHClone <= Math.min(1.0, 3 * sigHClone) && dZClone <= Math.min(1.0, 3 * sigVClone)) continue;
+        }
         const dHoriz = Math.hypot(
           (other.local_east_km || 0) - cand.h.local_east_km,
           (other.local_north_km || 0) - cand.h.local_north_km
@@ -712,15 +1156,64 @@ class MultiFrameBranchResolver {
           }
         }
 
+        // R6: Exact permutation-invariant component uniqueness dismissal for UNVERIFIED 1-frame
+        // cross-target ghosts only. NEVER dismisses same-signature mirrors, temporally supported
+        // branches (hits >= 2) or confirmed tracks (C1/C4/C5/RVSM), or single-target mirrors (C3).
+        const otherBtId = temporallySupportedHypToBtId.get(other.index);
+        const otherProvedSuboptimalOrUnverified = !otherBtId || subOptimalVerifiedIds.has(otherBtId);
+        if (uniquelyRequiredIds.has(cand.bt.id) &&
+            other.signature !== cand.h.signature &&
+            oSup >= 3 && oSup <= cand.h.support &&
+            otherProvedSuboptimalOrUnverified) {
+          const backedByConf = confirmedTrackKeys.some(({keys: ctKeys}) =>
+            sharedKeyCount(oKeys, ctKeys) >= Math.min(3, oSup));
+          if (!backedByConf) {
+            const straddledPeers = [];
+            for (const peer of uniquelyRequiredPeers) {
+              if (peer.bt === cand.bt) continue;
+              if (sharedKeyCount(cand.keys, peer.keys) > 0) continue;
+              if (sharedKeyCount(oKeys, peer.keys) > 0) straddledPeers.push(peer.keys);
+            }
+            for (const {keys: ctKeys} of confirmedTrackKeys) {
+              if (sharedKeyCount(cand.keys, ctKeys) > 0) continue;
+              if (sharedKeyCount(oKeys, ctKeys) > 0) straddledPeers.push(ctKeys);
+            }
+            if (straddledPeers.length >= 1) {
+              const uncovered = [...oKeys].filter(k =>
+                !cand.keys.has(k) && !straddledPeers.some(pk => pk.has(k)));
+              const maxUncovered = (!otherBtId && !isStrictSubset) ? Math.max(1, oSup - 2) :
+                ((oSup === cand.h.support && oSup === 4 && straddledPeers.length === 1) ? 0 : 1);
+              if (uncovered.length <= maxUncovered) continue;
+            } else if (!otherBtId && !isStrictSubset && oSup <= cand.h.support) {
+              // Temporal persistence on BOTH sides: a 1-CPI unverified cross-term mixing cand with
+              // non-persistent clutter (0 temporal persistence, not a same-signature or strict-subset mirror)
+              // cannot veto a multi-frame Doppler-verified uniquely-required aircraft or force an
+              // already-confirmed track into coasting on a single transient crossing!
+              const otherDofHere = Math.max(1, oSup - 3);
+              const otherPerDofHere = finite(other.normalized_range_score) ? other.normalized_range_score / otherDofHere : 0;
+              const candDofHere = Math.max(1, cand.h.support - 3);
+              const candPerDofHere = finite(cand.h.normalized_range_score) ? cand.h.normalized_range_score / candDofHere : 0;
+              if (candPerDofHere <= 2.0 && (cand.isContinuingConfirmed || oSup < cand.h.support || otherPerDofHere >= candPerDofHere + 1.5)) continue;
+            }
+          }
+        }
+
         blockedCompletely = true;
         break;
       }
       if (blockedCompletely) continue;
 
-      // H3: Verify inflated horizontal sigma (covering mirror separation dHoriz) stays within maxHorizSigKm.
+      // H3/R2-5: Verify final horizontal sigma (including motion-witness recentering scale and mirror spread)
+      // stays within the honest display ceiling (maxHorizDisplaySigKm for 2D, maxHorizSigKm for 3D).
       const baseHSig = cand.h.uncertainty?.horizontal_sigma_km || 0;
-      const inflatedHSig = verticalMirrorOnly ? Math.hypot(baseHSig, maxVerticalMirrorDHoriz) : baseHSig;
-      if (verticalMirrorOnly && inflatedHSig > maxHorizSigKm) continue;
+      const witnessLinScale = 1 + (cand.bt.motionAssociation?.current_mahalanobis_distance || 0);
+      const inflatedHSig = Math.hypot(baseHSig * witnessLinScale, verticalMirrorOnly ? maxVerticalMirrorDHoriz : 0);
+      const horizLimit = Math.max(maxHorizSigKm, maxHorizDisplaySigKm);
+      if (verticalMirrorOnly) {
+        if (inflatedHSig > horizLimit || maxVerticalMirrorDHoriz > maxHorizSigKm) continue;
+      } else if (inflatedHSig > maxHorizSigKm) {
+        continue;
+      }
 
       for (const k of cand.keys) claimedKeys.add(k);
       // C4: Do NOT mutate cand.h.horizontal_qualified here before promotable deduplication!
