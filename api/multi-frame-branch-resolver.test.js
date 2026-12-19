@@ -1376,3 +1376,48 @@ test('Federated KrakenSDR bearing bundle filter admits calibrated single-lobe be
   assert.ok(Array.isArray(bundle.bearings) && bundle.bearings.length === 2);
   assert.equal(bundle.bearings[0].lane_id, 'lane_wpnt');
 });
+
+test('Confirmed 4-site 2D horizontal track continues FUSED_HORIZONTAL_ACTIVE across 4th-site fade on 3 verified contributors without fabricating altitude', () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {
+        enabled: true,
+        illuminators: FOUR_TX,
+        localization: {maximumHorizontalSigmaKm: 2.0, maximumHorizontalDisplaySigmaKm: 5.0, maximumVerticalSigmaKm: 0.6},
+      },
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  let confirmedHoriz = false;
+  let fadeContinuedHoriz = 0;
+  for (let k = 0; k < 8; k += 1) {
+    const ts = 6100000 + k * 500;
+    // Low-altitude aircraft where vertical_sigma_km > 0.6 km triggers FUSED_HORIZONTAL_ACTIVE
+    const p = [12.0 + 0.16 * (k * 0.5), 6.0 - 0.04 * (k * 0.5), 1.4];
+    const v = [0.16, -0.04, 0.0];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v);
+      const list = [];
+      if (k <= 3 || idx !== 3) {
+        list.push({id: `H${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS});
+      }
+      if (idx === 0) {
+        list.push({id: 'H0_CLUT', excessKm: obs.excessKm + 0.7, rangeRateKmS: -0.15});
+      }
+      return mkFrame(def, k, ts, list, true);
+    });
+    const res = fuser.update(frames, ts);
+    const hAct = (res.tracks || []).filter(t => t.state === 'FUSED_HORIZONTAL_ACTIVE');
+    if (k === 3 && hAct.length === 1 && hAct[0].support === 4) confirmedHoriz = true;
+    if (k >= 4 && hAct.length === 1 && hAct[0].support === 3) {
+      assert.equal(hAct[0].altitude, null, '2D horizontal fade continuation must not fabricate altitude');
+      assert.equal(hAct[0].motion_association?.method, 'confirmed-3site-fade-continuation');
+      fadeContinuedHoriz += 1;
+    }
+  }
+  assert.equal(confirmedHoriz, true, '4-site low-altitude track must confirm as FUSED_HORIZONTAL_ACTIVE by frame 3');
+  assert.equal(fadeContinuedHoriz, 4, 'Confirmed 4-site 2D horizontal track must stay FUSED_HORIZONTAL_ACTIVE across 4th-site fade');
+});

@@ -5763,9 +5763,17 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
           dtSec = double(intervalTimestampMs - lastMultisiteTimestampMs_) * 1e-3;
         }
         if (intervalTimestampMs > 0) lastMultisiteTimestampMs_ = intervalTimestampMs;
+        ++cueStatsCpis_;
+        cueStatsExtBearingsRead_ += uint64_t(bearingObs.size());
         multisiteCueTracker_.update(intervalMaxGroupSequence, dtSec, siteObs, bearingObs);
 
         const auto confirmed3d = multisiteCueTracker_.confirmedTracks();
+        for (const auto& trk3d : confirmed3d) {
+          if (trk3d.isMirrorAlt) continue;
+          if (trk3d.source == CueTracker::CueSource::Triple3D) ++cueStatsTracks3d_;
+          else if (trk3d.source == CueTracker::CueSource::TwoTowerBearing) ++cueStatsTracks2tBearing_;
+          else if (trk3d.source == CueTracker::CueSource::TwoTowerTma) ++cueStatsTracks2tTma_;
+        }
         if (!confirmed3d.empty()) {
           const uint32_t hybTotalDepth = hybSlot.first * hybSlot.second;
           const double gateFamilyPfa = config_.pfa * crossTower3dPfaFraction_;
@@ -5816,6 +5824,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               double corrDelayDoppler;
               bool useMahalanobisEllipse;
               uint64_t cells;
+              CueTracker::CueSource source;
             };
             std::vector<Planned3dGate> plannedGates;
             std::set<uint64_t> admittedPrimaryIds;
@@ -5872,7 +5881,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               if (isTwoTowerAssisted && cells > uint64_t(config_.multiChannelCoherent.crossTowerStripMaxCells))
                 continue;
               if (!trk3d.isMirrorAlt) admittedPrimaryIds.insert(trk3d.id);
-              plannedGates.push_back({proj.hyp, reqDelayKm, reqDopHz, proj.corrDelayDoppler, useEllipse, cells});
+              plannedGates.push_back({proj.hyp, reqDelayKm, reqDopHz, proj.corrDelayDoppler, useEllipse, cells, trk3d.source});
               totalSearchedHyps += cells;
             }
             }
@@ -5890,6 +5899,9 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
                 grp.last3dCueFrozenEpoch = grp.latestEpoch;
                 grp.last3dCueFrozenSequence = grp.latestSequence;
                 for (const auto& pg : plannedGates) {
+                  if (pg.source == CueTracker::CueSource::Triple3D) ++cueStatsGates3d_;
+                  else if (pg.source == CueTracker::CueSource::TwoTowerBearing) ++cueStatsGates2tBearing_;
+                  else if (pg.source == CueTracker::CueSource::TwoTowerTma) ++cueStatsGates2tTma_;
                   grp.pending3dCues.push_back(CoLocatedCombinerGroup::Pending3dCue{
                     grp.latestEpoch, grp.latestEndSample, dueSeq,
                     hybSlot.first, hybSlot.second, plannedCount, totalSearchedHyps,
@@ -5899,6 +5911,19 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               }
             }
           }
+        }
+        const bool firstTwoTowerHit = !cueStatsFirstTwoTowerLogged_ &&
+          (cueStatsGates2tBearing_ > 0 || cueStatsGates2tTma_ > 0 || cueStatsExtBearingsRead_ > 0);
+        if (firstTwoTowerHit || (cueStatsCpis_ > 0 && (cueStatsCpis_ % 600u) == 0u)) {
+          if (firstTwoTowerHit) cueStatsFirstTwoTowerLogged_ = true;
+          std::cout << "[RadarBank][MCC][CueStats] cpis=" << cueStatsCpis_
+                    << " ext_bearings=" << cueStatsExtBearingsRead_
+                    << " trk(3d=" << cueStatsTracks3d_
+                    << ",2t_brg=" << cueStatsTracks2tBearing_
+                    << ",2t_tma=" << cueStatsTracks2tTma_ << ")"
+                    << " gates(3d=" << cueStatsGates3d_
+                    << ",2t_brg=" << cueStatsGates2tBearing_
+                    << ",2t_tma=" << cueStatsGates2tTma_ << ")\n";
         }
       }
     }

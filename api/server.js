@@ -1532,6 +1532,7 @@ app.get('/api/system/status', async (req, res) => {
   const positionSources = adsb?.fusion?.position_sources || {};
   const featureDiagnostics = {
     trackingPerformance, evidenceStatistics: evidenceHealth,
+    externalBearingCueing: nodeFederation?.externalBearingCueStats?.() || null,
     recording: {
       requested: capture, paused: capturePaused,
       active: processor?.input === 'live' && processor.recording === true,

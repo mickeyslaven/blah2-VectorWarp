@@ -762,6 +762,17 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   let peerCoherentMultisite = null;
   let peerCoherentMultisitePromise = null;
   let coherentBusy = false;
+  const externalBearingStats = {
+    enabled: false,
+    file: '',
+    writes: 0,
+    non_empty_writes: 0,
+    rows_written: 0,
+    write_errors: 0,
+    last_write_at: null,
+    last_non_empty_at: null,
+    last_sample: null,
+  };
   let coherentPromise = null;
   const cooperativeConfigCache = new Map([[identity, {value: config, updatedAt: Date.now()}]]);
   let cooperativeBusy = false, cooperativeLastPollAt = null, cooperativeLastError = null;
@@ -945,9 +956,12 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/') || extBearingFile.startsWith('/var/lib/vectorwarp/');
       const extBaseName = extBearingFile ? path.basename(extBearingFile).toLowerCase() : '';
       const extCollidesRegistry = extBearingFile && filename && path.resolve(extBearingFile) === path.resolve(filename);
-      if (mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
+      const extBearingActive = Boolean(mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
           extBearingFile && extAllowedRoot && !extBearingFile.includes('..') && extBearingFile.endsWith('.json') &&
-          !extCollidesRegistry && extBaseName !== 'nodes.json' && extBaseName !== 'config.json') {
+          !extCollidesRegistry && extBaseName !== 'nodes.json' && extBaseName !== 'config.json');
+      externalBearingStats.enabled = extBearingActive;
+      externalBearingStats.file = extBearingActive ? extBearingFile : '';
+      if (extBearingActive) {
         const nowMs = Date.now();
         const freshBearings = [];
         for (const b of observationBundles) {
@@ -990,7 +1004,23 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
             fsMod.closeSync(fd);
           }
           fsMod.renameSync(tmpPath, extBearingFile);
+          externalBearingStats.writes += 1;
+          externalBearingStats.last_write_at = nowMs;
+          if (freshBearings.length > 0) {
+            externalBearingStats.non_empty_writes += 1;
+            externalBearingStats.rows_written += freshBearings.length;
+            externalBearingStats.last_non_empty_at = nowMs;
+            const s = freshBearings[0];
+            externalBearingStats.last_sample = {
+              node_id: s.node_id || null,
+              track_id: s.track_id || null,
+              bearing_deg_true: Number(s.bearing_deg_true),
+              uncertainty_deg: Number(s.uncertainty_deg),
+              timestamp_ms: s.timestamp_ms,
+            };
+          }
         } catch (err) {
+          externalBearingStats.write_errors += 1;
           if (process.env.VECTORWARP_DEBUG_FEDERATION) console.warn('[federation] external bearing write failed:', err?.message || err);
         }
       }
@@ -1458,6 +1488,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   };
   return {geographicFusionSnapshot: () => geographicFusion.snapshot(),
     geolocationStatisticsSummary: () => geolocationStatistics.summary(),
+    externalBearingCueStats: () => ({...externalBearingStats, last_sample: externalBearingStats.last_sample ? {...externalBearingStats.last_sample} : null}),
     flushGeolocationStatistics: () => geolocationStatistics.flush(),
     verifiedPeerFusedSnapshot, coherentMultisiteSnapshot,
     stop: () => { geolocationStatistics.flush(); stop(); }, close: () => { geolocationStatistics.flush(); stop(); }};

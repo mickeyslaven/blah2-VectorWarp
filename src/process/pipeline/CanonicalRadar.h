@@ -1128,6 +1128,15 @@ private:
   };
   int64_t lastExternalBearingMtimeNs_ = 0;
   std::vector<CachedExternalBearing> cachedExternalBearings_;
+  uint64_t cueStatsCpis_ = 0;
+  uint64_t cueStatsExtBearingsRead_ = 0;
+  uint64_t cueStatsTracks3d_ = 0;
+  uint64_t cueStatsTracks2tBearing_ = 0;
+  uint64_t cueStatsTracks2tTma_ = 0;
+  uint64_t cueStatsGates3d_ = 0;
+  uint64_t cueStatsGates2tBearing_ = 0;
+  uint64_t cueStatsGates2tTma_ = 0;
+  bool cueStatsFirstTwoTowerLogged_ = false;
   bool startupPrepared_ = false;
   bool overlapLogged_ = false;
   bool inputStarted_ = false;

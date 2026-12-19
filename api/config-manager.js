@@ -1301,7 +1301,7 @@ function validateConfig(config, baseline = null, options = {}) {
         const protectedJson = new Set(['nodes.json', 'config.json', 'package.json', 'package-lock.json', 'repository_budget.json']);
         if (typeof bf !== 'string' ||
             (bTrim.length > 0 && (!allowedRoot || bTrim.includes('..') || !bTrim.endsWith('.json') || protectedJson.has(bBase)))) {
-          errors.push({path: `${mccPrefix}.external_bearing_cue_file`, message: 'Must be empty or an absolute .json path under /tmp, /var/tmp, or /run (not a protected config/registry filename)'});
+          errors.push({path: `${mccPrefix}.external_bearing_cue_file`, message: 'Must be empty or an absolute .json path under /tmp, /var/tmp, /run, or /var/lib/vectorwarp (not a protected config/registry filename)'});
         }
       }
     }

@@ -2407,7 +2407,7 @@ try
             bf.size() < 6 || bf.compare(bf.size() - 5, 5, ".json") != 0 ||
             baseName == "nodes.json" || baseName == "config.json")
           throw std::invalid_argument(
-            "process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file must be an absolute .json path under /tmp, /var/tmp, or /run");
+            "process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file must be an absolute .json path under /tmp, /var/tmp, /run, or /var/lib/vectorwarp");
       }
     }
     if (mc.has_child("integration_depth")) {

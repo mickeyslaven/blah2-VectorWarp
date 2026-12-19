@@ -2997,6 +2997,8 @@ class MultiIlluminatorTrackFuser {
       const locCfg = this.config?.process?.multi_illuminator?.localization || {};
       const maxH = numeric(locCfg.maximumHorizontalSigmaKm) && Number(locCfg.maximumHorizontalSigmaKm) > 0 ?
         Number(locCfg.maximumHorizontalSigmaKm) : DEFAULT_GEOMETRY.maximumHorizontalSigmaKm;
+      const maxHDisp = numeric(locCfg.maximumHorizontalDisplaySigmaKm) && Number(locCfg.maximumHorizontalDisplaySigmaKm) > 0 ?
+        Number(locCfg.maximumHorizontalDisplaySigmaKm) : Math.max(maxH, DEFAULT_GEOMETRY.maximumHorizontalDisplaySigmaKm);
       const maxV = numeric(locCfg.maximumVerticalSigmaKm) && Number(locCfg.maximumVerticalSigmaKm) > 0 ?
         Number(locCfg.maximumVerticalSigmaKm) : DEFAULT_GEOMETRY.maximumVerticalSigmaKm;
       const maxCond = numeric(locCfg.maximumCondition) && Number(locCfg.maximumCondition) > 0 ?
@@ -3018,11 +3020,11 @@ class MultiIlluminatorTrackFuser {
         if (h.support >= 4 && h.active_support !== undefined && h.active_support < 3) return false;
         if (h.physically_admissible !== true || h.doppler_kinematics?.consistent === false) return false;
         if (!h.uncertainty || !finite(h.uncertainty.horizontal_sigma_km) || !finite(h.uncertainty.vertical_sigma_km)) return false;
-        if (h.uncertainty.horizontal_sigma_km > maxH) return false;
-        const h3dOk = h.uncertainty.vertical_sigma_km <= maxV &&
+        if (h.uncertainty.horizontal_sigma_km > maxHDisp) return false;
+        const h3dOk = h.uncertainty.horizontal_sigma_km <= maxH &&
+          h.uncertainty.vertical_sigma_km <= maxV &&
           (!finite(h.uncertainty.jacobian_condition) || h.uncertainty.jacobian_condition <= maxCond);
         if (!h3dOk) {
-          if (h.support < 4) return false;
           const cov = h.uncertainty.covariance_enu_km2;
           if (!Array.isArray(cov) || cov.length < 2) return false;
           const tr = cov[0][0] + cov[1][1], det = cov[0][0] * cov[1][1] - cov[0][1] * cov[1][0];
@@ -3063,10 +3065,10 @@ class MultiIlluminatorTrackFuser {
           const pred = track.point.map((v, i) => v + track.velocity[i] * dt);
           const matching = [];
           for (const h of contCandidates) {
-            const hIs3d = h.uncertainty.vertical_sigma_km <= maxV &&
+            const hIs3d = h.uncertainty.horizontal_sigma_km <= maxH &&
+              h.uncertainty.vertical_sigma_km <= maxV &&
               (!finite(h.uncertainty.jacobian_condition) || h.uncertainty.jacobian_condition <= maxCond);
             const isHorizCont = trackIsHoriz || !hIs3d;
-            if (isHorizCont && h.support < 4) continue;
             if (h.support === 3 && (track.consecutiveFadeFrames || 0) >= 6) continue;
             const hKeys = (h.contributors || []).map(c => `${c.illuminator}:${c.track_id}`);
             const shared = hKeys.filter(k => trkKeys.has(k)).length;
@@ -3105,7 +3107,7 @@ class MultiIlluminatorTrackFuser {
             });
             if (!witness) continue;
             const sigmaScale = 1 + (witness.currentMahalanobisDistance || 0);
-            const covOk = h.uncertainty.horizontal_sigma_km * sigmaScale <= maxH &&
+            const covOk = h.uncertainty.horizontal_sigma_km * sigmaScale <= (isHorizCont ? maxHDisp : maxH) &&
               (isHorizCont || h.uncertainty.vertical_sigma_km * sigmaScale <= maxV);
             if (!covOk || !witness.points.every(value => {
               const altitude = geographicPoint3d(receiver, value).altitude;
