@@ -29697,6 +29697,194 @@
           5922
         ]
       }
+    },
+    {
+      "owner": "Multichannel geolocation yield, aviation kinematics gate, multi-frame overdetermined branch resolution, and lightweight 24h geolocation statistics",
+      "purpose": "Add realistic vertical-speed and regularized Doppler kinematics filtering in solveDopplerKinematics, relaxed 4+-site acquisition with fixed-selection LM polish and Jacobian-orientation dedup in refinePoint, multi-frame overdetermined (>=4-site) branch resolution with Doppler-vs-dp/dt verification, exact Jacobian-orientation convex-basin check, and honest vertical-mirror horizontal fallback in api/multi-frame-branch-resolver.js, doubled 2-site envelope sample budget, coordinator snapshot flip-flop fix in selectFusedTrackerSnapshot, and a lightweight 24-hour fixed-bucket rolling geolocation statistics tracker in api/geolocation-statistics.js.",
+      "rejected_reuse": "Putting multi-frame branch resolution and 24-hour rolling geolocation statistics inline in multi-illuminator-track-fusion.js or evidence-statistics.js would further bloat oversized modules and couple independent statistical aggregation to single-frame geometry solving; dedicated focused companion modules keep existing files slim and bounded.",
+      "cleanup_plan": "Covered by api/multi-frame-branch-resolver.test.js, api/geolocation-statistics.test.js (both wired into npm run test:federation), api/multi-illuminator-track-fusion.test.js, api/cross-channel-fusion-regressions.test.js, api/altitude-envelope-fusion.test.js, api/federated-geographic-fusion.test.js, api/node-federation-statistics.test.js, and api/node-federation-portability.test.js.",
+      "changes": {
+        "context_characters:build-release/contracts": [
+          499536,
+          501904
+        ],
+        "context_characters:evidence-api": [
+          377829,
+          392400
+        ],
+        "context_characters:geolocation-api": [
+          350248,
+          362206
+        ],
+        "context_characters:geolocation-api/contracts": [
+          30203,
+          56353
+        ],
+        "context_characters:installation/contracts": [
+          296785,
+          299056
+        ],
+        "context_characters:operational-tools/contracts": [
+          1223394,
+          1225665
+        ],
+        "context_characters:production": [
+          12392390,
+          12449299
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          195681,
+          195778
+        ],
+        "context_characters:runtime-api": [
+          785070,
+          815450
+        ],
+        "context_characters:runtime-api/contracts": [
+          1164349,
+          1214884
+        ],
+        "context_contract:geolocation-api->api/multi-frame-branch-resolver.js": [
+          0,
+          1
+        ],
+        "context_contract:runtime-api->api/bounded-motion-feasibility.js": [
+          0,
+          1
+        ],
+        "context_contract:runtime-api->api/geolocation-statistics.js": [
+          0,
+          1
+        ],
+        "context_files:evidence-api": [
+          12,
+          13
+        ],
+        "context_files:geolocation-api/contracts": [
+          1,
+          2
+        ],
+        "context_files:production": [
+          699,
+          701
+        ],
+        "context_files:runtime-api": [
+          36,
+          37
+        ],
+        "context_files:runtime-api/contracts": [
+          41,
+          43
+        ],
+        "context_imports:geolocation-api": [
+          1,
+          2
+        ],
+        "context_imports:runtime-api": [
+          54,
+          58
+        ],
+        "context_lines:build-release/contracts": [
+          10214,
+          10251
+        ],
+        "context_lines:evidence-api": [
+          6781,
+          7150
+        ],
+        "context_lines:geolocation-api": [
+          6037,
+          6216
+        ],
+        "context_lines:geolocation-api/contracts": [
+          517,
+          1063
+        ],
+        "context_lines:installation/contracts": [
+          5012,
+          5049
+        ],
+        "context_lines:operational-tools/contracts": [
+          22281,
+          22318
+        ],
+        "context_lines:production": [
+          236787,
+          237946
+        ],
+        "context_lines:runtime-api": [
+          14711,
+          15322
+        ],
+        "context_lines:runtime-api/contracts": [
+          20464,
+          21521
+        ],
+        "context_tokens:build-release/contracts": [
+          119227,
+          119711
+        ],
+        "context_tokens:evidence-api": [
+          86692,
+          90241
+        ],
+        "context_tokens:geolocation-api": [
+          89532,
+          92332
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          7260,
+          13607
+        ],
+        "context_tokens:installation/contracts": [
+          69382,
+          69836
+        ],
+        "context_tokens:operational-tools/contracts": [
+          291860,
+          292314
+        ],
+        "context_tokens:production": [
+          3106740,
+          3120314
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          48245,
+          48275
+        ],
+        "context_tokens:runtime-api": [
+          188325,
+          195550
+        ],
+        "context_tokens:runtime-api/contracts": [
+          276193,
+          290729
+        ],
+        "files:api": [
+          95,
+          97
+        ],
+        "lines:api": [
+          38006,
+          39165
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          140364,
+          152321
+        ],
+        "oversized_bytes:api/server.js": [
+          160989,
+          163260
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          2279,
+          2458
+        ],
+        "oversized_lines:api/server.js": [
+          2863,
+          2900
+        ]
+      }
     }
   ]
 }

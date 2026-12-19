@@ -54,6 +54,7 @@ JS_FUSION_OWNERS = {
     'api/cooperative-detection-tracker.js',
     'api/altitude-envelope-fusion.js',
     'api/coherent-multisite-fuser.js',
+    'api/multi-frame-branch-resolver.js',
 }
 OFFLINE_NUMERICAL_EXPORTS = {
     'fitManifold', 'fitDetectionManifold', 'evaluateManifoldCandidate',

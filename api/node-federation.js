@@ -16,6 +16,8 @@ const {compactAssociationPass, expandFederationAssociationPassTransport} =
 const measuredCoverage = require('../html/js/measured_track_coverage');
 const {processingCapabilities} = require('../html/js/processing_capabilities');
 const {latestCaptureEvidence} = require('./processing-cycle-ledger');
+const {GeolocationStatistics} = require('./geolocation-statistics');
+const {validateFusionAgainstAdsb} = require('./multi-illuminator-track-fusion');
 
 const HTTP_AGENT = new http.Agent({keepAlive: true, maxSockets: 16, maxFreeSockets: 8,
   timeout: 5000});
@@ -139,8 +141,8 @@ function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFu
   if (hasVerifiedSingleNodeTracks(localFused) && hasOperationalTracks(localFused)) return localFused;
   if (hasVerifiedSingleNodeTracks(peerFused) && hasOperationalTracks(peerFused)) return peerFused;
   if (hasVerifiedSingleNodeTracks(localFused)) return localFused;
-  if (hasVerifiedSingleNodeTracks(peerFused)) return peerFused;
   if (fedQualified) return federated;
+  if (hasVerifiedSingleNodeTracks(peerFused)) return peerFused;
   if (federatedContributing) return federated;
   return localFused || peerFused || (federated?.available === true ? federated : null);
 }
@@ -637,7 +639,7 @@ function alignNodeStatistics(nodes) {
   }), alignmentPending};
 }
 
-function combineNodeStatistics(nodes, cooperative = null) {
+function combineNodeStatistics(nodes, cooperative = null, geolocationStats = null) {
   const radarNodes = nodes.filter(node => node?.role !== 'coordinator');
   const rawAvailable = radarNodes.filter(node => node?.available);
   const alignment = alignNodeStatistics(rawAvailable);
@@ -718,12 +720,15 @@ function combineNodeStatistics(nodes, cooperative = null) {
     cooperative_tracks: {active: cooperativeTracks.filter(track => track.state === 'COOPERATIVE_ACTIVE').length,
       coasting: cooperativeTracks.filter(track => track.state === 'COOPERATIVE_COASTING').length,
       candidates: cooperativeTracks.filter(track => track.state === 'COOPERATIVE_CANDIDATE').length},
+    ...(geolocationStats ? {multichannel_geolocation: geolocationStats} : {}),
     nodes: available.map(({passes, measured_track_basis, ...node}) => ({...node,
       channels: channels.filter(channel => channel.node === node.id), pass_count: passes.length})), channels};
 }
 
 function installNodeFederation(app, filename = defaultRegistryPath(),
-    {config = {}, onGeolocation = null} = {}) {
+    {config = {}, onGeolocation = null, getAdsbSnapshot = null, geolocationStateFile = null} = {}) {
+  const geolocationStatistics = new GeolocationStatistics({stateFile: geolocationStateFile});
+  let adsbValidationInFlight = false;
   let nodes = registry(filename);
   const hostnameIdentity = os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '').slice(0, 32);
@@ -938,6 +943,27 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       if (typeof onGeolocation === 'function' && fedGeo?.available && Array.isArray(fedGeo.tracks) && fedGeo.tracks.length) {
         onGeolocation({timestamp: fedGeo.timestamp || Date.now(), source: 'federated_3d', tracks: fedGeo.tracks});
       }
+      if (fedGeo?.available) {
+        const recordedAt = Date.now();
+        const isNewFrame = geolocationStatistics.record(fedGeo, null, recordedAt);
+        const hasActive = (fedGeo.tracks || []).some(t => t.state === 'FUSED_ACTIVE' || t.state === 'FUSED_HORIZONTAL_ACTIVE');
+        if (isNewFrame && hasActive && typeof getAdsbSnapshot === 'function' && !adsbValidationInFlight) {
+          adsbValidationInFlight = true;
+          const snapGen = generation, snapGeo = fedGeo;
+          let timer = null;
+          Promise.race([
+            Promise.resolve(getAdsbSnapshot(snapGeo.validation_timestamp ?? snapGeo.timestamp)),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); timer.unref?.(); }),
+          ]).then(truth => {
+            if (stopped || snapGen !== registryGeneration || !truth) return;
+            const adsbVal = validateFusionAgainstAdsb(snapGeo, truth);
+            geolocationStatistics.recordValidation(adsbVal, recordedAt);
+          }).catch(() => {}).finally(() => {
+            if (timer) clearTimeout(timer);
+            adsbValidationInFlight = false;
+          });
+        }
+      }
       if (localRole === 'coordinator') {
         const remotePeers = entries.filter(entry => !entry.local);
         const peerResults = (await Promise.all(remotePeers.map(async entry => {
@@ -1137,7 +1163,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
               available: false, error: error.message, channels: [], passes: []};
           }
         }));
-        return combineNodeStatistics(rows, cooperativeTracker.snapshot());
+        return combineNodeStatistics(rows, cooperativeTracker.snapshot(), geolocationStatistics.summary());
       })();
       pending = networkStatisticsPromise;
       const value = await pending;
@@ -1377,8 +1403,10 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
     };
   };
   return {geographicFusionSnapshot: () => geographicFusion.snapshot(),
+    geolocationStatisticsSummary: () => geolocationStatistics.summary(),
+    flushGeolocationStatistics: () => geolocationStatistics.flush(),
     verifiedPeerFusedSnapshot, coherentMultisiteSnapshot,
-    stop, close: stop};
+    stop: () => { geolocationStatistics.flush(); stop(); }, close: () => { geolocationStatistics.flush(); stop(); }};
 }
 module.exports = {installNodeFederation, registry, safeConfig, nodeCapabilities, nodeRole, READS,
   localNodeOrigin, probeJson, discoverLocalNode, cooperativeSources, compactNodeStatistics,

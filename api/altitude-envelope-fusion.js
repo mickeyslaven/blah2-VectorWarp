@@ -113,7 +113,7 @@ function siteObservations(group,cpi) {
 }
 
 function envelopeCandidates(groups, receiver, geometry, cohort, toGeographic, {cpiSeconds=.5,
-  pairLimit=32, candidateLimit=32, totalSampleLimit=8192, claimedKeys=null}={}) {
+  pairLimit=64, candidateLimit=64, totalSampleLimit=16384, claimedKeys=null}={}) {
   const output={position_candidates:[], envelope_computation:{pair_evaluations:0,sampled_points:0,truncated:false},
     position_candidate_semantics:{model:'two-site-range-intersection-altitude-envelope',
       unique_3d_position:false, altitude_inferred:false, operational_position:false,

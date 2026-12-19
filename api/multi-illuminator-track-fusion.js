@@ -4,6 +4,7 @@ const {geographicContext, geographicConfig} = require('./replay-geographic-sites
 const {inverse} = require('./bistatic-geolocation');
 const {envelopeCandidates, constrainWithBearing, EnvelopePersistence} = require('./altitude-envelope-fusion');
 const {boundedMotionTrajectory, continuousReachable, continuousTripleReachable, continuousSequenceFeasible} = require('./bounded-motion-feasibility');
+const {MultiFrameBranchResolver, jacobianDet3} = require('./multi-frame-branch-resolver');
 
 const C_KM_S = 299792.458;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -18,7 +19,8 @@ const DEFAULT_LIMITS = Object.freeze({measurementsPerLane: 24, pairEvaluations: 
 const statePriority = Object.freeze({CONFIRMED: 4, ACTIVE: 4, COASTING: 3, ASSOCIATED: 2});
 const DEFAULT_GEOMETRY = Object.freeze({siteSeparationKm: .1, rangeNoiseSigmaKm: .05,
   maximumCondition: 100, maximumHorizontalSigmaKm: 2, maximumVerticalSigmaKm: 2,
-  minimumAltitudeM: 0, maximumAltitudeM: 20000, maximumReceiverRangeKm: 300, maximumSpeedMps:450});
+  minimumAltitudeM: 0, maximumAltitudeM: 20000, maximumReceiverRangeKm: 300, maximumSpeedMps:450,
+  maximumVerticalSpeedMps: 75});
 const numeric = value => typeof value !== 'boolean' && value !== null && value !== '' && value !== undefined && finite(Number(value));
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const dot = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0);
@@ -482,7 +484,7 @@ function eigenvalues3(matrix) {
 }
 
 function solveDopplerKinematics(point, selected, cpiSeconds = 0.5, maximumSpeedMps = DEFAULT_GEOMETRY.maximumSpeedMps,
-    positionCovariance = null) {
+    positionCovariance = null, maximumVerticalSpeedMps = DEFAULT_GEOMETRY.maximumVerticalSpeedMps) {
   const independent = independentMeasurements(selected);
   if (independent.length < 3) return {available: false, consistent: null, residual_validated: false};
   const dopplerSigmaHz = Math.hypot(Math.max(2.0, 1.0 / Math.max(0.1, cpiSeconds)), 1.5);
@@ -563,14 +565,30 @@ function solveDopplerKinematics(point, selected, cpiSeconds = 0.5, maximumSpeedM
     chi2 += (residual / row.sigmaKmS) ** 2;
   }
   const dof = Math.max(0, rows.length - 3);
+  const vertSpeedMps = Math.abs(velocity[2]) * 1000;
+  const vertSigmaMps = Math.sqrt(Math.max(0, inv.matrix[2][2])) * 1000;
+  const minimumPlausibleVertSpeedMps = Math.max(0, vertSpeedMps - 3 * vertSigmaMps);
+  const verticalConsistent = !rawInv || minimumPlausibleVertSpeedMps <= maximumVerticalSpeedMps;
+  let regChi2 = 0;
+  for (const row of rows) {
+    const residual = dot(row.derivative, regVel) - row.rangeRateKmS;
+    regChi2 += (residual / row.sigmaKmS) ** 2;
+  }
+  const regDof = Math.max(1, rows.length - 2);
+  const regularizedConsistent = (regChi2 / regDof) <= 25.0;
   const speedConsistent = !rangeRateCeilingViolated &&
     minimumPlausibleSpeedMps <= maximumSpeedMps &&
-    minimumPlausibleHorizSpeedMps <= maximumSpeedMps;
+    minimumPlausibleHorizSpeedMps <= maximumSpeedMps &&
+    verticalConsistent &&
+    regularizedConsistent;
   const residualConsistent = dof === 0 || (chi2 / dof) <= 25.0;
   return {available: true, velocity_enu_km_s: velocity,
     horizontal_velocity_enu_km_s: [regVel[0], regVel[1]],
     speed_m_s: speedKmS * 1000, speed_sigma_m_s: speedSigmaKmS * 1000,
     horizontal_speed_m_s: horizSpeedKmS * 1000, horizontal_speed_sigma_m_s: horizSigmaKmS * 1000,
+    vertical_speed_m_s: velocity[2] * 1000, vertical_speed_sigma_m_s: vertSigmaMps,
+    minimum_plausible_vertical_speed_m_s: minimumPlausibleVertSpeedMps,
+    vertical_speed_consistent: verticalConsistent,
     minimum_plausible_speed_m_s: minimumPlausibleSpeedMps,
     minimum_plausible_horizontal_speed_m_s: minimumPlausibleHorizSpeedMps,
     range_rate_ceiling_violated: rangeRateCeilingViolated,
@@ -700,7 +718,7 @@ function profileHorizontalEnvelope(point, receiver, selected, geometry, horizont
   return {qualified: totalRadius <= geometry.maximumHorizontalSigmaKm, radiusKm: totalRadius, feasibleCount: feasiblePts.length};
 }
 
-function refinePoint(seed, lanes, acquisitionGateSigma = 3, seedMeasurements = null, cpiSeconds = .5) {
+function refinePoint(seed, lanes, acquisitionGateSigma = 3, seedMeasurements = null, cpiSeconds = .5, geometry = DEFAULT_GEOMETRY) {
   let point = [...seed];
   let lambda = 1e-6;
   const lockedBySite = seedMeasurements ? new Map(seedMeasurements.map(m => [m.transmitterSite, m])) : null;
@@ -737,29 +755,101 @@ function refinePoint(seed, lanes, acquisitionGateSigma = 3, seedMeasurements = n
     }
     return true;
   };
+  const polishFixed = (fixedSel, maxIter = 6) => {
+    let pt = [...point], lam = 1e-6;
+    for (let it = 0; it < maxIter; it += 1) {
+      const curInfo = information(pt, fixedSel);
+      if (!curInfo) return null;
+      const damped = curInfo.matrix.map((row, r) => row.map((v, c) => v + (r === c ? lam * Math.max(1e-6, Math.abs(v)) : 0)));
+      const invM = inverse3(damped);
+      if (!invM) { lam = Math.min(1e4, lam * 10); continue; }
+      let step = invM.matrix.map(row => -dot(row, curInfo.gradient));
+      if (!step.every(finite)) { lam = Math.min(1e4, lam * 10); continue; }
+      const sn = norm(step);
+      if (sn < 1e-7) break;
+      if (sn > 50) step = step.map(v => v * (50 / sn));
+      let acc = false;
+      for (let sc = 1; sc >= 1 / 64; sc /= 2) {
+        const candPt = pt.map((v, idx) => v + step[idx] * sc);
+        const tr = information(candPt, fixedSel);
+        if (tr && tr.score <= curInfo.score + 1e-12) { pt = candPt; lam = Math.max(1e-8, lam * 0.3); acc = true; break; }
+      }
+      if (!acc) { lam = Math.min(1e4, lam * 10); if (lam >= 1e4) break; }
+    }
+    const finalInfo = information(pt, fixedSel);
+    const finalInv = finalInfo && inverse3(finalInfo.matrix);
+    if (!finalInfo || !finalInv) return null;
+    const sup = independentMeasurements(fixedSel).length;
+    const dof = Math.max(0, sup - 3);
+    const infl = Math.max(1, (6 + finalInfo.score) / (6 + dof));
+    const cov = finalInv.matrix.map(row => row.map(v => v * infl));
+    return {pt, info: finalInfo, cov};
+  };
+  const maxSpd = geometry?.maximumSpeedMps ?? DEFAULT_GEOMETRY.maximumSpeedMps;
+  const maxVSpd = geometry?.maximumVerticalSpeedMps ?? DEFAULT_GEOMETRY.maximumVerticalSpeedMps;
   // Phase 1: converge on seed tuple lock first and extract reference velocity before releasing lock (Astra #9).
   if (lockedBySite) {
     if (!runLm(lockedBySite, 8)) return null;
     const lockedSel = selectMeasurements(point, lanes, acquisitionGateSigma, lockedBySite, null, cpiSeconds);
-    const seedVel = solveDopplerKinematics(point, lockedSel, cpiSeconds);
+    const seedVel = solveDopplerKinematics(point, lockedSel, cpiSeconds, maxSpd, null, maxVSpd);
     if (seedVel.available && seedVel.consistent !== false) refVel = seedVel.velocity_enu_km_s;
     lambda = 1e-6;
   }
   // Phase 2: polish unlocked with refVel guiding tie-breaks across equal-range distractors.
   if (!runLm(null, 12)) return null;
-  let selected = selectMeasurements(point, lanes, 3, null, refVel, cpiSeconds);
-  // If unlocked tie-breaking degraded Doppler consistency vs seed lock at equal range, preserve seed lock.
-  if (lockedBySite) {
-    const lockedFinal = selectMeasurements(point, lanes, 3, lockedBySite, refVel, cpiSeconds);
-    if (independentMeasurements(lockedFinal).length >= independentMeasurements(selected).length) {
-      const dkUnlocked = solveDopplerKinematics(point, selected, cpiSeconds);
-      const dkLocked = solveDopplerKinematics(point, lockedFinal, cpiSeconds);
-      if (dkLocked.available && dkLocked.consistent !== false &&
-          (!dkUnlocked.available || dkUnlocked.consistent === false)) {
-        selected = lockedFinal;
+  const tightSelected = selectMeasurements(point, lanes, 3, null, refVel, cpiSeconds);
+  let selected = tightSelected;
+  let selectionChanged = false;
+  if (acquisitionGateSigma > 3) {
+    const relaxedGate = Math.min(6, acquisitionGateSigma);
+    const rawRelaxed = selectMeasurements(point, lanes, relaxedGate, null, refVel, cpiSeconds)
+      .filter(row => row.normalized <= 3 || Math.abs(row.residualKm) <= 0.5);
+    const relaxedSup = independentMeasurements(rawRelaxed).length;
+    const tightSup = independentMeasurements(tightSelected).length;
+    if (relaxedSup > tightSup && relaxedSup >= 4) {
+      const polished = polishFixed(rawRelaxed, 6);
+      const rDof = Math.max(1, relaxedSup - 3);
+      if (polished && (polished.info.score / rDof) <= 36) {
+        const rDk = solveDopplerKinematics(polished.pt, rawRelaxed, cpiSeconds, maxSpd, polished.cov, maxVSpd);
+        if (rDk.consistent !== false) {
+          selected = rawRelaxed;
+          point = polished.pt;
+          selectionChanged = true;
+        }
       }
     }
   }
+  // If unlocked tie-breaking degraded Doppler consistency vs seed lock at equal range, preserve seed lock.
+  if (lockedBySite) {
+    const lockGate = selected === tightSelected ? 3 : Math.min(6, acquisitionGateSigma);
+    const lockedFinal = selectMeasurements(point, lanes, lockGate, lockedBySite, refVel, cpiSeconds)
+      .filter(row => row.normalized <= 3 || Math.abs(row.residualKm) <= 0.5);
+    const lockedSup = independentMeasurements(lockedFinal).length;
+    if (lockedSup >= independentMeasurements(selected).length) {
+      const polU = polishFixed(selected, 4);
+      const polL = polishFixed(lockedFinal, 6);
+      const lDof = Math.max(1, lockedSup - 3);
+      const lockScoreOk = lockGate <= 3 || (polL && (polL.info.score / lDof) <= 36);
+      if (polL && lockScoreOk) {
+        const dkUnlocked = solveDopplerKinematics(polU ? polU.pt : point, selected, cpiSeconds, maxSpd, polU?.cov ?? null, maxVSpd);
+        const dkLocked = solveDopplerKinematics(polL.pt, lockedFinal, cpiSeconds, maxSpd, polL.cov, maxVSpd);
+        if (dkLocked.available && dkLocked.consistent !== false &&
+            (!dkUnlocked.available || dkUnlocked.consistent === false)) {
+          selected = lockedFinal;
+          point = polL.pt;
+          selectionChanged = true;
+        }
+      }
+    }
+  }
+  if (!selectionChanged && selected.length >= 3) {
+    const pol = polishFixed(selected, 4);
+    if (pol) point = pol.pt;
+  }
+  selected = selected.map(row => {
+    const residualKm = excessPath3d(point, row.measurement.transmitter) - row.measurement.excessKm;
+    return {...row, residualKm, normalized: Math.abs(residualKm) / row.measurement.sigmaKm};
+  });
   const support = independentMeasurements(selected).length;
   if (support < 3) return null;
   const info = information(point, selected), inv = info && inverse3(info.matrix);
@@ -882,7 +972,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
             let seedConvergedAll = false;
             for (const acquisitionGateSigma of [3, 12]) {
               if (acquisitionGateSigma === 12 && seedConvergedAll) continue;
-              const refined = refinePoint(seed, groups, acquisitionGateSigma, seedTuple, cpiSeconds);
+              const refined = refinePoint(seed, groups, acquisitionGateSigma, seedTuple, cpiSeconds, geometry);
             if (!refined) continue;
             const {point, selected, info, uncertainty} = refined;
             const geographic = geographicPoint3d(receiver, point);
@@ -911,7 +1001,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
             const mayBeAdmissible = geographic.altitude + altitudeMarginM >= geometry.minimumAltitudeM &&
               geographic.altitude - altitudeMarginM <= geometry.maximumAltitudeM && norm(point) - rangeMarginKm <= geometry.maximumReceiverRangeKm;
             const dopplerKinematics = solveDopplerKinematics(point, selected, cpiSeconds, geometry.maximumSpeedMps,
-              uncertainty.covariance_enu_km2);
+              uncertainty.covariance_enu_km2, geometry.maximumVerticalSpeedMps);
             const reasons = [];
             if (!admissible) reasons.push('outside-aircraft-envelope');
             if (!bounded) reasons.push('ill-conditioned-or-unbounded-uncertainty');
@@ -937,7 +1027,10 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                 const dV = Math.abs(diff[2]);
                 const sigH = Math.max(1e-3, Math.min(existing.uncertainty?.horizontal_sigma_km || 0.05, uncertainty.horizontal_sigma_km));
                 const sigV = Math.max(1e-3, Math.min(existing.uncertainty?.vertical_sigma_km || 0.05, uncertainty.vertical_sigma_km));
-                return dH <= 0.1 * sigH && dV <= 0.1 * sigV;
+                if (!(dH <= 0.1 * sigH && dV <= 0.1 * sigV)) return false;
+                const detA = jacobianDet3([existing.local_east_km, existing.local_north_km, existing.local_up_km], existing.contributors);
+                const detB = jacobianDet3(point, contributors);
+                return !(finite(detA) && finite(detB) && Math.abs(detA) > 1e-6 && Math.abs(detB) > 1e-6 && Math.sign(detA) !== Math.sign(detB));
               });
               if (!duplicate) {
                 const isActiveCand = mayBeAdmissible && dopplerKinematics.consistent !== false;
@@ -1121,8 +1214,8 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
   const claimedKeys = new Set(hypotheses.filter(h => h.resolved || h.horizontal_qualified)
     .flatMap(h => h.contributors.map(c => `${c.illuminator}:${c.track_id}`)));
   const envelopes = envelopeCandidates(groups, receiver, geometry, cohort, geographicPoint3d,
-    {cpiSeconds, pairLimit: Math.min(32, limits.pairEvaluations), candidateLimit: Math.min(32, limits.hypotheses),
-      claimedKeys});
+    {cpiSeconds, pairLimit: Math.min(64, limits.pairEvaluations), candidateLimit: Math.min(64, limits.hypotheses),
+      totalSampleLimit: 16384, claimedKeys});
   if (truncated) {
     envelopes.envelope_computation.truncated = true;
     for (const candidate of envelopes.position_candidates)
@@ -1589,6 +1682,11 @@ class MultiIlluminatorTrackFuser {
     this.envelopePersistence = new EnvelopePersistence({required:this.m,maxSpeedKmS:this.maxSpeedKmS,
       maxAccelerationKmS2:this.maxAccelerationKmS2,maximumGapSeconds:this.maximumCoastSeconds,
       cpiSeconds:Number(config?.process?.data?.cpi)||.5});
+    const cfgVertSpeed = config?.process?.multi_illuminator?.localization?.maximumVerticalSpeedMps;
+    const resolvedVertSpeed = numeric(cfgVertSpeed) && Number(cfgVertSpeed) > 0 ? Number(cfgVertSpeed) : DEFAULT_GEOMETRY.maximumVerticalSpeedMps;
+    this.branchResolver = new MultiFrameBranchResolver({maxSpeedKmS: this.maxSpeedKmS,
+      maxAccelerationKmS2: this.maxAccelerationKmS2, maxVerticalSpeedMps: resolvedVertSpeed,
+      requiredHits: this.m, windowSize: this.n, maximumCoastSeconds: this.maximumCoastSeconds});
   }
   updateConfig(config) {
     const prevGeo = geographicContext(this.config);
@@ -1660,12 +1758,16 @@ class MultiIlluminatorTrackFuser {
       this.envelopePersistence = new EnvelopePersistence({required: this.m, maxSpeedKmS: this.maxSpeedKmS,
         maxAccelerationKmS2: this.maxAccelerationKmS2, maximumGapSeconds: this.maximumCoastSeconds,
         cpiSeconds: nextCpi});
+      const cfgVertSpeed = config?.process?.multi_illuminator?.localization?.maximumVerticalSpeedMps;
+      const nextVertSpeed = numeric(cfgVertSpeed) && Number(cfgVertSpeed) > 0 ? Number(cfgVertSpeed) : DEFAULT_GEOMETRY.maximumVerticalSpeedMps;
+      this.branchResolver.configure({maxSpeedKmS: this.maxSpeedKmS, maxAccelerationKmS2: this.maxAccelerationKmS2,
+        maxVerticalSpeedMps: nextVertSpeed, requiredHits: this.m, windowSize: this.n, maximumCoastSeconds: this.maximumCoastSeconds});
       this.reset();
       this.geographicIdentity = JSON.stringify(nextGeo);
     }
   }
   reset() {
-    this.tracks.clear(); this.nextId = 1; this.lastKey = null; this.lastResult = null;
+    this.tracks.clear(); this.branchResolver?.reset(); this.nextId = 1; this.lastKey = null; this.lastResult = null;
     this.seenEpochs.clear(); this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear();
     this.lastCaptureEnd = null;
     this.lastReceiptAt = null; this.crossFrequencySupport.reset(); this.envelopePersistence.reset();
@@ -1786,7 +1888,7 @@ class MultiIlluminatorTrackFuser {
     if (this.lastResult && prevEpochKey !== currEpochKey) {
       if (this.seenEpochs.has(currEpochKey))
         return this.unavailable('Previously consumed capture epoch was replayed.');
-      this.tracks.clear(); this.lastResult = null;
+      this.tracks.clear(); this.branchResolver?.reset(); this.lastResult = null;
       this.envelopePersistence.reset();
       this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear(); this.lastCaptureEnd = null;
     }
@@ -1925,7 +2027,7 @@ class MultiIlluminatorTrackFuser {
       if (advancingSites.size >= requiredSites && (track.slidingOnlyCount || 0) < 8) return 'sliding';
       return 'duplicate';
     };
-    const recordSequences = (track, hypothesis, {credit = true} = {}) => {
+    const recordSequences = (track, hypothesis, {credit = true, skipGlobal = false} = {}) => {
       if (!track.observedSequences) track.observedSequences = new Map();
       if (!track.creditedSequences) track.creditedSequences = new Map();
       for (const c of hypothesis.contributors || []) {
@@ -1934,7 +2036,11 @@ class MultiIlluminatorTrackFuser {
         const measKey = `${c.illuminator}:${c.track_id}`;
         for (const sq of seqs) {
           ledgerAddEntry(track.observedSequences, c.illuminator, sq, 128, 256);
-          ledgerAddEntry(this.observedSupportSeqs, measKey, sq, 256, 1024);
+          if (!skipGlobal) ledgerAddEntry(this.observedSupportSeqs, measKey, sq, 256, 1024);
+          else {
+            if (!track.observedGlobalSequences) track.observedGlobalSequences = new Map();
+            ledgerAddEntry(track.observedGlobalSequences, measKey, sq, 128, 256);
+          }
           if (credit) ledgerAddEntry(track.creditedSequences, c.illuminator, sq, 128, 256);
         }
       }
@@ -2049,7 +2155,47 @@ class MultiIlluminatorTrackFuser {
       const minExpectedKm = Math.max(0, (dHorizSpeedKmS - 3 * dSigKmS) * spanS - .5 * this.maxAccelerationKmS2 * spanS * spanS);
       return obsProj + 3 * posSig >= minExpectedKm * 0.5 || minExpectedKm <= 0.5;
     };
-    const promotable = hypotheses.filter(item => item.resolved || item.horizontal_qualified === true);
+    const cfgGeomPre = this.config?.process?.multi_illuminator?.localization || {};
+    const preMaxH = numeric(cfgGeomPre.maximumHorizontalSigmaKm) && Number(cfgGeomPre.maximumHorizontalSigmaKm) > 0 ? Number(cfgGeomPre.maximumHorizontalSigmaKm) : DEFAULT_GEOMETRY.maximumHorizontalSigmaKm;
+    const preMaxV = numeric(cfgGeomPre.maximumVerticalSigmaKm) && Number(cfgGeomPre.maximumVerticalSigmaKm) > 0 ? Number(cfgGeomPre.maximumVerticalSigmaKm) : DEFAULT_GEOMETRY.maximumVerticalSigmaKm;
+    const preMinAltM = numeric(cfgGeomPre.minimumAltitudeM) ? Number(cfgGeomPre.minimumAltitudeM) : DEFAULT_GEOMETRY.minimumAltitudeM;
+    const isAllConsumedGlobally = hyp => {
+      const explicit = (hyp.contributors || []).map(c => ({key: `${c.illuminator}:${c.track_id}`, seqs: extractSupportSeqs(c)})).filter(x => x.seqs);
+      if (explicit.some(x => x.seqs.invalid === true)) return true;
+      return explicit.length > 0 && explicit.every(x => x.seqs.every(sq => ledgerHasEntry(this.observedSupportSeqs, x.key, sq)));
+    };
+    const {promotedHypotheses: branchPromoted, branchMetaByIndex} = this.branchResolver.resolveFrame({
+      hypotheses, timestamp, truncated: result.computation?.truncated === true,
+      lineageVerified: result.capture_epoch_verified === true || (result.evidence_lineage_verified === true && result.alignment_qualified === true),
+      maxHorizSigKm: preMaxH, maxVertSigKm: preMaxV, minimumAltitudeM: preMinAltM, activeTracks: [...this.tracks.values()],
+      classifyEvidence, recordLocalSequences: (tr, hyp, opts) => recordSequences(tr, hyp, {...opts, skipGlobal: true}),
+      isAllConsumedGlobally, observation,
+      isContinuationKinematicallyConsistent: (bt, h, hPos) => dopplerConsistentWithHistory(bt, hPos, h, timestamp, false),
+    });
+    const promotableByIndex = new Map();
+    for (const item of hypotheses) {
+      if (item.resolved || item.horizontal_qualified === true) promotableByIndex.set(item.index, item);
+    }
+    for (const item of branchPromoted) {
+      const meta = branchMetaByIndex.get(item.index);
+      if (meta?.horizontal_only) {
+        item.horizontal_qualified = true;
+        item.localization_mode = 'horizontal-only';
+        item.altitude_resolved = false;
+        const spread = meta.mirror_horizontal_spread_km || 0;
+        if (spread > 0 && item.uncertainty?.covariance_enu_km2) {
+          const s2 = spread * spread;
+          item.uncertainty = {
+            ...item.uncertainty,
+            covariance_enu_km2: item.uncertainty.covariance_enu_km2.map((row, r) =>
+              row.map((v, c) => v + (r === c && r < 2 ? s2 : 0))),
+            horizontal_sigma_km: Math.hypot(item.uncertainty.horizontal_sigma_km || 0, spread),
+          };
+        }
+      }
+      promotableByIndex.set(item.index, item);
+    }
+    const promotable = [...promotableByIndex.values()];
     const cfgGeom = this.config?.process?.multi_illuminator?.localization || {};
     const maxHorizSigKm = numeric(cfgGeom.maximumHorizontalSigmaKm) && Number(cfgGeom.maximumHorizontalSigmaKm) > 0 ?
       Number(cfgGeom.maximumHorizontalSigmaKm) : DEFAULT_GEOMETRY.maximumHorizontalSigmaKm;
@@ -2169,6 +2315,8 @@ class MultiIlluminatorTrackFuser {
         recordSequences(pair.track, pair.hypothesis, {credit: false});
       }
       pair.track.hypothesis = pair.hypothesis;
+      const brMeta = branchMetaByIndex.get(pair.hypothesis.index);
+      if (brMeta) pair.track.branchResolution = {method: brMeta.method, independent_hits: brMeta.independent_hits, doppler_verified_steps: brMeta.doppler_verified_steps, mean_doppler_discrepancy_sigma: brMeta.mean_doppler_discrepancy_sigma, overdetermined_tight: brMeta.overdetermined_tight};
       pair.track.motionHistory = pair.history.map((item, index) => ({...item,
         point: pair.witness ? pair.witness.points[index] : (item.point ?? item.center)}));
       if (pair.track.motionHistory.length > 8) {
@@ -2197,12 +2345,42 @@ class MultiIlluminatorTrackFuser {
       if (birthExplicit.length && birthExplicit.every(x =>
         x.seqs.every(sq => ledgerHasEntry(this.observedSupportSeqs, x.key, sq))
       )) continue;
+      usedHypotheses.add(hypothesis.index);
       const id = `F${String(this.nextId++).padStart(4, '0')}`;
+      const brMeta = branchMetaByIndex.get(hypothesis.index);
+      const hitsWindow = brMeta?.hits_window?.length ? brMeta.hits_window.slice(-this.n) : [true];
       const newTrack = {id, point: [hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km],
-        velocity: [0, 0, 0], velocityKnown: false, velocityIntervalSeconds: null,
-        timestamp, hits: [true], misses: 0,
-        confirmed: false, hypothesis, motionHistory: [observation(hypothesis)],
-        lineageEpoch: result.capture_epoch, observedSequences: new Map(), creditedSequences: new Map(), slidingOnlyCount: 0};
+        velocity: brMeta?.velocity ? [...brMeta.velocity] : [0, 0, 0],
+        velocityKnown: Boolean(brMeta?.velocity_known),
+        velocityIntervalSeconds: brMeta?.velocity_interval_seconds ?? null,
+        timestamp, hits: hitsWindow, misses: 0,
+        confirmed: Boolean(brMeta && hitsWindow.filter(Boolean).length >= this.m), hypothesis,
+        motionHistory: brMeta?.motion_history?.length ? brMeta.motion_history.map(m => ({...m})) : [observation(hypothesis)],
+        motionAssociation: brMeta?.motion_association ?? null,
+        branchResolution: brMeta ? {method: brMeta.method, independent_hits: brMeta.independent_hits, doppler_verified_steps: brMeta.doppler_verified_steps, mean_doppler_discrepancy_sigma: brMeta.mean_doppler_discrepancy_sigma, overdetermined_tight: brMeta.overdetermined_tight} : null,
+        lineageEpoch: result.capture_epoch,
+        observedSequences: brMeta?.observed_sequences ? new Map([...brMeta.observed_sequences].map(([k, v]) => [k, {set: new Set(v.set), floor: v.floor, opaque: new Set(v.opaque)}])) : new Map(),
+        creditedSequences: brMeta?.credited_sequences ? new Map([...brMeta.credited_sequences].map(([k, v]) => [k, {set: new Set(v.set), floor: v.floor, opaque: new Set(v.opaque)}])) : new Map(), slidingOnlyCount: 0};
+      if (brMeta?.observed_global_sequences) {
+        for (const [fullKey, rec] of brMeta.observed_global_sequences) {
+          let dst = this.observedSupportSeqs.get(fullKey);
+          if (!dst) {
+            dst = {set: new Set(), floor: null, opaque: new Set()};
+            this.observedSupportSeqs.set(fullKey, dst);
+            while (this.observedSupportSeqs.size > 1024) this.observedSupportSeqs.delete(this.observedSupportSeqs.keys().next().value);
+          }
+          if (rec.floor !== null && (dst.floor === null || rec.floor > dst.floor)) dst.floor = rec.floor;
+          for (const sq of rec.set) if (dst.floor === null || sq > dst.floor) dst.set.add(sq);
+          while (dst.set.size > 256) {
+            let minVal = null;
+            for (const val of dst.set) if (minVal === null || val < minVal) minVal = val;
+            dst.set.delete(minVal);
+            if (dst.floor === null || minVal > dst.floor) dst.floor = minVal;
+          }
+          for (const op of rec.opaque) dst.opaque.add(op);
+          while (dst.opaque.size > 256) dst.opaque.delete(dst.opaque.values().next().value);
+        }
+      }
       recordSequences(newTrack, hypothesis, {credit: true});
       this.tracks.set(id, newTrack);
     }
@@ -2246,6 +2424,7 @@ class MultiIlluminatorTrackFuser {
         velocity_east_km_s: effVel[0], velocity_north_km_s: effVel[1], velocity_up_km_s: isHoriz ? null : effVel[2],
         speed_m_s: effSpeedKmS * 1000,
         motion_association: track.motionAssociation ?? null,
+        ...(track.branchResolution ? {branch_resolution: track.branchResolution} : {}),
         state,
         supporting_frames: track.hits.filter(Boolean).length,
         required_supporting_frames: this.m, misses: track.misses,
