@@ -182,3 +182,30 @@ test('GeolocationStatistics tracks receiver range, channel counts, coast recover
   assert.equal(s.adsb_validation.by_sites['5'].matched, 1);
   assert.equal(s.adsb_validation.by_sites['5'].mean_horizontal_error_km, 0.22);
 });
+
+test("GeolocationStatistics handles same-epoch track-key recycling and ignores 0-active-frame coast remnants", () => {
+  const stats = new GeolocationStatistics();
+  const t0 = Date.UTC(2026, 7, 1, 14, 0, 0);
+  // Track F0001 runs active for 3 frames then fuser resets within same epoch and reuses F0001 as candidate
+  for (let i = 0; i < 3; i += 1) {
+    stats.record({
+      available: true, key: `r-${i}`, timestamp: t0 + i * 500,
+      tracks: [{id: "F0001", track_key: "e1:F0001", state: "FUSED_ACTIVE", support: 4, local_east_km: 3, local_north_km: 4, contributors: []}],
+    }, null, t0 + i * 500);
+  }
+  // Same track_key reappears as FUSED_CANDIDATE after fuser reset + a coast-only remnant F0099 appears
+  stats.record({
+    available: true, key: "r-reset", timestamp: t0 + 5000,
+    tracks: [
+      {id: "F0001", track_key: "e1:F0001", state: "FUSED_CANDIDATE", support: 4, contributors: []},
+      {id: "F0099", track_key: "e1:F0099", state: "FUSED_COASTING", support: 4, contributors: []},
+    ],
+  }, null, t0 + 5000);
+  // Both disappear next frame
+  stats.record({available: true, key: "r-end", timestamp: t0 + 5500, tracks: []}, null, t0 + 5500);
+  const s = stats.summary(t0 + 5500);
+  assert.equal(s.continuity.completed_tracks, 1, "Only the original active F0001 should count as completed (not 0-active-frame coast remnant F0099)");
+  assert.equal(s.continuity.candidates_started, 1);
+  assert.equal(s.continuity.candidates_dropped, 1);
+  assert.equal(s.continuity.max_duration_seconds, 1);
+});

@@ -177,7 +177,7 @@ class GeolocationStatistics {
   }
 
   _finalizeTrack(b, entry) {
-    if (entry.confirmed) {
+    if (entry.confirmed && entry.activeFrames > 0) {
       b.completed_tracks += 1;
       b.completed_active_frames_sum += entry.activeFrames;
       if (entry.activeFrames <= 2) b.short_lived_tracks_le2 += 1;
@@ -224,6 +224,12 @@ class GeolocationStatistics {
       if (key) {
         presentKeys.add(key);
         let live = this.liveTracks.get(key);
+        if (live && live.confirmed && isCand) {
+          this._finalizeTrack(b, live);
+          this.liveTracks.delete(key);
+          this.seenConfirmedTrackKeys.delete(key);
+          live = null;
+        }
         if (!live) {
           live = {
             lastState: st,

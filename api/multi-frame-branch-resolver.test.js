@@ -416,3 +416,209 @@ test('Adversarial #5: opposite-direction co-located RVSM crossing aircraft is NO
   assert.equal(out.promotedHypotheses.length, 0,
     'Opposite-direction co-located RVSM aircraft must still block single-branch promotion');
 });
+
+test('Confirmed 4-site 3D track continues FUSED_ACTIVE across single-channel fade on unique 3-site match without birthing 3-site tracks', () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  let last = null;
+  for (let k = 0; k < 7; k += 1) {
+    const ts = 70000 + k * 500;
+    const p = [5.0 + 0.19 * (k * 0.5), 4.0 - 0.03 * (k * 0.5), 11.2];
+    const v = [0.19, -0.03, 0.0];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v);
+      const list = [];
+      // After frame 3 (once confirmed on 4 sites), channel 3 fades completely for frames 4..6!
+      if (k <= 3 || idx !== 3) {
+        list.push({id: `C${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS});
+      }
+      // Persistent clutter on channel 0 creates competing 3-site branches so h3 is NOT single-frame resolved!
+      if (idx === 0) {
+        list.push({id: 'C0_CLUT', excessKm: obs.excessKm + 0.6, rangeRateKmS: -0.18});
+      }
+      return mkFrame(def, k, ts, list, true);
+    });
+    last = fuser.update(frames);
+    if (k === 3) {
+      assert.ok((last.tracks || []).some(t => t.state === 'FUSED_ACTIVE' && t.support === 4),
+        'Track must confirm on 4 sites by frame 3');
+    }
+    if (k >= 4) {
+      const act = (last.tracks || []).filter(t => t.state === 'FUSED_ACTIVE');
+      assert.equal(act.length, 1, `Frame ${k} must remain FUSED_ACTIVE across channel-3 fade`);
+      assert.equal(act[0].support, 3, `Frame ${k} should continue on the 3 remaining active sites`);
+      assert.equal(act[0].motion_association?.method, 'confirmed-3site-fade-continuation');
+      assert.ok(Math.abs(act[0].altitude - 11550) < 500);
+    }
+  }
+  // Verify unconfirmed 3-site tracks with competing branches STILL never birth a track!
+  const fuser3 = new MultiIlluminatorTrackFuser(cfg);
+  let last3 = null;
+  for (let k = 0; k < 6; k += 1) {
+    const ts = 90000 + k * 500;
+    const p = [5.0 + 0.19 * (k * 0.5), 4.0, 11.2];
+    const v = [0.19, 0, 0];
+    const frames = FOUR_TX.slice(0, 3).map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v);
+      const list = [{id: `U${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS}];
+      if (idx === 0) list.push({id: 'U0_CLUT', excessKm: obs.excessKm + 0.6, rangeRateKmS: obs.rangeRateKmS});
+      return mkFrame(def, k, ts, list, true);
+    });
+    last3 = fuser3.update(frames);
+  }
+  assert.equal((last3?.tracks || []).filter(t => t.state === 'FUSED_ACTIVE').length, 0,
+    '3-site continuation must NEVER birth a brand-new track from ambiguous 3-site branches');
+});
+
+test("Adversarial Continuation #2: 3-site fade continuation caps at 6 consecutive frames and refuses clutter contributor drift", () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  let activeFadeCount = 0;
+  let coastedAfterCap = false;
+  for (let k = 0; k < 14; k += 1) {
+    const ts = 110000 + k * 500;
+    const p = [5.0 + 0.19 * (k * 0.5), 4.0 - 0.03 * (k * 0.5), 11.2];
+    const v = [0.19, -0.03, 0.0];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v);
+      const list = [];
+      if (k <= 3 || idx !== 3) list.push({id: `F${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS});
+      if (idx === 0) list.push({id: "F0_CLUT", excessKm: obs.excessKm + 0.6, rangeRateKmS: k <= 3 ? -0.18 : obs.rangeRateKmS});
+      return mkFrame(def, k, ts, list, true);
+    });
+    const out = fuser.update(frames);
+    if (k >= 4) {
+      const tr = (out.tracks || []).find(t => t.id === "F0001");
+      if (tr && tr.state === "FUSED_ACTIVE" && tr.motion_association?.method === "confirmed-3site-fade-continuation") {
+        activeFadeCount += 1;
+      } else if (tr && tr.state === "FUSED_COASTING") {
+        coastedAfterCap = true;
+      }
+    }
+  }
+  assert.equal(activeFadeCount, 6, "3-site fade continuation must cap at exactly 6 consecutive frames");
+  assert.ok(coastedAfterCap, "Track must transition to coasting once 3-site fade cap is reached");
+});
+
+test("Adversarial Continuation #1: fading confirmed track never steals contributor claimed by another active track", () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  const vA = [0.19, -0.03, 0.0];
+  const vB = [-0.15, 0.12, 0.0];
+  for (let k = 0; k < 6; k += 1) {
+    const ts = 150000 + k * 500;
+    const pA = [5.0 + vA[0] * (k * 0.5), 4.0 + vA[1] * (k * 0.5), 11.2];
+    const pB = [-6.0 + vB[0] * (k * 0.5), 7.5 + vB[1] * (k * 0.5), 9.5];
+    const frames = FOUR_TX.map((def, idx) => {
+      const oA = obsAt(def.transmitter, pA, vA);
+      const oB = obsAt(def.transmitter, pB, vB);
+      const list = [{id: `TB${idx}`, excessKm: oB.excessKm, rangeRateKmS: oB.rangeRateKmS}];
+      if (k <= 3 || idx < 2) list.push({id: `TA${idx}`, excessKm: oA.excessKm, rangeRateKmS: oA.rangeRateKmS});
+      return mkFrame(def, k, ts, list, true);
+    });
+    const out = fuser.update(frames);
+    const active = (out.tracks || []).filter(t => t.state === "FUSED_ACTIVE");
+    const seen = new Set();
+    for (const tr of active) {
+      for (const c of (tr.contributors || [])) {
+        const key = `${c.illuminator}:${c.track_id}`;
+        assert.ok(!seen.has(key), `Active tracks must never share contributor ${key} on frame ${k}`);
+        seen.add(key);
+      }
+    }
+  }
+});
+
+test("Low-altitude VDOP-only 4-site aircraft promotes honestly as FUSED_HORIZONTAL_ACTIVE without claiming 3D altitude", () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  const vel = [0.14, -0.05, 0.0];
+  let horizActiveCount = 0;
+  let claimed3d = false;
+  for (let k = 0; k < 7; k += 1) {
+    const ts = 210000 + k * 500;
+    // Low-altitude aircraft (~650 m ASL, ~0.30 km above RX) creates large vertical VDOP (sigV > 2 km, cond > 100)
+    // while keeping tight 2D horizontal geometry (sigH < 0.6 km, hCond < 15).
+    const pt = [15.0 + vel[0] * (k * 0.5), 8.0 + vel[1] * (k * 0.5), 0.55];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, pt, vel);
+      const list = [{id: `L${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS}];
+      if (idx === 0) list.push({id: "L0_CLUT", excessKm: obs.excessKm + 0.7, rangeRateKmS: -0.15});
+      return mkFrame(def, k, ts, list, true);
+    });
+    const out = fuser.update(frames);
+    for (const tr of (out.tracks || [])) {
+      if (tr.state === "FUSED_HORIZONTAL_ACTIVE") {
+        horizActiveCount += 1;
+        assert.equal(tr.altitude_resolved, false, "VDOP-only horizontal track must not claim resolved altitude");
+        assert.equal(tr.altitude, null, "VDOP-only horizontal track must publish null altitude");
+        const errH = Math.hypot(tr.local_east_km - pt[0], tr.local_north_km - pt[1]);
+        assert.ok(errH < 0.5, `Horizontal position error ${errH.toFixed(3)} km must stay tight`);
+      } else if (tr.state === "FUSED_ACTIVE") {
+        claimed3d = true;
+      }
+    }
+  }
+  assert.ok(horizActiveCount >= 2, `Expected >= 2 FUSED_HORIZONTAL_ACTIVE frames on low-altitude 4-site aircraft, got ${horizActiveCount}`);
+  assert.equal(claimed3d, false, "Low-altitude high-VDOP aircraft must not falsely publish FUSED_ACTIVE 3D");
+});
+
+test("Poor-fit 4-site cross-term (>16/dof) backed only by a stale missed branch track cannot veto a tight 4-site aircraft", () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  const vel = [0.16, -0.07, 0.0];
+  let promotedActive = false;
+  for (let k = 0; k < 6; k += 1) {
+    const ts = 260000 + k * 500;
+    const pt = [6.0 + vel[0] * (k * 0.5), 4.0 + vel[1] * (k * 0.5), 8.5];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, pt, vel);
+      const list = [{id: `J${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS}];
+      // On channel 3, add a rival track that sits at ~0.08 km offset on frames 0..1 (forming a branch track)
+      // then drifts to +0.35 km (~25+ normalized_range_score) on frames 2..5 so the rival branch track misses!
+      if (idx === 3) {
+        const offset = k <= 1 ? 0.08 : 0.35;
+        list.push({id: "J3_RIVAL", excessKm: obs.excessKm + offset, rangeRateKmS: obs.rangeRateKmS});
+      }
+      return mkFrame(def, k, ts, list, true);
+    });
+    const out = fuser.update(frames);
+    if ((out.tracks || []).some(t => t.state === "FUSED_ACTIVE" && t.support === 4)) promotedActive = true;
+  }
+  assert.ok(promotedActive, "Tight 4-site aircraft must promote when rival degrades to poor-fit cross-term");
+});

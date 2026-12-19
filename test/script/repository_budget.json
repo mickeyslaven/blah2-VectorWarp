@@ -29894,87 +29894,87 @@
       "changes": {
         "context_characters:evidence-api": [
           392400,
-          402482
+          402719
         ],
         "context_characters:geolocation-api": [
           362206,
-          374731
+          388920
         ],
         "context_characters:geolocation-api/contracts": [
           56353,
-          63516
+          67495
         ],
         "context_characters:production": [
           12449299,
-          12479069
+          12497474
         ],
         "context_characters:runtime-api": [
           815450,
-          822613
+          826592
         ],
         "context_characters:runtime-api/contracts": [
           1214884,
-          1237491
+          1251917
         ],
         "context_lines:evidence-api": [
           7150,
-          7378
+          7384
         ],
         "context_lines:geolocation-api": [
           6216,
-          6437
+          6648
         ],
         "context_lines:geolocation-api/contracts": [
           1063,
-          1177
+          1238
         ],
         "context_lines:production": [
           237946,
-          238509
+          238787
         ],
         "context_lines:runtime-api": [
           15322,
-          15436
+          15497
         ],
         "context_lines:runtime-api/contracts": [
           21521,
-          21970
+          22187
         ],
         "context_tokens:evidence-api": [
           90241,
-          92459
+          92511
         ],
         "context_tokens:geolocation-api": [
           92332,
-          95211
+          98479
         ],
         "context_tokens:geolocation-api/contracts": [
           13607,
-          15331
+          16281
         ],
         "context_tokens:production": [
           3120314,
-          3127135
+          3131405
         ],
         "context_tokens:runtime-api": [
           195550,
-          197274
+          198224
         ],
         "context_tokens:runtime-api/contracts": [
           290729,
-          295826
+          299146
         ],
         "lines:api": [
           39165,
-          39728
+          40006
         ],
         "oversized_bytes:api/multi-illuminator-track-fusion.js": [
           152321,
-          158689
+          172878
         ],
         "oversized_lines:api/multi-illuminator-track-fusion.js": [
           2458,
-          2560
+          2771
         ]
       }
     }

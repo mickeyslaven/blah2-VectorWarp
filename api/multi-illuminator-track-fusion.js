@@ -4,7 +4,7 @@ const {geographicContext, geographicConfig} = require('./replay-geographic-sites
 const {inverse} = require('./bistatic-geolocation');
 const {envelopeCandidates, constrainWithBearing, EnvelopePersistence} = require('./altitude-envelope-fusion');
 const {boundedMotionTrajectory, continuousReachable, continuousTripleReachable, continuousSequenceFeasible} = require('./bounded-motion-feasibility');
-const {MultiFrameBranchResolver, jacobianDet3, sameOrientationConvexBasin} = require('./multi-frame-branch-resolver');
+const {MultiFrameBranchResolver, jacobianDet3, sameOrientationConvexBasin, dopplerVelocityStepCheck} = require('./multi-frame-branch-resolver');
 
 const C_KM_S = 299792.458;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -512,7 +512,7 @@ function solveDopplerKinematics(point, selected, cpiSeconds = 0.5, maximumSpeedM
     positionCovariance = null, maximumVerticalSpeedMps = DEFAULT_GEOMETRY.maximumVerticalSpeedMps) {
   const independent = independentMeasurements(selected);
   if (independent.length < 3) return {available: false, consistent: null, residual_validated: false};
-  const dopplerSigmaHz = Math.hypot(Math.max(2.0, 1.0 / Math.max(0.1, cpiSeconds)), 1.5);
+  const dopplerSigmaHz = Math.hypot(Math.max(2.0, 1.0 / Math.max(0.1, cpiSeconds)), 2.5);
   const maxSpeedKmS = maximumSpeedMps / 1000;
   const geomRows = [];
   let rangeRateCeilingViolated = false;
@@ -2254,6 +2254,7 @@ class MultiIlluminatorTrackFuser {
     const cfgGeomPre = this.config?.process?.multi_illuminator?.localization || {};
     const preMaxH = numeric(cfgGeomPre.maximumHorizontalSigmaKm) && Number(cfgGeomPre.maximumHorizontalSigmaKm) > 0 ? Number(cfgGeomPre.maximumHorizontalSigmaKm) : DEFAULT_GEOMETRY.maximumHorizontalSigmaKm;
     const preMaxV = numeric(cfgGeomPre.maximumVerticalSigmaKm) && Number(cfgGeomPre.maximumVerticalSigmaKm) > 0 ? Number(cfgGeomPre.maximumVerticalSigmaKm) : DEFAULT_GEOMETRY.maximumVerticalSigmaKm;
+    const preMaxCond = numeric(cfgGeomPre.maximumCondition) && Number(cfgGeomPre.maximumCondition) > 0 ? Number(cfgGeomPre.maximumCondition) : DEFAULT_GEOMETRY.maximumCondition;
     const preMinAltM = numeric(cfgGeomPre.minimumAltitudeM) ? Number(cfgGeomPre.minimumAltitudeM) : DEFAULT_GEOMETRY.minimumAltitudeM;
     const isAllConsumedGlobally = hyp => {
       const explicit = (hyp.contributors || []).map(c => ({key: `${c.illuminator}:${c.track_id}`, seqs: extractSupportSeqs(c)})).filter(x => x.seqs);
@@ -2263,10 +2264,10 @@ class MultiIlluminatorTrackFuser {
     const {promotedHypotheses: branchPromoted, branchMetaByIndex} = this.branchResolver.resolveFrame({
       hypotheses, timestamp, truncated: result.computation?.truncated === true,
       lineageVerified: result.capture_epoch_verified === true || (result.evidence_lineage_verified === true && result.alignment_qualified === true),
-      maxHorizSigKm: preMaxH, maxVertSigKm: preMaxV, minimumAltitudeM: preMinAltM, activeTracks: [...this.tracks.values()],
+      maxHorizSigKm: preMaxH, maxVertSigKm: preMaxV, maxCondition: preMaxCond, minimumAltitudeM: preMinAltM, activeTracks: [...this.tracks.values()],
       classifyEvidence, recordLocalSequences: (tr, hyp, opts) => recordSequences(tr, hyp, {...opts, skipGlobal: true}),
       isAllConsumedGlobally, observation,
-      isContinuationKinematicallyConsistent: (bt, h, hPos) => dopplerConsistentWithHistory(bt, hPos, h, timestamp, false),
+      isContinuationKinematicallyConsistent: (bt, h, hPos, isHoriz = false) => dopplerConsistentWithHistory(bt, hPos, h, timestamp, isHoriz),
     });
     const promotableByIndex = new Map();
     for (const item of hypotheses) {
@@ -2412,6 +2413,12 @@ class MultiIlluminatorTrackFuser {
         recordSequences(pair.track, pair.hypothesis, {credit: false});
       }
       pair.track.hypothesis = pair.hypothesis;
+      pair.track.consecutiveFadeFrames = 0;
+      const pairSup = pair.hypothesis.support || 0;
+      if (pairSup > (pair.track.maxConfirmedSupport || 0)) pair.track.maxConfirmedSupport = pairSup;
+      if (pairSup >= 4) {
+        pair.track.overdeterminedContribs = new Set((pair.hypothesis.contributors || []).map(c => `${c.illuminator}:${c.track_id}`));
+      }
       const brMeta = branchMetaByIndex.get(pair.hypothesis.index);
       if (brMeta) pair.track.branchResolution = {method: brMeta.method, independent_hits: brMeta.independent_hits, doppler_verified_steps: brMeta.doppler_verified_steps, mean_doppler_discrepancy_sigma: brMeta.mean_doppler_discrepancy_sigma, overdetermined_tight: brMeta.overdetermined_tight};
       pair.track.motionHistory = pair.history.map((item, index) => ({...item,
@@ -2428,6 +2435,207 @@ class MultiIlluminatorTrackFuser {
         witness_iterations: pair.witness?.iterations ?? 0,
         current_mahalanobis_distance: pair.witness?.currentMahalanobisDistance ?? 0};
       if (pair.track.hits.filter(Boolean).length >= this.m) pair.track.confirmed = true;
+    }
+    // Confirmed-track fade continuation (N-channel general): once a 3D track is ALREADY confirmed
+    // on 4+ sites, allow it to stay FUSED_ACTIVE across single-channel fades using a UNIQUE matching
+    // 3+-site active hypothesis within its predicted 3D gate + validated witness + Doppler velocity
+    // match, without stealing contributors from active tracks or drifting off verified contributors.
+    // Never births new tracks.
+    const lineageQualified = result.capture_epoch_verified === true ||
+      (result.evidence_lineage_verified === true && result.alignment_qualified === true);
+    if (lineageQualified && result.computation?.truncated !== true) {
+      const locCfg = this.config?.process?.multi_illuminator?.localization || {};
+      const maxH = numeric(locCfg.maximumHorizontalSigmaKm) && Number(locCfg.maximumHorizontalSigmaKm) > 0 ?
+        Number(locCfg.maximumHorizontalSigmaKm) : DEFAULT_GEOMETRY.maximumHorizontalSigmaKm;
+      const maxV = numeric(locCfg.maximumVerticalSigmaKm) && Number(locCfg.maximumVerticalSigmaKm) > 0 ?
+        Number(locCfg.maximumVerticalSigmaKm) : DEFAULT_GEOMETRY.maximumVerticalSigmaKm;
+      const maxCond = numeric(locCfg.maximumCondition) && Number(locCfg.maximumCondition) > 0 ?
+        Number(locCfg.maximumCondition) : DEFAULT_GEOMETRY.maximumCondition;
+      const maxVertSpeedKmS = (numeric(locCfg.maximumVerticalSpeedMps) && Number(locCfg.maximumVerticalSpeedMps) > 0 ?
+        Number(locCfg.maximumVerticalSpeedMps) : DEFAULT_GEOMETRY.maximumVerticalSpeedMps) / 1000;
+      const claimedContribs = new Set();
+      for (const tr of this.tracks.values()) {
+        if (!usedTracks.has(tr.id)) continue;
+        for (const c of (tr.hypothesis?.contributors || [])) claimedContribs.add(`${c.illuminator}:${c.track_id}`);
+      }
+      const rejectedOverdetSets = [...motionRejectedHypotheses]
+        .filter(rh => (rh.support || 0) >= 4)
+        .map(rh => new Set((rh.contributors || []).map(c => `${c.illuminator}:${c.track_id}`)));
+      const contCandidates = hypotheses.filter(h => {
+        if (usedHypotheses.has(h.index) || motionRejectedHypotheses.has(h)) return false;
+        if (h.support < 3) return false;
+        if (h.support === 3 && h.active_support !== undefined && h.active_support !== 3) return false;
+        if (h.support >= 4 && h.active_support !== undefined && h.active_support < 3) return false;
+        if (h.physically_admissible !== true || h.doppler_kinematics?.consistent === false) return false;
+        if (!h.uncertainty || !finite(h.uncertainty.horizontal_sigma_km) || !finite(h.uncertainty.vertical_sigma_km)) return false;
+        if (h.uncertainty.horizontal_sigma_km > maxH) return false;
+        const h3dOk = h.uncertainty.vertical_sigma_km <= maxV &&
+          (!finite(h.uncertainty.jacobian_condition) || h.uncertainty.jacobian_condition <= maxCond);
+        if (!h3dOk) {
+          if (h.support < 4) return false;
+          const cov = h.uncertainty.covariance_enu_km2;
+          if (!Array.isArray(cov) || cov.length < 2) return false;
+          const tr = cov[0][0] + cov[1][1], det = cov[0][0] * cov[1][1] - cov[0][1] * cov[1][0];
+          const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
+          const lamMin = Math.max(0, (tr - disc) / 2), lamMax = (tr + disc) / 2;
+          const hCond2d = lamMin > 0 ? Math.sqrt(lamMax / lamMin) : Infinity;
+          if (hCond2d > maxCond) return false;
+          const hvCheck = h.doppler_kinematics?.horizontal_velocity_enu_km_s;
+          if (!Array.isArray(hvCheck) || !hvCheck.every(finite)) return false;
+        }
+        if (h.support >= 4) {
+          const dof = h.support - 3;
+          if (finite(h.normalized_range_score) && (h.normalized_range_score / dof) > 25.0) return false;
+          const dopDof = Math.max(0, h.doppler_kinematics?.residual_dof || 0);
+          if (dopDof > 0 && finite(h.doppler_kinematics?.residual_chi2) && (h.doppler_kinematics.residual_chi2 / dopDof) > 25.0) return false;
+        }
+        const hKeys = (h.contributors || []).map(c => `${c.illuminator}:${c.track_id}`);
+        if (hKeys.some(k => claimedContribs.has(k))) return false;
+        return true;
+      });
+      if (contCandidates.length) {
+        const envelope = result.aircraft_envelope, receiver = this.config.location.rx;
+        const contProposals = [];
+        for (const track of this.tracks.values()) {
+          if (usedTracks.has(track.id) || !track.confirmed || !track.velocityKnown) continue;
+          if ((track.maxConfirmedSupport || track.hypothesis?.support || 0) < 4) continue;
+          const trackIsHoriz = track.hypothesis?.horizontal_qualified === true && !track.hypothesis?.resolved;
+          const dt = (timestamp - track.timestamp) / 1000;
+          if (!(dt > 0) || dt > Math.min(5, this.maximumCoastSeconds)) continue;
+          const trkKeys = new Set((track.hypothesis?.contributors || []).map(c => `${c.illuminator}:${c.track_id}`));
+          if (trkKeys.size < 3) continue;
+          const overdetKeys = track.overdeterminedContribs || trkKeys;
+          const trackRejectedSets = rejectedOverdetSets.filter(rs => {
+            let ov = 0;
+            for (const k of overdetKeys) if (rs.has(k)) ov += 1;
+            return ov >= 3;
+          });
+          const pred = track.point.map((v, i) => v + track.velocity[i] * dt);
+          const matching = [];
+          for (const h of contCandidates) {
+            const hIs3d = h.uncertainty.vertical_sigma_km <= maxV &&
+              (!finite(h.uncertainty.jacobian_condition) || h.uncertainty.jacobian_condition <= maxCond);
+            const isHorizCont = trackIsHoriz || !hIs3d;
+            if (isHorizCont && h.support < 4) continue;
+            if (h.support === 3 && (track.consecutiveFadeFrames || 0) >= 6) continue;
+            const hKeys = (h.contributors || []).map(c => `${c.illuminator}:${c.track_id}`);
+            const shared = hKeys.filter(k => trkKeys.has(k)).length;
+            if (shared < 2) continue;
+            if (h.support === 3) {
+              const overdetShared = hKeys.filter(k => overdetKeys.has(k)).length;
+              // Every 3-site fade continuation must stay locked onto verified 4+-site contributors (prevents clutter drift).
+              if (overdetShared < Math.min(3, overdetKeys.size)) continue;
+            }
+            if (trackRejectedSets.some(rs => hKeys.every(k => rs.has(k)))) continue;
+            const hPos = [h.local_east_km, h.local_north_km, h.local_up_km];
+            const dPred = sub(hPos, pred);
+            const sigH = Math.hypot(track.hypothesis?.uncertainty?.horizontal_sigma_km || 0.25, h.uncertainty.horizontal_sigma_km) +
+              0.5 * this.maxAccelerationKmS2 * dt * dt;
+            const sigV = Math.hypot(track.hypothesis?.uncertainty?.vertical_sigma_km || 0.25, h.uncertainty.vertical_sigma_km) +
+              0.5 * this.maxAccelerationKmS2 * dt * dt;
+            if (Math.hypot(dPred[0], dPred[1]) > 3 * sigH + 0.35) continue;
+            if (!isHorizCont && Math.abs(dPred[2]) > 3 * sigV + 0.5) continue;
+            const stepCheck = dopplerVelocityStepCheck(
+              track.point, track.hypothesis?.uncertainty, track.hypothesis?.doppler_kinematics,
+              hPos, h.uncertainty, h.doppler_kinematics, dt,
+              {maxAccelerationKmS2: this.maxAccelerationKmS2, maxVerticalSpeedKmS: maxVertSpeedKmS}
+            );
+            if (stepCheck.checked && !stepCheck.consistent) continue;
+            const hv = h.doppler_kinematics?.horizontal_velocity_enu_km_s;
+            if (Array.isArray(hv) && hv.every(finite)) {
+              const hvSig = (h.doppler_kinematics?.horizontal_speed_sigma_m_s ?? 25) / 1000;
+              if (Math.hypot(hv[0] - track.velocity[0], hv[1] - track.velocity[1]) > 3 * hvSig + this.maxAccelerationKmS2 * dt + 0.05) continue;
+            }
+            if (!dopplerConsistentWithHistory(track, hPos, h, timestamp, isHorizCont)) continue;
+            const history = [...track.motionHistory, observation(h)];
+            const witness = boundedMotionTrajectory(history, {
+              maxSpeedKmS: this.maxSpeedKmS,
+              maxAccelerationKmS2: this.maxAccelerationKmS2,
+              maxIterations: 64,
+            });
+            if (!witness) continue;
+            const sigmaScale = 1 + (witness.currentMahalanobisDistance || 0);
+            const covOk = h.uncertainty.horizontal_sigma_km * sigmaScale <= maxH &&
+              (isHorizCont || h.uncertainty.vertical_sigma_km * sigmaScale <= maxV);
+            if (!covOk || !witness.points.every(value => {
+              const altitude = geographicPoint3d(receiver, value).altitude;
+              return altitude >= envelope.minimum_altitude_m && altitude <= envelope.maximum_altitude_m &&
+                norm(value) <= envelope.maximum_receiver_range_km;
+            })) continue;
+            const effPoint = witness.points[witness.points.length - 1];
+            const effVel = Array.isArray(witness.velocity) ? [...witness.velocity] : sub(effPoint, track.point).map(v => v / dt);
+            if (isHorizCont) effVel[2] = 0;
+            if ((isHorizCont ? Math.hypot(effVel[0], effVel[1]) : norm(effVel)) > this.maxSpeedKmS * 1.05) continue;
+            matching.push({track, hypothesis: h, hKeys, isHorizCont, point: effPoint, velocity: effVel, dt, history, witness, shared, dist: isHorizCont ? Math.hypot(dPred[0], dPred[1]) : norm(dPred)});
+          }
+          // Filter out strict subsets of a higher-support match so a 3-site subset cannot block its own 4+-site superset,
+          // while still refusing if >= 2 non-subset ambiguous candidates fit inside the gate.
+          const nonSubset = matching.filter(m => !matching.some(other =>
+            other !== m && other.hypothesis.support > m.hypothesis.support &&
+            m.hKeys.every(k => other.hKeys.includes(k))
+          ));
+          if (nonSubset.length === 1) contProposals.push(nonSubset[0]);
+        }
+        contProposals.sort((a, b) => (b.hypothesis.support - a.hypothesis.support) || a.dist - b.dist || b.shared - a.shared);
+        for (const pair of contProposals) {
+          if (usedTracks.has(pair.track.id) || usedHypotheses.has(pair.hypothesis.index)) continue;
+          if (pair.hKeys.some(k => claimedContribs.has(k))) continue;
+          const evClass = classifyEvidence(pair.track, pair.hypothesis);
+          if (evClass === 'duplicate') continue;
+          usedTracks.add(pair.track.id);
+          usedHypotheses.add(pair.hypothesis.index);
+          for (const k of pair.hKeys) claimedContribs.add(k);
+          pair.track.prevVelocity = pair.track.velocityKnown ? [...pair.track.velocity] : null;
+          pair.track.prevVelocityIntervalSeconds = pair.track.velocityIntervalSeconds;
+          pair.track.velocity = pair.velocity; pair.track.velocityKnown = true;
+          pair.track.velocityIntervalSeconds = pair.dt;
+          pair.track.point = pair.point;
+          pair.track.timestamp = timestamp; pair.track.misses = 0;
+          if (pair.hypothesis.support >= 4) {
+            pair.track.consecutiveFadeFrames = 0;
+            if (pair.hypothesis.support > (pair.track.maxConfirmedSupport || 0)) pair.track.maxConfirmedSupport = pair.hypothesis.support;
+            pair.track.overdeterminedContribs = new Set(pair.hKeys);
+          } else {
+            pair.track.consecutiveFadeFrames = (pair.track.consecutiveFadeFrames || 0) + 1;
+          }
+          if (evClass === 'independent') {
+            pair.track.independentTimestamp = timestamp;
+            pair.track.slidingOnlyCount = 0;
+            pair.track.missesSinceIndependent = 0;
+            pair.track.hits.push(true);
+            pair.track.hits = pair.track.hits.slice(-this.n);
+            recordSequences(pair.track, pair.hypothesis, {credit: true});
+          } else {
+            pair.track.slidingOnlyCount = (pair.track.slidingOnlyCount || 0) + 1;
+            recordSequences(pair.track, pair.hypothesis, {credit: false});
+          }
+          if (pair.isHorizCont) {
+            pair.hypothesis = {
+              ...pair.hypothesis,
+              resolved: false,
+              horizontal_qualified: true,
+              localization_mode: 'horizontal-only',
+              altitude_resolved: false,
+            };
+          }
+          pair.track.hypothesis = pair.hypothesis;
+          pair.track.motionHistory = pair.history.map((item, idx) => ({...item,
+            point: pair.witness ? pair.witness.points[idx] : (item.point ?? item.center)}));
+          if (pair.track.motionHistory.length > 8) {
+            pair.track.motionHistory = pair.track.motionHistory.slice(-8);
+            pair.track.motionHistory[0].fixed = true; pair.track.motionHistory[1].fixed = true;
+          }
+          pair.track.motionAssociation = {
+            method: pair.hypothesis.support === 3 ? 'confirmed-3site-fade-continuation' : 'confirmed-multisite-fade-continuation',
+            ellipsoid_sigma: 3, calibrated: false,
+            history_observations: pair.track.motionHistory.length,
+            maximum_speed_m_s: this.maxSpeedKmS * 1000,
+            maximum_secant_acceleration_m_s2: this.maxAccelerationKmS2 * 1000,
+            witness_iterations: pair.witness?.iterations ?? 0,
+            current_mahalanobis_distance: pair.witness?.currentMahalanobisDistance ?? 0,
+          };
+        }
+      }
     }
     for (const hypothesis of motionRejectedHypotheses) if (!usedHypotheses.has(hypothesis.index)) {
       hypothesis.motion_rejected = true;
@@ -2457,6 +2665,9 @@ class MultiIlluminatorTrackFuser {
         velocityIntervalSeconds: brMeta?.velocity_interval_seconds ?? null,
         timestamp, hits: hitsWindow, misses: 0,
         confirmed: Boolean(brMeta && hitsWindow.filter(Boolean).length >= this.m), hypothesis,
+        consecutiveFadeFrames: 0,
+        maxConfirmedSupport: hypothesis.support || 0,
+        overdeterminedContribs: (hypothesis.support || 0) >= 4 ? new Set((hypothesis.contributors || []).map(c => `${c.illuminator}:${c.track_id}`)) : null,
         motionHistory: brMeta?.motion_history?.length ? brMeta.motion_history.map(m => ({...m})) : [observation(hypothesis)],
         motionAssociation: brMeta?.motion_association ?? null,
         branchResolution: brMeta ? {method: brMeta.method, independent_hits: brMeta.independent_hits, doppler_verified_steps: brMeta.doppler_verified_steps, mean_doppler_discrepancy_sigma: brMeta.mean_doppler_discrepancy_sigma, overdetermined_tight: brMeta.overdetermined_tight} : null,

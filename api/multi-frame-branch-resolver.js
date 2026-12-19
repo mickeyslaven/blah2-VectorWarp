@@ -52,27 +52,56 @@ function jacobianDet3(pt, contributors) {
     a[2] * (b[0] * c[1] - b[1] * c[0]);
 }
 
-function isOverdeterminedTight(hypothesis) {
+function horizontalCondition2d(unc) {
+  const cov = unc?.covariance_enu_km2;
+  if (!Array.isArray(cov) || cov.length < 2) return Infinity;
+  const a = cov[0]?.[0], b = cov[0]?.[1], c = cov[1]?.[0], d = cov[1]?.[1];
+  if (![a, b, c, d].every(finite)) return Infinity;
+  const tr = a + d, det = a * d - b * c;
+  const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
+  const lamMin = Math.max(0, (tr - disc) / 2), lamMax = (tr + disc) / 2;
+  return lamMin > 0 ? Math.sqrt(lamMax / lamMin) : Infinity;
+}
+
+function is3dBoundedHypothesis(hypothesis, {maxVertSigKm, maxCondition = 100}) {
+  const reasons = hypothesis?.diagnostic_reasons || [];
+  if (reasons.includes('ill-conditioned-or-unbounded-uncertainty')) return false;
+  const unc = hypothesis?.uncertainty;
+  if (!unc || !finite(unc.vertical_sigma_km) || unc.vertical_sigma_km > maxVertSigKm) return false;
+  if (finite(unc.jacobian_condition) && unc.jacobian_condition > maxCondition) return false;
+  return true;
+}
+
+function isOverdeterminedTight(hypothesis, maxRangePerDof = 16.0) {
   const sup = hypothesis?.support || 0;
   if (sup < 4) return false;
   const dof = Math.max(1, sup - 3);
-  const rangeOk = !finite(hypothesis.normalized_range_score) || (hypothesis.normalized_range_score / dof) <= 25.0;
+  const rangeOk = !finite(hypothesis.normalized_range_score) || (hypothesis.normalized_range_score / dof) <= maxRangePerDof;
   const dk = hypothesis.doppler_kinematics;
   const dopDof = Math.max(0, dk?.residual_dof || 0);
-  const dopOk = !dk?.available || (dk.consistent !== false && (dopDof === 0 || (dk.residual_chi2 / dopDof) <= 16.0));
+  const dopOk = !dk?.available || (dk.consistent !== false && (dopDof === 0 || (dk.residual_chi2 / dopDof) <= 25.0));
   return rangeOk && dopOk;
 }
 
-function isBranchOnlyCandidate(hypothesis, {maxHorizSigKm, maxVertSigKm}) {
+function isBranchOnlyCandidate(hypothesis, {maxHorizSigKm, maxVertSigKm, maxCondition = 100}) {
   if (!hypothesis || hypothesis.resolved === true || hypothesis.horizontal_qualified === true) return false;
   if (hypothesis.physically_admissible !== true) return false;
   if (hypothesis.doppler_kinematics?.consistent === false) return false;
   if (!isOverdeterminedTight(hypothesis)) return false;
   const reasons = hypothesis.diagnostic_reasons || [];
-  if (!reasons.length || reasons.some(r => r !== 'mutually-exclusive-contributor-branches')) return false;
+  if (!reasons.length || reasons.some(r => r !== 'mutually-exclusive-contributor-branches' && r !== 'ill-conditioned-or-unbounded-uncertainty')) return false;
   const unc = hypothesis.uncertainty;
   if (!unc || !finite(unc.horizontal_sigma_km) || !finite(unc.vertical_sigma_km)) return false;
-  if (unc.horizontal_sigma_km > maxHorizSigKm || unc.vertical_sigma_km > maxVertSigKm) return false;
+  if (unc.horizontal_sigma_km > maxHorizSigKm) return false;
+  const bounded3d = is3dBoundedHypothesis(hypothesis, {maxVertSigKm, maxCondition});
+  if (!bounded3d) {
+    // Low-altitude VDOP-only aircraft: require tight 2D horizontal conditioning, tight range fit (<= 12/dof),
+    // and valid horizontal Doppler kinematics so altitude is NEVER claimed falsely.
+    if (horizontalCondition2d(unc) > maxCondition) return false;
+    if (!isOverdeterminedTight(hypothesis, 12.0)) return false;
+    const hv = hypothesis.doppler_kinematics?.horizontal_velocity_enu_km_s;
+    if (!Array.isArray(hv) || !hv.every(finite)) return false;
+  }
   return [hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km].every(finite);
 }
 
@@ -197,6 +226,7 @@ class MultiFrameBranchResolver {
     lineageVerified,
     maxHorizSigKm,
     maxVertSigKm,
+    maxCondition = 100,
     minimumAltitudeM = 0,
     activeTracks = [],
     classifyEvidence,
@@ -216,7 +246,7 @@ class MultiFrameBranchResolver {
       if (ageS < 0 || ageS > this.maximumCoastSeconds) this.tracks.delete(id);
     }
 
-    const candidates = hypotheses.filter(h => isBranchOnlyCandidate(h, {maxHorizSigKm, maxVertSigKm}));
+    const candidates = hypotheses.filter(h => isBranchOnlyCandidate(h, {maxHorizSigKm, maxVertSigKm, maxCondition}));
     const usedTracks = new Set();
     const usedHypIndices = new Set();
     const pairScores = [];
@@ -239,11 +269,13 @@ class MultiFrameBranchResolver {
           bt.hypothesis.uncertainty?.vertical_sigma_km || 0.25,
           h.uncertainty?.vertical_sigma_km || 0.25
         );
+        const isHorizStep = !is3dBoundedHypothesis(bt.hypothesis, {maxVertSigKm, maxCondition}) ||
+          !is3dBoundedHypothesis(h, {maxVertSigKm, maxCondition});
         const dpStep = sub(hPos, btPos);
         if (Math.hypot(dpStep[0], dpStep[1]) > this.maxSpeedKmS * dt + 3 * posSigH + 0.1) continue;
-        if (Math.abs(dpStep[2]) > this.maxVerticalSpeedKmS * dt + 3 * posSigV + 0.1) continue;
+        if (!isHorizStep && Math.abs(dpStep[2]) > this.maxVerticalSpeedKmS * dt + 3 * posSigV + 0.1) continue;
         const currObs = observation(h);
-        if (!isContinuationKinematicallyConsistent(bt, h, hPos)) continue;
+        if (!isContinuationKinematicallyConsistent(bt, h, hPos, isHorizStep)) continue;
         const stepCheck = dopplerVelocityStepCheck(
           btPos, bt.hypothesis.uncertainty, bt.hypothesis.doppler_kinematics,
           hPos, h.uncertainty, h.doppler_kinematics, dt,
@@ -265,16 +297,23 @@ class MultiFrameBranchResolver {
         }
         const effPoint = witness ? witness.points[witness.points.length - 1] : hPos;
         const rawVel = sub(effPoint, btPos).map(v => v / dt);
-        let effVel = witness && Array.isArray(witness.velocity) ? witness.velocity : rawVel;
+        let effVel = witness && Array.isArray(witness.velocity) ? [...witness.velocity] : [...rawVel];
+        if (isHorizStep) effVel[2] = 0;
+        const effSpeed = isHorizStep ? Math.hypot(effVel[0], effVel[1]) : norm(effVel);
         if (witness) {
-          if (norm(effVel) > this.maxSpeedKmS * 1.05) continue;
-        } else if (norm(effVel) > this.maxSpeedKmS * 1.05) {
+          if (effSpeed > this.maxSpeedKmS * 1.05) continue;
+        } else if (effSpeed > this.maxSpeedKmS * 1.05) {
           // Only allow 2-point noisy-z fallback when anisotropic H/V gates AND Doppler velocity
           // step check both confirmed kinematic consistency (prevents unphysical jumps without Doppler).
           if (!(stepCheck.checked && stepCheck.consistent)) continue;
-          const dkVel = Array.isArray(h.doppler_kinematics?.velocity_enu_km_s) &&
-            h.doppler_kinematics.velocity_enu_km_s.every(finite) ?
-            h.doppler_kinematics.velocity_enu_km_s : null;
+          const dkVel = isHorizStep
+            ? (Array.isArray(h.doppler_kinematics?.horizontal_velocity_enu_km_s) &&
+               h.doppler_kinematics.horizontal_velocity_enu_km_s.every(finite)
+               ? [h.doppler_kinematics.horizontal_velocity_enu_km_s[0], h.doppler_kinematics.horizontal_velocity_enu_km_s[1], 0]
+               : null)
+            : (Array.isArray(h.doppler_kinematics?.velocity_enu_km_s) &&
+               h.doppler_kinematics.velocity_enu_km_s.every(finite)
+               ? h.doppler_kinematics.velocity_enu_km_s : null);
           if (dkVel && norm(dkVel) <= this.maxSpeedKmS * 1.05) {
             effVel = dkVel;
           } else {
@@ -284,7 +323,9 @@ class MultiFrameBranchResolver {
         }
 
         const predicted = bt.velocityKnown ? btPos.map((v, i) => v + bt.velocity[i] * dt) : btPos;
-        const predDist = norm(sub(effPoint, predicted));
+        const predDist = isHorizStep
+          ? Math.hypot(effPoint[0] - predicted[0], effPoint[1] - predicted[1])
+          : norm(sub(effPoint, predicted));
         const score = predDist - 0.5 * shared + (finite(stepCheck.sigma) ? 0.25 * stepCheck.sigma : 0) - 0.3 * (h.support || 0);
         pairScores.push({bt, h, hPos: effPoint, velocity: effVel, dt, history, witness, stepCheck, shared, score});
       }
@@ -446,14 +487,18 @@ class MultiFrameBranchResolver {
       ((a.h.normalized_range_score || 0) - (b.h.normalized_range_score || 0))
     );
 
-    // Verified multi-frame branch tracks (hits >= 2, Doppler-checked) so genuine competing targets
-    // are never dismissed by score-ratio dominance.
+    // Verified multi-frame branch tracks (hits >= 2, Doppler-checked, AND tight overdetermined range fit <= 12/dof)
+    // so genuine competing targets are never dismissed while poor-fit 4.5-6 sigma cross-term ghosts (rS=20-35)
+    // cannot permanently veto a tight 0.1-2.0 rScore real aircraft.
     const verifiedBranchTracks = [...this.tracks.values()].filter(bt =>
-      bt.misses <= 2 && bt.hits.filter(Boolean).length >= 2 && bt.dopplerSteps >= 1 && bt.hypothesis);
-    const verifiedBranchKeySets = verifiedBranchTracks.map(bt => ({
-      bt,
-      keys: contributorKeys(bt.hypothesis),
-    }));
+      bt.misses <= 2 && bt.hits.filter(Boolean).length >= 2 && bt.dopplerSteps >= 1 &&
+      bt.hypothesis && isOverdeterminedTight(bt.hypothesis, 12.0));
+    const verifiedBranchKeySets = verifiedBranchTracks.map(bt => {
+      const bSup = bt.hypothesis.support || 4;
+      const bDof = Math.max(1, bSup - 3);
+      const bScore = finite(bt.hypothesis.normalized_range_score) ? bt.hypothesis.normalized_range_score / bDof : 0;
+      return {bt, keys: contributorKeys(bt.hypothesis), perDof: bScore};
+    });
 
     const claimedKeys = new Set();
     const promotedHypotheses = [];
@@ -475,8 +520,9 @@ class MultiFrameBranchResolver {
       }
       if (stealsFromConfirmed) continue;
 
+      const candVdopOnly = !is3dBoundedHypothesis(cand.h, {maxVertSigKm, maxCondition});
       let blockedCompletely = false;
-      let verticalMirrorOnly = false;
+      let verticalMirrorOnly = candVdopOnly;
       let maxVerticalMirrorDHoriz = 0;
 
       for (const other of hypotheses) {
@@ -528,10 +574,12 @@ class MultiFrameBranchResolver {
         if (isStrictSubset && sameOrientationConvexBasin(cand.h, other)) continue;
 
         // H3: Strict underground mirror on the EXACT SAME signature & tight horizontal agreement:
-        // must be strictly below minimumAltitudeM (NOT above maximumAltitudeM!) and same signature.
+        // must be strictly below minimumAltitudeM (NOT above maximumAltitudeM!) and same signature;
+        // OR if cand is ALREADY horizontal-only (low-altitude VDOP), same-signature vertical-ridge solutions
+        // within tight dHoriz fold into mirror_horizontal_spread_km without claiming 3D altitude.
         if (other.signature === cand.h.signature && oSup >= cand.h.support &&
             dHoriz <= Math.min(0.75, maxHorizSigKm)) {
-          if (other.physically_admissible === true || !(finite(other.altitude) && other.altitude < minimumAltitudeM)) {
+          if (!candVdopOnly && (other.physically_admissible === true || !(finite(other.altitude) && other.altitude < minimumAltitudeM))) {
             blockedCompletely = true;
             break;
           }
@@ -555,9 +603,16 @@ class MultiFrameBranchResolver {
           other.uncertainty?.horizontal_sigma_km || 0.2,
           other.uncertainty?.vertical_sigma_km || 0.2
         );
+        const jointSigH = Math.hypot(
+          cand.h.uncertainty?.horizontal_sigma_km || 0.2,
+          other.uncertainty?.horizontal_sigma_km || 0.2
+        );
+        const dupPosOk = candVdopOnly
+          ? dHoriz <= Math.min(0.75, Math.max(0.25, 3 * jointSigH))
+          : d3d <= Math.min(0.75, Math.max(0.25, 3 * jointSig3d));
         if (other.physically_admissible === true && oSup >= 4 && oSup <= cand.h.support &&
             other.signature !== cand.h.signature && sharedCount >= Math.max(3, oSup - 1) &&
-            d3d <= Math.min(0.75, Math.max(0.25, 3 * jointSig3d))) {
+            dupPosOk) {
           const sharedContribs = (cand.h.contributors || []).filter(c => oKeys.has(`${c.illuminator}:${c.track_id}`));
           const pCand = [cand.h.local_east_km, cand.h.local_north_km, cand.h.local_up_km];
           const pOther = [other.local_east_km || 0, other.local_north_km || 0, other.local_up_km || 0];
@@ -578,7 +633,8 @@ class MultiFrameBranchResolver {
             const sB = (other.doppler_kinematics?.horizontal_speed_sigma_m_s ?? 25) / 1000;
             velConsistent = Math.hypot(hvA[0] - hvB[0], hvA[1] - hvB[1]) <= 3 * Math.hypot(sA, sB) + 0.03;
           }
-          if (sameOrient && velConsistent) {
+          if ((sameOrient || candVdopOnly) && velConsistent) {
+            if (candVdopOnly && dHoriz > maxVerticalMirrorDHoriz) maxVerticalMirrorDHoriz = dHoriz;
             continue;
           }
         }
@@ -598,17 +654,22 @@ class MultiFrameBranchResolver {
             const minBackedOverlap = Math.max(3, oSup - 1);
             const backedByConfirmed = confirmedTrackKeys.some(({track: ct, keys}) => {
               if (sharedKeyCount(oKeys, keys) < minBackedOverlap) return false;
-              // Exclude cand own confirmed track continuation (same spatial gate as stealsFromConfirmed).
               const dtCt = Math.max(0.1, (timestamp - ct.timestamp) / 1000);
               const predCt = ct.point.map((v, i) => v + (ct.velocity?.[i] || 0) * dtCt);
               const sigCt = Math.hypot(ct.hypothesis?.uncertainty?.horizontal_sigma_km || 0.3,
+                other.uncertainty?.horizontal_sigma_km || 0.3);
+              const otherAtCt = Math.hypot((other.local_east_km || 0) - predCt[0], (other.local_north_km || 0) - predCt[1]) <=
+                this.maxSpeedKmS * dtCt + 3 * sigCt + 0.5;
+              if (!otherAtCt) return false;
+              // Exclude cand own confirmed track continuation (same spatial gate as stealsFromConfirmed).
+              const sigCand = Math.hypot(ct.hypothesis?.uncertainty?.horizontal_sigma_km || 0.3,
                 cand.h.uncertainty?.horizontal_sigma_km || 0.3);
               const isCandOwnTrack = sharedKeyCount(cand.keys, keys) >= Math.max(3, cand.h.support - 1) &&
-                norm(sub([cand.h.local_east_km, cand.h.local_north_km, cand.h.local_up_km], predCt)) <= this.maxSpeedKmS * dtCt + 3 * sigCt + 0.5;
+                Math.hypot(cand.h.local_east_km - predCt[0], cand.h.local_north_km - predCt[1]) <= this.maxSpeedKmS * dtCt + 3 * sigCand + 0.5;
               return !isCandOwnTrack;
             });
-            const backedByBranch = verifiedBranchKeySets.some(({bt, keys}) =>
-              bt !== cand.bt && sharedKeyCount(oKeys, keys) >= minBackedOverlap);
+            const backedByBranch = verifiedBranchKeySets.some(({bt}) =>
+              bt !== cand.bt && bt.timestamp === timestamp && bt.hypothesis?.index === other.index);
             if (!backedByConfirmed && !backedByBranch) continue;
           }
         }
