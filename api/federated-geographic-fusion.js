@@ -48,6 +48,8 @@ class FederatedGeographicFusion {
     this.lastTokens = new Map(); this.lastResult = null; this.lastQualifiedTimestamp = null; this.lastError = null;
     this.sourceWatermarks = new Map();
     this.sourceBuffers = new Map();
+    this.holdbackSince = null;
+    this.holdbackCooldownUntil = new Map();
     this.retiredDomains = new Map(); this.sourceCatalog = new Map();
     this.lastUpdateAt = null; this.sourceStatus = {accepted: [], rejected: []};
   }
@@ -57,6 +59,8 @@ class FederatedGeographicFusion {
     this.lastResult = null; this.lastQualifiedTimestamp = null; this.lastError = null; this.lastUpdateAt = null;
     this.sourceWatermarks.clear();
     this.sourceBuffers.clear();
+    this.holdbackSince = null;
+    this.holdbackCooldownUntil.clear();
     this.retiredDomains.clear(); this.sourceCatalog.clear();
   }
   update(bundles, now = Date.now()) {
@@ -133,7 +137,7 @@ class FederatedGeographicFusion {
           rejected.push({source: key, reason: 'mixed-live-and-replay-provenance'}); continue;
         }
         const sourceAgeMs = generatedAt - Number(channel.timestamp);
-        const maximumSourceAgeMs = Math.max(2500, 5 * Number(channel.cpi_seconds) * 1000);
+        const maximumSourceAgeMs = Math.max(4000, 8 * Number(channel.cpi_seconds) * 1000);
         const effectiveTimestamp = receiptMidpoint - sourceAgeMs;
         if (sourceAgeMs < -250 || sourceAgeMs > maximumSourceAgeMs ||
             effectiveTimestamp > now + this.maximumSkewMs || now - effectiveTimestamp > maximumSourceAgeMs) {
@@ -197,8 +201,11 @@ class FederatedGeographicFusion {
     // Maintain a bounded per-source observation buffer so nodes with different pipeline
     // latencies (e.g. wideband 4ch vs single-channel Kraken) align their matching CPIs
     // causally instead of dropping faster nodes as outside-bounded-alignment-window.
-    const bufferCpiMs = Math.max(500, ...eligible.map(item => Number(item.cpi_seconds) * 1000));
+    const eligibleCpisMs = eligible.map(item => Number(item.cpi_seconds) * 1000).filter(v => finite(v) && v > 0);
+    const bufferCpiMs = Math.max(250, ...(eligibleCpisMs.length ? eligibleCpisMs : [500]));
+    const minBufferCpiMs = Math.max(100, ...(eligibleCpisMs.length ? [Math.min(...eligibleCpisMs)] : [500]));
     const maxBufferAgeMs = Math.max(6000, 12 * bufferCpiMs);
+    const maxBufferDepth = Math.min(32, Math.max(12, Math.ceil(maxBufferAgeMs / minBufferCpiMs) + 2));
     const coordinatorReplayMode = this.baseConfig?.capture?.replay?.state === true ? 'replay' : 'live';
     for (const item of latestPool) {
       const key = item.source_key;
@@ -214,7 +221,7 @@ class FederatedGeographicFusion {
       if (!buf.some(entry => entry.token === tok)) {
         buf.push({item, token: tok});
         buf.sort((a, b) => Number(a.item.effective_timestamp) - Number(b.item.effective_timestamp));
-        if (buf.length > 12) buf = buf.slice(-12);
+        if (buf.length > maxBufferDepth) buf = buf.slice(-maxBufferDepth);
       }
       this.sourceBuffers.delete(key);
       this.sourceBuffers.set(key, buf);
@@ -333,6 +340,66 @@ class FederatedGeographicFusion {
         return this.unavailable('New source intervals have non-advancing observation time.');
       for (const key of activeBuffers.keys()) rejected.push({source: key, reason: 'outside-bounded-alignment-window'});
       return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
+    }
+    // Hardware-agnostic N-node causal holdback: when a subset of faster live sources aligns at
+    // bestCohort.targetTs while other live, alignable, timing-bounded sources in activeBuffers
+    // have not yet caught up to bestCohort.targetTs (higher pipeline latency), hold back briefly
+    // instead of greedily consuming bestCohort.targetTs and permanently starving slower nodes.
+    // Guaranteed livelock-free via: (1) minimum-bound alignability check against skewLimit,
+    // (2) monotonic wall-clock holdbackSince elapsed check capped below snapshot staleness, and
+    // (3) per-source cooldown when a lagging source fails to align before waitBudgetMs expires.
+    const subsetKeys = new Set(bestCohort.subset.map(item => item.source_key));
+    for (const k of subsetKeys) this.holdbackCooldownUntil.delete(k);
+    for (const [k, until] of [...this.holdbackCooldownUntil.entries()]) {
+      if (now >= until || !activeBuffers.has(k)) this.holdbackCooldownUntil.delete(k);
+    }
+    if (bestCohort.subset.length < activeBuffers.size &&
+        bestCohort.anchor?.timing_bounded === true) {
+      const baseCpiMs = Math.max(50, (Number(this.baseConfig?.process?.data?.cpi) || 0.5) * 1000);
+      const staleWindowMs = Math.max(3000, 6 * baseCpiMs);
+      const maxHoldbackMs = Math.min(
+        maxBufferAgeMs * 0.75,
+        Math.max(2500, Math.min(Math.max(3000, 6 * bufferCpiMs), 0.85 * staleWindowMs))
+      );
+      const anchorUncMs = Number(bestCohort.anchor.receipt_uncertainty_ms) +
+        Number(bestCohort.anchor.measurement_uncertainty_ms);
+      const waitCandidates = [];
+      for (const [key, buf] of activeBuffers) {
+        if (subsetKeys.has(key) || !buf.length) continue;
+        if ((this.holdbackCooldownUntil.get(key) || 0) > now) continue;
+        const latestEntry = buf[buf.length - 1]?.item;
+        if (!latestEntry || latestEntry.timing_bounded !== true) continue;
+        const latestTs = Number(latestEntry.effective_timestamp);
+        if (!(latestTs < bestCohort.targetTs)) continue;
+        // Skip sources that can never align with anchor even at zero timestamp skew (e.g. high WAN RTT).
+        const slowUncMs = Number(latestEntry.receipt_uncertainty_ms) +
+          Number(latestEntry.measurement_uncertainty_ms);
+        const jointLimit = skewLimitFor([...bestCohort.subset, latestEntry]);
+        if (anchorUncMs + slowUncMs > jointLimit) continue;
+        const srcLagMs = Math.max(0, now - latestTs);
+        if (srcLagMs > maxHoldbackMs) continue;
+        const waitBudgetMs = Math.min(maxHoldbackMs, srcLagMs + 0.5 * bufferCpiMs);
+        waitCandidates.push({key, waitBudgetMs});
+      }
+      if (waitCandidates.length) {
+        if (this.holdbackSince === null || now < this.holdbackSince) this.holdbackSince = now;
+        const heldMs = now - this.holdbackSince;
+        const maxBudgetMs = Math.max(...waitCandidates.map(c => c.waitBudgetMs));
+        if (heldMs < maxBudgetMs) {
+          return this.snapshot(now);
+        }
+        // Holdback budget expired without slower sources aligning: put them on bounded cooldown
+        // and release bestCohort immediately so healthy fast nodes never livelock.
+        for (const c of waitCandidates) this.holdbackCooldownUntil.set(c.key, now + maxHoldbackMs);
+        while (this.holdbackCooldownUntil.size > 256) {
+          this.holdbackCooldownUntil.delete(this.holdbackCooldownUntil.keys().next().value);
+        }
+        this.holdbackSince = null;
+      } else {
+        this.holdbackSince = null;
+      }
+    } else {
+      this.holdbackSince = null;
     }
     const advancing = bestCohort.subset;
     const advancingKeys = new Set(advancing.map(item => item.source_key));

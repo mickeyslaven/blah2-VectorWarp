@@ -548,13 +548,24 @@ class MultiFrameBranchResolver {
           break;
         }
 
-        // H1: N>=5 strict-subset mirror dominance requires explicit extraScore > 9 * extraSites check
-        // (matching fuseTrackCohort single-frame dominance contract!).
-        if (isStrictSubset && cand.h.support >= oSup + 2 && Array.isArray(cand.h.contributors)) {
+        // H1 & N-site generalization: when cand has >= oSup + 2 independent sites and other's
+        // 3D point is strongly rejected by cand's >= 2 extra independent sites (extraScore > 9 * extraSites),
+        // dismiss other if:
+        // (a) other is a strict subset of cand (mirror dominance matching fuseTrackCohort), OR
+        // (b) cand is tight (<= 4.0/dof) and other is either an unverified lower-support cross-term
+        //     OR a cross-target ghost whose remaining contributors are 100% covered by confirmed tracks
+        //     or disjoint higher-support (> oSup) tight eligible targets (scales to arbitrary N=6..16+ sites!).
+        if (cand.h.support >= oSup + 2 && Array.isArray(cand.h.contributors)) {
           const otherPt = [other.local_east_km || 0, other.local_north_km || 0, other.local_up_km || 0];
           const otherRxR = norm(otherPt);
-          const extraRows = cand.h.contributors.filter(c => !oKeys.has(`${c.illuminator}:${c.track_id}`));
-          const extraSites = new Set(extraRows.map(c => c.transmitter_site || c.illuminator)).size;
+          const extraBySite = new Map();
+          for (const c of cand.h.contributors) {
+            if (oKeys.has(`${c.illuminator}:${c.track_id}`)) continue;
+            const siteKey = c.transmitter_site || c.illuminator;
+            if (!extraBySite.has(siteKey)) extraBySite.set(siteKey, c);
+          }
+          const extraRows = [...extraBySite.values()];
+          const extraSites = extraRows.length;
           if (extraSites >= 2) {
             let extraScore = 0;
             let validExtra = true;
@@ -566,7 +577,34 @@ class MultiFrameBranchResolver {
               const r = (pred - c.excess_path_km) / sig;
               extraScore += r * r;
             }
-            if (validExtra && extraScore > 9 * extraSites) continue;
+            if (validExtra && extraScore > 9 * extraSites) {
+              if (isStrictSubset) continue;
+              const cDofHere = Math.max(1, cand.h.support - 3);
+              const candTightHere = !finite(cand.h.normalized_range_score) || (cand.h.normalized_range_score / cDofHere) <= 4.0;
+              if (candTightHere && oSup >= 4) {
+                const remKeys = [...oKeys].filter(k => !cand.keys.has(k));
+                const uncoveredRem = remKeys.filter(rk => !(
+                  confirmedTrackKeys.some(({track: ct, keys}) =>
+                    keys.has(rk) && (ct.hypothesis?.support || 0) > oSup && sharedKeyCount(cand.keys, keys) === 0
+                  ) ||
+                  eligible.some(peer => {
+                    if (peer === cand || peer.h.support <= oSup) return false;
+                    if (!peer.keys.has(rk) || sharedKeyCount(cand.keys, peer.keys) > 0) return false;
+                    const pDof = Math.max(1, peer.h.support - 3);
+                    const pPerDof = finite(peer.h.normalized_range_score) ? peer.h.normalized_range_score / pDof : 0;
+                    return pPerDof <= 4.0;
+                  })
+                ));
+                // At most 1 unexplained external track cannot define a separate 3D target when
+                // cand explains >= oSup + 2 independent sites and rejects other on >= 2 extra sites.
+                if (uncoveredRem.length <= 1) continue;
+                const minOvHere = Math.max(3, oSup - 1);
+                const backedConfHere = confirmedTrackKeys.some(({keys}) => sharedKeyCount(oKeys, keys) >= minOvHere);
+                const backedBrHere = verifiedBranchKeySets.some(({bt}) =>
+                  bt !== cand.bt && bt.timestamp === timestamp && bt.hypothesis?.index === other.index);
+                if (!backedConfHere && !backedBrHere) continue;
+              }
+            }
           }
         }
 

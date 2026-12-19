@@ -622,3 +622,195 @@ test("Poor-fit 4-site cross-term (>16/dof) backed only by a stale missed branch 
   }
   assert.ok(promotedActive, "Tight 4-site aircraft must promote when rival degrades to poor-fit cross-term");
 });
+
+test("Hardware-agnostic N-node federation: 4 heterogeneous-latency nodes (0.4/1.2/2.0/2.4s) align all 4/4 sites causally without fast-node starvation", () => {
+  const {FederatedGeographicFusion} = require("./federated-geographic-fusion");
+  const fed = new FederatedGeographicFusion({
+    location: {rx: RX},
+    process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true}},
+  });
+  const latencies = [400, 1200, 2000, 2400];
+  const vel = [0.18, -0.06, 0.0];
+  const p0 = [5.0, 4.0, 9.5];
+  let maxLanes = 0, maxSites = 0, active4Frames = 0;
+  for (let i = 0; i < 24; i += 1) {
+    const now = 600000 + i * 500;
+    const bundles = [];
+    for (let n = 0; n < 4; n += 1) {
+      const rawTs = now - latencies[n];
+      if (rawTs < 600000) continue;
+      const k = Math.floor((rawTs - 600000) / 500);
+      const frameTs = 600000 + k * 500;
+      const def = FOUR_TX[n];
+      const p = p0.map((v, j) => v + vel[j] * ((frameTs - 600000) / 1000));
+      const obs = obsAt(def.transmitter, p, vel);
+      const stepSamp = Math.round(def.output_sample_rate_hz * 0.5);
+      bundles.push({
+        schema: "vectorwarp-radar-observation-bundle-v1", node_id: `node${n}`,
+        server_session_id: `sess-n${n}`, config_revision: `rev-n${n}`,
+        generated_at: now, federation_local: false,
+        federation_transport: {request_started_at: now - 15, received_at: now},
+        geographic_provenance: {available: true, replay: false, reason: "Configured"},
+        channels: [{
+          id: def.id, source_key: `node${n}:${def.id}`, node_id: `node${n}`,
+          server_session_id: `sess-n${n}`, config_revision: `rev-n${n}`,
+          receiver: RX, transmitter: def.transmitter, altitude_datum: "WGS84-ellipsoid",
+          frequency_hz: def.frequency_hz, delay_reference_sample_rate_hz: def.output_sample_rate_hz,
+          cpi_seconds: 0.5,
+          measurement_time: {basis: "producer-bounded-event-time", uncertainty_ms: 250, source: "test"},
+          timestamp: frameTs, delay_units: "bins-at-delay-reference-sample-rate", doppler_units: "hz-positive-closing",
+          lineage: {epoch: "1", first_sample: String(k * stepSamp), end_sample: String((k + 1) * stepSamp), frame_timestamp: frameTs},
+          tracks: {timestamp: frameTs, data: [{
+            id: `A_${n}`, state: "ACTIVE",
+            delay: obs.excessKm * def.output_sample_rate_hz / C,
+            doppler: -obs.rangeRateKmS * def.frequency_hz / C,
+            measurement_evidence: {epoch_exact: "1", newest_sequence_exact: String(k + 1), cpis: 1, support_sequences_exact: [String(k + 1)]},
+          }]},
+        }],
+      });
+    }
+    const res = fed.update(bundles, now);
+    if (!res || !res.available) continue;
+    maxLanes = Math.max(maxLanes, (res.lanes || []).length);
+    maxSites = Math.max(maxSites, res.independent_transmitter_sites || 0);
+    if ((res.tracks || []).some(t => t.state === "FUSED_ACTIVE" && t.support === 4)) active4Frames += 1;
+  }
+  assert.equal(maxLanes, 4, "Causal holdback must align all 4 heterogeneous-latency nodes");
+  assert.equal(maxSites, 4);
+  assert.ok(active4Frames >= 5, `Expected >= 5 active 4-site frames across 4-latency federation, got ${active4Frames}`);
+});
+
+test("Hardware-agnostic N-site & co-located towers: 12 non-colocated sites (2 targets + clutter) and 4x3 co-located channels (12 ch, 4 sites) both confirm cleanly", () => {
+  // 1. 12 non-colocated towers, 2 targets + clutter
+  const ring12 = Array.from({length: 12}, (_, i) => {
+    const ang = (2 * Math.PI * i) / 12 + 0.17, r = 0.16 * (0.75 + 0.4 * ((i % 3) / 2));
+    return {
+      id: `R12_${i}`, enabled: true, frequency_hz: 500e6 + i * 6e6, output_sample_rate_hz: 6.144e6,
+      transmitter: {latitude: RX.latitude + r * Math.sin(ang), longitude: RX.longitude + r * Math.cos(ang), altitude: 420 + (i % 4) * 55},
+    };
+  });
+  const f12 = new MultiIlluminatorTrackFuser({
+    location: {rx: RX},
+    process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: ring12}},
+  });
+  const tgts = [
+    {id: "A", p0: [5.0, 4.0, 9.5], v: [0.18, -0.06, 0.0]},
+    {id: "B", p0: [-7.0, 6.5, 8.0], v: [-0.14, 0.11, 0.0]},
+  ];
+  let last12 = null;
+  for (let k = 0; k < 7; k += 1) {
+    const ts = 700000 + k * 500;
+    const frames = ring12.map((def, idx) => {
+      const list = tgts.map(tgt => {
+        const p = tgt.p0.map((v, j) => v + tgt.v[j] * (k * 0.5));
+        return {id: `${tgt.id}_${idx}`, ...obsAt(def.transmitter, p, tgt.v)};
+      });
+      if (idx === 0) list.push({id: "CLUT_0", excessKm: list[0].excessKm + 0.7, rangeRateKmS: -0.17});
+      return mkFrame(def, k, ts, list, true);
+    });
+    last12 = f12.update(frames);
+  }
+  const act12 = (last12?.tracks || []).filter(t => t.state === "FUSED_ACTIVE");
+  assert.equal(act12.length, 2, "12-site network with 2 targets + clutter must confirm both 12-site targets");
+  assert.ok(act12.every(t => t.support === 12));
+
+  // 2. 4 towers x 3 co-located channels each (12 channels, 4 independent sites), 2 targets + clutter
+  const coloc12 = FOUR_TX.flatMap((tx, i) => [0, 1, 2].map(j => ({
+    ...tx, id: `C${i}_${j}`, frequency_hz: 500e6 + (i * 3 + j) * 6e6,
+  })));
+  const tgtsC = [
+    {id: "A", p0: [5.0, 4.0, 9.5], v: [0.18, -0.06, 0.0]},
+    {id: "B", p0: [2.0, -7.5, 9.5], v: [-0.14, 0.11, 0.0]},
+  ];
+  const fColoc = new MultiIlluminatorTrackFuser({
+    location: {rx: RX},
+    process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: coloc12}},
+  });
+  let lastC = null;
+  for (let k = 0; k < 7; k += 1) {
+    const ts = 800000 + k * 500;
+    const frames = coloc12.map((def, idx) => {
+      const list = tgtsC.map(tgt => {
+        const p = tgt.p0.map((v, j) => v + tgt.v[j] * (k * 0.5));
+        return {id: `${tgt.id}_${idx}`, ...obsAt(def.transmitter, p, tgt.v)};
+      });
+      if (idx === 0) list.push({id: "CLUT_0", excessKm: list[0].excessKm + 0.7, rangeRateKmS: -0.17});
+      return mkFrame(def, k, ts, list, true);
+    });
+    lastC = fColoc.update(frames);
+  }
+  const actC = (lastC?.tracks || []).filter(t => t.state === "FUSED_ACTIVE");
+  assert.equal(lastC?.independent_transmitter_sites, 4, "12 channels on 4 co-located towers must count as exactly 4 independent sites");
+  assert.equal(actC.length, 2, "4x3 co-located topology must confirm exactly 2 unique tracks without duplicate-channel splitting");
+  assert.ok(actC.every(t => t.support === 4));
+});
+
+test("Adversarial Holdback Livelock: unalignable high-RTT WAN node or phase-offset slow node never stalls healthy local sites", () => {
+  const {FederatedGeographicFusion} = require("./federated-geographic-fusion");
+  const mkNodeBundle = (nodeId, def, k, frameTs, nowMs, rttMs, uncMs, p, v) => {
+    const obs = obsAt(def.transmitter, p, v);
+    const stepSamp = Math.round(def.output_sample_rate_hz * 0.5);
+    return {
+      schema: "vectorwarp-radar-observation-bundle-v1", node_id: nodeId,
+      server_session_id: `sess-${nodeId}`, config_revision: `rev-${nodeId}`,
+      generated_at: nowMs, federation_local: false,
+      federation_transport: {request_started_at: nowMs - rttMs, received_at: nowMs},
+      geographic_provenance: {available: true, replay: false, reason: "Configured"},
+      channels: [{
+        id: def.id, source_key: `${nodeId}:${def.id}`, node_id: nodeId,
+        server_session_id: `sess-${nodeId}`, config_revision: `rev-${nodeId}`,
+        receiver: RX, transmitter: def.transmitter, altitude_datum: "WGS84-ellipsoid",
+        frequency_hz: def.frequency_hz, delay_reference_sample_rate_hz: def.output_sample_rate_hz,
+        cpi_seconds: 0.5,
+        measurement_time: {basis: "producer-bounded-event-time", uncertainty_ms: uncMs, source: "test"},
+        timestamp: frameTs, delay_units: "bins-at-delay-reference-sample-rate", doppler_units: "hz-positive-closing",
+        lineage: {epoch: "1", first_sample: String(k * stepSamp), end_sample: String((k + 1) * stepSamp), frame_timestamp: frameTs},
+        tracks: {timestamp: frameTs, data: [{
+          id: `L_${nodeId}`, state: "ACTIVE",
+          delay: obs.excessKm * def.output_sample_rate_hz / C,
+          doppler: -obs.rangeRateKmS * def.frequency_hz / C,
+          measurement_evidence: {epoch_exact: "1", newest_sequence_exact: String(k + 1), cpis: 1, support_sequences_exact: [String(k + 1)]},
+        }]},
+      }],
+    };
+  };
+  const vel = [0.18, -0.06, 0.0], p0 = [5.0, 4.0, 9.5];
+
+  // Counterexample A: 3 fast local nodes (rtt=20ms, unc=250ms) + 1 slow WAN node (rtt=1600ms -> minBound 1310ms > 1250ms)
+  const fedA = new FederatedGeographicFusion({location: {rx: RX}, process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true}}});
+  let availA = 0;
+  for (let i = 0; i < 16; i += 1) {
+    const now = 900000 + i * 500;
+    const fastTs = now - 400, slowTs = now - 2000;
+    const pF = p0.map((v, j) => v + vel[j] * ((fastTs - 900000) / 1000));
+    const pS = p0.map((v, j) => v + vel[j] * ((slowTs - 900000) / 1000));
+    const bundles = [
+      mkNodeBundle("loc0", FOUR_TX[0], i + 4, fastTs, now, 20, 250, pF, vel),
+      mkNodeBundle("loc1", FOUR_TX[1], i + 4, fastTs, now, 20, 250, pF, vel),
+      mkNodeBundle("loc2", FOUR_TX[2], i + 4, fastTs, now, 20, 250, pF, vel),
+      mkNodeBundle("wan3", FOUR_TX[3], i + 1, slowTs, now, 1600, 250, pS, vel),
+    ];
+    const res = fedA.update(bundles, now);
+    if (res?.available && (res.lanes || []).length === 3) availA += 1;
+  }
+  assert.ok(availA >= 14, `High-RTT unalignable WAN node must never livelock 3 healthy local sites (got ${availA}/16)`);
+
+  // Counterexample B: 3 fast local nodes (unc=500ms) + 1 slow node phase-shifted by 250ms (1270ms > 1250ms)
+  const fedB = new FederatedGeographicFusion({location: {rx: RX}, process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true}}});
+  let availB = 0;
+  for (let i = 0; i < 20; i += 1) {
+    const now = 950000 + i * 500;
+    const fastTs = now - 400, slowTs = now - 2150;
+    const pF = p0.map((v, j) => v + vel[j] * ((fastTs - 950000) / 1000));
+    const pS = p0.map((v, j) => v + vel[j] * ((slowTs - 950000) / 1000));
+    const bundles = [
+      mkNodeBundle("loc0", FOUR_TX[0], i + 5, fastTs, now, 20, 500, pF, vel),
+      mkNodeBundle("loc1", FOUR_TX[1], i + 5, fastTs, now, 20, 500, pF, vel),
+      mkNodeBundle("loc2", FOUR_TX[2], i + 5, fastTs, now, 20, 500, pF, vel),
+      mkNodeBundle("off3", FOUR_TX[3], i + 1, slowTs, now, 20, 500, pS, vel),
+    ];
+    const res = fedB.update(bundles, now);
+    if (res?.available && (res.lanes || []).length === 3) availB += 1;
+  }
+  assert.ok(availB >= 10, `Phase-misaligned slow node must expire holdback and never livelock local sites (got ${availB}/20)`);
+});

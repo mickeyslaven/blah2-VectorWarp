@@ -269,7 +269,7 @@ class GeolocationStatistics {
         b.active_obs += 1;
         const sup = Math.max(0, Math.floor(Number(t.support || t.last_measured_support || 0)));
         const sIdx = siteBucketIndex(sup);
-        b.active_obs_by_sites[sIdx] += 1;
+        if (sup >= 3) b.active_obs_by_sites[sIdx] += 1;
         b.sites_sum += sup;
         const contribs = Array.isArray(t.contributors) ? t.contributors : [];
         b.contributors_sum += contribs.length || sup;
@@ -293,7 +293,7 @@ class GeolocationStatistics {
             this.seenConfirmedTrackKeys.delete(this.seenConfirmedTrackKeys.values().next().value);
           }
           b.confirmed_tracks_started += 1;
-          b.confirmed_by_sites[sIdx] += 1;
+          if (sup >= 3) b.confirmed_by_sites[sIdx] += 1;
           if (st === 'FUSED_ACTIVE') b.confirmed_3d_tracks_started += 1;
           else b.confirmed_horizontal_tracks_started += 1;
           if (sup >= 4) b.confirmed_4plus_site_tracks_started += 1;
