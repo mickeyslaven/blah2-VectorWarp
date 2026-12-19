@@ -29887,11 +29887,15 @@
       }
     },
     {
-      "owner": "4-5 channel live geolocation yield: heterogeneous-latency alignment buffer, co-located duplicate-track agreement, safe short-coast bridging, and coherent sliding/miss balance",
-      "purpose": "Add per-source bounded causal observation alignment buffer in api/federated-geographic-fusion.js so heterogeneous-latency nodes align instead of dropping faster nodes, add co-located multi-bank duplicate-track agreement, unverified poor-fit dominance, and anisotropic 2-point step linking in api/multi-frame-branch-resolver.js, add safe short-coast bridging with strict activeSupport>=3 invariant and coherent cpis=8 sliding/miss balance in api/multi-illuminator-track-fusion.js, plus regression tests in api/multi-frame-branch-resolver.test.js.",
-      "rejected_reuse": "All logic belongs directly inside its canonical owner modules (FederatedGeographicFusion, MultiFrameBranchResolver, and MultiIlluminatorTrackFuser); splitting small stateful guards out would fragment anti-replay watermarks and branch exclusivity invariants.",
-      "cleanup_plan": "Covered by api/multi-frame-branch-resolver.test.js (11 tests including adversarial overlap/RVSM/short-coast/heterogeneous-latency regressions), api/federated-geographic-fusion.test.js, api/multi-illuminator-track-fusion.test.js, and api/cross-channel-fusion-regressions.test.js.",
+      "owner": "4-5 channel live geolocation yield and lightweight radar-only track telemetry (range, channel counts, continuity/drop-rate, per-site ADS-B accuracy)",
+      "purpose": "Add per-source bounded causal observation alignment buffer in api/federated-geographic-fusion.js, co-located duplicate-track agreement, poor-fit dominance, and anisotropic 2-point step linking in api/multi-frame-branch-resolver.js, safe short-coast bridging (activeSupport>=3) and coherent cpis=8 sliding/miss balance in api/multi-illuminator-track-fusion.js, and lightweight 24h range/channel-count/continuity/drop-rate/per-site ADS-B accuracy telemetry in api/geolocation-statistics.js.",
+      "rejected_reuse": "All logic resides directly in its canonical owner modules (FederatedGeographicFusion, MultiFrameBranchResolver, MultiIlluminatorTrackFuser, and GeolocationStatistics) with O(1) memory and fixed hourly buckets.",
+      "cleanup_plan": "Covered by api/multi-frame-branch-resolver.test.js (11 tests), api/geolocation-statistics.test.js (2 tests), api/federated-geographic-fusion.test.js, api/multi-illuminator-track-fusion.test.js, and api/cross-channel-fusion-regressions.test.js.",
       "changes": {
+        "context_characters:evidence-api": [
+          392400,
+          402482
+        ],
         "context_characters:geolocation-api": [
           362206,
           374731
@@ -29902,7 +29906,7 @@
         ],
         "context_characters:production": [
           12449299,
-          12468987
+          12479069
         ],
         "context_characters:runtime-api": [
           815450,
@@ -29910,7 +29914,11 @@
         ],
         "context_characters:runtime-api/contracts": [
           1214884,
-          1227409
+          1237491
+        ],
+        "context_lines:evidence-api": [
+          7150,
+          7378
         ],
         "context_lines:geolocation-api": [
           6216,
@@ -29922,7 +29930,7 @@
         ],
         "context_lines:production": [
           237946,
-          238281
+          238509
         ],
         "context_lines:runtime-api": [
           15322,
@@ -29930,7 +29938,11 @@
         ],
         "context_lines:runtime-api/contracts": [
           21521,
-          21742
+          21970
+        ],
+        "context_tokens:evidence-api": [
+          90241,
+          92459
         ],
         "context_tokens:geolocation-api": [
           92332,
@@ -29942,7 +29954,7 @@
         ],
         "context_tokens:production": [
           3120314,
-          3124917
+          3127135
         ],
         "context_tokens:runtime-api": [
           195550,
@@ -29950,11 +29962,11 @@
         ],
         "context_tokens:runtime-api/contracts": [
           290729,
-          293608
+          295826
         ],
         "lines:api": [
           39165,
-          39500
+          39728
         ],
         "oversized_bytes:api/multi-illuminator-track-fusion.js": [
           152321,
