@@ -78,6 +78,7 @@ const jsonFrames = require('./json-frames.js');
 const {RadarSessionStore, frameTimestamp, configuredPresentationDelay} = require('./presentation-history.js');
 const {MultiIlluminatorTrackFuser, validateFusionAgainstAdsb, siteCatalog} =
   require('./multi-illuminator-track-fusion.js');
+const {GeolocationStatistics} = require('./geolocation-statistics.js');
 const {BistaticHypothesisTracker, locationsFromBearing} = require('./bistatic-geolocation.js');
 const {RadarPerformanceHealth} = require('./radar-performance-health.js');
 const {installNodeFederation, nodeRole, selectFusedTrackerSnapshot} = require('./node-federation');
@@ -754,7 +755,21 @@ app.use(function(req, res, next) {
 const federationNodeId = process.env.VECTORWARP_NODE_ID ||
   os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) ||
   'vectorwarp-node';
+const geolocationStateDir = path.dirname(defaultProvisionalEvidenceStatisticsPath(primaryRadar.config));
+const geolocationStateFile = process.env.VECTORWARP_GEOLOCATION_STATS_FILE ||
+  path.join(geolocationStateDir, 'geolocation-statistics.json');
+const federatedGeolocationStateFile = localRadar ?
+  path.join(geolocationStateDir, 'federated-geolocation-statistics.json') : geolocationStateFile;
+const localGeolocationStatistics = new GeolocationStatistics({stateFile: localRadar ? geolocationStateFile : null});
+let localAdsbValidationInFlight = false;
+const readHeldOutAdsbTruth = async ts => {
+  if (config.truth?.adsb?.enabled !== true) return null;
+  return typeof adsbSource.getPresentationAt === 'function' && Number.isFinite(ts) ?
+    await adsbSource.getPresentationAt('aircraft', ts) : await adsbSource.get('aircraft');
+};
 const nodeFederation = installNodeFederation(app, undefined, {config,
+  getAdsbSnapshot: readHeldOutAdsbTruth,
+  geolocationStateFile: federatedGeolocationStateFile,
   onGeolocation: frame => {
     multiIlluminatorEvidence?.acceptGeolocation?.(frame);
     evidenceStatistics?.acceptGeolocation?.(frame);
@@ -1036,7 +1051,8 @@ app.get('/api/statistics', async (req, res, next) => {
     const value = multiIlluminatorEvidence.response('statistics', {
       illuminator: req.query.illuminator, timing});
     if (!value) return res.status(404).json({available: false, reason: 'Unknown illuminator.'});
-    return await sendDisplayResponse(req, res, value);
+    const enriched = req.query.illuminator ? value : {...value, multichannel_geolocation: localGeolocationStatistics.summary()};
+    return await sendDisplayResponse(req, res, enriched);
   }
   const recorder = manifoldRecorder.status();
   const statistics = timing === 'exact' ? evidenceStatistics : provisionalEvidenceStatistics;
@@ -2744,6 +2760,26 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
     const cohort = illuminatorFrames.latestCohort(fusionIds, {allowPartialWhenLagged: fusionIds.length >= 3});
     if (cohort) {
       const fused = multiIlluminatorTrackFuser.update(cohort);
+      if (fused?.available) {
+        const recordedAt = Date.now();
+        const isNewFrame = localGeolocationStatistics.record(fused, null, recordedAt);
+        const hasActive = (fused.tracks || []).some(t => t.state === 'FUSED_ACTIVE' || t.state === 'FUSED_HORIZONTAL_ACTIVE');
+        if (isNewFrame && hasActive && config.truth?.adsb?.enabled === true && !localAdsbValidationInFlight) {
+          localAdsbValidationInFlight = true;
+          const snapFused = fused;
+          let timer = null;
+          Promise.race([
+            Promise.resolve(readHeldOutAdsbTruth(snapFused.validation_timestamp ?? snapFused.timestamp)),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); timer.unref?.(); }),
+          ]).then(truth => {
+            if (!truth || shuttingDown) return;
+            localGeolocationStatistics.recordValidation(validateFusionAgainstAdsb(snapFused, truth), recordedAt);
+          }).catch(() => {}).finally(() => {
+            if (timer) clearTimeout(timer);
+            localAdsbValidationInFlight = false;
+          });
+        }
+      }
       if (fused?.available && Array.isArray(fused.tracks) && fused.tracks.length) {
         const geoPayload = {timestamp: fused.timestamp || value.timestamp, source: 'multi_illuminator_3d', tracks: fused.tracks};
         multiIlluminatorEvidence?.acceptGeolocation?.(geoPayload);
@@ -2849,6 +2885,7 @@ async function shutdownServer(signalName) {
   evidenceStatistics?.close();
   provisionalEvidenceStatistics?.close();
   multiIlluminatorEvidence?.close();
+  localGeolocationStatistics.flush();
   oprsEventRecorder.close();
   nodeFederation?.stop?.();
   gainMonitor.stop();
