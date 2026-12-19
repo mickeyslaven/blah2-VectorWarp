@@ -158,3 +158,261 @@ test('M6: selectFusedTrackerSnapshot preserves localFused candidates, avoids fli
   assert.equal(selectFusedTrackerSnapshot({federated, peerFused: peerCand}), federated);
   assert.equal(selectFusedTrackerSnapshot({federated, peerFused: peerActive}), peerActive);
 });
+
+test('Co-located multi-bank duplicate track IDs on one channel do not mutually veto a 4-site aircraft', () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 4, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  let last = null;
+  for (let k = 0; k < 6; k += 1) {
+    const ts = 20000 + k * 500;
+    const p = [5.0 + 0.18 * (k * 0.5), 4.0 - 0.04 * (k * 0.5), 11.5];
+    const v = [0.18, -0.04, 0.0];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v);
+      const list = [{id: `T${idx}`, excessKm: obs.excessKm + (idx === 3 ? 0.04 : 0), rangeRateKmS: obs.rangeRateKmS}];
+      // Duplicate multi-bank track ID on channel 0 sitting 15m away from the real aircraft!
+      if (idx === 0) {
+        list.push({id: 'T0_DUP', excessKm: obs.excessKm + 0.015, rangeRateKmS: obs.rangeRateKmS - 0.002});
+      }
+      // Plus a poor-fit clutter track on channel 0 that yields score > 8 at a slightly offset point
+      if (idx === 0) {
+        list.push({id: 'T0_BAD', excessKm: obs.excessKm + 0.25, rangeRateKmS: obs.rangeRateKmS});
+      }
+      return mkFrame(def, k, ts, list, true);
+    });
+    last = fuser.update(frames);
+  }
+  const active = (last?.tracks || []).filter(t => t.state === 'FUSED_ACTIVE');
+  assert.equal(active.length, 1, 'Aircraft with duplicate per-channel track ID must confirm as 1 FUSED_ACTIVE track');
+  assert.ok(Math.abs(active[0].altitude - 11850) < 600, `Altitude should be near 11.85 km, got ${active[0].altitude}`);
+});
+
+test('2-point noisy-z step on low-elevation aircraft links cleanly when Doppler agrees', () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 3, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  // Low-altitude (~2.2 km) aircraft where small range noise shifts z by ~200m over 0.5s
+  const zOffsets = [0.02, -0.015, 0.01, -0.01, 0.0];
+  let last = null;
+  for (let k = 0; k < 5; k += 1) {
+    const ts = 30000 + k * 500;
+    const p = [3.0 + 0.13 * (k * 0.5), 14.0, 2.2];
+    const v = [0.13, 0.0, 0.0];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v);
+      const noise = idx === 3 ? zOffsets[k] : 0;
+      const list = [{id: `L${idx}`, excessKm: obs.excessKm + noise, rangeRateKmS: obs.rangeRateKmS}];
+      if (idx === 0) list.push({id: 'L0_CLUT', excessKm: obs.excessKm + 3.0, rangeRateKmS: obs.rangeRateKmS});
+      return mkFrame(def, k, ts, list, true);
+    });
+    last = fuser.update(frames);
+  }
+  const active = (last?.tracks || []).filter(t => t.state === 'FUSED_ACTIVE' || t.state === 'FUSED_HORIZONTAL_ACTIVE');
+  assert.equal(active.length, 1, 'Low-elevation 4-site aircraft with 0.5s z-jitter must link and confirm');
+});
+
+test('Short-coast bridging preserves 4-site confirmation on 1-CPI blink while rejecting cold/all-COASTING tracks', () => {
+  const cfg = {
+    location: {rx: RX},
+    process: {
+      data: {cpi: 0.5},
+      tracker: {initiate: {M: 4, N: 6}, delete: 3},
+      multi_illuminator: {enabled: true, illuminators: FOUR_TX},
+    },
+  };
+  // 1. Cold COASTING on 1 of 4 channels must NOT bridge (never seen ACTIVE twice)
+  const coldFuser = new MultiIlluminatorTrackFuser(cfg);
+  const p0 = [6.0, 4.0, 10.0], v0 = [0.18, 0.0, 0.0];
+  const coldFrames = FOUR_TX.map((def, idx) => {
+    const obs = obsAt(def.transmitter, p0, v0);
+    const fr = mkFrame(def, 0, 40000, [{id: `C${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS}], true);
+    if (idx === 3) { fr.tracks.data[0].state = 'COASTING'; fr.tracks.data[0].measured = false; delete fr.tracks.data[0].measurement_evidence; }
+    return fr;
+  });
+  const coldRes = coldFuser.update(coldFrames);
+  assert.equal((coldRes.hypotheses || []).filter(h => h.support >= 4).length, 0, 'Cold COASTING lane cannot form a 4-site hypothesis');
+
+  // 2. Established track (>=2 ACTIVE frames) blinking COASTING on 1 of 4 channels on frame 2 bridges cleanly
+  const fuser = new MultiIlluminatorTrackFuser(cfg);
+  let blinkRes = null, finalRes = null;
+  for (let k = 0; k < 5; k += 1) {
+    const ts = 50000 + k * 500;
+    const p = [6.0 + 0.18 * (k * 0.5), 4.0, 10.0];
+    const frames = FOUR_TX.map((def, idx) => {
+      const obs = obsAt(def.transmitter, p, v0);
+      const fr = mkFrame(def, k, ts, [{id: `S${idx}`, excessKm: obs.excessKm, rangeRateKmS: obs.rangeRateKmS}], true);
+      if (k === 2 && idx === 3) {
+        fr.tracks.data[0].state = 'COASTING';
+        fr.tracks.data[0].measured = false;
+        fr.tracks.data[0].source = 'prediction';
+        delete fr.tracks.data[0].measurement_evidence;
+      }
+      return fr;
+    });
+    const r = fuser.update(frames);
+    if (k === 2) blinkRes = r;
+    finalRes = r;
+  }
+  assert.ok((blinkRes.hypotheses || []).some(h => h.support === 4 && h.active_support === 3),
+    'Single-channel 1-CPI blink after >=2 ACTIVE frames bridges with support=4, active_support=3');
+  assert.ok((finalRes.tracks || []).some(t => t.state === 'FUSED_ACTIVE'),
+    '4-site aircraft confirms cleanly across a 1-CPI single-channel COASTING blink');
+});
+
+test('FederatedGeographicFusion per-source buffer aligns heterogeneous-latency nodes (e.g. 2.0s vs 1.2s pipeline)', () => {
+  const {FederatedGeographicFusion} = require('./federated-geographic-fusion');
+  const C = 299792.458;
+  const cfg = {location: {rx: RX}, process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}}};
+  const fed = new FederatedGeographicFusion(cfg);
+  const pBase = [6.0, 4.0, 10.0], v = [0.18, 0.0, 0.0];
+  let aligned5 = 0;
+  for (let k = 0; k < 8; k += 1) {
+    const now = 200000 + k * 500;
+    // HomePortal (4 channels) has 1950ms pipeline latency; HP (5th site) has 1150ms latency (800ms faster -> raw diff+unc=1300ms > 1250ms!).
+    const homeObsTs = now - 1950;
+    const hpObsTs = now - 1150;
+    const pHome = pBase.map((c, i) => c + v[i] * ((homeObsTs - 198000) / 1000));
+    const pHp = pBase.map((c, i) => c + v[i] * ((hpObsTs - 198000) / 1000));
+    const hpTx = {latitude: 40.495278, longitude: -80.004444, altitude: 691.8, name: 'WPNT'};
+    const mkCh = (nodeId, id, tx, fc, sr, obsTs, pt, seq) => {
+      const obs = obsAt(tx, pt, v);
+      return {
+        node_id: nodeId, id, source_key: `${nodeId}:${id}`,
+        receiver: RX, transmitter: tx, frequency_hz: fc,
+        delay_reference_sample_rate_hz: sr, cpi_seconds: 0.5,
+        altitude_datum: 'WGS84-ellipsoid', delay_units: 'bins-at-delay-reference-sample-rate',
+        doppler_units: 'hz-positive-closing', timestamp: obsTs,
+        measurement_time: {basis: 'producer-bounded-event-time', uncertainty_ms: 250},
+        lineage: {epoch: '1', first_sample: String((seq + 1) * sr / 2), end_sample: String((seq + 2) * sr / 2)},
+        tracks: {timestamp: obsTs, data: [{id: `F${id}`, state: 'ACTIVE', delay: obs.excessKm * sr / C, doppler: -obs.rangeRateKmS * fc / C, n: 10, measured: true, source: 'detector'}]},
+      };
+    };
+    const bHome = {
+      schema: 'vectorwarp-radar-observation-bundle-v1', node_id: 'homeportal',
+      server_session_id: 's-home', config_revision: 'r1', generated_at: now,
+      federation_transport: {request_started_at: now - 10, received_at: now}, federation_local: false,
+      channels: FOUR_TX.map((d, idx) => mkCh('homeportal', d.id, d.transmitter, d.frequency_hz, d.output_sample_rate_hz, homeObsTs, pHome, k)),
+    };
+    const bHp = {
+      schema: 'vectorwarp-radar-observation-bundle-v1', node_id: 'hp',
+      server_session_id: 's-hp', config_revision: 'r1', generated_at: now,
+      federation_transport: {request_started_at: now - 10, received_at: now}, federation_local: false,
+      channels: [mkCh('hp', 'primary', hpTx, 515e6, 2400000, hpObsTs, pHp, k)],
+    };
+    const res = fed.update([bHome, bHp], now);
+    if (res?.available && (res.lanes || []).includes('hp:primary') && res.independent_transmitter_sites === 5) {
+      aligned5 += 1;
+    }
+  }
+  assert.ok(aligned5 >= 5, `Expected >= 5 five-site aligned frames across 800ms latency offset, got ${aligned5}`);
+});
+
+test('Adversarial #4: overlap/replay violation on buffered source fails closed without fusing buffered entry', () => {
+  const {FederatedGeographicFusion} = require('./federated-geographic-fusion');
+  const cfg = {location: {rx: RX}, process: {data: {cpi: 0.5}}};
+  const fed = new FederatedGeographicFusion(cfg);
+  const p = [6.0, 4.0, 10.0], v = [0.18, 0.0, 0.0];
+  const hpTx = {latitude: 40.495278, longitude: -80.004444, altitude: 691.8, name: 'WPNT'};
+  const mkCh = (nodeId, id, tx, fc, sr, obsTs, s0, s1) => {
+    const obs = obsAt(tx, p, v);
+    return {
+      node_id: nodeId, id, source_key: `${nodeId}:${id}`,
+      receiver: RX, transmitter: tx, frequency_hz: fc,
+      delay_reference_sample_rate_hz: sr, cpi_seconds: 0.5,
+      altitude_datum: 'WGS84-ellipsoid', delay_units: 'bins-at-delay-reference-sample-rate',
+      doppler_units: 'hz-positive-closing', timestamp: obsTs,
+      measurement_time: {basis: 'producer-bounded-event-time', uncertainty_ms: 100},
+      lineage: {epoch: '1', first_sample: String(s0), end_sample: String(s1)},
+      tracks: {timestamp: obsTs, data: [{id: `F${id}`, state: 'ACTIVE', delay: obs.excessKm * sr / C, doppler: -obs.rangeRateKmS * fc / C, n: 10, measured: true, source: 'detector'}]},
+    };
+  };
+  const b1Home = {
+    schema: 'vectorwarp-radar-observation-bundle-v1', node_id: 'homeportal',
+    server_session_id: 's1', config_revision: 'r1', generated_at: 300000,
+    federation_transport: {request_started_at: 299990, received_at: 300000}, federation_local: false,
+    channels: FOUR_TX.map(d => mkCh('homeportal', d.id, d.transmitter, d.frequency_hz, d.output_sample_rate_hz, 299000, 1000, 2000)),
+  };
+  const b1Hp = {
+    schema: 'vectorwarp-radar-observation-bundle-v1', node_id: 'hp',
+    server_session_id: 'sh1', config_revision: 'r1', generated_at: 300000,
+    federation_transport: {request_started_at: 299990, received_at: 300000}, federation_local: false,
+    channels: [mkCh('hp', 'primary', hpTx, 515e6, 2400000, 299000, 1000, 2000)],
+  };
+  assert.equal(fed.update([b1Home, b1Hp], 300000).available, true);
+  // Queue a future unaligned HP observation into hp's buffer (too far ahead of b1Home)
+  const b2HpFuture = {
+    ...b1Hp, generated_at: 301500,
+    federation_transport: {request_started_at: 301490, received_at: 301500},
+    channels: [mkCh('hp', 'primary', hpTx, 515e6, 2400000, 301200, 4000, 5000)],
+  };
+  fed.update([b1Home, b2HpFuture], 301500);
+  // Now HP sends an OVERLAPPING/REPLAYED interval [1500, 2500) while home advances to [2000, 3000)
+  const b3Home = {
+    ...b1Home, generated_at: 302000,
+    federation_transport: {request_started_at: 301990, received_at: 302000},
+    channels: FOUR_TX.map(d => mkCh('homeportal', d.id, d.transmitter, d.frequency_hz, d.output_sample_rate_hz, 301000, 2000, 3000)),
+  };
+  const b3HpOverlap = {
+    ...b1Hp, generated_at: 302000,
+    federation_transport: {request_started_at: 301990, received_at: 302000},
+    channels: [mkCh('hp', 'primary', hpTx, 515e6, 2400000, 301000, 1500, 2500)],
+  };
+  const res3 = fed.update([b3Home, b3HpOverlap], 302000);
+  assert.ok((res3.federation?.rejected_sources || []).some(r => r.source === 'hp:primary' && r.reason === 'overlapping-or-replayed-source-interval'),
+    'Overlapping HP source must be rejected');
+  assert.ok(!(res3.lanes || []).includes('hp:primary'),
+    'Overlapping HP source must NOT be fused via its buffered observation on the same update');
+});
+
+test('Adversarial #5: opposite-direction co-located RVSM crossing aircraft is NOT dismissed as a duplicate', () => {
+  const {MultiFrameBranchResolver} = require('./multi-frame-branch-resolver');
+  const res = new MultiFrameBranchResolver({requiredHits: 3, windowSize: 6});
+  const baseContribs = FOUR_TX.map((def, i) => ({
+    illuminator: def.id, track_id: `T${i}`, transmitter_site: `site:${def.id}`,
+    transmitter_enu: localPoint3d(RX, def.transmitter),
+    excess_path_km: obsAt(def.transmitter, [6, 4, 10], [0.2, 0, 0]).excessKm,
+    range_sigma_km: 0.055,
+  }));
+  const mkHyp = (idx, z, hv, altId) => ({
+    index: idx, support: 4, resolved: false, horizontal_qualified: false,
+    physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+    normalized_range_score: 0.2, local_east_km: 6, local_north_km: 4, local_up_km: z,
+    altitude: z * 1000 + 350,
+    signature: baseContribs.map((c, i) => `${c.illuminator}:${i === 3 ? altId : c.track_id}`).sort().join('|'),
+    contributors: baseContribs.map((c, i) => (i === 3 ? {...c, track_id: altId} : c)),
+    uncertainty: {horizontal_sigma_km: 0.15, vertical_sigma_km: 0.15, covariance_enu_km2: [[0.02,0,0],[0,0.02,0],[0,0,0.02]]},
+    doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: 0.1,
+      horizontal_velocity_enu_km_s: hv, horizontal_speed_sigma_m_s: 15, velocity_enu_km_s: [hv[0], hv[1], 0]},
+    diagnostic_reasons: ['mutually-exclusive-contributor-branches'],
+  });
+  let out = null;
+  for (let k = 0; k < 4; k += 1) {
+    const ts = 60000 + k * 500;
+    const hA = mkHyp(0, 10.0, [0.22, 0], 'T3_EAST');
+    hA.local_east_km = 6 + 0.22 * (k * 0.5);
+    const hB = mkHyp(1, 10.305, [-0.22, 0], 'T3_WEST'); // 1000 ft RVSM above, opposite heading!
+    hB.local_east_km = hA.local_east_km;
+    out = res.resolveFrame({
+      hypotheses: [hA, hB], timestamp: ts, truncated: false, lineageVerified: true,
+      maxHorizSigKm: 2, maxVertSigKm: 2, minimumAltitudeM: 0, activeTracks: [],
+      classifyEvidence: () => 'independent', recordLocalSequences: () => {},
+      observation: h => ({timestamp: ts, center: [h.local_east_km, h.local_north_km, h.local_up_km], covariance: h.uncertainty.covariance_enu_km2}),
+      isContinuationKinematicallyConsistent: () => true,
+    });
+  }
+  assert.equal(out.promotedHypotheses.length, 0,
+    'Opposite-direction co-located RVSM aircraft must still block single-branch promotion');
+});

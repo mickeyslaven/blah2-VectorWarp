@@ -4,7 +4,7 @@ const {geographicContext, geographicConfig} = require('./replay-geographic-sites
 const {inverse} = require('./bistatic-geolocation');
 const {envelopeCandidates, constrainWithBearing, EnvelopePersistence} = require('./altitude-envelope-fusion');
 const {boundedMotionTrajectory, continuousReachable, continuousTripleReachable, continuousSequenceFeasible} = require('./bounded-motion-feasibility');
-const {MultiFrameBranchResolver, jacobianDet3} = require('./multi-frame-branch-resolver');
+const {MultiFrameBranchResolver, jacobianDet3, sameOrientationConvexBasin} = require('./multi-frame-branch-resolver');
 
 const C_KM_S = 299792.458;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -161,7 +161,8 @@ function siteCatalog(definitions, receiver, minimumSeparationKm, groupingMode = 
 
 
 function laneMeasurements(frame, definition, receiver, limit = DEFAULT_LIMITS.measurementsPerLane,
-    site = null, geometry = DEFAULT_GEOMETRY) {
+    site = null, geometry = DEFAULT_GEOMETRY, {recentActiveTracks = null, currentEpoch = null,
+      frameTimestamp = null, cpiSeconds = 0.5} = {}) {
   const sampleRate = Number(frame?.sample_rate_hz ?? definition?.output_sample_rate_hz);
   const carrierHz = Number(frame?.frequency_hz ?? definition?.frequency_hz);
   const transmitter = definition?.transmitter;
@@ -171,34 +172,58 @@ function laneMeasurements(frame, definition, receiver, limit = DEFAULT_LIMITS.me
       !validLocation(receiver) || !validLocation(transmitter) || site?.invalid) return [];
   const tx = localPoint3d(receiver, transmitter), resolutionKm = C_KM_S / sampleRate;
   const transmitterSite = site?.identity || `site:${transmitter.site_id || definition.id}`;
-  return (Array.isArray(frame?.tracks?.data) ? frame.tracks.data : [])
-    .filter(track => operationalStates.has(String(track?.state || '').toUpperCase()) &&
-      track?.measured !== false && String(track?.source || '').toLowerCase() !== 'prediction' &&
-      numeric(track?.delay) && numeric(track?.doppler) && Number(track.delay) > 0 &&
-      (track.delay_sigma_bins === undefined ||
-        numeric(track.delay_sigma_bins) && Number(track.delay_sigma_bins) >= 0) &&
-      (track.federated_propagation_sigma_km === undefined ||
-        numeric(track.federated_propagation_sigma_km) && Number(track.federated_propagation_sigma_km) >= 0) &&
-      track.id !== undefined && track.id !== null)
-    .map(track => ({lane: frame.id, trackId: String(track.id), state: String(track.state).toUpperCase(),
-      delayBins: Number(track.delay), excessKm: Number(track.delay) * resolutionKm,
-      dopplerHz: Number(track.doppler), rangeRateKmS: -Number(track.doppler) * C_KM_S / carrierHz,
-      carrierHz, sampleRateHz: sampleRate, resolutionKm, transmitter: tx,
-      sigmaKm: Math.hypot(resolutionKm / Math.sqrt(12), geometry.rangeNoiseSigmaKm,
-        numeric(track.delay_sigma_bins) && Number(track.delay_sigma_bins) > 0 ?
-          Number(track.delay_sigma_bins) * resolutionKm : 0,
-        numeric(track.federated_propagation_sigma_km) &&
-          Number(track.federated_propagation_sigma_km) >= 0 ?
-          Number(track.federated_propagation_sigma_km) : 0),
-      transmitterSite,
-      provenance: {illuminator: frame.id, track_id: String(track.id),
-        frame: clone(frame?.provenance) ?? null, track: clone(track?.provenance) ?? null},
-      measurementEvidence: clone(track?.measurement_evidence ?? track?.provenance?.measurement_evidence ?? null),
-      falseAlarm: clone(track?.false_alarm ?? track?.false_alarm_probability ?? track?.pfa) ?? null,
-      historyLength: Number(track.n) || 0}))
+  const maxShortCoastSec = Math.min(2.0, Math.max(1.0, 3 * cpiSeconds));
+  const shortCoastAge = track => {
+    if (!recentActiveTracks || !finite(frameTimestamp) || currentEpoch === null) return null;
+    if (String(track?.state || '').toUpperCase() !== 'COASTING') return null;
+    const rec = recentActiveTracks.get(`${frame.id}:${String(track.id)}`);
+    if (!rec || rec.epoch !== currentEpoch || rec.activeCount < 2) return null;
+    const ageSec = (frameTimestamp - rec.timestamp) / 1000;
+    return ageSec > 0 && ageSec <= maxShortCoastSec ? ageSec : null;
+  };
+  const allEligible = (Array.isArray(frame?.tracks?.data) ? frame.tracks.data : [])
+    .filter(track => {
+      if (track?.id === undefined || track?.id === null) return false;
+      if (!numeric(track?.delay) || !numeric(track?.doppler) || !(Number(track.delay) > 0)) return false;
+      if (track.delay_sigma_bins !== undefined &&
+          (!numeric(track.delay_sigma_bins) || Number(track.delay_sigma_bins) < 0)) return false;
+      if (track.federated_propagation_sigma_km !== undefined &&
+          (!numeric(track.federated_propagation_sigma_km) || Number(track.federated_propagation_sigma_km) < 0)) return false;
+      const st = String(track?.state || '').toUpperCase();
+      if (operationalStates.has(st) &&
+          track?.measured !== false && String(track?.source || '').toLowerCase() !== 'prediction') return true;
+      return shortCoastAge(track) !== null;
+    })
+    .map(track => {
+      const st = String(track.state).toUpperCase();
+      const coastAgeSec = st === 'COASTING' ? shortCoastAge(track) : null;
+      const coastSigmaKm = coastAgeSec !== null ? 0.08 * Math.max(1, coastAgeSec / Math.max(0.1, cpiSeconds)) : 0;
+      return {lane: frame.id, trackId: String(track.id), state: st,
+        isCoasting: coastAgeSec !== null,
+        ...(coastAgeSec !== null ? {coastAgeSeconds: coastAgeSec} : {}),
+        delayBins: Number(track.delay), excessKm: Number(track.delay) * resolutionKm,
+        dopplerHz: Number(track.doppler), rangeRateKmS: -Number(track.doppler) * C_KM_S / carrierHz,
+        carrierHz, sampleRateHz: sampleRate, resolutionKm, transmitter: tx,
+        sigmaKm: Math.hypot(resolutionKm / Math.sqrt(12), geometry.rangeNoiseSigmaKm, coastSigmaKm,
+          numeric(track.delay_sigma_bins) && Number(track.delay_sigma_bins) > 0 ?
+            Number(track.delay_sigma_bins) * resolutionKm : 0,
+          numeric(track.federated_propagation_sigma_km) &&
+            Number(track.federated_propagation_sigma_km) >= 0 ?
+            Number(track.federated_propagation_sigma_km) : 0),
+        transmitterSite,
+        provenance: {illuminator: frame.id, track_id: String(track.id),
+          frame: clone(frame?.provenance) ?? null, track: clone(track?.provenance) ?? null},
+        measurementEvidence: coastAgeSec !== null ? null :
+          clone(track?.measurement_evidence ?? track?.provenance?.measurement_evidence ?? null),
+        falseAlarm: clone(track?.false_alarm ?? track?.false_alarm_probability ?? track?.pfa) ?? null,
+        historyLength: Number(track.n) || 0};
+    })
     .sort((left, right) => (statePriority[right.state] || 0) - (statePriority[left.state] || 0) ||
-      right.historyLength - left.historyLength || left.trackId.localeCompare(right.trackId))
-    .slice(0, Math.max(1, limit));
+      right.historyLength - left.historyLength || left.trackId.localeCompare(right.trackId));
+  const bounded = Math.max(1, limit);
+  const sliced = allEligible.slice(0, bounded);
+  sliced._truncated = allEligible.length > bounded;
+  return sliced;
 }
 
 function cohortIdentity(frames) {
@@ -871,7 +896,7 @@ function refinePoint(seed, lanes, acquisitionGateSigma = 3, seedMeasurements = n
   return {point, selected, info, uncertainty};
 }
 
-function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstraints=[]} = {}) {
+function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstraints = [], recentActiveTracks = null, currentEpoch = null} = {}) {
   const geographic = geographicContext(config);
   if (!geographic.available) return {schema: 'vectorwarp-multi-illuminator-track-fusion-v1',
     available: false, operational_localization: false, reason: geographic.reason, hypotheses: [], tracks: []};
@@ -895,16 +920,21 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
       frames.some(frame => !definitions.has(frame.id)))
     return {available: false, operational_localization: false,
       reason: 'Aligned capture epoch, timestamps and valid receiver/transmitter geometry are required.', hypotheses: []};
+  const cpiSeconds = Math.max(0.05, Number(config?.process?.data?.cpi) || 0.5);
   const sites = siteCatalog(enabled, receiver, geometry.siteSeparationKm, groupingMode);
+  const lmOpts = {recentActiveTracks, currentEpoch, frameTimestamp: cohort.timestamp, cpiSeconds};
   const lanes = frames.map(frame => ({frame, measurements:
     laneMeasurements(frame, definitions.get(frame.id), receiver, limits.measurementsPerLane,
-      sites.get(frame.id), geometry)})).filter(lane => lane.measurements.length);
-  const groups = geometryGroups(lanes), hypotheses = [], siteCount = groups.length;
+      sites.get(frame.id), geometry, lmOpts)})).filter(lane => lane.measurements.length);
+  const activeOnlyLanes = lanes.map(lane => ({frame: lane.frame,
+    measurements: lane.measurements.filter(m => !m.isCoasting)})).filter(lane => lane.measurements.length);
+  const groups = geometryGroups(lanes), activeGroups = geometryGroups(activeOnlyLanes);
+  const hypotheses = [], siteCount = groups.length;
   // Truncating measurements can hide another branch; bounded work may only
   // produce diagnostics when the complete eligible search was not examined.
-  let truncated = frames.some(frame => (frame.tracks?.data || []).filter(track =>
-    operationalStates.has(String(track?.state || '').toUpperCase())).length > limits.measurementsPerLane);
-  const cpiSeconds = Math.max(0.05, Number(config?.process?.data?.cpi) || 0.5);
+  let truncated = lanes.some(lane => lane.measurements._truncated === true) ||
+    frames.some(frame => (frame.tracks?.data || []).filter(track =>
+      operationalStates.has(String(track?.state || '').toUpperCase())).length > limits.measurementsPerLane);
   const pairCompatible = (a, b) => {
     const txDist = norm(sub(a.transmitter, b.transmitter));
     const rSumDiff = Math.abs((a.excessKm + norm(a.transmitter)) - (b.excessKm + norm(b.transmitter)));
@@ -970,6 +1000,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
             }
             if (alreadyExplained) continue;
             let seedConvergedAll = false;
+            let seedGate3Cand = null;
             for (const acquisitionGateSigma of [3, 12]) {
               if (acquisitionGateSigma === 12 && seedConvergedAll) continue;
               const refined = refinePoint(seed, groups, acquisitionGateSigma, seedTuple, cpiSeconds, geometry);
@@ -990,6 +1021,13 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
               provenance: measurement.provenance, source_false_alarm: measurement.falseAlarm,
               ...(measurement.measurementEvidence ? {measurement_evidence: measurement.measurementEvidence} : {})}));
             const support = new Set(contributors.map(item => item.transmitter_site)).size;
+            const activeSupport = new Set(contributors.filter(item => item.state !== 'COASTING')
+              .map(item => item.transmitter_site)).size;
+            // Strict measured-support invariant: 3-site (dof=0) hypotheses require ALL 3 sites
+            // currently ACTIVE; 4+-site hypotheses require >= max(3, ceil(0.6*support)) ACTIVE sites
+            // so short-coast bridging can never invent coast-only or 2-active ghosts.
+            const minActiveRequired = support < 4 ? support : Math.max(3, Math.ceil(support * 0.6));
+            if (activeSupport < minActiveRequired) continue;
             const signature = contributors.map(item => `${item.illuminator}:${item.track_id}`).sort().join('|');
             const bounded = [uncertainty.horizontal_sigma_km, uncertainty.vertical_sigma_km,
               uncertainty.jacobian_condition].every(finite) && uncertainty.horizontal_sigma_km <= geometry.maximumHorizontalSigmaKm &&
@@ -1013,7 +1051,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
               if (support >= groups.length) seedConvergedAll = true;
               const keySet = new Set(contributors.map(item => `${item.illuminator}:${item.track_id}`));
               const candidate = {...geographic, local_east_km: point[0], local_north_km: point[1], local_up_km: point[2],
-                contributors, support, geometric_support: support, lane_support: contributors.length,
+                contributors, support, active_support: activeSupport, geometric_support: support, lane_support: contributors.length,
                 normalized_range_score: info?.score ?? null, altitude_model: 'three-dimensional-wgs84-ellipsoid',
                 localization_mode: '3d', altitude_resolved: true, horizontal_qualified: false,
                 signature, uncertainty, doppler_kinematics: dopplerKinematics,
@@ -1047,6 +1085,24 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                   return candidate.contributors.every(c => covered.has(`${c.illuminator}:${c.track_id}`));
                 })();
                 if (coveredByDisjointDominants) continue;
+                const replacesSeedGate3 = acquisitionGateSigma === 12 && seedGate3Cand &&
+                    seedGate3Cand.support < 4 &&
+                    candidate.physically_admissible && candidate._bounded &&
+                    candidate.doppler_kinematics?.consistent !== false &&
+                    candidate.support > seedGate3Cand.support &&
+                    (!finite(candidate.normalized_range_score) ||
+                      candidate.normalized_range_score <= 3.0 * Math.max(1, candidate.support - 3)) &&
+                    seedGate3Cand.contributors.every(c => candidate._keySet.has(`${c.illuminator}:${c.track_id}`)) &&
+                    sameOrientationConvexBasin(candidate, seedGate3Cand) &&
+                    hypotheses.indexOf(seedGate3Cand) >= 0;
+                if (replacesSeedGate3) {
+                  const prevIdx = hypotheses.indexOf(seedGate3Cand);
+                  hypotheses.splice(prevIdx, 1);
+                  const prevActive = seedGate3Cand.uncertainty_overlaps_aircraft_envelope &&
+                    seedGate3Cand.doppler_kinematics?.consistent !== false;
+                  if (prevActive) activeHypCount = Math.max(0, activeHypCount - 1);
+                  else deadDiagCount = Math.max(0, deadDiagCount - 1);
+                }
                 if (!isActiveCand && limits.hypotheses > 4) {
                   // Enforce total retained hypothesis bound on EVERY insertion (Astra R4-M1).
                   if (deadDiagCount >= maxDiagCount || hypotheses.length >= limits.hypotheses) continue;
@@ -1065,6 +1121,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                   if (isActiveCand) activeHypCount += 1;
                 }
                 hypotheses.push(candidate);
+                if (acquisitionGateSigma === 3) seedGate3Cand = candidate;
                 registerStrongDominant(candidate);
               }
               else if (candidate.normalized_range_score < duplicate.normalized_range_score) Object.assign(duplicate, candidate);
@@ -1113,7 +1170,8 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
           !other.contributors.every(v => contributorKeys.has(`${v.illuminator}:${v.track_id}`));
         const strictSupportDominated = disjointStrongHyps.has(item) &&
           (minCov >= other.support + 2 || (crossesDisjointTargets && minCov >= other.support + 1));
-        const mixedFitDominated = disjointStrongHyps.has(item) && finite(other.normalized_range_score) &&
+        const mixedFitDominated = disjointStrongHyps.has(item) && crossesDisjointTargets &&
+          other.signature !== item.signature && finite(other.normalized_range_score) &&
           other.normalized_range_score > Math.max(0.5, (item.normalized_range_score || 0) + 0.5);
         if (strictSupportDominated || mixedFitDominated) return false;
       }
@@ -1124,6 +1182,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
       // never discard a competing branch that brings independent contributors (Astra #1).
       const isStrictSubset = other.support < item.support &&
         other.contributors.every(value => contributorKeys.has(`${value.illuminator}:${value.track_id}`));
+
       if (item.physically_admissible && item._bounded && isStrictSubset &&
           item.support - other.support >= 2 && item._selected) {
         const otherKeys = new Set(other.contributors.map(v => `${v.illuminator}:${v.track_id}`));
@@ -1213,9 +1272,9 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
     left.normalized_range_score - right.normalized_range_score);
   const claimedKeys = new Set(hypotheses.filter(h => h.resolved || h.horizontal_qualified)
     .flatMap(h => h.contributors.map(c => `${c.illuminator}:${c.track_id}`)));
-  const envelopes = envelopeCandidates(groups, receiver, geometry, cohort, geographicPoint3d,
+  const envelopes = envelopeCandidates(activeGroups, receiver, geometry, cohort, geographicPoint3d,
     {cpiSeconds, pairLimit: Math.min(64, limits.pairEvaluations), candidateLimit: Math.min(64, limits.hypotheses),
-      totalSampleLimit: 16384, claimedKeys});
+      totalSampleLimit: 32768, claimedKeys});
   if (truncated) {
     envelopes.envelope_computation.truncated = true;
     for (const candidate of envelopes.position_candidates)
@@ -1676,6 +1735,7 @@ class MultiIlluminatorTrackFuser {
     this.tracks = new Map(); this.nextId = 1; this.lastKey = null; this.lastResult = null;
     this.seenEpochs = new Set();
     this.seenCaptureIntervals = new Map(); this.seenEvidenceItems = new Set(); this.observedSupportSeqs = new Map();
+    this.recentActiveTracks = new Map();
     this.lastCaptureEnd = null;
     this.lastReceiptAt = null;
     this.crossFrequencySupport = new CrossFrequencySupportTracker(config);
@@ -1769,6 +1829,7 @@ class MultiIlluminatorTrackFuser {
   reset() {
     this.tracks.clear(); this.branchResolver?.reset(); this.nextId = 1; this.lastKey = null; this.lastResult = null;
     this.seenEpochs.clear(); this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear();
+    this.recentActiveTracks.clear();
     this.lastCaptureEnd = null;
     this.lastReceiptAt = null; this.crossFrequencySupport.reset(); this.envelopePersistence.reset();
   }
@@ -1855,10 +1916,22 @@ class MultiIlluminatorTrackFuser {
       ['delay_sigma_bins', 'federated_propagation_sigma_km'].some(field =>
         track?.[field] !== undefined && (!numeric(track[field]) || Number(track[field]) < 0)))))
       return this.unavailable('Invalid source measurement uncertainty.');
+    const canonicalEpochOf = (exact, raw) => {
+      const v = exact !== undefined && exact !== null ? exact : raw;
+      if (typeof v === 'bigint') return v.toString();
+      if (Number.isSafeInteger(v) && v >= 0) return String(v);
+      if (typeof v === 'string' && /^\d+$/.test(v.trim())) return BigInt(v.trim()).toString();
+      return String(v);
+    };
     const preCohort = cohortIdentity(frames);
     if (preCohort && preCohort.key === this.lastKey && preCohort.timestamp === this.lastResult?.timestamp)
       return this.snapshot();
-    const result = fuseTrackCohort(frames, this.config, {}, {bearingConstraints});
+    const preEpochKey = preCohort ? canonicalEpochOf(preCohort.capture_epoch_exact, preCohort.capture_epoch) : null;
+    const result = fuseTrackCohort(frames, this.config, {}, {
+      bearingConstraints,
+      recentActiveTracks: this.recentActiveTracks,
+      currentEpoch: preEpochKey,
+    });
     if (result.available && result.evidence_lineage_verified && !result.alignment_qualified) {
       const diagnostic = {...result, operational_localization: false, horizontal_localization: false,
         hypotheses: (result.hypotheses || []).map(item => ({...item, resolved: false, horizontal_qualified: false,
@@ -1876,13 +1949,6 @@ class MultiIlluminatorTrackFuser {
     if (result.key === this.lastKey && result.timestamp === this.lastResult?.timestamp)
       return this.snapshot();
     const timestamp = result.timestamp;
-    const canonicalEpochOf = (exact, raw) => {
-      const v = exact !== undefined && exact !== null ? exact : raw;
-      if (typeof v === 'bigint') return v.toString();
-      if (Number.isSafeInteger(v) && v >= 0) return String(v);
-      if (typeof v === 'string' && /^\d+$/.test(v.trim())) return BigInt(v.trim()).toString();
-      return String(v);
-    };
     const currEpochKey = canonicalEpochOf(result.capture_epoch_exact, result.capture_epoch);
     const prevEpochKey = this.lastResult ? canonicalEpochOf(this.lastResult.capture_epoch_exact, this.lastResult.capture_epoch) : null;
     if (this.lastResult && prevEpochKey !== currEpochKey) {
@@ -1890,7 +1956,8 @@ class MultiIlluminatorTrackFuser {
         return this.unavailable('Previously consumed capture epoch was replayed.');
       this.tracks.clear(); this.branchResolver?.reset(); this.lastResult = null;
       this.envelopePersistence.reset();
-      this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear(); this.lastCaptureEnd = null;
+      this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear();
+      this.recentActiveTracks.clear(); this.lastCaptureEnd = null;
     }
     const firstExact = result.capture_first_input_sample_exact ?? String(result.capture_first_input_sample);
     const endExact = result.capture_end_input_sample_exact ?? String(result.capture_end_input_sample);
@@ -1923,6 +1990,28 @@ class MultiIlluminatorTrackFuser {
     }
     this.seenEpochs.add(currEpochKey);
     while (this.seenEpochs.size > 256) this.seenEpochs.delete(this.seenEpochs.values().next().value);
+    const cpiSec = Math.max(0.05, Number(this.config?.process?.data?.cpi) || 0.5);
+    const maxRecentAgeMs = Math.min(2000, Math.max(1000, 3 * cpiSec * 1000)) + 1000;
+    for (const [rk, rec] of this.recentActiveTracks) {
+      if (rec.epoch !== currEpochKey || timestamp - rec.timestamp > maxRecentAgeMs)
+        this.recentActiveTracks.delete(rk);
+    }
+    for (const frame of frames || []) {
+      for (const track of frame?.tracks?.data || []) {
+        const st = String(track?.state || '').toUpperCase();
+        if (track?.id !== undefined && track?.id !== null && operationalStates.has(st) &&
+            track?.measured !== false && String(track?.source || '').toLowerCase() !== 'prediction' &&
+            numeric(track?.delay) && Number(track.delay) > 0 && numeric(track?.doppler)) {
+          const rk = `${frame.id}:${String(track.id)}`;
+          const prev = this.recentActiveTracks.get(rk);
+          const cnt = prev && prev.epoch === currEpochKey ? prev.activeCount + 1 : 1;
+          this.recentActiveTracks.delete(rk);
+          this.recentActiveTracks.set(rk, {timestamp, activeCount: cnt, epoch: currEpochKey});
+        }
+      }
+    }
+    while (this.recentActiveTracks.size > 1024)
+      this.recentActiveTracks.delete(this.recentActiveTracks.keys().next().value);
     for (const [id, track] of this.tracks) if ((timestamp - track.timestamp) / 1000 > this.maximumCoastSeconds)
       this.tracks.delete(id);
     const hypotheses = result.hypotheses.map((item, index) => ({...item, index,
@@ -1999,11 +2088,13 @@ class MultiIlluminatorTrackFuser {
       const observed = track.observedSequences;
       if (!credited && !observed) return 'independent';
       let explicitCount = 0;
+      let maxSupportSpan = track.maxSupportSpan || 1;
       const disjointSites = new Set(), advancingSites = new Set();
-      const allSites = new Set();
+      const measuredSites = new Set();
       for (const c of hypothesis.contributors || []) {
+        if (String(c.state || '').toUpperCase() === 'COASTING') continue;
         const site = c.transmitter_site || c.illuminator;
-        allSites.add(site);
+        measuredSites.add(site);
         const seqs = extractSupportSeqs(c);
         if (!seqs) {
           disjointSites.add(site);
@@ -2012,6 +2103,7 @@ class MultiIlluminatorTrackFuser {
         }
         if (seqs.invalid === true) return 'duplicate';
         explicitCount += 1;
+        if (seqs.length > maxSupportSpan) maxSupportSpan = seqs.length;
         const hasUnseen = seqs.some(sq => !ledgerHasEntry(observed, c.illuminator, sq));
         const disjointFromCred = seqs.every(sq => !ledgerHasEntry(credited, c.illuminator, sq));
         if (hasUnseen && disjointFromCred) {
@@ -2021,10 +2113,13 @@ class MultiIlluminatorTrackFuser {
           advancingSites.add(site);
         }
       }
+      track.maxSupportSpan = maxSupportSpan;
       if (!explicitCount) return 'independent';
-      const requiredSites = Math.min(3, allSites.size);
+      const requiredSites = Math.min(3, measuredSites.size);
+      if (requiredSites === 0) return 'duplicate';
       if (disjointSites.size >= requiredSites) return 'independent';
-      if (advancingSites.size >= requiredSites && (track.slidingOnlyCount || 0) < 8) return 'sliding';
+      const slidingCap = Math.min(24, Math.max(8, 2 * maxSupportSpan));
+      if (advancingSites.size >= requiredSites && (track.slidingOnlyCount || 0) < slidingCap) return 'sliding';
       return 'duplicate';
     };
     const recordSequences = (track, hypothesis, {credit = true, skipGlobal = false} = {}) => {
@@ -2033,6 +2128,7 @@ class MultiIlluminatorTrackFuser {
       for (const c of hypothesis.contributors || []) {
         const seqs = extractSupportSeqs(c);
         if (!seqs || seqs.invalid === true) continue;
+        if (seqs.length > (track.maxSupportSpan || 1)) track.maxSupportSpan = seqs.length;
         const measKey = `${c.illuminator}:${c.track_id}`;
         for (const sq of seqs) {
           ledgerAddEntry(track.observedSequences, c.illuminator, sq, 128, 256);
@@ -2307,6 +2403,7 @@ class MultiIlluminatorTrackFuser {
       if (evClass === 'independent') {
         pair.track.independentTimestamp = timestamp;
         pair.track.slidingOnlyCount = 0;
+        pair.track.missesSinceIndependent = 0;
         pair.track.hits.push(true);
         pair.track.hits = pair.track.hits.slice(-this.n);
         recordSequences(pair.track, pair.hypothesis, {credit: true});
@@ -2337,7 +2434,12 @@ class MultiIlluminatorTrackFuser {
       hypothesis.diagnostic_reasons.push('no-certified-bounded-motion-continuation');
     }
     for (const track of this.tracks.values()) if (!usedTracks.has(track.id)) {
-      track.hits.push(false); track.hits = track.hits.slice(-this.n); track.misses += 1;
+      track.misses += 1;
+      track.missesSinceIndependent = (track.missesSinceIndependent || 0) + 1;
+      if ((track.maxSupportSpan || 1) <= 1 || track.missesSinceIndependent >= 2) {
+        track.hits.push(false); track.hits = track.hits.slice(-this.n);
+        track.missesSinceIndependent = 0;
+      }
     }
     for (const hypothesis of promotable) if (!hypothesis.motion_rejected && !usedHypotheses.has(hypothesis.index)) {
       const birthExplicit = (hypothesis.contributors || []).map(c => ({key: `${c.illuminator}:${c.track_id}`, seqs: extractSupportSeqs(c)})).filter(x => x.seqs);

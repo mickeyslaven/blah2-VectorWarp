@@ -47,6 +47,7 @@ class FederatedGeographicFusion {
     this.activeProvenanceMode = null; this.lineageGeneration = 0;
     this.lastTokens = new Map(); this.lastResult = null; this.lastQualifiedTimestamp = null; this.lastError = null;
     this.sourceWatermarks = new Map();
+    this.sourceBuffers = new Map();
     this.retiredDomains = new Map(); this.sourceCatalog = new Map();
     this.lastUpdateAt = null; this.sourceStatus = {accepted: [], rejected: []};
   }
@@ -55,6 +56,7 @@ class FederatedGeographicFusion {
     this.sourceDomains.clear(); this.activeProvenanceMode = null; this.lastTokens.clear();
     this.lastResult = null; this.lastQualifiedTimestamp = null; this.lastError = null; this.lastUpdateAt = null;
     this.sourceWatermarks.clear();
+    this.sourceBuffers.clear();
     this.retiredDomains.clear(); this.sourceCatalog.clear();
   }
   update(bundles, now = Date.now()) {
@@ -164,41 +166,133 @@ class FederatedGeographicFusion {
     };
     const skewLimitFor = list => Math.max(this.maximumSkewMs,
       2.5 * Math.max(...list.map(item => Number(item.cpi_seconds) * 1000)));
-    const tokens = eligible.map(item => `${item.source_key}:${item.server_session_id}:` +
+    const tokenOf = item => `${item.source_key}:${item.server_session_id}:` +
       `${item.config_revision}:${item.lineage.epoch}:${item.lineage.first_sample}:` +
-      `${item.lineage.end_sample}`);
-    const tokenBySource = new Map(eligible.map((item, index) => [item.source_key, tokens[index]]));
-    // Establish non-replayed advancing eligibility BEFORE choosing alignment target or CPI skew window (Astra #16).
-    let pool = eligible.filter(item => {
-      if (this.lastTokens.get(item.source_key) === tokenBySource.get(item.source_key)) return false;
+      `${item.lineage.end_sample}`;
+    const isConsumedOrOverlapping = item => {
+      const tok = tokenOf(item);
+      if (this.lastTokens.get(item.source_key) === tok) return 'consumed';
       const lineage = item.lineage, prior = this.sourceWatermarks.get(item.source_key);
       const sameSession = prior && prior.session === item.server_session_id &&
         prior.revision === item.config_revision && prior.epoch === String(lineage.epoch);
-      if (sameSession && BigInt(lineage.first_sample) < BigInt(prior.end_sample)) {
-        rejected.push({source: item.source_key, reason: 'overlapping-or-replayed-source-interval'}); return false;
+      if (sameSession && BigInt(lineage.first_sample) < BigInt(prior.end_sample)) return 'overlap';
+      return null;
+    };
+    const metaFor = item => digest({receiver: item.receiver, transmitter: item.transmitter,
+      frequency_hz: item.frequency_hz, sample_rate_hz: item.delay_reference_sample_rate_hz});
+    const eligibleBySource = new Map(eligible.map(item => [item.source_key, item]));
+    const overlappedSources = new Set();
+    const latestPool = [];
+    // Establish non-replayed advancing eligibility BEFORE choosing alignment target or CPI skew window (Astra #16).
+    for (const item of eligible) {
+      const status = isConsumedOrOverlapping(item);
+      if (status === 'overlap') {
+        rejected.push({source: item.source_key, reason: 'overlapping-or-replayed-source-interval'});
+        overlappedSources.add(item.source_key);
+        continue;
       }
-      return true;
-    });
-    if (pool.length < 2)
+      if (status === 'consumed') continue;
+      latestPool.push(item);
+    }
+    // Maintain a bounded per-source observation buffer so nodes with different pipeline
+    // latencies (e.g. wideband 4ch vs single-channel Kraken) align their matching CPIs
+    // causally instead of dropping faster nodes as outside-bounded-alignment-window.
+    const bufferCpiMs = Math.max(500, ...eligible.map(item => Number(item.cpi_seconds) * 1000));
+    const maxBufferAgeMs = Math.max(6000, 12 * bufferCpiMs);
+    const coordinatorReplayMode = this.baseConfig?.capture?.replay?.state === true ? 'replay' : 'live';
+    for (const item of latestPool) {
+      const key = item.source_key;
+      const tok = tokenOf(item);
+      // If a source transitions to unbounded timing on its latest observation, do not
+      // substitute older buffered bounded observations (preserves fail-closed transitions).
+      if (item.timing_bounded !== true) {
+        this.sourceBuffers.set(key, [{item, token: tok}]);
+        continue;
+      }
+      let buf = this.sourceBuffers.get(key) || [];
+      buf = buf.filter(entry => entry.item.timing_bounded === true);
+      if (!buf.some(entry => entry.token === tok)) {
+        buf.push({item, token: tok});
+        buf.sort((a, b) => Number(a.item.effective_timestamp) - Number(b.item.effective_timestamp));
+        if (buf.length > 12) buf = buf.slice(-12);
+      }
+      this.sourceBuffers.delete(key);
+      this.sourceBuffers.set(key, buf);
+    }
+    // Unconditionally cap & age-prune offline buffers (#11) and exclude any source with an
+    // anti-replay overlap violation on this update (#4).
+    while (this.sourceBuffers.size > 256) this.sourceBuffers.delete(this.sourceBuffers.keys().next().value);
+    const activeBuffers = new Map();
+    for (const [key, buf] of [...this.sourceBuffers.entries()]) {
+      if (overlappedSources.has(key)) continue;
+      if (!eligibleBySource.has(key)) {
+        const fresh = buf.filter(({item}) => now - Number(item.effective_timestamp) <= maxBufferAgeMs);
+        if (fresh.length) this.sourceBuffers.set(key, fresh);
+        else this.sourceBuffers.delete(key);
+        continue;
+      }
+      const latestItem = eligibleBySource.get(key);
+      const latestDom = domainKey(latestItem);
+      const latestMeta = metaFor(latestItem);
+      const activeDom = this.sourceDomains.get(key);
+      const retiredSet = this.retiredDomains.get(key) || new Set();
+      const kept = buf.filter(({item}) => {
+        if (retiredSet.has(domainKey(item))) return false;
+        if (item.provenance_mode !== coordinatorReplayMode) return false;
+        if (now - Number(item.effective_timestamp) > maxBufferAgeMs) return false;
+        if (isConsumedOrOverlapping(item) !== null) return false;
+        if (metaFor(item) !== latestMeta) return false;
+        const dom = domainKey(item);
+        if (dom !== latestDom && (activeDom === undefined || dom !== activeDom)) return false;
+        if (latestItem.timing_bounded !== true && item.timing_bounded === true) return false;
+        return true;
+      });
+      if (kept.length) {
+        this.sourceBuffers.set(key, kept);
+        activeBuffers.set(key, kept);
+      } else {
+        this.sourceBuffers.delete(key);
+      }
+    }
+    if (activeBuffers.size < 2)
       return rejected.some(item => item.reason === 'overlapping-or-replayed-source-interval') ?
         this.unavailable('New observations overlap or replay already consumed source intervals.') : this.snapshot(now);
     // Only drop unbounded sources when >= 3 timing-bounded advancing sources survive (Astra #16 / Subagent #13).
-    const boundedPool = pool.filter(item => item.timing_bounded === true);
-    if (boundedPool.length >= 3 && boundedPool.length < pool.length) {
-      for (const item of pool) if (item.timing_bounded !== true)
-        rejected.push({source: item.source_key, reason: 'unbounded-timing-excluded-to-preserve-qualified-cohort'});
-      pool = boundedPool;
+    const boundedSourceKeys = [...activeBuffers.keys()].filter(k =>
+      activeBuffers.get(k).some(entry => entry.item.timing_bounded === true));
+    if (boundedSourceKeys.length >= 3 && boundedSourceKeys.length < activeBuffers.size) {
+      for (const key of [...activeBuffers.keys()]) {
+        if (!boundedSourceKeys.includes(key)) {
+          rejected.push({source: key, reason: 'unbounded-timing-excluded-to-preserve-qualified-cohort'});
+          activeBuffers.delete(key);
+        }
+      }
     }
-    // Evaluate every chronologically advancing candidate alignment target so neither a single
-    // advancing timing outlier (Astra #12) nor a larger non-advancing lagged group (Astra H7)
-    // can displace a valid advancing cohort.
     const minAdvancingTs = finite(this.lastQualifiedTimestamp) ?
       Number(this.lastQualifiedTimestamp) : -Infinity;
     let bestCohort = null;
     let hadNonAdvancingCohort = false;
-    for (const anchor of pool) {
+    const allBufferedCandidates = [];
+    for (const buf of activeBuffers.values()) for (const entry of buf) allBufferedCandidates.push(entry.item);
+    for (const anchor of allBufferedCandidates) {
       const anchorTs = Number(anchor.effective_timestamp);
-      let subset = pool.filter(item => Number(item.effective_timestamp) <= anchorTs);
+      // For each other source, pick its single closest-in-time causal observation (eff <= anchorTs).
+      const perSource = [anchor];
+      for (const [key, buf] of activeBuffers) {
+        if (key === anchor.source_key) continue;
+        let bestForSource = null;
+        let bestBound = Infinity;
+        for (const {item} of buf) {
+          if (Number(item.effective_timestamp) > anchorTs) continue;
+          const b = relativeAlignmentBoundMs(anchor, item);
+          if (b < bestBound || (b === bestBound && Number(item.effective_timestamp) > Number(bestForSource?.effective_timestamp || -Infinity))) {
+            bestBound = b;
+            bestForSource = item;
+          }
+        }
+        if (bestForSource) perSource.push(bestForSource);
+      }
+      let subset = perSource;
       let limit = skewLimitFor(subset);
       for (;;) {
         limit = skewLimitFor(subset);
@@ -212,12 +306,24 @@ class FederatedGeographicFusion {
         hadNonAdvancingCohort = true;
         continue;
       }
+      subset.sort((a, b) => a.source_key.localeCompare(b.source_key));
       const boundedCount = subset.filter(item => item.timing_bounded === true).length;
-      const cand = {anchor, subset, limit, boundedCount, targetTs: anchorTs};
+      const maxBound = Math.max(0, ...subset.map(item => relativeAlignmentBoundMs(anchor, item)));
+      const domainMatches = subset.filter(item => {
+        const d = this.sourceDomains.get(item.source_key);
+        return d === undefined || d === domainKey(item);
+      }).length;
+      const boundKey = Math.round(maxBound);
+      const cand = {anchor, subset, limit, boundedCount, targetTs: anchorTs, maxBound, boundKey, domainMatches};
       if (!bestCohort ||
           cand.subset.length > bestCohort.subset.length ||
           (cand.subset.length === bestCohort.subset.length && cand.boundedCount > bestCohort.boundedCount) ||
           (cand.subset.length === bestCohort.subset.length && cand.boundedCount === bestCohort.boundedCount &&
+            cand.domainMatches > bestCohort.domainMatches) ||
+          (cand.subset.length === bestCohort.subset.length && cand.boundedCount === bestCohort.boundedCount &&
+            cand.domainMatches === bestCohort.domainMatches && cand.boundKey < bestCohort.boundKey) ||
+          (cand.subset.length === bestCohort.subset.length && cand.boundedCount === bestCohort.boundedCount &&
+            cand.domainMatches === bestCohort.domainMatches && cand.boundKey === bestCohort.boundKey &&
             cand.targetTs > bestCohort.targetTs)) {
         bestCohort = cand;
       }
@@ -225,13 +331,14 @@ class FederatedGeographicFusion {
     if (!bestCohort) {
       if (hadNonAdvancingCohort)
         return this.unavailable('New source intervals have non-advancing observation time.');
-      for (const item of pool) rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
+      for (const key of activeBuffers.keys()) rejected.push({source: key, reason: 'outside-bounded-alignment-window'});
       return this.unavailable('Fewer than two radar sources are inside the bounded alignment window.');
     }
     const advancing = bestCohort.subset;
-    const advancingSet = new Set(advancing);
-    for (const item of pool) if (!advancingSet.has(item))
-      rejected.push({source: item.source_key, reason: 'outside-bounded-alignment-window'});
+    const advancingKeys = new Set(advancing.map(item => item.source_key));
+    const tokenBySource = new Map(advancing.map(item => [item.source_key, tokenOf(item)]));
+    for (const key of activeBuffers.keys()) if (!advancingKeys.has(key))
+      rejected.push({source: key, reason: 'outside-bounded-alignment-window'});
     const consumedTarget = bestCohort.anchor;
     const targetTimestamp = bestCohort.targetTs;
     const targetTimingUncertaintyMs = Number(consumedTarget.receipt_uncertainty_ms) +
@@ -240,8 +347,7 @@ class FederatedGeographicFusion {
     const batchMode = advancing[0]?.provenance_mode || 'live';
     const cohortAlignmentQualified = consumedTarget.timing_bounded === true &&
       advancing.every(item => item.timing_bounded === true);
-    const metaFor = item => digest({receiver: item.receiver, transmitter: item.transmitter,
-      frequency_hz: item.frequency_hz, sample_rate_hz: item.delay_reference_sample_rate_hz});
+
     const buildFusionConfig = cat => {
       const cfg = JSON.parse(JSON.stringify(this.baseConfig));
       cfg.location = {...cfg.location, rx: receiver};
@@ -370,9 +476,22 @@ class FederatedGeographicFusion {
           session: item.server_session_id,
           revision: item.config_revision, epoch: String(item.lineage.epoch),
           end_sample: String(item.lineage.end_sample)});
+        const buf = this.sourceBuffers.get(item.source_key);
+        if (buf) {
+          const consumedEnd = BigInt(item.lineage.end_sample);
+          const rem = buf.filter(entry => {
+            if (entry.token === tokenBySource.get(item.source_key)) return false;
+            const same = entry.item.server_session_id === item.server_session_id &&
+              entry.item.config_revision === item.config_revision &&
+              String(entry.item.lineage.epoch) === String(item.lineage.epoch);
+            return !(same && BigInt(entry.item.lineage.first_sample) < consumedEnd);
+          });
+          if (rem.length) this.sourceBuffers.set(item.source_key, rem);
+          else this.sourceBuffers.delete(item.source_key);
+        }
       }
       capMap(this.sourceCatalog); capMap(this.sourceDomains); capMap(this.sourceWatermarks);
-      capMap(this.retiredDomains); capMap(this.lastTokens); capMap(this.catalogMeta);
+      capMap(this.retiredDomains); capMap(this.lastTokens); capMap(this.catalogMeta); capMap(this.sourceBuffers);
     }
     this.lastUpdateAt = now; this.lastError = null;
     return this.lastResult;
