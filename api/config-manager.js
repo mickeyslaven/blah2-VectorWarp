@@ -363,6 +363,12 @@ function effectiveRadarPlan(config) {
       cross_tower_3d_pfa_fraction: mcc.cross_tower_3d_pfa_fraction ?? 0.05,
       cross_tower_3d_gate_delay_km: mcc.cross_tower_3d_gate_delay_km ?? 0.5,
       cross_tower_3d_gate_doppler_hz: mcc.cross_tower_3d_gate_doppler_hz ?? 6.0,
+      cross_tower_two_tower_bearing_cueing: mcc.cross_tower_two_tower_bearing_cueing ?? false,
+      cross_tower_two_tower_tma_cueing: mcc.cross_tower_two_tower_tma_cueing ?? false,
+      cross_tower_strip_gate_delay_km: mcc.cross_tower_strip_gate_delay_km ?? 2.5,
+      cross_tower_strip_gate_doppler_hz: mcc.cross_tower_strip_gate_doppler_hz ?? 20.0,
+      cross_tower_strip_max_cells: mcc.cross_tower_strip_max_cells ?? 256,
+      external_bearing_cue_file: typeof mcc.external_bearing_cue_file === 'string' ? mcc.external_bearing_cue_file : '',
       integration_depth: mcc.integration_depth ?? 2,
       co_location_radius_m: mcc.co_location_radius_m ?? 100.0,
       minimum_pilot_coherence: mcc.minimum_pilot_coherence ?? 0.25,
@@ -1268,13 +1274,16 @@ function validateConfig(config, baseline = null, options = {}) {
       for (const flag of [
         'enable', 'feed_tracker', 'causal_continuation_hybrid',
         'cross_lane_coherent', 'censor_degraded_cpis', 'allow_sparse_gaps',
-        'per_segment_studentized', 'colocated_cueing', 'cross_tower_3d_cueing'
+        'per_segment_studentized', 'colocated_cueing', 'cross_tower_3d_cueing',
+        'cross_tower_two_tower_bearing_cueing', 'cross_tower_two_tower_tma_cueing'
       ]) {
         if (mcc[flag] !== undefined) boolean(mcc[flag], `${mccPrefix}.${flag}`);
       }
       for (const field of [
         'cross_lane_phase_steps', 'prior_depth', 'cross_tower_3d_pfa_fraction',
         'cross_tower_3d_gate_delay_km', 'cross_tower_3d_gate_doppler_hz',
+        'cross_tower_strip_gate_delay_km', 'cross_tower_strip_gate_doppler_hz',
+        'cross_tower_strip_max_cells',
         'integration_depth', 'co_location_radius_m', 'minimum_pilot_coherence',
         'minimum_prior_lane_snr_linear', 'maximum_subthreshold_candidates',
         'minimum_subthreshold_snr_linear', 'max_scan_cells'
@@ -1283,6 +1292,17 @@ function validateConfig(config, baseline = null, options = {}) {
       }
       for (const choiceField of ['hybrid_segment_mode', 'prior_depth', 'integration_depth']) {
         if (mcc[choiceField] !== undefined) oneOf(mcc[choiceField], `${mccPrefix}.${choiceField}`);
+      }
+      if (mcc.external_bearing_cue_file !== undefined) {
+        const bf = mcc.external_bearing_cue_file;
+        const bTrim = typeof bf === 'string' ? bf.trim() : '';
+        const bBase = bTrim ? bTrim.split('/').pop().toLowerCase() : '';
+        const allowedRoot = bTrim.startsWith('/tmp/') || bTrim.startsWith('/var/tmp/') || bTrim.startsWith('/run/');
+        const protectedJson = new Set(['nodes.json', 'config.json', 'package.json', 'package-lock.json', 'repository_budget.json']);
+        if (typeof bf !== 'string' ||
+            (bTrim.length > 0 && (!allowedRoot || bTrim.includes('..') || !bTrim.endsWith('.json') || protectedJson.has(bBase)))) {
+          errors.push({path: `${mccPrefix}.external_bearing_cue_file`, message: 'Must be empty or an absolute .json path under /tmp, /var/tmp, or /run (not a protected config/registry filename)'});
+        }
       }
     }
     if (multiIlluminator.enabled === true)

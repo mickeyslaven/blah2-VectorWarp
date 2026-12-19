@@ -810,7 +810,8 @@ app.get('/api/radar/observations', (_req, res) => {
   res.set('X-VectorWarp-Node-Id', federationNodeId).json(buildObservationBundle({
     nodeId: federationNodeId, serverSessionId: serverId,
     configRevision: startupDocument.revision, config, illuminatorFrames,
-    primaryTracks: radarSession.products.tracker}));
+    primaryTracks: radarSession.products.tracker,
+    primaryBearing: radarSession.products.bearing}));
 });
 app.get('/api/radar/coherent-candidates', (_req, res) => {
   res.set('X-VectorWarp-Node-Id', federationNodeId).json(buildCoherentCandidatesBundle({

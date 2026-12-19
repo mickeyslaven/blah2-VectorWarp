@@ -11722,6 +11722,26 @@ TEST_CASE("Two-input MCC binds authorized receiver site for cross-tower 3D cuein
     CHECK(receipt.find("310") == std::string::npos);
   }
 
+  // R2 CRITICAL-2: Calibrated local KrakenSDR bearing opt-in reaches MCC + cross-tower 3D cueing,
+  // while uncalibrated coherentFusion without allowUncalibratedSelectedBeam remains refused.
+  {
+    auto calCfg = makeMccCfg();
+    calCfg.coherentFusion = CoherentBeamBank::Config{509000000.0, 12u, {{0, 0, 0}, {0.3, 0, 0}, {0, 0.3, 0}}, 0.0, 0.0, {}, {}};
+    calCfg.manifoldIdentity.receiverLocation = authorizedRx;
+    calCfg.bearingManifoldFile = "/etc/vw/kraken-manifold.json";
+    calCfg.multiChannelCoherent.allowUncalibratedSelectedBeam = false;
+    calCfg.multiChannelCoherent.crossTowerTwoTowerBearingCueing = true;
+    pipeline::RadarBank calBank(40000u, 2, defs, calCfg);
+    CHECK(calBank.crossTower3dCueingActive());
+    CHECK(calBank.mccConfigReceipt().find("eligible=1") != std::string::npos);
+
+    auto uncalCfg = calCfg;
+    uncalCfg.bearingManifoldFile.clear();
+    pipeline::RadarBank uncalBank(40000u, 2, defs, uncalCfg);
+    CHECK_FALSE(uncalBank.crossTower3dCueingActive());
+    CHECK(uncalBank.mccConfigReceipt().find("eligible=0") != std::string::npos);
+  }
+
   // Fewer than 3 geolocated groups must NOT activate cross-tower 3D even with authorized rx.
   {
     auto cfg = makeMccCfg();

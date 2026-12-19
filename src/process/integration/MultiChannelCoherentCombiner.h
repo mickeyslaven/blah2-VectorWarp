@@ -583,10 +583,43 @@ public:
     uint64_t totalSearchedHypotheses = 0;
     std::vector<std::size_t> activeLaneIndices{};
     std::vector<double> laneWeights{};
+    double corrDelayDoppler = 0.0;      // signed correlation rho in (-0.98, 0.98)
+    bool useMahalanobisEllipse = false; // when true, evaluate only cells inside correlated Mahalanobis ellipse
   };
 
+  static bool cuedGateCellInEllipse(double dDelayKm, double dDopHz,
+                                    double gateDelayHalfKm, double gateDopplerHalfHz,
+                                    double corrDelayDoppler,
+                                    double delayStepKm = 0.0, double dopplerStepHz = 0.0) noexcept
+  {
+    if (std::abs(dDelayKm) <= 1e-12 && std::abs(dDopHz) <= 1e-12) return true;
+    const double rhoRaw = std::isfinite(corrDelayDoppler)
+      ? std::clamp(corrDelayDoppler, -0.98, 0.98) : 0.0;
+    const double sX = std::max(0.0, gateDelayHalfKm);
+    const double sY = std::max(0.0, gateDopplerHalfHz);
+    const double qX = 0.5 * std::max(0.0, delayStepKm);
+    const double qY = 0.5 * std::max(0.0, dopplerStepHz);
+    // Add independent discrete grid quantization variance (0.5*step)^2 to diagonal
+    // so ultra-thin tilted ridges (|rho| -> 0.98) never drop discrete grid centers!
+    const double vX = sX * sX + qX * qX;
+    const double vY = sY * sY + qY * qY;
+    const double covXY = rhoRaw * sX * sY;
+    if (!(vX > 0.0) && !(vY > 0.0)) return true;
+    const double effSX = (vX > 0.0) ? std::sqrt(vX) : 1.0;
+    const double effSY = (vY > 0.0) ? std::sqrt(vY) : 1.0;
+    const double effRho = (vX > 0.0 && vY > 0.0)
+      ? std::clamp(covXY / (effSX * effSY), -0.98, 0.98) : 0.0;
+    const double u = (vX > 0.0) ? (dDelayKm / effSX) : 0.0;
+    const double v = (vY > 0.0) ? (dDopHz / effSY) : 0.0;
+    const double oneMinusRho2 = std::max(1e-6, 1.0 - effRho * effRho);
+    const double quad = u * u - 2.0 * effRho * u * v + v * v;
+    return quad <= oneMinusRho2 * (1.0 + 1e-9);
+  }
+
   static uint64_t cuedGateCellCount(double gateDelayHalfKm, double gateDopplerHalfHz,
-                                    double delayStepKm, double dopplerStepHz) noexcept
+                                    double delayStepKm, double dopplerStepHz,
+                                    double corrDelayDoppler = 0.0,
+                                    bool useMahalanobisEllipse = false) noexcept
   {
     if (!(gateDelayHalfKm >= 0.0) || !(gateDopplerHalfHz >= 0.0) ||
         !(delayStepKm > 0.0) || !(dopplerStepHz > 0.0) ||
@@ -599,7 +632,21 @@ public:
     const int dopHalfSteps = (gateDopplerHalfHz > 0.0)
       ? std::max(0, int(std::ceil(gateDopplerHalfHz / dopplerStepHz - 1e-12)))
       : 0;
-    return uint64_t(2 * delayHalfSteps + 1) * uint64_t(2 * dopHalfSteps + 1);
+    if (!useMahalanobisEllipse) {
+      return uint64_t(2 * delayHalfSteps + 1) * uint64_t(2 * dopHalfSteps + 1);
+    }
+    uint64_t count = 0u;
+    for (int iDop = -dopHalfSteps; iDop <= dopHalfSteps; ++iDop) {
+      const double dDopHz = double(iDop) * dopplerStepHz;
+      for (int iDel = -delayHalfSteps; iDel <= delayHalfSteps; ++iDel) {
+        const double dDelKm = double(iDel) * delayStepKm;
+        if (cuedGateCellInEllipse(dDelKm, dDopHz, gateDelayHalfKm, gateDopplerHalfHz,
+                                  corrDelayDoppler, delayStepKm, dopplerStepHz)) {
+          ++count;
+        }
+      }
+    }
+    return count;
   }
 
   struct CuedGateResult
@@ -5039,8 +5086,10 @@ public:
       ? std::max(0, int(std::ceil(gateCfg.gateDopplerHalfHz / gateCfg.dopplerStepHz - 1e-12)))
       : 0;
     const uint64_t nDelay = uint64_t(2 * delayHalfSteps + 1);
-    const uint64_t nDop = uint64_t(2 * dopHalfSteps + 1);
-    const uint64_t gridCells = nDelay * nDop;
+    const uint64_t gridCells = cuedGateCellCount(
+      gateCfg.gateDelayHalfKm, gateCfg.gateDopplerHalfHz,
+      gateCfg.delayStepKm, gateCfg.dopplerStepHz,
+      gateCfg.corrDelayDoppler, gateCfg.useMahalanobisEllipse);
     const uint64_t totalTrials = (gateCfg.totalSearchedHypotheses > 0)
       ? std::max<uint64_t>(gridCells, gateCfg.totalSearchedHypotheses)
       : std::max<uint64_t>(1u, uint64_t(std::max<uint32_t>(1u, gateCfg.plannedCueCount)) * gridCells);
@@ -5070,16 +5119,31 @@ public:
     cellSegments.reserve(activeLanes.size() * kMaximumDepth);
     cellLaneIds.reserve(activeLanes.size());
 
-    std::vector<double> delayOffsetsKm;
-    delayOffsetsKm.reserve(std::size_t(nDelay));
+    std::vector<double> allDelayOffsetsKm;
+    allDelayOffsetsKm.reserve(std::size_t(nDelay));
     for (int iDel = -delayHalfSteps; iDel <= delayHalfSteps; ++iDel) {
-      delayOffsetsKm.push_back(double(iDel) * gateCfg.delayStepKm);
+      allDelayOffsetsKm.push_back(double(iDel) * gateCfg.delayStepKm);
     }
+    std::vector<double> rowDelayOffsetsKm;
+    rowDelayOffsetsKm.reserve(std::size_t(nDelay));
     std::vector<std::vector<LaneCoherentSample>> laneDelaySamples(activeLanes.size());
     LocalThresholdMemo thrMemo;
 
     for (int iDop = -dopHalfSteps; iDop <= dopHalfSteps; ++iDop) {
       const double dDopHz = double(iDop) * gateCfg.dopplerStepHz;
+      const std::vector<double>* activeDelays = &allDelayOffsetsKm;
+      if (gateCfg.useMahalanobisEllipse) {
+        rowDelayOffsetsKm.clear();
+        for (const double dDelKm : allDelayOffsetsKm) {
+          if (cuedGateCellInEllipse(dDelKm, dDopHz, gateCfg.gateDelayHalfKm,
+                                    gateCfg.gateDopplerHalfHz, gateCfg.corrDelayDoppler,
+                                    gateCfg.delayStepKm, gateCfg.dopplerStepHz)) {
+            rowDelayOffsetsKm.push_back(dDelKm);
+          }
+        }
+        if (rowDelayOffsetsKm.empty()) continue;
+        activeDelays = &rowDelayOffsetsKm;
+      }
       KinematicHypothesis dopHyp = centerDueHyp;
       dopHyp.rangeRateKmS -= dDopHz * kmSPerHz;
 
@@ -5087,13 +5151,13 @@ public:
       // at this Doppler hypothesis, projecting deduplicated exact stencils in ONE map pass.
       for (std::size_t k = 0; k < activeLanes.size(); ++k) {
         laneDelaySamples[k] = evaluateLaneDelayColumnBatch(
-          activeLanes[k], dopHyp, delayOffsetsKm,
+          activeLanes[k], dopHyp, *activeDelays,
           gateCfg.segments, gateCfg.segmentDepth, enforceSourceDomain);
       }
 
-      for (std::size_t dIdx = 0; dIdx < delayOffsetsKm.size(); ++dIdx) {
+      for (std::size_t dIdx = 0; dIdx < activeDelays->size(); ++dIdx) {
         KinematicHypothesis cellHyp = dopHyp;
-        cellHyp.excessKm += delayOffsetsKm[dIdx];
+        cellHyp.excessKm += (*activeDelays)[dIdx];
 
         cellTrain.clear();
         cellWeights.clear();
@@ -9841,15 +9905,38 @@ struct ConfirmedMultisiteCueTracker
     std::string trackId;
   };
 
+  enum class CueSource : uint8_t
+  {
+    Triple3D = 0,
+    TwoTowerBearing = 1,
+    TwoTowerTma = 2,
+  };
+
+  struct BearingObs
+  {
+    std::array<double, 3> rxEnuKm{0.0, 0.0, 0.0}; // receiver ENU offset relative to local RX origin
+    double bearingDegTrue = 0.0;                   // clockwise from true North [0, 360)
+    double sigmaDeg = 3.0;                         // calibrated 1-sigma azimuth uncertainty (deg)
+    double ageSec = 0.0;                           // age relative to current CPI interval (recomputed per CPI)
+    int sourceSiteIndex = -1;                      // optional associated tower siteIndex
+    std::string trackId;
+    std::string acquisitionKey;                    // immutable measurement identity (node:lane:id:ts) to prevent repeat hits
+  };
+
   struct Track3D
   {
     uint64_t id = 0;
+    CueSource source = CueSource::Triple3D;
+    bool isMirrorAlt = false;
+    uint64_t mirrorPrimaryId = 0;
     std::array<double, 3> posEnuKm{0.0, 0.0, 0.0};
     std::array<double, 3> velEnuKmS{0.0, 0.0, 0.0};
     std::array<std::array<double, 3>, 3> posCovKm2{{
       {0.01, 0.0, 0.0}, {0.0, 0.01, 0.0}, {0.0, 0.0, 0.01}}};
     std::array<std::array<double, 3>, 3> velCovKm2S2{{
       {1e-6, 0.0, 0.0}, {0.0, 1e-6, 0.0}, {0.0, 0.0, 1e-6}}};
+    std::array<std::array<double, 6>, 6> stateCov6{};
+    bool hasStateCov6 = false;
     double rangeRmsKm = 0.0;
     double velRmsKmS = 0.0;
     uint32_t hits = 0;
@@ -9861,10 +9948,12 @@ struct ConfirmedMultisiteCueTracker
   struct ProjectedCue
   {
     uint64_t trackId = 0;
+    CueSource source = CueSource::Triple3D;
     MultiChannelCoherentCombiner::KinematicHypothesis hyp{};
     double sigmaDelayKm = 0.0;
     double sigmaRangeRateKmS = 0.0;
     double sigmaDopplerHz = 0.0;
+    double corrDelayDoppler = 0.0;
     bool valid = false;
   };
 
@@ -9890,6 +9979,22 @@ struct ConfirmedMultisiteCueTracker
     bool hasReceiverOrigin = false;
     double receiverAltitudeKm = 0.0;
     double propagationAccelSigmaKmS2 = 0.00015;
+    // 2-tower + calibrated bearing & 2-tower multi-CPI TMA cueing parameters:
+    bool enableTwoTowerBearingCue = true;
+    bool enableTwoTowerTmaCue = true;
+    double bearingMinSigmaDeg = 2.0;
+    double bearingSystematicBiasSigmaDeg = 5.0; // correlated KrakenSDR calibration/multipath bias floor
+    double bearingMaxRateDegS = 12.0;
+    double bearingMaxSigmaDeg = 35.0;           // admit physical 4/5-element UCA/ULA aperture floors; covariance gates cue size
+    double bearingMaxAgeSec = 3.0;
+    double tmaMinSpanSec = 4.0;
+    double tmaMaxWindowSec = 6.5;
+    uint32_t tmaMinSamples = 6;
+    uint32_t tmaMaxPairTracks = 64;
+    double tmaAltPriorKm = 6.0;
+    double tmaAltPriorSigmaKm = 10.0;
+    double tmaVzPriorSigmaKmS = 0.025;
+    double minSiteBaselineSepKm = 0.5;
   };
 
   Config config{};
@@ -9897,9 +10002,12 @@ struct ConfirmedMultisiteCueTracker
   void reset()
   {
     tracks_.clear();
+    pairTracks_.clear();
+    claimedBearingAcqKeys_.clear();
     nextTrackId_ = 0;
     hasLastCpiSeq_ = false;
     lastCpiSeq_ = 0;
+    clockSec_ = 0.0;
   }
 
   // Convert WGS84 geodetic (latDeg, lonDeg, altM) to local receiver-centered ENU (km).
@@ -10017,6 +10125,7 @@ struct ConfirmedMultisiteCueTracker
   {
     ProjectedCue out;
     out.trackId = trk.id;
+    out.source = trk.source;
     const std::array<double, 3> p{
       trk.posEnuKm[0] + trk.velEnuKmS[0] * leadSec,
       trk.posEnuKm[1] + trk.velEnuKmS[1] * leadSec,
@@ -10030,10 +10139,9 @@ struct ConfirmedMultisiteCueTracker
     if (!(rRx > 1e-6) || !(rTx > 1e-6) || targetFreqHz == 0) return out;
 
     out.hyp = projectState(trk.posEnuKm, trk.velEnuKmS, targetTxEnuKm, leadSec);
-    const std::array<double, 3> g{
-      p[0] / rRx + dTx[0] / rTx,
-      p[1] / rRx + dTx[1] / rTx,
-      p[2] / rRx + dTx[2] / rTx};
+    const std::array<double, 3> uRx{p[0] / rRx, p[1] / rRx, p[2] / rRx};
+    const std::array<double, 3> uTx{dTx[0] / rTx, dTx[1] / rTx, dTx[2] / rTx};
+    const std::array<double, 3> g{uRx[0] + uTx[0], uRx[1] + uTx[1], uRx[2] + uTx[2]};
 
     const double dt = std::abs(leadSec);
     const double accelPosStd = 0.5 * propagationAccelSigmaKmS2 * dt * dt;
@@ -10043,14 +10151,51 @@ struct ConfirmedMultisiteCueTracker
 
     double varDelayKm2 = 0.0;
     double varVelKm2S2 = 0.0;
-    for (int r = 0; r < 3; ++r) {
-      for (int c = 0; c < 3; ++c) {
-        const double diag = (r == c) ? 1.0 : 0.0;
-        const double pCovLead = trk.posCovKm2[r][c] +
-          (dt * dt) * trk.velCovKm2S2[r][c] + diag * accelPosVar;
-        const double vCovLead = trk.velCovKm2S2[r][c] + diag * accelVelVar;
-        varDelayKm2 += g[r] * pCovLead * g[c];
-        varVelKm2S2 += g[r] * vCovLead * g[c];
+    double covDelayVel = 0.0;
+    if (trk.hasStateCov6) {
+      // Exact 2x6 Jacobian of (excessKm, rangeRateKmS) at t + leadSec wrt state (p0, v0) at t:
+      // d(ex)/d(p0, v0) = [g, leadSec * g]
+      // d(rr)/d(p0, v0) = [drr_dp, g + leadSec * drr_dp], where drr_dp = ((I - uRx uRx^T)/rRx + (I - uTx uTx^T)/rTx) * v
+      const double vDotRx = dot3(uRx, trk.velEnuKmS);
+      const double vDotTx = dot3(uTx, trk.velEnuKmS);
+      std::array<double, 3> drrDp{};
+      for (int i = 0; i < 3; ++i) {
+        drrDp[i] = (trk.velEnuKmS[i] - vDotRx * uRx[i]) / rRx +
+                   (trk.velEnuKmS[i] - vDotTx * uTx[i]) / rTx;
+      }
+      std::array<double, 6> jEx{g[0], g[1], g[2], leadSec * g[0], leadSec * g[1], leadSec * g[2]};
+      std::array<double, 6> jRr{
+        drrDp[0], drrDp[1], drrDp[2],
+        g[0] + leadSec * drrDp[0], g[1] + leadSec * drrDp[1], g[2] + leadSec * drrDp[2]};
+      // Contract initial 6x6 state covariance through exact propagated Jacobian (jEx, jRr)
+      for (int r = 0; r < 6; ++r) {
+        for (int c = 0; c < 6; ++c) {
+          const double q = trk.stateCov6[r][c];
+          varDelayKm2 += jEx[r] * q * jEx[c];
+          varVelKm2S2 += jRr[r] * q * jRr[c];
+          covDelayVel += jEx[r] * q * jRr[c];
+        }
+      }
+      // Add consistent constant-acceleration maneuver covariance Q(leadSec) at the target state
+      // using target-time Jacobian J_target = [[g, 0], [drrDp, g]] (no double-propagation of accelVelVar!).
+      const double qPv = 0.5 * propagationAccelSigmaKmS2 * propagationAccelSigmaKmS2 * dt * dt * dt *
+                         ((leadSec >= 0.0) ? 1.0 : -1.0);
+      const double gDotG = dot3(g, g);
+      const double gDotDrr = dot3(g, drrDp);
+      const double drrDotDrr = dot3(drrDp, drrDp);
+      varDelayKm2 += accelPosVar * gDotG;
+      varVelKm2S2 += accelPosVar * drrDotDrr + 2.0 * qPv * gDotDrr + accelVelVar * gDotG;
+      covDelayVel += accelPosVar * gDotDrr + qPv * gDotG;
+    } else {
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          const double diag = (r == c) ? 1.0 : 0.0;
+          const double pCovLead = trk.posCovKm2[r][c] +
+            (dt * dt) * trk.velCovKm2S2[r][c] + diag * accelPosVar;
+          const double vCovLead = trk.velCovKm2S2[r][c] + diag * accelVelVar;
+          varDelayKm2 += g[r] * pCovLead * g[c];
+          varVelKm2S2 += g[r] * vCovLead * g[c];
+        }
       }
     }
     if (!std::isfinite(varDelayKm2) || !std::isfinite(varVelKm2S2) ||
@@ -10061,11 +10206,18 @@ struct ConfirmedMultisiteCueTracker
     out.sigmaRangeRateKmS = std::sqrt(varVelKm2S2);
     out.sigmaDopplerHz =
       (double(targetFreqHz) / MultiChannelCoherentCombiner::kSpeedOfLightKmS) * out.sigmaRangeRateKmS;
+    if (varDelayKm2 > 1e-18 && varVelKm2S2 > 1e-18 && std::isfinite(covDelayVel)) {
+      // Note: Doppler = -(fc/c) * rangeRate => sign of correlation flips wrt rangeRate!
+      out.corrDelayDoppler = std::clamp(
+        -covDelayVel / std::sqrt(varDelayKm2 * varVelKm2S2), -0.98, 0.98);
+    }
     out.valid = std::isfinite(out.sigmaDelayKm) && std::isfinite(out.sigmaDopplerHz);
     return out;
   }
 
-  void update(uint64_t cpiSequence, double dtSec, const std::vector<SiteTrackObs>& confirmedSiteTracks)
+  void update(uint64_t cpiSequence, double dtSec,
+              const std::vector<SiteTrackObs>& confirmedSiteTracks,
+              const std::vector<BearingObs>& bearingObs = {})
   {
     // Reject duplicate or regressing CPI sequence numbers without mutating track state.
     if (hasLastCpiSeq_ && cpiSequence <= lastCpiSeq_) return;
@@ -10566,14 +10718,19 @@ struct ConfirmedMultisiteCueTracker
     }
 
     tracks_ = std::move(nextTracks);
+    clockSec_ += safeDt;
+    if ((config.enableTwoTowerBearingCue || config.enableTwoTowerTmaCue) && bySite.size() >= 2u) {
+      updateTwoTowerCueTracks(cpiSequence, seqDelta, safeDt, bySite, bearingObs);
+    } else if (seqDelta > 1u || !pairTracks_.empty()) {
+      ageAndPrunePairTracks(seqDelta, safeDt);
+    }
   }
 
   std::vector<MultiChannelCoherentCombiner::KinematicHypothesis> projectConfirmedCues(
     const std::array<double, 3>& targetTxEnuKm, double leadSec) const
   {
     std::vector<MultiChannelCoherentCombiner::KinematicHypothesis> cues;
-    for (const auto& trk : tracks_) {
-      if (!trk.confirmed) continue;
+    for (const auto& trk : confirmedTracks()) {
       cues.push_back(projectState(trk.posEnuKm, trk.velEnuKmS, targetTxEnuKm, leadSec));
     }
     return cues;
@@ -10583,8 +10740,7 @@ struct ConfirmedMultisiteCueTracker
     const std::array<double, 3>& targetTxEnuKm, uint64_t targetFreqHz, double leadSec) const
   {
     std::vector<ProjectedCue> cues;
-    for (const auto& trk : tracks_) {
-      if (!trk.confirmed) continue;
+    for (const auto& trk : confirmedTracks()) {
       auto cue = projectStateWithUncertainty(
         trk, targetTxEnuKm, targetFreqHz, leadSec, config.propagationAccelSigmaKmS2);
       if (cue.valid) cues.push_back(std::move(cue));
@@ -10599,6 +10755,31 @@ struct ConfirmedMultisiteCueTracker
     std::vector<Track3D> out;
     for (const auto& trk : tracks_) {
       if (trk.confirmed) out.push_back(trk);
+    }
+    // Append confirmed 2-tower+bearing tracks first, then 2-tower TMA tracks, deduped against higher-priority tracks.
+    auto appendIfUnique = [&](const Track3D& cand) {
+      for (const auto& existing : out) {
+        if (dist3(existing.posEnuKm, cand.posEnuKm) <= std::max(1.5, config.dedupPosKm)) return false;
+      }
+      out.push_back(cand);
+      return true;
+    };
+    std::vector<std::pair<int, std::string>> claimedPairObs;
+    auto obsClaimed = [&](int site, const std::string& tid) {
+      for (const auto& kv : claimedPairObs) if (kv.first == site && kv.second == tid) return true;
+      return false;
+    };
+    for (const CueSource src : {CueSource::TwoTowerBearing, CueSource::TwoTowerTma}) {
+      for (const auto& pt : pairTracks_) {
+        if (obsClaimed(pt.site0, pt.id0) || obsClaimed(pt.site1, pt.id1)) continue;
+        bool added = false;
+        if (pt.hasTrack && pt.track.confirmed && pt.track.source == src) added |= appendIfUnique(pt.track);
+        if (pt.hasAltTrack && pt.altTrack.confirmed && pt.altTrack.source == src) added |= appendIfUnique(pt.altTrack);
+        if (added) {
+          claimedPairObs.emplace_back(pt.site0, pt.id0);
+          claimedPairObs.emplace_back(pt.site1, pt.id1);
+        }
+      }
     }
     return out;
   }
@@ -10884,10 +11065,1201 @@ private:
     }
   }
 
+  struct TwoTowerSample
+  {
+    double timeSec = 0.0;
+    std::array<double, 3> tx0{0.0, 0.0, 0.0};
+    double ex0 = 0.0;
+    double rr0 = 0.0;
+    std::array<double, 3> tx1{0.0, 0.0, 0.0};
+    double ex1 = 0.0;
+    double rr1 = 0.0;
+    bool hasBearing = false;
+    double bearingTimeSec = 0.0;
+    std::array<double, 3> rxB{0.0, 0.0, 0.0};
+    double bearingRad = 0.0;
+    double bearingSigmaRad = 0.05;
+    std::string bearingAcqKey;
+  };
+
+  struct TwoTowerPairTrack
+  {
+    int site0 = -1;
+    std::string id0;
+    int site1 = -1;
+    std::string id1;
+    std::vector<TwoTowerSample> samples;
+    std::vector<std::string> seenBearingAcqKeys;
+    std::string lastBearingTrackId;
+    uint32_t pairCoasted = 0;   // missed 2-tower observation CPIs
+    uint32_t solveCoasted = 0;  // consecutive CPIs since last successful state update (H3)
+    uint32_t unproductiveCpis = 0;
+    uint64_t lastSeq = 0;
+    bool hasTrack = false;
+    Track3D track{};
+    bool hasAltTrack = false;
+    Track3D altTrack{};
+  };
+
+  static double wrapAngleRad(double a) noexcept
+  {
+    constexpr double kPi = MultiChannelCoherentCombiner::kPi;
+    constexpr double kTwoPi = 2.0 * kPi;
+    double r = std::fmod(a + kPi, kTwoPi);
+    if (r < 0.0) r += kTwoPi;
+    return r - kPi;
+  }
+
+  static bool solve6x6(std::array<std::array<double, 6>, 6> A,
+                       std::array<double, 6> b,
+                       std::array<double, 6>& xOut) noexcept
+  {
+    for (int col = 0; col < 6; ++col) {
+      int piv = col;
+      double best = std::abs(A[col][col]);
+      for (int r = col + 1; r < 6; ++r) {
+        if (std::abs(A[r][col]) > best) {
+          best = std::abs(A[r][col]);
+          piv = r;
+        }
+      }
+      if (!(best > 1e-14) || !std::isfinite(best)) return false;
+      if (piv != col) {
+        std::swap(A[col], A[piv]);
+        std::swap(b[col], b[piv]);
+      }
+      const double diag = A[col][col];
+      for (int r = col + 1; r < 6; ++r) {
+        const double f = A[r][col] / diag;
+        b[r] -= f * b[col];
+        for (int c = col; c < 6; ++c) A[r][c] -= f * A[col][c];
+      }
+    }
+    for (int r = 5; r >= 0; --r) {
+      double sum = b[r];
+      for (int c = r + 1; c < 6; ++c) sum -= A[r][c] * xOut[c];
+      xOut[r] = sum / A[r][r];
+      if (!std::isfinite(xOut[r])) return false;
+    }
+    return true;
+  }
+
+  static bool invert6x6(const std::array<std::array<double, 6>, 6>& A,
+                        std::array<std::array<double, 6>, 6>& invOut) noexcept
+  {
+    for (int col = 0; col < 6; ++col) {
+      std::array<double, 6> e{};
+      e[col] = 1.0;
+      std::array<double, 6> x{};
+      if (!solve6x6(A, e, x)) return false;
+      for (int r = 0; r < 6; ++r) invOut[r][col] = x[r];
+    }
+    for (int r = 0; r < 6; ++r) {
+      for (int c = r; c < 6; ++c) {
+        const double sym = 0.5 * (invOut[r][c] + invOut[c][r]);
+        invOut[r][c] = sym;
+        invOut[c][r] = sym;
+      }
+      if (!(invOut[r][r] > 0.0) || !std::isfinite(invOut[r][r])) return false;
+    }
+    return true;
+  }
+
+  // Exact closed-form ray-ellipsoid intersection (H4 / Subagent #4):
+  // Finds ALL positive forward roots rho > 0.1 along horizontal ray p(rho) = (rxOff.x + rho*sin(phi), rxOff.y + rho*cos(phi), zKm)
+  // such that ||p(rho)|| + ||p(rho) - tx|| - ||tx|| == targetExKm (handles offset receivers & near-tower convex rays!).
+  static int solveRayOnEllipsoidAll(const std::array<double, 3>& rxOff,
+                                    const std::array<double, 3>& tx,
+                                    double phiRad, double zKm, double targetExKm,
+                                    double maxHorizKm,
+                                    std::array<double, 2>& rootsOut) noexcept
+  {
+    const double bl = norm3(tx);
+    const double S = targetExKm + bl;
+    if (!(S > bl + 1e-6) || !std::isfinite(S)) return 0;
+    const double sPhi = std::sin(phiRad), cPhi = std::cos(phiRad);
+    const std::array<double, 3> r0{rxOff[0], rxOff[1], zKm};
+    const std::array<double, 3> u{sPhi, cPhi, 0.0};
+    // 2 * S * ||r0 + rho * u|| = (S^2 - ||tx||^2 + 2*(r0.tx)) + (2*(u.tx)) * rho = A + B * rho
+    const double A = S * S - bl * bl + 2.0 * dot3(r0, tx);
+    const double B = 2.0 * dot3(u, tx);
+    const double fourS2 = 4.0 * S * S;
+    const double r0Sq = dot3(r0, r0);
+    const double r0DotU = dot3(r0, u);
+    // Quadratic: (4 S^2 - B^2) rho^2 + (8 S^2 (r0.u) - 2 A B) rho + (4 S^2 ||r0||^2 - A^2) = 0
+    const double qa = fourS2 - B * B;
+    const double qb = 2.0 * (fourS2 * r0DotU - A * B);
+    const double qc = fourS2 * r0Sq - A * A;
+    double cand[2]{};
+    int nCand = 0;
+    if (std::abs(qa) > 1e-10) {
+      const double disc = qb * qb - 4.0 * qa * qc;
+      if (disc < -1e-6) return 0;
+      const double sd = std::sqrt(std::max(0.0, disc));
+      cand[nCand++] = (-qb - sd) / (2.0 * qa);
+      if (sd > 1e-9) cand[nCand++] = (-qb + sd) / (2.0 * qa);
+    } else if (std::abs(qb) > 1e-10) {
+      cand[nCand++] = -qc / qb;
+    }
+    int nOut = 0;
+    for (int i = 0; i < nCand; ++i) {
+      const double rho = cand[i];
+      if (!std::isfinite(rho) || !(rho > 1e-4)) continue;
+      if (A + B * rho < -1e-4) continue;
+      const std::array<double, 3> p{r0[0] + rho * sPhi, r0[1] + rho * cPhi, zKm};
+      if (std::hypot(p[0], p[1]) > maxHorizKm * 1.15) continue;
+      const double ex = norm3(p) + dist3(p, tx) - bl;
+      if (std::abs(ex - targetExKm) > 1e-2) continue;
+      if (nOut == 0 || std::abs(rho - rootsOut[0]) > 1e-3) {
+        rootsOut[nOut++] = rho;
+      }
+    }
+    if (nOut == 2 && rootsOut[0] > rootsOut[1]) std::swap(rootsOut[0], rootsOut[1]);
+    return nOut;
+  }
+
+  // Exact constant-velocity state + 6x6 covariance coasting helper (H3 / Subagent #10)
+  void coastTrack3D(Track3D& trk, double safeDt, uint64_t seqDelta) const noexcept
+  {
+    for (int i = 0; i < 3; ++i) trk.posEnuKm[i] += trk.velEnuKmS[i] * safeDt;
+    const double ap = 0.5 * config.propagationAccelSigmaKmS2 * safeDt * safeDt;
+    const double av = config.propagationAccelSigmaKmS2 * safeDt;
+    const double qPv = 0.5 * config.propagationAccelSigmaKmS2 * config.propagationAccelSigmaKmS2 *
+                       safeDt * safeDt * safeDt;
+    if (trk.hasStateCov6) {
+      std::array<std::array<double, 6>, 6> nextC{};
+      // F = [[I, dt*I], [0, I]] => nextC = F * P * F^T + Q(dt)
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          const double diag = (r == c) ? 1.0 : 0.0;
+          const double p_rc = trk.stateCov6[r][c] +
+            safeDt * (trk.stateCov6[r][c + 3] + trk.stateCov6[r + 3][c]) +
+            (safeDt * safeDt) * trk.stateCov6[r + 3][c + 3] + diag * ap * ap;
+          const double pv_rc = trk.stateCov6[r][c + 3] +
+            safeDt * trk.stateCov6[r + 3][c + 3] + diag * qPv;
+          const double vv_rc = trk.stateCov6[r + 3][c + 3] + diag * av * av;
+          nextC[r][c] = p_rc;
+          nextC[r][c + 3] = pv_rc;
+          nextC[c + 3][r] = pv_rc;
+          nextC[r + 3][c + 3] = vv_rc;
+        }
+      }
+      trk.stateCov6 = nextC;
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          trk.posCovKm2[r][c] = nextC[r][c];
+          trk.velCovKm2S2[r][c] = nextC[r + 3][c + 3];
+        }
+      }
+    } else {
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          trk.posCovKm2[r][c] += (safeDt * safeDt) * trk.velCovKm2S2[r][c];
+        }
+        trk.posCovKm2[r][r] += ap * ap;
+        trk.velCovKm2S2[r][r] += av * av;
+      }
+    }
+    trk.coasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
+    if (trk.coasted > config.maxCoastCpis) trk.confirmed = false;
+  }
+
+  // Single-CPI 2-tower + calibrated azimuth bearing localization (exact convex quadratic ray roots + lag inflation).
+  bool solveSingleCpiTwoTowerBearing(const SiteTrackObs& o0, const SiteTrackObs& o1,
+                                     const BearingObs& b,
+                                     std::array<double, 3>& posOut) const
+  {
+    constexpr double kPi = MultiChannelCoherentCombiner::kPi;
+    const double thRad = b.bearingDegTrue * kPi / 180.0;
+    const double baseSigDeg = std::hypot(
+      std::max(config.bearingMinSigmaDeg, b.sigmaDeg),
+      config.bearingSystematicBiasSigmaDeg);
+    // Inflate single-CPI matching sigma for motion during bearing transport age (H1/Subagent #6)
+    const double lagInflationDeg = config.bearingMaxRateDegS * std::max(0.0, b.ageSec);
+    const double sigRad = std::hypot(baseSigDeg, lagInflationDeg) * kPi / 180.0;
+    const double sTh = std::sin(thRad), cTh = std::cos(thRad);
+    const double bl0 = norm3(o0.txEnuKm), bl1 = norm3(o1.txEnuKm);
+    const double invSigR = 1.0 / std::max(1e-3, config.nominalRangeSigmaKm);
+    const double invSigTh = 1.0 / std::max(1e-4, sigRad);
+    const std::array<double, 3> origin = config.hasReceiverOrigin
+      ? config.receiverOriginLatLonAltM
+      : std::array<double, 3>{0.0, 0.0, config.receiverAltitudeKm * 1e3};
+
+    auto evalRes = [&](const std::array<double, 3>& p,
+                       std::array<double, 3>& f,
+                       std::array<std::array<double, 3>, 3>& J) -> bool {
+      const double rRx = norm3(p);
+      const std::array<double, 3> d0{p[0] - o0.txEnuKm[0], p[1] - o0.txEnuKm[1], p[2] - o0.txEnuKm[2]};
+      const std::array<double, 3> d1{p[0] - o1.txEnuKm[0], p[1] - o1.txEnuKm[1], p[2] - o1.txEnuKm[2]};
+      const double r0 = norm3(d0), r1 = norm3(d1);
+      const double rxE = p[0] - b.rxEnuKm[0], rxN = p[1] - b.rxEnuKm[1];
+      const double rho2 = rxE * rxE + rxN * rxN;
+      if (!(rRx > 1e-3) || !(r0 > 1e-3) || !(r1 > 1e-3) || !(rho2 > 0.04)) return false;
+      f[0] = (rRx + r0 - bl0 - o0.excessKm) * invSigR;
+      f[1] = (rRx + r1 - bl1 - o1.excessKm) * invSigR;
+      f[2] = wrapAngleRad(std::atan2(rxE, rxN) - thRad) * invSigTh;
+      for (int c = 0; c < 3; ++c) {
+        J[0][c] = (p[c] / rRx + d0[c] / r0) * invSigR;
+        J[1][c] = (p[c] / rRx + d1[c] / r1) * invSigR;
+      }
+      J[2][0] = (rxN / rho2) * invSigTh;
+      J[2][1] = (-rxE / rho2) * invSigTh;
+      J[2][2] = 0.0;
+      return true;
+    };
+
+    struct BearingRoot { std::array<double, 3> p; double cost; double zBias; };
+    std::vector<BearingRoot> roots;
+    const double rxAltKm = origin[2] * 1e-3;
+    auto ellipsoidZBounds = [&](const std::array<double, 3>& tx, double exKm) {
+      const double bl = norm3(tx);
+      const double S = exKm + bl;
+      const double rad2 = std::max(0.0, S * S - tx[0] * tx[0] - tx[1] * tx[1]);
+      const double halfSpan = 0.5 * std::sqrt(rad2);
+      return std::pair<double, double>{0.5 * tx[2] - halfSpan, 0.5 * tx[2] + halfSpan};
+    };
+    const auto zb0 = ellipsoidZBounds(o0.txEnuKm, o0.excessKm);
+    const auto zb1 = ellipsoidZBounds(o1.txEnuKm, o1.excessKm);
+    const double zLo = std::max({config.minAltKm - rxAltKm, zb0.first, zb1.first});
+    const double zHi = std::min({config.maxAltKm - rxAltKm, zb0.second, zb1.second});
+    std::vector<double> zSeeds;
+    for (const double zFixed : {1.0, 2.0, 6.0, 10.0}) {
+      if (zFixed >= zLo + 0.01 && zFixed <= zHi - 0.01) zSeeds.push_back(zFixed);
+    }
+    if (zHi > zLo + 0.05) {
+      for (const double frac : {0.25, 0.50, 0.75, 0.92}) {
+        zSeeds.push_back(zLo + frac * (zHi - zLo));
+      }
+    }
+    if (zSeeds.empty()) zSeeds.push_back(std::clamp(config.tmaAltPriorKm - rxAltKm, -1.0, 12.0));
+
+    // Symmetric tower seeding: try ray intersection against BOTH o0 and o1 ellipsoids (H4)!
+    for (int side = 0; side < 2; ++side) {
+      const auto& txSeed = (side == 0) ? o0.txEnuKm : o1.txEnuKm;
+      const double exSeed = (side == 0) ? o0.excessKm : o1.excessKm;
+      for (const double zSeed : zSeeds) {
+        std::array<double, 2> rhos{};
+        const int nRhos = solveRayOnEllipsoidAll(
+          b.rxEnuKm, txSeed, thRad, zSeed, exSeed, config.maxHorizRangeKm, rhos);
+        for (int ri = 0; ri < nRhos; ++ri) {
+        std::array<double, 3> p{b.rxEnuKm[0] + rhos[ri] * sTh, b.rxEnuKm[1] + rhos[ri] * cTh, zSeed};
+        double lambda = 1e-2;
+        std::array<double, 3> f{};
+        std::array<std::array<double, 3>, 3> J{};
+        if (!evalRes(p, f, J)) continue;
+        double cost = 0.5 * dot3(f, f);
+        for (int it = 0; it < 40; ++it) {
+          if (cost < 1e-9) break;
+          std::array<std::array<double, 3>, 3> H{};
+          std::array<double, 3> g{0.0, 0.0, 0.0};
+          for (int i = 0; i < 3; ++i) {
+            for (int r = 0; r < 3; ++r) {
+              g[r] -= J[i][r] * f[i];
+              for (int c = 0; c < 3; ++c) H[r][c] += J[i][r] * J[i][c];
+            }
+          }
+          for (int r = 0; r < 3; ++r) H[r][r] += lambda;
+          std::array<double, 3> dp{};
+          if (!solve3x3(H, g, dp)) { lambda = std::min(1e6, lambda * 10.0); continue; }
+          const double sn = norm3(dp);
+          if (sn > 20.0) { const double sc = 20.0 / sn; dp[0] *= sc; dp[1] *= sc; dp[2] *= sc; }
+          std::array<double, 3> pNew{p[0] + dp[0], p[1] + dp[1], p[2] + dp[2]};
+          std::array<double, 3> fNew{};
+          std::array<std::array<double, 3>, 3> jNew{};
+          if (evalRes(pNew, fNew, jNew)) {
+            const double cNew = 0.5 * dot3(fNew, fNew);
+            if (cNew < cost) {
+              p = pNew; f = fNew; J = jNew; cost = cNew;
+              lambda = std::max(1e-6, lambda * 0.3);
+              if (sn < 1e-5 && cost < 1e-8) break;
+              continue;
+            }
+          }
+          lambda = std::min(1e6, lambda * 5.0);
+        }
+        const double fwd = (p[0] - b.rxEnuKm[0]) * sTh + (p[1] - b.rxEnuKm[1]) * cTh;
+        if (!(fwd > 0.2)) continue;
+        if (!(std::hypot(p[0], p[1]) <= config.maxHorizRangeKm)) continue;
+        const double wgsAlt = enuKmToWgs84AltKm(origin, p);
+        if (!(wgsAlt >= config.minAltKm && wgsAlt <= config.maxAltKm)) continue;
+        const double err0 = std::abs(f[0]) * config.nominalRangeSigmaKm;
+        const double err1 = std::abs(f[1]) * config.nominalRangeSigmaKm;
+        const double rangeRms = std::sqrt(0.5 * (err0 * err0 + err1 * err1));
+        if (!(rangeRms <= config.maxRangeRmsKm) || !(std::abs(f[2]) <= 3.0)) continue;
+        const double zBias = std::abs(p[2] - config.tmaAltPriorKm);
+        bool dup = false;
+        for (auto& ex : roots) {
+          if (std::hypot(p[0] - ex.p[0], p[1] - ex.p[1]) <= 2.5) {
+            if (cost + 1e-4 < ex.cost || (std::abs(cost - ex.cost) <= 1e-4 && zBias < ex.zBias)) {
+              ex = {p, cost, zBias};
+            }
+            dup = true;
+            break;
+          }
+        }
+        if (!dup) roots.push_back({p, cost, zBias});
+        }
+      }
+    }
+    if (roots.empty()) return false;
+    std::sort(roots.begin(), roots.end(), [](const BearingRoot& a, const BearingRoot& b) {
+      return a.cost < b.cost;
+    });
+    if (roots.size() > 1u &&
+        !(roots[1].cost >= 10.0 * std::max(1e-3, roots[0].cost) && (roots[1].cost - roots[0].cost) >= 0.05)) {
+      return false;
+    }
+    posOut = roots.front().p;
+    return true;
+  }
+
+  // Exact 6-state batch LM WLS over a 2-tower sliding window (with optional calibrated bearings).
+  // Fixes:
+  // - M1: Exact Huber loss 2*|r| - 2 matches IRLS gradient g (monotone LM) + zero curvature on outliers in cov6.
+  // - C1: Marginalizes persistent systematic KrakenSDR bearing bias sigma_bias^2 across N_b bearing rows
+  //       (sigma_eff^2 = sigma_meas^2 + N_b * sigma_bias^2) so bearing info NEVER overwhelms RF or shrinks as 1/N!
+  // - H5: Uniformly subsamples to <= 16 time-spanning points when fast CPIs accumulate > 16 samples.
+  struct BatchFitResult
+  {
+    bool valid = false;
+    std::array<double, 3> pos{0.0, 0.0, 0.0};
+    std::array<double, 3> vel{0.0, 0.0, 0.0};
+    std::array<std::array<double, 6>, 6> cov6{};
+    double rangeRmsKm = 0.0;
+    double velRmsKmS = 0.0;
+    double rfChi2 = 0.0;
+    double chi2 = 0.0;
+    double objective = 0.0;
+    int dof = 0;
+  };
+
+  BatchFitResult fitTwoTowerWindow6D(const std::vector<TwoTowerSample>& rawSamples,
+                                     const std::array<double, 3>& pSeed,
+                                     const std::array<double, 3>& vSeed,
+                                     bool useBearings) const
+  {
+    BatchFitResult res;
+    if (rawSamples.size() < 2u) return res;
+    // Uniformly downsample to at most 16 time-spanning samples (preserves endpoints & full 4-6.5 s span at 50-250ms CPI!)
+    std::vector<const TwoTowerSample*> samples;
+    if (rawSamples.size() <= 16u) {
+      samples.reserve(rawSamples.size());
+      for (const auto& s : rawSamples) samples.push_back(&s);
+    } else {
+      samples.reserve(16u);
+      const std::size_t nRaw = rawSamples.size();
+      for (std::size_t i = 0; i < 16u; ++i) {
+        const std::size_t idx = (i * (nRaw - 1u)) / 15u;
+        samples.push_back(&rawSamples[idx]);
+      }
+    }
+
+    int totalBearingRows = 0;
+    if (useBearings) {
+      for (const TwoTowerSample* smp : samples) if (smp->hasBearing) ++totalBearingRows;
+    }
+    constexpr double kPi = MultiChannelCoherentCombiner::kPi;
+    const double sysBiasRad = config.bearingSystematicBiasSigmaDeg * kPi / 180.0;
+    const double sysBiasVarScaled = double(std::max(1, totalBearingRows)) * sysBiasRad * sysBiasRad;
+
+    const double tEnd = samples.back()->timeSec;
+    const double invSigR = 1.0 / std::max(1e-3, config.nominalRangeSigmaKm);
+    const double invSigRr = 1.0 / std::max(1e-5, config.nominalRangeRateSigmaKmS);
+    const double invAltPrior = 1.0 / std::max(0.5, config.tmaAltPriorSigmaKm);
+    const double invVzPrior = 1.0 / std::max(0.005, config.tmaVzPriorSigmaKmS);
+    const std::array<double, 3> origin = config.hasReceiverOrigin
+      ? config.receiverOriginLatLonAltM
+      : std::array<double, 3>{0.0, 0.0, config.receiverAltitudeKm * 1e3};
+
+    auto evalNormalEq = [&](const std::array<double, 6>& x,
+                            std::array<std::array<double, 6>, 6>& H,
+                            std::array<std::array<double, 6>, 6>& Hcov,
+                            std::array<double, 6>& g,
+                            double& totalCost,
+                            double& rfChi2,
+                            double& dataChi2,
+                            double& sumRangeSq, int& nRange,
+                            double& sumVelSq, int& nVel,
+                            int& nBearing) -> bool {
+      H = {}; Hcov = {}; g = {};
+      totalCost = 0.0; rfChi2 = 0.0; dataChi2 = 0.0;
+      sumRangeSq = 0.0; nRange = 0;
+      sumVelSq = 0.0; nVel = 0;
+      nBearing = 0;
+      const std::array<double, 3> p0{x[0], x[1], x[2]};
+      const std::array<double, 3> v0{x[3], x[4], x[5]};
+
+      auto accumQuadraticRow = [&](const std::array<double, 6>& row, double residual, bool isRfData) {
+        const double r2 = residual * residual;
+        totalCost += 0.5 * r2;
+        if (isRfData) { rfChi2 += r2; dataChi2 += r2; }
+        for (int r = 0; r < 6; ++r) {
+          g[r] -= row[r] * residual;
+          for (int c = r; c < 6; ++c) {
+            const double val = row[r] * row[c];
+            H[r][c] += val;
+            Hcov[r][c] += val;
+          }
+        }
+      };
+
+      for (const TwoTowerSample* smpPtr : samples) {
+        const auto& smp = *smpPtr;
+        const double dt = smp.timeSec - tEnd;
+        const std::array<double, 3> pk{p0[0] + v0[0] * dt, p0[1] + v0[1] * dt, p0[2] + v0[2] * dt};
+        const double rRx = norm3(pk);
+        if (!(rRx > 1e-3)) return false;
+        const std::array<double, 3> uRx{pk[0] / rRx, pk[1] / rRx, pk[2] / rRx};
+        const double vDotRx = dot3(uRx, v0);
+
+        const std::array<double, 3>* txs[2] = {&smp.tx0, &smp.tx1};
+        const double exs[2] = {smp.ex0, smp.ex1};
+        const double rrs[2] = {smp.rr0, smp.rr1};
+        for (int si = 0; si < 2; ++si) {
+          const auto& tx = *txs[si];
+          const std::array<double, 3> dTx{pk[0] - tx[0], pk[1] - tx[1], pk[2] - tx[2]};
+          const double rTx = norm3(dTx);
+          if (!(rTx > 1e-3)) return false;
+          const double bl = norm3(tx);
+          const std::array<double, 3> uTx{dTx[0] / rTx, dTx[1] / rTx, dTx[2] / rTx};
+          const std::array<double, 3> grad{uRx[0] + uTx[0], uRx[1] + uTx[1], uRx[2] + uTx[2]};
+          const double predEx = rRx + rTx - bl;
+          const double drKm = predEx - exs[si];
+          sumRangeSq += drKm * drKm; ++nRange;
+          accumQuadraticRow({grad[0] * invSigR, grad[1] * invSigR, grad[2] * invSigR,
+                             dt * grad[0] * invSigR, dt * grad[1] * invSigR, dt * grad[2] * invSigR},
+                            drKm * invSigR, true);
+
+          const double predRr = dot3(grad, v0);
+          const double dvKmS = predRr - rrs[si];
+          sumVelSq += dvKmS * dvKmS; ++nVel;
+          const double vDotTx = dot3(uTx, v0);
+          std::array<double, 3> drrDp{};
+          for (int k = 0; k < 3; ++k) {
+            drrDp[k] = (v0[k] - vDotRx * uRx[k]) / rRx + (v0[k] - vDotTx * uTx[k]) / rTx;
+          }
+          accumQuadraticRow({drrDp[0] * invSigRr, drrDp[1] * invSigRr, drrDp[2] * invSigRr,
+                             (grad[0] + dt * drrDp[0]) * invSigRr,
+                             (grad[1] + dt * drrDp[1]) * invSigRr,
+                             (grad[2] + dt * drrDp[2]) * invSigRr},
+                            dvKmS * invSigRr, true);
+        }
+
+        if (useBearings && smp.hasBearing) {
+          const double dtB = smp.bearingTimeSec - tEnd;
+          const std::array<double, 3> pB{p0[0] + v0[0] * dtB, p0[1] + v0[1] * dtB, p0[2] + v0[2] * dtB};
+          const double rxE = pB[0] - smp.rxB[0];
+          const double rxN = pB[1] - smp.rxB[1];
+          const double rho2 = rxE * rxE + rxN * rxN;
+          if (!(rho2 > 0.04)) return false;
+          // Correlated systematic bias variance marginalization: effVar = sigma_meas^2 + N_b * sigma_bias^2
+          const double effSigB = std::sqrt(smp.bearingSigmaRad * smp.bearingSigmaRad + sysBiasVarScaled);
+          const double invSigB = 1.0 / std::max(1e-4, effSigB);
+          const double angErr = wrapAngleRad(std::atan2(rxE, rxN) - smp.bearingRad);
+          const double rNorm = angErr * invSigB;
+          const double absR = std::abs(rNorm);
+          // Exact Huber objective (delta = 2.0): 0.5*r^2 inside |r|<=2, delta*(|r|-0.5*delta) outside!
+          constexpr double kDelta = 2.0;
+          const bool isOutlier = absR > kDelta;
+          const double huberLoss = isOutlier ? (kDelta * (absR - 0.5 * kDelta)) : (0.5 * rNorm * rNorm);
+          const double irlsW = isOutlier ? (kDelta / absR) : 1.0;
+          totalCost += huberLoss;
+          dataChi2 += rNorm * rNorm; // honest raw chi2 for covariance inflation
+          const double gE = (rxN / rho2) * invSigB;
+          const double gN = (-rxE / rho2) * invSigB;
+          const std::array<double, 6> row{gE, gN, 0.0, dtB * gE, dtB * gN, 0.0};
+          for (int r = 0; r < 6; ++r) {
+            g[r] -= irlsW * row[r] * rNorm;
+            for (int c = r; c < 6; ++c) {
+              H[r][c] += irlsW * row[r] * row[c];
+              // Zero Fisher curvature contribution in cov6 for M-estimator outliers (psi'(r) = 0)!
+              if (!isOutlier) Hcov[r][c] += row[r] * row[c];
+            }
+          }
+          ++nBearing;
+        }
+      }
+
+      // Weak physical priors to stabilize vertical nullspace on near-coplanar arrays (altitude & vz)
+      accumQuadraticRow({0.0, 0.0, invAltPrior, 0.0, 0.0, 0.0}, (p0[2] - config.tmaAltPriorKm) * invAltPrior, false);
+      accumQuadraticRow({0.0, 0.0, 0.0, 0.0, 0.0, invVzPrior}, v0[2] * invVzPrior, false);
+
+      for (int r = 0; r < 6; ++r) {
+        for (int c = 0; c < r; ++c) {
+          H[r][c] = H[c][r];
+          Hcov[r][c] = Hcov[c][r];
+        }
+      }
+      return true;
+    };
+
+    std::array<double, 6> x{pSeed[0], pSeed[1], pSeed[2], vSeed[0], vSeed[1], vSeed[2]};
+    std::array<std::array<double, 6>, 6> H{}, Hcov{};
+    std::array<double, 6> g{};
+    double cost = 0.0, rfChi2 = 0.0, dataChi2 = 0.0, sumRangeSq = 0.0, sumVelSq = 0.0;
+    int nRange = 0, nVel = 0, nBearing = 0;
+    if (!evalNormalEq(x, H, Hcov, g, cost, rfChi2, dataChi2, sumRangeSq, nRange, sumVelSq, nVel, nBearing))
+      return res;
+
+    double lambda = 1e-2;
+    bool converged = false;
+    for (int it = 0; it < 64; ++it) {
+      std::array<std::array<double, 6>, 6> Hd = H;
+      for (int r = 0; r < 6; ++r) Hd[r][r] += lambda * std::max(1.0, std::abs(H[r][r]));
+      std::array<double, 6> dx{};
+      if (!solve6x6(Hd, g, dx)) { lambda = std::min(1e6, lambda * 10.0); continue; }
+      const double posStep = std::hypot(dx[0], std::hypot(dx[1], dx[2]));
+      const double velStep = std::hypot(dx[3], std::hypot(dx[4], dx[5]));
+      if (posStep < 1e-4 && velStep < 1e-5 && lambda <= 1.0) { converged = true; break; }
+      double scale = 1.0;
+      if (posStep > 15.0) scale = std::min(scale, 15.0 / posStep);
+      if (velStep > 0.25) scale = std::min(scale, 0.25 / velStep);
+      std::array<double, 6> xNew{};
+      for (int i = 0; i < 6; ++i) xNew[i] = x[i] + scale * dx[i];
+      std::array<std::array<double, 6>, 6> Hn{}, Hcovn{};
+      std::array<double, 6> gn{};
+      double cNew = 0.0, rfNew = 0.0, chiNew = 0.0, srNew = 0.0, svNew = 0.0;
+      int nrNew = 0, nvNew = 0, nbNew = 0;
+      if (evalNormalEq(xNew, Hn, Hcovn, gn, cNew, rfNew, chiNew, srNew, nrNew, svNew, nvNew, nbNew) && cNew < cost) {
+        const double dc = cost - cNew;
+        x = xNew; H = Hn; Hcov = Hcovn; g = gn; cost = cNew; rfChi2 = rfNew; dataChi2 = chiNew;
+        sumRangeSq = srNew; nRange = nrNew; sumVelSq = svNew; nVel = nvNew; nBearing = nbNew;
+        lambda = std::max(1e-7, lambda * 0.3);
+        if (posStep * scale < 1e-4 && velStep * scale < 1e-5 && lambda <= 1.0) { converged = true; break; }
+        if (dc < 1e-8 && posStep * scale < 1e-3 && lambda <= 1e-2) { converged = true; break; }
+      } else {
+        lambda = std::min(1e6, lambda * 5.0);
+      }
+    }
+    if (!converged) return res;
+
+    const std::array<double, 3> pFinal{x[0], x[1], x[2]};
+    const std::array<double, 3> vFinal{x[3], x[4], x[5]};
+    if (!(std::hypot(pFinal[0], pFinal[1]) <= config.maxHorizRangeKm)) return res;
+    const double wgsAlt = enuKmToWgs84AltKm(origin, pFinal);
+    if (!(wgsAlt >= config.minAltKm && wgsAlt <= config.maxAltKm)) return res;
+    if (!(norm3(vFinal) <= config.maxSpeedKmS)) return res;
+    if (nRange < 4 || nVel < 4) return res;
+    const double rangeRms = std::sqrt(sumRangeSq / double(nRange));
+    const double velRms = std::sqrt(sumVelSq / double(nVel));
+    if (!(rangeRms <= config.maxRangeRmsKm) || !(velRms <= config.maxVelRmsKmS)) return res;
+
+    // Verify forward-ray consistency at the historical bearing acquisition time (M3)
+    if (useBearings && nBearing > 0) {
+      for (auto rit = samples.rbegin(); rit != samples.rend(); ++rit) {
+        if ((*rit)->hasBearing) {
+          const double dtB = (*rit)->bearingTimeSec - tEnd;
+          const std::array<double, 3> pB{pFinal[0] + vFinal[0] * dtB, pFinal[1] + vFinal[1] * dtB, pFinal[2] + vFinal[2] * dtB};
+          const double fwd = (pB[0] - (*rit)->rxB[0]) * std::sin((*rit)->bearingRad) +
+                             (pB[1] - (*rit)->rxB[1]) * std::cos((*rit)->bearingRad);
+          if (!(fwd > 0.2)) return res;
+          break;
+        }
+      }
+    }
+
+    std::array<std::array<double, 6>, 6> cov6{};
+    if (!invert6x6(Hcov, cov6)) return res;
+    const int nMeas = nRange + nVel + nBearing;
+    const int dof = std::max(1, nMeas - 6);
+    const double reducedChi2 = dataChi2 / double(dof);
+    const double covScale = std::max(1.0, std::min(25.0, reducedChi2));
+    if (covScale > 1.0) {
+      for (int r = 0; r < 6; ++r)
+        for (int c = 0; c < 6; ++c) cov6[r][c] *= covScale;
+    }
+
+    res.valid = true;
+    res.pos = pFinal;
+    res.vel = vFinal;
+    res.cov6 = cov6;
+    res.rangeRmsKm = rangeRms;
+    res.velRmsKmS = velRms;
+    res.rfChi2 = rfChi2;
+    res.chi2 = dataChi2;
+    res.objective = cost;
+    res.dof = dof;
+    return res;
+  }
+
+  static std::array<double, 3> initialVelocity2Tower(const std::array<double, 3>& p,
+                                                     const std::array<double, 3>& tx0, double rr0,
+                                                     const std::array<double, 3>& tx1, double rr1) noexcept
+  {
+    const double rRx = norm3(p);
+    const std::array<double, 3> d0{p[0] - tx0[0], p[1] - tx0[1], p[2] - tx0[2]};
+    const std::array<double, 3> d1{p[0] - tx1[0], p[1] - tx1[1], p[2] - tx1[2]};
+    const double r0 = norm3(d0), r1 = norm3(d1);
+    if (!(rRx > 1e-3) || !(r0 > 1e-3) || !(r1 > 1e-3)) return {0.0, 0.0, 0.0};
+    const std::array<double, 3> g0{p[0] / rRx + d0[0] / r0, p[1] / rRx + d0[1] / r0, p[2] / rRx + d0[2] / r0};
+    const std::array<double, 3> g1{p[0] / rRx + d1[0] / r1, p[1] / rRx + d1[1] / r1, p[2] / rRx + d1[2] / r1};
+    const double a = g0[0] * g0[0] + g1[0] * g1[0] + 1e-2;
+    const double b = g0[0] * g0[1] + g1[0] * g1[1];
+    const double d = g0[1] * g0[1] + g1[1] * g1[1] + 1e-2;
+    const double rE = g0[0] * rr0 + g1[0] * rr1;
+    const double rN = g0[1] * rr0 + g1[1] * rr1;
+    const double det = a * d - b * b;
+    if (!(std::abs(det) > 1e-12)) return {0.0, 0.0, 0.0};
+    return {(d * rE - b * rN) / det, (-b * rE + a * rN) / det, 0.0};
+  }
+
+  void ageAndPrunePairTracks(uint64_t seqDelta, double safeDt = 0.0)
+  {
+    pairTracks_.erase(std::remove_if(pairTracks_.begin(), pairTracks_.end(), [&](TwoTowerPairTrack& pt) {
+      pt.pairCoasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
+      pt.solveCoasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
+      if (pt.hasTrack) coastTrack3D(pt.track, safeDt, seqDelta);
+      if (pt.hasAltTrack) coastTrack3D(pt.altTrack, safeDt, seqDelta);
+      return pt.pairCoasted > config.maxCoastCpis;
+    }), pairTracks_.end());
+  }
+
+  // Multi-altitude dense 1D intersection-arc seeding (C3 + H4 + H5):
+  // Sweeps 48 azimuths across z in {2, 6, 11} km using exact closed-form near+far ray roots,
+  // catching sign changes AND near-tangency local minima so no basin is missed!
+  std::vector<std::array<double, 3>> findTwoTowerArcSeeds(
+    const SiteTrackObs& o0, const SiteTrackObs& o1,
+    const TwoTowerPairTrack& pt, double safeDt) const
+  {
+    constexpr double kPi = MultiChannelCoherentCombiner::kPi;
+    constexpr int kAzSteps = 48;
+    const double bl1 = norm3(o1.txEnuKm);
+    const std::array<double, 3> zeroRx{0.0, 0.0, 0.0};
+    std::vector<std::array<double, 3>> arcSeeds;
+    auto pushSeed = [&](const std::array<double, 3>& ps) {
+      for (const auto& ex : arcSeeds) if (dist3(ps, ex) <= 2.0) return;
+      arcSeeds.push_back(ps);
+    };
+    if (pt.hasTrack && pt.track.confirmed) {
+      pushSeed({pt.track.posEnuKm[0] + pt.track.velEnuKmS[0] * safeDt,
+                pt.track.posEnuKm[1] + pt.track.velEnuKmS[1] * safeDt,
+                pt.track.posEnuKm[2] + pt.track.velEnuKmS[2] * safeDt});
+    }
+    if (pt.hasAltTrack && pt.altTrack.confirmed) {
+      pushSeed({pt.altTrack.posEnuKm[0] + pt.altTrack.velEnuKmS[0] * safeDt,
+                pt.altTrack.posEnuKm[1] + pt.altTrack.velEnuKmS[1] * safeDt,
+                pt.altTrack.posEnuKm[2] + pt.altTrack.velEnuKmS[2] * safeDt});
+    }
+
+    // Parameterize constant-z slices from the ellipse horizontal center (tx.x/2, tx.y/2):
+    // strictly inside the convex ellipse for EVERY z < zTop, giving a smooth single-valued
+    // closed curve with zero branch splits and zero missed high-altitude ellipsoid caps (C3/H5)!
+    const double bl0 = norm3(o0.txEnuKm);
+    const double S0 = o0.excessKm + bl0;
+    const double S1 = o1.excessKm + bl1;
+    // Exact tilted ellipsoid vertical bounds: z = 0.5 * (tx.z +/- sqrt(S^2 - tx.x^2 - tx.y^2))!
+    const double hSpan0 = 0.5 * std::sqrt(std::max(0.0, S0 * S0 - o0.txEnuKm[0] * o0.txEnuKm[0] - o0.txEnuKm[1] * o0.txEnuKm[1]));
+    const double hSpan1 = 0.5 * std::sqrt(std::max(0.0, S1 * S1 - o1.txEnuKm[0] * o1.txEnuKm[0] - o1.txEnuKm[1] * o1.txEnuKm[1]));
+    const double zTop0 = 0.5 * o0.txEnuKm[2] + hSpan0;
+    const double zBot0 = 0.5 * o0.txEnuKm[2] - hSpan0;
+    const double zTop1 = 0.5 * o1.txEnuKm[2] + hSpan1;
+    const double zBot1 = 0.5 * o1.txEnuKm[2] - hSpan1;
+    const double rxAltKm = config.hasReceiverOrigin ? (config.receiverOriginLatLonAltM[2] * 1e-3) : config.receiverAltitudeKm;
+    const double zFloor = std::max({config.minAltKm - rxAltKm, zBot0 + 0.01, zBot1 + 0.01});
+    const double zCap = std::min({config.maxAltKm - rxAltKm, zTop0 - 0.01, zTop1 - 0.01});
+    if (!(zCap > zFloor + 0.01)) return arcSeeds;
+    const bool useSite0Base = (hSpan0 <= hSpan1);
+    const SiteTrackObs& baseObs = useSite0Base ? o0 : o1;
+    const SiteTrackObs& otherObs = useSite0Base ? o1 : o0;
+    const double otherBl = norm3(otherObs.txEnuKm);
+    const std::array<double, 3> ellCenter{0.5 * baseObs.txEnuKm[0], 0.5 * baseObs.txEnuKm[1], 0.0};
+    (void)zeroRx;
+
+    std::vector<double> zSlices;
+    for (const double zFixed : {2.0, 6.0, 10.0, 13.0}) {
+      if (zFixed > zFloor + 0.02 && zFixed < zCap - 0.02) zSlices.push_back(zFixed);
+    }
+    for (const double frac : {0.20, 0.50, 0.85, 0.96}) {
+      const double zf = zFloor + frac * (zCap - zFloor);
+      bool close = false;
+      for (const double exZ : zSlices) if (std::abs(exZ - zf) < 0.75) { close = true; break; }
+      if (!close) zSlices.push_back(zf);
+    }
+    if (zSlices.empty()) zSlices.push_back(0.5 * (zFloor + zCap));
+
+    for (const double zNom : zSlices) {
+      std::array<double, kAzSteps> phiArr{};
+      std::array<double, kAzSteps> f2Arr{};
+      std::array<std::array<double, 3>, kAzSteps> pArr{};
+      std::array<bool, kAzSteps> okArr{};
+      int validCnt = 0;
+      for (int ai = 0; ai < kAzSteps; ++ai) {
+        const double phi = (2.0 * kPi * double(ai)) / double(kAzSteps);
+        phiArr[ai] = phi;
+        std::array<double, 2> rhos{};
+        const int nR = solveRayOnEllipsoidAll(ellCenter, baseObs.txEnuKm, phi, zNom, baseObs.excessKm, config.maxHorizRangeKm, rhos);
+        if (nR > 0) {
+          const double rho = rhos[nR - 1];
+          const std::array<double, 3> p{ellCenter[0] + rho * std::sin(phi), ellCenter[1] + rho * std::cos(phi), zNom};
+          pArr[ai] = p;
+          f2Arr[ai] = norm3(p) + dist3(p, otherObs.txEnuKm) - otherBl - otherObs.excessKm;
+          okArr[ai] = true;
+          ++validCnt;
+        }
+      }
+      if (validCnt == 0) continue;
+      for (int ai = 0; ai < kAzSteps; ++ai) {
+        const int aj = (ai + 1) % kAzSteps;
+        const int ap = (ai + kAzSteps - 1) % kAzSteps;
+        // (a) Sign-change bracket bisection
+        if (okArr[ai] && okArr[aj] &&
+            ((f2Arr[ai] <= 0.0 && f2Arr[aj] >= 0.0) || (f2Arr[ai] >= 0.0 && f2Arr[aj] <= 0.0))) {
+          double lo = phiArr[ai], hi = (aj == 0) ? (2.0 * kPi) : phiArr[aj];
+          double fLo = f2Arr[ai];
+          for (int bi = 0; bi < 14; ++bi) {
+            const double mid = 0.5 * (lo + hi);
+            std::array<double, 2> rhos{};
+            const int nR = solveRayOnEllipsoidAll(ellCenter, baseObs.txEnuKm, mid, zNom, baseObs.excessKm, config.maxHorizRangeKm, rhos);
+            if (nR == 0) break;
+            const double rho = rhos[nR - 1];
+            const std::array<double, 3> pm{ellCenter[0] + rho * std::sin(mid), ellCenter[1] + rho * std::cos(mid), zNom};
+            const double fm = norm3(pm) + dist3(pm, otherObs.txEnuKm) - otherBl - otherObs.excessKm;
+            if ((fLo <= 0.0 && fm <= 0.0) || (fLo >= 0.0 && fm >= 0.0)) { lo = mid; fLo = fm; }
+            else { hi = mid; }
+          }
+          const double phiStar = 0.5 * (lo + hi);
+          std::array<double, 2> rhos{};
+          const int nR = solveRayOnEllipsoidAll(ellCenter, baseObs.txEnuKm, phiStar, zNom, baseObs.excessKm, config.maxHorizRangeKm, rhos);
+          if (nR > 0) {
+            const double rho = rhos[nR - 1];
+            pushSeed({ellCenter[0] + rho * std::sin(phiStar), ellCenter[1] + rho * std::cos(phiStar), zNom});
+          }
+        }
+        // (b) Local extremum / tangency check (catches same-sign double roots inside one bracket, H5!)
+        if (okArr[ai] && okArr[ap] && okArr[aj] &&
+            std::abs(f2Arr[ai]) <= 1.5 &&
+            std::abs(f2Arr[ai]) <= std::abs(f2Arr[ap]) &&
+            std::abs(f2Arr[ai]) <= std::abs(f2Arr[aj])) {
+          pushSeed(pArr[ai]);
+        }
+      }
+    }
+    return arcSeeds;
+  }
+
+  void updateTwoTowerCueTracks(
+    uint64_t cpiSequence, uint64_t seqDelta, double safeDt,
+    const std::map<int, std::vector<const SiteTrackObs*>>& bySite,
+    const std::vector<BearingObs>& bearingObs)
+  {
+    constexpr double kPi = MultiChannelCoherentCombiner::kPi;
+    auto obsCoveredByConfirmed3d = [&](const SiteTrackObs& o) -> bool {
+      for (const auto& trk : tracks_) {
+        if (!trk.confirmed) continue;
+        const auto pred = projectState(trk.posEnuKm, trk.velEnuKmS, o.txEnuKm, 0.0);
+        if (std::abs(pred.excessKm - o.excessKm) <= 0.5 &&
+            std::abs(pred.rangeRateKmS - o.rangeRateKmS) <= 0.02) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    std::vector<int> siteIds;
+    siteIds.reserve(bySite.size());
+    for (const auto& kv : bySite) siteIds.push_back(kv.first);
+
+    // Filter fresh calibrated bearings once & deduplicate identical acquisition keys
+    std::vector<const BearingObs*> validBearings;
+    if (config.enableTwoTowerBearingCue) {
+      for (const auto& b : bearingObs) {
+        if (!std::isfinite(b.bearingDegTrue) || !std::isfinite(b.sigmaDeg) ||
+            !(b.sigmaDeg > 0.0) || b.sigmaDeg > config.bearingMaxSigmaDeg ||
+            !std::isfinite(b.ageSec) || b.ageSec < -0.25 || b.ageSec > config.bearingMaxAgeSec)
+          continue;
+        bool dupAcq = false;
+        if (!b.acquisitionKey.empty()) {
+          for (const auto* ex : validBearings) {
+            if (ex->acquisitionKey == b.acquisitionKey) { dupAcq = true; break; }
+          }
+        }
+        if (!dupAcq) validBearings.push_back(&b);
+      }
+    }
+
+    // H3: Sequence gap exceeding maxCoastCpis expires prior pair tracks BEFORE matching new obs!
+    if (seqDelta > config.maxCoastCpis) {
+      pairTracks_.clear();
+      claimedBearingAcqKeys_.clear();
+    }
+    std::vector<bool> updated(pairTracks_.size(), false);
+
+    for (std::size_t i0 = 0; i0 < siteIds.size(); ++i0) {
+      const auto& v0 = bySite.at(siteIds[i0]);
+      for (std::size_t i1 = i0 + 1; i1 < siteIds.size(); ++i1) {
+        const auto& v1 = bySite.at(siteIds[i1]);
+        for (const SiteTrackObs* o0 : v0) {
+          if (o0->trackId.empty()) continue;
+          // Skip if EITHER observation is already explained by a confirmed 3+-tower track (Subagent #9)
+          if (obsCoveredByConfirmed3d(*o0)) continue;
+          for (const SiteTrackObs* o1 : v1) {
+            if (o1->trackId.empty()) continue;
+            if (obsCoveredByConfirmed3d(*o1)) continue;
+            const double txSep = dist3(o0->txEnuKm, o1->txEnuKm);
+            if (txSep < config.minSiteBaselineSepKm) continue;
+            // Triangle-inequality feasibility pre-filter: |ex0 - ex1| <= ||tx0 - tx1|| + |bl0 - bl1| + margin (Subagent #9)
+            const double blDiff = std::abs(norm3(o0->txEnuKm) - norm3(o1->txEnuKm));
+            if (std::abs(o0->excessKm - o1->excessKm) > txSep + blDiff + 2.0 * config.maxRangeRmsKm + 1.0) continue;
+
+            std::size_t idx = pairTracks_.size();
+            for (std::size_t k = 0; k < pairTracks_.size(); ++k) {
+              if (pairTracks_[k].site0 == o0->siteIndex && pairTracks_[k].id0 == o0->trackId &&
+                  pairTracks_[k].site1 == o1->siteIndex && pairTracks_[k].id1 == o1->trackId) {
+                idx = k;
+                break;
+              }
+            }
+            if (idx == pairTracks_.size()) {
+              auto siteUnconfLoad = [&](int s) -> std::size_t {
+                std::size_t cnt = 0;
+                for (const auto& q : pairTracks_) {
+                  if (q.hasTrack && q.track.confirmed) continue;
+                  if (q.site0 == s || q.site1 == s) ++cnt;
+                }
+                return cnt;
+              };
+              const std::size_t perSiteCap = std::max<std::size_t>(8u, config.tmaMaxPairTracks / 4u);
+              const std::size_t newLoad = siteUnconfLoad(o0->siteIndex) + siteUnconfLoad(o1->siteIndex);
+              if (pairTracks_.size() >= config.tmaMaxPairTracks / 2u &&
+                  (siteUnconfLoad(o0->siteIndex) >= perSiteCap || siteUnconfLoad(o1->siteIndex) >= perSiteCap)) {
+                continue;
+              }
+              if (pairTracks_.size() >= config.tmaMaxPairTracks) {
+                // H7: Evict stale/unproductive or over-represented unconfirmed pair so site 0 cannot starve sites 1..N!
+                std::size_t evictIdx = pairTracks_.size();
+                int worstScore = -1;
+                for (std::size_t k = 0; k < pairTracks_.size(); ++k) {
+                  if (pairTracks_[k].hasTrack && pairTracks_[k].track.confirmed) continue;
+                  const std::size_t curLoad = siteUnconfLoad(pairTracks_[k].site0) + siteUnconfLoad(pairTracks_[k].site1);
+                  if (updated[k] && curLoad <= newLoad + 2u) continue;
+                  const int score = int(pairTracks_[k].unproductiveCpis) * 8 +
+                                    int(pairTracks_[k].pairCoasted) * 4 +
+                                    int(curLoad) * 2 - int(pairTracks_[k].samples.size());
+                  if (score > worstScore) { worstScore = score; evictIdx = k; }
+                }
+                if (evictIdx == pairTracks_.size()) continue;
+                pairTracks_[evictIdx] = TwoTowerPairTrack{};
+                pairTracks_[evictIdx].site0 = o0->siteIndex; pairTracks_[evictIdx].id0 = o0->trackId;
+                pairTracks_[evictIdx].site1 = o1->siteIndex; pairTracks_[evictIdx].id1 = o1->trackId;
+                idx = evictIdx;
+              } else {
+                TwoTowerPairTrack pt;
+                pt.site0 = o0->siteIndex; pt.id0 = o0->trackId;
+                pt.site1 = o1->siteIndex; pt.id1 = o1->trackId;
+                pairTracks_.push_back(std::move(pt));
+                updated.push_back(false);
+              }
+            }
+            updated[idx] = true;
+            auto& pt = pairTracks_[idx];
+            pt.pairCoasted = 0;
+            pt.lastSeq = cpiSequence;
+
+            TwoTowerSample smp;
+            smp.timeSec = clockSec_;
+            smp.tx0 = o0->txEnuKm; smp.ex0 = o0->excessKm; smp.rr0 = o0->rangeRateKmS;
+            smp.tx1 = o1->txEnuKm; smp.ex1 = o1->excessKm; smp.rr1 = o1->rangeRateKmS;
+
+            // Mechanism 1: Match fresh, unseen calibrated bearings (respecting sourceSiteIndex/trackId when bound, H2 & C2)
+            std::vector<const TwoTowerSample*> recentBearings;
+            for (const auto& sItem : pt.samples) if (sItem.hasBearing) recentBearings.push_back(&sItem);
+            std::array<double, 3> bearingSeedPos{};
+            bool matchedUniqueBearing = false;
+            bool ambiguousBearing = false;
+            double bestBearingSigRad = 1e9;
+            std::string matchedBearingTrackId;
+            for (const BearingObs* bp : validBearings) {
+              // H2: If bearing is bound to a specific local tower site, require it to match one of this pair's sites & trackId!
+              if (bp->sourceSiteIndex >= 0) {
+                const bool match0 = (bp->sourceSiteIndex == o0->siteIndex) &&
+                  (bp->trackId.empty() || bp->trackId == o0->trackId);
+                const bool match1 = (bp->sourceSiteIndex == o1->siteIndex) &&
+                  (bp->trackId.empty() || bp->trackId == o1->trackId);
+                if (!match0 && !match1) continue;
+              }
+              // C2 + H2: Never credit the same physical bearing acquisition twice OR across multiple disjoint RF pairs!
+              if (!bp->acquisitionKey.empty() &&
+                  (std::find(pt.seenBearingAcqKeys.begin(), pt.seenBearingAcqKeys.end(), bp->acquisitionKey) !=
+                     pt.seenBearingAcqKeys.end() ||
+                   std::find(claimedBearingAcqKeys_.begin(), claimedBearingAcqKeys_.end(), bp->acquisitionKey) !=
+                     claimedBearingAcqKeys_.end())) {
+                continue;
+              }
+              const double candRad = bp->bearingDegTrue * kPi / 180.0;
+              const double candSigRad = std::max(config.bearingMinSigmaDeg, bp->sigmaDeg) * kPi / 180.0;
+              const double candTimeSec = clockSec_ - std::max(0.0, bp->ageSec);
+              // Engage jump gate only after >= 2 prior bearings from the same RX location agree (Subagent #12 / H2)
+              if (recentBearings.size() >= 2u) {
+                const auto* prevB = recentBearings.back();
+                if (dist3(prevB->rxB, bp->rxEnuKm) <= 0.5) {
+                  const double dtB = std::abs(candTimeSec - prevB->bearingTimeSec);
+                  if (dtB <= 5.0) {
+                    const double maxJumpRad = (config.bearingMaxRateDegS * kPi / 180.0) * dtB +
+                      3.0 * std::hypot(prevB->bearingSigmaRad, candSigRad);
+                    if (std::abs(wrapAngleRad(candRad - prevB->bearingRad)) > maxJumpRad) continue;
+                  }
+                }
+              }
+              std::array<double, 3> candPos{};
+              if (solveSingleCpiTwoTowerBearing(*o0, *o1, *bp, candPos)) {
+                if (!matchedUniqueBearing) {
+                  bearingSeedPos = candPos;
+                  bestBearingSigRad = candSigRad;
+                  smp.hasBearing = true;
+                  smp.bearingTimeSec = candTimeSec;
+                  smp.rxB = bp->rxEnuKm;
+                  smp.bearingRad = candRad;
+                  smp.bearingSigmaRad = candSigRad;
+                  smp.bearingAcqKey = bp->acquisitionKey;
+                  matchedBearingTrackId = bp->trackId;
+                  matchedUniqueBearing = true;
+                } else if (dist3(candPos, bearingSeedPos) > 2.5) {
+                  // Genuine spatial disagreement across bearings -> ambiguous!
+                  ambiguousBearing = true;
+                } else if (candSigRad < bestBearingSigRad) {
+                  // Agreeing bearings -> retain tighter-sigma measurement (Subagent #5c)
+                  bearingSeedPos = candPos;
+                  bestBearingSigRad = candSigRad;
+                  smp.bearingTimeSec = candTimeSec;
+                  smp.rxB = bp->rxEnuKm;
+                  smp.bearingRad = candRad;
+                  smp.bearingSigmaRad = candSigRad;
+                  smp.bearingAcqKey = bp->acquisitionKey;
+                  matchedBearingTrackId = bp->trackId;
+                }
+              }
+            }
+            if (ambiguousBearing) {
+              smp.hasBearing = false;
+              smp.bearingAcqKey.clear();
+              matchedUniqueBearing = false;
+            } else if (smp.hasBearing) {
+              // H2: Remote bearing track continuity — trackId change resets prior bearing credit so two
+              // unrelated remote tracks cannot jointly confirm one RF pair!
+              if (!matchedBearingTrackId.empty() && !pt.lastBearingTrackId.empty() &&
+                  matchedBearingTrackId != pt.lastBearingTrackId) {
+                for (auto& prevSmp : pt.samples) prevSmp.hasBearing = false;
+              }
+              if (!matchedBearingTrackId.empty()) pt.lastBearingTrackId = matchedBearingTrackId;
+              if (!smp.bearingAcqKey.empty()) {
+                pt.seenBearingAcqKeys.push_back(smp.bearingAcqKey);
+                if (pt.seenBearingAcqKeys.size() > 64u) pt.seenBearingAcqKeys.erase(pt.seenBearingAcqKeys.begin());
+                claimedBearingAcqKeys_.push_back(smp.bearingAcqKey);
+                if (claimedBearingAcqKeys_.size() > 512u) claimedBearingAcqKeys_.erase(claimedBearingAcqKeys_.begin());
+              }
+            }
+
+            pt.samples.push_back(smp);
+            // Cadence-independent time-spanning retention (up to 256 samples for 50 ms CPI, strict > 1u window eviction!)
+            while (pt.samples.size() > 256u ||
+                   (pt.samples.size() > 1u && (clockSec_ - pt.samples.front().timeSec) > config.tmaMaxWindowSec)) {
+              pt.samples.erase(pt.samples.begin());
+            }
+
+            auto buildTrack = [&](const BatchFitResult& bf, CueSource src, uint32_t hitsCnt, uint64_t reuseId) {
+              Track3D trk;
+              trk.id = (reuseId > 0) ? reuseId : ++nextTrackId_;
+              trk.source = src;
+              trk.posEnuKm = bf.pos;
+              trk.velEnuKmS = bf.vel;
+              trk.stateCov6 = bf.cov6;
+              trk.hasStateCov6 = true;
+              for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                  trk.posCovKm2[r][c] = bf.cov6[r][c];
+                  trk.velCovKm2S2[r][c] = bf.cov6[r + 3][c + 3];
+                }
+              }
+              trk.rangeRmsKm = bf.rangeRmsKm;
+              trk.velRmsKmS = bf.velRmsKmS;
+              trk.hits = hitsCnt;
+              trk.coasted = 0;
+              trk.confirmed = true;
+              trk.lastUpdateSeq = cpiSequence;
+              return trk;
+            };
+
+            // Step 1: Evaluate RF-only 2-tower TMA whenever 4-6 s window is available (C1: NEVER let a biased
+            // KrakenSDR bearing suppress an independently credible RF TMA solution!)
+            const double spanSec = pt.samples.size() >= 2u
+              ? (pt.samples.back().timeSec - pt.samples.front().timeSec) : 0.0;
+            std::vector<BatchFitResult> tmaBranches;
+            if (config.enableTwoTowerTmaCue &&
+                pt.samples.size() >= config.tmaMinSamples && spanSec >= config.tmaMinSpanSec) {
+              const auto arcSeeds = findTwoTowerArcSeeds(*o0, *o1, pt, safeDt);
+              for (const auto& seedPos : arcSeeds) {
+                const auto vInit = (pt.hasTrack && dist3(seedPos, pt.track.posEnuKm) <= 3.0)
+                  ? pt.track.velEnuKmS
+                  : initialVelocity2Tower(seedPos, o0->txEnuKm, o0->rangeRateKmS, o1->txEnuKm, o1->rangeRateKmS);
+                const auto fit = fitTwoTowerWindow6D(pt.samples, seedPos, vInit, false);
+                if (!fit.valid || (fit.chi2 / double(fit.dof)) > 6.0) continue;
+                bool merged = false;
+                auto sameMahalBasin = [](const BatchFitResult& a, const BatchFitResult& b) -> bool {
+                  const double hDist = std::hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]);
+                  const double vDist = dist3(a.vel, b.vel);
+                  if (dist3(a.pos, b.pos) <= 0.5 && vDist <= 0.01) return true;
+                  if (hDist > 6.0 || vDist > 0.08) return false;
+                  const std::array<double, 6> d{
+                    a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2],
+                    a.vel[0] - b.vel[0], a.vel[1] - b.vel[1], a.vel[2] - b.vel[2]};
+                  std::array<double, 6> wa{}, wb{};
+                  if (!solve6x6(a.cov6, d, wa) || !solve6x6(b.cov6, d, wb)) return false;
+                  double ma = 0.0, mb = 0.0;
+                  for (int i = 0; i < 6; ++i) { ma += d[i] * wa[i]; mb += d[i] * wb[i]; }
+                  return std::isfinite(ma) && std::isfinite(mb) && ma <= 9.0 && mb <= 9.0;
+                };
+                for (auto& existing : tmaBranches) {
+                  // Exact symmetric 6D Mahalanobis basin merge (H6): never merges statistically distinct
+                  // solutions, and retains the strictly lower RF-chi2 minimum within the same basin!
+                  if (sameMahalBasin(existing, fit)) {
+                    if (fit.chi2 < existing.chi2) existing = fit;
+                    merged = true;
+                    break;
+                  }
+                }
+                if (!merged) tmaBranches.push_back(fit);
+              }
+              std::sort(tmaBranches.begin(), tmaBranches.end(),
+                [](const BatchFitResult& a, const BatchFitResult& b) { return a.chi2 < b.chi2; });
+            }
+
+            // Step 2: Evaluate 2-tower + KrakenSDR bearing fit when >= confirmationCpis DISTINCT bearings exist
+            uint32_t bearingHits = 0u;
+            for (const auto& sItem : pt.samples) if (sItem.hasBearing) ++bearingHits;
+            BatchFitResult bestBearingFit{};
+            if (config.enableTwoTowerBearingCue && bearingHits >= config.confirmationCpis &&
+                pt.samples.size() >= config.confirmationCpis) {
+              std::vector<std::array<double, 3>> bSeeds;
+              if (matchedUniqueBearing) bSeeds.push_back(bearingSeedPos);
+              // C1: Always include existing TMA branch states among bearing-fit initializations!
+              for (const auto& tb : tmaBranches) bSeeds.push_back(tb.pos);
+              if (pt.hasTrack && pt.track.confirmed) {
+                bSeeds.push_back({pt.track.posEnuKm[0] + pt.track.velEnuKmS[0] * safeDt,
+                                  pt.track.posEnuKm[1] + pt.track.velEnuKmS[1] * safeDt,
+                                  pt.track.posEnuKm[2] + pt.track.velEnuKmS[2] * safeDt});
+              }
+              for (const auto& bs : bSeeds) {
+                const auto vInit = (pt.hasTrack && dist3(bs, pt.track.posEnuKm) <= 3.0)
+                  ? pt.track.velEnuKmS
+                  : initialVelocity2Tower(bs, o0->txEnuKm, o0->rangeRateKmS, o1->txEnuKm, o1->rangeRateKmS);
+                const auto fit = fitTwoTowerWindow6D(pt.samples, bs, vInit, true);
+                if (!fit.valid || (fit.chi2 / double(fit.dof)) > 9.0) continue;
+                if (!bestBearingFit.valid || fit.objective < bestBearingFit.objective) {
+                  bestBearingFit = fit;
+                }
+              }
+            }
+
+            // Step 3: Governing Kraken safety rule (C1):
+            // - Once RF-only TMA has a credible tight solution (chi2/dof <= 4.0), NEVER allow a potentially
+            //   biased KrakenSDR bearing to pull the RF trajectory off course! Instead, RF TMA owns the
+            //   state estimate, and a consistent bearing (within 3*sigma of one branch) may only help pick
+            //   which mirror branch is primary (never discarding a credible TMA trajectory!).
+            // - Before TMA has 4 s of span (or when TMA is disabled/unsolved), use the correlated-bias
+            //   bearing-aided fit for fast early cueing!
+            bool stateUpdated = false;
+            const bool tmaBestTight = !tmaBranches.empty() &&
+              (tmaBranches[0].chi2 / double(tmaBranches[0].dof)) <= 4.0;
+            if (tmaBestTight) {
+              const bool dominantSingle = (tmaBranches.size() == 1u) ||
+                (tmaBranches[1].chi2 >= 2.2 * std::max(0.02, tmaBranches[0].chi2) &&
+                 (tmaBranches[1].chi2 - tmaBranches[0].chi2) >= 1.0);
+              const bool boundedMirrorPair = !dominantSingle && tmaBranches.size() >= 2u &&
+                (tmaBranches[1].chi2 / double(tmaBranches[1].dof)) <= 4.0 &&
+                (tmaBranches.size() == 2u ||
+                 (tmaBranches[2].chi2 >= 2.2 * std::max(0.02, tmaBranches[0].chi2) &&
+                  (tmaBranches[2].chi2 - tmaBranches[0].chi2) >= 1.0));
+              if (dominantSingle) {
+                // C1: Never let a biased KrakenSDR bearing bloat RF TMA covariance or suppress a usable RF cue!
+                // Only adopt bestBearingFit if it agrees in position/RF chi2 AND strictly does not inflate
+                // any state variance diagonal relative to pure RF TMA.
+                bool covNoWorse = bestBearingFit.valid;
+                if (covNoWorse) {
+                  for (int di = 0; di < 6; ++di) {
+                    if (bestBearingFit.cov6[di][di] > 1.005 * tmaBranches[0].cov6[di][di]) {
+                      covNoWorse = false;
+                      break;
+                    }
+                  }
+                }
+                const bool bearingAgreesWithTma = covNoWorse &&
+                  dist3(bestBearingFit.pos, tmaBranches[0].pos) <= 1.5 &&
+                  bestBearingFit.rfChi2 <= std::max(0.5, 1.5 * tmaBranches[0].rfChi2) &&
+                  bestBearingFit.chi2 <= tmaBranches[0].chi2 + 0.5;
+                const auto& chosen = bearingAgreesWithTma ? bestBearingFit : tmaBranches[0];
+                const CueSource src = bearingAgreesWithTma ? CueSource::TwoTowerBearing : CueSource::TwoTowerTma;
+                pt.track = buildTrack(chosen, src, uint32_t(pt.samples.size()), pt.hasTrack ? pt.track.id : 0u);
+                pt.track.isMirrorAlt = false;
+                pt.track.mirrorPrimaryId = 0u;
+                pt.hasTrack = true;
+                pt.hasAltTrack = false;
+                stateUpdated = true;
+              } else if (boundedMirrorPair) {
+                pt.track = buildTrack(tmaBranches[0], CueSource::TwoTowerTma, uint32_t(pt.samples.size()), pt.hasTrack ? pt.track.id : 0u);
+                pt.track.isMirrorAlt = false;
+                pt.track.mirrorPrimaryId = 0u;
+                pt.hasTrack = true;
+                pt.altTrack = buildTrack(tmaBranches[1], CueSource::TwoTowerTma, uint32_t(pt.samples.size()), pt.hasAltTrack ? pt.altTrack.id : 0u);
+                pt.altTrack.isMirrorAlt = true;
+                pt.altTrack.mirrorPrimaryId = pt.track.id;
+                pt.hasAltTrack = true;
+                stateUpdated = true;
+              }
+            } else if (bestBearingFit.valid) {
+              pt.track = buildTrack(bestBearingFit, CueSource::TwoTowerBearing, bearingHits, pt.hasTrack ? pt.track.id : 0u);
+              pt.hasTrack = true;
+              pt.hasAltTrack = false;
+              stateUpdated = true;
+            }
+
+            if (stateUpdated) {
+              pt.solveCoasted = 0;
+              pt.unproductiveCpis = 0;
+            } else {
+              ++pt.unproductiveCpis;
+              // H3: Failed fit MUST age, propagate state+cov, and expire old confirmed tracks after maxCoastCpis!
+              pt.solveCoasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
+              if (pt.hasTrack) {
+                coastTrack3D(pt.track, safeDt, seqDelta);
+                if (pt.solveCoasted > config.maxCoastCpis) pt.track.confirmed = false;
+              }
+              if (pt.hasAltTrack) {
+                coastTrack3D(pt.altTrack, safeDt, seqDelta);
+                if (pt.solveCoasted > config.maxCoastCpis) pt.altTrack.confirmed = false;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Coast / prune pair tracks whose 2-tower observations disappeared on this CPI
+    std::vector<TwoTowerPairTrack> kept;
+    kept.reserve(pairTracks_.size());
+    for (std::size_t k = 0; k < pairTracks_.size(); ++k) {
+      if (updated[k]) {
+        kept.push_back(std::move(pairTracks_[k]));
+      } else {
+        auto& pt = pairTracks_[k];
+        pt.pairCoasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
+        pt.solveCoasted += uint32_t(std::min<uint64_t>(seqDelta, uint64_t(config.maxCoastCpis) + 1u));
+        if (pt.pairCoasted <= config.maxCoastCpis) {
+          if (pt.hasTrack) coastTrack3D(pt.track, safeDt, seqDelta);
+          if (pt.hasAltTrack) coastTrack3D(pt.altTrack, safeDt, seqDelta);
+          kept.push_back(std::move(pt));
+        }
+      }
+    }
+    pairTracks_ = std::move(kept);
+  }
+
   std::vector<Track3D> tracks_;
+  std::vector<TwoTowerPairTrack> pairTracks_;
+  std::vector<std::string> claimedBearingAcqKeys_;
   uint64_t nextTrackId_ = 0;
   bool hasLastCpiSeq_ = false;
   uint64_t lastCpiSeq_ = 0;
+  double clockSec_ = 0.0;
 };
 
 } // namespace blah2::integration

@@ -29885,6 +29885,438 @@
           2900
         ]
       }
+    },
+    {
+      "owner": "4-5 channel live geolocation yield and lightweight radar-only track telemetry (range, channel counts, continuity/drop-rate, per-site ADS-B accuracy)",
+      "purpose": "Add per-source bounded causal observation alignment buffer in api/federated-geographic-fusion.js, co-located duplicate-track agreement, poor-fit dominance, and anisotropic 2-point step linking in api/multi-frame-branch-resolver.js, safe short-coast bridging (activeSupport>=3) and coherent cpis=8 sliding/miss balance in api/multi-illuminator-track-fusion.js, and lightweight 24h range/channel-count/continuity/drop-rate/per-site ADS-B accuracy telemetry in api/geolocation-statistics.js.",
+      "rejected_reuse": "All logic resides directly in its canonical owner modules (FederatedGeographicFusion, MultiFrameBranchResolver, MultiIlluminatorTrackFuser, and GeolocationStatistics) with O(1) memory and fixed hourly buckets.",
+      "cleanup_plan": "Covered by api/multi-frame-branch-resolver.test.js (11 tests), api/geolocation-statistics.test.js (2 tests), api/federated-geographic-fusion.test.js, api/multi-illuminator-track-fusion.test.js, and api/cross-channel-fusion-regressions.test.js.",
+      "changes": {
+        "context_characters:evidence-api": [
+          392400,
+          402747
+        ],
+        "context_characters:geolocation-api": [
+          362206,
+          392986
+        ],
+        "context_characters:geolocation-api/contracts": [
+          56353,
+          69965
+        ],
+        "context_characters:production": [
+          12449299,
+          12504038
+        ],
+        "context_characters:runtime-api": [
+          815450,
+          829062
+        ],
+        "context_characters:runtime-api/contracts": [
+          1214884,
+          1256011
+        ],
+        "context_lines:evidence-api": [
+          7150,
+          7384
+        ],
+        "context_lines:geolocation-api": [
+          6216,
+          6715
+        ],
+        "context_lines:geolocation-api/contracts": [
+          1063,
+          1276
+        ],
+        "context_lines:production": [
+          237946,
+          238892
+        ],
+        "context_lines:runtime-api": [
+          15322,
+          15535
+        ],
+        "context_lines:runtime-api/contracts": [
+          21521,
+          22254
+        ],
+        "context_tokens:evidence-api": [
+          90241,
+          92525
+        ],
+        "context_tokens:geolocation-api": [
+          92332,
+          99372
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          13607,
+          16839
+        ],
+        "context_tokens:production": [
+          3120314,
+          3132870
+        ],
+        "context_tokens:runtime-api": [
+          195550,
+          198782
+        ],
+        "context_tokens:runtime-api/contracts": [
+          290729,
+          300053
+        ],
+        "lines:api": [
+          39165,
+          40111
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          152321,
+          172878
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          2458,
+          2771
+        ]
+      }
+    },
+    {
+      "owner": "Multi-target S-D assignment, Astra Round 1 & 2 safety/performance fixes, first-class 2D tracks (5 km display sigma), and map uncertainty ring/badge",
+      "purpose": "Add exact permutation-invariant connected-component S-D assignment (multi-frame-branch-resolver.js), Astra Round 1 & Round 2 safety and performance fixes (scalar 3x4 solver, time-grid factor cache, closed-form witness, fast bounded degraded overload, exact root optimization, measured 4-site birth on >=4-site systems, strict post-witness 5 km display ceiling, cadence-agnostic 10ms-15s Doppler checks, same-interval federation alignment), first-class 2D horizontal tracks, and subtle radar uncertainty ring + channel badge in fusion_aircraft.js / locations-map-layers.js / insights.js.",
+      "rejected_reuse": "All solver, kinematic feasibility, federation alignment, and map layer updates reside directly inside their canonical owner modules without adding parallel files or dependencies.",
+      "cleanup_plan": "Covered by 45 deterministic tests across multi-frame-branch-resolver.test.js (including Astra R1 C1-C5/H4-H6/R10, Astra R2 #1-#7, 12-target 4/5-site scaling, and 2D/5km regressions), multi-illuminator-track-fusion.test.js, federated-geographic-fusion.test.js, cross-channel-fusion-regressions.test.js, fusion-aircraft.test.js, and map-fusion.test.js.",
+      "changes": {
+        "context_characters:geolocation-api": [
+          392986,
+          425625
+        ],
+        "context_characters:geolocation-api/contracts": [
+          69965,
+          95964
+        ],
+        "context_characters:production": [
+          12504038,
+          12565976
+        ],
+        "context_characters:runtime-api": [
+          829062,
+          855061
+        ],
+        "context_characters:runtime-api/contracts": [
+          1256011,
+          1288650
+        ],
+        "context_characters:ui-insights": [
+          263375,
+          266675
+        ],
+        "context_characters:ui-presentation/contracts": [
+          850756,
+          854056
+        ],
+        "context_lines:geolocation-api": [
+          6715,
+          7361
+        ],
+        "context_lines:geolocation-api/contracts": [
+          1276,
+          1769
+        ],
+        "context_lines:production": [
+          238892,
+          240089
+        ],
+        "context_lines:runtime-api": [
+          15535,
+          16028
+        ],
+        "context_lines:runtime-api/contracts": [
+          22254,
+          22900
+        ],
+        "context_lines:ui-insights": [
+          3499,
+          3557
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13514,
+          13572
+        ],
+        "context_tokens:geolocation-api": [
+          99372,
+          108095
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          16839,
+          23626
+        ],
+        "context_tokens:production": [
+          3132870,
+          3149269
+        ],
+        "context_tokens:runtime-api": [
+          198782,
+          205569
+        ],
+        "context_tokens:runtime-api/contracts": [
+          300053,
+          308776
+        ],
+        "context_tokens:ui-insights": [
+          75091,
+          75980
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          223886,
+          224775
+        ],
+        "lines:api": [
+          40111,
+          41250
+        ],
+        "lines:html": [
+          18268,
+          18326
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          172878,
+          201548
+        ],
+        "oversized_bytes:html/js/insights.js": [
+          229600,
+          230870
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          2771,
+          3334
+        ],
+        "oversized_lines:html/js/insights.js": [
+          2903,
+          2918
+        ]
+      }
+    },
+    {
+      "owner": "VectorWarp maintainers",
+      "purpose": "Add 2-tower + calibrated KrakenSDR azimuth bearing and 2-tower 4-6 s multi-CPI TMA elliptical strip cueing with systematic Kraken bias marginalization, tilted ellipse-center seeding, two-pass mirror gating, and Astra Round 1+2 oppositional hardening.",
+      "rejected_reuse": "Existing 3-tower ConfirmedMultisiteCueTracker and rectangular gate evaluation cannot localize 2-tower arcs or prune diagonal delay-Doppler ellipses under a shared Bonferroni PFA budget without extending MultiChannelCoherentCombiner, CanonicalRadar, and federated bearing transport.",
+      "cleanup_plan": "Split ConfirmedMultisiteCueTracker two-tower bearing/TMA solver into a dedicated header under src/process/integration/ when refactoring MultiChannelCoherentCombiner.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2477752,
+          2495753
+        ],
+        "context_characters:build-release/contracts": [
+          501904,
+          501955
+        ],
+        "context_characters:configuration-policy": [
+          281934,
+          285134
+        ],
+        "context_characters:installation/contracts": [
+          299056,
+          300738
+        ],
+        "context_characters:native-analysis/contracts": [
+          170539,
+          171061
+        ],
+        "context_characters:native-integration": [
+          1548787,
+          1617523
+        ],
+        "context_characters:native-integration/contracts": [
+          251876,
+          252398
+        ],
+        "context_characters:native-pipeline": [
+          421188,
+          436777
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1107028,
+          1175764
+        ],
+        "context_characters:native-runtime": [
+          269622,
+          272556
+        ],
+        "context_characters:operational-tools/contracts": [
+          1225665,
+          1227807
+        ],
+        "context_characters:production": [
+          12565976,
+          12664154
+        ],
+        "context_characters:runtime-api": [
+          855061,
+          862780
+        ],
+        "context_characters:runtime-api/contracts": [
+          1288650,
+          1290281
+        ],
+        "context_lines:build-integration/contracts": [
+          50348,
+          50601
+        ],
+        "context_lines:build-release/contracts": [
+          10251,
+          10252
+        ],
+        "context_lines:configuration-policy": [
+          4042,
+          4068
+        ],
+        "context_lines:installation/contracts": [
+          5049,
+          5070
+        ],
+        "context_lines:native-analysis/contracts": [
+          3744,
+          3757
+        ],
+        "context_lines:native-integration": [
+          30335,
+          31707
+        ],
+        "context_lines:native-integration/contracts": [
+          5237,
+          5250
+        ],
+        "context_lines:native-pipeline": [
+          8089,
+          8314
+        ],
+        "context_lines:native-pipeline/contracts": [
+          22996,
+          24368
+        ],
+        "context_lines:native-runtime": [
+          4777,
+          4818
+        ],
+        "context_lines:operational-tools/contracts": [
+          22318,
+          22338
+        ],
+        "context_lines:production": [
+          240089,
+          241881
+        ],
+        "context_lines:runtime-api": [
+          16028,
+          16156
+        ],
+        "context_lines:runtime-api/contracts": [
+          22900,
+          22920
+        ],
+        "context_tokens:build-integration/contracts": [
+          604221,
+          608152
+        ],
+        "context_tokens:build-release/contracts": [
+          119711,
+          119719
+        ],
+        "context_tokens:configuration-policy": [
+          67449,
+          68154
+        ],
+        "context_tokens:installation/contracts": [
+          69836,
+          70191
+        ],
+        "context_tokens:native-analysis/contracts": [
+          40621,
+          40689
+        ],
+        "context_tokens:native-integration": [
+          389983,
+          408639
+        ],
+        "context_tokens:native-integration/contracts": [
+          62117,
+          62185
+        ],
+        "context_tokens:native-pipeline": [
+          84499,
+          87934
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          271821,
+          290477
+        ],
+        "context_tokens:native-runtime": [
+          53236,
+          53800
+        ],
+        "context_tokens:operational-tools/contracts": [
+          292314,
+          292748
+        ],
+        "context_tokens:production": [
+          3149269,
+          3174544
+        ],
+        "context_tokens:runtime-api": [
+          205569,
+          207484
+        ],
+        "context_tokens:runtime-api/contracts": [
+          308776,
+          309123
+        ],
+        "lines:api": [
+          41250,
+          41404
+        ],
+        "lines:src": [
+          104362,
+          106000
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          133025,
+          134656
+        ],
+        "oversized_bytes:api/server.js": [
+          163260,
+          163311
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          269622,
+          272556
+        ],
+        "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
+          474407,
+          543145
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          313018,
+          328085
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2127,
+          2147
+        ],
+        "oversized_lines:api/server.js": [
+          2900,
+          2901
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4777,
+          4818
+        ],
+        "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
+          10895,
+          12267
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          5922,
+          6134
+        ]
+      }
     }
   ]
 }

@@ -940,6 +940,60 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       }))).filter(Boolean);
       if (stopped || generation !== registryGeneration || membership !== nodes) return;
       const fedGeo = geographicFusion.update(observationBundles);
+      const mccCfg = config?.process?.multi_illuminator?.multi_channel_coherent;
+      const extBearingFile = String(mccCfg?.external_bearing_cue_file || '').trim();
+      const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/');
+      const extBaseName = extBearingFile ? path.basename(extBearingFile).toLowerCase() : '';
+      const extCollidesRegistry = extBearingFile && filename && path.resolve(extBearingFile) === path.resolve(filename);
+      if (mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
+          extBearingFile && extAllowedRoot && !extBearingFile.includes('..') && extBearingFile.endsWith('.json') &&
+          !extCollidesRegistry && extBaseName !== 'nodes.json' && extBaseName !== 'config.json') {
+        const nowMs = Date.now();
+        const freshBearings = [];
+        for (const b of observationBundles) {
+          if (!b || b.federation_local === true || !Array.isArray(b.bearings)) continue;
+          const rxAt = Number(b.federation_transport?.received_at);
+          const genAt = Number(b.generated_at);
+          if (!Number.isFinite(rxAt) || rxAt <= 0) continue;
+          for (const row of b.bearings) {
+            if (!row || row.calibrated !== true || row.resolved !== true) continue;
+            if (!row.receiver || !Number.isFinite(Number(row.receiver.latitude)) ||
+                !Number.isFinite(Number(row.receiver.longitude)) || !Number.isFinite(Number(row.receiver.altitude)) ||
+                Math.abs(Number(row.receiver.latitude)) > 90 || Math.abs(Number(row.receiver.longitude)) > 180) continue;
+            const hasRowTs = row.timestamp_ms !== null && row.timestamp_ms !== undefined && row.timestamp_ms !== '' &&
+              Number.isFinite(Number(row.timestamp_ms)) && Number(row.timestamp_ms) > 0;
+            if (!hasRowTs) continue;
+            const rawTs = Number(row.timestamp_ms);
+            // Receipt-relative clock translation immune to cross-host wall-clock skew (M3/Subagent #7)
+            const sourceAge = (Number.isFinite(genAt) && genAt > 0) ? (genAt - rawTs) : 0;
+            if (sourceAge < -500 || sourceAge > 3000) continue;
+            const localTs = Math.round(rxAt - Math.max(0, sourceAge));
+            if ((nowMs - localTs) > 3000 || (localTs - nowMs) > 500) continue;
+            freshBearings.push({
+              ...row,
+              node_id: b.node_id,
+              source_timestamp_ms: rawTs,
+              timestamp_ms: localTs,
+            });
+          }
+        }
+        try {
+          const fsMod = require('fs');
+          const cryptoMod = require('crypto');
+          const tmpPath = `${extBearingFile}.tmp.${process.pid}.${cryptoMod.randomBytes(6).toString('hex')}`;
+          const flags = fsMod.constants.O_CREAT | fsMod.constants.O_EXCL | fsMod.constants.O_WRONLY |
+            (fsMod.constants.O_NOFOLLOW || 0);
+          const fd = fsMod.openSync(tmpPath, flags, 0o600);
+          try {
+            fsMod.writeFileSync(fd, JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings}));
+          } finally {
+            fsMod.closeSync(fd);
+          }
+          fsMod.renameSync(tmpPath, extBearingFile);
+        } catch (err) {
+          if (process.env.VECTORWARP_DEBUG_FEDERATION) console.warn('[federation] external bearing write failed:', err?.message || err);
+        }
+      }
       if (typeof onGeolocation === 'function' && fedGeo?.available && Array.isArray(fedGeo.tracks) && fedGeo.tracks.length) {
         onGeolocation({timestamp: fedGeo.timestamp || Date.now(), source: 'federated_3d', tracks: fedGeo.tracks});
       }

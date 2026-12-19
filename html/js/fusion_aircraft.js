@@ -215,6 +215,37 @@
     }
     return {type:'FeatureCollection',features};
   }
+  function uncertaintyGeoJson(items = []) {
+    const features = [];
+    for (const [index, item] of (items || []).entries()) {
+      const rp = item?._radar_position;
+      if (!rp || !finite(item.lat) || !finite(item.lon)) continue;
+      const sigKm = finite(rp.uncertainty?.horizontal_sigma_km) ? Number(rp.uncertainty.horizontal_sigma_km) : null;
+      if (!(sigKm > 0)) continue;
+      const radiusKm = Math.min(10, Math.max(0.15, sigKm));
+      const scale = Math.cos(Number(item.lat) * Math.PI / 180);
+      if (Math.abs(scale) < 0.01) continue;
+      const ring = Array.from({length: 37}, (_, step) => {
+        const angle = (step % 36) * Math.PI * 2 / 36;
+        return [
+          Number(item.lon) + Math.cos(angle) * radiusKm / (111.32 * scale),
+          Number(item.lat) + Math.sin(angle) * radiusKm / 111.32,
+        ];
+      });
+      features.push({
+        type: 'Feature',
+        id: rp.id || ('radar-unc-' + index),
+        properties: {
+          id: rp.id || null,
+          horizontal_sigma_km: sigKm,
+          channels: Array.isArray(rp.channels) ? rp.channels.length : 0,
+          localization_mode: item.localization_mode || '3d',
+        },
+        geometry: {type: 'Polygon', coordinates: [ring]},
+      });
+    }
+    return {type: 'FeatureCollection', features};
+  }
   function glyphMarkup(value, canonicalSvg) {
     const color = positionColor(value);
     const evidence = value.source === 'radar' ?
@@ -236,7 +267,7 @@
       .replace('stroke-width="2"', 'stroke-width="2.5"')
       .replace('</svg>', `${evidence}</svg>`);
   }
-  const api = {aircraft, operationalTracks, radarPoint, geographicPosition, mapAircraft, envelopeGeoJson,
+  const api = {aircraft, operationalTracks, radarPoint, geographicPosition, mapAircraft, envelopeGeoJson, uncertaintyGeoJson,
     transmitterSiteKey, transmitterSiteLabels,
     positionColor, glyphMarkup, state, stateLabel, sourceLabel, colors};
   if (typeof module === 'object' && module.exports) module.exports = api;
