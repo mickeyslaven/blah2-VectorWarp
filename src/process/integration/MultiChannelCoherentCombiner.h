@@ -9985,7 +9985,7 @@ struct ConfirmedMultisiteCueTracker
     double bearingMinSigmaDeg = 2.0;
     double bearingSystematicBiasSigmaDeg = 5.0; // correlated KrakenSDR calibration/multipath bias floor
     double bearingMaxRateDegS = 12.0;
-    double bearingMaxSigmaDeg = 35.0;           // admit physical 4/5-element UCA/ULA aperture floors; covariance gates cue size
+    double bearingMaxSigmaDeg = 45.0;           // admit physical 4/5-element UCA/ULA aperture floors; covariance gates cue size
     double bearingMaxAgeSec = 3.0;
     double tmaMinSpanSec = 4.0;
     double tmaMaxWindowSec = 6.5;

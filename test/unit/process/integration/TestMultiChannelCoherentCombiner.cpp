@@ -9416,7 +9416,7 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower + KrakenSDR bearing localizes cl
 
   // (b) Negative controls: off-arc (+90 deg), stale (age=5s), and coarse (>35 deg) bearings must produce 0 cues
   for (const auto& bad : std::vector<std::tuple<double, double, double>>{
-      {90.0, 2.0, 0.0}, {0.0, 2.0, 5.0}, {0.0, 40.0, 0.0}}) {
+      {90.0, 2.0, 0.0}, {0.0, 2.0, 5.0}, {0.0, 50.0, 0.0}}) {
     CueTracker badTrk;
     badTrk.config.enableTwoTowerTmaCue = false;
     badTrk.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};

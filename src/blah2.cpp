@@ -2400,7 +2400,7 @@ try
       mc["external_bearing_cue_file"] >> radarIntent.multiChannelCoherent.externalBearingCueFile;
       const auto& bf = radarIntent.multiChannelCoherent.externalBearingCueFile;
       if (!bf.empty()) {
-        const bool allowedRoot = bf.rfind("/tmp/", 0) == 0 || bf.rfind("/var/tmp/", 0) == 0 || bf.rfind("/run/", 0) == 0;
+        const bool allowedRoot = bf.rfind("/tmp/", 0) == 0 || bf.rfind("/var/tmp/", 0) == 0 || bf.rfind("/run/", 0) == 0 || bf.rfind("/var/lib/vectorwarp/", 0) == 0;
         const auto slashPos = bf.find_last_of('/');
         const std::string baseName = (slashPos != std::string::npos) ? bf.substr(slashPos + 1) : bf;
         if (!allowedRoot || bf.find("..") != std::string::npos ||

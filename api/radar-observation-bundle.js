@@ -216,7 +216,12 @@ function compactCalibratedBearings(bearingFrame, receiver, config, manifoldConfi
   if (typeof frame === 'string') { try { frame = JSON.parse(frame); } catch (_) { return []; } }
   if (!frame || typeof frame !== 'object') return [];
   if (frame.available === false || frame.calibrated === false) return [];
-  const calibrated = frame.calibrated === true || manifoldConfigured || Boolean(config?.process?.bearing?.manifold_file);
+  const geom = config?.capture?.device?.array_geometry;
+  const confirmedArrayGeometry = Boolean(
+    geom?.mapping_confirmed === true && geom?.geometry_confirmed === true &&
+    geom?.orientation_confirmed === true && finite(geom?.x_axis_bearing_deg_true));
+  const calibrated = frame.calibrated === true || manifoldConfigured ||
+    Boolean(config?.process?.bearing?.manifold_file) || confirmedArrayGeometry;
   if (!calibrated) return [];
   if (!receiver || !finite(receiver.latitude) || !finite(receiver.longitude) || !finite(receiver.altitude) ||
       Math.abs(Number(receiver.latitude)) > 90 || Math.abs(Number(receiver.longitude)) > 180) return [];
@@ -228,7 +233,7 @@ function compactCalibratedBearings(bearingFrame, receiver, config, manifoldConfi
     if (!row || typeof row !== 'object') continue;
     // Reject COASTING / non-measured bearings so stale predictions never masquerade as fresh evidence (H1)
     const st = String(row.state || '').toUpperCase();
-    if (st && st !== 'ACTIVE' && st !== 'CONFIRMED') continue;
+    if (st && st !== 'ACTIVE' && st !== 'ASSOCIATED' && st !== 'CONFIRMED') continue;
     if (row.resolved !== true || row.publishable === false || row.stationary_clutter === true) continue;
     const hasCurr = finite(row.current_bearing_deg_true);
     const hasMean = finite(row.bearing_deg_true);
@@ -240,14 +245,14 @@ function compactCalibratedBearings(bearingFrame, receiver, config, manifoldConfi
       uDeg = Math.hypot(uDeg, 0.5 * Math.abs(diff));
     }
     // Admit physical 4/5-element UCA/ULA aperture floors up to 35 deg; downstream 6x6 covariance & cell budget gate cues (C4)
-    if (!(uDeg > 0) || uDeg > 35) continue;
+    if (!(uDeg > 0) || uDeg > 45) continue;
     if (finite(row.temporal_consistency) && Number(row.temporal_consistency) < 0.75) continue;
     if (finite(row.consistent_samples) && Number(row.consistent_samples) < 3) continue;
-    if (finite(row.current_peak_separation_db) && Number(row.current_peak_separation_db) < 4) continue;
-    if (finite(row.peak_separation_db) && Number(row.peak_separation_db) < 4) continue;
+    if (finite(row.current_peak_separation_db) && Number(row.current_peak_separation_db) < 3) continue;
+    if (finite(row.peak_separation_db) && Number(row.peak_separation_db) < 3) continue;
     if (Array.isArray(row.candidates) && row.candidates.length > 1) {
       const s0 = Number(row.candidates[0]?.support), s1 = Number(row.candidates[1]?.support);
-      if (Number.isFinite(s0) && s0 > 0 && Number.isFinite(s1) && s1 >= 0.35 * s0) continue;
+      if (Number.isFinite(s0) && s0 > 0 && Number.isFinite(s1) && s1 >= 0.50 * s0) continue;
     }
     out.push({
       track_id: row.id !== undefined ? String(row.id) : (row.track_id !== undefined ? String(row.track_id) : ''),

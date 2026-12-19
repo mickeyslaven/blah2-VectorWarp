@@ -30317,6 +30317,102 @@
           6134
         ]
       }
+    },
+    {
+      "owner": "VectorWarp maintainers",
+      "purpose": "Live hardware systemd PrivateTmp shared path (/var/lib/vectorwarp/ 0640), confirmed UCA array geometry admission, ASSOCIATED GPU track state, and 45 deg / 3 dB live KrakenSDR bearing alignment.",
+      "rejected_reuse": "Existing /var/tmp path was isolated per systemd unit under PrivateTmp=yes and 35 deg / ACTIVE-only filter rejected live 515 MHz KrakenSDR ASSOCIATED bearings.",
+      "cleanup_plan": "Consolidate bearing admission policy into a shared contract helper during MultiChannelCoherentCombiner refactor.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2495753,
+          2495822
+        ],
+        "context_characters:configuration-policy": [
+          285134,
+          285178
+        ],
+        "context_characters:installation/contracts": [
+          300738,
+          300782
+        ],
+        "context_characters:native-pipeline": [
+          436777,
+          436802
+        ],
+        "context_characters:native-runtime": [
+          272556,
+          272600
+        ],
+        "context_characters:production": [
+          12664154,
+          12664632
+        ],
+        "context_characters:runtime-api": [
+          862780,
+          863145
+        ],
+        "context_characters:runtime-api/contracts": [
+          1290281,
+          1290325
+        ],
+        "context_lines:production": [
+          241881,
+          241886
+        ],
+        "context_lines:runtime-api": [
+          16156,
+          16161
+        ],
+        "context_tokens:build-integration/contracts": [
+          608152,
+          608181
+        ],
+        "context_tokens:configuration-policy": [
+          68154,
+          68170
+        ],
+        "context_tokens:installation/contracts": [
+          70191,
+          70207
+        ],
+        "context_tokens:native-pipeline": [
+          87934,
+          87942
+        ],
+        "context_tokens:native-runtime": [
+          53800,
+          53821
+        ],
+        "context_tokens:production": [
+          3174544,
+          3174675
+        ],
+        "context_tokens:runtime-api": [
+          207484,
+          207570
+        ],
+        "context_tokens:runtime-api/contracts": [
+          309123,
+          309139
+        ],
+        "lines:api": [
+          41404,
+          41409
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          134656,
+          134700
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          272556,
+          272600
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          328085,
+          328110
+        ]
+      }
     }
   ]
 }

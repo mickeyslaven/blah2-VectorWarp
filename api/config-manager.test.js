@@ -1688,6 +1688,7 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
   };
   assert.equal(validateConfig(withExt('')).valid, true);
   assert.equal(validateConfig(withExt('/var/tmp/vectorwarp-bearings.json')).valid, true);
+  assert.equal(validateConfig(withExt('/var/lib/vectorwarp/recordings/federated-bearings.json')).valid, true);
   for (const badPath of ['bearings.json', '/var/tmp/../etc/passwd.json', '/var/tmp/bearings.txt', '/etc/vectorwarp/nodes.json', '/var/tmp/nodes.json', '/var/tmp/config.json', '/home/user/bearings.json']) {
     assert.equal(validateConfig(withExt(badPath)).valid, false, `Expected invalid external_bearing_cue_file for ${badPath}`);
   }

@@ -1297,7 +1297,7 @@ function validateConfig(config, baseline = null, options = {}) {
         const bf = mcc.external_bearing_cue_file;
         const bTrim = typeof bf === 'string' ? bf.trim() : '';
         const bBase = bTrim ? bTrim.split('/').pop().toLowerCase() : '';
-        const allowedRoot = bTrim.startsWith('/tmp/') || bTrim.startsWith('/var/tmp/') || bTrim.startsWith('/run/');
+        const allowedRoot = bTrim.startsWith('/tmp/') || bTrim.startsWith('/var/tmp/') || bTrim.startsWith('/run/') || bTrim.startsWith('/var/lib/vectorwarp/');
         const protectedJson = new Set(['nodes.json', 'config.json', 'package.json', 'package-lock.json', 'repository_budget.json']);
         if (typeof bf !== 'string' ||
             (bTrim.length > 0 && (!allowedRoot || bTrim.includes('..') || !bTrim.endsWith('.json') || protectedJson.has(bBase)))) {

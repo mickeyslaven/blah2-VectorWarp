@@ -942,7 +942,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       const fedGeo = geographicFusion.update(observationBundles);
       const mccCfg = config?.process?.multi_illuminator?.multi_channel_coherent;
       const extBearingFile = String(mccCfg?.external_bearing_cue_file || '').trim();
-      const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/');
+      const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/') || extBearingFile.startsWith('/var/lib/vectorwarp/');
       const extBaseName = extBearingFile ? path.basename(extBearingFile).toLowerCase() : '';
       const extCollidesRegistry = extBearingFile && filename && path.resolve(extBearingFile) === path.resolve(filename);
       if (mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
@@ -983,7 +983,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           const tmpPath = `${extBearingFile}.tmp.${process.pid}.${cryptoMod.randomBytes(6).toString('hex')}`;
           const flags = fsMod.constants.O_CREAT | fsMod.constants.O_EXCL | fsMod.constants.O_WRONLY |
             (fsMod.constants.O_NOFOLLOW || 0);
-          const fd = fsMod.openSync(tmpPath, flags, 0o600);
+          const fd = fsMod.openSync(tmpPath, flags, 0o640);
           try {
             fsMod.writeFileSync(fd, JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings}));
           } finally {

@@ -5613,7 +5613,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               if (!row.IsObject()) continue;
               if (!row.HasMember("state") || !row["state"].IsString()) continue;
               const std::string stStr = row["state"].GetString();
-              if (stStr != "ACTIVE" && stStr != "CONFIRMED") continue;
+              if (stStr != "ACTIVE" && stStr != "ASSOCIATED" && stStr != "CONFIRMED") continue;
               if (!row.HasMember("resolved") || !row["resolved"].IsBool() || !row["resolved"].GetBool()) continue;
               if (row.HasMember("publishable") && row["publishable"].IsBool() && !row["publishable"].GetBool()) continue;
               if (row.HasMember("stationary_clutter") && row["stationary_clutter"].IsBool() && row["stationary_clutter"].GetBool()) continue;
@@ -5622,16 +5622,16 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               if (row.HasMember("consistent_samples") && row["consistent_samples"].IsNumber() &&
                   row["consistent_samples"].GetDouble() < 3.0) continue;
               if (row.HasMember("current_peak_separation_db") && row["current_peak_separation_db"].IsNumber() &&
-                  row["current_peak_separation_db"].GetDouble() < 4.0) continue;
+                  row["current_peak_separation_db"].GetDouble() < 3.0) continue;
               if (row.HasMember("peak_separation_db") && row["peak_separation_db"].IsNumber() &&
-                  row["peak_separation_db"].GetDouble() < 4.0) continue;
+                  row["peak_separation_db"].GetDouble() < 3.0) continue;
               if (row.HasMember("candidates") && row["candidates"].IsArray() && row["candidates"].Size() > 1) {
                 const auto& cands = row["candidates"].GetArray();
                 if (cands[0].IsObject() && cands[1].IsObject() &&
                     cands[0].HasMember("support") && cands[0]["support"].IsNumber() &&
                     cands[1].HasMember("support") && cands[1]["support"].IsNumber() &&
                     cands[0]["support"].GetDouble() > 0.0 &&
-                    cands[1]["support"].GetDouble() >= 0.35 * cands[0]["support"].GetDouble())
+                    cands[1]["support"].GetDouble() >= 0.50 * cands[0]["support"].GetDouble())
                   continue;
               }
               // Prefer instantaneous current_bearing_deg_true over 100-CPI historical circular mean (H1)

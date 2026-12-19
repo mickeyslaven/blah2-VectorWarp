@@ -1338,13 +1338,13 @@ test('Federated KrakenSDR bearing bundle filter admits calibrated single-lobe be
     available: true, calibrated: true, timestamp: 1700000000000,
     data: [
       {id: 'OK', state: 'CONFIRMED', bearing_deg_true: 356.0, current_bearing_deg_true: 4.0, uncertainty_deg: 2.8, temporal_consistency: 0.88, consistent_samples: 5, peak_separation_db: 7, current_peak_separation_db: 6.5, resolved: true, publishable: true, stationary_clutter: false, candidates: [{bearing_deg_true: 4.0, support: 0.9}, {bearing_deg_true: 184.0, support: 0.1}]},
-      {id: 'APERTURE_UCA', state: 'ACTIVE', bearing_deg_true: 140.0, current_bearing_deg_true: 140.0, uncertainty_deg: 18.0, temporal_consistency: 0.90, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
+      {id: 'APERTURE_UCA', state: 'ASSOCIATED', bearing_deg_true: 140.0, current_bearing_deg_true: 140.0, uncertainty_deg: 40.13, temporal_consistency: 0.90, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
       {id: 'COASTING_ROW', state: 'COASTING', bearing_deg_true: 210.0, current_bearing_deg_true: 210.0, uncertainty_deg: 2.0, temporal_consistency: 0.95, consistent_samples: 8, peak_separation_db: 10, resolved: true, publishable: true, stationary_clutter: false},
       {id: 'LOW_CURR_SEP', state: 'ACTIVE', bearing_deg_true: 110.0, current_bearing_deg_true: 110.0, uncertainty_deg: 2.5, temporal_consistency: 0.90, consistent_samples: 6, peak_separation_db: 8, current_peak_separation_db: 2.1, resolved: true, publishable: true, stationary_clutter: false},
       {id: 'MULTILOBE', state: 'ACTIVE', bearing_deg_true: 120.0, uncertainty_deg: 2.5, temporal_consistency: 0.85, consistent_samples: 5, peak_separation_db: 5, resolved: true, publishable: true, stationary_clutter: false, candidates: [{bearing_deg_true: 120, support: 0.55}, {bearing_deg_true: 300, support: 0.40}]},
       {id: 'LOWCONS', state: 'ACTIVE', bearing_deg_true: 40.0, uncertainty_deg: 3.0, temporal_consistency: 0.60, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
       {id: 'CLUTTER', state: 'ACTIVE', bearing_deg_true: 90.0, uncertainty_deg: 2.0, temporal_consistency: 0.95, consistent_samples: 8, peak_separation_db: 12, resolved: true, publishable: true, stationary_clutter: true},
-      {id: 'TOO_WIDE', state: 'ACTIVE', bearing_deg_true: 10.0, uncertainty_deg: 40.0, temporal_consistency: 0.90, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
+      {id: 'TOO_WIDE', state: 'ACTIVE', bearing_deg_true: 10.0, uncertainty_deg: 50.0, temporal_consistency: 0.90, consistent_samples: 5, peak_separation_db: 6, resolved: true, publishable: true, stationary_clutter: false},
     ],
   };
   const kept = compactCalibratedBearings(frame, RX, cfg);
