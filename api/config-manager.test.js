@@ -1674,3 +1674,22 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
   badRoleExplicit.capture.replay.reference_channel = 6;
   assert.equal(validateConfig(badRoleExplicit).valid, false);
 }
+
+// 7. external_bearing_cue_file path hygiene (Subagent #3 / M3)
+{
+  const withExt = (val) => {
+    const c = load('Usrp');
+    c.process.multi_illuminator = Object.assign({}, c.process.multi_illuminator, {
+      multi_channel_coherent: Object.assign({}, c.process.multi_illuminator?.multi_channel_coherent, {
+        external_bearing_cue_file: val,
+      }),
+    });
+    return c;
+  };
+  assert.equal(validateConfig(withExt('')).valid, true);
+  assert.equal(validateConfig(withExt('/var/tmp/vectorwarp-bearings.json')).valid, true);
+  assert.equal(validateConfig(withExt('/var/lib/vectorwarp/recordings/federated-bearings.json')).valid, true);
+  for (const badPath of ['bearings.json', '/var/tmp/../etc/passwd.json', '/var/tmp/bearings.txt', '/etc/vectorwarp/nodes.json', '/var/tmp/nodes.json', '/var/tmp/config.json', '/home/user/bearings.json']) {
+    assert.equal(validateConfig(withExt(badPath)).valid, false, `Expected invalid external_bearing_cue_file for ${badPath}`);
+  }
+}

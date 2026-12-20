@@ -292,6 +292,12 @@ struct RadarConfig
     double crossTower3dCueingPfaFraction = 0.05;
     double crossTower3dGateDelayKm = 0.5;
     double crossTower3dGateDopplerHz = 6.0;
+    bool crossTowerTwoTowerBearingCueing = false;
+    bool crossTowerTwoTowerTmaCueing = false;
+    double crossTowerStripGateDelayKm = 2.5;
+    double crossTowerStripGateDopplerHz = 20.0;
+    uint32_t crossTowerStripMaxCells = 256;
+    std::string externalBearingCueFile;
     uint32_t integrationDepth = 2; // 2, 4, or 8 CPIs
     double coLocationRadiusM = 100.0;
     double minimumPilotCoherence = 0.25;
@@ -1115,6 +1121,22 @@ private:
   bool crossTower3dCueingActive_ = false;
   double crossTower3dPfaFraction_ = 0.0;
   uint64_t lastMultisiteTimestampMs_ = 0;
+  struct CachedExternalBearing
+  {
+    integration::ConfirmedMultisiteCueTracker::BearingObs obs;
+    uint64_t acquisitionTimestampMs = 0;
+  };
+  int64_t lastExternalBearingMtimeNs_ = 0;
+  std::vector<CachedExternalBearing> cachedExternalBearings_;
+  uint64_t cueStatsCpis_ = 0;
+  uint64_t cueStatsExtBearingsRead_ = 0;
+  uint64_t cueStatsTracks3d_ = 0;
+  uint64_t cueStatsTracks2tBearing_ = 0;
+  uint64_t cueStatsTracks2tTma_ = 0;
+  uint64_t cueStatsGates3d_ = 0;
+  uint64_t cueStatsGates2tBearing_ = 0;
+  uint64_t cueStatsGates2tTma_ = 0;
+  bool cueStatsFirstTwoTowerLogged_ = false;
   bool startupPrepared_ = false;
   bool overlapLogged_ = false;
   bool inputStarted_ = false;

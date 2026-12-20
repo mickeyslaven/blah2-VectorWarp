@@ -2257,14 +2257,16 @@ async function renderRuntimeSummary() {
       `${(laneFrequencyHz / 1000000).toFixed(3)} MHz` : frequency;
     const laneRate = Number.isFinite(laneRateHz) ?
       `${(laneRateHz / 1000).toFixed(0)} kS/s` : '';
+    const chUnit = Number(channels) === 1 ? 'channel' : 'channels';
+    const laneUnit = Number(lanes) === 1 ? 'lane' : 'lanes';
     const laneDescriptor = laneContext.enabled ?
       `${laneName} · ${laneFrequency}${laneRate ? ` · ${laneRate}` : ''}` :
-      `${hardware} · ${frequency} · ${channels} channels`;
+      `${hardware} · ${frequency} · ${channels} ${chUnit}`;
     const liveRadarCard = liveRadarCardPresentation(laneContext, laneDescriptor);
     const lanePrefix = laneContext.enabled ? `${laneName} · ` : '';
     const globalCapture = laneContext.enabled ?
-      `${hardware} · ${frequency} wideband capture · ${channels} channels · ${lanes} lanes` :
-      `${hardware} · ${frequency} · ${channels} channels`;
+      `${hardware} · ${frequency} wideband capture · ${channels} ${chUnit} · ${lanes} ${laneUnit}` :
+      `${hardware} · ${frequency} · ${channels} ${chUnit}`;
     const spectrum = process.spectrum?.enable === false ?
       'Disabled in settings' : `${reference} spectrum history`;
     const adsb = config.truth?.adsb || {};
@@ -2275,7 +2277,7 @@ async function renderRuntimeSummary() {
         `${lanePrefix}Detector enabled${Number.isFinite(Number(detection.pfa)) ? ` · PFA ${detection.pfa}` : ''}${detection.track_before_detect?.enable === true && detection.track_before_detect?.phase_coherent === true ? ' · Phase-coherent' : ''}`,
       'display-tracks-meta': tracker.enable === true ?
         `${lanePrefix}Enabled · ${tracker.initiate?.M ?? '—'} of ${tracker.initiate?.N ?? '—'} frames to initiate` : 'Disabled in settings',
-      'display-health-meta': cpi ? `${Number(cpi)} s per frame · ${channels} channels${lanes ? ` · ${lanes} lanes` : ''}` : `${hardware} · ${channels} channels`,
+      'display-health-meta': cpi ? `${Number(cpi)} s per frame · ${channels} ${chUnit}${lanes ? ` · ${lanes} ${laneUnit}` : ''}` : `${hardware} · ${channels} ${chUnit}`,
       'display-site-meta': `${receiver} · ${transmitter}`,
       'display-locations-meta': `${lanePrefix}Live delay ellipses · ${receiver} and ${transmitter}`,
       'display-evaluation-meta': adsb.enabled === true ?

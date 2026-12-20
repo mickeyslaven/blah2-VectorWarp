@@ -762,6 +762,17 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   let peerCoherentMultisite = null;
   let peerCoherentMultisitePromise = null;
   let coherentBusy = false;
+  const externalBearingStats = {
+    enabled: false,
+    file: '',
+    writes: 0,
+    non_empty_writes: 0,
+    rows_written: 0,
+    write_errors: 0,
+    last_write_at: null,
+    last_non_empty_at: null,
+    last_sample: null,
+  };
   let coherentPromise = null;
   const cooperativeConfigCache = new Map([[identity, {value: config, updatedAt: Date.now()}]]);
   let cooperativeBusy = false, cooperativeLastPollAt = null, cooperativeLastError = null;
@@ -940,6 +951,102 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       }))).filter(Boolean);
       if (stopped || generation !== registryGeneration || membership !== nodes) return;
       const fedGeo = geographicFusion.update(observationBundles);
+      const mccCfg = config?.process?.multi_illuminator?.multi_channel_coherent;
+      const extBearingFile = String(mccCfg?.external_bearing_cue_file || '').trim();
+      const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/') || extBearingFile.startsWith('/var/lib/vectorwarp/recordings/');
+      const extBaseName = extBearingFile ? path.basename(extBearingFile).toLowerCase() : '';
+      const extProtected = new Set(['nodes.json', 'config.json', 'geolocation-statistics.json', 'federated-geolocation-statistics.json', 'health-watchdog.json']);
+      const extCollidesEvidence = extBaseName.startsWith('evidence-statistics');
+      const extCollidesRegistry = extBearingFile && filename && path.resolve(extBearingFile) === path.resolve(filename);
+      const extBearingActive = Boolean(mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
+          extBearingFile && extAllowedRoot && !extBearingFile.includes('..') && extBearingFile.endsWith('.json') &&
+          !extCollidesRegistry && !extProtected.has(extBaseName) && !extCollidesEvidence);
+      externalBearingStats.enabled = extBearingActive;
+      externalBearingStats.file = extBearingActive ? extBearingFile : '';
+      if (extBearingActive) {
+        const nowMs = Date.now();
+        // H9: Honor geographic fusion provenance per-lane — never suppress a healthy channel because a sibling lane was stale.
+        const rejectedSourceKeys = new Set([...(fedGeo?.federation?.rejected_sources || []), ...(fedGeo?.federation?.rejected || [])].map(r => String(r?.source || '')));
+        const freshBearings = [];
+        for (const b of observationBundles) {
+          if (!b || b.federation_local === true || !Array.isArray(b.bearings)) continue;
+          if (b.geographic_provenance?.replay === true || b.geographic_provenance?.available === false) continue;
+          if (b.node_id && rejectedSourceKeys.has(String(b.node_id))) continue;
+          const rxAt = Number(b.federation_transport?.received_at);
+          const sentAt = Number(b.federation_transport?.request_started_at ?? b.federation_transport?.sent_at);
+          const genAt = Number(b.generated_at);
+          // H10: Require finite generated_at and use request/response midpoint (same clock translation as geographic fusion).
+          if (!Number.isFinite(rxAt) || rxAt <= 0 || !Number.isFinite(genAt) || genAt <= 0) continue;
+          const midAt = (Number.isFinite(sentAt) && sentAt > 0 && sentAt <= rxAt) ? 0.5 * (sentAt + rxAt) : rxAt;
+          for (const row of b.bearings) {
+            if (!row || row.calibrated !== true || row.resolved !== true) continue;
+            const rowLane = row.lane_id ?? row.illuminator ?? row.channel_id ?? 'primary';
+            if (b.node_id && rejectedSourceKeys.has(`${b.node_id}:${rowLane}`)) continue;
+            if (!row.receiver || !Number.isFinite(Number(row.receiver.latitude)) ||
+                !Number.isFinite(Number(row.receiver.longitude)) || !Number.isFinite(Number(row.receiver.altitude)) ||
+                Math.abs(Number(row.receiver.latitude)) > 90 || Math.abs(Number(row.receiver.longitude)) > 180) continue;
+            const hasRowTs = row.timestamp_ms !== null && row.timestamp_ms !== undefined && row.timestamp_ms !== '' &&
+              Number.isFinite(Number(row.timestamp_ms)) && Number(row.timestamp_ms) > 0;
+            if (!hasRowTs) continue;
+            const rawTs = Number(row.timestamp_ms);
+            const sourceAge = genAt - rawTs;
+            if (sourceAge < -250 || sourceAge > 3000) continue;
+            const localTs = Math.round(midAt - Math.max(0, sourceAge));
+            if ((nowMs - localTs) > 3000 || (localTs - nowMs) > 250) continue;
+            freshBearings.push({
+              ...row,
+              node_id: b.node_id,
+              replay: false,
+              server_session_id: b.server_session_id || null,
+              source_timestamp_ms: rawTs,
+              timestamp_ms: localTs,
+            });
+          }
+        }
+        // M9: Bound exported rows so file never exceeds native 256 KiB read limit.
+        if (freshBearings.length > 64) {
+          freshBearings.sort((a, b) => (Number(a.uncertainty_deg) || 99) - (Number(b.uncertainty_deg) || 99));
+          freshBearings.length = 64;
+        }
+        try {
+          const fsMod = require('fs');
+          const cryptoMod = require('crypto');
+          const tmpPath = `${extBearingFile}.tmp.${process.pid}.${cryptoMod.randomBytes(6).toString('hex')}`;
+          const flags = fsMod.constants.O_CREAT | fsMod.constants.O_EXCL | fsMod.constants.O_WRONLY |
+            (fsMod.constants.O_NOFOLLOW || 0);
+          const fd = fsMod.openSync(tmpPath, flags, 0o640);
+          // M9: Enforce both row cap and byte cap (<200 KiB) so payload never exceeds native 256 KiB reader ceiling.
+          let payload = JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings});
+          while (Buffer.byteLength(payload, 'utf8') > 200000 && freshBearings.length > 0) {
+            freshBearings.pop();
+            payload = JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings});
+          }
+          try {
+            fsMod.writeFileSync(fd, payload);
+          } finally {
+            fsMod.closeSync(fd);
+          }
+          fsMod.renameSync(tmpPath, extBearingFile);
+          externalBearingStats.writes += 1;
+          externalBearingStats.last_write_at = nowMs;
+          if (freshBearings.length > 0) {
+            externalBearingStats.non_empty_writes += 1;
+            externalBearingStats.rows_written += freshBearings.length;
+            externalBearingStats.last_non_empty_at = nowMs;
+            const s = freshBearings[0];
+            externalBearingStats.last_sample = {
+              node_id: s.node_id || null,
+              track_id: s.track_id || null,
+              bearing_deg_true: Number(s.bearing_deg_true),
+              uncertainty_deg: Number(s.uncertainty_deg),
+              timestamp_ms: s.timestamp_ms,
+            };
+          }
+        } catch (err) {
+          externalBearingStats.write_errors += 1;
+          if (process.env.VECTORWARP_DEBUG_FEDERATION) console.warn('[federation] external bearing write failed:', err?.message || err);
+        }
+      }
       if (typeof onGeolocation === 'function' && fedGeo?.available && Array.isArray(fedGeo.tracks) && fedGeo.tracks.length) {
         onGeolocation({timestamp: fedGeo.timestamp || Date.now(), source: 'federated_3d', tracks: fedGeo.tracks});
       }
@@ -951,9 +1058,13 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           adsbValidationInFlight = true;
           const snapGen = generation, snapGeo = fedGeo;
           let timer = null;
+          const cpiMs = Number.isFinite(config?.process?.data?.cpi) ? Math.max(1, config.process.data.cpi * 1000) : 500;
+          const lagCpis = Number.isInteger(config?.truth?.adsb?.association_lag_cpis) ?
+            Math.max(0, Math.min(8, config.truth.adsb.association_lag_cpis)) : 0;
+          const adsbTimeoutMs = Math.max(2000, lagCpis * cpiMs + 1500);
           Promise.race([
             Promise.resolve(getAdsbSnapshot(snapGeo.validation_timestamp ?? snapGeo.timestamp)),
-            new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); timer.unref?.(); }),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), adsbTimeoutMs); timer.unref?.(); }),
           ]).then(truth => {
             if (stopped || snapGen !== registryGeneration || !truth) return;
             const adsbVal = validateFusionAgainstAdsb(snapGeo, truth);
@@ -1404,6 +1515,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
   };
   return {geographicFusionSnapshot: () => geographicFusion.snapshot(),
     geolocationStatisticsSummary: () => geolocationStatistics.summary(),
+    externalBearingCueStats: () => ({...externalBearingStats, last_sample: externalBearingStats.last_sample ? {...externalBearingStats.last_sample} : null}),
     flushGeolocationStatistics: () => geolocationStatistics.flush(),
     verifiedPeerFusedSnapshot, coherentMultisiteSnapshot,
     stop: () => { geolocationStatistics.flush(); stop(); }, close: () => { geolocationStatistics.flush(); stop(); }};

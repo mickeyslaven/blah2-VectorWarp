@@ -442,6 +442,7 @@ function refreshSetupAssistant() {
   if (!target || !window.VectorWarpSetupAssistant || !activeConfig) return;
   window.VectorWarpSetupAssistant.render(target, {
     getConfig: () => activeConfig,
+    restartAvailable: Boolean(capabilities.restartAvailable),
     openTab(tab) {
       activateSettingsTab(tab);
       document.getElementById('config-fields')?.scrollIntoView({
@@ -2072,10 +2073,11 @@ function typedInput(value, path) {
     const optionalCr8Serial = key === 'capture.device.serial' &&
       activeConfig.capture?.device?.type === 'Cr8';
     const conditionalExperimentText = key === 'save.complex_cutout.path';
+    const optionalBearingCueFile = key === 'process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file';
     const optionalReplayPin = /^capture\.replay\.(recording|acquisition)_sha256$/.test(key);
-    // Empty experiment selectors/paths are valid while disabled. The API
-    // enforces the exact lane/path requirements when the experiment is enabled.
-    input.required = !optionalRspSerial && !optionalCr8Serial && !conditionalExperimentText && !optionalReplayPin;
+    // Empty experiment selectors/paths and optional bearing cue file are valid.
+    // The API enforces the exact lane/path requirements when non-empty or enabled.
+    input.required = !optionalRspSerial && !optionalCr8Serial && !conditionalExperimentText && !optionalBearingCueFile && !optionalReplayPin;
     if (optionalRspSerial) input.maxLength = 160;
     if (optionalCr8Serial) input.maxLength = 16;
     if (optionalReplayPin) { input.maxLength = 64; input.pattern = '[a-f0-9]{64}'; }

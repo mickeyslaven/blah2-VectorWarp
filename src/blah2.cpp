@@ -2369,6 +2369,49 @@ try
         throw std::invalid_argument(
           "process.multi_illuminator.multi_channel_coherent.cross_tower_3d_gate_doppler_hz must be between 0.5 and 20.0");
     }
+    if (mc.has_child("cross_tower_two_tower_bearing_cueing"))
+      mc["cross_tower_two_tower_bearing_cueing"] >> radarIntent.multiChannelCoherent.crossTowerTwoTowerBearingCueing;
+    if (mc.has_child("cross_tower_two_tower_tma_cueing"))
+      mc["cross_tower_two_tower_tma_cueing"] >> radarIntent.multiChannelCoherent.crossTowerTwoTowerTmaCueing;
+    if (mc.has_child("cross_tower_strip_gate_delay_km")) {
+      mc["cross_tower_strip_gate_delay_km"] >> radarIntent.multiChannelCoherent.crossTowerStripGateDelayKm;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.crossTowerStripGateDelayKm) ||
+          radarIntent.multiChannelCoherent.crossTowerStripGateDelayKm < 0.1 ||
+          radarIntent.multiChannelCoherent.crossTowerStripGateDelayKm > 5.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_tower_strip_gate_delay_km must be between 0.1 and 5.0");
+    }
+    if (mc.has_child("cross_tower_strip_gate_doppler_hz")) {
+      mc["cross_tower_strip_gate_doppler_hz"] >> radarIntent.multiChannelCoherent.crossTowerStripGateDopplerHz;
+      if (!std::isfinite(radarIntent.multiChannelCoherent.crossTowerStripGateDopplerHz) ||
+          radarIntent.multiChannelCoherent.crossTowerStripGateDopplerHz < 1.0 ||
+          radarIntent.multiChannelCoherent.crossTowerStripGateDopplerHz > 40.0)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_tower_strip_gate_doppler_hz must be between 1.0 and 40.0");
+    }
+    if (mc.has_child("cross_tower_strip_max_cells")) {
+      mc["cross_tower_strip_max_cells"] >> radarIntent.multiChannelCoherent.crossTowerStripMaxCells;
+      if (radarIntent.multiChannelCoherent.crossTowerStripMaxCells < 16u ||
+          radarIntent.multiChannelCoherent.crossTowerStripMaxCells > 1024u)
+        throw std::invalid_argument(
+          "process.multi_illuminator.multi_channel_coherent.cross_tower_strip_max_cells must be between 16 and 1024");
+    }
+    if (mc.has_child("external_bearing_cue_file")) {
+      mc["external_bearing_cue_file"] >> radarIntent.multiChannelCoherent.externalBearingCueFile;
+      const auto& bf = radarIntent.multiChannelCoherent.externalBearingCueFile;
+      if (!bf.empty()) {
+        const bool allowedRoot = bf.rfind("/tmp/", 0) == 0 || bf.rfind("/var/tmp/", 0) == 0 || bf.rfind("/run/", 0) == 0 || bf.rfind("/var/lib/vectorwarp/recordings/", 0) == 0;
+        const auto slashPos = bf.find_last_of('/');
+        const std::string baseName = (slashPos != std::string::npos) ? bf.substr(slashPos + 1) : bf;
+        if (!allowedRoot || bf.find("..") != std::string::npos ||
+            bf.size() < 6 || bf.compare(bf.size() - 5, 5, ".json") != 0 ||
+            baseName == "nodes.json" || baseName == "config.json" ||
+            baseName == "geolocation-statistics.json" || baseName == "federated-geolocation-statistics.json" ||
+            baseName == "health-watchdog.json" || baseName.rfind("evidence-statistics", 0) == 0)
+          throw std::invalid_argument(
+            "process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file must be an absolute .json path under /tmp/, /var/tmp/, /run/, or /var/lib/vectorwarp/recordings/");
+      }
+    }
     if (mc.has_child("integration_depth")) {
       mc["integration_depth"] >> radarIntent.multiChannelCoherent.integrationDepth;
       if (radarIntent.multiChannelCoherent.integrationDepth != 2u &&

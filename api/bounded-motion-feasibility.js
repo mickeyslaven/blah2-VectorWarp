@@ -111,15 +111,15 @@ function continuousTripleReachable(v0, v1, v2, dt0, dt1, dt2, maxAccel, tol = 1e
 // Subsumes all weighted overlapping triangular-kernel inequalities of any order and arbitrary
 // unequal intervals by propagating the exact feasible knot-velocity interval [lo_k, hi_k]
 // under |v'(t)| <= A and |v(t)| <= V across the entire sequence simultaneously.
-function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, subSteps = 8, maxIter = 500) {
-  const K = secants.length;
-  if (K < 1) return true;
-  const vLim = maxSpeed * (1 + tol) + 1e-12;
-  const aLim = maxAccel * (1 + tol) + 1e-12;
-  for (let k = 0; k < K; k += 1) {
-    if (!(dts[k] > 0) || norm(secants[k]) > vLim) return false;
-  }
-  const S = subSteps;
+const TIME_GRID_FACTOR_CACHE = new Map();
+const MAX_TIME_GRID_CACHE = 128;
+
+function getTimeGridFactors(dts, S) {
+  const K = dts.length;
+  let key = String(S);
+  for (let k = 0; k < K; k += 1) key += ',' + dts[k];
+  const cached = TIME_GRID_FACTOR_CACHE.get(key);
+  if (cached) return cached;
   const M = K * S;
   const N = M + 1;
   const h = new Float64Array(M);
@@ -132,7 +132,6 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
   const rhoV = 1.0, rhoA = 1.0;
   const wScale = new Float64Array(M);
   for (let j = 0; j < M; j += 1) wScale[j] = meanH / h[j];
-
   const diag = new Float64Array(N);
   const off = new Float64Array(M);
   diag.fill(rhoV);
@@ -147,17 +146,15 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
     lSub[i] = off[i] / lDiag[i];
     lDiag[i + 1] = Math.sqrt(Math.max(1e-18, diag[i + 1] - lSub[i] * lSub[i]));
   }
-  const solveH = rhs => {
-    const y = new Float64Array(N);
-    y[0] = rhs[0] / lDiag[0];
-    for (let i = 1; i < N; i += 1) y[i] = (rhs[i] - lSub[i - 1] * y[i - 1]) / lDiag[i];
-    const x = new Float64Array(N);
-    x[N - 1] = y[N - 1] / lDiag[N - 1];
-    for (let i = N - 2; i >= 0; i -= 1) x[i] = (y[i] - lSub[i] * x[i + 1]) / lDiag[i];
-    return x;
+  const yTmp = new Float64Array(N);
+  const solveHInto = (rhs, out) => {
+    yTmp[0] = rhs[0] / lDiag[0];
+    for (let i = 1; i < N; i += 1) yTmp[i] = (rhs[i] - lSub[i - 1] * yTmp[i - 1]) / lDiag[i];
+    out[N - 1] = yTmp[N - 1] / lDiag[N - 1];
+    for (let i = N - 2; i >= 0; i -= 1) out[i] = (yTmp[i] - lSub[i] * out[i + 1]) / lDiag[i];
+    return out;
   };
-  const applyE = x => {
-    const out = new Float64Array(K);
+  const applyEInto = (x, out) => {
     for (let k = 0; k < K; k += 1) {
       const base = k * S;
       let sum = 0.5 * (x[base] + x[base + S]);
@@ -172,12 +169,13 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
     e[base] = 0.5 / S;
     for (let s = 1; s < S; s += 1) e[base + s] = 1.0 / S;
     e[base + S] = 0.5 / S;
-    return solveH(e);
+    return solveHInto(e, new Float64Array(N));
   });
   const G = Array.from({length: K}, () => new Float64Array(K));
+  const colTmp = new Float64Array(K);
   for (let k = 0; k < K; k += 1) {
-    const col = applyE(Y[k]);
-    for (let r = 0; r < K; r += 1) G[r][k] = col[r];
+    applyEInto(Y[k], colTmp);
+    for (let r = 0; r < K; r += 1) G[r][k] = colTmp[r];
   }
   const LG = Array.from({length: K}, () => new Float64Array(K));
   for (let i = 0; i < K; i += 1) {
@@ -187,28 +185,90 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
       LG[i][j] = i === j ? Math.sqrt(Math.max(1e-18, sum)) : sum / LG[j][j];
     }
   }
-  const solveG = b => {
-    const y = new Float64Array(K);
-    for (let i = 0; i < K; i += 1) {
-      let sum = b[i];
-      for (let p = 0; p < i; p += 1) sum -= LG[i][p] * y[p];
-      y[i] = sum / LG[i][i];
-    }
-    const x = new Float64Array(K);
-    for (let i = K - 1; i >= 0; i -= 1) {
-      let sum = y[i];
-      for (let p = i + 1; p < K; p += 1) sum -= LG[p][i] * x[p];
-      x[i] = sum / LG[i][i];
-    }
-    return x;
+  const factors = {
+    K, S, M, N, h, meanH, rhoV, rhoA, wScale, lDiag, lSub, Y, LG,
+    // Reusable scratch buffers for zero-allocation ADMM solves
+    w: [new Float64Array(N), new Float64Array(N), new Float64Array(N)],
+    zV: [new Float64Array(N), new Float64Array(N), new Float64Array(N)],
+    uV: [new Float64Array(N), new Float64Array(N), new Float64Array(N)],
+    zA: [new Float64Array(M), new Float64Array(M), new Float64Array(M)],
+    uA: [new Float64Array(M), new Float64Array(M), new Float64Array(M)],
+    rhs: new Float64Array(N),
+    w0: new Float64Array(N),
+    yH: new Float64Array(N),
+    ew0: new Float64Array(K),
+    diffB: new Float64Array(K),
+    yG: new Float64Array(K),
+    lam: new Float64Array(K),
   };
+  if (TIME_GRID_FACTOR_CACHE.size >= MAX_TIME_GRID_CACHE) {
+    TIME_GRID_FACTOR_CACHE.delete(TIME_GRID_FACTOR_CACHE.keys().next().value);
+  }
+  TIME_GRID_FACTOR_CACHE.set(key, factors);
+  return factors;
+}
 
-  const w = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
-  const zV = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
-  const uV = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
-  const zA = [new Float64Array(M), new Float64Array(M), new Float64Array(M)];
-  const uA = [new Float64Array(M), new Float64Array(M), new Float64Array(M)];
+// Fast constructive continuous C^{1,1} positive witness (piecewise constant acceleration):
+// Given initial boundary velocity v_0, recurrence v_{k+1} = 2*u_k - v_k yields an exact
+// displacement-preserving piecewise-linear velocity trajectory whose speed is bounded by
+// max_k ||v_k||_2 and whose acceleration on interval k is ||v_{k+1} - v_k||_2 / dt_k.
+// Sound positive certificate only: failure falls through to the full ADMM primal solver.
+function fastPiecewiseConstAccelWitness(secants, dts, vLim, aLim) {
+  const K = secants.length;
+  const tryV0 = (vx0, vy0, vz0) => {
+    if (Math.hypot(vx0, vy0, vz0) > vLim) return false;
+    let vx = vx0, vy = vy0, vz = vz0;
+    for (let k = 0; k < K; k += 1) {
+      const u = secants[k];
+      const nx = 2 * u[0] - vx, ny = 2 * u[1] - vy, nz = 2 * u[2] - vz;
+      if (Math.hypot(nx, ny, nz) > vLim) return false;
+      if (Math.hypot(nx - vx, ny - vy, nz - vz) > aLim * dts[k]) return false;
+      vx = nx; vy = ny; vz = nz;
+    }
+    return true;
+  };
+  if (tryV0(secants[0][0], secants[0][1], secants[0][2])) return true;
+  if (K >= 2) {
+    const dt0 = dts[0], dt1 = dts[1], denom = dt0 + dt1;
+    // Exact quadratic-in-position initial velocity matching first two secants
+    const w0 = (2 * dt0 + dt1) / denom, w1 = -dt0 / denom;
+    if (tryV0(
+      w0 * secants[0][0] + w1 * secants[1][0],
+      w0 * secants[0][1] + w1 * secants[1][1],
+      w0 * secants[0][2] + w1 * secants[1][2]
+    )) return true;
+  }
+  let mx = 0, my = 0, mz = 0;
+  for (let k = 0; k < K; k += 1) { mx += secants[k][0]; my += secants[k][1]; mz += secants[k][2]; }
+  return tryV0(mx / K, my / K, mz / K);
+}
+
+function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, subSteps = 8, maxIter = 500) {
+  const K = secants.length;
+  if (K < 1) return true;
+  const vLim = maxSpeed * (1 + tol) + 1e-12;
+  const aLim = maxAccel * (1 + tol) + 1e-12;
+  for (let k = 0; k < K; k += 1) {
+    if (!(dts[k] > 0) || norm(secants[k]) > vLim) return false;
+    // Exact 3D triangular-kernel necessary condition: ||u_{k+1} - u_k||_2 <= 0.5 * aLim * (dt_k + dt_{k+1})
+    if (k > 0) {
+      const du = Math.hypot(
+        secants[k][0] - secants[k - 1][0],
+        secants[k][1] - secants[k - 1][1],
+        secants[k][2] - secants[k - 1][2]
+      );
+      if (du > 0.5 * aLim * (dts[k - 1] + dts[k])) return false;
+    }
+  }
+  if (fastPiecewiseConstAccelWitness(secants, dts, vLim, aLim)) return true;
+
+  const f = getTimeGridFactors(dts, subSteps);
+  const {S, M, N, h, meanH, rhoV, rhoA, wScale, lDiag, lSub, Y, LG,
+    w, zV, uV, zA, uA, rhs, w0, yH, ew0, diffB, yG, lam} = f;
+
   for (let ax = 0; ax < 3; ax += 1) {
+    uV[ax].fill(0);
+    uA[ax].fill(0);
     for (let k = 0; k < K; k += 1) {
       const vk = secants[k][ax];
       const base = k * S;
@@ -220,9 +280,6 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
     for (let j = 0; j < M; j += 1) zA[ax][j] = wScale[j] * (w[ax][j + 1] - w[ax][j]);
   }
 
-  // Constructive continuous-time C^{1,1} witness certificate:
-  // Piecewise-linear velocity v(t) on each sub-step implies ||v(t)||_2 <= max_j ||w_j||_2
-  // and ||v'(t)||_2 = ||w_{j+1}-w_j||_2 / h_j identically for ALL continuous t in [t_0, t_K].
   const checkWitness = () => {
     for (let j = 0; j < N; j += 1) {
       if (Math.hypot(w[0][j], w[1][j], w[2][j]) > vLim) return false;
@@ -243,8 +300,6 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
     return true;
   };
 
-  const rhs = new Float64Array(N);
-  const diffB = new Float64Array(K);
   const aRad = maxAccel * meanH;
   const alpha = 1.6;
   for (let it = 0; it < maxIter; it += 1) {
@@ -255,10 +310,26 @@ function primalContinuousWitness(secants, dts, maxSpeed, maxAccel, tol = 1e-6, s
         const term = rhoA * wScale[j] * (za[j] - ua[j]);
         rhs[j] -= term; rhs[j + 1] += term;
       }
-      const w0 = solveH(rhs);
-      const ew0 = applyE(w0);
-      for (let k = 0; k < K; k += 1) diffB[k] = ew0[k] - secants[k][ax];
-      const lam = solveG(diffB);
+      yH[0] = rhs[0] / lDiag[0];
+      for (let i = 1; i < N; i += 1) yH[i] = (rhs[i] - lSub[i - 1] * yH[i - 1]) / lDiag[i];
+      w0[N - 1] = yH[N - 1] / lDiag[N - 1];
+      for (let i = N - 2; i >= 0; i -= 1) w0[i] = (yH[i] - lSub[i] * w0[i + 1]) / lDiag[i];
+      for (let k = 0; k < K; k += 1) {
+        const base = k * S;
+        let sum = 0.5 * (w0[base] + w0[base + S]);
+        for (let s = 1; s < S; s += 1) sum += w0[base + s];
+        diffB[k] = sum / S - secants[k][ax];
+      }
+      for (let i = 0; i < K; i += 1) {
+        let sum = diffB[i];
+        for (let q = 0; q < i; q += 1) sum -= LG[i][q] * yG[q];
+        yG[i] = sum / LG[i][i];
+      }
+      for (let i = K - 1; i >= 0; i -= 1) {
+        let sum = yG[i];
+        for (let q = i + 1; q < K; q += 1) sum -= LG[q][i] * lam[q];
+        lam[i] = sum / LG[i][i];
+      }
       const wax = w[ax];
       for (let i = 0; i < N; i += 1) {
         let val = w0[i];

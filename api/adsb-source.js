@@ -355,14 +355,15 @@ function createAdsbSource(config, {preview = false, fetchJson = readJson, now = 
       healthy_sources: healthy.length, failed_sources: failed};
     return data;
   }
-  async function getAt(kind, targetAtMs, nativeFrame = null) {
+  async function getAt(kind, targetAtMs, nativeFrame = null, options = {}) {
     if (!config.truth?.adsb?.enabled) throw new Error('ADS-B is disabled');
     if (preview) throw new Error('Preview: no live ADS-B connection');
     if (config.capture?.replay?.state) throw new Error('Replay: no live ADS-B connection');
     if (!Number.isFinite(targetAtMs)) throw new Error('ADS-B target time is invalid');
-    // Fetch after the hold, then project the newest report to the scored CPI.
-    const ready = associationLagMs ? new Promise(resolve =>
-      setTimeoutFn(resolve, associationLagMs)) : Promise.resolve();
+    // Fetch after the hold (unless caller requests immediate scoring read), then project to scored CPI.
+    const holdMs = options?.skipHold === true ? 0 : associationLagMs;
+    const ready = holdMs ? new Promise(resolve =>
+      setTimeoutFn(resolve, holdMs)) : Promise.resolve();
     await ready;
     const data = await rawAircraft(targetAtMs, {scoring: true});
     if (kind === 'aircraft') return data;

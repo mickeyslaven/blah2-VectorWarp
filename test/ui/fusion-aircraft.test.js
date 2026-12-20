@@ -77,4 +77,14 @@ const index = fs.readFileSync(path.join(__dirname,'../../html/index.html'),'utf8
 assert.match(index, /Detection<\/span>.*Radar track<\/span>.*Coasting<\/span>.*ADS-B position<\/span>.*Remote ID<\/span>/,
   'Delay-Doppler legend uses shared order and labels');
 assert.match(index,/class="adsb aircraft-altitude-gradient"/,'Delay-Doppler legend reflects canonical altitude colors');
+const uncGeo = model.uncertaintyGeoJson([
+  {lat: 40.4, lon: -79.9, localization_mode: 'horizontal-only',
+    _radar_position: {id: 'F0001', channels: ['c1', 'c2', 'c3', 'c4'], uncertainty: {horizontal_sigma_km: 1.8}}},
+  {lat: 40.5, lon: -79.8},
+]);
+assert.equal(uncGeo.features.length, 1, 'uncertaintyGeoJson emits rings only for radar-positioned tracks');
+assert.equal(uncGeo.features[0].properties.channels, 4);
+assert.equal(uncGeo.features[0].properties.horizontal_sigma_km, 1.8);
+assert.equal(uncGeo.features[0].properties.localization_mode, 'horizontal-only');
+assert.equal(uncGeo.features[0].geometry.coordinates[0].length, 37);
 console.log('Fusion aircraft: source/evidence, canonical single glyph, identity deduplication, qualification and diagnostic contracts pass.');
