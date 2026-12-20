@@ -3257,10 +3257,9 @@ struct RadarBank::Context
       if (selectedBeamInput) {
         staged.frame.coherentInputSelectedBeamNotExactF = true;
       }
-      const bool calibratedBearingOptIn =
-        config.multiChannelCoherent.crossTowerTwoTowerBearingCueing &&
-        (!config.bearingManifoldFile.empty() || !definition.bearingManifoldFile.empty());
-      if (!selectedBeamInput || config.multiChannelCoherent.allowUncalibratedSelectedBeam || calibratedBearingOptIn) {
+      // H7: Bearing calibration establishes angular response only — it must never bypass
+      // the selected-beam non-exact-F MCC statistical admission boundary.
+      if (!selectedBeamInput || config.multiChannelCoherent.allowUncalibratedSelectedBeam) {
         std::shared_ptr<const Map<std::complex<double>>> snapshotCaf = staged.coherentComplex;
         if (!snapshotCaf && selectedComplex) snapshotCaf = std::move(selectedComplex);
         if (snapshotCaf || compactPhase) {
@@ -3902,17 +3901,11 @@ RadarBank::RadarBank(uint32_t captureRateHz,
   // hybrid MCC / 3D processing state or PFA budget shares. When coherentFusion
   // is configured without allowUncalibratedSelectedBeam, no exact-F snapshot
   // can enter the combiner, so ordinary + single-lane causalV2 must remain intact.
-  bool anyLaneBearingManifold = !config_.bearingManifoldFile.empty();
-  for (const auto& ill : illuminators) {
-    if (!ill.bearingManifoldFile.empty()) { anyLaneBearingManifold = true; break; }
-  }
-  const bool calibratedLocalBearingCueOptIn =
-    config_.multiChannelCoherent.crossTowerTwoTowerBearingCueing && anyLaneBearingManifold;
+  // H7: Retain selected-beam statistical admission boundary independently of bearing manifold availability.
   const bool multiChannelInputEligible =
     config_.multiChannelCoherent.enabled &&
     (!config_.coherentFusion.has_value() ||
-     config_.multiChannelCoherent.allowUncalibratedSelectedBeam ||
-     calibratedLocalBearingCueOptIn);
+     config_.multiChannelCoherent.allowUncalibratedSelectedBeam);
   multiChannelInputEligible_ = multiChannelInputEligible;
 
   using Combiner = integration::MultiChannelCoherentCombiner;
@@ -5582,8 +5575,12 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
                 }
               }
               if (!dup) {
+                // H12: Lane-qualify co-located native track IDs so independent lane trackers emitting "0000" never collide.
+                const std::string obsTrackId = (grp.laneIndices.size() > 1u)
+                  ? (ctx.definition.id + ":" + trks.get_id(ti))
+                  : trks.get_id(ti);
                 grpObs.push_back(CueTracker::SiteTrackObs{
-                  int(gi), grp.txEnuKm, exKm, rrKmS, accKmS2, trks.get_id(ti)});
+                  int(gi), grp.txEnuKm, exKm, rrKmS, accKmS2, obsTrackId});
               }
             }
           }
@@ -5670,23 +5667,30 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
           } else {
             const auto fsize = std::filesystem::file_size(bPath, ec);
             const auto ftime = std::filesystem::last_write_time(bPath, ec);
-            if (!ec && fsize <= 262144u) {
+            if (ec || fsize > 262144u) {
+              // M9: Never keep stale cached bearings alive when replaced by an unreadable or oversized file.
+              cachedExternalBearings_.clear();
+              lastExternalBearingMtimeNs_ = 0;
+            } else {
               const int64_t mtimeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 ftime.time_since_epoch()).count();
               if (mtimeNs != lastExternalBearingMtimeNs_) {
                 std::ifstream bfs(bPath, std::ios::binary);
+                bool parsedOk = false;
                 if (bfs) {
                   std::string content(std::size_t(fsize), '\0');
                   bfs.read(content.data(), std::streamsize(fsize));
                   rapidjson::Document edoc;
                   edoc.Parse(content.c_str());
                   if (!edoc.HasParseError() && edoc.IsObject()) {
+                    parsedOk = true;
                     std::vector<CachedExternalBearing> parsed;
                     const uint64_t docTsMs = (edoc.HasMember("timestamp_ms") && edoc["timestamp_ms"].IsNumber())
                       ? uint64_t(std::max(0.0, edoc["timestamp_ms"].GetDouble())) : 0u;
                     if (edoc.HasMember("bearings") && edoc["bearings"].IsArray()) {
                       for (const auto& row : edoc["bearings"].GetArray()) {
                         if (!row.IsObject()) continue;
+                        if (row.HasMember("replay") && row["replay"].IsBool() && row["replay"].GetBool()) continue;
                         if (!row.HasMember("calibrated") || !row["calibrated"].IsBool() || !row["calibrated"].GetBool()) continue;
                         if (!row.HasMember("resolved") || !row["resolved"].IsBool() || !row["resolved"].GetBool()) continue;
                         if (row.HasMember("stationary_clutter") && row["stationary_clutter"].IsBool() && row["stationary_clutter"].GetBool()) continue;
@@ -5694,8 +5698,9 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
                             row["temporal_consistency"].GetDouble() < 0.75) continue;
                         if (row.HasMember("consistent_samples") && row["consistent_samples"].IsNumber() &&
                             row["consistent_samples"].GetDouble() < 3.0) continue;
+                        // M2: Consistent 3.0 dB peak separation across JS exporter, local native, and external native paths.
                         if (row.HasMember("peak_separation_db") && row["peak_separation_db"].IsNumber() &&
-                            row["peak_separation_db"].GetDouble() < 4.0) continue;
+                            row["peak_separation_db"].GetDouble() < 3.0) continue;
                         if (!row.HasMember("bearing_deg_true") || !row["bearing_deg_true"].IsNumber()) continue;
                         if (!row.HasMember("uncertainty_deg") || !row["uncertainty_deg"].IsNumber()) continue;
                         // Require valid remote receiver coordinates (never default missing RX to local origin, M3/Subagent #7)
@@ -5735,20 +5740,26 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
                         parsed.push_back({std::move(bo), rowTsMs});
                       }
                     }
-                    // Commit cache and mtime ONLY after valid JSON parse (M3)
                     cachedExternalBearings_ = std::move(parsed);
                     lastExternalBearingMtimeNs_ = mtimeNs;
                   }
                 }
+                if (!parsedOk) {
+                  // M9: Malformed replacement invalidates stale cache immediately.
+                  cachedExternalBearings_.clear();
+                  lastExternalBearingMtimeNs_ = mtimeNs;
+                }
               }
             }
-            // Recompute ageSec on EVERY CPI against wall-clock Unix epoch ms (same clock domain as
-            // node-federation.js localTs, immune to sample-progress vs Unix epoch mismatch)!
-            const int64_t nowEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            // H10: Evaluate bearing age relative to the processed CPI's Unix-epoch timestamp when available
+            // (eliminates pipeline-latency displacement between CPI event time and wall-clock time).
+            const int64_t wallEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
               std::chrono::system_clock::now().time_since_epoch()).count();
+            const int64_t refEpochMs = (intervalTimestampMs > 1000000000000ull)
+              ? int64_t(intervalTimestampMs) : wallEpochMs;
             for (const auto& entry : cachedExternalBearings_) {
               if (entry.acquisitionTimestampMs == 0u) continue;
-              const double ageSec = (double(nowEpochMs) - double(entry.acquisitionTimestampMs)) * 1e-3;
+              const double ageSec = (double(refEpochMs) - double(entry.acquisitionTimestampMs)) * 1e-3;
               if (ageSec >= -0.25 && ageSec <= multisiteCueTracker_.config.bearingMaxAgeSec) {
                 auto bo = entry.obs;
                 bo.ageSec = ageSec;

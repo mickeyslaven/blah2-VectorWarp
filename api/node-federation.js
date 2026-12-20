@@ -953,22 +953,30 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       const fedGeo = geographicFusion.update(observationBundles);
       const mccCfg = config?.process?.multi_illuminator?.multi_channel_coherent;
       const extBearingFile = String(mccCfg?.external_bearing_cue_file || '').trim();
-      const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/') || extBearingFile.startsWith('/var/lib/vectorwarp/');
+      const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/') || extBearingFile.startsWith('/var/lib/vectorwarp/recordings/');
       const extBaseName = extBearingFile ? path.basename(extBearingFile).toLowerCase() : '';
+      const extProtected = new Set(['nodes.json', 'config.json', 'geolocation-statistics.json', 'federated-geolocation-statistics.json', 'health-watchdog.json']);
       const extCollidesRegistry = extBearingFile && filename && path.resolve(extBearingFile) === path.resolve(filename);
       const extBearingActive = Boolean(mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
           extBearingFile && extAllowedRoot && !extBearingFile.includes('..') && extBearingFile.endsWith('.json') &&
-          !extCollidesRegistry && extBaseName !== 'nodes.json' && extBaseName !== 'config.json');
+          !extCollidesRegistry && !extProtected.has(extBaseName));
       externalBearingStats.enabled = extBearingActive;
       externalBearingStats.file = extBearingActive ? extBearingFile : '';
       if (extBearingActive) {
         const nowMs = Date.now();
+        // H9: Honor geographic fusion provenance — exclude replay bundles and sources rejected by federation.
+        const rejectedNodes = new Set((fedGeo?.federation?.rejected_sources || []).map(r => String(r?.source || '').split(':')[0]));
         const freshBearings = [];
         for (const b of observationBundles) {
           if (!b || b.federation_local === true || !Array.isArray(b.bearings)) continue;
+          if (b.geographic_provenance?.replay === true || b.geographic_provenance?.available === false) continue;
+          if (b.node_id && rejectedNodes.has(String(b.node_id))) continue;
           const rxAt = Number(b.federation_transport?.received_at);
+          const sentAt = Number(b.federation_transport?.sent_at);
           const genAt = Number(b.generated_at);
-          if (!Number.isFinite(rxAt) || rxAt <= 0) continue;
+          // H10: Require finite generated_at and use request/response midpoint (same clock translation as geographic fusion).
+          if (!Number.isFinite(rxAt) || rxAt <= 0 || !Number.isFinite(genAt) || genAt <= 0) continue;
+          const midAt = (Number.isFinite(sentAt) && sentAt > 0 && sentAt <= rxAt) ? 0.5 * (sentAt + rxAt) : rxAt;
           for (const row of b.bearings) {
             if (!row || row.calibrated !== true || row.resolved !== true) continue;
             if (!row.receiver || !Number.isFinite(Number(row.receiver.latitude)) ||
@@ -978,18 +986,24 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
               Number.isFinite(Number(row.timestamp_ms)) && Number(row.timestamp_ms) > 0;
             if (!hasRowTs) continue;
             const rawTs = Number(row.timestamp_ms);
-            // Receipt-relative clock translation immune to cross-host wall-clock skew (M3/Subagent #7)
-            const sourceAge = (Number.isFinite(genAt) && genAt > 0) ? (genAt - rawTs) : 0;
-            if (sourceAge < -500 || sourceAge > 3000) continue;
-            const localTs = Math.round(rxAt - Math.max(0, sourceAge));
-            if ((nowMs - localTs) > 3000 || (localTs - nowMs) > 500) continue;
+            const sourceAge = genAt - rawTs;
+            if (sourceAge < -250 || sourceAge > 3000) continue;
+            const localTs = Math.round(midAt - Math.max(0, sourceAge));
+            if ((nowMs - localTs) > 3000 || (localTs - nowMs) > 250) continue;
             freshBearings.push({
               ...row,
               node_id: b.node_id,
+              replay: false,
+              server_session_id: b.server_session_id || null,
               source_timestamp_ms: rawTs,
               timestamp_ms: localTs,
             });
           }
+        }
+        // M9: Bound exported rows so file never exceeds native 256 KiB read limit.
+        if (freshBearings.length > 64) {
+          freshBearings.sort((a, b) => (Number(a.uncertainty_deg) || 99) - (Number(b.uncertainty_deg) || 99));
+          freshBearings.length = 64;
         }
         try {
           const fsMod = require('fs');

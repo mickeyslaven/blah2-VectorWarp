@@ -125,6 +125,7 @@ class GeolocationStatistics {
     this.lastRecordedFrameKey = null;
     this.dirty = false;
     this.flushing = false;
+    this.persistGeneration = 0;
     this.lastFlushAt = 0;
     this.updatedAt = null;
     if (this.stateFile) this._load();
@@ -192,6 +193,8 @@ class GeolocationStatistics {
 
   record(result, adsbValidation = null, now = Date.now()) {
     if (!result || result.available !== true) return false;
+    // M8: Keep offline replay frames out of persistent live 24h radar statistics.
+    if (result.replay === true || result.geographic_provenance?.replay === true) return false;
     // H5: Deduplicate repeated calls for the same snapshot/timestamp.
     const frameKey = `${result.key ?? ''}:${result.timestamp ?? ''}`;
     if (frameKey !== ':' && frameKey === this.lastRecordedFrameKey) {
@@ -307,6 +310,8 @@ class GeolocationStatistics {
       if (!presentKeys.has(k)) {
         this._finalizeTrack(b, entry);
         this.liveTracks.delete(k);
+        // M6: Retire finalized key so a recycled ID after reset counts starts and completions consistently.
+        this.seenConfirmedTrackKeys.delete(k);
       }
     }
 
@@ -393,15 +398,20 @@ class GeolocationStatistics {
     if (!this.stateFile || this.flushing) return;
     this.flushing = true;
     this.lastFlushAt = now;
+    const gen = ++this.persistGeneration;
     const payload = this._serialize(now);
     this.dirty = false;
     const dir = path.dirname(this.stateFile);
     const tmp = `${this.stateFile}.tmp.${process.pid}.${++tmpSeq}`;
     fs.promises.mkdir(dir, {recursive: true})
       .then(() => fs.promises.writeFile(tmp, payload, {mode: 0o640}))
-      .then(() => fs.promises.rename(tmp, this.stateFile))
+      .then(() => {
+        // H16: Never let an older async write overwrite a newer synchronous shutdown flush!
+        if (gen !== this.persistGeneration) return fs.promises.unlink(tmp).catch(() => {});
+        return fs.promises.rename(tmp, this.stateFile);
+      })
       .catch(() => {
-        this.dirty = true;
+        if (gen === this.persistGeneration) this.dirty = true;
         fs.promises.unlink(tmp).catch(() => {});
       })
       .finally(() => { this.flushing = false; });
@@ -409,6 +419,7 @@ class GeolocationStatistics {
 
   flush(now = Date.now()) {
     if (!this.stateFile || (!this.dirty && !this.flushing)) return false;
+    this.persistGeneration += 1;
     const tmp = `${this.stateFile}.tmp.${process.pid}.${++tmpSeq}`;
     try {
       const dir = path.dirname(this.stateFile);
@@ -564,7 +575,7 @@ class GeolocationStatistics {
         active_duty_ratio: totalObs ? Number((activeObs / totalObs).toFixed(4)) : null,
         active_to_coast_transitions: actToCoast,
         coast_to_active_recoveries: coastToAct,
-        coast_recovery_rate: actToCoast ? Number((coastToAct / actToCoast).toFixed(4)) : null,
+        coast_recovery_rate: actToCoast ? Number(Math.min(1, coastToAct / actToCoast).toFixed(4)) : null,
         candidates_started: candStart,
         candidates_confirmed: candConf,
         candidates_dropped: candDrop,

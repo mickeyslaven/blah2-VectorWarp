@@ -2400,14 +2400,16 @@ try
       mc["external_bearing_cue_file"] >> radarIntent.multiChannelCoherent.externalBearingCueFile;
       const auto& bf = radarIntent.multiChannelCoherent.externalBearingCueFile;
       if (!bf.empty()) {
-        const bool allowedRoot = bf.rfind("/tmp/", 0) == 0 || bf.rfind("/var/tmp/", 0) == 0 || bf.rfind("/run/", 0) == 0 || bf.rfind("/var/lib/vectorwarp/", 0) == 0;
+        const bool allowedRoot = bf.rfind("/tmp/", 0) == 0 || bf.rfind("/var/tmp/", 0) == 0 || bf.rfind("/run/", 0) == 0 || bf.rfind("/var/lib/vectorwarp/recordings/", 0) == 0;
         const auto slashPos = bf.find_last_of('/');
         const std::string baseName = (slashPos != std::string::npos) ? bf.substr(slashPos + 1) : bf;
         if (!allowedRoot || bf.find("..") != std::string::npos ||
             bf.size() < 6 || bf.compare(bf.size() - 5, 5, ".json") != 0 ||
-            baseName == "nodes.json" || baseName == "config.json")
+            baseName == "nodes.json" || baseName == "config.json" ||
+            baseName == "geolocation-statistics.json" || baseName == "federated-geolocation-statistics.json" ||
+            baseName == "health-watchdog.json")
           throw std::invalid_argument(
-            "process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file must be an absolute .json path under /tmp, /var/tmp, /run, or /var/lib/vectorwarp");
+            "process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file must be an absolute .json path under /tmp/, /var/tmp/, /run/, or /var/lib/vectorwarp/recordings/");
       }
     }
     if (mc.has_child("integration_depth")) {

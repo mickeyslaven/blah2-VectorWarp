@@ -11443,22 +11443,40 @@ private:
     BatchFitResult res;
     if (rawSamples.size() < 2u) return res;
     // Uniformly downsample to at most 16 time-spanning samples (preserves endpoints & full 4-6.5 s span at 50-250ms CPI!)
+    // H8: Preserve bearing-carrying samples during 16-point subsampling so a bearing-confirmed
+    // fit never drops its bearings and accidentally runs as RF-only under the looser bearing chi2 gate.
     std::vector<const TwoTowerSample*> samples;
     if (rawSamples.size() <= 16u) {
       samples.reserve(rawSamples.size());
       for (const auto& s : rawSamples) samples.push_back(&s);
     } else {
-      samples.reserve(16u);
-      const std::size_t nRaw = rawSamples.size();
-      for (std::size_t i = 0; i < 16u; ++i) {
-        const std::size_t idx = (i * (nRaw - 1u)) / 15u;
-        samples.push_back(&rawSamples[idx]);
+      std::vector<std::size_t> picked;
+      picked.reserve(16u);
+      if (useBearings) {
+        std::vector<std::size_t> bIdx;
+        for (std::size_t i = 0; i < rawSamples.size(); ++i) {
+          if (rawSamples[i].hasBearing) bIdx.push_back(i);
+        }
+        if (bIdx.size() <= 16u) {
+          picked = bIdx;
+        } else {
+          for (std::size_t i = 0; i < 16u; ++i) picked.push_back(bIdx[(i * (bIdx.size() - 1u)) / 15u]);
+        }
       }
+      const std::size_t nRaw = rawSamples.size();
+      for (std::size_t i = 0; i < 16u && picked.size() < 16u; ++i) {
+        const std::size_t idx = (i * (nRaw - 1u)) / 15u;
+        if (std::find(picked.begin(), picked.end(), idx) == picked.end()) picked.push_back(idx);
+      }
+      std::sort(picked.begin(), picked.end());
+      samples.reserve(picked.size());
+      for (std::size_t idx : picked) samples.push_back(&rawSamples[idx]);
     }
 
     int totalBearingRows = 0;
     if (useBearings) {
       for (const TwoTowerSample* smp : samples) if (smp->hasBearing) ++totalBearingRows;
+      if (totalBearingRows < int(config.confirmationCpis)) return res;
     }
     constexpr double kPi = MultiChannelCoherentCombiner::kPi;
     const double sysBiasRad = config.bearingSystematicBiasSigmaDeg * kPi / 180.0;
@@ -11764,7 +11782,12 @@ private:
     const SiteTrackObs& baseObs = useSite0Base ? o0 : o1;
     const SiteTrackObs& otherObs = useSite0Base ? o1 : o0;
     const double otherBl = norm3(otherObs.txEnuKm);
-    const std::array<double, 3> ellCenter{0.5 * baseObs.txEnuKm[0], 0.5 * baseObs.txEnuKm[1], 0.0};
+    const double baseBl = norm3(baseObs.txEnuKm);
+    const double baseS = baseObs.excessKm + baseBl;
+    const double baseC2 = 0.25 * dot3(baseObs.txEnuKm, baseObs.txEnuKm);
+    const double baseA2 = 0.25 * baseS * baseS;
+    const double baseB2 = std::max(1e-9, baseA2 - baseC2);
+    const double baseUz = baseObs.txEnuKm[2] / std::max(1e-9, baseBl);
     (void)zeroRx;
 
     std::vector<double> zSlices;
@@ -11780,6 +11803,14 @@ private:
     if (zSlices.empty()) zSlices.push_back(0.5 * (zFloor + zCap));
 
     for (const double zNom : zSlices) {
+      // H13: Exact altitude-dependent horizontal slice center of a tilted ellipsoid (strictly inside slice for all z in (zBot, zTop)).
+      const double dzC = zNom - 0.5 * baseObs.txEnuKm[2];
+      const double denom = std::max(1e-9, baseB2 + baseC2 * baseUz * baseUz);
+      const double shift = (baseC2 * baseUz * dzC) / (denom * std::max(1e-9, baseBl));
+      const std::array<double, 3> ellCenter{
+        0.5 * baseObs.txEnuKm[0] + shift * baseObs.txEnuKm[0],
+        0.5 * baseObs.txEnuKm[1] + shift * baseObs.txEnuKm[1],
+        0.0};
       std::array<double, kAzSteps> phiArr{};
       std::array<double, kAzSteps> f2Arr{};
       std::array<std::array<double, 3>, kAzSteps> pArr{};
@@ -12046,15 +12077,15 @@ private:
               if (!smp.bearingAcqKey.empty()) {
                 pt.seenBearingAcqKeys.push_back(smp.bearingAcqKey);
                 if (pt.seenBearingAcqKeys.size() > 64u) pt.seenBearingAcqKeys.erase(pt.seenBearingAcqKeys.begin());
-                claimedBearingAcqKeys_.push_back(smp.bearingAcqKey);
-                if (claimedBearingAcqKeys_.size() > 512u) claimedBearingAcqKeys_.erase(claimedBearingAcqKeys_.begin());
               }
             }
 
             pt.samples.push_back(smp);
-            // Cadence-independent time-spanning retention (up to 256 samples for 50 ms CPI, strict > 1u window eviction!)
+            // M3: Adapt window floor to actual CPI cadence so slow CPIs (e.g. 1.5s) can still reach tmaMinSamples.
+            const double effMaxWindowSec = std::max(
+              config.tmaMaxWindowSec, double(config.tmaMinSamples) * std::max(0.5, safeDt) + 0.5);
             while (pt.samples.size() > 256u ||
-                   (pt.samples.size() > 1u && (clockSec_ - pt.samples.front().timeSec) > config.tmaMaxWindowSec)) {
+                   (pt.samples.size() > 1u && (clockSec_ - pt.samples.front().timeSec) > effMaxWindowSec)) {
               pt.samples.erase(pt.samples.begin());
             }
 
@@ -12213,6 +12244,15 @@ private:
               pt.hasTrack = true;
               pt.hasAltTrack = false;
               stateUpdated = true;
+              // H11: Commit bearing acquisition keys globally ONLY after a pair actually confirms a TwoTowerBearing fit!
+              for (const auto& sItem : pt.samples) {
+                if (sItem.hasBearing && !sItem.bearingAcqKey.empty() &&
+                    std::find(claimedBearingAcqKeys_.begin(), claimedBearingAcqKeys_.end(), sItem.bearingAcqKey) ==
+                      claimedBearingAcqKeys_.end()) {
+                  claimedBearingAcqKeys_.push_back(sItem.bearingAcqKey);
+                  if (claimedBearingAcqKeys_.size() > 512u) claimedBearingAcqKeys_.erase(claimedBearingAcqKeys_.begin());
+                }
+              }
             }
 
             if (stateUpdated) {

@@ -627,18 +627,25 @@ function geometryGroups(lanes) {
         if (Math.hypot(t[0] - repTx[0], t[1] - repTx[1], t[2] - repTx[2]) > 1e-5) sameTx = false;
       }
     }
-    // R1: Deduplicate exact numerical co-located seed duplicates (same tx, excessKm, sigmaKm, rangeRate within 1e-6)
-    // while retaining all lane observations in group.measurements for provenance and selection.
+    // R1 + H5: Deduplicate co-located seed observations of the same physical target across different lanes
+    // using uncertainty-aware range/range-rate compatibility (prevents 0.1m-25m independent channel noise on
+    // co-located channels from creating mutually vetoing signature combinations), while keeping distinct aircraft separate.
     const seedMeasurements = [];
     for (let i = 0; i < sorted.length; i += 1) {
       const m = sorted[i];
       let dup = false;
       for (let j = 0; j < seedMeasurements.length; j += 1) {
         const sM = seedMeasurements[j];
-        if (Math.abs(m.excessKm - sM.excessKm) <= 1e-6 &&
-            Math.abs(m.sigmaKm - sM.sigmaKm) <= 1e-6 &&
-            Math.abs((m.rangeRateKmS || 0) - (sM.rangeRateKmS || 0)) <= 1e-6 &&
-            Math.hypot(m.transmitter[0] - sM.transmitter[0], m.transmitter[1] - sM.transmitter[1], m.transmitter[2] - sM.transmitter[2]) <= 1e-5) {
+        const txDist = Math.hypot(m.transmitter[0] - sM.transmitter[0], m.transmitter[1] - sM.transmitter[1], m.transmitter[2] - sM.transmitter[2]);
+        const sameLaneExact = m.lane === sM.lane &&
+          Math.abs(m.excessKm - sM.excessKm) <= 1e-6 &&
+          Math.abs(m.sigmaKm - sM.sigmaKm) <= 1e-6 &&
+          Math.abs((m.rangeRateKmS || 0) - (sM.rangeRateKmS || 0)) <= 1e-6 &&
+          txDist <= 1e-5;
+        const diffLaneColocated = m.lane !== sM.lane && txDist <= 0.1 &&
+          Math.abs(m.excessKm - sM.excessKm) <= Math.min(0.25, 2.5 * Math.hypot(m.sigmaKm, sM.sigmaKm)) &&
+          (!finite(m.rangeRateKmS) || !finite(sM.rangeRateKmS) || Math.abs(m.rangeRateKmS - sM.rangeRateKmS) <= 0.025);
+        if (sameLaneExact || diffLaneColocated) {
           dup = true; break;
         }
       }
@@ -751,33 +758,96 @@ function solveDopplerKinematics(point, selected, cpiSeconds = 0.5, maximumSpeedM
       for (let c = 0; c < 3; c += 1) initMat[r][c] += row.derivative[r] * row.derivative[c] * w;
     }
   }
-  const initReg = initMat.map((row, r) => row.map((v, c) => v + (r === 2 && c === 2 ? 1 / (0.06 ** 2) : 0)));
+  const vzPriorKmS = Math.min(0.03, Math.max(0.015, (maximumVerticalSpeedMps / 1000) / 2.0));
+  const vzPriorInvVar = 1 / (vzPriorKmS * vzPriorKmS);
+  const initReg = initMat.map((row, r) => row.map((v, c) => v + (r === 2 && c === 2 ? vzPriorInvVar : 0)));
   const initInv = inverse3(initReg) || inverse3(initMat);
   const vNomRaw = initInv ? initInv.matrix.map(row => dot(row, initRhs)) : [0, 0, 0];
-  const vNomMag = norm(vNomRaw);
-  const vNom = vNomMag > maxSpeedKmS ? vNomRaw.map(v => v * (maxSpeedKmS / vNomMag)) : vNomRaw;
+  // Bound vNom to physical aircraft envelope before evaluating position-to-range-rate sensitivity G_p (C2).
+  const maxVertKmS = maximumVerticalSpeedMps / 1000;
+  const vNomClamped = [vNomRaw[0], vNomRaw[1], Math.max(-maxVertKmS, Math.min(maxVertKmS, vNomRaw[2]))];
+  const vNomMag = norm(vNomClamped);
+  const vNom = vNomMag > maxSpeedKmS ? vNomClamped.map(v => v * (maxSpeedKmS / vNomMag)) : vNomClamped;
 
-  const matrix = Array.from({length: 3}, () => [0, 0, 0]), rhs = [0, 0, 0];
-  const rows = [];
-  for (const row of geomRows) {
-    let posRateVar = 0;
-    if (positionCovariance) {
-      // Exact d(rho_dot)/dp = ((I - uRx uRx^T)/rRx + (I - uTx uTx^T)/rTx) * vNom
-      const dotR = dot(row.uRx, vNom), dotT = dot(row.uTx, vNom);
-      const gradP = [0, 1, 2].map(k =>
-        (vNom[k] - row.uRx[k] * dotR) / row.rxRange + (vNom[k] - row.uTx[k] * dotT) / row.txRange);
-      posRateVar = Math.max(0, dot(gradP, positionCovariance.map(r => dot(r, gradP))));
-    }
-    const sigmaKmS = Math.hypot(row.baseSigmaKmS, Math.sqrt(posRateVar));
-    const weight = 1 / (sigmaKmS * sigmaKmS);
-    rows.push({derivative: row.derivative, rangeRateKmS: row.rangeRateKmS, sigmaKmS});
-    for (let r = 0; r < 3; r += 1) {
-      rhs[r] += row.derivative[r] * row.rangeRateKmS * weight;
-      for (let c = 0; c < 3; c += 1) matrix[r][c] += row.derivative[r] * row.derivative[c] * weight;
+  // Build exact correlated effective Doppler covariance R_eff = R_f + G_p * P_p * G_p^T (C2).
+  // Preserving cross-site correlation prevents vertical position uncertainty from excusing a single-site outlier.
+  const mRows = geomRows.length;
+  const gpRows = geomRows.map(row => {
+    if (!positionCovariance) return [0, 0, 0];
+    const dotR = dot(row.uRx, vNom), dotT = dot(row.uTx, vNom);
+    return [0, 1, 2].map(k =>
+      (vNom[k] - row.uRx[k] * dotR) / row.rxRange + (vNom[k] - row.uTx[k] * dotT) / row.txRange);
+  });
+  const rEff = Array.from({length: mRows}, () => new Array(mRows).fill(0));
+  for (let i = 0; i < mRows; i += 1) {
+    const pGi = positionCovariance ? positionCovariance.map(r => dot(r, gpRows[i])) : [0, 0, 0];
+    for (let j = i; j < mRows; j += 1) {
+      const covIJ = positionCovariance ? dot(gpRows[j], pGi) : 0;
+      const val = (i === j ? geomRows[i].baseSigmaKmS * geomRows[i].baseSigmaKmS + Math.max(0, covIJ) : covIJ);
+      rEff[i][j] = val;
+      rEff[j][i] = val;
     }
   }
+  // Small m x m Cholesky solver for R_eff * x = b (m = 3..16 sites).
+  const cholL = Array.from({length: mRows}, () => new Array(mRows).fill(0));
+  let cholOk = true;
+  for (let i = 0; i < mRows && cholOk; i += 1) {
+    for (let j = 0; j <= i; j += 1) {
+      let s = rEff[i][j];
+      for (let k = 0; k < j; k += 1) s -= cholL[i][k] * cholL[j][k];
+      if (i === j) {
+        if (!(s > 1e-18) || !Number.isFinite(s)) { cholOk = false; break; }
+        cholL[i][j] = Math.sqrt(s);
+      } else {
+        cholL[i][j] = s / cholL[j][j];
+      }
+    }
+  }
+  const solveReff = vec => {
+    if (!cholOk) return vec.map((v, i) => v / Math.max(1e-12, rEff[i][i]));
+    const y = new Array(mRows).fill(0);
+    for (let i = 0; i < mRows; i += 1) {
+      let s = vec[i];
+      for (let k = 0; k < i; k += 1) s -= cholL[i][k] * y[k];
+      y[i] = s / cholL[i][i];
+    }
+    const x = new Array(mRows).fill(0);
+    for (let i = mRows - 1; i >= 0; i -= 1) {
+      let s = y[i];
+      for (let k = i + 1; k < mRows; k += 1) s -= cholL[k][i] * x[k];
+      x[i] = s / cholL[i][i];
+    }
+    return x;
+  };
+  const quadReff = vec => {
+    const sol = solveReff(vec);
+    let q = 0;
+    for (let i = 0; i < mRows; i += 1) q += vec[i] * sol[i];
+    return Math.max(0, q);
+  };
+
+  // Generalized least squares: (A^T R_eff^{-1} A) v = A^T R_eff^{-1} y
+  const colSol = [0, 1, 2].map(c => solveReff(geomRows.map(r => r.derivative[c])));
+  const ySol = solveReff(geomRows.map(r => r.rangeRateKmS));
+  const matrix = Array.from({length: 3}, () => [0, 0, 0]), rhs = [0, 0, 0];
+  for (let r = 0; r < 3; r += 1) {
+    let rv = 0;
+    for (let i = 0; i < mRows; i += 1) rv += geomRows[i].derivative[r] * ySol[i];
+    rhs[r] = rv;
+    for (let c = 0; c < 3; c += 1) {
+      let mv = 0;
+      for (let i = 0; i < mRows; i += 1) mv += geomRows[i].derivative[r] * colSol[c][i];
+      matrix[r][c] = mv;
+    }
+  }
+  const rows = geomRows.map((row, i) => ({
+    derivative: row.derivative,
+    rangeRateKmS: row.rangeRateKmS,
+    sigmaKmS: Math.sqrt(Math.max(row.baseSigmaKmS * row.baseSigmaKmS, rEff[i][i])),
+    baseSigmaKmS: row.baseSigmaKmS,
+  }));
   const rawInv = inverse3(matrix);
-  const regMatrix = matrix.map((row, r) => row.map((v, c) => v + (r === 2 && c === 2 ? 1 / (0.06 ** 2) : 0)));
+  const regMatrix = matrix.map((row, r) => row.map((v, c) => v + (r === 2 && c === 2 ? vzPriorInvVar : 0)));
   const inv = rawInv || inverse3(regMatrix);
   if (!inv) return {available: false, consistent: null, residual_validated: false};
   const velocity = inv.matrix.map(row => dot(row, rhs));
@@ -797,29 +867,35 @@ function solveDopplerKinematics(point, selected, cpiSeconds = 0.5, maximumSpeedM
     regInv.matrix[0][0] + regInv.matrix[1][1];
   const horizSigmaKmS = Math.sqrt(Math.max(0, horizVar));
   const minimumPlausibleHorizSpeedMps = Math.max(0, (horizSpeedKmS - 3 * horizSigmaKmS) * 1000);
-  let chi2 = 0;
-  for (const row of rows) {
-    const residual = dot(row.derivative, velocity) - row.rangeRateKmS;
-    chi2 += (residual / row.sigmaKmS) ** 2;
-  }
+  const resVec = rows.map(row => dot(row.derivative, velocity) - row.rangeRateKmS);
+  const chi2 = quadReff(resVec);
   const dof = Math.max(0, rows.length - 3);
   const vertSpeedMps = Math.abs(velocity[2]) * 1000;
   const vertSigmaMps = Math.sqrt(Math.max(0, inv.matrix[2][2])) * 1000;
   const minimumPlausibleVertSpeedMps = Math.max(0, vertSpeedMps - 3 * vertSigmaMps);
   const verticalConsistent = !rawInv || minimumPlausibleVertSpeedMps <= maximumVerticalSpeedMps;
-  let regChi2 = 0;
-  for (const row of rows) {
-    const residual = dot(row.derivative, regVel) - row.rangeRateKmS;
-    regChi2 += (residual / row.sigmaKmS) ** 2;
-  }
+  const regResVec = rows.map(row => dot(row.derivative, regVel) - row.rangeRateKmS);
+  const regChi2 = quadReff(regResVec) + (regVel[2] / vzPriorKmS) ** 2;
   const regDof = Math.max(1, rows.length - 2);
-  const regularizedConsistent = (regChi2 / regDof) <= 25.0;
+  // Canonical 12.0/dof Doppler gate (H2) + individual outlier check under physical vertical prior (C2)
+  const regularizedConsistent = (regChi2 / regDof) <= 12.0;
+  let singleContributorOutlier = false;
+  if (rows.length >= 4) {
+    for (let i = 0; i < mRows; i += 1) {
+      // Leave-one-out check against physically bounded regVel: catches a +278 Hz outlier even at poor VDOP
+      if (Math.abs(regResVec[i]) > Math.max(4.5 * rows[i].sigmaKmS, 0.045)) {
+        singleContributorOutlier = true;
+        break;
+      }
+    }
+  }
   const speedConsistent = !rangeRateCeilingViolated &&
     minimumPlausibleSpeedMps <= maximumSpeedMps &&
     minimumPlausibleHorizSpeedMps <= maximumSpeedMps &&
     verticalConsistent &&
-    regularizedConsistent;
-  const residualConsistent = dof === 0 || (chi2 / dof) <= 25.0;
+    regularizedConsistent &&
+    !singleContributorOutlier;
+  const residualConsistent = dof === 0 || (chi2 / dof) <= 12.0;
   return {available: true, velocity_enu_km_s: velocity,
     horizontal_velocity_enu_km_s: [regVel[0], regVel[1]],
     speed_m_s: speedKmS * 1000, speed_sigma_m_s: speedSigmaKmS * 1000,
@@ -952,8 +1028,9 @@ function profileHorizontalEnvelope(point, receiver, selected, geometry, horizont
     const d = Math.hypot(fp[0] - point[0], fp[1] - point[1]);
     if (d > maxSpread) maxSpread = d;
   }
-  const totalRadius = maxSpread + maxStepMargin + horizontalSigmaKm;
-  return {qualified: totalRadius <= geometry.maximumHorizontalSigmaKm, radiusKm: totalRadius, feasibleCount: feasiblePts.length};
+  const spreadKm = maxSpread + maxStepMargin;
+  const totalRadius = spreadKm + horizontalSigmaKm;
+  return {qualified: totalRadius <= geometry.maximumHorizontalSigmaKm, radiusKm: totalRadius, spreadKm, feasibleCount: feasiblePts.length};
 }
 
 function refinePoint(seed, lanes, acquisitionGateSigma = 3, seedMeasurements = null, cpiSeconds = .5, geometry = DEFAULT_GEOMETRY) {
@@ -1388,6 +1465,40 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                   if (activeSupport < minActiveRequired || activeSupport < 3) continue;
                   const admissible = geographic.altitude >= geometry.minimumAltitudeM &&
                     geographic.altitude <= geometry.maximumAltitudeM && norm(point) <= geometry.maximumReceiverRangeKm;
+                  // H4: Nonlinear 3D altitude profile check — linearized local Jacobian can understate altitude error
+                  // by >5x on flat low-elevation geometries with ~80-100m site range bias. Probe fixed altitudes
+                  // beyond +/- maxVerticalSigmaKm and inflate vertical_sigma_km if the nonlinear range-score basin is flat.
+                  if (admissible && support >= 4 &&
+                      uncertainty.horizontal_sigma_km <= geometry.maximumHorizontalSigmaKm &&
+                      uncertainty.vertical_sigma_km <= geometry.maximumVerticalSigmaKm &&
+                      uncertainty.jacobian_condition <= geometry.maximumCondition) {
+                    const baseScore = info.score;
+                    const probeDzM = Math.max(2000, Math.min(3000, geometry.maximumVerticalSigmaKm * 1000 * 1.25));
+                    const probeAlts = [
+                      Math.max(geometry.minimumAltitudeM, geographic.altitude - probeDzM),
+                      Math.min(geometry.maximumAltitudeM, geographic.altitude + probeDzM),
+                    ];
+                    let worstProfileVertKm = uncertainty.vertical_sigma_km;
+                    for (const altProbe of probeAlts) {
+                      const dzKm = Math.abs(altProbe - geographic.altitude) / 1000;
+                      if (!(dzKm >= 1.0)) continue;
+                      const prof = solveAtFixedAltitude(point, receiver, selected, altProbe);
+                      if (!prof || !Number.isFinite(prof.score)) continue;
+                      const dScore = Math.max(0, prof.score - baseScore);
+                      // Exact 3-sigma 1D profile-likelihood test (Delta chi2 < 9 for 1 altitude DOF):
+                      // if moving >= 2 km in altitude remains within 3 sigma of the minimum, the nonlinear
+                      // altitude basin is flat and must downgrade to honest 2D horizontal.
+                      if (dScore < 9.0) {
+                        const impliedVertKm = Math.max(dzKm, geometry.maximumVerticalSigmaKm + 0.15);
+                        if (impliedVertKm > worstProfileVertKm) worstProfileVertKm = impliedVertKm;
+                      }
+                    }
+                    if (worstProfileVertKm > uncertainty.vertical_sigma_km) {
+                      uncertainty.vertical_sigma_km = worstProfileVertKm;
+                      uncertainty.altitude_sigma_m = Math.max(uncertainty.altitude_sigma_m, worstProfileVertKm * 1000);
+                      uncertainty.covariance_enu_km2[2][2] = Math.max(uncertainty.covariance_enu_km2[2][2], worstProfileVertKm * worstProfileVertKm);
+                    }
+                  }
                   const bounded = uncertainty.horizontal_sigma_km <= geometry.maximumHorizontalSigmaKm &&
                     uncertainty.vertical_sigma_km <= geometry.maximumVerticalSigmaKm &&
                     uncertainty.jacobian_condition <= geometry.maximumCondition;
@@ -1728,12 +1839,31 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
         }
       }
       if (item.physically_admissible && isStrictSubset && !other._bounded) {
-        // Preserve any strict-subset mirror that is horizontally pinned at a distinct location (e.g. (3,-19) vs (3,+19));
-        // exclude only degenerate collinear-triple ridges that fail both 3D bounds and horizontal profiling.
+        // C1: If a distant physically-admissible 3-site strict subset has ZERO exact tripleRoots within
+        // maxH of item (e.g. TX2..4 all belong to real low-altitude Aircraft A 2.3 km away while item is a
+        // grazing cross-aircraft ghost with TX1:B), NEVER dismiss it as an unbounded second root!
+        // Conversely, if its triple DOES have an exact root at item (genuine 4-site target whose 3-site
+        // subset merely has a stray 2nd algebraic root), apply the normal horizontal-profile dismissal.
         const dHoriz = Math.hypot(other.local_east_km - item.local_east_km, other.local_north_km - item.local_north_km);
-        if (other.uncertainty.horizontal_sigma_km > geometry.maximumHorizontalSigmaKm ||
-            dHoriz <= geometry.maximumHorizontalSigmaKm)
-          return false;
+        if (dHoriz <= geometry.maximumHorizontalSigmaKm) return false;
+        if (other.physically_admissible && other.support === 3 && other._selected && other._selected.length >= 3) {
+          if (other._tripleRoots === undefined) {
+            const seenT = new Set(), tri = [];
+            for (const row of other._selected) {
+              const m = row.measurement;
+              if (!m || seenT.has(m.transmitterSite)) continue;
+              seenT.add(m.transmitterSite);
+              tri.push(m);
+              if (tri.length === 3) break;
+            }
+            other._tripleRoots = tri.length === 3 ? tripleRoots(tri) : [];
+          }
+          if (other._tripleRoots.length && !other._tripleRoots.some(r =>
+              Math.hypot(r[0] - item.local_east_km, r[1] - item.local_north_km) <= geometry.maximumHorizontalSigmaKm)) {
+            return true;
+          }
+        }
+        if (other.uncertainty.horizontal_sigma_km > geometry.maximumHorizontalSigmaKm) return false;
         if (other._horizProfileOk === undefined) {
           other._horizProfileOk = profileHorizontalEnvelope(
             [other.local_east_km, other.local_north_km, other.local_up_km],
@@ -1748,9 +1878,13 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
     if (competing.length) item.diagnostic_reasons.push('mutually-exclusive-contributor-branches');
     if (truncated) item.diagnostic_reasons.push('incomplete-bounded-search');
     item.resolved = item.diagnostic_reasons.length === 0;
+    const itemRangeDof = Math.max(1, (item.support || 0) - 3);
+    const itemRangeTight = (item.support || 0) < 4 || !finite(item.normalized_range_score) || (item.normalized_range_score / itemRangeDof) <= 9.0;
+    const itemDopDof = Math.max(0, item.doppler_kinematics?.residual_dof || 0);
+    const itemDopTight = !item.doppler_kinematics?.available || (item.doppler_kinematics.consistent !== false && (itemDopDof === 0 || (item.doppler_kinematics.residual_chi2 / itemDopDof) <= 12.0));
     if (!item.resolved && item.physically_admissible && !truncated &&
         item.uncertainty.horizontal_sigma_km <= geometry.maximumHorizontalSigmaKm &&
-        item.doppler_kinematics?.consistent !== false &&
+        itemRangeTight && itemDopTight &&
         !item.diagnostic_reasons.includes('unverified-evidence-lineage') &&
         !item.diagnostic_reasons.includes('prediction-assisted-geometric-support') &&
         (cohortIndependentSites < 4 || (item.support || 0) >= 4)) {
@@ -1805,8 +1939,11 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
       .flatMap(h => h.contributors.map(c => `${c.illuminator}:${c.track_id}`)));
     if (extraClaimedKeys) for (const k of extraClaimedKeys) claimedKeys.add(k);
     const env = envelopeCandidates(activeGroups, receiver, geometry, cohort, geographicPoint3d,
-      {cpiSeconds, pairLimit: Math.min(64, limits.pairEvaluations), candidateLimit: Math.min(64, limits.hypotheses),
-        totalSampleLimit: 32768, claimedKeys});
+      {cpiSeconds,
+        pairLimit: truncated ? 4 : Math.min(64, limits.pairEvaluations),
+        candidateLimit: truncated ? 4 : Math.min(64, limits.hypotheses),
+        totalSampleLimit: truncated ? 512 : 32768,
+        claimedKeys});
     if (truncated) {
       env.envelope_computation.truncated = true;
       for (const candidate of env.position_candidates)
@@ -1886,18 +2023,22 @@ function validateFusionAgainstAdsb(result, value, {maximumErrorKm = 5} = {}) {
       const truth = aircraft[aircraftIndex];
       const errorKm = inverse(candidate, truth).distanceM / 1000;
       if (errorKm > maximumErrorKm) continue;
+      let matchCost = errorKm;
       if (radarAltValid && finite(truth.altitude)) {
         const altErrM = Math.abs(candidate.altitude - truth.altitude);
-        if (altErrM > Math.max(3500, 4 * altSigmaM)) continue;
+        if (altErrM > Math.max(2000, 3.5 * altSigmaM)) continue;
+        // H14: Minimize 3D distance (km) so horizontally crossing planes at distinct altitudes
+        // are never cross-assigned with manufactured 3,400 m altitude errors.
+        matchCost = Math.hypot(errorKm, altErrM / 1000);
       }
-      adj[candidateIndex].push({aircraftIndex, errorKm});
+      adj[candidateIndex].push({aircraftIndex, errorKm, matchCost});
     }
-    adj[candidateIndex].sort((a, b) => a.errorKm - b.errorKm);
+    adj[candidateIndex].sort((a, b) => a.matchCost - b.matchCost);
   }
   const nC = candidates.length, nA = aircraft.length;
   const matchA = new Array(nA).fill(-1), matchC = new Array(nC).fill(-1);
   const costMatrix = Array.from({length: nC}, () => new Map());
-  for (let c = 0; c < nC; c += 1) for (const e of adj[c]) costMatrix[c].set(e.aircraftIndex, e.errorKm);
+  for (let c = 0; c < nC; c += 1) for (const e of adj[c]) costMatrix[c].set(e.aircraftIndex, e.matchCost);
   // Global minimum-cost maximum-cardinality bipartite matching via successive shortest
   // augmenting paths from a super-source over all unmatched candidates (Astra #11 / Subagent #2).
   const maxMatches = Math.min(nC, nA);
@@ -1914,7 +2055,7 @@ function validateFusionAgainstAdsb(result, value, {maximumErrorKm = 5} = {}) {
         if (!Number.isFinite(distC[c])) continue;
         for (const e of adj[c]) {
           if (matchC[c] === e.aircraftIndex) continue;
-          const nd = distC[c] + e.errorKm;
+          const nd = distC[c] + e.matchCost;
           if (nd + 1e-12 < distA[e.aircraftIndex]) {
             distA[e.aircraftIndex] = nd; parentA[e.aircraftIndex] = c; updated = true;
           }
@@ -1944,7 +2085,8 @@ function validateFusionAgainstAdsb(result, value, {maximumErrorKm = 5} = {}) {
     const aircraftIndex = matchC[candidateIndex];
     if (aircraftIndex < 0) continue;
     const candidate = candidates[candidateIndex], truth = aircraft[aircraftIndex];
-    const errorKm = costMatrix[candidateIndex].get(aircraftIndex);
+    const edge = adj[candidateIndex].find(e => e.aircraftIndex === aircraftIndex);
+    const errorKm = edge ? edge.errorKm : costMatrix[candidateIndex].get(aircraftIndex);
     matches.push({candidate_id: candidate.id || null, candidate_index: candidateIndex,
       support: Number(candidate.support) || 0, state: candidate.state || null,
       adsb_hex: truth.hex, adsb_flight: truth.flight, error_km: errorKm,
@@ -2270,6 +2412,7 @@ class MultiIlluminatorTrackFuser {
     this.deleteAfter = Math.max(1, Number(config?.process?.tracker?.delete) || 3);
     this.tracks = new Map(); this.nextId = 1; this.lastKey = null; this.lastResult = null;
     this.seenEpochs = new Set();
+    this.maxObservedCohortSites = 0;
     this.seenCaptureIntervals = new Map(); this.seenEvidenceItems = new Set(); this.observedSupportSeqs = new Map();
     this.recentActiveTracks = new Map();
     this.lastCaptureEnd = null;
@@ -2774,7 +2917,10 @@ class MultiIlluminatorTrackFuser {
           const rateTol = Math.max(0.025, 3 * rateSig) * coveredSpan;
           const tol = rangeNoise + rateTol + accelMargin;
           compared += 1;
-          if (Math.abs(obsDelta - expDelta) > tol) inconsistent += 1;
+          const absErr = Math.abs(obsDelta - expDelta);
+          if (absErr > tol) inconsistent += 1;
+          // C2: Reject a single gross range-vs-Doppler outlier (e.g. +278 Hz substituted on 1 of 4 sites)
+          if (absErr > Math.max(2.0 * tol, rangeNoise + 0.06 * coveredSpan + accelMargin)) return false;
         }
         if (compared >= 2 && inconsistent >= Math.ceil(compared / 2)) return false;
       }
@@ -2812,7 +2958,23 @@ class MultiIlluminatorTrackFuser {
       isAllConsumedGlobally, observation,
       isContinuationKinematicallyConsistent: (bt, h, hPos, isHoriz = false) => dopplerConsistentWithHistory(bt, hPos, h, timestamp, isHoriz),
     });
-    const cohortSites = Math.max(result.cohort_independent_transmitter_sites || 0, result.independent_transmitter_sites || 0);
+    // C3: Preserve admitted transmitter topology independently of current frame delivery availability
+    // so a dropped 4th node cannot downgrade a 4+-site system into unguarded 3-site mode.
+    const cfgMi = this.config?.process?.multi_illuminator || {};
+    const cfgEnabledIll = (cfgMi.illuminators || []).filter(x => x?.enabled === true);
+    let cfgSiteCount = 0;
+    if (cfgEnabledIll.length && validLocation(this.config?.location?.rx)) {
+      const cfgSep = numeric(cfgMi.co_location_radius_m) && Number(cfgMi.co_location_radius_m) >= 0
+        ? Number(cfgMi.co_location_radius_m) / 1000
+        : (numeric(cfgMi.localization?.siteSeparationKm) && Number(cfgMi.localization.siteSeparationKm) > 0
+          ? Number(cfgMi.localization.siteSeparationKm) : DEFAULT_GEOMETRY.siteSeparationKm);
+      const cfgSites = siteCatalog(cfgEnabledIll, this.config.location.rx, cfgSep, cfgMi.transmitter_site_grouping || 'automatic');
+      cfgSiteCount = new Set([...cfgSites.values()].map(s => s?.identity).filter(Boolean)).size;
+    }
+    const rawCohortSites = Math.max(result.cohort_independent_transmitter_sites || 0, result.independent_transmitter_sites || 0);
+    if (rawCohortSites > this.maxObservedCohortSites) this.maxObservedCohortSites = rawCohortSites;
+    if (cfgSiteCount > this.maxObservedCohortSites) this.maxObservedCohortSites = cfgSiteCount;
+    const cohortSites = Math.max(rawCohortSites, this.maxObservedCohortSites);
     const requireMeasured4ForBirth = cohortSites >= 4;
     const promotableByIndex = new Map();
     for (const item of hypotheses) {
@@ -2829,11 +2991,11 @@ class MultiIlluminatorTrackFuser {
         item.altitude_resolved = false;
         const spread = meta.mirror_horizontal_spread_km || 0;
         if (spread > 0 && item.uncertainty?.covariance_enu_km2) {
-          const s2 = spread * spread;
+          const halfS2 = 0.5 * spread * spread;
           item.uncertainty = {
             ...item.uncertainty,
             covariance_enu_km2: item.uncertainty.covariance_enu_km2.map((row, r) =>
-              row.map((v, c) => v + (r === c && r < 2 ? s2 : 0))),
+              row.map((v, c) => v + (r === c && r < 2 ? halfS2 : 0))),
             horizontal_sigma_km: Math.hypot(item.uncertainty.horizontal_sigma_km || 0, spread),
           };
         }
@@ -2963,11 +3125,14 @@ class MultiIlluminatorTrackFuser {
         recordSequences(pair.track, pair.hypothesis, {credit: false});
       }
       pair.track.hypothesis = pair.hypothesis;
-      if ((pair.hypothesis.support || 0) >= 4) pair.track.consecutiveFadeFrames = 0;
       const pairSup = pair.hypothesis.support || 0;
-      if (pairSup > (pair.track.maxConfirmedSupport || 0)) pair.track.maxConfirmedSupport = pairSup;
-      if (pairSup >= 4) {
+      const pairActSup = pair.hypothesis.active_support ?? pairSup;
+      if (pairSup >= 4 && pairActSup >= 4) {
+        pair.track.consecutiveFadeFrames = 0;
+        if (pairSup > (pair.track.maxConfirmedSupport || 0)) pair.track.maxConfirmedSupport = pairSup;
         pair.track.overdeterminedContribs = new Set((pair.hypothesis.contributors || []).map(c => `${c.illuminator}:${c.track_id}`));
+      } else if (pairActSup <= 3) {
+        pair.track.consecutiveFadeFrames = (pair.track.consecutiveFadeFrames || 0) + 1;
       }
       const brMeta = branchMetaByIndex.get(pair.hypothesis.index);
       if (brMeta) pair.track.branchResolution = {method: brMeta.method, independent_hits: brMeta.independent_hits, doppler_verified_steps: brMeta.doppler_verified_steps, mean_doppler_discrepancy_sigma: brMeta.mean_doppler_discrepancy_sigma, overdetermined_tight: brMeta.overdetermined_tight};
@@ -3040,9 +3205,9 @@ class MultiIlluminatorTrackFuser {
         }
         if (h.support >= 4) {
           const dof = h.support - 3;
-          if (finite(h.normalized_range_score) && (h.normalized_range_score / dof) > 25.0) return false;
+          if (finite(h.normalized_range_score) && (h.normalized_range_score / dof) > 12.0) return false;
           const dopDof = Math.max(0, h.doppler_kinematics?.residual_dof || 0);
-          if (dopDof > 0 && finite(h.doppler_kinematics?.residual_chi2) && (h.doppler_kinematics.residual_chi2 / dopDof) > 25.0) return false;
+          if (dopDof > 0 && finite(h.doppler_kinematics?.residual_chi2) && (h.doppler_kinematics.residual_chi2 / dopDof) > 12.0) return false;
         }
         const hKeys = (h.contributors || []).map(c => `${c.illuminator}:${c.track_id}`);
         if (hKeys.some(k => claimedContribs.has(k))) return false;
@@ -3072,13 +3237,15 @@ class MultiIlluminatorTrackFuser {
               h.uncertainty.vertical_sigma_km <= maxV &&
               (!finite(h.uncertainty.jacobian_condition) || h.uncertainty.jacobian_condition <= maxCond);
             const isHorizCont = trackIsHoriz || !hIs3d;
-            if (h.support === 3 && (track.consecutiveFadeFrames || 0) >= 6) continue;
+            const hActSup = h.active_support ?? h.support ?? 0;
+            if (hActSup <= 3 && (track.consecutiveFadeFrames || 0) >= 6) continue;
             const hKeys = (h.contributors || []).map(c => `${c.illuminator}:${c.track_id}`);
             const shared = hKeys.filter(k => trkKeys.has(k)).length;
             if (shared < 2) continue;
-            if (h.support === 3) {
-              const overdetShared = hKeys.filter(k => overdetKeys.has(k)).length;
-              // Every 3-site fade continuation must stay locked onto verified 4+-site contributors (prevents clutter drift).
+            if (hActSup <= 3) {
+              const measuredKeys = (h.contributors || []).filter(c => c.state !== 'COASTING').map(c => `${c.illuminator}:${c.track_id}`);
+              const overdetShared = measuredKeys.filter(k => overdetKeys.has(k)).length;
+              // H1: Both 3-site and prediction-assisted 4-site fades must stay locked onto >=3 verified measured contributors.
               if (overdetShared < Math.min(3, overdetKeys.size)) continue;
             }
             if (trackRejectedSets.some(rs => hKeys.every(k => rs.has(k)))) continue;
@@ -3153,7 +3320,8 @@ class MultiIlluminatorTrackFuser {
           pair.track.velocityIntervalSeconds = pair.dt;
           pair.track.point = pair.point;
           pair.track.timestamp = timestamp; pair.track.misses = 0;
-          if (pair.hypothesis.support >= 4) {
+          const contActSup = pair.hypothesis.active_support ?? pair.hypothesis.support ?? 0;
+          if (pair.hypothesis.support >= 4 && contActSup >= 4) {
             pair.track.consecutiveFadeFrames = 0;
             if (pair.hypothesis.support > (pair.track.maxConfirmedSupport || 0)) pair.track.maxConfirmedSupport = pair.hypothesis.support;
             pair.track.overdeterminedContribs = new Set(pair.hKeys);
@@ -3221,15 +3389,21 @@ class MultiIlluminatorTrackFuser {
       const id = `F${String(this.nextId++).padStart(4, '0')}`;
       const brMeta = branchMetaByIndex.get(hypothesis.index);
       const hitsWindow = brMeta?.hits_window?.length ? brMeta.hits_window.slice(-this.n) : [true];
-      const newTrack = {id, point: [hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km],
+      const brHistLast = brMeta?.motion_history?.length ? brMeta.motion_history[brMeta.motion_history.length - 1] : null;
+      const initPoint = (brHistLast?.point && brHistLast.point.every(finite))
+        ? [...brHistLast.point]
+        : [hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km];
+      const birthActSup = hypothesis.active_support ?? hypothesis.support ?? 0;
+      const newTrack = {id, point: initPoint,
         velocity: brMeta?.velocity ? [...brMeta.velocity] : [0, 0, 0],
         velocityKnown: Boolean(brMeta?.velocity_known),
         velocityIntervalSeconds: brMeta?.velocity_interval_seconds ?? null,
         timestamp, hits: hitsWindow, misses: 0,
-        confirmed: Boolean(brMeta && hitsWindow.filter(Boolean).length >= this.m), hypothesis,
+        confirmed: Boolean(brMeta && hitsWindow.filter(Boolean).length >= this.m),
+        lastMeasurementQualified: true, hypothesis,
         consecutiveFadeFrames: 0,
-        maxConfirmedSupport: hypothesis.support || 0,
-        overdeterminedContribs: (hypothesis.support || 0) >= 4 ? new Set((hypothesis.contributors || []).map(c => `${c.illuminator}:${c.track_id}`)) : null,
+        maxConfirmedSupport: (hypothesis.support >= 4 && birthActSup >= 4) ? hypothesis.support : 0,
+        overdeterminedContribs: (hypothesis.support >= 4 && birthActSup >= 4) ? new Set((hypothesis.contributors || []).map(c => `${c.illuminator}:${c.track_id}`)) : null,
         motionHistory: brMeta?.motion_history?.length ? brMeta.motion_history.map(m => ({...m})) : [observation(hypothesis)],
         motionAssociation: brMeta?.motion_association ?? null,
         branchResolution: brMeta ? {method: brMeta.method, independent_hits: brMeta.independent_hits, doppler_verified_steps: brMeta.doppler_verified_steps, mean_doppler_discrepancy_sigma: brMeta.mean_doppler_discrepancy_sigma, overdetermined_tight: brMeta.overdetermined_tight} : null,
@@ -3286,8 +3460,13 @@ class MultiIlluminatorTrackFuser {
       const pubHorizCeiling = isHoriz
         ? Math.min(Math.max(maxHorizSigKm, maxHorizDisplaySigKm), Math.max(Math.min(maxHorizSigKm, 1.25), 0.25 * pubRangeKm))
         : maxHorizSigKm;
-      const exceedsHorizCeiling = !track.misses && (!finite(uncertainty.horizontal_sigma_km) ||
-        uncertainty.horizontal_sigma_km > pubHorizCeiling);
+      if (!track.misses) {
+        track.lastMeasurementQualified = finite(uncertainty.horizontal_sigma_km) &&
+          uncertainty.horizontal_sigma_km <= pubHorizCeiling;
+      }
+      // H3: Never resurrect an unqualified measurement as a qualified COASTING track when the next frame misses!
+      const exceedsHorizCeiling = track.lastMeasurementQualified === false ||
+        (!track.misses && (!finite(uncertainty.horizontal_sigma_km) || uncertainty.horizontal_sigma_km > pubHorizCeiling));
       const state = (track.confirmed && !exceedsHorizCeiling) ?
         (isHoriz ? (track.misses ? 'FUSED_HORIZONTAL_COASTING' : 'FUSED_HORIZONTAL_ACTIVE') :
           (track.misses ? 'FUSED_COASTING' : 'FUSED_ACTIVE')) :

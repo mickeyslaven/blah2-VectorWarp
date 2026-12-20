@@ -209,3 +209,42 @@ test("GeolocationStatistics handles same-epoch track-key recycling and ignores 0
   assert.equal(s.continuity.candidates_dropped, 1);
   assert.equal(s.continuity.max_duration_seconds, 1);
 });
+
+test("H16/M6/M7/M8: GeolocationStatistics skips replay frames, clamps coast recovery rate, retires finalized keys, and guards flush generation", () => {
+  const os = require("os");
+  const path = require("path");
+  const fs = require("fs");
+  const tmpFile = path.join(os.tmpdir(), `geo-stats-h16-${process.pid}-${Date.now()}.json`);
+  try {
+    const stats = new GeolocationStatistics({stateFile: tmpFile, flushIntervalMs: 1});
+    const t0 = Date.UTC(2026, 7, 1, 15, 0, 0);
+    // M8: Replay frames must be ignored completely
+    stats.record({available: true, replay: true, key: "rep-1", timestamp: t0,
+      tracks: [{id: "R1", track_key: "r:1", state: "FUSED_ACTIVE", support: 4, contributors: []}]}, null, t0);
+    assert.equal(stats.summary(t0).totals.frames_evaluated, 0, "M8: replay frames must not pollute live geolocation statistics");
+    // M7: Multiple coast-recoveries on a single track must keep coast_recovery_rate <= 1.0
+    stats.record({available: true, key: "l-0", timestamp: t0 + 500,
+      tracks: [{id: "T1", track_key: "e1:T1", state: "FUSED_ACTIVE", support: 4, contributors: []}]}, null, t0 + 500);
+    stats.record({available: true, key: "l-1", timestamp: t0 + 1000,
+      tracks: [{id: "T1", track_key: "e1:T1", state: "FUSED_COASTING", support: 4, contributors: []}]}, null, t0 + 1000);
+    stats.record({available: true, key: "l-2", timestamp: t0 + 1500,
+      tracks: [{id: "T1", track_key: "e1:T1", state: "FUSED_ACTIVE", support: 4, contributors: []}]}, null, t0 + 1500);
+    stats.record({available: true, key: "l-3", timestamp: t0 + 2000,
+      tracks: [{id: "T1", track_key: "e1:T1", state: "FUSED_COASTING", support: 4, contributors: []}]}, null, t0 + 2000);
+    stats.record({available: true, key: "l-4", timestamp: t0 + 2500,
+      tracks: [{id: "T1", track_key: "e1:T1", state: "FUSED_ACTIVE", support: 4, contributors: []}]}, null, t0 + 2500);
+    const s = stats.summary(t0 + 2500);
+    assert.ok(s.continuity.coast_recovery_rate <= 1.0, `M7: coast_recovery_rate must be <= 1.0 (got ${s.continuity.coast_recovery_rate})`);
+    // H16: Synchronous flush must advance persistGeneration and persist latest state cleanly
+    const genBefore = stats.persistGeneration;
+    stats.flush();
+    assert.ok(stats.persistGeneration > genBefore, "H16: flush must advance monotonic persistGeneration");
+    assert.ok(fs.existsSync(tmpFile), "H16: flush must persist storage file");
+    // M6: Finalizing track retires its key from seenConfirmedTrackKeys
+    stats.record({available: true, key: "l-5", timestamp: t0 + 3000, tracks: []}, null, t0 + 3000);
+    assert.equal(stats.seenConfirmedTrackKeys.has("e1:T1"), false, "M6: finalized track key must be retired from seenConfirmedTrackKeys");
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
+    try { fs.unlinkSync(`${tmpFile}.tmp`); } catch {}
+  }
+});

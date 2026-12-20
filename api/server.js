@@ -764,6 +764,9 @@ const localGeolocationStatistics = new GeolocationStatistics({stateFile: localRa
 let localAdsbValidationInFlight = false;
 const readHeldOutAdsbTruth = async ts => {
   if (config.truth?.adsb?.enabled !== true) return null;
+  if (typeof adsbSource.getAt === 'function' && Number.isFinite(ts)) {
+    return await adsbSource.getAt('aircraft', ts);
+  }
   return typeof adsbSource.getPresentationAt === 'function' && Number.isFinite(ts) ?
     await adsbSource.getPresentationAt('aircraft', ts) : await adsbSource.get('aircraft');
 };

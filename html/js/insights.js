@@ -887,7 +887,7 @@
     const positionLabel = independentPosition ? radarVisualSemantics.labels.independent : info.positionSource;
     const radarUncKm = finite(independentPosition?.uncertainty?.horizontal_sigma_km);
     const radarModeLabel = item.localization_mode === 'horizontal-only' ? '2D horizontal (altitude unknown)' : '3D';
-    const radarUncNote = radarUncKm !== null ? ` · ±${radarUncKm.toFixed(2)} km (${radarModeLabel})` : ` · ${radarModeLabel}`;
+    const radarUncNote = radarUncKm !== null ? ` · RMS ±${radarUncKm.toFixed(2)} km (${radarModeLabel})` : ` · ${radarModeLabel}`;
     const fusionStatusMarkup = independentPosition ? `<div class="aircraft-fusion-status"><strong>${radarVisualSemantics.labels.independent}</strong> · ${window.vectorwarpFusionAircraft.stateLabel(independentPosition.state)}${escapeHtml(radarUncNote)}<small>${independentPosition.channels.length > 1 ? radarVisualSemantics.labels.multiChannel : 'Channel support'} (${independentPosition.channels.length} ch): ${independentPosition.channels.map(escapeHtml).join(', ') || 'Not reported'}</small></div>` : '';
     const remoteId = item.remote_id && typeof item.remote_id === 'object' ? item.remote_id : null;
     const photoMarkup = independentPosition && !independentPosition.identityMatched ? '' : !remoteId && photo?.available ?
@@ -1265,7 +1265,7 @@
           const parts = [];
           if (chN > 0) parts.push(`${chN}ch`);
           if (item.localization_mode === 'horizontal-only') parts.push('2D');
-          if (sigH !== null && sigH >= 0.5) parts.push(`±${sigH.toFixed(1)}km`);
+          if (sigH !== null && sigH >= 0.5) parts.push(`RMS ±${sigH.toFixed(1)}km`);
           return parts.length ? ` · ${parts.join(' · ')}` : '';
         })() : '';
         const displayLabel = `${info.label}${rpBadge}`;

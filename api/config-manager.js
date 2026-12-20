@@ -1296,12 +1296,16 @@ function validateConfig(config, baseline = null, options = {}) {
       if (mcc.external_bearing_cue_file !== undefined) {
         const bf = mcc.external_bearing_cue_file;
         const bTrim = typeof bf === 'string' ? bf.trim() : '';
+        const hasOuterSpace = typeof bf === 'string' && bf !== bTrim;
         const bBase = bTrim ? bTrim.split('/').pop().toLowerCase() : '';
-        const allowedRoot = bTrim.startsWith('/tmp/') || bTrim.startsWith('/var/tmp/') || bTrim.startsWith('/run/') || bTrim.startsWith('/var/lib/vectorwarp/');
-        const protectedJson = new Set(['nodes.json', 'config.json', 'package.json', 'package-lock.json', 'repository_budget.json']);
-        if (typeof bf !== 'string' ||
+        const allowedRoot = bTrim.startsWith('/tmp/') || bTrim.startsWith('/var/tmp/') || bTrim.startsWith('/run/') || bTrim.startsWith('/var/lib/vectorwarp/recordings/');
+        const protectedJson = new Set([
+          'nodes.json', 'config.json', 'package.json', 'package-lock.json', 'repository_budget.json',
+          'geolocation-statistics.json', 'federated-geolocation-statistics.json', 'health-watchdog.json'
+        ]);
+        if (typeof bf !== 'string' || hasOuterSpace ||
             (bTrim.length > 0 && (!allowedRoot || bTrim.includes('..') || !bTrim.endsWith('.json') || protectedJson.has(bBase)))) {
-          errors.push({path: `${mccPrefix}.external_bearing_cue_file`, message: 'Must be empty or an absolute .json path under /tmp, /var/tmp, /run, or /var/lib/vectorwarp (not a protected config/registry filename)'});
+          errors.push(`${mccPrefix}.external_bearing_cue_file must be empty or an absolute .json path under /tmp/, /var/tmp/, /run/, or /var/lib/vectorwarp/recordings/ (without outer whitespace or protected state filenames)`);
         }
       }
     }

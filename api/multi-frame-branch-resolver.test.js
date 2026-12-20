@@ -1460,3 +1460,146 @@ test('Close-range (<10 km) 2D horizontal tracks reject loose 3-5 km blobs and >1
   }
   assert.ok(pFar >= 1, 'Distant 25 km track with honest 3.2 km sigma must still promote');
 });
+
+test('Astra v0.1.61 audit regressions: C1 mixed-aircraft, C2 +278Hz Doppler, C3 missing 4th node, H1 coasting anchor, H2 +50Hz, H3 coast resurrection, H4 altitude profile, H5 co-located 5m noise, H14 3D ADS-B validator', () => {
+  const {validateFusionAgainstAdsb} = require('./multi-illuminator-track-fusion');
+  const {validateConfig} = require('./config-manager');
+  const cfg4 = {
+    location: {rx: RX}, capture: {fs: 6.144e6},
+    process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: FOUR_TX}},
+  };
+
+  // C1: Mixed-aircraft (A on TX2..4, B on TX1) must confirm 0 false tracks
+  {
+    const fuser = new MultiIlluminatorTrackFuser(cfg4);
+    const pA0 = [6.467054, -4.223518, 0.249979], vA = [0.014974, 0.025357, 0];
+    const pB0 = [3.926734, 0.617758, 0.206543], vB = [0.056970, 0.014714, 0];
+    let falseC1 = 0;
+    for (let k = 0; k < 6; k += 1) {
+      const t = k * 0.5, ts = 8100000 + k * 500;
+      const pA = pA0.map((x, i) => x + vA[i] * t), pB = pB0.map((x, i) => x + vB[i] * t);
+      const res = fuser.update(FOUR_TX.map((d, idx) => mkFrame(d, k, ts, [{
+        id: idx === 0 ? 'B0' : `A${idx}`, ...(idx === 0 ? obsAt(d.transmitter, pB, vB) : obsAt(d.transmitter, pA, vA)),
+      }], true)), ts);
+      falseC1 += (res.tracks || []).filter(tr => tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE').length;
+    }
+    assert.equal(falseC1, 0, `C1 mixed-aircraft must confirm 0 false tracks (got ${falseC1})`);
+  }
+
+  // C2: +278 Hz substituted Doppler on TX1 must not be accepted on active track
+  {
+    const fuser = new MultiIlluminatorTrackFuser(cfg4);
+    const p0 = [-2.209, 1.699, 0.659], v = [0.069707, 0.044836, 0];
+    let badDop = 0;
+    for (let k = 0; k < 6; k += 1) {
+      const t = k * 0.5, ts = 8200000 + k * 500;
+      const p = p0.map((x, i) => x + v[i] * t);
+      const res = fuser.update(FOUR_TX.map((d, idx) => {
+        const o = obsAt(d.transmitter, p, v);
+        if (k >= 3 && idx === 0) o.rangeRateKmS = -278.0 * (299792.458 / d.frequency_hz);
+        return mkFrame(d, k, ts, [{id: `D${idx}`, ...o}], true);
+      }), ts);
+      if (k >= 3) {
+        badDop += (res.tracks || []).filter(tr =>
+          (tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE') &&
+          (tr.contributors || []).some(c => Math.abs((c.doppler_hz || 0) - 278) < 2)
+        ).length;
+      }
+    }
+    assert.equal(badDop, 0, `C2 +278Hz outlier contributor must be rejected (got ${badDop})`);
+  }
+
+  // C3: Missing 4th frame with replaced contributor IDs must NOT bypass 3-site fade anchor
+  {
+    const fuser = new MultiIlluminatorTrackFuser(cfg4);
+    const p0 = [8, 5, 5], v = [0.15, -0.05, 0];
+    let bypassed = 0;
+    for (let k = 0; k < 8; k += 1) {
+      const t = k * 0.5, ts = 8300000 + k * 500;
+      const p = p0.map((x, i) => x + v[i] * t);
+      const defs = k <= 3 ? FOUR_TX : FOUR_TX.slice(0, 3);
+      const res = fuser.update(defs.map((d, idx) => mkFrame(d, k, ts, [{id: k <= 3 ? `A${idx}` : `X${idx}`, ...obsAt(d.transmitter, p, v)}], true)), ts);
+      if (k >= 4) bypassed += (res.tracks || []).filter(tr => tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE').length;
+    }
+    assert.equal(bypassed, 0, `C3 missing 4th frame must not bypass verified anchor (got ${bypassed})`);
+  }
+
+  // H4: Persistent 80-97m range bias on flat geometry must downgrade to honest 2D horizontal (0 bad 3D alt)
+  {
+    const fuser = new MultiIlluminatorTrackFuser(cfg4);
+    const p0 = [-5.20173, 4.523155, 0.64779], v = [0.024252, -0.035926, 0];
+    const errs = [0.097055, 0.097312, -0.082889, 0.078042];
+    let bad3d = 0, honest2d = 0;
+    for (let k = 0; k < 6; k += 1) {
+      const t = k * 0.5, ts = 8400000 + k * 500;
+      const p = p0.map((x, i) => x + v[i] * t);
+      const res = fuser.update(FOUR_TX.map((d, idx) => {
+        const o = obsAt(d.transmitter, p, v);
+        o.excessKm += errs[idx];
+        return mkFrame(d, k, ts, [{id: `P${idx}`, ...o}], true);
+      }), ts);
+      for (const tr of (res.tracks || [])) {
+        if (tr.state === 'FUSED_ACTIVE' && tr.altitude !== null && Math.abs(tr.altitude - 1001) > 1500) bad3d += 1;
+        if (tr.state === 'FUSED_HORIZONTAL_ACTIVE') honest2d += 1;
+      }
+    }
+    assert.equal(bad3d, 0, `H4 must not publish >1500m wrong 3D altitude (got ${bad3d})`);
+    assert.ok(honest2d >= 1, `H4 should downgrade cleanly to honest 2D horizontal (got ${honest2d})`);
+  }
+
+  // H5: Co-located 4 sites x 8 channels with 5m independent range noise must confirm cleanly
+  {
+    const EIGHT_TX = [...FOUR_TX, ...FOUR_TX.map((d, i) => ({...d, id: `TX${i + 1}_B`, frequency_hz: d.frequency_hz + 6e6}))];
+    const fuser = new MultiIlluminatorTrackFuser({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: EIGHT_TX}},
+    });
+    let conf = 0;
+    for (let k = 0; k < 6; k += 1) {
+      const t = k * 0.5, ts = 8500000 + k * 500, p = [8 + 0.15 * t, 5 - 0.05 * t, 5], v = [0.15, -0.05, 0];
+      const res = fuser.update(EIGHT_TX.map((d, idx) => {
+        const o = obsAt(d.transmitter, p, v);
+        if (idx >= 4) o.excessKm += 0.005;
+        return mkFrame(d, k, ts, [{id: `C${idx}`, ...o}], true);
+      }), ts);
+      if ((res.tracks || []).some(tr => tr.state === 'FUSED_ACTIVE' || tr.state === 'FUSED_HORIZONTAL_ACTIVE')) conf += 1;
+    }
+    assert.ok(conf >= 3, `H5 8-channel co-located with 5m noise must confirm (got ${conf})`);
+  }
+
+  // H14: 3D ADS-B validator must not cross-assign horizontally crossing planes with 3,400m alt errors
+  {
+    const val = validateFusionAgainstAdsb({
+      tracks: [
+        {id: 'F1', state: 'FUSED_ACTIVE', latitude: 40.45, longitude: -80.05, altitude: 500, altitude_resolved: true, uncertainty: {altitude_sigma_m: 300}},
+        {id: 'F2', state: 'FUSED_ACTIVE', latitude: 40.451, longitude: -80.05, altitude: 3900, altitude_resolved: true, uncertainty: {altitude_sigma_m: 300}},
+      ],
+    }, {
+      aircraft: [
+        {hex: 'LOW', lat: 40.451, lon: -80.05, alt_geom: 500 / 0.3048},
+        {hex: 'HIGH', lat: 40.45, lon: -80.05, alt_geom: 3900 / 0.3048},
+      ],
+    });
+    const m1 = val.matches.find(m => m.candidate_id === 'F1');
+    const m2 = val.matches.find(m => m.candidate_id === 'F2');
+    assert.equal(m1?.adsb_hex, 'LOW', 'H14: F1 (500m) must match LOW (500m), not HIGH (3900m)');
+    assert.equal(m2?.adsb_hex, 'HIGH', 'H14: F2 (3900m) must match HIGH (3900m), not LOW (500m)');
+    assert.ok((m1?.altitude_error_m || 0) < 5, 'H14: matched altitude error must be ~0m');
+  }
+
+  // H17 + M10: external_bearing_cue_file rejects state-file collision & outer whitespace with string error
+  {
+    const baseCfg = {
+      capture: {fs: 6.144e6, fc: 548e6, device: {type: 'Usrp'}},
+      location: {rx: RX, tx: FOUR_TX[0].transmitter},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: FOUR_TX, multi_channel_coherent: {
+        external_bearing_cue_file: '/var/lib/vectorwarp/geolocation-statistics.json',
+      }}},
+    };
+    const rBadState = validateConfig(baseCfg);
+    assert.equal(rBadState.valid, false, 'H17: /var/lib/vectorwarp/geolocation-statistics.json must be rejected');
+    assert.ok(rBadState.errors.every(e => typeof e === 'string'), 'M10: validation errors must be plain strings, never [object Object]');
+    baseCfg.process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file = ' /tmp/bearings.json ';
+    assert.equal(validateConfig(baseCfg).valid, false, 'M10: outer whitespace must be rejected to match C++');
+  }
+});

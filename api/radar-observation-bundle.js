@@ -244,6 +244,8 @@ function compactCalibratedBearings(bearingFrame, receiver, config, manifoldConfi
       const diff = ((((bDeg - Number(row.bearing_deg_true) + 180) % 360) + 360) % 360) - 180;
       uDeg = Math.hypot(uDeg, 0.5 * Math.abs(diff));
     }
+    const apFloor = finite(frame.aperture_uncertainty_floor_deg) ? Number(frame.aperture_uncertainty_floor_deg) : 0;
+    if (apFloor > 0 && uDeg < apFloor) uDeg = apFloor;
     // Admit physical 4/5-element UCA/ULA aperture floors up to 35 deg; downstream 6x6 covariance & cell budget gate cues (C4)
     if (!(uDeg > 0) || uDeg > 45) continue;
     if (finite(row.temporal_consistency) && Number(row.temporal_consistency) < 0.75) continue;

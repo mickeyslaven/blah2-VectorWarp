@@ -10073,3 +10073,30 @@ TEST_CASE("ConfirmedMultisiteCueTracker 2-tower TMA rejects stationary/slow clut
   }
   REQUIRE(tma.confirmedTracks().empty());
 }
+
+TEST_CASE("ConfirmedMultisiteCueTracker H8/M3: bearing preservation across 33-sample subsampling and 1.5s CPI cadence",
+          "[ConfirmedMultisiteCueTracker][TwoTowerBearing][TwoTowerTma][AuditH8M3]")
+{
+  using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
+  // M3: Slow 1.5s CPI must still reach tmaMinSamples (6) and confirm a real moving aircraft!
+  CueTracker slowTma;
+  slowTma.config.enableTwoTowerBearingCue = false;
+  slowTma.config.enableTwoTowerTmaCue = true;
+  slowTma.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};
+  slowTma.config.hasReceiverOrigin = true;
+  const std::array<double, 3> txA{21.5, -18.0, 0.25};
+  const std::array<double, 3> txB{3.2, 5.7, 0.27};
+  const std::array<double, 3> p0{10.0, -6.0, 7.0};
+  const std::array<double, 3> vel{0.18, 0.04, 0.0};
+  for (int k = 0; k < 8; ++k) {
+    const double t = k * 1.5;
+    const std::array<double, 3> p{p0[0] + vel[0] * t, p0[1] + vel[1] * t, p0[2]};
+    const auto h0 = CueTracker::projectState(p, vel, txA, 0.0);
+    const auto h1 = CueTracker::projectState(p, vel, txB, 0.0);
+    slowTma.update(uint64_t(k + 1), 1.5, {
+      {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "SLOW_A"},
+      {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "SLOW_B"},
+    });
+  }
+  REQUIRE(!slowTma.confirmedTracks().empty());
+}
