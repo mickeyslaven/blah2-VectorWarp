@@ -966,7 +966,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       if (extBearingActive) {
         const nowMs = Date.now();
         // H9: Honor geographic fusion provenance per-lane — never suppress a healthy channel because a sibling lane was stale.
-        const rejectedSourceKeys = new Set((fedGeo?.federation?.rejected_sources || []).map(r => String(r?.source || '')));
+        const rejectedSourceKeys = new Set([...(fedGeo?.federation?.rejected_sources || []), ...(fedGeo?.federation?.rejected || [])].map(r => String(r?.source || '')));
         const freshBearings = [];
         for (const b of observationBundles) {
           if (!b || b.federation_local === true || !Array.isArray(b.bearings)) continue;
