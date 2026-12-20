@@ -2679,13 +2679,14 @@
     };
     const multichannelGeolocationVisual = geo => {
       if (!geo || typeof geo !== 'object') return '';
-      const tot = geo.totals || {}, rng = geo.receiver_range_km || {}, cont = geo.continuity || {}, val = geo.adsb_validation || {};
+      const tot = geo.totals || {}, rng = geo.range || {}, cont = geo.continuity || {}, val = geo.adsb_validation || {};
       const frames = Number(tot.frames_evaluated) || 0;
-      const confirmed = Number(cont.tracks_confirmed_started) || 0;
+      const confirmed = Number(tot.confirmed_tracks_started) || 0;
       const activeFrames = (Number(tot.frames_active_3d) || 0) + (Number(tot.frames_active_horizontal) || 0);
-      const meanR = finite(rng.mean), maxR = finite(rng.max);
-      const medH = finite(val.median_horizontal_error_km), medA = finite(val.median_altitude_error_m);
-      const matched = Number(val.matched_tracks) || 0;
+      const meanR = finite(rng.mean_km), maxR = finite(rng.max_km);
+      const medH = finite(val.approx_p50_horizontal_error_km ?? val.mean_horizontal_error_km);
+      const medA = finite(val.approx_p50_altitude_error_m ?? val.mean_altitude_error_m);
+      const matched = Number(val.matched_track_observations) || 0;
       const coastRec = finite(cont.coast_recovery_rate);
       const winH = finite(geo.window_hours) ?? 24;
       const badge = activeFrames > 0 ? `${integer(confirmed)} tracks · ${winH}h` : 'Waiting for multichannel tracks';

@@ -31266,7 +31266,7 @@
       "changes": {
         "lines:html": [
           18326,
-          18363
+          18364
         ],
         "oversized_bytes:api/server.js": [
           163824,
@@ -31282,7 +31282,7 @@
         ],
         "oversized_bytes:html/js/insights.js": [
           230878,
-          233310
+          233396
         ],
         "oversized_bytes:html/lib/blah2.css": [
           161212,
@@ -31298,7 +31298,7 @@
         ],
         "oversized_lines:html/js/insights.js": [
           2918,
-          2939
+          2940
         ],
         "context_characters:build-release/contracts": [
           502468,
@@ -31322,7 +31322,7 @@
         ],
         "context_characters:production": [
           12697416,
-          12701249
+          12701335
         ],
         "context_characters:runtime-api/contracts": [
           1309092,
@@ -31330,7 +31330,7 @@
         ],
         "context_characters:ui-insights": [
           266683,
-          269101
+          269187
         ],
         "context_characters:ui-insights/contracts": [
           141680,
@@ -31342,7 +31342,7 @@
         ],
         "context_characters:ui-presentation/contracts": [
           854064,
-          857265
+          857351
         ],
         "context_characters:ui-settings": [
           364431,
@@ -31362,7 +31362,7 @@
         ],
         "context_lines:production": [
           242410,
-          242447
+          242448
         ],
         "context_lines:runtime-api/contracts": [
           23219,
@@ -31370,7 +31370,7 @@
         ],
         "context_lines:ui-insights": [
           3557,
-          3578
+          3579
         ],
         "context_lines:ui-insights/contracts": [
           2613,
@@ -31382,7 +31382,7 @@
         ],
         "context_lines:ui-presentation/contracts": [
           13572,
-          13603
+          13604
         ],
         "context_lines:ui-settings": [
           6074,
@@ -31406,7 +31406,7 @@
         ],
         "context_tokens:production": [
           3182350,
-          3183489
+          3183500
         ],
         "context_tokens:runtime-api/contracts": [
           313843,
@@ -31414,7 +31414,7 @@
         ],
         "context_tokens:ui-insights": [
           75982,
-          76744
+          76755
         ],
         "context_tokens:ui-insights/contracts": [
           36787,
@@ -31426,7 +31426,7 @@
         ],
         "context_tokens:ui-presentation/contracts": [
           224777,
-          225722
+          225733
         ],
         "context_tokens:ui-settings": [
           91747,
