@@ -37,6 +37,12 @@ function accumulateDetectionHistory(frame) {
 
 // setup plotly
 var layout = VectorWarpPlotTheme.cartesianLayout('vectorwarp-detections', xTitle, yTitle);
+if (xVariable === 'timestamp') {
+  const narrow = typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 480;
+  layout.xaxis = {...layout.xaxis, automargin: true, nticks: narrow ? 4 : 6,
+    tickformat: narrow ? '%H:%M:%S' : undefined,
+    title: {...(layout.xaxis?.title || {}), standoff: 14}};
+}
 var config = VectorWarpPlotTheme.config(true);
 
 // setup plotly data

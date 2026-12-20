@@ -605,7 +605,7 @@ body.distance-view .radar-metrics-grid { display:none; }
   .location-map-panel > .fullscreen-button { top:8px; right:auto; bottom:auto; left:8px; width:42px; height:42px; padding:0; display:grid; place-items:center; }
   .location-map-panel .maplibregl-ctrl-top-left { top:58px; left:8px; }
   .location-map-panel .maplibregl-ctrl-bottom-right { left:8px; right:auto; bottom:4px; }
-  .location-map-drawers { top:auto; right:8px; bottom:44px; left:8px; display:flex; align-items:flex-end; justify-content:flex-end; width:auto; max-height:min(48svh,360px); }
+  .location-map-drawers { top:auto; right:8px; bottom:64px; left:8px; display:flex; align-items:flex-end; justify-content:flex-end; width:auto; max-height:min(48svh,360px); }
   .location-map-sidebar { width:min(100%,360px); max-height:min(48svh,390px); }
   .location-map-sidebar[open] { flex:1 1 100%; }
   .location-map-sidebar:not([open]) { flex:0 0 44px; width:44px; min-width:44px; height:44px; max-width:44px; border-radius:10px; }
@@ -784,10 +784,10 @@ body.distance-view .radar-metrics-grid { display:none; }
 .radar-panel:-webkit-full-screen > #shared-illuminator-control,
 .radar-panel.fullscreen-fallback > #shared-illuminator-control {
   position:absolute!important; z-index:55; top:max(7px,env(safe-area-inset-top));
-  right:max(56px,calc(env(safe-area-inset-right) + 56px)); left:auto!important;
+  right:max(98px,calc(env(safe-area-inset-right) + 98px)); left:auto!important;
   transform:none!important; display:flex!important;
-  width:min(310px,calc(100vw - 120px))!important;
-  max-width:calc(100vw - 120px)!important; box-sizing:border-box;
+  width:min(280px,calc(100vw - 110px))!important;
+  max-width:calc(100vw - 110px)!important; box-sizing:border-box;
   pointer-events:auto!important; background:rgb(36 29 26 / .96);
 }
 .radar-panel:fullscreen > #shared-illuminator-control select,
@@ -1037,7 +1037,7 @@ body[data-insight-view="statistics"].distance-view .statistics-kiosk-visuals{dis
 .cpi-kiosk-gauge footer span{font-size:19px;line-height:1.2;color:var(--muted)}
 .cpi-kiosk-comparison{grid-template-rows:auto auto minmax(0,1fr);padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
 .cpi-kiosk-comparison>header{display:grid;gap:16px}
-.cpi-kiosk-axis{display:flex;justify-content:space-between;padding-right:94px;color:var(--muted);font-size:19px;font-variant-numeric:tabular-nums}
+.cpi-kiosk-axis{display:flex;justify-content:space-between;padding-right:114px;color:var(--muted);font-size:19px;font-variant-numeric:tabular-nums}
 .cpi-kiosk-channels{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(var(--channel-count),minmax(112px,1fr));gap:16px;min-width:0;min-height:0;overflow:auto;scrollbar-width:thin}
 .cpi-kiosk-channel{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 23px;min-width:0;align-content:center;gap:8px;border-top:1px solid var(--line);padding-top:14px}
 .cpi-kiosk-channel>header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:5px}
@@ -1046,7 +1046,7 @@ body[data-insight-view="statistics"].distance-view .statistics-kiosk-visuals{dis
 .cpi-kiosk-channel header span{font-size:22px;color:var(--muted)}
 .cpi-kiosk-channel header>span{flex:0 0 auto;color:var(--ink);font-variant-numeric:tabular-nums}
 .cpi-kiosk-channel small{font-size:18px;color:var(--muted)}
-.cpi-kiosk-bar{display:grid;grid-template-columns:minmax(0,1fr) 80px;gap:14px;align-items:center;min-width:0}
+.cpi-kiosk-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,max-content);gap:14px;align-items:center;min-width:0}
 .cpi-kiosk-bar-track{display:block;height:16px;border-radius:6px;background:repeating-linear-gradient(90deg,transparent 0,transparent calc(25% - 1px),#57453b calc(25% - 1px),#57453b 25%),#29211d;overflow:hidden}
 .cpi-kiosk-bar i{display:block;height:100%;border-radius:6px;background:#ff8754}
 .cpi-kiosk-bar.tracked i{background:#4dd4b0}
@@ -1082,9 +1082,9 @@ body[data-insight-view="statistics"].distance-view .statistics-kiosk-visuals{dis
   body[data-insight-view="statistics"].distance-view .statistics-channel-overview>.statistics-distance-hero span{font-size:20px}
   body[data-insight-view="statistics"].distance-view .statistics-kiosk-visuals{grid-template-rows:auto auto}
   .cpi-kiosk-coverage>header{grid-template-columns:1fr;gap:18px}.cpi-kiosk-coverage h2,.cpi-kiosk-comparison h2{font-size:24px}.cpi-kiosk-exposure{justify-content:space-between;gap:10px}.cpi-kiosk-exposure>div{text-align:left}.cpi-kiosk-exposure strong{font-size:26px}.cpi-kiosk-exposure span{font-size:15px}
-  .cpi-kiosk-gauges{grid-template-columns:1fr}.cpi-kiosk-gauge{padding:20px}.cpi-kiosk-ring{height:270px}.cpi-kiosk-ring strong{font-size:50px}.cpi-kiosk-ring span{font-size:21px}.cpi-kiosk-gauge footer strong{font-size:26px}.cpi-kiosk-gauge footer span{font-size:16px}
-  .cpi-kiosk-comparison{padding:18px 14px;gap:16px}.cpi-kiosk-axis{font-size:14px;padding-right:66px}.cpi-kiosk-channels{grid-template-rows:repeat(var(--channel-count),auto);overflow:visible}
-  .cpi-kiosk-channel{grid-template-rows:auto 24px;padding-top:16px}.cpi-kiosk-channel>header{gap:8px}.cpi-kiosk-channel>header>div{display:grid;gap:3px}.cpi-kiosk-channel strong{font-size:19px}.cpi-kiosk-channel header span{font-size:15px}.cpi-kiosk-channel header>span{display:grid;gap:2px;text-align:right}.cpi-kiosk-channel small{font-size:13px}.cpi-kiosk-bar{grid-template-columns:minmax(0,1fr) 56px;gap:10px}.cpi-kiosk-bar b{font-size:18px}
+  .cpi-kiosk-gauges{grid-template-columns:1fr}.cpi-kiosk-gauge{padding:20px}.cpi-kiosk-ring{height:270px}.cpi-kiosk-ring strong{font-size:clamp(34px,10.5vw,48px)}.cpi-kiosk-ring span{font-size:19px}.cpi-kiosk-gauge footer strong{font-size:26px}.cpi-kiosk-gauge footer span{font-size:16px}
+  .cpi-kiosk-comparison{padding:18px 14px;gap:16px}.cpi-kiosk-axis{font-size:14px;padding-right:88px}.cpi-kiosk-channels{grid-template-rows:repeat(var(--channel-count),auto);overflow:visible}
+  .cpi-kiosk-channel{grid-template-rows:auto 24px;padding-top:16px}.cpi-kiosk-channel>header{gap:8px}.cpi-kiosk-channel>header>div{display:grid;gap:3px}.cpi-kiosk-channel strong{font-size:19px}.cpi-kiosk-channel header span{font-size:15px}.cpi-kiosk-channel header>span{display:grid;gap:2px;text-align:right}.cpi-kiosk-channel small{font-size:13px}.cpi-kiosk-bar{grid-template-columns:minmax(0,1fr) minmax(78px,max-content);gap:10px}.cpi-kiosk-bar b{font-size:18px;white-space:nowrap;text-align:right}
 }
 /* The portrait wall panel uses 150% display scaling: 1080 physical pixels are
  * 720 CSS pixels. Keep that tall kiosk as a complete dashboard, not a phone. */

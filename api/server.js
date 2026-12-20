@@ -766,7 +766,7 @@ const adsbValidationTimeoutMs = () => {
   const cpiMs = Number.isFinite(config.process?.data?.cpi) ? Math.max(1, config.process.data.cpi * 1000) : 500;
   const lagCpis = Number.isInteger(config.truth?.adsb?.association_lag_cpis) ?
     Math.max(0, Math.min(8, config.truth.adsb.association_lag_cpis)) : 0;
-  return Math.max(1200, lagCpis * cpiMs + 750);
+  return Math.max(2000, lagCpis * cpiMs + 1500);
 };
 const readHeldOutAdsbTruth = async (ts, options = {}) => {
   if (config.truth?.adsb?.enabled !== true) return null;

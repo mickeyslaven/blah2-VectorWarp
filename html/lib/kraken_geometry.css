@@ -18,6 +18,7 @@
 .geometry-preset-counts { display:grid; grid-template-columns:minmax(0,1fr) minmax(150px,240px); align-items:center; gap:10px; margin:0 0 12px; }
 .geometry-preset-counts span { font-size:12px; font-weight:700; }
 .geometry-preset-counts select { box-sizing:border-box; width:100%; min-width:0; }
+@media (max-width:420px) { .geometry-preset-counts { grid-template-columns:minmax(0,1fr); gap:6px; } }
 .geometry-preset-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:9px; }
 .geometry-preset-card { min-width:0; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-raised); }
 .geometry-preset-card h4 { margin:0 0 7px; font-size:12px; }

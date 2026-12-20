@@ -347,6 +347,7 @@
       accuracy: aggregatedAccuracy,
       track_fragmentation_latency: aggregatedFrag,
       rf_health: aggregatedRf,
+      multichannel_geolocation: networkSummary?.multichannel_geolocation || null,
       range_leaderboard: aggregatedLeaderboard,
       range_pd_curve: rangeCurve?.points?.length ? rangeCurve :
         (channels.find(c => c.range_pd_curve?.points?.length)?.range_pd_curve || rangeCurve),
@@ -641,8 +642,8 @@
       return `<article class="health-row"><span class="health-indicator ${status?.radar === 'receiving' ? 'good' : status ? 'warning' : 'bad'}"></span><div><strong>${escapeHtml(node.label)}</strong><small>${nodeChannels} channel${nodeChannels === 1 ? '' : 's'} · ${escapeHtml(processor)}</small></div><b>${escapeHtml(radarState)}</b></article>`;
     }).join('');
     renderHtml(root, `<div class="insight-stats insight-stats-four">
-      ${card(detections.length, aggregate ? `Detections across ${channels.length} channels` : `${selectedLaneLabel()} detections in latest CPI`)}
-      ${card(tracks.length, aggregate ? `Radar tracks across ${statusRows.length} nodes` : `${selectedLaneLabel()} radar tracks`)}
+      ${card(detections.length, aggregate ? `Detections across ${channels.length} ${channels.length === 1 ? 'channel' : 'channels'}` : `${selectedLaneLabel()} detections in latest CPI`)}
+      ${card(tracks.length, aggregate ? `Radar tracks across ${statusRows.length} ${statusRows.length === 1 ? 'node' : 'nodes'}` : `${selectedLaneLabel()} radar tracks`)}
       ${card(strongest ? `${number(strongest.snr, 1)} dB` : 'None', 'Strongest detection')}
       ${card(load === null ? '—' : `${number(load, 0)}%`, 'Load', load > 100 ? 'bad' : load > 80 ? 'warning' : 'good')}
     </div><div class="overview-grid controller-overview-grid">
@@ -886,8 +887,8 @@
     const independentPosition = item._radar_position;
     const positionLabel = independentPosition ? radarVisualSemantics.labels.independent : info.positionSource;
     const radarUncKm = finite(independentPosition?.uncertainty?.horizontal_sigma_km);
-    const radarModeLabel = item.localization_mode === 'horizontal-only' ? '2D horizontal (altitude unknown)' : '3D';
-    const radarUncNote = radarUncKm !== null ? ` · RMS ±${radarUncKm.toFixed(2)} km (${radarModeLabel})` : ` · ${radarModeLabel}`;
+    const radarModeLabel = item.localization_mode === 'horizontal-only' ? '2D horizontal, altitude unknown' : '3D';
+    const radarUncNote = radarUncKm !== null ? ` · Horizontal RMS ±${radarUncKm.toFixed(2)} km · ${radarModeLabel}` : ` · ${radarModeLabel}`;
     const fusionStatusMarkup = independentPosition ? `<div class="aircraft-fusion-status"><strong>${radarVisualSemantics.labels.independent}</strong> · ${window.vectorwarpFusionAircraft.stateLabel(independentPosition.state)}${escapeHtml(radarUncNote)}<small>${independentPosition.channels.length > 1 ? radarVisualSemantics.labels.multiChannel : 'Channel support'} (${independentPosition.channels.length} ch): ${independentPosition.channels.map(escapeHtml).join(', ') || 'Not reported'}</small></div>` : '';
     const remoteId = item.remote_id && typeof item.remote_id === 'object' ? item.remote_id : null;
     const photoMarkup = independentPosition && !independentPosition.identityMatched ? '' : !remoteId && photo?.available ?
@@ -2676,8 +2677,28 @@
         <div class="range-leaderboard-panel"><h3>Max confirmed track range by class</h3>${classRows ? `<div class="range-leaderboard-list">${classRows}</div>` : empty('No confirmed range records yet', 'Populates from radar tracks confirmed against ADS-B.')}${topRows.length ? `<details class="statistics-table-details"><summary>Farthest confirmed tracks (Top ${topRows.length})</summary>${table(['#', 'Aircraft', 'Type / class', 'Slant range', 'Excess delay', 'Altitude', ...(combined ? ['Channel'] : [])], topRows)}</details>` : ''}</div>
       </div></section>`;
     };
+    const multichannelGeolocationVisual = geo => {
+      if (!geo || typeof geo !== 'object') return '';
+      const tot = geo.totals || {}, rng = geo.receiver_range_km || {}, cont = geo.continuity || {}, val = geo.adsb_validation || {};
+      const frames = Number(tot.frames_evaluated) || 0;
+      const confirmed = Number(cont.tracks_confirmed_started) || 0;
+      const activeFrames = (Number(tot.frames_active_3d) || 0) + (Number(tot.frames_active_horizontal) || 0);
+      const meanR = finite(rng.mean), maxR = finite(rng.max);
+      const medH = finite(val.median_horizontal_error_km), medA = finite(val.median_altitude_error_m);
+      const matched = Number(val.matched_tracks) || 0;
+      const coastRec = finite(cont.coast_recovery_rate);
+      const winH = finite(geo.window_hours) ?? 24;
+      const badge = activeFrames > 0 ? `${integer(confirmed)} tracks · ${winH}h` : 'Waiting for multichannel tracks';
+      return `<section class="info-card radar-metrics-card"><header><div><h2>Multichannel radar-only geolocation (${winH} h)</h2></div><span class="state-pill ${activeFrames > 0 ? 'active' : ''}">${escapeHtml(badge)}</span></header><div class="radar-stat-tiles">
+        <div class="radar-stat-tile"><strong>${integer(confirmed)}</strong><span>Confirmed radar-only tracks</span><small>3D ${integer(tot.frames_active_3d)} · 2D ${integer(tot.frames_active_horizontal)} frames</small></div>
+        <div class="radar-stat-tile"><strong>${meanR === null ? '—' : `${number(meanR, 1)} km`}</strong><span>Mean receiver range</span><small>Max ${maxR === null ? '—' : `${number(maxR, 1)} km`}</small></div>
+        <div class="radar-stat-tile ${medH !== null && medH <= 1.0 ? 'good' : ''}"><strong>${medH === null ? '—' : `${number(medH, 2)} km`}</strong><span>Held-out ADS-B horiz. median</span><small>${matched > 0 ? `Alt ${medA === null ? '—' : `${Math.round(medA)} m`} · n=${integer(matched)}` : 'No ADS-B matches yet'}</small></div>
+        <div class="radar-stat-tile"><strong>${coastRec === null ? '—' : percent(coastRec, 0)}</strong><span>Coast recovery rate</span><small>${integer(frames)} cohorts evaluated</small></div>
+      </div></section>`;
+    };
     const radarMetricsBlocks = (source, channels = null, combined = false) => {
       const blocks = [
+        multichannelGeolocationVisual(source?.multichannel_geolocation),
         falseRatesVisual(source?.false_rates, channels, combined),
         accuracyVisual(source?.accuracy, channels, combined),
         fragmentationLatencyVisual(source?.track_fragmentation_latency, channels, combined),

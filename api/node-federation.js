@@ -980,9 +980,8 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           const midAt = (Number.isFinite(sentAt) && sentAt > 0 && sentAt <= rxAt) ? 0.5 * (sentAt + rxAt) : rxAt;
           for (const row of b.bearings) {
             if (!row || row.calibrated !== true || row.resolved !== true) continue;
-            const rowLane = row.lane_id ?? row.illuminator ?? row.channel_id;
-            if (b.node_id && rowLane !== undefined && rowLane !== null &&
-                rejectedSourceKeys.has(`${b.node_id}:${rowLane}`)) continue;
+            const rowLane = row.lane_id ?? row.illuminator ?? row.channel_id ?? 'primary';
+            if (b.node_id && rejectedSourceKeys.has(`${b.node_id}:${rowLane}`)) continue;
             if (!row.receiver || !Number.isFinite(Number(row.receiver.latitude)) ||
                 !Number.isFinite(Number(row.receiver.longitude)) || !Number.isFinite(Number(row.receiver.altitude)) ||
                 Math.abs(Number(row.receiver.latitude)) > 90 || Math.abs(Number(row.receiver.longitude)) > 180) continue;
@@ -1062,7 +1061,7 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           const cpiMs = Number.isFinite(config?.process?.data?.cpi) ? Math.max(1, config.process.data.cpi * 1000) : 500;
           const lagCpis = Number.isInteger(config?.truth?.adsb?.association_lag_cpis) ?
             Math.max(0, Math.min(8, config.truth.adsb.association_lag_cpis)) : 0;
-          const adsbTimeoutMs = Math.max(1200, lagCpis * cpiMs + 750);
+          const adsbTimeoutMs = Math.max(2000, lagCpis * cpiMs + 1500);
           Promise.race([
             Promise.resolve(getAdsbSnapshot(snapGeo.validation_timestamp ?? snapGeo.timestamp)),
             new Promise(resolve => { timer = setTimeout(() => resolve(null), adsbTimeoutMs); timer.unref?.(); }),

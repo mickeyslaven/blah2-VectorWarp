@@ -31257,6 +31257,186 @@
           313843
         ]
       }
+    },
+    {
+      "owner": "multichannel-geolocation-and-mcc-cueing",
+      "purpose": "Close Astra final H9/M6/H15 findings plus full Page/Setting/OS/SDR visual+functional audit P1 S1 (clearable external_bearing_cue_file), P2 G1 (multichannel geolocation summary card), V1 (fullscreen channel picker clearance), V2 (narrow detection timestamp automargin), V3 (CR-8 320px antenna-count stacking), V4 (kiosk 100.0% cell width & 320px ring sizing), V5 (mobile map attribution clearance), W1 (manual-restart wizard copy), and P3 copy polish.",
+      "rejected_reuse": "Updated existing UI, CSS, setup assistant, federation, and statistics code paths in place.",
+      "cleanup_plan": "Keep visual and settings contract fixes permanently.",
+      "changes": {
+        "lines:html": [
+          18326,
+          18363
+        ],
+        "oversized_bytes:api/server.js": [
+          163824,
+          163825
+        ],
+        "oversized_bytes:html/js/common.js": [
+          141816,
+          141962
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          234088,
+          234287
+        ],
+        "oversized_bytes:html/js/insights.js": [
+          230878,
+          233310
+        ],
+        "oversized_bytes:html/lib/blah2.css": [
+          161212,
+          161309
+        ],
+        "oversized_lines:html/js/common.js": [
+          2613,
+          2615
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4212,
+          4214
+        ],
+        "oversized_lines:html/js/insights.js": [
+          2918,
+          2939
+        ],
+        "context_characters:build-release/contracts": [
+          502468,
+          502469
+        ],
+        "context_characters:configuration-policy": [
+          285488,
+          285699
+        ],
+        "context_characters:evidence-api": [
+          403457,
+          403505
+        ],
+        "context_characters:installation/contracts": [
+          301605,
+          301606
+        ],
+        "context_characters:operational-tools/contracts": [
+          1228657,
+          1229015
+        ],
+        "context_characters:production": [
+          12697416,
+          12701249
+        ],
+        "context_characters:runtime-api/contracts": [
+          1309092,
+          1309140
+        ],
+        "context_characters:ui-insights": [
+          266683,
+          269101
+        ],
+        "context_characters:ui-insights/contracts": [
+          141680,
+          141826
+        ],
+        "context_characters:ui-presentation": [
+          377377,
+          377796
+        ],
+        "context_characters:ui-presentation/contracts": [
+          854064,
+          857265
+        ],
+        "context_characters:ui-settings": [
+          364431,
+          365068
+        ],
+        "context_characters:ui-shared": [
+          146249,
+          146395
+        ],
+        "context_lines:evidence-api": [
+          7395,
+          7396
+        ],
+        "context_lines:operational-tools/contracts": [
+          22355,
+          22357
+        ],
+        "context_lines:production": [
+          242410,
+          242447
+        ],
+        "context_lines:runtime-api/contracts": [
+          23219,
+          23220
+        ],
+        "context_lines:ui-insights": [
+          3557,
+          3578
+        ],
+        "context_lines:ui-insights/contracts": [
+          2613,
+          2615
+        ],
+        "context_lines:ui-presentation": [
+          4754,
+          4760
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13572,
+          13603
+        ],
+        "context_lines:ui-settings": [
+          6074,
+          6082
+        ],
+        "context_lines:ui-shared": [
+          2700,
+          2702
+        ],
+        "context_tokens:configuration-policy": [
+          68236,
+          68292
+        ],
+        "context_tokens:evidence-api": [
+          92684,
+          92691
+        ],
+        "context_tokens:operational-tools/contracts": [
+          292938,
+          293055
+        ],
+        "context_tokens:production": [
+          3182350,
+          3183489
+        ],
+        "context_tokens:runtime-api/contracts": [
+          313843,
+          313850
+        ],
+        "context_tokens:ui-insights": [
+          75982,
+          76744
+        ],
+        "context_tokens:ui-insights/contracts": [
+          36787,
+          36848
+        ],
+        "context_tokens:ui-presentation": [
+          112387,
+          112527
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          224777,
+          225722
+        ],
+        "context_tokens:ui-settings": [
+          91747,
+          91869
+        ],
+        "context_tokens:ui-shared": [
+          38000,
+          38061
+        ]
+      }
     }
   ]
 }

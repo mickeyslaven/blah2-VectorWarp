@@ -247,8 +247,9 @@ class GeolocationStatistics {
           this.liveTracks.set(key, live);
           while (this.liveTracks.size > 256) {
             const oldestKey = this.liveTracks.keys().next().value;
-            this._finalizeTrack(b, this.liveTracks.get(oldestKey), oldestKey);
+            this._finalizeTrack(b, this.liveTracks.get(oldestKey));
             this.liveTracks.delete(oldestKey);
+            this.seenConfirmedTrackKeys.delete(oldestKey);
           }
         } else {
           if (ACTIVE_STATES.has(live.lastState) && isCoast) b.active_to_coast_transitions += 1;

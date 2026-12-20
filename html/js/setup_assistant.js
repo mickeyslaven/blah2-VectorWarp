@@ -507,7 +507,7 @@
   const valueAttr = value => escape(value === null || value === undefined ? '' : value);
   const checked = value => value === true ? ' checked' : '';
 
-  function wizardPanel(config, index, profiles) {
+  function wizardPanel(config, index, profiles, restartAvailable = true) {
     const estimate = recordingEstimate(config);
     if (index === 0) {
       const selected = profiles.find(profile => profile.type === config.capture?.device?.type);
@@ -584,7 +584,10 @@
     const automatic = wizardAutomatic || automaticFromConfig(config);
     const receiverLabel = profiles.find(profile => profile.type === config.capture?.device?.type)?.label || config.capture?.device?.type || 'Unconfigured';
     const option = (key, label) => `<label><input data-wizard-automatic="${key}" type="checkbox"${checked(automatic[key])}><span>${label}</span><strong class="setup-recommended">RECOMMENDED</strong></label>`;
-    return `<h2>Review setup</h2><p>Finish applies these settings and starts the radar.</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : escape(item.detail || 'Needs attention')}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
+    const reviewLead = restartAvailable
+      ? 'Finish applies these settings and starts the radar.'
+      : 'Finish saves these settings. Restart VectorWarp manually to apply them.';
+    return `<h2>Review setup</h2><p>${reviewLead}</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : escape(item.detail || 'Needs attention')}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
   }
 
   function mountWizard(target, api) {
@@ -594,11 +597,13 @@
     const checks = wizardChecks(config, profiles);
     wizardStep = Math.max(0, Math.min(checks.length - 1, wizardStep));
     const locked = index => index > 0 && checks.slice(0, index).some(item => !item.complete);
+    const restartAvailable = api.restartAvailable !== false;
+    const finishLabel = restartAvailable ? 'Finish & Start radar' : 'Save & Finish';
     const receiverMissing = wizardStep === 0 && !profiles.some(profile => profile.type === config.capture?.device?.type);
     const dialog = target.ownerDocument.createElement('dialog');
     dialog.className = 'setup-wizard';
     dialog.setAttribute('aria-labelledby', 'setup-wizard-title');
-    dialog.innerHTML = `<div class="setup-wizard-shell"><aside><div><strong id="setup-wizard-title">VectorWarp setup</strong><small>Step ${wizardStep + 1} of ${checks.length}</small></div><nav aria-label="Setup steps">${checks.map((item, index) => `<button type="button" data-wizard-step="${index}" class="${index === wizardStep ? 'active' : ''} ${item.complete ? 'complete' : ''}"${index === wizardStep ? ' aria-current="step"' : ''}${locked(index) ? ' disabled' : ''}><span>${item.complete ? '✓' : index + 1}</span>${escape(item.title)}</button>`).join('')}</nav></aside><section class="setup-wizard-content">${wizardPanel(config, wizardStep, profiles)}<p class="setup-wizard-notice" role="status"${wizardNotice ? '' : ' hidden'}>${escape(wizardNotice)}</p><p class="setup-wizard-error" role="alert"${wizardError ? '' : ' hidden'}>${escape(wizardError)}</p><footer><button type="button" class="button-secondary" data-wizard-close>Cancel</button><span></span>${wizardStep ? '<button type="button" class="button-secondary" data-wizard-back>Back</button>' : ''}<button type="button" class="button-primary" data-wizard-next${receiverMissing ? ' disabled' : ''}>${wizardStep === checks.length - 1 ? 'Finish & Start radar' : 'Save step & Continue'}</button></footer></section></div>`;
+    dialog.innerHTML = `<div class="setup-wizard-shell"><aside><div><strong id="setup-wizard-title">VectorWarp setup</strong><small>Step ${wizardStep + 1} of ${checks.length}</small></div><nav aria-label="Setup steps">${checks.map((item, index) => `<button type="button" data-wizard-step="${index}" class="${index === wizardStep ? 'active' : ''} ${item.complete ? 'complete' : ''}"${index === wizardStep ? ' aria-current="step"' : ''}${locked(index) ? ' disabled' : ''}><span>${item.complete ? '✓' : index + 1}</span>${escape(item.title)}</button>`).join('')}</nav></aside><section class="setup-wizard-content">${wizardPanel(config, wizardStep, profiles, restartAvailable)}<p class="setup-wizard-notice" role="status"${wizardNotice ? '' : ' hidden'}>${escape(wizardNotice)}</p><p class="setup-wizard-error" role="alert"${wizardError ? '' : ' hidden'}>${escape(wizardError)}</p><footer><button type="button" class="button-secondary" data-wizard-close>Cancel</button><span></span>${wizardStep ? '<button type="button" class="button-secondary" data-wizard-back>Back</button>' : ''}<button type="button" class="button-primary" data-wizard-next${receiverMissing ? ' disabled' : ''}>${wizardStep === checks.length - 1 ? finishLabel : 'Save step & Continue'}</button></footer></section></div>`;
     target.appendChild(dialog);
     const close = (revert = false) => {
       const snapshot = wizardSnapshot;
@@ -977,7 +982,7 @@
           errorNode.scrollIntoView?.({block: 'center'});
         }
         next.disabled = false;
-        next.textContent = wizardStep === checks.length - 1 ? 'Finish & Start radar' : 'Save step & Continue';
+        next.textContent = wizardStep === checks.length - 1 ? finishLabel : 'Save step & Continue';
       } finally { wizardBusy = false; }
     });
     if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
