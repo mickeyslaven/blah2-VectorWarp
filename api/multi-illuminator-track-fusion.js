@@ -3020,7 +3020,10 @@ class MultiIlluminatorTrackFuser {
         if (h.support >= 4 && h.active_support !== undefined && h.active_support < 3) return false;
         if (h.physically_admissible !== true || h.doppler_kinematics?.consistent === false) return false;
         if (!h.uncertainty || !finite(h.uncertainty.horizontal_sigma_km) || !finite(h.uncertainty.vertical_sigma_km)) return false;
-        if (h.uncertainty.horizontal_sigma_km > maxHDisp) return false;
+        const hRngKm = Math.hypot(h.local_east_km || 0, h.local_north_km || 0);
+        const hCap3 = Math.min(maxH, Math.max(Math.min(maxH, 1.25), 0.25 * hRngKm));
+        const hCapWide = Math.min(maxHDisp, Math.max(Math.min(maxH, 1.25), 0.25 * hRngKm));
+        if (h.uncertainty.horizontal_sigma_km > (h.support === 3 ? hCap3 : hCapWide)) return false;
         const h3dOk = h.uncertainty.horizontal_sigma_km <= maxH &&
           h.uncertainty.vertical_sigma_km <= maxV &&
           (!finite(h.uncertainty.jacobian_condition) || h.uncertainty.jacobian_condition <= maxCond);
@@ -3085,7 +3088,8 @@ class MultiIlluminatorTrackFuser {
               0.5 * this.maxAccelerationKmS2 * dt * dt;
             const sigV = Math.hypot(track.hypothesis?.uncertainty?.vertical_sigma_km || 0.25, h.uncertainty.vertical_sigma_km) +
               0.5 * this.maxAccelerationKmS2 * dt * dt;
-            if (Math.hypot(dPred[0], dPred[1]) > 3 * sigH + 0.35) continue;
+            const maxHorizJump = h.support === 3 ? Math.min(2.5, 3 * sigH + 0.35) : (3 * sigH + 0.35);
+            if (Math.hypot(dPred[0], dPred[1]) > maxHorizJump) continue;
             if (!isHorizCont && Math.abs(dPred[2]) > 3 * sigV + 0.5) continue;
             const stepCheck = dopplerVelocityStepCheck(
               track.point, track.hypothesis?.uncertainty, track.hypothesis?.doppler_kinematics,
@@ -3107,7 +3111,13 @@ class MultiIlluminatorTrackFuser {
             });
             if (!witness) continue;
             const sigmaScale = 1 + (witness.currentMahalanobisDistance || 0);
-            const covOk = h.uncertainty.horizontal_sigma_km * sigmaScale <= (isHorizCont ? maxHDisp : maxH) &&
+            const hRngContKm = Math.hypot(h.local_east_km || 0, h.local_north_km || 0);
+            const contHorizCap = isHorizCont
+              ? (h.support === 3
+                ? Math.min(maxH, Math.max(Math.min(maxH, 1.25), 0.25 * hRngContKm))
+                : Math.min(maxHDisp, Math.max(Math.min(maxH, 1.25), 0.25 * hRngContKm)))
+              : maxH;
+            const covOk = h.uncertainty.horizontal_sigma_km * sigmaScale <= contHorizCap &&
               (isHorizCont || h.uncertainty.vertical_sigma_km * sigmaScale <= maxV);
             if (!covOk || !witness.points.every(value => {
               const altitude = geographicPoint3d(receiver, value).altitude;
@@ -3272,7 +3282,10 @@ class MultiIlluminatorTrackFuser {
         witness_recentring_covariance_scale: witnessScale,
         propagation_seconds: elapsed, propagation_model: 'constant-velocity-with-maximum-speed-position-envelope',
         additional_position_envelope_km: motionEnvelope};
-      const pubHorizCeiling = isHoriz ? Math.max(maxHorizSigKm, maxHorizDisplaySigKm) : maxHorizSigKm;
+      const pubRangeKm = Math.hypot(point[0], point[1]);
+      const pubHorizCeiling = isHoriz
+        ? Math.min(Math.max(maxHorizSigKm, maxHorizDisplaySigKm), Math.max(Math.min(maxHorizSigKm, 1.25), 0.25 * pubRangeKm))
+        : maxHorizSigKm;
       const exceedsHorizCeiling = !track.misses && (!finite(uncertainty.horizontal_sigma_km) ||
         uncertainty.horizontal_sigma_km > pubHorizCeiling);
       const state = (track.confirmed && !exceedsHorizCeiling) ?

@@ -1421,3 +1421,42 @@ test('Confirmed 4-site 2D horizontal track continues FUSED_HORIZONTAL_ACTIVE acr
   assert.equal(confirmedHoriz, true, '4-site low-altitude track must confirm as FUSED_HORIZONTAL_ACTIVE by frame 3');
   assert.equal(fadeContinuedHoriz, 4, 'Confirmed 4-site 2D horizontal track must stay FUSED_HORIZONTAL_ACTIVE across 4th-site fade');
 });
+
+test('Close-range (<10 km) 2D horizontal tracks reject loose 3-5 km blobs and >12/dof mixed Doppler while preserving distant 25 km honest uncertainty', () => {
+  const {MultiFrameBranchResolver} = require('./multi-frame-branch-resolver');
+  const mk2d = (eastKm, northKm, hSig, dopChi2) => ({
+    index: 0, support: 4, active_support: 4,
+    local_east_km: eastKm, local_north_km: northKm, local_up_km: 1.5,
+    latitude: RX.latitude + northKm / 111.32, longitude: RX.longitude + eastKm / 85, altitude: 1850,
+    normalized_range_score: 0.4,
+    physically_admissible: true, uncertainty_overlaps_aircraft_envelope: true,
+    resolved: false, horizontal_qualified: false,
+    diagnostic_reasons: ['ill-conditioned-or-unbounded-uncertainty'],
+    signature: 'TX1:A|TX2:A|TX3:A|TX4:A',
+    contributors: ['TX1:A', 'TX2:A', 'TX3:A', 'TX4:A'].map(k => ({illuminator: k.split(':')[0], track_id: k.split(':')[1], state: 'ACTIVE'})),
+    uncertainty: {horizontal_sigma_km: hSig, vertical_sigma_km: 6.0, jacobian_condition: 25,
+      covariance_enu_km2: [[0.5 * hSig * hSig, 0, 0], [0, 0.5 * hSig * hSig, 0], [0, 0, 36]]},
+    doppler_kinematics: {available: true, consistent: true, residual_dof: 1, residual_chi2: dopChi2,
+      velocity_enu_km_s: [0.15, 0, 0], horizontal_velocity_enu_km_s: [0.15, 0], speed_sigma_m_s: 10, horizontal_speed_sigma_m_s: 10},
+  });
+  const brCloseLoose = new MultiFrameBranchResolver({requiredHits: 3});
+  let pCloseLoose = 0;
+  for (let k = 0; k < 5; k += 1) {
+    pCloseLoose += brCloseLoose.resolveFrame({hypotheses: [mk2d(4.5 + 0.075 * k, 2.0, 3.2, 0.5)], timestamp: 7100000 + k * 500, truncated: false, lineageVerified: true}).promotedHypotheses.length;
+  }
+  assert.equal(pCloseLoose, 0, 'Close-range 5 km track with 3.2 km sigma must not promote');
+
+  const brMixedDop = new MultiFrameBranchResolver({requiredHits: 3});
+  let pMixedDop = 0;
+  for (let k = 0; k < 5; k += 1) {
+    pMixedDop += brMixedDop.resolveFrame({hypotheses: [mk2d(4.5 + 0.075 * k, 2.0, 0.8, 18.0)], timestamp: 7200000 + k * 500, truncated: false, lineageVerified: true}).promotedHypotheses.length;
+  }
+  assert.equal(pMixedDop, 0, 'Mixed-Doppler 18/dof track must not promote');
+
+  const brFar = new MultiFrameBranchResolver({requiredHits: 3});
+  let pFar = 0;
+  for (let k = 0; k < 5; k += 1) {
+    pFar += brFar.resolveFrame({hypotheses: [mk2d(-25.0 + 0.075 * k, 3.0, 3.2, 0.5)], timestamp: 7300000 + k * 500, truncated: false, lineageVerified: true}).promotedHypotheses.length;
+  }
+  assert.ok(pFar >= 1, 'Distant 25 km track with honest 3.2 km sigma must still promote');
+});

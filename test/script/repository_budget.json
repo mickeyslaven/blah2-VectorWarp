@@ -30609,6 +30609,154 @@
           309186
         ]
       }
+    },
+    {
+      "owner": "multichannel-geolocation-and-mcc-cueing",
+      "purpose": "Tighten close-range (<10 km) 2D horizontal uncertainty & mixed-Doppler gates, bound 3-site fade jumps, reject stationary/slow 2-tower TMA clutter (<25 m/s), and prioritize 3D/bearing cues over TMA strips.",
+      "rejected_reuse": "Reused existing branch resolver, fade continuation, and cue-planner loops in place with minimal range-scaled and priority guards.",
+      "cleanup_plan": "Keep tightened gates; consolidate range-scaled display sigma helper across resolver and fusion if refactored.",
+      "changes": {
+        "lines:api": [
+          41443,
+          41465
+        ],
+        "lines:src": [
+          106034,
+          106045
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          201844,
+          202714
+        ],
+        "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
+          543145,
+          543419
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          329781,
+          330402
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          3336,
+          3349
+        ],
+        "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
+          12267,
+          12270
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6159,
+          6167
+        ],
+        "context_characters:build-integration/contracts": [
+          2497514,
+          2498135
+        ],
+        "context_characters:geolocation-api": [
+          425921,
+          426791
+        ],
+        "context_characters:geolocation-api/contracts": [
+          95964,
+          96616
+        ],
+        "context_characters:native-integration": [
+          1617523,
+          1617797
+        ],
+        "context_characters:native-pipeline": [
+          438810,
+          439431
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1175764,
+          1176038
+        ],
+        "context_characters:production": [
+          12668375,
+          12670792
+        ],
+        "context_characters:runtime-api": [
+          864542,
+          865194
+        ],
+        "context_characters:runtime-api/contracts": [
+          1290642,
+          1291512
+        ],
+        "context_lines:build-integration/contracts": [
+          50626,
+          50634
+        ],
+        "context_lines:geolocation-api": [
+          7363,
+          7376
+        ],
+        "context_lines:geolocation-api/contracts": [
+          1769,
+          1778
+        ],
+        "context_lines:native-integration": [
+          31707,
+          31710
+        ],
+        "context_lines:native-pipeline": [
+          8348,
+          8356
+        ],
+        "context_lines:native-pipeline/contracts": [
+          24368,
+          24371
+        ],
+        "context_lines:production": [
+          241954,
+          241987
+        ],
+        "context_lines:runtime-api": [
+          16193,
+          16202
+        ],
+        "context_lines:runtime-api/contracts": [
+          22922,
+          22935
+        ],
+        "context_tokens:build-integration/contracts": [
+          608512,
+          608638
+        ],
+        "context_tokens:geolocation-api": [
+          108135,
+          108401
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          23626,
+          23756
+        ],
+        "context_tokens:native-integration": [
+          408639,
+          408693
+        ],
+        "context_tokens:native-pipeline": [
+          88311,
+          88437
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          290477,
+          290531
+        ],
+        "context_tokens:production": [
+          3175321,
+          3175897
+        ],
+        "context_tokens:runtime-api": [
+          207793,
+          207923
+        ],
+        "context_tokens:runtime-api/contracts": [
+          309186,
+          309452
+        ]
+      }
     }
   ]
 }

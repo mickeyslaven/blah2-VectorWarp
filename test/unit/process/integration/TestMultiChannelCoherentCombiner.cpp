@@ -10046,3 +10046,30 @@ TEST_CASE("ConfirmedMultisiteCueTracker Astra R2 regressions: bias covariance gu
     REQUIRE(falseAlarms >= 30u);
   }
 }
+
+TEST_CASE("ConfirmedMultisiteCueTracker 2-tower TMA rejects stationary/slow clutter pairs below tmaMinSpeedKmS",
+          "[ConfirmedMultisiteCueTracker][TwoTowerTma][ClutterGuard]")
+{
+  using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
+  CueTracker tma;
+  tma.config.enableTwoTowerBearingCue = false;
+  tma.config.enableTwoTowerTmaCue = true;
+  tma.config.receiverOriginLatLonAltM = {40.4422, -80.0566, 350.0};
+  tma.config.hasReceiverOrigin = true;
+  const std::array<double, 3> txA{21.5, -18.0, 0.25};
+  const std::array<double, 3> txB{3.2, 5.7, 0.27};
+  const std::array<double, 3> p0{5.0, 3.0, 1.0};
+  const std::array<double, 3> slowVel{0.004, 0.002, 0.0};
+  const double dt = 0.5;
+  for (int k = 0; k < 12; ++k) {
+    const double t = k * dt;
+    const std::array<double, 3> p{p0[0] + slowVel[0] * t, p0[1] + slowVel[1] * t, p0[2]};
+    const auto h0 = CueTracker::projectState(p, slowVel, txA, 0.0);
+    const auto h1 = CueTracker::projectState(p, slowVel, txB, 0.0);
+    tma.update(uint64_t(k + 1), dt, {
+      {0, txA, h0.excessKm, h0.rangeRateKmS, h0.rangeAccelKmS2, "CLUT_A"},
+      {1, txB, h1.excessKm, h1.rangeRateKmS, h1.rangeAccelKmS2, "CLUT_B"},
+    });
+  }
+  REQUIRE(tma.confirmedTracks().empty());
+}

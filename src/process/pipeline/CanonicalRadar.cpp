@@ -5783,6 +5783,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
           const double covDopTolHz = std::max(6.0, maxGateDopHz);
           constexpr double kSigmaGate = 2.5;
           constexpr std::size_t kMax3dCuesPerGroup = 8;
+          constexpr std::size_t kMaxTmaCuesPerGroup = 2;
 
           for (std::size_t gi = 0; gi < groupCount; ++gi) {
             auto& grp = coLocatedCombiners_[gi];
@@ -5829,11 +5830,16 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
             std::vector<Planned3dGate> plannedGates;
             std::set<uint64_t> admittedPrimaryIds;
             uint64_t totalSearchedHyps = 0;
-            // Two-pass gate planning: evaluate primary tracks first so a higher-chi2 mirror altTrack
-            // is NEVER scheduled alone when its primary branch is already covered or fails strip caps (R2 HIGH-2)!
+            std::size_t tmaGatesPlanned = 0;
+            // Priority-ordered two-pass gate planning: Triple3D -> TwoTowerBearing -> TwoTowerTma (capped at 2)
+            // so wide TMA strips never crowd out or Bonferroni-dilute high-precision 3D/bearing cues,
+            // and mirror altTracks are NEVER scheduled without their primary branch (R2 HIGH-2).
+            for (const auto tier : {CueTracker::CueSource::Triple3D, CueTracker::CueSource::TwoTowerBearing, CueTracker::CueSource::TwoTowerTma}) {
             for (int pass = 0; pass < 2; ++pass) {
             for (const auto& trk3d : confirmed3d) {
               if (plannedGates.size() >= kMax3dCuesPerGroup) break;
+              if (trk3d.source != tier) continue;
+              if (tier == CueTracker::CueSource::TwoTowerTma && tmaGatesPlanned >= kMaxTmaCuesPerGroup) break;
               if ((pass == 0) == trk3d.isMirrorAlt) continue;
               if (trk3d.isMirrorAlt && !admittedPrimaryIds.count(trk3d.mirrorPrimaryId)) continue;
               const auto nowHyp = CueTracker::projectState(
@@ -5881,8 +5887,10 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               if (isTwoTowerAssisted && cells > uint64_t(config_.multiChannelCoherent.crossTowerStripMaxCells))
                 continue;
               if (!trk3d.isMirrorAlt) admittedPrimaryIds.insert(trk3d.id);
+              if (trk3d.source == CueTracker::CueSource::TwoTowerTma) ++tmaGatesPlanned;
               plannedGates.push_back({proj.hyp, reqDelayKm, reqDopHz, proj.corrDelayDoppler, useEllipse, cells, trk3d.source});
               totalSearchedHyps += cells;
+            }
             }
             }
             if (!plannedGates.empty() && totalSearchedHyps > 0) {
@@ -5923,7 +5931,7 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
                     << ",2t_tma=" << cueStatsTracks2tTma_ << ")"
                     << " gates(3d=" << cueStatsGates3d_
                     << ",2t_brg=" << cueStatsGates2tBearing_
-                    << ",2t_tma=" << cueStatsGates2tTma_ << ")\n";
+                    << ",2t_tma=" << cueStatsGates2tTma_ << ")" << std::endl;
         }
       }
     }

@@ -9991,6 +9991,8 @@ struct ConfirmedMultisiteCueTracker
     double tmaMaxWindowSec = 6.5;
     uint32_t tmaMinSamples = 6;
     uint32_t tmaMaxPairTracks = 64;
+    double tmaMinSpeedKmS = 0.025;              // >= 25 m/s (~49 kt) rejects stationary/slow clutter pairs
+    double tmaMaxReducedChi2 = 3.5;             // tighter RF-only TMA fit quality
     double tmaAltPriorKm = 6.0;
     double tmaAltPriorSigmaKm = 10.0;
     double tmaVzPriorSigmaKmS = 0.025;
@@ -12092,7 +12094,8 @@ private:
                   ? pt.track.velEnuKmS
                   : initialVelocity2Tower(seedPos, o0->txEnuKm, o0->rangeRateKmS, o1->txEnuKm, o1->rangeRateKmS);
                 const auto fit = fitTwoTowerWindow6D(pt.samples, seedPos, vInit, false);
-                if (!fit.valid || (fit.chi2 / double(fit.dof)) > 6.0) continue;
+                if (!fit.valid || norm3(fit.vel) < config.tmaMinSpeedKmS ||
+                    (fit.chi2 / double(fit.dof)) > config.tmaMaxReducedChi2) continue;
                 bool merged = false;
                 auto sameMahalBasin = [](const BatchFitResult& a, const BatchFitResult& b) -> bool {
                   const double hDist = std::hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]);

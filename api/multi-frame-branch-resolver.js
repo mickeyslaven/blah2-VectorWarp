@@ -75,14 +75,20 @@ function is3dBoundedHypothesis(hypothesis, {maxHorizSigKm = 2, maxVertSigKm, max
   return true;
 }
 
-function isOverdeterminedTight(hypothesis, maxRangePerDof = 16.0) {
+function rangeScaledHorizDisplayCap(rangeKm, maxHorizSigKm, maxHorizDisplaySigKm) {
+  const wideCap = Math.max(maxHorizSigKm, maxHorizDisplaySigKm);
+  const closeFloor = Math.min(maxHorizSigKm, 1.25);
+  return Math.min(wideCap, Math.max(closeFloor, 0.25 * Math.max(0, rangeKm)));
+}
+
+function isOverdeterminedTight(hypothesis, maxRangePerDof = 16.0, maxDopPerDof = 12.0) {
   const sup = hypothesis?.support || 0;
   if (sup < 4) return false;
   const dof = Math.max(1, sup - 3);
   const rangeOk = !finite(hypothesis.normalized_range_score) || (hypothesis.normalized_range_score / dof) <= maxRangePerDof;
   const dk = hypothesis.doppler_kinematics;
   const dopDof = Math.max(0, dk?.residual_dof || 0);
-  const dopOk = !dk?.available || (dk.consistent !== false && (dopDof === 0 || (dk.residual_chi2 / dopDof) <= 25.0));
+  const dopOk = !dk?.available || (dk.consistent !== false && (dopDof === 0 || (dk.residual_chi2 / dopDof) <= maxDopPerDof));
   return rangeOk && dopOk;
 }
 
@@ -100,12 +106,13 @@ function isBranchOnlyCandidate(hypothesis, {maxHorizSigKm, maxHorizDisplaySigKm 
   ]);
   if (!reasons.length || reasons.some(r => !allowedReasons.has(r))) return false;
   if (![hypothesis.local_east_km, hypothesis.local_north_km, hypothesis.local_up_km].every(finite)) return false;
-  if (Math.hypot(hypothesis.local_east_km, hypothesis.local_north_km) > maxReceiverRangeKm) return false;
+  const horizRangeKm = Math.hypot(hypothesis.local_east_km, hypothesis.local_north_km);
+  if (horizRangeKm > maxReceiverRangeKm) return false;
   const unc = hypothesis.uncertainty;
   if (!unc || !finite(unc.horizontal_sigma_km) || !finite(unc.vertical_sigma_km)) return false;
-  const effectiveHorizCap = Math.max(maxHorizSigKm, maxHorizDisplaySigKm);
-  if (unc.horizontal_sigma_km > effectiveHorizCap) return false;
   const bounded3d = is3dBoundedHypothesis(hypothesis, {maxHorizSigKm, maxVertSigKm, maxCondition});
+  const effectiveHorizCap = bounded3d ? maxHorizSigKm : rangeScaledHorizDisplayCap(horizRangeKm, maxHorizSigKm, maxHorizDisplaySigKm);
+  if (unc.horizontal_sigma_km > effectiveHorizCap) return false;
   if (!bounded3d) {
     // First-class 2D horizontal track (VDOP-only, flat-geometry altitude flip, or wider 2-5 km honest horizontal sigma):
     // For outside-aircraft-envelope, require genuinely degraded vertical conditioning (flat geometry / high VDOP)
@@ -113,7 +120,7 @@ function isBranchOnlyCandidate(hypothesis, {maxHorizSigKm, maxHorizDisplaySigKm 
     const vertDegraded = unc.vertical_sigma_km > maxVertSigKm;
     if (reasons.includes('outside-aircraft-envelope') && !vertDegraded) return false;
     if (horizontalCondition2d(unc) > maxCondition) return false;
-    if (!isOverdeterminedTight(hypothesis, 12.0)) return false;
+    if (!isOverdeterminedTight(hypothesis, 9.0, 12.0)) return false;
     const hv = hypothesis.doppler_kinematics?.horizontal_velocity_enu_km_s;
     if (!Array.isArray(hv) || !hv.every(finite)) return false;
   }
@@ -641,7 +648,8 @@ class MultiFrameBranchResolver {
             });
             if (!witness) continue;
             const witnessScale = (1 + (witness.currentMahalanobisDistance || 0)) ** 2;
-            const witnessHorizLimit = isHorizStep ? Math.max(maxHorizSigKm, maxHorizDisplaySigKm) : maxHorizSigKm;
+            const hRangeKm = Math.hypot(h.local_east_km || 0, h.local_north_km || 0);
+            const witnessHorizLimit = isHorizStep ? rangeScaledHorizDisplayCap(hRangeKm, maxHorizSigKm, maxHorizDisplaySigKm) : maxHorizSigKm;
             if ((h.uncertainty?.horizontal_sigma_km || 0) * Math.sqrt(witnessScale) > witnessHorizLimit) continue;
           }
         }
@@ -1208,7 +1216,8 @@ class MultiFrameBranchResolver {
       const baseHSig = cand.h.uncertainty?.horizontal_sigma_km || 0;
       const witnessLinScale = 1 + (cand.bt.motionAssociation?.current_mahalanobis_distance || 0);
       const inflatedHSig = Math.hypot(baseHSig * witnessLinScale, verticalMirrorOnly ? maxVerticalMirrorDHoriz : 0);
-      const horizLimit = Math.max(maxHorizSigKm, maxHorizDisplaySigKm);
+      const candRangeKm = Math.hypot(cand.h.local_east_km || 0, cand.h.local_north_km || 0);
+      const horizLimit = rangeScaledHorizDisplayCap(candRangeKm, maxHorizSigKm, maxHorizDisplaySigKm);
       if (verticalMirrorOnly) {
         if (inflatedHSig > horizLimit || maxVerticalMirrorDHoriz > maxHorizSigKm) continue;
       } else if (inflatedHSig > maxHorizSigKm) {
