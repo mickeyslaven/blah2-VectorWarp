@@ -1304,7 +1304,8 @@ function validateConfig(config, baseline = null, options = {}) {
           'geolocation-statistics.json', 'federated-geolocation-statistics.json', 'health-watchdog.json'
         ]);
         if (typeof bf !== 'string' || hasOuterSpace ||
-            (bTrim.length > 0 && (!allowedRoot || bTrim.includes('..') || !bTrim.endsWith('.json') || protectedJson.has(bBase)))) {
+            (bTrim.length > 0 && (!allowedRoot || bTrim.includes('..') || !bTrim.endsWith('.json') ||
+              protectedJson.has(bBase) || bBase.startsWith('evidence-statistics')))) {
           errors.push(`${mccPrefix}.external_bearing_cue_file must be empty or an absolute .json path under /tmp/, /var/tmp/, /run/, or /var/lib/vectorwarp/recordings/ (without outer whitespace or protected state filenames)`);
         }
       }

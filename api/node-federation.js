@@ -956,29 +956,33 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
       const extAllowedRoot = extBearingFile.startsWith('/tmp/') || extBearingFile.startsWith('/var/tmp/') || extBearingFile.startsWith('/run/') || extBearingFile.startsWith('/var/lib/vectorwarp/recordings/');
       const extBaseName = extBearingFile ? path.basename(extBearingFile).toLowerCase() : '';
       const extProtected = new Set(['nodes.json', 'config.json', 'geolocation-statistics.json', 'federated-geolocation-statistics.json', 'health-watchdog.json']);
+      const extCollidesEvidence = extBaseName.startsWith('evidence-statistics');
       const extCollidesRegistry = extBearingFile && filename && path.resolve(extBearingFile) === path.resolve(filename);
       const extBearingActive = Boolean(mccCfg?.cross_tower_two_tower_bearing_cueing === true &&
           extBearingFile && extAllowedRoot && !extBearingFile.includes('..') && extBearingFile.endsWith('.json') &&
-          !extCollidesRegistry && !extProtected.has(extBaseName));
+          !extCollidesRegistry && !extProtected.has(extBaseName) && !extCollidesEvidence);
       externalBearingStats.enabled = extBearingActive;
       externalBearingStats.file = extBearingActive ? extBearingFile : '';
       if (extBearingActive) {
         const nowMs = Date.now();
-        // H9: Honor geographic fusion provenance — exclude replay bundles and sources rejected by federation.
-        const rejectedNodes = new Set((fedGeo?.federation?.rejected_sources || []).map(r => String(r?.source || '').split(':')[0]));
+        // H9: Honor geographic fusion provenance per-lane — never suppress a healthy channel because a sibling lane was stale.
+        const rejectedSourceKeys = new Set((fedGeo?.federation?.rejected_sources || []).map(r => String(r?.source || '')));
         const freshBearings = [];
         for (const b of observationBundles) {
           if (!b || b.federation_local === true || !Array.isArray(b.bearings)) continue;
           if (b.geographic_provenance?.replay === true || b.geographic_provenance?.available === false) continue;
-          if (b.node_id && rejectedNodes.has(String(b.node_id))) continue;
+          if (b.node_id && rejectedSourceKeys.has(String(b.node_id))) continue;
           const rxAt = Number(b.federation_transport?.received_at);
-          const sentAt = Number(b.federation_transport?.sent_at);
+          const sentAt = Number(b.federation_transport?.request_started_at ?? b.federation_transport?.sent_at);
           const genAt = Number(b.generated_at);
           // H10: Require finite generated_at and use request/response midpoint (same clock translation as geographic fusion).
           if (!Number.isFinite(rxAt) || rxAt <= 0 || !Number.isFinite(genAt) || genAt <= 0) continue;
           const midAt = (Number.isFinite(sentAt) && sentAt > 0 && sentAt <= rxAt) ? 0.5 * (sentAt + rxAt) : rxAt;
           for (const row of b.bearings) {
             if (!row || row.calibrated !== true || row.resolved !== true) continue;
+            const rowLane = row.lane_id ?? row.illuminator ?? row.channel_id;
+            if (b.node_id && rowLane !== undefined && rowLane !== null &&
+                rejectedSourceKeys.has(`${b.node_id}:${rowLane}`)) continue;
             if (!row.receiver || !Number.isFinite(Number(row.receiver.latitude)) ||
                 !Number.isFinite(Number(row.receiver.longitude)) || !Number.isFinite(Number(row.receiver.altitude)) ||
                 Math.abs(Number(row.receiver.latitude)) > 90 || Math.abs(Number(row.receiver.longitude)) > 180) continue;
@@ -1012,8 +1016,14 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           const flags = fsMod.constants.O_CREAT | fsMod.constants.O_EXCL | fsMod.constants.O_WRONLY |
             (fsMod.constants.O_NOFOLLOW || 0);
           const fd = fsMod.openSync(tmpPath, flags, 0o640);
+          // M9: Enforce both row cap and byte cap (<200 KiB) so payload never exceeds native 256 KiB reader ceiling.
+          let payload = JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings});
+          while (Buffer.byteLength(payload, 'utf8') > 200000 && freshBearings.length > 0) {
+            freshBearings.pop();
+            payload = JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings});
+          }
           try {
-            fsMod.writeFileSync(fd, JSON.stringify({schema_version: 1, timestamp_ms: nowMs, bearings: freshBearings}));
+            fsMod.writeFileSync(fd, payload);
           } finally {
             fsMod.closeSync(fd);
           }
@@ -1049,9 +1059,13 @@ function installNodeFederation(app, filename = defaultRegistryPath(),
           adsbValidationInFlight = true;
           const snapGen = generation, snapGeo = fedGeo;
           let timer = null;
+          const cpiMs = Number.isFinite(config?.process?.data?.cpi) ? Math.max(1, config.process.data.cpi * 1000) : 500;
+          const lagCpis = Number.isInteger(config?.truth?.adsb?.association_lag_cpis) ?
+            Math.max(0, Math.min(8, config.truth.adsb.association_lag_cpis)) : 0;
+          const adsbTimeoutMs = Math.max(1200, lagCpis * cpiMs + 750);
           Promise.race([
             Promise.resolve(getAdsbSnapshot(snapGeo.validation_timestamp ?? snapGeo.timestamp)),
-            new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); timer.unref?.(); }),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), adsbTimeoutMs); timer.unref?.(); }),
           ]).then(truth => {
             if (stopped || snapGen !== registryGeneration || !truth) return;
             const adsbVal = validateFusionAgainstAdsb(snapGeo, truth);

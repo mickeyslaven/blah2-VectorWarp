@@ -31013,6 +31013,250 @@
           224777
         ]
       }
+    },
+    {
+      "owner": "multichannel-geolocation-and-mcc-cueing",
+      "purpose": "Close all 8 remaining Astra verification P0/P1 findings (C1 fold recovery & weak-subset Doppler guard, H4 transmitter-plane altitude profile, H8 newest-RF-preserving subsampling, H9 per-lane rejection, H10 request_started_at midpoint, H11 historical bearing claim revalidation, H12 co-located local bearing lane-ID qualification, H15 dynamic ADS-B validation timeout & scoring-qualified fused route) plus C3/H17/M6/M9 cleanups and permanent regressions.",
+      "rejected_reuse": "Updated the exact fusion, federation, ADS-B, and native cueing code paths in place.",
+      "cleanup_plan": "Retain permanent regressions and split multi-illuminator-track-fusion.js in a dedicated refactor PR.",
+      "changes": {
+        "lines:api": [
+          41678,
+          41786
+        ],
+        "lines:src": [
+          106098,
+          106147
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          134953,
+          135010
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          213920,
+          219207
+        ],
+        "oversized_bytes:api/server.js": [
+          163517,
+          163824
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          272809,
+          272858
+        ],
+        "oversized_bytes:src/process/integration/MultiChannelCoherentCombiner.h": [
+          545748,
+          548155
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          331234,
+          331521
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2151,
+          2152
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          3528,
+          3616
+        ],
+        "oversized_lines:api/node-federation.js": [
+          1514,
+          1528
+        ],
+        "oversized_lines:api/server.js": [
+          2905,
+          2909
+        ],
+        "oversized_lines:src/process/integration/MultiChannelCoherentCombiner.h": [
+          12310,
+          12355
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6178,
+          6182
+        ],
+        "context_characters:build-integration/contracts": [
+          2499153,
+          2499489
+        ],
+        "context_characters:build-release/contracts": [
+          502161,
+          502468
+        ],
+        "context_characters:configuration-policy": [
+          285431,
+          285488
+        ],
+        "context_characters:configuration-policy/contracts": [
+          161271,
+          161361
+        ],
+        "context_characters:evidence-api": [
+          403446,
+          403457
+        ],
+        "context_characters:geolocation-api": [
+          437995,
+          443372
+        ],
+        "context_characters:geolocation-api/contracts": [
+          96616,
+          96650
+        ],
+        "context_characters:installation/contracts": [
+          301241,
+          301605
+        ],
+        "context_characters:native-integration": [
+          1620126,
+          1622533
+        ],
+        "context_characters:native-pipeline": [
+          440261,
+          440548
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1178367,
+          1180774
+        ],
+        "context_characters:native-runtime": [
+          272809,
+          272858
+        ],
+        "context_characters:operational-tools/contracts": [
+          1228350,
+          1228657
+        ],
+        "context_characters:production": [
+          12687729,
+          12697416
+        ],
+        "context_characters:runtime-api": [
+          866641,
+          868140
+        ],
+        "context_characters:runtime-api/contracts": [
+          1303647,
+          1309092
+        ],
+        "context_lines:build-integration/contracts": [
+          50647,
+          50651
+        ],
+        "context_lines:build-release/contracts": [
+          10256,
+          10260
+        ],
+        "context_lines:configuration-policy": [
+          4072,
+          4073
+        ],
+        "context_lines:configuration-policy/contracts": [
+          2799,
+          2800
+        ],
+        "context_lines:geolocation-api": [
+          7555,
+          7644
+        ],
+        "context_lines:installation/contracts": [
+          5078,
+          5083
+        ],
+        "context_lines:native-integration": [
+          31750,
+          31795
+        ],
+        "context_lines:native-pipeline": [
+          8367,
+          8371
+        ],
+        "context_lines:native-pipeline/contracts": [
+          24411,
+          24456
+        ],
+        "context_lines:operational-tools/contracts": [
+          22351,
+          22355
+        ],
+        "context_lines:production": [
+          242253,
+          242410
+        ],
+        "context_lines:runtime-api": [
+          16221,
+          16239
+        ],
+        "context_lines:runtime-api/contracts": [
+          23129,
+          23219
+        ],
+        "context_tokens:build-integration/contracts": [
+          608833,
+          608917
+        ],
+        "context_tokens:build-release/contracts": [
+          119769,
+          119864
+        ],
+        "context_tokens:configuration-policy": [
+          68224,
+          68236
+        ],
+        "context_tokens:configuration-policy/contracts": [
+          40449,
+          40474
+        ],
+        "context_tokens:evidence-api": [
+          92682,
+          92684
+        ],
+        "context_tokens:geolocation-api": [
+          111092,
+          112574
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          23756,
+          23763
+        ],
+        "context_tokens:installation/contracts": [
+          70311,
+          70418
+        ],
+        "context_tokens:native-integration": [
+          409288,
+          409765
+        ],
+        "context_tokens:native-pipeline": [
+          88586,
+          88653
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          291126,
+          291603
+        ],
+        "context_tokens:native-runtime": [
+          53874,
+          53891
+        ],
+        "context_tokens:operational-tools/contracts": [
+          292843,
+          292938
+        ],
+        "context_tokens:production": [
+          3179931,
+          3182350
+        ],
+        "context_tokens:runtime-api": [
+          208270,
+          208632
+        ],
+        "context_tokens:runtime-api/contracts": [
+          312347,
+          313843
+        ]
+      }
     }
   ]
 }

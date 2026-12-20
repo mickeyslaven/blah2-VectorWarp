@@ -572,7 +572,7 @@ class MultiFrameBranchResolver {
       if (ageS < 0 || ageS > this.maximumCoastSeconds) this.tracks.delete(id);
     }
 
-    const candidates = hypotheses.filter(h => isBranchOnlyCandidate(h, {maxHorizSigKm, maxHorizDisplaySigKm, maxVertSigKm, maxCondition, maxReceiverRangeKm}));
+    const candidates = hypotheses.filter(h => !h?.disjoint_subset_competitor && isBranchOnlyCandidate(h, {maxHorizSigKm, maxHorizDisplaySigKm, maxVertSigKm, maxCondition, maxReceiverRangeKm}));
     const candsByKey = new Map();
     for (const h of candidates) {
       const hk = contributorKeys(h);

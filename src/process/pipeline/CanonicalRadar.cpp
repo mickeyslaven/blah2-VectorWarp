@@ -5650,6 +5650,10 @@ std::vector<RadarFrame> RadarBank::finalizeCompletedProducts(
               bo.sourceSiteIndex = int(gi);
               if (row.HasMember("id") && row["id"].IsString()) bo.trackId = row["id"].GetString();
               else if (row.HasMember("track_id") && row["track_id"].IsString()) bo.trackId = row["track_id"].GetString();
+              // H12: Match lane-qualified co-located RF track IDs when multiple lanes share a tower group.
+              if (!bo.trackId.empty() && coLocatedCombiners_[gi].laneIndices.size() > 1u) {
+                bo.trackId = laneCtx.definition.id + ":" + bo.trackId;
+              }
               bo.acquisitionKey = "local:" + laneCtx.definition.id + ":" + bo.trackId + ":" + std::to_string(frameTsMs);
               bearingObs.push_back(std::move(bo));
             }

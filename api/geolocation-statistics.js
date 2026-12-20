@@ -247,7 +247,7 @@ class GeolocationStatistics {
           this.liveTracks.set(key, live);
           while (this.liveTracks.size > 256) {
             const oldestKey = this.liveTracks.keys().next().value;
-            this._finalizeTrack(b, this.liveTracks.get(oldestKey));
+            this._finalizeTrack(b, this.liveTracks.get(oldestKey), oldestKey);
             this.liveTracks.delete(oldestKey);
           }
         } else {

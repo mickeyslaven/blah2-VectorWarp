@@ -10100,3 +10100,109 @@ TEST_CASE("ConfirmedMultisiteCueTracker H8/M3: bearing preservation across 33-sa
   }
   REQUIRE(!slowTma.confirmedTracks().empty());
 }
+
+TEST_CASE("H8/H11: 16-bearing RF continuation never freezes and shared first bearing cannot confirm two disjoint pairs", "[coherent][multisite][cueing][h8][h11]")
+{
+  using CueTracker = blah2::integration::ConfirmedMultisiteCueTracker;
+  const std::array<double, 3> tx0 = {10.0, 0.0, 0.2};
+  const std::array<double, 3> tx1 = {0.0, 12.0, 0.2};
+  const std::array<double, 3> tx2 = {-11.0, 2.0, 0.2};
+  auto makeObs = [](int siteIdx, const std::array<double, 3>& tx, const std::array<double, 3>& p,
+                    const std::array<double, 3>& v, const std::string& id) {
+    const double rRx = std::sqrt(p[0]*p[0] + p[1]*p[1] + p[2]*p[2]);
+    const double dx = p[0]-tx[0], dy = p[1]-tx[1], dz = p[2]-tx[2];
+    const double rTx = std::sqrt(dx*dx + dy*dy + dz*dz);
+    const double base = std::sqrt(tx[0]*tx[0] + tx[1]*tx[1] + tx[2]*tx[2]);
+    const double ex = rRx + rTx - base;
+    const double rr = (p[0]/rRx + dx/rTx)*v[0] + (p[1]/rRx + dy/rTx)*v[1] + (p[2]/rRx + dz/rTx)*v[2];
+    return CueTracker::SiteTrackObs{siteIdx, tx, ex, rr, 0.0, id};
+  };
+
+  // H8: 16 consecutive bearings at 150ms CPI followed by 9 RF-only CPIs must advance state cleanly (no freeze!)
+  {
+    CueTracker::Config cfg{};
+    cfg.enableTwoTowerBearingCue = true;
+    cfg.enableTwoTowerTmaCue = false;
+    cfg.confirmationCpis = 3;
+    CueTracker tracker; tracker.config = cfg;
+    const double dt = 0.15;
+    const std::array<double, 3> p0 = {-20.0, 6.0, 3.0};
+    const std::array<double, 3> vel = {0.20, 0.05, 0.0};
+    std::vector<CueTracker::Track3D> lastTracks;
+    for (int k = 0; k < 25; ++k) {
+      const double t = double(k) * dt;
+      const std::array<double, 3> p = {p0[0] + vel[0]*t, p0[1] + vel[1]*t, p0[2] + vel[2]*t};
+      std::vector<CueTracker::SiteTrackObs> obs = {
+        makeObs(0, tx0, p, vel, "T0"),
+        makeObs(1, tx1, p, vel, "T1")
+      };
+      std::vector<CueTracker::BearingObs> brgs;
+      if (k < 16) {
+        const double azDeg = std::fmod(std::atan2(p[0], p[1]) * 180.0 / MultiChannelCoherentCombiner::kPi + 360.0, 360.0);
+        CueTracker::BearingObs b{};
+        b.bearingDegTrue = azDeg;
+        b.sigmaDeg = 1.5;
+        b.ageSec = 0.0;
+        b.rxEnuKm = {0.0, 0.0, 0.0};
+        b.acquisitionKey = "h8-b-" + std::to_string(k);
+        brgs.push_back(b);
+      }
+      tracker.update(uint64_t(k + 1), dt, obs, brgs); lastTracks = tracker.confirmedTracks();
+    }
+    REQUIRE(lastTracks.size() == 1u);
+    const double truthEast = p0[0] + vel[0] * 24.0 * dt; // -19.28 km
+    CHECK(lastTracks[0].coasted == 0u);
+    CHECK(std::abs(lastTracks[0].posEnuKm[0] - truthEast) < 0.25);
+  }
+
+  // H11: Two disjoint RF pairs share the first bearing acquisition; at most 1 pair may confirm using it!
+  {
+    CueTracker::Config cfg{};
+    cfg.enableTwoTowerBearingCue = true;
+    cfg.enableTwoTowerTmaCue = false;
+    cfg.confirmationCpis = 2;
+    CueTracker tracker; tracker.config = cfg;
+    const double dt = 0.5;
+    const std::array<double, 3> pA0 = {-15.0, 10.0, 3.0}, vA = {0.15, 0.0, 0.0};
+    // Put pair B along the exact same initial azimuth ray from RX so bearing 0 matches BOTH pair A and pair B!
+    const std::array<double, 3> pB0 = {-15.0, 10.0, 3.0}, vB = {0.15, 0.0, 0.0};
+    std::vector<CueTracker::Track3D> confirmed;
+    for (int k = 0; k < 3; ++k) {
+      const double t = double(k) * dt;
+      const std::array<double, 3> pA = {pA0[0] + vA[0]*t, pA0[1] + vA[1]*t, pA0[2]};
+      const std::array<double, 3> pB = {pB0[0] + vB[0]*t, pB0[1] + vB[1]*t, pB0[2]};
+      std::vector<CueTracker::SiteTrackObs> obs = {
+        makeObs(0, tx0, pA, vA, "A0"),
+        makeObs(1, tx1, pA, vA, "A1"),
+        makeObs(0, tx0, pB, vB, "B0"),
+        makeObs(2, tx2, pB, vB, "B2")
+      };
+      const double azDeg = std::fmod(std::atan2(pA[0], pA[1]) * 180.0 / MultiChannelCoherentCombiner::kPi + 360.0, 360.0);
+      std::vector<CueTracker::BearingObs> brgs;
+      if (k == 0) {
+        CueTracker::BearingObs b{};
+        b.bearingDegTrue = azDeg; b.sigmaDeg = 1.5; b.ageSec = 0.0;
+        b.acquisitionKey = "shared-acq-0";
+        brgs.push_back(b);
+      } else if (k == 1) {
+        // Pair A gets a second bearing at k=1 and confirms, claiming shared-acq-0!
+        CueTracker::BearingObs b{};
+        b.bearingDegTrue = azDeg; b.sigmaDeg = 1.5; b.ageSec = 0.0;
+        b.sourceSiteIndex = 1; b.trackId = "A1";
+        b.acquisitionKey = "pairA-acq-1";
+        brgs.push_back(b);
+      } else if (k == 2) {
+        // Pair B gets its own second bearing at k=2, but shared-acq-0 is already claimed by Pair A -> Pair B has only 1 unclaimed bearing!
+        CueTracker::BearingObs b{};
+        b.bearingDegTrue = azDeg; b.sigmaDeg = 1.5; b.ageSec = 0.0;
+        b.sourceSiteIndex = 2; b.trackId = "B2";
+        b.acquisitionKey = "pairB-acq-2";
+        brgs.push_back(b);
+      }
+      tracker.update(uint64_t(k + 1), dt, obs, brgs); confirmed = tracker.confirmedTracks();
+    }
+    int bearingTracks = 0;
+    for (const auto& tr : confirmed) if (tr.source == CueTracker::CueSource::TwoTowerBearing) ++bearingTracks;
+    CHECK(bearingTracks == 1);
+  }
+}

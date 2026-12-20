@@ -1603,3 +1603,78 @@ test('Astra v0.1.61 audit regressions: C1 mixed-aircraft, C2 +278Hz Doppler, C3 
     assert.equal(validateConfig(baseCfg).valid, false, 'M10: outer whitespace must be rejected to match C++');
   }
 });
+
+test("Astra v0.1.61 verify regressions: C1 40-perturbation sweep, H4 -5m/-20m valley, C3 reset(), H17 evidence-statistics", () => {
+  const {validateConfig} = require("./config-manager");
+  const cfg4 = {
+    location: {rx: RX}, capture: {fs: 6.144e6},
+    process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: FOUR_TX}},
+  };
+  // C1: TX2 +10m and full 40-perturbation (+/-10..50m across all 4 sites) mixed-aircraft sweep -> 0 false tracks
+  {
+    const pA0 = [6.467054, -4.223518, 0.249979], vA = [0.014974, 0.025357, 0];
+    const pB0 = [3.926734, 0.617758, 0.206543], vB = [0.056970, 0.014714, 0];
+    let totalFalse = 0;
+    for (let siteIdx = 0; siteIdx < 4; siteIdx += 1) {
+      for (const deltaKm of [-0.05, -0.04, -0.03, -0.02, -0.01, 0.01, 0.02, 0.03, 0.04, 0.05]) {
+        const fuser = new MultiIlluminatorTrackFuser(cfg4);
+        for (let k = 0; k < 6; k += 1) {
+          const t = k * 0.5, ts = 9100000 + k * 500;
+          const pA = pA0.map((x, i) => x + vA[i] * t), pB = pB0.map((x, i) => x + vB[i] * t);
+          const res = fuser.update(FOUR_TX.map((d, idx) => {
+            const o = idx === 0 ? obsAt(d.transmitter, pB, vB) : obsAt(d.transmitter, pA, vA);
+            if (idx === siteIdx) o.excessKm += deltaKm;
+            return mkFrame(d, k, ts, [{id: idx === 0 ? "B0" : `A${idx}`, ...o}], true);
+          }), ts);
+          totalFalse += (res.tracks || []).filter(tr => tr.state === "FUSED_ACTIVE" || tr.state === "FUSED_HORIZONTAL_ACTIVE").length;
+        }
+      }
+    }
+    assert.equal(totalFalse, 0, `C1 40-perturbation sweep must confirm 0 false tracks (got ${totalFalse})`);
+  }
+  // H4: TX3 -5m (-0.087889) and -20m (-0.102889) altitude valley must still downgrade cleanly to honest 2D
+  for (const tx3Err of [-0.087889, -0.102889]) {
+    const fuser = new MultiIlluminatorTrackFuser(cfg4);
+    const p0 = [-5.20173, 4.523155, 0.64779], v = [0.024252, -0.035926, 0];
+    const errs = [0.097055, 0.097312, tx3Err, 0.078042];
+    let bad3d = 0, honest2d = 0;
+    for (let k = 0; k < 6; k += 1) {
+      const t = k * 0.5, ts = 9200000 + k * 500;
+      const p = p0.map((x, i) => x + v[i] * t);
+      const res = fuser.update(FOUR_TX.map((d, idx) => {
+        const o = obsAt(d.transmitter, p, v);
+        o.excessKm += errs[idx];
+        return mkFrame(d, k, ts, [{id: `P${idx}`, ...o}], true);
+      }), ts);
+      for (const tr of (res.tracks || [])) {
+        if (tr.state === "FUSED_ACTIVE" && tr.altitude !== null && Math.abs(tr.altitude - 1001) > 1500) bad3d += 1;
+        if (tr.state === "FUSED_HORIZONTAL_ACTIVE") honest2d += 1;
+      }
+    }
+    assert.equal(bad3d, 0, `H4 (tx3Err=${tx3Err}) must publish 0 wrong 3D altitudes (got ${bad3d})`);
+    assert.ok(honest2d >= 1, `H4 (tx3Err=${tx3Err}) must downgrade cleanly to honest 2D`);
+  }
+  // C3: explicit reset() clears maxObservedCohortSites so reduced 3-site topology can confirm
+  {
+    const fuser = new MultiIlluminatorTrackFuser(cfg4);
+    const p0 = [0, 10, 4 - RX.altitude / 1000], v = [0.1, 0, 0];
+    fuser.update(FOUR_TX.map((d, idx) => mkFrame(d, 0, 9300000, [{id: `R${idx}`, ...obsAt(d.transmitter, p0, v)}], true)), 9300000);
+    assert.ok(fuser.maxObservedCohortSites >= 4);
+    fuser.updateConfig({
+      location: {rx: RX}, capture: {fs: 6.144e6},
+      process: {data: {cpi: 0.5}, tracker: {initiate: {M: 3, N: 6}, delete: 3}, multi_illuminator: {enabled: true, illuminators: FOUR_TX.slice(0, 3)}},
+    });
+    assert.equal(fuser.maxObservedCohortSites, 0, "C3: updateConfig/reset must clear maxObservedCohortSites");
+  }
+  // H17: evidence-statistics-*.json must be rejected as external_bearing_cue_file
+  {
+    const cfgEv = {
+      capture: {fs: 6.144e6, fc: 548e6, device: {type: "Usrp"}},
+      location: {rx: RX, tx: FOUR_TX[0].transmitter},
+      process: {data: {cpi: 0.5}, multi_illuminator: {enabled: true, illuminators: FOUR_TX, multi_channel_coherent: {
+        external_bearing_cue_file: "/var/lib/vectorwarp/recordings/evidence-statistics-fm-90.5-exact.json",
+      }}},
+    };
+    assert.equal(validateConfig(cfgEv).valid, false, "H17: evidence-statistics-*.json must be rejected");
+  }
+});

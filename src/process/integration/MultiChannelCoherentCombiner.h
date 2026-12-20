@@ -11092,6 +11092,7 @@ private:
     std::string id1;
     std::vector<TwoTowerSample> samples;
     std::vector<std::string> seenBearingAcqKeys;
+    std::vector<std::string> ownedBearingAcqKeys;
     std::string lastBearingTrackId;
     uint32_t pairCoasted = 0;   // missed 2-tower observation CPIs
     uint32_t solveCoasted = 0;  // consecutive CPIs since last successful state update (H3)
@@ -11452,21 +11453,38 @@ private:
     } else {
       std::vector<std::size_t> picked;
       picked.reserve(16u);
+      const std::size_t nRaw = rawSamples.size();
+      auto addIdx = [&](std::size_t idx) {
+        if (picked.size() < 16u && std::find(picked.begin(), picked.end(), idx) == picked.end()) {
+          picked.push_back(idx);
+        }
+      };
+      // H8: Always retain the newest RF observations (so fit epoch tEnd never freezes behind incoming RF),
+      // plus earliest sample for time baseline, while reserving up to 8 slots for evenly-spaced bearings.
+      addIdx(nRaw - 1u);
+      addIdx(0u);
       if (useBearings) {
         std::vector<std::size_t> bIdx;
-        for (std::size_t i = 0; i < rawSamples.size(); ++i) {
+        for (std::size_t i = 0; i < nRaw; ++i) {
           if (rawSamples[i].hasBearing) bIdx.push_back(i);
         }
-        if (bIdx.size() <= 16u) {
-          picked = bIdx;
-        } else {
-          for (std::size_t i = 0; i < 16u; ++i) picked.push_back(bIdx[(i * (bIdx.size() - 1u)) / 15u]);
+        const std::size_t maxBearingSlots = std::min<std::size_t>(8u, bIdx.size());
+        if (maxBearingSlots > 0u) {
+          if (bIdx.size() <= maxBearingSlots) {
+            for (std::size_t idx : bIdx) addIdx(idx);
+          } else {
+            for (std::size_t i = 0; i < maxBearingSlots; ++i) {
+              addIdx(bIdx[(i * (bIdx.size() - 1u)) / (maxBearingSlots - 1u)]);
+            }
+          }
         }
       }
-      const std::size_t nRaw = rawSamples.size();
+      // Fill remaining slots with newest RF samples first, then uniform span samples.
+      for (std::size_t k = 1u; k < nRaw && picked.size() < 12u; ++k) {
+        addIdx(nRaw - 1u - k);
+      }
       for (std::size_t i = 0; i < 16u && picked.size() < 16u; ++i) {
-        const std::size_t idx = (i * (nRaw - 1u)) / 15u;
-        if (std::find(picked.begin(), picked.end(), idx) == picked.end()) picked.push_back(idx);
+        addIdx((i * (nRaw - 1u)) / 15u);
       }
       std::sort(picked.begin(), picked.end());
       samples.reserve(picked.size());
@@ -12157,14 +12175,35 @@ private:
                 [](const BatchFitResult& a, const BatchFitResult& b) { return a.chi2 < b.chi2; });
             }
 
-            // Step 2: Evaluate 2-tower + KrakenSDR bearing fit when >= confirmationCpis DISTINCT bearings exist
+            // Step 2: Evaluate 2-tower + KrakenSDR bearing fit when >= confirmationCpis DISTINCT UNCLAIMED bearings exist
+            // H11: Strip any historical bearing acquisition subsequently claimed by another confirmed pair.
+            auto isClaimedByOther = [&](const std::string& acqKey) -> bool {
+              if (acqKey.empty()) return false;
+              const bool globalClaimed = std::find(claimedBearingAcqKeys_.begin(), claimedBearingAcqKeys_.end(), acqKey) !=
+                claimedBearingAcqKeys_.end();
+              if (!globalClaimed) return false;
+              return std::find(pt.ownedBearingAcqKeys.begin(), pt.ownedBearingAcqKeys.end(), acqKey) ==
+                pt.ownedBearingAcqKeys.end();
+            };
+            std::vector<TwoTowerSample> bearingSamples;
             uint32_t bearingHits = 0u;
-            for (const auto& sItem : pt.samples) if (sItem.hasBearing) ++bearingHits;
+            if (config.enableTwoTowerBearingCue) {
+              bearingSamples.reserve(pt.samples.size());
+              for (const auto& sItem : pt.samples) {
+                TwoTowerSample copy = sItem;
+                if (copy.hasBearing && isClaimedByOther(copy.bearingAcqKey)) {
+                  copy.hasBearing = false;
+                  copy.bearingAcqKey.clear();
+                }
+                if (copy.hasBearing) ++bearingHits;
+                bearingSamples.push_back(std::move(copy));
+              }
+            }
             BatchFitResult bestBearingFit{};
             if (config.enableTwoTowerBearingCue && bearingHits >= config.confirmationCpis &&
-                pt.samples.size() >= config.confirmationCpis) {
+                bearingSamples.size() >= config.confirmationCpis) {
               std::vector<std::array<double, 3>> bSeeds;
-              if (matchedUniqueBearing) bSeeds.push_back(bearingSeedPos);
+              if (matchedUniqueBearing && !isClaimedByOther(smp.bearingAcqKey)) bSeeds.push_back(bearingSeedPos);
               // C1: Always include existing TMA branch states among bearing-fit initializations!
               for (const auto& tb : tmaBranches) bSeeds.push_back(tb.pos);
               if (pt.hasTrack && pt.track.confirmed) {
@@ -12176,7 +12215,7 @@ private:
                 const auto vInit = (pt.hasTrack && dist3(bs, pt.track.posEnuKm) <= 3.0)
                   ? pt.track.velEnuKmS
                   : initialVelocity2Tower(bs, o0->txEnuKm, o0->rangeRateKmS, o1->txEnuKm, o1->rangeRateKmS);
-                const auto fit = fitTwoTowerWindow6D(pt.samples, bs, vInit, true);
+                const auto fit = fitTwoTowerWindow6D(bearingSamples, bs, vInit, true);
                 if (!fit.valid || (fit.chi2 / double(fit.dof)) > 9.0) continue;
                 if (!bestBearingFit.valid || fit.objective < bestBearingFit.objective) {
                   bestBearingFit = fit;
@@ -12244,13 +12283,19 @@ private:
               pt.hasTrack = true;
               pt.hasAltTrack = false;
               stateUpdated = true;
-              // H11: Commit bearing acquisition keys globally ONLY after a pair actually confirms a TwoTowerBearing fit!
-              for (const auto& sItem : pt.samples) {
-                if (sItem.hasBearing && !sItem.bearingAcqKey.empty() &&
-                    std::find(claimedBearingAcqKeys_.begin(), claimedBearingAcqKeys_.end(), sItem.bearingAcqKey) ==
-                      claimedBearingAcqKeys_.end()) {
-                  claimedBearingAcqKeys_.push_back(sItem.bearingAcqKey);
-                  if (claimedBearingAcqKeys_.size() > 512u) claimedBearingAcqKeys_.erase(claimedBearingAcqKeys_.begin());
+              // H11: Commit bearing acquisition keys globally & to this pair ONLY after it confirms a TwoTowerBearing fit!
+              for (const auto& sItem : bearingSamples) {
+                if (sItem.hasBearing && !sItem.bearingAcqKey.empty()) {
+                  if (std::find(pt.ownedBearingAcqKeys.begin(), pt.ownedBearingAcqKeys.end(), sItem.bearingAcqKey) ==
+                        pt.ownedBearingAcqKeys.end()) {
+                    pt.ownedBearingAcqKeys.push_back(sItem.bearingAcqKey);
+                    if (pt.ownedBearingAcqKeys.size() > 64u) pt.ownedBearingAcqKeys.erase(pt.ownedBearingAcqKeys.begin());
+                  }
+                  if (std::find(claimedBearingAcqKeys_.begin(), claimedBearingAcqKeys_.end(), sItem.bearingAcqKey) ==
+                        claimedBearingAcqKeys_.end()) {
+                    claimedBearingAcqKeys_.push_back(sItem.bearingAcqKey);
+                    if (claimedBearingAcqKeys_.size() > 512u) claimedBearingAcqKeys_.erase(claimedBearingAcqKeys_.begin());
+                  }
                 }
               }
             }

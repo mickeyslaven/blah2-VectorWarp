@@ -2407,7 +2407,7 @@ try
             bf.size() < 6 || bf.compare(bf.size() - 5, 5, ".json") != 0 ||
             baseName == "nodes.json" || baseName == "config.json" ||
             baseName == "geolocation-statistics.json" || baseName == "federated-geolocation-statistics.json" ||
-            baseName == "health-watchdog.json")
+            baseName == "health-watchdog.json" || baseName.rfind("evidence-statistics", 0) == 0)
           throw std::invalid_argument(
             "process.multi_illuminator.multi_channel_coherent.external_bearing_cue_file must be an absolute .json path under /tmp/, /var/tmp/, /run/, or /var/lib/vectorwarp/recordings/");
       }

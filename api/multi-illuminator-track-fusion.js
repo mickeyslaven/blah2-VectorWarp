@@ -149,14 +149,50 @@ function solveTriple3x4(t0, s0, rhs0, t1, s1, rhs1, t2, s2, rhs2, m0, m1, m2) {
     if (Math.abs(aa) < 1e-12) return [];
     const t = -bb / (2 * aa);
     const vx = ax * t + bx, vy = ay * t + by, vz = az * t + bz, vr = ar * t + br;
-    if (!finite(vx) || !finite(vy) || !finite(vz) || !(vr > 0)) return [];
-    if (vr > s0 + 2.0 || vr > s1 + 2.0 || vr > s2 + 2.0) return [];
-    const v3 = [vx, vy, vz];
-    const r0 = Math.abs(excessPath3d(v3, t0) - m0.excessKm) / Math.max(1e-6, m0.sigmaKm || .05);
-    const r1 = Math.abs(excessPath3d(v3, t1) - m1.excessKm) / Math.max(1e-6, m1.sigmaKm || .05);
-    const r2 = Math.abs(excessPath3d(v3, t2) - m2.excessKm) / Math.max(1e-6, m2.sigmaKm || .05);
+    if (!finite(vx) || !finite(vy) || !finite(vz)) return [];
+    let v3 = [vx, vy, vz];
+    const sig0 = Math.max(1e-6, m0.sigmaKm || .05), sig1 = Math.max(1e-6, m1.sigmaKm || .05), sig2 = Math.max(1e-6, m2.sigmaKm || .05);
+    let vrOk = vr > 0 && vr <= s0 + 2.0 && vr <= s1 + 2.0 && vr <= s2 + 2.0;
+    let r0 = vrOk ? Math.abs(excessPath3d(v3, t0) - m0.excessKm) / sig0 : Infinity;
+    let r1 = vrOk ? Math.abs(excessPath3d(v3, t1) - m1.excessKm) / sig1 : Infinity;
+    let r2 = vrOk ? Math.abs(excessPath3d(v3, t2) - m2.excessKm) / sig2 : Infinity;
+    if (!vrOk || Math.max(r0, r1, r2) > 12) {
+      // C1 fold recovery: algebraic vertex t=-bb/(2*aa) slides along shallow fold tangent under 10-50m noise.
+      // Run damped 2D fixed-altitude Gauss-Newton near the fold to recover genuine <3-sigma low-altitude 3-site aircraft.
+      const vNorm = Math.hypot(vx, vy);
+      let x = vNorm <= 150 ? vx : (t0[0] + t1[0] + t2[0]) / 3;
+      let y = vNorm <= 150 ? vy : (t0[1] + t1[1] + t2[1]) / 3;
+      const z = Math.max(0.05, Math.min(2.0, finite(vz) ? Math.abs(vz) : 0.25));
+      const txs = [t0, t1, t2], exs = [m0.excessKm, m1.excessKm, m2.excessKm], sigs = [sig0, sig1, sig2];
+      for (let it = 0; it < 10; it += 1) {
+        let h00 = 1e-3, h01 = 0, h11 = 1e-3, g0 = 0, g1 = 0;
+        const pt = [x, y, z], rR = Math.hypot(x, y, z);
+        if (!(rR > 1e-6)) break;
+        for (let k = 0; k < 3; k += 1) {
+          const tx = txs[k], dx = x - tx[0], dy = y - tx[1], dz = z - tx[2], rT = Math.hypot(dx, dy, dz);
+          if (!(rT > 1e-6)) continue;
+          const res = (excessPath3d(pt, tx) - exs[k]) / sigs[k];
+          const j0 = (x / rR + dx / rT) / sigs[k], j1 = (y / rR + dy / rT) / sigs[k];
+          h00 += j0 * j0; h01 += j0 * j1; h11 += j1 * j1; g0 += j0 * res; g1 += j1 * res;
+        }
+        const det = h00 * h11 - h01 * h01;
+        if (!(det > 1e-12)) break;
+        const sx = (h11 * g0 - h01 * g1) / det, sy = (-h01 * g0 + h00 * g1) / det;
+        const step = Math.hypot(sx, sy);
+        const scale = step > 20 ? 20 / step : 1;
+        x -= sx * scale; y -= sy * scale;
+        if (step < 1e-4) break;
+      }
+      const cand = [x, y, z];
+      const cr0 = Math.abs(excessPath3d(cand, t0) - m0.excessKm) / sig0;
+      const cr1 = Math.abs(excessPath3d(cand, t1) - m1.excessKm) / sig1;
+      const cr2 = Math.abs(excessPath3d(cand, t2) - m2.excessKm) / sig2;
+      if (Math.max(cr0, cr1, cr2) <= 3.0) {
+        v3 = cand; r0 = cr0; r1 = cr1; r2 = cr2;
+      }
+    }
     if (!(Math.max(r0, r1, r2) <= 12)) return [];
-    return vz <= .5 ? [v3, [vx, vy, Math.max(2.0, Math.abs(vz))]] : [v3];
+    return v3[2] <= .5 ? [v3, [v3[0], v3[1], Math.max(2.0, Math.abs(v3[2]))]] : [v3];
   }
   const out = [];
   let rA, rB, nRoots = 0;
@@ -1473,22 +1509,27 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
                       uncertainty.vertical_sigma_km <= geometry.maximumVerticalSigmaKm &&
                       uncertainty.jacobian_condition <= geometry.maximumCondition) {
                     const baseScore = info.score;
-                    const probeDzM = Math.max(2000, Math.min(3000, geometry.maximumVerticalSigmaKm * 1000 * 1.25));
-                    const probeAlts = [
-                      Math.max(geometry.minimumAltitudeM, geographic.altitude - probeDzM),
-                      Math.min(geometry.maximumAltitudeM, geographic.altitude + probeDzM),
+                    const maxVertM = geometry.maximumVerticalSigmaKm * 1000;
+                    const probeDzM = Math.max(2000, Math.min(3000, maxVertM * 1.25));
+                    const txPlaneAltM = Math.max(geometry.minimumAltitudeM, (receiver?.altitude || 0) + 150);
+                    const probeSpecs = [
+                      {altM: Math.max(geometry.minimumAltitudeM, geographic.altitude - probeDzM), thresh: 9.0, minDzKm: 1.0},
+                      {altM: Math.min(geometry.maximumAltitudeM, geographic.altitude + probeDzM), thresh: 9.0, minDzKm: 1.0},
                     ];
+                    if (geographic.altitude - txPlaneAltM >= maxVertM) {
+                      probeSpecs.push({altM: txPlaneAltM, thresh: 12.0, minDzKm: geometry.maximumVerticalSigmaKm});
+                    }
                     let worstProfileVertKm = uncertainty.vertical_sigma_km;
-                    for (const altProbe of probeAlts) {
-                      const dzKm = Math.abs(altProbe - geographic.altitude) / 1000;
-                      if (!(dzKm >= 1.0)) continue;
-                      const prof = solveAtFixedAltitude(point, receiver, selected, altProbe);
+                    for (const spec of probeSpecs) {
+                      const dzKm = Math.abs(spec.altM - geographic.altitude) / 1000;
+                      if (!(dzKm >= spec.minDzKm)) continue;
+                      const prof = solveAtFixedAltitude(point, receiver, selected, spec.altM);
                       if (!prof || !Number.isFinite(prof.score)) continue;
                       const dScore = Math.max(0, prof.score - baseScore);
-                      // Exact 3-sigma 1D profile-likelihood test (Delta chi2 < 9 for 1 altitude DOF):
-                      // if moving >= 2 km in altitude remains within 3 sigma of the minimum, the nonlinear
-                      // altitude basin is flat and must downgrade to honest 2D horizontal.
-                      if (dScore < 9.0) {
+                      // Exact 1D profile-likelihood test: if moving +/-2.5 km remains within 3 sigma (Delta chi2 < 9)
+                      // OR dropping all the way to the transmitter plane remains within 3.5 sigma (Delta chi2 < 12),
+                      // the nonlinear altitude valley is flat and must downgrade cleanly to honest 2D horizontal.
+                      if (dScore < spec.thresh) {
                         const impliedVertKm = Math.max(dzKm, geometry.maximumVerticalSigmaKm + 0.15);
                         if (impliedVertKm > worstProfileVertKm) worstProfileVertKm = impliedVertKm;
                       }
@@ -1845,7 +1886,9 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
         // Conversely, if its triple DOES have an exact root at item (genuine 4-site target whose 3-site
         // subset merely has a stray 2nd algebraic root), apply the normal horizontal-profile dismissal.
         const dHoriz = Math.hypot(other.local_east_km - item.local_east_km, other.local_north_km - item.local_north_km);
-        if (dHoriz <= geometry.maximumHorizontalSigmaKm) return false;
+        const sameSpotKm = Math.min(geometry.maximumHorizontalSigmaKm,
+          Math.max(0.5, 4 * (item.uncertainty?.horizontal_sigma_km || 0.15)));
+        if (dHoriz <= sameSpotKm) return false;
         if (other.physically_admissible && other.support === 3 && other._selected && other._selected.length >= 3) {
           if (other._tripleRoots === undefined) {
             const seenT = new Set(), tri = [];
@@ -1859,10 +1902,12 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
             other._tripleRoots = tri.length === 3 ? tripleRoots(tri) : [];
           }
           if (other._tripleRoots.length && !other._tripleRoots.some(r =>
-              Math.hypot(r[0] - item.local_east_km, r[1] - item.local_north_km) <= geometry.maximumHorizontalSigmaKm)) {
+              Math.hypot(r[0] - item.local_east_km, r[1] - item.local_north_km) <= sameSpotKm)) {
+            item.disjoint_subset_competitor = true;
             return true;
           }
         }
+        if (dHoriz <= geometry.maximumHorizontalSigmaKm) return false;
         if (other.uncertainty.horizontal_sigma_km > geometry.maximumHorizontalSigmaKm) return false;
         if (other._horizProfileOk === undefined) {
           other._horizProfileOk = profileHorizontalEnvelope(
@@ -1877,12 +1922,47 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
     item.branch_count = 1 + competing.length;
     if (competing.length) item.diagnostic_reasons.push('mutually-exclusive-contributor-branches');
     if (truncated) item.diagnostic_reasons.push('incomplete-bounded-search');
+    if (item.physically_admissible && item.support === 4 && item._selected && item._selected.length >= 4 &&
+        item.doppler_kinematics?.available && (item.doppler_kinematics.residual_dof || 0) >= 1 &&
+        (item.doppler_kinematics.residual_chi2 / item.doppler_kinematics.residual_dof) > 2.5) {
+      // C1 observability-coupled Doppler check: if any 3-site leave-one-out subset has collapsed 3D observability
+      // (horizontal_sigma > maxH, meaning localization relies entirely on the 4th site being the same target)
+      // AND the 4th site exhibits >1.6-sigma Doppler disagreement (chi2/dof > 2.5), treat as ambiguous mixed branch.
+      const pt4 = [item.local_east_km, item.local_north_km, item.local_up_km];
+      const uniqRows = [];
+      const seenSt = new Set();
+      for (const row of item._selected) {
+        if (!row?.measurement || seenSt.has(row.measurement.transmitterSite)) continue;
+        seenSt.add(row.measurement.transmitterSite);
+        uniqRows.push(row);
+        if (uniqRows.length === 4) break;
+      }
+      if (uniqRows.length === 4) {
+        let hasWeakSubset = false;
+        for (let skip = 0; skip < 4; skip += 1) {
+          const sub3 = uniqRows.filter((_, idx) => idx !== skip);
+          const subInfo = information(pt4, sub3);
+          const subInv = subInfo && inverse3(subInfo.matrix);
+          const subHorizSig = subInv ? Math.sqrt(Math.max(0, subInv.matrix[0][0] + subInv.matrix[1][1])) : Infinity;
+          if (!Number.isFinite(subHorizSig) || subHorizSig > geometry.maximumHorizontalSigmaKm) {
+            hasWeakSubset = true;
+            break;
+          }
+        }
+        if (hasWeakSubset) {
+          item.disjoint_subset_competitor = true;
+          if (!item.diagnostic_reasons.includes("mutually-exclusive-contributor-branches")) {
+            item.diagnostic_reasons.push("mutually-exclusive-contributor-branches");
+          }
+        }
+      }
+    }
     item.resolved = item.diagnostic_reasons.length === 0;
     const itemRangeDof = Math.max(1, (item.support || 0) - 3);
     const itemRangeTight = (item.support || 0) < 4 || !finite(item.normalized_range_score) || (item.normalized_range_score / itemRangeDof) <= 9.0;
     const itemDopDof = Math.max(0, item.doppler_kinematics?.residual_dof || 0);
     const itemDopTight = !item.doppler_kinematics?.available || (item.doppler_kinematics.consistent !== false && (itemDopDof === 0 || (item.doppler_kinematics.residual_chi2 / itemDopDof) <= 12.0));
-    if (!item.resolved && item.physically_admissible && !truncated &&
+    if (!item.resolved && !item.disjoint_subset_competitor && item.physically_admissible && !truncated &&
         item.uncertainty.horizontal_sigma_km <= geometry.maximumHorizontalSigmaKm &&
         itemRangeTight && itemDopTight &&
         !item.diagnostic_reasons.includes('unverified-evidence-lineage') &&
@@ -1896,6 +1976,13 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
       const horizCompeting = competing.filter(other => {
         if (other.physically_admissible && other._bounded) return true;
         const dHoriz = Math.hypot(other.local_east_km - item.local_east_km, other.local_north_km - item.local_north_km);
+        const sameSpotKm = Math.min(geometry.maximumHorizontalSigmaKm,
+          Math.max(0.5, 4 * (item.uncertainty?.horizontal_sigma_km || 0.15)));
+        if (other.physically_admissible && other.support === 3 && dHoriz > sameSpotKm &&
+            Array.isArray(other._tripleRoots) && other._tripleRoots.length &&
+            !other._tripleRoots.some(r => Math.hypot(r[0] - item.local_east_km, r[1] - item.local_north_km) <= sameSpotKm)) {
+          return true;
+        }
         const tol = Math.min(geometry.maximumHorizontalSigmaKm,
           Math.max(0.5, 3 * Math.hypot(item.uncertainty.horizontal_sigma_km, other.uncertainty.horizontal_sigma_km)));
         return dHoriz > tol;
@@ -1912,7 +1999,7 @@ function fuseTrackCohort(frames, config, requestedLimits = {}, {bearingConstrain
       }
     }
   }
-  for (const item of hypotheses) { delete item._selected; delete item._bounded; delete item._horizProfileOk; delete item._keySet; }
+  for (const item of hypotheses) { delete item._selected; delete item._bounded; delete item._horizProfileOk; delete item._tripleRoots; delete item._keySet; }
   // If multiple vertical-ridge solutions for the same contributors qualify horizontally,
   // retain horizontal_qualified only on the best-scoring highest-support representative.
   const horizClaimed = new Set();
@@ -2510,7 +2597,8 @@ class MultiIlluminatorTrackFuser {
     this.seenEpochs.clear(); this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear();
     this.recentActiveTracks.clear();
     this.lastCaptureEnd = null;
-    this.lastReceiptAt = null; this.crossFrequencySupport.reset(); this.envelopePersistence.reset();
+    this.lastReceiptAt = null; this.maxObservedCohortSites = 0;
+    this.crossFrequencySupport.reset(); this.envelopePersistence.reset();
   }
   snapshot(now = Date.now()) {
     if (!this.lastResult) return null;

@@ -762,10 +762,16 @@ const federatedGeolocationStateFile = localRadar ?
   path.join(geolocationStateDir, 'federated-geolocation-statistics.json') : geolocationStateFile;
 const localGeolocationStatistics = new GeolocationStatistics({stateFile: localRadar ? geolocationStateFile : null});
 let localAdsbValidationInFlight = false;
-const readHeldOutAdsbTruth = async ts => {
+const adsbValidationTimeoutMs = () => {
+  const cpiMs = Number.isFinite(config.process?.data?.cpi) ? Math.max(1, config.process.data.cpi * 1000) : 500;
+  const lagCpis = Number.isInteger(config.truth?.adsb?.association_lag_cpis) ?
+    Math.max(0, Math.min(8, config.truth.adsb.association_lag_cpis)) : 0;
+  return Math.max(1200, lagCpis * cpiMs + 750);
+};
+const readHeldOutAdsbTruth = async (ts, options = {}) => {
   if (config.truth?.adsb?.enabled !== true) return null;
   if (typeof adsbSource.getAt === 'function' && Number.isFinite(ts)) {
-    return await adsbSource.getAt('aircraft', ts);
+    return await adsbSource.getAt('aircraft', ts, null, options);
   }
   return typeof adsbSource.getPresentationAt === 'function' && Number.isFinite(ts) ?
     await adsbSource.getPresentationAt('aircraft', ts) : await adsbSource.get('aircraft');
@@ -1016,9 +1022,7 @@ app.get('/api/tracker/fused', async (req, res) => {
     fused.validation_timestamp : fused.timestamp;
   if (fused.available && Number.isFinite(validationTimestamp) &&
       config.truth?.adsb?.enabled === true) try {
-    const truth = typeof adsbSource.getPresentationAt === 'function' ?
-      await adsbSource.getPresentationAt('aircraft', validationTimestamp) :
-      await adsbSource.get('aircraft');
+    const truth = await readHeldOutAdsbTruth(validationTimestamp, {skipHold: true});
     validation = validateFusionAgainstAdsb(fused, truth);
   } catch (error) {
     validation = {schema: 'vectorwarp-multi-illuminator-fusion-adsb-validation-v1',
@@ -2775,7 +2779,7 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
           let timer = null;
           Promise.race([
             Promise.resolve(readHeldOutAdsbTruth(snapFused.validation_timestamp ?? snapFused.timestamp)),
-            new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); timer.unref?.(); }),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), adsbValidationTimeoutMs()); timer.unref?.(); }),
           ]).then(truth => {
             if (!truth || shuttingDown) return;
             localGeolocationStatistics.recordValidation(validateFusionAgainstAdsb(snapFused, truth), recordedAt);
